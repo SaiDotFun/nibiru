@@ -1549,6 +1549,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "event-attributes-fixture"
+version = "0.1.0"
+dependencies = [
+ "cosmwasm-std",
+ "nibiru-std",
+ "serde",
+]
+
+[[package]]
 name = "fallible-iterator"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
