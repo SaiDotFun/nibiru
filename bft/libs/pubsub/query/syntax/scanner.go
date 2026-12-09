@@ -99,8 +99,6 @@ func (s *Scanner) Next() error {
 		}
 		if '0' <= ch && ch <= '9' {
 			return s.scanNumber(ch)
-		} else if isFirstTagRune(ch) {
-			return s.scanTagLike(ch)
 		}
 		switch ch {
 		case '\'':
@@ -108,6 +106,9 @@ func (s *Scanner) Next() error {
 		case '<', '>', '=':
 			return s.scanCompare(ch)
 		default:
+			if isTagRune(ch) {
+				return s.scanTagLike(ch)
+			}
 			return s.invalid(ch)
 		}
 	}
@@ -242,7 +243,7 @@ func (s *Scanner) scanTimestamp() error {
 	}
 	if ts, err := time.Parse(TimeFormat, s.buf.String()); err != nil {
 		return s.fail(fmt.Errorf("invalid TIME value: %w", err))
-	} else if y := ts.Year(); y < 1900 || y > 2999 {
+	} else if y := ts.Year(); y < 1000 || y > 2999 {
 		return s.fail(fmt.Errorf("timestamp year %d out of range", ts.Year()))
 	}
 	s.tok = TTime
@@ -256,7 +257,7 @@ func (s *Scanner) scanDatestamp() error {
 	}
 	if ts, err := time.Parse(DateFormat, s.buf.String()); err != nil {
 		return s.fail(fmt.Errorf("invalid DATE value: %w", err))
-	} else if y := ts.Year(); y < 1900 || y > 2999 {
+	} else if y := ts.Year(); y < 1000 || y > 2999 {
 		return s.fail(fmt.Errorf("datestamp year %d out of range", ts.Year()))
 	}
 	s.tok = TDate
@@ -303,15 +304,12 @@ func (s *Scanner) invalid(ch rune) error {
 func isDigit(r rune) bool { return '0' <= r && r <= '9' }
 
 func isTagRune(r rune) bool {
-	return r == '.' || r == '_' || r == '-' || unicode.IsLetter(r) || unicode.IsDigit(r)
-}
-
-func isFirstTagRune(r rune) bool {
-	return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r)
+	// Match the attribute names accepted by Nibiru's previous query parser.
+	return !unicode.IsSpace(r) && !strings.ContainsRune("\\()\"'=><", r)
 }
 
 func isTimeRune(r rune) bool {
-	return strings.ContainsRune("-T:+Z", r) || isDigit(r)
+	return strings.ContainsRune("-T:+Z.", r) || isDigit(r)
 }
 
 func isDateRune(r rune) bool { return isDigit(r) || r == '-' }
