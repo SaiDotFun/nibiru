@@ -100,21 +100,21 @@ func (suite *TypesTestSuite) TestABCICodeDeterminism() {
 
 	deliverTx := sdkerrors.ResponseDeliverTxWithEvents(err, gasUsed, gasWanted, []abcitypes.Event{}, false)
 	responses := tmprotostate.ABCIResponses{
-		DeliverTxs: []*abcitypes.ResponseDeliverTx{
+		DeliverTxs: []*abcitypes.ExecTxResult{
 			&deliverTx,
 		},
 	}
 
 	deliverTxSameABCICode := sdkerrors.ResponseDeliverTxWithEvents(errSameABCICode, gasUsed, gasWanted, []abcitypes.Event{}, false)
 	responsesSameABCICode := tmprotostate.ABCIResponses{
-		DeliverTxs: []*abcitypes.ResponseDeliverTx{
+		DeliverTxs: []*abcitypes.ExecTxResult{
 			&deliverTxSameABCICode,
 		},
 	}
 
 	deliverTxDifferentABCICode := sdkerrors.ResponseDeliverTxWithEvents(errDifferentABCICode, gasUsed, gasWanted, []abcitypes.Event{}, false)
 	responsesDifferentABCICode := tmprotostate.ABCIResponses{
-		DeliverTxs: []*abcitypes.ResponseDeliverTx{
+		DeliverTxs: []*abcitypes.ExecTxResult{
 			&deliverTxDifferentABCICode,
 		},
 	}
