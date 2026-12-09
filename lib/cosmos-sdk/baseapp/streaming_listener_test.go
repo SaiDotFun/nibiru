@@ -62,6 +62,8 @@ func (*recordingListener) Close() error { return nil }
 func TestABCI_ListenersSeeEachResponseOnce(t *testing.T) {
 	app := baseapp.NewBaseApp(t.Name(), defaultLogger(), dbm.NewMemDB(),
 		func([]byte) (sdk.Tx, error) { return nil, sdkerrors.ErrTxDecode.Wrap("undecodable") })
+	pool := new(keyedRemovalMempool)
+	app.SetMempool(pool)
 	app.SetParamStore(&paramStore{db: dbm.NewMemDB()})
 	listener := &recordingListener{}
 	app.SetStreamingService(listener)
@@ -108,6 +110,12 @@ func TestABCI_ListenersSeeEachResponseOnce(t *testing.T) {
 	checkRes, err := transport.CheckTx(t.Context(), check)
 	require.NoError(t, err)
 	require.Equal(t, sdkerrors.ErrConflict.ABCICode(), checkRes.Code)
+	checkRes, err = transport.CheckTx(t.Context(), &abci.RequestCheckTx{
+		Tx: check.Tx, Type: abci.CheckTxType_Recheck,
+	})
+	require.NoError(t, err)
+	require.Equal(t, sdkerrors.ErrConflict.ABCICode(), checkRes.Code)
+	require.Len(t, pool.removed, 1, "only DeliverTx should remove a transaction while the block is uncommitted")
 	_, _, err = app.Simulate(check.Tx)
 	require.ErrorIs(t, err, sdkerrors.ErrConflict)
 

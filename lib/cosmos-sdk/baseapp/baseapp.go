@@ -47,6 +47,8 @@ const (
 	runTxProcessProposal                  // Process a TM block proposal
 )
 
+var errBlockCommitPending = sdkerrors.ErrConflict.Wrap("block execution is awaiting commit, retry the transaction check")
+
 // BaseApp reflects the ABCI application implementation.
 type BaseApp struct { //nolint: maligned
 	checkStateMu           sync.Mutex
@@ -640,7 +642,7 @@ func (app *BaseApp) runTx(mode runTxMode, txBytes []byte) (gInfo sdk.GasInfo, re
 		app.checkStateMu.Lock()
 		defer app.checkStateMu.Unlock()
 		if app.pendingABCICommit {
-			return gInfo, nil, nil, 0, sdkerrors.ErrConflict.Wrap("block execution is awaiting commit, retry the transaction check")
+			return gInfo, nil, nil, 0, errBlockCommitPending
 		}
 	}
 
