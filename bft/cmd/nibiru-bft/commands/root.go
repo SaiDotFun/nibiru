@@ -65,10 +65,10 @@ func ParseConfig(cmd *cobra.Command) (*cfg.Config, error) {
 	return conf, nil
 }
 
-// RootCmd is the root command for CometBFT core.
+// RootCmd is the root command for the standalone Nibiru BFT test node.
 var RootCmd = &cobra.Command{
-	Use:   "cometbft",
-	Short: "BFT state machine replication for applications in any programming languages",
+	Use:   "nibiru-bft",
+	Short: "Nibiru BFT test node",
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) (err error) {
 		if cmd.Name() == VersionCmd.Name() {
 			return nil

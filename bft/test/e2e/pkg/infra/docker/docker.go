@@ -3,7 +3,9 @@ package docker
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
+	osexec "os/exec"
 	"path/filepath"
 	"text/template"
 
@@ -134,11 +136,15 @@ func ExecCompose(ctx context.Context, dir string, args ...string) error {
 		args...)...)
 }
 
-// ExecCompose runs a Docker Compose command for a testnet and returns the command's output.
+// ExecComposeOutput returns stdout separately from Compose warnings on stderr.
 func ExecComposeOutput(ctx context.Context, dir string, args ...string) ([]byte, error) {
-	return exec.CommandOutput(ctx, append(
-		[]string{"docker", "compose", "-f", filepath.Join(dir, "docker-compose.yml")},
-		args...)...)
+	args = append([]string{"compose", "-f", filepath.Join(dir, "docker-compose.yml")}, args...)
+	cmd := osexec.CommandContext(ctx, "docker", args...) //nolint:gosec
+	out, err := cmd.Output()
+	if exit, ok := err.(*osexec.ExitError); ok {
+		err = fmt.Errorf("docker %q: %w: %s", args, exit, exit.Stderr)
+	}
+	return out, err
 }
 
 // ExecComposeVerbose runs a Docker Compose command for a testnet and displays its output.

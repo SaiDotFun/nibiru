@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
@@ -29,18 +30,20 @@ func Perturb(ctx context.Context, testnet *e2e.Testnet) error {
 // after recovering.
 func PerturbNode(ctx context.Context, node *e2e.Node, perturbation e2e.Perturbation) (*rpctypes.ResultStatus, error) {
 	testnet := node.Testnet
-	out, err := docker.ExecComposeOutput(context.Background(), testnet.Dir, "ps", "-q", node.Name)
-	if err != nil {
-		return nil, err
-	}
 	name := node.Name
 	upgraded := false
-	if len(out) == 0 {
-		name += "_u"
-		upgraded = true
-		logger.Info("perturb node", "msg",
-			log.NewLazySprintf("Node %v already upgraded, operating on alternate container %v",
-				node.Name, name))
+	if slices.Contains(node.Perturbations, e2e.PerturbationUpgrade) {
+		out, err := docker.ExecComposeOutput(ctx, testnet.Dir, "ps", "-q", "--status", "running", node.Name+"_u")
+		if err != nil {
+			return nil, err
+		}
+		if len(out) > 0 {
+			name = node.Name + "_u"
+			upgraded = true
+			logger.Info("perturb node", "msg",
+				log.NewLazySprintf("Node %v already upgraded, operating on alternate container %v",
+					node.Name, name))
+		}
 	}
 
 	switch perturbation {
