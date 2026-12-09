@@ -291,7 +291,7 @@ mod tests {
     }
 
     #[test]
-    fn v1_migration_keeps_unclaimed_amount_query_shape_and_payout_choice(
+    fn v1_migration_keeps_query_shape_and_pays_duplicate_denoms_once(
     ) -> StdResult<()> {
         let mut deps = mock_dependencies();
         mock_source_code(&mut deps.querier, 19);
@@ -367,7 +367,7 @@ mod tests {
         assert!(VESTING_ACCOUNTS.has(deps.as_ref().storage, "beneficiary"));
 
         let msg: ExecuteMsg = from_json(
-            br#"{"claim":{"denoms":[{"native":"unibi"}],"recipient":"payout-wallet"}}"#,
+            br#"{"claim":{"denoms":[{"native":"unibi"},{"native":"unibi"}],"recipient":"payout-wallet"}}"#,
         )?;
         let claim = execute(
             deps.as_mut(),
@@ -376,6 +376,7 @@ mod tests {
             msg.clone(),
         )
         .unwrap();
+        assert_eq!(claim.messages.len(), 1);
         assert_eq!(
             claim.messages[0].msg,
             CosmosMsg::Bank(BankMsg::Send {
@@ -394,6 +395,41 @@ mod tests {
         assert_eq!(
             no_op.attributes,
             [attr("action", "claim"), attr("address", "beneficiary")],
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn v1_claim_preserves_uppercase_bank_recipient() -> StdResult<()> {
+        let mut deps = mock_dependencies();
+        mock_source_code(&mut deps.querier, 19);
+        let mut env = mock_env();
+        env.block.time = Timestamp::from_seconds(150);
+        deps.querier.update_balance(
+            env.contract.address.clone(),
+            vec![coin(90, "unibi")],
+        );
+        V1_ACCOUNTS.save(
+            deps.as_mut().storage,
+            ("beneficiary", "native-unibi"),
+            &legacy_account(),
+        )?;
+        migrate(deps.as_mut(), env.clone(), v1_msg())?;
+
+        let payout = "NIBI1372PYZ4CCTZ4NS434GDT82QC46A0EH48JQPRR7";
+        let msg = from_json(format!(
+            r#"{{"claim":{{"denoms":[{{"native":"unibi"}}],"recipient":"{payout}"}}}}"#
+        ))?;
+        let claim =
+            execute(deps.as_mut(), env, mock_info("beneficiary", &[]), msg)
+                .unwrap();
+        assert_eq!(claim.messages.len(), 1);
+        assert_eq!(
+            claim.messages[0].msg,
+            CosmosMsg::Bank(BankMsg::Send {
+                to_address: payout.into(),
+                amount: vec![coin(30, "unibi")],
+            }),
         );
         Ok(())
     }

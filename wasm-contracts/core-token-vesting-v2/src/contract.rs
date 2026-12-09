@@ -370,23 +370,9 @@ fn claim(
     let mut response = Response::new()
         .add_attribute("action", "claim")
         .add_attribute("address", recipient);
-    let payout = match (legacy, legacy_denoms, payout) {
-        (true, Some(denoms), payout) => {
-            if denoms.is_empty() {
-                return Ok(response);
-            }
-            if !matches!(denoms.as_slice(), [NativeDenom::Native(requested)] if requested == &denom)
-            {
-                return Err(StdError::generic_err(
-                    "claim requires the migrated native denomination",
-                )
-                .into());
-            }
-            payout
-                .map(|address| deps.api.addr_validate(&address))
-                .transpose()?
-        }
-        (_, None, None) => None,
+    let (denoms, payout) = match (legacy, legacy_denoms, payout) {
+        (true, Some(denoms), payout) => (denoms, payout),
+        (_, None, None) => (vec![NativeDenom::Native(denom.clone())], None),
         _ => {
             return Err(StdError::generic_err(
                 "legacy claim arguments require a migrated V1 position",
@@ -394,55 +380,56 @@ fn claim(
             .into())
         }
     };
+    // Bank validates the original recipient string, as in V1.
+    let payout = payout.as_deref().unwrap_or(recipient);
 
-    // vesting_account existence check
-    let account = VESTING_ACCOUNTS.may_load(deps.storage, recipient)?;
-    if account.is_none() {
-        return Err(StdError::generic_err(format!(
-            "vesting entry is not found for denom {}",
-            to_string(&denom).unwrap(),
-        ))
-        .into());
-    }
-
-    let mut account = account.unwrap();
-    let vested_amount = account.vested_amount(env.block.time)?;
-    let claimed_amount = account.claimed_amount;
-
-    let claimable_amount = vested_amount.checked_sub(claimed_amount)?;
-    if claimable_amount.is_zero() {
-        if legacy {
-            return Ok(response);
+    for NativeDenom::Native(requested) in denoms {
+        if requested != denom {
+            return Err(StdError::generic_err(
+                "claim requires the migrated native denomination",
+            )
+            .into());
         }
-        return Err(StdError::generic_err("nothing left to claim").into());
-    }
 
-    if legacy {
-        let denom_json = to_string(&NativeDenom::Native(denom.clone()))
-            .map_err(|err| {
-                StdError::serialize_err("native denomination", err)
+        let mut account = VESTING_ACCOUNTS
+            .may_load(deps.storage, recipient)?
+            .ok_or_else(|| {
+                StdError::generic_err(format!(
+                    "vesting entry is not found for denom {denom:?}"
+                ))
             })?;
-        response = response.add_attribute("vesting_denom", denom_json);
-    }
-    account.claimed_amount = vested_amount;
-    if account.claimed_amount == account.vesting_amount {
-        VESTING_ACCOUNTS.remove(deps.storage, recipient);
-        LEGACY_SCHEDULES.remove(deps.storage, recipient);
-    } else {
-        VESTING_ACCOUNTS.save(deps.storage, recipient, &account)?;
-    }
+        let vested_amount = account.vested_amount(env.block.time)?;
+        let claimable_amount =
+            vested_amount.checked_sub(account.claimed_amount)?;
+        if claimable_amount.is_zero() {
+            if legacy {
+                continue;
+            }
+            return Err(StdError::generic_err("nothing left to claim").into());
+        }
 
-    Ok(response
-        .add_message(build_send_msg(
-            &denom,
-            claimable_amount,
-            payout
-                .as_ref()
-                .map_or(recipient, |address| address.as_str()),
-        ))
-        .add_attribute("vesting_amount", account.vesting_amount.to_string())
-        .add_attribute("vested_amount", vested_amount.to_string())
-        .add_attribute("claim_amount", claimable_amount.to_string()))
+        if legacy {
+            let denom_json = to_string(&NativeDenom::Native(denom.clone()))
+                .map_err(|err| {
+                    StdError::serialize_err("native denomination", err)
+                })?;
+            response = response.add_attribute("vesting_denom", denom_json);
+        }
+        account.claimed_amount = vested_amount;
+        if account.claimed_amount == account.vesting_amount {
+            VESTING_ACCOUNTS.remove(deps.storage, recipient);
+            LEGACY_SCHEDULES.remove(deps.storage, recipient);
+        } else {
+            VESTING_ACCOUNTS.save(deps.storage, recipient, &account)?;
+        }
+
+        response = response
+            .add_message(build_send_msg(&denom, claimable_amount, payout))
+            .add_attribute("vesting_amount", account.vesting_amount.to_string())
+            .add_attribute("vested_amount", vested_amount.to_string())
+            .add_attribute("claim_amount", claimable_amount.to_string());
+    }
+    Ok(response)
 }
 
 fn build_send_msg(denom: &str, amount: Uint128, to: &str) -> CosmosMsg {
