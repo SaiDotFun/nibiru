@@ -108,6 +108,8 @@ func TestABCI_ListenersSeeEachResponseOnce(t *testing.T) {
 	checkRes, err := transport.CheckTx(t.Context(), check)
 	require.NoError(t, err)
 	require.Equal(t, sdkerrors.ErrConflict.ABCICode(), checkRes.Code)
+	_, _, err = app.Simulate(check.Tx)
+	require.ErrorIs(t, err, sdkerrors.ErrConflict)
 
 	_, err = transport.Commit(t.Context(), &abci.RequestCommit{})
 	require.NoError(t, err)
@@ -121,4 +123,6 @@ func TestABCI_ListenersSeeEachResponseOnce(t *testing.T) {
 	checkRes, err = transport.CheckTx(t.Context(), check)
 	require.NoError(t, err)
 	require.Equal(t, sdkerrors.ErrTxDecode.ABCICode(), checkRes.Code)
+	_, _, err = app.Simulate(check.Tx)
+	require.ErrorIs(t, err, sdkerrors.ErrTxDecode)
 }
