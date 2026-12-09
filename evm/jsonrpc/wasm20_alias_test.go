@@ -3,7 +3,6 @@ package jsonrpc_test
 import (
 	"context"
 	"encoding/base64"
-	"encoding/hex"
 	"fmt"
 	"math/big"
 	"strconv"
@@ -29,7 +28,7 @@ import (
 	wasmtypes "github.com/NibiruChain/nibiru/v2/x/wasm/types"
 )
 
-func (s *BackendSuite) TestWasmAliasHappyPath() {
+func (s *BackendSuite) TestWasm20AliasHappyPath() {
 	testMutex.Lock()
 	defer testMutex.Unlock()
 
@@ -47,13 +46,11 @@ func (s *BackendSuite) TestWasmAliasHappyPath() {
 
 	plugins, _, err := evm.WasmPluginAddrsByName(params.Params.WasmPlugins)
 	s.Require().NoError(err)
-	if plugins[evm.WasmPluginNameAliasRegistry] == nil {
-		var namespace [32]byte
-		s.ethChainID.FillBytes(namespace[:])
-		registry := s.instantiateAliasTestContract(evmtest.WasmAliasRegistryFixture,
-			fmt.Sprintf(`{"namespace":"%s"}`, hex.EncodeToString(namespace[:])))
+	if plugins[evm.WasmPluginNameWasm20Registry] == nil {
+		registry := s.instantiateAliasTestContract(evmtest.Wasm20AliasRegistryFixture,
+			"{}")
 		params.Params.WasmPlugins = append(params.Params.WasmPlugins, evm.WasmPlugin{
-			Name: evm.WasmPluginNameAliasRegistry, Addr: registry,
+			Name: evm.WasmPluginNameWasm20Registry, Addr: registry,
 		})
 		s.broadcastAliasTestMsg(&evm.MsgUpdateParams{Authority: validator, Params: params.Params})
 	}
@@ -96,7 +93,7 @@ func (s *BackendSuite) TestWasmAliasHappyPath() {
 			Sender: validator, Contract: contract, Msg: wasmtypes.RawContractMessage(msgJSON),
 		})
 	}
-	execute(&evm.MsgApproveWasmAliasERC20{
+	execute(&evm.MsgWasm20ApproveERC20{
 		Sender: contract, Token: wrapped.Hex(), Spender: recipient.Hex(), Amount: native.String(),
 	})
 	allowanceCall, err := embeds.SmartContract_WNIBI.ABI.Pack("allowance", alias, recipient)
@@ -107,8 +104,8 @@ func (s *BackendSuite) TestWasmAliasHappyPath() {
 
 	before, err := queryClient.Balance(ctx, &evm.QueryBalanceRequest{Address: recipient.Hex(), Token: wrapped.Hex()})
 	s.Require().NoError(err)
-	execute(&evm.MsgTransferWasmAliasERC20{
-		Sender: contract, Token: wrapped.Hex(), Recipient: recipient.Hex(), Amount: native.String(),
+	execute(&evm.MsgWasm20TransferERC20{
+		Sender: contract, Token: wrapped.Hex(), ToAddr: recipient.Hex(), Amount: native.String(),
 	})
 	after, err := queryClient.Balance(ctx, &evm.QueryBalanceRequest{Address: recipient.Hex(), Token: wrapped.Hex()})
 	s.Require().NoError(err)

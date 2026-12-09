@@ -25,9 +25,11 @@ func (f postOptsFn) apply(keeper *Keeper) {
 	f(keeper)
 }
 
-// WithAliasRegistration binds a contract after its metadata is stored and before submessages run.
-func WithAliasRegistration(register func(sdk.Context, sdk.AccAddress) error) Option {
-	return optsFn(func(k *Keeper) { k.onInstantiateAlias = register })
+// WithWasm20AliasRegistration installs the callback that records a new contract
+// in the alias registry. It runs after the contract is stored so the EVM keeper
+// can verify that the contract exists, and before instantiate submessages run.
+func WithWasm20AliasRegistration(register func(sdk.Context, sdk.AccAddress) error) Option {
+	return optsFn(func(k *Keeper) { k.registerWasm20Alias = register })
 }
 
 // WithWasmEngine is an optional constructor parameter to replace the default wasmVM engine with the

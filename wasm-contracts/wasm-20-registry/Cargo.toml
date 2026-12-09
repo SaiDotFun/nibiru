@@ -1,5 +1,5 @@
 [package]
-name = "wasm-alias-registry"
+name = "wasm-20-registry"
 version = "0.1.0"
 edition.workspace = true
 homepage.workspace = true
