@@ -274,10 +274,10 @@ message ResponseCheckTx {
       [(gogoproto.nullable) = false, (gogoproto.jsontag) = "events,omitempty"];
   string codespace = 8;
 
-  // These reserved fields were used until v0.37 by the priority mempool (now
-  // removed).
-  reserved 9 to 11;
-  reserved "sender", "priority", "mempool_error";
+  // Nibiru reports the app's transaction priority through CheckTx.
+  int64 priority = 10;
+  reserved 9, 11;
+  reserved "sender", "mempool_error";
 }
 
 message ResponseCommit {
