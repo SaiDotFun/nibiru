@@ -248,6 +248,10 @@ def run_abci2(runner: Runner) -> None:
     old_evm_hash, old_evm = evm_transfer("before", "7")
     verify_balances(runner.baseline, "before", 54, 7)
     old_block = runner.rpc_query("block", height=before[0].height)
+    v1_results = runner.rpc_query("block_results", height=before[0].height)
+    if not {"begin_block_events", "end_block_events"}.issubset(v1_results):
+        raise ValueError("Baseline did not expose ABCI v1 block results")
+    runner.save("abci1-block-results", v1_results)
 
     # Leave enough blocks for the native governance voting period and for its
     # passing status to be saved before the baseline halts.
