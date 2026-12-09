@@ -251,7 +251,8 @@ class Runner:
             shutil.copy2(binary, directory / "nibid")
         env = os.environ | {"DAEMON_HOME": str(self.home), "DAEMON_NAME": "nibid",
                             "DAEMON_ALLOW_DOWNLOAD_BINARIES": "false", "DAEMON_RESTART_AFTER_UPGRADE": "true",
-                            "UNSAFE_SKIP_BACKUP": "true", "DAEMON_POLL_INTERVAL": "300ms"}
+                            "UNSAFE_SKIP_BACKUP": "true", "DAEMON_POLL_INTERVAL": "300ms",
+                            "DAEMON_GRPC_ADDRESS": f"127.0.0.1:{self.args.port_base + 8}"}
         version = subprocess.run([cosmo, "version"], env=env, text=True, capture_output=True, timeout=15)
         if "v1.7.1" not in version.stdout + version.stderr:
             raise RunError("Expected Cosmovisor v1.7.1")
