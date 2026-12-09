@@ -3,9 +3,10 @@ package server
 
 import (
 	"fmt"
-	tmcfg "github.com/NibiruChain/nibiru/v2/bft/config"
 	"log/slog"
 	"strconv"
+
+	cmtcfg "github.com/NibiruChain/nibiru/v2/bft/config"
 
 	"github.com/spf13/cobra"
 
@@ -50,7 +51,7 @@ nibid evm-tx-index last-indexed latest
 
 			evmTxIndexer := indexer.NewEVMTxIndexer(evmIndexerDB, logger.With("module", "evmindex"), clientCtx)
 
-			tmdb, err := tmcfg.DefaultDBProvider(&tmcfg.DBContext{ID: "blockstore", Config: cfg})
+			tmdb, err := cmtcfg.DefaultDBProvider(&cmtcfg.DBContext{ID: "blockstore", Config: cfg})
 			if err != nil {
 				return err
 			}
@@ -100,7 +101,7 @@ nibid evm-tx-index last-indexed latest
 			if fromBlock > toBlock {
 				return fmt.Errorf("minBlockNumber must be less or equal to maxBlockNumber")
 			}
-			stateDB, err := tmcfg.DefaultDBProvider(&tmcfg.DBContext{ID: "state", Config: cfg})
+			stateDB, err := cmtcfg.DefaultDBProvider(&cmtcfg.DBContext{ID: "state", Config: cfg})
 			if err != nil {
 				return err
 			}

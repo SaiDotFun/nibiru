@@ -32,7 +32,7 @@ import (
 
 	abciserver "github.com/NibiruChain/nibiru/v2/bft/abci/server"
 	tcmd "github.com/NibiruChain/nibiru/v2/bft/cmd/nibiru-bft/commands"
-	tmcfg "github.com/NibiruChain/nibiru/v2/bft/config"
+	cmtcfg "github.com/NibiruChain/nibiru/v2/bft/config"
 	tmos "github.com/NibiruChain/nibiru/v2/bft/libs/os"
 	"github.com/NibiruChain/nibiru/v2/bft/node"
 	"github.com/NibiruChain/nibiru/v2/bft/p2p"
@@ -353,7 +353,7 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 			nodeKey,
 			proxy.NewLocalClientCreator(app.ABCIServer()),
 			genDocProvider,
-			tmcfg.DefaultDBProvider,
+			cmtcfg.DefaultDBProvider,
 			node.DefaultMetricsProvider(cfg.Instrumentation),
 			ctx.Logger.With("server", "node"),
 		)

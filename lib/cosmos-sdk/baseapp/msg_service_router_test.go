@@ -1,9 +1,10 @@
 package baseapp_test
 
 import (
-	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"os"
 	"testing"
+
+	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 
 	dbm "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"

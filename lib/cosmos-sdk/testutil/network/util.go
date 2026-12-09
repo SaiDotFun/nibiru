@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
-	tmcfg "github.com/NibiruChain/nibiru/v2/bft/config"
+	cmtcfg "github.com/NibiruChain/nibiru/v2/bft/config"
 	"github.com/NibiruChain/nibiru/v2/bft/node"
 	"github.com/NibiruChain/nibiru/v2/bft/p2p"
 	pvm "github.com/NibiruChain/nibiru/v2/bft/privval"
@@ -49,7 +49,7 @@ func startInProcess(cfg Config, val *Validator) error {
 		nodeKey,
 		proxy.NewLocalClientCreator(app.ABCIServer()),
 		genDocProvider,
-		tmcfg.DefaultDBProvider,
+		cmtcfg.DefaultDBProvider,
 		node.DefaultMetricsProvider(tmCfg.Instrumentation),
 		logger.With("module", val.Moniker),
 	)

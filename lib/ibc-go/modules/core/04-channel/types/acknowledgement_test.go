@@ -4,7 +4,7 @@ import (
 	"fmt"
 
 	abcitypes "github.com/NibiruChain/nibiru/v2/bft/abci/types"
-	tmtypes "github.com/NibiruChain/nibiru/v2/bft/types"
+	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 
 	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
 
@@ -103,9 +103,9 @@ func (suite *TypesTestSuite) TestABCICodeDeterminism() {
 
 	deliverTxDifferentABCICode := sdkerrors.ResponseDeliverTxWithEvents(errDifferentABCICode, gasUsed, gasWanted, []abcitypes.Event{}, false)
 
-	hash := tmtypes.NewResults([]*abcitypes.ExecTxResult{&deliverTx}).Hash()
-	hashSameABCICode := tmtypes.NewResults([]*abcitypes.ExecTxResult{&deliverTxSameABCICode}).Hash()
-	hashDifferentABCICode := tmtypes.NewResults([]*abcitypes.ExecTxResult{&deliverTxDifferentABCICode}).Hash()
+	hash := cmttypes.NewResults([]*abcitypes.ExecTxResult{&deliverTx}).Hash()
+	hashSameABCICode := cmttypes.NewResults([]*abcitypes.ExecTxResult{&deliverTxSameABCICode}).Hash()
+	hashDifferentABCICode := cmttypes.NewResults([]*abcitypes.ExecTxResult{&deliverTxDifferentABCICode}).Hash()
 
 	suite.Require().Equal(hash, hashSameABCICode)
 	suite.Require().NotEqual(hash, hashDifferentABCICode)

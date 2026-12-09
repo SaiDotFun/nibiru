@@ -2,11 +2,12 @@ package simulation
 
 import (
 	"fmt"
-	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"math/rand"
 	"sort"
 	"testing"
 	"time"
+
+	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	cryptoenc "github.com/NibiruChain/nibiru/v2/bft/crypto/encoding"

@@ -1,8 +1,9 @@
 package evmmodule_test
 
 import (
-	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"testing"
+
+	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 
 	"github.com/stretchr/testify/suite"
 

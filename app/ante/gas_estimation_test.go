@@ -3,9 +3,10 @@ package ante_test
 import (
 	"context"
 	"fmt"
-	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"testing"
 	"time"
+
+	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"

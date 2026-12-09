@@ -2,10 +2,11 @@ package ibctesting
 
 import (
 	"fmt"
-	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"strconv"
 	"testing"
 	"time"
+
+	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 
 	"github.com/stretchr/testify/require"
 )

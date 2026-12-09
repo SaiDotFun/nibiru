@@ -1,8 +1,9 @@
 package slashing
 
 import (
-	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 	"time"
+
+	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/telemetry"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
