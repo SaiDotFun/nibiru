@@ -70,7 +70,7 @@ var RootCmd = &cobra.Command{
 	Short: "Nibiru BFT test binary (not for production use)",
 	Long: `Nibiru BFT test binary: a standalone consensus node for local and e2e
 testing. It is not released and is not for production use. Production
-consensus runs inside the Nibiru binary (nibid).`,
+consensus runs inside the Nibiru binary (nibiru).`,
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) (err error) {
 		if cmd.Name() == VersionCmd.Name() {
 			return nil

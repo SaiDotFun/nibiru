@@ -40,7 +40,9 @@ const (
 // config/toml.go
 // NOTE: libs/cli must know to look in the config dir!
 var (
-	DefaultTendermintDir = ".cometbft"
+	// DefaultTendermintDir is the default home of nibiru-bft: the Nibiru
+	// node home, so a standalone consensus node and the app share one home.
+	DefaultTendermintDir = ".nibid"
 	defaultConfigDir     = "config"
 	defaultDataDir       = "data"
 

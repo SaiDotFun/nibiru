@@ -153,16 +153,18 @@ func TestLocalnetScriptDefaultHomeAndUnsafe(t *testing.T) {
 			stopFunctions(t) + "\n" + call + "\n"
 	}
 	def := spawnFake(t, dir, dir, "nibiru", "start")
-	// nibiru-bft's own default home is ~/.cometbft, so it is not this localnet.
-	_ = spawnFake(t, dir, dir, "nibiru-bft", "node")
+	// nibiru-bft shares the default home ~/.nibid.
+	bftDef := spawnFake(t, dir, dir, "nibiru-bft", "node")
 	time.Sleep(300 * time.Millisecond)
 	out, err := exec.Command("bash", "-c", script("running_node_pids")).Output()
 	require.NoError(t, err)
-	require.Equal(t, []string{def.pid()}, strings.Fields(string(out)))
+	require.ElementsMatch(t, []string{def.pid(), bftDef.pid()}, strings.Fields(string(out)))
 
 	// A --home flag without a value cannot be resolved: abort, kill nothing.
-	_ = def.cmd.Process.Kill()
-	require.Eventually(t, def.exited, 5*time.Second, 50*time.Millisecond)
+	for _, f := range []fakeNode{def, bftDef} {
+		_ = f.cmd.Process.Kill()
+		require.Eventually(t, f.exited, 5*time.Second, 50*time.Millisecond)
+	}
 	bad := spawnFake(t, dir, dir, "nibid", "start", "--home")
 	time.Sleep(300 * time.Millisecond)
 	co, err := exec.Command("bash", "-c", script("stop_running_nodes")).CombinedOutput()
