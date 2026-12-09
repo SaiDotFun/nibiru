@@ -393,7 +393,7 @@ func (app *BaseApp) CheckTx(req abci.RequestCheckTx) abci.ResponseCheckTx {
 
 	gInfo, result, anteEvents, priority, err := app.runTx(mode, req.Tx)
 	if err != nil {
-		if req.Type == abci.CheckTxType_Recheck && !errors.Is(err, errBlockCommitPending) {
+		if req.Type == abci.CheckTxType_Recheck && !errors.Is(err, sdkerrors.ErrBlockCommitPending) {
 			app.removeMempoolTxByKey(req.Tx)
 		}
 		return sdkerrors.ResponseCheckTxWithEvents(err, gInfo.GasWanted, gInfo.GasUsed, anteEvents, app.trace)
@@ -787,6 +787,9 @@ func gRPCErrorToSDKError(err error) error {
 	status, ok := grpcstatus.FromError(err)
 	if !ok {
 		return sdkerrors.Wrap(sdkerrors.ErrInvalidRequest, err.Error())
+	}
+	if status.Code() == codes.Aborted && status.Message() == sdkerrors.ErrBlockCommitPending.Error() {
+		return sdkerrors.ErrBlockCommitPending
 	}
 
 	switch status.Code() {
