@@ -378,6 +378,13 @@ func (app *BaseApp) ProcessProposal(req abci.RequestProcessProposal) (resp abci.
 // will contain relevant error information. Regardless of tx execution outcome,
 // the ResponseCheckTx will contain relevant gas execution context.
 func (app *BaseApp) CheckTx(req abci.RequestCheckTx) abci.ResponseCheckTx {
+	app.checkTxMu.Lock()
+	defer app.checkTxMu.Unlock()
+	if app.pendingABCICommit {
+		err := sdkerrors.ErrConflict.Wrap("block execution is awaiting commit, retry CheckTx")
+		return sdkerrors.ResponseCheckTxWithEvents(err, 0, 0, nil, false)
+	}
+
 	var mode runTxMode
 
 	switch req.Type {
@@ -512,9 +519,11 @@ func (app *BaseApp) Commit() sdk.ResponseCommit {
 
 	// Reset the Check state to the latest committed.
 	//
-	// NOTE: This is safe because Tendermint holds a lock on the mempool for
-	// Commit. Use the header from this latest block.
+	// Use the latest committed header before allowing direct CheckTx calls.
+	app.checkTxMu.Lock()
 	app.setState(runTxModeCheck, header)
+	app.pendingABCICommit = false
+	app.checkTxMu.Unlock()
 
 	// empty/reset the deliver state
 	app.deliverState = nil

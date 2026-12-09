@@ -87,6 +87,38 @@ func TestApplyBlock(t *testing.T) {
 	assert.EqualValues(t, 1, state.Version.Consensus.App, "App version wasn't updated")
 }
 
+func TestApplyBlockPausesCheckTxUntilMempoolUpdate(t *testing.T) {
+	state, stateDB, _ := makeState(1, 1)
+	block, err := makeBlock(state, 1, new(types.Commit))
+	require.NoError(t, err)
+	bps, err := block.MakePartSet(testPartSize)
+	require.NoError(t, err)
+	blockID := types.BlockID{Hash: block.Hash(), PartSetHeader: bps.Header()}
+
+	mp := &mpmocks.Mempool{}
+	appConn := &pmocks.AppConnConsensus{}
+	app := &testApp{}
+	t.Cleanup(func() {
+		mp.AssertExpectations(t)
+		appConn.AssertExpectations(t)
+	})
+	mock.InOrder(
+		mp.On("Lock").Return().Once(),
+		mp.On("FlushAppConn").Return(nil).Once(),
+		appConn.On("FinalizeBlock", mock.Anything, mock.Anything).
+			Return(app.FinalizeBlock).Once(),
+		appConn.On("Commit", mock.Anything).Return(app.Commit).Once(),
+		mp.On("Update", block.Height, block.Txs, mock.Anything, mock.Anything, mock.Anything).
+			Return(nil).Once(),
+		mp.On("Unlock").Return().Once(),
+	)
+
+	blockExec := sm.NewBlockExecutor(sm.NewStore(stateDB, sm.StoreOptions{}), log.NewNopLogger(),
+		appConn, mp, sm.EmptyEvidencePool{}, store.NewBlockStore(dbm.NewMemDB()))
+	_, err = blockExec.ApplyBlock(state, blockID, block)
+	require.NoError(t, err)
+}
+
 // TestFinalizeBlockDecidedLastCommit ensures we correctly send the
 // DecidedLastCommit to the application. The test ensures that the
 // DecidedLastCommit properly reflects which validators signed the preceding

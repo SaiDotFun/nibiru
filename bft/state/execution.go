@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
@@ -35,7 +36,7 @@ type BlockExecutor struct {
 	// events
 	eventBus types.BlockEventPublisher
 
-	// manage the mempool lock during commit
+	// manage the mempool lock during finalization and commit
 	// and update both with block results after commit.
 	mempool mempool.Mempool
 	evpool  EvidencePool
@@ -251,6 +252,16 @@ func (blockExec *BlockExecutor) ApplyBlock(
 }
 
 func (blockExec *BlockExecutor) applyBlock(state State, blockID types.BlockID, block *types.Block) (State, error) {
+	// FinalizeBlock can change the app's working store. Drain queued CheckTx
+	// calls and block new ones until Commit resets the app and Update rechecks.
+	blockExec.mempool.Lock()
+	unlockMempool := sync.OnceFunc(blockExec.mempool.Unlock)
+	defer unlockMempool()
+	if err := blockExec.mempool.FlushAppConn(); err != nil {
+		blockExec.logger.Error("client error during mempool.FlushAppConn", "err", err)
+		return state, err
+	}
+
 	startTime := time.Now().UnixNano()
 	abciResponse, err := blockExec.proxyApp.FinalizeBlock(context.TODO(), &abci.RequestFinalizeBlock{
 		Header:             block.Header.ToProto(),
@@ -322,11 +333,11 @@ func (blockExec *BlockExecutor) applyBlock(state State, blockID types.BlockID, b
 		return state, fmt.Errorf("commit failed for application: %v", err)
 	}
 
-	// Lock mempool, commit app state, update mempoool.
-	retainHeight, err := blockExec.Commit(state, block, abciResponse)
+	retainHeight, err := blockExec.commit(state, block, abciResponse)
 	if err != nil {
 		return state, fmt.Errorf("commit failed for application: %v", err)
 	}
+	unlockMempool()
 
 	// Update evpool with the latest state.
 	blockExec.evpool.Update(state, block.Evidence.Evidence)
@@ -411,39 +422,18 @@ func (blockExec *BlockExecutor) VerifyVoteExtension(ctx context.Context, vote *t
 	return nil
 }
 
-// Commit locks the mempool, runs the ABCI Commit message, and updates the
-// mempool.
-// It returns the result of calling abci.Commit which is the height to retain (if any)).
-// The application is expected to have persisted its state (if any) before returning
-// from the ABCI Commit call. This is the only place where the application should
-// persist its state.
-// The Mempool must be locked during commit and update because state is
-// typically reset on Commit and old txs must be replayed against committed
-// state before new txs are run in the mempool, lest they be invalid.
-func (blockExec *BlockExecutor) Commit(
+// commit persists the app state and updates the mempool under the caller's lock.
+func (blockExec *BlockExecutor) commit(
 	state State,
 	block *types.Block,
 	abciResponse *abci.ResponseFinalizeBlock,
 ) (int64, error) {
-	blockExec.mempool.Lock()
-	defer blockExec.mempool.Unlock()
-
-	// while mempool is Locked, flush to ensure all async requests have completed
-	// in the ABCI app before Commit.
-	err := blockExec.mempool.FlushAppConn()
-	if err != nil {
-		blockExec.logger.Error("client error during mempool.FlushAppConn", "err", err)
-		return 0, err
-	}
-
-	// Commit block, get hash back
 	res, err := blockExec.proxyApp.Commit(context.TODO())
 	if err != nil {
-		blockExec.logger.Error("client error during proxyAppConn.CommitSync", "err", err)
+		blockExec.logger.Error("client error during proxyAppConn.Commit", "err", err)
 		return 0, err
 	}
 
-	// ResponseCommit has no error code - just data
 	blockExec.logger.Info(
 		"committed state",
 		"height", block.Height,
