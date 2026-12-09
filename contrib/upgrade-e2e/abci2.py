@@ -235,9 +235,12 @@ def run_abci2(runner: Runner) -> None:
 
     def verify_balances(binary: Path, label: str, expected_bank: int, expected_erc20: int) -> None:
         bank = runner.query(binary, "bank", "balance", recipient, "unibi")
-        erc20 = rpc_post(evm_url, "eth_call", [
-            {"to": evm_contract, "data": "0x70a08231" + EVM_RECIPIENT[2:].rjust(64, "0")}, "latest",
-        ])
+        calldata = "0x70a08231" + EVM_RECIPIENT[2:].rjust(64, "0")
+        erc20 = runner.wait(
+            f"{label} ERC-20 balance",
+            lambda: rpc_post(evm_url, "eth_call", [{"to": evm_contract, "data": calldata}, "latest"]),
+            timeout=45,
+        )
         bank_amount, erc20_amount = int(bank["amount"]), int(erc20, 16)
         runner.save(f"{label}-balances", {"bank_unibi": bank_amount, "erc20": erc20_amount})
         if (bank_amount, erc20_amount) != (expected_bank, expected_erc20):
