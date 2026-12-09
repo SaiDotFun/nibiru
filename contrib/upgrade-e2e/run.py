@@ -299,9 +299,9 @@ class Runner:
             self.log.close()
             self.log = None
 
-    def tx(self, binary: Path, label: str, *args: str):
+    def tx(self, binary: Path, label: str, *args: str, gas: str = "2000000"):
         response = json.loads(self.cli(binary, "tx", *args, "--from", "validator", "--keyring-backend", "test",
-                                      "--chain-id", self.chain_id, "--node", self.rpc, "--gas", "2000000",
+                                      "--chain-id", self.chain_id, "--node", self.rpc, "--gas", gas,
                                       "--fees", "50000unibi", "--yes", "--output", "json"))
         response = response.get("tx_response", response)
         if int(response.get("code", 0)):
