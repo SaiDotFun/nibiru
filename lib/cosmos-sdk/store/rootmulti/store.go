@@ -414,8 +414,12 @@ func (rs *Store) LatestVersion() int64 {
 
 // WorkingHash returns the app hash the next Commit would produce, without
 // committing. It hashes the same stores as commitStores: every mounted store
-// except transient, memory, and removed ones.
+// except transient, memory, and removed ones. Like commitStores, it reuses the
+// saved hash of a store already at the next version, which happens when a
+// block is replayed after a crash between a store's commit and the metadata
+// flush.
 func (rs *Store) WorkingHash() []byte {
+	version := rs.nextVersion()
 	storeInfos := make([]types.StoreInfo, 0, len(rs.stores))
 	for _, key := range keysForStoreKeyMap(rs.stores) {
 		store := rs.stores[key]
@@ -426,9 +430,13 @@ func (rs *Store) WorkingHash() []byte {
 		if rs.removalMap[key] {
 			continue
 		}
+		hash := store.WorkingHash()
+		if last := store.LastCommitID(); last.Version >= version {
+			hash = last.Hash
+		}
 		storeInfos = append(storeInfos, types.StoreInfo{
 			Name:     key.Name(),
-			CommitId: types.CommitID{Hash: store.WorkingHash()},
+			CommitId: types.CommitID{Hash: hash},
 		})
 	}
 	return types.CommitInfo{StoreInfos: storeInfos}.Hash()
@@ -445,22 +453,24 @@ func (rs *Store) LastCommitID() types.CommitID {
 	return rs.lastCommitInfo.CommitID()
 }
 
-// Commit implements Committer/CommitStore.
-func (rs *Store) Commit() types.CommitID {
-	var previousHeight, version int64
+// nextVersion returns the version the next Commit writes.
+func (rs *Store) nextVersion() int64 {
 	if rs.lastCommitInfo.GetVersion() == 0 && rs.initialVersion > 1 {
 		// This case means that no commit has been made in the store, we
 		// start from initialVersion.
-		version = rs.initialVersion
-	} else {
-		// This case can means two things:
-		// - either there was already a previous commit in the store, in which
-		// case we increment the version from there,
-		// - or there was no previous commit, and initial version was not set,
-		// in which case we start at version 1.
-		previousHeight = rs.lastCommitInfo.GetVersion()
-		version = previousHeight + 1
+		return rs.initialVersion
 	}
+	// This case can means two things:
+	// - either there was already a previous commit in the store, in which
+	// case we increment the version from there,
+	// - or there was no previous commit, and initial version was not set,
+	// in which case we start at version 1.
+	return rs.lastCommitInfo.GetVersion() + 1
+}
+
+// Commit implements Committer/CommitStore.
+func (rs *Store) Commit() types.CommitID {
+	version := rs.nextVersion()
 
 	if rs.commitHeader.Height != version {
 		rs.logger.Debug("commit header and version mismatch", "header_height", rs.commitHeader.Height, "version", version)
