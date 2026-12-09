@@ -186,17 +186,22 @@ class Runner:
         raise RunError(f"Timed out waiting for {description}: {last}")
 
     def prepare(self) -> None:
-        arch = {"x86_64": "amd64", "aarch64": "arm64", "arm64": "arm64"}.get(platform.machine())
-        system = platform.system().lower()
-        if arch is None or system not in ("linux", "darwin"):
-            raise RunError("Use a supported Linux/macOS amd64/arm64 host")
-        cache = self.args.baseline_cache or find_cache()
-        archive = cache / f"nibid_{BASELINE_VERSION}_{system}_{arch}.tar.gz"
-        manifest = cache / f"nibid_{BASELINE_VERSION}_checksums.txt"
-        extract_verified_binary(archive, manifest, self.baseline)
-        baseline_version = self.command([str(self.baseline), "version"]).strip()
-        if baseline_version.removeprefix("v") != BASELINE_VERSION:
-            raise RunError(f"Unexpected baseline version {baseline_version}")
+        if self.args.baseline_binary:
+            shutil.copy2(self.args.baseline_binary, self.baseline)
+            self.baseline.chmod(0o755)
+            baseline_version = self.command([str(self.baseline), "version"]).strip()
+        else:
+            arch = {"x86_64": "amd64", "aarch64": "arm64", "arm64": "arm64"}.get(platform.machine())
+            system = platform.system().lower()
+            if arch is None or system not in ("linux", "darwin"):
+                raise RunError("Use a supported Linux/macOS amd64/arm64 host")
+            cache = self.args.baseline_cache or find_cache()
+            archive = cache / f"nibid_{BASELINE_VERSION}_{system}_{arch}.tar.gz"
+            manifest = cache / f"nibid_{BASELINE_VERSION}_checksums.txt"
+            extract_verified_binary(archive, manifest, self.baseline)
+            baseline_version = self.command([str(self.baseline), "version"]).strip()
+            if baseline_version.removeprefix("v") != BASELINE_VERSION:
+                raise RunError(f"Unexpected baseline version {baseline_version}")
         versions = {"baseline": {"version": baseline_version, "sha256": file_hash(self.baseline)}}
         for label, path, destination in (
             ("candidate", self.args.candidate, self.candidate),
@@ -230,7 +235,8 @@ class Runner:
                           "port_base": self.args.port_base, "default_delay_blocks": 1000})
 
     def start(self, genesis_binary: Path | None = None) -> None:
-        require_unused_ports([self.args.port_base + n for n in (6, 7, 8)])
+        ports = (6, 7, 8, 9, 10) if self.args.mode == "abci2" else (6, 7, 8)
+        require_unused_ports([self.args.port_base + n for n in ports])
         if self.args.mode == "run" and (self.args.candidate is None or self.args.successor is None):
             raise RunError("run requires --candidate and --successor")
         cosmo = shutil.which(self.args.cosmovisor)
@@ -253,7 +259,17 @@ class Runner:
         self.log = (self.root / "node.log").open("a")
         command = [cosmo, "run", "start", "--home", str(self.home), "--rpc.laddr", f"tcp://127.0.0.1:{self.args.port_base + 7}",
                    "--p2p.laddr", f"tcp://127.0.0.1:{self.args.port_base + 6}", "--grpc.address", f"127.0.0.1:{self.args.port_base + 8}",
-                   "--grpc.enable=true", "--grpc-web.enable=false", "--api.enable=false", "--json-rpc.enable=false", "--minimum-gas-prices", "0unibi"]
+                   "--grpc.enable=true", "--grpc-web.enable=false", "--api.enable=false", "--minimum-gas-prices", "0unibi"]
+        if self.args.mode == "abci2":
+            command.extend([
+                "--json-rpc.enable=true",
+                "--json-rpc.enable-indexer=true",
+                "--json-rpc.address", f"127.0.0.1:{self.args.port_base + 9}",
+                "--json-rpc.ws-address", f"127.0.0.1:{self.args.port_base + 10}",
+                "--pruning", "nothing",
+            ])
+        else:
+            command.append("--json-rpc.enable=false")
         self.process = subprocess.Popen(command, env=env, stdout=self.log, stderr=subprocess.STDOUT, start_new_session=True)
         self.wait("first committed baseline block", lambda: self.height() >= 2, timeout=90)
 
@@ -486,9 +502,10 @@ class Runner:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("prepare", "smoke", "run"))
-    parser.add_argument("--candidate", type=Path, help="Enabling binary, without the successor fixture handler")
+    parser.add_argument("mode", choices=("prepare", "smoke", "run", "abci2"))
+    parser.add_argument("--candidate", type=Path, help="Enabling binary for run, or e2e-abci-v2 binary for abci2")
     parser.add_argument("--successor", type=Path, help="Candidate built with nibiru_upgrade_e2e_next")
+    parser.add_argument("--baseline-binary", type=Path, help="Locally built ABCI v1 nibid for abci2 mode")
     parser.add_argument("--baseline-cache", type=Path, help="Verified GitHub v2.21.2 cache directory")
     parser.add_argument("--run-dir", type=Path, help="New directory to create; an existing path is rejected")
     parser.add_argument("--port-base", type=int, default=27650)
@@ -496,9 +513,20 @@ def main() -> int:
     parser.add_argument("--cosmovisor", default="cosmovisor")
     parser.add_argument("--enabling-name", default="v2.22.0")
     args = parser.parse_args()
-    if not 1024 <= args.port_base <= 65527 or args.timeout <= 0:
-        parser.error("port-base must be 1024..65527 and timeout must be positive")
-    for label in ("candidate", "successor"):
+    max_port_base = 65525 if args.mode == "abci2" else 65527
+    if not 1024 <= args.port_base <= max_port_base or args.timeout <= 0:
+        parser.error(f"port-base must be 1024..{max_port_base} and timeout must be positive")
+    if args.mode == "abci2":
+        from abci2 import UPGRADE_NAME
+
+        if args.baseline_binary is None or args.candidate is None or args.successor or args.baseline_cache:
+            parser.error("abci2 requires --baseline-binary and --candidate and stages one upgrade")
+        if shutil.which("cast") is None:
+            parser.error("abci2 requires Foundry cast")
+        args.enabling_name = UPGRADE_NAME
+    elif args.baseline_binary:
+        parser.error("--baseline-binary is only supported in abci2 mode")
+    for label in ("candidate", "successor", "baseline_binary"):
         path = getattr(args, label)
         if path:
             setattr(args, label, path.expanduser().resolve(strict=True))
@@ -510,6 +538,10 @@ def main() -> int:
             runner.run()
         elif args.mode == "smoke":
             runner.smoke()
+        elif args.mode == "abci2":
+            from abci2 import run_abci2
+
+            run_abci2(runner)
         print(f"Completed {args.mode}; evidence retained at {runner.evidence}", flush=True)
         return 0
     except (RunError, OSError, subprocess.SubprocessError, ValueError) as error:
