@@ -14,9 +14,9 @@ import (
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	tmbytes "github.com/NibiruChain/nibiru/v2/bft/libs/bytes"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
-	tmclient "github.com/NibiruChain/nibiru/v2/bft/rpc/client"
+	cmtrpcclient "github.com/NibiruChain/nibiru/v2/bft/rpc/client"
 	tmtypes "github.com/NibiruChain/nibiru/v2/bft/rpc/core/types"
-	"github.com/NibiruChain/nibiru/v2/bft/types"
+	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 	"github.com/NibiruChain/nibiru/v2/evm"
 	"github.com/NibiruChain/nibiru/v2/evm/rpc"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
@@ -81,10 +81,10 @@ type proofQueryNode struct {
 }
 
 func (n *proofQueryNode) Block(_ context.Context, height *int64) (*tmtypes.ResultBlock, error) {
-	return &tmtypes.ResultBlock{Block: &types.Block{Header: types.Header{Height: *height}}}, nil
+	return &tmtypes.ResultBlock{Block: &cmttypes.Block{Header: cmttypes.Header{Height: *height}}}, nil
 }
 
-func (n *proofQueryNode) ABCIQueryWithOptions(ctx context.Context, _ string, _ tmbytes.HexBytes, _ tmclient.ABCIQueryOptions) (*tmtypes.ResultABCIQuery, error) {
+func (n *proofQueryNode) ABCIQueryWithOptions(ctx context.Context, _ string, _ tmbytes.HexBytes, _ cmtrpcclient.ABCIQueryOptions) (*tmtypes.ResultABCIQuery, error) {
 	n.proofQueries++
 	n.cancel()
 	n.sawCanceledContext = ctx.Err() == context.Canceled
@@ -132,7 +132,7 @@ func (n *advancingProofNode) Params(_ context.Context, _ *evm.QueryParamsRequest
 func (n *advancingProofNode) Block(_ context.Context, height *int64) (*tmtypes.ResultBlock, error) {
 	// The app commits another block after the query resolves "latest".
 	n.latestHeight++
-	return &tmtypes.ResultBlock{Block: &types.Block{Header: types.Header{Height: *height}}}, nil
+	return &tmtypes.ResultBlock{Block: &cmttypes.Block{Header: cmttypes.Header{Height: *height}}}, nil
 }
 
 func (n *advancingProofNode) EthAccount(ctx context.Context, _ *evm.QueryEthAccountRequest, _ ...grpc.CallOption) (*evm.QueryEthAccountResponse, error) {
@@ -141,7 +141,7 @@ func (n *advancingProofNode) EthAccount(ctx context.Context, _ *evm.QueryEthAcco
 	return &evm.QueryEthAccountResponse{BalanceWei: "0"}, nil
 }
 
-func (n *advancingProofNode) ABCIQueryWithOptions(_ context.Context, _ string, _ tmbytes.HexBytes, opts tmclient.ABCIQueryOptions) (*tmtypes.ResultABCIQuery, error) {
+func (n *advancingProofNode) ABCIQueryWithOptions(_ context.Context, _ string, _ tmbytes.HexBytes, opts cmtrpcclient.ABCIQueryOptions) (*tmtypes.ResultABCIQuery, error) {
 	n.proofHeights = append(n.proofHeights, opts.Height)
 	return &tmtypes.ResultABCIQuery{Response: abci.ResponseQuery{Height: opts.Height}}, nil
 }
