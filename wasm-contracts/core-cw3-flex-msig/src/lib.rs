@@ -26,6 +26,8 @@ pub mod contract;
 #[cfg(test)]
 mod contract_test;
 pub mod error;
+#[cfg(test)]
+mod legacy_state_test;
 pub mod msg;
 pub mod state;
 

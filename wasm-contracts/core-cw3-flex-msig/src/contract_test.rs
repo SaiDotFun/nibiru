@@ -302,6 +302,45 @@ fn test_instantiate_works() -> TestResult {
         err.downcast().unwrap()
     );
 
+    let mut instantiate_msg = InstantiateMsg {
+        group_addr: group_addr.to_string(),
+        threshold: Threshold::AbsolutePercentage {
+            percentage: Decimal::percent(50),
+        },
+        reject_threshold: None,
+        max_voting_period,
+        executor: None,
+        proposal_deposit: None,
+    };
+    let err = app
+        .instantiate_contract(
+            flex_id,
+            Addr::unchecked(OWNER),
+            &instantiate_msg,
+            &[],
+            "missing no threshold",
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(
+        ContractError::MissingRejectThreshold {},
+        err.downcast().unwrap()
+    );
+
+    instantiate_msg.reject_threshold = Some(1);
+    let explicit = app.instantiate_contract(
+        flex_id,
+        Addr::unchecked(OWNER),
+        &instantiate_msg,
+        &[],
+        "explicit threshold",
+        None,
+    )?;
+    let config: crate::msg::ConfigResponse = app
+        .wrap()
+        .query_wasm_smart(&explicit, &QueryMsg::Config {})?;
+    assert_eq!(config.reject_threshold, 1);
+
     // All valid
     let instantiate_msg = InstantiateMsg {
         reject_threshold: None,
@@ -319,6 +358,11 @@ fn test_instantiate_works() -> TestResult {
         "all good",
         None,
     )?;
+
+    let reject_threshold: u64 = app
+        .wrap()
+        .query_wasm_smart(&flex_addr, &QueryMsg::RejectThreshold {})?;
+    assert_eq!(reject_threshold, 1);
 
     // Verify contract version set properly
     let version = query_contract_info(&app.wrap(), flex_addr.clone())?;
@@ -2406,5 +2450,281 @@ fn test_native_proposal_deposit() -> TestResult {
     // Make sure the deposit was returned despite the proposal failing.
     let balance = app.wrap().query_balance(OWNER, "TOKEN")?;
     assert_eq!(balance.amount, Uint128::new(10));
+    Ok(())
+}
+
+#[test]
+fn rejection_takes_precedence_over_passing() -> TestResult {
+    let mut app = mock_app(&[]);
+    let group = instantiate_group(
+        &mut app,
+        [VOTER1, VOTER2, VOTER3, VOTER4]
+            .into_iter()
+            .map(|voter| member(voter, 1))
+            .collect(),
+    )?;
+    app.update_block(next_block);
+    let contract = instantiate_flex(
+        &mut app,
+        group,
+        Threshold::AbsoluteCount { weight: 2 },
+        Duration::Height(10),
+        None,
+        None,
+    )?;
+    let proposal = app.execute_contract(
+        Addr::unchecked(VOTER1),
+        contract.clone(),
+        &text_proposal(),
+        &[],
+    )?;
+    let proposal_id = parse_proposal_id(&proposal)?;
+
+    for (sender, vote) in [(VOTER2, Vote::Yes), (VOTER3, Vote::No)] {
+        app.execute_contract(
+            Addr::unchecked(sender),
+            contract.clone(),
+            &ExecuteMsg::Vote { proposal_id, vote },
+            &[],
+        )?;
+    }
+    let passed: ProposalResponse = app
+        .wrap()
+        .query_wasm_smart(&contract, &QueryMsg::Proposal { proposal_id })?;
+    assert_eq!(passed.status, Status::Passed);
+
+    let vote = app.execute_contract(
+        Addr::unchecked(VOTER4),
+        contract.clone(),
+        &ExecuteMsg::Vote {
+            proposal_id,
+            vote: Vote::No,
+        },
+        &[],
+    )?;
+    assert_eq!(
+        vote.custom_attrs(1),
+        [
+            ("action", "vote"),
+            ("sender", VOTER4),
+            ("proposal_id", proposal_id.to_string().as_str()),
+            ("status", "Rejected"),
+            ("vote", "no"),
+            ("weight", "1"),
+            ("yes_weight", "2"),
+            ("no_weight", "2"),
+            ("rejected_by", "no_threshold"),
+        ],
+    );
+    for query in [
+        QueryMsg::ListProposals {
+            start_after: None,
+            limit: None,
+        },
+        QueryMsg::ReverseProposals {
+            start_before: None,
+            limit: None,
+        },
+    ] {
+        let result: ProposalListResponse =
+            app.wrap().query_wasm_smart(&contract, &query)?;
+        assert_eq!(result.proposals[0].status, Status::Rejected);
+    }
+    let err = app
+        .execute_contract(
+            Addr::unchecked(VOTER1),
+            contract,
+            &ExecuteMsg::Execute { proposal_id },
+            &[],
+        )
+        .unwrap_err();
+    assert_eq!(
+        ContractError::WrongExecuteStatus {},
+        err.downcast().unwrap()
+    );
+    Ok(())
+}
+
+#[test]
+fn expired_proposals_accept_only_no_while_passed() -> TestResult {
+    let mut app = mock_app(&[]);
+    let group = instantiate_group(
+        &mut app,
+        [VOTER1, VOTER2, VOTER3]
+            .into_iter()
+            .map(|voter| member(voter, 1))
+            .collect(),
+    )?;
+    app.update_block(next_block);
+    let duration = Duration::Height(10);
+    let contract = instantiate_flex(
+        &mut app,
+        group,
+        Threshold::AbsoluteCount { weight: 2 },
+        duration,
+        None,
+        None,
+    )?;
+    let cast = |app: &mut App, sender, proposal_id, vote| {
+        app.execute_contract(
+            Addr::unchecked(sender),
+            contract.clone(),
+            &ExecuteMsg::Vote { proposal_id, vote },
+            &[],
+        )
+    };
+    let status = |app: &App, proposal_id| -> anyhow::Result<Status> {
+        let response: ProposalResponse = app
+            .wrap()
+            .query_wasm_smart(&contract, &QueryMsg::Proposal { proposal_id })?;
+        Ok(response.status)
+    };
+
+    for proposal_id in 1..=3 {
+        let receipt = app.execute_contract(
+            Addr::unchecked(VOTER1),
+            contract.clone(),
+            &text_proposal(),
+            &[],
+        )?;
+        assert_eq!(parse_proposal_id(&receipt)?, proposal_id);
+        if proposal_id != 3 {
+            cast(&mut app, VOTER2, proposal_id, Vote::Yes)?;
+        }
+    }
+    app.update_block(expire(duration));
+
+    for vote in [Vote::Yes, Vote::Abstain, Vote::Veto] {
+        let err = cast(&mut app, VOTER3, 1, vote).unwrap_err();
+        assert_eq!(ContractError::Expired {}, err.downcast().unwrap());
+    }
+    let err = cast(&mut app, VOTER3, 3, Vote::No).unwrap_err();
+    assert_eq!(ContractError::Expired {}, err.downcast().unwrap());
+
+    cast(&mut app, VOTER3, 1, Vote::No)?;
+    assert_eq!(status(&app, 1)?, Status::Passed);
+    let result = cast(&mut app, VOTER1, 1, Vote::No)?;
+    assert_eq!(
+        result.custom_attrs(1),
+        [
+            ("action", "vote"),
+            ("sender", VOTER1),
+            ("proposal_id", "1"),
+            ("status", "Rejected"),
+            ("vote", "no"),
+            ("previous_vote", "yes"),
+            ("weight", "1"),
+            ("yes_weight", "1"),
+            ("no_weight", "2"),
+            ("rejected_by", "no_threshold"),
+        ],
+    );
+    assert_eq!(status(&app, 1)?, Status::Rejected);
+    let err = cast(&mut app, VOTER1, 1, Vote::Yes).unwrap_err();
+    assert_eq!(ContractError::NotOpen {}, err.downcast().unwrap());
+
+    let result = cast(&mut app, VOTER1, 2, Vote::No)?;
+    assert_eq!(status(&app, 2)?, Status::Rejected);
+    assert!(!result
+        .custom_attrs(1)
+        .iter()
+        .any(|attr| attr.key == "rejected_by"));
+    let err = cast(&mut app, VOTER3, 2, Vote::No).unwrap_err();
+    assert_eq!(ContractError::NotOpen {}, err.downcast().unwrap());
+    Ok(())
+}
+
+#[test]
+fn migration_checks_state_before_writing() -> TestResult {
+    use cosmwasm_std::testing::{mock_env, mock_info, MockApi};
+    use cosmwasm_std::{DepsMut, MemoryStorage};
+
+    use crate::msg::MigrateMsg;
+    use crate::state::REJECT_THRESHOLD;
+
+    let mut app = mock_app(&[]);
+    let group = instantiate_group(&mut app, vec![member(VOTER1, 3)])?;
+    let api = MockApi::default();
+    let mut storage = MemoryStorage::new();
+    let mut deps = DepsMut {
+        storage: &mut storage,
+        api: &api,
+        querier: app.wrap(),
+    };
+    let env = mock_env();
+
+    instantiate(
+        deps.branch(),
+        env.clone(),
+        mock_info(VOTER1, &[]),
+        InstantiateMsg {
+            group_addr: group.to_string(),
+            threshold: Threshold::AbsoluteCount { weight: 2 },
+            reject_threshold: None,
+            max_voting_period: Duration::Height(10),
+            executor: None,
+            proposal_deposit: None,
+        },
+    )?;
+    REJECT_THRESHOLD.remove(deps.storage);
+    let config = deps.storage.get(b"config");
+
+    for (name, version, reject_threshold, error) in [
+        (
+            "other-contract",
+            "1.0.1",
+            2,
+            "Cannot migrate from other-contract",
+        ),
+        (
+            CONTRACT_NAME,
+            CONTRACT_VERSION,
+            2,
+            "Cannot migrate from the same version",
+        ),
+        (
+            CONTRACT_NAME,
+            "9.0.0",
+            2,
+            "Cannot migrate from newer version",
+        ),
+        (CONTRACT_NAME, "invalid", 2, "Semver"),
+        (CONTRACT_NAME, "1.0.1", 0, "weight"),
+        (CONTRACT_NAME, "1.0.1", 4, "weight"),
+    ] {
+        cw2::set_contract_version(deps.storage, name, version)?;
+        let before = cw2::get_contract_version(deps.storage)?;
+        let err =
+            migrate(deps.branch(), env.clone(), MigrateMsg { reject_threshold })
+                .unwrap_err();
+        assert!(err.to_string().contains(error), "{err}");
+        assert_eq!(cw2::get_contract_version(deps.storage)?, before);
+        assert_eq!(REJECT_THRESHOLD.may_load(deps.storage)?, None);
+        assert_eq!(deps.storage.get(b"config"), config);
+    }
+
+    let result = migrate(
+        deps.branch(),
+        env,
+        MigrateMsg {
+            reject_threshold: 3,
+        },
+    )?;
+    assert_eq!(
+        cw2::get_contract_version(deps.storage)?.version,
+        CONTRACT_VERSION
+    );
+    assert_eq!(REJECT_THRESHOLD.load(deps.storage)?, 3);
+    assert_eq!(deps.storage.get(b"config"), config);
+    assert_eq!(
+        result.attributes,
+        [
+            ("action", "migrate"),
+            ("from_version", "1.0.1"),
+            ("to_version", CONTRACT_VERSION),
+            ("reject_threshold", "3"),
+        ]
+        .map(|(key, value)| cosmwasm_std::attr(key, value)),
+    );
     Ok(())
 }
