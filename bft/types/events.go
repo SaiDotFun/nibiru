@@ -2,6 +2,7 @@ package types
 
 import (
 	"fmt"
+	"time"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	cmtjson "github.com/NibiruChain/nibiru/v2/bft/libs/json"
@@ -18,6 +19,7 @@ const (
 	// All of this data can be fetched through the rpc.
 	EventNewBlock            = "NewBlock"
 	EventNewBlockHeader      = "NewBlockHeader"
+	EventNewBlockHeaderSlim  = "NewBlockHeaderSlim"
 	EventNewBlockEvents      = "NewBlockEvents"
 	EventNewEvidence         = "NewEvidence"
 	EventTx                  = "Tx"
@@ -49,6 +51,7 @@ type TMEventData interface {
 func init() {
 	cmtjson.RegisterType(EventDataNewBlock{}, "tendermint/event/NewBlock")
 	cmtjson.RegisterType(EventDataNewBlockHeader{}, "tendermint/event/NewBlockHeader")
+	cmtjson.RegisterType(EventDataNewBlockHeaderSlim{}, "tendermint/event/NewBlockHeaderSlim")
 	cmtjson.RegisterType(EventDataNewBlockEvents{}, "tendermint/event/NewBlockEvents")
 	cmtjson.RegisterType(EventDataNewEvidence{}, "tendermint/event/NewEvidence")
 	cmtjson.RegisterType(EventDataTx{}, "tendermint/event/Tx")
@@ -71,6 +74,12 @@ type EventDataNewBlock struct {
 
 type EventDataNewBlockHeader struct {
 	Header Header `json:"header"`
+}
+
+// EventDataNewBlockHeaderSlim reports the height and time of a committed block.
+type EventDataNewBlockHeaderSlim struct {
+	Height int64     `json:"height,string"`
+	Time   time.Time `json:"time"`
 }
 
 type EventDataNewBlockEvents struct {
@@ -150,6 +159,7 @@ var (
 	EventQueryLock                = QueryForEvent(EventLock)
 	EventQueryNewBlock            = QueryForEvent(EventNewBlock)
 	EventQueryNewBlockHeader      = QueryForEvent(EventNewBlockHeader)
+	EventQueryNewBlockHeaderSlim  = QueryForEvent(EventNewBlockHeaderSlim)
 	EventQueryNewBlockEvents      = QueryForEvent(EventNewBlockEvents)
 	EventQueryNewEvidence         = QueryForEvent(EventNewEvidence)
 	EventQueryNewRound            = QueryForEvent(EventNewRound)
@@ -177,6 +187,7 @@ func QueryForEvent(eventType string) cmtpubsub.Query {
 type BlockEventPublisher interface {
 	PublishEventNewBlock(block EventDataNewBlock) error
 	PublishEventNewBlockHeader(header EventDataNewBlockHeader) error
+	PublishEventNewBlockHeaderSlim(header EventDataNewBlockHeaderSlim) error
 	PublishEventNewBlockEvents(events EventDataNewBlockEvents) error
 	PublishEventNewEvidence(evidence EventDataNewEvidence) error
 	PublishEventTx(EventDataTx) error

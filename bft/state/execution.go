@@ -691,7 +691,7 @@ func updateState(
 	}, nil
 }
 
-// Fire NewBlock, NewBlockHeader.
+// Publish committed block events.
 // Fire TxEvent for every tx.
 // NOTE: if CometBFT crashes before commit, some or all of these events may be published again.
 func fireEvents(
@@ -714,6 +714,13 @@ func fireEvents(
 		Header: block.Header,
 	}); err != nil {
 		logger.Error("failed publishing new block header", "err", err)
+	}
+
+	if err := eventBus.PublishEventNewBlockHeaderSlim(types.EventDataNewBlockHeaderSlim{
+		Height: block.Height,
+		Time:   block.Time.UTC(),
+	}); err != nil {
+		logger.Error("failed publishing slim block header", "err", err)
 	}
 
 	if err := eventBus.PublishEventNewBlockEvents(types.EventDataNewBlockEvents{
