@@ -88,3 +88,31 @@ compatibility.
 The runner assumes the candidate implements the contract-backed upgrade CLI
 and the additive time request format. Run `smoke` independently while that
 implementation is being built; its result is only a baseline environment check.
+
+## Rehearse the ABCI v2 Cutover
+
+Build the baseline from `main` with transaction and event search and the
+candidate from the ABCI v2 branch. Build both with PebbleDB support and add
+`nibiru_upgrade_e2e_abci2` only to the candidate's Go build tags. That tag
+registers the local fixture upgrade named `e2e-abci-v2`.
+
+With Foundry's `cast` and Cosmovisor v1.7.1 on `PATH`, run:
+
+```sh
+just --justfile contrib/upgrade-e2e/justfile abci2 \
+  --baseline-binary /path/to/baseline/nibid \
+  --candidate /path/to/candidate/nibid
+```
+
+The runner uploads the checked-in Wasm reflector and deploys the test ERC-20.
+It commits bank, Wasm, and ERC-20 transfers before and after a native
+governance upgrade. It checks the raw `tx_search` predicates, structured
+`nibid query search` results, the EVM receipt and log bloom, and
+`eth_getLogs`. It rereads the same fixtures after crossing the upgrade
+height and after a candidate restart. It also compares the candidate's
+`FinalizeBlock` app hash with the next committed block header.
+
+This mode reuses the baseline's database and event indexes. It reserves two
+extra loopback ports for the EVM endpoint and WebSocket, at `--port-base + 9`
+and `--port-base + 10` respectively. The runner retains evidence under
+`evidence/`; the run directory also contains disposable signing keys.
