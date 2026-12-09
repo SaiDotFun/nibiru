@@ -2,6 +2,7 @@
 members = [
   "contrib/scripts",
   "lib/cosmwasm-vm",
+  "lib/cosmwasm-std",
   "lib/cosmwasm-optimizer",
   "lib/cw-address-like",
   "lib/easy-addr",
@@ -75,8 +76,9 @@ proc-macro2 = "1.0"
 ed25519-zebra = { version = "4.1", features = ["alloc"] }
 tiny-keccak = { version = "2.0", features = ["keccak"] }
 
-# Keep transitive cw-plus dependencies on the same cw-utils types.
 [patch.crates-io]
+cosmwasm-std = { path = "lib/cosmwasm-std" }
+# Keep transitive cw-plus dependencies on the same cw-utils types.
 cw-utils = { path = "wasm-contracts/cw-utils" }
 
 [profile.release]
