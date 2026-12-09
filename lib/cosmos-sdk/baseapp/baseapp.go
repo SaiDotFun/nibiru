@@ -49,6 +49,8 @@ const (
 
 // BaseApp reflects the ABCI application implementation.
 type BaseApp struct { //nolint: maligned
+	checkTxMu              sync.Mutex
+	pendingABCICommit      bool
 	commitInfoMu           sync.RWMutex
 	commitWaitSource       func() (time.Duration, bool)
 	restoreCommitWait      func()

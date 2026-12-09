@@ -2,7 +2,6 @@ package baseapp_test
 
 import (
 	"context"
-	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -16,6 +15,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
 )
 
 // recordingListener records each ABCI listener call and the response it got.
@@ -61,7 +61,7 @@ func (*recordingListener) Close() error { return nil }
 // transactions still produce an execution result and a listener notification.
 func TestABCI_ListenersSeeEachResponseOnce(t *testing.T) {
 	app := baseapp.NewBaseApp(t.Name(), defaultLogger(), dbm.NewMemDB(),
-		func([]byte) (sdk.Tx, error) { return nil, errors.New("undecodable") })
+		func([]byte) (sdk.Tx, error) { return nil, sdkerrors.ErrTxDecode.Wrap("undecodable") })
 	app.SetParamStore(&paramStore{db: dbm.NewMemDB()})
 	listener := &recordingListener{}
 	app.SetStreamingService(listener)
@@ -104,6 +104,11 @@ func TestABCI_ListenersSeeEachResponseOnce(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, info.NextBlockCommitWait)
 
+	check := &abci.RequestCheckTx{Tx: []byte("not a tx")}
+	checkRes, err := transport.CheckTx(t.Context(), check)
+	require.NoError(t, err)
+	require.Equal(t, sdkerrors.ErrConflict.ABCICode(), checkRes.Code)
+
 	_, err = transport.Commit(t.Context(), &abci.RequestCommit{})
 	require.NoError(t, err)
 	require.Equal(t, []string{"begin", "deliver", "end", "commit"}, listener.calls)
@@ -112,4 +117,8 @@ func TestABCI_ListenersSeeEachResponseOnce(t *testing.T) {
 	require.EqualValues(t, 1, info.LastBlockHeight)
 	require.Equal(t, res.AppHash, info.LastBlockAppHash)
 	require.Equal(t, &abci.CommitWait{}, info.NextBlockCommitWait)
+
+	checkRes, err = transport.CheckTx(t.Context(), check)
+	require.NoError(t, err)
+	require.Equal(t, sdkerrors.ErrTxDecode.ABCICode(), checkRes.Code)
 }
