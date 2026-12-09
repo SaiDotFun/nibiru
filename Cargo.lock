@@ -1097,12 +1097,14 @@ dependencies = [
 [[package]]
 name = "cw-utils"
 version = "1.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c4a657e5caacc3a0d00ee96ca8618745d050b8f757c709babafb81208d4239c"
 dependencies = [
+ "anyhow",
  "cosmwasm-schema",
  "cosmwasm-std",
+ "cw-storage-plus",
  "cw2",
+ "ecdsa",
+ "prost 0.12.6",
  "schemars",
  "semver",
  "serde",
@@ -1157,8 +1159,6 @@ dependencies = [
 [[package]]
 name = "cw3"
 version = "1.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2967fbd073d4b626dd9e7148e05a84a3bebd9794e71342e12351110ffbb12395"
 dependencies = [
  "cosmwasm-schema",
  "cosmwasm-std",

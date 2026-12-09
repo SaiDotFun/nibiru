@@ -46,11 +46,11 @@ cosmwasm-std    = { version = "1", features = ["stargate", "staking"] }
 cosmwasm-schema = "1"
 cw-storage-plus = { version = "1" }
 cw-multi-test   = { version = "1" }
-cw-utils        = { version = "1" }
+cw-utils        = { path = "wasm-contracts/cw-utils", version = "1.0.3" }
 
 # deps: cw-plus
 cw2 = { version = "1" }
-cw3 = { version = "1" }
+cw3 = { path = "wasm-contracts/cw3", version = "1.1.2" }
 cw3-fixed-multisig = { path = "wasm-contracts/core-cw3-fixed-msig", version = "2.0.0", features = ["library"] }
 cw4 = { version = "1" }
 cw20 = { version = "1" }
@@ -74,6 +74,10 @@ syn = { version = "1", features = ["full"] } # NOTE: This needs to stay v1
 proc-macro2 = "1.0"
 ed25519-zebra = { version = "4.1", features = ["alloc"] }
 tiny-keccak = { version = "2.0", features = ["keccak"] }
+
+# Keep transitive cw-plus dependencies on the same cw-utils types.
+[patch.crates-io]
+cw-utils = { path = "wasm-contracts/cw-utils" }
 
 [profile.release]
 opt-level = 3
