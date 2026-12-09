@@ -62,8 +62,29 @@ type LocationWithCanonicalization<M: Machine> = (Location<M::GPR, M::SIMD>, Cano
 /// Stack offset tracking in bytes where we track the maximum offset.
 #[derive(Default)]
 struct TrackedStackOffset {
+    // Current bottom of the stack.
     offset: usize,
+    // The maximum stack allocation within the function.
     maximum_offset: usize,
+}
+
+// Emit a stack probe at every native page boundary in `(from, to]`.
+//
+// This prevents stack growth from skipping the guard page, ensuring that stack
+// overflows are detected instead of causing a segmentation fault on later access.
+fn emit_stack_probe<M: Machine>(
+    func_gen: &mut FuncGen<'_, M>,
+    from: usize,
+    to: usize,
+) -> Result<(), CompileError> {
+    for page in (from + 1).div_ceil(NATIVE_PAGE_SIZE)..=to / NATIVE_PAGE_SIZE {
+        let loc = func_gen
+            .machine
+            .local_on_stack((page * NATIVE_PAGE_SIZE) as i32);
+        func_gen.machine.zero_location(Size::S64, loc)?;
+        func_gen.ensure_output_size_within_limit()?;
+    }
+    Ok(())
 }
 
 impl TrackedStackOffset {
@@ -182,22 +203,6 @@ impl CanonicalizeType {
             CanonicalizeType::F32 => Some(Size::S32),
             CanonicalizeType::F64 => Some(Size::S64),
             CanonicalizeType::None => None,
-        }
-    }
-
-    fn promote(self) -> Result<Self, CompileError> {
-        match self {
-            CanonicalizeType::None => Ok(CanonicalizeType::None),
-            CanonicalizeType::F32 => Ok(CanonicalizeType::F64),
-            CanonicalizeType::F64 => codegen_error!("cannot promote F64"),
-        }
-    }
-
-    fn demote(self) -> Result<Self, CompileError> {
-        match self {
-            CanonicalizeType::None => Ok(CanonicalizeType::None),
-            CanonicalizeType::F32 => codegen_error!("cannot demote F64"),
-            CanonicalizeType::F64 => Ok(CanonicalizeType::F32),
         }
     }
 }
@@ -453,6 +458,9 @@ impl<'a, M: Machine> FuncGen<'a, M> {
             .value_stack
             .drain(self.value_stack.len() - stack_slots..)
             .collect_vec();
+
+        let stack_offset = self.stack_offset.get();
+        emit_stack_probe(self, stack_offset, stack_offset + return_slots * 8)?;
         let extra_slots = (0..return_slots)
             .map(|_| self.acquire_location_on_stack())
             .collect::<Result<Vec<_>, _>>()?;
@@ -541,16 +549,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
         static_area_size = static_area_size.next_multiple_of(M::STACK_ALIGNMENT);
 
         // Stack probe.
-        //
-        // `rep stosq` writes data from low address to high address and may skip the stack guard page.
-        // so here we probe it explicitly when needed.
-        for i in (sig.params().len()..n)
-            .step_by(NATIVE_PAGE_SIZE / 8)
-            .skip(1)
-        {
-            self.machine.zero_location(Size::S64, locations[i])?;
-            self.ensure_output_size_within_limit()?;
-        }
+        emit_stack_probe(self, 0, static_area_size)?;
 
         self.machine.extend_stack(static_area_size as _)?;
 
@@ -625,7 +624,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                 .init_stack_loc(init_stack_loc_cnt, last_stack_loc)?;
         }
 
-        // Add the size of all locals allocated to stack.
+        // Add the size of all locals allocated to stack - already probed above.
         self.stack_offset += static_area_size - callee_saved_regs_size;
 
         Ok(locations)
@@ -783,8 +782,19 @@ impl<'a, M: Machine> FuncGen<'a, M> {
             .take(return_value_sizes.len())
             .copied()
             .collect_vec();
-        let mut return_values = used_stack_params.clone();
-        let extra_return_values = (0..return_value_sizes.len().saturating_sub(stack_params.len()))
+        // Reuse argument locations, not their pending canonicalization metadata.
+        let mut return_values = used_stack_params
+            .iter()
+            .map(|(loc, _)| (*loc, CanonicalizeType::None))
+            .collect_vec();
+        let extra_return_value_count = return_value_sizes.len().saturating_sub(stack_params.len());
+        let stack_offset = self.stack_offset.get();
+        emit_stack_probe(
+            self,
+            stack_offset,
+            stack_offset + extra_return_value_count * 8,
+        )?;
+        let extra_return_values = (0..extra_return_value_count)
             .map(|_| -> Result<_, CompileError> {
                 Ok((self.acquire_location_on_stack()?, CanonicalizeType::None))
             })
@@ -838,6 +848,14 @@ impl<'a, M: Machine> FuncGen<'a, M> {
         if stack_unaligned != 0 {
             stack_offset += 16 - stack_unaligned;
         }
+        // The lowest part of the area allocated here holds the callee's return slots and so probe it explicitly.
+        let saved_registers_end =
+            self.stack_offset.get().next_multiple_of(M::STACK_ALIGNMENT) + used_stack;
+        emit_stack_probe(
+            self,
+            saved_registers_end,
+            saved_registers_end + stack_offset,
+        )?;
         self.machine.extend_stack(stack_offset as u32)?;
 
         #[allow(clippy::type_complexity)]
@@ -980,6 +998,8 @@ impl<'a, M: Machine> FuncGen<'a, M> {
 
         // simulate "red zone" if not supported by the platform
         self.add_assembly_comment(AssemblyComment::RedZone);
+        let stack_offset = self.stack_offset.get();
+        emit_stack_probe(self, stack_offset, stack_offset + RED_ZONE_SIZE)?;
         self.stack_offset += RED_ZONE_SIZE;
         self.machine.extend_stack(RED_ZONE_SIZE as u32)?;
 
@@ -1138,12 +1158,68 @@ impl<'a, M: Machine> FuncGen<'a, M> {
             .rev()
             .copied()
             .collect();
-        for (i, (stack_value, _)) in params.into_iter().enumerate() {
+        for (i, (stack_value, canonicalize)) in params.into_iter().enumerate() {
             let dst = self.value_stack[value_stack_depth_after + i].0;
-            self.machine.emit_relaxed_mov(Size::S64, stack_value, dst)?;
+            if let Some(canonicalize_size) = canonicalize.to_size()
+                && self.config.enable_nan_canonicalization
+            {
+                self.machine
+                    .canonicalize_nan(canonicalize_size, stack_value, dst)?;
+            } else {
+                self.machine.emit_relaxed_mov(Size::S64, stack_value, dst)?;
+            }
             self.ensure_output_size_within_limit()?;
         }
 
+        Ok(())
+    }
+
+    /// Finish the true arm and restore the inputs for an explicit or implicit else.
+    fn emit_if_block_end(&mut self, was_unreachable: bool) -> Result<(), CompileError> {
+        let frame = self.control_stack.last().unwrap();
+
+        if !was_unreachable && !frame.return_types.is_empty() {
+            self.emit_return_values(frame.value_stack_depth_after(), frame.return_types.len())?;
+        }
+
+        let frame = &self.control_stack.last_mut().unwrap();
+        let locs = self
+            .value_stack
+            .drain(frame.value_stack_depth_after()..)
+            .collect_vec();
+        self.release_locations(&locs)?;
+        let frame = &mut self.control_stack.last_mut().unwrap();
+
+        // The Else block must be provided the very same inputs as the previous If block had,
+        // and so we need to copy the already consumed stack values.
+        let ControlState::If {
+            label_else,
+            ref inputs,
+        } = frame.state
+        else {
+            panic!("Operator::Else or Operator::End must be connected to Operator::If statement");
+        };
+        for (input, _) in inputs {
+            match input {
+                Location::GPR(x) => {
+                    self.machine.reserve_gpr(*x);
+                }
+                Location::SIMD(x) => {
+                    self.machine.reserve_simd(*x);
+                }
+                Location::Memory(reg, _) => {
+                    debug_assert_eq!(reg, &self.machine.local_pointer());
+                    // These slots are already allocated, do not probe.
+                    self.stack_offset += 8;
+                }
+                _ => {}
+            }
+        }
+        self.value_stack.extend(inputs);
+
+        self.machine.jmp_unconditional(frame.label)?;
+        self.machine.emit_label(label_else)?;
+        frame.state = ControlState::Else;
         Ok(())
     }
 
@@ -1173,7 +1249,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
     }
 
     pub fn feed_operator(&mut self, op: Operator) -> Result<(), CompileError> {
-        let was_unreachable;
+        let mut was_unreachable;
 
         if self.unreachable_depth > 0 {
             was_unreachable = true;
@@ -1875,23 +1951,27 @@ impl<'a, M: Machine> FuncGen<'a, M> {
             }
 
             Operator::F32Abs => {
-                // Preserve canonicalization state.
-
-                let loc = self.pop_value_released()?.0;
+                let (loc, canonicalize) = self.pop_value_released()?;
                 let ret = self.acquire_location(&WpType::F32)?;
-                self.value_stack.push((ret, CanonicalizeType::None));
+                self.value_stack.push((ret, canonicalize));
 
                 self.machine.f32_abs(loc, ret)?;
             }
 
             Operator::F32Neg => {
-                // Preserve canonicalization state.
-
-                let loc = self.pop_value_released()?.0;
+                let (loc, mut canonicalize) = self.pop_value_released()?;
                 let ret = self.acquire_location(&WpType::F32)?;
-                self.value_stack.push((ret, CanonicalizeType::None));
 
-                self.machine.f32_neg(loc, ret)?;
+                if self.config.enable_nan_canonicalization
+                    && let Some(canonicalize_size) = canonicalize.to_size()
+                {
+                    self.machine.canonicalize_nan(canonicalize_size, loc, ret)?;
+                    self.machine.f32_neg(ret, ret)?;
+                    canonicalize = CanonicalizeType::None;
+                } else {
+                    self.machine.f32_neg(loc, ret)?;
+                }
+                self.value_stack.push((ret, canonicalize));
             }
 
             Operator::F64Const { value } => {
@@ -2041,14 +2121,28 @@ impl<'a, M: Machine> FuncGen<'a, M> {
             Operator::F64PromoteF32 => {
                 let (loc, canonicalize) = self.pop_value_released()?;
                 let ret = self.acquire_location(&WpType::F64)?;
-                self.value_stack.push((ret, canonicalize.promote()?));
-                self.machine.convert_f64_f32(loc, ret)?;
+                self.value_stack.push((ret, CanonicalizeType::None));
+                if self.config.enable_nan_canonicalization
+                    && let Some(canonicalize_size) = canonicalize.to_size()
+                {
+                    self.machine.canonicalize_nan(canonicalize_size, loc, ret)?;
+                    self.machine.convert_f64_f32(ret, ret)?;
+                } else {
+                    self.machine.convert_f64_f32(loc, ret)?;
+                }
             }
             Operator::F32DemoteF64 => {
                 let (loc, canonicalize) = self.pop_value_released()?;
-                let ret = self.acquire_location(&WpType::F64)?;
-                self.value_stack.push((ret, canonicalize.demote()?));
-                self.machine.convert_f32_f64(loc, ret)?;
+                let ret = self.acquire_location(&WpType::F32)?;
+                self.value_stack.push((ret, CanonicalizeType::None));
+                if self.config.enable_nan_canonicalization
+                    && let Some(canonicalize_size) = canonicalize.to_size()
+                {
+                    self.machine.canonicalize_nan(canonicalize_size, loc, ret)?;
+                    self.machine.convert_f32_f64(ret, ret)?;
+                } else {
+                    self.machine.convert_f32_f64(loc, ret)?;
+                }
             }
 
             Operator::I32ReinterpretF32 => {
@@ -2583,21 +2677,6 @@ impl<'a, M: Machine> FuncGen<'a, M> {
 
                 let cond = self.pop_value_released()?.0;
 
-                /* We might hit a situation where an Operator::If is missing an Operator::Else. In such a situation,
-                the result value just fallthrough from the If block inputs! However, we don't know the information upfront. */
-                if param_types.len() == return_types.len() {
-                    for (input, return_value) in self
-                        .value_stack
-                        .iter()
-                        .rev()
-                        .take(param_types.len())
-                        .zip(self.value_stack.iter().rev().skip(param_types.len()))
-                    {
-                        self.machine
-                            .emit_relaxed_mov(Size::S64, input.0, return_value.0)?;
-                    }
-                }
-
                 let frame = ControlFrame {
                     state: ControlState::If {
                         label_else,
@@ -2624,54 +2703,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                     label_else,
                 )?;
             }
-            Operator::Else => {
-                let frame = self.control_stack.last().unwrap();
-
-                if !was_unreachable && !frame.return_types.is_empty() {
-                    self.emit_return_values(
-                        frame.value_stack_depth_after(),
-                        frame.return_types.len(),
-                    )?;
-                }
-
-                let frame = &self.control_stack.last_mut().unwrap();
-                let locs = self
-                    .value_stack
-                    .drain(frame.value_stack_depth_after()..)
-                    .collect_vec();
-                self.release_locations(&locs)?;
-                let frame = &mut self.control_stack.last_mut().unwrap();
-
-                // The Else block must be provided the very same inputs as the previous If block had,
-                // and so we need to copy the already consumed stack values.
-                let ControlState::If {
-                    label_else,
-                    ref inputs,
-                } = frame.state
-                else {
-                    panic!("Operator::Else must be connected to Operator::If statement");
-                };
-                for (input, _) in inputs {
-                    match input {
-                        Location::GPR(x) => {
-                            self.machine.reserve_gpr(*x);
-                        }
-                        Location::SIMD(x) => {
-                            self.machine.reserve_simd(*x);
-                        }
-                        Location::Memory(reg, _) => {
-                            debug_assert_eq!(reg, &self.machine.local_pointer());
-                            self.stack_offset += 8;
-                        }
-                        _ => {}
-                    }
-                }
-                self.value_stack.extend(inputs);
-
-                self.machine.jmp_unconditional(frame.label)?;
-                self.machine.emit_label(label_else)?;
-                frame.state = ControlState::Else;
-            }
+            Operator::Else => self.emit_if_block_end(was_unreachable)?,
             // `TypedSelect` must be used for extern refs so ref counting should
             // be done with TypedSelect. But otherwise they're the same.
             Operator::TypedSelect { .. } | Operator::Select => {
@@ -2750,8 +2782,15 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                     .drain((self.value_stack.len() - params_count)..)
                     .collect_vec();
                 for (param, phi_param) in params.iter().rev().zip(self.value_stack.iter().rev()) {
-                    self.machine
-                        .emit_relaxed_mov(Size::S64, param.0, phi_param.0)?;
+                    if let Some(canonicalize_size) = param.1.to_size()
+                        && self.config.enable_nan_canonicalization
+                    {
+                        self.machine
+                            .canonicalize_nan(canonicalize_size, param.0, phi_param.0)?;
+                    } else {
+                        self.machine
+                            .emit_relaxed_mov(Size::S64, param.0, phi_param.0)?;
+                    }
                 }
                 self.release_locations(&params)?;
 
@@ -3764,6 +3803,15 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                 self.pop_value_released()?;
             }
             Operator::End => {
+                // ControlState::If is reached iff we've got an if with implicit (missing) Operator::Else that
+                // just returns (propagates) the input values (note IF can have zero input values).
+                let frame = &self.control_stack.last().unwrap();
+                if matches!(frame.state, ControlState::If { .. }) {
+                    self.emit_if_block_end(was_unreachable)?;
+                    // The implicit false arm is reachable even if the true arm
+                    // branched or trapped. End must emit its results and cleanup.
+                    was_unreachable = false;
+                }
                 let frame = self.control_stack.pop().unwrap();
 
                 if !was_unreachable && !frame.return_types.is_empty() {
@@ -3787,19 +3835,15 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                     }
                     self.machine.emit_ret()?;
                 } else {
-                    let released = &self.value_stack.clone()[frame.value_stack_depth_after()..];
-                    self.release_locations(released)?;
-                    self.value_stack.truncate(frame.value_stack_depth_after());
+                    let released = self.value_stack.split_off(frame.value_stack_depth_after());
+                    self.release_locations(&released)?;
 
                     if !matches!(frame.state, ControlState::Loop) {
                         self.machine.emit_label(frame.label)?;
                     }
 
-                    if let ControlState::If { label_else, .. } = frame.state {
-                        self.machine.emit_label(label_else)?;
-                    }
-
-                    // At this point the return values are properly sitting in the value_stack and are properly canonicalized.
+                    // At this point the return values are properly sitting in the value_stack and
+                    // are properly canonicalized.
                 }
             }
             Operator::AtomicFence => {
