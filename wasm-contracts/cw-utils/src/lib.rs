@@ -9,7 +9,7 @@ a second contract, not "because we might need it"
 mod balance;
 mod event;
 mod expiration;
-mod migrate;
+pub mod migrate;
 mod pagination;
 mod parse_reply;
 mod payment;

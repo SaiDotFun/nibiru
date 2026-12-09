@@ -17,10 +17,13 @@ use cw3::{
 use cw3_fixed_multisig::state::{next_id, BALLOTS, PROPOSALS};
 use cw4::{Cw4Contract, MemberChangedHookMsg, MemberDiff};
 use cw_storage_plus::Bound;
+use cw_utils::migrate::ensure_older_version;
 use cw_utils::{maybe_addr, Expiration, Threshold, ThresholdResponse};
 
 use crate::error::ContractError;
-use crate::msg::{ConfigResponse, ExecuteMsg, InstantiateMsg, QueryMsg};
+use crate::msg::{
+    ConfigResponse, ExecuteMsg, InstantiateMsg, MigrateMsg, QueryMsg,
+};
 use crate::state::{Config, CONFIG, REJECT_THRESHOLD};
 
 // version info for migration info
@@ -70,6 +73,25 @@ pub fn instantiate(
     REJECT_THRESHOLD.save(deps.storage, &reject_threshold)?;
 
     Ok(Response::default())
+}
+
+#[cfg_attr(not(feature = "library"), entry_point)]
+pub fn migrate(
+    deps: DepsMut,
+    _env: Env,
+    msg: MigrateMsg,
+) -> Result<Response, ContractError> {
+    ensure_older_version(deps.storage, CONTRACT_NAME, CONTRACT_VERSION)?;
+    let cfg = CONFIG.load(deps.storage)?;
+    let total_weight = cfg.group_addr.total_weight(&deps.querier)?;
+    Threshold::AbsoluteCount {
+        weight: msg.reject_threshold,
+    }
+    .validate(total_weight)?;
+
+    REJECT_THRESHOLD.save(deps.storage, &msg.reject_threshold)?;
+    set_contract_version(deps.storage, CONTRACT_NAME, CONTRACT_VERSION)?;
+    Ok(Response::new())
 }
 
 #[cfg_attr(not(feature = "library"), entry_point)]

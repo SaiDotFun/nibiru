@@ -22,6 +22,12 @@ pub struct InstantiateMsg {
     pub proposal_deposit: Option<UncheckedDepositInfo>,
 }
 
+#[cw_serde]
+pub struct MigrateMsg {
+    /// Absolute no weight required to reject a proposal.
+    pub reject_threshold: u64,
+}
+
 // TODO: add some T variants? Maybe good enough as fixed Empty for now
 #[cw_serde]
 pub enum ExecuteMsg {

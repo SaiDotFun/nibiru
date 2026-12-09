@@ -5,15 +5,48 @@ use semver::Version;
 /// This function not only validates that the right contract and version can be migrated, but also
 /// updates the contract version from the original (stored) version to the new version.
 /// It returns the original version for the convenience of doing external checks.
-#[deprecated(note = "Use cw2::ensure_from_older_version, which is an equivalent of this function.")]
+#[deprecated(
+    note = "Use cw2::ensure_from_older_version, which is an equivalent of this function."
+)]
 pub fn ensure_from_older_version(
     storage: &mut dyn Storage,
     name: &str,
     new_version: &str,
 ) -> StdResult<Version> {
+    let (storage_version, version) =
+        migration_versions(storage, name, new_version)?;
+    if storage_version < version {
+        set_contract_version(storage, name, new_version)?;
+    }
+    Ok(storage_version)
+}
+
+/// Checks the CW2 contract name and requires a strictly older version.
+/// The caller can perform more checks before updating storage.
+pub fn ensure_older_version(
+    storage: &dyn Storage,
+    name: &str,
+    new_version: &str,
+) -> StdResult<Version> {
+    let (storage_version, version) =
+        migration_versions(storage, name, new_version)?;
+    if storage_version == version {
+        return Err(StdError::generic_err(format!(
+            "Cannot migrate from the same version ({storage_version})"
+        )));
+    }
+    Ok(storage_version)
+}
+
+fn migration_versions(
+    storage: &dyn Storage,
+    name: &str,
+    new_version: &str,
+) -> StdResult<(Version, Version)> {
     let version: Version = new_version.parse().map_err(from_semver)?;
     let stored = get_contract_version(storage)?;
-    let storage_version: Version = stored.version.parse().map_err(from_semver)?;
+    let storage_version: Version =
+        stored.version.parse().map_err(from_semver)?;
 
     if name != stored.contract {
         let msg = format!("Cannot migrate from {} to {}", stored.contract, name);
@@ -27,12 +60,7 @@ pub fn ensure_from_older_version(
         );
         return Err(StdError::generic_err(msg));
     }
-    if storage_version < version {
-        // we don't need to save anything if migrating from the same version
-        set_contract_version(storage, name, new_version)?;
-    }
-
-    Ok(storage_version)
+    Ok((storage_version, version))
 }
 
 fn from_semver(err: semver::Error) -> StdError {
@@ -58,7 +86,8 @@ mod tests {
         let mut storage = MockStorage::new();
         set_contract_version(&mut storage, "demo", "0.4.0").unwrap();
         // ensure this matches
-        let original_version = ensure_from_older_version(&mut storage, "demo", "0.4.2").unwrap();
+        let original_version =
+            ensure_from_older_version(&mut storage, "demo", "0.4.2").unwrap();
 
         // check the original version is returned
         assert_eq!(original_version.to_string(), "0.4.0".to_string());
@@ -74,7 +103,8 @@ mod tests {
         let mut storage = MockStorage::new();
         set_contract_version(&mut storage, "demo", "0.1.2").unwrap();
         // ensure this matches
-        let err = ensure_from_older_version(&mut storage, "cw20-base", "0.1.2").unwrap_err();
+        let err = ensure_from_older_version(&mut storage, "cw20-base", "0.1.2")
+            .unwrap_err();
         assert!(err.to_string().contains("cw20-base"), "{}", err);
         assert!(err.to_string().contains("demo"), "{}", err);
     }
@@ -84,7 +114,8 @@ mod tests {
         let mut storage = MockStorage::new();
         set_contract_version(&mut storage, "demo", "0.10.2").unwrap();
         // ensure this matches
-        let err = ensure_from_older_version(&mut storage, "demo", "0.9.7").unwrap_err();
+        let err = ensure_from_older_version(&mut storage, "demo", "0.9.7")
+            .unwrap_err();
         assert!(err.to_string().contains("0.10.2"), "{}", err);
         assert!(err.to_string().contains("0.9.7"), "{}", err);
     }
@@ -92,7 +123,8 @@ mod tests {
     #[test]
     fn errors_on_broken_version() {
         let mut storage = MockStorage::new();
-        let err = ensure_from_older_version(&mut storage, "demo", "0.a.7").unwrap_err();
+        let err = ensure_from_older_version(&mut storage, "demo", "0.a.7")
+            .unwrap_err();
         assert!(
             err.to_string().contains("unexpected character 'a'"),
             "{}",
