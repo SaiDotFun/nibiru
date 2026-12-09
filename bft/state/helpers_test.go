@@ -253,6 +253,8 @@ type testApp struct {
 	LastTime         time.Time
 	ValidatorUpdates []abci.ValidatorUpdate
 	AppHash          []byte
+	CommitWait       *abci.CommitWait
+	FinalizedHeader  *cmtproto.Header
 }
 
 var _ abci.Application = (*testApp)(nil)
@@ -261,6 +263,7 @@ func (app *testApp) FinalizeBlock(_ context.Context, req *abci.RequestFinalizeBl
 	app.CommitVotes = req.DecidedLastCommit.Votes
 	app.Misbehavior = req.Misbehavior
 	app.LastTime = req.Time
+	app.FinalizedHeader = req.Header
 	txResults := make([]*abci.ExecTxResult, len(req.Txs))
 	for idx := range req.Txs {
 		txResults[idx] = &abci.ExecTxResult{
@@ -275,8 +278,9 @@ func (app *testApp) FinalizeBlock(_ context.Context, req *abci.RequestFinalizeBl
 				App: 1,
 			},
 		},
-		TxResults: txResults,
-		AppHash:   app.AppHash,
+		TxResults:           txResults,
+		AppHash:             app.AppHash,
+		NextBlockCommitWait: app.CommitWait,
 	}, nil
 }
 

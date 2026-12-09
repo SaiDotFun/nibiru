@@ -40,7 +40,7 @@ var (
 )
 
 func TestApplyBlock(t *testing.T) {
-	app := &testApp{}
+	app := &testApp{CommitWait: &abci.CommitWait{Milliseconds: 0}}
 	cc := proxy.NewLocalClientCreator(app)
 	proxyApp := proxy.NewAppConns(cc, proxy.NopMetrics())
 	err := proxyApp.Start()
@@ -75,6 +75,13 @@ func TestApplyBlock(t *testing.T) {
 
 	state, err = blockExec.ApplyBlock(state, blockID, block)
 	require.Nil(t, err)
+
+	require.Equal(t, block.Header.ToProto(), app.FinalizedHeader)
+	require.Equal(t, app.CommitWait, state.NextBlockCommitWait)
+	loaded, err := stateStore.Load()
+	require.NoError(t, err)
+	require.Equal(t, app.CommitWait, loaded.NextBlockCommitWait)
+	require.NotSame(t, state.NextBlockCommitWait, state.Copy().NextBlockCommitWait)
 
 	// TODO check state and mempool
 	assert.EqualValues(t, 1, state.Version.Consensus.App, "App version wasn't updated")

@@ -1,6 +1,7 @@
 package state
 
 import (
+	"bytes"
 	"fmt"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
@@ -23,4 +24,18 @@ func copyCommitWait(wait *abci.CommitWait) *abci.CommitWait {
 		return nil
 	}
 	return &abci.CommitWait{Milliseconds: wait.Milliseconds}
+}
+
+// RestoreCommitWait accepts committed app metadata after a legacy upgrade or
+// state sync. The queried height and hash must match the consensus state.
+func (state *State) RestoreCommitWait(info *abci.ResponseInfo) (bool, error) {
+	if state.NextBlockCommitWait != nil || info.NextBlockCommitWait == nil ||
+		info.LastBlockHeight != state.LastBlockHeight || !bytes.Equal(info.LastBlockAppHash, state.AppHash) {
+		return false, nil
+	}
+	if err := ValidateCommitWait(info.NextBlockCommitWait); err != nil {
+		return false, err
+	}
+	state.NextBlockCommitWait = copyCommitWait(info.NextBlockCommitWait)
+	return true, nil
 }

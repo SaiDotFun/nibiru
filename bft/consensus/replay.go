@@ -305,14 +305,10 @@ func (h *Handshaker) restoreCommitWait(ctx context.Context, proxyApp proxy.AppCo
 			return err
 		}
 	}
-	wait := info.NextBlockCommitWait
-	if wait == nil || info.LastBlockHeight != state.LastBlockHeight || !bytes.Equal(info.LastBlockAppHash, state.AppHash) {
-		return nil
-	}
-	if err := sm.ValidateCommitWait(wait); err != nil {
+	changed, err := state.RestoreCommitWait(info)
+	if err != nil || !changed {
 		return err
 	}
-	state.NextBlockCommitWait = wait
 	return h.stateStore.Save(state)
 }
 
