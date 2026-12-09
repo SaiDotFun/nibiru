@@ -305,7 +305,7 @@ func testListenBlock(t *testing.T) {
 	require.Nil(t, err)
 
 	metadata := types.BlockMetadata{
-		RequestBeginBlock:  &testBeginBlockReq,
+		RequestBeginBlock:  &types.StreamBeginBlockRequest{Hash: testBeginBlockReq.Hash, Header: testBeginBlockReq.Header, ByzantineValidators: testBeginBlockReq.ByzantineValidators},
 		ResponseBeginBlock: &testBeginBlockRes,
 		RequestEndBlock:    &testEndBlockReq,
 		ResponseEndBlock:   &testEndBlockRes,
