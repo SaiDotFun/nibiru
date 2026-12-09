@@ -16,7 +16,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/libs/bytes"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
-	cmtrpc "github.com/NibiruChain/nibiru/v2/bft/rpc/client"
+	cmtrpcclient "github.com/NibiruChain/nibiru/v2/bft/rpc/client"
 	coretypes "github.com/NibiruChain/nibiru/v2/bft/rpc/core/types"
 
 	"cosmossdk.io/depinject"
@@ -38,7 +38,7 @@ type simulationNode struct {
 }
 
 func (node simulationNode) ABCIQueryWithOptions(
-	ctx context.Context, path string, data bytes.HexBytes, opts cmtrpc.ABCIQueryOptions,
+	ctx context.Context, path string, data bytes.HexBytes, opts cmtrpcclient.ABCIQueryOptions,
 ) (*coretypes.ResultABCIQuery, error) {
 	response, err := node.app.Query(ctx, &abci.RequestQuery{Path: path, Data: data, Height: opts.Height, Prove: opts.Prove})
 	if err != nil {
