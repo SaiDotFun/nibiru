@@ -205,10 +205,12 @@ func TestSyncer_SyncAny(t *testing.T) {
 	connSnapshot.On("ApplySnapshotChunk", mock.Anything, &abci.RequestApplySnapshotChunk{
 		Index: 2, Chunk: []byte{1, 1, 2},
 	}).Once().Return(&abci.ResponseApplySnapshotChunk{Result: abci.ResponseApplySnapshotChunk_ACCEPT}, nil)
-	connQuery.On("Info", mock.Anything, proxy.RequestInfo).Return(&abci.ResponseInfo{
-		AppVersion:       testAppVersion,
-		LastBlockHeight:  1,
-		LastBlockAppHash: []byte("app_hash"),
+	commitWait := &abci.CommitWait{Milliseconds: 0}
+	connQuery.On("Info", mock.Anything, proxy.RequestInfo).Once().Return(&abci.ResponseInfo{
+		AppVersion:          testAppVersion,
+		LastBlockHeight:     1,
+		LastBlockAppHash:    []byte("app_hash"),
+		NextBlockCommitWait: commitWait,
 	}, nil)
 
 	newState, lastCommit, err := syncer.SyncAny(0, func() {})
@@ -221,6 +223,7 @@ func TestSyncer_SyncAny(t *testing.T) {
 	chunkRequestsMtx.Unlock()
 
 	expectState := state
+	expectState.NextBlockCommitWait = commitWait
 
 	assert.Equal(t, expectState, newState)
 	assert.Equal(t, commit, lastCommit)
@@ -676,7 +679,12 @@ func TestSyncer_verifyApp(t *testing.T) {
 			syncer := newSyncer(*cfg, log.NewNopLogger(), connSnapshot, connQuery, stateProvider, "")
 
 			connQuery.On("Info", mock.Anything, proxy.RequestInfo).Return(tc.response, tc.err)
-			err := syncer.verifyApp(s, appVersion)
+			resp, err := syncer.verifyApp(s, appVersion)
+			if tc.expectErr == nil {
+				require.Same(t, tc.response, resp)
+			} else {
+				require.Nil(t, resp)
+			}
 			unwrapped := errors.Unwrap(err)
 			if unwrapped != nil {
 				err = unwrapped

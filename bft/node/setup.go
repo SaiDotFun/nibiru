@@ -500,7 +500,6 @@ func startStateSync(
 	config *cfg.StateSyncConfig,
 	stateStore sm.Store,
 	blockStore *store.BlockStore,
-	queryApp proxy.AppConnQuery,
 	state sm.State,
 ) error {
 	ssR.Logger.Info("Starting state sync")
@@ -526,17 +525,6 @@ func startStateSync(
 		state, commit, err := ssR.Sync(stateProvider, config.DiscoveryTime)
 		if err != nil {
 			ssR.Logger.Error("State sync failed", "err", err)
-			return
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		info, infoErr := queryApp.Info(ctx, proxy.RequestInfo)
-		cancel()
-		if infoErr != nil {
-			ssR.Logger.Error("Failed to query commit wait after state sync", "err", infoErr)
-			return
-		}
-		if _, err := state.RestoreCommitWait(info); err != nil {
-			ssR.Logger.Error("Invalid commit wait after state sync", "err", err)
 			return
 		}
 		err = stateStore.Bootstrap(state)

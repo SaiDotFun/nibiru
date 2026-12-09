@@ -311,9 +311,12 @@ func (s *syncer) Sync(snapshot *snapshot, chunks *chunkQueue) (sm.State, *types.
 		return sm.State{}, nil, err
 	}
 
-	// Verify app and app version
-	if err := s.verifyApp(snapshot, state.Version.Consensus.App); err != nil {
+	info, err := s.verifyApp(snapshot, state.Version.Consensus.App)
+	if err != nil {
 		return sm.State{}, nil, err
+	}
+	if _, err := state.RestoreCommitWait(info); err != nil {
+		return sm.State{}, nil, fmt.Errorf("restore commit wait after state sync: %w", err)
 	}
 
 	// Done! 🎉
@@ -487,11 +490,11 @@ func (s *syncer) requestChunk(snapshot *snapshot, chunk uint32) {
 	})
 }
 
-// verifyApp verifies the sync, checking the app hash, last block height and app version
-func (s *syncer) verifyApp(snapshot *snapshot, appVersion uint64) error {
+// verifyApp checks the snapshot against the app and returns its verified Info.
+func (s *syncer) verifyApp(snapshot *snapshot, appVersion uint64) (*abci.ResponseInfo, error) {
 	resp, err := s.connQuery.Info(context.TODO(), proxy.RequestInfo)
 	if err != nil {
-		return fmt.Errorf("failed to query ABCI app for appHash: %w", err)
+		return nil, fmt.Errorf("failed to query ABCI app for appHash: %w", err)
 	}
 
 	// sanity check that the app version in the block matches the application's own record
@@ -499,14 +502,14 @@ func (s *syncer) verifyApp(snapshot *snapshot, appVersion uint64) error {
 	if resp.AppVersion != appVersion {
 		// An error here most likely means that the app hasn't inplemented state sync
 		// or the Info call correctly
-		return fmt.Errorf("app version mismatch. Expected: %d, got: %d",
+		return nil, fmt.Errorf("app version mismatch. Expected: %d, got: %d",
 			appVersion, resp.AppVersion)
 	}
 	if !bytes.Equal(snapshot.trustedAppHash, resp.LastBlockAppHash) {
 		s.logger.Error("appHash verification failed",
 			"expected", fmt.Sprintf("%X", snapshot.trustedAppHash),
 			"actual", fmt.Sprintf("%X", resp.LastBlockAppHash))
-		return errVerifyFailed
+		return nil, errVerifyFailed
 	}
 	if uint64(resp.LastBlockHeight) != snapshot.Height {
 		s.logger.Error(
@@ -514,9 +517,9 @@ func (s *syncer) verifyApp(snapshot *snapshot, appVersion uint64) error {
 			"expected", snapshot.Height,
 			"actual", resp.LastBlockHeight,
 		)
-		return errVerifyFailed
+		return nil, errVerifyFailed
 	}
 
 	s.logger.Info("Verified ABCI app", "height", snapshot.Height, "appHash", log.NewLazySprintf("%X", snapshot.trustedAppHash))
-	return nil
+	return resp, nil
 }
