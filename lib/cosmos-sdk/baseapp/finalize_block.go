@@ -104,15 +104,15 @@ func (app *BaseApp) FinalizeBlock(_ context.Context, req *abci.RequestFinalizeBl
 		return nil, err
 	}
 
-	// Direct CheckTx calls can bypass the consensus mempool. Return a retryable
-	// response until Commit rather than wait on another ABCI call.
-	app.checkTxMu.Lock()
+	// Direct CheckTx and simulation can bypass the consensus mempool. Close
+	// access to their shared state without waiting across ABCI calls.
+	app.checkStateMu.Lock()
 	if app.pendingABCICommit {
-		app.checkTxMu.Unlock()
+		app.checkStateMu.Unlock()
 		return nil, fmt.Errorf("cannot finalize block at height %d while a commit is pending", req.Height)
 	}
 	app.pendingABCICommit = true
-	app.checkTxMu.Unlock()
+	app.checkStateMu.Unlock()
 
 	begin := app.BeginBlock(sdk.RequestBeginBlock{
 		Hash: req.Hash, Header: header, LastCommitInfo: req.DecidedLastCommit, ByzantineValidators: req.Misbehavior,

@@ -49,7 +49,7 @@ const (
 
 // BaseApp reflects the ABCI application implementation.
 type BaseApp struct { //nolint: maligned
-	checkTxMu              sync.Mutex
+	checkStateMu           sync.Mutex
 	pendingABCICommit      bool
 	commitInfoMu           sync.RWMutex
 	commitWaitSource       func() (time.Duration, bool)
@@ -635,6 +635,15 @@ func (app *BaseApp) cacheTxContext(ctx sdk.Context, txBytes []byte) (sdk.Context
 // returned if the tx does not run out of gas and if all the messages are valid
 // and execute successfully. An error is returned otherwise.
 func (app *BaseApp) runTx(mode runTxMode, txBytes []byte) (gInfo sdk.GasInfo, result *sdk.Result, anteEvents []abci.Event, priority int64, err error) {
+	switch mode {
+	case runTxModeCheck, runTxModeReCheck, runTxModeSimulate:
+		app.checkStateMu.Lock()
+		defer app.checkStateMu.Unlock()
+		if app.pendingABCICommit {
+			return gInfo, nil, nil, 0, sdkerrors.ErrConflict.Wrap("block execution is awaiting commit, retry the transaction check")
+		}
+	}
+
 	var msgs []sdk.Msg
 	if mode == runTxModeDeliver && telemetry.ExecutionMetricsEnabled() {
 		start := time.Now()
