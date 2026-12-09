@@ -1,6 +1,7 @@
 package mock
 
 import (
+	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"math/rand"
 	"testing"
 	"time"
@@ -59,15 +60,15 @@ func TestDeliverTx(t *testing.T) {
 	tx := NewTx(key, value, randomAccounts[0].Address)
 	txBytes := tx.GetSignBytes()
 
-	app.BeginBlock(abci.RequestBeginBlock{Header: tmproto.Header{
+	app.BeginBlock(sdk.RequestBeginBlock{Header: tmproto.Header{
 		AppHash: []byte("apphash"),
 		Height:  1,
 	}})
 
-	dres := app.DeliverTx(abci.RequestDeliverTx{Tx: txBytes})
+	dres := app.DeliverTx(sdk.RequestDeliverTx{Tx: txBytes})
 	require.Equal(t, uint32(0), dres.Code, dres.Log)
 
-	app.EndBlock(abci.RequestEndBlock{})
+	app.EndBlock(sdk.RequestEndBlock{})
 
 	cres := app.Commit()
 	require.NotEmpty(t, cres.Data)

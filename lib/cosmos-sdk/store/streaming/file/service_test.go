@@ -30,7 +30,7 @@ var (
 
 	// test abci message types
 	mockHash          = []byte{1, 2, 3, 4, 5, 6, 7, 8, 9}
-	testBeginBlockReq = abci.RequestBeginBlock{
+	testBeginBlockReq = sdk.RequestBeginBlock{
 		Header: tmproto.Header{
 			Height: 1,
 		},
@@ -41,7 +41,7 @@ var (
 			Votes: []abci.VoteInfo{},
 		},
 	}
-	testBeginBlockRes = abci.ResponseBeginBlock{
+	testBeginBlockRes = sdk.ResponseBeginBlock{
 		Events: []abci.Event{
 			{
 				Type: "testEventType1",
@@ -51,28 +51,28 @@ var (
 			},
 		},
 	}
-	testEndBlockReq = abci.RequestEndBlock{
+	testEndBlockReq = sdk.RequestEndBlock{
 		Height: 1,
 	}
-	testEndBlockRes = abci.ResponseEndBlock{
+	testEndBlockRes = sdk.ResponseEndBlock{
 		Events:                []abci.Event{},
 		ConsensusParamUpdates: &tmproto.ConsensusParams{},
 		ValidatorUpdates:      []abci.ValidatorUpdate{},
 	}
-	testCommitRes = abci.ResponseCommit{
+	testCommitRes = sdk.ResponseCommit{
 		Data:         []byte{1},
 		RetainHeight: 0,
 	}
 	mockTxBytes1      = []byte{9, 8, 7, 6, 5, 4, 3, 2, 1}
-	testDeliverTxReq1 = abci.RequestDeliverTx{
+	testDeliverTxReq1 = sdk.RequestDeliverTx{
 		Tx: mockTxBytes1,
 	}
 	mockTxBytes2      = []byte{8, 7, 6, 5, 4, 3, 2}
-	testDeliverTxReq2 = abci.RequestDeliverTx{
+	testDeliverTxReq2 = sdk.RequestDeliverTx{
 		Tx: mockTxBytes2,
 	}
 	mockTxResponseData1 = []byte{1, 3, 5, 7, 9}
-	testDeliverTxRes1   = abci.ResponseDeliverTx{
+	testDeliverTxRes1   = abci.ExecTxResult{
 		Events:    []abci.Event{},
 		Code:      1,
 		Codespace: "mockCodeSpace",
@@ -83,7 +83,7 @@ var (
 		Log:       "mockLog",
 	}
 	mockTxResponseData2 = []byte{1, 3, 5, 7, 9}
-	testDeliverTxRes2   = abci.ResponseDeliverTx{
+	testDeliverTxRes2   = abci.ExecTxResult{
 		Events:    []abci.Event{},
 		Code:      1,
 		Codespace: "mockCodeSpace",

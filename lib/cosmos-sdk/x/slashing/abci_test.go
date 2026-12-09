@@ -60,7 +60,7 @@ func TestBeginBlocker(t *testing.T) {
 	}
 
 	// mark the validator as having signed
-	req := abci.RequestBeginBlock{
+	req := sdk.RequestBeginBlock{
 		LastCommitInfo: abci.CommitInfo{
 			Votes: []abci.VoteInfo{{
 				Validator:       val,
@@ -83,7 +83,7 @@ func TestBeginBlocker(t *testing.T) {
 	// for 1000 blocks, mark the validator as having signed
 	for ; height < slashingKeeper.SignedBlocksWindow(ctx); height++ {
 		ctx = ctx.WithBlockHeight(height)
-		req = abci.RequestBeginBlock{
+		req = sdk.RequestBeginBlock{
 			LastCommitInfo: abci.CommitInfo{
 				Votes: []abci.VoteInfo{{
 					Validator:       val,
@@ -98,7 +98,7 @@ func TestBeginBlocker(t *testing.T) {
 	// for 500 blocks, mark the validator as having not signed
 	for ; height < ((slashingKeeper.SignedBlocksWindow(ctx) * 2) - slashingKeeper.MinSignedPerWindow(ctx) + 1); height++ {
 		ctx = ctx.WithBlockHeight(height)
-		req = abci.RequestBeginBlock{
+		req = sdk.RequestBeginBlock{
 			LastCommitInfo: abci.CommitInfo{
 				Votes: []abci.VoteInfo{{
 					Validator:       val,

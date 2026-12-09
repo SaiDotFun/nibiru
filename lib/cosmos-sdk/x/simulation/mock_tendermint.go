@@ -2,6 +2,7 @@ package simulation
 
 import (
 	"fmt"
+	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"math/rand"
 	"sort"
 	"testing"
@@ -118,9 +119,9 @@ func RandomRequestBeginBlock(r *rand.Rand, params Params,
 	validators mockValidators, pastTimes []time.Time,
 	pastVoteInfos [][]abci.VoteInfo,
 	event func(route, op, evResult string), header tmproto.Header,
-) abci.RequestBeginBlock {
+) sdk.RequestBeginBlock {
 	if len(validators) == 0 {
-		return abci.RequestBeginBlock{
+		return sdk.RequestBeginBlock{
 			Header: header,
 		}
 	}
@@ -165,7 +166,7 @@ func RandomRequestBeginBlock(r *rand.Rand, params Params,
 
 	// return if no past times
 	if len(pastTimes) == 0 {
-		return abci.RequestBeginBlock{
+		return sdk.RequestBeginBlock{
 			Header: header,
 			LastCommitInfo: abci.CommitInfo{
 				Votes: voteInfos,
@@ -208,7 +209,7 @@ func RandomRequestBeginBlock(r *rand.Rand, params Params,
 		event("begin_block", "evidence", "ok")
 	}
 
-	return abci.RequestBeginBlock{
+	return sdk.RequestBeginBlock{
 		Header: header,
 		LastCommitInfo: abci.CommitInfo{
 			Votes: voteInfos,

@@ -36,7 +36,11 @@ import (
 var DefaultTestingAppInit = SetupTestingApp
 
 type TestingApp interface {
-	abci.Application
+	InitChain(abci.RequestInitChain) abci.ResponseInitChain
+	BeginBlock(sdk.RequestBeginBlock) sdk.ResponseBeginBlock
+	DeliverTx(sdk.RequestDeliverTx) abci.ExecTxResult
+	EndBlock(sdk.RequestEndBlock) sdk.ResponseEndBlock
+	Commit() sdk.ResponseCommit
 
 	// ibc-go additions
 	GetBaseApp() *baseapp.BaseApp
@@ -150,7 +154,7 @@ func SetupWithGenesisValSetAndConsensusParams(t *testing.T, consensusParams *tmp
 	// commit genesis changes
 	app.Commit()
 	app.BeginBlock(
-		abci.RequestBeginBlock{
+		sdk.RequestBeginBlock{
 			Header: tmproto.Header{
 				Version: tmprotoversion.Consensus{
 					App: consensusParams.Version.App,

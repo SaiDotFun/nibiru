@@ -83,7 +83,7 @@ func (c Context) BlockHeader() tmproto.Header {
 	return *msg
 }
 
-// HeaderHash returns a copy of the header hash obtained during abci.RequestBeginBlock
+// HeaderHash returns a copy of the header hash obtained during RequestBeginBlock
 func (c Context) HeaderHash() tmbytes.HexBytes {
 	hash := make([]byte, len(c.headerHash))
 	copy(hash, c.headerHash)

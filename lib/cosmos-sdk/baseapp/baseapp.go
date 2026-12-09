@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	dbm "github.com/cometbft/cometbft-db"
@@ -46,10 +47,11 @@ const (
 	runTxProcessProposal                  // Process a TM block proposal
 )
 
-var _ abci.Application = (*BaseApp)(nil)
-
 // BaseApp reflects the ABCI application implementation.
 type BaseApp struct { //nolint: maligned
+	commitInfoMu           sync.RWMutex
+	commitWaitSource       func() (time.Duration, bool)
+	committedNextBlockWait *abci.CommitWait
 	// initialized on creation
 	logger            log.Logger
 	name              string               // application name from abci.Info
@@ -508,7 +510,7 @@ func (app *BaseApp) GetMaximumBlockGas(ctx sdk.Context) uint64 {
 	}
 }
 
-func (app *BaseApp) validateHeight(req abci.RequestBeginBlock) error {
+func (app *BaseApp) validateHeight(req sdk.RequestBeginBlock) error {
 	if req.Header.Height < 1 {
 		return fmt.Errorf("invalid height: %d", req.Header.Height)
 	}

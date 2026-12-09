@@ -1,7 +1,10 @@
 syntax = "proto3";
 package cosmos.base.store.v1beta1;
 
+import "gogoproto/gogo.proto";
 import "tendermint/abci/types.proto";
+import "tendermint/state/types.proto";
+import "tendermint/types/types.proto";
 
 option go_package = "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types";
 
@@ -17,18 +20,44 @@ message StoreKVPair {
   bytes value      = 4;
 }
 
+// RequestBeginBlock describes the SDK's internal begin-block phase. The
+// field numbers preserve the legacy file stream representation.
+message RequestBeginBlock {
+  bytes hash = 1;
+  tendermint.types.Header header = 2 [(gogoproto.nullable) = false];
+  tendermint.abci.CommitInfo last_commit_info = 3 [(gogoproto.nullable) = false];
+  repeated tendermint.abci.Misbehavior byzantine_validators = 4 [(gogoproto.nullable) = false];
+}
+
+// RequestDeliverTx contains the original transaction bytes for the file stream.
+message RequestDeliverTx {
+  bytes tx = 1;
+}
+
+// RequestEndBlock describes the SDK's internal end-block phase.
+message RequestEndBlock {
+  int64 height = 1;
+}
+
+// ResponseCommit records the app hash and retain height for the file stream.
+message ResponseCommit {
+  reserved 1;
+  bytes data = 2;
+  int64 retain_height = 3;
+}
+
 // BlockMetadata contains all the abci event data of a block
 // the file streamer dump them into files together with the state changes.
 message BlockMetadata {
   // DeliverTx encapulate deliver tx request and response.
   message DeliverTx {
-    tendermint.abci.RequestDeliverTx  request  = 1;
-    tendermint.abci.ResponseDeliverTx response = 2;
+    RequestDeliverTx  request  = 1;
+    tendermint.abci.ExecTxResult response = 2;
   }
-  tendermint.abci.RequestBeginBlock  request_begin_block  = 1;
-  tendermint.abci.ResponseBeginBlock response_begin_block = 2;
+  RequestBeginBlock  request_begin_block  = 1;
+  tendermint.state.ResponseBeginBlock response_begin_block = 2;
   repeated DeliverTx                 deliver_txs          = 3;
-  tendermint.abci.RequestEndBlock    request_end_block    = 4;
-  tendermint.abci.ResponseEndBlock   response_end_block   = 5;
-  tendermint.abci.ResponseCommit     response_commit      = 6;
+  RequestEndBlock    request_end_block    = 4;
+  tendermint.state.ResponseEndBlock   response_end_block   = 5;
+  ResponseCommit     response_commit      = 6;
 }

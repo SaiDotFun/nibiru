@@ -3,6 +3,7 @@ package ante_test
 import (
 	"context"
 	"fmt"
+	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"testing"
 	"time"
 
@@ -79,7 +80,7 @@ func TestAutomaticGasCoversGovernanceExecution(t *testing.T) {
 				proposal.Status = gov.StatusVotingPeriod
 				chain.GovKeeper.SetProposal(ctx, proposal)
 				chain.Commit()
-				chain.BeginBlock(abci.RequestBeginBlock{Header: tmproto.Header{Height: 2, Time: ctx.BlockTime(), ChainID: "gas-test"}})
+				chain.BeginBlock(sdk.RequestBeginBlock{Header: tmproto.Header{Height: 2, Time: ctx.BlockTime(), ChainID: "gas-test"}})
 				ctx = chain.GetContextForDeliverTx(nil)
 				require.True(t, chain.BankKeeper.GetBalance(ctx, chain.AccountKeeper.GetModuleAddress(authtypes.FeeCollectorName), "unibi").IsZero(), "BeginBlock drains prior fees")
 				acc := chain.AccountKeeper.GetAccount(ctx, addr)
@@ -101,7 +102,7 @@ func TestAutomaticGasCoversGovernanceExecution(t *testing.T) {
 				require.NoError(t, tx.Sign(f.WithGas(limit), "voter", built, true))
 				bz, err := config.TxEncoder()(built.GetTx())
 				require.NoError(t, err)
-				delivered := chain.DeliverTx(abci.RequestDeliverTx{Tx: bz})
+				delivered := chain.DeliverTx(sdk.RequestDeliverTx{Tx: bz})
 				require.True(t, delivered.IsOK(), "%+v", delivered)
 				require.LessOrEqual(t, uint64(delivered.GasUsed), limit)
 				require.Greater(t, uint64(delivered.GasUsed), res.GasInfo.GasUsed, "simulation omits counter costs")
@@ -120,7 +121,7 @@ func TestZeroGasEstimateRequiresExplicitLimit(t *testing.T) {
 	baseapp.SetChainID(deps.Ctx().ChainID())(deps.App.BaseApp)
 	header := deps.Ctx().BlockHeader()
 	header.ChainID = deps.Ctx().ChainID()
-	deps.App.BeginBlock(abci.RequestBeginBlock{Header: header})
+	deps.App.BeginBlock(sdk.RequestBeginBlock{Header: header})
 	require.NoError(t, testapp.FundAccount(deps.App.BankKeeper, deps.Ctx(), deps.Sender.NibiruAddr, unibi(1_000_000)))
 	assertions := new(suite.Suite)
 	assertions.SetT(t)
@@ -141,7 +142,7 @@ func TestZeroGasEstimateRequiresExplicitLimit(t *testing.T) {
 	chain.StoreConsensusParams(ctx, params)
 	baseapp.SetChainID(ctx.ChainID())(chain.BaseApp)
 	chain.Commit()
-	chain.BeginBlock(abci.RequestBeginBlock{Header: tmproto.Header{Height: 2, Time: ctx.BlockTime(), ChainID: ctx.ChainID()}})
+	chain.BeginBlock(sdk.RequestBeginBlock{Header: tmproto.Header{Height: 2, Time: ctx.BlockTime(), ChainID: ctx.ChainID()}})
 	ctx = chain.GetContextForDeliverTx(nil)
 	acc := chain.AccountKeeper.GetAccount(ctx, addr)
 	f := tx.Factory{}.WithTxConfig(config).WithKeybase(kb).WithFromName("gasless").WithChainID(ctx.ChainID()).
@@ -174,7 +175,7 @@ func TestZeroGasEstimateRequiresExplicitLimit(t *testing.T) {
 		check := chain.CheckTx(abci.RequestCheckTx{Tx: bz})
 		require.True(t, check.IsOK(), "%+v", check)
 		balanceBefore := chain.BankKeeper.GetBalance(ctx, addr, "unibi")
-		delivered := chain.DeliverTx(abci.RequestDeliverTx{Tx: bz})
+		delivered := chain.DeliverTx(sdk.RequestDeliverTx{Tx: bz})
 		require.True(t, delivered.IsOK(), "%+v", delivered)
 		require.Zero(t, delivered.GasUsed)
 		require.Equal(t, balanceBefore, chain.BankKeeper.GetBalance(ctx, addr, "unibi"), "the declared fee must remain uncharged for a zero-gas actor")

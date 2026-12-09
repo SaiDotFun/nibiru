@@ -20,30 +20,30 @@ import (
 // recordingListener records each ABCI listener call and the response it got.
 type recordingListener struct {
 	calls      []string
-	beginRes   abci.ResponseBeginBlock
-	deliverRes abci.ResponseDeliverTx
-	endRes     abci.ResponseEndBlock
+	beginRes   sdk.ResponseBeginBlock
+	deliverRes abci.ExecTxResult
+	endRes     sdk.ResponseEndBlock
 }
 
-func (l *recordingListener) ListenBeginBlock(_ context.Context, _ abci.RequestBeginBlock, res abci.ResponseBeginBlock) error {
+func (l *recordingListener) ListenBeginBlock(_ context.Context, _ sdk.RequestBeginBlock, res sdk.ResponseBeginBlock) error {
 	l.calls = append(l.calls, "begin")
 	l.beginRes = res
 	return nil
 }
 
-func (l *recordingListener) ListenDeliverTx(_ context.Context, _ abci.RequestDeliverTx, res abci.ResponseDeliverTx) error {
+func (l *recordingListener) ListenDeliverTx(_ context.Context, _ sdk.RequestDeliverTx, res abci.ExecTxResult) error {
 	l.calls = append(l.calls, "deliver")
 	l.deliverRes = res
 	return nil
 }
 
-func (l *recordingListener) ListenEndBlock(_ context.Context, _ abci.RequestEndBlock, res abci.ResponseEndBlock) error {
+func (l *recordingListener) ListenEndBlock(_ context.Context, _ sdk.RequestEndBlock, res sdk.ResponseEndBlock) error {
 	l.calls = append(l.calls, "end")
 	l.endRes = res
 	return nil
 }
 
-func (l *recordingListener) ListenCommit(context.Context, abci.ResponseCommit) error {
+func (l *recordingListener) ListenCommit(context.Context, sdk.ResponseCommit) error {
 	l.calls = append(l.calls, "commit")
 	return nil
 }
@@ -65,14 +65,14 @@ func TestABCI_ListenersSeeEachResponseOnce(t *testing.T) {
 	app.SetParamStore(&paramStore{db: dbm.NewMemDB()})
 	listener := &recordingListener{}
 	app.SetStreamingService(listener)
-	app.SetEndBlocker(func(sdk.Context, abci.RequestEndBlock) abci.ResponseEndBlock {
-		return abci.ResponseEndBlock{ValidatorUpdates: []abci.ValidatorUpdate{{Power: 7}}}
+	app.SetEndBlocker(func(sdk.Context, sdk.RequestEndBlock) sdk.ResponseEndBlock {
+		return sdk.ResponseEndBlock{ValidatorUpdates: []abci.ValidatorUpdate{{Power: 7}}}
 	})
 	app.InitChain(abci.RequestInitChain{ConsensusParams: &tmproto.ConsensusParams{}})
 
-	begin := app.BeginBlock(abci.RequestBeginBlock{Header: tmproto.Header{Height: 1}})
-	deliver := app.DeliverTx(abci.RequestDeliverTx{Tx: []byte("not a tx")})
-	end := app.EndBlock(abci.RequestEndBlock{Height: 1})
+	begin := app.BeginBlock(sdk.RequestBeginBlock{Header: tmproto.Header{Height: 1}})
+	deliver := app.DeliverTx(sdk.RequestDeliverTx{Tx: []byte("not a tx")})
+	end := app.EndBlock(sdk.RequestEndBlock{Height: 1})
 	app.Commit()
 
 	require.Equal(t, []string{"begin", "deliver", "end", "commit"}, listener.calls)
