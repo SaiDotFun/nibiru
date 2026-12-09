@@ -267,3 +267,8 @@ func (s *EIP55AddrSuite) TestUnmarshalAcceptsASCIIHexStrings() {
 		s.Equal(expected, got.Address)
 	})
 }
+
+func (s *EIP55AddrSuite) TestUnmarshalRejectsRawWasmAddress() {
+	var address eth.EIP55Addr
+	s.Require().Error(address.Unmarshal(make([]byte, 32)))
+}

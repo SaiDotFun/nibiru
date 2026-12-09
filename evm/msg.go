@@ -633,7 +633,7 @@ func (m *MsgConvertCoinToEvm) ValidateBasic() error {
 		if m.ToEthAddr.Address != (gethcommon.Address{}) {
 			return fmt.Errorf("error in MsgConvertCoinToEvm: multiple recipients")
 		}
-	} else if m.ToEthAddr.String() == "" || m.ToEthAddr.Size() == 0 {
+	} else if m.ToEthAddr.Address == (gethcommon.Address{}) {
 		return fmt.Errorf("error in MsgConvertCoinToEvm: empty to_eth_addr")
 	}
 	if err := m.BankCoin.Validate(); err != nil {
