@@ -11,6 +11,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/service"
 	"github.com/NibiruChain/nibiru/v2/bft/p2p"
+	"github.com/NibiruChain/nibiru/v2/bft/p2p/conn"
 	"github.com/NibiruChain/nibiru/v2/bft/p2p/pex"
 	tmp2p "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/p2p"
 	"github.com/NibiruChain/nibiru/v2/bft/version"
@@ -93,17 +94,15 @@ func (fp *fuzzPeer) IsOutbound() bool       { return false }
 func (fp *fuzzPeer) IsPersistent() bool     { return false }
 func (fp *fuzzPeer) CloseConn() error       { return nil }
 func (fp *fuzzPeer) NodeInfo() p2p.NodeInfo { return defaultNodeInfo }
-func (fp *fuzzPeer) Status() p2p.ConnectionStatus {
-	return p2p.ConnectionStatus{}
+func (fp *fuzzPeer) Status() conn.ConnectionStatus {
+	return conn.ConnectionStatus{}
 }
 func (fp *fuzzPeer) SocketAddr() *p2p.NetAddress {
 	return p2p.NewNetAddress(fp.ID(), fp.RemoteAddr())
 }
-func (fp *fuzzPeer) SendEnvelope(e p2p.Envelope) bool    { return true }
-func (fp *fuzzPeer) TrySendEnvelope(e p2p.Envelope) bool { return true }
-func (fp *fuzzPeer) Send(_ byte, _ []byte) bool          { return true }
-func (fp *fuzzPeer) TrySend(_ byte, _ []byte) bool       { return true }
-func (fp *fuzzPeer) Set(key string, value interface{})   { fp.m[key] = value }
-func (fp *fuzzPeer) Get(key string) interface{}          { return fp.m[key] }
-func (fp *fuzzPeer) GetRemovalFailed() bool              { return false }
-func (fp *fuzzPeer) SetRemovalFailed()                   {}
+func (fp *fuzzPeer) Send(p2p.Envelope) bool            { return true }
+func (fp *fuzzPeer) TrySend(p2p.Envelope) bool         { return true }
+func (fp *fuzzPeer) Set(key string, value interface{}) { fp.m[key] = value }
+func (fp *fuzzPeer) Get(key string) interface{}        { return fp.m[key] }
+func (fp *fuzzPeer) GetRemovalFailed() bool            { return false }
+func (fp *fuzzPeer) SetRemovalFailed()                 {}
