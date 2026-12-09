@@ -1090,6 +1090,11 @@ func (k *Keeper) TraceEthTxMsg(
 	if traceConfig == nil {
 		traceConfig = &evm.TraceConfig{}
 	}
+	if traceConfig.Timeout != "" {
+		if timeout, err = time.ParseDuration(traceConfig.Timeout); err != nil {
+			return nil, 0, grpcstatus.Errorf(grpccodes.InvalidArgument, "timeout value: %s", err.Error())
+		}
+	}
 
 	logConfig := logger.Config{
 		EnableMemory:     traceConfig.EnableMemory,
@@ -1134,13 +1139,6 @@ func (k *Keeper) TraceEthTxMsg(
 		)
 		if err != nil {
 			return nil, 0, grpcstatus.Error(grpccodes.Internal, err.Error())
-		}
-	}
-
-	// Define a meaningful timeout of a single transaction trace
-	if traceConfig.Timeout != "" {
-		if timeout, err = time.ParseDuration(traceConfig.Timeout); err != nil {
-			return nil, 0, grpcstatus.Errorf(grpccodes.InvalidArgument, "timeout value: %s", err.Error())
 		}
 	}
 
