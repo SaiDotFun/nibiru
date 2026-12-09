@@ -43,6 +43,11 @@ func (ts *Store) LastCommitID() (id types.CommitID) {
 	return
 }
 
+// WorkingHash implements Committer. A transient store has no hash.
+func (ts *Store) WorkingHash() []byte {
+	return []byte{}
+}
+
 // Implements Store.
 func (ts *Store) GetStoreType() types.StoreType {
 	return types.StoreTypeTransient
