@@ -1,9 +1,11 @@
 package state
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"strconv"
 
 	"github.com/cosmos/gogoproto/proto"
 
@@ -824,4 +826,29 @@ func int64ToBytes(i int64) []byte {
 	buf := make([]byte, binary.MaxVarintLen64)
 	n := binary.PutVarint(buf, i)
 	return buf[:n]
+}
+
+// FirstRetainedABCIHeight finds the lowest persisted height during event
+// index initialization. ABCI keys use decimal heights and sort lexically.
+func (store dbStore) FirstRetainedABCIHeight(ctx context.Context) (int64, error) {
+	prefix := []byte("abciResponsesKey:")
+	iter, err := dbm.IteratePrefix(store.db, prefix)
+	if err != nil {
+		return 0, err
+	}
+	defer iter.Close()
+	var first int64
+	for ; iter.Valid(); iter.Next() {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		height, err := strconv.ParseInt(string(iter.Key()[len(prefix):]), 10, 64)
+		if err != nil {
+			return 0, err
+		}
+		if height > 0 && (first == 0 || height < first) {
+			first = height
+		}
+	}
+	return first, iter.Error()
 }

@@ -30,6 +30,7 @@ import (
 	grpccore "github.com/NibiruChain/nibiru/v2/bft/rpc/grpc"
 	rpcserver "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/server"
 	sm "github.com/NibiruChain/nibiru/v2/bft/state"
+	"github.com/NibiruChain/nibiru/v2/bft/state/eventsearch"
 	"github.com/NibiruChain/nibiru/v2/bft/state/indexer"
 	"github.com/NibiruChain/nibiru/v2/bft/state/txindex"
 	"github.com/NibiruChain/nibiru/v2/bft/state/txindex/null"
@@ -61,27 +62,30 @@ type Node struct {
 	isListening bool
 
 	// services
-	eventBus          *types.EventBus // pub/sub for services
-	stateStore        sm.Store
-	blockStore        *store.BlockStore // store the blockchain to disk
-	bcReactor         p2p.Reactor       // for block-syncing
-	mempoolReactor    p2p.Reactor       // for gossipping transactions
-	mempool           mempl.Mempool
-	stateSync         bool                    // whether the node should state sync on startup
-	stateSyncReactor  *statesync.Reactor      // for hosting and restoring state sync snapshots
-	stateSyncProvider statesync.StateProvider // provides state data for bootstrapping a node
-	stateSyncGenesis  sm.State                // provides the genesis state for state sync
-	consensusState    *cs.State               // latest consensus state
-	consensusReactor  *cs.Reactor             // for participating in the consensus
-	pexReactor        *pex.Reactor            // for exchanging peer addresses
-	evidencePool      *evidence.Pool          // tracking evidence
-	proxyApp          proxy.AppConns          // connection to the application
-	rpcListeners      []net.Listener          // rpc servers
-	txIndexer         txindex.TxIndexer
-	blockIndexer      indexer.BlockIndexer
-	indexerService    *txindex.IndexerService
-	prometheusSrv     *http.Server
-	pprofSrv          *http.Server
+	eventBus              *types.EventBus // pub/sub for services
+	stateStore            sm.Store
+	blockStore            *store.BlockStore // store the blockchain to disk
+	bcReactor             p2p.Reactor       // for block-syncing
+	mempoolReactor        p2p.Reactor       // for gossipping transactions
+	mempool               mempl.Mempool
+	stateSync             bool                    // whether the node should state sync on startup
+	stateSyncReactor      *statesync.Reactor      // for hosting and restoring state sync snapshots
+	stateSyncProvider     statesync.StateProvider // provides state data for bootstrapping a node
+	stateSyncGenesis      sm.State                // provides the genesis state for state sync
+	consensusState        *cs.State               // latest consensus state
+	consensusReactor      *cs.Reactor             // for participating in the consensus
+	pexReactor            *pex.Reactor            // for exchanging peer addresses
+	evidencePool          *evidence.Pool          // tracking evidence
+	proxyApp              proxy.AppConns          // connection to the application
+	rpcListeners          []net.Listener          // rpc servers
+	txIndexer             txindex.TxIndexer
+	blockIndexer          indexer.BlockIndexer
+	indexerService        *txindex.IndexerService
+	eventSearch           *eventsearch.Store
+	stopEventSearch       func()
+	eventSearchDBProvider cfg.DBProvider
+	prometheusSrv         *http.Server
+	pprofSrv              *http.Server
 }
 
 // Option sets a parameter for the node.
@@ -486,23 +490,24 @@ func NewNodeWithContext(ctx context.Context,
 		nodeInfo:  nodeInfo,
 		nodeKey:   nodeKey,
 
-		stateStore:       stateStore,
-		blockStore:       blockStore,
-		bcReactor:        bcReactor,
-		mempoolReactor:   mempoolReactor,
-		mempool:          mempool,
-		consensusState:   consensusState,
-		consensusReactor: consensusReactor,
-		stateSyncReactor: stateSyncReactor,
-		stateSync:        stateSync,
-		stateSyncGenesis: state, // Shouldn't be necessary, but need a way to pass the genesis state
-		pexReactor:       pexReactor,
-		evidencePool:     evidencePool,
-		proxyApp:         proxyApp,
-		txIndexer:        txIndexer,
-		indexerService:   indexerService,
-		blockIndexer:     blockIndexer,
-		eventBus:         eventBus,
+		stateStore:            stateStore,
+		blockStore:            blockStore,
+		bcReactor:             bcReactor,
+		mempoolReactor:        mempoolReactor,
+		mempool:               mempool,
+		consensusState:        consensusState,
+		consensusReactor:      consensusReactor,
+		stateSyncReactor:      stateSyncReactor,
+		stateSync:             stateSync,
+		stateSyncGenesis:      state, // Shouldn't be necessary, but need a way to pass the genesis state
+		pexReactor:            pexReactor,
+		evidencePool:          evidencePool,
+		proxyApp:              proxyApp,
+		txIndexer:             txIndexer,
+		indexerService:        indexerService,
+		eventSearchDBProvider: dbProvider,
+		blockIndexer:          blockIndexer,
+		eventBus:              eventBus,
 	}
 	node.BaseService = *service.NewBaseService(logger, "Node", node)
 
@@ -514,7 +519,16 @@ func NewNodeWithContext(ctx context.Context,
 }
 
 // OnStart starts the Node. It implements service.Service.
-func (n *Node) OnStart() error {
+func (n *Node) OnStart() (startErr error) {
+	searchState, searchFirst, err := n.prepareEventSearch()
+	if err != nil {
+		n.Logger.Error("Event search unavailable", "err", err)
+	}
+	defer func() {
+		if startErr != nil {
+			n.closeEventSearch()
+		}
+	}()
 	now := cmttime.Now()
 	genTime := n.genesisDoc.GenesisTime
 	if genTime.After(now) {
@@ -578,7 +592,23 @@ func (n *Node) OnStart() error {
 		}
 	}
 
+	if n.eventSearch != nil {
+		n.stopEventSearch = startEventSearch(searchState, n.blockStore, n.eventSearch, searchFirst, n.Logger.With("module", "eventsearch"))
+	}
 	return nil
+}
+
+func (n *Node) closeEventSearch() {
+	if n.stopEventSearch != nil {
+		n.stopEventSearch()
+		n.stopEventSearch = nil
+	}
+	if n.eventSearch != nil {
+		if err := n.eventSearch.Close(); err != nil {
+			n.Logger.Error("Closing event search index", "err", err)
+		}
+		n.eventSearch = nil
+	}
 }
 
 // OnStop stops the Node. It implements service.Service.
@@ -632,6 +662,7 @@ func (n *Node) OnStop() {
 			n.Logger.Error("Pprof HTTP server Shutdown", "err", err)
 		}
 	}
+	n.closeEventSearch()
 	if n.blockStore != nil {
 		n.Logger.Info("Closing blockstore")
 		if err := n.blockStore.Close(); err != nil {
@@ -672,6 +703,7 @@ func (n *Node) ConfigureRPC() (*rpccore.Environment, error) {
 
 		GenDoc:           n.genesisDoc,
 		TxIndexer:        n.txIndexer,
+		EventIndex:       n.eventSearch,
 		BlockIndexer:     n.blockIndexer,
 		ConsensusReactor: n.consensusReactor,
 		EventBus:         n.eventBus,
