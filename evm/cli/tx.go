@@ -30,7 +30,7 @@ func GetTxCmd() *cobra.Command {
 	cmds := []*cobra.Command{
 		CmdCreateFunToken(),
 		CmdConvertCoinToEvm(),
-		CmdRegisterWasmAlias(),
+		CmdRegisterWasm20Alias(),
 		CmdConvertEvmToCoin(),
 	}
 	for _, cmd := range cmds {
@@ -98,7 +98,7 @@ func CmdCreateFunToken() *cobra.Command {
 // CmdConvertCoinToEvm broadcast MsgConvertCoinToEvm
 func CmdConvertCoinToEvm() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "convert-coin-to-evm [recipient] [coin] [flags]",
+		Use:   "convert-coin-to-evm [to_addr] [coin] [flags]",
 		Short: `Convert bank [coin] to its erc20 representation and send it to an EVM address or registered Wasm contract`,
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -111,7 +111,7 @@ func CmdConvertCoinToEvm() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			address, err := evm.ParseRecipient(args[0])
+			address, err := evm.ParseBech32Addr(args[0])
 			if err != nil {
 				return err
 			}
@@ -178,8 +178,8 @@ func CmdConvertEvmToCoin() *cobra.Command {
 	return cmd
 }
 
-// CmdRegisterWasmAlias registers or returns the alias of an existing Wasm contract.
-func CmdRegisterWasmAlias() *cobra.Command {
+// CmdRegisterWasm20Alias registers or returns the alias of an existing Wasm contract.
+func CmdRegisterWasm20Alias() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "register-wasm-alias [contract_address]",
 		Short: "Register an EVM alias for a Wasm contract",
@@ -189,7 +189,7 @@ func CmdRegisterWasmAlias() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			msg := &evm.MsgRegisterWasmAlias{Sender: ctx.GetFromAddress().String(), WasmAddress: args[0]}
+			msg := &evm.MsgRegisterWasm20Alias{Sender: ctx.GetFromAddress().String(), WasmAddr: args[0]}
 			return tx.GenerateOrBroadcastTxCLI(ctx, cmd.Flags(), msg)
 		},
 	}

@@ -36,14 +36,14 @@ service Msg {
   // ConvertEvmToCoin: Sends an ERC20 token with a valid "FunToken" mapping to
   // the given recipient address as a bank coin.
   rpc ConvertEvmToCoin(MsgConvertEvmToCoin) returns (MsgConvertEvmToCoinResponse);
-  // RegisterWasmAlias binds or returns the alias of a deployed Wasm contract.
-  rpc RegisterWasmAlias(MsgRegisterWasmAlias) returns (MsgRegisterWasmAliasResponse);
+  // RegisterWasm20Alias binds or returns the alias of a deployed Wasm contract.
+  rpc RegisterWasm20Alias(MsgRegisterWasm20Alias) returns (MsgRegisterWasm20AliasResponse);
 
-  // TransferWasmAliasERC20 transfers tokens from the signing Wasm contract's alias.
-  rpc TransferWasmAliasERC20(MsgTransferWasmAliasERC20) returns (MsgTransferWasmAliasERC20Response);
+  // Wasm20TransferERC20 transfers tokens from the signing Wasm contract's alias.
+  rpc Wasm20TransferERC20(MsgWasm20TransferERC20) returns (MsgWasm20TransferERC20Response);
 
-  // ApproveWasmAliasERC20 sets a token allowance for the signing Wasm contract's alias.
-  rpc ApproveWasmAliasERC20(MsgApproveWasmAliasERC20) returns (MsgApproveWasmAliasERC20Response);
+  // Wasm20ApproveERC20 sets a token allowance for the signing Wasm contract's alias.
+  rpc Wasm20ApproveERC20(MsgWasm20ApproveERC20) returns (MsgWasm20ApproveERC20Response);
 }
 
 // MsgEthereumTx encapsulates an Ethereum transaction as an SDK message.
@@ -325,34 +325,34 @@ message MsgConvertEvmToCoin {
 // MsgConvertEvmToCoinResponse confirms the conversion to bank coins.
 message MsgConvertEvmToCoinResponse {}
 
-// MsgRegisterWasmAlias requests a binding for a deployed Wasm contract.
-message MsgRegisterWasmAlias {
+// MsgRegisterWasm20Alias requests a binding for a deployed Wasm contract.
+message MsgRegisterWasm20Alias {
   string sender = 1;
-  string wasm_address = 2;
+  string wasm_addr = 2;
 }
-// MsgRegisterWasmAliasResponse returns the registered EVM address.
-message MsgRegisterWasmAliasResponse {
+// MsgRegisterWasm20AliasResponse returns the registered EVM address.
+message MsgRegisterWasm20AliasResponse {
   string alias = 1;
 }
 
-// MsgTransferWasmAliasERC20 transfers tokens owned by the signing contract.
-message MsgTransferWasmAliasERC20 {
+// MsgWasm20TransferERC20 transfers tokens owned by the signing contract.
+message MsgWasm20TransferERC20 {
   string sender = 1;
   string token = 2;
-  string recipient = 3;
+  string to_addr = 3;
   string amount = 4;
 }
 
-// MsgApproveWasmAliasERC20 sets an allowance for tokens owned by the signing contract.
-message MsgApproveWasmAliasERC20 {
+// MsgWasm20ApproveERC20 sets an allowance for tokens owned by the signing contract.
+message MsgWasm20ApproveERC20 {
   string sender = 1;
   string token = 2;
   string spender = 3;
   string amount = 4;
 }
 
-// MsgTransferWasmAliasERC20Response confirms the transfer.
-message MsgTransferWasmAliasERC20Response {}
+// MsgWasm20TransferERC20Response confirms the transfer.
+message MsgWasm20TransferERC20Response {}
 
-// MsgApproveWasmAliasERC20Response confirms the allowance update.
-message MsgApproveWasmAliasERC20Response {}
+// MsgWasm20ApproveERC20Response confirms the allowance update.
+message MsgWasm20ApproveERC20Response {}
