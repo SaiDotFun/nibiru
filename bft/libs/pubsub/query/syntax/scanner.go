@@ -83,6 +83,10 @@ func NewScanner(r io.Reader) *Scanner { return &Scanner{r: bufio.NewReader(r)} }
 // Next advances s to the next token in the input, or reports an error.  At the
 // end of input, Next returns io.EOF.
 func (s *Scanner) Next() error {
+	return s.next(false)
+}
+
+func (s *Scanner) next(wantTag bool) error {
 	s.buf.Reset()
 	s.pos = s.end
 	s.tok = TInvalid
@@ -96,6 +100,14 @@ func (s *Scanner) Next() error {
 		if unicode.IsSpace(ch) {
 			s.pos = s.end
 			continue // skip whitespace
+		}
+		if wantTag {
+			if !isTagRune(ch) {
+				return s.invalid(ch)
+			}
+			s.tok = TTag
+			s.buf.WriteRune(ch)
+			return s.scanWhile(isTagRune)
 		}
 		if '0' <= ch && ch <= '9' {
 			return s.scanNumber(ch)

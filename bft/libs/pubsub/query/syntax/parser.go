@@ -160,8 +160,8 @@ func (p *Parser) Parse() (Query, error) {
 // parseCond parses a conditional expression: tag OP value.
 func (p *Parser) parseCond() (Condition, error) {
 	var cond Condition
-	if err := p.require(TTag); err != nil {
-		return cond, err
+	if err := p.scanner.next(true); err != nil {
+		return cond, fmt.Errorf("offset %d: %w", p.scanner.Pos(), err)
 	}
 	cond.Tag = p.scanner.Text()
 	if err := p.require(TLeq, TGeq, TLt, TGt, TEq, TContains, TExists); err != nil {
