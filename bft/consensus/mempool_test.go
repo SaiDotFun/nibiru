@@ -65,9 +65,10 @@ func TestMempoolProgressAfterCreateEmptyBlocksInterval(t *testing.T) {
 	newBlockCh := subscribe(cs.eventBus, types.EventQueryNewBlock)
 	startTestRound(cs, cs.Height, cs.Round)
 
-	ensureNewEventOnChannel(newBlockCh)   // first block gets committed
-	ensureNoNewEventOnChannel(newBlockCh) // then we dont make a block ...
-	ensureNewEventOnChannel(newBlockCh)   // until the CreateEmptyBlocksInterval has passed
+	ensureNewEventOnChannel(newBlockCh)
+	// Height two's timer can start before this goroutine sees height one.
+	ensureNoNewEvent(newBlockCh, ensureTimeout/2, "block arrived before the empty-block interval")
+	ensureNewEventOnChannel(newBlockCh)
 }
 
 func TestMempoolProgressInHigherRound(t *testing.T) {
@@ -122,7 +123,9 @@ func TestMempoolTxConcurrentWithCommit(t *testing.T) {
 	cs := newStateWithConfigAndBlockStore(config, state, privVals[0], kvstore.NewInMemoryApplication(), blockDB)
 	err := stateStore.Save(state)
 	require.NoError(t, err)
-	newBlockEventsCh := subscribe(cs.eventBus, types.EventQueryNewBlockEvents)
+	// A buffered subscription can be canceled if two blocks arrive before
+	// the test reads the first one.
+	newBlockEventsCh := subscribeUnBuffered(cs.eventBus, types.EventQueryNewBlockEvents)
 
 	const numTxs int64 = 3000
 	go deliverTxsRange(t, cs, 0, int(numTxs))

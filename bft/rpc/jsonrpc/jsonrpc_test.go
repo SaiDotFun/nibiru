@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -29,17 +29,16 @@ import (
 
 // Client and Server should work over tcp or unix sockets
 const (
-	tcpAddr = "tcp://127.0.0.1:47768"
-
-	unixSocket = "/tmp/rpc_test.sock"
-	unixAddr   = "unix://" + unixSocket
-
 	websocketEndpoint = "/websocket/endpoint"
 
 	testVal = "acbd"
 )
 
-var ctx = context.Background()
+var (
+	tcpAddr  string
+	unixAddr string
+	ctx      = context.Background()
+)
 
 type ResultEcho struct {
 	Value string `json:"value"`
@@ -100,8 +99,17 @@ func EchoWithDefault(_ *types.Context, v *int) (*ResultEchoWithDefault, error) {
 }
 
 func TestMain(m *testing.M) {
+	socketDir, err := os.MkdirTemp("", "bft-jsonrpc-")
+	if err != nil {
+		panic(err)
+	}
+	unixAddr = "unix://" + filepath.Join(socketDir, "rpc.sock")
+
 	setup()
 	code := m.Run()
+	if err := os.RemoveAll(socketDir); err != nil {
+		panic(err)
+	}
 	os.Exit(code)
 }
 
@@ -123,15 +131,6 @@ var colorFn = func(keyvals ...interface{}) term.FgBgColor {
 func setup() {
 	logger := log.NewTMLoggerWithColorFn(log.NewSyncWriter(os.Stdout), colorFn)
 
-	cmd := exec.Command("rm", "-f", unixSocket)
-	err := cmd.Start()
-	if err != nil {
-		panic(err)
-	}
-	if err = cmd.Wait(); err != nil {
-		panic(err)
-	}
-
 	tcpLogger := logger.With("socket", "tcp")
 	mux := http.NewServeMux()
 	server.RegisterRPCFuncs(mux, Routes, tcpLogger)
@@ -139,10 +138,11 @@ func setup() {
 	wm.SetLogger(tcpLogger)
 	mux.HandleFunc(websocketEndpoint, wm.WebsocketHandler)
 	config := server.DefaultConfig()
-	listener1, err := server.Listen(tcpAddr, config.MaxOpenConnections)
+	listener1, err := server.Listen("tcp://127.0.0.1:0", config.MaxOpenConnections)
 	if err != nil {
 		panic(err)
 	}
+	tcpAddr = "tcp://" + listener1.Addr().String()
 	go func() {
 		if err := server.Serve(listener1, mux, tcpLogger, config); err != nil {
 			panic(err)
