@@ -155,12 +155,16 @@ func RandomRequestBeginBlock(r *rand.Rand, params Params,
 			panic(err)
 		}
 
+		flag := tmproto.BlockIDFlagAbsent
+		if signed {
+			flag = tmproto.BlockIDFlagCommit
+		}
 		voteInfos[i] = abci.VoteInfo{
 			Validator: abci.Validator{
 				Address: pubkey.Address(),
 				Power:   mVal.val.Power,
 			},
-			SignedLastBlock: signed,
+			BlockIdFlag: flag,
 		}
 	}
 

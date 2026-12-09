@@ -11,6 +11,7 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/bft/light"
 
+	"github.com/NibiruChain/nibiru/v2/bft/node"
 	"github.com/NibiruChain/nibiru/v2/bft/p2p"
 	pvm "github.com/NibiruChain/nibiru/v2/bft/privval"
 	cmtstore "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/store"

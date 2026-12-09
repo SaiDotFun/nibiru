@@ -63,8 +63,8 @@ func TestBeginBlocker(t *testing.T) {
 	req := sdk.RequestBeginBlock{
 		LastCommitInfo: abci.CommitInfo{
 			Votes: []abci.VoteInfo{{
-				Validator:       val,
-				SignedLastBlock: true,
+				Validator:   val,
+				BlockIdFlag: tmproto.BlockIDFlagCommit,
 			}},
 		},
 	}
@@ -86,8 +86,8 @@ func TestBeginBlocker(t *testing.T) {
 		req = sdk.RequestBeginBlock{
 			LastCommitInfo: abci.CommitInfo{
 				Votes: []abci.VoteInfo{{
-					Validator:       val,
-					SignedLastBlock: true,
+					Validator:   val,
+					BlockIdFlag: tmproto.BlockIDFlagCommit,
 				}},
 			},
 		}
@@ -101,8 +101,8 @@ func TestBeginBlocker(t *testing.T) {
 		req = sdk.RequestBeginBlock{
 			LastCommitInfo: abci.CommitInfo{
 				Votes: []abci.VoteInfo{{
-					Validator:       val,
-					SignedLastBlock: false,
+					Validator:   val,
+					BlockIdFlag: tmproto.BlockIDFlagAbsent,
 				}},
 			},
 		}
