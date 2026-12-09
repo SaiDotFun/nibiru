@@ -2,6 +2,7 @@
 package rpc
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 
@@ -43,7 +44,13 @@ func NewQueryClient(clientCtx client.Context) *QueryClient {
 // performed at one below this height (at the IAVL version) in order to obtain the correct merkle
 // proof. Proof queries at height less than or equal to 2 are not supported.
 // Issue: https://github.com/cosmos/cosmos-sdk/issues/6567
-func (QueryClient) GetProof(
+func (q QueryClient) GetProof(clientCtx client.Context, storeKey string, key []byte) ([]byte, *crypto.ProofOps, error) {
+	return q.GetProofContext(context.Background(), clientCtx, storeKey, key)
+}
+
+// GetProofContext performs a proof query with the caller's cancellation and deadline.
+func (QueryClient) GetProofContext(
+	ctx context.Context,
 	clientCtx client.Context, storeKey string, key []byte,
 ) ([]byte, *crypto.ProofOps, error) {
 	height := clientCtx.Height
@@ -65,7 +72,7 @@ func (QueryClient) GetProof(
 		Prove:  true,
 	}
 
-	abciRes, err := clientCtx.QueryABCI(abciReq)
+	abciRes, err := clientCtx.QueryABCIContext(ctx, abciReq)
 	if err != nil {
 		reqJsonMap := make(map[string]string)
 		reqJsonMap["path"] = abciReq.Path
