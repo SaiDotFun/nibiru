@@ -160,6 +160,10 @@ func (b *EventBus) PublishEventNewBlockHeader(data EventDataNewBlockHeader) erro
 	return b.Publish(EventNewBlockHeader, data)
 }
 
+func (b *EventBus) PublishEventNewBlockHeaderSlim(data EventDataNewBlockHeaderSlim) error {
+	return b.Publish(EventNewBlockHeaderSlim, data)
+}
+
 func (b *EventBus) PublishEventNewEvidence(evidence EventDataNewEvidence) error {
 	return b.Publish(EventNewEvidence, evidence)
 }
@@ -254,6 +258,10 @@ func (NopEventBus) PublishEventNewBlock(EventDataNewBlock) error {
 }
 
 func (NopEventBus) PublishEventNewBlockHeader(EventDataNewBlockHeader) error {
+	return nil
+}
+
+func (NopEventBus) PublishEventNewBlockHeaderSlim(EventDataNewBlockHeaderSlim) error {
 	return nil
 }
 
