@@ -41,13 +41,12 @@ func heightKey(height int64) ([]byte, error) {
 	)
 }
 
-func eventKey(compositeKey, typ, eventValue string, height int64, eventSeq int64) ([]byte, error) {
+func eventKey(compositeKey, eventValue string, height int64, eventSeq int64) ([]byte, error) {
 	return orderedcode.Append(
 		nil,
 		compositeKey,
 		eventValue,
 		height,
-		typ,
 		eventSeq,
 	)
 }
@@ -72,11 +71,11 @@ func parseValueFromPrimaryKey(key []byte) (string, error) {
 
 func parseValueFromEventKey(key []byte) (string, error) {
 	var (
-		compositeKey, typ, eventValue string
-		height                        int64
+		compositeKey, eventValue string
+		height                   int64
 	)
 
-	_, err := orderedcode.Parse(string(key), &compositeKey, &eventValue, &height, &typ)
+	_, err := orderedcode.Parse(string(key), &compositeKey, &eventValue, &height)
 	if err != nil {
 		return "", fmt.Errorf("failed to parse event key: %w", err)
 	}
@@ -86,27 +85,31 @@ func parseValueFromEventKey(key []byte) (string, error) {
 
 func parseEventSeqFromEventKey(key []byte) (int64, error) {
 	var (
-		compositeKey, typ, eventValue string
-		height                        int64
-		eventSeq                      int64
+		compositeKey, eventValue string
+		height, eventSeq         int64
 	)
-
-	remaining, err := orderedcode.Parse(string(key), &compositeKey, &eventValue, &height, &typ)
+	remaining, err := orderedcode.Parse(string(key), &compositeKey, &eventValue, &height)
 	if err != nil {
 		return 0, fmt.Errorf("failed to parse event key: %w", err)
 	}
 
-	// This is done to support previous versions that did not have event sequence in their key
-	if len(remaining) != 0 {
-		remaining, err = orderedcode.Parse(remaining, &eventSeq)
-		if err != nil {
-			return 0, fmt.Errorf("failed to parse event key: %w", err)
-		}
-		if len(remaining) != 0 {
-			return 0, fmt.Errorf("unexpected remainder in key: %s", remaining)
-		}
+	// ABCI v1 appended a phase name before the optional event sequence.
+	var phase string
+	if afterPhase, err := orderedcode.Parse(remaining, &phase); err == nil &&
+		(phase == "begin_block" || phase == "end_block") {
+		remaining = afterPhase
+	}
+	if len(remaining) == 0 {
+		return 0, nil
 	}
 
+	remaining, err = orderedcode.Parse(remaining, &eventSeq)
+	if err != nil {
+		return 0, fmt.Errorf("failed to parse event sequence: %w", err)
+	}
+	if len(remaining) != 0 {
+		return 0, fmt.Errorf("unexpected remainder in key: %s", remaining)
+	}
 	return eventSeq, nil
 }
 

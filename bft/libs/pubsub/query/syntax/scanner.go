@@ -106,7 +106,7 @@ func (s *Scanner) Next() error {
 		case '<', '>', '=':
 			return s.scanCompare(ch)
 		default:
-			if isTagRune(ch) {
+			if ch == '_' || ch == '/' || unicode.IsLetter(ch) || unicode.IsDigit(ch) {
 				return s.scanTagLike(ch)
 			}
 			return s.invalid(ch)
