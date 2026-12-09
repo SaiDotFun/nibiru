@@ -37,6 +37,7 @@ var DefaultTestingAppInit = SetupTestingApp
 
 type TestingApp interface {
 	InitChain(abci.RequestInitChain) abci.ResponseInitChain
+	Query(abci.RequestQuery) abci.ResponseQuery
 	BeginBlock(sdk.RequestBeginBlock) sdk.ResponseBeginBlock
 	DeliverTx(sdk.RequestDeliverTx) abci.ExecTxResult
 	EndBlock(sdk.RequestEndBlock) sdk.ResponseEndBlock
