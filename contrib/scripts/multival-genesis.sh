@@ -73,26 +73,26 @@ main() {
   local i home node_ids=() val_addrs=()
   for ((i = 0; i < MULTIVAL_N; i++)); do
     home="$(val_home "$i")"
-    nibid init "val-$i" --chain-id "$CHAIN_ID" --home "$home" >/dev/null 2>&1
-    nibid keys add validator --keyring-backend test --home "$home" \
+    nibiru init "val-$i" --chain-id "$CHAIN_ID" --home "$home" >/dev/null 2>&1
+    nibiru keys add validator --keyring-backend test --home "$home" \
       --output json >/dev/null 2>&1
-    val_addrs+=("$(nibid keys show validator -a --keyring-backend test --home "$home")")
-    node_ids+=("$(nibid tendermint show-node-id --home "$home")")
+    val_addrs+=("$(nibiru keys show validator -a --keyring-backend test --home "$home")")
+    node_ids+=("$(nibiru tendermint show-node-id --home "$home")")
   done
 
   # Load accounts: one bank sender and one Wasm sender per validator.
   local load_home="$NET_DIR/load" load_addrs=()
   for ((i = 0; i < MULTIVAL_N; i++)); do
     for kind in bank wasm; do
-      nibid keys add "$kind-$i" --keyring-backend test --home "$load_home" \
+      nibiru keys add "$kind-$i" --keyring-backend test --home "$load_home" \
         --output json >/dev/null 2>&1
-      load_addrs+=("$(nibid keys show "$kind-$i" -a --keyring-backend test --home "$load_home")")
+      load_addrs+=("$(nibiru keys show "$kind-$i" -a --keyring-backend test --home "$load_home")")
     done
   done
 
   local evm_addr
   for evm_addr in $EVM_LOAD_ADDRS; do
-    load_addrs+=("$(nibid debug addr "${evm_addr#0x}" | awk '/^Bech32 Acc:/ {print $3}')")
+    load_addrs+=("$(nibiru debug addr "${evm_addr#0x}" | awk '/^Bech32 Acc:/ {print $3}')")
   done
 
   # Validator 0 builds the genesis. Every account goes in before any gentx.
@@ -100,7 +100,7 @@ main() {
   home0="$(val_home 0)"
   genesis0="$home0/config/genesis.json"
   for addr in "${val_addrs[@]}" "${load_addrs[@]}"; do
-    nibid genesis add-genesis-account "$addr" "$FUNDS" --home "$home0"
+    nibiru genesis add-genesis-account "$addr" "$FUNDS" --home "$home0"
   done
   set_genesis ".app_state.sudo.sudoers.root = \"${val_addrs[0]}\"" "$genesis0"
 
@@ -110,12 +110,12 @@ main() {
     if [[ "$i" -ne 0 ]]; then
       cp "$genesis0" "$home/config/genesis.json"
     fi
-    nibid genesis gentx validator "$SELF_BOND" --chain-id "$CHAIN_ID" \
+    nibiru genesis gentx validator "$SELF_BOND" --chain-id "$CHAIN_ID" \
       --moniker "val-$i" --keyring-backend test --home "$home" \
       --output-document "$home0/config/gentx/gentx-val-$i.json"
   done
-  nibid genesis collect-gentxs --home "$home0" >/dev/null 2>&1
-  nibid genesis validate-genesis --home "$home0"
+  nibiru genesis collect-gentxs --home "$home0" >/dev/null 2>&1
+  nibiru genesis validate-genesis --home "$home0"
 
   local peers j
   for ((i = 0; i < MULTIVAL_N; i++)); do

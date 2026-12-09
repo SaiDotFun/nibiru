@@ -2,7 +2,7 @@
 # spec/02-chaosnet.md.
 #
 # Runs `just chaos determinism-all`:
-#   1. determinism-selftest builds nibid with the test-only
+#   1. determinism-selftest builds nibiru with the test-only
 #      nibiru_fault_injection tag and passes only if the check reports the
 #      first height where app hashes differ. This is a regression test for
 #      the detector.
