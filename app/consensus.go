@@ -21,7 +21,7 @@ func (app *NibiruApp) warmXConsensusCommitWait() {
 	// Wasm needs a positive block time. The committed header time is not
 	// kept by baseapp, and this read is node-local and never touches state,
 	// so the wall clock is fine.
-	ctx := app.NewContext(true, cmtproto.Header{
+	ctx := app.NewUncachedContext(true, cmtproto.Header{
 		Height: height, Time: time.Now().UTC(),
 	})
 	if err := app.ConsensusKeeper.WarmCommitWait(ctx); err != nil {

@@ -51,6 +51,7 @@ const (
 type BaseApp struct { //nolint: maligned
 	commitInfoMu           sync.RWMutex
 	commitWaitSource       func() (time.Duration, bool)
+	restoreCommitWait      func()
 	committedNextBlockWait *abci.CommitWait
 	// initialized on creation
 	logger            log.Logger

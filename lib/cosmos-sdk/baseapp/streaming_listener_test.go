@@ -71,7 +71,7 @@ func TestABCI_ListenersSeeEachResponseOnce(t *testing.T) {
 		return sdk.ResponseBeginBlock{Events: []abci.Event{{Type: "begin"}}}
 	})
 	waitSet := false
-	app.SetCommitWaitSource(func() (time.Duration, bool) { return 0, waitSet })
+	app.SetCommitWaitSource(func() (time.Duration, bool) { return 0, waitSet }, nil)
 	app.SetEndBlocker(func(sdk.Context, sdk.RequestEndBlock) sdk.ResponseEndBlock {
 		waitSet = true
 		return sdk.ResponseEndBlock{

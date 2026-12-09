@@ -138,8 +138,9 @@ func appendPhaseEvents(events, phaseEvents []abci.Event, mode string) []abci.Eve
 }
 
 // SetCommitWaitSource supplies the next block pacing value emitted by ABCI.
-func (app *BaseApp) SetCommitWaitSource(source func() (time.Duration, bool)) {
+func (app *BaseApp) SetCommitWaitSource(source func() (time.Duration, bool), restore func()) {
 	app.commitWaitSource = source
+	app.restoreCommitWait = restore
 }
 
 func (app *BaseApp) nextBlockCommitWait() *abci.CommitWait {
