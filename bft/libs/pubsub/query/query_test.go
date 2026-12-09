@@ -484,3 +484,123 @@ func splitKV(s string) (key, value string) {
 	kv := strings.SplitN(s, "=", 2)
 	return kv[0], kv[1]
 }
+
+func TestUnicodeQueryTokens(t *testing.T) {
+	q := query.MustParse(`typed.event.名前 = '"José"' AND tx.height = 7`)
+	conditions, err := q.Conditions()
+	require.NoError(t, err)
+	require.Equal(t, []query.Condition{
+		{CompositeKey: "typed.event.名前", Op: query.OpEqual, Operand: `"José"`},
+		{CompositeKey: "tx.height", Op: query.OpEqual, Operand: big.NewInt(7)},
+	}, conditions)
+
+	matches, err := q.Matches(map[string][]string{
+		"typed.event.名前": {`"José"`},
+		"tx.height":      {"7"},
+	})
+	require.NoError(t, err)
+	require.True(t, matches)
+}
+
+func TestConditions(t *testing.T) {
+	txTime, err := time.Parse(time.RFC3339, "2013-05-03T14:45:00Z")
+	require.NoError(t, err)
+
+	bigInt := new(big.Int)
+	bigInt, ok := bigInt.SetString("10000000000000000000", 10)
+	require.True(t, ok)
+
+	testCases := []struct {
+		s          string
+		conditions []query.Condition
+	}{
+		{
+			s: "tm.events.type='NewBlock'",
+			conditions: []query.Condition{
+				{CompositeKey: "tm.events.type", Op: query.OpEqual, Operand: "NewBlock"},
+			},
+		},
+		{
+			s: `eth.evm.v1.EventEthereumTx.eth_hash = '"0x1234"' AND tx.height = 7`,
+			conditions: []query.Condition{
+				{CompositeKey: "eth.evm.v1.EventEthereumTx.eth_hash", Op: query.OpEqual, Operand: `"0x1234"`},
+				{CompositeKey: "tx.height", Op: query.OpEqual, Operand: big.NewInt(7)},
+			},
+		},
+		{
+			s: "tx.gas > 7 AND tx.gas < 9",
+			conditions: []query.Condition{
+				{CompositeKey: "tx.gas", Op: query.OpGreater, Operand: big.NewInt(7)},
+				{CompositeKey: "tx.gas", Op: query.OpLess, Operand: big.NewInt(9)},
+			},
+		},
+		{
+
+			s: "tx.gas > 7.5 AND tx.gas < 9",
+			conditions: []query.Condition{
+				{CompositeKey: "tx.gas", Op: query.OpGreater, Operand: 7.5},
+				{CompositeKey: "tx.gas", Op: query.OpLess, Operand: big.NewInt(9)},
+			},
+		},
+		{
+
+			s: "tx.gas > " + bigInt.String() + " AND tx.gas < 9",
+			conditions: []query.Condition{
+				{CompositeKey: "tx.gas", Op: query.OpGreater, Operand: bigInt},
+				{CompositeKey: "tx.gas", Op: query.OpLess, Operand: big.NewInt(9)},
+			},
+		},
+		{
+			s: "tx.time >= TIME 2013-05-03T14:45:00Z",
+			conditions: []query.Condition{
+				{CompositeKey: "tx.time", Op: query.OpGreaterEqual, Operand: txTime},
+			},
+		},
+		{
+			s: "slashing EXISTS",
+			conditions: []query.Condition{
+				{CompositeKey: "slashing", Op: query.OpExists},
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		q, err := query.New(tc.s)
+		require.Nil(t, err)
+
+		c, err := q.Conditions()
+		require.NoError(t, err)
+		assert.Equal(t, tc.conditions, c)
+	}
+}
+
+func TestConditionsWithExactDecimals(t *testing.T) {
+	q := query.MustParse(`account.balance > 0.10000000000000000001 AND tx.height = 7`)
+	decimal, ok := new(big.Rat).SetString("0.10000000000000000001")
+	require.True(t, ok)
+
+	conditions, err := q.ConditionsWithExactDecimals()
+	require.NoError(t, err)
+	require.Equal(t, []query.Condition{
+		{CompositeKey: "account.balance", Op: query.OpGreater, Operand: decimal},
+		{CompositeKey: "tx.height", Op: query.OpEqual, Operand: big.NewInt(7)},
+	}, conditions)
+
+	conditions, err = q.Conditions()
+	require.NoError(t, err)
+	require.Equal(t, float64(0.1), conditions[0].Operand)
+}
+
+func TestLegacyWasmTagAndFractionalTime(t *testing.T) {
+	q, err := query.New("wasm-sai/perp/market_order_filled.trader = 'nibi1alice' AND tm.time >= TIME 2026-12-10T00:00:00.123Z")
+	require.NoError(t, err)
+	at, err := time.Parse(time.RFC3339Nano, "2026-12-10T00:00:00.123Z")
+	require.NoError(t, err)
+
+	conditions, err := q.ConditionsWithExactDecimals()
+	require.NoError(t, err)
+	require.Equal(t, []query.Condition{
+		{CompositeKey: "wasm-sai/perp/market_order_filled.trader", Op: query.OpEqual, Operand: "nibi1alice"},
+		{CompositeKey: "tm.time", Op: query.OpGreaterEqual, Operand: at},
+	}, conditions)
+}

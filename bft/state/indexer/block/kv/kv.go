@@ -15,10 +15,8 @@ import (
 	dbm "github.com/cometbft/cometbft-db"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
-	idxutil "github.com/NibiruChain/nibiru/v2/bft/internal/indexer"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/pubsub/query"
-	"github.com/NibiruChain/nibiru/v2/bft/libs/pubsub/query/syntax"
 	"github.com/NibiruChain/nibiru/v2/bft/state/indexer"
 	"github.com/NibiruChain/nibiru/v2/bft/types"
 )
@@ -86,135 +84,83 @@ func (idx *BlockerIndexer) Index(bh types.EventDataNewBlockEvents) error {
 	return batch.WriteSync()
 }
 
-// Search performs a query for block heights that match a given FinalizeBlock
-// event search criteria. The given query can match against zero,
-// one or more block heights. In the case of height queries, i.e. block.height=H,
-// if the height is indexed, that height alone will be returned. An error and
-// nil slice is returned. Otherwise, a non-nil slice and nil error is returned.
+// Search returns indexed block heights whose block-level height predicates
+// and event predicates all match. Event predicates match within one BeginBlock
+// or EndBlock event.
 func (idx *BlockerIndexer) Search(ctx context.Context, q *query.Query) ([]int64, error) {
 	results := make([]int64, 0)
-	select {
-	case <-ctx.Done():
+	if ctx.Err() != nil {
 		return results, nil
-
-	default:
 	}
 
-	conditions := q.Syntax()
+	conditions, err := q.ConditionsWithExactDecimals()
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse query conditions: %w", err)
+	}
+	conditions, heightRange, err := indexer.ExtractHeightFilter(conditions, types.BlockHeightKey)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range conditions {
+		if c.CompositeKey == types.BlockHeightKey {
+			return nil, fmt.Errorf("%s requires an integer comparison", types.BlockHeightKey)
+		}
+	}
+	ranges, rangeIndexes, err := indexer.CollectHistoricalRanges(conditions)
+	if err != nil {
+		return nil, err
+	}
 
-	// conditions to skip because they're handled before "everything else"
-	skipIndexes := make([]int, 0)
-
-	var ok bool
-
-	var heightInfo HeightInfo
-	// If we are not matching events and block.height occurs more than once, the later value will
-	// overwrite the first one.
-	conditions, heightInfo, ok = dedupHeight(conditions)
-
-	// Extract ranges. If both upper and lower bounds exist, it's better to get
-	// them in order as to not iterate over kvs that are not within range.
-	ranges, rangeIndexes, heightRange := indexer.LookForRangesWithHeight(conditions)
-	heightInfo.heightRange = heightRange
-
-	// If we have additional constraints and want to query per event
-	// attributes, we cannot simply return all blocks for a height.
-	// But we remember the height we want to find and forward it to
-	// match(). If we only have the height constraint
-	// in the query (the second part of the ||), we don't need to query
-	// per event conditions and return all events within the height range.
-	if ok && heightInfo.onlyHeightEq {
-		ok, err := idx.Has(heightInfo.height)
+	lower, _ := heightRange.LowerBound.(*big.Int)
+	upper, _ := heightRange.UpperBound.(*big.Int)
+	// A bound beyond the signed height range can leave no valid heights.
+	if (lower != nil && !lower.IsInt64() && lower.Sign() > 0) ||
+		(upper != nil && !upper.IsInt64() && upper.Sign() < 0) {
+		return results, nil
+	}
+	if lower != nil && upper != nil && lower.Cmp(upper) > 0 {
+		return results, nil
+	}
+	if len(conditions) == 0 && lower != nil && upper != nil && lower.Cmp(upper) == 0 {
+		height := lower.Int64()
+		found, err := idx.Has(height)
 		if err != nil {
 			return nil, err
 		}
-
-		if ok {
-			return []int64{heightInfo.height}, nil
+		if found {
+			return []int64{height}, nil
 		}
-
 		return results, nil
 	}
 
-	var heightsInitialized bool
-	filteredHeights := make(map[string][]byte)
-	if heightInfo.heightEqIdx != -1 {
-		skipIndexes = append(skipIndexes, heightInfo.heightEqIdx)
-	}
-
-	if len(ranges) > 0 {
-		skipIndexes = append(skipIndexes, rangeIndexes...)
-
-		for _, qr := range ranges {
-			// If we have a query range over height and want to still look for
-			// specific event values we do not want to simply return all
-			// blocks in this height range. We remember the height range info
-			// and pass it on to match() to take into account when processing events.
-			if qr.Key == types.BlockHeightKey && !heightInfo.onlyHeightRange {
-				// If the query contains ranges other than the height then we need to treat the height
-				// range when querying the conditions of the other range.
-				// Otherwise we can just return all the blocks within the height range (as there is no
-				// additional constraint on events)
-
-				continue
-
-			}
-			prefix, err := orderedcode.Append(nil, qr.Key)
-			if err != nil {
-				return nil, fmt.Errorf("failed to create prefix key: %w", err)
-			}
-
-			if !heightsInitialized {
-				filteredHeights, err = idx.matchRange(ctx, qr, prefix, filteredHeights, true, heightInfo)
-				if err != nil {
-					return nil, err
-				}
-
-				heightsInitialized = true
-
-				// Ignore any remaining conditions if the first condition resulted in no
-				// matches (assuming implicit AND operand).
-				if len(filteredHeights) == 0 {
-					break
-				}
-			} else {
-				filteredHeights, err = idx.matchRange(ctx, qr, prefix, filteredHeights, false, heightInfo)
-				if err != nil {
-					return nil, err
-				}
-			}
+	var filteredHeights map[string][]byte
+	if len(conditions) == 0 && heightRange.Key != "" {
+		filteredHeights, err = idx.matchRange(ctx, types.BlockHeightKey, indexer.IntegerHistoricalRange(heightRange), nil, heightRange)
+		if err != nil {
+			return nil, err
 		}
 	}
 
-	// for all other conditions
+	for key, eventRange := range ranges {
+		filteredHeights, err = idx.matchRange(ctx, key, eventRange, filteredHeights, heightRange)
+		if err != nil {
+			return nil, err
+		}
+		if len(filteredHeights) == 0 {
+			return results, nil
+		}
+	}
+
 	for i, c := range conditions {
-		if intInSlice(i, skipIndexes) {
+		if intInSlice(i, rangeIndexes) {
 			continue
 		}
-
-		startKey, err := orderedcode.Append(nil, c.Tag, c.Arg.Value())
+		filteredHeights, err = idx.match(ctx, c, filteredHeights, heightRange)
 		if err != nil {
 			return nil, err
 		}
-
-		if !heightsInitialized {
-			filteredHeights, err = idx.match(ctx, c, startKey, filteredHeights, true, heightInfo)
-			if err != nil {
-				return nil, err
-			}
-
-			heightsInitialized = true
-
-			// Ignore any remaining conditions if the first condition resulted in no
-			// matches (assuming implicit AND operand).
-			if len(filteredHeights) == 0 {
-				break
-			}
-		} else {
-			filteredHeights, err = idx.match(ctx, c, startKey, filteredHeights, false, heightInfo)
-			if err != nil {
-				return nil, err
-			}
+		if len(filteredHeights) == 0 {
+			return results, nil
 		}
 	}
 
@@ -250,331 +196,105 @@ FOR_LOOP:
 	return results, nil
 }
 
-// matchRange returns all matching block heights that match a given QueryRange
-// and start key. An already filtered result (filteredHeights) is provided such
-// that any non-intersecting matches are removed.
-//
-// NOTE: The provided filteredHeights may be empty if no previous condition has
-// matched.
 func (idx *BlockerIndexer) matchRange(
 	ctx context.Context,
-	qr indexer.QueryRange,
-	startKey []byte,
+	key string,
+	eventRange indexer.HistoricalRange,
 	filteredHeights map[string][]byte,
-	firstRun bool,
-	heightInfo HeightInfo,
+	heightRange indexer.QueryRange,
 ) (map[string][]byte, error) {
-	// A previous match was attempted but resulted in no matches, so we return
-	// no matches (assuming AND operand).
-	if !firstRun && len(filteredHeights) == 0 {
-		return filteredHeights, nil
+	prefix, err := orderedcode.Append(nil, key)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create prefix key: %w", err)
 	}
+	return idx.matchPrefix(ctx, prefix, key == types.BlockHeightKey, eventRange.Match, filteredHeights, heightRange)
+}
 
-	tmpHeights := make(map[string][]byte)
+func (idx *BlockerIndexer) match(
+	ctx context.Context,
+	c query.Condition,
+	filteredHeights map[string][]byte,
+	heightRange indexer.QueryRange,
+) (map[string][]byte, error) {
+	var (
+		prefix       []byte
+		err          error
+		matchesValue func(string) bool
+	)
+	switch c.Op {
+	case query.OpEqual:
+		prefix, err = orderedcode.Append(nil, c.CompositeKey, fmt.Sprintf("%v", c.Operand))
+	case query.OpExists:
+		prefix, err = orderedcode.Append(nil, c.CompositeKey)
+	case query.OpContains:
+		prefix, err = orderedcode.Append(nil, c.CompositeKey)
+		operand := c.Operand.(string)
+		matchesValue = func(value string) bool { return strings.Contains(value, operand) }
+	default:
+		return nil, fmt.Errorf("unsupported operator for block event %q", c.CompositeKey)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to create prefix key: %w", err)
+	}
+	return idx.matchPrefix(ctx, prefix, false, matchesValue, filteredHeights, heightRange)
+}
 
-	it, err := dbm.IteratePrefix(idx.store, startKey)
+// matchPrefix retains event identities matched by this predicate and all earlier
+// predicates. A nil map means this is the first predicate.
+func (idx *BlockerIndexer) matchPrefix(
+	ctx context.Context,
+	prefix []byte,
+	primary bool,
+	matchesValue func(string) bool,
+	filteredHeights map[string][]byte,
+	heightRange indexer.QueryRange,
+) (map[string][]byte, error) {
+	it, err := dbm.IteratePrefix(idx.store, prefix)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create prefix iterator: %w", err)
 	}
 	defer it.Close()
 
-LOOP:
-	for ; it.Valid(); it.Next() {
-		var (
-			eventValue string
-			err        error
-		)
-
-		if qr.Key == types.BlockHeightKey {
-			eventValue, err = parseValueFromPrimaryKey(it.Key())
-		} else {
-			eventValue, err = parseValueFromEventKey(it.Key())
+	matches := make(map[string][]byte)
+	for ; it.Valid() && ctx.Err() == nil; it.Next() {
+		var eventSeq int64
+		height := int64FromBytes(it.Value())
+		if !primary {
+			if !checkHeightConditions(heightRange, height) {
+				continue
+			}
+			eventSeq, err = parseEventSeqFromEventKey(it.Key())
+			if err != nil {
+				continue
+			}
+		}
+		if matchesValue != nil {
+			var value string
+			if primary {
+				value, err = parseValueFromPrimaryKey(it.Key())
+			} else {
+				value, err = parseValueFromEventKey(it.Key())
+			}
+			if err != nil || !matchesValue(value) {
+				continue
+			}
 		}
 
-		if err != nil {
+		key := string(it.Value()) + strconv.FormatInt(eventSeq, 10)
+		if filteredHeights != nil {
+			if previous := filteredHeights[key]; bytes.Equal(previous, it.Value()) {
+				matches[key] = previous
+			}
 			continue
 		}
 
-		if _, ok := qr.AnyBound().(*big.Float); ok {
-			v := new(big.Int)
-			v, ok := v.SetString(eventValue, 10)
-			var vF *big.Float
-			if !ok {
-				// The precision here is 125. For numbers bigger than this, the value
-				// will not be parsed properly
-				vF, _, err = big.ParseFloat(eventValue, 10, 125, big.ToNearestEven)
-				if err != nil {
-					continue LOOP
-				}
-			}
-
-			if qr.Key != types.BlockHeightKey {
-				keyHeight, err := parseHeightFromEventKey(it.Key())
-				if err != nil {
-					idx.log.Error("failure to parse height from key:", err)
-					continue LOOP
-				}
-				withinHeight, err := checkHeightConditions(heightInfo, keyHeight)
-				if err != nil {
-					idx.log.Error("failure checking for height bounds:", err)
-					continue LOOP
-				}
-				if !withinHeight {
-					continue LOOP
-				}
-			}
-
-			var withinBounds bool
-			var err error
-			if !ok {
-				withinBounds, err = idxutil.CheckBounds(qr, vF)
-			} else {
-				withinBounds, err = idxutil.CheckBounds(qr, v)
-			}
-			if err != nil {
-				idx.log.Error("failed to parse bounds:", err)
-			} else if withinBounds {
-				idx.setTmpHeights(tmpHeights, it)
-			}
-		}
-
-		select {
-		case <-ctx.Done():
-			break LOOP
-		default:
-		}
+		// Copy the height because the iterator can reuse its value buffer.
+		matches[key] = bytes.Clone(it.Value())
 	}
-
 	if err := it.Error(); err != nil {
 		return nil, err
 	}
-
-	if len(tmpHeights) == 0 || firstRun {
-		// Either:
-		//
-		// 1. Regardless if a previous match was attempted, which may have had
-		// results, but no match was found for the current condition, then we
-		// return no matches (assuming AND operand).
-		//
-		// 2. A previous match was not attempted, so we return all results.
-		return tmpHeights, nil
-	}
-
-	// Remove/reduce matches in filteredHashes that were not found in this
-	// match (tmpHashes).
-FOR_LOOP:
-	for k, v := range filteredHeights {
-		tmpHeight := tmpHeights[k]
-
-		// Check whether in this iteration we have not found an overlapping height (tmpHeight == nil)
-		// or whether the events in which the attributed occurred do not match (first part of the condition)
-		if tmpHeight == nil || !bytes.Equal(tmpHeight, v) {
-			delete(filteredHeights, k)
-
-			select {
-			case <-ctx.Done():
-				break FOR_LOOP
-			default:
-			}
-		}
-	}
-
-	return filteredHeights, nil
-}
-
-func (idx *BlockerIndexer) setTmpHeights(tmpHeights map[string][]byte, it dbm.Iterator) {
-	// If we return attributes that occur within the same events, then store the
-	// event sequence in the result map as well.
-	eventSeq, _ := parseEventSeqFromEventKey(it.Key())
-
-	// Copy the value because the iterator will be reused.
-	value := make([]byte, len(it.Value()))
-	copy(value, it.Value())
-
-	tmpHeights[string(value)+strconv.FormatInt(eventSeq, 10)] = value
-
-}
-
-// match returns all matching heights that meet a given query condition and start
-// key. An already filtered result (filteredHeights) is provided such that any
-// non-intersecting matches are removed.
-//
-// NOTE: The provided filteredHeights may be empty if no previous condition has
-// matched.
-func (idx *BlockerIndexer) match(
-	ctx context.Context,
-	c syntax.Condition,
-	startKeyBz []byte,
-	filteredHeights map[string][]byte,
-	firstRun bool,
-	heightInfo HeightInfo,
-) (map[string][]byte, error) {
-	// A previous match was attempted but resulted in no matches, so we return
-	// no matches (assuming AND operand).
-	if !firstRun && len(filteredHeights) == 0 {
-		return filteredHeights, nil
-	}
-
-	tmpHeights := make(map[string][]byte)
-
-	switch c.Op {
-	case syntax.TEq:
-		it, err := dbm.IteratePrefix(idx.store, startKeyBz)
-		if err != nil {
-			return nil, fmt.Errorf("failed to create prefix iterator: %w", err)
-		}
-		defer it.Close()
-
-		for ; it.Valid(); it.Next() {
-
-			keyHeight, err := parseHeightFromEventKey(it.Key())
-			if err != nil {
-				idx.log.Error("failure to parse height from key:", err)
-				continue
-			}
-			withinHeight, err := checkHeightConditions(heightInfo, keyHeight)
-			if err != nil {
-				idx.log.Error("failure checking for height bounds:", err)
-				continue
-			}
-			if !withinHeight {
-				continue
-			}
-
-			idx.setTmpHeights(tmpHeights, it)
-
-			if err := ctx.Err(); err != nil {
-				break
-			}
-		}
-
-		if err := it.Error(); err != nil {
-			return nil, err
-		}
-
-	case syntax.TExists:
-		prefix, err := orderedcode.Append(nil, c.Tag)
-		if err != nil {
-			return nil, err
-		}
-
-		it, err := dbm.IteratePrefix(idx.store, prefix)
-		if err != nil {
-			return nil, fmt.Errorf("failed to create prefix iterator: %w", err)
-		}
-		defer it.Close()
-
-	LOOP_EXISTS:
-		for ; it.Valid(); it.Next() {
-
-			keyHeight, err := parseHeightFromEventKey(it.Key())
-			if err != nil {
-				idx.log.Error("failure to parse height from key:", err)
-				continue
-			}
-			withinHeight, err := checkHeightConditions(heightInfo, keyHeight)
-			if err != nil {
-				idx.log.Error("failure checking for height bounds:", err)
-				continue
-			}
-			if !withinHeight {
-				continue
-			}
-
-			idx.setTmpHeights(tmpHeights, it)
-
-			select {
-			case <-ctx.Done():
-				break LOOP_EXISTS
-
-			default:
-			}
-		}
-
-		if err := it.Error(); err != nil {
-			return nil, err
-		}
-
-	case syntax.TContains:
-		prefix, err := orderedcode.Append(nil, c.Tag)
-		if err != nil {
-			return nil, err
-		}
-
-		it, err := dbm.IteratePrefix(idx.store, prefix)
-		if err != nil {
-			return nil, fmt.Errorf("failed to create prefix iterator: %w", err)
-		}
-		defer it.Close()
-
-	LOOP_CONTAINS:
-		for ; it.Valid(); it.Next() {
-			eventValue, err := parseValueFromEventKey(it.Key())
-			if err != nil {
-				continue
-			}
-
-			if strings.Contains(eventValue, c.Arg.Value()) {
-				keyHeight, err := parseHeightFromEventKey(it.Key())
-				if err != nil {
-					idx.log.Error("failure to parse height from key:", err)
-					continue
-				}
-				withinHeight, err := checkHeightConditions(heightInfo, keyHeight)
-				if err != nil {
-					idx.log.Error("failure checking for height bounds:", err)
-					continue
-				}
-				if !withinHeight {
-					continue
-				}
-				idx.setTmpHeights(tmpHeights, it)
-			}
-
-			select {
-			case <-ctx.Done():
-				break LOOP_CONTAINS
-
-			default:
-			}
-		}
-		if err := it.Error(); err != nil {
-			return nil, err
-		}
-
-	default:
-		return nil, errors.New("other operators should be handled already")
-	}
-
-	if len(tmpHeights) == 0 || firstRun {
-		// Either:
-		//
-		// 1. Regardless if a previous match was attempted, which may have had
-		// results, but no match was found for the current condition, then we
-		// return no matches (assuming AND operand).
-		//
-		// 2. A previous match was not attempted, so we return all results.
-		return tmpHeights, nil
-	}
-
-	// Remove/reduce matches in filteredHeights that were not found in this
-	// match (tmpHeights).
-FOR_LOOP:
-	for k, v := range filteredHeights {
-		tmpHeight := tmpHeights[k]
-		if tmpHeight == nil || !bytes.Equal(tmpHeight, v) {
-			delete(filteredHeights, k)
-
-			select {
-			case <-ctx.Done():
-				break FOR_LOOP
-
-			default:
-			}
-		}
-	}
-
-	return filteredHeights, nil
+	return matches, nil
 }
 
 func (idx *BlockerIndexer) indexEvents(batch dbm.Batch, events []abci.Event, height int64) error {
