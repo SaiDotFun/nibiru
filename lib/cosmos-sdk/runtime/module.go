@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"fmt"
+	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 
@@ -136,8 +137,8 @@ func ProvideMemoryStoreKey(key depinject.ModuleKey, app *AppBuilder) *storetypes
 	return storeKey
 }
 
-func ProvideDeliverTx(appBuilder *AppBuilder) func(abci.RequestDeliverTx) abci.ResponseDeliverTx {
-	return func(tx abci.RequestDeliverTx) abci.ResponseDeliverTx {
+func ProvideDeliverTx(appBuilder *AppBuilder) func(sdk.RequestDeliverTx) abci.ExecTxResult {
+	return func(tx sdk.RequestDeliverTx) abci.ExecTxResult {
 		return appBuilder.app.DeliverTx(tx)
 	}
 }

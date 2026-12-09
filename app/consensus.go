@@ -3,27 +3,10 @@ package app
 import (
 	"time"
 
-	cs "github.com/NibiruChain/nibiru/v2/bft/consensus"
 	cmtproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 
 	consensustypes "github.com/NibiruChain/nibiru/v2/x/consensus/types"
 )
-
-// CommitTimeoutFunc returns the hook Nibiru BFT uses for its commit wait
-// (node.CommitTimeoutFunc). The x-consensus value min_block_commit_duration_ms
-// replaces config.toml timeout_commit on every node once it is set.
-//
-// The engine calls the hook under its consensus mutex after committing H,
-// with height H+1, so the closure only loads an atomic. The x/consensus
-// EndBlocker sets it during EndBlock H, before that commit, which makes a
-// change executed in H govern the wait before H+1, together with the app
-// params and header of H+1. The height argument is not needed for that.
-func (app *NibiruApp) CommitTimeoutFunc() cs.CommitTimeoutFunc {
-	keeper := app.ConsensusKeeper
-	return func(int64) (time.Duration, bool) {
-		return keeper.CommitWait()
-	}
-}
 
 // warmXConsensusCommitWait loads the commit wait from the latest committed
 // state, so the first height after a restart already uses the chain value

@@ -154,7 +154,7 @@ func (app *BaseApp) FilterPeerByID(info string) abci.ResponseQuery {
 }
 
 // BeginBlock implements the ABCI application interface.
-func (app *BaseApp) BeginBlock(req abci.RequestBeginBlock) (res abci.ResponseBeginBlock) {
+func (app *BaseApp) BeginBlock(req sdk.RequestBeginBlock) (res sdk.ResponseBeginBlock) {
 	res = app.beginBlock(req)
 
 	// call the hooks with the BeginBlock messages
@@ -170,7 +170,7 @@ func (app *BaseApp) BeginBlock(req abci.RequestBeginBlock) (res abci.ResponseBeg
 // beginBlock sets up the block's deliver state and runs the BeginBlocker. It
 // does not call streaming listeners, so ABCI 2.0's FinalizeBlock can call it
 // and report the whole block to listeners once.
-func (app *BaseApp) beginBlock(req abci.RequestBeginBlock) (res abci.ResponseBeginBlock) {
+func (app *BaseApp) beginBlock(req sdk.RequestBeginBlock) (res sdk.ResponseBeginBlock) {
 	if req.Header.ChainID != app.chainID {
 		panic(fmt.Sprintf("invalid chain-id on BeginBlock; expected: %s, got: %s", app.chainID, req.Header.ChainID))
 	}
@@ -226,7 +226,7 @@ func (app *BaseApp) beginBlock(req abci.RequestBeginBlock) (res abci.ResponseBeg
 }
 
 // EndBlock implements the ABCI interface.
-func (app *BaseApp) EndBlock(req abci.RequestEndBlock) (res abci.ResponseEndBlock) {
+func (app *BaseApp) EndBlock(req sdk.RequestEndBlock) (res sdk.ResponseEndBlock) {
 	res = app.endBlock(req)
 
 	// call the streaming service hooks with the EndBlock messages
@@ -241,7 +241,7 @@ func (app *BaseApp) EndBlock(req abci.RequestEndBlock) (res abci.ResponseEndBloc
 
 // endBlock runs the EndBlocker and collects consensus param updates, without
 // calling streaming listeners.
-func (app *BaseApp) endBlock(req abci.RequestEndBlock) (res abci.ResponseEndBlock) {
+func (app *BaseApp) endBlock(req sdk.RequestEndBlock) (res sdk.ResponseEndBlock) {
 	if app.deliverState.ms.TracingEnabled() {
 		app.deliverState.ms = app.deliverState.ms.SetTracingContext(nil).(sdk.CacheMultiStore)
 	}
@@ -414,7 +414,7 @@ func (app *BaseApp) CheckTx(req abci.RequestCheckTx) abci.ResponseCheckTx {
 // Otherwise, the ResponseDeliverTx will contain relevant error information.
 // Regardless of tx execution outcome, the ResponseDeliverTx will contain relevant
 // gas execution context.
-func (app *BaseApp) DeliverTx(req abci.RequestDeliverTx) (res abci.ResponseDeliverTx) {
+func (app *BaseApp) DeliverTx(req sdk.RequestDeliverTx) (res abci.ExecTxResult) {
 	res = app.deliverTx(req)
 
 	for _, streamingListener := range app.abciListeners {
@@ -428,7 +428,7 @@ func (app *BaseApp) DeliverTx(req abci.RequestDeliverTx) (res abci.ResponseDeliv
 
 // deliverTx executes one transaction in deliver mode, records telemetry, and
 // removes it from the app mempool, without calling streaming listeners.
-func (app *BaseApp) deliverTx(req abci.RequestDeliverTx) (res abci.ResponseDeliverTx) {
+func (app *BaseApp) deliverTx(req sdk.RequestDeliverTx) (res abci.ExecTxResult) {
 	gInfo := sdk.GasInfo{}
 	resultStr := "successful"
 	defer app.removeMempoolTxByKey(req.Tx)
@@ -446,7 +446,7 @@ func (app *BaseApp) deliverTx(req abci.RequestDeliverTx) (res abci.ResponseDeliv
 		return sdkerrors.ResponseDeliverTxWithEvents(err, gInfo.GasWanted, gInfo.GasUsed, sdk.MarkEventsToIndex(anteEvents, app.indexEvents), app.trace)
 	}
 
-	return abci.ResponseDeliverTx{
+	return abci.ExecTxResult{
 		GasWanted: int64(gInfo.GasWanted), // TODO: Should type accept unsigned ints?
 		GasUsed:   int64(gInfo.GasUsed),   // TODO: Should type accept unsigned ints?
 		Log:       result.Log,
@@ -473,12 +473,12 @@ func (app *BaseApp) removeMempoolTxByKey(txBytes []byte) {
 
 // Commit implements the ABCI interface. It will commit all state that exists in
 // the deliver state's multi-store and includes the resulting commit ID in the
-// returned abci.ResponseCommit. Commit will set the check state based on the
+// returned sdk.ResponseCommit. Commit will set the check state based on the
 // latest header and reset the deliver state. Also, if a non-zero halt height is
 // defined in config, Commit will execute a deferred function call to check
 // against that height and gracefully halt if it matches the latest committed
 // height.
-func (app *BaseApp) Commit() abci.ResponseCommit {
+func (app *BaseApp) Commit() sdk.ResponseCommit {
 	header := app.deliverState.ctx.BlockHeader()
 	retainHeight := app.GetBlockRetentionHeight(header.Height)
 
@@ -491,9 +491,12 @@ func (app *BaseApp) Commit() abci.ResponseCommit {
 	// The write to the DeliverTx state writes all state transitions to the root
 	// MultiStore (app.cms) so when Commit() is called is persists those values.
 	app.deliverState.ms.Write()
+	app.commitInfoMu.Lock()
 	commitID := app.cms.Commit()
+	app.committedNextBlockWait = app.nextBlockCommitWait()
+	app.commitInfoMu.Unlock()
 
-	res := abci.ResponseCommit{
+	res := sdk.ResponseCommit{
 		Data:         commitID.Hash,
 		RetainHeight: retainHeight,
 	}

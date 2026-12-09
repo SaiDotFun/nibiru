@@ -3,7 +3,6 @@ package testapp
 import (
 	"time"
 
-	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
@@ -16,7 +15,7 @@ import (
 func IncreaseBlockNumberBy(
 	nibiru *app.NibiruApp, ctx sdk.Context, numBlocks int64,
 ) sdk.Context {
-	nibiru.EndBlocker(ctx, abci.RequestEndBlock{Height: ctx.BlockHeight()})
+	nibiru.EndBlocker(ctx, sdk.RequestEndBlock{Height: ctx.BlockHeight()})
 	return ctx.WithBlockHeight(ctx.BlockHeight() + numBlocks)
 }
 
@@ -58,7 +57,7 @@ func MoveToNextBlockWithDuration(
 func MoveToNextBlockWithTime(
 	nibiru *app.NibiruApp, ctx sdk.Context, blockTime time.Time,
 ) sdk.Context {
-	nibiru.EndBlock(abci.RequestEndBlock{Height: ctx.BlockHeight()})
+	nibiru.EndBlock(sdk.RequestEndBlock{Height: ctx.BlockHeight()})
 	nibiru.Commit()
 
 	newHeader := tmproto.Header{
@@ -66,7 +65,7 @@ func MoveToNextBlockWithTime(
 		Time:   blockTime,
 	}
 
-	nibiru.BeginBlock(abci.RequestBeginBlock{Header: newHeader})
+	nibiru.BeginBlock(sdk.RequestBeginBlock{Header: newHeader})
 
 	return nibiru.NewContext(false, newHeader).WithBlockTime(newHeader.Time)
 }

@@ -251,9 +251,9 @@ func runWasmBlockHook(t *testing.T, wasmApp *app.NibiruApp, ctx sdk.Context, hoo
 
 	switch hook {
 	case "begin":
-		return wasmApp.BeginBlocker(ctx, abci.RequestBeginBlock{Header: ctx.BlockHeader()}).Events
+		return wasmApp.BeginBlocker(ctx, sdk.RequestBeginBlock{Header: ctx.BlockHeader()}).Events
 	case "end":
-		return wasmApp.EndBlocker(ctx, abci.RequestEndBlock{Height: ctx.BlockHeight()}).Events
+		return wasmApp.EndBlocker(ctx, sdk.RequestEndBlock{Height: ctx.BlockHeight()}).Events
 	default:
 		t.Fatalf("unexpected wasm block hook kind: %s", hook)
 	}

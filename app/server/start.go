@@ -32,7 +32,6 @@ import (
 
 	abciserver "github.com/NibiruChain/nibiru/v2/bft/abci/server"
 	tcmd "github.com/NibiruChain/nibiru/v2/bft/cmd/nibiru-bft/commands"
-	cs "github.com/NibiruChain/nibiru/v2/bft/consensus"
 	tmos "github.com/NibiruChain/nibiru/v2/bft/libs/os"
 	"github.com/NibiruChain/nibiru/v2/bft/node"
 	"github.com/NibiruChain/nibiru/v2/bft/p2p"
@@ -257,7 +256,7 @@ func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
 		return err
 	}
 
-	svr, err := abciserver.NewServer(addr, transport, app)
+	svr, err := abciserver.NewServer(addr, transport, app.ABCIServer())
 	if err != nil {
 		return fmt.Errorf("error creating listener: %v", err)
 	}
@@ -341,12 +340,11 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 			cfg,
 			pvm.LoadOrGenFilePV(cfg.PrivValidatorKeyFile(), cfg.PrivValidatorStateFile()),
 			nodeKey,
-			proxy.NewLocalClientCreator(app),
+			proxy.NewLocalClientCreator(app.ABCIServer()),
 			genDocProvider,
-			node.DefaultDBProvider,
+			tmcfg.DefaultDBProvider,
 			node.DefaultMetricsProvider(cfg.Instrumentation),
 			ctx.Logger.With("server", "node"),
-			commitTimeoutOptions(app)...,
 		)
 		if err != nil {
 			logger.Error("failed init node", "error", err.Error())
@@ -695,21 +693,4 @@ func wrapCPUProfile(ctx *sdkserver.Context, callback func() error) error {
 	}
 
 	return WaitForQuitSignals()
-}
-
-// commitTimeoutSource is implemented by apps that own the chain-wide commit
-// wait, such as NibiruApp, whose value comes from the x-consensus contract.
-type commitTimeoutSource interface {
-	CommitTimeoutFunc() cs.CommitTimeoutFunc
-}
-
-// commitTimeoutOptions passes the app's commit wait hook to Nibiru BFT, so
-// min_block_commit_duration_ms replaces config.toml timeout_commit once set.
-// Apps without the hook get no option and keep config.toml behavior.
-func commitTimeoutOptions(app types.Application) []node.Option {
-	source, ok := app.(commitTimeoutSource)
-	if !ok {
-		return nil
-	}
-	return []node.Option{node.CommitTimeoutFunc(source.CommitTimeoutFunc())}
 }

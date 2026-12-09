@@ -247,7 +247,7 @@ func (suite *GenTxTestSuite) TestDeliverGenTxs() {
 	testCases := []struct {
 		msg         string
 		malleate    func()
-		deliverTxFn func(abci.RequestDeliverTx) abci.ResponseDeliverTx
+		deliverTxFn func(sdk.RequestDeliverTx) abci.ExecTxResult
 		expPass     bool
 	}{
 		{
@@ -261,8 +261,8 @@ func (suite *GenTxTestSuite) TestDeliverGenTxs() {
 				suite.Require().NoError(err)
 				genTxs[0] = tx
 			},
-			func(_ abci.RequestDeliverTx) abci.ResponseDeliverTx {
-				return abci.ResponseDeliverTx{
+			func(_ sdk.RequestDeliverTx) abci.ExecTxResult {
+				return abci.ExecTxResult{
 					Code:      sdkerrors.ErrNoSignatures.ABCICode(),
 					GasWanted: int64(10000000),
 					GasUsed:   int64(41913),
@@ -294,8 +294,8 @@ func (suite *GenTxTestSuite) TestDeliverGenTxs() {
 				suite.Require().NoError(err)
 				genTxs[0] = genTx
 			},
-			func(tx abci.RequestDeliverTx) abci.ResponseDeliverTx {
-				return abci.ResponseDeliverTx{
+			func(tx sdk.RequestDeliverTx) abci.ExecTxResult {
+				return abci.ExecTxResult{
 					Code:      sdkerrors.ErrUnauthorized.ABCICode(),
 					GasWanted: int64(10000000),
 					GasUsed:   int64(41353),

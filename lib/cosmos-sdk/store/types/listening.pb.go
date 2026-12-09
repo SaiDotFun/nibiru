@@ -5,7 +5,10 @@ package types
 
 import (
 	fmt "fmt"
-	types "github.com/NibiruChain/nibiru/v2/bft/abci/types"
+	types1 "github.com/NibiruChain/nibiru/v2/bft/abci/types"
+	state "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/state"
+	types "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
+	_ "github.com/cosmos/gogoproto/gogoproto"
 	proto "github.com/cosmos/gogoproto/proto"
 	io "io"
 	math "math"
@@ -96,22 +99,235 @@ func (m *StoreKVPair) GetValue() []byte {
 	return nil
 }
 
+// RequestBeginBlock describes the SDK's internal begin-block phase. The
+// field numbers preserve the legacy file stream representation.
+type RequestBeginBlock struct {
+	Hash                []byte               `protobuf:"bytes,1,opt,name=hash,proto3" json:"hash,omitempty"`
+	Header              types.Header         `protobuf:"bytes,2,opt,name=header,proto3" json:"header"`
+	LastCommitInfo      types1.CommitInfo    `protobuf:"bytes,3,opt,name=last_commit_info,json=lastCommitInfo,proto3" json:"last_commit_info"`
+	ByzantineValidators []types1.Misbehavior `protobuf:"bytes,4,rep,name=byzantine_validators,json=byzantineValidators,proto3" json:"byzantine_validators"`
+}
+
+func (m *RequestBeginBlock) Reset()         { *m = RequestBeginBlock{} }
+func (m *RequestBeginBlock) String() string { return proto.CompactTextString(m) }
+func (*RequestBeginBlock) ProtoMessage()    {}
+func (*RequestBeginBlock) Descriptor() ([]byte, []int) {
+	return fileDescriptor_a5d350879fe4fecd, []int{1}
+}
+func (m *RequestBeginBlock) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *RequestBeginBlock) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_RequestBeginBlock.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *RequestBeginBlock) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_RequestBeginBlock.Merge(m, src)
+}
+func (m *RequestBeginBlock) XXX_Size() int {
+	return m.Size()
+}
+func (m *RequestBeginBlock) XXX_DiscardUnknown() {
+	xxx_messageInfo_RequestBeginBlock.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_RequestBeginBlock proto.InternalMessageInfo
+
+func (m *RequestBeginBlock) GetHash() []byte {
+	if m != nil {
+		return m.Hash
+	}
+	return nil
+}
+
+func (m *RequestBeginBlock) GetHeader() types.Header {
+	if m != nil {
+		return m.Header
+	}
+	return types.Header{}
+}
+
+func (m *RequestBeginBlock) GetLastCommitInfo() types1.CommitInfo {
+	if m != nil {
+		return m.LastCommitInfo
+	}
+	return types1.CommitInfo{}
+}
+
+func (m *RequestBeginBlock) GetByzantineValidators() []types1.Misbehavior {
+	if m != nil {
+		return m.ByzantineValidators
+	}
+	return nil
+}
+
+// RequestDeliverTx contains the original transaction bytes for the file stream.
+type RequestDeliverTx struct {
+	Tx []byte `protobuf:"bytes,1,opt,name=tx,proto3" json:"tx,omitempty"`
+}
+
+func (m *RequestDeliverTx) Reset()         { *m = RequestDeliverTx{} }
+func (m *RequestDeliverTx) String() string { return proto.CompactTextString(m) }
+func (*RequestDeliverTx) ProtoMessage()    {}
+func (*RequestDeliverTx) Descriptor() ([]byte, []int) {
+	return fileDescriptor_a5d350879fe4fecd, []int{2}
+}
+func (m *RequestDeliverTx) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *RequestDeliverTx) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_RequestDeliverTx.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *RequestDeliverTx) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_RequestDeliverTx.Merge(m, src)
+}
+func (m *RequestDeliverTx) XXX_Size() int {
+	return m.Size()
+}
+func (m *RequestDeliverTx) XXX_DiscardUnknown() {
+	xxx_messageInfo_RequestDeliverTx.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_RequestDeliverTx proto.InternalMessageInfo
+
+func (m *RequestDeliverTx) GetTx() []byte {
+	if m != nil {
+		return m.Tx
+	}
+	return nil
+}
+
+// RequestEndBlock describes the SDK's internal end-block phase.
+type RequestEndBlock struct {
+	Height int64 `protobuf:"varint,1,opt,name=height,proto3" json:"height,omitempty"`
+}
+
+func (m *RequestEndBlock) Reset()         { *m = RequestEndBlock{} }
+func (m *RequestEndBlock) String() string { return proto.CompactTextString(m) }
+func (*RequestEndBlock) ProtoMessage()    {}
+func (*RequestEndBlock) Descriptor() ([]byte, []int) {
+	return fileDescriptor_a5d350879fe4fecd, []int{3}
+}
+func (m *RequestEndBlock) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *RequestEndBlock) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_RequestEndBlock.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *RequestEndBlock) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_RequestEndBlock.Merge(m, src)
+}
+func (m *RequestEndBlock) XXX_Size() int {
+	return m.Size()
+}
+func (m *RequestEndBlock) XXX_DiscardUnknown() {
+	xxx_messageInfo_RequestEndBlock.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_RequestEndBlock proto.InternalMessageInfo
+
+func (m *RequestEndBlock) GetHeight() int64 {
+	if m != nil {
+		return m.Height
+	}
+	return 0
+}
+
+// ResponseCommit records the app hash and retain height for the file stream.
+type ResponseCommit struct {
+	Data         []byte `protobuf:"bytes,2,opt,name=data,proto3" json:"data,omitempty"`
+	RetainHeight int64  `protobuf:"varint,3,opt,name=retain_height,json=retainHeight,proto3" json:"retain_height,omitempty"`
+}
+
+func (m *ResponseCommit) Reset()         { *m = ResponseCommit{} }
+func (m *ResponseCommit) String() string { return proto.CompactTextString(m) }
+func (*ResponseCommit) ProtoMessage()    {}
+func (*ResponseCommit) Descriptor() ([]byte, []int) {
+	return fileDescriptor_a5d350879fe4fecd, []int{4}
+}
+func (m *ResponseCommit) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *ResponseCommit) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_ResponseCommit.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *ResponseCommit) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_ResponseCommit.Merge(m, src)
+}
+func (m *ResponseCommit) XXX_Size() int {
+	return m.Size()
+}
+func (m *ResponseCommit) XXX_DiscardUnknown() {
+	xxx_messageInfo_ResponseCommit.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_ResponseCommit proto.InternalMessageInfo
+
+func (m *ResponseCommit) GetData() []byte {
+	if m != nil {
+		return m.Data
+	}
+	return nil
+}
+
+func (m *ResponseCommit) GetRetainHeight() int64 {
+	if m != nil {
+		return m.RetainHeight
+	}
+	return 0
+}
+
 // BlockMetadata contains all the abci event data of a block
 // the file streamer dump them into files together with the state changes.
 type BlockMetadata struct {
-	RequestBeginBlock  *types.RequestBeginBlock   `protobuf:"bytes,1,opt,name=request_begin_block,json=requestBeginBlock,proto3" json:"request_begin_block,omitempty"`
-	ResponseBeginBlock *types.ResponseBeginBlock  `protobuf:"bytes,2,opt,name=response_begin_block,json=responseBeginBlock,proto3" json:"response_begin_block,omitempty"`
+	RequestBeginBlock  *RequestBeginBlock         `protobuf:"bytes,1,opt,name=request_begin_block,json=requestBeginBlock,proto3" json:"request_begin_block,omitempty"`
+	ResponseBeginBlock *state.ResponseBeginBlock  `protobuf:"bytes,2,opt,name=response_begin_block,json=responseBeginBlock,proto3" json:"response_begin_block,omitempty"`
 	DeliverTxs         []*BlockMetadata_DeliverTx `protobuf:"bytes,3,rep,name=deliver_txs,json=deliverTxs,proto3" json:"deliver_txs,omitempty"`
-	RequestEndBlock    *types.RequestEndBlock     `protobuf:"bytes,4,opt,name=request_end_block,json=requestEndBlock,proto3" json:"request_end_block,omitempty"`
-	ResponseEndBlock   *types.ResponseEndBlock    `protobuf:"bytes,5,opt,name=response_end_block,json=responseEndBlock,proto3" json:"response_end_block,omitempty"`
-	ResponseCommit     *types.ResponseCommit      `protobuf:"bytes,6,opt,name=response_commit,json=responseCommit,proto3" json:"response_commit,omitempty"`
+	RequestEndBlock    *RequestEndBlock           `protobuf:"bytes,4,opt,name=request_end_block,json=requestEndBlock,proto3" json:"request_end_block,omitempty"`
+	ResponseEndBlock   *state.ResponseEndBlock    `protobuf:"bytes,5,opt,name=response_end_block,json=responseEndBlock,proto3" json:"response_end_block,omitempty"`
+	ResponseCommit     *ResponseCommit            `protobuf:"bytes,6,opt,name=response_commit,json=responseCommit,proto3" json:"response_commit,omitempty"`
 }
 
 func (m *BlockMetadata) Reset()         { *m = BlockMetadata{} }
 func (m *BlockMetadata) String() string { return proto.CompactTextString(m) }
 func (*BlockMetadata) ProtoMessage()    {}
 func (*BlockMetadata) Descriptor() ([]byte, []int) {
-	return fileDescriptor_a5d350879fe4fecd, []int{1}
+	return fileDescriptor_a5d350879fe4fecd, []int{5}
 }
 func (m *BlockMetadata) XXX_Unmarshal(b []byte) error {
 	return m.Unmarshal(b)
@@ -140,14 +356,14 @@ func (m *BlockMetadata) XXX_DiscardUnknown() {
 
 var xxx_messageInfo_BlockMetadata proto.InternalMessageInfo
 
-func (m *BlockMetadata) GetRequestBeginBlock() *types.RequestBeginBlock {
+func (m *BlockMetadata) GetRequestBeginBlock() *RequestBeginBlock {
 	if m != nil {
 		return m.RequestBeginBlock
 	}
 	return nil
 }
 
-func (m *BlockMetadata) GetResponseBeginBlock() *types.ResponseBeginBlock {
+func (m *BlockMetadata) GetResponseBeginBlock() *state.ResponseBeginBlock {
 	if m != nil {
 		return m.ResponseBeginBlock
 	}
@@ -161,21 +377,21 @@ func (m *BlockMetadata) GetDeliverTxs() []*BlockMetadata_DeliverTx {
 	return nil
 }
 
-func (m *BlockMetadata) GetRequestEndBlock() *types.RequestEndBlock {
+func (m *BlockMetadata) GetRequestEndBlock() *RequestEndBlock {
 	if m != nil {
 		return m.RequestEndBlock
 	}
 	return nil
 }
 
-func (m *BlockMetadata) GetResponseEndBlock() *types.ResponseEndBlock {
+func (m *BlockMetadata) GetResponseEndBlock() *state.ResponseEndBlock {
 	if m != nil {
 		return m.ResponseEndBlock
 	}
 	return nil
 }
 
-func (m *BlockMetadata) GetResponseCommit() *types.ResponseCommit {
+func (m *BlockMetadata) GetResponseCommit() *ResponseCommit {
 	if m != nil {
 		return m.ResponseCommit
 	}
@@ -184,15 +400,15 @@ func (m *BlockMetadata) GetResponseCommit() *types.ResponseCommit {
 
 // DeliverTx encapulate deliver tx request and response.
 type BlockMetadata_DeliverTx struct {
-	Request  *types.RequestDeliverTx  `protobuf:"bytes,1,opt,name=request,proto3" json:"request,omitempty"`
-	Response *types.ResponseDeliverTx `protobuf:"bytes,2,opt,name=response,proto3" json:"response,omitempty"`
+	Request  *RequestDeliverTx    `protobuf:"bytes,1,opt,name=request,proto3" json:"request,omitempty"`
+	Response *types1.ExecTxResult `protobuf:"bytes,2,opt,name=response,proto3" json:"response,omitempty"`
 }
 
 func (m *BlockMetadata_DeliverTx) Reset()         { *m = BlockMetadata_DeliverTx{} }
 func (m *BlockMetadata_DeliverTx) String() string { return proto.CompactTextString(m) }
 func (*BlockMetadata_DeliverTx) ProtoMessage()    {}
 func (*BlockMetadata_DeliverTx) Descriptor() ([]byte, []int) {
-	return fileDescriptor_a5d350879fe4fecd, []int{1, 0}
+	return fileDescriptor_a5d350879fe4fecd, []int{5, 0}
 }
 func (m *BlockMetadata_DeliverTx) XXX_Unmarshal(b []byte) error {
 	return m.Unmarshal(b)
@@ -221,14 +437,14 @@ func (m *BlockMetadata_DeliverTx) XXX_DiscardUnknown() {
 
 var xxx_messageInfo_BlockMetadata_DeliverTx proto.InternalMessageInfo
 
-func (m *BlockMetadata_DeliverTx) GetRequest() *types.RequestDeliverTx {
+func (m *BlockMetadata_DeliverTx) GetRequest() *RequestDeliverTx {
 	if m != nil {
 		return m.Request
 	}
 	return nil
 }
 
-func (m *BlockMetadata_DeliverTx) GetResponse() *types.ResponseDeliverTx {
+func (m *BlockMetadata_DeliverTx) GetResponse() *types1.ExecTxResult {
 	if m != nil {
 		return m.Response
 	}
@@ -237,6 +453,10 @@ func (m *BlockMetadata_DeliverTx) GetResponse() *types.ResponseDeliverTx {
 
 func init() {
 	proto.RegisterType((*StoreKVPair)(nil), "cosmos.base.store.v1beta1.StoreKVPair")
+	proto.RegisterType((*RequestBeginBlock)(nil), "cosmos.base.store.v1beta1.RequestBeginBlock")
+	proto.RegisterType((*RequestDeliverTx)(nil), "cosmos.base.store.v1beta1.RequestDeliverTx")
+	proto.RegisterType((*RequestEndBlock)(nil), "cosmos.base.store.v1beta1.RequestEndBlock")
+	proto.RegisterType((*ResponseCommit)(nil), "cosmos.base.store.v1beta1.ResponseCommit")
 	proto.RegisterType((*BlockMetadata)(nil), "cosmos.base.store.v1beta1.BlockMetadata")
 	proto.RegisterType((*BlockMetadata_DeliverTx)(nil), "cosmos.base.store.v1beta1.BlockMetadata.DeliverTx")
 }
@@ -246,38 +466,53 @@ func init() {
 }
 
 var fileDescriptor_a5d350879fe4fecd = []byte{
-	// 486 bytes of a gzipped FileDescriptorProto
-	0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0x74, 0x93, 0xbf, 0x6f, 0x13, 0x31,
-	0x1c, 0xc5, 0x73, 0x49, 0x13, 0x12, 0x07, 0x68, 0x31, 0x15, 0x3a, 0x5a, 0xe9, 0x08, 0x61, 0x09,
-	0x03, 0xb6, 0x1a, 0xc6, 0x4a, 0x0c, 0x29, 0x48, 0x48, 0xe5, 0x97, 0xae, 0x94, 0x81, 0xe5, 0x74,
-	0x3f, 0xbe, 0x4a, 0x4d, 0xee, 0xec, 0x60, 0x3b, 0x51, 0x33, 0xb3, 0x30, 0xf2, 0x67, 0x31, 0x76,
-	0x64, 0x44, 0xc9, 0x3f, 0x82, 0xce, 0xbe, 0x5c, 0x9a, 0xd2, 0xdb, 0xec, 0xe7, 0xf7, 0x3e, 0x79,
-	0x5f, 0xe7, 0x8c, 0x9e, 0xc7, 0x42, 0x65, 0x42, 0xd1, 0x28, 0x54, 0x40, 0x95, 0x16, 0x12, 0xe8,
-	0xfc, 0x28, 0x02, 0x1d, 0x1e, 0xd1, 0x94, 0x29, 0x0d, 0x9c, 0xf1, 0x31, 0x99, 0x4a, 0xa1, 0x05,
-	0x7e, 0x6c, 0xad, 0x24, 0xb7, 0x12, 0x63, 0x25, 0x85, 0xf5, 0xe0, 0x50, 0x03, 0x4f, 0x40, 0x66,
-	0x8c, 0x6b, 0x1a, 0x46, 0x31, 0xa3, 0x7a, 0x31, 0x05, 0x65, 0x73, 0xfd, 0x6f, 0xa8, 0x7b, 0x96,
-	0xbb, 0x4f, 0xbf, 0x7c, 0x0a, 0x99, 0xc4, 0x87, 0xa8, 0x63, 0xc2, 0xc1, 0x04, 0x16, 0xae, 0xd3,
-	0x73, 0x06, 0x1d, 0xbf, 0x6d, 0x84, 0x53, 0x58, 0xe0, 0x47, 0xa8, 0x95, 0x40, 0x0a, 0x1a, 0xdc,
-	0x7a, 0xcf, 0x19, 0xb4, 0xfd, 0x62, 0x87, 0xf7, 0x50, 0x23, 0xb7, 0x37, 0x7a, 0xce, 0xe0, 0xae,
-	0x9f, 0x2f, 0xf1, 0x3e, 0x6a, 0xce, 0xc3, 0x74, 0x06, 0xee, 0x8e, 0xd1, 0xec, 0xa6, 0xff, 0xa3,
-	0x89, 0xee, 0x8d, 0x52, 0x11, 0x4f, 0xde, 0x83, 0x0e, 0x93, 0x50, 0x87, 0xd8, 0x47, 0x0f, 0x25,
-	0x7c, 0x9f, 0x81, 0xd2, 0x41, 0x04, 0x63, 0xc6, 0x83, 0x28, 0x3f, 0x36, 0x3f, 0xdc, 0x1d, 0xf6,
-	0xc9, 0xa6, 0x38, 0xc9, 0x8b, 0x13, 0xdf, 0x7a, 0x47, 0xb9, 0xd5, 0x80, 0xfc, 0x07, 0xf2, 0xa6,
-	0x84, 0xcf, 0xd1, 0xbe, 0x04, 0x35, 0x15, 0x5c, 0xc1, 0x16, 0xb4, 0x6e, 0xa0, 0xcf, 0x6e, 0x81,
-	0x5a, 0xf3, 0x35, 0x2a, 0x96, 0xff, 0x69, 0xf8, 0x0c, 0x75, 0x13, 0x48, 0xd9, 0x1c, 0x64, 0xa0,
-	0x2f, 0x95, 0xdb, 0xe8, 0x35, 0x06, 0xdd, 0xe1, 0x90, 0x54, 0x5e, 0x3b, 0xd9, 0x9a, 0x94, 0xbc,
-	0xb6, 0xd9, 0xcf, 0x97, 0x3e, 0x4a, 0xd6, 0x4b, 0x85, 0xdf, 0xa1, 0xf5, 0x00, 0x01, 0xf0, 0xa4,
-	0x28, 0xba, 0x63, 0x8a, 0xf6, 0xaa, 0xa6, 0x7f, 0xc3, 0x13, 0xdb, 0x72, 0x57, 0x6e, 0x0b, 0xf8,
-	0x23, 0x2a, 0x8b, 0x5f, 0xc3, 0x35, 0x0d, 0xee, 0x69, 0xe5, 0xdc, 0x25, 0x6f, 0x4f, 0xde, 0x50,
-	0xf0, 0x5b, 0xb4, 0x5b, 0x02, 0x63, 0x91, 0x65, 0x4c, 0xbb, 0x2d, 0x43, 0x7b, 0x52, 0x49, 0x3b,
-	0x31, 0x36, 0xff, 0xbe, 0xdc, 0xda, 0x1f, 0xfc, 0x74, 0x50, 0xa7, 0xbc, 0x02, 0x7c, 0x8c, 0xee,
-	0x14, 0xdd, 0x5d, 0xa7, 0xb2, 0x9d, 0x39, 0xdf, 0x5c, 0xdb, 0x3a, 0x81, 0x5f, 0xa1, 0xf6, 0x1a,
-	0xee, 0xd6, 0x2b, 0x3f, 0x14, 0x6b, 0xd8, 0xc4, 0xcb, 0xcc, 0xe8, 0xfc, 0xf7, 0xd2, 0x73, 0xae,
-	0x96, 0x9e, 0xf3, 0x77, 0xe9, 0x39, 0xbf, 0x56, 0x5e, 0xed, 0x6a, 0xe5, 0xd5, 0xfe, 0xac, 0xbc,
-	0xda, 0xd7, 0xe3, 0x31, 0xd3, 0x17, 0xb3, 0x88, 0xc4, 0x22, 0xa3, 0x1f, 0x58, 0xc4, 0xe4, 0xec,
-	0xe4, 0x22, 0x64, 0x9c, 0x72, 0xb3, 0xa6, 0xf3, 0x21, 0x4d, 0x59, 0x44, 0xed, 0x3f, 0xfe, 0x42,
-	0x25, 0x93, 0xe2, 0x49, 0x9a, 0xe7, 0x14, 0xb5, 0xcc, 0x7b, 0x7a, 0xf9, 0x6f, 0x00, 0xc4, 0x8e,
-	0x65, 0x7d, 0xb4, 0x03, 0x00, 0x00,
+	// 724 bytes of a gzipped FileDescriptorProto
+	0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0x84, 0x54, 0x4d, 0x4f, 0x1b, 0x49,
+	0x10, 0xf5, 0xd8, 0xc6, 0x6b, 0xda, 0xc6, 0x98, 0xc6, 0x42, 0x5e, 0x60, 0xbd, 0xd6, 0xec, 0x1e,
+	0xcc, 0x7e, 0xcc, 0x08, 0xaf, 0xb4, 0x52, 0x94, 0x9b, 0x09, 0x12, 0x09, 0x22, 0x41, 0x0d, 0xf8,
+	0x10, 0x45, 0x1a, 0xf5, 0x78, 0x0a, 0xbb, 0xc3, 0x78, 0x9a, 0x74, 0xb7, 0x2d, 0x3b, 0xd7, 0x9c,
+	0x23, 0xe5, 0x67, 0xe4, 0xa7, 0x70, 0xe4, 0x98, 0x53, 0x14, 0xc1, 0x1f, 0x89, 0xa6, 0xa7, 0xfd,
+	0x01, 0x16, 0x70, 0xab, 0xae, 0x7a, 0xf5, 0xfa, 0xd5, 0xab, 0x9e, 0x41, 0x3b, 0x1d, 0x2e, 0xfb,
+	0x5c, 0xba, 0x3e, 0x95, 0xe0, 0x4a, 0xc5, 0x05, 0xb8, 0xc3, 0x5d, 0x1f, 0x14, 0xdd, 0x75, 0x43,
+	0x26, 0x15, 0x44, 0x2c, 0xea, 0x3a, 0x97, 0x82, 0x2b, 0x8e, 0x7f, 0x4d, 0xa0, 0x4e, 0x0c, 0x75,
+	0x34, 0xd4, 0x31, 0xd0, 0xcd, 0x4a, 0x97, 0x77, 0xb9, 0x46, 0xb9, 0x71, 0x94, 0x34, 0x6c, 0x6e,
+	0x29, 0x88, 0x02, 0x10, 0x7d, 0x16, 0x29, 0x97, 0xfa, 0x1d, 0xe6, 0xaa, 0xf1, 0x25, 0x48, 0x53,
+	0xdc, 0x9e, 0x2b, 0x4a, 0x45, 0x15, 0x3c, 0x58, 0xd5, 0xf9, 0xf9, 0xaa, 0xfd, 0x1e, 0x15, 0x4e,
+	0xe2, 0xfb, 0x0f, 0xdb, 0xc7, 0x94, 0x09, 0xbc, 0x85, 0x96, 0xb5, 0x1c, 0xef, 0x02, 0xc6, 0x55,
+	0xab, 0x6e, 0x35, 0x96, 0x49, 0x5e, 0x27, 0x0e, 0x61, 0x8c, 0x37, 0x50, 0x2e, 0x80, 0x10, 0x14,
+	0x54, 0xd3, 0x75, 0xab, 0x91, 0x27, 0xe6, 0x84, 0xcb, 0x28, 0x13, 0xc3, 0x33, 0x75, 0xab, 0x51,
+	0x24, 0x71, 0x88, 0x2b, 0x68, 0x69, 0x48, 0xc3, 0x01, 0x54, 0xb3, 0x3a, 0x97, 0x1c, 0xec, 0x4f,
+	0x69, 0xb4, 0x46, 0xe0, 0xc3, 0x00, 0xa4, 0x6a, 0x41, 0x97, 0x45, 0xad, 0x90, 0x77, 0x2e, 0x30,
+	0x46, 0xd9, 0x1e, 0x95, 0x3d, 0x7d, 0x5b, 0x91, 0xe8, 0x18, 0xff, 0x8f, 0x72, 0x3d, 0xa0, 0x01,
+	0x08, 0x7d, 0x53, 0xa1, 0x59, 0x75, 0x66, 0x43, 0x38, 0x89, 0xfc, 0x03, 0x5d, 0x6f, 0x65, 0xaf,
+	0xbe, 0xff, 0x9e, 0x22, 0x06, 0x8d, 0x0f, 0x51, 0x39, 0xa4, 0x52, 0x79, 0x1d, 0xde, 0xef, 0x33,
+	0xe5, 0xb1, 0xe8, 0x9c, 0x6b, 0x59, 0x85, 0xe6, 0xd6, 0x3c, 0x43, 0xec, 0xa0, 0xb3, 0xa7, 0x31,
+	0x2f, 0xa3, 0x73, 0x6e, 0x48, 0x4a, 0x71, 0xeb, 0x2c, 0x8b, 0xcf, 0x50, 0xc5, 0x1f, 0x7f, 0xa4,
+	0x91, 0x62, 0x11, 0x78, 0x43, 0x1a, 0xb2, 0x80, 0x2a, 0x2e, 0x64, 0x35, 0x5b, 0xcf, 0x34, 0x0a,
+	0xcd, 0xed, 0x05, 0xc2, 0x23, 0x26, 0x7d, 0xe8, 0xd1, 0x21, 0xe3, 0x13, 0x59, 0xeb, 0xd3, 0xfe,
+	0xf6, 0xb4, 0xdd, 0xb6, 0x51, 0xd9, 0x98, 0xf0, 0x02, 0x42, 0x36, 0x04, 0x71, 0x3a, 0xc2, 0x25,
+	0x94, 0x56, 0x23, 0xe3, 0x40, 0x5a, 0x8d, 0xec, 0x1d, 0xb4, 0x6a, 0x30, 0xfb, 0x51, 0x90, 0xd8,
+	0xb4, 0x11, 0x5b, 0xc2, 0xba, 0x3d, 0xa5, 0x61, 0x19, 0x62, 0x4e, 0xf6, 0x1b, 0x54, 0x22, 0x20,
+	0x2f, 0x79, 0x24, 0x21, 0xd1, 0x1e, 0x1b, 0x1a, 0x50, 0x45, 0xb5, 0x75, 0x45, 0xa2, 0x63, 0xfc,
+	0x07, 0x5a, 0x11, 0xa0, 0x28, 0x8b, 0x3c, 0x43, 0x92, 0xd1, 0x24, 0xc5, 0x24, 0x79, 0xa0, 0x73,
+	0xaf, 0xb2, 0x79, 0xab, 0x9c, 0xb6, 0xbf, 0x2e, 0xa1, 0x15, 0x7d, 0xe5, 0x11, 0x28, 0xaa, 0x9b,
+	0xdf, 0xa1, 0x75, 0x91, 0xa8, 0xf1, 0xfc, 0x78, 0x6f, 0x9e, 0x1f, 0x97, 0xb5, 0x8e, 0x42, 0xf3,
+	0x1f, 0xe7, 0xc1, 0xb7, 0xec, 0x2c, 0x2c, 0x9b, 0xac, 0x89, 0x85, 0xfd, 0xb7, 0x51, 0x45, 0x98,
+	0x01, 0xee, 0xd0, 0x27, 0x9b, 0xff, 0x73, 0xde, 0x66, 0xfd, 0xb8, 0x9d, 0xc9, 0xb8, 0x73, 0xb4,
+	0x58, 0x2c, 0xe4, 0xf0, 0x09, 0x2a, 0x04, 0x89, 0xc1, 0x9e, 0x1a, 0xc9, 0x6a, 0x46, 0x6f, 0xad,
+	0xf9, 0x88, 0xda, 0x3b, 0x43, 0x3b, 0xd3, 0xe5, 0x10, 0x14, 0x4c, 0x42, 0x89, 0xdb, 0x68, 0x32,
+	0x81, 0x07, 0x51, 0x60, 0x94, 0x66, 0xb5, 0xd2, 0xbf, 0x9e, 0x36, 0x62, 0xb2, 0x4c, 0xb2, 0x2a,
+	0xee, 0x6d, 0xf7, 0x18, 0x4d, 0x47, 0x98, 0x23, 0x5e, 0xd2, 0xc4, 0xf6, 0xc3, 0x16, 0x4c, 0x09,
+	0xcb, 0xe2, 0x5e, 0x06, 0x13, 0xb4, 0x3a, 0x65, 0x4c, 0x3e, 0x87, 0x6a, 0x4e, 0xd3, 0xed, 0x3c,
+	0xaa, 0x73, 0xfe, 0x25, 0x91, 0x92, 0xb8, 0x73, 0xde, 0xfc, 0x6c, 0xa1, 0xe5, 0xd9, 0xa3, 0xdd,
+	0x47, 0xbf, 0x98, 0x31, 0xcc, 0x53, 0xf8, 0xfb, 0x69, 0x07, 0x66, 0xae, 0x4e, 0x7a, 0xf1, 0x33,
+	0x94, 0x9f, 0x5c, 0x63, 0x76, 0xfe, 0xdb, 0xc2, 0xa7, 0xb5, 0x3f, 0x82, 0xce, 0xe9, 0x88, 0x80,
+	0x1c, 0x84, 0x8a, 0x4c, 0xe1, 0xad, 0xb3, 0xab, 0x9b, 0x9a, 0x75, 0x7d, 0x53, 0xb3, 0x7e, 0xdc,
+	0xd4, 0xac, 0x2f, 0xb7, 0xb5, 0xd4, 0xf5, 0x6d, 0x2d, 0xf5, 0xed, 0xb6, 0x96, 0x7a, 0xfb, 0xbc,
+	0xcb, 0x54, 0x6f, 0xe0, 0x3b, 0x1d, 0xde, 0x77, 0x5f, 0x33, 0x9f, 0x89, 0xc1, 0x5e, 0x8f, 0xb2,
+	0xc8, 0x8d, 0x74, 0xec, 0x0e, 0x9b, 0x6e, 0xc8, 0x7c, 0x37, 0x91, 0xfb, 0xaf, 0x0c, 0x2e, 0xcc,
+	0xff, 0x5a, 0xff, 0x5a, 0xfc, 0x9c, 0xfe, 0x35, 0xfe, 0xf7, 0x73, 0x00, 0xdd, 0xa0, 0xd6, 0x11,
+	0xd1, 0x05, 0x00, 0x00,
 }
 
 func (m *StoreKVPair) Marshal() (dAtA []byte, err error) {
@@ -330,6 +565,163 @@ func (m *StoreKVPair) MarshalToSizedBuffer(dAtA []byte) (int, error) {
 		i = encodeVarintListening(dAtA, i, uint64(len(m.StoreKey)))
 		i--
 		dAtA[i] = 0xa
+	}
+	return len(dAtA) - i, nil
+}
+
+func (m *RequestBeginBlock) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *RequestBeginBlock) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *RequestBeginBlock) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	if len(m.ByzantineValidators) > 0 {
+		for iNdEx := len(m.ByzantineValidators) - 1; iNdEx >= 0; iNdEx-- {
+			{
+				size, err := m.ByzantineValidators[iNdEx].MarshalToSizedBuffer(dAtA[:i])
+				if err != nil {
+					return 0, err
+				}
+				i -= size
+				i = encodeVarintListening(dAtA, i, uint64(size))
+			}
+			i--
+			dAtA[i] = 0x22
+		}
+	}
+	{
+		size, err := m.LastCommitInfo.MarshalToSizedBuffer(dAtA[:i])
+		if err != nil {
+			return 0, err
+		}
+		i -= size
+		i = encodeVarintListening(dAtA, i, uint64(size))
+	}
+	i--
+	dAtA[i] = 0x1a
+	{
+		size, err := m.Header.MarshalToSizedBuffer(dAtA[:i])
+		if err != nil {
+			return 0, err
+		}
+		i -= size
+		i = encodeVarintListening(dAtA, i, uint64(size))
+	}
+	i--
+	dAtA[i] = 0x12
+	if len(m.Hash) > 0 {
+		i -= len(m.Hash)
+		copy(dAtA[i:], m.Hash)
+		i = encodeVarintListening(dAtA, i, uint64(len(m.Hash)))
+		i--
+		dAtA[i] = 0xa
+	}
+	return len(dAtA) - i, nil
+}
+
+func (m *RequestDeliverTx) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *RequestDeliverTx) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *RequestDeliverTx) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	if len(m.Tx) > 0 {
+		i -= len(m.Tx)
+		copy(dAtA[i:], m.Tx)
+		i = encodeVarintListening(dAtA, i, uint64(len(m.Tx)))
+		i--
+		dAtA[i] = 0xa
+	}
+	return len(dAtA) - i, nil
+}
+
+func (m *RequestEndBlock) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *RequestEndBlock) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *RequestEndBlock) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	if m.Height != 0 {
+		i = encodeVarintListening(dAtA, i, uint64(m.Height))
+		i--
+		dAtA[i] = 0x8
+	}
+	return len(dAtA) - i, nil
+}
+
+func (m *ResponseCommit) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *ResponseCommit) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *ResponseCommit) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	if m.RetainHeight != 0 {
+		i = encodeVarintListening(dAtA, i, uint64(m.RetainHeight))
+		i--
+		dAtA[i] = 0x18
+	}
+	if len(m.Data) > 0 {
+		i -= len(m.Data)
+		copy(dAtA[i:], m.Data)
+		i = encodeVarintListening(dAtA, i, uint64(len(m.Data)))
+		i--
+		dAtA[i] = 0x12
 	}
 	return len(dAtA) - i, nil
 }
@@ -509,6 +901,70 @@ func (m *StoreKVPair) Size() (n int) {
 	l = len(m.Value)
 	if l > 0 {
 		n += 1 + l + sovListening(uint64(l))
+	}
+	return n
+}
+
+func (m *RequestBeginBlock) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	l = len(m.Hash)
+	if l > 0 {
+		n += 1 + l + sovListening(uint64(l))
+	}
+	l = m.Header.Size()
+	n += 1 + l + sovListening(uint64(l))
+	l = m.LastCommitInfo.Size()
+	n += 1 + l + sovListening(uint64(l))
+	if len(m.ByzantineValidators) > 0 {
+		for _, e := range m.ByzantineValidators {
+			l = e.Size()
+			n += 1 + l + sovListening(uint64(l))
+		}
+	}
+	return n
+}
+
+func (m *RequestDeliverTx) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	l = len(m.Tx)
+	if l > 0 {
+		n += 1 + l + sovListening(uint64(l))
+	}
+	return n
+}
+
+func (m *RequestEndBlock) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	if m.Height != 0 {
+		n += 1 + sovListening(uint64(m.Height))
+	}
+	return n
+}
+
+func (m *ResponseCommit) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	l = len(m.Data)
+	if l > 0 {
+		n += 1 + l + sovListening(uint64(l))
+	}
+	if m.RetainHeight != 0 {
+		n += 1 + sovListening(uint64(m.RetainHeight))
 	}
 	return n
 }
@@ -741,6 +1197,446 @@ func (m *StoreKVPair) Unmarshal(dAtA []byte) error {
 	}
 	return nil
 }
+func (m *RequestBeginBlock) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowListening
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: RequestBeginBlock: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: RequestBeginBlock: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 1:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Hash", wireType)
+			}
+			var byteLen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowListening
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				byteLen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if byteLen < 0 {
+				return ErrInvalidLengthListening
+			}
+			postIndex := iNdEx + byteLen
+			if postIndex < 0 {
+				return ErrInvalidLengthListening
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Hash = append(m.Hash[:0], dAtA[iNdEx:postIndex]...)
+			if m.Hash == nil {
+				m.Hash = []byte{}
+			}
+			iNdEx = postIndex
+		case 2:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Header", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowListening
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthListening
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthListening
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			if err := m.Header.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
+			iNdEx = postIndex
+		case 3:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field LastCommitInfo", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowListening
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthListening
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthListening
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			if err := m.LastCommitInfo.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
+			iNdEx = postIndex
+		case 4:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field ByzantineValidators", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowListening
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthListening
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthListening
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.ByzantineValidators = append(m.ByzantineValidators, types1.Misbehavior{})
+			if err := m.ByzantineValidators[len(m.ByzantineValidators)-1].Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
+			iNdEx = postIndex
+		default:
+			iNdEx = preIndex
+			skippy, err := skipListening(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthListening
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *RequestDeliverTx) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowListening
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: RequestDeliverTx: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: RequestDeliverTx: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 1:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Tx", wireType)
+			}
+			var byteLen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowListening
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				byteLen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if byteLen < 0 {
+				return ErrInvalidLengthListening
+			}
+			postIndex := iNdEx + byteLen
+			if postIndex < 0 {
+				return ErrInvalidLengthListening
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Tx = append(m.Tx[:0], dAtA[iNdEx:postIndex]...)
+			if m.Tx == nil {
+				m.Tx = []byte{}
+			}
+			iNdEx = postIndex
+		default:
+			iNdEx = preIndex
+			skippy, err := skipListening(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthListening
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *RequestEndBlock) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowListening
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: RequestEndBlock: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: RequestEndBlock: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 1:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Height", wireType)
+			}
+			m.Height = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowListening
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.Height |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		default:
+			iNdEx = preIndex
+			skippy, err := skipListening(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthListening
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *ResponseCommit) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowListening
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: ResponseCommit: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: ResponseCommit: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 2:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Data", wireType)
+			}
+			var byteLen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowListening
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				byteLen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if byteLen < 0 {
+				return ErrInvalidLengthListening
+			}
+			postIndex := iNdEx + byteLen
+			if postIndex < 0 {
+				return ErrInvalidLengthListening
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Data = append(m.Data[:0], dAtA[iNdEx:postIndex]...)
+			if m.Data == nil {
+				m.Data = []byte{}
+			}
+			iNdEx = postIndex
+		case 3:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field RetainHeight", wireType)
+			}
+			m.RetainHeight = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowListening
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.RetainHeight |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		default:
+			iNdEx = preIndex
+			skippy, err := skipListening(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthListening
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
 func (m *BlockMetadata) Unmarshal(dAtA []byte) error {
 	l := len(dAtA)
 	iNdEx := 0
@@ -800,7 +1696,7 @@ func (m *BlockMetadata) Unmarshal(dAtA []byte) error {
 				return io.ErrUnexpectedEOF
 			}
 			if m.RequestBeginBlock == nil {
-				m.RequestBeginBlock = &types.RequestBeginBlock{}
+				m.RequestBeginBlock = &RequestBeginBlock{}
 			}
 			if err := m.RequestBeginBlock.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
 				return err
@@ -836,7 +1732,7 @@ func (m *BlockMetadata) Unmarshal(dAtA []byte) error {
 				return io.ErrUnexpectedEOF
 			}
 			if m.ResponseBeginBlock == nil {
-				m.ResponseBeginBlock = &types.ResponseBeginBlock{}
+				m.ResponseBeginBlock = &state.ResponseBeginBlock{}
 			}
 			if err := m.ResponseBeginBlock.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
 				return err
@@ -906,7 +1802,7 @@ func (m *BlockMetadata) Unmarshal(dAtA []byte) error {
 				return io.ErrUnexpectedEOF
 			}
 			if m.RequestEndBlock == nil {
-				m.RequestEndBlock = &types.RequestEndBlock{}
+				m.RequestEndBlock = &RequestEndBlock{}
 			}
 			if err := m.RequestEndBlock.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
 				return err
@@ -942,7 +1838,7 @@ func (m *BlockMetadata) Unmarshal(dAtA []byte) error {
 				return io.ErrUnexpectedEOF
 			}
 			if m.ResponseEndBlock == nil {
-				m.ResponseEndBlock = &types.ResponseEndBlock{}
+				m.ResponseEndBlock = &state.ResponseEndBlock{}
 			}
 			if err := m.ResponseEndBlock.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
 				return err
@@ -978,7 +1874,7 @@ func (m *BlockMetadata) Unmarshal(dAtA []byte) error {
 				return io.ErrUnexpectedEOF
 			}
 			if m.ResponseCommit == nil {
-				m.ResponseCommit = &types.ResponseCommit{}
+				m.ResponseCommit = &ResponseCommit{}
 			}
 			if err := m.ResponseCommit.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
 				return err
@@ -1064,7 +1960,7 @@ func (m *BlockMetadata_DeliverTx) Unmarshal(dAtA []byte) error {
 				return io.ErrUnexpectedEOF
 			}
 			if m.Request == nil {
-				m.Request = &types.RequestDeliverTx{}
+				m.Request = &RequestDeliverTx{}
 			}
 			if err := m.Request.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
 				return err
@@ -1100,7 +1996,7 @@ func (m *BlockMetadata_DeliverTx) Unmarshal(dAtA []byte) error {
 				return io.ErrUnexpectedEOF
 			}
 			if m.Response == nil {
-				m.Response = &types.ResponseDeliverTx{}
+				m.Response = &types1.ExecTxResult{}
 			}
 			if err := m.Response.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
 				return err
