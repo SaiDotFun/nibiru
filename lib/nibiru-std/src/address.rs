@@ -215,6 +215,10 @@ pub fn nibiru_bech32_to_eth_addr(bech32_addr: &str) -> NibiruResult<String> {
     Ok(format!("0x{}", hex::encode(bytes)))
 }
 
+// Preserve the published nibiru-std import for existing callers.
+#[doc(hidden)]
+pub use nibiru_bech32_to_eth_addr as nibiru_bech32_to_eth_address;
+
 pub(crate) fn nibiru_bech32_payload(bech32_addr: &str) -> NibiruResult<Vec<u8>> {
     let (hrp, data, _variant) = bech32::decode(bech32_addr)?;
 
