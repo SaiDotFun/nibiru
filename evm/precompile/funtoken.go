@@ -218,12 +218,12 @@ func (p precompileFunToken) sendToBank(
 	}
 
 	// The "to" argument must be a valid nibi or EVM address
-	toAddr, err := evm.ParseRecipient(to)
+	toAddr, err := evm.ParseBech32Addr(to)
 	if err != nil {
 		return nil, fmt.Errorf("recipient address invalid (%s): %w", to, err)
 	}
 
-	toBech32, err := p.evmKeeper.ResolveBankRecipient(ctx, toAddr)
+	toBech32, err := p.evmKeeper.ResolveBankAddr(ctx, toAddr)
 	if err != nil {
 		return nil, err
 	}
@@ -429,7 +429,7 @@ func (p precompileFunToken) parseArgsBalance(args []any, ctx sdk.Context) (
 		return
 	}
 	addrEth = gethcommon.HexToAddress(req.Address)
-	addrBech32, err = p.evmKeeper.ResolveBankRecipient(ctx, sdk.AccAddress(addrEth.Bytes()))
+	addrBech32, err = p.evmKeeper.ResolveBankAddr(ctx, sdk.AccAddress(addrEth.Bytes()))
 	if err != nil {
 		return
 	}
@@ -518,7 +518,7 @@ func (p precompileFunToken) parseArgsBankBalance(args []any, ctx sdk.Context) (
 		return
 	}
 	addrEth = gethcommon.HexToAddress(req.Address)
-	addrBech32, err = p.evmKeeper.ResolveBankRecipient(ctx, sdk.AccAddress(addrEth.Bytes()))
+	addrBech32, err = p.evmKeeper.ResolveBankAddr(ctx, sdk.AccAddress(addrEth.Bytes()))
 	if err != nil {
 		return
 	}
@@ -598,11 +598,11 @@ func (p precompileFunToken) parseArgsWhoAmI(args []any, ctx sdk.Context) (
 		err = e
 		return
 	}
-	addrEth, err = p.evmKeeper.ResolveEVMRecipient(ctx, addrBech32)
+	addrEth, err = p.evmKeeper.ResolveEVMAddr(ctx, addrBech32)
 	if err != nil {
 		return
 	}
-	addrBech32, err = p.evmKeeper.ResolveBankRecipient(ctx, addrBech32)
+	addrBech32, err = p.evmKeeper.ResolveBankAddr(ctx, addrBech32)
 	return
 }
 
@@ -643,12 +643,12 @@ func (p precompileFunToken) sendToEvm(
 	}
 
 	// parse the `to` argument as hex or bech32 address
-	toAddr, err := evm.ParseRecipient(toStr)
+	toAddr, err := evm.ParseBech32Addr(toStr)
 	if err != nil {
 		return nil, fmt.Errorf("recipient address invalid: %w", err)
 	}
 
-	toEthAddr, err := p.evmKeeper.ResolveEVMRecipient(ctx, toAddr)
+	toEthAddr, err := p.evmKeeper.ResolveEVMAddr(ctx, toAddr)
 	if err != nil {
 		return nil, err
 	}
@@ -774,12 +774,12 @@ func (p precompileFunToken) bankMsgSend(
 	}
 
 	// parse toStr (bech32 or hex)
-	toAddr, e := evm.ParseRecipient(toStr)
+	toAddr, e := evm.ParseBech32Addr(toStr)
 	if e != nil {
 		return nil, e
 	}
 	fromBech32 := eth.EthAddrToNibiruAddr(caller)
-	toBech32, e := p.evmKeeper.ResolveBankRecipient(ctx, toAddr)
+	toBech32, e := p.evmKeeper.ResolveBankAddr(ctx, toAddr)
 	if e != nil {
 		return nil, e
 	}

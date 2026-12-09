@@ -293,8 +293,8 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 		append(
 			GetWasmOpts(*app, appOpts, wmha),
 			wasmkeeper.WithWasmEngine(wasmVM),
-			wasmkeeper.WithAliasRegistration(func(ctx sdk.Context, address sdk.AccAddress) error {
-				_, err := app.EvmKeeper.BindWasmAlias(ctx, address)
+			wasmkeeper.WithWasm20AliasRegistration(func(ctx sdk.Context, address sdk.AccAddress) error {
+				_, err := app.EvmKeeper.RegisterWasm20AliasForContract(ctx, address)
 				return err
 			}),
 			// Guard uploads and migrations at the shared keeper boundary.
@@ -302,7 +302,7 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 		)...,
 	)
 
-	app.EvmKeeper.SetWasmAliasStorage(&app.WasmKeeper)
+	app.EvmKeeper.SetWasm20AliasStorage(&app.WasmKeeper)
 
 	app.WasmClientKeeper = ibcwasmkeeper.NewKeeperWithVM(
 		app.appCodec,

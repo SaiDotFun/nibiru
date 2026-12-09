@@ -830,38 +830,39 @@ pub struct MsgConvertEvmToCoin {
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct MsgConvertEvmToCoinResponse {}
 
+/// MsgRegisterWasm20Alias requests a binding for a deployed Wasm contract.
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
-pub struct MsgRegisterWasmAlias {
+pub struct MsgRegisterWasm20Alias {
     #[prost(string, tag = "1")]
     pub sender: ::prost::alloc::string::String,
     #[prost(string, tag = "2")]
-    pub wasm_address: ::prost::alloc::string::String,
+    pub wasm_addr: ::prost::alloc::string::String,
 }
-
+/// MsgRegisterWasm20AliasResponse returns the registered EVM address.
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
-pub struct MsgRegisterWasmAliasResponse {
+pub struct MsgRegisterWasm20AliasResponse {
     #[prost(string, tag = "1")]
     pub alias: ::prost::alloc::string::String,
 }
-
+/// MsgWasm20TransferERC20 transfers tokens owned by the signing contract.
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
-pub struct MsgTransferWasmAliasErc20 {
+pub struct MsgWasm20TransferErc20 {
     #[prost(string, tag = "1")]
     pub sender: ::prost::alloc::string::String,
     #[prost(string, tag = "2")]
     pub token: ::prost::alloc::string::String,
     #[prost(string, tag = "3")]
-    pub recipient: ::prost::alloc::string::String,
+    pub to_addr: ::prost::alloc::string::String,
     #[prost(string, tag = "4")]
     pub amount: ::prost::alloc::string::String,
 }
-
+/// MsgWasm20ApproveERC20 sets an allowance for tokens owned by the signing contract.
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
-pub struct MsgApproveWasmAliasErc20 {
+pub struct MsgWasm20ApproveErc20 {
     #[prost(string, tag = "1")]
     pub sender: ::prost::alloc::string::String,
     #[prost(string, tag = "2")]
@@ -871,11 +872,11 @@ pub struct MsgApproveWasmAliasErc20 {
     #[prost(string, tag = "4")]
     pub amount: ::prost::alloc::string::String,
 }
-
+/// MsgWasm20TransferERC20Response confirms the transfer.
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
-pub struct MsgTransferWasmAliasErc20Response {}
-
+pub struct MsgWasm20TransferErc20Response {}
+/// MsgWasm20ApproveERC20Response confirms the allowance update.
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
-pub struct MsgApproveWasmAliasErc20Response {}
+pub struct MsgWasm20ApproveErc20Response {}
