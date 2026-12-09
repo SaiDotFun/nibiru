@@ -402,8 +402,8 @@ func (chain *TestChain) NextBlock() sdk.ResponseEndBlock {
 	votes := make([]abci.VoteInfo, len(chain.Vals.Validators))
 	for i, v := range chain.Vals.Validators {
 		votes[i] = abci.VoteInfo{
-			Validator:       abci.Validator{Address: v.Address, Power: v.VotingPower},
-			SignedLastBlock: true,
+			Validator:   abci.Validator{Address: v.Address, Power: v.VotingPower},
+			BlockIdFlag: tmproto.BlockIDFlagCommit,
 		}
 	}
 	chain.App.BeginBlock(sdk.RequestBeginBlock{
