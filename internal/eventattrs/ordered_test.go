@@ -3,8 +3,9 @@ package eventattrs
 import (
 	"testing"
 
-	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"github.com/stretchr/testify/require"
+
+	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 )
 
 func TestOrderedTake(t *testing.T) {
