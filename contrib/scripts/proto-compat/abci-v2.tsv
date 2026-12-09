@@ -1,0 +1,27 @@
+tendermint/abci/types.proto	FIELD_NO_DELETE	Previously present field "10" with name "deliver_tx" on message "Response" was deleted.
+tendermint/abci/types.proto	FIELD_NO_DELETE	Previously present field "10" with name "end_block" on message "Request" was deleted.
+tendermint/abci/types.proto	FIELD_NO_DELETE	Previously present field "11" with name "end_block" on message "Response" was deleted.
+tendermint/abci/types.proto	FIELD_NO_DELETE	Previously present field "11" with name "mempool_error" on message "ResponseCheckTx" was deleted.
+tendermint/abci/types.proto	FIELD_NO_DELETE	Previously present field "2" with name "data" on message "ResponseCommit" was deleted.
+tendermint/abci/types.proto	FIELD_NO_DELETE	Previously present field "2" with name "signed_last_block" on message "ExtendedVoteInfo" was deleted.
+tendermint/abci/types.proto	FIELD_NO_DELETE	Previously present field "2" with name "signed_last_block" on message "VoteInfo" was deleted.
+tendermint/abci/types.proto	FIELD_NO_DELETE	Previously present field "7" with name "begin_block" on message "Request" was deleted.
+tendermint/abci/types.proto	FIELD_NO_DELETE	Previously present field "8" with name "begin_block" on message "Response" was deleted.
+tendermint/abci/types.proto	FIELD_NO_DELETE	Previously present field "9" with name "deliver_tx" on message "Request" was deleted.
+tendermint/abci/types.proto	FIELD_NO_DELETE	Previously present field "9" with name "sender" on message "ResponseCheckTx" was deleted.
+tendermint/abci/types.proto	FIELD_SAME_TYPE	Field "4" with name "result" on message "TxResult" changed type from "tendermint.abci.ResponseDeliverTx" to "tendermint.abci.ExecTxResult".
+tendermint/abci/types.proto	MESSAGE_NO_DELETE	Previously present message "RequestBeginBlock" was deleted from file.
+tendermint/abci/types.proto	MESSAGE_NO_DELETE	Previously present message "RequestDeliverTx" was deleted from file.
+tendermint/abci/types.proto	MESSAGE_NO_DELETE	Previously present message "RequestEndBlock" was deleted from file.
+tendermint/abci/types.proto	MESSAGE_NO_DELETE	Previously present message "ResponseBeginBlock" was deleted from file.
+tendermint/abci/types.proto	MESSAGE_NO_DELETE	Previously present message "ResponseDeliverTx" was deleted from file.
+tendermint/abci/types.proto	MESSAGE_NO_DELETE	Previously present message "ResponseEndBlock" was deleted from file.
+tendermint/abci/types.proto	SERVICE_NO_DELETE	Previously present service "ABCIApplication" was deleted from file.
+tendermint/rpc/grpc/types.proto	FIELD_SAME_JSON_NAME	Field "2" with name "tx_result" on message "ResponseBroadcastTx" changed option "json_name" from "deliverTx" to "txResult".
+tendermint/rpc/grpc/types.proto	FIELD_SAME_NAME	Field "2" on message "ResponseBroadcastTx" changed name from "deliver_tx" to "tx_result".
+tendermint/rpc/grpc/types.proto	FIELD_SAME_TYPE	Field "2" with name "tx_result" on message "ResponseBroadcastTx" changed type from "tendermint.abci.ResponseDeliverTx" to "tendermint.abci.ExecTxResult".
+tendermint/state/types.proto	FIELD_SAME_JSON_NAME	Field "1" with name "legacy_abci_responses" on message "ABCIResponsesInfo" changed option "json_name" from "abciResponses" to "legacyAbciResponses".
+tendermint/state/types.proto	FIELD_SAME_NAME	Field "1" on message "ABCIResponsesInfo" changed name from "abci_responses" to "legacy_abci_responses".
+tendermint/state/types.proto	FIELD_SAME_TYPE	Field "1" with name "legacy_abci_responses" on message "ABCIResponsesInfo" changed type from "tendermint.state.ABCIResponses" to "tendermint.state.LegacyABCIResponses".
+tendermint/state/types.proto	MESSAGE_NO_DELETE	Previously present message "ABCIResponses" was deleted from file.
+tendermint/types/types.proto	ENUM_NO_DELETE	Previously present enum "BlockIDFlag" was deleted from file.
