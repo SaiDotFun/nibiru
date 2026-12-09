@@ -198,7 +198,7 @@ def run_abci2(runner: Runner) -> None:
     validator = runner.cli(runner.baseline, "keys", "show", "validator", "-a", "--keyring-backend", "test").strip()
     runner.cli(runner.baseline, "keys", "add", "receiver", "--keyring-backend", "test", "--output", "json")
     recipient = runner.cli(runner.baseline, "keys", "show", "receiver", "-a", "--keyring-backend", "test").strip()
-    code = runner.tx(runner.baseline, "wasm-store", "wasm", "store", str(REFLECT_WASM))
+    code = runner.tx(runner.baseline, "wasm-store", "wasm", "store", str(REFLECT_WASM), gas="5000000")
     code_id = event_attribute(code, "store_code", "code_id")
     instance = runner.tx(
         runner.baseline, "wasm-instantiate", "wasm", "instantiate", code_id, "{}",
@@ -233,9 +233,20 @@ def run_abci2(runner: Runner) -> None:
         hash_ = result["transactionHash"]
         return hash_, capture_evm(runner, evm_url, phase, hash_, evm_contract)
 
+    def verify_balances(binary: Path, label: str, expected_bank: int, expected_erc20: int) -> None:
+        bank = runner.query(binary, "bank", "balance", recipient, "unibi")
+        erc20 = rpc_post(evm_url, "eth_call", [
+            {"to": evm_contract, "data": "0x70a08231" + EVM_RECIPIENT[2:].rjust(64, "0")}, "latest",
+        ])
+        bank_amount, erc20_amount = int(bank["balance"]["amount"]), int(erc20, 16)
+        runner.save(f"{label}-balances", {"bank_unibi": bank_amount, "erc20": erc20_amount})
+        if (bank_amount, erc20_amount) != (expected_bank, expected_erc20):
+            raise ValueError(f"{label}: unexpected bank and ERC-20 balances: {bank_amount}, {erc20_amount}")
+
     before = transfer_fixtures(runner, runner.baseline, "before", validator, recipient, wasm_address, "27")
     old_search = [capture_search(runner, runner.baseline, f"before-{f.event_type}", f) for f in before]
     old_evm_hash, old_evm = evm_transfer("before", "7")
+    verify_balances(runner.baseline, "before", 54, 7)
     old_block = runner.rpc_query("block", height=before[0].height)
 
     # Leave enough blocks for the native governance voting period and for its
@@ -264,10 +275,12 @@ def run_abci2(runner: Runner) -> None:
         raise ValueError("FinalizeBlock app hash disagrees with the next committed header")
     if runner.rpc_query("block", height=before[0].height)["block_id"] != old_block["block_id"]:
         raise ValueError("The pre-upgrade block ID changed across the switch")
+    verify_balances(runner.candidate, "after-cutover", 54, 7)
 
     after = transfer_fixtures(runner, runner.candidate, "after", validator, recipient, wasm_address, "31")
     new_search = [capture_search(runner, runner.candidate, f"after-{f.event_type}", f) for f in after]
     new_evm_hash, new_evm = evm_transfer("after", "11")
+    verify_balances(runner.candidate, "after-transfers", 116, 18)
 
     def verify_retained(label: str) -> None:
         for fixture, expected_search in zip(before + after, old_search + new_search, strict=True):
@@ -286,6 +299,7 @@ def run_abci2(runner: Runner) -> None:
     if current.resolve() != expected.resolve():
         raise ValueError("Restart did not keep the candidate binary")
     verify_retained("after-restart")
+    verify_balances(runner.candidate, "after-restart", 116, 18)
     runner.save("result", {
         "passed": True, "mode": "abci2", "proposal_id": proposal_id,
         "upgrade_height": upgrade_height, "restart_height": restart_height,
