@@ -257,6 +257,15 @@ func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
 		return err
 	}
 
+	// The x/consensus commit wait reaches the engine through an in-process
+	// node option, so an engine in another process uses its own
+	// timeout_commit instead.
+	ctx.Logger.Info(
+		"standalone ABCI app: the x/consensus commit wait does not reach the consensus engine; " +
+			"blocks use the engine's timeout_commit",
+	)
+	ctx.Logger.Info("standalone ABCI app: gRPC, REST, and EVM JSON-RPC servers are not started")
+
 	svr, err := abciserver.NewServer(addr, transport, app)
 	if err != nil {
 		return fmt.Errorf("error creating listener: %v", err)
