@@ -2,43 +2,65 @@ package upgrades_test
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/NibiruChain/nibiru/v2/app/appconst"
 	"github.com/NibiruChain/nibiru/v2/evm/evmtest"
+	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
+	"github.com/NibiruChain/nibiru/v2/x/sudo"
 	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
+	wasmtypes "github.com/NibiruChain/nibiru/v2/x/wasm/types"
 )
 
 func TestCW3FlexMultisigMigration(t *testing.T) {
 	deps := evmtest.NewTestDeps()
+	deps.SetCtx(deps.Ctx().WithChainID(appconst.SDK_CHAIN_ID_MAINNET))
 	wasm := wasmkeeper.NewDefaultPermissionKeeper(deps.App.WasmKeeper)
 	owner := deps.Sender.NibiruAddr
+	deployer := evmtest.NewEthPrivAcc().NibiruAddr
 	voter2 := evmtest.NewEthPrivAcc().NibiruAddr
 	voter3 := evmtest.NewEthPrivAcc().NibiruAddr
 	votingPeriod := uint64(60)
 
-	group := instantiateCW4Group(
-		t, deps, storeWasmArtifact(t, deps, artifactCW4Group), owner, owner,
-		[]cw4Member{
-			{Addr: owner.String(), Weight: 1},
-			{Addr: voter2.String(), Weight: 1},
-			{Addr: voter3.String(), Weight: 1},
-		}, "CW3 migration group",
-	)
-	contract := instantiateCW3FlexMultisig(
-		t, deps, storeWasmArtifact(t, deps, artifactCW3FlexMultisig),
-		owner, owner, group, 2, votingPeriod, "CW3 1.0.1",
-	)
-	newCodeID := storeWasmArtifact(t, deps, "cw3_flex_multisig_v2_1_0.wasm.gz")
-	require.NoError(t, wasm.UpdateContractAdmin(deps.Ctx(), contract, owner, contract))
+	// Bootstrap the deployed contracts on the guarded chain, then transfer
+	// sudo root to Treasury as on Cataclysm.
+	deps.App.SudoKeeper.Sudoers.Set(deps.Ctx(), sudo.Sudoers{
+		Root:  owner.String(),
+		Roles: []sudo.RoleMembers{{Role: sudo.RoleWasmDeployer, Members: []string{deployer.String()}}},
+	})
+	groupCodeID := storeWasmArtifact(t, deps, artifactCW4Group)
+	oldCodeID := storeWasmArtifact(t, deps, artifactCW3FlexMultisig)
+	opsMembers := []cw4Member{
+		{Addr: owner.String(), Weight: 1},
+		{Addr: voter2.String(), Weight: 1},
+		{Addr: voter3.String(), Weight: 1},
+	}
+	treasuryMembers := append([]cw4Member(nil), opsMembers...)
+	for range 4 {
+		treasuryMembers = append(treasuryMembers, cw4Member{Addr: evmtest.NewEthPrivAcc().NibiruAddr.String(), Weight: 1})
+	}
+	opsGroup := instantiateCW4Group(t, deps, groupCodeID, owner, owner, opsMembers, "UD Ops CW4")
+	treasuryGroup := instantiateCW4Group(t, deps, groupCodeID, owner, owner, treasuryMembers, "Treasury CW4")
+	ops := instantiateCW3FlexMultisig(t, deps, oldCodeID, owner, owner, opsGroup, 2, votingPeriod, "UD Ops CW3")
+	treasury := instantiateCW3FlexMultisig(t, deps, oldCodeID, owner, owner, treasuryGroup, 3, votingPeriod, "Treasury CW3")
+	for _, contract := range []sdk.AccAddress{ops, treasury} {
+		require.NoError(t, wasm.UpdateContractAdmin(deps.Ctx(), contract, owner, contract))
+	}
+	_, err := deps.App.SudoKeeper.ChangeRoot(deps.Ctx(), &sudo.MsgChangeRoot{Sender: owner.String(), NewRoot: treasury.String()})
+	require.NoError(t, err)
+	initialSudoers, err := deps.App.SudoKeeper.Sudoers.Get(deps.Ctx())
+	require.NoError(t, err)
 	deps.SetCtx(deps.Ctx().WithBlockHeight(deps.Ctx().BlockHeight() + 1))
 
-	execute := func(sender sdk.AccAddress, action string, payload map[string]any) error {
+	execute := func(contract, sender sdk.AccAddress, action string, payload map[string]any) error {
 		ctx, commit := deps.Ctx().CacheContext()
 		if _, err := wasm.Execute(ctx, contract, sender, mustJSON(t, map[string]any{action: payload}), nil); err != nil {
 			return err
@@ -46,63 +68,127 @@ func TestCW3FlexMultisigMigration(t *testing.T) {
 		commit()
 		return nil
 	}
-	vote := func(voter sdk.AccAddress, id uint64, choice string) error {
-		return execute(voter, "vote", map[string]any{"proposal_id": id, "vote": choice})
+	vote := func(contract, voter sdk.AccAddress, id uint64, choice string) error {
+		return execute(contract, voter, "vote", map[string]any{"proposal_id": id, "vote": choice})
 	}
-	requireStatus := func(id uint64, expected string) {
+	query := func(contract sdk.AccAddress, msg string) []byte {
+		t.Helper()
+		result, err := deps.App.WasmKeeper.QuerySmart(deps.Ctx(), contract, []byte(msg))
+		require.NoError(t, err)
+		return result
+	}
+	requireStatus := func(contract sdk.AccAddress, id uint64, expected string) {
 		t.Helper()
 		msg := mustJSON(t, map[string]any{"proposal": map[string]any{"proposal_id": id}})
-		result, err := deps.App.WasmKeeper.QuerySmart(deps.Ctx(), contract, msg)
-		require.NoError(t, err)
 		var proposal struct {
 			Status string `json:"status"`
 		}
-		require.NoError(t, json.Unmarshal(result, &proposal))
+		require.NoError(t, json.Unmarshal(query(contract, string(msg)), &proposal))
 		require.Equal(t, expected, proposal.Status)
 	}
+	propose := func(contract sdk.AccAddress, title string, msgs ...map[string]any) {
+		t.Helper()
+		if msgs == nil {
+			msgs = []map[string]any{}
+		}
+		require.NoError(t, execute(contract, owner, "propose", map[string]any{
+			"title": title, "description": title, "msgs": msgs,
+		}))
+	}
+	stargate := func(msg sdk.Msg) map[string]any {
+		t.Helper()
+		encoded, err := codectypes.NewAnyWithValue(msg)
+		require.NoError(t, err)
+		return map[string]any{"stargate": map[string]any{"type_url": encoded.TypeUrl, "value": encoded.Value}}
+	}
+	runProposal := func(contract sdk.AccAddress, id uint64) error {
+		return execute(contract, owner, "execute", map[string]any{"proposal_id": id})
+	}
+	canDeploy := func(actor sdk.AccAddress) error {
+		return deps.App.SudoKeeper.CheckPermissions(actor, deps.Ctx(), sudo.RoleWasmDeployer)
+	}
 
-	oldConfig, err := deps.App.WasmKeeper.QuerySmart(deps.Ctx(), contract, []byte(`{"config":{}}`))
-	require.NoError(t, err)
-
-	require.NoError(t, execute(owner, "propose", map[string]any{
-		"title": "Old passed proposal", "description": "Retire after migration", "msgs": []any{},
-	}))
-	require.NoError(t, vote(voter2, 1, "yes"))
+	oldOpsConfig := query(ops, `{"config":{}}`)
+	oldTreasuryConfig := query(treasury, `{"config":{}}`)
+	propose(ops, "Old passed proposal")
+	require.NoError(t, vote(ops, voter2, 1, "yes"))
 	deps.SetCtx(deps.Ctx().WithBlockTime(deps.Ctx().BlockTime().Add(time.Duration(votingPeriod+1) * time.Second)))
-	requireStatus(1, "passed")
-	require.ErrorContains(t, vote(voter3, 1, "no"), "expired")
+	requireStatus(ops, 1, "passed")
+	require.ErrorContains(t, vote(ops, voter3, 1, "no"), "expired")
 
-	require.NoError(t, execute(owner, "propose", map[string]any{
-		"title": "Migrate CW3", "description": "Set no threshold to 2",
-		"msgs": []any{map[string]any{"wasm": map[string]any{"migrate": map[string]any{
+	// An existing deployer uploads directly. The legacy CW3 cannot store the
+	// full artifact in a proposal. Only the two CW3s can use the new code.
+	bytecode, err := os.ReadFile(filepath.Join(artifactDir, "cw3_flex_multisig_v2_1_0.wasm.gz"))
+	require.NoError(t, err)
+	access := wasmtypes.AccessTypeAnyOfAddresses.With(treasury, ops)
+	msgServer := wasmkeeper.NewMsgServerImpl(&deps.App.WasmKeeper)
+	storeCode := &wasmtypes.MsgStoreCode{Sender: owner.String(), WASMByteCode: bytecode, InstantiatePermission: &access}
+	_, err = msgServer.StoreCode(sdk.WrapSDKContext(deps.Ctx()), storeCode)
+	require.ErrorContains(t, err, "Wasm code upload")
+	storeCode.Sender = deployer.String()
+	stored, err := msgServer.StoreCode(sdk.WrapSDKContext(deps.Ctx()), storeCode)
+	require.NoError(t, err)
+	newCodeID := stored.CodeID
+	require.NotZero(t, newCodeID)
+	code := deps.App.WasmKeeper.GetCodeInfo(deps.Ctx(), newCodeID)
+	require.NotNil(t, code)
+	require.Equal(t, deployer.String(), code.Creator)
+	require.Equal(t, access, code.InstantiateConfig)
+
+	migrate := func(contract sdk.AccAddress, threshold uint64) map[string]any {
+		return map[string]any{"wasm": map[string]any{"migrate": map[string]any{
 			"contract_addr": contract.String(),
 			"new_code_id":   newCodeID,
-			"msg":           []byte(`{"reject_threshold":2}`),
-		}}}},
-	}))
-	require.NoError(t, vote(voter2, 2, "yes"))
-	require.NoError(t, execute(owner, "execute", map[string]any{"proposal_id": 2}))
-	info := deps.App.WasmKeeper.GetContractInfo(deps.Ctx(), contract)
-	require.NotNil(t, info)
-	require.Equal(t, newCodeID, info.CodeID)
-	require.Equal(t, contract.String(), info.Admin)
-	config, err := deps.App.WasmKeeper.QuerySmart(deps.Ctx(), contract, []byte(`{"config":{}}`))
-	require.NoError(t, err)
-	require.Equal(t, oldConfig, config)
-	threshold, err := deps.App.WasmKeeper.QuerySmart(deps.Ctx(), contract, []byte(`{"reject_threshold":{}}`))
-	require.NoError(t, err)
-	require.JSONEq(t, "2", string(threshold))
-	requireStatus(2, "executed")
+			"msg":           mustJSON(t, map[string]any{"reject_threshold": threshold}),
+		}}}
+	}
 
-	require.NoError(t, vote(voter3, 1, "no"))
-	requireStatus(1, "passed")
-	require.NoError(t, vote(owner, 1, "no"))
-	requireStatus(1, "rejected")
+	// Proposal 2 on UD Ops passes, but is blocked by the guard when executed alone.
+	propose(ops, "Migrate UD Ops", migrate(ops, 2))
+	require.NoError(t, vote(ops, voter2, 2, "yes"))
+	require.ErrorIs(t, canDeploy(ops), sudo.ErrUnauthorized)
+	require.ErrorContains(t, runProposal(ops, 2), "Wasm contract migration")
+	require.Equal(t, oldCodeID, deps.App.WasmKeeper.GetContractInfo(deps.Ctx(), ops).CodeID)
+	requireStatus(ops, 2, "passed")
+
+	// Proposal 1 on Treasury migrates Treasury and wraps the UD Ops
+	// self-migration in an atomic grant, execute, and revoke.
+	propose(treasury, "Migrate Treasury and UD Ops",
+		migrate(treasury, 3),
+		stargate(&sudo.MsgUpdateRoleMembers{Sender: treasury.String(), Role: sudo.RoleWasmDeployer, Add: []string{ops.String()}}),
+		map[string]any{"wasm": map[string]any{"execute": map[string]any{
+			"contract_addr": ops.String(), "msg": []byte(`{"execute":{"proposal_id":2}}`), "funds": []any{},
+		}}},
+		stargate(&sudo.MsgUpdateRoleMembers{Sender: treasury.String(), Role: sudo.RoleWasmDeployer, Remove: []string{ops.String()}}),
+	)
+	require.NoError(t, vote(treasury, voter2, 1, "yes"))
+	require.NoError(t, vote(treasury, voter3, 1, "yes"))
+	require.NoError(t, runProposal(treasury, 1))
+	for _, contract := range []sdk.AccAddress{treasury, ops} {
+		info := deps.App.WasmKeeper.GetContractInfo(deps.Ctx(), contract)
+		require.NotNil(t, info)
+		require.Equal(t, newCodeID, info.CodeID)
+		require.Equal(t, contract.String(), info.Admin)
+	}
+	requireStatus(treasury, 1, "executed")
+	requireStatus(ops, 2, "executed")
+	finalSudoers, err := deps.App.SudoKeeper.Sudoers.Get(deps.Ctx())
+	require.NoError(t, err)
+	require.Equal(t, initialSudoers, finalSudoers)
+	require.Equal(t, oldTreasuryConfig, query(treasury, `{"config":{}}`))
+	require.Equal(t, oldOpsConfig, query(ops, `{"config":{}}`))
+	require.JSONEq(t, "3", string(query(treasury, `{"reject_threshold":{}}`)))
+	require.JSONEq(t, "2", string(query(ops, `{"reject_threshold":{}}`)))
+
+	require.NoError(t, vote(ops, voter3, 1, "no"))
+	requireStatus(ops, 1, "passed")
+	require.NoError(t, vote(ops, owner, 1, "no"))
+	requireStatus(ops, 1, "rejected")
 	requireEventWithAttrs(t, deps.Ctx().EventManager().Events(), "wasm", map[string]string{
 		"action": "vote", "previous_vote": "yes", "rejected_by": "no_threshold",
 		"yes_weight": "1", "no_weight": "2",
 	})
-	require.ErrorContains(t, execute(owner, "execute", map[string]any{"proposal_id": 1}), "Proposal must have passed")
+	require.ErrorContains(t, runProposal(ops, 1), "Proposal must have passed")
 }
 
 func TestCW3RejectionSurvivesAnOutOfGasRefundClaim(t *testing.T) {
