@@ -191,6 +191,8 @@ message RequestFinalizeBlock {
   bytes                     next_validators_hash = 7;
   // proposer_address is the address of the public key of the original proposer of the block.
   bytes proposer_address = 8;
+  // Nibiru uses the last commit hash for EVM PREVRANDAO.
+  bytes last_commit_hash = 9;
 }
 
 //----------------------------------------
@@ -238,6 +240,7 @@ message ResponseInfo {
 
   int64 last_block_height   = 4;
   bytes last_block_app_hash = 5;
+  CommitWait next_block_commit_wait = 6;
 }
 
 message ResponseInitChain {
@@ -363,6 +366,13 @@ message ResponseFinalizeBlock {
   tendermint.types.ConsensusParams consensus_param_updates = 4;
   // app_hash is the hash of the applications' state which is used to confirm that execution of the transactions was deterministic. It is up to the application to decide which algorithm to use.
   bytes app_hash = 5;
+  CommitWait next_block_commit_wait = 6;
+}
+
+// CommitWait overrides the local timeout for the next height. A present zero
+// starts the next height immediately. An absent message uses local config.
+message CommitWait {
+  uint64 milliseconds = 1;
 }
 
 //----------------------------------------
