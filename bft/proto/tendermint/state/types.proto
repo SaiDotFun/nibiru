@@ -93,4 +93,5 @@ message State {
 
   // the latest AppHash we've received from calling abci.Commit()
   bytes app_hash = 13;
+  tendermint.abci.CommitWait next_block_commit_wait = 15;
 }
