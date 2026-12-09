@@ -3,8 +3,8 @@ use std::cmp::Ordering;
 #[cfg(not(feature = "library"))]
 use cosmwasm_std::entry_point;
 use cosmwasm_std::{
-    to_json_binary, Binary, BlockInfo, CosmosMsg, Deps, DepsMut, Empty, Env,
-    MessageInfo, Order, Response, StdResult,
+    to_json_binary, Addr, Binary, BlockInfo, CosmosMsg, Deps, DepsMut, Empty,
+    Env, MessageInfo, Order, Response, StdResult,
 };
 
 use cw2::set_contract_version;
@@ -19,6 +19,9 @@ use cw4::{Cw4Contract, MemberChangedHookMsg, MemberDiff};
 use cw_storage_plus::Bound;
 use cw_utils::migrate::ensure_older_version;
 use cw_utils::{maybe_addr, Expiration, Threshold, ThresholdResponse};
+use nibiru_std::events::{
+    EventAttributeKey, EventAttributeValue, EventAttributes,
+};
 
 use crate::error::ContractError;
 use crate::msg::{
@@ -81,7 +84,8 @@ pub fn migrate(
     _env: Env,
     msg: MigrateMsg,
 ) -> Result<Response, ContractError> {
-    ensure_older_version(deps.storage, CONTRACT_NAME, CONTRACT_VERSION)?;
+    let from_version =
+        ensure_older_version(deps.storage, CONTRACT_NAME, CONTRACT_VERSION)?;
     let cfg = CONFIG.load(deps.storage)?;
     let total_weight = cfg.group_addr.total_weight(&deps.querier)?;
     Threshold::AbsoluteCount {
@@ -91,7 +95,16 @@ pub fn migrate(
 
     REJECT_THRESHOLD.save(deps.storage, &msg.reject_threshold)?;
     set_contract_version(deps.storage, CONTRACT_NAME, CONTRACT_VERSION)?;
-    Ok(Response::new())
+    let mut attrs = EventAttributes::new();
+    set_attribute(&mut attrs, "action", "migrate")?;
+    set_attribute(&mut attrs, "from_version", from_version.to_string())?;
+    set_attribute(&mut attrs, "to_version", CONTRACT_VERSION)?;
+    set_attribute(
+        &mut attrs,
+        "reject_threshold",
+        msg.reject_threshold.to_string(),
+    )?;
+    Ok(attrs.into_response())
 }
 
 #[cfg_attr(not(feature = "library"), entry_point)]
@@ -198,12 +211,11 @@ pub fn exec_propose(
     };
     BALLOTS.save(deps.storage, (id, &info.sender), &ballot)?;
 
-    Ok(Response::new()
-        .add_messages(take_deposit_msg)
-        .add_attribute("action", "propose")
-        .add_attribute("sender", info.sender)
-        .add_attribute("proposal_id", id.to_string())
-        .add_attribute("status", format!("{:?}", prop.status)))
+    Ok(
+        proposal_attributes("propose", &info.sender, id, prop.status)?
+            .into_response()
+            .add_messages(take_deposit_msg),
+    )
 }
 
 pub fn exec_vote(
@@ -255,15 +267,28 @@ pub fn exec_vote(
     prop.update_status(&env.block, Some(reject_threshold));
     PROPOSALS.save(deps.storage, proposal_id, &prop)?;
 
-    let mut response = Response::new();
-    if prop.status == Status::Rejected {
-        response = refund_failed_deposit(response, &prop)?;
+    let mut attrs =
+        proposal_attributes("vote", &info.sender, proposal_id, prop.status)?;
+    set_attribute(&mut attrs, "vote", format!("{vote:?}").to_ascii_lowercase())?;
+    if let Some(previous) =
+        previous_ballot.filter(|previous| previous.vote != vote)
+    {
+        set_attribute(
+            &mut attrs,
+            "previous_vote",
+            format!("{:?}", previous.vote).to_ascii_lowercase(),
+        )?;
     }
-    Ok(response
-        .add_attribute("action", "vote")
-        .add_attribute("sender", info.sender)
-        .add_attribute("proposal_id", proposal_id.to_string())
-        .add_attribute("status", format!("{:?}", prop.status)))
+    set_attribute(&mut attrs, "weight", vote_power.to_string())?;
+    set_attribute(&mut attrs, "yes_weight", prop.votes.yes.to_string())?;
+    set_attribute(&mut attrs, "no_weight", prop.votes.no.to_string())?;
+    if prop.status == Status::Rejected {
+        if prop.votes.no >= reject_threshold {
+            set_attribute(&mut attrs, "rejected_by", "no_threshold")?;
+        }
+        return Ok(refund_failed_deposit(attrs.into_response(), &prop)?);
+    }
+    Ok(attrs.into_response())
 }
 
 /// Subtracts the `vote` weight from `Votes` if the tally is not already at 0.
@@ -297,18 +322,14 @@ pub fn exec_execute(
     PROPOSALS.save(deps.storage, proposal_id, &prop)?;
 
     // Unconditionally refund here.
-    let response = match prop.deposit {
-        Some(deposit) => Response::new()
-            .add_message(deposit.get_return_deposit_message(&prop.proposer)?),
-        None => Response::new(),
-    };
-
-    // dispatch all proposed messages
-    Ok(response
-        .add_messages(prop.msgs)
-        .add_attribute("action", "execute")
-        .add_attribute("sender", info.sender)
-        .add_attribute("proposal_id", proposal_id.to_string()))
+    let mut response =
+        proposal_attributes("execute", &info.sender, proposal_id, prop.status)?
+            .into_response();
+    if let Some(deposit) = prop.deposit {
+        response = response
+            .add_message(deposit.get_return_deposit_message(&prop.proposer)?);
+    }
+    Ok(response.add_messages(prop.msgs))
 }
 
 pub fn exec_close(
@@ -337,10 +358,35 @@ pub fn exec_close(
     prop.status = Status::Rejected;
     PROPOSALS.save(deps.storage, proposal_id, &prop)?;
 
-    Ok(refund_failed_deposit(Response::new(), &prop)?
-        .add_attribute("action", "close")
-        .add_attribute("sender", info.sender)
-        .add_attribute("proposal_id", proposal_id.to_string()))
+    let attrs =
+        proposal_attributes("close", &info.sender, proposal_id, prop.status)?;
+    Ok(refund_failed_deposit(attrs.into_response(), &prop)?)
+}
+
+fn proposal_attributes(
+    action: &str,
+    sender: &Addr,
+    proposal_id: u64,
+    status: Status,
+) -> StdResult<EventAttributes> {
+    let mut attrs = EventAttributes::new();
+    set_attribute(&mut attrs, "action", action)?;
+    set_attribute(&mut attrs, "sender", sender.as_str())?;
+    set_attribute(&mut attrs, "proposal_id", proposal_id.to_string())?;
+    set_attribute(&mut attrs, "status", format!("{status:?}"))?;
+    Ok(attrs)
+}
+
+fn set_attribute(
+    attrs: &mut EventAttributes,
+    key: &str,
+    value: impl AsRef<str>,
+) -> StdResult<()> {
+    attrs.set(
+        EventAttributeKey::new(key)?,
+        EventAttributeValue::new(value)?,
+    );
+    Ok(())
 }
 
 fn refund_failed_deposit(

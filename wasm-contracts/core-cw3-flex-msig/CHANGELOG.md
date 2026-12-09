@@ -6,3 +6,4 @@
 - Voters can replace ballots before expiry. After expiry, a voter can cast or replace a ballot with no while the proposal still has Passed status. The proposal becomes Rejected if the vote reaches the no threshold or drops yes weight below the passing requirement.
 - CW3 contracts can migrate from an older version with a `reject_threshold` payload. Migration preserves existing proposals, ballots, and configuration in storage.
 - Query the no threshold with `reject_threshold` or read the field in the `config` response. Rust clients decoding `config` as the stored `Config` type must switch to `ConfigResponse`.
+- CW3 events report vote replacements, vote weights, rejection by the no threshold, final execute and close status, and migration versions.

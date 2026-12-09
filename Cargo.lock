@@ -1206,6 +1206,7 @@ dependencies = [
  "cw4",
  "cw4-group",
  "easy-addr",
+ "nibiru-std",
  "schemars",
  "serde",
  "thiserror 1.0.69",

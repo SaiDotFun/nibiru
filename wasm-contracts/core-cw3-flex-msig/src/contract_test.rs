@@ -655,7 +655,7 @@ fn test_vote_works() -> TestResult {
         &[],
     )?;
     assert_eq!(
-        res.custom_attrs(1),
+        res.custom_attrs(1)[..4],
         [
             ("action", "vote"),
             ("sender", VOTER1),
@@ -672,7 +672,7 @@ fn test_vote_works() -> TestResult {
         &[],
     )?;
     assert_eq!(
-        res.custom_attrs(1),
+        res.custom_attrs(1)[..4],
         [
             ("action", "vote"),
             ("sender", VOTER1),
@@ -720,7 +720,7 @@ fn test_vote_works() -> TestResult {
         &[],
     )?;
     assert_eq!(
-        res.custom_attrs(1),
+        res.custom_attrs(1)[..4],
         [
             ("action", "vote"),
             ("sender", VOTER3),
@@ -751,7 +751,7 @@ fn test_vote_works() -> TestResult {
         &[],
     )?;
     assert_eq!(
-        res.custom_attrs(1),
+        res.custom_attrs(1)[..4],
         [
             ("action", "vote"),
             ("sender", VOTER4),
@@ -769,7 +769,7 @@ fn test_vote_works() -> TestResult {
     )?;
     // Verify
     assert_eq!(
-        res.custom_attrs(1),
+        res.custom_attrs(1)[..4],
         [
             ("action", "vote"),
             ("sender", VOTER5),
@@ -849,7 +849,7 @@ fn test_vote_works() -> TestResult {
     )?;
 
     assert_eq!(
-        res.custom_attrs(1),
+        res.custom_attrs(1)[..4],
         [
             ("action", "vote"),
             ("sender", VOTER4),
@@ -938,7 +938,7 @@ fn test_vote_replacement_works() -> TestResult {
         &[],
     )?;
     assert_eq!(
-        res.custom_attrs(1),
+        res.custom_attrs(1)[..4],
         [
             ("action", "vote"),
             ("sender", VOTER4),
@@ -969,7 +969,7 @@ fn test_vote_replacement_works() -> TestResult {
         &[],
     )?;
     assert_eq!(
-        res.custom_attrs(1),
+        res.custom_attrs(1)[..4],
         [
             ("action", "vote"),
             ("sender", VOTER4),
@@ -1108,7 +1108,7 @@ fn test_execute_works() -> TestResult {
         &[],
     )?;
     assert_eq!(
-        res.custom_attrs(1),
+        res.custom_attrs(1)[..4],
         [
             ("action", "vote"),
             ("sender", VOTER4),
@@ -1137,11 +1137,12 @@ fn test_execute_works() -> TestResult {
         &[],
     )?;
     assert_eq!(
-        res.custom_attrs(1),
+        res.custom_attrs(1)[..4],
         [
             ("action", "execute"),
             ("sender", SOMEBODY),
             ("proposal_id", proposal_id.to_string().as_str()),
+            ("status", "Executed"),
         ],
     );
 
@@ -1359,7 +1360,7 @@ fn proposal_pass_on_expiration() -> TestResult {
         &[],
     )?;
     assert_eq!(
-        res.custom_attrs(1),
+        res.custom_attrs(1)[..4],
         [
             ("action", "vote"),
             ("sender", VOTER3),
@@ -1399,11 +1400,12 @@ fn proposal_pass_on_expiration() -> TestResult {
         &[],
     )?;
     assert_eq!(
-        res.custom_attrs(1),
+        res.custom_attrs(1)[..4],
         [
             ("action", "execute"),
             ("sender", SOMEBODY),
             ("proposal_id", proposal_id.to_string().as_str()),
+            ("status", "Executed"),
         ],
     );
     Ok(())
@@ -1462,11 +1464,12 @@ fn test_close_works() -> TestResult {
         &[],
     )?;
     assert_eq!(
-        res.custom_attrs(1),
+        res.custom_attrs(1)[..4],
         [
             ("action", "close"),
             ("sender", SOMEBODY),
             ("proposal_id", proposal_id.to_string().as_str()),
+            ("status", "Rejected"),
         ],
     );
 
