@@ -369,6 +369,22 @@ func (h *Handshaker) ReplayBlocksWithContext(
 		appHash = res.AppHash
 
 		if stateBlockHeight == 0 { // we only update state when we are in initial state
+			if storeBlockHeight == 0 {
+				// InitChain can load pacing from imported genesis before the
+				// app has a committed height or hash to report.
+				info, err := proxyApp.Query().Info(ctx, proxy.RequestInfo)
+				if err != nil {
+					return nil, fmt.Errorf("querying genesis commit wait: %w", err)
+				}
+				if info.LastBlockHeight != 0 {
+					return nil, fmt.Errorf("app reported height %d after InitChain for genesis", info.LastBlockHeight)
+				}
+				wait := info.NextBlockCommitWait
+				if err := sm.ValidateCommitWait(wait); err != nil {
+					return nil, fmt.Errorf("invalid genesis commit wait: %w", err)
+				}
+				state.NextBlockCommitWait = wait
+			}
 			// If the app did not return an app hash, we keep the one set from the genesis doc in
 			// the state. We don't set appHash since we don't want the genesis doc app hash
 			// recorded in the genesis block. We should probably just remove GenesisDoc.AppHash.

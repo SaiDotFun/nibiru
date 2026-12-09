@@ -24,6 +24,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/abci/types/mocks"
 	cfg "github.com/NibiruChain/nibiru/v2/bft/config"
 	cryptoenc "github.com/NibiruChain/nibiru/v2/bft/crypto/encoding"
+	"github.com/NibiruChain/nibiru/v2/bft/crypto/merkle"
 	"github.com/NibiruChain/nibiru/v2/bft/internal/test"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	cmtrand "github.com/NibiruChain/nibiru/v2/bft/libs/rand"
@@ -1230,6 +1231,47 @@ func (bs *mockBlockStore) Close() error             { return nil }
 
 //---------------------------------------
 // Test handshake/init chain
+
+func TestHandshakeRestoresGenesisCommitWait(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		wait *abci.CommitWait
+	}{
+		{name: "unset"},
+		{name: "explicit zero", wait: &abci.CommitWait{}},
+		{name: "positive wait", wait: &abci.CommitWait{Milliseconds: 300}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := ResetConfig("handshake_genesis_wait")
+			t.Cleanup(func() { require.NoError(t, os.RemoveAll(config.RootDir)) })
+			stateDB, state, blockStore := stateAndStore(t, config, 0)
+			stateStore := sm.NewStore(stateDB, sm.StoreOptions{})
+			genDoc, err := sm.MakeGenesisDocFromFile(config.GenesisFile())
+			require.NoError(t, err)
+
+			app := &mocks.Application{}
+			initHash := merkle.HashFromByteSlices(nil)
+			mock.InOrder(
+				app.On("Info", mock.Anything, mock.Anything).Return(&abci.ResponseInfo{}, nil).Once(),
+				app.On("InitChain", mock.Anything, mock.Anything).Return(&abci.ResponseInitChain{AppHash: initHash}, nil).Once(),
+				app.On("Info", mock.Anything, mock.Anything).Return(&abci.ResponseInfo{NextBlockCommitWait: tc.wait}, nil).Once(),
+			)
+			proxyApp := proxy.NewAppConns(proxy.NewLocalClientCreator(app), proxy.NopMetrics())
+			require.NoError(t, proxyApp.Start())
+			t.Cleanup(func() { require.NoError(t, proxyApp.Stop()) })
+
+			handshaker := NewHandshaker(stateStore, state, blockStore, genDoc)
+			require.NoError(t, handshaker.HandshakeWithContext(t.Context(), proxyApp))
+			app.AssertExpectations(t)
+
+			saved, err := stateStore.Load()
+			require.NoError(t, err)
+			require.Zero(t, saved.LastBlockHeight)
+			require.Equal(t, initHash, saved.AppHash)
+			require.Equal(t, tc.wait, saved.NextBlockCommitWait)
+		})
+	}
+}
 
 func TestHandshakeUpdatesValidators(t *testing.T) {
 	val, _ := types.RandValidator(true, 10)
