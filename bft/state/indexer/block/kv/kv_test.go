@@ -2,12 +2,14 @@ package kv_test
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	db "github.com/cometbft/cometbft-db"
+	"github.com/google/orderedcode"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/pubsub/query"
@@ -229,9 +231,9 @@ func TestBlockIndexerMulti(t *testing.T) {
 			q:       query.MustCompile("block.height = 1"),
 			results: []int64{1},
 		},
-		"query return all events from a height - exact (deduplicate height)": {
+		"contradictory equalities return no blocks": {
 			q:       query.MustCompile("block.height = 1 AND block.height = 2"),
-			results: []int64{1},
+			results: []int64{},
 		},
 		"query return all events from a height - range": {
 			q:       query.MustCompile("block.height < 2 AND block.height > 0 AND block.height > 0"),
@@ -277,9 +279,9 @@ func TestBlockIndexerMulti(t *testing.T) {
 			q:       query.MustCompile("end_event.bar > 100 AND end_event.bar <= 500"),
 			results: []int64{1, 2},
 		},
-		"query with height range and height equality - should ignore equality": {
+		"contradictory height equality and range return no blocks": {
 			q:       query.MustCompile("block.height = 2 AND end_event.foo >= 100 AND block.height < 2"),
-			results: []int64{1},
+			results: []int64{},
 		},
 		"query with non-existent field": {
 			q:       query.MustCompile("end_event.baz = 100"),
@@ -367,9 +369,9 @@ func TestBigInt(t *testing.T) {
 			q:       query.MustCompile("block.height = 1"),
 			results: []int64{1},
 		},
-		"query return all events from a height - exact (deduplicate height)": {
+		"contradictory equalities return no blocks": {
 			q:       query.MustCompile("block.height = 1 AND block.height = 2"),
-			results: []int64{1},
+			results: []int64{},
 		},
 		"query return all events from a height - range": {
 			q:       query.MustCompile("block.height < 2 AND block.height > 0 AND block.height > 0"),
@@ -391,17 +393,17 @@ func TestBigInt(t *testing.T) {
 			q:       query.MustCompile("end_event.foo = " + bigInt),
 			results: []int64{1},
 		},
-		"query matches big int in range with float with equality ": {
+		"integer equality bounds skip decimals": {
 			q:       query.MustCompile("end_event.bar >= " + bigInt),
-			results: []int64{1},
+			results: []int64{},
 		},
-		"query matches big int in range with float ": {
+		"integer range bounds skip decimals": {
 			q:       query.MustCompile("end_event.bar > " + bigInt),
-			results: []int64{1},
+			results: []int64{},
 		},
-		"query matches big int in range with float lower dec point ": {
+		"integer range skips fractional values": {
 			q:       query.MustCompile("end_event.bar_lower > " + bigInt),
-			results: []int64{1},
+			results: []int64{},
 		},
 		"query matches big int in range with float with less - found": {
 			q:       query.MustCompile("end_event.foo <= " + bigInt),
@@ -415,9 +417,9 @@ func TestBigInt(t *testing.T) {
 			q:       query.MustCompile("end_event.foo < " + bigInt + " AND end_event.foo > 100"),
 			results: []int64{},
 		},
-		"query does not parse float": {
+		"integer range does not truncate decimals": {
 			q:       query.MustCompile("end_event.bla >= 500"),
-			results: []int64{1},
+			results: []int64{},
 		},
 		"query condition float": {
 			q:       query.MustCompile("end_event.bla < " + bigFloat),
@@ -525,4 +527,48 @@ func TestBlockHistoricalTypedPredicates(t *testing.T) {
 
 	_, err := indexer.Search(context.Background(), query.MustParse("sample.value >= 1 AND sample.value < TIME 2025-01-02T00:00:00Z"))
 	require.ErrorContains(t, err, "sample.value cannot combine numeric and temporal comparisons")
+}
+
+func TestBlockSearchAcrossIndexKeyFormats(t *testing.T) {
+	store := db.NewMemDB()
+	const oldHeight = int64(7)
+	legacyHeight := binary.AppendVarint(nil, oldHeight)
+	for _, entry := range [][]any{
+		{types.BlockHeightKey, oldHeight},
+		{"sample.value", "0.10000000000000000001", oldHeight, "begin_block", int64(1)},
+		{"sample.名前", "東京", oldHeight, "begin_block", int64(1)},
+		{"sample.名前", "京都", oldHeight, "end_block", int64(2)},
+		{"old_sample.value", "retained", oldHeight, "begin_block"},
+	} {
+		key, err := orderedcode.Append(nil, entry...)
+		require.NoError(t, err)
+		require.NoError(t, store.Set(key, legacyHeight))
+	}
+
+	indexer := blockidxkv.New(store)
+	require.NoError(t, indexer.Index(types.EventDataNewBlockEvents{
+		Height: 8,
+		Events: []abci.Event{{
+			Type: "sample",
+			Attributes: []abci.EventAttribute{
+				{Key: "value", Value: "0.10000000000000000002", Index: true},
+				{Key: "名前", Value: "東京", Index: true},
+			},
+		}},
+	}))
+
+	for _, tc := range []struct {
+		query string
+		want  []int64
+	}{
+		{"sample.名前 = '東京' AND sample.value > 0.1", []int64{7, 8}},
+		{"sample.名前 = '東京' AND sample.value = 0.10000000000000000001", []int64{7}},
+		{"sample.名前 = '京都' AND sample.value > 0.1", []int64{}},
+		{"sample.value > 0.1 AND block.height = 8 AND block.height <= 7", []int64{}},
+		{"old_sample.value = 'retained'", []int64{7}},
+	} {
+		actual, err := indexer.Search(t.Context(), query.MustCompile(tc.query))
+		require.NoError(t, err)
+		require.Equal(t, tc.want, actual, tc.query)
+	}
 }
