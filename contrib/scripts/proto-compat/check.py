@@ -2,12 +2,13 @@
 """Run Buf's protobuf gate and allow only the reviewed ABCI v1 to v2 breaks."""
 
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-def is_legacy_abci_baseline(args: list[str]) -> bool:
+def is_legacy_baseline(root: str, args: list[str]) -> bool:
     if "--against" not in args:
         return False
     against = args[args.index("--against") + 1]
@@ -18,16 +19,22 @@ def is_legacy_abci_baseline(args: list[str]) -> bool:
         )
         if result.returncode:
             return False
-        source = Path(directory) / "tendermint/abci/types.proto"
-        if not source.is_file():
-            return False
-        schema = source.read_text()
-        return "service ABCIApplication {" in schema and "message ResponseFinalizeBlock {" not in schema
+        if root == "bft/proto":
+            source = Path(directory) / "tendermint/abci/types.proto"
+            if not source.is_file():
+                return False
+            schema = source.read_text()
+            return "service ABCIApplication {" in schema and "message ResponseFinalizeBlock {" not in schema
+        source = Path(directory) / "cosmos/base/store/v1beta1/listening.proto"
+        return source.is_file() and bool(
+            re.search(r"tendermint\.abci\.RequestBeginBlock\s+request_begin_block\s*=", source.read_text())
+        )
 
 
 def main() -> int:
     root, *args = sys.argv[1:]
-    if root != "bft/proto":
+    catalogs = {"bft/proto": "abci-v2.tsv", "lib/cosmos-sdk/proto": "streaming-v1.tsv"}
+    if root not in catalogs:
         return subprocess.call(["buf", "breaking", root, *args, "--error-format", "github-actions"])
 
     result = subprocess.run(
@@ -41,7 +48,7 @@ def main() -> int:
     if not result.returncode:
         return 0
 
-    allowlist = Path(__file__).with_name("abci-v2.tsv").read_text().splitlines()
+    allowlist = Path(__file__).with_name(catalogs[root]).read_text().splitlines()
     try:
         failures = []
         exceptions = 0
@@ -59,7 +66,7 @@ def main() -> int:
         print(f'{problem["path"]}: {problem["message"]}', file=sys.stderr)
     if failures or not exceptions:
         return result.returncode
-    if not is_legacy_abci_baseline(args):
+    if not is_legacy_baseline(root, args):
         print("ABCI v2 exceptions require an ABCI v1 baseline.", file=sys.stderr)
         return result.returncode
     print(f"Verified {exceptions} known ABCI v1 to v2 schema changes.")
