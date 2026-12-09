@@ -685,7 +685,9 @@ fn register_vesting_account_with_native_token() -> TestResult {
             env,
             QueryMsg::VestingAccount {
                 address: "addr0001".to_string(),
-                start_after: None,
+                start_after: Some(cw20::Denom::Cw20(
+                    cosmwasm_std::Addr::unchecked("token0001")
+                )),
                 limit: None,
             },
         )?)?,

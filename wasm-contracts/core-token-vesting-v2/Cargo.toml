@@ -20,6 +20,7 @@ crate-type = ["cdylib", "rlib"]
 library = []
 
 [dependencies]
+cw20 = { workspace = true }
 cosmwasm-schema = "1.4.0"
 cosmwasm-std = "1.4.0"
 cw-utils = { version = "1.0.2" }

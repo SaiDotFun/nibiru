@@ -317,6 +317,27 @@ mod tests {
                 limit: None,
             },
         )?)?;
+        let cw20_cursor = from_json(
+            br#"{"vesting_account":{"address":"beneficiary","start_after":{"cw20":"token0001"}}}"#,
+        )?;
+        assert_eq!(
+            from_json::<VestingAccountResponse>(query(
+                deps.as_ref(),
+                env.clone(),
+                cw20_cursor
+            )?)?,
+            response,
+        );
+        let native_cursor = from_json(
+            br#"{"vesting_account":{"address":"beneficiary","start_after":{"native":"unibi"}}}"#,
+        )?;
+        assert!(from_json::<VestingAccountResponse>(query(
+            deps.as_ref(),
+            env.clone(),
+            native_cursor
+        )?)?
+        .vestings
+        .is_empty());
         assert_eq!(response.vestings[0].claimable_amount, Uint128::new(30));
         assert_eq!(response.vestings[0].master_address, None);
         assert_eq!(
@@ -475,10 +496,6 @@ mod tests {
     fn cw20_messages_and_legacy_positions_are_rejected() -> StdResult<()> {
         assert!(from_json::<ExecuteMsg>(
             br#"{"claim":{"denoms":[{"cw20":"token-contract"}]}}"#,
-        )
-        .is_err());
-        assert!(from_json::<QueryMsg>(
-            br#"{"vesting_account":{"address":"beneficiary","start_after":{"cw20":"token-contract"}}}"#,
         )
         .is_err());
 

@@ -1,5 +1,6 @@
 use cosmwasm_schema::cw_serde;
 use cosmwasm_std::{Uint128, Uint64};
+use cw20::Denom;
 
 use crate::errors::{ContractError, VestingError};
 
@@ -92,7 +93,7 @@ pub struct DeregisterUserResponse {
 pub enum QueryMsg {
     VestingAccount {
         address: String,
-        start_after: Option<NativeDenom>,
+        start_after: Option<Denom>,
         limit: Option<u32>,
     },
     VestingAccounts {

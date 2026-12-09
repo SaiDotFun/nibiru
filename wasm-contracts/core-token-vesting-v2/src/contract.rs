@@ -4,6 +4,7 @@ use cosmwasm_std::{
     to_json_binary, BankMsg, Binary, Coin, CosmosMsg, Deps, DepsMut, Env, Event,
     MessageInfo, Response, StdError, StdResult, Storage, Timestamp, Uint128,
 };
+use cw20::Denom;
 use std::cmp::min;
 
 use serde_json::to_string;
@@ -466,9 +467,10 @@ pub fn query(deps: Deps, env: Env, msg: QueryMsg) -> StdResult<Binary> {
             let legacy = LEGACY_SCHEDULES.has(deps.storage, &address);
             let mut response = vesting_account(deps, &env, address)?;
             if legacy {
+                // Legacy cursor keys put all CW20 denoms before native denoms.
                 if limit == Some(0) {
                     response.vestings.clear();
-                } else if let Some(NativeDenom::Native(boundary)) = start_after {
+                } else if let Some(Denom::Native(boundary)) = start_after {
                     response.vestings.retain(|row| {
                         let NativeDenom::Native(denom) = &row.vesting_denom;
                         denom > &boundary
