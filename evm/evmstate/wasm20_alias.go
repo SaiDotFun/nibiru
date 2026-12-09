@@ -29,7 +29,7 @@ const (
 )
 
 // Optimized v1 registry built with Rust 1.86.0 and Binaryen 116.
-const aliasRegistryCodeHash = "0a6c9a064e95e446153406f273ad658d75a2138f201dfe38a628647e46fe63f2"
+const aliasRegistryCodeHash = "4b941be3ed347f27c6c286be5b54c46d33bf838b419be0e2eea5dd6dedc353c5"
 
 var (
 	ErrWasm20AliasNotRegistered   = errors.New("Wasm address has no registered EVM alias")
