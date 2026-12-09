@@ -12,7 +12,7 @@ import (
 func ParseRecipient(input string) (sdk.AccAddress, error) {
 	if eth.ValidateAddress(input) == nil {
 		addr, err := eth.NewEIP55AddrFromStr(input)
-		return sdk.AccAddress(addr.Address.Bytes()), err
+		return sdk.AccAddress(addr.Bytes()), err
 	}
 	address, err := sdk.AccAddressFromBech32(input)
 	if err != nil || (len(address) != 20 && len(address) != 32) {
