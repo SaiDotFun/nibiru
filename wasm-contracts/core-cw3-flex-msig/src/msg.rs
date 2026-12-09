@@ -1,7 +1,7 @@
 use cosmwasm_schema::{cw_serde, QueryResponses};
 use cosmwasm_std::{CosmosMsg, Empty};
-use cw3::{DepositInfo, UncheckedDepositInfo, Vote};
-use cw4::{Cw4Contract, MemberChangedHookMsg};
+use cw3::{UncheckedDepositInfo, Vote};
+use cw4::MemberChangedHookMsg;
 use cw_utils::{Duration, Expiration, Threshold};
 
 use crate::state::Executor;
@@ -48,8 +48,8 @@ pub enum ExecuteMsg {
     Close {
         proposal_id: u64,
     },
-    /// Resend a failed rejection refund to the original proposer.
-    RetryRefund {
+    /// Pay a pending rejection refund to the original proposer.
+    ClaimRefund {
         proposal_id: u64,
     },
     /// Handles update hook messages from the group contract
@@ -92,16 +92,6 @@ pub enum QueryMsg {
         limit: Option<u32>,
     },
     /// Gets the current configuration.
-    #[returns(ConfigResponse)]
+    #[returns(crate::state::Config)]
     Config {},
-}
-
-#[cw_serde]
-pub struct ConfigResponse {
-    pub threshold: Threshold,
-    pub max_voting_period: Duration,
-    pub group_addr: Cw4Contract,
-    pub executor: Option<Executor>,
-    pub proposal_deposit: Option<DepositInfo>,
-    pub reject_threshold: u64,
 }

@@ -384,13 +384,13 @@
         "additionalProperties": false
       },
       {
-        "description": "Resend a failed rejection refund to the original proposer.",
+        "description": "Pay a pending rejection refund to the original proposer.",
         "type": "object",
         "required": [
-          "retry_refund"
+          "claim_refund"
         ],
         "properties": {
-          "retry_refund": {
+          "claim_refund": {
             "type": "object",
             "required": [
               "proposal_id"
@@ -1530,12 +1530,11 @@
   "responses": {
     "config": {
       "$schema": "http://json-schema.org/draft-07/schema#",
-      "title": "ConfigResponse",
+      "title": "Config",
       "type": "object",
       "required": [
         "group_addr",
         "max_voting_period",
-        "reject_threshold",
         "threshold"
       ],
       "properties": {
@@ -1556,6 +1555,7 @@
           "$ref": "#/definitions/Duration"
         },
         "proposal_deposit": {
+          "description": "The price, if any, of creating a new proposal.",
           "anyOf": [
             {
               "$ref": "#/definitions/DepositInfo"
@@ -1564,11 +1564,6 @@
               "type": "null"
             }
           ]
-        },
-        "reject_threshold": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0.0
         },
         "threshold": {
           "$ref": "#/definitions/Threshold"

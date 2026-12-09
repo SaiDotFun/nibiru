@@ -61,5 +61,5 @@ impl Config {
 pub const CONFIG: Item<Config> = Item::new("config");
 pub const REJECT_THRESHOLD: Item<u64> = Item::new("reject_threshold");
 
-/// Rejected proposals whose deposit transfer failed.
-pub(crate) const FAILED_REFUNDS: Map<u64, ()> = Map::new("failed_refunds");
+/// Rejected proposals whose deposit is available to claim.
+pub(crate) const PENDING_REFUNDS: Map<u64, ()> = Map::new("pending_refunds");

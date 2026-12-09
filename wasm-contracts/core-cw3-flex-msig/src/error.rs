@@ -42,8 +42,8 @@ pub enum ContractError {
     #[error("Cannot close completed or passed proposals")]
     WrongCloseStatus {},
 
-    #[error("No failed refund for proposal {proposal_id}")]
-    NoFailedRefund { proposal_id: u64 },
+    #[error("No pending refund for proposal {proposal_id}")]
+    NoPendingRefund { proposal_id: u64 },
 
     #[error("{0}")]
     Payment(#[from] PaymentError),

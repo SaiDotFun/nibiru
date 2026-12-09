@@ -1,7 +1,9 @@
 use std::io::Read;
 
 use cosmwasm_std::{
-    from_json, Binary, HexBinary, MemoryStorage, Order, Storage,
+    from_json,
+    testing::{mock_env, MockApi, MockQuerier},
+    Binary, Deps, HexBinary, MemoryStorage, Order, QuerierWrapper, Storage,
 };
 use cw2::get_contract_version;
 use cw3_fixed_multisig::state::{BALLOTS, PROPOSALS, PROPOSAL_COUNT};
@@ -9,7 +11,8 @@ use cw_utils::Threshold;
 use flate2::read::GzDecoder;
 use serde::Deserialize;
 
-use crate::contract::CONTRACT_NAME;
+use crate::contract::{query, CONTRACT_NAME};
+use crate::msg::QueryMsg;
 use crate::state::{CONFIG, REJECT_THRESHOLD};
 
 #[derive(Deserialize)]
@@ -53,8 +56,22 @@ fn mainnet_1_0_1_state_loads() -> anyhow::Result<()> {
         let version = get_contract_version(&storage)?;
         assert_eq!(version.contract, CONTRACT_NAME, "{name}");
         assert_eq!(version.version, "1.0.1", "{name}");
+        let querier = MockQuerier::<cosmwasm_std::Empty>::new(&[]);
+        let deps = Deps {
+            storage: &storage,
+            api: &MockApi::default(),
+            querier: QuerierWrapper::new(&querier),
+        };
+        let response = query(deps, mock_env(), QueryMsg::Config {})?;
         assert_eq!(
-            CONFIG.load(&storage)?.threshold,
+            response.as_slice(),
+            storage.get(b"config").unwrap(),
+            "{name}"
+        );
+        let config = CONFIG.load(&storage)?;
+        assert!(config.proposal_deposit.is_none(), "{name}");
+        assert_eq!(
+            config.threshold,
             Threshold::AbsoluteCount { weight: yes_weight },
             "{name}"
         );
@@ -68,6 +85,12 @@ fn mainnet_1_0_1_state_loads() -> anyhow::Result<()> {
             .range(&storage, None, None, Order::Ascending)
             .collect::<Result<Vec<_>, _>>()?;
         assert_eq!(decoded_proposals.len(), proposals, "{name}");
+        assert!(
+            decoded_proposals
+                .iter()
+                .all(|(_, proposal)| proposal.deposit.is_none()),
+            "{name}"
+        );
         assert_eq!(decoded_ballots.len(), ballots, "{name}");
     }
     Ok(())

@@ -4,7 +4,7 @@ use std::cmp::Ordering;
 use cosmwasm_std::entry_point;
 use cosmwasm_std::{
     to_json_binary, Addr, Binary, BlockInfo, CosmosMsg, Deps, DepsMut, Empty,
-    Env, MessageInfo, Order, Reply, Response, StdResult, SubMsg,
+    Env, MessageInfo, Order, Response, StdResult,
 };
 
 use cw2::set_contract_version;
@@ -24,10 +24,8 @@ use nibiru_std::events::{
 };
 
 use crate::error::ContractError;
-use crate::msg::{
-    ConfigResponse, ExecuteMsg, InstantiateMsg, MigrateMsg, QueryMsg,
-};
-use crate::state::{Config, CONFIG, FAILED_REFUNDS, REJECT_THRESHOLD};
+use crate::msg::{ExecuteMsg, InstantiateMsg, MigrateMsg, QueryMsg};
+use crate::state::{Config, CONFIG, PENDING_REFUNDS, REJECT_THRESHOLD};
 
 // version info for migration info
 pub(crate) const CONTRACT_NAME: &str = "crates.io:cw3-flex-multisig";
@@ -81,7 +79,7 @@ pub fn instantiate(
 #[cfg_attr(not(feature = "library"), entry_point)]
 pub fn migrate(
     deps: DepsMut,
-    _env: Env,
+    env: Env,
     msg: MigrateMsg,
 ) -> Result<Response, ContractError> {
     let from_version =
@@ -92,6 +90,28 @@ pub fn migrate(
         weight: msg.reject_threshold,
     }
     .validate(total_weight)?;
+
+    if cfg
+        .proposal_deposit
+        .as_ref()
+        .is_some_and(|deposit| deposit.refund_failed_proposals)
+    {
+        let pending = PROPOSALS
+            .range(deps.storage, None, None, Order::Ascending)
+            .filter_map(|entry| match entry {
+                Ok((id, proposal))
+                    if legacy_refund_is_unpaid(&proposal, &env.block) =>
+                {
+                    Some(Ok(id))
+                }
+                Ok(_) => None,
+                Err(error) => Some(Err(error)),
+            })
+            .collect::<StdResult<Vec<_>>>()?;
+        for id in pending {
+            PENDING_REFUNDS.save(deps.storage, id, &())?;
+        }
+    }
 
     REJECT_THRESHOLD.save(deps.storage, &msg.reject_threshold)?;
     set_contract_version(deps.storage, CONTRACT_NAME, CONTRACT_VERSION)?;
@@ -130,8 +150,8 @@ pub fn execute(
         ExecuteMsg::Close { proposal_id } => {
             exec_close(deps, env, info, proposal_id)
         }
-        ExecuteMsg::RetryRefund { proposal_id } => {
-            exec_retry_refund(deps, info, proposal_id)
+        ExecuteMsg::ClaimRefund { proposal_id } => {
+            exec_claim_refund(deps, info, proposal_id)
         }
         ExecuteMsg::MemberChangedHook(MemberChangedHookMsg { diffs }) => {
             exec_membership_hook(deps, env, info, diffs)
@@ -206,6 +226,9 @@ pub fn exec_propose(
     prop.update_status(&env.block, Some(reject_threshold));
     let id = next_id(deps.storage)?;
     PROPOSALS.save(deps.storage, id, &prop)?;
+    if prop.status == Status::Rejected {
+        mark_refund_pending(deps.storage, id, &prop)?;
+    }
 
     // add the first yes vote from voter
     let ballot = Ballot {
@@ -289,9 +312,7 @@ pub fn exec_vote(
         if prop.votes.no >= reject_threshold {
             set_attribute(&mut attrs, "rejected_by", "no_threshold")?;
         }
-        return Ok(attrs
-            .into_response()
-            .add_submessages(rejection_refund(proposal_id, &prop)?));
+        mark_refund_pending(deps.storage, proposal_id, &prop)?;
     }
     Ok(attrs.into_response())
 }
@@ -363,41 +384,32 @@ pub fn exec_close(
 
     let attrs =
         proposal_attributes("close", &info.sender, proposal_id, prop.status)?;
-    Ok(attrs
-        .into_response()
-        .add_submessages(rejection_refund(proposal_id, &prop)?))
+    mark_refund_pending(deps.storage, proposal_id, &prop)?;
+    Ok(attrs.into_response())
 }
 
-fn exec_retry_refund(
+fn exec_claim_refund(
     deps: DepsMut,
     info: MessageInfo,
     proposal_id: u64,
 ) -> Result<Response, ContractError> {
-    if !FAILED_REFUNDS.has(deps.storage, proposal_id) {
-        return Err(ContractError::NoFailedRefund { proposal_id });
+    if !PENDING_REFUNDS.has(deps.storage, proposal_id) {
+        return Err(ContractError::NoPendingRefund { proposal_id });
     }
     let prop = PROPOSALS.load(deps.storage, proposal_id)?;
-    let refund = rejection_refund(proposal_id, &prop)?
-        .ok_or(ContractError::NoFailedRefund { proposal_id })?;
-    // Clear before sending to prevent a second payout. An error reply restores it.
-    FAILED_REFUNDS.remove(deps.storage, proposal_id);
+    let deposit = prop
+        .deposit
+        .ok_or(ContractError::NoPendingRefund { proposal_id })?;
+    let refund = deposit.get_return_deposit_message(&prop.proposer)?;
+    // Removal prevents a duplicate claim. A failed transfer rolls back the claim.
+    PENDING_REFUNDS.remove(deps.storage, proposal_id);
     let attrs = proposal_attributes(
-        "retry_refund",
+        "claim_refund",
         &info.sender,
         proposal_id,
         prop.status,
     )?;
-    Ok(attrs.into_response().add_submessage(refund))
-}
-
-#[cfg_attr(not(feature = "library"), entry_point)]
-pub fn reply(deps: DepsMut, _env: Env, reply: Reply) -> StdResult<Response> {
-    // Only rejection refunds request replies, and only when the transfer fails.
-    FAILED_REFUNDS.save(deps.storage, reply.id, &())?;
-    let mut attrs = EventAttributes::new();
-    set_attribute(&mut attrs, "proposal_id", reply.id.to_string())?;
-    set_attribute(&mut attrs, "refund_failed", "true")?;
-    Ok(attrs.into_response())
+    Ok(attrs.into_response().add_message(refund))
 }
 
 fn proposal_attributes(
@@ -426,20 +438,46 @@ fn set_attribute(
     Ok(())
 }
 
-fn rejection_refund(
+fn legacy_refund_is_unpaid(prop: &Proposal, block: &BlockInfo) -> bool {
+    if prop.status != Status::Rejected
+        || !prop
+            .deposit
+            .as_ref()
+            .is_some_and(|deposit| deposit.refund_failed_proposals)
+    {
+        return false;
+    }
+    // Legacy Close could pay only after expiry, and refused a stored Rejected status.
+    if !prop.expires.is_expired(block)
+        || matches!(prop.expires, Expiration::AtHeight(height) if height <= prop.start_height)
+    {
+        return true;
+    }
+    // A tally that failed before expiry must already have been Rejected before Close.
+    if matches!(prop.threshold, Threshold::AbsoluteCount { weight } if weight > prop.total_weight)
+        || prop.votes.abstain > prop.total_weight
+    {
+        return false;
+    }
+    let mut before_expiry = prop.clone();
+    before_expiry.expires = Expiration::Never {};
+    before_expiry.status = Status::Open;
+    before_expiry.current_status(block, None) == Status::Rejected
+}
+
+fn mark_refund_pending(
+    storage: &mut dyn cosmwasm_std::Storage,
     proposal_id: u64,
     prop: &Proposal,
-) -> StdResult<Option<SubMsg>> {
-    prop.deposit
+) -> StdResult<()> {
+    if prop
+        .deposit
         .as_ref()
-        .filter(|deposit| deposit.refund_failed_proposals)
-        .map(|deposit| {
-            Ok(SubMsg::reply_on_error(
-                deposit.get_return_deposit_message(&prop.proposer)?,
-                proposal_id,
-            ))
-        })
-        .transpose()
+        .is_some_and(|deposit| deposit.refund_failed_proposals)
+    {
+        PENDING_REFUNDS.save(storage, proposal_id, &())?;
+    }
+    Ok(())
 }
 
 pub fn exec_membership_hook(
@@ -489,7 +527,7 @@ pub fn query(deps: Deps, env: Env, msg: QueryMsg) -> StdResult<Binary> {
         QueryMsg::ListVoters { start_after, limit } => {
             to_json_binary(&list_voters(deps, start_after, limit)?)
         }
-        QueryMsg::Config {} => to_json_binary(&query_config(deps)?),
+        QueryMsg::Config {} => to_json_binary(&CONFIG.load(deps.storage)?),
     }
 }
 
@@ -497,24 +535,6 @@ fn query_threshold(deps: Deps) -> StdResult<ThresholdResponse> {
     let cfg = CONFIG.load(deps.storage)?;
     let total_weight = cfg.group_addr.total_weight(&deps.querier)?;
     Ok(cfg.threshold.to_response(total_weight))
-}
-
-fn query_config(deps: Deps) -> StdResult<ConfigResponse> {
-    let Config {
-        threshold,
-        max_voting_period,
-        group_addr,
-        executor,
-        proposal_deposit,
-    } = CONFIG.load(deps.storage)?;
-    Ok(ConfigResponse {
-        threshold,
-        max_voting_period,
-        group_addr,
-        executor,
-        proposal_deposit,
-        reject_threshold: REJECT_THRESHOLD.load(deps.storage)?,
-    })
 }
 
 fn query_proposal(deps: Deps, env: Env, id: u64) -> StdResult<ProposalResponse> {

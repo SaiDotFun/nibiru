@@ -121,16 +121,16 @@ threshold of 2.
 }
 ```
 
-- **RetryRefund** resends a failed rejection refund to the original proposer.
-  Anyone can call it after a `refund_failed` event.
+- **ClaimRefund** pays a pending rejection refund to the original proposer.
+  Anyone can call it after rejection. A failed claim can be submitted again.
 
 ```json
-{"retry_refund": {"proposal_id": 1}}
+{"claim_refund": {"proposal_id": 1}}
 ```
 
 ### Query
 
-- **RejectThreshold** returns the absolute no weight required to reject a proposal. The same weight appears in field `reject_threshold` of the `config` response.
+- **RejectThreshold** returns the absolute no weight required to reject a proposal.
 
 ```json
 {"reject_threshold": {}}

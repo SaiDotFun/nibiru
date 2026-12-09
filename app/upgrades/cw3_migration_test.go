@@ -8,7 +8,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/NibiruChain/nibiru/v2/evm/evmtest"
+	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
 	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
 )
 
@@ -59,6 +61,9 @@ func TestCW3FlexMultisigMigration(t *testing.T) {
 		require.Equal(t, expected, proposal.Status)
 	}
 
+	oldConfig, err := deps.App.WasmKeeper.QuerySmart(deps.Ctx(), contract, []byte(`{"config":{}}`))
+	require.NoError(t, err)
+
 	require.NoError(t, execute(owner, "propose", map[string]any{
 		"title": "Old passed proposal", "description": "Retire after migration", "msgs": []any{},
 	}))
@@ -81,6 +86,9 @@ func TestCW3FlexMultisigMigration(t *testing.T) {
 	require.NotNil(t, info)
 	require.Equal(t, newCodeID, info.CodeID)
 	require.Equal(t, contract.String(), info.Admin)
+	config, err := deps.App.WasmKeeper.QuerySmart(deps.Ctx(), contract, []byte(`{"config":{}}`))
+	require.NoError(t, err)
+	require.Equal(t, oldConfig, config)
 	threshold, err := deps.App.WasmKeeper.QuerySmart(deps.Ctx(), contract, []byte(`{"reject_threshold":{}}`))
 	require.NoError(t, err)
 	require.JSONEq(t, "2", string(threshold))
@@ -95,4 +103,61 @@ func TestCW3FlexMultisigMigration(t *testing.T) {
 		"yes_weight": "1", "no_weight": "2",
 	})
 	require.ErrorContains(t, execute(owner, "execute", map[string]any{"proposal_id": 1}), "Proposal must have passed")
+}
+
+func TestCW3RejectionSurvivesAnOutOfGasRefundClaim(t *testing.T) {
+	deps := evmtest.NewTestDeps()
+	wasm := wasmkeeper.NewDefaultPermissionKeeper(deps.App.WasmKeeper)
+	owner := deps.Sender.NibiruAddr
+	voter := evmtest.NewEthPrivAcc().NibiruAddr
+	deposit := sdk.NewInt64Coin("unibi", 1000)
+	group := instantiateCW4Group(t, deps, storeWasmArtifact(t, deps, artifactCW4Group), owner, owner,
+		[]cw4Member{{Addr: owner.String(), Weight: 1}, {Addr: voter.String(), Weight: 1}}, "refund group")
+	codeID := storeWasmArtifact(t, deps, "cw3_flex_multisig_v2_1_0.wasm.gz")
+	contract, _, err := wasm.Instantiate(deps.Ctx(), codeID, owner, owner, mustJSON(t, map[string]any{
+		"group_addr":        group.String(),
+		"threshold":         map[string]any{"absolute_count": map[string]any{"weight": 2}},
+		"max_voting_period": map[string]any{"time": 60},
+		"proposal_deposit": map[string]any{
+			"denom":  map[string]any{"native": deposit.Denom},
+			"amount": deposit.Amount.String(), "refund_failed_proposals": true,
+		},
+	}), "refund CW3", nil)
+	require.NoError(t, err)
+	deps.SetCtx(deps.Ctx().WithBlockHeight(deps.Ctx().BlockHeight() + 1))
+	require.NoError(t, testapp.FundAccount(deps.App.BankKeeper, deps.Ctx(), owner, sdk.NewCoins(deposit)))
+	_, err = wasm.Execute(deps.Ctx(), contract, owner, []byte(`{"propose":{"title":"Test","description":"","msgs":[]}}`), sdk.NewCoins(deposit))
+	require.NoError(t, err)
+	_, err = wasm.Execute(deps.Ctx(), contract, voter, []byte(`{"vote":{"proposal_id":1,"vote":"yes"}}`), nil)
+	require.NoError(t, err)
+	deps.SetCtx(deps.Ctx().WithBlockTime(deps.Ctx().BlockTime().Add(time.Minute)))
+	_, err = wasm.Execute(deps.Ctx(), contract, voter, []byte(`{"vote":{"proposal_id":1,"vote":"no"}}`), nil)
+	require.NoError(t, err)
+	require.Equal(t, deposit, deps.App.BankKeeper.GetBalance(deps.Ctx(), contract, deposit.Denom))
+
+	claim := []byte(`{"claim_refund":{"proposal_id":1}}`)
+	// Calibrate the gas for a real claim in a cache that is never committed.
+	probe, _ := deps.Ctx().CacheContext()
+	probe = probe.WithGasMeter(storetypes.NewInfiniteGasMeter())
+	_, err = wasm.Execute(probe, contract, voter, claim, nil)
+	require.NoError(t, err)
+	require.Greater(t, probe.GasMeter().GasConsumed(), uint64(1))
+
+	exhausted, _ := deps.Ctx().CacheContext()
+	exhausted = exhausted.WithGasMeter(storetypes.NewGasMeter(probe.GasMeter().GasConsumed() - 1))
+	require.Panics(t, func() {
+		_, _ = wasm.Execute(exhausted, contract, voter, claim, nil)
+	})
+	require.True(t, exhausted.GasMeter().IsOutOfGas())
+	require.Equal(t, deposit, deps.App.BankKeeper.GetBalance(deps.Ctx(), contract, deposit.Denom))
+	proposal, err := deps.App.WasmKeeper.QuerySmart(deps.Ctx(), contract, []byte(`{"proposal":{"proposal_id":1}}`))
+	require.NoError(t, err)
+	require.Contains(t, string(proposal), `"status":"rejected"`)
+
+	before := deps.App.BankKeeper.GetBalance(deps.Ctx(), owner, deposit.Denom)
+	_, err = wasm.Execute(deps.Ctx(), contract, voter, claim, nil)
+	require.NoError(t, err)
+	require.Equal(t, before.Add(deposit), deps.App.BankKeeper.GetBalance(deps.Ctx(), owner, deposit.Denom))
+	_, err = wasm.Execute(deps.Ctx(), contract, voter, claim, nil)
+	require.ErrorContains(t, err, "No pending refund")
 }
