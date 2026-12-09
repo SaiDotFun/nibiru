@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"sort"
 	"time"
 
+	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	cmtmath "github.com/NibiruChain/nibiru/v2/bft/libs/math"
 	cmtquery "github.com/NibiruChain/nibiru/v2/bft/libs/pubsub/query"
 	ctypes "github.com/NibiruChain/nibiru/v2/bft/rpc/core/types"
@@ -172,6 +172,11 @@ func (env *Environment) matchingTransactions(ctx context.Context, query *string,
 	q, err := cmtquery.New(*query)
 	if err != nil {
 		return nil, err
+	}
+	if index, ok := env.TxIndexer.(interface {
+		SearchByTransaction(context.Context, *cmtquery.Query) ([]*abci.TxResult, error)
+	}); ok {
+		return index.SearchByTransaction(ctx, q)
 	}
 	return env.TxIndexer.Search(ctx, q)
 }

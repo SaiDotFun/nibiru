@@ -4,7 +4,7 @@ import (
 	"math/big"
 	"time"
 
-	"github.com/NibiruChain/nibiru/v2/bft/libs/pubsub/query/syntax"
+	"github.com/NibiruChain/nibiru/v2/bft/libs/pubsub/query"
 	"github.com/NibiruChain/nibiru/v2/bft/types"
 )
 
@@ -49,13 +49,6 @@ func (qr QueryRange) LowerBoundValue() interface{} {
 		tmp := new(big.Int)
 		return tmp.Add(t, big.NewInt(1))
 
-	case *big.Float:
-		// For floats we cannot simply add one as the float to float
-		// comparison is more finegrained.
-		// When comparing to integers, adding one is also incorrect:
-		// example: x >100.2 ; x = 101 float increased to 101.2 and condition
-		// is not satisfied
-		return t
 	case time.Time:
 		return t.Unix() + 1
 
@@ -81,8 +74,6 @@ func (qr QueryRange) UpperBoundValue() interface{} {
 	case *big.Int:
 		tmp := new(big.Int)
 		return tmp.Sub(t, big.NewInt(1))
-	case *big.Float:
-		return t
 	case time.Time:
 		return t.Unix() - 1
 
@@ -93,113 +84,69 @@ func (qr QueryRange) UpperBoundValue() interface{} {
 
 // LookForRangesWithHeight returns a mapping of QueryRanges and the matching indexes in
 // the provided query conditions.
-func LookForRangesWithHeight(conditions []syntax.Condition) (queryRange QueryRanges, indexes []int, heightRange QueryRange) {
+func LookForRangesWithHeight(conditions []query.Condition) (queryRange QueryRanges, indexes []int, heightRange QueryRange) {
 	queryRange = make(QueryRanges)
 	for i, c := range conditions {
-		if IsRangeOperation(c.Op) {
-			heightKey := c.Tag == types.BlockHeightKey || c.Tag == types.TxHeightKey
-			r, ok := queryRange[c.Tag]
-			if !ok {
-				r = QueryRange{Key: c.Tag}
-				if c.Tag == types.BlockHeightKey || c.Tag == types.TxHeightKey {
-					heightRange = QueryRange{Key: c.Tag}
-				}
-			}
-
-			switch c.Op {
-			case syntax.TGt:
-				if heightKey {
-					heightRange.LowerBound = conditionArg(c)
-				}
-				r.LowerBound = conditionArg(c)
-
-			case syntax.TGeq:
-				r.IncludeLowerBound = true
-				r.LowerBound = conditionArg(c)
-				if heightKey {
-					heightRange.IncludeLowerBound = true
-					heightRange.LowerBound = conditionArg(c)
-				}
-
-			case syntax.TLt:
-				r.UpperBound = conditionArg(c)
-				if heightKey {
-					heightRange.UpperBound = conditionArg(c)
-				}
-
-			case syntax.TLeq:
-				r.IncludeUpperBound = true
-				r.UpperBound = conditionArg(c)
-				if heightKey {
-					heightRange.IncludeUpperBound = true
-					heightRange.UpperBound = conditionArg(c)
-				}
-			}
-
-			queryRange[c.Tag] = r
-			indexes = append(indexes, i)
+		if !IsRangeOperation(c.Op) {
+			continue
+		}
+		r := queryRange[c.CompositeKey]
+		r.Key = c.CompositeKey
+		r.addBound(c)
+		queryRange[c.CompositeKey] = r
+		indexes = append(indexes, i)
+		if c.CompositeKey == types.BlockHeightKey || c.CompositeKey == types.TxHeightKey {
+			heightRange = r
 		}
 	}
 
 	return queryRange, indexes, heightRange
 }
 
-// Deprecated: This function is not used anymore and will be replaced with LookForRangesWithHeight
-func LookForRanges(conditions []syntax.Condition) (ranges QueryRanges, indexes []int) {
-	ranges = make(QueryRanges)
-	for i, c := range conditions {
-		if IsRangeOperation(c.Op) {
-			r, ok := ranges[c.Tag]
-			if !ok {
-				r = QueryRange{Key: c.Tag}
-			}
+// Deprecated: Use LookForRangesWithHeight.
+func LookForRanges(conditions []query.Condition) (ranges QueryRanges, indexes []int) {
+	ranges, indexes, _ = LookForRangesWithHeight(conditions)
+	return ranges, indexes
+}
 
-			switch c.Op {
-			case syntax.TGt:
-				r.LowerBound = conditionArg(c)
-
-			case syntax.TGeq:
-				r.IncludeLowerBound = true
-				r.LowerBound = conditionArg(c)
-
-			case syntax.TLt:
-				r.UpperBound = conditionArg(c)
-
-			case syntax.TLeq:
-				r.IncludeUpperBound = true
-				r.UpperBound = conditionArg(c)
-			}
-
-			ranges[c.Tag] = r
-			indexes = append(indexes, i)
+// addBound keeps the tightest integer bound in each direction.
+func (qr *QueryRange) addBound(condition query.Condition) {
+	value := condition.Operand
+	switch condition.Op {
+	case query.OpGreater, query.OpGreaterEqual:
+		inclusive := condition.Op == query.OpGreaterEqual
+		order, comparable := compareIntegerBounds(value, qr.LowerBound)
+		if !comparable || order > 0 || (order == 0 && !inclusive) {
+			qr.LowerBound = value
+			qr.IncludeLowerBound = inclusive
+		}
+	case query.OpLess, query.OpLessEqual:
+		inclusive := condition.Op == query.OpLessEqual
+		order, comparable := compareIntegerBounds(value, qr.UpperBound)
+		if !comparable || order < 0 || (order == 0 && !inclusive) {
+			qr.UpperBound = value
+			qr.IncludeUpperBound = inclusive
 		}
 	}
+}
 
-	return ranges, indexes
+func compareIntegerBounds(a, b any) (int, bool) {
+	left, leftOK := a.(*big.Int)
+	right, rightOK := b.(*big.Int)
+	if !leftOK || !rightOK {
+		return 0, false
+	}
+	return left.Cmp(right), true
 }
 
 // IsRangeOperation returns a boolean signifying if a query Operator is a range
 // operation or not.
-func IsRangeOperation(op syntax.Token) bool {
+func IsRangeOperation(op query.Operator) bool {
 	switch op {
-	case syntax.TGt, syntax.TGeq, syntax.TLt, syntax.TLeq:
+	case query.OpGreater, query.OpGreaterEqual, query.OpLess, query.OpLessEqual:
 		return true
 
 	default:
 		return false
-	}
-}
-
-func conditionArg(c syntax.Condition) interface{} {
-	if c.Arg == nil {
-		return nil
-	}
-	switch c.Arg.Type {
-	case syntax.TNumber:
-		return c.Arg.Number()
-	case syntax.TTime, syntax.TDate:
-		return c.Arg.Time()
-	default:
-		return c.Arg.Value() // string
 	}
 }
