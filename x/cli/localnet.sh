@@ -2,12 +2,13 @@
 set -Eeuo pipefail
 
 # Set localnet settings
-BINARY="${BINARY:-nibid}"
+BINARY="${BINARY:-nibiru}"
 CHAIN_ID="nibiru-localnet-0"
 MNEMONIC="guard cream sadness conduct invite crumble clock pudding hole grit liar hotel maid produce squeeze return argue turtle know drive eight casino maze host"
 GENESIS_COINS="10000000000000unibi,10000000000000unusd,10000000000000uusdt,10000000000000uusdc"
 CHAIN_DIR="${NIBIRU_LOCALNET_HOME:-$HOME/.nibid}"
 LOG_LEVEL="debug"
+BFT_BINARY="${BFT_BINARY:-nibiru-bft}"
 
 run_node() {
   "$BINARY" "$@" --home "$CHAIN_DIR"
@@ -21,8 +22,13 @@ Run a single-node Nibiru localnet.
 
 Options:
   --run               Execute the localnet setup and start the node. This is the default.
-  --no-build          Accepted for compatibility. This embedded script never builds nibid.
-  --log-level LEVEL   Node log level passed to "nibid start".
+  --no-build          Accepted for compatibility. This embedded script never builds nibiru.
+  --log-level LEVEL   Node log level passed to "nibiru start".
+  --split [unix|tcp]  Run the app and consensus as two processes that talk
+                      ABCI over a socket: "nibiru start --with-tendermint=false"
+                      and "$BFT_BINARY node". Default transport: unix.
+                      The app serves no gRPC, REST, or EVM JSON-RPC in this
+                      mode, and the x/consensus commit wait does not apply.
                       Default: $LOG_LEVEL
   -h, --help          Show this help.
 
@@ -32,6 +38,7 @@ Examples:
   $(basename "$0") --run --no-build
   $(basename "$0") --run --log-level info
   $(basename "$0") --run --no-build --log-level debug
+  BFT_BINARY=bft/build/nibiru-bft $(basename "$0") --run --split unix
 
 By default, this script resets and starts localnet.
 EOF
@@ -128,6 +135,7 @@ require_flag_value() {
 # $FLAG_SKIP_BUILD is always true in the embedded script emitted by "nibid localnet --script".
 FLAG_SKIP_BUILD=true
 RUN=true
+SPLIT=""
 
 # Iterate over flags, handling the cases: "--run", "--no-build", and "--log-level".
 while [[ $# -gt 0 ]]; do
@@ -144,6 +152,14 @@ while [[ $# -gt 0 ]]; do
     require_flag_value "$1" "${2:-}"
     LOG_LEVEL="$2"
     shift 2
+    ;;
+  --split)
+    SPLIT="unix"
+    if [[ "${2:-}" == unix || "${2:-}" == tcp ]]; then
+      SPLIT="$2"
+      shift
+    fi
+    shift
     ;;
   -h | --help)
     show_help
@@ -179,8 +195,9 @@ fi
 echo_info "Successfully finished localnet script setup."
 # ------------------------------------------------------------------------
 
-# Stop any node that uses $CHAIN_DIR before the reset. The binary runs under
-# two names, nibid and nibiru, so check both.
+# Stop any node that uses $CHAIN_DIR before the reset. The app binary runs
+# under two names, nibid and nibiru, and split mode adds the consensus node
+# nibiru-bft, so check all three.
 # BEGIN stop_running_nodes
 # canon_path: Print the canonical path of $1 (symbolic links followed, no
 # trailing slash, `.` and `..` resolved). A relative path resolves against the
@@ -200,7 +217,8 @@ canon_path() {
 }
 
 # argv_is_node: Succeed when the arguments ($@, starting with the binary name)
-# are a nibid or nibiru node command: the first command word is `start`, or it
+# are a nibiru-bft node (`node`, `start`, or `run` anywhere), or a nibid or
+# nibiru node command: the first command word is `start`, or it
 # is `node` and the next command word is `start`. A command word is a token
 # that is not a flag and not the value of a flag. Flags may sit between the
 # words. --flag=value is one token. The known value flags take the next token;
@@ -211,6 +229,12 @@ canon_path() {
 argv_is_node() {
   local -a w=("$@")
   local name="${w[0]##*/}" i=1 n=${#w[@]} unsure=false first="" word
+  if [[ "$name" == nibiru-bft ]]; then
+    for word in "${w[@]:1}"; do
+      case "$word" in node | start | run) return 0 ;; esac
+    done
+    return 1
+  fi
   [[ "$name" == nibid || "$name" == nibiru ]] || return 1
   while ((i < n)); do
     word="${w[i]}"
@@ -313,7 +337,7 @@ running_node_pids() {
         [[ "$pid" != "$$" ]] || continue
         { mapfile -d '' -t w <"$f/cmdline"; } 2>/dev/null || continue
         [[ ${#w[@]} -gt 0 ]] || continue
-        [[ "${w[0]##*/}" == nibid || "${w[0]##*/}" == nibiru ]] || continue
+        case "${w[0]##*/}" in nibid | nibiru | nibiru-bft) ;; *) continue ;; esac
         check_node "$pid" "$(readlink "$f/cwd" 2>/dev/null || true)" "${w[@]}"
       done
     else
@@ -584,5 +608,28 @@ fi
 # Start the network
 # ------------------------------------------------------------------------
 
-echo_info "Starting $CHAIN_ID in $CHAIN_DIR..."
-exec "$BINARY" start --home "$CHAIN_DIR" --pruning nothing --log_level "$LOG_LEVEL"
+if [[ -z "$SPLIT" ]]; then
+  echo_info "Starting $CHAIN_ID in $CHAIN_DIR..."
+  exec "$BINARY" start --home "$CHAIN_DIR" --pruning nothing --log_level "$LOG_LEVEL"
+fi
+
+# Split mode: the app and consensus run as two processes on one home.
+which_ok "$BFT_BINARY" || {
+  echo_error "Split mode needs $BFT_BINARY. Build it with \"just bft build-nibiru-bft\" and set BFT_BINARY=bft/build/nibiru-bft."
+  exit 1
+}
+if [[ "$SPLIT" == unix ]]; then
+  ABCI_ADDR="unix://$CHAIN_DIR/abci.sock"
+  rm -f "$CHAIN_DIR/abci.sock"
+else
+  ABCI_ADDR="tcp://127.0.0.1:26658"
+fi
+
+echo_info "Starting the $CHAIN_ID app on $ABCI_ADDR..."
+"$BINARY" start --home "$CHAIN_DIR" --pruning nothing --log_level "$LOG_LEVEL" \
+  --with-tendermint=false --transport socket --address "$ABCI_ADDR" &
+APP_PID=$!
+trap 'kill -TERM "$APP_PID" 2>/dev/null || true; wait "$APP_PID" 2>/dev/null || true' EXIT
+
+echo_info "Starting $CHAIN_ID consensus ($BFT_BINARY) against $ABCI_ADDR..."
+"$BFT_BINARY" node --home "$CHAIN_DIR" --proxy_app "$ABCI_ADDR" --log_level "$LOG_LEVEL"

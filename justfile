@@ -146,6 +146,12 @@ log-clear:
       echo "Logs directory is already empty."
     fi
 
+# Runs localnet as two processes, app and consensus, talking ABCI over a
+# socket. Ex: "just localnet-split", "just localnet-split tcp"
+localnet-split transport="unix" *PASS_FLAGS:
+    just bft build-nibiru-bft
+    BFT_BINARY="$PWD/bft/build/nibiru-bft" bash x/cli/localnet.sh --run --split {{ transport }} {{ PASS_FLAGS }}
+
 # Runs "just localnet" with logging (logs/localnet.txt)
 log-localnet:
     #!/usr/bin/env bash

@@ -105,6 +105,7 @@ func TestLocalnetScriptStopsNodesUnderBothNames(t *testing.T) {
 		"flags between node and start": spawnFake(t, dir, root, "nibiru", "node", "--home", home, "start"),
 		"flags at every level":         spawnFake(t, dir, root, "nibid", "--log_level", "debug", "node", "--home="+home, "--trace", "start", "--pruning", "nothing"),
 		"unknown flag before start":    spawnFake(t, dir, root, "nibid", "--future-flag", "x", "start", "--home", home),
+		"split consensus node":         spawnFake(t, dir, root, "nibiru-bft", "node", "--home", home, "--proxy_app", "unix://"+home+"/abci.sock"),
 	}
 	untouched := map[string]fakeNode{
 		"other home":                spawnFake(t, dir, root, "nibiru", "start", "--home", other),
@@ -112,6 +113,8 @@ func TestLocalnetScriptStopsNodesUnderBothNames(t *testing.T) {
 		"start as an arg":           spawnFake(t, dir, root, "nibid", "keys", "add", "start", "--home", home),
 		"keys add start, any flags": spawnFake(t, dir, root, "nibiru", "--home", home, "keys", "add", "start"),
 		"start in a value":          spawnFake(t, dir, root, "nibid", "q", "wasm", "--node", "start", "--home", home),
+		"bft other home":            spawnFake(t, dir, root, "nibiru-bft", "node", "--home", other),
+		"bft version":               spawnFake(t, dir, root, "nibiru-bft", "version", "--home", home),
 	}
 	time.Sleep(400 * time.Millisecond)
 
