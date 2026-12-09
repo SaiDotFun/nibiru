@@ -3,7 +3,7 @@ package version
 const (
 	// TMCoreSemVer is the used as the fallback version of CometBFT
 	// when not using git describe. It is formatted with semantic versioning.
-	TMCoreSemVer = "0.38.26"
+	TMCoreSemVer = "0.38.27"
 	// ABCISemVer is the semantic version of the ABCI protocol
 	ABCISemVer  = "2.0.0"
 	ABCIVersion = ABCISemVer
@@ -15,6 +15,9 @@ const (
 	// This includes validity of blocks and state updates.
 	BlockProtocol uint64 = 11
 )
+
+// NibiruBFTSemVer tracks the nibid release version and is set by the release build.
+var NibiruBFTSemVer = "2.22.0"
 
 // TMGitCommitHash uses git rev-parse HEAD to find commit hash which is helpful
 // for the engineering team when working with the cometbft binary. See Makefile
