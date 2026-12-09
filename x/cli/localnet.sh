@@ -636,7 +636,47 @@ echo_info "Starting the $CHAIN_ID app on $ABCI_ADDR..."
 "$BINARY" start --home "$CHAIN_DIR" --pruning nothing --log_level "$LOG_LEVEL" \
   --with-tendermint=false --transport socket --address "$ABCI_ADDR" &
 APP_PID=$!
-trap 'kill -TERM "$APP_PID" 2>/dev/null || true; wait "$APP_PID" 2>/dev/null || true' EXIT
+BFT_PID=""
+
+# stop_split: Stop both processes. Runs on exit and on INT or TERM sent to
+# this script alone, so `kill <script pid>` does not leave either running.
+stop_split() {
+  trap - EXIT INT TERM
+  kill -TERM "$APP_PID" ${BFT_PID:+"$BFT_PID"} 2>/dev/null || true
+  wait 2>/dev/null || true
+}
+trap stop_split EXIT
+trap 'stop_split; exit 130' INT
+trap 'stop_split; exit 143' TERM
+
+# Wait for the app to listen before starting consensus. nibiru-bft retries a
+# missing app forever, so an app that failed to start would otherwise hang.
+abci_listening() {
+  if [[ "$SPLIT" == unix ]]; then
+    [[ -S "$CHAIN_DIR/abci.sock" ]]
+  else
+    ss -ltn 2>/dev/null | grep -q '127.0.0.1:26658 '
+  fi
+}
+for _ in $(seq 1 120); do
+  abci_listening && break
+  if ! kill -0 "$APP_PID" 2>/dev/null; then
+    wait "$APP_PID" && status=0 || status=$?
+    echo_error "The app exited (status $status) before listening on $ABCI_ADDR."
+    exit 1
+  fi
+  sleep 0.5
+done
+abci_listening || {
+  echo_error "The app did not listen on $ABCI_ADDR within 60s."
+  exit 1
+}
 
 echo_info "Starting $CHAIN_ID consensus ($BFT_BINARY) against $ABCI_ADDR..."
-"$BFT_BINARY" node --home "$CHAIN_DIR" --proxy_app "$ABCI_ADDR" --log_level "$LOG_LEVEL"
+"$BFT_BINARY" node --home "$CHAIN_DIR" --proxy_app "$ABCI_ADDR" --log_level "$LOG_LEVEL" &
+BFT_PID=$!
+
+# Exit when either process does, and stop the other.
+wait -n "$APP_PID" "$BFT_PID" && status=0 || status=$?
+echo_info "A split localnet process exited (status $status); stopping the other."
+exit "$status"
