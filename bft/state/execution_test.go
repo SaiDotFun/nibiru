@@ -107,7 +107,7 @@ func TestApplyBlockPausesCheckTxUntilMempoolUpdate(t *testing.T) {
 		mp.On("FlushAppConn").Return(nil).Once(),
 		appConn.On("FinalizeBlock", mock.Anything, mock.Anything).
 			Return(app.FinalizeBlock).Once(),
-		appConn.On("Commit", mock.Anything).Return(app.Commit).Once(),
+		appConn.On("Commit", mock.Anything).Return(&abci.ResponseCommit{}, nil).Once(),
 		mp.On("Update", block.Height, block.Txs, mock.Anything, mock.Anything, mock.Anything).
 			Return(nil).Once(),
 		mp.On("Unlock").Return().Once(),
