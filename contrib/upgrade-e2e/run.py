@@ -234,6 +234,9 @@ class Runner:
             config_text = set_toml_value(config_text, "rpc", "pprof_laddr", '""')
         config.write_text(config_text)
         self.cli(self.baseline, "genesis", "validate-genesis")
+        # Cosmovisor's upgrade watcher runs `nibid status --home` without --node.
+        client_config = self.home / "config/client.toml"
+        client_config.write_text(set_toml_value(client_config.read_text(), "", "node", json.dumps(self.rpc)))
         self.save("run", {"chain_id": self.chain_id, "home": str(self.home), "rpc": self.rpc, "validator": validator,
                           "port_base": self.args.port_base, "default_delay_blocks": 1000})
 
