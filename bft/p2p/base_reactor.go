@@ -38,9 +38,17 @@ type Reactor interface {
 	// or other reason).
 	RemovePeer(peer Peer, reason interface{})
 
-	// ReceiveEnvelope is called by the switch when an envelope is received from any connected
-	// peer on any of the channels registered by the reactor.
-	ReceiveEnvelope(Envelope)
+	// Receive is called by the switch when an envelope is received from any connected
+	// peer on any of the channels registered by the reactor
+	Receive(Envelope)
+}
+
+// MsgBytesFilter is an optional interface a Reactor may implement to inspect
+// raw message bytes on a channel before they are protobuf unmarshalled. If
+// FilterMsgBytes returns a non-nil error, the message is dropped and the peer
+// is disconnected.
+type MsgBytesFilter interface {
+	FilterMsgBytes(chID byte, src Peer, msgBytes []byte) error
 }
 
 //--------------------------------------
@@ -60,9 +68,8 @@ func NewBaseReactor(name string, impl Reactor) *BaseReactor {
 func (br *BaseReactor) SetSwitch(sw *Switch) {
 	br.Switch = sw
 }
-
-func (*BaseReactor) GetChannels() []*conn.ChannelDescriptor   { return nil }
-func (*BaseReactor) AddPeer(peer Peer)                        {}
-func (*BaseReactor) RemovePeer(peer Peer, reason interface{}) {}
-func (*BaseReactor) ReceiveEnvelope(e Envelope)               {}
-func (*BaseReactor) InitPeer(peer Peer) Peer                  { return peer }
+func (*BaseReactor) GetChannels() []*conn.ChannelDescriptor { return nil }
+func (*BaseReactor) AddPeer(Peer)                           {}
+func (*BaseReactor) RemovePeer(Peer, interface{})           {}
+func (*BaseReactor) Receive(Envelope)                       {}
+func (*BaseReactor) InitPeer(peer Peer) Peer                { return peer }

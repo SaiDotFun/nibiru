@@ -62,10 +62,10 @@ info:
 
         echo '{ "jsonrpc": "2.0","method": "subscribe","id": 0,"params": {"query": "tm.event='"'NewBlock'"'"} }' | websocat -n -t ws://127.0.0.1:26657/websocket
 
-  version: "v0.37"
+  version: "v0.38.x"
   license:
     name: Apache 2.0
-    url: https://github.com/cometbft/cometbft/blob/v0.37.x/LICENSE
+    url: https://github.com/cometbft/cometbft/blob/v0.38.x/LICENSE
 servers:
   - url: https://rpc.cosmos.directory/cosmoshub
     description: Interact with the CometBFT RPC from a public node in the Cosmos registry
@@ -92,7 +92,7 @@ paths:
       description: |
         If you want to be sure that the transaction is included in a block, you can
         subscribe for the result using JSONRPC via a websocket. See
-        https://docs.cometbft.com/v0.37/core/subscription.html
+        https://docs.cometbft.com/v0.38.x/core/subscription.html
         If you haven't received anything after a couple of blocks, resend it. If the
         same happens again, send it to some other node. A few reasons why it could
         happen:
@@ -103,9 +103,8 @@ paths:
         (https://github.com/tendermint/tendermint/issues/3322)
 
 
-        Please refer to
-        https://docs.cometbft.com/v0.37/core/using-cometbft.html#formatting
-        for formatting/encoding rules.
+        Please refer to [formatting/encoding rules](https://docs.cometbft.com/v0.38.x/core/using-cometbft.html#formatting)
+        for additional details
 
       parameters:
         - in: query
@@ -137,7 +136,7 @@ paths:
       description: |
         If you want to be sure that the transaction is included in a block, you can
         subscribe for the result using JSONRPC via a websocket. See
-        https://docs.cometbft.com/v0.37/core/subscription.html
+        https://docs.cometbft.com/v0.38.x/core/subscription.html
         If you haven't received anything after a couple of blocks, resend it. If the
         same happens again, send it to some other node. A few reasons why it could
         happen:
@@ -148,9 +147,8 @@ paths:
         (https://github.com/tendermint/tendermint/issues/3322)
         3. node can be offline
 
-        Please refer to
-        https://docs.cometbft.com/v0.37/core/using-cometbft.html#formatting
-        for formatting/encoding rules.
+        Please refer to [formatting/encoding rules](https://docs.cometbft.com/v0.38.x/core/using-cometbft.html#formatting)
+        for additional details
 
       parameters:
         - in: query
@@ -183,7 +181,7 @@ paths:
         IMPORTANT: use only for testing and development. In production, use
         BroadcastTxSync or BroadcastTxAsync. You can subscribe for the transaction
         result using JSONRPC via a websocket. See
-        https://docs.cometbft.com/v0.37/core/subscription.html
+        https://docs.cometbft.com/v0.38.x/core/subscription.html
 
         CONTRACT: only returns error if mempool.CheckTx() errs or if we timeout
         waiting for tx to commit.
@@ -191,9 +189,8 @@ paths:
         If CheckTx or DeliverTx fail, no error will be returned, but the returned result
         will contain a non-OK ABCI code.
 
-        Please refer to
-        https://docs.cometbft.com/v0.37/core/using-cometbft.html#formatting
-        for formatting/encoding rules.
+        Please refer to [formatting/encoding rules](https://docs.cometbft.com/v0.38.x/core/using-cometbft.html#formatting)
+        for additional details
 
       parameters:
         - in: query
@@ -225,9 +222,8 @@ paths:
       description: |
         The transaction won't be added to the mempool.
 
-        Please refer to
-        https://docs.cometbft.com/v0.37/core/using-cometbft.html#formatting
-        for formatting/encoding rules.
+        Please refer to [formatting/encoding rules](https://docs.cometbft.com/v0.38.x/core/using-cometbft.html#formatting)
+        for additional details
 
         Upon success, the `Cache-Control` header will be set with the default
         maximum age.
@@ -875,19 +871,9 @@ paths:
     get:
       summary: Search for transactions
       description: |
-        Search for indexed transactions and return their results. The raw query
-        can match separate indexed events in the same transaction. For conditions
-        that must match one event, use a named structured filter in JSON-RPC.
+        Search for transactions w/ their results.
 
-        Join conditions with `AND`. Use `=`, `CONTAINS`, or `EXISTS` to match
-        attributes, and `<`, `<=`, `>`, or `>=` for ranges. Quote text with
-        single quotes. Unquoted decimals, `DATE YYYY-MM-DD`, and `TIME`
-        followed by an RFC3339 timestamp compare by value, including values
-        stored as protobuf JSON strings. Bounds on the same
-        attribute must match one value. For example, use
-        `sample.balance >= 0.5 AND sample.balance < 2`. Use `tx.height` for
-        the transaction's inclusion height and `event.attribute EXISTS` to
-        check for an indexed attribute.
+        See /subscribe for the query syntax.
       operationId: tx_search
       parameters:
         - in: query
@@ -933,7 +919,7 @@ paths:
         - Info
       responses:
         "200":
-          description: Page of matching transactions and their results
+          description: List of unconfirmed transactions
           content:
             application/json:
               schema:
@@ -946,17 +932,11 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
   /block_search:
     get:
-      summary: Search for blocks by BeginBlock and EndBlock events
+      summary: Search for blocks by FinalizeBlock events
       description: |
-        Search indexed block heights and BeginBlock or EndBlock event
-        attributes. Attribute conditions match within one indexed event when
-        the index records event identity.
+        Search for blocks by FinalizeBlock events.
 
-        Use the same raw syntax as transaction search. Join conditions with
-        `AND` and use `block.height` for the block height. For example, use
-        `block.height >= 1000 AND sample.timestamp >= TIME 2026-01-01T00:00:00Z`.
-        Historical `EXISTS` checks an exact indexed attribute key. Live
-        subscriptions apply their own matching rules.
+        See /subscribe for the query syntax.
       operationId: block_search
       parameters:
         - in: query
@@ -1600,21 +1580,7 @@ components:
                   codespace:
                     type: string
                     example: "ibc"
-            begin_block_events:
-              type: array
-              nullable: true
-              items:
-                type: object
-                properties:
-                  type:
-                    type: string
-                    example: "app"
-                  attributes:
-                    type: array
-                    nullable: false
-                    items:
-                      $ref: "#/components/schemas/Event"
-            end_block_events:
+            finalize_block_events:
               type: array
               nullable: true
               items:

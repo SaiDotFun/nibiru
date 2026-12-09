@@ -10,12 +10,16 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
+
 	"github.com/cosmos/gogoproto/proto"
 
 	dbm "github.com/cometbft/cometbft-db"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
+	idxutil "github.com/NibiruChain/nibiru/v2/bft/internal/indexer"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/pubsub/query"
+	"github.com/NibiruChain/nibiru/v2/bft/libs/pubsub/query/syntax"
 	"github.com/NibiruChain/nibiru/v2/bft/state/indexer"
 	"github.com/NibiruChain/nibiru/v2/bft/state/txindex"
 	"github.com/NibiruChain/nibiru/v2/bft/types"
@@ -34,6 +38,8 @@ type TxIndex struct {
 	store dbm.DB
 	// Number the events in the event list
 	eventSeq int64
+
+	log log.Logger
 }
 
 // NewTxIndex creates new KV indexer.
@@ -41,6 +47,10 @@ func NewTxIndex(store dbm.DB) *TxIndex {
 	return &TxIndex{
 		store: store,
 	}
+}
+
+func (txi *TxIndex) SetLogger(l log.Logger) {
+	txi.log = l
 }
 
 // Get gets transaction from the TxIndex storage and returns it or nil if the
@@ -159,7 +169,7 @@ func (txi *TxIndex) Index(result *abci.TxResult) error {
 
 func (txi *TxIndex) indexEvents(result *abci.TxResult, hash []byte, store dbm.Batch) error {
 	for _, event := range result.Result.Events {
-		txi.eventSeq = txi.eventSeq + 1
+		txi.eventSeq++
 		// only index events with a non-empty type
 		if len(event.Type) == 0 {
 			continue
@@ -191,32 +201,15 @@ func (txi *TxIndex) indexEvents(result *abci.TxResult, hash []byte, store dbm.Ba
 // Search performs a search using the given query.
 //
 // It breaks the query into conditions (like "tx.height > 5"). For each
-// condition, it queries the DB index. A hash-only query uses direct lookup.
-// Other conditions use the event and height indexes, and any hash condition
-// further restricts their matches. Providing both bounds for a range can
-// reduce the scan. Results are returned in no particular order.
+// condition, it queries the DB index. One special use cases here: (1) if
+// "tx.hash" is found, it returns tx result for it (2) for range queries it is
+// better for the client to provide both lower and upper bounds, so we are not
+// performing a full scan. Results from querying indexes are then intersected
+// and returned to the caller, in no particular order.
 //
 // Search will exit early and return any result fetched so far,
 // when a message is received on the context chan.
 func (txi *TxIndex) Search(ctx context.Context, q *query.Query) ([]*abci.TxResult, error) {
-	return txi.search(ctx, q, false)
-}
-
-// SearchByTransaction allows conditions to match different indexed events
-// within the same transaction inclusion.
-func (txi *TxIndex) SearchByTransaction(ctx context.Context, q *query.Query) ([]*abci.TxResult, error) {
-	return txi.search(ctx, q, true)
-}
-
-func (txi *TxIndex) search(ctx context.Context, q *query.Query, byTransaction bool) ([]*abci.TxResult, error) {
-	conditions, err := q.ConditionsWithExactDecimals()
-	if err != nil {
-		return nil, fmt.Errorf("error during parsing conditions from query: %w", err)
-	}
-	return txi.searchConditions(ctx, conditions, byTransaction)
-}
-
-func (txi *TxIndex) searchConditions(ctx context.Context, conditions []query.Condition, byTransaction bool) ([]*abci.TxResult, error) {
 	select {
 	case <-ctx.Done():
 		return make([]*abci.TxResult, 0), nil
@@ -225,218 +218,187 @@ func (txi *TxIndex) searchConditions(ctx context.Context, conditions []query.Con
 	}
 
 	var hashesInitialized bool
-	filteredMatches := make(map[eventMatch]struct{})
+	filteredHashes := make(map[string][]byte)
 
-	hash, conditions, conflicting, err := extractHashFilter(conditions)
+	// get a list of conditions (like "tx.height > 5")
+	conditions := q.Syntax()
+
+	// if there is a hash condition, return the result immediately
+	hash, ok, err := lookForHash(conditions)
 	if err != nil {
 		return nil, fmt.Errorf("error during searching for a hash in the query: %w", err)
-	}
-	conditions, heightRange, err := indexer.ExtractHeightFilter(conditions, types.TxHeightKey)
-	if err != nil {
-		return nil, err
-	}
-	ranges, rangeIndexes, err := indexer.CollectHistoricalRanges(conditions)
-	if err != nil {
-		return nil, err
-	}
-	if conflicting {
-		return []*abci.TxResult{}, nil
-	}
-	heightInfo := HeightInfo{heightRange: heightRange}
-	var hashResult *abci.TxResult
-	if hash != nil {
-		hashResult, err = txi.Get(hash)
-		if err != nil {
+	} else if ok {
+		res, err := txi.Get(hash)
+		switch {
+		case err != nil:
 			return []*abci.TxResult{}, fmt.Errorf("error while retrieving the result: %w", err)
-		}
-		if hashResult == nil {
+		case res == nil:
 			return []*abci.TxResult{}, nil
+		default:
+			return []*abci.TxResult{res}, nil
 		}
-		if !checkHeightConditions(heightInfo, hashResult.Height) {
-			return []*abci.TxResult{}, nil
-		}
-		if len(conditions) == 0 {
-			return []*abci.TxResult{hashResult}, nil
-		}
-		// Only event entries at the known transaction height can match the hash.
-		heightInfo.height = hashResult.Height
 	}
-	lower, _ := heightRange.LowerBound.(*big.Int)
-	upper, _ := heightRange.UpperBound.(*big.Int)
-	exactHeight := false
-	if lower != nil && upper != nil {
-		switch lower.Cmp(upper) {
-		case 1:
-			return []*abci.TxResult{}, nil
-		case 0:
-			exactHeight = true
-			if lower.IsInt64() {
-				heightInfo.height = lower.Int64()
+
+	// conditions to skip because they're handled before "everything else"
+	skipIndexes := make([]int, 0)
+	var heightInfo HeightInfo
+
+	// If we are not matching events and tx.height = 3 occurs more than once, the later value will
+	// overwrite the first one.
+	conditions, heightInfo = dedupHeight(conditions)
+
+	if !heightInfo.onlyHeightEq {
+		skipIndexes = append(skipIndexes, heightInfo.heightEqIdx)
+	}
+
+	// extract ranges
+	// if both upper and lower bounds exist, it's better to get them in order not
+	// no iterate over kvs that are not within range.
+	ranges, rangeIndexes, heightRange := indexer.LookForRangesWithHeight(conditions)
+	heightInfo.heightRange = heightRange
+	if len(ranges) > 0 {
+		skipIndexes = append(skipIndexes, rangeIndexes...)
+
+		for _, qr := range ranges {
+
+			// If we have a query range over height and want to still look for
+			// specific event values we do not want to simply return all
+			// transactios in this height range. We remember the height range info
+			// and pass it on to match() to take into account when processing events.
+			if qr.Key == types.TxHeightKey && !heightInfo.onlyHeightRange {
+				continue
+			}
+			if !hashesInitialized {
+				filteredHashes = txi.matchRange(ctx, qr, startKey(qr.Key), filteredHashes, true, heightInfo)
+				hashesInitialized = true
+
+				// Ignore any remaining conditions if the first condition resulted
+				// in no matches (assuming implicit AND operand).
+				if len(filteredHashes) == 0 {
+					break
+				}
+			} else {
+				filteredHashes = txi.matchRange(ctx, qr, startKey(qr.Key), filteredHashes, false, heightInfo)
 			}
 		}
 	}
 
-	// Height bounds narrow event matches. A height-only query uses the height index.
-	if len(conditions) == 0 && heightRange.Key != "" {
-		if exactHeight {
-			conditions = append(conditions, query.Condition{CompositeKey: types.TxHeightKey, Op: query.OpEqual, Operand: lower})
-		} else {
-			ranges[types.TxHeightKey] = indexer.IntegerHistoricalRange(heightRange)
-		}
-	}
-	for attribute, qr := range ranges {
-		filteredMatches = txi.matchRange(ctx, attribute, qr, filteredMatches, !hashesInitialized, heightInfo, byTransaction)
-		hashesInitialized = true
-		if len(filteredMatches) == 0 {
-			break
-		}
-	}
+	// if there is a height condition ("tx.height=3"), extract it
 
-	// Match the remaining non-range conditions.
+	// for all other conditions
 	for i, c := range conditions {
-		if intInSlice(i, rangeIndexes) {
+		if intInSlice(i, skipIndexes) {
 			continue
 		}
 
 		if !hashesInitialized {
-			filteredMatches = txi.match(ctx, c, startKeyForCondition(c, heightInfo.height), filteredMatches, true, heightInfo, byTransaction)
+			filteredHashes = txi.match(ctx, c, startKeyForCondition(c, heightInfo.height), filteredHashes, true, heightInfo)
 			hashesInitialized = true
 
 			// Ignore any remaining conditions if the first condition resulted
 			// in no matches (assuming implicit AND operand).
-			if len(filteredMatches) == 0 {
+			if len(filteredHashes) == 0 {
 				break
 			}
 		} else {
-			filteredMatches = txi.match(ctx, c, startKeyForCondition(c, heightInfo.height), filteredMatches, false, heightInfo, byTransaction)
+			filteredHashes = txi.match(ctx, c, startKeyForCondition(c, heightInfo.height), filteredHashes, false, heightInfo)
 		}
 	}
 
-	results := make([]*abci.TxResult, 0, len(filteredMatches))
-	type receipt struct {
-		result   *abci.TxResult
-		returned bool
-	}
-	loaded := make(map[string]receipt)
-	hashString := string(hash)
+	results := make([]*abci.TxResult, 0, len(filteredHashes))
+	resultMap := make(map[string]struct{})
 RESULTS_LOOP:
-	for match := range filteredMatches {
+	for _, h := range filteredHashes {
+
+		res, err := txi.Get(h)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get Tx{%X}: %w", h, err)
+		}
+		hashString := string(h)
+		if _, ok := resultMap[hashString]; !ok {
+			resultMap[hashString] = struct{}{}
+			results = append(results, res)
+		}
+		// Potentially exit early.
 		select {
 		case <-ctx.Done():
 			break RESULTS_LOOP
 		default:
 		}
-		if hashResult != nil {
-			if match.hash == hashString && match.matchesReceipt(hashResult) {
-				return []*abci.TxResult{hashResult}, nil
-			}
-			continue
-		}
-
-		entry, ok := loaded[match.hash]
-		if !ok {
-			res, err := txi.Get([]byte(match.hash))
-			if err != nil {
-				return nil, fmt.Errorf("failed to get Tx{%X}: %w", match.hash, err)
-			}
-			entry.result = res
-			loaded[match.hash] = entry
-		}
-		if !entry.returned && match.matchesReceipt(entry.result) {
-			results = append(results, entry.result)
-			entry.returned = true
-			loaded[match.hash] = entry
-		}
 	}
+
 	return results, nil
 }
 
-func extractHashFilter(conditions []query.Condition) (hash []byte, remaining []query.Condition, conflicting bool, err error) {
-	remaining = conditions[:0]
+func lookForHash(conditions []syntax.Condition) (hash []byte, ok bool, err error) {
 	for _, c := range conditions {
-		if c.CompositeKey != types.TxHashKey {
-			remaining = append(remaining, c)
-			continue
+		if c.Tag == types.TxHashKey {
+			decoded, err := hex.DecodeString(c.Arg.Value())
+			return decoded, true, err
 		}
-		value, ok := c.Operand.(string)
-		if c.Op != query.OpEqual || !ok {
-			return nil, nil, false, errors.New("tx.hash requires equality with a quoted hexadecimal hash")
-		}
-		decoded, err := hex.DecodeString(value)
-		if err != nil {
-			return nil, nil, false, err
-		}
-		if hash != nil && !bytes.Equal(hash, decoded) {
-			conflicting = true
-		}
-		hash = decoded
 	}
-	return hash, remaining, conflicting, nil
+	return
 }
 
-// eventMatch identifies an event within one inclusion of a transaction.
-type eventMatch struct {
-	hash     string
-	height   int64
-	index    uint32
-	eventSeq string
-}
+func (*TxIndex) setTmpHashes(tmpHeights map[string][]byte, key, value []byte) {
+	eventSeq := extractEventSeqFromKey(key)
 
-func (m eventMatch) matchesReceipt(result *abci.TxResult) bool {
-	return result != nil && m.height == result.Height && m.index == result.Index
-}
+	// Copy the value because the iterator will be reused.
+	valueCopy := make([]byte, len(value))
+	copy(valueCopy, value)
 
-func addEventMatch(matches map[eventMatch]struct{}, key, hash []byte, heightInfo HeightInfo, byTransaction bool) {
-	match, ok := eventMatchFromKey(key)
-	if !ok || !checkHeightConditions(heightInfo, match.height) {
-		return
-	}
-	if byTransaction {
-		match.eventSeq = ""
-	}
-	// The iterator may reuse its buffers on the next iteration.
-	match.hash = string(hash)
-	matches[match] = struct{}{}
+	tmpHeights[string(valueCopy)+eventSeq] = valueCopy
 }
 
 // match returns all matching txs by hash that meet a given condition and start
-// key. An already filtered result (filteredMatches) is provided such that any
+// key. An already filtered result (filteredHashes) is provided such that any
 // non-intersecting matches are removed.
 //
-// NOTE: filteredMatches may be empty if no previous condition has matched.
+// NOTE: filteredHashes may be empty if no previous condition has matched.
 func (txi *TxIndex) match(
 	ctx context.Context,
-	c query.Condition,
+	c syntax.Condition,
 	startKeyBz []byte,
-	filteredMatches map[eventMatch]struct{},
+	filteredHashes map[string][]byte,
 	firstRun bool,
 	heightInfo HeightInfo,
-	byTransaction bool,
-) map[eventMatch]struct{} {
+) map[string][]byte {
 	// A previous match was attempted but resulted in no matches, so we return
 	// no matches (assuming AND operand).
-	if !firstRun && len(filteredMatches) == 0 {
-		return filteredMatches
+	if !firstRun && len(filteredHashes) == 0 {
+		return filteredHashes
 	}
 
-	matches := make(map[eventMatch]struct{})
+	tmpHashes := make(map[string][]byte)
 
 	switch c.Op {
-	case query.OpEqual:
+	case syntax.TEq:
 		it, err := dbm.IteratePrefix(txi.store, startKeyBz)
 		if err != nil {
 			panic(err)
 		}
 		defer it.Close()
-		operand := fmt.Sprint(c.Operand)
 
 	EQ_LOOP:
 		for ; it.Valid(); it.Next() {
+
+			// If we have a height range in a query, we need only transactions
+			// for this height
 			key := it.Key()
-			// The prefix can also match values that continue after a slash.
-			if value, ok := indexedAttributeValue(key, c.CompositeKey); ok && value == operand {
-				addEventMatch(matches, key, it.Value(), heightInfo, byTransaction)
+			keyHeight, err := extractHeightFromKey(key)
+			if err != nil {
+				txi.log.Error("failure to parse height from key:", err)
+				continue
 			}
+			withinBounds, err := checkHeightConditions(heightInfo, keyHeight)
+			if err != nil {
+				txi.log.Error("failure checking for height bounds:", err)
+				continue
+			}
+			if !withinBounds {
+				continue
+			}
+			txi.setTmpHashes(tmpHashes, key, it.Value())
 			// Potentially exit early.
 			select {
 			case <-ctx.Done():
@@ -448,10 +410,10 @@ func (txi *TxIndex) match(
 			panic(err)
 		}
 
-	case query.OpExists:
+	case syntax.TExists:
 		// XXX: can't use startKeyBz here because c.Operand is nil
 		// (e.g. "account.owner/<nil>/" won't match w/ a single row)
-		it, err := dbm.IteratePrefix(txi.store, startKey(c.CompositeKey))
+		it, err := dbm.IteratePrefix(txi.store, startKey(c.Tag))
 		if err != nil {
 			panic(err)
 		}
@@ -459,7 +421,21 @@ func (txi *TxIndex) match(
 
 	EXISTS_LOOP:
 		for ; it.Valid(); it.Next() {
-			addEventMatch(matches, it.Key(), it.Value(), heightInfo, byTransaction)
+			key := it.Key()
+			keyHeight, err := extractHeightFromKey(key)
+			if err != nil {
+				txi.log.Error("failure to parse height from key:", err)
+				continue
+			}
+			withinBounds, err := checkHeightConditions(heightInfo, keyHeight)
+			if err != nil {
+				txi.log.Error("failure checking for height bounds:", err)
+				continue
+			}
+			if !withinBounds {
+				continue
+			}
+			txi.setTmpHashes(tmpHashes, key, it.Value())
 
 			// Potentially exit early.
 			select {
@@ -472,11 +448,11 @@ func (txi *TxIndex) match(
 			panic(err)
 		}
 
-	case query.OpContains:
+	case syntax.TContains:
 		// XXX: startKey does not apply here.
 		// For example, if startKey = "account.owner/an/" and search query = "account.owner CONTAINS an"
 		// we can't iterate with prefix "account.owner/an/" because we might miss keys like "account.owner/Ulan/"
-		it, err := dbm.IteratePrefix(txi.store, startKey(c.CompositeKey))
+		it, err := dbm.IteratePrefix(txi.store, startKey(c.Tag))
 		if err != nil {
 			panic(err)
 		}
@@ -484,9 +460,26 @@ func (txi *TxIndex) match(
 
 	CONTAINS_LOOP:
 		for ; it.Valid(); it.Next() {
-			key := it.Key()
-			if value, ok := indexedAttributeValue(key, c.CompositeKey); ok && strings.Contains(value, c.Operand.(string)) {
-				addEventMatch(matches, key, it.Value(), heightInfo, byTransaction)
+			if !isTagKey(it.Key()) {
+				continue
+			}
+
+			if strings.Contains(extractValueFromKey(it.Key()), c.Arg.Value()) {
+				key := it.Key()
+				keyHeight, err := extractHeightFromKey(key)
+				if err != nil {
+					txi.log.Error("failure to parse height from key:", err)
+					continue
+				}
+				withinBounds, err := checkHeightConditions(heightInfo, keyHeight)
+				if err != nil {
+					txi.log.Error("failure checking for height bounds:", err)
+					continue
+				}
+				if !withinBounds {
+					continue
+				}
+				txi.setTmpHashes(tmpHashes, key, it.Value())
 			}
 
 			// Potentially exit early.
@@ -503,7 +496,7 @@ func (txi *TxIndex) match(
 		panic("other operators should be handled already")
 	}
 
-	if len(matches) == 0 || firstRun {
+	if len(tmpHashes) == 0 || firstRun {
 		// Either:
 		//
 		// 1. Regardless if a previous match was attempted, which may have had
@@ -511,15 +504,16 @@ func (txi *TxIndex) match(
 		// return no matches (assuming AND operand).
 		//
 		// 2. A previous match was not attempted, so we return all results.
-		return matches
+		return tmpHashes
 	}
 
-	// Remove/reduce matches in filteredMatches that were not found in this
-	// match (matches).
+	// Remove/reduce matches in filteredHashes that were not found in this
+	// match (tmpHashes).
 REMOVE_LOOP:
-	for k := range filteredMatches {
-		if _, ok := matches[k]; !ok {
-			delete(filteredMatches, k)
+	for k, v := range filteredHashes {
+		tmpHash := tmpHashes[k]
+		if tmpHash == nil || !bytes.Equal(tmpHash, v) {
+			delete(filteredHashes, k)
 
 			// Potentially exit early.
 			select {
@@ -530,48 +524,92 @@ REMOVE_LOOP:
 		}
 	}
 
-	return filteredMatches
+	return filteredHashes
 }
 
 // matchRange returns all matching txs by hash that meet a given queryRange and
-// start key. An already filtered result (filteredMatches) is provided such that
+// start key. An already filtered result (filteredHashes) is provided such that
 // any non-intersecting matches are removed.
 //
-// NOTE: filteredMatches may be empty if no previous condition has matched.
+// NOTE: filteredHashes may be empty if no previous condition has matched.
 func (txi *TxIndex) matchRange(
 	ctx context.Context,
-	attribute string,
-	qr indexer.HistoricalRange,
-	filteredMatches map[eventMatch]struct{},
+	qr indexer.QueryRange,
+	startKey []byte,
+	filteredHashes map[string][]byte,
 	firstRun bool,
 	heightInfo HeightInfo,
-	byTransaction bool,
-) map[eventMatch]struct{} {
+) map[string][]byte {
 	// A previous match was attempted but resulted in no matches, so we return
 	// no matches (assuming AND operand).
-	if !firstRun && len(filteredMatches) == 0 {
-		return filteredMatches
+	if !firstRun && len(filteredHashes) == 0 {
+		return filteredHashes
 	}
 
-	matches := make(map[eventMatch]struct{})
+	tmpHashes := make(map[string][]byte)
 
-	// A slash can be part of either the composite key or the indexed value.
-	// Preserve legacy range behavior until the index can distinguish them.
-	if strings.Contains(attribute, tagKeySeparator) {
-		return matches
-	}
-
-	it, err := dbm.IteratePrefix(txi.store, startKey(attribute))
+	it, err := dbm.IteratePrefix(txi.store, startKey)
 	if err != nil {
 		panic(err)
 	}
 	defer it.Close()
+	bigIntValue := new(big.Int)
 
 LOOP:
 	for ; it.Valid(); it.Next() {
+		// TODO: We need to make a function for getting it.Key() as a byte slice with no copies.
+		// It currently copies the source data (which can change on a subsequent .Next() call) but that
+		// is not an issue for us.
 		key := it.Key()
-		if value, ok := indexedAttributeValue(key, attribute); ok && qr.MatchWithTrimmedNumbers(value) {
-			addEventMatch(matches, key, it.Value(), heightInfo, byTransaction)
+		if !isTagKey(key) {
+			continue
+		}
+
+		if _, ok := qr.AnyBound().(*big.Float); ok {
+			value := extractValueFromKey(key)
+			v, ok := bigIntValue.SetString(value, 10)
+			var vF *big.Float
+			if !ok {
+				vF, _, err = big.ParseFloat(value, 10, 125, big.ToNearestEven)
+				if err != nil {
+					continue LOOP
+				}
+
+			}
+			if qr.Key != types.TxHeightKey {
+				keyHeight, err := extractHeightFromKey(key)
+				if err != nil {
+					txi.log.Error("failure to parse height from key:", err)
+					continue
+				}
+				withinBounds, err := checkHeightConditions(heightInfo, keyHeight)
+				if err != nil {
+					txi.log.Error("failure checking for height bounds:", err)
+					continue
+				}
+				if !withinBounds {
+					continue
+				}
+			}
+			var withinBounds bool
+			var err error
+			if !ok {
+				withinBounds, err = idxutil.CheckBounds(qr, vF)
+			} else {
+				withinBounds, err = idxutil.CheckBounds(qr, v)
+			}
+			if err != nil {
+				txi.log.Error("failed to parse bounds:", err)
+			} else if withinBounds {
+				txi.setTmpHashes(tmpHashes, key, it.Value())
+			}
+
+			// XXX: passing time in a ABCI Events is not yet implemented
+			// case time.Time:
+			// 	v := strconv.ParseInt(extractValueFromKey(it.Key()), 10, 64)
+			// 	if v == r.upperBound {
+			// 		break
+			// 	}
 		}
 
 		// Potentially exit early.
@@ -585,7 +623,7 @@ LOOP:
 		panic(err)
 	}
 
-	if len(matches) == 0 || firstRun {
+	if len(tmpHashes) == 0 || firstRun {
 		// Either:
 		//
 		// 1. Regardless if a previous match was attempted, which may have had
@@ -593,15 +631,16 @@ LOOP:
 		// return no matches (assuming AND operand).
 		//
 		// 2. A previous match was not attempted, so we return all results.
-		return matches
+		return tmpHashes
 	}
 
-	// Remove/reduce matches in filteredMatches that were not found in this
-	// match (matches).
+	// Remove/reduce matches in filteredHashes that were not found in this
+	// match (tmpHashes).
 REMOVE_LOOP:
-	for k := range filteredMatches {
-		if _, ok := matches[k]; !ok {
-			delete(filteredMatches, k)
+	for k, v := range filteredHashes {
+		tmpHash := tmpHashes[k]
+		if tmpHash == nil || !bytes.Equal(tmpHashes[k], v) {
+			delete(filteredHashes, k)
 
 			// Potentially exit early.
 			select {
@@ -612,51 +651,83 @@ REMOVE_LOOP:
 		}
 	}
 
-	return filteredMatches
+	return filteredHashes
 }
 
 // Keys
 
-// eventMatchFromKey reads the height and index from the suffix because attribute
-// values can contain slashes. Legacy keys have no event sequence.
-func eventMatchFromKey(key []byte) (eventMatch, bool) {
-	end := bytes.LastIndexByte(key, tagKeySeparatorRune)
-	if end < 1 {
-		return eventMatch{}, false
+func isTagKey(key []byte) bool {
+	// Normally, if the event was indexed with an event sequence, the number of
+	// tags should 4. Alternatively it should be 3 if the event was not indexed
+	// with the corresponding event sequence. However, some attribute values in
+	// production can contain the tag separator. Therefore, the condition is >= 3.
+	numTags := 0
+	for i := 0; i < len(key); i++ {
+		if key[i] == tagKeySeparatorRune {
+			numTags++
+			if numTags >= 3 {
+				return true
+			}
+		}
 	}
-	start := bytes.LastIndexByte(key[:end], tagKeySeparatorRune)
-	if start < 0 {
-		return eventMatch{}, false
-	}
-	height, err := strconv.ParseInt(string(key[start+1:end]), 10, 64)
-	if err != nil {
-		return eventMatch{}, false
-	}
-
-	indexText, eventSeq, hasSeq := strings.Cut(string(key[end+1:]), eventSeqSeparator)
-	index, err := strconv.ParseUint(indexText, 10, 32)
-	if err != nil {
-		return eventMatch{}, false
-	}
-	if !hasSeq {
-		eventSeq = "0"
-	}
-	return eventMatch{height: height, index: uint32(index), eventSeq: eventSeq}, true
+	return false
 }
 
-// indexedAttributeValue reads the literal value from a key scanned under the
-// given composite key. Values can contain slashes and whitespace.
-func indexedAttributeValue(key []byte, compositeKey string) (string, bool) {
-	valueStart := len(compositeKey) + len(tagKeySeparator)
-	indexStart := bytes.LastIndexByte(key, tagKeySeparatorRune)
-	if indexStart < valueStart {
-		return "", false
+func extractHeightFromKey(key []byte) (int64, error) {
+	// the height is the second last element in the key.
+	// Find the position of the last occurrence of tagKeySeparator
+	endPos := bytes.LastIndexByte(key, tagKeySeparatorRune)
+	if endPos == -1 {
+		return 0, errors.New("separator not found")
 	}
-	valueEnd := bytes.LastIndexByte(key[:indexStart], tagKeySeparatorRune)
-	if valueEnd < valueStart {
-		return "", false
+
+	// Find the position of the second last occurrence of tagKeySeparator
+	startPos := bytes.LastIndexByte(key[:endPos-1], tagKeySeparatorRune)
+	if startPos == -1 {
+		return 0, errors.New("second last separator not found")
 	}
-	return string(key[valueStart:valueEnd]), true
+
+	// Extract the height part of the key
+	height, err := strconv.ParseInt(string(key[startPos+1:endPos]), 10, 64)
+	if err != nil {
+		return 0, err
+	}
+	return height, nil
+}
+
+func extractValueFromKey(key []byte) string {
+	// Find the positions of tagKeySeparator in the byte slice
+	var indices []int
+	for i, b := range key {
+		if b == tagKeySeparatorRune {
+			indices = append(indices, i)
+		}
+	}
+
+	// If there are less than 2 occurrences of tagKeySeparator, return an empty string
+	if len(indices) < 2 {
+		return ""
+	}
+
+	// Extract the value between the first and second last occurrence of tagKeySeparator
+	value := key[indices[0]+1 : indices[len(indices)-2]]
+
+	// Trim any leading or trailing whitespace
+	value = bytes.TrimSpace(value)
+
+	// TODO: Do an unsafe cast to avoid an extra allocation here
+	return string(value)
+}
+
+func extractEventSeqFromKey(key []byte) string {
+	parts := strings.Split(string(key), tagKeySeparator)
+
+	lastEl := parts[len(parts)-1]
+
+	if strings.Contains(lastEl, eventSeqSeparator) {
+		return strings.SplitN(lastEl, eventSeqSeparator, 2)[1]
+	}
+	return "0"
 }
 
 func keyForEvent(key string, value string, result *abci.TxResult, eventSeq int64) []byte {
@@ -681,11 +752,11 @@ func keyForHeight(result *abci.TxResult) []byte {
 	))
 }
 
-func startKeyForCondition(c query.Condition, height int64) []byte {
+func startKeyForCondition(c syntax.Condition, height int64) []byte {
 	if height > 0 {
-		return startKey(c.CompositeKey, c.Operand, height)
+		return startKey(c.Tag, c.Arg.Value(), height)
 	}
-	return startKey(c.CompositeKey, c.Operand)
+	return startKey(c.Tag, c.Arg.Value())
 }
 
 func startKey(fields ...interface{}) []byte {
@@ -694,29 +765,4 @@ func startKey(fields ...interface{}) []byte {
 		b.Write([]byte(fmt.Sprintf("%v", f) + tagKeySeparator))
 	}
 	return b.Bytes()
-}
-
-func checkBounds(ranges indexer.QueryRange, v *big.Int) bool {
-	include := true
-	lowerBound := ranges.LowerBoundValue()
-	upperBound := ranges.UpperBoundValue()
-	if lowerBound != nil && v.Cmp(lowerBound.(*big.Int)) == -1 {
-		include = false
-	}
-
-	if upperBound != nil && v.Cmp(upperBound.(*big.Int)) == 1 {
-		include = false
-	}
-
-	return include
-}
-
-//nolint:unused,deadcode
-func lookForHeight(conditions []query.Condition) (height int64) {
-	for _, c := range conditions {
-		if c.CompositeKey == types.TxHeightKey && c.Op == query.OpEqual {
-			return c.Operand.(int64)
-		}
-	}
-	return 0
 }

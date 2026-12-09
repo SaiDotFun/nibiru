@@ -72,7 +72,7 @@ func TestPeerSend(t *testing.T) {
 	})
 
 	assert.True(p.CanSend(testCh))
-	assert.True(p.SendEnvelope(Envelope{ChannelID: testCh, Message: &p2p.Message{}}))
+	assert.True(p.Send(Envelope{ChannelID: testCh, Message: &p2p.Message{}}))
 }
 
 func createOutboundPeerAndPerformHandshake(
@@ -215,23 +215,14 @@ func (rp *remotePeer) accept() {
 			return
 		}
 
-		// Drop a bad inbound connection and keep listening. Any local
-		// process can connect to this port, e.g. a dev tool that probes new
-		// localhost listeners with HTTP. Exiting here would kill the whole
-		// test binary. A test that needs this connection fails on its own
-		// assertions.
 		pc, err := testInboundPeerConn(conn, rp.Config, rp.PrivKey)
 		if err != nil {
-			golog.Printf("Failed to create a peer: %+v", err)
-			_ = conn.Close()
-			continue
+			golog.Fatalf("Failed to create a peer: %+v", err)
 		}
 
 		_, err = handshake(pc.conn, time.Second, rp.nodeInfo())
 		if err != nil {
-			golog.Printf("Failed to perform handshake: %+v", err)
-			_ = conn.Close()
-			continue
+			golog.Fatalf("Failed to perform handshake: %+v", err)
 		}
 
 		conns = append(conns, conn)

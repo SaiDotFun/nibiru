@@ -1,20 +1,21 @@
 package main
 
 import (
+	"context"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	rpctypes "github.com/NibiruChain/nibiru/v2/bft/rpc/core/types"
 	e2e "github.com/NibiruChain/nibiru/v2/bft/test/e2e/pkg"
+	"github.com/NibiruChain/nibiru/v2/bft/test/e2e/pkg/infra/docker"
 )
 
 // Perturbs a running testnet.
-func Perturb(testnet *e2e.Testnet) error {
+func Perturb(ctx context.Context, testnet *e2e.Testnet) error {
 	for _, node := range testnet.Nodes {
 		for _, perturbation := range node.Perturbations {
-			_, err := PerturbNode(node, perturbation)
+			_, err := PerturbNode(ctx, node, perturbation)
 			if err != nil {
 				return err
 			}
@@ -26,61 +27,55 @@ func Perturb(testnet *e2e.Testnet) error {
 
 // PerturbNode perturbs a node with a given perturbation, returning its status
 // after recovering.
-func PerturbNode(node *e2e.Node, perturbation e2e.Perturbation) (*rpctypes.ResultStatus, error) {
+func PerturbNode(ctx context.Context, node *e2e.Node, perturbation e2e.Perturbation) (*rpctypes.ResultStatus, error) {
 	testnet := node.Testnet
+	out, err := docker.ExecComposeOutput(context.Background(), testnet.Dir, "ps", "-q", node.Name)
+	if err != nil {
+		return nil, err
+	}
 	name := node.Name
 	upgraded := false
-	// The upgrade perturbation stops <node> and starts <node>_u. Look for a
-	// running <node>_u by name, so a crashed <node> is not taken for an
-	// upgraded one. Only nodes with an upgrade perturbation have <node>_u.
-	if slices.Contains(node.Perturbations, e2e.PerturbationUpgrade) {
-		out, err := execComposeOutput(
-			testnet.Dir, "ps", "-q", "--status", "running", node.Name+"_u")
-		if err != nil {
-			return nil, err
-		}
-		if len(out) > 0 {
-			name = node.Name + "_u"
-			upgraded = true
-			logger.Info("perturb node", "msg",
-				log.NewLazySprintf("Node %v already upgraded, operating on alternate container %v",
-					node.Name, name))
-		}
+	if len(out) == 0 {
+		name += "_u"
+		upgraded = true
+		logger.Info("perturb node", "msg",
+			log.NewLazySprintf("Node %v already upgraded, operating on alternate container %v",
+				node.Name, name))
 	}
 
 	switch perturbation {
 	case e2e.PerturbationDisconnect:
 		logger.Info("perturb node", "msg", log.NewLazySprintf("Disconnecting node %v...", node.Name))
-		if err := execDocker("network", "disconnect", testnet.Name+"_"+testnet.Name, name); err != nil {
+		if err := docker.Exec(context.Background(), "network", "disconnect", testnet.Name+"_"+testnet.Name, name); err != nil {
 			return nil, err
 		}
 		time.Sleep(10 * time.Second)
-		if err := execDocker("network", "connect", testnet.Name+"_"+testnet.Name, name); err != nil {
+		if err := docker.Exec(context.Background(), "network", "connect", testnet.Name+"_"+testnet.Name, name); err != nil {
 			return nil, err
 		}
 
 	case e2e.PerturbationKill:
 		logger.Info("perturb node", "msg", log.NewLazySprintf("Killing node %v...", node.Name))
-		if err := execCompose(testnet.Dir, "kill", "-s", "SIGKILL", name); err != nil {
+		if err := docker.ExecCompose(context.Background(), testnet.Dir, "kill", "-s", "SIGKILL", name); err != nil {
 			return nil, err
 		}
-		if err := execCompose(testnet.Dir, "start", name); err != nil {
+		if err := docker.ExecCompose(context.Background(), testnet.Dir, "start", name); err != nil {
 			return nil, err
 		}
 
 	case e2e.PerturbationPause:
 		logger.Info("perturb node", "msg", log.NewLazySprintf("Pausing node %v...", node.Name))
-		if err := execCompose(testnet.Dir, "pause", name); err != nil {
+		if err := docker.ExecCompose(context.Background(), testnet.Dir, "pause", name); err != nil {
 			return nil, err
 		}
 		time.Sleep(10 * time.Second)
-		if err := execCompose(testnet.Dir, "unpause", name); err != nil {
+		if err := docker.ExecCompose(context.Background(), testnet.Dir, "unpause", name); err != nil {
 			return nil, err
 		}
 
 	case e2e.PerturbationRestart:
 		logger.Info("perturb node", "msg", log.NewLazySprintf("Restarting node %v...", node.Name))
-		if err := execCompose(testnet.Dir, "restart", name); err != nil {
+		if err := docker.ExecCompose(context.Background(), testnet.Dir, "restart", name); err != nil {
 			return nil, err
 		}
 
@@ -101,11 +96,11 @@ func PerturbNode(node *e2e.Node, perturbation e2e.Perturbation) (*rpctypes.Resul
 			log.NewLazySprintf("Upgrading node %v from version '%v' to version '%v'...",
 				node.Name, oldV, newV))
 
-		if err := execCompose(testnet.Dir, "stop", name); err != nil {
+		if err := docker.ExecCompose(context.Background(), testnet.Dir, "stop", name); err != nil {
 			return nil, err
 		}
 		time.Sleep(10 * time.Second)
-		if err := execCompose(testnet.Dir, "up", "-d", name+"_u"); err != nil {
+		if err := docker.ExecCompose(context.Background(), testnet.Dir, "up", "-d", name+"_u"); err != nil {
 			return nil, err
 		}
 
@@ -113,7 +108,7 @@ func PerturbNode(node *e2e.Node, perturbation e2e.Perturbation) (*rpctypes.Resul
 		return nil, fmt.Errorf("unexpected perturbation %q", perturbation)
 	}
 
-	status, err := waitForNode(node, 0, 20*time.Second)
+	status, err := waitForNode(ctx, node, 0, 20*time.Second)
 	if err != nil {
 		return nil, err
 	}
