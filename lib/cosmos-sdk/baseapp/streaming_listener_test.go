@@ -109,15 +109,15 @@ func TestABCI_ListenersSeeEachResponseOnce(t *testing.T) {
 	check := &abci.RequestCheckTx{Tx: []byte("not a tx")}
 	checkRes, err := transport.CheckTx(t.Context(), check)
 	require.NoError(t, err)
-	require.Equal(t, sdkerrors.ErrConflict.ABCICode(), checkRes.Code)
+	require.Equal(t, sdkerrors.ErrBlockCommitPending.ABCICode(), checkRes.Code)
 	checkRes, err = transport.CheckTx(t.Context(), &abci.RequestCheckTx{
 		Tx: check.Tx, Type: abci.CheckTxType_Recheck,
 	})
 	require.NoError(t, err)
-	require.Equal(t, sdkerrors.ErrConflict.ABCICode(), checkRes.Code)
+	require.Equal(t, sdkerrors.ErrBlockCommitPending.ABCICode(), checkRes.Code)
 	require.Len(t, pool.removed, 1, "only DeliverTx should remove a transaction while the block is uncommitted")
 	_, _, err = app.Simulate(check.Tx)
-	require.ErrorIs(t, err, sdkerrors.ErrConflict)
+	require.ErrorIs(t, err, sdkerrors.ErrBlockCommitPending)
 
 	_, err = transport.Commit(t.Context(), &abci.RequestCommit{})
 	require.NoError(t, err)
