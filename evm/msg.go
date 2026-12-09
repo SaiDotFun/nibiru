@@ -704,7 +704,10 @@ func (m *MsgConvertEvmToCoin) Validate() (
 		err = fmt.Errorf("amount must be positive: amount=\"%s\"", m.Amount)
 		return
 	}
-	amountU256 := uint256.MustFromBig(m.Amount.BigInt())
+	amountU256, overflow := uint256.FromBig(m.Amount.BigInt())
+	if overflow {
+		return sender, erc20, nil, toAddr, fmt.Errorf("amount exceeds uint256")
+	}
 
 	return sender, m.Erc20Addr, amountU256, toAddr, nil
 }

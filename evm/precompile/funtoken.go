@@ -429,7 +429,10 @@ func (p precompileFunToken) parseArgsBalance(args []any, ctx sdk.Context) (
 		return
 	}
 	addrEth = gethcommon.HexToAddress(req.Address)
-	addrBech32 = eth.EthAddrToNibiruAddr(addrEth)
+	addrBech32, err = p.evmKeeper.ResolveBankRecipient(ctx, sdk.AccAddress(addrEth.Bytes()))
+	if err != nil {
+		return
+	}
 
 	argIdx++
 	funtokenErc20, ok := args[argIdx].(gethcommon.Address)
@@ -472,7 +475,7 @@ func (p precompileFunToken) bankBalance(
 		return bz, err
 	}
 
-	addrEth, addrBech32, bankDenom, err := p.parseArgsBankBalance(args)
+	addrEth, addrBech32, bankDenom, err := p.parseArgsBankBalance(args, ctx)
 	if err != nil {
 		err = ErrInvalidArgs(err)
 		return
@@ -491,7 +494,7 @@ func (p precompileFunToken) bankBalance(
 	}...)
 }
 
-func (p precompileFunToken) parseArgsBankBalance(args []any) (
+func (p precompileFunToken) parseArgsBankBalance(args []any, ctx sdk.Context) (
 	addrEth gethcommon.Address,
 	addrBech32 sdk.AccAddress,
 	bankDenom string,
@@ -515,7 +518,10 @@ func (p precompileFunToken) parseArgsBankBalance(args []any) (
 		return
 	}
 	addrEth = gethcommon.HexToAddress(req.Address)
-	addrBech32 = eth.EthAddrToNibiruAddr(addrEth)
+	addrBech32, err = p.evmKeeper.ResolveBankRecipient(ctx, sdk.AccAddress(addrEth.Bytes()))
+	if err != nil {
+		return
+	}
 
 	argIdx++
 	bankDenom, ok = args[argIdx].(string)
@@ -553,7 +559,7 @@ func (p precompileFunToken) whoAmI(
 	if err := assertContractQuery(contract); err != nil {
 		return bz, err
 	}
-	addrEth, addrBech32, err := p.parseArgsWhoAmI(args)
+	addrEth, addrBech32, err := p.parseArgsWhoAmI(args, start.Ctx)
 	if err != nil {
 		err = ErrInvalidArgs(err)
 		return
@@ -570,7 +576,7 @@ func (p precompileFunToken) whoAmI(
 	return bz, err
 }
 
-func (p precompileFunToken) parseArgsWhoAmI(args []any) (
+func (p precompileFunToken) parseArgsWhoAmI(args []any, ctx sdk.Context) (
 	addrEth gethcommon.Address,
 	addrBech32 sdk.AccAddress,
 	err error,
@@ -592,9 +598,12 @@ func (p precompileFunToken) parseArgsWhoAmI(args []any) (
 		err = e
 		return
 	}
-	addrEth = eth.NibiruAddrToEthAddr(addrBech32)
-
-	return addrEth, addrBech32, nil
+	addrEth, err = p.evmKeeper.ResolveEVMRecipient(ctx, addrBech32)
+	if err != nil {
+		return
+	}
+	addrBech32, err = p.evmKeeper.ResolveBankRecipient(ctx, addrBech32)
+	return
 }
 
 // SendToEvm: Implements "IFunToken.sendToEvm"

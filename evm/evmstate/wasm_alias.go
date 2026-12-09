@@ -21,6 +21,9 @@ import (
 
 const aliasNamespaceKey = "sai-wasm/v1/namespace"
 
+// Optimized v1 registry built with Rust 1.86.0 and Binaryen 116.
+const aliasRegistryCodeHash = "0a6c9a064e95e446153406f273ad658d75a2138f201dfe38a628647e46fe63f2"
+
 var (
 	ErrWasmAliasNotRegistered   = errors.New("Wasm recipient has no registered EVM alias")
 	ErrWasmAliasRegistryInvalid = errors.New("invalid Wasm alias registry")
@@ -31,6 +34,7 @@ type WasmAliasStorage interface {
 	QueryRaw(sdk.Context, sdk.AccAddress, []byte) []byte
 	Sudo(sdk.Context, sdk.AccAddress, []byte) ([]byte, error)
 	GetContractInfo(sdk.Context, sdk.AccAddress) *wasmtypes.ContractInfo
+	GetCodeInfo(sdk.Context, uint64) *wasmtypes.CodeInfo
 }
 
 func (k *Keeper) SetWasmAliasStorage(storage WasmAliasStorage) {
@@ -206,6 +210,10 @@ func (k Keeper) validateNewAliasRegistry(ctx sdk.Context, params evm.Params) err
 		info := k.wasmAliasStorage.GetContractInfo(ctx, registry)
 		if info == nil || info.Admin != "" {
 			return fmt.Errorf("%w: expected a deployed registry with no migration admin", ErrWasmAliasRegistryInvalid)
+		}
+		code := k.wasmAliasStorage.GetCodeInfo(ctx, info.CodeID)
+		if code == nil || hex.EncodeToString(code.CodeHash) != aliasRegistryCodeHash {
+			return fmt.Errorf("%w: unexpected registry code checksum", ErrWasmAliasRegistryInvalid)
 		}
 		var namespace [32]byte
 		k.EthChainID(ctx).FillBytes(namespace[:])
