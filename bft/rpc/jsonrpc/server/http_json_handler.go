@@ -169,12 +169,13 @@ func arrayParamsToArgs(
 	params []json.RawMessage,
 	argsOffset int,
 ) ([]reflect.Value, error) {
-	if len(rpcFunc.argNames) != len(params) {
+	names := rpcFunc.argNames[:len(rpcFunc.argNames)-rpcFunc.namedOnlyParams]
+	if len(names) != len(params) {
 		return nil, fmt.Errorf("expected %v parameters (%v), got %v (%v)",
-			len(rpcFunc.argNames), rpcFunc.argNames, len(params), params)
+			len(names), names, len(params), params)
 	}
 
-	values := make([]reflect.Value, len(params))
+	values := make([]reflect.Value, len(rpcFunc.argNames))
 	for i, p := range params {
 		argType := rpcFunc.args[i+argsOffset]
 		val := reflect.New(argType)
@@ -183,6 +184,9 @@ func arrayParamsToArgs(
 			return nil, err
 		}
 		values[i] = val.Elem()
+	}
+	for i := len(params); i < len(values); i++ {
+		values[i] = reflect.Zero(rpcFunc.args[i+argsOffset])
 	}
 	return values, nil
 }

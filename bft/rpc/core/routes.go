@@ -31,7 +31,7 @@ func (env *Environment) GetRoutes() RoutesMap {
 		"header_by_hash":       rpc.NewRPCFunc(env.HeaderByHash, "hash", rpc.Cacheable()),
 		"check_tx":             rpc.NewRPCFunc(env.CheckTx, "tx"),
 		"tx":                   rpc.NewRPCFunc(env.Tx, "hash,prove", rpc.Cacheable()),
-		"tx_search":            rpc.NewRPCFunc(env.TxSearch, "query,prove,page,per_page,order_by"),
+		"tx_search":            rpc.NewRPCFunc(env.txSearchRPC, "query,prove,page,per_page,order_by,filter", rpc.NamedOnlyParams(1)),
 		"event_search":         rpc.NewRPCFunc(env.eventSearchRPC, "filter,cursor,limit"),
 		"block_search":         rpc.NewRPCFunc(env.BlockSearch, "query,page,per_page,order_by"),
 		"validators":           rpc.NewRPCFunc(env.Validators, "height,page,per_page", rpc.Cacheable("height")),

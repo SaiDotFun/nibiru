@@ -1,14 +1,19 @@
 package core
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"sort"
+	"time"
 
 	cmtmath "github.com/NibiruChain/nibiru/v2/bft/libs/math"
 	cmtquery "github.com/NibiruChain/nibiru/v2/bft/libs/pubsub/query"
 	ctypes "github.com/NibiruChain/nibiru/v2/bft/rpc/core/types"
 	rpctypes "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/types"
+	"github.com/NibiruChain/nibiru/v2/bft/state/txindex/kv"
 	"github.com/NibiruChain/nibiru/v2/bft/state/txindex/null"
 	"github.com/NibiruChain/nibiru/v2/bft/types"
 )
@@ -60,19 +65,26 @@ func (env *Environment) TxSearch(
 	pagePtr, perPagePtr *int,
 	orderBy string,
 ) (*ctypes.ResultTxSearch, error) {
+	return env.txSearchRPC(ctx, &query, prove, pagePtr, perPagePtr, orderBy, nil)
+}
+
+func (env *Environment) txSearchRPC(
+	ctx *rpctypes.Context,
+	query *string,
+	prove bool,
+	pagePtr, perPagePtr *int,
+	orderBy string,
+	filter *kv.SearchFilter,
+) (*ctypes.ResultTxSearch, error) {
 	// if index is disabled, return error
 	if _, ok := env.TxIndexer.(*null.TxIndex); ok {
 		return nil, errors.New("transaction indexing is disabled")
-	} else if len(query) > maxQueryLength {
-		return nil, errors.New("maximum query length exceeded")
 	}
 
-	q, err := cmtquery.New(query)
-	if err != nil {
-		return nil, err
+	if (query == nil) == (filter == nil) {
+		return nil, errors.New("provide exactly one of query or filter")
 	}
-
-	results, err := env.TxIndexer.Search(ctx.Context(), q)
+	results, err := env.matchingTransactions(ctx.Context(), query, filter)
 	if err != nil {
 		return nil, err
 	}
@@ -132,4 +144,34 @@ func (env *Environment) TxSearch(
 	}
 
 	return &ctypes.ResultTxSearch{Txs: apiResults, TotalCount: totalCount}, nil
+}
+
+func (env *Environment) matchingTransactions(ctx context.Context, query *string, filter *kv.SearchFilter) ([]*abci.TxResult, error) {
+	if filter != nil {
+		encoded, err := json.Marshal(filter)
+		if err != nil {
+			return nil, err
+		}
+		if len(encoded) > 16*1024 {
+			return nil, errors.New("maximum structured transaction filter length exceeded")
+		}
+		index, ok := env.TxIndexer.(interface {
+			SearchFilter(context.Context, kv.SearchFilter) ([]*abci.TxResult, error)
+		})
+		if !ok {
+			return nil, errors.New("structured transaction search is not supported by the configured transaction indexer")
+		}
+		searchCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		return index.SearchFilter(searchCtx, *filter)
+	}
+
+	if len(*query) > maxQueryLength {
+		return nil, errors.New("maximum query length exceeded")
+	}
+	q, err := cmtquery.New(*query)
+	if err != nil {
+		return nil, err
+	}
+	return env.TxIndexer.Search(ctx, q)
 }
