@@ -105,15 +105,24 @@ func (s *KeeperTestSuite) TestMessageValidationActivation() {
 	commit()
 	gasAfterUpgrade := ctx.GasMeter().GasConsumed()
 
-	s.False(k.MessageValidationActiveForAdmission(ctx.WithBlockHeight(9).WithIsCheckTx(true)))
+	s.False(k.MessageValidationActiveForAdmission(ctx.WithBlockHeight(9).WithIsCheckTx(true), false))
 	s.False(k.MessageValidationActive(ctx))
 	// Queries and CheckTx both use a check context, but only admission targets
 	// the next block.
 	s.False(k.MessageValidationActive(ctx.WithIsCheckTx(true)))
-	s.True(k.MessageValidationActiveForAdmission(ctx.WithIsCheckTx(true)))
-	s.True(k.MessageValidationActiveForAdmission(ctx.WithIsCheckTx(true).WithIsReCheckTx(true)))
+	checkCtx := ctx.WithIsCheckTx(true).WithLastCommittedHeight(10)
+	s.True(k.MessageValidationActiveForAdmission(checkCtx, false))
+	s.True(k.MessageValidationActiveForAdmission(checkCtx.WithIsReCheckTx(true), false))
+	s.False(k.MessageValidationActiveForAdmission(checkCtx, true))
+
+	// A node that reopens the committed upgrade block can admit transactions
+	// before checkState has a new block header.
+	restarted := checkCtx.WithBlockHeight(0)
+	s.True(k.MessageValidationActiveForAdmission(restarted, false))
+	s.True(k.MessageValidationActiveForAdmission(restarted.WithIsReCheckTx(true), false))
+	s.False(k.MessageValidationActiveForAdmission(restarted.WithLastCommittedHeight(9), false))
 	s.True(k.MessageValidationActive(ctx.WithBlockHeight(11)))
-	s.True(k.MessageValidationActiveForAdmission(ctx.WithBlockHeight(11)))
+	s.True(k.MessageValidationActiveForAdmission(ctx.WithBlockHeight(11), false))
 	s.Equal(gasAfterUpgrade, ctx.GasMeter().GasConsumed())
 }
 

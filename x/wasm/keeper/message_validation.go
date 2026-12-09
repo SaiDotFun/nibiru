@@ -18,11 +18,11 @@ func (k Keeper) validateContractJSON(ctx sdk.Context, msg []byte) error {
 // proposal verification. The keeper also checks payloads received from
 // contracts or other modules that bypass the ante chain.
 type ContractJSONDecorator struct {
-	Active func(sdk.Context) bool
+	Active func(sdk.Context, bool) bool
 }
 
 func (d ContractJSONDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, simulate bool, next sdk.AnteHandler) (sdk.Context, error) {
-	if d.Active != nil && d.Active(ctx) {
+	if d.Active != nil && d.Active(ctx, simulate) {
 		if err := validateTxContractJSON(tx.GetMsgs()); err != nil {
 			return ctx, err
 		}

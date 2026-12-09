@@ -20,7 +20,7 @@ func (tx contractJSONTestTx) GetMsgs() []sdk.Msg { return tx.msgs }
 
 func TestContractJSONValidationAtActivation(t *testing.T) {
 	activation := func(ctx sdk.Context) bool { return ctx.BlockHeight() >= 100 }
-	d := ContractJSONDecorator{Active: activation}
+	d := ContractJSONDecorator{Active: func(ctx sdk.Context, _ bool) bool { return activation(ctx) }}
 	k := Keeper{strictContractJSON: activation}
 	var ctx sdk.Context
 

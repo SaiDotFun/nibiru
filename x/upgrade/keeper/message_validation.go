@@ -21,9 +21,9 @@ func (k Keeper) MessageValidationActive(ctx sdk.Context) bool {
 }
 
 // MessageValidationActiveForAdmission checks the candidate height for CheckTx
-// and recheck and the actual block height for proposal and delivery ante.
-func (k Keeper) MessageValidationActiveForAdmission(ctx sdk.Context) bool {
-	return k.messageValidationActive(ctx, ctx.IsCheckTx())
+// and recheck. Proposal, simulation, and delivery ante use the context height.
+func (k Keeper) MessageValidationActiveForAdmission(ctx sdk.Context, simulate bool) bool {
+	return k.messageValidationActive(ctx, ctx.IsCheckTx() && !simulate)
 }
 
 func (k Keeper) messageValidationActive(ctx sdk.Context, checkNextBlock bool) bool {
@@ -35,6 +35,8 @@ func (k Keeper) messageValidationActive(ctx sdk.Context, checkNextBlock bool) bo
 		return false
 	}
 	upgradeHeight := int64(sdk.BigEndianToUint64(height))
+	// CheckTx's header can have height zero after startup. LastCommittedHeight
+	// corresponds to the state snapshot that contains the marker.
 	return ctx.BlockHeight() > upgradeHeight ||
-		(checkNextBlock && ctx.BlockHeight() == upgradeHeight)
+		(checkNextBlock && ctx.LastCommittedHeight() >= upgradeHeight)
 }
