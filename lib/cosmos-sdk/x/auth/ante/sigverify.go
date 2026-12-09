@@ -202,6 +202,7 @@ func (sgcd SigGasConsumeDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, simula
 type SigVerificationDecorator struct {
 	ak              AccountKeeper
 	signModeHandler authsigning.SignModeHandler
+	verifierForTx   func(sdk.Context, sdk.Tx) cryptotypes.SignatureVerifier
 }
 
 func NewSigVerificationDecorator(ak AccountKeeper, signModeHandler authsigning.SignModeHandler) SigVerificationDecorator {
@@ -209,6 +210,13 @@ func NewSigVerificationDecorator(ak AccountKeeper, signModeHandler authsigning.S
 		ak:              ak,
 		signModeHandler: signModeHandler,
 	}
+}
+
+// WithSignatureVerifier selects a signature verifier for each transaction that
+// is undergoing signature verification. Returning nil keeps the default.
+func (svd SigVerificationDecorator) WithSignatureVerifier(selectVerifier func(sdk.Context, sdk.Tx) cryptotypes.SignatureVerifier) SigVerificationDecorator {
+	svd.verifierForTx = selectVerifier
+	return svd
 }
 
 // OnlyLegacyAminoSigners checks SignatureData to see if all
@@ -252,6 +260,12 @@ func (svd SigVerificationDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, simul
 		return ctx, sdkerrors.Wrapf(sdkerrors.ErrUnauthorized, "invalid number of signer;  expected: %d, got %d", len(signerAddrs), len(sigs))
 	}
 
+	verifySignatures := !simulate && !ctx.IsReCheckTx()
+	var verifier cryptotypes.SignatureVerifier
+	if verifySignatures && svd.verifierForTx != nil {
+		verifier = svd.verifierForTx(ctx, tx)
+	}
+
 	for i, sig := range sigs {
 		acc, err := GetSignerAcc(ctx, svd.ak, signerAddrs[i])
 		if err != nil {
@@ -287,9 +301,8 @@ func (svd SigVerificationDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, simul
 			PubKey:        pubKey,
 		}
 
-		// no need to verify signatures on recheck tx
-		if !simulate && !ctx.IsReCheckTx() {
-			err := authsigning.VerifySignature(pubKey, signerData, sig.Data, svd.signModeHandler, tx)
+		if verifySignatures {
+			err := authsigning.VerifySignatureWithVerifier(pubKey, signerData, sig.Data, svd.signModeHandler, tx, verifier)
 			if err != nil {
 				var errMsg string
 				if OnlyLegacyAminoSigners(sig.Data) {

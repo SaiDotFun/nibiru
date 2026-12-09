@@ -46,8 +46,10 @@ func NewAnteHandlerNonEVM(
 	opts ante.AnteHandlerOptions,
 ) sdk.AnteHandler {
 	contractJSON := wasmkeeper.ContractJSONDecorator{}
+	signatures := authante.NewSigVerificationDecorator(opts.AccountKeeper, opts.SignModeHandler)
 	if pk.UpgradeKeeper != nil {
 		contractJSON.Active = pk.UpgradeKeeper.MessageValidationActiveForAdmission
+		signatures = signatures.WithSignatureVerifier(ante.LimitTypedDataSignatures(contractJSON.Active))
 	}
 	return sdk.ChainAnteDecorators(
 		ante.AnteDecPreventEthereumTxMsgs{}, // reject MsgEthereumTxs
@@ -82,7 +84,7 @@ func NewAnteHandlerNonEVM(
 		authante.NewSetPubKeyDecorator(opts.AccountKeeper),
 		authante.NewValidateSigCountDecorator(opts.AccountKeeper),
 		authante.NewSigGasConsumeDecorator(opts.AccountKeeper, opts.SigGasConsumer),
-		authante.NewSigVerificationDecorator(opts.AccountKeeper, opts.SignModeHandler),
+		signatures,
 		authante.NewIncrementSequenceDecorator(opts.AccountKeeper),
 		ibcante.NewRedundantRelayDecorator(opts.IBCKeeper),
 		ante.AnteDecBlockGasWanted{},
