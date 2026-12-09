@@ -2,7 +2,12 @@
 set -Eeuo pipefail
 
 # Set localnet settings
-BINARY="${BINARY:-nibiru}"
+# nibiru, or nibid where only that name is installed (release archives and
+# the multival image ship nibid).
+if [[ -z "${BINARY:-}" ]]; then
+  BINARY=nibiru
+  command -v nibiru >/dev/null 2>&1 || BINARY=nibid
+fi
 CHAIN_ID="nibiru-localnet-0"
 MNEMONIC="guard cream sadness conduct invite crumble clock pudding hole grit liar hotel maid produce squeeze return argue turtle know drive eight casino maze host"
 GENESIS_COINS="10000000000000unibi,10000000000000unusd,10000000000000uusdt,10000000000000uusdc"
