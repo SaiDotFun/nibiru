@@ -48,6 +48,7 @@ type Keeper struct {
 	stakingKeeper      evm.StakingKeeper
 	SudoKeeper         evm.SudoKeeper
 	wasm20AliasStorage Wasm20AliasStorage
+	boundPrecompileABI func(sdk.Context) bool
 
 	// tracer: Configures the output type for a geth `vm.EVMLogger`. Tracer types
 	// include "access_list", "json", "struct", and "markdown". If any other
@@ -57,6 +58,15 @@ type Keeper struct {
 
 func (k *Keeper) BK() bankkeeper.Keeper {
 	return k.Bank
+}
+
+// SetPrecompileABILimit installs the app's activation check at startup.
+func (k *Keeper) SetPrecompileABILimit(active func(sdk.Context) bool) {
+	k.boundPrecompileABI = active
+}
+
+func (k *Keeper) PrecompileABILimitActive(ctx sdk.Context) bool {
+	return k != nil && k.boundPrecompileABI != nil && k.boundPrecompileABI(ctx)
 }
 
 var (

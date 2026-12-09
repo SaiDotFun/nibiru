@@ -93,6 +93,26 @@ func (s *KeeperTestSuite) TestReadUpgradeInfoFromDisk() {
 	s.Require().ErrorContains(err, "name cannot be empty: invalid request")
 }
 
+func (s *KeeperTestSuite) TestMessageValidationActivation() {
+	k := s.upgradeKeeper
+	ctx := s.ctx.WithBlockHeight(10)
+	s.False(k.MessageValidationActive(ctx.WithBlockHeight(11)))
+
+	upgradeCtx, commit := ctx.CacheContext()
+	k.EnableMessageValidation(upgradeCtx)
+	s.False(k.MessageValidationActive(ctx.WithBlockHeight(11)))
+	s.False(k.MessageValidationActive(upgradeCtx))
+	commit()
+	gasAfterUpgrade := ctx.GasMeter().GasConsumed()
+
+	s.False(k.MessageValidationActive(ctx.WithBlockHeight(9).WithIsCheckTx(true)))
+	s.False(k.MessageValidationActive(ctx))
+	s.True(k.MessageValidationActive(ctx.WithIsCheckTx(true)))
+	s.True(k.MessageValidationActive(ctx.WithIsCheckTx(true).WithIsReCheckTx(true)))
+	s.True(k.MessageValidationActive(ctx.WithBlockHeight(11)))
+	s.Equal(gasAfterUpgrade, ctx.GasMeter().GasConsumed())
+}
+
 func (s *KeeperTestSuite) TestScheduleUpgrade() {
 	cases := []struct {
 		name    string
