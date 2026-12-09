@@ -171,6 +171,9 @@ func TestParseValid(t *testing.T) {
 		{"hash=136E18F7E4C348B780CF873A0BF43922E5BAFA63", false},
 
 		{"cosm-wasm.transfer_amount=100", true},
+		{"9tokens.owner='alice' AND $custom.action CONTAINS 'send'", true},
+		{"1=2 AND AND EXISTS", true},
+		{"TIME = DATE 2025-01-02 AND DATE = TIME 2025-01-02T01:30:00Z", true},
 	}
 
 	for _, test := range tests {
