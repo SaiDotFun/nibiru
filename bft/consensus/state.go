@@ -13,6 +13,7 @@ import (
 
 	"github.com/cosmos/gogoproto/proto"
 
+	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	cfg "github.com/NibiruChain/nibiru/v2/bft/config"
 	cstypes "github.com/NibiruChain/nibiru/v2/bft/consensus/types"
 	"github.com/NibiruChain/nibiru/v2/bft/crypto"
@@ -719,16 +720,12 @@ func (cs *State) updateToState(state sm.State) {
 	cs.updateHeight(height)
 	cs.updateRoundStep(0, cstypes.RoundStepNewHeight)
 
-	if cs.CommitTime.IsZero() {
-		// "Now" makes it easier to sync up dev nodes.
-		// We add timeoutCommit to allow transactions
-		// to be gathered for the first block.
-		// And alternative solution that relies on clocks:
-		// cs.StartTime = state.LastBlockTime.Add(timeoutCommit)
-		cs.StartTime = cs.config.Commit(cmttime.Now())
-	} else {
-		cs.StartTime = cs.config.Commit(cs.CommitTime)
+	commitTime := cs.CommitTime
+	if commitTime.IsZero() {
+		// Give the first block time to gather transactions.
+		commitTime = cmttime.Now()
 	}
+	cs.StartTime = cs.nextHeightStartTime(commitTime, state.NextBlockCommitWait)
 
 	cs.Validators = validators
 	cs.Proposal = nil
@@ -753,6 +750,15 @@ func (cs *State) updateToState(state sm.State) {
 
 	// Finally, broadcast RoundState
 	cs.newStep()
+}
+
+// nextHeightStartTime schedules from the commit decision. The execution time
+// spent finalizing the previous block is part of the wait.
+func (cs *State) nextHeightStartTime(commitTime time.Time, wait *abci.CommitWait) time.Time {
+	if wait != nil {
+		return commitTime.Add(time.Duration(wait.Milliseconds) * time.Millisecond)
+	}
+	return cs.config.Commit(commitTime)
 }
 
 func (cs *State) newStep() {
