@@ -19,7 +19,7 @@ import (
 
 // FuzzP2PPex decodes bytes as a PEX channel message, the same way
 // p2p.Peer does for bytes off the wire, and hands the result to
-// pex.Reactor.ReceiveEnvelope. Seeds live in testdata/fuzz/FuzzP2PPex.
+// pex.Reactor.Receive. Seeds live in testdata/fuzz/FuzzP2PPex.
 func FuzzP2PPex(f *testing.F) {
 	// The book is never started, so it never reads or writes this file.
 	addrB := pex.NewAddrBook("./testdata/addrbook1", false)
@@ -48,7 +48,7 @@ func FuzzP2PPex(f *testing.F) {
 			return
 		}
 
-		pexR.ReceiveEnvelope(p2p.Envelope{
+		pexR.Receive(p2p.Envelope{
 			ChannelID: pex.PexChannel,
 			Src:       peer,
 			Message:   msg,
