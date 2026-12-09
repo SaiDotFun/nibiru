@@ -1,6 +1,6 @@
 ## Token Vesting
 
-This contract implements vesting accounts for the native tokens.
+Each instance vests one native denomination.
 
 Admin and managers are defined at the instantiation of the contracts. Both can
 reward users and de-register vesting accounts, but only the admin can withdraw
@@ -11,6 +11,7 @@ the unallocated amount from the contract.
     - [By admin and managers](#by-admin-and-managers)
     - [By admin only](#by-admin-only)
   - [Vesting Account Operations](#vesting-account-operations)
+  - [Migration](#migration)
   - [Deployed Contract Info](#deployed-contract-info)
   - [Testing Against a Live Chain](#testing-against-a-live-chain)
 
@@ -50,23 +51,34 @@ amount sent on instantiation minus the already rewarded to users.
 
 ### Vesting Account Operations
 
-```rust
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ExecuteMsg {
-    ////////////////////////
-    /// VestingAccount Operations ///
-    ////////////////////////
-    Claim {
-        recipient: Option<String>,
-    },
-}
+```json
+{"claim": {}}
 ```
 
-- Sends newly vested token to the (`recipient` or `vesting_account`). The `claim_amount` is computed
-  as (`vested_amount` - `claimed_amount`) and `claimed_amount` is updated to `vested_amount`.
+The beneficiary receives newly vested native funds. The contract pays
+`vested_amount - claimed_amount` and advances the saved claimed amount.
+It removes the position after the final claim.
 
-  If everything is claimed, the vesting account is removed from the contract.
+Migrated V1 beneficiaries can also use the V1 claim payload to choose a payout
+address:
+
+```json
+{"claim": {"denoms": [{"native": "unibi"}], "recipient": "nibi1…"}}
+```
+
+### Migration
+
+Use `{"v2":{"source_code_id":42}}` to upgrade an existing V2 instance with
+code ID 42. It retains the existing denomination, whitelist, balances, and
+positions.
+
+For V1, supply `source_code_id`, `denom`, `admin`, and `managers` under
+`v1`. Every position must be irrevocable and use the selected native
+denomination and have a valid beneficiary address. The contract checks its
+balance against all outstanding claims before converting the positions.
+Migrated V1 positions retain their
+original payout schedules, prior claims, and protection from deregistration.
+The V1 conversion starts with zero unallocated funds.
 
 ### Deployed Contract Info
 
