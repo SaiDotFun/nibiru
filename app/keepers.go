@@ -12,6 +12,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server"
 	servertypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/types"
+	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	authzkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz/keeper"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
@@ -292,10 +293,16 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 		append(
 			GetWasmOpts(*app, appOpts, wmha),
 			wasmkeeper.WithWasmEngine(wasmVM),
+			wasmkeeper.WithWasm20AliasRegistration(func(ctx sdk.Context, address sdk.AccAddress) error {
+				_, err := app.EvmKeeper.RegisterWasm20AliasForContract(ctx, address)
+				return err
+			}),
 			// Guard uploads and migrations at the shared keeper boundary.
 			wasmkeeper.WithWasmDeployerGuard(appconst.SDK_CHAIN_ID_MAINNET, app.SudoKeeper),
 		)...,
 	)
+
+	app.EvmKeeper.SetWasm20AliasStorage(&app.WasmKeeper)
 
 	app.WasmClientKeeper = ibcwasmkeeper.NewKeeperWithVM(
 		app.appCodec,

@@ -84,10 +84,7 @@ func (h *EIP55Addr) Unmarshal(data []byte) error {
 		}
 	}
 
-	// Fallback: interpret the bytes directly (uses last 20 bytes if longer).
-	addr := gethcommon.BytesToAddress(data)
-	*h = EIP55Addr{Address: addr}
-	return nil
+	return fmt.Errorf("invalid EVM address encoding: expected 20 raw bytes or a hex address, got %d bytes", len(data))
 }
 
 // UnmarshalJSON implements the gogo proto custom type interface.

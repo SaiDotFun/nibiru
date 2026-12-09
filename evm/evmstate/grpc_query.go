@@ -56,22 +56,28 @@ func (k Keeper) EthAccount(
 	}
 	ctx := sdk.UnwrapSDKContext(goCtx)
 
-	balWei := k.Bank.GetWeiBalance(ctx, addrBech32)
+	bankAddr, err := k.ResolveBankAddr(ctx, addrBech32)
+	if err != nil {
+		return nil, err
+	}
+	balWei := k.Bank.GetWeiBalance(ctx, bankAddr)
+	addrEth, err := k.ResolveEVMAddr(ctx, addrBech32)
+	if err != nil && !errors.Is(err, ErrWasm20AliasNotRegistered) {
+		return nil, err
+	}
 
 	var addrEthHex string
 	acct := NewEmptyAccount()
-	if len(addrBech32.Bytes()) == appconst.ADDR_LEN_EOA {
-		addrEth := eth.NibiruAddrToEthAddr(addrBech32)
-		acctMaybe := k.GetAccount(ctx, addrEth)
-		if acctMaybe != nil {
-			acct = acctMaybe
-		}
+	if err == nil {
 		addrEthHex = addrEth.Hex()
+		if account := k.GetAccount(ctx, addrEth); account != nil {
+			acct = account
+		}
 	}
 
 	return &evm.QueryEthAccountResponse{
 		EthAddress:    addrEthHex,
-		Bech32Address: addrBech32.String(),
+		Bech32Address: bankAddr.String(),
 		BalanceWei:    balWei.String(),
 		CodeHash:      gethcommon.BytesToHash(acct.CodeHash).Hex(),
 		Nonce:         acct.Nonce,
@@ -142,32 +148,33 @@ func (k Keeper) Balance(
 		return nil, err
 	}
 	ctx := sdk.UnwrapSDKContext(goCtx)
-	balanceWei := k.Bank.GetWeiBalance(ctx, addrBech32).String()
+	bankAddr, err := k.ResolveBankAddr(ctx, addrBech32)
+	if err != nil {
+		return nil, err
+	}
 	resp := &evm.QueryBalanceResponse{
-		BalanceWei: balanceWei,
+		BalanceWei: k.Bank.GetWeiBalance(ctx, bankAddr).String(),
 	}
 	if req.Token == "" {
 		return resp, nil
 	}
 
 	token := k.resolveBalanceToken(ctx, req.Token)
-	addrEVM := gethcommon.Address{}
-	isEOA := len(addrBech32.Bytes()) == appconst.ADDR_LEN_EOA
-	if isEOA {
-		addrEVM = eth.NibiruAddrToEthAddr(addrBech32)
+	addrEVM, err := k.ResolveEVMAddr(ctx, addrBech32)
+	hasEVMAddress := err == nil
+	if err != nil && !errors.Is(err, ErrWasm20AliasNotRegistered) {
+		return nil, err
 	}
 
-	// Only externally owned account addresses have a meaningful EVM address for
-	// ERC20 balanceOf. Wasm contract Bech32 addresses can still hold Bank coins.
 	canonicalWnibi := k.GetParams(ctx).CanonicalWnibi.Address
 	switch {
 	case token == appconst.DENOM_UNIBI || strings.EqualFold(token, canonicalWnibi.Hex()):
-		bank, err := k.loadBalanceBank(ctx, addrBech32, appconst.DENOM_UNIBI)
+		bank, err := k.loadBalanceBank(ctx, bankAddr, appconst.DENOM_UNIBI)
 		if err != nil {
 			return nil, err
 		}
 		resp.Bank = bank
-		if isEOA {
+		if hasEVMAddress {
 			erc20, err := k.loadBalanceERC20(ctx, addrEVM, canonicalWnibi)
 			if err != nil {
 				return nil, err
@@ -177,12 +184,12 @@ func (k Keeper) Balance(
 	default:
 		funToken := k.findFunTokenMapping(ctx, token)
 		if funToken != nil {
-			bank, err := k.loadBalanceBank(ctx, addrBech32, funToken.BankDenom)
+			bank, err := k.loadBalanceBank(ctx, bankAddr, funToken.BankDenom)
 			if err != nil {
 				return nil, err
 			}
 			resp.Bank = bank
-			if isEOA {
+			if hasEVMAddress {
 				erc20, err := k.loadBalanceERC20(ctx, addrEVM, funToken.Erc20Addr.Address)
 				if err != nil {
 					return nil, err
@@ -193,7 +200,7 @@ func (k Keeper) Balance(
 		}
 
 		if gethcommon.IsHexAddress(token) {
-			if isEOA {
+			if hasEVMAddress {
 				erc20, err := k.loadBalanceERC20(ctx, addrEVM, gethcommon.HexToAddress(token))
 				if err != nil {
 					return nil, err
@@ -204,7 +211,7 @@ func (k Keeper) Balance(
 		}
 
 		if sdk.ValidateDenom(token) == nil {
-			bank, err := k.loadBalanceBank(ctx, addrBech32, token)
+			bank, err := k.loadBalanceBank(ctx, bankAddr, token)
 			if err != nil {
 				return nil, err
 			}

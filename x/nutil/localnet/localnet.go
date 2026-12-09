@@ -224,10 +224,15 @@ func buildEvmRpcAPI(apis []gethrpc.API) (EvmRpcAPI, error) {
 func newClientCtx() (client.Context, error) {
 	encCfg := app.MakeEncodingConfig()
 
+	nodeHome := os.Getenv("NIBIRU_LOCALNET_HOME")
+	if nodeHome == "" {
+		nodeHome = app.DefaultNodeHome
+	}
+
 	kb, err := keyring.New(
 		sdk.KeyringServiceName(),
 		keyring.BackendTest,
-		app.DefaultNodeHome,
+		nodeHome,
 		os.Stdin,
 		encCfg.Codec,
 	)
@@ -247,8 +252,8 @@ func newClientCtx() (client.Context, error) {
 		WithLegacyAmino(encCfg.Amino).
 		WithInput(os.Stdin).
 		WithAccountRetriever(authtypes.AccountRetriever{}).
-		WithHomeDir(app.DefaultNodeHome).
-		WithKeyringDir(app.DefaultNodeHome).
+		WithHomeDir(nodeHome).
+		WithKeyringDir(nodeHome).
 		WithKeyring(kb).
 		WithFromName(KeyName).
 		WithFromAddress(nutil.LocalnetValAddr).
