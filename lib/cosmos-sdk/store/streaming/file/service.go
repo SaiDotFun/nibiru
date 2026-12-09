@@ -12,6 +12,7 @@ import (
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
+	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
@@ -101,7 +102,17 @@ func (fss *StreamingService) Listeners() map[types.StoreKey][]types.WriteListene
 // not written to file until ListenCommit is executed and outputMetadata is set,
 // after which it will be reset again on the next block.
 func (fss *StreamingService) ListenBeginBlock(ctx context.Context, req sdk.RequestBeginBlock, res sdk.ResponseBeginBlock) error {
-	fss.blockMetadata.RequestBeginBlock = &req
+	votes := make([]types.StreamBeginBlockRequest_CommitInfo_VoteInfo, len(req.LastCommitInfo.Votes))
+	for i, vote := range req.LastCommitInfo.Votes {
+		votes[i] = types.StreamBeginBlockRequest_CommitInfo_VoteInfo{
+			Validator:       vote.Validator,
+			SignedLastBlock: vote.BlockIdFlag == tmproto.BlockIDFlagCommit || vote.BlockIdFlag == tmproto.BlockIDFlagNil,
+		}
+	}
+	fss.blockMetadata.RequestBeginBlock = &types.StreamBeginBlockRequest{
+		Hash: req.Hash, Header: req.Header, ByzantineValidators: req.ByzantineValidators,
+		LastCommitInfo: types.StreamBeginBlockRequest_CommitInfo{Round: req.LastCommitInfo.Round, Votes: votes},
+	}
 	fss.blockMetadata.ResponseBeginBlock = &res
 	fss.currentBlockNumber = req.Header.Height
 	return nil

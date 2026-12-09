@@ -20,8 +20,7 @@ message StoreKVPair {
   bytes value      = 4;
 }
 
-// RequestBeginBlock describes the SDK's internal begin-block phase. The
-// field numbers preserve the legacy file stream representation.
+// RequestBeginBlock describes the SDK's internal begin-block phase.
 message RequestBeginBlock {
   bytes hash = 1;
   tendermint.types.Header header = 2 [(gogoproto.nullable) = false];
@@ -46,6 +45,22 @@ message ResponseCommit {
   int64 retain_height = 3;
 }
 
+// StreamBeginBlockRequest preserves the pre-ABCI-v2 file stream encoding.
+message StreamBeginBlockRequest {
+  message CommitInfo {
+    message VoteInfo {
+      tendermint.abci.Validator validator = 1 [(gogoproto.nullable) = false];
+      bool signed_last_block = 2;
+    }
+    int32 round = 1;
+    repeated VoteInfo votes = 2 [(gogoproto.nullable) = false];
+  }
+  bytes hash = 1;
+  tendermint.types.Header header = 2 [(gogoproto.nullable) = false];
+  CommitInfo last_commit_info = 3 [(gogoproto.nullable) = false];
+  repeated tendermint.abci.Misbehavior byzantine_validators = 4 [(gogoproto.nullable) = false];
+}
+
 // BlockMetadata contains all the abci event data of a block
 // the file streamer dump them into files together with the state changes.
 message BlockMetadata {
@@ -54,7 +69,7 @@ message BlockMetadata {
     RequestDeliverTx  request  = 1;
     tendermint.abci.ExecTxResult response = 2;
   }
-  RequestBeginBlock  request_begin_block  = 1;
+  StreamBeginBlockRequest request_begin_block  = 1;
   tendermint.state.ResponseBeginBlock response_begin_block = 2;
   repeated DeliverTx                 deliver_txs          = 3;
   RequestEndBlock    request_end_block    = 4;
