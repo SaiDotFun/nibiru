@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -91,4 +92,20 @@ func checkConfig(configFile string) bool {
 		}
 	}
 	return valid
+}
+
+func TestRPCWebSocketCompressionConfig(t *testing.T) {
+	cfg := DefaultConfig()
+	require.False(t, cfg.RPC.WebSocketCompression)
+	cfg.RPC.WebSocketCompression = true
+
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	WriteConfigFile(configPath, cfg)
+
+	v := viper.New()
+	v.SetConfigFile(configPath)
+	require.NoError(t, v.ReadInConfig())
+	loaded := DefaultConfig()
+	require.NoError(t, v.Unmarshal(loaded))
+	require.True(t, loaded.RPC.WebSocketCompression)
 }

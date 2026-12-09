@@ -393,6 +393,9 @@ type RPCConfig struct {
 	// to the estimated maximum number of broadcast_tx_commit calls per block.
 	MaxSubscriptionsPerClient int `mapstructure:"max_subscriptions_per_client"`
 
+	// Negotiate per-message deflate with WebSocket clients that request it.
+	WebSocketCompression bool `mapstructure:"websocket_compression"`
+
 	// The number of events that can be buffered per subscription before
 	// returning `ErrOutOfCapacity`.
 	SubscriptionBufferSize int `mapstructure:"experimental_subscription_buffer_size"`
