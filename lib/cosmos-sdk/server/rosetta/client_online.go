@@ -499,7 +499,7 @@ func (c *Client) blockTxs(ctx context.Context, height *int64) (crgtypes.BlockTra
 		// wtf?
 		panic("block results transactions do now match block transactions")
 	}
-	var beginEvents, endEvents []abci.Event
+	var beginEvents, endEvents []abcitypes.Event
 	for _, event := range blockResults.FinalizeBlockEvents {
 		if n := len(event.Attributes); n > 0 && event.Attributes[n-1].Key == "mode" {
 			switch event.Attributes[n-1].Value {
