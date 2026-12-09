@@ -388,7 +388,7 @@ func NewNibiruApp(
 	// EndBlock read them. depinject used to set this through the Cosmos SDK
 	// module's BaseAppOption. It must be set before app.Load seals the app.
 	app.SetParamStore(app.ConsensusKeeper)
-	app.SetCommitWaitSource(app.ConsensusKeeper.CommitWait)
+	app.SetCommitWaitSource(app.ConsensusKeeper.CommitWait, app.warmXConsensusCommitWait)
 
 	// register non-depinject modules
 	if err := app.RegisterModules(

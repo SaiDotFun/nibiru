@@ -17,6 +17,7 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/bft/abci/server"
 	tcmd "github.com/NibiruChain/nibiru/v2/bft/cmd/nibiru-bft/commands"
+	tmcfg "github.com/NibiruChain/nibiru/v2/bft/config"
 	"github.com/NibiruChain/nibiru/v2/bft/node"
 	"github.com/NibiruChain/nibiru/v2/bft/p2p"
 	pvm "github.com/NibiruChain/nibiru/v2/bft/privval"

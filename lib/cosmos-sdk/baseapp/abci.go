@@ -735,9 +735,15 @@ func (app *BaseApp) ApplySnapshotChunk(req abci.RequestApplySnapshotChunk) abci.
 		return abci.ResponseApplySnapshotChunk{Result: abci.ResponseApplySnapshotChunk_ABORT}
 	}
 
-	_, err := app.snapshotManager.RestoreChunk(req.Chunk)
+	app.commitInfoMu.Lock()
+	defer app.commitInfoMu.Unlock()
+	complete, err := app.snapshotManager.RestoreChunk(req.Chunk)
 	switch {
 	case err == nil:
+		if complete && app.restoreCommitWait != nil {
+			app.restoreCommitWait()
+			app.committedNextBlockWait = app.nextBlockCommitWait()
+		}
 		return abci.ResponseApplySnapshotChunk{Result: abci.ResponseApplySnapshotChunk_ACCEPT}
 
 	case errors.Is(err, snapshottypes.ErrChunkHashMismatch):
