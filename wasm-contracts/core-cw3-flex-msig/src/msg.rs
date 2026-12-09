@@ -48,6 +48,10 @@ pub enum ExecuteMsg {
     Close {
         proposal_id: u64,
     },
+    /// Resend a failed rejection refund to the original proposer.
+    RetryRefund {
+        proposal_id: u64,
+    },
     /// Handles update hook messages from the group contract
     MemberChangedHook(MemberChangedHookMsg),
 }

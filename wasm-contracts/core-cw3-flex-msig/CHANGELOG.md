@@ -7,3 +7,4 @@
 - CW3 contracts can migrate from an older version with a `reject_threshold` payload. Migration preserves existing proposals, ballots, and configuration in storage.
 - Query the no threshold with `reject_threshold` or read the field in the `config` response. Rust clients decoding `config` as the stored `Config` type must switch to `ConfigResponse`.
 - CW3 events report vote replacements, vote weights, rejection by the no threshold, final execute and close status, and migration versions.
+- Rejection commits even when a deposit refund fails. Anyone can retry a failed refund to the original proposer.

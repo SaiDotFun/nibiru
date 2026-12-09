@@ -45,7 +45,8 @@ pub fn contract_flex() -> Box<dyn Contract<Empty>> {
         crate::contract::execute,
         crate::contract::instantiate,
         crate::contract::query,
-    );
+    )
+    .with_reply(crate::contract::reply);
     Box::new(contract)
 }
 
@@ -2782,5 +2783,122 @@ fn close_refunds_legacy_passed_proposal_rejected_by_migration() -> TestResult {
         exec_close(deps.as_mut(), env, sender, 1).unwrap_err(),
         ContractError::WrongCloseStatus {},
     );
+    Ok(())
+}
+
+#[test]
+fn failed_rejection_refund_preserves_vote_and_can_be_retried() -> TestResult {
+    let deposit = coins(10, "TOKEN");
+    let mut app = mock_app(&deposit);
+    app.sudo(SudoMsg::Bank(BankSudo::Mint {
+        to_address: VOTER4.into(),
+        amount: deposit.clone(),
+    }))?;
+    let period = Duration::Height(10);
+    let (contract, _) = setup_test_case(
+        &mut app,
+        Threshold::AbsoluteCount { weight: 10 },
+        period,
+        vec![],
+        false,
+        None,
+        Some(UncheckedDepositInfo {
+            amount: Uint128::new(10),
+            denom: UncheckedDenom::Native("TOKEN".into()),
+            refund_failed_proposals: true,
+        }),
+    )?;
+
+    let owner = Addr::unchecked(OWNER);
+    let voter = Addr::unchecked(VOTER4);
+    let caller = Addr::unchecked(SOMEBODY);
+    let proposal = app.execute_contract(
+        owner.clone(),
+        contract.clone(),
+        &text_proposal(),
+        &deposit,
+    )?;
+    let proposal_id = parse_proposal_id(&proposal)?;
+    app.execute_contract(
+        voter.clone(),
+        contract.clone(),
+        &ExecuteMsg::Vote {
+            proposal_id,
+            vote: Vote::Yes,
+        },
+        &[],
+    )?;
+
+    // Spend the escrow through a separate, passed proposal.
+    let spend = app.execute_contract(
+        voter.clone(),
+        contract.clone(),
+        &ExecuteMsg::Propose {
+            title: "Spend contract balance".into(),
+            description: "".into(),
+            msgs: vec![BankMsg::Send {
+                to_address: caller.to_string(),
+                amount: deposit.clone(),
+            }
+            .into()],
+            latest: None,
+        },
+        &deposit,
+    )?;
+    app.execute_contract(
+        caller.clone(),
+        contract.clone(),
+        &ExecuteMsg::Execute {
+            proposal_id: parse_proposal_id(&spend)?,
+        },
+        &[],
+    )?;
+    app.update_block(expire(period));
+
+    let vote = app.execute_contract(
+        voter,
+        contract.clone(),
+        &ExecuteMsg::Vote {
+            proposal_id,
+            vote: Vote::No,
+        },
+        &[],
+    )?;
+    let refund_failed = |response: &AppResponse| {
+        response.events.iter().any(|event| {
+            event
+                .attributes
+                .iter()
+                .any(|attr| attr.key == "refund_failed" && attr.value == "true")
+        })
+    };
+    assert!(refund_failed(&vote));
+    let proposal: ProposalResponse = app
+        .wrap()
+        .query_wasm_smart(&contract, &QueryMsg::Proposal { proposal_id })?;
+    assert_eq!(proposal.status, Status::Rejected);
+
+    let retry = ExecuteMsg::RetryRefund { proposal_id };
+    let failed =
+        app.execute_contract(caller.clone(), contract.clone(), &retry, &[])?;
+    assert!(refund_failed(&failed));
+    assert_eq!(
+        app.wrap().query_balance(&owner, "TOKEN")?.amount,
+        Uint128::zero()
+    );
+
+    app.send_tokens(caller.clone(), contract.clone(), &deposit)?;
+    let paid =
+        app.execute_contract(caller.clone(), contract.clone(), &retry, &[])?;
+    assert!(!refund_failed(&paid));
+    assert_eq!(app.wrap().query_balance(&owner, "TOKEN")?, deposit[0]);
+    let err = app
+        .execute_contract(caller, contract, &retry, &[])
+        .unwrap_err();
+    assert_eq!(
+        ContractError::NoFailedRefund { proposal_id },
+        err.downcast().unwrap()
+    );
+    assert_eq!(app.wrap().query_balance(owner, "TOKEN")?, deposit[0]);
     Ok(())
 }

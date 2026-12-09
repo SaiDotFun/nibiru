@@ -138,7 +138,7 @@ Wallet CW4 group.
 
 Test `TestCW3FlexMultisigMigration` migrates the mainnet 1.0.1 artifact to
 `cw3_flex_multisig_v2_1_0.wasm.gz`. The uncompressed v2.1.0 artifact has SHA-256
-`6e669355a2f209506677d2742284933f2dca2668af590bf70ad8ad6a526a438b`.
+`36dac6a1500578c6b6834c8d7e0e078051ffd4c21c68009996e714bdd7ba0def`.
 The test artifact was built with Rust 1.86.0 and optimized with Binaryen 116.
 
 To refresh it, build the contract with command

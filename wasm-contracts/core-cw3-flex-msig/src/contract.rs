@@ -4,7 +4,7 @@ use std::cmp::Ordering;
 use cosmwasm_std::entry_point;
 use cosmwasm_std::{
     to_json_binary, Addr, Binary, BlockInfo, CosmosMsg, Deps, DepsMut, Empty,
-    Env, MessageInfo, Order, Response, StdResult,
+    Env, MessageInfo, Order, Reply, Response, StdResult, SubMsg,
 };
 
 use cw2::set_contract_version;
@@ -27,7 +27,7 @@ use crate::error::ContractError;
 use crate::msg::{
     ConfigResponse, ExecuteMsg, InstantiateMsg, MigrateMsg, QueryMsg,
 };
-use crate::state::{Config, CONFIG, REJECT_THRESHOLD};
+use crate::state::{Config, CONFIG, FAILED_REFUNDS, REJECT_THRESHOLD};
 
 // version info for migration info
 pub(crate) const CONTRACT_NAME: &str = "crates.io:cw3-flex-multisig";
@@ -129,6 +129,9 @@ pub fn execute(
         }
         ExecuteMsg::Close { proposal_id } => {
             exec_close(deps, env, info, proposal_id)
+        }
+        ExecuteMsg::RetryRefund { proposal_id } => {
+            exec_retry_refund(deps, info, proposal_id)
         }
         ExecuteMsg::MemberChangedHook(MemberChangedHookMsg { diffs }) => {
             exec_membership_hook(deps, env, info, diffs)
@@ -286,7 +289,9 @@ pub fn exec_vote(
         if prop.votes.no >= reject_threshold {
             set_attribute(&mut attrs, "rejected_by", "no_threshold")?;
         }
-        return Ok(refund_failed_deposit(attrs.into_response(), &prop)?);
+        return Ok(attrs
+            .into_response()
+            .add_submessages(rejection_refund(proposal_id, &prop)?));
     }
     Ok(attrs.into_response())
 }
@@ -358,7 +363,41 @@ pub fn exec_close(
 
     let attrs =
         proposal_attributes("close", &info.sender, proposal_id, prop.status)?;
-    Ok(refund_failed_deposit(attrs.into_response(), &prop)?)
+    Ok(attrs
+        .into_response()
+        .add_submessages(rejection_refund(proposal_id, &prop)?))
+}
+
+fn exec_retry_refund(
+    deps: DepsMut,
+    info: MessageInfo,
+    proposal_id: u64,
+) -> Result<Response, ContractError> {
+    if !FAILED_REFUNDS.has(deps.storage, proposal_id) {
+        return Err(ContractError::NoFailedRefund { proposal_id });
+    }
+    let prop = PROPOSALS.load(deps.storage, proposal_id)?;
+    let refund = rejection_refund(proposal_id, &prop)?
+        .ok_or(ContractError::NoFailedRefund { proposal_id })?;
+    // Clear before sending to prevent a second payout. An error reply restores it.
+    FAILED_REFUNDS.remove(deps.storage, proposal_id);
+    let attrs = proposal_attributes(
+        "retry_refund",
+        &info.sender,
+        proposal_id,
+        prop.status,
+    )?;
+    Ok(attrs.into_response().add_submessage(refund))
+}
+
+#[cfg_attr(not(feature = "library"), entry_point)]
+pub fn reply(deps: DepsMut, _env: Env, reply: Reply) -> StdResult<Response> {
+    // Only rejection refunds request replies, and only when the transfer fails.
+    FAILED_REFUNDS.save(deps.storage, reply.id, &())?;
+    let mut attrs = EventAttributes::new();
+    set_attribute(&mut attrs, "proposal_id", reply.id.to_string())?;
+    set_attribute(&mut attrs, "refund_failed", "true")?;
+    Ok(attrs.into_response())
 }
 
 fn proposal_attributes(
@@ -387,18 +426,20 @@ fn set_attribute(
     Ok(())
 }
 
-fn refund_failed_deposit(
-    mut response: Response,
+fn rejection_refund(
+    proposal_id: u64,
     prop: &Proposal,
-) -> StdResult<Response> {
-    if let Some(deposit) = &prop.deposit {
-        if deposit.refund_failed_proposals {
-            response = response.add_message(
+) -> StdResult<Option<SubMsg>> {
+    prop.deposit
+        .as_ref()
+        .filter(|deposit| deposit.refund_failed_proposals)
+        .map(|deposit| {
+            Ok(SubMsg::reply_on_error(
                 deposit.get_return_deposit_message(&prop.proposer)?,
-            );
-        }
-    }
-    Ok(response)
+                proposal_id,
+            ))
+        })
+        .transpose()
 }
 
 pub fn exec_membership_hook(

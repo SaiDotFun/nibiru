@@ -103,6 +103,13 @@ This contract is a multisig contract that is backed by a cw4 (group) contract, w
 }
 ```
 
+- **RetryRefund** resends a failed rejection refund to the original proposer.
+  Anyone can call it after a `refund_failed` event.
+
+```json
+{"retry_refund": {"proposal_id": 1}}
+```
+
 ### Query
 
 - **RejectThreshold** returns the absolute no weight required to reject a proposal. The same weight appears in field `reject_threshold` of the `config` response.

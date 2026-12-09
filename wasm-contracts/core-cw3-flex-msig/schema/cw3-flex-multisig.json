@@ -384,6 +384,30 @@
         "additionalProperties": false
       },
       {
+        "description": "Resend a failed rejection refund to the original proposer.",
+        "type": "object",
+        "required": [
+          "retry_refund"
+        ],
+        "properties": {
+          "retry_refund": {
+            "type": "object",
+            "required": [
+              "proposal_id"
+            ],
+            "properties": {
+              "proposal_id": {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0.0
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
+      {
         "description": "Handles update hook messages from the group contract",
         "type": "object",
         "required": [
