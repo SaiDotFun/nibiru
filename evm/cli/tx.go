@@ -30,6 +30,7 @@ func GetTxCmd() *cobra.Command {
 	cmds := []*cobra.Command{
 		CmdCreateFunToken(),
 		CmdConvertCoinToEvm(),
+		CmdRegisterWasmAlias(),
 		CmdConvertEvmToCoin(),
 	}
 	for _, cmd := range cmds {
@@ -97,16 +98,11 @@ func CmdCreateFunToken() *cobra.Command {
 // CmdConvertCoinToEvm broadcast MsgConvertCoinToEvm
 func CmdConvertCoinToEvm() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "convert-coin-to-evm [to_eth_addr] [coin] [flags]",
-		Short: `Convert bank [coin] to its erc20 representation and send to the [to_eth_addr] account"`,
+		Use:   "convert-coin-to-evm [recipient] [coin] [flags]",
+		Short: `Convert bank [coin] to its erc20 representation and send it to an EVM address or registered Wasm contract`,
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			clientCtx, err := client.GetClientTxContext(cmd)
-			if err != nil {
-				return err
-			}
-
-			eip55Addr, err := eth.NewEIP55AddrFromStr(args[0])
 			if err != nil {
 				return err
 			}
@@ -115,11 +111,20 @@ func CmdConvertCoinToEvm() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			msg := &evm.MsgConvertCoinToEvm{
-				Sender:    clientCtx.GetFromAddress().String(),
-				BankCoin:  coin,
-				ToEthAddr: eip55Addr,
+			address, err := evm.ParseRecipient(args[0])
+			if err != nil {
+				return err
 			}
+			msg := &evm.MsgConvertCoinToEvm{
+				Sender:   clientCtx.GetFromAddress().String(),
+				BankCoin: coin,
+			}
+			if len(address) == 32 {
+				msg.ToWasmAddr = address.String()
+			} else {
+				msg.ToEthAddr.Address = eth.NibiruAddrToEthAddr(address)
+			}
+
 			return tx.GenerateOrBroadcastTxCLI(clientCtx, cmd.Flags(), msg)
 		},
 	}
@@ -167,6 +172,25 @@ func CmdConvertEvmToCoin() *cobra.Command {
 				ToAddr:    toAddress,
 			}
 			return tx.GenerateOrBroadcastTxCLI(clientCtx, cmd.Flags(), msg)
+		},
+	}
+	flags.AddTxFlagsToCmd(cmd)
+	return cmd
+}
+
+// CmdRegisterWasmAlias registers or returns the alias of an existing Wasm contract.
+func CmdRegisterWasmAlias() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "register-wasm-alias [contract_address]",
+		Short: "Register an EVM alias for a Wasm contract",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx, err := client.GetClientTxContext(cmd)
+			if err != nil {
+				return err
+			}
+			msg := &evm.MsgRegisterWasmAlias{Sender: ctx.GetFromAddress().String(), WasmAddress: args[0]}
+			return tx.GenerateOrBroadcastTxCLI(ctx, cmd.Flags(), msg)
 		},
 	}
 	flags.AddTxFlagsToCmd(cmd)
