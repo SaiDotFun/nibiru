@@ -101,6 +101,7 @@ type Keeper struct {
 	wasmBlockHooksContractSource types.WasmBlockHooksContractSource
 	registerWasm20Alias          func(sdk.Context, sdk.AccAddress) error
 	wasmDeployerGuard            *wasmDeployerGuard
+	strictContractJSON           func(sdk.Context) bool
 
 	// the address capable of executing a MsgUpdateParams message. Typically, this
 	// should be the x/gov module account.
@@ -259,6 +260,9 @@ func (k Keeper) instantiate(
 ) (sdk.AccAddress, []byte, error) {
 	defer telemetry.MeasureSince(time.Now(), "wasm", "contract", "instantiate")
 
+	if err := k.validateContractJSON(ctx, initMsg); err != nil {
+		return nil, nil, err
+	}
 	if creator == nil {
 		return nil, nil, types.ErrEmpty.Wrap("creator")
 	}
@@ -392,6 +396,9 @@ func (k Keeper) execute(
 	coins sdk.Coins,
 ) ([]byte, error) {
 	defer telemetry.MeasureSince(time.Now(), "wasm", "contract", "execute")
+	if err := k.validateContractJSON(ctx, msg); err != nil {
+		return nil, err
+	}
 	contractInfo, codeInfo, prefixStore, err := k.contractInstance(ctx, contractAddress)
 	if err != nil {
 		return nil, err
@@ -441,6 +448,9 @@ func (k Keeper) migrate(
 	authZ types.AuthorizationPolicy,
 ) ([]byte, error) {
 	defer telemetry.MeasureSince(time.Now(), "wasm", "contract", "migrate")
+	if err := k.validateContractJSON(ctx, msg); err != nil {
+		return nil, err
+	}
 	// Check admission before loading the replacement code or invoking the VM.
 	if err := k.requireActorIsAuthedDeployer(ctx, caller, authZ, wasmDeploymentMigrate); err != nil {
 		return nil, err
@@ -539,6 +549,9 @@ func (k Keeper) SudoWithErrorCause(ctx sdk.Context, contractAddress sdk.AccAddre
 
 func (k Keeper) sudo(ctx sdk.Context, contractAddress sdk.AccAddress, msg []byte, preserveCause bool) ([]byte, error) {
 	defer telemetry.MeasureSince(time.Now(), "wasm", "contract", "sudo")
+	if err := k.validateContractJSON(ctx, msg); err != nil {
+		return nil, err
+	}
 	contractInfo, codeInfo, prefixStore, err := k.contractInstance(ctx, contractAddress)
 	if err != nil {
 		return nil, err
@@ -756,6 +769,9 @@ func (k Keeper) getLastContractHistoryEntry(ctx sdk.Context, contractAddr sdk.Ac
 // QuerySmart queries the smart contract itself.
 func (k Keeper) QuerySmart(ctx sdk.Context, contractAddr sdk.AccAddress, req []byte) ([]byte, error) {
 	defer telemetry.MeasureSince(time.Now(), "wasm", "contract", "query-smart")
+	if err := k.validateContractJSON(ctx, req); err != nil {
+		return nil, err
+	}
 
 	// checks and increase query stack size
 	ctx, err := checkAndIncreaseQueryStackSize(ctx, k.maxQueryStackSize)

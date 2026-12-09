@@ -15,8 +15,18 @@ func (k Keeper) EnableMessageValidation(ctx sdk.Context) {
 
 // MessageValidationActive uses the caller's state snapshot, including for
 // historical queries. Validation starts on the next block, when both proposal
-// and execution see the same committed upgrade. CheckTx looks one block ahead.
+// and execution see the same committed upgrade.
 func (k Keeper) MessageValidationActive(ctx sdk.Context) bool {
+	return k.messageValidationActive(ctx, false)
+}
+
+// MessageValidationActiveForAdmission checks the candidate height for CheckTx
+// and recheck and the actual block height for proposal and delivery ante.
+func (k Keeper) MessageValidationActiveForAdmission(ctx sdk.Context) bool {
+	return k.messageValidationActive(ctx, ctx.IsCheckTx())
+}
+
+func (k Keeper) messageValidationActive(ctx sdk.Context, checkNextBlock bool) bool {
 	// Reading the activation metadata must not change historical gas use or
 	// invoke the Wasm upgrade contract from inside a contract call.
 	store := ctx.MultiStore().GetKVStore(k.storeKey)
@@ -26,5 +36,5 @@ func (k Keeper) MessageValidationActive(ctx sdk.Context) bool {
 	}
 	upgradeHeight := int64(sdk.BigEndianToUint64(height))
 	return ctx.BlockHeight() > upgradeHeight ||
-		(ctx.IsCheckTx() && ctx.BlockHeight() == upgradeHeight)
+		(checkNextBlock && ctx.BlockHeight() == upgradeHeight)
 }

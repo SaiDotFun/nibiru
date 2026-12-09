@@ -105,11 +105,15 @@ func (s *KeeperTestSuite) TestMessageValidationActivation() {
 	commit()
 	gasAfterUpgrade := ctx.GasMeter().GasConsumed()
 
-	s.False(k.MessageValidationActive(ctx.WithBlockHeight(9).WithIsCheckTx(true)))
+	s.False(k.MessageValidationActiveForAdmission(ctx.WithBlockHeight(9).WithIsCheckTx(true)))
 	s.False(k.MessageValidationActive(ctx))
-	s.True(k.MessageValidationActive(ctx.WithIsCheckTx(true)))
-	s.True(k.MessageValidationActive(ctx.WithIsCheckTx(true).WithIsReCheckTx(true)))
+	// Queries and CheckTx both use a check context, but only admission targets
+	// the next block.
+	s.False(k.MessageValidationActive(ctx.WithIsCheckTx(true)))
+	s.True(k.MessageValidationActiveForAdmission(ctx.WithIsCheckTx(true)))
+	s.True(k.MessageValidationActiveForAdmission(ctx.WithIsCheckTx(true).WithIsReCheckTx(true)))
 	s.True(k.MessageValidationActive(ctx.WithBlockHeight(11)))
+	s.True(k.MessageValidationActiveForAdmission(ctx.WithBlockHeight(11)))
 	s.Equal(gasAfterUpgrade, ctx.GasMeter().GasConsumed())
 }
 
