@@ -214,27 +214,27 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: "Build the nibid binary"
+      - name: "Build the nibiru binary"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
         run: |
-          install_dir="$RUNNER_TEMP/nibid-bin"
+          install_dir="$RUNNER_TEMP/nibiru-bin"
           mkdir -p "$install_dir"
           PATH="$install_dir:$PATH" GOBIN="$install_dir" \
             contrib/scripts/build-nibiru.sh --run
-          cp "$install_dir/nibid" build/nibid
-          chmod 0755 build/nibid
+          cp "$install_dir/nibiru" build/nibiru
+          chmod 0755 build/nibiru
 
-      - name: "Verify nibid binary"
+      - name: "Verify nibiru binary"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
         run: |
-          contrib/scripts/nibid-version-test.sh --bin build/nibid
+          contrib/scripts/nibid-version-test.sh --bin build/nibiru
 
-      - name: "Upload nibid artifact"
+      - name: "Upload nibiru artifact"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true' && matrix.runner == 'ubuntu-latest'
         uses: actions/upload-artifact@v7
         with:
-          name: nibid-linux-amd64
-          path: build/nibid
+          name: nibiru-linux-amd64
+          path: build/nibiru
           if-no-files-found: error
 
   build-linux-static-pie:
@@ -291,18 +291,21 @@ jobs:
         # taiki-e/install-action: https://github.com/taiki-e/install-action
         uses: taiki-e/install-action@just
 
-      - name: "Download nibid artifact"
+      - name: "Download nibiru artifact"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
         uses: actions/download-artifact@v8
         with:
-          name: nibid-linux-amd64
+          name: nibiru-linux-amd64
           path: dist
 
-      - name: "Install nibid artifact"
+      # Same layout as `just install`: nibiru, plus a nibid symlink for
+      # scripts that still call nibid.
+      - name: "Install nibiru artifact"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
         run: |
-          sudo install -m 0755 dist/nibid /usr/local/bin/nibid
-          nibid version
+          sudo install -m 0755 dist/nibiru /usr/local/bin/nibiru
+          sudo ln -sf nibiru /usr/local/bin/nibid
+          nibiru version
 
       - name: "Run scripts/chaosnet.sh (Used in Docker image)"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
@@ -358,18 +361,21 @@ jobs:
         # taiki-e/install-action: https://github.com/taiki-e/install-action
         uses: taiki-e/install-action@just
 
-      - name: "Download nibid artifact"
+      - name: "Download nibiru artifact"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
         uses: actions/download-artifact@v8
         with:
-          name: nibid-linux-amd64
+          name: nibiru-linux-amd64
           path: dist
 
-      - name: "Install nibid artifact"
+      # Same layout as `just install`: nibiru, plus a nibid symlink for
+      # scripts that still call nibid.
+      - name: "Install nibiru artifact"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
         run: |
-          sudo install -m 0755 dist/nibid /usr/local/bin/nibid
-          nibid version
+          sudo install -m 0755 dist/nibiru /usr/local/bin/nibiru
+          sudo ln -sf nibiru /usr/local/bin/nibid
+          nibiru version
 
       - name: "Launch localnet"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
@@ -452,18 +458,21 @@ jobs:
         # taiki-e/install-action: https://github.com/taiki-e/install-action
         uses: taiki-e/install-action@just
 
-      - name: "Download nibid artifact"
+      - name: "Download nibiru artifact"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
         uses: actions/download-artifact@v8
         with:
-          name: nibid-linux-amd64
+          name: nibiru-linux-amd64
           path: dist
 
-      - name: "Install nibid artifact"
+      # Same layout as `just install`: nibiru, plus a nibid symlink for
+      # scripts that still call nibid.
+      - name: "Install nibiru artifact"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
         run: |
-          sudo install -m 0755 dist/nibid /usr/local/bin/nibid
-          nibid version
+          sudo install -m 0755 dist/nibiru /usr/local/bin/nibiru
+          sudo ln -sf nibiru /usr/local/bin/nibid
+          nibiru version
 
       - name: "Setup Bun"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
