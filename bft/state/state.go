@@ -9,6 +9,7 @@ import (
 
 	"github.com/cosmos/gogoproto/proto"
 
+	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	cmtstate "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/state"
 	cmtversion "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/version"
 	"github.com/NibiruChain/nibiru/v2/bft/types"
@@ -77,6 +78,9 @@ type State struct {
 
 	// the latest AppHash we've received from calling abci.Commit()
 	AppHash []byte
+
+	// NextBlockCommitWait governs the wait after committing LastBlockHeight.
+	NextBlockCommitWait *abci.CommitWait
 }
 
 // Copy makes a copy of the State for mutating.
@@ -99,7 +103,8 @@ func (state State) Copy() State {
 		ConsensusParams:                  state.ConsensusParams,
 		LastHeightConsensusParamsChanged: state.LastHeightConsensusParamsChanged,
 
-		AppHash: state.AppHash,
+		AppHash:             state.AppHash,
+		NextBlockCommitWait: copyCommitWait(state.NextBlockCommitWait),
 
 		LastResultsHash: state.LastResultsHash,
 	}
@@ -170,6 +175,7 @@ func (state *State) ToProto() (*cmtstate.State, error) {
 	sm.LastHeightConsensusParamsChanged = state.LastHeightConsensusParamsChanged
 	sm.LastResultsHash = state.LastResultsHash
 	sm.AppHash = state.AppHash
+	sm.NextBlockCommitWait = copyCommitWait(state.NextBlockCommitWait)
 
 	return sm, nil
 }
@@ -221,6 +227,10 @@ func FromProto(pb *cmtstate.State) (*State, error) { //nolint:golint
 	state.LastHeightConsensusParamsChanged = pb.LastHeightConsensusParamsChanged
 	state.LastResultsHash = pb.LastResultsHash
 	state.AppHash = pb.AppHash
+	state.NextBlockCommitWait = copyCommitWait(pb.NextBlockCommitWait)
+	if err := ValidateCommitWait(state.NextBlockCommitWait); err != nil {
+		return nil, err
+	}
 
 	return state, nil
 }

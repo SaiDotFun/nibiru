@@ -276,12 +276,44 @@ func (h *Handshaker) HandshakeWithContext(ctx context.Context, proxyApp proxy.Ap
 		return fmt.Errorf("error on replay: %v", err)
 	}
 
+	// At the first v2 height, the retained v1 consensus state has no wait.
+	// Ask the synced app for its committed value before scheduling a round.
+	if err := h.restoreCommitWait(ctx, proxyApp, res); err != nil {
+		return fmt.Errorf("restoring commit wait: %w", err)
+	}
+
 	h.logger.Info("Completed ABCI Handshake - CometBFT and App are synced",
 		"appHeight", blockHeight, "appHash", log.NewLazySprintf("%X", appHash))
 
 	// TODO: (on restart) replay mempool
 
 	return nil
+}
+
+func (h *Handshaker) restoreCommitWait(ctx context.Context, proxyApp proxy.AppConns, info *abci.ResponseInfo) error {
+	state, err := h.stateStore.Load()
+	if err != nil {
+		return err
+	}
+	if state.LastBlockHeight == 0 || state.NextBlockCommitWait != nil {
+		return nil
+	}
+
+	if info.LastBlockHeight != state.LastBlockHeight {
+		info, err = proxyApp.Query().Info(ctx, proxy.RequestInfo)
+		if err != nil {
+			return err
+		}
+	}
+	wait := info.NextBlockCommitWait
+	if wait == nil || info.LastBlockHeight != state.LastBlockHeight || !bytes.Equal(info.LastBlockAppHash, state.AppHash) {
+		return nil
+	}
+	if err := sm.ValidateCommitWait(wait); err != nil {
+		return err
+	}
+	state.NextBlockCommitWait = wait
+	return h.stateStore.Save(state)
 }
 
 // ReplayBlocks replays all blocks since appBlockHeight and ensures the result
