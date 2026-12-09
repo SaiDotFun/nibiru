@@ -34,6 +34,7 @@ import (
 	tcmd "github.com/NibiruChain/nibiru/v2/bft/cmd/nibiru-bft/commands"
 	cs "github.com/NibiruChain/nibiru/v2/bft/consensus"
 	tmos "github.com/NibiruChain/nibiru/v2/bft/libs/os"
+	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 	"github.com/NibiruChain/nibiru/v2/bft/node"
 	"github.com/NibiruChain/nibiru/v2/bft/p2p"
 	pvm "github.com/NibiruChain/nibiru/v2/bft/privval"
@@ -237,6 +238,16 @@ func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
 	traceWriter, err := openTraceWriter(traceWriterFile)
 	if err != nil {
 		return err
+	}
+
+	// Without a chain ID, the app would read it from the consensus block
+	// store, which the separate consensus process holds open. Genesis has it.
+	if ctx.Viper.GetString(flags.FlagChainID) == "" {
+		genDoc, err := cmttypes.GenesisDocFromFile(ctx.Config.GenesisFile())
+		if err != nil {
+			return fmt.Errorf("read chain ID from genesis: %w", err)
+		}
+		ctx.Viper.Set(flags.FlagChainID, genDoc.ChainID)
 	}
 
 	app := opts.AppCreator(ctx.Logger, db, traceWriter, ctx.Viper)

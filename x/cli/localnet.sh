@@ -625,11 +625,9 @@ else
   ABCI_ADDR="tcp://127.0.0.1:26658"
 fi
 
-# --chain-id keeps the app from reading it out of the consensus block store,
-# which the nibiru-bft process holds open.
 echo_info "Starting the $CHAIN_ID app on $ABCI_ADDR..."
 "$BINARY" start --home "$CHAIN_DIR" --pruning nothing --log_level "$LOG_LEVEL" \
-  --chain-id "$CHAIN_ID" --with-tendermint=false --transport socket --address "$ABCI_ADDR" &
+  --with-tendermint=false --transport socket --address "$ABCI_ADDR" &
 APP_PID=$!
 trap 'kill -TERM "$APP_PID" 2>/dev/null || true; wait "$APP_PID" 2>/dev/null || true' EXIT
 
