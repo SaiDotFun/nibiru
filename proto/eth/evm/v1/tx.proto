@@ -36,9 +36,14 @@ service Msg {
   // ConvertEvmToCoin: Sends an ERC20 token with a valid "FunToken" mapping to
   // the given recipient address as a bank coin.
   rpc ConvertEvmToCoin(MsgConvertEvmToCoin) returns (MsgConvertEvmToCoinResponse);
+  // RegisterWasmAlias binds or returns the alias of a deployed Wasm contract.
   rpc RegisterWasmAlias(MsgRegisterWasmAlias) returns (MsgRegisterWasmAliasResponse);
-  rpc TransferWasmAliasERC20(MsgTransferWasmAliasERC20) returns (MsgWasmAliasERC20Response);
-  rpc ApproveWasmAliasERC20(MsgApproveWasmAliasERC20) returns (MsgWasmAliasERC20Response);
+
+  // TransferWasmAliasERC20 transfers tokens from the signing Wasm contract's alias.
+  rpc TransferWasmAliasERC20(MsgTransferWasmAliasERC20) returns (MsgTransferWasmAliasERC20Response);
+
+  // ApproveWasmAliasERC20 sets a token allowance for the signing Wasm contract's alias.
+  rpc ApproveWasmAliasERC20(MsgApproveWasmAliasERC20) returns (MsgApproveWasmAliasERC20Response);
 }
 
 // MsgEthereumTx encapsulates an Ethereum transaction as an SDK message.
@@ -270,6 +275,7 @@ message MsgCreateFunToken {
   bool allow_zero_decimals = 4;
 }
 
+// MsgCreateFunTokenResponse contains the created mapping.
 message MsgCreateFunTokenResponse {
   // Fungible token mapping corresponding to ERC20 tokens.
   eth.evm.v1.FunToken funtoken_mapping = 1 [(gogoproto.nullable) = false];
@@ -292,6 +298,7 @@ message MsgConvertCoinToEvm {
   // The registered Wasm recipient. Supply this field or to_eth_addr.
   string to_wasm_addr = 4;
 }
+// MsgConvertCoinToEvmResponse confirms the conversion to ERC-20.
 message MsgConvertCoinToEvmResponse {}
 
 // MsgConvertEvmToCoin: Arguments to send an ERC20 token to bank coin
@@ -315,16 +322,20 @@ message MsgConvertEvmToCoin {
   // nibi-prefixed Bech32 format.
   string to_addr = 4;
 }
+// MsgConvertEvmToCoinResponse confirms the conversion to bank coins.
 message MsgConvertEvmToCoinResponse {}
 
+// MsgRegisterWasmAlias requests a binding for a deployed Wasm contract.
 message MsgRegisterWasmAlias {
   string sender = 1;
   string wasm_address = 2;
 }
+// MsgRegisterWasmAliasResponse returns the registered EVM address.
 message MsgRegisterWasmAliasResponse {
   string alias = 1;
 }
 
+// MsgTransferWasmAliasERC20 transfers tokens owned by the signing contract.
 message MsgTransferWasmAliasERC20 {
   string sender = 1;
   string token = 2;
@@ -332,6 +343,7 @@ message MsgTransferWasmAliasERC20 {
   string amount = 4;
 }
 
+// MsgApproveWasmAliasERC20 sets an allowance for tokens owned by the signing contract.
 message MsgApproveWasmAliasERC20 {
   string sender = 1;
   string token = 2;
@@ -339,4 +351,8 @@ message MsgApproveWasmAliasERC20 {
   string amount = 4;
 }
 
-message MsgWasmAliasERC20Response {}
+// MsgTransferWasmAliasERC20Response confirms the transfer.
+message MsgTransferWasmAliasERC20Response {}
+
+// MsgApproveWasmAliasERC20Response confirms the allowance update.
+message MsgApproveWasmAliasERC20Response {}

@@ -354,3 +354,26 @@ mod tests {
         assert_eq!(actual, expected);
     }
 }
+
+impl crate::proto::eth::evm::MsgConvertCoinToEvm {
+    /// Builds an EVM payout from a Nibiru Bech32 address. For a Wasm
+    /// recipient, the chain resolves its registered alias before moving funds.
+    pub fn to_nibiru_recipient(
+        sender: String,
+        recipient: String,
+        bank_coin: crate::proto::cosmos::base::v1beta1::Coin,
+    ) -> crate::errors::NibiruResult<Self> {
+        let payload = crate::address::nibiru_bech32_payload(&recipient)?;
+        let mut message = Self {
+            sender,
+            bank_coin: Some(bank_coin),
+            ..Self::default()
+        };
+        match payload.len() {
+            20 => message.to_eth_addr = format!("0x{}", hex::encode(payload)),
+            32 => message.to_wasm_addr = recipient,
+            _ => return Err(crate::errors::NibiruError::InvalidAddressLength),
+        }
+        Ok(message)
+    }
+}

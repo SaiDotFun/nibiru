@@ -186,9 +186,8 @@ fn eip55_checksum_hex(bytes: &[u8; USER_ADDR_LEN]) -> String {
 
 /// Converts a Nibiru bech32 address to an Ethereum hex address.
 ///
-/// This function decodes a bech32-encoded Nibiru address (with "nibi" prefix)
-/// and converts it to an Ethereum-compatible hex address by taking the first
-/// 20 bytes of the decoded data.
+/// The payload must be 20 bytes. Resolve Wasm contract addresses through the
+/// on-chain alias registry.
 ///
 /// # Arguments
 ///
@@ -197,7 +196,7 @@ fn eip55_checksum_hex(bytes: &[u8; USER_ADDR_LEN]) -> String {
 /// # Returns
 ///
 /// * `Ok(String)` - The Ethereum hex address prefixed with "0x"
-/// * `Err(NibiruError)` - If the address is invalid, has wrong prefix, or is too short
+/// * `Err(NibiruError)` - If the address is invalid, has wrong prefix, or has a payload length other than 20 bytes
 ///
 /// # Example
 ///
@@ -209,7 +208,14 @@ fn eip55_checksum_hex(bytes: &[u8; USER_ADDR_LEN]) -> String {
 /// assert_eq!(eth_addr, "0x46155fafd58660583ac0d23d8e22b9a13ca0fb31");
 /// ```
 pub fn nibiru_bech32_to_eth_address(bech32_addr: &str) -> NibiruResult<String> {
-    // Decode the bech32 address
+    let bytes = nibiru_bech32_payload(bech32_addr)?;
+    if bytes.len() != 20 {
+        return Err(NibiruError::InvalidAddressLength);
+    }
+    Ok(format!("0x{}", hex::encode(bytes)))
+}
+
+pub(crate) fn nibiru_bech32_payload(bech32_addr: &str) -> NibiruResult<Vec<u8>> {
     let (hrp, data, _variant) = bech32::decode(bech32_addr)?;
 
     // Verify the human-readable part is "nibi"
@@ -220,17 +226,7 @@ pub fn nibiru_bech32_to_eth_address(bech32_addr: &str) -> NibiruResult<String> {
         });
     }
 
-    // Convert from base32 to bytes
-    let bytes = Vec::<u8>::from_base32(&data)?;
-
-    // Ethereum addresses are 20 bytes
-    if bytes.len() < 20 {
-        return Err(NibiruError::InvalidAddressLength);
-    }
-
-    // Take the first 20 bytes and format as hex with 0x prefix
-    let eth_addr = format!("0x{}", hex::encode(&bytes[..20]));
-    Ok(eth_addr)
+    Ok(Vec::<u8>::from_base32(&data)?)
 }
 
 /// Converts an Ethereum hex address to a Nibiru bech32 address.
@@ -344,6 +340,20 @@ mod tests {
                 panic!("Expected InvalidAddressLength error, got: {:?}", result)
             }
         }
+    }
+
+    #[test]
+    fn wasm_address_requires_registry_lookup() {
+        let address = bech32::encode(
+            "nibi",
+            [1u8; 32].to_base32(),
+            bech32::Variant::Bech32,
+        )
+        .unwrap();
+        assert!(matches!(
+            nibiru_bech32_to_eth_address(&address),
+            Err(NibiruError::InvalidAddressLength)
+        ));
     }
 
     #[test]

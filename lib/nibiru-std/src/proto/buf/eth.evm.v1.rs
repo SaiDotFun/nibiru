@@ -874,4 +874,8 @@ pub struct MsgApproveWasmAliasErc20 {
 
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
-pub struct MsgWasmAliasErc20Response {}
+pub struct MsgTransferWasmAliasErc20Response {}
+
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct MsgApproveWasmAliasErc20Response {}
