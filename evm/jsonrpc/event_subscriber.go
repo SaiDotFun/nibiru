@@ -35,6 +35,7 @@ var (
 		sdk.EventTypeMessage,
 		sdk.AttributeKeyModule, evm.ModuleName)).String()
 	headerEventsQuery = cmttypes.QueryForEvent(cmttypes.EventNewBlockHeader).String()
+	blockEventsQuery  = cmttypes.QueryForEvent(cmttypes.EventNewBlock).String()
 )
 
 // EventSubscriber creates subscriptions, processes events and broadcasts them to the
@@ -195,10 +196,19 @@ func (es *EventSubscriber) SubscribeLogs(crit filters.FilterCriteria) (*Subscrip
 
 // SubscribeNewHeads subscribes to new block headers events.
 func (es EventSubscriber) SubscribeNewHeads() (*Subscription, pubsub.UnsubscribeFunc, error) {
+	return es.subscribeBlocks(headerEventsQuery)
+}
+
+// SubscribeNewBlocks includes the events needed to construct Ethereum headers.
+func (es EventSubscriber) SubscribeNewBlocks() (*Subscription, pubsub.UnsubscribeFunc, error) {
+	return es.subscribeBlocks(blockEventsQuery)
+}
+
+func (es EventSubscriber) subscribeBlocks(query string) (*Subscription, pubsub.UnsubscribeFunc, error) {
 	sub := &Subscription{
 		Id:        gethrpc.NewID(),
 		Typ:       filters.BlocksSubscription,
-		Event:     headerEventsQuery,
+		Event:     query,
 		Created:   time.Now().UTC(),
 		Headers:   make(chan *gethcore.Header),
 		Installed: make(chan struct{}, 1),

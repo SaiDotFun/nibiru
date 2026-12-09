@@ -117,12 +117,12 @@ nibid evm-tx-index last-indexed latest
 					return fmt.Errorf("block not found %d", height)
 				}
 				slog.Info("Loading block abci responses", "height", height)
-				blockResults, err := stateStore.LoadABCIResponses(height)
+				blockResults, err := stateStore.LoadFinalizeBlockResponse(height)
 				if err != nil {
 					return err
 				}
 				slog.Info("Indexing block evm txs", "height", height)
-				if err := evmTxIndexer.IndexBlock(block, blockResults.DeliverTxs); err != nil {
+				if err := evmTxIndexer.IndexBlock(block, blockResults.TxResults); err != nil {
 					return err
 				}
 				slog.Info("Finished indexing block", "height", height)
