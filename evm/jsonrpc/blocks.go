@@ -2,6 +2,7 @@
 package jsonrpc
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -32,9 +33,13 @@ import (
 // app state could lag behind from tendermint latest block, it's more stable for
 // the client to use the latest block number in abci app state than tendermint rpc.
 func (b *Backend) BlockNumber() (hexutil.Uint64, error) {
+	return b.blockNumber(b.ctx)
+}
+
+func (b *Backend) blockNumber(ctx context.Context) (hexutil.Uint64, error) {
 	// do any grpc query, ignore the response and use the returned block height
 	var header metadata.MD
-	_, err := b.queryClient.Params(b.ctx, &evm.QueryParamsRequest{}, grpc.Header(&header))
+	_, err := b.queryClient.Params(ctx, &evm.QueryParamsRequest{}, grpc.Header(&header))
 	if err != nil {
 		return 0, fmt.Errorf("BlockNumberError: failed to query the EVM module params: %w", err)
 	}
@@ -183,16 +188,20 @@ func (b *Backend) GetBlockTransactionCount(block *tmrpctypes.ResultBlock) (*hexu
 // TendermintBlockByNumber returns a Tendermint-formatted block for a given
 // block number
 func (b *Backend) TendermintBlockByNumber(blockNum rpc.BlockNumber) (*tmrpctypes.ResultBlock, error) {
+	return b.tendermintBlockByNumber(b.ctx, blockNum)
+}
+
+func (b *Backend) tendermintBlockByNumber(ctx context.Context, blockNum rpc.BlockNumber) (*tmrpctypes.ResultBlock, error) {
 	height := blockNum.Int64()
 	if height <= 0 {
 		// fetch the latest block number from the app state, more accurate than the tendermint block store state.
-		n, err := b.BlockNumber()
+		n, err := b.blockNumber(ctx)
 		if err != nil {
 			return nil, err
 		}
 		height = int64(n) //#nosec G701 -- checked for int overflow already
 	}
-	resBlock, err := b.clientCtx.Client.Block(b.ctx, &height)
+	resBlock, err := b.clientCtx.Client.Block(ctx, &height)
 	if err != nil {
 		return nil, fmt.Errorf("block not found: tendermint client failed to get block %d: %w", height, err)
 	}
@@ -219,11 +228,15 @@ func (b *Backend) TendermintBlockResultByNumber(height *int64) (*tmrpctypes.Resu
 
 // TendermintBlockByHash returns a Tendermint-formatted block by block number
 func (b *Backend) TendermintBlockByHash(blockHash gethcommon.Hash) (*tmrpctypes.ResultBlock, error) {
+	return b.tendermintBlockByHash(b.ctx, blockHash)
+}
+
+func (b *Backend) tendermintBlockByHash(ctx context.Context, blockHash gethcommon.Hash) (*tmrpctypes.ResultBlock, error) {
 	sc, ok := b.clientCtx.Client.(cmtrpcclient.SignClient)
 	if !ok {
 		return nil, fmt.Errorf("TendermintBlockByHash: invalid RPC client: type %T", b.clientCtx.Client)
 	}
-	resBlock, err := sc.BlockByHash(b.ctx, blockHash.Bytes())
+	resBlock, err := sc.BlockByHash(ctx, blockHash.Bytes())
 	if err != nil {
 		return nil, fmt.Errorf(
 			"block not found: blockHash %s: %w", blockHash.Hex(), err,
@@ -243,15 +256,19 @@ func (b *Backend) TendermintBlockByHash(blockHash gethcommon.Hash) (*tmrpctypes.
 // BlockNumberFromTendermint parses the [rpc.BlockNumber] from the given
 // [rpc.BlockNumberOrHash].
 func (b *Backend) BlockNumberFromTendermint(blockNrOrHash rpc.BlockNumberOrHash) (rpc.BlockNumber, error) {
+	return b.blockNumberFromTendermint(b.ctx, blockNrOrHash)
+}
+
+func (b *Backend) blockNumberFromTendermint(ctx context.Context, blockNrOrHash rpc.BlockNumberOrHash) (rpc.BlockNumber, error) {
 	switch {
 	case blockNrOrHash.BlockHash == nil && blockNrOrHash.BlockNumber == nil:
 		return rpc.EthEarliestBlockNumber, fmt.Errorf("types BlockHash and BlockNumber cannot be both nil")
 	case blockNrOrHash.BlockHash != nil:
-		blockNumber, err := b.BlockNumberFromTendermintByHash(*blockNrOrHash.BlockHash)
+		resBlock, err := b.tendermintBlockByHash(ctx, *blockNrOrHash.BlockHash)
 		if err != nil {
 			return rpc.EthEarliestBlockNumber, err
 		}
-		return rpc.NewBlockNumber(blockNumber), nil
+		return rpc.NewBlockNumber(big.NewInt(resBlock.Block.Height)), nil
 	case blockNrOrHash.BlockNumber != nil:
 		return *blockNrOrHash.BlockNumber, nil
 	default:

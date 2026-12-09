@@ -54,14 +54,20 @@ func NewBlockNumber(n *big.Int) BlockNumber {
 // and removed by tendermint layer, so it wont be accessible at gRPC server
 // level.
 func NewContextWithHeight(height int64) context.Context {
+	return ContextWithHeight(context.Background(), height)
+}
+
+// ContextWithHeight adds the gRPC block height to an existing request context.
+func ContextWithHeight(ctx context.Context, height int64) context.Context {
 	if height == 0 {
-		return context.Background()
+		return ctx
 	}
-	return metadata.AppendToOutgoingContext(
-		context.Background(),
-		grpctypes.GRPCBlockHeightHeader,
-		fmt.Sprintf("%d", height),
-	)
+	md, ok := metadata.FromOutgoingContext(ctx)
+	if !ok {
+		md = metadata.MD{}
+	}
+	md.Set(grpctypes.GRPCBlockHeightHeader, fmt.Sprintf("%d", height))
+	return metadata.NewOutgoingContext(ctx, md)
 }
 
 // UnmarshalJSON parses the given JSON fragment into a BlockNumber. It supports:

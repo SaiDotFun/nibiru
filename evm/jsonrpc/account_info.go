@@ -2,8 +2,8 @@
 package jsonrpc
 
 import (
+	"context"
 	"fmt"
-	"math"
 	"math/big"
 
 	sdkioerrors "cosmossdk.io/errors"
@@ -41,49 +41,55 @@ func (b *Backend) GetCode(
 	return res.Code, nil
 }
 
-// GetProof returns an account object with proof and any storage proofs
+const maxGetProofKeys = 1024
+
+// GetProof returns an account object with proof and any storage proofs.
 func (b *Backend) GetProof(
+	address gethcommon.Address, storageKeys []string, blockNrOrHash rpc.BlockNumberOrHash,
+) (*rpc.AccountResult, error) {
+	return b.getProof(b.ctx, address, storageKeys, blockNrOrHash)
+}
+
+func (b *Backend) getProof(
+	ctx context.Context,
 	address gethcommon.Address,
 	storageKeys []string,
 	blockNrOrHash rpc.BlockNumberOrHash,
 ) (*rpc.AccountResult, error) {
-	blockNum, err := b.BlockNumberFromTendermint(blockNrOrHash)
+	if len(storageKeys) > maxGetProofKeys {
+		return nil, fmt.Errorf("too many storage keys requested (max %d, got %d)", maxGetProofKeys, len(storageKeys))
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	blockNum, err := b.blockNumberFromTendermint(ctx, blockNrOrHash)
 	if err != nil {
 		return nil, err
 	}
 
-	height := blockNum.Int64()
-
-	_, err = b.TendermintBlockByNumber(blockNum)
+	block, err := b.tendermintBlockByNumber(ctx, blockNum)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		// the error message imitates geth behavior
 		return nil, pkgerrors.New("header not found")
 	}
-	ctx := rpc.NewContextWithHeight(height)
-
-	// if the height is equal to zero, meaning the query condition of the block
-	// is either "pending" or "latest"
-	if height == 0 {
-		bn, err := b.BlockNumber()
-		if err != nil {
-			return nil, err
-		}
-
-		if bn > math.MaxInt64 {
-			return nil, fmt.Errorf("not able to query block number greater than MaxInt64")
-		}
-
-		height = int64(bn) //#nosec G701 -- checked for int overflow already
-	}
-
+	// Use one height for the account and its proofs, including for "latest".
+	height := block.Block.Height
+	ctx = rpc.ContextWithHeight(ctx, height)
 	clientCtx := b.clientCtx.WithHeight(height)
 
 	// query storage proofs
 	storageProofs := make([]rpc.StorageResult, len(storageKeys))
 
 	for i, key := range storageKeys {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		hexKey := gethcommon.HexToHash(key)
-		valueBz, proof, err := b.queryClient.GetProof(
+		valueBz, proof, err := b.queryClient.GetProofContext(
+			ctx,
 			clientCtx,
 			evm.StoreKey,
 			evm.StateKey(address, hexKey.Bytes()),
@@ -100,6 +106,9 @@ func (b *Backend) GetProof(
 	}
 
 	// query EVM account
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	req := &evm.QueryEthAccountRequest{
 		Address: address.String(),
 	}
@@ -111,7 +120,7 @@ func (b *Backend) GetProof(
 
 	// query account proofs
 	accountKey := authtypes.AddressStoreKey(address.Bytes())
-	_, proof, err := b.queryClient.GetProof(clientCtx, authtypes.StoreKey, accountKey)
+	_, proof, err := b.queryClient.GetProofContext(ctx, clientCtx, authtypes.StoreKey, accountKey)
 	if err != nil {
 		return nil, err
 	}

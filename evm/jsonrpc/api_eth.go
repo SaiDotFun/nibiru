@@ -239,12 +239,12 @@ func (e *EthAPI) GetCode(
 }
 
 // GetProof returns an account object with proof and any storage proofs
-func (e *EthAPI) GetProof(address common.Address,
+func (e *EthAPI) GetProof(ctx context.Context, address common.Address,
 	storageKeys []string,
 	blockNrOrHash rpc.BlockNumberOrHash,
 ) (*rpc.AccountResult, error) {
-	e.logger.Debug("eth_getProof", "address", address.Hex(), "keys", storageKeys, "block number or hash", blockNrOrHash)
-	return e.backend.GetProof(address, storageKeys, blockNrOrHash)
+	e.logger.Debug("eth_getProof", "address", address.Hex(), "key count", len(storageKeys), "block number or hash", blockNrOrHash)
+	return e.backend.getProof(ctx, address, storageKeys, blockNrOrHash)
 }
 
 // --------------------------------------------------------------------------
