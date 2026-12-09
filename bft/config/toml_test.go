@@ -60,6 +60,22 @@ discard_abci_responses = false
 	require.False(t, cfg.Storage.DiscardABCIResponses)
 }
 
+func TestRPCWebSocketCompressionConfig(t *testing.T) {
+	cfg := DefaultConfig()
+	require.False(t, cfg.RPC.WebSocketCompression)
+	cfg.RPC.WebSocketCompression = true
+
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	WriteConfigFile(configPath, cfg)
+
+	v := viper.New()
+	v.SetConfigFile(configPath)
+	require.NoError(t, v.ReadInConfig())
+	loaded := DefaultConfig()
+	require.NoError(t, v.Unmarshal(loaded))
+	require.True(t, loaded.RPC.WebSocketCompression)
+}
+
 func TestEnsureTestRoot(t *testing.T) {
 	require := require.New(t)
 

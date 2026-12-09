@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -29,6 +30,7 @@ import (
 	p2pmock "github.com/NibiruChain/nibiru/v2/bft/p2p/mock"
 	"github.com/NibiruChain/nibiru/v2/bft/privval"
 	"github.com/NibiruChain/nibiru/v2/bft/proxy"
+	rpctypes "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/types"
 	sm "github.com/NibiruChain/nibiru/v2/bft/state"
 	"github.com/NibiruChain/nibiru/v2/bft/store"
 	"github.com/NibiruChain/nibiru/v2/bft/types"
@@ -117,6 +119,51 @@ func TestNodeStartStop(t *testing.T) {
 		err = p.Signal(syscall.SIGABRT)
 		fmt.Println(err)
 		t.Fatal("timed out waiting for shutdown")
+	}
+}
+
+func TestNodeRPCWebSocketCompression(t *testing.T) {
+	config := cfg.ResetTestRoot("node_rpc_websocket_compression")
+	t.Cleanup(func() { require.NoError(t, os.RemoveAll(config.RootDir)) })
+	config.P2P.PexReactor = false
+	config.P2P.ListenAddress = "tcp://127.0.0.1:0"
+	config.RPC.ListenAddress = "tcp://127.0.0.1:0"
+	config.RPC.GRPCListenAddress = ""
+	config.RPC.WebSocketCompression = true
+
+	n, err := newTestNode(config, log.TestingLogger())
+	require.NoError(t, err)
+	require.NoError(t, n.Start())
+	t.Cleanup(func() { require.NoError(t, n.Stop()) })
+	require.Len(t, n.rpcListeners, 1)
+	url := "ws://" + n.rpcListeners[0].Addr().String() + "/websocket"
+
+	for _, clientOffersCompression := range []bool{true, false} {
+		t.Run(fmt.Sprintf("client_offers_compression=%t", clientOffersCompression), func(t *testing.T) {
+			dialer := websocket.Dialer{
+				HandshakeTimeout:  5 * time.Second,
+				EnableCompression: clientOffersCompression,
+			}
+			conn, upgrade, err := dialer.Dial(url, nil)
+			require.NoError(t, err)
+			defer conn.Close()
+
+			extensions := upgrade.Header.Get("Sec-WebSocket-Extensions")
+			if clientOffersCompression {
+				require.Contains(t, extensions, "permessage-deflate")
+			} else {
+				require.Empty(t, extensions)
+			}
+
+			req, err := rpctypes.MapToRequest(rpctypes.JSONRPCStringID("status"), "status", nil)
+			require.NoError(t, err)
+			require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+			require.NoError(t, conn.WriteJSON(req))
+			var resp rpctypes.RPCResponse
+			require.NoError(t, conn.ReadJSON(&resp))
+			require.Nil(t, resp.Error)
+			require.NotEmpty(t, resp.Result)
+		})
 	}
 }
 
