@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	dbm "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
@@ -56,28 +57,59 @@ func (*recordingListener) Listeners() map[storetypes.StoreKey][]storetypes.Write
 
 func (*recordingListener) Close() error { return nil }
 
-// Each ABCI method calls the streaming listeners once, after the method's
-// work, with the response it returns, including a failed DeliverTx. A later
-// FinalizeBlock runs the same cores and must keep this.
+// FinalizeBlock must stream each phase, then Commit, in order. Failed
+// transactions still produce an execution result and a listener notification.
 func TestABCI_ListenersSeeEachResponseOnce(t *testing.T) {
 	app := baseapp.NewBaseApp(t.Name(), defaultLogger(), dbm.NewMemDB(),
 		func([]byte) (sdk.Tx, error) { return nil, errors.New("undecodable") })
 	app.SetParamStore(&paramStore{db: dbm.NewMemDB()})
 	listener := &recordingListener{}
 	app.SetStreamingService(listener)
-	app.SetEndBlocker(func(sdk.Context, sdk.RequestEndBlock) sdk.ResponseEndBlock {
-		return sdk.ResponseEndBlock{ValidatorUpdates: []abci.ValidatorUpdate{{Power: 7}}}
+	heightTime := time.Unix(100, 0).UTC()
+	app.SetBeginBlocker(func(ctx sdk.Context, _ sdk.RequestBeginBlock) sdk.ResponseBeginBlock {
+		require.Equal(t, []byte{9}, ctx.BlockHeader().LastCommitHash)
+		return sdk.ResponseBeginBlock{Events: []abci.Event{{Type: "begin"}}}
 	})
-	app.InitChain(abci.RequestInitChain{ConsensusParams: &tmproto.ConsensusParams{}})
+	waitSet := false
+	app.SetCommitWaitSource(func() (time.Duration, bool) { return 0, waitSet })
+	app.SetEndBlocker(func(sdk.Context, sdk.RequestEndBlock) sdk.ResponseEndBlock {
+		waitSet = true
+		return sdk.ResponseEndBlock{
+			ValidatorUpdates: []abci.ValidatorUpdate{{Power: 7}},
+			Events:           []abci.Event{{Type: "end"}},
+		}
+	})
 
-	begin := app.BeginBlock(sdk.RequestBeginBlock{Header: tmproto.Header{Height: 1}})
-	deliver := app.DeliverTx(sdk.RequestDeliverTx{Tx: []byte("not a tx")})
-	end := app.EndBlock(sdk.RequestEndBlock{Height: 1})
-	app.Commit()
+	transport := app.ABCIServer()
+	_, err := transport.InitChain(t.Context(), &abci.RequestInitChain{ConsensusParams: &tmproto.ConsensusParams{}})
+	require.NoError(t, err)
+	res, err := transport.FinalizeBlock(t.Context(), &abci.RequestFinalizeBlock{
+		Height: 1, Time: heightTime, Txs: [][]byte{[]byte("not a tx")},
+		Header: &tmproto.Header{Height: 1, Time: heightTime, LastCommitHash: []byte{9}},
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"begin", "deliver", "end"}, listener.calls)
+	require.Len(t, res.TxResults, 1)
+	require.False(t, res.TxResults[0].IsOK())
+	require.Equal(t, listener.deliverRes, *res.TxResults[0])
+	require.Equal(t, listener.endRes.ValidatorUpdates, res.ValidatorUpdates)
+	require.Equal(t, []abci.Event{
+		{Type: "begin", Attributes: []abci.EventAttribute{{Key: "mode", Value: "BeginBlock"}}},
+		{Type: "end", Attributes: []abci.EventAttribute{{Key: "mode", Value: "EndBlock"}}},
+	}, res.Events)
+	require.Empty(t, listener.beginRes.Events[0].Attributes)
+	require.Empty(t, listener.endRes.Events[0].Attributes)
+	require.Equal(t, &abci.CommitWait{}, res.NextBlockCommitWait)
+	info, err := transport.Info(t.Context(), &abci.RequestInfo{})
+	require.NoError(t, err)
+	require.Nil(t, info.NextBlockCommitWait)
 
+	_, err = transport.Commit(t.Context(), &abci.RequestCommit{})
+	require.NoError(t, err)
 	require.Equal(t, []string{"begin", "deliver", "end", "commit"}, listener.calls)
-	require.Equal(t, begin, listener.beginRes)
-	require.False(t, deliver.IsOK())
-	require.Equal(t, deliver, listener.deliverRes)
-	require.Equal(t, end, listener.endRes)
+	info, err = transport.Info(t.Context(), &abci.RequestInfo{})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, info.LastBlockHeight)
+	require.Equal(t, res.AppHash, info.LastBlockAppHash)
+	require.Equal(t, &abci.CommitWait{}, info.NextBlockCommitWait)
 }
