@@ -31,7 +31,6 @@ type BlockerIndexer struct {
 	// Add unique event identifier to use when querying
 	// Matching will be done both on height AND eventSeq
 	eventSeq int64
-	log      log.Logger
 }
 
 func New(store dbm.DB) *BlockerIndexer {
@@ -40,9 +39,7 @@ func New(store dbm.DB) *BlockerIndexer {
 	}
 }
 
-func (idx *BlockerIndexer) SetLogger(l log.Logger) {
-	idx.log = l
-}
+func (idx *BlockerIndexer) SetLogger(log.Logger) {}
 
 // Has returns true if the given height has been indexed. An error is returned
 // upon database query failure.

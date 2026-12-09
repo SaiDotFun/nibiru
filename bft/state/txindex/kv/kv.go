@@ -36,8 +36,6 @@ type TxIndex struct {
 	store dbm.DB
 	// Number the events in the event list
 	eventSeq int64
-
-	log log.Logger
 }
 
 // NewTxIndex creates new KV indexer.
@@ -47,9 +45,7 @@ func NewTxIndex(store dbm.DB) *TxIndex {
 	}
 }
 
-func (txi *TxIndex) SetLogger(l log.Logger) {
-	txi.log = l
-}
+func (txi *TxIndex) SetLogger(log.Logger) {}
 
 // Get gets transaction from the TxIndex storage and returns it or nil if the
 // transaction is not found.
@@ -717,14 +713,4 @@ func checkBounds(ranges indexer.QueryRange, v *big.Int) bool {
 	}
 
 	return include
-}
-
-//nolint:unused,deadcode
-func lookForHeight(conditions []query.Condition) (height int64) {
-	for _, c := range conditions {
-		if c.CompositeKey == types.TxHeightKey && c.Op == query.OpEqual {
-			return c.Operand.(int64)
-		}
-	}
-	return 0
 }

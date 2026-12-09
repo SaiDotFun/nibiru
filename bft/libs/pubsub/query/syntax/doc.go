@@ -17,16 +17,16 @@
 // The lexical terms are defined here using RE2 regular expression notation:
 //
 //	// The name of an event attribute (type.value)
-//	 tag   = #`^[\w]+[\.-\w]?$`
+//	 tag   = #`^[\pL\pN_/][^\s\\()"'=><]*$`
 //
 //	// A datestamp (YYYY-MM-DD)
 //	date   = #'DATE \d{4}-\d{2}-\d{2}'
 //
 //	// A number with optional fractional parts (0, 10, 3.25)
-//	number = #'\d+(\.\d+)?'
+//	number = #'\d+(\.\d*)?'
 //
 //	// An RFC3339 timestamp (2021-11-23T22:04:19-09:00)
-//	time   = #'TIME \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}([-+]\d{2}:\d{2}|Z)'
+//	time   = #'TIME \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?([-+]\d{2}:\d{2}|Z)'
 //
 //	// A quoted literal string value ('a b c')
 //	value  = #'\'[^\']*\''
