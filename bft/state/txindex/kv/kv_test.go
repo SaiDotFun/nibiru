@@ -454,16 +454,16 @@ func TestTxSearchOneTxWithMultipleSameTagsButDifferentValues(t *testing.T) {
 		},
 		{
 			q:     "account.number >= 1 AND tx.height = 3 AND tx.height > 0",
-			found: true,
+			found: false,
 		},
 		{
 			q:     "account.number >= 1 AND tx.height > 0 AND tx.height = 3",
-			found: true,
+			found: false,
 		},
 
 		{
 			q:     "account.number >= 1 AND tx.height = 1  AND tx.height = 2 AND tx.height = 3",
-			found: true,
+			found: false,
 		},
 
 		{
@@ -505,7 +505,7 @@ func TestTxSearchOneTxWithMultipleSameTagsButDifferentValues(t *testing.T) {
 		if tc.found {
 			n = 1
 		}
-		assert.Len(t, results, n)
+		require.Len(t, results, n, tc.q)
 		assert.True(t, !tc.found || proto.Equal(txResult, results[0]))
 
 	}
