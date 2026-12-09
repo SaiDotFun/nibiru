@@ -270,8 +270,8 @@ jobs:
       - name: Verify static PIE release candidate
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
         run: |
-          contrib/scripts/nibid-elf-test.sh --require-checksec --bin build/nibid
-          build/nibid version
+          contrib/scripts/nibid-elf-test.sh --require-checksec --bin build/nibiru
+          build/nibiru version
 
   localnet-scripts:
     needs: [changes-nibiru-go, build]
