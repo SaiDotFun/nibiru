@@ -55,8 +55,7 @@ func (em *EventManager) TruncateEvents(mark int) int {
 	return len(em.events)
 }
 
-// EmitEvent stores a single Event object.
-// Deprecated: Use EmitTypedEvent
+// EmitEvent stores a single Event with its existing attribute order and values.
 func (em *EventManager) EmitEvent(event Event) {
 	em.events = em.events.AppendEvent(event)
 }
@@ -180,16 +179,28 @@ type (
 	Events []Event
 )
 
-// NewEvent creates a new Event object with a given type and slice of one or more
-// attributes.
+// NewEvent constructs an event with one attribute per key. A repeated key
+// keeps its first position and takes its last value.
 func NewEvent(ty string, attrs ...Attribute) Event {
-	e := Event{Type: ty}
-
-	for _, attr := range attrs {
-		e.Attributes = append(e.Attributes, attr.ToKVPair())
+	event := Event{Type: ty}
+	if len(attrs) == 0 {
+		return event
 	}
+	event.Attributes = make([]abci.EventAttribute, 0, len(attrs))
+	positions := make(map[string]int, len(attrs))
+	for _, attr := range attrs {
+		event.Attributes = setEventAttribute(event.Attributes, positions, attr.ToKVPair())
+	}
+	return event
+}
 
-	return e
+func setEventAttribute(attrs []abci.EventAttribute, positions map[string]int, attr abci.EventAttribute) []abci.EventAttribute {
+	if pos, exists := positions[attr.Key]; exists {
+		attrs[pos] = attr
+		return attrs
+	}
+	positions[attr.Key] = len(attrs)
+	return append(attrs, attr)
 }
 
 // NewAttribute returns a new key/value Attribute object.
@@ -326,8 +337,8 @@ func StringifyEvents(events []abci.Event) StringEvents {
 	return res
 }
 
-// MarkEventsToIndex returns the set of ABCI events, where each event's attribute
-// has it's index value marked based on the provided set of events to index.
+// MarkEventsToIndex copies ABCI events, applying the NewEvent key rule and
+// marking each attribute according to the supplied index set.
 func MarkEventsToIndex(events []abci.Event, indexSet map[string]struct{}) []abci.Event {
 	indexAll := len(indexSet) == 0
 	updatedEvents := make([]abci.Event, len(events))
@@ -335,18 +346,14 @@ func MarkEventsToIndex(events []abci.Event, indexSet map[string]struct{}) []abci
 	for i, e := range events {
 		updatedEvent := abci.Event{
 			Type:       e.Type,
-			Attributes: make([]abci.EventAttribute, len(e.Attributes)),
+			Attributes: make([]abci.EventAttribute, 0, len(e.Attributes)),
 		}
+		positions := make(map[string]int, len(e.Attributes))
 
-		for j, attr := range e.Attributes {
+		for _, attr := range e.Attributes {
 			_, index := indexSet[fmt.Sprintf("%s.%s", e.Type, attr.Key)]
-			updatedAttr := abci.EventAttribute{
-				Key:   attr.Key,
-				Value: attr.Value,
-				Index: index || indexAll,
-			}
-
-			updatedEvent.Attributes[j] = updatedAttr
+			attr.Index = index || indexAll
+			updatedEvent.Attributes = setEventAttribute(updatedEvent.Attributes, positions, attr)
 		}
 
 		updatedEvents[i] = updatedEvent

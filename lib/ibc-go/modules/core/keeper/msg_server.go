@@ -694,7 +694,7 @@ func (k Keeper) Acknowledgement(goCtx context.Context, msg *channeltypes.MsgAckn
 }
 
 // convertToErrorEvents converts all events to error events by appending the
-// error attribute prefix to each event's attribute key.
+// error attribute prefix to the event type and attribute keys.
 func convertToErrorEvents(events sdk.Events) sdk.Events {
 	if events == nil {
 		return nil
@@ -702,12 +702,11 @@ func convertToErrorEvents(events sdk.Events) sdk.Events {
 
 	newEvents := make(sdk.Events, len(events))
 	for i, event := range events {
-		newAttributes := make([]sdk.Attribute, len(event.Attributes))
-		for j, attribute := range event.Attributes {
-			newAttributes[j] = sdk.NewAttribute(coretypes.ErrorAttributeKeyPrefix+attribute.Key, attribute.Value)
+		attrs := make([]sdk.Attribute, len(event.Attributes))
+		for j, attr := range event.Attributes {
+			attrs[j] = sdk.NewAttribute(coretypes.ErrorAttributeKeyPrefix+attr.Key, attr.Value)
 		}
-
-		newEvents[i] = sdk.NewEvent(coretypes.ErrorAttributeKeyPrefix+event.Type, newAttributes...)
+		newEvents[i] = sdk.NewEvent(coretypes.ErrorAttributeKeyPrefix+event.Type, attrs...)
 	}
 
 	return newEvents
