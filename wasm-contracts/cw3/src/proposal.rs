@@ -30,26 +30,41 @@ pub struct Proposal {
 }
 
 impl Proposal {
-    /// current_status is non-mutable and returns what the status should be.
-    /// (designed for queries)
-    pub fn current_status(&self, block: &BlockInfo) -> Status {
-        let mut status = self.status;
-
-        // if open, check if voting is passed or timed out
-        if status == Status::Open && self.is_passed(block) {
-            status = Status::Passed;
+    /// Computes the proposal status. A configured no threshold replaces the
+    /// original early-rejection rule and takes precedence over passing.
+    pub fn current_status(
+        &self,
+        block: &BlockInfo,
+        reject_threshold: Option<u64>,
+    ) -> Status {
+        if let Some(weight) = reject_threshold {
+            return match self.status {
+                Status::Executed | Status::Rejected => self.status,
+                _ if self.votes.no >= weight => Status::Rejected,
+                _ if self.is_passed(block) => Status::Passed,
+                _ if self.expires.is_expired(block) => Status::Rejected,
+                _ => Status::Open,
+            };
         }
-        if status == Status::Open && (self.is_rejected(block) || self.expires.is_expired(block)) {
-            status = Status::Rejected;
-        }
 
-        status
+        match self.status {
+            Status::Open if self.is_passed(block) => Status::Passed,
+            Status::Open
+                if self.is_rejected(block) || self.expires.is_expired(block) =>
+            {
+                Status::Rejected
+            }
+            status => status,
+        }
     }
 
-    /// update_status sets the status of the proposal to current_status.
-    /// (designed for handler logic)
-    pub fn update_status(&mut self, block: &BlockInfo) {
-        self.status = self.current_status(block);
+    /// Stores the computed status in the proposal.
+    pub fn update_status(
+        &mut self,
+        block: &BlockInfo,
+        reject_threshold: Option<u64>,
+    ) {
+        self.status = self.current_status(block, reject_threshold);
     }
 
     /// Returns true if this proposal is sure to pass (even before expiration, if no future
@@ -63,7 +78,10 @@ impl Proposal {
                 percentage: percentage_needed,
             } => {
                 self.votes.yes
-                    >= votes_needed(self.total_weight - self.votes.abstain, percentage_needed)
+                    >= votes_needed(
+                        self.total_weight - self.votes.abstain,
+                        percentage_needed,
+                    )
             }
             Threshold::ThresholdQuorum { threshold, quorum } => {
                 // we always require the quorum
@@ -76,7 +94,8 @@ impl Proposal {
                     self.votes.yes >= votes_needed(opinions, threshold)
                 } else {
                     // If not expired, we must assume all non-votes will be cast against
-                    let possible_opinions = self.total_weight - self.votes.abstain;
+                    let possible_opinions =
+                        self.total_weight - self.votes.abstain;
                     self.votes.yes >= votes_needed(possible_opinions, threshold)
                 }
             }
@@ -109,11 +128,17 @@ impl Proposal {
                 if self.expires.is_expired(block) {
                     // If expired, we compare vote_count against the total number of votes (minus abstain).
                     let opinions = self.votes.total() - self.votes.abstain;
-                    self.votes.no > votes_needed(opinions, Decimal::one() - threshold)
+                    self.votes.no
+                        > votes_needed(opinions, Decimal::one() - threshold)
                 } else {
                     // If not expired, we must assume all non-votes will be cast for
-                    let possible_opinions = self.total_weight - self.votes.abstain;
-                    self.votes.no > votes_needed(possible_opinions, Decimal::one() - threshold)
+                    let possible_opinions =
+                        self.total_weight - self.votes.abstain;
+                    self.votes.no
+                        > votes_needed(
+                            possible_opinions,
+                            Decimal::one() - threshold,
+                        )
                 }
             }
         }
@@ -239,7 +264,8 @@ mod test {
         total_weight: u64,
         is_expired: bool,
     ) -> bool {
-        let (prop, block) = setup_prop(threshold, votes, total_weight, is_expired);
+        let (prop, block) =
+            setup_prop(threshold, votes, total_weight, is_expired);
         prop.is_passed(&block)
     }
 
@@ -249,7 +275,8 @@ mod test {
         total_weight: u64,
         is_expired: bool,
     ) -> bool {
-        let (prop, block) = setup_prop(threshold, votes, total_weight, is_expired);
+        let (prop, block) =
+            setup_prop(threshold, votes, total_weight, is_expired);
         prop.is_rejected(&block)
     }
 

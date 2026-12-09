@@ -59,3 +59,4 @@ impl Config {
 
 // unique items
 pub const CONFIG: Item<Config> = Item::new("config");
+pub const REJECT_THRESHOLD: Item<u64> = Item::new("reject_threshold");

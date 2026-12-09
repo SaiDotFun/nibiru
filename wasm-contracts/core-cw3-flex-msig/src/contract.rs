@@ -17,11 +17,11 @@ use cw3::{
 use cw3_fixed_multisig::state::{next_id, BALLOTS, PROPOSALS};
 use cw4::{Cw4Contract, MemberChangedHookMsg, MemberDiff};
 use cw_storage_plus::Bound;
-use cw_utils::{maybe_addr, Expiration, ThresholdResponse};
+use cw_utils::{maybe_addr, Expiration, Threshold, ThresholdResponse};
 
 use crate::error::ContractError;
-use crate::msg::{ExecuteMsg, InstantiateMsg, QueryMsg};
-use crate::state::{Config, CONFIG};
+use crate::msg::{ConfigResponse, ExecuteMsg, InstantiateMsg, QueryMsg};
+use crate::state::{Config, CONFIG, REJECT_THRESHOLD};
 
 // version info for migration info
 pub(crate) const CONTRACT_NAME: &str = "crates.io:cw3-flex-multisig";
@@ -42,6 +42,15 @@ pub fn instantiate(
         })?);
     let total_weight = group_addr.total_weight(&deps.querier)?;
     msg.threshold.validate(total_weight)?;
+    let reject_threshold = match (msg.reject_threshold, &msg.threshold) {
+        (Some(weight), _) => weight,
+        (None, Threshold::AbsoluteCount { weight }) => *weight,
+        (None, _) => return Err(ContractError::MissingRejectThreshold {}),
+    };
+    Threshold::AbsoluteCount {
+        weight: reject_threshold,
+    }
+    .validate(total_weight)?;
 
     let proposal_deposit = msg
         .proposal_deposit
@@ -58,6 +67,7 @@ pub fn instantiate(
         proposal_deposit,
     };
     CONFIG.save(deps.storage, &cfg)?;
+    REJECT_THRESHOLD.save(deps.storage, &reject_threshold)?;
 
     Ok(Response::default())
 }
@@ -154,7 +164,8 @@ pub fn exec_propose(
         proposer: info.sender.clone(),
         deposit: cfg.proposal_deposit,
     };
-    prop.update_status(&env.block);
+    let reject_threshold = REJECT_THRESHOLD.load(deps.storage)?;
+    prop.update_status(&env.block, Some(reject_threshold));
     let id = next_id(deps.storage)?;
     PROPOSALS.save(deps.storage, id, &prop)?;
 
@@ -183,15 +194,18 @@ pub fn exec_vote(
     // only members of the multisig can vote
     let cfg = CONFIG.load(deps.storage)?;
 
-    // ensure proposal exists and can be voted on
     let mut prop = PROPOSALS.load(deps.storage, proposal_id)?;
-    // Allow voting on Passed and Rejected proposals too,
-    if ![Status::Open, Status::Passed, Status::Rejected].contains(&prop.status) {
+    if matches!(prop.status, Status::Executed | Status::Rejected) {
         return Err(ContractError::NotOpen {});
     }
-    // if they are not expired
+    let reject_threshold = REJECT_THRESHOLD.load(deps.storage)?;
+    let status = prop.current_status(&env.block, Some(reject_threshold));
     if prop.expires.is_expired(&env.block) {
-        return Err(ContractError::Expired {});
+        if status != Status::Passed || vote != Vote::No {
+            return Err(ContractError::Expired {});
+        }
+    } else if status == Status::Rejected {
+        return Err(ContractError::NotOpen {});
     }
 
     // Only voting members of the multisig can vote
@@ -216,11 +230,14 @@ pub fn exec_vote(
 
     // update vote tally
     prop.votes.add_vote(vote, vote_power);
-    prop.status = Status::Open;
-    prop.update_status(&env.block);
+    prop.update_status(&env.block, Some(reject_threshold));
     PROPOSALS.save(deps.storage, proposal_id, &prop)?;
 
-    Ok(Response::new()
+    let mut response = Response::new();
+    if prop.status == Status::Rejected {
+        response = refund_failed_deposit(response, &prop)?;
+    }
+    Ok(response
         .add_attribute("action", "vote")
         .add_attribute("sender", info.sender)
         .add_attribute("proposal_id", proposal_id.to_string())
@@ -244,9 +261,8 @@ pub fn exec_execute(
     proposal_id: u64,
 ) -> Result<Response, ContractError> {
     let mut prop = PROPOSALS.load(deps.storage, proposal_id)?;
-    // we allow execution even after the proposal "expiration" as long as all vote come in before
-    // that point. If it was approved on time, it can be executed any time.
-    prop.update_status(&env.block);
+    let reject_threshold = REJECT_THRESHOLD.load(deps.storage)?;
+    prop.update_status(&env.block, Some(reject_threshold));
     if prop.status != Status::Passed {
         return Err(ContractError::WrongExecuteStatus {});
     }
@@ -279,16 +295,16 @@ pub fn exec_close(
     info: MessageInfo,
     proposal_id: u64,
 ) -> Result<Response<Empty>, ContractError> {
-    // anyone can trigger this if the vote passed
-
     let mut prop = PROPOSALS.load(deps.storage, proposal_id)?;
     if [Status::Executed, Status::Rejected, Status::Passed]
         .contains(&prop.status)
     {
         return Err(ContractError::WrongCloseStatus {});
     }
-    // Avoid closing of Passed due to expiration proposals
-    if prop.current_status(&env.block) == Status::Passed {
+    // A quorum proposal can pass at expiry while its stored status is Open.
+    let reject_threshold = REJECT_THRESHOLD.load(deps.storage)?;
+    if prop.current_status(&env.block, Some(reject_threshold)) == Status::Passed
+    {
         return Err(ContractError::WrongCloseStatus {});
     }
     if !prop.expires.is_expired(&env.block) {
@@ -299,19 +315,24 @@ pub fn exec_close(
     prop.status = Status::Rejected;
     PROPOSALS.save(deps.storage, proposal_id, &prop)?;
 
-    // Refund the deposit if we have been configured to do so.
-    let mut response = Response::new();
-    if let Some(deposit) = prop.deposit {
-        if deposit.refund_failed_proposals {
-            response = response
-                .add_message(deposit.get_return_deposit_message(&prop.proposer)?)
-        }
-    }
-
-    Ok(response
+    Ok(refund_failed_deposit(Response::new(), &prop)?
         .add_attribute("action", "close")
         .add_attribute("sender", info.sender)
         .add_attribute("proposal_id", proposal_id.to_string()))
+}
+
+fn refund_failed_deposit(
+    mut response: Response,
+    prop: &Proposal,
+) -> StdResult<Response> {
+    if let Some(deposit) = &prop.deposit {
+        if deposit.refund_failed_proposals {
+            response = response.add_message(
+                deposit.get_return_deposit_message(&prop.proposer)?,
+            );
+        }
+    }
+    Ok(response)
 }
 
 pub fn exec_membership_hook(
@@ -334,6 +355,9 @@ pub fn exec_membership_hook(
 pub fn query(deps: Deps, env: Env, msg: QueryMsg) -> StdResult<Binary> {
     match msg {
         QueryMsg::Threshold {} => to_json_binary(&query_threshold(deps)?),
+        QueryMsg::RejectThreshold {} => {
+            to_json_binary(&REJECT_THRESHOLD.load(deps.storage)?)
+        }
         QueryMsg::Proposal { proposal_id } => {
             to_json_binary(&query_proposal(deps, env, proposal_id)?)
         }
@@ -368,13 +392,28 @@ fn query_threshold(deps: Deps) -> StdResult<ThresholdResponse> {
     Ok(cfg.threshold.to_response(total_weight))
 }
 
-fn query_config(deps: Deps) -> StdResult<Config> {
-    CONFIG.load(deps.storage)
+fn query_config(deps: Deps) -> StdResult<ConfigResponse> {
+    let Config {
+        threshold,
+        max_voting_period,
+        group_addr,
+        executor,
+        proposal_deposit,
+    } = CONFIG.load(deps.storage)?;
+    Ok(ConfigResponse {
+        threshold,
+        max_voting_period,
+        group_addr,
+        executor,
+        proposal_deposit,
+        reject_threshold: REJECT_THRESHOLD.load(deps.storage)?,
+    })
 }
 
 fn query_proposal(deps: Deps, env: Env, id: u64) -> StdResult<ProposalResponse> {
     let prop = PROPOSALS.load(deps.storage, id)?;
-    let status = prop.current_status(&env.block);
+    let reject_threshold = REJECT_THRESHOLD.load(deps.storage)?;
+    let status = prop.current_status(&env.block, Some(reject_threshold));
     let threshold = prop.threshold.to_response(prop.total_weight);
     Ok(ProposalResponse {
         id,
@@ -399,12 +438,13 @@ fn list_proposals(
     start_after: Option<u64>,
     limit: Option<u32>,
 ) -> StdResult<ProposalListResponse> {
+    let reject_threshold = REJECT_THRESHOLD.load(deps.storage)?;
     let limit = limit.unwrap_or(DEFAULT_LIMIT).min(MAX_LIMIT) as usize;
     let start = start_after.map(Bound::exclusive);
     let proposals = PROPOSALS
         .range(deps.storage, start, None, Order::Ascending)
         .take(limit)
-        .map(|p| map_proposal(&env.block, p))
+        .map(|p| map_proposal(&env.block, reject_threshold, p))
         .collect::<StdResult<_>>()?;
 
     Ok(ProposalListResponse { proposals })
@@ -416,12 +456,13 @@ fn reverse_proposals(
     start_before: Option<u64>,
     limit: Option<u32>,
 ) -> StdResult<ProposalListResponse> {
+    let reject_threshold = REJECT_THRESHOLD.load(deps.storage)?;
     let limit = limit.unwrap_or(DEFAULT_LIMIT).min(MAX_LIMIT) as usize;
     let end = start_before.map(Bound::exclusive);
     let props: StdResult<Vec<_>> = PROPOSALS
         .range(deps.storage, None, end, Order::Descending)
         .take(limit)
-        .map(|p| map_proposal(&env.block, p))
+        .map(|p| map_proposal(&env.block, reject_threshold, p))
         .collect();
 
     Ok(ProposalListResponse { proposals: props? })
@@ -429,10 +470,11 @@ fn reverse_proposals(
 
 fn map_proposal(
     block: &BlockInfo,
+    reject_threshold: u64,
     item: StdResult<(u64, Proposal)>,
 ) -> StdResult<ProposalResponse> {
     item.map(|(id, prop)| {
-        let status = prop.current_status(block);
+        let status = prop.current_status(block, Some(reject_threshold));
         let threshold = prop.threshold.to_response(prop.total_weight);
         ProposalResponse {
             id,

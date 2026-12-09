@@ -12,6 +12,9 @@ pub enum ContractError {
     #[error("{0}")]
     Threshold(#[from] ThresholdError),
 
+    #[error("A no threshold is required for this yes threshold")]
+    MissingRejectThreshold {},
+
     #[error("Group contract invalid address '{addr}'")]
     InvalidGroup { addr: String },
 

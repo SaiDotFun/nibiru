@@ -1,7 +1,7 @@
 use cosmwasm_schema::{cw_serde, QueryResponses};
 use cosmwasm_std::{CosmosMsg, Empty};
-use cw3::{UncheckedDepositInfo, Vote};
-use cw4::MemberChangedHookMsg;
+use cw3::{DepositInfo, UncheckedDepositInfo, Vote};
+use cw4::{Cw4Contract, MemberChangedHookMsg};
 use cw_utils::{Duration, Expiration, Threshold};
 
 use crate::state::Executor;
@@ -11,6 +11,9 @@ pub struct InstantiateMsg {
     // this is the group contract that contains the member list
     pub group_addr: String,
     pub threshold: Threshold,
+    /// Absolute no weight required to reject. Defaults to the yes weight for
+    /// an absolute-count threshold. Required for other threshold kinds.
+    pub reject_threshold: Option<u64>,
     pub max_voting_period: Duration,
     // who is able to execute passed proposals
     // None means that anyone can execute
@@ -49,6 +52,8 @@ pub enum ExecuteMsg {
 pub enum QueryMsg {
     #[returns(cw_utils::ThresholdResponse)]
     Threshold {},
+    #[returns(u64)]
+    RejectThreshold {},
     #[returns(cw3::ProposalResponse)]
     Proposal { proposal_id: u64 },
     #[returns(cw3::ProposalListResponse)]
@@ -77,6 +82,16 @@ pub enum QueryMsg {
         limit: Option<u32>,
     },
     /// Gets the current configuration.
-    #[returns(crate::state::Config)]
+    #[returns(ConfigResponse)]
     Config {},
+}
+
+#[cw_serde]
+pub struct ConfigResponse {
+    pub threshold: Threshold,
+    pub max_voting_period: Duration,
+    pub group_addr: Cw4Contract,
+    pub executor: Option<Executor>,
+    pub proposal_deposit: Option<DepositInfo>,
+    pub reject_threshold: u64,
 }

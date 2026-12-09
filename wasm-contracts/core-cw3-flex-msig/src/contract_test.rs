@@ -106,9 +106,14 @@ fn instantiate_flex(
     proposal_deposit: Option<UncheckedDepositInfo>,
 ) -> anyhow::Result<Addr> {
     let flex_id = app.store_code(contract_flex());
+    let reject_threshold = match threshold {
+        Threshold::AbsoluteCount { .. } => None,
+        _ => Some(13),
+    };
     let msg = crate::msg::InstantiateMsg {
         group_addr: group.to_string(),
         threshold,
+        reject_threshold,
         max_voting_period,
         executor,
         proposal_deposit,
@@ -248,6 +253,7 @@ fn test_instantiate_works() -> TestResult {
 
     // Zero required weight fails
     let instantiate_msg = InstantiateMsg {
+        reject_threshold: None,
         group_addr: group_addr.to_string(),
         threshold: Threshold::ThresholdQuorum {
             threshold: Decimal::zero(),
@@ -274,6 +280,7 @@ fn test_instantiate_works() -> TestResult {
 
     // Total weight less than required weight not allowed
     let instantiate_msg = InstantiateMsg {
+        reject_threshold: None,
         group_addr: group_addr.to_string(),
         threshold: Threshold::AbsoluteCount { weight: 100 },
         max_voting_period,
@@ -297,6 +304,7 @@ fn test_instantiate_works() -> TestResult {
 
     // All valid
     let instantiate_msg = InstantiateMsg {
+        reject_threshold: None,
         group_addr: group_addr.to_string(),
         threshold: Threshold::AbsoluteCount { weight: 1 },
         max_voting_period,
@@ -850,27 +858,18 @@ fn test_vote_works() -> TestResult {
         ],
     );
 
-    // Rejected proposals can still be voted (while they are not expired)
-    let yes_vote = ExecuteMsg::Vote {
-        proposal_id,
-        vote: Vote::Yes,
-    };
-    let res = app.execute_contract(
-        Addr::unchecked(VOTER5),
-        flex_addr,
-        &yes_vote,
-        &[],
-    )?;
-
-    assert_eq!(
-        res.custom_attrs(1),
-        [
-            ("action", "vote"),
-            ("sender", VOTER5),
-            ("proposal_id", proposal_id.to_string().as_str()),
-            ("status", "Rejected"),
-        ],
-    );
+    let err = app
+        .execute_contract(
+            Addr::unchecked(VOTER5),
+            flex_addr,
+            &ExecuteMsg::Vote {
+                proposal_id,
+                vote: Vote::Yes,
+            },
+            &[],
+        )
+        .unwrap_err();
+    assert_eq!(ContractError::NotOpen {}, err.downcast().unwrap());
     Ok(())
 }
 
@@ -1042,7 +1041,7 @@ fn test_vote_replacement_works() -> TestResult {
     let err = app
         .execute_contract(Addr::unchecked(VOTER4), flex_addr, &expired_yes, &[])
         .unwrap_err();
-    assert_eq!(ContractError::Expired {}, err.downcast().unwrap());
+    assert_eq!(ContractError::NotOpen {}, err.downcast().unwrap());
     Ok(())
 }
 
@@ -2019,6 +2018,7 @@ fn test_instantiate_with_invalid_deposit() -> TestResult {
 
     // Instantiate with an invalid cw20 token.
     let instantiate = InstantiateMsg {
+        reject_threshold: None,
         group_addr: group_addr.to_string(),
         threshold: Threshold::AbsoluteCount { weight: 10 },
         max_voting_period: Duration::Time(10),
@@ -2047,6 +2047,7 @@ fn test_instantiate_with_invalid_deposit() -> TestResult {
 
     // Instantiate with a zero amount.
     let instantiate = InstantiateMsg {
+        reject_threshold: None,
         group_addr: group_addr.to_string(),
         threshold: Threshold::AbsoluteCount { weight: 10 },
         max_voting_period: Duration::Time(10),
@@ -2210,9 +2211,9 @@ fn test_cw20_proposal_deposit() -> TestResult {
     )?;
     assert_eq!(balance.balance, Uint128::new(10));
 
-    // Fail the proposal.
+    // Cast a no vote below the no threshold.
     app.execute_contract(
-        Addr::unchecked(VOTER4),
+        Addr::unchecked(VOTER1),
         flex_addr.clone(),
         &ExecuteMsg::Vote {
             proposal_id: 2,
@@ -2235,7 +2236,7 @@ fn test_cw20_proposal_deposit() -> TestResult {
     let balance: cw20::BalanceResponse = app.wrap().query_wasm_smart(
         cw20_addr,
         &cw20::Cw20QueryMsg::Balance {
-            address: VOTER4.to_string(),
+            address: OWNER.to_string(),
         },
     )?;
     assert_eq!(balance.balance, Uint128::new(10));
@@ -2292,16 +2293,6 @@ fn proposal_deposit_no_failed_refunds() -> TestResult {
             proposal_id: 1,
             vote: Vote::No,
         },
-        &[],
-    )?;
-
-    // Expire the proposal.
-    app.update_block(|b| b.height += 10);
-
-    app.execute_contract(
-        Addr::unchecked(VOTER4),
-        flex_addr,
-        &ExecuteMsg::Close { proposal_id: 1 },
         &[],
     )?;
 
@@ -2398,15 +2389,16 @@ fn test_native_proposal_deposit() -> TestResult {
         &[],
     )?;
 
-    // Expire the proposal.
     app.update_block(|b| b.height += 10);
-
-    app.execute_contract(
-        Addr::unchecked(VOTER4),
-        flex_addr,
-        &ExecuteMsg::Close { proposal_id: 2 },
-        &[],
-    )?;
+    let err = app
+        .execute_contract(
+            Addr::unchecked(VOTER4),
+            flex_addr,
+            &ExecuteMsg::Close { proposal_id: 2 },
+            &[],
+        )
+        .unwrap_err();
+    assert_eq!(ContractError::WrongCloseStatus {}, err.downcast().unwrap());
 
     // Make sure the deposit was returned despite the proposal failing.
     let balance = app.wrap().query_balance(OWNER, "TOKEN")?;
