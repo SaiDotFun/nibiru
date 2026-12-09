@@ -42,7 +42,11 @@ func (k *Keeper) SetWasmAliasStorage(storage WasmAliasStorage) {
 }
 
 func (k Keeper) aliasRegistry(ctx sdk.Context) (sdk.AccAddress, error) {
-	address, err := k.EvmState.WasmPlugins.Get(ctx, evm.WasmPluginNameAliasRegistry)
+	// Discovering the optional plugin is fixed consensus metadata work. Keep
+	// this probe out of the SDK execution meter so chains with no registry
+	// retain the existing gas available to EVM precompile calls.
+	configCtx := ctx.WithGasMeter(sdk.NewInfiniteGasMeter())
+	address, err := k.EvmState.WasmPlugins.Get(configCtx, evm.WasmPluginNameAliasRegistry)
 	if errors.Is(err, collections.ErrNotFound) {
 		return nil, nil
 	}
