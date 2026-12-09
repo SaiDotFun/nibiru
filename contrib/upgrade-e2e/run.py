@@ -229,7 +229,10 @@ class Runner:
         self.cli(self.baseline, "genesis", "gentx", "validator", "1000000000000unibi", "--chain-id", self.chain_id, "--keyring-backend", "test")
         self.cli(self.baseline, "genesis", "collect-gentxs")
         config = self.home / "config/config.toml"
-        config.write_text(set_toml_value(config.read_text(), "consensus", "timeout_commit", '"500ms"'))
+        config_text = set_toml_value(config.read_text(), "consensus", "timeout_commit", '"500ms"')
+        if self.args.mode == "abci2":
+            config_text = set_toml_value(config_text, "rpc", "pprof_laddr", '""')
+        config.write_text(config_text)
         self.cli(self.baseline, "genesis", "validate-genesis")
         self.save("run", {"chain_id": self.chain_id, "home": str(self.home), "rpc": self.rpc, "validator": validator,
                           "port_base": self.args.port_base, "default_delay_blocks": 1000})

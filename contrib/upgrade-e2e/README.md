@@ -109,8 +109,9 @@ It commits bank, Wasm, and ERC-20 transfers before and after a native
 governance upgrade. It checks the raw `tx_search` predicates, structured
 `nibid query search` results, the EVM receipt and log bloom, and
 `eth_getLogs`. It rereads the same fixtures after crossing the upgrade
-height and after a candidate restart. It also compares the candidate's
-`FinalizeBlock` app hash with the next committed block header.
+height and after a candidate restart. It verifies retained bank and
+ERC-20 balances and compares the candidate's `FinalizeBlock` app hash
+with the next committed block header.
 
 This mode reuses the baseline's database and event indexes. It reserves two
 extra loopback ports for the EVM endpoint and WebSocket, at `--port-base + 9`
