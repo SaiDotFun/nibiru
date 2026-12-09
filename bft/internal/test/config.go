@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"github.com/NibiruChain/nibiru/v2/bft/config"
+	cmtnet "github.com/NibiruChain/nibiru/v2/bft/libs/net"
 	cmtos "github.com/NibiruChain/nibiru/v2/bft/libs/os"
 )
 
@@ -38,8 +39,19 @@ func ResetTestRootWithChainID(testName string, chainID string) *config.Config {
 	cmtos.MustWriteFile(privKeyFilePath, []byte(testPrivValidatorKey), 0644)
 	cmtos.MustWriteFile(privStateFilePath, []byte(testPrivValidatorState), 0644)
 
-	config := config.TestConfig().SetRoot(rootDir)
-	return config
+	cfg := config.TestConfig().SetRoot(rootDir)
+	// Independent test binaries can run on the same host.
+	freeAddr := func() string {
+		port, err := cmtnet.GetFreePort()
+		if err != nil {
+			panic(err)
+		}
+		return fmt.Sprintf("tcp://127.0.0.1:%d", port)
+	}
+	cfg.P2P.ListenAddress = freeAddr()
+	cfg.RPC.ListenAddress = freeAddr()
+	cfg.RPC.GRPCListenAddress = freeAddr()
+	return cfg
 }
 
 var testGenesisFmt = `{

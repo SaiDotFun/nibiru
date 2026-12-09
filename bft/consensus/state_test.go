@@ -586,6 +586,14 @@ func TestStateLockNoPOL(t *testing.T) {
 
 	validatePrecommit(t, cs1, round, 0, vss[0], nil, theBlockHash) // precommit nil but be locked on proposal
 
+	// Build the proposal while the current round waits for the other
+	// precommit. A busy test worker can miss the next round's short deadline.
+	cs2, _ := randState(2) // needed so generated block is different than locked block
+	prop, propBlock := decideProposal(ctx, t, cs2, vs2, vs2.Height, vs2.Round+1)
+	if prop == nil || propBlock == nil {
+		t.Fatal("Failed to create proposal block with vs2")
+	}
+
 	bps1, err := rs.ProposalBlock.MakePartSet(partSize)
 	require.NoError(t, err)
 	signAddVotes(
@@ -598,13 +606,6 @@ func TestStateLockNoPOL(t *testing.T) {
 	ensurePrecommit(voteCh, height, round)
 
 	ensureNewTimeout(timeoutWaitCh, height, round, cs1.config.Precommit(round).Nanoseconds())
-
-	cs2, _ := randState(2) // needed so generated block is different than locked block
-	// before we time out into new round, set next proposal block
-	prop, propBlock := decideProposal(ctx, t, cs2, vs2, vs2.Height, vs2.Round+1)
-	if prop == nil || propBlock == nil {
-		t.Fatal("Failed to create proposal block with vs2")
-	}
 
 	incrementRound(vs2)
 
@@ -847,6 +848,19 @@ func TestStateLockPOLUnlock(t *testing.T) {
 	ensureNewRound(newRoundCh, height, round+1)
 }
 
+// suppressProposeTimeout leaves the selected round open until its proposal is queued.
+type suppressProposeTimeout struct {
+	TimeoutTicker
+	round int32
+}
+
+func (ticker suppressProposeTimeout) ScheduleTimeout(info timeoutInfo) {
+	if info.Round == ticker.round && info.Step == cstypes.RoundStepPropose {
+		return
+	}
+	ticker.TimeoutTicker.ScheduleTimeout(info)
+}
+
 // 4 vals, v1 locks on proposed block in the first round but the other validators only prevote
 // In the second round, v1 misses the proposal but sees a majority prevote an unknown block so
 // v1 should unlock and precommit nil. In the third round another block is proposed, all vals
@@ -856,6 +870,9 @@ func TestStateLockPOLUnlockOnUnknownBlock(t *testing.T) {
 	defer cancel()
 
 	cs1, vss := randState(4)
+	// Round two tests the vote after a proposal arrives. A real timeout may
+	// otherwise win while this goroutine is paused before queueing it.
+	cs1.SetTimeoutTicker(suppressProposeTimeout{TimeoutTicker: NewTimeoutTicker(), round: 2})
 	vs2, vs3, vs4 := vss[1], vss[2], vss[3]
 	height, round := cs1.Height, cs1.Round
 
