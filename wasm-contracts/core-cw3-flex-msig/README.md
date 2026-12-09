@@ -72,7 +72,7 @@ This contract is a multisig contract that is backed by a cw4 (group) contract, w
 }
 ```
 
-- **Vote** adds or replaces the sender's vote on an active proposal. It can be executed by any voter with non-zero weight.
+- **Vote** adds or replaces a ballot using the sender's weight at the proposal's start. Before expiry, a voter can choose any vote. After expiry, a voter can cast or change to no while the proposal is Passed.
 
 ```js
 {
@@ -104,6 +104,12 @@ This contract is a multisig contract that is backed by a cw4 (group) contract, w
 ```
 
 ### Query
+
+- **RejectThreshold** returns the absolute no weight required to reject a proposal. The same weight appears in field `reject_threshold` of the `config` response.
+
+```json
+{"reject_threshold": {}}
+```
 
 - **Threshold** returns the current threshold necessary for a proposal to be executed.
 
@@ -218,8 +224,10 @@ This is the current practice to create such circular dependencies,
 and depends on an external driver (hard to impossible to script such a
 self-deploying contract on-chain). (TODO: document better).
 
-When creating the multisig, you must set the required weight to pass a vote
-as well as the max/default voting period. (TODO: allow more threshold types)
+When creating the multisig, set the yes threshold and the maximum voting
+period. Field `reject_threshold` sets the absolute no weight. It defaults to
+the yes weight for an absolute-count threshold. Supply it explicitly for a
+percentage or quorum threshold.
 
 ### Execution Process
 
@@ -229,11 +237,12 @@ an expiration time for the voting process, or it defaults to the limit
 provided when creating the contract (so proposals can be closed after several
 days).
 
-Before the proposal has expired, any voter with non-zero weight can add or
-replace their vote. Replacing a vote updates the proposal tally and may move a
-proposal between "Open", "Passed", and "Rejected" while it is still active. If
-enough "Yes" votes were submitted before the proposal expiration date, the
-status is set to "Passed".
+Before expiry, replacing a vote can move a proposal between Open and Passed.
+The proposal becomes Rejected as soon as its no weight reaches the no
+threshold, even if it also meets the yes threshold. Rejected and Executed are
+final. After expiry, a Passed proposal can still receive no votes. It becomes
+Rejected if a late vote reaches the no threshold or removes enough yes weight
+to lose its Passed status.
 
 Once a proposal is "Passed", anyone may submit an "Execute" message. This will
 trigger the proposal to send all stored messages from the proposal and update

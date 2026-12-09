@@ -339,12 +339,10 @@ pub fn exec_close(
     proposal_id: u64,
 ) -> Result<Response<Empty>, ContractError> {
     let mut prop = PROPOSALS.load(deps.storage, proposal_id)?;
-    if [Status::Executed, Status::Rejected, Status::Passed]
-        .contains(&prop.status)
-    {
+    if matches!(prop.status, Status::Executed | Status::Rejected) {
         return Err(ContractError::WrongCloseStatus {});
     }
-    // A quorum proposal can pass at expiry while its stored status is Open.
+    // Expiry or migration can change the effective status without updating storage.
     let reject_threshold = REJECT_THRESHOLD.load(deps.storage)?;
     if prop.current_status(&env.block, Some(reject_threshold)) == Status::Passed
     {

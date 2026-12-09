@@ -2728,3 +2728,59 @@ fn migration_checks_state_before_writing() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn close_refunds_legacy_passed_proposal_rejected_by_migration() -> TestResult {
+    use cosmwasm_std::testing::{mock_dependencies, mock_env, mock_info};
+    use cw20::Denom;
+    use cw3::{DepositInfo, Proposal, Votes};
+    use cw3_fixed_multisig::state::PROPOSALS;
+
+    use crate::state::REJECT_THRESHOLD;
+
+    let mut deps = mock_dependencies();
+    let env = mock_env();
+    let proposal = Proposal {
+        title: "Legacy proposal".into(),
+        description: "Passed before the no threshold was set".into(),
+        start_height: env.block.height - 2,
+        expires: Expiration::AtHeight(env.block.height - 1),
+        msgs: vec![],
+        status: Status::Passed,
+        threshold: Threshold::AbsoluteCount { weight: 3 },
+        total_weight: 7,
+        votes: Votes {
+            yes: 3,
+            no: 3,
+            abstain: 0,
+            veto: 0,
+        },
+        proposer: Addr::unchecked(VOTER1),
+        deposit: Some(DepositInfo {
+            denom: Denom::Native("TOKEN".into()),
+            amount: Uint128::new(10),
+            refund_failed_proposals: true,
+        }),
+    };
+    PROPOSALS.save(deps.as_mut().storage, 1, &proposal)?;
+    REJECT_THRESHOLD.save(deps.as_mut().storage, &3)?;
+
+    let sender = mock_info(VOTER2, &[]);
+    let response = exec_close(deps.as_mut(), env.clone(), sender.clone(), 1)?;
+    assert_eq!(
+        response.messages[0].msg,
+        CosmosMsg::Bank(BankMsg::Send {
+            to_address: VOTER1.into(),
+            amount: coins(10, "TOKEN")
+        }),
+    );
+    assert_eq!(
+        PROPOSALS.load(deps.as_ref().storage, 1)?.status,
+        Status::Rejected
+    );
+    assert_eq!(
+        exec_close(deps.as_mut(), env, sender, 1).unwrap_err(),
+        ContractError::WrongCloseStatus {},
+    );
+    Ok(())
+}
