@@ -4,19 +4,16 @@ use cosmwasm_std::{
     MessageInfo, Response, StdError, StdResult, Storage,
 };
 
-const NAMESPACE: &[u8] = b"sai-wasm/v1/namespace";
-const FORWARD: u8 = 1;
-const REVERSE: u8 = 2;
+const WASM_TO_20: u8 = 1;
+const ALIAS_20_TO_WASM: u8 = 2;
 
 #[cw_serde]
-pub struct InstantiateMsg {
-    pub namespace: HexBinary,
-}
+pub struct InstantiateMsg {}
 
 #[cw_serde]
 pub enum SudoMsg {
     Bind {
-        wasm_address: HexBinary,
+        wasm_addr: HexBinary,
         alias: HexBinary,
         counter: u64,
     },
@@ -24,7 +21,7 @@ pub enum SudoMsg {
 
 #[cw_serde]
 pub enum QueryMsg {
-    Forward { wasm_address: HexBinary },
+    Forward { wasm_addr: HexBinary },
     Reverse { alias: HexBinary },
 }
 
@@ -36,29 +33,24 @@ pub struct Binding {
 
 #[entry_point]
 pub fn instantiate(
-    deps: DepsMut,
+    _: DepsMut,
     _: Env,
     _: MessageInfo,
-    msg: InstantiateMsg,
+    _: InstantiateMsg,
 ) -> StdResult<Response> {
-    let namespace = msg.namespace.as_slice();
-    if namespace.len() != 32 || namespace.iter().all(|byte| *byte == 0) {
-        return Err(StdError::generic_err("invalid EVM chain namespace"));
-    }
-    deps.storage.set(NAMESPACE, namespace);
     Ok(Response::new())
 }
 
 #[entry_point]
 pub fn sudo(deps: DepsMut, _: Env, msg: SudoMsg) -> StdResult<Response> {
     let SudoMsg::Bind {
-        wasm_address,
+        wasm_addr,
         alias,
         counter,
     } = msg;
 
-    let forward = key::<33>(FORWARD, wasm_address.as_slice())?;
-    let reverse = key::<21>(REVERSE, alias.as_slice())?;
+    let forward = key::<33>(WASM_TO_20, wasm_addr.as_slice())?;
+    let reverse = key::<21>(ALIAS_20_TO_WASM, alias.as_slice())?;
     if alias.as_slice().iter().all(|byte| *byte == 0) {
         return Err(StdError::generic_err("zero alias"));
     }
@@ -70,7 +62,7 @@ pub fn sudo(deps: DepsMut, _: Env, msg: SudoMsg) -> StdResult<Response> {
     match (deps.storage.get(&forward), deps.storage.get(&reverse)) {
         (Some(existing), Some(owner))
             if existing == record
-                && owner.as_slice() == wasm_address.as_slice() =>
+                && owner.as_slice() == wasm_addr.as_slice() =>
         {
             return Ok(Response::new());
         }
@@ -78,9 +70,9 @@ pub fn sudo(deps: DepsMut, _: Env, msg: SudoMsg) -> StdResult<Response> {
         _ => return Err(StdError::generic_err("alias binding already exists")),
     }
     deps.storage.set(&forward, &record);
-    deps.storage.set(&reverse, wasm_address.as_slice());
+    deps.storage.set(&reverse, wasm_addr.as_slice());
     Ok(Response::new()
-        .add_attribute("wasm_address", wasm_address.to_hex())
+        .add_attribute("wasm_addr", wasm_addr.to_hex())
         .add_attribute("evm_alias", alias.to_hex())
         .add_attribute("counter", counter.to_string()))
 }
@@ -88,12 +80,11 @@ pub fn sudo(deps: DepsMut, _: Env, msg: SudoMsg) -> StdResult<Response> {
 #[entry_point]
 pub fn query(deps: Deps, _: Env, msg: QueryMsg) -> StdResult<Binary> {
     match msg {
-        QueryMsg::Forward { wasm_address } => to_json_binary(&query_forward(
-            deps.storage,
-            wasm_address.as_slice(),
-        )?),
+        QueryMsg::Forward { wasm_addr } => {
+            to_json_binary(&query_forward(deps.storage, wasm_addr.as_slice())?)
+        }
         QueryMsg::Reverse { alias } => {
-            let key = key::<21>(REVERSE, alias.as_slice())?;
+            let key = key::<21>(ALIAS_20_TO_WASM, alias.as_slice())?;
             to_json_binary(&deps.storage.get(&key).map(HexBinary::from))
         }
     }
@@ -112,7 +103,7 @@ fn query_forward(
     storage: &dyn Storage,
     address: &[u8],
 ) -> StdResult<Option<Binding>> {
-    let key = key::<33>(FORWARD, address)?;
+    let key = key::<33>(WASM_TO_20, address)?;
     let Some(record) = storage.get(&key) else {
         return Ok(None);
     };
@@ -143,7 +134,7 @@ mod tests {
             deps,
             mock_env(),
             SudoMsg::Bind {
-                wasm_address: vec![wasm; 32].into(),
+                wasm_addr: vec![wasm; 32].into(),
                 alias: vec![evm; 20].into(),
                 counter,
             },
@@ -158,7 +149,7 @@ mod tests {
         let mut want = vec![7; 20];
         want.extend_from_slice(&9u64.to_be_bytes());
         assert_eq!(
-            deps.storage.get(&key::<33>(FORWARD, &[4; 32]).unwrap()),
+            deps.storage.get(&key::<33>(WASM_TO_20, &[4; 32]).unwrap()),
             Some(want)
         );
         let res = query(

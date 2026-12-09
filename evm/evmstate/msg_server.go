@@ -107,7 +107,7 @@ func (k *Keeper) EthereumTx(
 		stage = "core_tx_to_msg"
 		return nil, sdkioerrors.Wrap(err, "failed to convert ethereum transaction as core message")
 	}
-	sender, err := k.ResolveBankRecipient(sdb.Ctx(), sdk.AccAddress(evmMsg.From.Bytes()))
+	sender, err := k.ResolveBankAddr(sdb.Ctx(), sdk.AccAddress(evmMsg.From.Bytes()))
 	if err != nil {
 		return nil, err
 	}
@@ -726,7 +726,7 @@ func (k *Keeper) ConvertCoinToEvm(
 
 	recipient := msg.ToEthAddr.Address
 	if msg.ToWasmAddr != "" {
-		recipient, err = k.ResolveEVMRecipient(sdb.Ctx(), sdk.MustAccAddressFromBech32(msg.ToWasmAddr))
+		recipient, err = k.ResolveEVMAddr(sdb.Ctx(), sdk.MustAccAddressFromBech32(msg.ToWasmAddr))
 		if err != nil {
 			return nil, err
 		}
@@ -784,11 +784,11 @@ func (k *Keeper) ConvertEvmToCoin(
 		}
 	}()
 
-	senderAddrs.Eth, err = k.ResolveEVMRecipient(sdb.Ctx(), senderAddrs.Bech32)
+	senderAddrs.Eth, err = k.ResolveEVMAddr(sdb.Ctx(), senderAddrs.Bech32)
 	if err != nil {
 		return nil, err
 	}
-	toAddrs.Bech32, err = k.ResolveBankRecipient(sdb.Ctx(), toAddrs.Bech32)
+	toAddrs.Bech32, err = k.ResolveBankAddr(sdb.Ctx(), toAddrs.Bech32)
 	if err != nil {
 		return nil, err
 	}

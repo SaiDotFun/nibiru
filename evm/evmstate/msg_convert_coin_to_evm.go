@@ -52,7 +52,7 @@ func (k *Keeper) convertCoinToEvmForWNIBI(
 		return
 	}
 
-	senderEthAddr, err := k.ResolveEVMRecipient(sdb.Ctx(), senderBech32)
+	senderEthAddr, err := k.ResolveEVMAddr(sdb.Ctx(), senderBech32)
 	if err != nil {
 		return nil, err
 	}

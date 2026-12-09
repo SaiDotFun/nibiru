@@ -3909,7 +3909,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "wasm-alias-registry"
+name = "wasm-20-registry"
 version = "0.1.0"
 dependencies = [
  "cosmwasm-schema",

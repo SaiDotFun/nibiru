@@ -423,18 +423,18 @@ impl Name for eth::evm::MsgConvertEvmToCoin {
     const PACKAGE: &'static str = PACKAGE_EVM;
 }
 
-impl Name for eth::evm::MsgRegisterWasmAlias {
-    const NAME: &'static str = "MsgRegisterWasmAlias";
+impl Name for eth::evm::MsgRegisterWasm20Alias {
+    const NAME: &'static str = "MsgRegisterWasm20Alias";
     const PACKAGE: &'static str = PACKAGE_EVM;
 }
 
-impl Name for eth::evm::MsgTransferWasmAliasErc20 {
-    const NAME: &'static str = "MsgTransferWasmAliasERC20";
+impl Name for eth::evm::MsgWasm20TransferErc20 {
+    const NAME: &'static str = "MsgWasm20TransferERC20";
     const PACKAGE: &'static str = PACKAGE_EVM;
 }
 
-impl Name for eth::evm::MsgApproveWasmAliasErc20 {
-    const NAME: &'static str = "MsgApproveWasmAliasERC20";
+impl Name for eth::evm::MsgWasm20ApproveErc20 {
+    const NAME: &'static str = "MsgWasm20ApproveERC20";
     const PACKAGE: &'static str = PACKAGE_EVM;
 }
 

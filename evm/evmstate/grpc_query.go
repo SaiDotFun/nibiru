@@ -56,13 +56,13 @@ func (k Keeper) EthAccount(
 	}
 	ctx := sdk.UnwrapSDKContext(goCtx)
 
-	bankAddr, err := k.ResolveBankRecipient(ctx, addrBech32)
+	bankAddr, err := k.ResolveBankAddr(ctx, addrBech32)
 	if err != nil {
 		return nil, err
 	}
 	balWei := k.Bank.GetWeiBalance(ctx, bankAddr)
-	addrEth, err := k.ResolveEVMRecipient(ctx, addrBech32)
-	if err != nil && !errors.Is(err, ErrWasmAliasNotRegistered) {
+	addrEth, err := k.ResolveEVMAddr(ctx, addrBech32)
+	if err != nil && !errors.Is(err, ErrWasm20AliasNotRegistered) {
 		return nil, err
 	}
 
@@ -148,7 +148,7 @@ func (k Keeper) Balance(
 		return nil, err
 	}
 	ctx := sdk.UnwrapSDKContext(goCtx)
-	bankAddr, err := k.ResolveBankRecipient(ctx, addrBech32)
+	bankAddr, err := k.ResolveBankAddr(ctx, addrBech32)
 	if err != nil {
 		return nil, err
 	}
@@ -160,9 +160,9 @@ func (k Keeper) Balance(
 	}
 
 	token := k.resolveBalanceToken(ctx, req.Token)
-	addrEVM, err := k.ResolveEVMRecipient(ctx, addrBech32)
+	addrEVM, err := k.ResolveEVMAddr(ctx, addrBech32)
 	hasEVMAddress := err == nil
-	if err != nil && !errors.Is(err, ErrWasmAliasNotRegistered) {
+	if err != nil && !errors.Is(err, ErrWasm20AliasNotRegistered) {
 		return nil, err
 	}
 
