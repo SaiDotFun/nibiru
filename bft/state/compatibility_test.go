@@ -8,6 +8,7 @@ import (
 	cmtcrypto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/crypto"
 	cmtproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 	sm "github.com/NibiruChain/nibiru/v2/bft/state"
+	"github.com/NibiruChain/nibiru/v2/bft/state/eventsearch"
 	dbm "github.com/cometbft/cometbft-db"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
@@ -278,4 +279,55 @@ func newLegacyABCIResponsesWithNullFields() cmtstate.LegacyABCIResponses {
 		},
 	}
 	return legacyABCIResponses
+}
+
+func TestEventSearchAcrossABCIResponseFormats(t *testing.T) {
+	stateDB := dbm.NewMemDB()
+	stateStore := sm.NewStore(stateDB, sm.StoreOptions{})
+	t.Cleanup(func() { require.NoError(t, stateStore.Close()) })
+	index := eventsearch.New(dbm.NewMemDB())
+	t.Cleanup(func() { require.NoError(t, index.Close()) })
+
+	legacy := newLegacyABCIResponses()
+	// Older applications could emit their own mode attribute. The loader's
+	// appended phase marker must not replace it in the search result.
+	legacy.BeginBlock.Events[0].Attributes = append(legacy.BeginBlock.Events[0].Attributes,
+		abci.EventAttribute{Key: "mode", Value: "application", Index: true})
+	oldStore := NewMultiStore(stateDB, sm.StoreOptions{}, stateStore)
+	require.NoError(t, oldStore.SaveABCIResponses(10, &legacy))
+
+	native := &abci.ResponseFinalizeBlock{
+		AppHash: []byte{1},
+		Events: []abci.Event{
+			{Type: "v2_begin", Attributes: []abci.EventAttribute{{Key: "mode", Value: "BeginBlock"}}},
+			{Type: "v2_end", Attributes: []abci.EventAttribute{{Key: "mode", Value: "EndBlock"}}},
+		},
+		TxResults: []*abci.ExecTxResult{{Events: []abci.Event{{Type: "v2_tx"}}}},
+	}
+	require.NoError(t, stateStore.SaveFinalizeBlockResponse(11, native))
+
+	for height := int64(10); height <= 11; height++ {
+		response, err := stateStore.LoadFinalizeBlockResponse(height)
+		require.NoError(t, err)
+		require.NoError(t, index.IndexBlock(height, nil, response))
+	}
+
+	page, err := index.Search(t.Context(), eventsearch.Filter{}, "", 20)
+	require.NoError(t, err)
+	require.Equal(t, []eventsearch.HeightRange{{MinHeight: 10, MaxHeight: 11}}, page.Coverage)
+	require.Len(t, page.Events, 6)
+	for i, want := range []struct{ phase, typ string }{
+		{eventsearch.PhaseBeginBlock, "begin_block_event"},
+		{eventsearch.PhaseTx, "deliver_tx_event"},
+		{eventsearch.PhaseEndBlock, "end_block_event"},
+		{eventsearch.PhaseBeginBlock, "v2_begin"},
+		{eventsearch.PhaseTx, "v2_tx"},
+		{eventsearch.PhaseEndBlock, "v2_end"},
+	} {
+		require.Equal(t, want.phase, page.Events[i].Phase)
+		require.Equal(t, want.typ, page.Events[i].Type)
+		require.Zero(t, page.Events[i].EventIndex)
+	}
+	require.Equal(t, legacy.BeginBlock.Events[0].Attributes, page.Events[0].Attributes)
+	require.Empty(t, page.Events[3].Attributes)
 }
