@@ -723,11 +723,18 @@ func TestFinalizeBlockValidatorUpdatesResultingInEmptySet(t *testing.T) {
 		DiscardABCIResponses: false,
 	})
 	blockStore := store.NewBlockStore(dbm.NewMemDB())
+	mp := &mpmocks.Mempool{}
+	mock.InOrder(
+		mp.On("Lock").Return().Once(),
+		mp.On("FlushAppConn").Return(nil).Once(),
+		mp.On("Unlock").Return().Once(),
+	)
+	t.Cleanup(func() { mp.AssertExpectations(t) })
 	blockExec := sm.NewBlockExecutor(
 		stateStore,
 		log.TestingLogger(),
 		proxyApp.Consensus(),
-		new(mpmocks.Mempool),
+		mp,
 		sm.EmptyEvidencePool{},
 		blockStore,
 	)
