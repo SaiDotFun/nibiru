@@ -14,7 +14,6 @@ import (
 	gethcore "github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
 
-	"github.com/NibiruChain/nibiru/v2/eth"
 	"github.com/NibiruChain/nibiru/v2/evm"
 	"github.com/NibiruChain/nibiru/v2/evm/embeds"
 )
@@ -23,6 +22,7 @@ func (k *Keeper) convertCoinToEvmForWNIBI(
 	sdb *SDB,
 	msg *evm.MsgConvertCoinToEvm,
 	senderBech32 sdk.AccAddress,
+	recipient gethcommon.Address,
 ) (resp *evm.MsgConvertCoinToEvmResponse, err error) {
 	balMicronibi := k.Bank.GetBalance(sdb.Ctx(), senderBech32, msg.BankCoin.Denom)
 	if balMicronibi.IsLT(msg.BankCoin) {
@@ -37,8 +37,6 @@ func (k *Keeper) convertCoinToEvmForWNIBI(
 		// If it is, convert NIBI -> WNIBI (Bank Coin -> ERC20)
 		evmParams = k.GetParams(sdb.Ctx())
 
-		senderEthAddr = eth.NibiruAddrToEthAddr(senderBech32)
-
 		// ERC20 contract taken to be WNIBI.sol
 		erc20 = evmParams.CanonicalWnibi
 
@@ -52,6 +50,11 @@ func (k *Keeper) convertCoinToEvmForWNIBI(
 	if sdb.GetCodeSize(erc20.Address) == 0 {
 		err = fmt.Errorf("ConvertCoinToEvm: %s: canonical WNIBI %s", evm.ErrCanonicalWnibi, erc20.Hex())
 		return
+	}
+
+	senderEthAddr, err := k.ResolveEVMRecipient(sdb.Ctx(), senderBech32)
+	if err != nil {
+		return nil, err
 	}
 
 	depositWei := evm.NativeToWei(
@@ -126,12 +129,12 @@ func (k *Keeper) convertCoinToEvmForWNIBI(
 	// STEP 2: Sender transfers WNIBI to intended recipient
 	// -------------------------------------------------------------------------
 	balIncrease, evmResp, err := k.ERC20().Transfer(
-		erc20.Address,         /*erc20Contract*/
-		senderEthAddr,         /*sender*/
-		msg.ToEthAddr.Address, /*recipient*/
-		depositWei,            /*amount*/
-		sdb.Ctx(),             /*ctx*/
-		evmObj,                /*evmObj*/
+		erc20.Address, /*erc20Contract*/
+		senderEthAddr, /*sender*/
+		recipient,     /*recipient*/
+		depositWei,    /*amount*/
+		sdb.Ctx(),     /*ctx*/
+		evmObj,        /*evmObj*/
 	)
 	if err != nil {
 		return resp, fmt.Errorf("failed to convert WNIBI to NIBI: %w", err)
@@ -144,7 +147,7 @@ func (k *Keeper) convertCoinToEvmForWNIBI(
 			depositWei,
 			balIncrease,
 			senderEthAddr,
-			msg.ToEthAddr.Hex(),
+			recipient.Hex(),
 		)
 		return
 	}
@@ -153,7 +156,7 @@ func (k *Keeper) convertCoinToEvmForWNIBI(
 	_ = sdb.Ctx().EventManager().EmitTypedEvent(&evm.EventConvertCoinToEvm{
 		Sender:               senderBech32.String(),
 		Erc20ContractAddress: erc20.Hex(),
-		ToEthAddr:            msg.ToEthAddr.Hex(),
+		ToEthAddr:            recipient.Hex(),
 		BankCoin:             msg.BankCoin,
 		EvmLogs:              evm.LogsToLogLite(evmLogs),
 	})

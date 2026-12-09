@@ -43,10 +43,11 @@ type Keeper struct {
 	// this should be the x/gov module account.
 	authority sdk.AccAddress
 
-	Bank          *NibiruBankKeeper
-	accountKeeper evm.AccountKeeper
-	stakingKeeper evm.StakingKeeper
-	SudoKeeper    evm.SudoKeeper
+	Bank             *NibiruBankKeeper
+	accountKeeper    evm.AccountKeeper
+	stakingKeeper    evm.StakingKeeper
+	SudoKeeper       evm.SudoKeeper
+	wasmAliasStorage WasmAliasStorage
 
 	// tracer: Configures the output type for a geth `vm.EVMLogger`. Tracer types
 	// include "access_list", "json", "struct", and "markdown". If any other
@@ -102,8 +103,7 @@ func NewKeeper(
 // "github.com/NibiruChain/nibiru/v2/evm/evmante": Load account's balance of gas
 // tokens for EVM execution in EVM denom units.
 func (k *Keeper) GetWeiBalance(ctx sdk.Context, addr gethcommon.Address) (balance *uint256.Int) {
-	nibiruAddr := sdk.AccAddress(addr.Bytes())
-	return k.Bank.GetWeiBalance(ctx, nibiruAddr)
+	return k.Bank.GetWeiBalance(ctx, k.evmBalanceAccount(ctx, addr))
 }
 
 func (k Keeper) EthChainID(ctx sdk.Context) *big.Int {

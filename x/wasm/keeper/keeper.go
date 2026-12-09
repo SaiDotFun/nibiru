@@ -99,6 +99,7 @@ type Keeper struct {
 	// propagate gov authZ to sub-messages
 	propagateGovAuthorization    map[types.AuthorizationPolicyAction]struct{}
 	wasmBlockHooksContractSource types.WasmBlockHooksContractSource
+	onInstantiateAlias           func(sdk.Context, sdk.AccAddress) error
 	wasmDeployerGuard            *wasmDeployerGuard
 
 	// the address capable of executing a MsgUpdateParams message. Typically, this
@@ -362,6 +363,11 @@ func (k Keeper) instantiate(
 	k.addToContractCreatorSecondaryIndex(ctx, creator, historyEntry.Updated, contractAddress)
 	k.appendToContractHistory(ctx, contractAddress, historyEntry)
 	k.storeContractInfo(ctx, contractAddress, &contractInfo)
+	if k.onInstantiateAlias != nil {
+		if err := k.onInstantiateAlias(ctx, contractAddress); err != nil {
+			return nil, nil, sdkioerrors.Wrap(err, "register Wasm alias")
+		}
+	}
 
 	ctx.EventManager().EmitEvent(sdk.NewEvent(
 		types.EventTypeInstantiate,

@@ -625,7 +625,15 @@ func (m *MsgConvertCoinToEvm) ValidateBasic() error {
 	if _, err := sdk.AccAddressFromBech32(m.Sender); err != nil {
 		return fmt.Errorf("error in MsgConvertCoinToEvm: invalid sender addr: %w", err)
 	}
-	if m.ToEthAddr.String() == "" || m.ToEthAddr.Size() == 0 {
+	if m.ToWasmAddr != "" {
+		addr, err := sdk.AccAddressFromBech32(m.ToWasmAddr)
+		if err != nil || len(addr) != 32 {
+			return fmt.Errorf("error in MsgConvertCoinToEvm: invalid to_wasm_addr")
+		}
+		if m.ToEthAddr.Address != (gethcommon.Address{}) {
+			return fmt.Errorf("error in MsgConvertCoinToEvm: multiple recipients")
+		}
+	} else if m.ToEthAddr.String() == "" || m.ToEthAddr.Size() == 0 {
 		return fmt.Errorf("error in MsgConvertCoinToEvm: empty to_eth_addr")
 	}
 	if err := m.BankCoin.Validate(); err != nil {
@@ -666,7 +674,9 @@ func (m *MsgConvertEvmToCoin) Validate() (
 		return
 	}
 	sender.Bech32 = senderBech32
-	sender.Eth = eth.NibiruAddrToEthAddr(senderBech32)
+	if len(senderBech32) == 20 {
+		sender.Eth = gethcommon.Address(senderBech32)
+	}
 
 	ethAddr, err := eth.NewEIP55AddrFromStr(m.ToAddr)
 	if err == nil {
@@ -680,7 +690,9 @@ func (m *MsgConvertEvmToCoin) Validate() (
 			err = fmt.Errorf("invalid bech32 or hex address: to_addr=\"%s\": %w", m.ToAddr, err)
 			return
 		}
-		toAddr.Eth = eth.NibiruAddrToEthAddr(toAddr.Bech32)
+		if len(toAddr.Bech32) == 20 {
+			toAddr.Eth = gethcommon.Address(toAddr.Bech32)
+		}
 	}
 
 	if (m.Erc20Addr.Address == gethcommon.Address{}) {

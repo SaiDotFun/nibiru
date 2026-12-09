@@ -1,6 +1,7 @@
 package app
 
 import (
+	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"path/filepath"
 	"strings"
 
@@ -292,10 +293,16 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 		append(
 			GetWasmOpts(*app, appOpts, wmha),
 			wasmkeeper.WithWasmEngine(wasmVM),
+			wasmkeeper.WithAliasRegistration(func(ctx sdk.Context, address sdk.AccAddress) error {
+				_, err := app.EvmKeeper.BindWasmAlias(ctx, address)
+				return err
+			}),
 			// Guard uploads and migrations at the shared keeper boundary.
 			wasmkeeper.WithWasmDeployerGuard(appconst.SDK_CHAIN_ID_MAINNET, app.SudoKeeper),
 		)...,
 	)
+
+	app.EvmKeeper.SetWasmAliasStorage(&app.WasmKeeper)
 
 	app.WasmClientKeeper = ibcwasmkeeper.NewKeeperWithVM(
 		app.appCodec,

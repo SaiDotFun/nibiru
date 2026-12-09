@@ -3,6 +3,7 @@ package evmstate
 // Copyright (c) 2023-2024 Nibi, Inc.
 
 import (
+	"bytes"
 	"fmt"
 	"math/big"
 
@@ -138,6 +139,11 @@ func (k Keeper) SetParams(ctx sdk.Context, params evm.Params) (err error) {
 	pluginAddrByName, pluginNames, err := evm.WasmPluginAddrsByName(params.WasmPlugins)
 	if err != nil {
 		return err
+	}
+
+	aliasRegistry, err := k.EvmState.WasmPlugins.Get(ctx, evm.WasmPluginNameAliasRegistry)
+	if err == nil && !bytes.Equal(aliasRegistry, pluginAddrByName[evm.WasmPluginNameAliasRegistry]) {
+		return fmt.Errorf("Wasm alias registry address cannot change after activation")
 	}
 
 	for _, name := range k.EvmState.WasmPlugins.Iterate(ctx, collections.Range[string]{}).Keys() {

@@ -1,11 +1,17 @@
 use cosmwasm_schema::cw_serde;
 use cosmwasm_std::{
-    entry_point, to_json_binary, Binary, Deps, DepsMut, Empty, Env, HexBinary,
+    entry_point, to_json_binary, Binary, Deps, DepsMut, Env, HexBinary,
     MessageInfo, Response, StdError, StdResult, Storage,
 };
 
+const NAMESPACE: &[u8] = b"sai-wasm/v1/namespace";
 const FORWARD: u8 = 1;
 const REVERSE: u8 = 2;
+
+#[cw_serde]
+pub struct InstantiateMsg {
+    pub namespace: HexBinary,
+}
 
 #[cw_serde]
 pub enum SudoMsg {
@@ -30,11 +36,16 @@ pub struct Binding {
 
 #[entry_point]
 pub fn instantiate(
-    _: DepsMut,
+    deps: DepsMut,
     _: Env,
     _: MessageInfo,
-    _: Empty,
+    msg: InstantiateMsg,
 ) -> StdResult<Response> {
+    let namespace = msg.namespace.as_slice();
+    if namespace.len() != 32 || namespace.iter().all(|byte| *byte == 0) {
+        return Err(StdError::generic_err("invalid EVM chain namespace"));
+    }
+    deps.storage.set(NAMESPACE, namespace);
     Ok(Response::new())
 }
 

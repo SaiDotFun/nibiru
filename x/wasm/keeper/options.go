@@ -2,6 +2,7 @@ package keeper
 
 import (
 	"fmt"
+	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"reflect"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -22,6 +23,11 @@ type postOptsFn func(*Keeper)
 
 func (f postOptsFn) apply(keeper *Keeper) {
 	f(keeper)
+}
+
+// WithAliasRegistration binds a contract after its metadata is stored and before submessages run.
+func WithAliasRegistration(register func(sdk.Context, sdk.AccAddress) error) Option {
+	return optsFn(func(k *Keeper) { k.onInstantiateAlias = register })
 }
 
 // WithWasmEngine is an optional constructor parameter to replace the default wasmVM engine with the

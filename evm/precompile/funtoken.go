@@ -218,9 +218,14 @@ func (p precompileFunToken) sendToBank(
 	}
 
 	// The "to" argument must be a valid nibi or EVM address
-	toAddr, err := parseToAddr(to)
+	toAddr, err := evm.ParseRecipient(to)
 	if err != nil {
 		return nil, fmt.Errorf("recipient address invalid (%s): %w", to, err)
+	}
+
+	toBech32, err := p.evmKeeper.ResolveBankRecipient(ctx, toAddr)
+	if err != nil {
+		return nil, err
 	}
 
 	// ERC20 must have a FunToken mapping with the Bank Coin.
@@ -289,7 +294,7 @@ func (p precompileFunToken) sendToBank(
 	err = p.evmKeeper.Bank.SendCoinsFromModuleToAccount(
 		ctx,
 		evm.ModuleName,
-		eth.EthAddrToNibiruAddr(toAddr),
+		toBech32,
 		sdk.NewCoins(coinToSend),
 	)
 	if err != nil {
@@ -629,9 +634,14 @@ func (p precompileFunToken) sendToEvm(
 	}
 
 	// parse the `to` argument as hex or bech32 address
-	toEthAddr, err := parseToAddr(toStr)
+	toAddr, err := evm.ParseRecipient(toStr)
 	if err != nil {
 		return nil, fmt.Errorf("recipient address invalid: %w", err)
+	}
+
+	toEthAddr, err := p.evmKeeper.ResolveEVMRecipient(ctx, toAddr)
+	if err != nil {
+		return nil, err
 	}
 
 	// 1) remove (burn or escrow) the bank coin from caller
@@ -735,20 +745,6 @@ func parseArgsSendToEvm(args []any) (bankDenom string, amount *big.Int, to strin
 }
 
 // parse a user-specified address "toStr" that might be bech32 or hex
-func parseToAddr(toStr string) (gethcommon.Address, error) {
-	// check if bech32 or hex
-	if err := eth.ValidateAddress(toStr); err == nil {
-		// hex address
-		return gethcommon.HexToAddress(toStr), nil
-	}
-	// else try bech32
-	nibAddr, e := sdk.AccAddressFromBech32(toStr)
-	if e != nil {
-		return gethcommon.Address{}, fmt.Errorf("invalid bech32 or hex address: %w", e)
-	}
-	return eth.NibiruAddrToEthAddr(nibAddr), nil
-}
-
 func (p precompileFunToken) bankMsgSend(
 	startResult OnRunStartResult,
 	caller gethcommon.Address,
@@ -769,12 +765,15 @@ func (p precompileFunToken) bankMsgSend(
 	}
 
 	// parse toStr (bech32 or hex)
-	toEthAddr, e := parseToAddr(toStr)
+	toAddr, e := evm.ParseRecipient(toStr)
 	if e != nil {
 		return nil, e
 	}
 	fromBech32 := eth.EthAddrToNibiruAddr(caller)
-	toBech32 := eth.EthAddrToNibiruAddr(toEthAddr)
+	toBech32, e := p.evmKeeper.ResolveBankRecipient(ctx, toAddr)
+	if e != nil {
+		return nil, e
+	}
 
 	// do the bank send
 	coin := sdk.NewCoins(sdk.NewCoin(denom, sdkmath.NewIntFromBigInt(amount)))

@@ -36,6 +36,9 @@ service Msg {
   // ConvertEvmToCoin: Sends an ERC20 token with a valid "FunToken" mapping to
   // the given recipient address as a bank coin.
   rpc ConvertEvmToCoin(MsgConvertEvmToCoin) returns (MsgConvertEvmToCoinResponse);
+  rpc RegisterWasmAlias(MsgRegisterWasmAlias) returns (MsgRegisterWasmAliasResponse);
+  rpc TransferWasmAliasERC20(MsgTransferWasmAliasERC20) returns (MsgWasmAliasERC20Response);
+  rpc ApproveWasmAliasERC20(MsgApproveWasmAliasERC20) returns (MsgWasmAliasERC20Response);
 }
 
 // MsgEthereumTx encapsulates an Ethereum transaction as an SDK message.
@@ -286,6 +289,8 @@ message MsgConvertCoinToEvm {
   // Bank Coin to get converted to ERC20
   cosmos.base.v1beta1.Coin bank_coin = 3
       [(gogoproto.moretags) = "yaml:\"bank_coin\"", (gogoproto.nullable) = false];
+  // The registered Wasm recipient. Supply this field or to_eth_addr.
+  string to_wasm_addr = 4;
 }
 message MsgConvertCoinToEvmResponse {}
 
@@ -308,13 +313,30 @@ message MsgConvertEvmToCoin {
 
   // Recipient address for the bank coins in Ethereum hexadecimal or
   // nibi-prefixed Bech32 format.
-  //
-  // Currently, accounts corresponding to Wasm contracts cannot hold ERC20
-  // tokens because the function that maps between Bech32 and Eth hex addresses
-  // is not bijective for these types of accounts.
-  //
-  // See [bug(evm): nibid q evm account is not symmetric for wasm
-  // addresses](https://github.com/NibiruChain/nibiru/issues/2138)
   string to_addr = 4;
 }
 message MsgConvertEvmToCoinResponse {}
+
+message MsgRegisterWasmAlias {
+  string sender = 1;
+  string wasm_address = 2;
+}
+message MsgRegisterWasmAliasResponse {
+  string alias = 1;
+}
+
+message MsgTransferWasmAliasERC20 {
+  string sender = 1;
+  string token = 2;
+  string recipient = 3;
+  string amount = 4;
+}
+
+message MsgApproveWasmAliasERC20 {
+  string sender = 1;
+  string token = 2;
+  string spender = 3;
+  string amount = 4;
+}
+
+message MsgWasmAliasERC20Response {}
