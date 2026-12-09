@@ -114,6 +114,11 @@ func (ctx Context) queryABCI(req abci.RequestQuery) (abci.ResponseQuery, error) 
 }
 
 func sdkErrorToGRPCError(resp abci.ResponseQuery) error {
+	if resp.Codespace == sdkerrors.ErrBlockCommitPending.Codespace() &&
+		resp.Code == sdkerrors.ErrBlockCommitPending.ABCICode() {
+		return status.Error(codes.Aborted, sdkerrors.ErrBlockCommitPending.Error())
+	}
+
 	switch resp.Code {
 	case sdkerrors.ErrInvalidRequest.ABCICode():
 		return status.Error(codes.InvalidArgument, resp.Log)

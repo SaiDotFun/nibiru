@@ -499,12 +499,26 @@ func (c *Client) blockTxs(ctx context.Context, height *int64) (crgtypes.BlockTra
 		// wtf?
 		panic("block results transactions do now match block transactions")
 	}
+	var beginEvents, endEvents []abcitypes.Event
+	for _, event := range blockResults.FinalizeBlockEvents {
+		if n := len(event.Attributes); n > 0 && event.Attributes[n-1].Key == "mode" {
+			switch event.Attributes[n-1].Value {
+			case "BeginBlock":
+				event.Attributes = event.Attributes[:n-1]
+				beginEvents = append(beginEvents, event)
+				continue
+			case "EndBlock":
+				event.Attributes = event.Attributes[:n-1]
+			}
+		}
+		endEvents = append(endEvents, event)
+	}
 	// process begin and end block txs
 	beginBlockTx := &rosettatypes.Transaction{
 		TransactionIdentifier: &rosettatypes.TransactionIdentifier{Hash: c.converter.ToRosetta().BeginBlockTxHash(blockInfo.BlockID.Hash)},
 		Operations: AddOperationIndexes(
 			nil,
-			c.converter.ToRosetta().BalanceOps(StatusTxSuccess, blockResults.BeginBlockEvents),
+			c.converter.ToRosetta().BalanceOps(StatusTxSuccess, beginEvents),
 		),
 	}
 
@@ -512,7 +526,7 @@ func (c *Client) blockTxs(ctx context.Context, height *int64) (crgtypes.BlockTra
 		TransactionIdentifier: &rosettatypes.TransactionIdentifier{Hash: c.converter.ToRosetta().EndBlockTxHash(blockInfo.BlockID.Hash)},
 		Operations: AddOperationIndexes(
 			nil,
-			c.converter.ToRosetta().BalanceOps(StatusTxSuccess, blockResults.EndBlockEvents),
+			c.converter.ToRosetta().BalanceOps(StatusTxSuccess, endEvents),
 		),
 	}
 

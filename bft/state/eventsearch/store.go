@@ -14,7 +14,6 @@ import (
 	"github.com/google/orderedcode"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
-	tmstate "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/state"
 	"github.com/NibiruChain/nibiru/v2/bft/types"
 )
 
@@ -115,7 +114,7 @@ func (s *Store) readCoverage() ([]HeightRange, error) {
 // IndexBlock atomically persists the events and coverage for one height.
 // Repeated writes of a committed height are harmless. A retained response
 // without its block body still supplies event positions and attributes.
-func (s *Store) IndexBlock(height int64, block *types.Block, responses *tmstate.ABCIResponses) error {
+func (s *Store) IndexBlock(height int64, block *types.Block, responses *abci.ResponseFinalizeBlock) error {
 	if height <= 0 || responses == nil {
 		return fmt.Errorf("positive height and block results required")
 	}
@@ -123,11 +122,11 @@ func (s *Store) IndexBlock(height int64, block *types.Block, responses *tmstate.
 		if block.Height != height {
 			return fmt.Errorf("block height %d does not match event index height %d", block.Height, height)
 		}
-		if len(block.Data.Txs) != len(responses.DeliverTxs) {
+		if len(block.Data.Txs) != len(responses.TxResults) {
 			return fmt.Errorf("%w at height %d: %d transactions, %d results",
-				ErrPositionMismatch, height, len(block.Data.Txs), len(responses.DeliverTxs))
+				ErrPositionMismatch, height, len(block.Data.Txs), len(responses.TxResults))
 		}
-		for i, result := range responses.DeliverTxs {
+		for i, result := range responses.TxResults {
 			if result == nil {
 				return fmt.Errorf("%w at height %d: missing transaction result at position %d",
 					ErrPositionMismatch, height, i)
@@ -149,13 +148,14 @@ func (s *Store) IndexBlock(height int64, block *types.Block, responses *tmstate.
 
 	batch := s.db.NewBatch()
 	defer batch.Close()
+	beginEvents, endEvents := splitBlockEvents(responses.Events)
 	base := Event{Height: height, Phase: PhaseBeginBlock}
-	if err := indexEvents(batch, base, 0, responses.GetBeginBlock().GetEvents()); err != nil {
+	if err := indexEvents(batch, base, 0, beginEvents); err != nil {
 		return err
 	}
 
 	base.Phase = PhaseTx
-	for i, result := range responses.DeliverTxs {
+	for i, result := range responses.TxResults {
 		txIndex := uint32(i)
 		base.TxIndex = &txIndex
 		if block != nil {
@@ -167,7 +167,7 @@ func (s *Store) IndexBlock(height int64, block *types.Block, responses *tmstate.
 	}
 
 	base.Phase, base.TxIndex, base.TxHash = PhaseEndBlock, nil, ""
-	if err := indexEvents(batch, base, 2, responses.GetEndBlock().GetEvents()); err != nil {
+	if err := indexEvents(batch, base, 2, endEvents); err != nil {
 		return err
 	}
 
@@ -180,6 +180,29 @@ func (s *Store) IndexBlock(height int64, block *types.Block, responses *tmstate.
 		return err
 	}
 	return batch.WriteSync()
+}
+
+// FinalizeBlock puts begin and end events in one list. Nibiru and the
+// legacy response loader append the phase as the final attribute.
+func splitBlockEvents(events []abci.Event) (begin, end []abci.Event) {
+	for _, event := range events {
+		if n := len(event.Attributes); n > 0 {
+			mode := event.Attributes[n-1]
+			if mode.Key == "mode" {
+				switch mode.Value {
+				case "BeginBlock":
+					event.Attributes = event.Attributes[:n-1]
+					begin = append(begin, event)
+					continue
+				case "EndBlock":
+					event.Attributes = event.Attributes[:n-1]
+				}
+			}
+		}
+		// Other finalization events belong after the transaction results.
+		end = append(end, event)
+	}
+	return begin, end
 }
 
 func indexEvents(batch dbm.Batch, base Event, phase byte, events []abci.Event) error {

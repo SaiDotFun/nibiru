@@ -275,7 +275,7 @@ func TestUpgrade2_23_0USDCBeginBlockEvents(t *testing.T) {
 	height := f.deps.Ctx().BlockHeight() + 1
 	require.NoError(t, f.deps.App.UpgradeKeeper.ScheduleUpgrade(f.deps.Ctx(), upgradetypes.Plan{Name: upgrade.UpgradeName, Height: height}))
 	f.deps.SetCtx(f.deps.Ctx().WithBlockHeight(height).WithEventManager(sdk.NewEventManager()))
-	response := f.deps.App.BeginBlocker(f.deps.Ctx(), abci.RequestBeginBlock{Header: f.deps.Ctx().BlockHeader()})
+	response := f.deps.App.BeginBlocker(f.deps.Ctx(), sdk.RequestBeginBlock{Header: f.deps.Ctx().BlockHeader()})
 	report, err := upgrades.ReconstructUSDCMigration(response.Events)
 	require.NoError(t, err)
 	require.Equal(t, "88", report.Collected)
@@ -535,7 +535,7 @@ func TestUpgrade2_23_0KeepsConsensusStore(t *testing.T) {
 	runConsensusUpgrade2_23(t, nibiru, ctx)
 	require.Equal(t, pre, *nibiru.GetConsensusParams(ctx))
 
-	res := nibiru.EndBlock(abci.RequestEndBlock{Height: ctx.BlockHeight()})
+	res := nibiru.EndBlock(sdk.RequestEndBlock{Height: ctx.BlockHeight()})
 	require.Equal(t, pre, *res.ConsensusParamUpdates)
 	commitID := nibiru.Commit()
 	require.NotEmpty(t, commitID.Data)

@@ -145,6 +145,7 @@ func main() {
 		log.Fatalf("Generating code: %v", err)
 	}
 }
+
 func ignoreTestFiles(f fs.FileInfo) bool {
 	return !strings.Contains(f.Name(), "_test.go")
 }
@@ -154,7 +155,7 @@ func ignoreTestFiles(f fs.FileInfo) bool {
 // struct and builds a TemplateData using the data obtained from the abstract syntax tree.
 func ParseMetricsDir(dir string, structName string) (TemplateData, error) {
 	fs := token.NewFileSet()
-	d, err := parser.ParseDir(fs, dir, ignoreTestFiles, parser.ParseComments)
+	d, err := parser.ParseDir(fs, dir, ignoreTestFiles, parser.ParseComments) //nolint:staticcheck // metrics files use no build tags
 	if err != nil {
 		return TemplateData{}, err
 	}
@@ -210,9 +211,7 @@ func GenerateMetricsFile(w io.Writer, td TemplateData) error {
 }
 
 func findMetricsStruct(files map[string]*ast.File, structName string) (*ast.StructType, string, error) {
-	var (
-		st *ast.StructType
-	)
+	var st *ast.StructType
 	for _, file := range files {
 		mPkgName, err := extractMetricsPackageName(file.Imports)
 		if err != nil {

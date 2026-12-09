@@ -5,8 +5,9 @@ import (
 	"testing"
 	"time"
 
-	dbm "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
+
+	dbm "github.com/cometbft/cometbft-db"
 
 	"github.com/NibiruChain/nibiru/v2/bft/crypto"
 	"github.com/NibiruChain/nibiru/v2/bft/crypto/tmhash"
@@ -122,7 +123,7 @@ func TestRollbackHard(t *testing.T) {
 
 	currState := state.State{
 		Version: cmtstate.Version{
-			Consensus: block.Header.Version,
+			Consensus: block.Version,
 			Software:  version.TMCoreSemVer,
 		},
 		LastBlockHeight:                  block.Height,
@@ -179,7 +180,7 @@ func TestRollbackHard(t *testing.T) {
 
 	nextState := state.State{
 		Version: cmtstate.Version{
-			Consensus: block.Header.Version,
+			Consensus: block.Version,
 			Software:  version.TMCoreSemVer,
 		},
 		LastBlockHeight:                  nextBlock.Height,
@@ -275,8 +276,8 @@ func makeBlockIDRandom() types.BlockID {
 		blockHash   = make([]byte, tmhash.Size)
 		partSetHash = make([]byte, tmhash.Size)
 	)
-	rand.Read(blockHash)   //nolint: errcheck // ignore errcheck for read
-	rand.Read(partSetHash) //nolint: errcheck // ignore errcheck for read
+	rand.Read(blockHash)
+	rand.Read(partSetHash)
 	return types.BlockID{
 		Hash: blockHash,
 		PartSetHeader: types.PartSetHeader{

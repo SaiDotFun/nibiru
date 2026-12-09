@@ -3,15 +3,14 @@ package test
 import (
 	"time"
 
-	cfg "github.com/NibiruChain/nibiru/v2/bft/config"
 	"github.com/NibiruChain/nibiru/v2/bft/types"
 )
 
 func GenesisDoc(
-	config *cfg.Config,
 	time time.Time,
 	validators []*types.Validator,
 	consensusParams *types.ConsensusParams,
+	chainID string,
 ) *types.GenesisDoc {
 
 	genesisValidators := make([]types.GenesisValidator, len(validators))
@@ -26,7 +25,7 @@ func GenesisDoc(
 	return &types.GenesisDoc{
 		GenesisTime:     time,
 		InitialHeight:   1,
-		ChainID:         config.ChainID(),
+		ChainID:         chainID,
 		Validators:      genesisValidators,
 		ConsensusParams: consensusParams,
 	}

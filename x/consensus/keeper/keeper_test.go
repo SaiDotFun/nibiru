@@ -66,15 +66,15 @@ func newChainWithDB(t *testing.T, db tmdb.DB) *chain {
 
 // nextBlock ends and commits the current block, begins the next one, and
 // returns the EndBlock response of the block it ended.
-func (c *chain) nextBlock() abci.ResponseEndBlock {
+func (c *chain) nextBlock() sdk.ResponseEndBlock {
 	c.t.Helper()
-	res := c.app.EndBlock(abci.RequestEndBlock{Height: c.ctx.BlockHeight()})
+	res := c.app.EndBlock(sdk.RequestEndBlock{Height: c.ctx.BlockHeight()})
 	c.app.Commit()
 	header := cmtproto.Header{
 		Height: c.ctx.BlockHeight() + 1,
 		Time:   c.ctx.BlockTime().Add(time.Second),
 	}
-	c.app.BeginBlock(abci.RequestBeginBlock{Header: header})
+	c.app.BeginBlock(sdk.RequestBeginBlock{Header: header})
 	c.ctx = c.app.NewContext(false, header)
 	return res
 }
@@ -245,7 +245,7 @@ func TestGenesisCreatesXConsensus(t *testing.T) {
 	require.Equal(t, *sims.DefaultConsensusParams, c.storedParams())
 	_, ok := c.app.ConsensusKeeper.CommitWait()
 	require.False(t, ok)
-	_, ok = c.app.CommitTimeoutFunc()(2)
+	_, ok = c.app.ConsensusKeeper.CommitWait()
 	require.False(t, ok)
 
 	// Blocks with an unchanged contract leave the store unchanged.
@@ -448,7 +448,7 @@ func TestParamChangeAppliesFromNextBlock(t *testing.T) {
 	require.Equal(t, wantProto, c.storedParams(), "H+1 must read the new params")
 	require.Equal(t, uint64(77_000_000), c.app.GetMaximumBlockGas(c.ctx))
 
-	wait, ok := c.app.CommitTimeoutFunc()(h + 1)
+	wait, ok := c.app.ConsensusKeeper.CommitWait()
 	require.True(t, ok)
 	require.Equal(t, 200*time.Millisecond, wait)
 
@@ -456,7 +456,7 @@ func TestParamChangeAppliesFromNextBlock(t *testing.T) {
 	want.MinBlockCommitDurationMs = nil
 	require.NoError(t, c.update(rootAddr(), want))
 	c.nextBlock()
-	_, ok = c.app.CommitTimeoutFunc()(h + 2)
+	_, ok = c.app.ConsensusKeeper.CommitWait()
 	require.False(t, ok)
 }
 
@@ -531,7 +531,7 @@ func TestRefreshFallback(t *testing.T) {
 
 			tc.breakIt(c)
 			for i := 0; i < 3; i++ {
-				var res abci.ResponseEndBlock
+				var res sdk.ResponseEndBlock
 				require.NotPanics(t, func() { res = c.nextBlock() })
 				require.Equal(t, goodProto, *res.ConsensusParamUpdates)
 				require.Equal(t, goodProto, c.storedParams())
@@ -595,17 +595,17 @@ func TestRestartKeepsParamsAndWarmsCommitWait(t *testing.T) {
 		log.NewNopLogger(), db, nil, true, sims.EmptyAppOptions{})
 	require.Equal(t, lastHeight, restarted.LastBlockHeight())
 
-	wait, ok := restarted.CommitTimeoutFunc()(lastHeight + 1)
+	wait, ok := restarted.ConsensusKeeper.CommitWait()
 	require.True(t, ok)
 	require.Equal(t, 300*time.Millisecond, wait)
 
 	header := cmtproto.Header{Height: lastHeight + 1, Time: time.Now().UTC()}
-	restarted.BeginBlock(abci.RequestBeginBlock{Header: header})
+	restarted.BeginBlock(sdk.RequestBeginBlock{Header: header})
 	ctx := restarted.NewContext(false, header)
 	require.Equal(t, mustProto(t, want, nil), *restarted.GetConsensusParams(ctx))
 	require.Equal(t, uint64(77_000_000), restarted.GetMaximumBlockGas(ctx))
 
-	res := restarted.EndBlock(abci.RequestEndBlock{Height: header.Height})
+	res := restarted.EndBlock(sdk.RequestEndBlock{Height: header.Height})
 	require.Equal(t, mustProto(t, want, nil), *res.ConsensusParamUpdates)
 }
 
@@ -637,7 +637,7 @@ func TestExportImportRoundTrip(t *testing.T) {
 	require.Equal(t, addr, c2.contract())
 	require.Equal(t, want, c2.contractParams())
 	require.Equal(t, mustProto(t, want, nil), c2.storedParams())
-	wait, ok := imported.CommitTimeoutFunc()(1)
+	wait, ok := imported.ConsensusKeeper.CommitWait()
 	require.True(t, ok)
 	require.Equal(t, 400*time.Millisecond, wait)
 

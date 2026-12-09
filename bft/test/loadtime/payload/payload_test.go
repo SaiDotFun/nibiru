@@ -4,8 +4,9 @@ import (
 	"bytes"
 	"testing"
 
-	"github.com/NibiruChain/nibiru/v2/bft/test/loadtime/payload"
 	"github.com/google/uuid"
+
+	"github.com/NibiruChain/nibiru/v2/bft/test/loadtime/payload"
 )
 
 const payloadSizeTarget = 1024 // 1kb

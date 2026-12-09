@@ -5,20 +5,82 @@ import (
 	"os"
 	"sync"
 	"testing"
+	"time"
 
 	dbm "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
+	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
+	"github.com/NibiruChain/nibiru/v2/bft/libs/bytes"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
+	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
+	cmtrpcclient "github.com/NibiruChain/nibiru/v2/bft/rpc/client"
+	coretypes "github.com/NibiruChain/nibiru/v2/bft/rpc/core/types"
 
 	"cosmossdk.io/depinject"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/runtime"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/testdata"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
+	txtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/tx"
+	authtx "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/tx"
 )
+
+type simulationNode struct {
+	client.TendermintRPC
+	app abci.Application
+}
+
+func (node simulationNode) ABCIQueryWithOptions(
+	ctx context.Context, path string, data bytes.HexBytes, opts cmtrpcclient.ABCIQueryOptions,
+) (*coretypes.ResultABCIQuery, error) {
+	response, err := node.app.Query(ctx, &abci.RequestQuery{Path: path, Data: data, Height: opts.Height, Prove: opts.Prove})
+	if err != nil {
+		return nil, err
+	}
+	return &coretypes.ResultABCIQuery{Response: *response}, nil
+}
+
+func TestSimulationPendingCommitAcrossRPC(t *testing.T) {
+	app := baseapp.NewBaseApp(t.Name(), defaultLogger(), dbm.NewMemDB(),
+		func([]byte) (sdk.Tx, error) { return nil, sdkerrors.ErrTxDecode.Wrap("undecodable") })
+	app.SetParamStore(&paramStore{db: dbm.NewMemDB()})
+	registry := types.NewInterfaceRegistry()
+	app.SetInterfaceRegistry(registry)
+	service := authtx.NewTxServer(client.Context{}, app.Simulate, registry)
+	txtypes.RegisterServiceServer(app.GRPCQueryRouter(), service)
+
+	ctx := t.Context()
+	transport := app.ABCIServer()
+	_, err := transport.InitChain(ctx, &abci.RequestInitChain{ConsensusParams: &tmproto.ConsensusParams{}})
+	require.NoError(t, err)
+	_, err = transport.FinalizeBlock(ctx, &abci.RequestFinalizeBlock{Height: 1, Time: time.Unix(100, 0)})
+	require.NoError(t, err)
+	_, err = transport.Commit(ctx, &abci.RequestCommit{})
+	require.NoError(t, err)
+	_, err = transport.FinalizeBlock(ctx, &abci.RequestFinalizeBlock{Height: 2, Time: time.Unix(101, 0)})
+	require.NoError(t, err)
+
+	req := &txtypes.SimulateRequest{TxBytes: []byte("not a tx")}
+	_, directErr := service.Simulate(ctx, req)
+	require.Equal(t, codes.Aborted, status.Code(directErr))
+	conn := client.Context{}.WithClient(simulationNode{app: transport})
+	_, err = txtypes.NewServiceClient(conn).Simulate(ctx, req)
+	require.Equal(t, status.Convert(directErr), status.Convert(err))
+	require.Equal(t, sdkerrors.ErrBlockCommitPending.Error(), status.Convert(err).Message())
+
+	_, err = transport.Commit(ctx, &abci.RequestCommit{})
+	require.NoError(t, err)
+	_, err = txtypes.NewServiceClient(conn).Simulate(ctx, req)
+	require.Equal(t, codes.Unknown, status.Code(err))
+	require.ErrorContains(t, err, "undecodable")
+}
 
 func TestGRPCQueryRouter(t *testing.T) {
 	qr := baseapp.NewGRPCQueryRouter()

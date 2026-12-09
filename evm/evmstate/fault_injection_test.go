@@ -3,11 +3,11 @@
 package evmstate_test
 
 import (
+	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
-	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"github.com/NibiruChain/nibiru/v2/evm"
 	"github.com/NibiruChain/nibiru/v2/evm/evmtest"
 )
@@ -26,7 +26,7 @@ func TestFaultInjectionChainGuard(t *testing.T) {
 		t.Run(tc.chainID, func(t *testing.T) {
 			deps := evmtest.NewTestDeps()
 			ctx := deps.Ctx().WithChainID(tc.chainID)
-			deps.EvmKeeper.EndBlock(ctx, abci.RequestEndBlock{})
+			deps.EvmKeeper.EndBlock(ctx, sdk.RequestEndBlock{})
 
 			store := ctx.KVStore(deps.App.GetKey(evm.StoreKey))
 			require.Equal(t, tc.written, store.Has([]byte("fault_injection")))

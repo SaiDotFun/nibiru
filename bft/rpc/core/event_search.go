@@ -9,8 +9,8 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/state/eventsearch"
 )
 
-func eventSearchRPC(ctx *rpctypes.Context, filter *eventsearch.Filter, cursor string, limit int) (eventsearch.ObjectPage, error) {
-	page, err := EventSearch(ctx, filter, cursor, limit)
+func (env *Environment) eventSearchRPC(ctx *rpctypes.Context, filter *eventsearch.Filter, cursor string, limit int) (eventsearch.ObjectPage, error) {
+	page, err := env.EventSearch(ctx, filter, cursor, limit)
 	if err != nil {
 		return eventsearch.ObjectPage{}, err
 	}
@@ -25,14 +25,14 @@ func eventSearchRPC(ctx *rpctypes.Context, filter *eventsearch.Filter, cursor st
 }
 
 // EventSearch returns individual events from indexed ABCI block results.
-func EventSearch(ctx *rpctypes.Context, filter *eventsearch.Filter, cursor string, limit int) (eventsearch.Page, error) {
+func (env *Environment) EventSearch(ctx *rpctypes.Context, filter *eventsearch.Filter, cursor string, limit int) (eventsearch.Page, error) {
 	if filter == nil {
 		return eventsearch.Page{}, errors.New("event_search requires a filter")
 	}
-	if env.EventSearch == nil {
+	if env.EventIndex == nil {
 		return eventsearch.Page{}, errors.New("event search indexing is disabled")
 	}
 	searchCtx, cancel := context.WithTimeout(ctx.Context(), 5*time.Second)
 	defer cancel()
-	return env.EventSearch.Search(searchCtx, *filter, cursor, limit)
+	return env.EventIndex.Search(searchCtx, *filter, cursor, limit)
 }

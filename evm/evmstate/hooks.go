@@ -17,10 +17,10 @@ import (
 )
 
 // BeginBlock hook for the EVM module.
-func (k *Keeper) BeginBlock(ctx sdk.Context, _ abci.RequestBeginBlock) {}
+func (k *Keeper) BeginBlock(ctx sdk.Context, _ sdk.RequestBeginBlock) {}
 
 // EndBlock also retrieves the bloom filter value from the transient store and commits it to the
-func (k *Keeper) EndBlock(ctx sdk.Context, _ abci.RequestEndBlock) []abci.ValidatorUpdate {
+func (k *Keeper) EndBlock(ctx sdk.Context, _ sdk.RequestEndBlock) []abci.ValidatorUpdate {
 	ctx = ctx.WithGasMeter(sdk.NewInfiniteGasMeter())
 	k.faultInjection(ctx) // no-op unless built with a test-only tag
 

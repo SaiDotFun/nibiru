@@ -6,12 +6,16 @@ import (
 	"math"
 	"math/big"
 	"strconv"
+	"time"
 
 	gogogrpc "github.com/cosmos/gogoproto/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/address"
+	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
 	txtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/tx"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
@@ -119,7 +123,19 @@ func calculateGas(conn gogogrpc.ClientConn, f Factory, msgs ...sdk.Msg) (*txtype
 		if err != nil {
 			return nil, err
 		}
-		res, err := service.Simulate(context.Background(), &txtypes.SimulateRequest{TxBytes: bz})
+		ctx := context.Background()
+		req := &txtypes.SimulateRequest{TxBytes: bz}
+		res, err := service.Simulate(ctx, req)
+		// Retry the same candidate after Commit can run. Waiting on the ABCI
+		// server would hold the application connection needed to commit.
+		for delay := 25 * time.Millisecond; delay <= 800*time.Millisecond; delay *= 2 {
+			st := status.Convert(err)
+			if st.Code() != codes.Aborted || st.Message() != sdkerrors.ErrBlockCommitPending.Error() {
+				break
+			}
+			time.Sleep(delay)
+			res, err = service.Simulate(ctx, req)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("gas simulation with limit %d failed: %w", gas, err)
 		}

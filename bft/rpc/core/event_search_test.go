@@ -10,7 +10,6 @@ import (
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	cmtlog "github.com/NibiruChain/nibiru/v2/bft/libs/log"
-	tmstate "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/state"
 	rpc "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/server"
 	"github.com/NibiruChain/nibiru/v2/bft/state/eventsearch"
 	tmtypes "github.com/NibiruChain/nibiru/v2/bft/types"
@@ -19,13 +18,11 @@ import (
 )
 
 func TestEventSearchHTTP(t *testing.T) {
-	previous := env
 	index := eventsearch.New(dbm.NewMemDB())
 	t.Cleanup(func() {
-		SetEnvironment(previous)
 		require.NoError(t, index.Close())
 	})
-	SetEnvironment(&Environment{EventSearch: index})
+	env := &Environment{EventIndex: index}
 	blockEvent := abci.Event{
 		Type: "wasm",
 		Attributes: []abci.EventAttribute{
@@ -36,13 +33,15 @@ func TestEventSearchHTTP(t *testing.T) {
 	}
 	tx := tmtypes.Tx("event search fixture")
 	block := &tmtypes.Block{Header: tmtypes.Header{Height: 9}, Data: tmtypes.Data{Txs: tmtypes.Txs{tx}}}
-	require.NoError(t, index.IndexBlock(9, block, &tmstate.ABCIResponses{
-		BeginBlock: &abci.ResponseBeginBlock{Events: []abci.Event{blockEvent}},
-		DeliverTxs: []*abci.ResponseDeliverTx{{Events: []abci.Event{blockEvent}}},
-		EndBlock:   &abci.ResponseEndBlock{Events: []abci.Event{blockEvent, {Type: "empty"}}},
+	begin, end := blockEvent, blockEvent
+	begin.Attributes = append(append([]abci.EventAttribute(nil), blockEvent.Attributes...), abci.EventAttribute{Key: "mode", Value: "BeginBlock"})
+	end.Attributes = append(append([]abci.EventAttribute(nil), blockEvent.Attributes...), abci.EventAttribute{Key: "mode", Value: "EndBlock"})
+	require.NoError(t, index.IndexBlock(9, block, &abci.ResponseFinalizeBlock{
+		Events:    []abci.Event{begin, end, {Type: "empty"}},
+		TxResults: []*abci.ExecTxResult{{Events: []abci.Event{blockEvent}}},
 	}))
 	mux := http.NewServeMux()
-	rpc.RegisterRPCFuncs(mux, map[string]*rpc.RPCFunc{"event_search": Routes["event_search"]}, cmtlog.NewNopLogger())
+	rpc.RegisterRPCFuncs(mux, map[string]*rpc.RPCFunc{"event_search": env.GetRoutes()["event_search"]}, cmtlog.NewNopLogger())
 
 	for _, tc := range []struct {
 		params, want string

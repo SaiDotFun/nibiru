@@ -3,8 +3,9 @@ package consensus
 import (
 	"fmt"
 
-	"github.com/NibiruChain/nibiru/v2/bft/p2p"
 	"github.com/cosmos/gogoproto/proto"
+
+	"github.com/NibiruChain/nibiru/v2/bft/p2p"
 )
 
 var _ p2p.Wrapper = &VoteSetBits{}
