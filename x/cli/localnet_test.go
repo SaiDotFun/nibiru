@@ -153,6 +153,8 @@ func TestLocalnetScriptDefaultHomeAndUnsafe(t *testing.T) {
 			stopFunctions(t) + "\n" + call + "\n"
 	}
 	def := spawnFake(t, dir, dir, "nibiru", "start")
+	// nibiru-bft's own default home is ~/.cometbft, so it is not this localnet.
+	_ = spawnFake(t, dir, dir, "nibiru-bft", "node")
 	time.Sleep(300 * time.Millisecond)
 	out, err := exec.Command("bash", "-c", script("running_node_pids")).Output()
 	require.NoError(t, err)
