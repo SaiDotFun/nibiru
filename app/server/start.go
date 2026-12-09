@@ -39,6 +39,7 @@ import (
 	pvm "github.com/NibiruChain/nibiru/v2/bft/privval"
 	"github.com/NibiruChain/nibiru/v2/bft/proxy"
 	"github.com/NibiruChain/nibiru/v2/bft/rpc/client/local"
+	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/rosetta"
 	crgserver "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/rosetta/lib/server"
@@ -221,6 +222,15 @@ func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
 	addr := ctx.Viper.GetString(Address)
 	transport := ctx.Viper.GetString(Transport)
 	home := ctx.Viper.GetString(flags.FlagHome)
+
+	// The separate consensus process may already have the block store open.
+	if ctx.Viper.GetString(flags.FlagChainID) == "" {
+		genesis, err := cmttypes.GenesisDocFromFile(ctx.Config.GenesisFile())
+		if err != nil {
+			return fmt.Errorf("read chain ID from genesis: %w", err)
+		}
+		ctx.Viper.Set(flags.FlagChainID, genesis.ChainID)
+	}
 
 	db, err := openDB(home, sdkserver.GetAppDBBackend(ctx.Viper))
 	if err != nil {
