@@ -678,6 +678,8 @@ func TestABCI_CheckTx(t *testing.T) {
 		ConsensusParams: &tmproto.ConsensusParams{},
 	})
 
+	require.Zero(t, getCheckStateCtx(suite.baseApp).LastCommittedHeight())
+
 	for i := int64(0); i < nTxs; i++ {
 		tx := newTxCounter(t, suite.txConfig, i, 0) // no messages
 		txBytes, err := suite.txConfig.TxEncoder()(tx)
@@ -704,6 +706,7 @@ func TestABCI_CheckTx(t *testing.T) {
 
 	suite.baseApp.EndBlock(sdk.RequestEndBlock{})
 	suite.baseApp.Commit()
+	require.Equal(t, header.Height, getCheckStateCtx(suite.baseApp).LastCommittedHeight())
 
 	checkStateStore = getCheckStateCtx(suite.baseApp).KVStore(capKey1)
 	storedBytes := checkStateStore.Get(counterKey)

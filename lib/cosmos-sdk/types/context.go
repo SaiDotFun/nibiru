@@ -36,6 +36,7 @@ type Context struct {
 	blockGasMeter        GasMeter
 	checkTx              bool
 	recheckTx            bool // if recheckTx == true, then checkTx must also be true
+	lastCommittedHeight  int64
 	minGasPrice          DecCoins
 	consParams           *tmproto.ConsensusParams
 	eventManager         *EventManager
@@ -71,6 +72,7 @@ func (c Context) GasMeter() GasMeter                         { return c.gasMeter
 func (c Context) BlockGasMeter() GasMeter                    { return c.blockGasMeter }
 func (c Context) IsCheckTx() bool                            { return c.checkTx }
 func (c Context) IsReCheckTx() bool                          { return c.recheckTx }
+func (c Context) LastCommittedHeight() int64                 { return c.lastCommittedHeight }
 func (c Context) MinGasPrices() DecCoins                     { return c.minGasPrice }
 func (c Context) EventManager() *EventManager                { return c.eventManager }
 func (c Context) Priority() int64                            { return c.priority }
@@ -242,6 +244,12 @@ func (c Context) WithIsReCheckTx(isRecheckTx bool) Context {
 		c.checkTx = true
 	}
 	c.recheckTx = isRecheckTx
+	return c
+}
+
+// WithLastCommittedHeight records the committed height used by mempool checks.
+func (c Context) WithLastCommittedHeight(height int64) Context {
+	c.lastCommittedHeight = height
 	return c
 }
 
