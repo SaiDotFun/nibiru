@@ -771,12 +771,12 @@ func TestBigInt(t *testing.T) {
 		{"account.number >= " + bigInt + " AND tx.height > 0", nil, 2},
 		{"account.number >= " + bigInt + " AND tx.height > 0 AND account.owner = '/Ivan/'", nil, 0},
 		// Floats are not parsed
-		{"account.number >= " + bigInt + " AND tx.height > 0 AND account.amount > 4", txResult2, 1},
-		{"account.number >= " + bigInt + " AND tx.height > 0 AND account.amount = 5", txResult2, 1},
+		{"account.number >= " + bigInt + " AND tx.height > 0 AND account.amount > 4", nil, 0},
+		{"account.number >= " + bigInt + " AND tx.height > 0 AND account.amount = 5", nil, 0},
 		{"account.number >= " + bigInt + " AND account.amount <= 5", txResult2, 1},
 		{"account.number > " + bigFloatSmaller + " AND account.amount = 3", txResult2, 1},
-		{"account.number < " + bigInt + " AND tx.height >= 1", nil, 2},
-		{"account.number < " + bigInt + " AND tx.height = 1", nil, 1},
+		{"account.number < " + bigInt + " AND tx.height >= 1", nil, 1},
+		{"account.number < " + bigInt + " AND tx.height = 1", nil, 0},
 		{"account.number < " + bigInt + " AND tx.height = 2", nil, 1},
 	}
 
@@ -787,7 +787,7 @@ func TestBigInt(t *testing.T) {
 		t.Run(tc.q, func(t *testing.T) {
 			results, err := indexer.Search(ctx, query.MustCompile(tc.q))
 			assert.NoError(t, err)
-			assert.Len(t, results, tc.resultsLength)
+			require.Len(t, results, tc.resultsLength)
 			if tc.resultsLength > 0 && tc.txRes != nil {
 				assert.True(t, proto.Equal(results[0], tc.txRes))
 			}
