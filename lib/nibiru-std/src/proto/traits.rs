@@ -41,6 +41,7 @@ pub trait NibiruProstMsg: prost::Message {
     ///     sender: "nibi1contractaddr".to_string(),
     ///     to_eth_addr: "0x000000000000000000000000000000000000dEaD".to_string(),
     ///     bank_coin: Some(bank_coin),
+    ///     to_wasm_addr: String::new(),
     /// };
     ///
     /// let stargate_msg =

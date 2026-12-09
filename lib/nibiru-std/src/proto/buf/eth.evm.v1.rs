@@ -512,6 +512,9 @@ pub struct MsgConvertCoinToEvm {
     #[prost(message, optional, tag = "3")]
     pub bank_coin:
         ::core::option::Option<crate::proto::cosmos::base::v1beta1::Coin>,
+    /// The registered Wasm recipient. Supply this field or to_eth_addr.
+    #[prost(string, tag = "4")]
+    pub to_wasm_addr: ::prost::alloc::string::String,
 }
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -803,3 +806,72 @@ pub struct QueryFunTokenMappingResponse {
     pub fun_token: ::core::option::Option<FunToken>,
 }
 // @@protoc_insertion_point(module)
+
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct MsgConvertEvmToCoin {
+    /// Sender: "nibi"-prefixed Bech32 address for the signer of the transaction.
+    /// This is also the address whose ERC20 balance will be deducted.
+    #[prost(string, tag = "1")]
+    pub sender: ::prost::alloc::string::String,
+    /// Hexadecimal address of the ERC20 token to be converted and sent
+    #[prost(string, tag = "2")]
+    pub erc20_addr: ::prost::alloc::string::String,
+    /// Amount of ERC20 tokens to convert
+    #[prost(string, tag = "3")]
+    pub amount: ::prost::alloc::string::String,
+    /// Recipient address for the bank coins in Ethereum hexadecimal or
+    /// nibi-prefixed Bech32 format.
+    #[prost(string, tag = "4")]
+    pub to_addr: ::prost::alloc::string::String,
+}
+
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct MsgConvertEvmToCoinResponse {}
+
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct MsgRegisterWasmAlias {
+    #[prost(string, tag = "1")]
+    pub sender: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub wasm_address: ::prost::alloc::string::String,
+}
+
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct MsgRegisterWasmAliasResponse {
+    #[prost(string, tag = "1")]
+    pub alias: ::prost::alloc::string::String,
+}
+
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct MsgTransferWasmAliasErc20 {
+    #[prost(string, tag = "1")]
+    pub sender: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub token: ::prost::alloc::string::String,
+    #[prost(string, tag = "3")]
+    pub recipient: ::prost::alloc::string::String,
+    #[prost(string, tag = "4")]
+    pub amount: ::prost::alloc::string::String,
+}
+
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct MsgApproveWasmAliasErc20 {
+    #[prost(string, tag = "1")]
+    pub sender: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub token: ::prost::alloc::string::String,
+    #[prost(string, tag = "3")]
+    pub spender: ::prost::alloc::string::String,
+    #[prost(string, tag = "4")]
+    pub amount: ::prost::alloc::string::String,
+}
+
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct MsgWasmAliasErc20Response {}

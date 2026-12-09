@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	"github.com/cosmos/gogoproto/proto"
+	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 	gethtypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/spf13/cobra"
@@ -16,11 +17,13 @@ import (
 	"github.com/NibiruChain/nibiru/v2/eth"
 	"github.com/NibiruChain/nibiru/v2/evm"
 	evmcli "github.com/NibiruChain/nibiru/v2/evm/cli"
+	"github.com/NibiruChain/nibiru/v2/evm/embeds"
 	"github.com/NibiruChain/nibiru/v2/evm/evmtest"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/tx"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/localnet"
 	wasmtestdata "github.com/NibiruChain/nibiru/v2/x/wasm/testdata"
 	wasmtypes "github.com/NibiruChain/nibiru/v2/x/wasm/types"
@@ -36,6 +39,12 @@ func (s *BackendSuite) TestWasmAliasHappyPath() {
 	params, err := queryClient.Params(ctx, &evm.QueryParamsRequest{})
 	s.Require().NoError(err)
 
+	native := evm.NativeToWei(big.NewInt(1))
+	recipient := common.HexToAddress("0x356e97eabb24139b6b09f911fa5e005d3fc0fa04")
+	probe := ethereum.CallMsg{From: s.evmSenderEthAddr, To: &recipient, Value: native}
+	gasBefore, err := s.cli.EvmRpcClient.EstimateGas(ctx, probe)
+	s.Require().NoError(err)
+
 	plugins, _, err := evm.WasmPluginAddrsByName(params.Params.WasmPlugins)
 	s.Require().NoError(err)
 	if plugins[evm.WasmPluginNameAliasRegistry] == nil {
@@ -49,6 +58,10 @@ func (s *BackendSuite) TestWasmAliasHappyPath() {
 		s.broadcastAliasTestMsg(&evm.MsgUpdateParams{Authority: validator, Params: params.Params})
 	}
 
+	gasAfter, err := s.cli.EvmRpcClient.EstimateGas(ctx, probe)
+	s.Require().NoError(err)
+	s.T().Logf("ordinary EVM transfer estimate before and after registry setup: %d / %d gas", gasBefore, gasAfter)
+
 	contract := s.instantiateAliasTestContract(wasmtestdata.ReflectContractWasm, "{}")
 	forward, err := queryClient.EthAccount(ctx, &evm.QueryEthAccountRequest{Address: contract})
 	s.Require().NoError(err)
@@ -58,7 +71,6 @@ func (s *BackendSuite) TestWasmAliasHappyPath() {
 	s.Require().Equal(contract, reverse.Bech32Address)
 	alias := common.HexToAddress(forward.EthAddress)
 
-	native := evm.NativeToWei(big.NewInt(1))
 	hash := s.SendNibiViaEthTransfer(alias, native, false)
 	_, _, receipt, _ := WaitForReceipt(s, hash)
 	s.Require().NotNil(receipt)
@@ -75,7 +87,6 @@ func (s *BackendSuite) TestWasmAliasHappyPath() {
 	s.Require().NoError(err)
 	s.Require().Equal(evm.NativeToWei(big.NewInt(3)).String(), balance.Erc20.BalanceBase)
 
-	recipient := common.HexToAddress("0x356e97eabb24139b6b09f911fa5e005d3fc0fa04")
 	execute := func(msg sdk.Msg) {
 		binary, err := proto.Marshal(msg)
 		s.Require().NoError(err)
@@ -85,6 +96,15 @@ func (s *BackendSuite) TestWasmAliasHappyPath() {
 			Sender: validator, Contract: contract, Msg: wasmtypes.RawContractMessage(msgJSON),
 		})
 	}
+	execute(&evm.MsgApproveWasmAliasERC20{
+		Sender: contract, Token: wrapped.Hex(), Spender: recipient.Hex(), Amount: native.String(),
+	})
+	allowanceCall, err := embeds.SmartContract_WNIBI.ABI.Pack("allowance", alias, recipient)
+	s.Require().NoError(err)
+	allowance, err := s.cli.EvmRpcClient.CallContract(ctx, ethereum.CallMsg{To: &wrapped.Address, Data: allowanceCall}, nil)
+	s.Require().NoError(err)
+	s.Require().Equal(native.String(), new(big.Int).SetBytes(allowance).String())
+
 	before, err := queryClient.Balance(ctx, &evm.QueryBalanceRequest{Address: recipient.Hex(), Token: wrapped.Hex()})
 	s.Require().NoError(err)
 	execute(&evm.MsgTransferWasmAliasERC20{
@@ -103,6 +123,14 @@ func (s *BackendSuite) TestWasmAliasHappyPath() {
 	s.Require().NoError(err)
 	s.Require().Equal(native.String(), balance.Erc20.BalanceBase)
 	s.Require().Equal(new(big.Int).Mul(native, big.NewInt(2)).String(), balance.BalanceWei)
+
+	execute(&banktypes.MsgSend{
+		FromAddress: contract, ToAddress: eth.EthAddrToNibiruAddr(recipient).String(),
+		Amount: sdk.NewCoins(sdk.NewInt64Coin("unibi", 1)),
+	})
+	remaining, err := s.cli.EvmRpcClient.BalanceAt(ctx, alias, nil)
+	s.Require().NoError(err)
+	s.Require().Equal(native.String(), remaining.String())
 }
 
 func (s *BackendSuite) broadcastAliasTestMsg(msg sdk.Msg) *sdk.TxResponse {
