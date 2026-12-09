@@ -4,8 +4,7 @@ import (
 	"fmt"
 
 	abcitypes "github.com/NibiruChain/nibiru/v2/bft/abci/types"
-	tmprotostate "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/state"
-	tmstate "github.com/NibiruChain/nibiru/v2/bft/state"
+	tmtypes "github.com/NibiruChain/nibiru/v2/bft/types"
 
 	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
 
@@ -99,29 +98,14 @@ func (suite *TypesTestSuite) TestABCICodeDeterminism() {
 	errDifferentABCICode := sdkerrors.ErrNotFound
 
 	deliverTx := sdkerrors.ResponseDeliverTxWithEvents(err, gasUsed, gasWanted, []abcitypes.Event{}, false)
-	responses := tmprotostate.ABCIResponses{
-		DeliverTxs: []*abcitypes.ExecTxResult{
-			&deliverTx,
-		},
-	}
 
 	deliverTxSameABCICode := sdkerrors.ResponseDeliverTxWithEvents(errSameABCICode, gasUsed, gasWanted, []abcitypes.Event{}, false)
-	responsesSameABCICode := tmprotostate.ABCIResponses{
-		DeliverTxs: []*abcitypes.ExecTxResult{
-			&deliverTxSameABCICode,
-		},
-	}
 
 	deliverTxDifferentABCICode := sdkerrors.ResponseDeliverTxWithEvents(errDifferentABCICode, gasUsed, gasWanted, []abcitypes.Event{}, false)
-	responsesDifferentABCICode := tmprotostate.ABCIResponses{
-		DeliverTxs: []*abcitypes.ExecTxResult{
-			&deliverTxDifferentABCICode,
-		},
-	}
 
-	hash := tmstate.ABCIResponsesResultsHash(&responses)
-	hashSameABCICode := tmstate.ABCIResponsesResultsHash(&responsesSameABCICode)
-	hashDifferentABCICode := tmstate.ABCIResponsesResultsHash(&responsesDifferentABCICode)
+	hash := tmtypes.NewResults([]*abcitypes.ExecTxResult{&deliverTx}).Hash()
+	hashSameABCICode := tmtypes.NewResults([]*abcitypes.ExecTxResult{&deliverTxSameABCICode}).Hash()
+	hashDifferentABCICode := tmtypes.NewResults([]*abcitypes.ExecTxResult{&deliverTxDifferentABCICode}).Hash()
 
 	suite.Require().Equal(hash, hashSameABCICode)
 	suite.Require().NotEqual(hash, hashDifferentABCICode)
