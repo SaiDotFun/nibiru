@@ -5,7 +5,6 @@ import (
 	"math/rand"
 	"net"
 	"reflect"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -261,94 +260,37 @@ func testDialer(dialAddr NetAddress, errc chan error) {
 	errc <- nil
 }
 
+// A peer that connects and never upgrades its connection must not stop the
+// transport from accepting another peer. The slow peer stays connected until
+// the fast peer is accepted, so Accept returns the fast peer whatever the
+// timing. (Upstream's version gave the slow peer mismatched keys, so its
+// auth failure raced the fast peer into Accept.)
 func TestTransportMultiplexAcceptNonBlocking(t *testing.T) {
 	mt := testSetupMultiplexTransport(t)
+	addr := NewNetAddress(mt.nodeKey.ID(), mt.listener.Addr())
 
-	var (
-		fastNodePV   = ed25519.GenPrivKey()
-		fastNodeInfo = testNodeInfo(PubKeyToID(fastNodePV.PubKey()), "fastnode")
-		errc         = make(chan error)
-		fastc        = make(chan struct{})
-		slowc        = make(chan struct{})
-		slowdonec    = make(chan struct{})
-	)
-
-	// Simulate slow Peer.
-	go func() {
-		addr := NewNetAddress(mt.nodeKey.ID(), mt.listener.Addr())
-
-		c, err := addr.Dial()
-		if err != nil {
-			errc <- err
-			return
-		}
-
-		close(slowc)
-		defer func() {
-			close(slowdonec)
-		}()
-
-		// Make sure we switch to fast peer goroutine.
-		runtime.Gosched()
-
-		select {
-		case <-fastc:
-			// Fast peer connected.
-		case <-time.After(200 * time.Millisecond):
-			// We error if the fast peer didn't succeed.
-			errc <- fmt.Errorf("fast peer timed out")
-		}
-
-		sc, err := upgradeSecretConn(c, 200*time.Millisecond, ed25519.GenPrivKey())
-		if err != nil {
-			errc <- err
-			return
-		}
-
-		_, err = handshake(sc, 200*time.Millisecond,
-			testNodeInfo(
-				PubKeyToID(ed25519.GenPrivKey().PubKey()),
-				"slow_peer",
-			))
-		if err != nil {
-			errc <- err
-		}
-	}()
-
-	// Simulate fast Peer.
-	go func() {
-		<-slowc
-
-		var (
-			dialer = newMultiplexTransport(
-				fastNodeInfo,
-				NodeKey{
-					PrivKey: fastNodePV,
-				},
-			)
-		)
-		addr := NewNetAddress(mt.nodeKey.ID(), mt.listener.Addr())
-
-		_, err := dialer.Dial(*addr, peerConfig{})
-		if err != nil {
-			errc <- err
-			return
-		}
-
-		close(fastc)
-		<-slowdonec
-		close(errc)
-	}()
-
-	if err := <-errc; err != nil {
-		t.Logf("connection failed: %v", err)
+	slow, err := addr.Dial()
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer slow.Close()
+
+	fastNodePV := ed25519.GenPrivKey()
+	fastNodeInfo := testNodeInfo(PubKeyToID(fastNodePV.PubKey()), "fastnode")
+	dialErr := make(chan error, 1)
+	go func() {
+		dialer := newMultiplexTransport(fastNodeInfo, NodeKey{PrivKey: fastNodePV})
+		_, err := dialer.Dial(*addr, peerConfig{})
+		dialErr <- err
+	}()
 
 	p, err := mt.Accept(peerConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
-
+	if err := <-dialErr; err != nil {
+		t.Fatal(err)
+	}
 	if have, want := p.NodeInfo(), fastNodeInfo; !reflect.DeepEqual(have, want) {
 		t.Errorf("have %v, want %v", have, want)
 	}
