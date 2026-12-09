@@ -1,23 +1,34 @@
-#!/bin/bash
-# This script is invoked by OSS-Fuzz to run fuzz tests against CometBFT.
-# See https://github.com/google/oss-fuzz/blob/master/projects/tendermint/build.sh
+#!/usr/bin/env bash
+# OSS-Fuzz build script for the Nibiru BFT native Go fuzz tests. OSS-Fuzz runs
+# it from the repository root inside its Go base-builder image, which provides
+# compile_native_go_fuzzer, $OUT, and go-118-fuzz-build. Nibiru is not
+# enrolled in OSS-Fuzz yet. Upstream reference:
+# https://github.com/google/oss-fuzz/blob/master/projects/tendermint/build.sh
 set -euo pipefail
 
-export FUZZ_ROOT="github.com/NibiruChain/nibiru/v2/bft"
+readonly FUZZ_ROOT="github.com/NibiruChain/nibiru/v2/bft"
 
+# build_go_fuzzer <package dir under bft/> <FuzzFunc> <fuzzer name>
+# Zips the committed seeds in testdata/fuzz/<FuzzFunc> into the fuzzer's seed
+# corpus, then builds the libFuzzer binary.
 build_go_fuzzer() {
-	local function="$1"
-	local fuzzer="$2"
+  local pkg_dir="$1"
+  local function="$2"
+  local fuzzer="$3"
 
-	go run github.com/orijtech/otils/corpus2ossfuzz@latest -o "$OUT"/"$fuzzer"_seed_corpus.zip -corpus test/fuzz/tests/testdata/fuzz/"$function"
-	compile_native_go_fuzzer "$FUZZ_ROOT"/test/fuzz/tests "$function" "$fuzzer"
+  go run github.com/orijtech/otils/corpus2ossfuzz@latest \
+    -o "$OUT/${fuzzer}_seed_corpus.zip" \
+    -corpus "bft/$pkg_dir/testdata/fuzz/$function"
+  compile_native_go_fuzzer "$FUZZ_ROOT/$pkg_dir" "$function" "$fuzzer"
 }
 
 go get github.com/AdamKorcz/go-118-fuzz-build/testing
-go get github.com/prometheus/common/expfmt@v0.32.1
 
-build_go_fuzzer FuzzP2PSecretConnection fuzz_p2p_secretconnection
-
-build_go_fuzzer FuzzMempool fuzz_mempool
-
-build_go_fuzzer FuzzRPCJSONRPCServer fuzz_rpc_jsonrpc_server
+build_go_fuzzer test/fuzz/tests FuzzMempool mempool_v0_fuzzer
+build_go_fuzzer test/fuzz/p2p/addrbook FuzzP2PAddrBook p2p_addrbook_fuzzer
+build_go_fuzzer test/fuzz/p2p/pex FuzzP2PPex p2p_pex_fuzzer
+build_go_fuzzer test/fuzz/tests FuzzP2PSecretConnection \
+  p2p_secret_connection_fuzzer
+build_go_fuzzer test/fuzz/tests FuzzRPCJSONRPCServer \
+  rpc_jsonrpc_server_fuzzer
+build_go_fuzzer libs/pubsub/query FuzzPubsubQuery pubsub_query_fuzzer
