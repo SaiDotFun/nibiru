@@ -25,23 +25,41 @@ This contract is a multisig contract that is backed by a cw4 (group) contract, w
 
 ### Instantiate
 
-```js
+Omit `reject_threshold` for an absolute-count vote to use the same weight for
+yes and no. Supply an absolute no weight for either percentage threshold.
+The group address must point to a CW4 contract, and its total weight must
+cover both absolute thresholds.
+
+Absolute count with a yes and no threshold of 2.
+
+```json
 {
-    "group_addr": "cosmos1...", // this is the group contract that contains the member list
-    "threshold": {
-        "absolute_count": {"weight": 2},
-        "absolute_percentage": {"percentage": 0.5},
-        "threshold_quorum": { "threshold": 0.1, "quorum": 0.2 }
-    },
-    "max_voting_period": "3600s",
-    // who is able to execute passed proposals
-    // None means that anyone can execute
-    "executor": {},
-    /// The cost of creating a proposal (if any).
-    "proposal_deposit": {
-        "denom": "uusd",
-        "amount": "1000000"
-    },
+  "group_addr": "group0001",
+  "threshold": {"absolute_count": {"weight": 2}},
+  "max_voting_period": {"time": 3600}
+}
+```
+
+Absolute percentage with a 50% yes threshold and a no threshold of 2.
+
+```json
+{
+  "group_addr": "group0001",
+  "threshold": {"absolute_percentage": {"percentage": "0.5"}},
+  "reject_threshold": 2,
+  "max_voting_period": {"time": 3600}
+}
+```
+
+Threshold and quorum with a 50% yes threshold, 20% quorum, and a no
+threshold of 2.
+
+```json
+{
+  "group_addr": "group0001",
+  "threshold": {"threshold_quorum": {"threshold": "0.5", "quorum": "0.2"}},
+  "reject_threshold": 2,
+  "max_voting_period": {"time": 3600}
 }
 ```
 

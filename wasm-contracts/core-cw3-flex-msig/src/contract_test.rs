@@ -2902,3 +2902,38 @@ fn failed_rejection_refund_preserves_vote_and_can_be_retried() -> TestResult {
     assert_eq!(app.wrap().query_balance(owner, "TOKEN")?, deposit[0]);
     Ok(())
 }
+
+#[test]
+fn readme_instantiate_examples_work() -> TestResult {
+    use cosmwasm_std::from_json;
+
+    let readme = include_str!("../README.md");
+    let section = readme.split_once("### Instantiate").unwrap().1;
+    let section = section.split_once("### Execute").unwrap().0;
+    let examples: Vec<_> = section.split("```json\n").skip(1).collect();
+    assert_eq!(examples.len(), 3);
+    let mut app = mock_app(&[]);
+    let group = instantiate_group(
+        &mut app,
+        vec![member(VOTER1, 1), member(VOTER2, 1), member(VOTER3, 1)],
+    )?;
+    let code = app.store_code(contract_flex());
+    for (index, example) in examples.into_iter().enumerate() {
+        let json = example.split_once("```").unwrap().0;
+        let mut msg: InstantiateMsg = from_json(json)?;
+        msg.group_addr = group.to_string();
+        let address = app.instantiate_contract(
+            code,
+            Addr::unchecked(VOTER1),
+            &msg,
+            &[],
+            format!("readme-{index}"),
+            None,
+        )?;
+        let threshold: u64 = app
+            .wrap()
+            .query_wasm_smart(address, &QueryMsg::RejectThreshold {})?;
+        assert_eq!(threshold, 2);
+    }
+    Ok(())
+}
