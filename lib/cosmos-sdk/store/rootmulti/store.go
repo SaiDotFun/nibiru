@@ -412,6 +412,28 @@ func (rs *Store) LatestVersion() int64 {
 	return rs.LastCommitID().Version
 }
 
+// WorkingHash returns the app hash the next Commit would produce, without
+// committing. It hashes the same stores as commitStores: every mounted store
+// except transient, memory, and removed ones.
+func (rs *Store) WorkingHash() []byte {
+	storeInfos := make([]types.StoreInfo, 0, len(rs.stores))
+	for _, key := range keysForStoreKeyMap(rs.stores) {
+		store := rs.stores[key]
+		storeType := store.GetStoreType()
+		if storeType == types.StoreTypeTransient || storeType == types.StoreTypeMemory {
+			continue
+		}
+		if rs.removalMap[key] {
+			continue
+		}
+		storeInfos = append(storeInfos, types.StoreInfo{
+			Name:     key.Name(),
+			CommitId: types.CommitID{Hash: store.WorkingHash()},
+		})
+	}
+	return types.CommitInfo{StoreInfos: storeInfos}.Hash()
+}
+
 // LastCommitID implements Committer/CommitStore.
 func (rs *Store) LastCommitID() types.CommitID {
 	if rs.lastCommitInfo == nil {
