@@ -18,7 +18,7 @@ func LocalnetCmd() *cobra.Command {
 		Short: "Run a single-node Nibiru localnet",
 		Long: `Print the embedded localnet.sh script for running a single-node Nibiru localnet.
 
-Run "nibid localnet --script | bash" to start localnet.`,
+Run "nibiru localnet --script | bash" to start localnet.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if !printScript {

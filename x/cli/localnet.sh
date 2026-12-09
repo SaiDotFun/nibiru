@@ -2,8 +2,8 @@
 set -Eeuo pipefail
 
 # Set localnet settings
-# nibiru, or nibid where only that name is installed (release archives and
-# the multival image ship nibid).
+# nibiru, or nibid where only that name is installed (releases before the
+# archives shipped nibiru).
 if [[ -z "${BINARY:-}" ]]; then
   BINARY=nibiru
   command -v nibiru >/dev/null 2>&1 || BINARY=nibid
