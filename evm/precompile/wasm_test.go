@@ -907,3 +907,24 @@ func (s *WasmSuite) TestWasmPrecompileDirtyStateAttack5() {
 		s.Require().Equal(big.NewInt(0), balance.Amount.BigInt())
 	})
 }
+
+func (s *WasmSuite) TestABIDecodeBudgetAfterActivation() {
+	deps := evmtest.NewTestDeps()
+	ctx := deps.Ctx()
+	deps.App.UpgradeKeeper.EnableMessageValidation(ctx)
+	// The selector is valid, but the query arguments are missing.
+	input := embeds.SmartContract_Wasm.ABI.Methods[string(precompile.WasmMethod_query)].ID
+	for _, tc := range []struct {
+		height int64
+		want   string
+	}{
+		{ctx.BlockHeight(), "unable to unpack input args"},
+		{ctx.BlockHeight() + 1, "ABI arguments exceed the encoded input budget"},
+	} {
+		deps.SetCtx(ctx.WithBlockHeight(tc.height))
+		evmObj, _ := deps.NewEVM()
+		_, err := deps.EvmKeeper.CallContract(evmObj, deps.Sender.EthAddr, &precompile.PrecompileAddr_Wasm,
+			input, WasmGasLimitQuery, !evm.COMMIT_ETH_TX, nil)
+		s.Require().ErrorContains(err, tc.want)
+	}
+}
