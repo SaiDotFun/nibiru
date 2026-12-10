@@ -40,7 +40,9 @@ type WSClient struct {
 	Username string
 	Password string
 
-	Dialer func(string, string) (net.Conn, error)
+	Dialer             func(string, string) (net.Conn, error)
+	dialContext        func(context.Context) (net.Conn, error)
+	initialDialContext context.Context
 
 	// Single user facing channel to read RPCResponses from, closed only when the
 	// client is being stopped.
@@ -95,6 +97,7 @@ func NewWS(remoteAddr, endpoint string, options ...func(*WSClient)) (*WSClient, 
 	if err != nil {
 		return nil, err
 	}
+	dialURL := *parsedURL
 	// default to ws protocol, unless wss or https is specified
 	if parsedURL.Scheme == protoHTTPS {
 		parsedURL.Scheme = protoWSS
@@ -110,17 +113,15 @@ func NewWS(remoteAddr, endpoint string, options ...func(*WSClient)) (*WSClient, 
 		password, _ = parsedURL.User.Password()
 	}
 
-	dialFn, err := makeHTTPDialer(remoteAddr)
-	if err != nil {
-		return nil, err
-	}
-
 	c := &WSClient{
 		Address:  parsedURL.GetTrimmedHostWithPath(),
 		Username: username,
 		Password: password,
-		Dialer:   dialFn,
-		Endpoint: endpoint,
+		Dialer: func(string, string) (net.Conn, error) {
+			return dialURL.dialContext(context.Background())
+		},
+		dialContext: dialURL.dialContext,
+		Endpoint:    endpoint,
 
 		maxReconnectAttempts: defaultMaxReconnectAttempts,
 		readWait:             defaultReadWait,
@@ -149,6 +150,13 @@ func MaxReconnectAttempts(max int) func(*WSClient) {
 func DisableReconnect() func(*WSClient) {
 	return func(c *WSClient) {
 		c.disableReconnect = true
+	}
+}
+
+// InitialDialContext bounds the first dial and upgrade. Future reconnects use Dialer.
+func InitialDialContext(ctx context.Context) func(*WSClient) {
+	return func(c *WSClient) {
+		c.initialDialContext = ctx
 	}
 }
 
@@ -192,7 +200,7 @@ func (c *WSClient) String() string {
 // OnStart implements service.Service by dialing a server and creating read and
 // write routines.
 func (c *WSClient) OnStart() error {
-	err := c.dial()
+	err := c.dial(c.initialDialContext)
 	if err != nil {
 		return err
 	}
@@ -290,10 +298,24 @@ func (c *WSClient) nextRequestID() types.JSONRPCIntID {
 	return types.JSONRPCIntID(id)
 }
 
-func (c *WSClient) dial() error {
+func (c *WSClient) dial(ctx context.Context) error {
 	dialer := &websocket.Dialer{
 		NetDial: c.Dialer,
 		Proxy:   http.ProxyFromEnvironment,
+	}
+	var stop func() bool
+	if ctx == nil {
+		ctx = context.Background()
+	} else {
+		dialer.HandshakeTimeout = 10 * time.Second
+		dialer.NetDialContext = func(dialCtx context.Context, _, _ string) (net.Conn, error) {
+			conn, err := c.dialContext(dialCtx)
+			if err == nil {
+				// Gorilla sets the deadline but does not interrupt the upgrade on cancellation.
+				stop = context.AfterFunc(ctx, func() { _ = conn.Close() })
+			}
+			return conn, err
+		}
 	}
 	rHeader := http.Header{}
 
@@ -302,7 +324,16 @@ func (c *WSClient) dial() error {
 		rHeader.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(c.Username+":"+c.Password)))
 	}
 
-	conn, _, err := dialer.Dial(c.protocol+"://"+c.Address+c.Endpoint, rHeader) //nolint:bodyclose
+	conn, _, err := dialer.DialContext(ctx, c.protocol+"://"+c.Address+c.Endpoint, rHeader) //nolint:bodyclose
+	if stop != nil {
+		stop()
+	}
+	if ctx.Err() != nil {
+		if conn != nil {
+			_ = conn.Close()
+		}
+		return ctx.Err()
+	}
 	if err != nil {
 		return err
 	}
@@ -331,7 +362,7 @@ func (c *WSClient) reconnect() error {
 		c.Logger.Info("reconnecting", "attempt", attempt+1, "backoff_duration", backoffDuration)
 		time.Sleep(backoffDuration)
 
-		err := c.dial()
+		err := c.dial(nil)
 		if err != nil {
 			c.Logger.Error("failed to redial", "err", err)
 		} else {

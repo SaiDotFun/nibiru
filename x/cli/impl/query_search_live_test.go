@@ -142,6 +142,41 @@ func TestQuerySearchSubscriptionReportsDisconnect(t *testing.T) {
 	require.NoError(t, ctx.Err())
 }
 
+func TestQuerySearchSubscriptionCancelsStalledHandshake(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		close(started)
+		select {
+		case <-req.Context().Done():
+		case <-release:
+		}
+	}))
+	defer server.Close()
+	defer close(release)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cmd := QueryCmd()
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	cmd.SetArgs([]string{"search", "--node", server.URL, "--gql", "subscription { events(blocks: true) { height } }"})
+	done := make(chan error, 1)
+	go func() { done <- cmd.ExecuteContext(ctx) }()
+
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("WebSocket upgrade request did not reach the server")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(time.Second):
+		t.Fatal("WebSocket upgrade did not stop after cancellation")
+	}
+}
+
 type cancelAfterFrames struct {
 	bytes.Buffer
 	cancel context.CancelFunc

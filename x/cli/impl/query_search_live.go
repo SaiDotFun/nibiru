@@ -66,9 +66,12 @@ func streamSearchEvents(cmd *cobra.Command, op *ast.OperationDefinition, vars ma
 		return err
 	}
 
+	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
+	defer stop()
 	// A reconnect loses the subscription and any frames sent while disconnected.
 	ws, err := rpcclient.NewWS(clientCtx.NodeURI, "/websocket",
 		rpcclient.DisableReconnect(),
+		rpcclient.InitialDialContext(ctx),
 		rpcclient.WriteWait(2*time.Second),
 		rpcclient.ReadWait(45*time.Second),
 		rpcclient.PingPeriod(15*time.Second),
@@ -77,11 +80,12 @@ func streamSearchEvents(cmd *cobra.Command, op *ast.OperationDefinition, vars ma
 		return err
 	}
 	if err := ws.Start(); err != nil {
+		if errors.Is(err, context.Canceled) {
+			return nil
+		}
 		return err
 	}
 	defer ws.Stop()
-	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
-	defer stop()
 	if err := ws.SubscribeFilter(ctx, filter); err != nil {
 		return fmt.Errorf("subscribe to live events: %w", err)
 	}

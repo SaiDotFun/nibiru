@@ -397,6 +397,12 @@ func makeHTTPDialer(remoteAddr string) (func(string, string) (net.Conn, error), 
 		return nil, err
 	}
 
+	return func(proto, addr string) (net.Conn, error) {
+		return u.dialContext(context.Background())
+	}, nil
+}
+
+func (u *parsedURL) dialContext(ctx context.Context) (net.Conn, error) {
 	protocol := u.Scheme
 
 	// accept http(s) as an alias for tcp
@@ -405,11 +411,7 @@ func makeHTTPDialer(remoteAddr string) (func(string, string) (net.Conn, error), 
 		protocol = protoTCP
 	}
 
-	dialFn := func(proto, addr string) (net.Conn, error) {
-		return net.Dial(protocol, u.GetDialAddress())
-	}
-
-	return dialFn, nil
+	return (&net.Dialer{}).DialContext(ctx, protocol, u.GetDialAddress())
 }
 
 // DefaultHTTPClient is used to create an http client with some default parameters.
