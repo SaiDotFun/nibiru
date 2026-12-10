@@ -192,16 +192,25 @@ func (b *Backend) TendermintBlockByNumber(blockNum rpc.BlockNumber) (*tmrpctypes
 }
 
 func (b *Backend) tendermintBlockByNumber(ctx context.Context, blockNum rpc.BlockNumber) (*tmrpctypes.ResultBlock, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	height := blockNum.Int64()
 	if height <= 0 {
 		// fetch the latest block number from the app state, more accurate than the tendermint block store state.
 		n, err := b.blockNumber(ctx)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		if err != nil {
 			return nil, err
 		}
 		height = int64(n) //#nosec G701 -- checked for int overflow already
 	}
 	resBlock, err := b.clientCtx.Client.Block(ctx, &height)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
 	if err != nil {
 		return nil, fmt.Errorf("block not found: tendermint client failed to get block %d: %w", height, err)
 	}
@@ -215,11 +224,21 @@ func (b *Backend) tendermintBlockByNumber(ctx context.Context, blockNum rpc.Bloc
 // TendermintBlockResultByNumber returns a Tendermint-formatted block result
 // by block number
 func (b *Backend) TendermintBlockResultByNumber(height *int64) (*tmrpctypes.ResultBlockResults, error) {
+	return b.tendermintBlockResultByNumber(b.ctx, height)
+}
+
+func (b *Backend) tendermintBlockResultByNumber(ctx context.Context, height *int64) (*tmrpctypes.ResultBlockResults, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	sc, ok := b.clientCtx.Client.(cmtrpcclient.SignClient)
 	if !ok {
 		return nil, fmt.Errorf("invalid rpc client: type %T", b.clientCtx.Client)
 	}
-	blockRes, err := sc.BlockResults(b.ctx, height)
+	blockRes, err := sc.BlockResults(ctx, height)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
 	if err != nil {
 		err = fmt.Errorf("block result not found: block number %d: %w", height, err)
 	}
@@ -232,11 +251,17 @@ func (b *Backend) TendermintBlockByHash(blockHash gethcommon.Hash) (*tmrpctypes.
 }
 
 func (b *Backend) tendermintBlockByHash(ctx context.Context, blockHash gethcommon.Hash) (*tmrpctypes.ResultBlock, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	sc, ok := b.clientCtx.Client.(cmtrpcclient.SignClient)
 	if !ok {
 		return nil, fmt.Errorf("TendermintBlockByHash: invalid RPC client: type %T", b.clientCtx.Client)
 	}
 	resBlock, err := sc.BlockByHash(ctx, blockHash.Bytes())
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
 	if err != nil {
 		return nil, fmt.Errorf(
 			"block not found: blockHash %s: %w", blockHash.Hex(), err,
@@ -336,12 +361,16 @@ func (b *Backend) EthMsgsFromTendermintBlock(
 
 // HeaderByNumber returns the block header identified by height.
 func (b *Backend) HeaderByNumber(blockNum rpc.BlockNumber) (*gethcore.Header, error) {
-	resBlock, err := b.TendermintBlockByNumber(blockNum)
+	return b.headerByNumber(b.ctx, blockNum)
+}
+
+func (b *Backend) headerByNumber(ctx context.Context, blockNum rpc.BlockNumber) (*gethcore.Header, error) {
+	resBlock, err := b.tendermintBlockByNumber(ctx, blockNum)
 	if err != nil {
 		return nil, err
 	}
 
-	blockRes, err := b.TendermintBlockResultByNumber(&resBlock.Block.Height)
+	blockRes, err := b.tendermintBlockResultByNumber(ctx, &resBlock.Block.Height)
 	if err != nil {
 		return nil, err
 	}
