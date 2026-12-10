@@ -618,6 +618,10 @@ func (s *Suite) TestMsgEthereumTx_LogBudgetFailureRollsBack() {
 	deps.App.UpgradeKeeper.EnableMessageValidation(ctx)
 	deps.SetCtx(ctx.WithBlockHeight(ctx.BlockHeight() + 1))
 
+	sender := deps.Sender
+	s.Require().NoError(testapp.FundAccount(deps.App.BankKeeper, deps.Ctx(), sender.NibiruAddr,
+		sdk.NewCoins(sdk.NewInt64Coin("unibi", 1_000_000))))
+
 	contract := gethcommon.HexToAddress("0x1234")
 	slot := gethcommon.Hash{}
 	original := gethcommon.BytesToHash([]byte{7})
@@ -631,7 +635,6 @@ func (s *Suite) TestMsgEthereumTx_LogBudgetFailureRollsBack() {
 	sdb.SetCode(contract, append(code, 0x00)) // STOP
 
 	const gasLimit = uint64(40_000_000)
-	sender := deps.Sender
 	nonce := sdb.GetNonce(sender.EthAddr)
 	deps.Commit()
 	msg, err := evmtest.NewMsgEthereumTx(evmtest.ArgsEthTx{
