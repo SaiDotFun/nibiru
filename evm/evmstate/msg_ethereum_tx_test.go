@@ -1,6 +1,7 @@
 package evmstate_test
 
 import (
+	"bytes"
 	"math/big"
 	"strconv"
 
@@ -609,4 +610,54 @@ func (s *Suite) TestEthereumTx_ABCI_ZeroGasAutomaticForNonLegacy() {
 	)
 	s.Require().Equal(0, sdbAfter.GetBalance(deps.Sender.EthAddr).Cmp(uint256.NewInt(0)))
 	s.Require().Equal(0, sdbAfter.GetBalance(evm.FEE_COLLECTOR_ADDR).Cmp(uint256.NewInt(0)))
+}
+
+func (s *Suite) TestMsgEthereumTx_LogBudgetFailureRollsBack() {
+	deps := evmtest.NewTestDeps()
+	ctx := deps.Ctx()
+	deps.App.UpgradeKeeper.EnableMessageValidation(ctx)
+	deps.SetCtx(ctx.WithBlockHeight(ctx.BlockHeight() + 1))
+
+	sender := deps.Sender
+	s.Require().NoError(testapp.FundAccount(deps.App.BankKeeper, deps.Ctx(), sender.NibiruAddr,
+		sdk.NewCoins(sdk.NewInt64Coin("unibi", 1_000_000))))
+
+	contract := gethcommon.HexToAddress("0x1234")
+	slot := gethcommon.Hash{}
+	original := gethcommon.BytesToHash([]byte{7})
+	sdb := deps.NewStateDB()
+	sdb.SetState(contract, slot, original)
+	// Store 42 in slot zero, then emit seventeen 256 KiB logs. The last
+	// log crosses the 4 MiB budget. The contract itself returns normally.
+	code := []byte{0x60, 42, 0x60, 0, 0x55}                 // PUSH1 42; PUSH1 0; SSTORE
+	log := []byte{0x62, 0x04, 0x00, 0x00, 0x60, 0x00, 0xa0} // PUSH3 0x040000; PUSH1 0; LOG0
+	code = append(code, bytes.Repeat(log, 17)...)
+	sdb.SetCode(contract, append(code, 0x00)) // STOP
+
+	const gasLimit = uint64(40_000_000)
+	nonce := sdb.GetNonce(sender.EthAddr)
+	deps.Commit()
+	msg, err := evmtest.NewMsgEthereumTx(evmtest.ArgsEthTx{
+		ExecuteContract: &evmtest.ArgsExecuteContract{
+			EthAcc:          sender,
+			EthChainIDInt:   deps.EvmKeeper.EthChainID(deps.Ctx()),
+			Nonce:           nonce,
+			GasPrice:        big.NewInt(1),
+			GasLimit:        new(big.Int).SetUint64(gasLimit),
+			ContractAddress: &contract,
+		},
+	})
+	s.Require().NoError(err)
+
+	resp, err := deps.EvmKeeper.EthereumTx(deps.GoCtx(), msg)
+	s.Require().NoError(err)
+	s.Require().True(resp.Failed())
+	s.Require().Contains(resp.VmError, "maximum log data per transaction")
+	s.Require().Empty(resp.Logs)
+	s.Require().Equal(gasLimit, resp.GasUsed)
+	s.Require().Equal(gasLimit, deps.Ctx().GasMeter().GasConsumed())
+
+	after := deps.NewStateDB()
+	s.Require().Equal(original, after.GetState(contract, slot))
+	s.Require().Equal(nonce+1, after.GetNonce(sender.EthAddr))
 }

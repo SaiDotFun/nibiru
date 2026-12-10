@@ -305,6 +305,7 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 
 	app.EvmKeeper.SetWasm20AliasStorage(&app.WasmKeeper)
 	app.EvmKeeper.SetPrecompileABILimit(app.UpgradeKeeper.MessageValidationActive)
+	app.EvmKeeper.SetLogLimit(app.UpgradeKeeper.MessageValidationActive)
 
 	app.WasmClientKeeper = ibcwasmkeeper.NewKeeperWithVM(
 		app.appCodec,

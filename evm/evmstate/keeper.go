@@ -49,11 +49,17 @@ type Keeper struct {
 	SudoKeeper         evm.SudoKeeper
 	wasm20AliasStorage Wasm20AliasStorage
 	boundPrecompileABI func(sdk.Context) bool
+	logLimitActive     func(sdk.Context) bool
 
 	// tracer: Configures the output type for a geth `vm.EVMLogger`. Tracer types
 	// include "access_list", "json", "struct", and "markdown". If any other
 	// value is used, a no operation tracer is set.
 	tracer string
+}
+
+// SetLogLimit sets the activation check for transaction log limits during app setup.
+func (k *Keeper) SetLogLimit(active func(sdk.Context) bool) {
+	k.logLimitActive = active
 }
 
 func (k *Keeper) BK() bankkeeper.Keeper {
