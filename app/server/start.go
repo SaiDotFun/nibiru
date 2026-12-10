@@ -76,11 +76,6 @@ func NewDefaultStartOptions(appCreator types.AppCreator, defaultNodeHome string)
 	}
 }
 
-func openDB(rootDir string, backendType dbm.BackendType) (dbm.DB, error) {
-	dataDir := filepath.Join(rootDir, "data")
-	return dbm.NewDB("application", backendType, dataDir)
-}
-
 // StartCmd runs the service passed in, either stand-alone or in-process with
 // Tendermint.
 func StartCmd(opts StartOptions) *cobra.Command {
@@ -235,7 +230,7 @@ func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
 		ctx.Viper.Set(flags.FlagChainID, genesis.ChainID)
 	}
 
-	db, err := openDB(home, sdkserver.GetAppDBBackend(ctx.Viper))
+	db, err := cmtcfg.OpenDBWithLogger("application", sdkserver.GetAppDBBackend(ctx.Viper), filepath.Join(home, "data"), ctx.Logger)
 	if err != nil {
 		return err
 	}
@@ -298,7 +293,7 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 	home := cfg.RootDir
 	logger := ctx.Logger
 
-	db, err := openDB(home, sdkserver.GetAppDBBackend(ctx.Viper))
+	db, err := cmtcfg.OpenDBWithLogger("application", sdkserver.GetAppDBBackend(ctx.Viper), filepath.Join(home, "data"), ctx.Logger)
 	if err != nil {
 		logger.Error("failed to open DB", "error", err.Error())
 		return err
@@ -363,7 +358,9 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 			nodeKey,
 			proxy.NewLocalClientCreator(app.ABCIServer()),
 			genDocProvider,
-			cmtcfg.DefaultDBProvider,
+			func(db *cmtcfg.DBContext) (dbm.DB, error) {
+				return cmtcfg.OpenDBWithLogger(db.ID, dbm.BackendType(db.Config.DBBackend), db.Config.DBDir(), logger)
+			},
 			node.DefaultMetricsProvider(cfg.Instrumentation),
 			ctx.Logger.With("server", "node"),
 			node.WithRPCMetrics(recorder),
@@ -410,7 +407,7 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 
 	var evmIdxer eth.EVMTxIndexer
 	if conf.JSONRPC.EnableIndexer {
-		idxDB, err := OpenIndexerDB(home, sdkserver.GetAppDBBackend(ctx.Viper))
+		idxDB, err := cmtcfg.OpenDBWithLogger("evmindexer", sdkserver.GetAppDBBackend(ctx.Viper), filepath.Join(home, "data"), logger)
 		if err != nil {
 			logger.Error("failed to open evm indexer DB", "error", err.Error())
 			return err
