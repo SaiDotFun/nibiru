@@ -7,12 +7,12 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"time"
 
 	cmtjson "github.com/NibiruChain/nibiru/v2/bft/libs/json"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/rpcmetrics"
 	types "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/types"
-	"time"
 )
 
 // HTTP + URI handler

@@ -456,7 +456,11 @@ func openTraceWriter(traceWriterFile string) (w io.WriteCloser, err error) {
 }
 
 // DefaultBaseappOptions returns the default baseapp options provided by the Cosmos SDK
-func DefaultBaseappOptions(appOpts types.AppOptions) []func(*baseapp.BaseApp) {
+func DefaultBaseappOptions(appOpts types.AppOptions, loggers ...tmlog.Logger) []func(*baseapp.BaseApp) {
+	var logger tmlog.Logger
+	if len(loggers) > 0 {
+		logger = loggers[0]
+	}
 	var cache sdk.MultiStorePersistentCache
 
 	if cast.ToBool(appOpts.Get(FlagInterBlockCache)) {
@@ -476,7 +480,7 @@ func DefaultBaseappOptions(appOpts types.AppOptions) []func(*baseapp.BaseApp) {
 		if dbBackend == "" {
 			dbBackend = cast.ToString(appOpts.Get("app-db-backend"))
 		}
-		chainId, err := readChainIdFromHome(homeDir, dbBackend)
+		chainId, err := readChainIdFromHome(homeDir, dbBackend, logger)
 		if err != nil {
 			panic(err)
 		}
@@ -484,7 +488,7 @@ func DefaultBaseappOptions(appOpts types.AppOptions) []func(*baseapp.BaseApp) {
 		chainID = chainId
 	}
 
-	snapshotStore, err := GetSnapshotStore(appOpts)
+	snapshotStore, err := GetSnapshotStore(appOpts, logger)
 	if err != nil {
 		panic(err)
 	}
@@ -517,13 +521,13 @@ func DefaultBaseappOptions(appOpts types.AppOptions) []func(*baseapp.BaseApp) {
 }
 
 // readChainIdFromHome reads chain id from home directory.
-func readChainIdFromHome(homeDir string, dbBackend string) (string, error) {
+func readChainIdFromHome(homeDir string, dbBackend string, logger tmlog.Logger) (string, error) {
 	cfg := cmtcfg.DefaultConfig()
 	cfg.SetRoot(homeDir)
 	cfg.DBBackend = dbBackend
 
 	// if the node's current height is not zero then try to read the chainID from comet db.
-	db, err := cmtcfg.DefaultDBProvider(&cmtcfg.DBContext{ID: "blockstore", Config: cfg})
+	db, err := cmtcfg.OpenDBWithLogger("blockstore", dbm.BackendType(cfg.DBBackend), cfg.DBDir(), logger)
 	if err != nil {
 		return "", err
 	}
@@ -549,14 +553,18 @@ func readChainIdFromHome(homeDir string, dbBackend string) (string, error) {
 	return appGenesis.ChainID, nil
 }
 
-func GetSnapshotStore(appOpts types.AppOptions) (*snapshots.Store, error) {
+func GetSnapshotStore(appOpts types.AppOptions, loggers ...tmlog.Logger) (*snapshots.Store, error) {
+	var logger tmlog.Logger
+	if len(loggers) > 0 {
+		logger = loggers[0]
+	}
 	homeDir := cast.ToString(appOpts.Get(flags.FlagHome))
 	snapshotDir := filepath.Join(homeDir, "data", "snapshots")
 	if err := os.MkdirAll(snapshotDir, 0o744); err != nil {
 		return nil, fmt.Errorf("failed to create snapshots directory: %w", err)
 	}
 
-	snapshotDB, err := dbm.NewDB("metadata", GetAppDBBackend(appOpts), snapshotDir)
+	snapshotDB, err := cmtcfg.OpenDBWithLogger("metadata", GetAppDBBackend(appOpts), snapshotDir, logger)
 	if err != nil {
 		return nil, err
 	}
