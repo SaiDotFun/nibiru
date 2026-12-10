@@ -1,8 +1,13 @@
 package node
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"encoding/binary"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -10,16 +15,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	dbm "github.com/cometbft/cometbft-db"
 
 	"github.com/NibiruChain/nibiru/v2/bft/abci/example/kvstore"
+	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	cfg "github.com/NibiruChain/nibiru/v2/bft/config"
 	"github.com/NibiruChain/nibiru/v2/bft/crypto/ed25519"
 	"github.com/NibiruChain/nibiru/v2/bft/evidence"
 	"github.com/NibiruChain/nibiru/v2/bft/internal/test"
+	cmtjson "github.com/NibiruChain/nibiru/v2/bft/libs/json"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	cmtrand "github.com/NibiruChain/nibiru/v2/bft/libs/rand"
 	mempl "github.com/NibiruChain/nibiru/v2/bft/mempool"
@@ -28,7 +36,10 @@ import (
 	p2pmock "github.com/NibiruChain/nibiru/v2/bft/p2p/mock"
 	"github.com/NibiruChain/nibiru/v2/bft/privval"
 	"github.com/NibiruChain/nibiru/v2/bft/proxy"
+	coretypes "github.com/NibiruChain/nibiru/v2/bft/rpc/core/types"
+	rpctypes "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/types"
 	sm "github.com/NibiruChain/nibiru/v2/bft/state"
+	"github.com/NibiruChain/nibiru/v2/bft/state/eventsearch"
 	"github.com/NibiruChain/nibiru/v2/bft/store"
 	"github.com/NibiruChain/nibiru/v2/bft/types"
 	cmttime "github.com/NibiruChain/nibiru/v2/bft/types/time"
@@ -75,6 +86,161 @@ func TestNodeStartStop(t *testing.T) {
 		err = p.Signal(syscall.SIGABRT)
 		fmt.Println(err)
 		t.Fatal("timed out waiting for shutdown")
+	}
+}
+
+func TestNodeRPCWebSocketCompression(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		enable bool
+		offer  bool
+	}{
+		{name: "default server", offer: true},
+		{name: "client offers compression", enable: true, offer: true},
+		{name: "client omits compression", enable: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := test.ResetTestRoot("node_rpc_websocket_compression")
+			t.Cleanup(func() { require.NoError(t, os.RemoveAll(config.RootDir)) })
+			config.P2P.PexReactor = false
+			config.P2P.ListenAddress = "tcp://127.0.0.1:0"
+			config.RPC = cfg.DefaultRPCConfig()
+			config.RPC.ListenAddress = "tcp://127.0.0.1:0"
+			if tc.enable {
+				config.RPC.WebSocketCompression = true
+			}
+
+			n, err := DefaultNewNode(config, log.TestingLogger())
+			require.NoError(t, err)
+			require.NoError(t, n.Start())
+			t.Cleanup(func() { require.NoError(t, n.Stop()) })
+			require.Len(t, n.rpcListeners, 1)
+			url := "ws://" + n.rpcListeners[0].Addr().String() + "/websocket"
+
+			var received bytes.Buffer
+			var netDialer net.Dialer
+			dialer := websocket.Dialer{
+				HandshakeTimeout:  5 * time.Second,
+				EnableCompression: tc.offer,
+				NetDialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+					conn, err := netDialer.DialContext(ctx, network, addr)
+					if err != nil {
+						return nil, err
+					}
+					return &webSocketReadRecorder{Conn: conn, reader: io.TeeReader(conn, &received)}, nil
+				},
+			}
+			conn, upgrade, err := dialer.Dial(url, nil)
+			require.NoError(t, err)
+			defer conn.Close()
+
+			extensions := upgrade.Header.Get("Sec-WebSocket-Extensions")
+			compressed := tc.enable && tc.offer
+			if compressed {
+				require.Contains(t, extensions, "permessage-deflate")
+			} else {
+				require.Empty(t, extensions)
+			}
+
+			req, err := rpctypes.MapToRequest(rpctypes.JSONRPCStringID("status"), "status", nil)
+			require.NoError(t, err)
+			require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+			require.NoError(t, conn.WriteJSON(req))
+			var resp rpctypes.RPCResponse
+			require.NoError(t, conn.ReadJSON(&resp))
+			require.Nil(t, resp.Error)
+			require.NotEmpty(t, resp.Result)
+
+			const eventType = "compression-test"
+			filter := eventsearch.LiveFilter{Any: []eventsearch.Filter{{Type: eventType}}}
+			req, err = rpctypes.MapToRequest(rpctypes.JSONRPCStringID("filter"), "subscribe", map[string]any{"filter": filter})
+			require.NoError(t, err)
+			require.NoError(t, conn.WriteJSON(req))
+			require.NoError(t, conn.ReadJSON(&resp))
+			require.Nil(t, resp.Error)
+
+			require.NoError(t, n.EventBus().PublishEventNewBlockEvents(types.EventDataNewBlockEvents{
+				Height: 10,
+				Events: []abci.Event{{Type: eventType}},
+			}))
+			require.NoError(t, conn.ReadJSON(&resp))
+			require.Nil(t, resp.Error)
+			require.Equal(t, rpctypes.JSONRPCStringID("filter"), resp.ID)
+			var frame coretypes.ResultFilteredEvents
+			require.NoError(t, cmtjson.Unmarshal(resp.Result, &frame))
+			require.EqualValues(t, 10, frame.Height)
+			require.Len(t, frame.Events, 1)
+			require.Contains(t, frame.Events[0].Event, eventType)
+
+			raw := bufio.NewReader(&received)
+			_, err = http.ReadResponse(raw, nil)
+			require.NoError(t, err)
+			// The filter event follows the status response and subscription acknowledgment.
+			const rsv1 = 0x40
+			require.Equal(t, compressed, webSocketTextFrameHeader(t, raw, 3)&rsv1 != 0)
+		})
+	}
+}
+
+type webSocketReadRecorder struct {
+	net.Conn
+	reader io.Reader
+}
+
+func (c *webSocketReadRecorder) Read(p []byte) (int, error) { return c.reader.Read(p) }
+
+func webSocketTextFrameHeader(t *testing.T, r *bufio.Reader, ordinal int) byte {
+	t.Helper()
+	for {
+		first, err := r.ReadByte()
+		require.NoError(t, err)
+		if first&0x0f == websocket.TextMessage {
+			ordinal--
+			if ordinal == 0 {
+				return first
+			}
+		}
+		second, err := r.ReadByte()
+		require.NoError(t, err)
+		require.Zero(t, second&0x80, "server frames are unmasked")
+		length := int64(second)
+		switch length {
+		case 126:
+			var extended uint16
+			require.NoError(t, binary.Read(r, binary.BigEndian, &extended))
+			length = int64(extended)
+		case 127:
+			require.NoError(t, binary.Read(r, binary.BigEndian, &length))
+			require.GreaterOrEqual(t, length, int64(0))
+		}
+		_, err = io.CopyN(io.Discard, r, length)
+		require.NoError(t, err)
+	}
+}
+
+func TestNodeStartsWithoutEventSearch(t *testing.T) {
+	for _, discard := range []bool{true, false} {
+		t.Run(fmt.Sprintf("discard_responses=%t", discard), func(t *testing.T) {
+			config := test.ResetTestRoot("node_without_event_search")
+			t.Cleanup(func() { require.NoError(t, os.RemoveAll(config.RootDir)) })
+			// The address book writes on shutdown and can race with test root cleanup.
+			config.P2P.PexReactor = false
+			config.P2P.ListenAddress = "tcp://127.0.0.1:0"
+			config.RPC.ListenAddress = ""
+			config.RPC.GRPCListenAddress = ""
+			config.Storage.DiscardABCIResponses = discard
+			n, err := DefaultNewNode(config, log.TestingLogger())
+			require.NoError(t, err)
+			attempted := false
+			n.eventSearchDBProvider = func(*cfg.DBContext) (dbm.DB, error) {
+				attempted = true
+				return nil, errors.New("unavailable event search database")
+			}
+			require.NoError(t, n.Start())
+			t.Cleanup(func() { require.NoError(t, n.Stop()) })
+			require.Nil(t, n.eventSearch)
+			require.Equal(t, !discard, attempted)
+		})
 	}
 }
 

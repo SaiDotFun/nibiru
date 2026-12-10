@@ -3,8 +3,10 @@ package config_test
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -38,6 +40,40 @@ func TestEnsureRoot(t *testing.T) {
 	assertValidConfig(t, string(data))
 
 	ensureFiles(t, tmpDir, "data")
+}
+
+func TestLegacyEventSearchConfig(t *testing.T) {
+	const legacy = `[tx_index]
+indexer = "kv"
+event-search = false
+
+[storage]
+discard_abci_responses = false
+`
+	v := viper.New()
+	v.SetConfigType("toml")
+	require.NoError(t, v.ReadConfig(strings.NewReader(legacy)))
+	cfg := config.DefaultConfig()
+	require.NoError(t, v.Unmarshal(cfg))
+	require.NoError(t, cfg.ValidateBasic())
+	require.Equal(t, "kv", cfg.TxIndex.Indexer)
+	require.False(t, cfg.Storage.DiscardABCIResponses)
+}
+
+func TestRPCWebSocketCompressionConfig(t *testing.T) {
+	cfg := config.DefaultConfig()
+	require.False(t, cfg.RPC.WebSocketCompression)
+	cfg.RPC.WebSocketCompression = true
+
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	config.WriteConfigFile(configPath, cfg)
+
+	v := viper.New()
+	v.SetConfigFile(configPath)
+	require.NoError(t, v.ReadInConfig())
+	loaded := config.DefaultConfig()
+	require.NoError(t, v.Unmarshal(loaded))
+	require.True(t, loaded.RPC.WebSocketCompression)
 }
 
 func TestEnsureTestRoot(t *testing.T) {
