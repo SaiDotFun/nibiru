@@ -47,8 +47,12 @@ func (q *Query) ConditionsWithExactDecimals() ([]Condition, error) {
 }
 
 func (q *Query) conditions(exact bool) ([]Condition, error) {
-	conditions := make([]Condition, 0, len(q.Syntax()))
-	for _, predicate := range q.Syntax() {
+	predicates, err := q.Syntax()
+	if err != nil {
+		return nil, err
+	}
+	conditions := make([]Condition, 0, len(predicates))
+	for _, predicate := range predicates {
 		c := Condition{CompositeKey: predicate.Tag}
 		switch predicate.Op {
 		case syntax.TLeq:

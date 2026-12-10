@@ -33,6 +33,7 @@ func TestGetTxsEventValidatesEachPredicate(t *testing.T) {
 	}{
 		{"legacy filters", []string{`message.action='/eth.evm.v1.MsgEthereumTx'`, height}, `message.action='/eth.evm.v1.MsgEthereumTx' AND ` + height},
 		{"dotted typed event", []string{typed, height}, typed + " AND " + height},
+		{"parenthesized predicate", []string{"(" + height + ")"}, "(" + height + ")"},
 		{"exists", []string{`eth.evm.v1.EventEthereumTx.eth_hash EXISTS`}, `eth.evm.v1.EventEthereumTx.eth_hash EXISTS`},
 		{"contains", []string{`eth.evm.v1.EventEthereumTx.eth_hash CONTAINS '0x1234'`}, `eth.evm.v1.EventEthereumTx.eth_hash CONTAINS '0x1234'`},
 		{"AND inside an operand", []string{`message.action='label AND label'`}, `message.action='label AND label'`},
@@ -53,4 +54,15 @@ func TestGetTxsEventValidatesEachPredicate(t *testing.T) {
 			require.Equal(t, []string{test.query}, node.queries)
 		})
 	}
+}
+
+func TestGetTxsEventRejectsOR(t *testing.T) {
+	node := new(txSearchStub)
+	service := NewTxServer(client.Context{}.WithClient(node), nil, nil)
+	_, err := service.GetTxsEvent(t.Context(), &txtypes.GetTxsEventRequest{
+		Events: []string{"a.x = '1' OR b.y = '2'"},
+	})
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+	require.ErrorContains(t, err, "OR is not supported")
+	require.Empty(t, node.queries)
 }

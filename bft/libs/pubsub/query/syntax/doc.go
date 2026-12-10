@@ -5,14 +5,18 @@
 //
 // The grammar of the query language is defined by the following EBNF:
 //
-//	query      = conditions EOF
-//	conditions = condition {"AND" condition}
+//	query      = expr EOF
+//	expr       = and {"OR" and}
+//	and        = primary {"AND" primary}
+//	primary    = "(" expr ")" / condition
 //	condition  = tag comparison
 //	comparison = equal / order / contains / "EXISTS"
 //	equal      = "=" (date / number / time / value)
 //	order      = cmp (date / number / time)
 //	contains   = "CONTAINS" value
 //	cmp        = "<" / "<=" / ">" / ">="
+//
+// A query may contain up to 32 conditions and 8 levels of parentheses.
 //
 // The lexical terms are defined here using RE2 regular expression notation:
 //
