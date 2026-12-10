@@ -8,6 +8,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -180,7 +183,8 @@ func TestQuerySearchSubscriptionCancelsStalledHandshake(t *testing.T) {
 	}
 }
 
-func TestQuerySearchSubscriptionUnsubscribesWithBlockedOutput(t *testing.T) {
+func testSearchOutputServer(t *testing.T, frames ...string) (string, <-chan error) {
+	t.Helper()
 	serverErr := make(chan error, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		serverErr <- func() error {
@@ -197,8 +201,8 @@ func TestQuerySearchSubscriptionUnsubscribesWithBlockedOutput(t *testing.T) {
 			if err := conn.ReadJSON(&subscribe); err != nil {
 				return err
 			}
-			for _, height := range []int{12, 13} {
-				frame := fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"height":"%d","events":[]}}`, subscribe.ID, height)
+			for _, result := range frames {
+				frame := fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":%s}`, subscribe.ID, result)
 				if err := conn.WriteMessage(websocket.TextMessage, []byte(frame)); err != nil {
 					return err
 				}
@@ -213,8 +217,12 @@ func TestQuerySearchSubscriptionUnsubscribesWithBlockedOutput(t *testing.T) {
 			return conn.WriteJSON(rpctypes.NewRPCSuccessResponse(unsubscribe.ID, struct{}{}))
 		}()
 	}))
-	defer server.Close()
+	t.Cleanup(server.Close)
+	return server.URL, serverErr
+}
 
+func TestQuerySearchSubscriptionUnsubscribesWithBlockedOutput(t *testing.T) {
+	node, serverErr := testSearchOutputServer(t, `{"height":"12","events":[]}`, `{"height":"13","events":[]}`)
 	reader, writer := io.Pipe()
 	defer reader.Close()
 	defer writer.Close()
@@ -224,7 +232,7 @@ func TestQuerySearchSubscriptionUnsubscribesWithBlockedOutput(t *testing.T) {
 	cmd := QueryCmd()
 	cmd.SilenceErrors, cmd.SilenceUsage = true, true
 	cmd.SetOut(out)
-	cmd.SetArgs([]string{"search", "--node", server.URL, "--gql", "subscription { events(blocks: true) { height } }"})
+	cmd.SetArgs([]string{"search", "--node", node, "--gql", "subscription { events(blocks: true) { height } }"})
 	done := make(chan error, 1)
 	go func() { done <- cmd.ExecuteContext(ctx) }()
 
@@ -249,6 +257,85 @@ func TestQuerySearchSubscriptionUnsubscribesWithBlockedOutput(t *testing.T) {
 	_, err := io.ReadFull(reader, got)
 	require.NoError(t, err)
 	require.Equal(t, want, got)
+}
+
+func TestQuerySearchSubscriptionStopsBlockedFileOutput(t *testing.T) {
+	value := strings.Repeat("x", 2<<20)
+	result := fmt.Sprintf(`{"height":"12","events":[{"event":{"test":{"value":%q}}}]}`, value)
+	node, serverErr := testSearchOutputServer(t, result)
+	reader, writer, err := os.Pipe()
+	require.NoError(t, err)
+	defer reader.Close()
+	defer writer.Close()
+	require.NoError(t, reader.SetReadDeadline(time.Now().Add(5*time.Second)))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cmd := QueryCmd()
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	cmd.SetOut(writer)
+	cmd.SetArgs([]string{"search", "--node", node, "--gql",
+		"subscription { events(blocks: true) { events { attributes } } }"})
+	done := make(chan error, 1)
+	go func() { done <- cmd.ExecuteContext(ctx) }()
+
+	// Read just enough to prove that the oversized frame is inside Write.
+	// Pause the reader until the command returns.
+	first := make([]byte, 1)
+	_, err = io.ReadFull(reader, first)
+	require.NoError(t, err)
+	cancel()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("CLI did not stop the blocked file write")
+	}
+	require.NoError(t, <-serverErr)
+
+	// Reuse the pipe before resuming the reader. A surviving frame writer
+	// would finish the entire frame before the caller's write could proceed.
+	const marker = "caller output"
+	reused := make(chan error, 1)
+	go func() {
+		_, err := io.WriteString(writer, marker)
+		_ = writer.Close()
+		reused <- err
+	}()
+	rest, err := io.ReadAll(reader)
+	require.NoError(t, err)
+	require.NoError(t, <-reused)
+	output := string(first) + string(rest)
+	require.True(t, strings.HasSuffix(output, marker))
+	partial := strings.TrimSuffix(output, marker)
+	frame := fmt.Sprintf(`{"events":[{"attributes":{"value":%q}}]}`+"\n", value)
+	require.Less(t, len(partial), len(frame))
+	require.True(t, strings.HasPrefix(frame, partial))
+}
+
+func TestLiveSearchInheritedStdoutPipeSupportsDeadlines(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("requires Linux procfs")
+	}
+	const childEnv = "NIBIRU_TEST_LIVE_STDOUT_PIPE"
+	if os.Getenv(childEnv) == "1" {
+		pipe := openLiveSearchStdoutPipe(os.Stdout)
+		require.NotNil(t, pipe)
+		defer pipe.Close()
+		require.NoError(t, pipe.SetWriteDeadline(time.Now()))
+		_, err := pipe.Write([]byte("unexpected output"))
+		require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+		return
+	}
+	reader, writer, err := os.Pipe()
+	require.NoError(t, err)
+	defer reader.Close()
+	defer writer.Close()
+	var stderr bytes.Buffer
+	child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestLiveSearchInheritedStdoutPipeSupportsDeadlines$")
+	child.Env = append(os.Environ(), childEnv+"=1")
+	child.Stdout, child.Stderr = writer, &stderr
+	require.NoError(t, child.Run(), stderr.String())
 }
 
 func TestLiveSearchWriterSkipsFrameEncodedAfterCancellation(t *testing.T) {

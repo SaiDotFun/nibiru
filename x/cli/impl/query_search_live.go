@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -91,7 +93,14 @@ func streamSearchEvents(cmd *cobra.Command, op *ast.OperationDefinition, vars ma
 		return fmt.Errorf("subscribe to live events: %w", err)
 	}
 
-	encoder := json.NewEncoder(liveSearchWriter{ctx: ctx, out: cmd.OutOrStdout()})
+	out := cmd.OutOrStdout()
+	if out == os.Stdout {
+		if pipe := openLiveSearchStdoutPipe(os.Stdout); pipe != nil {
+			defer pipe.Close()
+			out = pipe
+		}
+	}
+	encoder := json.NewEncoder(liveSearchWriter{ctx: ctx, out: out})
 	key := filter.String()
 	for {
 		select {
@@ -125,6 +134,12 @@ func streamSearchEvents(cmd *cobra.Command, op *ast.OperationDefinition, vars ma
 			go func() { written <- encoder.Encode(projected) }()
 			select {
 			case <-ctx.Done():
+				if output, ok := out.(interface{ SetWriteDeadline(time.Time) error }); ok {
+					if err := output.SetWriteDeadline(time.Now()); err == nil {
+						<-written
+						_ = output.SetWriteDeadline(time.Time{})
+					}
+				}
 				return unsubscribeSearchEvents(ws, filter)
 			case err := <-written:
 				if ctx.Err() != nil {
@@ -138,6 +153,27 @@ func streamSearchEvents(cmd *cobra.Command, op *ast.OperationDefinition, vars ma
 	}
 }
 
+func openLiveSearchStdoutPipe(stdout *os.File) *os.File {
+	if runtime.GOOS != "linux" {
+		return nil
+	}
+	info, err := stdout.Stat()
+	if err != nil || info.Mode()&os.ModeNamedPipe == 0 {
+		return nil
+	}
+	raw, err := stdout.SyscallConn()
+	if err != nil {
+		return nil
+	}
+	// Inherited stdout pipes can be blocking. Reopen with independent flags
+	// so Go can poll the pipe and interrupt blocked writes with a deadline.
+	var pipe *os.File
+	_ = raw.Control(func(fd uintptr) {
+		pipe, _ = os.OpenFile(fmt.Sprintf("/proc/self/fd/%d", fd), os.O_WRONLY|syscall.O_NONBLOCK, 0)
+	})
+	return pipe
+}
+
 type liveSearchWriter struct {
 	ctx context.Context
 	out io.Writer
@@ -145,7 +181,7 @@ type liveSearchWriter struct {
 
 func (w liveSearchWriter) Write(data []byte) (int, error) {
 	// Check at the write boundary in case cancellation raced with JSON encoding.
-	// A write already blocked inside a generic io.Writer can't be interrupted.
+	// For output without working deadlines, an in-flight Write can outlive the command.
 	if err := w.ctx.Err(); err != nil {
 		return 0, err
 	}
