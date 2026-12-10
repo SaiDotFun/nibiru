@@ -186,18 +186,48 @@ func TestLiveFilterWebSocket(t *testing.T) {
 	var live []eventsearch.ObjectEvent
 	var liveFrames []coretypes.ResultFilteredEvents
 	var slimFrames []coretypes.ResultFilteredEvents
-	var structuredTxSize int
-	sizes := make(map[int]map[int64]int)
+	type frameBytes struct{ before, after int }
+	type frameKey struct {
+		id     int
+		height int64
+	}
+	var structuredTxSize frameBytes
+	sizes := make(map[frameKey]frameBytes)
 	emptyCombinedSizes := make(map[int64]int)
 	consume := func(id int, raw []byte, resp rpctypes.RPCResponse) {
 		t.Helper()
 		require.Nil(t, resp.Error)
 		var height int64
+		size := frameBytes{before: len(raw), after: len(raw)}
 		switch id {
 		case settlementID, splitID, tickID, slimID:
 			require.NotContains(t, string(resp.Result), `"query":`)
 			var frame coretypes.ResultFilteredEvents
 			require.NoError(t, cmtjson.Unmarshal(resp.Result, &frame))
+			var fields struct {
+				Events []map[string]json.RawMessage `json:"events"`
+			}
+			require.NoError(t, json.Unmarshal(resp.Result, &fields))
+			for _, event := range fields.Events {
+				require.NotContains(t, event, "height")
+				require.NotContains(t, event, "tx_hash")
+			}
+			if len(frame.Events) == 0 {
+				require.NotContains(t, string(resp.Result), `"events":`)
+			}
+			// Serialize the previous shape using this exact frame's timestamp and ID.
+			previous := struct {
+				Height int64                     `json:"height,string"`
+				Time   *time.Time                `json:"time,omitempty"`
+				TxHash string                    `json:"tx_hash,omitempty"`
+				Events []eventsearch.ObjectEvent `json:"events"`
+			}{frame.Height, frame.Time, frame.TxHash, frame.ObjectEvents()}
+			before := rpctypes.NewRPCSuccessResponse(resp.ID, previous)
+			require.Nil(t, before.Error)
+			wire, err := json.Marshal(before)
+			require.NoError(t, err)
+			size.before = len(wire)
+			require.Less(t, size.after, size.before)
 			height = frame.Height
 			if frame.Time == nil {
 				require.NotContains(t, string(resp.Result), `"time":`)
@@ -214,9 +244,9 @@ func TestLiveFilterWebSocket(t *testing.T) {
 					break
 				}
 				liveFrames = append(liveFrames, frame)
-				live = append(live, frame.Events...)
+				live = append(live, frame.ObjectEvents()...)
 				if frame.TxHash != "" {
-					structuredTxSize = len(raw)
+					structuredTxSize = size
 					return
 				}
 			case slimID:
@@ -229,7 +259,6 @@ func TestLiveFilterWebSocket(t *testing.T) {
 				require.False(t, frame.Time.IsZero())
 				require.Empty(t, frame.TxHash)
 				require.Empty(t, frame.Events)
-				require.Contains(t, string(resp.Result), `"events":[]`)
 				if len(ticks) > 0 {
 					require.Equal(t, ticks[len(ticks)-1]+1, height)
 				}
@@ -250,10 +279,7 @@ func TestLiveFilterWebSocket(t *testing.T) {
 		default:
 			t.Fatalf("unexpected response ID %d", id)
 		}
-		if sizes[id] == nil {
-			sizes[id] = make(map[int64]int)
-		}
-		sizes[id][height] = len(raw)
+		sizes[frameKey{id, height}] = size
 	}
 
 	acks := make(map[int]bool)
@@ -301,8 +327,9 @@ func TestLiveFilterWebSocket(t *testing.T) {
 	height := broadcast(settlementBothTx)
 	bobHeight := broadcast(settlementBobTx)
 	require.Greater(t, bobHeight, height)
-	for len(liveFrames) < 2 || sizes[tickID][bobHeight+1] == 0 || emptyCombinedSizes[bobHeight] == 0 ||
-		sizes[headerID][height] == 0 || sizes[blockID][height] == 0 || sizes[slimID][height] == 0 {
+	for len(liveFrames) < 2 || sizes[frameKey{tickID, bobHeight + 1}].after == 0 || emptyCombinedSizes[bobHeight] == 0 ||
+		sizes[frameKey{headerID, height}].after == 0 || sizes[frameKey{blockID, height}].after == 0 ||
+		sizes[frameKey{slimID, height}].after == 0 {
 		consume(read())
 	}
 	require.GreaterOrEqual(t, len(ticks), 3)
@@ -364,9 +391,20 @@ func TestLiveFilterWebSocket(t *testing.T) {
 		})
 	}
 	require.Equal(t, indexed, live)
-	t.Logf("JSON-RPC frame bytes at height %d: NewBlockHeader=%d string=%d slim=%d filter=%d empty tick=%d filter tx=%d",
-		height, sizes[headerID][height], sizes[blockID][height], sizes[slimID][height], sizes[settlementID][height],
-		sizes[tickID][height], structuredTxSize)
+	t.Logf("JSON-RPC frame bytes before/after at height %d", height)
+	for _, entry := range []struct {
+		name string
+		size frameBytes
+	}{
+		{"NewBlockHeader", sizes[frameKey{headerID, height}]},
+		{"string query", sizes[frameKey{blockID, height}]},
+		{"slim query", sizes[frameKey{slimID, height}]},
+		{"structured filter", sizes[frameKey{settlementID, height}]},
+		{"empty tick", sizes[frameKey{tickID, height}]},
+		{"structured filter tx", structuredTxSize},
+	} {
+		t.Logf("%s: %d/%d", entry.name, entry.size.before, entry.size.after)
+	}
 	require.LessOrEqual(t, emptyCombinedSizes[bobHeight], 150)
 	t.Logf("Combined trader filter empty tick: %d JSON-RPC bytes at height %d", emptyCombinedSizes[bobHeight], bobHeight)
 
@@ -387,7 +425,7 @@ func TestLiveFilterWebSocket(t *testing.T) {
 		consume(id, raw, response)
 	}
 	markerHeight = broadcast(settlementCancelTx)
-	for sizes[blockID][markerHeight] == 0 {
+	for sizes[frameKey{blockID, markerHeight}].after == 0 {
 		consume(read())
 	}
 	call(12, "unsubscribe", slimParams)
