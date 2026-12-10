@@ -22,17 +22,21 @@ func TestEthCallAdmissionRejectsFullAndCanceledRequests(t *testing.T) {
 	ctx := sdk.NewContext(nil, proto.Header{}, false, log.NewNopLogger())
 	req := &evm.EthCallRequest{Args: []byte("invalid json")}
 	keeper.ethCallSlots <- struct{}{}
-	_, err := keeper.EthCall(ctx, req)
+	_, err := keeper.EthCall(sdk.WrapExternalQueryContext(t.Context(), ctx), req)
 	require.Equal(t, codes.ResourceExhausted, status.Code(err))
+	_, err = keeper.EthCall(ctx, req)
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
 
 	requestCtx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err = keeper.EthCall(ctx.WithContext(requestCtx), req)
+	_, err = keeper.EthCall(sdk.WrapExternalQueryContext(requestCtx, ctx), req)
 	require.Equal(t, codes.Canceled, status.Code(err))
+	_, err = keeper.EthCall(ctx.WithContext(requestCtx), req)
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
 	require.Len(t, keeper.ethCallSlots, 1)
 	<-keeper.ethCallSlots
 
-	_, err = keeper.EthCall(ctx, req)
+	_, err = keeper.EthCall(sdk.WrapExternalQueryContext(t.Context(), ctx), req)
 	require.Equal(t, codes.InvalidArgument, status.Code(err))
 	require.Empty(t, keeper.ethCallSlots)
 }

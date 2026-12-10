@@ -1,17 +1,23 @@
 package evmstate_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math/big"
 	"strings"
+	"sync"
+	"time"
 
 	sdkmath "cosmossdk.io/math"
 	gethcommon "github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	gethcore "github.com/ethereum/go-ethereum/core/types"
 	gethparams "github.com/ethereum/go-ethereum/params"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
+	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 
@@ -670,6 +676,81 @@ func (s *Suite) TestQueryEthCall() {
 			s.Assert().Equal(wantResp.Hash, gotResp.Hash)
 		})
 	}
+}
+
+func (s *Suite) TestEthCallGasCeilingAppliesOnlyToExternalQueries() {
+	deps := evmtest.NewTestDeps()
+	keeper := deps.App.EvmKeeper
+	keeper.ConfigureEthCallQueries(1, 0, 0)
+	to := gethcommon.HexToAddress("0x123456")
+	args, err := json.Marshal(&evm.JsonTxArgs{From: &deps.Sender.EthAddr, To: &to})
+	s.Require().NoError(err)
+	req := &evm.EthCallRequest{Args: args, GasCap: 100_000}
+	state := deps.Ctx()
+	internal, err := keeper.EthCall(sdk.WrapSDKContext(state), req)
+	s.Require().NoError(err)
+	s.Empty(internal.VmError)
+	_, err = keeper.EthCall(sdk.WrapExternalQueryContext(s.T().Context(), state), req)
+	s.Require().ErrorContains(err, "intrinsic gas too low")
+}
+
+type ethCallBlockingStore struct {
+	storetypes.MultiStore
+	blockOnce func()
+}
+
+func (s ethCallBlockingStore) GetKVStore(key storetypes.StoreKey) storetypes.KVStore {
+	s.blockOnce()
+	return s.MultiStore.GetKVStore(key)
+}
+
+func (s *Suite) TestEthCallKeepsSlotWhileCanceledWorkerFinishes() {
+	deps := evmtest.NewTestDeps()
+	keeper := deps.App.EvmKeeper
+	keeper.ConfigureEthCallQueries(100_000, 0, 1)
+	to := gethcommon.HexToAddress("0x123456")
+	args, err := json.Marshal(&evm.JsonTxArgs{From: &deps.Sender.EthAddr, To: &to})
+	s.Require().NoError(err)
+	req := &evm.EthCallRequest{Args: args, GasCap: 100_000}
+	state := deps.Ctx()
+	entered, resume := make(chan struct{}), make(chan struct{})
+	resumeWorker := sync.OnceFunc(func() { close(resume) })
+	defer resumeWorker()
+	blocked := state.WithMultiStore(ethCallBlockingStore{
+		MultiStore: state.MultiStore(),
+		blockOnce: sync.OnceFunc(func() {
+			close(entered)
+			<-resume
+		}),
+	})
+	testCtx, stop := context.WithTimeout(s.T().Context(), 10*time.Second)
+	defer stop()
+	workerCtx, cancel := context.WithCancel(testCtx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := keeper.EthCall(sdk.WrapExternalQueryContext(workerCtx, blocked), req)
+		done <- err
+	}()
+	select {
+	case <-entered:
+	case <-testCtx.Done():
+		s.T().Fatal("simulation did not reach the state read")
+	}
+	cancel()
+	public := sdk.WrapExternalQueryContext(testCtx, state)
+	_, err = keeper.EthCall(public, req)
+	s.Require().Equal(codes.ResourceExhausted, status.Code(err))
+	resumeWorker()
+	select {
+	case err := <-done:
+		s.Require().Equal(codes.Canceled, status.Code(err))
+	case <-testCtx.Done():
+		s.T().Fatal("canceled simulation did not return")
+	}
+	ret, err := keeper.EthCall(public, req)
+	s.Require().NoError(err)
+	s.Empty(ret.VmError)
 }
 
 func (s *Suite) TestQueryBalance() {

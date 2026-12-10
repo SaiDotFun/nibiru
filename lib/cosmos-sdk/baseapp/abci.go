@@ -603,7 +603,7 @@ func (app *BaseApp) query(ctx context.Context, req abci.RequestQuery) (res abci.
 
 	// handle gRPC routes first rather than calling splitPath because '/' characters
 	// are used as part of gRPC paths
-	if grpcHandler := app.grpcQueryRouter.Route(req.Path); grpcHandler != nil {
+	if grpcHandler := app.grpcQueryRouter.routes[req.Path]; grpcHandler != nil {
 		return app.handleQueryGRPC(ctx, grpcHandler, req)
 	}
 
@@ -772,13 +772,13 @@ func (app *BaseApp) ApplySnapshotChunk(req abci.RequestApplySnapshotChunk) abci.
 	}
 }
 
-func (app *BaseApp) handleQueryGRPC(ctx context.Context, handler GRPCQueryHandler, req abci.RequestQuery) abci.ResponseQuery {
+func (app *BaseApp) handleQueryGRPC(ctx context.Context, handler queryTransportHandler, req abci.RequestQuery) abci.ResponseQuery {
 	queryCtx, err := app.CreateQueryContext(req.Height, req.Prove)
 	if err != nil {
 		return sdkerrors.QueryResult(err, app.trace)
 	}
 
-	res, err := handler(queryCtx.WithContext(ctx), req)
+	res, err := handler(sdk.WrapExternalQueryContext(ctx, queryCtx.WithContext(ctx)), req)
 	if err != nil {
 		res = sdkerrors.QueryResult(gRPCErrorToSDKError(err), app.trace)
 		res.Height = req.Height
