@@ -425,6 +425,29 @@ running_node_pids() {
   return 0
 }
 
+# Refuse conflicting listeners unless the stop scan identified their owner.
+check_abci_tcp_port() {
+  local nodes="$1" host="${ABCI_TCP_ENDPOINT%:*}" port="${ABCI_TCP_ENDPOINT##*:}"
+  local listeners address details
+  local owner_pattern='^users:\(\("[^"]+",pid=([0-9]+),fd=[0-9]+\)\)([[:space:]]|$)'
+  if ! listeners="$(ss -Hlntep "sport = :$port")"; then
+    echo_error "Could not check whether the ABCI TCP port is free."
+    return 1
+  fi
+  while read -r _ _ _ address _ details; do
+    case "$address" in
+      "$ABCI_TCP_ENDPOINT" | "0.0.0.0:$port" | "*:$port" | "[::ffff:$host]:$port" | "[::ffff:0.0.0.0]:$port") ;;
+      "[::]:$port") [[ "$details" == *"v6only:0"* ]] || continue ;;
+      *) continue ;;
+    esac
+    if [[ "$details" =~ $owner_pattern && $'\n'"$nodes"$'\n' == *$'\n'"${BASH_REMATCH[1]}"$'\n'* ]]; then
+      continue
+    fi
+    echo_error "The ABCI TCP port at $ABCI_TCP_ENDPOINT is already in use."
+    return 1
+  done <<<"$listeners"
+}
+
 # stop_running_nodes: Stop the identified nodes (SIGTERM, wait up to 10
 # seconds, abort if one stays alive). Then scan for any other process that
 # holds a file under $CHAIN_DIR/data. Such a process is not killed: the script
@@ -435,6 +458,9 @@ stop_running_nodes() {
   if [[ "$found" == *unsafe:* ]]; then
     echo_error "A running node's home could not be determined: $(echo $found). Stop it, then run this script again. Aborting."
     exit 1
+  fi
+  if [[ "${SPLIT:-}" == tcp ]]; then
+    check_abci_tcp_port "$found" || exit 1
   fi
   pids="$found"
   if [[ -n "$pids" ]]; then
@@ -460,21 +486,13 @@ stop_running_nodes() {
     echo_error "Stop them yourself, then run this script again. Nothing was deleted. Aborting."
     exit 1
   fi
+  if [[ "${SPLIT:-}" == tcp && -n "$found" ]]; then
+    # A listener may have claimed the port while the old node was stopping.
+    check_abci_tcp_port "" || exit 1
+  fi
 }
 # END stop_running_nodes
 stop_running_nodes
-
-# Check after stopping the old localnet so a TCP localnet can be restarted.
-if [[ "$SPLIT" == tcp ]]; then
-  if ! listeners="$(ss -Hltn "sport = :${ABCI_TCP_ENDPOINT##*:}")"; then
-    echo_error "Could not check whether the ABCI TCP port is free."
-    exit 1
-  fi
-  if [[ -n "$listeners" ]]; then
-    echo_error "The ABCI TCP port at $ABCI_TCP_ENDPOINT is already in use."
-    exit 1
-  fi
-fi
 
 # Remove previous data, preserving keyring and config files
 echo_info "Removing previous chain data from $CHAIN_DIR..."

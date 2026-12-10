@@ -246,7 +246,7 @@ func TestLocalnetScriptSplitPreflightPreservesExistingState(t *testing.T) {
 			if tc.busyPort {
 				recorded, err := os.ReadFile(calls)
 				require.NoError(t, err)
-				require.Contains(t, string(recorded), "ss -Hltn sport = :26658")
+				require.Contains(t, string(recorded), "ss -Hlntep sport = :26658")
 				require.NotContains(t, string(recorded), "nibiru", "no node command should run")
 			} else {
 				require.NoFileExists(t, calls, "no scanner or node command should run")
@@ -254,6 +254,66 @@ func TestLocalnetScriptSplitPreflightPreservesExistingState(t *testing.T) {
 			contents, err := os.ReadFile(genesis)
 			require.NoError(t, err)
 			require.Equal(t, "existing genesis", string(contents))
+		})
+	}
+}
+
+func TestLocalnetScriptChecksTCPBindBeforeStoppingNodes(t *testing.T) {
+	requireSplitBash(t)
+	const fixture = `
+SPLIT=tcp ABCI_TCP_ENDPOINT=127.0.0.1:26658
+running_node_pids() {
+  if [[ ! -e "$CHAIN_DIR/stopped" ]]; then echo 12345; fi
+}
+open_file_pids() { :; }
+kill() { echo NODE_SIGNALED; : >"$CHAIN_DIR/stopped"; }
+ss() {
+  [[ "$*" == "-Hlntep sport = :26658" ]] || return 2
+  if [[ -e "$CHAIN_DIR/stopped" ]]; then
+    printf '%s\n' "$AFTER_STOP_LISTENER"
+  else
+    printf '%s\n' "$LISTENER"
+  fi
+}
+stop_running_nodes
+echo RESET
+`
+	for _, tc := range []struct {
+		name, address, details, afterStopAddress string
+		canRestart                               bool
+	}{
+		{"different loopback address", "127.0.0.2:26658", "", "127.0.0.2:26658", true},
+		{"target address", "127.0.0.1:26658", "", "", false},
+		{"IPv4 wildcard", "0.0.0.0:26658", "", "", false},
+		{"dual-stack wildcard", "*:26658", "v6only:0", "", false},
+		{"IPv6-only wildcard", "[::]:26658", "v6only:1", "", true},
+		{"mapped loopback address", "[::ffff:127.0.0.1]:26658", "v6only:0", "", false},
+		{"mapped IPv4 wildcard", "[::ffff:0.0.0.0]:26658", "v6only:0", "", false},
+		{"prior localnet", "127.0.0.1:26658", `users:(("nibiru",pid=12345,fd=7)) uid:1000`, "", true},
+		{"foreign owner", "127.0.0.1:26658", `users:(("nibiru",pid=123456,fd=7))`, "", false},
+		{"shared listener", "127.0.0.1:26658", `users:(("nibiru",pid=12345,fd=7),("other",pid=12346,fd=8))`, "", false},
+		{"port taken during shutdown", "127.0.0.1:26658", `users:(("nibiru",pid=12345,fd=7))`, "127.0.0.1:26658", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			listener := fmt.Sprintf("LISTEN 0 4096 %s *:* %s", tc.address, tc.details)
+			var afterStop string
+			if tc.afterStopAddress != "" {
+				afterStop = fmt.Sprintf("LISTEN 0 4096 %s *:*", tc.afterStopAddress)
+			}
+			out, err := runStopScript(t, t.TempDir(), fmt.Sprintf("LISTENER=%q\nAFTER_STOP_LISTENER=%q\n%s", listener, afterStop, fixture))
+			if tc.canRestart {
+				require.NoError(t, err, out)
+				require.Contains(t, out, "NODE_SIGNALED\nRESET")
+			} else {
+				require.Error(t, err, out)
+				require.Contains(t, out, "already in use")
+				if tc.afterStopAddress == "" {
+					require.NotContains(t, out, "NODE_SIGNALED")
+				} else {
+					require.Contains(t, out, "NODE_SIGNALED")
+				}
+				require.NotContains(t, out, "RESET")
+			}
 		})
 	}
 }
