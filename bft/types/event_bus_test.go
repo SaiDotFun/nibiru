@@ -288,21 +288,23 @@ func TestEventBusPublishEventNewBlockEvents(t *testing.T) {
 		}
 	})
 
-	// PublishEventNewBlockHeader adds the tm.event compositeKey, so the query below should work
 	query := "tm.event='NewBlockEvents'"
 	headersSub, err := eventBus.Subscribe(context.Background(), "test", cmtquery.MustCompile(query))
 	require.NoError(t, err)
 
+	blockTime := time.Unix(123, 0).UTC()
 	done := make(chan struct{})
 	go func() {
 		msg := <-headersSub.Out()
 		edt := msg.Data().(EventDataNewBlockEvents)
 		assert.Equal(t, int64(1), edt.Height)
+		assert.Equal(t, blockTime, edt.Time)
 		close(done)
 	}()
 
 	err = eventBus.PublishEventNewBlockEvents(EventDataNewBlockEvents{
 		Height: 1,
+		Time:   blockTime,
 		Events: []abci.Event{{
 			Type: "transfer",
 			Attributes: []abci.EventAttribute{{

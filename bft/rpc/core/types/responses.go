@@ -9,6 +9,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/libs/bytes"
 	"github.com/NibiruChain/nibiru/v2/bft/p2p"
 	cmtproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
+	"github.com/NibiruChain/nibiru/v2/bft/state/eventsearch"
 	"github.com/NibiruChain/nibiru/v2/bft/types"
 )
 
@@ -243,14 +244,45 @@ type ResultBroadcastEvidence struct {
 type (
 	ResultUnsafeFlushMempool struct{}
 	ResultUnsafeProfile      struct{}
-	ResultSubscribe          struct{}
 	ResultUnsubscribe        struct{}
 	ResultHealth             struct{}
 )
+
+// ResultSubscribe acknowledges a subscription and identifies a structured filter.
+type ResultSubscribe struct {
+	Query string `json:"query,omitempty"`
+}
 
 // Event data from a subscription
 type ResultEvent struct {
 	Query  string              `json:"query"`
 	Data   types.TMEventData   `json:"data"`
 	Events map[string][]string `json:"events"`
+}
+
+// ResultFilteredEvents carries matched block or transaction events and optional block ticks.
+// Block frames arrive before transaction frames at each height, and replay can repeat events.
+// To sort in execution order and deduplicate, use (height, phase rank, tx_index, event_index),
+// ranking begin_block, tx, and end_block in that order.
+type ResultFilteredEvents struct {
+	Height int64                     `json:"height,string"`
+	Time   *time.Time                `json:"time,omitempty"`
+	TxHash string                    `json:"tx_hash,omitempty"`
+	Events []eventsearch.ObjectEvent `json:"events"`
+}
+
+// NewResultFilteredEvents projects a message, or returns nil if it has no frame.
+func NewResultFilteredEvents(filter eventsearch.LiveFilter, data types.TMEventData) *ResultFilteredEvents {
+	events := filter.Select(data)
+	switch data := data.(type) {
+	case types.EventDataNewBlockEvents:
+		if filter.Blocks || len(events) > 0 {
+			return &ResultFilteredEvents{Height: data.Height, Time: &data.Time, Events: events}
+		}
+	case types.EventDataTx:
+		if len(events) > 0 {
+			return &ResultFilteredEvents{Height: data.Height, TxHash: events[0].TxHash, Events: events}
+		}
+	}
+	return nil
 }

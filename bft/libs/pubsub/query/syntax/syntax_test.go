@@ -39,6 +39,7 @@ func TestScanner(t *testing.T) {
 
 		// Mixed values of various kinds.
 		{`x AND y`, []syntax.Token{syntax.TTag, syntax.TAnd, syntax.TTag}},
+		{`(x OR y)`, []syntax.Token{syntax.TLParen, syntax.TTag, syntax.TOr, syntax.TTag, syntax.TRParen}},
 		{`x.y CONTAINS 'z'`, []syntax.Token{syntax.TTag, syntax.TContains, syntax.TString}},
 		{`foo EXISTS`, []syntax.Token{syntax.TTag, syntax.TExists}},
 		{`and AND`, []syntax.Token{syntax.TTag, syntax.TAnd}},

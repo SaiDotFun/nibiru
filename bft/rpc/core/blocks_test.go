@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -13,6 +14,7 @@ import (
 	ctypes "github.com/NibiruChain/nibiru/v2/bft/rpc/core/types"
 	rpctypes "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/types"
 	sm "github.com/NibiruChain/nibiru/v2/bft/state"
+	blockkv "github.com/NibiruChain/nibiru/v2/bft/state/indexer/block/kv"
 	"github.com/NibiruChain/nibiru/v2/bft/state/mocks"
 )
 
@@ -115,4 +117,15 @@ func TestBlockResults(t *testing.T) {
 			assert.Equal(t, tc.wantRes, res)
 		}
 	}
+}
+
+func TestBlockSearchQueryLengthLimit(t *testing.T) {
+	env := &Environment{BlockIndexer: blockkv.New(dbm.NewMemDB())}
+	ctx := &rpctypes.Context{}
+	input := strings.Repeat("é", 253) + " = 'x'"
+	require.Len(t, input, maxQueryLength)
+	_, err := env.BlockSearch(ctx, input, nil, nil, "")
+	require.NoError(t, err)
+	_, err = env.BlockSearch(ctx, input+" ", nil, nil, "")
+	require.EqualError(t, err, "maximum query length exceeded")
 }

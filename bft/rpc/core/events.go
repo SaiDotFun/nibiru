@@ -2,25 +2,29 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
 	cmtpubsub "github.com/NibiruChain/nibiru/v2/bft/libs/pubsub"
 	cmtquery "github.com/NibiruChain/nibiru/v2/bft/libs/pubsub/query"
+	"github.com/NibiruChain/nibiru/v2/bft/libs/pubsub/query/syntax"
 	ctypes "github.com/NibiruChain/nibiru/v2/bft/rpc/core/types"
 	rpctypes "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/types"
+	"github.com/NibiruChain/nibiru/v2/bft/state/eventsearch"
 )
 
-const (
-	// maxQueryLength is the maximum length of a query string that will be
-	// accepted. This is just a safety check to avoid outlandish queries.
-	maxQueryLength = 512
-)
+const maxQueryLength = cmtquery.MaxQueryLength
+
+// Formatting adds at most two spaces per predicate and operator, plus optional
+// parentheses for grouped OR terms. Doubling the raw cap covers both the
+// 32-condition boolean grammar and longer legacy flat conjunctions.
+const maxUnsubscribeQueryLength = 2 * maxQueryLength
 
 // Subscribe for events via WebSocket.
 // More: https://docs.cometbft.com/v0.38.x/rpc/#/Websocket/subscribe
-func (env *Environment) Subscribe(ctx *rpctypes.Context, query string) (*ctypes.ResultSubscribe, error) {
+func (env *Environment) Subscribe(ctx *rpctypes.Context, query *string, filter json.RawMessage) (*ctypes.ResultSubscribe, error) {
 	addr := ctx.RemoteAddr()
 
 	switch {
@@ -28,22 +32,26 @@ func (env *Environment) Subscribe(ctx *rpctypes.Context, query string) (*ctypes.
 		return nil, fmt.Errorf("max_subscription_clients %d reached", env.Config.MaxSubscriptionClients)
 	case env.EventBus.NumClientSubscriptions(addr) >= env.Config.MaxSubscriptionsPerClient:
 		return nil, fmt.Errorf("max_subscriptions_per_client %d reached", env.Config.MaxSubscriptionsPerClient)
-	case len(query) > maxQueryLength:
-		return nil, errors.New("maximum query length exceeded")
 	}
 
-	env.Logger.Info("Subscribe to query", "remote", addr, "query", query)
-
-	q, err := cmtquery.New(query)
+	q, err := subscriptionQuery(query, filter, false)
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse query: %w", err)
+		return nil, err
 	}
+	key := q.String()
+	live, structured := q.(eventsearch.LiveFilter)
+	relayCtx, release, err := env.subscriptionRelays.reserve(ctx, key, structured)
+	if err != nil {
+		return nil, err
+	}
+	env.Logger.Info("Subscribe to events", "remote", addr, "subscription", key)
 
-	subCtx, cancel := context.WithTimeout(ctx.Context(), SubscribeTimeout)
+	subCtx, cancel := context.WithTimeout(relayCtx, SubscribeTimeout)
 	defer cancel()
 
 	sub, err := env.EventBus.Subscribe(subCtx, addr, q, env.Config.SubscriptionBufferSize)
 	if err != nil {
+		release()
 		return nil, err
 	}
 
@@ -52,20 +60,40 @@ func (env *Environment) Subscribe(ctx *rpctypes.Context, query string) (*ctypes.
 	// Capture the current ID, since it can change in the future.
 	subscriptionID := ctx.JSONReq.ID
 	go func() {
+		defer release()
 		for {
+			if relayCtx.Err() != nil {
+				return
+			}
 			select {
+			case <-relayCtx.Done():
+				return
 			case msg := <-sub.Out():
-				var (
-					resultEvent = &ctypes.ResultEvent{Query: query, Data: msg.Data(), Events: msg.Events()}
-					resp        = rpctypes.NewRPCSuccessResponse(subscriptionID, resultEvent)
-				)
-				writeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-				defer cancel()
-				if err := ctx.WSConn.WriteRPCResponse(writeCtx, resp); err != nil {
+				var result any
+				if structured {
+					frame := ctypes.NewResultFilteredEvents(live, msg.Data())
+					if frame == nil {
+						continue
+					}
+					result = frame
+				} else {
+					result = &ctypes.ResultEvent{Query: *query, Data: msg.Data(), Events: msg.Events()}
+				}
+				resp := rpctypes.NewRPCSuccessResponse(subscriptionID, result)
+				writeCtx, cancel := context.WithTimeout(relayCtx, 10*time.Second)
+				err := ctx.WSConn.WriteRPCResponse(writeCtx, resp)
+				cancel()
+				if relayCtx.Err() != nil {
+					return
+				}
+				if err != nil {
 					env.Logger.Info("Can't write response (slow client)",
 						"to", addr, "subscriptionID", subscriptionID, "err", err)
 
 					if closeIfSlow {
+						unsubCtx, cancel := context.WithTimeout(relayCtx, SubscribeTimeout)
+						_ = env.EventBus.Unsubscribe(unsubCtx, addr, q)
+						cancel()
 						var (
 							err  = errors.New("subscription was canceled (reason: slow client)")
 							resp = rpctypes.RPCServerError(subscriptionID, err)
@@ -99,22 +127,27 @@ func (env *Environment) Subscribe(ctx *rpctypes.Context, query string) (*ctypes.
 		}
 	}()
 
-	return &ctypes.ResultSubscribe{}, nil
+	result := &ctypes.ResultSubscribe{}
+	if structured {
+		result.Query = key
+	}
+	return result, nil
 }
 
 // Unsubscribe from events via WebSocket.
 // More: https://docs.cometbft.com/v0.38.x/rpc/#/Websocket/unsubscribe
-func (env *Environment) Unsubscribe(ctx *rpctypes.Context, query string) (*ctypes.ResultUnsubscribe, error) {
+func (env *Environment) Unsubscribe(ctx *rpctypes.Context, query *string, filter json.RawMessage) (*ctypes.ResultUnsubscribe, error) {
 	addr := ctx.RemoteAddr()
-	env.Logger.Info("Unsubscribe from query", "remote", addr, "query", query)
-	q, err := cmtquery.New(query)
+	q, err := subscriptionQuery(query, filter, true)
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse query: %w", err)
+		return nil, err
 	}
+	env.Logger.Info("Unsubscribe from events", "remote", addr, "subscription", q.String())
 	err = env.EventBus.Unsubscribe(context.Background(), addr, q)
 	if err != nil {
 		return nil, err
 	}
+	env.subscriptionRelays.stop(ctx.WSConn, q.String())
 	return &ctypes.ResultUnsubscribe{}, nil
 }
 
@@ -127,5 +160,53 @@ func (env *Environment) UnsubscribeAll(ctx *rpctypes.Context) (*ctypes.ResultUns
 	if err != nil {
 		return nil, err
 	}
+	env.subscriptionRelays.stop(ctx.WSConn, "")
 	return &ctypes.ResultUnsubscribe{}, nil
+}
+
+func subscriptionQuery(query *string, filter json.RawMessage, unsubscribe bool) (cmtpubsub.Query, error) {
+	if (query == nil) == (filter == nil) {
+		return nil, errors.New("provide exactly one of query or filter")
+	}
+	if filter != nil {
+		return eventsearch.ParseLiveFilter(filter)
+	}
+	if unsubscribe {
+		return ParseUnsubscribeQuery(*query)
+	}
+	return ParseSubscriptionQuery(*query)
+}
+
+// ParseSubscriptionQuery bounds the supplied spelling of a string query.
+func ParseSubscriptionQuery(query string) (*cmtquery.Query, error) {
+	if len(query) > maxQueryLength {
+		return nil, errors.New("maximum query length exceeded")
+	}
+	return parseSubscriptionQuery(query)
+}
+
+// ParseUnsubscribeQuery also accepts canonical keys that grew during formatting.
+func ParseUnsubscribeQuery(query string) (*cmtquery.Query, error) {
+	if len(query) <= maxQueryLength {
+		return parseSubscriptionQuery(query)
+	}
+	if len(query) <= maxUnsubscribeQueryLength {
+		q, err := parseSubscriptionQuery(query)
+		if err == nil && q.String() == query {
+			return q, nil
+		}
+	}
+	return nil, errors.New("maximum query length exceeded")
+}
+
+func parseSubscriptionQuery(query string) (*cmtquery.Query, error) {
+	expr, err := syntax.ParseSubscription(query)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse query: %w", err)
+	}
+	q, err := cmtquery.Compile(expr)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse query: %w", err)
+	}
+	return q, nil
 }

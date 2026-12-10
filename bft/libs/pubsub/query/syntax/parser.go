@@ -1,6 +1,7 @@
 package syntax
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -10,12 +11,32 @@ import (
 
 // Parse parses the specified query string. It is shorthand for constructing a
 // parser for s and calling its Parse method.
-func Parse(s string) (Query, error) {
+func Parse(s string) (Expr, error) {
 	return NewParser(strings.NewReader(s)).Parse()
 }
 
-// Query is the root of the parse tree for a query.  A query is the conjunction
-// of one or more conditions.
+// ParseConjunction rejects OR before parsing its right-hand expression.
+func ParseConjunction(s string) (Expr, error) {
+	p := NewParser(strings.NewReader(s))
+	p.rejectOR = true
+	return p.Parse()
+}
+
+// ParseSubscription preserves flat conjunctions accepted before the boolean
+// grammar added a condition limit. The caller must bound the input bytes.
+func ParseSubscription(s string) (Expr, error) {
+	expr, err := Parse(s)
+	if errors.Is(err, ErrConditionCount) {
+		p := NewParser(strings.NewReader(s))
+		p.legacyConjunction = true
+		if legacy, legacyErr := p.Parse(); legacyErr == nil {
+			return legacy, nil
+		}
+	}
+	return expr, err
+}
+
+// Query is a flat conjunction of conditions.
 type Query []Condition
 
 func (q Query) String() string {
@@ -129,7 +150,10 @@ func (a *Arg) Value() string {
 // Parser is a query expression parser. The grammar for query expressions is
 // defined in the syntax package documentation.
 type Parser struct {
-	scanner *Scanner
+	scanner           *Scanner
+	conditions        int
+	rejectOR          bool
+	legacyConjunction bool
 }
 
 // NewParser constructs a new parser that reads the input from r.
@@ -137,32 +161,101 @@ func NewParser(r io.Reader) *Parser {
 	return &Parser{scanner: NewScanner(r)}
 }
 
-// Parse parses the complete input and returns the resulting query.
-func (p *Parser) Parse() (Query, error) {
-	cond, err := p.parseCond()
+const (
+	maxNestingDepth = 8
+	// MaxConditions bounds the number of predicates in a query.
+	MaxConditions = 32
+)
+
+var (
+	ErrNestingDepth   = errors.New("maximum query nesting depth exceeded")
+	ErrConditionCount = errors.New("maximum query condition count exceeded")
+	ErrUnsupportedOR  = errors.New("OR is not supported in indexed queries")
+)
+
+// Parse parses the complete input and returns the resulting expression.
+func (p *Parser) Parse() (Expr, error) {
+	p.conditions = 0
+	expr, err := p.parseOr(0)
 	if err != nil {
-		return nil, err
+		return Expr{}, err
 	}
-	conds := []Condition{cond}
-	for p.scanner.Next() != io.EOF {
-		if tok := p.scanner.Token(); tok != TAnd {
-			return nil, fmt.Errorf("offset %d: got %v, want %v", p.scanner.Pos(), tok, TAnd)
-		}
-		cond, err := p.parseCond()
-		if err != nil {
-			return nil, err
-		}
-		conds = append(conds, cond)
+	if p.scanner.Err() != io.EOF {
+		return Expr{}, fmt.Errorf("offset %d: unexpected %v", p.scanner.Pos(), p.scanner.Token())
 	}
-	return conds, nil
+	return expr, nil
 }
 
-// parseCond parses a conditional expression: tag OP value.
+func (p *Parser) parseOr(depth int) (Expr, error) {
+	expr, err := p.parseAnd(depth)
+	if err != nil || p.scanner.Token() != TOr {
+		return expr, err
+	}
+	if p.rejectOR || p.legacyConjunction {
+		return Expr{}, ErrUnsupportedOR
+	}
+	out := Expr{op: TOr}
+	out.addOr(expr)
+	for p.scanner.Token() == TOr {
+		expr, err = p.parseAnd(depth)
+		if err != nil {
+			return Expr{}, err
+		}
+		out.addOr(expr)
+	}
+	return out, nil
+}
+
+func (p *Parser) parseAnd(depth int) (Expr, error) {
+	var out Expr
+	for {
+		if err := p.scanner.next(true); err != nil {
+			return Expr{}, fmt.Errorf("offset %d: %w", p.scanner.Pos(), err)
+		}
+		switch p.scanner.Token() {
+		case TLParen:
+			if p.legacyConjunction || depth == maxNestingDepth {
+				return Expr{}, fmt.Errorf("offset %d: %w", p.scanner.Pos(), ErrNestingDepth)
+			}
+			expr, err := p.parseOr(depth + 1)
+			if err != nil {
+				return Expr{}, err
+			}
+			if p.scanner.Token() != TRParen {
+				return Expr{}, fmt.Errorf("offset %d: expected )", p.scanner.Pos())
+			}
+			out.addAnd(expr)
+		case TTag:
+			p.conditions++
+			if !p.legacyConjunction && p.conditions > MaxConditions {
+				return Expr{}, fmt.Errorf("offset %d: %w", p.scanner.Pos(), ErrConditionCount)
+			}
+			cond, err := p.parseCond()
+			if err != nil {
+				return Expr{}, err
+			}
+			out.conditions = append(out.conditions, cond)
+		default:
+			return Expr{}, fmt.Errorf("offset %d: expected tag or (", p.scanner.Pos())
+		}
+
+		if err := p.scanner.Next(); err != nil && err != io.EOF {
+			return Expr{}, fmt.Errorf("offset %d: %w", p.scanner.Pos(), err)
+		}
+		if p.scanner.Token() != TAnd {
+			break
+		}
+	}
+	out.flushConditions()
+	if len(out.terms) == 1 {
+		return out.terms[0], nil
+	}
+	return out, nil
+}
+
+// parseCond parses a condition with its tag already scanned.
 func (p *Parser) parseCond() (Condition, error) {
 	var cond Condition
-	if err := p.scanner.next(true); err != nil {
-		return cond, fmt.Errorf("offset %d: %w", p.scanner.Pos(), err)
-	}
 	cond.Tag = p.scanner.Text()
 	if err := p.require(TLeq, TGeq, TLt, TGt, TEq, TContains, TExists); err != nil {
 		return cond, err

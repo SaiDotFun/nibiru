@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -37,15 +38,16 @@ func querySearchCmd(parent string) *cobra.Command {
 	var showSchema bool
 	cmd := &cobra.Command{
 		Use:   "search",
-		Short: "Find transactions and events with GraphQL",
-		Long: `Search indexed chain data with GraphQL.
+		Short: "Search transactions and events or stream live events with GraphQL",
+		Long: `Search indexed chain data or stream live events with GraphQL.
 The GraphQL field txs returns one result per matching transaction.
 The events field returns individual events, including begin-block and end-block events.
 A document can request both fields. Use --file - to read from stdin.
 Use --schema to see filters and result fields without contacting a node.
 Use --node to select a node that supports structured search.
-The events field requires the node's event index.
-The CLI prints compact JSON. The nodes selection becomes a top-level array.
+Querying events requires the node's event index.
+A subscription prints one JSON object per frame until Ctrl-C.
+For queries, the nodes selection becomes a top-level array.
 Selected page metadata appears beside it, such as eventsNextCursor, eventsRange,
 and txsTotalCount. Aliases change the corresponding output names.
 Event objects list attributes in emitted order and show the first stored
@@ -64,6 +66,14 @@ The txs field searches only indexed attributes.`,
       nodes { phase txHash event }
       nextCursor
       coverage { minHeight maxHeight }
+    }
+  }'
+
+  # Stream one trader's fills and a tick for every block.
+  nibiru %[1]s search --gql 'subscription {
+    events(any: [{type: "wasm-sai/perp/market_order_filled",
+      attributes: [{key: "trader", eq: "nibi1..."}]}], blocks: true) {
+      height time events { phase event }
     }
   }'
 
@@ -103,6 +113,13 @@ The txs field searches only indexed attributes.`,
 			if len(document) > maxSearchDocumentSize {
 				return errors.New("GraphQL document exceeds 1 MiB")
 			}
+			op, bound, err := parseSearchOperation(document, variables, operation)
+			if err != nil {
+				return err
+			}
+			if op.Operation == ast.Subscription {
+				return streamSearchEvents(cmd, op, bound)
+			}
 			clientCtx, err := client.GetClientQueryContext(cmd)
 			if err != nil {
 				return err
@@ -111,7 +128,7 @@ The txs field searches only indexed attributes.`,
 			if err != nil {
 				return err
 			}
-			data, err := executeSearchDocument(cmd.Context(), rpc, document, variables, operation)
+			data, err := executeSearchQuery(cmd.Context(), rpc, op, bound)
 			if err != nil {
 				return err
 			}
@@ -141,33 +158,36 @@ func readSearchDocument(cmd *cobra.Command, file string) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(reader, maxSearchDocumentSize+1))
 }
 
-func executeSearchDocument(ctx context.Context, rpc rpcclient.Caller, document, variables, operation string) (map[string]any, error) {
+func parseSearchOperation(document, variables, operation string) (*ast.OperationDefinition, map[string]any, error) {
 	doc, errs := gqlparser.LoadQuery(searchSchema, document)
 	if len(errs) > 0 {
-		return nil, errs
+		return nil, nil, errs
 	}
 
 	op := doc.Operations.ForName(operation)
 	if op == nil {
 		if operation == "" {
-			return nil, errors.New("specify --operation when the document contains multiple operations")
+			return nil, nil, errors.New("specify --operation when the document contains multiple operations")
 		}
-		return nil, fmt.Errorf("GraphQL operation %q was not found", operation)
+		return nil, nil, fmt.Errorf("GraphQL operation %q was not found", operation)
 	}
 	var input map[string]any
 	dec := json.NewDecoder(strings.NewReader(variables))
 	dec.UseNumber()
 	if err := dec.Decode(&input); err != nil || input == nil {
-		return nil, errors.New("--variables must be a JSON object")
+		return nil, nil, errors.New("--variables must be a JSON object")
 	}
 	if err := dec.Decode(new(any)); err != io.EOF {
-		return nil, errors.New("--variables must contain one JSON object")
+		return nil, nil, errors.New("--variables must contain one JSON object")
 	}
 	bound, err := validator.VariableValues(searchSchema, op, input)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	return op, bound, nil
+}
 
+func executeSearchQuery(ctx context.Context, rpc rpcclient.Caller, op *ast.OperationDefinition, bound map[string]any) (map[string]any, error) {
 	fields := searchFields(op.SelectionSet, "Query", bound)
 	outputFields, err := planSearchOutput(fields, bound)
 	if err != nil {
@@ -314,20 +334,20 @@ func projectSearchResult(value any, selections ast.SelectionSet, typ string, var
 	}
 }
 
-// coerceSearchInput applies singleton list coercion to inline GraphQL values,
-// which gqlparser validates but does not normalize in the document's AST.
+// coerceSearchInput normalizes singleton lists, including the typed slices
+// gqlparser produces when coercing top-level variables.
 func coerceSearchInput(value any, typ *ast.Type) any {
 	if value == nil {
 		return nil
 	}
 	if typ.Elem != nil {
-		list, ok := value.([]any)
-		if !ok {
-			list = []any{value}
+		list := reflect.ValueOf(value)
+		if list.Kind() != reflect.Slice {
+			return []any{coerceSearchInput(value, typ.Elem)}
 		}
-		coerced := make([]any, len(list))
-		for i, item := range list {
-			coerced[i] = coerceSearchInput(item, typ.Elem)
+		coerced := make([]any, list.Len())
+		for i := range coerced {
+			coerced[i] = coerceSearchInput(list.Index(i).Interface(), typ.Elem)
 		}
 		return coerced
 	}
@@ -462,19 +482,13 @@ func querySearchTransactions(ctx context.Context, rpc rpcclient.Caller, where []
 func querySearchEvents(ctx context.Context, rpc rpcclient.Caller, where []byte, args map[string]any) (map[string]any, error) {
 	var input struct {
 		Height searchHeightInput
-		Phases []string
-		searchEventInput
+		searchEventFilterInput
 	}
 	if err := json.Unmarshal(where, &input); err != nil {
 		return nil, fmt.Errorf("invalid event filter: %w", err)
 	}
-	filter := eventsearch.Filter{
-		MinHeight: input.Height.GTE, MaxHeight: input.Height.LTE,
-		Type: input.Type, Attributes: input.wireAttributes(),
-	}
-	for _, phase := range input.Phases {
-		filter.Phases = append(filter.Phases, strings.ToLower(phase))
-	}
+	filter := input.wireFilter()
+	filter.MinHeight, filter.MaxHeight = input.Height.GTE, input.Height.LTE
 	params := map[string]any{"filter": filter}
 	if err := copySearchIntParam(params, args, "first", "limit"); err != nil {
 		return nil, err
@@ -487,22 +501,9 @@ func querySearchEvents(ctx context.Context, rpc rpcclient.Caller, where []byte, 
 		return nil, err
 	}
 
-	nodes := make([]map[string]any, 0, len(result.Events))
-	for _, event := range result.Events {
-		var hash any
-		if event.TxHash != "" {
-			hash = event.TxHash
-		}
-		if len(event.Event) != 1 {
-			return nil, errors.New("event_search rows must contain one keyed event object")
-		}
-		for typ, attributes := range event.Event {
-			nodes = append(nodes, map[string]any{
-				"height": event.Height, "phase": strings.ToUpper(event.Phase), "txIndex": event.TxIndex,
-				"txHash": hash, "eventIndex": event.EventIndex, "type": typ,
-				"attributes": attributes, "event": event.Event,
-			})
-		}
+	nodes, err := searchEventRows(result.Events)
+	if err != nil {
+		return nil, fmt.Errorf("event_search %w", err)
 	}
 	coverage := make([]map[string]any, 0, len(result.Coverage))
 	for _, interval := range result.Coverage {
@@ -513,6 +514,43 @@ func querySearchEvents(ctx context.Context, rpc rpcclient.Caller, where []byte, 
 		nextCursor = result.NextCursor
 	}
 	return map[string]any{"nodes": nodes, "nextCursor": nextCursor, "coverage": coverage}, nil
+}
+
+type searchEventFilterInput struct {
+	Phases []string
+	searchEventInput
+}
+
+func (input searchEventFilterInput) wireFilter() eventsearch.Filter {
+	filter := eventsearch.Filter{Type: input.Type, Attributes: input.wireAttributes()}
+	for _, phase := range input.Phases {
+		filter.Phases = append(filter.Phases, strings.ToLower(phase))
+	}
+	return filter
+}
+
+func searchEventRows(events []eventsearch.ObjectEvent) ([]map[string]any, error) {
+	rows := make([]map[string]any, 0, len(events))
+	for _, event := range events {
+		if len(event.Event) != 1 {
+			return nil, errors.New("rows must contain one keyed event object")
+		}
+		for typ, attributes := range event.Event {
+			rows = append(rows, map[string]any{
+				"height": event.Height, "phase": strings.ToUpper(event.Phase), "txIndex": event.TxIndex,
+				"txHash": optionalSearchString(event.TxHash), "eventIndex": event.EventIndex, "type": typ,
+				"attributes": attributes, "event": event.Event,
+			})
+		}
+	}
+	return rows, nil
+}
+
+func optionalSearchString(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
 }
 
 func copySearchIntParam(params, args map[string]any, argument, parameter string) error {

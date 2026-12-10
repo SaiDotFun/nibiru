@@ -9,6 +9,19 @@ type Query {
   events(where: EventFilter!, first: Int = 20, after: String): EventPage!
 }
 
+type Subscription {
+  """Stream matching events and optional block ticks. Live filters cannot include height bounds."""
+  events(any: [EventFilter!], blocks: Boolean): LiveEventFrame!
+}
+
+type LiveEventFrame {
+  query: String!
+  height: Long!
+  time: String
+  txHash: String
+  events: [IndexedEvent!]!
+}
+
 enum SortOrder {
   ASC
   DESC

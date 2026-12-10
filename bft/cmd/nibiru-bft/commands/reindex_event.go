@@ -162,6 +162,7 @@ func eventReIndex(cmd *cobra.Command, args eventReIndexArgs) error {
 
 			e := types.EventDataNewBlockEvents{
 				Height: height,
+				Time:   block.Time.UTC(),
 				Events: resp.Events,
 			}
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/libs/service"
 	cmtsync "github.com/NibiruChain/nibiru/v2/bft/libs/sync"
 	types "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/types"
+	"github.com/NibiruChain/nibiru/v2/bft/state/eventsearch"
 )
 
 const (
@@ -39,7 +41,9 @@ type WSClient struct {
 	Username string
 	Password string
 
-	Dialer func(string, string) (net.Conn, error)
+	Dialer             func(string, string) (net.Conn, error)
+	dialContext        func(context.Context) (net.Conn, error)
+	initialDialContext context.Context
 
 	// Single user facing channel to read RPCResponses from, closed only when the
 	// client is being stopped.
@@ -56,6 +60,7 @@ type WSClient struct {
 
 	// Maximum reconnect attempts (0 or greater; default: 25).
 	maxReconnectAttempts int
+	disableReconnect     bool
 
 	// Support both ws and wss protocols
 	protocol string
@@ -93,6 +98,7 @@ func NewWS(remoteAddr, endpoint string, options ...func(*WSClient)) (*WSClient, 
 	if err != nil {
 		return nil, err
 	}
+	dialURL := *parsedURL
 	// default to ws protocol, unless wss or https is specified
 	if parsedURL.Scheme == protoHTTPS {
 		parsedURL.Scheme = protoWSS
@@ -108,17 +114,15 @@ func NewWS(remoteAddr, endpoint string, options ...func(*WSClient)) (*WSClient, 
 		password, _ = parsedURL.User.Password()
 	}
 
-	dialFn, err := makeHTTPDialer(remoteAddr)
-	if err != nil {
-		return nil, err
-	}
-
 	c := &WSClient{
-		Address:  parsedURL.GetTrimmedHostWithPath(),
+		Address:  strings.TrimRight(parsedURL.GetTrimmedHostWithPath(), "/"),
 		Username: username,
 		Password: password,
-		Dialer:   dialFn,
-		Endpoint: endpoint,
+		Dialer: func(string, string) (net.Conn, error) {
+			return dialURL.dialContext(context.Background())
+		},
+		dialContext: dialURL.dialContext,
+		Endpoint:    endpoint,
 
 		maxReconnectAttempts: defaultMaxReconnectAttempts,
 		readWait:             defaultReadWait,
@@ -140,6 +144,20 @@ func NewWS(remoteAddr, endpoint string, options ...func(*WSClient)) (*WSClient, 
 func MaxReconnectAttempts(max int) func(*WSClient) {
 	return func(c *WSClient) {
 		c.maxReconnectAttempts = max
+	}
+}
+
+// DisableReconnect closes ResponsesCh when the connection is lost.
+func DisableReconnect() func(*WSClient) {
+	return func(c *WSClient) {
+		c.disableReconnect = true
+	}
+}
+
+// InitialDialContext bounds the first dial and upgrade. Future reconnects use Dialer.
+func InitialDialContext(ctx context.Context) func(*WSClient) {
+	return func(c *WSClient) {
+		c.initialDialContext = ctx
 	}
 }
 
@@ -183,7 +201,7 @@ func (c *WSClient) String() string {
 // OnStart implements service.Service by dialing a server and creating read and
 // write routines.
 func (c *WSClient) OnStart() error {
-	err := c.dial()
+	err := c.dial(c.initialDialContext)
 	if err != nil {
 		return err
 	}
@@ -232,8 +250,12 @@ func (c *WSClient) IsActive() bool {
 
 // Send the given RPC request to the server. Results will be available on
 // ResponsesCh, errors, if any, on ErrorsCh. Will block until send succeeds or
-// ctx.Done is closed.
+// ctx.Done is closed. With reconnect disabled, it also returns when the client stops.
 func (c *WSClient) Send(ctx context.Context, request types.RPCRequest) error {
+	var stopped <-chan struct{}
+	if c.disableReconnect {
+		stopped = c.Quit()
+	}
 	select {
 	case c.send <- request:
 		c.Logger.Info("sent a request", "req", request)
@@ -243,6 +265,8 @@ func (c *WSClient) Send(ctx context.Context, request types.RPCRequest) error {
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
+	case <-stopped:
+		return service.ErrAlreadyStopped
 	}
 }
 
@@ -275,10 +299,24 @@ func (c *WSClient) nextRequestID() types.JSONRPCIntID {
 	return types.JSONRPCIntID(id)
 }
 
-func (c *WSClient) dial() error {
+func (c *WSClient) dial(ctx context.Context) error {
 	dialer := &websocket.Dialer{
 		NetDial: c.Dialer,
 		Proxy:   http.ProxyFromEnvironment,
+	}
+	var stop func() bool
+	if ctx == nil {
+		ctx = context.Background()
+	} else {
+		dialer.HandshakeTimeout = 10 * time.Second
+		dialer.NetDialContext = func(dialCtx context.Context, _, _ string) (net.Conn, error) {
+			conn, err := c.dialContext(dialCtx)
+			if err == nil {
+				// Gorilla sets the deadline but does not interrupt the upgrade on cancellation.
+				stop = context.AfterFunc(ctx, func() { _ = conn.Close() })
+			}
+			return conn, err
+		}
 	}
 	rHeader := http.Header{}
 
@@ -287,7 +325,16 @@ func (c *WSClient) dial() error {
 		rHeader.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(c.Username+":"+c.Password)))
 	}
 
-	conn, _, err := dialer.Dial(c.protocol+"://"+c.Address+c.Endpoint, rHeader) //nolint:bodyclose
+	conn, _, err := dialer.DialContext(ctx, c.protocol+"://"+c.Address+c.Endpoint, rHeader) //nolint:bodyclose
+	if stop != nil {
+		stop()
+	}
+	if ctx.Err() != nil {
+		if conn != nil {
+			_ = conn.Close()
+		}
+		return ctx.Err()
+	}
 	if err != nil {
 		return err
 	}
@@ -316,7 +363,7 @@ func (c *WSClient) reconnect() error {
 		c.Logger.Info("reconnecting", "attempt", attempt+1, "backoff_duration", backoffDuration)
 		time.Sleep(backoffDuration)
 
-		err := c.dial()
+		err := c.dial(nil)
 		if err != nil {
 			c.Logger.Error("failed to redial", "err", err)
 		} else {
@@ -352,7 +399,7 @@ func (c *WSClient) processBacklog() error {
 		}
 		if err := c.conn.WriteJSON(request); err != nil {
 			c.Logger.Error("failed to resend request", "err", err)
-			c.reconnectAfter <- err
+			c.requestReconnect(err)
 			// requeue request
 			c.backlog <- request
 			return err
@@ -363,10 +410,21 @@ func (c *WSClient) processBacklog() error {
 	return nil
 }
 
+func (c *WSClient) requestReconnect(err error) {
+	select {
+	case c.reconnectAfter <- err:
+	case <-c.Quit():
+	}
+}
+
 func (c *WSClient) reconnectRoutine() {
 	for {
 		select {
 		case originalError := <-c.reconnectAfter:
+			if c.disableReconnect {
+				_ = c.Stop()
+				return
+			}
 			// wait until writeRoutine and readRoutine finish
 			c.wg.Wait()
 			if err := c.reconnect(); err != nil {
@@ -429,7 +487,7 @@ func (c *WSClient) writeRoutine() {
 			}
 			if err := c.conn.WriteJSON(request); err != nil {
 				c.Logger.Error("failed to send request", "err", err)
-				c.reconnectAfter <- err
+				c.requestReconnect(err)
 				// add request to the backlog, so we don't lose it
 				c.backlog <- request
 				return
@@ -442,7 +500,7 @@ func (c *WSClient) writeRoutine() {
 			}
 			if err := c.conn.WriteMessage(websocket.PingMessage, []byte{}); err != nil {
 				c.Logger.Error("failed to write ping", "err", err)
-				c.reconnectAfter <- err
+				c.requestReconnect(err)
 				return
 			}
 			c.mtx.Lock()
@@ -484,6 +542,9 @@ func (c *WSClient) readRoutine() {
 		c.PingPongLatencyTimer.UpdateSince(t)
 
 		c.Logger.Debug("got pong")
+		if c.readWait > 0 {
+			return c.conn.SetReadDeadline(time.Now().Add(c.readWait))
+		}
 		return nil
 	})
 
@@ -496,13 +557,13 @@ func (c *WSClient) readRoutine() {
 		}
 		_, data, err := c.conn.ReadMessage()
 		if err != nil {
-			if !websocket.IsUnexpectedCloseError(err, websocket.CloseNormalClosure) {
+			if !c.disableReconnect && !websocket.IsUnexpectedCloseError(err, websocket.CloseNormalClosure) {
 				return
 			}
 
 			c.Logger.Error("failed to read response", "err", err)
 			close(c.readRoutineQuit)
-			c.reconnectAfter <- err
+			c.requestReconnect(err)
 			return
 		}
 
@@ -558,6 +619,16 @@ func (c *WSClient) Subscribe(ctx context.Context, query string) error {
 func (c *WSClient) Unsubscribe(ctx context.Context, query string) error {
 	params := map[string]interface{}{"query": query}
 	return c.Call(ctx, "unsubscribe", params)
+}
+
+// SubscribeFilter requests events using a structured live filter.
+func (c *WSClient) SubscribeFilter(ctx context.Context, filter eventsearch.LiveFilter) error {
+	return c.Call(ctx, "subscribe", map[string]interface{}{"filter": filter})
+}
+
+// UnsubscribeFilter removes a subscription to the same live filter.
+func (c *WSClient) UnsubscribeFilter(ctx context.Context, filter eventsearch.LiveFilter) error {
+	return c.Call(ctx, "unsubscribe", map[string]interface{}{"filter": filter})
 }
 
 // UnsubscribeAll from all. Note the server must have a "unsubscribe_all" route

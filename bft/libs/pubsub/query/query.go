@@ -19,13 +19,17 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/libs/pubsub/query/syntax"
 )
 
+// MaxQueryLength is the RPC limit for a query string in bytes.
+const MaxQueryLength = 512
+
 // All is a query that matches all events.
 var All *Query
 
 // A Query is the compiled form of a query.
 type Query struct {
-	ast   syntax.Query
+	ast   syntax.Expr
 	conds []condition
+	match func([]types.Event) bool
 }
 
 // New parses and compiles the query expression into an executable query.
@@ -51,16 +55,60 @@ func MustCompile(query string) *Query {
 }
 
 // Compile compiles the given query AST so it can be used to match events.
-func Compile(ast syntax.Query) (*Query, error) {
-	conds := make([]condition, len(ast))
-	for i, q := range ast {
-		cond, err := compileCondition(q)
+func Compile(ast syntax.Expr) (*Query, error) {
+	if ast.Operator() == 0 {
+		conds, err := compileConditions(ast.Conjunction())
 		if err != nil {
-			return nil, fmt.Errorf("compile %s: %w", q, err)
+			return nil, err
+		}
+		return &Query{ast: ast, conds: conds}, nil
+	}
+	match, err := compileExpr(ast)
+	if err != nil {
+		return nil, err
+	}
+	return &Query{ast: ast, match: match}, nil
+}
+
+func compileConditions(conditions syntax.Query) ([]condition, error) {
+	conds := make([]condition, len(conditions))
+	for i, predicate := range conditions {
+		cond, err := compileCondition(predicate)
+		if err != nil {
+			return nil, fmt.Errorf("compile %s: %w", predicate, err)
 		}
 		conds[i] = cond
 	}
-	return &Query{ast: ast, conds: conds}, nil
+	return conds, nil
+}
+
+func compileExpr(expr syntax.Expr) (func([]types.Event) bool, error) {
+	if expr.Operator() == 0 {
+		conds, err := compileConditions(expr.Conjunction())
+		if err != nil {
+			return nil, err
+		}
+		return func(events []types.Event) bool { return matchesAll(conds, events) }, nil
+	}
+
+	terms := make([]func([]types.Event) bool, len(expr.Terms()))
+	for i, term := range expr.Terms() {
+		match, err := compileExpr(term)
+		if err != nil {
+			return nil, err
+		}
+		terms[i] = match
+	}
+	// AND stops at the first false term and OR at the first true term.
+	stop := expr.Operator() == syntax.TOr
+	return func(events []types.Event) bool {
+		for _, match := range terms {
+			if match(events) == stop {
+				return stop
+			}
+		}
+		return !stop
+	}, nil
 }
 
 func ExpandEvents(flattenedEvents map[string][]string) []types.Event {
@@ -103,17 +151,29 @@ func (q *Query) String() string {
 	return q.ast.String()
 }
 
-// Syntax returns the syntax tree representation of q.
-func (q *Query) Syntax() syntax.Query {
+// ErrUnsupportedOR reports that OR cannot be represented as a conjunction.
+var ErrUnsupportedOR = syntax.ErrUnsupportedOR
+
+// Syntax returns the conditions of a pure conjunction in query order.
+func (q *Query) Syntax() (syntax.Query, error) {
 	if q == nil {
-		return nil
+		return nil, nil
 	}
-	return q.ast
+	if q.ast.Operator() != 0 {
+		return nil, ErrUnsupportedOR
+	}
+	return q.ast.Conjunction(), nil
 }
 
-// matchesEvents reports whether all the conditions match the given events.
 func (q *Query) matchesEvents(events []types.Event) bool {
-	for _, cond := range q.conds {
+	if q.match != nil {
+		return q.match(events)
+	}
+	return matchesAll(q.conds, events)
+}
+
+func matchesAll(conditions []condition, events []types.Event) bool {
+	for _, cond := range conditions {
 		if !cond.matchesAny(events) {
 			return false
 		}

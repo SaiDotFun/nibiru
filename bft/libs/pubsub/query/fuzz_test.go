@@ -1,31 +1,32 @@
 package query_test
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/pubsub/query"
+	"github.com/NibiruChain/nibiru/v2/bft/libs/pubsub/query/syntax"
 )
 
-// FuzzPubsubQuery parses arbitrary event queries, as sent to the subscribe
-// and search RPC endpoints. A query that parses must print to a string that
-// parses again and prints the same way. Seeds live in
-// testdata/fuzz/FuzzPubsubQuery.
+// FuzzPubsubQuery checks that a compiled query prints to a string that
+// parses back into the same expression.
 func FuzzPubsubQuery(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data string) {
-		q0, err := query.New(data)
+		ast, err := syntax.Parse(data)
 		if err != nil {
 			return
 		}
-
-		sdata1 := q0.String()
-		q1, err := query.New(sdata1)
+		q, err := query.Compile(ast)
 		if err != nil {
-			t.Fatalf("reparse %q (from %q): %v", sdata1, data, err)
+			t.Fatalf("compile %q: %v", data, err)
 		}
-
-		sdata2 := q1.String()
-		if sdata1 != sdata2 {
-			t.Fatalf("query changed on reparse: %q -> %q", sdata1, sdata2)
+		printed := q.String()
+		roundTrip, err := syntax.Parse(printed)
+		if err != nil {
+			t.Fatalf("reparse %q (from %q): %v", printed, data, err)
+		}
+		if !reflect.DeepEqual(ast, roundTrip) || roundTrip.String() != printed {
+			t.Fatalf("query changed on reparse: %q -> %q -> %q", data, printed, roundTrip)
 		}
 	})
 }
