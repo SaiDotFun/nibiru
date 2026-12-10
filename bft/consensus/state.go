@@ -1788,7 +1788,7 @@ func (cs *State) finalizeCommit(height int64) {
 			PartSetHeader: blockParts.Header(),
 		},
 		block,
-		cs.Round,
+		cs.CommitRound,
 		observe,
 	)
 	if err != nil {
@@ -1798,7 +1798,7 @@ func (cs *State) finalizeCommit(height int64) {
 	fail.Fail() // XXX
 
 	if observe == nil && !cs.replayMode {
-		logger.Info("committed block", "height", height, "round", cs.Round, "app_hash", fmt.Sprintf("%X", stateCopy.AppHash), "num_txs", len(block.Txs))
+		logger.Info("committed block", "height", height, "round", cs.CommitRound, "app_hash", fmt.Sprintf("%X", stateCopy.AppHash), "num_txs", len(block.Txs))
 	}
 
 	// must be called before we update state

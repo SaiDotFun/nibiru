@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	dto "github.com/prometheus/client_model/go"
 )
 
 // WebSocket counts an accepted connection until the returned function runs.
@@ -61,12 +62,32 @@ func ReadCloseReason(err error) string {
 	return "read_error"
 }
 
-func (r *Recorder) websockets() map[string]map[string]float64 {
-	values := make(map[string]map[string]float64, 2)
+type websocketSummary struct {
+	Connections   float64           `json:"active_connections"`
+	Subscriptions float64           `json:"active_subscriptions"`
+	Closes        map[string]uint64 `json:"closes"`
+}
+
+func (r *Recorder) websockets(previous map[string]map[string]uint64) map[string]websocketSummary {
+	values := make(map[string]websocketSummary, 2)
 	for _, name := range []string{"evm_ws", "bft_ws"} {
-		values[name] = map[string]float64{
-			"active_connections":   gaugeValue(r.wsOpen.WithLabelValues(name)),
-			"active_subscriptions": gaugeValue(r.wsSubs.WithLabelValues(name)),
+		if previous[name] == nil {
+			previous[name] = make(map[string]uint64)
+		}
+		closes := make(map[string]uint64)
+		for _, reason := range []string{"client_closed", "disconnected", "protocol_error", "timeout", "read_error", "write_error", "shutdown", "stopped"} {
+			var value dto.Metric
+			_ = r.wsClose.WithLabelValues(name, reason).Write(&value)
+			current := uint64(value.GetCounter().GetValue())
+			if delta := current - previous[name][reason]; delta != 0 {
+				closes[reason] = delta
+			}
+			previous[name][reason] = current
+		}
+		values[name] = websocketSummary{
+			Connections:   gaugeValue(r.wsOpen.WithLabelValues(name)),
+			Subscriptions: gaugeValue(r.wsSubs.WithLabelValues(name)),
+			Closes:        closes,
 		}
 	}
 	return values

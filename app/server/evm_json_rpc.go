@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"errors"
 	"html/template"
 	"net/http"
@@ -42,8 +41,7 @@ func StartEthereumJSONRPC(
 	config *srvconfig.Config,
 	indexer eth.EVMTxIndexer,
 	recorder *rpcmetrics.Recorder,
-	lifecycle context.Context,
-) (*http.Server, chan struct{}, error) {
+) (*http.Server, chan struct{}, jsonrpc.WebsocketsServer, error) {
 	tmWsClientForRPCApi := ConnectTmWS(tmRPCAddr, tmEndpoint, ctx.Logger)
 
 	// Configure the go-ethereum logger to sync with the ctx.Logger
@@ -66,7 +64,7 @@ func StartEthereumJSONRPC(
 				"namespace", api.Namespace,
 				"service", api.Service,
 			)
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 	}
 
@@ -124,7 +122,7 @@ func StartEthereumJSONRPC(
 
 	ln, err := Listen(httpSrv.Addr, config)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	errCh := make(chan error)
@@ -144,7 +142,7 @@ func StartEthereumJSONRPC(
 	select {
 	case err := <-errCh:
 		ctx.Logger.Error("failed to boot JSON-RPC server", "error", err.Error())
-		return nil, nil, err
+		return nil, nil, nil, err
 	case <-time.After(types.ServerStartTime): // assume JSON RPC server started successfully
 	}
 
@@ -152,7 +150,7 @@ func StartEthereumJSONRPC(
 
 	// allocate separate WS connection to Tendermint
 	tmWsClientForRPCWs := ConnectTmWS(tmRPCAddr, tmEndpoint, ctx.Logger)
-	wsSrv := jsonrpc.NewWebsocketsServer(clientCtx, ctx.Logger, tmWsClientForRPCWs, config, recorder, lifecycle)
+	wsSrv := jsonrpc.NewWebsocketsServer(clientCtx, ctx.Logger, tmWsClientForRPCWs, config, recorder)
 	wsSrv.Start()
-	return httpSrv, httpSrvDone, nil
+	return httpSrv, httpSrvDone, wsSrv, nil
 }

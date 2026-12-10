@@ -272,6 +272,7 @@ func (r *Recorder) Run(ctx context.Context, logger log.Logger) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	previous := make(map[*method]snapshot)
+	previousCloses := make(map[string]map[string]uint64)
 	var seq uint64
 	for {
 		select {
@@ -284,7 +285,7 @@ func (r *Recorder) Run(ctx context.Context, logger log.Logger) {
 			seq++
 			logger.Info("RPC activity", "event", "rpc_summary", "schema", Schema, "boot_id", r.BootID,
 				"sequence", seq, "window_start", start.UTC(), "window_end", end.UTC(),
-				"servers", r.summarize(previous), "websockets", r.websockets())
+				"servers", r.summarize(previous), "websockets", r.websockets(previousCloses))
 			start = end
 		}
 	}

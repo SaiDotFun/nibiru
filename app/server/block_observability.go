@@ -55,7 +55,7 @@ func newBlockMetrics(reg prometheus.Registerer, bootID string, addresses []strin
 	if len(addresses) > 0 {
 		reg.MustRegister(counts, b.lastHeight)
 		for _, address := range addresses {
-			b.contracts[address] = struct{}{}
+			b.contracts[strings.ToLower(address)] = struct{}{}
 		}
 		for _, event := range append(append([]string(nil), saiEventNames...), "other_sai", "wasm_marker") {
 			b.events[event] = counts.WithLabelValues(event)

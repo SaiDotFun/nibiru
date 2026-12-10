@@ -17,6 +17,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/libs/rpcmetrics"
 	"github.com/NibiruChain/nibiru/v2/eth"
 	"github.com/NibiruChain/nibiru/v2/evm/indexer"
+	"github.com/NibiruChain/nibiru/v2/evm/jsonrpc"
 	"github.com/prometheus/client_golang/prometheus"
 
 	cmtrpcclient "github.com/NibiruChain/nibiru/v2/bft/rpc/client"
@@ -530,6 +531,7 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 	var (
 		httpSrv     *http.Server
 		httpSrvDone chan struct{}
+		wsSrv       jsonrpc.WebsocketsServer
 	)
 
 	if conf.JSONRPC.Enable {
@@ -542,8 +544,8 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 
 		tmEndpoint := "/websocket"
 		tmRPCAddr := cfg.RPC.ListenAddress
-		httpSrv, httpSrvDone, err = StartEthereumJSONRPC(
-			ctx, clientCtx, tmRPCAddr, tmEndpoint, &conf, evmIdxer, recorder, observeCtx,
+		httpSrv, httpSrvDone, wsSrv, err = StartEthereumJSONRPC(
+			ctx, clientCtx, tmRPCAddr, tmEndpoint, &conf, evmIdxer, recorder,
 		)
 		if err != nil {
 			return err
@@ -551,6 +553,9 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 		defer func() {
 			shutdownCtx, cancelFn := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancelFn()
+			if err := wsSrv.Close(shutdownCtx); err != nil {
+				logger.Error("WebSocket server shutdown", "err", err)
+			}
 			if err := httpSrv.Shutdown(shutdownCtx); err != nil {
 				logger.Error("HTTP server shutdown produced a warning", "error", err.Error())
 			} else {

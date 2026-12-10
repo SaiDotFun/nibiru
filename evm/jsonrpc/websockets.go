@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -30,8 +31,6 @@ import (
 	rpcclient "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/client"
 	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 
-	"github.com/NibiruChain/nibiru/v2/x/collections"
-
 	"github.com/NibiruChain/nibiru/v2/app/server/config"
 	"github.com/NibiruChain/nibiru/v2/evm"
 	"github.com/NibiruChain/nibiru/v2/evm/rpc"
@@ -40,6 +39,7 @@ import (
 
 type WebsocketsServer interface {
 	Start()
+	Close(context.Context) error
 }
 
 type SubscriptionResponseJSON struct {
@@ -79,6 +79,12 @@ type websocketsServer struct {
 	logger    log.Logger
 	recorder  *rpcmetrics.Recorder
 	lifecycle context.Context
+	cancel    context.CancelFunc
+	client    http.Client
+	server    *http.Server
+	sessionMu sync.Mutex
+	sessions  sync.WaitGroup
+	closing   bool
 }
 
 func NewWebsocketsServer(
@@ -87,11 +93,11 @@ func NewWebsocketsServer(
 	tmWSClient *rpcclient.WSClient,
 	cfg *config.Config,
 	recorder *rpcmetrics.Recorder,
-	lifecycle context.Context,
 ) WebsocketsServer {
 	logger = logger.With("api", "websocket-server")
 	_, port, _ := net.SplitHostPort(cfg.JSONRPC.Address) // #nosec G703
 
+	lifecycle, cancel := context.WithCancel(context.Background())
 	return &websocketsServer{
 		rpcAddr:   "localhost:" + port, // FIXME: this shouldn't be hardcoded to localhost
 		wsAddr:    cfg.JSONRPC.WsAddress,
@@ -101,23 +107,24 @@ func NewWebsocketsServer(
 		logger:    logger,
 		recorder:  recorder,
 		lifecycle: lifecycle,
+		cancel:    cancel,
+		client:    http.Client{Timeout: cfg.JSONRPC.HTTPTimeout},
 	}
 }
 
 func (s *websocketsServer) Start() {
 	ws := mux.NewRouter()
 	ws.Handle("/", s)
-	server := &http.Server{Addr: s.wsAddr, Handler: ws}
-	context.AfterFunc(s.lifecycle, func() { _ = server.Close() })
+	s.server = &http.Server{Addr: s.wsAddr, Handler: ws}
 
 	go func() {
 		var err error
 		if s.certFile == "" || s.keyFile == "" {
 			//#nosec G114 -- http functions have no support for timeouts
-			err = server.ListenAndServe()
+			err = s.server.ListenAndServe()
 		} else {
 			//#nosec G114 -- http functions have no support for timeouts
-			err = server.ListenAndServeTLS(s.certFile, s.keyFile)
+			err = s.server.ListenAndServeTLS(s.certFile, s.keyFile)
 		}
 
 		if err != nil {
@@ -130,7 +137,33 @@ func (s *websocketsServer) Start() {
 	}()
 }
 
+func (s *websocketsServer) Close(ctx context.Context) error {
+	s.sessionMu.Lock()
+	s.closing = true
+	s.sessionMu.Unlock()
+	s.cancel()
+	err := s.server.Close()
+	done := make(chan struct{})
+	go func() { s.sessions.Wait(); close(done) }()
+	select {
+	case <-done:
+		return err
+	case <-ctx.Done():
+		return errors.Join(err, ctx.Err())
+	}
+}
+
 func (s *websocketsServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.sessionMu.Lock()
+	if s.closing {
+		s.sessionMu.Unlock()
+		http.Error(w, "WebSocket server is shutting down", http.StatusServiceUnavailable)
+		return
+	}
+	s.sessions.Add(1)
+	s.sessionMu.Unlock()
+	defer s.sessions.Done()
+
 	upgrader := websocket.Upgrader{
 		CheckOrigin: func(r *http.Request) bool {
 			return true
@@ -148,14 +181,17 @@ func (s *websocketsServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer stopClose()
 	defer conn.Close()
 	finish := s.recorder.WebSocket("evm_ws")
-	reason := s.readLoop(&wsConn{
+	reason := "stopped"
+	defer func() {
+		if s.lifecycle.Err() != nil {
+			reason = "shutdown"
+		}
+		finish(reason)
+	}()
+	reason = s.readLoop(&wsConn{
 		mux:  new(sync.Mutex),
 		conn: conn,
 	})
-	if s.lifecycle.Err() != nil {
-		reason = "shutdown"
-	}
-	finish(reason)
 }
 
 func (s *websocketsServer) sendErrResponse(wsConn *wsConn, msg string) {
@@ -354,14 +390,13 @@ func (s *websocketsServer) getParamsAndCheckValid(msg map[string]any, wsConn *ws
 // tcpGetAndSendResponse connects to the rest-server over tcp, posts a JSON-RPC request, and sends the response
 // to the client over websockets
 func (s *websocketsServer) tcpGetAndSendResponse(wsConn *wsConn, mb []byte) error {
-	req, err := http.NewRequestWithContext(context.Background(), "POST", "http://"+s.rpcAddr, bytes.NewBuffer(mb))
+	req, err := http.NewRequestWithContext(s.lifecycle, "POST", "http://"+s.rpcAddr, bytes.NewBuffer(mb))
 	if err != nil {
 		return pkgerrors.Wrap(err, "Could not build request")
 	}
 
 	req.Header.Set("Content-Type", "application/json")
-	client := &http.Client{}
-	resp, err := client.Do(req)
+	resp, err := s.client.Do(req)
 	if err != nil {
 		return pkgerrors.Wrap(err, "Could not perform request")
 	}
@@ -689,7 +724,6 @@ func (api *pubSubAPI) subscribePendingTransactions(wsConn *wsConn, subID gethrpc
 					continue
 				}
 
-				fmt.Printf("data.Tx: %s\n", collections.HumanizeBytes(data.Tx))
 				ethTxs, err := rpc.RawTxToEthTx(api.clientCtx, data.Tx)
 				if err != nil {
 					// not ethereum tx
