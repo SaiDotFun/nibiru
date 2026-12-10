@@ -84,7 +84,7 @@ func (s *BackendSuite) TestDoCall() {
 		Value: (*hexutil.Big)(evm.NativeToWei(big.NewInt(1))),
 	}
 
-	txResponse, err := s.backend.DoCall(jsonTxArgs, rpc.EthPendingBlockNumber)
+	txResponse, err := s.backend.DoCall(s.T().Context(), jsonTxArgs, rpc.EthPendingBlockNumber)
 	s.Require().NoError(err)
 	s.Require().NotNil(txResponse)
 	s.Require().GreaterOrEqual(txResponse.GasUsed, gethparams.TxGas)
@@ -98,6 +98,7 @@ func (s *BackendSuite) TestDoCall() {
 		Value: (*hexutil.Big)(evm.NativeToWei(big.NewInt(1))),
 	}
 	_, err = s.cli.EvmRpc.Eth.Call(
+		s.T().Context(),
 		callArgs,
 		rpc.BlockNumberOrHash{
 			BlockNumber: &blockNumber,

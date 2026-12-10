@@ -17,6 +17,7 @@ import (
 
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 
 	"github.com/NibiruChain/nibiru/v2/app/appconst"
@@ -501,12 +502,28 @@ func (k Keeper) Params(
 func (k *Keeper) EthCall(
 	goCtx context.Context, req *evm.EthCallRequest,
 ) (*evm.MsgEthereumTxResponse, error) {
+	ctx := sdk.UnwrapSDKContext(goCtx)
+	if k.ethCallTimeout > 0 {
+		var cancel context.CancelFunc
+		goCtx, cancel = context.WithTimeout(goCtx, k.ethCallTimeout)
+		defer cancel()
+	}
+	if err := goCtx.Err(); err != nil {
+		return nil, grpcstatus.FromContextError(err).Err()
+	}
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
+	if k.ethCallSlots != nil {
+		select {
+		case k.ethCallSlots <- struct{}{}:
+			defer func() { <-k.ethCallSlots }()
+		default:
+			return nil, grpcstatus.Error(grpccodes.ResourceExhausted, sdkerrors.ErrQueryCapacity.Error())
+		}
+	}
 
-	ctx := sdk.UnwrapSDKContext(goCtx)
-	ctx = ctx.WithValue(evm.CtxKeyEvmSimulation, true)
+	ctx = ctx.WithContext(goCtx).WithValue(evm.CtxKeyEvmSimulation, true)
 
 	var args evm.JsonTxArgs
 	err := json.Unmarshal(req.Args, &args)
@@ -524,10 +541,14 @@ func (k *Keeper) EthCall(
 	args.Nonce = (*hexutil.Uint64)(&nonce)
 
 	var msg core.Message
+	gasCap := k.ethCallGasCap
+	if req.GasCap > 0 {
+		gasCap = min(gasCap, req.GasCap)
+	}
 	if isZeroGas {
-		msg, err = args.ToZeroGasMessage(req.GasCap, evmCfg.BaseFeeWei)
+		msg, err = args.ToZeroGasMessage(gasCap, evmCfg.BaseFeeWei)
 	} else {
-		msg, err = args.ToMessage(req.GasCap, evmCfg.BaseFeeWei)
+		msg, err = args.ToMessage(gasCap, evmCfg.BaseFeeWei)
 	}
 	if err != nil {
 		return nil, grpcstatus.Error(grpccodes.InvalidArgument, err.Error())
@@ -536,8 +557,13 @@ func (k *Keeper) EthCall(
 	// pass false to not commit StateDB
 	txConfig := NewEmptyTxConfig(gethcommon.BytesToHash(ctx.HeaderHash()))
 	sdb := NewSDB(ctx, k, txConfig)
-	evm := k.NewEVM(ctx, msg, evmCfg, nil /*tracer*/, sdb)
-	res, err := k.ApplyEvmMsg(msg, evm, false /*commit*/)
+	evmObj := k.NewEVM(ctx, msg, evmCfg, nil /*tracer*/, sdb)
+	stop := context.AfterFunc(goCtx, evmObj.Cancel)
+	defer stop()
+	res, err := k.ApplyEvmMsg(msg, evmObj, false /*commit*/)
+	if ctxErr := goCtx.Err(); ctxErr != nil {
+		return nil, grpcstatus.FromContextError(ctxErr).Err()
+	}
 	if err != nil {
 		return nil, grpcstatus.Error(grpccodes.Internal, err.Error())
 	}

@@ -139,6 +139,8 @@ type JSONRPCConfig struct {
 	GasCap uint64 `mapstructure:"gas-cap"`
 	// EVMTimeout is the global timeout for eth-call.
 	EVMTimeout time.Duration `mapstructure:"evm-timeout"`
+	// EthCallMaxConcurrent limits concurrent query simulations. Zero disables admission control.
+	EthCallMaxConcurrent int `mapstructure:"eth-call-max-concurrent"`
 	// BatchRequestLimit is the maximum number of calls per JSON-RPC batch.
 	BatchRequestLimit int `mapstructure:"batch-request-limit"`
 	// BatchResponseMaxSize caps accumulated JSON-RPC batch results in bytes.
@@ -307,6 +309,9 @@ func (c JSONRPCConfig) Validate() error {
 	if c.EVMTimeout < 0 {
 		return errors.New("JSON-RPC EVM timeout duration cannot be negative")
 	}
+	if c.EthCallMaxConcurrent < 0 {
+		return errors.New("concurrent eth_call limit cannot be negative")
+	}
 
 	if c.BatchRequestLimit < 0 || c.BatchResponseMaxSize < 0 {
 		return errors.New("JSON-RPC batch limits cannot be negative")
@@ -456,6 +461,9 @@ gas-cap = {{ .JSONRPC.GasCap }}
 
 # EVMTimeout is the global timeout for eth_call. Default: 5s.
 evm-timeout = "{{ .JSONRPC.EVMTimeout }}"
+
+# Max concurrent EVM call queries per node. Zero disables admission control.
+eth-call-max-concurrent = {{ .JSONRPC.EthCallMaxConcurrent }}
 
 # Geth limits on the number of calls and accumulated result bytes per batch.
 # A missing or zero value uses the Geth default.

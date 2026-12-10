@@ -256,18 +256,24 @@ func (e *EthAPI) GetProof(ctx context.Context, address common.Address,
 // Allows developers to read data from the blockchain which includes executing
 // smart contracts. However, no data is published to the blockchain network.
 func (e *EthAPI) Call(
+	ctx context.Context,
 	args evm.JsonTxArgs,
 	blockNrOrHash rpc.BlockNumberOrHash,
 	_ *rpc.StateOverride,
 ) (bz hexutil.Bytes, err error) {
 	e.logger.Debug("eth_call", "args", args.String(), "block number or hash", blockNrOrHash)
 
-	blockNum, err := e.backend.BlockNumberFromTendermint(blockNrOrHash)
+	if timeout := e.backend.RPCEVMTimeout(); timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	blockNum, err := e.backend.blockNumberFromTendermint(ctx, blockNrOrHash)
 	if err != nil {
 		logError(e.logger, err, "eth_call")
 		return bz, err
 	}
-	msgEthTxResp, err := e.backend.DoCall(args, blockNum)
+	msgEthTxResp, err := e.backend.DoCall(ctx, args, blockNum)
 	if err != nil {
 		logError(e.logger, err, "eth_call")
 		return bz, err

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"fmt"
 	"math/big"
+	"time"
 
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/holiman/uint256"
@@ -21,6 +22,7 @@ import (
 	bankkeeper "github.com/NibiruChain/nibiru/v2/x/bank/keeper"
 
 	"github.com/NibiruChain/nibiru/v2/app/appconst"
+	rpcconfig "github.com/NibiruChain/nibiru/v2/app/server/config"
 	"github.com/NibiruChain/nibiru/v2/eth"
 	"github.com/NibiruChain/nibiru/v2/evm"
 )
@@ -48,6 +50,10 @@ type Keeper struct {
 	stakingKeeper      evm.StakingKeeper
 	SudoKeeper         evm.SudoKeeper
 	wasm20AliasStorage Wasm20AliasStorage
+
+	ethCallGasCap  uint64
+	ethCallTimeout time.Duration
+	ethCallSlots   chan struct{}
 
 	// tracer: Configures the output type for a geth `vm.EVMLogger`. Tracer types
 	// include "access_list", "json", "struct", and "markdown". If any other
@@ -85,17 +91,32 @@ func NewKeeper(
 	}
 
 	return Keeper{
-		cdc:           cdc,
-		storeKey:      storeKey,
-		transientKey:  transientKey,
-		authority:     authority,
-		EvmState:      NewEvmState(cdc, storeKey, transientKey),
-		FunTokens:     NewFunTokenState(cdc, storeKey),
-		accountKeeper: accKeeper,
-		Bank:          bankKeeper,
-		stakingKeeper: stakingKeeper,
-		SudoKeeper:    sudoKeeper,
-		tracer:        tracer,
+		cdc:            cdc,
+		storeKey:       storeKey,
+		transientKey:   transientKey,
+		authority:      authority,
+		EvmState:       NewEvmState(cdc, storeKey, transientKey),
+		FunTokens:      NewFunTokenState(cdc, storeKey),
+		accountKeeper:  accKeeper,
+		Bank:           bankKeeper,
+		stakingKeeper:  stakingKeeper,
+		SudoKeeper:     sudoKeeper,
+		tracer:         tracer,
+		ethCallGasCap:  rpcconfig.DefaultEthCallGasLimit,
+		ethCallTimeout: rpcconfig.DefaultEVMTimeout,
+	}
+}
+
+// ConfigureEthCallQueries sets node-local limits before the keeper serves queries.
+func (k *Keeper) ConfigureEthCallQueries(gasCap uint64, timeout time.Duration, maxConcurrent int) {
+	if gasCap == 0 {
+		gasCap = rpcconfig.DefaultEthCallGasLimit
+	}
+	k.ethCallGasCap = gasCap
+	k.ethCallTimeout = timeout
+	k.ethCallSlots = nil
+	if maxConcurrent > 0 {
+		k.ethCallSlots = make(chan struct{}, maxConcurrent)
 	}
 }
 

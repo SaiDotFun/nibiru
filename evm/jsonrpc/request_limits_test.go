@@ -2,15 +2,26 @@ package jsonrpc
 
 import (
 	"context"
+	"io"
 	"math"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	gethrpc "github.com/ethereum/go-ethereum/rpc"
+	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 
+	"github.com/NibiruChain/nibiru/v2/app/server/config"
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	tmbytes "github.com/NibiruChain/nibiru/v2/bft/libs/bytes"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
@@ -20,8 +31,96 @@ import (
 	"github.com/NibiruChain/nibiru/v2/evm"
 	"github.com/NibiruChain/nibiru/v2/evm/rpc"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
+	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
 	grpctypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/grpc"
 )
+
+func TestEthCallBatchPreservesIDsAndPinnedHeight(t *testing.T) {
+	node := &callQueryNode{}
+	conf := config.DefaultConfig()
+	api := NewImplEthAPI(log.NewNopLogger(), &Backend{
+		clientCtx:   client.Context{Client: node},
+		queryClient: &rpc.QueryClient{QueryClient: node},
+		cfg:         *conf,
+		chainID:     big.NewInt(1),
+	})
+	server := gethrpc.NewServer()
+	t.Cleanup(server.Stop)
+	require.NoError(t, server.RegisterName("eth", api))
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`[
+		{"jsonrpc":"2.0","id":"caller-id","method":"eth_call","params":[{},"0xa"]},
+		{"jsonrpc":"2.0","id":9007199254740993,"method":"eth_call","params":[{},"0xb"]},
+		{"jsonrpc":"2.0","method":"eth_call","params":[{},"0xa"]}
+	]`))
+	req.Header.Set("Content-Type", "application/json")
+	res := httptest.NewRecorder()
+	server.ServeHTTP(res, req)
+	require.Equal(t, http.StatusOK, res.Code)
+	require.Contains(t, res.Body.String(), `"id":9007199254740993`)
+	require.JSONEq(t, `[
+		{"jsonrpc":"2.0","id":"caller-id","error":{"code":-32005,"message":"query capacity exhausted","data":{"reason":"rpc_overloaded"}}},
+		{"jsonrpc":"2.0","id":9007199254740993,"result":"0x2a"}
+	]`, res.Body.String())
+	require.Equal(t, []string{"10", "11", "10"}, node.heights)
+	require.True(t, node.sawDeadline)
+}
+
+type callQueryNode struct {
+	client.TendermintRPC
+	evm.QueryClient
+	heights     []string
+	sawDeadline bool
+}
+
+func (n *callQueryNode) Block(ctx context.Context, height *int64) (*tmtypes.ResultBlock, error) {
+	deadline, ok := ctx.Deadline()
+	n.sawDeadline = ok && time.Until(deadline) > 0
+	return &tmtypes.ResultBlock{Block: &cmttypes.Block{Header: cmttypes.Header{Height: *height}}}, nil
+}
+
+func (n *callQueryNode) EthCall(ctx context.Context, _ *evm.EthCallRequest, _ ...grpc.CallOption) (*evm.MsgEthereumTxResponse, error) {
+	md, _ := metadata.FromOutgoingContext(ctx)
+	height := md.Get(grpctypes.GRPCBlockHeightHeader)[0]
+	n.heights = append(n.heights, height)
+	if height == "10" {
+		return nil, status.Error(codes.ResourceExhausted, sdkerrors.ErrQueryCapacity.Error())
+	}
+	return &evm.MsgEthereumTxResponse{Ret: []byte{0x2a}}, nil
+}
+
+func TestWebSocketForwardingTimeout(t *testing.T) {
+	requestCanceled := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Read the small request so the server can see a disconnected client.
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case <-r.Context().Done():
+			close(requestCanceled)
+		case <-time.After(3 * time.Second):
+			t.Error("forwarded request was not canceled")
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	server := httptest.NewServer(&websocketsServer{
+		rpcAddr:    strings.TrimPrefix(upstream.URL, "http://"),
+		logger:     log.NewNopLogger(),
+		httpClient: &http.Client{Timeout: 250 * time.Millisecond},
+	})
+	t.Cleanup(server.Close)
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(3*time.Second)))
+	require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte(`{"jsonrpc":"2.0","id":"view","method":"eth_call","params":[{},"latest"]}`)))
+	_, response, err := conn.ReadMessage()
+	require.NoError(t, err)
+	require.Contains(t, string(response), "context deadline exceeded")
+	select {
+	case <-requestCanceled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("forwarded request cancellation did not reach the server")
+	}
+}
 
 func TestFeeHistoryRejectsInvalidPercentiles(t *testing.T) {
 	backend := &Backend{}
