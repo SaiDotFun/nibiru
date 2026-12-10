@@ -66,7 +66,7 @@ func (k *Keeper) ForEachStorage(
 func (k *Keeper) setAccBalance(
 	ctx sdk.Context, addr gethcommon.Address, newBal *uint256.Int,
 ) error {
-	addrBech32 := eth.EthAddrToNibiruAddr(addr)
+	addrBech32 := k.evmBalanceAccount(ctx, addr)
 	balPre := k.GetWeiBalance(ctx, addr)
 
 	cmpSign := newBal.Cmp(balPre)
@@ -87,8 +87,8 @@ func (k *Keeper) setAccBalance(
 func (k *Keeper) SendWei(
 	ctx sdk.Context, from gethcommon.Address, to gethcommon.Address, amtWei *uint256.Int,
 ) error {
-	fromAddr := eth.EthAddrToNibiruAddr(from)
-	toAddr := eth.EthAddrToNibiruAddr(to)
+	fromAddr := k.evmBalanceAccount(ctx, from)
+	toAddr := k.evmBalanceAccount(ctx, to)
 	if err := k.Bank.SubWei(ctx, fromAddr, amtWei); err != nil {
 		return err
 	}

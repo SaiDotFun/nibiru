@@ -90,8 +90,14 @@ func TestReadCollectedNibiruBankHolderWithoutAppSetup(t *testing.T) {
 			sdk.NewAttribute("source", eoa.Hex()), sdk.NewAttribute("destination", safe.Hex()),
 			sdk.NewAttribute("amount", "7"), sdk.NewAttribute("status", "collected"),
 			sdk.NewAttribute("disposition", "repayment")))
+		events := []abci.Event{frame("started"), abci.Event(conversion), account, abci.Event(transfer), eoaAccount, frame("completed")}
+		for i := range events {
+			events[i].Attributes = append(events[i].Attributes, abci.EventAttribute{Key: "mode", Value: "BeginBlock"})
+		}
+		ignored := frame("started")
+		ignored.Attributes = append(ignored.Attributes, abci.EventAttribute{Key: "mode", Value: "EndBlock"})
 		result, err := tmjson.Marshal(rpctypes.ResultBlockResults{
-			Height: 100, BeginBlockEvents: []abci.Event{frame("started"), abci.Event(conversion), account, abci.Event(transfer), eoaAccount, frame("completed")},
+			Height: 100, FinalizeBlockEvents: append(events, ignored),
 		})
 		require.NoError(t, err)
 		input, err := json.Marshal(map[string]json.RawMessage{"result": result})

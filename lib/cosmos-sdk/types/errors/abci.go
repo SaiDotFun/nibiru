@@ -20,9 +20,9 @@ func ResponseCheckTxWithEvents(err error, gw, gu uint64, events []abci.Event, de
 
 // ResponseDeliverTxWithEvents returns an ABCI ResponseDeliverTx object with fields filled in
 // from the given error, gas values and events.
-func ResponseDeliverTxWithEvents(err error, gw, gu uint64, events []abci.Event, debug bool) abci.ResponseDeliverTx {
+func ResponseDeliverTxWithEvents(err error, gw, gu uint64, events []abci.Event, debug bool) abci.ExecTxResult {
 	space, code, log := ABCIInfo(err, debug)
-	return abci.ResponseDeliverTx{
+	return abci.ExecTxResult{
 		Codespace: space,
 		Code:      code,
 		Log:       log,

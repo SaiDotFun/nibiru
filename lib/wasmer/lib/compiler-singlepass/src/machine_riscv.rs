@@ -88,8 +88,6 @@ pub struct MachineRiscv {
     unwind_ops: Vec<(usize, UnwindOps<GPR, FPR>)>,
 }
 
-const SCRATCH_REG: GPR = GPR::X28;
-
 impl MachineRiscv {
     /// Creates a new RISC-V machine for code generation.
     pub fn new(
@@ -1926,8 +1924,8 @@ impl Machine for MachineRiscv {
 
     fn pick_gpr(&self) -> Option<Self::GPR> {
         use GPR::*;
-        // Ignore X28 as we use it as a scratch register
-        static REGS: &[GPR] = &[X5, X6, X7, X29, X30, X31];
+        // X28 and X29 are reserved scratch registers.
+        static REGS: &[GPR] = &[X5, X6, X7, X30, X31];
         for r in REGS {
             if !self.used_gprs_contains(r) {
                 return Some(*r);
@@ -1990,7 +1988,7 @@ impl Machine for MachineRiscv {
         for r in used_gprs.iter() {
             self.assembler.emit_push(Size::S64, Location::GPR(*r))?;
         }
-        Ok(used_gprs.len() * 16)
+        Ok(used_gprs.len() * 8)
     }
 
     fn pop_used_gpr(&mut self, used_gprs: &[Self::GPR]) -> Result<(), CompileError> {
@@ -2352,15 +2350,17 @@ impl Machine for MachineRiscv {
                 let addr = if ImmType::Bits12.compatible_imm(offset as _) {
                     dest
                 } else {
+                    // Prologue probes run before argument registers are saved, and
+                    // move_location_for_native can pass SCRATCH_REG as the source.
                     self.assembler
-                        .emit_mov_imm(Location::GPR(SCRATCH_REG), offset as _)?;
+                        .emit_mov_imm(Location::GPR(SCRATCH2_REG), offset as _)?;
                     self.assembler.emit_add(
                         Size::S64,
                         Location::GPR(addr),
-                        Location::GPR(SCRATCH_REG),
-                        Location::GPR(SCRATCH_REG),
+                        Location::GPR(SCRATCH2_REG),
+                        Location::GPR(SCRATCH2_REG),
                     )?;
-                    Location::Memory(SCRATCH_REG, 0)
+                    Location::Memory(SCRATCH2_REG, 0)
                 };
                 self.assembler.emit_sd(size, source, addr)
             }
@@ -2377,15 +2377,16 @@ impl Machine for MachineRiscv {
                 let addr = if ImmType::Bits12.compatible_imm(offset as _) {
                     source
                 } else {
+                    // move_location_for_native can use SCRATCH_REG as the destination.
                     self.assembler
-                        .emit_mov_imm(Location::GPR(SCRATCH_REG), offset as _)?;
+                        .emit_mov_imm(Location::GPR(SCRATCH2_REG), offset as _)?;
                     self.assembler.emit_add(
                         Size::S64,
                         Location::GPR(addr),
-                        Location::GPR(SCRATCH_REG),
-                        Location::GPR(SCRATCH_REG),
+                        Location::GPR(SCRATCH2_REG),
+                        Location::GPR(SCRATCH2_REG),
                     )?;
-                    Location::Memory(SCRATCH_REG, 0)
+                    Location::Memory(SCRATCH2_REG, 0)
                 };
                 self.assembler.emit_ld(size, false, dest, addr)
             }

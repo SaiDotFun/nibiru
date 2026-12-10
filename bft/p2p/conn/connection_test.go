@@ -112,7 +112,7 @@ func TestMConnectionSend(t *testing.T) {
 	assert.False(t, mconn.Send(0x05, []byte("Absorbing Man")), "Send should return false because channel is unknown")
 }
 
-func TestMConnectionReceiveEnvelope(t *testing.T) {
+func TestMConnectionReceive(t *testing.T) {
 	server, client := NetPipe()
 	defer server.Close()
 	defer client.Close()
@@ -578,7 +578,6 @@ func TestConnVectors(t *testing.T) {
 	}
 
 	for _, tc := range testCases {
-		tc := tc
 
 		pm := mustWrapPacket(tc.msg)
 		bz, err := pm.Marshal()

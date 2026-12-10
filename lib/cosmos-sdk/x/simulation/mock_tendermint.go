@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	cryptoenc "github.com/NibiruChain/nibiru/v2/bft/crypto/encoding"
 	tmbytes "github.com/NibiruChain/nibiru/v2/bft/libs/bytes"
@@ -118,9 +120,9 @@ func RandomRequestBeginBlock(r *rand.Rand, params Params,
 	validators mockValidators, pastTimes []time.Time,
 	pastVoteInfos [][]abci.VoteInfo,
 	event func(route, op, evResult string), header tmproto.Header,
-) abci.RequestBeginBlock {
+) sdk.RequestBeginBlock {
 	if len(validators) == 0 {
-		return abci.RequestBeginBlock{
+		return sdk.RequestBeginBlock{
 			Header: header,
 		}
 	}
@@ -154,18 +156,22 @@ func RandomRequestBeginBlock(r *rand.Rand, params Params,
 			panic(err)
 		}
 
+		flag := tmproto.BlockIDFlagAbsent
+		if signed {
+			flag = tmproto.BlockIDFlagCommit
+		}
 		voteInfos[i] = abci.VoteInfo{
 			Validator: abci.Validator{
 				Address: pubkey.Address(),
 				Power:   mVal.val.Power,
 			},
-			SignedLastBlock: signed,
+			BlockIdFlag: flag,
 		}
 	}
 
 	// return if no past times
 	if len(pastTimes) == 0 {
-		return abci.RequestBeginBlock{
+		return sdk.RequestBeginBlock{
 			Header: header,
 			LastCommitInfo: abci.CommitInfo{
 				Votes: voteInfos,
@@ -208,7 +214,7 @@ func RandomRequestBeginBlock(r *rand.Rand, params Params,
 		event("begin_block", "evidence", "ok")
 	}
 
-	return abci.RequestBeginBlock{
+	return sdk.RequestBeginBlock{
 		Header: header,
 		LastCommitInfo: abci.CommitInfo{
 			Votes: voteInfos,

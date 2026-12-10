@@ -107,6 +107,13 @@ func (k *Keeper) EthereumTx(
 		stage = "core_tx_to_msg"
 		return nil, sdkioerrors.Wrap(err, "failed to convert ethereum transaction as core message")
 	}
+	sender, err := k.ResolveBankAddr(sdb.Ctx(), sdk.AccAddress(evmMsg.From.Bytes()))
+	if err != nil {
+		return nil, err
+	}
+	if len(sender) == 32 {
+		return nil, fmt.Errorf("Wasm aliases cannot sign Ethereum transactions")
+	}
 	if isZeroGas {
 		normalized := evm.NormalizeZeroGasMessage(*evmMsg)
 		evmMsg = &normalized
@@ -522,6 +529,10 @@ func (k *Keeper) ApplyEvmMsg(
 		// vmErr: VM errors do not affect consensus and therefore are not assigned to "err"
 		vmErr error
 	)
+	var logLimitSnapshot int
+	if sdb.limitLogs {
+		logLimitSnapshot = sdb.Snapshot()
+	}
 	if contractCreation {
 		returnBz, _, gasRemaining, vmErr = evmObj.Create(
 			vm.AccountRef(msg.From),
@@ -538,6 +549,12 @@ func (k *Keeper) ApplyEvmMsg(
 			msgWei,
 		)
 	}
+	if sdb.logLimitErr != nil {
+		// AddLog cannot return an error to the interpreter. Revert the call
+		// here so a failed log budget cannot produce a partial receipt.
+		sdb.RevertToSnapshot(logLimitSnapshot)
+		returnBz, gasRemaining, vmErr = nil, 0, sdb.logLimitErr
+	}
 	// Increment nonce after processing the message
 	sdb.SetNonce(msg.From, msg.Nonce+1)
 
@@ -550,9 +567,11 @@ func (k *Keeper) ApplyEvmMsg(
 	// process gas refunds (we refund a portion of the unused gas)
 	gasUsed := msg.GasLimit - gasRemaining
 	// please see https://eips.ethereum.org/EIPS/eip-3529 for why we do refunds
-	refundAmount := gasToRefund(sdb.GetRefund(), gasUsed)
-	gasRemaining += refundAmount
-	gasUsed -= refundAmount
+	if sdb.logLimitErr == nil {
+		refundAmount := gasToRefund(sdb.GetRefund(), gasUsed)
+		gasRemaining += refundAmount
+		gasUsed -= refundAmount
+	}
 
 	evmResp = &evm.MsgEthereumTxResponse{
 		GasUsed: gasUsed,
@@ -717,9 +736,17 @@ func (k *Keeper) ConvertCoinToEvm(
 		}
 	}()
 
+	recipient := msg.ToEthAddr.Address
+	if msg.ToWasmAddr != "" {
+		recipient, err = k.ResolveEVMAddr(sdb.Ctx(), sdk.MustAccAddressFromBech32(msg.ToWasmAddr))
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	if msg.BankCoin.Denom == appconst.DENOM_UNIBI {
 		resp, err = k.convertCoinToEvmForWNIBI(
-			sdb, msg, senderBech32,
+			sdb, msg, senderBech32, recipient,
 		)
 		return
 	}
@@ -735,11 +762,11 @@ func (k *Keeper) ConvertCoinToEvm(
 
 	if fungibleTokenMapping.IsMadeFromCoin {
 		resp, err = k.convertCoinToEvmBornCoin(
-			sdb, senderBech32, msg.ToEthAddr.Address, msg.BankCoin, fungibleTokenMapping,
+			sdb, senderBech32, recipient, msg.BankCoin, fungibleTokenMapping,
 		)
 	} else {
 		resp, err = k.convertCoinToEvmBornERC20(
-			sdb, senderBech32, msg.ToEthAddr.Address, msg.BankCoin, fungibleTokenMapping,
+			sdb, senderBech32, recipient, msg.BankCoin, fungibleTokenMapping,
 		)
 	}
 	return
@@ -768,6 +795,15 @@ func (k *Keeper) ConvertEvmToCoin(
 			sdb.Commit()
 		}
 	}()
+
+	senderAddrs.Eth, err = k.ResolveEVMAddr(sdb.Ctx(), senderAddrs.Bech32)
+	if err != nil {
+		return nil, err
+	}
+	toAddrs.Bech32, err = k.ResolveBankAddr(sdb.Ctx(), toAddrs.Bech32)
+	if err != nil {
+		return nil, err
+	}
 
 	// If the erc20 is WNIBI, attempt to unwrap the WNIBI
 	evmParams := k.GetParams(sdb.Ctx())
@@ -816,6 +852,10 @@ func (k *Keeper) UpdateParams(
 			"invalid signing authority, expected governance account %s or x/sudo root/chain_params member. Sender was %s",
 			k.authority, req.Authority,
 		)
+	}
+
+	if err := k.validateNewAliasRegistry(ctx, req.Params); err != nil {
+		return nil, err
 	}
 
 	err = k.SetParams(ctx, req.Params)

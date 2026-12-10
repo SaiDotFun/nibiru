@@ -5,10 +5,13 @@ package server
 import (
 	"fmt"
 
+	cmtcfg "github.com/NibiruChain/nibiru/v2/bft/config"
+
 	"github.com/spf13/cobra"
 	"sigs.k8s.io/yaml"
 
 	"github.com/NibiruChain/nibiru/v2/bft/light"
+
 	"github.com/NibiruChain/nibiru/v2/bft/node"
 	"github.com/NibiruChain/nibiru/v2/bft/p2p"
 	pvm "github.com/NibiruChain/nibiru/v2/bft/privval"
@@ -153,13 +156,13 @@ func BootstrapStateCmd(appCreator types.AppCreator) *cobra.Command {
 				height = app.CommitMultiStore().LastCommitID().Version
 			}
 
-			blockStoreDB, err := node.DefaultDBProvider(&node.DBContext{ID: "blockstore", Config: cfg})
+			blockStoreDB, err := cmtcfg.DefaultDBProvider(&cmtcfg.DBContext{ID: "blockstore", Config: cfg})
 			if err != nil {
 				return err
 			}
 			blockStore := store.NewBlockStore(blockStoreDB)
 
-			stateDB, err := node.DefaultDBProvider(&node.DBContext{ID: "state", Config: cfg})
+			stateDB, err := cmtcfg.DefaultDBProvider(&cmtcfg.DBContext{ID: "state", Config: cfg})
 			if err != nil {
 				return err
 			}

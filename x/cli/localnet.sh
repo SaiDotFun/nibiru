@@ -6,8 +6,12 @@ BINARY="${BINARY:-nibid}"
 CHAIN_ID="nibiru-localnet-0"
 MNEMONIC="guard cream sadness conduct invite crumble clock pudding hole grit liar hotel maid produce squeeze return argue turtle know drive eight casino maze host"
 GENESIS_COINS="10000000000000unibi,10000000000000unusd,10000000000000uusdt,10000000000000uusdc"
-CHAIN_DIR="$HOME/.nibid"
+CHAIN_DIR="${NIBIRU_LOCALNET_HOME:-$HOME/.nibid}"
 LOG_LEVEL="debug"
+
+run_node() {
+  "$BINARY" "$@" --home "$CHAIN_DIR"
+}
 
 show_help() {
   cat <<EOF
@@ -365,7 +369,7 @@ stop_running_nodes
 
 # Remove previous data, preserving keyring and config files
 echo_info "Removing previous chain data from $CHAIN_DIR..."
-$BINARY tendermint unsafe-reset-all
+run_node tendermint unsafe-reset-all
 rm -f "$CHAIN_DIR/config/genesis.json"
 rm -rf "$CHAIN_DIR/config/gentx/"
 
@@ -377,7 +381,7 @@ fi
 
 # Initialize nibid with "localnet" chain id
 echo_info "Initializing $CHAIN_ID..."
-if $BINARY init $CHAIN_ID --chain-id $CHAIN_ID --overwrite; then
+if run_node init $CHAIN_ID --chain-id $CHAIN_ID --overwrite; then
   echo_success "Successfully initialized $CHAIN_ID"
 else
   echo_error "Failed to initialize $CHAIN_ID"
@@ -386,12 +390,12 @@ fi
 
 # nibid config
 echo_info "Updating nibid config..."
-$BINARY config keyring-backend test
-$BINARY config chain-id $CHAIN_ID
-$BINARY config broadcast-mode sync
-$BINARY config output json
-$BINARY config node "http://localhost:26657"
-$BINARY config # Prints config.
+run_node config keyring-backend test
+run_node config chain-id $CHAIN_ID
+run_node config broadcast-mode sync
+run_node config output json
+run_node config node "http://localhost:26657"
+run_node config # Prints config.
 
 # Enable API Server
 echo_info "config/app.toml: Enabling API server"
@@ -424,18 +428,18 @@ echo_info "Adding genesis accounts..."
 
 val_key_name="validator"
 
-if ! $BINARY keys show $val_key_name; then 
-  echo "$MNEMONIC" | $BINARY keys add $val_key_name --recover
+if ! run_node keys show $val_key_name; then
+  echo "$MNEMONIC" | run_node keys add $val_key_name --recover
   echo_success "Successfully added key: $val_key_name"
 fi
 
-val_address=$($BINARY keys show $val_key_name -a)
+val_address=$(run_node keys show $val_key_name -a)
 val_address=${val_address:-"nibi1zaavvzxez0elundtn32qnk9lkm8kmcsz44g7xl"}
 
-$BINARY genesis add-genesis-account $val_address $GENESIS_COINS
+run_node genesis add-genesis-account $val_address $GENESIS_COINS
 # EVM encoded nibi address for the same account
-$BINARY genesis add-genesis-account nibi1cr6tg4cjvux00pj6zjqkh6d0jzg7mksaywxyl3 $GENESIS_COINS
-$BINARY genesis add-genesis-account nibi1ltez0kkshywzm675rkh8rj2eaf8et78cqjqrhc $GENESIS_COINS
+run_node genesis add-genesis-account nibi1cr6tg4cjvux00pj6zjqkh6d0jzg7mksaywxyl3 $GENESIS_COINS
+run_node genesis add-genesis-account nibi1ltez0kkshywzm675rkh8rj2eaf8et78cqjqrhc $GENESIS_COINS
 echo_success "Successfully added genesis account: $val_key_name"
 
 # ------------------------------------------------------------------------
@@ -563,14 +567,14 @@ add_genesis_param_slurpfile '.app_state.evm.accounts += $wnibi_evm' "wnibi_evm" 
 # ------------------------------------------------------------------------
 
 echo_info "Adding gentx validator..."
-if $BINARY genesis gentx $val_key_name 900000000unibi --chain-id $CHAIN_ID; then
+if run_node genesis gentx $val_key_name 900000000unibi --chain-id $CHAIN_ID; then
   echo_success "Successfully added gentx"
 else
   echo_error "Failed to add gentx"
 fi
 
 echo_info "Collecting gentx..."
-if $BINARY genesis collect-gentxs; then
+if run_node genesis collect-gentxs; then
   echo_success "Successfully collected genesis txs into genesis.json"
 else
   echo_error "Failed to collect genesis txs"
@@ -581,4 +585,4 @@ fi
 # ------------------------------------------------------------------------
 
 echo_info "Starting $CHAIN_ID in $CHAIN_DIR..."
-$BINARY start --home "$CHAIN_DIR" --pruning nothing --log_level "$LOG_LEVEL"
+exec "$BINARY" start --home "$CHAIN_DIR" --pruning nothing --log_level "$LOG_LEVEL"

@@ -8,6 +8,8 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
+	dbm "github.com/cometbft/cometbft-db"
+
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"github.com/NibiruChain/nibiru/v2/bft/crypto/ed25519"
 	"github.com/NibiruChain/nibiru/v2/bft/crypto/tmhash"
@@ -17,6 +19,7 @@ import (
 	cmtproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 	sm "github.com/NibiruChain/nibiru/v2/bft/state"
 	"github.com/NibiruChain/nibiru/v2/bft/state/mocks"
+	"github.com/NibiruChain/nibiru/v2/bft/store"
 	"github.com/NibiruChain/nibiru/v2/bft/types"
 	cmttime "github.com/NibiruChain/nibiru/v2/bft/types/time"
 )
@@ -44,14 +47,18 @@ func TestValidateBlockHeader(t *testing.T) {
 		mock.Anything,
 		mock.Anything).Return(nil)
 
+	blockStore := store.NewBlockStore(dbm.NewMemDB())
+
 	blockExec := sm.NewBlockExecutor(
 		stateStore,
 		log.TestingLogger(),
 		proxyApp.Consensus(),
 		mp,
 		sm.EmptyEvidencePool{},
+		blockStore,
 	)
-	lastCommit := types.NewCommit(0, 0, types.BlockID{}, nil)
+	lastCommit := &types.Commit{}
+	var lastExtCommit *types.ExtendedCommit
 
 	// some bad values
 	wrongHash := tmhash.Sum([]byte("this hash is wrong"))
@@ -103,10 +110,19 @@ func TestValidateBlockHeader(t *testing.T) {
 			A good block passes
 		*/
 		var err error
-		state, _, lastCommit, err = makeAndCommitGoodBlock(
+		state, _, lastExtCommit, err = makeAndCommitGoodBlock(
 			state, height, lastCommit, state.Validators.GetProposer().Address, blockExec, privVals, nil)
 		require.NoError(t, err, "height %d", height)
+		lastCommit = lastExtCommit.ToCommit()
 	}
+
+	nextHeight := validationTestsStopHeight
+	block, err := makeBlock(state, nextHeight, lastCommit)
+	require.NoError(t, err)
+	state.InitialHeight = nextHeight + 1
+	err = blockExec.ValidateBlock(state, block)
+	require.Error(t, err, "expected an error when state is ahead of block")
+	assert.Contains(t, err.Error(), "lower than initial height")
 }
 
 func TestValidateBlockCommit(t *testing.T) {
@@ -130,15 +146,19 @@ func TestValidateBlockCommit(t *testing.T) {
 		mock.Anything,
 		mock.Anything).Return(nil)
 
+	blockStore := store.NewBlockStore(dbm.NewMemDB())
+
 	blockExec := sm.NewBlockExecutor(
 		stateStore,
 		log.TestingLogger(),
 		proxyApp.Consensus(),
 		mp,
 		sm.EmptyEvidencePool{},
+		blockStore,
 	)
-	lastCommit := types.NewCommit(0, 0, types.BlockID{}, nil)
-	wrongSigsCommit := types.NewCommit(1, 0, types.BlockID{}, nil)
+	lastCommit := &types.Commit{}
+	var lastExtCommit *types.ExtendedCommit
+	wrongSigsCommit := &types.Commit{Height: 1}
 	badPrivVal := types.NewMockPV()
 
 	for height := int64(1); height < validationTestsStopHeight; height++ {
@@ -149,7 +169,8 @@ func TestValidateBlockCommit(t *testing.T) {
 			*/
 			// should be height-1 instead of height
 			idx, _ := state.Validators.GetByAddress(proposerAddr)
-			wrongHeightVote, err := test.MakeVote(
+			wrongHeightVote := types.MakeVoteNoError(
+				t,
 				privVals[proposerAddr.String()],
 				chainID,
 				idx,
@@ -159,13 +180,12 @@ func TestValidateBlockCommit(t *testing.T) {
 				state.LastBlockID,
 				time.Now(),
 			)
-			require.NoError(t, err, "height %d", height)
-			wrongHeightCommit := types.NewCommit(
-				wrongHeightVote.Height,
-				wrongHeightVote.Round,
-				state.LastBlockID,
-				[]types.CommitSig{wrongHeightVote.CommitSig()},
-			)
+			wrongHeightCommit := &types.Commit{
+				Height:     wrongHeightVote.Height,
+				Round:      wrongHeightVote.Round,
+				BlockID:    state.LastBlockID,
+				Signatures: []types.CommitSig{wrongHeightVote.CommitSig()},
+			}
 			block, err := makeBlock(state, height, wrongHeightCommit)
 			require.NoError(t, err)
 			err = blockExec.ValidateBlock(state, block)
@@ -177,6 +197,7 @@ func TestValidateBlockCommit(t *testing.T) {
 			*/
 			_, err = makeBlock(state, height, wrongSigsCommit)
 			require.Error(t, err)
+			require.ErrorContains(t, err, "error making block")
 		}
 
 		/*
@@ -184,7 +205,7 @@ func TestValidateBlockCommit(t *testing.T) {
 		*/
 		var err error
 		var blockID types.BlockID
-		state, blockID, lastCommit, err = makeAndCommitGoodBlock(
+		state, blockID, lastExtCommit, err = makeAndCommitGoodBlock(
 			state,
 			height,
 			lastCommit,
@@ -194,18 +215,23 @@ func TestValidateBlockCommit(t *testing.T) {
 			nil,
 		)
 		require.NoError(t, err, "height %d", height)
+		lastCommit = lastExtCommit.ToCommit()
 
 		/*
 			wrongSigsCommit is fine except for the extra bad precommit
 		*/
-		goodVote, err := types.MakeVote(height,
-			blockID,
-			state.Validators,
+		idx, _ := state.Validators.GetByAddress(proposerAddr)
+		goodVote := types.MakeVoteNoError(
+			t,
 			privVals[proposerAddr.String()],
 			chainID,
+			idx,
+			height,
+			0,
+			cmtproto.PrecommitType,
+			blockID,
 			time.Now(),
 		)
-		require.NoError(t, err, "height %d", height)
 
 		bpvPubKey, err := badPrivVal.GetPubKey()
 		require.NoError(t, err)
@@ -230,8 +256,12 @@ func TestValidateBlockCommit(t *testing.T) {
 
 		goodVote.Signature, badVote.Signature = g.Signature, b.Signature
 
-		wrongSigsCommit = types.NewCommit(goodVote.Height, goodVote.Round,
-			blockID, []types.CommitSig{goodVote.CommitSig(), badVote.CommitSig()})
+		wrongSigsCommit = &types.Commit{
+			Height:     goodVote.Height,
+			Round:      goodVote.Round,
+			BlockID:    blockID,
+			Signatures: []types.CommitSig{goodVote.CommitSig(), badVote.CommitSig()},
+		}
 	}
 }
 
@@ -264,14 +294,18 @@ func TestValidateBlockEvidence(t *testing.T) {
 		mock.Anything,
 		mock.Anything).Return(nil)
 	state.ConsensusParams.Evidence.MaxBytes = 1000
+	blockStore := store.NewBlockStore(dbm.NewMemDB())
+
 	blockExec := sm.NewBlockExecutor(
 		stateStore,
 		log.TestingLogger(),
 		proxyApp.Consensus(),
 		mp,
 		evpool,
+		blockStore,
 	)
-	lastCommit := types.NewCommit(0, 0, types.BlockID{}, nil)
+	lastCommit := &types.Commit{}
+	var lastExtCommit *types.ExtendedCommit
 
 	for height := int64(1); height < validationTestsStopHeight; height++ {
 		proposerAddr := state.Validators.GetProposer().Address
@@ -318,7 +352,7 @@ func TestValidateBlockEvidence(t *testing.T) {
 		}
 
 		var err error
-		state, _, lastCommit, err = makeAndCommitGoodBlock(
+		state, _, lastExtCommit, err = makeAndCommitGoodBlock(
 			state,
 			height,
 			lastCommit,
@@ -328,6 +362,8 @@ func TestValidateBlockEvidence(t *testing.T) {
 			evidence,
 		)
 		require.NoError(t, err, "height %d", height)
+		lastCommit = lastExtCommit.ToCommit()
+
 	}
 }
 
@@ -352,21 +388,26 @@ func TestValidateBlockTime(t *testing.T) {
 		mock.Anything,
 		mock.Anything).Return(nil)
 
+	blockStore := store.NewBlockStore(dbm.NewMemDB())
+
 	blockExec := sm.NewBlockExecutor(
 		stateStore,
 		log.TestingLogger(),
 		proxyApp.Consensus(),
 		mp,
 		sm.EmptyEvidencePool{},
+		blockStore,
 	)
 	lastCommit := &types.Commit{}
+	var lastExtCommit *types.ExtendedCommit
 
 	// Build up state for test
 	for height := int64(1); height < 3; height++ {
 		var err error
-		state, _, lastCommit, err = makeAndCommitGoodBlock(
+		state, _, lastExtCommit, err = makeAndCommitGoodBlock(
 			state, height, lastCommit, state.Validators.GetProposer().Address, blockExec, privVals, nil)
 		require.NoError(t, err, "height %d", height)
+		lastCommit = lastExtCommit.ToCommit()
 	}
 
 	t.Run("block time before last block time", func(t *testing.T) {
@@ -374,10 +415,8 @@ func TestValidateBlockTime(t *testing.T) {
 		block, err := makeBlock(state, height, lastCommit)
 		require.NoError(t, err)
 
-		// Set time to before last block time. Offsetting from the median
-		// time is not enough: when blocks are more than 10ms apart, as under
-		// -race, the median minus 10ms is still after the last block time.
-		block.Time = state.LastBlockTime.Add(-time.Millisecond * 10)
+		// Set time to before last block time
+		block.Time = block.Time.Add(-time.Millisecond * 10)
 		err = blockExec.ValidateBlock(state, block)
 
 		require.ErrorContains(t, err, "not greater than last block time")
@@ -399,6 +438,41 @@ func TestValidateBlockTime(t *testing.T) {
 		block, err := makeBlock(state, height, lastCommit)
 		require.NoError(t, err)
 		err = blockExec.ValidateBlock(state, block)
+		require.NoError(t, err)
+	})
+
+	t.Run("block time exceeds wall clock tolerance", func(t *testing.T) {
+		blockExecWithTol := sm.NewBlockExecutor(
+			stateStore,
+			log.TestingLogger(),
+			proxyApp.Consensus(),
+			mp,
+			sm.EmptyEvidencePool{},
+			blockStore,
+			sm.BlockExecutorWithBlockTimeTolerance(30*time.Second),
+		)
+		height := int64(3)
+		block, err := makeBlock(state, height, lastCommit)
+		require.NoError(t, err)
+		block.Time = time.Now().Add(1000 * time.Hour)
+		err = blockExecWithTol.ValidateBlock(state, block)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "too far in the future")
+	})
+
+	t.Run("tolerance not set still allows valid blocks", func(t *testing.T) {
+		blockExecNoTol := sm.NewBlockExecutor(
+			stateStore,
+			log.TestingLogger(),
+			proxyApp.Consensus(),
+			mp,
+			sm.EmptyEvidencePool{},
+			blockStore,
+		)
+		height := int64(3)
+		block, err := makeBlock(state, height, lastCommit)
+		require.NoError(t, err)
+		err = blockExecNoTol.ValidateBlock(state, block)
 		require.NoError(t, err)
 	})
 }
@@ -424,21 +498,26 @@ func TestValidateBlockInvalidCommit(t *testing.T) {
 		mock.Anything,
 		mock.Anything).Return(nil)
 
+	blockStore := store.NewBlockStore(dbm.NewMemDB())
+
 	blockExec := sm.NewBlockExecutor(
 		stateStore,
 		log.TestingLogger(),
 		proxyApp.Consensus(),
 		mp,
 		sm.EmptyEvidencePool{},
+		blockStore,
 	)
 	lastCommit := &types.Commit{}
+	var lastExtCommit *types.ExtendedCommit
 
 	// Build up state for test
 	for height := int64(1); height < 3; height++ {
 		var err error
-		state, _, lastCommit, err = makeAndCommitGoodBlock(
+		state, _, lastExtCommit, err = makeAndCommitGoodBlock(
 			state, height, lastCommit, state.Validators.GetProposer().Address, blockExec, privVals, nil)
 		require.NoError(t, err, "height %d", height)
+		lastCommit = lastExtCommit.ToCommit()
 	}
 
 	t.Run("commit with unknown validator flagged as commit", func(t *testing.T) {
@@ -465,5 +544,138 @@ func TestValidateBlockInvalidCommit(t *testing.T) {
 		_, err := makeBlock(state, height, invalidCommit)
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "commit validator not found in validator set")
+	})
+}
+
+// makeCommitWithTimes signs a precommit from every validator in state.LastValidators
+// for the last block, with the given timestamps in validator index order.
+func makeCommitWithTimes(
+	t *testing.T,
+	state sm.State,
+	privVals map[string]types.PrivValidator,
+	times []time.Time,
+) *types.Commit {
+	t.Helper()
+	vals := state.LastValidators
+	require.Len(t, times, vals.Size())
+	sigs := make([]types.ExtendedCommitSig, vals.Size())
+	for i := 0; i < vals.Size(); i++ {
+		_, val := vals.GetByIndex(int32(i))
+		vote, err := types.MakeVote(
+			privVals[val.Address.String()],
+			chainID,
+			int32(i),
+			state.LastBlockHeight,
+			0,
+			cmtproto.PrecommitType,
+			state.LastBlockID,
+			times[i],
+		)
+		require.NoError(t, err)
+		sigs[i] = vote.ExtendedCommitSig()
+	}
+	ec := &types.ExtendedCommit{
+		Height:             state.LastBlockHeight,
+		BlockID:            state.LastBlockID,
+		ExtendedSignatures: sigs,
+	}
+	return ec.ToCommit()
+}
+
+// Blocks proposed by nodes that predate GHSA-xhmq-g59g-c4cv carry the pre-fix median.
+// Patched nodes must accept them, or they cannot replay the block an upgrade stopped
+// at, sync blocks built before the upgrade, or follow unpatched proposers during a
+// rolling upgrade. Four equal validators make the two rules disagree.
+func TestValidateBlockTimePreFixMedian(t *testing.T) {
+	proxyApp := newTestApp()
+	require.NoError(t, proxyApp.Start())
+	defer proxyApp.Stop() //nolint:errcheck // ignore for tests
+
+	state, stateDB, privVals := makeState(4, 1)
+	stateStore := sm.NewStore(stateDB, sm.StoreOptions{
+		DiscardABCIResponses: false,
+	})
+	mp := &mpmocks.Mempool{}
+	mp.On("Lock").Return()
+	mp.On("Unlock").Return()
+	mp.On("FlushAppConn", mock.Anything).Return(nil)
+	mp.On("Update",
+		mock.Anything,
+		mock.Anything,
+		mock.Anything,
+		mock.Anything,
+		mock.Anything,
+		mock.Anything).Return(nil)
+
+	blockExec := sm.NewBlockExecutor(
+		stateStore,
+		log.TestingLogger(),
+		proxyApp.Consensus(),
+		mp,
+		sm.EmptyEvidencePool{},
+		store.NewBlockStore(dbm.NewMemDB()),
+	)
+	lastCommit := &types.Commit{}
+	for height := int64(1); height < 3; height++ {
+		var lastExtCommit *types.ExtendedCommit
+		var err error
+		state, _, lastExtCommit, err = makeAndCommitGoodBlock(
+			state, height, lastCommit, state.Validators.GetProposer().Address, blockExec, privVals, nil)
+		require.NoError(t, err, "height %d", height)
+		lastCommit = lastExtCommit.ToCommit()
+	}
+
+	t.Run("block time matches the pre-fix median", func(t *testing.T) {
+		base := state.LastBlockTime.Add(time.Second)
+		commit := makeCommitWithTimes(t, state, privVals, []time.Time{
+			base, base.Add(time.Millisecond), base.Add(2 * time.Millisecond), base.Add(3 * time.Millisecond),
+		})
+
+		medianTime, err := sm.MedianTime(commit, state.LastValidators)
+		require.NoError(t, err)
+		legacyTime, err := sm.MedianTimeLegacy(commit, state.LastValidators)
+		require.NoError(t, err)
+		require.NotEqual(t, medianTime, legacyTime, "test needs a commit where the two rules disagree")
+
+		// Build a fresh block for each case: a block caches its hash and the
+		// executor skips a block it has already validated.
+		block, err := makeBlock(state, 3, commit)
+		require.NoError(t, err)
+		require.Equal(t, medianTime, block.Time, "proposers use the new median")
+		require.NoError(t, blockExec.ValidateBlock(state, block))
+
+		legacyBlock, err := makeBlock(state, 3, commit)
+		require.NoError(t, err)
+		legacyBlock.Time = legacyTime
+		require.NoError(t, blockExec.ValidateBlock(state, legacyBlock))
+
+		otherBlock, err := makeBlock(state, 3, commit)
+		require.NoError(t, err)
+		otherBlock.Time = base.Add(time.Second)
+		require.ErrorContains(t, blockExec.ValidateBlock(state, otherBlock), "invalid block time")
+	})
+
+	// The pre-fix median can select an old signed timestamp. Accepting the pre-fix
+	// median must not let such a time through: the block is rejected because its time
+	// does not advance, and the new median still gives a valid block.
+	t.Run("pre-fix median that does not advance is rejected", func(t *testing.T) {
+		base := state.LastBlockTime.Add(time.Second)
+		old := state.LastBlockTime.Add(-time.Hour)
+		commit := makeCommitWithTimes(t, state, privVals, []time.Time{
+			old, old.Add(time.Millisecond), base, base.Add(time.Millisecond),
+		})
+
+		legacyTime, err := sm.MedianTimeLegacy(commit, state.LastValidators)
+		require.NoError(t, err)
+		require.True(t, legacyTime.Before(state.LastBlockTime))
+
+		block, err := makeBlock(state, 3, commit)
+		require.NoError(t, err)
+		require.NoError(t, blockExec.ValidateBlock(state, block))
+
+		legacyBlock, err := makeBlock(state, 3, commit)
+		require.NoError(t, err)
+		legacyBlock.Time = legacyTime
+		require.ErrorContains(t, blockExec.ValidateBlock(state, legacyBlock), "not greater than last block time")
 	})
 }

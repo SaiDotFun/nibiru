@@ -45,6 +45,12 @@ func NewAnteHandlerNonEVM(
 	pk keepers.PublicKeepers,
 	opts ante.AnteHandlerOptions,
 ) sdk.AnteHandler {
+	contractJSON := wasmkeeper.ContractJSONDecorator{}
+	signatures := authante.NewSigVerificationDecorator(opts.AccountKeeper, opts.SignModeHandler)
+	if pk.UpgradeKeeper != nil {
+		contractJSON.Active = pk.UpgradeKeeper.MessageValidationActiveForAdmission
+		signatures = signatures.WithSignatureVerifier(ante.LimitTypedDataSignatures(contractJSON.Active))
+	}
 	return sdk.ChainAnteDecorators(
 		ante.AnteDecPreventEthereumTxMsgs{}, // reject MsgEthereumTxs
 		ante.AnteDecAuthzGuard{},            // disable certain messages in authz grant "generic"
@@ -57,6 +63,7 @@ func NewAnteHandlerNonEVM(
 		// ticket: https://github.com/NibiruChain/nibiru/issues/1915
 		authante.NewExtensionOptionsDecorator(opts.ExtensionOptionChecker),
 		authante.NewValidateBasicDecorator(),
+		contractJSON,
 		ante.AnteDecIncidentQuarantine{},
 		authante.NewTxTimeoutHeightDecorator(),
 		authante.NewValidateMemoDecorator(opts.AccountKeeper),
@@ -77,7 +84,7 @@ func NewAnteHandlerNonEVM(
 		authante.NewSetPubKeyDecorator(opts.AccountKeeper),
 		authante.NewValidateSigCountDecorator(opts.AccountKeeper),
 		authante.NewSigGasConsumeDecorator(opts.AccountKeeper, opts.SigGasConsumer),
-		authante.NewSigVerificationDecorator(opts.AccountKeeper, opts.SignModeHandler),
+		signatures,
 		authante.NewIncrementSequenceDecorator(opts.AccountKeeper),
 		ibcante.NewRedundantRelayDecorator(opts.IBCKeeper),
 		ante.AnteDecBlockGasWanted{},

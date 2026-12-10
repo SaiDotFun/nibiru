@@ -28,6 +28,11 @@ import (
 
 var _ vm.StateDB = &SDB{}
 
+const (
+	maxLogsPerTx         = 65_536
+	maxLogDataBytesPerTx = 4 * 1024 * 1024
+)
+
 // SDB is the Nibiru EVM implementation of the EVM interpreter's [vm.StateDB]. It
 // manages all state changes and snapshotting within the context of an Ethereum
 // transaction.
@@ -72,7 +77,9 @@ type SDB struct {
 	// SDK events, which are not part of the MultiStore cache.
 	savedEventLens []int
 
-	txConfig TxConfig
+	txConfig    TxConfig
+	limitLogs   bool
+	logLimitErr error // Sticky until the enclosing Ethereum transaction finishes.
 }
 
 func FromVM(evmObj *vm.EVM) *SDB {
@@ -87,6 +94,9 @@ func NewSDB(ctx sdk.Context, k *Keeper, txConfig TxConfig) *SDB {
 		localState: NewLocalState(),
 		savedCtxs:  []sdk.Context{},
 		txConfig:   txConfig,
+	}
+	if k.logLimitActive != nil {
+		sdb.limitLogs = k.logLimitActive(ctx.WithGasMeter(sdk.NewInfiniteGasMeter()))
 	}
 	// Initial snapshot is required to guarantee that `RevertToSnapshot(0)` is
 	// possible
@@ -164,11 +174,26 @@ func (s *SDB) SetCtx(ctx sdk.Context) {
 // [AddLog] uses the [TxConfig] to populate the tx hash, block hash, tx index,
 // and event log index.
 func (s *SDB) AddLog(ethLog *gethcore.Log) {
+	if s.limitLogs {
+		switch {
+		case s.logLimitErr != nil:
+			return
+		case s.localState.logCount >= maxLogsPerTx:
+			s.logLimitErr = sdbErrorf("maximum number of logs per transaction (%d) exceeded", maxLogsPerTx)
+			return
+		case len(ethLog.Data) > maxLogDataBytesPerTx-s.localState.logDataBytes:
+			s.logLimitErr = sdbErrorf("maximum log data per transaction (%d bytes) exceeded", maxLogDataBytesPerTx)
+			return
+		}
+	}
+
 	ethLog.TxHash = s.txConfig.TxHash
 	ethLog.BlockHash = s.txConfig.BlockHash
 	ethLog.TxIndex = s.txConfig.TxIndex
-	ethLog.Index = s.txConfig.LogIndex + uint(len(s.Logs()))
+	ethLog.Index = s.txConfig.LogIndex + uint(s.localState.logCount)
 	s.localState.logs = append(s.localState.logs, ethLog)
+	s.localState.logCount++
+	s.localState.logDataBytes += len(ethLog.Data)
 }
 
 // Logs returns the per-transaction event logs.
@@ -259,8 +284,7 @@ func (s *SDB) Empty(addr gethcommon.Address) bool {
 // GetBalance retrieves the balance from the given address or 0 if object not found
 // This function implements the [vm.StateDB] interface.
 func (s *SDB) GetBalance(addr gethcommon.Address) *uint256.Int {
-	addrBech32 := eth.EthAddrToNibiruAddr(addr)
-	return s.keeper.BK().GetWeiBalance(s.evmTxCtx, addrBech32)
+	return s.keeper.GetWeiBalance(s.evmTxCtx, addr)
 }
 
 // GetNonce returns the nonce of account, 0 if not exists.
@@ -374,7 +398,7 @@ func (s *SDB) AddBalance(
 	if wei.Sign() == 0 {
 		return
 	}
-	addrBech32 := eth.EthAddrToNibiruAddr(addr)
+	addrBech32 := s.keeper.evmBalanceAccount(s.evmTxCtx, addr)
 	s.keeper.BK().AddWei(s.evmTxCtx, addrBech32, wei)
 	return
 }
@@ -391,7 +415,7 @@ func (s *SDB) SubBalance(
 		return
 	}
 
-	addrBech32 := eth.EthAddrToNibiruAddr(addr)
+	addrBech32 := s.keeper.evmBalanceAccount(s.evmTxCtx, addr)
 	err := s.keeper.BK().SubWei(s.evmTxCtx, addrBech32, wei)
 	if err != nil {
 		panic(sdbErrorf("%w", err))
@@ -524,7 +548,10 @@ func (s *SDB) Snapshot() int {
 	s.savedEventLens = append(s.savedEventLens, s.evmTxCtx.EventManager().Len())
 	s.evmTxCtx = branchedCtx
 	s.savedStates = append(s.savedStates, s.localState)
+	logCount, logDataBytes := s.localState.logCount, s.localState.logDataBytes
 	s.localState = NewLocalState()
+	s.localState.logCount = logCount
+	s.localState.logDataBytes = logDataBytes
 	return s.SnapshotRevertIdx()
 }
 
@@ -709,6 +736,9 @@ func (s *SDB) PointCache() *utils.PointCache {
 type LocalState struct {
 	// logs contains event logs emitted during the current transaction scope
 	logs []*gethcore.Log
+	// Cumulative across the active snapshot path.
+	logCount     int
+	logDataBytes int
 
 	// AccountChangeMap tracks account lifecycle changes (CREATE/DELETE flags)
 	AccountChangeMap map[gethcommon.Address]SnapshotAccChange

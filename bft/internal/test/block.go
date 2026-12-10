@@ -8,7 +8,6 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/bft/crypto"
 	"github.com/NibiruChain/nibiru/v2/bft/crypto/tmhash"
-	sm "github.com/NibiruChain/nibiru/v2/bft/state"
 	"github.com/NibiruChain/nibiru/v2/bft/types"
 	"github.com/NibiruChain/nibiru/v2/bft/version"
 )
@@ -90,33 +89,4 @@ func MakeHeader(t *testing.T, h *types.Header) *types.Header {
 	require.NoError(t, h.ValidateBasic())
 
 	return h
-}
-
-func MakeBlocks(n int, state sm.State, privVals []types.PrivValidator) ([]*types.Block, error) {
-	blockID := MakeBlockID()
-	blocks := make([]*types.Block, n)
-
-	for i := 0; i < n; i++ {
-		height := state.LastBlockHeight + 1 + int64(i)
-		lastCommit, err := MakeCommit(blockID, height-1, 0, state.LastValidators, privVals, state.ChainID, state.LastBlockTime)
-		if err != nil {
-			return nil, err
-		}
-		block, err := state.MakeBlock(height, MakeNTxs(height, 10), lastCommit, nil, state.LastValidators.Proposer.Address)
-		if err != nil {
-			return nil, err
-		}
-		blocks[i] = block
-		state.LastBlockID = blockID
-		state.LastBlockHeight = height
-		state.LastBlockTime = state.LastBlockTime.Add(1 * time.Second)
-		state.LastValidators = state.Validators.Copy()
-		state.Validators = state.NextValidators.Copy()
-		state.NextValidators = state.NextValidators.CopyIncrementProposerPriority(1)
-		state.AppHash = RandomHash()
-
-		blockID = MakeBlockIDWithHash(block.Hash())
-	}
-
-	return blocks, nil
 }

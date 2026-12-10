@@ -6,6 +6,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/ed25519"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/secp256k1"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/secp256r1"
+	cryptotypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/types/multisig"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
@@ -54,4 +55,24 @@ func NibiruSigVerificationGasConsumer(
 	default:
 		return sdkerrors.Wrapf(sdkerrors.ErrInvalidPubKey, "unrecognized public key type: %T", pubkey)
 	}
+}
+
+const maxTypedDataMessages = 32
+
+// LimitTypedDataSignatures keeps ordinary signature verification available for
+// large transactions while skipping typed-data conversion.
+func LimitTypedDataSignatures(active func(sdk.Context, bool) bool) func(sdk.Context, sdk.Tx) cryptotypes.SignatureVerifier {
+	return func(ctx sdk.Context, tx sdk.Tx) cryptotypes.SignatureVerifier {
+		if len(tx.GetMsgs()) <= maxTypedDataMessages || !active(ctx, false) {
+			return nil
+		}
+		return verifyOrdinarySignature
+	}
+}
+
+func verifyOrdinarySignature(key cryptotypes.PubKey, msg, sig []byte) bool {
+	if ethKey, ok := key.(*ethsecp256k1.PubKey); ok {
+		return ethKey.VerifyECDSASignature(msg, sig)
+	}
+	return key.VerifySignature(msg, sig)
 }

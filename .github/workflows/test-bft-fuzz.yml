@@ -26,7 +26,6 @@ jobs:
       matrix:
         target:
           - mempool-v0
-          - mempool-v1
           - p2p-addrbook
           - p2p-pex
           - p2p-secret-connection

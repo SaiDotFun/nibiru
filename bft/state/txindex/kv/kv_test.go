@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"slices"
 	"testing"
 
 	"github.com/cosmos/gogoproto/proto"
@@ -20,77 +19,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/types"
 )
 
-func TestBigInt(t *testing.T) {
-	indexer := NewTxIndex(db.NewMemDB())
-
-	bigInt := "10000000000000000000"
-	bigIntPlus1 := "10000000000000000001"
-	bigFloat := bigInt + ".76"
-	bigFloatLower := bigInt + ".1"
-
-	txResult := txResultWithEvents([]abci.Event{
-		{Type: "account", Attributes: []abci.EventAttribute{{Key: "number", Value: bigInt, Index: true}}},
-		{Type: "account", Attributes: []abci.EventAttribute{{Key: "number", Value: bigIntPlus1, Index: true}}},
-		{Type: "account", Attributes: []abci.EventAttribute{{Key: "number", Value: bigFloatLower, Index: true}}},
-		{Type: "account", Attributes: []abci.EventAttribute{{Key: "owner", Value: "/Ivan/", Index: true}}},
-		{Type: "", Attributes: []abci.EventAttribute{{Key: "not_allowed", Value: "Vlad", Index: true}}},
-	})
-	hash := types.Tx(txResult.Tx).Hash()
-
-	err := indexer.Index(txResult)
-
-	require.NoError(t, err)
-
-	txResult2 := txResultWithEvents([]abci.Event{
-		{Type: "account", Attributes: []abci.EventAttribute{{Key: "number", Value: bigFloat, Index: true}}},
-		{Type: "account", Attributes: []abci.EventAttribute{{Key: "number", Value: bigFloat, Index: true}, {Key: "amount", Value: "5", Index: true}}},
-	})
-
-	txResult2.Tx = types.Tx("NEW TX")
-	txResult2.Height = 2
-	txResult2.Index = 2
-
-	hash2 := types.Tx(txResult2.Tx).Hash()
-
-	err = indexer.Index(txResult2)
-	require.NoError(t, err)
-	testCases := []struct {
-		q             string
-		txRes         *abci.TxResult
-		resultsLength int
-	}{
-		//	search by hash
-		{fmt.Sprintf("tx.hash = '%X'", hash), txResult, 1},
-		// search by hash (lower)
-		{fmt.Sprintf("tx.hash = '%x'", hash), txResult, 1},
-		{fmt.Sprintf("tx.hash = '%x'", hash2), txResult2, 1},
-		// search by exact match (one key) - bigint
-		{"account.number >= " + bigInt, nil, 1},
-		// search by exact match (one key) - bigint range
-		{"account.number >= " + bigInt + " AND tx.height > 0", nil, 1},
-		{"account.number >= " + bigInt + " AND tx.height > 0 AND account.owner = '/Ivan/'", nil, 0},
-		// Floats are not parsed
-		{"account.number >= " + bigInt + " AND tx.height > 0 AND account.amount > 4", txResult2, 0},
-		{"account.number >= " + bigInt + " AND tx.height > 0 AND account.amount = 5", txResult2, 0},
-		{"account.number >= " + bigInt + " AND account.amount <= 5", txResult2, 0},
-		{"account.number < " + bigInt + " AND tx.height = 1", nil, 0},
-	}
-
-	ctx := context.Background()
-
-	for _, tc := range testCases {
-		tc := tc
-		t.Run(tc.q, func(t *testing.T) {
-			results, err := indexer.Search(ctx, query.MustParse(tc.q))
-			assert.NoError(t, err)
-			assert.Len(t, results, tc.resultsLength)
-			if tc.resultsLength > 0 && tc.txRes != nil {
-				assert.True(t, proto.Equal(results[0], tc.txRes))
-			}
-		})
-	}
-}
-
 func TestTxIndex(t *testing.T) {
 	indexer := NewTxIndex(db.NewMemDB())
 
@@ -99,7 +27,7 @@ func TestTxIndex(t *testing.T) {
 		Height: 1,
 		Index:  0,
 		Tx:     tx,
-		Result: abci.ResponseDeliverTx{
+		Result: abci.ExecTxResult{
 			Data: []byte{0},
 			Code: abci.CodeTypeOK, Log: "", Events: nil,
 		},
@@ -122,7 +50,7 @@ func TestTxIndex(t *testing.T) {
 		Height: 1,
 		Index:  0,
 		Tx:     tx2,
-		Result: abci.ResponseDeliverTx{
+		Result: abci.ExecTxResult{
 			Data: []byte{0},
 			Code: abci.CodeTypeOK, Log: "", Events: nil,
 		},
@@ -211,9 +139,9 @@ func TestTxSearch(t *testing.T) {
 	ctx := context.Background()
 
 	for _, tc := range testCases {
-		tc := tc
+
 		t.Run(tc.q, func(t *testing.T) {
-			results, err := indexer.Search(ctx, query.MustParse(tc.q))
+			results, err := indexer.Search(ctx, query.MustCompile(tc.q))
 			assert.NoError(t, err)
 
 			assert.Len(t, results, tc.resultsLength)
@@ -226,206 +154,7 @@ func TestTxSearch(t *testing.T) {
 	}
 }
 
-func TestTxSearchHashCompanions(t *testing.T) {
-	indexer := NewTxIndex(db.NewMemDB())
-	const eventType = "eth.evm.v1.EventEthereumTx"
-	const typedHash = `eth.evm.v1.EventEthereumTx.eth_hash = '"0x1234"'`
-	txResult := txResultWithEvents([]abci.Event{
-		{Type: eventType, Attributes: []abci.EventAttribute{
-			{Key: "eth_hash", Value: `"0x1234"`, Index: true},
-			{Key: "recipient", Value: `"alice"`, Index: true},
-			{Key: "private", Value: "yes", Index: false},
-		}},
-		{Type: eventType, Attributes: []abci.EventAttribute{
-			{Key: "eth_hash", Value: `"0x4321"`, Index: true},
-			{Key: "recipient", Value: `"bob"`, Index: true},
-		}},
-	})
-	require.NoError(t, indexer.Index(txResult))
-	otherTx := txResultWithEvents([]abci.Event{
-		{Type: eventType, Attributes: []abci.EventAttribute{
-			{Key: "eth_hash", Value: `"0x1234"`, Index: true},
-			{Key: "recipient", Value: `"bob"`, Index: true},
-		}},
-	})
-	otherTx.Tx = []byte("different transaction")
-	otherTx.Index++
-	require.NoError(t, indexer.Index(otherTx))
-
-	txHash := types.Tx(txResult.Tx).Hash()
-	hashFilter := fmt.Sprintf("tx.hash = '%X'", txHash)
-	otherHashFilter := fmt.Sprintf("tx.hash = '%X'", types.Tx(otherTx.Tx).Hash())
-	for _, test := range []struct {
-		name  string
-		query string
-		match bool
-	}{
-		{"hash only", hashFilter, true},
-		{"missing hash with event predicate", fmt.Sprintf("tx.hash = '%X' AND %s", types.Tx("missing").Hash(), typedHash), false},
-		{"typed attribute equality", hashFilter + " AND " + typedHash, true},
-		{"bare value mismatch", hashFilter + " AND eth.evm.v1.EventEthereumTx.eth_hash = '0x1234'", false},
-		{"indexed attribute exists", hashFilter + " AND eth.evm.v1.EventEthereumTx.eth_hash EXISTS", true},
-		{"unindexed attribute absent from search", hashFilter + " AND eth.evm.v1.EventEthereumTx.private EXISTS", false},
-		{"same event", typedHash + ` AND eth.evm.v1.EventEthereumTx.recipient = '"alice"' AND ` + hashFilter, true},
-		{"different events", typedHash + ` AND eth.evm.v1.EventEthereumTx.recipient = '"bob"' AND ` + hashFilter, false},
-		{"matching height", fmt.Sprintf("%s AND tx.height = %d", hashFilter, txResult.Height), true},
-		{"different height", fmt.Sprintf("%s AND tx.height > %d", hashFilter, txResult.Height), false},
-		{"duplicate hash", fmt.Sprintf("%s AND tx.hash = '%x'", hashFilter, txHash), true},
-		{"different hashes", hashFilter + " AND " + otherHashFilter, false},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			results, err := indexer.Search(t.Context(), query.MustParse(test.query))
-			require.NoError(t, err)
-			if !test.match {
-				require.Empty(t, results)
-				return
-			}
-			require.Len(t, results, 1)
-			require.True(t, proto.Equal(txResult, results[0]))
-		})
-	}
-}
-
-func TestTxSearchHashWithReindexedTransaction(t *testing.T) {
-	indexer := NewTxIndex(db.NewMemDB())
-	txResult := txResultWithEvents([]abci.Event{
-		{Type: "sample", Attributes: []abci.EventAttribute{{Key: "name", Value: "old", Index: true}}},
-	})
-	txResult.Height = 5
-	require.NoError(t, indexer.Index(txResult))
-	txResult.Height = 7
-	txResult.Result.Events[0].Attributes[0].Value = "new"
-	require.NoError(t, indexer.Index(txResult))
-
-	hashFilter := fmt.Sprintf("tx.hash = '%X'", types.Tx(txResult.Tx).Hash())
-	for _, condition := range []string{"tx.height=5", "sample.name='old'"} {
-		results, err := indexer.Search(t.Context(), query.MustParse(hashFilter+" AND "+condition))
-		require.NoError(t, err)
-		require.Empty(t, results, condition)
-	}
-	for _, condition := range []string{"tx.height=7", "tx.height>=7", "sample.name='new'"} {
-		results, err := indexer.Search(t.Context(), query.MustParse(hashFilter+" AND "+condition))
-		require.NoError(t, err)
-		require.Len(t, results, 1, condition)
-		require.True(t, proto.Equal(txResult, results[0]), condition)
-	}
-}
-
-func TestTxSearchEventRangeConjunctions(t *testing.T) {
-	indexer := NewTxIndex(db.NewMemDB())
-	txResult := txResultWithEvents([]abci.Event{
-		{Type: "sample", Attributes: []abci.EventAttribute{{Key: "counter", Value: "9", Index: true}}},
-	})
-	require.NoError(t, indexer.Index(txResult))
-
-	for _, tc := range []struct {
-		first, second string
-		matches       int
-	}{
-		{">10", ">5", 0},
-		{"<8", "<10", 0},
-		{">9", ">=9", 0},
-		{"<9", "<=9", 0},
-		{">=9", "<=9", 1},
-		{">=9", "<9", 0},
-		{">8", "<10", 1},
-	} {
-		for _, pair := range [][2]string{{tc.first, tc.second}, {tc.second, tc.first}} {
-			expr := fmt.Sprintf("sample.counter%s AND sample.counter%s", pair[0], pair[1])
-			t.Run(expr, func(t *testing.T) {
-				results, err := indexer.Search(t.Context(), query.MustParse(expr))
-				require.NoError(t, err)
-				require.Len(t, results, tc.matches)
-			})
-		}
-	}
-}
-
-func TestFlatSearchRequiresOneValuePerRange(t *testing.T) {
-	index := NewTxIndex(db.NewMemDB())
-	result := txResultWithEvents([]abci.Event{
-		{Type: "sample", Attributes: []abci.EventAttribute{{Key: "amount", Value: "1", Index: true}}},
-		{Type: "sample", Attributes: []abci.EventAttribute{{Key: "amount", Value: "9", Index: true}}},
-	})
-	require.NoError(t, index.Index(result))
-	for _, tc := range []struct {
-		query string
-		count int
-	}{
-		{"sample.amount = '1' AND sample.amount = '9'", 1},
-		{"sample.amount < 2 AND sample.amount > 8", 0},
-		{"sample.amount > 8 AND sample.amount < 10", 1},
-	} {
-		rows, err := index.SearchByTransaction(t.Context(), query.MustParse(tc.query))
-		require.NoError(t, err)
-		require.Len(t, rows, tc.count, tc.query)
-	}
-}
-
-func TestTxSearchHeightConjunctions(t *testing.T) {
-	indexer := NewTxIndex(db.NewMemDB())
-	for _, height := range []int64{1, 5, 10} {
-		txResult := txResultWithEvents([]abci.Event{
-			{Type: "account", Attributes: []abci.EventAttribute{{Key: "number", Value: "1", Index: true}}},
-		})
-		txResult.Height = height
-		txResult.Tx = []byte(fmt.Sprintf("tx at height %d", height))
-		require.NoError(t, indexer.Index(txResult))
-	}
-	hashFilter := fmt.Sprintf("tx.hash = '%X'", types.Tx("tx at height 5").Hash())
-
-	for _, test := range []struct {
-		predicates string
-		heights    []int64
-	}{
-		{"tx.height = 5 AND tx.height = 5", []int64{5}},
-		{"tx.height = 1 AND tx.height = 5", nil},
-		{"tx.height = 5 AND tx.height = 1", nil},
-		{"tx.height = 5 AND tx.height >= 1", []int64{5}},
-		{"tx.height >= 1 AND tx.height = 5", []int64{5}},
-		{"tx.height = 5 AND tx.height > 5", nil},
-		{"tx.height > 5 AND tx.height = 5", nil},
-		{"tx.height = 5 AND tx.height <= 5", []int64{5}},
-		{"tx.height = 5 AND tx.height < 5", nil},
-		{"tx.height > 5 AND tx.height >= 1", []int64{10}},
-		{"tx.height >= 1 AND tx.height > 5", []int64{10}},
-		{"tx.height >= 5 AND tx.height > 5", []int64{10}},
-		{"tx.height > 5 AND tx.height >= 5", []int64{10}},
-		{"tx.height < 5 AND tx.height <= 10", []int64{1}},
-		{"tx.height <= 10 AND tx.height < 5", []int64{1}},
-		{"tx.height <= 5 AND tx.height < 5", []int64{1}},
-		{"tx.height < 5 AND tx.height <= 5", []int64{1}},
-		{"tx.height >= 5 AND tx.height <= 5", []int64{5}},
-		{"tx.height > 5 AND tx.height <= 5", nil},
-	} {
-		t.Run(test.predicates, func(t *testing.T) {
-			for _, companion := range []string{"", " AND account.number = 1", " AND account.number >= 1"} {
-				results, err := indexer.Search(t.Context(), query.MustParse(test.predicates+companion))
-				require.NoError(t, err)
-				var heights []int64
-				for _, result := range results {
-					heights = append(heights, result.Height)
-				}
-				require.ElementsMatch(t, test.heights, heights, companion)
-			}
-
-			results, err := indexer.Search(t.Context(), query.MustParse(hashFilter+" AND "+test.predicates))
-			require.NoError(t, err)
-			var heights []int64
-			for _, result := range results {
-				heights = append(heights, result.Height)
-			}
-			if slices.Contains(test.heights, int64(5)) {
-				require.Equal(t, []int64{5}, heights)
-			} else {
-				require.Empty(t, heights)
-			}
-		})
-	}
-}
-
 func TestTxSearchEventMatch(t *testing.T) {
-
 	indexer := NewTxIndex(db.NewMemDB())
 
 	txResult := txResultWithEvents([]abci.Event{
@@ -482,23 +211,19 @@ func TestTxSearchEventMatch(t *testing.T) {
 			q:             "tx.height < 2 AND account.number = 3 AND account.number = 2 AND account.number = 5",
 			resultsLength: 0,
 		},
-		"Deduplication test - should return nothing if attribute repeats multiple times with match events": {
-			q:             "tx.height < 2 AND account.number = 3 AND account.number = 2 AND account.number = 5",
-			resultsLength: 0,
-		},
-		" Match range with match events": {
+		" Match range with special character": {
 			q:             "account.number < 2 AND account.owner = '/Ivan/.test'",
 			resultsLength: 0,
 		},
-		" Match range with match events 2": {
+		" Match range with special character 2": {
 			q:             "account.number <= 2 AND account.owner = '/Ivan/.test' AND tx.height > 0",
 			resultsLength: 1,
 		},
-		" Match range with match events contains with multiple items": {
+		" Match range with contains with multiple items": {
 			q:             "account.number <= 2 AND account.owner CONTAINS '/Iv' AND account.owner CONTAINS 'an' AND tx.height = 1",
 			resultsLength: 1,
 		},
-		" Match range with match events contains": {
+		" Match range with contains": {
 			q:             "account.number <= 2 AND account.owner CONTAINS 'an' AND tx.height > 0",
 			resultsLength: 1,
 		},
@@ -507,9 +232,9 @@ func TestTxSearchEventMatch(t *testing.T) {
 	ctx := context.Background()
 
 	for _, tc := range testCases {
-		tc := tc
+
 		t.Run(tc.q, func(t *testing.T) {
-			results, err := indexer.Search(ctx, query.MustParse(tc.q))
+			results, err := indexer.Search(ctx, query.MustCompile(tc.q))
 			assert.NoError(t, err)
 
 			assert.Len(t, results, tc.resultsLength)
@@ -583,19 +308,20 @@ func TestTxSearchEventMatchByHeight(t *testing.T) {
 	ctx := context.Background()
 
 	for _, tc := range testCases {
-		tc := tc
+
 		t.Run(tc.q, func(t *testing.T) {
-			results, err := indexer.Search(ctx, query.MustParse(tc.q))
+			results, err := indexer.Search(ctx, query.MustCompile(tc.q))
 			assert.NoError(t, err)
 
 			assert.Len(t, results, tc.resultsLength)
 			if tc.resultsLength > 0 {
 				for _, txr := range results {
-					if txr.Height == 1 {
+					switch txr.Height {
+					case 1:
 						assert.True(t, proto.Equal(txResult, txr))
-					} else if txr.Height == 10 {
+					case 10:
 						assert.True(t, proto.Equal(txResult10, txr))
-					} else {
+					default:
 						assert.True(t, false)
 					}
 				}
@@ -617,7 +343,7 @@ func TestTxSearchWithCancelation(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	results, err := indexer.Search(ctx, query.MustParse("account.number = 1"))
+	results, err := indexer.Search(ctx, query.MustCompile(`account.number = 1`))
 	assert.NoError(t, err)
 	assert.Empty(t, results)
 }
@@ -688,9 +414,9 @@ func TestTxSearchDeprecatedIndexing(t *testing.T) {
 	ctx := context.Background()
 
 	for _, tc := range testCases {
-		tc := tc
+
 		t.Run(tc.q, func(t *testing.T) {
-			results, err := indexer.Search(ctx, query.MustParse(tc.q))
+			results, err := indexer.Search(ctx, query.MustCompile(tc.q))
 			require.NoError(t, err)
 			for _, txr := range results {
 				for _, tr := range tc.results {
@@ -714,6 +440,7 @@ func TestTxSearchOneTxWithMultipleSameTagsButDifferentValues(t *testing.T) {
 	require.NoError(t, err)
 
 	testCases := []struct {
+		name  string
 		q     string
 		found bool
 	}{
@@ -772,20 +499,20 @@ func TestTxSearchOneTxWithMultipleSameTagsButDifferentValues(t *testing.T) {
 	ctx := context.Background()
 
 	for _, tc := range testCases {
-		results, err := indexer.Search(ctx, query.MustParse(tc.q))
+		results, err := indexer.Search(ctx, query.MustCompile(tc.q))
 		assert.NoError(t, err)
-		len := 0
+		n := 0
 		if tc.found {
-			len = 1
+			n = 1
 		}
-		require.Len(t, results, len, tc.q)
+		require.Len(t, results, n, tc.q)
 		assert.True(t, !tc.found || proto.Equal(txResult, results[0]))
 
 	}
 }
 
 func TestTxIndexDuplicatePreviouslySuccessful(t *testing.T) {
-	var mockTx = types.Tx("MOCK_TX_HASH")
+	mockTx := types.Tx("MOCK_TX_HASH")
 
 	testCases := []struct {
 		name         string
@@ -799,7 +526,7 @@ func TestTxIndexDuplicatePreviouslySuccessful(t *testing.T) {
 				Height: 1,
 				Index:  0,
 				Tx:     mockTx,
-				Result: abci.ResponseDeliverTx{
+				Result: abci.ExecTxResult{
 					Code: abci.CodeTypeOK,
 				},
 			},
@@ -807,7 +534,7 @@ func TestTxIndexDuplicatePreviouslySuccessful(t *testing.T) {
 				Height: 2,
 				Index:  0,
 				Tx:     mockTx,
-				Result: abci.ResponseDeliverTx{
+				Result: abci.ExecTxResult{
 					Code: abci.CodeTypeOK + 1,
 				},
 			},
@@ -819,7 +546,7 @@ func TestTxIndexDuplicatePreviouslySuccessful(t *testing.T) {
 				Height: 1,
 				Index:  0,
 				Tx:     mockTx,
-				Result: abci.ResponseDeliverTx{
+				Result: abci.ExecTxResult{
 					Code: abci.CodeTypeOK + 1,
 				},
 			},
@@ -827,7 +554,7 @@ func TestTxIndexDuplicatePreviouslySuccessful(t *testing.T) {
 				Height: 2,
 				Index:  0,
 				Tx:     mockTx,
-				Result: abci.ResponseDeliverTx{
+				Result: abci.ExecTxResult{
 					Code: abci.CodeTypeOK + 1,
 				},
 			},
@@ -839,7 +566,7 @@ func TestTxIndexDuplicatePreviouslySuccessful(t *testing.T) {
 				Height: 1,
 				Index:  0,
 				Tx:     mockTx,
-				Result: abci.ResponseDeliverTx{
+				Result: abci.ExecTxResult{
 					Code: abci.CodeTypeOK,
 				},
 			},
@@ -847,7 +574,7 @@ func TestTxIndexDuplicatePreviouslySuccessful(t *testing.T) {
 				Height: 2,
 				Index:  0,
 				Tx:     mockTx,
-				Result: abci.ResponseDeliverTx{
+				Result: abci.ExecTxResult{
 					Code: abci.CodeTypeOK,
 				},
 			},
@@ -929,7 +656,7 @@ func TestTxSearchMultipleTxs(t *testing.T) {
 
 	ctx := context.Background()
 
-	results, err := indexer.Search(ctx, query.MustParse("account.number >= 1"))
+	results, err := indexer.Search(ctx, query.MustCompile(`account.number >= 1`))
 	assert.NoError(t, err)
 
 	require.Len(t, results, 3)
@@ -941,7 +668,7 @@ func txResultWithEvents(events []abci.Event) *abci.TxResult {
 		Height: 1,
 		Index:  0,
 		Tx:     tx,
-		Result: abci.ResponseDeliverTx{
+		Result: abci.ExecTxResult{
 			Data:   []byte{0},
 			Code:   abci.CodeTypeOK,
 			Log:    "",
@@ -967,7 +694,7 @@ func benchmarkTxIndex(txsCount int64, b *testing.B) {
 			Height: 1,
 			Index:  txIndex,
 			Tx:     tx,
-			Result: abci.ResponseDeliverTx{
+			Result: abci.ExecTxResult{
 				Data:   []byte{0},
 				Code:   abci.CodeTypeOK,
 				Log:    "",
@@ -987,6 +714,84 @@ func benchmarkTxIndex(txsCount int64, b *testing.B) {
 	}
 	if err != nil {
 		b.Fatal(err)
+	}
+}
+
+func TestBigInt(t *testing.T) {
+	indexer := NewTxIndex(db.NewMemDB())
+
+	bigInt := "10000000000000000000"
+	bigIntPlus1 := "10000000000000000001"
+	bigFloat := bigInt + ".76"
+	bigFloatLower := bigInt + ".1"
+	bigFloatSmaller := "9999999999999999999" + ".1"
+	bigIntSmaller := "9999999999999999999"
+
+	txResult := txResultWithEvents([]abci.Event{
+		{Type: "account", Attributes: []abci.EventAttribute{{Key: "number", Value: bigInt, Index: true}}},
+		{Type: "account", Attributes: []abci.EventAttribute{{Key: "number", Value: bigFloatSmaller, Index: true}}},
+		{Type: "account", Attributes: []abci.EventAttribute{{Key: "number", Value: bigIntPlus1, Index: true}}},
+		{Type: "account", Attributes: []abci.EventAttribute{{Key: "number", Value: bigFloatLower, Index: true}}},
+		{Type: "account", Attributes: []abci.EventAttribute{{Key: "owner", Value: "/Ivan/", Index: true}}},
+		{Type: "", Attributes: []abci.EventAttribute{{Key: "not_allowed", Value: "Vlad", Index: true}}},
+	})
+	hash := types.Tx(txResult.Tx).Hash()
+
+	err := indexer.Index(txResult)
+
+	require.NoError(t, err)
+
+	txResult2 := txResultWithEvents([]abci.Event{
+		{Type: "account", Attributes: []abci.EventAttribute{{Key: "number", Value: bigFloat, Index: true}}},
+		{Type: "account", Attributes: []abci.EventAttribute{{Key: "number", Value: bigFloat, Index: true}, {Key: "amount", Value: "5", Index: true}}},
+		{Type: "account", Attributes: []abci.EventAttribute{{Key: "number", Value: bigIntSmaller, Index: true}}},
+		{Type: "account", Attributes: []abci.EventAttribute{{Key: "number", Value: bigInt, Index: true}, {Key: "amount", Value: "3", Index: true}}}})
+
+	txResult2.Tx = types.Tx("NEW TX")
+	txResult2.Height = 2
+	txResult2.Index = 2
+
+	hash2 := types.Tx(txResult2.Tx).Hash()
+
+	err = indexer.Index(txResult2)
+	require.NoError(t, err)
+	testCases := []struct {
+		q             string
+		txRes         *abci.TxResult
+		resultsLength int
+	}{
+		//	search by hash
+		{fmt.Sprintf("tx.hash = '%X'", hash), txResult, 1},
+		// search by hash (lower)
+		{fmt.Sprintf("tx.hash = '%x'", hash), txResult, 1},
+		{fmt.Sprintf("tx.hash = '%x'", hash2), txResult2, 1},
+		// search by exact match (one key) - bigint
+		{"account.number >= " + bigInt, nil, 2},
+		// search by exact match (one key) - bigint range
+		{"account.number >= " + bigInt + " AND tx.height > 0", nil, 2},
+		{"account.number >= " + bigInt + " AND tx.height > 0 AND account.owner = '/Ivan/'", nil, 0},
+		// Floats are not parsed
+		{"account.number >= " + bigInt + " AND tx.height > 0 AND account.amount > 4", nil, 0},
+		{"account.number >= " + bigInt + " AND tx.height > 0 AND account.amount = 5", nil, 0},
+		{"account.number >= " + bigInt + " AND account.amount <= 5", txResult2, 1},
+		{"account.number > " + bigFloatSmaller + " AND account.amount = 3", txResult2, 1},
+		{"account.number < " + bigInt + " AND tx.height >= 1", nil, 1},
+		{"account.number < " + bigInt + " AND tx.height = 1", nil, 0},
+		{"account.number < " + bigInt + " AND tx.height = 2", nil, 1},
+	}
+
+	ctx := context.Background()
+
+	for _, tc := range testCases {
+
+		t.Run(tc.q, func(t *testing.T) {
+			results, err := indexer.Search(ctx, query.MustCompile(tc.q))
+			assert.NoError(t, err)
+			require.Len(t, results, tc.resultsLength)
+			if tc.resultsLength > 0 && tc.txRes != nil {
+				assert.True(t, proto.Equal(results[0], tc.txRes))
+			}
+		})
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/cmd/nibiru-bft/commands/debug"
 	cfg "github.com/NibiruChain/nibiru/v2/bft/config"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/cli"
+	nm "github.com/NibiruChain/nibiru/v2/bft/node"
 )
 
 func main() {
@@ -24,10 +25,12 @@ func main() {
 		cmd.ShowValidatorCmd,
 		cmd.TestnetFilesCmd,
 		cmd.ShowNodeIDCmd,
+		cmd.ReIndexEventCmd,
 		cmd.GenNodeKeyCmd,
 		cmd.VersionCmd,
 		cmd.RollbackStateCmd,
 		cmd.CompactGoLevelDBCmd,
+		cmd.InspectCmd,
 		debug.DebugCmd,
 		cli.NewCompletionCmd(rootCmd, true),
 	)
@@ -40,10 +43,7 @@ func main() {
 	//	* Provide their own DB implementation
 	// can copy this file and use something other than the
 	// DefaultNewNode function
-	//
-	// Nibiru BFT: newNode (apps.go) wraps DefaultNewNode's setup and adds
-	// the built-in "kvstore", "persistent_kvstore", and "e2e" apps.
-	nodeFunc := newNode
+	nodeFunc := nm.DefaultNewNode
 
 	// Create & start node
 	rootCmd.AddCommand(cmd.NewRunNodeCmd(nodeFunc))

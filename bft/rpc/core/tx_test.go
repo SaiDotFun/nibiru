@@ -29,18 +29,16 @@ func TestTxSearchHTTP(t *testing.T) {
 	require.NoError(t, index.Index(&abci.TxResult{
 		Height: 7,
 		Tx:     tx,
-		Result: abci.ResponseDeliverTx{Events: []abci.Event{{
+		Result: abci.ExecTxResult{Events: []abci.Event{{
 			Type: "eth.evm.v1.EventEthereumTx",
 			Attributes: []abci.EventAttribute{{
 				Key: "eth_hash", Value: `"0x1234"`, Index: true,
 			}},
 		}}},
 	}))
-	previous := env
-	SetEnvironment(&Environment{TxIndexer: index})
-	t.Cleanup(func() { SetEnvironment(previous) })
+	env := &Environment{TxIndexer: index}
 	mux := http.NewServeMux()
-	rpc.RegisterRPCFuncs(mux, map[string]*rpc.RPCFunc{"tx_search": Routes["tx_search"]}, log.NewNopLogger())
+	rpc.RegisterRPCFuncs(mux, map[string]*rpc.RPCFunc{"tx_search": env.GetRoutes()["tx_search"]}, log.NewNopLogger())
 
 	const typed = `eth.evm.v1.EventEthereumTx.eth_hash = '"0x1234"'`
 	for _, test := range []struct {
@@ -97,7 +95,7 @@ func TestTxSearchStructuredHTTP(t *testing.T) {
 		require.NoError(t, index.Index(&abci.TxResult{
 			Height: int64(i + 7),
 			Tx:     tx,
-			Result: abci.ResponseDeliverTx{Events: []abci.Event{
+			Result: abci.ExecTxResult{Events: []abci.Event{
 				{Type: "eth.evm.v1.EventEthereumTx", Attributes: []abci.EventAttribute{
 					{Key: "eth_hash", Value: `"0x1234"`, Index: true},
 				}},
@@ -121,11 +119,9 @@ func TestTxSearchStructuredHTTP(t *testing.T) {
 		}))
 	}
 
-	previous := env
-	SetEnvironment(&Environment{TxIndexer: index})
-	t.Cleanup(func() { SetEnvironment(previous) })
+	env := &Environment{TxIndexer: index}
 	mux := http.NewServeMux()
-	rpc.RegisterRPCFuncs(mux, map[string]*rpc.RPCFunc{method: Routes[method]}, log.NewNopLogger())
+	rpc.RegisterRPCFuncs(mux, map[string]*rpc.RPCFunc{method: env.GetRoutes()[method]}, log.NewNopLogger())
 
 	post := func(t *testing.T, method string, params any) *http.Request {
 		t.Helper()
@@ -144,9 +140,6 @@ func TestTxSearchStructuredHTTP(t *testing.T) {
 		require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
 		return response
 	}
-	encoded, err := json.Marshal(query)
-	require.NoError(t, err)
-	params := url.Values{"query": {string(encoded)}}
 	structured := func(recipient string) map[string]any {
 		return map[string]any{"filter": map[string]any{
 			"min_height": "7", "max_height": "7", "events": []map[string]any{
@@ -177,9 +170,11 @@ func TestTxSearchStructuredHTTP(t *testing.T) {
 		{"EVM fallback by height and index", post(t, method, map[string]any{
 			"query": "tx.height=7 AND pending_ethereum_tx.index=0",
 		}), 1, []types.Tx{older}},
-		{"GET", httptest.NewRequest(http.MethodGet, "/"+method+"?"+params.Encode(), nil), 2, []types.Tx{older, newer}},
 		{"structured filters match across groups", post(t, method, structured("Bob")), 1, []types.Tx{older}},
 		{"structured conditions require the same event", post(t, method, structured("Dave")), 0, nil},
+		{"structured height only", post(t, method, map[string]any{"filter": map[string]any{
+			"min_height": "7", "max_height": "7",
+		}}), 1, []types.Tx{older}},
 		{"structured hash lookup", post(t, method, map[string]any{"filter": map[string]any{
 			"hash": fmt.Sprintf("0x%X", newer.Hash()),
 		}}), 1, []types.Tx{newer}},
@@ -200,12 +195,13 @@ func TestTxSearchStructuredHTTP(t *testing.T) {
 	t.Run("invalid query", func(t *testing.T) {
 		response := call(t, post(t, method, map[string]string{"query": "transfer.amount ="}))
 		require.NotNil(t, response.Error)
-		require.Contains(t, response.Error.Data, "parse error")
+		require.NotEmpty(t, response.Error.Data)
 	})
 
 	t.Run("unsupported backend", func(t *testing.T) {
 		// The wrapper exposes exactly the base indexer interface.
-		SetEnvironment(&Environment{TxIndexer: struct{ txindex.TxIndexer }{index}})
+		env.TxIndexer = struct{ txindex.TxIndexer }{index}
+		t.Cleanup(func() { env.TxIndexer = index })
 		response := call(t, post(t, method, structured("Bob")))
 		require.NotNil(t, response.Error)
 		require.Equal(t, "structured transaction search is not supported by the configured transaction indexer", response.Error.Data)

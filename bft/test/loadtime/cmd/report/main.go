@@ -9,9 +9,10 @@ import (
 	"strconv"
 	"strings"
 
+	dbm "github.com/cometbft/cometbft-db"
+
 	"github.com/NibiruChain/nibiru/v2/bft/store"
 	"github.com/NibiruChain/nibiru/v2/bft/test/loadtime/report"
-	dbm "github.com/cometbft/cometbft-db"
 )
 
 var (
@@ -74,8 +75,7 @@ func main() {
 			"\tMinimum Latency: %s\n"+
 			"\tMaximum Latency: %s\n"+
 			"\tAverage Latency: %s\n"+
-			"\tStandard Deviation: %s\n\n", r.ID, r.Connections, r.Rate, r.Size, len(r.All), r.NegativeCount, r.Min, r.Max, r.Avg, r.StdDev) //nolint: lll
-
+			"\tStandard Deviation: %s\n\n", r.ID, r.Connections, r.Rate, r.Size, len(r.All), r.NegativeCount, r.Min, r.Max, r.Avg, r.StdDev)
 	}
 	fmt.Printf("Total Invalid Tx: %d\n", rs.ErrorCount())
 }

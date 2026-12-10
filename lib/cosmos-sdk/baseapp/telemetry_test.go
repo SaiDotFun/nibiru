@@ -61,7 +61,7 @@ func executionMetric(t *testing.T, reg *prometheus.Registry, name string, labels
 func TestExecutionTelemetryDelivery(t *testing.T) {
 	for _, failure := range []string{"", "ante", "post", "handler", "gas", "malformed", "validation"} {
 		t.Run("failure="+failure, func(t *testing.T) {
-			var baselineResponse abci.ResponseDeliverTx
+			var baselineResponse abci.ExecTxResult
 			var baselineHash []byte
 			for _, enabled := range []bool{false, true} {
 				t.Run(fmt.Sprintf("enabled=%t", enabled), func(t *testing.T) {
@@ -85,7 +85,7 @@ func TestExecutionTelemetryDelivery(t *testing.T) {
 					})
 					baseapptestutil.RegisterCounterServer(suite.baseApp.MsgServiceRouter(), CounterServerImpl{t, capKey1, []byte("counter")})
 					suite.baseApp.InitChain(abci.RequestInitChain{ConsensusParams: &tmproto.ConsensusParams{}})
-					suite.baseApp.BeginBlock(abci.RequestBeginBlock{Header: tmproto.Header{Height: 1}})
+					suite.baseApp.BeginBlock(sdk.RequestBeginBlock{Header: tmproto.Header{Height: 1}})
 					tx := newTxCounter(t, suite.txConfig, 0, 0, 1)
 					msgs := tx.GetMsgs()
 					if failure == "handler" {
@@ -104,9 +104,9 @@ func TestExecutionTelemetryDelivery(t *testing.T) {
 					if failure == "malformed" {
 						bz = []byte{0xff}
 					}
-					response := suite.baseApp.DeliverTx(abci.RequestDeliverTx{Tx: bz})
+					response := suite.baseApp.DeliverTx(sdk.RequestDeliverTx{Tx: bz})
 					require.Equal(t, failure == "", response.IsOK(), response.Log)
-					suite.baseApp.EndBlock(abci.RequestEndBlock{Height: 1})
+					suite.baseApp.EndBlock(sdk.RequestEndBlock{Height: 1})
 					hash := suite.baseApp.Commit().Data
 					if !enabled {
 						baselineResponse, baselineHash = response, hash
@@ -139,7 +139,7 @@ func TestExecutionTelemetryExcludesOtherModes(t *testing.T) {
 	suite := NewBaseAppSuite(t)
 	baseapptestutil.RegisterCounterServer(suite.baseApp.MsgServiceRouter(), NoopCounterServerImpl{})
 	suite.baseApp.InitChain(abci.RequestInitChain{ConsensusParams: &tmproto.ConsensusParams{}})
-	suite.baseApp.BeginBlock(abci.RequestBeginBlock{Header: tmproto.Header{Height: 1}})
+	suite.baseApp.BeginBlock(sdk.RequestBeginBlock{Header: tmproto.Header{Height: 1}})
 	bz, err := suite.txConfig.TxEncoder()(newTxCounter(t, suite.txConfig, 0, 0))
 	require.NoError(t, err)
 	for _, mode := range []abci.CheckTxType{abci.CheckTxType_New, abci.CheckTxType_Recheck} {
@@ -162,8 +162,8 @@ func TestExecutionTelemetryQueries(t *testing.T) {
 		testdata.RegisterQueryServer(app.GRPCQueryRouter(), testdata.QueryImpl{})
 	})
 	suite.baseApp.InitChain(abci.RequestInitChain{ConsensusParams: &tmproto.ConsensusParams{}})
-	suite.baseApp.BeginBlock(abci.RequestBeginBlock{Header: tmproto.Header{Height: 1}})
-	suite.baseApp.EndBlock(abci.RequestEndBlock{Height: 1})
+	suite.baseApp.BeginBlock(sdk.RequestBeginBlock{Header: tmproto.Header{Height: 1}})
+	suite.baseApp.EndBlock(sdk.RequestEndBlock{Height: 1})
 	suite.baseApp.Commit()
 	req, err := (&testdata.SayHelloRequest{Name: "metrics"}).Marshal()
 	require.NoError(t, err)
@@ -205,8 +205,8 @@ func TestExecutionTelemetryQueryRecovery(t *testing.T) {
 		testdata.RegisterQueryServer(app.GRPCQueryRouter(), telemetryPanicQuery{})
 	})
 	suite.baseApp.InitChain(abci.RequestInitChain{ConsensusParams: &tmproto.ConsensusParams{}})
-	suite.baseApp.BeginBlock(abci.RequestBeginBlock{Header: tmproto.Header{Height: 1}})
-	suite.baseApp.EndBlock(abci.RequestEndBlock{Height: 1})
+	suite.baseApp.BeginBlock(sdk.RequestBeginBlock{Header: tmproto.Header{Height: 1}})
+	suite.baseApp.EndBlock(sdk.RequestEndBlock{Height: 1})
 	suite.baseApp.Commit()
 	request, err := (&testdata.SayHelloRequest{Name: "panic"}).Marshal()
 	require.NoError(t, err)

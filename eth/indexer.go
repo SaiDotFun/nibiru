@@ -19,7 +19,7 @@ var ErrTxNotFound = errors.New("ethereum transaction not found")
 type EVMTxIndexer interface {
 	// LastIndexedBlock returns -1 if indexer db is empty
 	LastIndexedBlock() (int64, error)
-	IndexBlock(*cmttypes.Block, []*abci.ResponseDeliverTx) error
+	IndexBlock(*cmttypes.Block, []*abci.ExecTxResult) error
 
 	// GetByTxHash returns [ErrTxNotFound] if the transaction is absent.
 	GetByTxHash(common.Hash) (*TxResult, error)

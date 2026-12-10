@@ -142,7 +142,7 @@ func (AppModule) ConsensusVersion() uint64 { return 1 }
 // key, after every check passed, so a recovered panic cannot leave a partial
 // write.
 func (am AppModule) EndBlock(
-	ctx sdk.Context, _ abci.RequestEndBlock,
+	ctx sdk.Context, _ sdk.RequestEndBlock,
 ) []abci.ValidatorUpdate {
 	defer func() {
 		if r := recover(); r != nil {

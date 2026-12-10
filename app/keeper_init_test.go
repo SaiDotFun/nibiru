@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/NibiruChain/nibiru/v2/app"
-	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
+
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	cmtproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
@@ -102,13 +102,13 @@ func TestExplicitGovernanceWiringRestart(t *testing.T) {
 	require.NoError(t, err)
 	want := gov.ExportGenesis(ctx, nibiru.GovKeeper)
 
-	nibiru.EndBlock(abci.RequestEndBlock{Height: ctx.BlockHeight()})
+	nibiru.EndBlock(sdk.RequestEndBlock{Height: ctx.BlockHeight()})
 	nibiru.Commit()
 	height := nibiru.LastBlockHeight()
 	restarted := app.NewNibiruApp(log.NewNopLogger(), db, nil, true, sims.EmptyAppOptions{})
 	require.Equal(t, height, restarted.LastBlockHeight())
 	header := cmtproto.Header{Height: height + 1, Time: ctx.BlockTime().Add(time.Second)}
-	restarted.BeginBlock(abci.RequestBeginBlock{Header: header})
+	restarted.BeginBlock(sdk.RequestBeginBlock{Header: header})
 	restartedCtx := restarted.NewContext(false, header)
 	require.Equal(t, want, gov.ExportGenesis(restartedCtx, restarted.GovKeeper))
 	require.NotNil(t, restarted.MsgServiceRouter().Handler(&v1.MsgUpdateParams{}))
@@ -172,7 +172,7 @@ func TestLegacyUpgradeWiringExecutesPlan(t *testing.T) {
 		require.Equal(t, versions, fromVM)
 		return fromVM, nil
 	})
-	nibiru.BeginBlocker(ctx, abci.RequestBeginBlock{Header: ctx.BlockHeader()})
+	nibiru.BeginBlocker(ctx, sdk.RequestBeginBlock{Header: ctx.BlockHeader()})
 	require.True(t, called)
 	require.Equal(t, before+1, nibiru.AppVersion())
 	require.Equal(t, versions, nibiru.UpgradeKeeper.GetModuleVersionMap(ctx))

@@ -54,7 +54,7 @@ func (ctx Context) QueryStore(key tmbytes.HexBytes, storeName string) ([]byte, i
 // the query is the RequestQuery Height if it is non-zero, otherwise the context
 // height is used.
 func (ctx Context) QueryABCI(req abci.RequestQuery) (abci.ResponseQuery, error) {
-	return ctx.queryABCI(req)
+	return ctx.QueryABCIContext(context.Background(), req)
 }
 
 // GetFromAddress returns the from address from the context's name.
@@ -77,7 +77,11 @@ func (ctx Context) GetFromName() string {
 	return ctx.FromName
 }
 
-func (ctx Context) queryABCI(req abci.RequestQuery) (abci.ResponseQuery, error) {
+// QueryABCIContext performs an ABCI query with the caller's cancellation and deadline.
+func (ctx Context) QueryABCIContext(queryCtx context.Context, req abci.RequestQuery) (abci.ResponseQuery, error) {
+	if err := queryCtx.Err(); err != nil {
+		return abci.ResponseQuery{}, err
+	}
 	node, err := ctx.GetNode()
 	if err != nil {
 		return abci.ResponseQuery{}, err
@@ -96,8 +100,11 @@ func (ctx Context) queryABCI(req abci.RequestQuery) (abci.ResponseQuery, error) 
 		Prove:  req.Prove,
 	}
 
-	result, err := node.ABCIQueryWithOptions(context.Background(), req.Path, req.Data, opts)
+	result, err := node.ABCIQueryWithOptions(queryCtx, req.Path, req.Data, opts)
 	if err != nil {
+		return abci.ResponseQuery{}, err
+	}
+	if err := queryCtx.Err(); err != nil {
 		return abci.ResponseQuery{}, err
 	}
 
@@ -114,6 +121,14 @@ func (ctx Context) queryABCI(req abci.RequestQuery) (abci.ResponseQuery, error) 
 }
 
 func sdkErrorToGRPCError(resp abci.ResponseQuery) error {
+	if resp.Codespace == sdkerrors.ErrBlockCommitPending.Codespace() &&
+		resp.Code == sdkerrors.ErrBlockCommitPending.ABCICode() {
+		return status.Error(codes.Aborted, sdkerrors.ErrBlockCommitPending.Error())
+	}
+	if resp.Codespace == sdkerrors.ErrQueryCapacity.Codespace() && resp.Code == sdkerrors.ErrQueryCapacity.ABCICode() {
+		return sdkerrors.QueryCapacityError()
+	}
+
 	switch resp.Code {
 	case sdkerrors.ErrInvalidRequest.ABCICode():
 		return status.Error(codes.InvalidArgument, resp.Log)
@@ -130,7 +145,7 @@ func sdkErrorToGRPCError(resp abci.ResponseQuery) error {
 // and path. It returns the result and height of the query upon success
 // or an error if the query fails.
 func (ctx Context) query(path string, key tmbytes.HexBytes) ([]byte, int64, error) {
-	resp, err := ctx.queryABCI(abci.RequestQuery{
+	resp, err := ctx.QueryABCI(abci.RequestQuery{
 		Path:   path,
 		Data:   key,
 		Height: ctx.Height,

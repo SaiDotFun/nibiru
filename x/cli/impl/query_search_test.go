@@ -157,7 +157,7 @@ func TestQuerySearchDefaultHelp(t *testing.T) {
 	cmd.SetOut(out)
 	cmd.SetArgs([]string{"search"})
 	require.NoError(t, cmd.ExecuteContext(t.Context()))
-	for _, example := range []string{"txs(where:", "events(where:", "--gql", "--file", "--schema", "supports structured search", "txs field searches only indexed attributes"} {
+	for _, example := range []string{"txs(where:", "events(where:", "subscription {", "--gql", "--file", "--schema", "supports structured search", "txs field searches only indexed attributes"} {
 		require.Contains(t, out.String(), example)
 	}
 
@@ -189,6 +189,8 @@ func TestQuerySearchSchema(t *testing.T) {
 	require.NoError(t, cmd.ExecuteContext(t.Context()))
 	require.Contains(t, out.String(), "type IndexedEvent")
 	require.Contains(t, out.String(), "type TransactionPage")
+	require.Contains(t, out.String(), "type Subscription")
+	require.Contains(t, out.String(), "type LiveEventFrame")
 	require.Contains(t, out.String(), "BEGIN_BLOCK")
 }
 

@@ -1,6 +1,7 @@
 package rpc
 
 import (
+	"context"
 	"fmt"
 	"math/big"
 	"testing"
@@ -49,6 +50,24 @@ func (s *BlockSuite) TestNewContextWithHeight() {
 		fmt.Sprintf("There should be exactly one %s value", grpctypes.GRPCBlockHeightHeader))
 	s.Equal(fmt.Sprintf("%d", height), heightStr[0],
 		"The height value in metadata should match the provided height")
+}
+
+func (s *BlockSuite) TestContextWithHeight() {
+	parent, cancel := context.WithCancel(s.T().Context())
+	defer cancel()
+	parent = metadata.AppendToOutgoingContext(parent, grpctypes.GRPCBlockHeightHeader, "4", "request-id", "proof")
+
+	ctx := ContextWithHeight(parent, 10)
+	md, ok := metadata.FromOutgoingContext(ctx)
+	s.Require().True(ok)
+	s.Equal([]string{"10"}, md.Get(grpctypes.GRPCBlockHeightHeader))
+	s.Equal([]string{"proof"}, md.Get("request-id"))
+
+	original, _ := metadata.FromOutgoingContext(parent)
+	s.Equal([]string{"4"}, original.Get(grpctypes.GRPCBlockHeightHeader))
+
+	cancel()
+	s.ErrorIs(ctx.Err(), context.Canceled)
 }
 
 func (s *BlockSuite) TestUnmarshalBlockNumberOrHash() {

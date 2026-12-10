@@ -7,7 +7,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
@@ -90,7 +89,7 @@ func BenchmarkOneBankSendTxPerBlock(b *testing.B) {
 	// Run this with a profiler, so its easy to distinguish what time comes from
 	// Committing, and what time comes from Check/Deliver Tx.
 	for i := 0; i < b.N; i++ {
-		baseApp.BeginBlock(abci.RequestBeginBlock{Header: tmproto.Header{Height: height}})
+		baseApp.BeginBlock(sdk.RequestBeginBlock{Header: tmproto.Header{Height: height}})
 		_, _, err := baseApp.SimCheck(txGen.TxEncoder(), txs[i])
 		if err != nil {
 			panic("something is broken in checking transaction")
@@ -98,7 +97,7 @@ func BenchmarkOneBankSendTxPerBlock(b *testing.B) {
 
 		_, _, err = baseApp.SimDeliver(txGen.TxEncoder(), txs[i])
 		require.NoError(b, err)
-		baseApp.EndBlock(abci.RequestEndBlock{Height: height})
+		baseApp.EndBlock(sdk.RequestEndBlock{Height: height})
 		baseApp.Commit()
 		height++
 	}
@@ -135,7 +134,7 @@ func BenchmarkOneBankMultiSendTxPerBlock(b *testing.B) {
 	// Run this with a profiler, so its easy to distinguish what time comes from
 	// Committing, and what time comes from Check/Deliver Tx.
 	for i := 0; i < b.N; i++ {
-		baseApp.BeginBlock(abci.RequestBeginBlock{Header: tmproto.Header{Height: height}})
+		baseApp.BeginBlock(sdk.RequestBeginBlock{Header: tmproto.Header{Height: height}})
 		_, _, err := baseApp.SimCheck(txGen.TxEncoder(), txs[i])
 		if err != nil {
 			panic("something is broken in checking transaction")
@@ -143,7 +142,7 @@ func BenchmarkOneBankMultiSendTxPerBlock(b *testing.B) {
 
 		_, _, err = baseApp.SimDeliver(txGen.TxEncoder(), txs[i])
 		require.NoError(b, err)
-		baseApp.EndBlock(abci.RequestEndBlock{Height: height})
+		baseApp.EndBlock(sdk.RequestEndBlock{Height: height})
 		baseApp.Commit()
 		height++
 	}

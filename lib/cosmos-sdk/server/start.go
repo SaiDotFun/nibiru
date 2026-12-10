@@ -17,6 +17,7 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/bft/abci/server"
 	tcmd "github.com/NibiruChain/nibiru/v2/bft/cmd/nibiru-bft/commands"
+	cmtcfg "github.com/NibiruChain/nibiru/v2/bft/config"
 	"github.com/NibiruChain/nibiru/v2/bft/node"
 	"github.com/NibiruChain/nibiru/v2/bft/p2p"
 	pvm "github.com/NibiruChain/nibiru/v2/bft/privval"
@@ -290,7 +291,7 @@ func startStandAlone(ctx *Context, clientCtx client.Context, appCreator types.Ap
 		}
 	}
 
-	svr, err := server.NewServer(addr, transport, app)
+	svr, err := server.NewServer(addr, transport, app.ABCIServer())
 	if err != nil {
 		return fmt.Errorf("error creating listener: %v", err)
 	}
@@ -374,9 +375,9 @@ func startInProcess(ctx *Context, clientCtx client.Context, appCreator types.App
 			cfg,
 			pvm.LoadOrGenFilePV(cfg.PrivValidatorKeyFile(), cfg.PrivValidatorStateFile()),
 			nodeKey,
-			proxy.NewLocalClientCreator(app),
+			proxy.NewLocalClientCreator(app.ABCIServer()),
 			genDocProvider,
-			node.DefaultDBProvider,
+			cmtcfg.DefaultDBProvider,
 			node.DefaultMetricsProvider(cfg.Instrumentation),
 			ctx.Logger,
 		)
