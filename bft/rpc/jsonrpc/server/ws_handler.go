@@ -8,11 +8,13 @@ import (
 	"net/http"
 	"reflect"
 	"runtime/debug"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
+	"github.com/NibiruChain/nibiru/v2/bft/libs/rpcmetrics"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/service"
 	types "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/types"
 )
@@ -35,6 +37,9 @@ type WebsocketManager struct {
 	funcMap       map[string]*RPCFunc
 	logger        log.Logger
 	wsConnOptions []func(*wsConnection)
+	recorder      *rpcmetrics.Recorder
+	observe       rpcmetrics.Observer
+	shutdown      <-chan struct{}
 }
 
 // NewWebsocketManager returns a new WebsocketManager that passes a map of
@@ -60,6 +65,7 @@ func NewWebsocketManager(
 			},
 		},
 		logger:        log.NewNopLogger(),
+		observe:       (*rpcmetrics.Recorder)(nil).Register("", nil),
 		wsConnOptions: wsConnOptions,
 	}
 }
@@ -69,13 +75,20 @@ func (wm *WebsocketManager) SetLogger(l log.Logger) {
 	wm.logger = l
 }
 
+// SetMetrics attaches the node recorder before the manager serves traffic.
+func (wm *WebsocketManager) SetMetrics(recorder *rpcmetrics.Recorder, shutdown <-chan struct{}) {
+	wm.recorder = recorder
+	wm.observe = recorder.Register("bft_ws", methodNames(wm.funcMap))
+	wm.shutdown = shutdown
+}
+
 // WebsocketHandler upgrades the request/response (via http.Hijack) and starts
 // the wsConnection.
 func (wm *WebsocketManager) WebsocketHandler(w http.ResponseWriter, r *http.Request) {
 	wsConn, err := wm.Upgrade(w, r, nil)
 	if err != nil {
-		// TODO - return http error
-		wm.logger.Error("Failed to upgrade connection", "err", err)
+		wm.recorder.RejectedUpgrade("bft_ws")
+		wm.logger.Debug("Failed to upgrade connection", "err", err)
 		return
 	}
 	defer func() {
@@ -86,14 +99,30 @@ func (wm *WebsocketManager) WebsocketHandler(w http.ResponseWriter, r *http.Requ
 
 	// register connection
 	con := newWSConnection(wsConn, wm.funcMap, wm.wsConnOptions...)
+	con.observe = wm.observe
+	con.recorder = wm.recorder
+	finish := wm.recorder.WebSocket("bft_ws")
+	defer func() { finish(con.closeReason()) }()
+	if wm.shutdown != nil {
+		done := make(chan struct{})
+		defer close(done)
+		go func() {
+			select {
+			case <-wm.shutdown:
+				con.setCloseReason("shutdown")
+				_ = wsConn.Close()
+			case <-done:
+			}
+		}()
+	}
 	con.SetLogger(wm.logger.With("remote", wsConn.RemoteAddr()))
-	wm.logger.Info("New websocket connection", "remote", con.remoteAddr)
+	wm.logger.Debug("New websocket connection", "remote", con.remoteAddr)
 	err = con.Start() // BLOCKING
 	if err != nil {
 		wm.logger.Error("Failed to start connection", "err", err)
 		return
 	}
-	if err := con.Stop(); err != nil {
+	if err := con.Stop(); err != nil && !errors.Is(err, service.ErrAlreadyStopped) {
 		wm.logger.Error("error while stopping connection", "error", err)
 	}
 }
@@ -136,8 +165,31 @@ type wsConnection struct {
 	// callback which is called upon disconnect
 	onDisconnect func(remoteAddr string)
 
-	ctx    context.Context
-	cancel context.CancelFunc
+	ctx       context.Context
+	cancel    context.CancelFunc
+	observe   rpcmetrics.Observer
+	recorder  *rpcmetrics.Recorder
+	endReason atomic.Pointer[string]
+}
+
+func (wsc *wsConnection) setCloseReason(reason string) {
+	wsc.endReason.CompareAndSwap(nil, &reason)
+}
+
+func (wsc *wsConnection) closeReason() string {
+	if reason := wsc.endReason.Load(); reason != nil {
+		return *reason
+	}
+	return "stopped"
+}
+
+// TrackSubscription counts an active subscription owned by the connection.
+func (wsc *wsConnection) TrackSubscription() func() {
+	if wsc.recorder == nil {
+		return func() {}
+	}
+	wsc.recorder.Subscription("bft_ws", "", "", 1)
+	return func() { wsc.recorder.Subscription("bft_ws", "", "", -1) }
 }
 
 // NewWSConnection wraps websocket.Conn.
@@ -160,10 +212,12 @@ func newWSConnection(
 		readWait:          defaultWSReadWait,
 		pingPeriod:        defaultWSPingPeriod,
 		readRoutineQuit:   make(chan struct{}),
+		observe:           (*rpcmetrics.Recorder)(nil).Register("", nil),
 	}
 	for _, option := range options {
 		option(wsc)
 	}
+	wsc.ctx, wsc.cancel = context.WithCancel(context.Background())
 	wsc.baseConn.SetReadLimit(wsc.readLimit)
 	wsc.BaseService = *service.NewBaseService(nil, "wsConnection", wsc)
 	return wsc
@@ -237,9 +291,7 @@ func (wsc *wsConnection) OnStop() {
 		wsc.onDisconnect(wsc.remoteAddr)
 	}
 
-	if wsc.ctx != nil {
-		wsc.cancel()
-	}
+	wsc.cancel()
 }
 
 // GetRemoteAddr returns the remote address of the underlying connection.
@@ -279,10 +331,6 @@ func (wsc *wsConnection) TryWriteRPCResponse(resp types.RPCResponse) bool {
 // Context returns the connection's context.
 // The context is canceled when the client's connection closes.
 func (wsc *wsConnection) Context() context.Context {
-	if wsc.ctx != nil {
-		return wsc.ctx
-	}
-	wsc.ctx, wsc.cancel = context.WithCancel(context.Background())
 	return wsc.ctx
 }
 
@@ -321,12 +369,13 @@ func (wsc *wsConnection) readRoutine() {
 
 			_, r, err := wsc.baseConn.NextReader()
 			if err != nil {
+				wsc.setCloseReason(rpcmetrics.ReadCloseReason(err))
 				if websocket.IsCloseError(err, websocket.CloseNormalClosure) {
-					wsc.Logger.Info("Client closed the connection")
+					wsc.Logger.Debug("Client closed the connection")
 				} else {
-					wsc.Logger.Error("Failed to read request", "err", err)
+					wsc.Logger.Debug("Failed to read request", "err", err)
 				}
-				if err := wsc.Stop(); err != nil {
+				if err := wsc.Stop(); err != nil && !errors.Is(err, service.ErrAlreadyStopped) {
 					wsc.Logger.Error("Error closing websocket connection", "err", err)
 				}
 				close(wsc.readRoutineQuit)
@@ -337,6 +386,7 @@ func (wsc *wsConnection) readRoutine() {
 			var request types.RPCRequest
 			err = dec.Decode(&request)
 			if err != nil {
+				wsc.observe("", rpcmetrics.InvalidRequest, 0)
 				if err := wsc.WriteRPCResponse(writeCtx,
 					types.RPCParseError(fmt.Errorf("error unmarshaling request: %w", err))); err != nil {
 					wsc.Logger.Error("Error writing RPC response", "err", err)
@@ -355,8 +405,10 @@ func (wsc *wsConnection) readRoutine() {
 			}
 
 			// Now, fetch the RPCFunc and execute it.
+			start := time.Now()
 			rpcFunc := wsc.funcMap[request.Method]
 			if rpcFunc == nil {
+				wsc.observe(request.Method, rpcmetrics.MethodNotFound, time.Since(start))
 				if err := wsc.WriteRPCResponse(writeCtx, types.RPCMethodNotFoundError(request.ID)); err != nil {
 					wsc.Logger.Error("Error writing RPC response", "err", err)
 				}
@@ -368,6 +420,7 @@ func (wsc *wsConnection) readRoutine() {
 			if len(request.Params) > 0 {
 				fnArgs, err := jsonParamsToArgs(rpcFunc, request.Params)
 				if err != nil {
+					wsc.observeRequest(request.Method, rpcmetrics.InvalidRequest, start)
 					if err := wsc.WriteRPCResponse(writeCtx,
 						types.RPCInternalError(request.ID, fmt.Errorf("error converting json params to arguments: %w", err)),
 					); err != nil {
@@ -381,9 +434,10 @@ func (wsc *wsConnection) readRoutine() {
 			returns := rpcFunc.f.Call(args)
 
 			// TODO: Need to encode args/returns to string if we want to log them
-			wsc.Logger.Info("WSJSONRPC", "method", request.Method)
+			wsc.Logger.Debug("WSJSONRPC", "method", request.Method)
 
 			result, err := unreflectResult(returns)
+			wsc.observeRequest(request.Method, rpcmetrics.ErrorOutcome(err), start)
 			if err != nil {
 				if err := wsc.WriteRPCResponse(writeCtx, types.RPCInternalError(request.ID, err)); err != nil {
 					wsc.Logger.Error("Error writing RPC response", "err", err)
@@ -395,6 +449,18 @@ func (wsc *wsConnection) readRoutine() {
 				wsc.Logger.Error("Error writing RPC response", "err", err)
 			}
 		}
+	}
+}
+
+func (wsc *wsConnection) observeRequest(method string, outcome rpcmetrics.Outcome, start time.Time) {
+	wsc.observe(method, outcome, time.Since(start))
+	switch method {
+	case "subscribe", "unsubscribe", "unsubscribe_all":
+		label := "ok"
+		if outcome != rpcmetrics.OK {
+			label = "rejected"
+		}
+		wsc.recorder.Subscription("bft_ws", method, label, 0)
 	}
 }
 
@@ -427,7 +493,8 @@ func (wsc *wsConnection) writeRoutine() {
 		case <-pingTicker.C:
 			err := wsc.writeMessageWithDeadline(websocket.PingMessage, []byte{})
 			if err != nil {
-				wsc.Logger.Error("Failed to write ping", "err", err)
+				wsc.setCloseReason("write_error")
+				wsc.Logger.Debug("Failed to write ping", "err", err)
 				return
 			}
 		case msg := <-wsc.writeChan:
@@ -440,7 +507,8 @@ func (wsc *wsConnection) writeRoutine() {
 				continue
 			}
 			if err = wsc.writeMessageWithDeadline(websocket.TextMessage, jsonBytes); err != nil {
-				wsc.Logger.Error("Failed to write response", "err", err, "msg", msg)
+				wsc.setCloseReason("write_error")
+				wsc.Logger.Debug("Failed to write response", "err", err)
 				return
 			}
 		}

@@ -962,7 +962,10 @@ func (conR *Reactor) peerStatsRoutine() {
 
 		select {
 		case msg := <-conR.conS.statsMsgQueue:
-			// Get peer
+			// Local votes pass through the stats queue without a peer.
+			if msg.PeerID == "" {
+				continue
+			}
 			peer := conR.Switch.Peers().Get(msg.PeerID)
 			if peer == nil {
 				conR.Logger.Debug("Attempt to update stats for non-existent peer",

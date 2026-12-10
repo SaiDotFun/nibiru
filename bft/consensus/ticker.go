@@ -3,6 +3,8 @@ package consensus
 import (
 	"time"
 
+	cstypes "github.com/NibiruChain/nibiru/v2/bft/consensus/types"
+
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/service"
 )
@@ -129,7 +131,11 @@ func (t *timeoutTicker) timeoutRoutine() {
 			t.Logger.Debug("Scheduled timeout", "dur", ti.Duration, "height", ti.Height, "round", ti.Round, "step", ti.Step)
 		case <-t.timer.C:
 			t.timerActive = false
-			t.Logger.Info("Timed out", "dur", ti.Duration, "height", ti.Height, "round", ti.Round, "step", ti.Step)
+			logTimeout := t.Logger.Info
+			if ti.Step == cstypes.RoundStepNewHeight && ti.Round == 0 {
+				logTimeout = t.Logger.Debug
+			}
+			logTimeout("Timed out", "dur", ti.Duration, "height", ti.Height, "round", ti.Round, "step", ti.Step)
 			// go routine here guarantees timeoutRoutine doesn't block.
 			// Determinism comes from playback in the receiveRoutine.
 			// We can eliminate it by merging the timeoutRoutine into receiveRoutine

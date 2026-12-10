@@ -32,7 +32,7 @@ func (env *Environment) Subscribe(ctx *rpctypes.Context, query string) (*ctypes.
 		return nil, errors.New("maximum query length exceeded")
 	}
 
-	env.Logger.Info("Subscribe to query", "remote", addr, "query", query)
+	env.Logger.Debug("Subscribe to query", "remote", addr)
 
 	q, err := cmtquery.New(query)
 	if err != nil {
@@ -51,7 +51,12 @@ func (env *Environment) Subscribe(ctx *rpctypes.Context, query string) (*ctypes.
 
 	// Capture the current ID, since it can change in the future.
 	subscriptionID := ctx.JSONReq.ID
+	release := func() {}
+	if observer, ok := ctx.WSConn.(interface{ TrackSubscription() func() }); ok {
+		release = observer.TrackSubscription()
+	}
 	go func() {
+		defer release()
 		for {
 			select {
 			case msg := <-sub.Out():
@@ -60,12 +65,14 @@ func (env *Environment) Subscribe(ctx *rpctypes.Context, query string) (*ctypes.
 					resp        = rpctypes.NewRPCSuccessResponse(subscriptionID, resultEvent)
 				)
 				writeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-				defer cancel()
-				if err := ctx.WSConn.WriteRPCResponse(writeCtx, resp); err != nil {
+				err := ctx.WSConn.WriteRPCResponse(writeCtx, resp)
+				cancel()
+				if err != nil {
 					env.Logger.Info("Can't write response (slow client)",
 						"to", addr, "subscriptionID", subscriptionID, "err", err)
 
 					if closeIfSlow {
+						_ = env.EventBus.Unsubscribe(context.Background(), addr, q)
 						var (
 							err  = errors.New("subscription was canceled (reason: slow client)")
 							resp = rpctypes.RPCServerError(subscriptionID, err)
@@ -106,7 +113,7 @@ func (env *Environment) Subscribe(ctx *rpctypes.Context, query string) (*ctypes.
 // More: https://docs.cometbft.com/v0.38.x/rpc/#/Websocket/unsubscribe
 func (env *Environment) Unsubscribe(ctx *rpctypes.Context, query string) (*ctypes.ResultUnsubscribe, error) {
 	addr := ctx.RemoteAddr()
-	env.Logger.Info("Unsubscribe from query", "remote", addr, "query", query)
+	env.Logger.Debug("Unsubscribe from query", "remote", addr)
 	q, err := cmtquery.New(query)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse query: %w", err)
@@ -122,7 +129,7 @@ func (env *Environment) Unsubscribe(ctx *rpctypes.Context, query string) (*ctype
 // More: https://docs.cometbft.com/v0.38.x/rpc/#/Websocket/unsubscribe_all
 func (env *Environment) UnsubscribeAll(ctx *rpctypes.Context) (*ctypes.ResultUnsubscribe, error) {
 	addr := ctx.RemoteAddr()
-	env.Logger.Info("Unsubscribe from all", "remote", addr)
+	env.Logger.Debug("Unsubscribe from all", "remote", addr)
 	err := env.EventBus.UnsubscribeAll(context.Background(), addr)
 	if err != nil {
 		return nil, err

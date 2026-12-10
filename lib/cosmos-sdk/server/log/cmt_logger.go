@@ -2,6 +2,7 @@ package server
 
 import (
 	"cosmossdk.io/log"
+	"github.com/rs/zerolog"
 
 	cmtlog "github.com/NibiruChain/nibiru/v2/bft/libs/log"
 )
@@ -20,4 +21,16 @@ type CometLoggerWrapper struct {
 func (cmt CometLoggerWrapper) With(keyVals ...interface{}) cmtlog.Logger {
 	logger := cmt.Logger.With(keyVals...)
 	return CometLoggerWrapper{logger}
+}
+
+// Trace logs with the same module context and filter as the other levels.
+func (cmt CometLoggerWrapper) Trace(msg string, args ...any) {
+	if logger, ok := cmt.Logger.Impl().(*zerolog.Logger); ok {
+		event := logger.Trace()
+		if event.Enabled() {
+			event.Fields(args).Msg(msg)
+		}
+		return
+	}
+	cmt.Debug(msg, args...)
 }

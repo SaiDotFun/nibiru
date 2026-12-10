@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strconv"
 	"sync"
+	"sync/atomic"
 
 	"github.com/gorilla/mux"
 	"github.com/gorilla/websocket"
@@ -25,6 +26,7 @@ import (
 	gethrpc "github.com/ethereum/go-ethereum/rpc"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
+	"github.com/NibiruChain/nibiru/v2/bft/libs/rpcmetrics"
 	rpcclient "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/client"
 	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 
@@ -69,12 +71,14 @@ type ErrorMessageJSON struct {
 }
 
 type websocketsServer struct {
-	rpcAddr  string // listen address of rest-server
-	wsAddr   string // listen address of ws server
-	certFile string
-	keyFile  string
-	api      *pubSubAPI
-	logger   log.Logger
+	rpcAddr   string // listen address of rest-server
+	wsAddr    string // listen address of ws server
+	certFile  string
+	keyFile   string
+	api       *pubSubAPI
+	logger    log.Logger
+	recorder  *rpcmetrics.Recorder
+	lifecycle context.Context
 }
 
 func NewWebsocketsServer(
@@ -82,32 +86,38 @@ func NewWebsocketsServer(
 	logger log.Logger,
 	tmWSClient *rpcclient.WSClient,
 	cfg *config.Config,
+	recorder *rpcmetrics.Recorder,
+	lifecycle context.Context,
 ) WebsocketsServer {
 	logger = logger.With("api", "websocket-server")
 	_, port, _ := net.SplitHostPort(cfg.JSONRPC.Address) // #nosec G703
 
 	return &websocketsServer{
-		rpcAddr:  "localhost:" + port, // FIXME: this shouldn't be hardcoded to localhost
-		wsAddr:   cfg.JSONRPC.WsAddress,
-		certFile: cfg.TLS.CertificatePath,
-		keyFile:  cfg.TLS.KeyPath,
-		api:      newPubSubAPI(clientCtx, logger, tmWSClient),
-		logger:   logger,
+		rpcAddr:   "localhost:" + port, // FIXME: this shouldn't be hardcoded to localhost
+		wsAddr:    cfg.JSONRPC.WsAddress,
+		certFile:  cfg.TLS.CertificatePath,
+		keyFile:   cfg.TLS.KeyPath,
+		api:       newPubSubAPI(clientCtx, logger, tmWSClient),
+		logger:    logger,
+		recorder:  recorder,
+		lifecycle: lifecycle,
 	}
 }
 
 func (s *websocketsServer) Start() {
 	ws := mux.NewRouter()
 	ws.Handle("/", s)
+	server := &http.Server{Addr: s.wsAddr, Handler: ws}
+	context.AfterFunc(s.lifecycle, func() { _ = server.Close() })
 
 	go func() {
 		var err error
 		if s.certFile == "" || s.keyFile == "" {
 			//#nosec G114 -- http functions have no support for timeouts
-			err = http.ListenAndServe(s.wsAddr, ws)
+			err = server.ListenAndServe()
 		} else {
 			//#nosec G114 -- http functions have no support for timeouts
-			err = http.ListenAndServeTLS(s.wsAddr, s.certFile, s.keyFile, ws)
+			err = server.ListenAndServeTLS(s.certFile, s.keyFile)
 		}
 
 		if err != nil {
@@ -129,14 +139,23 @@ func (s *websocketsServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
+		s.recorder.RejectedUpgrade("evm_ws")
 		s.logger.Debug("websocket upgrade failed", "error", err.Error())
 		return
 	}
 
-	s.readLoop(&wsConn{
+	stopClose := context.AfterFunc(s.lifecycle, func() { _ = conn.Close() })
+	defer stopClose()
+	defer conn.Close()
+	finish := s.recorder.WebSocket("evm_ws")
+	reason := s.readLoop(&wsConn{
 		mux:  new(sync.Mutex),
 		conn: conn,
 	})
+	if s.lifecycle.Err() != nil {
+		reason = "shutdown"
+	}
+	finish(reason)
 }
 
 func (s *websocketsServer) sendErrResponse(wsConn *wsConn, msg string) {
@@ -153,15 +172,21 @@ func (s *websocketsServer) sendErrResponse(wsConn *wsConn, msg string) {
 }
 
 type wsConn struct {
-	conn *websocket.Conn
-	mux  *sync.Mutex
+	conn        *websocket.Conn
+	mux         *sync.Mutex
+	writeFailed atomic.Bool
 }
 
 func (w *wsConn) WriteJSON(v any) error {
 	w.mux.Lock()
 	defer w.mux.Unlock()
 
-	return w.conn.WriteJSON(v)
+	err := w.conn.WriteJSON(v)
+	if err != nil {
+		w.writeFailed.Store(true)
+		_ = w.conn.Close()
+	}
+	return err
 }
 
 func (w *wsConn) Close() error {
@@ -177,12 +202,13 @@ func (w *wsConn) ReadMessage() (messageType int, p []byte, err error) {
 	return w.conn.ReadMessage()
 }
 
-func (s *websocketsServer) readLoop(wsConn *wsConn) {
+func (s *websocketsServer) readLoop(wsConn *wsConn) string {
 	// subscriptions of current connection
 	subscriptions := make(map[gethrpc.ID]pubsub.UnsubscribeFunc)
 	defer func() {
 		// cancel all subscriptions when connection closed
 		// #nosec G705
+		s.recorder.Subscription("evm_ws", "", "", -len(subscriptions))
 		for _, unsubFn := range subscriptions {
 			unsubFn()
 		}
@@ -192,8 +218,11 @@ func (s *websocketsServer) readLoop(wsConn *wsConn) {
 		_, mb, err := wsConn.ReadMessage()
 		if err != nil {
 			_ = wsConn.Close() // #nosec G703
-			s.logger.Error("read message error, breaking read loop", "error", err.Error())
-			return
+			s.logger.Debug("read message error, breaking read loop", "error", err.Error())
+			if wsConn.writeFailed.Load() {
+				return "write_error"
+			}
+			return rpcmetrics.ReadCloseReason(err)
 		}
 
 		if isBatch(mb) {
@@ -241,16 +270,19 @@ func (s *websocketsServer) readLoop(wsConn *wsConn) {
 		case "eth_subscribe":
 			params, ok := s.getParamsAndCheckValid(msg, wsConn)
 			if !ok {
+				s.recorder.Subscription("evm_ws", "subscribe", "rejected", 0)
 				continue
 			}
 
 			subID := gethrpc.NewID()
 			unsubFn, err := s.api.subscribe(wsConn, subID, params)
 			if err != nil {
+				s.recorder.Subscription("evm_ws", "subscribe", "rejected", 0)
 				s.sendErrResponse(wsConn, err.Error())
 				continue
 			}
 			subscriptions[subID] = unsubFn
+			s.recorder.Subscription("evm_ws", "subscribe", "ok", 1)
 
 			res := &SubscriptionResponseJSON{
 				Jsonrpc: "2.0",
@@ -259,16 +291,18 @@ func (s *websocketsServer) readLoop(wsConn *wsConn) {
 			}
 
 			if err := wsConn.WriteJSON(res); err != nil {
-				break
+				return "write_error"
 			}
 		case "eth_unsubscribe":
 			params, ok := s.getParamsAndCheckValid(msg, wsConn)
 			if !ok {
+				s.recorder.Subscription("evm_ws", "unsubscribe", "rejected", 0)
 				continue
 			}
 
 			id, ok := params[0].(string)
 			if !ok {
+				s.recorder.Subscription("evm_ws", "unsubscribe", "rejected", 0)
 				s.sendErrResponse(wsConn, "invalid parameters")
 				continue
 			}
@@ -278,6 +312,9 @@ func (s *websocketsServer) readLoop(wsConn *wsConn) {
 			if ok {
 				delete(subscriptions, subID)
 				unsubFn()
+				s.recorder.Subscription("evm_ws", "unsubscribe", "ok", -1)
+			} else {
+				s.recorder.Subscription("evm_ws", "unsubscribe", "not_found", 0)
 			}
 
 			res := &SubscriptionResponseJSON{
@@ -287,7 +324,7 @@ func (s *websocketsServer) readLoop(wsConn *wsConn) {
 			}
 
 			if err := wsConn.WriteJSON(res); err != nil {
-				break
+				return "write_error"
 			}
 		default:
 			// otherwise, call the usual rpc server to respond

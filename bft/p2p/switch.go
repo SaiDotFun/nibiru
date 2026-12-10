@@ -11,6 +11,7 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/bft/config"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/cmap"
+	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/rand"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/service"
 	"github.com/NibiruChain/nibiru/v2/bft/p2p/conn"
@@ -273,7 +274,7 @@ func (sw *Switch) OnStop() {
 //
 // NOTE: Broadcast uses goroutines, so order of broadcast may not be preserved.
 func (sw *Switch) Broadcast(e Envelope) chan bool {
-	sw.Logger.Debug("Broadcast", "channel", e.ChannelID)
+	log.Trace(sw.Logger, "Broadcast", "channel", e.ChannelID)
 
 	peers := sw.peers.List()
 	var wg sync.WaitGroup

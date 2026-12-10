@@ -508,7 +508,7 @@ func (app *BaseApp) Commit() sdk.ResponseCommit {
 		}
 	}
 
-	app.logger.Info("commit synced", "commit", fmt.Sprintf("%X", commitID))
+	app.logger.Debug("commit synced", "commit", commitID)
 
 	// Reset the Check state to the latest committed.
 	//

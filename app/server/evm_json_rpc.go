@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"html/template"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	// program (smart contracts).
 	_ "embed"
 
+	"github.com/NibiruChain/nibiru/v2/bft/libs/rpcmetrics"
 	"github.com/NibiruChain/nibiru/v2/eth"
 	"github.com/NibiruChain/nibiru/v2/evm/jsonrpc"
 
@@ -39,6 +41,8 @@ func StartEthereumJSONRPC(
 	tmEndpoint string,
 	config *srvconfig.Config,
 	indexer eth.EVMTxIndexer,
+	recorder *rpcmetrics.Recorder,
+	lifecycle context.Context,
 ) (*http.Server, chan struct{}, error) {
 	tmWsClientForRPCApi := ConnectTmWS(tmRPCAddr, tmEndpoint, ctx.Logger)
 
@@ -65,6 +69,11 @@ func StartEthereumJSONRPC(
 			return nil, nil, err
 		}
 	}
+
+	observe := recorder.Register("evm_dispatch", rpcServer.RegisteredMethods())
+	rpcServer.SetHTTPObserver(func(method string, code int, elapsed time.Duration) {
+		observe(method, rpcmetrics.JSONRPCOutcome(code), elapsed)
+	})
 
 	// This router for the Ethereum JSON-RPC matches on both the path ("/")
 	// and method ("POST", "GET", "PUT") to choose a handler. This allows us
@@ -143,7 +152,7 @@ func StartEthereumJSONRPC(
 
 	// allocate separate WS connection to Tendermint
 	tmWsClientForRPCWs := ConnectTmWS(tmRPCAddr, tmEndpoint, ctx.Logger)
-	wsSrv := jsonrpc.NewWebsocketsServer(clientCtx, ctx.Logger, tmWsClientForRPCWs, config)
+	wsSrv := jsonrpc.NewWebsocketsServer(clientCtx, ctx.Logger, tmWsClientForRPCWs, config, recorder, lifecycle)
 	wsSrv.Start()
 	return httpSrv, httpSrvDone, nil
 }

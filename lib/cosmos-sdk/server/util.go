@@ -129,6 +129,9 @@ func bindFlags(basename string, cmd *cobra.Command, v *viper.Viper) (err error) 
 // to Viper.
 func InterceptConfigsPreRunHandler(cmd *cobra.Command, customAppConfigTemplate string, customAppConfig interface{}, tmConfig *cmtcfg.Config) error {
 	serverCtx := NewDefaultContext()
+	if cmd.Name() == "start" {
+		serverCtx.Viper.SetDefault(flags.FlagLogFormat, cmtcfg.LogFormatJSON)
+	}
 
 	// Get the executable name and configure the viper instance so that environmental
 	// variables are checked based off that name. The underscore character is used

@@ -14,8 +14,10 @@ import (
 	"time"
 
 	"github.com/NibiruChain/nibiru/v2/app/server/config"
+	"github.com/NibiruChain/nibiru/v2/bft/libs/rpcmetrics"
 	"github.com/NibiruChain/nibiru/v2/eth"
 	"github.com/NibiruChain/nibiru/v2/evm/indexer"
+	"github.com/prometheus/client_golang/prometheus"
 
 	cmtrpcclient "github.com/NibiruChain/nibiru/v2/bft/rpc/client"
 
@@ -327,6 +329,13 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 
 	app := opts.AppCreator(ctx.Logger, db, traceWriter, ctx.Viper)
 
+	recorder := rpcmetrics.New(prometheus.DefaultRegisterer)
+	observeCtx, stopObserving := context.WithCancel(context.Background())
+	defer stopObserving()
+	go recorder.Run(observeCtx, logger.With("module", "observability"))
+	blocks := newBlockMetrics(prometheus.DefaultRegisterer, recorder.BootID, conf.Observability.SaiContracts)
+	go blocks.run(observeCtx, logger.With("module", "consensus"))
+
 	nodeKey, err := p2p.LoadOrGenNodeKey(cfg.NodeKeyFile())
 	if err != nil {
 		logger.Error("failed load or gen node key", "error", err.Error())
@@ -356,6 +365,8 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 			cmtcfg.DefaultDBProvider,
 			node.DefaultMetricsProvider(cfg.Instrumentation),
 			ctx.Logger.With("server", "node"),
+			node.WithRPCMetrics(recorder),
+			node.WithCommitObserver(blocks.observe),
 		)
 		if err != nil {
 			logger.Error("failed init node", "error", err.Error())
@@ -496,7 +507,7 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 	)
 
 	if conf.GRPC.Enable {
-		grpcSrv, err = servergrpc.StartGRPCServer(clientCtx, app, conf.GRPC)
+		grpcSrv, err = servergrpc.StartGRPCServer(clientCtx, app, conf.GRPC, recorder)
 		if err != nil {
 			return err
 		}
@@ -532,7 +543,7 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 		tmEndpoint := "/websocket"
 		tmRPCAddr := cfg.RPC.ListenAddress
 		httpSrv, httpSrvDone, err = StartEthereumJSONRPC(
-			ctx, clientCtx, tmRPCAddr, tmEndpoint, &conf, evmIdxer,
+			ctx, clientCtx, tmRPCAddr, tmEndpoint, &conf, evmIdxer, recorder, observeCtx,
 		)
 		if err != nil {
 			return err

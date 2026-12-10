@@ -21,6 +21,7 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	cmtpubsub "github.com/NibiruChain/nibiru/v2/bft/libs/pubsub"
+	"github.com/NibiruChain/nibiru/v2/bft/libs/rpcmetrics"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/service"
 	mempl "github.com/NibiruChain/nibiru/v2/bft/mempool"
 	"github.com/NibiruChain/nibiru/v2/bft/p2p"
@@ -86,10 +87,21 @@ type Node struct {
 	eventSearchDBProvider cfg.DBProvider
 	prometheusSrv         *http.Server
 	pprofSrv              *http.Server
+	rpcMetrics            *rpcmetrics.Recorder
 }
 
 // Option sets a parameter for the node.
 type Option func(*Node)
+
+// WithCommitObserver reports blocks applied by live consensus.
+func WithCommitObserver(observe func(sm.CommittedBlock)) Option {
+	return func(n *Node) { n.consensusState.SetCommitObserver(observe) }
+}
+
+// WithRPCMetrics uses the daemon recorder for this node's serving boundaries.
+func WithRPCMetrics(recorder *rpcmetrics.Recorder) Option {
+	return func(n *Node) { n.rpcMetrics = recorder }
+}
 
 // CustomReactors allows you to add custom reactors (name -> p2p.Reactor) to
 // the node's Switch.
@@ -744,25 +756,30 @@ func (n *Node) startRPC() ([]net.Listener, error) {
 		config.WriteTimeout = n.config.RPC.TimeoutBroadcastTxCommit + 1*time.Second
 	}
 
+	// Share one route table across listeners on this node.
+	httpHandlers := http.NewServeMux()
+	rpcLogger := n.Logger.With("module", "rpc-server")
+	rpcserver.RegisterRPCFuncs(httpHandlers, routes, rpcLogger, n.rpcMetrics)
+
 	// we may expose the rpc over both a unix and tcp socket
+	mux := http.NewServeMux()
+	wmLogger := rpcLogger.With("protocol", "websocket")
+	wm := rpcserver.NewWebsocketManager(routes,
+		rpcserver.OnDisconnect(func(remoteAddr string) {
+			err := n.eventBus.UnsubscribeAll(context.Background(), remoteAddr)
+			if err != nil && err != cmtpubsub.ErrSubscriptionNotFound {
+				wmLogger.Error("Failed to unsubscribe addr from events", "addr", remoteAddr, "err", err)
+			}
+		}),
+		rpcserver.ReadLimit(config.MaxBodyBytes),
+		rpcserver.WriteChanCapacity(n.config.RPC.WebSocketWriteBufferSize),
+	)
+	wm.SetLogger(wmLogger)
+	wm.SetMetrics(n.rpcMetrics, n.Quit())
+	mux.HandleFunc("/websocket", wm.WebsocketHandler)
+	mux.Handle("/", httpHandlers)
 	listeners := make([]net.Listener, len(listenAddrs))
 	for i, listenAddr := range listenAddrs {
-		mux := http.NewServeMux()
-		rpcLogger := n.Logger.With("module", "rpc-server")
-		wmLogger := rpcLogger.With("protocol", "websocket")
-		wm := rpcserver.NewWebsocketManager(routes,
-			rpcserver.OnDisconnect(func(remoteAddr string) {
-				err := n.eventBus.UnsubscribeAll(context.Background(), remoteAddr)
-				if err != nil && err != cmtpubsub.ErrSubscriptionNotFound {
-					wmLogger.Error("Failed to unsubscribe addr from events", "addr", remoteAddr, "err", err)
-				}
-			}),
-			rpcserver.ReadLimit(config.MaxBodyBytes),
-			rpcserver.WriteChanCapacity(n.config.RPC.WebSocketWriteBufferSize),
-		)
-		wm.SetLogger(wmLogger)
-		mux.HandleFunc("/websocket", wm.WebsocketHandler)
-		rpcserver.RegisterRPCFuncs(mux, routes, rpcLogger)
 		listener, err := rpcserver.Listen(
 			listenAddr,
 			config.MaxOpenConnections,

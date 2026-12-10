@@ -227,11 +227,25 @@ func withSkipLastCommit(opts *blockValidationOptions) {
 	opts.skipLastCommitVerification = true
 }
 
+// CommittedBlock is available once the application and BFT state are saved.
+type CommittedBlock struct {
+	Height                                     int64
+	Round                                      int32
+	TxCount                                    int
+	Response                                   *abci.ResponseFinalizeBlock
+	FinalizeDuration, CommitAndMempoolDuration time.Duration
+}
+
 // ApplyVerifiedBlock does the same as `ApplyBlock`, but skips verification.
 func (blockExec *BlockExecutor) ApplyVerifiedBlock(
 	state State, blockID types.BlockID, block *types.Block,
 ) (State, error) {
-	return blockExec.applyBlock(state, blockID, block)
+	return blockExec.applyBlock(state, blockID, block, 0, nil)
+}
+
+// ApplyVerifiedBlockObserved observes live blocks after both commits succeed.
+func (blockExec *BlockExecutor) ApplyVerifiedBlockObserved(state State, blockID types.BlockID, block *types.Block, round int32, observe func(CommittedBlock)) (State, error) {
+	return blockExec.applyBlock(state, blockID, block, round, observe)
 }
 
 // ApplyBlock validates the block against the state, executes it against the app,
@@ -248,10 +262,10 @@ func (blockExec *BlockExecutor) ApplyBlock(
 		return state, ErrInvalidBlock(err)
 	}
 
-	return blockExec.applyBlock(state, blockID, block)
+	return blockExec.applyBlock(state, blockID, block, 0, nil)
 }
 
-func (blockExec *BlockExecutor) applyBlock(state State, blockID types.BlockID, block *types.Block) (State, error) {
+func (blockExec *BlockExecutor) applyBlock(state State, blockID types.BlockID, block *types.Block, round int32, observe func(CommittedBlock)) (State, error) {
 	// FinalizeBlock can change the app's working store. Drain queued CheckTx
 	// calls and block new ones until Commit resets the app and Update rechecks.
 	blockExec.mempool.Lock()
@@ -262,7 +276,7 @@ func (blockExec *BlockExecutor) applyBlock(state State, blockID types.BlockID, b
 		return state, err
 	}
 
-	startTime := time.Now().UnixNano()
+	startTime := time.Now()
 	abciResponse, err := blockExec.proxyApp.FinalizeBlock(context.TODO(), &abci.RequestFinalizeBlock{
 		Header:             block.Header.ToProto(),
 		Hash:               block.Hash(),
@@ -274,27 +288,25 @@ func (blockExec *BlockExecutor) applyBlock(state State, blockID types.BlockID, b
 		Misbehavior:        block.Evidence.Evidence.ToABCI(),
 		Txs:                block.Txs.ToSliceOfBytes(),
 	})
-	endTime := time.Now().UnixNano()
-	blockExec.metrics.BlockProcessingTime.Observe(float64(endTime-startTime) / 1000000)
+	finalizeDuration := time.Since(startTime)
+	blockExec.metrics.BlockProcessingTime.Observe(float64(finalizeDuration) / float64(time.Millisecond))
 	if err != nil {
 		blockExec.logger.Error("error in proxyAppConn.FinalizeBlock", "err", err)
 		return state, err
 	}
 
-	blockExec.logger.Info(
+	blockExec.logger.Debug(
 		"finalized block",
 		"height", block.Height,
 		"num_txs_res", len(abciResponse.TxResults),
 		"num_val_updates", len(abciResponse.ValidatorUpdates),
-		"block_app_hash", fmt.Sprintf("%X", abciResponse.AppHash),
+		"block_app_hash", abciResponse.AppHash,
 	)
 
 	// Assert that the application correctly returned tx results for each of the transactions provided in the block
 	if len(block.Txs) != len(abciResponse.TxResults) {
 		return state, fmt.Errorf("expected tx results length to match size of transactions in block. Expected %d, got %d", len(block.Txs), len(abciResponse.TxResults))
 	}
-
-	blockExec.logger.Info("executed block", "height", block.Height, "app_hash", fmt.Sprintf("%X", abciResponse.AppHash))
 
 	fail.Fail() // XXX
 
@@ -333,7 +345,9 @@ func (blockExec *BlockExecutor) applyBlock(state State, blockID types.BlockID, b
 		return state, fmt.Errorf("commit failed for application: %v", err)
 	}
 
+	commitStart := time.Now()
 	retainHeight, err := blockExec.commit(state, block, abciResponse)
+	commitDuration := time.Since(commitStart)
 	if err != nil {
 		return state, fmt.Errorf("commit failed for application: %v", err)
 	}
@@ -348,6 +362,9 @@ func (blockExec *BlockExecutor) applyBlock(state State, blockID types.BlockID, b
 	state.AppHash = abciResponse.AppHash
 	if err := blockExec.store.Save(state); err != nil {
 		return state, err
+	}
+	if observe != nil {
+		observe(CommittedBlock{block.Height, round, len(block.Txs), abciResponse, finalizeDuration, commitDuration})
 	}
 
 	fail.Fail() // XXX
@@ -433,12 +450,6 @@ func (blockExec *BlockExecutor) commit(
 		blockExec.logger.Error("client error during proxyAppConn.Commit", "err", err)
 		return 0, err
 	}
-
-	blockExec.logger.Info(
-		"committed state",
-		"height", block.Height,
-		"block_app_hash", fmt.Sprintf("%X", block.AppHash),
-	)
 
 	// Update mempool.
 	err = blockExec.mempool.Update(

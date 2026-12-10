@@ -16,6 +16,7 @@ import (
 	sdkioerrors "cosmossdk.io/errors"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/config"
+	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
 )
 
@@ -108,9 +109,14 @@ var evmTracers = []string{"json", "markdown", "struct", "access_list"}
 type Config struct {
 	config.Config `mapstructure:",squash"`
 
-	EVM     EVMConfig     `mapstructure:"evm"`
-	JSONRPC JSONRPCConfig `mapstructure:"json-rpc"`
-	TLS     TLSConfig     `mapstructure:"tls"`
+	EVM           EVMConfig           `mapstructure:"evm"`
+	JSONRPC       JSONRPCConfig       `mapstructure:"json-rpc"`
+	TLS           TLSConfig           `mapstructure:"tls"`
+	Observability ObservabilityConfig `mapstructure:"observability"`
+}
+
+type ObservabilityConfig struct {
+	SaiContracts []string `mapstructure:"sai-contracts"`
 }
 
 // EVMConfig defines the application configuration values for the EVM.
@@ -375,6 +381,12 @@ func (c Config) ValidateBasic() error {
 		return sdkioerrors.Wrapf(sdkerrors.ErrAppConfig, "invalid tls config value: %s", err.Error())
 	}
 
+	for _, contract := range c.Observability.SaiContracts {
+		address, err := sdk.AccAddressFromBech32(contract)
+		if err != nil || len(address) != 32 {
+			return fmt.Errorf("invalid observability Sai contract address %q", contract)
+		}
+	}
 	return c.Config.ValidateBasic()
 }
 
@@ -383,6 +395,11 @@ const DefaultConfigTemplate = `
 ###############################################################################
 ###                             EVM Configuration                           ###
 ###############################################################################
+
+[observability]
+
+# Only count events issued by these Wasm contracts. Empty leaves Sai metrics disabled.
+sai-contracts = [{{ range $i, $address := .Observability.SaiContracts }}{{ if $i }}, {{ end }}"{{ $address }}"{{ end }}]
 
 [evm]
 
