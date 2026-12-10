@@ -6,10 +6,11 @@ import (
 	"reflect"
 	"time"
 
+	"github.com/cosmos/gogoproto/proto"
+
 	"github.com/NibiruChain/nibiru/v2/bft/libs/cmap"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/service"
-	"github.com/cosmos/gogoproto/proto"
 
 	cmtconn "github.com/NibiruChain/nibiru/v2/bft/p2p/conn"
 )
@@ -36,8 +37,8 @@ type Peer interface {
 	Status() cmtconn.ConnectionStatus
 	SocketAddr() *NetAddress // actual address of the socket
 
-	SendEnvelope(Envelope) bool
-	TrySendEnvelope(Envelope) bool
+	Send(Envelope) bool
+	TrySend(Envelope) bool
 
 	Set(string, interface{})
 	Get(string) interface{}
@@ -201,7 +202,7 @@ func (p *peer) OnStart() error {
 }
 
 // FlushStop mimics OnStop but additionally ensures that all successful
-// SendEnvelope() calls will get flushed before closing the connection.
+// .Send() calls will get flushed before closing the connection.
 // NOTE: it is not safe to call this method more than once.
 func (p *peer) FlushStop() {
 	p.metricsTicker.Stop()
@@ -228,12 +229,12 @@ func (p *peer) ID() ID {
 
 // IsOutbound returns true if the connection is outbound, false otherwise.
 func (p *peer) IsOutbound() bool {
-	return p.peerConn.outbound
+	return p.outbound
 }
 
 // IsPersistent returns true if the peer is persitent, false otherwise.
 func (p *peer) IsPersistent() bool {
-	return p.peerConn.persistent
+	return p.persistent
 }
 
 // NodeInfo returns a copy of the peer's NodeInfo.
@@ -246,7 +247,7 @@ func (p *peer) NodeInfo() NodeInfo {
 // For inbound peers, it's the address returned by the underlying connection
 // (not what's reported in the peer's NodeInfo).
 func (p *peer) SocketAddr() *NetAddress {
-	return p.peerConn.socketAddr
+	return p.socketAddr
 }
 
 // Status returns the peer's ConnectionStatus.
@@ -254,16 +255,15 @@ func (p *peer) Status() cmtconn.ConnectionStatus {
 	return p.mconn.Status()
 }
 
-// SendEnvelope sends the message in the envelope on the channel specified by the
-// envelope. Returns false if the connection times out trying to place the message
-// onto its internal queue.
-func (p *peer) SendEnvelope(e Envelope) bool {
+// Send msg bytes to the channel identified by chID byte. Returns false if the
+// send queue is full after timeout, specified by MConnection.
+func (p *peer) Send(e Envelope) bool {
 	return p.send(e.ChannelID, e.Message, p.mconn.Send)
 }
 
-// TrySendEnvelope attempts to sends the message in the envelope on the channel specified by the
-// envelope. Returns false immediately if the connection's internal queue is full
-func (p *peer) TrySendEnvelope(e Envelope) bool {
+// TrySend msg bytes to the channel identified by chID byte. Immediately returns
+// false if the send queue is full.
+func (p *peer) TrySend(e Envelope) bool {
 	return p.send(e.ChannelID, e.Message, p.mconn.TrySend)
 }
 
@@ -326,7 +326,7 @@ func (p *peer) hasChannel(chID byte) bool {
 
 // CloseConn closes original connection. Used for cleaning up in cases where the peer had not been started at all.
 func (p *peer) CloseConn() error {
-	return p.peerConn.conn.Close()
+	return p.conn.Close()
 }
 
 func (p *peer) SetRemovalFailed() {
@@ -348,7 +348,7 @@ func (pc *peerConn) CloseConn() {
 
 // RemoteAddr returns peer's remote network address.
 func (p *peer) RemoteAddr() net.Addr {
-	return p.peerConn.conn.RemoteAddr()
+	return p.conn.RemoteAddr()
 }
 
 // CanSend returns true if the send queue is not full, false otherwise.
@@ -430,7 +430,7 @@ func createMConnection(
 		}
 		p.metrics.PeerReceiveBytesTotal.With(labels...).Add(float64(len(msgBytes)))
 		p.metrics.MessageReceiveBytesTotal.With("message_type", p.mlc.ValueToMetricLabel(msg)).Add(float64(len(msgBytes)))
-		reactor.ReceiveEnvelope(Envelope{
+		reactor.Receive(Envelope{
 			ChannelID: chID,
 			Src:       p,
 			Message:   msg,

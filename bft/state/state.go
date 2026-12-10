@@ -9,6 +9,7 @@ import (
 
 	"github.com/cosmos/gogoproto/proto"
 
+	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	cmtstate "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/state"
 	cmtversion "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/version"
 	"github.com/NibiruChain/nibiru/v2/bft/types"
@@ -68,7 +69,7 @@ type State struct {
 	LastHeightValidatorsChanged int64
 
 	// Consensus parameters used for validating blocks.
-	// Changes returned by EndBlock and updated after Commit.
+	// Changes returned by FinalizeBlock and updated after Commit.
 	ConsensusParams                  types.ConsensusParams
 	LastHeightConsensusParamsChanged int64
 
@@ -77,6 +78,9 @@ type State struct {
 
 	// the latest AppHash we've received from calling abci.Commit()
 	AppHash []byte
+
+	// NextBlockCommitWait governs the wait after committing LastBlockHeight.
+	NextBlockCommitWait *abci.CommitWait
 }
 
 // Copy makes a copy of the State for mutating.
@@ -99,7 +103,8 @@ func (state State) Copy() State {
 		ConsensusParams:                  state.ConsensusParams,
 		LastHeightConsensusParamsChanged: state.LastHeightConsensusParamsChanged,
 
-		AppHash: state.AppHash,
+		AppHash:             state.AppHash,
+		NextBlockCommitWait: copyCommitWait(state.NextBlockCommitWait),
 
 		LastResultsHash: state.LastResultsHash,
 	}
@@ -170,6 +175,7 @@ func (state *State) ToProto() (*cmtstate.State, error) {
 	sm.LastHeightConsensusParamsChanged = state.LastHeightConsensusParamsChanged
 	sm.LastResultsHash = state.LastResultsHash
 	sm.AppHash = state.AppHash
+	sm.NextBlockCommitWait = copyCommitWait(state.NextBlockCommitWait)
 
 	return sm, nil
 }
@@ -221,6 +227,10 @@ func FromProto(pb *cmtstate.State) (*State, error) { //nolint:golint
 	state.LastHeightConsensusParamsChanged = pb.LastHeightConsensusParamsChanged
 	state.LastResultsHash = pb.LastResultsHash
 	state.AppHash = pb.AppHash
+	state.NextBlockCommitWait = copyCommitWait(pb.NextBlockCommitWait)
+	if err := ValidateCommitWait(state.NextBlockCommitWait); err != nil {
+		return nil, err
+	}
 
 	return state, nil
 }
@@ -255,7 +265,7 @@ func (state State) MakeBlock(
 	}
 
 	// Fill rest of header with state data.
-	block.Header.Populate(
+	block.Populate(
 		state.Version.Consensus, state.ChainID,
 		timestamp, state.LastBlockID,
 		state.Validators.Hash(), state.NextValidators.Hash(),
@@ -275,7 +285,9 @@ func MedianTime(commit *types.Commit, validators *types.ValidatorSet) (time.Time
 	totalVotingPower := int64(0)
 
 	for i, commitSig := range commit.Signatures {
-		if commitSig.Absent() {
+		// Only commit votes justify the block (see VerifyCommit); Nil/Absent
+		// votes must not contribute to the time.
+		if commitSig.BlockIDFlag != types.BlockIDFlagCommit {
 			continue
 		}
 		_, validator := validators.GetByAddress(commitSig.ValidatorAddress)
@@ -289,6 +301,28 @@ func MedianTime(commit *types.Commit, validators *types.ValidatorSet) (time.Time
 	}
 
 	return cmttime.WeightedMedian(weightedTimes, totalVotingPower), nil
+}
+
+// MedianTimeLegacy computes the median time with the pre-fix rule: Nil votes count and the
+// crossing is inclusive. Blocks proposed by unpatched nodes carry this time.
+func MedianTimeLegacy(commit *types.Commit, validators *types.ValidatorSet) (time.Time, error) {
+	weightedTimes := make([]*cmttime.WeightedTime, len(commit.Signatures))
+	totalVotingPower := int64(0)
+
+	for i, commitSig := range commit.Signatures {
+		if commitSig.BlockIDFlag == types.BlockIDFlagAbsent {
+			continue
+		}
+		_, validator := validators.GetByAddress(commitSig.ValidatorAddress)
+		if validator == nil {
+			return time.Time{}, fmt.Errorf("commit validator not found in validator set: %X",
+				commitSig.ValidatorAddress)
+		}
+		totalVotingPower += validator.VotingPower
+		weightedTimes[i] = cmttime.NewWeightedTime(commitSig.Timestamp, validator.VotingPower)
+	}
+
+	return cmttime.WeightedMedianLegacy(weightedTimes, totalVotingPower), nil
 }
 
 //------------------------------------------------------------------------
@@ -323,7 +357,7 @@ func MakeGenesisDocFromFile(genDocFile string) (*types.GenesisDoc, error) {
 func MakeGenesisState(genDoc *types.GenesisDoc) (State, error) {
 	err := genDoc.ValidateAndComplete()
 	if err != nil {
-		return State{}, fmt.Errorf("error in genesis file: %v", err)
+		return State{}, fmt.Errorf("error in genesis doc: %w", err)
 	}
 
 	var validatorSet, nextValidatorSet *types.ValidatorSet

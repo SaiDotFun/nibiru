@@ -23,6 +23,10 @@ type Committer interface {
 	Commit() CommitID
 	LastCommitID() CommitID
 
+	// WorkingHash returns the hash the next Commit would produce, computed
+	// from uncommitted state without writing anything.
+	WorkingHash() []byte
+
 	SetPruning(pruningtypes.PruningOptions)
 	GetPruning() pruningtypes.PruningOptions
 }

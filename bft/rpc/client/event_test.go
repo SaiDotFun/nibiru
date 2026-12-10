@@ -28,7 +28,6 @@ func MakeTxKV() ([]byte, []byte, []byte) {
 
 func TestHeaderEvents(t *testing.T) {
 	for i, c := range GetClients() {
-		i, c := i, c
 		t.Run(reflect.TypeOf(c).String(), func(t *testing.T) {
 			// start for this test it if it wasn't already running
 			if !c.IsRunning() {
@@ -55,7 +54,7 @@ func TestHeaderEvents(t *testing.T) {
 // subscribe to new blocks and make sure height increments by 1
 func TestBlockEvents(t *testing.T) {
 	for _, c := range GetClients() {
-		c := c
+
 		t.Run(reflect.TypeOf(c).String(), func(t *testing.T) {
 
 			// start for this test it if it wasn't already running
@@ -89,10 +88,10 @@ func TestBlockEvents(t *testing.T) {
 				block := blockEvent.Block
 
 				if firstBlockHeight == 0 {
-					firstBlockHeight = block.Header.Height
+					firstBlockHeight = block.Height
 				}
 
-				require.Equal(t, firstBlockHeight+i, block.Header.Height)
+				require.Equal(t, firstBlockHeight+i, block.Height)
 			}
 		})
 	}
@@ -103,7 +102,7 @@ func TestTxEventsSentWithBroadcastTxSync(t *testing.T)  { testTxEventsSent(t, "s
 
 func testTxEventsSent(t *testing.T, broadcastMethod string) {
 	for _, c := range GetClients() {
-		c := c
+
 		t.Run(reflect.TypeOf(c).String(), func(t *testing.T) {
 
 			// start for this test it if it wasn't already running
@@ -154,12 +153,6 @@ func testTxEventsSent(t *testing.T, broadcastMethod string) {
 			require.True(t, txe.Result.IsOK())
 		})
 	}
-}
-
-// Test HTTPClient resubscribes upon disconnect && subscription error.
-// Test Local client resubscribes upon subscription error.
-func TestClientsResubscribe(t *testing.T) {
-	// TODO(melekes)
 }
 
 func TestHTTPReturnsErrorIfClientIsNotRunning(t *testing.T) {

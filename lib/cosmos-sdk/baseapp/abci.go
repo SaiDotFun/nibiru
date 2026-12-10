@@ -1,6 +1,7 @@
 package baseapp
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -154,7 +155,23 @@ func (app *BaseApp) FilterPeerByID(info string) abci.ResponseQuery {
 }
 
 // BeginBlock implements the ABCI application interface.
-func (app *BaseApp) BeginBlock(req abci.RequestBeginBlock) (res abci.ResponseBeginBlock) {
+func (app *BaseApp) BeginBlock(req sdk.RequestBeginBlock) (res sdk.ResponseBeginBlock) {
+	res = app.beginBlock(req)
+
+	// call the hooks with the BeginBlock messages
+	for _, streamingListener := range app.abciListeners {
+		if err := streamingListener.ListenBeginBlock(app.deliverState.ctx, req, res); err != nil {
+			panic(fmt.Errorf("BeginBlock listening hook failed, height: %d, err: %w", req.Header.Height, err))
+		}
+	}
+
+	return res
+}
+
+// beginBlock sets up the block's deliver state and runs the BeginBlocker. It
+// does not call streaming listeners, so ABCI 2.0's FinalizeBlock can call it
+// and report the whole block to listeners once.
+func (app *BaseApp) beginBlock(req sdk.RequestBeginBlock) (res sdk.ResponseBeginBlock) {
 	if req.Header.ChainID != app.chainID {
 		panic(fmt.Sprintf("invalid chain-id on BeginBlock; expected: %s, got: %s", app.chainID, req.Header.ChainID))
 	}
@@ -202,13 +219,6 @@ func (app *BaseApp) BeginBlock(req abci.RequestBeginBlock) (res abci.ResponseBeg
 	// set the signed validators for addition to context in deliverTx
 	app.voteInfos = req.LastCommitInfo.GetVotes()
 
-	// call the hooks with the BeginBlock messages
-	for _, streamingListener := range app.abciListeners {
-		if err := streamingListener.ListenBeginBlock(app.deliverState.ctx, req, res); err != nil {
-			panic(fmt.Errorf("BeginBlock listening hook failed, height: %d, err: %w", req.Header.Height, err))
-		}
-	}
-
 	// Reset the gas meter so that the AnteHandlers aren't required to
 	gasMeter = app.getBlockGasMeter(app.deliverState.ctx)
 	app.deliverState.ctx = app.deliverState.ctx.WithBlockGasMeter(gasMeter)
@@ -217,7 +227,22 @@ func (app *BaseApp) BeginBlock(req abci.RequestBeginBlock) (res abci.ResponseBeg
 }
 
 // EndBlock implements the ABCI interface.
-func (app *BaseApp) EndBlock(req abci.RequestEndBlock) (res abci.ResponseEndBlock) {
+func (app *BaseApp) EndBlock(req sdk.RequestEndBlock) (res sdk.ResponseEndBlock) {
+	res = app.endBlock(req)
+
+	// call the streaming service hooks with the EndBlock messages
+	for _, streamingListener := range app.abciListeners {
+		if err := streamingListener.ListenEndBlock(app.deliverState.ctx, req, res); err != nil {
+			panic(fmt.Errorf("EndBlock listening hook failed, height: %d, err: %w", req.Height, err))
+		}
+	}
+
+	return res
+}
+
+// endBlock runs the EndBlocker and collects consensus param updates, without
+// calling streaming listeners.
+func (app *BaseApp) endBlock(req sdk.RequestEndBlock) (res sdk.ResponseEndBlock) {
 	if app.deliverState.ms.TracingEnabled() {
 		app.deliverState.ms = app.deliverState.ms.SetTracingContext(nil).(sdk.CacheMultiStore)
 	}
@@ -229,13 +254,6 @@ func (app *BaseApp) EndBlock(req abci.RequestEndBlock) (res abci.ResponseEndBloc
 
 	if cp := app.GetConsensusParams(app.deliverState.ctx); cp != nil {
 		res.ConsensusParamUpdates = cp
-	}
-
-	// call the streaming service hooks with the EndBlock messages
-	for _, streamingListener := range app.abciListeners {
-		if err := streamingListener.ListenEndBlock(app.deliverState.ctx, req, res); err != nil {
-			panic(fmt.Errorf("EndBlock listening hook failed, height: %d, err: %w", req.Height, err))
-		}
 	}
 
 	return res
@@ -376,7 +394,7 @@ func (app *BaseApp) CheckTx(req abci.RequestCheckTx) abci.ResponseCheckTx {
 
 	gInfo, result, anteEvents, priority, err := app.runTx(mode, req.Tx)
 	if err != nil {
-		if req.Type == abci.CheckTxType_Recheck {
+		if req.Type == abci.CheckTxType_Recheck && !errors.Is(err, sdkerrors.ErrBlockCommitPending) {
 			app.removeMempoolTxByKey(req.Tx)
 		}
 		return sdkerrors.ResponseCheckTxWithEvents(err, gInfo.GasWanted, gInfo.GasUsed, anteEvents, app.trace)
@@ -397,18 +415,24 @@ func (app *BaseApp) CheckTx(req abci.RequestCheckTx) abci.ResponseCheckTx {
 // Otherwise, the ResponseDeliverTx will contain relevant error information.
 // Regardless of tx execution outcome, the ResponseDeliverTx will contain relevant
 // gas execution context.
-func (app *BaseApp) DeliverTx(req abci.RequestDeliverTx) (res abci.ResponseDeliverTx) {
+func (app *BaseApp) DeliverTx(req sdk.RequestDeliverTx) (res abci.ExecTxResult) {
+	res = app.deliverTx(req)
+
+	for _, streamingListener := range app.abciListeners {
+		if err := streamingListener.ListenDeliverTx(app.deliverState.ctx, req, res); err != nil {
+			panic(fmt.Errorf("DeliverTx listening hook failed: %w", err))
+		}
+	}
+
+	return res
+}
+
+// deliverTx executes one transaction in deliver mode, records telemetry, and
+// removes it from the app mempool, without calling streaming listeners.
+func (app *BaseApp) deliverTx(req sdk.RequestDeliverTx) (res abci.ExecTxResult) {
 	gInfo := sdk.GasInfo{}
 	resultStr := "successful"
 	defer app.removeMempoolTxByKey(req.Tx)
-
-	defer func() {
-		for _, streamingListener := range app.abciListeners {
-			if err := streamingListener.ListenDeliverTx(app.deliverState.ctx, req, res); err != nil {
-				panic(fmt.Errorf("DeliverTx listening hook failed: %w", err))
-			}
-		}
-	}()
 
 	defer func() {
 		telemetry.IncrCounter(1, "tx", "count")
@@ -423,7 +447,7 @@ func (app *BaseApp) DeliverTx(req abci.RequestDeliverTx) (res abci.ResponseDeliv
 		return sdkerrors.ResponseDeliverTxWithEvents(err, gInfo.GasWanted, gInfo.GasUsed, sdk.MarkEventsToIndex(anteEvents, app.indexEvents), app.trace)
 	}
 
-	return abci.ResponseDeliverTx{
+	return abci.ExecTxResult{
 		GasWanted: int64(gInfo.GasWanted), // TODO: Should type accept unsigned ints?
 		GasUsed:   int64(gInfo.GasUsed),   // TODO: Should type accept unsigned ints?
 		Log:       result.Log,
@@ -450,12 +474,12 @@ func (app *BaseApp) removeMempoolTxByKey(txBytes []byte) {
 
 // Commit implements the ABCI interface. It will commit all state that exists in
 // the deliver state's multi-store and includes the resulting commit ID in the
-// returned abci.ResponseCommit. Commit will set the check state based on the
+// returned sdk.ResponseCommit. Commit will set the check state based on the
 // latest header and reset the deliver state. Also, if a non-zero halt height is
 // defined in config, Commit will execute a deferred function call to check
 // against that height and gracefully halt if it matches the latest committed
 // height.
-func (app *BaseApp) Commit() abci.ResponseCommit {
+func (app *BaseApp) Commit() sdk.ResponseCommit {
 	header := app.deliverState.ctx.BlockHeader()
 	retainHeight := app.GetBlockRetentionHeight(header.Height)
 
@@ -468,9 +492,12 @@ func (app *BaseApp) Commit() abci.ResponseCommit {
 	// The write to the DeliverTx state writes all state transitions to the root
 	// MultiStore (app.cms) so when Commit() is called is persists those values.
 	app.deliverState.ms.Write()
+	app.commitInfoMu.Lock()
 	commitID := app.cms.Commit()
+	app.committedNextBlockWait = app.nextBlockCommitWait()
+	app.commitInfoMu.Unlock()
 
-	res := abci.ResponseCommit{
+	res := sdk.ResponseCommit{
 		Data:         commitID.Hash,
 		RetainHeight: retainHeight,
 	}
@@ -486,9 +513,11 @@ func (app *BaseApp) Commit() abci.ResponseCommit {
 
 	// Reset the Check state to the latest committed.
 	//
-	// NOTE: This is safe because Tendermint holds a lock on the mempool for
-	// Commit. Use the header from this latest block.
+	// Use the latest committed header before allowing CheckTx or simulation.
+	app.checkStateMu.Lock()
 	app.setState(runTxModeCheck, header)
+	app.pendingABCICommit = false
+	app.checkStateMu.Unlock()
 
 	// empty/reset the deliver state
 	app.deliverState = nil
@@ -540,7 +569,11 @@ func (app *BaseApp) halt() {
 
 // Query implements the ABCI interface. It delegates to CommitMultiStore if it
 // implements Queryable.
-func (app *BaseApp) Query(req abci.RequestQuery) (res abci.ResponseQuery) {
+func (app *BaseApp) Query(req abci.RequestQuery) abci.ResponseQuery {
+	return app.query(context.Background(), req)
+}
+
+func (app *BaseApp) query(ctx context.Context, req abci.RequestQuery) (res abci.ResponseQuery) {
 	route := app.queryMetricRoute(req.Path)
 	if telemetry.ExecutionMetricsEnabled() {
 		start := time.Now()
@@ -570,8 +603,8 @@ func (app *BaseApp) Query(req abci.RequestQuery) (res abci.ResponseQuery) {
 
 	// handle gRPC routes first rather than calling splitPath because '/' characters
 	// are used as part of gRPC paths
-	if grpcHandler := app.grpcQueryRouter.Route(req.Path); grpcHandler != nil {
-		return app.handleQueryGRPC(grpcHandler, req)
+	if grpcHandler := app.grpcQueryRouter.routes[req.Path]; grpcHandler != nil {
+		return app.handleQueryGRPC(ctx, grpcHandler, req)
 	}
 
 	path := SplitABCIQueryPath(req.Path)
@@ -709,9 +742,15 @@ func (app *BaseApp) ApplySnapshotChunk(req abci.RequestApplySnapshotChunk) abci.
 		return abci.ResponseApplySnapshotChunk{Result: abci.ResponseApplySnapshotChunk_ABORT}
 	}
 
-	_, err := app.snapshotManager.RestoreChunk(req.Chunk)
+	app.commitInfoMu.Lock()
+	defer app.commitInfoMu.Unlock()
+	complete, err := app.snapshotManager.RestoreChunk(req.Chunk)
 	switch {
 	case err == nil:
+		if complete && app.restoreCommitWait != nil {
+			app.restoreCommitWait()
+			app.committedNextBlockWait = app.nextBlockCommitWait()
+		}
 		return abci.ResponseApplySnapshotChunk{Result: abci.ResponseApplySnapshotChunk_ACCEPT}
 
 	case errors.Is(err, snapshottypes.ErrChunkHashMismatch):
@@ -733,13 +772,13 @@ func (app *BaseApp) ApplySnapshotChunk(req abci.RequestApplySnapshotChunk) abci.
 	}
 }
 
-func (app *BaseApp) handleQueryGRPC(handler GRPCQueryHandler, req abci.RequestQuery) abci.ResponseQuery {
-	ctx, err := app.CreateQueryContext(req.Height, req.Prove)
+func (app *BaseApp) handleQueryGRPC(ctx context.Context, handler queryTransportHandler, req abci.RequestQuery) abci.ResponseQuery {
+	queryCtx, err := app.CreateQueryContext(req.Height, req.Prove)
 	if err != nil {
 		return sdkerrors.QueryResult(err, app.trace)
 	}
 
-	res, err := handler(ctx, req)
+	res, err := handler(sdk.WrapExternalQueryContext(ctx, queryCtx.WithContext(ctx)), req)
 	if err != nil {
 		res = sdkerrors.QueryResult(gRPCErrorToSDKError(err), app.trace)
 		res.Height = req.Height
@@ -753,6 +792,12 @@ func gRPCErrorToSDKError(err error) error {
 	status, ok := grpcstatus.FromError(err)
 	if !ok {
 		return sdkerrors.Wrap(sdkerrors.ErrInvalidRequest, err.Error())
+	}
+	if status.Code() == codes.Aborted && status.Message() == sdkerrors.ErrBlockCommitPending.Error() {
+		return sdkerrors.ErrBlockCommitPending
+	}
+	if sdkerrors.IsQueryCapacityError(err) {
+		return sdkerrors.ErrQueryCapacity
 	}
 
 	switch status.Code() {

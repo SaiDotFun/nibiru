@@ -5,16 +5,18 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"strings"
 
 	"github.com/NibiruChain/nibiru/v2/bft/abci/example/kvstore"
 	rpchttp "github.com/NibiruChain/nibiru/v2/bft/rpc/client/http"
 	ctypes "github.com/NibiruChain/nibiru/v2/bft/rpc/core/types"
+	"github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/types"
 	rpctest "github.com/NibiruChain/nibiru/v2/bft/rpc/test"
 )
 
 func ExampleHTTP_simple() {
 	// Start a CometBFT node (and kvstore) in the background to test against
-	app := kvstore.NewApplication()
+	app := kvstore.NewInMemoryApplication()
 	node := rpctest.StartTendermint(app, rpctest.SuppressStdout, rpctest.RecreateConfig)
 	defer rpctest.StopTendermint(node)
 
@@ -28,7 +30,7 @@ func ExampleHTTP_simple() {
 	// Create a transaction
 	k := []byte("name")
 	v := []byte("satoshi")
-	tx := append(k, append([]byte("="), v...)...)
+	tx := append(k, append([]byte("="), v...)...) //nolint:gocritic // appendAssign
 
 	// Broadcast the transaction and wait for it to commit (rather use
 	// c.BroadcastTxSync though in production).
@@ -36,7 +38,7 @@ func ExampleHTTP_simple() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	if bres.CheckTx.IsErr() || bres.DeliverTx.IsErr() {
+	if bres.CheckTx.IsErr() || bres.TxResult.IsErr() {
 		log.Fatal("BroadcastTxCommit transaction failed")
 	}
 
@@ -67,7 +69,7 @@ func ExampleHTTP_simple() {
 
 func ExampleHTTP_batching() {
 	// Start a CometBFT node (and kvstore) in the background to test against
-	app := kvstore.NewApplication()
+	app := kvstore.NewInMemoryApplication()
 	node := rpctest.StartTendermint(app, rpctest.SuppressStdout, rpctest.RecreateConfig)
 
 	// Create our RPC client
@@ -82,11 +84,11 @@ func ExampleHTTP_batching() {
 	// Create our two transactions
 	k1 := []byte("firstName")
 	v1 := []byte("satoshi")
-	tx1 := append(k1, append([]byte("="), v1...)...)
+	tx1 := append(k1, append([]byte("="), v1...)...) //nolint:gocritic // appendAssign
 
 	k2 := []byte("lastName")
 	v2 := []byte("nakamoto")
-	tx2 := append(k2, append([]byte("="), v2...)...)
+	tx2 := append(k2, append([]byte("="), v2...)...) //nolint:gocritic // appendAssign
 
 	txs := [][]byte{tx1, tx2}
 
@@ -134,4 +136,62 @@ func ExampleHTTP_batching() {
 	// Output:
 	// firstName = satoshi
 	// lastName = nakamoto
+}
+
+// Test the maximum batch request size middleware.
+func ExampleHTTP_maxBatchSize() {
+	if err := exampleHTTPMaxBatchSize(); err != nil {
+		log.Fatal(err)
+	}
+
+	// Output:
+	// Max Request Batch Exceeded
+}
+
+func exampleHTTPMaxBatchSize() error {
+	// Start a CometBFT node (and kvstore) in the background to test against
+	app := kvstore.NewInMemoryApplication()
+	node := rpctest.StartTendermint(app, rpctest.RecreateConfig, rpctest.SuppressStdout, rpctest.MaxReqBatchSize)
+	defer rpctest.StopTendermint(node)
+
+	// Change the max_request_batch_size
+	node.Config().RPC.MaxRequestBatchSize = 2
+
+	// Create our RPC client
+	rpcAddr := rpctest.GetConfig().RPC.ListenAddress
+	c, err := rpchttp.New(rpcAddr, "/websocket")
+	if err != nil {
+		return err
+	}
+
+	// Create a new batch
+	batch := c.NewBatch()
+
+	for i := 1; i <= 5; i++ {
+		if _, err := batch.Health(context.Background()); err != nil {
+			return err
+		}
+	}
+
+	// Send the requests
+	results, err := batch.Send(context.Background())
+	if err != nil {
+		return err
+	}
+
+	// Each result in the returned list is the deserialized result of each
+	// respective status response
+	for _, result := range results {
+		rpcError, ok := result.(*types.RPCError)
+		if !ok {
+			return fmt.Errorf("invalid result type")
+		}
+		if !strings.Contains(rpcError.Data, "batch request exceeds maximum") {
+			fmt.Println("Error message does not contain 'Max Request Batch Exceeded'")
+		} else {
+			// The max request batch size rpcError has been returned
+			fmt.Println("Max Request Batch Exceeded")
+		}
+	}
+	return nil
 }

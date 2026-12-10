@@ -108,7 +108,7 @@ func NewBaseAppSuiteWithSnapshots(t *testing.T, cfg SnapshotsConfig, opts ...fun
 	keyCounter := 0
 
 	for height := int64(1); height <= int64(cfg.blocks); height++ {
-		suite.baseApp.BeginBlock(abci.RequestBeginBlock{Header: tmproto.Header{Height: height}})
+		suite.baseApp.BeginBlock(sdk.RequestBeginBlock{Header: tmproto.Header{Height: height}})
 
 		for txNum := 0; txNum < cfg.blockTxs; txNum++ {
 			msgs := []sdk.Msg{}
@@ -130,11 +130,11 @@ func NewBaseAppSuiteWithSnapshots(t *testing.T, cfg SnapshotsConfig, opts ...fun
 			txBytes, err := suite.txConfig.TxEncoder()(builder.GetTx())
 			require.NoError(t, err)
 
-			resp := suite.baseApp.DeliverTx(abci.RequestDeliverTx{Tx: txBytes})
+			resp := suite.baseApp.DeliverTx(sdk.RequestDeliverTx{Tx: txBytes})
 			require.True(t, resp.IsOK(), "%v", resp.String())
 		}
 
-		suite.baseApp.EndBlock(abci.RequestEndBlock{Height: height})
+		suite.baseApp.EndBlock(sdk.RequestEndBlock{Height: height})
 		suite.baseApp.Commit()
 
 		// wait for snapshot to be taken, since it happens asynchronously
@@ -172,9 +172,9 @@ func TestAnteHandlerGasMeter(t *testing.T) {
 	}
 	// set the beginBlocker to use some gas
 	beginBlockerOpt := func(bapp *baseapp.BaseApp) {
-		bapp.SetBeginBlocker(func(ctx sdk.Context, req abci.RequestBeginBlock) abci.ResponseBeginBlock {
+		bapp.SetBeginBlocker(func(ctx sdk.Context, req sdk.RequestBeginBlock) sdk.ResponseBeginBlock {
 			ctx.BlockGasMeter().ConsumeGas(1, "beginBlocker gas consumption")
-			return abci.ResponseBeginBlock{}
+			return sdk.ResponseBeginBlock{}
 		})
 	}
 
@@ -186,13 +186,13 @@ func TestAnteHandlerGasMeter(t *testing.T) {
 
 	// Run BeginBlock to consume some gas
 	header := tmproto.Header{Height: 1}
-	suite.baseApp.BeginBlock(abci.RequestBeginBlock{Header: header})
+	suite.baseApp.BeginBlock(sdk.RequestBeginBlock{Header: header})
 
 	// Run our first Tx (make sure the AnteHandler doesn't see gas consumed in BeginBlock
 	tx := newTxCounter(t, suite.txConfig, 0, 0)
 	txBytes, err := suite.txConfig.TxEncoder()(tx)
 	require.NoError(t, err)
-	suite.baseApp.DeliverTx(abci.RequestDeliverTx{Tx: txBytes})
+	suite.baseApp.DeliverTx(sdk.RequestDeliverTx{Tx: txBytes})
 }
 
 func TestLoadVersion(t *testing.T) {
@@ -216,13 +216,13 @@ func TestLoadVersion(t *testing.T) {
 
 	// execute a block, collect commit ID
 	header := tmproto.Header{Height: 1}
-	app.BeginBlock(abci.RequestBeginBlock{Header: header})
+	app.BeginBlock(sdk.RequestBeginBlock{Header: header})
 	res := app.Commit()
 	commitID1 := storetypes.CommitID{Version: 1, Hash: res.Data}
 
 	// execute a block, collect commit ID
 	header = tmproto.Header{Height: 2}
-	app.BeginBlock(abci.RequestBeginBlock{Header: header})
+	app.BeginBlock(sdk.RequestBeginBlock{Header: header})
 	res = app.Commit()
 	commitID2 := storetypes.CommitID{Version: 2, Hash: res.Data}
 
@@ -243,7 +243,7 @@ func TestLoadVersion(t *testing.T) {
 
 	testLoadVersionHelper(t, app, int64(1), commitID1)
 
-	app.BeginBlock(abci.RequestBeginBlock{Header: header})
+	app.BeginBlock(sdk.RequestBeginBlock{Header: header})
 	app.Commit()
 
 	testLoadVersionHelper(t, app, int64(2), commitID2)
@@ -327,7 +327,7 @@ func TestSetLoader(t *testing.T) {
 			require.Nil(t, err)
 
 			// "execute" one block
-			app.BeginBlock(abci.RequestBeginBlock{Header: tmproto.Header{Height: 2}})
+			app.BeginBlock(sdk.RequestBeginBlock{Header: tmproto.Header{Height: 2}})
 			res := app.Commit()
 			require.NotNil(t, res.Data)
 
@@ -374,7 +374,7 @@ func TestLoadVersionInvalid(t *testing.T) {
 	require.Error(t, err)
 
 	header := tmproto.Header{Height: 1}
-	app.BeginBlock(abci.RequestBeginBlock{Header: header})
+	app.BeginBlock(sdk.RequestBeginBlock{Header: header})
 	res := app.Commit()
 	commitID1 := storetypes.CommitID{Version: 1, Hash: res.Data}
 
@@ -476,7 +476,7 @@ func TestCustomRunTxPanicHandler(t *testing.T) {
 	})
 
 	header := tmproto.Header{Height: 1}
-	suite.baseApp.BeginBlock(abci.RequestBeginBlock{Header: header})
+	suite.baseApp.BeginBlock(sdk.RequestBeginBlock{Header: header})
 
 	suite.baseApp.AddRunTxRecoveryHandler(func(recoveryObj interface{}) error {
 		err, ok := recoveryObj.(error)
@@ -516,7 +516,7 @@ func TestBaseAppAnteHandler(t *testing.T) {
 	})
 
 	header := tmproto.Header{Height: suite.baseApp.LastBlockHeight() + 1}
-	suite.baseApp.BeginBlock(abci.RequestBeginBlock{Header: header})
+	suite.baseApp.BeginBlock(sdk.RequestBeginBlock{Header: header})
 
 	// execute a tx that will fail ante handler execution
 	//
@@ -528,7 +528,7 @@ func TestBaseAppAnteHandler(t *testing.T) {
 	txBytes, err := suite.txConfig.TxEncoder()(tx)
 	require.NoError(t, err)
 
-	res := suite.baseApp.DeliverTx(abci.RequestDeliverTx{Tx: txBytes})
+	res := suite.baseApp.DeliverTx(sdk.RequestDeliverTx{Tx: txBytes})
 	require.Empty(t, res.Events)
 	require.False(t, res.IsOK(), fmt.Sprintf("%v", res))
 
@@ -544,7 +544,7 @@ func TestBaseAppAnteHandler(t *testing.T) {
 	txBytes, err = suite.txConfig.TxEncoder()(tx)
 	require.NoError(t, err)
 
-	res = suite.baseApp.DeliverTx(abci.RequestDeliverTx{Tx: txBytes})
+	res = suite.baseApp.DeliverTx(sdk.RequestDeliverTx{Tx: txBytes})
 	require.NotEmpty(t, res.Events)
 	require.False(t, res.IsOK(), fmt.Sprintf("%v", res))
 
@@ -560,7 +560,7 @@ func TestBaseAppAnteHandler(t *testing.T) {
 	txBytes, err = suite.txConfig.TxEncoder()(tx)
 	require.NoError(t, err)
 
-	res = suite.baseApp.DeliverTx(abci.RequestDeliverTx{Tx: txBytes})
+	res = suite.baseApp.DeliverTx(sdk.RequestDeliverTx{Tx: txBytes})
 	require.NotEmpty(t, res.Events)
 	require.True(t, res.IsOK(), fmt.Sprintf("%v", res))
 
@@ -569,7 +569,7 @@ func TestBaseAppAnteHandler(t *testing.T) {
 	require.Equal(t, int64(2), getIntFromStore(t, store, anteKey))
 	require.Equal(t, int64(1), getIntFromStore(t, store, deliverKey))
 
-	suite.baseApp.EndBlock(abci.RequestEndBlock{})
+	suite.baseApp.EndBlock(sdk.RequestEndBlock{})
 	suite.baseApp.Commit()
 }
 
@@ -585,10 +585,10 @@ func TestABCI_CreateQueryContext(t *testing.T) {
 	name := t.Name()
 	app := baseapp.NewBaseApp(name, logger, db, nil)
 
-	app.BeginBlock(abci.RequestBeginBlock{Header: tmproto.Header{Height: 1}})
+	app.BeginBlock(sdk.RequestBeginBlock{Header: tmproto.Header{Height: 1}})
 	app.Commit()
 
-	app.BeginBlock(abci.RequestBeginBlock{Header: tmproto.Header{Height: 2}})
+	app.BeginBlock(sdk.RequestBeginBlock{Header: tmproto.Header{Height: 2}})
 	app.Commit()
 
 	testCases := []struct {
@@ -669,7 +669,7 @@ func TestLoadVersionPruning(t *testing.T) {
 	// Commit seven blocks, of which 7 (latest) is kept in addition to 6, 5
 	// (keep recent) and 3 (keep every).
 	for i := int64(1); i <= 7; i++ {
-		app.BeginBlock(abci.RequestBeginBlock{Header: tmproto.Header{Height: i}})
+		app.BeginBlock(sdk.RequestBeginBlock{Header: tmproto.Header{Height: i}})
 		res := app.Commit()
 		lastCommitID = storetypes.CommitID{Version: i, Hash: res.Data}
 	}

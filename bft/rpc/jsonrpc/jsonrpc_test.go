@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -29,19 +29,16 @@ import (
 
 // Client and Server should work over tcp or unix sockets
 const (
-	unixSocket = "/tmp/rpc_test.sock"
-	unixAddr   = "unix://" + unixSocket
-
 	websocketEndpoint = "/websocket/endpoint"
 
 	testVal = "acbd"
 )
 
-// tcpAddr is the address of the TCP test server. setup() listens on a free
-// port and sets it before any client uses it.
-var tcpAddr string
-
-var ctx = context.Background()
+var (
+	tcpAddr  string
+	unixAddr string
+	ctx      = context.Background()
+)
 
 type ResultEcho struct {
 	Value string `json:"value"`
@@ -73,27 +70,27 @@ var Routes = map[string]*server.RPCFunc{
 	"echo_default":    server.NewRPCFunc(EchoWithDefault, "arg", server.Cacheable("arg")),
 }
 
-func EchoResult(ctx *types.Context, v string) (*ResultEcho, error) {
+func EchoResult(_ *types.Context, v string) (*ResultEcho, error) {
 	return &ResultEcho{v}, nil
 }
 
-func EchoWSResult(ctx *types.Context, v string) (*ResultEcho, error) {
+func EchoWSResult(_ *types.Context, v string) (*ResultEcho, error) {
 	return &ResultEcho{v}, nil
 }
 
-func EchoIntResult(ctx *types.Context, v int) (*ResultEchoInt, error) {
+func EchoIntResult(_ *types.Context, v int) (*ResultEchoInt, error) {
 	return &ResultEchoInt{v}, nil
 }
 
-func EchoBytesResult(ctx *types.Context, v []byte) (*ResultEchoBytes, error) {
+func EchoBytesResult(_ *types.Context, v []byte) (*ResultEchoBytes, error) {
 	return &ResultEchoBytes{v}, nil
 }
 
-func EchoDataBytesResult(ctx *types.Context, v cmtbytes.HexBytes) (*ResultEchoDataBytes, error) {
+func EchoDataBytesResult(_ *types.Context, v cmtbytes.HexBytes) (*ResultEchoDataBytes, error) {
 	return &ResultEchoDataBytes{v}, nil
 }
 
-func EchoWithDefault(ctx *types.Context, v *int) (*ResultEchoWithDefault, error) {
+func EchoWithDefault(_ *types.Context, v *int) (*ResultEchoWithDefault, error) {
 	val := -1
 	if v != nil {
 		val = *v
@@ -102,17 +99,27 @@ func EchoWithDefault(ctx *types.Context, v *int) (*ResultEchoWithDefault, error)
 }
 
 func TestMain(m *testing.M) {
+	socketDir, err := os.MkdirTemp("", "bft-jsonrpc-")
+	if err != nil {
+		panic(err)
+	}
+	unixAddr = "unix://" + filepath.Join(socketDir, "rpc.sock")
+
 	setup()
 	code := m.Run()
+	if err := os.RemoveAll(socketDir); err != nil {
+		panic(err)
+	}
 	os.Exit(code)
 }
 
 var colorFn = func(keyvals ...interface{}) term.FgBgColor {
 	for i := 0; i < len(keyvals)-1; i += 2 {
 		if keyvals[i] == "socket" {
-			if keyvals[i+1] == "tcp" {
+			switch keyvals[i+1] {
+			case "tcp":
 				return term.FgBgColor{Fg: term.DarkBlue}
-			} else if keyvals[i+1] == "unix" {
+			case "unix":
 				return term.FgBgColor{Fg: term.DarkCyan}
 			}
 		}
@@ -124,15 +131,6 @@ var colorFn = func(keyvals ...interface{}) term.FgBgColor {
 func setup() {
 	logger := log.NewTMLoggerWithColorFn(log.NewSyncWriter(os.Stdout), colorFn)
 
-	cmd := exec.Command("rm", "-f", unixSocket)
-	err := cmd.Start()
-	if err != nil {
-		panic(err)
-	}
-	if err = cmd.Wait(); err != nil {
-		panic(err)
-	}
-
 	tcpLogger := logger.With("socket", "tcp")
 	mux := http.NewServeMux()
 	server.RegisterRPCFuncs(mux, Routes, tcpLogger)
@@ -140,7 +138,7 @@ func setup() {
 	wm.SetLogger(tcpLogger)
 	mux.HandleFunc(websocketEndpoint, wm.WebsocketHandler)
 	config := server.DefaultConfig()
-	listener1, err := server.Listen("tcp://127.0.0.1:0", config)
+	listener1, err := server.Listen("tcp://127.0.0.1:0", config.MaxOpenConnections)
 	if err != nil {
 		panic(err)
 	}
@@ -157,7 +155,7 @@ func setup() {
 	wm = server.NewWebsocketManager(Routes)
 	wm.SetLogger(unixLogger)
 	mux2.HandleFunc(websocketEndpoint, wm.WebsocketHandler)
-	listener2, err := server.Listen(unixAddr, config)
+	listener2, err := server.Listen(unixAddr, config.MaxOpenConnections)
 	if err != nil {
 		panic(err)
 	}

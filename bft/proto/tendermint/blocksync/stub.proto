@@ -7,13 +7,14 @@ option go_package = "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/block
 
 // SigCountMessage is a stripped down view of Message used by the blocksync
 // MsgBytesFilter for validation before unmarshalling the full BlockResponse
-// Message. It reads the block height and counts the last commit's signatures.
+// Message. It reads the block height and counts commit and extended commit signatures.
 message SigCountMessage {
   SigCountBlockResponse block_response = 3;
 }
 
 message SigCountBlockResponse {
   SigCountBlock block = 1;
+  SigCountExtendedCommit ext_commit = 2;
 }
 
 message SigCountBlock {
@@ -27,6 +28,13 @@ message SigCountHeader {
 
 message SigCountCommit {
   repeated bytes signatures = 4 [
+    (gogoproto.customtype) = "NoSig",
+    (gogoproto.nullable) = false
+  ];
+}
+
+message SigCountExtendedCommit {
+  repeated bytes extended_signatures = 4 [
     (gogoproto.customtype) = "NoSig",
     (gogoproto.nullable) = false
   ];

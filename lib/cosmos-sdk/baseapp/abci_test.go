@@ -83,11 +83,11 @@ func TestABCI_KeyedMempoolCleanup(t *testing.T) {
 		}
 		suite := NewBaseAppSuite(t, baseapp.SetMempool(pool), anteOpt)
 		suite.baseApp.InitChain(abci.RequestInitChain{ConsensusParams: &tmproto.ConsensusParams{}})
-		suite.baseApp.BeginBlock(abci.RequestBeginBlock{Header: tmproto.Header{Height: 1}})
+		suite.baseApp.BeginBlock(sdk.RequestBeginBlock{Header: tmproto.Header{Height: 1}})
 		txBytes, err := suite.txConfig.TxEncoder()(newTxCounter(t, suite.txConfig, 0, 1))
 		require.NoError(t, err)
 
-		response := suite.baseApp.DeliverTx(abci.RequestDeliverTx{Tx: txBytes})
+		response := suite.baseApp.DeliverTx(sdk.RequestDeliverTx{Tx: txBytes})
 		require.True(t, response.IsErr())
 		require.Equal(t, []cmttypes.TxKey{cmttypes.Tx(txBytes).Key()}, pool.removed)
 	})
@@ -184,7 +184,7 @@ func TestABCI_InitChain(t *testing.T) {
 
 	// commit and ensure we can still query
 	header := tmproto.Header{Height: app.LastBlockHeight() + 1}
-	app.BeginBlock(abci.RequestBeginBlock{Header: header})
+	app.BeginBlock(sdk.RequestBeginBlock{Header: header})
 	app.Commit()
 
 	res = app.Query(query)
@@ -220,14 +220,14 @@ func TestABCI_BeginBlock_WithInitialHeight(t *testing.T) {
 	)
 
 	require.PanicsWithError(t, "invalid height: 4; expected: 3", func() {
-		app.BeginBlock(abci.RequestBeginBlock{
+		app.BeginBlock(sdk.RequestBeginBlock{
 			Header: tmproto.Header{
 				Height: 4,
 			},
 		})
 	})
 
-	app.BeginBlock(abci.RequestBeginBlock{
+	app.BeginBlock(sdk.RequestBeginBlock{
 		Header: tmproto.Header{
 			Height: 3,
 		},
@@ -263,7 +263,7 @@ func TestABCI_GRPCQuery(t *testing.T) {
 	require.Contains(t, resQuery.Log, "TestABCI_GRPCQuery is not ready; please wait for first block")
 
 	header := tmproto.Header{Height: suite.baseApp.LastBlockHeight() + 1}
-	suite.baseApp.BeginBlock(abci.RequestBeginBlock{Header: header})
+	suite.baseApp.BeginBlock(sdk.RequestBeginBlock{Header: header})
 	suite.baseApp.Commit()
 
 	reqQuery := abci.RequestQuery{
@@ -648,8 +648,8 @@ func TestABCI_EndBlock(t *testing.T) {
 		ConsensusParams: cp,
 	})
 
-	app.SetEndBlocker(func(ctx sdk.Context, req abci.RequestEndBlock) abci.ResponseEndBlock {
-		return abci.ResponseEndBlock{
+	app.SetEndBlocker(func(ctx sdk.Context, req sdk.RequestEndBlock) sdk.ResponseEndBlock {
+		return sdk.ResponseEndBlock{
 			ValidatorUpdates: []abci.ValidatorUpdate{
 				{Power: 100},
 			},
@@ -657,7 +657,7 @@ func TestABCI_EndBlock(t *testing.T) {
 	})
 	app.Seal()
 
-	res := app.EndBlock(abci.RequestEndBlock{})
+	res := app.EndBlock(sdk.RequestEndBlock{})
 	require.Len(t, res.GetValidatorUpdates(), 1)
 	require.Equal(t, int64(100), res.GetValidatorUpdates()[0].Power)
 	require.Equal(t, cp.Block.MaxGas, res.ConsensusParamUpdates.Block.MaxGas)
@@ -697,12 +697,12 @@ func TestABCI_CheckTx(t *testing.T) {
 
 	// if a block is committed, CheckTx state should be reset
 	header := tmproto.Header{Height: 1}
-	suite.baseApp.BeginBlock(abci.RequestBeginBlock{Header: header, Hash: []byte("hash")})
+	suite.baseApp.BeginBlock(sdk.RequestBeginBlock{Header: header, Hash: []byte("hash")})
 
 	require.NotNil(t, getCheckStateCtx(suite.baseApp).BlockGasMeter(), "block gas meter should have been set to checkState")
 	require.NotEmpty(t, getCheckStateCtx(suite.baseApp).HeaderHash())
 
-	suite.baseApp.EndBlock(abci.RequestEndBlock{})
+	suite.baseApp.EndBlock(sdk.RequestEndBlock{})
 	suite.baseApp.Commit()
 
 	checkStateStore = getCheckStateCtx(suite.baseApp).KVStore(capKey1)
@@ -727,7 +727,7 @@ func TestABCI_DeliverTx(t *testing.T) {
 
 	for blockN := 0; blockN < nBlocks; blockN++ {
 		header := tmproto.Header{Height: int64(blockN) + 1}
-		suite.baseApp.BeginBlock(abci.RequestBeginBlock{Header: header})
+		suite.baseApp.BeginBlock(sdk.RequestBeginBlock{Header: header})
 
 		for i := 0; i < txPerHeight; i++ {
 			counter := int64(blockN*txPerHeight + i)
@@ -736,7 +736,7 @@ func TestABCI_DeliverTx(t *testing.T) {
 			txBytes, err := suite.txConfig.TxEncoder()(tx)
 			require.NoError(t, err)
 
-			res := suite.baseApp.DeliverTx(abci.RequestDeliverTx{Tx: txBytes})
+			res := suite.baseApp.DeliverTx(sdk.RequestDeliverTx{Tx: txBytes})
 			require.True(t, res.IsOK(), fmt.Sprintf("%v", res))
 
 			events := res.GetEvents()
@@ -745,7 +745,7 @@ func TestABCI_DeliverTx(t *testing.T) {
 			require.Equal(t, sdk.MarkEventsToIndex(counterEvent(sdk.EventTypeMessage, counter).ToABCIEvents(), map[string]struct{}{})[0], events[2], "msg handler update counter event")
 		}
 
-		suite.baseApp.EndBlock(abci.RequestEndBlock{})
+		suite.baseApp.EndBlock(sdk.RequestEndBlock{})
 		suite.baseApp.Commit()
 	}
 }
@@ -768,13 +768,13 @@ func TestABCI_DeliverTx_MultiMsg(t *testing.T) {
 	// run a multi-msg tx
 	// with all msgs the same route
 	header := tmproto.Header{Height: 1}
-	suite.baseApp.BeginBlock(abci.RequestBeginBlock{Header: header})
+	suite.baseApp.BeginBlock(sdk.RequestBeginBlock{Header: header})
 
 	tx := newTxCounter(t, suite.txConfig, 0, 0, 1, 2)
 	txBytes, err := suite.txConfig.TxEncoder()(tx)
 	require.NoError(t, err)
 
-	res := suite.baseApp.DeliverTx(abci.RequestDeliverTx{Tx: txBytes})
+	res := suite.baseApp.DeliverTx(sdk.RequestDeliverTx{Tx: txBytes})
 	require.True(t, res.IsOK(), fmt.Sprintf("%v", res))
 
 	store := getDeliverStateCtx(suite.baseApp).KVStore(capKey1)
@@ -802,7 +802,7 @@ func TestABCI_DeliverTx_MultiMsg(t *testing.T) {
 	txBytes, err = suite.txConfig.TxEncoder()(builder.GetTx())
 	require.NoError(t, err)
 
-	res = suite.baseApp.DeliverTx(abci.RequestDeliverTx{Tx: txBytes})
+	res = suite.baseApp.DeliverTx(sdk.RequestDeliverTx{Tx: txBytes})
 	require.True(t, res.IsOK(), fmt.Sprintf("%v", res))
 
 	store = getDeliverStateCtx(suite.baseApp).KVStore(capKey1)
@@ -840,7 +840,7 @@ func TestABCI_Query_SimulateTx(t *testing.T) {
 	for blockN := 0; blockN < nBlocks; blockN++ {
 		count := int64(blockN + 1)
 		header := tmproto.Header{Height: count}
-		suite.baseApp.BeginBlock(abci.RequestBeginBlock{Header: header})
+		suite.baseApp.BeginBlock(sdk.RequestBeginBlock{Header: header})
 
 		tx := newTxCounter(t, suite.txConfig, count, count)
 
@@ -875,7 +875,7 @@ func TestABCI_Query_SimulateTx(t *testing.T) {
 		require.Equal(t, result.Events, simRes.Result.Events)
 		require.True(t, bytes.Equal(result.Data, simRes.Result.Data))
 
-		suite.baseApp.EndBlock(abci.RequestEndBlock{})
+		suite.baseApp.EndBlock(sdk.RequestEndBlock{})
 		suite.baseApp.Commit()
 	}
 }
@@ -895,7 +895,7 @@ func TestABCI_InvalidTransaction(t *testing.T) {
 	})
 
 	header := tmproto.Header{Height: 1}
-	suite.baseApp.BeginBlock(abci.RequestBeginBlock{Header: header})
+	suite.baseApp.BeginBlock(sdk.RequestBeginBlock{Header: header})
 
 	// transaction with no messages
 	{
@@ -979,7 +979,7 @@ func TestABCI_InvalidTransaction(t *testing.T) {
 		txBytes, err := suite.txConfig.TxEncoder()(tx)
 		require.NoError(t, err)
 
-		res := suite.baseApp.DeliverTx(abci.RequestDeliverTx{Tx: txBytes})
+		res := suite.baseApp.DeliverTx(sdk.RequestDeliverTx{Tx: txBytes})
 		require.EqualValues(t, sdkerrors.ErrTxDecode.ABCICode(), res.Code)
 		require.EqualValues(t, sdkerrors.ErrTxDecode.Codespace(), res.Codespace)
 	}
@@ -1021,7 +1021,7 @@ func TestABCI_TxGasLimits(t *testing.T) {
 	})
 
 	header := tmproto.Header{Height: 1}
-	suite.baseApp.BeginBlock(abci.RequestBeginBlock{Header: header})
+	suite.baseApp.BeginBlock(sdk.RequestBeginBlock{Header: header})
 
 	testCases := []struct {
 		tx      signing.Tx
@@ -1104,7 +1104,7 @@ func TestABCI_MaxBlockGasLimits(t *testing.T) {
 	})
 
 	header := tmproto.Header{Height: 1}
-	suite.baseApp.BeginBlock(abci.RequestBeginBlock{Header: header})
+	suite.baseApp.BeginBlock(sdk.RequestBeginBlock{Header: header})
 
 	testCases := []struct {
 		tx                signing.Tx
@@ -1130,7 +1130,7 @@ func TestABCI_MaxBlockGasLimits(t *testing.T) {
 
 		// reset the block gas
 		header := tmproto.Header{Height: suite.baseApp.LastBlockHeight() + 1}
-		suite.baseApp.BeginBlock(abci.RequestBeginBlock{Header: header})
+		suite.baseApp.BeginBlock(sdk.RequestBeginBlock{Header: header})
 
 		// execute the transaction multiple times
 		for j := 0; j < tc.numDelivers; j++ {
@@ -1203,14 +1203,14 @@ func TestABCI_GasConsumptionBadTx(t *testing.T) {
 	})
 
 	header := tmproto.Header{Height: suite.baseApp.LastBlockHeight() + 1}
-	suite.baseApp.BeginBlock(abci.RequestBeginBlock{Header: header})
+	suite.baseApp.BeginBlock(sdk.RequestBeginBlock{Header: header})
 
 	tx := newTxCounter(t, suite.txConfig, 5, 0)
 	tx = setFailOnAnte(t, suite.txConfig, tx, true)
 	txBytes, err := suite.txConfig.TxEncoder()(tx)
 	require.NoError(t, err)
 
-	res := suite.baseApp.DeliverTx(abci.RequestDeliverTx{Tx: txBytes})
+	res := suite.baseApp.DeliverTx(sdk.RequestDeliverTx{Tx: txBytes})
 	require.False(t, res.IsOK(), fmt.Sprintf("%v", res))
 
 	// require next tx to fail due to black gas limit
@@ -1218,7 +1218,7 @@ func TestABCI_GasConsumptionBadTx(t *testing.T) {
 	txBytes, err = suite.txConfig.TxEncoder()(tx)
 	require.NoError(t, err)
 
-	res = suite.baseApp.DeliverTx(abci.RequestDeliverTx{Tx: txBytes})
+	res = suite.baseApp.DeliverTx(sdk.RequestDeliverTx{Tx: txBytes})
 	require.False(t, res.IsOK(), fmt.Sprintf("%v", res))
 }
 
@@ -1262,7 +1262,7 @@ func TestABCI_Query(t *testing.T) {
 
 	// query is still empty after a DeliverTx before we commit
 	header := tmproto.Header{Height: suite.baseApp.LastBlockHeight() + 1}
-	suite.baseApp.BeginBlock(abci.RequestBeginBlock{Header: header})
+	suite.baseApp.BeginBlock(sdk.RequestBeginBlock{Header: header})
 
 	_, resTx, err = suite.baseApp.SimDeliver(suite.txConfig.TxEncoder(), tx)
 	require.NoError(t, err)
@@ -1439,11 +1439,11 @@ func TestABCI_Proposal_HappyPath(t *testing.T) {
 	resProcessProposal := suite.baseApp.ProcessProposal(reqProcessProposal)
 	require.Equal(t, abci.ResponseProcessProposal_ACCEPT, resProcessProposal.Status)
 
-	suite.baseApp.BeginBlock(abci.RequestBeginBlock{
+	suite.baseApp.BeginBlock(sdk.RequestBeginBlock{
 		Header: tmproto.Header{Height: suite.baseApp.LastBlockHeight() + 1},
 	})
 
-	res := suite.baseApp.DeliverTx(abci.RequestDeliverTx{Tx: txBytes})
+	res := suite.baseApp.DeliverTx(sdk.RequestDeliverTx{Tx: txBytes})
 	require.Equal(t, 1, pool.CountTx())
 
 	require.NotEmpty(t, res.Events)
@@ -1492,7 +1492,7 @@ func TestABCI_Proposal_Read_State_PrepareProposal(t *testing.T) {
 	resProcessProposal := suite.baseApp.ProcessProposal(reqProcessProposal)
 	require.Equal(t, abci.ResponseProcessProposal_ACCEPT, resProcessProposal.Status)
 
-	suite.baseApp.BeginBlock(abci.RequestBeginBlock{
+	suite.baseApp.BeginBlock(sdk.RequestBeginBlock{
 		Header: tmproto.Header{Height: suite.baseApp.LastBlockHeight() + 1},
 	})
 }
@@ -1756,7 +1756,7 @@ func TestABCI_Proposal_Reset_State_Between_Calls(t *testing.T) {
 		require.Equal(t, abci.ResponseProcessProposal_ACCEPT, resProcessProposal.Status)
 	}
 
-	suite.baseApp.BeginBlock(abci.RequestBeginBlock{
+	suite.baseApp.BeginBlock(sdk.RequestBeginBlock{
 		Header: tmproto.Header{Height: suite.baseApp.LastBlockHeight() + 1},
 	})
 }

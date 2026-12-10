@@ -13,6 +13,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/crypto/ed25519"
 	cryptoenc "github.com/NibiruChain/nibiru/v2/bft/crypto/encoding"
 	"github.com/NibiruChain/nibiru/v2/bft/crypto/tmhash"
+	"github.com/NibiruChain/nibiru/v2/bft/internal/test"
 	cmtrand "github.com/NibiruChain/nibiru/v2/bft/libs/rand"
 	"github.com/NibiruChain/nibiru/v2/bft/privval"
 	cmtproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
@@ -117,7 +118,7 @@ func makeEvidences(
 func TestBroadcastEvidence_DuplicateVoteEvidence(t *testing.T) {
 	var (
 		config  = rpctest.GetConfig()
-		chainID = config.ChainID()
+		chainID = test.DefaultTestChainID
 		pv      = privval.LoadOrGenFilePV(config.PrivValidatorKeyFile(), config.PrivValidatorStateFile())
 	)
 

@@ -41,7 +41,7 @@ type (
 	// The interface defines the necessary contracts to be implemented in order
 	// to fully bootstrap and start an application.
 	Application interface {
-		abci.Application
+		ABCIServer() abci.Application
 
 		RegisterAPIRoutes(*api.Server, config.APIConfig)
 

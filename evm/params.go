@@ -30,6 +30,8 @@ const (
 	// WasmPluginNameXOracle identifies the Wasm adapter backing the legacy
 	// oracle precompile at 0x0000000000000000000000000000000000000801.
 	WasmPluginNameXOracle = "x-oracle"
+
+	WasmPluginNameWasm20Registry = "wasm-20-registry"
 )
 
 // DefaultParams returns default evm parameters

@@ -66,6 +66,10 @@ func (ms multiStore) LastCommitID() storetypes.CommitID {
 	panic("not implemented")
 }
 
+func (ms multiStore) WorkingHash() []byte {
+	panic("not implemented")
+}
+
 func (ms multiStore) SetPruning(opts pruningtypes.PruningOptions) {
 	panic("not implemented")
 }

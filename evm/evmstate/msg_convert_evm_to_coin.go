@@ -9,7 +9,6 @@ import (
 	sdkmath "cosmossdk.io/math"
 	gethcommon "github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
-	"github.com/ethereum/go-ethereum/core/tracing"
 	gethcore "github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/holiman/uint256"
@@ -283,8 +282,12 @@ func (k Keeper) convertEvmToCoinForWNIBI(
 		err = fmt.Errorf("sender has insufficient funds in NIBI { balance: %s, transfer amount: %s }", bal, withdrawWei)
 		return
 	}
-	sdb.SubBalance(sender.Eth, withdrawWei, tracing.BalanceChangeTransfer)
-	sdb.AddBalance(eth.NibiruAddrToEthAddr(toAddrBech32), withdrawWei, tracing.BalanceChangeTransfer)
+	if !sender.Bech32.Equals(toAddrBech32) {
+		if err := k.Bank.SubWei(sdb.Ctx(), sender.Bech32, withdrawWei); err != nil {
+			return nil, err
+		}
+		k.Bank.AddWei(sdb.Ctx(), toAddrBech32, withdrawWei)
+	}
 
 	_ = sdb.Ctx().EventManager().EmitTypedEvent(&evm.EventConvertEvmToCoin{
 		Sender:               sender.Bech32.String(),

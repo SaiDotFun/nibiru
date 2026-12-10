@@ -2,9 +2,12 @@ package client
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -13,11 +16,72 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
+	"github.com/NibiruChain/nibiru/v2/bft/libs/service"
 	cmtsync "github.com/NibiruChain/nibiru/v2/bft/libs/sync"
 	types "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/types"
 )
 
 var wsCallTimeout = 5 * time.Second
+
+func TestWSClientSecureWebSocketURLUsesTLS(t *testing.T) {
+	server := httptest.NewTLSServer(&myHandler{})
+	defer server.Close()
+	node := "wss" + strings.TrimPrefix(server.URL, "https")
+	client, err := NewWS(node, "/websocket", InitialDialContext(t.Context()))
+	require.NoError(t, err)
+	if err = client.Start(); err == nil {
+		require.NoError(t, client.Stop())
+	} else {
+		// The test certificate may be untrusted, but the client must reach TLS.
+		var verifyErr *tls.CertificateVerificationError
+		require.ErrorAs(t, err, &verifyErr)
+	}
+}
+
+func TestWSClientShutdownWithPendingReconnect(t *testing.T) {
+	base := service.NewBaseService(nil, "test", &service.BaseService{})
+	client := &WSClient{BaseService: *base, reconnectAfter: make(chan error, 1)}
+	require.NoError(t, client.BaseService.Start())
+	first := errors.New("read failed")
+	client.requestReconnect(first)
+	require.NoError(t, client.BaseService.Stop())
+	done := make(chan struct{})
+	go func() {
+		client.requestReconnect(errors.New("write failed"))
+		close(done)
+	}()
+	select {
+	case <-done:
+		require.ErrorIs(t, <-client.reconnectAfter, first)
+	case <-time.After(time.Second):
+		t.Fatal("write failure blocked shutdown")
+	}
+}
+
+func TestWSClientPongsKeepIdleConnectionOpen(t *testing.T) {
+	server := httptest.NewServer(&myHandler{})
+	defer server.Close()
+	const readWait = 300 * time.Millisecond
+	client, err := NewWS(server.URL, "/websocket", ReadWait(readWait),
+		PingPeriod(25*time.Millisecond), DisableReconnect())
+	require.NoError(t, err)
+	require.NoError(t, client.Start())
+	defer client.Stop()
+
+	select {
+	case <-client.Quit():
+		t.Fatal("idle WebSocket closed despite receiving pongs")
+	case <-time.After(2 * readWait):
+	}
+	call(t, "still_connected", client)
+	select {
+	case response, ok := <-client.ResponsesCh:
+		require.True(t, ok)
+		require.Nil(t, response.Error)
+	case <-time.After(readWait):
+		t.Fatal("idle WebSocket did not respond")
+	}
+}
 
 type myHandler struct {
 	closeConnAfterRead bool

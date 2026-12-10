@@ -194,11 +194,11 @@ func TestUpgradeContractStateSurvivesAppRestart(t *testing.T) {
 		Name: "after-restart", Time: ctx.BlockTime().Add(time.Hour),
 	}))
 	want := upgradeContractRecords(t, chain, ctx)
-	chain.EndBlock(abci.RequestEndBlock{Height: ctx.BlockHeight()})
+	chain.EndBlock(sdk.RequestEndBlock{Height: ctx.BlockHeight()})
 	chain.Commit()
 	header := cmtproto.Header{Height: chain.LastBlockHeight() + 1, Time: ctx.BlockTime().Add(time.Second)}
 	restarted := app.NewNibiruApp(log.NewNopLogger(), db, nil, true, sims.EmptyAppOptions{})
-	restarted.BeginBlock(abci.RequestBeginBlock{Header: header})
+	restarted.BeginBlock(sdk.RequestBeginBlock{Header: header})
 	restartedCtx := restarted.NewContext(false, header)
 	require.Equal(t, want, upgradeContractRecords(t, restarted, restartedCtx))
 	require.Equal(t, uint64(99), restarted.UpgradeKeeper.GetModuleVersionMap(restartedCtx)["restart-marker"])
@@ -299,13 +299,13 @@ func TestUpgrade2_23RecognizesTestnetHistory(t *testing.T) {
 	chain.UpgradeKeeper.SetDowngradeVerified(false)
 	ctx = ctx.WithBlockHeight(21)
 	require.NotPanics(t, func() {
-		chain.BeginBlocker(ctx, abci.RequestBeginBlock{Header: ctx.BlockHeader()})
+		chain.BeginBlocker(ctx, sdk.RequestBeginBlock{Header: ctx.BlockHeader()})
 	})
 	require.Equal(t, int64(20), chain.UpgradeKeeper.GetDoneHeight(ctx, "v2.22.0"))
 
 	require.NoError(t, chain.UpgradeKeeper.ScheduleUpgrade(ctx, upgradetypes.Plan{Name: "v2.23.0", Height: 22}))
 	ctx = ctx.WithBlockHeight(22)
-	response := chain.BeginBlocker(ctx, abci.RequestBeginBlock{Header: ctx.BlockHeader()})
+	response := chain.BeginBlocker(ctx, sdk.RequestBeginBlock{Header: ctx.BlockHeader()})
 	report, err := upgrades.ReconstructUSDCMigration(response.Events)
 	require.NoError(t, err)
 	require.Equal(t, "skipped", report.Status, "no USDC holder registry was predeployed")

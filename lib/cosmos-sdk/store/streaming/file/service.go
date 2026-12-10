@@ -12,6 +12,7 @@ import (
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
+	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
@@ -100,8 +101,18 @@ func (fss *StreamingService) Listeners() map[types.StoreKey][]types.WriteListene
 // BeginBlock request, response and the current block number. Note, these are
 // not written to file until ListenCommit is executed and outputMetadata is set,
 // after which it will be reset again on the next block.
-func (fss *StreamingService) ListenBeginBlock(ctx context.Context, req abci.RequestBeginBlock, res abci.ResponseBeginBlock) error {
-	fss.blockMetadata.RequestBeginBlock = &req
+func (fss *StreamingService) ListenBeginBlock(ctx context.Context, req sdk.RequestBeginBlock, res sdk.ResponseBeginBlock) error {
+	votes := make([]types.StreamBeginBlockRequest_CommitInfo_VoteInfo, len(req.LastCommitInfo.Votes))
+	for i, vote := range req.LastCommitInfo.Votes {
+		votes[i] = types.StreamBeginBlockRequest_CommitInfo_VoteInfo{
+			Validator:       vote.Validator,
+			SignedLastBlock: vote.BlockIdFlag == tmproto.BlockIDFlagCommit || vote.BlockIdFlag == tmproto.BlockIDFlagNil,
+		}
+	}
+	fss.blockMetadata.RequestBeginBlock = &types.StreamBeginBlockRequest{
+		Hash: req.Hash, Header: req.Header, ByzantineValidators: req.ByzantineValidators,
+		LastCommitInfo: types.StreamBeginBlockRequest_CommitInfo{Round: req.LastCommitInfo.Round, Votes: votes},
+	}
 	fss.blockMetadata.ResponseBeginBlock = &res
 	fss.currentBlockNumber = req.Header.Height
 	return nil
@@ -111,7 +122,7 @@ func (fss *StreamingService) ListenBeginBlock(ctx context.Context, req abci.Requ
 // DeliverTx request and response to a list of DeliverTxs objects. Note, these
 // are not written to file until ListenCommit is executed and outputMetadata is
 // set, after which it will be reset again on the next block.
-func (fss *StreamingService) ListenDeliverTx(ctx context.Context, req abci.RequestDeliverTx, res abci.ResponseDeliverTx) error {
+func (fss *StreamingService) ListenDeliverTx(ctx context.Context, req sdk.RequestDeliverTx, res abci.ExecTxResult) error {
 	fss.blockMetadata.DeliverTxs = append(fss.blockMetadata.DeliverTxs, &types.BlockMetadata_DeliverTx{
 		Request:  &req,
 		Response: &res,
@@ -124,7 +135,7 @@ func (fss *StreamingService) ListenDeliverTx(ctx context.Context, req abci.Reque
 // EndBlock request, response and the current block number. Note, these are
 // not written to file until ListenCommit is executed and outputMetadata is set,
 // after which it will be reset again on the next block.
-func (fss *StreamingService) ListenEndBlock(ctx context.Context, req abci.RequestEndBlock, res abci.ResponseEndBlock) error {
+func (fss *StreamingService) ListenEndBlock(ctx context.Context, req sdk.RequestEndBlock, res sdk.ResponseEndBlock) error {
 	fss.blockMetadata.RequestEndBlock = &req
 	fss.blockMetadata.ResponseEndBlock = &res
 	return nil
@@ -133,7 +144,7 @@ func (fss *StreamingService) ListenEndBlock(ctx context.Context, req abci.Reques
 // ListenCommit satisfies the ABCIListener interface. It is executed during the
 // ABCI Commit request and is responsible for writing all staged data to files.
 // It will only return a non-nil error when stopNodeOnErr is set.
-func (fss *StreamingService) ListenCommit(ctx context.Context, res abci.ResponseCommit) error {
+func (fss *StreamingService) ListenCommit(ctx context.Context, res sdk.ResponseCommit) error {
 	if err := fss.doListenCommit(ctx, res); err != nil {
 		fss.logger.Error("Listen commit failed", "height", fss.currentBlockNumber, "err", err)
 		if fss.stopNodeOnErr {
@@ -144,7 +155,7 @@ func (fss *StreamingService) ListenCommit(ctx context.Context, res abci.Response
 	return nil
 }
 
-func (fss *StreamingService) doListenCommit(ctx context.Context, res abci.ResponseCommit) (err error) {
+func (fss *StreamingService) doListenCommit(ctx context.Context, res sdk.ResponseCommit) (err error) {
 	fss.blockMetadata.ResponseCommit = &res
 
 	// Write to target files, the file size is written at the beginning, which can

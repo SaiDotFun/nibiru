@@ -124,10 +124,11 @@ func TestProtoConversion(t *testing.T) {
 	require.Nil(t, params.MinBlockCommitDurationMs)
 	require.Equal(t, int64(48*time.Hour), params.Evidence.MaxAgeDurationNs)
 
-	// The version comes from the caller, never from the contract.
+	// The caller supplies Version. The contract does not manage ABCI settings.
 	version := &cmtproto.VersionParams{App: 7}
 	want := pb
 	want.Version = version
+	want.Abci = nil
 	require.Equal(t, want, params.ToProto(version))
 
 	_, ok := params.MinBlockCommitDuration()

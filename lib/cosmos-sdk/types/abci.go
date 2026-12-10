@@ -2,7 +2,18 @@ package types
 
 import (
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
+	bftstate "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/state"
+	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 )
+
+// These SDK phase types describe internal execution and file streaming. The
+// node calls FinalizeBlock once per decided block.
+type RequestBeginBlock = storetypes.RequestBeginBlock
+type RequestDeliverTx = storetypes.RequestDeliverTx
+type RequestEndBlock = storetypes.RequestEndBlock
+type ResponseBeginBlock = bftstate.ResponseBeginBlock
+type ResponseEndBlock = bftstate.ResponseEndBlock
+type ResponseCommit = storetypes.ResponseCommit
 
 // InitChainer initializes application state at genesis
 type InitChainer func(ctx Context, req abci.RequestInitChain) abci.ResponseInitChain
@@ -11,13 +22,13 @@ type InitChainer func(ctx Context, req abci.RequestInitChain) abci.ResponseInitC
 //
 // Note: applications which set create_empty_blocks=false will not have regular block timing and should use
 // e.g. BFT timestamps rather than block height for any periodic BeginBlock logic
-type BeginBlocker func(ctx Context, req abci.RequestBeginBlock) abci.ResponseBeginBlock
+type BeginBlocker func(ctx Context, req RequestBeginBlock) ResponseBeginBlock
 
 // EndBlocker runs code after the transactions in a block and return updates to the validator set
 //
 // Note: applications which set create_empty_blocks=false will not have regular block timing and should use
 // e.g. BFT timestamps rather than block height for any periodic EndBlock logic
-type EndBlocker func(ctx Context, req abci.RequestEndBlock) abci.ResponseEndBlock
+type EndBlocker func(ctx Context, req RequestEndBlock) ResponseEndBlock
 
 // PeerFilter responds to p2p filtering queries from Tendermint
 type PeerFilter func(info string) abci.ResponseQuery

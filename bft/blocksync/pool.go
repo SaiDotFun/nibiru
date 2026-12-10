@@ -149,6 +149,7 @@ func (pool *BlockPool) makeRequestersRoutine() {
 		case maxPeerHeightReached: // If we're caught up, wait for a bit so reactor could finish or a higher height is reported.
 			time.Sleep(requestIntervalMS * time.Millisecond)
 		default:
+			// request for more blocks.
 			pool.makeNextRequester(nextHeight)
 			// Sleep for a bit to make the requests more ordered.
 			time.Sleep(requestIntervalMS * time.Millisecond)
@@ -269,16 +270,19 @@ func (pool *BlockPool) IsCaughtUp() bool {
 	return false
 }
 
-// PeekTwoBlocks returns blocks at pool.height and pool.height+1.
-// We need to see the second block's Commit to validate the first block.
-// So we peek two blocks at a time.
+// PeekTwoBlocks returns blocks at pool.height and pool.height+1. We need to
+// see the second block's Commit to validate the first block. So we peek two
+// blocks at a time. We return an extended commit, containing vote extensions
+// and their associated signatures, as this is critical to consensus in ABCI++
+// as we switch from block sync to consensus mode.
+//
 // The caller will verify the commit.
-func (pool *BlockPool) PeekTwoBlocks() (first *types.Block, second *types.Block) {
+func (pool *BlockPool) PeekTwoBlocks() (first, second *types.Block, firstExtCommit *types.ExtendedCommit) {
 	pool.mtx.Lock()
 	defer pool.mtx.Unlock()
 
 	if r := pool.requesters[pool.height]; r != nil {
-		first = r.getBlock()
+		first, firstExtCommit = r.getBlockAndCommit()
 	}
 	if r := pool.requesters[pool.height+1]; r != nil {
 		second = r.getBlock()
@@ -355,17 +359,14 @@ func (pool *BlockPool) RedoRequest(height int64) p2p.ID {
 // AddBlock validates that the block comes from the peer it was expected from
 // and calls the requester to store it.
 //
-// This requires an extended commit at the same height as the supplied block -
-// the block contains the last commit, but we need the latest commit in case we
-// need to switch over from block sync to consensus at this height. If the
-// height of the extended commit and the height of the block do not match, we
-// do not add the block and return an error.
+// When vote extensions are enabled, the extended commit lets consensus resume
+// at this height. If supplied, it must match the block height.
 // TODO: ensure that blocks come in order for each peer.
-func (pool *BlockPool) AddBlock(peerID p2p.ID, block *types.Block, blockSize int) {
-	pool.addBlock(peerID, block, blockSize, nil, true)
+func (pool *BlockPool) AddBlock(peerID p2p.ID, block *types.Block, extCommit *types.ExtendedCommit, blockSize int) error {
+	return pool.addBlock(peerID, block, extCommit, blockSize, nil, true)
 }
 
-func (pool *BlockPool) addBlock(peerID p2p.ID, block *types.Block, blockSize int, source *sentBlockRequests, requested bool) {
+func (pool *BlockPool) addBlock(peerID p2p.ID, block *types.Block, extCommit *types.ExtendedCommit, blockSize int, source *sentBlockRequests, requested bool) error {
 	pool.mtx.Lock()
 	var sendErr error
 	defer func() {
@@ -377,7 +378,12 @@ func (pool *BlockPool) addBlock(peerID p2p.ID, block *types.Block, blockSize int
 
 	peer := pool.peers[peerID]
 	if (peer != nil && peer.connection != source) || (peer == nil && source != nil) {
-		return
+		return nil
+	}
+
+	if extCommit != nil && block.Height != extCommit.Height {
+		sendErr = fmt.Errorf("block height %d != extCommit height %d", block.Height, extCommit.Height)
+		return sendErr
 	}
 
 	requester := pool.requesters[block.Height]
@@ -389,26 +395,22 @@ func (pool *BlockPool) addBlock(peerID p2p.ID, block *types.Block, blockSize int
 		if block.Height > pool.height || block.Height < pool.startHeight {
 			sendErr = fmt.Errorf("peer sent us block #%d we didn't expect (current height: %d, start height: %d)",
 				block.Height, pool.height, pool.startHeight)
-			pool.Logger.Error("failed to add block", "peer", peerID, "err", sendErr)
-			return
+			return sendErr
 		}
 
 		// The requester's winning reply already updated the pool's pending
 		// count. Release a slot only on the connection that made the request.
 		if source != nil && requested && peer.numPending > 0 {
 			peer.decrPending(blockSize)
-			return
+			return nil
 		}
-		err := fmt.Errorf("got an already committed block #%d (possibly from the slow peer %s)", block.Height, peerID)
-		pool.Logger.Error("failed to add block", "peer", peerID, "err", err)
-		return
+		return fmt.Errorf("got an already committed block #%d (possibly from the slow peer %s)", block.Height, peerID)
 	}
 
-	matched, stored := requester.setBlock(block, peerID)
+	matched, stored := requester.setBlock(block, extCommit, peerID)
 	if !matched {
 		sendErr = fmt.Errorf("requested block #%d from %v, not %s", block.Height, requester.requestedFrom(), peerID)
-		pool.Logger.Error("failed to add block", "peer", peerID, "err", sendErr)
-		return
+		return sendErr
 	}
 
 	if stored {
@@ -417,6 +419,8 @@ func (pool *BlockPool) addBlock(peerID p2p.ID, block *types.Block, blockSize int
 	if requested && peer != nil && peer.numPending > 0 {
 		peer.decrPending(blockSize)
 	}
+
+	return nil
 }
 
 // Height returns the pool's height.
@@ -508,6 +512,7 @@ func (pool *BlockPool) removePeerConnection(peerID p2p.ID, source *sentBlockRequ
 	pool.removePeer(peerID)
 }
 
+// CONTRACT: pool.mtx must be locked.
 func (pool *BlockPool) removePeer(peerID p2p.ID) {
 	for _, requester := range pool.requesters {
 		if requester.didRequestFrom(peerID) {
@@ -566,11 +571,13 @@ func (pool *BlockPool) IsPeerBanned(peerID p2p.ID) bool {
 	return pool.isPeerBanned(peerID)
 }
 
+// CONTRACT: pool.mtx must be locked.
 func (pool *BlockPool) isPeerBanned(peerID p2p.ID) bool {
 	// Todo: replace with cmttime.Since in future versions
 	return time.Since(pool.bannedPeers[peerID]) < time.Second*60
 }
 
+// CONTRACT: pool.mtx must be locked.
 func (pool *BlockPool) banPeer(peerID p2p.ID) {
 	pool.Logger.Debug("Banning peer", peerID)
 	pool.bannedPeers[peerID] = cmttime.Now()
@@ -655,6 +662,7 @@ func (pool *BlockPool) debug() string {
 		} else {
 			str += fmt.Sprintf("H(%v):", h)
 			str += fmt.Sprintf("B?(%v) ", pool.requesters[h].block != nil)
+			str += fmt.Sprintf("C?(%v) ", pool.requesters[h].extCommit != nil)
 		}
 	}
 	return str
@@ -762,6 +770,7 @@ type bpRequester struct {
 	generation   uint64      // incremented each outer loop; protects against stale redo events; protected by mtx
 	redoPeers    []redoEvent // peers that need to be re-requested; protected by mtx
 	block        *types.Block
+	extCommit    *types.ExtendedCommit
 }
 
 // redoEvent pairs a peer ID with the generation in which the redo was requested,
@@ -793,7 +802,7 @@ func (bpr *bpRequester) OnStart() error {
 }
 
 // setBlock reports whether the sender matches and whether it stored a new block.
-func (bpr *bpRequester) setBlock(block *types.Block, peerID p2p.ID) (matched, stored bool) {
+func (bpr *bpRequester) setBlock(block *types.Block, extCommit *types.ExtendedCommit, peerID p2p.ID) (matched, stored bool) {
 	bpr.mtx.Lock()
 	if bpr.peerID != peerID && bpr.secondPeerID != peerID {
 		bpr.mtx.Unlock()
@@ -805,6 +814,7 @@ func (bpr *bpRequester) setBlock(block *types.Block, peerID p2p.ID) (matched, st
 	}
 
 	bpr.block = block
+	bpr.extCommit = extCommit
 	bpr.gotBlockFrom = peerID
 	bpr.mtx.Unlock()
 
@@ -819,6 +829,12 @@ func (bpr *bpRequester) getBlock() *types.Block {
 	bpr.mtx.Lock()
 	defer bpr.mtx.Unlock()
 	return bpr.block
+}
+
+func (bpr *bpRequester) getBlockAndCommit() (*types.Block, *types.ExtendedCommit) {
+	bpr.mtx.Lock()
+	defer bpr.mtx.Unlock()
+	return bpr.block, bpr.extCommit
 }
 
 // Returns the IDs of peers we've requested a block from.
@@ -857,6 +873,7 @@ func (bpr *bpRequester) reset(peerID p2p.ID) (removedBlock bool) {
 	// Only remove the block if we got it from that peer.
 	if bpr.gotBlockFrom == peerID {
 		bpr.block = nil
+		bpr.extCommit = nil
 		bpr.gotBlockFrom = ""
 		removedBlock = true
 		atomic.AddInt32(&bpr.pool.numPending, 1)

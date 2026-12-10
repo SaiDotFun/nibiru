@@ -34,8 +34,8 @@ func (requests *sentBlockRequests) send(peer p2p.Peer, height int64) bool {
 	defer requests.mtx.Unlock()
 
 	// Hold the same lock as the receive filter so a fast reply can see the
-	// result of the queue operation. TrySendEnvelope is nonblocking.
-	if !peer.TrySendEnvelope(p2p.Envelope{
+	// result of the queue operation. TrySend is nonblocking.
+	if !peer.TrySend(p2p.Envelope{
 		ChannelID: BlocksyncChannel,
 		Message:   &bcproto.BlockRequest{Height: height},
 	}) {

@@ -48,7 +48,7 @@ func NewEVMTxIndexer(db dbm.DB, logger cmtlog.Logger, clientCtx client.Context) 
 // - Parses eth Tx infos from cosmos-sdk events for every TxResult
 // - Iterates over all the messages of the Tx
 // - Builds and stores indexer.TxResult based on parsed events for every message
-func (indexer *EVMTxIndexer) IndexBlock(block *cmttypes.Block, txResults []*abci.ResponseDeliverTx) error {
+func (indexer *EVMTxIndexer) IndexBlock(block *cmttypes.Block, txResults []*abci.ExecTxResult) error {
 	height := block.Height
 
 	batch := indexer.db.NewBatch()

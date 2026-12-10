@@ -138,7 +138,7 @@ type GenutilInputs struct {
 
 	AccountKeeper types.AccountKeeper
 	StakingKeeper types.StakingKeeper
-	DeliverTx     func(abci.RequestDeliverTx) abci.ResponseDeliverTx
+	DeliverTx     func(sdk.RequestDeliverTx) abci.ExecTxResult
 	Config        client.TxConfig
 }
 

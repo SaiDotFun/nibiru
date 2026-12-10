@@ -2,6 +2,7 @@ package file
 
 import (
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -30,7 +31,7 @@ var (
 
 	// test abci message types
 	mockHash          = []byte{1, 2, 3, 4, 5, 6, 7, 8, 9}
-	testBeginBlockReq = abci.RequestBeginBlock{
+	testBeginBlockReq = sdk.RequestBeginBlock{
 		Header: tmproto.Header{
 			Height: 1,
 		},
@@ -38,10 +39,14 @@ var (
 		Hash:                mockHash,
 		LastCommitInfo: abci.CommitInfo{
 			Round: 1,
-			Votes: []abci.VoteInfo{},
+			Votes: []abci.VoteInfo{
+				{Validator: abci.Validator{Address: []byte{1}, Power: 7}, BlockIdFlag: tmproto.BlockIDFlagCommit},
+				{Validator: abci.Validator{Address: []byte{2}, Power: 9}, BlockIdFlag: tmproto.BlockIDFlagNil},
+				{Validator: abci.Validator{Address: []byte{3}, Power: 11}, BlockIdFlag: tmproto.BlockIDFlagAbsent},
+			},
 		},
 	}
-	testBeginBlockRes = abci.ResponseBeginBlock{
+	testBeginBlockRes = sdk.ResponseBeginBlock{
 		Events: []abci.Event{
 			{
 				Type: "testEventType1",
@@ -51,28 +56,28 @@ var (
 			},
 		},
 	}
-	testEndBlockReq = abci.RequestEndBlock{
+	testEndBlockReq = sdk.RequestEndBlock{
 		Height: 1,
 	}
-	testEndBlockRes = abci.ResponseEndBlock{
+	testEndBlockRes = sdk.ResponseEndBlock{
 		Events:                []abci.Event{},
 		ConsensusParamUpdates: &tmproto.ConsensusParams{},
 		ValidatorUpdates:      []abci.ValidatorUpdate{},
 	}
-	testCommitRes = abci.ResponseCommit{
+	testCommitRes = sdk.ResponseCommit{
 		Data:         []byte{1},
 		RetainHeight: 0,
 	}
 	mockTxBytes1      = []byte{9, 8, 7, 6, 5, 4, 3, 2, 1}
-	testDeliverTxReq1 = abci.RequestDeliverTx{
+	testDeliverTxReq1 = sdk.RequestDeliverTx{
 		Tx: mockTxBytes1,
 	}
 	mockTxBytes2      = []byte{8, 7, 6, 5, 4, 3, 2}
-	testDeliverTxReq2 = abci.RequestDeliverTx{
+	testDeliverTxReq2 = sdk.RequestDeliverTx{
 		Tx: mockTxBytes2,
 	}
 	mockTxResponseData1 = []byte{1, 3, 5, 7, 9}
-	testDeliverTxRes1   = abci.ResponseDeliverTx{
+	testDeliverTxRes1   = abci.ExecTxResult{
 		Events:    []abci.Event{},
 		Code:      1,
 		Codespace: "mockCodeSpace",
@@ -83,7 +88,7 @@ var (
 		Log:       "mockLog",
 	}
 	mockTxResponseData2 = []byte{1, 3, 5, 7, 9}
-	testDeliverTxRes2   = abci.ResponseDeliverTx{
+	testDeliverTxRes2   = abci.ExecTxResult{
 		Events:    []abci.Event{},
 		Code:      1,
 		Codespace: "mockCodeSpace",
@@ -100,7 +105,7 @@ var (
 
 	// file stuff
 	testPrefix = "testPrefix"
-	testDir    = "./.test"
+	testDir    string
 
 	// mock state changes
 	mockKey1   = []byte{1, 2, 3}
@@ -112,12 +117,7 @@ var (
 )
 
 func TestFileStreamingService(t *testing.T) {
-	if os.Getenv("CI") != "" {
-		t.Skip("Skipping TestFileStreamingService in CI environment")
-	}
-
-	require.Nil(t, os.Mkdir(testDir, 0o700))
-	defer os.RemoveAll(testDir)
+	testDir = t.TempDir()
 
 	testKeys := []types.StoreKey{mockStoreKey1, mockStoreKey2}
 	var err error
@@ -304,19 +304,17 @@ func testListenBlock(t *testing.T) {
 	dataFileBytes, err := readInFile(dataFileName)
 	require.Nil(t, err)
 
-	metadata := types.BlockMetadata{
-		RequestBeginBlock:  &testBeginBlockReq,
-		ResponseBeginBlock: &testBeginBlockRes,
-		RequestEndBlock:    &testEndBlockReq,
-		ResponseEndBlock:   &testEndBlockRes,
-		ResponseCommit:     &testCommitRes,
-		DeliverTxs: []*types.BlockMetadata_DeliverTx{
-			{Request: &testDeliverTxReq1, Response: &testDeliverTxRes1},
-			{Request: &testDeliverTxReq2, Response: &testDeliverTxRes2},
-		},
-	}
-	expectedMetadataBytes, err := testMarshaller.Marshal(&metadata)
-	require.Nil(t, err)
+	// Captured from the ABCI v1 file listener at 7dda8a60e with the same
+	// test block (round 1, two signed votes and one absent vote).
+	const legacyMetadataHex = "0a450a0901020304050607080912150a001801220b088092b8c398feffffff012a0212001a21" +
+		"080112090a050a01011807100112090a050a01021809100112070a050a0103180b12240a100a0e" +
+		"746573744576656e7454797065310a100a0e746573744576656e7454797065321a3e0a0b0a09" +
+		"090807060504030201122f0801120501030507091a076d6f636b4c6f6722086d6f636b496e666f" +
+		"28033002420d6d6f636b436f646553706163651a3c0a090a0708070605040302122f0801120501" +
+		"030507091a076d6f636b4c6f6722086d6f636b496e666f28033002420d6d6f636b436f64655370" +
+		"616365220208012a0212003203120101"
+	expectedMetadataBytes, err := hex.DecodeString(legacyMetadataHex)
+	require.NoError(t, err)
 	require.Equal(t, expectedMetadataBytes, metaFileBytes)
 
 	// segment the file into the separate gRPC messages and check the correctness of each

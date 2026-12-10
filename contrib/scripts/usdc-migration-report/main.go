@@ -48,8 +48,9 @@ func run(input io.Reader, output io.Writer) error {
 		return fmt.Errorf("block results exceed 128 MiB")
 	}
 	type blockEvents struct {
-		Height           json.RawMessage `json:"height"`
-		BeginBlockEvents []abci.Event    `json:"begin_block_events"`
+		Height              json.RawMessage `json:"height"`
+		BeginBlockEvents    []abci.Event    `json:"begin_block_events"`
+		FinalizeBlockEvents []abci.Event    `json:"finalize_block_events"`
 	}
 	var envelope struct {
 		Result *blockEvents    `json:"result"`
@@ -76,7 +77,22 @@ func run(input io.Reader, output io.Writer) error {
 	if err != nil || height < 1 {
 		return fmt.Errorf("block results have no valid height")
 	}
-	report, err := upgrades.ReconstructUSDCMigration(result.BeginBlockEvents)
+	events := result.BeginBlockEvents
+	if result.FinalizeBlockEvents != nil {
+		events = make([]abci.Event, 0, len(result.FinalizeBlockEvents))
+		for _, event := range result.FinalizeBlockEvents {
+			if len(event.Attributes) == 0 {
+				continue
+			}
+			last := len(event.Attributes) - 1
+			phase := event.Attributes[last]
+			if phase.Key == "mode" && phase.Value == "BeginBlock" {
+				event.Attributes = event.Attributes[:last]
+				events = append(events, event)
+			}
+		}
+	}
+	report, err := upgrades.ReconstructUSDCMigration(events)
 	if err != nil {
 		return err
 	}

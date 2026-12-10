@@ -135,12 +135,12 @@ func TestAllocateTokensToManyValidators(t *testing.T) {
 
 	votes := []abci.VoteInfo{
 		{
-			Validator:       abciValA,
-			SignedLastBlock: true,
+			Validator:   abciValA,
+			BlockIdFlag: tmproto.BlockIDFlagCommit,
 		},
 		{
-			Validator:       abciValB,
-			SignedLastBlock: true,
+			Validator:   abciValB,
+			BlockIdFlag: tmproto.BlockIDFlagCommit,
 		},
 	}
 	distrKeeper.AllocateTokens(ctx, 200, votes)
@@ -245,16 +245,16 @@ func TestAllocateTokensTruncation(t *testing.T) {
 
 	votes := []abci.VoteInfo{
 		{
-			Validator:       abciValA,
-			SignedLastBlock: true,
+			Validator:   abciValA,
+			BlockIdFlag: tmproto.BlockIDFlagCommit,
 		},
 		{
-			Validator:       abciValB,
-			SignedLastBlock: true,
+			Validator:   abciValB,
+			BlockIdFlag: tmproto.BlockIDFlagCommit,
 		},
 		{
-			Validator:       abciValC,
-			SignedLastBlock: true,
+			Validator:   abciValC,
+			BlockIdFlag: tmproto.BlockIDFlagCommit,
 		},
 	}
 	distrKeeper.AllocateTokens(ctx, 31, votes)

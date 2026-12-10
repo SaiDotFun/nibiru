@@ -8,18 +8,9 @@ import (
 
 	"github.com/google/orderedcode"
 
-	"github.com/NibiruChain/nibiru/v2/bft/libs/pubsub/query"
 	"github.com/NibiruChain/nibiru/v2/bft/state/indexer"
 	"github.com/NibiruChain/nibiru/v2/bft/types"
 )
-
-type HeightInfo struct {
-	heightRange     indexer.QueryRange
-	height          int64
-	heightEqIdx     int
-	onlyHeightRange bool
-	onlyHeightEq    bool
-}
 
 func intInSlice(a int, list []int) bool {
 	for _, b := range list {
@@ -50,13 +41,12 @@ func heightKey(height int64) ([]byte, error) {
 	)
 }
 
-func eventKey(compositeKey, typ, eventValue string, height int64, eventSeq int64) ([]byte, error) {
+func eventKey(compositeKey, eventValue string, height int64, eventSeq int64) ([]byte, error) {
 	return orderedcode.Append(
 		nil,
 		compositeKey,
 		eventValue,
 		height,
-		typ,
 		eventSeq,
 	)
 }
@@ -81,11 +71,11 @@ func parseValueFromPrimaryKey(key []byte) (string, error) {
 
 func parseValueFromEventKey(key []byte) (string, error) {
 	var (
-		compositeKey, typ, eventValue string
-		height                        int64
+		compositeKey, eventValue string
+		height                   int64
 	)
 
-	_, err := orderedcode.Parse(string(key), &compositeKey, &eventValue, &height, &typ)
+	_, err := orderedcode.Parse(string(key), &compositeKey, &eventValue, &height)
 	if err != nil {
 		return "", fmt.Errorf("failed to parse event key: %w", err)
 	}
@@ -93,112 +83,43 @@ func parseValueFromEventKey(key []byte) (string, error) {
 	return eventValue, nil
 }
 
-func parseHeightFromEventKey(key []byte) (int64, error) {
-	var (
-		compositeKey, typ, eventValue string
-		height                        int64
-	)
-
-	_, err := orderedcode.Parse(string(key), &compositeKey, &eventValue, &height, &typ)
-	if err != nil {
-		return -1, fmt.Errorf("failed to parse event key: %w", err)
-	}
-
-	return height, nil
-}
-
 func parseEventSeqFromEventKey(key []byte) (int64, error) {
 	var (
-		compositeKey, typ, eventValue string
-		height                        int64
-		eventSeq                      int64
+		compositeKey, eventValue string
+		height, eventSeq         int64
 	)
-
-	remaining, err := orderedcode.Parse(string(key), &compositeKey, &eventValue, &height, &typ)
+	remaining, err := orderedcode.Parse(string(key), &compositeKey, &eventValue, &height)
 	if err != nil {
 		return 0, fmt.Errorf("failed to parse event key: %w", err)
 	}
 
-	// This is done to support previous versions that did not have event sequence in their key
-	if len(remaining) != 0 {
-		remaining, err = orderedcode.Parse(remaining, &eventSeq)
-		if err != nil {
-			return 0, fmt.Errorf("failed to parse event key: %w", err)
-		}
-		if len(remaining) != 0 {
-			return 0, fmt.Errorf("unexpected remainder in key: %s", remaining)
-		}
+	// ABCI v1 appended a phase name before the optional event sequence.
+	var phase string
+	if afterPhase, err := orderedcode.Parse(remaining, &phase); err == nil &&
+		(phase == "begin_block" || phase == "end_block") {
+		remaining = afterPhase
+	}
+	if len(remaining) == 0 {
+		return 0, nil
 	}
 
+	remaining, err = orderedcode.Parse(remaining, &eventSeq)
+	if err != nil {
+		return 0, fmt.Errorf("failed to parse event sequence: %w", err)
+	}
+	if len(remaining) != 0 {
+		return 0, fmt.Errorf("unexpected remainder in key: %s", remaining)
+	}
 	return eventSeq, nil
 }
 
-// Remove all occurrences of height equality queries except one. While we are traversing the conditions, check whether the only condition in
-// addition to match events is the height equality or height range query. At the same time, if we do have a height range condition
-// ignore the height equality condition. If a height equality exists, place the condition index in the query and the desired height
-// into the heightInfo struct
-func dedupHeight(conditions []query.Condition) (dedupConditions []query.Condition, heightInfo HeightInfo, found bool) {
-	heightInfo.heightEqIdx = -1
-	heightRangeExists := false
-	var heightCondition []query.Condition
-	heightInfo.onlyHeightEq = true
-	heightInfo.onlyHeightRange = true
-	for _, c := range conditions {
-		if c.CompositeKey == types.BlockHeightKey {
-			if c.Op == query.OpEqual {
-				if found || heightRangeExists {
-					continue
-				} else {
-					heightCondition = append(heightCondition, c)
-					heightInfo.height = c.Operand.(*big.Int).Int64() // As height is assumed to always be int64
-					found = true
-				}
-			} else {
-				heightInfo.onlyHeightEq = false
-				heightRangeExists = true
-				dedupConditions = append(dedupConditions, c)
-			}
-		} else {
-			heightInfo.onlyHeightRange = false
-			heightInfo.onlyHeightEq = false
-			dedupConditions = append(dedupConditions, c)
-		}
+// checkHeightConditions applies the inclusive bounds from ExtractHeightFilter.
+func checkHeightConditions(bounds indexer.QueryRange, height int64) bool {
+	if bounds.Key == "" {
+		return true
 	}
-	if !heightRangeExists && len(heightCondition) != 0 {
-		heightInfo.heightEqIdx = len(dedupConditions)
-		heightInfo.onlyHeightRange = false
-		dedupConditions = append(dedupConditions, heightCondition...)
-	} else {
-		// If we found a range make sure we set the hegiht idx to -1 as the height equality
-		// will be removed
-		heightInfo.heightEqIdx = -1
-		heightInfo.height = 0
-		heightInfo.onlyHeightEq = false
-		found = false
-	}
-	return dedupConditions, heightInfo, found
-}
-
-func checkHeightConditions(heightInfo HeightInfo, keyHeight int64) bool {
-	if heightInfo.heightRange.Key != "" {
-		if !checkBounds(heightInfo.heightRange, big.NewInt(keyHeight)) {
-			return false
-		}
-	} else {
-		if heightInfo.height != 0 && keyHeight != heightInfo.height {
-			return false
-		}
-	}
-	return true
-}
-
-//nolint:unused,deadcode
-func lookForHeight(conditions []query.Condition) (int64, bool, int) {
-	for i, c := range conditions {
-		if c.CompositeKey == types.BlockHeightKey && c.Op == query.OpEqual {
-			return c.Operand.(int64), true, i
-		}
-	}
-
-	return 0, false, -1
+	value := big.NewInt(height)
+	lower, _ := bounds.LowerBound.(*big.Int)
+	upper, _ := bounds.UpperBound.(*big.Int)
+	return (lower == nil || value.Cmp(lower) >= 0) && (upper == nil || value.Cmp(upper) <= 0)
 }

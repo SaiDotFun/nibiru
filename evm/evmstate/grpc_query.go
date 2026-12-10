@@ -16,7 +16,9 @@ import (
 	sdkmath "cosmossdk.io/math"
 
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/telemetry"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 
 	"github.com/NibiruChain/nibiru/v2/app/appconst"
@@ -56,22 +58,28 @@ func (k Keeper) EthAccount(
 	}
 	ctx := sdk.UnwrapSDKContext(goCtx)
 
-	balWei := k.Bank.GetWeiBalance(ctx, addrBech32)
+	bankAddr, err := k.ResolveBankAddr(ctx, addrBech32)
+	if err != nil {
+		return nil, err
+	}
+	balWei := k.Bank.GetWeiBalance(ctx, bankAddr)
+	addrEth, err := k.ResolveEVMAddr(ctx, addrBech32)
+	if err != nil && !errors.Is(err, ErrWasm20AliasNotRegistered) {
+		return nil, err
+	}
 
 	var addrEthHex string
 	acct := NewEmptyAccount()
-	if len(addrBech32.Bytes()) == appconst.ADDR_LEN_EOA {
-		addrEth := eth.NibiruAddrToEthAddr(addrBech32)
-		acctMaybe := k.GetAccount(ctx, addrEth)
-		if acctMaybe != nil {
-			acct = acctMaybe
-		}
+	if err == nil {
 		addrEthHex = addrEth.Hex()
+		if account := k.GetAccount(ctx, addrEth); account != nil {
+			acct = account
+		}
 	}
 
 	return &evm.QueryEthAccountResponse{
 		EthAddress:    addrEthHex,
-		Bech32Address: addrBech32.String(),
+		Bech32Address: bankAddr.String(),
 		BalanceWei:    balWei.String(),
 		CodeHash:      gethcommon.BytesToHash(acct.CodeHash).Hex(),
 		Nonce:         acct.Nonce,
@@ -142,32 +150,33 @@ func (k Keeper) Balance(
 		return nil, err
 	}
 	ctx := sdk.UnwrapSDKContext(goCtx)
-	balanceWei := k.Bank.GetWeiBalance(ctx, addrBech32).String()
+	bankAddr, err := k.ResolveBankAddr(ctx, addrBech32)
+	if err != nil {
+		return nil, err
+	}
 	resp := &evm.QueryBalanceResponse{
-		BalanceWei: balanceWei,
+		BalanceWei: k.Bank.GetWeiBalance(ctx, bankAddr).String(),
 	}
 	if req.Token == "" {
 		return resp, nil
 	}
 
 	token := k.resolveBalanceToken(ctx, req.Token)
-	addrEVM := gethcommon.Address{}
-	isEOA := len(addrBech32.Bytes()) == appconst.ADDR_LEN_EOA
-	if isEOA {
-		addrEVM = eth.NibiruAddrToEthAddr(addrBech32)
+	addrEVM, err := k.ResolveEVMAddr(ctx, addrBech32)
+	hasEVMAddress := err == nil
+	if err != nil && !errors.Is(err, ErrWasm20AliasNotRegistered) {
+		return nil, err
 	}
 
-	// Only externally owned account addresses have a meaningful EVM address for
-	// ERC20 balanceOf. Wasm contract Bech32 addresses can still hold Bank coins.
 	canonicalWnibi := k.GetParams(ctx).CanonicalWnibi.Address
 	switch {
 	case token == appconst.DENOM_UNIBI || strings.EqualFold(token, canonicalWnibi.Hex()):
-		bank, err := k.loadBalanceBank(ctx, addrBech32, appconst.DENOM_UNIBI)
+		bank, err := k.loadBalanceBank(ctx, bankAddr, appconst.DENOM_UNIBI)
 		if err != nil {
 			return nil, err
 		}
 		resp.Bank = bank
-		if isEOA {
+		if hasEVMAddress {
 			erc20, err := k.loadBalanceERC20(ctx, addrEVM, canonicalWnibi)
 			if err != nil {
 				return nil, err
@@ -177,12 +186,12 @@ func (k Keeper) Balance(
 	default:
 		funToken := k.findFunTokenMapping(ctx, token)
 		if funToken != nil {
-			bank, err := k.loadBalanceBank(ctx, addrBech32, funToken.BankDenom)
+			bank, err := k.loadBalanceBank(ctx, bankAddr, funToken.BankDenom)
 			if err != nil {
 				return nil, err
 			}
 			resp.Bank = bank
-			if isEOA {
+			if hasEVMAddress {
 				erc20, err := k.loadBalanceERC20(ctx, addrEVM, funToken.Erc20Addr.Address)
 				if err != nil {
 					return nil, err
@@ -193,7 +202,7 @@ func (k Keeper) Balance(
 		}
 
 		if gethcommon.IsHexAddress(token) {
-			if isEOA {
+			if hasEVMAddress {
 				erc20, err := k.loadBalanceERC20(ctx, addrEVM, gethcommon.HexToAddress(token))
 				if err != nil {
 					return nil, err
@@ -204,7 +213,7 @@ func (k Keeper) Balance(
 		}
 
 		if sdk.ValidateDenom(token) == nil {
-			bank, err := k.loadBalanceBank(ctx, addrBech32, token)
+			bank, err := k.loadBalanceBank(ctx, bankAddr, token)
 			if err != nil {
 				return nil, err
 			}
@@ -494,12 +503,29 @@ func (k Keeper) Params(
 func (k *Keeper) EthCall(
 	goCtx context.Context, req *evm.EthCallRequest,
 ) (*evm.MsgEthereumTxResponse, error) {
+	external := sdk.IsExternalQueryContext(goCtx)
+	if external && k.ethCallTimeout > 0 {
+		var cancel context.CancelFunc
+		goCtx, cancel = context.WithTimeout(goCtx, k.ethCallTimeout)
+		defer cancel()
+	}
+	if external {
+		if err := goCtx.Err(); err != nil {
+			return nil, grpcstatus.FromContextError(err).Err()
+		}
+	}
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
+	if external {
+		release, err := k.admitSimulation(goCtx, "eth_call")
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+	}
 
-	ctx := sdk.UnwrapSDKContext(goCtx)
-	ctx = ctx.WithValue(evm.CtxKeyEvmSimulation, true)
+	ctx := sdk.UnwrapSDKContext(goCtx).WithValue(evm.CtxKeyEvmSimulation, true)
 
 	var args evm.JsonTxArgs
 	err := json.Unmarshal(req.Args, &args)
@@ -517,10 +543,14 @@ func (k *Keeper) EthCall(
 	args.Nonce = (*hexutil.Uint64)(&nonce)
 
 	var msg core.Message
+	gasCap := req.GasCap
+	if external && (gasCap == 0 || gasCap > k.ethCallGasCap) {
+		gasCap = k.ethCallGasCap
+	}
 	if isZeroGas {
-		msg, err = args.ToZeroGasMessage(req.GasCap, evmCfg.BaseFeeWei)
+		msg, err = args.ToZeroGasMessage(gasCap, evmCfg.BaseFeeWei)
 	} else {
-		msg, err = args.ToMessage(req.GasCap, evmCfg.BaseFeeWei)
+		msg, err = args.ToMessage(gasCap, evmCfg.BaseFeeWei)
 	}
 	if err != nil {
 		return nil, grpcstatus.Error(grpccodes.InvalidArgument, err.Error())
@@ -529,13 +559,40 @@ func (k *Keeper) EthCall(
 	// pass false to not commit StateDB
 	txConfig := NewEmptyTxConfig(gethcommon.BytesToHash(ctx.HeaderHash()))
 	sdb := NewSDB(ctx, k, txConfig)
-	evm := k.NewEVM(ctx, msg, evmCfg, nil /*tracer*/, sdb)
-	res, err := k.ApplyEvmMsg(msg, evm, false /*commit*/)
+	evmObj := k.NewEVM(ctx, msg, evmCfg, nil /*tracer*/, sdb)
+	if external {
+		stop := context.AfterFunc(goCtx, evmObj.Cancel)
+		defer stop()
+	}
+	res, err := k.ApplyEvmMsg(msg, evmObj, false /*commit*/)
+	if external {
+		if ctxErr := goCtx.Err(); ctxErr != nil {
+			return nil, grpcstatus.FromContextError(ctxErr).Err()
+		}
+	}
 	if err != nil {
 		return nil, grpcstatus.Error(grpccodes.Internal, err.Error())
 	}
 
 	return res, nil
+}
+
+// admitSimulation is called only for external queries.
+func (k *Keeper) admitSimulation(ctx context.Context, method string) (release func(), err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, grpcstatus.FromContextError(err).Err()
+	}
+	slots := k.simulationSlots
+	if slots == nil {
+		return func() {}, nil
+	}
+	select {
+	case slots <- struct{}{}:
+		return func() { <-slots }, nil
+	default:
+		telemetry.IncrCounter(1, "evm", method, "capacity_rejected")
+		return nil, sdkerrors.QueryCapacityError()
+	}
 }
 
 // EstimateGas: Implements the gRPC query for "/eth.evm.v1.Query/EstimateGas".
@@ -554,16 +611,16 @@ func (k *Keeper) EthCall(
 // Returns:
 //   - A response containing the estimated gas cost.
 //   - An error if the gas estimation process encounters any issues.
-func (k Keeper) EstimateGas(
+func (k *Keeper) EstimateGas(
 	goCtx context.Context, req *evm.EthCallRequest,
 ) (*evm.EstimateGasResponse, error) {
+	external := sdk.IsExternalQueryContext(goCtx)
+	if external && goCtx.Err() != nil {
+		return nil, grpcstatus.FromContextError(goCtx.Err()).Err()
+	}
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
-
-	rootCtx := sdk.UnwrapSDKContext(goCtx).
-		WithValue(evm.CtxKeyEvmSimulation, true)
-	evmCfg := k.GetEVMConfig(rootCtx)
 
 	if req.GasCap < gethparams.TxGas {
 		return nil, grpcstatus.Errorf(grpccodes.InvalidArgument, "gas cap cannot be lower than %d", gethparams.TxGas)
@@ -574,14 +631,12 @@ func (k Keeper) EstimateGas(
 	if err != nil {
 		return nil, grpcstatus.Error(grpccodes.InvalidArgument, err.Error())
 	}
+	rootCtx := sdk.UnwrapSDKContext(goCtx).WithValue(evm.CtxKeyEvmSimulation, true)
+	evmCfg := k.GetEVMConfig(rootCtx)
 	isZeroGas := evm.IsZeroGasJsonTxArgs(rootCtx, k.SudoKeeper, args)
 	if isZeroGas {
 		rootCtx = evm.WithZeroGasMeta(rootCtx)
 	}
-
-	// ApplyMessageWithConfig expect correct nonce set in msg
-	nonce := k.GetAccNonce(rootCtx, args.GetFrom())
-	args.Nonce = (*hexutil.Uint64)(&nonce)
 
 	// Binary search the gas requirement, as it may be higher than the amount used
 	var (
@@ -633,8 +688,27 @@ func (k Keeper) EstimateGas(
 		return nil, grpcstatus.Error(grpccodes.Internal, err.Error())
 	}
 
+	if external {
+		release, err := k.admitSimulation(goCtx, "eth_estimateGas")
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+	}
+
+	// Simulate with the sender's current nonce.
+	nonce := k.GetAccNonce(rootCtx, args.GetFrom())
+	evmMsg.Nonce = nonce
 	executable = func(gas uint64) (vmError bool, rsp *evm.MsgEthereumTxResponse, err error) {
+		if external && goCtx.Err() != nil {
+			return false, nil, grpcstatus.FromContextError(goCtx.Err()).Err()
+		}
 		defer func() {
+			panicInfo := recover()
+			if external && goCtx.Err() != nil {
+				vmError, rsp, err = false, nil, grpcstatus.FromContextError(goCtx.Err()).Err()
+				return
+			}
 			// Recover OOG panics as a normal VM failure so the binary search can
 			// increase gas. Any non-OOG panic aborts the search with a
 			// contextual error for diagnostics.
@@ -642,7 +716,6 @@ func (k Keeper) EstimateGas(
 				oog  bool  // true if panic was out-of-gas
 				perr error // ErrOutOfGas for OOG, or formatted error for unexpected panic
 			)
-			panicInfo := recover()
 			if panicInfo != nil {
 				oog, perr = evm.ParseOOGPanic(panicInfo, func(p any) string {
 					return fmt.Sprintf("unexpected panic in eth_estimateGas { gas: %d }: %v", gas, p)
@@ -702,7 +775,17 @@ func (k Keeper) EstimateGas(
 
 		// pass false to not commit StateDB
 		evmObj := k.NewEVM(sdb.Ctx(), evmMsg, evmCfg, nil /*tracer*/, sdb)
+		if external {
+			if err := goCtx.Err(); err != nil {
+				return false, nil, grpcstatus.FromContextError(err).Err()
+			}
+			stop := context.AfterFunc(goCtx, evmObj.Cancel)
+			defer stop()
+		}
 		rsp, err = k.ApplyEvmMsg(evmMsg, evmObj, false /*commit*/)
+		if external && goCtx.Err() != nil {
+			return false, nil, grpcstatus.FromContextError(goCtx.Err()).Err()
+		}
 		if err != nil {
 			if strings.Contains(err.Error(), core.ErrIntrinsicGas.Error()) {
 				return true, nil, nil // Special case, raise gas limit
@@ -716,6 +799,9 @@ func (k Keeper) EstimateGas(
 	// Instead, execute at the highest allowable gas limit first to validate and
 	// set a smarter lower bound.
 	failed, result, err := executable(hi)
+	if external && goCtx.Err() != nil {
+		return nil, grpcstatus.FromContextError(goCtx.Err()).Err()
+	}
 	if err != nil {
 		return nil, fmt.Errorf("eth call exec error: %w", err)
 	}
@@ -743,6 +829,9 @@ func (k Keeper) EstimateGas(
 		estimateTolerance = 0.00
 	}
 	hi, err = evm.BinSearch(lo, hi, executable, estimateTolerance)
+	if external && goCtx.Err() != nil {
+		return nil, grpcstatus.FromContextError(goCtx.Err()).Err()
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1083,6 +1172,11 @@ func (k *Keeper) TraceEthTxMsg(
 	if traceConfig == nil {
 		traceConfig = &evm.TraceConfig{}
 	}
+	if traceConfig.Timeout != "" {
+		if timeout, err = time.ParseDuration(traceConfig.Timeout); err != nil {
+			return nil, 0, grpcstatus.Errorf(grpccodes.InvalidArgument, "timeout value: %s", err.Error())
+		}
+	}
 
 	logConfig := logger.Config{
 		EnableMemory:     traceConfig.EnableMemory,
@@ -1127,13 +1221,6 @@ func (k *Keeper) TraceEthTxMsg(
 		)
 		if err != nil {
 			return nil, 0, grpcstatus.Error(grpccodes.Internal, err.Error())
-		}
-	}
-
-	// Define a meaningful timeout of a single transaction trace
-	if traceConfig.Timeout != "" {
-		if timeout, err = time.ParseDuration(traceConfig.Timeout); err != nil {
-			return nil, 0, grpcstatus.Errorf(grpccodes.InvalidArgument, "timeout value: %s", err.Error())
 		}
 	}
 

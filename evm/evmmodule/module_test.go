@@ -3,9 +3,9 @@ package evmmodule_test
 import (
 	"testing"
 
-	"github.com/stretchr/testify/suite"
+	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 
-	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
+	"github.com/stretchr/testify/suite"
 
 	"github.com/NibiruChain/nibiru/v2/app"
 	"github.com/NibiruChain/nibiru/v2/evm"
@@ -31,8 +31,8 @@ func (s *Suite) TestAppModule() {
 
 	s.NotPanics(func() {
 		s.T().Log("begin and end block")
-		appModule.BeginBlock(ctx, abci.RequestBeginBlock{})
-		appModule.EndBlock(ctx, abci.RequestEndBlock{})
+		appModule.BeginBlock(ctx, sdk.RequestBeginBlock{})
+		appModule.EndBlock(ctx, sdk.RequestEndBlock{})
 
 		s.T().Log("AppModule.ExportGenesis")
 		cdc := bapp.AppCodec()
