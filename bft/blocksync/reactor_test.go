@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/cosmos/gogoproto/proto"
+	"github.com/go-kit/kit/metrics"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -1021,6 +1022,89 @@ func TestInvalidSignatureAfterTwoThirdsIsRejected(t *testing.T) {
 		require.NoError(t, vals.VerifyCommit(genDoc.ChainID, seenCommit.BlockID, h, seenCommit),
 			"seen commit at height %d", h)
 	}
+}
+
+type blockHeightObserver struct {
+	metrics.Gauge
+	onSet func(float64)
+}
+
+func (g blockHeightObserver) Set(height float64) {
+	g.onSet(height)
+}
+
+func TestReactorVerifiesLastCommitAfterCandidateReplacement(t *testing.T) {
+	genDoc, privVals := genesisDocWithValsPowers([]int64{10, 10, 10, 1})
+	fixedVoteTimes := func(opts *reactorOpts) { opts.deterministicVoteTimes = true }
+	original := newReactor(t, log.TestingLogger(), genDoc, privVals, 2, fixedVoteTimes)
+	replacement := newReactor(t, log.TestingLogger(), genDoc, privVals, 3, fixedVoteTimes,
+		withInvalidLastCommitSigBlock(2))
+	syncing := newReactor(t, log.TestingLogger(), genDoc, privVals, 0)
+	for _, pair := range []ReactorPair{original, replacement, syncing} {
+		t.Cleanup(func() { require.NoError(t, pair.app.Stop()) })
+	}
+
+	r := syncing.reactor.Reactor
+	r.SetSwitch(p2p.NewSwitch(cfg.DefaultP2PConfig(), nil))
+	firstApplied := make(chan struct{})
+	resume := make(chan struct{})
+	r.metrics.LatestBlockHeight = blockHeightObserver{
+		Gauge: r.metrics.LatestBlockHeight,
+		onSet: func(height float64) {
+			if height == 1 {
+				// By this point the reactor verified the original second
+				// block's LastCommit and advanced the pool past block one.
+				close(firstApplied)
+				<-resume
+			}
+		},
+	}
+	unblock := sync.OnceFunc(func() { close(resume) })
+	defer unblock()
+
+	const originalPeer, replacementPeer p2p.ID = "original", "replacement"
+	pool := r.pool
+	first := original.reactor.store.LoadBlock(1)
+	second := original.reactor.store.LoadBlock(2)
+	newSecond := replacement.reactor.store.LoadBlock(2)
+	third := replacement.reactor.store.LoadBlock(3)
+	require.Equal(t, first.Hash(), replacement.reactor.store.LoadBlock(1).Hash())
+
+	for _, height := range []int64{1, 2, 3} {
+		seedRequester(r, height, originalPeer)
+		pool.numPending++
+	}
+	next := pool.requesters[2]
+	next.secondPeerID = replacementPeer
+	pool.requesters[3].peerID = replacementPeer
+	require.NoError(t, pool.AddBlock(originalPeer, first, original.reactor.store.LoadBlockExtendedCommit(1), first.Size()))
+	require.NoError(t, pool.AddBlock(originalPeer, second, original.reactor.store.LoadBlockExtendedCommit(2), second.Size()))
+	require.NoError(t, r.Start())
+	t.Cleanup(func() { require.NoError(t, r.Stop()) })
+
+	select {
+	case <-firstApplied:
+	case <-time.After(5 * time.Second):
+		t.Fatal("reactor did not apply the first block")
+	}
+
+	appliedState, err := r.blockExec.Store().Load()
+	require.NoError(t, err)
+	require.NoError(t, r.blockExec.ValidateBlockSkipLastCommit(appliedState, newSecond))
+	require.Error(t, r.blockExec.ValidateBlock(appliedState, newSecond))
+
+	// Replay the requester retry while the reactor still holds the old
+	// verified pointer. The replacement's next commit is valid.
+	require.True(t, next.reset(originalPeer))
+	require.NoError(t, pool.AddBlock(replacementPeer, newSecond, replacement.reactor.store.LoadBlockExtendedCommit(2), newSecond.Size()))
+	require.NoError(t, pool.AddBlock(replacementPeer, third, replacement.reactor.store.LoadBlockExtendedCommit(3), third.Size()))
+	unblock()
+
+	require.Eventually(t, func() bool {
+		return pool.IsPeerBanned(replacementPeer) || r.store.Height() >= 2
+	}, 5*time.Second, 10*time.Millisecond)
+	require.True(t, pool.IsPeerBanned(replacementPeer), "replacement's invalid last commit must be rejected")
+	require.EqualValues(t, 1, r.store.Height())
 }
 
 // TestSwitchToBlockSyncRaceWithSetPeerRange detects the data race between
