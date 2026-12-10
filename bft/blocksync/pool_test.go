@@ -54,12 +54,12 @@ func (p testPeer) simulateInput(input inputData) error {
 			block.LastCommit = nil // Fake block, no LastCommit
 			// or provide no block at all, if we are close to the real height
 			if input.request.Height <= realHeight+BlackholeSize {
-				input.pool.RedoRequestFrom(input.request.Height, p.id)
+				input.pool.redoRequestFrom(input.request.Height, p.id, input.request.connection)
 				return nil
 			}
 		}
 	}
-	return input.pool.AddBlock(input.request.PeerID, block, extCommit, 123)
+	return input.pool.addBlock(input.request.PeerID, block, extCommit, 123, input.request.connection, true)
 }
 
 func (p *testPeer) queueInput(t *testing.T, input inputData, deadline <-chan time.Time) {
@@ -157,6 +157,23 @@ func TestSimulatedPeerContinuesAfterLateReply(t *testing.T) {
 	case <-deadline:
 		t.Fatal("simulated peer did not respond after a late reply")
 	}
+}
+
+func TestSimulatedPeerIgnoresReplyFromRemovedConnection(t *testing.T) {
+	pool := NewBlockPool(1, nil, nil, time.Second)
+	peer := testPeer{id: "peer"}
+	source := mockBlockRequestPeer(peer.id, true)
+	connection := &sentBlockRequests{}
+	source.Set(sentBlockRequestsKey, connection)
+	pool.setPeerRange(peer.id, 1, 1, source)
+	pool.requesters[1] = newBPRequester(pool, 1)
+
+	reply := inputData{pool, BlockRequest{Height: 1, PeerID: peer.id, connection: connection}}
+	require.Error(t, peer.simulateInput(reply), "an active connection must match the requester")
+
+	pool.RemovePeer(peer.id)
+	require.NoError(t, peer.simulateInput(reply))
+	require.Nil(t, pool.requesters[1].getBlock())
 }
 
 func TestBlockPoolBasic(t *testing.T) {
@@ -423,11 +440,19 @@ func TestBlockPoolMaliciousNode(t *testing.T) {
 	replyErrors := peers.start(t)
 	deadline := time.After(MaliciousTestMaximumLength)
 
+	// Preserve the sending connection on queued replies, just as the reactor does.
+	sources := make(map[p2p.ID]p2p.Peer, len(peers))
+	for id := range peers {
+		source := mockBlockRequestPeer(id, true)
+		source.Set(sentBlockRequestsKey, &sentBlockRequests{})
+		sources[id] = source
+	}
+
 	// Simulate blocks created on each peer regularly and update pool max height.
 	go func() {
 		// Introduce each peer
 		for _, peer := range peers {
-			pool.SetPeerRange(peer.id, peer.base, peer.height)
+			pool.setPeerRange(peer.id, peer.base, peer.height, sources[peer.id])
 		}
 
 		ticker := time.NewTicker(1 * time.Second) // Speed of new block creation
@@ -438,8 +463,8 @@ func TestBlockPoolMaliciousNode(t *testing.T) {
 				return
 			case <-ticker.C:
 				for _, peer := range peers {
-					peer.height++                                      // Network height increases on all peers
-					pool.SetPeerRange(peer.id, peer.base, peer.height) // Tell the pool that a new height is available
+					peer.height++                                                        // Network height increases on all peers
+					pool.setPeerRange(peer.id, peer.base, peer.height, sources[peer.id]) // Tell the pool that a new height is available
 				}
 			}
 		}
