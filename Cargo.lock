@@ -1110,12 +1110,14 @@ dependencies = [
 [[package]]
 name = "cw-utils"
 version = "1.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c4a657e5caacc3a0d00ee96ca8618745d050b8f757c709babafb81208d4239c"
 dependencies = [
+ "anyhow",
  "cosmwasm-schema",
  "cosmwasm-std",
+ "cw-storage-plus",
  "cw2",
+ "ecdsa",
+ "prost 0.12.6",
  "schemars",
  "semver",
  "serde",
@@ -1170,8 +1172,6 @@ dependencies = [
 [[package]]
 name = "cw3"
 version = "1.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2967fbd073d4b626dd9e7148e05a84a3bebd9794e71342e12351110ffbb12395"
 dependencies = [
  "cosmwasm-schema",
  "cosmwasm-std",
@@ -1203,7 +1203,7 @@ dependencies = [
 
 [[package]]
 name = "cw3-flex-multisig"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "cosmwasm-schema",
@@ -1219,6 +1219,8 @@ dependencies = [
  "cw4",
  "cw4-group",
  "easy-addr",
+ "flate2",
+ "nibiru-std",
  "schemars",
  "serde",
  "thiserror 1.0.69",
@@ -1558,6 +1560,15 @@ checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "event-attributes-fixture"
+version = "0.1.0"
+dependencies = [
+ "cosmwasm-std",
+ "nibiru-std",
+ "serde",
 ]
 
 [[package]]

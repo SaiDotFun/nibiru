@@ -1,7 +1,7 @@
 use crate::contract::{execute, instantiate, query};
 use crate::errors::{ContractError, VestingError};
 use crate::msg::{
-    DeregisterUserResponse, ExecuteMsg, InstantiateMsg, QueryMsg,
+    DeregisterUserResponse, ExecuteMsg, InstantiateMsg, NativeDenom, QueryMsg,
     RewardUserRequest, RewardUserResponse, VestingAccountResponse, VestingData,
     VestingSchedule, VestingScheduleQueryOutput,
 };
@@ -685,7 +685,9 @@ fn register_vesting_account_with_native_token() -> TestResult {
             env,
             QueryMsg::VestingAccount {
                 address: "addr0001".to_string(),
-                start_after: None,
+                start_after: Some(cw20::Denom::Cw20(
+                    cosmwasm_std::Addr::unchecked("token0001")
+                )),
                 limit: None,
             },
         )?)?,
@@ -702,7 +704,7 @@ fn register_vesting_account_with_native_token() -> TestResult {
                         vesting_amount: Uint128::new(100u128),
                         cliff_amount: Uint128::zero(),
                     },
-                vesting_denom: cw20::Denom::Native("uusd".to_string()),
+                vesting_denom: NativeDenom::Native("uusd".to_string()),
                 vested_amount: Uint128::zero(),
                 claimable_amount: Uint128::zero(),
             }]
@@ -759,7 +761,10 @@ fn claim_native() -> TestResult {
 
     // valid claim
     let info = mock_info("addr0001", &[]);
-    let msg = ExecuteMsg::Claim {};
+    let msg = ExecuteMsg::Claim {
+        denoms: None,
+        recipient: None,
+    };
 
     let res = execute(deps.as_mut(), env.clone(), info.clone(), msg.clone())?;
     assert_eq!(
@@ -806,7 +811,7 @@ fn claim_native() -> TestResult {
                         vesting_amount: Uint128::new(1000000u128),
                         cliff_amount: Uint128::new(500000u128),
                     },
-                vesting_denom: cw20::Denom::Native("uusd".to_string()),
+                vesting_denom: NativeDenom::Native("uusd".to_string()),
                 vested_amount: Uint128::new(500000u128),
                 claimable_amount: Uint128::zero(),
             }]
@@ -931,7 +936,10 @@ fn deregister_successful() -> TestResult {
         deps.as_mut(),
         env.clone(),
         testing::mock_info("addr0001", &[]),
-        ExecuteMsg::Claim {},
+        ExecuteMsg::Claim {
+            denoms: None,
+            recipient: None,
+        },
     )?;
 
     // Deregister with the manager address
@@ -1102,7 +1110,7 @@ fn query_vesting_accounts() -> TestResult {
                         vesting_amount: Uint128::new(5000u128),
                         cliff_amount: Uint128::new(1250u128),
                     },
-                vesting_denom: cw20::Denom::Native("token".to_string()),
+                vesting_denom: NativeDenom::Native("token".to_string()),
                 vested_amount: Uint128::new(1250u128),
                 claimable_amount: Uint128::new(1250u128),
             }]

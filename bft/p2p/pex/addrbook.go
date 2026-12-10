@@ -167,9 +167,13 @@ func (a *addrBook) OnStart() error {
 	return nil
 }
 
-// OnStop implements Service.
-func (a *addrBook) OnStop() {
-	a.BaseService.OnStop()
+// Stop waits for the final save after BaseService closes the quit channel.
+func (a *addrBook) Stop() error {
+	if err := a.BaseService.Stop(); err != nil {
+		return err
+	}
+	a.Wait()
+	return nil
 }
 
 func (a *addrBook) Wait() {

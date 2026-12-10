@@ -122,7 +122,7 @@ pub fn execute_propose(
         proposer: info.sender.clone(),
         deposit: None,
     };
-    prop.update_status(&env.block);
+    prop.update_status(&env.block, None);
     let id = next_id(deps.storage)?;
     PROPOSALS.save(deps.storage, id, &prop)?;
 
@@ -180,7 +180,7 @@ pub fn execute_vote(
 
     // update vote tally
     prop.votes.add_vote(vote, vote_power);
-    prop.update_status(&env.block);
+    prop.update_status(&env.block, None);
     PROPOSALS.save(deps.storage, proposal_id, &prop)?;
 
     Ok(Response::new()
@@ -201,7 +201,7 @@ pub fn execute_execute(
     let mut prop = PROPOSALS.load(deps.storage, proposal_id)?;
     // we allow execution even after the proposal "expiration" as long as all vote come in before
     // that point. If it was approved on time, it can be executed any time.
-    prop.update_status(&env.block);
+    prop.update_status(&env.block, None);
     if prop.status != Status::Passed {
         return Err(ContractError::WrongExecuteStatus {});
     }
@@ -233,7 +233,7 @@ pub fn execute_close(
         return Err(ContractError::WrongCloseStatus {});
     }
     // Avoid closing of Passed due to expiration proposals
-    if prop.current_status(&env.block) == Status::Passed {
+    if prop.current_status(&env.block, None) == Status::Passed {
         return Err(ContractError::WrongCloseStatus {});
     }
     if !prop.expires.is_expired(&env.block) {
@@ -288,7 +288,7 @@ fn query_threshold(deps: Deps) -> StdResult<ThresholdResponse> {
 
 fn query_proposal(deps: Deps, env: Env, id: u64) -> StdResult<ProposalResponse> {
     let prop = PROPOSALS.load(deps.storage, id)?;
-    let status = prop.current_status(&env.block);
+    let status = prop.current_status(&env.block, None);
     let threshold = prop.threshold.to_response(prop.total_weight);
     Ok(ProposalResponse {
         id,
@@ -346,7 +346,7 @@ fn map_proposal(
     item: StdResult<(u64, Proposal)>,
 ) -> StdResult<ProposalResponse> {
     item.map(|(id, prop)| {
-        let status = prop.current_status(block);
+        let status = prop.current_status(block, None);
         let threshold = prop.threshold.to_response(prop.total_weight);
         ProposalResponse {
             id,

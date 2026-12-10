@@ -6,6 +6,7 @@ import (
 	"math"
 	"net"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -90,6 +91,39 @@ func TestAddrBookSaveLoad(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, 100, book.Size())
+}
+
+func TestAddrBookStopWaitsForFinalSave(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "addrbook.json")
+	book := NewAddrBook(path, true).(*addrBook)
+	book.SetLogger(log.TestingLogger())
+	require.NoError(t, book.Start())
+	peer := randNetAddressPairs(t, 1)[0]
+	require.NoError(t, book.AddAddress(peer.addr, peer.src))
+
+	// Hold the save's mutex until Stop signals the save routine to exit.
+	book.mtx.Lock()
+	stopped := make(chan error, 1)
+	go func() { stopped <- book.Stop() }()
+	select {
+	case <-book.Quit():
+	case <-time.After(time.Second):
+		book.mtx.Unlock()
+		t.Fatal("Stop did not close the quit channel")
+	}
+	select {
+	case err := <-stopped:
+		book.mtx.Unlock()
+		book.Wait()
+		t.Fatalf("Stop returned before the final save: %v", err)
+	case <-time.After(50 * time.Millisecond):
+		book.mtx.Unlock()
+	}
+	require.NoError(t, <-stopped)
+
+	contents, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Contains(t, string(contents), string(peer.addr.ID))
 }
 
 func TestAddrBookLookup(t *testing.T) {

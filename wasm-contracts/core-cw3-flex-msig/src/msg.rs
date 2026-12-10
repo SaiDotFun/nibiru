@@ -11,12 +11,21 @@ pub struct InstantiateMsg {
     // this is the group contract that contains the member list
     pub group_addr: String,
     pub threshold: Threshold,
+    /// Absolute no weight required to reject. Defaults to the yes weight for
+    /// an absolute-count threshold. Required for other threshold kinds.
+    pub reject_threshold: Option<u64>,
     pub max_voting_period: Duration,
     // who is able to execute passed proposals
     // None means that anyone can execute
     pub executor: Option<Executor>,
     /// The cost of creating a proposal (if any).
     pub proposal_deposit: Option<UncheckedDepositInfo>,
+}
+
+#[cw_serde]
+pub struct MigrateMsg {
+    /// Absolute no weight required to reject a proposal.
+    pub reject_threshold: u64,
 }
 
 // TODO: add some T variants? Maybe good enough as fixed Empty for now
@@ -39,6 +48,10 @@ pub enum ExecuteMsg {
     Close {
         proposal_id: u64,
     },
+    /// Pay a pending rejection refund to the original proposer.
+    ClaimRefund {
+        proposal_id: u64,
+    },
     /// Handles update hook messages from the group contract
     MemberChangedHook(MemberChangedHookMsg),
 }
@@ -49,6 +62,8 @@ pub enum ExecuteMsg {
 pub enum QueryMsg {
     #[returns(cw_utils::ThresholdResponse)]
     Threshold {},
+    #[returns(u64)]
+    RejectThreshold {},
     #[returns(cw3::ProposalResponse)]
     Proposal { proposal_id: u64 },
     #[returns(cw3::ProposalListResponse)]

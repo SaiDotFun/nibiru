@@ -1,5 +1,6 @@
 pub mod address;
 pub mod errors;
+pub mod events;
 pub mod math;
 pub mod proto;
 pub mod storage_txn;

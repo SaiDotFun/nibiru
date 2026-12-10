@@ -25,23 +25,41 @@ This contract is a multisig contract that is backed by a cw4 (group) contract, w
 
 ### Instantiate
 
-```js
+Omit `reject_threshold` for an absolute-count vote to use the same weight for
+yes and no. Supply an absolute no weight for either percentage threshold.
+The group address must point to a CW4 contract, and its total weight must
+cover both absolute thresholds.
+
+Absolute count with a yes and no threshold of 2.
+
+```json
 {
-    "group_addr": "cosmos1...", // this is the group contract that contains the member list
-    "threshold": {
-        "absolute_count": {"weight": 2},
-        "absolute_percentage": {"percentage": 0.5},
-        "threshold_quorum": { "threshold": 0.1, "quorum": 0.2 }
-    },
-    "max_voting_period": "3600s",
-    // who is able to execute passed proposals
-    // None means that anyone can execute
-    "executor": {},
-    /// The cost of creating a proposal (if any).
-    "proposal_deposit": {
-        "denom": "uusd",
-        "amount": "1000000"
-    },
+  "group_addr": "group0001",
+  "threshold": {"absolute_count": {"weight": 2}},
+  "max_voting_period": {"time": 3600}
+}
+```
+
+Absolute percentage with a 50% yes threshold and a no threshold of 2.
+
+```json
+{
+  "group_addr": "group0001",
+  "threshold": {"absolute_percentage": {"percentage": "0.5"}},
+  "reject_threshold": 2,
+  "max_voting_period": {"time": 3600}
+}
+```
+
+Threshold and quorum with a 50% yes threshold, 20% quorum, and a no
+threshold of 2.
+
+```json
+{
+  "group_addr": "group0001",
+  "threshold": {"threshold_quorum": {"threshold": "0.5", "quorum": "0.2"}},
+  "reject_threshold": 2,
+  "max_voting_period": {"time": 3600}
 }
 ```
 
@@ -72,7 +90,7 @@ This contract is a multisig contract that is backed by a cw4 (group) contract, w
 }
 ```
 
-- **Vote** adds or replaces the sender's vote on an active proposal. It can be executed by any voter with non-zero weight.
+- **Vote** adds or replaces a ballot using the sender's weight at the proposal's start. Before expiry, a voter can choose any vote. After expiry, a voter can cast or change to no while the proposal is Passed.
 
 ```js
 {
@@ -103,7 +121,20 @@ This contract is a multisig contract that is backed by a cw4 (group) contract, w
 }
 ```
 
+- **ClaimRefund** pays a pending rejection refund to the original proposer.
+  Anyone can call it after rejection. A failed claim can be submitted again.
+
+```json
+{"claim_refund": {"proposal_id": 1}}
+```
+
 ### Query
+
+- **RejectThreshold** returns the absolute no weight required to reject a proposal.
+
+```json
+{"reject_threshold": {}}
+```
 
 - **Threshold** returns the current threshold necessary for a proposal to be executed.
 
@@ -218,8 +249,10 @@ This is the current practice to create such circular dependencies,
 and depends on an external driver (hard to impossible to script such a
 self-deploying contract on-chain). (TODO: document better).
 
-When creating the multisig, you must set the required weight to pass a vote
-as well as the max/default voting period. (TODO: allow more threshold types)
+When creating the multisig, set the yes threshold and the maximum voting
+period. Field `reject_threshold` sets the absolute no weight. It defaults to
+the yes weight for an absolute-count threshold. Supply it explicitly for a
+percentage or quorum threshold.
 
 ### Execution Process
 
@@ -229,11 +262,12 @@ an expiration time for the voting process, or it defaults to the limit
 provided when creating the contract (so proposals can be closed after several
 days).
 
-Before the proposal has expired, any voter with non-zero weight can add or
-replace their vote. Replacing a vote updates the proposal tally and may move a
-proposal between "Open", "Passed", and "Rejected" while it is still active. If
-enough "Yes" votes were submitted before the proposal expiration date, the
-status is set to "Passed".
+Before expiry, replacing a vote can move a proposal between Open and Passed.
+The proposal becomes Rejected as soon as its no weight reaches the no
+threshold, even if it also meets the yes threshold. Rejected and Executed are
+final. After expiry, a Passed proposal can still receive no votes. It becomes
+Rejected if a late vote reaches the no threshold or removes enough yes weight
+to lose its Passed status.
 
 Once a proposal is "Passed", anyone may submit an "Execute" message. This will
 trigger the proposal to send all stored messages from the proposal and update

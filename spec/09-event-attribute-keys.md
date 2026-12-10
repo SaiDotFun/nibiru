@@ -52,6 +52,17 @@ collection field or separate events when a schema needs multiple values.
 Use `sdk.NewEvent` or the typed SDK emitter for events that the Go keeper
 constructs itself.
 
+Rust contracts can use `nibiru_std::events::EventAttributes` for the
+attributes of the main response or a custom event. Construct validated
+`EventAttributeKey` and `EventAttributeValue` values, then call `set` to
+insert or replace a pair. The builder keeps entries private until
+conversion to the standard CosmWasm response or event at the entry point.
+
+Go uses `eventattrs.Ordered` to apply the same insertion rule to SDK
+events, Wasm response conversion, reply events, and ABCI output. The
+keeper still charges and validates every pair returned by the guest
+before it exposes the resulting event.
+
 The Go Cosmos SDK, Wasm keeper, and WasmVM runtime live in the Nibiru
 repository. The Rust contract library `cosmwasm-std` is a dependency. The Go
 keeper enforces the convention for previously deployed bytecode as well as

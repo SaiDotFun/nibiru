@@ -13,6 +13,7 @@ import (
 	proto "github.com/cosmos/gogoproto/proto"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
+	"github.com/NibiruChain/nibiru/v2/internal/eventattrs"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 )
@@ -186,21 +187,12 @@ func NewEvent(ty string, attrs ...Attribute) Event {
 	if len(attrs) == 0 {
 		return event
 	}
-	event.Attributes = make([]abci.EventAttribute, 0, len(attrs))
-	positions := make(map[string]int, len(attrs))
+	ordered := eventattrs.New(len(attrs))
 	for _, attr := range attrs {
-		event.Attributes = setEventAttribute(event.Attributes, positions, attr.ToKVPair())
+		ordered.Set(attr.ToKVPair())
 	}
+	event.Attributes = ordered.Take()
 	return event
-}
-
-func setEventAttribute(attrs []abci.EventAttribute, positions map[string]int, attr abci.EventAttribute) []abci.EventAttribute {
-	if pos, exists := positions[attr.Key]; exists {
-		attrs[pos] = attr
-		return attrs
-	}
-	positions[attr.Key] = len(attrs)
-	return append(attrs, attr)
 }
 
 // NewAttribute returns a new key/value Attribute object.
@@ -344,19 +336,13 @@ func MarkEventsToIndex(events []abci.Event, indexSet map[string]struct{}) []abci
 	updatedEvents := make([]abci.Event, len(events))
 
 	for i, e := range events {
-		updatedEvent := abci.Event{
-			Type:       e.Type,
-			Attributes: make([]abci.EventAttribute, 0, len(e.Attributes)),
-		}
-		positions := make(map[string]int, len(e.Attributes))
-
+		attrs := eventattrs.New(len(e.Attributes))
 		for _, attr := range e.Attributes {
 			_, index := indexSet[fmt.Sprintf("%s.%s", e.Type, attr.Key)]
 			attr.Index = index || indexAll
-			updatedEvent.Attributes = setEventAttribute(updatedEvent.Attributes, positions, attr)
+			attrs.Set(attr)
 		}
-
-		updatedEvents[i] = updatedEvent
+		updatedEvents[i] = abci.Event{Type: e.Type, Attributes: attrs.Take()}
 	}
 
 	return updatedEvents

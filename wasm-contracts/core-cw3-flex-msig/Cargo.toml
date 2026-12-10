@@ -1,6 +1,6 @@
 [package]
 name = "cw3-flex-multisig"
-version = "2.0.1"
+version = "2.1.0"
 authors = ["Ethan Frey <ethanfrey@users.noreply.github.com>"]
 edition = "2021"
 description = "Implementing cw3 with multiple voting patterns and dynamic groups"
@@ -26,11 +26,13 @@ cw3 = { workspace = true }
 cw3-fixed-multisig = { workspace = true }
 cw4 = { workspace = true }
 cw20 = { workspace = true }
+nibiru-std = { workspace = true }
 schemars = { workspace = true }
 serde = { version = "1.0.190", default-features = false, features = ["derive"] }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+flate2 = "1"
 cw4-group = { workspace = true }
 cw-multi-test = { workspace = true }
 cw20-base = { workspace = true }

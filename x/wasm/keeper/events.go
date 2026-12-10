@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/NibiruChain/nibiru/v2/internal/eventattrs"
 	"github.com/NibiruChain/nibiru/v2/lib/wasmvm/wvm"
 
 	sdkioerrors "cosmossdk.io/errors"
@@ -47,8 +48,8 @@ func newCustomEvents(evts wvm.Events, contractAddr sdk.AccAddress) (sdk.Events, 
 // newContractEvent validates contract attributes before applying the SDK key rule.
 func newContractEvent(eventType string, customAttributes []wvm.EventAttribute, contractAddr sdk.AccAddress) (sdk.Event, error) {
 	var empty sdk.Event
-	attrs := make([]sdk.Attribute, 0, len(customAttributes)+1)
-	attrs = append(attrs, sdk.NewAttribute(types.AttributeKeyContractAddr, contractAddr.String()))
+	attrs := eventattrs.New(len(customAttributes) + 1)
+	attrs.Set(sdk.NewAttribute(types.AttributeKeyContractAddr, contractAddr.String()).ToKVPair())
 	// append attributes from wasm to the sdk.Event
 	for _, l := range customAttributes {
 		// ensure key and value are non-empty (and trim what is there)
@@ -65,7 +66,7 @@ func newContractEvent(eventType string, customAttributes []wvm.EventAttribute, c
 		if strings.HasPrefix(key, types.AttributeReservedPrefix) {
 			return empty, sdkioerrors.Wrap(types.ErrInvalidEvent, fmt.Sprintf("Attribute key starts with reserved prefix %s: '%s'", types.AttributeReservedPrefix, key))
 		}
-		attrs = append(attrs, sdk.NewAttribute(key, value))
+		attrs.Set(sdk.NewAttribute(key, value).ToKVPair())
 	}
-	return sdk.NewEvent(eventType, attrs...), nil
+	return sdk.Event{Type: eventType, Attributes: attrs.Take()}, nil
 }

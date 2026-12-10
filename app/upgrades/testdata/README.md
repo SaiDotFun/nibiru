@@ -97,9 +97,8 @@ Entrypoint message types:
   - Variant `ListVoters`
   - Variant `Config`
 
-The local contract copy does not define a `MigrateMsg` type or a `migrate`
-entrypoint. The v2.14 handler only relies on wasm module admin updates for this
-contract; it does not execute a CW3 contract message.
+The 1.0.1 artifact has no `migrate` entry point. The v2.14 handler changes the
+contract's Wasm admin metadata through the keeper.
 
 ## `cw4_group.wasm`
 
@@ -134,3 +133,15 @@ The local contract copy does not define a `MigrateMsg` type or a `migrate`
 entrypoint. The v2.14 handler executes `UpdateMembers` and `UpdateAdmin` on the
 Treasury CW4 group, and only updates wasm module admin metadata for the Hot
 Wallet CW4 group.
+
+## CW3 Flex Multisig Migration Artifact
+
+Test `TestCW3FlexMultisigMigration` migrates the mainnet 1.0.1 artifact to
+`cw3_flex_multisig_v2_1_0.wasm.gz`. The uncompressed v2.1.0 artifact has SHA-256
+`d270cabcab0b7d73275528a28d4a5952d2c9707392cc955f7b7ce47e5c179c56`.
+The test artifact was built with Rust 1.86.0 and optimized with Binaryen 116.
+
+To refresh it, build the contract with command
+`just rs optimizer build -p cw3-flex-multisig --mode release --output-dir wasm-contracts/artifacts`.
+Run command `just rs wasm-check`, then compress the artifact with command
+`gzip -nc wasm-contracts/artifacts/cw3_flex_multisig.wasm > app/upgrades/testdata/cw3_flex_multisig_v2_1_0.wasm.gz`.

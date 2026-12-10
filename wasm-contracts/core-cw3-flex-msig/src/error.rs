@@ -12,6 +12,9 @@ pub enum ContractError {
     #[error("{0}")]
     Threshold(#[from] ThresholdError),
 
+    #[error("A no threshold is required for this yes threshold")]
+    MissingRejectThreshold {},
+
     #[error("Group contract invalid address '{addr}'")]
     InvalidGroup { addr: String },
 
@@ -38,6 +41,9 @@ pub enum ContractError {
 
     #[error("Cannot close completed or passed proposals")]
     WrongCloseStatus {},
+
+    #[error("No pending refund for proposal {proposal_id}")]
+    NoPendingRefund { proposal_id: u64 },
 
     #[error("{0}")]
     Payment(#[from] PaymentError),

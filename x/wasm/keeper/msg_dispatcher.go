@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/NibiruChain/nibiru/v2/internal/eventattrs"
 	"github.com/NibiruChain/nibiru/v2/lib/wasmvm/wvm"
 
 	sdkioerrors "cosmossdk.io/errors"
@@ -206,13 +207,13 @@ func sdkEventsToWasmVMEvents(events []sdk.Event) []wvm.Event {
 	for i, ev := range events {
 		// SDK messages can forward raw ABCI events. Apply the same rule at
 		// the reply boundary before exposing attributes to the calling contract.
-		attrs := make([]sdk.Attribute, len(ev.Attributes))
-		for j, attr := range ev.Attributes {
-			attrs[j] = sdk.NewAttribute(attr.Key, attr.Value)
+		attrs := eventattrs.New(len(ev.Attributes))
+		for _, attr := range ev.Attributes {
+			attrs.Set(attr)
 		}
-		unique := sdk.NewEvent(ev.Type, attrs...)
-		wasmAttrs := make([]wvm.EventAttribute, len(unique.Attributes))
-		for j, attr := range unique.Attributes {
+		ordered := attrs.Take()
+		wasmAttrs := make([]wvm.EventAttribute, len(ordered))
+		for j, attr := range ordered {
 			wasmAttrs[j] = wvm.EventAttribute{Key: attr.Key, Value: attr.Value}
 		}
 		res[i] = wvm.Event{
