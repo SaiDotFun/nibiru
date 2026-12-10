@@ -83,8 +83,8 @@ func (b *Backend) SendRawTransaction(data hexutil.Bytes) (common.Hash, error) {
 
 // SetTxDefaults populates tx message with default values in case they are not
 // provided on the args
-func (b *Backend) SetTxDefaults(args evm.JsonTxArgs) (evm.JsonTxArgs, error) {
-	isZeroGas := b.isZeroGasJsonTxArgsLatest(args)
+func (b *Backend) SetTxDefaults(ctx context.Context, args evm.JsonTxArgs) (evm.JsonTxArgs, error) {
+	isZeroGas := b.isZeroGasJsonTxArgsLatest(ctx, args)
 	if !isZeroGas &&
 		args.GasPrice != nil &&
 		(args.MaxFeePerGas != nil || args.MaxPriorityFeePerGas != nil) {
@@ -197,7 +197,7 @@ func (b *Backend) SetTxDefaults(args evm.JsonTxArgs) (evm.JsonTxArgs, error) {
 		}
 
 		blockNr := rpc.EthPendingBlockNumber
-		estimated, err := b.EstimateGas(callArgs, &blockNr)
+		estimated, err := b.EstimateGas(ctx, callArgs, &blockNr)
 		if err != nil {
 			return args, err
 		}
@@ -212,13 +212,13 @@ func (b *Backend) SetTxDefaults(args evm.JsonTxArgs) (evm.JsonTxArgs, error) {
 	return args, nil
 }
 
-func (b *Backend) isZeroGasJsonTxArgsLatest(args evm.JsonTxArgs) bool {
+func (b *Backend) isZeroGasJsonTxArgsLatest(ctx context.Context, args evm.JsonTxArgs) bool {
 	if args.To == nil {
 		return false
 	}
 
 	res, err := sudo.NewQueryClient(b.clientCtx).QueryZeroGasActors(
-		context.Background(),
+		ctx,
 		&sudo.QueryZeroGasActorsRequest{},
 	)
 	if err != nil || res == nil {
@@ -238,8 +238,17 @@ func (b *Backend) isZeroGasJsonTxArgsLatest(args evm.JsonTxArgs) bool {
 
 // EstimateGas returns an estimate of gas usage for the given smart contract call.
 func (b *Backend) EstimateGas(
-	args evm.JsonTxArgs, blockNrOptional *rpc.BlockNumber,
+	ctx context.Context, args evm.JsonTxArgs, blockNrOptional *rpc.BlockNumber,
 ) (hexutil.Uint64, error) {
+	if timeout := b.RPCEVMTimeout(); timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+
 	blockNr := rpc.EthPendingBlockNumber
 	if blockNrOptional != nil {
 		blockNr = *blockNrOptional
@@ -250,8 +259,11 @@ func (b *Backend) EstimateGas(
 		return 0, err
 	}
 
-	header, err := b.TendermintBlockByNumber(blockNr)
+	header, err := b.tendermintBlockByNumber(ctx, blockNr)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return 0, ctxErr
+		}
 		// the error message imitates geth behavior
 		return 0, pkgerrors.New("header not found")
 	}
@@ -263,12 +275,12 @@ func (b *Backend) EstimateGas(
 		ChainId:         b.chainID.Int64(),
 	}
 
-	// From ContextWithHeight: if the provided height is 0,
-	// it will return an empty context and the gRPC query will use
-	// the latest block height for querying.
-	res, err := b.queryClient.EstimateGas(rpc.NewContextWithHeight(blockNr.Int64()), &req)
+	res, err := b.queryClient.EstimateGas(rpc.ContextWithHeight(ctx, header.Block.Height), &req)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return 0, ctxErr
+	}
 	if err != nil {
-		return 0, err
+		return 0, simulationRPCError(err)
 	}
 	return hexutil.Uint64(res.Gas), nil
 }
@@ -300,10 +312,7 @@ func (b *Backend) DoCall(
 
 	res, err := b.queryClient.EthCall(rpc.ContextWithHeight(ctx, header.Block.Height), &req)
 	if err != nil {
-		if stat := status.Convert(err); stat.Code() == codes.ResourceExhausted && stat.Message() == sdkerrors.ErrQueryCapacity.Error() {
-			return nil, ethCallOverloaded{}
-		}
-		return nil, err
+		return nil, simulationRPCError(err)
 	}
 
 	if res.Failed() {
@@ -316,11 +325,18 @@ func (b *Backend) DoCall(
 	return res, nil
 }
 
-type ethCallOverloaded struct{}
+func simulationRPCError(err error) error {
+	if sdkerrors.IsQueryCapacityError(err) {
+		return simulationOverloaded{}
+	}
+	return err
+}
 
-func (ethCallOverloaded) Error() string  { return sdkerrors.ErrQueryCapacity.Error() }
-func (ethCallOverloaded) ErrorCode() int { return -32005 }
-func (ethCallOverloaded) ErrorData() any { return map[string]string{"reason": "rpc_overloaded"} }
+type simulationOverloaded struct{}
+
+func (simulationOverloaded) Error() string  { return sdkerrors.ErrQueryCapacity.Error() }
+func (simulationOverloaded) ErrorCode() int { return -32005 }
+func (simulationOverloaded) ErrorData() any { return map[string]string{"reason": "rpc_overloaded"} }
 
 // GasPrice returns the current "suggested" gas price. Paid transactions
 // appropriate fee fields from the tx arguments directly.

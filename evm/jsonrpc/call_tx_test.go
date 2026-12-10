@@ -56,7 +56,7 @@ func (s *BackendSuite) TestSetTxDefaults() {
 
 	for _, tc := range testCases {
 		s.Run(tc.name, func() {
-			jsonTxArgs, err := s.backend.SetTxDefaults(tc.jsonTxArgs)
+			jsonTxArgs, err := s.backend.SetTxDefaults(s.T().Context(), tc.jsonTxArgs)
 
 			if tc.wantErr != "" {
 				s.Require().Error(err)

@@ -796,7 +796,7 @@ func gRPCErrorToSDKError(err error) error {
 	if status.Code() == codes.Aborted && status.Message() == sdkerrors.ErrBlockCommitPending.Error() {
 		return sdkerrors.ErrBlockCommitPending
 	}
-	if status.Code() == codes.ResourceExhausted && status.Message() == sdkerrors.ErrQueryCapacity.Error() {
+	if sdkerrors.IsQueryCapacityError(err) {
 		return sdkerrors.ErrQueryCapacity
 	}
 

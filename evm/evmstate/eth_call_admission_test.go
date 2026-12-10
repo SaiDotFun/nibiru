@@ -21,7 +21,7 @@ func TestEthCallAdmissionRejectsFullAndCanceledRequests(t *testing.T) {
 	require.Equal(t, config.DefaultEthCallGasLimit, keeper.ethCallGasCap)
 	ctx := sdk.NewContext(nil, proto.Header{}, false, log.NewNopLogger())
 	req := &evm.EthCallRequest{Args: []byte("invalid json")}
-	keeper.ethCallSlots <- struct{}{}
+	keeper.simulationSlots <- struct{}{}
 	_, err := keeper.EthCall(sdk.WrapExternalQueryContext(t.Context(), ctx), req)
 	require.Equal(t, codes.ResourceExhausted, status.Code(err))
 	_, err = keeper.EthCall(ctx, req)
@@ -33,10 +33,10 @@ func TestEthCallAdmissionRejectsFullAndCanceledRequests(t *testing.T) {
 	require.Equal(t, codes.Canceled, status.Code(err))
 	_, err = keeper.EthCall(ctx.WithContext(requestCtx), req)
 	require.Equal(t, codes.InvalidArgument, status.Code(err))
-	require.Len(t, keeper.ethCallSlots, 1)
-	<-keeper.ethCallSlots
+	require.Len(t, keeper.simulationSlots, 1)
+	<-keeper.simulationSlots
 
 	_, err = keeper.EthCall(sdk.WrapExternalQueryContext(t.Context(), ctx), req)
 	require.Equal(t, codes.InvalidArgument, status.Code(err))
-	require.Empty(t, keeper.ethCallSlots)
+	require.Empty(t, keeper.simulationSlots)
 }

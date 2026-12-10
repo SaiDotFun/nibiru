@@ -126,7 +126,7 @@ func sdkErrorToGRPCError(resp abci.ResponseQuery) error {
 		return status.Error(codes.Aborted, sdkerrors.ErrBlockCommitPending.Error())
 	}
 	if resp.Codespace == sdkerrors.ErrQueryCapacity.Codespace() && resp.Code == sdkerrors.ErrQueryCapacity.ABCICode() {
-		return status.Error(codes.ResourceExhausted, sdkerrors.ErrQueryCapacity.Error())
+		return sdkerrors.QueryCapacityError()
 	}
 
 	switch resp.Code {
