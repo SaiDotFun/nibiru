@@ -11,6 +11,7 @@ import (
 	// program (smart contracts).
 	_ "embed"
 
+	"github.com/NibiruChain/nibiru/v2/bft/libs/rpcmetrics"
 	"github.com/NibiruChain/nibiru/v2/eth"
 	"github.com/NibiruChain/nibiru/v2/evm/jsonrpc"
 
@@ -52,7 +53,8 @@ func StartEthereumJSONRPC(
 	tmEndpoint string,
 	config *srvconfig.Config,
 	indexer eth.EVMTxIndexer,
-) (*http.Server, chan struct{}, error) {
+	recorder *rpcmetrics.Recorder,
+) (*http.Server, chan struct{}, jsonrpc.WebsocketsServer, error) {
 	tmWsClientForRPCApi := ConnectTmWS(tmRPCAddr, tmEndpoint, ctx.Logger)
 
 	// Configure the go-ethereum logger to sync with the ctx.Logger
@@ -75,9 +77,14 @@ func StartEthereumJSONRPC(
 				"namespace", api.Namespace,
 				"service", api.Service,
 			)
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 	}
+
+	observe := recorder.Register("evm_dispatch", rpcServer.RegisteredMethods())
+	rpcServer.SetHTTPObserver(func(method string, code int, elapsed time.Duration) {
+		observe(method, rpcmetrics.JSONRPCOutcome(code), elapsed)
+	})
 
 	// This router for the Ethereum JSON-RPC matches on both the path ("/")
 	// and method ("POST", "GET", "PUT") to choose a handler. This allows us
@@ -137,7 +144,7 @@ func StartEthereumJSONRPC(
 
 	ln, err := Listen(httpSrv.Addr, config)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	errCh := make(chan error)
@@ -157,7 +164,7 @@ func StartEthereumJSONRPC(
 	select {
 	case err := <-errCh:
 		ctx.Logger.Error("failed to boot JSON-RPC server", "error", err.Error())
-		return nil, nil, err
+		return nil, nil, nil, err
 	case <-time.After(types.ServerStartTime): // assume JSON RPC server started successfully
 	}
 
@@ -165,7 +172,7 @@ func StartEthereumJSONRPC(
 
 	// allocate separate WS connection to Tendermint
 	tmWsClientForRPCWs := ConnectTmWS(tmRPCAddr, tmEndpoint, ctx.Logger)
-	wsSrv := jsonrpc.NewWebsocketsServer(clientCtx, ctx.Logger, tmWsClientForRPCWs, config)
+	wsSrv := jsonrpc.NewWebsocketsServer(clientCtx, ctx.Logger, tmWsClientForRPCWs, config, recorder)
 	wsSrv.Start()
-	return httpSrv, httpSrvDone, nil
+	return httpSrv, httpSrvDone, wsSrv, nil
 }

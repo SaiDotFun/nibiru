@@ -254,6 +254,7 @@ func TestWebSocketForwardingTimeout(t *testing.T) {
 	server := httptest.NewServer(&websocketsServer{
 		rpcAddr:    strings.TrimPrefix(upstream.URL, "http://"),
 		logger:     log.NewNopLogger(),
+		lifecycle:  context.Background(),
 		httpClient: &http.Client{Timeout: 250 * time.Millisecond},
 	})
 	t.Cleanup(server.Close)

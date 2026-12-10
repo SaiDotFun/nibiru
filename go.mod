@@ -22,6 +22,7 @@ require (
 	github.com/chzyer/readline v1.5.1
 	github.com/cloudflare/circl v1.6.3
 	github.com/cockroachdb/errors v1.14.0
+	github.com/cockroachdb/pebble v1.1.5
 	github.com/coinbase/rosetta-sdk-go/types v1.7.2
 	// Consenus Engine
 	github.com/cometbft/cometbft-db v0.11.0
@@ -171,7 +172,6 @@ require (
 	github.com/cncf/xds/go v0.0.0-20260202195803-dba9d589def2 // indirect
 	github.com/cockroachdb/fifo v0.0.0-20240816210425-c5d0cb0b6fc0 // indirect
 	github.com/cockroachdb/logtags v0.0.0-20241215232642-bb51bb14a506 // indirect
-	github.com/cockroachdb/pebble v1.1.5 // indirect
 	github.com/cockroachdb/redact v1.1.6 // indirect
 	github.com/cockroachdb/tokenbucket v0.0.0-20250429170803-42689b6311bb // indirect
 	github.com/consensys/gnark-crypto v0.19.2 // indirect
@@ -331,7 +331,7 @@ replace (
 
 	github.com/cosmos/iavl => github.com/cosmos/iavl v0.20.0
 
-	github.com/ethereum/go-ethereum => github.com/NibiruChain/go-ethereum v1.14.13-nibiru.5
+	github.com/ethereum/go-ethereum => github.com/NibiruChain/go-ethereum v1.14.14-0.20261210053317-452fd11f165a
 
 	github.com/gogo/protobuf => github.com/regen-network/protobuf v1.3.3-alpha.regen.1
 

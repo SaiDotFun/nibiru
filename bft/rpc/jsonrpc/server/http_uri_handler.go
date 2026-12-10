@@ -7,9 +7,11 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"time"
 
 	cmtjson "github.com/NibiruChain/nibiru/v2/bft/libs/json"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
+	"github.com/NibiruChain/nibiru/v2/bft/libs/rpcmetrics"
 	types "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/types"
 )
 
@@ -18,13 +20,14 @@ import (
 var reInt = regexp.MustCompile(`^-?[0-9]+$`)
 
 // convert from a function name to the http handler
-func makeHTTPHandler(rpcFunc *RPCFunc, logger log.Logger) func(http.ResponseWriter, *http.Request) {
+func makeHTTPHandler(method string, rpcFunc *RPCFunc, logger log.Logger, observe rpcmetrics.Observer) func(http.ResponseWriter, *http.Request) {
 	// Always return -1 as there's no ID here.
 	dummyID := types.JSONRPCIntID(-1) // URIClientRequestID
 
 	// Exception for websocket endpoints
 	if rpcFunc.ws {
 		return func(w http.ResponseWriter, r *http.Request) {
+			observe(method, rpcmetrics.MethodNotFound, 0)
 			res := types.RPCMethodNotFoundError(dummyID)
 			if wErr := WriteRPCResponseHTTPError(w, http.StatusNotFound, res); wErr != nil {
 				logger.Error("failed to write response", "err", wErr)
@@ -34,6 +37,7 @@ func makeHTTPHandler(rpcFunc *RPCFunc, logger log.Logger) func(http.ResponseWrit
 
 	// All other endpoints
 	return func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
 		logger.Debug("HTTP HANDLER", "req", r)
 
 		ctx := &types.Context{HTTPReq: r}
@@ -41,6 +45,7 @@ func makeHTTPHandler(rpcFunc *RPCFunc, logger log.Logger) func(http.ResponseWrit
 
 		fnArgs, err := httpParamsToArgs(rpcFunc, r)
 		if err != nil {
+			observe(method, rpcmetrics.InvalidRequest, time.Since(start))
 			res := types.RPCInvalidParamsError(dummyID,
 				fmt.Errorf("error converting http params to arguments: %w", err),
 			)
@@ -55,6 +60,7 @@ func makeHTTPHandler(rpcFunc *RPCFunc, logger log.Logger) func(http.ResponseWrit
 
 		logger.Debug("HTTPRestRPC", "method", r.URL.Path, "args", args, "returns", returns)
 		result, err := unreflectResult(returns)
+		observe(method, rpcmetrics.ErrorOutcome(err), time.Since(start))
 		if err != nil {
 			if err := WriteRPCResponseHTTPError(w, http.StatusInternalServerError,
 				types.RPCInternalError(dummyID, err)); err != nil {

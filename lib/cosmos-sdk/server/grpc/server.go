@@ -1,12 +1,16 @@
 package grpc
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
+	"github.com/NibiruChain/nibiru/v2/bft/libs/rpcmetrics"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/config"
@@ -18,7 +22,7 @@ import (
 )
 
 // StartGRPCServer starts a gRPC server on the given address.
-func StartGRPCServer(clientCtx client.Context, app types.Application, cfg config.GRPCConfig) (*grpc.Server, error) {
+func StartGRPCServer(clientCtx client.Context, app types.Application, cfg config.GRPCConfig, recorders ...*rpcmetrics.Recorder) (*grpc.Server, error) {
 	maxSendMsgSize := cfg.MaxSendMsgSize
 	if maxSendMsgSize == 0 {
 		maxSendMsgSize = config.DefaultGRPCMaxSendMsgSize
@@ -35,7 +39,8 @@ func StartGRPCServer(clientCtx client.Context, app types.Application, cfg config
 		grpc.MaxRecvMsgSize(maxRecvMsgSize),
 	)
 
-	app.RegisterGRPCServer(grpcSrv)
+	registrar := &observedServer{Server: grpcSrv}
+	app.RegisterGRPCServer(registrar)
 
 	// Reflection allows consumers to build dynamic clients that can write to any
 	// Cosmos SDK application without relying on application packages at compile
@@ -60,6 +65,10 @@ func StartGRPCServer(clientCtx client.Context, app types.Application, cfg config
 	// the gRPC server exposes.
 	gogoreflection.Register(grpcSrv)
 
+	if len(recorders) != 0 && recorders[0] != nil {
+		registrar.observe = recorders[0].Register("sdk_grpc", registrar.methods)
+	}
+
 	listener, err := net.Listen("tcp", cfg.Address)
 	if err != nil {
 		return nil, err
@@ -80,5 +89,53 @@ func StartGRPCServer(clientCtx client.Context, app types.Application, cfg config
 	case <-time.After(types.ServerStartTime):
 		// assume server started successfully
 		return grpcSrv, nil
+	}
+}
+
+// The SDK query wrapper supplies its own interceptors to generated methods.
+// Wrap the registered handler to observe the result of the entire SDK call.
+type observedServer struct {
+	*grpc.Server
+	observe rpcmetrics.Observer
+	methods []string
+}
+
+func (s *observedServer) RegisterService(desc *grpc.ServiceDesc, service any) {
+	observed := *desc
+	observed.Methods = append([]grpc.MethodDesc(nil), desc.Methods...)
+	for i, method := range desc.Methods {
+		fullName := "/" + desc.ServiceName + "/" + method.MethodName
+		s.methods = append(s.methods, fullName)
+		observed.Methods[i].Handler = func(srv any, ctx context.Context, decode func(any) error, interceptor grpc.UnaryServerInterceptor) (any, error) {
+			if s.observe == nil {
+				return method.Handler(srv, ctx, decode, interceptor)
+			}
+			start := time.Now()
+			result, err := method.Handler(srv, ctx, decode, interceptor)
+			s.observe(fullName, grpcOutcome(err), time.Since(start))
+			return result, err
+		}
+	}
+	s.Server.RegisterService(&observed, service)
+}
+
+func grpcOutcome(err error) rpcmetrics.Outcome {
+	switch status.Code(err) {
+	case codes.OK:
+		return rpcmetrics.OK
+	case codes.InvalidArgument:
+		return rpcmetrics.InvalidRequest
+	case codes.Unimplemented:
+		return rpcmetrics.MethodNotFound
+	case codes.DeadlineExceeded:
+		return rpcmetrics.Deadline
+	case codes.Canceled:
+		return rpcmetrics.Canceled
+	case codes.ResourceExhausted:
+		return rpcmetrics.ResourceExhausted
+	case codes.Internal, codes.Unknown, codes.DataLoss:
+		return rpcmetrics.Internal
+	default:
+		return rpcmetrics.OtherError
 	}
 }

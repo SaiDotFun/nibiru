@@ -79,6 +79,7 @@ type evidencePool interface {
 // commits blocks to the chain and executes them against the application.
 // The internal state machine receives input from peers, the internal validator, and from a timer.
 type State struct {
+	commitObserver func(sm.CommittedBlock)
 	service.BaseService
 
 	// config details
@@ -215,6 +216,9 @@ func (cs *State) SetLogger(l log.Logger) {
 }
 
 // SetEventBus sets event bus.
+// SetCommitObserver attaches live-commit telemetry before consensus starts.
+func (cs *State) SetCommitObserver(observe func(sm.CommittedBlock)) { cs.commitObserver = observe }
+
 func (cs *State) SetEventBus(b *types.EventBus) {
 	cs.eventBus = b
 	cs.blockExec.SetEventBus(b)
@@ -1717,7 +1721,7 @@ func (cs *State) finalizeCommit(height int64) {
 
 	cs.calculatePrecommitMessageDelayMetrics()
 
-	logger.Info(
+	logger.Debug(
 		"finalizing commit of block",
 		"hash", log.NewLazyBlockHash(block),
 		"root", block.AppHash,
@@ -1773,19 +1777,29 @@ func (cs *State) finalizeCommit(height int64) {
 	// Execute and commit the block, update and save the state, and update the mempool.
 	// We use apply verified block here because we have verified the block in this function already.
 	// NOTE The block.AppHash won't reflect these txs until the next block.
-	stateCopy, err := cs.blockExec.ApplyVerifiedBlock(
+	observe := cs.commitObserver
+	if cs.replayMode {
+		observe = nil
+	}
+	stateCopy, err := cs.blockExec.ApplyVerifiedBlockObserved(
 		stateCopy,
 		types.BlockID{
 			Hash:          block.Hash(),
 			PartSetHeader: blockParts.Header(),
 		},
 		block,
+		cs.CommitRound,
+		observe,
 	)
 	if err != nil {
 		panic(fmt.Sprintf("failed to apply block; error %v", err))
 	}
 
 	fail.Fail() // XXX
+
+	if observe == nil && !cs.replayMode {
+		logger.Info("committed block", "height", height, "round", cs.CommitRound, "app_hash", fmt.Sprintf("%X", stateCopy.AppHash), "num_txs", len(block.Txs))
+	}
 
 	// must be called before we update state
 	cs.recordMetrics(height, block)
@@ -1946,7 +1960,7 @@ func (cs *State) defaultSetProposal(proposal *types.Proposal) error {
 		cs.ProposalBlockParts = types.NewPartSetFromHeader(proposal.BlockID.PartSetHeader)
 	}
 
-	cs.Logger.Info("received proposal", "proposal", proposal, "proposer", pubKey.Address())
+	cs.Logger.Debug("received proposal", "proposal", proposal, "proposer", pubKey.Address())
 	return nil
 }
 
@@ -2022,7 +2036,7 @@ func (cs *State) addProposalBlockPart(msg *BlockPartMessage, peerID p2p.ID) (add
 		cs.ProposalBlock = block
 
 		// NOTE: it's possible to receive complete proposal blocks for future rounds without having the proposal
-		cs.Logger.Info("received complete proposal block", "height", cs.ProposalBlock.Height, "hash", cs.ProposalBlock.Hash())
+		cs.Logger.Debug("received complete proposal block", "height", cs.ProposalBlock.Height, "hash", cs.ProposalBlock.Hash())
 
 		if err := cs.eventBus.PublishEventCompleteProposal(cs.CompleteProposalEvent()); err != nil {
 			cs.Logger.Error("failed publishing event complete proposal", "err", err)
@@ -2151,7 +2165,7 @@ func (cs *State) addVote(vote *types.Vote, peerID p2p.ID) (added bool, err error
 			return added, err
 		}
 
-		cs.Logger.Debug("added vote to last precommits", "last_commit", cs.LastCommit.StringShort())
+		log.Trace(cs.Logger, "added vote to last precommits", "last_commit", cs.LastCommit.StringShort())
 		if err := cs.eventBus.PublishEventVote(types.EventDataVote{Vote: vote}); err != nil {
 			return added, err
 		}
@@ -2249,7 +2263,7 @@ func (cs *State) addVote(vote *types.Vote, peerID p2p.ID) (added bool, err error
 	switch vote.Type {
 	case cmtproto.PrevoteType:
 		prevotes := cs.Votes.Prevotes(vote.Round)
-		cs.Logger.Debug("added vote to prevote", "vote", vote, "prevotes", prevotes.StringShort())
+		log.Trace(cs.Logger, "added vote to prevote", "vote", vote, "prevotes", prevotes.StringShort())
 
 		// If +2/3 prevotes for a block or nil for *any* round:
 		if blockID, ok := prevotes.TwoThirdsMajority(); ok {
@@ -2328,7 +2342,7 @@ func (cs *State) addVote(vote *types.Vote, peerID p2p.ID) (added bool, err error
 
 	case cmtproto.PrecommitType:
 		precommits := cs.Votes.Precommits(vote.Round)
-		cs.Logger.Debug("added vote to precommit",
+		log.Trace(cs.Logger, "added vote to precommit",
 			"height", vote.Height,
 			"round", vote.Round,
 			"validator", vote.ValidatorAddress.String(),
@@ -2469,7 +2483,7 @@ func (cs *State) signAddVote(
 			hasExt, extEnabled, vote.Height, vote.Type))
 	}
 	cs.sendInternalMessage(msgInfo{&VoteMessage{vote}, ""})
-	cs.Logger.Debug("signed and pushed vote", "height", cs.Height, "round", cs.Round, "vote", vote)
+	log.Trace(cs.Logger, "signed and pushed vote", "height", cs.Height, "round", cs.Round, "vote", vote)
 }
 
 // updatePrivValidatorPubKey get's the private validator public key and

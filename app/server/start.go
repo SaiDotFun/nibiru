@@ -14,8 +14,10 @@ import (
 	"time"
 
 	"github.com/NibiruChain/nibiru/v2/app/server/config"
+	"github.com/NibiruChain/nibiru/v2/bft/libs/rpcmetrics"
 	"github.com/NibiruChain/nibiru/v2/eth"
 	"github.com/NibiruChain/nibiru/v2/evm/indexer"
+	"github.com/NibiruChain/nibiru/v2/evm/jsonrpc"
 
 	cmtrpcclient "github.com/NibiruChain/nibiru/v2/bft/rpc/client"
 
@@ -23,6 +25,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keyring"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/telemetry"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/spf13/cobra"
 
 	"google.golang.org/grpc"
@@ -71,11 +74,6 @@ func NewDefaultStartOptions(appCreator types.AppCreator, defaultNodeHome string)
 		AppCreator:      appCreator,
 		DefaultNodeHome: defaultNodeHome,
 	}
-}
-
-func openDB(rootDir string, backendType dbm.BackendType) (dbm.DB, error) {
-	dataDir := filepath.Join(rootDir, "data")
-	return dbm.NewDB("application", backendType, dataDir)
 }
 
 // StartCmd runs the service passed in, either stand-alone or in-process with
@@ -233,7 +231,7 @@ func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
 		ctx.Viper.Set(flags.FlagChainID, genesis.ChainID)
 	}
 
-	db, err := openDB(home, sdkserver.GetAppDBBackend(ctx.Viper))
+	db, err := cmtcfg.OpenDBWithLogger("application", sdkserver.GetAppDBBackend(ctx.Viper), filepath.Join(home, "data"), ctx.Logger)
 	if err != nil {
 		return err
 	}
@@ -296,7 +294,7 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 	home := cfg.RootDir
 	logger := ctx.Logger
 
-	db, err := openDB(home, sdkserver.GetAppDBBackend(ctx.Viper))
+	db, err := cmtcfg.OpenDBWithLogger("application", sdkserver.GetAppDBBackend(ctx.Viper), filepath.Join(home, "data"), ctx.Logger)
 	if err != nil {
 		logger.Error("failed to open DB", "error", err.Error())
 		return err
@@ -328,6 +326,13 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 
 	app := opts.AppCreator(ctx.Logger, db, traceWriter, ctx.Viper)
 
+	recorder := rpcmetrics.New(prometheus.DefaultRegisterer)
+	observeCtx, stopObserving := context.WithCancel(context.Background())
+	defer stopObserving()
+	go recorder.Run(observeCtx, logger.With("module", "observability"))
+	blocks := newBlockMetrics(prometheus.DefaultRegisterer, recorder.BootID, conf.Observability.SaiContracts)
+	go blocks.run(observeCtx, logger.With("module", "consensus"))
+
 	nodeKey, err := p2p.LoadOrGenNodeKey(cfg.NodeKeyFile())
 	if err != nil {
 		logger.Error("failed load or gen node key", "error", err.Error())
@@ -354,9 +359,13 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 			nodeKey,
 			proxy.NewLocalClientCreator(app.ABCIServer()),
 			genDocProvider,
-			cmtcfg.DefaultDBProvider,
+			func(db *cmtcfg.DBContext) (dbm.DB, error) {
+				return cmtcfg.OpenDBWithLogger(db.ID, dbm.BackendType(db.Config.DBBackend), db.Config.DBDir(), logger)
+			},
 			node.DefaultMetricsProvider(cfg.Instrumentation),
 			ctx.Logger.With("server", "node"),
+			node.WithRPCMetrics(recorder),
+			node.WithCommitObserver(blocks.observe),
 		)
 		if err != nil {
 			logger.Error("failed init node", "error", err.Error())
@@ -399,7 +408,7 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 
 	var evmIdxer eth.EVMTxIndexer
 	if conf.JSONRPC.EnableIndexer {
-		idxDB, err := OpenIndexerDB(home, sdkserver.GetAppDBBackend(ctx.Viper))
+		idxDB, err := cmtcfg.OpenDBWithLogger("evmindexer", sdkserver.GetAppDBBackend(ctx.Viper), filepath.Join(home, "data"), logger)
 		if err != nil {
 			logger.Error("failed to open evm indexer DB", "error", err.Error())
 			return err
@@ -497,7 +506,7 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 	)
 
 	if conf.GRPC.Enable {
-		grpcSrv, err = servergrpc.StartGRPCServer(clientCtx, app, conf.GRPC)
+		grpcSrv, err = servergrpc.StartGRPCServer(clientCtx, app, conf.GRPC, recorder)
 		if err != nil {
 			return err
 		}
@@ -520,6 +529,7 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 	var (
 		httpSrv     *http.Server
 		httpSrvDone chan struct{}
+		wsSrv       jsonrpc.WebsocketsServer
 	)
 
 	if conf.JSONRPC.Enable {
@@ -532,8 +542,8 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 
 		tmEndpoint := "/websocket"
 		tmRPCAddr := cfg.RPC.ListenAddress
-		httpSrv, httpSrvDone, err = StartEthereumJSONRPC(
-			ctx, clientCtx, tmRPCAddr, tmEndpoint, &conf, evmIdxer,
+		httpSrv, httpSrvDone, wsSrv, err = StartEthereumJSONRPC(
+			ctx, clientCtx, tmRPCAddr, tmEndpoint, &conf, evmIdxer, recorder,
 		)
 		if err != nil {
 			return err
@@ -541,6 +551,9 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 		defer func() {
 			shutdownCtx, cancelFn := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancelFn()
+			if err := wsSrv.Close(shutdownCtx); err != nil {
+				logger.Error("WebSocket server shutdown", "err", err)
+			}
 			if err := httpSrv.Shutdown(shutdownCtx); err != nil {
 				logger.Error("HTTP server shutdown produced a warning", "error", err.Error())
 			} else {

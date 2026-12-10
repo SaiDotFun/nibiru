@@ -46,7 +46,7 @@ func (env *Environment) Subscribe(ctx *rpctypes.Context, query *string, filter j
 	if err != nil {
 		return nil, err
 	}
-	env.Logger.Info("Subscribe to events", "remote", addr, "subscription", key)
+	env.Logger.Debug("Subscribe to events", "remote", addr)
 
 	subCtx, cancel := context.WithTimeout(relayCtx, SubscribeTimeout)
 	defer cancel()
@@ -61,8 +61,13 @@ func (env *Environment) Subscribe(ctx *rpctypes.Context, query *string, filter j
 
 	// Capture the current ID, since it can change in the future.
 	subscriptionID := ctx.JSONReq.ID
+	releaseMetrics := func() {}
+	if observer, ok := ctx.WSConn.(interface{ TrackSubscription() func() }); ok {
+		releaseMetrics = observer.TrackSubscription()
+	}
 	go func() {
 		defer release()
+		defer releaseMetrics()
 		for {
 			if relayCtx.Err() != nil {
 				return
@@ -149,7 +154,7 @@ func (env *Environment) Unsubscribe(ctx *rpctypes.Context, query *string, filter
 	if err != nil {
 		return nil, err
 	}
-	env.Logger.Info("Unsubscribe from events", "remote", addr, "subscription", q.String())
+	env.Logger.Debug("Unsubscribe from events", "remote", addr)
 	err = env.EventBus.Unsubscribe(context.Background(), addr, q)
 	if err != nil {
 		return nil, err
@@ -162,7 +167,7 @@ func (env *Environment) Unsubscribe(ctx *rpctypes.Context, query *string, filter
 // More: https://docs.cometbft.com/v0.38.x/rpc/#/Websocket/unsubscribe_all
 func (env *Environment) UnsubscribeAll(ctx *rpctypes.Context) (*ctypes.ResultUnsubscribe, error) {
 	addr := ctx.RemoteAddr()
-	env.Logger.Info("Unsubscribe from all", "remote", addr)
+	env.Logger.Debug("Unsubscribe from all", "remote", addr)
 	err := env.EventBus.UnsubscribeAll(context.Background(), addr)
 	if err != nil {
 		return nil, err

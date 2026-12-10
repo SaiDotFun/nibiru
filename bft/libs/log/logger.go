@@ -28,3 +28,12 @@ type Logger interface {
 func NewSyncWriter(w io.Writer) io.Writer {
 	return kitlog.NewSyncWriter(w)
 }
+
+// Trace sends a high-volume diagnostic through the logger's optional trace level.
+func Trace(logger Logger, msg string, args ...any) {
+	if tracer, ok := logger.(interface{ Trace(string, ...any) }); ok {
+		tracer.Trace(msg, args...)
+		return
+	}
+	logger.Debug(msg, args...)
+}
