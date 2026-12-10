@@ -144,7 +144,7 @@ type JSONRPCConfig struct {
 	EthCallMaxConcurrent int `mapstructure:"eth-call-max-concurrent"`
 	// BatchRequestLimit is the maximum number of calls per JSON-RPC batch.
 	BatchRequestLimit int `mapstructure:"batch-request-limit"`
-	// BatchResponseMaxSize caps accumulated JSON-RPC batch results in bytes.
+	// BatchResponseMaxSize is the accumulated result-byte threshold for further batch dispatch.
 	BatchResponseMaxSize int `mapstructure:"batch-response-max-size"`
 	// TxFeeCap is the global tx-fee cap for send transaction
 	TxFeeCap float64 `mapstructure:"txfee-cap"`
@@ -474,7 +474,7 @@ evm-timeout = "{{ .JSONRPC.EVMTimeout }}"
 # Max concurrent EVM call queries per node. Zero disables admission control.
 eth-call-max-concurrent = {{ .JSONRPC.EthCallMaxConcurrent }}
 
-# Geth limits on the number of calls and accumulated result bytes per batch.
+# Geth rejects batches above the call count and checks the byte threshold after appending each result.
 # A missing or zero value uses the Geth default.
 batch-request-limit = {{ .JSONRPC.BatchRequestLimit }}
 batch-response-max-size = {{ .JSONRPC.BatchResponseMaxSize }}
