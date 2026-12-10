@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"reflect"
 	"runtime/debug"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -73,7 +75,10 @@ func (wm *WebsocketManager) SetLogger(l log.Logger) {
 // WebsocketHandler upgrades the request/response (via http.Hijack) and starts
 // the wsConnection.
 func (wm *WebsocketManager) WebsocketHandler(w http.ResponseWriter, r *http.Request) {
-	wsConn, err := wm.Upgrade(w, r, nil)
+	upgrader := wm.Upgrader
+	upgrader.EnableCompression = upgrader.EnableCompression &&
+		slices.ContainsFunc(r.Header.Values("Sec-WebSocket-Extensions"), supportsDeflateOffer)
+	wsConn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		// TODO - return http error
 		wm.logger.Error("Failed to upgrade connection", "err", err)
@@ -97,6 +102,74 @@ func (wm *WebsocketManager) WebsocketHandler(w http.ResponseWriter, r *http.Requ
 	if err := con.Stop(); err != nil {
 		wm.logger.Error("error while stopping connection", "error", err)
 	}
+}
+
+func supportsDeflateOffer(offers string) bool {
+	start := 0
+	var quoted, escaped bool
+	for i, char := range offers {
+		if escaped {
+			escaped = false
+			continue
+		}
+		switch char {
+		case '\\':
+			escaped = quoted
+		case '"':
+			quoted = !quoted
+		case ',':
+			if !quoted {
+				if acceptsDeflateParams(offers[start:i]) {
+					return true
+				}
+				start = i + 1
+			}
+		}
+	}
+	return !quoted && acceptsDeflateParams(offers[start:])
+}
+
+func acceptsDeflateParams(offer string) bool {
+	name, params, hasParams := strings.Cut(offer, ";")
+	if strings.TrimSpace(name) != "permessage-deflate" {
+		return false
+	}
+	if !hasParams {
+		return true
+	}
+
+	// Gorilla always replies with both no-context-takeover parameters and no window-size parameters.
+	seen := make(map[string]bool, 3)
+	for param := range strings.SplitSeq(params, ";") {
+		key, value, hasValue := strings.Cut(param, "=")
+		key = strings.TrimSpace(key)
+		if seen[key] {
+			return false
+		}
+		seen[key] = true
+		switch key {
+		case "server_no_context_takeover", "client_no_context_takeover":
+			if hasValue {
+				return false
+			}
+		case "client_max_window_bits":
+			if !hasValue {
+				continue
+			}
+			value = strings.TrimSpace(value)
+			if len(value) >= 2 && value[0] == '"' && value[len(value)-1] == '"' {
+				value = value[1 : len(value)-1]
+			}
+			switch value {
+			case "8", "9", "10", "11", "12", "13", "14", "15":
+			default:
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // WebSocket connection

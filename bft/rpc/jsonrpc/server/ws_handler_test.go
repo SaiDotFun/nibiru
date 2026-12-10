@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
@@ -53,7 +54,7 @@ func TestReadWSRequestLimit(t *testing.T) {
 }
 
 func TestWebsocketManagerHandler(t *testing.T) {
-	s := newWSServer()
+	s := newWSServer(false)
 	defer s.Close()
 
 	// check upgrader works
@@ -82,11 +83,44 @@ func TestWebsocketManagerHandler(t *testing.T) {
 	dialResp.Body.Close()
 }
 
-func newWSServer() *httptest.Server {
+func TestWebsocketCompressionOffers(t *testing.T) {
+	s := newWSServer(true)
+	defer s.Close()
+	dialer := websocket.Dialer{HandshakeTimeout: 5 * time.Second}
+	for _, tc := range []struct {
+		name    string
+		offers  []string
+		accepts bool
+	}{
+		{name: "browser offer", offers: []string{"permessage-deflate; client_max_window_bits"}, accepts: true},
+		{name: "server window required", offers: []string{"permessage-deflate; server_max_window_bits=10"}},
+		{name: "compatible alternative", offers: []string{`permessage-deflate; server_max_window_bits=10, permessage-deflate; client_max_window_bits="12"`}, accepts: true},
+		{name: "compatible second header", offers: []string{"permessage-deflate; server_max_window_bits=10", "permessage-deflate"}, accepts: true},
+		{name: "unknown parameter", offers: []string{"permessage-deflate; unknown"}},
+		{name: "duplicate parameter", offers: []string{"permessage-deflate; client_max_window_bits; client_max_window_bits"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Use the wire spelling to set a custom offer in the Gorilla dialer.
+			header := http.Header{"Sec-WebSocket-Extensions": tc.offers}
+			conn, resp, err := dialer.Dial("ws://"+s.Listener.Addr().String()+"/websocket", header)
+			require.NoError(t, err)
+			defer conn.Close()
+			require.Equal(t, http.StatusSwitchingProtocols, resp.StatusCode)
+			if tc.accepts {
+				require.Contains(t, resp.Header.Get("Sec-WebSocket-Extensions"), "permessage-deflate")
+			} else {
+				require.Empty(t, resp.Header.Get("Sec-WebSocket-Extensions"))
+			}
+		})
+	}
+}
+
+func newWSServer(compression bool) *httptest.Server {
 	funcMap := map[string]*RPCFunc{
 		"c": NewWSRPCFunc(func(ctx *types.Context, s string, i int) (string, error) { return "foo", nil }, "s,i"),
 	}
 	wm := NewWebsocketManager(funcMap)
+	wm.EnableCompression = compression
 	wm.SetLogger(log.TestingLogger())
 
 	mux := http.NewServeMux()
