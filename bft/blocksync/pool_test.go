@@ -398,130 +398,58 @@ func TestBlockPoolRemovePeer(t *testing.T) {
 }
 
 func TestBlockPoolMaliciousNode(t *testing.T) {
-	// Setup:
-	// * each peer has blocks 1..N but the malicious peer reports 1..N+5 (block N+1,N+2,N+3 missing, N+4,N+5 fake)
-	// * The malicious peer is ahead of the network but not by much, so it does not get dropped from the pool
-	//   with a timeout error. (If a peer does not send blocks after 2 seconds, they are disconnected.)
-	// * The network creates new blocks every second. The malicious peer will also get ahead with another fake block.
-	// * The pool verifies blocks every half second. This ensures that the pool catches up with the network.
-	// * When the pool encounters a fake block sent by the malicious peer and has the previous block from a good peer,
-	//   it can prove that the block is fake. The malicious peer gets banned, together with the sender of the previous (valid) block.
-	// Additional notes:
-	// * After a minute of ban, the malicious peer is unbanned. If the pool IsCaughtUp() by then and consensus started,
-	//   there is no impact. If blocksync did not catch up yet, the malicious peer can continue its lie until the next ban.
-	// * The pool has an initial 3 seconds spin-up time before it starts verifying peers. (So peers have a chance to
-	//   connect.) If the initial height is 7 and the block creation is 1/second, verification will start at height 10.
-	// * Testing with height 7, the main functionality of banning a malicious peer is tested.
-	//   Testing with height 127, a malicious peer can reconnect and the subsequent banning is also tested.
-	//   This takes a couple of minutes to complete, so we don't run it.
-	const InitialHeight = 7
-	peers := testPeers{
-		p2p.ID("good"):  &testPeer{p2p.ID("good"), 1, InitialHeight, make(chan inputData), false},
-		p2p.ID("bad"):   &testPeer{p2p.ID("bad"), 1, InitialHeight + MaliciousLie, make(chan inputData), true},
-		p2p.ID("good1"): &testPeer{p2p.ID("good1"), 1, InitialHeight, make(chan inputData), false},
+	const height int64 = 10
+	pool := NewBlockPool(height, nil, nil, time.Second)
+	good := testPeer{id: "good", height: height + 1}
+	bad := testPeer{id: "bad", height: height + 2, malicious: true}
+
+	register := func(peer testPeer) *sentBlockRequests {
+		source := mockBlockRequestPeer(peer.id, true)
+		connection := &sentBlockRequests{}
+		source.Set(sentBlockRequestsKey, connection)
+		pool.setPeerRange(peer.id, 1, peer.height, source)
+		return connection
 	}
-	errorsCh := make(chan peerError, len(peers)*(maxPendingRequestsPerPeer+1))
-	requestsCh := make(chan BlockRequest)
+	goodConnection, badConnection := register(good), register(bad)
 
-	pool := NewBlockPool(1, requestsCh, errorsCh, 1*time.Second)
-	pool.SetLogger(log.TestingLogger())
+	// Assign requests directly so the fixture controls reply and verification order.
+	previousRequest := newBPRequester(pool, height)
+	previousRequest.peerID = good.id
+	pool.requesters[height] = previousRequest
+	successorRequest := newBPRequester(pool, height+1)
+	successorRequest.peerID = bad.id
+	pool.requesters[height+1] = successorRequest
+	pool.numPending = 2
 
-	err := pool.Start()
-	if err != nil {
-		t.Error(err)
-	}
+	previousReply := inputData{pool, BlockRequest{Height: height, PeerID: good.id, connection: goodConnection}}
+	badReply := inputData{pool, BlockRequest{Height: height + 1, PeerID: bad.id, connection: badConnection}}
+	require.NoError(t, good.simulateInput(previousReply))
+	require.NoError(t, bad.simulateInput(badReply))
+	previous, successor, _ := pool.PeekTwoBlocks()
+	require.NotNil(t, previous)
+	require.NotNil(t, successor)
+	require.Nil(t, successor.LastCommit)
 
-	t.Cleanup(func() {
-		if err := pool.Stop(); err != nil {
-			t.Error(err)
-		}
-	})
+	require.Equal(t, bad.id, pool.RemovePeerAndRedoAllPeerRequests(successor.Height))
+	require.True(t, pool.IsPeerBanned(bad.id))
+	require.Equal(t, good.height, pool.MaxPeerHeight())
 
-	replyErrors := peers.start(t)
-	deadline := time.After(MaliciousTestMaximumLength)
+	// Apply the queued redo, then deliver a late reply and the valid replacement.
+	require.Equal(t, []redoEvent{{peerID: bad.id}}, successorRequest.redoPeers)
+	require.True(t, successorRequest.reset(bad.id))
+	require.NoError(t, bad.simulateInput(badReply))
+	require.Nil(t, successorRequest.getBlock())
 
-	// Preserve the sending connection on queued replies, just as the reactor does.
-	sources := make(map[p2p.ID]p2p.Peer, len(peers))
-	for id := range peers {
-		source := mockBlockRequestPeer(id, true)
-		source.Set(sentBlockRequestsKey, &sentBlockRequests{})
-		sources[id] = source
-	}
-
-	// Simulate blocks created on each peer regularly and update pool max height.
-	go func() {
-		// Introduce each peer
-		for _, peer := range peers {
-			pool.setPeerRange(peer.id, peer.base, peer.height, sources[peer.id])
-		}
-
-		ticker := time.NewTicker(1 * time.Second) // Speed of new block creation
-		defer ticker.Stop()
-		for {
-			select {
-			case <-pool.Quit():
-				return
-			case <-ticker.C:
-				for _, peer := range peers {
-					peer.height++                                                        // Network height increases on all peers
-					pool.setPeerRange(peer.id, peer.base, peer.height, sources[peer.id]) // Tell the pool that a new height is available
-				}
-			}
-		}
-	}()
-
-	// Start a goroutine to verify blocks
-	go func() {
-		ticker := time.NewTicker(500 * time.Millisecond) // Speed of new block creation
-		defer ticker.Stop()
-		for {
-			select {
-			case <-pool.Quit():
-				return
-			case <-ticker.C:
-				first, second, _ := pool.PeekTwoBlocks()
-				if first != nil && second != nil {
-					if second.LastCommit == nil {
-						// Second block is fake
-						pool.RemovePeerAndRedoAllPeerRequests(second.Height)
-					} else {
-						pool.PopRequest(first.Time)
-					}
-				}
-			}
-		}
-	}()
-
-	testTicker := time.NewTicker(200 * time.Millisecond) // speed of test execution
-	t.Cleanup(func() { testTicker.Stop() })
-
-	bannedOnce := false // true when the malicious peer was banned at least once
-
-	// Pull from channels
-	for {
-		select {
-		case <-deadline:
-			t.Fatal("timed out waiting for block pool progress")
-		case err := <-replyErrors:
-			require.NoError(t, err)
-		case err := <-errorsCh:
-			t.Error(err)
-		case request := <-requestsCh:
-			// Process request
-			peers[request.PeerID].queueInput(t, inputData{pool, request}, deadline)
-		case <-testTicker.C:
-			banned := pool.IsPeerBanned("bad")
-			bannedOnce = bannedOnce || banned // Keep bannedOnce true, even if the malicious peer gets unbanned
-			caughtUp := pool.IsCaughtUp()
-			// Success: pool caught up and malicious peer was banned at least once
-			if caughtUp && bannedOnce {
-				t.Logf("Pool caught up, malicious peer was banned at least once, start consensus.")
-				return
-			}
-			// Failure: the pool caught up without banning the bad peer at least once
-			require.False(t, caughtUp, "Network caught up without banning the malicious peer at least once.")
-		}
-	}
+	successorRequest.peerID = good.id
+	replacement := inputData{pool, BlockRequest{Height: height + 1, PeerID: good.id, connection: goodConnection}}
+	require.NoError(t, good.simulateInput(replacement))
+	first, second, _ := pool.PeekTwoBlocks()
+	require.Same(t, previous, first)
+	require.NotNil(t, second)
+	require.NotNil(t, second.LastCommit)
+	pool.PopRequest(first.Time)
+	require.Equal(t, good.height, pool.Height())
+	require.True(t, pool.IsCaughtUp())
 }
 
 func TestBlockPoolMaliciousNodeMaxInt64(t *testing.T) {
