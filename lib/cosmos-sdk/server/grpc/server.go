@@ -33,22 +33,14 @@ func StartGRPCServer(clientCtx client.Context, app types.Application, cfg config
 		maxRecvMsgSize = config.DefaultGRPCMaxRecvMsgSize
 	}
 
-	var observe rpcmetrics.Observer
 	grpcSrv := grpc.NewServer(
-		grpc.UnaryInterceptor(func(ctx context.Context, request any, info *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
-			start := time.Now()
-			response, err := next(ctx, request)
-			if observe != nil {
-				observe(info.FullMethod, grpcOutcome(err), time.Since(start))
-			}
-			return response, err
-		}),
 		grpc.ForceServerCodec(codec.NewProtoCodec(clientCtx.InterfaceRegistry).GRPCCodec()),
 		grpc.MaxSendMsgSize(maxSendMsgSize),
 		grpc.MaxRecvMsgSize(maxRecvMsgSize),
 	)
 
-	app.RegisterGRPCServer(grpcSrv)
+	registrar := &observedServer{Server: grpcSrv}
+	app.RegisterGRPCServer(registrar)
 
 	// Reflection allows consumers to build dynamic clients that can write to any
 	// Cosmos SDK application without relying on application packages at compile
@@ -74,13 +66,7 @@ func StartGRPCServer(clientCtx client.Context, app types.Application, cfg config
 	gogoreflection.Register(grpcSrv)
 
 	if len(recorders) != 0 && recorders[0] != nil {
-		var methods []string
-		for service, info := range grpcSrv.GetServiceInfo() {
-			for _, method := range info.Methods {
-				methods = append(methods, "/"+service+"/"+method.Name)
-			}
-		}
-		observe = recorders[0].Register("sdk_grpc", methods)
+		registrar.observe = recorders[0].Register("sdk_grpc", registrar.methods)
 	}
 
 	listener, err := net.Listen("tcp", cfg.Address)
@@ -104,6 +90,33 @@ func StartGRPCServer(clientCtx client.Context, app types.Application, cfg config
 		// assume server started successfully
 		return grpcSrv, nil
 	}
+}
+
+// The SDK query wrapper supplies its own interceptors to generated methods.
+// Wrap the registered handler to observe the result of the entire SDK call.
+type observedServer struct {
+	*grpc.Server
+	observe rpcmetrics.Observer
+	methods []string
+}
+
+func (s *observedServer) RegisterService(desc *grpc.ServiceDesc, service any) {
+	observed := *desc
+	observed.Methods = append([]grpc.MethodDesc(nil), desc.Methods...)
+	for i, method := range desc.Methods {
+		fullName := "/" + desc.ServiceName + "/" + method.MethodName
+		s.methods = append(s.methods, fullName)
+		observed.Methods[i].Handler = func(srv any, ctx context.Context, decode func(any) error, interceptor grpc.UnaryServerInterceptor) (any, error) {
+			if s.observe == nil {
+				return method.Handler(srv, ctx, decode, interceptor)
+			}
+			start := time.Now()
+			result, err := method.Handler(srv, ctx, decode, interceptor)
+			s.observe(fullName, grpcOutcome(err), time.Since(start))
+			return result, err
+		}
+	}
+	s.Server.RegisterService(&observed, service)
 }
 
 func grpcOutcome(err error) rpcmetrics.Outcome {
