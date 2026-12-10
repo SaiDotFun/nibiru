@@ -20,7 +20,8 @@ This directory contains some utility scripts used in the reporting/QA.
 The scripts use [uv](https://docs.astral.sh/uv/). File `pyproject.toml` lists
 the dependencies and file `uv.lock` pins them. Run any script with `uv run`
 from this directory; uv creates `.venv` and installs the locked versions on
-first use.
+first use. The scripts need Python 3.11 or later; uv downloads one if the
+host doesn't have it, unless managed Python downloads are turned off.
 
 ```bash
 uv run ./latency_throughput.py --help
