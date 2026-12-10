@@ -356,6 +356,8 @@ func (pool *BlockPool) RedoRequest(height int64) p2p.ID {
 	return pool.RemovePeerAndRedoAllPeerRequests(height)
 }
 
+var errBlockAlreadyCommitted = errors.New("got an already committed block")
+
 // AddBlock validates that the block comes from the peer it was expected from
 // and calls the requester to store it.
 //
@@ -404,7 +406,7 @@ func (pool *BlockPool) addBlock(peerID p2p.ID, block *types.Block, extCommit *ty
 			peer.decrPending(blockSize)
 			return nil
 		}
-		return fmt.Errorf("got an already committed block #%d (possibly from the slow peer %s)", block.Height, peerID)
+		return fmt.Errorf("%w #%d (possibly from the slow peer %s)", errBlockAlreadyCommitted, block.Height, peerID)
 	}
 
 	matched, stored := requester.setBlock(block, extCommit, peerID)
