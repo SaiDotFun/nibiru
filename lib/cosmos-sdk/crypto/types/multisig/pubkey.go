@@ -1,6 +1,8 @@
 package multisig
 
 import (
+	"fmt"
+
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/tx/signing"
 )
@@ -25,3 +27,18 @@ type PubKey interface {
 // It will generally be implemented as a closure which wraps whatever signable object signatures are
 // being verified against.
 type GetSignBytesFunc func(mode signing.SignMode) ([]byte, error)
+
+// VerifyWithVerifier applies the same signature verifier to every signed leaf
+// of a multisignature. A nil verifier uses the public key's default behavior.
+func VerifyWithVerifier(key PubKey, getSignBytes GetSignBytesFunc, sig *signing.MultiSignatureData, verify types.SignatureVerifier) error {
+	if verify == nil {
+		return key.VerifyMultisignature(getSignBytes, sig)
+	}
+	verifierKey, ok := key.(interface {
+		VerifyMultisignatureWithVerifier(GetSignBytesFunc, *signing.MultiSignatureData, types.SignatureVerifier) error
+	})
+	if !ok {
+		return fmt.Errorf("multisig public key %T does not support a custom signature verifier", key)
+	}
+	return verifierKey.VerifyMultisignatureWithVerifier(getSignBytes, sig, verify)
+}
