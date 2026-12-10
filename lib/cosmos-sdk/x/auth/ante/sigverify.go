@@ -194,8 +194,8 @@ func (sgcd SigGasConsumeDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, simula
 	return next(ctx, tx, simulate)
 }
 
-// Verify all signatures for a tx and return an error if any are invalid. Note,
-// the SigVerificationDecorator will not check signatures on ReCheck.
+// Verify all signatures for a tx and return an error if any are invalid.
+// Recheck verifies signatures when a custom verifier is selected.
 //
 // CONTRACT: Pubkeys are set in context for all signers before this decorator runs
 // CONTRACT: Tx must implement SigVerifiableTx interface
@@ -213,7 +213,8 @@ func NewSigVerificationDecorator(ak AccountKeeper, signModeHandler authsigning.S
 }
 
 // WithSignatureVerifier selects a signature verifier for each transaction that
-// is undergoing signature verification. Returning nil keeps the default.
+// has signatures to verify. Returning nil keeps the default, which skips
+// signature verification during recheck.
 func (svd SigVerificationDecorator) WithSignatureVerifier(selectVerifier func(sdk.Context, sdk.Tx) cryptotypes.SignatureVerifier) SigVerificationDecorator {
 	svd.verifierForTx = selectVerifier
 	return svd
@@ -260,11 +261,11 @@ func (svd SigVerificationDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, simul
 		return ctx, sdkerrors.Wrapf(sdkerrors.ErrUnauthorized, "invalid number of signer;  expected: %d, got %d", len(signerAddrs), len(sigs))
 	}
 
-	verifySignatures := !simulate && !ctx.IsReCheckTx()
 	var verifier cryptotypes.SignatureVerifier
-	if verifySignatures && svd.verifierForTx != nil {
+	if !simulate && svd.verifierForTx != nil {
 		verifier = svd.verifierForTx(ctx, tx)
 	}
+	verifySignatures := !simulate && (!ctx.IsReCheckTx() || verifier != nil)
 
 	for i, sig := range sigs {
 		acc, err := GetSignerAcc(ctx, svd.ak, signerAddrs[i])

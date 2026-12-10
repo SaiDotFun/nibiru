@@ -14,12 +14,16 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/app/appconst"
 	"github.com/NibiruChain/nibiru/v2/eth"
+	"github.com/NibiruChain/nibiru/v2/eth/eip712"
+	"github.com/NibiruChain/nibiru/v2/eth/encoding"
 	"github.com/NibiruChain/nibiru/v2/evm/evmtest"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	clienttx "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/tx"
 	cryptotypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	signingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/tx/signing"
 	authsigning "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/signing"
+	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
 	xoracle "github.com/NibiruChain/nibiru/v2/x/oracle"
 	"github.com/NibiruChain/nibiru/v2/x/sudo"
@@ -454,4 +458,74 @@ func TestPrepareProposalLanesRealPropertyPassesProcess(t *testing.T) {
 			require.Positive(t, stats.withPromotion)
 		})
 	}
+}
+
+func TestTypedDataRecheckAtActivation(t *testing.T) {
+	eip712.SetEncodingConfig(encoding.MakeConfig())
+	deps := evmtest.NewTestDeps()
+	chain := deps.App
+	ctx := deps.Ctx()
+	baseapp.SetChainID(ctx.ChainID())(chain.BaseApp)
+	header := ctx.BlockHeader()
+	header.ChainID = ctx.ChainID()
+	chain.BeginBlock(sdk.RequestBeginBlock{Header: header})
+	deps.SetCtx(chain.GetContextForDeliverTx(nil))
+	sender := newLaneE2EAccount(t, &deps)
+	chain.Commit()
+
+	cfg := chain.GetTxConfig()
+	builder := cfg.NewTxBuilder()
+	receiver := evmtest.NewEthPrivAcc().NibiruAddr
+	amount := sdk.NewCoins(sdk.NewInt64Coin(appconst.DENOM_UNIBI, 1))
+	msgs := make([]sdk.Msg, 33)
+	for i := range msgs {
+		msgs[i] = banktypes.NewMsgSend(sender.addr, receiver, amount)
+	}
+	require.NoError(t, builder.SetMsgs(msgs...))
+	builder.SetFeeAmount(sdk.NewCoins(sdk.NewInt64Coin(appconst.DENOM_UNIBI, 20_000)))
+	builder.SetGasLimit(500_000)
+	data := &signingtypes.SingleSignatureData{SignMode: cfg.SignModeHandler().DefaultMode()}
+	signature := signingtypes.SignatureV2{PubKey: sender.priv.PubKey(), Data: data}
+	require.NoError(t, builder.SetSignatures(signature))
+	signBytes, err := cfg.SignModeHandler().GetSignBytes(data.SignMode, authsigning.SignerData{
+		Address: sender.addr.String(), ChainID: ctx.ChainID(),
+		AccountNumber: sender.accNum, PubKey: signature.PubKey,
+	}, builder.GetTx())
+	require.NoError(t, err)
+	typedBytes, err := eip712.GetEIP712BytesForMsg(signBytes)
+	require.NoError(t, err)
+	encodeSigned := func(payload []byte) []byte {
+		t.Helper()
+		data.Signature, err = sender.priv.Sign(payload)
+		require.NoError(t, err)
+		require.NoError(t, builder.SetSignatures(signature))
+		bz, err := cfg.TxEncoder()(builder.GetTx())
+		require.NoError(t, err)
+		return bz
+	}
+	typedTx, ordinaryTx := encodeSigned(typedBytes), encodeSigned(signBytes)
+	process := func(tx []byte) abci.ResponseProcessProposal {
+		return chain.ProcessProposal(abci.RequestProcessProposal{
+			Height: chain.LastBlockHeight() + 1, Time: header.Time, Txs: [][]byte{tx},
+		})
+	}
+
+	check := chain.CheckTx(abci.RequestCheckTx{Tx: typedTx})
+	require.True(t, check.IsOK(), "%+v", check)
+	require.True(t, process(typedTx).IsAccepted())
+
+	// Commit the upgrade marker in the next block while the tx is pending.
+	header.Height++
+	chain.BeginBlock(sdk.RequestBeginBlock{Header: header})
+	chain.UpgradeKeeper.EnableMessageValidation(chain.GetContextForDeliverTx(nil))
+	chain.Commit()
+	require.Equal(t, abci.ResponseProcessProposal_REJECT, process(typedTx).Status)
+	recheck := chain.CheckTx(abci.RequestCheckTx{Tx: typedTx, Type: abci.CheckTxType_Recheck})
+	require.False(t, recheck.IsOK())
+	require.Contains(t, recheck.Log, "signature verification failed")
+
+	// A failed recheck leaves sequence zero available for a replacement.
+	check = chain.CheckTx(abci.RequestCheckTx{Tx: ordinaryTx})
+	require.True(t, check.IsOK(), "%+v", check)
+	require.True(t, process(ordinaryTx).IsAccepted())
 }
