@@ -1,8 +1,11 @@
 package server
 
 import (
+	"bytes"
+	"compress/gzip"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gorilla/websocket"
@@ -11,6 +14,43 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	types "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/types"
 )
+
+func TestReadWSRequestLimit(t *testing.T) {
+	const request = `{"jsonrpc":"2.0","id":1,"method":"status"}`
+	body := request + strings.Repeat("\n", 128)
+	var compressed bytes.Buffer
+	writer := gzip.NewWriter(&compressed)
+	_, err := writer.Write([]byte(body))
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+
+	for _, tc := range []struct {
+		name  string
+		limit int64
+		fits  bool
+	}{
+		{name: "unlimited", fits: true},
+		{name: "below limit", limit: int64(len(body) + 1), fits: true},
+		{name: "at limit", limit: int64(len(body)), fits: true},
+		{name: "JSON exceeds limit", limit: int64(len(request) - 1)},
+		{name: "trailing whitespace exceeds limit", limit: int64(len(body) - 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reader, err := gzip.NewReader(bytes.NewReader(compressed.Bytes()))
+			require.NoError(t, err)
+			defer reader.Close()
+			got, err := readWSRequest(reader, tc.limit)
+			if tc.fits {
+				require.NoError(t, err)
+				require.Equal(t, "status", got.Method)
+				return
+			}
+			var sizeErr *http.MaxBytesError
+			require.ErrorAs(t, err, &sizeErr)
+			require.Equal(t, tc.limit, sizeErr.Limit)
+		})
+	}
+}
 
 func TestWebsocketManagerHandler(t *testing.T) {
 	s := newWSServer()

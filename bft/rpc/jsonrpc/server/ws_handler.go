@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"reflect"
 	"runtime/debug"
@@ -210,7 +211,7 @@ func PingPeriod(pingPeriod time.Duration) func(*wsConnection) {
 	}
 }
 
-// ReadLimit sets the maximum size for reading message.
+// ReadLimit sets the maximum wire and decoded sizes for a message.
 // It should only be used in the constructor - not Goroutine-safe.
 func ReadLimit(readLimit int64) func(*wsConnection) {
 	return func(wsc *wsConnection) {
@@ -280,6 +281,23 @@ func (wsc *wsConnection) Context() context.Context {
 	return wsc.ctx
 }
 
+func readWSRequest(r io.Reader, limit int64) (types.RPCRequest, error) {
+	if limit > 0 {
+		// Gorilla applies its read limit before decompression.
+		r = http.MaxBytesReader(nil, io.NopCloser(r), limit)
+	}
+	var request types.RPCRequest
+	if err := json.NewDecoder(r).Decode(&request); err != nil {
+		return request, err
+	}
+	if limit > 0 {
+		// Decode can succeed before the end of the WebSocket message.
+		_, err := io.Copy(io.Discard, r)
+		return request, err
+	}
+	return request, nil
+}
+
 // Read from the socket and subscribe to or unsubscribe from events
 func (wsc *wsConnection) readRoutine() {
 	// readRoutine will block until response is written or WS connection is closed
@@ -327,9 +345,7 @@ func (wsc *wsConnection) readRoutine() {
 				return
 			}
 
-			dec := json.NewDecoder(r)
-			var request types.RPCRequest
-			err = dec.Decode(&request)
+			request, err := readWSRequest(r, wsc.readLimit)
 			if err != nil {
 				if err := wsc.WriteRPCResponse(writeCtx,
 					types.RPCParseError(fmt.Errorf("error unmarshaling request: %w", err))); err != nil {
