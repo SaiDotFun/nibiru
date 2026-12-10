@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -102,7 +103,7 @@ func TestQuerySearchSubscription(t *testing.T) {
 	cmd := QueryCmd()
 	cmd.SilenceErrors, cmd.SilenceUsage = true, true
 	cmd.SetOut(out)
-	cmd.SetArgs([]string{"search", "--node", server.URL + "/rpc/", "--gql", `
+	cmd.SetArgs([]string{"search", "--node", "ws" + strings.TrimPrefix(server.URL, "http") + "/rpc/", "--gql", `
 		subscription Live($trader: String!) {
 			events(blocks: true, any: {type: "wasm", phases: TX, attributes: {key: "trader", eq: $trader}}) {
 				block: height time txHash events { phase eventIndex attributes }

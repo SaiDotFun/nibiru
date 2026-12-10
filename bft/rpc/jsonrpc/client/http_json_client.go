@@ -60,12 +60,11 @@ func newParsedURL(remoteAddr string) (*parsedURL, error) {
 	return pu, nil
 }
 
-// Change protocol to HTTP for unknown protocols and TCP protocol - useful for RPC connections
+// SetDefaultSchemeHTTP selects HTTP or HTTPS for an HTTP RPC connection.
 func (u *parsedURL) SetDefaultSchemeHTTP() {
-	// protocol to use for http operations, to support both http and https
 	switch u.Scheme {
-	case protoHTTP, protoHTTPS, protoWS, protoWSS:
-		// known protocols not changed
+	case protoHTTPS, protoWSS:
+		u.Scheme = protoHTTPS
 	default:
 		// default to http for unknown protocols (ex. tcp)
 		u.Scheme = protoHTTP
@@ -405,9 +404,8 @@ func makeHTTPDialer(remoteAddr string) (func(string, string) (net.Conn, error), 
 func (u *parsedURL) dialContext(ctx context.Context) (net.Conn, error) {
 	protocol := u.Scheme
 
-	// accept http(s) as an alias for tcp
 	switch protocol {
-	case protoHTTP, protoHTTPS:
+	case protoHTTP, protoHTTPS, protoWS, protoWSS:
 		protocol = protoTCP
 	}
 

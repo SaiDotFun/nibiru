@@ -2,10 +2,12 @@ package client
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -20,6 +22,21 @@ import (
 )
 
 var wsCallTimeout = 5 * time.Second
+
+func TestWSClientSecureWebSocketURLUsesTLS(t *testing.T) {
+	server := httptest.NewTLSServer(&myHandler{})
+	defer server.Close()
+	node := "wss" + strings.TrimPrefix(server.URL, "https")
+	client, err := NewWS(node, "/websocket", InitialDialContext(t.Context()))
+	require.NoError(t, err)
+	if err = client.Start(); err == nil {
+		require.NoError(t, client.Stop())
+	} else {
+		// The test certificate may be untrusted, but the client must reach TLS.
+		var verifyErr *tls.CertificateVerificationError
+		require.ErrorAs(t, err, &verifyErr)
+	}
+}
 
 func TestWSClientShutdownWithPendingReconnect(t *testing.T) {
 	base := service.NewBaseService(nil, "test", &service.BaseService{})
