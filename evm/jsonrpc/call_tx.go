@@ -20,6 +20,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
 
 	"github.com/NibiruChain/nibiru/v2/evm"
 	"github.com/NibiruChain/nibiru/v2/evm/rpc"
@@ -275,14 +276,17 @@ func (b *Backend) EstimateGas(
 // DoCall performs a simulated call operation through the evmtypes. It returns the
 // estimated gas used on the operation or an error if fails.
 func (b *Backend) DoCall(
-	args evm.JsonTxArgs, blockNr rpc.BlockNumber,
+	ctx context.Context, args evm.JsonTxArgs, blockNr rpc.BlockNumber,
 ) (*evm.MsgEthereumTxResponse, error) {
 	bz, err := json.Marshal(&args)
 	if err != nil {
 		return nil, err
 	}
-	header, err := b.TendermintBlockByNumber(blockNr)
+	header, err := b.tendermintBlockByNumber(ctx, blockNr)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		// the error message imitates geth behavior
 		return nil, pkgerrors.New("header not found")
 	}
@@ -294,27 +298,11 @@ func (b *Backend) DoCall(
 		ChainId:         b.chainID.Int64(),
 	}
 
-	// From ContextWithHeight: if the provided height is 0,
-	// it will return an empty context and the gRPC query will use
-	// the latest block height for querying.
-	ctx := rpc.NewContextWithHeight(blockNr.Int64())
-	timeout := b.RPCEVMTimeout()
-
-	// Setup context so it may be canceled the call has completed
-	// or, in case of unmetered gas, setup a context with a timeout.
-	var cancel context.CancelFunc
-	if timeout > 0 {
-		ctx, cancel = context.WithTimeout(ctx, timeout)
-	} else {
-		ctx, cancel = context.WithCancel(ctx)
-	}
-
-	// Make sure the context is canceled when the call has completed
-	// this makes sure resources are cleaned up.
-	defer cancel()
-
-	res, err := b.queryClient.EthCall(ctx, &req)
+	res, err := b.queryClient.EthCall(rpc.ContextWithHeight(ctx, header.Block.Height), &req)
 	if err != nil {
+		if stat := status.Convert(err); stat.Code() == codes.ResourceExhausted && stat.Message() == sdkerrors.ErrQueryCapacity.Error() {
+			return nil, ethCallOverloaded{}
+		}
 		return nil, err
 	}
 
@@ -327,6 +315,12 @@ func (b *Backend) DoCall(
 
 	return res, nil
 }
+
+type ethCallOverloaded struct{}
+
+func (ethCallOverloaded) Error() string  { return sdkerrors.ErrQueryCapacity.Error() }
+func (ethCallOverloaded) ErrorCode() int { return -32005 }
+func (ethCallOverloaded) ErrorData() any { return map[string]string{"reason": "rpc_overloaded"} }
 
 // GasPrice returns the current "suggested" gas price. Paid transactions
 // appropriate fee fields from the tx arguments directly.
