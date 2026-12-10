@@ -2,6 +2,7 @@ package jsonrpc
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,9 +11,12 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/stretchr/testify/require"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/rpcmetrics"
+	coretypes "github.com/NibiruChain/nibiru/v2/bft/rpc/core/types"
+	"github.com/NibiruChain/nibiru/v2/evm/rpc/pubsub"
 )
 
 func TestWebsocketShutdownCancelsForwardedCalls(t *testing.T) {
@@ -88,4 +92,78 @@ func TestWebsocketShutdownCancelsForwardedCalls(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestWebSocketSubscriptionGaugeDropsOnWorkerExit(t *testing.T) {
+	logger := log.NewNopLogger()
+	registry := prometheus.NewRegistry()
+	bus := pubsub.NewEventBus()
+	logs := make(chan coretypes.ResultEvent)
+	heads := make(chan coretypes.ResultEvent)
+	defer close(heads)
+	require.NoError(t, bus.AddTopic(evmEventsQuery, logs))
+	require.NoError(t, bus.AddTopic(headerEventsQuery, heads))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	server := &websocketsServer{
+		logger:    logger,
+		recorder:  rpcmetrics.New(registry),
+		lifecycle: ctx,
+		cancel:    cancel,
+		api:       &pubSubAPI{events: &EventSubscriber{EventBus: bus}, logger: logger},
+	}
+	gateway := httptest.NewServer(server)
+	defer gateway.Close()
+	server.server = gateway.Config
+	socket, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(gateway.URL, "http"), nil)
+	require.NoError(t, err)
+	defer socket.Close()
+	require.NoError(t, socket.SetReadDeadline(time.Now().Add(5*time.Second)))
+
+	call := func(id int, method string, params ...string) any {
+		t.Helper()
+		require.NoError(t, socket.WriteJSON(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
+		var response SubscriptionResponseJSON
+		require.NoError(t, socket.ReadJSON(&response))
+		require.Equal(t, float64(id), response.ID)
+		return response.Result
+	}
+	checkGauge := func(want float64) error {
+		families, err := registry.Gather()
+		if err != nil {
+			return err
+		}
+		for _, family := range families {
+			if family.GetName() != "nibiru_websocket_active_subscriptions" {
+				continue
+			}
+			for _, metric := range family.Metric {
+				for _, label := range metric.Label {
+					if label.GetName() == "server" && label.GetValue() == "evm_ws" {
+						got := metric.GetGauge().GetValue()
+						if got != want {
+							return fmt.Errorf("active EVM subscriptions: got %v, want %v", got, want)
+						}
+						return nil
+					}
+				}
+			}
+		}
+		return fmt.Errorf("active subscriptions gauge is missing")
+	}
+
+	logID, ok := call(1, "eth_subscribe", "logs").(string)
+	require.True(t, ok)
+	require.NotEmpty(t, call(2, "eth_subscribe", "newHeads"))
+	require.NoError(t, checkGauge(2))
+
+	close(logs)
+	require.Eventually(t, func() bool { return checkGauge(1) == nil }, 2*time.Second, 10*time.Millisecond,
+		"the logs worker exited while the socket was open")
+	require.Equal(t, true, call(3, "eth_unsubscribe", logID))
+	require.NoError(t, checkGauge(1))
+
+	require.NoError(t, server.Close(t.Context()))
+	require.NoError(t, checkGauge(0))
 }

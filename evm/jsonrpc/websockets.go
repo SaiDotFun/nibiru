@@ -202,8 +202,9 @@ func (s *websocketsServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		finish(reason)
 	}()
 	reason = s.readLoop(ctx, &wsConn{
-		mux:  new(sync.Mutex),
-		conn: conn,
+		mux:      new(sync.Mutex),
+		conn:     conn,
+		recorder: s.recorder,
 	})
 }
 
@@ -224,6 +225,7 @@ type wsConn struct {
 	conn        *websocket.Conn
 	mux         *sync.Mutex
 	writeFailed atomic.Bool
+	recorder    *rpcmetrics.Recorder
 }
 
 func (w *wsConn) WriteJSON(v any) error {
@@ -251,13 +253,27 @@ func (w *wsConn) ReadMessage() (messageType int, p []byte, err error) {
 	return w.conn.ReadMessage()
 }
 
+// runSubscription shares cleanup between the delivery worker and the connection.
+func (w *wsConn) runSubscription(unsubscribe pubsub.UnsubscribeFunc, deliver func(done <-chan struct{})) pubsub.UnsubscribeFunc {
+	done := make(chan struct{})
+	w.recorder.Subscription("evm_ws", "subscribe", "ok", 1)
+	stop := sync.OnceFunc(func() {
+		unsubscribe()
+		close(done)
+		w.recorder.Subscription("evm_ws", "", "", -1)
+	})
+	go func() {
+		defer stop()
+		deliver(done)
+	}()
+	return stop
+}
+
 func (s *websocketsServer) readLoop(ctx context.Context, wsConn *wsConn) string {
 	// subscriptions of current connection
 	subscriptions := make(map[gethrpc.ID]pubsub.UnsubscribeFunc)
 	defer func() {
 		// cancel all subscriptions when connection closed
-		// #nosec G705
-		s.recorder.Subscription("evm_ws", "", "", -len(subscriptions))
 		for _, unsubFn := range subscriptions {
 			unsubFn()
 		}
@@ -325,7 +341,6 @@ func (s *websocketsServer) readLoop(ctx context.Context, wsConn *wsConn) string 
 				continue
 			}
 			subscriptions[subID] = unsubFn
-			s.recorder.Subscription("evm_ws", "subscribe", "ok", 1)
 
 			res := &SubscriptionResponseJSON{
 				Jsonrpc: "2.0",
@@ -355,7 +370,7 @@ func (s *websocketsServer) readLoop(ctx context.Context, wsConn *wsConn) string 
 			if ok {
 				delete(subscriptions, subID)
 				unsubFn()
-				s.recorder.Subscription("evm_ws", "unsubscribe", "ok", -1)
+				s.recorder.Subscription("evm_ws", "unsubscribe", "ok", 0)
 			} else {
 				s.recorder.Subscription("evm_ws", "unsubscribe", "not_found", 0)
 			}
@@ -551,11 +566,13 @@ func (api *pubSubAPI) subscribeNewHeads(wsConn *wsConn, subID gethrpc.ID) (pubsu
 	// responses, so it should report the same zero base fee.
 	baseFeeWeiPerGas := evm.WalletZeroBaseFeeWei()
 
-	go func() {
+	return wsConn.runSubscription(unsubFn, func(done <-chan struct{}) {
 		headersCh := sub.EventCh
 		errCh := sub.Error()
 		for {
 			select {
+			case <-done:
+				return
 			case event, ok := <-headersCh:
 				if !ok {
 					return
@@ -596,9 +613,7 @@ func (api *pubSubAPI) subscribeNewHeads(wsConn *wsConn, subID gethrpc.ID) (pubsu
 				api.logger.Debug("dropping NewHeads WebSocket subscription", "subscription-id", subID, "error", err.Error())
 			}
 		}
-	}()
-
-	return unsubFn, nil
+	}), nil
 }
 
 func try(fn func(), l log.Logger, desc string) {
@@ -724,11 +739,13 @@ func (api *pubSubAPI) subscribeLogs(wsConn *wsConn, subID gethrpc.ID, extra any)
 		return nil, err
 	}
 
-	go func() {
+	return wsConn.runSubscription(unsubFn, func(done <-chan struct{}) {
 		ch := sub.EventCh
 		errCh := sub.Error()
 		for {
 			select {
+			case <-done:
+				return
 			case event, ok := <-ch:
 				if !ok {
 					return
@@ -777,9 +794,7 @@ func (api *pubSubAPI) subscribeLogs(wsConn *wsConn, subID gethrpc.ID, extra any)
 				api.logger.Debug("dropping Logs WebSocket subscription", "subscription-id", subID, "error", err.Error())
 			}
 		}
-	}()
-
-	return unsubFn, nil
+	}), nil
 }
 
 func (api *pubSubAPI) subscribePendingTransactions(wsConn *wsConn, subID gethrpc.ID) (pubsub.UnsubscribeFunc, error) {
@@ -788,12 +803,17 @@ func (api *pubSubAPI) subscribePendingTransactions(wsConn *wsConn, subID gethrpc
 		return nil, pkgerrors.Wrap(err, "error creating block filter: %s")
 	}
 
-	go func() {
+	return wsConn.runSubscription(unsubFn, func(done <-chan struct{}) {
 		txsCh := sub.EventCh
 		errCh := sub.Error()
 		for {
 			select {
-			case ev := <-txsCh:
+			case <-done:
+				return
+			case ev, ok := <-txsCh:
+				if !ok {
+					return
+				}
 				data, ok := ev.Data.(cmttypes.EventDataTx)
 				if !ok {
 					api.logger.Debug("event data type mismatch", "type", fmt.Sprintf("%T", ev.Data))
@@ -835,9 +855,7 @@ func (api *pubSubAPI) subscribePendingTransactions(wsConn *wsConn, subID gethrpc
 				api.logger.Debug("dropping PendingTransactions WebSocket subscription", subID, "error", err.Error())
 			}
 		}
-	}()
-
-	return unsubFn, nil
+	}), nil
 }
 
 func (api *pubSubAPI) subscribeSyncing(_ *wsConn, _ gethrpc.ID) (pubsub.UnsubscribeFunc, error) {
