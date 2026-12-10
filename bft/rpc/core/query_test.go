@@ -1,6 +1,7 @@
 package core
 
 import (
+	"strings"
 	"testing"
 
 	dbm "github.com/cometbft/cometbft-db"
@@ -11,6 +12,21 @@ import (
 	blockkv "github.com/NibiruChain/nibiru/v2/bft/state/indexer/block/kv"
 	txkv "github.com/NibiruChain/nibiru/v2/bft/state/txindex/kv"
 )
+
+func TestSubscriptionQueryLengthRoundTrip(t *testing.T) {
+	compact := "a='" + strings.Repeat("x", maxQueryLength-4) + "'"
+	require.Len(t, compact, maxQueryLength)
+	_, err := subscriptionQuery(&compact, nil)
+	require.ErrorContains(t, err, "maximum canonical query length exceeded")
+	compact = "a='" + strings.Repeat("x", maxQueryLength-6) + "'"
+	query, err := subscriptionQuery(&compact, nil)
+	require.NoError(t, err)
+	key := query.String()
+	require.Len(t, key, maxQueryLength)
+	again, err := subscriptionQuery(&key, nil)
+	require.NoError(t, err)
+	require.Equal(t, key, again.String())
+}
 
 func TestSearchRejectsOR(t *testing.T) {
 	env := &Environment{

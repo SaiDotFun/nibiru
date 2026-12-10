@@ -8,7 +8,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/libs/bytes"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	cmtpubsub "github.com/NibiruChain/nibiru/v2/bft/libs/pubsub"
-	cmtquery "github.com/NibiruChain/nibiru/v2/bft/libs/pubsub/query"
 	nm "github.com/NibiruChain/nibiru/v2/bft/node"
 	rpcclient "github.com/NibiruChain/nibiru/v2/bft/rpc/client"
 	"github.com/NibiruChain/nibiru/v2/bft/rpc/core"
@@ -218,9 +217,9 @@ func (c *Local) Subscribe(
 	query string,
 	outCapacity ...int,
 ) (out <-chan ctypes.ResultEvent, err error) {
-	q, err := cmtquery.New(query)
+	q, err := core.ParseSubscriptionQuery(query)
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse query: %w", err)
+		return nil, err
 	}
 
 	outCap := 1
@@ -298,9 +297,9 @@ func (c *Local) resubscribe(subscriber string, q cmtpubsub.Query) types.Subscrip
 }
 
 func (c *Local) Unsubscribe(ctx context.Context, subscriber, query string) error {
-	q, err := cmtquery.New(query)
+	q, err := core.ParseSubscriptionQuery(query)
 	if err != nil {
-		return fmt.Errorf("failed to parse query: %w", err)
+		return err
 	}
 	return c.EventBus.Unsubscribe(ctx, subscriber, q)
 }

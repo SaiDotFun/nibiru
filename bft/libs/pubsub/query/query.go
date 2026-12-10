@@ -20,6 +20,9 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/libs/pubsub/query/syntax"
 )
 
+// MaxQueryLength is the RPC limit for a query string in bytes.
+const MaxQueryLength = 512
+
 // All is a query that matches all events.
 var All *Query
 

@@ -14,11 +14,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/state/eventsearch"
 )
 
-const (
-	// maxQueryLength is the maximum length of a query string that will be
-	// accepted. This is just a safety check to avoid outlandish queries.
-	maxQueryLength = 512
-)
+const maxQueryLength = cmtquery.MaxQueryLength
 
 // Subscribe for events via WebSocket.
 // More: https://docs.cometbft.com/v0.38.x/rpc/#/Websocket/subscribe
@@ -150,12 +146,20 @@ func subscriptionQuery(query *string, filter json.RawMessage) (cmtpubsub.Query, 
 	if filter != nil {
 		return eventsearch.ParseLiveFilter(filter)
 	}
-	if len(*query) > maxQueryLength {
+	return ParseSubscriptionQuery(*query)
+}
+
+// ParseSubscriptionQuery bounds both the supplied query and its unsubscribe key.
+func ParseSubscriptionQuery(query string) (*cmtquery.Query, error) {
+	if len(query) > maxQueryLength {
 		return nil, errors.New("maximum query length exceeded")
 	}
-	q, err := cmtquery.New(*query)
+	q, err := cmtquery.New(query)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse query: %w", err)
+	}
+	if len(q.String()) > maxQueryLength {
+		return nil, errors.New("maximum canonical query length exceeded")
 	}
 	return q, nil
 }
