@@ -28,7 +28,8 @@ import (
 )
 
 const (
-	settlementTestTx       = "settlement=committed"
+	settlementFillTx       = "settlement=fill"
+	settlementCancelTx     = "settlement=cancel"
 	settlementBothTx       = "settlement=both"
 	settlementBobTx        = "settlement=bob"
 	settlementTestBob      = "nibi1bob"
@@ -50,9 +51,9 @@ func (app settlementTestApp) FinalizeBlock(ctx context.Context, req *abci.Reques
 	for i, tx := range req.Txs {
 		var traders []string
 		switch string(tx) {
-		case settlementTestTx:
+		case settlementCancelTx:
 			traders = []string{settlementTestTrader}
-		case settlementBothTx:
+		case settlementFillTx, settlementBothTx:
 			traders = []string{settlementTestTrader, settlementTestBob}
 		case settlementBobTx:
 			traders = []string{settlementTestBob}
@@ -63,6 +64,11 @@ func (app settlementTestApp) FinalizeBlock(ctx context.Context, req *abci.Reques
 				Type: settlementTestReqType, Attributes: []abci.EventAttribute{attr},
 			})
 			for _, eventType := range []string{settlementTestFillType, settlementTestVoidType} {
+				if trader == settlementTestTrader &&
+					((string(tx) == settlementFillTx && eventType != settlementTestFillType) ||
+						(string(tx) == settlementCancelTx && eventType != settlementTestVoidType)) {
+					continue
+				}
 				attrs := []abci.EventAttribute{attr}
 				if trader == settlementTestBob && eventType == settlementTestFillType {
 					attrs = append(attrs, abci.EventAttribute{Key: "status", Value: "filled", Index: true})
@@ -92,50 +98,56 @@ func TestNewBlockEventsWebSocketFiltersWasmSettlementsByTrader(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, socket.Close()) })
 	require.NoError(t, socket.SetReadDeadline(time.Now().Add(10*time.Second)))
 
-	seen := make(map[string]string)
-	for i, filter := range []struct{ eventType, trader string }{
-		{settlementTestFillType, settlementTestTrader},
-		{settlementTestVoidType, settlementTestTrader},
-		{settlementTestFillType, settlementTestBob},
-	} {
-		query := fmt.Sprintf("tm.event='NewBlockEvents' AND %s.trader='%s'", filter.eventType, filter.trader)
-		require.NoError(t, socket.WriteJSON(map[string]any{
-			"jsonrpc": "2.0", "id": i + 1, "method": "subscribe", "params": map[string]string{"query": query},
-		}))
-		var ack rpctypes.RPCResponse
-		require.NoError(t, socket.ReadJSON(&ack))
-		require.Nil(t, ack.Error)
-		if filter.trader == settlementTestTrader {
-			seen[query] = filter.eventType
-		}
-	}
+	query := fmt.Sprintf("tm.event='NewBlockEvents' AND (%s.trader='%s' OR %s.trader='%s')",
+		settlementTestFillType, settlementTestTrader, settlementTestVoidType, settlementTestTrader)
+	require.NoError(t, socket.WriteJSON(map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "subscribe", "params": map[string]string{"query": query},
+	}))
+	var ack rpctypes.RPCResponse
+	require.NoError(t, socket.ReadJSON(&ack))
+	require.Nil(t, ack.Error)
 
 	env, err := node.ConfigureRPC()
 	require.NoError(t, err)
-	committed, err := env.BroadcastTxCommit(&rpctypes.Context{}, types.Tx(settlementTestTx))
-	require.NoError(t, err)
-	require.Zero(t, committed.CheckTx.Code)
-	require.Zero(t, committed.TxResult.Code)
+	for _, tc := range []struct{ tx, eventType string }{
+		{settlementFillTx, settlementTestFillType},
+		{settlementBobTx, ""},
+		{settlementCancelTx, settlementTestVoidType},
+	} {
+		committed, err := env.BroadcastTxCommit(&rpctypes.Context{}, types.Tx(tc.tx))
+		require.NoError(t, err)
+		require.Zero(t, committed.CheckTx.Code)
+		require.Zero(t, committed.TxResult.Code)
+		if tc.eventType == "" {
+			continue
+		}
 
-	for len(seen) > 0 {
 		var frame rpctypes.RPCResponse
 		require.NoError(t, socket.ReadJSON(&frame))
 		require.Nil(t, frame.Error)
 		var event coretypes.ResultEvent
 		require.NoError(t, cmtjson.Unmarshal(frame.Result, &event))
-		wantType, matched := seen[event.Query]
-		require.True(t, matched, "unexpected settlement query %q", event.Query)
-		delete(seen, event.Query)
+		require.Equal(t, query, event.Query)
 		block, ok := event.Data.(types.EventDataNewBlockEvents)
 		require.True(t, ok)
 		require.Equal(t, committed.Height, block.Height)
 		require.Contains(t, block.Events, abci.Event{
-			Type: wantType,
+			Type: tc.eventType,
 			Attributes: []abci.EventAttribute{
 				{Key: "trader", Value: settlementTestTrader, Index: true},
 				{Key: "mode", Value: "EndBlock"},
 			},
 		})
+		if tc.tx == settlementFillTx {
+			// A string query sends the whole block's events, including Bob's cancellation.
+			require.Contains(t, block.Events, abci.Event{
+				Type: settlementTestVoidType,
+				Attributes: []abci.EventAttribute{
+					{Key: "trader", Value: settlementTestBob, Index: true},
+					{Key: "mode", Value: "EndBlock"},
+				},
+			})
+		}
 	}
 
 	require.NoError(t, socket.SetReadDeadline(time.Now().Add(250*time.Millisecond)))
