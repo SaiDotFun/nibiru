@@ -8,19 +8,22 @@ import (
 	"net/http"
 	"reflect"
 	"sort"
+	"time"
 
 	cmtjson "github.com/NibiruChain/nibiru/v2/bft/libs/json"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
+	"github.com/NibiruChain/nibiru/v2/bft/libs/rpcmetrics"
 	types "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/types"
 )
 
 // HTTP + JSON handler
 
 // jsonrpc calls grab the given method's function info and runs reflect.Call
-func makeJSONRPCHandler(funcMap map[string]*RPCFunc, logger log.Logger) http.HandlerFunc {
+func makeJSONRPCHandler(funcMap map[string]*RPCFunc, logger log.Logger, observe rpcmetrics.Observer) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		b, err := io.ReadAll(r.Body)
 		if err != nil {
+			observe("", rpcmetrics.InvalidRequest, 0)
 			res := types.RPCInvalidRequestError(nil,
 				fmt.Errorf("error reading request body: %w", err),
 			)
@@ -46,6 +49,7 @@ func makeJSONRPCHandler(funcMap map[string]*RPCFunc, logger log.Logger) http.Han
 			// next, try to unmarshal as a single request
 			var request types.RPCRequest
 			if err := json.Unmarshal(b, &request); err != nil {
+				observe("", rpcmetrics.InvalidRequest, 0)
 				res := types.RPCParseError(fmt.Errorf("error unmarshaling request: %w", err))
 				if wErr := WriteRPCResponseHTTPError(w, http.StatusInternalServerError, res); wErr != nil {
 					logger.Error("failed to write response", "err", wErr)
@@ -53,6 +57,10 @@ func makeJSONRPCHandler(funcMap map[string]*RPCFunc, logger log.Logger) http.Han
 				return
 			}
 			requests = []types.RPCRequest{request}
+		}
+
+		if len(requests) == 0 {
+			observe("", rpcmetrics.InvalidRequest, 0)
 		}
 
 		// Set the default response cache to true unless
@@ -79,8 +87,10 @@ func makeJSONRPCHandler(funcMap map[string]*RPCFunc, logger log.Logger) http.Han
 				cache = false
 				continue
 			}
+			start := time.Now()
 			rpcFunc, ok := funcMap[request.Method]
 			if !ok || (rpcFunc.ws) {
+				observe(request.Method, rpcmetrics.MethodNotFound, time.Since(start))
 				responses = append(responses, types.RPCMethodNotFoundError(request.ID))
 				cache = false
 				continue
@@ -90,6 +100,7 @@ func makeJSONRPCHandler(funcMap map[string]*RPCFunc, logger log.Logger) http.Han
 			if len(request.Params) > 0 || len(rpcFunc.argNames) > 0 {
 				fnArgs, err := jsonParamsToArgs(rpcFunc, request.Params)
 				if err != nil {
+					observe(request.Method, rpcmetrics.InvalidRequest, time.Since(start))
 					responses = append(
 						responses,
 						types.RPCInvalidParamsError(request.ID, fmt.Errorf("error converting json params to arguments: %w", err)),
@@ -107,9 +118,11 @@ func makeJSONRPCHandler(funcMap map[string]*RPCFunc, logger log.Logger) http.Han
 			returns := rpcFunc.f.Call(args)
 			result, err := unreflectResult(returns)
 			if err != nil {
+				observe(request.Method, rpcmetrics.ErrorOutcome(err), time.Since(start))
 				responses = append(responses, types.RPCInternalError(request.ID, err))
 				continue
 			}
+			observe(request.Method, rpcmetrics.OK, time.Since(start))
 			responses = append(responses, types.NewRPCSuccessResponse(request.ID, result))
 		}
 
