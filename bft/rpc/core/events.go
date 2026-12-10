@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -10,6 +11,7 @@ import (
 	cmtquery "github.com/NibiruChain/nibiru/v2/bft/libs/pubsub/query"
 	ctypes "github.com/NibiruChain/nibiru/v2/bft/rpc/core/types"
 	rpctypes "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/types"
+	"github.com/NibiruChain/nibiru/v2/bft/state/eventsearch"
 )
 
 const (
@@ -20,7 +22,7 @@ const (
 
 // Subscribe for events via WebSocket.
 // More: https://docs.cometbft.com/v0.38.x/rpc/#/Websocket/subscribe
-func (env *Environment) Subscribe(ctx *rpctypes.Context, query string) (*ctypes.ResultSubscribe, error) {
+func (env *Environment) Subscribe(ctx *rpctypes.Context, query *string, filter json.RawMessage) (*ctypes.ResultSubscribe, error) {
 	addr := ctx.RemoteAddr()
 
 	switch {
@@ -28,16 +30,14 @@ func (env *Environment) Subscribe(ctx *rpctypes.Context, query string) (*ctypes.
 		return nil, fmt.Errorf("max_subscription_clients %d reached", env.Config.MaxSubscriptionClients)
 	case env.EventBus.NumClientSubscriptions(addr) >= env.Config.MaxSubscriptionsPerClient:
 		return nil, fmt.Errorf("max_subscriptions_per_client %d reached", env.Config.MaxSubscriptionsPerClient)
-	case len(query) > maxQueryLength:
-		return nil, errors.New("maximum query length exceeded")
 	}
 
-	env.Logger.Info("Subscribe to query", "remote", addr, "query", query)
-
-	q, err := cmtquery.New(query)
+	q, err := subscriptionQuery(query, filter)
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse query: %w", err)
+		return nil, err
 	}
+	key := q.String()
+	env.Logger.Info("Subscribe to events", "remote", addr, "subscription", key)
 
 	subCtx, cancel := context.WithTimeout(ctx.Context(), SubscribeTimeout)
 	defer cancel()
@@ -55,10 +55,17 @@ func (env *Environment) Subscribe(ctx *rpctypes.Context, query string) (*ctypes.
 		for {
 			select {
 			case msg := <-sub.Out():
-				var (
-					resultEvent = &ctypes.ResultEvent{Query: query, Data: msg.Data(), Events: msg.Events()}
-					resp        = rpctypes.NewRPCSuccessResponse(subscriptionID, resultEvent)
-				)
+				var result any
+				if live, ok := q.(eventsearch.LiveFilter); ok {
+					frame := ctypes.NewResultFilteredEvents(key, live, msg.Data())
+					if frame == nil {
+						continue
+					}
+					result = frame
+				} else {
+					result = &ctypes.ResultEvent{Query: *query, Data: msg.Data(), Events: msg.Events()}
+				}
+				resp := rpctypes.NewRPCSuccessResponse(subscriptionID, result)
 				writeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				err := ctx.WSConn.WriteRPCResponse(writeCtx, resp)
 				cancel()
@@ -105,13 +112,13 @@ func (env *Environment) Subscribe(ctx *rpctypes.Context, query string) (*ctypes.
 
 // Unsubscribe from events via WebSocket.
 // More: https://docs.cometbft.com/v0.38.x/rpc/#/Websocket/unsubscribe
-func (env *Environment) Unsubscribe(ctx *rpctypes.Context, query string) (*ctypes.ResultUnsubscribe, error) {
+func (env *Environment) Unsubscribe(ctx *rpctypes.Context, query *string, filter json.RawMessage) (*ctypes.ResultUnsubscribe, error) {
 	addr := ctx.RemoteAddr()
-	env.Logger.Info("Unsubscribe from query", "remote", addr, "query", query)
-	q, err := cmtquery.New(query)
+	q, err := subscriptionQuery(query, filter)
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse query: %w", err)
+		return nil, err
 	}
+	env.Logger.Info("Unsubscribe from events", "remote", addr, "subscription", q.String())
 	err = env.EventBus.Unsubscribe(context.Background(), addr, q)
 	if err != nil {
 		return nil, err
@@ -129,4 +136,21 @@ func (env *Environment) UnsubscribeAll(ctx *rpctypes.Context) (*ctypes.ResultUns
 		return nil, err
 	}
 	return &ctypes.ResultUnsubscribe{}, nil
+}
+
+func subscriptionQuery(query *string, filter json.RawMessage) (cmtpubsub.Query, error) {
+	if (query == nil) == (filter == nil) {
+		return nil, errors.New("provide exactly one of query or filter")
+	}
+	if filter != nil {
+		return eventsearch.ParseLiveFilter(filter)
+	}
+	if len(*query) > maxQueryLength {
+		return nil, errors.New("maximum query length exceeded")
+	}
+	q, err := cmtquery.New(*query)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse query: %w", err)
+	}
+	return q, nil
 }
