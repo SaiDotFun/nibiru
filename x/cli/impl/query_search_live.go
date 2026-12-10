@@ -119,8 +119,16 @@ func streamSearchEvents(cmd *cobra.Command, op *ast.OperationDefinition, vars ma
 				"txHash": optionalSearchString(frame.TxHash), "events": events,
 			}
 			projected := projectSearchResult(row, field.SelectionSet, field.Definition.Type.Name(), vars)
-			if err := encoder.Encode(projected); err != nil {
-				return err
+			// Keep at most one write in flight so a full pipe cannot delay unsubscribe.
+			written := make(chan error, 1)
+			go func() { written <- encoder.Encode(projected) }()
+			select {
+			case <-ctx.Done():
+				return unsubscribeSearchEvents(ws, filter)
+			case err := <-written:
+				if err != nil {
+					return err
+				}
 			}
 		}
 	}

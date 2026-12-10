@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -175,6 +176,77 @@ func TestQuerySearchSubscriptionCancelsStalledHandshake(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("WebSocket upgrade did not stop after cancellation")
 	}
+}
+
+func TestQuerySearchSubscriptionUnsubscribesWithBlockedOutput(t *testing.T) {
+	serverErr := make(chan error, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		serverErr <- func() error {
+			upgrader := websocket.Upgrader{}
+			conn, err := upgrader.Upgrade(w, req, nil)
+			if err != nil {
+				return err
+			}
+			defer conn.Close()
+			if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				return err
+			}
+			var subscribe rpctypes.RPCRequest
+			if err := conn.ReadJSON(&subscribe); err != nil {
+				return err
+			}
+			frame := fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"height":"12","events":[]}}`, subscribe.ID)
+			if err := conn.WriteMessage(websocket.TextMessage, []byte(frame)); err != nil {
+				return err
+			}
+			var unsubscribe rpctypes.RPCRequest
+			if err := conn.ReadJSON(&unsubscribe); err != nil {
+				return err
+			}
+			if unsubscribe.Method != "unsubscribe" || !bytes.Equal(subscribe.Params, unsubscribe.Params) {
+				return fmt.Errorf("expected unsubscribe with the same filter, got %s %s", unsubscribe.Method, unsubscribe.Params)
+			}
+			return conn.WriteJSON(rpctypes.NewRPCSuccessResponse(unsubscribe.ID, struct{}{}))
+		}()
+	}))
+	defer server.Close()
+
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	defer writer.Close()
+	out := &blockedSearchOutput{writer: writer, writing: make(chan struct{})}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cmd := QueryCmd()
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	cmd.SetOut(out)
+	cmd.SetArgs([]string{"search", "--node", server.URL, "--gql", "subscription { events(blocks: true) { height } }"})
+	done := make(chan error, 1)
+	go func() { done <- cmd.ExecuteContext(ctx) }()
+
+	select {
+	case <-out.writing:
+	case <-time.After(3 * time.Second):
+		t.Fatal("CLI never attempted to write a frame")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("CLI did not unsubscribe while output was blocked")
+	}
+	require.NoError(t, <-serverErr)
+}
+
+type blockedSearchOutput struct {
+	writer  io.Writer
+	writing chan struct{}
+}
+
+func (w *blockedSearchOutput) Write(data []byte) (int, error) {
+	close(w.writing)
+	return w.writer.Write(data)
 }
 
 type cancelAfterFrames struct {
