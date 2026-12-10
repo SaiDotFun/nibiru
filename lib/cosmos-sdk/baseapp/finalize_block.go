@@ -31,7 +31,7 @@ func (s abciServer) Query(ctx context.Context, req *abci.RequestQuery) (*abci.Re
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	response := s.BaseApp.query(ctx, *req)
+	response := s.query(ctx, *req)
 	return &response, nil
 }
 
