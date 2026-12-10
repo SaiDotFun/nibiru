@@ -16,6 +16,7 @@ import (
 	sdkmath "cosmossdk.io/math"
 
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/telemetry"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
@@ -519,6 +520,7 @@ func (k *Keeper) EthCall(
 		case k.ethCallSlots <- struct{}{}:
 			defer func() { <-k.ethCallSlots }()
 		default:
+			telemetry.IncrCounter(1, "evm", "eth_call", "capacity_rejected")
 			return nil, grpcstatus.Error(grpccodes.ResourceExhausted, sdkerrors.ErrQueryCapacity.Error())
 		}
 	}

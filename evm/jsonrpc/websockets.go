@@ -5,12 +5,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/gorilla/mux"
@@ -203,9 +205,7 @@ func (s *websocketsServer) readLoop(ctx context.Context, wsConn *wsConn) {
 		}
 
 		if isBatch(mb) {
-			if err := s.tcpGetAndSendResponse(ctx, wsConn, mb); err != nil {
-				s.sendErrResponse(wsConn, err.Error())
-			}
+			s.forwardAndRespond(ctx, wsConn, mb)
 			continue
 		}
 
@@ -218,11 +218,7 @@ func (s *websocketsServer) readLoop(ctx context.Context, wsConn *wsConn) {
 		// check if method == eth_subscribe or eth_unsubscribe
 		method, _ := msg["method"].(string)
 		if method != "eth_subscribe" && method != "eth_unsubscribe" {
-			// otherwise, call the usual rpc server to respond
-			if err := s.tcpGetAndSendResponse(ctx, wsConn, mb); err != nil {
-				s.sendErrResponse(wsConn, err.Error())
-			}
-
+			s.forwardAndRespond(ctx, wsConn, mb)
 			continue
 		}
 
@@ -299,7 +295,7 @@ func (s *websocketsServer) readLoop(ctx context.Context, wsConn *wsConn) {
 	}
 }
 
-// tcpGetAndSendResponse sends error response to client if params is invalid
+// getParamsAndCheckValid sends an error response if params are invalid.
 func (s *websocketsServer) getParamsAndCheckValid(msg map[string]any, wsConn *wsConn) ([]any, bool) {
 	params, ok := msg["params"].([]any)
 	if !ok {
@@ -315,34 +311,95 @@ func (s *websocketsServer) getParamsAndCheckValid(msg map[string]any, wsConn *ws
 	return params, true
 }
 
-// tcpGetAndSendResponse connects to the rest-server over tcp, posts a JSON-RPC request, and sends the response
-// to the client over websockets
-func (s *websocketsServer) tcpGetAndSendResponse(ctx context.Context, wsConn *wsConn, mb []byte) error {
+func (s *websocketsServer) forwardAndRespond(ctx context.Context, wsConn *wsConn, mb []byte) {
+	response, err := s.forwardRPC(ctx, mb)
+	if err != nil {
+		message := "RPC forwarding failed"
+		if errors.Is(err, context.DeadlineExceeded) {
+			message = "RPC forwarding timed out"
+		}
+		s.logger.Debug(message, "error", err.Error())
+		if response := forwardingError(mb, message); response != nil {
+			_ = wsConn.WriteJSON(response)
+		}
+		return
+	}
+	if len(response) != 0 {
+		_ = wsConn.WriteJSON(response)
+	}
+}
+
+type forwardingErrorResponse struct {
+	JSONRPC string           `json:"jsonrpc"`
+	ID      json.RawMessage  `json:"id"`
+	Error   ErrorMessageJSON `json:"error"`
+}
+
+// forwardingError keeps original IDs when the upstream HTTP request has no reply.
+func forwardingError(input []byte, message string) any {
+	itemError := func(item json.RawMessage) *forwardingErrorResponse {
+		var req struct {
+			JSONRPC string          `json:"jsonrpc"`
+			Method  string          `json:"method"`
+			ID      json.RawMessage `json:"id"`
+		}
+		if err := json.Unmarshal(item, &req); err != nil || req.JSONRPC != "2.0" || req.Method == "" ||
+			(len(req.ID) != 0 && strings.ContainsAny(string(req.ID[:1]), "[{tf")) {
+			return &forwardingErrorResponse{JSONRPC: "2.0", Error: ErrorMessageJSON{Code: big.NewInt(-32600), Message: "Invalid request"}}
+		}
+		if req.ID == nil {
+			return nil
+		}
+		return &forwardingErrorResponse{JSONRPC: "2.0", ID: req.ID, Error: ErrorMessageJSON{Code: big.NewInt(-32000), Message: message}}
+	}
+	if !isBatch(input) {
+		if res := itemError(input); res != nil {
+			return res
+		}
+		return nil
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(input, &items); err != nil || len(items) == 0 {
+		return itemError(input)
+	}
+	responses := make([]*forwardingErrorResponse, 0, len(items))
+	for _, item := range items {
+		if res := itemError(item); res != nil {
+			responses = append(responses, res)
+		}
+	}
+	if len(responses) == 0 {
+		return nil
+	}
+	return responses
+}
+
+func (s *websocketsServer) forwardRPC(ctx context.Context, mb []byte) (json.RawMessage, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+s.rpcAddr, bytes.NewReader(mb))
 	if err != nil {
-		return pkgerrors.Wrap(err, "Could not build request")
+		return nil, pkgerrors.Wrap(err, "Could not build request")
 	}
 
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
-		return pkgerrors.Wrap(err, "Could not perform request")
+		return nil, pkgerrors.Wrap(err, "Could not perform request")
 	}
 
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return pkgerrors.Wrap(err, "could not read body from response")
+		return nil, pkgerrors.Wrap(err, "could not read body from response")
 	}
 
 	if len(body) == 0 && resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		return nil
+		return nil, nil
 	}
 	if !json.Valid(body) {
-		return fmt.Errorf("invalid JSON-RPC response (HTTP %d)", resp.StatusCode)
+		return nil, fmt.Errorf("invalid JSON-RPC response (HTTP %d)", resp.StatusCode)
 	}
-	return wsConn.WriteJSON(json.RawMessage(body))
+	return json.RawMessage(body), nil
 }
 
 // pubSubAPI is the eth_ prefixed set of APIs in the Web3 JSON-RPC spec
