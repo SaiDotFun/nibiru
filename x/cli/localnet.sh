@@ -242,8 +242,7 @@ canon_path() {
 }
 
 # argv_is_node: Succeed when the arguments ($@, starting with the binary name)
-# are a nibiru-bft node (`node`, `start`, or `run` anywhere), or a nibid or
-# nibiru node command: the first command word is `start`, or it
+# are a nibid or nibiru node command: the first command word is `start`, or it
 # is `node` and the next command word is `start`. A command word is a token
 # that is not a flag and not the value of a flag. Flags may sit between the
 # words. --flag=value is one token. The known value flags take the next token;
@@ -254,12 +253,6 @@ canon_path() {
 argv_is_node() {
   local -a w=("$@")
   local name="${w[0]##*/}" i=1 n=${#w[@]} unsure=false first="" word
-  if [[ "$name" == nibiru-bft ]]; then
-    for word in "${w[@]:1}"; do
-      case "$word" in node | start | run) return 0 ;; esac
-    done
-    return 1
-  fi
   [[ "$name" == nibid || "$name" == nibiru ]] || return 1
   while ((i < n)); do
     word="${w[i]}"
@@ -291,29 +284,51 @@ argv_is_node() {
 }
 
 # check_node: Given a process ($1 pid, $2 working directory or empty, then its
-# arguments), print the PID when argv_is_node and its home is $CHAIN_DIR, or
-# `unsafe:PID` when it is a node and its home cannot be determined. The home
-# is the last --home anywhere in the arguments, else the binary's default.
-# nibiru-bft checks CMTHOME and TMHOME before its flag.
+# arguments), print the PID when it is a node and its home is $CHAIN_DIR, or
+# `unsafe:PID` when it is a node and its home cannot be determined.
 check_node() {
   local pid="$1" cwd="$2"
   shift 2
   local -a w=("$@")
-  local n=${#w[@]} i home="" have_home=false got want
-  argv_is_node "${w[@]}" || return 0
+  local n=${#w[@]} i home="" have_home=false got want is_bft=false bft_node=false
+  if [[ "${w[0]##*/}" == nibiru-bft ]]; then
+    is_bft=true
+  else
+    argv_is_node "${w[@]}" || return 0
+  fi
   for ((i = 1; i < n; i++)); do
     case "${w[i]}" in
+    --)
+      if $is_bft; then break; fi
+      ;;
     --home)
       have_home=true
       home="${w[i + 1]:-}"
+      if $is_bft; then i=$((i + 1)); fi
       ;;
     --home=*)
       have_home=true
       home="${w[i]#--home=}"
       ;;
+    # The other BFT long flags take a value. Skip it even if it starts
+    # with a dash, as pflag does.
+    --*=* | -h | --help | --trace | --rpc.unsafe | --p2p.pex | --p2p.seed_mode | --consensus.create_empty_blocks) ;;
+    --*)
+      if $is_bft; then i=$((i + 1)); fi
+      ;;
+    -*) ;;
+    *)
+      if $is_bft && ! $bft_node; then
+        case "${w[i]}" in
+          node | start | run) bft_node=true ;;
+          *) return 0 ;;
+        esac
+      fi
+      ;;
     esac
   done
-  if [[ "${w[0]##*/}" == nibiru-bft ]]; then
+  if $is_bft; then
+    $bft_node || return 0
     local -a process_env
     local entry cmt_home="" tm_home="" process_home=""
     if ! { mapfile -d '' -t process_env <"/proc/$pid/environ"; } 2>/dev/null; then
