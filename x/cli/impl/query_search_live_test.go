@@ -3,6 +3,7 @@ package impl
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -196,9 +197,11 @@ func TestQuerySearchSubscriptionUnsubscribesWithBlockedOutput(t *testing.T) {
 			if err := conn.ReadJSON(&subscribe); err != nil {
 				return err
 			}
-			frame := fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"height":"12","events":[]}}`, subscribe.ID)
-			if err := conn.WriteMessage(websocket.TextMessage, []byte(frame)); err != nil {
-				return err
+			for _, height := range []int{12, 13} {
+				frame := fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"height":"%d","events":[]}}`, subscribe.ID, height)
+				if err := conn.WriteMessage(websocket.TextMessage, []byte(frame)); err != nil {
+					return err
+				}
 			}
 			var unsubscribe rpctypes.RPCRequest
 			if err := conn.ReadJSON(&unsubscribe); err != nil {
@@ -238,7 +241,41 @@ func TestQuerySearchSubscriptionUnsubscribesWithBlockedOutput(t *testing.T) {
 		t.Fatal("CLI did not unsubscribe while output was blocked")
 	}
 	require.NoError(t, <-serverErr)
+
+	// Resume the reader only after ExecuteContext returns. The in-flight write
+	// can finish. Any second write would fail by closing out.writing again.
+	want := []byte("{\"height\":12}\n")
+	got := make([]byte, len(want))
+	_, err := io.ReadFull(reader, got)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
 }
+
+func TestLiveSearchWriterSkipsFrameEncodedAfterCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	started := make(chan struct{})
+	resume := make(chan struct{})
+	var out bytes.Buffer
+	encoder := json.NewEncoder(liveSearchWriter{ctx: ctx, out: &out})
+	encoded := make(chan error, 1)
+	go func() {
+		encoded <- encoder.Encode(searchFrameMarshaler(func() ([]byte, error) {
+			close(started)
+			<-resume
+			return []byte(`{"height":13}`), nil
+		}))
+	}()
+	<-started
+	cancel()
+	close(resume)
+	require.ErrorIs(t, <-encoded, context.Canceled)
+	require.Empty(t, out.String())
+}
+
+type searchFrameMarshaler func() ([]byte, error)
+
+func (encode searchFrameMarshaler) MarshalJSON() ([]byte, error) { return encode() }
 
 type blockedSearchOutput struct {
 	writer  io.Writer

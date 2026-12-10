@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"time"
@@ -90,7 +91,7 @@ func streamSearchEvents(cmd *cobra.Command, op *ast.OperationDefinition, vars ma
 		return fmt.Errorf("subscribe to live events: %w", err)
 	}
 
-	encoder := json.NewEncoder(cmd.OutOrStdout())
+	encoder := json.NewEncoder(liveSearchWriter{ctx: ctx, out: cmd.OutOrStdout()})
 	key := filter.String()
 	for {
 		select {
@@ -126,12 +127,29 @@ func streamSearchEvents(cmd *cobra.Command, op *ast.OperationDefinition, vars ma
 			case <-ctx.Done():
 				return unsubscribeSearchEvents(ws, filter)
 			case err := <-written:
+				if ctx.Err() != nil {
+					return unsubscribeSearchEvents(ws, filter)
+				}
 				if err != nil {
 					return err
 				}
 			}
 		}
 	}
+}
+
+type liveSearchWriter struct {
+	ctx context.Context
+	out io.Writer
+}
+
+func (w liveSearchWriter) Write(data []byte) (int, error) {
+	// Check at the write boundary in case cancellation raced with JSON encoding.
+	// A write already blocked inside a generic io.Writer can't be interrupted.
+	if err := w.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return w.out.Write(data)
 }
 
 func unsubscribeSearchEvents(ws *rpcclient.WSClient, filter eventsearch.LiveFilter) error {
