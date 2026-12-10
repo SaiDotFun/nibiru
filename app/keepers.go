@@ -6,6 +6,7 @@ import (
 
 	"github.com/spf13/cast"
 
+	rpcconfig "github.com/NibiruChain/nibiru/v2/app/server/config"
 	wasmvm "github.com/NibiruChain/nibiru/v2/lib/wasmvm"
 
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/docs/statik"
@@ -173,6 +174,12 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 		app.SudoKeeper,
 		cast.ToString(appOpts.Get("evm.tracer")),
 	)
+	gasCap := cast.ToUint64(appOpts.Get("json-rpc.gas-cap"))
+	callTimeout := rpcconfig.DefaultEVMTimeout
+	if value := appOpts.Get("json-rpc.evm-timeout"); value != nil {
+		callTimeout = cast.ToDuration(value)
+	}
+	evmKeeper.ConfigureEthCallQueries(gasCap, callTimeout, cast.ToInt(appOpts.Get("json-rpc.eth-call-max-concurrent")))
 	app.EvmKeeper = &evmKeeper
 
 	// ---------------------------------- IBC keepers
