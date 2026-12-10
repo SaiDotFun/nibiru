@@ -360,6 +360,10 @@ check_node() {
   return 0
 }
 
+has_procfs() {
+  [[ -d /proc/self ]]
+}
+
 # open_file_pids: Print the PIDs of processes that hold a file open under
 # $CHAIN_DIR/data, whatever their name or arguments. A running node holds its
 # database there. It uses /proc on Linux and lsof elsewhere, and prints
@@ -367,7 +371,7 @@ check_node() {
 open_file_pids() {
   local want f
   want="$(canon_path "$CHAIN_DIR" "")" || return 0
-  if [[ -d /proc/self ]]; then
+  if has_procfs; then
     { find /proc/[0-9]*/fd -maxdepth 1 \
       \( -lname "$want/data" -o -lname "$want/data/*" \) 2>/dev/null || true; } |
       while read -r f; do
@@ -392,7 +396,7 @@ running_node_pids() {
   local pid rest f
   local -a w
   {
-    if [[ -d /proc/self ]]; then
+    if has_procfs; then
       for f in /proc/[0-9]*; do
         pid="${f#/proc/}"
         [[ "$pid" != "$$" ]] || continue
@@ -406,6 +410,14 @@ running_node_pids() {
         [[ -n "$pid" && "$pid" != "$$" ]] || continue
         read -ra w <<<"$rest"
         [[ ${#w[@]} -gt 0 ]] || continue
+        if [[ "${w[0]##*/}" == nibiru-bft ]]; then
+          # ps does not establish which home the BFT environment selected.
+          # Leave these processes to the lsof check of the target data.
+          if [[ -d "$CHAIN_DIR/data" ]] && ! command -v lsof >/dev/null 2>&1; then
+            printf 'unsafe:%s\n' "$pid"
+          fi
+          continue
+        fi
         check_node "$pid" "" "${w[@]}"
       done < <(ps -axo pid=,command= 2>/dev/null || true)
     fi

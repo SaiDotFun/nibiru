@@ -296,6 +296,42 @@ ss() {
 	}
 }
 
+func TestLocalnetScriptWithoutProcfsChecksBFTDataHolders(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash not found")
+	}
+	home := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(home, "data"), 0o755))
+	const fixture = `
+has_procfs() { return 1; }
+ps() {
+  if [[ "$1" == -axo ]]; then
+    echo "12345 /usr/local/bin/nibiru-bft node --home=/another/home"
+  else
+    echo nibiru-bft
+  fi
+}
+lsof() {
+  [[ $# == 3 && "$1" == -t && "$2" == +D && "$3" -ef "$CHAIN_DIR/data" ]] || return 2
+  if [[ "${BFT_HOLDS_DATA:-}" == yes ]]; then
+    echo 12345
+  else
+    return 1
+  fi
+}
+kill() { echo BFT_SIGNALED; }
+`
+	out, err := runStopScript(t, home, fixture+"\nstop_running_nodes\necho RESET")
+	require.NoError(t, err, out)
+	require.Equal(t, "RESET", strings.TrimSpace(out))
+
+	out, err = runStopScript(t, home, fixture+"\nBFT_HOLDS_DATA=yes\nstop_running_nodes\necho RESET")
+	require.Error(t, err, out)
+	require.Contains(t, out, "12345 nibiru-bft")
+	require.NotContains(t, out, "BFT_SIGNALED")
+	require.NotContains(t, out, "RESET")
+}
+
 // A process that holds a file open under <home>/data and is not an identified
 // node blocks the reset: the script names it, exits non-zero, and kills and
 // deletes nothing. An identified node that holds the files is stopped as a
