@@ -367,7 +367,7 @@ func (c *WSClient) processBacklog() error {
 		}
 		if err := c.conn.WriteJSON(request); err != nil {
 			c.Logger.Error("failed to resend request", "err", err)
-			c.reconnectAfter <- err
+			c.requestReconnect(err)
 			// requeue request
 			c.backlog <- request
 			return err
@@ -376,6 +376,13 @@ func (c *WSClient) processBacklog() error {
 	default:
 	}
 	return nil
+}
+
+func (c *WSClient) requestReconnect(err error) {
+	select {
+	case c.reconnectAfter <- err:
+	case <-c.Quit():
+	}
 }
 
 func (c *WSClient) reconnectRoutine() {
@@ -448,7 +455,7 @@ func (c *WSClient) writeRoutine() {
 			}
 			if err := c.conn.WriteJSON(request); err != nil {
 				c.Logger.Error("failed to send request", "err", err)
-				c.reconnectAfter <- err
+				c.requestReconnect(err)
 				// add request to the backlog, so we don't lose it
 				c.backlog <- request
 				return
@@ -461,7 +468,7 @@ func (c *WSClient) writeRoutine() {
 			}
 			if err := c.conn.WriteMessage(websocket.PingMessage, []byte{}); err != nil {
 				c.Logger.Error("failed to write ping", "err", err)
-				c.reconnectAfter <- err
+				c.requestReconnect(err)
 				return
 			}
 			c.mtx.Lock()
@@ -524,10 +531,7 @@ func (c *WSClient) readRoutine() {
 
 			c.Logger.Error("failed to read response", "err", err)
 			close(c.readRoutineQuit)
-			select {
-			case c.reconnectAfter <- err:
-			case <-c.Quit():
-			}
+			c.requestReconnect(err)
 			return
 		}
 

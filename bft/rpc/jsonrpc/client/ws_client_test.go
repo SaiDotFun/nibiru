@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -13,11 +14,32 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
+	"github.com/NibiruChain/nibiru/v2/bft/libs/service"
 	cmtsync "github.com/NibiruChain/nibiru/v2/bft/libs/sync"
 	types "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/types"
 )
 
 var wsCallTimeout = 5 * time.Second
+
+func TestWSClientShutdownWithPendingReconnect(t *testing.T) {
+	base := service.NewBaseService(nil, "test", &service.BaseService{})
+	client := &WSClient{BaseService: *base, reconnectAfter: make(chan error, 1)}
+	require.NoError(t, client.BaseService.Start())
+	first := errors.New("read failed")
+	client.requestReconnect(first)
+	require.NoError(t, client.BaseService.Stop())
+	done := make(chan struct{})
+	go func() {
+		client.requestReconnect(errors.New("write failed"))
+		close(done)
+	}()
+	select {
+	case <-done:
+		require.ErrorIs(t, <-client.reconnectAfter, first)
+	case <-time.After(time.Second):
+		t.Fatal("write failure blocked shutdown")
+	}
+}
 
 func TestWSClientPongsKeepIdleConnectionOpen(t *testing.T) {
 	server := httptest.NewServer(&myHandler{})
