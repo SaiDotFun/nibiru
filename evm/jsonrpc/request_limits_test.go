@@ -128,7 +128,7 @@ func TestWebSocketForwardingErrorPreservesBatchIDs(t *testing.T) {
 		{"jsonrpc":"2.0","id":"view","method":"eth_call","params":[{},"latest"]},
 		{"jsonrpc":"2.0","method":"eth_blockNumber"},
 		{"jsonrpc":"2.0","id":9007199254740993,"method":"eth_blockNumber"}
-	]`), "RPC forwarding timed out")
+	]`), "RPC forwarding timed out", 3)
 	encoded, err := json.Marshal(response)
 	require.NoError(t, err)
 	require.Contains(t, string(encoded), `"id":9007199254740993`)
@@ -136,7 +136,14 @@ func TestWebSocketForwardingErrorPreservesBatchIDs(t *testing.T) {
 		{"jsonrpc":"2.0","id":"view","error":{"code":-32000,"message":"RPC forwarding timed out"}},
 		{"jsonrpc":"2.0","id":9007199254740993,"error":{"code":-32000,"message":"RPC forwarding timed out"}}
 	]`, string(encoded))
-	require.Nil(t, forwardingError([]byte(`{"jsonrpc":"2.0","method":"eth_blockNumber"}`), "RPC forwarding timed out"))
+	require.Nil(t, forwardingError([]byte(`{"jsonrpc":"2.0","method":"eth_blockNumber"}`), "RPC forwarding timed out", 3))
+	response = forwardingError([]byte(`[
+		{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber"},
+		{"jsonrpc":"2.0","id":2,"method":"eth_blockNumber"}
+	]`), "RPC forwarding timed out", 1)
+	encoded, err = json.Marshal(response)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Batch too large"}}`, string(encoded))
 }
 
 func TestFeeHistoryRejectsInvalidPercentiles(t *testing.T) {
