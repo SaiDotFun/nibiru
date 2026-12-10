@@ -18,7 +18,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/eth"
 	"github.com/NibiruChain/nibiru/v2/evm/indexer"
 	"github.com/NibiruChain/nibiru/v2/evm/jsonrpc"
-	"github.com/prometheus/client_golang/prometheus"
 
 	cmtrpcclient "github.com/NibiruChain/nibiru/v2/bft/rpc/client"
 
@@ -26,6 +25,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keyring"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/telemetry"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/spf13/cobra"
 
 	"google.golang.org/grpc"
