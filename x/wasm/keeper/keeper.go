@@ -536,6 +536,9 @@ func (k Keeper) migrate(
 // The policy will be read in msgServer.selectAuthorizationPolicy and used for sub-message executions.
 // This is an extension point for some very advanced scenarios only. Use with care!
 func (k Keeper) Sudo(ctx sdk.Context, contractAddress sdk.AccAddress, msg []byte) ([]byte, error) {
+	if err := k.validateContractJSON(ctx, msg); err != nil {
+		return nil, err
+	}
 	return k.sudo(ctx, contractAddress, msg, false)
 }
 
@@ -544,14 +547,14 @@ func (k Keeper) Sudo(ctx sdk.Context, contractAddress sdk.AccAddress, msg []byte
 // authorization model as Sudo and does not recover panics or commit a cache.
 // The caller must provide its own deterministic gas bound and rollback context.
 func (k Keeper) SudoWithErrorCause(ctx sdk.Context, contractAddress sdk.AccAddress, msg []byte) ([]byte, error) {
+	if err := k.validateContractJSON(ctx, msg); err != nil {
+		return nil, err
+	}
 	return k.sudo(ctx, contractAddress, msg, true)
 }
 
 func (k Keeper) sudo(ctx sdk.Context, contractAddress sdk.AccAddress, msg []byte, preserveCause bool) ([]byte, error) {
 	defer telemetry.MeasureSince(time.Now(), "wasm", "contract", "sudo")
-	if err := k.validateContractJSON(ctx, msg); err != nil {
-		return nil, err
-	}
 	contractInfo, codeInfo, prefixStore, err := k.contractInstance(ctx, contractAddress)
 	if err != nil {
 		return nil, err
