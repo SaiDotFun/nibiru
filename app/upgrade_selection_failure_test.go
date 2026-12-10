@@ -9,7 +9,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
@@ -139,7 +138,7 @@ func TestUpgradeTimeTargetRejectsEarlyBinary(t *testing.T) {
 			err := k.TrySelectExecutionHeight(ctx)
 			require.ErrorContains(t, err, "BINARY UPDATED BEFORE TRIGGER!")
 			require.PanicsWithError(t, err.Error(), func() {
-				chain.BeginBlocker(ctx, abci.RequestBeginBlock{Header: ctx.BlockHeader()})
+				chain.BeginBlocker(ctx, sdk.RequestBeginBlock{Header: ctx.BlockHeader()})
 			})
 			require.Nil(t, k.GetSelectionFailure(ctx), "an early binary is not a contract failure")
 			_, found = k.GetUpgradePlan(ctx)

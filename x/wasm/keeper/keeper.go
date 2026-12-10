@@ -99,7 +99,9 @@ type Keeper struct {
 	// propagate gov authZ to sub-messages
 	propagateGovAuthorization    map[types.AuthorizationPolicyAction]struct{}
 	wasmBlockHooksContractSource types.WasmBlockHooksContractSource
+	registerWasm20Alias          func(sdk.Context, sdk.AccAddress) error
 	wasmDeployerGuard            *wasmDeployerGuard
+	strictContractJSON           func(sdk.Context) bool
 
 	// the address capable of executing a MsgUpdateParams message. Typically, this
 	// should be the x/gov module account.
@@ -200,15 +202,11 @@ func (k Keeper) create(
 	codeInfo := types.NewCodeInfo(checksum, creator, *instantiateAccess)
 	k.storeCodeInfo(ctx, codeID, codeInfo)
 
-	evt := sdk.NewEvent(
+	ctx.EventManager().EmitEvent(sdk.NewEvent(
 		types.EventTypeStoreCode,
 		sdk.NewAttribute(types.AttributeKeyChecksum, hex.EncodeToString(checksum)),
 		sdk.NewAttribute(types.AttributeKeyCodeID, strconv.FormatUint(codeID, 10)), // last element to be compatible with scripts
-	)
-	for _, f := range strings.Split(report.RequiredCapabilities, ",") {
-		evt.AppendAttributes(sdk.NewAttribute(types.AttributeKeyRequiredCapability, strings.TrimSpace(f)))
-	}
-	ctx.EventManager().EmitEvent(evt)
+	))
 
 	return codeID, checksum, nil
 }
@@ -262,6 +260,9 @@ func (k Keeper) instantiate(
 ) (sdk.AccAddress, []byte, error) {
 	defer telemetry.MeasureSince(time.Now(), "wasm", "contract", "instantiate")
 
+	if err := k.validateContractJSON(ctx, initMsg); err != nil {
+		return nil, nil, err
+	}
 	if creator == nil {
 		return nil, nil, types.ErrEmpty.Wrap("creator")
 	}
@@ -366,6 +367,11 @@ func (k Keeper) instantiate(
 	k.addToContractCreatorSecondaryIndex(ctx, creator, historyEntry.Updated, contractAddress)
 	k.appendToContractHistory(ctx, contractAddress, historyEntry)
 	k.storeContractInfo(ctx, contractAddress, &contractInfo)
+	if k.registerWasm20Alias != nil {
+		if err := k.registerWasm20Alias(ctx, contractAddress); err != nil {
+			return nil, nil, sdkioerrors.Wrap(err, "register Wasm alias")
+		}
+	}
 
 	ctx.EventManager().EmitEvent(sdk.NewEvent(
 		types.EventTypeInstantiate,
@@ -390,6 +396,9 @@ func (k Keeper) execute(
 	coins sdk.Coins,
 ) ([]byte, error) {
 	defer telemetry.MeasureSince(time.Now(), "wasm", "contract", "execute")
+	if err := k.validateContractJSON(ctx, msg); err != nil {
+		return nil, err
+	}
 	contractInfo, codeInfo, prefixStore, err := k.contractInstance(ctx, contractAddress)
 	if err != nil {
 		return nil, err
@@ -439,6 +448,9 @@ func (k Keeper) migrate(
 	authZ types.AuthorizationPolicy,
 ) ([]byte, error) {
 	defer telemetry.MeasureSince(time.Now(), "wasm", "contract", "migrate")
+	if err := k.validateContractJSON(ctx, msg); err != nil {
+		return nil, err
+	}
 	// Check admission before loading the replacement code or invoking the VM.
 	if err := k.requireActorIsAuthedDeployer(ctx, caller, authZ, wasmDeploymentMigrate); err != nil {
 		return nil, err
@@ -524,6 +536,9 @@ func (k Keeper) migrate(
 // The policy will be read in msgServer.selectAuthorizationPolicy and used for sub-message executions.
 // This is an extension point for some very advanced scenarios only. Use with care!
 func (k Keeper) Sudo(ctx sdk.Context, contractAddress sdk.AccAddress, msg []byte) ([]byte, error) {
+	if err := k.validateContractJSON(ctx, msg); err != nil {
+		return nil, err
+	}
 	return k.sudo(ctx, contractAddress, msg, false)
 }
 
@@ -532,6 +547,9 @@ func (k Keeper) Sudo(ctx sdk.Context, contractAddress sdk.AccAddress, msg []byte
 // authorization model as Sudo and does not recover panics or commit a cache.
 // The caller must provide its own deterministic gas bound and rollback context.
 func (k Keeper) SudoWithErrorCause(ctx sdk.Context, contractAddress sdk.AccAddress, msg []byte) ([]byte, error) {
+	if err := k.validateContractJSON(ctx, msg); err != nil {
+		return nil, err
+	}
 	return k.sudo(ctx, contractAddress, msg, true)
 }
 
@@ -754,6 +772,9 @@ func (k Keeper) getLastContractHistoryEntry(ctx sdk.Context, contractAddr sdk.Ac
 // QuerySmart queries the smart contract itself.
 func (k Keeper) QuerySmart(ctx sdk.Context, contractAddr sdk.AccAddress, req []byte) ([]byte, error) {
 	defer telemetry.MeasureSince(time.Now(), "wasm", "contract", "query-smart")
+	if err := k.validateContractJSON(ctx, req); err != nil {
+		return nil, err
+	}
 
 	// checks and increase query stack size
 	ctx, err := checkAndIncreaseQueryStackSize(ctx, k.maxQueryStackSize)
@@ -1046,16 +1067,14 @@ func (k Keeper) setAccessConfig(ctx sdk.Context, codeID uint64, caller sdk.AccAd
 
 	info.InstantiateConfig = newConfig
 	k.storeCodeInfo(ctx, codeID, *info)
-	evt := sdk.NewEvent(
-		types.EventTypeUpdateCodeAccessConfig,
+	attrs := []sdk.Attribute{
 		sdk.NewAttribute(types.AttributeKeyCodePermission, newConfig.Permission.String()),
 		sdk.NewAttribute(types.AttributeKeyCodeID, strconv.FormatUint(codeID, 10)),
-	)
-	if addrs := newConfig.AllAuthorizedAddresses(); len(addrs) != 0 {
-		attr := sdk.NewAttribute(types.AttributeKeyAuthorizedAddresses, strings.Join(addrs, ","))
-		evt.Attributes = append(evt.Attributes, attr.ToKVPair())
 	}
-	ctx.EventManager().EmitEvent(evt)
+	if addrs := newConfig.AllAuthorizedAddresses(); len(addrs) != 0 {
+		attrs = append(attrs, sdk.NewAttribute(types.AttributeKeyAuthorizedAddresses, strings.Join(addrs, ",")))
+	}
+	ctx.EventManager().EmitEvent(sdk.NewEvent(types.EventTypeUpdateCodeAccessConfig, attrs...))
 	return nil
 }
 

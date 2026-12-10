@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 
 	cmtsync "github.com/NibiruChain/nibiru/v2/bft/libs/sync"
@@ -23,6 +24,8 @@ const (
 	protoTCP   = "tcp"
 	protoUNIX  = "unix"
 )
+
+var endsWithPortPattern = regexp.MustCompile(`:[0-9]+$`)
 
 //-------------------------------------------------------------
 
@@ -57,12 +60,11 @@ func newParsedURL(remoteAddr string) (*parsedURL, error) {
 	return pu, nil
 }
 
-// Change protocol to HTTP for unknown protocols and TCP protocol - useful for RPC connections
+// SetDefaultSchemeHTTP selects HTTP or HTTPS for an HTTP RPC connection.
 func (u *parsedURL) SetDefaultSchemeHTTP() {
-	// protocol to use for http operations, to support both http and https
 	switch u.Scheme {
-	case protoHTTP, protoHTTPS, protoWS, protoWSS:
-		// known protocols not changed
+	case protoHTTPS, protoWSS:
+		u.Scheme = protoHTTPS
 	default:
 		// default to http for unknown protocols (ex. tcp)
 		u.Scheme = protoHTTP
@@ -89,8 +91,20 @@ func (u parsedURL) GetTrimmedHostWithPath() string {
 
 // GetDialAddress returns the endpoint to dial for the parsed URL
 func (u parsedURL) GetDialAddress() string {
-	// if it's not a unix socket we return the host, example: localhost:443
+	// if it's not a unix socket we return the host with port, example: localhost:443
 	if !u.isUnixSocket {
+		hasPort := endsWithPortPattern.MatchString(u.Host)
+		if !hasPort {
+			// http and ws default to port 80, https and wss default to port 443
+			// https://www.rfc-editor.org/rfc/rfc9110#section-4.2
+			// https://www.rfc-editor.org/rfc/rfc6455.html#section-3
+			switch u.Scheme {
+			case protoHTTP, protoWS:
+				return u.Host + `:80`
+			case protoHTTPS, protoWSS:
+				return u.Host + `:443`
+			}
+		}
 		return u.Host
 	}
 	// otherwise we return the path of the unix socket, ex /tmp/socket
@@ -382,19 +396,20 @@ func makeHTTPDialer(remoteAddr string) (func(string, string) (net.Conn, error), 
 		return nil, err
 	}
 
+	return func(proto, addr string) (net.Conn, error) {
+		return u.dialContext(context.Background())
+	}, nil
+}
+
+func (u *parsedURL) dialContext(ctx context.Context) (net.Conn, error) {
 	protocol := u.Scheme
 
-	// accept http(s) as an alias for tcp
 	switch protocol {
-	case protoHTTP, protoHTTPS:
+	case protoHTTP, protoHTTPS, protoWS, protoWSS:
 		protocol = protoTCP
 	}
 
-	dialFn := func(proto, addr string) (net.Conn, error) {
-		return net.Dial(protocol, u.GetDialAddress())
-	}
-
-	return dialFn, nil
+	return (&net.Dialer{}).DialContext(ctx, protocol, u.GetDialAddress())
 }
 
 // DefaultHTTPClient is used to create an http client with some default parameters.
@@ -412,6 +427,7 @@ func DefaultHTTPClient(remoteAddr string) (*http.Client, error) {
 			// Set to true to prevent GZIP-bomb DoS attacks
 			DisableCompression: true,
 			Dial:               dialFn,
+			Proxy:              http.ProxyFromEnvironment,
 		},
 	}
 

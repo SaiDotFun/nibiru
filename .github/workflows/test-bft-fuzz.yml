@@ -17,6 +17,7 @@ concurrency:
 
 jobs:
   fuzz:
+    if: github.event_name != 'schedule' || github.repository == 'SaiDotFun/nibiru'
     name: fuzz (${{ matrix.target }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -25,7 +26,6 @@ jobs:
       matrix:
         target:
           - mempool-v0
-          - mempool-v1
           - p2p-addrbook
           - p2p-pex
           - p2p-secret-connection

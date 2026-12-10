@@ -101,7 +101,8 @@ func (k Keeper) runWasmBlockHook(ctx sdk.Context, hookKind wasmBlockHookKind) {
 		cacheCtx, writeCacheCtx := ctx.CacheContext()
 		cacheCtx = cacheCtx.WithEventManager(sdk.NewEventManager())
 
-		_, err = k.Sudo(cacheCtx, validated.ContractAddr, validated.Msg)
+		// Registry plans keep their existing bounded JSON object format.
+		_, err = k.sudo(cacheCtx, validated.ContractAddr, validated.Msg, false)
 		if err != nil {
 			failures = appendWasmBlockHookDispatchFailure(failures, idx, wasmSudoMsg, err)
 			continue

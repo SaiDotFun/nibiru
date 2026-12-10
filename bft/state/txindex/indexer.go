@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 
+	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
+
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/pubsub/query"
 )
@@ -26,6 +28,9 @@ type TxIndexer interface {
 
 	// Search allows you to query for transactions.
 	Search(ctx context.Context, q *query.Query) ([]*abci.TxResult, error)
+
+	// Set Logger
+	SetLogger(l log.Logger)
 }
 
 // Batch groups together multiple Index operations to be performed at the same time.

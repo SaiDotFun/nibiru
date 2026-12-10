@@ -66,7 +66,7 @@ func TestEVMTxIndexer(t *testing.T) {
 	testCases := []struct {
 		name        string
 		block       *cmttypes.Block
-		blockResult []*abci.ResponseDeliverTx
+		blockResult []*abci.ExecTxResult
 		expSuccess  bool
 	}{
 		{
@@ -75,7 +75,7 @@ func TestEVMTxIndexer(t *testing.T) {
 				Header: cmttypes.Header{Height: 1},
 				Data:   cmttypes.Data{Txs: []cmttypes.Tx{validEVMTxBz}},
 			},
-			[]*abci.ResponseDeliverTx{
+			[]*abci.ExecTxResult{
 				{
 					Code: 0,
 					Events: []abci.Event{
@@ -94,7 +94,7 @@ func TestEVMTxIndexer(t *testing.T) {
 		{
 			"happy: code 0, pending_ethereum_tx and typed EventEthereumTx present",
 			&cmttypes.Block{Header: cmttypes.Header{Height: 1}, Data: cmttypes.Data{Txs: []cmttypes.Tx{validEVMTxBz}}},
-			[]*abci.ResponseDeliverTx{
+			[]*abci.ExecTxResult{
 				{
 					Code: 0,
 					Events: []abci.Event{
@@ -123,7 +123,7 @@ func TestEVMTxIndexer(t *testing.T) {
 		{
 			"happy: code 11, exceed block gas limit",
 			&cmttypes.Block{Header: cmttypes.Header{Height: 1}, Data: cmttypes.Data{Txs: []cmttypes.Tx{validEVMTxBz}}},
-			[]*abci.ResponseDeliverTx{
+			[]*abci.ExecTxResult{
 				{
 					Code:   11,
 					Log:    "out of gas in location: block gas meter; gasWanted: 21000",
@@ -135,7 +135,7 @@ func TestEVMTxIndexer(t *testing.T) {
 		{
 			"sad: failed eth tx",
 			&cmttypes.Block{Header: cmttypes.Header{Height: 1}, Data: cmttypes.Data{Txs: []cmttypes.Tx{validEVMTxBz}}},
-			[]*abci.ResponseDeliverTx{
+			[]*abci.ExecTxResult{
 				{
 					Code:   15,
 					Log:    "nonce mismatch",
@@ -147,7 +147,7 @@ func TestEVMTxIndexer(t *testing.T) {
 		{
 			"sad: invalid events",
 			&cmttypes.Block{Header: cmttypes.Header{Height: 1}, Data: cmttypes.Data{Txs: []cmttypes.Tx{validEVMTxBz}}},
-			[]*abci.ResponseDeliverTx{
+			[]*abci.ExecTxResult{
 				{
 					Code:   0,
 					Events: []abci.Event{},
@@ -158,7 +158,7 @@ func TestEVMTxIndexer(t *testing.T) {
 		{
 			"sad: not eth tx",
 			&cmttypes.Block{Header: cmttypes.Header{Height: 1}, Data: cmttypes.Data{Txs: []cmttypes.Tx{invalidTxBz}}},
-			[]*abci.ResponseDeliverTx{
+			[]*abci.ExecTxResult{
 				{
 					Code:   0,
 					Events: []abci.Event{},

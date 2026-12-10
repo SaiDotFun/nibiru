@@ -5,6 +5,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 
 	"github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/keeper"
@@ -61,6 +62,20 @@ func TestConvertToErrorEvents(t *testing.T) {
 						sdk.NewAttribute(types.ErrorAttributeKeyPrefix+"key2", "value2"),
 					),
 				}
+			},
+		},
+		{
+			"success: repeated keys keep their first position and last value",
+			func() {
+				events = sdk.Events{sdk.Event{Type: "testevent", Attributes: []abci.EventAttribute{
+					{Key: "label", Value: "first"},
+					{Key: "other", Value: "middle"},
+					{Key: "label", Value: "second"},
+				}}}
+				expEvents = sdk.Events{sdk.Event{Type: types.ErrorAttributeKeyPrefix + "testevent", Attributes: []abci.EventAttribute{
+					{Key: types.ErrorAttributeKeyPrefix + "label", Value: "second"},
+					{Key: types.ErrorAttributeKeyPrefix + "other", Value: "middle"},
+				}}}
 			},
 		},
 		{

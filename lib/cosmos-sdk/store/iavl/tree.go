@@ -28,6 +28,7 @@ type (
 		DeleteVersions(versions ...int64) error
 		Version() int64
 		Hash() ([]byte, error)
+		WorkingHash() ([]byte, error)
 		VersionExists(version int64) bool
 		GetVersioned(key []byte, version int64) ([]byte, error)
 		GetImmutable(version int64) (*iavl.ImmutableTree, error)
@@ -52,6 +53,10 @@ func (it *immutableTree) Set(_, _ []byte) (bool, error) {
 
 func (it *immutableTree) Remove(_ []byte) ([]byte, bool, error) {
 	panic("cannot call 'Remove' on an immutable IAVL tree")
+}
+
+func (it *immutableTree) WorkingHash() ([]byte, error) {
+	panic("cannot call 'WorkingHash' on an immutable IAVL tree")
 }
 
 func (it *immutableTree) SaveVersion() ([]byte, int64, error) {

@@ -320,7 +320,7 @@ func (s *NodeSuite) Test_EstimateGas() {
 		Gas:   &gasHex,
 		Value: (*hexutil.Big)(evm.NativeToWei(big.NewInt(1))),
 	}
-	gasEstimated, err := s.ethAPI.EstimateGas(msg, nil)
+	gasEstimated, err := s.ethAPI.EstimateGas(s.T().Context(), msg, nil)
 	s.NoError(err)
 	s.Equal(fmt.Sprintf("%d", gasLimit), fmt.Sprintf("%d", uint64(gasEstimated)))
 
@@ -329,7 +329,7 @@ func (s *NodeSuite) Test_EstimateGas() {
 		new(big.Int).Sub(evm.NativeToWei(big.NewInt(1)), big.NewInt(1)), // 10^12 - 1
 	} {
 		msg.Value = (*hexutil.Big)(msgValue)
-		_, err = s.ethAPI.EstimateGas(msg, nil)
+		_, err = s.ethAPI.EstimateGas(s.T().Context(), msg, nil)
 		s.NoError(err, "estimate gas should work")
 	}
 }

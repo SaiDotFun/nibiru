@@ -111,6 +111,7 @@ jobs:
           # skip-build-cache: true
 
   changes-nibiru-go:
+    if: github.event_name != 'schedule' || github.repository == 'SaiDotFun/nibiru'
     runs-on: ubuntu-latest
     outputs:
       nibiru-go: ${{ steps.check_nibiru_go.outputs.nibiru-go }}
@@ -142,6 +143,7 @@ jobs:
               - "contrib/docker/Dockerfile.wasmvm-source"
               - "lib/wasmer/**"
               - "lib/cosmwasm-vm/**"
+              - "lib/cosmwasm-std/**"
               - "lib/wasmvm/**"
               - "Cargo.toml"
               - "Cargo.lock"

@@ -5,10 +5,13 @@ import (
 	"fmt"
 	"math"
 	"testing"
+	"testing/synctest"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
@@ -18,6 +21,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/secp256k1"
 	cryptotypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
 	txtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/tx"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/tx/signing"
 	oracletypes "github.com/NibiruChain/nibiru/v2/x/oracle/types"
@@ -91,6 +95,9 @@ func TestCalculateGasFailuresAndConvergence(t *testing.T) {
 		wantErr string
 	}{
 		{"bootstrap error", func(sdk.FeeTx, int) (*sdk.GasInfo, error) { return nil, fmt.Errorf("unavailable") }, 1, "unavailable"},
+		{"unrelated aborted RPC", func(sdk.FeeTx, int) (*sdk.GasInfo, error) {
+			return nil, status.Error(codes.Aborted, "other error")
+		}, 1, "other error"},
 		{"followup error", func(_ sdk.FeeTx, n int) (*sdk.GasInfo, error) {
 			if n == 2 {
 				return nil, fmt.Errorf("insufficient funds")
@@ -128,6 +135,31 @@ func TestCalculateGasFailuresAndConvergence(t *testing.T) {
 			require.Len(t, recorder.calls, tc.calls)
 		})
 	}
+}
+
+func TestCalculateGasRetriesPendingCommit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		config, _ := newTestTxConfig(t)
+		f := Factory{}.WithTxConfig(config).WithChainID("test").WithGasAdjustment(1)
+		pending := status.Error(codes.Aborted, sdkerrors.ErrBlockCommitPending.Error())
+		recorder := &simulationRecorder{t: t, config: config, gas: func(_ sdk.FeeTx, n int) (*sdk.GasInfo, error) {
+			if n == 2 {
+				return nil, pending
+			}
+			return &sdk.GasInfo{GasUsed: 100}, nil
+		}}
+		_, limit, err := CalculateGas(recorder, f)
+		require.NoError(t, err)
+		require.Len(t, recorder.calls, 4)
+		require.Equal(t, limit, recorder.calls[1].GetGas())
+		require.Equal(t, recorder.calls[1], recorder.calls[2])
+
+		recorder.calls = nil
+		recorder.gas = func(sdk.FeeTx, int) (*sdk.GasInfo, error) { return nil, pending }
+		_, _, err = CalculateGas(recorder, f)
+		require.ErrorIs(t, err, pending)
+		require.Len(t, recorder.calls, 7)
+	})
 }
 
 func TestAdjustedGas(t *testing.T) {

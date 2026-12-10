@@ -5,6 +5,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -17,13 +18,18 @@ func TestHTTPClientMakeHTTPDialer(t *testing.T) {
 	ts := httptest.NewServer(handler)
 	defer ts.Close()
 
-	tsTLS := httptest.NewTLSServer(handler)
-	defer tsTLS.Close()
+	tsTLS := httptest.NewUnstartedServer(handler)
 	// This silences a TLS handshake error, caused by the dialer just immediately
 	// disconnecting, which we can just ignore.
 	tsTLS.Config.ErrorLog = log.New(io.Discard, "", 0)
+	tsTLS.StartTLS()
+	defer tsTLS.Close()
 
-	for _, testURL := range []string{ts.URL, tsTLS.URL} {
+	for _, testURL := range []string{
+		ts.URL, tsTLS.URL,
+		"ws" + strings.TrimPrefix(ts.URL, "http"),
+		"wss" + strings.TrimPrefix(tsTLS.URL, "https"),
+	} {
 		u, err := newParsedURL(testURL)
 		require.NoError(t, err)
 		dialFn, err := makeHTTPDialer(testURL)
@@ -32,6 +38,7 @@ func TestHTTPClientMakeHTTPDialer(t *testing.T) {
 		addr, err := dialFn(u.Scheme, u.GetHostWithPath())
 		require.NoError(t, err)
 		require.NotNil(t, addr)
+		require.NoError(t, addr.Close())
 	}
 }
 
@@ -52,20 +59,34 @@ func Test_parsedURL(t *testing.T) {
 		},
 
 		"http endpoint": {
-			url:                  "https://example.com",
-			expectedURL:          "https://example.com",
+			url:                  "http://example.com",
+			expectedURL:          "http://example.com",
 			expectedHostWithPath: "example.com",
-			expectedDialAddress:  "example.com",
+			expectedDialAddress:  "example.com:80",
 		},
 
 		"http endpoint with port": {
+			url:                  "http://example.com:8080",
+			expectedURL:          "http://example.com:8080",
+			expectedHostWithPath: "example.com:8080",
+			expectedDialAddress:  "example.com:8080",
+		},
+
+		"https endpoint": {
+			url:                  "https://example.com",
+			expectedURL:          "https://example.com",
+			expectedHostWithPath: "example.com",
+			expectedDialAddress:  "example.com:443",
+		},
+
+		"https endpoint with port": {
 			url:                  "https://example.com:8080",
 			expectedURL:          "https://example.com:8080",
 			expectedHostWithPath: "example.com:8080",
 			expectedDialAddress:  "example.com:8080",
 		},
 
-		"http path routed endpoint": {
+		"https path routed endpoint": {
 			url:                  "https://example.com:8080/rpc",
 			expectedURL:          "https://example.com:8080/rpc",
 			expectedHostWithPath: "example.com:8080/rpc",
@@ -74,7 +95,6 @@ func Test_parsedURL(t *testing.T) {
 	}
 
 	for name, tt := range tests {
-		tt := tt // suppressing linter
 		t.Run(name, func(t *testing.T) {
 			parsed, err := newParsedURL(tt.url)
 			require.NoError(t, err)

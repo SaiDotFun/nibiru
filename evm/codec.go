@@ -38,6 +38,9 @@ func RegisterInterfaces(registry codectypes.InterfaceRegistry) {
 		&MsgCreateFunToken{},
 		&MsgConvertCoinToEvm{},
 		&MsgConvertEvmToCoin{},
+		&MsgRegisterWasm20Alias{},
+		&MsgWasm20TransferERC20{},
+		&MsgWasm20ApproveERC20{},
 	)
 	registry.RegisterInterface(
 		"eth.evm.v1.TxData",

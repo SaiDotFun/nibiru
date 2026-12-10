@@ -122,10 +122,10 @@ func (am AppModule) RegisterServices(cfg module.Configurator) {
 	}
 }
 
-// InitGenesis restores exceptional host failure metadata. Contract state is
+// InitGenesis restores native upgrade metadata. Contract state is
 // imported by Wasm genesis; the app activates it after all module genesis.
 func (am AppModule) InitGenesis(ctx sdk.Context, _ codec.JSONCodec, data json.RawMessage) []abci.ValidatorUpdate {
-	if err := am.keeper.InitSelectionFailureGenesis(ctx, data); err != nil {
+	if err := am.keeper.InitGenesis(ctx, data); err != nil {
 		panic(err)
 	}
 	// set version map automatically if available
@@ -149,14 +149,14 @@ func (AppModuleBasic) DefaultGenesis(_ codec.JSONCodec) json.RawMessage {
 	return []byte("{}")
 }
 
-// ValidateGenesis checks the exceptional native failure receipt.
+// ValidateGenesis checks native upgrade metadata.
 func (AppModuleBasic) ValidateGenesis(_ codec.JSONCodec, config client.TxEncodingConfig, data json.RawMessage) error {
-	return keeper.ValidateSelectionFailureGenesis(data)
+	return keeper.ValidateGenesis(data)
 }
 
-// ExportGenesis preserves native failure suppression; Wasm exports contract state.
+// ExportGenesis preserves native upgrade metadata alongside Wasm contract state.
 func (am AppModule) ExportGenesis(ctx sdk.Context, cdc codec.JSONCodec) json.RawMessage {
-	return am.keeper.SelectionFailureGenesis(ctx)
+	return am.keeper.ExportGenesis(ctx)
 }
 
 // ConsensusVersion implements AppModule/ConsensusVersion.
@@ -165,7 +165,7 @@ func (AppModule) ConsensusVersion() uint64 { return consensusVersion }
 // BeginBlock calls the upgrade module hooks
 //
 // CONTRACT: this is registered in BeginBlocker *before* all other modules' BeginBlock functions
-func (am AppModule) BeginBlock(ctx sdk.Context, req abci.RequestBeginBlock) {
+func (am AppModule) BeginBlock(ctx sdk.Context, req sdk.RequestBeginBlock) {
 	BeginBlocker(am.keeper, ctx, req)
 }
 

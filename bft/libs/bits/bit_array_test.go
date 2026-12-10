@@ -297,7 +297,7 @@ func TestEmptyFull(t *testing.T) {
 	}
 }
 
-func TestUpdateNeverPanics(t *testing.T) {
+func TestUpdateNeverPanics(_ *testing.T) {
 	newRandBitArray := func(n int) *BitArray {
 		ba := randBitArray(n)
 		return ba
@@ -319,7 +319,7 @@ func TestUpdateNeverPanics(t *testing.T) {
 	}
 }
 
-func TestNewBitArrayNeverCrashesOnNegatives(t *testing.T) {
+func TestNewBitArrayNeverCrashesOnNegatives(_ *testing.T) {
 	bitList := []int{-127, -128, -1 << 31}
 	for _, bits := range bitList {
 		_ = NewBitArray(bits)
@@ -327,7 +327,6 @@ func TestNewBitArrayNeverCrashesOnNegatives(t *testing.T) {
 }
 
 func TestJSONMarshalUnmarshal(t *testing.T) {
-
 	bA1 := NewBitArray(0)
 
 	bA2 := NewBitArray(1)
@@ -351,7 +350,7 @@ func TestJSONMarshalUnmarshal(t *testing.T) {
 	}
 
 	for _, tc := range testCases {
-		tc := tc
+
 		t.Run(tc.bA.String(), func(t *testing.T) {
 			bz, err := json.Marshal(tc.bA)
 			require.NoError(t, err)

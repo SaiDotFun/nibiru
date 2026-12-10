@@ -57,6 +57,14 @@ func EventTxLogFromABCIEvent(event abci.Event) (*EventTxLog, error) {
 }
 
 func EventBlockBloomFromABCIEvent(event abci.Event) (*EventBlockBloom, error) {
+	// FinalizeBlock and the legacy response loader append a plain-text phase
+	// marker. Typed event attributes use JSON and do not include that marker.
+	if n := len(event.Attributes); n != 0 {
+		last := event.Attributes[n-1]
+		if last.Key == "mode" && !last.Index && last.Value == "EndBlock" {
+			event.Attributes = event.Attributes[:n-1]
+		}
+	}
 	typedProtoEvent, err := sdk.ParseTypedEvent(event)
 	if err != nil {
 		return nil, sdkioerrors.Wrapf(

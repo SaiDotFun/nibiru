@@ -11,6 +11,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/service"
 	"github.com/NibiruChain/nibiru/v2/bft/p2p"
+	"github.com/NibiruChain/nibiru/v2/bft/p2p/conn"
 	"github.com/NibiruChain/nibiru/v2/bft/p2p/pex"
 	tmp2p "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/p2p"
 	"github.com/NibiruChain/nibiru/v2/bft/version"
@@ -18,7 +19,7 @@ import (
 
 // FuzzP2PPex decodes bytes as a PEX channel message, the same way
 // p2p.Peer does for bytes off the wire, and hands the result to
-// pex.Reactor.ReceiveEnvelope. Seeds live in testdata/fuzz/FuzzP2PPex.
+// pex.Reactor.Receive. Seeds live in testdata/fuzz/FuzzP2PPex.
 func FuzzP2PPex(f *testing.F) {
 	// The book is never started, so it never reads or writes this file.
 	addrB := pex.NewAddrBook("./testdata/addrbook1", false)
@@ -28,7 +29,7 @@ func FuzzP2PPex(f *testing.F) {
 
 	cfg := config.DefaultP2PConfig()
 	cfg.PexReactor = true
-	sw := p2p.MakeSwitch(cfg, 0, "127.0.0.1", "123.123.123",
+	sw := p2p.MakeSwitch(cfg, 0,
 		func(i int, sw *p2p.Switch) *p2p.Switch { return sw })
 	pexR.SetSwitch(sw)
 
@@ -47,7 +48,7 @@ func FuzzP2PPex(f *testing.F) {
 			return
 		}
 
-		pexR.ReceiveEnvelope(p2p.Envelope{
+		pexR.Receive(p2p.Envelope{
 			ChannelID: pex.PexChannel,
 			Src:       peer,
 			Message:   msg,
@@ -93,17 +94,15 @@ func (fp *fuzzPeer) IsOutbound() bool       { return false }
 func (fp *fuzzPeer) IsPersistent() bool     { return false }
 func (fp *fuzzPeer) CloseConn() error       { return nil }
 func (fp *fuzzPeer) NodeInfo() p2p.NodeInfo { return defaultNodeInfo }
-func (fp *fuzzPeer) Status() p2p.ConnectionStatus {
-	return p2p.ConnectionStatus{}
+func (fp *fuzzPeer) Status() conn.ConnectionStatus {
+	return conn.ConnectionStatus{}
 }
 func (fp *fuzzPeer) SocketAddr() *p2p.NetAddress {
 	return p2p.NewNetAddress(fp.ID(), fp.RemoteAddr())
 }
-func (fp *fuzzPeer) SendEnvelope(e p2p.Envelope) bool    { return true }
-func (fp *fuzzPeer) TrySendEnvelope(e p2p.Envelope) bool { return true }
-func (fp *fuzzPeer) Send(_ byte, _ []byte) bool          { return true }
-func (fp *fuzzPeer) TrySend(_ byte, _ []byte) bool       { return true }
-func (fp *fuzzPeer) Set(key string, value interface{})   { fp.m[key] = value }
-func (fp *fuzzPeer) Get(key string) interface{}          { return fp.m[key] }
-func (fp *fuzzPeer) GetRemovalFailed() bool              { return false }
-func (fp *fuzzPeer) SetRemovalFailed()                   {}
+func (fp *fuzzPeer) Send(p2p.Envelope) bool            { return true }
+func (fp *fuzzPeer) TrySend(p2p.Envelope) bool         { return true }
+func (fp *fuzzPeer) Set(key string, value interface{}) { fp.m[key] = value }
+func (fp *fuzzPeer) Get(key string) interface{}        { return fp.m[key] }
+func (fp *fuzzPeer) GetRemovalFailed() bool            { return false }
+func (fp *fuzzPeer) SetRemovalFailed()                 {}

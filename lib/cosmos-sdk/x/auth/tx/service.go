@@ -2,6 +2,7 @@ package tx
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -44,13 +45,9 @@ func NewTxServer(clientCtx client.Context, simulate baseAppSimulateFn, interface
 var (
 	_ txtypes.ServiceServer = txServer{}
 
-	// EventRegex checks that an event string is formatted with {alphabetic}.{alphabetic}={value}
-	// Note: in addition to equality, the `>=` and `<=` operators are also valid.
+	// EventRegex matches the legacy event filter format.
+	// Deprecated: Use the BFT query parser for event filters.
 	EventRegex = regexp.MustCompile(`^[a-zA-Z_]+\.[a-zA-Z_]+[<>]?=\S+$`)
-)
-
-const (
-	eventFormat = "{eventType}.{eventAttribute}={value}"
 )
 
 // GetTxsEvent implements the ServiceServer.TxsByEvents RPC method.
@@ -72,17 +69,12 @@ func (s txServer) GetTxsEvent(ctx context.Context, req *txtypes.GetTxsEventReque
 	}
 	orderBy := parseOrderBy(req.OrderBy)
 
-	if len(req.Events) == 0 {
-		return nil, status.Error(codes.InvalidArgument, "must declare at least one event to search")
+	predicates, err := joinEventSearchPredicates(req.Events, true)
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 
-	for _, event := range req.Events {
-		if !EventRegex.Match([]byte(event)) {
-			return nil, status.Error(codes.InvalidArgument, fmt.Sprintf("invalid event; event %s should be of the format: %s", event, eventFormat))
-		}
-	}
-
-	result, err := QueryTxsByEvents(s.clientCtx, req.Events, page, limit, orderBy)
+	result, err := queryTxsByEvents(s.clientCtx, predicates, page, limit, orderBy)
 	if err != nil {
 		return nil, err
 	}
@@ -131,6 +123,9 @@ func (s txServer) Simulate(ctx context.Context, req *txtypes.SimulateRequest) (*
 
 	gasInfo, result, err := s.simulate(txBytes)
 	if err != nil {
+		if errors.Is(err, sdkerrors.ErrBlockCommitPending) {
+			return nil, status.Error(codes.Aborted, sdkerrors.ErrBlockCommitPending.Error())
+		}
 		return nil, status.Errorf(codes.Unknown, "%v With gas wanted: '%d' and gas used: '%d' ", err, gasInfo.GasWanted, gasInfo.GasUsed)
 	}
 

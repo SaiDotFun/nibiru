@@ -1,7 +1,7 @@
 package devgas_test
 
 import (
-	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
+	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 
 	"github.com/NibiruChain/nibiru/v2/app"
 	devgas "github.com/NibiruChain/nibiru/v2/x/devgas/v1"
@@ -17,8 +17,8 @@ func (s *GenesisTestSuite) TestAppModule() {
 
 	s.NotPanics(func() {
 		s.T().Log("begin and end block")
-		appModule.BeginBlock(s.ctx, abci.RequestBeginBlock{})
-		appModule.EndBlock(s.ctx, abci.RequestEndBlock{})
+		appModule.BeginBlock(s.ctx, sdk.RequestBeginBlock{})
+		appModule.EndBlock(s.ctx, sdk.RequestEndBlock{})
 
 		s.T().Log("AppModule.ExportGenesis")
 		cdc := s.app.AppCodec()

@@ -6,12 +6,14 @@ import (
 
 	"github.com/spf13/cast"
 
+	rpcconfig "github.com/NibiruChain/nibiru/v2/app/server/config"
 	wasmvm "github.com/NibiruChain/nibiru/v2/lib/wasmvm"
 
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/docs/statik"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server"
 	servertypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/types"
+	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	authzkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz/keeper"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
@@ -172,6 +174,12 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 		app.SudoKeeper,
 		cast.ToString(appOpts.Get("evm.tracer")),
 	)
+	gasCap := cast.ToUint64(appOpts.Get("json-rpc.gas-cap"))
+	callTimeout := rpcconfig.DefaultEVMTimeout
+	if value := appOpts.Get("json-rpc.evm-timeout"); value != nil {
+		callTimeout = cast.ToDuration(value)
+	}
+	evmKeeper.ConfigureEthCallQueries(gasCap, callTimeout, cast.ToInt(appOpts.Get("json-rpc.eth-call-max-concurrent")))
 	app.EvmKeeper = &evmKeeper
 
 	// ---------------------------------- IBC keepers
@@ -292,10 +300,19 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 		append(
 			GetWasmOpts(*app, appOpts, wmha),
 			wasmkeeper.WithWasmEngine(wasmVM),
+			wasmkeeper.WithStrictContractJSON(app.UpgradeKeeper.MessageValidationActive),
+			wasmkeeper.WithWasm20AliasRegistration(func(ctx sdk.Context, address sdk.AccAddress) error {
+				_, err := app.EvmKeeper.RegisterWasm20AliasForContract(ctx, address)
+				return err
+			}),
 			// Guard uploads and migrations at the shared keeper boundary.
 			wasmkeeper.WithWasmDeployerGuard(appconst.SDK_CHAIN_ID_MAINNET, app.SudoKeeper),
 		)...,
 	)
+
+	app.EvmKeeper.SetWasm20AliasStorage(&app.WasmKeeper)
+	app.EvmKeeper.SetPrecompileABILimit(app.UpgradeKeeper.MessageValidationActive)
+	app.EvmKeeper.SetLogLimit(app.UpgradeKeeper.MessageValidationActive)
 
 	app.WasmClientKeeper = ibcwasmkeeper.NewKeeperWithVM(
 		app.appCodec,

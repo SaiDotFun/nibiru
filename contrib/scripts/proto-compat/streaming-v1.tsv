@@ -1,0 +1,7 @@
+cosmos/base/store/v1beta1/listening.proto	FIELD_SAME_TYPE	Field "1" with name "request" on message "DeliverTx" changed type from "tendermint.abci.RequestDeliverTx" to "cosmos.base.store.v1beta1.RequestDeliverTx".
+cosmos/base/store/v1beta1/listening.proto	FIELD_SAME_TYPE	Field "1" with name "request_begin_block" on message "BlockMetadata" changed type from "tendermint.abci.RequestBeginBlock" to "cosmos.base.store.v1beta1.StreamBeginBlockRequest".
+cosmos/base/store/v1beta1/listening.proto	FIELD_SAME_TYPE	Field "2" with name "response" on message "DeliverTx" changed type from "tendermint.abci.ResponseDeliverTx" to "tendermint.abci.ExecTxResult".
+cosmos/base/store/v1beta1/listening.proto	FIELD_SAME_TYPE	Field "2" with name "response_begin_block" on message "BlockMetadata" changed type from "tendermint.abci.ResponseBeginBlock" to "tendermint.state.ResponseBeginBlock".
+cosmos/base/store/v1beta1/listening.proto	FIELD_SAME_TYPE	Field "4" with name "request_end_block" on message "BlockMetadata" changed type from "tendermint.abci.RequestEndBlock" to "cosmos.base.store.v1beta1.RequestEndBlock".
+cosmos/base/store/v1beta1/listening.proto	FIELD_SAME_TYPE	Field "5" with name "response_end_block" on message "BlockMetadata" changed type from "tendermint.abci.ResponseEndBlock" to "tendermint.state.ResponseEndBlock".
+cosmos/base/store/v1beta1/listening.proto	FIELD_SAME_TYPE	Field "6" with name "response_commit" on message "BlockMetadata" changed type from "tendermint.abci.ResponseCommit" to "cosmos.base.store.v1beta1.ResponseCommit".

@@ -388,6 +388,7 @@ func NewNibiruApp(
 	// EndBlock read them. depinject used to set this through the Cosmos SDK
 	// module's BaseAppOption. It must be set before app.Load seals the app.
 	app.SetParamStore(app.ConsensusKeeper)
+	app.SetCommitWaitSource(app.ConsensusKeeper.CommitWait, app.warmXConsensusCommitWait)
 
 	// register non-depinject modules
 	if err := app.RegisterModules(
@@ -512,6 +513,7 @@ func NewNibiruApp(
 			cmtos.Exit(fmt.Sprintf("failed to initialize pinned codes %s", err))
 		}
 		app.warmXConsensusCommitWait()
+		app.RefreshCommittedCommitWait()
 		if app.LastBlockHeight() > 0 {
 			app.UpgradeKeeper.WarmProtocolVersion(app.NewUncachedContext(true, cmtproto.Header{Height: app.LastBlockHeight(), Time: time.Unix(1, 0).UTC()}))
 		}
@@ -524,12 +526,12 @@ func NewNibiruApp(
 func (app *NibiruApp) Name() string { return app.BaseApp.Name() }
 
 // BeginBlocker application updates every begin block
-func (app *NibiruApp) BeginBlocker(ctx sdk.Context, req abci.RequestBeginBlock) abci.ResponseBeginBlock {
+func (app *NibiruApp) BeginBlocker(ctx sdk.Context, req sdk.RequestBeginBlock) sdk.ResponseBeginBlock {
 	return app.ModuleManager.BeginBlock(ctx, req)
 }
 
 // EndBlocker application updates every end block
-func (app *NibiruApp) EndBlocker(ctx sdk.Context, req abci.RequestEndBlock) abci.ResponseEndBlock {
+func (app *NibiruApp) EndBlocker(ctx sdk.Context, req sdk.RequestEndBlock) sdk.ResponseEndBlock {
 	return app.ModuleManager.EndBlock(ctx, req)
 }
 

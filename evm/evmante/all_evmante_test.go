@@ -386,8 +386,8 @@ func (s *Suite) TestAnteHandlerEVMCheckTxNonceSequence() {
 
 	blockHeader := deps.Ctx().BlockHeader()
 	blockHeader.Height++
-	deps.App.BeginBlock(abci.RequestBeginBlock{Header: blockHeader})
-	deps.App.EndBlock(abci.RequestEndBlock{Height: blockHeader.Height})
+	deps.App.BeginBlock(sdk.RequestBeginBlock{Header: blockHeader})
+	deps.App.EndBlock(sdk.RequestEndBlock{Height: blockHeader.Height})
 	deps.App.Commit()
 
 	// EndBlock does not reset live slots. They remain until block inclusion or a

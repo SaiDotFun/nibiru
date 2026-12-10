@@ -8,8 +8,6 @@ import (
 
 	dbm "github.com/cometbft/cometbft-db"
 
-	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
-
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log" //nolint:staticcheck
 
 	//nolint:staticcheck
@@ -131,7 +129,7 @@ func TestSetLoader(t *testing.T) {
 			require.Nil(t, err)
 
 			for i := int64(2); i <= upgradeHeight-1; i++ {
-				origapp.BeginBlock(abci.RequestBeginBlock{Header: tmproto.Header{Height: i}})
+				origapp.BeginBlock(sdk.RequestBeginBlock{Header: tmproto.Header{Height: i}})
 				res := origapp.Commit()
 				require.NotNil(t, res.Data)
 			}
@@ -147,7 +145,7 @@ func TestSetLoader(t *testing.T) {
 			require.Nil(t, err)
 
 			// "execute" one block
-			app.BeginBlock(abci.RequestBeginBlock{Header: tmproto.Header{Height: upgradeHeight}})
+			app.BeginBlock(sdk.RequestBeginBlock{Header: tmproto.Header{Height: upgradeHeight}})
 			res := app.Commit()
 			require.NotNil(t, res.Data)
 
