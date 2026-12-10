@@ -88,7 +88,7 @@ func streamSearchEvents(cmd *cobra.Command, op *ast.OperationDefinition, vars ma
 		}
 		return err
 	}
-	defer ws.Stop()
+	defer func() { _ = ws.Stop() }()
 	if err := ws.SubscribeFilter(ctx, filter); err != nil {
 		return fmt.Errorf("subscribe to live events: %w", err)
 	}
