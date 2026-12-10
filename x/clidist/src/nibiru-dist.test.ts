@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -11,6 +11,8 @@ import {
   parseVersion,
   publishPreflight,
   publishRelease,
+  runCommand,
+  stageBinary,
   type CommandRunner,
   type FetchResult,
   type PreparedRelease,
@@ -25,6 +27,43 @@ const summaries: ReleaseSummary[] = [
   { tagName: "v2.18.1", name: "v2.18.1", isDraft: false, url: "https://github.com/NibiruChain/nibiru/releases/tag/v2.18.1" },
   { tagName: "hotfix/v2.19.0", name: "v2.19.0", isDraft: false, url: "https://github.com/NibiruChain/nibiru/releases/tag/hotfix%2Fv2.19.0" },
 ];
+
+test("release workflow archives stage a regular nibid for npm", async () => {
+  const workflow = Bun.YAML.parse(
+    await Bun.file(new URL("../../../.github/workflows/release.yml", import.meta.url)).text(),
+  ) as { jobs: Record<string, { steps: { name?: string; run?: string }[] }> };
+  const directory = await mkdtemp(join(tmpdir(), "nibid-release-"));
+  try {
+    const fixtures = [
+      { job: "build-binaries", step: "Compress binary", variable: "FINAL_NAME", name: "linux", source: "build", symlink: true },
+      { job: "build-darwin-universal", step: "Compress universal binary", variable: "DARWIN_NAME_ALL", name: "universal", source: "universal", symlink: false },
+    ];
+    for (const fixture of fixtures) {
+      const source = join(directory, fixture.source);
+      await mkdir(source);
+      const binary = join(source, fixture.symlink ? "nibiru" : "nibid");
+      await writeFile(binary, "native binary bytes", { mode: 0o755 });
+      if (fixture.symlink) await symlink("nibiru", join(source, "nibid"));
+
+      const step = workflow.jobs[fixture.job].steps.find((step) => step.name === fixture.step);
+      if (!step?.run) throw new Error(`Missing release workflow step: ${fixture.step}`);
+      const command = step.run.replaceAll(`\${{ env.${fixture.variable} }}`, fixture.name);
+      const result = await runCommand("bash", ["-ec", command], directory);
+      expect(result.stderr).toBe("");
+      expect(result.code).toBe(0);
+
+      const archive = join(directory, `${fixture.name}.tar.gz`);
+      const listing = await runCommand("tar", ["-tzf", archive], directory);
+      expect(listing.code).toBe(0);
+      expect(listing.stdout.trim()).toBe("nibid");
+      const destination = join(directory, "staged", fixture.name, "nibid");
+      await stageBinary(archive, destination, runCommand);
+      expect(await Bun.file(destination).text()).toBe("native binary bytes");
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 describe("selectReleaseTag", () => {
   test("keeps an exact tag", () => {

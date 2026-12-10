@@ -2,12 +2,19 @@
 set -Eeuo pipefail
 
 # Set localnet settings
-BINARY="${BINARY:-nibid}"
+# nibiru, or nibid where only that name is installed (releases where the
+# archives ship only nibid).
+if [[ -z "${BINARY:-}" ]]; then
+  BINARY=nibiru
+  command -v nibiru >/dev/null 2>&1 || BINARY=nibid
+fi
 CHAIN_ID="nibiru-localnet-0"
 MNEMONIC="guard cream sadness conduct invite crumble clock pudding hole grit liar hotel maid produce squeeze return argue turtle know drive eight casino maze host"
 GENESIS_COINS="10000000000000unibi,10000000000000unusd,10000000000000uusdt,10000000000000uusdc"
 CHAIN_DIR="${NIBIRU_LOCALNET_HOME:-$HOME/.nibid}"
 LOG_LEVEL="debug"
+BFT_BINARY="${BFT_BINARY:-nibiru-bft}"
+ABCI_TCP_ENDPOINT="127.0.0.1:26658"
 
 run_node() {
   "$BINARY" "$@" --home "$CHAIN_DIR"
@@ -21,8 +28,13 @@ Run a single-node Nibiru localnet.
 
 Options:
   --run               Execute the localnet setup and start the node. This is the default.
-  --no-build          Accepted for compatibility. This embedded script never builds nibid.
-  --log-level LEVEL   Node log level passed to "nibid start".
+  --no-build          Accepted for compatibility. This embedded script never builds nibiru.
+  --log-level LEVEL   Node log level passed to "nibiru start".
+  --split [unix|tcp]  Run the app and consensus as two processes that talk
+                      ABCI over a socket: "nibiru start --with-tendermint=false"
+                      and "$BFT_BINARY node". Default transport: unix.
+                      The app serves no gRPC, REST, or EVM JSON-RPC in this
+                      mode.
                       Default: $LOG_LEVEL
   -h, --help          Show this help.
 
@@ -32,6 +44,7 @@ Examples:
   $(basename "$0") --run --no-build
   $(basename "$0") --run --log-level info
   $(basename "$0") --run --no-build --log-level debug
+  BFT_BINARY=bft/build/nibiru-bft $(basename "$0") --run --split unix
 
 By default, this script resets and starts localnet.
 EOF
@@ -128,6 +141,7 @@ require_flag_value() {
 # $FLAG_SKIP_BUILD is always true in the embedded script emitted by "nibid localnet --script".
 FLAG_SKIP_BUILD=true
 RUN=true
+SPLIT=""
 
 # Iterate over flags, handling the cases: "--run", "--no-build", and "--log-level".
 while [[ $# -gt 0 ]]; do
@@ -145,6 +159,14 @@ while [[ $# -gt 0 ]]; do
     LOG_LEVEL="$2"
     shift 2
     ;;
+  --split)
+    SPLIT="unix"
+    if [[ "${2:-}" == unix || "${2:-}" == tcp ]]; then
+      SPLIT="$2"
+      shift
+    fi
+    shift
+    ;;
   -h | --help)
     show_help
     exit 0
@@ -160,6 +182,26 @@ done
 if ! $RUN; then
   show_help
   exit 0
+fi
+
+if [[ -n "$SPLIT" ]]; then
+  # Bash 5.1 added waiting for a specific set of children with wait -n.
+  if (( BASH_VERSINFO[0] < 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] < 1) )); then
+    echo_error "Split mode needs Bash 5.1 or newer."
+    exit 1
+  fi
+  if ! command -v "$BINARY" >/dev/null 2>&1; then
+    echo_error "Split mode needs the app binary $BINARY."
+    exit 1
+  fi
+  if ! command -v "$BFT_BINARY" >/dev/null 2>&1; then
+    echo_error "Split mode needs $BFT_BINARY. Build it with \"just bft build-nibiru-bft\" and set BFT_BINARY=bft/build/nibiru-bft."
+    exit 1
+  fi
+  if [[ "$SPLIT" == tcp ]] && ! command -v ss >/dev/null 2>&1; then
+    echo_error "TCP split mode needs ss. Install iproute2 or use --split unix."
+    exit 1
+  fi
 fi
 
 echo "CHAIN_DIR: $CHAIN_DIR"
@@ -179,8 +221,9 @@ fi
 echo_info "Successfully finished localnet script setup."
 # ------------------------------------------------------------------------
 
-# Stop any node that uses $CHAIN_DIR before the reset. The binary runs under
-# two names, nibid and nibiru, so check both.
+# Stop any node that uses $CHAIN_DIR before the reset. The app binary runs
+# under two names, nibid and nibiru, and split mode adds the consensus node
+# nibiru-bft, so check all three.
 # BEGIN stop_running_nodes
 # canon_path: Print the canonical path of $1 (symbolic links followed, no
 # trailing slash, `.` and `..` resolved). A relative path resolves against the
@@ -242,28 +285,70 @@ argv_is_node() {
 }
 
 # check_node: Given a process ($1 pid, $2 working directory or empty, then its
-# arguments), print the PID when argv_is_node and its home is $CHAIN_DIR, or
-# `unsafe:PID` when it is a node and its home cannot be determined. The home
-# is the last --home anywhere in the arguments, else $HOME/.nibid.
+# arguments), print the PID when it is a node and its home is $CHAIN_DIR, or
+# `unsafe:PID` when it is a node and its home cannot be determined.
 check_node() {
   local pid="$1" cwd="$2"
   shift 2
   local -a w=("$@")
-  local n=${#w[@]} i home="" have_home=false got want
-  argv_is_node "${w[@]}" || return 0
+  local n=${#w[@]} i home="" have_home=false got want is_bft=false bft_node=false
+  if [[ "${w[0]##*/}" == nibiru-bft ]]; then
+    is_bft=true
+  else
+    argv_is_node "${w[@]}" || return 0
+  fi
   for ((i = 1; i < n; i++)); do
     case "${w[i]}" in
+    --)
+      if $is_bft; then break; fi
+      ;;
     --home)
       have_home=true
       home="${w[i + 1]:-}"
+      if $is_bft; then i=$((i + 1)); fi
       ;;
     --home=*)
       have_home=true
       home="${w[i]#--home=}"
       ;;
+    # The other BFT long flags take a value. Skip it even if it starts
+    # with a dash, as pflag does.
+    --*=* | -h | --help | --trace | --rpc.unsafe | --p2p.pex | --p2p.seed_mode | --consensus.create_empty_blocks) ;;
+    --*)
+      if $is_bft; then i=$((i + 1)); fi
+      ;;
+    -*) ;;
+    *)
+      if $is_bft && ! $bft_node; then
+        case "${w[i]}" in
+          node | start | run) bft_node=true ;;
+          *) return 0 ;;
+        esac
+      fi
+      ;;
     esac
   done
-  if ! $have_home; then
+  if $is_bft; then
+    $bft_node || return 0
+    local -a process_env
+    local entry cmt_home="" tm_home="" process_home=""
+    if ! { mapfile -d '' -t process_env <"/proc/$pid/environ"; } 2>/dev/null; then
+      printf 'unsafe:%s\n' "$pid"
+      return 0
+    fi
+    for entry in "${process_env[@]}"; do
+      case "$entry" in
+        CMTHOME=*) cmt_home="${entry#CMTHOME=}" ;;
+        TMHOME=*) tm_home="${entry#TMHOME=}" ;;
+        HOME=*) process_home="${entry#HOME=}" ;;
+      esac
+    done
+    if [[ -n "$cmt_home" || -n "$tm_home" ]]; then
+      home="${cmt_home:-$tm_home}"
+    elif ! $have_home; then
+      home="$process_home/.cometbft"
+    fi
+  elif ! $have_home; then
     home="$HOME/.nibid"
   fi
   if [[ -z "$home" ]] || ! got="$(canon_path "$home" "$cwd")"; then
@@ -275,6 +360,10 @@ check_node() {
   return 0
 }
 
+has_procfs() {
+  [[ -d /proc/self ]]
+}
+
 # open_file_pids: Print the PIDs of processes that hold a file open under
 # $CHAIN_DIR/data, whatever their name or arguments. A running node holds its
 # database there. It uses /proc on Linux and lsof elsewhere, and prints
@@ -282,7 +371,7 @@ check_node() {
 open_file_pids() {
   local want f
   want="$(canon_path "$CHAIN_DIR" "")" || return 0
-  if [[ -d /proc/self ]]; then
+  if has_procfs; then
     { find /proc/[0-9]*/fd -maxdepth 1 \
       \( -lname "$want/data" -o -lname "$want/data/*" \) 2>/dev/null || true; } |
       while read -r f; do
@@ -307,13 +396,13 @@ running_node_pids() {
   local pid rest f
   local -a w
   {
-    if [[ -d /proc/self ]]; then
+    if has_procfs; then
       for f in /proc/[0-9]*; do
         pid="${f#/proc/}"
         [[ "$pid" != "$$" ]] || continue
         { mapfile -d '' -t w <"$f/cmdline"; } 2>/dev/null || continue
         [[ ${#w[@]} -gt 0 ]] || continue
-        [[ "${w[0]##*/}" == nibid || "${w[0]##*/}" == nibiru ]] || continue
+        case "${w[0]##*/}" in nibid | nibiru | nibiru-bft) ;; *) continue ;; esac
         check_node "$pid" "$(readlink "$f/cwd" 2>/dev/null || true)" "${w[@]}"
       done
     else
@@ -321,11 +410,42 @@ running_node_pids() {
         [[ -n "$pid" && "$pid" != "$$" ]] || continue
         read -ra w <<<"$rest"
         [[ ${#w[@]} -gt 0 ]] || continue
+        if [[ "${w[0]##*/}" == nibiru-bft ]]; then
+          # ps does not establish which home the BFT environment selected.
+          # Leave these processes to the lsof check of the target data.
+          if [[ -d "$CHAIN_DIR/data" ]] && ! command -v lsof >/dev/null 2>&1; then
+            printf 'unsafe:%s\n' "$pid"
+          fi
+          continue
+        fi
         check_node "$pid" "" "${w[@]}"
       done < <(ps -axo pid=,command= 2>/dev/null || true)
     fi
   } | sort -u
   return 0
+}
+
+# Refuse conflicting listeners unless the stop scan identified their owner.
+check_abci_tcp_port() {
+  local nodes="$1" host="${ABCI_TCP_ENDPOINT%:*}" port="${ABCI_TCP_ENDPOINT##*:}"
+  local listeners address details
+  local owner_pattern='^users:\(\("[^"]+",pid=([0-9]+),fd=[0-9]+\)\)([[:space:]]|$)'
+  if ! listeners="$(ss -Hlntep "sport = :$port")"; then
+    echo_error "Could not check whether the ABCI TCP port is free."
+    return 1
+  fi
+  while read -r _ _ _ address _ details; do
+    case "$address" in
+      "$ABCI_TCP_ENDPOINT" | "0.0.0.0:$port" | "*:$port" | "[::ffff:$host]:$port" | "[::ffff:0.0.0.0]:$port") ;;
+      "[::]:$port") [[ "$details" == *"v6only:0"* ]] || continue ;;
+      *) continue ;;
+    esac
+    if [[ "$details" =~ $owner_pattern && $'\n'"$nodes"$'\n' == *$'\n'"${BASH_REMATCH[1]}"$'\n'* ]]; then
+      continue
+    fi
+    echo_error "The ABCI TCP port at $ABCI_TCP_ENDPOINT is already in use."
+    return 1
+  done <<<"$listeners"
 }
 
 # stop_running_nodes: Stop the identified nodes (SIGTERM, wait up to 10
@@ -338,6 +458,9 @@ stop_running_nodes() {
   if [[ "$found" == *unsafe:* ]]; then
     echo_error "A running node's home could not be determined: $(echo $found). Stop it, then run this script again. Aborting."
     exit 1
+  fi
+  if [[ "${SPLIT:-}" == tcp ]]; then
+    check_abci_tcp_port "$found" || exit 1
   fi
   pids="$found"
   if [[ -n "$pids" ]]; then
@@ -362,6 +485,10 @@ stop_running_nodes() {
     done
     echo_error "Stop them yourself, then run this script again. Nothing was deleted. Aborting."
     exit 1
+  fi
+  if [[ "${SPLIT:-}" == tcp ]]; then
+    # A listener may have claimed the port during shutdown or the file scan.
+    check_abci_tcp_port "" || exit 1
   fi
 }
 # END stop_running_nodes
@@ -584,5 +711,69 @@ fi
 # Start the network
 # ------------------------------------------------------------------------
 
-echo_info "Starting $CHAIN_ID in $CHAIN_DIR..."
-exec "$BINARY" start --home "$CHAIN_DIR" --pruning nothing --log_level "$LOG_LEVEL"
+if [[ -z "$SPLIT" ]]; then
+  echo_info "Starting $CHAIN_ID in $CHAIN_DIR..."
+  exec "$BINARY" start --home "$CHAIN_DIR" --pruning nothing --log_level "$LOG_LEVEL"
+fi
+
+# Split mode: the app and consensus run as two processes on one home.
+if [[ "$SPLIT" == unix ]]; then
+  ABCI_ADDR="unix://$CHAIN_DIR/abci.sock"
+  rm -f "$CHAIN_DIR/abci.sock"
+else
+  ABCI_ADDR="tcp://$ABCI_TCP_ENDPOINT"
+fi
+
+echo_info "Starting the $CHAIN_ID app on $ABCI_ADDR..."
+"$BINARY" start --home "$CHAIN_DIR" --pruning nothing --log_level "$LOG_LEVEL" \
+  --with-tendermint=false --transport socket --address "$ABCI_ADDR" &
+APP_PID=$!
+BFT_PID=""
+
+# stop_split: Stop both processes. Runs on exit and on INT or TERM sent to
+# this script alone, so `kill <script pid>` does not leave either running.
+stop_split() {
+  trap - EXIT INT TERM
+  kill -TERM "$APP_PID" ${BFT_PID:+"$BFT_PID"} 2>/dev/null || true
+  wait 2>/dev/null || true
+}
+trap stop_split EXIT
+trap 'stop_split; exit 130' INT
+trap 'stop_split; exit 143' TERM
+
+# Wait for the app to listen before starting consensus. nibiru-bft retries a
+# missing app forever, so an app that failed to start would otherwise hang.
+abci_listening() {
+  if [[ "$SPLIT" == unix ]]; then
+    [[ -S "$CHAIN_DIR/abci.sock" ]]
+  else
+    local listeners
+    listeners="$(ss -Hltnp "src $ABCI_TCP_ENDPOINT" 2>/dev/null)" &&
+      [[ "$listeners" == *"pid=$APP_PID,"* ]]
+  fi
+}
+for _ in $(seq 1 120); do
+  abci_listening && break
+  if ! kill -0 "$APP_PID" 2>/dev/null; then
+    wait "$APP_PID" && status=0 || status=$?
+    echo_error "The app exited (status $status) before listening on $ABCI_ADDR."
+    exit 1
+  fi
+  sleep 0.5
+done
+abci_listening || {
+  echo_error "The app did not listen on $ABCI_ADDR within 60s."
+  exit 1
+}
+
+echo_info "Starting $CHAIN_ID consensus ($BFT_BINARY) against $ABCI_ADDR..."
+(
+  unset CMTHOME TMHOME
+  exec "$BFT_BINARY" node --home "$CHAIN_DIR" --proxy_app "$ABCI_ADDR" --log_level "$LOG_LEVEL"
+) &
+BFT_PID=$!
+
+# Exit when either process does, and stop the other.
+wait -n "$APP_PID" "$BFT_PID" && status=0 || status=$?
+echo_info "A split localnet process exited (status $status); stopping the other."
+exit "$status"

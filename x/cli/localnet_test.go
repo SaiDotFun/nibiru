@@ -41,9 +41,13 @@ func (f fakeNode) exited() bool {
 	}
 }
 
-// spawnFake runs bash under the name of the binary, so the process command
-// line reads `<dir>/<name> -s -- <fake args>`.
+// spawnFake runs bash under the name of the binary and waits on stdin.
 func spawnFake(t *testing.T, dir, cwd, name string, fake ...string) fakeNode {
+	t.Helper()
+	return spawnFakeWithEnv(t, dir, cwd, name, nil, fake...)
+}
+
+func spawnFakeWithEnv(t *testing.T, dir, cwd, name string, env []string, fake ...string) fakeNode {
 	t.Helper()
 	bashPath, err := exec.LookPath("bash")
 	require.NoError(t, err)
@@ -52,8 +56,16 @@ func spawnFake(t *testing.T, dir, cwd, name string, fake ...string) fakeNode {
 	require.NoError(t, os.Symlink(bashPath, bin))
 	// `bash -s` reads its script from stdin, so it waits on the open pipe and
 	// the fake arguments become positional parameters.
-	cmd := exec.Command(bin, append([]string{"-s", "--"}, fake...)...)
+	args := []string{"-s", "--"}
+	if name == "nibiru-bft" {
+		// BFT fixtures begin with a command word. Bash accepts the rest as
+		// positional parameters without a synthetic flag delimiter.
+		args = []string{"-s"}
+	}
+	cmd := exec.Command(bin, append(args, fake...)...)
 	cmd.Dir = cwd
+	cmd.Env = append(cmd.Environ(), "CMTHOME=", "TMHOME=")
+	cmd.Env = append(cmd.Env, env...)
 	stdin, err := cmd.StdinPipe()
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = stdin.Close() })
@@ -105,6 +117,10 @@ func TestLocalnetScriptStopsNodesUnderBothNames(t *testing.T) {
 		"flags between node and start": spawnFake(t, dir, root, "nibiru", "node", "--home", home, "start"),
 		"flags at every level":         spawnFake(t, dir, root, "nibid", "--log_level", "debug", "node", "--home="+home, "--trace", "start", "--pruning", "nothing"),
 		"unknown flag before start":    spawnFake(t, dir, root, "nibid", "--future-flag", "x", "start", "--home", home),
+		"split consensus node":         spawnFake(t, dir, root, "nibiru-bft", "node", "--home", home, "--proxy_app", "unix://"+home+"/abci.sock"),
+		"CMTHOME wins over both":       spawnFakeWithEnv(t, dir, root, "nibiru-bft", []string{"CMTHOME=" + home, "TMHOME=" + other}, "node", "--home", other),
+		"TMHOME wins over flag":        spawnFakeWithEnv(t, dir, root, "nibiru-bft", []string{"TMHOME=./my home"}, "node", "--home", other),
+		"BFT home before delimiter":    spawnFake(t, dir, root, "nibiru-bft", "run", "--home", home, "--", "--home", other),
 	}
 	untouched := map[string]fakeNode{
 		"other home":                spawnFake(t, dir, root, "nibiru", "start", "--home", other),
@@ -112,6 +128,12 @@ func TestLocalnetScriptStopsNodesUnderBothNames(t *testing.T) {
 		"start as an arg":           spawnFake(t, dir, root, "nibid", "keys", "add", "start", "--home", home),
 		"keys add start, any flags": spawnFake(t, dir, root, "nibiru", "--home", home, "keys", "add", "start"),
 		"start in a value":          spawnFake(t, dir, root, "nibid", "q", "wasm", "--node", "start", "--home", home),
+		"bft other home":            spawnFake(t, dir, root, "nibiru-bft", "node", "--home", other),
+		"bft CMTHOME elsewhere":     spawnFakeWithEnv(t, dir, root, "nibiru-bft", []string{"CMTHOME=" + other, "TMHOME=" + home}, "node", "--home", home),
+		"bft TMHOME elsewhere":      spawnFakeWithEnv(t, dir, root, "nibiru-bft", []string{"TMHOME=" + other}, "node", "--home", home),
+		"bft positional home":       spawnFake(t, dir, root, "nibiru-bft", "node", "--home", other, "--", "--home", home),
+		"bft home in a flag value":  spawnFake(t, dir, root, "nibiru-bft", "node", "--home", other, "--moniker", "--home="+home),
+		"bft version":               spawnFake(t, dir, root, "nibiru-bft", "version", "--home", home),
 	}
 	time.Sleep(400 * time.Millisecond)
 
@@ -150,20 +172,248 @@ func TestLocalnetScriptDefaultHomeAndUnsafe(t *testing.T) {
 			stopFunctions(t) + "\n" + call + "\n"
 	}
 	def := spawnFake(t, dir, dir, "nibiru", "start")
+	bftDef := spawnFakeWithEnv(t, dir, dir, "nibiru-bft", []string{"HOME=" + dir}, "node")
 	time.Sleep(300 * time.Millisecond)
 	out, err := exec.Command("bash", "-c", script("running_node_pids")).Output()
 	require.NoError(t, err)
 	require.Equal(t, []string{def.pid()}, strings.Fields(string(out)))
+	matched, err := runStopScript(t, filepath.Join(dir, ".cometbft"), "running_node_pids")
+	require.NoError(t, err, matched)
+	require.Equal(t, bftDef.pid(), strings.TrimSpace(matched))
 
 	// A --home flag without a value cannot be resolved: abort, kill nothing.
-	_ = def.cmd.Process.Kill()
-	require.Eventually(t, def.exited, 5*time.Second, 50*time.Millisecond)
+	for _, f := range []fakeNode{def, bftDef} {
+		_ = f.cmd.Process.Kill()
+		require.Eventually(t, f.exited, 5*time.Second, 50*time.Millisecond)
+	}
 	bad := spawnFake(t, dir, dir, "nibid", "start", "--home")
 	time.Sleep(300 * time.Millisecond)
 	co, err := exec.Command("bash", "-c", script("stop_running_nodes")).CombinedOutput()
 	require.Error(t, err)
 	require.Contains(t, string(co), "could not be determined")
 	require.False(t, bad.exited())
+}
+
+func requireSplitBash(t *testing.T) string {
+	t.Helper()
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not found")
+	}
+	if exec.Command(bash, "-c", "(( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) ))").Run() != nil {
+		t.Skip("split mode needs Bash 5.1")
+	}
+	return bash
+}
+
+func TestLocalnetScriptSplitPreflightPreservesExistingState(t *testing.T) {
+	bash := requireSplitBash(t)
+	for _, tc := range []struct {
+		name, transport, missing, message string
+		busyPort                          bool
+	}{
+		{"app binary", "unix", "nibiru", "needs the app binary", false},
+		{"BFT binary", "unix", "nibiru-bft", "needs nibiru-bft", false},
+		{"TCP readiness tool", "tcp", "ss", "needs ss", false},
+		{"occupied TCP port", "tcp", "", "already in use", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			calls := filepath.Join(dir, "calls")
+			for _, tool := range []string{"nibiru", "nibiru-bft", "ss", "sort"} {
+				if tool == tc.missing {
+					continue
+				}
+				stub := "#!/bin/bash\nprintf '%s\\n' \"${0##*/} $*\" >> \"$CALLS\"\n"
+				if tc.busyPort && tool == "ss" {
+					stub += "printf '%s\\n' 'LISTEN 0 4096 0.0.0.0:26658 0.0.0.0:*'\n"
+				}
+				require.NoError(t, os.WriteFile(filepath.Join(dir, tool), []byte(stub), 0o700))
+			}
+			home := filepath.Join(dir, "chain")
+			genesis := filepath.Join(home, "config", "genesis.json")
+			require.NoError(t, os.MkdirAll(filepath.Dir(genesis), 0o755))
+			require.NoError(t, os.WriteFile(genesis, []byte("existing genesis"), 0o600))
+
+			cmd := exec.Command(bash, "localnet.sh", "--split", tc.transport)
+			cmd.Env = []string{
+				"PATH=" + dir, "NIBIRU_LOCALNET_HOME=" + home, "CALLS=" + calls,
+				"BINARY=nibiru", "BFT_BINARY=nibiru-bft",
+			}
+			output, err := cmd.CombinedOutput()
+			require.Error(t, err)
+			require.Contains(t, string(output), tc.message)
+			if tc.busyPort {
+				recorded, err := os.ReadFile(calls)
+				require.NoError(t, err)
+				require.Contains(t, string(recorded), "ss -Hlntep sport = :26658")
+				require.NotContains(t, string(recorded), "nibiru", "no node command should run")
+			} else {
+				require.NoFileExists(t, calls, "no scanner or node command should run")
+			}
+			contents, err := os.ReadFile(genesis)
+			require.NoError(t, err)
+			require.Equal(t, "existing genesis", string(contents))
+		})
+	}
+}
+
+func TestLocalnetScriptChecksTCPBindBeforeStoppingNodes(t *testing.T) {
+	requireSplitBash(t)
+	const fixture = `
+SPLIT=tcp ABCI_TCP_ENDPOINT=127.0.0.1:26658
+running_node_pids() {
+  if [[ ! -e "$CHAIN_DIR/stopped" ]]; then echo 12345; fi
+}
+open_file_pids() { :; }
+kill() { echo NODE_SIGNALED; : >"$CHAIN_DIR/stopped"; }
+ss() {
+  [[ "$*" == "-Hlntep sport = :26658" ]] || return 2
+  if [[ -e "$CHAIN_DIR/stopped" ]]; then
+    printf '%s\n' "$AFTER_STOP_LISTENER"
+  else
+    printf '%s\n' "$LISTENER"
+  fi
+}
+stop_running_nodes
+echo RESET
+`
+	for _, tc := range []struct {
+		name, address, details, afterStopAddress string
+		canRestart                               bool
+	}{
+		{"different loopback address", "127.0.0.2:26658", "", "127.0.0.2:26658", true},
+		{"target address", "127.0.0.1:26658", "", "", false},
+		{"IPv4 wildcard", "0.0.0.0:26658", "", "", false},
+		{"dual-stack wildcard", "*:26658", "v6only:0", "", false},
+		{"IPv6-only wildcard", "[::]:26658", "v6only:1", "", true},
+		{"mapped loopback address", "[::ffff:127.0.0.1]:26658", "v6only:0", "", false},
+		{"mapped IPv4 wildcard", "[::ffff:0.0.0.0]:26658", "v6only:0", "", false},
+		{"prior localnet", "127.0.0.1:26658", `users:(("nibiru",pid=12345,fd=7)) uid:1000`, "", true},
+		{"foreign owner", "127.0.0.1:26658", `users:(("nibiru",pid=123456,fd=7))`, "", false},
+		{"shared listener", "127.0.0.1:26658", `users:(("nibiru",pid=12345,fd=7),("other",pid=12346,fd=8))`, "", false},
+		{"port taken during shutdown", "127.0.0.1:26658", `users:(("nibiru",pid=12345,fd=7))`, "127.0.0.1:26658", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			listener := fmt.Sprintf("LISTEN 0 4096 %s *:* %s", tc.address, tc.details)
+			var afterStop string
+			if tc.afterStopAddress != "" {
+				afterStop = fmt.Sprintf("LISTEN 0 4096 %s *:*", tc.afterStopAddress)
+			}
+			out, err := runStopScript(t, t.TempDir(), fmt.Sprintf("LISTENER=%q\nAFTER_STOP_LISTENER=%q\n%s", listener, afterStop, fixture))
+			if tc.canRestart {
+				require.NoError(t, err, out)
+				require.Contains(t, out, "NODE_SIGNALED\nRESET")
+			} else {
+				require.Error(t, err, out)
+				require.Contains(t, out, "already in use")
+				if tc.afterStopAddress == "" {
+					require.NotContains(t, out, "NODE_SIGNALED")
+				} else {
+					require.Contains(t, out, "NODE_SIGNALED")
+				}
+				require.NotContains(t, out, "RESET")
+			}
+		})
+	}
+}
+
+func TestLocalnetScriptRechecksTCPAfterFileScanWithoutPriorNode(t *testing.T) {
+	requireSplitBash(t)
+	const fixture = `
+SPLIT=tcp ABCI_TCP_ENDPOINT=127.0.0.1:26658
+running_node_pids() { :; }
+open_file_pids() { : >"$CHAIN_DIR/port-occupied"; }
+kill() { echo NODE_SIGNALED; }
+ss() {
+  if [[ -e "$CHAIN_DIR/port-occupied" ]]; then
+    echo 'LISTEN 0 4096 127.0.0.1:26658 *:*'
+  fi
+}
+stop_running_nodes
+echo RESET
+`
+	out, err := runStopScript(t, t.TempDir(), fixture)
+	require.Error(t, err, out)
+	require.Contains(t, out, "already in use")
+	require.NotContains(t, out, "NODE_SIGNALED")
+	require.NotContains(t, out, "RESET")
+}
+
+func TestLocalnetScriptTCPReadyOnlyForAppListener(t *testing.T) {
+	bash := requireSplitBash(t)
+	source, err := os.ReadFile("localnet.sh")
+	require.NoError(t, err)
+	_, startup, found := strings.Cut(string(source), "# Start the network\n")
+	require.True(t, found)
+
+	const fixture = `
+set -Eeuo pipefail
+echo_info() { echo "$*"; }
+echo_error() { echo "$*" >&2; }
+BINARY=app BFT_BINARY="$1/bft" CHAIN_DIR="$1" CHAIN_ID=test LOG_LEVEL=info
+SPLIT=tcp ABCI_TCP_ENDPOINT=127.0.0.1:26658 MODE="$2"
+app() { exec sleep 30; }
+seq() { echo 1; }
+ss() {
+  [[ "$*" == "-Hltnp src $ABCI_TCP_ENDPOINT" ]] || return 1
+  local owner="$APP_PID"
+  if [[ "$MODE" == foreign ]]; then owner="${owner}0"; fi
+  printf 'LISTEN 0 4096 %s 0.0.0.0:* users:(("app",pid=%s,fd=3))\n' "$ABCI_TCP_ENDPOINT" "$owner"
+}
+`
+	for _, mode := range []string{"app", "foreign"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			bft := []byte("#!/bin/bash\necho BFT_STARTED\nsleep 0.25\n")
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "bft"), bft, 0o700))
+			output, err := exec.Command(bash, "-c", fixture+startup, "localnet", dir, mode).CombinedOutput()
+			if mode == "app" {
+				require.NoError(t, err, string(output))
+				require.Contains(t, string(output), "BFT_STARTED")
+			} else {
+				require.Error(t, err, string(output))
+				require.Contains(t, string(output), "did not listen")
+				require.NotContains(t, string(output), "BFT_STARTED")
+			}
+		})
+	}
+}
+
+func TestLocalnetScriptWithoutProcfsChecksBFTDataHolders(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash not found")
+	}
+	home := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(home, "data"), 0o755))
+	const fixture = `
+has_procfs() { return 1; }
+ps() {
+  if [[ "$1" == -axo ]]; then
+    echo "12345 /usr/local/bin/nibiru-bft node --home=/another/home"
+  else
+    echo nibiru-bft
+  fi
+}
+lsof() {
+  [[ $# == 3 && "$1" == -t && "$2" == +D && "$3" -ef "$CHAIN_DIR/data" ]] || return 2
+  if [[ "${BFT_HOLDS_DATA:-}" == yes ]]; then
+    echo 12345
+  else
+    return 1
+  fi
+}
+kill() { echo BFT_SIGNALED; }
+`
+	out, err := runStopScript(t, home, fixture+"\nstop_running_nodes\necho RESET")
+	require.NoError(t, err, out)
+	require.Equal(t, "RESET", strings.TrimSpace(out))
+
+	out, err = runStopScript(t, home, fixture+"\nBFT_HOLDS_DATA=yes\nstop_running_nodes\necho RESET")
+	require.Error(t, err, out)
+	require.Contains(t, out, "12345 nibiru-bft")
+	require.NotContains(t, out, "BFT_SIGNALED")
+	require.NotContains(t, out, "RESET")
 }
 
 // A process that holds a file open under <home>/data and is not an identified

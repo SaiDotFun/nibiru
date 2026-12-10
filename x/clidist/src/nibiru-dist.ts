@@ -459,7 +459,7 @@ async function findBinary(directory: string): Promise<string> {
   return matches[0];
 }
 
-async function stageBinary(archive: string, destination: string, runner: CommandRunner): Promise<void> {
+export async function stageBinary(archive: string, destination: string, runner: CommandRunner): Promise<void> {
   const temporary = await mkdtemp(join(tmpdir(), "nibid-npm-"));
   try {
     await mustRun(runner, "tar", ["-xzf", archive, "-C", temporary]);

@@ -266,6 +266,8 @@ func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
 		return err
 	}
 
+	ctx.Logger.Info("standalone ABCI app: gRPC, REST, and EVM JSON-RPC servers are not started")
+
 	svr, err := abciserver.NewServer(addr, transport, app.ABCIServer())
 	if err != nil {
 		return fmt.Errorf("error creating listener: %v", err)

@@ -194,7 +194,9 @@ build-nibiru-bft:
   commit="$(git rev-parse --short HEAD)"
   ldflags="-s -w"
   ldflags+=" -X github.com/NibiruChain/nibiru/v2/bft/version.TMGitCommitHash=${commit}"
-  go build -mod=readonly -trimpath -ldflags "$ldflags" \
+  # pebbledb matches nibiru's build, so both read a localnet home's
+  # db_backend = "pebbledb".
+  go build -mod=readonly -trimpath -tags pebbledb -ldflags "$ldflags" \
     -o build/nibiru-bft ./cmd/nibiru-bft
   echo "✅ Built $(pwd)/build/nibiru-bft (test-only)"
 
