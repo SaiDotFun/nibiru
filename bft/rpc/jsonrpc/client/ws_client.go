@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -114,7 +115,7 @@ func NewWS(remoteAddr, endpoint string, options ...func(*WSClient)) (*WSClient, 
 	}
 
 	c := &WSClient{
-		Address:  parsedURL.GetTrimmedHostWithPath(),
+		Address:  strings.TrimRight(parsedURL.GetTrimmedHostWithPath(), "/"),
 		Username: username,
 		Password: password,
 		Dialer: func(string, string) (net.Conn, error) {

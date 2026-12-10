@@ -54,7 +54,7 @@ func TestQuerySearchSubscription(t *testing.T) {
 	var params string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		serverErr <- func() error {
-			if req.URL.Path != "/websocket" {
+			if req.URL.Path != "/rpc/websocket" {
 				return fmt.Errorf("unexpected path %q", req.URL.Path)
 			}
 			upgrader := websocket.Upgrader{}
@@ -101,7 +101,7 @@ func TestQuerySearchSubscription(t *testing.T) {
 	cmd := QueryCmd()
 	cmd.SilenceErrors, cmd.SilenceUsage = true, true
 	cmd.SetOut(out)
-	cmd.SetArgs([]string{"search", "--node", server.URL, "--gql", `
+	cmd.SetArgs([]string{"search", "--node", server.URL + "/rpc/", "--gql", `
 		subscription Live($trader: String!) {
 			events(blocks: true, any: {type: "wasm", phases: TX, attributes: {key: "trader", eq: $trader}}) {
 				block: height time txHash events { phase eventIndex attributes }
