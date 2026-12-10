@@ -40,13 +40,18 @@ func (env *Environment) Subscribe(ctx *rpctypes.Context, query *string, filter j
 	}
 	key := q.String()
 	live, structured := q.(eventsearch.LiveFilter)
+	relayCtx, release, err := env.subscriptionRelays.reserve(ctx, key, structured)
+	if err != nil {
+		return nil, err
+	}
 	env.Logger.Info("Subscribe to events", "remote", addr, "subscription", key)
 
-	subCtx, cancel := context.WithTimeout(ctx.Context(), SubscribeTimeout)
+	subCtx, cancel := context.WithTimeout(relayCtx, SubscribeTimeout)
 	defer cancel()
 
 	sub, err := env.EventBus.Subscribe(subCtx, addr, q, env.Config.SubscriptionBufferSize)
 	if err != nil {
+		release()
 		return nil, err
 	}
 
@@ -55,8 +60,14 @@ func (env *Environment) Subscribe(ctx *rpctypes.Context, query *string, filter j
 	// Capture the current ID, since it can change in the future.
 	subscriptionID := ctx.JSONReq.ID
 	go func() {
+		defer release()
 		for {
+			if relayCtx.Err() != nil {
+				return
+			}
 			select {
+			case <-relayCtx.Done():
+				return
 			case msg := <-sub.Out():
 				var result any
 				if structured {
@@ -69,14 +80,20 @@ func (env *Environment) Subscribe(ctx *rpctypes.Context, query *string, filter j
 					result = &ctypes.ResultEvent{Query: *query, Data: msg.Data(), Events: msg.Events()}
 				}
 				resp := rpctypes.NewRPCSuccessResponse(subscriptionID, result)
-				writeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				writeCtx, cancel := context.WithTimeout(relayCtx, 10*time.Second)
 				err := ctx.WSConn.WriteRPCResponse(writeCtx, resp)
 				cancel()
+				if relayCtx.Err() != nil {
+					return
+				}
 				if err != nil {
 					env.Logger.Info("Can't write response (slow client)",
 						"to", addr, "subscriptionID", subscriptionID, "err", err)
 
 					if closeIfSlow {
+						unsubCtx, cancel := context.WithTimeout(relayCtx, SubscribeTimeout)
+						_ = env.EventBus.Unsubscribe(unsubCtx, addr, q)
+						cancel()
 						var (
 							err  = errors.New("subscription was canceled (reason: slow client)")
 							resp = rpctypes.RPCServerError(subscriptionID, err)
@@ -130,6 +147,7 @@ func (env *Environment) Unsubscribe(ctx *rpctypes.Context, query *string, filter
 	if err != nil {
 		return nil, err
 	}
+	env.subscriptionRelays.stop(ctx.WSConn, q.String())
 	return &ctypes.ResultUnsubscribe{}, nil
 }
 
@@ -142,6 +160,7 @@ func (env *Environment) UnsubscribeAll(ctx *rpctypes.Context) (*ctypes.ResultUns
 	if err != nil {
 		return nil, err
 	}
+	env.subscriptionRelays.stop(ctx.WSConn, "")
 	return &ctypes.ResultUnsubscribe{}, nil
 }
 

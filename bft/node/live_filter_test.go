@@ -14,6 +14,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
 
+	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"github.com/NibiruChain/nibiru/v2/bft/internal/test"
 	cmtjson "github.com/NibiruChain/nibiru/v2/bft/libs/json"
 	coretypes "github.com/NibiruChain/nibiru/v2/bft/rpc/core/types"
@@ -81,6 +82,70 @@ func TestLiveFilterWebSocket(t *testing.T) {
 		require.Equal(t, 100+i, id)
 		require.NotNil(t, resp.Error)
 		require.ErrorContains(t, resp.Error, tc.want)
+	}
+
+	// A stream ID can be reused only after the old relay has stopped.
+	{
+		const streamID, unsubscribeID = 500, 501
+		old := eventsearch.LiveFilter{Any: []eventsearch.Filter{{Type: "old-filter"}}}
+		next := eventsearch.LiveFilter{Any: []eventsearch.Filter{{Type: "new-filter"}}}
+		call(streamID, "subscribe", []string{"tm.event='unused'"})
+		_, _, ack := read()
+		require.Nil(t, ack.Error)
+		call(streamID, "subscribe", namedFilter(old))
+		_, _, collision := read()
+		require.ErrorContains(t, collision.Error, "subscription ID 500 is already active")
+		call(unsubscribeID, "unsubscribe_all", nil)
+		_, _, ack = read()
+		require.Nil(t, ack.Error)
+
+		call(streamID, "subscribe", namedFilter(old))
+		_, _, ack = read()
+		require.Nil(t, ack.Error)
+		call(streamID, "subscribe", namedFilter(next))
+		_, _, collision = read()
+		require.ErrorContains(t, collision.Error, "subscription ID 500 is already active")
+		call(streamID, "subscribe", []string{"tm.event='unused'"})
+		_, _, collision = read()
+		require.ErrorContains(t, collision.Error, "subscription ID 500 is already active")
+
+		for i := range 8 {
+			require.NoError(t, node.eventBus.PublishEventNewBlockEvents(types.EventDataNewBlockEvents{
+				Height: int64(900 + i), Time: time.Now(), Events: []abci.Event{{Type: "old-filter"}},
+			}))
+		}
+		call(unsubscribeID, "unsubscribe", namedFilter(old))
+		call(streamID, "subscribe", namedFilter(next))
+		for {
+			id, _, response := read()
+			require.Nil(t, response.Error)
+			if id == unsubscribeID {
+				break
+			}
+			require.Equal(t, streamID, id)
+		}
+		id, _, ack := read()
+		require.Equal(t, streamID, id)
+		require.Nil(t, ack.Error)
+		var result coretypes.ResultSubscribe
+		require.NoError(t, cmtjson.Unmarshal(ack.Result, &result))
+		require.Equal(t, next.String(), result.Query)
+		for _, typ := range []string{"old-filter", "new-filter"} {
+			require.NoError(t, node.eventBus.PublishEventNewBlockEvents(types.EventDataNewBlockEvents{
+				Height: 1000, Time: time.Now(), Events: []abci.Event{{Type: typ}},
+			}))
+		}
+		id, _, response := read()
+		require.Equal(t, streamID, id)
+		require.Nil(t, response.Error)
+		var frame coretypes.ResultFilteredEvents
+		require.NoError(t, cmtjson.Unmarshal(response.Result, &frame))
+		require.Len(t, frame.Events, 1)
+		require.Contains(t, frame.Events[0].Event, "new-filter")
+		call(unsubscribeID, "unsubscribe", namedFilter(next))
+		id, _, ack = read()
+		require.Equal(t, unsubscribeID, id)
+		require.Nil(t, ack.Error)
 	}
 
 	trader, status := settlementTestTrader, "filled"

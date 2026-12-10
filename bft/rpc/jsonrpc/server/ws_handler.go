@@ -165,6 +165,7 @@ func newWSConnection(
 		option(wsc)
 	}
 	wsc.baseConn.SetReadLimit(wsc.readLimit)
+	wsc.ctx, wsc.cancel = context.WithCancel(context.Background())
 	wsc.BaseService = *service.NewBaseService(nil, "wsConnection", wsc)
 	return wsc
 }
@@ -233,12 +234,9 @@ func (wsc *wsConnection) OnStart() error {
 // OnStop implements service.Service by unsubscribing remoteAddr from all
 // subscriptions.
 func (wsc *wsConnection) OnStop() {
+	wsc.cancel()
 	if wsc.onDisconnect != nil {
 		wsc.onDisconnect(wsc.remoteAddr)
-	}
-
-	if wsc.ctx != nil {
-		wsc.cancel()
 	}
 }
 
@@ -279,10 +277,6 @@ func (wsc *wsConnection) TryWriteRPCResponse(resp types.RPCResponse) bool {
 // Context returns the connection's context.
 // The context is canceled when the client's connection closes.
 func (wsc *wsConnection) Context() context.Context {
-	if wsc.ctx != nil {
-		return wsc.ctx
-	}
-	wsc.ctx, wsc.cancel = context.WithCancel(context.Background())
 	return wsc.ctx
 }
 
