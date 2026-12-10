@@ -78,15 +78,17 @@ info:
 
     Send a named `slim: true` with a string `query` to receive filtered
     frames. The node distributes AND over OR to build one selector per
-    branch. Each branch must contain attribute conditions on one event type.
-    Use quoted string equality or `EXISTS` on `<type>.<attribute>`. The
-    final dot separates the type from the attribute.
+    branch. Each branch requires `tm.event='Tx'` or
+    `tm.event='NewBlockEvents'` and exactly one attribute predicate of
+    the form `<type>.<attribute>='value'`. Use exactly one dot in the
+    attribute tag and a nonempty quoted string.
 
-    Add `tm.event='Tx'` to restrict a branch to transaction events or
-    `tm.event='NewBlockEvents'` to restrict it to begin- and end-block
-    events. Height and transaction hash predicates are unsupported. The
-    query limits still apply, with up to 16 expanded branches and up to
-    16 attribute conditions per branch.
+    The node rejects `mode` predicates, metadata predicates such as
+    height and transaction hash, and operators such as `EXISTS`.
+    Regular queries can satisfy multiple attribute predicates on
+    different events in one message. Slim mode rejects those
+    conjunctions. The query limits still apply, with up to 16 expanded
+    branches.
 
         {"jsonrpc":"2.0","id":1,"method":"subscribe","params":{"query":"tm.event='NewBlockEvents' AND wasm-sai/perp/market_order_filled.trader='alice'","slim":true}}
 

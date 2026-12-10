@@ -20,9 +20,11 @@ patches from `release/v2.23`, independently of coordinated chain releases.
 ### Event Search
 
 - Pass named `slim: true` with a WebSocket string `query` to stream only
-  events that satisfy a full OR branch on one event. Pass the same query
-  and flag to unsubscribe. Slim queries and structured filters report
-  `height` and `tx_hash` once per frame. Empty block ticks omit `events`.
+  matching events. Each OR branch requires a `Tx` or `NewBlockEvents`
+  qualifier and one nonempty string equality on an event attribute.
+  Pass the same query and flag to unsubscribe. Slim queries and structured
+  filters report `height` and `tx_hash` once per frame. Empty block ticks
+  omit `events`.
 - [#3013](https://github.com/SaiDotFun/nibiru/pull/3013) adds OR and
   parentheses to WebSocket `subscribe` queries, and a `filter` param. Its
   `any` list takes event selectors with the `event_search` `type`, `phases`,
