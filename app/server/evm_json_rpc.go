@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/hex"
 	"errors"
 	"html/template"
 	"net/http"
@@ -86,7 +87,16 @@ func StartEthereumJSONRPC(
 	// to add different behavior based on the type of request to display a
 	// webpage if someone visits the RPC URL.
 	r := mux.NewRouter()
-	r.HandleFunc("/", rpcServer.ServeHTTP).Methods("POST")
+	r.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		// NGINX's generated request ID is 16 bytes in hex.
+		if id := r.Header.Get("X-Request-Id"); len(id) == 32 {
+			var decoded [16]byte
+			if _, err := hex.Decode(decoded[:], []byte(id)); err == nil {
+				ctx.Logger.Debug("EVM JSON-RPC HTTP request", "request_id", id)
+			}
+		}
+		rpcServer.ServeHTTP(w, r)
+	}).Methods("POST")
 	r.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		startTime := time.Now()
 		w.Header().Set("Content-Type", "text/html")

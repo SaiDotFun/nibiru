@@ -2,6 +2,7 @@ package jsonrpc
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"math"
 	"math/big"
@@ -114,12 +115,28 @@ func TestWebSocketForwardingTimeout(t *testing.T) {
 	require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte(`{"jsonrpc":"2.0","id":"view","method":"eth_call","params":[{},"latest"]}`)))
 	_, response, err := conn.ReadMessage()
 	require.NoError(t, err)
-	require.Contains(t, string(response), "context deadline exceeded")
+	require.JSONEq(t, `{"jsonrpc":"2.0","id":"view","error":{"code":-32000,"message":"RPC forwarding timed out"}}`, string(response))
 	select {
 	case <-requestCanceled:
 	case <-time.After(3 * time.Second):
 		t.Fatal("forwarded request cancellation did not reach the server")
 	}
+}
+
+func TestWebSocketForwardingErrorPreservesBatchIDs(t *testing.T) {
+	response := forwardingError([]byte(`[
+		{"jsonrpc":"2.0","id":"view","method":"eth_call","params":[{},"latest"]},
+		{"jsonrpc":"2.0","method":"eth_blockNumber"},
+		{"jsonrpc":"2.0","id":9007199254740993,"method":"eth_blockNumber"}
+	]`), "RPC forwarding timed out")
+	encoded, err := json.Marshal(response)
+	require.NoError(t, err)
+	require.Contains(t, string(encoded), `"id":9007199254740993`)
+	require.JSONEq(t, `[
+		{"jsonrpc":"2.0","id":"view","error":{"code":-32000,"message":"RPC forwarding timed out"}},
+		{"jsonrpc":"2.0","id":9007199254740993,"error":{"code":-32000,"message":"RPC forwarding timed out"}}
+	]`, string(encoded))
+	require.Nil(t, forwardingError([]byte(`{"jsonrpc":"2.0","method":"eth_blockNumber"}`), "RPC forwarding timed out"))
 }
 
 func TestFeeHistoryRejectsInvalidPercentiles(t *testing.T) {
