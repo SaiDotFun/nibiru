@@ -47,13 +47,13 @@ node_url() {
   echo "tcp://nibiru-val-$1:26657"
 }
 
-# tx: Run `nibiru tx` with the load keyring against node $1, and print the
+# tx: Run `nibid tx` with the load keyring against node $1, and print the
 # CheckTx code (or "err" when the broadcast fails).
 tx() {
   local node="$1"
   shift
   local out
-  out="$(nibiru tx "$@" \
+  out="$(nibid tx "$@" \
     --node "$(node_url "$node")" --chain-id "$CHAIN_ID" \
     --keyring-backend test --home "$LOAD_HOME" \
     --broadcast-mode sync --output json --yes 2>/dev/null)" || {
@@ -78,7 +78,7 @@ wait_blocks() {
 
 # height: Print the latest height of node $1, or 0.
 height() {
-  nibiru status --node "$(node_url "$1")" 2>/dev/null \
+  nibid status --node "$(node_url "$1")" 2>/dev/null \
     | jq -r '.sync_info.latest_block_height // .SyncInfo.latest_block_height // 0' \
     || echo 0
 }
@@ -91,7 +91,7 @@ setup_wasm() {
   log "storing $WASM_FILE through nibiru-val-$node"
   tx "$node" wasm store "$WASM_FILE" --from wasm-0 --gas 10000000 >/dev/null
   wait_blocks "$node" 2 || return 1
-  code_id="$(nibiru q wasm list-code --node "$(node_url "$node")" \
+  code_id="$(nibid q wasm list-code --node "$(node_url "$node")" \
     --output json 2>/dev/null | jq -r '.code_infos[-1].code_id')"
   [[ -n "$code_id" && "$code_id" != null ]] || return 1
 
@@ -100,7 +100,7 @@ setup_wasm() {
       --label "counter-$i" --no-admin --from "wasm-$i" --gas 1000000 >/dev/null
   done
   wait_blocks "$node" 2 || return 1
-  out="$(nibiru q wasm list-contract-by-code "$code_id" \
+  out="$(nibid q wasm list-contract-by-code "$code_id" \
     --node "$(node_url "$node")" --output json 2>/dev/null \
     | jq -r '.contracts[]')" || return 1
   [[ "$(grep -c . <<< "$out")" -ge "$MULTIVAL_N" ]] || return 1
@@ -165,7 +165,7 @@ cmd_load() {
   fi
 
   for ((i = 0; i < MULTIVAL_N; i++)); do
-    bank_addrs+=("$(nibiru keys show "bank-$i" -a --keyring-backend test \
+    bank_addrs+=("$(nibid keys show "bank-$i" -a --keyring-backend test \
       --home "$LOAD_HOME")")
   done
 

@@ -79,17 +79,16 @@ jobs:
 
       - name: Compress binary
         run: |
-          # The archive holds the nibiru binary and a nibid symlink to it, for
-          # cosmovisor layouts and service files that run nibid.
-          ln -sfn nibiru build/nibid
-          tar czf "${{ env.FINAL_NAME }}.tar.gz" -C build nibiru nibid
+          # build/nibid is a symlink to build/nibiru. -h stores the file under
+          # the published name nibid, so the archive layout is unchanged.
+          tar czhf "${{ env.FINAL_NAME }}.tar.gz" -C build nibid
 
       - name: Verify Linux static PIE
         if: env.OS == 'linux'
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y checksec
-          contrib/scripts/nibid-elf-test.sh --require-checksec --bin build/nibiru
+          contrib/scripts/nibid-elf-test.sh --require-checksec --bin build/nibid
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
@@ -136,11 +135,10 @@ jobs:
       - name: Create universal binary
         run: |
           mkdir -p "${{ env.DARWIN_NAME_ALL }}"
-          lipo -create -output "${{ env.DARWIN_NAME_ALL }}/nibiru" amd64_bin/nibiru arm64_bin/nibiru
-          ln -s nibiru "${{ env.DARWIN_NAME_ALL }}/nibid"
+          lipo -create -output "${{ env.DARWIN_NAME_ALL }}/nibid" amd64_bin/nibid arm64_bin/nibid
 
       - name: Compress universal binary
-        run: tar czf "${{ env.DARWIN_NAME_ALL }}.tar.gz" -C "${{ env.DARWIN_NAME_ALL }}" nibiru nibid
+        run: tar czf "${{ env.DARWIN_NAME_ALL }}.tar.gz" -C "${{ env.DARWIN_NAME_ALL }}" nibid
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7

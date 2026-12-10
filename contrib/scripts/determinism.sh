@@ -12,7 +12,7 @@
 #      (contrib/scripts/multival-load.sh setup) before any validator is
 #      taken down.
 #   3. Send EVM load (contrib/scripts/determinism evm-load, JSON-RPC) and
-#      bank and Wasm load (multival-load.sh load, nibiru CLI) to every node.
+#      bank and Wasm load (multival-load.sh load, nibid CLI) to every node.
 #   4. Meanwhile, `docker compose kill -s SIGKILL` or `restart` one validator
 #      at a time, so nodes replay blocks from disk on startup.
 #   5. Wait for every node to reach a target height and compare /block and
@@ -33,7 +33,7 @@
 #   STALL_SECONDS       a node whose height does not move this long has
 #                       stopped (default 60)
 #   MULTIVAL_IMAGE      image tag (default nibiru-multival:local)
-#   MULTIVAL_BUILD_TAGS extra Go build tags for nibiru (default none)
+#   MULTIVAL_BUILD_TAGS extra Go build tags for nibid (default none)
 #   MULTIVAL_IMAGE_VAL2 an already built image for nibiru-val-2 only (default
 #                       MULTIVAL_IMAGE)
 #   KEEP_NETWORK        "true" leaves the network running (default false)
