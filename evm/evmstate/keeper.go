@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"fmt"
 	"math/big"
+	"time"
 
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/holiman/uint256"
@@ -21,6 +22,7 @@ import (
 	bankkeeper "github.com/NibiruChain/nibiru/v2/x/bank/keeper"
 
 	"github.com/NibiruChain/nibiru/v2/app/appconst"
+	rpcconfig "github.com/NibiruChain/nibiru/v2/app/server/config"
 	"github.com/NibiruChain/nibiru/v2/eth"
 	"github.com/NibiruChain/nibiru/v2/evm"
 )
@@ -43,10 +45,15 @@ type Keeper struct {
 	// this should be the x/gov module account.
 	authority sdk.AccAddress
 
-	Bank          *NibiruBankKeeper
-	accountKeeper evm.AccountKeeper
-	stakingKeeper evm.StakingKeeper
-	SudoKeeper    evm.SudoKeeper
+	Bank               *NibiruBankKeeper
+	accountKeeper      evm.AccountKeeper
+	stakingKeeper      evm.StakingKeeper
+	SudoKeeper         evm.SudoKeeper
+	wasm20AliasStorage Wasm20AliasStorage
+
+	ethCallGasCap   uint64
+	ethCallTimeout  time.Duration
+	simulationSlots chan struct{}
 
 	// tracer: Configures the output type for a geth `vm.EVMLogger`. Tracer types
 	// include "access_list", "json", "struct", and "markdown". If any other
@@ -84,17 +91,32 @@ func NewKeeper(
 	}
 
 	return Keeper{
-		cdc:           cdc,
-		storeKey:      storeKey,
-		transientKey:  transientKey,
-		authority:     authority,
-		EvmState:      NewEvmState(cdc, storeKey, transientKey),
-		FunTokens:     NewFunTokenState(cdc, storeKey),
-		accountKeeper: accKeeper,
-		Bank:          bankKeeper,
-		stakingKeeper: stakingKeeper,
-		SudoKeeper:    sudoKeeper,
-		tracer:        tracer,
+		cdc:            cdc,
+		storeKey:       storeKey,
+		transientKey:   transientKey,
+		authority:      authority,
+		EvmState:       NewEvmState(cdc, storeKey, transientKey),
+		FunTokens:      NewFunTokenState(cdc, storeKey),
+		accountKeeper:  accKeeper,
+		Bank:           bankKeeper,
+		stakingKeeper:  stakingKeeper,
+		SudoKeeper:     sudoKeeper,
+		tracer:         tracer,
+		ethCallGasCap:  rpcconfig.DefaultEthCallGasLimit,
+		ethCallTimeout: rpcconfig.DefaultEVMTimeout,
+	}
+}
+
+// ConfigureEthCallQueries sets node-local limits for external EVM simulations.
+func (k *Keeper) ConfigureEthCallQueries(gasCap uint64, timeout time.Duration, maxConcurrent int) {
+	if gasCap == 0 {
+		gasCap = rpcconfig.DefaultEthCallGasLimit
+	}
+	k.ethCallGasCap = gasCap
+	k.ethCallTimeout = timeout
+	k.simulationSlots = nil
+	if maxConcurrent > 0 {
+		k.simulationSlots = make(chan struct{}, maxConcurrent)
 	}
 }
 
@@ -102,8 +124,7 @@ func NewKeeper(
 // "github.com/NibiruChain/nibiru/v2/evm/evmante": Load account's balance of gas
 // tokens for EVM execution in EVM denom units.
 func (k *Keeper) GetWeiBalance(ctx sdk.Context, addr gethcommon.Address) (balance *uint256.Int) {
-	nibiruAddr := sdk.AccAddress(addr.Bytes())
-	return k.Bank.GetWeiBalance(ctx, nibiruAddr)
+	return k.Bank.GetWeiBalance(ctx, k.evmBalanceAccount(ctx, addr))
 }
 
 func (k Keeper) EthChainID(ctx sdk.Context) *big.Int {

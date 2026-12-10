@@ -21,8 +21,8 @@ import (
 // Tx allows you to query the transaction results. `nil` could mean the
 // transaction is in the mempool, invalidated, or was not sent in the first
 // place.
-// More: https://docs.cometbft.com/v0.37/rpc/#/Info/tx
-func Tx(ctx *rpctypes.Context, hash []byte, prove bool) (*ctypes.ResultTx, error) {
+// More: https://docs.cometbft.com/v0.38.x/rpc/#/Info/tx
+func (env *Environment) Tx(_ *rpctypes.Context, hash []byte, prove bool) (*ctypes.ResultTx, error) {
 	// if index is disabled, return error
 	if _, ok := env.TxIndexer.(*null.TxIndex); ok {
 		return nil, fmt.Errorf("transaction indexing is disabled")
@@ -41,7 +41,7 @@ func Tx(ctx *rpctypes.Context, hash []byte, prove bool) (*ctypes.ResultTx, error
 	if prove {
 		block := env.BlockStore.LoadBlock(r.Height)
 		if block != nil {
-			proof = block.Data.Txs.Proof(int(r.Index))
+			proof = block.Txs.Proof(int(r.Index))
 		}
 	}
 
@@ -55,21 +55,20 @@ func Tx(ctx *rpctypes.Context, hash []byte, prove bool) (*ctypes.ResultTx, error
 	}, nil
 }
 
-// TxSearch searches transaction results for predicates across indexed events in
-// each transaction. It returns a page of results and the total count.
-// More: https://docs.cometbft.com/v0.37/rpc/#/Info/tx_search
-// Inequalities on the same attribute form one range for a single value.
-func TxSearch(
+// TxSearch allows you to query for multiple transactions results. It returns a
+// list of transactions (maximum ?per_page entries) and the total count.
+// More: https://docs.cometbft.com/v0.38.x/rpc/#/Info/tx_search
+func (env *Environment) TxSearch(
 	ctx *rpctypes.Context,
 	query string,
 	prove bool,
 	pagePtr, perPagePtr *int,
 	orderBy string,
 ) (*ctypes.ResultTxSearch, error) {
-	return txSearchRPC(ctx, &query, prove, pagePtr, perPagePtr, orderBy, nil)
+	return env.txSearchRPC(ctx, &query, prove, pagePtr, perPagePtr, orderBy, nil)
 }
 
-func txSearchRPC(
+func (env *Environment) txSearchRPC(
 	ctx *rpctypes.Context,
 	query *string,
 	prove bool,
@@ -77,14 +76,15 @@ func txSearchRPC(
 	orderBy string,
 	filter *kv.SearchFilter,
 ) (*ctypes.ResultTxSearch, error) {
+	// if index is disabled, return error
 	if _, ok := env.TxIndexer.(*null.TxIndex); ok {
 		return nil, errors.New("transaction indexing is disabled")
 	}
+
 	if (query == nil) == (filter == nil) {
 		return nil, errors.New("provide exactly one of query or filter")
 	}
-
-	results, err := matchingTransactions(ctx.Context(), query, filter)
+	results, err := env.matchingTransactions(ctx.Context(), query, filter)
 	if err != nil {
 		return nil, err
 	}
@@ -111,7 +111,7 @@ func txSearchRPC(
 
 	// paginate results
 	totalCount := len(results)
-	perPage := validatePerPage(perPagePtr)
+	perPage := env.validatePerPage(perPagePtr)
 
 	page, err := validatePage(pagePtr, perPage, totalCount)
 	if err != nil {
@@ -129,7 +129,7 @@ func txSearchRPC(
 		if prove {
 			block := env.BlockStore.LoadBlock(r.Height)
 			if block != nil {
-				proof = block.Data.Txs.Proof(int(r.Index))
+				proof = block.Txs.Proof(int(r.Index))
 			}
 		}
 
@@ -146,7 +146,7 @@ func txSearchRPC(
 	return &ctypes.ResultTxSearch{Txs: apiResults, TotalCount: totalCount}, nil
 }
 
-func matchingTransactions(ctx context.Context, query *string, filter *kv.SearchFilter) ([]*abci.TxResult, error) {
+func (env *Environment) matchingTransactions(ctx context.Context, query *string, filter *kv.SearchFilter) ([]*abci.TxResult, error) {
 	if filter != nil {
 		encoded, err := json.Marshal(filter)
 		if err != nil {
@@ -155,7 +155,7 @@ func matchingTransactions(ctx context.Context, query *string, filter *kv.SearchF
 		if len(encoded) > 16*1024 {
 			return nil, errors.New("maximum structured transaction filter length exceeded")
 		}
-		indexer, ok := env.TxIndexer.(interface {
+		index, ok := env.TxIndexer.(interface {
 			SearchFilter(context.Context, kv.SearchFilter) ([]*abci.TxResult, error)
 		})
 		if !ok {
@@ -163,7 +163,7 @@ func matchingTransactions(ctx context.Context, query *string, filter *kv.SearchF
 		}
 		searchCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		return indexer.SearchFilter(searchCtx, *filter)
+		return index.SearchFilter(searchCtx, *filter)
 	}
 
 	if len(*query) > maxQueryLength {
@@ -173,10 +173,10 @@ func matchingTransactions(ctx context.Context, query *string, filter *kv.SearchF
 	if err != nil {
 		return nil, err
 	}
-	if indexer, ok := env.TxIndexer.(interface {
+	if index, ok := env.TxIndexer.(interface {
 		SearchByTransaction(context.Context, *cmtquery.Query) ([]*abci.TxResult, error)
 	}); ok {
-		return indexer.SearchByTransaction(ctx, q)
+		return index.SearchByTransaction(ctx, q)
 	}
 	return env.TxIndexer.Search(ctx, q)
 }

@@ -3,6 +3,7 @@ package jsonrpc
 
 import (
 	"fmt"
+	"math"
 	"math/big"
 
 	"github.com/ethereum/go-ethereum/common/hexutil"
@@ -88,6 +89,25 @@ func (b *Backend) FeeHistory(
 	lastBlock gethrpc.BlockNumber, // the block to start search, to oldest
 	rewardPercentiles []float64, // percentiles to fetch reward
 ) (*rpc.FeeHistoryResult, error) {
+	const maxRewardPercentiles = 100
+	if len(rewardPercentiles) > maxRewardPercentiles {
+		return nil, fmt.Errorf("fee history supports at most %d reward percentiles", maxRewardPercentiles)
+	}
+	for i, percentile := range rewardPercentiles {
+		if math.IsNaN(percentile) || percentile < 0 || percentile > 100 {
+			return nil, fmt.Errorf("reward percentile %d must be between 0 and 100", i)
+		}
+		if i > 0 && percentile <= rewardPercentiles[i-1] {
+			return nil, fmt.Errorf("reward percentiles must be strictly increasing")
+		}
+	}
+
+	maxBlockCount := b.cfg.JSONRPC.FeeHistoryCap
+	if maxBlockCount < 0 || uint64(userBlockCount) > uint64(maxBlockCount) { // #nosec G115 -- negative limits are rejected
+		return nil, fmt.Errorf("FeeHistory user block count %d higher than %d", userBlockCount, maxBlockCount)
+	}
+	blocks := int64(userBlockCount) // #nosec G701 -- bounded by the int32 configuration cap
+
 	blockEnd := int64(lastBlock) //#nosec G701 -- checked for int overflow already
 
 	if blockEnd < 0 {
@@ -98,18 +118,12 @@ func (b *Backend) FeeHistory(
 		blockEnd = int64(blockNumber) //#nosec G701 -- checked for int overflow already
 	}
 
-	blocks := int64(userBlockCount)                     // #nosec G701 -- checked for int overflow already
-	maxBlockCount := int64(b.cfg.JSONRPC.FeeHistoryCap) // #nosec G701 -- checked for int overflow already
-	if blocks > maxBlockCount {
-		return nil, fmt.Errorf("FeeHistory user block count %d higher than %d", blocks, maxBlockCount)
-	}
-
-	if blockEnd+1 < blocks {
+	if blockEnd < blocks-1 {
 		blocks = blockEnd + 1
 	}
 	// Ensure not trying to retrieve before genesis.
-	blockStart := blockEnd + 1 - blocks
-	oldestBlock := (*hexutil.Big)(big.NewInt(blockStart))
+	blockBeforeStart := blockEnd - blocks
+	oldestBlock := (*hexutil.Big)(new(big.Int).Add(big.NewInt(blockBeforeStart), big.NewInt(1)))
 
 	// prepare space
 	reward := make([][]*hexutil.Big, blocks)
@@ -125,8 +139,8 @@ func (b *Backend) FeeHistory(
 	calculateRewards := rewardCount != 0
 
 	// fetch block
-	for blockID := blockStart; blockID <= blockEnd; blockID++ {
-		index := int32(blockID - blockStart) // #nosec G701
+	for index := range blocks {
+		blockID := blockBeforeStart + index + 1
 		// tendermint block
 		tendermintblock, err := b.TendermintBlockByNumber(rpc.BlockNumber(blockID))
 		if tendermintblock == nil {

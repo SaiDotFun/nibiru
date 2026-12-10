@@ -21,8 +21,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testutil"
 
-	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
-
 	"github.com/NibiruChain/nibiru/v2/evm/evmstate"
 	"github.com/NibiruChain/nibiru/v2/evm/evmtest"
 )
@@ -529,7 +527,7 @@ func (s *Suite) TestEthereumTx_ABCI() {
 
 	blockHeader := deps.Ctx().BlockHeader()
 	// blockHeader := tmproto.Header{Height: deps.Ctx().BlockHeight()}
-	deps.App.BeginBlock(abci.RequestBeginBlock{Header: blockHeader})
+	deps.App.BeginBlock(sdk.RequestBeginBlock{Header: blockHeader})
 	to := evmtest.NewEthPrivAcc()
 	evmTxMsg, err := evmtest.TxTransferWei{
 		Deps:      &deps,
@@ -544,9 +542,9 @@ func (s *Suite) TestEthereumTx_ABCI() {
 
 	txBz, err := deps.App.GetTxConfig().TxEncoder()(blockTx)
 	s.Require().NoError(err)
-	deliverTxResp := deps.App.DeliverTx(abci.RequestDeliverTx{Tx: txBz})
+	deliverTxResp := deps.App.DeliverTx(sdk.RequestDeliverTx{Tx: txBz})
 	s.Require().True(deliverTxResp.IsOK(), "%#v", deliverTxResp)
-	deps.App.EndBlock(abci.RequestEndBlock{Height: deps.Ctx().BlockHeight()})
+	deps.App.EndBlock(sdk.RequestEndBlock{Height: deps.Ctx().BlockHeight()})
 
 	{
 		r := deliverTxResp
@@ -590,7 +588,7 @@ func (s *Suite) TestEthereumTx_ABCI_ZeroGasAutomaticForNonLegacy() {
 	s.Require().Equal(uint8(gethcore.DynamicFeeTxType), evmTxMsg.AsTransaction().Type())
 
 	blockHeader := deps.Ctx().BlockHeader()
-	deps.App.BeginBlock(abci.RequestBeginBlock{Header: blockHeader})
+	deps.App.BeginBlock(sdk.RequestBeginBlock{Header: blockHeader})
 
 	txBuilder := deps.App.GetTxConfig().NewTxBuilder()
 	blockTx, err := evmTxMsg.BuildTx(txBuilder, evm.EVMBankDenom)
@@ -598,9 +596,9 @@ func (s *Suite) TestEthereumTx_ABCI_ZeroGasAutomaticForNonLegacy() {
 	txBz, err := deps.App.GetTxConfig().TxEncoder()(blockTx)
 	s.Require().NoError(err)
 
-	deliverTxResp := deps.App.DeliverTx(abci.RequestDeliverTx{Tx: txBz})
+	deliverTxResp := deps.App.DeliverTx(sdk.RequestDeliverTx{Tx: txBz})
 	s.Require().True(deliverTxResp.IsOK(), "%#v", deliverTxResp)
-	deps.App.EndBlock(abci.RequestEndBlock{Height: deps.Ctx().BlockHeight()})
+	deps.App.EndBlock(sdk.RequestEndBlock{Height: deps.Ctx().BlockHeight()})
 	s.Require().NotZero(deliverTxResp.GasUsed)
 	s.Require().EqualValues(gasLimit, deliverTxResp.GasWanted)
 	s.Require().Equal(rawTxHash.Hex(), evmTxMsg.Hash)

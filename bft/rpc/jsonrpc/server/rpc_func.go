@@ -60,11 +60,11 @@ func NamedOnlyParams(count int) Option {
 
 // RPCFunc contains the introspected type information for a function
 type RPCFunc struct {
-	f               reflect.Value          // underlying rpc function
-	args            []reflect.Type         // type of each function arg
-	returns         []reflect.Type         // type of each return arg
-	argNames        []string               // name of each argument
-	namedOnlyParams int                    // number of trailing arguments excluded from positional calls
+	f               reflect.Value  // underlying rpc function
+	args            []reflect.Type // type of each function arg
+	returns         []reflect.Type // type of each return arg
+	argNames        []string
+	namedOnlyParams int                    // name of each argument
 	cacheable       bool                   // enable cache control
 	ws              bool                   // enable websocket communication
 	noCacheDefArgs  map[string]interface{} // a lookup table of args that, if not supplied or are set to default values, cause us to not cache

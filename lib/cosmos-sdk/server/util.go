@@ -27,7 +27,7 @@ import (
 	tmcmd "github.com/NibiruChain/nibiru/v2/bft/cmd/nibiru-bft/commands"
 	cmtcfg "github.com/NibiruChain/nibiru/v2/bft/config"
 	tmlog "github.com/NibiruChain/nibiru/v2/bft/libs/log"
-	"github.com/NibiruChain/nibiru/v2/bft/node"
+
 	tmstore "github.com/NibiruChain/nibiru/v2/bft/store"
 	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 
@@ -520,7 +520,7 @@ func readChainIdFromHome(homeDir string, dbBackend string) (string, error) {
 	cfg.DBBackend = dbBackend
 
 	// if the node's current height is not zero then try to read the chainID from comet db.
-	db, err := node.DefaultDBProvider(&node.DBContext{ID: "blockstore", Config: cfg})
+	db, err := cmtcfg.DefaultDBProvider(&cmtcfg.DBContext{ID: "blockstore", Config: cfg})
 	if err != nil {
 		return "", err
 	}

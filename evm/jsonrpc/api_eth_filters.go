@@ -300,7 +300,7 @@ func (api *FiltersAPI) NewHeads(ctx context.Context) (*gethrpc.Subscription, err
 	api.events.WithContext(ctx)
 	rpcSub := notifier.CreateSubscription()
 
-	headersSub, cancelSubs, err := api.events.SubscribeNewHeads()
+	headersSub, cancelSubs, err := api.events.SubscribeNewBlocks()
 	if err != nil {
 		return &gethrpc.Subscription{}, err
 	}
@@ -324,19 +324,19 @@ func (api *FiltersAPI) NewHeads(ctx context.Context) (*gethrpc.Subscription, err
 					return
 				}
 
-				data, ok := ev.Data.(cmttypes.EventDataNewBlockHeader)
+				data, ok := ev.Data.(cmttypes.EventDataNewBlock)
 				if !ok {
 					api.logger.Debug("event data type mismatch", "type", fmt.Sprintf("%T", ev.Data))
 					continue
 				}
 
 				var baseFee *big.Int = nil
-				bloom, err := ParseBloomFromEvents(data.ResultEndBlock.Events)
+				bloom, err := ParseBloomFromEvents(data.ResultFinalizeBlock.Events)
 				if err != nil {
 					api.logger.Error("failed to parse bloom from end block events")
 					return
 				}
-				header := rpc.EthHeaderFromTendermint(data.Header, bloom, baseFee)
+				header := rpc.EthHeaderFromTendermint(data.Block.Header, bloom, baseFee)
 				_ = notifier.Notify(rpcSub.ID, header) // #nosec G703
 			case <-rpcSub.Err():
 				headersSub.Unsubscribe(api.events)
@@ -506,6 +506,9 @@ func (api *FiltersAPI) NewFilter(criteria filters.FilterCriteria) (gethrpc.ID, e
 func (api *FiltersAPI) GetLogs(
 	ctx context.Context, crit filters.FilterCriteria,
 ) ([]*gethcore.Log, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	var filter *Filter
 	if crit.BlockHash != nil {
 		// Block filter requested, construct a single-shot filter
@@ -563,6 +566,9 @@ func (api *FiltersAPI) UninstallFilter(id gethrpc.ID) bool {
 // This function implements the "eth_getFilterLogs" JSON-RPC service method.
 // https://github.com/ethereum/wiki/wiki/JSON-RPC#eth_getfilterlogs
 func (api *FiltersAPI) GetFilterLogs(ctx context.Context, id gethrpc.ID) ([]*gethcore.Log, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	api.logger.Debug("eth_getFilterLogs")
 	api.filtersMu.Lock()
 	f, found := api.filters[id]

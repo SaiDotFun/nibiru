@@ -5,8 +5,7 @@ decode bytes from peers and RPC clients.
 
 | Target | Fuzz function | What it feeds |
 | --- | --- | --- |
-| `mempool-v0` | `FuzzMempoolV0` | `CheckTx` against the kvstore app |
-| `mempool-v1` | `FuzzMempoolV1` | same, priority mempool |
+| `mempool-v0` | `FuzzMempool` | `CheckTx` against the kvstore app |
 | `p2p-addrbook` | `FuzzP2PAddrBook` | `AddrBook.AddAddress` with a JSON `NetAddress` |
 | `p2p-pex` | `FuzzP2PPex` | `pex.Reactor.ReceiveEnvelope` with a decoded PEX message |
 | `p2p-secret-connection` | `FuzzP2PSecretConnection` | `SecretConnection` `Write` then `Read` |

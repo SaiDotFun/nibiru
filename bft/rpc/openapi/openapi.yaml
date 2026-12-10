@@ -50,22 +50,66 @@ info:
 
         curl --header "Content-Type: application/json" --request POST --data '{"method": "block", "params": ["5"], "id": 1}' localhost:26657
 
-    ## JSONRPC/websockets
+    ## JSON-RPC WebSockets
 
-    JSONRPC requests can be also made via websocket.
-    The websocket endpoint is at `/websocket`, e.g. `localhost:26657/websocket`.
-    Asynchronous RPC functions like event `subscribe` and `unsubscribe` are
-    only available via websockets.
+    The WebSocket endpoint is `/websocket`, for example
+    `ws://localhost:26657/websocket`. Subscriptions require a WebSocket.
 
-    For example using the [websocat](https://github.com/vi/websocat) tool, you can subscribe for 'NewBlock` events
-    with the following command:
+    The `subscribe` and `unsubscribe` methods each take exactly one of
+    `query` or `filter`. Send the same parameter with `unsubscribe` to
+    remove the subscription.
 
-        echo '{ "jsonrpc": "2.0","method": "subscribe","id": 0,"params": {"query": "tm.event='"'NewBlock'"'"} }' | websocat -n -t ws://127.0.0.1:26657/websocket
+    ### String Queries
 
-  version: "v0.37"
+    Pass `query` by name or as the first positional parameter. Use `AND`,
+    `OR`, and parentheses to combine conditions. `AND` binds more tightly
+    than `OR`. A query matches against the message's flattened event
+    attributes. A matching `NewBlockEvents` frame includes all the block's
+    events.
+
+        tm.event='NewBlockEvents' AND (wasm-sai/perp/market_order_filled.trader='alice' OR wasm-sai/perp/market_order_cancelled.trader='alice')
+
+    String queries allow up to 512 submitted bytes. Queries with `OR` or
+    parentheses allow up to 32 conditions and 8 levels of parentheses.
+    To unsubscribe, send the submitted query or its canonical form.
+    Formatting can make the canonical form longer.
+
+    ### Structured Live Filters
+
+    Pass `filter` by name. Set `blocks` to true for a tick at every block
+    height and use `any` to select events that match at least one entry.
+    Supply at least one of those options. Each entry requires a `type`
+    and can restrict `phases` to `begin_block`, `tx`, or `end_block`.
+    All attribute conditions in an entry must match the same event. Each
+    condition takes a `key` and exactly one of `eq`, `json_string_eq`, or
+    `exists: true`. Live filters reject height bounds.
+
+        {"jsonrpc":"2.0","id":1,"method":"subscribe","params":{"filter":{"blocks":true,"any":[{"type":"wasm-sai/perp/market_order_filled","attributes":[{"key":"trader","eq":"alice"}]}]}}}
+
+    The subscribe acknowledgment has `query` set to `filter:` followed by
+    the canonical filter JSON. Frames share the subscribe request's JSON-RPC
+    ID. A structured subscription reserves its ID on that connection until
+    it ends. Wait for the unsubscribe acknowledgment before reusing the ID.
+    Frames from the removed subscription precede that acknowledgment.
+    Each frame has a string `height` and an `events` array. Block
+    frames include `time` as an RFC3339 timestamp. A tick with no matches
+    has an empty array. Transaction frames include `tx_hash`. Event rows
+    contain a string `height`, `phase`, `event_index`, and an `event` object keyed
+    by event type. Transaction rows also include `tx_index` and `tx_hash`.
+
+    Block frames arrive before transaction frames at the same height.
+    Replay can repeat events. Sort and deduplicate by
+    `(height, phase rank, tx_index, event_index)`, with phase rank ordered
+    `begin_block`, `tx`, `end_block`.
+
+    Filters allow up to 16 KiB of JSON, 16 entries in `any`, and 16 attribute
+    conditions per entry. The node's subscription limits also apply
+    (by default, 100 clients and 5 subscriptions per client).
+
+  version: "v0.38.x"
   license:
     name: Apache 2.0
-    url: https://github.com/cometbft/cometbft/blob/v0.37.x/LICENSE
+    url: https://github.com/cometbft/cometbft/blob/v0.38.x/LICENSE
 servers:
   - url: https://rpc.cosmos.directory/cosmoshub
     description: Interact with the CometBFT RPC from a public node in the Cosmos registry
@@ -92,7 +136,7 @@ paths:
       description: |
         If you want to be sure that the transaction is included in a block, you can
         subscribe for the result using JSONRPC via a websocket. See
-        https://docs.cometbft.com/v0.37/core/subscription.html
+        https://docs.cometbft.com/v0.38.x/core/subscription.html
         If you haven't received anything after a couple of blocks, resend it. If the
         same happens again, send it to some other node. A few reasons why it could
         happen:
@@ -103,9 +147,8 @@ paths:
         (https://github.com/tendermint/tendermint/issues/3322)
 
 
-        Please refer to
-        https://docs.cometbft.com/v0.37/core/using-cometbft.html#formatting
-        for formatting/encoding rules.
+        Please refer to [formatting/encoding rules](https://docs.cometbft.com/v0.38.x/core/using-cometbft.html#formatting)
+        for additional details
 
       parameters:
         - in: query
@@ -137,7 +180,7 @@ paths:
       description: |
         If you want to be sure that the transaction is included in a block, you can
         subscribe for the result using JSONRPC via a websocket. See
-        https://docs.cometbft.com/v0.37/core/subscription.html
+        https://docs.cometbft.com/v0.38.x/core/subscription.html
         If you haven't received anything after a couple of blocks, resend it. If the
         same happens again, send it to some other node. A few reasons why it could
         happen:
@@ -148,9 +191,8 @@ paths:
         (https://github.com/tendermint/tendermint/issues/3322)
         3. node can be offline
 
-        Please refer to
-        https://docs.cometbft.com/v0.37/core/using-cometbft.html#formatting
-        for formatting/encoding rules.
+        Please refer to [formatting/encoding rules](https://docs.cometbft.com/v0.38.x/core/using-cometbft.html#formatting)
+        for additional details
 
       parameters:
         - in: query
@@ -183,7 +225,7 @@ paths:
         IMPORTANT: use only for testing and development. In production, use
         BroadcastTxSync or BroadcastTxAsync. You can subscribe for the transaction
         result using JSONRPC via a websocket. See
-        https://docs.cometbft.com/v0.37/core/subscription.html
+        https://docs.cometbft.com/v0.38.x/core/subscription.html
 
         CONTRACT: only returns error if mempool.CheckTx() errs or if we timeout
         waiting for tx to commit.
@@ -191,9 +233,8 @@ paths:
         If CheckTx or DeliverTx fail, no error will be returned, but the returned result
         will contain a non-OK ABCI code.
 
-        Please refer to
-        https://docs.cometbft.com/v0.37/core/using-cometbft.html#formatting
-        for formatting/encoding rules.
+        Please refer to [formatting/encoding rules](https://docs.cometbft.com/v0.38.x/core/using-cometbft.html#formatting)
+        for additional details
 
       parameters:
         - in: query
@@ -225,9 +266,8 @@ paths:
       description: |
         The transaction won't be added to the mempool.
 
-        Please refer to
-        https://docs.cometbft.com/v0.37/core/using-cometbft.html#formatting
-        for formatting/encoding rules.
+        Please refer to [formatting/encoding rules](https://docs.cometbft.com/v0.38.x/core/using-cometbft.html#formatting)
+        for additional details
 
         Upon success, the `Cache-Control` header will be set with the default
         maximum age.
@@ -875,19 +915,10 @@ paths:
     get:
       summary: Search for transactions
       description: |
-        Search for indexed transactions and return their results. The raw query
-        can match separate indexed events in the same transaction. For conditions
-        that must match one event, use a named structured filter in JSON-RPC.
+        Search for transactions w/ their results.
 
-        Join conditions with `AND`. Use `=`, `CONTAINS`, or `EXISTS` to match
-        attributes, and `<`, `<=`, `>`, or `>=` for ranges. Quote text with
-        single quotes. Unquoted decimals, `DATE YYYY-MM-DD`, and `TIME`
-        followed by an RFC3339 timestamp compare by value, including values
-        stored as protobuf JSON strings. Bounds on the same
-        attribute must match one value. For example, use
-        `sample.balance >= 0.5 AND sample.balance < 2`. Use `tx.height` for
-        the transaction's inclusion height and `event.attribute EXISTS` to
-        check for an indexed attribute.
+        String queries accept conjunctions of conditions with `AND` and
+        optional parentheses. `OR` is available only for subscriptions.
       operationId: tx_search
       parameters:
         - in: query
@@ -933,7 +964,7 @@ paths:
         - Info
       responses:
         "200":
-          description: Page of matching transactions and their results
+          description: List of unconfirmed transactions
           content:
             application/json:
               schema:
@@ -946,17 +977,12 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
   /block_search:
     get:
-      summary: Search for blocks by BeginBlock and EndBlock events
+      summary: Search for blocks by FinalizeBlock events
       description: |
-        Search indexed block heights and BeginBlock or EndBlock event
-        attributes. Attribute conditions match within one indexed event when
-        the index records event identity.
+        Search for blocks by FinalizeBlock events.
 
-        Use the same raw syntax as transaction search. Join conditions with
-        `AND` and use `block.height` for the block height. For example, use
-        `block.height >= 1000 AND sample.timestamp >= TIME 2026-01-01T00:00:00Z`.
-        Historical `EXISTS` checks an exact indexed attribute key. Live
-        subscriptions apply their own matching rules.
+        String queries accept conjunctions of conditions with `AND` and
+        optional parentheses. `OR` is available only for subscriptions.
       operationId: block_search
       parameters:
         - in: query
@@ -1600,21 +1626,7 @@ components:
                   codespace:
                     type: string
                     example: "ibc"
-            begin_block_events:
-              type: array
-              nullable: true
-              items:
-                type: object
-                properties:
-                  type:
-                    type: string
-                    example: "app"
-                  attributes:
-                    type: array
-                    nullable: false
-                    items:
-                      $ref: "#/components/schemas/Event"
-            end_block_events:
+            finalize_block_events:
               type: array
               nullable: true
               items:

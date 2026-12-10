@@ -1,0 +1,2 @@
+go test fuzz v1
+string("tm.event='Tx' AND (a.x='1' OR b.y='2')")

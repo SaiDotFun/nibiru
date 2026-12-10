@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
+
 	"github.com/cosmos/gogoproto/proto"
 
 	dbm "github.com/cometbft/cometbft-db"
@@ -42,6 +44,8 @@ func NewTxIndex(store dbm.DB) *TxIndex {
 		store: store,
 	}
 }
+
+func (txi *TxIndex) SetLogger(log.Logger) {}
 
 // Get gets transaction from the TxIndex storage and returns it or nil if the
 // transaction is not found.
@@ -159,7 +163,7 @@ func (txi *TxIndex) Index(result *abci.TxResult) error {
 
 func (txi *TxIndex) indexEvents(result *abci.TxResult, hash []byte, store dbm.Batch) error {
 	for _, event := range result.Result.Events {
-		txi.eventSeq = txi.eventSeq + 1
+		txi.eventSeq++
 		// only index events with a non-empty type
 		if len(event.Type) == 0 {
 			continue
@@ -709,14 +713,4 @@ func checkBounds(ranges indexer.QueryRange, v *big.Int) bool {
 	}
 
 	return include
-}
-
-//nolint:unused,deadcode
-func lookForHeight(conditions []query.Condition) (height int64) {
-	for _, c := range conditions {
-		if c.CompositeKey == types.TxHeightKey && c.Op == query.OpEqual {
-			return c.Operand.(int64)
-		}
-	}
-	return 0
 }

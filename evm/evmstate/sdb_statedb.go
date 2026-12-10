@@ -259,8 +259,7 @@ func (s *SDB) Empty(addr gethcommon.Address) bool {
 // GetBalance retrieves the balance from the given address or 0 if object not found
 // This function implements the [vm.StateDB] interface.
 func (s *SDB) GetBalance(addr gethcommon.Address) *uint256.Int {
-	addrBech32 := eth.EthAddrToNibiruAddr(addr)
-	return s.keeper.BK().GetWeiBalance(s.evmTxCtx, addrBech32)
+	return s.keeper.GetWeiBalance(s.evmTxCtx, addr)
 }
 
 // GetNonce returns the nonce of account, 0 if not exists.
@@ -374,7 +373,7 @@ func (s *SDB) AddBalance(
 	if wei.Sign() == 0 {
 		return
 	}
-	addrBech32 := eth.EthAddrToNibiruAddr(addr)
+	addrBech32 := s.keeper.evmBalanceAccount(s.evmTxCtx, addr)
 	s.keeper.BK().AddWei(s.evmTxCtx, addrBech32, wei)
 	return
 }
@@ -391,7 +390,7 @@ func (s *SDB) SubBalance(
 		return
 	}
 
-	addrBech32 := eth.EthAddrToNibiruAddr(addr)
+	addrBech32 := s.keeper.evmBalanceAccount(s.evmTxCtx, addr)
 	err := s.keeper.BK().SubWei(s.evmTxCtx, addrBech32, wei)
 	if err != nil {
 		panic(sdbErrorf("%w", err))

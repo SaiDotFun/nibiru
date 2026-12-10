@@ -206,6 +206,13 @@ func (s *Suite) TestParseBloomFromEvents() {
 				return
 			}
 
+			s.Require().NoError(err)
+			s.Require().Equal(wantBloom, bloom)
+			for i := range events {
+				events[i].Attributes = append(events[i].Attributes, abci.EventAttribute{Key: "mode", Value: "EndBlock"})
+			}
+			bloom, err = jsonrpc.ParseBloomFromEvents(events)
+			s.Require().NoError(err)
 			s.Require().Equal(wantBloom, bloom)
 		})
 	}

@@ -137,16 +137,13 @@ Examples:
 			tokenInput := args[1]
 
 			req := &evm.QueryBalanceRequest{Address: args[0], Token: tokenInput}
-			addrBech32, err := req.Validate()
+			account, err := evmQuery.EthAccount(cmd.Context(), &evm.QueryEthAccountRequest{Address: args[0]})
 			if err != nil {
 				return err
 			}
-
 			resp := QueryEvmBalanceResp{
-				AddrBech32: addrBech32.String(),
-			}
-			if len(addrBech32.Bytes()) == appconst.ADDR_LEN_EOA {
-				resp.AddrEVM = eth.NibiruAddrToEthAddr(addrBech32).Hex()
+				AddrBech32: account.Bech32Address,
+				AddrEVM:    account.EthAddress,
 			}
 
 			strPtr := func(s string) *string { return &s }
@@ -219,16 +216,16 @@ func CmdQueryAccount() *cobra.Command {
 			offline, _ := cmd.Flags().GetBool("offline")
 
 			if offline {
-				addrEth := eth.NibiruAddrToEthAddr(addrBech32)
-				resp := new(evm.QueryEthAccountResponse)
-				resp.EthAddress = addrEth.Hex()
-				resp.Bech32Address = addrBech32.String()
+				resp := &evm.QueryEthAccountResponse{Bech32Address: addrBech32.String()}
+				if len(addrBech32) == appconst.ADDR_LEN_EOA {
+					resp.EthAddress = eth.NibiruAddrToEthAddr(addrBech32).Hex()
+				}
 				return clientCtx.PrintProto(resp)
 			}
 
 			resp, err := queryClient.EthAccount(cmd.Context(), req)
 			if err != nil {
-				return fmt.Errorf("consider using the \"--offline\" flag: %w", err)
+				return fmt.Errorf("query EVM account: %w", err)
 			}
 
 			return clientCtx.PrintProto(resp)

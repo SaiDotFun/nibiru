@@ -7,7 +7,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	types2 "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
@@ -115,7 +114,7 @@ func SignCheckDeliver(
 	}
 
 	// Simulate a sending a transaction and committing a block
-	app.BeginBlock(types2.RequestBeginBlock{Header: header})
+	app.BeginBlock(sdk.RequestBeginBlock{Header: header})
 	gInfo, res, err := app.SimDeliver(txCfg.TxEncoder(), tx)
 
 	if expPass {
@@ -126,7 +125,7 @@ func SignCheckDeliver(
 		require.Nil(t, res)
 	}
 
-	app.EndBlock(types2.RequestEndBlock{})
+	app.EndBlock(sdk.RequestEndBlock{})
 	app.Commit()
 
 	return gInfo, res, err

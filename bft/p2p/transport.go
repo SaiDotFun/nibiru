@@ -8,11 +8,12 @@ import (
 
 	"golang.org/x/net/netutil"
 
+	"github.com/cosmos/gogoproto/proto"
+
 	"github.com/NibiruChain/nibiru/v2/bft/crypto"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/protoio"
 	"github.com/NibiruChain/nibiru/v2/bft/p2p/conn"
-	cmtp2p "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/p2p"
-	"github.com/cosmos/gogoproto/proto"
+	tmp2p "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/p2p"
 )
 
 const (
@@ -215,6 +216,11 @@ func (mt *MultiplexTransport) Dial(
 	c, err := addr.DialTimeout(mt.dialTimeout)
 	if err != nil {
 		return nil, err
+	}
+
+	if mt.mConfig.TestFuzz {
+		// so we have time to do peer handshakes and get set up.
+		c = FuzzConnAfterFromConfig(c, 10*time.Second, mt.mConfig.TestFuzzConfig)
 	}
 
 	// TODO(xla): Evaluate if we should apply filters if we explicitly dial.
@@ -544,7 +550,7 @@ func handshake(
 	var (
 		errc = make(chan error, 2)
 
-		pbpeerNodeInfo cmtp2p.DefaultNodeInfo
+		pbpeerNodeInfo tmp2p.DefaultNodeInfo
 		peerNodeInfo   DefaultNodeInfo
 		ourNodeInfo    = nodeInfo.(DefaultNodeInfo)
 	)

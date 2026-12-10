@@ -4,11 +4,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
 	"github.com/NibiruChain/nibiru/v2/bft/test/loadtime/payload"
 	"github.com/NibiruChain/nibiru/v2/bft/test/loadtime/report"
 	"github.com/NibiruChain/nibiru/v2/bft/types"
-	"github.com/google/uuid"
-	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 type mockBlockStore struct {

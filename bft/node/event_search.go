@@ -6,8 +6,9 @@ import (
 	"fmt"
 	"time"
 
+	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
+	cfg "github.com/NibiruChain/nibiru/v2/bft/config"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
-	tmstate "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/state"
 	sm "github.com/NibiruChain/nibiru/v2/bft/state"
 	"github.com/NibiruChain/nibiru/v2/bft/state/eventsearch"
 	"github.com/NibiruChain/nibiru/v2/bft/store"
@@ -16,7 +17,7 @@ import (
 
 type eventSearchState interface {
 	Load() (sm.State, error)
-	ReadABCIResponses(height int64) (*tmstate.ABCIResponses, error)
+	LoadFinalizeBlockResponse(height int64) (*abci.ResponseFinalizeBlock, error)
 }
 
 type eventSearchBlocks interface {
@@ -26,7 +27,7 @@ type eventSearchBlocks interface {
 
 type eventSearchIndex interface {
 	Coverage() ([]eventsearch.HeightRange, error)
-	IndexBlock(int64, *types.Block, *tmstate.ABCIResponses) error
+	IndexBlock(int64, *types.Block, *abci.ResponseFinalizeBlock) error
 }
 
 // startEventSearch reads committed state off the consensus path. The cursor
@@ -91,10 +92,11 @@ func catchUpEventSearch(ctx context.Context, state eventSearchState, blocks even
 		err := indexEventSearchHeight(state, blocks, index, *next)
 		if err != nil {
 			var missing sm.ErrNoABCIResponsesForHeight
+			var corrupt sm.ErrABCIResponseCorruptedOrSpecChangeForHeight
 			switch {
 			case errors.As(err, &missing):
 				// Missing history stays visible as a gap in coverage.
-			case errors.Is(err, sm.ErrCorruptABCIResponses), errors.Is(err, store.ErrCorruptBlock), errors.Is(err, eventsearch.ErrPositionMismatch):
+			case errors.As(err, &corrupt), errors.Is(err, store.ErrCorruptBlock), errors.Is(err, eventsearch.ErrPositionMismatch):
 				logger.Error("Skipping unreadable event search history", "height", *next, "err", err)
 			default:
 				return err
@@ -106,7 +108,7 @@ func catchUpEventSearch(ctx context.Context, state eventSearchState, blocks even
 }
 
 func indexEventSearchHeight(state eventSearchState, blocks eventSearchBlocks, index eventSearchIndex, height int64) error {
-	responses, err := state.ReadABCIResponses(height)
+	responses, err := state.LoadFinalizeBlockResponse(height)
 	if err != nil {
 		return fmt.Errorf("load block results at height %d: %w", height, err)
 	}
@@ -126,11 +128,14 @@ func (n *Node) prepareEventSearch() (_ eventSearchState, first int64, err error)
 	if n.config.Storage.DiscardABCIResponses {
 		return nil, 0, nil
 	}
-	source, ok := n.stateStore.(sm.BootstrapStore)
+	source, ok := n.stateStore.(interface {
+		eventSearchState
+		FirstRetainedABCIHeight(context.Context) (int64, error)
+	})
 	if !ok {
-		return nil, 0, errors.New("event search requires a bootstrap state store")
+		return nil, 0, errors.New("event search requires access to retained block results")
 	}
-	db, err := n.eventSearchDBProvider(&DBContext{"event_search_v1", n.config})
+	db, err := n.eventSearchDBProvider(&cfg.DBContext{"event_search_v1", n.config})
 	if err != nil {
 		return nil, 0, fmt.Errorf("open event search index: %w", err)
 	}

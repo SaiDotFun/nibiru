@@ -41,6 +41,7 @@ pub trait NibiruProstMsg: prost::Message {
     ///     sender: "nibi1contractaddr".to_string(),
     ///     to_eth_addr: "0x000000000000000000000000000000000000dEaD".to_string(),
     ///     bank_coin: Some(bank_coin),
+    ///     to_wasm_addr: String::new(),
     /// };
     ///
     /// let stargate_msg =
@@ -351,5 +352,28 @@ mod tests {
         let actual: cosmos::bank::v1beta1::QueryBalanceResponse =
             query_stargate_proto(&wrapper, &req).unwrap();
         assert_eq!(actual, expected);
+    }
+}
+
+impl crate::proto::eth::evm::MsgConvertCoinToEvm {
+    /// Builds an EVM payout from a Nibiru Bech32 address. For a Wasm
+    /// recipient, the chain resolves its registered alias before moving funds.
+    pub fn to_nibiru_bech32(
+        sender: String,
+        to_addr: String,
+        bank_coin: crate::proto::cosmos::base::v1beta1::Coin,
+    ) -> crate::errors::NibiruResult<Self> {
+        let payload = crate::address::nibiru_bech32_payload(&to_addr)?;
+        let mut message = Self {
+            sender,
+            bank_coin: Some(bank_coin),
+            ..Self::default()
+        };
+        match payload.len() {
+            20 => message.to_eth_addr = format!("0x{}", hex::encode(payload)),
+            32 => message.to_wasm_addr = to_addr,
+            _ => return Err(crate::errors::NibiruError::InvalidAddressLength),
+        }
+        Ok(message)
     }
 }

@@ -26,6 +26,14 @@ type ObjectEvent struct {
 	Event      map[string]OrderedAttributes `json:"event"`
 }
 
+// Object projects the event into the RPC representation.
+func (e Event) Object() ObjectEvent {
+	return ObjectEvent{
+		Height: e.Height, Phase: e.Phase, TxIndex: e.TxIndex, TxHash: e.TxHash, EventIndex: e.EventIndex,
+		Event: map[string]OrderedAttributes{e.Type: AttributeObject(e.Attributes)},
+	}
+}
+
 // OrderedAttributes preserves the member order of an event attribute object.
 type OrderedAttributes []abci.EventAttribute
 

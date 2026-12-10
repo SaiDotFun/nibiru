@@ -149,8 +149,8 @@ func TestBaseApp_BlockGas(t *testing.T) {
 			_, txBytes, err := createTestTx(txConfig, txBuilder, privs, accNums, accSeqs, ctx.ChainID())
 			require.NoError(t, err)
 
-			bapp.BeginBlock(abci.RequestBeginBlock{Header: tmproto.Header{Height: 1}})
-			rsp := bapp.DeliverTx(abci.RequestDeliverTx{Tx: txBytes})
+			bapp.BeginBlock(sdk.RequestBeginBlock{Header: tmproto.Header{Height: 1}})
+			rsp := bapp.DeliverTx(sdk.RequestDeliverTx{Tx: txBytes})
 
 			// check result
 			ctx = bapp.GetContextForDeliverTx(txBytes)

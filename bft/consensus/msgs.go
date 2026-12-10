@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/cosmos/gogoproto/proto"
+
 	cstypes "github.com/NibiruChain/nibiru/v2/bft/consensus/types"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/bits"
 	cmtmath "github.com/NibiruChain/nibiru/v2/bft/libs/math"
@@ -11,7 +13,6 @@ import (
 	cmtcons "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/consensus"
 	cmtproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 	"github.com/NibiruChain/nibiru/v2/bft/types"
-	"github.com/cosmos/gogoproto/proto"
 )
 
 // MsgToProto takes a consensus message type and returns the proto defined consensus message.
@@ -181,6 +182,8 @@ func MsgFromProto(p proto.Message) (Message, error) {
 			Part:   parts,
 		}
 	case *cmtcons.Vote:
+		// Vote validation will be handled in the vote message ValidateBasic
+		// call below.
 		vote, err := types.VoteFromProto(msg.Vote)
 		if err != nil {
 			return nil, fmt.Errorf("vote msg to proto error: %w", err)

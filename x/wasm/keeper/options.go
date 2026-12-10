@@ -6,6 +6,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
+	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 
 	"github.com/NibiruChain/nibiru/v2/x/wasm/types"
@@ -22,6 +23,13 @@ type postOptsFn func(*Keeper)
 
 func (f postOptsFn) apply(keeper *Keeper) {
 	f(keeper)
+}
+
+// WithWasm20AliasRegistration installs the callback that records a new contract
+// in the alias registry. It runs after the contract is stored so the EVM keeper
+// can verify that the contract exists, and before instantiate submessages run.
+func WithWasm20AliasRegistration(register func(sdk.Context, sdk.AccAddress) error) Option {
+	return optsFn(func(k *Keeper) { k.registerWasm20Alias = register })
 }
 
 // WithWasmEngine is an optional constructor parameter to replace the default wasmVM engine with the

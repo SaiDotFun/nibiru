@@ -67,3 +67,24 @@ def test_archive_paths_are_not_extracted(tmp_path: Path):
     extract_verified_binary(archive, manifest, output)
     assert output.read_bytes() == b"test"
     assert {p.name for p in tmp_path.iterdir()} == {"release.tar.gz", "checksums.txt", "safe-nibid"}
+
+
+def test_abci2_search_requires_exact_event_and_coverage():
+    from abci2 import Fixture, verify_search
+
+    fixture = Fixture(8, "ABCD", "wasm", "_contract_address", "nibi1fixture")
+    raw = {"total_count": "1", "txs": [{"hash": "ABCD", "height": "8", "tx_result": {"code": 0}}]}
+    tx = {"hash": "ABCD", "height": 8, "code": 0}
+    event = {
+        "height": 8, "phase": "TX", "type": "wasm", "txHash": "ABCD",
+        "attributes": {"_contract_address": "nibi1fixture", "action": "reflect"},
+    }
+    graphql = {"txs": [tx], "txsTotalCount": 1, "events": [event], "eventsRange": [{"minHeight": 7, "maxHeight": 8}]}
+
+    assert verify_search(raw, graphql, fixture) == ([], {"tx": tx, "events": [event]})
+    with pytest.raises(ValueError, match="has not indexed height 8"):
+        verify_search(raw, graphql | {"eventsRange": [{"minHeight": 1, "maxHeight": 7}]}, fixture)
+    with pytest.raises(ValueError, match="Wrong event payload"):
+        verify_search(raw, graphql | {"events": [event | {"attributes": {"_contract_address": "nibi1other"}}]}, fixture)
+    with pytest.raises(ValueError, match="Missing GraphQL events"):
+        verify_search(raw, graphql | {"events": [event | {"txHash": "DCBA"}]}, fixture)

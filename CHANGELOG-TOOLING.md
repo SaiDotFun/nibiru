@@ -19,6 +19,15 @@ patches from `release/v2.23`, independently of coordinated chain releases.
 
 ### Event Search
 
+- [#3013](https://github.com/SaiDotFun/nibiru/pull/3013) adds OR and
+  parentheses to WebSocket `subscribe` queries, and a `filter` param. Its
+  `any` list takes event selectors with the `event_search` `type`, `phases`,
+  and `attributes` fields; each selector needs a `type`, and height bounds
+  are rejected. A separate `blocks: true` adds a tick per block with height
+  and time. A flat `event_search` filter at the top level selects nothing.
+  A filter frame carries only the matching events. `tx_search`, `block_search`, and SDK event
+  queries refuse OR. `nibiru query search --gql 'subscription { ... }'`
+  streams the frames as JSON lines.
 - [#2976](https://github.com/SaiDotFun/nibiru/pull/2976) starts event search on
   nodes that keep ABCI responses. Existing node configuration files can stay
   as they are. The event index builds in the background and uses separate

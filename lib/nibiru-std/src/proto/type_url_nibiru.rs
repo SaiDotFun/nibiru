@@ -418,6 +418,26 @@ impl Name for eth::evm::MsgConvertCoinToEvm {
     const PACKAGE: &'static str = PACKAGE_EVM;
 }
 
+impl Name for eth::evm::MsgConvertEvmToCoin {
+    const NAME: &'static str = "MsgConvertEvmToCoin";
+    const PACKAGE: &'static str = PACKAGE_EVM;
+}
+
+impl Name for eth::evm::MsgRegisterWasm20Alias {
+    const NAME: &'static str = "MsgRegisterWasm20Alias";
+    const PACKAGE: &'static str = PACKAGE_EVM;
+}
+
+impl Name for eth::evm::MsgWasm20TransferErc20 {
+    const NAME: &'static str = "MsgWasm20TransferERC20";
+    const PACKAGE: &'static str = PACKAGE_EVM;
+}
+
+impl Name for eth::evm::MsgWasm20ApproveErc20 {
+    const NAME: &'static str = "MsgWasm20ApproveERC20";
+    const PACKAGE: &'static str = PACKAGE_EVM;
+}
+
 #[cfg(test)]
 pub mod tests {
 

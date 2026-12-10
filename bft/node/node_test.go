@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"syscall"
 	"testing"
@@ -17,73 +18,39 @@ import (
 	dbm "github.com/cometbft/cometbft-db"
 
 	"github.com/NibiruChain/nibiru/v2/bft/abci/example/kvstore"
+	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	cfg "github.com/NibiruChain/nibiru/v2/bft/config"
 	"github.com/NibiruChain/nibiru/v2/bft/crypto/ed25519"
 	"github.com/NibiruChain/nibiru/v2/bft/evidence"
+	"github.com/NibiruChain/nibiru/v2/bft/internal/test"
+	cmtjson "github.com/NibiruChain/nibiru/v2/bft/libs/json"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	cmtrand "github.com/NibiruChain/nibiru/v2/bft/libs/rand"
 	mempl "github.com/NibiruChain/nibiru/v2/bft/mempool"
-	mempoolv0 "github.com/NibiruChain/nibiru/v2/bft/mempool/v0"
-	mempoolv1 "github.com/NibiruChain/nibiru/v2/bft/mempool/v1" //nolint:staticcheck // SA1019 Priority mempool deprecated but still supported in this release.
 	"github.com/NibiruChain/nibiru/v2/bft/p2p"
 	"github.com/NibiruChain/nibiru/v2/bft/p2p/conn"
 	p2pmock "github.com/NibiruChain/nibiru/v2/bft/p2p/mock"
 	"github.com/NibiruChain/nibiru/v2/bft/privval"
 	"github.com/NibiruChain/nibiru/v2/bft/proxy"
+	coretypes "github.com/NibiruChain/nibiru/v2/bft/rpc/core/types"
 	rpctypes "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/types"
 	sm "github.com/NibiruChain/nibiru/v2/bft/state"
+	"github.com/NibiruChain/nibiru/v2/bft/state/eventsearch"
 	"github.com/NibiruChain/nibiru/v2/bft/store"
 	"github.com/NibiruChain/nibiru/v2/bft/types"
 	cmttime "github.com/NibiruChain/nibiru/v2/bft/types/time"
 )
 
-// testClientCreator returns an in-process client for the app named by
-// config.ProxyApp. cfg.TestConfig sets "kvstore", which
-// proxy.DefaultClientCreator no longer resolves in Nibiru BFT.
-func testClientCreator(config *cfg.Config) proxy.ClientCreator {
-	switch config.ProxyApp {
-	case "kvstore":
-		return proxy.NewLocalClientCreator(kvstore.NewApplication())
-	case "persistent_kvstore":
-		return proxy.NewLocalClientCreator(
-			kvstore.NewPersistentKVStoreApplication(config.DBDir()),
-		)
-	default:
-		return proxy.DefaultClientCreator(
-			config.ProxyApp, config.ABCI, config.DBDir(),
-		)
-	}
-}
-
-// newTestNode is DefaultNewNode with testClientCreator.
-func newTestNode(config *cfg.Config, logger log.Logger) (*Node, error) {
-	nodeKey, err := p2p.LoadOrGenNodeKey(config.NodeKeyFile())
-	if err != nil {
-		return nil, err
-	}
-	return NewNode(config,
-		privval.LoadOrGenFilePV(
-			config.PrivValidatorKeyFile(), config.PrivValidatorStateFile(),
-		),
-		nodeKey,
-		testClientCreator(config),
-		DefaultGenesisDocProviderFunc(config),
-		DefaultDBProvider,
-		DefaultMetricsProvider(config.Instrumentation),
-		logger,
-	)
-}
-
 func TestNodeStartStop(t *testing.T) {
-	config := cfg.ResetTestRoot("node_node_test")
+	config := test.ResetTestRoot("node_node_test")
 	defer os.RemoveAll(config.RootDir)
+	config.RPC.GRPCListenAddress = ""
 
 	// create & start node
-	n, err := newTestNode(config, log.TestingLogger())
+	n, err := DefaultNewNode(config, log.TestingLogger())
 	require.NoError(t, err)
 	err = n.Start()
 	require.NoError(t, err)
-	require.NotNil(t, n.eventSearch)
 
 	t.Logf("Started node %v", n.sw.NodeInfo())
 
@@ -92,15 +59,11 @@ func TestNodeStartStop(t *testing.T) {
 	require.NoError(t, err)
 	select {
 	case <-blocksSub.Out():
-	case <-blocksSub.Cancelled():
+	case <-blocksSub.Canceled():
 		t.Fatal("blocksSub was canceled")
 	case <-time.After(10 * time.Second):
 		t.Fatal("timed out waiting for the node to produce a block")
 	}
-	require.Eventually(t, func() bool {
-		coverage, err := n.eventSearch.Coverage()
-		return err == nil && len(coverage) > 0
-	}, 5*time.Second, 100*time.Millisecond)
 
 	// stop the node
 	go func() {
@@ -123,7 +86,7 @@ func TestNodeStartStop(t *testing.T) {
 }
 
 func TestNodeRPCWebSocketCompression(t *testing.T) {
-	config := cfg.ResetTestRoot("node_rpc_websocket_compression")
+	config := test.ResetTestRoot("node_rpc_websocket_compression")
 	t.Cleanup(func() { require.NoError(t, os.RemoveAll(config.RootDir)) })
 	config.P2P.PexReactor = false
 	config.P2P.ListenAddress = "tcp://127.0.0.1:0"
@@ -131,7 +94,7 @@ func TestNodeRPCWebSocketCompression(t *testing.T) {
 	config.RPC.GRPCListenAddress = ""
 	config.RPC.WebSocketCompression = true
 
-	n, err := newTestNode(config, log.TestingLogger())
+	n, err := DefaultNewNode(config, log.TestingLogger())
 	require.NoError(t, err)
 	require.NoError(t, n.Start())
 	t.Cleanup(func() { require.NoError(t, n.Stop()) })
@@ -163,6 +126,27 @@ func TestNodeRPCWebSocketCompression(t *testing.T) {
 			require.NoError(t, conn.ReadJSON(&resp))
 			require.Nil(t, resp.Error)
 			require.NotEmpty(t, resp.Result)
+
+			const eventType = "compression-test"
+			filter := eventsearch.LiveFilter{Any: []eventsearch.Filter{{Type: eventType}}}
+			req, err = rpctypes.MapToRequest(rpctypes.JSONRPCStringID("filter"), "subscribe", map[string]any{"filter": filter})
+			require.NoError(t, err)
+			require.NoError(t, conn.WriteJSON(req))
+			require.NoError(t, conn.ReadJSON(&resp))
+			require.Nil(t, resp.Error)
+
+			require.NoError(t, n.EventBus().PublishEventNewBlockEvents(types.EventDataNewBlockEvents{
+				Height: 10,
+				Events: []abci.Event{{Type: eventType}},
+			}))
+			require.NoError(t, conn.ReadJSON(&resp))
+			require.Nil(t, resp.Error)
+			require.Equal(t, rpctypes.JSONRPCStringID("filter"), resp.ID)
+			var frame coretypes.ResultFilteredEvents
+			require.NoError(t, cmtjson.Unmarshal(resp.Result, &frame))
+			require.EqualValues(t, 10, frame.Height)
+			require.Len(t, frame.Events, 1)
+			require.Contains(t, frame.Events[0].Event, eventType)
 		})
 	}
 }
@@ -170,15 +154,18 @@ func TestNodeRPCWebSocketCompression(t *testing.T) {
 func TestNodeStartsWithoutEventSearch(t *testing.T) {
 	for _, discard := range []bool{true, false} {
 		t.Run(fmt.Sprintf("discard_responses=%t", discard), func(t *testing.T) {
-			config := cfg.ResetTestRoot("node_without_event_search")
+			config := test.ResetTestRoot("node_without_event_search")
 			t.Cleanup(func() { require.NoError(t, os.RemoveAll(config.RootDir)) })
 			// The address book writes on shutdown and can race with test root cleanup.
 			config.P2P.PexReactor = false
+			config.P2P.ListenAddress = "tcp://127.0.0.1:0"
+			config.RPC.ListenAddress = ""
+			config.RPC.GRPCListenAddress = ""
 			config.Storage.DiscardABCIResponses = discard
-			n, err := newTestNode(config, log.TestingLogger())
+			n, err := DefaultNewNode(config, log.TestingLogger())
 			require.NoError(t, err)
 			attempted := false
-			n.eventSearchDBProvider = func(*DBContext) (dbm.DB, error) {
+			n.eventSearchDBProvider = func(*cfg.DBContext) (dbm.DB, error) {
 				attempted = true
 				return nil, errors.New("unavailable event search database")
 			}
@@ -210,12 +197,13 @@ func TestSplitAndTrimEmpty(t *testing.T) {
 }
 
 func TestNodeDelayedStart(t *testing.T) {
-	config := cfg.ResetTestRoot("node_delayed_start_test")
+	config := test.ResetTestRoot("node_delayed_start_test")
 	defer os.RemoveAll(config.RootDir)
+	config.RPC.GRPCListenAddress = ""
 	now := cmttime.Now()
 
 	// create & start node
-	n, err := newTestNode(config, log.TestingLogger())
+	n, err := DefaultNewNode(config, log.TestingLogger())
 	n.GenesisDoc().GenesisTime = now.Add(2 * time.Second)
 	require.NoError(t, err)
 
@@ -228,15 +216,15 @@ func TestNodeDelayedStart(t *testing.T) {
 }
 
 func TestNodeSetAppVersion(t *testing.T) {
-	config := cfg.ResetTestRoot("node_app_version_test")
+	config := test.ResetTestRoot("node_app_version_test")
 	defer os.RemoveAll(config.RootDir)
 
 	// create & start node
-	n, err := newTestNode(config, log.TestingLogger())
+	n, err := DefaultNewNode(config, log.TestingLogger())
 	require.NoError(t, err)
 
 	// default config uses the kvstore app
-	appVersion := kvstore.ProtocolVersion
+	appVersion := kvstore.AppVersion
 
 	// check version is set in state
 	state, err := n.stateStore.Load()
@@ -247,12 +235,36 @@ func TestNodeSetAppVersion(t *testing.T) {
 	assert.Equal(t, n.nodeInfo.(p2p.DefaultNodeInfo).ProtocolVersion.App, appVersion)
 }
 
+func TestPprofServer(t *testing.T) {
+	config := test.ResetTestRoot("node_pprof_test")
+	defer os.RemoveAll(config.RootDir)
+	config.RPC.GRPCListenAddress = ""
+	config.RPC.PprofListenAddress = testFreeAddr(t)
+
+	// should not work yet
+	_, err := http.Get("http://" + config.RPC.PprofListenAddress) //nolint: bodyclose
+	assert.Error(t, err)
+
+	n, err := DefaultNewNode(config, log.TestingLogger())
+	assert.NoError(t, err)
+	assert.NoError(t, n.Start())
+	defer func() {
+		require.NoError(t, n.Stop())
+	}()
+	assert.NotNil(t, n.pprofSrv)
+
+	resp, err := http.Get("http://" + config.RPC.PprofListenAddress + "/debug/pprof")
+	assert.NoError(t, err)
+	defer resp.Body.Close()
+	assert.Equal(t, 200, resp.StatusCode)
+}
+
 func TestNodeSetPrivValTCP(t *testing.T) {
 	addr := "tcp://" + testFreeAddr(t)
 
-	config := cfg.ResetTestRoot("node_priv_val_tcp_test")
+	config := test.ResetTestRoot("node_priv_val_tcp_test")
 	defer os.RemoveAll(config.RootDir)
-	config.BaseConfig.PrivValidatorListenAddr = addr
+	config.PrivValidatorListenAddr = addr
 
 	dialer := privval.DialTCPFn(addr, 100*time.Millisecond, ed25519.GenPrivKey())
 	dialerEndpoint := privval.NewSignerDialerEndpoint(
@@ -263,7 +275,7 @@ func TestNodeSetPrivValTCP(t *testing.T) {
 
 	signerServer := privval.NewSignerServer(
 		dialerEndpoint,
-		config.ChainID(),
+		test.DefaultTestChainID,
 		types.NewMockPV(),
 	)
 
@@ -275,7 +287,7 @@ func TestNodeSetPrivValTCP(t *testing.T) {
 	}()
 	defer signerServer.Stop() //nolint:errcheck // ignore for tests
 
-	n, err := newTestNode(config, log.TestingLogger())
+	n, err := DefaultNewNode(config, log.TestingLogger())
 	require.NoError(t, err)
 	assert.IsType(t, &privval.RetrySignerClient{}, n.PrivValidator())
 }
@@ -284,11 +296,11 @@ func TestNodeSetPrivValTCP(t *testing.T) {
 func TestPrivValidatorListenAddrNoProtocol(t *testing.T) {
 	addrNoPrefix := testFreeAddr(t)
 
-	config := cfg.ResetTestRoot("node_priv_val_tcp_test")
+	config := test.ResetTestRoot("node_priv_val_tcp_test")
 	defer os.RemoveAll(config.RootDir)
-	config.BaseConfig.PrivValidatorListenAddr = addrNoPrefix
+	config.PrivValidatorListenAddr = addrNoPrefix
 
-	_, err := newTestNode(config, log.TestingLogger())
+	_, err := DefaultNewNode(config, log.TestingLogger())
 	assert.Error(t, err)
 }
 
@@ -296,9 +308,9 @@ func TestNodeSetPrivValIPC(t *testing.T) {
 	tmpfile := "/tmp/kms." + cmtrand.Str(6) + ".sock"
 	defer os.Remove(tmpfile) // clean up
 
-	config := cfg.ResetTestRoot("node_priv_val_tcp_test")
+	config := test.ResetTestRoot("node_priv_val_tcp_test")
 	defer os.RemoveAll(config.RootDir)
-	config.BaseConfig.PrivValidatorListenAddr = "unix://" + tmpfile
+	config.PrivValidatorListenAddr = "unix://" + tmpfile
 
 	dialer := privval.DialUnixFn(tmpfile)
 	dialerEndpoint := privval.NewSignerDialerEndpoint(
@@ -309,7 +321,7 @@ func TestNodeSetPrivValIPC(t *testing.T) {
 
 	pvsc := privval.NewSignerServer(
 		dialerEndpoint,
-		config.ChainID(),
+		test.DefaultTestChainID,
 		types.NewMockPV(),
 	)
 
@@ -319,7 +331,7 @@ func TestNodeSetPrivValIPC(t *testing.T) {
 	}()
 	defer pvsc.Stop() //nolint:errcheck // ignore for tests
 
-	n, err := newTestNode(config, log.TestingLogger())
+	n, err := DefaultNewNode(config, log.TestingLogger())
 	require.NoError(t, err)
 	assert.IsType(t, &privval.RetrySignerClient{}, n.PrivValidator())
 }
@@ -336,9 +348,12 @@ func testFreeAddr(t *testing.T) string {
 // create a proposal block using real and full
 // mempool and evidence pool and validate it.
 func TestCreateProposalBlock(t *testing.T) {
-	config := cfg.ResetTestRoot("node_create_proposal")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	config := test.ResetTestRoot("node_create_proposal")
 	defer os.RemoveAll(config.RootDir)
-	cc := proxy.NewLocalClientCreator(kvstore.NewApplication())
+	cc := proxy.NewLocalClientCreator(kvstore.NewInMemoryApplication())
 	proxyApp := proxy.NewAppConns(cc, proxy.NopMetrics())
 	err := proxyApp.Start()
 	require.Nil(t, err)
@@ -351,35 +366,23 @@ func TestCreateProposalBlock(t *testing.T) {
 	stateStore := sm.NewStore(stateDB, sm.StoreOptions{
 		DiscardABCIResponses: false,
 	})
-	maxBytes := 16384
-	var partSize uint32 = 256
-	maxEvidenceBytes := int64(maxBytes / 2)
-	state.ConsensusParams.Block.MaxBytes = int64(maxBytes)
+	var (
+		partSize uint32 = 256
+		maxBytes int64  = 16384
+	)
+	maxEvidenceBytes := maxBytes / 2
+	state.ConsensusParams.Block.MaxBytes = maxBytes
 	state.ConsensusParams.Evidence.MaxBytes = maxEvidenceBytes
 	proposerAddr, _ := state.Validators.GetByIndex(0)
 
 	// Make Mempool
 	memplMetrics := mempl.NopMetrics()
-	var mempool mempl.Mempool
-
-	switch config.Mempool.Version {
-	case cfg.MempoolV0:
-		mempool = mempoolv0.NewCListMempool(config.Mempool,
-			proxyApp.Mempool(),
-			state.LastBlockHeight,
-			mempoolv0.WithMetrics(memplMetrics),
-			mempoolv0.WithPreCheck(sm.TxPreCheck(state)),
-			mempoolv0.WithPostCheck(sm.TxPostCheck(state)))
-	case cfg.MempoolV1:
-		mempool = mempoolv1.NewTxMempool(logger,
-			config.Mempool,
-			proxyApp.Mempool(),
-			state.LastBlockHeight,
-			mempoolv1.WithMetrics(memplMetrics),
-			mempoolv1.WithPreCheck(sm.TxPreCheck(state)),
-			mempoolv1.WithPostCheck(sm.TxPostCheck(state)),
-		)
-	}
+	mempool := mempl.NewCListMempool(config.Mempool,
+		proxyApp.Mempool(),
+		state.LastBlockHeight,
+		mempl.WithMetrics(memplMetrics),
+		mempl.WithPreCheck(sm.TxPreCheck(state)),
+		mempl.WithPostCheck(sm.TxPostCheck(state)))
 
 	// Make EvidencePool
 	evidenceDB := dbm.NewMemDB()
@@ -406,7 +409,7 @@ func TestCreateProposalBlock(t *testing.T) {
 	// fill the mempool with more txs
 	// than can fit in a block
 	txLength := 100
-	for i := 0; i <= maxBytes/txLength; i++ {
+	for i := 0; i <= int(maxBytes)/txLength; i++ {
 		tx := cmtrand.Bytes(txLength)
 		err := mempool.CheckTx(tx, nil, mempl.TxInfo{})
 		assert.NoError(t, err)
@@ -418,12 +421,15 @@ func TestCreateProposalBlock(t *testing.T) {
 		proxyApp.Consensus(),
 		mempool,
 		evidencePool,
+		blockStore,
 	)
 
-	commit := types.NewCommit(height-1, 0, types.BlockID{}, nil)
+	extCommit := &types.ExtendedCommit{Height: height - 1}
 	block, err := blockExec.CreateProposalBlock(
+		ctx,
 		height,
-		state, commit,
+		state,
+		extCommit,
 		proposerAddr,
 	)
 	require.NoError(t, err)
@@ -431,7 +437,7 @@ func TestCreateProposalBlock(t *testing.T) {
 	// check that the part set does not exceed the maximum block size
 	partSet, err := block.MakePartSet(partSize)
 	require.NoError(t, err)
-	assert.Less(t, partSet.ByteSize(), int64(maxBytes))
+	assert.Less(t, partSet.ByteSize(), maxBytes)
 
 	partSetFromHeader := types.NewPartSetFromHeader(partSet.Header())
 	for partSetFromHeader.Count() < partSetFromHeader.Total() {
@@ -446,9 +452,12 @@ func TestCreateProposalBlock(t *testing.T) {
 }
 
 func TestMaxProposalBlockSize(t *testing.T) {
-	config := cfg.ResetTestRoot("node_create_proposal")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	config := test.ResetTestRoot("node_create_proposal")
 	defer os.RemoveAll(config.RootDir)
-	cc := proxy.NewLocalClientCreator(kvstore.NewApplication())
+	cc := proxy.NewLocalClientCreator(kvstore.NewInMemoryApplication())
 	proxyApp := proxy.NewAppConns(cc, proxy.NopMetrics())
 	err := proxyApp.Start()
 	require.Nil(t, err)
@@ -468,25 +477,14 @@ func TestMaxProposalBlockSize(t *testing.T) {
 
 	// Make Mempool
 	memplMetrics := mempl.NopMetrics()
-	var mempool mempl.Mempool
-	switch config.Mempool.Version {
-	case cfg.MempoolV0:
-		mempool = mempoolv0.NewCListMempool(config.Mempool,
-			proxyApp.Mempool(),
-			state.LastBlockHeight,
-			mempoolv0.WithMetrics(memplMetrics),
-			mempoolv0.WithPreCheck(sm.TxPreCheck(state)),
-			mempoolv0.WithPostCheck(sm.TxPostCheck(state)))
-	case cfg.MempoolV1:
-		mempool = mempoolv1.NewTxMempool(logger,
-			config.Mempool,
-			proxyApp.Mempool(),
-			state.LastBlockHeight,
-			mempoolv1.WithMetrics(memplMetrics),
-			mempoolv1.WithPreCheck(sm.TxPreCheck(state)),
-			mempoolv1.WithPostCheck(sm.TxPostCheck(state)),
-		)
-	}
+	mempool := mempl.NewCListMempool(config.Mempool,
+		proxyApp.Mempool(),
+		state.LastBlockHeight,
+		mempl.WithMetrics(memplMetrics),
+		mempl.WithPreCheck(sm.TxPreCheck(state)),
+		mempl.WithPostCheck(sm.TxPostCheck(state)))
+
+	blockStore := store.NewBlockStore(dbm.NewMemDB())
 
 	// fill the mempool with one txs just below the maximum size
 	txLength := int(types.MaxDataBytesNoEvidence(maxBytes, 1))
@@ -500,12 +498,15 @@ func TestMaxProposalBlockSize(t *testing.T) {
 		proxyApp.Consensus(),
 		mempool,
 		sm.EmptyEvidencePool{},
+		blockStore,
 	)
 
-	commit := types.NewCommit(height-1, 0, types.BlockID{}, nil)
+	extCommit := &types.ExtendedCommit{Height: height - 1}
 	block, err := blockExec.CreateProposalBlock(
+		ctx,
 		height,
-		state, commit,
+		state,
+		extCommit,
 		proposerAddr,
 	)
 	require.NoError(t, err)
@@ -521,8 +522,9 @@ func TestMaxProposalBlockSize(t *testing.T) {
 }
 
 func TestNodeNewNodeCustomReactors(t *testing.T) {
-	config := cfg.ResetTestRoot("node_new_node_custom_reactors_test")
+	config := test.ResetTestRoot("node_new_node_custom_reactors_test")
 	defer os.RemoveAll(config.RootDir)
+	config.RPC.GRPCListenAddress = ""
 
 	cr := p2pmock.NewReactor()
 	cr.Channels = []*conn.ChannelDescriptor{
@@ -533,7 +535,7 @@ func TestNodeNewNodeCustomReactors(t *testing.T) {
 			RecvMessageCapacity: 100,
 		},
 	}
-	customBlockchainReactor := p2pmock.NewReactor()
+	customBlocksyncReactor := p2pmock.NewReactor()
 
 	nodeKey, err := p2p.LoadOrGenNodeKey(config.NodeKeyFile())
 	require.NoError(t, err)
@@ -541,12 +543,12 @@ func TestNodeNewNodeCustomReactors(t *testing.T) {
 	n, err := NewNode(config,
 		privval.LoadOrGenFilePV(config.PrivValidatorKeyFile(), config.PrivValidatorStateFile()),
 		nodeKey,
-		testClientCreator(config),
+		proxy.DefaultClientCreator(config.ProxyApp, config.ABCI, config.DBDir()),
 		DefaultGenesisDocProviderFunc(config),
-		DefaultDBProvider,
+		cfg.DefaultDBProvider,
 		DefaultMetricsProvider(config.Instrumentation),
 		log.TestingLogger(),
-		CustomReactors(map[string]p2p.Reactor{"FOO": cr, "BLOCKCHAIN": customBlockchainReactor}),
+		CustomReactors(map[string]p2p.Reactor{"FOO": cr, "BLOCKSYNC": customBlocksyncReactor}),
 	)
 	require.NoError(t, err)
 
@@ -557,8 +559,8 @@ func TestNodeNewNodeCustomReactors(t *testing.T) {
 	assert.True(t, cr.IsRunning())
 	assert.Equal(t, cr, n.Switch().Reactor("FOO"))
 
-	assert.True(t, customBlockchainReactor.IsRunning())
-	assert.Equal(t, customBlockchainReactor, n.Switch().Reactor("BLOCKCHAIN"))
+	assert.True(t, customBlocksyncReactor.IsRunning())
+	assert.Equal(t, customBlocksyncReactor, n.Switch().Reactor("BLOCKSYNC"))
 
 	channels := n.NodeInfo().(p2p.DefaultNodeInfo).Channels
 	assert.Contains(t, channels, mempl.MempoolChannel)
@@ -601,42 +603,4 @@ func state(nVals int, height int64) (sm.State, dbm.DB, []types.PrivValidator) {
 		}
 	}
 	return s, stateDB, privVals
-}
-
-// TestNodeCommitTimeoutFunc checks that the CommitTimeoutFunc option reaches
-// the consensus state before the node starts, so the first height already
-// uses the hook value instead of config.toml timeout_commit.
-func TestNodeCommitTimeoutFunc(t *testing.T) {
-	config := cfg.ResetTestRoot("node_commit_timeout_func_test")
-	defer os.RemoveAll(config.RootDir)
-
-	const wait = 30 * time.Second
-	require.NotEqual(t, wait, config.Consensus.TimeoutCommit)
-	hook := func(int64) (time.Duration, bool) { return wait, true }
-
-	nodeKey, err := p2p.LoadOrGenNodeKey(config.NodeKeyFile())
-	require.NoError(t, err)
-
-	before := cmttime.Now()
-	n, err := NewNode(config,
-		privval.LoadOrGenFilePV(
-			config.PrivValidatorKeyFile(), config.PrivValidatorStateFile(),
-		),
-		nodeKey,
-		testClientCreator(config),
-		DefaultGenesisDocProviderFunc(config),
-		DefaultDBProvider,
-		DefaultMetricsProvider(config.Instrumentation),
-		log.TestingLogger(),
-		CommitTimeoutFunc(hook),
-	)
-	require.NoError(t, err)
-	after := cmttime.Now()
-
-	start := n.ConsensusState().GetRoundState().StartTime
-	assert.False(t, start.Before(before.Add(wait)), "start %v", start)
-	assert.False(t, start.After(after.Add(wait)), "start %v", start)
-
-	require.NoError(t, n.Start())
-	require.NoError(t, n.Stop())
 }

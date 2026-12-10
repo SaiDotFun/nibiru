@@ -547,6 +547,7 @@ func (m *MsgCreateFunToken) GetAllowZeroDecimals() bool {
 	return false
 }
 
+// MsgCreateFunTokenResponse contains the created mapping.
 type MsgCreateFunTokenResponse struct {
 	// Fungible token mapping corresponding to ERC20 tokens.
 	FuntokenMapping FunToken `protobuf:"bytes,1,opt,name=funtoken_mapping,json=funtokenMapping,proto3" json:"funtoken_mapping"`
@@ -600,6 +601,8 @@ type MsgConvertCoinToEvm struct {
 	Sender string `protobuf:"bytes,2,opt,name=sender,proto3" json:"sender,omitempty"`
 	// Bank Coin to get converted to ERC20
 	BankCoin types1.Coin `protobuf:"bytes,3,opt,name=bank_coin,json=bankCoin,proto3" json:"bank_coin" yaml:"bank_coin"`
+	// The registered Wasm recipient. Supply this field or to_eth_addr.
+	ToWasmAddr string `protobuf:"bytes,4,opt,name=to_wasm_addr,json=toWasmAddr,proto3" json:"to_wasm_addr,omitempty"`
 }
 
 func (m *MsgConvertCoinToEvm) Reset()         { *m = MsgConvertCoinToEvm{} }
@@ -649,6 +652,14 @@ func (m *MsgConvertCoinToEvm) GetBankCoin() types1.Coin {
 	return types1.Coin{}
 }
 
+func (m *MsgConvertCoinToEvm) GetToWasmAddr() string {
+	if m != nil {
+		return m.ToWasmAddr
+	}
+	return ""
+}
+
+// MsgConvertCoinToEvmResponse confirms the conversion to ERC-20.
 type MsgConvertCoinToEvmResponse struct {
 }
 
@@ -697,13 +708,6 @@ type MsgConvertEvmToCoin struct {
 	Amount cosmossdk_io_math.Int `protobuf:"bytes,3,opt,name=amount,proto3,customtype=cosmossdk.io/math.Int" json:"amount"`
 	// Recipient address for the bank coins in Ethereum hexadecimal or
 	// nibi-prefixed Bech32 format.
-	//
-	// Currently, accounts corresponding to Wasm contracts cannot hold ERC20
-	// tokens because the function that maps between Bech32 and Eth hex addresses
-	// is not bijective for these types of accounts.
-	//
-	// See [bug(evm): nibid q evm account is not symmetric for wasm
-	// addresses](https://github.com/NibiruChain/nibiru/issues/2138)
 	ToAddr string `protobuf:"bytes,4,opt,name=to_addr,json=toAddr,proto3" json:"to_addr,omitempty"`
 }
 
@@ -754,6 +758,7 @@ func (m *MsgConvertEvmToCoin) GetToAddr() string {
 	return ""
 }
 
+// MsgConvertEvmToCoinResponse confirms the conversion to bank coins.
 type MsgConvertEvmToCoinResponse struct {
 }
 
@@ -790,6 +795,316 @@ func (m *MsgConvertEvmToCoinResponse) XXX_DiscardUnknown() {
 
 var xxx_messageInfo_MsgConvertEvmToCoinResponse proto.InternalMessageInfo
 
+// MsgRegisterWasm20Alias requests a binding for a deployed Wasm contract.
+type MsgRegisterWasm20Alias struct {
+	Sender   string `protobuf:"bytes,1,opt,name=sender,proto3" json:"sender,omitempty"`
+	WasmAddr string `protobuf:"bytes,2,opt,name=wasm_addr,json=wasmAddr,proto3" json:"wasm_addr,omitempty"`
+}
+
+func (m *MsgRegisterWasm20Alias) Reset()         { *m = MsgRegisterWasm20Alias{} }
+func (m *MsgRegisterWasm20Alias) String() string { return proto.CompactTextString(m) }
+func (*MsgRegisterWasm20Alias) ProtoMessage()    {}
+func (*MsgRegisterWasm20Alias) Descriptor() ([]byte, []int) {
+	return fileDescriptor_82a0bfe4f0bab953, []int{14}
+}
+func (m *MsgRegisterWasm20Alias) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *MsgRegisterWasm20Alias) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_MsgRegisterWasm20Alias.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *MsgRegisterWasm20Alias) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_MsgRegisterWasm20Alias.Merge(m, src)
+}
+func (m *MsgRegisterWasm20Alias) XXX_Size() int {
+	return m.Size()
+}
+func (m *MsgRegisterWasm20Alias) XXX_DiscardUnknown() {
+	xxx_messageInfo_MsgRegisterWasm20Alias.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_MsgRegisterWasm20Alias proto.InternalMessageInfo
+
+func (m *MsgRegisterWasm20Alias) GetSender() string {
+	if m != nil {
+		return m.Sender
+	}
+	return ""
+}
+
+func (m *MsgRegisterWasm20Alias) GetWasmAddr() string {
+	if m != nil {
+		return m.WasmAddr
+	}
+	return ""
+}
+
+// MsgRegisterWasm20AliasResponse returns the registered EVM address.
+type MsgRegisterWasm20AliasResponse struct {
+	Alias string `protobuf:"bytes,1,opt,name=alias,proto3" json:"alias,omitempty"`
+}
+
+func (m *MsgRegisterWasm20AliasResponse) Reset()         { *m = MsgRegisterWasm20AliasResponse{} }
+func (m *MsgRegisterWasm20AliasResponse) String() string { return proto.CompactTextString(m) }
+func (*MsgRegisterWasm20AliasResponse) ProtoMessage()    {}
+func (*MsgRegisterWasm20AliasResponse) Descriptor() ([]byte, []int) {
+	return fileDescriptor_82a0bfe4f0bab953, []int{15}
+}
+func (m *MsgRegisterWasm20AliasResponse) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *MsgRegisterWasm20AliasResponse) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_MsgRegisterWasm20AliasResponse.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *MsgRegisterWasm20AliasResponse) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_MsgRegisterWasm20AliasResponse.Merge(m, src)
+}
+func (m *MsgRegisterWasm20AliasResponse) XXX_Size() int {
+	return m.Size()
+}
+func (m *MsgRegisterWasm20AliasResponse) XXX_DiscardUnknown() {
+	xxx_messageInfo_MsgRegisterWasm20AliasResponse.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_MsgRegisterWasm20AliasResponse proto.InternalMessageInfo
+
+func (m *MsgRegisterWasm20AliasResponse) GetAlias() string {
+	if m != nil {
+		return m.Alias
+	}
+	return ""
+}
+
+// MsgWasm20TransferERC20 transfers tokens owned by the signing contract.
+type MsgWasm20TransferERC20 struct {
+	Sender string `protobuf:"bytes,1,opt,name=sender,proto3" json:"sender,omitempty"`
+	Token  string `protobuf:"bytes,2,opt,name=token,proto3" json:"token,omitempty"`
+	ToAddr string `protobuf:"bytes,3,opt,name=to_addr,json=toAddr,proto3" json:"to_addr,omitempty"`
+	Amount string `protobuf:"bytes,4,opt,name=amount,proto3" json:"amount,omitempty"`
+}
+
+func (m *MsgWasm20TransferERC20) Reset()         { *m = MsgWasm20TransferERC20{} }
+func (m *MsgWasm20TransferERC20) String() string { return proto.CompactTextString(m) }
+func (*MsgWasm20TransferERC20) ProtoMessage()    {}
+func (*MsgWasm20TransferERC20) Descriptor() ([]byte, []int) {
+	return fileDescriptor_82a0bfe4f0bab953, []int{16}
+}
+func (m *MsgWasm20TransferERC20) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *MsgWasm20TransferERC20) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_MsgWasm20TransferERC20.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *MsgWasm20TransferERC20) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_MsgWasm20TransferERC20.Merge(m, src)
+}
+func (m *MsgWasm20TransferERC20) XXX_Size() int {
+	return m.Size()
+}
+func (m *MsgWasm20TransferERC20) XXX_DiscardUnknown() {
+	xxx_messageInfo_MsgWasm20TransferERC20.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_MsgWasm20TransferERC20 proto.InternalMessageInfo
+
+func (m *MsgWasm20TransferERC20) GetSender() string {
+	if m != nil {
+		return m.Sender
+	}
+	return ""
+}
+
+func (m *MsgWasm20TransferERC20) GetToken() string {
+	if m != nil {
+		return m.Token
+	}
+	return ""
+}
+
+func (m *MsgWasm20TransferERC20) GetToAddr() string {
+	if m != nil {
+		return m.ToAddr
+	}
+	return ""
+}
+
+func (m *MsgWasm20TransferERC20) GetAmount() string {
+	if m != nil {
+		return m.Amount
+	}
+	return ""
+}
+
+// MsgWasm20ApproveERC20 sets an allowance for tokens owned by the signing contract.
+type MsgWasm20ApproveERC20 struct {
+	Sender  string `protobuf:"bytes,1,opt,name=sender,proto3" json:"sender,omitempty"`
+	Token   string `protobuf:"bytes,2,opt,name=token,proto3" json:"token,omitempty"`
+	Spender string `protobuf:"bytes,3,opt,name=spender,proto3" json:"spender,omitempty"`
+	Amount  string `protobuf:"bytes,4,opt,name=amount,proto3" json:"amount,omitempty"`
+}
+
+func (m *MsgWasm20ApproveERC20) Reset()         { *m = MsgWasm20ApproveERC20{} }
+func (m *MsgWasm20ApproveERC20) String() string { return proto.CompactTextString(m) }
+func (*MsgWasm20ApproveERC20) ProtoMessage()    {}
+func (*MsgWasm20ApproveERC20) Descriptor() ([]byte, []int) {
+	return fileDescriptor_82a0bfe4f0bab953, []int{17}
+}
+func (m *MsgWasm20ApproveERC20) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *MsgWasm20ApproveERC20) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_MsgWasm20ApproveERC20.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *MsgWasm20ApproveERC20) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_MsgWasm20ApproveERC20.Merge(m, src)
+}
+func (m *MsgWasm20ApproveERC20) XXX_Size() int {
+	return m.Size()
+}
+func (m *MsgWasm20ApproveERC20) XXX_DiscardUnknown() {
+	xxx_messageInfo_MsgWasm20ApproveERC20.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_MsgWasm20ApproveERC20 proto.InternalMessageInfo
+
+func (m *MsgWasm20ApproveERC20) GetSender() string {
+	if m != nil {
+		return m.Sender
+	}
+	return ""
+}
+
+func (m *MsgWasm20ApproveERC20) GetToken() string {
+	if m != nil {
+		return m.Token
+	}
+	return ""
+}
+
+func (m *MsgWasm20ApproveERC20) GetSpender() string {
+	if m != nil {
+		return m.Spender
+	}
+	return ""
+}
+
+func (m *MsgWasm20ApproveERC20) GetAmount() string {
+	if m != nil {
+		return m.Amount
+	}
+	return ""
+}
+
+// MsgWasm20TransferERC20Response confirms the transfer.
+type MsgWasm20TransferERC20Response struct {
+}
+
+func (m *MsgWasm20TransferERC20Response) Reset()         { *m = MsgWasm20TransferERC20Response{} }
+func (m *MsgWasm20TransferERC20Response) String() string { return proto.CompactTextString(m) }
+func (*MsgWasm20TransferERC20Response) ProtoMessage()    {}
+func (*MsgWasm20TransferERC20Response) Descriptor() ([]byte, []int) {
+	return fileDescriptor_82a0bfe4f0bab953, []int{18}
+}
+func (m *MsgWasm20TransferERC20Response) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *MsgWasm20TransferERC20Response) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_MsgWasm20TransferERC20Response.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *MsgWasm20TransferERC20Response) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_MsgWasm20TransferERC20Response.Merge(m, src)
+}
+func (m *MsgWasm20TransferERC20Response) XXX_Size() int {
+	return m.Size()
+}
+func (m *MsgWasm20TransferERC20Response) XXX_DiscardUnknown() {
+	xxx_messageInfo_MsgWasm20TransferERC20Response.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_MsgWasm20TransferERC20Response proto.InternalMessageInfo
+
+// MsgWasm20ApproveERC20Response confirms the allowance update.
+type MsgWasm20ApproveERC20Response struct {
+}
+
+func (m *MsgWasm20ApproveERC20Response) Reset()         { *m = MsgWasm20ApproveERC20Response{} }
+func (m *MsgWasm20ApproveERC20Response) String() string { return proto.CompactTextString(m) }
+func (*MsgWasm20ApproveERC20Response) ProtoMessage()    {}
+func (*MsgWasm20ApproveERC20Response) Descriptor() ([]byte, []int) {
+	return fileDescriptor_82a0bfe4f0bab953, []int{19}
+}
+func (m *MsgWasm20ApproveERC20Response) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *MsgWasm20ApproveERC20Response) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_MsgWasm20ApproveERC20Response.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *MsgWasm20ApproveERC20Response) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_MsgWasm20ApproveERC20Response.Merge(m, src)
+}
+func (m *MsgWasm20ApproveERC20Response) XXX_Size() int {
+	return m.Size()
+}
+func (m *MsgWasm20ApproveERC20Response) XXX_DiscardUnknown() {
+	xxx_messageInfo_MsgWasm20ApproveERC20Response.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_MsgWasm20ApproveERC20Response proto.InternalMessageInfo
+
 func init() {
 	proto.RegisterType((*MsgEthereumTx)(nil), "eth.evm.v1.MsgEthereumTx")
 	proto.RegisterType((*LegacyTx)(nil), "eth.evm.v1.LegacyTx")
@@ -805,97 +1120,115 @@ func init() {
 	proto.RegisterType((*MsgConvertCoinToEvmResponse)(nil), "eth.evm.v1.MsgConvertCoinToEvmResponse")
 	proto.RegisterType((*MsgConvertEvmToCoin)(nil), "eth.evm.v1.MsgConvertEvmToCoin")
 	proto.RegisterType((*MsgConvertEvmToCoinResponse)(nil), "eth.evm.v1.MsgConvertEvmToCoinResponse")
+	proto.RegisterType((*MsgRegisterWasm20Alias)(nil), "eth.evm.v1.MsgRegisterWasm20Alias")
+	proto.RegisterType((*MsgRegisterWasm20AliasResponse)(nil), "eth.evm.v1.MsgRegisterWasm20AliasResponse")
+	proto.RegisterType((*MsgWasm20TransferERC20)(nil), "eth.evm.v1.MsgWasm20TransferERC20")
+	proto.RegisterType((*MsgWasm20ApproveERC20)(nil), "eth.evm.v1.MsgWasm20ApproveERC20")
+	proto.RegisterType((*MsgWasm20TransferERC20Response)(nil), "eth.evm.v1.MsgWasm20TransferERC20Response")
+	proto.RegisterType((*MsgWasm20ApproveERC20Response)(nil), "eth.evm.v1.MsgWasm20ApproveERC20Response")
 }
 
 func init() { proto.RegisterFile("eth/evm/v1/tx.proto", fileDescriptor_82a0bfe4f0bab953) }
 
 var fileDescriptor_82a0bfe4f0bab953 = []byte{
-	// 1350 bytes of a gzipped FileDescriptorProto
-	0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0xbc, 0x56, 0xcf, 0x6f, 0x1b, 0xc5,
-	0x17, 0xcf, 0xda, 0x8e, 0x7f, 0x8c, 0xdd, 0x24, 0xdd, 0xa6, 0xdf, 0xd8, 0x6e, 0xeb, 0xcd, 0x77,
-	0x0b, 0x34, 0x20, 0x65, 0xb7, 0x31, 0x6a, 0xa5, 0xe6, 0x80, 0x14, 0x27, 0x2e, 0x2a, 0x4a, 0x20,
-	0x5a, 0x9c, 0x1e, 0x2a, 0x24, 0x6b, 0xbc, 0x3b, 0x59, 0xaf, 0xe2, 0x9d, 0x59, 0xed, 0x8c, 0x17,
-	0xa7, 0xc7, 0x9e, 0x90, 0x38, 0x00, 0xe2, 0x1f, 0xe0, 0xc0, 0x89, 0x13, 0x87, 0x1e, 0xf8, 0x13,
-	0x2a, 0x4e, 0x15, 0x20, 0x81, 0x8a, 0x64, 0x50, 0x8a, 0x84, 0xd4, 0x63, 0x0f, 0x9c, 0xd1, 0xcc,
-	0x8e, 0x7f, 0x25, 0x75, 0x02, 0x05, 0x71, 0x9b, 0x37, 0xef, 0xc7, 0xbc, 0xf7, 0xf9, 0xbc, 0x79,
-	0x33, 0xe0, 0x02, 0x62, 0x6d, 0x13, 0x45, 0xbe, 0x19, 0xad, 0x99, 0xac, 0x67, 0x04, 0x21, 0x61,
-	0x44, 0x05, 0x88, 0xb5, 0x0d, 0x14, 0xf9, 0x46, 0xb4, 0x56, 0xae, 0xd8, 0x84, 0xfa, 0x84, 0x9a,
-	0x2d, 0x48, 0x91, 0x19, 0xad, 0xb5, 0x10, 0x83, 0x6b, 0xa6, 0x4d, 0x3c, 0x1c, 0xdb, 0x96, 0x97,
-	0xa4, 0xde, 0xa7, 0x2e, 0x8f, 0xe1, 0x53, 0x57, 0x2a, 0x4a, 0xb1, 0xa2, 0x29, 0x24, 0x33, 0x16,
-	0xa4, 0x6a, 0x71, 0xec, 0x50, 0x7e, 0x8c, 0xdc, 0x75, 0x89, 0x4b, 0x62, 0x6b, 0xbe, 0x92, 0xbb,
-	0x97, 0x5d, 0x42, 0xdc, 0x0e, 0x32, 0x61, 0xe0, 0x99, 0x10, 0x63, 0xc2, 0x20, 0xf3, 0x08, 0x1e,
-	0x44, 0x2a, 0x49, 0xad, 0x90, 0x5a, 0xdd, 0x7d, 0x13, 0xe2, 0xc3, 0x58, 0xa5, 0x7f, 0xa2, 0x80,
-	0x73, 0x3b, 0xd4, 0xad, 0xb3, 0x36, 0x0a, 0x51, 0xd7, 0x6f, 0xf4, 0xd4, 0x15, 0x90, 0x72, 0x20,
-	0x83, 0x45, 0x65, 0x59, 0x59, 0xc9, 0x57, 0x17, 0x8d, 0xd8, 0xd7, 0x18, 0xf8, 0x1a, 0x1b, 0xf8,
-	0xd0, 0x12, 0x16, 0x6a, 0x09, 0xa4, 0xa8, 0x77, 0x1f, 0x15, 0x13, 0xcb, 0xca, 0x8a, 0x52, 0x9b,
-	0x7d, 0xd6, 0xd7, 0x94, 0x55, 0x4b, 0x6c, 0xa9, 0x1a, 0x48, 0xb5, 0x21, 0x6d, 0x17, 0x93, 0xcb,
-	0xca, 0x4a, 0xae, 0x96, 0x7f, 0xde, 0xd7, 0x32, 0x61, 0x27, 0x58, 0xd7, 0x57, 0x75, 0x4b, 0x28,
-	0x54, 0x15, 0xa4, 0xf6, 0x43, 0xe2, 0x17, 0x53, 0xdc, 0xc0, 0x12, 0xeb, 0xf5, 0xd4, 0x47, 0x5f,
-	0x68, 0x33, 0xfa, 0x67, 0x09, 0x90, 0xdd, 0x46, 0x2e, 0xb4, 0x0f, 0x1b, 0x3d, 0x75, 0x11, 0xcc,
-	0x62, 0x82, 0x6d, 0x24, 0xb2, 0x49, 0x59, 0xb1, 0xa0, 0xde, 0x04, 0x39, 0x17, 0x72, 0xcc, 0x3c,
-	0x3b, 0x3e, 0x3d, 0x57, 0x2b, 0x3d, 0xe9, 0x6b, 0x17, 0x63, 0xf8, 0xa8, 0x73, 0x60, 0x78, 0xc4,
-	0xf4, 0x21, 0x6b, 0x1b, 0x77, 0x30, 0xb3, 0xb2, 0x2e, 0xa4, 0xbb, 0xdc, 0x54, 0xad, 0x80, 0xa4,
-	0x0b, 0xa9, 0x48, 0x2a, 0x55, 0x2b, 0x1c, 0xf5, 0xb5, 0xec, 0xdb, 0x90, 0x6e, 0x7b, 0xbe, 0xc7,
-	0x2c, 0xae, 0x50, 0xe7, 0x40, 0x82, 0x11, 0x99, 0x52, 0x82, 0x11, 0xf5, 0x16, 0x98, 0x8d, 0x60,
-	0xa7, 0x8b, 0x8a, 0xb3, 0xe2, 0x8c, 0xab, 0x53, 0xcf, 0x38, 0xea, 0x6b, 0xe9, 0x0d, 0x9f, 0x74,
-	0x31, 0xb3, 0x62, 0x0f, 0x5e, 0x9f, 0x40, 0x31, 0xbd, 0xac, 0xac, 0x14, 0x24, 0x5e, 0x05, 0xa0,
-	0x44, 0xc5, 0x8c, 0xd8, 0x50, 0x22, 0x2e, 0x85, 0xc5, 0x6c, 0x2c, 0x85, 0x5c, 0xa2, 0xc5, 0x5c,
-	0x2c, 0xd1, 0xf5, 0x39, 0x8e, 0xc4, 0xb7, 0x0f, 0x57, 0xd3, 0x8d, 0xde, 0x16, 0x64, 0x50, 0xff,
-	0x26, 0x09, 0x0a, 0x1b, 0xb6, 0x8d, 0x28, 0xdd, 0xf6, 0x28, 0x6b, 0xf4, 0xd4, 0x77, 0x40, 0xd6,
-	0x6e, 0x43, 0x0f, 0x37, 0x3d, 0x47, 0x40, 0x93, 0xab, 0x99, 0xa7, 0x25, 0x97, 0xd9, 0xe4, 0xc6,
-	0x77, 0xb6, 0x9e, 0xf5, 0xb5, 0x8c, 0x1d, 0x2f, 0x2d, 0xb9, 0x70, 0x46, 0x18, 0x27, 0xa6, 0x62,
-	0x9c, 0xfc, 0xdb, 0x18, 0xa7, 0x4e, 0xc7, 0x78, 0xf6, 0x24, 0xc6, 0xe9, 0x97, 0xc6, 0x38, 0x33,
-	0x86, 0xf1, 0x1e, 0xc8, 0x42, 0x01, 0x14, 0xa2, 0xc5, 0xec, 0x72, 0x72, 0x25, 0x5f, 0x5d, 0x32,
-	0x46, 0xf7, 0xd4, 0x88, 0x41, 0x6c, 0x74, 0x83, 0x0e, 0xaa, 0x2d, 0x3f, 0xea, 0x6b, 0x33, 0xcf,
-	0xfa, 0x1a, 0x80, 0x43, 0x64, 0xbf, 0xfa, 0x45, 0x03, 0x23, 0x9c, 0xad, 0x61, 0xa8, 0x98, 0xba,
-	0xdc, 0x04, 0x75, 0x60, 0x82, 0xba, 0xfc, 0x34, 0xea, 0xfe, 0x48, 0x82, 0xc2, 0xd6, 0x21, 0x86,
-	0xbe, 0x67, 0xdf, 0x46, 0xe8, 0x3f, 0xa1, 0xee, 0x16, 0xc8, 0x73, 0xea, 0x98, 0x17, 0x34, 0x6d,
-	0x18, 0x9c, 0x4d, 0x1e, 0x27, 0xba, 0xe1, 0x05, 0x9b, 0x30, 0x18, 0xb8, 0xee, 0x23, 0x24, 0x5c,
-	0x53, 0x7f, 0xc5, 0xf5, 0x36, 0x42, 0xdc, 0x55, 0x12, 0x3f, 0x7b, 0x3a, 0xf1, 0xe9, 0x93, 0xc4,
-	0x67, 0x5e, 0x9a, 0xf8, 0xec, 0x14, 0xe2, 0x73, 0xff, 0x32, 0xf1, 0x60, 0x82, 0xf8, 0xfc, 0x04,
-	0xf1, 0x85, 0x69, 0xc4, 0xeb, 0xa0, 0x5c, 0xef, 0x31, 0x84, 0xa9, 0x47, 0xf0, 0x7b, 0x81, 0x18,
-	0xc7, 0xa3, 0x29, 0x2b, 0x67, 0xdd, 0x97, 0x0a, 0xb8, 0x38, 0x31, 0x7d, 0x2d, 0x44, 0x03, 0x82,
-	0xa9, 0x28, 0x51, 0x0c, 0x50, 0x25, 0x9e, 0x8f, 0x7c, 0xad, 0xbe, 0x0e, 0x52, 0x1d, 0xe2, 0xd2,
-	0x62, 0x42, 0x94, 0x37, 0x3f, 0x5e, 0xde, 0x36, 0x71, 0x6b, 0x29, 0x5e, 0x96, 0x25, 0x4c, 0xd4,
-	0x05, 0x90, 0x0c, 0x11, 0x13, 0xd4, 0x17, 0x2c, 0xbe, 0x54, 0x4b, 0x20, 0x1b, 0xf9, 0x4d, 0x14,
-	0x86, 0x24, 0x94, 0x13, 0x2e, 0x13, 0xf9, 0x75, 0x2e, 0x72, 0x15, 0x27, 0xbd, 0x4b, 0x91, 0x13,
-	0xd3, 0x67, 0x65, 0x5c, 0x48, 0xf7, 0x28, 0x72, 0x64, 0x9a, 0x1f, 0x2b, 0x60, 0x7e, 0x87, 0xba,
-	0x7b, 0x81, 0x03, 0x19, 0xda, 0x85, 0x21, 0xf4, 0x29, 0x9f, 0x0f, 0xb0, 0xcb, 0xda, 0x24, 0xf4,
-	0xd8, 0xa1, 0xec, 0xe3, 0xe2, 0x77, 0x0f, 0x57, 0x17, 0xe5, 0x13, 0xb6, 0xe1, 0x38, 0x21, 0xa2,
-	0xf4, 0x7d, 0x16, 0x7a, 0xd8, 0xb5, 0x46, 0xa6, 0xea, 0x75, 0x90, 0x0e, 0x44, 0x04, 0xd1, 0xb3,
-	0xf9, 0xaa, 0x3a, 0x5e, 0x46, 0x1c, 0x5b, 0x56, 0x22, 0xed, 0xd6, 0xe7, 0x1e, 0xfc, 0xfe, 0xf5,
-	0x1b, 0xa3, 0x08, 0x7a, 0x09, 0x2c, 0x1d, 0x4b, 0x66, 0x80, 0x9a, 0xfe, 0x44, 0x01, 0xe7, 0x77,
-	0xa8, 0xbb, 0x19, 0x22, 0xc8, 0xd0, 0xed, 0x2e, 0x6e, 0x90, 0x03, 0x84, 0xd5, 0x3d, 0x00, 0xf8,
-	0xfb, 0xd2, 0x44, 0xa1, 0x5d, 0xbd, 0x2e, 0x73, 0xbd, 0xf9, 0xa8, 0xaf, 0x29, 0x4f, 0xfa, 0x9a,
-	0xe1, 0x7a, 0xac, 0xdd, 0x6d, 0x19, 0x36, 0xf1, 0xcd, 0x77, 0xbd, 0x96, 0x17, 0x76, 0xc5, 0x7d,
-	0x33, 0xb1, 0x58, 0x9b, 0x51, 0xd5, 0xe4, 0xe9, 0xd5, 0xef, 0xec, 0xde, 0xb8, 0xc1, 0x4b, 0xb2,
-	0x72, 0x3c, 0x52, 0x9d, 0x07, 0x52, 0x5f, 0x03, 0xf3, 0x22, 0x6c, 0x0b, 0xe2, 0x83, 0xa6, 0x83,
-	0x30, 0xf1, 0xe3, 0xb7, 0xc8, 0x3a, 0xc7, 0xb7, 0x6b, 0x10, 0x1f, 0x6c, 0xf1, 0x4d, 0xf5, 0x7f,
-	0x20, 0x4d, 0x11, 0x76, 0x50, 0x18, 0xdf, 0x44, 0x4b, 0x4a, 0xaa, 0x01, 0x2e, 0xc0, 0x4e, 0x87,
-	0x7c, 0xd8, 0xbc, 0x8f, 0x42, 0xd2, 0x74, 0x90, 0xed, 0xf9, 0xb0, 0x13, 0x4f, 0xce, 0xac, 0x75,
-	0x5e, 0xa8, 0xee, 0xa1, 0x90, 0x6c, 0x49, 0x85, 0xde, 0x02, 0xa5, 0x13, 0xb5, 0x0d, 0xfb, 0xa5,
-	0x0e, 0x16, 0xf6, 0xbb, 0x98, 0xf1, 0xbd, 0xa6, 0x0f, 0x83, 0xc0, 0xc3, 0xee, 0xf0, 0x05, 0x1f,
-	0x03, 0x78, 0xe0, 0x27, 0x21, 0x9e, 0x1f, 0xf8, 0xec, 0xc4, 0x2e, 0xfa, 0x8f, 0x0a, 0xb8, 0xc0,
-	0x0f, 0x21, 0x38, 0x42, 0x21, 0xdb, 0x24, 0x1e, 0x6e, 0x90, 0x7a, 0xe4, 0xab, 0x77, 0x41, 0x9e,
-	0x91, 0x26, 0x62, 0xed, 0x26, 0x74, 0x9c, 0x70, 0x0c, 0xc3, 0x99, 0x97, 0xc1, 0x90, 0x91, 0x3a,
-	0x6b, 0xf3, 0xe5, 0x18, 0x36, 0x89, 0x09, 0x6c, 0x76, 0x41, 0x4e, 0xc0, 0xca, 0xbf, 0x50, 0x02,
-	0xb6, 0x7c, 0xb5, 0x64, 0xc8, 0xd6, 0xe2, 0x7f, 0x2c, 0x43, 0xfe, 0xb1, 0x0c, 0x9e, 0x62, 0xad,
-	0xc8, 0x13, 0x79, 0xde, 0xd7, 0x16, 0x0e, 0xa1, 0xdf, 0x59, 0xd7, 0x87, 0x9e, 0xba, 0x95, 0xe5,
-	0x6b, 0x6e, 0xa3, 0x5f, 0x01, 0x97, 0x5e, 0x50, 0xd8, 0xb0, 0x73, 0x7e, 0x98, 0x28, 0xbc, 0x1e,
-	0xf9, 0x0d, 0xc2, 0x8d, 0xc6, 0x12, 0x54, 0x26, 0x12, 0xdc, 0x03, 0x40, 0xb4, 0x53, 0x8c, 0x47,
-	0xe2, 0x9f, 0xe1, 0x21, 0x22, 0x09, 0x3c, 0x6e, 0x80, 0x34, 0x14, 0xa3, 0x4e, 0x4e, 0xed, 0x2b,
-	0x32, 0xe4, 0x94, 0xf1, 0x2b, 0x8d, 0xd5, 0x25, 0x90, 0x61, 0x24, 0x4e, 0x25, 0xbe, 0xdb, 0x69,
-	0x46, 0x78, 0xbc, 0xc9, 0xaa, 0x87, 0x55, 0x0d, 0xaa, 0xae, 0xfe, 0x9c, 0x04, 0xc9, 0x1d, 0xea,
-	0xaa, 0x18, 0x80, 0xb1, 0x1f, 0x60, 0x69, 0xbc, 0x63, 0x26, 0xc6, 0x53, 0xf9, 0xff, 0x53, 0x55,
-	0x43, 0x24, 0xf5, 0x07, 0xdf, 0xff, 0xf6, 0x79, 0xe2, 0xb2, 0x5e, 0x1e, 0xd4, 0x3b, 0xf8, 0xc2,
-	0x4a, 0xd3, 0x26, 0xeb, 0xa9, 0xbb, 0xa0, 0x30, 0x31, 0x4c, 0x2e, 0x1d, 0x0b, 0x3b, 0xae, 0x2c,
-	0x5f, 0x3d, 0x45, 0x39, 0xec, 0xff, 0xbb, 0x60, 0xee, 0xd8, 0xad, 0xbf, 0x72, 0xcc, 0x6d, 0x52,
-	0x5d, 0x7e, 0xf5, 0x54, 0xf5, 0x30, 0xee, 0x07, 0x60, 0xe1, 0xc4, 0x65, 0xd0, 0x8e, 0xbb, 0x1e,
-	0x33, 0x28, 0x5f, 0x3b, 0xc3, 0xe0, 0x05, 0xd1, 0x47, 0x1d, 0x37, 0x25, 0xfa, 0xd0, 0xa0, 0x7c,
-	0xed, 0x0c, 0x83, 0x41, 0xf4, 0xda, 0x5b, 0x8f, 0x8e, 0x2a, 0xca, 0xe3, 0xa3, 0x8a, 0xf2, 0xeb,
-	0x51, 0x45, 0xf9, 0xf4, 0x69, 0x65, 0xe6, 0xf1, 0xd3, 0xca, 0xcc, 0x4f, 0x4f, 0x2b, 0x33, 0xf7,
-	0x5e, 0x39, 0xbb, 0x43, 0x23, 0xbf, 0x95, 0x16, 0x7f, 0xfe, 0x37, 0xff, 0x1c, 0x00, 0x88, 0x3f,
-	0x0d, 0x8e, 0xfe, 0x0c, 0x00, 0x00,
+	// 1543 bytes of a gzipped FileDescriptorProto
+	0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0xbc, 0x57, 0x4f, 0x6f, 0x23, 0x49,
+	0x15, 0x4f, 0xfb, 0xbf, 0x9f, 0xbd, 0x49, 0xb6, 0x93, 0xd9, 0xd8, 0x9e, 0x8d, 0xdb, 0xdb, 0x0b,
+	0x6c, 0x76, 0xa4, 0x74, 0x27, 0x46, 0x33, 0xd2, 0xe6, 0x80, 0x14, 0x27, 0x1e, 0x34, 0x28, 0x81,
+	0xa8, 0x71, 0x16, 0x69, 0x85, 0x64, 0x95, 0xed, 0x4a, 0xbb, 0x15, 0x77, 0x57, 0xab, 0xab, 0xdc,
+	0x49, 0xe6, 0x38, 0x27, 0x24, 0x84, 0x00, 0xf1, 0x05, 0x38, 0x70, 0xe2, 0xc4, 0x61, 0x0e, 0x7c,
+	0x84, 0x11, 0xa7, 0x11, 0x70, 0x40, 0x73, 0x30, 0x28, 0x83, 0x84, 0x34, 0xc7, 0x39, 0x20, 0x71,
+	0x43, 0x55, 0xdd, 0x6e, 0xb7, 0x1d, 0x3b, 0x81, 0x80, 0xf6, 0x56, 0xaf, 0xde, 0xef, 0xfd, 0xfb,
+	0xbd, 0xaa, 0x57, 0xdd, 0xb0, 0x86, 0x59, 0x5f, 0xc7, 0xbe, 0xad, 0xfb, 0xbb, 0x3a, 0xbb, 0xd4,
+	0x5c, 0x8f, 0x30, 0x22, 0x03, 0x66, 0x7d, 0x0d, 0xfb, 0xb6, 0xe6, 0xef, 0x56, 0xaa, 0x5d, 0x42,
+	0x6d, 0x42, 0xf5, 0x0e, 0xa2, 0x58, 0xf7, 0x77, 0x3b, 0x98, 0xa1, 0x5d, 0xbd, 0x4b, 0x2c, 0x27,
+	0xc0, 0x56, 0x36, 0x42, 0xbd, 0x4d, 0x4d, 0xee, 0xc3, 0xa6, 0x66, 0xa8, 0x28, 0x07, 0x8a, 0xb6,
+	0x90, 0xf4, 0x40, 0x08, 0x55, 0xeb, 0xb1, 0xa0, 0x3c, 0x4c, 0xb8, 0x6b, 0x12, 0x93, 0x04, 0x68,
+	0xbe, 0x0a, 0x77, 0x3f, 0x36, 0x09, 0x31, 0x07, 0x58, 0x47, 0xae, 0xa5, 0x23, 0xc7, 0x21, 0x0c,
+	0x31, 0x8b, 0x38, 0x63, 0x4f, 0xe5, 0x50, 0x2b, 0xa4, 0xce, 0xf0, 0x4c, 0x47, 0xce, 0x55, 0xa0,
+	0x52, 0x7f, 0x2e, 0xc1, 0x07, 0xc7, 0xd4, 0x6c, 0xb2, 0x3e, 0xf6, 0xf0, 0xd0, 0x6e, 0x5d, 0xca,
+	0x5b, 0x90, 0xea, 0x21, 0x86, 0x4a, 0x52, 0x4d, 0xda, 0x2a, 0xd4, 0xd7, 0xb5, 0xc0, 0x56, 0x1b,
+	0xdb, 0x6a, 0xfb, 0xce, 0x95, 0x21, 0x10, 0x72, 0x19, 0x52, 0xd4, 0x7a, 0x8e, 0x4b, 0x89, 0x9a,
+	0xb4, 0x25, 0x35, 0xd2, 0xef, 0x46, 0x8a, 0xb4, 0x6d, 0x88, 0x2d, 0x59, 0x81, 0x54, 0x1f, 0xd1,
+	0x7e, 0x29, 0x59, 0x93, 0xb6, 0xf2, 0x8d, 0xc2, 0xfb, 0x91, 0x92, 0xf5, 0x06, 0xee, 0x9e, 0xba,
+	0xad, 0x1a, 0x42, 0x21, 0xcb, 0x90, 0x3a, 0xf3, 0x88, 0x5d, 0x4a, 0x71, 0x80, 0x21, 0xd6, 0x7b,
+	0xa9, 0x9f, 0xfc, 0x5a, 0x59, 0x52, 0x7f, 0x99, 0x80, 0xdc, 0x11, 0x36, 0x51, 0xf7, 0xaa, 0x75,
+	0x29, 0xaf, 0x43, 0xda, 0x21, 0x4e, 0x17, 0x8b, 0x6c, 0x52, 0x46, 0x20, 0xc8, 0x4f, 0x20, 0x6f,
+	0x22, 0xce, 0x99, 0xd5, 0x0d, 0xa2, 0xe7, 0x1b, 0xe5, 0x37, 0x23, 0xe5, 0x41, 0x40, 0x1f, 0xed,
+	0x9d, 0x6b, 0x16, 0xd1, 0x6d, 0xc4, 0xfa, 0xda, 0x33, 0x87, 0x19, 0x39, 0x13, 0xd1, 0x13, 0x0e,
+	0x95, 0xab, 0x90, 0x34, 0x11, 0x15, 0x49, 0xa5, 0x1a, 0xc5, 0xeb, 0x91, 0x92, 0xfb, 0x2e, 0xa2,
+	0x47, 0x96, 0x6d, 0x31, 0x83, 0x2b, 0xe4, 0x65, 0x48, 0x30, 0x12, 0xa6, 0x94, 0x60, 0x44, 0xfe,
+	0x02, 0xd2, 0x3e, 0x1a, 0x0c, 0x71, 0x29, 0x2d, 0x62, 0x7c, 0xba, 0x30, 0xc6, 0xf5, 0x48, 0xc9,
+	0xec, 0xdb, 0x64, 0xe8, 0x30, 0x23, 0xb0, 0xe0, 0xf5, 0x09, 0x16, 0x33, 0x35, 0x69, 0xab, 0x18,
+	0xf2, 0x55, 0x04, 0xc9, 0x2f, 0x65, 0xc5, 0x86, 0xe4, 0x73, 0xc9, 0x2b, 0xe5, 0x02, 0xc9, 0xe3,
+	0x12, 0x2d, 0xe5, 0x03, 0x89, 0xee, 0x2d, 0x73, 0x26, 0xfe, 0xf0, 0x72, 0x3b, 0xd3, 0xba, 0x3c,
+	0x44, 0x0c, 0xa9, 0xbf, 0x4f, 0x42, 0x71, 0xbf, 0xdb, 0xc5, 0x94, 0x1e, 0x59, 0x94, 0xb5, 0x2e,
+	0xe5, 0xef, 0x41, 0xae, 0xdb, 0x47, 0x96, 0xd3, 0xb6, 0x7a, 0x82, 0x9a, 0x7c, 0x43, 0xbf, 0x2d,
+	0xb9, 0xec, 0x01, 0x07, 0x3f, 0x3b, 0x7c, 0x37, 0x52, 0xb2, 0xdd, 0x60, 0x69, 0x84, 0x8b, 0xde,
+	0x84, 0xe3, 0xc4, 0x42, 0x8e, 0x93, 0xff, 0x35, 0xc7, 0xa9, 0xdb, 0x39, 0x4e, 0xdf, 0xe4, 0x38,
+	0x73, 0x6f, 0x8e, 0xb3, 0x31, 0x8e, 0x4f, 0x21, 0x87, 0x04, 0x51, 0x98, 0x96, 0x72, 0xb5, 0xe4,
+	0x56, 0xa1, 0xbe, 0xa1, 0x4d, 0xee, 0xa9, 0x16, 0x90, 0xd8, 0x1a, 0xba, 0x03, 0xdc, 0xa8, 0xbd,
+	0x1a, 0x29, 0x4b, 0xef, 0x46, 0x0a, 0xa0, 0x88, 0xd9, 0xdf, 0xfe, 0x55, 0x81, 0x09, 0xcf, 0x46,
+	0xe4, 0x2a, 0x68, 0x5d, 0x7e, 0xaa, 0x75, 0x30, 0xd5, 0xba, 0xc2, 0xa2, 0xd6, 0xfd, 0x33, 0x09,
+	0xc5, 0xc3, 0x2b, 0x07, 0xd9, 0x56, 0xf7, 0x29, 0xc6, 0x5f, 0x4b, 0xeb, 0xbe, 0x80, 0x02, 0x6f,
+	0x1d, 0xb3, 0xdc, 0x76, 0x17, 0xb9, 0x77, 0x37, 0x8f, 0x37, 0xba, 0x65, 0xb9, 0x07, 0xc8, 0x1d,
+	0x9b, 0x9e, 0x61, 0x2c, 0x4c, 0x53, 0xff, 0x89, 0xe9, 0x53, 0x8c, 0xb9, 0x69, 0xd8, 0xf8, 0xf4,
+	0xed, 0x8d, 0xcf, 0xdc, 0x6c, 0x7c, 0xf6, 0xde, 0x8d, 0xcf, 0x2d, 0x68, 0x7c, 0xfe, 0xff, 0xdc,
+	0x78, 0x98, 0x6a, 0x7c, 0x61, 0xaa, 0xf1, 0xc5, 0x45, 0x8d, 0x57, 0xa1, 0xd2, 0xbc, 0x64, 0xd8,
+	0xa1, 0x16, 0x71, 0x7e, 0xe0, 0x8a, 0x71, 0x3c, 0x99, 0xb2, 0xe1, 0xac, 0xfb, 0x8d, 0x04, 0x0f,
+	0xa6, 0xa6, 0xaf, 0x81, 0xa9, 0x4b, 0x1c, 0x2a, 0x4a, 0x14, 0x03, 0x54, 0x0a, 0xe6, 0x23, 0x5f,
+	0xcb, 0x9f, 0x43, 0x6a, 0x40, 0x4c, 0x5a, 0x4a, 0x88, 0xf2, 0x56, 0xe2, 0xe5, 0x1d, 0x11, 0xb3,
+	0x91, 0xe2, 0x65, 0x19, 0x02, 0x22, 0xaf, 0x42, 0xd2, 0xc3, 0x4c, 0xb4, 0xbe, 0x68, 0xf0, 0xa5,
+	0x5c, 0x86, 0x9c, 0x6f, 0xb7, 0xb1, 0xe7, 0x11, 0x2f, 0x9c, 0x70, 0x59, 0xdf, 0x6e, 0x72, 0x91,
+	0xab, 0x78, 0xd3, 0x87, 0x14, 0xf7, 0x82, 0xf6, 0x19, 0x59, 0x13, 0xd1, 0x53, 0x8a, 0x7b, 0x61,
+	0x9a, 0x3f, 0x95, 0x60, 0xe5, 0x98, 0x9a, 0xa7, 0x6e, 0x0f, 0x31, 0x7c, 0x82, 0x3c, 0x64, 0x53,
+	0x3e, 0x1f, 0xd0, 0x90, 0xf5, 0x89, 0x67, 0xb1, 0xab, 0xf0, 0x1c, 0x97, 0xfe, 0xf8, 0x72, 0x7b,
+	0x3d, 0x7c, 0xc2, 0xf6, 0x7b, 0x3d, 0x0f, 0x53, 0xfa, 0x43, 0xe6, 0x59, 0x8e, 0x69, 0x4c, 0xa0,
+	0xf2, 0x0e, 0x64, 0x5c, 0xe1, 0x41, 0x9c, 0xd9, 0x42, 0x5d, 0x8e, 0x97, 0x11, 0xf8, 0x0e, 0x2b,
+	0x09, 0x71, 0x7b, 0xcb, 0x2f, 0xfe, 0xf1, 0xbb, 0x47, 0x13, 0x0f, 0x6a, 0x19, 0x36, 0x66, 0x92,
+	0x19, 0xb3, 0xa6, 0xbe, 0x91, 0xe0, 0xc3, 0x63, 0x6a, 0x1e, 0x78, 0x18, 0x31, 0xfc, 0x74, 0xe8,
+	0xb4, 0xc8, 0x39, 0x76, 0xe4, 0x53, 0x00, 0xfe, 0xbe, 0xb4, 0xb1, 0xd7, 0xad, 0xef, 0x84, 0xb9,
+	0x3e, 0x79, 0x35, 0x52, 0xa4, 0x37, 0x23, 0x45, 0x33, 0x2d, 0xd6, 0x1f, 0x76, 0xb4, 0x2e, 0xb1,
+	0xf5, 0xef, 0x5b, 0x1d, 0xcb, 0x1b, 0x8a, 0xfb, 0xa6, 0x3b, 0x62, 0xad, 0xfb, 0x75, 0x9d, 0xa7,
+	0xd7, 0x7c, 0x76, 0xf2, 0xf8, 0x31, 0x2f, 0xc9, 0xc8, 0x73, 0x4f, 0x4d, 0xee, 0x48, 0xfe, 0x16,
+	0xac, 0x08, 0xb7, 0x1d, 0xe4, 0x9c, 0xb7, 0x7b, 0xd8, 0x21, 0x76, 0xf0, 0x16, 0x19, 0x1f, 0xf0,
+	0xed, 0x06, 0x72, 0xce, 0x0f, 0xf9, 0xa6, 0xfc, 0x11, 0x64, 0x28, 0x76, 0x7a, 0xd8, 0x0b, 0x6e,
+	0xa2, 0x11, 0x4a, 0xb2, 0x06, 0x6b, 0x68, 0x30, 0x20, 0x17, 0xed, 0xe7, 0xd8, 0x23, 0xed, 0x1e,
+	0xee, 0x5a, 0x36, 0x1a, 0x04, 0x93, 0x33, 0x67, 0x7c, 0x28, 0x54, 0x5f, 0x61, 0x8f, 0x1c, 0x86,
+	0x0a, 0xb5, 0x03, 0xe5, 0x1b, 0xb5, 0x45, 0xe7, 0xa5, 0x09, 0xab, 0x67, 0x43, 0x87, 0xf1, 0xbd,
+	0xb6, 0x8d, 0x5c, 0xd7, 0x72, 0xcc, 0xe8, 0x05, 0x8f, 0x11, 0x3c, 0xb6, 0x0b, 0x29, 0x5e, 0x19,
+	0xdb, 0x1c, 0x07, 0x26, 0xea, 0xbf, 0x24, 0x58, 0xe3, 0x41, 0x88, 0xe3, 0x63, 0x8f, 0x1d, 0x10,
+	0xcb, 0x69, 0x91, 0xa6, 0x6f, 0xcb, 0x5f, 0x42, 0x81, 0x91, 0x36, 0x66, 0xfd, 0x36, 0xea, 0xf5,
+	0xbc, 0x18, 0x87, 0x4b, 0xf7, 0xe1, 0x90, 0x91, 0x26, 0xeb, 0xf3, 0x65, 0x8c, 0x9b, 0xc4, 0x14,
+	0x37, 0x27, 0x90, 0x17, 0xb4, 0xf2, 0x4f, 0x28, 0x41, 0x5b, 0xa1, 0x5e, 0xd6, 0xc2, 0xa3, 0xc5,
+	0xbf, 0xb1, 0xb4, 0xf0, 0x1b, 0x4b, 0xe3, 0x29, 0x36, 0x4a, 0x3c, 0x91, 0xf7, 0x23, 0x65, 0xf5,
+	0x0a, 0xd9, 0x83, 0x3d, 0x35, 0xb2, 0x54, 0x8d, 0x1c, 0x5f, 0x73, 0x8c, 0x5c, 0x83, 0x22, 0x23,
+	0xed, 0x0b, 0x44, 0xed, 0xa0, 0x84, 0xe0, 0x0e, 0x00, 0x23, 0x3f, 0x42, 0xd4, 0xe6, 0xb9, 0xa8,
+	0x9b, 0xf0, 0x70, 0x4e, 0xe9, 0xd1, 0xd9, 0xfa, 0xf3, 0x14, 0x35, 0x4d, 0xdf, 0x6e, 0x11, 0xe1,
+	0x78, 0x52, 0x82, 0x34, 0x55, 0xc2, 0x29, 0x80, 0x38, 0x70, 0x41, 0xb8, 0xc4, 0xff, 0xc6, 0x98,
+	0xf0, 0x24, 0x18, 0x7b, 0x0c, 0x19, 0x24, 0x86, 0x61, 0x38, 0xd7, 0x37, 0x43, 0x97, 0x0b, 0x06,
+	0x74, 0x08, 0x96, 0x37, 0x20, 0xcb, 0x48, 0xbc, 0xf2, 0x0c, 0x23, 0x37, 0xab, 0x8e, 0xaa, 0x8a,
+	0xaa, 0x3e, 0x86, 0x8f, 0x8e, 0xa9, 0x69, 0x60, 0xd3, 0xa2, 0x0c, 0x7b, 0x9c, 0xab, 0xfa, 0xce,
+	0xfe, 0xc0, 0x42, 0x74, 0x61, 0xdd, 0x0f, 0x21, 0x3f, 0x61, 0x39, 0xe8, 0x6a, 0xee, 0x62, 0xcc,
+	0xf1, 0x13, 0xa8, 0xce, 0x77, 0x17, 0x1d, 0xe4, 0x75, 0x48, 0x23, 0xbe, 0x11, 0x7a, 0x0d, 0x04,
+	0xf5, 0x42, 0xa4, 0x11, 0xe0, 0x5b, 0x1e, 0x72, 0xe8, 0x19, 0xf6, 0x9a, 0xc6, 0x41, 0x7d, 0x67,
+	0x61, 0x1a, 0xeb, 0x90, 0x16, 0x27, 0x3b, 0x4c, 0x21, 0x10, 0xe2, 0x34, 0x24, 0xe3, 0x34, 0x70,
+	0x37, 0x21, 0xad, 0x21, 0x3d, 0x81, 0xa4, 0x5e, 0xc0, 0x83, 0x28, 0xf0, 0xbe, 0xeb, 0x7a, 0xc4,
+	0xc7, 0xf7, 0x89, 0x5b, 0x82, 0x2c, 0x75, 0xe3, 0x43, 0x60, 0x2c, 0x2e, 0x0c, 0x5c, 0x83, 0x6a,
+	0x14, 0x78, 0xaa, 0xe2, 0xa8, 0x35, 0x0a, 0x6c, 0xce, 0x4d, 0x6d, 0x0c, 0xa8, 0xff, 0x2c, 0x03,
+	0xc9, 0x63, 0x6a, 0xca, 0x0e, 0x40, 0xec, 0xfb, 0xbe, 0x1c, 0x9f, 0x07, 0x53, 0x8f, 0x4f, 0xe5,
+	0x93, 0x85, 0xaa, 0x28, 0xa8, 0xfa, 0xe2, 0x4f, 0x7f, 0xff, 0x55, 0xe2, 0x63, 0xb5, 0x32, 0x3e,
+	0xab, 0xe3, 0x1f, 0x94, 0x10, 0xda, 0x66, 0x97, 0xf2, 0x09, 0x14, 0xa7, 0x9e, 0x8a, 0x87, 0x33,
+	0x6e, 0xe3, 0xca, 0xca, 0xa7, 0xb7, 0x28, 0xa3, 0x43, 0xf1, 0x25, 0x2c, 0xcf, 0xcc, 0xf4, 0xcd,
+	0x19, 0xb3, 0x69, 0x75, 0xe5, 0x9b, 0xb7, 0xaa, 0x23, 0xbf, 0x3f, 0x86, 0xd5, 0x1b, 0xa3, 0x4e,
+	0x99, 0x35, 0x9d, 0x01, 0x54, 0x3e, 0xbb, 0x03, 0x30, 0xc7, 0xfb, 0x64, 0x5a, 0x2c, 0xf0, 0x1e,
+	0x01, 0x2a, 0x9f, 0xdd, 0x01, 0x88, 0xbc, 0x63, 0x58, 0x9b, 0x77, 0x2d, 0xd5, 0x19, 0xfb, 0x39,
+	0x98, 0xca, 0xa3, 0xbb, 0x31, 0xf1, 0x30, 0xf3, 0xae, 0xdd, 0x6c, 0x98, 0x39, 0x98, 0xca, 0xa3,
+	0xbb, 0x31, 0x51, 0x98, 0x0e, 0xc8, 0x73, 0x2e, 0xd9, 0x27, 0x73, 0x3d, 0xc4, 0x21, 0x95, 0xcf,
+	0xef, 0x84, 0x8c, 0x63, 0x34, 0xbe, 0xf3, 0xea, 0xba, 0x2a, 0xbd, 0xbe, 0xae, 0x4a, 0x7f, 0xbb,
+	0xae, 0x4a, 0xbf, 0x78, 0x5b, 0x5d, 0x7a, 0xfd, 0xb6, 0xba, 0xf4, 0x97, 0xb7, 0xd5, 0xa5, 0xaf,
+	0xbe, 0x71, 0xf7, 0x3c, 0xf6, 0xed, 0x4e, 0x46, 0xfc, 0x03, 0x7f, 0xfb, 0xdf, 0x03, 0x00, 0x78,
+	0xff, 0xa9, 0x86, 0x0e, 0x10, 0x00, 0x00,
 }
 
 // Reference imports to suppress errors if they are not otherwise used.
@@ -927,6 +1260,12 @@ type MsgClient interface {
 	// ConvertEvmToCoin: Sends an ERC20 token with a valid "FunToken" mapping to
 	// the given recipient address as a bank coin.
 	ConvertEvmToCoin(ctx context.Context, in *MsgConvertEvmToCoin, opts ...grpc.CallOption) (*MsgConvertEvmToCoinResponse, error)
+	// RegisterWasm20Alias binds or returns the alias of a deployed Wasm contract.
+	RegisterWasm20Alias(ctx context.Context, in *MsgRegisterWasm20Alias, opts ...grpc.CallOption) (*MsgRegisterWasm20AliasResponse, error)
+	// Wasm20TransferERC20 transfers tokens from the signing Wasm contract's alias.
+	Wasm20TransferERC20(ctx context.Context, in *MsgWasm20TransferERC20, opts ...grpc.CallOption) (*MsgWasm20TransferERC20Response, error)
+	// Wasm20ApproveERC20 sets a token allowance for the signing Wasm contract's alias.
+	Wasm20ApproveERC20(ctx context.Context, in *MsgWasm20ApproveERC20, opts ...grpc.CallOption) (*MsgWasm20ApproveERC20Response, error)
 }
 
 type msgClient struct {
@@ -982,6 +1321,33 @@ func (c *msgClient) ConvertEvmToCoin(ctx context.Context, in *MsgConvertEvmToCoi
 	return out, nil
 }
 
+func (c *msgClient) RegisterWasm20Alias(ctx context.Context, in *MsgRegisterWasm20Alias, opts ...grpc.CallOption) (*MsgRegisterWasm20AliasResponse, error) {
+	out := new(MsgRegisterWasm20AliasResponse)
+	err := c.cc.Invoke(ctx, "/eth.evm.v1.Msg/RegisterWasm20Alias", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *msgClient) Wasm20TransferERC20(ctx context.Context, in *MsgWasm20TransferERC20, opts ...grpc.CallOption) (*MsgWasm20TransferERC20Response, error) {
+	out := new(MsgWasm20TransferERC20Response)
+	err := c.cc.Invoke(ctx, "/eth.evm.v1.Msg/Wasm20TransferERC20", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *msgClient) Wasm20ApproveERC20(ctx context.Context, in *MsgWasm20ApproveERC20, opts ...grpc.CallOption) (*MsgWasm20ApproveERC20Response, error) {
+	out := new(MsgWasm20ApproveERC20Response)
+	err := c.cc.Invoke(ctx, "/eth.evm.v1.Msg/Wasm20ApproveERC20", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // MsgServer is the server API for Msg service.
 type MsgServer interface {
 	// EthereumTx defines a method submitting Ethereum transactions.
@@ -1001,6 +1367,12 @@ type MsgServer interface {
 	// ConvertEvmToCoin: Sends an ERC20 token with a valid "FunToken" mapping to
 	// the given recipient address as a bank coin.
 	ConvertEvmToCoin(context.Context, *MsgConvertEvmToCoin) (*MsgConvertEvmToCoinResponse, error)
+	// RegisterWasm20Alias binds or returns the alias of a deployed Wasm contract.
+	RegisterWasm20Alias(context.Context, *MsgRegisterWasm20Alias) (*MsgRegisterWasm20AliasResponse, error)
+	// Wasm20TransferERC20 transfers tokens from the signing Wasm contract's alias.
+	Wasm20TransferERC20(context.Context, *MsgWasm20TransferERC20) (*MsgWasm20TransferERC20Response, error)
+	// Wasm20ApproveERC20 sets a token allowance for the signing Wasm contract's alias.
+	Wasm20ApproveERC20(context.Context, *MsgWasm20ApproveERC20) (*MsgWasm20ApproveERC20Response, error)
 }
 
 // UnimplementedMsgServer can be embedded to have forward compatible implementations.
@@ -1021,6 +1393,15 @@ func (*UnimplementedMsgServer) ConvertCoinToEvm(ctx context.Context, req *MsgCon
 }
 func (*UnimplementedMsgServer) ConvertEvmToCoin(ctx context.Context, req *MsgConvertEvmToCoin) (*MsgConvertEvmToCoinResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ConvertEvmToCoin not implemented")
+}
+func (*UnimplementedMsgServer) RegisterWasm20Alias(ctx context.Context, req *MsgRegisterWasm20Alias) (*MsgRegisterWasm20AliasResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method RegisterWasm20Alias not implemented")
+}
+func (*UnimplementedMsgServer) Wasm20TransferERC20(ctx context.Context, req *MsgWasm20TransferERC20) (*MsgWasm20TransferERC20Response, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method Wasm20TransferERC20 not implemented")
+}
+func (*UnimplementedMsgServer) Wasm20ApproveERC20(ctx context.Context, req *MsgWasm20ApproveERC20) (*MsgWasm20ApproveERC20Response, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method Wasm20ApproveERC20 not implemented")
 }
 
 func RegisterMsgServer(s grpc1.Server, srv MsgServer) {
@@ -1117,6 +1498,60 @@ func _Msg_ConvertEvmToCoin_Handler(srv interface{}, ctx context.Context, dec fun
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Msg_RegisterWasm20Alias_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(MsgRegisterWasm20Alias)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(MsgServer).RegisterWasm20Alias(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/eth.evm.v1.Msg/RegisterWasm20Alias",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(MsgServer).RegisterWasm20Alias(ctx, req.(*MsgRegisterWasm20Alias))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Msg_Wasm20TransferERC20_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(MsgWasm20TransferERC20)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(MsgServer).Wasm20TransferERC20(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/eth.evm.v1.Msg/Wasm20TransferERC20",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(MsgServer).Wasm20TransferERC20(ctx, req.(*MsgWasm20TransferERC20))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Msg_Wasm20ApproveERC20_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(MsgWasm20ApproveERC20)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(MsgServer).Wasm20ApproveERC20(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/eth.evm.v1.Msg/Wasm20ApproveERC20",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(MsgServer).Wasm20ApproveERC20(ctx, req.(*MsgWasm20ApproveERC20))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 var _Msg_serviceDesc = grpc.ServiceDesc{
 	ServiceName: "eth.evm.v1.Msg",
 	HandlerType: (*MsgServer)(nil),
@@ -1140,6 +1575,18 @@ var _Msg_serviceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ConvertEvmToCoin",
 			Handler:    _Msg_ConvertEvmToCoin_Handler,
+		},
+		{
+			MethodName: "RegisterWasm20Alias",
+			Handler:    _Msg_RegisterWasm20Alias_Handler,
+		},
+		{
+			MethodName: "Wasm20TransferERC20",
+			Handler:    _Msg_Wasm20TransferERC20_Handler,
+		},
+		{
+			MethodName: "Wasm20ApproveERC20",
+			Handler:    _Msg_Wasm20ApproveERC20_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},
@@ -1802,6 +2249,13 @@ func (m *MsgConvertCoinToEvm) MarshalToSizedBuffer(dAtA []byte) (int, error) {
 	_ = i
 	var l int
 	_ = l
+	if len(m.ToWasmAddr) > 0 {
+		i -= len(m.ToWasmAddr)
+		copy(dAtA[i:], m.ToWasmAddr)
+		i = encodeVarintTx(dAtA, i, uint64(len(m.ToWasmAddr)))
+		i--
+		dAtA[i] = 0x22
+	}
 	{
 		size, err := m.BankCoin.MarshalToSizedBuffer(dAtA[:i])
 		if err != nil {
@@ -1928,6 +2382,221 @@ func (m *MsgConvertEvmToCoinResponse) MarshalTo(dAtA []byte) (int, error) {
 }
 
 func (m *MsgConvertEvmToCoinResponse) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	return len(dAtA) - i, nil
+}
+
+func (m *MsgRegisterWasm20Alias) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *MsgRegisterWasm20Alias) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *MsgRegisterWasm20Alias) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	if len(m.WasmAddr) > 0 {
+		i -= len(m.WasmAddr)
+		copy(dAtA[i:], m.WasmAddr)
+		i = encodeVarintTx(dAtA, i, uint64(len(m.WasmAddr)))
+		i--
+		dAtA[i] = 0x12
+	}
+	if len(m.Sender) > 0 {
+		i -= len(m.Sender)
+		copy(dAtA[i:], m.Sender)
+		i = encodeVarintTx(dAtA, i, uint64(len(m.Sender)))
+		i--
+		dAtA[i] = 0xa
+	}
+	return len(dAtA) - i, nil
+}
+
+func (m *MsgRegisterWasm20AliasResponse) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *MsgRegisterWasm20AliasResponse) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *MsgRegisterWasm20AliasResponse) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	if len(m.Alias) > 0 {
+		i -= len(m.Alias)
+		copy(dAtA[i:], m.Alias)
+		i = encodeVarintTx(dAtA, i, uint64(len(m.Alias)))
+		i--
+		dAtA[i] = 0xa
+	}
+	return len(dAtA) - i, nil
+}
+
+func (m *MsgWasm20TransferERC20) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *MsgWasm20TransferERC20) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *MsgWasm20TransferERC20) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	if len(m.Amount) > 0 {
+		i -= len(m.Amount)
+		copy(dAtA[i:], m.Amount)
+		i = encodeVarintTx(dAtA, i, uint64(len(m.Amount)))
+		i--
+		dAtA[i] = 0x22
+	}
+	if len(m.ToAddr) > 0 {
+		i -= len(m.ToAddr)
+		copy(dAtA[i:], m.ToAddr)
+		i = encodeVarintTx(dAtA, i, uint64(len(m.ToAddr)))
+		i--
+		dAtA[i] = 0x1a
+	}
+	if len(m.Token) > 0 {
+		i -= len(m.Token)
+		copy(dAtA[i:], m.Token)
+		i = encodeVarintTx(dAtA, i, uint64(len(m.Token)))
+		i--
+		dAtA[i] = 0x12
+	}
+	if len(m.Sender) > 0 {
+		i -= len(m.Sender)
+		copy(dAtA[i:], m.Sender)
+		i = encodeVarintTx(dAtA, i, uint64(len(m.Sender)))
+		i--
+		dAtA[i] = 0xa
+	}
+	return len(dAtA) - i, nil
+}
+
+func (m *MsgWasm20ApproveERC20) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *MsgWasm20ApproveERC20) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *MsgWasm20ApproveERC20) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	if len(m.Amount) > 0 {
+		i -= len(m.Amount)
+		copy(dAtA[i:], m.Amount)
+		i = encodeVarintTx(dAtA, i, uint64(len(m.Amount)))
+		i--
+		dAtA[i] = 0x22
+	}
+	if len(m.Spender) > 0 {
+		i -= len(m.Spender)
+		copy(dAtA[i:], m.Spender)
+		i = encodeVarintTx(dAtA, i, uint64(len(m.Spender)))
+		i--
+		dAtA[i] = 0x1a
+	}
+	if len(m.Token) > 0 {
+		i -= len(m.Token)
+		copy(dAtA[i:], m.Token)
+		i = encodeVarintTx(dAtA, i, uint64(len(m.Token)))
+		i--
+		dAtA[i] = 0x12
+	}
+	if len(m.Sender) > 0 {
+		i -= len(m.Sender)
+		copy(dAtA[i:], m.Sender)
+		i = encodeVarintTx(dAtA, i, uint64(len(m.Sender)))
+		i--
+		dAtA[i] = 0xa
+	}
+	return len(dAtA) - i, nil
+}
+
+func (m *MsgWasm20TransferERC20Response) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *MsgWasm20TransferERC20Response) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *MsgWasm20TransferERC20Response) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	return len(dAtA) - i, nil
+}
+
+func (m *MsgWasm20ApproveERC20Response) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *MsgWasm20ApproveERC20Response) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *MsgWasm20ApproveERC20Response) MarshalToSizedBuffer(dAtA []byte) (int, error) {
 	i := len(dAtA)
 	_ = i
 	var l int
@@ -2235,6 +2904,10 @@ func (m *MsgConvertCoinToEvm) Size() (n int) {
 	}
 	l = m.BankCoin.Size()
 	n += 1 + l + sovTx(uint64(l))
+	l = len(m.ToWasmAddr)
+	if l > 0 {
+		n += 1 + l + sovTx(uint64(l))
+	}
 	return n
 }
 
@@ -2269,6 +2942,104 @@ func (m *MsgConvertEvmToCoin) Size() (n int) {
 }
 
 func (m *MsgConvertEvmToCoinResponse) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	return n
+}
+
+func (m *MsgRegisterWasm20Alias) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	l = len(m.Sender)
+	if l > 0 {
+		n += 1 + l + sovTx(uint64(l))
+	}
+	l = len(m.WasmAddr)
+	if l > 0 {
+		n += 1 + l + sovTx(uint64(l))
+	}
+	return n
+}
+
+func (m *MsgRegisterWasm20AliasResponse) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	l = len(m.Alias)
+	if l > 0 {
+		n += 1 + l + sovTx(uint64(l))
+	}
+	return n
+}
+
+func (m *MsgWasm20TransferERC20) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	l = len(m.Sender)
+	if l > 0 {
+		n += 1 + l + sovTx(uint64(l))
+	}
+	l = len(m.Token)
+	if l > 0 {
+		n += 1 + l + sovTx(uint64(l))
+	}
+	l = len(m.ToAddr)
+	if l > 0 {
+		n += 1 + l + sovTx(uint64(l))
+	}
+	l = len(m.Amount)
+	if l > 0 {
+		n += 1 + l + sovTx(uint64(l))
+	}
+	return n
+}
+
+func (m *MsgWasm20ApproveERC20) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	l = len(m.Sender)
+	if l > 0 {
+		n += 1 + l + sovTx(uint64(l))
+	}
+	l = len(m.Token)
+	if l > 0 {
+		n += 1 + l + sovTx(uint64(l))
+	}
+	l = len(m.Spender)
+	if l > 0 {
+		n += 1 + l + sovTx(uint64(l))
+	}
+	l = len(m.Amount)
+	if l > 0 {
+		n += 1 + l + sovTx(uint64(l))
+	}
+	return n
+}
+
+func (m *MsgWasm20TransferERC20Response) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	return n
+}
+
+func (m *MsgWasm20ApproveERC20Response) Size() (n int) {
 	if m == nil {
 		return 0
 	}
@@ -4401,6 +5172,38 @@ func (m *MsgConvertCoinToEvm) Unmarshal(dAtA []byte) error {
 				return err
 			}
 			iNdEx = postIndex
+		case 4:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field ToWasmAddr", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowTx
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthTx
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthTx
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.ToWasmAddr = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
 		default:
 			iNdEx = preIndex
 			skippy, err := skipTx(dAtA[iNdEx:])
@@ -4681,6 +5484,658 @@ func (m *MsgConvertEvmToCoinResponse) Unmarshal(dAtA []byte) error {
 		}
 		if fieldNum <= 0 {
 			return fmt.Errorf("proto: MsgConvertEvmToCoinResponse: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		default:
+			iNdEx = preIndex
+			skippy, err := skipTx(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthTx
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *MsgRegisterWasm20Alias) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowTx
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: MsgRegisterWasm20Alias: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: MsgRegisterWasm20Alias: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 1:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Sender", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowTx
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthTx
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthTx
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Sender = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 2:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field WasmAddr", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowTx
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthTx
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthTx
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.WasmAddr = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		default:
+			iNdEx = preIndex
+			skippy, err := skipTx(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthTx
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *MsgRegisterWasm20AliasResponse) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowTx
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: MsgRegisterWasm20AliasResponse: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: MsgRegisterWasm20AliasResponse: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 1:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Alias", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowTx
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthTx
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthTx
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Alias = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		default:
+			iNdEx = preIndex
+			skippy, err := skipTx(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthTx
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *MsgWasm20TransferERC20) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowTx
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: MsgWasm20TransferERC20: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: MsgWasm20TransferERC20: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 1:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Sender", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowTx
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthTx
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthTx
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Sender = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 2:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Token", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowTx
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthTx
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthTx
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Token = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 3:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field ToAddr", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowTx
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthTx
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthTx
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.ToAddr = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 4:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Amount", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowTx
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthTx
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthTx
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Amount = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		default:
+			iNdEx = preIndex
+			skippy, err := skipTx(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthTx
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *MsgWasm20ApproveERC20) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowTx
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: MsgWasm20ApproveERC20: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: MsgWasm20ApproveERC20: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 1:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Sender", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowTx
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthTx
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthTx
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Sender = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 2:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Token", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowTx
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthTx
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthTx
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Token = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 3:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Spender", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowTx
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthTx
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthTx
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Spender = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 4:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Amount", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowTx
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthTx
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthTx
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Amount = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		default:
+			iNdEx = preIndex
+			skippy, err := skipTx(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthTx
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *MsgWasm20TransferERC20Response) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowTx
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: MsgWasm20TransferERC20Response: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: MsgWasm20TransferERC20Response: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		default:
+			iNdEx = preIndex
+			skippy, err := skipTx(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthTx
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *MsgWasm20ApproveERC20Response) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowTx
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: MsgWasm20ApproveERC20Response: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: MsgWasm20ApproveERC20Response: illegal tag %d (wire type %d)", fieldNum, wire)
 		}
 		switch fieldNum {
 		default:

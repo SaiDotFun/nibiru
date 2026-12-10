@@ -38,22 +38,8 @@ In `streamers.file` we include three configuration parameters for the file strea
 
 For each block, two files are created and names `block-{N}-meta` and `block-{N}-data`, where `N` is the block number.
 
-The meta file contains the protobuf encoded message `BlockMetadata` which contains the abci event requests and responses of the block:
-
-```protobuf
-message BlockMetadata {
-    message DeliverTx {
-        tendermint.abci.RequestDeliverTx request = 1;
-        tendermint.abci.ResponseDeliverTx response = 2;
-    }
-    tendermint.abci.RequestBeginBlock request_begin_block = 1;
-    tendermint.abci.ResponseBeginBlock response_begin_block = 2;
-    repeated DeliverTx deliver_txs = 3;
-    tendermint.abci.RequestEndBlock request_end_block = 4;
-    tendermint.abci.ResponseEndBlock response_end_block = 5;
-    tendermint.abci.ResponseCommit response_commit = 6;
-}
-```
+The meta file contains one protobuf-encoded [`BlockMetadata`](../../../proto/cosmos/base/store/v1beta1/listening.proto) message.
+It records the begin-block, transaction, end-block, and commit phases in the same wire format used before ABCI v2.
 
 The data file contains a series of length-prefixed protobuf encoded `StoreKVPair`s representing `Set` and `Delete` operations within the KVStores during the execution of block.
 

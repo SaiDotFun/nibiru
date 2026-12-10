@@ -84,6 +84,7 @@ func (s *BackendSuite) TestGetProof() {
 	for _, tc := range testCases {
 		s.Run(tc.name, func() {
 			proof, err := s.cli.EvmRpc.Eth.GetProof(
+				s.T().Context(),
 				tc.contractAddr,
 				[]string{generateStorageKey(tc.address, tc.slot)},
 				rpc.BlockNumberOrHash{
