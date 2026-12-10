@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -186,7 +187,13 @@ func TestQuerySearchSubscriptionCancelsStalledHandshake(t *testing.T) {
 func testSearchOutputServer(t *testing.T, frames ...string) (string, <-chan error) {
 	t.Helper()
 	serverErr := make(chan error, 1)
+	var connected atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		// The client can retry after the first connection closes during cleanup.
+		if !connected.CompareAndSwap(false, true) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		serverErr <- func() error {
 			upgrader := websocket.Upgrader{}
 			conn, err := upgrader.Upgrade(w, req, nil)
