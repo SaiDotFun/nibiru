@@ -74,7 +74,7 @@ const (
 	// DefaultBlockRangeCap is the default cap of block range allowed for 'eth_getLogs' query
 	DefaultBlockRangeCap int32 = 10000
 
-	// DefaultEVMTimeout is the default timeout for eth_call
+	// DefaultEVMTimeout is the default timeout for eth_call and eth_estimateGas
 	DefaultEVMTimeout = 5 * time.Second
 
 	// Use the defaults from Geth's node configuration for the embedded RPC server.
@@ -138,9 +138,9 @@ type JSONRPCConfig struct {
 	WsAddress string `mapstructure:"ws-address"`
 	// GasCap is the global gas cap for eth-call variants.
 	GasCap uint64 `mapstructure:"gas-cap"`
-	// EVMTimeout is the global timeout for eth-call.
+	// EVMTimeout is the timeout for external eth_call and eth_estimateGas queries.
 	EVMTimeout time.Duration `mapstructure:"evm-timeout"`
-	// EthCallMaxConcurrent limits concurrent query simulations. Zero disables admission control.
+	// EthCallMaxConcurrent limits concurrent external eth_call and eth_estimateGas simulations. Zero disables admission control.
 	EthCallMaxConcurrent int `mapstructure:"eth-call-max-concurrent"`
 	// BatchRequestLimit is the maximum number of calls per JSON-RPC batch.
 	BatchRequestLimit int `mapstructure:"batch-request-limit"`
@@ -318,7 +318,7 @@ func (c JSONRPCConfig) Validate() error {
 		return errors.New("JSON-RPC EVM timeout duration cannot be negative")
 	}
 	if c.EthCallMaxConcurrent < 0 {
-		return errors.New("concurrent eth_call limit cannot be negative")
+		return errors.New("concurrent EVM simulation limit cannot be negative")
 	}
 
 	if c.BatchRequestLimit < 0 || c.BatchResponseMaxSize < 0 {
@@ -465,13 +465,14 @@ ws-address = "{{ .JSONRPC.WsAddress }}"
 api = "{{range $index, $elmt := .JSONRPC.API}}{{if $index}},{{$elmt}}{{else}}{{$elmt}}{{end}}{{end}}"
 
 # GasCap sets the external EthCall ceiling and the JSON-RPC eth_estimateGas budget.
-# Default: 25,000,000. Zero uses the default for EthCall and leaves eth_estimateGas uncapped here.
+# Default: 25,000,000. Zero uses the default for EthCall. Estimates require a cap of at least 21,000.
 gas-cap = {{ .JSONRPC.GasCap }}
 
-# EVMTimeout is the global timeout for eth_call. Default: 5s.
+# EVMTimeout bounds external eth_call and eth_estimateGas queries. Default: 5s. Zero disables the timeout.
 evm-timeout = "{{ .JSONRPC.EVMTimeout }}"
 
-# Max concurrent EVM call queries per node. Zero disables admission control.
+# Shared per-node limit for external eth_call and eth_estimateGas simulations. Default: 0 (disabled).
+# An eth_fillTransaction request that omits gas uses the same limit and timeout when it estimates gas.
 eth-call-max-concurrent = {{ .JSONRPC.EthCallMaxConcurrent }}
 
 # Geth rejects batches above the call count and checks the byte threshold after appending each result.

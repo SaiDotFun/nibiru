@@ -95,3 +95,15 @@ nibid q tx <tx-hash> --height <height>
 ```
 
 Decode message type `MsgEthereumTx`, compare its signed `to` field against the allowlist at the transaction height, and confirm that the sender's native NIBI balance did not decrease by an EVM gas payment. A nonzero `value` may still move native NIBI as part of EVM execution. Fee-exempt EVM transactions still meter execution gas and count against block gas limits; event field `EventEthereumTx.gas_used` may be nonzero, while the usual `tx.fee` event from EVM gas deduction is absent.
+
+### External Simulation Limits
+
+`json-rpc.eth-call-max-concurrent` caps the combined number of external
+`eth_call` and `eth_estimateGas` simulations on a node. The default is `0`,
+which disables admission control. When the pool is full, JSON-RPC returns
+`-32005` with reason `rpc_overloaded`.
+
+Each estimate holds one slot across all of its probes. This also applies when
+`eth_fillTransaction` estimates omitted gas. The `json-rpc.evm-timeout` setting
+bounds external simulations and defaults to `5s`. Internal Wasm Stargate
+estimates use the chain's deterministic execution rules.
