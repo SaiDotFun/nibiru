@@ -95,6 +95,12 @@ func TestCW3FlexMultisigMigration(t *testing.T) {
 			"title": title, "description": title, "msgs": msgs,
 		}))
 	}
+	passTreasuryProposal := func(id uint64, title string, msgs ...map[string]any) {
+		t.Helper()
+		propose(treasury, title, msgs...)
+		require.NoError(t, vote(treasury, voter2, id, "yes"))
+		require.NoError(t, vote(treasury, voter3, id, "yes"))
+	}
 	stargate := func(msg sdk.Msg) map[string]any {
 		t.Helper()
 		encoded, err := codectypes.NewAnyWithValue(msg)
@@ -151,26 +157,46 @@ func TestCW3FlexMultisigMigration(t *testing.T) {
 	require.Equal(t, oldCodeID, deps.App.WasmKeeper.GetContractInfo(deps.Ctx(), ops).CodeID)
 	requireStatus(ops, 2, "passed")
 
-	// Proposal 1 on Treasury migrates Treasury and wraps the UD Ops
-	// self-migration in an atomic grant, execute, and revoke.
-	propose(treasury, "Migrate Treasury and UD Ops",
-		migrate(treasury, 3),
-		stargate(&sudo.MsgUpdateRoleMembers{Sender: treasury.String(), Role: sudo.RoleWasmDeployer, Add: []string{ops.String()}}),
-		map[string]any{"wasm": map[string]any{"execute": map[string]any{
-			"contract_addr": ops.String(), "msg": []byte(`{"execute":{"proposal_id":2}}`), "funds": []any{},
-		}}},
-		stargate(&sudo.MsgUpdateRoleMembers{Sender: treasury.String(), Role: sudo.RoleWasmDeployer, Remove: []string{ops.String()}}),
-	)
-	require.NoError(t, vote(treasury, voter2, 1, "yes"))
-	require.NoError(t, vote(treasury, voter3, 1, "yes"))
-	require.NoError(t, runProposal(treasury, 1))
+	migrationBatch := func(opsProposalID uint64) []map[string]any {
+		return []map[string]any{
+			migrate(treasury, 3),
+			stargate(&sudo.MsgUpdateRoleMembers{Sender: treasury.String(), Role: sudo.RoleWasmDeployer, Add: []string{ops.String()}}),
+			{"wasm": map[string]any{"execute": map[string]any{
+				"contract_addr": ops.String(), "funds": []any{},
+				"msg": mustJSON(t, map[string]any{"execute": map[string]any{"proposal_id": opsProposalID}}),
+			}}},
+			stargate(&sudo.MsgUpdateRoleMembers{Sender: treasury.String(), Role: sudo.RoleWasmDeployer, Remove: []string{ops.String()}}),
+		}
+	}
+
+	// The zero threshold fails inside the UD Ops migration, after the grant.
+	propose(ops, "Migrate UD Ops with invalid threshold", migrate(ops, 0))
+	require.NoError(t, vote(ops, voter2, 3, "yes"))
+	requireStatus(ops, 3, "passed")
+	passTreasuryProposal(1, "Migrate with invalid UD Ops threshold", migrationBatch(3)...)
+	requireStatus(treasury, 1, "passed")
+	require.ErrorContains(t, runProposal(treasury, 1), "Required weight cannot be zero")
+	for _, contract := range []sdk.AccAddress{treasury, ops} {
+		info := deps.App.WasmKeeper.GetContractInfo(deps.Ctx(), contract)
+		require.NotNil(t, info)
+		require.Equal(t, oldCodeID, info.CodeID)
+	}
+	requireStatus(treasury, 1, "passed")
+	requireStatus(ops, 3, "passed")
+	rolledBackSudoers, err := deps.App.SudoKeeper.Sudoers.Get(deps.Ctx())
+	require.NoError(t, err)
+	require.Equal(t, initialSudoers, rolledBackSudoers)
+
+	// The batch with a valid threshold migrates both contracts and revokes the grant.
+	passTreasuryProposal(2, "Migrate Treasury and UD Ops", migrationBatch(2)...)
+	require.NoError(t, runProposal(treasury, 2))
 	for _, contract := range []sdk.AccAddress{treasury, ops} {
 		info := deps.App.WasmKeeper.GetContractInfo(deps.Ctx(), contract)
 		require.NotNil(t, info)
 		require.Equal(t, newCodeID, info.CodeID)
 		require.Equal(t, contract.String(), info.Admin)
 	}
-	requireStatus(treasury, 1, "executed")
+	requireStatus(treasury, 2, "executed")
 	requireStatus(ops, 2, "executed")
 	finalSudoers, err := deps.App.SudoKeeper.Sudoers.Get(deps.Ctx())
 	require.NoError(t, err)
