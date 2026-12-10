@@ -78,6 +78,7 @@ type websocketsServer struct {
 	api        *pubSubAPI
 	logger     log.Logger
 	httpClient *http.Client
+	batchLimit int
 }
 
 func NewWebsocketsServer(
@@ -101,6 +102,7 @@ func NewWebsocketsServer(
 		api:        newPubSubAPI(clientCtx, logger, tmWSClient),
 		logger:     logger,
 		httpClient: &http.Client{Timeout: forwardTimeout},
+		batchLimit: cfg.JSONRPC.BatchItemLimit(),
 	}
 }
 
@@ -140,6 +142,7 @@ func (s *websocketsServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.logger.Debug("websocket upgrade failed", "error", err.Error())
 		return
 	}
+	conn.SetReadLimit(config.DefaultJSONRPCHTTPBodyLimit)
 
 	s.readLoop(r.Context(), &wsConn{
 		mux:  new(sync.Mutex),
@@ -319,7 +322,7 @@ func (s *websocketsServer) forwardAndRespond(ctx context.Context, wsConn *wsConn
 			message = "RPC forwarding timed out"
 		}
 		s.logger.Debug(message, "error", err.Error())
-		if response := forwardingError(mb, message); response != nil {
+		if response := forwardingError(mb, message, s.batchLimit); response != nil {
 			_ = wsConn.WriteJSON(response)
 		}
 		return
@@ -336,7 +339,10 @@ type forwardingErrorResponse struct {
 }
 
 // forwardingError keeps original IDs when the upstream HTTP request has no reply.
-func forwardingError(input []byte, message string) any {
+func forwardingError(input []byte, message string, batchLimit int) any {
+	invalidRequest := func(message string) *forwardingErrorResponse {
+		return &forwardingErrorResponse{JSONRPC: "2.0", Error: ErrorMessageJSON{Code: big.NewInt(-32600), Message: message}}
+	}
 	itemError := func(item json.RawMessage) *forwardingErrorResponse {
 		var req struct {
 			JSONRPC string          `json:"jsonrpc"`
@@ -345,7 +351,7 @@ func forwardingError(input []byte, message string) any {
 		}
 		if err := json.Unmarshal(item, &req); err != nil || req.JSONRPC != "2.0" || req.Method == "" ||
 			(len(req.ID) != 0 && strings.ContainsAny(string(req.ID[:1]), "[{tf")) {
-			return &forwardingErrorResponse{JSONRPC: "2.0", Error: ErrorMessageJSON{Code: big.NewInt(-32600), Message: "Invalid request"}}
+			return invalidRequest("Invalid request")
 		}
 		if req.ID == nil {
 			return nil
@@ -358,15 +364,25 @@ func forwardingError(input []byte, message string) any {
 		}
 		return nil
 	}
-	var items []json.RawMessage
-	if err := json.Unmarshal(input, &items); err != nil || len(items) == 0 {
-		return itemError(input)
+	decoder := json.NewDecoder(bytes.NewReader(input))
+	if _, err := decoder.Token(); err != nil || !decoder.More() {
+		return invalidRequest("Invalid request")
 	}
-	responses := make([]*forwardingErrorResponse, 0, len(items))
-	for _, item := range items {
+	var responses []*forwardingErrorResponse
+	for count := 0; decoder.More(); count++ {
+		if count >= batchLimit {
+			return invalidRequest("Batch too large")
+		}
+		var item json.RawMessage
+		if err := decoder.Decode(&item); err != nil {
+			return invalidRequest("Invalid request")
+		}
 		if res := itemError(item); res != nil {
 			responses = append(responses, res)
 		}
+	}
+	if _, err := decoder.Token(); err != nil {
+		return invalidRequest("Invalid request")
 	}
 	if len(responses) == 0 {
 		return nil

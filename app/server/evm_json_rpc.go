@@ -32,17 +32,14 @@ import (
 var htmlTemplateEvmJsonRpc []byte
 
 func newEVMRPCServer(cfg srvconfig.JSONRPCConfig) *gethrpc.Server {
-	requestLimit := cfg.BatchRequestLimit
-	if requestLimit == 0 {
-		requestLimit = srvconfig.DefaultJSONRPCBatchRequestLimit
-	}
 	responseLimit := cfg.BatchResponseMaxSize
 	if responseLimit == 0 {
 		responseLimit = srvconfig.DefaultJSONRPCBatchResponseMaxSize
 	}
 
 	rpcServer := gethrpc.NewServer()
-	rpcServer.SetBatchLimits(requestLimit, responseLimit)
+	rpcServer.SetBatchLimits(cfg.BatchItemLimit(), responseLimit)
+	rpcServer.SetHTTPBodyLimit(srvconfig.DefaultJSONRPCHTTPBodyLimit)
 	return rpcServer
 }
 

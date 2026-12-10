@@ -80,6 +80,7 @@ const (
 	// Use the defaults from Geth's node configuration for the embedded RPC server.
 	DefaultJSONRPCBatchRequestLimit    = 1_000
 	DefaultJSONRPCBatchResponseMaxSize = 25_000_000
+	DefaultJSONRPCHTTPBodyLimit        = 5 << 20
 
 	// DefaultTxFeeCap is the default tx-fee cap for sending a transaction
 	DefaultTxFeeCap float64 = 1.0
@@ -289,6 +290,13 @@ func DefaultJSONRPCConfig() *JSONRPCConfig {
 }
 
 // Validate returns an error if the JSON-RPC configuration fields are invalid.
+func (c JSONRPCConfig) BatchItemLimit() int {
+	if c.BatchRequestLimit > 0 {
+		return c.BatchRequestLimit
+	}
+	return DefaultJSONRPCBatchRequestLimit
+}
+
 func (c JSONRPCConfig) Validate() error {
 	if c.Enable && len(c.API) == 0 {
 		return errors.New("cannot enable JSON-RPC without defining any API namespace")
