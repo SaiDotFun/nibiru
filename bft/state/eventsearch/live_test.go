@@ -81,3 +81,12 @@ func TestLiveFilterSelectGolden(t *testing.T) {
 		{Height: 9, Phase: PhaseEndBlock, EventIndex: 3, Event: map[string]OrderedAttributes{"bare": {}}},
 	}, filter.Select(block))
 }
+
+func TestLiveFilterUnmatchedTransactionSkipsHash(t *testing.T) {
+	tx := types.EventDataTx{TxResult: abci.TxResult{
+		Tx: []byte("unrelated transaction"), Result: abci.ExecTxResult{Events: []abci.Event{{Type: "other"}}},
+	}}
+	filter := LiveFilter{Any: []Filter{{Type: "fill"}}}
+	require.Empty(t, filter.Select(tx))
+	require.Zero(t, testing.AllocsPerRun(10, func() { filter.Select(tx) }))
+}

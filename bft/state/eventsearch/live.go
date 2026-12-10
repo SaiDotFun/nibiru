@@ -113,10 +113,15 @@ func (f LiveFilter) Select(data types.TMEventData) []ObjectEvent {
 	if len(f.Any) == 0 {
 		return selected
 	}
-	appendMatches := func(base Event, events []abci.Event) {
+	appendMatches := func(base Event, events []abci.Event, tx types.Tx, txIndex uint32) {
 		for i, event := range events {
 			base.EventIndex, base.Type, base.Attributes = uint32(i), event.Type, event.Attributes
 			if slices.ContainsFunc(f.Any, func(entry Filter) bool { return entry.Matches(base) }) {
+				if base.Phase == PhaseTx && base.TxHash == "" {
+					base.TxHash = fmt.Sprintf("%X", tx.Hash())
+					index := txIndex
+					base.TxIndex = &index
+				}
 				selected = append(selected, base.Object())
 			}
 		}
@@ -124,13 +129,12 @@ func (f LiveFilter) Select(data types.TMEventData) []ObjectEvent {
 	switch data := data.(type) {
 	case types.EventDataNewBlockEvents:
 		begin, end := SplitBlockEvents(data.Events)
-		appendMatches(Event{Height: data.Height, Phase: PhaseBeginBlock}, begin)
-		appendMatches(Event{Height: data.Height, Phase: PhaseEndBlock}, end)
+		appendMatches(Event{Height: data.Height, Phase: PhaseBeginBlock}, begin, nil, 0)
+		appendMatches(Event{Height: data.Height, Phase: PhaseEndBlock}, end, nil, 0)
 	case types.EventDataTx:
 		appendMatches(Event{
-			Height: data.Height, Phase: PhaseTx, TxIndex: &data.Index,
-			TxHash: fmt.Sprintf("%X", types.Tx(data.Tx).Hash()),
-		}, data.Result.Events)
+			Height: data.Height, Phase: PhaseTx,
+		}, data.Result.Events, types.Tx(data.Tx), data.Index)
 	}
 	return selected
 }
