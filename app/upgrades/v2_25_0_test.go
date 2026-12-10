@@ -7,6 +7,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
+	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
 
 	"github.com/NibiruChain/nibiru/v2/app/upgrades"
 	"github.com/NibiruChain/nibiru/v2/evm/evmtest"
@@ -15,12 +17,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testutil"
 )
 
-// TestUpgrade2_24_0ClearsDevgasState seeds the x/devgas state that mainnet
-// has before the upgrade, registered fee shares with fee sharing enabled,
-// and checks that the v2.24.0 handler deletes the fee shares, disables fee
-// sharing, keeps the other params, and leaves the module version map as it
-// was. A second run changes nothing.
-func TestUpgrade2_24_0ClearsDevgasState(t *testing.T) {
+func TestUpgrade2_25_0(t *testing.T) {
 	deps := evmtest.NewTestDeps()
 	ctx := deps.Ctx()
 	k := deps.App.DevGasKeeper
@@ -45,8 +42,16 @@ func TestUpgrade2_24_0ClearsDevgasState(t *testing.T) {
 	versionsBefore := deps.App.UpgradeKeeper.GetModuleVersionMap(ctx)
 	require.Contains(t, versionsBefore, devgastypes.ModuleName)
 
-	require.NoError(t, deps.RunUpgrade(upgrades.Upgrade2_24_0))
-	ctx = deps.Ctx()
+	upgradeKeeper := deps.App.UpgradeKeeper
+	plan := upgradetypes.Plan{Name: upgrades.Upgrade2_25_0.UpgradeName, Height: ctx.BlockHeight()}
+	next := ctx.WithBlockHeight(plan.Height + 1)
+	require.False(t, upgradeKeeper.MessageValidationActive(next))
+
+	upgradeKeeper.ApplyUpgrade(ctx, plan)
+
+	require.Equal(t, plan.Height, upgradeKeeper.GetDoneHeight(ctx, plan.Name))
+	require.False(t, upgradeKeeper.MessageValidationActive(ctx))
+	require.True(t, upgradeKeeper.MessageValidationActive(next))
 
 	for _, contract := range contracts {
 		require.False(t, k.IsFeeShareRegistered(ctx, contract))
@@ -63,29 +68,47 @@ func TestUpgrade2_24_0ClearsDevgasState(t *testing.T) {
 	// the version map because its store is not deleted.
 	require.Equal(t, versionsBefore, deps.App.UpgradeKeeper.GetModuleVersionMap(ctx))
 
-	require.NoError(t, deps.RunUpgrade(upgrades.Upgrade2_24_0))
+	require.NoError(t, deps.RunUpgrade(upgrades.Upgrade2_25_0))
 	require.Empty(t, devgas.ExportGenesis(deps.Ctx(), k).FeeShare)
 	require.Equal(t, wantParams, k.GetParams(deps.Ctx()))
 	require.Equal(t, versionsBefore, deps.App.UpgradeKeeper.GetModuleVersionMap(deps.Ctx()))
 }
 
-// TestUpgrade2_24_0Registered checks that the app registers the handler
+// TestUpgrade2_25_0Registered checks that the app registers the handler
 // under the plan name governance will use and that the upgrade changes no
 // store keys.
-func TestUpgrade2_24_0Registered(t *testing.T) {
+func TestUpgrade2_25_0Registered(t *testing.T) {
 	deps := evmtest.NewTestDeps()
-	require.Equal(t, "v2.24.0", upgrades.Upgrade2_24_0.UpgradeName)
-	require.True(t, deps.App.UpgradeKeeper.HasHandler("v2.24.0"))
-	require.Empty(t, upgrades.Upgrade2_24_0.StoreUpgrades.Added)
-	require.Empty(t, upgrades.Upgrade2_24_0.StoreUpgrades.Renamed)
-	require.Empty(t, upgrades.Upgrade2_24_0.StoreUpgrades.Deleted)
+	require.Equal(t, "v2.25.0", upgrades.Upgrade2_25_0.UpgradeName)
+	require.True(t, deps.App.UpgradeKeeper.HasHandler("v2.25.0"))
+	require.Empty(t, upgrades.Upgrade2_25_0.StoreUpgrades.Added)
+	require.Empty(t, upgrades.Upgrade2_25_0.StoreUpgrades.Renamed)
+	require.Empty(t, upgrades.Upgrade2_25_0.StoreUpgrades.Deleted)
 }
 
-// TestUpgrade2_24_0CleanupFailureFailsUpgrade checks that a failed x/devgas
+func TestUpgrade2_25_0MigrationFailureFailsUpgrade(t *testing.T) {
+	deps := evmtest.NewTestDeps()
+	ctx := deps.Ctx()
+	upgrade := upgrades.Handler_v2_25{
+		ClearDevgas: func(sdk.Context) (int, error) {
+			t.Fatal("x/devgas cleanup ran after migration failed")
+			return 0, nil
+		},
+	}
+	plan := upgradetypes.Plan{Name: upgrades.Upgrade2_25_0.UpgradeName, Height: ctx.BlockHeight()}
+	// RunMigrations rejects a nil configurator before changing state.
+	handler := upgrade.Handler(deps.App.ModuleManager, nil, &deps.App.PublicKeepers)
+	versions, err := handler(ctx, plan, deps.App.UpgradeKeeper.GetModuleVersionMap(ctx))
+	require.ErrorIs(t, err, sdkerrors.ErrInvalidType)
+	require.Nil(t, versions)
+	require.False(t, deps.App.UpgradeKeeper.MessageValidationActive(ctx.WithBlockHeight(plan.Height+1)))
+}
+
+// TestUpgrade2_25_0CleanupFailureFailsUpgrade checks that a failed x/devgas
 // cleanup fails the upgrade and that the handler recovers no panic. Either
 // outcome makes x/upgrade abort the block, so a node with a local store
 // failure halts and does not continue with state that other nodes deleted.
-func TestUpgrade2_24_0CleanupFailureFailsUpgrade(t *testing.T) {
+func TestUpgrade2_25_0CleanupFailureFailsUpgrade(t *testing.T) {
 	seed := func(deps *evmtest.TestDeps) devgastypes.FeeShare {
 		feeShare := devgastypes.FeeShare{
 			ContractAddress:   testutil.NewAccAddress().String(),
@@ -100,8 +123,8 @@ func TestUpgrade2_24_0CleanupFailureFailsUpgrade(t *testing.T) {
 		deps := evmtest.NewTestDeps()
 		seed(&deps)
 		errCleanup := errors.New("store read failed")
-		upgrade := upgrades.Upgrade2_24_0
-		upgrade.Handler = upgrades.Handler_v2_24{
+		upgrade := upgrades.Upgrade2_25_0
+		upgrade.Handler = upgrades.Handler_v2_25{
 			ClearDevgas: func(sdk.Context) (int, error) { return 0, errCleanup },
 		}
 		err := deps.RunUpgrade(upgrade)
@@ -112,8 +135,8 @@ func TestUpgrade2_24_0CleanupFailureFailsUpgrade(t *testing.T) {
 	t.Run("a panic propagates", func(t *testing.T) {
 		deps := evmtest.NewTestDeps()
 		seed(&deps)
-		upgrade := upgrades.Upgrade2_24_0
-		upgrade.Handler = upgrades.Handler_v2_24{
+		upgrade := upgrades.Upgrade2_25_0
+		upgrade.Handler = upgrades.Handler_v2_25{
 			ClearDevgas: func(sdk.Context) (int, error) { panic("iavl: database error") },
 		}
 		require.PanicsWithValue(t, "iavl: database error", func() {
