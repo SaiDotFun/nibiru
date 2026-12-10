@@ -30,6 +30,21 @@ import (
 //go:embed evm_json_rpc_get.html
 var htmlTemplateEvmJsonRpc []byte
 
+func newEVMRPCServer(cfg srvconfig.JSONRPCConfig) *gethrpc.Server {
+	requestLimit := cfg.BatchRequestLimit
+	if requestLimit == 0 {
+		requestLimit = srvconfig.DefaultJSONRPCBatchRequestLimit
+	}
+	responseLimit := cfg.BatchResponseMaxSize
+	if responseLimit == 0 {
+		responseLimit = srvconfig.DefaultJSONRPCBatchResponseMaxSize
+	}
+
+	rpcServer := gethrpc.NewServer()
+	rpcServer.SetBatchLimits(requestLimit, responseLimit)
+	return rpcServer
+}
+
 // StartEthereumJSONRPC starts the Ethereum JSON-RPC server and websocket server
 // for Nibiru.
 func StartEthereumJSONRPC(
@@ -48,7 +63,7 @@ func StartEthereumJSONRPC(
 	})
 	gethlog.SetDefault(gethLogger)
 
-	rpcServer := gethrpc.NewServer()
+	rpcServer := newEVMRPCServer(config.JSONRPC)
 
 	allowUnprotectedTxs := config.JSONRPC.AllowUnprotectedTxs
 	rpcAPIArr := config.JSONRPC.API
