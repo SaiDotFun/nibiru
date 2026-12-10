@@ -273,8 +273,7 @@ argv_is_node() {
 # check_node: Given a process ($1 pid, $2 working directory or empty, then its
 # arguments), print the PID when argv_is_node and its home is $CHAIN_DIR, or
 # `unsafe:PID` when it is a node and its home cannot be determined. The home
-# is the last --home anywhere in the arguments, else $HOME/.nibid, the default
-# home of every binary it matches.
+# is the last --home anywhere in the arguments, else the binary's default.
 check_node() {
   local pid="$1" cwd="$2"
   shift 2
@@ -294,7 +293,11 @@ check_node() {
     esac
   done
   if ! $have_home; then
-    home="$HOME/.nibid"
+    if [[ "${w[0]##*/}" == nibiru-bft ]]; then
+      home="$HOME/.cometbft"
+    else
+      home="$HOME/.nibid"
+    fi
   fi
   if [[ -z "$home" ]] || ! got="$(canon_path "$home" "$cwd")"; then
     printf 'unsafe:%s\n' "$pid"
