@@ -69,9 +69,10 @@ info:
 
         tm.event='NewBlockEvents' AND (wasm-sai/perp/market_order_filled.trader='alice' OR wasm-sai/perp/market_order_cancelled.trader='alice')
 
-    String queries allow up to 512 bytes, 32 conditions, and 8 levels of
-    parentheses. The 512-byte limit applies to the submitted query and its
-    canonical form.
+    String queries allow up to 512 submitted bytes. Queries with `OR` or
+    parentheses allow up to 32 conditions and 8 levels of parentheses.
+    To unsubscribe, send the submitted query or its canonical form.
+    Formatting can make the canonical form longer.
 
     ### Structured Live Filters
 

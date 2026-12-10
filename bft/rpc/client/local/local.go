@@ -297,7 +297,7 @@ func (c *Local) resubscribe(subscriber string, q cmtpubsub.Query) types.Subscrip
 }
 
 func (c *Local) Unsubscribe(ctx context.Context, subscriber, query string) error {
-	q, err := core.ParseSubscriptionQuery(query)
+	q, err := core.ParseUnsubscribeQuery(query)
 	if err != nil {
 		return err
 	}

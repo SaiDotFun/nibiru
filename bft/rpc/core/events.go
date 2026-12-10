@@ -9,12 +9,18 @@ import (
 
 	cmtpubsub "github.com/NibiruChain/nibiru/v2/bft/libs/pubsub"
 	cmtquery "github.com/NibiruChain/nibiru/v2/bft/libs/pubsub/query"
+	"github.com/NibiruChain/nibiru/v2/bft/libs/pubsub/query/syntax"
 	ctypes "github.com/NibiruChain/nibiru/v2/bft/rpc/core/types"
 	rpctypes "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/types"
 	"github.com/NibiruChain/nibiru/v2/bft/state/eventsearch"
 )
 
 const maxQueryLength = cmtquery.MaxQueryLength
+
+// Formatting adds at most two spaces per predicate and operator, plus optional
+// parentheses for grouped OR terms. Doubling the raw cap covers both the
+// 32-condition boolean grammar and longer legacy flat conjunctions.
+const maxUnsubscribeQueryLength = 2 * maxQueryLength
 
 // Subscribe for events via WebSocket.
 // More: https://docs.cometbft.com/v0.38.x/rpc/#/Websocket/subscribe
@@ -28,7 +34,7 @@ func (env *Environment) Subscribe(ctx *rpctypes.Context, query *string, filter j
 		return nil, fmt.Errorf("max_subscriptions_per_client %d reached", env.Config.MaxSubscriptionsPerClient)
 	}
 
-	q, err := subscriptionQuery(query, filter)
+	q, err := subscriptionQuery(query, filter, false)
 	if err != nil {
 		return nil, err
 	}
@@ -115,7 +121,7 @@ func (env *Environment) Subscribe(ctx *rpctypes.Context, query *string, filter j
 // More: https://docs.cometbft.com/v0.38.x/rpc/#/Websocket/unsubscribe
 func (env *Environment) Unsubscribe(ctx *rpctypes.Context, query *string, filter json.RawMessage) (*ctypes.ResultUnsubscribe, error) {
 	addr := ctx.RemoteAddr()
-	q, err := subscriptionQuery(query, filter)
+	q, err := subscriptionQuery(query, filter, true)
 	if err != nil {
 		return nil, err
 	}
@@ -139,27 +145,49 @@ func (env *Environment) UnsubscribeAll(ctx *rpctypes.Context) (*ctypes.ResultUns
 	return &ctypes.ResultUnsubscribe{}, nil
 }
 
-func subscriptionQuery(query *string, filter json.RawMessage) (cmtpubsub.Query, error) {
+func subscriptionQuery(query *string, filter json.RawMessage, unsubscribe bool) (cmtpubsub.Query, error) {
 	if (query == nil) == (filter == nil) {
 		return nil, errors.New("provide exactly one of query or filter")
 	}
 	if filter != nil {
 		return eventsearch.ParseLiveFilter(filter)
 	}
+	if unsubscribe {
+		return ParseUnsubscribeQuery(*query)
+	}
 	return ParseSubscriptionQuery(*query)
 }
 
-// ParseSubscriptionQuery bounds both the supplied query and its unsubscribe key.
+// ParseSubscriptionQuery bounds the supplied spelling of a string query.
 func ParseSubscriptionQuery(query string) (*cmtquery.Query, error) {
 	if len(query) > maxQueryLength {
 		return nil, errors.New("maximum query length exceeded")
 	}
-	q, err := cmtquery.New(query)
+	return parseSubscriptionQuery(query)
+}
+
+// ParseUnsubscribeQuery also accepts canonical keys that grew during formatting.
+func ParseUnsubscribeQuery(query string) (*cmtquery.Query, error) {
+	if len(query) <= maxQueryLength {
+		return parseSubscriptionQuery(query)
+	}
+	if len(query) <= maxUnsubscribeQueryLength {
+		q, err := parseSubscriptionQuery(query)
+		if err == nil && q.String() == query {
+			return q, nil
+		}
+	}
+	return nil, errors.New("maximum query length exceeded")
+}
+
+func parseSubscriptionQuery(query string) (*cmtquery.Query, error) {
+	expr, err := syntax.ParseSubscription(query)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse query: %w", err)
 	}
-	if len(q.String()) > maxQueryLength {
-		return nil, errors.New("maximum canonical query length exceeded")
+	q, err := cmtquery.Compile(expr)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse query: %w", err)
 	}
 	return q, nil
 }

@@ -22,6 +22,20 @@ func ParseConjunction(s string) (Expr, error) {
 	return p.Parse()
 }
 
+// ParseSubscription preserves flat conjunctions accepted before the boolean
+// grammar added a condition limit. The caller must bound the input bytes.
+func ParseSubscription(s string) (Expr, error) {
+	expr, err := Parse(s)
+	if errors.Is(err, ErrConditionCount) {
+		p := NewParser(strings.NewReader(s))
+		p.legacyConjunction = true
+		if legacy, legacyErr := p.Parse(); legacyErr == nil {
+			return legacy, nil
+		}
+	}
+	return expr, err
+}
+
 // Query is a flat conjunction of conditions.
 type Query []Condition
 
@@ -136,9 +150,10 @@ func (a *Arg) Value() string {
 // Parser is a query expression parser. The grammar for query expressions is
 // defined in the syntax package documentation.
 type Parser struct {
-	scanner    *Scanner
-	conditions int
-	rejectOR   bool
+	scanner           *Scanner
+	conditions        int
+	rejectOR          bool
+	legacyConjunction bool
 }
 
 // NewParser constructs a new parser that reads the input from r.
@@ -176,7 +191,7 @@ func (p *Parser) parseOr(depth int) (Expr, error) {
 	if err != nil || p.scanner.Token() != TOr {
 		return expr, err
 	}
-	if p.rejectOR {
+	if p.rejectOR || p.legacyConjunction {
 		return Expr{}, ErrUnsupportedOR
 	}
 	out := Expr{op: TOr}
@@ -199,7 +214,7 @@ func (p *Parser) parseAnd(depth int) (Expr, error) {
 		}
 		switch p.scanner.Token() {
 		case TLParen:
-			if depth == maxNestingDepth {
+			if p.legacyConjunction || depth == maxNestingDepth {
 				return Expr{}, fmt.Errorf("offset %d: %w", p.scanner.Pos(), ErrNestingDepth)
 			}
 			expr, err := p.parseOr(depth + 1)
@@ -212,7 +227,7 @@ func (p *Parser) parseAnd(depth int) (Expr, error) {
 			out.addAnd(expr)
 		case TTag:
 			p.conditions++
-			if p.conditions > MaxConditions {
+			if !p.legacyConjunction && p.conditions > MaxConditions {
 				return Expr{}, fmt.Errorf("offset %d: %w", p.scanner.Pos(), ErrConditionCount)
 			}
 			cond, err := p.parseCond()
