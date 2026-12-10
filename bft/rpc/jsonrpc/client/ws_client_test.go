@@ -19,6 +19,31 @@ import (
 
 var wsCallTimeout = 5 * time.Second
 
+func TestWSClientPongsKeepIdleConnectionOpen(t *testing.T) {
+	server := httptest.NewServer(&myHandler{})
+	defer server.Close()
+	const readWait = 300 * time.Millisecond
+	client, err := NewWS(server.URL, "/websocket", ReadWait(readWait),
+		PingPeriod(25*time.Millisecond), DisableReconnect())
+	require.NoError(t, err)
+	require.NoError(t, client.Start())
+	defer client.Stop()
+
+	select {
+	case <-client.Quit():
+		t.Fatal("idle WebSocket closed despite receiving pongs")
+	case <-time.After(2 * readWait):
+	}
+	call(t, "still_connected", client)
+	select {
+	case response, ok := <-client.ResponsesCh:
+		require.True(t, ok)
+		require.Nil(t, response.Error)
+	case <-time.After(readWait):
+		t.Fatal("idle WebSocket did not respond")
+	}
+}
+
 type myHandler struct {
 	closeConnAfterRead bool
 	mtx                cmtsync.RWMutex

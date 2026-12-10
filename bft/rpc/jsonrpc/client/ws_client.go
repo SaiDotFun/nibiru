@@ -503,6 +503,9 @@ func (c *WSClient) readRoutine() {
 		c.PingPongLatencyTimer.UpdateSince(t)
 
 		c.Logger.Debug("got pong")
+		if c.readWait > 0 {
+			return c.conn.SetReadDeadline(time.Now().Add(c.readWait))
+		}
 		return nil
 	})
 
