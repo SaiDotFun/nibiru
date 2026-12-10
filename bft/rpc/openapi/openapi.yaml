@@ -70,7 +70,8 @@ info:
         tm.event='NewBlockEvents' AND (wasm-sai/perp/market_order_filled.trader='alice' OR wasm-sai/perp/market_order_cancelled.trader='alice')
 
     String queries allow up to 512 bytes, 32 conditions, and 8 levels of
-    parentheses.
+    parentheses. The 512-byte limit applies to the submitted query and its
+    canonical form.
 
     ### Structured Live Filters
 
@@ -912,7 +913,8 @@ paths:
       description: |
         Search for transactions w/ their results.
 
-        See String Queries in the JSON-RPC WebSocket documentation for the query syntax.
+        String queries accept conjunctions of conditions with `AND` and
+        optional parentheses. `OR` is available only for subscriptions.
       operationId: tx_search
       parameters:
         - in: query
@@ -975,7 +977,8 @@ paths:
       description: |
         Search for blocks by FinalizeBlock events.
 
-        See String Queries in the JSON-RPC WebSocket documentation for the query syntax.
+        String queries accept conjunctions of conditions with `AND` and
+        optional parentheses. `OR` is available only for subscriptions.
       operationId: block_search
       parameters:
         - in: query
