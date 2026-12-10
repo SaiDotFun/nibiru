@@ -77,6 +77,10 @@ const (
 	// DefaultEVMTimeout is the default timeout for eth_call
 	DefaultEVMTimeout = 5 * time.Second
 
+	// Use the defaults from Geth's node configuration for the embedded RPC server.
+	DefaultJSONRPCBatchRequestLimit    = 1_000
+	DefaultJSONRPCBatchResponseMaxSize = 25_000_000
+
 	// DefaultTxFeeCap is the default tx-fee cap for sending a transaction
 	DefaultTxFeeCap float64 = 1.0
 
@@ -135,6 +139,10 @@ type JSONRPCConfig struct {
 	GasCap uint64 `mapstructure:"gas-cap"`
 	// EVMTimeout is the global timeout for eth-call.
 	EVMTimeout time.Duration `mapstructure:"evm-timeout"`
+	// BatchRequestLimit is the maximum number of calls per JSON-RPC batch.
+	BatchRequestLimit int `mapstructure:"batch-request-limit"`
+	// BatchResponseMaxSize caps accumulated JSON-RPC batch results in bytes.
+	BatchResponseMaxSize int `mapstructure:"batch-response-max-size"`
 	// TxFeeCap is the global tx-fee cap for send transaction
 	TxFeeCap float64 `mapstructure:"txfee-cap"`
 	// FilterCap is the global cap for total number of filters that can be created.
@@ -261,6 +269,8 @@ func DefaultJSONRPCConfig() *JSONRPCConfig {
 		WsAddress:                DefaultJSONRPCWsAddress,
 		GasCap:                   DefaultEthCallGasLimit,
 		EVMTimeout:               DefaultEVMTimeout,
+		BatchRequestLimit:        DefaultJSONRPCBatchRequestLimit,
+		BatchResponseMaxSize:     DefaultJSONRPCBatchResponseMaxSize,
 		TxFeeCap:                 DefaultTxFeeCap,
 		FilterCap:                DefaultFilterCap,
 		FeeHistoryCap:            DefaultFeeHistoryCap,
@@ -296,6 +306,10 @@ func (c JSONRPCConfig) Validate() error {
 
 	if c.EVMTimeout < 0 {
 		return errors.New("JSON-RPC EVM timeout duration cannot be negative")
+	}
+
+	if c.BatchRequestLimit < 0 || c.BatchResponseMaxSize < 0 {
+		return errors.New("JSON-RPC batch limits cannot be negative")
 	}
 
 	if c.LogsCap < 0 {
@@ -442,6 +456,11 @@ gas-cap = {{ .JSONRPC.GasCap }}
 
 # EVMTimeout is the global timeout for eth_call. Default: 5s.
 evm-timeout = "{{ .JSONRPC.EVMTimeout }}"
+
+# Geth limits on the number of calls and accumulated result bytes per batch.
+# A missing or zero value uses the Geth default.
+batch-request-limit = {{ .JSONRPC.BatchRequestLimit }}
+batch-response-max-size = {{ .JSONRPC.BatchResponseMaxSize }}
 
 # TxFeeCap is the global tx-fee cap for send transaction. Default: 1eth.
 txfee-cap = {{ .JSONRPC.TxFeeCap }}
