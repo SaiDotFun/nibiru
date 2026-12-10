@@ -74,20 +74,24 @@ func TestSimulationBatchPreservesIDsAndPinnedHeight(t *testing.T) {
 		{"jsonrpc":"2.0","id":"height","result":"0xb"}
 	]`, res.Body.String())
 	require.Equal(t, []string{"10", "11", "10", "10", "11", "12"}, node.heights)
-	require.True(t, node.sawDeadline)
+	require.Equal(t, []bool{true, true, true, false, false, false}, node.blockDeadlines)
 }
 
 type callQueryNode struct {
 	*local.Local
 	evm.QueryClient
-	heights     []string
-	sawDeadline bool
-	onEstimate  func(context.Context)
+	heights        []string
+	blockDeadlines []bool
+	onBlock        func(context.Context, int64)
+	onEstimate     func(context.Context)
 }
 
 func (n *callQueryNode) Block(ctx context.Context, height *int64) (*tmtypes.ResultBlock, error) {
 	deadline, ok := ctx.Deadline()
-	n.sawDeadline = ok && time.Until(deadline) > 0
+	n.blockDeadlines = append(n.blockDeadlines, ok && time.Until(deadline) > 0)
+	if n.onBlock != nil {
+		n.onBlock(ctx, *height)
+	}
 	return &tmtypes.ResultBlock{Block: &cmttypes.Block{Header: cmttypes.Header{Height: *height}}}, nil
 }
 
@@ -120,7 +124,7 @@ func (n *callQueryNode) ABCIQueryWithOptions(context.Context, string, tmbytes.He
 
 func (n *callQueryNode) EstimateGas(ctx context.Context, _ *evm.EthCallRequest, _ ...grpc.CallOption) (*evm.EstimateGasResponse, error) {
 	md, _ := metadata.FromOutgoingContext(ctx)
-	height := md.Get(grpctypes.GRPCBlockHeightHeader)[0]
+	height := strings.Join(md.Get(grpctypes.GRPCBlockHeightHeader), ",")
 	n.heights = append(n.heights, height)
 	if n.onEstimate != nil {
 		n.onEstimate(ctx)
@@ -135,9 +139,48 @@ func (n *callQueryNode) EstimateGas(ctx context.Context, _ *evm.EthCallRequest, 
 	}
 }
 
+func TestEstimateGasPreservesBlockSelectorMetadata(t *testing.T) {
+	node := &callQueryNode{}
+	backend := &Backend{
+		clientCtx:   client.Context{Client: node},
+		queryClient: &rpc.QueryClient{QueryClient: node},
+		cfg:         *config.DefaultConfig(),
+		chainID:     big.NewInt(1),
+	}
+	pending, latest, earliest, explicit := rpc.EthPendingBlockNumber, rpc.EthLatestBlockNumber, rpc.EthEarliestBlockNumber, rpc.BlockNumber(7)
+	for _, tc := range []struct {
+		name         string
+		selector     *rpc.BlockNumber
+		headerHeight int64
+		queryHeight  []string
+	}{
+		{"default", nil, 11, nil},
+		{"pending", &pending, 11, nil},
+		{"latest", &latest, 11, nil},
+		{"earliest", &earliest, 1, []string{"1"}},
+		{"explicit", &explicit, 7, []string{"7"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			node.onBlock = func(headerCtx context.Context, height int64) {
+				require.True(t, headerCtx == ctx)
+				require.Equal(t, tc.headerHeight, height)
+			}
+			node.onEstimate = func(queryCtx context.Context) {
+				md, _ := metadata.FromOutgoingContext(queryCtx)
+				require.Equal(t, tc.queryHeight, md.Get(grpctypes.GRPCBlockHeightHeader))
+			}
+			estimate, err := backend.EstimateGas(ctx, evm.JsonTxArgs{}, tc.selector)
+			require.NoError(t, err)
+			require.EqualValues(t, 21_000, estimate)
+		})
+	}
+}
+
 func TestEstimateAndFillUseCallerContext(t *testing.T) {
 	node := &callQueryNode{}
 	cfg := config.DefaultConfig()
+	cfg.JSONRPC.EVMTimeout = time.Second
 	api := NewImplEthAPI(log.NewNopLogger(), &Backend{
 		ctx:         t.Context(),
 		logger:      log.NewNopLogger(),
@@ -152,7 +195,7 @@ func TestEstimateAndFillUseCallerContext(t *testing.T) {
 	filled, err := api.FillTransaction(t.Context(), args)
 	require.NoError(t, err)
 	require.EqualValues(t, 21_000, filled.Tx.Gas())
-	require.Equal(t, []string{"11"}, node.heights)
+	require.Equal(t, []string{""}, node.heights)
 
 	calls := []struct {
 		name string
@@ -170,18 +213,27 @@ func TestEstimateAndFillUseCallerContext(t *testing.T) {
 	}
 	for _, tc := range calls {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(t.Context())
+			node.onEstimate = func(queryCtx context.Context) {
+				_, ok := queryCtx.Deadline()
+				require.False(t, ok, "configured call timeout added an estimate deadline")
+				md, _ := metadata.FromOutgoingContext(queryCtx)
+				require.Empty(t, md.Get(grpctypes.GRPCBlockHeightHeader))
+			}
+			require.NoError(t, tc.call(t.Context()))
+
+			wantDeadline := time.Now().Add(time.Minute)
+			ctx, cancel := context.WithDeadline(t.Context(), wantDeadline)
 			defer cancel()
 			node.onEstimate = func(queryCtx context.Context) {
 				deadline, ok := queryCtx.Deadline()
 				require.True(t, ok)
-				require.LessOrEqual(t, time.Until(deadline), cfg.JSONRPC.EVMTimeout)
+				require.Equal(t, wantDeadline, deadline)
+				md, _ := metadata.FromOutgoingContext(queryCtx)
+				require.Empty(t, md.Get(grpctypes.GRPCBlockHeightHeader))
 				cancel()
 				require.ErrorIs(t, queryCtx.Err(), context.Canceled)
 			}
-			queriesBefore := len(node.heights)
 			require.ErrorIs(t, tc.call(ctx), context.Canceled)
-			require.Equal(t, []string{"11"}, node.heights[queriesBefore:])
 		})
 	}
 }

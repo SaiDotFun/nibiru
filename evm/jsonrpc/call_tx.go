@@ -240,11 +240,6 @@ func (b *Backend) isZeroGasJsonTxArgsLatest(ctx context.Context, args evm.JsonTx
 func (b *Backend) EstimateGas(
 	ctx context.Context, args evm.JsonTxArgs, blockNrOptional *rpc.BlockNumber,
 ) (hexutil.Uint64, error) {
-	if timeout := b.RPCEVMTimeout(); timeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, timeout)
-		defer cancel()
-	}
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
@@ -275,7 +270,8 @@ func (b *Backend) EstimateGas(
 		ChainId:         b.chainID.Int64(),
 	}
 
-	res, err := b.queryClient.EstimateGas(rpc.ContextWithHeight(ctx, header.Block.Height), &req)
+	// Latest and pending leave the query height unset.
+	res, err := b.queryClient.EstimateGas(rpc.ContextWithHeight(ctx, blockNr.Int64()), &req)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return 0, ctxErr
 	}
