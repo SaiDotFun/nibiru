@@ -179,10 +179,11 @@ func TestEstimateAndFillUseCallerContext(t *testing.T) {
 				cancel()
 				require.ErrorIs(t, queryCtx.Err(), context.Canceled)
 			}
+			queriesBefore := len(node.heights)
 			require.ErrorIs(t, tc.call(ctx), context.Canceled)
+			require.Equal(t, []string{"11"}, node.heights[queriesBefore:])
 		})
 	}
-	require.Equal(t, []string{"11", "11", "11"}, node.heights)
 }
 
 func TestWebSocketForwardingTimeout(t *testing.T) {
