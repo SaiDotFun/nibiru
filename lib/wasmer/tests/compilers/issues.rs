@@ -1566,3 +1566,82 @@ fn i32_clz_ctz_after_i64_wrap(config: crate::Config) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(all(target_arch = "aarch64", feature = "singlepass"))]
+#[test]
+fn singlepass_preserves_fpcr_after_min_max() -> Result<()> {
+    use core::arch::asm;
+    use wasmer::sys::{EngineBuilder, Singlepass};
+
+    fn read_fpcr() -> u64 {
+        let value;
+        // SAFETY: FPCR is accessible on AArch64 in user mode.
+        unsafe {
+            asm!("mrs {value}, fpcr", value = out(reg) value, options(nostack, preserves_flags))
+        };
+        value
+    }
+
+    fn write_fpcr(value: u64) {
+        // SAFETY: The test only toggles default-NaN mode on the current thread.
+        unsafe {
+            asm!("msr fpcr, {value}", value = in(reg) value, options(nostack, preserves_flags))
+        };
+    }
+
+    struct RestoreFpcr(u64);
+    impl Drop for RestoreFpcr {
+        fn drop(&mut self) {
+            write_fpcr(self.0);
+        }
+    }
+
+    let mut store = Store::new(EngineBuilder::new(Singlepass::default()));
+    let module = Module::new(
+        &store,
+        r#"(module
+          (func (export "min32") (param f32 f32) (result f32)
+            local.get 0 local.get 1 f32.min)
+          (func (export "max32") (param f32 f32) (result f32)
+            local.get 0 local.get 1 f32.max)
+          (func (export "min64") (param f64 f64) (result f64)
+            local.get 0 local.get 1 f64.min)
+          (func (export "max64") (param f64 f64) (result f64)
+            local.get 0 local.get 1 f64.max)
+          (func (export "trap_after_min") (param f64 f64)
+            local.get 0 local.get 1 f64.min drop unreachable))"#,
+    )?;
+    let instance = Instance::new(&mut store, &module, &imports! {})?;
+    let trap = instance
+        .exports
+        .get_typed_function::<(f64, f64), ()>(&store, "trap_after_min")?;
+
+    const DEFAULT_NAN: u64 = 1 << 25;
+    let original = RestoreFpcr(read_fpcr());
+    for fpcr in [original.0 & !DEFAULT_NAN, original.0 | DEFAULT_NAN] {
+        for (name, expected) in [("min32", 1.0), ("max32", 2.0)] {
+            let function = instance
+                .exports
+                .get_typed_function::<(f32, f32), f32>(&store, name)?;
+            write_fpcr(fpcr);
+            assert_eq!(function.call(&mut store, 1.0, 2.0)?, expected);
+            assert_eq!(read_fpcr(), fpcr, "{name}");
+            assert!(function.call(&mut store, f32::NAN, 2.0)?.is_nan());
+            assert_eq!(read_fpcr(), fpcr, "{name} with NaN");
+        }
+        for (name, expected) in [("min64", 1.0), ("max64", 2.0)] {
+            let function = instance
+                .exports
+                .get_typed_function::<(f64, f64), f64>(&store, name)?;
+            write_fpcr(fpcr);
+            assert_eq!(function.call(&mut store, 1.0, 2.0)?, expected);
+            assert_eq!(read_fpcr(), fpcr, "{name}");
+            assert!(function.call(&mut store, f64::NAN, 2.0)?.is_nan());
+            assert_eq!(read_fpcr(), fpcr, "{name} with NaN");
+        }
+        write_fpcr(fpcr);
+        assert!(trap.call(&mut store, 1.0, 2.0).is_err());
+        assert_eq!(read_fpcr(), fpcr, "guest trap after min");
+    }
+    Ok(())
+}

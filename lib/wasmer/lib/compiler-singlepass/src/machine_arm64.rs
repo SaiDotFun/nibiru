@@ -1218,9 +1218,9 @@ impl MachineARM64 {
     }
 
     fn set_default_nan(&mut self) -> Result<GPR, CompileError> {
-        // Return registers may already be populated. Keep the saved FPCR out of
-        // the temp pool and X17, which move_location uses as scratch.
-        let old_fpcr = GPR::X16;
+        // X17 is outside the value and temporary register pools. X16 remains
+        // available to the emitter for loads, spills, and the modified FPCR.
+        let old_fpcr = GPR::X17;
         self.assembler.emit_read_fpcr(old_fpcr)?;
         // DN is bit 25 of FPCR.
         self.assembler.emit_or(
