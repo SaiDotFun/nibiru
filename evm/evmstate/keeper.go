@@ -50,6 +50,8 @@ type Keeper struct {
 	stakingKeeper      evm.StakingKeeper
 	SudoKeeper         evm.SudoKeeper
 	wasm20AliasStorage Wasm20AliasStorage
+	boundPrecompileABI func(sdk.Context) bool
+	logLimitActive     func(sdk.Context) bool
 
 	ethCallGasCap   uint64
 	ethCallTimeout  time.Duration
@@ -61,8 +63,22 @@ type Keeper struct {
 	tracer string
 }
 
+// SetLogLimit sets the activation check for transaction log limits during app setup.
+func (k *Keeper) SetLogLimit(active func(sdk.Context) bool) {
+	k.logLimitActive = active
+}
+
 func (k *Keeper) BK() bankkeeper.Keeper {
 	return k.Bank
+}
+
+// SetPrecompileABILimit installs the app's activation check at startup.
+func (k *Keeper) SetPrecompileABILimit(active func(sdk.Context) bool) {
+	k.boundPrecompileABI = active
+}
+
+func (k *Keeper) PrecompileABILimitActive(ctx sdk.Context) bool {
+	return k != nil && k.boundPrecompileABI != nil && k.boundPrecompileABI(ctx)
 }
 
 var (

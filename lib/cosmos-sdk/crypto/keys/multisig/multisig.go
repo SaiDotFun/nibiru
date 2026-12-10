@@ -50,6 +50,16 @@ func (m *LegacyAminoPubKey) Bytes() []byte {
 // the power of the owner of that key - in that case the signer will still need to append
 // multiple same signatures in the right order.
 func (m *LegacyAminoPubKey) VerifyMultisignature(getSignBytes multisigtypes.GetSignBytesFunc, sig *signing.MultiSignatureData) error {
+	return m.VerifyMultisignatureWithVerifier(getSignBytes, sig, nil)
+}
+
+// VerifyMultisignatureWithVerifier uses the given verifier for each signed key,
+// including keys in nested multisignatures.
+func (m *LegacyAminoPubKey) VerifyMultisignatureWithVerifier(getSignBytes multisigtypes.GetSignBytesFunc, sig *signing.MultiSignatureData, verify cryptotypes.SignatureVerifier) error {
+	verifyLeaf := verify
+	if verifyLeaf == nil {
+		verifyLeaf = cryptotypes.PubKey.VerifySignature
+	}
 	bitarray := sig.BitArray
 	sigs := sig.Signatures
 	size := bitarray.Count()
@@ -77,7 +87,7 @@ func (m *LegacyAminoPubKey) VerifyMultisignature(getSignBytes multisigtypes.GetS
 				if err != nil {
 					return err
 				}
-				if !pubKeys[i].VerifySignature(msg, si.Signature) {
+				if !verifyLeaf(pubKeys[i], msg, si.Signature) {
 					return fmt.Errorf("unable to verify signature at index %d", i)
 				}
 			case *signing.MultiSignatureData:
@@ -85,7 +95,7 @@ func (m *LegacyAminoPubKey) VerifyMultisignature(getSignBytes multisigtypes.GetS
 				if !ok {
 					return fmt.Errorf("unable to parse pubkey of index %d", i)
 				}
-				if err := nestedMultisigPk.VerifyMultisignature(getSignBytes, si); err != nil {
+				if err := multisigtypes.VerifyWithVerifier(nestedMultisigPk, getSignBytes, si, verify); err != nil {
 					return err
 				}
 			default:

@@ -300,6 +300,7 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 		append(
 			GetWasmOpts(*app, appOpts, wmha),
 			wasmkeeper.WithWasmEngine(wasmVM),
+			wasmkeeper.WithStrictContractJSON(app.UpgradeKeeper.MessageValidationActive),
 			wasmkeeper.WithWasm20AliasRegistration(func(ctx sdk.Context, address sdk.AccAddress) error {
 				_, err := app.EvmKeeper.RegisterWasm20AliasForContract(ctx, address)
 				return err
@@ -310,6 +311,8 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 	)
 
 	app.EvmKeeper.SetWasm20AliasStorage(&app.WasmKeeper)
+	app.EvmKeeper.SetPrecompileABILimit(app.UpgradeKeeper.MessageValidationActive)
+	app.EvmKeeper.SetLogLimit(app.UpgradeKeeper.MessageValidationActive)
 
 	app.WasmClientKeeper = ibcwasmkeeper.NewKeeperWithVM(
 		app.appCodec,

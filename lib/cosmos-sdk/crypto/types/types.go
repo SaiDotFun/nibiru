@@ -17,6 +17,9 @@ type PubKey interface {
 	Type() string
 }
 
+// SignatureVerifier verifies one signature for a public key and sign bytes.
+type SignatureVerifier func(pubKey PubKey, msg, sig []byte) bool
+
 // LedgerPrivKey defines a private key that is not a proto message. For now,
 // LedgerSecp256k1 keys are not converted to proto.Message yet, this is why
 // they use LedgerPrivKey instead of PrivKey. All other keys must use PrivKey

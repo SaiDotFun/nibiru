@@ -18,12 +18,16 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 
+	"github.com/NibiruChain/nibiru/v2/app/ante"
 	"github.com/NibiruChain/nibiru/v2/app/appconst"
 	"github.com/NibiruChain/nibiru/v2/eth/eip712"
 	"github.com/NibiruChain/nibiru/v2/evm"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testutil"
 
+	keymultisig "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/multisig"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/secp256k1"
 	cryptotypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/types"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/types/multisig"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 
 	"github.com/NibiruChain/nibiru/v2/eth/crypto/ethsecp256k1"
@@ -390,6 +394,86 @@ func (suite *EIP712TestSuite) TestEIP712() {
 				}
 			})
 		}
+	}
+}
+
+func (suite *EIP712TestSuite) TestTypedDataMessageLimit() {
+	ethPriv, ethKey := suite.createTestKeyPair()
+	cosmosKey := secp256k1.GenPrivKey()
+	nestedKey := keymultisig.NewLegacyAminoPubKey(1, []cryptotypes.PubKey{ethKey})
+	multiKey := keymultisig.NewLegacyAminoPubKey(2, []cryptotypes.PubKey{nestedKey, cosmosKey.PubKey()})
+	const aminoMode = signing.SignMode_SIGN_MODE_LEGACY_AMINO_JSON
+
+	for _, tc := range []struct {
+		name  string
+		count int
+		mode  signing.SignMode
+		key   cryptotypes.PubKey
+	}{
+		{"direct at limit", 32, signing.SignMode_SIGN_MODE_DIRECT, ethKey},
+		{"direct above limit", 33, signing.SignMode_SIGN_MODE_DIRECT, ethKey},
+		{"amino above limit", 33, aminoMode, ethKey},
+		{"nested multisig at limit", 32, aminoMode, multiKey},
+		{"nested multisig above limit", 33, aminoMode, multiKey},
+	} {
+		suite.Run(tc.name, func() {
+			builder := suite.clientCtx.TxConfig.NewTxBuilder()
+			sender := sdk.AccAddress(tc.key.Address())
+			receiver := suite.createTestAddress()
+			amount := suite.makeCoins(suite.denom, sdkmath.OneInt())
+			msgs := make([]sdk.Msg, tc.count)
+			for i := range msgs {
+				msgs[i] = banktypes.NewMsgSend(sender, receiver, amount)
+			}
+			suite.Require().NoError(builder.SetMsgs(msgs...))
+			builder.SetGasLimit(200_000)
+			builder.SetFeeAmount(amount)
+
+			makeSigData := func(ethSig, cosmosSig []byte) signing.SignatureData {
+				leaf := &signing.SingleSignatureData{SignMode: tc.mode, Signature: ethSig}
+				if tc.key != multiKey {
+					return leaf
+				}
+				nested := multisig.NewMultisig(1)
+				multisig.AddSignature(nested, leaf, 0)
+				root := multisig.NewMultisig(2)
+				multisig.AddSignature(root, nested, 0)
+				multisig.AddSignature(root, &signing.SingleSignatureData{SignMode: tc.mode, Signature: cosmosSig}, 1)
+				return root
+			}
+			suite.Require().NoError(builder.SetSignatures(signing.SignatureV2{PubKey: tc.key, Data: makeSigData(nil, nil)}))
+			tx := builder.GetTx()
+			signer := authsigning.SignerData{Address: sender.String(), ChainID: TESTNET_CHAIN_ID + "-1", PubKey: tc.key}
+			handler := suite.clientCtx.TxConfig.SignModeHandler()
+			msg, err := handler.GetSignBytes(tc.mode, signer, tx)
+			suite.Require().NoError(err)
+			typedBytes, err := eip712.GetEIP712BytesForMsg(msg)
+			if suite.useLegacyEIP712TypedData {
+				typedBytes, err = eip712.LegacyGetEIP712BytesForMsg(msg)
+			}
+			suite.Require().NoError(err)
+			typedSig, err := ethPriv.Sign(typedBytes)
+			suite.Require().NoError(err)
+			ordinarySig, err := ethPriv.Sign(msg)
+			suite.Require().NoError(err)
+			cosmosSig, err := cosmosKey.Sign(msg)
+			suite.Require().NoError(err)
+
+			verifierForTx := ante.LimitTypedDataSignatures(func(ctx sdk.Context, _ bool) bool {
+				return ctx.BlockHeight() >= 11
+			})
+			verify := func(height int64, ethSig []byte) error {
+				verifyLeaf := verifierForTx(sdk.Context{}.WithBlockHeight(height), tx)
+				return authsigning.VerifySignatureWithVerifier(tc.key, signer, makeSigData(ethSig, cosmosSig), handler, tx, verifyLeaf)
+			}
+			suite.Require().NoError(verify(10, typedSig))
+			suite.Require().NoError(verify(11, ordinarySig))
+			if tc.count <= 32 {
+				suite.Require().NoError(verify(11, typedSig))
+			} else {
+				suite.Require().Error(verify(11, typedSig))
+			}
+		})
 	}
 }
 

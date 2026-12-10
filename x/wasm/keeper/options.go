@@ -32,6 +32,12 @@ func WithWasm20AliasRegistration(register func(sdk.Context, sdk.AccAddress) erro
 	return optsFn(func(k *Keeper) { k.registerWasm20Alias = register })
 }
 
+// WithStrictContractJSON enables strict message and smart-query validation at
+// the activation point selected by the app.
+func WithStrictContractJSON(active func(sdk.Context) bool) Option {
+	return optsFn(func(k *Keeper) { k.strictContractJSON = active })
+}
+
 // WithWasmEngine is an optional constructor parameter to replace the default wasmVM engine with the
 // given one.
 func WithWasmEngine(x types.WasmEngine) Option {
