@@ -318,6 +318,28 @@ echo RESET
 	}
 }
 
+func TestLocalnetScriptRechecksTCPAfterFileScanWithoutPriorNode(t *testing.T) {
+	requireSplitBash(t)
+	const fixture = `
+SPLIT=tcp ABCI_TCP_ENDPOINT=127.0.0.1:26658
+running_node_pids() { :; }
+open_file_pids() { : >"$CHAIN_DIR/port-occupied"; }
+kill() { echo NODE_SIGNALED; }
+ss() {
+  if [[ -e "$CHAIN_DIR/port-occupied" ]]; then
+    echo 'LISTEN 0 4096 127.0.0.1:26658 *:*'
+  fi
+}
+stop_running_nodes
+echo RESET
+`
+	out, err := runStopScript(t, t.TempDir(), fixture)
+	require.Error(t, err, out)
+	require.Contains(t, out, "already in use")
+	require.NotContains(t, out, "NODE_SIGNALED")
+	require.NotContains(t, out, "RESET")
+}
+
 func TestLocalnetScriptTCPReadyOnlyForAppListener(t *testing.T) {
 	bash := requireSplitBash(t)
 	source, err := os.ReadFile("localnet.sh")

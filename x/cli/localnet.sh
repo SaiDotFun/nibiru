@@ -486,8 +486,8 @@ stop_running_nodes() {
     echo_error "Stop them yourself, then run this script again. Nothing was deleted. Aborting."
     exit 1
   fi
-  if [[ "${SPLIT:-}" == tcp && -n "$found" ]]; then
-    # A listener may have claimed the port while the old node was stopping.
+  if [[ "${SPLIT:-}" == tcp ]]; then
+    # A listener may have claimed the port during shutdown or the file scan.
     check_abci_tcp_port "" || exit 1
   fi
 }
