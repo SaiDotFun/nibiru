@@ -1,9 +1,13 @@
 package node
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -86,33 +90,53 @@ func TestNodeStartStop(t *testing.T) {
 }
 
 func TestNodeRPCWebSocketCompression(t *testing.T) {
-	config := test.ResetTestRoot("node_rpc_websocket_compression")
-	t.Cleanup(func() { require.NoError(t, os.RemoveAll(config.RootDir)) })
-	config.P2P.PexReactor = false
-	config.P2P.ListenAddress = "tcp://127.0.0.1:0"
-	config.RPC.ListenAddress = "tcp://127.0.0.1:0"
-	config.RPC.GRPCListenAddress = ""
-	config.RPC.WebSocketCompression = true
+	for _, tc := range []struct {
+		name   string
+		enable bool
+		offer  bool
+	}{
+		{name: "default server", offer: true},
+		{name: "client offers compression", enable: true, offer: true},
+		{name: "client omits compression", enable: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := test.ResetTestRoot("node_rpc_websocket_compression")
+			t.Cleanup(func() { require.NoError(t, os.RemoveAll(config.RootDir)) })
+			config.P2P.PexReactor = false
+			config.P2P.ListenAddress = "tcp://127.0.0.1:0"
+			config.RPC = cfg.DefaultRPCConfig()
+			config.RPC.ListenAddress = "tcp://127.0.0.1:0"
+			if tc.enable {
+				config.RPC.WebSocketCompression = true
+			}
 
-	n, err := DefaultNewNode(config, log.TestingLogger())
-	require.NoError(t, err)
-	require.NoError(t, n.Start())
-	t.Cleanup(func() { require.NoError(t, n.Stop()) })
-	require.Len(t, n.rpcListeners, 1)
-	url := "ws://" + n.rpcListeners[0].Addr().String() + "/websocket"
+			n, err := DefaultNewNode(config, log.TestingLogger())
+			require.NoError(t, err)
+			require.NoError(t, n.Start())
+			t.Cleanup(func() { require.NoError(t, n.Stop()) })
+			require.Len(t, n.rpcListeners, 1)
+			url := "ws://" + n.rpcListeners[0].Addr().String() + "/websocket"
 
-	for _, clientOffersCompression := range []bool{true, false} {
-		t.Run(fmt.Sprintf("client_offers_compression=%t", clientOffersCompression), func(t *testing.T) {
+			var received bytes.Buffer
+			var netDialer net.Dialer
 			dialer := websocket.Dialer{
 				HandshakeTimeout:  5 * time.Second,
-				EnableCompression: clientOffersCompression,
+				EnableCompression: tc.offer,
+				NetDialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+					conn, err := netDialer.DialContext(ctx, network, addr)
+					if err != nil {
+						return nil, err
+					}
+					return &webSocketReadRecorder{Conn: conn, reader: io.TeeReader(conn, &received)}, nil
+				},
 			}
 			conn, upgrade, err := dialer.Dial(url, nil)
 			require.NoError(t, err)
 			defer conn.Close()
 
 			extensions := upgrade.Header.Get("Sec-WebSocket-Extensions")
-			if clientOffersCompression {
+			compressed := tc.enable && tc.offer
+			if compressed {
 				require.Contains(t, extensions, "permessage-deflate")
 			} else {
 				require.Empty(t, extensions)
@@ -147,7 +171,50 @@ func TestNodeRPCWebSocketCompression(t *testing.T) {
 			require.EqualValues(t, 10, frame.Height)
 			require.Len(t, frame.Events, 1)
 			require.Contains(t, frame.Events[0].Event, eventType)
+
+			raw := bufio.NewReader(&received)
+			_, err = http.ReadResponse(raw, nil)
+			require.NoError(t, err)
+			// The filter event follows the status response and subscription acknowledgment.
+			const rsv1 = 0x40
+			require.Equal(t, compressed, webSocketTextFrameHeader(t, raw, 3)&rsv1 != 0)
 		})
+	}
+}
+
+type webSocketReadRecorder struct {
+	net.Conn
+	reader io.Reader
+}
+
+func (c *webSocketReadRecorder) Read(p []byte) (int, error) { return c.reader.Read(p) }
+
+func webSocketTextFrameHeader(t *testing.T, r *bufio.Reader, ordinal int) byte {
+	t.Helper()
+	for {
+		first, err := r.ReadByte()
+		require.NoError(t, err)
+		if first&0x0f == websocket.TextMessage {
+			ordinal--
+			if ordinal == 0 {
+				return first
+			}
+		}
+		second, err := r.ReadByte()
+		require.NoError(t, err)
+		require.Zero(t, second&0x80, "server frames are unmasked")
+		length := int64(second)
+		switch length {
+		case 126:
+			var extended uint16
+			require.NoError(t, binary.Read(r, binary.BigEndian, &extended))
+			length = int64(extended)
+		case 127:
+			require.NoError(t, binary.Read(r, binary.BigEndian, &length))
+			require.GreaterOrEqual(t, length, int64(0))
+		}
+		_, err = io.CopyN(io.Discard, r, length)
+		require.NoError(t, err)
 	}
 }
 
