@@ -50,17 +50,55 @@ info:
 
         curl --header "Content-Type: application/json" --request POST --data '{"method": "block", "params": ["5"], "id": 1}' localhost:26657
 
-    ## JSONRPC/websockets
+    ## JSON-RPC WebSockets
 
-    JSONRPC requests can be also made via websocket.
-    The websocket endpoint is at `/websocket`, e.g. `localhost:26657/websocket`.
-    Asynchronous RPC functions like event `subscribe` and `unsubscribe` are
-    only available via websockets.
+    The WebSocket endpoint is `/websocket`, for example
+    `ws://localhost:26657/websocket`. Subscriptions require a WebSocket.
 
-    For example using the [websocat](https://github.com/vi/websocat) tool, you can subscribe for 'NewBlock` events
-    with the following command:
+    The `subscribe` and `unsubscribe` methods each take exactly one of
+    `query` or `filter`. Send the same parameter with `unsubscribe` to
+    remove the subscription.
 
-        echo '{ "jsonrpc": "2.0","method": "subscribe","id": 0,"params": {"query": "tm.event='"'NewBlock'"'"} }' | websocat -n -t ws://127.0.0.1:26657/websocket
+    ### String Queries
+
+    Pass `query` by name or as the first positional parameter. Use `AND`,
+    `OR`, and parentheses to combine conditions. `AND` binds more tightly
+    than `OR`. A query matches against the message's flattened event
+    attributes. A matching `NewBlockEvents` frame includes all the block's
+    events.
+
+        tm.event='NewBlockEvents' AND (wasm-sai/perp/market_order_filled.trader='alice' OR wasm-sai/perp/market_order_cancelled.trader='alice')
+
+    String queries allow up to 512 bytes, 32 conditions, and 8 levels of
+    parentheses.
+
+    ### Structured Live Filters
+
+    Pass `filter` by name. Set `blocks` to true for a tick at every block
+    height and use `any` to select events that match at least one entry.
+    Supply at least one of those options. Each entry requires a `type`
+    and can restrict `phases` to `begin_block`, `tx`, or `end_block`.
+    All attribute conditions in an entry must match the same event. Each
+    condition takes a `key` and exactly one of `eq`, `json_string_eq`, or
+    `exists: true`. Live filters reject height bounds.
+
+        {"jsonrpc":"2.0","id":1,"method":"subscribe","params":{"filter":{"blocks":true,"any":[{"type":"wasm-sai/perp/market_order_filled","attributes":[{"key":"trader","eq":"alice"}]}]}}}
+
+    Each JSON-RPC result frame has `query` set to `filter:` followed by the
+    canonical filter JSON, a string `height`, and an `events` array. Block
+    frames include `time` as an RFC3339 timestamp. A tick with no matches
+    has an empty array. Transaction frames include `tx_hash`. Event rows
+    contain a string `height`, `phase`, `event_index`, and an `event` object keyed
+    by event type. Transaction rows also include `tx_index` and `tx_hash`.
+
+    Block frames arrive before transaction frames at the same height.
+    Replay can repeat events. Sort and deduplicate by
+    `(height, phase rank, tx_index, event_index)`, with phase rank ordered
+    `begin_block`, `tx`, `end_block`.
+
+    Filters allow up to 16 KiB of JSON, 16 entries in `any`, and 16 attribute
+    conditions per entry. The node's subscription limits also apply
+    (by default, 100 clients and 5 subscriptions per client).
 
   version: "v0.38.x"
   license:
@@ -873,7 +911,7 @@ paths:
       description: |
         Search for transactions w/ their results.
 
-        See /subscribe for the query syntax.
+        See String Queries in the JSON-RPC WebSocket documentation for the query syntax.
       operationId: tx_search
       parameters:
         - in: query
@@ -936,7 +974,7 @@ paths:
       description: |
         Search for blocks by FinalizeBlock events.
 
-        See /subscribe for the query syntax.
+        See String Queries in the JSON-RPC WebSocket documentation for the query syntax.
       operationId: block_search
       parameters:
         - in: query
