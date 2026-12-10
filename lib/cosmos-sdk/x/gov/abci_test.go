@@ -88,7 +88,7 @@ func requireProposalFailedEvent(
 
 func TestUndecodableProposal_InactiveProposalFails(t *testing.T) {
 	s := createTestSuite(t)
-	ctx := s.App.BaseApp.NewContext(false, tmproto.Header{Time: time.Now()})
+	ctx := s.App.NewContext(false, tmproto.Header{Time: time.Now()})
 	addrs := simtestutil.AddTestAddrs(s.BankKeeper, s.StakingKeeper, ctx, 1, valTokens)
 	balanceBefore := s.BankKeeper.GetAllBalances(ctx, addrs[0])
 
@@ -111,7 +111,7 @@ func TestUndecodableProposal_InactiveProposalFails(t *testing.T) {
 
 func TestUndecodableProposal_ActiveProposalFails(t *testing.T) {
 	s := createTestSuite(t)
-	ctx := s.App.BaseApp.NewContext(false, tmproto.Header{Time: time.Now()})
+	ctx := s.App.NewContext(false, tmproto.Header{Time: time.Now()})
 	addrs := simtestutil.AddTestAddrs(s.BankKeeper, s.StakingKeeper, ctx, 1, valTokens)
 	balanceBefore := s.BankKeeper.GetAllBalances(ctx, addrs[0])
 
