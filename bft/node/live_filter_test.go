@@ -1,0 +1,288 @@
+package node
+
+import (
+	"cmp"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/stretchr/testify/require"
+
+	"github.com/NibiruChain/nibiru/v2/bft/internal/test"
+	cmtjson "github.com/NibiruChain/nibiru/v2/bft/libs/json"
+	coretypes "github.com/NibiruChain/nibiru/v2/bft/rpc/core/types"
+	rpcclient "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/client"
+	rpctypes "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/types"
+	"github.com/NibiruChain/nibiru/v2/bft/state/eventsearch"
+	"github.com/NibiruChain/nibiru/v2/bft/types"
+)
+
+func TestLiveFilterWebSocket(t *testing.T) {
+	config := test.ResetTestRoot("live_filter")
+	t.Cleanup(func() { require.NoError(t, os.RemoveAll(config.RootDir)) })
+	config.RPC.ListenAddress = "tcp://127.0.0.1:0"
+	config.RPC.GRPCListenAddress = ""
+	config.RPC.MaxSubscriptionsPerClient = 8
+	config.P2P.ListenAddress = "tcp://127.0.0.1:0"
+	config.P2P.PexReactor = false
+	config.Storage.DiscardABCIResponses = false
+	config.Consensus.SkipTimeoutCommit = false
+	config.Consensus.TimeoutCommit = 150 * time.Millisecond
+	node := startSettlementTestNode(t, config)
+
+	host := node.rpcListeners[0].Addr().String()
+	addr := url.URL{Scheme: "ws", Host: host, Path: "/websocket"}
+	socket, _, err := websocket.DefaultDialer.Dial(addr.String(), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, socket.Close()) })
+	require.NoError(t, socket.SetReadDeadline(time.Now().Add(15*time.Second)))
+
+	call := func(id int, method string, params any) {
+		t.Helper()
+		request := map[string]any{"jsonrpc": "2.0", "id": id, "method": method}
+		if params != nil {
+			request["params"] = params
+		}
+		require.NoError(t, socket.WriteJSON(request))
+	}
+	read := func() (int, []byte, rpctypes.RPCResponse) {
+		t.Helper()
+		_, raw, err := socket.ReadMessage()
+		require.NoError(t, err)
+		var resp rpctypes.RPCResponse
+		require.NoError(t, json.Unmarshal(raw, &resp))
+		id, ok := resp.ID.(rpctypes.JSONRPCIntID)
+		require.True(t, ok)
+		return int(id), raw, resp
+	}
+	namedFilter := func(filter any) map[string]any { return map[string]any{"filter": filter} }
+	for i, tc := range []struct {
+		method string
+		params any
+		want   string
+	}{
+		{"subscribe", namedFilter(map[string]any{"blocks": true, "ignored": strings.Repeat("x", 16*1024)}), "maximum live filter length"},
+		{"subscribe", namedFilter(eventsearch.LiveFilter{Any: slices.Repeat([]eventsearch.Filter{{Type: "x"}}, 17)}), "at most 16 entries"},
+		{"subscribe", map[string]any{"query": "tm.event='Tx'", "filter": eventsearch.LiveFilter{Blocks: true}}, "exactly one of query or filter"},
+		{"subscribe", map[string]any{}, "exactly one of query or filter"},
+		{"subscribe", nil, "exactly one of query or filter"},
+		{"subscribe", namedFilter(json.RawMessage(`{"any":[{"type":"x","min_height":1}]}`)), "height bounds"},
+		{"unsubscribe", []string{strings.Repeat("x", 513)}, "maximum query length"},
+		{"unsubscribe", map[string]any{}, "exactly one of query or filter"},
+	} {
+		call(100+i, tc.method, tc.params)
+		id, _, resp := read()
+		require.Equal(t, 100+i, id)
+		require.NotNil(t, resp.Error)
+		require.ErrorContains(t, resp.Error, tc.want)
+	}
+
+	trader, status := settlementTestTrader, "filled"
+	traderAttr := eventsearch.AttributeFilter{Key: "trader", Eq: &trader}
+	settlements := eventsearch.LiveFilter{Any: []eventsearch.Filter{
+		{Type: settlementTestReqType, Phases: []string{eventsearch.PhaseTx}, Attributes: []eventsearch.AttributeFilter{traderAttr}},
+		{Type: settlementTestFillType, Phases: []string{eventsearch.PhaseEndBlock}, Attributes: []eventsearch.AttributeFilter{traderAttr}},
+		{Type: settlementTestVoidType, Phases: []string{eventsearch.PhaseEndBlock}, Attributes: []eventsearch.AttributeFilter{traderAttr}},
+	}}
+	splitAttrs := eventsearch.LiveFilter{Any: []eventsearch.Filter{{
+		Type: settlementTestFillType, Attributes: []eventsearch.AttributeFilter{traderAttr, {Key: "status", Eq: &status}},
+	}}}
+	tick := eventsearch.LiveFilter{Blocks: true}
+	const (
+		settlementID = iota + 1
+		splitID
+		tickID
+		headerID
+		blockID
+	)
+	const headerQuery = "tm.event='NewBlockHeader'"
+	const blockQuery = "tm.event='NewBlockEvents'"
+	call(settlementID, "subscribe", namedFilter(settlements))
+	call(splitID, "subscribe", namedFilter(splitAttrs))
+	call(tickID, "subscribe", namedFilter(tick))
+	call(headerID, "subscribe", []string{headerQuery})
+	call(blockID, "subscribe", map[string]string{"query": blockQuery})
+
+	var ticks []int64
+	var live []eventsearch.ObjectEvent
+	var liveFrames []coretypes.ResultFilteredEvents
+	seen := make(map[int]map[int64]bool)
+	consume := func(id int, raw []byte, resp rpctypes.RPCResponse) {
+		t.Helper()
+		require.Nil(t, resp.Error)
+		var height int64
+		switch id {
+		case settlementID, splitID, tickID:
+			var frame coretypes.ResultFilteredEvents
+			require.NoError(t, cmtjson.Unmarshal(resp.Result, &frame))
+			height = frame.Height
+			if frame.Time == nil {
+				require.NotContains(t, string(resp.Result), `"time":`)
+			} else {
+				var fields map[string]json.RawMessage
+				require.NoError(t, json.Unmarshal(resp.Result, &fields))
+				require.NotContains(t, fields, "tx_hash")
+			}
+			switch id {
+			case settlementID:
+				require.Equal(t, settlements.String(), frame.Query)
+				liveFrames = append(liveFrames, frame)
+				live = append(live, frame.Events...)
+			case splitID:
+				t.Fatalf("conditions on different events produced a frame: %s", raw)
+			case tickID:
+				require.Equal(t, tick.String(), frame.Query)
+				require.NotNil(t, frame.Time)
+				require.False(t, frame.Time.IsZero())
+				require.Empty(t, frame.TxHash)
+				require.Empty(t, frame.Events)
+				require.Contains(t, string(resp.Result), `"events":[]`)
+				if len(ticks) > 0 {
+					require.Equal(t, ticks[len(ticks)-1]+1, height)
+				}
+				ticks = append(ticks, height)
+			}
+		case headerID, blockID:
+			var frame coretypes.ResultEvent
+			require.NoError(t, cmtjson.Unmarshal(resp.Result, &frame))
+			if id == headerID {
+				require.Equal(t, headerQuery, frame.Query)
+				height = frame.Data.(types.EventDataNewBlockHeader).Header.Height
+			} else {
+				require.Equal(t, blockQuery, frame.Query)
+				block := frame.Data.(types.EventDataNewBlockEvents)
+				require.False(t, block.Time.IsZero())
+				height = block.Height
+			}
+		default:
+			t.Fatalf("unexpected response ID %d", id)
+		}
+		if seen[id] == nil {
+			seen[id] = make(map[int64]bool)
+		}
+		seen[id][height] = true
+	}
+
+	acks := make(map[int]bool)
+	for len(acks) < 5 {
+		id, raw, resp := read()
+		require.Nil(t, resp.Error)
+		if string(resp.Result) == "{}" {
+			require.False(t, acks[id])
+			acks[id] = true
+			continue
+		}
+		consume(id, raw, resp)
+	}
+
+	env, err := node.ConfigureRPC()
+	require.NoError(t, err)
+	broadcast := func(tx string) int64 {
+		t.Helper()
+		committed, err := env.BroadcastTxCommit(&rpctypes.Context{}, types.Tx(tx))
+		require.NoError(t, err)
+		require.Zero(t, committed.CheckTx.Code)
+		require.Zero(t, committed.TxResult.Code)
+		return committed.Height
+	}
+	height := broadcast(settlementBothTx)
+	bobHeight := broadcast(settlementBobTx)
+	require.Greater(t, bobHeight, height)
+	for len(liveFrames) < 2 || !seen[tickID][bobHeight+1] ||
+		!seen[headerID][height] || !seen[blockID][height] {
+		consume(read())
+	}
+	require.GreaterOrEqual(t, len(ticks), 3)
+	require.Len(t, liveFrames, 2)
+	require.Len(t, live, 3)
+	require.Equal(t, height, liveFrames[0].Height)
+	require.Equal(t, height, liveFrames[1].Height)
+	require.NotNil(t, liveFrames[0].Time)
+	require.Empty(t, liveFrames[0].TxHash)
+	require.Nil(t, liveFrames[1].Time)
+	require.Equal(t, fmt.Sprintf("%X", types.Tx(settlementBothTx).Hash()), liveFrames[1].TxHash)
+	require.Len(t, liveFrames[0].Events, 2)
+	require.Len(t, liveFrames[1].Events, 1)
+	require.Equal(t, [4]int64{height, 2, 0, 0}, liveEventPosition(live[0]))
+	require.Equal(t, [4]int64{height, 2, 0, 1}, liveEventPosition(live[1]))
+	require.Equal(t, [4]int64{height, 1, 0, 2}, liveEventPosition(live[2]))
+	for _, event := range live {
+		for _, attrs := range event.Event {
+			require.Len(t, attrs, 1)
+			require.Equal(t, trader, attrs[0].Value)
+		}
+	}
+
+	// Use differently ordered JSON to remove the same subscription.
+	call(10, "unsubscribe", namedFilter(json.RawMessage(`{ "any": [], "blocks": true }`)))
+	for {
+		id, raw, resp := read()
+		if id == 10 {
+			require.Nil(t, resp.Error)
+			break
+		}
+		consume(id, raw, resp)
+	}
+
+	lastHeight := ticks[len(ticks)-1]
+	require.Eventually(t, func() bool {
+		ranges, err := env.EventIndex.Coverage()
+		return err == nil && slices.ContainsFunc(ranges, func(r eventsearch.HeightRange) bool {
+			return r.MinHeight <= height && r.MaxHeight >= lastHeight
+		})
+	}, 10*time.Second, 25*time.Millisecond)
+	http, err := rpcclient.New("http://" + host)
+	require.NoError(t, err)
+	var indexed []eventsearch.ObjectEvent
+	for _, entry := range settlements.Any {
+		entry.MinHeight, entry.MaxHeight = height, lastHeight
+		var page eventsearch.ObjectPage
+		_, err := http.Call(t.Context(), "event_search", map[string]any{"filter": entry}, &page)
+		require.NoError(t, err)
+		require.Equal(t, []eventsearch.HeightRange{{MinHeight: height, MaxHeight: lastHeight}}, page.Coverage)
+		require.Empty(t, page.NextCursor)
+		indexed = append(indexed, page.Events...)
+	}
+	for _, events := range [][]eventsearch.ObjectEvent{live, indexed} {
+		slices.SortFunc(events, func(a, b eventsearch.ObjectEvent) int {
+			pa, pb := liveEventPosition(a), liveEventPosition(b)
+			return slices.CompareFunc(pa[:], pb[:], cmp.Compare[int64])
+		})
+	}
+	require.Equal(t, indexed, live)
+
+	client, err := rpcclient.NewWS("tcp://"+host, "/websocket")
+	require.NoError(t, err)
+	require.NoError(t, client.Start())
+	t.Cleanup(func() { require.NoError(t, client.Stop()) })
+	require.NoError(t, client.SubscribeFilter(t.Context(), tick))
+	require.NoError(t, client.UnsubscribeFilter(t.Context(), tick))
+	ackCount := 0
+	timeout := time.After(3 * time.Second)
+	for ackCount < 2 {
+		select {
+		case resp := <-client.ResponsesCh:
+			require.Nil(t, resp.Error)
+			if string(resp.Result) == "{}" {
+				ackCount++
+			}
+		case <-timeout:
+			t.Fatal("timed out waiting for WS client acknowledgments")
+		}
+	}
+}
+
+func liveEventPosition(event eventsearch.ObjectEvent) [4]int64 {
+	phase := slices.Index([]string{eventsearch.PhaseBeginBlock, eventsearch.PhaseTx, eventsearch.PhaseEndBlock}, event.Phase)
+	var txIndex int64
+	if event.TxIndex != nil {
+		txIndex = int64(*event.TxIndex)
+	}
+	return [4]int64{event.Height, int64(phase), txIndex, int64(event.EventIndex)}
+}

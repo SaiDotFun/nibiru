@@ -29,6 +29,10 @@ import (
 
 const (
 	settlementTestTx       = "settlement=committed"
+	settlementBothTx       = "settlement=both"
+	settlementBobTx        = "settlement=bob"
+	settlementTestBob      = "nibi1bob"
+	settlementTestReqType  = "wasm-sai/perp/market_order_requested"
 	settlementTestTrader   = "nibi1alice"
 	settlementTestFillType = "wasm-sai/perp/market_order_filled"
 	settlementTestVoidType = "wasm-sai/perp/market_order_cancelled"
@@ -43,18 +47,30 @@ func (app settlementTestApp) FinalizeBlock(ctx context.Context, req *abci.Reques
 	if err != nil {
 		return nil, err
 	}
-	for _, tx := range req.Txs {
-		if string(tx) == settlementTestTx {
+	for i, tx := range req.Txs {
+		var traders []string
+		switch string(tx) {
+		case settlementTestTx:
+			traders = []string{settlementTestTrader}
+		case settlementBothTx:
+			traders = []string{settlementTestTrader, settlementTestBob}
+		case settlementBobTx:
+			traders = []string{settlementTestBob}
+		}
+		for _, trader := range traders {
+			attr := abci.EventAttribute{Key: "trader", Value: trader, Index: true}
+			res.TxResults[i].Events = append(res.TxResults[i].Events, abci.Event{
+				Type: settlementTestReqType, Attributes: []abci.EventAttribute{attr},
+			})
 			for _, eventType := range []string{settlementTestFillType, settlementTestVoidType} {
+				attrs := []abci.EventAttribute{attr}
+				if trader == settlementTestBob && eventType == settlementTestFillType {
+					attrs = append(attrs, abci.EventAttribute{Key: "status", Value: "filled", Index: true})
+				}
 				res.Events = append(res.Events, abci.Event{
-					Type: eventType,
-					Attributes: []abci.EventAttribute{
-						{Key: "trader", Value: settlementTestTrader, Index: true},
-						{Key: "mode", Value: "EndBlock"},
-					},
+					Type: eventType, Attributes: append(attrs, abci.EventAttribute{Key: "mode", Value: "EndBlock"}),
 				})
 			}
-			break
 		}
 	}
 	return res, nil
@@ -68,18 +84,7 @@ func TestNewBlockEventsWebSocketFiltersWasmSettlementsByTrader(t *testing.T) {
 	config.P2P.ListenAddress = "tcp://127.0.0.1:0"
 	config.P2P.PexReactor = false
 
-	key, err := p2p.LoadOrGenNodeKey(config.NodeKeyFile())
-	require.NoError(t, err)
-	node, err := NewNodeWithContext(t.Context(), config,
-		privval.LoadOrGenFilePV(config.PrivValidatorKeyFile(), config.PrivValidatorStateFile()),
-		key,
-		proxy.NewLocalClientCreator(settlementTestApp{kvstore.NewInMemoryApplication()}),
-		DefaultGenesisDocProviderFunc(config), cfg.DefaultDBProvider,
-		DefaultMetricsProvider(config.Instrumentation), log.NewNopLogger(),
-	)
-	require.NoError(t, err)
-	require.NoError(t, node.Start())
-	t.Cleanup(func() { require.NoError(t, node.Stop()) })
+	node := startSettlementTestNode(t, config)
 
 	addr := url.URL{Scheme: "ws", Host: node.rpcListeners[0].Addr().String(), Path: "/websocket"}
 	socket, _, err := websocket.DefaultDialer.Dial(addr.String(), nil)
@@ -91,7 +96,7 @@ func TestNewBlockEventsWebSocketFiltersWasmSettlementsByTrader(t *testing.T) {
 	for i, filter := range []struct{ eventType, trader string }{
 		{settlementTestFillType, settlementTestTrader},
 		{settlementTestVoidType, settlementTestTrader},
-		{settlementTestFillType, "nibi1bob"},
+		{settlementTestFillType, settlementTestBob},
 	} {
 		query := fmt.Sprintf("tm.event='NewBlockEvents' AND %s.trader='%s'", filter.eventType, filter.trader)
 		require.NoError(t, socket.WriteJSON(map[string]any{
@@ -139,4 +144,22 @@ func TestNewBlockEventsWebSocketFiltersWasmSettlementsByTrader(t *testing.T) {
 	var timeout net.Error
 	require.ErrorAs(t, err, &timeout, "unexpected event for a different trader: %s", unexpected)
 	require.True(t, timeout.Timeout())
+}
+
+func startSettlementTestNode(t *testing.T, config *cfg.Config) *Node {
+	t.Helper()
+	key, err := p2p.LoadOrGenNodeKey(config.NodeKeyFile())
+	require.NoError(t, err)
+	node, err := NewNodeWithContext(t.Context(), config,
+		privval.LoadOrGenFilePV(config.PrivValidatorKeyFile(), config.PrivValidatorStateFile()),
+		key,
+		proxy.NewLocalClientCreator(settlementTestApp{kvstore.NewInMemoryApplication()}),
+		DefaultGenesisDocProviderFunc(config), cfg.DefaultDBProvider,
+		DefaultMetricsProvider(config.Instrumentation), log.NewNopLogger(),
+	)
+	require.NoError(t, err)
+	require.NoError(t, node.Start())
+	t.Cleanup(func() { require.NoError(t, node.Stop()) })
+
+	return node
 }
