@@ -45,6 +45,11 @@ func (f fakeNode) exited() bool {
 // line reads `<dir>/<name> -s -- <fake args>`.
 func spawnFake(t *testing.T, dir, cwd, name string, fake ...string) fakeNode {
 	t.Helper()
+	return spawnFakeWithEnv(t, dir, cwd, name, nil, fake...)
+}
+
+func spawnFakeWithEnv(t *testing.T, dir, cwd, name string, env []string, fake ...string) fakeNode {
+	t.Helper()
 	bashPath, err := exec.LookPath("bash")
 	require.NoError(t, err)
 	bin := filepath.Join(dir, name)
@@ -54,6 +59,8 @@ func spawnFake(t *testing.T, dir, cwd, name string, fake ...string) fakeNode {
 	// the fake arguments become positional parameters.
 	cmd := exec.Command(bin, append([]string{"-s", "--"}, fake...)...)
 	cmd.Dir = cwd
+	cmd.Env = append(cmd.Environ(), "CMTHOME=", "TMHOME=")
+	cmd.Env = append(cmd.Env, env...)
 	stdin, err := cmd.StdinPipe()
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = stdin.Close() })
@@ -106,6 +113,8 @@ func TestLocalnetScriptStopsNodesUnderBothNames(t *testing.T) {
 		"flags at every level":         spawnFake(t, dir, root, "nibid", "--log_level", "debug", "node", "--home="+home, "--trace", "start", "--pruning", "nothing"),
 		"unknown flag before start":    spawnFake(t, dir, root, "nibid", "--future-flag", "x", "start", "--home", home),
 		"split consensus node":         spawnFake(t, dir, root, "nibiru-bft", "node", "--home", home, "--proxy_app", "unix://"+home+"/abci.sock"),
+		"CMTHOME wins over both":       spawnFakeWithEnv(t, dir, root, "nibiru-bft", []string{"CMTHOME=" + home, "TMHOME=" + other}, "node", "--home", other),
+		"TMHOME wins over flag":        spawnFakeWithEnv(t, dir, root, "nibiru-bft", []string{"TMHOME=./my home"}, "node", "--home", other),
 	}
 	untouched := map[string]fakeNode{
 		"other home":                spawnFake(t, dir, root, "nibiru", "start", "--home", other),
@@ -114,6 +123,8 @@ func TestLocalnetScriptStopsNodesUnderBothNames(t *testing.T) {
 		"keys add start, any flags": spawnFake(t, dir, root, "nibiru", "--home", home, "keys", "add", "start"),
 		"start in a value":          spawnFake(t, dir, root, "nibid", "q", "wasm", "--node", "start", "--home", home),
 		"bft other home":            spawnFake(t, dir, root, "nibiru-bft", "node", "--home", other),
+		"bft CMTHOME elsewhere":     spawnFakeWithEnv(t, dir, root, "nibiru-bft", []string{"CMTHOME=" + other, "TMHOME=" + home}, "node", "--home", home),
+		"bft TMHOME elsewhere":      spawnFakeWithEnv(t, dir, root, "nibiru-bft", []string{"TMHOME=" + other}, "node", "--home", home),
 		"bft version":               spawnFake(t, dir, root, "nibiru-bft", "version", "--home", home),
 	}
 	time.Sleep(400 * time.Millisecond)
@@ -153,11 +164,14 @@ func TestLocalnetScriptDefaultHomeAndUnsafe(t *testing.T) {
 			stopFunctions(t) + "\n" + call + "\n"
 	}
 	def := spawnFake(t, dir, dir, "nibiru", "start")
-	bftDef := spawnFake(t, dir, dir, "nibiru-bft", "node")
+	bftDef := spawnFakeWithEnv(t, dir, dir, "nibiru-bft", []string{"HOME=" + dir}, "node")
 	time.Sleep(300 * time.Millisecond)
 	out, err := exec.Command("bash", "-c", script("running_node_pids")).Output()
 	require.NoError(t, err)
 	require.Equal(t, []string{def.pid()}, strings.Fields(string(out)))
+	out, err = runStopScript(t, filepath.Join(dir, ".cometbft"), "running_node_pids")
+	require.NoError(t, err, out)
+	require.Equal(t, bftDef.pid(), strings.TrimSpace(out))
 
 	// A --home flag without a value cannot be resolved: abort, kill nothing.
 	for _, f := range []fakeNode{def, bftDef} {

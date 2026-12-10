@@ -274,6 +274,7 @@ argv_is_node() {
 # arguments), print the PID when argv_is_node and its home is $CHAIN_DIR, or
 # `unsafe:PID` when it is a node and its home cannot be determined. The home
 # is the last --home anywhere in the arguments, else the binary's default.
+# nibiru-bft checks CMTHOME and TMHOME before its flag.
 check_node() {
   local pid="$1" cwd="$2"
   shift 2
@@ -292,12 +293,27 @@ check_node() {
       ;;
     esac
   done
-  if ! $have_home; then
-    if [[ "${w[0]##*/}" == nibiru-bft ]]; then
-      home="$HOME/.cometbft"
-    else
-      home="$HOME/.nibid"
+  if [[ "${w[0]##*/}" == nibiru-bft ]]; then
+    local -a process_env
+    local entry cmt_home="" tm_home="" process_home=""
+    if ! { mapfile -d '' -t process_env <"/proc/$pid/environ"; } 2>/dev/null; then
+      printf 'unsafe:%s\n' "$pid"
+      return 0
     fi
+    for entry in "${process_env[@]}"; do
+      case "$entry" in
+        CMTHOME=*) cmt_home="${entry#CMTHOME=}" ;;
+        TMHOME=*) tm_home="${entry#TMHOME=}" ;;
+        HOME=*) process_home="${entry#HOME=}" ;;
+      esac
+    done
+    if [[ -n "$cmt_home" || -n "$tm_home" ]]; then
+      home="${cmt_home:-$tm_home}"
+    elif ! $have_home; then
+      home="$process_home/.cometbft"
+    fi
+  elif ! $have_home; then
+    home="$HOME/.nibid"
   fi
   if [[ -z "$home" ]] || ! got="$(canon_path "$home" "$cwd")"; then
     printf 'unsafe:%s\n' "$pid"
@@ -675,7 +691,10 @@ abci_listening || {
 }
 
 echo_info "Starting $CHAIN_ID consensus ($BFT_BINARY) against $ABCI_ADDR..."
-"$BFT_BINARY" node --home "$CHAIN_DIR" --proxy_app "$ABCI_ADDR" --log_level "$LOG_LEVEL" &
+(
+  unset CMTHOME TMHOME
+  exec "$BFT_BINARY" node --home "$CHAIN_DIR" --proxy_app "$ABCI_ADDR" --log_level "$LOG_LEVEL"
+) &
 BFT_PID=$!
 
 # Exit when either process does, and stop the other.
