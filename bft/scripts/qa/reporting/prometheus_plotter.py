@@ -18,6 +18,7 @@ from prometheus_pandas import query
 #release = 'v0.37.0-alpha.2'
 release = 'v0.38.0-alpha.2'
 path = os.path.join('imgs')
+os.makedirs(path, exist_ok=True)
 prometheus = query.Prometheus('http://localhost:9090')
 
 # Time window

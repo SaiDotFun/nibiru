@@ -17,25 +17,23 @@ This directory contains some utility scripts used in the reporting/QA.
 
 ## Setup
 
-Execute the following within this directory (the same directory as the
-`latency_throughput.py` file).
+The scripts use [uv](https://docs.astral.sh/uv/). File `pyproject.toml` lists
+the dependencies and file `uv.lock` pins them. Run any script with `uv run`
+from this directory; uv creates `.venv` and installs the locked versions on
+first use.
 
 ```bash
-# Create a virtual environment into which to install your dependencies
-python3 -m venv .venv
-
-# Activate the virtual environment
-source .venv/bin/activate
-
-# Install dependencies listed in requirements.txt
-pip install -r requirements.txt
+uv run ./latency_throughput.py --help
 ```
+
+To change a dependency, use `uv add` or edit `pyproject.toml`, then run
+`uv lock`.
 
 ## Latency vs Throughput Plotting
 To show the instructions and parameter options, execute 
 
 ```bash
-./latency_throughput.py --help
+uv run ./latency_throughput.py --help
 ```
 
 Example:
@@ -48,7 +46,7 @@ Example:
 # directory based on the reporting tool CSV output in the "raw.csv" file. The
 # '-t' flag overrides the default title at the top of the plot.
 
-./latency_throughput.py \
+uv run ./latency_throughput.py \
     -t 'CometBFT v0.34.x Latency vs Throughput' \
     ./tm034.png \
     /path/to/csv/files/raw.csv
@@ -70,7 +68,7 @@ Example:
 # e_ID.png - independent plot with just experiment with id ID as a single curve.
 
 mkdir -p imgs
-python3 latency_plotter.py /path/to/csv/files/raw.csv
+uv run latency_plotter.py /path/to/csv/files/raw.csv
 ```
 
 ## Prometheus metrics
@@ -83,13 +81,8 @@ python3 latency_plotter.py /path/to/csv/files/raw.csv
    4. Tweak/add/remove metrics
 3. Run the script as follows
    ```bash
-   # Do the following while ensuring that the virtual environment is activated (see
-   # the Setup steps).
-   #
-   # This will generate a series of plots in the folder `imgs` of the current folder.
-
-   mkdir imgs
-   python3 prometheus_plotter.py
+   # Writes a series of plots to the folder `imgs` in the current folder.
+   uv run prometheus_plotter.py
    ```
 4. Plots are saved in the `imgs` folder.
 
