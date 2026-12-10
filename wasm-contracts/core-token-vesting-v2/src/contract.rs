@@ -10,7 +10,7 @@ use std::cmp::min;
 use serde_json::to_string;
 
 use crate::errors::ContractError;
-use crate::migration::{V1Schedule, LEGACY_SCHEDULES};
+use crate::migration::{V1Schedule, LEGACY_SCHEDULES, V1_MIGRATED};
 use crate::msg::{
     from_vesting_to_query_output, DeregisterUserResponse, ExecuteMsg,
     InstantiateMsg, NativeDenom, QueryMsg, RewardUserRequest,
@@ -372,6 +372,11 @@ fn claim(
         .add_attribute("address", recipient);
     let (denoms, payout) = match (legacy, legacy_denoms, payout) {
         (true, Some(denoms), payout) => (denoms, payout),
+        (_, Some(denoms), _)
+            if denoms.is_empty() && V1_MIGRATED.exists(deps.storage) =>
+        {
+            return Ok(response);
+        }
         (_, None, None) => (vec![NativeDenom::Native(denom.clone())], None),
         _ => {
             return Err(StdError::generic_err(

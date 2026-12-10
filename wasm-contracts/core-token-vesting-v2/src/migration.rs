@@ -57,6 +57,7 @@ pub(crate) enum V1Schedule {
 const V1_ACCOUNTS: Map<(&str, &str), V1Account> = Map::new("vesting_accounts");
 
 const MIGRATION_APPLIED: Item<bool> = Item::new("vesting_migration_applied");
+pub(crate) const V1_MIGRATED: Item<bool> = Item::new("vesting_migrated_from_v1");
 pub(crate) const LEGACY_SCHEDULES: Map<&str, V1Schedule> =
     Map::new("legacy_v1_schedules");
 
@@ -104,6 +105,7 @@ pub fn migrate(
             ..
         } => {
             migrate_v1(deps.branch(), &env, denom, admin, managers)?;
+            V1_MIGRATED.save(deps.storage, &true)?;
             "v1"
         }
     };
@@ -400,6 +402,57 @@ mod tests {
     }
 
     #[test]
+    fn v1_empty_claim_still_succeeds_after_full_payout() -> StdResult<()> {
+        let mut deps = mock_dependencies();
+        mock_source_code(&mut deps.querier, 19);
+        let mut env = mock_env();
+        env.block.time = Timestamp::from_seconds(200);
+        deps.querier.update_balance(
+            env.contract.address.clone(),
+            vec![coin(80, "unibi")],
+        );
+        V1_ACCOUNTS.save(
+            deps.as_mut().storage,
+            ("beneficiary", "native-unibi"),
+            &legacy_account(),
+        )?;
+        migrate(deps.as_mut(), env.clone(), v1_msg())?;
+
+        let claim = execute(
+            deps.as_mut(),
+            env.clone(),
+            mock_info("beneficiary", &[]),
+            from_json(br#"{"claim":{"denoms":[{"native":"unibi"}]}}"#)?,
+        )
+        .unwrap();
+        assert_eq!(
+            claim.messages[0].msg,
+            CosmosMsg::Bank(BankMsg::Send {
+                to_address: "beneficiary".into(),
+                amount: vec![coin(80, "unibi")],
+            }),
+        );
+        assert!(!VESTING_ACCOUNTS.has(deps.as_ref().storage, "beneficiary"));
+        assert!(!LEGACY_SCHEDULES.has(deps.as_ref().storage, "beneficiary"));
+
+        let no_op = execute(
+            deps.as_mut(),
+            env,
+            mock_info("beneficiary", &[]),
+            from_json(
+                br#"{"claim":{"denoms":[],"recipient":"payout-wallet"}}"#,
+            )?,
+        )
+        .unwrap();
+        assert!(no_op.messages.is_empty());
+        assert_eq!(
+            no_op.attributes,
+            [attr("action", "claim"), attr("address", "beneficiary")],
+        );
+        Ok(())
+    }
+
+    #[test]
     fn v1_claim_preserves_uppercase_bank_recipient() -> StdResult<()> {
         let mut deps = mock_dependencies();
         mock_source_code(&mut deps.querier, 19);
@@ -495,6 +548,16 @@ mod tests {
             UNALLOCATED_AMOUNT.load(deps.as_ref().storage).unwrap(),
             Uint128::new(300)
         );
+        let error = execute(
+            deps.as_mut(),
+            env.clone(),
+            mock_info("beneficiary", &[]),
+            from_json(br#"{"claim":{"denoms":[]}}"#).unwrap(),
+        )
+        .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("legacy claim arguments require a migrated V1 position"));
         assert!(migrate(
             deps.as_mut(),
             env,
