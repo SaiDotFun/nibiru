@@ -20,10 +20,53 @@ import (
 // QueryTxsByEvents joins event predicates with AND and calls the Tendermint
 // transaction search RPC. Each entry may contain a conjunction of predicates.
 func QueryTxsByEvents(clientCtx client.Context, events []string, page, limit int, orderBy string) (*sdk.SearchTxsResult, error) {
+	query, err := joinEventSearchPredicates(events, false)
+	if err != nil {
+		return nil, err
+	}
+	return queryTxsByEvents(clientCtx, query, page, limit, orderBy)
+}
+
+func joinEventSearchPredicates(events []string, singlePredicate bool) (string, error) {
 	if len(events) == 0 {
-		return nil, errors.New("must declare at least one event to search")
+		return "", errors.New("must declare at least one event to search")
+	}
+	if len(events) > syntax.MaxConditions {
+		return "", syntax.ErrConditionCount
+	}
+	const separator = " AND "
+	remaining := cmtquery.MaxQueryLength - (len(events)-1)*len(separator)
+	for _, event := range events {
+		remaining -= len(event)
+		if remaining < 0 {
+			return "", errors.New("maximum query length exceeded")
+		}
 	}
 
+	conditions := 0
+	for _, event := range events {
+		expr, err := syntax.ParseConjunction(event)
+		if err != nil {
+			return "", fmt.Errorf("invalid event filter %q: %w", event, err)
+		}
+		count := len(expr.Conjunction())
+		conditions += count
+		if conditions > syntax.MaxConditions {
+			return "", syntax.ErrConditionCount
+		}
+		if singlePredicate {
+			if count != 1 {
+				return "", fmt.Errorf("event filter %q must contain exactly one predicate", event)
+			}
+			if _, err := cmtquery.Compile(expr); err != nil {
+				return "", fmt.Errorf("invalid event filter %q: %w", event, err)
+			}
+		}
+	}
+	return strings.Join(events, separator), nil
+}
+
+func queryTxsByEvents(clientCtx client.Context, query string, page, limit int, orderBy string) (*sdk.SearchTxsResult, error) {
 	if page <= 0 {
 		return nil, errors.New("page must be greater than 0")
 	}
@@ -31,17 +74,6 @@ func QueryTxsByEvents(clientCtx client.Context, events []string, page, limit int
 	if limit <= 0 {
 		return nil, errors.New("limit must be greater than 0")
 	}
-
-	for _, event := range events {
-		expr, err := syntax.Parse(event)
-		if err != nil {
-			return nil, fmt.Errorf("invalid event filter %q: %w", event, err)
-		}
-		if expr.Operator() != 0 {
-			return nil, fmt.Errorf("invalid event filter %q: %w", event, cmtquery.ErrUnsupportedOR)
-		}
-	}
-	query := strings.Join(events, " AND ")
 
 	node, err := clientCtx.GetNode()
 	if err != nil {

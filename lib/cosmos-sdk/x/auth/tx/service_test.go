@@ -2,6 +2,8 @@ package tx
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -64,5 +66,23 @@ func TestGetTxsEventRejectsOR(t *testing.T) {
 	})
 	require.Equal(t, codes.InvalidArgument, status.Code(err))
 	require.ErrorContains(t, err, "OR is not supported")
+	require.Empty(t, node.queries)
+}
+
+func TestGetTxsEventBoundsJoinedPredicates(t *testing.T) {
+	node := new(txSearchStub)
+	service := NewTxServer(client.Context{}.WithClient(node), nil, nil)
+	for _, test := range []struct {
+		events []string
+		err    string
+	}{
+		{[]string{strings.Repeat("!", 513)}, "maximum query length exceeded"},
+		{[]string{"!", "a='" + strings.Repeat("x", 503) + "'"}, "maximum query length exceeded"},
+		{slices.Repeat([]string{"a=1"}, 33), "maximum query condition count exceeded"},
+	} {
+		_, err := service.GetTxsEvent(t.Context(), &txtypes.GetTxsEventRequest{Events: test.events})
+		require.Equal(t, codes.InvalidArgument, status.Code(err))
+		require.ErrorContains(t, err, test.err)
+	}
 	require.Empty(t, node.queries)
 }

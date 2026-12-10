@@ -15,6 +15,13 @@ func Parse(s string) (Expr, error) {
 	return NewParser(strings.NewReader(s)).Parse()
 }
 
+// ParseConjunction rejects OR before parsing its right-hand expression.
+func ParseConjunction(s string) (Expr, error) {
+	p := NewParser(strings.NewReader(s))
+	p.rejectOR = true
+	return p.Parse()
+}
+
 // Query is a flat conjunction of conditions.
 type Query []Condition
 
@@ -131,6 +138,7 @@ func (a *Arg) Value() string {
 type Parser struct {
 	scanner    *Scanner
 	conditions int
+	rejectOR   bool
 }
 
 // NewParser constructs a new parser that reads the input from r.
@@ -140,12 +148,14 @@ func NewParser(r io.Reader) *Parser {
 
 const (
 	maxNestingDepth = 8
-	maxConditions   = 32
+	// MaxConditions bounds the number of predicates in a query.
+	MaxConditions = 32
 )
 
 var (
 	ErrNestingDepth   = errors.New("maximum query nesting depth exceeded")
 	ErrConditionCount = errors.New("maximum query condition count exceeded")
+	ErrUnsupportedOR  = errors.New("OR is not supported in indexed queries")
 )
 
 // Parse parses the complete input and returns the resulting expression.
@@ -165,6 +175,9 @@ func (p *Parser) parseOr(depth int) (Expr, error) {
 	expr, err := p.parseAnd(depth)
 	if err != nil || p.scanner.Token() != TOr {
 		return expr, err
+	}
+	if p.rejectOR {
+		return Expr{}, ErrUnsupportedOR
 	}
 	out := Expr{op: TOr}
 	out.addOr(expr)
@@ -199,7 +212,7 @@ func (p *Parser) parseAnd(depth int) (Expr, error) {
 			out.addAnd(expr)
 		case TTag:
 			p.conditions++
-			if p.conditions > maxConditions {
+			if p.conditions > MaxConditions {
 				return Expr{}, fmt.Errorf("offset %d: %w", p.scanner.Pos(), ErrConditionCount)
 			}
 			cond, err := p.parseCond()

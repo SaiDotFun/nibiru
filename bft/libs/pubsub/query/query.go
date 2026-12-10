@@ -9,7 +9,6 @@
 package query
 
 import (
-	"errors"
 	"fmt"
 	"math/big"
 	"regexp"
@@ -153,7 +152,7 @@ func (q *Query) String() string {
 }
 
 // ErrUnsupportedOR reports that OR cannot be represented as a conjunction.
-var ErrUnsupportedOR = errors.New("OR is not supported in indexed queries")
+var ErrUnsupportedOR = syntax.ErrUnsupportedOR
 
 // Syntax returns the conditions of a pure conjunction in query order.
 func (q *Query) Syntax() (syntax.Query, error) {
