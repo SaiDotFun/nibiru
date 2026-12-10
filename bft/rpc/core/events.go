@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 	"time"
 
 	cmtpubsub "github.com/NibiruChain/nibiru/v2/bft/libs/pubsub"
@@ -41,10 +40,9 @@ func (env *Environment) Subscribe(ctx *rpctypes.Context, query *string, filter j
 	}
 	key := q.String()
 	live, structured := q.(eventsearch.LiveFilter)
-	if compiled, ok := q.(slimSubscription); ok {
-		live, structured = compiled.LiveFilter, true
-	}
-	relayCtx, release, err := env.subscriptionRelays.reserve(ctx, key, structured)
+	compiled, isSlim := q.(slimSubscription)
+	filtered := structured || isSlim
+	relayCtx, release, err := env.subscriptionRelays.reserve(ctx, key, filtered)
 	if err != nil {
 		return nil, err
 	}
@@ -74,8 +72,13 @@ func (env *Environment) Subscribe(ctx *rpctypes.Context, query *string, filter j
 				return
 			case msg := <-sub.Out():
 				var result any
-				if structured {
-					frame := ctypes.NewResultFilteredEvents(live, msg.Data())
+				if filtered {
+					var frame *ctypes.ResultFilteredEvents
+					if isSlim {
+						frame = compiled.frame(msg)
+					} else {
+						frame = ctypes.NewResultFilteredEvents(live, msg.Data())
+					}
 					if frame == nil {
 						continue
 					}
@@ -132,7 +135,7 @@ func (env *Environment) Subscribe(ctx *rpctypes.Context, query *string, filter j
 	}()
 
 	result := &ctypes.ResultSubscribe{}
-	if structured {
+	if filtered {
 		result.Query = key
 	}
 	return result, nil
@@ -167,13 +170,6 @@ func (env *Environment) UnsubscribeAll(ctx *rpctypes.Context) (*ctypes.ResultUns
 	env.subscriptionRelays.stop(ctx.WSConn, "")
 	return &ctypes.ResultUnsubscribe{}, nil
 }
-
-type slimSubscription struct {
-	eventsearch.LiveFilter
-	query string
-}
-
-func (s slimSubscription) String() string { return "slim:" + strconv.Quote(s.query) }
 
 func subscriptionQuery(query *string, filter json.RawMessage, slim, unsubscribe bool) (cmtpubsub.Query, error) {
 	if (query == nil) == (filter == nil) {
