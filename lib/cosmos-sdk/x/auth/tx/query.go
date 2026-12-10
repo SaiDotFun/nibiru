@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	cmtquery "github.com/NibiruChain/nibiru/v2/bft/libs/pubsub/query"
+	"github.com/NibiruChain/nibiru/v2/bft/libs/pubsub/query/syntax"
 	coretypes "github.com/NibiruChain/nibiru/v2/bft/rpc/core/types"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
@@ -15,12 +17,8 @@ import (
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 )
 
-// QueryTxsByEvents performs a search for transactions for a given set of events
-// via the Tendermint RPC. An event takes the form of:
-// "{eventAttribute}.{attributeKey} = '{attributeValue}'". Each event is
-// concatenated with an 'AND' operand. It returns a slice of Info object
-// containing txs and metadata. An error is returned if the query fails.
-// If an empty string is provided it will order txs by asc
+// QueryTxsByEvents joins event predicates with AND and calls the Tendermint
+// transaction search RPC. Each entry may contain a conjunction of predicates.
 func QueryTxsByEvents(clientCtx client.Context, events []string, page, limit int, orderBy string) (*sdk.SearchTxsResult, error) {
 	if len(events) == 0 {
 		return nil, errors.New("must declare at least one event to search")
@@ -34,7 +32,15 @@ func QueryTxsByEvents(clientCtx client.Context, events []string, page, limit int
 		return nil, errors.New("limit must be greater than 0")
 	}
 
-	// XXX: implement ANY
+	for _, event := range events {
+		expr, err := syntax.Parse(event)
+		if err != nil {
+			return nil, fmt.Errorf("invalid event filter %q: %w", event, err)
+		}
+		if expr.Operator() != 0 {
+			return nil, fmt.Errorf("invalid event filter %q: %w", event, cmtquery.ErrUnsupportedOR)
+		}
+	}
 	query := strings.Join(events, " AND ")
 
 	node, err := clientCtx.GetNode()
