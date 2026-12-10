@@ -57,6 +57,7 @@ type WSClient struct {
 
 	// Maximum reconnect attempts (0 or greater; default: 25).
 	maxReconnectAttempts int
+	disableReconnect     bool
 
 	// Support both ws and wss protocols
 	protocol string
@@ -141,6 +142,13 @@ func NewWS(remoteAddr, endpoint string, options ...func(*WSClient)) (*WSClient, 
 func MaxReconnectAttempts(max int) func(*WSClient) {
 	return func(c *WSClient) {
 		c.maxReconnectAttempts = max
+	}
+}
+
+// DisableReconnect closes ResponsesCh when the connection is lost.
+func DisableReconnect() func(*WSClient) {
+	return func(c *WSClient) {
+		c.disableReconnect = true
 	}
 }
 
@@ -233,8 +241,12 @@ func (c *WSClient) IsActive() bool {
 
 // Send the given RPC request to the server. Results will be available on
 // ResponsesCh, errors, if any, on ErrorsCh. Will block until send succeeds or
-// ctx.Done is closed.
+// ctx.Done is closed. With reconnect disabled, it also returns when the client stops.
 func (c *WSClient) Send(ctx context.Context, request types.RPCRequest) error {
+	var stopped <-chan struct{}
+	if c.disableReconnect {
+		stopped = c.Quit()
+	}
 	select {
 	case c.send <- request:
 		c.Logger.Info("sent a request", "req", request)
@@ -244,6 +256,8 @@ func (c *WSClient) Send(ctx context.Context, request types.RPCRequest) error {
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
+	case <-stopped:
+		return service.ErrAlreadyStopped
 	}
 }
 
@@ -368,6 +382,10 @@ func (c *WSClient) reconnectRoutine() {
 	for {
 		select {
 		case originalError := <-c.reconnectAfter:
+			if c.disableReconnect {
+				_ = c.Stop()
+				return
+			}
 			// wait until writeRoutine and readRoutine finish
 			c.wg.Wait()
 			if err := c.reconnect(); err != nil {
@@ -497,13 +515,16 @@ func (c *WSClient) readRoutine() {
 		}
 		_, data, err := c.conn.ReadMessage()
 		if err != nil {
-			if !websocket.IsUnexpectedCloseError(err, websocket.CloseNormalClosure) {
+			if !c.disableReconnect && !websocket.IsUnexpectedCloseError(err, websocket.CloseNormalClosure) {
 				return
 			}
 
 			c.Logger.Error("failed to read response", "err", err)
 			close(c.readRoutineQuit)
-			c.reconnectAfter <- err
+			select {
+			case c.reconnectAfter <- err:
+			case <-c.Quit():
+			}
 			return
 		}
 

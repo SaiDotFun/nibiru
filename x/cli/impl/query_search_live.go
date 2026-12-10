@@ -1,0 +1,147 @@
+package impl
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/signal"
+	"time"
+
+	"github.com/spf13/cobra"
+	"github.com/vektah/gqlparser/v2/ast"
+
+	cmtjson "github.com/NibiruChain/nibiru/v2/bft/libs/json"
+	coretypes "github.com/NibiruChain/nibiru/v2/bft/rpc/core/types"
+	rpcclient "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/client"
+	rpctypes "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/types"
+	"github.com/NibiruChain/nibiru/v2/bft/state/eventsearch"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
+)
+
+func searchLiveFilter(field *ast.Field, vars map[string]any) (eventsearch.LiveFilter, error) {
+	args, err := searchFieldArguments(field, vars)
+	if err != nil {
+		return eventsearch.LiveFilter{}, err
+	}
+	raw, err := json.Marshal(args["any"])
+	if err != nil {
+		return eventsearch.LiveFilter{}, err
+	}
+	var entries []struct {
+		Height json.RawMessage
+		searchEventFilterInput
+	}
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return eventsearch.LiveFilter{}, fmt.Errorf("invalid live event filter: %w", err)
+	}
+	blocks, _ := args["blocks"].(bool)
+	filter := eventsearch.LiveFilter{Blocks: blocks}
+	for _, entry := range entries {
+		if entry.Height != nil {
+			return eventsearch.LiveFilter{}, errors.New("height bounds are not supported in live event filters")
+		}
+		filter.Any = append(filter.Any, entry.wireFilter())
+	}
+	raw, err = cmtjson.Marshal(filter)
+	if err != nil {
+		return eventsearch.LiveFilter{}, err
+	}
+	return eventsearch.ParseLiveFilter(raw)
+}
+
+func streamSearchEvents(cmd *cobra.Command, op *ast.OperationDefinition, vars map[string]any) error {
+	fields := searchFields(op.SelectionSet, "Subscription", vars)
+	if len(fields) != 1 || fields[0].Name != "events" {
+		return errors.New("a subscription must select the events field")
+	}
+	field := fields[0]
+	filter, err := searchLiveFilter(field, vars)
+	if err != nil {
+		return err
+	}
+	clientCtx, err := client.GetClientQueryContext(cmd)
+	if err != nil {
+		return err
+	}
+
+	// A reconnect loses the subscription and any frames sent while disconnected.
+	ws, err := rpcclient.NewWS(clientCtx.NodeURI, "/websocket",
+		rpcclient.DisableReconnect(),
+		rpcclient.WriteWait(2*time.Second),
+		rpcclient.ReadWait(45*time.Second),
+		rpcclient.PingPeriod(15*time.Second),
+	)
+	if err != nil {
+		return err
+	}
+	if err := ws.Start(); err != nil {
+		return err
+	}
+	defer ws.Stop()
+	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
+	defer stop()
+	if err := ws.SubscribeFilter(ctx, filter); err != nil {
+		return fmt.Errorf("subscribe to live events: %w", err)
+	}
+
+	encoder := json.NewEncoder(cmd.OutOrStdout())
+	for {
+		select {
+		case <-ctx.Done():
+			return unsubscribeSearchEvents(ws, filter)
+		case response, ok := <-ws.ResponsesCh:
+			if !ok {
+				return errors.New("live event WebSocket closed")
+			}
+			if response.Error != nil {
+				return response.Error
+			}
+			var frame coretypes.ResultFilteredEvents
+			if err := cmtjson.Unmarshal(response.Result, &frame); err != nil {
+				return fmt.Errorf("decode live event frame: %w", err)
+			}
+			if frame.Query == "" {
+				continue // The subscribe acknowledgment has an empty result object.
+			}
+			events, err := searchEventRows(frame.Events)
+			if err != nil {
+				return fmt.Errorf("decode live event frame: %w", err)
+			}
+			row := map[string]any{
+				"query": frame.Query, "height": frame.Height, "time": frame.Time,
+				"txHash": optionalSearchString(frame.TxHash), "events": events,
+			}
+			projected := projectSearchResult(row, field.SelectionSet, field.Definition.Type.Name(), vars)
+			if err := encoder.Encode(projected); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func unsubscribeSearchEvents(ws *rpcclient.WSClient, filter eventsearch.LiveFilter) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := ws.UnsubscribeFilter(ctx, filter); err != nil {
+		return fmt.Errorf("unsubscribe from live events: %w", err)
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("wait for unsubscribe acknowledgment: %w", ctx.Err())
+		case response, ok := <-ws.ResponsesCh:
+			if !ok {
+				return errors.New("live event WebSocket closed before unsubscribe acknowledgment")
+			}
+			// The WS client gives subscribe ID 0 and unsubscribe ID 1.
+			if response.ID == rpctypes.JSONRPCIntID(1) {
+				if response.Error != nil {
+					return response.Error
+				}
+				return nil
+			}
+		}
+	}
+}

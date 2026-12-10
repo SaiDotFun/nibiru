@@ -1,0 +1,156 @@
+package impl
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/stretchr/testify/require"
+	"github.com/vektah/gqlparser/v2/ast"
+
+	cmtjson "github.com/NibiruChain/nibiru/v2/bft/libs/json"
+	rpctypes "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/types"
+)
+
+func TestSearchLiveFilterCoercion(t *testing.T) {
+	op, vars, err := parseSearchOperation(`
+		query History { events(where: {}) { nextCursor } }
+		subscription Live($filters: [EventFilter!], $blocks: Boolean = true) {
+			events(any: $filters, blocks: $blocks) { query height time txHash events { event } }
+		}
+	`, `{"filters":{"type":"wasm","phases":"END_BLOCK","attributes":{"key":"trader","jsonStringEq":"alice"}}}`, "Live")
+	require.NoError(t, err)
+	require.Equal(t, ast.Subscription, op.Operation)
+	fields := searchFields(op.SelectionSet, "Subscription", vars)
+	require.Len(t, fields, 1)
+	filter, err := searchLiveFilter(fields[0], vars)
+	require.NoError(t, err)
+	raw, err := cmtjson.Marshal(filter)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"blocks":true,"any":[{"type":"wasm","phases":["end_block"],"attributes":[{"key":"trader","json_string_eq":"alice"}]}]}`, string(raw))
+}
+
+func TestQuerySearchSubscriptionRejectsHeightsBeforeConnecting(t *testing.T) {
+	for _, height := range []string{"{gte: 10}", "{lte: 0}", "{}", "null"} {
+		t.Run(height, func(t *testing.T) {
+			document := fmt.Sprintf(`subscription { events(any: {type: "wasm", height: %s}) { height } }`, height)
+			out, err := callSearchCommand(t, document, "{}", "http://127.0.0.1:1")
+			require.ErrorContains(t, err, "height bounds are not supported in live event filters")
+			require.Empty(t, out)
+		})
+	}
+}
+
+func TestQuerySearchSubscription(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	serverErr := make(chan error, 1)
+	var params string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		serverErr <- func() error {
+			if req.URL.Path != "/websocket" {
+				return fmt.Errorf("unexpected path %q", req.URL.Path)
+			}
+			upgrader := websocket.Upgrader{}
+			ws, err := upgrader.Upgrade(w, req, nil)
+			if err != nil {
+				return err
+			}
+			defer ws.Close()
+			if err := ws.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				return err
+			}
+			var subscribe rpctypes.RPCRequest
+			if err := ws.ReadJSON(&subscribe); err != nil {
+				return err
+			}
+			if subscribe.Method != "subscribe" {
+				return fmt.Errorf("expected subscribe, got %s", subscribe.Method)
+			}
+			params = string(subscribe.Params)
+			for _, result := range []string{
+				`{}`,
+				`{"query":"filter:{}", "height":"12", "time":"2026-12-10T00:00:00Z", "events":[]}`,
+				`{"query":"filter:{}", "height":"12", "tx_hash":"AB", "events":[{"height":"12","phase":"tx",
+				  "tx_index":0,"tx_hash":"AB","event_index":1,"event":{"wasm":{"trader":"alice"}}}]}`,
+			} {
+				message := fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":%s}`, subscribe.ID, result)
+				if err := ws.WriteMessage(websocket.TextMessage, []byte(message)); err != nil {
+					return err
+				}
+			}
+			var unsubscribe rpctypes.RPCRequest
+			if err := ws.ReadJSON(&unsubscribe); err != nil {
+				return err
+			}
+			if unsubscribe.Method != "unsubscribe" || !bytes.Equal(subscribe.Params, unsubscribe.Params) {
+				return fmt.Errorf("expected unsubscribe with the same filter, got %s %s", unsubscribe.Method, unsubscribe.Params)
+			}
+			return ws.WriteJSON(rpctypes.NewRPCSuccessResponse(unsubscribe.ID, struct{}{}))
+		}()
+	}))
+	defer server.Close()
+
+	out := &cancelAfterFrames{cancel: cancel}
+	cmd := QueryCmd()
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	cmd.SetOut(out)
+	cmd.SetArgs([]string{"search", "--node", server.URL, "--gql", `
+		subscription Live($trader: String!) {
+			events(blocks: true, any: {type: "wasm", phases: TX, attributes: {key: "trader", eq: $trader}}) {
+				block: height time txHash events { phase eventIndex attributes }
+			}
+		}
+	`, "--variables", `{"trader":"alice"}`})
+	require.NoError(t, cmd.ExecuteContext(ctx))
+	require.NoError(t, <-serverErr)
+	require.JSONEq(t, `{"filter":{"blocks":true,"any":[{"type":"wasm","phases":["tx"],"attributes":[{"key":"trader","eq":"alice"}]}]}}`, params)
+	lines := bytes.Split(bytes.TrimSpace(out.Bytes()), []byte("\n"))
+	require.Len(t, lines, 2)
+	require.JSONEq(t, `{"block":12,"time":"2026-12-10T00:00:00Z","txHash":null,"events":[]}`, string(lines[0]))
+	require.JSONEq(t, `{"block":12,"time":null,"txHash":"AB","events":[{"phase":"TX","eventIndex":1,"attributes":{"trader":"alice"}}]}`, string(lines[1]))
+}
+
+func TestQuerySearchSubscriptionReportsDisconnect(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		upgrader := websocket.Upgrader{}
+		ws, err := upgrader.Upgrade(w, req, nil)
+		if err != nil {
+			return
+		}
+		defer ws.Close()
+		_ = ws.SetReadDeadline(time.Now().Add(5 * time.Second))
+		var subscribe rpctypes.RPCRequest
+		if err := ws.ReadJSON(&subscribe); err == nil {
+			_ = ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
+		}
+	}))
+	defer server.Close()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	cmd := QueryCmd()
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	cmd.SetArgs([]string{"search", "--node", server.URL, "--gql", "subscription { events(blocks: true) { height } }"})
+	require.ErrorContains(t, cmd.ExecuteContext(ctx), "live event WebSocket closed")
+	require.NoError(t, ctx.Err())
+}
+
+type cancelAfterFrames struct {
+	bytes.Buffer
+	cancel context.CancelFunc
+}
+
+func (w *cancelAfterFrames) Write(data []byte) (int, error) {
+	n, err := w.Buffer.Write(data)
+	if bytes.Count(w.Bytes(), []byte("\n")) == 2 {
+		w.cancel()
+	}
+	return n, err
+}
