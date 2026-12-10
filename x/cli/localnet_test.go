@@ -186,6 +186,53 @@ func TestLocalnetScriptDefaultHomeAndUnsafe(t *testing.T) {
 	require.False(t, bad.exited())
 }
 
+func TestLocalnetScriptSplitPreflightPreservesExistingState(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not found")
+	}
+	if exec.Command(bash, "-c", "(( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) ))").Run() != nil {
+		t.Skip("split mode needs Bash 5.1")
+	}
+
+	for _, tc := range []struct {
+		name, transport, missing, message string
+	}{
+		{"app binary", "unix", "nibiru", "needs the app binary"},
+		{"BFT binary", "unix", "nibiru-bft", "needs nibiru-bft"},
+		{"TCP readiness tool", "tcp", "ss", "needs ss"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			calls := filepath.Join(dir, "calls")
+			for _, tool := range []string{"nibiru", "nibiru-bft", "ss", "sort"} {
+				if tool == tc.missing {
+					continue
+				}
+				stub := "#!/bin/bash\nprintf '%s\\n' \"$0 $*\" >> \"$CALLS\"\n"
+				require.NoError(t, os.WriteFile(filepath.Join(dir, tool), []byte(stub), 0o700))
+			}
+			home := filepath.Join(dir, "chain")
+			genesis := filepath.Join(home, "config", "genesis.json")
+			require.NoError(t, os.MkdirAll(filepath.Dir(genesis), 0o755))
+			require.NoError(t, os.WriteFile(genesis, []byte("existing genesis"), 0o600))
+
+			cmd := exec.Command(bash, "localnet.sh", "--split", tc.transport)
+			cmd.Env = []string{
+				"PATH=" + dir, "NIBIRU_LOCALNET_HOME=" + home, "CALLS=" + calls,
+				"BINARY=nibiru", "BFT_BINARY=nibiru-bft",
+			}
+			output, err := cmd.CombinedOutput()
+			require.Error(t, err)
+			require.Contains(t, string(output), tc.message)
+			require.NoFileExists(t, calls, "no scanner or node command should run")
+			contents, err := os.ReadFile(genesis)
+			require.NoError(t, err)
+			require.Equal(t, "existing genesis", string(contents))
+		})
+	}
+}
+
 // A process that holds a file open under <home>/data and is not an identified
 // node blocks the reset: the script names it, exits non-zero, and kills and
 // deletes nothing. An identified node that holds the files is stopped as a

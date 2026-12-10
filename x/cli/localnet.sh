@@ -183,6 +183,26 @@ if ! $RUN; then
   exit 0
 fi
 
+if [[ -n "$SPLIT" ]]; then
+  # Bash 5.1 added waiting for a specific set of children with wait -n.
+  if (( BASH_VERSINFO[0] < 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] < 1) )); then
+    echo_error "Split mode needs Bash 5.1 or newer."
+    exit 1
+  fi
+  if ! command -v "$BINARY" >/dev/null 2>&1; then
+    echo_error "Split mode needs the app binary $BINARY."
+    exit 1
+  fi
+  if ! command -v "$BFT_BINARY" >/dev/null 2>&1; then
+    echo_error "Split mode needs $BFT_BINARY. Build it with \"just bft build-nibiru-bft\" and set BFT_BINARY=bft/build/nibiru-bft."
+    exit 1
+  fi
+  if [[ "$SPLIT" == tcp ]] && ! command -v ss >/dev/null 2>&1; then
+    echo_error "TCP split mode needs ss. Install iproute2 or use --split unix."
+    exit 1
+  fi
+fi
+
 echo "CHAIN_DIR: $CHAIN_DIR"
 echo "CHAIN_ID: $CHAIN_ID"
 
@@ -639,10 +659,6 @@ if [[ -z "$SPLIT" ]]; then
 fi
 
 # Split mode: the app and consensus run as two processes on one home.
-which_ok "$BFT_BINARY" || {
-  echo_error "Split mode needs $BFT_BINARY. Build it with \"just bft build-nibiru-bft\" and set BFT_BINARY=bft/build/nibiru-bft."
-  exit 1
-}
 if [[ "$SPLIT" == unix ]]; then
   ABCI_ADDR="unix://$CHAIN_DIR/abci.sock"
   rm -f "$CHAIN_DIR/abci.sock"
