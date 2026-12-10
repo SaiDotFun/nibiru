@@ -1,6 +1,7 @@
 package baseapp
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -568,7 +569,11 @@ func (app *BaseApp) halt() {
 
 // Query implements the ABCI interface. It delegates to CommitMultiStore if it
 // implements Queryable.
-func (app *BaseApp) Query(req abci.RequestQuery) (res abci.ResponseQuery) {
+func (app *BaseApp) Query(req abci.RequestQuery) abci.ResponseQuery {
+	return app.query(context.Background(), req)
+}
+
+func (app *BaseApp) query(ctx context.Context, req abci.RequestQuery) (res abci.ResponseQuery) {
 	route := app.queryMetricRoute(req.Path)
 	if telemetry.ExecutionMetricsEnabled() {
 		start := time.Now()
@@ -599,7 +604,7 @@ func (app *BaseApp) Query(req abci.RequestQuery) (res abci.ResponseQuery) {
 	// handle gRPC routes first rather than calling splitPath because '/' characters
 	// are used as part of gRPC paths
 	if grpcHandler := app.grpcQueryRouter.Route(req.Path); grpcHandler != nil {
-		return app.handleQueryGRPC(grpcHandler, req)
+		return app.handleQueryGRPC(ctx, grpcHandler, req)
 	}
 
 	path := SplitABCIQueryPath(req.Path)
@@ -767,13 +772,13 @@ func (app *BaseApp) ApplySnapshotChunk(req abci.RequestApplySnapshotChunk) abci.
 	}
 }
 
-func (app *BaseApp) handleQueryGRPC(handler GRPCQueryHandler, req abci.RequestQuery) abci.ResponseQuery {
-	ctx, err := app.CreateQueryContext(req.Height, req.Prove)
+func (app *BaseApp) handleQueryGRPC(ctx context.Context, handler GRPCQueryHandler, req abci.RequestQuery) abci.ResponseQuery {
+	queryCtx, err := app.CreateQueryContext(req.Height, req.Prove)
 	if err != nil {
 		return sdkerrors.QueryResult(err, app.trace)
 	}
 
-	res, err := handler(ctx, req)
+	res, err := handler(queryCtx.WithContext(ctx), req)
 	if err != nil {
 		res = sdkerrors.QueryResult(gRPCErrorToSDKError(err), app.trace)
 		res.Height = req.Height
@@ -790,6 +795,9 @@ func gRPCErrorToSDKError(err error) error {
 	}
 	if status.Code() == codes.Aborted && status.Message() == sdkerrors.ErrBlockCommitPending.Error() {
 		return sdkerrors.ErrBlockCommitPending
+	}
+	if status.Code() == codes.ResourceExhausted && status.Message() == sdkerrors.ErrQueryCapacity.Error() {
+		return sdkerrors.ErrQueryCapacity
 	}
 
 	switch status.Code() {
