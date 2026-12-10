@@ -16,10 +16,7 @@ func (env *Environment) eventSearchRPC(ctx *rpctypes.Context, filter *eventsearc
 	}
 	events := make([]eventsearch.ObjectEvent, len(page.Events))
 	for i, e := range page.Events {
-		events[i] = eventsearch.ObjectEvent{
-			Height: e.Height, Phase: e.Phase, TxIndex: e.TxIndex, TxHash: e.TxHash, EventIndex: e.EventIndex,
-			Event: map[string]eventsearch.OrderedAttributes{e.Type: eventsearch.AttributeObject(e.Attributes)},
-		}
+		events[i] = e.Object()
 	}
 	return eventsearch.ObjectPage{Events: events, NextCursor: page.NextCursor, Coverage: page.Coverage}, nil
 }

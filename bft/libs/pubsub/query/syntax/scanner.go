@@ -28,6 +28,9 @@ const (
 	TLeq             // operator: <=
 	TGt              // operator: >
 	TGeq             // operator: >=
+	TOr              // operator: OR
+	TLParen          // (
+	TRParen          // )
 
 	// Do not reorder these values without updating the scanner code.
 )
@@ -47,11 +50,14 @@ var tString = [...]string{
 	TLeq:      "<= operator",
 	TGt:       "> operator",
 	TGeq:      ">= operator",
+	TOr:       "OR operator",
+	TLParen:   "(",
+	TRParen:   ")",
 }
 
 func (t Token) String() string {
 	v := int(t)
-	if v > len(tString) {
+	if v >= len(tString) {
 		return "unknown token type"
 	}
 	return tString[v]
@@ -100,6 +106,16 @@ func (s *Scanner) next(wantTag bool) error {
 		if unicode.IsSpace(ch) {
 			s.pos = s.end
 			continue // skip whitespace
+		}
+		switch ch {
+		case '(':
+			s.tok = TLParen
+			s.buf.WriteRune(ch)
+			return nil
+		case ')':
+			s.tok = TRParen
+			s.buf.WriteRune(ch)
+			return nil
 		}
 		if wantTag {
 			if !isTagRune(ch) {
@@ -237,6 +253,8 @@ func (s *Scanner) scanTagLike(first rune) error {
 		s.tok = TTag
 	case "AND":
 		s.tok = TAnd
+	case "OR":
+		s.tok = TOr
 	case "EXISTS":
 		s.tok = TExists
 	case "CONTAINS":

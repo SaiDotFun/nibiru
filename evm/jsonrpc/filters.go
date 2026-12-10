@@ -98,29 +98,44 @@ const (
 
 // Logs searches the blockchain for matching log entries, returning all from the
 // first block that contains matches, updating the start of the filter accordingly.
-func (f *Filter) Logs(_ context.Context, logLimit int, blockLimit int64) ([]*gethcore.Log, error) {
+func (f *Filter) Logs(ctx context.Context, logLimit int, blockLimit int64) ([]*gethcore.Log, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	logs := []*gethcore.Log{}
-	var err error
 
 	// If we're doing singleton block filtering, execute and return
 	if f.criteria.BlockHash != nil && *f.criteria.BlockHash != (common.Hash{}) {
-		resBlock, err := f.backend.TendermintBlockByHash(*f.criteria.BlockHash)
+		resBlock, err := f.backend.tendermintBlockByHash(ctx, *f.criteria.BlockHash)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		if err != nil {
 			return nil, fmt.Errorf("failed to fetch header by hash %s: %w", f.criteria.BlockHash, err)
 		}
 
-		blockRes, err := f.backend.TendermintBlockResultByNumber(&resBlock.Block.Height)
+		blockRes, err := f.backend.tendermintBlockResultByNumber(ctx, &resBlock.Block.Height)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		if err != nil {
 			f.logger.Debug("failed to fetch block result from Tendermint", "height", resBlock.Block.Height, "error", err.Error())
 			return nil, nil
 		}
 
 		bloom := f.backend.BlockBloom(blockRes)
-		return f.blockLogs(blockRes, bloom)
+		logs, err := f.blockLogs(blockRes, bloom)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		return logs, err
 	}
 
 	// Figure out the limits of the filter range
-	header, err := f.backend.HeaderByNumber(rpc.EthLatestBlockNumber)
+	header, err := f.backend.headerByNumber(ctx, rpc.EthLatestBlockNumber)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch header by number (latest): %w", err)
 	}
@@ -157,7 +172,10 @@ func (f *Filter) Logs(_ context.Context, logLimit int, blockLimit int64) ([]*get
 	to := f.criteria.ToBlock.Int64()
 
 	for height := from; height <= to; height++ {
-		blockRes, err := f.backend.TendermintBlockResultByNumber(&height)
+		blockRes, err := f.backend.tendermintBlockResultByNumber(ctx, &height)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		if err != nil {
 			f.logger.Debug("failed to fetch block result from Tendermint", "height", height, "error", err.Error())
 			return nil, nil
@@ -166,6 +184,9 @@ func (f *Filter) Logs(_ context.Context, logLimit int, blockLimit int64) ([]*get
 		bloom := f.backend.BlockBloom(blockRes)
 
 		filtered, err := f.blockLogs(blockRes, bloom)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		if err != nil {
 			return nil, pkgerrors.Wrapf(err, "failed to fetch block by number %d", height)
 		}

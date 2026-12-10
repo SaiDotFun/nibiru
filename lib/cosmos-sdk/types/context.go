@@ -36,6 +36,7 @@ type Context struct {
 	blockGasMeter        GasMeter
 	checkTx              bool
 	recheckTx            bool // if recheckTx == true, then checkTx must also be true
+	lastCommittedHeight  int64
 	minGasPrice          DecCoins
 	consParams           *tmproto.ConsensusParams
 	eventManager         *EventManager
@@ -71,6 +72,7 @@ func (c Context) GasMeter() GasMeter                         { return c.gasMeter
 func (c Context) BlockGasMeter() GasMeter                    { return c.blockGasMeter }
 func (c Context) IsCheckTx() bool                            { return c.checkTx }
 func (c Context) IsReCheckTx() bool                          { return c.recheckTx }
+func (c Context) LastCommittedHeight() int64                 { return c.lastCommittedHeight }
 func (c Context) MinGasPrices() DecCoins                     { return c.minGasPrice }
 func (c Context) EventManager() *EventManager                { return c.eventManager }
 func (c Context) Priority() int64                            { return c.priority }
@@ -245,6 +247,12 @@ func (c Context) WithIsReCheckTx(isRecheckTx bool) Context {
 	return c
 }
 
+// WithLastCommittedHeight records the committed height used by mempool checks.
+func (c Context) WithLastCommittedHeight(height int64) Context {
+	c.lastCommittedHeight = height
+	return c
+}
+
 // WithMinGasPrices returns a Context with an updated minimum gas price value
 func (c Context) WithMinGasPrices(gasPrices DecCoins) Context {
 	c.minGasPrice = gasPrices
@@ -324,6 +332,21 @@ type ContextKey string
 
 // SdkContextKey is the key in the context.Context which holds the sdk.Context.
 const SdkContextKey ContextKey = "sdk-context"
+
+type externalQueryContextKey struct{}
+
+// WrapExternalQueryContext marks the transport envelope for a read-only query.
+// The state context remains unmarked so in-process queries cannot inherit it.
+func WrapExternalQueryContext(transport context.Context, state Context) context.Context {
+	transport = context.WithValue(transport, externalQueryContextKey{}, true)
+	return context.WithValue(transport, SdkContextKey, state)
+}
+
+// IsExternalQueryContext reports whether BaseApp dispatched an external query.
+func IsExternalQueryContext(ctx context.Context) bool {
+	marked, _ := ctx.Value(externalQueryContextKey{}).(bool)
+	return marked
+}
 
 // WrapSDKContext returns a stdlib context.Context with the provided sdk.Context's internal
 // context as a value. It is useful for passing an sdk.Context  through methods that take a

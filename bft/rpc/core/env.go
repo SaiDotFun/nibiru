@@ -92,6 +92,8 @@ type Environment struct {
 
 	Config cfg.RPCConfig
 
+	subscriptionRelays subscriptionRelays
+
 	// cache of chunked genesis data.
 	genChunks []string
 }

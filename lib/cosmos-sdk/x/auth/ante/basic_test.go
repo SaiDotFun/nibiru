@@ -193,12 +193,21 @@ func TestTxHeightTimeoutDecorator(t *testing.T) {
 		name        string
 		timeout     uint64
 		height      int64
+		committed   int64
+		check       bool
+		recheck     bool
+		simulate    bool
 		expectedErr error
 	}{
-		{"default value", 0, 10, nil},
-		{"no timeout (greater height)", 15, 10, nil},
-		{"no timeout (same height)", 10, 10, nil},
-		{"timeout (smaller height)", 9, 10, sdkerrors.ErrTxTimeoutHeight},
+		{name: "no timeout set", height: 10, check: true},
+		{name: "future timeout", timeout: 15, height: 10, check: true},
+		{name: "delivery at timeout", timeout: 10, height: 10},
+		{name: "delivered after timeout", timeout: 9, height: 10, expectedErr: sdkerrors.ErrTxTimeoutHeight},
+		{name: "check at committed timeout", timeout: 10, height: 10, committed: 10, check: true, expectedErr: sdkerrors.ErrTxTimeoutHeight},
+		{name: "recheck at committed timeout", timeout: 10, height: 10, committed: 10, recheck: true, expectedErr: sdkerrors.ErrTxTimeoutHeight},
+		{name: "restart before first new block", timeout: 10, committed: 10, check: true, expectedErr: sdkerrors.ErrTxTimeoutHeight},
+		{name: "first block check at timeout", timeout: 10, height: 10, check: true},
+		{name: "simulate at timeout", timeout: 10, height: 10, committed: 10, check: true, simulate: true},
 	}
 
 	for _, tc := range testCases {
@@ -218,8 +227,9 @@ func TestTxHeightTimeoutDecorator(t *testing.T) {
 			tx, err := suite.CreateTestTx(privs, accNums, accSeqs, suite.ctx.ChainID())
 			require.NoError(t, err)
 
-			ctx := suite.ctx.WithBlockHeight(tc.height)
-			_, err = antehandler(ctx, tx, true)
+			ctx := suite.ctx.WithBlockHeight(tc.height).
+				WithIsCheckTx(tc.check).WithIsReCheckTx(tc.recheck).WithLastCommittedHeight(tc.committed)
+			_, err = antehandler(ctx, tx, tc.simulate)
 			require.ErrorIs(t, err, tc.expectedErr)
 		})
 	}

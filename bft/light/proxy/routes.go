@@ -1,6 +1,9 @@
 package proxy
 
 import (
+	"encoding/json"
+	"errors"
+
 	"github.com/NibiruChain/nibiru/v2/bft/libs/bytes"
 	lrpc "github.com/NibiruChain/nibiru/v2/bft/light/rpc"
 	rpcclient "github.com/NibiruChain/nibiru/v2/bft/rpc/client"
@@ -13,8 +16,8 @@ import (
 func RPCRoutes(c *lrpc.Client) map[string]*rpcserver.RPCFunc {
 	return map[string]*rpcserver.RPCFunc{
 		// Subscribe/unsubscribe are reserved for websocket events.
-		"subscribe":       rpcserver.NewWSRPCFunc(c.SubscribeWS, "query"),
-		"unsubscribe":     rpcserver.NewWSRPCFunc(c.UnsubscribeWS, "query"),
+		"subscribe":       rpcserver.NewWSRPCFunc(rejectLiveFilter(c.SubscribeWS), "query,filter,slim", rpcserver.NamedOnlyParams(2)),
+		"unsubscribe":     rpcserver.NewWSRPCFunc(rejectLiveFilter(c.UnsubscribeWS), "query,filter,slim", rpcserver.NamedOnlyParams(2)),
 		"unsubscribe_all": rpcserver.NewWSRPCFunc(c.UnsubscribeAllWS, ""),
 
 		// info API
@@ -51,6 +54,18 @@ func RPCRoutes(c *lrpc.Client) map[string]*rpcserver.RPCFunc {
 
 		// evidence API
 		"broadcast_evidence": rpcserver.NewRPCFunc(makeBroadcastEvidenceFunc(c), "evidence"),
+	}
+}
+
+func rejectLiveFilter[T any](handle func(*rpctypes.Context, string) (*T, error)) func(*rpctypes.Context, string, json.RawMessage, bool) (*T, error) {
+	return func(ctx *rpctypes.Context, query string, filter json.RawMessage, slim bool) (*T, error) {
+		if slim {
+			return nil, errors.New("slim subscriptions are not supported by the light proxy")
+		}
+		if filter != nil {
+			return nil, errors.New("structured subscription filters are not supported by the light proxy")
+		}
+		return handle(ctx, query)
 	}
 }
 

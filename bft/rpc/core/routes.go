@@ -12,8 +12,8 @@ type RoutesMap map[string]*rpc.RPCFunc
 func (env *Environment) GetRoutes() RoutesMap {
 	return RoutesMap{
 		// subscribe/unsubscribe are reserved for websocket events.
-		"subscribe":       rpc.NewWSRPCFunc(env.Subscribe, "query"),
-		"unsubscribe":     rpc.NewWSRPCFunc(env.Unsubscribe, "query"),
+		"subscribe":       rpc.NewWSRPCFunc(env.Subscribe, "query,filter,slim", rpc.NamedOnlyParams(2)),
+		"unsubscribe":     rpc.NewWSRPCFunc(env.Unsubscribe, "query,filter,slim", rpc.NamedOnlyParams(2)),
 		"unsubscribe_all": rpc.NewWSRPCFunc(env.UnsubscribeAll, ""),
 
 		// info AP

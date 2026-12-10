@@ -26,6 +26,7 @@ else:
     print(csvpath)
 
 path = os.path.join('imgs')
+os.makedirs(path, exist_ok=True)
 
 #Load the CSV
 csv = pd.read_csv(csvpath)
@@ -35,7 +36,7 @@ csv['duration_ns'] = csv['duration_ns'].apply(lambda x: x/10**9)
 csv['block_time'] = csv['block_time'].apply(lambda x: x/10**9)
 
 #Group by experiment
-groups = csv.groupby(['experiment_id'])
+groups = csv.groupby('experiment_id')
 
 #number of rows and columns in the graph
 ncols = 2 if groups.ngroups > 1 else 1
@@ -101,7 +102,7 @@ for (key,ax) in zip(groups.groups.keys(), [axes] if ncols == 1 else axes.flatten
     ax.set_title(label)
 
     #Group by experiment 
-    paramGroups = group.groupby(['experiment_id'])
+    paramGroups = group.groupby('experiment_id')
     for (subKey) in paramGroups.groups.keys():
         subGroup = paramGroups.get_group(subKey)
         startTime = subGroup.block_time.min()
@@ -135,7 +136,7 @@ for (key,ax) in zip(groups.groups.keys(), [axes] if ncols == 1 else axes.flatten
     ax.set_title(label)
 
     #Group by experiment, but merge them as a single experiment
-    paramGroups = group.groupby(['experiment_id'])
+    paramGroups = group.groupby('experiment_id')
     for (subKey) in paramGroups.groups.keys():
         subGroup = paramGroups.get_group(subKey)
         startTime = subGroup.block_time.min()

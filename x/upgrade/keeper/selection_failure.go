@@ -32,8 +32,9 @@ type SelectionFailure struct {
 	Category  string `json:"category"`
 }
 
-type selectionFailureGenesis struct {
-	Failure *SelectionFailure `json:"selection_failure,omitempty"`
+type genesisState struct {
+	Failure                  *SelectionFailure `json:"selection_failure,omitempty"`
+	MessageValidationEnabled bool              `json:"message_validation_enabled,omitempty"`
 }
 
 func (f SelectionFailure) validate() error {
@@ -65,45 +66,55 @@ func (k Keeper) ClearSelectionFailure(ctx sdk.Context) {
 	ctx.KVStore(k.storeKey).Delete(selectionFailureKey)
 }
 
-// SelectionFailureGenesis preserves the exceptional native receipt alongside
-// Wasm's export of the four canonical contract state families.
-func (k Keeper) SelectionFailureGenesis(ctx sdk.Context) json.RawMessage {
-	bz, err := json.Marshal(selectionFailureGenesis{Failure: k.GetSelectionFailure(ctx)})
+// ExportGenesis preserves native upgrade state alongside Wasm contract state.
+func (k Keeper) ExportGenesis(ctx sdk.Context) json.RawMessage {
+	bz, err := json.Marshal(genesisState{
+		Failure:                  k.GetSelectionFailure(ctx),
+		MessageValidationEnabled: ctx.KVStore(k.storeKey).Has(messageValidationUpgradeHeightKey),
+	})
 	if err != nil {
 		panic(err)
 	}
 	return bz
 }
 
-func ValidateSelectionFailureGenesis(data json.RawMessage) error {
-	_, err := decodeSelectionFailureGenesis(data)
+func ValidateGenesis(data json.RawMessage) error {
+	_, err := decodeGenesis(data)
 	return err
 }
 
-func decodeSelectionFailureGenesis(data json.RawMessage) (*SelectionFailure, error) {
+func decodeGenesis(data json.RawMessage) (genesisState, error) {
+	var state genesisState
 	if len(data) == 0 {
-		return nil, nil
+		return state, nil
 	}
-	var state selectionFailureGenesis
 	if err := json.Unmarshal(data, &state); err != nil {
-		return nil, fmt.Errorf("decode upgrade genesis: %w", err)
+		return state, fmt.Errorf("decode upgrade genesis: %w", err)
 	}
 	if state.Failure != nil {
 		if err := state.Failure.validate(); err != nil {
-			return nil, err
+			return state, err
 		}
 	}
-	return state.Failure, nil
+	return state, nil
 }
 
-func (k Keeper) InitSelectionFailureGenesis(ctx sdk.Context, data json.RawMessage) error {
-	failure, err := decodeSelectionFailureGenesis(data)
+func (k Keeper) InitGenesis(ctx sdk.Context, data json.RawMessage) error {
+	state, err := decodeGenesis(data)
 	if err != nil {
 		return err
 	}
 	k.ClearSelectionFailure(ctx)
-	if failure != nil {
-		k.setSelectionFailure(ctx, *failure)
+	if state.Failure != nil {
+		k.setSelectionFailure(ctx, *state.Failure)
+	}
+	store := ctx.KVStore(k.storeKey)
+	if state.MessageValidationEnabled {
+		// Support both continuation heights and chains restarting at block one.
+		height := max(0, ctx.BlockHeight()-1)
+		store.Set(messageValidationUpgradeHeightKey, sdk.Uint64ToBigEndian(uint64(height)))
+	} else {
+		store.Delete(messageValidationUpgradeHeightKey)
 	}
 	return nil
 }

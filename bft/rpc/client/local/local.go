@@ -8,7 +8,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/libs/bytes"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	cmtpubsub "github.com/NibiruChain/nibiru/v2/bft/libs/pubsub"
-	cmtquery "github.com/NibiruChain/nibiru/v2/bft/libs/pubsub/query"
 	nm "github.com/NibiruChain/nibiru/v2/bft/node"
 	rpcclient "github.com/NibiruChain/nibiru/v2/bft/rpc/client"
 	"github.com/NibiruChain/nibiru/v2/bft/rpc/core"
@@ -78,12 +77,12 @@ func (c *Local) ABCIQuery(ctx context.Context, path string, data bytes.HexBytes)
 }
 
 func (c *Local) ABCIQueryWithOptions(
-	_ context.Context,
+	ctx context.Context,
 	path string,
 	data bytes.HexBytes,
 	opts rpcclient.ABCIQueryOptions,
 ) (*ctypes.ResultABCIQuery, error) {
-	return c.env.ABCIQuery(c.ctx, path, data, opts.Height, opts.Prove)
+	return c.env.ABCIQueryContext(ctx, path, data, opts.Height, opts.Prove)
 }
 
 func (c *Local) BroadcastTxCommit(_ context.Context, tx types.Tx) (*ctypes.ResultBroadcastTxCommit, error) {
@@ -218,9 +217,9 @@ func (c *Local) Subscribe(
 	query string,
 	outCapacity ...int,
 ) (out <-chan ctypes.ResultEvent, err error) {
-	q, err := cmtquery.New(query)
+	q, err := core.ParseSubscriptionQuery(query)
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse query: %w", err)
+		return nil, err
 	}
 
 	outCap := 1
@@ -298,9 +297,9 @@ func (c *Local) resubscribe(subscriber string, q cmtpubsub.Query) types.Subscrip
 }
 
 func (c *Local) Unsubscribe(ctx context.Context, subscriber, query string) error {
-	q, err := cmtquery.New(query)
+	q, err := core.ParseUnsubscribeQuery(query)
 	if err != nil {
-		return fmt.Errorf("failed to parse query: %w", err)
+		return err
 	}
 	return c.EventBus.Unsubscribe(ctx, subscriber, q)
 }

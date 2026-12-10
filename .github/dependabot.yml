@@ -24,3 +24,16 @@ updates:
     labels:
       - "dependencies"
       - "dependabot"
+  # QA reporting scripts in bft/scripts/qa/reporting, managed with uv.
+  # One grouped PR per week instead of one per package.
+  - package-ecosystem: "uv"
+    directory: "/bft/scripts/qa/reporting"
+    schedule:
+      interval: weekly
+    groups:
+      qa-reporting:
+        patterns:
+          - "*"
+    labels:
+      - "dependencies"
+      - "dependabot"

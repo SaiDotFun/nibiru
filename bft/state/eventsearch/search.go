@@ -82,7 +82,8 @@ func (f AttributeFilter) matches(attr abci.EventAttribute) bool {
 	return false
 }
 
-func (f Filter) validate() error {
+// Validate checks height bounds, phases, and attribute conditions.
+func (f Filter) Validate() error {
 	if f.MinHeight < 0 || f.MaxHeight < 0 || (f.MaxHeight > 0 && f.MinHeight > f.MaxHeight) {
 		return fmt.Errorf("invalid event height range")
 	}
@@ -96,7 +97,8 @@ func (f Filter) validate() error {
 	return ValidateAttributes(f.Attributes)
 }
 
-func (f Filter) matches(event Event) bool {
+// Matches checks one event against the phase, type, and attribute conditions.
+func (f Filter) Matches(event Event) bool {
 	return (f.Type == "" || f.Type == event.Type) &&
 		(len(f.Phases) == 0 || slices.Contains(f.Phases, event.Phase)) &&
 		MatchesAttributes(event.Attributes, f.Attributes)
@@ -114,7 +116,7 @@ type Page struct {
 // holds the upper height and validates the covered intervals so appends and
 // backfills cannot silently change the result set between pages.
 func (s *Store) Search(ctx context.Context, filter Filter, cursor string, limit int) (Page, error) {
-	if err := filter.validate(); err != nil {
+	if err := filter.Validate(); err != nil {
 		return Page{}, err
 	}
 	if limit == 0 {
@@ -204,7 +206,7 @@ func (s *Store) Search(ctx context.Context, filter Filter, cursor string, limit 
 		if err := json.Unmarshal(data, &event); err != nil {
 			return Page{}, fmt.Errorf("decode indexed event: %w", err)
 		}
-		if !filter.matches(event) {
+		if !filter.Matches(event) {
 			continue
 		}
 		if len(page.Events) == limit {

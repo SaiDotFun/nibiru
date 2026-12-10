@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -71,20 +72,21 @@ type ErrorMessageJSON struct {
 }
 
 type websocketsServer struct {
-	rpcAddr   string // listen address of rest-server
-	wsAddr    string // listen address of ws server
-	certFile  string
-	keyFile   string
-	api       *pubSubAPI
-	logger    log.Logger
-	recorder  *rpcmetrics.Recorder
-	lifecycle context.Context
-	cancel    context.CancelFunc
-	client    http.Client
-	server    *http.Server
-	sessionMu sync.Mutex
-	sessions  sync.WaitGroup
-	closing   bool
+	rpcAddr    string // listen address of rest-server
+	wsAddr     string // listen address of ws server
+	certFile   string
+	keyFile    string
+	api        *pubSubAPI
+	logger     log.Logger
+	recorder   *rpcmetrics.Recorder
+	lifecycle  context.Context
+	cancel     context.CancelFunc
+	httpClient *http.Client
+	batchLimit int
+	server     *http.Server
+	sessionMu  sync.Mutex
+	sessions   sync.WaitGroup
+	closing    bool
 }
 
 func NewWebsocketsServer(
@@ -96,19 +98,24 @@ func NewWebsocketsServer(
 ) WebsocketsServer {
 	logger = logger.With("api", "websocket-server")
 	_, port, _ := net.SplitHostPort(cfg.JSONRPC.Address) // #nosec G703
+	forwardTimeout := cfg.JSONRPC.HTTPTimeout
+	if forwardTimeout <= 0 {
+		forwardTimeout = config.DefaultHTTPTimeout
+	}
 
 	lifecycle, cancel := context.WithCancel(context.Background())
 	return &websocketsServer{
-		rpcAddr:   "localhost:" + port, // FIXME: this shouldn't be hardcoded to localhost
-		wsAddr:    cfg.JSONRPC.WsAddress,
-		certFile:  cfg.TLS.CertificatePath,
-		keyFile:   cfg.TLS.KeyPath,
-		api:       newPubSubAPI(clientCtx, logger, tmWSClient),
-		logger:    logger,
-		recorder:  recorder,
-		lifecycle: lifecycle,
-		cancel:    cancel,
-		client:    http.Client{Timeout: cfg.JSONRPC.HTTPTimeout},
+		rpcAddr:    "localhost:" + port, // FIXME: this shouldn't be hardcoded to localhost
+		wsAddr:     cfg.JSONRPC.WsAddress,
+		certFile:   cfg.TLS.CertificatePath,
+		keyFile:    cfg.TLS.KeyPath,
+		api:        newPubSubAPI(clientCtx, logger, tmWSClient),
+		logger:     logger,
+		recorder:   recorder,
+		lifecycle:  lifecycle,
+		cancel:     cancel,
+		httpClient: &http.Client{Timeout: forwardTimeout},
+		batchLimit: cfg.JSONRPC.BatchItemLimit(),
 	}
 }
 
@@ -176,8 +183,14 @@ func (s *websocketsServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.logger.Debug("websocket upgrade failed", "error", err.Error())
 		return
 	}
+	conn.SetReadLimit(config.DefaultJSONRPCHTTPBodyLimit)
 
-	stopClose := context.AfterFunc(s.lifecycle, func() { _ = conn.Close() })
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	stopClose := context.AfterFunc(s.lifecycle, func() {
+		cancel()
+		_ = conn.Close()
+	})
 	defer stopClose()
 	defer conn.Close()
 	finish := s.recorder.WebSocket("evm_ws")
@@ -188,7 +201,7 @@ func (s *websocketsServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		finish(reason)
 	}()
-	reason = s.readLoop(&wsConn{
+	reason = s.readLoop(ctx, &wsConn{
 		mux:  new(sync.Mutex),
 		conn: conn,
 	})
@@ -238,7 +251,7 @@ func (w *wsConn) ReadMessage() (messageType int, p []byte, err error) {
 	return w.conn.ReadMessage()
 }
 
-func (s *websocketsServer) readLoop(wsConn *wsConn) string {
+func (s *websocketsServer) readLoop(ctx context.Context, wsConn *wsConn) string {
 	// subscriptions of current connection
 	subscriptions := make(map[gethrpc.ID]pubsub.UnsubscribeFunc)
 	defer func() {
@@ -262,9 +275,7 @@ func (s *websocketsServer) readLoop(wsConn *wsConn) string {
 		}
 
 		if isBatch(mb) {
-			if err := s.tcpGetAndSendResponse(wsConn, mb); err != nil {
-				s.sendErrResponse(wsConn, err.Error())
-			}
+			s.forwardAndRespond(ctx, wsConn, mb)
 			continue
 		}
 
@@ -275,13 +286,9 @@ func (s *websocketsServer) readLoop(wsConn *wsConn) string {
 		}
 
 		// check if method == eth_subscribe or eth_unsubscribe
-		method, ok := msg["method"].(string)
-		if !ok {
-			// otherwise, call the usual rpc server to respond
-			if err := s.tcpGetAndSendResponse(wsConn, mb); err != nil {
-				s.sendErrResponse(wsConn, err.Error())
-			}
-
+		method, _ := msg["method"].(string)
+		if method != "eth_subscribe" && method != "eth_unsubscribe" {
+			s.forwardAndRespond(ctx, wsConn, mb)
 			continue
 		}
 
@@ -362,16 +369,11 @@ func (s *websocketsServer) readLoop(wsConn *wsConn) string {
 			if err := wsConn.WriteJSON(res); err != nil {
 				return "write_error"
 			}
-		default:
-			// otherwise, call the usual rpc server to respond
-			if err := s.tcpGetAndSendResponse(wsConn, mb); err != nil {
-				s.sendErrResponse(wsConn, err.Error())
-			}
 		}
 	}
 }
 
-// tcpGetAndSendResponse sends error response to client if params is invalid
+// getParamsAndCheckValid sends an error response if params are invalid.
 func (s *websocketsServer) getParamsAndCheckValid(msg map[string]any, wsConn *wsConn) ([]any, bool) {
 	params, ok := msg["params"].([]any)
 	if !ok {
@@ -387,34 +389,108 @@ func (s *websocketsServer) getParamsAndCheckValid(msg map[string]any, wsConn *ws
 	return params, true
 }
 
-// tcpGetAndSendResponse connects to the rest-server over tcp, posts a JSON-RPC request, and sends the response
-// to the client over websockets
-func (s *websocketsServer) tcpGetAndSendResponse(wsConn *wsConn, mb []byte) error {
-	req, err := http.NewRequestWithContext(s.lifecycle, "POST", "http://"+s.rpcAddr, bytes.NewBuffer(mb))
+func (s *websocketsServer) forwardAndRespond(ctx context.Context, wsConn *wsConn, mb []byte) {
+	response, err := s.forwardRPC(ctx, mb)
 	if err != nil {
-		return pkgerrors.Wrap(err, "Could not build request")
+		message := "RPC forwarding failed"
+		if errors.Is(err, context.DeadlineExceeded) {
+			message = "RPC forwarding timed out"
+		}
+		s.logger.Debug(message, "error", err.Error())
+		if response := forwardingError(mb, message, s.batchLimit); response != nil {
+			_ = wsConn.WriteJSON(response)
+		}
+		return
+	}
+	if len(response) != 0 {
+		_ = wsConn.WriteJSON(response)
+	}
+}
+
+type forwardingErrorResponse struct {
+	JSONRPC string           `json:"jsonrpc"`
+	ID      json.RawMessage  `json:"id"`
+	Error   ErrorMessageJSON `json:"error"`
+}
+
+// forwardingError keeps original IDs when the upstream HTTP request has no reply.
+func forwardingError(input []byte, message string, batchLimit int) any {
+	invalidRequest := func(message string) *forwardingErrorResponse {
+		return &forwardingErrorResponse{JSONRPC: "2.0", Error: ErrorMessageJSON{Code: big.NewInt(-32600), Message: message}}
+	}
+	itemError := func(item json.RawMessage) *forwardingErrorResponse {
+		var req struct {
+			JSONRPC string          `json:"jsonrpc"`
+			Method  string          `json:"method"`
+			ID      json.RawMessage `json:"id"`
+		}
+		if err := json.Unmarshal(item, &req); err != nil || req.JSONRPC != "2.0" || req.Method == "" ||
+			(len(req.ID) != 0 && strings.ContainsAny(string(req.ID[:1]), "[{tf")) {
+			return invalidRequest("Invalid request")
+		}
+		if req.ID == nil {
+			return nil
+		}
+		return &forwardingErrorResponse{JSONRPC: "2.0", ID: req.ID, Error: ErrorMessageJSON{Code: big.NewInt(-32000), Message: message}}
+	}
+	if !isBatch(input) {
+		if res := itemError(input); res != nil {
+			return res
+		}
+		return nil
+	}
+	decoder := json.NewDecoder(bytes.NewReader(input))
+	if _, err := decoder.Token(); err != nil || !decoder.More() {
+		return invalidRequest("Invalid request")
+	}
+	var responses []*forwardingErrorResponse
+	for count := 0; decoder.More(); count++ {
+		if count >= batchLimit {
+			return invalidRequest("Batch too large")
+		}
+		var item json.RawMessage
+		if err := decoder.Decode(&item); err != nil {
+			return invalidRequest("Invalid request")
+		}
+		if res := itemError(item); res != nil {
+			responses = append(responses, res)
+		}
+	}
+	if _, err := decoder.Token(); err != nil {
+		return invalidRequest("Invalid request")
+	}
+	if len(responses) == 0 {
+		return nil
+	}
+	return responses
+}
+
+func (s *websocketsServer) forwardRPC(ctx context.Context, mb []byte) (json.RawMessage, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+s.rpcAddr, bytes.NewReader(mb))
+	if err != nil {
+		return nil, pkgerrors.Wrap(err, "Could not build request")
 	}
 
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := s.client.Do(req)
+	resp, err := s.httpClient.Do(req)
 	if err != nil {
-		return pkgerrors.Wrap(err, "Could not perform request")
+		return nil, pkgerrors.Wrap(err, "Could not perform request")
 	}
 
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return pkgerrors.Wrap(err, "could not read body from response")
+		return nil, pkgerrors.Wrap(err, "could not read body from response")
 	}
 
-	var wsSend any
-	err = json.Unmarshal(body, &wsSend)
-	if err != nil {
-		return pkgerrors.Wrap(err, "failed to unmarshal rest-server response")
+	if len(body) == 0 && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		return nil, nil
 	}
-
-	return wsConn.WriteJSON(wsSend)
+	if !json.Valid(body) {
+		return nil, fmt.Errorf("invalid JSON-RPC response (HTTP %d)", resp.StatusCode)
+	}
+	return json.RawMessage(body), nil
 }
 
 // pubSubAPI is the eth_ prefixed set of APIs in the Web3 JSON-RPC spec

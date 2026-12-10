@@ -31,6 +31,10 @@ const (
 	statusUpdateIntervalSeconds = 10
 	// check if we should switch to consensus reactor
 	switchToConsensusIntervalSeconds = 1
+
+	// defaultNoBlockTimeout is how long blocksync waits without syncing a
+	// block before it switches to consensus.
+	defaultNoBlockTimeout = 30 * time.Second
 )
 
 type consensusReactor interface {
@@ -40,8 +44,9 @@ type consensusReactor interface {
 }
 
 type peerError struct {
-	err    error
-	peerID p2p.ID
+	err        error
+	peerID     p2p.ID
+	connection *sentBlockRequests
 }
 
 func (e peerError) Error() string {
@@ -111,7 +116,7 @@ func NewReactorWithAddr(state sm.State, blockExec *sm.BlockExecutor, store *stor
 	if startHeight == 1 {
 		startHeight = state.InitialHeight
 	}
-	pool := NewBlockPool(startHeight, requestsCh, errorsCh)
+	pool := NewBlockPool(startHeight, requestsCh, errorsCh, defaultNoBlockTimeout)
 
 	bcR := &Reactor{
 		initialState: state,
@@ -155,7 +160,15 @@ func (bcR *Reactor) SwitchToBlockSync(state sm.State) error {
 	bcR.blockSync.Store(true)
 	bcR.initialState = state
 
+	bcR.pool.mtx.Lock()
 	bcR.pool.height = state.LastBlockHeight + 1
+	// The pool starts at the state sync height, not at the height the reactor
+	// was built with. Otherwise IsCaughtUp sees pool.height > startHeight
+	// before any block is synced and lets the sync tracker end blocksync.
+	bcR.pool.startHeight = bcR.pool.height
+	bcR.pool.updateMaxPeerHeight()
+	bcR.pool.mtx.Unlock()
+
 	err := bcR.pool.Start()
 	if err != nil {
 		return err
@@ -192,6 +205,12 @@ func (bcR *Reactor) GetChannels() []*p2p.ChannelDescriptor {
 	}
 }
 
+// InitPeer initializes the request history for this connection.
+func (bcR *Reactor) InitPeer(peer p2p.Peer) p2p.Peer {
+	peer.Set(sentBlockRequestsKey, &sentBlockRequests{})
+	return peer
+}
+
 // AddPeer implements Reactor by sending our state to peer.
 func (bcR *Reactor) AddPeer(peer p2p.Peer) {
 	peer.Send(p2p.Envelope{
@@ -209,7 +228,11 @@ func (bcR *Reactor) AddPeer(peer p2p.Peer) {
 
 // RemovePeer implements Reactor by removing peer from the pool.
 func (bcR *Reactor) RemovePeer(peer p2p.Peer, _ interface{}) {
-	bcR.pool.RemovePeer(peer.ID())
+	requests := sentRequestsFor(peer)
+	peer.Set(sentBlockRequestsKey, nil)
+	if requests != nil {
+		bcR.pool.removePeerConnection(peer.ID(), requests)
+	}
 }
 
 // respondToPeer loads a block and sends it to the requesting peer,
@@ -253,32 +276,13 @@ func (bcR *Reactor) respondToPeer(msg *bcproto.BlockRequest, src p2p.Peer) (queu
 	})
 }
 
-func (r *Reactor) handlePeerResponse(msg *bcproto.BlockResponse, src p2p.Peer) {
-	bi, err := types.BlockFromProto(msg.Block)
-	if err != nil {
-		r.Logger.Error("Peer sent us invalid block", "peer", src, "msg", msg, "err", err)
-		r.Switch.StopPeerForError(src, err)
-		return
-	}
-
-	var extCommit *types.ExtendedCommit
-	if msg.ExtCommit != nil {
-		extCommit, err = types.ExtendedCommitFromProto(msg.ExtCommit)
-		if err != nil {
-			r.Logger.Error("Failed to convert extended commit from proto", "peer", src, "err", err)
-			r.Switch.StopPeerForError(src, err)
-			return
-		}
-	}
-
-	if err := r.pool.AddBlock(src.ID(), bi, extCommit, msg.Block.Size()); err != nil {
-		r.Logger.Error("Failed to add block", "peer", src, "err", err)
-	}
-}
-
 // FilterMsgBytes implements p2p.MsgBytesFilter and rejects messages from
 // unexpected peers before unmarshalling the request.
 func (bcR *Reactor) FilterMsgBytes(chID byte, src p2p.Peer, msgBytes []byte) error {
+	return bcR.filterMsgBytesAt(chID, src, msgBytes, time.Now())
+}
+
+func (bcR *Reactor) filterMsgBytesAt(chID byte, src p2p.Peer, msgBytes []byte, now time.Time) error {
 	// do not check invalid messages, will fail unmarshalling
 	if chID != BlocksyncChannel || len(msgBytes) == 0 {
 		return nil
@@ -308,14 +312,21 @@ func (bcR *Reactor) FilterMsgBytes(chID byte, src p2p.Peer, msgBytes []byte) err
 		return validateMaxVotes(stub.BlockResponse)
 	}
 
-	// ensure we have an outstanding request to this peer
-	if !bcR.pool.HasPendingRequestFrom(src.ID()) {
+	height := stub.BlockResponse.GetBlock().GetHeader().GetHeight()
+	retired, pending := bcR.pool.responseRequestStatus(src.ID(), height)
+	if !retired && !pending {
 		return fmt.Errorf("unsolicited BlockResponse from peer %s", src.ID())
 	}
 
 	// validate the commit count in the response
 	if err := validateMaxVotes(stub.BlockResponse); err != nil {
 		return fmt.Errorf("validating max votes in BlockResponse from peer %s: %w", src.ID(), err)
+	}
+
+	// A requester can retire before delivery, even if it was live here.
+	admitted := sentRequestsFor(src).admit(height, now)
+	if retired && !admitted {
+		return fmt.Errorf("unsolicited BlockResponse from peer %s", src.ID())
 	}
 
 	return nil
@@ -347,6 +358,12 @@ func validateMaxVotes(br *bcproto.SigCountBlockResponse) error {
 
 // Receive implements Reactor by handling 4 types of messages (look below).
 func (bcR *Reactor) Receive(e p2p.Envelope) {
+	bcR.receiveEnvelopeAt(e, time.Now())
+}
+
+func (bcR *Reactor) receiveEnvelopeAt(e p2p.Envelope, now time.Time) {
+	requests := sentRequestsFor(e.Src)
+	admittedHeight := requests.takeAdmission()
 	if err := ValidateMsg(e.Message); err != nil {
 		bcR.Logger.Error("Peer sent us invalid msg", "peer", e.Src, "msg", e.Message, "err", err)
 		bcR.Switch.StopPeerForError(e.Src, err)
@@ -359,7 +376,28 @@ func (bcR *Reactor) Receive(e p2p.Envelope) {
 	case *bcproto.BlockRequest:
 		bcR.respondToPeer(msg, e.Src)
 	case *bcproto.BlockResponse:
-		bcR.handlePeerResponse(msg, e.Src)
+		if requests == nil {
+			return
+		}
+		block, err := types.BlockFromProto(msg.Block)
+		if err != nil {
+			bcR.Logger.Error("Peer sent us invalid block", "peer", e.Src, "err", err)
+			bcR.Switch.StopPeerForError(e.Src, err)
+			return
+		}
+		var extCommit *types.ExtendedCommit
+		if msg.ExtCommit != nil {
+			extCommit, err = types.ExtendedCommitFromProto(msg.ExtCommit)
+			if err != nil {
+				bcR.Logger.Error("Failed to convert extended commit from proto", "peer", e.Src, "err", err)
+				bcR.Switch.StopPeerForError(e.Src, err)
+				return
+			}
+		}
+		requested := admittedHeight == block.Height || requests.take(block.Height, now)
+		if err := bcR.pool.addBlock(e.Src.ID(), block, extCommit, msg.Block.Size(), requests, requested); err != nil {
+			bcR.Logger.Error("Failed to add block", "peer", e.Src, "err", err)
+		}
 	case *bcproto.StatusRequest:
 		// Send peer our state.
 		e.Src.TrySend(p2p.Envelope{
@@ -371,10 +409,13 @@ func (bcR *Reactor) Receive(e p2p.Envelope) {
 		})
 	case *bcproto.StatusResponse:
 		// Got a peer status. Unverified.
-		bcR.pool.SetPeerRange(e.Src.ID(), msg.Base, msg.Height)
+		bcR.pool.setPeerRange(e.Src.ID(), msg.Base, msg.Height, e.Src)
 	case *bcproto.NoBlockResponse:
+		requests.take(msg.Height, now)
 		bcR.Logger.Debug("Peer does not have requested block", "peer", e.Src, "height", msg.Height)
-		bcR.pool.RedoRequestFrom(msg.Height, e.Src.ID())
+		if requests != nil {
+			bcR.pool.redoRequestFrom(msg.Height, e.Src.ID(), requests)
+		}
 	default:
 		bcR.Logger.Error(fmt.Sprintf("Unknown message type %v", reflect.TypeOf(msg)))
 	}
@@ -408,6 +449,7 @@ func (r *Reactor) poolRoutine(stateSynced bool) {
 	defer switchToConsensusTicker.Stop()
 
 	blocksSynced := uint64(0)
+	var nextVerifiedBlock *types.Block
 
 	chainID := r.initialState.ChainID
 	state := r.initialState
@@ -420,6 +462,11 @@ func (r *Reactor) poolRoutine(stateSynced bool) {
 	initialCommitHasExtensions := (r.initialState.LastBlockHeight > 0 && r.store.LoadBlockExtendedCommit(r.initialState.LastBlockHeight) != nil)
 
 	go func() {
+		defer func() {
+			for _, peer := range r.Switch.Peers().List() {
+				sentRequestsFor(peer).clear()
+			}
+		}()
 		for {
 			select {
 			case <-r.Quit():
@@ -431,16 +478,17 @@ func (r *Reactor) poolRoutine(stateSynced bool) {
 				if peer == nil {
 					continue
 				}
-				queued := peer.TrySend(p2p.Envelope{
-					ChannelID: BlocksyncChannel,
-					Message:   &bcproto.BlockRequest{Height: request.Height},
-				})
+				requests := sentRequestsFor(peer)
+				if requests == nil || requests != request.connection {
+					continue
+				}
+				queued := requests.send(peer, request.Height)
 				if !queued {
 					r.Logger.Debug("Send queue is full, drop block request", "peer", peer.ID(), "height", request.Height)
 				}
 			case err := <-r.errorsCh:
 				peer := r.Switch.Peers().Get(err.peerID)
-				if peer != nil {
+				if peer != nil && err.connection == sentRequestsFor(peer) {
 					r.Switch.StopPeerForError(peer, err)
 				}
 
@@ -594,25 +642,16 @@ FOR_LOOP:
 				}
 			}
 
-			// Validate the block before we persist it.
-			//
-			// For the first block synced, we must fully verify first.LastCommit
-			// since it was not verified as a prior second.LastCommit.
-			//
-			// For subsequent blocks, first.LastCommit was already fully verified
-			// in the previous iteration (as second.LastCommit), so we skip the
-			// redundant VerifyCommit() inside ValidateBlock.
-			blockValidator := r.blockExec.ValidateBlockSkipLastCommit
-			if blocksSynced == 0 {
-				blockValidator = r.blockExec.ValidateBlock
+			// A retry can replace the next block after its LastCommit was verified.
+			blockValidator := r.blockExec.ValidateBlock
+			if first == nextVerifiedBlock {
+				blockValidator = r.blockExec.ValidateBlockSkipLastCommit
 			}
 
 			if err = blockValidator(state, first); err != nil {
 				r.handleValidationFailure(first, second, err)
 				continue FOR_LOOP
 			}
-
-			r.pool.PopRequest()
 
 			// TODO: batch saves so we dont persist to disk every block
 			if extensionsEnabled {
@@ -632,6 +671,8 @@ FOR_LOOP:
 				// TODO This is bad, are we zombie?
 				panic(fmt.Sprintf("Failed to process committed block (%d:%X): %v", first.Height, first.Hash(), err))
 			}
+			r.pool.PopRequest(first.Time)
+			nextVerifiedBlock = second
 			r.metrics.recordBlockMetrics(first)
 			blocksSynced++
 

@@ -148,7 +148,7 @@ func (s *Store) IndexBlock(height int64, block *types.Block, responses *abci.Res
 
 	batch := s.db.NewBatch()
 	defer batch.Close()
-	beginEvents, endEvents := splitBlockEvents(responses.Events)
+	beginEvents, endEvents := SplitBlockEvents(responses.Events)
 	base := Event{Height: height, Phase: PhaseBeginBlock}
 	if err := indexEvents(batch, base, 0, beginEvents); err != nil {
 		return err
@@ -182,9 +182,9 @@ func (s *Store) IndexBlock(height int64, block *types.Block, responses *abci.Res
 	return batch.WriteSync()
 }
 
-// FinalizeBlock puts begin and end events in one list. Nibiru and the
+// SplitBlockEvents groups FinalizeBlock events by phase. Nibiru and the
 // legacy response loader append the phase as the final attribute.
-func splitBlockEvents(events []abci.Event) (begin, end []abci.Event) {
+func SplitBlockEvents(events []abci.Event) (begin, end []abci.Event) {
 	for _, event := range events {
 		if n := len(event.Attributes); n > 0 {
 			mode := event.Attributes[n-1]

@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"reflect"
 	"runtime/debug"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -85,7 +88,10 @@ func (wm *WebsocketManager) SetMetrics(recorder *rpcmetrics.Recorder, shutdown <
 // WebsocketHandler upgrades the request/response (via http.Hijack) and starts
 // the wsConnection.
 func (wm *WebsocketManager) WebsocketHandler(w http.ResponseWriter, r *http.Request) {
-	wsConn, err := wm.Upgrade(w, r, nil)
+	upgrader := wm.Upgrader
+	upgrader.EnableCompression = upgrader.EnableCompression &&
+		slices.ContainsFunc(r.Header.Values("Sec-WebSocket-Extensions"), supportsDeflateOffer)
+	wsConn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		wm.recorder.RejectedUpgrade("bft_ws")
 		wm.logger.Debug("Failed to upgrade connection", "err", err)
@@ -125,6 +131,93 @@ func (wm *WebsocketManager) WebsocketHandler(w http.ResponseWriter, r *http.Requ
 	if err := con.Stop(); err != nil && !errors.Is(err, service.ErrAlreadyStopped) {
 		wm.logger.Error("error while stopping connection", "error", err)
 	}
+}
+
+func supportsDeflateOffer(offers string) bool {
+	start := 0
+	var quoted, escaped bool
+	for i, char := range offers {
+		if escaped {
+			escaped = false
+			continue
+		}
+		switch char {
+		case '\\':
+			escaped = quoted
+		case '"':
+			quoted = !quoted
+		case ',':
+			if !quoted {
+				if acceptsDeflateParams(offers[start:i]) {
+					return true
+				}
+				start = i + 1
+			}
+		}
+	}
+	return !quoted && acceptsDeflateParams(offers[start:])
+}
+
+func acceptsDeflateParams(offer string) bool {
+	name, params, hasParams := strings.Cut(offer, ";")
+	if strings.TrimSpace(name) != "permessage-deflate" {
+		return false
+	}
+	if !hasParams {
+		return true
+	}
+
+	// Gorilla always replies with both no-context-takeover parameters and no window-size parameters.
+	seen := make(map[string]bool, 3)
+	for param := range strings.SplitSeq(params, ";") {
+		key, value, hasValue := strings.Cut(param, "=")
+		key = strings.TrimSpace(key)
+		if seen[key] {
+			return false
+		}
+		seen[key] = true
+		switch key {
+		case "server_no_context_takeover", "client_no_context_takeover":
+			if hasValue {
+				return false
+			}
+		case "client_max_window_bits":
+			if !hasValue {
+				continue
+			}
+			switch unquoteWSParameter(strings.TrimSpace(value)) {
+			case "8", "9", "10", "11", "12", "13", "14", "15":
+			default:
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func unquoteWSParameter(value string) string {
+	if len(value) < 2 || value[0] != '"' || value[len(value)-1] != '"' {
+		return value
+	}
+	value = value[1 : len(value)-1]
+	if !strings.ContainsRune(value, '\\') {
+		return value
+	}
+
+	// A quoted-pair contributes the byte after the backslash.
+	var decoded strings.Builder
+	for i := 0; i < len(value); i++ {
+		if value[i] == '\\' {
+			i++
+			if i == len(value) {
+				return ""
+			}
+		}
+		decoded.WriteByte(value[i])
+	}
+	return decoded.String()
 }
 
 // WebSocket connection
@@ -217,8 +310,8 @@ func newWSConnection(
 	for _, option := range options {
 		option(wsc)
 	}
-	wsc.ctx, wsc.cancel = context.WithCancel(context.Background())
 	wsc.baseConn.SetReadLimit(wsc.readLimit)
+	wsc.ctx, wsc.cancel = context.WithCancel(context.Background())
 	wsc.BaseService = *service.NewBaseService(nil, "wsConnection", wsc)
 	return wsc
 }
@@ -263,7 +356,7 @@ func PingPeriod(pingPeriod time.Duration) func(*wsConnection) {
 	}
 }
 
-// ReadLimit sets the maximum size for reading message.
+// ReadLimit sets the maximum wire and decoded sizes for a message.
 // It should only be used in the constructor - not Goroutine-safe.
 func ReadLimit(readLimit int64) func(*wsConnection) {
 	return func(wsc *wsConnection) {
@@ -287,11 +380,10 @@ func (wsc *wsConnection) OnStart() error {
 // OnStop implements service.Service by unsubscribing remoteAddr from all
 // subscriptions.
 func (wsc *wsConnection) OnStop() {
+	wsc.cancel()
 	if wsc.onDisconnect != nil {
 		wsc.onDisconnect(wsc.remoteAddr)
 	}
-
-	wsc.cancel()
 }
 
 // GetRemoteAddr returns the remote address of the underlying connection.
@@ -332,6 +424,23 @@ func (wsc *wsConnection) TryWriteRPCResponse(resp types.RPCResponse) bool {
 // The context is canceled when the client's connection closes.
 func (wsc *wsConnection) Context() context.Context {
 	return wsc.ctx
+}
+
+func readWSRequest(r io.Reader, limit int64) (types.RPCRequest, error) {
+	if limit > 0 {
+		// Gorilla applies its read limit before decompression.
+		r = http.MaxBytesReader(nil, io.NopCloser(r), limit)
+	}
+	var request types.RPCRequest
+	if err := json.NewDecoder(r).Decode(&request); err != nil {
+		return request, err
+	}
+	if limit > 0 {
+		// Decode can succeed before the end of the WebSocket message.
+		_, err := io.Copy(io.Discard, r)
+		return request, err
+	}
+	return request, nil
 }
 
 // Read from the socket and subscribe to or unsubscribe from events
@@ -382,9 +491,7 @@ func (wsc *wsConnection) readRoutine() {
 				return
 			}
 
-			dec := json.NewDecoder(r)
-			var request types.RPCRequest
-			err = dec.Decode(&request)
+			request, err := readWSRequest(r, wsc.readLimit)
 			if err != nil {
 				wsc.observe("", rpcmetrics.InvalidRequest, 0)
 				if err := wsc.WriteRPCResponse(writeCtx,
@@ -417,7 +524,7 @@ func (wsc *wsConnection) readRoutine() {
 
 			ctx := &types.Context{JSONReq: &request, WSConn: wsc}
 			args := []reflect.Value{reflect.ValueOf(ctx)}
-			if len(request.Params) > 0 {
+			if len(request.Params) > 0 || len(rpcFunc.argNames) > 0 {
 				fnArgs, err := jsonParamsToArgs(rpcFunc, request.Params)
 				if err != nil {
 					wsc.observeRequest(request.Method, rpcmetrics.InvalidRequest, start)

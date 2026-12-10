@@ -9,6 +9,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/libs/bytes"
 	"github.com/NibiruChain/nibiru/v2/bft/p2p"
 	cmtproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
+	"github.com/NibiruChain/nibiru/v2/bft/state/eventsearch"
 	"github.com/NibiruChain/nibiru/v2/bft/types"
 )
 
@@ -63,8 +64,8 @@ type ResultBlockResults struct {
 // NewResultCommit is a helper to initialize the ResultCommit with
 // the embedded struct
 func NewResultCommit(header *types.Header, commit *types.Commit,
-	canonical bool) *ResultCommit {
-
+	canonical bool,
+) *ResultCommit {
 	return &ResultCommit{
 		SignedHeader: types.SignedHeader{
 			Header: header,
@@ -243,14 +244,78 @@ type ResultBroadcastEvidence struct {
 type (
 	ResultUnsafeFlushMempool struct{}
 	ResultUnsafeProfile      struct{}
-	ResultSubscribe          struct{}
 	ResultUnsubscribe        struct{}
 	ResultHealth             struct{}
 )
+
+// ResultSubscribe acknowledges a subscription and identifies a filtered stream.
+type ResultSubscribe struct {
+	Query string `json:"query,omitempty"`
+}
 
 // Event data from a subscription
 type ResultEvent struct {
 	Query  string              `json:"query"`
 	Data   types.TMEventData   `json:"data"`
 	Events map[string][]string `json:"events"`
+}
+
+// ResultFilteredEvents carries matched block or transaction events and optional block ticks.
+// Block frames arrive before transaction frames at each height, and replay can repeat events.
+// To sort in execution order and deduplicate, use (height, phase rank, tx_index, event_index),
+// ranking begin_block, tx, and end_block in that order.
+type ResultFilteredEvents struct {
+	Height int64           `json:"height,string"`
+	Time   *time.Time      `json:"time,omitempty"`
+	TxHash string          `json:"tx_hash,omitempty"`
+	Events []FilteredEvent `json:"events,omitempty"`
+}
+
+// FilteredEvent is an event row whose height and transaction hash live on the frame.
+type FilteredEvent struct {
+	Phase      string                                   `json:"phase"`
+	TxIndex    *uint32                                  `json:"tx_index,omitempty"`
+	EventIndex uint32                                   `json:"event_index"`
+	Event      map[string]eventsearch.OrderedAttributes `json:"event"`
+}
+
+// ObjectEvents restores the metadata shared by every row for event search consumers.
+func (f ResultFilteredEvents) ObjectEvents() []eventsearch.ObjectEvent {
+	events := make([]eventsearch.ObjectEvent, len(f.Events))
+	for i, event := range f.Events {
+		events[i] = eventsearch.ObjectEvent{
+			Height: f.Height, Phase: event.Phase, TxIndex: event.TxIndex, TxHash: f.TxHash,
+			EventIndex: event.EventIndex, Event: event.Event,
+		}
+	}
+	return events
+}
+
+// NewResultFilteredEvents projects a message, or returns nil if it has no frame.
+func NewResultFilteredEvents(filter eventsearch.LiveFilter, data types.TMEventData) *ResultFilteredEvents {
+	events := filter.Select(data)
+	var frame ResultFilteredEvents
+	switch data := data.(type) {
+	case types.EventDataNewBlockEvents:
+		if !filter.Blocks && len(events) == 0 {
+			return nil
+		}
+		frame.Height, frame.Time = data.Height, &data.Time
+	case types.EventDataTx:
+		if len(events) == 0 {
+			return nil
+		}
+		frame.Height, frame.TxHash = data.Height, events[0].TxHash
+	default:
+		return nil
+	}
+	if len(events) > 0 {
+		frame.Events = make([]FilteredEvent, len(events))
+		for i, event := range events {
+			frame.Events[i] = FilteredEvent{
+				Phase: event.Phase, TxIndex: event.TxIndex, EventIndex: event.EventIndex, Event: event.Event,
+			}
+		}
+	}
+	return &frame
 }

@@ -1,6 +1,7 @@
 package baseapp
 
 import (
+	"context"
 	"fmt"
 
 	gogogrpc "github.com/cosmos/gogoproto/grpc"
@@ -17,7 +18,7 @@ import (
 
 // GRPCQueryRouter routes ABCI Query requests to GRPC handlers
 type GRPCQueryRouter struct {
-	routes      map[string]GRPCQueryHandler
+	routes      map[string]queryTransportHandler
 	cdc         encoding.Codec
 	serviceData []serviceData
 }
@@ -33,13 +34,15 @@ var _ gogogrpc.Server = &GRPCQueryRouter{}
 // NewGRPCQueryRouter creates a new GRPCQueryRouter
 func NewGRPCQueryRouter() *GRPCQueryRouter {
 	return &GRPCQueryRouter{
-		routes: map[string]GRPCQueryHandler{},
+		routes: map[string]queryTransportHandler{},
 	}
 }
 
 // GRPCQueryHandler defines a function type which handles ABCI Query requests
 // using gRPC
 type GRPCQueryHandler = func(ctx sdk.Context, req abci.RequestQuery) (abci.ResponseQuery, error)
+
+type queryTransportHandler func(ctx context.Context, req abci.RequestQuery) (abci.ResponseQuery, error)
 
 // Route returns the GRPCQueryHandler for a given query route path or nil
 // if not found
@@ -48,7 +51,9 @@ func (qrt *GRPCQueryRouter) Route(path string) GRPCQueryHandler {
 	if !found {
 		return nil
 	}
-	return handler
+	return func(ctx sdk.Context, req abci.RequestQuery) (abci.ResponseQuery, error) {
+		return handler(sdk.WrapSDKContext(ctx), req)
+	}
 }
 
 // RegisterService implements the gRPC Server.RegisterService method. sd is a gRPC
@@ -77,10 +82,9 @@ func (qrt *GRPCQueryRouter) RegisterService(sd *grpc.ServiceDesc, handler interf
 			)
 		}
 
-		qrt.routes[fqName] = func(ctx sdk.Context, req abci.RequestQuery) (abci.ResponseQuery, error) {
-			// call the method handler from the service description with the handler object,
-			// a wrapped sdk.Context with proto-unmarshaled data from the ABCI request data
-			res, err := methodHandler(handler, sdk.WrapSDKContext(ctx), func(i interface{}) error {
+		qrt.routes[fqName] = func(ctx context.Context, req abci.RequestQuery) (abci.ResponseQuery, error) {
+			// Dispatch the decoded request using the context chosen by the caller.
+			res, err := methodHandler(handler, ctx, func(i interface{}) error {
 				return qrt.cdc.Unmarshal(req.Data, i)
 			}, nil)
 			if err != nil {

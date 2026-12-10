@@ -1,0 +1,2 @@
+go test fuzz v1
+string("(a EXISTS OR (OR EXISTS OR (b EXISTS AND c EXISTS))) AND (d EXISTS AND (e EXISTS OR f EXISTS))")

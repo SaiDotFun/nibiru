@@ -40,11 +40,12 @@ func TestWebsocketShutdownCancelsForwardedCalls(t *testing.T) {
 	lifecycle, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	server := &websocketsServer{
-		rpcAddr:   strings.TrimPrefix(backend.URL, "http://"),
-		logger:    log.NewNopLogger(),
-		recorder:  recorder,
-		lifecycle: lifecycle,
-		cancel:    cancel,
+		rpcAddr:    strings.TrimPrefix(backend.URL, "http://"),
+		httpClient: backend.Client(),
+		logger:     log.NewNopLogger(),
+		recorder:   recorder,
+		lifecycle:  lifecycle,
+		cancel:     cancel,
 	}
 	gateway := httptest.NewServer(server)
 	defer gateway.Close()

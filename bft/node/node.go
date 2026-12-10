@@ -774,6 +774,7 @@ func (n *Node) startRPC() ([]net.Listener, error) {
 		rpcserver.ReadLimit(config.MaxBodyBytes),
 		rpcserver.WriteChanCapacity(n.config.RPC.WebSocketWriteBufferSize),
 	)
+	wm.EnableCompression = n.config.RPC.WebSocketCompression
 	wm.SetLogger(wmLogger)
 	wm.SetMetrics(n.rpcMetrics, n.Quit())
 	mux.HandleFunc("/websocket", wm.WebsocketHandler)
