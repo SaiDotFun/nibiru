@@ -153,3 +153,18 @@ func (s *Suite) TestEstimateGasPreservesRevertAndGasAllowance() {
 		})
 	}
 }
+
+func (s *Suite) TestEstimateGasHonorsOnlyCallerDeadline() {
+	deps := evmtest.NewTestDeps()
+	state, keeper := deps.Ctx(), deps.App.EvmKeeper
+	keeper.ConfigureEthCallQueries(100_000, time.Nanosecond, 1)
+	req := &evm.EthCallRequest{Args: []byte(`{"to":"0x0000000000000000000000000000000000123456"}`), GasCap: 100_000}
+	estimate, err := keeper.EstimateGas(sdk.WrapExternalQueryContext(s.T().Context(), state), req)
+	s.Require().NoError(err)
+	s.GreaterOrEqual(estimate.Gas, uint64(gethparams.TxGas))
+
+	expired, cancel := context.WithDeadline(s.T().Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	_, err = keeper.EstimateGas(sdk.WrapExternalQueryContext(expired, state), req)
+	s.Equal(codes.DeadlineExceeded, status.Code(err))
+}

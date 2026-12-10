@@ -615,11 +615,6 @@ func (k *Keeper) EstimateGas(
 	goCtx context.Context, req *evm.EthCallRequest,
 ) (*evm.EstimateGasResponse, error) {
 	external := sdk.IsExternalQueryContext(goCtx)
-	if external && k.ethCallTimeout > 0 {
-		var cancel context.CancelFunc
-		goCtx, cancel = context.WithTimeout(goCtx, k.ethCallTimeout)
-		defer cancel()
-	}
 	if external && goCtx.Err() != nil {
 		return nil, grpcstatus.FromContextError(goCtx.Err()).Err()
 	}

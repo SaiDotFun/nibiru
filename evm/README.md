@@ -105,5 +105,6 @@ which disables admission control. When the pool is full, JSON-RPC returns
 
 Each estimate holds one slot across all of its probes. This also applies when
 `eth_fillTransaction` estimates omitted gas. The `json-rpc.evm-timeout` setting
-bounds external simulations and defaults to `5s`. Internal Wasm Stargate
-estimates use the chain's deterministic execution rules.
+defaults to `5s` and applies to external `eth_call`. External estimates honor
+caller deadlines and cancellation. Internal Wasm Stargate estimates use the
+chain's deterministic execution rules.
