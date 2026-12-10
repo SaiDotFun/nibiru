@@ -18,6 +18,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/libs/service"
 	cmtsync "github.com/NibiruChain/nibiru/v2/bft/libs/sync"
 	types "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/types"
+	"github.com/NibiruChain/nibiru/v2/bft/state/eventsearch"
 )
 
 const (
@@ -558,6 +559,16 @@ func (c *WSClient) Subscribe(ctx context.Context, query string) error {
 func (c *WSClient) Unsubscribe(ctx context.Context, query string) error {
 	params := map[string]interface{}{"query": query}
 	return c.Call(ctx, "unsubscribe", params)
+}
+
+// SubscribeFilter requests events using a structured live filter.
+func (c *WSClient) SubscribeFilter(ctx context.Context, filter eventsearch.LiveFilter) error {
+	return c.Call(ctx, "subscribe", map[string]interface{}{"filter": filter})
+}
+
+// UnsubscribeFilter removes a subscription to the same live filter.
+func (c *WSClient) UnsubscribeFilter(ctx context.Context, filter eventsearch.LiveFilter) error {
+	return c.Call(ctx, "unsubscribe", map[string]interface{}{"filter": filter})
 }
 
 // UnsubscribeAll from all. Note the server must have a "unsubscribe_all" route
