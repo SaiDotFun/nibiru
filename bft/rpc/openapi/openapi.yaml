@@ -84,8 +84,9 @@ info:
 
         {"jsonrpc":"2.0","id":1,"method":"subscribe","params":{"filter":{"blocks":true,"any":[{"type":"wasm-sai/perp/market_order_filled","attributes":[{"key":"trader","eq":"alice"}]}]}}}
 
-    Each JSON-RPC result frame has `query` set to `filter:` followed by the
-    canonical filter JSON, a string `height`, and an `events` array. Block
+    The subscribe acknowledgment has `query` set to `filter:` followed by
+    the canonical filter JSON. Frames share the subscribe request's JSON-RPC
+    ID. Each frame has a string `height` and an `events` array. Block
     frames include `time` as an RFC3339 timestamp. A tick with no matches
     has an empty array. Transaction frames include `tx_hash`. Event rows
     contain a string `height`, `phase`, `event_index`, and an `event` object keyed

@@ -85,7 +85,7 @@ func TestLiveFilterWebSocket(t *testing.T) {
 
 	trader, status := settlementTestTrader, "filled"
 	traderAttr := eventsearch.AttributeFilter{Key: "trader", Eq: &trader}
-	settlements := eventsearch.LiveFilter{Any: []eventsearch.Filter{
+	settlements := eventsearch.LiveFilter{Blocks: true, Any: []eventsearch.Filter{
 		{Type: settlementTestReqType, Phases: []string{eventsearch.PhaseTx}, Attributes: []eventsearch.AttributeFilter{traderAttr}},
 		{Type: settlementTestFillType, Phases: []string{eventsearch.PhaseEndBlock}, Attributes: []eventsearch.AttributeFilter{traderAttr}},
 		{Type: settlementTestVoidType, Phases: []string{eventsearch.PhaseEndBlock}, Attributes: []eventsearch.AttributeFilter{traderAttr}},
@@ -113,12 +113,14 @@ func TestLiveFilterWebSocket(t *testing.T) {
 	var live []eventsearch.ObjectEvent
 	var liveFrames []coretypes.ResultFilteredEvents
 	sizes := make(map[int]map[int64]int)
+	emptyCombinedSizes := make(map[int64]int)
 	consume := func(id int, raw []byte, resp rpctypes.RPCResponse) {
 		t.Helper()
 		require.Nil(t, resp.Error)
 		var height int64
 		switch id {
 		case settlementID, splitID, tickID:
+			require.NotContains(t, string(resp.Result), `"query":`)
 			var frame coretypes.ResultFilteredEvents
 			require.NoError(t, cmtjson.Unmarshal(resp.Result, &frame))
 			height = frame.Height
@@ -131,13 +133,16 @@ func TestLiveFilterWebSocket(t *testing.T) {
 			}
 			switch id {
 			case settlementID:
-				require.Equal(t, settlements.String(), frame.Query)
+				if len(frame.Events) == 0 {
+					require.NotNil(t, frame.Time)
+					emptyCombinedSizes[height] = len(raw)
+					break
+				}
 				liveFrames = append(liveFrames, frame)
 				live = append(live, frame.Events...)
 			case splitID:
 				t.Fatalf("conditions on different events produced a frame: %s", raw)
 			case tickID:
-				require.Equal(t, tick.String(), frame.Query)
 				require.NotNil(t, frame.Time)
 				require.False(t, frame.Time.IsZero())
 				require.Empty(t, frame.TxHash)
@@ -173,8 +178,24 @@ func TestLiveFilterWebSocket(t *testing.T) {
 	for len(acks) < 5 {
 		id, raw, resp := read()
 		require.Nil(t, resp.Error)
-		if string(resp.Result) == "{}" {
+		var result struct {
+			Height json.RawMessage
+			Data   json.RawMessage
+			Query  string
+		}
+		require.NoError(t, json.Unmarshal(resp.Result, &result))
+		if result.Height == nil && result.Data == nil {
 			require.False(t, acks[id])
+			switch id {
+			case settlementID:
+				require.Equal(t, settlements.String(), result.Query)
+			case splitID:
+				require.Equal(t, splitAttrs.String(), result.Query)
+			case tickID:
+				require.Equal(t, tick.String(), result.Query)
+			default:
+				require.JSONEq(t, "{}", string(resp.Result))
+			}
 			acks[id] = true
 			continue
 		}
@@ -194,7 +215,7 @@ func TestLiveFilterWebSocket(t *testing.T) {
 	height := broadcast(settlementBothTx)
 	bobHeight := broadcast(settlementBobTx)
 	require.Greater(t, bobHeight, height)
-	for len(liveFrames) < 2 || sizes[tickID][bobHeight+1] == 0 ||
+	for len(liveFrames) < 2 || sizes[tickID][bobHeight+1] == 0 || emptyCombinedSizes[bobHeight] == 0 ||
 		sizes[headerID][height] == 0 || sizes[blockID][height] == 0 {
 		consume(read())
 	}
@@ -258,6 +279,8 @@ func TestLiveFilterWebSocket(t *testing.T) {
 	require.Equal(t, indexed, live)
 	t.Logf("JSON frame bytes at height %d: NewBlockHeader=%d NewBlockEvents=%d blocks=true=%d",
 		height, sizes[headerID][height], sizes[blockID][height], sizes[tickID][height])
+	require.LessOrEqual(t, emptyCombinedSizes[bobHeight], 150)
+	t.Logf("Combined trader filter empty tick: %d JSON-RPC bytes at height %d", emptyCombinedSizes[bobHeight], bobHeight)
 
 	client, err := rpcclient.NewWS("tcp://"+host, "/websocket")
 	require.NoError(t, err)
@@ -271,7 +294,9 @@ func TestLiveFilterWebSocket(t *testing.T) {
 		select {
 		case resp := <-client.ResponsesCh:
 			require.Nil(t, resp.Error)
-			if string(resp.Result) == "{}" {
+			var ack coretypes.ResultSubscribe
+			require.NoError(t, json.Unmarshal(resp.Result, &ack))
+			if ack.Query == tick.String() || string(resp.Result) == "{}" {
 				ackCount++
 			}
 		case <-timeout:

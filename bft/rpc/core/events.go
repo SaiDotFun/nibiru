@@ -37,6 +37,7 @@ func (env *Environment) Subscribe(ctx *rpctypes.Context, query *string, filter j
 		return nil, err
 	}
 	key := q.String()
+	live, structured := q.(eventsearch.LiveFilter)
 	env.Logger.Info("Subscribe to events", "remote", addr, "subscription", key)
 
 	subCtx, cancel := context.WithTimeout(ctx.Context(), SubscribeTimeout)
@@ -56,8 +57,8 @@ func (env *Environment) Subscribe(ctx *rpctypes.Context, query *string, filter j
 			select {
 			case msg := <-sub.Out():
 				var result any
-				if live, ok := q.(eventsearch.LiveFilter); ok {
-					frame := ctypes.NewResultFilteredEvents(key, live, msg.Data())
+				if structured {
+					frame := ctypes.NewResultFilteredEvents(live, msg.Data())
 					if frame == nil {
 						continue
 					}
@@ -107,7 +108,11 @@ func (env *Environment) Subscribe(ctx *rpctypes.Context, query *string, filter j
 		}
 	}()
 
-	return &ctypes.ResultSubscribe{}, nil
+	result := &ctypes.ResultSubscribe{}
+	if structured {
+		result.Query = key
+	}
+	return result, nil
 }
 
 // Unsubscribe from events via WebSocket.

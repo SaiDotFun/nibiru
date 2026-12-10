@@ -75,9 +75,9 @@ func TestQuerySearchSubscription(t *testing.T) {
 			}
 			params = string(subscribe.Params)
 			for _, result := range []string{
-				`{}`,
-				`{"query":"filter:{}", "height":"12", "time":"2026-12-10T00:00:00Z", "events":[]}`,
-				`{"query":"filter:{}", "height":"12", "tx_hash":"AB", "events":[{"height":"12","phase":"tx",
+				`{"query":"filter:{}"}`,
+				`{"height":"12", "time":"2026-12-10T00:00:00Z", "events":[]}`,
+				`{"height":"12", "tx_hash":"AB", "events":[{"height":"12","phase":"tx",
 				  "tx_index":0,"tx_hash":"AB","event_index":1,"event":{"wasm":{"trader":"alice"}}}]}`,
 			} {
 				message := fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":%s}`, subscribe.ID, result)

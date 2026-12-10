@@ -91,6 +91,7 @@ func streamSearchEvents(cmd *cobra.Command, op *ast.OperationDefinition, vars ma
 	}
 
 	encoder := json.NewEncoder(cmd.OutOrStdout())
+	key := filter.String()
 	for {
 		select {
 		case <-ctx.Done():
@@ -106,15 +107,15 @@ func streamSearchEvents(cmd *cobra.Command, op *ast.OperationDefinition, vars ma
 			if err := cmtjson.Unmarshal(response.Result, &frame); err != nil {
 				return fmt.Errorf("decode live event frame: %w", err)
 			}
-			if frame.Query == "" {
-				continue // The subscribe acknowledgment has an empty result object.
+			if frame.Height == 0 {
+				continue // The subscribe acknowledgment has no block height.
 			}
 			events, err := searchEventRows(frame.Events)
 			if err != nil {
 				return fmt.Errorf("decode live event frame: %w", err)
 			}
 			row := map[string]any{
-				"query": frame.Query, "height": frame.Height, "time": frame.Time,
+				"query": key, "height": frame.Height, "time": frame.Time,
 				"txHash": optionalSearchString(frame.TxHash), "events": events,
 			}
 			projected := projectSearchResult(row, field.SelectionSet, field.Definition.Type.Name(), vars)
