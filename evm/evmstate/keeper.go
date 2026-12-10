@@ -51,9 +51,9 @@ type Keeper struct {
 	SudoKeeper         evm.SudoKeeper
 	wasm20AliasStorage Wasm20AliasStorage
 
-	ethCallGasCap  uint64
-	ethCallTimeout time.Duration
-	ethCallSlots   chan struct{}
+	ethCallGasCap   uint64
+	ethCallTimeout  time.Duration
+	simulationSlots chan struct{}
 
 	// tracer: Configures the output type for a geth `vm.EVMLogger`. Tracer types
 	// include "access_list", "json", "struct", and "markdown". If any other
@@ -107,16 +107,16 @@ func NewKeeper(
 	}
 }
 
-// ConfigureEthCallQueries sets node-local limits before the keeper serves queries.
+// ConfigureEthCallQueries sets node-local limits for external EVM simulations.
 func (k *Keeper) ConfigureEthCallQueries(gasCap uint64, timeout time.Duration, maxConcurrent int) {
 	if gasCap == 0 {
 		gasCap = rpcconfig.DefaultEthCallGasLimit
 	}
 	k.ethCallGasCap = gasCap
 	k.ethCallTimeout = timeout
-	k.ethCallSlots = nil
+	k.simulationSlots = nil
 	if maxConcurrent > 0 {
-		k.ethCallSlots = make(chan struct{}, maxConcurrent)
+		k.simulationSlots = make(chan struct{}, maxConcurrent)
 	}
 }
 

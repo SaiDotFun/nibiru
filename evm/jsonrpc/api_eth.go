@@ -305,10 +305,10 @@ func (e *EthAPI) GasPrice() (*hexutil.Big, error) {
 
 // EstimateGas returns an estimate of gas usage for the given smart contract call.
 func (e *EthAPI) EstimateGas(
-	args evm.JsonTxArgs, blockNrOptional *rpc.BlockNumber,
+	ctx context.Context, args evm.JsonTxArgs, blockNrOptional *rpc.BlockNumber,
 ) (hexutil.Uint64, error) {
 	e.logger.Debug("eth_estimateGas")
-	return e.backend.EstimateGas(args, blockNrOptional)
+	return e.backend.EstimateGas(ctx, args, blockNrOptional)
 }
 
 func (e *EthAPI) FeeHistory(blockCount gethmath.HexOrDecimal64,
@@ -404,11 +404,11 @@ func (e *EthAPI) GetTransactionLogs(txHash common.Hash) ([]*gethcore.Log, error)
 // on a given unsigned transaction, and returns it to the caller for further
 // processing (signing + broadcast).
 func (e *EthAPI) FillTransaction(
-	args evm.JsonTxArgs,
+	ctx context.Context, args evm.JsonTxArgs,
 ) (*rpc.SignTransactionResult, error) {
 	e.logger.Debug("eth_fillTransaction")
 	// Set some sanity defaults and terminate on failure
-	args, err := e.backend.SetTxDefaults(args)
+	args, err := e.backend.SetTxDefaults(ctx, args)
 	if err != nil {
 		return nil, err
 	}

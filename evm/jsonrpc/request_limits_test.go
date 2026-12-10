@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 	gethrpc "github.com/ethereum/go-ethereum/rpc"
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
@@ -27,6 +28,7 @@ import (
 	tmbytes "github.com/NibiruChain/nibiru/v2/bft/libs/bytes"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	cmtrpcclient "github.com/NibiruChain/nibiru/v2/bft/rpc/client"
+	"github.com/NibiruChain/nibiru/v2/bft/rpc/client/local"
 	tmtypes "github.com/NibiruChain/nibiru/v2/bft/rpc/core/types"
 	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 	"github.com/NibiruChain/nibiru/v2/evm"
@@ -36,10 +38,11 @@ import (
 	grpctypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/grpc"
 )
 
-func TestEthCallBatchPreservesIDsAndPinnedHeight(t *testing.T) {
+func TestSimulationBatchPreservesIDsAndPinnedHeight(t *testing.T) {
 	node := &callQueryNode{}
 	conf := config.DefaultConfig()
 	api := NewImplEthAPI(log.NewNopLogger(), &Backend{
+		ctx:         t.Context(),
 		clientCtx:   client.Context{Client: node},
 		queryClient: &rpc.QueryClient{QueryClient: node},
 		cfg:         *conf,
@@ -51,7 +54,11 @@ func TestEthCallBatchPreservesIDsAndPinnedHeight(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`[
 		{"jsonrpc":"2.0","id":"caller-id","method":"eth_call","params":[{},"0xa"]},
 		{"jsonrpc":"2.0","id":9007199254740993,"method":"eth_call","params":[{},"0xb"]},
-		{"jsonrpc":"2.0","method":"eth_call","params":[{},"0xa"]}
+		{"jsonrpc":"2.0","method":"eth_call","params":[{},"0xa"]},
+		{"jsonrpc":"2.0","id":"estimate","method":"eth_estimateGas","params":[{},"0xa"]},
+		{"jsonrpc":"2.0","id":12,"method":"eth_estimateGas","params":[{},"0xb"]},
+		{"jsonrpc":"2.0","id":"grpc-error","method":"eth_estimateGas","params":[{},"0xc"]},
+		{"jsonrpc":"2.0","id":"height","method":"eth_blockNumber","params":[]}
 	]`))
 	req.Header.Set("Content-Type", "application/json")
 	res := httptest.NewRecorder()
@@ -60,17 +67,22 @@ func TestEthCallBatchPreservesIDsAndPinnedHeight(t *testing.T) {
 	require.Contains(t, res.Body.String(), `"id":9007199254740993`)
 	require.JSONEq(t, `[
 		{"jsonrpc":"2.0","id":"caller-id","error":{"code":-32005,"message":"query capacity exhausted","data":{"reason":"rpc_overloaded"}}},
-		{"jsonrpc":"2.0","id":9007199254740993,"result":"0x2a"}
+		{"jsonrpc":"2.0","id":9007199254740993,"result":"0x2a"},
+		{"jsonrpc":"2.0","id":"estimate","error":{"code":-32005,"message":"query capacity exhausted","data":{"reason":"rpc_overloaded"}}},
+		{"jsonrpc":"2.0","id":12,"result":"0x5208"},
+		{"jsonrpc":"2.0","id":"grpc-error","error":{"code":-32000,"message":"rpc error: code = ResourceExhausted desc = query capacity exhausted"}},
+		{"jsonrpc":"2.0","id":"height","result":"0xb"}
 	]`, res.Body.String())
-	require.Equal(t, []string{"10", "11", "10"}, node.heights)
+	require.Equal(t, []string{"10", "11", "10", "10", "11", "12"}, node.heights)
 	require.True(t, node.sawDeadline)
 }
 
 type callQueryNode struct {
-	client.TendermintRPC
+	*local.Local
 	evm.QueryClient
 	heights     []string
 	sawDeadline bool
+	onEstimate  func(context.Context)
 }
 
 func (n *callQueryNode) Block(ctx context.Context, height *int64) (*tmtypes.ResultBlock, error) {
@@ -84,9 +96,93 @@ func (n *callQueryNode) EthCall(ctx context.Context, _ *evm.EthCallRequest, _ ..
 	height := md.Get(grpctypes.GRPCBlockHeightHeader)[0]
 	n.heights = append(n.heights, height)
 	if height == "10" {
-		return nil, status.Error(codes.ResourceExhausted, sdkerrors.ErrQueryCapacity.Error())
+		return nil, sdkerrors.QueryCapacityError()
 	}
 	return &evm.MsgEthereumTxResponse{Ret: []byte{0x2a}}, nil
+}
+
+func (n *callQueryNode) Params(_ context.Context, _ *evm.QueryParamsRequest, opts ...grpc.CallOption) (*evm.QueryParamsResponse, error) {
+	for _, opt := range opts {
+		if header, ok := opt.(grpc.HeaderCallOption); ok {
+			*header.HeaderAddr = metadata.Pairs(grpctypes.GRPCBlockHeightHeader, "11")
+		}
+	}
+	return &evm.QueryParamsResponse{}, nil
+}
+
+func (n *callQueryNode) BlockResults(_ context.Context, _ *int64) (*tmtypes.ResultBlockResults, error) {
+	return &tmtypes.ResultBlockResults{}, nil
+}
+
+func (n *callQueryNode) ABCIQueryWithOptions(context.Context, string, tmbytes.HexBytes, cmtrpcclient.ABCIQueryOptions) (*tmtypes.ResultABCIQuery, error) {
+	return &tmtypes.ResultABCIQuery{}, nil
+}
+
+func (n *callQueryNode) EstimateGas(ctx context.Context, _ *evm.EthCallRequest, _ ...grpc.CallOption) (*evm.EstimateGasResponse, error) {
+	md, _ := metadata.FromOutgoingContext(ctx)
+	height := md.Get(grpctypes.GRPCBlockHeightHeader)[0]
+	n.heights = append(n.heights, height)
+	if n.onEstimate != nil {
+		n.onEstimate(ctx)
+	}
+	switch height {
+	case "10":
+		return nil, sdkerrors.QueryCapacityError()
+	case "12":
+		return nil, status.Error(codes.ResourceExhausted, sdkerrors.ErrQueryCapacity.Error())
+	default:
+		return &evm.EstimateGasResponse{Gas: 21_000}, nil
+	}
+}
+
+func TestEstimateAndFillUseCallerContext(t *testing.T) {
+	node := &callQueryNode{}
+	cfg := config.DefaultConfig()
+	api := NewImplEthAPI(log.NewNopLogger(), &Backend{
+		ctx:         t.Context(),
+		logger:      log.NewNopLogger(),
+		clientCtx:   client.Context{Client: node},
+		queryClient: &rpc.QueryClient{QueryClient: node},
+		cfg:         *cfg,
+		chainID:     big.NewInt(1),
+	})
+	to := common.HexToAddress("0x123456")
+	fee := (*hexutil.Big)(big.NewInt(0))
+	args := evm.JsonTxArgs{To: &to, MaxFeePerGas: fee, MaxPriorityFeePerGas: fee}
+	filled, err := api.FillTransaction(t.Context(), args)
+	require.NoError(t, err)
+	require.EqualValues(t, 21_000, filled.Tx.Gas())
+	require.Equal(t, []string{"11"}, node.heights)
+
+	calls := []struct {
+		name string
+		call func(context.Context) error
+	}{
+		{"explicit estimate", func(ctx context.Context) error {
+			latest := rpc.EthLatestBlockNumber
+			_, err := api.EstimateGas(ctx, args, &latest)
+			return err
+		}},
+		{"implicit estimate", func(ctx context.Context) error {
+			_, err := api.FillTransaction(ctx, args)
+			return err
+		}},
+	}
+	for _, tc := range calls {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			node.onEstimate = func(queryCtx context.Context) {
+				deadline, ok := queryCtx.Deadline()
+				require.True(t, ok)
+				require.LessOrEqual(t, time.Until(deadline), cfg.JSONRPC.EVMTimeout)
+				cancel()
+				require.ErrorIs(t, queryCtx.Err(), context.Canceled)
+			}
+			require.ErrorIs(t, tc.call(ctx), context.Canceled)
+		})
+	}
+	require.Equal(t, []string{"11", "11", "11"}, node.heights)
 }
 
 func TestWebSocketForwardingTimeout(t *testing.T) {
