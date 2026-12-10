@@ -248,7 +248,7 @@ type (
 	ResultHealth             struct{}
 )
 
-// ResultSubscribe acknowledges a subscription and identifies a structured filter.
+// ResultSubscribe acknowledges a subscription and identifies a filtered stream.
 type ResultSubscribe struct {
 	Query string `json:"query,omitempty"`
 }

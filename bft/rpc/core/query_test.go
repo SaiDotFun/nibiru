@@ -17,14 +17,14 @@ import (
 func TestSubscriptionQueryLengthRoundTrip(t *testing.T) {
 	compact := "a='" + strings.Repeat("x", maxQueryLength-4) + "'"
 	require.Len(t, compact, maxQueryLength)
-	query, err := subscriptionQuery(&compact, nil, false)
+	query, err := subscriptionQuery(&compact, nil, false, false)
 	require.NoError(t, err)
 	key := query.String()
 	require.Len(t, key, maxQueryLength+2)
-	_, err = subscriptionQuery(&key, nil, false)
+	_, err = subscriptionQuery(&key, nil, false, false)
 	require.ErrorContains(t, err, "maximum query length exceeded")
 	for _, input := range []string{compact, key} {
-		again, err := subscriptionQuery(&input, nil, true)
+		again, err := subscriptionQuery(&input, nil, false, true)
 		require.NoError(t, err)
 		require.Equal(t, key, again.String())
 	}

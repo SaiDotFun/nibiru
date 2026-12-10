@@ -27,7 +27,7 @@ func TestLiveFilterUnsubscribeStopsBlockedRelay(t *testing.T) {
 		JSONReq: &rpctypes.RPCRequest{ID: rpctypes.JSONRPCIntID(1)},
 		WSConn:  conn,
 	}
-	_, err := env.Subscribe(request, nil, json.RawMessage(filter))
+	_, err := env.Subscribe(request, nil, json.RawMessage(filter), false)
 	require.NoError(t, err)
 	for i := range 2 {
 		require.NoError(t, bus.PublishEventNewBlockEvents(types.EventDataNewBlockEvents{
@@ -41,7 +41,7 @@ func TestLiveFilterUnsubscribeStopsBlockedRelay(t *testing.T) {
 	}
 	unsubscribed := make(chan error, 1)
 	go func() {
-		_, err := env.Unsubscribe(request, nil, json.RawMessage(filter))
+		_, err := env.Unsubscribe(request, nil, json.RawMessage(filter), false)
 		unsubscribed <- err
 	}()
 	select {
@@ -51,7 +51,7 @@ func TestLiveFilterUnsubscribeStopsBlockedRelay(t *testing.T) {
 		t.Fatal("unsubscribe did not cancel the blocked relay")
 	}
 
-	_, err = env.Subscribe(request, nil, json.RawMessage(filter))
+	_, err = env.Subscribe(request, nil, json.RawMessage(filter), false)
 	require.NoError(t, err)
 	_, err = env.UnsubscribeAll(request)
 	require.NoError(t, err)

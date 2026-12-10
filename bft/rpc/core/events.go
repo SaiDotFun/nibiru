@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	cmtpubsub "github.com/NibiruChain/nibiru/v2/bft/libs/pubsub"
@@ -24,7 +25,7 @@ const maxUnsubscribeQueryLength = 2 * maxQueryLength
 
 // Subscribe for events via WebSocket.
 // More: https://docs.cometbft.com/v0.38.x/rpc/#/Websocket/subscribe
-func (env *Environment) Subscribe(ctx *rpctypes.Context, query *string, filter json.RawMessage) (*ctypes.ResultSubscribe, error) {
+func (env *Environment) Subscribe(ctx *rpctypes.Context, query *string, filter json.RawMessage, slim bool) (*ctypes.ResultSubscribe, error) {
 	addr := ctx.RemoteAddr()
 
 	switch {
@@ -34,12 +35,15 @@ func (env *Environment) Subscribe(ctx *rpctypes.Context, query *string, filter j
 		return nil, fmt.Errorf("max_subscriptions_per_client %d reached", env.Config.MaxSubscriptionsPerClient)
 	}
 
-	q, err := subscriptionQuery(query, filter, false)
+	q, err := subscriptionQuery(query, filter, slim, false)
 	if err != nil {
 		return nil, err
 	}
 	key := q.String()
 	live, structured := q.(eventsearch.LiveFilter)
+	if compiled, ok := q.(slimSubscription); ok {
+		live, structured = compiled.LiveFilter, true
+	}
 	relayCtx, release, err := env.subscriptionRelays.reserve(ctx, key, structured)
 	if err != nil {
 		return nil, err
@@ -136,9 +140,9 @@ func (env *Environment) Subscribe(ctx *rpctypes.Context, query *string, filter j
 
 // Unsubscribe from events via WebSocket.
 // More: https://docs.cometbft.com/v0.38.x/rpc/#/Websocket/unsubscribe
-func (env *Environment) Unsubscribe(ctx *rpctypes.Context, query *string, filter json.RawMessage) (*ctypes.ResultUnsubscribe, error) {
+func (env *Environment) Unsubscribe(ctx *rpctypes.Context, query *string, filter json.RawMessage, slim bool) (*ctypes.ResultUnsubscribe, error) {
 	addr := ctx.RemoteAddr()
-	q, err := subscriptionQuery(query, filter, true)
+	q, err := subscriptionQuery(query, filter, slim, true)
 	if err != nil {
 		return nil, err
 	}
@@ -164,17 +168,36 @@ func (env *Environment) UnsubscribeAll(ctx *rpctypes.Context) (*ctypes.ResultUns
 	return &ctypes.ResultUnsubscribe{}, nil
 }
 
-func subscriptionQuery(query *string, filter json.RawMessage, unsubscribe bool) (cmtpubsub.Query, error) {
+type slimSubscription struct {
+	eventsearch.LiveFilter
+	query string
+}
+
+func (s slimSubscription) String() string { return "slim:" + strconv.Quote(s.query) }
+
+func subscriptionQuery(query *string, filter json.RawMessage, slim, unsubscribe bool) (cmtpubsub.Query, error) {
 	if (query == nil) == (filter == nil) {
 		return nil, errors.New("provide exactly one of query or filter")
 	}
 	if filter != nil {
+		if slim {
+			return nil, errors.New("slim requires a string query")
+		}
 		return eventsearch.ParseLiveFilter(filter)
 	}
+	parse := ParseSubscriptionQuery
 	if unsubscribe {
-		return ParseUnsubscribeQuery(*query)
+		parse = ParseUnsubscribeQuery
 	}
-	return ParseSubscriptionQuery(*query)
+	q, err := parse(*query)
+	if err != nil || !slim {
+		return q, err
+	}
+	live, err := eventsearch.CompileLiveFilter(q.Expression())
+	if err != nil {
+		return nil, err
+	}
+	return slimSubscription{LiveFilter: live, query: q.String()}, nil
 }
 
 // ParseSubscriptionQuery bounds the supplied spelling of a string query.
