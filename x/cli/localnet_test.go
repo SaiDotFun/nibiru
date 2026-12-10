@@ -194,7 +194,8 @@ func TestLocalnetScriptDefaultHomeAndUnsafe(t *testing.T) {
 	require.False(t, bad.exited())
 }
 
-func TestLocalnetScriptSplitPreflightPreservesExistingState(t *testing.T) {
+func requireSplitBash(t *testing.T) string {
+	t.Helper()
 	bash, err := exec.LookPath("bash")
 	if err != nil {
 		t.Skip("bash not found")
@@ -202,13 +203,19 @@ func TestLocalnetScriptSplitPreflightPreservesExistingState(t *testing.T) {
 	if exec.Command(bash, "-c", "(( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) ))").Run() != nil {
 		t.Skip("split mode needs Bash 5.1")
 	}
+	return bash
+}
 
+func TestLocalnetScriptSplitPreflightPreservesExistingState(t *testing.T) {
+	bash := requireSplitBash(t)
 	for _, tc := range []struct {
 		name, transport, missing, message string
+		busyPort                          bool
 	}{
-		{"app binary", "unix", "nibiru", "needs the app binary"},
-		{"BFT binary", "unix", "nibiru-bft", "needs nibiru-bft"},
-		{"TCP readiness tool", "tcp", "ss", "needs ss"},
+		{"app binary", "unix", "nibiru", "needs the app binary", false},
+		{"BFT binary", "unix", "nibiru-bft", "needs nibiru-bft", false},
+		{"TCP readiness tool", "tcp", "ss", "needs ss", false},
+		{"occupied TCP port", "tcp", "", "already in use", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -217,7 +224,10 @@ func TestLocalnetScriptSplitPreflightPreservesExistingState(t *testing.T) {
 				if tool == tc.missing {
 					continue
 				}
-				stub := "#!/bin/bash\nprintf '%s\\n' \"$0 $*\" >> \"$CALLS\"\n"
+				stub := "#!/bin/bash\nprintf '%s\\n' \"${0##*/} $*\" >> \"$CALLS\"\n"
+				if tc.busyPort && tool == "ss" {
+					stub += "printf '%s\\n' 'LISTEN 0 4096 0.0.0.0:26658 0.0.0.0:*'\n"
+				}
 				require.NoError(t, os.WriteFile(filepath.Join(dir, tool), []byte(stub), 0o700))
 			}
 			home := filepath.Join(dir, "chain")
@@ -233,10 +243,55 @@ func TestLocalnetScriptSplitPreflightPreservesExistingState(t *testing.T) {
 			output, err := cmd.CombinedOutput()
 			require.Error(t, err)
 			require.Contains(t, string(output), tc.message)
-			require.NoFileExists(t, calls, "no scanner or node command should run")
+			if tc.busyPort {
+				recorded, err := os.ReadFile(calls)
+				require.NoError(t, err)
+				require.Contains(t, string(recorded), "ss -Hltn sport = :26658")
+				require.NotContains(t, string(recorded), "nibiru", "no node command should run")
+			} else {
+				require.NoFileExists(t, calls, "no scanner or node command should run")
+			}
 			contents, err := os.ReadFile(genesis)
 			require.NoError(t, err)
 			require.Equal(t, "existing genesis", string(contents))
+		})
+	}
+}
+
+func TestLocalnetScriptTCPReadyOnlyForAppListener(t *testing.T) {
+	bash := requireSplitBash(t)
+	source, err := os.ReadFile("localnet.sh")
+	require.NoError(t, err)
+	_, startup, found := strings.Cut(string(source), "# Start the network\n")
+	require.True(t, found)
+
+	const fixture = `
+set -Eeuo pipefail
+echo_info() { echo "$*"; }
+echo_error() { echo "$*" >&2; }
+BINARY=app BFT_BINARY=bft CHAIN_DIR="$1" CHAIN_ID=test LOG_LEVEL=info
+SPLIT=tcp ABCI_TCP_ENDPOINT=127.0.0.1:26658 MODE="$2"
+app() { exec sleep 30; }
+bft() { echo BFT_STARTED; sleep 0.1; }
+seq() { echo 1; }
+ss() {
+  [[ "$*" == "-Hltnp src $ABCI_TCP_ENDPOINT" ]] || return 1
+  local owner="$APP_PID"
+  if [[ "$MODE" == foreign ]]; then owner="${owner}0"; fi
+  printf 'LISTEN 0 4096 %s 0.0.0.0:* users:(("app",pid=%s,fd=3))\n' "$ABCI_TCP_ENDPOINT" "$owner"
+}
+`
+	for _, mode := range []string{"app", "foreign"} {
+		t.Run(mode, func(t *testing.T) {
+			output, err := exec.Command(bash, "-c", fixture+startup, "localnet", t.TempDir(), mode).CombinedOutput()
+			if mode == "app" {
+				require.NoError(t, err, string(output))
+				require.Contains(t, string(output), "BFT_STARTED")
+			} else {
+				require.Error(t, err, string(output))
+				require.Contains(t, string(output), "did not listen")
+				require.NotContains(t, string(output), "BFT_STARTED")
+			}
 		})
 	}
 }

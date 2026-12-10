@@ -14,6 +14,7 @@ GENESIS_COINS="10000000000000unibi,10000000000000unusd,10000000000000uusdt,10000
 CHAIN_DIR="${NIBIRU_LOCALNET_HOME:-$HOME/.nibid}"
 LOG_LEVEL="debug"
 BFT_BINARY="${BFT_BINARY:-nibiru-bft}"
+ABCI_TCP_ENDPOINT="127.0.0.1:26658"
 
 run_node() {
   "$BINARY" "$@" --home "$CHAIN_DIR"
@@ -451,6 +452,18 @@ stop_running_nodes() {
 # END stop_running_nodes
 stop_running_nodes
 
+# Check after stopping the old localnet so a TCP localnet can be restarted.
+if [[ "$SPLIT" == tcp ]]; then
+  if ! listeners="$(ss -Hltn "sport = :${ABCI_TCP_ENDPOINT##*:}")"; then
+    echo_error "Could not check whether the ABCI TCP port is free."
+    exit 1
+  fi
+  if [[ -n "$listeners" ]]; then
+    echo_error "The ABCI TCP port at $ABCI_TCP_ENDPOINT is already in use."
+    exit 1
+  fi
+fi
+
 # Remove previous data, preserving keyring and config files
 echo_info "Removing previous chain data from $CHAIN_DIR..."
 run_node tendermint unsafe-reset-all
@@ -678,7 +691,7 @@ if [[ "$SPLIT" == unix ]]; then
   ABCI_ADDR="unix://$CHAIN_DIR/abci.sock"
   rm -f "$CHAIN_DIR/abci.sock"
 else
-  ABCI_ADDR="tcp://127.0.0.1:26658"
+  ABCI_ADDR="tcp://$ABCI_TCP_ENDPOINT"
 fi
 
 echo_info "Starting the $CHAIN_ID app on $ABCI_ADDR..."
@@ -704,7 +717,9 @@ abci_listening() {
   if [[ "$SPLIT" == unix ]]; then
     [[ -S "$CHAIN_DIR/abci.sock" ]]
   else
-    ss -ltn 2>/dev/null | grep -q '127.0.0.1:26658 '
+    local listeners
+    listeners="$(ss -Hltnp "src $ABCI_TCP_ENDPOINT" 2>/dev/null)" &&
+      [[ "$listeners" == *"pid=$APP_PID,"* ]]
   fi
 }
 for _ in $(seq 1 120); do
