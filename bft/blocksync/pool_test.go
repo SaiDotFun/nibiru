@@ -400,6 +400,7 @@ func TestBlockPoolRemovePeer(t *testing.T) {
 func TestBlockPoolMaliciousNode(t *testing.T) {
 	const height int64 = 10
 	pool := NewBlockPool(height, nil, nil, time.Second)
+	pool.startTime = time.Now()
 	good := testPeer{id: "good", height: height + 1}
 	bad := testPeer{id: "bad", height: height + 2, malicious: true}
 
@@ -429,6 +430,7 @@ func TestBlockPoolMaliciousNode(t *testing.T) {
 	require.NotNil(t, previous)
 	require.NotNil(t, successor)
 	require.Nil(t, successor.LastCommit)
+	require.False(t, pool.IsCaughtUp(), "pool must keep syncing before the ban")
 
 	require.Equal(t, bad.id, pool.RemovePeerAndRedoAllPeerRequests(successor.Height))
 	require.True(t, pool.IsPeerBanned(bad.id))
@@ -447,6 +449,7 @@ func TestBlockPoolMaliciousNode(t *testing.T) {
 	require.Same(t, previous, first)
 	require.NotNil(t, second)
 	require.NotNil(t, second.LastCommit)
+	require.False(t, pool.IsCaughtUp(), "pool must keep syncing until the recovered block is applied")
 	pool.PopRequest(first.Time)
 	require.Equal(t, good.height, pool.Height())
 	require.True(t, pool.IsCaughtUp())
