@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
 
 	srvconfig "github.com/NibiruChain/nibiru/v2/app/server/config"
@@ -34,6 +35,32 @@ func TestEVMRPCBatchLimits(t *testing.T) {
 			s.ServeHTTP(res, req)
 			require.Equal(t, http.StatusOK, res.Code)
 			require.Contains(t, res.Body.String(), tc.want)
+		})
+	}
+}
+
+func TestEVMRPCBatchConfigTOML(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		settings       string
+		items          int
+		bytes          int
+		effectiveItems int
+	}{
+		{"legacy", "enable = true\n", srvconfig.DefaultJSONRPCBatchRequestLimit, srvconfig.DefaultJSONRPCBatchResponseMaxSize, srvconfig.DefaultJSONRPCBatchRequestLimit},
+		{"zero", "batch-request-limit = 0\nbatch-response-max-size = 0\n", 0, 0, srvconfig.DefaultJSONRPCBatchRequestLimit},
+		{"overrides", "batch-request-limit = 50\nbatch-response-max-size = 1000\n", 50, 1000, 50},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := viper.New()
+			v.SetConfigType("toml")
+			require.NoError(t, v.ReadConfig(strings.NewReader("[json-rpc]\n"+tc.settings)))
+			cfg, err := srvconfig.GetConfig(v)
+			require.NoError(t, err)
+			require.NoError(t, cfg.JSONRPC.Validate())
+			require.Equal(t, tc.items, cfg.JSONRPC.BatchRequestLimit)
+			require.Equal(t, tc.bytes, cfg.JSONRPC.BatchResponseMaxSize)
+			require.Equal(t, tc.effectiveItems, cfg.JSONRPC.BatchItemLimit())
 		})
 	}
 }
