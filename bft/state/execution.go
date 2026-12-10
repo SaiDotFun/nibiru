@@ -721,6 +721,7 @@ func fireEvents(
 
 	if err := eventBus.PublishEventNewBlockEvents(types.EventDataNewBlockEvents{
 		Height: block.Height,
+		Time:   block.Time.UTC(),
 		Events: abciResponse.Events,
 		NumTxs: int64(len(block.Txs)),
 	}); err != nil {

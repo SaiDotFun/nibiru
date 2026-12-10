@@ -67,6 +67,13 @@ func TestApplyBlock(t *testing.T) {
 	blockExec := sm.NewBlockExecutor(stateStore, log.TestingLogger(), proxyApp.Consensus(),
 		mp, sm.EmptyEvidencePool{}, blockStore)
 
+	eventBus := types.NewEventBus()
+	require.NoError(t, eventBus.Start())
+	t.Cleanup(func() { assert.NoError(t, eventBus.Stop()) })
+	blockExec.SetEventBus(eventBus)
+	events, err := eventBus.Subscribe(context.Background(), t.Name(), types.EventQueryNewBlockEvents)
+	require.NoError(t, err)
+
 	block, err := makeBlock(state, 1, new(types.Commit))
 	require.NoError(t, err)
 	bps, err := block.MakePartSet(testPartSize)
@@ -75,6 +82,13 @@ func TestApplyBlock(t *testing.T) {
 
 	state, err = blockExec.ApplyBlock(state, blockID, block)
 	require.Nil(t, err)
+
+	select {
+	case msg := <-events.Out():
+		require.Equal(t, block.Time.UTC(), msg.Data().(types.EventDataNewBlockEvents).Time)
+	case <-time.After(time.Second):
+		t.Fatal("did not receive block events")
+	}
 
 	require.Equal(t, block.Header.ToProto(), app.FinalizedHeader)
 	require.Equal(t, app.CommitWait, state.NextBlockCommitWait)

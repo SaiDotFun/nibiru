@@ -84,6 +84,7 @@ type EventDataNewBlockHeaderSlim struct {
 
 type EventDataNewBlockEvents struct {
 	Height int64        `json:"height"`
+	Time   time.Time    `json:"time"`
 	Events []abci.Event `json:"events"`
 	NumTxs int64        `json:"num_txs,string"` // Number of txs in a block
 }
