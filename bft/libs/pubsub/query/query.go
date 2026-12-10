@@ -154,6 +154,9 @@ func (q *Query) String() string {
 // ErrUnsupportedOR reports that OR cannot be represented as a conjunction.
 var ErrUnsupportedOR = syntax.ErrUnsupportedOR
 
+// Expression returns the parsed query tree. Callers must not modify its terms.
+func (q *Query) Expression() syntax.Expr { return q.ast }
+
 // Syntax returns the conditions of a pure conjunction in query order.
 func (q *Query) Syntax() (syntax.Query, error) {
 	if q == nil {

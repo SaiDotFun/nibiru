@@ -74,6 +74,30 @@ info:
     To unsubscribe, send the submitted query or its canonical form.
     Formatting can make the canonical form longer.
 
+    ### Slim String Queries
+
+    Send a named `slim: true` with a string `query` to receive filtered
+    frames. The node distributes AND over OR to build one selector per
+    branch. Each branch requires `tm.event='Tx'` or
+    `tm.event='NewBlockEvents'` and exactly one attribute predicate of
+    the form `<type>.<attribute>='value'`. Use exactly one dot in the
+    attribute tag and a nonempty quoted string.
+
+    The node rejects `mode` predicates, metadata predicates such as
+    height and transaction hash, and operators such as `EXISTS`.
+    Regular queries can satisfy multiple attribute predicates on
+    different events in one message. Slim mode rejects those
+    conjunctions. The query limits still apply, with up to 16 expanded
+    branches.
+
+        {"jsonrpc":"2.0","id":1,"method":"subscribe","params":{"query":"tm.event='NewBlockEvents' AND wasm-sai/perp/market_order_filled.trader='alice'","slim":true}}
+
+    The subscribe acknowledgment returns a `query` key with a `slim:` prefix
+    and the quoted canonical query. To unsubscribe, send the string query
+    and `slim: true` again. The same query can also have a regular subscription
+    under a different request ID. The light proxy supports regular string
+    subscriptions.
+
     ### Structured Live Filters
 
     Pass `filter` by name. Set `blocks` to true for a tick at every block
@@ -87,15 +111,21 @@ info:
         {"jsonrpc":"2.0","id":1,"method":"subscribe","params":{"filter":{"blocks":true,"any":[{"type":"wasm-sai/perp/market_order_filled","attributes":[{"key":"trader","eq":"alice"}]}]}}}
 
     The subscribe acknowledgment has `query` set to `filter:` followed by
-    the canonical filter JSON. Frames share the subscribe request's JSON-RPC
-    ID. A structured subscription reserves its ID on that connection until
+    the canonical filter JSON.
+
+    ### Filtered Frames
+
+    Both structured filters and slim queries send frames under the subscribe
+    request's JSON-RPC ID. A filtered subscription reserves its ID until
     it ends. Wait for the unsubscribe acknowledgment before reusing the ID.
     Frames from the removed subscription precede that acknowledgment.
-    Each frame has a string `height` and an `events` array. Block
-    frames include `time` as an RFC3339 timestamp. A tick with no matches
-    has an empty array. Transaction frames include `tx_hash`. Event rows
-    contain a string `height`, `phase`, `event_index`, and an `event` object keyed
-    by event type. Transaction rows also include `tx_index` and `tx_hash`.
+
+    Each frame has a string `height`. Block frames include `time` as an
+    RFC3339 timestamp. Transaction frames include `tx_hash`. Each row in
+    `events` carries `phase`, `event_index`, and an `event` object keyed by
+    event type. Transaction rows also include `tx_index`. Read the height
+    and transaction hash from the frame. A tick with no matches omits
+    `events`.
 
     Block frames arrive before transaction frames at the same height.
     Replay can repeat events. Sort and deduplicate by

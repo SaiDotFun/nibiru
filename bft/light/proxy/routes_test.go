@@ -24,12 +24,19 @@ func TestProxyRejectsStructuredSubscriptions(t *testing.T) {
 	require.NoError(t, conn.SetReadDeadline(time.Now().Add(3*time.Second)))
 
 	for _, method := range []string{"subscribe", "unsubscribe"} {
-		req, err := rpctypes.MapToRequest(rpctypes.JSONRPCIntID(1), method,
-			map[string]any{"filter": map[string]bool{"blocks": true}})
-		require.NoError(t, err)
-		require.NoError(t, conn.WriteJSON(req))
-		var response rpctypes.RPCResponse
-		require.NoError(t, conn.ReadJSON(&response))
-		require.ErrorContains(t, response.Error, "structured subscription filters are not supported by the light proxy")
+		for _, tc := range []struct {
+			params map[string]any
+			want   string
+		}{
+			{map[string]any{"filter": map[string]bool{"blocks": true}}, "structured subscription filters"},
+			{map[string]any{"query": "trade.id EXISTS", "slim": true}, "slim subscriptions"},
+		} {
+			req, err := rpctypes.MapToRequest(rpctypes.JSONRPCIntID(1), method, tc.params)
+			require.NoError(t, err)
+			require.NoError(t, conn.WriteJSON(req))
+			var response rpctypes.RPCResponse
+			require.NoError(t, conn.ReadJSON(&response))
+			require.ErrorContains(t, response.Error, tc.want+" are not supported by the light proxy")
+		}
 	}
 }

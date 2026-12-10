@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -82,9 +83,9 @@ func TestQuerySearchSubscription(t *testing.T) {
 			params = string(subscribe.Params)
 			for _, result := range []string{
 				`{"query":"filter:{}"}`,
-				`{"height":"12", "time":"2026-12-10T00:00:00Z", "events":[]}`,
-				`{"height":"12", "tx_hash":"AB", "events":[{"height":"12","phase":"tx",
-				  "tx_index":0,"tx_hash":"AB","event_index":1,"event":{"wasm":{"trader":"alice"}}}]}`,
+				`{"height":"12", "time":"2026-12-10T00:00:00Z"}`,
+				`{"height":"12", "tx_hash":"AB", "events":[{"phase":"tx",
+				  "tx_index":0,"event_index":1,"event":{"wasm":{"trader":"alice"}}}]}`,
 			} {
 				message := fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":%s}`, subscribe.ID, result)
 				if err := ws.WriteMessage(websocket.TextMessage, []byte(message)); err != nil {
@@ -110,7 +111,7 @@ func TestQuerySearchSubscription(t *testing.T) {
 	cmd.SetArgs([]string{"search", "--node", "ws" + strings.TrimPrefix(server.URL, "http") + "/rpc/", "--gql", `
 		subscription Live($trader: String!) {
 			events(blocks: true, any: {type: "wasm", phases: TX, attributes: {key: "trader", eq: $trader}}) {
-				block: height time txHash events { phase eventIndex attributes }
+				block: height time txHash events { height txHash phase eventIndex attributes }
 			}
 		}
 	`, "--variables", `{"trader":"alice"}`})
@@ -120,7 +121,7 @@ func TestQuerySearchSubscription(t *testing.T) {
 	lines := bytes.Split(bytes.TrimSpace(out.Bytes()), []byte("\n"))
 	require.Len(t, lines, 2)
 	require.JSONEq(t, `{"block":12,"time":"2026-12-10T00:00:00Z","txHash":null,"events":[]}`, string(lines[0]))
-	require.JSONEq(t, `{"block":12,"time":null,"txHash":"AB","events":[{"phase":"TX","eventIndex":1,"attributes":{"trader":"alice"}}]}`, string(lines[1]))
+	require.JSONEq(t, `{"block":12,"time":null,"txHash":"AB","events":[{"height":12,"txHash":"AB","phase":"TX","eventIndex":1,"attributes":{"trader":"alice"}}]}`, string(lines[1]))
 }
 
 func TestQuerySearchSubscriptionReportsDisconnect(t *testing.T) {
@@ -186,7 +187,13 @@ func TestQuerySearchSubscriptionCancelsStalledHandshake(t *testing.T) {
 func testSearchOutputServer(t *testing.T, frames ...string) (string, <-chan error) {
 	t.Helper()
 	serverErr := make(chan error, 1)
+	var connected atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		// The client can retry after the first connection closes during cleanup.
+		if !connected.CompareAndSwap(false, true) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		serverErr <- func() error {
 			upgrader := websocket.Upgrader{}
 			conn, err := upgrader.Upgrade(w, req, nil)

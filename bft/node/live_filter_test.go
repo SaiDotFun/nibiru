@@ -17,6 +17,7 @@ import (
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"github.com/NibiruChain/nibiru/v2/bft/internal/test"
 	cmtjson "github.com/NibiruChain/nibiru/v2/bft/libs/json"
+	"github.com/NibiruChain/nibiru/v2/bft/rpc/core"
 	coretypes "github.com/NibiruChain/nibiru/v2/bft/rpc/core/types"
 	rpcclient "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/client"
 	rpctypes "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/types"
@@ -71,6 +72,9 @@ func TestLiveFilterWebSocket(t *testing.T) {
 		{"subscribe", namedFilter(map[string]any{"blocks": true, "ignored": strings.Repeat("x", 16*1024)}), "maximum live filter length"},
 		{"subscribe", namedFilter(eventsearch.LiveFilter{Any: slices.Repeat([]eventsearch.Filter{{Type: "x"}}, 17)}), "at most 16 entries"},
 		{"subscribe", map[string]any{"query": "tm.event='Tx'", "filter": eventsearch.LiveFilter{Blocks: true}}, "exactly one of query or filter"},
+		{"subscribe", map[string]any{"filter": eventsearch.LiveFilter{Blocks: true}, "slim": true}, "slim requires a string query"},
+		{"subscribe", map[string]any{"query": "tx.height=2", "slim": true}, "tx.height = 2"},
+		{"subscribe", []any{"fill.trader='alice'", true}, "expected 1 parameters"},
 		{"subscribe", map[string]any{}, "exactly one of query or filter"},
 		{"subscribe", nil, "exactly one of query or filter"},
 		{"subscribe", namedFilter(json.RawMessage(`{"any":[{"type":"x","min_height":1}]}`)), "height bounds"},
@@ -165,29 +169,65 @@ func TestLiveFilterWebSocket(t *testing.T) {
 		tickID
 		headerID
 		blockID
+		slimID
 	)
 	const headerQuery = "tm.event='NewBlockHeader'"
-	const blockQuery = "tm.event='NewBlockEvents'"
+	blockQuery := fmt.Sprintf("tm.event='NewBlockEvents' AND (%s.trader='%s' OR %s.trader='%s')",
+		settlementTestFillType, trader, settlementTestVoidType, trader)
+	slimParams := map[string]any{"query": blockQuery, "slim": true}
 	call(settlementID, "subscribe", namedFilter(settlements))
 	call(splitID, "subscribe", namedFilter(splitAttrs))
 	call(tickID, "subscribe", namedFilter(tick))
 	call(headerID, "subscribe", []string{headerQuery})
-	call(blockID, "subscribe", map[string]string{"query": blockQuery})
+	call(blockID, "subscribe", map[string]any{"query": blockQuery, "slim": false})
+	call(slimID, "subscribe", slimParams)
 
 	var ticks []int64
 	var live []eventsearch.ObjectEvent
 	var liveFrames []coretypes.ResultFilteredEvents
-	sizes := make(map[int]map[int64]int)
+	var slimFrames []coretypes.ResultFilteredEvents
+	type frameBytes struct{ before, after int }
+	type frameKey struct {
+		id     int
+		height int64
+	}
+	var structuredTxSize frameBytes
+	sizes := make(map[frameKey]frameBytes)
 	emptyCombinedSizes := make(map[int64]int)
 	consume := func(id int, raw []byte, resp rpctypes.RPCResponse) {
 		t.Helper()
 		require.Nil(t, resp.Error)
 		var height int64
+		size := frameBytes{before: len(raw), after: len(raw)}
 		switch id {
-		case settlementID, splitID, tickID:
+		case settlementID, splitID, tickID, slimID:
 			require.NotContains(t, string(resp.Result), `"query":`)
 			var frame coretypes.ResultFilteredEvents
 			require.NoError(t, cmtjson.Unmarshal(resp.Result, &frame))
+			var fields struct {
+				Events []map[string]json.RawMessage `json:"events"`
+			}
+			require.NoError(t, json.Unmarshal(resp.Result, &fields))
+			for _, event := range fields.Events {
+				require.NotContains(t, event, "height")
+				require.NotContains(t, event, "tx_hash")
+			}
+			if len(frame.Events) == 0 {
+				require.NotContains(t, string(resp.Result), `"events":`)
+			}
+			// Serialize the previous shape using this exact frame's timestamp and ID.
+			previous := struct {
+				Height int64                     `json:"height,string"`
+				Time   *time.Time                `json:"time,omitempty"`
+				TxHash string                    `json:"tx_hash,omitempty"`
+				Events []eventsearch.ObjectEvent `json:"events"`
+			}{frame.Height, frame.Time, frame.TxHash, frame.ObjectEvents()}
+			before := rpctypes.NewRPCSuccessResponse(resp.ID, previous)
+			require.Nil(t, before.Error)
+			wire, err := json.Marshal(before)
+			require.NoError(t, err)
+			size.before = len(wire)
+			require.Less(t, size.after, size.before)
 			height = frame.Height
 			if frame.Time == nil {
 				require.NotContains(t, string(resp.Result), `"time":`)
@@ -204,7 +244,14 @@ func TestLiveFilterWebSocket(t *testing.T) {
 					break
 				}
 				liveFrames = append(liveFrames, frame)
-				live = append(live, frame.Events...)
+				live = append(live, frame.ObjectEvents()...)
+				if frame.TxHash != "" {
+					structuredTxSize = size
+					return
+				}
+			case slimID:
+				require.NotEmpty(t, frame.Events)
+				slimFrames = append(slimFrames, frame)
 			case splitID:
 				t.Fatalf("conditions on different events produced a frame: %s", raw)
 			case tickID:
@@ -212,7 +259,6 @@ func TestLiveFilterWebSocket(t *testing.T) {
 				require.False(t, frame.Time.IsZero())
 				require.Empty(t, frame.TxHash)
 				require.Empty(t, frame.Events)
-				require.Contains(t, string(resp.Result), `"events":[]`)
 				if len(ticks) > 0 {
 					require.Equal(t, ticks[len(ticks)-1]+1, height)
 				}
@@ -233,14 +279,11 @@ func TestLiveFilterWebSocket(t *testing.T) {
 		default:
 			t.Fatalf("unexpected response ID %d", id)
 		}
-		if sizes[id] == nil {
-			sizes[id] = make(map[int64]int)
-		}
-		sizes[id][height] = len(raw)
+		sizes[frameKey{id, height}] = size
 	}
 
 	acks := make(map[int]bool)
-	for len(acks) < 5 {
+	for len(acks) < 6 {
 		id, raw, resp := read()
 		require.Nil(t, resp.Error)
 		var result struct {
@@ -258,6 +301,10 @@ func TestLiveFilterWebSocket(t *testing.T) {
 				require.Equal(t, splitAttrs.String(), result.Query)
 			case tickID:
 				require.Equal(t, tick.String(), result.Query)
+			case slimID:
+				q, err := core.ParseSubscriptionQuery(blockQuery)
+				require.NoError(t, err)
+				require.Equal(t, fmt.Sprintf("slim:%q", q.String()), result.Query)
 			default:
 				require.JSONEq(t, "{}", string(resp.Result))
 			}
@@ -280,8 +327,9 @@ func TestLiveFilterWebSocket(t *testing.T) {
 	height := broadcast(settlementBothTx)
 	bobHeight := broadcast(settlementBobTx)
 	require.Greater(t, bobHeight, height)
-	for len(liveFrames) < 2 || sizes[tickID][bobHeight+1] == 0 || emptyCombinedSizes[bobHeight] == 0 ||
-		sizes[headerID][height] == 0 || sizes[blockID][height] == 0 {
+	for len(liveFrames) < 2 || sizes[frameKey{tickID, bobHeight + 1}].after == 0 || emptyCombinedSizes[bobHeight] == 0 ||
+		sizes[frameKey{headerID, height}].after == 0 || sizes[frameKey{blockID, height}].after == 0 ||
+		sizes[frameKey{slimID, height}].after == 0 {
 		consume(read())
 	}
 	require.GreaterOrEqual(t, len(ticks), 3)
@@ -295,6 +343,7 @@ func TestLiveFilterWebSocket(t *testing.T) {
 	require.Equal(t, fmt.Sprintf("%X", types.Tx(settlementBothTx).Hash()), liveFrames[1].TxHash)
 	require.Len(t, liveFrames[0].Events, 2)
 	require.Len(t, liveFrames[1].Events, 1)
+	require.Equal(t, []coretypes.ResultFilteredEvents{liveFrames[0]}, slimFrames)
 	require.Equal(t, [4]int64{height, 2, 0, 0}, liveEventPosition(live[0]))
 	require.Equal(t, [4]int64{height, 2, 0, 1}, liveEventPosition(live[1]))
 	require.Equal(t, [4]int64{height, 1, 0, 2}, liveEventPosition(live[2]))
@@ -342,10 +391,53 @@ func TestLiveFilterWebSocket(t *testing.T) {
 		})
 	}
 	require.Equal(t, indexed, live)
-	t.Logf("JSON frame bytes at height %d: NewBlockHeader=%d NewBlockEvents=%d blocks=true=%d",
-		height, sizes[headerID][height], sizes[blockID][height], sizes[tickID][height])
+	t.Logf("JSON-RPC frame bytes before/after at height %d", height)
+	for _, entry := range []struct {
+		name string
+		size frameBytes
+	}{
+		{"NewBlockHeader", sizes[frameKey{headerID, height}]},
+		{"string query", sizes[frameKey{blockID, height}]},
+		{"slim query", sizes[frameKey{slimID, height}]},
+		{"structured filter", sizes[frameKey{settlementID, height}]},
+		{"empty tick", sizes[frameKey{tickID, height}]},
+		{"structured filter tx", structuredTxSize},
+	} {
+		t.Logf("%s: %d/%d", entry.name, entry.size.before, entry.size.after)
+	}
 	require.LessOrEqual(t, emptyCombinedSizes[bobHeight], 150)
 	t.Logf("Combined trader filter empty tick: %d JSON-RPC bytes at height %d", emptyCombinedSizes[bobHeight], bobHeight)
+
+	// A matching message after Bob's block confirms that his events did not
+	// appear earlier on the slim stream.
+	markerHeight := broadcast(settlementFillTx)
+	for len(slimFrames) < 2 {
+		consume(read())
+	}
+	require.Equal(t, markerHeight, slimFrames[1].Height)
+	call(11, "unsubscribe", slimParams)
+	for {
+		id, raw, response := read()
+		if id == 11 {
+			require.Nil(t, response.Error)
+			break
+		}
+		consume(id, raw, response)
+	}
+	markerHeight = broadcast(settlementCancelTx)
+	for sizes[frameKey{blockID, markerHeight}].after == 0 {
+		consume(read())
+	}
+	call(12, "unsubscribe", slimParams)
+	for {
+		id, raw, response := read()
+		if id == 12 {
+			require.ErrorContains(t, response.Error, "subscription not found")
+			break
+		}
+		consume(id, raw, response)
+	}
+	require.Len(t, slimFrames, 2)
 
 	client, err := rpcclient.NewWS("tcp://"+host, "/websocket")
 	require.NoError(t, err)

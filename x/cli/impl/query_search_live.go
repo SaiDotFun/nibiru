@@ -123,7 +123,7 @@ func streamSearchEvents(cmd *cobra.Command, op *ast.OperationDefinition, vars ma
 			if frame.Height == 0 {
 				continue // The subscribe acknowledgment has no block height.
 			}
-			events, err := searchEventRows(frame.Events)
+			events, err := searchEventRows(frame.ObjectEvents())
 			if err != nil {
 				return fmt.Errorf("decode live event frame: %w", err)
 			}
