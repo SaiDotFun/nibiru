@@ -214,7 +214,7 @@ func (pubKey *PubKey) UnmarshalAminoJSON(bz []byte) error {
 //
 // CONTRACT: The signature should be in [R || S] format.
 func (pubKey PubKey) VerifySignature(msg, sig []byte) bool {
-	return pubKey.verifySignatureECDSA(msg, sig) || pubKey.verifySignatureAsEIP712(msg, sig)
+	return pubKey.VerifyECDSASignature(msg, sig) || pubKey.verifySignatureAsEIP712(msg, sig)
 }
 
 // Verifies the signature as an EIP-712 signature by first converting the message payload
@@ -226,7 +226,7 @@ func (pubKey PubKey) verifySignatureAsEIP712(msg, sig []byte) bool {
 		return false
 	}
 
-	if pubKey.verifySignatureECDSA(eip712Bytes, sig) {
+	if pubKey.VerifyECDSASignature(eip712Bytes, sig) {
 		return true
 	}
 
@@ -236,11 +236,11 @@ func (pubKey PubKey) verifySignatureAsEIP712(msg, sig []byte) bool {
 		return false
 	}
 
-	return pubKey.verifySignatureECDSA(legacyEIP712Bytes, sig)
+	return pubKey.VerifyECDSASignature(legacyEIP712Bytes, sig)
 }
 
 // Perform standard ECDSA signature verification for the given raw bytes and signature.
-func (pubKey PubKey) verifySignatureECDSA(msg, sig []byte) bool {
+func (pubKey PubKey) VerifyECDSASignature(msg, sig []byte) bool {
 	if len(sig) == crypto.SignatureLength {
 		// remove recovery ID (V) if contained in the signature
 		sig = sig[:len(sig)-1]

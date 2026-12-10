@@ -293,14 +293,13 @@ test-rest *args:
 # fix so it becomes a regression test.
 #
 # Target                 Fuzz function            Package (under bft/)
-# mempool-v0             FuzzMempoolV0            test/fuzz/mempool/v0
-# mempool-v1             FuzzMempoolV1            test/fuzz/mempool/v1
+# mempool-v0             FuzzMempool              test/fuzz/tests
 # p2p-addrbook           FuzzP2PAddrBook          test/fuzz/p2p/addrbook
 # p2p-pex                FuzzP2PPex               test/fuzz/p2p/pex
-# p2p-secret-connection  FuzzP2PSecretConnection  test/fuzz/p2p/secret_connection
-# rpc-jsonrpc-server     FuzzRPCJSONRPCServer     test/fuzz/rpc/jsonrpc/server
+# p2p-secret-connection  FuzzP2PSecretConnection  test/fuzz/tests
+# rpc-jsonrpc-server     FuzzRPCJSONRPCServer     test/fuzz/tests
 # pubsub-query           FuzzPubsubQuery          libs/pubsub/query
-fuzz_targets := "mempool-v0 mempool-v1 p2p-addrbook p2p-pex " + \
+fuzz_targets := "mempool-v0 p2p-addrbook p2p-pex " + \
   "p2p-secret-connection rpc-jsonrpc-server pubsub-query"
 
 # Extra args go to `go test`, such as "-parallel 2".
@@ -310,19 +309,18 @@ fuzz target duration="30s" *args="":
   set -euo pipefail
   extra=()
   case "{{ target }}" in
-    mempool-v0) pkg=./test/fuzz/mempool/v0 fn=FuzzMempoolV0 ;;
-    mempool-v1) pkg=./test/fuzz/mempool/v1 fn=FuzzMempoolV1 ;;
+    mempool-v0) pkg=./test/fuzz/tests fn=FuzzMempool ;;
     p2p-addrbook) pkg=./test/fuzz/p2p/addrbook fn=FuzzP2PAddrBook ;;
     p2p-pex) pkg=./test/fuzz/p2p/pex fn=FuzzP2PPex ;;
     p2p-secret-connection)
-      pkg=./test/fuzz/p2p/secret_connection fn=FuzzP2PSecretConnection
+      pkg=./test/fuzz/tests fn=FuzzP2PSecretConnection
       # Each input runs a full handshake, so minimizing a new input under
       # the default 60s limit stalls a worker for most of a minute. A 5s
       # limit keeps the workers fuzzing.
       extra=(-fuzzminimizetime 5s)
       ;;
     rpc-jsonrpc-server)
-      pkg=./test/fuzz/rpc/jsonrpc/server fn=FuzzRPCJSONRPCServer ;;
+      pkg=./test/fuzz/tests fn=FuzzRPCJSONRPCServer ;;
     pubsub-query) pkg=./libs/pubsub/query fn=FuzzPubsubQuery ;;
     *)
       echo "❌ unknown fuzz target: {{ target }}"

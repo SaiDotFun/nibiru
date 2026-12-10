@@ -77,7 +77,7 @@ jobs:
       - name: Check for breaking changes against the base branch
         if: steps.base.outputs.present == 'true'
         run: |
-          args=(--exclude-imports --error-format github-actions)
+          args=(--exclude-imports)
           # TODO: Drop this once main no longer has
           # lib/cosmos-sdk/proto/tendermint. That copy moved to bft/proto with
           # the same packages, so its deletion is not a wire break. See
@@ -87,7 +87,7 @@ jobs:
               -- "${ROOT}/tendermint" | grep -qx "${ROOT}/tendermint"; then
             args+=(--exclude-path tendermint)
           fi
-          buf breaking "${ROOT}" \
+          python3 contrib/scripts/proto-compat/check.py "${ROOT}" \
             --against "https://github.com/${GITHUB_REPOSITORY}.git#branch=${BASE_REF},subdir=${ROOT}" \
             "${args[@]}"
 
@@ -159,10 +159,9 @@ jobs:
               ;;
           esac
           echo "buf breaking ${ROOT} against ${against}"
-          buf breaking "${ROOT}" \
+          python3 contrib/scripts/proto-compat/check.py "${ROOT}" \
             --against "${against}" \
             --exclude-imports \
-            --error-format github-actions \
             "${args[@]}"
 
   proto-gen-go:

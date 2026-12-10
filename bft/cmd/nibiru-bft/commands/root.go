@@ -36,13 +36,14 @@ func ParseConfig(cmd *cobra.Command) (*cfg.Config, error) {
 	}
 
 	var home string
-	if os.Getenv("CMTHOME") != "" {
+	switch {
+	case os.Getenv("CMTHOME") != "":
 		home = os.Getenv("CMTHOME")
-	} else if os.Getenv("TMHOME") != "" {
+	case os.Getenv("TMHOME") != "":
 		// XXX: Deprecated.
 		home = os.Getenv("TMHOME")
 		logger.Error("Deprecated environment variable TMHOME identified. CMTHOME should be used instead.")
-	} else {
+	default:
 		home, err = cmd.Flags().GetString(cli.HomeFlag)
 		if err != nil {
 			return nil, err
@@ -64,13 +65,10 @@ func ParseConfig(cmd *cobra.Command) (*cfg.Config, error) {
 	return conf, nil
 }
 
-// RootCmd is the root command for the nibiru-bft test binary.
+// RootCmd is the root command for the standalone Nibiru BFT test node.
 var RootCmd = &cobra.Command{
 	Use:   "nibiru-bft",
-	Short: "Nibiru BFT test binary (not for production use)",
-	Long: `Nibiru BFT test binary: a standalone consensus node for local and e2e
-testing. It is not released and is not for production use. Production
-consensus runs inside the Nibiru binary (nibiru).`,
+	Short: "Nibiru BFT test node",
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) (err error) {
 		if cmd.Name() == VersionCmd.Name() {
 			return nil

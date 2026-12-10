@@ -24,12 +24,11 @@ build_go_fuzzer() {
 
 go get github.com/AdamKorcz/go-118-fuzz-build/testing
 
-build_go_fuzzer test/fuzz/mempool/v0 FuzzMempoolV0 mempool_v0_fuzzer
-build_go_fuzzer test/fuzz/mempool/v1 FuzzMempoolV1 mempool_v1_fuzzer
+build_go_fuzzer test/fuzz/tests FuzzMempool mempool_v0_fuzzer
 build_go_fuzzer test/fuzz/p2p/addrbook FuzzP2PAddrBook p2p_addrbook_fuzzer
 build_go_fuzzer test/fuzz/p2p/pex FuzzP2PPex p2p_pex_fuzzer
-build_go_fuzzer test/fuzz/p2p/secret_connection FuzzP2PSecretConnection \
+build_go_fuzzer test/fuzz/tests FuzzP2PSecretConnection \
   p2p_secret_connection_fuzzer
-build_go_fuzzer test/fuzz/rpc/jsonrpc/server FuzzRPCJSONRPCServer \
+build_go_fuzzer test/fuzz/tests FuzzRPCJSONRPCServer \
   rpc_jsonrpc_server_fuzzer
 build_go_fuzzer libs/pubsub/query FuzzPubsubQuery pubsub_query_fuzzer

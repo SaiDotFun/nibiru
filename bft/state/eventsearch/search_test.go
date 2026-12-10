@@ -9,9 +9,13 @@ import (
 	"github.com/stretchr/testify/require"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
-	tmstate "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/state"
 	"github.com/NibiruChain/nibiru/v2/bft/types"
 )
+
+func withBlockMode(event abci.Event, phase string) abci.Event {
+	event.Attributes = append(append([]abci.EventAttribute(nil), event.Attributes...), abci.EventAttribute{Key: "mode", Value: phase})
+	return event
+}
 
 func TestSearchCommittedPhasesInOrder(t *testing.T) {
 	store := New(dbm.NewMemDB())
@@ -28,10 +32,9 @@ func TestSearchCommittedPhasesInOrder(t *testing.T) {
 			{Key: "label.part", Value: "other"},
 		},
 	}
-	results := &tmstate.ABCIResponses{
-		BeginBlock: &abci.ResponseBeginBlock{Events: []abci.Event{event}},
-		DeliverTxs: []*abci.ResponseDeliverTx{{Events: []abci.Event{event, event}}},
-		EndBlock:   &abci.ResponseEndBlock{Events: []abci.Event{event}},
+	results := &abci.ResponseFinalizeBlock{
+		Events:    []abci.Event{withBlockMode(event, "BeginBlock"), withBlockMode(event, "EndBlock")},
+		TxResults: []*abci.ExecTxResult{{Events: []abci.Event{event, event}}},
 	}
 	require.NoError(t, store.IndexBlock(height, block, results))
 	require.NoError(t, store.IndexBlock(height, block, results))
@@ -88,8 +91,8 @@ func TestSearchCoverageSurvivesRestartAndPinsCursor(t *testing.T) {
 	db := dbm.NewMemDB()
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	store := New(db)
-	results := &tmstate.ABCIResponses{
-		DeliverTxs: []*abci.ResponseDeliverTx{{Events: []abci.Event{{Type: "wasm"}}}},
+	results := &abci.ResponseFinalizeBlock{
+		TxResults: []*abci.ExecTxResult{{Events: []abci.Event{{Type: "wasm"}}}},
 	}
 	require.NoError(t, store.IndexBlock(5, nil, results))
 	require.NoError(t, store.IndexBlock(7, nil, results))
@@ -113,7 +116,7 @@ func TestSearchCoverageSurvivesRestartAndPinsCursor(t *testing.T) {
 	require.Empty(t, second.NextCursor)
 
 	// A backfilled height with no events still expands indexed coverage.
-	require.NoError(t, store.IndexBlock(6, nil, &tmstate.ABCIResponses{}))
+	require.NoError(t, store.IndexBlock(6, nil, &abci.ResponseFinalizeBlock{}))
 	_, err = store.Search(t.Context(), filter, first.NextCursor, 1)
 	require.ErrorContains(t, err, "coverage changed")
 
@@ -130,8 +133,8 @@ func TestSearchCoverageSurvivesRestartAndPinsCursor(t *testing.T) {
 func TestSearchDoesNotCombineSeparateEvents(t *testing.T) {
 	store := New(dbm.NewMemDB())
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
-	require.NoError(t, store.IndexBlock(1, nil, &tmstate.ABCIResponses{
-		DeliverTxs: []*abci.ResponseDeliverTx{{Events: []abci.Event{
+	require.NoError(t, store.IndexBlock(1, nil, &abci.ResponseFinalizeBlock{
+		TxResults: []*abci.ExecTxResult{{Events: []abci.Event{
 			{Type: "transfer", Attributes: []abci.EventAttribute{{Key: "sender", Value: "Alice"}}},
 			{Type: "transfer", Attributes: []abci.EventAttribute{{Key: "recipient", Value: "Dave"}}},
 		}}},
@@ -151,8 +154,8 @@ func TestIndexBlockRetriesAfterBatchFailure(t *testing.T) {
 	db := &failingBatchDB{DB: dbm.NewMemDB(), failWrites: true}
 	store := New(db)
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
-	results := &tmstate.ABCIResponses{
-		EndBlock: &abci.ResponseEndBlock{Events: []abci.Event{{Type: "wasm"}}},
+	results := &abci.ResponseFinalizeBlock{
+		Events: []abci.Event{{Type: "wasm"}},
 	}
 
 	require.ErrorIs(t, store.IndexBlock(1, nil, results), errTestBatch)
@@ -176,10 +179,10 @@ func TestIndexBlockRejectsTransactionPositionMismatch(t *testing.T) {
 		Header: types.Header{Height: 1},
 		Data:   types.Data{Txs: types.Txs{types.Tx("committed tx")}},
 	}
-	for _, responses := range [][]*abci.ResponseDeliverTx{nil, {nil}} {
-		results := &tmstate.ABCIResponses{
-			BeginBlock: &abci.ResponseBeginBlock{Events: []abci.Event{{Type: "wasm"}}},
-			DeliverTxs: responses,
+	for _, responses := range [][]*abci.ExecTxResult{nil, {nil}} {
+		results := &abci.ResponseFinalizeBlock{
+			Events:    []abci.Event{withBlockMode(abci.Event{Type: "wasm"}, "BeginBlock")},
+			TxResults: responses,
 		}
 		require.ErrorIs(t, store.IndexBlock(1, block, results), ErrPositionMismatch)
 		coverage, err := store.Coverage()
@@ -187,8 +190,8 @@ func TestIndexBlockRejectsTransactionPositionMismatch(t *testing.T) {
 		require.Empty(t, coverage)
 	}
 
-	require.NoError(t, store.IndexBlock(1, block, &tmstate.ABCIResponses{
-		DeliverTxs: []*abci.ResponseDeliverTx{{Events: []abci.Event{{Type: "wasm"}}}},
+	require.NoError(t, store.IndexBlock(1, block, &abci.ResponseFinalizeBlock{
+		TxResults: []*abci.ExecTxResult{{Events: []abci.Event{{Type: "wasm"}}}},
 	}))
 	page, err := store.Search(t.Context(), Filter{}, "", 1)
 	require.NoError(t, err)

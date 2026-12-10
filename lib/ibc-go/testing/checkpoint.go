@@ -8,7 +8,6 @@ import (
 	dbm "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
 
-	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 
@@ -202,8 +201,8 @@ func copyTMHeader(header *ibctm.Header) *ibctm.Header {
 	return &copied
 }
 
-func abciBeginBlock(header tmproto.Header) abci.RequestBeginBlock {
-	return abci.RequestBeginBlock{Header: header}
+func abciBeginBlock(header tmproto.Header) sdk.RequestBeginBlock {
+	return sdk.RequestBeginBlock{Header: header}
 }
 
 func (cp *ConnectionCheckpoint) AssertConnectionState(t *testing.T) {

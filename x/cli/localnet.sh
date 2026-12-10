@@ -2,8 +2,8 @@
 set -Eeuo pipefail
 
 # Set localnet settings
-# nibiru, or nibid where only that name is installed (releases before the
-# archives shipped nibiru).
+# nibiru, or nibid where only that name is installed (releases where the
+# archives ship only nibid).
 if [[ -z "${BINARY:-}" ]]; then
   BINARY=nibiru
   command -v nibiru >/dev/null 2>&1 || BINARY=nibid
@@ -33,7 +33,7 @@ Options:
                       ABCI over a socket: "nibiru start --with-tendermint=false"
                       and "$BFT_BINARY node". Default transport: unix.
                       The app serves no gRPC, REST, or EVM JSON-RPC in this
-                      mode, and the x/consensus commit wait does not apply.
+                      mode.
                       Default: $LOG_LEVEL
   -h, --help          Show this help.
 

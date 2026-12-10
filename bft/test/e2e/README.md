@@ -1,96 +1,33 @@
 # End-to-End Tests
 
-Spins up and tests Nibiru BFT networks in Docker Compose based on a testnet
-manifest. To run the CI testnet from the repo root:
+Spins up and tests CometBFT networks in Docker Compose based on a testnet manifest. To run the CI testnet:
 
 ```sh
-just bft e2e-image
-just bft e2e networks/ci.toml
+make
+./build/runner -f networks/ci.toml
 ```
 
-This creates and runs a testnet named `ci` under `networks/ci/` (determined by
-the manifest filename).
+This creates and runs a testnet named `ci` under `networks/ci/`.
 
-## Requirements
+## Conceptual Overview
 
-- Docker with BuildKit and the `docker compose` plugin.
-- Go, at the version in the root `go.mod`. The runner and the `tests/`
-  package run on the host.
-- `just`.
+End-to-end testnets are used to test Tendermint functionality as a user would use it, by spinning up a set of nodes with various configurations and making sure the nodes and network behave correctly. The background for the E2E test suite is outlined in [RFC-001](https://github.com/tendermint/tendermint/blob/master/docs/architecture/adr-066-e2e-testing.md).
 
-## Recipes
+The end-to-end tests can be thought of in this manner:
 
-Both recipes live in the `# e2e` section of `bft/justfile`. Run them from the
-repo root as `just bft <recipe>`, or from `bft/` as `just <recipe>`.
+1. Does a certain (valid!) testnet configuration result in a block-producing network where all nodes eventually reach the latest height?
 
-### `just bft e2e-image`
+2. If so, does each node in that network satisfy all invariants specified by the Go E2E tests?
 
-Builds the node image `cometbft/e2e-node:local-version` from
-`docker/Dockerfile`. The runner uses that tag by default (`pkg/testnet.go`)
-for any node without a `version` in its manifest.
+The above should hold for any arbitrary, valid network configuration, and that configuration space  should be searched and tested by randomly generating testnets.
 
-- The build context is the repo root, because `bft/` belongs to the root Go
-  module (`github.com/NibiruChain/nibiru/v2`). `docker/Dockerfile.dockerignore`
-  replaces the root `.dockerignore` for this build and sends only `go.mod`,
-  `go.sum`, and `bft/`.
-- The base image is `golang:<go.mod version>-bookworm`. LevelDB comes from
-  Debian. RocksDB 8.9.1 is built from source, since the root `go.mod`
-  replaces `github.com/linxGnu/grocksdb` with v1.8.12, which binds RocksDB
-  8.9.1. Change the `ROCKSDB_VERSION` build arg only together with that
-  replace directive.
-- The image holds `/usr/bin/app` (`./node`, Nibiru BFT and the e2e app in
-  one process, used with `abci_protocol = "builtin"`) and
-  `/usr/bin/nibiru-bft` (`bft/cmd/nibiru-bft`, used by `docker/entrypoint`
-  when the app runs as a separate process over `tcp`, `unix`, or `grpc`).
-  Both are built with `-tags badgerdb,boltdb,cleveldb,rocksdb`.
-- Extra arguments go to `docker build`, for example
-  `just bft e2e-image --no-cache` or `just bft e2e-image --progress=plain`.
+A testnet configuration is specified as a TOML testnet manifest (see below). The testnet runner uses the manifest to configure a set of Docker containers and start them in some order. The manifests can be written manually (to test specific configurations) or generated randomly by the testnet generator (to test a wide range of configuration permutations).
 
-The first build compiles RocksDB and downloads every module in the root
-`go.mod`, so it takes several minutes. Later builds reuse those layers and
-only rebuild the two binaries when `bft/` changes.
+When running a testnet, the runner will first start the Docker nodes in some sequence, submit random transactions, and wait for the nodes to come online and the first blocks to be produced. This may involve e.g. waiting for nodes to block sync and/or state sync. If specified, it will then run any misbehaviors (e.g. double-signing) and perturbations (e.g. killing or disconnecting nodes). It then waits for the testnet to stabilize, with all nodes online and having reached the latest height.
 
-### `just bft e2e <manifest>...`
+Once the testnet stabilizes, a set of Go end-to-end tests are run against the live testnet to verify network invariants (for example that blocks are identical across nodes). These use the RPC client to interact with the network, and should consider the entire network as a black box (i.e. it should not test any network or node internals, only externally visible behavior via RPC). The tests may use the `testNode()` helper to run parallel tests against each individual testnet node, and/or inspect the full blockchain history via `fetchBlockChain()`.
 
-Builds the runner into `build/runner` and runs each manifest in order through
-`run-multiple.sh`. Manifest paths are relative to `bft/test/e2e`; a leading
-`bft/test/e2e/` or `test/e2e/` is also accepted. The recipe fails early if the
-image is missing.
-
-```sh
-just bft e2e networks/ci.toml
-just bft e2e networks/simple.toml networks/single.toml
-```
-
-For each manifest the runner runs setup, load, start, perturb, evidence,
-and `go test ./tests/...`, then cleans up. When a testnet fails,
-`run-multiple.sh` prints the manifest and all container logs, cleans up, and
-continues with the next manifest. The recipe exits non-zero if any testnet
-failed.
-
-To run a single stage or keep a failed testnet around for inspection, call
-the runner directly from `bft/test/e2e` (see [Test stages](#test-stages)):
-
-```sh
-just bft e2e-runner
-cd bft/test/e2e
-./build/runner -f networks/ci.toml setup
-```
-
-`networks/long.toml` starts some nodes on `cometbft/e2e-node:v0.37.18`, the
-upstream CometBFT image on Docker Hub, and upgrades them to the local image.
-This is the path mainnet took from upstream CometBFT to Nibiru BFT. Pin the
-old version to a v0.37.x tag; `latest` is upstream's newest release line.
-
-CI runs these manifests from `.github/workflows/test-bft-e2e.yml`:
-`networks/ci.toml` on pull requests and `networks/long.toml` nightly.
-
-The upstream `Makefile` in this directory still works (`make docker`,
-`make runner`), but `bft/justfile` is the maintained entry point.
-
-For reference, on a 12-core arm64 machine the first `e2e-image` build took
-about 5 minutes (RocksDB alone took 3.5), and `networks/ci.toml` took about
-5 minutes.
+The tests must take into account the network and/or node configuration, and tolerate that the network is still live and producing blocks. For example, validator tests should only run against nodes that are actually validators, and take into account the node's block retention and/or state sync configuration to not query blocks that don't exist.
 
 ## Testnet Manifests
 
@@ -245,9 +182,9 @@ Docker does not enable IPv6 by default. To do so, enter the following in
 
 It is also possible to run a simple benchmark on a testnet. This is done through the `benchmark` command. This manages the entire process: setting up the environment, starting the test net, waiting for a considerable amount of blocks to be used (currently 100), and then returning the following metrics from the sample of the blockchain:
 
-- Average time to produce a block
-- Standard deviation of producing a block
-- Minimum and maximum time to produce a block
+* Average time to produce a block
+* Standard deviation of producing a block
+* Minimum and maximum time to produce a block
 
 ## Running Individual Nodes
 

@@ -94,7 +94,7 @@ func methodById(abi *gethabi.ABI, sigdata []byte) (*gethabi.Method, error) {
 }
 
 func decomposeInput(
-	abi *gethabi.ABI, input []byte,
+	abi *gethabi.ABI, input []byte, boundDecode bool,
 ) (method *gethabi.Method, args []any, err error) {
 	// ABI method IDs are exactly 4 bytes according to "gethabi.ABI.MethodByID".
 	if len(input) < 4 {
@@ -106,6 +106,12 @@ func decomposeInput(
 	if err != nil {
 		err = fmt.Errorf("unable to parse ABI method by its 4-byte ID: %w", err)
 		return
+	}
+
+	if boundDecode {
+		if err := checkABIDecodeBudget(method.Inputs, input[4:]); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	args, err = method.Inputs.Unpack(input[4:])
@@ -187,12 +193,13 @@ type OnRunStartResult struct {
 func OnRunStart(
 	evmObj *vm.EVM, contractInput []byte, abi *gethabi.ABI, gasLimit uint64,
 ) (res OnRunStartResult, err error) {
-	method, args, err := decomposeInput(abi, contractInput)
+	sdb, ok := evmObj.StateDB.(*evmstate.SDB)
+	boundDecode := ok && sdb.Keeper().PrecompileABILimitActive(sdb.Ctx())
+	method, args, err := decomposeInput(abi, contractInput, boundDecode)
 	if err != nil {
 		return res, err
 	}
 
-	sdb, ok := evmObj.StateDB.(*evmstate.SDB)
 	if !ok {
 		err = fmt.Errorf("failed to load the sdk.Context from the EVM StateDB")
 		return

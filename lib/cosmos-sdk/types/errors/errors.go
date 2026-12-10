@@ -167,6 +167,12 @@ var (
 	// supplied.
 	ErrInvalidGasLimit = Register(RootCodespace, 41, "invalid gas limit")
 
+	// ErrBlockCommitPending is a retryable transaction check or simulation error.
+	ErrBlockCommitPending = Register(RootCodespace, 42, "block execution is awaiting commit")
+
+	// ErrQueryCapacity is returned when a node cannot admit another query.
+	ErrQueryCapacity = Register(RootCodespace, 43, "query capacity exhausted")
+
 	// ErrPanic should only be set when we recovering from a panic
 	ErrPanic = sdkioerrors.ErrPanic
 )

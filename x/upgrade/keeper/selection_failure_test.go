@@ -81,15 +81,15 @@ func TestSelectionFailureGenesisRoundTrip(t *testing.T) {
 	k := Keeper{storeKey: key}
 	failure := SelectionFailure{RequestID: 9, Name: "vNext", Height: 123, Category: SelectionContractError}
 	k.setSelectionFailure(ctx, failure)
-	bz := k.SelectionFailureGenesis(ctx)
-	require.NoError(t, ValidateSelectionFailureGenesis(bz))
+	bz := k.ExportGenesis(ctx)
+	require.NoError(t, ValidateGenesis(bz))
 	k.ClearSelectionFailure(ctx)
 	require.Nil(t, k.GetSelectionFailure(ctx))
-	require.NoError(t, k.InitSelectionFailureGenesis(ctx, bz))
+	require.NoError(t, k.InitGenesis(ctx, bz))
 	require.Equal(t, &failure, k.GetSelectionFailure(ctx))
-	require.JSONEq(t, string(bz), string(k.SelectionFailureGenesis(ctx)))
+	require.JSONEq(t, string(bz), string(k.ExportGenesis(ctx)))
 
-	require.NoError(t, k.InitSelectionFailureGenesis(ctx, json.RawMessage(`{}`)))
+	require.NoError(t, k.InitGenesis(ctx, json.RawMessage(`{}`)))
 	require.Nil(t, k.GetSelectionFailure(ctx))
 	for _, invalid := range []string{
 		`{"selection_failure":{"request_id":"0","name":"vNext","height":"123","category":"contract_error"}}`,
@@ -97,8 +97,8 @@ func TestSelectionFailureGenesisRoundTrip(t *testing.T) {
 		`{"selection_failure":{"request_id":"9","name":"vNext","height":"123","category":"host error text"}}`,
 		`not json`,
 	} {
-		require.Error(t, ValidateSelectionFailureGenesis(json.RawMessage(invalid)))
-		require.Error(t, k.InitSelectionFailureGenesis(ctx, json.RawMessage(invalid)))
+		require.Error(t, ValidateGenesis(json.RawMessage(invalid)))
+		require.Error(t, k.InitGenesis(ctx, json.RawMessage(invalid)))
 	}
 }
 
@@ -116,4 +116,32 @@ func TestSelectionFailurePersistsOutsideFailedAttempt(t *testing.T) {
 	k.setSelectionFailure(ctx, SelectionFailure{RequestID: 1, Name: "vNext", Height: 100, Category: category})
 	require.Nil(t, ctx.KVStore(key).Get([]byte("partial_plan")))
 	require.Equal(t, SelectionOutOfGas, k.GetSelectionFailure(ctx).Category)
+}
+
+func TestMessageValidationGenesisRoundTrip(t *testing.T) {
+	key := sdk.NewKVStoreKey("upgrade")
+	newContext := func() sdk.Context {
+		return testutil.DefaultContext(key, sdk.NewTransientStoreKey("transient"))
+	}
+	k := Keeper{storeKey: key}
+	ctx := newContext().WithBlockHeight(100)
+	require.JSONEq(t, "{}", string(k.ExportGenesis(ctx)))
+	k.EnableMessageValidation(ctx)
+	require.False(t, k.MessageValidationActive(ctx))
+	genesis := k.ExportGenesis(ctx)
+	require.NoError(t, ValidateGenesis(genesis))
+
+	for _, height := range []int64{0, 101} {
+		t.Run(fmt.Sprint(height), func(t *testing.T) {
+			imported := newContext().WithBlockHeight(height)
+			require.NoError(t, k.InitGenesis(imported, genesis))
+			firstBlock := max(1, height)
+			require.True(t, k.MessageValidationActive(imported.WithBlockHeight(firstBlock)))
+			check := imported.WithBlockHeight(0).WithLastCommittedHeight(firstBlock - 1).WithIsCheckTx(true)
+			require.True(t, k.MessageValidationActiveForAdmission(check, false))
+			require.JSONEq(t, string(genesis), string(k.ExportGenesis(imported)))
+			require.NoError(t, k.InitGenesis(imported, json.RawMessage(`{}`)))
+			require.False(t, k.MessageValidationActive(imported.WithBlockHeight(firstBlock)))
+		})
+	}
 }

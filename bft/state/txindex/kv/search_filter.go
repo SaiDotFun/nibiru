@@ -5,12 +5,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"math/big"
+	dbm "github.com/cometbft/cometbft-db"
 	"strings"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"github.com/NibiruChain/nibiru/v2/bft/crypto/tmhash"
-	"github.com/NibiruChain/nibiru/v2/bft/libs/pubsub/query"
 	"github.com/NibiruChain/nibiru/v2/bft/state/eventsearch"
 	"github.com/NibiruChain/nibiru/v2/bft/types"
 )
@@ -29,75 +28,91 @@ type EventGroupFilter struct {
 	Attributes []eventsearch.AttributeFilter `json:"attributes,omitempty"`
 }
 
-// SearchFilter uses the transaction index for candidate selection, then verifies
-// each event group against the corresponding transaction execution result.
-func (txi *TxIndex) SearchFilter(ctx context.Context, filter SearchFilter) ([]*abci.TxResult, error) {
-	conditions, err := filter.candidateConditions()
-	if err != nil {
-		return nil, err
-	}
-
-	if len(conditions) == 2 && conditions[0].CompositeKey == types.TxHeightKey &&
-		conditions[1].CompositeKey == types.TxHeightKey {
-		var matches []*abci.TxResult
-		for height := filter.MinHeight; ; height++ {
-			exact := []query.Condition{
-				{CompositeKey: types.TxHeightKey, Op: query.OpEqual, Operand: big.NewInt(height)},
-			}
-			rows, err := txi.matchingEventGroups(ctx, filter, exact)
-			if err != nil {
-				return nil, err
-			}
-			matches = append(matches, rows...)
-			if height == filter.MaxHeight {
-				return matches, nil
-			}
-		}
-	}
-	return txi.matchingEventGroups(ctx, filter, conditions)
-}
-
-func (txi *TxIndex) matchingEventGroups(ctx context.Context, filter SearchFilter, conditions []query.Condition) ([]*abci.TxResult, error) {
-	candidates, err := txi.searchConditions(ctx, conditions, true)
-	if err != nil {
-		return nil, err
-	}
-	matches := candidates[:0]
-	for _, tx := range candidates {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if filter.matchesEvents(tx.Result.Events) {
-			matches = append(matches, tx)
-		}
-	}
-	return matches, ctx.Err()
-}
-
 const maxHeightScan = 10_000
 
-func (f SearchFilter) candidateConditions() ([]query.Condition, error) {
+// SearchFilter selects candidates from the existing KV index and verifies event
+// groups against the stored transaction. Each group must match one event.
+func (txi *TxIndex) SearchFilter(ctx context.Context, filter SearchFilter) ([]*abci.TxResult, error) {
+	prefix, err := filter.candidatePrefix()
+	if err != nil {
+		return nil, err
+	}
+
+	matches := make([]*abci.TxResult, 0)
+	if filter.Hash != "" {
+		hashText := filter.Hash
+		if strings.HasPrefix(hashText, "0x") || strings.HasPrefix(hashText, "0X") {
+			hashText = hashText[2:]
+		}
+		hash, err := hex.DecodeString(hashText)
+		if err != nil || len(hash) != tmhash.Size {
+			return nil, errors.New("transaction hash must be a 32-byte hexadecimal string")
+		}
+		tx, err := txi.Get(hash)
+		if err != nil {
+			return nil, err
+		}
+		if filter.matches(tx) {
+			matches = append(matches, tx)
+		}
+		return matches, ctx.Err()
+	}
+
+	seen := make(map[string]struct{})
+	if prefix != nil {
+		err := txi.appendSearchMatches(ctx, filter, prefix, seen, &matches)
+		return matches, err
+	}
+
+	for height := filter.MinHeight; ; height++ {
+		if err := txi.appendSearchMatches(ctx, filter, startKey(types.TxHeightKey, height), seen, &matches); err != nil {
+			return nil, err
+		}
+		if height == filter.MaxHeight {
+			return matches, nil
+		}
+	}
+}
+
+func (txi *TxIndex) appendSearchMatches(ctx context.Context, filter SearchFilter, prefix []byte, seen map[string]struct{}, matches *[]*abci.TxResult) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	it, err := dbm.IteratePrefix(txi.store, prefix)
+	if err != nil {
+		return err
+	}
+	defer it.Close()
+	for ; it.Valid(); it.Next() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		hash := it.Value()
+		if _, ok := seen[string(hash)]; ok {
+			continue
+		}
+		seen[string(hash)] = struct{}{}
+		tx, err := txi.Get(hash)
+		if err != nil {
+			return err
+		}
+		if filter.matches(tx) {
+			*matches = append(*matches, tx)
+		}
+	}
+	return it.Error()
+}
+
+func (f SearchFilter) matches(tx *abci.TxResult) bool {
+	return tx != nil && tx.Height >= f.MinHeight && (f.MaxHeight == 0 || tx.Height <= f.MaxHeight) &&
+		f.matchesEvents(tx.Result.Events)
+}
+
+func (f SearchFilter) candidatePrefix() ([]byte, error) {
 	if f.MinHeight < 0 || f.MaxHeight < 0 || (f.MaxHeight > 0 && f.MinHeight > f.MaxHeight) {
 		return nil, errors.New("invalid transaction height range")
 	}
-	var conditions []query.Condition
-	if f.Hash != "" {
-		hash := f.Hash
-		if strings.HasPrefix(hash, "0x") || strings.HasPrefix(hash, "0X") {
-			hash = hash[2:]
-		}
-		if decoded, err := hex.DecodeString(hash); err != nil || len(decoded) != tmhash.Size {
-			return nil, errors.New("transaction hash must be a 32-byte hexadecimal string")
-		}
-		conditions = append(conditions, query.Condition{CompositeKey: types.TxHashKey, Op: query.OpEqual, Operand: hash})
-	}
-	if f.MinHeight > 0 {
-		conditions = append(conditions, query.Condition{CompositeKey: types.TxHeightKey, Op: query.OpGreaterEqual, Operand: big.NewInt(f.MinHeight)})
-	}
-	if f.MaxHeight > 0 {
-		conditions = append(conditions, query.Condition{CompositeKey: types.TxHeightKey, Op: query.OpLessEqual, Operand: big.NewInt(f.MaxHeight)})
-	}
-	hasIndexedPredicate := false
+	var exact, presence []byte
 	for i, group := range f.Events {
 		if group.Type == "" {
 			return nil, fmt.Errorf("event group %d requires a type", i)
@@ -106,26 +121,32 @@ func (f SearchFilter) candidateConditions() ([]query.Condition, error) {
 			return nil, fmt.Errorf("event group %d: %w", i, err)
 		}
 		for _, attr := range group.Attributes {
-			hasIndexedPredicate = true
 			key := group.Type + "." + attr.Key
 			if key == types.TxHashKey || key == types.TxHeightKey {
 				return nil, fmt.Errorf("event attribute %q is reserved", key)
 			}
-			// JSON string equality requires decoding the raw stored operand, so
-			// select by attribute presence and compare the decoded value below.
-			condition := query.Condition{CompositeKey: key, Op: query.OpExists}
-			if attr.Eq != nil {
-				condition.Op = query.OpEqual
-				condition.Operand = *attr.Eq
+			if attr.Eq != nil && exact == nil {
+				if f.MinHeight > 0 && f.MinHeight == f.MaxHeight {
+					exact = startKey(key, *attr.Eq, f.MinHeight)
+				} else {
+					exact = startKey(key, *attr.Eq)
+				}
 			}
-			conditions = append(conditions, condition)
+			if presence == nil {
+				presence = startKey(key)
+			}
 		}
 	}
-	if f.Hash == "" && !hasIndexedPredicate &&
-		(f.MinHeight == 0 || f.MaxHeight == 0 || f.MaxHeight-f.MinHeight >= maxHeightScan) {
+	if exact != nil {
+		return exact, nil
+	}
+	if presence != nil {
+		return presence, nil
+	}
+	if f.Hash == "" && (f.MinHeight == 0 || f.MaxHeight == 0 || f.MaxHeight-f.MinHeight >= maxHeightScan) {
 		return nil, fmt.Errorf("structured transaction search without an indexed attribute or hash requires a height range of at most %d blocks", maxHeightScan)
 	}
-	return conditions, nil
+	return nil, nil
 }
 
 func (f SearchFilter) matchesEvents(events []abci.Event) bool {

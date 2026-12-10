@@ -201,19 +201,23 @@ fn eip55_checksum_hex(bytes: &[u8; USER_ADDR_LEN]) -> String {
 /// # Example
 ///
 /// ```
-/// use nibiru_std::address::nibiru_bech32_to_eth_address;
+/// use nibiru_std::address::nibiru_bech32_to_eth_addr;
 ///
 /// let bech32_addr = "nibi1gc24lt74ses9swkq6g7cug4e5y72p7e34jqgul";
-/// let eth_addr = nibiru_bech32_to_eth_address(bech32_addr).unwrap();
+/// let eth_addr = nibiru_bech32_to_eth_addr(bech32_addr).unwrap();
 /// assert_eq!(eth_addr, "0x46155fafd58660583ac0d23d8e22b9a13ca0fb31");
 /// ```
-pub fn nibiru_bech32_to_eth_address(bech32_addr: &str) -> NibiruResult<String> {
+pub fn nibiru_bech32_to_eth_addr(bech32_addr: &str) -> NibiruResult<String> {
     let bytes = nibiru_bech32_payload(bech32_addr)?;
     if bytes.len() != 20 {
         return Err(NibiruError::InvalidAddressLength);
     }
     Ok(format!("0x{}", hex::encode(bytes)))
 }
+
+// Preserve the published nibiru-std import for existing callers.
+#[doc(hidden)]
+pub use nibiru_bech32_to_eth_addr as nibiru_bech32_to_eth_address;
 
 pub(crate) fn nibiru_bech32_payload(bech32_addr: &str) -> NibiruResult<Vec<u8>> {
     let (hrp, data, _variant) = bech32::decode(bech32_addr)?;
@@ -286,21 +290,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_nibiru_bech32_to_eth_address_valid() {
+    fn test_nibiru_bech32_to_eth_addr_valid() {
         // Test case from the Go implementation
         let bech32_addr = "nibi1gc24lt74ses9swkq6g7cug4e5y72p7e34jqgul";
         let expected_eth = "0x46155fafd58660583ac0d23d8e22b9a13ca0fb31";
 
-        let result = nibiru_bech32_to_eth_address(bech32_addr).unwrap();
+        let result = nibiru_bech32_to_eth_addr(bech32_addr).unwrap();
         assert_eq!(result.to_lowercase(), expected_eth);
     }
 
     #[test]
-    fn test_nibiru_bech32_to_eth_address_invalid_prefix() {
+    fn test_nibiru_bech32_to_eth_addr_invalid_prefix() {
         // Valid bech32 address but with cosmos prefix instead of nibi
         let bech32_addr = "cosmos1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqnrql8a";
 
-        let result = nibiru_bech32_to_eth_address(bech32_addr);
+        let result = nibiru_bech32_to_eth_addr(bech32_addr);
         match result {
             Err(NibiruError::InvalidBech32Prefix { expected, actual }) => {
                 assert_eq!(expected, "nibi");
@@ -311,15 +315,15 @@ mod tests {
     }
 
     #[test]
-    fn test_nibiru_bech32_to_eth_address_invalid_bech32() {
+    fn test_nibiru_bech32_to_eth_addr_invalid_bech32() {
         let invalid_addr = "nibi1invalid!@#$";
 
-        let result = nibiru_bech32_to_eth_address(invalid_addr);
+        let result = nibiru_bech32_to_eth_addr(invalid_addr);
         assert!(matches!(result, Err(NibiruError::Bech32Error(_))));
     }
 
     #[test]
-    fn test_nibiru_bech32_to_eth_address_length_validation() {
+    fn test_nibiru_bech32_to_eth_addr_length_validation() {
         // Test that we properly validate address length
         // We'll use a test helper to create a short address
         use bech32::ToBase32;
@@ -333,7 +337,7 @@ mod tests {
         )
         .unwrap();
 
-        let result = nibiru_bech32_to_eth_address(&short_addr);
+        let result = nibiru_bech32_to_eth_addr(&short_addr);
         match result {
             Err(NibiruError::InvalidAddressLength) => {}
             _ => {
@@ -351,16 +355,16 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            nibiru_bech32_to_eth_address(&address),
+            nibiru_bech32_to_eth_addr(&address),
             Err(NibiruError::InvalidAddressLength)
         ));
     }
 
     #[test]
-    fn test_nibiru_bech32_to_eth_address_case_sensitivity() {
+    fn test_nibiru_bech32_to_eth_addr_case_sensitivity() {
         // Test that the output maintains proper case
         let bech32_addr = "nibi1gc24lt74ses9swkq6g7cug4e5y72p7e34jqgul";
-        let result = nibiru_bech32_to_eth_address(bech32_addr).unwrap();
+        let result = nibiru_bech32_to_eth_addr(bech32_addr).unwrap();
 
         // The hex should have lowercase letters after 0x
         assert!(result.starts_with("0x"));
@@ -438,7 +442,7 @@ mod tests {
         let original_bech32 = "nibi1gc24lt74ses9swkq6g7cug4e5y72p7e34jqgul";
 
         // Convert to Ethereum
-        let eth_addr = nibiru_bech32_to_eth_address(original_bech32).unwrap();
+        let eth_addr = nibiru_bech32_to_eth_addr(original_bech32).unwrap();
 
         // Convert back to bech32
         let result_bech32 = eth_address_to_nibiru_bech32(&eth_addr).unwrap();
@@ -472,7 +476,7 @@ mod tests {
 
             // Convert to Ethereum
             let eth_addr =
-                nibiru_bech32_to_eth_address(&original_bech32).unwrap();
+                nibiru_bech32_to_eth_addr(&original_bech32).unwrap();
 
             // Convert back to bech32
             let result_bech32 = eth_address_to_nibiru_bech32(&eth_addr).unwrap();

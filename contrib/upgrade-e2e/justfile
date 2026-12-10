@@ -19,3 +19,7 @@ test:
     #!/usr/bin/env bash
     set -euo pipefail
     uv run --locked --project {{quote(justfile_directory())}} --group test pytest {{quote(justfile_directory() / "run_test.py")}} -v
+
+# Rehearse the ABCI v2 cutover on the baseline's retained data and indexes.
+abci2 *args:
+    uv run --locked --project {{quote(justfile_directory())}} --no-dev {{quote(justfile_directory() / "run.py")}} abci2 {{args}}

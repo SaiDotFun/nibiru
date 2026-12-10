@@ -141,8 +141,8 @@ func (k Keeper) SetParams(ctx sdk.Context, params evm.Params) (err error) {
 		return err
 	}
 
-	aliasRegistry, lookupErr := k.EvmState.WasmPlugins.Get(ctx, evm.WasmPluginNameAliasRegistry)
-	if lookupErr == nil && !bytes.Equal(aliasRegistry, pluginAddrByName[evm.WasmPluginNameAliasRegistry]) {
+	aliasRegistry, lookupErr := k.EvmState.WasmPlugins.Get(ctx, evm.WasmPluginNameWasm20Registry)
+	if lookupErr == nil && !bytes.Equal(aliasRegistry, pluginAddrByName[evm.WasmPluginNameWasm20Registry]) {
 		return fmt.Errorf("Wasm alias registry address cannot change after activation")
 	}
 

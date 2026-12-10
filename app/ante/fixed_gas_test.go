@@ -27,7 +27,6 @@ import (
 	oracletypes "github.com/NibiruChain/nibiru/v2/x/oracle/types"
 	"github.com/NibiruChain/nibiru/v2/x/sudo"
 
-	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 
 	"github.com/NibiruChain/nibiru/v2/evm/precompile/test"
@@ -313,7 +312,7 @@ func (s *Suite) TestZeroGasActors() {
 		Time:    deps.Ctx().BlockTime(),
 	}
 	baseapp.SetChainID(deps.Ctx().ChainID())(deps.App.BaseApp)
-	deps.App.BeginBlock(abci.RequestBeginBlock{Header: blockHeader})
+	deps.App.BeginBlock(sdk.RequestBeginBlock{Header: blockHeader})
 
 	wasmMsg := wasm.RawContractMessage([]byte(`
 	{
@@ -401,7 +400,7 @@ func (s *Suite) TestZeroGasActors() {
 		baseapp.SetChainID(blockHeader.GetChainID())(deps.App.BaseApp)
 		txBz, err := txCfg.TxEncoder()(blockTx)
 		s.Require().NoError(err)
-		deliverTxResp := deps.App.DeliverTx(abci.RequestDeliverTx{Tx: txBz})
+		deliverTxResp := deps.App.DeliverTx(sdk.RequestDeliverTx{Tx: txBz})
 		s.Require().True(deliverTxResp.IsOK(), "%#v", deliverTxResp)
 
 		{
@@ -476,7 +475,7 @@ func (s *Suite) TestZeroGasActors() {
 
 		txBz, err := txCfg.TxEncoder()(blockTx)
 		s.Require().NoError(err)
-		deliverTxResp := deps.App.DeliverTx(abci.RequestDeliverTx{Tx: txBz})
+		deliverTxResp := deps.App.DeliverTx(sdk.RequestDeliverTx{Tx: txBz})
 		s.Require().True(deliverTxResp.IsOK(), "%#v", deliverTxResp)
 
 		{
@@ -496,5 +495,5 @@ func (s *Suite) TestZeroGasActors() {
 			"the fee collector is unchanged by a zero-gas actor tx")
 	}
 
-	deps.App.EndBlock(abci.RequestEndBlock{Height: deps.Ctx().BlockHeight()})
+	deps.App.EndBlock(sdk.RequestEndBlock{Height: deps.Ctx().BlockHeight()})
 }

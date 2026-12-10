@@ -4,12 +4,13 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/cosmos/gogoproto/proto"
+
 	clist "github.com/NibiruChain/nibiru/v2/bft/libs/clist"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/bft/p2p"
 	cmtproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 	"github.com/NibiruChain/nibiru/v2/bft/types"
-	"github.com/cosmos/gogoproto/proto"
 )
 
 const (
@@ -68,7 +69,7 @@ func (evR *Reactor) AddPeer(peer p2p.Peer) {
 
 // Receive implements Reactor.
 // It adds any received evidence to the evpool.
-func (evR *Reactor) ReceiveEnvelope(e p2p.Envelope) {
+func (evR *Reactor) Receive(e p2p.Envelope) {
 	evis, err := evidenceListFromProto(e.Message)
 	if err != nil {
 		evR.Logger.Error("Error decoding message", "src", e.Src, "chId", e.ChannelID, "err", err)
@@ -133,7 +134,7 @@ func (evR *Reactor) broadcastEvidenceRoutine(peer p2p.Peer) {
 				panic(err)
 			}
 
-			success := peer.SendEnvelope(p2p.Envelope{
+			success := peer.Send(p2p.Envelope{
 				ChannelID: EvidenceChannel,
 				Message:   evp,
 			})

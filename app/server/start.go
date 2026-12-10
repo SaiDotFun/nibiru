@@ -32,7 +32,7 @@ import (
 
 	abciserver "github.com/NibiruChain/nibiru/v2/bft/abci/server"
 	tcmd "github.com/NibiruChain/nibiru/v2/bft/cmd/nibiru-bft/commands"
-	cs "github.com/NibiruChain/nibiru/v2/bft/consensus"
+	cmtcfg "github.com/NibiruChain/nibiru/v2/bft/config"
 	tmos "github.com/NibiruChain/nibiru/v2/bft/libs/os"
 	"github.com/NibiruChain/nibiru/v2/bft/node"
 	"github.com/NibiruChain/nibiru/v2/bft/p2p"
@@ -191,10 +191,11 @@ which accepts a path for the resulting pprof file.
 	cmd.Flags().StringSlice(JSONRPCAPI, config.GetDefaultAPINamespaces(), "Defines a list of JSON-RPC namespaces that should be enabled")
 	cmd.Flags().String(JSONRPCAddress, config.DefaultJSONRPCAddress, "the JSON-RPC server address to listen on")
 	cmd.Flags().String(JSONWsAddress, config.DefaultJSONRPCWsAddress, "the JSON-RPC WS server address to listen on")
-	cmd.Flags().Uint64(JSONRPCGasCap, config.DefaultEthCallGasLimit, "Sets a cap on gas that can be used in eth_call/estimateGas unit is unibi (0=infinite)") //nolint:lll
-	cmd.Flags().Float64(JSONRPCTxFeeCap, config.DefaultTxFeeCap, "Sets a cap on transaction fee that can be sent via the RPC APIs (1 = default 1 nibi)")      //nolint:lll
+	cmd.Flags().Uint64(JSONRPCGasCap, config.DefaultEthCallGasLimit, "Sets the EthCall query gas ceiling and the JSON-RPC eth_estimateGas budget (0 uses the default for EthCall)")
+	cmd.Flags().Float64(JSONRPCTxFeeCap, config.DefaultTxFeeCap, "Sets a cap on transaction fee that can be sent via the RPC APIs (1 = default 1 nibi)") //nolint:lll
 	cmd.Flags().Int32(JSONRPCFilterCap, config.DefaultFilterCap, "Sets the global cap for total number of filters that can be created")
 	cmd.Flags().Duration(JSONRPCEVMTimeout, config.DefaultEVMTimeout, "Sets a timeout used for eth_call (0=infinite)")
+	cmd.Flags().Int(JSONRPCEthCallMaxConcurrent, 0, "Sets a shared concurrency limit for external eth_call and eth_estimateGas (0=disabled)")
 	cmd.Flags().Duration(JSONRPCHTTPTimeout, config.DefaultHTTPTimeout, "Sets a read/write timeout for json-rpc http server (0=infinite)")
 	cmd.Flags().Duration(JSONRPCHTTPIdleTimeout, config.DefaultHTTPIdleTimeout, "Sets a idle timeout for json-rpc http server (0=infinite)")
 	cmd.Flags().Bool(JSONRPCAllowUnprotectedTxs, config.DefaultAllowUnprotectedTxs, "Allow for unprotected (non EIP155 signed) transactions to be submitted via the node's RPC when the global parameter is disabled") //nolint:lll
@@ -223,6 +224,15 @@ func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
 	transport := ctx.Viper.GetString(Transport)
 	home := ctx.Viper.GetString(flags.FlagHome)
 
+	// The separate consensus process may already have the block store open.
+	if ctx.Viper.GetString(flags.FlagChainID) == "" {
+		genesis, err := cmttypes.GenesisDocFromFile(ctx.Config.GenesisFile())
+		if err != nil {
+			return fmt.Errorf("read chain ID from genesis: %w", err)
+		}
+		ctx.Viper.Set(flags.FlagChainID, genesis.ChainID)
+	}
+
 	db, err := openDB(home, sdkserver.GetAppDBBackend(ctx.Viper))
 	if err != nil {
 		return err
@@ -238,16 +248,6 @@ func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
 	traceWriter, err := openTraceWriter(traceWriterFile)
 	if err != nil {
 		return err
-	}
-
-	// Without a chain ID, the app would read it from the consensus block
-	// store, which the separate consensus process holds open. Genesis has it.
-	if ctx.Viper.GetString(flags.FlagChainID) == "" {
-		genDoc, err := cmttypes.GenesisDocFromFile(ctx.Config.GenesisFile())
-		if err != nil {
-			return fmt.Errorf("read chain ID from genesis: %w", err)
-		}
-		ctx.Viper.Set(flags.FlagChainID, genDoc.ChainID)
 	}
 
 	app := opts.AppCreator(ctx.Logger, db, traceWriter, ctx.Viper)
@@ -268,16 +268,9 @@ func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
 		return err
 	}
 
-	// The x/consensus commit wait reaches the engine through an in-process
-	// node option, so an engine in another process uses its own
-	// timeout_commit instead.
-	ctx.Logger.Info(
-		"standalone ABCI app: the x/consensus commit wait does not reach the consensus engine; " +
-			"blocks use the engine's timeout_commit",
-	)
 	ctx.Logger.Info("standalone ABCI app: gRPC, REST, and EVM JSON-RPC servers are not started")
 
-	svr, err := abciserver.NewServer(addr, transport, app)
+	svr, err := abciserver.NewServer(addr, transport, app.ABCIServer())
 	if err != nil {
 		return fmt.Errorf("error creating listener: %v", err)
 	}
@@ -361,12 +354,11 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 			cfg,
 			pvm.LoadOrGenFilePV(cfg.PrivValidatorKeyFile(), cfg.PrivValidatorStateFile()),
 			nodeKey,
-			proxy.NewLocalClientCreator(app),
+			proxy.NewLocalClientCreator(app.ABCIServer()),
 			genDocProvider,
-			node.DefaultDBProvider,
+			cmtcfg.DefaultDBProvider,
 			node.DefaultMetricsProvider(cfg.Instrumentation),
 			ctx.Logger.With("server", "node"),
-			commitTimeoutOptions(app)...,
 		)
 		if err != nil {
 			logger.Error("failed init node", "error", err.Error())
@@ -715,21 +707,4 @@ func wrapCPUProfile(ctx *sdkserver.Context, callback func() error) error {
 	}
 
 	return WaitForQuitSignals()
-}
-
-// commitTimeoutSource is implemented by apps that own the chain-wide commit
-// wait, such as NibiruApp, whose value comes from the x-consensus contract.
-type commitTimeoutSource interface {
-	CommitTimeoutFunc() cs.CommitTimeoutFunc
-}
-
-// commitTimeoutOptions passes the app's commit wait hook to Nibiru BFT, so
-// min_block_commit_duration_ms replaces config.toml timeout_commit once set.
-// Apps without the hook get no option and keep config.toml behavior.
-func commitTimeoutOptions(app types.Application) []node.Option {
-	source, ok := app.(commitTimeoutSource)
-	if !ok {
-		return nil
-	}
-	return []node.Option{node.CommitTimeoutFunc(source.CommitTimeoutFunc())}
 }

@@ -9,7 +9,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-release = 'v0.37.x-alpha3'
+release = 'v0.38.0-alpha2'
 
 #FIXME: figure out in which timezone prometheus was running to adjust to UTC.
 tz = pytz.timezone('America/Sao_Paulo')
@@ -26,6 +26,7 @@ else:
     print(csvpath)
 
 path = os.path.join('imgs')
+os.makedirs(path, exist_ok=True)
 
 #Load the CSV
 csv = pd.read_csv(csvpath)
@@ -35,7 +36,7 @@ csv['duration_ns'] = csv['duration_ns'].apply(lambda x: x/10**9)
 csv['block_time'] = csv['block_time'].apply(lambda x: x/10**9)
 
 #Group by experiment
-groups = csv.groupby(['experiment_id'])
+groups = csv.groupby('experiment_id')
 
 #number of rows and columns in the graph
 ncols = 2 if groups.ngroups > 1 else 1
@@ -56,21 +57,25 @@ for (key,ax) in zip(groups.groups.keys(), [axes] if ncols == 1 else axes.flatten
     paramGroups = group.groupby(['connections','rate'])
     for (subKey) in paramGroups.groups.keys():
         subGroup = paramGroups.get_group(subKey)
-        startTime = subGroup['block_time'].min()
-        dt = tz.localize(datetime.fromtimestamp(startTime)).astimezone(pytz.utc)
-        print('exp ' + key + ' starts at ' + dt.strftime("%Y-%m-%dT%H:%M:%SZ"))
-        subGroupMod = subGroup['block_time'].apply(lambda x: x - startTime)
+        startTime = subGroup.block_time.min()
+        endTime = subGroup.block_time.max()
+        localStartTime = tz.localize(datetime.fromtimestamp(startTime)).astimezone(pytz.utc)
+        localEndTime  = tz.localize(datetime.fromtimestamp(endTime)).astimezone(pytz.utc)
+        subGroup.block_time.apply(lambda x: x - startTime )
+        mean = subGroup.duration_ns.mean()
+        print('exp', key ,'start', localEndTime.strftime("%Y-%m-%dT%H:%M:%SZ"), 'end', localStartTime.strftime("%Y-%m-%dT%H:%M:%SZ"), 'duration', endTime - startTime, "mean", mean)
 
         (con,rate) = subKey
         label = 'c='+str(con) + ' r='+ str(rate)
-        ax.scatter(subGroupMod, subGroup.duration_ns, label=label)
+        ax.axhline(y = mean, color = 'r', linestyle = '-', label="mean")
+        ax.scatter(subGroup.block_time, subGroup.duration_ns, label=label)
     ax.legend()
 
     #Save individual axes
     extent = ax.get_window_extent().transformed(fig.dpi_scale_trans.inverted())
-    fig.savefig(os.path.join(path,'e_'+key + '.png'), bbox_inches=extent.expanded(1.2, 1.2))
+    fig.savefig(os.path.join(path,'e_'+key + '.png'), bbox_inches=extent.expanded(1.2, 1.3))
 
-fig.suptitle('200-node testnet experiments - ' + release)
+fig.suptitle('Vote Extensions Testnet - ' + release)
 
 # Save the figure with subplots
 fig.savefig(os.path.join(path,'all_experiments.png'))
@@ -97,19 +102,21 @@ for (key,ax) in zip(groups.groups.keys(), [axes] if ncols == 1 else axes.flatten
     ax.set_title(label)
 
     #Group by experiment 
-    paramGroups = group.groupby(['experiment_id'])
+    paramGroups = group.groupby('experiment_id')
     for (subKey) in paramGroups.groups.keys():
         subGroup = paramGroups.get_group(subKey)
-        startTime = subGroup['block_time'].min()
-        subGroupMod = subGroup['block_time'].apply(lambda x: x - startTime)
+        startTime = subGroup.block_time.min()
+        subGroupMod = subGroup.block_time.apply(lambda x: x - startTime)
         ax.scatter(subGroupMod, subGroup.duration_ns, label=label)
     #ax.legend()
     
+
     #Save individual axes
     extent = ax.get_window_extent().transformed(fig.dpi_scale_trans.inverted())
-    fig.savefig(os.path.join(path,'c'+str(con) + 'r'+ str(rate) + '.png'), bbox_inches=extent.expanded(1.2, 1.2))
+    fig.savefig(os.path.join(path,'c'+str(con) + 'r'+ str(rate) + '.png'), bbox_inches=extent.expanded(1.2, 1.3))
 
-fig.suptitle('200-node testnet configurations - ' + release)
+fig.suptitle('Vote Extensions Testnet - ' + release)
+
 
 # Save the figure with subplots
 fig.savefig(os.path.join(path,'all_configs.png'))
@@ -129,11 +136,11 @@ for (key,ax) in zip(groups.groups.keys(), [axes] if ncols == 1 else axes.flatten
     ax.set_title(label)
 
     #Group by experiment, but merge them as a single experiment
-    paramGroups = group.groupby(['experiment_id'])
+    paramGroups = group.groupby('experiment_id')
     for (subKey) in paramGroups.groups.keys():
         subGroup = paramGroups.get_group(subKey)
-        startTime = subGroup['block_time'].min()
-        subGroupMod = subGroup['block_time'].apply(lambda x: x - startTime)
+        startTime = subGroup.block_time.min()
+        subGroupMod = subGroup.block_time.apply(lambda x: x - startTime)
         ax.scatter(subGroupMod, subGroup.duration_ns, marker='o',c='#1f77b4')
     
     #Save individual axes

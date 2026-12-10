@@ -107,7 +107,7 @@ func (k *Keeper) EthereumTx(
 		stage = "core_tx_to_msg"
 		return nil, sdkioerrors.Wrap(err, "failed to convert ethereum transaction as core message")
 	}
-	sender, err := k.ResolveBankRecipient(sdb.Ctx(), sdk.AccAddress(evmMsg.From.Bytes()))
+	sender, err := k.ResolveBankAddr(sdb.Ctx(), sdk.AccAddress(evmMsg.From.Bytes()))
 	if err != nil {
 		return nil, err
 	}
@@ -529,6 +529,10 @@ func (k *Keeper) ApplyEvmMsg(
 		// vmErr: VM errors do not affect consensus and therefore are not assigned to "err"
 		vmErr error
 	)
+	var logLimitSnapshot int
+	if sdb.limitLogs {
+		logLimitSnapshot = sdb.Snapshot()
+	}
 	if contractCreation {
 		returnBz, _, gasRemaining, vmErr = evmObj.Create(
 			vm.AccountRef(msg.From),
@@ -545,6 +549,12 @@ func (k *Keeper) ApplyEvmMsg(
 			msgWei,
 		)
 	}
+	if sdb.logLimitErr != nil {
+		// AddLog cannot return an error to the interpreter. Revert the call
+		// here so a failed log budget cannot produce a partial receipt.
+		sdb.RevertToSnapshot(logLimitSnapshot)
+		returnBz, gasRemaining, vmErr = nil, 0, sdb.logLimitErr
+	}
 	// Increment nonce after processing the message
 	sdb.SetNonce(msg.From, msg.Nonce+1)
 
@@ -557,9 +567,11 @@ func (k *Keeper) ApplyEvmMsg(
 	// process gas refunds (we refund a portion of the unused gas)
 	gasUsed := msg.GasLimit - gasRemaining
 	// please see https://eips.ethereum.org/EIPS/eip-3529 for why we do refunds
-	refundAmount := gasToRefund(sdb.GetRefund(), gasUsed)
-	gasRemaining += refundAmount
-	gasUsed -= refundAmount
+	if sdb.logLimitErr == nil {
+		refundAmount := gasToRefund(sdb.GetRefund(), gasUsed)
+		gasRemaining += refundAmount
+		gasUsed -= refundAmount
+	}
 
 	evmResp = &evm.MsgEthereumTxResponse{
 		GasUsed: gasUsed,
@@ -726,7 +738,7 @@ func (k *Keeper) ConvertCoinToEvm(
 
 	recipient := msg.ToEthAddr.Address
 	if msg.ToWasmAddr != "" {
-		recipient, err = k.ResolveEVMRecipient(sdb.Ctx(), sdk.MustAccAddressFromBech32(msg.ToWasmAddr))
+		recipient, err = k.ResolveEVMAddr(sdb.Ctx(), sdk.MustAccAddressFromBech32(msg.ToWasmAddr))
 		if err != nil {
 			return nil, err
 		}
@@ -784,11 +796,11 @@ func (k *Keeper) ConvertEvmToCoin(
 		}
 	}()
 
-	senderAddrs.Eth, err = k.ResolveEVMRecipient(sdb.Ctx(), senderAddrs.Bech32)
+	senderAddrs.Eth, err = k.ResolveEVMAddr(sdb.Ctx(), senderAddrs.Bech32)
 	if err != nil {
 		return nil, err
 	}
-	toAddrs.Bech32, err = k.ResolveBankRecipient(sdb.Ctx(), toAddrs.Bech32)
+	toAddrs.Bech32, err = k.ResolveBankAddr(sdb.Ctx(), toAddrs.Bech32)
 	if err != nil {
 		return nil, err
 	}

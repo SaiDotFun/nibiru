@@ -62,7 +62,12 @@ type SenderAccount struct {
 
 // ChainApp Abstract chain app definition used for testing
 type ChainApp interface {
-	abci.Application
+	InitChain(abci.RequestInitChain) abci.ResponseInitChain
+	Query(abci.RequestQuery) abci.ResponseQuery
+	BeginBlock(sdk.RequestBeginBlock) sdk.ResponseBeginBlock
+	DeliverTx(sdk.RequestDeliverTx) abci.ExecTxResult
+	EndBlock(sdk.RequestEndBlock) sdk.ResponseEndBlock
+	Commit() sdk.ResponseCommit
 	AppCodec() codec.Codec
 	NewContext(isCheckTx bool, header tmproto.Header) sdk.Context
 	LastBlockHeight() int64
@@ -368,8 +373,8 @@ func (chain *TestChain) QueryConsensusStateProof(clientID string) ([]byte, clien
 // of the next block being created. This follows the Tendermint protocol of applying valset changes
 // returned on block `n` to the validators of block `n+2`.
 // It calls BeginBlock with the new block created before returning.
-func (chain *TestChain) NextBlock() abci.ResponseEndBlock {
-	res := chain.App.EndBlock(abci.RequestEndBlock{Height: chain.CurrentHeader.Height})
+func (chain *TestChain) NextBlock() sdk.ResponseEndBlock {
+	res := chain.App.EndBlock(sdk.RequestEndBlock{Height: chain.CurrentHeader.Height})
 	chain.App.Commit()
 	chain.CaptureIBCEvents(res.Events)
 
@@ -398,11 +403,11 @@ func (chain *TestChain) NextBlock() abci.ResponseEndBlock {
 	votes := make([]abci.VoteInfo, len(chain.Vals.Validators))
 	for i, v := range chain.Vals.Validators {
 		votes[i] = abci.VoteInfo{
-			Validator:       abci.Validator{Address: v.Address, Power: v.VotingPower},
-			SignedLastBlock: true,
+			Validator:   abci.Validator{Address: v.Address, Power: v.VotingPower},
+			BlockIdFlag: tmproto.BlockIDFlagCommit,
 		}
 	}
-	chain.App.BeginBlock(abci.RequestBeginBlock{
+	chain.App.BeginBlock(sdk.RequestBeginBlock{
 		Header: chain.CurrentHeader,
 		LastCommitInfo: abci.CommitInfo{
 			Votes: votes,
@@ -603,12 +608,12 @@ func (chain *TestChain) CreateTMClientHeader(chainID string, blockHeight int64, 
 		signerArr[i] = signers[v.Address.String()]
 	}
 
-	commit, err := cmttypes.MakeCommit(blockID, blockHeight, 1, voteSet, signerArr, timestamp)
+	commit, err := cmttypes.MakeExtCommit(blockID, blockHeight, 1, voteSet, signerArr, timestamp, false)
 	require.NoError(chain.t, err)
 
 	signedHeader := &tmproto.SignedHeader{
 		Header: tmHeader.ToProto(),
-		Commit: commit.ToProto(),
+		Commit: commit.ToCommit().ToProto(),
 	}
 
 	if tmValSet != nil { //nolint:staticcheck
