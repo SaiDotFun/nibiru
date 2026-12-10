@@ -13,13 +13,20 @@ import (
 // ABCIQuery queries the application for some information.
 // More: https://docs.cometbft.com/v0.38.x/rpc/#/ABCI/abci_query
 func (env *Environment) ABCIQuery(
-	_ *rpctypes.Context,
+	ctx *rpctypes.Context,
 	path string,
 	data bytes.HexBytes,
 	height int64,
 	prove bool,
 ) (*ctypes.ResultABCIQuery, error) {
-	resQuery, err := env.ProxyAppQuery.Query(context.TODO(), &abci.RequestQuery{
+	return env.ABCIQueryContext(ctx.Context(), path, data, height, prove)
+}
+
+// ABCIQueryContext is the query entry point for callers that already have a context.
+func (env *Environment) ABCIQueryContext(
+	ctx context.Context, path string, data bytes.HexBytes, height int64, prove bool,
+) (*ctypes.ResultABCIQuery, error) {
+	resQuery, err := env.ProxyAppQuery.Query(ctx, &abci.RequestQuery{
 		Path:   path,
 		Data:   data,
 		Height: height,

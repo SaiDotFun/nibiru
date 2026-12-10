@@ -506,6 +506,9 @@ func (api *FiltersAPI) NewFilter(criteria filters.FilterCriteria) (gethrpc.ID, e
 func (api *FiltersAPI) GetLogs(
 	ctx context.Context, crit filters.FilterCriteria,
 ) ([]*gethcore.Log, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	var filter *Filter
 	if crit.BlockHash != nil {
 		// Block filter requested, construct a single-shot filter
@@ -563,6 +566,9 @@ func (api *FiltersAPI) UninstallFilter(id gethrpc.ID) bool {
 // This function implements the "eth_getFilterLogs" JSON-RPC service method.
 // https://github.com/ethereum/wiki/wiki/JSON-RPC#eth_getfilterlogs
 func (api *FiltersAPI) GetFilterLogs(ctx context.Context, id gethrpc.ID) ([]*gethcore.Log, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	api.logger.Debug("eth_getFilterLogs")
 	api.filtersMu.Lock()
 	f, found := api.filters[id]

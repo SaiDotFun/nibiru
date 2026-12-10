@@ -20,6 +20,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
 
 	"github.com/NibiruChain/nibiru/v2/evm"
 	"github.com/NibiruChain/nibiru/v2/evm/rpc"
@@ -82,8 +83,8 @@ func (b *Backend) SendRawTransaction(data hexutil.Bytes) (common.Hash, error) {
 
 // SetTxDefaults populates tx message with default values in case they are not
 // provided on the args
-func (b *Backend) SetTxDefaults(args evm.JsonTxArgs) (evm.JsonTxArgs, error) {
-	isZeroGas := b.isZeroGasJsonTxArgsLatest(args)
+func (b *Backend) SetTxDefaults(ctx context.Context, args evm.JsonTxArgs) (evm.JsonTxArgs, error) {
+	isZeroGas := b.isZeroGasJsonTxArgsLatest(ctx, args)
 	if !isZeroGas &&
 		args.GasPrice != nil &&
 		(args.MaxFeePerGas != nil || args.MaxPriorityFeePerGas != nil) {
@@ -196,7 +197,7 @@ func (b *Backend) SetTxDefaults(args evm.JsonTxArgs) (evm.JsonTxArgs, error) {
 		}
 
 		blockNr := rpc.EthPendingBlockNumber
-		estimated, err := b.EstimateGas(callArgs, &blockNr)
+		estimated, err := b.EstimateGas(ctx, callArgs, &blockNr)
 		if err != nil {
 			return args, err
 		}
@@ -211,13 +212,13 @@ func (b *Backend) SetTxDefaults(args evm.JsonTxArgs) (evm.JsonTxArgs, error) {
 	return args, nil
 }
 
-func (b *Backend) isZeroGasJsonTxArgsLatest(args evm.JsonTxArgs) bool {
+func (b *Backend) isZeroGasJsonTxArgsLatest(ctx context.Context, args evm.JsonTxArgs) bool {
 	if args.To == nil {
 		return false
 	}
 
 	res, err := sudo.NewQueryClient(b.clientCtx).QueryZeroGasActors(
-		context.Background(),
+		ctx,
 		&sudo.QueryZeroGasActorsRequest{},
 	)
 	if err != nil || res == nil {
@@ -237,8 +238,12 @@ func (b *Backend) isZeroGasJsonTxArgsLatest(args evm.JsonTxArgs) bool {
 
 // EstimateGas returns an estimate of gas usage for the given smart contract call.
 func (b *Backend) EstimateGas(
-	args evm.JsonTxArgs, blockNrOptional *rpc.BlockNumber,
+	ctx context.Context, args evm.JsonTxArgs, blockNrOptional *rpc.BlockNumber,
 ) (hexutil.Uint64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+
 	blockNr := rpc.EthPendingBlockNumber
 	if blockNrOptional != nil {
 		blockNr = *blockNrOptional
@@ -249,8 +254,11 @@ func (b *Backend) EstimateGas(
 		return 0, err
 	}
 
-	header, err := b.TendermintBlockByNumber(blockNr)
+	header, err := b.tendermintBlockByNumber(ctx, blockNr)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return 0, ctxErr
+		}
 		// the error message imitates geth behavior
 		return 0, pkgerrors.New("header not found")
 	}
@@ -262,12 +270,13 @@ func (b *Backend) EstimateGas(
 		ChainId:         b.chainID.Int64(),
 	}
 
-	// From ContextWithHeight: if the provided height is 0,
-	// it will return an empty context and the gRPC query will use
-	// the latest block height for querying.
-	res, err := b.queryClient.EstimateGas(rpc.NewContextWithHeight(blockNr.Int64()), &req)
+	// Latest and pending leave the query height unset.
+	res, err := b.queryClient.EstimateGas(rpc.ContextWithHeight(ctx, blockNr.Int64()), &req)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return 0, ctxErr
+	}
 	if err != nil {
-		return 0, err
+		return 0, simulationRPCError(err)
 	}
 	return hexutil.Uint64(res.Gas), nil
 }
@@ -275,14 +284,17 @@ func (b *Backend) EstimateGas(
 // DoCall performs a simulated call operation through the evmtypes. It returns the
 // estimated gas used on the operation or an error if fails.
 func (b *Backend) DoCall(
-	args evm.JsonTxArgs, blockNr rpc.BlockNumber,
+	ctx context.Context, args evm.JsonTxArgs, blockNr rpc.BlockNumber,
 ) (*evm.MsgEthereumTxResponse, error) {
 	bz, err := json.Marshal(&args)
 	if err != nil {
 		return nil, err
 	}
-	header, err := b.TendermintBlockByNumber(blockNr)
+	header, err := b.tendermintBlockByNumber(ctx, blockNr)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		// the error message imitates geth behavior
 		return nil, pkgerrors.New("header not found")
 	}
@@ -294,28 +306,9 @@ func (b *Backend) DoCall(
 		ChainId:         b.chainID.Int64(),
 	}
 
-	// From ContextWithHeight: if the provided height is 0,
-	// it will return an empty context and the gRPC query will use
-	// the latest block height for querying.
-	ctx := rpc.NewContextWithHeight(blockNr.Int64())
-	timeout := b.RPCEVMTimeout()
-
-	// Setup context so it may be canceled the call has completed
-	// or, in case of unmetered gas, setup a context with a timeout.
-	var cancel context.CancelFunc
-	if timeout > 0 {
-		ctx, cancel = context.WithTimeout(ctx, timeout)
-	} else {
-		ctx, cancel = context.WithCancel(ctx)
-	}
-
-	// Make sure the context is canceled when the call has completed
-	// this makes sure resources are cleaned up.
-	defer cancel()
-
-	res, err := b.queryClient.EthCall(ctx, &req)
+	res, err := b.queryClient.EthCall(rpc.ContextWithHeight(ctx, header.Block.Height), &req)
 	if err != nil {
-		return nil, err
+		return nil, simulationRPCError(err)
 	}
 
 	if res.Failed() {
@@ -327,6 +320,19 @@ func (b *Backend) DoCall(
 
 	return res, nil
 }
+
+func simulationRPCError(err error) error {
+	if sdkerrors.IsQueryCapacityError(err) {
+		return simulationOverloaded{}
+	}
+	return err
+}
+
+type simulationOverloaded struct{}
+
+func (simulationOverloaded) Error() string  { return sdkerrors.ErrQueryCapacity.Error() }
+func (simulationOverloaded) ErrorCode() int { return -32005 }
+func (simulationOverloaded) ErrorData() any { return map[string]string{"reason": "rpc_overloaded"} }
 
 // GasPrice returns the current "suggested" gas price. Paid transactions
 // appropriate fee fields from the tx arguments directly.

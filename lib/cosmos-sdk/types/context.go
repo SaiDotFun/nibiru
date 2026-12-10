@@ -333,6 +333,21 @@ type ContextKey string
 // SdkContextKey is the key in the context.Context which holds the sdk.Context.
 const SdkContextKey ContextKey = "sdk-context"
 
+type externalQueryContextKey struct{}
+
+// WrapExternalQueryContext marks the transport envelope for a read-only query.
+// The state context remains unmarked so in-process queries cannot inherit it.
+func WrapExternalQueryContext(transport context.Context, state Context) context.Context {
+	transport = context.WithValue(transport, externalQueryContextKey{}, true)
+	return context.WithValue(transport, SdkContextKey, state)
+}
+
+// IsExternalQueryContext reports whether BaseApp dispatched an external query.
+func IsExternalQueryContext(ctx context.Context) bool {
+	marked, _ := ctx.Value(externalQueryContextKey{}).(bool)
+	return marked
+}
+
 // WrapSDKContext returns a stdlib context.Context with the provided sdk.Context's internal
 // context as a value. It is useful for passing an sdk.Context  through methods that take a
 // stdlib context.Context parameter such as generated gRPC methods. To get the original

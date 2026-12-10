@@ -256,18 +256,24 @@ func (e *EthAPI) GetProof(ctx context.Context, address common.Address,
 // Allows developers to read data from the blockchain which includes executing
 // smart contracts. However, no data is published to the blockchain network.
 func (e *EthAPI) Call(
+	ctx context.Context,
 	args evm.JsonTxArgs,
 	blockNrOrHash rpc.BlockNumberOrHash,
 	_ *rpc.StateOverride,
 ) (bz hexutil.Bytes, err error) {
 	e.logger.Debug("eth_call", "args", args.String(), "block number or hash", blockNrOrHash)
 
-	blockNum, err := e.backend.BlockNumberFromTendermint(blockNrOrHash)
+	if timeout := e.backend.RPCEVMTimeout(); timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	blockNum, err := e.backend.blockNumberFromTendermint(ctx, blockNrOrHash)
 	if err != nil {
 		logError(e.logger, err, "eth_call")
 		return bz, err
 	}
-	msgEthTxResp, err := e.backend.DoCall(args, blockNum)
+	msgEthTxResp, err := e.backend.DoCall(ctx, args, blockNum)
 	if err != nil {
 		logError(e.logger, err, "eth_call")
 		return bz, err
@@ -299,10 +305,10 @@ func (e *EthAPI) GasPrice() (*hexutil.Big, error) {
 
 // EstimateGas returns an estimate of gas usage for the given smart contract call.
 func (e *EthAPI) EstimateGas(
-	args evm.JsonTxArgs, blockNrOptional *rpc.BlockNumber,
+	ctx context.Context, args evm.JsonTxArgs, blockNrOptional *rpc.BlockNumber,
 ) (hexutil.Uint64, error) {
 	e.logger.Debug("eth_estimateGas")
-	return e.backend.EstimateGas(args, blockNrOptional)
+	return e.backend.EstimateGas(ctx, args, blockNrOptional)
 }
 
 func (e *EthAPI) FeeHistory(blockCount gethmath.HexOrDecimal64,
@@ -398,11 +404,11 @@ func (e *EthAPI) GetTransactionLogs(txHash common.Hash) ([]*gethcore.Log, error)
 // on a given unsigned transaction, and returns it to the caller for further
 // processing (signing + broadcast).
 func (e *EthAPI) FillTransaction(
-	args evm.JsonTxArgs,
+	ctx context.Context, args evm.JsonTxArgs,
 ) (*rpc.SignTransactionResult, error) {
 	e.logger.Debug("eth_fillTransaction")
 	// Set some sanity defaults and terminate on failure
-	args, err := e.backend.SetTxDefaults(args)
+	args, err := e.backend.SetTxDefaults(ctx, args)
 	if err != nil {
 		return nil, err
 	}
