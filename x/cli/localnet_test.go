@@ -269,10 +269,9 @@ func TestLocalnetScriptTCPReadyOnlyForAppListener(t *testing.T) {
 set -Eeuo pipefail
 echo_info() { echo "$*"; }
 echo_error() { echo "$*" >&2; }
-BINARY=app BFT_BINARY=bft CHAIN_DIR="$1" CHAIN_ID=test LOG_LEVEL=info
+BINARY=app BFT_BINARY="$1/bft" CHAIN_DIR="$1" CHAIN_ID=test LOG_LEVEL=info
 SPLIT=tcp ABCI_TCP_ENDPOINT=127.0.0.1:26658 MODE="$2"
 app() { exec sleep 30; }
-bft() { echo BFT_STARTED; sleep 0.1; }
 seq() { echo 1; }
 ss() {
   [[ "$*" == "-Hltnp src $ABCI_TCP_ENDPOINT" ]] || return 1
@@ -283,7 +282,10 @@ ss() {
 `
 	for _, mode := range []string{"app", "foreign"} {
 		t.Run(mode, func(t *testing.T) {
-			output, err := exec.Command(bash, "-c", fixture+startup, "localnet", t.TempDir(), mode).CombinedOutput()
+			dir := t.TempDir()
+			bft := []byte("#!/bin/bash\necho BFT_STARTED\nsleep 0.25\n")
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "bft"), bft, 0o700))
+			output, err := exec.Command(bash, "-c", fixture+startup, "localnet", dir, mode).CombinedOutput()
 			if mode == "app" {
 				require.NoError(t, err, string(output))
 				require.Contains(t, string(output), "BFT_STARTED")
