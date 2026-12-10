@@ -94,11 +94,14 @@ func streamSearchEvents(cmd *cobra.Command, op *ast.OperationDefinition, vars ma
 	}
 
 	out := cmd.OutOrStdout()
+	var stdout *os.File
 	if out == os.Stdout {
-		if pipe := openLiveSearchStdoutPipe(os.Stdout); pipe != nil {
+		stdout = os.Stdout
+		if pipe := openLiveSearchStdoutPipe(stdout); pipe != nil {
 			defer pipe.Close()
-			out = pipe
+			stdout = pipe
 		}
+		out = stdout
 	}
 	encoder := json.NewEncoder(liveSearchWriter{ctx: ctx, out: out})
 	key := filter.String()
@@ -134,11 +137,9 @@ func streamSearchEvents(cmd *cobra.Command, op *ast.OperationDefinition, vars ma
 			go func() { written <- encoder.Encode(projected) }()
 			select {
 			case <-ctx.Done():
-				if output, ok := out.(interface{ SetWriteDeadline(time.Time) error }); ok {
-					if err := output.SetWriteDeadline(time.Now()); err == nil {
-						<-written
-						_ = output.SetWriteDeadline(time.Time{})
-					}
+				if stdout != nil && stdout.SetWriteDeadline(time.Now()) == nil {
+					<-written
+					_ = stdout.SetWriteDeadline(time.Time{})
 				}
 				return unsubscribeSearchEvents(ws, filter)
 			case err := <-written:
@@ -181,7 +182,8 @@ type liveSearchWriter struct {
 
 func (w liveSearchWriter) Write(data []byte) (int, error) {
 	// Check at the write boundary in case cancellation raced with JSON encoding.
-	// For output without working deadlines, an in-flight Write can outlive the command.
+	// SetOut writers retain their deadlines. An in-flight write on caller-owned
+	// output or stdout without deadline support can finish after return.
 	if err := w.ctx.Err(); err != nil {
 		return 0, err
 	}

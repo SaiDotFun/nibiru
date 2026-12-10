@@ -259,7 +259,7 @@ func TestQuerySearchSubscriptionUnsubscribesWithBlockedOutput(t *testing.T) {
 	require.Equal(t, want, got)
 }
 
-func TestQuerySearchSubscriptionStopsBlockedFileOutput(t *testing.T) {
+func TestQuerySearchSubscriptionStopsBlockedStdout(t *testing.T) {
 	value := strings.Repeat("x", 2<<20)
 	result := fmt.Sprintf(`{"height":"12","events":[{"event":{"test":{"value":%q}}}]}`, value)
 	node, serverErr := testSearchOutputServer(t, result)
@@ -268,12 +268,14 @@ func TestQuerySearchSubscriptionStopsBlockedFileOutput(t *testing.T) {
 	defer reader.Close()
 	defer writer.Close()
 	require.NoError(t, reader.SetReadDeadline(time.Now().Add(5*time.Second)))
+	stdout := os.Stdout
+	os.Stdout = writer
+	defer func() { os.Stdout = stdout }()
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	cmd := QueryCmd()
 	cmd.SilenceErrors, cmd.SilenceUsage = true, true
-	cmd.SetOut(writer)
 	cmd.SetArgs([]string{"search", "--node", node, "--gql",
 		"subscription { events(blocks: true) { events { attributes } } }"})
 	done := make(chan error, 1)
@@ -311,6 +313,59 @@ func TestQuerySearchSubscriptionStopsBlockedFileOutput(t *testing.T) {
 	frame := fmt.Sprintf(`{"events":[{"attributes":{"value":%q}}]}`+"\n", value)
 	require.Less(t, len(partial), len(frame))
 	require.True(t, strings.HasPrefix(frame, partial))
+}
+
+func TestQuerySearchSubscriptionPreservesCallerWriteDeadline(t *testing.T) {
+	value := strings.Repeat("x", 2<<20)
+	node, serverErr := testSearchOutputServer(t, fmt.Sprintf(`{"height":"12","events":[{"event":{"test":{"value":%q}}}]}`, value))
+	reader, writer, err := os.Pipe()
+	require.NoError(t, err)
+	defer reader.Close()
+	defer writer.Close()
+	require.NoError(t, reader.SetReadDeadline(time.Now().Add(5*time.Second)))
+	deadline := time.Now().Add(3 * time.Second)
+	require.NoError(t, writer.SetWriteDeadline(deadline))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cmd := QueryCmd()
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	cmd.SetOut(writer)
+	cmd.SetArgs([]string{"search", "--node", node, "--gql",
+		"subscription { events(blocks: true) { events { attributes } } }"})
+	done := make(chan error, 1)
+	go func() { done <- cmd.ExecuteContext(ctx) }()
+
+	// The frame has entered Write. Keep the reader paused while the command
+	// returns and while a second write waits on the original deadline.
+	_, err = io.ReadFull(reader, make([]byte, 1))
+	require.NoError(t, err)
+	cancel()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+		require.True(t, time.Now().Before(deadline), "command waited for the caller's deadline")
+	case <-time.After(3 * time.Second):
+		t.Fatal("command did not return with caller output paused")
+	}
+	require.NoError(t, <-serverErr)
+
+	type writeResult struct {
+		err error
+		at  time.Time
+	}
+	reused := make(chan writeResult, 1)
+	go func() {
+		_, err := io.WriteString(writer, "caller output")
+		reused <- writeResult{err: err, at: time.Now()}
+	}()
+	select {
+	case result := <-reused:
+		require.ErrorIs(t, result.err, os.ErrDeadlineExceeded)
+		require.False(t, result.at.Before(deadline), "command shortened the caller's deadline")
+	case <-time.After(4 * time.Second):
+		t.Fatal("caller write blocked after its preset deadline")
+	}
 }
 
 func TestLiveSearchInheritedStdoutPipeSupportsDeadlines(t *testing.T) {
