@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sync"
 	"testing"
 	"time"
 
@@ -37,20 +38,6 @@ type inputData struct {
 const MaliciousLie = 5  // This is how much the malicious node claims to be higher than the real height
 const BlackholeSize = 3 // This is how many blocks the malicious node will not return (missing) above real height
 const MaliciousTestMaximumLength = 5 * time.Minute
-
-func (p testPeer) runInputRoutine(replyErrors chan<- error) {
-	go func() {
-		for input := range p.inputChan {
-			if err := p.simulateInput(input); err != nil && !errors.Is(err, errBlockAlreadyCommitted) {
-				select {
-				case replyErrors <- err:
-				case <-input.pool.Quit():
-					return
-				}
-			}
-		}
-	}()
-}
 
 // Request desired, pretend like we got the block immediately.
 func (p testPeer) simulateInput(input inputData) error {
@@ -86,18 +73,50 @@ func (p *testPeer) queueInput(t *testing.T, input inputData, deadline <-chan tim
 
 type testPeers map[p2p.ID]*testPeer
 
-func (ps testPeers) start() <-chan error {
+func (ps testPeers) start(t *testing.T) <-chan error {
+	t.Helper()
 	replyErrors := make(chan error, len(ps))
-	for _, v := range ps {
-		v.runInputRoutine(replyErrors)
+	var workers sync.WaitGroup
+	for _, peer := range ps {
+		p := *peer
+		workers.Go(func() {
+			for input := range p.inputChan {
+				if err := p.simulateInput(input); err != nil && !errors.Is(err, errBlockAlreadyCommitted) {
+					select {
+					case replyErrors <- err:
+					case <-input.pool.Quit():
+						return
+					}
+				}
+			}
+		})
 	}
-	return replyErrors
-}
 
-func (ps testPeers) stop() {
-	for _, v := range ps {
-		close(v.inputChan)
-	}
+	t.Cleanup(func() {
+		for _, peer := range ps {
+			close(peer.inputChan)
+		}
+		go func() {
+			workers.Wait()
+			close(replyErrors)
+		}()
+
+		// Drain while the pool is still running so every queued reply can finish.
+		deadline := time.After(5 * time.Second)
+		for {
+			select {
+			case err, ok := <-replyErrors:
+				if !ok {
+					return
+				}
+				assert.NoError(t, err)
+			case <-deadline:
+				t.Error("timed out waiting for simulated peer replies")
+				return
+			}
+		}
+	})
+	return replyErrors
 }
 
 func makePeers(numPeers int, minHeight, maxHeight int64) testPeers {
@@ -126,9 +145,7 @@ func TestSimulatedPeerContinuesAfterLateReply(t *testing.T) {
 	late := inputData{pool, BlockRequest{PeerID: peer.id, Height: 1}}
 	require.ErrorIs(t, peer.simulateInput(late), errBlockAlreadyCommitted)
 
-	replyErrors := make(chan error, 1)
-	peer.runInputRoutine(replyErrors)
-	defer close(peer.inputChan)
+	replyErrors := (testPeers{peer.id: &peer}).start(t)
 	deadline := time.After(time.Second)
 	peer.queueInput(t, late, deadline)
 	peer.queueInput(t, inputData{pool, BlockRequest{PeerID: peer.id, Height: 2}}, deadline)
@@ -137,7 +154,6 @@ func TestSimulatedPeerContinuesAfterLateReply(t *testing.T) {
 		require.NoError(t, err)
 	case <-requester.gotBlockCh:
 		require.EqualValues(t, 2, requester.getBlock().Height)
-		require.Empty(t, replyErrors)
 	case <-deadline:
 		t.Fatal("simulated peer did not respond after a late reply")
 	}
@@ -164,9 +180,8 @@ func TestBlockPoolBasic(t *testing.T) {
 		}
 	})
 
-	replyErrors := peers.start()
+	replyErrors := peers.start(t)
 	deadline := time.After(time.Minute)
-	defer peers.stop()
 
 	// Introduce each peer.
 	go func() {
@@ -405,9 +420,8 @@ func TestBlockPoolMaliciousNode(t *testing.T) {
 		}
 	})
 
-	replyErrors := peers.start()
+	replyErrors := peers.start(t)
 	deadline := time.After(MaliciousTestMaximumLength)
-	t.Cleanup(func() { peers.stop() })
 
 	// Simulate blocks created on each peer regularly and update pool max height.
 	go func() {
@@ -518,9 +532,8 @@ func TestBlockPoolMaliciousNodeMaxInt64(t *testing.T) {
 		}
 	})
 
-	replyErrors := peers.start()
+	replyErrors := peers.start(t)
 	deadline := time.After(MaliciousTestMaximumLength)
-	t.Cleanup(func() { peers.stop() })
 
 	// Simulate blocks created on each peer regularly and update pool max height.
 	go func() {
