@@ -2,6 +2,7 @@ package baseapp_test
 
 import (
 	"context"
+	"net"
 	"os"
 	"sync"
 	"testing"
@@ -9,8 +10,11 @@ import (
 
 	dbm "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
+	"google.golang.org/grpc/test/bufconn"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/bytes"
@@ -80,6 +84,66 @@ func TestSimulationPendingCommitAcrossRPC(t *testing.T) {
 	_, err = txtypes.NewServiceClient(conn).Simulate(ctx, req)
 	require.Equal(t, codes.Unknown, status.Code(err))
 	require.ErrorContains(t, err, "undecodable")
+}
+
+const queryProvenancePath = "/testpb.Query/SayHello"
+
+type provenanceQuery struct {
+	testdata.QueryImpl
+	router *baseapp.GRPCQueryRouter
+}
+
+func (q provenanceQuery) SayHello(ctx context.Context, req *testdata.SayHelloRequest) (*testdata.SayHelloResponse, error) {
+	external := req.Name == "outer"
+	state := sdk.UnwrapSDKContext(ctx)
+	if sdk.IsExternalQueryContext(ctx) != external || sdk.IsExternalQueryContext(state) {
+		return nil, status.Error(codes.Internal, "incorrect query provenance")
+	}
+	if external {
+		inner, err := (&testdata.SayHelloRequest{Name: "inner"}).Marshal()
+		if err != nil {
+			return nil, err
+		}
+		_, err = q.router.Route(queryProvenancePath)(state, abci.RequestQuery{Data: inner})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return q.QueryImpl.SayHello(ctx, req)
+}
+
+func TestExternalQueryProvenanceStaysAtIngress(t *testing.T) {
+	suite := NewBaseAppSuite(t, func(app *baseapp.BaseApp) {
+		router := app.GRPCQueryRouter()
+		testdata.RegisterQueryServer(router, provenanceQuery{router: router})
+	})
+	app := suite.baseApp
+	app.InitChain(abci.RequestInitChain{ConsensusParams: &tmproto.ConsensusParams{}})
+	app.BeginBlock(sdk.RequestBeginBlock{Header: tmproto.Header{Height: 1}})
+	app.Commit()
+
+	request := &testdata.SayHelloRequest{Name: "outer"}
+	data, err := request.Marshal()
+	require.NoError(t, err)
+	response, err := app.ABCIServer().Query(t.Context(), &abci.RequestQuery{Path: queryProvenancePath, Data: data})
+	require.NoError(t, err)
+	require.True(t, response.IsOK(), response.Log)
+
+	listener := bufconn.Listen(1024 * 1024)
+	server := grpc.NewServer()
+	app.RegisterGRPCServer(server)
+	t.Cleanup(server.Stop)
+	go func() { _ = server.Serve(listener) }()
+	conn, err := grpc.NewClient("passthrough:///query-provenance",
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, err = testdata.NewQueryClient(conn).SayHello(ctx, request)
+	require.NoError(t, err)
 }
 
 func TestGRPCQueryRouter(t *testing.T) {

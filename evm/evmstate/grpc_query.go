@@ -503,19 +503,21 @@ func (k Keeper) Params(
 func (k *Keeper) EthCall(
 	goCtx context.Context, req *evm.EthCallRequest,
 ) (*evm.MsgEthereumTxResponse, error) {
-	ctx := sdk.UnwrapSDKContext(goCtx)
-	if k.ethCallTimeout > 0 {
+	external := sdk.IsExternalQueryContext(goCtx)
+	if external && k.ethCallTimeout > 0 {
 		var cancel context.CancelFunc
 		goCtx, cancel = context.WithTimeout(goCtx, k.ethCallTimeout)
 		defer cancel()
 	}
-	if err := goCtx.Err(); err != nil {
-		return nil, grpcstatus.FromContextError(err).Err()
+	if external {
+		if err := goCtx.Err(); err != nil {
+			return nil, grpcstatus.FromContextError(err).Err()
+		}
 	}
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
-	if k.ethCallSlots != nil {
+	if external && k.ethCallSlots != nil {
 		select {
 		case k.ethCallSlots <- struct{}{}:
 			defer func() { <-k.ethCallSlots }()
@@ -525,7 +527,7 @@ func (k *Keeper) EthCall(
 		}
 	}
 
-	ctx = ctx.WithContext(goCtx).WithValue(evm.CtxKeyEvmSimulation, true)
+	ctx := sdk.UnwrapSDKContext(goCtx).WithValue(evm.CtxKeyEvmSimulation, true)
 
 	var args evm.JsonTxArgs
 	err := json.Unmarshal(req.Args, &args)
@@ -543,9 +545,9 @@ func (k *Keeper) EthCall(
 	args.Nonce = (*hexutil.Uint64)(&nonce)
 
 	var msg core.Message
-	gasCap := k.ethCallGasCap
-	if req.GasCap > 0 {
-		gasCap = min(gasCap, req.GasCap)
+	gasCap := req.GasCap
+	if external && (gasCap == 0 || gasCap > k.ethCallGasCap) {
+		gasCap = k.ethCallGasCap
 	}
 	if isZeroGas {
 		msg, err = args.ToZeroGasMessage(gasCap, evmCfg.BaseFeeWei)
@@ -560,11 +562,15 @@ func (k *Keeper) EthCall(
 	txConfig := NewEmptyTxConfig(gethcommon.BytesToHash(ctx.HeaderHash()))
 	sdb := NewSDB(ctx, k, txConfig)
 	evmObj := k.NewEVM(ctx, msg, evmCfg, nil /*tracer*/, sdb)
-	stop := context.AfterFunc(goCtx, evmObj.Cancel)
-	defer stop()
+	if external {
+		stop := context.AfterFunc(goCtx, evmObj.Cancel)
+		defer stop()
+	}
 	res, err := k.ApplyEvmMsg(msg, evmObj, false /*commit*/)
-	if ctxErr := goCtx.Err(); ctxErr != nil {
-		return nil, grpcstatus.FromContextError(ctxErr).Err()
+	if external {
+		if ctxErr := goCtx.Err(); ctxErr != nil {
+			return nil, grpcstatus.FromContextError(ctxErr).Err()
+		}
 	}
 	if err != nil {
 		return nil, grpcstatus.Error(grpccodes.Internal, err.Error())
