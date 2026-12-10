@@ -112,7 +112,7 @@ func TestLiveFilterWebSocket(t *testing.T) {
 	var ticks []int64
 	var live []eventsearch.ObjectEvent
 	var liveFrames []coretypes.ResultFilteredEvents
-	seen := make(map[int]map[int64]bool)
+	sizes := make(map[int]map[int64]int)
 	consume := func(id int, raw []byte, resp rpctypes.RPCResponse) {
 		t.Helper()
 		require.Nil(t, resp.Error)
@@ -163,10 +163,10 @@ func TestLiveFilterWebSocket(t *testing.T) {
 		default:
 			t.Fatalf("unexpected response ID %d", id)
 		}
-		if seen[id] == nil {
-			seen[id] = make(map[int64]bool)
+		if sizes[id] == nil {
+			sizes[id] = make(map[int64]int)
 		}
-		seen[id][height] = true
+		sizes[id][height] = len(raw)
 	}
 
 	acks := make(map[int]bool)
@@ -194,8 +194,8 @@ func TestLiveFilterWebSocket(t *testing.T) {
 	height := broadcast(settlementBothTx)
 	bobHeight := broadcast(settlementBobTx)
 	require.Greater(t, bobHeight, height)
-	for len(liveFrames) < 2 || !seen[tickID][bobHeight+1] ||
-		!seen[headerID][height] || !seen[blockID][height] {
+	for len(liveFrames) < 2 || sizes[tickID][bobHeight+1] == 0 ||
+		sizes[headerID][height] == 0 || sizes[blockID][height] == 0 {
 		consume(read())
 	}
 	require.GreaterOrEqual(t, len(ticks), 3)
@@ -256,6 +256,8 @@ func TestLiveFilterWebSocket(t *testing.T) {
 		})
 	}
 	require.Equal(t, indexed, live)
+	t.Logf("JSON frame bytes at height %d: NewBlockHeader=%d NewBlockEvents=%d blocks=true=%d",
+		height, sizes[headerID][height], sizes[blockID][height], sizes[tickID][height])
 
 	client, err := rpcclient.NewWS("tcp://"+host, "/websocket")
 	require.NoError(t, err)
