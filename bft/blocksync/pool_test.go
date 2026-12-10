@@ -1,8 +1,10 @@
 package blocksync
 
 import (
+	"errors"
 	"fmt"
 	"math"
+	"sync"
 	"testing"
 	"time"
 
@@ -28,7 +30,6 @@ type testPeer struct {
 }
 
 type inputData struct {
-	t       *testing.T
 	pool    *BlockPool
 	request BlockRequest
 }
@@ -38,16 +39,8 @@ const MaliciousLie = 5  // This is how much the malicious node claims to be high
 const BlackholeSize = 3 // This is how many blocks the malicious node will not return (missing) above real height
 const MaliciousTestMaximumLength = 5 * time.Minute
 
-func (p testPeer) runInputRoutine() {
-	go func() {
-		for input := range p.inputChan {
-			p.simulateInput(input)
-		}
-	}()
-}
-
 // Request desired, pretend like we got the block immediately.
-func (p testPeer) simulateInput(input inputData) {
+func (p testPeer) simulateInput(input inputData) error {
 	block := &types.Block{Header: types.Header{Height: input.request.Height}, LastCommit: &types.Commit{}} // real blocks have LastCommit
 	extCommit := &types.ExtendedCommit{
 		Height: input.request.Height,
@@ -62,30 +55,68 @@ func (p testPeer) simulateInput(input inputData) {
 			// or provide no block at all, if we are close to the real height
 			if input.request.Height <= realHeight+BlackholeSize {
 				input.pool.RedoRequestFrom(input.request.Height, p.id)
-				return
+				return nil
 			}
 		}
 	}
-	err := input.pool.AddBlock(input.request.PeerID, block, extCommit, 123)
-	require.NoError(input.t, err)
-	// TODO: uncommenting this creates a race which is detected by:
-	// https://github.com/golang/go/blob/2bd767b1022dd3254bcec469f0ee164024726486/src/testing/testing.go#L854-L856
-	// see: https://github.com/tendermint/tendermint/issues/3390#issue-418379890
-	// input.t.Logf("Added block from peer %v (height: %v)", input.request.PeerID, input.request.Height)
+	return input.pool.AddBlock(input.request.PeerID, block, extCommit, 123)
+}
+
+func (p *testPeer) queueInput(t *testing.T, input inputData, deadline <-chan time.Time) {
+	t.Helper()
+	select {
+	case p.inputChan <- input:
+	case <-deadline:
+		t.Fatalf("timed out sending request for block %d to peer %s", input.request.Height, p.id)
+	}
 }
 
 type testPeers map[p2p.ID]*testPeer
 
-func (ps testPeers) start() {
-	for _, v := range ps {
-		v.runInputRoutine()
+func (ps testPeers) start(t *testing.T) <-chan error {
+	t.Helper()
+	replyErrors := make(chan error, len(ps))
+	var workers sync.WaitGroup
+	for _, peer := range ps {
+		p := *peer
+		workers.Go(func() {
+			for input := range p.inputChan {
+				if err := p.simulateInput(input); err != nil && !errors.Is(err, errBlockAlreadyCommitted) {
+					select {
+					case replyErrors <- err:
+					case <-input.pool.Quit():
+						return
+					}
+				}
+			}
+		})
 	}
-}
 
-func (ps testPeers) stop() {
-	for _, v := range ps {
-		close(v.inputChan)
-	}
+	t.Cleanup(func() {
+		for _, peer := range ps {
+			close(peer.inputChan)
+		}
+		go func() {
+			workers.Wait()
+			close(replyErrors)
+		}()
+
+		// Drain while the pool is still running so every queued reply can finish.
+		deadline := time.After(5 * time.Second)
+		for {
+			select {
+			case err, ok := <-replyErrors:
+				if !ok {
+					return
+				}
+				assert.NoError(t, err)
+			case <-deadline:
+				t.Error("timed out waiting for simulated peer replies")
+				return
+			}
+		}
+	})
+	return replyErrors
 }
 
 func makePeers(numPeers int, minHeight, maxHeight int64) testPeers {
@@ -102,14 +133,40 @@ func makePeers(numPeers int, minHeight, maxHeight int64) testPeers {
 	return peers
 }
 
+func TestSimulatedPeerContinuesAfterLateReply(t *testing.T) {
+	pool := NewBlockPool(1, nil, nil, time.Second)
+	pool.height = 2
+	peer := testPeer{id: "peer", inputChan: make(chan inputData)}
+	requester := newBPRequester(pool, 2)
+	requester.peerID = peer.id
+	pool.requesters[2] = requester
+	pool.numPending = 1
+
+	late := inputData{pool, BlockRequest{PeerID: peer.id, Height: 1}}
+	require.ErrorIs(t, peer.simulateInput(late), errBlockAlreadyCommitted)
+
+	replyErrors := (testPeers{peer.id: &peer}).start(t)
+	deadline := time.After(time.Second)
+	peer.queueInput(t, late, deadline)
+	peer.queueInput(t, inputData{pool, BlockRequest{PeerID: peer.id, Height: 2}}, deadline)
+	select {
+	case err := <-replyErrors:
+		require.NoError(t, err)
+	case <-requester.gotBlockCh:
+		require.EqualValues(t, 2, requester.getBlock().Height)
+	case <-deadline:
+		t.Fatal("simulated peer did not respond after a late reply")
+	}
+}
+
 func TestBlockPoolBasic(t *testing.T) {
 	var (
 		start      = int64(42)
 		peers      = makePeers(10, start, 1000)
-		errorsCh   = make(chan peerError)
+		errorsCh   = make(chan peerError, len(peers)*(maxPendingRequestsPerPeer+1))
 		requestsCh = make(chan BlockRequest)
 	)
-	pool := NewBlockPool(start, requestsCh, errorsCh)
+	pool := NewBlockPool(start, requestsCh, errorsCh, 1*time.Second)
 	pool.SetLogger(log.TestingLogger())
 
 	err := pool.Start()
@@ -123,8 +180,8 @@ func TestBlockPoolBasic(t *testing.T) {
 		}
 	})
 
-	peers.start()
-	defer peers.stop()
+	replyErrors := peers.start(t)
+	deadline := time.After(time.Minute)
 
 	// Introduce each peer.
 	go func() {
@@ -141,7 +198,7 @@ func TestBlockPoolBasic(t *testing.T) {
 			}
 			first, second, _ := pool.PeekTwoBlocks()
 			if first != nil && second != nil {
-				pool.PopRequest()
+				pool.PopRequest(first.Time)
 			} else {
 				time.Sleep(1 * time.Second)
 			}
@@ -151,6 +208,10 @@ func TestBlockPoolBasic(t *testing.T) {
 	// Pull from channels
 	for {
 		select {
+		case <-deadline:
+			t.Fatal("timed out waiting for block pool progress")
+		case err := <-replyErrors:
+			require.NoError(t, err)
 		case err := <-errorsCh:
 			t.Error(err)
 		case request := <-requestsCh:
@@ -159,7 +220,7 @@ func TestBlockPoolBasic(t *testing.T) {
 				return // Done!
 			}
 
-			peers[request.PeerID].inputChan <- inputData{t, pool, request}
+			peers[request.PeerID].queueInput(t, inputData{pool, request}, deadline)
 		}
 	}
 }
@@ -172,7 +233,7 @@ func TestBlockPoolTimeout(t *testing.T) {
 		requestsCh = make(chan BlockRequest)
 	)
 
-	pool := NewBlockPool(start, requestsCh, errorsCh)
+	pool := NewBlockPool(start, requestsCh, errorsCh, 1*time.Second)
 	pool.SetLogger(log.TestingLogger())
 	err := pool.Start()
 	if err != nil {
@@ -204,7 +265,7 @@ func TestBlockPoolTimeout(t *testing.T) {
 			}
 			first, second, _ := pool.PeekTwoBlocks()
 			if first != nil && second != nil {
-				pool.PopRequest()
+				pool.PopRequest(first.Time)
 			} else {
 				time.Sleep(1 * time.Second)
 			}
@@ -288,7 +349,7 @@ func TestBlockPoolRemovePeer(t *testing.T) {
 	requestsCh := make(chan BlockRequest)
 	errorsCh := make(chan peerError)
 
-	pool := NewBlockPool(1, requestsCh, errorsCh)
+	pool := NewBlockPool(1, requestsCh, errorsCh, 1*time.Second)
 	pool.SetLogger(log.TestingLogger())
 	err := pool.Start()
 	require.NoError(t, err)
@@ -342,10 +403,10 @@ func TestBlockPoolMaliciousNode(t *testing.T) {
 		p2p.ID("bad"):   &testPeer{p2p.ID("bad"), 1, InitialHeight + MaliciousLie, make(chan inputData), true},
 		p2p.ID("good1"): &testPeer{p2p.ID("good1"), 1, InitialHeight, make(chan inputData), false},
 	}
-	errorsCh := make(chan peerError)
+	errorsCh := make(chan peerError, len(peers)*(maxPendingRequestsPerPeer+1))
 	requestsCh := make(chan BlockRequest)
 
-	pool := NewBlockPool(1, requestsCh, errorsCh)
+	pool := NewBlockPool(1, requestsCh, errorsCh, 1*time.Second)
 	pool.SetLogger(log.TestingLogger())
 
 	err := pool.Start()
@@ -359,8 +420,8 @@ func TestBlockPoolMaliciousNode(t *testing.T) {
 		}
 	})
 
-	peers.start()
-	t.Cleanup(func() { peers.stop() })
+	replyErrors := peers.start(t)
+	deadline := time.After(MaliciousTestMaximumLength)
 
 	// Simulate blocks created on each peer regularly and update pool max height.
 	go func() {
@@ -399,7 +460,7 @@ func TestBlockPoolMaliciousNode(t *testing.T) {
 						// Second block is fake
 						pool.RemovePeerAndRedoAllPeerRequests(second.Height)
 					} else {
-						pool.PopRequest()
+						pool.PopRequest(first.Time)
 					}
 				}
 			}
@@ -410,16 +471,19 @@ func TestBlockPoolMaliciousNode(t *testing.T) {
 	t.Cleanup(func() { testTicker.Stop() })
 
 	bannedOnce := false // true when the malicious peer was banned at least once
-	startTime := time.Now()
 
 	// Pull from channels
 	for {
 		select {
+		case <-deadline:
+			t.Fatal("timed out waiting for block pool progress")
+		case err := <-replyErrors:
+			require.NoError(t, err)
 		case err := <-errorsCh:
 			t.Error(err)
 		case request := <-requestsCh:
 			// Process request
-			peers[request.PeerID].inputChan <- inputData{t, pool, request}
+			peers[request.PeerID].queueInput(t, inputData{pool, request}, deadline)
 		case <-testTicker.C:
 			banned := pool.IsPeerBanned("bad")
 			bannedOnce = bannedOnce || banned // Keep bannedOnce true, even if the malicious peer gets unbanned
@@ -431,8 +495,6 @@ func TestBlockPoolMaliciousNode(t *testing.T) {
 			}
 			// Failure: the pool caught up without banning the bad peer at least once
 			require.False(t, caughtUp, "Network caught up without banning the malicious peer at least once.")
-			// Failure: the network could not catch up in the allotted time
-			require.True(t, time.Since(startTime) < MaliciousTestMaximumLength, "Network ran too long, stopping test.")
 		}
 	}
 }
@@ -453,10 +515,10 @@ func TestBlockPoolMaliciousNodeMaxInt64(t *testing.T) {
 		p2p.ID("bad"):   &testPeer{p2p.ID("bad"), 1, math.MaxInt64, make(chan inputData), true},
 		p2p.ID("good1"): &testPeer{p2p.ID("good1"), 1, initialHeight, make(chan inputData), false},
 	}
-	errorsCh := make(chan peerError, 3)
+	errorsCh := make(chan peerError, len(peers)*(maxPendingRequestsPerPeer+1))
 	requestsCh := make(chan BlockRequest)
 
-	pool := NewBlockPool(1, requestsCh, errorsCh)
+	pool := NewBlockPool(1, requestsCh, errorsCh, 1*time.Second)
 	pool.SetLogger(log.TestingLogger())
 
 	err := pool.Start()
@@ -470,8 +532,8 @@ func TestBlockPoolMaliciousNodeMaxInt64(t *testing.T) {
 		}
 	})
 
-	peers.start()
-	t.Cleanup(func() { peers.stop() })
+	replyErrors := peers.start(t)
+	deadline := time.After(MaliciousTestMaximumLength)
 
 	// Simulate blocks created on each peer regularly and update pool max height.
 	go func() {
@@ -514,7 +576,7 @@ func TestBlockPoolMaliciousNodeMaxInt64(t *testing.T) {
 						// Second block is fake
 						pool.RemovePeerAndRedoAllPeerRequests(second.Height)
 					} else {
-						pool.PopRequest()
+						pool.PopRequest(first.Time)
 					}
 				}
 			}
@@ -525,11 +587,14 @@ func TestBlockPoolMaliciousNodeMaxInt64(t *testing.T) {
 	t.Cleanup(func() { testTicker.Stop() })
 
 	bannedOnce := false // true when the malicious peer was banned at least once
-	startTime := time.Now()
 
 	// Pull from channels
 	for {
 		select {
+		case <-deadline:
+			t.Fatal("timed out waiting for block pool progress")
+		case err := <-replyErrors:
+			require.NoError(t, err)
 		case err := <-errorsCh:
 			if err.peerID == "bad" { // ignore errors from the malicious peer
 				t.Log(err)
@@ -538,7 +603,7 @@ func TestBlockPoolMaliciousNodeMaxInt64(t *testing.T) {
 			}
 		case request := <-requestsCh:
 			// Process request
-			peers[request.PeerID].inputChan <- inputData{t, pool, request}
+			peers[request.PeerID].queueInput(t, inputData{pool, request}, deadline)
 		case <-testTicker.C:
 			banned := pool.IsPeerBanned("bad")
 			bannedOnce = bannedOnce || banned // Keep bannedOnce true, even if the malicious peer gets unbanned
@@ -550,8 +615,6 @@ func TestBlockPoolMaliciousNodeMaxInt64(t *testing.T) {
 			}
 			// Failure: the pool caught up without banning the bad peer at least once
 			require.False(t, caughtUp, "Network caught up without banning the malicious peer at least once.")
-			// Failure: the network could not catch up in the allotted time
-			require.True(t, time.Since(startTime) < MaliciousTestMaximumLength, "Network ran too long, stopping test.")
 		}
 	}
 }
@@ -562,7 +625,7 @@ func TestBlockPoolBansPeerWithBaseGreaterThanHeight(t *testing.T) {
 	requestsCh := make(chan BlockRequest, 10)
 	errorsCh := make(chan peerError, 10)
 
-	pool := NewBlockPool(1, requestsCh, errorsCh)
+	pool := NewBlockPool(1, requestsCh, errorsCh, 1*time.Second)
 	pool.SetLogger(log.TestingLogger())
 
 	badID := p2p.ID("bad")
@@ -572,45 +635,160 @@ func TestBlockPoolBansPeerWithBaseGreaterThanHeight(t *testing.T) {
 	require.EqualValues(t, 0, pool.MaxPeerHeight(), "banned peer must not raise maxPeerHeight")
 }
 
-// TestBlockPoolMaxPeerHeightRefreshesOnPopRequest covers:
-//  1. A peer whose base is ahead of pool.height must not contribute to maxPeerHeight
-//  2. When pool.height advances past a pruned peer's base, maxPeerHeight is re-evaluated.
-func TestBlockPoolMaxPeerHeightRefreshesOnPopRequest(t *testing.T) {
+func TestBlockPoolFollowsAdjacentPeerRanges(t *testing.T) {
+	pool := NewBlockPool(10, nil, nil, time.Second)
+	pool.startTime = time.Now()
+
+	pool.SetPeerRange("old", 1, 10)
+	pool.SetPeerRange("recent", 12, 20)
+	require.EqualValues(t, 10, pool.MaxPeerHeight())
+	require.True(t, pool.IsCaughtUp(), "a gap leaves no successor for block 10")
+
+	pool.SetPeerRange("bridge", 11, 11)
+	require.EqualValues(t, 20, pool.MaxPeerHeight())
+	require.False(t, pool.IsCaughtUp())
+
+	pool.RemovePeer("bridge")
+	require.EqualValues(t, 10, pool.MaxPeerHeight())
+	require.True(t, pool.IsCaughtUp())
+
+	pool.SetPeerRange("successor", 11, 11)
+	pool.RemovePeer("recent")
+	require.EqualValues(t, 11, pool.MaxPeerHeight())
+	require.False(t, pool.IsCaughtUp(), "block 10 still has a successor")
+
+	pool.requesters[10] = newBPRequester(pool, 10)
+	pool.PopRequest(time.Now())
+	require.True(t, pool.IsCaughtUp(), "block 11 has no successor")
+}
+
+func TestBlockPoolWaitsForFallbackWithOnlyPrunedPeers(t *testing.T) {
+	const noBlockTimeout = time.Second
+	pool := NewBlockPool(10, nil, nil, noBlockTimeout)
+	pool.startTime = time.Now()
+
+	pool.SetPeerRange("pruned", 20, 30)
+	pool.SetPeerRange("recent", 25, 35)
+	require.Zero(t, pool.MaxPeerHeight())
+	require.False(t, pool.IsCaughtUp(), "handoff must wait for the fallback")
+
+	pool.startTime = time.Now().Add(-(peerConnWait + noBlockTimeout))
+	require.True(t, pool.IsCaughtUp(), "the fallback timeout has elapsed")
+}
+
+func TestBlockPoolHandsOffAtGenesisWithHeightZeroPeer(t *testing.T) {
+	pool := NewBlockPool(1, nil, nil, time.Second)
+	pool.startTime = time.Now()
+
+	pool.SetPeerRange("genesis", 0, 0)
+	require.Zero(t, pool.MaxPeerHeight())
+	require.True(t, pool.IsCaughtUp(), "a fresh network can hand off immediately")
+}
+
+func TestBlockPoolRecordsAppliedBlockAfterRequesterRetry(t *testing.T) {
+	pool := NewBlockPool(10, nil, nil, time.Second)
+	requester := newBPRequester(pool, 10)
+	requester.peerID = "old"
+	pool.requesters[10] = requester
+
+	appliedTime := time.Now().Add(-time.Minute)
+	block := &types.Block{Header: types.Header{Height: 10, Time: appliedTime}}
+	matched, stored := requester.setBlock(block, nil, "old")
+	require.True(t, matched)
+	require.True(t, stored)
+	first, _, _ := pool.PeekTwoBlocks()
+	require.Same(t, block, first)
+
+	// A retry clears the requester's candidate while the reactor holds the block.
+	require.True(t, requester.reset("old"))
+	require.Nil(t, requester.getBlock())
+	pool.PopRequest(first.Time)
+
+	require.EqualValues(t, 11, pool.Height())
+	require.Equal(t, appliedTime, pool.syncTracker.lastBlockHeaderTime)
+	require.False(t, pool.syncTracker.lastBlockWallTime.IsZero())
+}
+
+// TestPeerOnTimeoutDoesNotDeadlockOnSendError is a regression test for
+// bpPeer.onTimeout holding pool.mtx while calling sendError on an unbuffered
+// channel.
+func TestPeerOnTimeoutDoesNotDeadlockOnSendError(t *testing.T) {
 	requestsCh := make(chan BlockRequest, 10)
-	errorsCh := make(chan peerError, 10)
+	errorsCh := make(chan peerError) // unbuffered: keeps onTimeout blocked in sendError
 
-	pool := NewBlockPool(10, requestsCh, errorsCh)
+	pool := NewBlockPool(1, requestsCh, errorsCh, 1*time.Second)
 	pool.SetLogger(log.TestingLogger())
+	require.NoError(t, pool.Start())
+	t.Cleanup(func() { _ = pool.Stop() })
 
-	// Peer A's range covers pool.height, so it contributes to maxPeerHeight.
-	pool.SetPeerRange(p2p.ID("A"), 1, 20)
-	// Peer B is pruned ahead of pool.height and must be excluded until the
-	// pool advances past its base.
-	pool.SetPeerRange(p2p.ID("B"), 15, 100)
-	require.EqualValues(t, 20, pool.MaxPeerHeight(),
-		"peer B is pruned ahead of pool.height and must not contribute yet")
+	pool.SetPeerRange("A", 1, 10)
+	pool.mtx.Lock()
+	peer := pool.peers["A"]
+	pool.mtx.Unlock()
 
-	// Advance pool.height from 10 to 15 via PopRequest. Install a dummy
-	// requester at each height so PopRequest has something to pop; the
-	// requester is never started, so Stop() is a logged no-op.
-	for h := int64(10); h < 15; h++ {
-		pool.mtx.Lock()
-		pool.requesters[h] = newBPRequester(pool, h)
-		pool.mtx.Unlock()
-		pool.PopRequest()
+	go peer.onTimeout()
+	time.Sleep(50 * time.Millisecond)
+
+	heightDone := make(chan struct{})
+	go func() {
+		pool.Height()
+		close(heightDone)
+	}()
+
+	select {
+	case <-heightDone:
+		<-errorsCh
+	case <-time.After(500 * time.Millisecond):
+		<-errorsCh
+		<-heightDone
+		t.Fatal("deadlock: onTimeout held pool.mtx while blocked in sendError")
 	}
+}
 
-	// pool.height is now 15, so B (base=15) becomes eligible and must lift
-	// maxPeerHeight to its advertised height without B re-sending status.
-	require.EqualValues(t, 100, pool.MaxPeerHeight(),
-		"peer B must contribute to maxPeerHeight once pool.height reaches its base")
+// TestAddBlockDoesNotDeadlockOnSendError is a regression test for AddBlock
+// holding pool.mtx while calling sendError on an unbuffered channel.
+func TestAddBlockDoesNotDeadlockOnSendError(t *testing.T) {
+	requestsCh := make(chan BlockRequest, 10)
+	errorsCh := make(chan peerError) // unbuffered: keeps AddBlock blocked in sendError
+
+	pool := NewBlockPool(1, requestsCh, errorsCh, 1*time.Second)
+	pool.SetLogger(log.TestingLogger())
+	require.NoError(t, pool.Start())
+	t.Cleanup(func() { _ = pool.Stop() })
+
+	pool.mtx.Lock()
+	req := newBPRequester(pool, 1)
+	req.peerID = "A"
+	pool.requesters[1] = req
+	pool.mtx.Unlock()
+
+	block := &types.Block{Header: types.Header{Height: 1}, LastCommit: &types.Commit{}}
+
+	// "B" did not request the block; setBlock fails → sendError while holding pool.mtx.
+	go pool.AddBlock("B", block, nil, 123)
+	time.Sleep(50 * time.Millisecond)
+
+	heightDone := make(chan struct{})
+	go func() {
+		pool.Height()
+		close(heightDone)
+	}()
+
+	select {
+	case <-heightDone:
+		<-errorsCh
+	case <-time.After(500 * time.Millisecond):
+		<-errorsCh
+		<-heightDone
+		t.Fatal("deadlock: AddBlock held pool.mtx while blocked in sendError")
+	}
 }
 
 func TestBlockPoolHasPendingRequestFrom(t *testing.T) {
 	requestsCh := make(chan BlockRequest, 10)
 	errorsCh := make(chan peerError, 10)
 
-	pool := NewBlockPool(1, requestsCh, errorsCh)
+	pool := NewBlockPool(1, requestsCh, errorsCh, 1*time.Second)
 	pool.SetLogger(log.TestingLogger())
 
 	const (
@@ -653,4 +831,130 @@ func TestBlockPoolHasPendingRequestFrom(t *testing.T) {
 
 	require.False(t, pool.HasPendingRequestFrom(primary))
 	require.False(t, pool.HasPendingRequestFrom(secondary))
+}
+
+// TestBlockPoolTwoInflatedHeightPeersStaggered verifies that two faulty peers reporting
+// inflated heights and reconnecting after timeout cannot stall blocksync indefinitely.
+//
+// Stall scenario (affects the old maxPeerHeight-only IsCaughtUp):
+//   - Two faulty peers report Height=MaxInt64, staggered so at least one is always in the pool
+//   - maxPeerHeight stays at MaxInt64 forever → IsCaughtUp() never returns true
+//   - Node is permanently stuck in blocksync
+//
+// Defense (pure timeout-based IsCaughtUp):
+//   - After syncing past the honest peer's tip, no more blocks arrive
+//   - lastBlockTime stops updating → timeout fires → escape
+//   - The faulty peers' inflated height claims are irrelevant
+func TestBlockPoolTwoInflatedHeightPeersStaggered(t *testing.T) {
+	const honestHeight = int64(50)
+
+	errorsCh := make(chan peerError, 10)
+	requestsCh := make(chan BlockRequest, 100)
+
+	pool := NewBlockPool(1, requestsCh, errorsCh, 1*time.Second)
+	pool.SetLogger(log.TestingLogger())
+	require.NoError(t, pool.Start())
+	t.Cleanup(func() { _ = pool.Stop() })
+
+	// Set up honest peers at the real chain tip
+	pool.SetPeerRange(p2p.ID("good1"), 1, honestHeight)
+	pool.SetPeerRange(p2p.ID("good2"), 1, honestHeight)
+
+	// Two faulty peers report MaxInt64:
+	//   bad1  — added early, gets assigned to requesters, times out,
+	//           gets removed by removeTimedoutPeers, reconnects every 100ms
+	//   bad2  — added AFTER the requester creation burst (3.5s). The first
+	//           80 requesters (4 peers × 20) are created at 2ms intervals
+	//           after peerConnWait (3s), so by 3.5s all requesters are
+	//           already cycling through bad1 with 30s retryTimer. bad2
+	//           never gets assigned, never has incrPending called, and
+	//           silently keeps maxPeerHeight at MaxInt64 permanently.
+	const reconInterval = 100 * time.Millisecond
+	stopReconn := make(chan struct{})
+	defer close(stopReconn)
+
+	pool.SetPeerRange(p2p.ID("bad1"), 1, math.MaxInt64)
+	go func() {
+		for {
+			select {
+			case <-stopReconn:
+				return
+			case <-time.After(reconInterval):
+				pool.SetPeerRange(p2p.ID("bad1"), 1, math.MaxInt64)
+			}
+		}
+	}()
+	// bad2: silent guardian, added after requester burst
+	go func() {
+		select {
+		case <-stopReconn:
+			return
+		case <-time.After(3500 * time.Millisecond):
+		}
+		pool.SetPeerRange(p2p.ID("bad2"), 1, math.MaxInt64)
+		for {
+			select {
+			case <-stopReconn:
+				return
+			case <-time.After(reconInterval):
+				pool.SetPeerRange(p2p.ID("bad2"), 1, math.MaxInt64)
+			}
+		}
+	}()
+
+	// Simulate block sync up to the honest peer's tip
+	for h := int64(1); h <= honestHeight; h++ {
+		pool.mtx.Lock()
+		r := newBPRequester(pool, h)
+		pool.requesters[h] = r
+		r.setBlock(
+			&types.Block{Header: types.Header{Height: h, Time: time.Now()}},
+			nil,
+			r.peerID,
+		)
+		pool.mtx.Unlock()
+		pool.PopRequest(time.Now())
+	}
+
+	require.EqualValues(t, honestHeight+1, pool.Height(),
+		"pool height advanced past honest peers")
+
+	// Drain requestsCh: the faulty peers never respond to requests,
+	// forcing requesters to wait for the 30s retryTimer.
+	go func() {
+		for {
+			if !pool.IsRunning() {
+				return
+			}
+			select {
+			case <-requestsCh:
+			case <-pool.Quit():
+				return
+			}
+		}
+	}()
+
+	// Core assertion: IsCaughtUp() must eventually return true.
+	// With the original maxPeerHeight-only check, this assertion
+	// FAILS because pool.height (51) >= MaxInt64-1 is never true.
+	// With the timeout-based fix, IsCaughtUp() returns true after
+	// noBlockTimeout (1s in tests) elapses without any new blocks.
+	//
+	// This is a negative test: it fails against the original code
+	// and passes against the fixed code.
+	t.Logf("Waiting for IsCaughtUp() to return true (maxPeerHeight=%d, height=%d)",
+		pool.MaxPeerHeight(), pool.Height())
+	require.Eventually(t, func() bool {
+		return pool.IsCaughtUp()
+	}, 10*time.Second, 50*time.Millisecond,
+		"IsCaughtUp() never returned true — node would be permanently stuck in blocksync. "+
+			"This is EXPECTED for the original maxPeerHeight-only check (the stall). "+
+			"With the timeout-based fix, IsCaughtUp() returns true after noBlockTimeout.")
+
+	pool.mtx.Lock()
+	numPeers := len(pool.peers)
+	pool.mtx.Unlock()
+	t.Logf("IsCaughtUp() became true (height=%d, maxPeerHeight=%d, peers=%d) — "+
+		"node would escape blocksync despite the faulty peers",
+		pool.Height(), pool.MaxPeerHeight(), numPeers)
 }
