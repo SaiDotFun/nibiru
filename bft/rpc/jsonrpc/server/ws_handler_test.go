@@ -93,6 +93,9 @@ func TestWebsocketCompressionOffers(t *testing.T) {
 		accepts bool
 	}{
 		{name: "browser offer", offers: []string{"permessage-deflate; client_max_window_bits"}, accepts: true},
+		{name: "quoted client window", offers: []string{`permessage-deflate; client_max_window_bits="12"`}, accepts: true},
+		{name: "escaped client window", offers: []string{`permessage-deflate; client_max_window_bits="\1\2"`}, accepts: true},
+		{name: "escaped client window out of range", offers: []string{`permessage-deflate; client_max_window_bits="\1\6"`}},
 		{name: "server window required", offers: []string{"permessage-deflate; server_max_window_bits=10"}},
 		{name: "compatible alternative", offers: []string{`permessage-deflate; server_max_window_bits=10, permessage-deflate; client_max_window_bits="12"`}, accepts: true},
 		{name: "compatible second header", offers: []string{"permessage-deflate; server_max_window_bits=10", "permessage-deflate"}, accepts: true},

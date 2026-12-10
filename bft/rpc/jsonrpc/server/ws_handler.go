@@ -156,11 +156,7 @@ func acceptsDeflateParams(offer string) bool {
 			if !hasValue {
 				continue
 			}
-			value = strings.TrimSpace(value)
-			if len(value) >= 2 && value[0] == '"' && value[len(value)-1] == '"' {
-				value = value[1 : len(value)-1]
-			}
-			switch value {
+			switch unquoteWSParameter(strings.TrimSpace(value)) {
 			case "8", "9", "10", "11", "12", "13", "14", "15":
 			default:
 				return false
@@ -170,6 +166,29 @@ func acceptsDeflateParams(offer string) bool {
 		}
 	}
 	return true
+}
+
+func unquoteWSParameter(value string) string {
+	if len(value) < 2 || value[0] != '"' || value[len(value)-1] != '"' {
+		return value
+	}
+	value = value[1 : len(value)-1]
+	if !strings.ContainsRune(value, '\\') {
+		return value
+	}
+
+	// A quoted-pair contributes the byte after the backslash.
+	var decoded strings.Builder
+	for i := 0; i < len(value); i++ {
+		if value[i] == '\\' {
+			i++
+			if i == len(value) {
+				return ""
+			}
+		}
+		decoded.WriteByte(value[i])
+	}
+	return decoded.String()
 }
 
 // WebSocket connection
