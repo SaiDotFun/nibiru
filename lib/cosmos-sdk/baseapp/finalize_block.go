@@ -27,8 +27,11 @@ func (s abciServer) Info(_ context.Context, req *abci.RequestInfo) (*abci.Respon
 	return &response, nil
 }
 
-func (s abciServer) Query(_ context.Context, req *abci.RequestQuery) (*abci.ResponseQuery, error) {
-	response := s.BaseApp.Query(*req)
+func (s abciServer) Query(ctx context.Context, req *abci.RequestQuery) (*abci.ResponseQuery, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	response := s.query(ctx, *req)
 	return &response, nil
 }
 
