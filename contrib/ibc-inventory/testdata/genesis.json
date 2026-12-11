@@ -1,0 +1,54 @@
+{
+  "chain_id": "nibiru-fixture-1",
+  "initial_height": "124",
+  "app_state": {
+    "transfer": {
+      "port_id": "transfer",
+      "denom_traces": [
+        {"path": "transfer/channel-2", "base_denom": "uatom"},
+        {"path": "transfer/channel-10/transfer/channel-5", "base_denom": "gamm/pool/1"}
+      ]
+    },
+    "ibc": {
+      "channel_genesis": {
+        "channels": [
+          {"port_id": "wasm.test", "channel_id": "channel-3", "state": "STATE_OPEN"},
+          {"port_id": "transfer", "channel_id": "channel-2", "state": "STATE_CLOSED"},
+          {"port_id": "transfer", "channel_id": "channel-10", "state": "STATE_OPEN"}
+        ],
+        "commitments": [
+          {"port_id": "transfer", "channel_id": "channel-2", "sequence": "10", "data": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="},
+          {"port_id": "wasm.test", "channel_id": "channel-3", "sequence": "1", "data": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAI="},
+          {"port_id": "transfer", "channel_id": "channel-2", "sequence": "2", "data": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE="}
+        ],
+        "acknowledgements": [
+          {"port_id": "transfer", "channel_id": "channel-2", "sequence": "4", "data": "AA=="}
+        ],
+        "receipts": [
+          {"port_id": "transfer", "channel_id": "channel-2", "sequence": "5", "data": "AQ=="}
+        ]
+      }
+    },
+    "bank": {
+      "balances": [
+        {
+          "address": "nibi12k2pyuylm9t7ugdvz67h9pg4gmmvhn5vgrptc8",
+          "coins": [
+            {"denom": "unibi", "amount": "42"},
+            {"denom": "ibc/9117A26BA81E29FA4F78F57DC2BD90CD3D26848101BA880445F119B22A1E254E", "amount": "7"}
+          ]
+        },
+        {
+          "address": "nibi1krtrt5dvhnw5j46ljgah7q5f9pm3vvak5x90ms",
+          "coins": [
+            {"denom": "ibc/9117A26BA81E29FA4F78F57DC2BD90CD3D26848101BA880445F119B22A1E254E", "amount": "9007199254740986"}
+          ]
+        }
+      ],
+      "supply": [
+        {"denom": "unibi", "amount": "42"},
+        {"denom": "ibc/9117A26BA81E29FA4F78F57DC2BD90CD3D26848101BA880445F119B22A1E254E", "amount": "9007199254740993"}
+      ]
+    }
+  }
+}
