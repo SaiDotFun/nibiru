@@ -12,13 +12,15 @@ import (
 )
 
 // ContractWasmSHA256 is the SHA-256 of the uncompressed x-gov Wasm.
-const ContractWasmSHA256 = "3915af3fb79f0482ae73886b691768bfd1d618e0654507cedecbf2d4b77f542a"
+const ContractWasmSHA256 = "5b4d6896475153dd53a5abf096f6c513bfa49df5709f0873cb7a0a38e49ff7ad"
 
 // ContractWasmSourceRevision identifies the source used to build the artifact.
 const ContractWasmSourceRevision = "a63a70d3aa223d64e2c64e55b1a60e5b9b145fcb"
 
-// Built with Rust 1.86.0, -C link-arg=-s, and Binaryen 116 wasm-opt -Os.
-// Packaged with gzip -9 -n.
+// Built with Rust 1.86.0 for wasm32-unknown-unknown and -C link-arg=-s.
+// The native build uses --remap-path-prefix to map the workspace to /code
+// and its Cargo registry to /usr/local/cargo/registry. Optimized with
+// Binaryen 116 wasm-opt -Os and packaged with gzip -9 -n.
 //
 //go:embed x_gov.wasm.gz
 var contractWasmGz []byte
