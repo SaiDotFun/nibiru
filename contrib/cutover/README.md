@@ -43,3 +43,15 @@ line. The stream contains one header, zero or more entries, then one footer.
 
 Discard the output if export returns an error. Readers should require a
 complete footer, a matching count and digest, and EOF after the footer line.
+
+## Validate the Stream in Rust
+
+Run the Go fixture and pipe its output into the independent Rust reader.
+
+```sh
+set -o pipefail
+go run ./contrib/cutover/cmd/fixture -height 1 | cargo run --locked -q -p cutover-reader -- -
+```
+
+The reader reports the height, number of entries, and verified transport digest.
+Pass height 2 to exercise a different committed snapshot.
