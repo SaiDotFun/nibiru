@@ -72,7 +72,7 @@ const repositoryRoot = join(root, "..", "..");
 const licensePath = join(repositoryRoot, "LICENSE.md");
 const packageRepository = `git+https://github.com/${GITHUB_REPOSITORY}.git`;
 const packageHomepage = "https://nibiru.fi/docs/dev/cli";
-const packageBugsUrl = "https://github.com/NibiruChain/nibiru/issues";
+const packageBugsUrl = `https://github.com/${GITHUB_REPOSITORY}/issues`;
 
 export const runCommand: CommandRunner = async (program, args, cwd) => {
   const child = Bun.spawn([program, ...args], {
@@ -134,9 +134,10 @@ async function mustRun(
 function releaseTagFromUrl(input: string): string | undefined {
   try {
     const url = new URL(input);
-    if (url.hostname !== "github.com") return undefined;
-    const match = /^\/(?:SaiDotFun|NibiruChain)\/nibiru\/releases\/tag\/(.+)$/i.exec(url.pathname);
-    return match ? decodeURIComponent(match[1]) : undefined;
+    const prefix = `/${GITHUB_REPOSITORY}/releases/tag/`;
+    if (url.hostname !== "github.com" || !url.pathname.toLowerCase().startsWith(prefix.toLowerCase())) return undefined;
+    const tag = url.pathname.slice(prefix.length);
+    return tag ? decodeURIComponent(tag) : undefined;
   } catch {
     return undefined;
   }
@@ -502,10 +503,12 @@ async function addPackageLicenses(workspace: string): Promise<void> {
 
 async function verifyPackageDocuments(directory: string, manifest: Record<string, unknown>): Promise<void> {
   if (manifest.license !== "BSD-2-Clause") throw new Error(`${directory} package license is invalid`);
-  const repository = manifest.repository as { url?: string } | undefined;
-  if (repository?.url !== packageRepository || manifest.homepage !== packageHomepage) {
-    throw new Error(`${directory} package repository metadata is invalid`);
+  const repository = manifest.repository as { url?: string; directory?: string } | undefined;
+  const packageDirectory = `x/clidist/packages/${basename(directory)}`;
+  if (repository?.url !== packageRepository || repository.directory !== packageDirectory) {
+    throw new Error(`${directory} must declare repository.url ${packageRepository} and repository.directory ${packageDirectory}`);
   }
+  if (manifest.homepage !== packageHomepage) throw new Error(`${directory} package homepage is invalid`);
   const bugs = manifest.bugs as { url?: string } | undefined;
   if (bugs?.url !== packageBugsUrl) throw new Error(`${directory} package issue tracker is invalid`);
   await access(join(directory, "README.md"), constants.R_OK);
