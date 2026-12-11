@@ -10,8 +10,7 @@ import (
 
 // TODO: Break into several smaller functions for clarity
 
-// Tally iterates over the votes and updates the tally of a proposal based on the voting power of the
-// voters
+// Tally calculates a proposal's tally and outcome without modifying state.
 func (keeper Keeper) Tally(ctx sdk.Context, proposal v1.Proposal) (passes bool, burnDeposits bool, tallyResults v1.TallyResult) {
 	results := make(map[v1.VoteOption]sdk.Dec)
 	results[v1.OptionYes] = sdkmath.LegacyZeroDec()
@@ -69,7 +68,6 @@ func (keeper Keeper) Tally(ctx sdk.Context, proposal v1.Proposal) (passes bool, 
 			return false
 		})
 
-		keeper.deleteVote(ctx, vote.ProposalId, voter)
 		return false
 	})
 

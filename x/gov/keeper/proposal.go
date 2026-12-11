@@ -177,7 +177,7 @@ func (keeper Keeper) FailVotingProposal(ctx sdk.Context, proposal v1.Proposal, e
 	}
 	keeper.SetProposal(ctx, proposal)
 	keeper.RefundAndDeleteDeposits(ctx, proposal.Id)
-	keeper.deleteVotes(ctx, proposal.Id)
+	keeper.DeleteVotes(ctx, proposal.Id)
 	keeper.RemoveFromActiveProposalQueue(ctx, proposal.Id, endTime)
 }
 
