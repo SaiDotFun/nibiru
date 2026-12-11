@@ -2,8 +2,10 @@ package app_test
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -25,6 +27,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/wasmvm"
 	"github.com/NibiruChain/nibiru/v2/lib/wasmvm/wvm"
 	"github.com/NibiruChain/nibiru/v2/x/epochs"
+	"github.com/NibiruChain/nibiru/v2/x/gov"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
 	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
 	wasmtestdata "github.com/NibiruChain/nibiru/v2/x/wasm/testdata"
@@ -183,11 +186,9 @@ func (e govReplyFailureEngine) Reply(
 	return res, used, err
 }
 
-func testWasmGovScenarios(t *testing.T, code []byte, wrap func(
-	wasmkeeper.Messenger, wasmext.MessageRouter, func(sdk.Context) sdk.AccAddress,
-	func(sdk.Context, sdk.AccAddress, []byte) []byte,
-) wasmkeeper.Messenger) {
-	t.Helper()
+func TestWasmGovScenarios(t *testing.T) {
+	code := gov.ContractWasm()
+	require.Equal(t, gov.ContractWasmSHA256, fmt.Sprintf("%x", sha256.Sum256(code)))
 	for _, tc := range []struct {
 		name       string
 		status     string
@@ -229,7 +230,7 @@ func testWasmGovScenarios(t *testing.T, code []byte, wrap func(
 					}
 				})
 				normal := wasmext.WasmMessageHandler(chain.WasmMsgHandlerArgs)
-				messenger := wrap(normal, router, func(sdk.Context) sdk.AccAddress { return contract },
+				messenger := wasmext.WrapGovExecution(normal, router, func(sdk.Context) sdk.AccAddress { return contract },
 					func(ctx sdk.Context, address sdk.AccAddress, key []byte) []byte {
 						return chain.WasmKeeper.QueryRaw(ctx, address, key)
 					})
