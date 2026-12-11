@@ -438,14 +438,38 @@ func TestProposalPassedEndblocker(t *testing.T) {
 	deposits := initialModuleAccCoins.Add(proposal.TotalDeposit...).Add(proposalCoins...)
 	require.True(t, moduleAccCoins.IsEqual(deposits))
 
-	err = suite.GovKeeper.AddVote(ctx, proposal.Id, addrs[0], v1.NewNonSplitVoteOption(v1.OptionYes), "")
+	err = suite.GovKeeper.AddVote(ctx, proposal.Id, addrs[0], v1.WeightedVoteOptions{
+		{Option: v1.OptionYes, Weight: "0.8"},
+		{Option: v1.OptionNo, Weight: "0.2"},
+	}, "")
 	require.NoError(t, err)
+	err = suite.GovKeeper.AddVote(ctx, proposal.Id, addrs[1], v1.NewNonSplitVoteOption(v1.OptionNo), "")
+	require.NoError(t, err)
+
+	votes := suite.GovKeeper.GetVotes(ctx, proposal.Id)
+	require.Len(t, votes, 2)
+	live, err := suite.GovKeeper.TallyResult(sdk.WrapSDKContext(ctx), &v1.QueryTallyResultRequest{ProposalId: proposal.Id})
+	require.NoError(t, err)
+	require.Equal(t, votes, suite.GovKeeper.GetVotes(ctx, proposal.Id))
+	expectedTally := v1.NewTallyResult(
+		suite.StakingKeeper.TokensFromConsensusPower(ctx, 8),
+		sdkmath.ZeroInt(),
+		suite.StakingKeeper.TokensFromConsensusPower(ctx, 2),
+		sdkmath.ZeroInt(),
+	)
+	require.Equal(t, &expectedTally, live.Tally)
 
 	newHeader := ctx.BlockHeader()
 	newHeader.Time = ctx.BlockHeader().Time.Add(*suite.GovKeeper.GetParams(ctx).MaxDepositPeriod).Add(*suite.GovKeeper.GetParams(ctx).VotingPeriod)
 	ctx = ctx.WithBlockHeader(newHeader)
 
 	gov.EndBlocker(ctx, suite.GovKeeper)
+
+	finalized, found := suite.GovKeeper.GetProposal(ctx, proposal.Id)
+	require.True(t, found)
+	require.Equal(t, v1.StatusPassed, finalized.Status)
+	require.Equal(t, live.Tally, finalized.FinalTallyResult)
+	require.Empty(t, suite.GovKeeper.GetVotes(ctx, proposal.Id))
 
 	macc = suite.GovKeeper.GetGovernanceAccount(ctx)
 	require.NotNil(t, macc)
