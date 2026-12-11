@@ -14,7 +14,7 @@ Here are some production-grade modules that can be used in Cosmos SDK applicatio
 * [Distribution](./distribution/README.md) - Fee distribution, and staking token provision distribution.
 * [Evidence](./evidence/README.md) - Evidence handling for double signing, misbehaviour, etc.
 * [Feegrant](./feegrant/README.md) - Grant fee allowances for executing transactions.
-* [Governance](./gov/README.md) - On-chain proposals and voting.
+* [Governance](../../../x/gov/README.md) - On-chain proposals and voting.
 * [Mint](./mint/README.md) - Creation of new units of staking token.
 * [Params](./params/README.md) - Globally available parameter store.
 * [Slashing](./slashing/README.md) - Validator punishment mechanisms.

@@ -33,9 +33,9 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/genutil/client/cli"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov"
-	govtestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/client/testutil"
-	govtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1beta1"
+	"github.com/NibiruChain/nibiru/v2/x/gov"
+	govtestutil "github.com/NibiruChain/nibiru/v2/x/gov/client/testutil"
+	govtypes "github.com/NibiruChain/nibiru/v2/x/gov/types/v1beta1"
 )
 
 type CLITestSuite struct {

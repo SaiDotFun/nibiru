@@ -10,9 +10,9 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/tx"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/version"
-	govv1beta1 "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1beta1"
 	paramscutils "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params/client/utils"
 	paramproposal "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params/types/proposal"
+	govv1beta1 "github.com/NibiruChain/nibiru/v2/x/gov/types/v1beta1"
 )
 
 // NewSubmitParamChangeProposalTxCmd returns a CLI command handler for creating

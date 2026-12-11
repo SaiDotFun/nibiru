@@ -18,7 +18,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keyring"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	authtx "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/tx"
-	v1 "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1"
+	v1 "github.com/NibiruChain/nibiru/v2/x/gov/types/v1"
 
 	"github.com/NibiruChain/nibiru/v2/x/wasm/testdata"
 	wasmtestutil "github.com/NibiruChain/nibiru/v2/x/wasm/testutil"

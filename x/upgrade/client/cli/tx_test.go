@@ -21,9 +21,9 @@ import (
 	clitestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/cli"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	testutilmod "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module/testutil"
-	govtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1beta1"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/plan"
 	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
+	govtypes "github.com/NibiruChain/nibiru/v2/x/gov/types/v1beta1"
 	"github.com/NibiruChain/nibiru/v2/x/upgrade"
 	upgradecli "github.com/NibiruChain/nibiru/v2/x/upgrade/client/cli"
 )

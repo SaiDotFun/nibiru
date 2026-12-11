@@ -19,7 +19,7 @@ import (
 	txsigning "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/tx/signing"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/signing"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov"
+	"github.com/NibiruChain/nibiru/v2/x/gov"
 )
 
 // testPubKey is a dummy implementation of PubKey used for testing.
