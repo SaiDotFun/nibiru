@@ -1,4 +1,4 @@
-package inventory_test
+package main
 
 import (
 	"bytes"
@@ -9,14 +9,12 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-
-	inventory "github.com/NibiruChain/nibiru/v2/contrib/ibc-inventory"
 )
 
 func TestReadGenesis(t *testing.T) {
 	fixture, err := os.ReadFile("testdata/genesis.json")
 	require.NoError(t, err)
-	report, err := inventory.ReadGenesis(bytes.NewReader(fixture), 123)
+	report, err := ReadGenesis(bytes.NewReader(fixture), 123)
 	require.NoError(t, err)
 	require.Equal(t, "nibiru-fixture-1", report.ChainID)
 	require.EqualValues(t, 123, report.Height)
@@ -47,9 +45,9 @@ func TestReadGenesis(t *testing.T) {
 	require.Equal(t, "unibi", funded.Balances[1].Denom)
 	require.Equal(t, "42", funded.Balances[1].Amount.String())
 
-	transfer := inventory.ChannelKey{PortID: "transfer", ChannelID: "channel-2"}
-	wasm := inventory.ChannelKey{PortID: "wasm.test", ChannelID: "channel-3"}
-	require.Equal(t, []inventory.PacketCommitment{
+	transfer := ChannelKey{PortID: "transfer", ChannelID: "channel-2"}
+	wasm := ChannelKey{PortID: "wasm.test", ChannelID: "channel-3"}
+	require.Equal(t, []PacketCommitment{
 		{ChannelKey: transfer, Sequence: 2, CommitmentHex: strings.Repeat("0", 62) + "01"},
 		{ChannelKey: transfer, Sequence: 10, CommitmentHex: strings.Repeat("0", 64)},
 		{ChannelKey: wasm, Sequence: 1, CommitmentHex: strings.Repeat("0", 62) + "02"},
@@ -61,7 +59,7 @@ func TestReadGenesis(t *testing.T) {
 	reverseArrays(shuffled)
 	reordered, err := json.Marshal(shuffled)
 	require.NoError(t, err)
-	again, err := inventory.ReadGenesis(bytes.NewReader(reordered), 123)
+	again, err := ReadGenesis(bytes.NewReader(reordered), 123)
 	require.NoError(t, err)
 	firstJSON, err := json.Marshal(report)
 	require.NoError(t, err)
@@ -92,7 +90,7 @@ func TestReadGenesisMissingAndEmpty(t *testing.T) {
 			"bank":{"balances":[]}
 		}
 	}`
-	report, err := inventory.ReadGenesis(strings.NewReader(empty), 1)
+	report, err := ReadGenesis(strings.NewReader(empty), 1)
 	require.NoError(t, err)
 	output, err := json.Marshal(report)
 	require.NoError(t, err)
@@ -100,7 +98,7 @@ func TestReadGenesisMissingAndEmpty(t *testing.T) {
 
 	export := strings.Replace(empty, `"denom_traces":[]`,
 		`"denom_traces":[{"path":"transfer/channel-2","base_denom":"uatom"}]`, 1)
-	report, err = inventory.ReadGenesis(strings.NewReader(export), 1)
+	report, err = ReadGenesis(strings.NewReader(export), 1)
 	require.NoError(t, err)
 	require.Nil(t, report.DenomTraces[0].BankSupply)
 
@@ -121,7 +119,7 @@ func TestReadGenesisMissingAndEmpty(t *testing.T) {
 		{"missing coin amount", strings.Replace(empty, `"balances":[]`, `"balances":[],"supply":[{"denom":"unibi"}]`, 1), "missing amount", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := inventory.ReadGenesis(strings.NewReader(tc.input), tc.height)
+			_, err := ReadGenesis(strings.NewReader(tc.input), tc.height)
 			require.ErrorContains(t, err, tc.want)
 		})
 	}
@@ -143,7 +141,7 @@ func TestReadGenesisInvalidEntries(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			input := strings.Replace(string(fixture), tc.original, tc.replacement, 1)
 			require.NotEqual(t, string(fixture), input)
-			_, err := inventory.ReadGenesis(strings.NewReader(input), 123)
+			_, err := ReadGenesis(strings.NewReader(input), 123)
 			require.ErrorContains(t, err, tc.want)
 		})
 	}

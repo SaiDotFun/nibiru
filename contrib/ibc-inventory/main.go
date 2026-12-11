@@ -5,8 +5,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-
-	inventory "github.com/NibiruChain/nibiru/v2/contrib/ibc-inventory"
 )
 
 func main() {
@@ -23,7 +21,7 @@ func main() {
 }
 
 func run(height int64) error {
-	report, err := inventory.ReadGenesis(os.Stdin, height)
+	report, err := ReadGenesis(os.Stdin, height)
 	if err != nil {
 		return err
 	}

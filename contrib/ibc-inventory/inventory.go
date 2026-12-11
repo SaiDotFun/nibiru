@@ -1,5 +1,5 @@
-// Package inventory reports local IBC state from a height-pinned Nibiru genesis export.
-package inventory
+// Package main runs a standalone IBC inventory against a height-pinned Nibiru genesis export.
+package main
 
 import (
 	"cmp"

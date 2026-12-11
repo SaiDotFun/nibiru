@@ -1,10 +1,13 @@
 # IBC Retirement Inventory
 
+This standalone command checks local IBC exposure before retirement. It runs
+from the repository with `go run` and is separate from the `nibid` binary.
+
 Run the inventory from the repository root against a saved Nibiru genesis
 export at a known committed block height. For the synthetic fixture at block 123:
 
 ```sh
-go run ./contrib/ibc-inventory/cmd/ibc-inventory -height 123 < contrib/ibc-inventory/testdata/genesis.json
+go run ./contrib/ibc-inventory -height 123 < contrib/ibc-inventory/testdata/genesis.json
 ```
 
 A Nibiru export at block H writes `initial_height` as H+1. The tool checks
