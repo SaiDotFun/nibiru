@@ -250,4 +250,4 @@ last processed height with a small overlap. Reuse the live selectors as
 separate historical `events` filters, verify coverage, and deduplicate by
 `height`, `phase`, `txIndex`, and `eventIndex`.
 
-[ADR 112 explains the storage and subscription design](https://github.com/SaiDotFun/nibiru/blob/main/bft/docs/architecture/adr-112-indexed-event-search-and-live-filters.md).
+[ADR 10 explains the storage and subscription design](https://github.com/SaiDotFun/nibiru/blob/main/spec/10-indexed-event-search-and-live-filters.md).

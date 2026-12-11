@@ -24,3 +24,4 @@ is not part of the Nibiru website documentation.
 - [07. Protobuf state breaks](./07-protobuf-state-breaks.md)
 - [08. Contract-owned upgrades](./08-contract-owned-upgrades.md)
 - [09. Event attribute keys and Wasm compatibility](./09-event-attribute-keys.md)
+- [10. Indexed event search and live event filters](./10-indexed-event-search-and-live-filters.md)

@@ -1,12 +1,10 @@
-# ADR 112 Indexed Event Search and Live Event Filters
+# ADR 10. Indexed Event Search and Live Event Filters
 
-## Changelog
+- Status: Accepted and implemented
+- Code scope: Nibiru CLI, BFT JSON-RPC, event and transaction indexes, and the live event bus
+- Source of truth: the [CLI schema](../x/cli/impl/query_search.graphqls), [event store](../bft/state/eventsearch/store.go), and [WebSocket RPC](../bft/rpc/core/events.go)
 
-- 2026-12-11. Record the implemented Nibiru BFT search and subscription design.
-
-## Status
-
-Accepted and implemented. [Indexed search](https://github.com/SaiDotFun/nibiru/pull/2968) · [Event objects](https://github.com/SaiDotFun/nibiru/pull/2974) · [Live filters](https://github.com/SaiDotFun/nibiru/pull/3013)
+Implementation PRs. [Indexed search](https://github.com/SaiDotFun/nibiru/pull/2968) · [Event objects](https://github.com/SaiDotFun/nibiru/pull/2974) · [Live filters](https://github.com/SaiDotFun/nibiru/pull/3013)
 
 ## Context
 
@@ -29,7 +27,7 @@ with optional block ticks.
 Keep BFT JSON-RPC as the node interface. The CLI embeds a GraphQL schema to
 express filters, field selection, and variables locally. The three operations
 map to `tx_search`, `event_search`, and WebSocket `subscribe`. Clients can use
-the corresponding JSON-RPC methods directly. [CLI schema](../../../x/cli/impl/query_search.graphqls) · [RPC reference](../../rpc/openapi/openapi.yaml)
+the corresponding JSON-RPC methods directly. [CLI schema](../x/cli/impl/query_search.graphqls) · [RPC reference](../bft/rpc/openapi/openapi.yaml)
 
 ## Detailed Design
 
@@ -40,7 +38,7 @@ directory. Transaction hashes map to protobuf-encoded transaction results.
 Secondary keys map heights and indexed event attributes to hashes. A
 structured transaction filter can require multiple event groups in a
 transaction. Each group matches a single transaction event and can only
-search attributes marked for indexing. [Transaction KV implementation](../../state/txindex/kv/kv.go) · [Structured transaction filter](../../state/txindex/kv/search_filter.go)
+search attributes marked for indexing. [Transaction KV implementation](../bft/state/txindex/kv/kv.go) · [Structured transaction filter](../bft/state/txindex/kv/search_filter.go)
 
 The historical event index uses its own database, `event_search_v1.db`, under
 the same data directory. The node uses its configured database backend for
@@ -60,7 +58,7 @@ prefers the first exact-value condition, then the event type, then attribute
 presence. With none of those, it scans event records in the selected height
 range. It fetches the event and checks the full filter so all
 conditions apply to that occurrence. The response projects the attributes
-into an object using the first stored value for each key. [Event store](../../state/eventsearch/store.go) · [Search implementation](../../state/eventsearch/search.go) · [Event object projection](../../state/eventsearch/object.go)
+into an object using the first stored value for each key. [Event store](../bft/state/eventsearch/store.go) · [Search implementation](../bft/state/eventsearch/search.go) · [Event object projection](../bft/state/eventsearch/object.go)
 
 ### Indexing and Pagination
 
@@ -70,7 +68,7 @@ A covered height can have zero events. Missing or unreadable results leave
 gaps. The node can still index transaction events from retained results
 without the original block body, in which case the transaction hash is
 unavailable. A node configured to discard ABCI responses does not start this
-index. The historical index can lag the chain head as it catches up. [Node event index lifecycle](../../node/event_search.go)
+index. The historical index can lag the chain head as it catches up. [Node event index lifecycle](../bft/node/event_search.go)
 
 The event reader returns matches in block execution order. Its opaque
 cursor records the last returned position, the first page's upper height,
@@ -91,7 +89,7 @@ One event appears once even if several selectors match. A block tick can
 carry matching block-phase events or an empty array. Transaction events
 arrive in their own matching frames. There is no persisted live cursor or
 replay buffer. Clients use historical search to recover missed data.
-[Live filter](../../state/eventsearch/live.go) · [Subscription RPC](../../rpc/core/events.go)
+[Live filter](../bft/state/eventsearch/live.go) · [Subscription RPC](../bft/rpc/core/events.go)
 
 Raw WebSocket string subscriptions deliver the existing full payload by default.
 They also accept `OR` and parentheses. `AND` binds more tightly than `OR`.
@@ -129,4 +127,4 @@ structured filter, where `any` expresses OR across event selectors.
   the RPC result shape even when the caller selects fewer CLI output fields.
 
 For transaction lookups, event phases, cursor pagination, and live JSONL
-examples, see the [CLI search guide](../../../docs/dev/cli/search.md).
+examples, see the [CLI search guide](../docs/dev/cli/search.md).
