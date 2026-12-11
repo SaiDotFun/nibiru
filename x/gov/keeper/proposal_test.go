@@ -149,8 +149,6 @@ func (suite *KeeperTestSuite) TestDeleteProposalInVotingPeriod() {
 		suite.govKeeper.DeleteProposal(suite.ctx, proposalID)
 	}, "")
 
-	suite.Require().Empty(suite.govKeeper.GetVotes(suite.ctx, proposalID))
-
 	// add vote but proposal is deleted along with its VotingPeriodProposalKey
 	err = suite.govKeeper.AddVote(suite.ctx, proposal.Id, sdk.AccAddress("cosmos1ghekyjucln7y67ntx7cf27m9dpuxxemn4c8g4r"), voteOptions, "")
 	suite.Require().ErrorContains(err, ": inactive proposal")

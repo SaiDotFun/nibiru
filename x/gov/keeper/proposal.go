@@ -198,7 +198,6 @@ func (keeper Keeper) DeleteProposal(ctx sdk.Context, proposalID uint64) {
 		store.Delete(types.VotingPeriodProposalKey(proposalID))
 	}
 
-	keeper.DeleteVotes(ctx, proposalID)
 	store.Delete(types.ProposalKey(proposalID))
 }
 
