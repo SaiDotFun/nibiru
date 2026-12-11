@@ -34,23 +34,9 @@ import (
 	govv1beta1types "github.com/NibiruChain/nibiru/v2/x/gov/types/v1beta1"
 	"github.com/NibiruChain/nibiru/v2/x/upgrade"
 
-	icacontroller "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/apps/27-interchain-accounts/controller"
 	icacontrollerkeeper "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/apps/27-interchain-accounts/controller/keeper"
-	icacontrollertypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/apps/27-interchain-accounts/controller/types"
-	icahost "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/apps/27-interchain-accounts/host"
 	icahostkeeper "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/apps/27-interchain-accounts/host/keeper"
-	icahosttypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/apps/27-interchain-accounts/host/types"
-	ibctransfer "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/apps/transfer"
 	ibctransferkeeper "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/apps/transfer/keeper"
-	ibctransfertypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/apps/transfer/types"
-	ibcclient "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/02-client"
-	ibcclienttypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/02-client/types"
-	porttypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/05-port/types"
-	ibcexported "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/exported"
-	ibckeeper "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/keeper"
-	ibcwasmkeeper "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/light-clients/08-wasm/keeper"
-	ibcwasmtypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/light-clients/08-wasm/types"
-	ibcmock "github.com/NibiruChain/nibiru/v2/lib/ibc-go/testing/mock"
 
 	"github.com/NibiruChain/nibiru/v2/x/wasm"
 	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
@@ -106,15 +92,7 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 	govModuleAddr := authtypes.NewModuleAddress(govtypes.ModuleName).String()
 	initSubspace(app.paramsKeeper)
 
-	app.ScopedIBCKeeper = app.capabilityKeeper.ScopeToModule(ibcexported.ModuleName)
-	app.ScopedICAControllerKeeper = app.capabilityKeeper.ScopeToModule(icacontrollertypes.SubModuleName)
-	app.ScopedICAHostKeeper = app.capabilityKeeper.ScopeToModule(icahosttypes.SubModuleName)
-	app.ScopedTransferKeeper = app.capabilityKeeper.ScopeToModule(ibctransfertypes.ModuleName)
-
-	// NOTE: the IBC mock keeper and application module is used only for testing core IBC. Do
-	// not replicate if you do not need to test core IBC or light clients.
-	_ = app.capabilityKeeper.ScopeToModule(ibcmock.ModuleName)
-
+	app.scopeIBCCapabilities()
 	app.ScopedWasmKeeper = app.capabilityKeeper.ScopeToModule(wasmtypes.ModuleName)
 
 	/* Applications that wish to enforce statically created ScopedKeepers should
@@ -183,57 +161,7 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 	evmKeeper.ConfigureEthCallQueries(gasCap, callTimeout, cast.ToInt(appOpts.Get("json-rpc.eth-call-max-concurrent")))
 	app.EvmKeeper = &evmKeeper
 
-	// ---------------------------------- IBC keepers
-
-	app.IbcKeeper = ibckeeper.NewKeeper(
-		app.appCodec,
-		app.keys[ibcexported.StoreKey],
-		app.getSubspace(ibcexported.ModuleName),
-		app.StakingKeeper,
-		app.UpgradeKeeper,
-		app.ScopedIBCKeeper,
-	)
-
-	app.ibcTransferKeeper = ibctransferkeeper.NewKeeper(
-		app.appCodec,
-		app.keys[ibctransfertypes.StoreKey],
-		/* paramSubspace */ app.getSubspace(ibctransfertypes.ModuleName),
-		/* ibctransfertypes.ICS4Wrapper */ app.IbcKeeper.ChannelKeeper,
-		/* ibctransfertypes.ChannelKeeper */ app.IbcKeeper.ChannelKeeper,
-		/* ibctransfertypes.PortKeeper */ &app.IbcKeeper.PortKeeper,
-		app.AccountKeeper,
-		app.BankKeeper,
-		app.ScopedTransferKeeper,
-	)
-
-	app.icaControllerKeeper = icacontrollerkeeper.NewKeeper(
-		app.appCodec, app.keys[icacontrollertypes.StoreKey],
-		app.getSubspace(icacontrollertypes.SubModuleName),
-		app.IbcKeeper.ChannelKeeper,
-		app.IbcKeeper.ChannelKeeper,
-		&app.IbcKeeper.PortKeeper,
-		app.ScopedICAControllerKeeper,
-		app.MsgServiceRouter(),
-	)
-
-	app.icaHostKeeper = icahostkeeper.NewKeeper(
-		app.appCodec,
-		app.keys[icahosttypes.StoreKey],
-		app.getSubspace(icahosttypes.SubModuleName),
-		app.IbcKeeper.ChannelKeeper,
-		app.IbcKeeper.ChannelKeeper,
-		&app.IbcKeeper.PortKeeper,
-		app.AccountKeeper,
-		app.ScopedICAHostKeeper,
-		app.MsgServiceRouter(),
-	)
-	// ibc-go v7.10+ requires ICA host keeper query router to be set before
-	// service registration.
-	// Note that `WithQueryRouter` on `*icahostkeeper.Keeper` has a pointer
-	// receiver and mutates queryRouter in place (no return value). Calling it on
-	// the embedded value field promotes to &app.icaHostKeeper, so assignment is
-	// unnecessary (and would not compile—the method returns nothing).
-	app.icaHostKeeper.WithQueryRouter(app.GRPCQueryRouter())
+	app.initIBCKeepers()
 
 	wasmDir := filepath.Join(homePath, "data")
 	wasmConfig, err := wasm.ReadWasmConfig(appOpts)
@@ -322,14 +250,7 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 	app.EvmKeeper.SetPrecompileABILimit(app.UpgradeKeeper.MessageValidationActive)
 	app.EvmKeeper.SetLogLimit(app.UpgradeKeeper.MessageValidationActive)
 
-	app.WasmClientKeeper = ibcwasmkeeper.NewKeeperWithVM(
-		app.appCodec,
-		app.keys[ibcwasmtypes.StoreKey],
-		app.IbcKeeper.ClientKeeper,
-		authtypes.NewModuleAddress(govtypes.ModuleName).String(),
-		wasmVM,
-		app.GRPCQueryRouter(),
-	)
+	app.initIBCWasmClientKeeper(wasmVM)
 
 	// DevGas uses WasmKeeper
 	app.DevGasKeeper = devgaskeeper.NewKeeper(
@@ -351,51 +272,14 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 		govModuleAddr,
 	)
 
-	// register the proposal types
-
-	// Mock Module setup for testing IBC and also acts as the interchain accounts authentication module
-	// NOTE: the IBC mock keeper and application module is used only for testing core IBC. Do
-	// not replicate if you do not need to test core IBC or light clients.
-	// mockModule := ibcmock.NewAppModule(&app.ibcKeeper.PortKeeper)
-
-	ibcRouter := porttypes.NewRouter()
-
-	transferStack := ibctransfer.NewIBCModule(app.ibcTransferKeeper)
-
-	// Create Interchain Accounts Stack
-	// SendPacket, since it is originating from the application to core IBC:
-	// icaAuthModuleKeeper.SendTx -> icaController.SendPacket -> channel.SendPacket
-	var icaControllerStack porttypes.IBCModule
-	// integration point for custom authentication modules
-	// see https://medium.com/the-interchain-foundation/ibc-go-v6-changes-to-interchain-accounts-and-how-it-impacts-your-chain-806c185300d7
-	var noAuthzModule porttypes.IBCModule
-	icaControllerStack = icacontroller.NewIBCMiddleware(noAuthzModule, app.icaControllerKeeper)
-
-	icaHostStack := icahost.NewIBCModule(app.icaHostKeeper)
-
-	wasmStack := wasm.NewIBCHandler(
-		app.WasmKeeper,
-		app.IbcKeeper.ChannelKeeper,
-		app.IbcKeeper.ChannelKeeper,
-	)
-
-	// Add transfer stack to IBC Router
-	ibcRouter.
-		AddRoute(icahosttypes.SubModuleName, icaHostStack).
-		AddRoute(icacontrollertypes.SubModuleName, icaControllerStack).
-		AddRoute(ibctransfertypes.ModuleName, transferStack).
-		AddRoute(wasmtypes.ModuleName, wasmStack)
-
-	/* SetRouter finalizes all routes by sealing the router.
-	   No more routes can be added. */
-	app.IbcKeeper.SetRouter(ibcRouter)
+	app.initIBCRouter()
 
 	govRouter := govv1beta1types.NewRouter()
 	govRouter.
 		AddRoute(govtypes.RouterKey, govv1beta1types.ProposalHandler).
 		AddRoute(paramproposal.RouterKey, params.NewParamChangeProposalHandler(app.paramsKeeper)).
-		AddRoute(upgradetypes.RouterKey, upgrade.NewSoftwareUpgradeProposalHandler(app.UpgradeKeeper)).
-		AddRoute(ibcclienttypes.RouterKey, ibcclient.NewClientProposalHandler(app.IbcKeeper.ClientKeeper))
+		AddRoute(upgradetypes.RouterKey, upgrade.NewSoftwareUpgradeProposalHandler(app.UpgradeKeeper))
+	app.registerIBCLegacyProposalRoute(govRouter)
 
 	app.GovKeeper.SetLegacyRouter(govRouter)
 
@@ -429,11 +313,7 @@ func initSubspace(
 	paramsKeeper.Subspace(govtypes.ModuleName)
 	paramsKeeper.Subspace(crisistypes.ModuleName)
 
-	// ibc params keepers
-	paramsKeeper.Subspace(ibctransfertypes.ModuleName)
-	paramsKeeper.Subspace(ibcexported.ModuleName)
-	paramsKeeper.Subspace(icacontrollertypes.SubModuleName)
-	paramsKeeper.Subspace(icahosttypes.SubModuleName)
+	initIBCSubspaces(paramsKeeper)
 	// wasm params keepers
 	paramsKeeper.Subspace(wasmtypes.ModuleName)
 
