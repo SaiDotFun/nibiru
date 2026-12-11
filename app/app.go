@@ -74,7 +74,6 @@ import (
 	ibctransferkeeper "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/apps/transfer/keeper"
 	ibctransfertypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/apps/transfer/types"
 	ibc "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core"
-	ibcclientclient "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/02-client/client"
 	ibcexported "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/exported"
 	ibckeeper "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/keeper"
 	ibctm "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/light-clients/07-tendermint"
@@ -138,12 +137,10 @@ var (
 		capability.AppModuleBasic{},
 		StakingModule{},
 		distr.AppModuleBasic{},
-		NewGovModuleBasic(
+		newGovModuleBasicWithIBC(
 			paramsclient.ProposalHandler,
 			upgradeclient.LegacyProposalHandler,
 			upgradeclient.LegacyCancelProposalHandler,
-			ibcclientclient.UpdateClientProposalHandler,
-			ibcclientclient.UpgradeProposalHandler,
 		),
 		params.AppModuleBasic{},
 		CrisisModule{},
@@ -403,7 +400,7 @@ func newNibiruApp(
 	app.SetCommitWaitSource(app.ConsensusKeeper.CommitWait, app.warmXConsensusCommitWait)
 
 	// register non-depinject modules
-	if err := app.RegisterModules(
+	appModules := []module.AppModule{
 		gov.NewAppModule(app.appCodec, app.GovKeeper, app.AccountKeeper, app.BankKeeper, app.getSubspace(govtypes.ModuleName)),
 		upgrade.NewAppModule(app.UpgradeKeeper),
 
@@ -414,19 +411,16 @@ func newNibiruApp(
 		sudomodule.NewAppModule(app.appCodec, app.SudoKeeper),
 		evmmodule.NewAppModule(app.EvmKeeper, app.AccountKeeper),
 		genmsg.NewAppModule(app.MsgServiceRouter()),
-
-		// ibc
-		ibc.NewAppModule(app.IbcKeeper),
-		ibctransfer.NewAppModule(app.ibcTransferKeeper),
-		ica.NewAppModule(&app.icaControllerKeeper, &app.icaHostKeeper),
-		ibcwasm.NewAppModule(app.WasmClientKeeper),
-
+	}
+	appModules = append(appModules, app.ibcModules()...)
+	appModules = append(appModules,
 		// wasm
 		wasm.NewAppModule(app.appCodec, &app.WasmKeeper, app.StakingKeeper, app.AccountKeeper, app.BankKeeper, app.MsgServiceRouter(), app.getSubspace(wasmtypes.ModuleName)),
 		devgas.NewAppModule(app.DevGasKeeper, app.AccountKeeper),
 		tokenfactory.NewAppModule(app.TokenFactoryKeeper, app.AccountKeeper),
 		consensusmodule.NewAppModule(app.ConsensusKeeper),
-	); err != nil {
+	)
+	if err := app.RegisterModules(appModules...); err != nil {
 		panic(err)
 	}
 
