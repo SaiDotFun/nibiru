@@ -33,6 +33,9 @@ pub enum ContractError {
     #[error("message exceeds 16 KiB")]
     MessageTooLarge,
 
+    #[error("batch exceeds 80 KiB of decoded messages")]
+    BatchTooLarge,
+
     #[error("proposal ID limit reached")]
     ProposalIdOverflow,
 

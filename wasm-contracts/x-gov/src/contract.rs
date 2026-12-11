@@ -20,6 +20,8 @@ pub const SOFTWARE_UPGRADE_TYPE_URL: &str =
     "/cosmos.upgrade.v1beta1.MsgSoftwareUpgrade";
 const MAX_MESSAGES: usize = 8;
 const MAX_MESSAGE_BYTES: usize = 16 * 1024;
+// Base64 and JSON framing must fit the VM's 128 KiB storage-value limit.
+const MAX_BATCH_BYTES: usize = 80 * 1024;
 const DISPATCH_REPLY_ID: u64 = 1;
 const DISPATCH_GAS_LIMIT: u64 = 2_000_000;
 
@@ -87,6 +89,7 @@ fn propose(
     if msgs.is_empty() || msgs.len() > MAX_MESSAGES {
         return Err(ContractError::InvalidBatchSize);
     }
+    let mut batch_bytes = 0;
     for msg in &msgs {
         if msg.type_url != SOFTWARE_UPGRADE_TYPE_URL {
             return Err(ContractError::UnsupportedMessage);
@@ -94,6 +97,10 @@ fn propose(
         if msg.value.len() > MAX_MESSAGE_BYTES {
             return Err(ContractError::MessageTooLarge);
         }
+        batch_bytes += msg.value.len();
+    }
+    if batch_bytes > MAX_BATCH_BYTES {
+        return Err(ContractError::BatchTooLarge);
     }
 
     let proposal_id = LAST_PROPOSAL_ID

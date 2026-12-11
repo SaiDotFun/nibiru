@@ -262,12 +262,40 @@ fn bounds_batch_count_and_decoded_payload_size_and_rejects_other_types() {
         .unwrap_err(),
         ContractError::UnsupportedMessage,
     );
-    propose(vec![max.clone(); 8]).unwrap();
+    let msgs = vec![message(Binary::from(vec![0; 10 * 1024])); 8];
+    propose(msgs.clone()).unwrap();
     pass(&mut deps, 1);
     finalize(&mut deps, DEADLINE, 1).unwrap();
-    let pending: PendingDispatch =
-        from_json(deps.storage.get(PENDING_KEY).unwrap()).unwrap();
-    assert_eq!(pending.msgs, vec![max; 8]);
+    let raw = deps.storage.get(PENDING_KEY).unwrap();
+    assert!(raw.len() <= 128 * 1024);
+    let pending: PendingDispatch = from_json(raw).unwrap();
+    assert_eq!(pending.msgs, msgs);
+}
+
+#[test]
+fn rejects_batch_one_byte_over_aggregate_limit() {
+    let mut deps = setup();
+    let mut msgs = vec![message(Binary::from(vec![0; 16 * 1024])); 5];
+    msgs.push(message(Binary::from(vec![0; 1])));
+    assert_eq!(
+        execute(
+            deps.as_mut(),
+            at(100),
+            mock_info("addr1", &[]),
+            ExecuteMsg::Propose {
+                deadline: DEADLINE,
+                msgs,
+            },
+        )
+        .unwrap_err(),
+        ContractError::BatchTooLarge,
+    );
+    assert!(query(
+        deps.as_ref(),
+        at(100),
+        QueryMsg::Proposal { proposal_id: 1 }
+    )
+    .is_err());
 }
 
 #[test]
