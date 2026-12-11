@@ -6,8 +6,7 @@ parent:
 
 # Architecture Decision Records (ADR)
 
-This is a location to record all high-level architecture decisions in the
-CometBFT project.
+This directory records architecture decisions for Nibiru BFT.
 
 You can read more about the ADR concept in this
 [blog post](https://product.reverb.com/documenting-architecture-decisions-the-reverb-way-a3563bb24bd0#.78xhdix6t).
@@ -35,10 +34,9 @@ Note the context/background should be written in the present tense.
 
 ## Table of Contents
 
-The following ADRs are exclusively relevant to CometBFT. For historical ADRs
-relevant to Tendermint Core as well, please see [this list](./tendermint-core/).
-To distinguish CometBFT ADRs from historical ones from Tendermint Core, we start
-numbering our ADRs from 100 onwards.
+This index includes Nibiru BFT decisions and inherited CometBFT ADRs. The
+[Tendermint Core archive](./tendermint-core/) contains the earlier decisions.
+The current numbering starts at 100.
 
 ### Proposed
 
@@ -47,6 +45,8 @@ numbering our ADRs from 100 onwards.
 - [ADR-111: `nop` Mempool](./adr-111-nop-mempool.md)
 
 ### Implemented
+
+- [ADR 112: Indexed Event Search and Live Event Filters](./adr-112-indexed-event-search-and-live-filters.md)
 
 ### Deprecated
 

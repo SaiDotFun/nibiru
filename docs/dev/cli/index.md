@@ -15,6 +15,7 @@ description: >
 
 1. [Nibiru CLI - How to Install the Nibiru CLI](./nibid-binary.md)
 2. [Nibiru CLI - Creating Fungible Tokens](./tf.md)
+3. [Search Transactions and Events](./search.md)
 
 The native binary is named `nibiru`, and `nibid` stays as a compatible name
 (a symlink in source builds and container images). Both names run the same
