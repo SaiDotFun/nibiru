@@ -5,7 +5,7 @@
   "license": "BSD-2-Clause",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/NibiruChain/nibiru.git",
+    "url": "git+https://github.com/SaiDotFun/nibiru.git",
     "directory": "x/clidist"
   },
   "homepage": "https://nibiru.fi/docs/dev/cli",
