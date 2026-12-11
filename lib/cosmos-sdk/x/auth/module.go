@@ -28,7 +28,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/keeper"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/simulation"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
-	govtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types"
+	govtypes "github.com/NibiruChain/nibiru/v2/x/gov/types"
 )
 
 // ConsensusVersion defines the current x/auth module consensus version.

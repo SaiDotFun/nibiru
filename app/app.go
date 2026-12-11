@@ -53,8 +53,6 @@ import (
 	feegrantmodule "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/feegrant/module"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/genutil"
 	genutiltypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/genutil/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov"
-	govtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params"
 	paramsclient "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params/client"
 	paramstypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params/types"
@@ -63,6 +61,8 @@ import (
 	stakingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
 	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
 	consensustypes "github.com/NibiruChain/nibiru/v2/x/consensus/types"
+	"github.com/NibiruChain/nibiru/v2/x/gov"
+	govtypes "github.com/NibiruChain/nibiru/v2/x/gov/types"
 	"github.com/NibiruChain/nibiru/v2/x/upgrade"
 	upgradeclient "github.com/NibiruChain/nibiru/v2/x/upgrade/client"
 

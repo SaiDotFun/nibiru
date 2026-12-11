@@ -9,7 +9,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/msgservice"
 	authzcodec "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz/codec"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence/exported"
-	govcodec "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/codec"
+	govcodec "github.com/NibiruChain/nibiru/v2/x/gov/codec"
 )
 
 // RegisterLegacyAminoCodec registers all the necessary types and interfaces for the

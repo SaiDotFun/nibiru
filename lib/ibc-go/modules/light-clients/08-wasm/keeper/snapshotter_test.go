@@ -5,7 +5,7 @@ import (
 	"time"
 
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
-	govtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types"
+	govtypes "github.com/NibiruChain/nibiru/v2/x/gov/types"
 
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 

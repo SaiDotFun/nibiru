@@ -27,9 +27,9 @@ import (
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
-	govtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types"
-	govv1beta1 "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1beta1"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
+	govtypes "github.com/NibiruChain/nibiru/v2/x/gov/types"
+	govv1beta1 "github.com/NibiruChain/nibiru/v2/x/gov/types/v1beta1"
 	"github.com/NibiruChain/nibiru/v2/x/upgrade/client/cli"
 	"github.com/NibiruChain/nibiru/v2/x/upgrade/keeper"
 )

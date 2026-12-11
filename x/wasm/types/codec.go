@@ -8,8 +8,8 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/msgservice"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz"
 	authzcodec "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz/codec"
-	govcodec "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/codec"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1beta1"
+	govcodec "github.com/NibiruChain/nibiru/v2/x/gov/codec"
+	"github.com/NibiruChain/nibiru/v2/x/gov/types/v1beta1"
 )
 
 // RegisterLegacyAminoCodec registers the account types and interface

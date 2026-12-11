@@ -29,7 +29,7 @@ import (
 	v1bank "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/migrations/v1"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/simulation"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
-	govtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types"
+	govtypes "github.com/NibiruChain/nibiru/v2/x/gov/types"
 )
 
 // ConsensusVersion defines the current x/bank module consensus version.

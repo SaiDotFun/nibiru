@@ -8,8 +8,8 @@ import (
 	v3distr "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/migrations/v3"
 	distrtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/genutil/types"
-	v4gov "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/migrations/v4"
-	govv1 "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1"
+	v4gov "github.com/NibiruChain/nibiru/v2/x/gov/migrations/v4"
+	govv1 "github.com/NibiruChain/nibiru/v2/x/gov/types/v1"
 )
 
 // Migrate migrates exported state from v0.46 to a v0.47 genesis state.

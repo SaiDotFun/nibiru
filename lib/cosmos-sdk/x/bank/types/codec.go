@@ -9,7 +9,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/msgservice"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz"
 	authzcodec "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz/codec"
-	govcodec "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/codec"
+	govcodec "github.com/NibiruChain/nibiru/v2/x/gov/codec"
 )
 
 // RegisterLegacyAminoCodec registers the necessary x/bank interfaces and concrete types
