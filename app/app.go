@@ -265,6 +265,18 @@ func NewNibiruApp(
 	appOpts servertypes.AppOptions,
 	baseAppOptions ...func(*baseapp.BaseApp),
 ) *NibiruApp {
+	return newNibiruApp(logger, db, traceStore, loadLatest, appOpts, nil, baseAppOptions...)
+}
+
+func newNibiruApp(
+	logger log.Logger,
+	db dbm.DB,
+	traceStore io.Writer,
+	loadLatest bool,
+	appOpts servertypes.AppOptions,
+	testWasmOpts func(*NibiruApp) []wasmkeeper.Option,
+	baseAppOptions ...func(*baseapp.BaseApp),
+) *NibiruApp {
 	evmMempool := evm.NewMempool(evmante.MaxPendingTxsPerSender)
 	baseAppOptions = append(baseAppOptions, baseapp.SetMempool(evmMempool))
 
@@ -379,7 +391,7 @@ func NewNibiruApp(
 	// Construct these keepers before IBC and Wasm, which depend on them.
 	app.initGovKeeper()
 	app.initUpgradeKeeper(appOpts)
-	wasmConfig := app.initNonDepinjectKeepers(appOpts)
+	wasmConfig := app.initNonDepinjectKeepers(appOpts, testWasmOpts)
 	app.ConsensusKeeper = consensuskeeper.NewKeeper(
 		app.appCodec, app.keys[consensustypes.StoreKey], &app.WasmKeeper,
 		app.SudoKeeper)
