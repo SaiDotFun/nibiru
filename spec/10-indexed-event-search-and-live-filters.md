@@ -1,8 +1,11 @@
 # ADR 10. Indexed Event Search and Live Event Filters
 
-- Status: Accepted and implemented
 - Code scope: Nibiru CLI, BFT JSON-RPC, event and transaction indexes, and the live event bus
 - Source of truth: the [CLI schema](../x/cli/impl/query_search.graphqls), [event store](../bft/state/eventsearch/store.go), and [WebSocket RPC](../bft/rpc/core/events.go)
+
+## Status
+
+Implemented
 
 Implementation PRs. [Indexed search](https://github.com/SaiDotFun/nibiru/pull/2968) · [Event objects](https://github.com/SaiDotFun/nibiru/pull/2974) · [Live filters](https://github.com/SaiDotFun/nibiru/pull/3013)
 
@@ -112,19 +115,22 @@ AND-only conditions. An OR expression in a live string subscription does
 not change that contract. The CLI's GraphQL live operation uses the
 structured filter, where `any` expresses OR across event selectors.
 
-## Alternatives and Consequences
+## Considered Options
 
 - One full-payload subscription per event type also works for older clients.
-  Combining them with OR reduces the number of subscriptions, but each
-  frame still contains the full payload. Structured frames reduce both the
-  number of subscriptions and the amount of data sent.
+  Combining them with OR reduces the number of subscriptions. Each frame
+  still contains the full payload.
 - Scanning raw block results per historical query would avoid an extra
-  index. The dedicated index spends disk space and backfill time to make
-  repeated lookups by type and attribute practical. Coverage tells clients
-  where that index can answer.
-- Putting GraphQL on the node would add another server API. Keeping it in
-  the CLI reuses the existing RPC transport, and the node continues to send
-  the RPC result shape even when the caller selects fewer CLI output fields.
+  index and repeat the scan for each lookup.
+- Putting GraphQL on the node would add another server API.
+
+## Consequences
+
+Structured frames reduce the number of subscriptions and the amount of
+data sent. The event index spends disk space and backfill time to make
+repeated lookups by type and attribute practical. Coverage tells clients
+where that index can answer. With GraphQL in the CLI, the node still sends
+its RPC result shape when the caller selects fewer CLI output fields.
 
 For transaction lookups, event phases, cursor pagination, and live JSONL
 examples, see the [CLI search guide](../docs/dev/cli/search.md).
