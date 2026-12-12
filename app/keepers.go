@@ -101,6 +101,7 @@ type AppKeepers struct {
 
 func (app *NibiruApp) initNonDepinjectKeepers(
 	appOpts servertypes.AppOptions,
+	testWasmOpts func(*NibiruApp) []wasmkeeper.Option,
 ) (wasmConfig wasmtypes.WasmConfig) {
 	govModuleAddr := authtypes.NewModuleAddress(govtypes.ModuleName).String()
 	initSubspace(app.paramsKeeper)
@@ -278,6 +279,23 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 		PortSource:       app.ibcTransferKeeper,
 	}
 	app.WasmMsgHandlerArgs = wmha
+	var wasmOpts []wasmkeeper.Option
+	if testWasmOpts == nil {
+		wasmOpts = GetWasmOpts(*app, appOpts, wmha)
+	} else {
+		wasmOpts = testWasmOpts(app)
+	}
+	wasmOpts = append(
+		wasmOpts,
+		wasmkeeper.WithWasmEngine(wasmVM),
+		wasmkeeper.WithStrictContractJSON(app.UpgradeKeeper.MessageValidationActive),
+		wasmkeeper.WithWasm20AliasRegistration(func(ctx sdk.Context, address sdk.AccAddress) error {
+			_, err := app.EvmKeeper.RegisterWasm20AliasForContract(ctx, address)
+			return err
+		}),
+		// Guard uploads and migrations at the shared keeper boundary.
+		wasmkeeper.WithWasmDeployerGuard(appconst.SDK_CHAIN_ID_MAINNET, app.SudoKeeper),
+	)
 	app.WasmKeeper = wasmkeeper.NewKeeper(
 		app.appCodec,
 		app.keys[wasmtypes.StoreKey],
@@ -297,17 +315,7 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 		supportedWasmVMFeatures,
 		app.SudoKeeper,
 		govModuleAddr,
-		append(
-			GetWasmOpts(*app, appOpts, wmha),
-			wasmkeeper.WithWasmEngine(wasmVM),
-			wasmkeeper.WithStrictContractJSON(app.UpgradeKeeper.MessageValidationActive),
-			wasmkeeper.WithWasm20AliasRegistration(func(ctx sdk.Context, address sdk.AccAddress) error {
-				_, err := app.EvmKeeper.RegisterWasm20AliasForContract(ctx, address)
-				return err
-			}),
-			// Guard uploads and migrations at the shared keeper boundary.
-			wasmkeeper.WithWasmDeployerGuard(appconst.SDK_CHAIN_ID_MAINNET, app.SudoKeeper),
-		)...,
+		wasmOpts...,
 	)
 
 	app.EvmKeeper.SetWasm20AliasStorage(&app.WasmKeeper)
