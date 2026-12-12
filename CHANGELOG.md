@@ -5,6 +5,7 @@ Changelogs are for humans, not machines.
 There should be an entry for every single version.
 The same types of changes should be grouped.
 Versions and sections should be linkable.
+For new chain releases, link each version entry to its full notes in spec/releases/.
 The latest version comes first.
 The release date of each version is displayed.
 Mention whether you follow Semantic Versioning.
@@ -43,32 +44,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
-### State-Machine Breaking Changes
+## v2.25.0: ABCI 2.0, Reliable Event Search, and Live Sai Event Streams
 
-- Apply Nibiru's event attribute-key rule to Wasm replies and newly emitted
-  events. After trimming Wasm attributes, a repeated key keeps its first
-  position and takes its last value. A deployed contract's reply can now see
-  just that value where it previously received several. Activate in a
-  coordinated chain upgrade. Historical indexed events retain their values.
-- Change `/eth.evm.v1.Query/Balance` so the mainnet alias `USDC` selects Sai
-  USDC and `USDC.e` selects legacy Stargate USDC. This changes balances visible
-  to Wasm contracts through Stargate during transaction execution and can
-  change transaction results and gas. Activate only in a coordinated chain
-  upgrade. Keep this out of the `release/v2.23` compatible patch line.
-- Shut down module `x/devgas`. Transaction messages `MsgRegisterFeeShare`,
-  `MsgUpdateFeeShare`, `MsgCancelFeeShare`, and `MsgUpdateParams` of
-  `nibiru.devgas.v1` fail with error `ErrDevgasDeprecated`. The non-EVM ante
-  handler no longer pays a fee share, so the full fee stays in the fee
-  collector, and it no longer reads `x/devgas` state, which lowers the gas
-  used by every fee-paying non-EVM transaction. The message types, store, genesis, and
-  queries remain. The `v2.25.0` upgrade handler deletes the registered fee
-  shares and sets module param `enable_fee_share` to false. It keeps the
-  `devgas` store key. Activate only in a coordinated chain upgrade.
-  Keep this out of the `release/v2.23` compatible patch line.
-  [PR #2930](https://github.com/SaiDotFun/nibiru/pull/2930)
-- Activate the message validation rules from #3000 in the block after the
-  `v2.25.0` upgrade.
+- Public release: December 11, 2026.
 
+- [Full release notes](spec/releases/v2.25.0.md)
+- [GitHub release](https://github.com/SaiDotFun/nibiru/releases/tag/v2.25.0)
 
 ## v2.23.0: Nibiru BFT, Subsecond Block Pacing, and Oracle-First Proposals
 
