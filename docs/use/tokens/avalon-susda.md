@@ -44,10 +44,10 @@ Option 1: Liquidity Pools on the Oku DEX:
 
 ## Smart Contract Addresses
 
-- **USDa on Nibiru**: [0xf4e097E36d2064E2bDCA96e60439f3A369522003](https://nibiscan.io/address/0xf4e097E36d2064E2bDCA96e60439f3A369522003)
+- **USDa on Nibiru**: [0xf4e097E36d2064E2bDCA96e60439f3A369522003](https://sai.fun/explore/account/0xf4e097e36d2064e2bdca96e60439f3a369522003)
 - **USDa on Ethereum**: [0x8A60E489004Ca22d775C5F2c657598278d17D9c2](https://etherscan.io/address/0x8A60E489004Ca22d775C5F2c657598278d17D9c2)
 
-- **sUSDa on Nibiru**: [0x84f682626302EA7BCA2A7c338b84863292131319](https://nibiscan.io/address/0x84f682626302EA7BCA2A7c338b84863292131319)
+- **sUSDa on Nibiru**: [0x84f682626302EA7BCA2A7c338b84863292131319](https://sai.fun/explore/account/0x84f682626302ea7bca2a7c338b84863292131319)
 - **sUSDa on Ethereum**: [0x2b66aade1e9c062ff411bd47c44e0ad696d43bd9](https://etherscan.io/address/0x2b66aade1e9c062ff411bd47c44e0ad696d43bd9)
 
 ## Related Content

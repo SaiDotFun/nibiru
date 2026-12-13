@@ -31,12 +31,12 @@ align-items: center;">
 
 ## Smart Contract Addresses
 
-- **On Nibiru:** [[View on Nibiscan](https://nibiscan.io/address/0xcA0a9Fb5FBF692fa12fD13c0A900EC56Bb3f0a7b)]
+- **On Nibiru:** [[View on Sai Explore](https://sai.fun/explore/account/0xca0a9fb5fbf692fa12fd13c0a900ec56bb3f0a7b)]
     ```
     0xcA0a9Fb5FBF692fa12fD13c0A900EC56Bb3f0a7b
     ```
 
-- **OFT Adapter:** [[View on Nibiscan](https://nibiscan.io/address/0xcA0a9Fb5FBF692fa12fD13c0A900EC56Bb3f0a7b)]
+- **OFT Adapter:** [[View on Sai Explore](https://sai.fun/explore/account/0xca0a9fb5fbf692fa12fd13c0a900ec56bb3f0a7b)]
     ```
     0xcA0a9Fb5FBF692fa12fD13c0A900EC56Bb3f0a7b
     ```
