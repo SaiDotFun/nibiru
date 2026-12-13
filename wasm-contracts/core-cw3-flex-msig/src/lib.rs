@@ -29,6 +29,7 @@ pub mod error;
 #[cfg(test)]
 mod legacy_state_test;
 pub mod msg;
+mod proposal_storage;
 pub mod state;
 
 pub use crate::error::ContractError;

@@ -1,9 +1,12 @@
 package upgrades_test
 
 import (
+	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,7 +23,26 @@ import (
 	wasmtypes "github.com/NibiruChain/nibiru/v2/x/wasm/types"
 )
 
+const (
+	cw3V210Artifact = "cw3_flex_multisig_v2_1_0.wasm.gz"
+	cw3V300Artifact = "cw3_flex_multisig_v3_0_0.wasm.gz"
+)
+
 func TestCW3FlexMultisigMigration(t *testing.T) {
+	for _, test := range []struct{ sourceVersion, targetVersion, source, target string }{
+		{"1.0.1", "2.1.0", artifactCW3FlexMultisig, cw3V210Artifact},
+		{"1.0.1", "3.0.0", artifactCW3FlexMultisig, cw3V300Artifact},
+		{"2.1.0", "3.0.0", cw3V210Artifact, cw3V300Artifact},
+	} {
+		t.Run(test.sourceVersion+"_to_"+test.targetVersion, func(t *testing.T) {
+			testCW3FlexMultisigMigration(t, test.source, test.target, test.targetVersion)
+		})
+	}
+}
+
+func testCW3FlexMultisigMigration(t *testing.T, source, target, targetVersion string) {
+	splitStorage := target == cw3V300Artifact
+	t.Helper()
 	deps := evmtest.NewTestDeps()
 	deps.SetCtx(deps.Ctx().WithChainID(appconst.SDK_CHAIN_ID_MAINNET))
 	wasm := wasmkeeper.NewDefaultPermissionKeeper(deps.App.WasmKeeper)
@@ -28,7 +50,7 @@ func TestCW3FlexMultisigMigration(t *testing.T) {
 	deployer := evmtest.NewEthPrivAcc().NibiruAddr
 	voter2 := evmtest.NewEthPrivAcc().NibiruAddr
 	voter3 := evmtest.NewEthPrivAcc().NibiruAddr
-	votingPeriod := uint64(60)
+	votingPeriod := uint64(3600)
 
 	// Bootstrap the deployed contracts on the guarded chain, then transfer
 	// sudo root to Treasury as on Cataclysm.
@@ -37,7 +59,7 @@ func TestCW3FlexMultisigMigration(t *testing.T) {
 		Roles: []sudo.RoleMembers{{Role: sudo.RoleWasmDeployer, Members: []string{deployer.String()}}},
 	})
 	groupCodeID := storeWasmArtifact(t, deps, artifactCW4Group)
-	oldCodeID := storeWasmArtifact(t, deps, artifactCW3FlexMultisig)
+	oldCodeID := storeWasmArtifact(t, deps, source)
 	opsMembers := []cw4Member{
 		{Addr: owner.String(), Weight: 1},
 		{Addr: voter2.String(), Weight: 1},
@@ -53,6 +75,10 @@ func TestCW3FlexMultisigMigration(t *testing.T) {
 	treasury := instantiateCW3FlexMultisig(t, deps, oldCodeID, owner, owner, treasuryGroup, 3, votingPeriod, "Treasury CW3")
 	for _, contract := range []sdk.AccAddress{ops, treasury} {
 		require.NoError(t, wasm.UpdateContractAdmin(deps.Ctx(), contract, owner, contract))
+	}
+	if splitStorage {
+		executeCW4UpdateAdmin(t, deps, opsGroup, owner, ops)
+		executeCW4UpdateAdmin(t, deps, treasuryGroup, owner, treasury)
 	}
 	_, err := deps.App.SudoKeeper.ChangeRoot(deps.Ctx(), &sudo.MsgChangeRoot{Sender: owner.String(), NewRoot: treasury.String()})
 	require.NoError(t, err)
@@ -120,11 +146,13 @@ func TestCW3FlexMultisigMigration(t *testing.T) {
 	require.NoError(t, vote(ops, voter2, 1, "yes"))
 	deps.SetCtx(deps.Ctx().WithBlockTime(deps.Ctx().BlockTime().Add(time.Duration(votingPeriod+1) * time.Second)))
 	requireStatus(ops, 1, "passed")
-	require.ErrorContains(t, vote(ops, voter3, 1, "no"), "expired")
+	if source == artifactCW3FlexMultisig {
+		require.ErrorContains(t, vote(ops, voter3, 1, "no"), "expired")
+	}
 
 	// An existing deployer uploads directly. The legacy CW3 cannot store the
 	// full artifact in a proposal. Only the two CW3s can use the new code.
-	bytecode, err := os.ReadFile(filepath.Join(artifactDir, "cw3_flex_multisig_v2_1_0.wasm.gz"))
+	bytecode, err := os.ReadFile(filepath.Join(artifactDir, target))
 	require.NoError(t, err)
 	access := wasmtypes.AccessTypeAnyOfAddresses.With(treasury, ops)
 	msgServer := wasmkeeper.NewMsgServerImpl(&deps.App.WasmKeeper)
@@ -149,8 +177,25 @@ func TestCW3FlexMultisigMigration(t *testing.T) {
 		}}}
 	}
 
+	wasmExecute := func(contract sdk.AccAddress, action string, payload map[string]any) map[string]any {
+		return map[string]any{"wasm": map[string]any{"execute": map[string]any{
+			"contract_addr": contract.String(), "funds": []any{},
+			"msg": mustJSON(t, map[string]any{action: payload}),
+		}}}
+	}
+	configure := func(cw3, cw4 sdk.AccAddress) []map[string]any {
+		if !splitStorage {
+			return nil
+		}
+		return []map[string]any{
+			wasmExecute(cw4, "add_hook", map[string]any{"addr": cw3.String()}),
+			wasmExecute(cw3, "update_config", map[string]any{"executor": "member"}),
+		}
+	}
+
 	// Proposal 2 on UD Ops passes, but is blocked by the guard when executed alone.
-	propose(ops, "Migrate UD Ops", migrate(ops, 2))
+	opsMessages := append([]map[string]any{migrate(ops, 2)}, configure(ops, opsGroup)...)
+	propose(ops, "Migrate UD Ops", opsMessages...)
 	require.NoError(t, vote(ops, voter2, 2, "yes"))
 	require.ErrorIs(t, canDeploy(ops), sudo.ErrUnauthorized)
 	require.ErrorContains(t, runProposal(ops, 2), "Wasm contract migration")
@@ -158,15 +203,12 @@ func TestCW3FlexMultisigMigration(t *testing.T) {
 	requireStatus(ops, 2, "passed")
 
 	migrationBatch := func(opsProposalID uint64) []map[string]any {
-		return []map[string]any{
+		return append([]map[string]any{
 			migrate(treasury, 3),
 			stargate(&sudo.MsgUpdateRoleMembers{Sender: treasury.String(), Role: sudo.RoleWasmDeployer, Add: []string{ops.String()}}),
-			{"wasm": map[string]any{"execute": map[string]any{
-				"contract_addr": ops.String(), "funds": []any{},
-				"msg": mustJSON(t, map[string]any{"execute": map[string]any{"proposal_id": opsProposalID}}),
-			}}},
+			wasmExecute(ops, "execute", map[string]any{"proposal_id": opsProposalID}),
 			stargate(&sudo.MsgUpdateRoleMembers{Sender: treasury.String(), Role: sudo.RoleWasmDeployer, Remove: []string{ops.String()}}),
-		}
+		}, configure(treasury, treasuryGroup)...)
 	}
 
 	// The zero threshold fails inside the UD Ops migration, after the grant.
@@ -187,6 +229,12 @@ func TestCW3FlexMultisigMigration(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, initialSudoers, rolledBackSudoers)
 
+	if splitStorage {
+		propose(ops, "Old proposal that will expire")
+		deps.SetCtx(deps.Ctx().WithBlockTime(deps.Ctx().BlockTime().Add(time.Duration(votingPeriod+1) * time.Second)))
+		requireStatus(ops, 4, "rejected")
+	}
+
 	// The batch with a valid threshold migrates both contracts and revokes the grant.
 	passTreasuryProposal(2, "Migrate Treasury and UD Ops", migrationBatch(2)...)
 	require.NoError(t, runProposal(treasury, 2))
@@ -195,14 +243,46 @@ func TestCW3FlexMultisigMigration(t *testing.T) {
 		require.NotNil(t, info)
 		require.Equal(t, newCodeID, info.CodeID)
 		require.Equal(t, contract.String(), info.Admin)
+		require.JSONEq(t, string(mustJSON(t, map[string]string{
+			"contract": "crates.io:cw3-flex-multisig", "version": targetVersion,
+		})), string(deps.App.WasmKeeper.QueryRaw(deps.Ctx(), contract, []byte("contract_info"))))
 	}
 	requireStatus(treasury, 2, "executed")
 	requireStatus(ops, 2, "executed")
 	finalSudoers, err := deps.App.SudoKeeper.Sudoers.Get(deps.Ctx())
 	require.NoError(t, err)
 	require.Equal(t, initialSudoers, finalSudoers)
-	require.Equal(t, oldTreasuryConfig, query(treasury, `{"config":{}}`))
-	require.Equal(t, oldOpsConfig, query(ops, `{"config":{}}`))
+	if splitStorage {
+		for _, entry := range []struct {
+			contract, group sdk.AccAddress
+			count           int
+			threshold       uint64
+			oldConfig       []byte
+		}{
+			{treasury, treasuryGroup, 2, 3, oldTreasuryConfig},
+			{ops, opsGroup, 4, 2, oldOpsConfig},
+		} {
+			var before, after map[string]any
+			require.NoError(t, json.Unmarshal(entry.oldConfig, &before))
+			require.NoError(t, json.Unmarshal(query(entry.contract, `{"config":{}}`), &after))
+			before["executor"] = "member"
+			before["reject_threshold"] = float64(entry.threshold)
+			require.Equal(t, before, after)
+			require.JSONEq(t, string(mustJSON(t, map[string]any{"hooks": []string{entry.contract.String()}})),
+				string(query(entry.group, `{"hooks":{}}`)))
+			require.Equal(t, "1", string(deps.App.WasmKeeper.QueryRaw(deps.Ctx(), entry.contract, []byte("migration_cursor"))))
+			for range entry.count {
+				require.NoError(t, execute(entry.contract, deployer, "migrate_proposals", map[string]any{"limit": 1}))
+			}
+			require.Equal(t, fmt.Sprint(entry.count+1), string(deps.App.WasmKeeper.QueryRaw(deps.Ctx(), entry.contract, []byte("migration_cursor"))))
+			require.Empty(t, deps.App.WasmKeeper.QueryRaw(deps.Ctx(), entry.contract, binary.BigEndian.AppendUint64([]byte("\x00\x09proposals"), 2)))
+		}
+		requireStatus(ops, 4, "rejected")
+		require.ErrorContains(t, execute(ops, deployer, "execute", map[string]any{"proposal_id": 1}), "Unauthorized")
+	} else {
+		require.Equal(t, oldTreasuryConfig, query(treasury, `{"config":{}}`))
+		require.Equal(t, oldOpsConfig, query(ops, `{"config":{}}`))
+	}
 	require.JSONEq(t, "3", string(query(treasury, `{"reject_threshold":{}}`)))
 	require.JSONEq(t, "2", string(query(ops, `{"reject_threshold":{}}`)))
 
@@ -215,6 +295,33 @@ func TestCW3FlexMultisigMigration(t *testing.T) {
 		"yes_weight": "1", "no_weight": "2",
 	})
 	require.ErrorContains(t, runProposal(ops, 1), "Proposal must have passed")
+	if splitStorage {
+		require.NoError(t, execute(ops, owner, "repropose", map[string]any{"proposal_id": 4}))
+		requireStatus(ops, 5, "open")
+		require.JSONEq(t, string(query(ops, `{"proposal_body":{"proposal_id":4}}`)),
+			string(query(ops, `{"proposal_body":{"proposal_id":5}}`)))
+
+		for range 50 {
+			require.NoError(t, execute(treasury, owner, "propose", map[string]any{
+				"title": "State-only query gas", "description": strings.Repeat("x", 700), "msgs": []any{},
+			}))
+		}
+		for _, request := range []string{
+			`{"list_proposals":{"start_after":2,"limit":100}}`,
+			`{"reverse_proposals":{"limit":100}}`,
+		} {
+			response, gas, err := deps.App.WasmKeeper.QuerySmartBounded(deps.Ctx(), treasury, []byte(request), 3_000_000)
+			require.NoError(t, err)
+			var page struct {
+				Proposals     []json.RawMessage `json:"proposals"`
+				ProposalCount int               `json:"proposal_count"`
+			}
+			require.NoError(t, json.Unmarshal(response, &page))
+			require.Len(t, page.Proposals, 50)
+			require.Equal(t, 52, page.ProposalCount)
+			t.Logf("50-proposal query: %d gas, %d response bytes", gas, len(response))
+		}
+	}
 }
 
 func TestCW3RejectionSurvivesAnOutOfGasRefundClaim(t *testing.T) {
@@ -225,7 +332,7 @@ func TestCW3RejectionSurvivesAnOutOfGasRefundClaim(t *testing.T) {
 	deposit := sdk.NewInt64Coin("unibi", 1000)
 	group := instantiateCW4Group(t, deps, storeWasmArtifact(t, deps, artifactCW4Group), owner, owner,
 		[]cw4Member{{Addr: owner.String(), Weight: 1}, {Addr: voter.String(), Weight: 1}}, "refund group")
-	codeID := storeWasmArtifact(t, deps, "cw3_flex_multisig_v2_1_0.wasm.gz")
+	codeID := storeWasmArtifact(t, deps, cw3V210Artifact)
 	contract, _, err := wasm.Instantiate(deps.Ctx(), codeID, owner, owner, mustJSON(t, map[string]any{
 		"group_addr":        group.String(),
 		"threshold":         map[string]any{"absolute_count": map[string]any{"weight": 2}},

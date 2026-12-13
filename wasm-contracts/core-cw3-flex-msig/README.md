@@ -90,7 +90,7 @@ threshold of 2.
 }
 ```
 
-- **Vote** adds or replaces a ballot using the sender's weight at the proposal's start. Before expiry, a voter can choose any vote. After expiry, a voter can cast or change to no while the proposal is Passed.
+- **Vote** adds or replaces a ballot using the sender's current positive CW4 weight. Each saved ballot keeps its weight until its voter replaces it. Before expiry, a voter can choose any vote. After expiry, a voter can cast or change to no while the proposal is Passed.
 
 ```js
 {
@@ -101,7 +101,7 @@ threshold of 2.
 }
 ```
 
-- **Execute** executes a passed proposal. It can be executed by anyone.
+- **Execute** executes a passed proposal. The current executor policy determines who can call it. `member` requires current CW4 membership.
 
 ```js
 {
@@ -128,6 +128,25 @@ threshold of 2.
 {"claim_refund": {"proposal_id": 1}}
 ```
 
+- **UpdateConfig** changes config through a passed proposal that calls this
+  contract. Each field is optional. Thresholds are absolute weights. Set
+  `executor` or `proposal_deposit` to `null` to clear it. A config
+  change must leave positive voting weight, both thresholds reachable,
+  and any fixed executor in the group. The minimum voting period is
+  3,600 seconds for time-based clocks or 1,800 blocks for height-based
+  clocks. A registered CW4 hook applies the same checks to membership changes.
+
+```json
+{"update_config":{"threshold":3,"reject_threshold":3,"executor":"member"}}
+```
+
+- **Repropose** starts a fresh vote on a proposal that expired without passing
+  or was closed for expiry. Send `{"repropose":{"proposal_id":1}}` from
+  a current member. The new proposal starts without ballots and uses the
+  current voting period and deposit. It references the same messages.
+  Follow `restarts` on the new state and `restarted_as` on the old state.
+  Each expired proposal can be restarted once.
+
 ### Query
 
 - **RejectThreshold** returns the absolute no weight required to reject a proposal.
@@ -144,7 +163,7 @@ threshold of 2.
 }
 ```
 
-- **Proposal** fetches the details of a specific proposal given its ID.
+- **Proposal** returns the ID, effective status, and state record. Use `proposal_body` to load its messages.
 
 ```js
 {
@@ -154,7 +173,9 @@ threshold of 2.
 }
 ```
 
-- **ListProposals** lists proposals with optional pagination. `start_after` specifies the ID after which to start listing, and `limit` sets the maximum number of proposals to return.
+`{"proposal_body":{"proposal_id":1}}` returns `{"msgs":[...]}`.
+
+- **ListProposals** lists proposals with optional pagination. `start_after` specifies the ID after which to start listing, and `limit` sets the page size (10 by default, 50 at most). The response also includes `proposal_count`. Both listing queries return state records without messages. In the chain-app test, a 50-record page with about 1.2 KB per item uses 414,000 of the 3,000,000 smart-query gas budget.
 
 ```js
 {
@@ -165,7 +186,7 @@ threshold of 2.
 }
 ```
 
-- **ReverseProposals** lists proposals in reverse order with optional pagination. `start_before` specifies the ID before which to start listing in reverse, and `limit` sets the maximum number of proposals to return.
+- **ReverseProposals** lists proposals in reverse order with optional pagination. `start_before` specifies the ID before which to start listing in reverse, and `limit` sets the page size (10 by default, 50 at most). The response also includes `proposal_count`. Both listing queries return state records without messages. In the chain-app test, a 50-record page with about 1.2 KB per item uses 414,000 of the 3,000,000 smart-query gas budget.
 
 ```js
 {
@@ -228,6 +249,42 @@ threshold of 2.
 }
 ```
 
+## Proposal Storage and Migration
+
+`config` includes the absolute `reject_threshold`. `proposal_count` is
+the latest ID. `open_ids` contains converted and new IDs without a final
+outcome. Use `proposals_v2_state` with the proposal ID, then
+`proposals_v2_body` with the state's `body_id` to fetch its messages. Both
+map keys have a two-byte, big-endian namespace length, the namespace bytes,
+and the eight-byte, big-endian ID. Values are JSON.
+
+Descriptions supplied to `propose` can be up to 4,096 UTF-8 bytes. Legacy
+proposals retain their full descriptions and creation heights. Their
+creation time is `null` because the old record did not store it.
+
+Migrate to 3.0.0 from 1.0.1 or 2.1.0 with `{"reject_threshold":3}`, using the
+appropriate no weight. Any account can then send
+`{"migrate_proposals":{"limit":10}}` until the raw `migration_cursor`
+exceeds `proposal_count`. Limits above 50 are capped. Smaller limits
+can help when a batch contains large legacy bodies. Smart queries read
+either layout while conversion is active. Large legacy pages may still
+need smaller limits until conversion finishes.
+
+## Operating Rules
+
+- Before lowering either threshold, finish conversion with message
+  `migrate_proposals`. Read item `open_ids` and look up each ID in map
+  `proposals_v2_state`, or page through query `list_proposals`. Use message
+  `close` on each record with `final_outcome` equal to `null`, an elapsed
+  expiry, and a status other than `passed`. Evaluate status under the old
+  config and recheck before executing the decrease.
+- When changing members and config in one proposal, lower thresholds before
+  removing the members needed to meet them. Add members before raising
+  thresholds that require their weight. The CW4 hook checks both thresholds
+  and the executor after each member change.
+
+[ADR 11](../../spec/11-cw3-flex-multisig-v3.md) gives the runbooks and examples.
+
 ## Concepts
 
 ### Instantiation
@@ -262,21 +319,26 @@ an expiration time for the voting process, or it defaults to the limit
 provided when creating the contract (so proposals can be closed after several
 days).
 
-Before expiry, replacing a vote can move a proposal between Open and Passed.
-The proposal becomes Rejected as soon as its no weight reaches the no
-threshold, even if it also meets the yes threshold. Rejected and Executed are
-final. After expiry, a Passed proposal can still receive no votes. It becomes
-Rejected if a late vote reaches the no threshold or removes enough yes weight
-to lose its Passed status.
+The current absolute yes and no thresholds apply to proposals without a
+final outcome. Replacing a vote can move a proposal between Open and
+Passed. If both thresholds are met, the proposal is Passed. No votes
+can still retire an expired Passed proposal once they take the yes tally
+below its current threshold. Executed and Rejected outcomes are permanent.
 
-Once a proposal is "Passed", anyone may submit an "Execute" message. This will
-trigger the proposal to send all stored messages from the proposal and update
-it's state to "Executed", so it cannot run again. (Note if the execution fails
-for any reason - out of gas, insufficient funds, etc - the state update will
-be reverted, and it will remain "Passed", so you can try again).
+Changing a member's weight or removing a member leaves ballots they already
+cast at the original weight. A new member can vote on an open proposal.
+Existing percentage and quorum configurations keep their original
+per-proposal denominators. A threshold supplied to `update_config` is an
+absolute weight.
 
-Once a proposal has expired without passing, anyone can submit a "Close"
-message to mark it closed. This has no effect beyond cleaning up the UI/database.
+An expired, unpassed proposal can be closed by anyone. Closing records the
+final Rejected outcome and makes any refundable deposit available through
+`claim_refund`. A smart query shows `expired` before close on new proposals.
+Migrated legacy proposals retain the historical `rejected` view of expiry.
+
+Executing a passed proposal sends its stored messages as the multisig.
+If any message fails, the entire execution rolls back and the caller can
+retry.
 
 ## Building and Testing this contract
 
@@ -290,9 +352,9 @@ Once you are happy with the content, you can compile it to wasm via:
 
 ```
 RUSTFLAGS='-C link-arg=-s' cargo wasm
-cp ../../target/wasm32-unknown-unknown/release/cw3_fixed_multisig.wasm .
-ls -l cw3_fixed_multisig.wasm
-sha256sum cw3_fixed_multisig.wasm
+cp ../../target/wasm32-unknown-unknown/release/cw3_flex_multisig.wasm .
+ls -l cw3_flex_multisig.wasm
+sha256sum cw3_flex_multisig.wasm
 ```
 
 Or for a production-ready (optimized) build, run a build command in
