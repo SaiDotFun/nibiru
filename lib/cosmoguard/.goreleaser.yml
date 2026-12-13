@@ -1,0 +1,55 @@
+version: 2
+project_name: cosmoguard
+
+env:
+  - CGO_ENABLED=0
+
+builds:
+  - id: darwin
+    main: ./cmd/cosmoguard
+    binary: cosmoguard
+    goos:
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+    env:
+      - CC_darwin_amd64=o64-clang
+      - CC_darwin_arm64=oa64-clang
+      - 'CC={{ index .Env (print "CC_" .Os "_" .Arch) }}'
+    flags:
+      - -mod=readonly
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X github.com/voluzi/cosmoguard/v6/pkg/cosmoguard.Version=v{{ .Version }}
+      - -X github.com/voluzi/cosmoguard/v6/pkg/cosmoguard.CommitHash={{ .Commit }}
+
+  - id: linux
+    main: ./cmd/cosmoguard
+    binary: cosmoguard
+    goos:
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    env:
+      - CC_linux_amd64=x86_64-linux-gnu-gcc
+      - CC_linux_arm64=aarch64-linux-gnu-gcc
+      - 'CC={{ index .Env (print "CC_" .Os "_" .Arch) }}'
+    flags:
+      - -mod=readonly
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X github.com/voluzi/cosmoguard/v6/pkg/cosmoguard.Version=v{{ .Version }}
+      - -X github.com/voluzi/cosmoguard/v6/pkg/cosmoguard.CommitHash={{ .Commit }}
+
+release:
+  # Mark tags with a pre-release suffix (-rc, -beta, -alpha, …) as
+  # GitHub pre-releases so they don't displace the stable "Latest
+  # release". "auto" detects the suffix from the semver tag.
+  prerelease: auto
+
+universal_binaries:
+  - id: darwin

@@ -1,0 +1,12 @@
+.idea
+.env
+build
+.config.yml
+/test
+dist
+/cosmoguard
+.DS_Store
+.local/
+local.config.yml
+coverage.out
+bench/
