@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gorilla/websocket"
-	"github.com/stretchr/testify/require"
 	cachepkg "github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/pkg/cache"
 	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/pkg/util"
+	"github.com/gorilla/websocket"
+	"github.com/stretchr/testify/require"
 )
 
 type wsCacheUpstream struct {

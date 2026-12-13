@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cespare/xxhash/v2"
-	"github.com/stretchr/testify/require"
 	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/internal/olricstore"
 	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/pkg/cache"
+	"github.com/cespare/xxhash/v2"
+	"github.com/stretchr/testify/require"
 	"github.com/voluzi/olric"
 	"github.com/voluzi/olric/config"
 )

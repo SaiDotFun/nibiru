@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/internal/boundedcall"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
-	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/internal/boundedcall"
 )
 
 func TestJWTReplayBoundPreservesVerifiedIdentityAndRecovers(t *testing.T) {

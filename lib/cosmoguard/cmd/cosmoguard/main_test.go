@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/pkg/cosmoguard"
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
-	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/pkg/cosmoguard"
 	"gopkg.in/yaml.v3"
 )
 

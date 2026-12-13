@@ -9,8 +9,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/stretchr/testify/require"
 	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/internal/bytebudget"
+	"github.com/stretchr/testify/require"
 )
 
 func TestOutageGateFailsFastAndRetainsReservations(t *testing.T) {

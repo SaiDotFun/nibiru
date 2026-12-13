@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/internal/boundedcall"
 	"github.com/stretchr/testify/require"
 	"github.com/vmihailenco/msgpack/v5"
-	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/internal/boundedcall"
 	"github.com/voluzi/olric"
 )
 

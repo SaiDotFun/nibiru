@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cespare/xxhash/v2"
 	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/internal/olricstore"
 	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/pkg/cache"
+	"github.com/cespare/xxhash/v2"
 )
 
 type rejectedSeedCache struct{ cache.Cache[string, []byte] }

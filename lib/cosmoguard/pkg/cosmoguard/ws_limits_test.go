@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gorilla/websocket"
 	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/pkg/util"
+	"github.com/gorilla/websocket"
 	"go.uber.org/goleak"
 	"gotest.tools/assert"
 )

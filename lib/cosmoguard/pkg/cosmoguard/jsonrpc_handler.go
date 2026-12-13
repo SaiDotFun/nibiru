@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/prometheus/client_golang/prometheus"
 	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/internal/boundedcall"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/voluzi/olric"
 
 	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/pkg/cache"

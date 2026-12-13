@@ -7,10 +7,10 @@ import (
 	"log/slog"
 	"testing"
 
-	"github.com/stretchr/testify/require"
 	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/internal/boundedcall"
 	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/internal/olricstore"
 	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/pkg/cache"
+	"github.com/stretchr/testify/require"
 	"github.com/voluzi/olric"
 )
 
