@@ -322,7 +322,6 @@ func testCW3FlexMultisigMigration(t *testing.T, source, target, targetVersion st
 			t.Logf("50-proposal query: %d gas, %d response bytes", gas, len(response))
 		}
 	}
-
 }
 
 func TestCW3RejectionSurvivesAnOutOfGasRefundClaim(t *testing.T) {
