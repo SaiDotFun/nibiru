@@ -4,6 +4,7 @@ use cw3::{Status, UncheckedDepositInfo, Vote};
 use cw4::MemberChangedHookMsg;
 use cw_utils::ThresholdResponse;
 use cw_utils::{Duration, Expiration, Threshold};
+use serde::{Deserialize, Deserializer};
 
 use crate::state::{Executor, ProposalBody, ProposalState};
 
@@ -27,6 +28,38 @@ pub struct InstantiateMsg {
 pub struct MigrateMsg {
     /// Absolute no weight required to reject a proposal.
     pub reject_threshold: u64,
+}
+
+#[cw_serde]
+#[derive(Default)]
+pub struct ConfigUpdate {
+    pub threshold: Option<u64>,
+    pub reject_threshold: Option<u64>,
+    pub max_voting_period: Option<Duration>,
+    /// Omit to keep the executor. Use null to allow any sender.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_update",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub executor: Option<Option<Executor>>,
+    /// Omit to keep the deposit policy. Use null to remove the deposit.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_update",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub proposal_deposit: Option<Option<UncheckedDepositInfo>>,
+}
+
+fn deserialize_update<'de, T, D>(
+    deserializer: D,
+) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Option::deserialize(deserializer).map(Some)
 }
 
 // TODO: add some T variants? Maybe good enough as fixed Empty for now
@@ -57,6 +90,8 @@ pub enum ExecuteMsg {
     MigrateProposals {
         limit: u32,
     },
+    /// Changes config through a passed self-call.
+    UpdateConfig(ConfigUpdate),
     /// Handles update hook messages from the group contract
     MemberChangedHook(MemberChangedHookMsg),
 }

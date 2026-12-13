@@ -128,6 +128,18 @@ threshold of 2.
 {"claim_refund": {"proposal_id": 1}}
 ```
 
+- **UpdateConfig** changes config through a passed proposal that calls this
+  contract. Each field is optional. Thresholds are absolute weights. Set
+  `executor` or `proposal_deposit` to `null` to clear it. A config
+  change must leave positive voting weight, both thresholds reachable,
+  and any fixed executor in the group. The minimum voting period is
+  3,600 seconds for time-based clocks or 1,800 blocks for height-based
+  clocks. A registered CW4 hook applies the same checks to membership changes.
+
+```json
+{"update_config":{"threshold":3,"reject_threshold":3,"executor":"member"}}
+```
+
 ### Query
 
 - **RejectThreshold** returns the absolute no weight required to reject a proposal.

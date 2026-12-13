@@ -3144,3 +3144,233 @@ fn migration_carries_unpaid_rejection_refunds_without_paying_twice() -> TestResu
     );
     Ok(())
 }
+
+fn config_proposal(
+    app: &mut App,
+    flex: &Addr,
+    update: crate::msg::ConfigUpdate,
+) -> anyhow::Result<u64> {
+    let message = cosmwasm_std::WasmMsg::Execute {
+        contract_addr: flex.to_string(),
+        msg: cosmwasm_std::to_json_binary(&ExecuteMsg::UpdateConfig(update))?,
+        funds: vec![],
+    };
+    let response = app.execute_contract(
+        Addr::unchecked(VOTER4),
+        flex.clone(),
+        &ExecuteMsg::Propose {
+            title: "Change config".into(),
+            description: String::new(),
+            msgs: vec![message.into()],
+            latest: None,
+        },
+        &[],
+    )?;
+    parse_proposal_id(&response)
+}
+
+#[test]
+fn update_config_requires_a_self_proposal_and_refuses_deadlocks() -> TestResult {
+    use crate::msg::ConfigUpdate;
+    use crate::state::{Config, Executor};
+
+    let mut app = mock_app(&[]);
+    let (flex, _) =
+        setup_test_case_fixed(&mut app, 4, Duration::Time(7200), vec![], false)?;
+    let config = |app: &App| {
+        app.wrap()
+            .query_wasm_smart::<Config>(&flex, &QueryMsg::Config {})
+    };
+    let original = config(&app)?;
+    let err = app
+        .execute_contract(
+            Addr::unchecked(VOTER4),
+            flex.clone(),
+            &ExecuteMsg::UpdateConfig(ConfigUpdate {
+                threshold: Some(5),
+                ..Default::default()
+            }),
+            &[],
+        )
+        .unwrap_err();
+    assert_eq!(
+        err.downcast::<ContractError>()?,
+        ContractError::Unauthorized {}
+    );
+
+    for (update, error) in [
+        (
+            ConfigUpdate {
+                threshold: Some(24),
+                ..Default::default()
+            },
+            "Not possible to reach required (passing) weight",
+        ),
+        (
+            ConfigUpdate {
+                reject_threshold: Some(0),
+                ..Default::default()
+            },
+            "Required weight cannot be zero",
+        ),
+        (
+            ConfigUpdate {
+                reject_threshold: Some(24),
+                ..Default::default()
+            },
+            "Not possible to reach required (passing) weight",
+        ),
+        (
+            ConfigUpdate {
+                max_voting_period: Some(Duration::Time(3599)),
+                ..Default::default()
+            },
+            "Voting period",
+        ),
+        (
+            ConfigUpdate {
+                max_voting_period: Some(Duration::Height(1799)),
+                ..Default::default()
+            },
+            "Voting period",
+        ),
+        (
+            ConfigUpdate {
+                executor: Some(Some(Executor::Only(Addr::unchecked(SOMEBODY)))),
+                ..Default::default()
+            },
+            "Fixed executor must be a group member",
+        ),
+    ] {
+        let proposal_id = config_proposal(&mut app, &flex, update)?;
+        let err = app
+            .execute_contract(
+                Addr::unchecked(VOTER4),
+                flex.clone(),
+                &ExecuteMsg::Execute { proposal_id },
+                &[],
+            )
+            .unwrap_err();
+        assert!(err.root_cause().to_string().contains(error), "{err:#}");
+        assert_eq!(config(&app)?, original);
+        let proposal: ProposalResponse = app
+            .wrap()
+            .query_wasm_smart(&flex, &QueryMsg::Proposal { proposal_id })?;
+        assert_eq!(proposal.status, Status::Passed);
+    }
+
+    let proposal_id = config_proposal(
+        &mut app,
+        &flex,
+        ConfigUpdate {
+            threshold: Some(5),
+            max_voting_period: Some(Duration::Height(1800)),
+            reject_threshold: Some(6),
+            executor: Some(Some(Executor::Member)),
+            proposal_deposit: Some(Some(UncheckedDepositInfo {
+                denom: UncheckedDenom::Native("TOKEN".into()),
+                amount: Uint128::new(1),
+                refund_failed_proposals: true,
+            })),
+        },
+    )?;
+    app.execute_contract(
+        Addr::unchecked(VOTER4),
+        flex.clone(),
+        &ExecuteMsg::Execute { proposal_id },
+        &[],
+    )?;
+    let updated = config(&app)?;
+    assert_eq!(updated.threshold, Threshold::AbsoluteCount { weight: 5 });
+    assert_eq!(updated.reject_threshold, 6);
+    assert_eq!(updated.max_voting_period, Duration::Height(1800));
+    assert_eq!(updated.executor, Some(Executor::Member));
+    assert!(updated.proposal_deposit.is_some());
+
+    let patch: ExecuteMsg = cosmwasm_std::from_json(
+        br#"{"update_config":{"executor":null,"proposal_deposit":null}}"#,
+    )?;
+    assert_eq!(
+        patch,
+        ExecuteMsg::UpdateConfig(ConfigUpdate {
+            executor: Some(None),
+            proposal_deposit: Some(None),
+            ..Default::default()
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn real_cw4_hook_rolls_back_invalid_member_updates() -> TestResult {
+    use crate::msg::ConfigUpdate;
+    use crate::state::Executor;
+
+    let mut app = mock_app(&[]);
+    let (flex, group) =
+        setup_test_case_fixed(&mut app, 4, Duration::Time(3600), vec![], false)?;
+    let owner = Addr::unchecked(OWNER);
+    app.execute_contract(
+        owner.clone(),
+        group.clone(),
+        &Cw4ExecuteMsg::AddHook {
+            addr: flex.to_string(),
+        },
+        &[],
+    )?;
+    let proposal_id = config_proposal(
+        &mut app,
+        &flex,
+        ConfigUpdate {
+            reject_threshold: Some(10),
+            executor: Some(Some(Executor::Only(Addr::unchecked(VOTER4)))),
+            ..Default::default()
+        },
+    )?;
+    app.execute_contract(
+        Addr::unchecked(VOTER4),
+        flex.clone(),
+        &ExecuteMsg::Execute { proposal_id },
+        &[],
+    )?;
+    let voters = |app: &App| {
+        app.wrap().query_wasm_smart::<VoterListResponse>(
+            &flex,
+            &QueryMsg::ListVoters {
+                start_after: None,
+                limit: None,
+            },
+        )
+    };
+    let initial = voters(&app)?;
+    for (remove, error) in [
+        (
+            vec![OWNER, VOTER1, VOTER2, VOTER3, VOTER4, VOTER5],
+            "At least one voting member",
+        ),
+        (vec![VOTER3, VOTER4, VOTER5], "Not possible to reach required (passing) weight"),
+        (vec![VOTER2, VOTER4, VOTER5], "Not possible to reach required (passing) weight"),
+        (vec![VOTER4], "Fixed executor must be a group member"),
+    ] {
+        let msg = cw4_group::msg::ExecuteMsg::UpdateMembers {
+            remove: remove.into_iter().map(str::to_owned).collect(),
+            add: vec![],
+        };
+        let err = app
+            .execute_contract(owner.clone(), group.clone(), &msg, &[])
+            .unwrap_err();
+        assert!(err.root_cause().to_string().contains(error), "{err:#}");
+        assert_eq!(voters(&app)?, initial);
+    }
+    app.execute_contract(
+        owner,
+        group,
+        &cw4_group::msg::ExecuteMsg::UpdateMembers {
+            remove: vec![VOTER1.into()],
+            add: vec![],
+        },
+        &[],
+    )?;
+    assert_eq!(voters(&app)?.voters.len(), initial.voters.len() - 1);
+    Ok(())
+}

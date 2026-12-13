@@ -24,6 +24,15 @@ pub enum ContractError {
     #[error("Migration limit must be positive")]
     ZeroMigrationLimit {},
 
+    #[error("At least one voting member must remain")]
+    NoVotingMembers {},
+
+    #[error("Voting period must be at least 3600 seconds or 1800 blocks and fit in an expiration")]
+    InvalidVotingPeriod {},
+
+    #[error("Fixed executor must be a group member")]
+    ExecutorNotMember {},
+
     #[error("Group contract invalid address '{addr}'")]
     InvalidGroup { addr: String },
 

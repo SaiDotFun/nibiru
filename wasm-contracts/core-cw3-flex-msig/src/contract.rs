@@ -23,7 +23,7 @@ use nibiru_std::events::{
 
 use crate::error::ContractError;
 use crate::msg::{
-    ExecuteMsg, InstantiateMsg, MigrateMsg, ProposalListResponse,
+    ConfigUpdate, ExecuteMsg, InstantiateMsg, MigrateMsg, ProposalListResponse,
     ProposalResponse, QueryMsg,
 };
 use crate::proposal_storage::{
@@ -31,8 +31,9 @@ use crate::proposal_storage::{
     store_new_proposal,
 };
 use crate::state::{
-    Config, Created, FinalOutcome, ProposalBallot, ProposalBody, ProposalState,
-    CONFIG, LEGACY_MIGRATED_AT, MIGRATION_CURSOR, OPEN_IDS, PENDING_REFUNDS,
+    Config, Created, Executor, FinalOutcome, ProposalBallot, ProposalBody,
+    ProposalState, CONFIG, LEGACY_MIGRATED_AT, MIGRATION_CURSOR, OPEN_IDS,
+    PENDING_REFUNDS,
 };
 
 // version info for migration info
@@ -153,6 +154,9 @@ pub fn execute(
         }
         ExecuteMsg::MigrateProposals { limit } => {
             migrate_proposals(deps, env, limit)
+        }
+        ExecuteMsg::UpdateConfig(update) => {
+            update_config(deps, env, info, update)
         }
         ExecuteMsg::MemberChangedHook(MemberChangedHookMsg { diffs }) => {
             exec_membership_hook(deps, env, info, diffs)
@@ -449,18 +453,54 @@ fn set_attribute(
 
 pub fn exec_membership_hook(
     deps: DepsMut,
-    _env: Env,
+    env: Env,
     info: MessageInfo,
     _diffs: Vec<MemberDiff>,
 ) -> Result<Response<Empty>, ContractError> {
-    // This is now a no-op
-    // But we leave the authorization check as a demo
     let cfg = CONFIG.load(deps.storage)?;
     if info.sender != cfg.group_addr.0 {
         return Err(ContractError::Unauthorized {});
     }
 
+    cfg.validate(&deps.querier, &env.block)?;
     Ok(Response::default())
+}
+
+fn update_config(
+    deps: DepsMut,
+    env: Env,
+    info: MessageInfo,
+    update: ConfigUpdate,
+) -> Result<Response, ContractError> {
+    if info.sender != env.contract.address {
+        return Err(ContractError::Unauthorized {});
+    }
+    let mut cfg = CONFIG.load(deps.storage)?;
+    if let Some(weight) = update.threshold {
+        cfg.threshold = Threshold::AbsoluteCount { weight };
+    }
+    if let Some(weight) = update.reject_threshold {
+        cfg.reject_threshold = weight;
+    }
+    if let Some(period) = update.max_voting_period {
+        cfg.max_voting_period = period;
+    }
+    if let Some(executor) = update.executor {
+        cfg.executor = match executor {
+            Some(Executor::Only(addr)) => {
+                Some(Executor::Only(deps.api.addr_validate(addr.as_str())?))
+            }
+            other => other,
+        };
+    }
+    if let Some(deposit) = update.proposal_deposit {
+        cfg.proposal_deposit = deposit
+            .map(|deposit| deposit.into_checked(deps.as_ref()))
+            .transpose()?;
+    }
+    cfg.validate(&deps.querier, &env.block)?;
+    CONFIG.save(deps.storage, &cfg)?;
+    Ok(Response::new().add_attribute("action", "update_config"))
 }
 
 #[cfg_attr(not(feature = "library"), entry_point)]

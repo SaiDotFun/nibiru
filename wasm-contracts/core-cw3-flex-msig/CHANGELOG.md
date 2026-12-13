@@ -5,6 +5,7 @@
 - Store immutable proposal messages separately from state and inline ballots.
 - List proposal state without messages and fetch messages with `proposal_body`.
 - Migrate from 1.0.1 or 2.1.0, then convert legacy proposals in permissionless batches.
+- Allow self-proposals to update config. Registered CW4 hooks reject membership changes that would disable voting or execution.
 
 ## 2.1.0
 

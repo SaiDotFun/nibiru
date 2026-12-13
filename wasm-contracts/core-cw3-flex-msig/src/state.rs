@@ -32,6 +32,40 @@ pub struct Config {
 }
 
 impl Config {
+    pub(crate) fn validate(
+        &self,
+        querier: &QuerierWrapper,
+        block: &BlockInfo,
+    ) -> Result<(), ContractError> {
+        let total_weight = self.group_addr.total_weight(querier)?;
+        if total_weight == 0 {
+            return Err(ContractError::NoVotingMembers {});
+        }
+        self.threshold.validate(total_weight)?;
+        Threshold::AbsoluteCount {
+            weight: self.reject_threshold,
+        }
+        .validate(total_weight)?;
+        let valid_period = match self.max_voting_period {
+            Duration::Time(seconds) => {
+                seconds >= 3600
+                    && seconds <= (u64::MAX - block.time.nanos()) / 1_000_000_000
+            }
+            Duration::Height(blocks) => {
+                blocks >= 1800 && block.height.checked_add(blocks).is_some()
+            }
+        };
+        if !valid_period {
+            return Err(ContractError::InvalidVotingPeriod {});
+        }
+        if let Some(Executor::Only(addr)) = &self.executor {
+            if self.group_addr.is_member(querier, addr, None)?.is_none() {
+                return Err(ContractError::ExecutorNotMember {});
+            }
+        }
+        Ok(())
+    }
+
     // Executor can be set in 3 ways:
     // - Member: any member of the voting group is authorized
     // - Only: only passed address is authorized
