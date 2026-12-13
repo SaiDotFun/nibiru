@@ -403,7 +403,7 @@ func (u *UpstreamConnManagerCosmos) subscribeOn(cli *JsonRpcWsClient, id, param 
 		Version: jsonRpcVersion,
 		ID:      id,
 		Method:  methodSubscribeCosmos,
-		Params:  []interface{}{param},
+		Params:  cosmosSubscribeParams(param),
 	}
 
 	response, err := u.makeRequestWithIDOnClient(cli, id, msg)
@@ -453,7 +453,7 @@ func (u *UpstreamConnManagerCosmos) unsubscribeOn(binding wsSubscriptionBinding,
 	response, err := u.makeRequestWithIDOnClient(binding.client, requestID, &JsonRpcMsg{
 		Version: jsonRpcVersion,
 		Method:  methodUnsubscribeCosmos,
-		Params:  []interface{}{param},
+		Params:  cosmosSubscribeParams(param),
 	})
 	if u.beforeUnsubscribeCommit != nil {
 		u.beforeUnsubscribeCommit()

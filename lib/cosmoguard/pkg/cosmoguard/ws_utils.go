@@ -25,11 +25,30 @@ func hasSubscriptionMethod(request *JsonRpcMsg) bool {
 }
 
 func getSubscriptionParam(req *JsonRpcMsg) (string, error) {
-	// Try to get it from dictionary with query key (cosmos only)
+	// Named params (cosmos only). A plain {"query": "..."} keeps the
+	// query string as its key. Nibiru's structured form, {"filter": {...}}
+	// or {"query": "...", "slim": true}, uses the whole object as the key,
+	// so each distinct filter gets its own upstream subscription; the
+	// encoder sorts object keys, so equivalent requests still share one.
+	// A query that starts with "{" is encoded too, so it cannot pass for
+	// an encoded object.
 	if params, ok := req.Params.(map[string]interface{}); ok {
-		if query, ok := params["query"].(string); ok {
+		if req.Method == methodSubscribeEth {
+			return "", fmt.Errorf("bad params for subscribe")
+		}
+		query, isQuery := params["query"].(string)
+		if isQuery && len(params) == 1 && !strings.HasPrefix(query, "{") {
 			return query, nil
 		}
+		_, hasFilter := params["filter"]
+		if !isQuery && !hasFilter {
+			return "", fmt.Errorf("bad params for subscribe")
+		}
+		key, err := json.Marshal(params)
+		if err != nil {
+			return "", fmt.Errorf("bad subscription params: %w", err)
+		}
+		return string(key), nil
 	}
 
 	// Otherwise, get from array of values (Both cosmos and eth)
@@ -73,6 +92,19 @@ func getSubscriptionParam(req *JsonRpcMsg) (string, error) {
 func ethSubscribeParams(param string) []interface{} {
 	if strings.HasPrefix(param, "[") {
 		var params []interface{}
+		if err := json.Unmarshal([]byte(param), &params); err == nil {
+			return params
+		}
+	}
+	return []interface{}{param}
+}
+
+// cosmosSubscribeParams rebuilds the subscribe or unsubscribe params from
+// a key produced by getSubscriptionParam: the named object for a
+// structured subscription, or the positional query string.
+func cosmosSubscribeParams(param string) interface{} {
+	if strings.HasPrefix(param, "{") {
+		var params map[string]interface{}
 		if err := json.Unmarshal([]byte(param), &params); err == nil {
 			return params
 		}
