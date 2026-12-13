@@ -1,12 +1,11 @@
 use cosmwasm_schema::{cw_serde, QueryResponses};
 use cosmwasm_std::{CosmosMsg, Empty};
-use cw3::{Status, UncheckedDepositInfo, Vote};
+use cw3::{UncheckedDepositInfo, Vote};
 use cw4::MemberChangedHookMsg;
-use cw_utils::ThresholdResponse;
 use cw_utils::{Duration, Expiration, Threshold};
 use serde::{Deserialize, Deserializer};
 
-use crate::state::{Executor, ProposalBody, ProposalState};
+use crate::state::{Executor, ProposalState, ProposalStatus};
 
 #[cw_serde]
 pub struct InstantiateMsg {
@@ -92,6 +91,10 @@ pub enum ExecuteMsg {
     },
     /// Changes config through a passed self-call.
     UpdateConfig(ConfigUpdate),
+    /// Start a new vote on the same messages after expiry.
+    Repropose {
+        proposal_id: u64,
+    },
     /// Handles update hook messages from the group contract
     MemberChangedHook(MemberChangedHookMsg),
 }
@@ -106,7 +109,7 @@ pub enum QueryMsg {
     RejectThreshold {},
     #[returns(ProposalResponse)]
     Proposal { proposal_id: u64 },
-    #[returns(ProposalBody)]
+    #[returns(crate::state::ProposalBody)]
     ProposalBody { proposal_id: u64 },
     #[returns(ProposalListResponse)]
     ListProposals {
@@ -141,8 +144,7 @@ pub enum QueryMsg {
 #[cw_serde]
 pub struct ProposalResponse {
     pub id: u64,
-    pub status: Status,
-    pub threshold: ThresholdResponse,
+    pub status: ProposalStatus,
     pub state: ProposalState,
 }
 

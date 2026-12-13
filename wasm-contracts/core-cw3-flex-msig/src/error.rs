@@ -24,6 +24,12 @@ pub enum ContractError {
     #[error("Migration limit must be positive")]
     ZeroMigrationLimit {},
 
+    #[error("Only a proposal rejected by expiry can be restarted")]
+    CannotRepropose {},
+
+    #[error("Proposal already restarted as {proposal_id}")]
+    AlreadyReproposed { proposal_id: u64 },
+
     #[error("At least one voting member must remain")]
     NoVotingMembers {},
 

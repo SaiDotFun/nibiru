@@ -1,6 +1,6 @@
 use cosmwasm_schema::cw_serde;
 use cosmwasm_std::{Addr, BlockInfo, CosmosMsg, QuerierWrapper, Timestamp};
-use cw3::{DepositInfo, Proposal, Status, Vote, Votes};
+use cw3::{DepositInfo, Proposal, Vote, Votes};
 use cw4::Cw4Contract;
 use cw_storage_plus::{Item, Map};
 use cw_utils::{Duration, Expiration, Threshold};
@@ -127,6 +127,16 @@ pub enum FinalOutcome {
 }
 
 #[cw_serde]
+#[derive(Copy)]
+pub enum ProposalStatus {
+    Open,
+    Passed,
+    Expired,
+    Executed,
+    Rejected,
+}
+
+#[cw_serde]
 pub struct ProposalState {
     pub title: String,
     pub description: String,
@@ -137,37 +147,57 @@ pub struct ProposalState {
     pub ballots: Vec<ProposalBallot>,
     pub message_count: u32,
     pub final_outcome: Option<FinalOutcome>,
+    pub rejected_by_expiry: bool,
     pub body_id: u64,
+    pub restarts: Option<u64>,
     pub restarted_as: Option<u64>,
     pub deposit: Option<DepositInfo>,
-    pub threshold: Threshold,
-    pub total_weight: u64,
+    /// Voting denominator for existing percentage and quorum configurations.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relative_total_weight: Option<u64>,
 }
 
 impl ProposalState {
     pub(crate) fn status(
         &self,
         block: &BlockInfo,
-        reject_threshold: u64,
-    ) -> Status {
-        let proposal = Proposal {
+        cfg: &Config,
+    ) -> ProposalStatus {
+        match self.final_outcome {
+            Some(FinalOutcome::Executed) => ProposalStatus::Executed,
+            Some(FinalOutcome::Rejected) => ProposalStatus::Rejected,
+            None if self.is_passed(block, cfg) => ProposalStatus::Passed,
+            None if self.votes.no >= cfg.reject_threshold => {
+                ProposalStatus::Rejected
+            }
+            None if self.expires.is_expired(block) => ProposalStatus::Expired,
+            None => ProposalStatus::Open,
+        }
+    }
+
+    fn is_passed(&self, block: &BlockInfo, cfg: &Config) -> bool {
+        if let Threshold::AbsoluteCount { weight } = cfg.threshold {
+            return self.votes.yes >= weight;
+        }
+        // Retain the denominator for existing relative thresholds.
+        let total_weight = self
+            .relative_total_weight
+            .unwrap_or_default()
+            .max(self.votes.abstain);
+        Proposal {
             title: String::new(),
             description: String::new(),
             start_height: self.created.height,
             expires: self.expires,
             msgs: vec![],
-            status: match self.final_outcome {
-                Some(FinalOutcome::Executed) => Status::Executed,
-                Some(FinalOutcome::Rejected) => Status::Rejected,
-                None => Status::Open,
-            },
+            status: cw3::Status::Open,
             votes: self.votes.clone(),
-            threshold: self.threshold.clone(),
-            total_weight: self.total_weight,
+            threshold: cfg.threshold.clone(),
+            total_weight,
             proposer: self.proposer.clone(),
             deposit: None,
-        };
-        proposal.current_status(block, Some(reject_threshold))
+        }
+        .is_passed(block)
     }
 }
 

@@ -23,8 +23,8 @@ use crate::msg::{
     ExecuteMsg, MigrateMsg, ProposalListResponse, ProposalResponse, QueryMsg,
 };
 use crate::state::{
-    ProposalBody, CONFIG, LEGACY_REJECT_THRESHOLD, MIGRATION_CURSOR, OPEN_IDS,
-    PROPOSAL_BODIES, PROPOSAL_STATES,
+    ProposalBody, ProposalStatus, CONFIG, LEGACY_REJECT_THRESHOLD,
+    MIGRATION_CURSOR, OPEN_IDS, PROPOSAL_BODIES, PROPOSAL_STATES,
 };
 
 #[derive(Deserialize)]
@@ -147,7 +147,13 @@ fn mainnet_1_0_1_state_migrates_in_steps() -> anyhow::Result<()> {
                 assert_eq!(prop.state.created.time, None);
                 assert_eq!(
                     prop.status,
-                    old.current_status(&env.block, None),
+                    match old.current_status(&env.block, None) {
+                        Status::Open => ProposalStatus::Open,
+                        Status::Passed => ProposalStatus::Passed,
+                        Status::Rejected => ProposalStatus::Rejected,
+                        Status::Executed => ProposalStatus::Executed,
+                        Status::Pending => unreachable!(),
+                    },
                     "proposal {id}"
                 );
                 assert_eq!(prop.state.votes, old.votes);

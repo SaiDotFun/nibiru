@@ -6,6 +6,8 @@
 - List proposal state without messages and fetch messages with `proposal_body`.
 - Migrate from 1.0.1 or 2.1.0, then convert legacy proposals in permissionless batches.
 - Allow self-proposals to update config. Registered CW4 hooks reject membership changes that would disable voting or execution.
+- Apply the current absolute thresholds, current voting membership, and weights recorded when each ballot was cast.
+- Restart expired proposals with fresh voting and links to the original body.
 
 ## 2.1.0
 
