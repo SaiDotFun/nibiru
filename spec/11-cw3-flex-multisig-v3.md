@@ -5,9 +5,22 @@
 
 ## Status
 
-Accepted
+Implemented
 
-Implementation PR. [SaiDotFun/nibiru#3028](https://github.com/SaiDotFun/nibiru/pull/3028)
+Implementation PR. [SaiDotFun/nibiru#3028](https://github.com/SaiDotFun/nibiru/pull/3028),
+released as tag `wasm-contracts/core-cw3-flex-msig/v3.0.0`.
+
+Mainnet rollout on 2026-12-13, following [Decision 7](#7-migrate-each-multisig-once):
+
+- Code 326, SHA-256 `cf062fddc996a7281c6fd7546647dbb799a28d2de4f7821333f7f41f29a79723`.
+- UD Ops proposal 97 held its own batch. Treasury proposal 259 migrated the
+  Treasury, granted UD Ops `wasm_deployer`, executed UD Ops proposal 97,
+  revoked the role, and set up both hooks and executors in one
+  transaction.
+- Message `migrate_proposals` converted all 259 Treasury and 97 UD Ops
+  proposals. Every `proposal`, `proposal_body`, and `list_votes` response
+  read the same before and after conversion, except for the recorded final
+  outcome.
 
 CW3 Flex Multisig 3.0 separates vote state from the messages members approve.
 It lets a multisig update its voting policy through a passed proposal and
