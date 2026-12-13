@@ -17,9 +17,9 @@ import (
 	"github.com/voluzi/olric"
 	"github.com/voluzi/olric/config"
 
-	"github.com/voluzi/cosmoguard/v6/internal/boundedcall"
-	"github.com/voluzi/cosmoguard/v6/internal/olricstore"
-	"github.com/voluzi/cosmoguard/v6/pkg/cache"
+	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/internal/boundedcall"
+	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/internal/olricstore"
+	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/pkg/cache"
 )
 
 // Non-cache olric DMap names that must NEVER be subject to the response

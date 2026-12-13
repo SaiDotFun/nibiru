@@ -13,8 +13,8 @@ import (
 
 	"gotest.tools/assert"
 
-	"github.com/voluzi/cosmoguard/v6/internal/compat"
-	"github.com/voluzi/cosmoguard/v6/pkg/cosmoguard"
+	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/internal/compat"
+	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/pkg/cosmoguard"
 )
 
 func TestOverlay(t *testing.T) {

@@ -1,4 +1,4 @@
-module github.com/voluzi/cosmoguard/v6
+module github.com/SaiDotFun/nibiru/lib/cosmoguard/v6
 
 go 1.27.4
 

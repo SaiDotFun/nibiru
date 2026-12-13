@@ -5,7 +5,7 @@ import (
 
 	"github.com/voluzi/olric"
 
-	"github.com/voluzi/cosmoguard/v6/pkg/cache"
+	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/pkg/cache"
 )
 
 const l2OperationBudget = 100 * time.Millisecond

@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/voluzi/cosmoguard/v6/internal/bytebudget"
+	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/internal/bytebudget"
 )
 
 var ErrRejected = errors.New("backend operation capacity exhausted")

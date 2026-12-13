@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/voluzi/cosmoguard/v6/pkg/util"
+	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/pkg/util"
 )
 
 // migrationInterval is how often the broker scans its pinned WS

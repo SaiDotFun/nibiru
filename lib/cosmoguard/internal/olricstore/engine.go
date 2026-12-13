@@ -11,7 +11,7 @@ import (
 
 	"github.com/voluzi/olric/pkg/storage"
 
-	"github.com/voluzi/cosmoguard/v6/internal/bytebudget"
+	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/internal/bytebudget"
 )
 
 var ErrCapacity = errors.New("olric response storage capacity exhausted")

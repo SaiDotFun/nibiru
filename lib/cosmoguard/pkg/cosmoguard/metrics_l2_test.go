@@ -8,7 +8,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
-	"github.com/voluzi/cosmoguard/v6/internal/olricstore"
+	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/internal/olricstore"
 )
 
 func TestRuntimeMetricsSnapshotAndCleanup(t *testing.T) {

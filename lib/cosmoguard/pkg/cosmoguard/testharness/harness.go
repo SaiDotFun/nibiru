@@ -62,7 +62,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/voluzi/cosmoguard/v6/pkg/cosmoguard"
+	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/pkg/cosmoguard"
 )
 
 func init() {

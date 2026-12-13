@@ -12,7 +12,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/prometheus/client_golang/prometheus"
 
-	"github.com/voluzi/cosmoguard/v6/pkg/cache"
+	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/pkg/cache"
 )
 
 const (

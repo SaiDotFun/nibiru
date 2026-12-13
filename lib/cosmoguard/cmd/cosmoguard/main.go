@@ -12,7 +12,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/voluzi/cosmoguard/v6/pkg/cosmoguard"
+	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/pkg/cosmoguard"
 )
 
 const defaultConfigFileName = "cosmoguard.yaml"

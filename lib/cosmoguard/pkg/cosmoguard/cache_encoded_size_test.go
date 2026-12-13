@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"github.com/voluzi/cosmoguard/v6/pkg/cache"
+	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/pkg/cache"
 	"google.golang.org/grpc/metadata"
 )
 

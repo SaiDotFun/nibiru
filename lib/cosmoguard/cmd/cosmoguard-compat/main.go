@@ -23,7 +23,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/voluzi/cosmoguard/v6/internal/compat"
+	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/internal/compat"
 )
 
 // defaultNode is a raw node reached through a port-forward on its standard

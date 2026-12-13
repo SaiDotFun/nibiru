@@ -21,9 +21,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/voluzi/olric"
 
-	"github.com/voluzi/cosmoguard/v6/internal/boundedcall"
-	"github.com/voluzi/cosmoguard/v6/pkg/cache"
-	"github.com/voluzi/cosmoguard/v6/pkg/util"
+	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/internal/boundedcall"
+	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/pkg/cache"
+	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/pkg/util"
 )
 
 type EndpointHandler interface {

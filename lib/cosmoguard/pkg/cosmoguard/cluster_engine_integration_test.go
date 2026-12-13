@@ -24,7 +24,7 @@ import (
 	"github.com/voluzi/olric"
 	"github.com/voluzi/olric/config"
 
-	"github.com/voluzi/cosmoguard/v6/internal/olricstore"
+	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/internal/olricstore"
 )
 
 type mixedNode struct {

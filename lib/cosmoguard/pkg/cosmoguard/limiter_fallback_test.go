@@ -11,7 +11,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 
-	"github.com/voluzi/cosmoguard/v6/internal/boundedcall"
+	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/internal/boundedcall"
 )
 
 func TestLimiterFallbackEnforcesPerReplicaAndRecovers(t *testing.T) {

@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"github.com/voluzi/cosmoguard/v6/pkg/util"
+	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/pkg/util"
 )
 
 // wsDenyLimiter is a RateLimiter that always denies, for proving the WS

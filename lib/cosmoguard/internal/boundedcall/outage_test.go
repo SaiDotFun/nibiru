@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"github.com/voluzi/cosmoguard/v6/internal/bytebudget"
+	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/internal/bytebudget"
 )
 
 func TestOutageGateFailsFastAndRetainsReservations(t *testing.T) {

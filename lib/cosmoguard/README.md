@@ -11,7 +11,7 @@ port), caches deterministic responses, throttles abusive traffic, fans
 out to multiple upstream nodes with active healthchecks, and authenticates
 clients via API keys / JWT / external validators.
 
-The v6 module path is `github.com/voluzi/cosmoguard/v6`. See the
+The v6 module path is `github.com/SaiDotFun/nibiru/lib/cosmoguard/v6`. See the
 [v6 upgrade notes](docs/upgrade-v6.md) for Go API changes, bounded L2 behavior
 and rolling replacement/rollback requirements. The configuration schema retains
 v5 compatibility; v3 configurations can use `cosmoguard migrate-config`.

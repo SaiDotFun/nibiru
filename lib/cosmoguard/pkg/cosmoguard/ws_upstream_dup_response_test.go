@@ -4,7 +4,7 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/voluzi/cosmoguard/v6/pkg/util"
+	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/pkg/util"
 )
 
 // TestOnUpstreamMessage_DuplicateResponseNoPanic asserts that a second

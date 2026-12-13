@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/voluzi/cosmoguard/v6/internal/bytebudget"
+	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/internal/bytebudget"
 )
 
 func TestWeightedGateTimeoutRetainsLease(t *testing.T) {

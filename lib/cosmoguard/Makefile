@@ -1,6 +1,6 @@
-# Retired chart/vX.Y.Z tags still exist on the remote; never read them as the
-# release version.
-VERSION ?= $(shell git describe --tags --exclude 'chart/*' --abbrev=0)
+# Releases are tagged lib/cosmoguard/vX.Y.Z in the Nibiru repository. Before
+# the first such tag, the version is "dev".
+VERSION ?= $(shell git describe --tags --match 'lib/cosmoguard/v*' --abbrev=0 2>/dev/null | sed 's#^lib/cosmoguard/##' | grep . || echo dev)
 COMMIT ?= $(shell git rev-parse HEAD)
 BUILD_TARGETS := build install
 
@@ -12,7 +12,7 @@ all: install
 $(BUILD_TARGETS):
 	CGO_ENABLED=0 go $@ \
 		-mod=readonly \
-		-ldflags="-s -w -X github.com/voluzi/cosmoguard/v6/pkg/cosmoguard.Version=$(VERSION) -X github.com/voluzi/cosmoguard/v6/pkg/cosmoguard.CommitHash=$(COMMIT)" \
+		-ldflags="-s -w -X github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/pkg/cosmoguard.Version=$(VERSION) -X github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/pkg/cosmoguard.CommitHash=$(COMMIT)" \
 		./cmd/cosmoguard
 
 mod:

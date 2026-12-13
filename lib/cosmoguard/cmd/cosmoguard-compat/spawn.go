@@ -14,7 +14,7 @@ import (
 	"text/template"
 	"time"
 
-	"github.com/voluzi/cosmoguard/v6/internal/compat"
+	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/internal/compat"
 )
 
 // spawnConfig allows everything, so no rule hides a difference, and caches

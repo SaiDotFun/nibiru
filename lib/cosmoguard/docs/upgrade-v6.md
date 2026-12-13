@@ -45,7 +45,7 @@ memory matrix in the [release procedure](bounded-l2-release-tests.md) passes.
 
 ## Breaking changes for Go consumers
 
-1. Import `github.com/voluzi/cosmoguard/v6` and its subpackages. This release is
+1. Import `github.com/SaiDotFun/nibiru/lib/cosmoguard/v6` and its subpackages. This release is
    v6.0.0; the old `/v5` module path does not select the new implementation.
 2. `cache.BoundedOperations` now takes five arguments: count capacity, total
    caller duration, byte capacity, failure callback and write-skip callback.

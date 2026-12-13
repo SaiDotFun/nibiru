@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/voluzi/cosmoguard/v6/internal/boundedcall"
+	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/internal/boundedcall"
 	"github.com/voluzi/olric"
 )
 

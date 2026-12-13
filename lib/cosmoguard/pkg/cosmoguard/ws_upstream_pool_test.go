@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/voluzi/cosmoguard/v6/pkg/util"
+	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/pkg/util"
 )
 
 // fakeInstanceSeq makes every fakeUpstreamConn instance unique across

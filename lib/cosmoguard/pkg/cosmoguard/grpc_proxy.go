@@ -14,7 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/voluzi/cosmoguard/v6/internal/boundedcall"
+	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/internal/boundedcall"
 	"github.com/voluzi/olric"
 	otelcodes "go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
@@ -25,7 +25,7 @@ import (
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 
-	cosmoguardcache "github.com/voluzi/cosmoguard/v6/pkg/cache"
+	cosmoguardcache "github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/pkg/cache"
 )
 
 // grpcRateLimitKey derives the bucket key for a gRPC rate-limit
