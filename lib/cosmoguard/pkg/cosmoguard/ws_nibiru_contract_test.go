@@ -1,0 +1,46 @@
+package cosmoguard
+
+import (
+	"os"
+	"testing"
+
+	"gotest.tools/assert"
+)
+
+// testdata/nibiru_subscribe_params.json lists named params that Nibiru's
+// node accepts for subscribe and unsubscribe; the node's own test,
+// bft/rpc/core/cosmoguard_contract_test.go, checks that. Here every case
+// must get a subscription key, and the params rebuilt from that key for
+// the node must equal what the client sent.
+func TestNibiruSubscribeContract(t *testing.T) {
+	raw, err := os.ReadFile("testdata/nibiru_subscribe_params.json")
+	assert.NilError(t, err)
+	var contract struct {
+		ArgNames []string         `json:"arg_names"`
+		Cases    []map[string]any `json:"cases"`
+	}
+	assert.NilError(t, json.Unmarshal(raw, &contract))
+	assert.Assert(t, len(contract.Cases) > 0)
+
+	known := map[string]bool{"query": true, "filter": true, "slim": true}
+	for _, name := range contract.ArgNames {
+		assert.Assert(t, known[name], "the node added subscribe argument %q; teach getSubscriptionParam about it", name)
+	}
+
+	keys := map[string]bool{}
+	for _, params := range contract.Cases {
+		for _, method := range []string{methodSubscribeCosmos, methodUnsubscribeCosmos} {
+			key, err := getSubscriptionParam(&JsonRpcMsg{Method: method, Params: params})
+			assert.NilError(t, err, "%v", params)
+			keys[key] = true
+
+			rebuilt := cosmosSubscribeParams(key)
+			if query, plain := params["query"].(string); plain && len(params) == 1 {
+				assert.DeepEqual(t, rebuilt, any([]any{query}))
+			} else {
+				assert.DeepEqual(t, rebuilt, any(params))
+			}
+		}
+	}
+	assert.Equal(t, len(keys), len(contract.Cases), "distinct requests must get distinct keys")
+}
