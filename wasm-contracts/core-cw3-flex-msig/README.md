@@ -144,7 +144,7 @@ threshold of 2.
 }
 ```
 
-- **Proposal** fetches the details of a specific proposal given its ID.
+- **Proposal** returns the ID, effective status, threshold, and state record. Use `proposal_body` to load its messages.
 
 ```js
 {
@@ -154,7 +154,9 @@ threshold of 2.
 }
 ```
 
-- **ListProposals** lists proposals with optional pagination. `start_after` specifies the ID after which to start listing, and `limit` sets the maximum number of proposals to return.
+`{"proposal_body":{"proposal_id":1}}` returns `{"msgs":[...]}`.
+
+- **ListProposals** lists proposals with optional pagination. `start_after` specifies the ID after which to start listing, and `limit` sets the page size (10 by default, 50 at most). The response also includes `proposal_count`. Both listing queries return state records without messages.
 
 ```js
 {
@@ -165,7 +167,7 @@ threshold of 2.
 }
 ```
 
-- **ReverseProposals** lists proposals in reverse order with optional pagination. `start_before` specifies the ID before which to start listing in reverse, and `limit` sets the maximum number of proposals to return.
+- **ReverseProposals** lists proposals in reverse order with optional pagination. `start_before` specifies the ID before which to start listing in reverse, and `limit` sets the page size (10 by default, 50 at most). The response also includes `proposal_count`. Both listing queries return state records without messages.
 
 ```js
 {
@@ -227,6 +229,27 @@ threshold of 2.
   "config": {}
 }
 ```
+
+## Proposal Storage and Migration
+
+`config` includes the absolute `reject_threshold`. `proposal_count` is
+the latest ID. `open_ids` contains converted and new IDs without a final
+outcome. Use `proposals_v2_state` with the proposal ID, then
+`proposals_v2_body` with the state's `body_id` to fetch its messages. Both
+map keys have a two-byte, big-endian namespace length, the namespace bytes,
+and the eight-byte, big-endian ID. Values are JSON.
+
+Descriptions can be up to 4,096 UTF-8 bytes on new proposals. Legacy
+proposals retain their full descriptions and creation heights. Their
+creation time is `null` because the old record did not store it.
+
+Migrate from 1.0.1 or 2.1.0 with `{"reject_threshold":3}`, using the
+appropriate no weight. Any account can then send
+`{"migrate_proposals":{"limit":10}}` until the raw `migration_cursor`
+exceeds `proposal_count`. Limits above 50 are capped. Smaller limits
+can help when a batch contains large legacy bodies. Smart queries read
+either layout while conversion is active. Large legacy pages may still
+need smaller limits until conversion finishes.
 
 ## Concepts
 

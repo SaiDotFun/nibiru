@@ -1,10 +1,11 @@
 use cosmwasm_schema::{cw_serde, QueryResponses};
 use cosmwasm_std::{CosmosMsg, Empty};
-use cw3::{UncheckedDepositInfo, Vote};
+use cw3::{Status, UncheckedDepositInfo, Vote};
 use cw4::MemberChangedHookMsg;
+use cw_utils::ThresholdResponse;
 use cw_utils::{Duration, Expiration, Threshold};
 
-use crate::state::Executor;
+use crate::state::{Executor, ProposalBody, ProposalState};
 
 #[cw_serde]
 pub struct InstantiateMsg {
@@ -52,6 +53,10 @@ pub enum ExecuteMsg {
     ClaimRefund {
         proposal_id: u64,
     },
+    /// Convert up to `limit` proposal IDs, starting at the migration cursor.
+    MigrateProposals {
+        limit: u32,
+    },
     /// Handles update hook messages from the group contract
     MemberChangedHook(MemberChangedHookMsg),
 }
@@ -64,14 +69,16 @@ pub enum QueryMsg {
     Threshold {},
     #[returns(u64)]
     RejectThreshold {},
-    #[returns(cw3::ProposalResponse)]
+    #[returns(ProposalResponse)]
     Proposal { proposal_id: u64 },
-    #[returns(cw3::ProposalListResponse)]
+    #[returns(ProposalBody)]
+    ProposalBody { proposal_id: u64 },
+    #[returns(ProposalListResponse)]
     ListProposals {
         start_after: Option<u64>,
         limit: Option<u32>,
     },
-    #[returns(cw3::ProposalListResponse)]
+    #[returns(ProposalListResponse)]
     ReverseProposals {
         start_before: Option<u64>,
         limit: Option<u32>,
@@ -94,4 +101,18 @@ pub enum QueryMsg {
     /// Gets the current configuration.
     #[returns(crate::state::Config)]
     Config {},
+}
+
+#[cw_serde]
+pub struct ProposalResponse {
+    pub id: u64,
+    pub status: Status,
+    pub threshold: ThresholdResponse,
+    pub state: ProposalState,
+}
+
+#[cw_serde]
+pub struct ProposalListResponse {
+    pub proposals: Vec<ProposalResponse>,
+    pub proposal_count: u64,
 }

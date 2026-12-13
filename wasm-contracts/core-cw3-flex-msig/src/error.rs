@@ -15,6 +15,15 @@ pub enum ContractError {
     #[error("A no threshold is required for this yes threshold")]
     MissingRejectThreshold {},
 
+    #[error("Unsupported migration from version {version}")]
+    UnsupportedMigration { version: String },
+
+    #[error("Proposal description exceeds 4096 bytes")]
+    DescriptionTooLong {},
+
+    #[error("Migration limit must be positive")]
+    ZeroMigrationLimit {},
+
     #[error("Group contract invalid address '{addr}'")]
     InvalidGroup { addr: String },
 

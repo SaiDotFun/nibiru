@@ -4,14 +4,16 @@ use cosmwasm_std::{
 };
 
 use crate::contract::*;
-use crate::msg::{ExecuteMsg, InstantiateMsg, QueryMsg};
+use crate::msg::{
+    ExecuteMsg, InstantiateMsg, ProposalListResponse, ProposalResponse, QueryMsg,
+};
 use crate::ContractError;
 use cw2::{query_contract_info, ContractVersion};
 use cw20::{Cw20Coin, UncheckedDenom};
 use cw3::{
-    DepositError, ProposalListResponse, ProposalResponse, Status,
-    UncheckedDepositInfo, Vote, VoteInfo, VoteListResponse, VoteResponse,
-    VoterDetail, VoterListResponse, VoterResponse,
+    DepositError, Status, UncheckedDepositInfo, Vote, VoteInfo,
+    VoteListResponse, VoteResponse, VoterDetail, VoterListResponse,
+    VoterResponse,
 };
 use cw4::{Cw4ExecuteMsg, Member, MemberChangedHookMsg, MemberDiff};
 use cw4_group::helpers::Cw4GroupContract;
@@ -77,7 +79,7 @@ fn mock_app(init_funds: &[Coin]) -> App {
 }
 
 // uploads code and returns address of group contract
-fn instantiate_group(
+pub(crate) fn instantiate_group(
     app: &mut App,
     members: Vec<Member>,
 ) -> anyhow::Result<Addr> {
@@ -599,9 +601,16 @@ fn test_proposal_queries() -> TestResult {
     // ensure the common features are set
     let (expected_msgs, expected_title, expected_description) = proposal_info();
     for prop in res.proposals {
-        assert_eq!(prop.title, expected_title);
-        assert_eq!(prop.description, expected_description);
-        assert_eq!(prop.msgs, expected_msgs);
+        assert_eq!(prop.state.title, expected_title);
+        assert_eq!(prop.state.description, expected_description);
+        assert_eq!(prop.state.message_count, expected_msgs.len() as u32);
+        let body: crate::state::ProposalBody = app.wrap().query_wasm_smart(
+            &flex_addr,
+            &QueryMsg::ProposalBody {
+                proposal_id: prop.id,
+            },
+        )?;
+        assert_eq!(body.msgs, expected_msgs);
     }
 
     // reverse query can get just proposal_id3
@@ -613,23 +622,21 @@ fn test_proposal_queries() -> TestResult {
         app.wrap().query_wasm_smart(&flex_addr, &list_query)?;
     assert_eq!(1, res.proposals.len());
 
-    let (msgs, title, description) = proposal_info();
-    let expected = ProposalResponse {
-        id: proposal_id3,
-        title,
-        description,
-        msgs,
-        expires: voting_period.after(&proposed_at),
-        status: Status::Open,
-        threshold: ThresholdResponse::ThresholdQuorum {
+    let prop = &res.proposals[0];
+    assert_eq!(prop.id, proposal_id3);
+    assert_eq!(prop.status, Status::Open);
+    assert_eq!(prop.state.created.height, proposed_at.height);
+    assert_eq!(prop.state.created.time, Some(proposed_at.time));
+    assert_eq!(prop.state.expires, voting_period.after(&proposed_at));
+    assert_eq!(prop.state.proposer, Addr::unchecked(VOTER2));
+    assert_eq!(
+        prop.threshold,
+        ThresholdResponse::ThresholdQuorum {
             total_weight: 23,
             threshold: Decimal::percent(80),
             quorum: Decimal::percent(20),
-        },
-        proposer: Addr::unchecked(VOTER2),
-        deposit: None,
-    };
-    assert_eq!(&expected, &res.proposals[0]);
+        }
+    );
     Ok(())
 }
 
@@ -2652,7 +2659,7 @@ fn migration_checks_state_before_writing() -> TestResult {
     use cosmwasm_std::{DepsMut, MemoryStorage};
 
     use crate::msg::MigrateMsg;
-    use crate::state::REJECT_THRESHOLD;
+    use crate::state::{CONFIG, MIGRATION_CURSOR};
 
     let mut app = mock_app(&[]);
     let group = instantiate_group(&mut app, vec![member(VOTER1, 3)])?;
@@ -2678,7 +2685,7 @@ fn migration_checks_state_before_writing() -> TestResult {
             proposal_deposit: None,
         },
     )?;
-    REJECT_THRESHOLD.remove(deps.storage);
+    MIGRATION_CURSOR.remove(deps.storage);
     let config = deps.storage.get(b"config");
 
     for (name, version, reject_threshold, error) in [
@@ -2701,6 +2708,7 @@ fn migration_checks_state_before_writing() -> TestResult {
             "Cannot migrate from newer version",
         ),
         (CONTRACT_NAME, "invalid", 2, "Semver"),
+        (CONTRACT_NAME, "2.0.1", 2, "Unsupported migration"),
         (CONTRACT_NAME, "1.0.1", 0, "weight"),
         (CONTRACT_NAME, "1.0.1", 4, "weight"),
     ] {
@@ -2711,7 +2719,7 @@ fn migration_checks_state_before_writing() -> TestResult {
                 .unwrap_err();
         assert!(err.to_string().contains(error), "{err}");
         assert_eq!(cw2::get_contract_version(deps.storage)?, before);
-        assert_eq!(REJECT_THRESHOLD.may_load(deps.storage)?, None);
+        assert_eq!(MIGRATION_CURSOR.may_load(deps.storage)?, None);
         assert_eq!(deps.storage.get(b"config"), config);
     }
 
@@ -2726,8 +2734,8 @@ fn migration_checks_state_before_writing() -> TestResult {
         cw2::get_contract_version(deps.storage)?.version,
         CONTRACT_VERSION
     );
-    assert_eq!(REJECT_THRESHOLD.load(deps.storage)?, 3);
-    assert_eq!(deps.storage.get(b"config"), config);
+    assert_eq!(CONFIG.load(deps.storage)?.reject_threshold, 3);
+    assert_eq!(MIGRATION_CURSOR.load(deps.storage)?, 1);
     assert_eq!(
         result.attributes,
         [
@@ -2748,7 +2756,9 @@ fn close_refunds_legacy_passed_proposal_rejected_by_migration() -> TestResult {
     use cw3::{DepositInfo, Proposal, Votes};
     use cw3_fixed_multisig::state::PROPOSALS;
 
-    use crate::state::REJECT_THRESHOLD;
+    use crate::state::{
+        Config, FinalOutcome, CONFIG, OPEN_IDS, PROPOSAL_STATES,
+    };
 
     let mut deps = mock_dependencies();
     let env = mock_env();
@@ -2775,7 +2785,18 @@ fn close_refunds_legacy_passed_proposal_rejected_by_migration() -> TestResult {
         }),
     };
     PROPOSALS.save(deps.as_mut().storage, 1, &proposal)?;
-    REJECT_THRESHOLD.save(deps.as_mut().storage, &3)?;
+    CONFIG.save(
+        deps.as_mut().storage,
+        &Config {
+            group_addr: cw4::Cw4Contract(Addr::unchecked("group")),
+            threshold: Threshold::AbsoluteCount { weight: 3 },
+            reject_threshold: 3,
+            max_voting_period: Duration::Height(10),
+            executor: None,
+            proposal_deposit: None,
+        },
+    )?;
+    OPEN_IDS.save(deps.as_mut().storage, &vec![])?;
 
     let sender = mock_info(VOTER2, &[]);
     let response = exec_close(deps.as_mut(), env.clone(), sender.clone(), 1)?;
@@ -2794,8 +2815,10 @@ fn close_refunds_legacy_passed_proposal_rejected_by_migration() -> TestResult {
         }),
     );
     assert_eq!(
-        PROPOSALS.load(deps.as_ref().storage, 1)?.status,
-        Status::Rejected
+        PROPOSAL_STATES
+            .load(deps.as_ref().storage, 1)?
+            .final_outcome,
+        Some(FinalOutcome::Rejected)
     );
     assert_eq!(
         exec_close(deps.as_mut(), env, sender, 1).unwrap_err(),
@@ -2952,12 +2975,12 @@ fn readme_instantiate_examples_work() -> TestResult {
 fn migration_carries_unpaid_rejection_refunds_without_paying_twice() -> TestResult
 {
     use crate::msg::MigrateMsg;
-    use crate::state::{PENDING_REFUNDS, REJECT_THRESHOLD};
+    use crate::state::{PENDING_REFUNDS, PROPOSAL_STATES};
     use cosmwasm_std::testing::{mock_env, mock_info, MockApi};
     use cosmwasm_std::{DepsMut, MemoryStorage};
     use cw20::Denom;
     use cw3::{DepositInfo, Proposal, Votes};
-    use cw3_fixed_multisig::state::PROPOSALS;
+    use cw3_fixed_multisig::state::{PROPOSALS, PROPOSAL_COUNT};
 
     let mut app = mock_app(&[]);
     let group = instantiate_group(&mut app, vec![member(VOTER1, 3)])?;
@@ -2985,8 +3008,7 @@ fn migration_carries_unpaid_rejection_refunds_without_paying_twice() -> TestResu
             }),
         },
     )?;
-    cw2::set_contract_version(deps.storage, CONTRACT_NAME, "2.0.1")?;
-    REJECT_THRESHOLD.remove(deps.storage);
+    cw2::set_contract_version(deps.storage, CONTRACT_NAME, "1.0.1")?;
 
     let rejected = Proposal {
         title: "Legacy vote".into(),
@@ -3080,8 +3102,17 @@ fn migration_carries_unpaid_rejection_refunds_without_paying_twice() -> TestResu
     )?;
     assert!(result.messages.is_empty());
 
-    for (id, (proposal, pending)) in (1..).zip(cases) {
-        assert_eq!(PROPOSALS.load(deps.storage, id)?, proposal);
+    PROPOSAL_COUNT.save(deps.storage, &(cases.len() as u64))?;
+    assert!(!PENDING_REFUNDS.has(deps.storage, 1));
+    execute(
+        deps.branch(),
+        env.clone(),
+        mock_info(SOMEBODY, &[]),
+        ExecuteMsg::MigrateProposals { limit: 10 },
+    )?;
+    for (id, (_, pending)) in (1..).zip(cases) {
+        assert!(!PROPOSALS.has(deps.storage, id));
+        assert!(PROPOSAL_STATES.has(deps.storage, id));
         assert_eq!(
             PENDING_REFUNDS.has(deps.storage, id),
             pending,

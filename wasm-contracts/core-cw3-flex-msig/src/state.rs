@@ -1,9 +1,9 @@
 use cosmwasm_schema::cw_serde;
-use cosmwasm_std::{Addr, QuerierWrapper};
-use cw3::DepositInfo;
+use cosmwasm_std::{Addr, BlockInfo, CosmosMsg, QuerierWrapper, Timestamp};
+use cw3::{DepositInfo, Proposal, Status, Vote, Votes};
 use cw4::Cw4Contract;
 use cw_storage_plus::{Item, Map};
-use cw_utils::{Duration, Threshold};
+use cw_utils::{Duration, Expiration, Threshold};
 
 use crate::error::ContractError;
 
@@ -19,6 +19,8 @@ pub enum Executor {
 #[cw_serde]
 pub struct Config {
     pub threshold: Threshold,
+    #[serde(default)]
+    pub reject_threshold: u64,
     pub max_voting_period: Duration,
     // Total weight and voters are queried from this contract
     pub group_addr: Cw4Contract,
@@ -59,7 +61,86 @@ impl Config {
 
 // unique items
 pub const CONFIG: Item<Config> = Item::new("config");
-pub const REJECT_THRESHOLD: Item<u64> = Item::new("reject_threshold");
+pub(crate) const LEGACY_REJECT_THRESHOLD: Item<u64> =
+    Item::new("reject_threshold");
+pub const OPEN_IDS: Item<Vec<u64>> = Item::new("open_ids");
+pub(crate) const LEGACY_MIGRATED_AT: Item<BlockInfo> =
+    Item::new("legacy_migrated_at");
+pub const MIGRATION_CURSOR: Item<u64> = Item::new("migration_cursor");
+pub const PROPOSAL_STATES: Map<u64, ProposalState> =
+    Map::new("proposals_v2_state");
+pub const PROPOSAL_BODIES: Map<u64, ProposalBody> =
+    Map::new("proposals_v2_body");
+
+#[cw_serde]
+pub struct Created {
+    pub height: u64,
+    /// Legacy proposals recorded the block height only.
+    pub time: Option<Timestamp>,
+}
+
+#[cw_serde]
+pub struct ProposalBallot {
+    pub voter: Addr,
+    pub vote: Vote,
+    pub weight: u64,
+}
+
+#[cw_serde]
+pub enum FinalOutcome {
+    Executed,
+    Rejected,
+}
+
+#[cw_serde]
+pub struct ProposalState {
+    pub title: String,
+    pub description: String,
+    pub proposer: Addr,
+    pub created: Created,
+    pub expires: Expiration,
+    pub votes: Votes,
+    pub ballots: Vec<ProposalBallot>,
+    pub message_count: u32,
+    pub final_outcome: Option<FinalOutcome>,
+    pub body_id: u64,
+    pub restarted_as: Option<u64>,
+    pub deposit: Option<DepositInfo>,
+    pub threshold: Threshold,
+    pub total_weight: u64,
+}
+
+impl ProposalState {
+    pub(crate) fn status(
+        &self,
+        block: &BlockInfo,
+        reject_threshold: u64,
+    ) -> Status {
+        let proposal = Proposal {
+            title: String::new(),
+            description: String::new(),
+            start_height: self.created.height,
+            expires: self.expires,
+            msgs: vec![],
+            status: match self.final_outcome {
+                Some(FinalOutcome::Executed) => Status::Executed,
+                Some(FinalOutcome::Rejected) => Status::Rejected,
+                None => Status::Open,
+            },
+            votes: self.votes.clone(),
+            threshold: self.threshold.clone(),
+            total_weight: self.total_weight,
+            proposer: self.proposer.clone(),
+            deposit: None,
+        };
+        proposal.current_status(block, Some(reject_threshold))
+    }
+}
+
+#[cw_serde]
+pub struct ProposalBody {
+    pub msgs: Vec<CosmosMsg>,
+}
 
 /// Rejected proposals whose deposit is available to claim.
 pub(crate) const PENDING_REFUNDS: Map<u64, ()> = Map::new("pending_refunds");
