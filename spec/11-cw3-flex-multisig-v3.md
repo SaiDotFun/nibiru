@@ -274,10 +274,16 @@ mainnet state fixtures cover 344 proposals and 849 ballots.
 
 1. Call message `migrate_proposals` until item `migration_cursor` exceeds
    item `proposal_count` for the affected multisig.
-2. While the old thresholds still apply, use message `close` on every
-   expired, unpassed proposal without a final outcome. Check again before
-   executing the decrease if more proposals may have expired during voting.
-3. Execute the proposal that lowers the threshold after these closes.
+2. Read item `open_ids`, then look up each ID in map `proposals_v2_state`
+   or with query `proposal`. For smart queries alone, page through query
+   `list_proposals` and apply the same filters. For raw reads, compute
+   status from the stored tallies, old config, and current block. Send
+   message `close` for each record with `final_outcome` equal to `null`,
+   an elapsed expiry, and a status other than `passed`. A smart query can
+   show an expired legacy record with `created.time` equal to `null` as
+   `rejected` before it has a final outcome.
+3. Recheck and close any proposals that have since expired without passing,
+   then execute the threshold decrease.
 
 Example. A Treasury proposal received two yes votes when it needed three
 and expired without being closed. Lowering the threshold to two lets the
@@ -298,6 +304,8 @@ For example, reducing a 3-of-7 group to two members with
 two remaining votes and a yes threshold of three. Lower the threshold
 first, then run message `update_members`. If the no threshold would
 also exceed the new total, lower it in the same config update.
+Complete the [threshold-decrease runbook](#runbook-lowering-a-threshold)
+before executing the combined proposal.
 
 ## Considered Options
 

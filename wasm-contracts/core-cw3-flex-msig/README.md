@@ -273,9 +273,11 @@ need smaller limits until conversion finishes.
 ## Operating Rules
 
 - Before lowering either threshold, finish conversion with message
-  `migrate_proposals` and use message `close` on every expired, unpassed
-  proposal that lacks a final outcome. Recheck under the old thresholds
-  before executing the decrease.
+  `migrate_proposals`. Read item `open_ids` and look up each ID in map
+  `proposals_v2_state`, or page through query `list_proposals`. Use message
+  `close` on each record with `final_outcome` equal to `null`, an elapsed
+  expiry, and a status other than `passed`. Evaluate status under the old
+  config and recheck before executing the decrease.
 - When changing members and config in one proposal, lower thresholds before
   removing the members needed to meet them. Add members before raising
   thresholds that require their weight. The CW4 hook checks both thresholds
