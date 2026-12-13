@@ -270,6 +270,19 @@ can help when a batch contains large legacy bodies. Smart queries read
 either layout while conversion is active. Large legacy pages may still
 need smaller limits until conversion finishes.
 
+## Operating Rules
+
+- Before lowering either threshold, finish conversion with message
+  `migrate_proposals` and use message `close` on every expired, unpassed
+  proposal that lacks a final outcome. Recheck under the old thresholds
+  before executing the decrease.
+- When changing members and config in one proposal, lower thresholds before
+  removing the members needed to meet them. Add members before raising
+  thresholds that require their weight. The CW4 hook checks both thresholds
+  and the executor after each member change.
+
+[ADR 11](../../spec/11-cw3-flex-multisig-v3.md) gives the runbooks and examples.
+
 ## Concepts
 
 ### Instantiation

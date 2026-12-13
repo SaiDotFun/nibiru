@@ -25,3 +25,4 @@ is not part of the Nibiru website documentation.
 - [08. Contract-owned upgrades](./08-contract-owned-upgrades.md)
 - [09. Event attribute keys and Wasm compatibility](./09-event-attribute-keys.md)
 - [10. Indexed event search and live event filters](./10-indexed-event-search-and-live-filters.md)
+- [11. CW3 Flex Multisig 3.0](./11-cw3-flex-multisig-v3.md)
