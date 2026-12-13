@@ -1,9 +1,45 @@
 # CosmoGuard
 
-[![Test](https://github.com/voluzi/cosmoguard/actions/workflows/test.yml/badge.svg)](https://github.com/voluzi/cosmoguard/actions/workflows/test.yml)
-[![GoReleaser](https://github.com/voluzi/cosmoguard/actions/workflows/goreleaser.yml/badge.svg)](https://github.com/voluzi/cosmoguard/actions/workflows/goreleaser.yml)
-[![Docker Builds](https://github.com/voluzi/cosmoguard/actions/workflows/docker.yml/badge.svg)](https://github.com/voluzi/cosmoguard/actions/workflows/docker.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/voluzi/cosmoguard/blob/main/LICENSE.md)
+This directory is Nibiru's copy of
+[voluzi/cosmoguard](https://github.com/voluzi/cosmoguard), taken at v6.1.2.
+[UPSTREAM.md](./UPSTREAM.md) records the source and how to compare with a
+later upstream tag. It is a separate Go module, so commands run from this
+directory, and the repository's root build and tests do not include it.
+
+## In the Nibiru Repository
+
+**What differs from upstream.** WebSocket methods `subscribe` and
+`unsubscribe` accept Nibiru's named params, `{"filter": {...}}` and
+`{"query": "...", "slim": true}`, described in
+[ADR 10](../../spec/10-indexed-event-search-and-live-filters.md). The path
+of a subscribe request:
+
+```text
+client frame
+  -> ws_proxy.go        rule check, limits
+  -> ws_broker.go       addSubscription
+  -> ws_utils.go        getSubscriptionParam builds the subscription key:
+                        the query string, or the whole params object
+  -> ws_upstream_cosmos.go  subscribeOn rebuilds the params from the key
+  -> node
+```
+
+Clients that send the same key share one subscription to the node.
+
+**Tests.** `make test` runs the suite and `make test-race` adds the race
+detector. `make compat` starts the proxy in front of a node and checks that
+each endpoint answers as the node does.
+
+**CI and releases.** Workflow `.github/workflows/cosmoguard.yml` runs only
+when this directory changes. A push to `main` publishes image
+`ghcr.io/saidotfun/cosmoguard:main`. Tag `lib/cosmoguard/vX.Y.Z` publishes
+`:X.Y.Z` and moves `:latest`:
+
+```bash
+git tag lib/cosmoguard/v6.2.0 && git push origin lib/cosmoguard/v6.2.0
+```
+
+The rest of this page is upstream's documentation.
 
 CosmoGuard is a security-focused proxy + cache + auth gateway in front of
 Cosmos-SDK nodes. It gates access at the API-endpoint level (not just by
@@ -96,16 +132,6 @@ even when you have not called `Run`.
 
 ## Installation
 
-### Install script (Linux / macOS)
-
-The quickest way to grab the latest release binary. The trailing `!`
-tells the installer (jpillora/installer) to move the binary into your
-`PATH` rather than just dropping it in the current directory:
-
-```bash
-curl -s https://get.voluzi.com/cosmoguard! | bash
-```
-
 ### Prerequisites
 - Go 1.27.4+ (for building from source).
 
@@ -114,43 +140,18 @@ curl -s https://get.voluzi.com/cosmoguard! | bash
 ```bash
 docker run -it --name cosmoguard \
   -v /path/to/cosmoguard.yaml:/etc/cosmoguard/cosmoguard.yaml \
-  ghcr.io/voluzi/cosmoguard \
+  ghcr.io/saidotfun/cosmoguard \
   --config /etc/cosmoguard/cosmoguard.yaml
 ```
 
 Image tags: `X.Y.Z` for each release, `latest` for the newest stable
-release, and `edge` for the current `main` branch (unreleased, may break).
-
-### Helm (k8s)
-
-Each release publishes the chart as `oci://ghcr.io/voluzi/helm/cosmoguard`,
-versioned with cosmoguard itself (chart X.Y.Z deploys image X.Y.Z):
-
-```bash
-kubectl create secret generic cosmoguard-cluster-key \
-  --from-literal=encryptionKey="$(head -c32 /dev/urandom | base64)"
-
-helm upgrade --install cosmoguard oci://ghcr.io/voluzi/helm/cosmoguard \
-  --set config.nodes[0].host=cosmos-node.default.svc \
-  --set cluster.existingEncryptionKeySecret=cosmoguard-cluster-key
-```
-
-Create the shared key Secret once; do not regenerate it on each deploy. The
-Secret and Helm release must use the same namespace (both commands above use
-`default`).
-
-Installing from a checkout (`./helm/cosmoguard`) deploys the floating
-`latest` image, because the chart's version fields are only stamped at
-release. Pin the image for anything but local testing, e.g.
-`--set image.tag=4.0.3` (no `v` prefix).
-
-See `helm/cosmoguard/README.md` for cluster-mode + HPA setup.
+release, and `main` for the current `main` branch (unreleased, may break).
 
 ### Build from source
 
 ```bash
-git clone https://github.com/voluzi/cosmoguard.git
-cd cosmoguard
+git clone https://github.com/SaiDotFun/nibiru.git
+cd nibiru/lib/cosmoguard
 make install
 ```
 

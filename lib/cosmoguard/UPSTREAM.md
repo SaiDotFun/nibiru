@@ -12,6 +12,12 @@ The first commit that adds this directory holds the tag's tree unchanged,
 except that upstream directory `.github` is stored as `UPSTREAM-ci`, since
 GitHub runs workflows only from the repository root.
 
+Removed after the copy, because Nibiru deploys CosmoGuard as a container
+image through Cosmopilot: the Helm chart and its test scripts, the
+GoReleaser config, and `UPSTREAM-ci`. Workflow
+`.github/workflows/cosmoguard.yml` at the repository root replaces the
+upstream workflows.
+
 ## Comparing With a Later Upstream Tag
 
 ```bash

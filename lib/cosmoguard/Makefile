@@ -62,17 +62,7 @@ compat: $(BUILDDIR)/
 	go build -o $(BUILDDIR)/cosmoguard ./cmd/cosmoguard
 	go run ./cmd/cosmoguard-compat --spawn $(BUILDDIR)/cosmoguard --report $(BUILDDIR)/compat.json $(COMPAT_ARGS)
 
-# helm.package builds an OCI-ready chart tarball under $(BUILDDIR). The chart
-# version and appVersion are both the release version, so the chart defaults
-# to the image built from the same tag.
 $(BUILDDIR)/:
 	mkdir -p $(BUILDDIR)/
 
-helm.package: $(BUILDDIR)/
-	@test -n "$(VERSION)" || { echo "no release tag found; pass VERSION=X.Y.Z" >&2; exit 1; }
-	helm package helm/cosmoguard \
-		--version $(VERSION:v%=%) \
-		--app-version $(VERSION:v%=%) \
-		-d $(BUILDDIR)
-
-.PHONY: all $(BUILD_TARGETS) test test-race test-cover fuzz clean helm.package compat test.bounded-l2 test.mixed-engine
+.PHONY: all $(BUILD_TARGETS) test test-race test-cover fuzz clean compat test.bounded-l2 test.mixed-engine
