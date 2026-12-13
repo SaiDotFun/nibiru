@@ -1,6 +1,6 @@
 # CW3 Flexible Multisig Changelog
 
-## 2.25.0
+## 3.0.0
 
 - Store immutable proposal messages separately from state and inline ballots.
 - List proposal state without messages and fetch messages with `proposal_body`.

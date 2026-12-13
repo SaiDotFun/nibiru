@@ -262,7 +262,7 @@ Descriptions supplied to `propose` can be up to 4,096 UTF-8 bytes. Legacy
 proposals retain their full descriptions and creation heights. Their
 creation time is `null` because the old record did not store it.
 
-Migrate from 1.0.1 or 2.1.0 with `{"reject_threshold":3}`, using the
+Migrate to 3.0.0 from 1.0.1 or 2.1.0 with `{"reject_threshold":3}`, using the
 appropriate no weight. Any account can then send
 `{"migrate_proposals":{"limit":10}}` until the raw `migration_cursor`
 exceeds `proposal_count`. Limits above 50 are capped. Smaller limits

@@ -25,21 +25,23 @@ import (
 
 const (
 	cw3V210Artifact = "cw3_flex_multisig_v2_1_0.wasm.gz"
-	cw3V225Artifact = "cw3_flex_multisig_v2_25_0.wasm.gz"
+	cw3V300Artifact = "cw3_flex_multisig_v3_0_0.wasm.gz"
 )
 
 func TestCW3FlexMultisigMigration(t *testing.T) {
-	for _, test := range []struct{ name, source, target string }{
-		{"1.0.1_to_2.1.0", artifactCW3FlexMultisig, cw3V210Artifact},
-		{"1.0.1_to_2.25.0", artifactCW3FlexMultisig, cw3V225Artifact},
-		{"2.1.0_to_2.25.0", cw3V210Artifact, cw3V225Artifact},
+	for _, test := range []struct{ sourceVersion, targetVersion, source, target string }{
+		{"1.0.1", "2.1.0", artifactCW3FlexMultisig, cw3V210Artifact},
+		{"1.0.1", "3.0.0", artifactCW3FlexMultisig, cw3V300Artifact},
+		{"2.1.0", "3.0.0", cw3V210Artifact, cw3V300Artifact},
 	} {
-		t.Run(test.name, func(t *testing.T) { testCW3FlexMultisigMigration(t, test.source, test.target) })
+		t.Run(test.sourceVersion+"_to_"+test.targetVersion, func(t *testing.T) {
+			testCW3FlexMultisigMigration(t, test.source, test.target, test.targetVersion)
+		})
 	}
 }
 
-func testCW3FlexMultisigMigration(t *testing.T, source, target string) {
-	splitStorage := target == cw3V225Artifact
+func testCW3FlexMultisigMigration(t *testing.T, source, target, targetVersion string) {
+	splitStorage := target == cw3V300Artifact
 	t.Helper()
 	deps := evmtest.NewTestDeps()
 	deps.SetCtx(deps.Ctx().WithChainID(appconst.SDK_CHAIN_ID_MAINNET))
@@ -241,6 +243,9 @@ func testCW3FlexMultisigMigration(t *testing.T, source, target string) {
 		require.NotNil(t, info)
 		require.Equal(t, newCodeID, info.CodeID)
 		require.Equal(t, contract.String(), info.Admin)
+		require.JSONEq(t, string(mustJSON(t, map[string]string{
+			"contract": "crates.io:cw3-flex-multisig", "version": targetVersion,
+		})), string(deps.App.WasmKeeper.QueryRaw(deps.Ctx(), contract, []byte("contract_info"))))
 	}
 	requireStatus(treasury, 2, "executed")
 	requireStatus(ops, 2, "executed")

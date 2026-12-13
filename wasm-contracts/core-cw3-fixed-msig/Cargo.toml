@@ -1,6 +1,6 @@
 [package]
 name = "cw3-fixed-multisig"
-version = "2.25.0" # Should match wasm-contracts/core-cw3-flex-msig
+version = "3.0.0" # Should match wasm-contracts/core-cw3-flex-msig
 authors = ["Ethan Frey <ethanfrey@users.noreply.github.com>"]
 edition = "2021"
 description = "Implementing cw3 with an fixed group multisig"

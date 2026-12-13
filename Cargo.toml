@@ -52,7 +52,7 @@ cw-utils        = { path = "wasm-contracts/cw-utils", version = "1.0.3" }
 # deps: cw-plus
 cw2 = { version = "1" }
 cw3 = { path = "wasm-contracts/cw3", version = "1.1.2" }
-cw3-fixed-multisig = { path = "wasm-contracts/core-cw3-fixed-msig", version = "2.0.0", features = ["library"] }
+cw3-fixed-multisig = { path = "wasm-contracts/core-cw3-fixed-msig", version = "3.0.0", features = ["library"] }
 cw4 = { version = "1" }
 cw20 = { version = "1" }
 cw4-group = { version = "1" }
