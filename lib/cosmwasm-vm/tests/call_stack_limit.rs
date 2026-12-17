@@ -15,7 +15,7 @@ const AMPLE_GAS: i64 = i64::MAX;
 
 /// Results of all shapes under Singlepass and Cranelift on x86_64 and aarch64.
 const EXPECTED: &str =
-    "a98955105abe6ab910c58d4d1a02003fb9773cc950e7552a8411befe80cbf7d6";
+    "31404fcbeeacd41b6b6f5c310ab2b0c7715f61da46d7257aeb55e22311c414b5";
 
 /// A module compiled and loaded the way the cache does it.
 fn load(wat: &str) -> (Engine, Module) {
@@ -138,6 +138,55 @@ const MUTUAL: &str = r#"(module (memory 1)
     i64.add i64.add i64.add)
   (func (export "rec") (param $n i32) (result i64) (call $even (local.get $n))))"#;
 
+/// Recursion through a small frame in a function that, on another path,
+/// calls helpers with the given parameter lists. `locals` values of type
+/// `ty` stay live across the recursive call. `call` makes the first
+/// helper call.
+fn wide_shape(helpers: &[String], locals: usize, ty: &str, call: &str) -> String {
+    let mut functions = String::new();
+    let mut calls = String::new();
+    for (i, params) in helpers.iter().enumerate() {
+        let declare: String =
+            params.split(' ').map(|ty| format!("(param {ty})")).collect();
+        let arguments: String = params
+            .split(' ')
+            .map(|ty| format!("({ty}.load (i32.const 0))"))
+            .collect();
+        write!(functions, "(type $t{i} (func {declare})) (func $h{i} (type $t{i}))")
+            .unwrap();
+        if i == 0 {
+            write!(calls, "{arguments} {call}").unwrap();
+        } else {
+            write!(calls, "(call $h{i} {arguments})").unwrap();
+        }
+    }
+    let mut declare = String::new();
+    let mut load = String::new();
+    let mut sum = format!("({ty}.const 1)");
+    for i in 0..locals {
+        write!(declare, "(local $l{i} {ty})").unwrap();
+        write!(load, "(local.set $l{i} ({ty}.load (i32.const {})))", 8 * i).unwrap();
+        sum = format!("({ty}.add {sum} (local.get $l{i}))");
+    }
+    format!(
+        r#"(module (memory 1) (table 1 funcref) (elem (i32.const 0) $h0)
+          {functions}
+          (func $go (param $n i32) (result {ty}) {declare}
+            (if (i32.eqz (local.get $n)) (then {calls} (return ({ty}.const 1))))
+            {load}
+            (drop (call $go (i32.sub (local.get $n) (i32.const 1))))
+            {sum})
+          (func (export "rec") (param $n i32) (result i64)
+            (drop (call $go (local.get $n)))
+            (i64.const 1)))"#
+    )
+}
+
+/// `count` parameters of type `ty`.
+fn list(count: usize, ty: &str) -> String {
+    vec![ty; count].join(" ")
+}
+
 /// A function whose operand stack alone is larger than the whole budget.
 fn oversized_shape() -> String {
     let operands = 140_000;
@@ -168,6 +217,33 @@ fn shapes() -> Vec<(String, String)> {
         bare_shape("(call_indirect (i32.const 0))"),
     ));
     shapes.push(("mutual".into(), MUTUAL.into()));
+    for ty in ["i64", "f64"] {
+        for (call, name) in
+            [("(call $h0)", "wide"), ("(i32.const 0) (call_indirect (type $t0))", "wide-indirect")]
+        {
+            shapes.push((
+                format!("{name}-50-{ty}"),
+                wide_shape(&[list(50, ty)], 0, "i64", call),
+            ));
+        }
+        shapes.push((
+            format!("wide-50-{ty}-live-16-{ty}"),
+            wide_shape(&[list(50, ty)], 16, ty, "(call $h0)"),
+        ));
+    }
+    shapes.push((
+        "wide-25-i64-25-f64".into(),
+        wide_shape(&[list(25, "i64") + " " + &list(25, "f64")], 0, "i64", "(call $h0)"),
+    ));
+    shapes.push((
+        "wide-many-sites".into(),
+        wide_shape(
+            &[10, 50, 20, 50, 30, 40, 6, 50].map(|n| list(n, "i64")),
+            4,
+            "f64",
+            "(call $h0)",
+        ),
+    ));
     shapes.push(("oversized".into(), oversized_shape()));
     shapes
 }
