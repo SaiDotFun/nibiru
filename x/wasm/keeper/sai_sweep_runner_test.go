@@ -69,6 +69,14 @@ func measureSaiSweep(t *testing.T, sample saiSweepSample, workload saiSweepWorkl
 	return saiSweepMeasurement{wall: wall, cpu: cpu, commit: commit, gas: gas}, hashSaiSweep(t, sample, events)
 }
 
+func TestSaiConditionalSweep(t *testing.T) {
+	dir := os.Getenv("SAI_SWEEP_LEGACY_ARTIFACTS")
+	if dir == "" {
+		t.Skip("set SAI_SWEEP_LEGACY_ARTIFACTS to run the original event suite with its Perp build")
+	}
+	runSaiConditionalSweep(t, dir)
+}
+
 // TestSaiSharedExecutorComparison replays the synthetic book against the
 // supplied Perp build. Set WBB_OUTPUT on Homebox to write the full baseline.
 func TestSaiSharedExecutorComparison(t *testing.T) {
