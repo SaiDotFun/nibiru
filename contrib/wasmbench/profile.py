@@ -36,7 +36,7 @@ ANCHOR = re.compile(r"^runtime\.(?:goexit|mstart|rt0_go|main)(?:\.|$)|"
                     r"\.compareSweepSamples$|\.EndBlock(?:er)?(?:\.|$)")
 JSON = re.compile(r"^encoding/json(?:/[^.]+)?\.(?:Marshal|Unmarshal)|^encoding/json/")
 BUCKETS = ("b1", "b2", "b3", "b3_cgo_callbacks", "b3_go_json", "b4", "b5", "b6",
-           "unresolved_exec", "jit_glue", "unclassified", "truncated")
+           "unresolved_exec", "jit_glue", "unclassified", "truncated", "b1_upper")
 
 
 def classify(stack):
@@ -75,32 +75,60 @@ def classify(stack):
     return "unclassified"
 
 
-def jit_lookup(log, ranges, n):
-    """Read the address ranges emitted while each sweep's fixture was live."""
-    lookup = [None] * n
-    for line in log:
-        if not line.startswith("WBB_JIT "):
-            continue
-        _, index, lo, hi = line.split()
-        index, lo, hi = int(index), int(lo), int(hi)
-        if not (0 <= index < n and 0 <= lo <= hi) or lookup[index] is not None:
-            raise ValueError("invalid JIT range window")
-        ranges.seek(lo)
-        entries = set()
-        for row in ranges.read(hi - lo).splitlines():
-            address, length, kind = row.split()
-            start, size = int(address, 16), int(length, 16)
-            if kind not in (b"function", b"glue"):
-                raise ValueError(f"unknown Wasmer code kind {kind!r}")
-            if size:
-                entries.add((start, start + size, kind))
-        entries = sorted(entries)
-        if not entries or any(a[1] > b[0] for a, b in zip(entries, entries[1:])):
-            raise ValueError(f"missing or overlapping Wasmer ranges for sweep {index}")
-        lookup[index] = ([start for start, _, _ in entries], entries)
-    if any(entry is None for entry in lookup):
-        raise ValueError("missing Wasmer range window")
-    return lookup
+class JitRanges:
+    """Track Wasmer mappings on the same monotonic clock as perf."""
+    def __init__(self, stream):
+        self.events = self.read_events(stream)
+        self.pending = next(self.events, None)
+        if self.pending is None:
+            raise ValueError("empty Wasmer JIT lifetime trace")
+        self.live = {}
+        self.now = -1
+
+    @staticmethod
+    def read_events(stream):
+        previous = -1
+        for line in stream:
+            action, timestamp, identity, *count = line.split()
+            timestamp, identity = int(timestamp), int(identity)
+            if timestamp < previous:
+                raise ValueError("Wasmer JIT events are out of order")
+            previous = timestamp
+            if action == "A" and len(count) == 1:
+                entries = []
+                for _ in range(int(count[0])):
+                    address, length, kind = stream.readline().split()
+                    start, size = int(address, 16), int(length, 16)
+                    if kind not in ("function", "glue"):
+                        raise ValueError(f"unknown Wasmer code kind {kind!r}")
+                    if size:
+                        entries.append((start, start + size, kind))
+                entries.sort()
+                yield timestamp, identity, ([start for start, _, _ in entries], entries)
+            elif action == "F" and not count:
+                yield timestamp, identity, None
+            else:
+                raise ValueError("expected a timestamped Wasmer JIT allocation or free")
+
+    def kind(self, timestamp, ip):
+        if timestamp < self.now:
+            raise ValueError("perf samples are out of order")
+        self.now = timestamp
+        while self.pending is not None and self.pending[0] <= timestamp:
+            _, identity, entries = self.pending
+            if entries is None:
+                del self.live[identity]
+            else:
+                if identity in self.live:
+                    raise ValueError("duplicate live Wasmer allocation ID")
+                self.live[identity] = entries
+            self.pending = next(self.events, None)
+
+        for starts, entries in self.live.values():
+            i = bisect_right(starts, ip) - 1
+            if i >= 0 and ip < entries[i][1]:
+                return entries[i][2]
+        return None
 
 
 def fold(script, leaves, windows, jit=None):
@@ -119,7 +147,7 @@ def fold(script, leaves, windows, jit=None):
         header = HEADER.match(line)
         if header:
             if current is not None:
-                yield current, folded(([leaf] if leaf is not None else []) + frames or ["[unknown]"])
+                yield current, folded([leaf] + frames)
             current = None
             frames = []
             pid, tid, seconds, nanos, message = header.groups()
@@ -135,38 +163,37 @@ def fold(script, leaves, windows, jit=None):
                         current = i
                         sample = sampled_ips.get(header.groups()[:4])
                         leaf_ip = sample[1] if sample else None
-                        leaf = frame_name(sample, maps[pid], jit[i] if jit else None) if sample else None
+                        leaf = frame_name(sample, maps[pid], jit, now)
                         break
         elif current is not None and (frame := FRAME.match(line)):
             if frames or leaf_ip != frame[1]:
                 frames.append(frame_name(frame, maps[pid]))
     if current is not None:
-        yield current, folded(([leaf] if leaf is not None else []) + frames or ["[unknown]"])
+        yield current, folded([leaf] + frames)
 
 
-def frame_name(frame, maps, jit=None):
+def frame_name(frame, maps, jit=None, now=None):
     if frame is None:
         return "[unknown]"
     address, symbol, library = frame.groups()
     ip = int(address, 16)
-    anonymous = (
-        (library in ("[unknown]", "//anon", "[anon]") or library.endswith(".map"))
-        and next((anon for begin, end, anon in reversed(maps) if begin <= ip < end), False)
-    )
-    if anonymous:
-        if jit:
-            starts, entries = jit
-            i = bisect_right(starts, ip) - 1
-            if i >= 0 and ip < entries[i][1]:
-                return "[wasm-function]" if entries[i][2] == b"function" else "[wasmer-glue]"
-        return f"[anon-exec {ip:x} {symbol.replace(';', ',')}]"
+    symbol = symbol.replace(";", ",")
+    if jit is not None:
+        kind = jit.kind(now, ip)
+        if kind is not None:
+            return "[wasm-function]" if kind == "function" else "[wasmer-glue]"
+    if library in ("[unknown]", "//anon", "[anon]") or library.endswith(".map"):
+        anonymous = next((anon for begin, end, anon in reversed(maps) if begin <= ip < end), False)
+        if anonymous:
+            return f"[anon-exec {ip:x} {symbol}]"
+        return f"[unknown-ip {ip:x} {symbol}]"
     if Path(library).name.startswith("libwasmvm"):
-        return "libwasmvm!" + symbol.replace(";", ",")
-    return symbol.replace(";", ",")
+        return "libwasmvm!" + symbol
+    return symbol
 
 
 def folded(frames):
-    truncated = not any(ANCHOR.search(frame) for frame in frames) or "[unknown]" in frames
+    truncated = not any(ANCHOR.search(frame) for frame in frames) or any(frame.startswith("[unknown") for frame in frames)
     return tuple((["[truncated]"] if truncated else []) + frames[::-1])
 
 
@@ -207,7 +234,11 @@ def summarize(script, leaves, windows, output, jit=None):
         counts[bucket] += 1
         if bucket.startswith("b3_"):
             counts["b3"] += 1
-        if stack[-1] == "[wasmer-glue]":
+        leaf = stack[-1]
+        # Caller markers can classify a truncated stack without identifying its IP.
+        if bucket == "b1" or leaf.startswith(("[anon-exec", "[unknown")):
+            counts["b1_upper"] += 1
+        if leaf == "[wasmer-glue]":
             counts["jit_glue"] += 1
         if stack[0] == "[truncated]":
             counts["truncated"] += 1
@@ -281,14 +312,17 @@ def record(args):
     for name, options in (("perf.script", ["--no-inline"]), ("leaves.script", ["-G"])):
         with (output / name).open("w") as stream:
             subprocess.run(script + options, env=env, stdout=stream, check=True)
-    with (output / "perf.script").open() as stacks, (output / "leaves.script").open() as leaves, log.open() as windows:
-        intervals = read_windows(windows, pilot=False)
-        jit = None
-        if args.jit_ranges:
-            windows.seek(0)
-            with ranges.open("rb") as addresses:
-                jit = jit_lookup(windows, addresses, len(intervals))
-        return summarize(stacks, leaves, intervals, output / "sweep.folded.txt", jit)
+    return fold_capture(output / "perf.script", output / "leaves.script", log,
+                        output / "sweep.folded.txt", ranges if args.jit_ranges else None)
+
+
+def fold_capture(script, leaves, log, output, ranges=None, pilot=False):
+    with script.open() as stacks, leaves.open() as ips, log.open() as markers:
+        windows = read_windows(markers, pilot)
+        if ranges is None:
+            return summarize(stacks, ips, windows, output)
+        with ranges.open() as trace:
+            return summarize(stacks, ips, windows, output, JitRanges(trace))
 
 
 def main():
@@ -306,6 +340,7 @@ def main():
     parse.add_argument("windows", type=Path)
     parse.add_argument("output", type=Path)
     parse.add_argument("--pilot", action="store_true", help="process-wide windows from the old test")
+    parse.add_argument("--jit-ranges", type=Path, help="timestamped Wasmer allocation and free trace")
     args = parser.parse_args()
     if args.action == "record":
         args.command = args.command[1:] if args.command[:1] == ["--"] else args.command
@@ -313,8 +348,8 @@ def main():
             parser.error("record requires a test command after --")
         print(json.dumps(record(args)))
     else:
-        with args.script.open() as script, args.leaves.open() as leaves, args.windows.open() as windows:
-            print(json.dumps(summarize(script, leaves, read_windows(windows, args.pilot), args.output)))
+        print(json.dumps(fold_capture(args.script, args.leaves, args.windows, args.output,
+                                      args.jit_ranges, args.pilot)))
 
 
 if __name__ == "__main__":

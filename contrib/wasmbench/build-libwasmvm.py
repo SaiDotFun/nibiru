@@ -2,6 +2,7 @@
 """Build a profiling libwasmvm. Select it with LD_LIBRARY_PATH=<output>."""
 
 import argparse
+import fcntl
 import hashlib
 import os
 import platform
@@ -15,14 +16,33 @@ def stage_sources(repo, stage, jit_ranges):
     for name in ("wasmvm/libwasmvm", "cosmwasm-std", "cosmwasm-vm", "wasmer"):
         shutil.copytree(repo / "lib" / name, stage / "lib" / name,
                         ignore=shutil.ignore_patterns("target", ".git"))
-    if jit_ranges:
-        engine = stage / "lib/wasmer/lib/compiler/src/engine/inner.rs"
-        source = engine.read_text()
-        marker = "        let allocated_functions_result = allocated_functions"
-        if source.count(marker) != 1:
-            raise ValueError("could not locate Wasmer's allocated function slices")
-        snippet = Path(__file__).with_name("wasmer-jit-ranges.rs").read_text()
-        engine.write_text(source.replace(marker, snippet + "\n" + marker))
+    if not jit_ranges:
+        return
+
+    engine = stage / "lib/wasmer/lib/compiler/src/engine"
+
+    def patch(path, replacements):
+        source = path.read_text()
+        for before, after in replacements:
+            if source.count(before) != 1:
+                raise ValueError(f"could not locate Wasmer JIT hook in {path.name}: {before!r}")
+            source = source.replace(before, after)
+        path.write_text(source)
+
+    patch(engine / "inner.rs", [
+        (".allocate(\n                    function_bodies", ".allocate(\n                    functions_len,\n                    function_bodies"),
+    ])
+    patch(engine / "code_memory.rs", [
+        ("    mmap: Mmap,", "    jit_ranges: Option<JitRanges>,\n    mmap: Mmap,"),
+        ("            mmap: Mmap::new(),", "            jit_ranges: None,\n            mmap: Mmap::new(),"),
+        ("        functions: &'memory", "        function_count: usize,\n        functions: &'memory"),
+        ("        Ok((\n            function_result,", "        self.jit_ranges = JitRanges::register(&function_result, function_count)\n"
+         "            .map_err(|err| format!(\"write E3 JIT ranges: {err}\"))?;\n"
+         "        Ok((\n            function_result,"),
+    ])
+    with (engine / "code_memory.rs").open("a") as stream:
+        stream.write('\ninclude!("wbb_jit_ranges.rs");\n')
+    shutil.copyfile(Path(__file__).with_name("wasmer-jit-ranges.rs"), engine / "wbb_jit_ranges.rs")
 
 
 def main():
@@ -55,18 +75,21 @@ def main():
         "CARGO_ENCODED_RUSTFLAGS": "-C\x1fforce-frame-pointers=yes",
     }
     output.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="source-", dir=output) as scratch:
-        stage = Path(scratch)
-        stage_sources(repo, stage, args.jit_ranges)
-        subprocess.run(cargo, cwd=stage / "lib/wasmvm/libwasmvm", env=env, check=True)
+    # Cargo releases its own lock before we copy the binary.
+    with (output / ".build.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with tempfile.TemporaryDirectory(prefix="source-", dir=output) as scratch:
+            stage = Path(scratch)
+            stage_sources(repo, stage, args.jit_ranges)
+            subprocess.run(cargo, cwd=stage / "lib/wasmvm/libwasmvm", env=env, check=True)
 
-    lib = output / f"libwasmvm.{arch}.so"
-    with tempfile.TemporaryDirectory(dir=output) as stage:
-        staged = Path(stage) / lib.name
-        shutil.copy2(target_dir / target / "release/libwasmvm.so", staged)
-        with staged.open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        staged.replace(lib)
+        lib = output / f"libwasmvm.{arch}.so"
+        with tempfile.TemporaryDirectory(dir=output) as stage:
+            staged = Path(stage) / lib.name
+            shutil.copy2(target_dir / target / "release/libwasmvm.so", staged)
+            with staged.open("rb") as stream:
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            staged.replace(lib)
     print(f"{digest}  {lib}")
 
 

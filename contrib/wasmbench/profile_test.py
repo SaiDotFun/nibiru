@@ -1,5 +1,9 @@
 import importlib.util
 import io
+import json
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -54,6 +58,7 @@ class ProfileTest(unittest.TestCase):
 """
         leaf_script = """\
  keeper.test  123/123  1.123456789:  7100 [unknown] (/tmp/perf-123.map)
+ keeper.test  123/123  1.123456791:  400001 runtime.cgocallback (/keeper.test)
  keeper.test  123/123  1.123456792:  7101 [unknown] (/tmp/perf-123.map)
 """
         stacks = list(profile.fold(io.StringIO(stack_script), io.StringIO(leaf_script),
@@ -61,17 +66,36 @@ class ProfileTest(unittest.TestCase):
         self.assertEqual(stacks, [
             (0, ("[truncated]", "[anon-exec 7100 [unknown]]")),
             (0, ("runtime.goexit.abi0", "runtime.cgocallback")),
-            (0, ("[truncated]", "[unknown]")),
+            (0, ("[truncated]", "[unknown-ip 7101 [unknown]]")),
         ])
 
-    def test_jit_only_uses_sampled_ip_and_positive_ranges(self):
-        ranges = io.BytesIO(b"7000 40 function\n7040 10 glue\n")
-        jit = profile.jit_lookup(io.StringIO(f"WBB_JIT 0 0 {len(ranges.getvalue())}\n"), ranges, 1)
-        maps = [(0x7000, 0x7100, True)]
-        for addr, bucket in [("7001", "b1"), ("7040", "b2"), ("7050", "unresolved_exec")]:
-            frame = profile.FRAME.match(f"{addr} named (/tmp/perf-42.map)")
-            self.assertEqual(profile.classify((profile.frame_name(frame, maps, jit[0]),)), bucket)
-        self.assertEqual(profile.classify(("[anon-exec 7001 named]", "[unknown]")), "unclassified")
+    def test_offline_fold_checks_live_sampled_ip_before_caller(self):
+        # The same address is a function, unmapped, and then a trampoline.
+        # Perf omitted all MMAP2 records and retained the native caller.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            traces = []
+            leaves = []
+            for tick, addr in [(10, "7001 [unknown] ([unknown])"),
+                               (20, "7001 [unknown] ([unknown])"),
+                               (30, "7001 [unknown] ([unknown])"),
+                               (40, "1001 execute (/libwasmvm.so)")]:
+                header = f" keeper.test  123/123  1.{tick:09}:"
+                traces.append(f"{header}\n            1001 execute (/libwasmvm.so)\n")
+                leaves.append(f"{header} {addr}\n")
+            (root / "stacks").write_text("".join(traces))
+            (root / "leaves").write_text("".join(leaves))
+            (root / "log").write_text("WBB_PROFILE start 1000000000 123 123\n"
+                                      "WBB_PROFILE stop 1000000050 123 123\n")
+            (root / "jit").write_text("A 1000000005 0 1\n7000 20 function\n"
+                                      "F 1000000015 0\nA 1000000025 1 1\n7000 20 glue\n")
+            summary = json.loads(subprocess.check_output([
+                sys.executable, str(Path(profile.__file__)), "fold",
+                *(str(root / name) for name in ("stacks", "leaves", "log", "folded")),
+                "--jit-ranges", str(root / "jit"),
+            ]))
+            self.assertEqual(summary["runs"][0], dict(samples=4, b1=1, b2=3, b1_upper=2,
+                                                       jit_glue=1, truncated=4))
 
     def test_v2_json_and_callback_bookkeeping(self):
         self.assertEqual(profile.classify((API + "cQueryExternal", "encoding/json/v2.Marshal",
