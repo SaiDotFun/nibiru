@@ -543,10 +543,8 @@ func (app *NibiruApp) InitChainer(ctx sdk.Context, req abci.RequestInitChain) ab
 		panic(fmt.Errorf("initialize x-upgrade contract: %w", err))
 	}
 
-	if req.ConsensusParams != nil {
-		if err := app.InflationKeeper.ActivateContract(ctx, &app.WasmKeeper); err != nil {
-			panic(fmt.Errorf("initialize x-mint contract: %w", err))
-		}
+	if err := app.InflationKeeper.InitContract(ctx, &app.WasmKeeper, req.ConsensusParams != nil); err != nil {
+		panic(fmt.Errorf("initialize x-mint contract: %w", err))
 	}
 
 	// Create x-consensus after module genesis: it is seeded from the params

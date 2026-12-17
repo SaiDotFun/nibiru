@@ -20,6 +20,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/x/epochs"
 	"github.com/NibiruChain/nibiru/v2/x/mint"
 	mintkeeper "github.com/NibiruChain/nibiru/v2/x/mint/keeper"
+	"github.com/NibiruChain/nibiru/v2/x/mint/mintmod"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
 	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
 	wasmtypes "github.com/NibiruChain/nibiru/v2/x/wasm/types"
@@ -184,6 +185,7 @@ func TestMintContractAuthorityAndGenesisRestore(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 1, state.Period)
 	require.EqualValues(t, 1, state.SkippedEpochs)
+	require.Equal(t, &state, mintmod.ExportGenesis(ctx.WithBlockTime(time.Time{}), chain.InflationKeeper))
 	supply := chain.BankKeeper.GetSupply(ctx, appconst.DENOM_UNIBI).Amount
 	chain.EpochsKeeper.AfterEpochEnd(ctx, epochs.DayEpochID, 61)
 	require.Equal(t, supply, chain.BankKeeper.GetSupply(ctx, appconst.DENOM_UNIBI).Amount)

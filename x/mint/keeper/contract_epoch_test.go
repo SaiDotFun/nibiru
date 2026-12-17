@@ -27,6 +27,11 @@ type epochRuntime struct {
 	executions     int
 }
 
+func (r *epochRuntime) QueryRaw(sdk.Context, sdk.AccAddress, []byte) []byte {
+	r.t.Fatal("daily mint planning must use the contract")
+	return nil
+}
+
 func (r *epochRuntime) QuerySmart(sdk.Context, sdk.AccAddress, []byte) ([]byte, error) {
 	r.t.Fatal("daily mint query must be bounded")
 	return nil, nil

@@ -10,10 +10,11 @@ checks that its state matches the legacy genesis view.
 The native adapter checks the live `x/sudo` root or `chain_params` role before
 forwarding parameter edits and toggles. The contract accepts mutations only
 from that adapter and rejects attached funds. The same gRPC, REST, CLI, and
-Stargate interfaces remain available. State-backed queries now run Wasm and
-consume query gas. These native reads disable chain callbacks, so a Stargate
-caller keeps the same query depth budget. The inflation-rate and circulating-
-supply queries also need bank supply.
+Stargate interfaces remain available. The adapter reads params and counters
+directly from contract storage, including during genesis export. Provision
+queries run a metered Wasm call with chain callbacks disabled, so a Stargate
+caller keeps the same query depth budget. Inflation-rate and circulating
+supply also use the native bank supply.
 
 ## Daily Issuance
 

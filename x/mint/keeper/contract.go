@@ -18,6 +18,7 @@ const contractGasLimit uint64 = 3_000_000
 var contractAddressKey = []byte{3}
 
 type ContractRuntime interface {
+	QueryRaw(sdk.Context, sdk.AccAddress, []byte) []byte
 	QuerySmart(sdk.Context, sdk.AccAddress, []byte) ([]byte, error)
 	QuerySmartBounded(sdk.Context, sdk.AccAddress, []byte, uint64) ([]byte, uint64, error)
 	Execute(sdk.Context, sdk.AccAddress, sdk.AccAddress, []byte, sdk.Coins) ([]byte, error)
@@ -64,20 +65,27 @@ func (state contractState) genesis() mint.GenesisState {
 	}
 }
 
-var stateQuery = []byte(`{"state":{}}`)
+// contractStateKey is the x-mint contract's cw-storage-plus Item key.
+// Genesis export can run without a block timestamp, so read the snapshot
+// directly. The same read avoids a VM call for state-only gRPC responses.
+var contractStateKey = []byte("state")
 
 func (k Keeper) ContractState(ctx sdk.Context) (mint.GenesisState, error) {
-	var state contractState
-	if err := k.queryContract(ctx, stateQuery, &state); err != nil {
-		return mint.GenesisState{}, err
+	addr, active := k.ContractAddr(ctx)
+	if !active {
+		return mint.GenesisState{}, fmt.Errorf("x/mint contract is not active")
 	}
-	return state.genesis(), nil
+	return k.contractStateAt(ctx, addr)
 }
 
-func (k Keeper) ContractStateAt(ctx sdk.Context, addr sdk.AccAddress) (mint.GenesisState, error) {
+func (k Keeper) contractStateAt(ctx sdk.Context, addr sdk.AccAddress) (mint.GenesisState, error) {
+	if *k.wasm == nil {
+		return mint.GenesisState{}, fmt.Errorf("x/mint Wasm runtime unavailable")
+	}
+	data := (*k.wasm).QueryRaw(ctx, addr, contractStateKey)
 	var state contractState
-	if err := k.queryContractBounded(ctx, addr, stateQuery, &state); err != nil {
-		return mint.GenesisState{}, err
+	if err := json.Unmarshal(data, &state); err != nil {
+		return mint.GenesisState{}, fmt.Errorf("decode x/mint state: %w", err)
 	}
 	return state.genesis(), nil
 }

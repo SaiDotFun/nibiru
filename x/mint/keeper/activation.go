@@ -15,24 +15,19 @@ import (
 
 const contractSalt = "x-mint"
 
-// ActivateContract installs the embedded policy during the enabling upgrade or
-// after module genesis. At genesis the Wasm module may already have restored it.
+// ActivateContract installs the embedded policy during the enabling upgrade.
 func (k Keeper) ActivateContract(ctx sdk.Context, wasm *wasmkeeper.Keeper) error {
+	return k.InitContract(ctx, wasm, true)
+}
+
+// InitContract restores the mint binding after Wasm genesis, or installs the
+// policy when creating is enabled and the contract does not exist yet.
+func (k Keeper) InitContract(ctx sdk.Context, wasm *wasmkeeper.Keeper, create bool) error {
 	if _, active := k.ContractAddr(ctx); active {
 		return nil
 	}
 
 	cache, commit := ctx.CacheContext()
-	params, err := k.Params.Get(cache)
-	if err != nil {
-		return fmt.Errorf("read legacy mint parameters: %w", err)
-	}
-	snapshot := mint.GenesisState{
-		Params:        params,
-		Period:        k.CurrentPeriod.Peek(cache),
-		SkippedEpochs: k.NumSkippedEpochs.Peek(cache),
-	}
-
 	creator := ContractSender()
 	code := mint.ContractWasm()
 	hash := sha256.Sum256(code)
@@ -49,6 +44,20 @@ func (k Keeper) ActivateContract(ctx sdk.Context, wasm *wasmkeeper.Keeper) error
 		return fmt.Errorf("unexpected x-mint contract at %s", unexpected)
 	}
 	info := wasm.GetContractInfo(cache, addr)
+	if info == nil && !create {
+		return nil
+	}
+
+	params, err := k.Params.Get(cache)
+	if err != nil {
+		return fmt.Errorf("read legacy mint parameters: %w", err)
+	}
+	snapshot := mint.GenesisState{
+		Params:        params,
+		Period:        k.CurrentPeriod.Peek(cache),
+		SkippedEpochs: k.NumSkippedEpochs.Peek(cache),
+	}
+
 	if info == nil {
 		bootstrap := wasmkeeper.NewGovPermissionKeeper(wasm)
 		codeID, _, err := bootstrap.Create(cache, creator, code, &wasmtypes.AccessConfig{
@@ -86,7 +95,7 @@ func (k Keeper) ActivateContract(ctx sdk.Context, wasm *wasmkeeper.Keeper) error
 	if adapter != creator.String() {
 		return fmt.Errorf("invalid x-mint adapter at %s", addr)
 	}
-	actual, err := k.ContractStateAt(cache, addr)
+	actual, err := k.contractStateAt(cache, addr)
 	if err != nil {
 		return fmt.Errorf("read back x-mint contract state: %w", err)
 	}
