@@ -1,6 +1,7 @@
 package cosmoguard
 
 import (
+	"fmt"
 	"net/url"
 	"testing"
 	"time"
@@ -9,6 +10,78 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
 )
+
+func TestCosmosFilteredSubscribeAcknowledgementAndFirstEvent(t *testing.T) {
+	for _, eventFirst := range []bool{false, true} {
+		t.Run(fmt.Sprintf("event_first=%v", eventFirst), func(t *testing.T) {
+			upstream, upstreamPeer := newWSCacheClient(t)
+			var manager *UpstreamConnManagerCosmos
+			broker := NewBroker([]string{"ws://upstream.test"}, "/", 1,
+				func(_ url.URL, ids *util.UniqueID, onMessage func(*JsonRpcMsg)) UpstreamConnManager {
+					manager = CosmosUpstreamConnManager(url.URL{}, ids, onMessage).(*UpstreamConnManagerCosmos)
+					return manager
+				})
+			broker.log = log.WithField("test", t.Name())
+			setManagerClient(manager, upstream)
+			go func() {
+				for {
+					msg, err := upstream.ReceiveMsg()
+					if err != nil {
+						return
+					}
+					manager.onUpstreamMessage(upstream, msg)
+				}
+			}()
+
+			const ack = `{"query":"filter:{\"blocks\":true}"}`
+			const tick = `{"height":"42","time":"2026-12-17T00:00:00Z"}`
+			params := map[string]any{"filter": map[string]any{"blocks": true}}
+			first, firstPeer := newWSCacheClient(t)
+			type reply struct {
+				msg       *JsonRpcMsg
+				delivered func()
+				err       error
+			}
+			answered := make(chan reply, 1)
+			go func() {
+				msg, delivered, err := broker.handleSubscription(first, &JsonRpcMsg{Version: jsonRpcVersion, ID: 1, Method: methodSubscribeCosmos, Params: params})
+				answered <- reply{msg, delivered, err}
+			}()
+			require.NoError(t, upstreamPeer.SetReadDeadline(time.Now().Add(2*time.Second)))
+			var req JsonRpcMsg
+			require.NoError(t, upstreamPeer.ReadJSON(&req))
+			frames := []string{ack, tick}
+			if eventFirst {
+				frames[0], frames[1] = frames[1], frames[0]
+			}
+			for _, result := range append(frames, ack) {
+				frame := fmt.Sprintf(`{"jsonrpc":"2.0","id":%q,"result":%s}`, req.ID, result)
+				require.NoError(t, upstreamPeer.WriteMessage(websocket.TextMessage, []byte(frame)))
+			}
+			firstReply := mustRecv(t, answered, "subscribe acknowledgement")
+			require.NoError(t, firstReply.err)
+			require.NoError(t, first.SendMsg(firstReply.msg))
+			firstReply.delivered()
+			require.NoError(t, firstPeer.SetReadDeadline(time.Now().Add(2*time.Second)))
+			var frame JsonRpcMsg
+			require.NoError(t, firstPeer.ReadJSON(&frame))
+			require.EqualValues(t, 1, frame.ID)
+			require.JSONEq(t, ack, string(frame.Result))
+			require.NoError(t, firstPeer.ReadJSON(&frame))
+			require.EqualValues(t, 1, frame.ID)
+			require.JSONEq(t, tick, string(frame.Result))
+
+			second, _ := newWSCacheClient(t)
+			joined := mustRecv(t, startBrokerCall(broker, second, &JsonRpcMsg{Version: jsonRpcVersion, ID: 2, Method: methodSubscribeCosmos, Params: params}, "alice"), "shared subscribe")
+			require.NoError(t, joined.err)
+			require.Equal(t, 2, joined.response.ID)
+			require.JSONEq(t, ack, string(joined.response.Result))
+			require.NoError(t, firstPeer.SetReadDeadline(time.Now().Add(50*time.Millisecond)))
+			_, _, err := firstPeer.ReadMessage()
+			require.Error(t, err, "duplicate acknowledgment reached the subscriber")
+		})
+	}
+}
 
 // The upstream writes the first event right behind the subscribe
 // acknowledgement. The client must get the acknowledgement, then the event.
@@ -177,6 +250,8 @@ func TestCosmosLateSubscribeAcknowledgementIsNotAnEvent(t *testing.T) {
 
 	manager.onUpstreamMessage(upClient, &JsonRpcMsg{Version: jsonRpcVersion, ID: "7", Result: []byte(` { } `)})
 	require.Empty(t, forwarded)
-	manager.onUpstreamMessage(upClient, &JsonRpcMsg{Version: jsonRpcVersion, ID: "7", Result: []byte(`{"query":"q"}`)})
+	manager.onUpstreamMessage(upClient, &JsonRpcMsg{Version: jsonRpcVersion, ID: "7", Result: []byte(`{"query":"filter:{\"blocks\":true}"}`)})
+	require.Empty(t, forwarded)
+	manager.onUpstreamMessage(upClient, &JsonRpcMsg{Version: jsonRpcVersion, ID: "7", Result: []byte(`{"query":"q","data":{}}`)})
 	require.Len(t, forwarded, 1)
 }

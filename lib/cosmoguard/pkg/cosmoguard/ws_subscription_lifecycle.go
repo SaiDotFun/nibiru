@@ -28,6 +28,7 @@ type wsSubscriptionRecord struct {
 	state       wsSubscriptionState
 	desired     bool
 	binding     *wsSubscriptionBinding
+	ack         *JsonRpcMsg
 	// early routes events that arrive before subscribeOn returns: the
 	// upstream may send one right behind its acknowledgement.
 	early   *wsSubscriptionBindingKey
@@ -35,7 +36,7 @@ type wsSubscriptionRecord struct {
 }
 
 type wsSubscriptionExchange interface {
-	subscribeOn(*JsonRpcWsClient, string, string, bool) (string, error)
+	subscribeOn(*JsonRpcWsClient, string, string, bool) (string, *JsonRpcMsg, error)
 	unsubscribeOn(wsSubscriptionBinding, string) error
 	stableHandle(string) string
 	releaseHandle(string)
@@ -109,6 +110,15 @@ func (l *wsSubscriptionLifecycle) reservationForHandle(handle string) (string, b
 	return record.reservation, true
 }
 
+func (l *wsSubscriptionLifecycle) acknowledgement(handle string) *JsonRpcMsg {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	if record := l.byHandle[handle]; record != nil && record.desired {
+		return record.ack
+	}
+	return nil
+}
+
 func (l *wsSubscriptionLifecycle) route(client *JsonRpcWsClient, wireID string) (string, bool) {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
@@ -179,7 +189,7 @@ func (l *wsSubscriptionLifecycle) subscribe(param, provisional string, client *J
 	if created != nil {
 		created(handle)
 	}
-	wireID, err := exchange.subscribeOn(client, provisional, param, false)
+	wireID, ack, err := exchange.subscribeOn(client, provisional, param, false)
 	if err != nil {
 		l.mu.Lock()
 		l.unbindEarlyLocked(record)
@@ -228,6 +238,7 @@ func (l *wsSubscriptionLifecycle) subscribe(param, provisional string, client *J
 		return "", ErrClosed
 	}
 	record.state = wsSubscriptionActive
+	record.ack = ack
 	record.binding = &wsSubscriptionBinding{client: client, wireID: wireID}
 	l.byWire[wsSubscriptionBindingKey{client: client, wireID: wireID}] = record
 	l.mu.Unlock()
@@ -387,7 +398,7 @@ func (l *wsSubscriptionLifecycle) resubmitRecord(client *JsonRpcWsClient, record
 	}
 	l.mu.Unlock()
 
-	wireID, err := exchange.subscribeOn(client, record.handle, record.param, true)
+	wireID, ack, err := exchange.subscribeOn(client, record.handle, record.param, true)
 	if err != nil {
 		l.mu.Lock()
 		l.unbindEarlyLocked(record)
@@ -412,6 +423,7 @@ func (l *wsSubscriptionLifecycle) resubmitRecord(client *JsonRpcWsClient, record
 		}
 		return nil
 	}
+	record.ack = ack
 	record.binding = &wsSubscriptionBinding{client: client, wireID: wireID}
 	l.byWire[wsSubscriptionBindingKey{client: client, wireID: wireID}] = record
 	l.mu.Unlock()

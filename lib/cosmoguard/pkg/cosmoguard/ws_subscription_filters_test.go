@@ -188,7 +188,7 @@ func TestCosmosSubscribeParamKeys(t *testing.T) {
 	aliasKey, err := key(map[string]any{"query": filterKey})
 	assert.NilError(t, err)
 	assert.Assert(t, aliasKey != filterKey)
-	assert.DeepEqual(t, cosmosSubscribeParams(aliasKey), any(map[string]any{"query": filterKey}))
+	assert.DeepEqual(t, cosmosSubscribeParams(aliasKey), any([]any{filterKey}))
 
 	// Neither query nor filter.
 	_, err = key(map[string]any{"slim": true})
@@ -196,4 +196,62 @@ func TestCosmosSubscribeParamKeys(t *testing.T) {
 	// eth_subscribe takes positional params only.
 	_, err = getSubscriptionParam(&JsonRpcMsg{Method: methodSubscribeEth, Params: filter})
 	assert.ErrorContains(t, err, "bad params for subscribe")
+}
+
+func TestCosmosPositionalQueryCannotAliasFilter(t *testing.T) {
+	const query = `{"filter":{"blocks":true}}`
+	for _, method := range []string{methodSubscribeCosmos, methodUnsubscribeCosmos} {
+		structured, err := getSubscriptionParam(&JsonRpcMsg{Method: method, Params: map[string]any{
+			"filter": map[string]any{"blocks": true},
+		}})
+		assert.NilError(t, err)
+		positional, err := getSubscriptionParam(&JsonRpcMsg{Method: method, Params: []any{query}})
+		assert.NilError(t, err)
+		assert.Assert(t, positional != structured)
+		assert.DeepEqual(t, cosmosSubscribeParams(positional), any([]any{query}))
+		_, err = getSubscriptionParam(&JsonRpcMsg{Method: method, Params: []any{query, nil, true}})
+		assert.ErrorContains(t, err, "expected one positional query")
+	}
+}
+
+func TestCosmosSubscribeDefaultsShareAndUnsubscribe(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		withDefaults, canonical map[string]any
+	}{
+		{"query", map[string]any{"query": "tm.event='NewBlock'", "slim": false}, map[string]any{"query": "tm.event='NewBlock'"}},
+		{"filter", map[string]any{"filter": map[string]any{"blocks": true, "any": []any{}}, "slim": false}, map[string]any{"filter": map[string]any{"blocks": true}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			protocol := wsProtocolCases()[0]
+			broker, _, backend := newRealManagerBroker(t, protocol, WebSocketLimits{})
+			first, _ := newWSCacheClient(t)
+			second, _ := newWSCacheClient(t)
+			call := func(client *JsonRpcWsClient, method string, params any) <-chan brokerCallResult {
+				return startBrokerCall(broker, client, &JsonRpcMsg{Version: jsonRpcVersion, ID: 1, Method: method, Params: params}, "alice")
+			}
+			firstSubscribe := call(first, methodSubscribeCosmos, tc.withDefaults)
+			request := mustRecv(t, backend.requests, "upstream subscribe")
+			backend.responses <- protocol.subscribeSuccess(request, "")
+			assert.Assert(t, mustRecv(t, firstSubscribe, "first subscribe").response.Error == nil)
+
+			secondSubscribe := call(second, methodSubscribeCosmos, tc.canonical)
+			select {
+			case request := <-backend.requests:
+				backend.responses <- providerRejectedResponse(request)
+				t.Fatal("equivalent subscription sent another upstream request")
+			case result := <-secondSubscribe:
+				assert.NilError(t, result.err)
+				assert.Assert(t, result.response.Error == nil)
+			}
+			result := mustRecv(t, call(first, methodUnsubscribeCosmos, tc.canonical), "detach first client")
+			assert.Assert(t, result.response.Error == nil)
+			last := call(second, methodUnsubscribeCosmos, tc.withDefaults)
+			unsub := mustRecv(t, backend.requests, "upstream unsubscribe")
+			assert.Equal(t, unsub.Method, methodUnsubscribeCosmos)
+			assert.DeepEqual(t, unsub.Params, request.Params)
+			backend.responses <- EmptyResult(unsub)
+			assert.Assert(t, mustRecv(t, last, "detach last client").response.Error == nil)
+		})
+	}
 }

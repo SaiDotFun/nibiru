@@ -595,7 +595,7 @@ func TestBrokerDisconnectDuringSubscribeReleasesAllAdmissionBeforeRollback(t *te
 	upstream.unsubscribeRelease = make(chan struct{})
 	result := make(chan error, 1)
 	go func() {
-		_, err := broker.addSubscription(client, &JsonRpcMsg{
+		_, _, err := broker.addSubscription(client, &JsonRpcMsg{
 			Version: jsonRpcVersion, ID: 3, Method: methodSubscribeCosmos, Params: []any{"third"},
 		}, "alice")
 		result <- err

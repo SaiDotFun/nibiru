@@ -125,7 +125,7 @@ func TestBrokerRevokeRechecksCurrentRules(t *testing.T) {
 	broker := NewBroker([]string{"ws://upstream.test"}, "/", 1, limitingConstructor(upstream))
 	broker.log = log.WithField("test", t.Name())
 	client := NewJsonRpcWsClient(nil)
-	id, err := broker.addSubscription(client, &JsonRpcMsg{
+	id, _, err := broker.addSubscription(client, &JsonRpcMsg{
 		Version: jsonRpcVersion, ID: 1, Method: methodSubscribeCosmos, Params: []any{"q"},
 	})
 	require.NoError(t, err)
@@ -329,7 +329,7 @@ func TestWSRevocationNoticeFollowsAcknowledgement(t *testing.T) {
 func TestWSRevocationSkipsClosingClient(t *testing.T) {
 	proxy := newReloadTestProxy(t, newLimitingUpstream())
 	client := NewJsonRpcWsClient(nil)
-	id, err := proxy.broker.addSubscription(client, &JsonRpcMsg{
+	id, _, err := proxy.broker.addSubscription(client, &JsonRpcMsg{
 		Version: jsonRpcVersion, ID: 1, Method: methodSubscribeCosmos, Params: []any{"q"},
 	})
 	require.NoError(t, err)

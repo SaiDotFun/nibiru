@@ -364,7 +364,7 @@ func (u *UpstreamConnManagerEth) subscribeWithIDOnClient(cli *JsonRpcWsClient, i
 	return u.subscriptionLifecycle().subscribe(param, id, cli, u, nil)
 }
 
-func (u *UpstreamConnManagerEth) subscribeOn(cli *JsonRpcWsClient, id, param string, _ bool) (string, error) {
+func (u *UpstreamConnManagerEth) subscribeOn(cli *JsonRpcWsClient, id, param string, _ bool) (string, *JsonRpcMsg, error) {
 	requestID := u.requestIDs.next()
 	msg := &JsonRpcMsg{
 		Version: jsonRpcVersion,
@@ -392,10 +392,10 @@ func (u *UpstreamConnManagerEth) subscribeOn(cli *JsonRpcWsClient, id, param str
 	delete(u.respHooks, hookKey)
 	u.respMux.Unlock()
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if err := validateWSSubscribeResponse(methodSubscribeEth, resp, cli.Closed()); err != nil {
-		return "", err
+		return "", nil, err
 	}
 
 	// `Result` is held as RawMessage so the upstream's exact bytes are
@@ -404,9 +404,9 @@ func (u *UpstreamConnManagerEth) subscribeOn(cli *JsonRpcWsClient, id, param str
 	var subID string
 	if err := json.Unmarshal(resp.Result, &subID); err != nil {
 		outcome := uncertainWSUpstreamOutcomeUntil(fmt.Errorf("decode subscription ID %q: %w", string(resp.Result), err), cli.Closed())
-		return "", outcome
+		return "", nil, outcome
 	}
-	return subID, nil
+	return subID, nil, nil
 }
 
 func (u *UpstreamConnManagerEth) Unsubscribe(id string) error {
