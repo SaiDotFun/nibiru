@@ -50,9 +50,10 @@ type Node struct {
 	service.BaseService
 
 	// config
-	config        *cfg.Config
-	genesisDoc    *types.GenesisDoc   // initial validator set
-	privValidator types.PrivValidator // local node's validator key
+	config           *cfg.Config
+	genesisDoc       *types.GenesisDoc   // initial validator set
+	privValidator    types.PrivValidator // local node's validator key
+	stopRemoteSigner func() error
 
 	// network
 	transport   *p2p.MultiplexTransport
@@ -307,7 +308,7 @@ func NewNodeWithContext(ctx context.Context,
 	metricsProvider MetricsProvider,
 	logger log.Logger,
 	options ...Option,
-) (*Node, error) {
+) (_ *Node, nodeErr error) {
 	blockStore, stateDB, err := initDBs(config, dbProvider)
 	if err != nil {
 		return nil, err
@@ -347,12 +348,20 @@ func NewNodeWithContext(ctx context.Context,
 
 	// If an address is provided, listen on the socket for a connection from an
 	// external signing process.
+	var stopRemoteSigner func() error
 	if config.PrivValidatorListenAddr != "" {
 		// FIXME: we should start services inside OnStart
-		privValidator, err = createAndStartPrivValidatorSocketClient(config.PrivValidatorListenAddr, genDoc.ChainID, logger)
+		privValidator, stopRemoteSigner, err = createAndStartPrivValidatorSocketClient(config.PrivValidatorListenAddr, genDoc.ChainID, logger)
 		if err != nil {
 			return nil, fmt.Errorf("error with private validator socket client: %w", err)
 		}
+		defer func() {
+			if nodeErr != nil {
+				if stopErr := stopRemoteSigner(); stopErr != nil {
+					logger.Error("Error closing remote signer listener", "err", stopErr)
+				}
+			}
+		}()
 	}
 
 	pubKey, err := privValidator.GetPubKey()
@@ -493,9 +502,10 @@ func NewNodeWithContext(ctx context.Context,
 	addrBook.AddPrivateIDs(splitAndTrimEmpty(config.P2P.PrivatePeerIDs, ",", " "))
 
 	node := &Node{
-		config:        config,
-		genesisDoc:    genDoc,
-		privValidator: privValidator,
+		config:           config,
+		genesisDoc:       genDoc,
+		privValidator:    privValidator,
+		stopRemoteSigner: stopRemoteSigner,
 
 		transport: transport,
 		sw:        sw,
@@ -666,7 +676,11 @@ func (n *Node) OnStop() {
 		}
 	}
 
-	if pvsc, ok := n.privValidator.(service.Service); ok {
+	if n.stopRemoteSigner != nil {
+		if err := n.stopRemoteSigner(); err != nil {
+			n.Logger.Error("Error closing remote signer listener", "err", err)
+		}
+	} else if pvsc, ok := n.privValidator.(service.Service); ok {
 		if err := pvsc.Stop(); err != nil {
 			n.Logger.Error("Error closing private validator", "err", err)
 		}

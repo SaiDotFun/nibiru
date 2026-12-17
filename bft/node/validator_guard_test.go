@@ -2,7 +2,9 @@ package node
 
 import (
 	"errors"
+	"net"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -22,8 +24,10 @@ func TestNodeValidatorGuard(t *testing.T) {
 		name      string
 		validator bool
 		reject    bool
+		remote    bool
 	}{
 		{name: "reject active validator", validator: true, reject: true},
+		{name: "reject remote validator and release listener", validator: true, reject: true, remote: true},
 		{name: "start full node with unused key", reject: true},
 		{name: "start compatible validator", validator: true},
 	} {
@@ -35,6 +39,15 @@ func TestNodeValidatorGuard(t *testing.T) {
 			config.RPC.ListenAddress = ""
 			config.RPC.GRPCListenAddress = ""
 			signer := privval.LoadFilePV(config.PrivValidatorKeyFile(), config.PrivValidatorStateFile())
+			var socket string
+			if tc.remote {
+				socket = filepath.Join(config.RootDir, "signer.sock")
+				config.PrivValidatorListenAddr = "unix://" + socket
+				endpoint := privval.NewSignerDialerEndpoint(log.NewNopLogger(), privval.DialUnixFn(socket))
+				remote := privval.NewSignerServer(endpoint, test.DefaultTestChainID, signer)
+				go func() { _ = remote.Start() }()
+				t.Cleanup(func() { require.NoError(t, remote.Stop()) })
+			}
 			if !tc.validator {
 				signer = privval.GenFilePV(config.PrivValidatorKeyFile(), config.PrivValidatorStateFile())
 				signer.Save()
@@ -57,6 +70,11 @@ func TestNodeValidatorGuard(t *testing.T) {
 				require.ErrorIs(t, n.Start(), reason)
 				require.False(t, n.IsRunning())
 				require.False(t, n.IsListening())
+				if tc.remote {
+					listener, err := net.Listen("unix", socket)
+					require.NoError(t, err, "the rejected node still owns the remote signer socket")
+					require.NoError(t, listener.Close())
+				}
 				return
 			}
 			require.NoError(t, n.Start())

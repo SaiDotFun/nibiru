@@ -131,7 +131,7 @@ which accepts a path for the resulting pprof file.
 			if !withTM {
 				serverCtx.Logger.Info("starting ABCI without Tendermint")
 				return wrapCPUProfile(serverCtx, func() error {
-					return startStandAlone(serverCtx, opts)
+					return startStandAlone(serverCtx, opts, buildGuard(cmttypes.NibiruMainnetChainID))
 				})
 			}
 
@@ -220,7 +220,7 @@ which accepts a path for the resulting pprof file.
 	return cmd
 }
 
-func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
+func startStandAlone(ctx *sdkserver.Context, opts StartOptions, mainnetValidatorErr error) error {
 	addr := ctx.Viper.GetString(Address)
 	transport := ctx.Viper.GetString(Transport)
 	home := ctx.Viper.GetString(flags.FlagHome)
@@ -271,7 +271,10 @@ func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
 
 	ctx.Logger.Info("standalone ABCI app: gRPC, REST, and EVM JSON-RPC servers are not started")
 
-	svr, err := abciserver.NewServer(addr, transport, app.ABCIServer())
+	svr, err := abciserver.NewServer(addr, transport, standaloneValidatorApp{
+		Application:         app.ABCIServer(),
+		mainnetValidatorErr: mainnetValidatorErr,
+	})
 	if err != nil {
 		return fmt.Errorf("error creating listener: %v", err)
 	}
