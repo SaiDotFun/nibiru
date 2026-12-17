@@ -217,7 +217,9 @@ impl FileSystemCache {
                 Ok(()) => removed = true,
                 Err(err) if err.kind() == io::ErrorKind::NotFound => {}
                 Err(_) => {
-                    return Err(VmError::cache_err("Error deleting module from disk"));
+                    return Err(VmError::cache_err(
+                        "Error deleting module from disk",
+                    ));
                 }
             }
         }
@@ -226,7 +228,9 @@ impl FileSystemCache {
 }
 
 fn module_file(modules_path: &Path, checksum: &Checksum) -> PathBuf {
-    modules_path.join(checksum.to_hex()).with_extension("module")
+    modules_path
+        .join(checksum.to_hex())
+        .with_extension("module")
 }
 
 /// Returns the size of the module stored on disk
@@ -259,11 +263,7 @@ fn modules_path(
     cranelift: bool,
 ) -> PathBuf {
     // Keep the existing Singlepass directory available for rollback.
-    let compiler_suffix = if cranelift {
-        "-cranelift"
-    } else {
-        ""
-    };
+    let compiler_suffix = if cranelift { "-cranelift" } else { "" };
     let version_dir = format!(
         "{MODULE_SERIALIZATION_VERSION}-wasmer{wasmer_module_version}{compiler_suffix}"
     );
