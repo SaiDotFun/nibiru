@@ -1,54 +1,78 @@
 # Pure-Rust Wasm Replay
 
 Experiment E5 compares the Go host's VM wall time with a Rust host
-running the same Wasm entry points. The difference is an upper bound on
-what a Rust host removes. It includes replacing the Go store and keeper
-query path and skipping Go response decoding.
+running the same Wasm entry points. The difference bounds the time a
+Rust host could remove across the VM binding, store, and query path.
 
-## Build and Run
+## Build on Homebox
 
-Build from the repository root on Homebox with Rust 1.95.0, the toolchain
-used for the shipped libwasmvm.
+Build the Go test binary with tags `wasmbench,pebbledb`. Build the Rust
+replay and the matched shared library from the same checkout, using the
+release profiles and lockfiles of their respective manifests.
 
 ```sh
-taskset -c 8-15 cargo +1.95.0 build --release --locked -j6 \
+taskset -c 8-15 cargo +1.95.0 build --release --locked -j4 \
   --manifest-path contrib/wasmbench/rust-replay/Cargo.toml
+taskset -c 8-15 cargo +1.95.0 build --release --locked -j4 \
+  --manifest-path lib/wasmvm/libwasmvm/Cargo.toml
 ```
 
-The binary uses Singlepass, a 32 MiB instance memory limit, and the 100
-MiB module cache. The release profile matches libwasmvm, including
-`lto = false`, 16 codegen units, and overflow checks. The Rust binary
-links the VM directly and uses the local system linker. The shipped Go
-host calls a CI-built shared library through cgo.
+Copy the second build's `libwasmvm.so` to a separate directory as
+`libwasmvm.x86_64.so`. Keep the shipped library at its original path.
+Both Rust builds use Singlepass, the same Wasmer source, 16 codegen units,
+and overflow checks. The Go arms use a shared library and the Rust
+replay links the VM directly.
 
-For E6, put the knob contract in a directory named by its checksum as
-`<sha256>.wasm`, then pass a trace in the format described in
-[TRACE.md](../TRACE.md). Use a cache directory owned by this run.
+## Rerun W1
+
+Run `measure.py` with the prebuilt binaries and libraries. Pass the matching
+build's Git revision and the 48-market Perp artifact revision.
+
+```sh
+python3 contrib/wasmbench/rust-replay/measure.py \
+  --binary /w/ud/wbb/l5/review1/keeper.test \
+  --rust-replay /w/ud/wbb/l5/nibiru/contrib/wasmbench/rust-replay/target/release/rust-replay \
+  --matched-lib /w/ud/wbb/l5/review1/lib/libwasmvm.x86_64.so \
+  --shipped-lib /w/ud/wbb/l5/nibiru/lib/wasmvm/internal/api/libwasmvm.x86_64.so \
+  --work-dir /w/ud/wbb/l5/review1/run \
+  --artifacts /w/ud/sai-sweep-bench/index/wasm-wide \
+  --nibiru-commit NIBIRU_REVISION \
+  --sai-perps-commit db69e8b36dd7c72f372eb2874150b124079eb9d9 \
+  --out /w/ud/wbb/l5/e5-rust-replay.jsonl
+```
+
+The driver holds the timing lock, runs the Go and Rust correctness gates,
+then waits up to ten minutes for one-minute load under 2. It runs five
+warm-ups and records 30 samples for each arm. Pass `--provisional` for a
+development run. A load timeout also sets that flag in the output. The
+driver rewrites the result only after all four arms pass.
+
+The Go gate provides the trace digest and correctness hashes. Timed Go
+runs verify the same ordered entry points, module checksums, and parent
+calls. Each Go process reports the hash of the library it actually mapped.
+The shipped-library rows give a separate reference.
+
+Raw VM time uses the exact recorded argument bytes and covers instance
+creation, execution, and gas reporting. The Go span includes the binding
+and its callbacks. Host-complete time also covers typed input encoding
+and typed response decoding. For a Rust reply this includes serializing
+the typed `Reply`, and for a successful execute it includes deserializing
+the typed `Response` and its submessages, events, and attributes. Contracts'
+ordinary application messages arrive as bytes in both hosts. The per-entry
+totals subtract each nested call's host span from its parent's spans.
+
+## Replay Another Trace
+
+For E6, put the knob contract in a directory as `<sha256>.wasm` and
+provide a [trace](../TRACE.md) and a cache directory owned by the run.
 
 ```sh
 contrib/wasmbench/rust-replay/target/release/rust-replay \
   /absolute/path/trace.jsonl /absolute/path/wasm /absolute/path/cache
 ```
 
-The command compares raw response bytes in both storage modes and
-compares VM gas in fair mode. Fair mode charges the Go SDK's store gas,
-including the contract's namespace prefix and iterator seek costs.
-Bare mode omits store gas charges and retains address and query gas.
-The command prints every mismatch it reaches and exits nonzero if either
-mode fails.
-
-## W1 on Homebox
-
-Build the Go test binary with tags `wasmbench,pebbledb`. Set
-`SAI_SWEEP_ARTIFACTS` to the 48-market artifacts and `WASM_REPLAY_W1` to
-the trace directory. Run `keeper.test -test.run '^TestWasmReplayW1$' -test.v`
-and save its output. The test compares the ordered event hash and all
-three state hashes before writing the trace.
-
-Run `measure.py` under
-`flock /tmp/boundary-bench-timing.lock taskset -c 0,2,4,6 env GOMAXPROCS=4`.
-The script takes the two binaries, trace and cache directories, Go gate
-log, loaded libwasmvm file, and the Nibiru and Perp commit IDs. It rotates
-the three arms through five warm-ups and 30 recorded sweeps. Each sample
-uses exclusive VM times per entry point. A parent timer subtracts the
-inclusive time of its direct children, so nested queries count once.
+Both modes compare raw response bytes. Fair mode also compares VM gas,
+including the Go store's namespace and iterator seek charges. Bare
+mode omits store gas charges. Streaming mode prints raw `total_ns` and
+`entry_ns` fields for each sample and a `host` object with the corresponding
+host-complete timings.

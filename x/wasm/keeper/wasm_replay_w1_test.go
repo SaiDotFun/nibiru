@@ -29,9 +29,11 @@ func TestWasmReplayW1(t *testing.T) {
 	artifacts := loadSweepArtifacts(t, saiSweepArtifactDir(t))
 	trace := &wasmbench.Trace{}
 	timer := &wasmbench.Timer{}
+	libHash, err := wasmbench.LoadedLibWasmVMHash()
+	require.NoError(t, err)
 
 	if os.Getenv("WASM_REPLAY_STREAM") == "1" {
-		fmt.Println("REPLAY_READY")
+		printReplayJSON(t, "REPLAY_READY", libHash)
 		input := bufio.NewScanner(os.Stdin)
 		for input.Scan() {
 			require.Equal(t, "go", input.Text())
@@ -72,7 +74,8 @@ func TestWasmReplayW1(t *testing.T) {
 	printReplayJSON(t, "REPLAY_GATE", struct {
 		Hashes      map[string]string `json:"hashes"`
 		TraceSHA256 string            `json:"trace_sha256"`
-	}{replayHashes(actual), fmt.Sprintf("%x", digest.Sum(nil))})
+		LibSHA256   string            `json:"lib_sha256"`
+	}{replayHashes(actual), fmt.Sprintf("%x", digest.Sum(nil)), libHash})
 }
 
 func replayW1Sample(t *testing.T, artifacts map[string]sweepArtifact, decorate func(wasmtypes.WasmEngine) wasmtypes.WasmEngine) saiSweepSample {

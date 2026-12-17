@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from measure import trace_sequence, verify_sweep
+from measure import records, trace_sequence, verify_library, verify_sweep
 
 
 class TraceGateTest(unittest.TestCase):
@@ -30,3 +30,23 @@ class TraceGateTest(unittest.TestCase):
                       [root, child | {"parent": None}]):
             with self.assertRaisesRegex(ValueError, "call sequence"):
                 verify_sweep(gate | {"sequence": drift}, gate, sequence)
+
+
+    def test_rejects_running_with_a_different_library(self):
+        with tempfile.TemporaryDirectory() as directory:
+            library = Path(directory) / "libwasmvm.x86_64.so"
+            library.write_bytes(b"same source")
+            digest = hashlib.sha256(library.read_bytes()).hexdigest()
+            self.assertEqual(verify_library(digest, library), digest)
+            with self.assertRaisesRegex(ValueError, "mapped library"):
+                verify_library("other build", library)
+
+    def test_emits_distinct_totals_for_each_view(self):
+        sample = {"raw": dict(total_ns=15, entry_ns={"execute": 15}),
+                  "host": dict(total_ns=22, entry_ns={"execute": 22})}
+        rows = list(records({"go": [sample]}, {}, {"go": "mapped"}, {"execute"}))
+        self.assertEqual({r["metric"]: r["median"] for r in rows}, {
+            "vm_wall_ms": 0.000015, "vm_execute_wall_ms": 0.000015,
+            "host_wall_ms": 0.000022, "host_execute_wall_ms": 0.000022,
+        })
+        self.assertTrue(all(r["lib_sha256"] == "mapped" for r in rows))
