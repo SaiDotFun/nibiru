@@ -194,19 +194,20 @@ in [`example.config.yml`](./example.config.yml).
 
 ### Failure Caching and Timeout Cooldowns
 
-On a JSON-RPC cache rule, `cacheErrorClass: deterministic` admits reverts
-and invalid parameters. The rule's TTL also applies to requests for `latest`.
-The shared cache does not partition entries by upstream RPC configuration.
-Set `cacheErrorClass: node-config` only when every node that shares the cache
-uses the same RPC gas limits, available methods, and EVM configuration. This
-class also admits out-of-gas, invalid-opcode, and method-not-found errors.
+On a JSON-RPC cache rule, `cacheErrorClass: deterministic` admits execution
+reverts. For requests at `latest`, the operator sets the rule's TTL for both
+successful responses and reverts. The shared cache does not partition entries
+by upstream RPC configuration. Set `cacheErrorClass: node-config` to also admit
+out-of-gas errors only when every node sharing the cache uses the same RPC gas
+limits.
 
 On an HTTP or JSON-RPC cache rule, set `timeoutCooldown: 15s` to pause retries
 of the same request after a shared upstream fetch times out. CosmoGuard
 returns HTTP `504` with `Retry-After` while the cooldown is active. JSON-RPC
 clients also receive an error with their request ID. A batch keeps HTTP
 `200` and returns a retry hint on each cooling item. Cached answers take
-precedence. A zero duration disables the cooldown.
+precedence. A rule with a cooldown can use either named error class. Legacy
+`cacheError: true` requires the cooldown to be disabled.
 
 See [CONFIG.md](./CONFIG.md) for the complete reference.
 

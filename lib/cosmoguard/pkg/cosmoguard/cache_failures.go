@@ -21,10 +21,6 @@ func (c *RuleCache) cacheJSONRPCMessage(res *JsonRpcMsg) bool {
 		return (err == nil || c.CacheError) && (!res.IsEmptyResult() || c.CacheEmptyResult)
 	}
 	switch err.Code {
-	case -32601:
-		return c.CacheErrorClass == nodeConfigCacheError
-	case -32602:
-		return true
 	case 3:
 		return err.Message == "execution reverted" || strings.HasPrefix(err.Message, "execution reverted: ")
 	case -32000:
@@ -39,9 +35,7 @@ func (c *RuleCache) cacheJSONRPCMessage(res *JsonRpcMsg) bool {
 			return c.CacheErrorClass == nodeConfigCacheError
 		}
 		return strings.HasPrefix(msg, "execution reverted with reason \"") ||
-			strings.HasPrefix(msg, "execution reverted with undecodable reason (raw hex: ") ||
-			(c.CacheErrorClass == nodeConfigCacheError && (strings.HasPrefix(msg, "invalid opcode: ") ||
-				strings.HasPrefix(msg, "rpc error: code = Internal desc = invalid opcode: ")))
+			strings.HasPrefix(msg, "execution reverted with undecodable reason (raw hex: ")
 	default:
 		return false
 	}
@@ -50,7 +44,6 @@ func (c *RuleCache) cacheJSONRPCMessage(res *JsonRpcMsg) bool {
 func (c *RuleCache) cacheJSONRPCResponse(res *JsonRpcMsg, status int) bool {
 	return (status < 500 || (c.CacheErrorClass == "" && c.TimeoutCooldown == 0)) &&
 		(status != http.StatusTooManyRequests || c.CacheErrorClass == "") &&
-		(c.TimeoutCooldown == 0 || !jsonRPCTimedOut(res.Error)) &&
 		c.cacheJSONRPCMessage(res)
 }
 

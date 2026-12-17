@@ -33,10 +33,11 @@ func TestJSONRPCFailureCachePolicy(t *testing.T) {
 		{name: "out of gas", code: -32000, message: "rpc error: code = Internal desc = out of gas"},
 		{name: "out of gas with uniform RPC config", code: -32000, message: "rpc error: code = Internal desc = out of gas", class: "node-config", store: true},
 		{name: "invalid opcode", code: -32000, message: "rpc error: code = Internal desc = invalid opcode: INVALID"},
-		{name: "invalid opcode with uniform RPC config", code: -32000, message: "rpc error: code = Internal desc = invalid opcode: INVALID", class: "node-config", store: true},
-		{name: "invalid parameters", code: -32602, message: "invalid argument 0", store: true},
+		{name: "invalid opcode with uniform RPC config", code: -32000, message: "rpc error: code = Internal desc = invalid opcode: INVALID", class: "node-config"},
+		{name: "invalid parameters", code: -32602, message: "invalid argument 0"},
+		{name: "invalid parameters with uniform RPC config", code: -32602, message: "invalid argument 0", class: "node-config"},
 		{name: "unknown method", code: -32601, message: "the method eth_unknown does not exist/is not available"},
-		{name: "unknown method with uniform RPC config", code: -32601, message: "the method eth_unknown does not exist/is not available", class: "node-config", store: true},
+		{name: "unknown method with uniform RPC config", code: -32601, message: "the method eth_unknown does not exist/is not available", class: "node-config"},
 		{name: "pruned state at fixed height", code: -32000, message: "couldn't fetch balance. Node state is pruned"},
 		{name: "node execution timeout", code: -32000, message: "rpc error: code = DeadlineExceeded desc = context deadline exceeded"},
 		{name: "node request timeout", code: -32002, message: "request timed out"},
@@ -124,7 +125,7 @@ func TestCacheTimeoutCooldown(t *testing.T) {
 			}
 			t.Run(signal+"/"+route, func(t *testing.T) {
 				const ttl = 2 * time.Second
-				ruleCache := &RuleCache{Enable: true, CacheError: true, CacheEmptyResult: true, TTL: time.Minute, TimeoutCooldown: ttl, StaleWhileRevalidate: time.Minute}
+				ruleCache := &RuleCache{Enable: true, TTL: time.Minute, TimeoutCooldown: ttl, StaleWhileRevalidate: time.Minute}
 				global := &CacheGlobalConfig{HTTPForegroundFetchTimeout: time.Second}
 				var server *ServerConfig
 				if signal == "foreground deadline" {
@@ -417,6 +418,19 @@ func TestBatchItemTimeoutStartsCooldown(t *testing.T) {
 	require.JSONEq(t, `"upstream success"`, string(replies[1].Result))
 	require.Equal(t, int32(1), timedOut.Load())
 	require.Equal(t, int32(2), siblings.Load())
+}
+
+func TestCooldownRejectsLegacyErrorCaching(t *testing.T) {
+	rule := &RuleCache{Enable: true, CacheError: true, CacheEmptyResult: true, TimeoutCooldown: time.Second}
+	httpRule := &HttpRule{Action: RuleActionAllow, Cache: rule}
+	rpcRule := &JsonRpcRule{Action: RuleActionAllow, Cache: rule}
+	require.ErrorContains(t, httpRule.Compile(), "cache.timeoutCooldown cannot be combined with cache.cacheError")
+	require.ErrorContains(t, rpcRule.Compile(), "cache.timeoutCooldown cannot be combined with cache.cacheError")
+	rule.CacheError = false
+	require.NoError(t, httpRule.Compile())
+	require.NoError(t, rpcRule.Compile())
+	rule.CacheErrorClass = deterministicCacheError
+	require.NoError(t, rpcRule.Compile())
 }
 
 func TestConfigRequiresCoalescingForCooldown(t *testing.T) {

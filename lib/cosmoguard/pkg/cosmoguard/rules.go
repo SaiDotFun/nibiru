@@ -44,6 +44,9 @@ func validateRuleCacheFeatures(c *RuleCache, ruleKind string, priority int) erro
 	if c == nil {
 		return nil
 	}
+	if c.TimeoutCooldown > 0 && c.CacheError {
+		return fmt.Errorf("%s rule (priority %d) cache.timeoutCooldown cannot be combined with cache.cacheError", ruleKind, priority)
+	}
 	if c.CacheErrorClass != "" && (ruleKind != "jsonrpc" || c.CacheError || !c.Enable ||
 		(c.CacheErrorClass != deterministicCacheError && c.CacheErrorClass != nodeConfigCacheError)) {
 		return fmt.Errorf("%s rule (priority %d) cache.cacheErrorClass requires a JSON-RPC rule with cache.enable: true, cacheError off, and class %q or %q", ruleKind, priority, deterministicCacheError, nodeConfigCacheError)
