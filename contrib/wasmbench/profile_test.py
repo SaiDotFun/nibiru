@@ -21,6 +21,7 @@ class ProfileTest(unittest.TestCase):
         cases = {
             "b1": ("[truncated]", API + "cQueryExternal", "libwasmvm!execute", "[wasm-function]"),
             "b2": ("runtime.cgocall", "libwasmvm!wasmer_vm_call", "libwasmvm!memcpy"),
+            "unresolved_leaf": ("libwasmvm!execute", "[unknown]"),
             "b3_cgo_callbacks": (API + "cGet", API + "newUnmanagedVector", "runtime.memmove"),
             "b4": (API + "cGet", STORE, "runtime.mallocgcSmallNoscan"),
             "b5": (KEEPER + "EndBlocker", STORE, "runtime.memmove"),
@@ -94,8 +95,8 @@ class ProfileTest(unittest.TestCase):
                 *(str(root / name) for name in ("stacks", "leaves", "log", "folded")),
                 "--jit-ranges", str(root / "jit"),
             ]))
-            self.assertEqual(summary["runs"][0], dict(samples=4, b1=1, b2=3, b1_upper=2,
-                                                       jit_glue=1, truncated=4))
+            self.assertEqual(summary["runs"][0], dict(samples=4, b1=1, b2=1, b1_upper=2, b2_upper=3,
+                                                       jit_glue=1, unresolved_leaf=1, truncated=4))
 
     def test_v2_json_and_callback_bookkeeping(self):
         self.assertEqual(profile.classify((API + "cQueryExternal", "encoding/json/v2.Marshal",
@@ -103,7 +104,9 @@ class ProfileTest(unittest.TestCase):
         self.assertEqual(profile.classify((API + "cNext", KEEPER + "GasConsumed")), "b3_cgo_callbacks")
         self.assertEqual(profile.classify(("cGet", "_cgo_wait_runtime_init_done")), "b3_cgo_callbacks")
         self.assertEqual(profile.classify((API + "cQueryExternal", "runtime.cgocall",
-                                           "libwasmvm!wasmer_vm_call", "[wasmer-glue]")), "b2")
+                                           "libwasmvm!wasmer_vm_call", "[wasmer-glue]")), "jit_glue")
+        self.assertEqual(profile.classify((API + "cNext", "[unknown-ip 7000 missing]")), "unresolved_leaf")
+        self.assertEqual(profile.classify(("libwasmvm!execute", "libc.memcpy")), "unclassified")
 
     def test_window_requires_one_thread(self):
         log = io.StringIO("WBB_PROFILE start 1 42 42\nWBB_PROFILE stop 2 42 43\n")

@@ -36,7 +36,8 @@ ANCHOR = re.compile(r"^runtime\.(?:goexit|mstart|rt0_go|main)(?:\.|$)|"
                     r"\.compareSweepSamples$|\.EndBlock(?:er)?(?:\.|$)")
 JSON = re.compile(r"^encoding/json(?:/[^.]+)?\.(?:Marshal|Unmarshal)|^encoding/json/")
 BUCKETS = ("b1", "b2", "b3", "b3_cgo_callbacks", "b3_go_json", "b4", "b5", "b6",
-           "unresolved_exec", "jit_glue", "unclassified", "truncated", "b1_upper")
+           "unresolved_exec", "unresolved_leaf", "jit_glue", "unclassified", "truncated",
+           "b1_upper", "b2_upper")
 
 
 def classify(stack):
@@ -46,9 +47,11 @@ def classify(stack):
     if leaf == "[wasm-function]":
         return "b1"
     if leaf == "[wasmer-glue]":
-        return "b2"
+        return "jit_glue"
     if leaf.startswith("[anon-exec"):
         return "unresolved_exec"
+    if leaf.startswith("[unknown"):
+        return "unresolved_leaf"
     for i, frame in enumerate(inward):
         callers = inward[i + 1:]
         callback = any(CALLBACK.search(f) for f in callers)
@@ -67,7 +70,8 @@ def classify(stack):
                     return "b3_cgo_callbacks"
                 if caller.startswith(("runtime.cgocall", "libwasmvm!wasmer_")):
                     break
-            return "b2"
+            if i == 0:
+                return "b2"
         if KEEPER.search(frame) and "_test." not in frame:
             # Nested queries can enter a new VM call. Its preceding leaf-side
             # markers take precedence over this callback's bookkeeping.
@@ -234,12 +238,11 @@ def summarize(script, leaves, windows, output, jit=None):
         counts[bucket] += 1
         if bucket.startswith("b3_"):
             counts["b3"] += 1
-        leaf = stack[-1]
-        # Caller markers can classify a truncated stack without identifying its IP.
-        if bucket == "b1" or leaf.startswith(("[anon-exec", "[unknown")):
+        unresolved = bucket in ("unresolved_exec", "unresolved_leaf")
+        if bucket == "b1" or unresolved:
             counts["b1_upper"] += 1
-        if leaf == "[wasmer-glue]":
-            counts["jit_glue"] += 1
+        if bucket in ("b2", "jit_glue") or unresolved:
+            counts["b2_upper"] += 1
         if stack[0] == "[truncated]":
             counts["truncated"] += 1
     if any(not counts for counts in runs):
