@@ -9,10 +9,11 @@
    libwasmvm with feature `cranelift` from the tagged source and its Rust
    lockfile, then links a static PIE. It uses the Rust and Go images pinned
    in `contrib/docker/Dockerfile.release-musl`.
-3. Reproduce the build on the release architecture from the same tagged
-   checkout. Use the Go and Rust image digests and Alpine package revisions
-   from the release build. Verify the binary digest and retain the
-   `wasmvm/checksums.txt` and `wasmvm/provenance.txt` outputs.
+3. The release publishes each Linux tarball alongside its WasmVM archive
+   checksum, build provenance, and Alpine package manifest. To rebuild,
+   use the same tagged checkout on the release architecture. Compare the
+   image digests and `wasmvm/` outputs with the release records. Package
+   versions come from the Alpine repository at build time.
 
    ```bash
    docker buildx build --platform linux/amd64 \
@@ -30,9 +31,11 @@ are for development.
 
 ## Switch at the Governance Height
 
-1. Install the verified Linux x86_64 or aarch64 binary for plan `v2.26.0`.
-   Keep the node's state and Wasm directories. Wait for the governance height
-   before starting it.
+1. Keep running v2.25 with Singlepass until it reaches the scheduled
+   upgrade height. When it stops for plan `v2.26.0`, keep the node's state
+   and Wasm directories and start the verified v2.26.0 Cranelift binary
+   for Linux x86_64 or aarch64. That binary processes the upgrade height
+   and subsequent blocks.
 2. On first start, the node compiles missing modules from stored contracts
    before starting consensus. Startup logs show the count checked and the
    count that failed. Earlier Homebox measurements totaled about 86 seconds
@@ -50,16 +53,26 @@ are for development.
 The upgrade handler runs the standard module version check. The compiler
 switch requires no store changes or new contract pins.
 
+## Restore and Replay
+
+To recover from a snapshot below the upgrade height, restore it with
+v2.25 and replay blocks until that binary stops for `v2.26.0`. Switch to
+the v2.26.0 Cranelift binary using the restored home. For a sync from
+genesis, follow the historical binary sequence, including v2.25 up to
+this upgrade. A snapshot at or above the upgrade height can be restored
+with the v2.26.0 Cranelift binary.
+
 ## Coordinated Fallback
 
-Switch compilers only at a height agreed by validators. Compiler
-selection is part of the binary, so resume signing after operators
-have staged the same fallback release and stopped at the agreed height.
-Keep the same upgrade handlers and committed state. Retain both module
-cache directories. Verify the linked compiler, then compare app hashes
-and confirm fresh block production before resuming normal operations.
+Use the Singlepass build of v2.26.0 only for a coordinated fallback after
+this upgrade. It carries the same upgrade handlers. Agree on the fallback
+height and stop the nodes together. Confirm every node reports the same
+committed height before switching binaries. Keep the committed state and
+both module cache directories.
 
-A validator fallback release must expect Singlepass in its startup check.
-The Singlepass candidate from the build above preserves the upgrade
-handler and can be tested on a localnet. The
-`--unsafe-skip-mainnet-build-check` flag is for non-validating nodes.
+Start the verified Linux Singlepass binary with
+`--unsafe-skip-mainnet-build-check`. The v2.26.0 guard expects Cranelift on
+mainnet, so this coordinated fallback requires the opt-out. The flag
+bypasses the mainnet build check and leaves signing enabled when configured.
+Check that startup reports `compiler=singlepass`, then verify fresh block
+production and compare app hashes at the same heights.
