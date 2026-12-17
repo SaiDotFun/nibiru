@@ -9,7 +9,7 @@ use wasmer::{Module, Store};
 use crate::backend::{Backend, BackendApi, Querier, Storage};
 use crate::capabilities::required_capabilities_from_module;
 use crate::checksum::Checksum;
-use crate::compatibility::check_wasm;
+use crate::compatibility::{check_wasm, check_wasm_functions};
 use crate::errors::{VmError, VmResult};
 use crate::filesystem::mkdir_p;
 use crate::instance::{Instance, InstanceOptions};
@@ -208,7 +208,8 @@ where
 
     /// Takes a Wasm bytecode and stores it to the cache.
     ///
-    /// This performs static checks if `checked` is `true`,
+    /// This performs static checks if `checked` is `true`
+    /// and only checks the function limits otherwise,
     /// compiles the bytescode to a module and
     /// stores the Wasm file on disk if `persist` is `true`.
     ///
@@ -222,6 +223,10 @@ where
     ) -> VmResult<Checksum> {
         if checked {
             check_wasm(wasm, &self.available_capabilities)?;
+        } else {
+            // The compilers rely on the function limits, so they hold for
+            // code that skips the other checks.
+            check_wasm_functions(&ParsedWasm::parse(wasm)?)?;
         }
 
         let module = compile_module(wasm)?;
@@ -763,6 +768,34 @@ mod tests {
         let cache: Cache<MockApi, MockStorage, MockQuerier> =
             unsafe { Cache::new(make_testing_options()).unwrap() };
         cache.store_code(&wasm, false, true).unwrap();
+    }
+
+    #[test]
+    fn store_code_unchecked_enforces_function_limits() {
+        let cache: Cache<MockApi, MockStorage, MockQuerier> =
+            unsafe { Cache::new(make_testing_options()).unwrap() };
+        let store = |signature: &str| {
+            let wasm =
+                wat::parse_str(format!("(module (type (func {signature})))"))
+                    .unwrap();
+            cache.store_code(&wasm, false, false)
+        };
+
+        store(&"(param i64)".repeat(50)).unwrap();
+        store("(result i64)").unwrap();
+
+        let message = |err: VmError| match err {
+            VmError::StaticValidationErr { msg, .. } => msg,
+            other => panic!("unexpected error: {other:?}"),
+        };
+        assert_eq!(
+            message(store(&"(param i64)".repeat(51)).unwrap_err()),
+            "Wasm contract contains function with more than 50 parameters"
+        );
+        assert_eq!(
+            message(store("(result i64 i64)").unwrap_err()),
+            "Wasm contract contains function with more than 1 results"
+        );
     }
 
     #[test]

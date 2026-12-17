@@ -2,11 +2,11 @@ use std::sync::Arc;
 use wasmer::sys::BaseTunables;
 #[cfg(feature = "cranelift")]
 use wasmer::sys::Cranelift as ActiveCompiler;
-#[cfg(feature = "cranelift")]
-use wasmer::sys::EngineBuilder;
 #[cfg(not(feature = "cranelift"))]
 use wasmer::sys::Singlepass as ActiveCompiler;
-use wasmer::sys::{CompilerConfig, NativeEngineExt};
+use wasmer::sys::{
+    CompilerConfig, Cranelift, EngineBuilder, NativeEngineExt, Singlepass,
+};
 use wasmer::{wasmparser::Operator, Engine, Pages, WASM_PAGE_SIZE};
 use wasmer_types::target::{Architecture, CpuFeature, Target, Triple};
 
@@ -67,42 +67,65 @@ pub(crate) fn cranelift_target(triple: Triple) -> Target {
     Target::new(triple, features)
 }
 
-fn make_compiling_engine_for_target(
-    memory_limit: Option<Size>,
-    host: Option<Target>,
-) -> Engine {
+/// Returns the compiler with the settings and middlewares every module is
+/// compiled with.
+fn configured<C: CompilerConfig + Default>() -> C {
     wasmer::sys::vm::set_stack_size(NATIVE_STACK_SIZE);
     let gas_limit = 0;
     let deterministic = Arc::new(Gatekeeper::default());
     let metering = Arc::new(Metering::new(gas_limit, cost));
 
-    let mut compiler = ActiveCompiler::default();
+    let mut compiler = C::default();
 
     compiler.canonicalize_nans(true);
     compiler.push_middleware(deterministic);
     compiler.push_middleware(metering);
     // After metering, so the operators it adds cost no gas.
     compiler.push_middleware(Arc::new(StackLimit::default()));
-    #[cfg(feature = "cranelift")]
-    let mut engine = {
-        let triple =
-            host.map_or_else(Triple::host, |target| target.triple().clone());
-        Engine::from(
-            EngineBuilder::new(compiler)
-                .set_target(Some(cranelift_target(triple))),
-        )
-    };
-    #[cfg(not(feature = "cranelift"))]
-    let mut engine = {
-        debug_assert!(host.is_none());
-        Engine::from(compiler)
-    };
+    compiler
+}
+
+fn singlepass_engine() -> Engine {
+    Engine::from(configured::<Singlepass>())
+}
+
+fn cranelift_engine(host: Option<Target>) -> Engine {
+    let triple =
+        host.map_or_else(Triple::host, |target| target.triple().clone());
+    Engine::from(
+        EngineBuilder::new(configured::<Cranelift>())
+            .set_target(Some(cranelift_target(triple))),
+    )
+}
+
+fn limited(mut engine: Engine, memory_limit: Option<Size>) -> Engine {
     if let Some(limit) = memory_limit {
         let base = BaseTunables::new();
         let tunables = LimitingTunables::new(base, limit_to_pages(limit));
         engine.set_tunables(tunables);
     }
     engine
+}
+
+fn make_compiling_engine_for_target(
+    memory_limit: Option<Size>,
+    host: Option<Target>,
+) -> Engine {
+    #[cfg(feature = "cranelift")]
+    let engine = cranelift_engine(host);
+    #[cfg(not(feature = "cranelift"))]
+    let engine = {
+        debug_assert!(host.is_none());
+        singlepass_engine()
+    };
+    limited(engine, memory_limit)
+}
+
+/// Creates a compiling engine for each compiler, Singlepass first, whatever
+/// compiler this build uses. Tests use it to compare the two.
+pub fn make_compiling_engines(memory_limit: Option<Size>) -> [Engine; 2] {
+    [singlepass_engine(), cranelift_engine(None)]
+        .map(|engine| limited(engine, memory_limit))
 }
 
 /// Returns the compiler name and its vendored Wasmer version.
@@ -296,6 +319,48 @@ mod tests {
         assert_eq!(divide.call(&mut store, 100, 2).unwrap(), 100050);
         assert!(divide.call(&mut store, 100, 0).is_err());
         assert_eq!(divide.call(&mut store, 100, 2).unwrap(), 100050);
+    }
+
+    #[test]
+    fn large_branch_table_takes_the_selected_branch() {
+        // More than 2^18 entries: Cranelift before 0.135.7 emitted a
+        // wrong ARM64 branch for tables of this size.
+        const ENTRIES: u32 = 300_000;
+        let labels: String =
+            (0..ENTRIES).map(|i| format!("{} ", i % 3)).collect();
+        let wat = format!(
+            r#"(module (func (export "pick") (param i32) (result i32)
+                block block block block
+                    local.get 0
+                    br_table {labels} 3
+                end i32.const 10 return
+                end i32.const 11 return
+                end i32.const 12 return
+                end i32.const 13))"#
+        );
+        if cfg!(all(target_arch = "aarch64", not(feature = "cranelift"))) {
+            // Singlepass on ARM64 rejects a table this large at compile
+            // time, so no branch can be taken.
+            let engine = make_compiling_engine(Some(Size::mebi(16)));
+            let wasm = wat::parse_str(&wat).unwrap();
+            let err = wasmer::Module::new(&engine, wasm).unwrap_err();
+            assert!(err.to_string().contains("ImpossibleRelocation"));
+            return;
+        }
+        let (mut store, instance) = instantiate(&wat);
+        let pick = instance
+            .exports
+            .get_typed_function::<i32, i32>(&store, "pick")
+            .unwrap();
+        let edges = [ENTRIES - 2, ENTRIES - 1, ENTRIES, ENTRIES + 1, u32::MAX];
+        for index in (0..ENTRIES).step_by(997).chain(edges) {
+            let expected = if index < ENTRIES { 10 + index % 3 } else { 13 };
+            assert_eq!(
+                pick.call(&mut store, index as i32).unwrap(),
+                expected as i32,
+                "index {index}"
+            );
+        }
     }
 
     #[test]
