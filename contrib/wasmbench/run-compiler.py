@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the E8 cold compilation and first-call measurements on Homebox."""
+"""Compare the E8 libraries on Homebox with a fresh Wasm cache per process."""
 
 import argparse
 from datetime import datetime, timezone
@@ -15,13 +15,13 @@ from tempfile import TemporaryDirectory
 import time
 
 
-def run_test(binary, library, artifacts, log):
+def run_test(binary, library, artifacts, log, test):
     with TemporaryDirectory(dir=log.parent) as directory, log.open("w") as output:
         command = [
             "flock", "--no-fork", "/tmp/boundary-bench-timing.lock",
             "taskset", "-c", "0,2,4,6", "env", "GOMAXPROCS=4", f"LD_LIBRARY_PATH={library.parent}",
             f"SAI_SWEEP_ARTIFACTS={artifacts}", str(binary),
-            "-test.run", "^TestWasmCompilerCold$", "-test.v", "-test.count=1",
+            "-test.run", f"^{test}$", "-test.v", "-test.count=1",
         ]
         with subprocess.Popen(command, cwd=directory, stdout=output, stderr=subprocess.STDOUT) as process:
             mapped = None
@@ -45,7 +45,7 @@ def run_test(binary, library, artifacts, log):
     return command, load
 
 
-def parse_measurements(log, artifacts):
+def parse_cold(log, artifacts):
     rows = {}
     for match in re.finditer(
         r"E8_COLD contract=(\w+) sha256=([0-9a-f]{64}) compile_ns=([0-9]+) first_call_ns=([0-9]+)",
@@ -59,6 +59,26 @@ def parse_measurements(log, artifacts):
     if len(rows) != len(artifacts) or "--- PASS: TestWasmCompilerCold" not in log:
         raise ValueError("incomplete cold benchmark log")
     return rows
+
+
+def parse_sweep(log):
+    rows = {}
+    fingerprints = {}
+    for match in re.finditer(
+        r"E8_SWEEP workload=(w[123]) wall_ns=(\d+) cpu_ns=(\d+) commit_ns=(\d+) sdk_gas=(\d+)"
+        r" events=([0-9a-f]{64}) perp=([0-9a-f]{64}) vault=([0-9a-f]{64}) trader=([0-9a-f]{64})",
+        log,
+    ):
+        workload, wall, cpu, commit, gas, events, perp, vault, trader = match.groups()
+        if workload in rows:
+            raise ValueError(f"duplicate sweep for {workload}")
+        rows[workload] = (int(wall) / 1_000_000, int(cpu) / 1_000_000, int(commit) / 1_000_000, int(gas))
+        fingerprints[workload] = {
+            "sdk_gas": int(gas), "events": events, "perp": perp, "vault": vault, "trader": trader,
+        }
+    if rows.keys() != {"w1", "w2", "w3"} or "--- PASS: TestWasmCompilerSweep" not in log:
+        raise ValueError("incomplete committed-state sweep")
+    return rows, fingerprints
 
 
 def sha256(path):
@@ -76,6 +96,7 @@ def main():
     parser.add_argument("--cranelift", type=Path, required=True)
     parser.add_argument("--nibiru", required=True)
     parser.add_argument("--sai-perps", required=True)
+    parser.add_argument("--sweep", action="store_true", help="measure committed-state W1, W2, and W3")
     parser.add_argument("--samples", type=int, default=30)
     args = parser.parse_args()
     if args.samples < 1:
@@ -102,23 +123,40 @@ def main():
     loads = {name: [] for name in variants}
     governor = Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor").read_text().strip()
     commands = {}
+    expected = None
+    test = "TestWasmCompilerSweep" if args.sweep else "TestWasmCompilerCold"
     for index in range(-5, args.samples):
         order = list(variants) if index % 2 == 0 else list(reversed(variants))
         for name in order:
             log = args.logs / f"{index:03d}-{name}.log"
-            command, load = run_test(args.binary.resolve(), variants[name], args.artifacts.resolve(), log)
+            command, load = run_test(args.binary.resolve(), variants[name], args.artifacts.resolve(), log, test)
             commands[name] = shlex.join(command)
-            measurements = parse_measurements(log.read_text(), artifacts)
+            if args.sweep:
+                measurements, fingerprints = parse_sweep(log.read_text())
+                if expected is None:
+                    expected = fingerprints
+                if fingerprints != expected:
+                    raise ValueError(f"{log}: gas, event or state mismatch: {fingerprints} vs {expected}")
+            else:
+                measurements = parse_cold(log.read_text(), artifacts)
             if index >= 0:
                 samples[name].append(measurements)
                 loads[name].append(load)
 
+    metrics = (
+        (("wall_ms", "ms"), ("cpu_ms", "ms"), ("commit_ms", "ms"), ("sdk_gas", "gas"))
+        if args.sweep else (("compile_ms", "ms"), ("cold_first_call_ms", "ms"))
+    )
     for name, batch in samples.items():
-        for contract in batch[0]:
-            for metric, values in zip(("compile_ms", "cold_first_call_ms"), zip(*(row[contract] for row in batch))):
+        for key in batch[0]:
+            scope = (
+                {"workload": key, "store": "pebble", "fingerprint": expected[key]}
+                if args.sweep else {"workload": "w1", "contract": key}
+            )
+            for (metric, unit), values in zip(metrics, zip(*(row[key] for row in batch))):
                 print(json.dumps({
-                    "schema": "wbb/v1", "experiment": "e8", "lane": "l8", "workload": "w1",
-                    "variant": name, "contract": contract, "metric": metric, "unit": "ms",
+                    "schema": "wbb/v1", "experiment": "e8", "lane": "l8", **scope,
+                    "variant": name, "metric": metric, "unit": unit,
                     "n": len(values), "min": min(values), "median": median(values),
                     "max": max(values), "samples": values,
                     "machine": "homebox", "arch": "x86_64", "governor": governor,

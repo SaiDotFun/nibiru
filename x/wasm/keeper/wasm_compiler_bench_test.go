@@ -41,6 +41,20 @@ func TestWasmCompilerCold(t *testing.T) {
 	require.Empty(t, probe.artifacts, "all five contracts must reach the cold instantiate path")
 }
 
+func TestWasmCompilerSweep(t *testing.T) {
+	artifacts := loadSweepArtifacts(t, saiSweepArtifactDir(t))
+	for _, workload := range saiSweepWorkloads {
+		t.Run(workload.name, func(t *testing.T) {
+			sample := newSaiSweepSample(t, artifacts, workload, sweepPebble)
+			defer sample.close()
+			measurement, hashes := measureSaiSweep(t, sample, workload)
+			t.Logf("E8_SWEEP workload=%s wall_ns=%d cpu_ns=%d commit_ns=%d sdk_gas=%d events=%x perp=%x vault=%x trader=%x",
+				workload.name, measurement.wall.Nanoseconds(), measurement.cpu.Nanoseconds(),
+				measurement.commit.Nanoseconds(), measurement.gas, hashes.Events, hashes.Perp, hashes.Vault, hashes.Trader)
+		})
+	}
+}
+
 type compilerProbe struct {
 	wasmtypes.WasmEngine
 	t         *testing.T
