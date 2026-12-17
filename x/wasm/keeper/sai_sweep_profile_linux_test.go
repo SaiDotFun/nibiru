@@ -4,6 +4,7 @@ package keeper_test
 
 import (
 	"bufio"
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -18,9 +19,15 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+var requireSweepProfile = flag.Bool("wbb-require-profile", false, "fail if the W1 profiling benchmark would skip")
+
 func TestSaiSweepProfile(t *testing.T) {
+	if *requireSweepProfile {
+		require.NotEmpty(t, os.Getenv("SAI_SWEEP_ARTIFACTS"), "provide W1 benchmark artifacts")
+	}
 	p := newSweepProfile(t)
 	if p == nil {
+		require.False(t, *requireSweepProfile, "provide a W1 profiling mode")
 		t.Skip("set WBB_PROFILE_CONTROL, WBB_PROFILE_ALLOC, or WBB_PROFILE_METRICS")
 	}
 	artifacts := loadSweepArtifacts(t, saiSweepArtifactDir(t))
@@ -36,7 +43,6 @@ func TestSaiSweepProfile(t *testing.T) {
 
 	var expected saiSweepHashes
 	for i := -5; i < n; i++ {
-		jitStart := p.jitOffset(t)
 		sample := newSaiSweepSample(t, artifacts, workload, sweepPebble)
 		var hashes saiSweepHashes
 		if i < 0 {
@@ -47,9 +53,6 @@ func TestSaiSweepProfile(t *testing.T) {
 					p.allocSnapshot(t, "before")
 				}
 				elapsed := p.sample(t, i, run)
-				if p.jit != "" {
-					fmt.Printf("WBB_JIT %d %d %d\n", i, jitStart, p.jitOffset(t))
-				}
 				if i == 0 {
 					p.allocSnapshot(t, "after")
 				}
@@ -70,7 +73,6 @@ type sweepProfile struct {
 	control *os.File
 	ack     *bufio.Reader
 	alloc   string
-	jit     string
 }
 
 // Capture allocation profiles in their own process so forced collections
@@ -83,7 +85,7 @@ func newSweepProfile(t *testing.T) *sweepProfile {
 	if controlPath == "" && ackPath == "" && allocPath == "" && metrics == "" {
 		return nil
 	}
-	p := &sweepProfile{alloc: allocPath, jit: os.Getenv("WBB_JIT_RANGES")}
+	p := &sweepProfile{alloc: allocPath}
 	require.False(t, allocPath != "" && (controlPath != "" || metrics != ""),
 		"allocation profiling requires its own process")
 	require.Equal(t, controlPath != "", ackPath != "", "provide both perf control paths")
@@ -111,16 +113,6 @@ func newSweepProfile(t *testing.T) *sweepProfile {
 		}
 	}
 	return p
-}
-
-func (p *sweepProfile) jitOffset(t *testing.T) int64 {
-	t.Helper()
-	if p.jit == "" {
-		return 0
-	}
-	info, err := os.Stat(p.jit)
-	require.NoError(t, err)
-	return info.Size()
 }
 
 func (p *sweepProfile) enable(t *testing.T, enabled bool) {

@@ -21,6 +21,9 @@ HASHES = re.compile(r"store=pebble events=(\w{64}) perp=(\w{64}) vault=(\w{64}) 
 SWEEP = re.compile(r"^WBB_SWEEP sample=(\d+) wall_ns=(\d+) caller_user_ns=(\d+) "
                    r"caller_system_ns=(\d+) offcpu_ns=(\d+) alloc_bytes=(\d+)$", re.M)
 TIMES = ("wall_ms", "caller_user_ms", "caller_system_ms", "caller_offcpu_ms")
+PROFILE_GATES = ("WBB_PROFILE_CONTROL", "WBB_PROFILE_ACK", "WBB_PROFILE_ALLOC",
+                 "WBB_PROFILE_METRICS", "WBB_JIT_RANGES")
+TIMING_LOCK = "/tmp/boundary-bench-timing.lock"
 
 
 def load1():
@@ -58,12 +61,11 @@ def gc_pair(default, off):
 def run(args, root, name, n, library, *, sampled=False, jit=False, gc="100", allocation=False):
     out = root / name
     log = out / "sweep.log"
-    env = {key: value for key, value in os.environ.items() if not key.startswith("WBB_PROFILE_")}
-    env.pop("WBB_JIT_RANGES", None)
-    env.update(GOMAXPROCS="4", GOGC=gc, WBB_PROFILE_SAMPLES=str(n),
-               SAI_SWEEP_ARTIFACTS=str(args.artifacts), TMPDIR=str(root),
-               LD_LIBRARY_PATH=f"{library.parent}:{args.perf.parent.parent / 'lib'}")
-    test = [str(args.keeper), "-test.run=^TestSaiSweepProfile$", "-test.v", "-test.timeout=30m"]
+    settings = dict(GOMAXPROCS="4", GOGC=gc, WBB_PROFILE_SAMPLES=str(n),
+                    SAI_SWEEP_ARTIFACTS=str(args.artifacts), TMPDIR=str(root),
+                    LD_LIBRARY_PATH=f"{library.parent}:{args.perf.parent.parent / 'lib'}")
+    test = [str(args.keeper), "-test.run=^TestSaiSweepProfile$", "-test.v", "-test.timeout=30m",
+            "-wbb-require-profile"]
     command = ["taskset", "-c", "0,2,4,6"]
     if sampled:
         command.extend([sys.executable, str(Path(__file__).with_name("profile.py")), "record",
@@ -74,24 +76,28 @@ def run(args, root, name, n, library, *, sampled=False, jit=False, gc="100", all
     else:
         out.mkdir()
         if allocation:
-            env["WBB_PROFILE_ALLOC"] = str(out / "allocs")
+            settings["WBB_PROFILE_ALLOC"] = str(out / "allocs")
             test.append("-test.memprofilerate=4096")
         else:
-            env["WBB_PROFILE_METRICS"] = "1"
+            settings["WBB_PROFILE_METRICS"] = "1"
     command.extend(test)
+    env = {key: value for key, value in os.environ.items() if key not in PROFILE_GATES} | settings
+    unset = [flag for gate in PROFILE_GATES for flag in ("-u", gate) if gate not in settings]
+    replay = ["flock", TIMING_LOCK, "env", *unset,
+              *(f"{key}={value}" for key, value in settings.items()), *command]
     meta = {"load1": load1(), "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "command": shlex.join(["env", "GOMAXPROCS=4", f"GOGC={gc}", f"WBB_PROFILE_SAMPLES={n}",
-                                  f"SAI_SWEEP_ARTIFACTS={args.artifacts}", *command])}
+            "command": shlex.join(replay)}
     print(f"{name} -> {out}", file=sys.stderr, flush=True)
     with (root / f"{name}.json" if sampled else log).open("w") as stream:
         subprocess.run(command, env=env, stdout=stream, check=True)
+    hashes, rows = observations(log, n)
     if allocation:
         with (out / "callback-allocs.top.txt").open("w") as stream:
             subprocess.run(["go", "tool", "pprof", "-top", "-sample_index=alloc_space", "-base",
                             str(out / "allocs.before.pprof"), "-focus", r"lib/wasmvm/internal/api\.c[A-Z]",
                             str(args.keeper), str(out / "allocs.after.pprof")],
                            stdout=stream, stderr=subprocess.STDOUT, check=True)
-    return meta, *observations(log, n)
+    return meta, hashes, rows
 
 
 def experiment(args, root, gate_load):
@@ -131,19 +137,23 @@ def experiment(args, root, gate_load):
             raise ValueError(f"profiling window count changed in {name}")
         if jit and profile["shares"]["b1"] == 0:
             raise ValueError("range build did not resolve any sampled contract code")
-        for bucket in profile["shares"]:
+        for bucket, pooled in profile["shares"].items():
             data = [row.get(bucket, 0) / row["samples"] for row in counts]
+            bound = {"b1": "lower", "b1_upper": "upper"}.get(bucket)
             emit(variant, f"share_{bucket}", "fraction", data, meta, library,
-                 pooled=profile["shares"][bucket], denominator="caller_user_mode_samples",
+                 pooled=pooled, denominator="caller_user_mode_samples",
                  sample_counts=[row["samples"] for row in counts],
-                 **({"bound": "lower"} if bucket == "b1" else {}))
-        possible_b1 = ("b1", "unresolved_exec", "unclassified")
-        upper = [sum(row.get(bucket, 0) for bucket in possible_b1) / row["samples"] for row in counts]
-        emit(variant, "share_b1_upper", "fraction", upper, meta, library,
-             pooled=sum(profile["shares"][bucket] for bucket in possible_b1),
-             denominator="caller_user_mode_samples", bound="upper")
+                 b1_address_source="live_wasmer_ranges" if jit else "shipped_without_ranges",
+                 **({"bound": bound} if bound else {}))
         for i, metric in enumerate(TIMES, start=1):
             emit(variant, metric, "ms", [row[i] / 1e6 for row in timings], meta, library)
+        for metric, shares in (
+            ("caller_user_share", [row[2] / row[1] for row in timings]),
+            ("caller_system_share", [row[3] / row[1] for row in timings]),
+            ("caller_offcpu_share", [row[4] / row[1] for row in timings]),
+            ("caller_system_offcpu_share", [(row[3] + row[4]) / row[1] for row in timings]),
+        ):
+            emit(variant, metric, "fraction", shares, meta, library, denominator="sweep_wall_time")
 
     pinned = root / "primary" / args.library.name
     shipped = sha(pinned)
@@ -183,7 +193,7 @@ def main():
             parser.error(f"missing prebuilt input {file}")
     args.raw_dir.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="e3-", dir=args.raw_dir))
-    with Path("/tmp/boundary-bench-timing.lock").open("a") as lock:
+    with Path(TIMING_LOCK).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         load = wait_for_quiet()
         records = experiment(args, root, load)
