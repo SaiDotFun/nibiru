@@ -476,10 +476,15 @@ func DefaultBaseappOptions(appOpts types.AppOptions, loggers ...tmlog.Logger) []
 		panic(err)
 	}
 
+	homeDir := cast.ToString(appOpts.Get(flags.FlagHome))
 	chainID := cast.ToString(appOpts.Get(flags.FlagChainID))
 	if chainID == "" {
 		// read the chainID from home directory (either from comet or genesis).
-		chainId, err := readChainIdFromHome(AppBlockStoreConfig(appOpts), logger)
+		dbBackend := cast.ToString(appOpts.Get("db_backend"))
+		if dbBackend == "" {
+			dbBackend = cast.ToString(appOpts.Get("app-db-backend"))
+		}
+		chainId, err := readChainIdFromHome(homeDir, dbBackend, logger)
 		if err != nil {
 			panic(err)
 		}
@@ -519,19 +524,12 @@ func DefaultBaseappOptions(appOpts types.AppOptions, loggers ...tmlog.Logger) []
 	}
 }
 
-// AppBlockStoreConfig locates the block store and fallback genesis used to resolve the app's chain ID.
-func AppBlockStoreConfig(appOpts types.AppOptions) *cmtcfg.Config {
-	cfg := cmtcfg.DefaultConfig()
-	cfg.SetRoot(cast.ToString(appOpts.Get(flags.FlagHome)))
-	cfg.DBBackend = cast.ToString(appOpts.Get("db_backend"))
-	if cfg.DBBackend == "" {
-		cfg.DBBackend = cast.ToString(appOpts.Get("app-db-backend"))
-	}
-	return cfg
-}
-
 // readChainIdFromHome reads chain id from home directory.
-func readChainIdFromHome(cfg *cmtcfg.Config, logger tmlog.Logger) (string, error) {
+func readChainIdFromHome(homeDir string, dbBackend string, logger tmlog.Logger) (string, error) {
+	cfg := cmtcfg.DefaultConfig()
+	cfg.SetRoot(homeDir)
+	cfg.DBBackend = dbBackend
+
 	// if the node's current height is not zero then try to read the chainID from comet db.
 	db, err := cmtcfg.OpenDBWithLogger("blockstore", dbm.BackendType(cfg.DBBackend), cfg.DBDir(), logger)
 	if err != nil {
@@ -551,7 +549,7 @@ func readChainIdFromHome(cfg *cmtcfg.Config, logger tmlog.Logger) (string, error
 		return baseMeta.Header.ChainID, nil
 	}
 
-	appGenesis, err := cmttypes.GenesisDocFromFile(cfg.GenesisFile())
+	appGenesis, err := cmttypes.GenesisDocFromFile(filepath.Join(homeDir, "config", "genesis.json"))
 	if err != nil {
 		return "", err
 	}

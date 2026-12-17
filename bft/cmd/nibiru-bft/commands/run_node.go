@@ -106,7 +106,7 @@ func NewRunNodeCmd(nodeProvider nm.Provider) *cobra.Command {
 			skipCheck, _ := cmd.Flags().GetBool(nm.SkipMainnetBuildCheckFlag)
 			if skipCheck {
 				logger.Error(nm.SkipMainnetBuildCheckWarning)
-			} else if err := nm.CheckMainnetBuild(config, "",
+			} else if err := nm.CheckMainnetBuild(config.GenesisFile(),
 				nm.MainnetPlatformError(runtime.GOOS, runtime.GOARCH)); err != nil {
 				return err
 			}
