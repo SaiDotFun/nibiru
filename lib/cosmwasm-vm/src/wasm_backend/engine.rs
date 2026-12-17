@@ -15,6 +15,7 @@ use crate::size::Size;
 use super::gatekeeper::Gatekeeper;
 use super::limiting_tunables::LimitingTunables;
 use super::metering::{is_accounting, Metering};
+use super::stack_limit::{StackLimit, NATIVE_STACK_SIZE};
 
 /// WebAssembly linear memory objects have sizes measured in pages. Each page
 /// is 65536 (2^16) bytes. In WebAssembly version 1, a linear memory can have at
@@ -41,6 +42,7 @@ fn cost(operator: &Operator) -> u64 {
 /// Creates an engine without a compiler.
 /// This is used to run modules compiled before.
 pub fn make_runtime_engine(memory_limit: Option<Size>) -> Engine {
+    wasmer::sys::vm::set_stack_size(NATIVE_STACK_SIZE);
     let mut engine = Engine::headless();
     if let Some(limit) = memory_limit {
         let base = BaseTunables::new();
@@ -69,6 +71,7 @@ fn make_compiling_engine_for_target(
     memory_limit: Option<Size>,
     host: Option<Target>,
 ) -> Engine {
+    wasmer::sys::vm::set_stack_size(NATIVE_STACK_SIZE);
     let gas_limit = 0;
     let deterministic = Arc::new(Gatekeeper::default());
     let metering = Arc::new(Metering::new(gas_limit, cost));
@@ -78,6 +81,8 @@ fn make_compiling_engine_for_target(
     compiler.canonicalize_nans(true);
     compiler.push_middleware(deterministic);
     compiler.push_middleware(metering);
+    // After metering, so the operators it adds cost no gas.
+    compiler.push_middleware(Arc::new(StackLimit::default()));
     #[cfg(feature = "cranelift")]
     let mut engine = {
         let triple =
