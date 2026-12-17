@@ -67,17 +67,13 @@ pub(crate) fn cranelift_target(triple: Triple) -> Target {
     Target::new(triple, features)
 }
 
-/// Returns the compiler with the settings and middlewares every module is
-/// compiled with.
-fn configured<C: CompilerConfig + Default>() -> C {
+/// Adds the middlewares every module is compiled with.
+fn configured<C: CompilerConfig>(mut compiler: C) -> C {
     wasmer::sys::vm::set_stack_size(NATIVE_STACK_SIZE);
     let gas_limit = 0;
     let deterministic = Arc::new(Gatekeeper::default());
     let metering = Arc::new(Metering::new(gas_limit, cost));
 
-    let mut compiler = C::default();
-
-    compiler.canonicalize_nans(true);
     compiler.push_middleware(deterministic);
     compiler.push_middleware(metering);
     // After metering, so the operators it adds cost no gas.
@@ -86,14 +82,18 @@ fn configured<C: CompilerConfig + Default>() -> C {
 }
 
 fn singlepass_engine() -> Engine {
-    Engine::from(configured::<Singlepass>())
+    let mut compiler = Singlepass::default();
+    compiler.canonicalize_nans(true);
+    Engine::from(configured(compiler))
 }
 
 fn cranelift_engine(host: Option<Target>) -> Engine {
     let triple =
         host.map_or_else(Triple::host, |target| target.triple().clone());
+    let mut compiler = Cranelift::default();
+    compiler.canonicalize_nans(true);
     Engine::from(
-        EngineBuilder::new(configured::<Cranelift>())
+        EngineBuilder::new(configured(compiler))
             .set_target(Some(cranelift_target(triple))),
     )
 }
