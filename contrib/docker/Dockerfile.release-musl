@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 #
 # Build the Linux release candidate with the musl toolchain. The output stage
-# contains /nibiru, its /nibid symlink, and the wasmvm checksums, so
+# contains /nibiru, its /nibid symlink, and the WasmVM build records, so
 # `docker buildx build --output type=local` exports the exact binary that
 # passed the in-container checks.
 FROM rust:1.95.0-alpine@sha256:606fd313a0f49743ee2a7bd49a0914bab7deedb12791f3a846a34a4711db7ed2 AS rust
@@ -43,6 +43,7 @@ RUN --mount=type=cache,id=go-modules,target=/go/pkg/mod \
     && for lib in /tmp/nibiru-temp/wasmvm/source*/lib/linux_${TARGETARCH}; do \
          cp "$lib/checksums.txt" "$lib/provenance.txt" /out/wasmvm/; \
        done \
+    && apk info -v > /out/wasmvm/alpine-packages.txt \
     && sha256sum /out/nibiru
 
 FROM scratch AS artifact

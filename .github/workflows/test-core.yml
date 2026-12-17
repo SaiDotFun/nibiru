@@ -301,8 +301,20 @@ jobs:
       - name: Verify static PIE release candidate
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
         run: |
-          contrib/scripts/nibid-elf-test.sh --require-checksec --bin build/nibiru
+          contrib/scripts/nibid-elf-test.sh --require-checksec --compiler cranelift --bin build/nibiru
           build/nibiru version
+          test -s build/wasmvm/alpine-packages.txt
+
+      - name: Build and verify Singlepass static PIE candidate
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+        run: |
+          docker buildx build \
+            --file contrib/docker/Dockerfile.release-musl \
+            --build-arg VERSION=static-pie-candidate \
+            --build-arg NIBIRU_WASMVM_CRANELIFT=false \
+            --output type=local,dest=build-singlepass \
+            .
+          contrib/scripts/nibid-elf-test.sh --require-checksec --compiler singlepass --bin build-singlepass/nibiru
 
   localnet-scripts:
     needs: [changes-nibiru-go, build]
