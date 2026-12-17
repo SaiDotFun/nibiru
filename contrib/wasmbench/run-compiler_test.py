@@ -39,3 +39,10 @@ def test_parse_sweep_checks_all_workloads_and_preserves_fingerprints():
         compiler.parse_sweep(log + "\n" + lines[0])
     with pytest.raises(ValueError, match="incomplete"):
         compiler.parse_sweep(log.replace(lines[1], ""))
+
+
+def test_each_variant_rotates_through_each_position():
+    variants = ["shipped", "local-singlepass", "local-cranelift"]
+    rounds = [compiler.sample_order(variants, index) for index in range(30)]
+    for position in zip(*rounds):
+        assert all(position.count(variant) == 10 for variant in variants)
