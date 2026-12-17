@@ -166,6 +166,8 @@ jobs:
               - ".github/workflows/test-core.yml"
             bft:
               - "bft/**"
+              # Read by bft/rpc/core/cosmoguard_contract_test.go.
+              - "lib/cosmoguard/pkg/cosmoguard/testdata/nibiru_subscribe_params.json"
               - "go.mod"
               - "go.sum"
               - ".github/workflows/test-core.yml"

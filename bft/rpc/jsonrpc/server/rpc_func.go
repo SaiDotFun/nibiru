@@ -96,6 +96,12 @@ func NewWSRPCFunc(f interface{}, args string, options ...Option) *RPCFunc {
 	return newRPCFunc(f, args, options...)
 }
 
+// ArgNames returns the comma-separated argument names the function was
+// registered with.
+func (f *RPCFunc) ArgNames() string {
+	return strings.Join(f.argNames, ",")
+}
+
 // cacheableWithArgs returns whether or not a call to this function is cacheable,
 // given the specified arguments.
 func (f *RPCFunc) cacheableWithArgs(args []reflect.Value) bool {
