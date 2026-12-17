@@ -11,6 +11,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use arbitrary::Unstructured;
 use rand::{rngs::StdRng, Rng, RngCore, SeedableRng};
@@ -73,7 +74,9 @@ fn emit_digest_with(suite: &str, case: &str, calls: &[Json], mut extra: Json) {
             .entry(call["outcome"].as_str().unwrap().into())
             .or_default() += 1;
         let mut compared = call.clone();
-        compared.as_object_mut().unwrap().remove("error_text");
+        let fields = compared.as_object_mut().unwrap();
+        fields.remove("error_text");
+        fields.remove("fp_control_leak");
         hasher.update(compared.to_string());
         hasher.update(b"\n");
         if std::env::var_os("CLDIFF_DETAIL").is_some() {
@@ -101,6 +104,27 @@ fn fp_control() -> u64 {
         std::arch::asm!("stmxcsr [{}]", in(reg) &mut value);
         (value & !0x3f) as u64
     }
+}
+
+/// Leaks seen so far in this process.
+static FP_LEAKS: AtomicU64 = AtomicU64::new(0);
+static KEEP_FP_LEAK: AtomicBool = AtomicBool::new(false);
+
+/// Runs compiled Wasm and reports whether it changed the control register.
+/// A change is undone, so later calls are judged on their own, unless
+/// `KEEP_FP_LEAK` is set.
+fn watch_fp<T>(run: impl FnOnce() -> T) -> (T, Option<String>) {
+    let before = fp_control();
+    let result = run();
+    let after = fp_control();
+    if after == before {
+        return (result, None);
+    }
+    FP_LEAKS.fetch_add(1, Ordering::Relaxed);
+    if !KEEP_FP_LEAK.load(Ordering::Relaxed) {
+        set_fp_control(before);
+    }
+    (result, Some(format!("{before:#x} -> {after:#x}")))
 }
 
 fn set_fp_control(value: u64) {
@@ -134,18 +158,27 @@ fn start(serialized: &[u8]) -> Result<Vm, Json> {
     let engine = make_runtime_engine(Some(MEMORY_LIMIT));
     let module = unsafe { Module::deserialize(&engine, serialized) }.unwrap();
     let mut store = Store::new(engine);
-    match Instance::new(&mut store, &module, &imports! {}) {
+    // A start function is compiled code too.
+    let (instance, fp_leak) =
+        watch_fp(|| Instance::new(&mut store, &module, &imports! {}));
+    match instance {
         Ok(instance) => Ok(Vm { store, instance }),
         // `error_text` is what `Instance::from_module` puts in its `VmError`.
         // It can hold a code offset, so comparisons use `error`.
-        Err(e) => Err(json!({
-            "outcome": "instantiate_error",
-            "error_text": e.to_string(),
-            "error": match e {
-                InstantiationError::Start(trap) => trap.message(),
-                other => other.to_string(),
-            },
-        })),
+        Err(e) => {
+            let mut record = json!({
+                "outcome": "instantiate_error",
+                "error_text": e.to_string(),
+                "error": match e {
+                    InstantiationError::Start(trap) => trap.message(),
+                    other => other.to_string(),
+                },
+            });
+            if let Some(leak) = fp_leak {
+                record["fp_control_leak"] = leak.into();
+            }
+            Err(record)
+        }
     }
 }
 
@@ -201,9 +234,8 @@ impl Vm {
             .unwrap();
         exhausted.set(&mut self.store, Value::I32(0)).unwrap();
 
-        let fp_before = fp_control();
-        let result = function.call(&mut self.store, args);
-        let fp_after = fp_control();
+        let (result, fp_leak) =
+            watch_fp(|| function.call(&mut self.store, args));
 
         let out_of_gas = self.global(EXHAUSTED).unwrap_i32() != 0;
         let gas_left = self.global(REMAINING).unwrap_i64() as u64;
@@ -233,14 +265,8 @@ impl Vm {
         if state {
             record["state"] = self.state().into();
         }
-        if fp_after != fp_before {
-            // Reported, then undone, so later calls are judged on their own.
-            // Suite `edge` shows what happens when it is left in place.
-            record["fp_control_leak"] =
-                format!("{fp_before:#x} -> {fp_after:#x}").into();
-            if std::env::var_os("CLDIFF_KEEP_FP_LEAK").is_none() {
-                set_fp_control(fp_before);
-            }
+        if let Some(leak) = fp_leak {
+            record["fp_control_leak"] = leak.into();
         }
         record
     }
@@ -1093,22 +1119,41 @@ fn edge_fp_state() {
             json!({"results": calls.iter().map(|c| c["result"][0].clone()).collect::<Vec<_>>()}),
         );
     };
-    // Run with CLDIFF_KEEP_FP_LEAK=1 to see the probes change after a leak.
     probes("before");
     let traps = [
         ("store_f64", vec![Value::I32(65536), Value::F64(1.0), Value::F64(3.0)]),
         ("store_f64", vec![Value::I32(-1), Value::F64(0.0), Value::F64(0.0)]),
         ("store_f32", vec![Value::I32(65533), Value::F32(1.0), Value::F32(3.0)]),
     ];
-    for (index, (name, args)) in traps.into_iter().enumerate() {
+    for (index, (name, args)) in traps.iter().enumerate() {
         let mut vm = start(&module).unwrap();
         emit(
             "edge",
             &format!("fp-state/trap-{index}-{name}"),
-            vm.call(name, &args, AMPLE_GAS, false),
+            vm.call(name, args, AMPLE_GAS, false),
         );
         probes(&format!("after-trap-{index}"));
     }
+
+    // The same trap in a start function, which runs during instantiation.
+    let in_start = r#"(module (memory (export "memory") 1)
+      (func $s (f64.store (i32.const 65536) (f64.div (f64.const 1) (f64.const 3))))
+      (start $s))"#;
+    let outcome = match build(&wat(in_start)).and_then(|m| start(&m).map(|_| ())) {
+        Ok(()) => json!({"outcome": "ok"}),
+        Err(error) => error,
+    };
+    emit("edge", "fp-state/trap-in-start-function", outcome);
+
+    // What a node does: nothing undoes the change, so later calls on new
+    // instances compute with it.
+    let control = fp_control();
+    KEEP_FP_LEAK.store(true, Ordering::Relaxed);
+    let (name, args) = &traps[0];
+    start(&module).unwrap().call(name, args, AMPLE_GAS, false);
+    probes("after-trap-left-in-place");
+    KEEP_FP_LEAK.store(false, Ordering::Relaxed);
+    set_fp_control(control);
 }
 
 // ---------------------------------------------------------------- fuzz
@@ -1148,6 +1193,7 @@ fn fuzz(first: u64, count: u64, floats: bool) {
     let suite = if floats { "fuzz" } else { "fuzz-int" };
     for seed in first..first + count {
         let wasm = fuzz_module(seed, floats);
+        let leaks_before = FP_LEAKS.load(Ordering::Relaxed);
         let mut calls = Vec::new();
         let mut functions = 0;
         match build(&wasm).and_then(|module| start(&module)) {
@@ -1204,6 +1250,7 @@ fn fuzz(first: u64, count: u64, floats: bool) {
                 "wasm_bytes": wasm.len(),
                 "functions": functions,
                 "stack_overflows": stack,
+                "fp_control_leaks": FP_LEAKS.load(Ordering::Relaxed) - leaks_before,
             }),
         );
     }
