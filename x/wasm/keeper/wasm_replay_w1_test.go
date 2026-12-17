@@ -1,0 +1,95 @@
+//go:build wasmbench && pebbledb
+
+package keeper_test
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/NibiruChain/nibiru/v2/app"
+	wasmvm "github.com/NibiruChain/nibiru/v2/lib/wasmvm"
+	"github.com/NibiruChain/nibiru/v2/lib/wasmvm/wvm"
+	"github.com/NibiruChain/nibiru/v2/x/wasm/keeper/wasmbench"
+	wasmtypes "github.com/NibiruChain/nibiru/v2/x/wasm/types"
+)
+
+func TestWasmReplayW1(t *testing.T) {
+	dir := os.Getenv("WASM_REPLAY_W1")
+	if dir == "" {
+		t.Skip("set WASM_REPLAY_W1 to the trace output directory")
+	}
+	artifacts := loadSweepArtifacts(t, saiSweepArtifactDir(t))
+	trace := &wasmbench.Trace{}
+	timer := &wasmbench.Timer{}
+
+	if os.Getenv("WASM_REPLAY_STREAM") == "1" {
+		fmt.Println("REPLAY_READY")
+		input := bufio.NewScanner(os.Stdin)
+		for input.Scan() {
+			require.Equal(t, "go", input.Text())
+			workload := saiSweepWorkloads[0]
+			sample := replayW1Sample(t, artifacts, func(engine wasmtypes.WasmEngine) wasmtypes.WasmEngine {
+				return wasmbench.WrapEngine(engine, timer)
+			})
+			*timer = wasmbench.Timer{}
+			_, hashes := measureSaiSweep(t, sample, workload)
+			sample.close()
+			printReplayJSON(t, "REPLAY_SAMPLE", struct {
+				*wasmbench.Timer
+				Hashes map[string]string `json:"hashes"`
+			}{timer, replayHashes(hashes)})
+		}
+		require.NoError(t, input.Err())
+		return
+	}
+
+	workload := saiSweepWorkloads[0]
+	plainSample := replayW1Sample(t, artifacts, nil)
+	_, plain := measureSaiSweep(t, plainSample, workload)
+	plainSample.close()
+
+	traced := replayW1Sample(t, artifacts, trace.Wrap)
+	trace.Snapshot = func(querier wasmvm.Querier, address string) (wvm.Iterator, int) {
+		return replaySnapshot(traced.chain, querier, address)
+	}
+	trace.Active = true
+	_, actual := measureSaiSweep(t, traced, workload)
+	trace.Active = false
+	require.Equal(t, plain, actual)
+	printReplayJSON(t, "REPLAY_GATE", replayHashes(actual))
+
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	file, err := os.Create(filepath.Join(dir, "trace.jsonl"))
+	require.NoError(t, err)
+	require.NoError(t, trace.Write(file, filepath.Join(dir, "wasm")))
+	require.NoError(t, file.Close())
+}
+
+func replayW1Sample(t *testing.T, artifacts map[string]sweepArtifact, decorate func(wasmtypes.WasmEngine) wasmtypes.WasmEngine) saiSweepSample {
+	t.Helper()
+	previous := app.WasmEngineDecorator
+	defer func() { app.WasmEngineDecorator = previous }()
+	app.WasmEngineDecorator = decorate
+	return newSaiSweepSample(t, artifacts, saiSweepWorkloads[0], sweepPebble)
+}
+
+func replayHashes(hashes saiSweepHashes) map[string]string {
+	return map[string]string{
+		"events":      fmt.Sprintf("%x", hashes.Events),
+		"perp":        fmt.Sprintf("%x", hashes.Perp),
+		"vault":       fmt.Sprintf("%x", hashes.Vault),
+		"trader_bank": fmt.Sprintf("%x", hashes.Trader),
+	}
+}
+
+func printReplayJSON(t *testing.T, prefix string, value any) {
+	data, err := json.Marshal(value)
+	require.NoError(t, err)
+	fmt.Printf("%s %s\n", prefix, data)
+}
