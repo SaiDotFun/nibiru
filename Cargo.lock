@@ -4540,6 +4540,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "x-epochs"
+version = "0.1.0"
+dependencies = [
+ "cosmwasm-schema",
+ "cosmwasm-std",
+ "cw-storage-plus",
+ "cw2",
+]
+
+[[package]]
 name = "x-upgrade"
 version = "0.1.0"
 dependencies = [
