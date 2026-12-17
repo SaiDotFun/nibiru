@@ -3,7 +3,6 @@
 package keeper_test
 
 import (
-	"crypto/sha256"
 	"fmt"
 	"os"
 	"runtime"
@@ -81,6 +80,7 @@ func TestSaiConditionalSweep(t *testing.T) {
 // supplied Perp build. Set WBB_OUTPUT on Homebox to write the full baseline.
 func TestSaiSharedExecutorComparison(t *testing.T) {
 	artifacts := loadSweepArtifacts(t, saiSweepArtifactDir(t))
+	require.NoError(t, checkSaiSweepArtifacts(artifacts))
 	stores := sweepStores(t)
 	warmups, n := 0, 1
 	path := os.Getenv("WBB_OUTPUT")
@@ -96,16 +96,17 @@ func TestSaiSharedExecutorComparison(t *testing.T) {
 	}
 	for _, workload := range saiSweepWorkloads {
 		t.Run(workload.name, func(t *testing.T) {
-			var expected *saiSweepHashes
+			expected, ok := saiSweepResultPins[workload.name]
+			require.True(t, ok, "missing baseline hashes for %s", workload.name)
 			gas := make(map[string]uint64)
 			results := wasmbench.RunSamples(stores, warmups, n, func(store string) saiSweepMeasurement {
 				sample := newSaiSweepSample(t, artifacts, workload, store)
 				defer sample.close()
 				measurement, hashes := measureSaiSweep(t, sample, workload)
-				if expected == nil {
-					expected = &hashes
-				}
-				require.Equal(t, *expected, hashes, "event and state hashes for %s", store)
+				require.Equal(t, expected[0], fmt.Sprintf("%x", hashes.Events), "%s ordered events", store)
+				require.Equal(t, expected[1], fmt.Sprintf("%x", hashes.Perp), "%s Perp state", store)
+				require.Equal(t, expected[2], fmt.Sprintf("%x", hashes.Vault), "%s Vault state", store)
+				require.Equal(t, saiSweepTraderPin, fmt.Sprintf("%x", hashes.Trader), "%s trader balance", store)
 				if initial, ok := gas[store]; ok {
 					require.Equal(t, initial, measurement.gas, "SDK gas for %s", store)
 				} else {
@@ -140,7 +141,7 @@ func baselineMetadata(t *testing.T, artifacts map[string]sweepArtifact) wasmbenc
 	require.Equal(t, "amd64", runtime.GOARCH)
 	governor, err := os.ReadFile("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")
 	require.NoError(t, err)
-	lib, err := os.ReadFile(readEnv("WBB_LIBWASMVM"))
+	libHash, err := wasmbench.LoadedLibWasmVMHash()
 	require.NoError(t, err)
 	hashes := make(map[string]string, len(artifacts))
 	for name, artifact := range artifacts {
@@ -149,8 +150,8 @@ func baselineMetadata(t *testing.T, artifacts map[string]sweepArtifact) wasmbenc
 	return wasmbench.Record{
 		Experiment: "e0", Lane: "l0", Machine: "homebox", Arch: "x86_64",
 		Governor:  strings.TrimSpace(string(governor)),
-		Artifacts: hashes, LibSHA256: fmt.Sprintf("%x", sha256.Sum256(lib)),
-		Commits: map[string]string{"nibiru": readEnv("WBB_NIBIRU_COMMIT"), "sai_perps": readEnv("WBB_SAI_PERPS_COMMIT")},
+		Artifacts: hashes, LibSHA256: libHash,
+		Commits: map[string]string{"nibiru": readEnv("WBB_NIBIRU_COMMIT"), "sai_perps": saiSweepPerpsRevision},
 		Command: readEnv("WBB_COMMAND"),
 	}
 }
