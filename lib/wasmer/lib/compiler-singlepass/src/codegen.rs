@@ -2111,11 +2111,21 @@ impl<'a, M: Machine> FuncGen<'a, M> {
             }
 
             Operator::F64Neg => {
-                let (loc, canonicalize) = self.pop_value_released()?;
+                let (loc, mut canonicalize) = self.pop_value_released()?;
                 let ret = self.acquire_location(&WpType::F64)?;
-                self.value_stack.push((ret, canonicalize));
 
-                self.machine.f64_neg(loc, ret)?;
+                // Nibiru: resolve a pending mark first, as F32Neg does, so
+                // the later canonicalization cannot erase the new sign.
+                if self.config.enable_nan_canonicalization
+                    && let Some(canonicalize_size) = canonicalize.to_size()
+                {
+                    self.machine.canonicalize_nan(canonicalize_size, loc, ret)?;
+                    self.machine.f64_neg(ret, ret)?;
+                    canonicalize = CanonicalizeType::None;
+                } else {
+                    self.machine.f64_neg(loc, ret)?;
+                }
+                self.value_stack.push((ret, canonicalize));
             }
 
             Operator::F64PromoteF32 => {
