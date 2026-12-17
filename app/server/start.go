@@ -279,6 +279,9 @@ func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
 		ctx.Logger.Error("invalid server config", "error", err.Error())
 		return err
 	}
+	if err := warmWasmCache(app, home); err != nil {
+		return err
+	}
 
 	_, err = startTelemetry(conf)
 	if err != nil {
@@ -346,6 +349,9 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 	}
 
 	app := opts.AppCreator(ctx.Logger, db, traceWriter, ctx.Viper)
+	if err := warmWasmCache(app, home); err != nil {
+		return err
+	}
 
 	recorder := rpcmetrics.New(prometheus.DefaultRegisterer)
 	observeCtx, stopObserving := context.WithCancel(context.Background())
@@ -687,6 +693,18 @@ func openTraceWriter(traceWriterFile string) (w io.Writer, err error) {
 		os.O_WRONLY|os.O_APPEND|os.O_CREATE,
 		0o600,
 	)
+}
+
+func warmWasmCache(app types.Application, home string) error {
+	warmer, ok := app.(interface {
+		WarmWasmCache(context.Context, string) error
+	})
+	if !ok {
+		return nil
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return warmer.WarmWasmCache(ctx, home)
 }
 
 func startTelemetry(cfg config.Config) (*telemetry.Metrics, error) {

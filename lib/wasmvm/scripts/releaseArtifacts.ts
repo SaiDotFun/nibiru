@@ -20,6 +20,10 @@ const REQUIRED_RELEASE_ARTIFACTS = [
   "libwasmvm_muslc.aarch64.a",
   "libwasmvm.x86_64.so",
   "libwasmvm.aarch64.so",
+  "libwasmvm_muslc-cranelift.x86_64.a",
+  "libwasmvm_muslc-cranelift.aarch64.a",
+  "libwasmvm-cranelift.x86_64.so",
+  "libwasmvm-cranelift.aarch64.so",
   "libwasmvm.dylib",
   "libwasmvmstatic_darwin.a",
 ] as const;
