@@ -10,7 +10,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/wasmvm"
 )
 
-const mainnetWasmCompiler = "singlepass"
+const mainnetWasmCompiler = "cranelift"
 
 func checkAppMainnetBuild(ctx *sdkserver.Context, embedded bool, buildErr error) error {
 	if embedded {

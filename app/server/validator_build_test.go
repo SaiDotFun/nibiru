@@ -27,10 +27,9 @@ func TestWasmCompilerError(t *testing.T) {
 		name, expected, compiler, wantErr string
 		metadataErr                       error
 	}{
-		{name: "singlepass", expected: mainnetWasmCompiler, compiler: "singlepass"},
-		{name: "legacy singlepass", expected: mainnetWasmCompiler, metadataErr: wasmvm.ErrMissingBuildMetadata},
-		{name: "wrong compiler", expected: mainnetWasmCompiler, compiler: "cranelift", wantErr: "found \"cranelift\""},
-		{name: "legacy after compiler switch", expected: "cranelift", metadataErr: wasmvm.ErrMissingBuildMetadata, wantErr: "found \"singlepass\""},
+		{name: "cranelift", expected: mainnetWasmCompiler, compiler: "cranelift"},
+		{name: "singlepass", expected: mainnetWasmCompiler, compiler: "singlepass", wantErr: "found \"singlepass\""},
+		{name: "legacy singlepass", expected: mainnetWasmCompiler, metadataErr: wasmvm.ErrMissingBuildMetadata, wantErr: "found \"singlepass\""},
 		{name: "malformed metadata", expected: mainnetWasmCompiler, metadataErr: errors.New("invalid libwasmvm build metadata"), wantErr: "invalid libwasmvm build metadata"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
