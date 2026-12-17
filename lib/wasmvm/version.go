@@ -2,6 +2,7 @@ package wasmvm
 
 import (
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -14,6 +15,9 @@ import (
 const ExpectedVersion = "1.5.10-nibiru.1"
 
 const buildMetadataPrefix = "+nibiru-wasmvm."
+
+// ErrMissingBuildMetadata means the library exports only its package version.
+var ErrMissingBuildMetadata = errors.New("lacks compiler and target metadata")
 
 // LibwasmvmVersion returns the package version of the loaded library.
 func LibwasmvmVersion() (string, error) {
@@ -44,7 +48,7 @@ func parseBuildInfo(raw string) (BuildInfo, error) {
 	version, metadata, ok := strings.Cut(raw, buildMetadataPrefix)
 	info := BuildInfo{Version: version}
 	if !ok {
-		return info, fmt.Errorf("libwasmvm %q lacks compiler and target metadata", version)
+		return info, fmt.Errorf("libwasmvm %q %w", version, ErrMissingBuildMetadata)
 	}
 	compiler, rest, _ := strings.Cut(metadata, ".")
 	targetStart := strings.LastIndex(rest, ".")

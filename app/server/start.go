@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"runtime/pprof"
 	"syscall"
 	"time"
@@ -120,16 +121,38 @@ which accepts a path for the resulting pprof file.
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			serverCtx := sdkserver.GetServerContextFromCmd(cmd)
-			clientCtx, err := client.GetClientQueryContext(cmd)
-			if err != nil {
-				return err
+			skipCheck, _ := cmd.Flags().GetBool(node.SkipMainnetBuildCheckFlag)
+			if skipCheck {
+				serverCtx.Logger.Error(node.SkipMainnetBuildCheckWarning)
+			}
+			withTM, _ := cmd.Flags().GetBool(WithTendermint)
+			if !withTM && serverCtx.Viper.GetString(flags.FlagChainID) == "" {
+				// The separate BFT process may already have the block store open.
+				genesis, err := cmttypes.GenesisDocFromFile(serverCtx.Config.GenesisFile())
+				if err != nil {
+					return fmt.Errorf("read chain ID from genesis: %w", err)
+				}
+				serverCtx.Viper.Set(flags.FlagChainID, genesis.ChainID)
 			}
 
 			vm, vmErr := wasmvm.LibwasmvmBuildInfo()
 			serverCtx.Logger.Info("libwasmvm build", "version", vm.Version, "compiler", vm.Compiler,
 				"compiler_version", vm.CompilerVersion, "target", vm.Target, "metadata_error", vmErr)
 
-			withTM, _ := cmd.Flags().GetBool(WithTendermint)
+			if !skipCheck {
+				buildErr := node.MainnetPlatformError(runtime.GOOS, runtime.GOARCH)
+				if buildErr == nil {
+					buildErr = wasmCompilerError(mainnetWasmCompiler, vm, vmErr)
+				}
+				if err := checkAppMainnetBuild(serverCtx, withTM, buildErr); err != nil {
+					return err
+				}
+			}
+
+			clientCtx, err := client.GetClientQueryContext(cmd)
+			if err != nil {
+				return err
+			}
 			if !withTM {
 				serverCtx.Logger.Info("starting ABCI without Tendermint")
 				return wrapCPUProfile(serverCtx, func() error {
@@ -226,15 +249,6 @@ func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
 	addr := ctx.Viper.GetString(Address)
 	transport := ctx.Viper.GetString(Transport)
 	home := ctx.Viper.GetString(flags.FlagHome)
-
-	// The separate consensus process may already have the block store open.
-	if ctx.Viper.GetString(flags.FlagChainID) == "" {
-		genesis, err := cmttypes.GenesisDocFromFile(ctx.Config.GenesisFile())
-		if err != nil {
-			return fmt.Errorf("read chain ID from genesis: %w", err)
-		}
-		ctx.Viper.Set(flags.FlagChainID, genesis.ChainID)
-	}
 
 	db, err := cmtcfg.OpenDBWithLogger("application", sdkserver.GetAppDBBackend(ctx.Viper), filepath.Join(home, "data"), ctx.Logger)
 	if err != nil {
