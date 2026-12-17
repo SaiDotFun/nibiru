@@ -1,0 +1,232 @@
+//! Runs every float operator the gatekeeper admits on NaN and edge inputs
+//! and checks the result bits against one expected hash, so Singlepass and
+//! Cranelift (`--features cranelift`) must agree. Set `NAN_RESULTS_DUMP` to
+//! a file path to write one line per case for a diff.
+
+use std::fmt::Write;
+
+use cosmwasm_vm::internals::make_compiling_engine;
+use sha2::{Digest, Sha256};
+use wasmer::{imports, Instance, Module, Store, Value};
+
+/// Quiet, payload-carrying and signalling NaNs of both signs, then numbers.
+const F32: [u64; 13] = [
+    0x7fc0_0000, 0xffc0_0000, 0x7fc1_2345, 0xffe1_2345, 0x7f80_0001,
+    0xff80_0001, 0x7fa0_0000, 0x3f80_0000, 0xbf80_0000, 0, 0x8000_0000,
+    0x7f80_0000, 0xff80_0000,
+];
+const F64: [u64; 13] = [
+    0x7ff8_0000_0000_0000, 0xfff8_0000_0000_0000, 0x7ff8_0000_1234_5678,
+    0xfffc_5a5a_0000_0000, 0x7ff0_0000_0000_0001, 0xfff0_0000_0000_0001,
+    0x7ff4_0000_0000_0000, 0x3ff0_0000_0000_0000, 0xbff0_0000_0000_0000,
+    0, 0x8000_0000_0000_0000, 0x7ff0_0000_0000_0000, 0xfff0_0000_0000_0000,
+];
+
+struct Case {
+    name: String,
+    /// Operand width in bits.
+    width: u32,
+    arity: usize,
+    /// Body with `{a}` and `{b}` where the operands are pushed.
+    body: String,
+    /// Result type: "f32", "f64", "i32" or "i64".
+    result: &'static str,
+}
+
+fn cases() -> Vec<Case> {
+    let mut cases = Vec::new();
+    for width in [32, 64] {
+        let f = format!("f{width}");
+        let float: &'static str = if width == 32 { "f32" } else { "f64" };
+        let int: &'static str = if width == 32 { "i32" } else { "i64" };
+        let mut add = |name: String, arity, body: String, result| {
+            cases.push(Case { name, width, arity, body, result })
+        };
+        for op in ["abs", "neg", "ceil", "floor", "trunc", "nearest", "sqrt"] {
+            add(format!("{f}.{op}"), 1, format!("{{a}} {f}.{op}"), float);
+        }
+        for op in ["add", "sub", "mul", "div", "min", "max", "copysign"] {
+            add(format!("{f}.{op}"), 2, format!("{{a}} {{b}} {f}.{op}"), float);
+        }
+        for op in ["eq", "ne", "lt", "gt", "le", "ge"] {
+            add(format!("{f}.{op}"), 2, format!("{{a}} {{b}} {f}.{op}"), "i32");
+        }
+        for (to, sign) in [("i32", "s"), ("i32", "u"), ("i64", "s"), ("i64", "u")] {
+            let op = format!("{to}.trunc_{f}_{sign}");
+            add(op.clone(), 1, format!("{{a}} {op}"), to);
+        }
+        let (convert, wide): (_, &'static str) = if width == 32 {
+            ("f64.promote_f32", "f64")
+        } else {
+            ("f32.demote_f64", "f32")
+        };
+        add(convert.into(), 1, format!("{{a}} {convert}"), wide);
+        // The same conversion after arithmetic, which Singlepass marks.
+        add(
+            format!("{f}.add+{convert}"),
+            2,
+            format!("{{a}} {{b}} {f}.add {convert}"),
+            wide,
+        );
+        add(format!("{int}.reinterpret_{f}"), 1, format!("{{a}} {int}.reinterpret_{f}"), int);
+        add(
+            format!("{f}.store+{int}.load"),
+            1,
+            format!("i32.const 64 {{a}} {f}.store i32.const 64 {int}.load"),
+            int,
+        );
+        add(format!("{f}.pass"), 1, "{a}".into(), float);
+        add(format!("{f}.select"), 2, "{a} {b} i32.const 1 select".into(), float);
+        // Where the unmarked NaN or the converted value travels.
+        let (narrow, local) = if width == 32 {
+            ("f32.demote_f64", "{l64}")
+        } else {
+            ("f64.promote_f32", "{l32}")
+        };
+        let id = format!("call $id_{f}");
+        let id_wide = format!("call $id_{wide}");
+        let (g, g_wide) = (format!("$g_{f}"), format!("$g_{wide}"));
+        for (via, body) in [
+            ("call_in", format!("{{a}} {id} {convert}")),
+            ("call_out", format!("{{a}} {convert} {id_wide}")),
+            ("global_in", format!("{{a}} global.set {g} global.get {g} {convert}")),
+            (
+                "global_out",
+                format!("{{a}} {convert} global.set {g_wide} global.get {g_wide}"),
+            ),
+            ("block_in", format!("block (result {f}) {{a}} end {convert}")),
+            ("block_out", format!("block (result {wide}) {{a}} {convert} br 0 end")),
+            (
+                "if_out",
+                format!("i32.const 1 if (result {wide}) {{a}} {convert} else {{a}} {convert} end"),
+            ),
+            ("local_out", format!("{{a}} {convert} local.set {local} local.get {local}")),
+        ] {
+            add(format!("{convert}.{via}"), 1, body, wide);
+        }
+        add(format!("{convert}+{narrow}"), 1, format!("{{a}} {convert} {narrow}"), float);
+        add(
+            format!("{convert}+{narrow}+{convert}"),
+            1,
+            format!("{{a}} {convert} {narrow} {convert}"),
+            wide,
+        );
+        for nan in ["nan", "-nan", "nan:0x12345", "-nan:0x200000", "nan:0x1"] {
+            add(format!("{f}.const_{nan}"), 0, format!("{f}.const {nan}"), float);
+        }
+    }
+    cases
+}
+
+const SOURCES: [&str; 3] = ["param", "reinterpret", "memory"];
+const SINKS: [&str; 2] = ["bits", "float"];
+
+fn function(case: &Case, source: &str, sink: &str) -> String {
+    let (f, i) = if case.width == 32 { ("f32", "i32") } else { ("f64", "i64") };
+    let param = if source == "param" { f } else { i };
+    let mut prelude = String::new();
+    let mut operands = Vec::new();
+    for index in 0..case.arity {
+        operands.push(match source {
+            "param" => format!("local.get {index}"),
+            "reinterpret" => format!("local.get {index} {f}.reinterpret_{i}"),
+            _ => {
+                let at = 8 * index;
+                write!(prelude, "i32.const {at} local.get {index} {i}.store ").unwrap();
+                format!("i32.const {at} {f}.load")
+            }
+        });
+    }
+    let mut body = case.body.clone();
+    for (hole, operand) in ["{a}", "{b}"].iter().zip(&operands) {
+        body = body.replace(hole, operand);
+    }
+    // Every function declares an f32 and an f64 local after its parameters.
+    body = body.replace("{l32}", &case.arity.to_string());
+    body = body.replace("{l64}", &(case.arity + 1).to_string());
+    let mut result = case.result;
+    if sink == "bits" && result.starts_with('f') {
+        let int = if result == "f32" { "i32" } else { "i64" };
+        write!(body, " {int}.reinterpret_{result}").unwrap();
+        result = int;
+    }
+    format!(
+        "(func (export \"{} {source} {sink}\") (param {}) (result {result}) (local f32 f64) {prelude}{body})\n",
+        case.name,
+        vec![param; case.arity].join(" "),
+    )
+}
+
+#[test]
+fn nan_results_match_on_both_compilers() {
+    let cases = cases();
+    let mut wat = String::from(
+        "(module (memory 1)
+        (global $g_f32 (mut f32) (f32.const 0))
+        (global $g_f64 (mut f64) (f64.const 0))
+        (func $id_f32 (param f32) (result f32) local.get 0)
+        (func $id_f64 (param f64) (result f64) local.get 0)\n",
+    );
+    for case in &cases {
+        for source in SOURCES {
+            for sink in SINKS {
+                wat += &function(case, source, sink);
+            }
+        }
+    }
+    wat += ")";
+    let mut store = Store::new(make_compiling_engine(None));
+    let module = Module::new(&store, wat::parse_str(&wat).unwrap()).unwrap();
+    let instance = Instance::new(&mut store, &module, &imports! {}).unwrap();
+    let gas = instance.exports.get_global("wasmer_metering_remaining_points").unwrap();
+
+    let mut lines = String::new();
+    for case in &cases {
+        let inputs = if case.width == 32 { F32 } else { F64 };
+        let mut args: Vec<Vec<u64>> = vec![vec![]];
+        for _ in 0..case.arity {
+            args = args
+                .iter()
+                .flat_map(|head| inputs.iter().map(move |x| [&head[..], &[*x]].concat()))
+                .collect();
+        }
+        for source in SOURCES {
+            for sink in SINKS {
+                let name = format!("{} {source} {sink}", case.name);
+                let function = instance.exports.get_function(&name).unwrap();
+                for bits in &args {
+                    gas.set(&mut store, Value::I64(i64::MAX)).unwrap();
+                    let values: Vec<Value> = bits
+                        .iter()
+                        .map(|&x| match (source, case.width) {
+                            ("param", 32) => Value::F32(f32::from_bits(x as u32)),
+                            ("param", _) => Value::F64(f64::from_bits(x)),
+                            (_, 32) => Value::I32(x as u32 as i32),
+                            _ => Value::I64(x as i64),
+                        })
+                        .collect();
+                    let out = match function.call(&mut store, &values) {
+                        Ok(results) => match results[0] {
+                            Value::I32(x) => format!("{:#010x}", x as u32),
+                            Value::I64(x) => format!("{:#018x}", x as u64),
+                            Value::F32(x) => format!("{:#010x}", x.to_bits()),
+                            Value::F64(x) => format!("{:#018x}", x.to_bits()),
+                            _ => unreachable!(),
+                        },
+                        Err(err) => format!("ERR {}", err.message()),
+                    };
+                    let shown: Vec<String> = bits.iter().map(|x| format!("{x:#x}")).collect();
+                    writeln!(lines, "{name} [{}] => {out}", shown.join(",")).unwrap();
+                }
+            }
+        }
+    }
+    if let Ok(path) = std::env::var("NAN_RESULTS_DUMP") {
+        std::fs::write(path, &lines).unwrap();
+    }
+    assert_eq!(lines.lines().count(), 34380);
+    assert_eq!(
+        hex::encode(Sha256::digest(&lines)),
+        "ab2595625dad9d912746ee0203940d5751134d8c01d6d8cbbb18335020fb0e41"
+    );
+}
