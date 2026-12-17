@@ -40,6 +40,12 @@ Nibiru adds method `inspect_module` to trait `ModuleMiddleware` in
 with the module's Wasm bytes before `transform_module_info`. The v1 VM's
 call stack limit uses it to size each function's frame before compiling.
 
+Nibiru restores FPCR in `canonicalize_nan` in
+`lib/compiler-singlepass/src/machine_arm64.rs` before the canonical value
+moves to its destination, which can be a store to linear memory that traps.
+Upstream 7.4.2 restores it after the move. The v1 VM test
+`float_control_state` checks the register across such a trap.
+
 `just rs test-wasmer` runs the retained library and compiler suites.
 `just rs test cosmwasm-vm` checks the v1 integration, including memory traps,
 gas limits, trap recovery, cache serialization, and the Sai perp fixture.
