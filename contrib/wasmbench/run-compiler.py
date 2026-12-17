@@ -4,6 +4,7 @@
 import argparse
 from datetime import datetime, timezone
 import fcntl
+import hashlib
 import json
 import os
 import platform
@@ -16,10 +17,43 @@ import subprocess
 from tempfile import TemporaryDirectory, mkdtemp
 import time
 
-from compiler_artifact import atomic_write, check_pair, compiler_backend, sha256
+from compiler_artifact import atomic_write, check_pair, compiler_backend, manifest_path, sha256
 
 
 TIMING_LOCK = Path("/tmp/boundary-bench-timing.lock")
+SHIPPED_PATH = "lib/wasmvm/internal/api/libwasmvm.x86_64.so"
+# This benchmark's prebuilt Go binary runs on a Git-free Homebox source copy.
+SHIPPED_DIGESTS = {
+    "421997ac124b63323a14ab3cc04a3e6c9a34c576": "0406910a3e14de37adda08313d52fa4a1db39c7b9d0948dd8291f82325382e3d",
+}
+FIXTURES = tuple(f"{name}.wasm" for name in ("vault_token_minter", "oracle", "perp", "vault", "sai_pulse"))
+
+
+def shipped_digest(library, commit):
+    if not re.fullmatch(r"[a-f0-9]{40}", commit):
+        raise ValueError("--nibiru must identify the full commit of the prebuilt Go binary")
+    expected = SHIPPED_DIGESTS.get(commit)
+    repo = Path(__file__).resolve().parents[2]
+    if expected is None and (repo / ".git").exists():
+        blob = subprocess.check_output(["git", "-C", repo, "cat-file", "blob", f"{commit}:{SHIPPED_PATH}"])
+        expected = hashlib.sha256(blob).hexdigest()
+    if expected is None:
+        raise ValueError(f"no checked-in libwasmvm digest available for {commit}")
+    if sha256(library) != expected:
+        raise ValueError(f"{library}: SHA-256 differs from the checked-in libwasmvm at {commit}")
+    return expected
+
+
+def output_path(path, files, directories):
+    output = Path(os.path.abspath(path))
+    locations = {output, output.resolve(), output.parent.resolve() / output.name}
+    directories = {directory.resolve() for directory in directories} | {
+        directory for file in files for directory in (file.parent.resolve(), file.resolve().parent)
+    }
+    if (any(location.is_relative_to(directory) for location in locations for directory in directories)
+            or (output.exists() and any(file.exists() and output.samefile(file) for file in files))):
+        raise ValueError(f"--out must be outside the benchmark input directories: {output}")
+    return output
 
 
 def run_test(binary, library, identity, artifacts, log, test, lock_fd):
@@ -140,20 +174,21 @@ def main():
     args = parser.parse_args()
     if args.samples < 1:
         parser.error("--samples must be positive")
+    libraries = (args.shipped, args.singlepass, args.cranelift)
+    inputs = (args.binary, *libraries, *(manifest_path(path.resolve()) for path in libraries),
+              *(args.artifacts / fixture for fixture in FIXTURES))
+    try:
+        args.out = output_path(args.out, inputs, (args.artifacts,))
+    except ValueError as err:
+        parser.error(str(err))
     args.logs.mkdir(parents=True, exist_ok=True)
     args.logs = Path(mkdtemp(prefix="e8-", dir=args.logs.resolve()))
-    args.out = args.out.absolute()
-    if args.out.resolve() in {args.binary.resolve(), args.shipped.resolve(), args.singlepass.resolve(), args.cranelift.resolve()}:
-        parser.error("--out must be a separate JSONL file")
     metadata = subprocess.run(["readelf", "-d", str(args.binary)], check=True, capture_output=True, text=True).stdout
     if "(NEEDED)" not in metadata or "[libwasmvm.x86_64.so]" not in metadata:
         raise RuntimeError("expected a dynamic link to libwasmvm.x86_64.so")
     (args.logs / "readelf.txt").write_text(metadata)
 
-    artifacts = {
-        f"{name}.wasm": sha256(args.artifacts / f"{name}.wasm")
-        for name in ("vault_token_minter", "oracle", "perp", "vault", "sai_pulse")
-    }
+    artifacts = {name: sha256(args.artifacts / name) for name in FIXTURES}
     variants = {
         "shipped": args.shipped.resolve(),
         "local-singlepass": args.singlepass.resolve(),
@@ -163,7 +198,7 @@ def main():
     manifests = check_pair({backend: variants[f"local-{backend}"] for backend in ("singlepass", "cranelift")})
     if compiler_backend(variants["shipped"]) != "singlepass":
         raise ValueError("expected the shipped library to contain Singlepass")
-    digests = {"shipped": sha256(variants["shipped"])} | {
+    digests = {"shipped": shipped_digest(variants["shipped"], args.nibiru)} | {
         f"local-{backend}": manifest["sha256"] for backend, manifest in manifests.items()
     }
     if len(set(digests.values())) != len(variants):

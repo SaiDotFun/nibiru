@@ -46,3 +46,33 @@ def test_each_variant_rotates_through_each_position():
     rounds = [compiler.sample_order(variants, index) for index in range(30)]
     for position in zip(*rounds):
         assert all(position.count(variant) == 10 for variant in variants)
+
+
+def test_shipped_reference_requires_checked_in_digest(tmp_path):
+    commit, digest = next(iter(compiler.SHIPPED_DIGESTS.items()))
+    repo = Path(__file__).resolve().parents[2]
+    reference = repo / compiler.SHIPPED_PATH
+    assert compiler.shipped_digest(reference, commit) == digest
+    other = tmp_path / "libwasmvm.x86_64.so"
+    other.write_bytes(reference.read_bytes() + b"unrelated build")
+    with pytest.raises(ValueError, match="differs from the checked-in"):
+        compiler.shipped_digest(other, commit)
+
+
+def test_output_guard_protects_inputs_and_directories(tmp_path):
+    binary, library, manifest, artifact = (
+        tmp_path / name for name in ("bin/keeper.test", "local/lib.so", "local/lib.so.json", "fixtures/perp.wasm")
+    )
+    files = (binary, library, manifest, artifact)
+    for file in files:
+        file.parent.mkdir(exist_ok=True)
+        file.write_bytes(b"input")
+    alias = tmp_path / "alias"
+    alias.hardlink_to(manifest)
+    symlink = tmp_path / "fixtures-alias"
+    symlink.symlink_to(artifact.parent, target_is_directory=True)
+    for output in (*files, alias, symlink / "result.jsonl", library.parent / "new/result.jsonl"):
+        with pytest.raises(ValueError, match="outside the benchmark input directories"):
+            compiler.output_path(output, files, (artifact.parent,))
+    unrelated = tmp_path / "reports/e8-compiler.jsonl"
+    assert compiler.output_path(unrelated, files, (artifact.parent,)) == unrelated
