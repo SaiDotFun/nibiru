@@ -1,8 +1,6 @@
 package app
 
 import (
-	"time"
-
 	cmtproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 
 	consensustypes "github.com/NibiruChain/nibiru/v2/x/consensus/types"
@@ -18,13 +16,8 @@ func (app *NibiruApp) warmXConsensusCommitWait() {
 	if height == 0 {
 		return // Fresh chain: InitChainer creates the contract unset.
 	}
-	// Wasm needs a positive block time. The committed header time is not
-	// kept by baseapp, and this read is node-local and never touches state,
-	// so the wall clock is fine.
-	ctx := app.NewUncachedContext(true, cmtproto.Header{
-		Height: height, Time: time.Now().UTC(),
-	})
-	if err := app.ConsensusKeeper.WarmCommitWait(ctx); err != nil {
+	ctx := app.NewUncachedContext(true, cmtproto.Header{Height: height})
+	if err := app.ConsensusKeeper.RestoreCommitWait(ctx); err != nil {
 		app.Logger().Error(
 			"could not load the x-consensus commit wait; using config.toml "+
 				"timeout_commit until the next block",
