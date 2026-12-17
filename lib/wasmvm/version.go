@@ -1,8 +1,57 @@
 package wasmvm
 
+import (
+	"fmt"
+	"strings"
+)
+
 // ExpectedVersion is the version of the in-tree libwasmvm Rust crate.
 //
 // Keep this value in sync with libwasmvm/Cargo.toml. It is used by nibid at
 // startup to ensure that a dynamically linked libwasmvm matches the version
 // the binary was built against.
 const ExpectedVersion = "1.5.10-nibiru.1"
+
+const buildMetadataPrefix = "+nibiru-wasmvm."
+
+// LibwasmvmVersion returns the package version of the loaded library.
+func LibwasmvmVersion() (string, error) {
+	raw, err := libwasmvmVersionImpl()
+	version, _, _ := strings.Cut(raw, buildMetadataPrefix)
+	return version, err
+}
+
+// BuildInfo identifies the loaded libwasmvm artifact and its Wasmer backend.
+type BuildInfo struct {
+	Version         string
+	Compiler        string
+	CompilerVersion string
+	Target          string
+}
+
+// LibwasmvmBuildInfo returns the loaded library's build identity. Older libraries
+// export only the package version, which is returned alongside an error.
+func LibwasmvmBuildInfo() (BuildInfo, error) {
+	raw, err := libwasmvmVersionImpl()
+	if err != nil {
+		return BuildInfo{}, err
+	}
+	return parseBuildInfo(raw)
+}
+
+func parseBuildInfo(raw string) (BuildInfo, error) {
+	version, metadata, ok := strings.Cut(raw, buildMetadataPrefix)
+	info := BuildInfo{Version: version}
+	if !ok {
+		return info, fmt.Errorf("libwasmvm %q lacks compiler and target metadata", version)
+	}
+	compiler, rest, _ := strings.Cut(metadata, ".")
+	targetStart := strings.LastIndex(rest, ".")
+	if version == "" || compiler == "" || targetStart < 1 || targetStart == len(rest)-1 {
+		return info, fmt.Errorf("invalid libwasmvm build metadata %q", metadata)
+	}
+	info.Compiler = compiler
+	info.CompilerVersion = rest[:targetStart]
+	info.Target = rest[targetStart+1:]
+	return info, nil
+}

@@ -88,6 +88,7 @@ type Node struct {
 	prometheusSrv         *http.Server
 	pprofSrv              *http.Server
 	rpcMetrics            *rpcmetrics.Recorder
+	validatorGuard        func(chainID string) error
 }
 
 // Option sets a parameter for the node.
@@ -532,6 +533,14 @@ func NewNodeWithContext(ctx context.Context,
 
 // OnStart starts the Node. It implements service.Service.
 func (n *Node) OnStart() (startErr error) {
+	if err := n.guardValidator(); err != nil {
+		n.OnStop()
+		if stopErr := n.proxyApp.Stop(); stopErr != nil {
+			n.Logger.Error("Error closing ABCI connections", "err", stopErr)
+		}
+		return err
+	}
+
 	searchState, searchFirst, err := n.prepareEventSearch()
 	if err != nil {
 		n.Logger.Error("Event search unavailable", "err", err)

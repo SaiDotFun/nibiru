@@ -60,6 +60,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/types"
 	pruningtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	"github.com/NibiruChain/nibiru/v2/lib/wasmvm"
 )
 
 // StartOptions defines options that can be customized in `StartCmd`
@@ -124,6 +125,8 @@ which accepts a path for the resulting pprof file.
 				return err
 			}
 
+			vm, vmErr := wasmvm.LibwasmvmBuildInfo()
+			buildGuard := validatorBuildGuard(serverCtx.Logger, nodePlatform, vm, vmErr)
 			withTM, _ := cmd.Flags().GetBool(WithTendermint)
 			if !withTM {
 				serverCtx.Logger.Info("starting ABCI without Tendermint")
@@ -146,7 +149,7 @@ which accepts a path for the resulting pprof file.
 			serverCtx.Logger.Info("starting ABCI with Tendermint")
 
 			// amino is needed here for backwards compatibility of REST routes
-			err = startInProcess(serverCtx, clientCtx, opts)
+			err = startInProcess(serverCtx, clientCtx, opts, buildGuard)
 			errCode, ok := err.(sdkserver.ErrorCode)
 			if !ok {
 				return err
@@ -291,7 +294,7 @@ func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
 }
 
 // legacyAminoCdc is used for the legacy REST API
-func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts StartOptions) (err error) {
+func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts StartOptions, buildGuard func(string) error) (err error) {
 	cfg := ctx.Config
 	home := cfg.RootDir
 	logger := ctx.Logger
@@ -368,6 +371,7 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 			ctx.Logger.With("server", "node"),
 			node.WithRPCMetrics(recorder),
 			node.WithCommitObserver(blocks.observe),
+			node.WithValidatorGuard(buildGuard),
 		)
 		if err != nil {
 			logger.Error("failed init node", "error", err.Error())
