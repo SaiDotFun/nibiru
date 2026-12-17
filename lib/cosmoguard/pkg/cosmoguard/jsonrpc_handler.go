@@ -1054,10 +1054,28 @@ func (h *JsonRpcHandler) storeSingleCooldown(hash uint64, ttl time.Duration) tim
 	until := nowOrDefault(h.now).Add(ttl)
 	ctx, cancel := context.WithTimeout(context.Background(), httpCacheWriteTimeout)
 	defer cancel()
+	h.persistCooldown(ctx, hash, until, ttl)
+	return until
+}
+
+func (h *JsonRpcHandler) persistCooldown(ctx context.Context, hash uint64, until time.Time, ttl time.Duration) {
 	if err := h.cache.Set(ctx, jsonRPCCooldownKey(hash), &JsonRpcMsg{CooldownUntil: until}, ttl); err != nil {
 		logCacheBackendError(h.log, err, "error setting timeout cooldown")
 	}
-	return until
+}
+
+func (h *JsonRpcHandler) storeBatchCooldowns(items []*JsonRpcResponse, observedAt time.Time) {
+	ctx, cancel := context.WithTimeout(context.Background(), httpCacheWriteTimeout)
+	defer cancel()
+	for _, item := range items {
+		if ctx.Err() != nil {
+			return
+		}
+		until := observedAt.Add(item.Cache.TimeoutCooldown)
+		if ttl := until.Sub(nowOrDefault(h.now)); ttl > 0 {
+			h.persistCooldown(ctx, item.CacheKey, until, ttl)
+		}
+	}
 }
 
 func (h *JsonRpcHandler) writeTimeoutCooldown(w http.ResponseWriter, r *http.Request, request *JsonRpcMsg, until, startTime time.Time) {
@@ -1489,6 +1507,8 @@ RequestsLoop:
 		}
 	}
 
+	var cooldowns []*JsonRpcResponse
+	var cooldownObservedAt time.Time
 	// send pending requests to upstream and grab the response
 	pendingRequests := responses.GetPendingRequests()
 	if len(pendingRequests) > 0 {
@@ -1513,11 +1533,11 @@ RequestsLoop:
 			// match by id, not position; notifications get none.
 			responses.Set(pendingRequests, upstreamResponses)
 			if upstreamStatus == http.StatusOK {
+				cooldownObservedAt = nowOrDefault(h.now)
 				for _, item := range responses {
 					if item.Cache != nil && item.Cache.TimeoutCooldown > 0 && item.Response != nil &&
 						jsonRPCExecutionTimedOut(item.Request.Method, item.Response.Error) {
-						w.Header().Set("Cache-Control", "no-store")
-						h.storeSingleCooldown(item.CacheKey, item.Cache.TimeoutCooldown)
+						cooldowns = append(cooldowns, item)
 					}
 				}
 			}
@@ -1550,7 +1570,13 @@ RequestsLoop:
 		return
 	}
 
+	if len(cooldowns) > 0 {
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	WriteData(w, http.StatusOK, b, "Content-Type", "application/json")
+	if len(cooldowns) > 0 {
+		go h.storeBatchCooldowns(cooldowns, cooldownObservedAt)
+	}
 
 	duration := time.Since(startTime)
 	if h.batchResTimeHist != nil {

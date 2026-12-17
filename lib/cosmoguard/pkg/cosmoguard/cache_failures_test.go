@@ -1,6 +1,7 @@
 package cosmoguard
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -364,7 +365,7 @@ func TestExpiredCooldownFlightRetries(t *testing.T) {
 
 func TestBatchItemTimeoutStartsCooldown(t *testing.T) {
 	var timedOut, siblings atomic.Int32
-	_, p, _ := newFailureProxy(t, &RuleCache{Enable: true, TTL: time.Minute, TimeoutCooldown: 10 * time.Second}, &CacheGlobalConfig{}, nil,
+	h, p, _ := newFailureProxy(t, &RuleCache{Enable: true, TTL: time.Minute, TimeoutCooldown: 10 * time.Second}, &CacheGlobalConfig{}, nil,
 		func(w http.ResponseWriter, r *http.Request) {
 			b, err := io.ReadAll(r.Body)
 			if err != nil {
@@ -404,6 +405,12 @@ func TestBatchItemTimeoutStartsCooldown(t *testing.T) {
 	require.Contains(t, first.Body.String(), "context deadline exceeded")
 	require.Contains(t, first.Body.String(), "upstream success")
 
+	request := &JsonRpcMsg{Method: "eth_call", Params: []any{map[string]any{}, "0x10"}}
+	key := jsonRPCCooldownKey(request.HashWithRule(h.rules[0].Fingerprint))
+	require.Eventually(t, func() bool {
+		_, err := h.cache.Get(t.Context(), key)
+		return err == nil
+	}, time.Second, 5*time.Millisecond)
 	second := send("0x12")
 	require.Equal(t, http.StatusOK, second.Code)
 	require.Empty(t, second.Header().Get("Retry-After"))
@@ -585,4 +592,66 @@ func TestBatchWideTimeoutDoesNotStartItemCooldown(t *testing.T) {
 			require.Equal(t, int32(2), hits.Load())
 		})
 	}
+}
+
+// Gate only marker writes and keep the real cache for storage and lookups.
+type heldCooldownCache struct {
+	cache.Cache[uint64, *JsonRpcMsg]
+	started chan struct{}
+	release chan struct{}
+}
+
+func (c *heldCooldownCache) Set(ctx context.Context, key uint64, msg *JsonRpcMsg, ttl time.Duration) error {
+	if !msg.CooldownUntil.IsZero() {
+		close(c.started)
+		select {
+		case <-c.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return c.Cache.Set(ctx, key, msg, ttl)
+}
+
+func TestBatchReplyDoesNotWaitForCooldownWrite(t *testing.T) {
+	h, p, _ := newFailureProxy(t, &RuleCache{Enable: true, TimeoutCooldown: time.Minute}, &CacheGlobalConfig{}, nil,
+		func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprint(w, `[{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"context deadline exceeded"}},{"jsonrpc":"2.0","id":2,"result":"healthy sibling"}]`)
+		})
+	gate := &heldCooldownCache{Cache: h.cache, started: make(chan struct{}), release: make(chan struct{})}
+	h.cache = gate
+	defer func() {
+		select {
+		case <-gate.release:
+		default:
+			close(gate.release)
+		}
+	}()
+
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		batch := `[{"jsonrpc":"2.0","id":1,"method":"eth_call","params":[{},"0x10"]},{"jsonrpc":"2.0","id":2,"method":"eth_call","params":[{},"0x11"]}]`
+		rec := httptest.NewRecorder()
+		p.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(batch)))
+		done <- rec
+	}()
+	select {
+	case <-gate.started:
+	case <-time.After(time.Second):
+		t.Fatal("batch marker write never started")
+	}
+	select {
+	case reply := <-done:
+		require.Equal(t, http.StatusOK, reply.Code)
+		require.Contains(t, reply.Body.String(), "healthy sibling")
+	case <-time.After(time.Second):
+		t.Fatal("batch reply waited for the cooldown write")
+	}
+	close(gate.release)
+	request := &JsonRpcMsg{Method: "eth_call", Params: []any{map[string]any{}, "0x10"}}
+	key := jsonRPCCooldownKey(request.HashWithRule(h.rules[0].Fingerprint))
+	require.Eventually(t, func() bool {
+		_, err := gate.Get(t.Context(), key)
+		return err == nil
+	}, time.Second, 5*time.Millisecond)
 }
