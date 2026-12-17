@@ -133,7 +133,7 @@ even when you have not called `Run`.
 ## Installation
 
 ### Prerequisites
-- Go 1.27.4+ (for building from source).
+- Go 1.27.5+ (for building from source).
 
 ### Docker
 
