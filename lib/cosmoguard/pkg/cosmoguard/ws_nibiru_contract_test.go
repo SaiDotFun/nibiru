@@ -47,6 +47,11 @@ func TestNibiruSubscribeContract(t *testing.T) {
 		assert.Assert(t, len(group) >= 2)
 		want, err := getSubscriptionParam(&JsonRpcMsg{Method: methodSubscribeCosmos, Params: group[0]})
 		assert.NilError(t, err)
+		var canonical any = group[0]
+		if query, plain := group[0]["query"].(string); plain && len(group[0]) == 1 {
+			canonical = []any{query}
+		}
+		assert.DeepEqual(t, cosmosSubscribeParams(want), canonical)
 		for _, params := range group {
 			for _, method := range []string{methodSubscribeCosmos, methodUnsubscribeCosmos} {
 				got, err := getSubscriptionParam(&JsonRpcMsg{Method: method, Params: params})

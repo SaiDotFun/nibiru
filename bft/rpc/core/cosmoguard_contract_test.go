@@ -17,9 +17,9 @@ func TestCosmoguardSubscribeContract(t *testing.T) {
 	raw, err := os.ReadFile(fixture)
 	require.NoError(t, err)
 	type params struct {
-		Query  *string         `json:"query"`
-		Filter json.RawMessage `json:"filter"`
-		Slim   bool            `json:"slim"`
+		Query  *string          `json:"query"`
+		Filter *json.RawMessage `json:"filter"`
+		Slim   bool             `json:"slim"`
 	}
 	var contract struct {
 		ArgNames   []string   `json:"arg_names"`
@@ -38,9 +38,13 @@ func TestCosmoguardSubscribeContract(t *testing.T) {
 
 	checkKey := func(c params) string {
 		t.Helper()
-		subscribe, err := subscriptionQuery(c.Query, c.Filter, c.Slim, false)
+		var filter json.RawMessage
+		if c.Filter != nil {
+			filter = *c.Filter
+		}
+		subscribe, err := subscriptionQuery(c.Query, filter, c.Slim, false)
 		require.NoError(t, err, "%+v", c)
-		unsubscribe, err := subscriptionQuery(c.Query, c.Filter, c.Slim, true)
+		unsubscribe, err := subscriptionQuery(c.Query, filter, c.Slim, true)
 		require.NoError(t, err, "%+v", c)
 		require.Equal(t, subscribe.String(), unsubscribe.String())
 		return subscribe.String()

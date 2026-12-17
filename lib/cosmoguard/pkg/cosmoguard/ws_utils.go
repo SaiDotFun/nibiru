@@ -32,15 +32,21 @@ func getSubscriptionParam(req *JsonRpcMsg) (string, error) {
 		if req.Method == methodSubscribeEth {
 			return "", fmt.Errorf("bad params for subscribe")
 		}
+		params = maps.Clone(params)
+		// BFT's RPC decoder gives absent and null arguments their zero values.
+		if params["query"] == nil {
+			delete(params, "query")
+		}
+		if params["filter"] == nil {
+			delete(params, "filter")
+		}
+		if params["slim"] == nil || params["slim"] == false {
+			delete(params, "slim")
+		}
 		query, isQuery := params["query"].(string)
 		filter, hasFilter := params["filter"]
 		if !isQuery && !hasFilter {
 			return "", fmt.Errorf("bad params for subscribe")
-		}
-		params = maps.Clone(params)
-		// BFT's subscriptionQuery receives a bool, whose omitted value is false.
-		if slim, ok := params["slim"].(bool); ok && !slim {
-			delete(params, "slim")
 		}
 		if isQuery && len(params) == 1 {
 			return cosmosQueryKey(query)
