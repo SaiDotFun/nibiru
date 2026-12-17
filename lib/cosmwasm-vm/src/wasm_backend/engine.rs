@@ -294,6 +294,48 @@ mod tests {
     }
 
     #[test]
+    fn large_branch_table_takes_the_selected_branch() {
+        // More than 2^18 entries: Cranelift before 0.135.7 emitted a
+        // wrong ARM64 branch for tables of this size.
+        const ENTRIES: u32 = 300_000;
+        let labels: String =
+            (0..ENTRIES).map(|i| format!("{} ", i % 3)).collect();
+        let wat = format!(
+            r#"(module (func (export "pick") (param i32) (result i32)
+                block block block block
+                    local.get 0
+                    br_table {labels} 3
+                end i32.const 10 return
+                end i32.const 11 return
+                end i32.const 12 return
+                end i32.const 13))"#
+        );
+        if cfg!(all(target_arch = "aarch64", not(feature = "cranelift"))) {
+            // Singlepass on ARM64 rejects a table this large at compile
+            // time, so no branch can be taken.
+            let engine = make_compiling_engine(Some(Size::mebi(16)));
+            let wasm = wat::parse_str(&wat).unwrap();
+            let err = wasmer::Module::new(&engine, wasm).unwrap_err();
+            assert!(err.to_string().contains("ImpossibleRelocation"));
+            return;
+        }
+        let (mut store, instance) = instantiate(&wat);
+        let pick = instance
+            .exports
+            .get_typed_function::<i32, i32>(&store, "pick")
+            .unwrap();
+        let edges = [ENTRIES - 2, ENTRIES - 1, ENTRIES, ENTRIES + 1, u32::MAX];
+        for index in (0..ENTRIES).step_by(997).chain(edges) {
+            let expected = if index < ENTRIES { 10 + index % 3 } else { 13 };
+            assert_eq!(
+                pick.call(&mut store, index as i32).unwrap(),
+                expected as i32,
+                "index {index}"
+            );
+        }
+    }
+
+    #[test]
     fn limit_to_pages_works() {
         // rounds down
         assert_eq!(limit_to_pages(Size(0)), Pages(0));
