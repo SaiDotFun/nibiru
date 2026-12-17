@@ -12,7 +12,6 @@ func InitGenesis(
 	ctx sdk.Context,
 	k keeper.Keeper,
 	ak mint.AccountKeeper,
-	_ mint.StakingKeeper,
 	data mint.GenesisState,
 ) {
 	// Ensure inflation module account is set on genesis
@@ -32,6 +31,13 @@ func InitGenesis(
 
 // ExportGenesis returns a GenesisState for a given context and keeper.
 func ExportGenesis(ctx sdk.Context, k keeper.Keeper) *mint.GenesisState {
+	if _, active := k.ContractAddr(ctx); active {
+		state, err := k.ContractState(ctx)
+		if err != nil {
+			panic(err)
+		}
+		return &state
+	}
 	return &mint.GenesisState{
 		Params:        k.GetParams(ctx),
 		Period:        k.CurrentPeriod.Peek(ctx),

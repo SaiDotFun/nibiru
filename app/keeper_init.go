@@ -91,3 +91,9 @@ func (b xUpgradeContractAdapter) Instantiate2(ctx sdk.Context, codeID uint64, cr
 func (xUpgradeContractAdapter) PredictContractAddress(checksum []byte, creator sdk.AccAddress, salt []byte) sdk.AccAddress {
 	return wasmkeeper.BuildContractAddressPredictable(checksum, creator, salt, []byte{})
 }
+
+type xMintRuntime struct{ *wasmkeeper.Keeper }
+
+func (m xMintRuntime) Execute(ctx sdk.Context, addr, sender sdk.AccAddress, msg []byte, funds sdk.Coins) ([]byte, error) {
+	return wasmkeeper.NewDefaultPermissionKeeper(m.Keeper).Execute(ctx, addr, sender, msg, funds)
+}

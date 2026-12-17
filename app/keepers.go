@@ -150,7 +150,6 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 		app.AccountKeeper,
 		app.BankKeeper,
 		app.DistrKeeper,
-		app.StakingKeeper,
 		app.SudoKeeper,
 		authtypes.FeeCollectorName,
 	)
@@ -301,6 +300,10 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 			GetWasmOpts(*app, appOpts, wmha),
 			wasmkeeper.WithWasmEngine(wasmVM),
 			wasmkeeper.WithStrictContractJSON(app.UpgradeKeeper.MessageValidationActive),
+			wasmkeeper.WithFixedContract(func(ctx sdk.Context, addr sdk.AccAddress) bool {
+				canonical, active := app.InflationKeeper.ContractAddr(ctx)
+				return active && canonical.Equals(addr)
+			}),
 			wasmkeeper.WithWasm20AliasRegistration(func(ctx sdk.Context, address sdk.AccAddress) error {
 				_, err := app.EvmKeeper.RegisterWasm20AliasForContract(ctx, address)
 				return err
@@ -310,6 +313,7 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 		)...,
 	)
 
+	app.InflationKeeper.BindWasm(xMintRuntime{Keeper: &app.WasmKeeper})
 	app.EvmKeeper.SetWasm20AliasStorage(&app.WasmKeeper)
 	app.EvmKeeper.SetPrecompileABILimit(app.UpgradeKeeper.MessageValidationActive)
 	app.EvmKeeper.SetLogLimit(app.UpgradeKeeper.MessageValidationActive)

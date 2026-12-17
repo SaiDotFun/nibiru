@@ -102,6 +102,7 @@ type Keeper struct {
 	registerWasm20Alias          func(sdk.Context, sdk.AccAddress) error
 	wasmDeployerGuard            *wasmDeployerGuard
 	strictContractJSON           func(sdk.Context) bool
+	fixedContract                func(sdk.Context, sdk.AccAddress) bool
 
 	// the address capable of executing a MsgUpdateParams message. Typically, this
 	// should be the x/gov module account.
@@ -448,6 +449,9 @@ func (k Keeper) migrate(
 	authZ types.AuthorizationPolicy,
 ) ([]byte, error) {
 	defer telemetry.MeasureSince(time.Now(), "wasm", "contract", "migrate")
+	if k.fixedContract != nil && k.fixedContract(ctx, contractAddress) {
+		return nil, sdkioerrors.Wrap(sdkerrors.ErrUnauthorized, "contract code changes require a software upgrade")
+	}
 	if err := k.validateContractJSON(ctx, msg); err != nil {
 		return nil, err
 	}
@@ -651,7 +655,9 @@ func (k Keeper) addToContractCreatorSecondaryIndex(ctx sdk.Context, creatorAddre
 // IterateContractsByCreator iterates over all contracts with given creator address in order of creation time asc.
 func (k Keeper) IterateContractsByCreator(ctx sdk.Context, creator sdk.AccAddress, cb func(address sdk.AccAddress) bool) {
 	prefixStore := prefix.NewStore(ctx.KVStore(k.storeKey), types.GetContractsByCreatorPrefix(creator))
-	for iter := prefixStore.Iterator(nil, nil); iter.Valid(); iter.Next() {
+	iter := prefixStore.Iterator(nil, nil)
+	defer iter.Close()
+	for ; iter.Valid(); iter.Next() {
 		key := iter.Key()
 		if cb(key[types.AbsoluteTxPositionLen:]) {
 			return
@@ -674,6 +680,9 @@ func (k Keeper) IterateContractsByCode(ctx sdk.Context, codeID uint64, cb func(a
 }
 
 func (k Keeper) setContractAdmin(ctx sdk.Context, contractAddress, caller, newAdmin sdk.AccAddress, authZ types.AuthorizationPolicy) error {
+	if k.fixedContract != nil && k.fixedContract(ctx, contractAddress) {
+		return sdkioerrors.Wrap(sdkerrors.ErrUnauthorized, "contract admin changes require a software upgrade")
+	}
 	contractInfo := k.GetContractInfo(ctx, contractAddress)
 	if contractInfo == nil {
 		return sdkioerrors.Wrap(sdkerrors.ErrInvalidRequest, "unknown contract")
