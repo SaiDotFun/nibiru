@@ -11,13 +11,40 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-func TestCosmoguardImagePublishGate(t *testing.T) {
+func cosmoguardWorkflowJobs(t *testing.T) map[string]yaml.Node {
+	t.Helper()
 	raw, err := os.ReadFile("../../../.github/workflows/cosmoguard.yml")
 	require.NoError(t, err)
 	var root struct {
 		Jobs map[string]yaml.Node `yaml:"jobs"`
 	}
 	require.NoError(t, yaml.Unmarshal(raw, &root))
+	return root.Jobs
+}
+
+func TestCosmoguardImagePushesArchitecturesByDigest(t *testing.T) {
+	build := cosmoguardWorkflowJobs(t)["build"]
+	var job struct {
+		Steps []struct {
+			ID   string            `yaml:"id"`
+			With map[string]string `yaml:"with"`
+		} `yaml:"steps"`
+	}
+	require.NoError(t, build.Decode(&job))
+	for _, step := range job.Steps {
+		if step.ID == "image" {
+			require.NotContains(t, step.With, "tags", "only the manifest job can publish tags")
+			require.ElementsMatch(t,
+				[]string{"type=image", "name=${{ env.IMAGE }}", "push-by-digest=true", "name-canonical=true", "push=true"},
+				strings.Split(step.With["outputs"], ","))
+			return
+		}
+	}
+	t.Fatal("missing architecture build step")
+}
+
+func TestCosmoguardImagePublishGate(t *testing.T) {
+	jobs := cosmoguardWorkflowJobs(t)
 	type publishJob struct {
 		Needs []string `yaml:"needs"`
 		If    string   `yaml:"if"`
@@ -27,7 +54,7 @@ func TestCosmoguardImagePublishGate(t *testing.T) {
 	}
 	job := func(name string) publishJob {
 		t.Helper()
-		node, ok := root.Jobs[name]
+		node, ok := jobs[name]
 		require.True(t, ok, "missing %s job", name)
 		var parsed publishJob
 		require.NoError(t, node.Decode(&parsed))
