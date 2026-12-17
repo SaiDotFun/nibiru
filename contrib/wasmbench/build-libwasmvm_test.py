@@ -35,3 +35,23 @@ def test_replaces_target_entry_without_touching_shipped_file(tmp_path, hardlink)
     atomic_write(destination, lambda path: path.write_bytes(b"local"))
     assert destination.read_bytes() == b"local"
     assert shipped.read_bytes() == b"shipped"
+
+
+def test_source_inputs_cover_all_local_crates_and_lockfile(tmp_path):
+    directories = (*build.SOURCE_DIRS, Path("lib/another-cosmwasm-crate"))
+    sources = [tmp_path / path / "src" / "lib.rs" for path in directories]
+    for file in sources:
+        file.parent.mkdir(parents=True)
+        file.write_text("pub const VERSION: u8 = 1;")
+    lockfile = tmp_path / build.VM_CRATE / "Cargo.lock"
+    lockfile.write_text("version = 4")
+    initial = build.source_inputs(tmp_path, directories)
+    for file in sources:
+        original = file.read_text()
+        file.write_text("pub const VERSION: u8 = 2;")
+        assert build.source_inputs(tmp_path, directories)["source_tree_sha256"] != initial["source_tree_sha256"]
+        file.write_text(original)
+    (lockfile.parent / "bindings.h").write_text("cbindgen output")
+    assert build.source_inputs(tmp_path, directories) == initial
+    lockfile.write_text("# Changed dependency lock\nversion = 4")
+    assert build.source_inputs(tmp_path, directories)["cargo_lock_sha256"] != initial["cargo_lock_sha256"]
