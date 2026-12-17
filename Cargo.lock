@@ -4550,6 +4550,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "x-inflation"
+version = "0.1.0"
+dependencies = [
+ "bnum",
+ "cosmwasm-schema",
+ "cosmwasm-std",
+ "cw-storage-plus",
+]
+
+[[package]]
 name = "x-upgrade"
 version = "0.1.0"
 dependencies = [
