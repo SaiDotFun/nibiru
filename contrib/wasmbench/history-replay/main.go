@@ -29,6 +29,7 @@ import (
 	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/tx"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz"
+	channeltypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/04-channel/types"
 )
 
 type node struct {
@@ -398,7 +399,28 @@ func containsWasm(messages []*codectypes.Any) bool {
 		if strings.HasPrefix(msg.TypeUrl, "/cosmwasm.wasm.v1.") {
 			return true
 		}
-		if msg.TypeUrl == "/cosmos.authz.v1beta1.MsgExec" {
+		switch msg.TypeUrl {
+		case "/ibc.core.channel.v1.MsgAcknowledgement":
+			var ack channeltypes.MsgAcknowledgement
+			if ack.Unmarshal(msg.Value) == nil && strings.HasPrefix(ack.Packet.SourcePort, "wasm.") {
+				return true
+			}
+		case "/ibc.core.channel.v1.MsgRecvPacket":
+			var recv channeltypes.MsgRecvPacket
+			if recv.Unmarshal(msg.Value) == nil && strings.HasPrefix(recv.Packet.DestinationPort, "wasm.") {
+				return true
+			}
+		case "/ibc.core.channel.v1.MsgTimeout":
+			var timeout channeltypes.MsgTimeout
+			if timeout.Unmarshal(msg.Value) == nil && strings.HasPrefix(timeout.Packet.SourcePort, "wasm.") {
+				return true
+			}
+		case "/ibc.core.channel.v1.MsgTimeoutOnClose":
+			var timeout channeltypes.MsgTimeoutOnClose
+			if timeout.Unmarshal(msg.Value) == nil && strings.HasPrefix(timeout.Packet.SourcePort, "wasm.") {
+				return true
+			}
+		case "/cosmos.authz.v1beta1.MsgExec":
 			var exec authz.MsgExec
 			if exec.Unmarshal(msg.Value) == nil && containsWasm(exec.Msgs) {
 				return true
