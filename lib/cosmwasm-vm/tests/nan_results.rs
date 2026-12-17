@@ -154,8 +154,16 @@ fn cases() -> Vec<Case> {
             let i: &'static str = if t == "f32" { "i32" } else { "i64" };
             let l = if t == "f32" { "{l32}" } else { "{l64}" };
             let table = if t == "f32" { 0 } else { 1 };
-            let fill = format!("{t}.const 0 ").repeat(20);
-            let drops = "drop ".repeat(20);
+            // Loaded values occupy float registers (at most 32 per target),
+            // so the result spills.
+            let fill = format!("i32.const 128 {t}.load ").repeat(40);
+            // The conversion out of `t`, and its result type.
+            let (back, o) = if t == "f32" {
+                ("f64.promote_f32", "f64")
+            } else {
+                ("f32.demote_f64", "f32")
+            };
+            let drops = "drop ".repeat(40);
             for (then, body, result) in [
                 ("neg", format!("{p} {t}.neg"), t),
                 ("abs", format!("{p} {t}.abs"), t),
@@ -183,6 +191,21 @@ fn cases() -> Vec<Case> {
                 ("br_table", format!("block (result {t}) {p} i32.const 0 br_table 0 0 end"), t),
                 ("local_set", format!("{p} local.set {l} local.get {l}"), t),
                 ("local_tee", format!("{p} local.tee {l}"), t),
+                ("local_tee_reload", format!("{p} local.tee {l} drop local.get {l}"), t),
+                (
+                    "loop_param",
+                    format!("{p} loop (param {t}) (result {o}) {back} end"),
+                    o,
+                ),
+                (
+                    "loop_backedge",
+                    format!(
+                        "{p} loop (param {t}) (result {o}) local.get {{li}} \
+                         if (param {t}) (result {o}) {back} \
+                         else i32.const 1 local.set {{li}} br 1 end end"
+                    ),
+                    o,
+                ),
                 ("global", format!("{p} global.set $g_{t} global.get $g_{t}"), t),
                 ("call", format!("{p} call $id_{t}"), t),
                 (
@@ -246,9 +269,10 @@ fn function(case: &Case, source: &str, sink: &str) -> String {
     for (hole, operand) in ["{a}", "{b}"].iter().zip(&operands) {
         body = body.replace(hole, operand);
     }
-    // Every function declares an f32 and an f64 local after its parameters.
+    // Every function declares f32, f64 and i32 locals after its parameters.
     body = body.replace("{l32}", &case.arity.to_string());
     body = body.replace("{l64}", &(case.arity + 1).to_string());
+    body = body.replace("{li}", &(case.arity + 2).to_string());
     let mut result = case.result;
     if sink == "bits" && result.starts_with('f') {
         let int = if result == "f32" { "i32" } else { "i64" };
@@ -256,7 +280,7 @@ fn function(case: &Case, source: &str, sink: &str) -> String {
         result = int;
     }
     format!(
-        "(func (export \"{} {source} {sink}\") (param {}) (result {result}) (local f32 f64) {prelude}{body})\n",
+        "(func (export \"{} {source} {sink}\") (param {}) (result {result}) (local f32 f64 i32) {prelude}{body})\n",
         case.name,
         vec![param; case.arity].join(" "),
     )
@@ -342,9 +366,9 @@ fn nan_results_match_on_both_compilers() {
     if let Ok(path) = std::env::var("NAN_RESULTS_DUMP") {
         std::fs::write(path, &lines).unwrap();
     }
-    assert_eq!(lines.lines().count(), 40152);
+    assert_eq!(lines.lines().count(), 41088);
     assert_eq!(
         hex::encode(Sha256::digest(&lines)),
-        "4c171157aabdce83181d6ffdfb167a1e0da156b75cd8d612747e85d7a1c2267c"
+        "7adbdcffabed6f0c9f7ab0da5f8a0bea47024533a6701248c95fa8c464316504"
     );
 }
