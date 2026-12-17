@@ -22,6 +22,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	consensustypes "github.com/NibiruChain/nibiru/v2/x/consensus/types"
 	"github.com/NibiruChain/nibiru/v2/x/epochs"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
 	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
@@ -43,6 +44,28 @@ func TestWasmStartupWarmsMissingModulesAndRestoresPins(t *testing.T) {
 	chain.InitChain(abci.RequestInitChain{Time: now, ConsensusParams: sims.DefaultConsensusParams, AppStateBytes: state})
 	ctx := testapp.NewContext(chain)
 	keeper := wasmkeeper.NewGovPermissionKeeper(chain.WasmKeeper)
+	upgradeAddr, found := chain.UpgradeKeeper.ContractAddr(ctx)
+	require.True(t, found)
+	upgradeInfo := chain.WasmKeeper.GetContractInfo(ctx, upgradeAddr)
+	upgradeChecksum := chain.WasmKeeper.GetCodeInfo(ctx, upgradeInfo.CodeID).CodeHash
+	require.NoError(t, keeper.PinCode(ctx, upgradeInfo.CodeID))
+	_, err = chain.WasmKeeper.Sudo(ctx, upgradeAddr, []byte(`{"set_protocol_version":{"version":"7"}}`))
+	require.NoError(t, err)
+	consensusAddr, found := chain.ConsensusKeeper.ContractAddr(ctx)
+	require.True(t, found)
+	consensusInfo := chain.WasmKeeper.GetContractInfo(ctx, consensusAddr)
+	consensusChecksum := chain.WasmKeeper.GetCodeInfo(ctx, consensusInfo.CodeID).CodeHash
+	params, err := chain.ConsensusKeeper.QueryParams(ctx)
+	require.NoError(t, err)
+	commitWait := uint64(250)
+	params.MinBlockCommitDurationMs = &commitWait
+	updateParams, err := json.Marshal(consensustypes.ExecuteMsg{UpdateParams: &consensustypes.UpdateParamsMsg{Params: params}})
+	require.NoError(t, err)
+	root, err := chain.SudoKeeper.GetRootAddr(ctx)
+	require.NoError(t, err)
+	_, err = wasmkeeper.NewDefaultPermissionKeeper(chain.WasmKeeper).Execute(ctx, consensusAddr, root, updateParams, nil)
+	require.NoError(t, err)
+
 	creator := sdk.AccAddress(make([]byte, 20))
 	burner, err := os.ReadFile("../x/wasm/testdata/burner.wasm")
 	require.NoError(t, err)
@@ -80,6 +103,8 @@ func TestWasmStartupWarmsMissingModulesAndRestoresPins(t *testing.T) {
 		return found
 	}
 	damaged := []byte("partial module")
+	require.NoError(t, os.WriteFile(modulePath(upgradeChecksum), damaged, 0o600))
+	require.NoError(t, os.Remove(modulePath(consensusChecksum)))
 	require.NoError(t, os.WriteFile(modulePath(unrecoverableChecksum), damaged, 0o600))
 	require.NoError(t, os.Remove(filepath.Join(home, "data", "wasm", "state", "wasm", hex.EncodeToString(unrecoverableChecksum)+".wasm")))
 	require.NoError(t, os.WriteFile(modulePath(pinnedChecksum), damaged, 0o600))
@@ -90,6 +115,14 @@ func TestWasmStartupWarmsMissingModulesAndRestoresPins(t *testing.T) {
 	t.Cleanup(func() { prometheus.DefaultRegisterer = prevRegisterer })
 	options["telemetry.enabled"] = true
 	restarted := app.NewNibiruApp(log.NewNopLogger(), db, nil, true, options)
+	require.Equal(t, uint64(7), restarted.Info(abci.RequestInfo{}).AppVersion)
+	wait, set := restarted.ConsensusKeeper.CommitWait()
+	require.True(t, set)
+	require.Equal(t, 250*time.Millisecond, wait)
+	artifact, err := os.ReadFile(modulePath(upgradeChecksum))
+	require.NoError(t, err)
+	require.Equal(t, damaged, artifact, "constructor must read committed state without loading Wasm")
+	require.Empty(t, modulePath(consensusChecksum))
 	readCacheMetric := func(name, cache string) float64 {
 		t.Helper()
 		metrics, err := registry.Gather()
@@ -117,13 +150,17 @@ func TestWasmStartupWarmsMissingModulesAndRestoresPins(t *testing.T) {
 	require.ErrorIs(t, restarted.WarmWasmCache(canceled, home), context.Canceled)
 	require.Empty(t, modulePath(checksum))
 	require.NoError(t, restarted.WarmWasmCache(context.Background(), home))
+	require.NotEmpty(t, modulePath(consensusChecksum))
+	artifact, err = os.ReadFile(modulePath(upgradeChecksum))
+	require.NoError(t, err)
+	require.NotEqual(t, damaged, artifact)
 	require.NotEmpty(t, modulePath(checksum))
 	require.Empty(t, modulePath(unrecoverableChecksum))
 	repaired, err := os.ReadFile(modulePath(pinnedChecksum))
 	require.NoError(t, err)
 	require.NotEqual(t, damaged, repaired)
 	require.Equal(t, commit, restarted.LastCommitID())
-	require.Equal(t, float64(1), readCacheMetric(elements, "pinned"))
+	require.Equal(t, float64(2), readCacheMetric(elements, "pinned"))
 	beforeMisses, beforeHits := readCacheMetric(misses, ""), readCacheMetric(hits, "fs")
 	queryCtx := restarted.NewUncachedContext(true, cmtproto.Header{Height: commit.Version, Time: now})
 	require.True(t, restarted.WasmKeeper.IsPinnedCode(queryCtx, pinnedID))
@@ -142,4 +179,10 @@ func TestWasmStartupWarmsMissingModulesAndRestoresPins(t *testing.T) {
 	contents, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Equal(t, damaged, contents)
+	response, err = restarted.WasmKeeper.QuerySmart(queryCtx, address, []byte(`{"verifier":{}}`))
+	require.NoError(t, err)
+	require.JSONEq(t, fmt.Sprintf(`{"verifier":%q}`, creator.String()), string(response))
+	contents, err = os.ReadFile(path)
+	require.NoError(t, err)
+	require.NotEqual(t, damaged, contents, "first real query must repair the lazy cache hit")
 }

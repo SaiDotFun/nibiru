@@ -1,7 +1,7 @@
 use std::fs;
 use std::hash::Hash;
 use std::io;
-use std::panic::catch_unwind;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
@@ -165,13 +165,20 @@ impl FileSystemCache {
         let file_path = module_file(&self.modules_path, checksum);
 
         let engine = make_runtime_engine(memory_limit);
-        let result = if self.unchecked_modules {
-            unsafe {
-                Module::deserialize_from_file_unchecked(&engine, &file_path)
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            if self.unchecked_modules {
+                unsafe {
+                    Module::deserialize_from_file_unchecked(&engine, &file_path)
+                }
+            } else {
+                unsafe { Module::deserialize_from_file(&engine, &file_path) }
             }
-        } else {
-            unsafe { Module::deserialize_from_file(&engine, &file_path) }
-        };
+        }))
+        .unwrap_or_else(|_| {
+            Err(DeserializeError::CorruptedBinary(
+                "panic loading cached module".to_owned(),
+            ))
+        });
         match result {
             Ok(module) => {
                 let module_size = module_size(&file_path)?;
@@ -181,23 +188,32 @@ impl FileSystemCache {
                     size_estimate: module_size + engine_size_estimate(),
                 }))
             }
-            Err(DeserializeError::Io(err)) => match err.kind() {
-                io::ErrorKind::NotFound => Ok(None),
-                _ => Err(VmError::cache_err(format!(
-                    "Error opening module file: {err}"
-                ))),
-            },
+            Err(DeserializeError::Io(err))
+                if err.kind() == io::ErrorKind::NotFound =>
+            {
+                Ok(None)
+            }
+            Err(DeserializeError::Io(err))
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidData
+                ) =>
+            {
+                remove_module_file(&self.modules_path, checksum)?;
+                Ok(None)
+            }
+            Err(DeserializeError::Io(err)) => Err(VmError::cache_err(format!(
+                "Error opening module file: {err}"
+            ))),
             Err(
                 DeserializeError::CorruptedBinary(_)
                 | DeserializeError::Incompatible(_)
+                | DeserializeError::Generic(_)
                 | DeserializeError::InvalidByteLength { .. },
-            ) => match fs::remove_file(&file_path) {
-                Ok(()) => Ok(None),
-                Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
-                Err(_) => Err(VmError::cache_err(
-                    "Error deleting invalid module from disk",
-                )),
-            },
+            ) => {
+                remove_module_file(&self.modules_path, checksum)?;
+                Ok(None)
+            }
             Err(err) => Err(VmError::cache_err(format!(
                 "Error deserializing module: {err}"
             ))),

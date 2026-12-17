@@ -1,11 +1,8 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"encoding/hex"
-	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"time"
@@ -88,7 +85,17 @@ func (app *NibiruApp) prepareWasmCache(ctx context.Context, dataDir string, heig
 	if err != nil {
 		logger.Error("could not read pinned IBC Wasm codes", "error", err)
 	}
-	var codes []wasmvm.Checksum
+	// Prioritize the contracts whose committed state supplies startup metadata,
+	// even when their code isn't marked as pinned on-chain.
+	startupIDs := make(map[uint64]struct{}, 2)
+	for _, contractAddr := range []func(sdk.Context) (sdk.AccAddress, bool){app.UpgradeKeeper.ContractAddr, app.ConsensusKeeper.ContractAddr} {
+		if addr, found := contractAddr(sdkCtx); found {
+			if info := app.WasmKeeper.GetContractInfo(sdkCtx, addr); info != nil {
+				startupIDs[info.CodeID] = struct{}{}
+			}
+		}
+	}
+	var codes, startupCodes []wasmvm.Checksum
 	app.WasmKeeper.IterateCodeInfos(sdkCtx, func(id uint64, info wasmtypes.CodeInfo) bool {
 		if ctx.Err() != nil {
 			return true
@@ -97,6 +104,9 @@ func (app *NibiruApp) prepareWasmCache(ctx context.Context, dataDir string, heig
 			pinned = append(pinned, info.CodeHash)
 		} else {
 			codes = append(codes, info.CodeHash)
+		}
+		if _, startup := startupIDs[id]; startup {
+			startupCodes = append(startupCodes, info.CodeHash)
 		}
 		return false
 	})
@@ -118,28 +128,17 @@ func (app *NibiruApp) prepareWasmCache(ctx context.Context, dataDir string, heig
 		return err
 	}
 
-	// Compile in a sibling directory on the same filesystem. Even older FFI
-	// libraries can then publish complete artifacts with an atomic rename.
-	tmp, err := os.MkdirTemp(dataDir, ".warmup-")
+	// Keep a separate reader for cache work after the pinned VM is published.
+	reader, err := wasmvm.NewVM(dataDir, "", wasmVmContractMemoryLimit, false, 0)
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(tmp)
-	compiler, err := wasmvm.NewVM(tmp, "", wasmVmContractMemoryLimit, false, 0)
+	defer reader.Cleanup()
+	compiler, err := reader.NewModuleCache(ctx)
 	if err != nil {
 		return err
 	}
-	defer compiler.Cleanup()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	cacheDir, err := discoverWasmCacheDir(compiler, tmp)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Join(dataDir, cacheDir), 0o755); err != nil {
-		return err
-	}
+	defer compiler.Close()
 
 	seen := make(map[string]struct{})
 	var failed int
@@ -153,17 +152,30 @@ func (app *NibiruApp) prepareWasmCache(ctx context.Context, dataDir string, heig
 				continue
 			}
 			seen[key] = struct{}{}
-			name := hex.EncodeToString(checksum) + ".module"
-			path := filepath.Join(dataDir, cacheDir, name)
 			fill := func() error {
-				return compileWasmArtifact(ctx, vm, compiler, checksum, filepath.Join(tmp, cacheDir, name), path)
+				return compiler.Compile(ctx, checksum)
 			}
-			if err := warmWasmArtifact(ctx, vm, checksum, path, pin, fill); err != nil {
+			if err := warmWasmArtifact(ctx, vm, checksum, compiler.Path(checksum), pin, fill); err != nil {
 				failed++
 				logger.Error("could not warm Wasm module", "checksum", hex.EncodeToString(checksum), "pin", pin, "error", err)
 			}
 			if len(seen)%20 == 0 {
 				logger.Info("Wasm module cache warmup progress", "checked", len(seen), "failed", failed)
+			}
+		}
+	}
+	visit(vm, startupCodes, true)
+	pinSet := make(map[string]struct{}, len(pinned))
+	for _, checksum := range pinned {
+		pinSet[string(checksum)] = struct{}{}
+	}
+	for _, checksum := range startupCodes {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if _, keep := pinSet[string(checksum)]; !keep {
+			if err := vm.Unpin(checksum); err != nil {
+				logger.Error("could not release temporary startup Wasm pin", "checksum", hex.EncodeToString(checksum), "error", err)
 			}
 		}
 	}
@@ -178,74 +190,9 @@ func (app *NibiruApp) prepareWasmCache(ctx context.Context, dataDir string, heig
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if len(codes) != 0 {
-		// The pinned VM now belongs to startup and may become live at any
-		// point. Use a different handle for potentially blocking cache reads.
-		reader, err := wasmvm.NewVM(dataDir, "", wasmVmContractMemoryLimit, false, 0)
-		if err != nil {
-			return err
-		}
-		defer reader.Cleanup()
-		visit(reader, codes, false)
-	}
+	visit(reader, codes, false)
 	logger.Info("Wasm module cache warmup finished", "checked", len(seen), "failed", failed)
 	return ctx.Err()
-}
-
-// An empty module in the private directory reveals the linked VM's compiler
-// and target cache path without duplicating its versioning and hashing in Go.
-func discoverWasmCacheDir(compiler *wasmvm.VM, tmp string) (string, error) {
-	checksum, err := compiler.StoreCodeUnchecked([]byte("\x00asm\x01\x00\x00\x00"))
-	if err != nil {
-		return "", err
-	}
-	name := hex.EncodeToString(checksum) + ".module"
-	var dir string
-	err = filepath.WalkDir(filepath.Join(tmp, "cache", "modules"), func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if !entry.IsDir() && entry.Name() == name {
-			dir = filepath.Dir(path)
-			return fs.SkipAll
-		}
-		return nil
-	})
-	if err != nil {
-		return "", err
-	}
-	if dir == "" {
-		return "", fmt.Errorf("could not find the Wasm compiler's cache directory")
-	}
-	if err := compiler.RemoveCode(checksum); err != nil {
-		return "", err
-	}
-	return filepath.Rel(tmp, dir)
-}
-
-func compileWasmArtifact(ctx context.Context, vm, compiler *wasmvm.VM, checksum wasmvm.Checksum, staged, destination string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	wasm, err := vm.GetCode(checksum)
-	if err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	stored, err := compiler.StoreCodeUnchecked(wasm)
-	if err != nil {
-		return err
-	}
-	defer compiler.RemoveCode(stored)
-	if !bytes.Equal(stored, checksum) {
-		return fmt.Errorf("Wasm checksum changed during compilation")
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return os.Rename(staged, destination)
 }
 
 func warmWasmArtifact(ctx context.Context, vm *wasmvm.VM, checksum wasmvm.Checksum, path string, pin bool, fill func() error) error {
