@@ -18,22 +18,25 @@ of a subscribe request:
 client frame
   -> ws_proxy.go        rule check, limits
   -> ws_broker.go       addSubscription
-  -> ws_utils.go        getSubscriptionParam builds the subscription key:
-                        the query string, or the whole params object
+  -> ws_utils.go        getSubscriptionParam builds the key from the query
+                        string or the named params with BFT defaults applied
   -> ws_upstream_cosmos.go  subscribeOn rebuilds the params from the key
   -> node
 ```
 
-Clients that send the same key share one subscription to the node.
+Clients that send the same key share one subscription to the node. The
+proxy forwards the node's acknowledgment under each client's request ID.
+It queues events that arrive before the acknowledgment.
 
 **Tests.** `make test` runs the suite and `make test-race` adds the race
 detector. `make compat` starts the proxy in front of a node and checks that
 each endpoint answers as the node does.
 
-**CI and releases.** Workflow `.github/workflows/cosmoguard.yml` runs only
-when this directory changes. A push to `main` publishes image
-`ghcr.io/saidotfun/cosmoguard:main`. Tag `lib/cosmoguard/vX.Y.Z` publishes
-`:X.Y.Z` and moves `:latest`:
+**CI and releases.** Pull requests and pushes to `main` run workflow
+`.github/workflows/cosmoguard.yml` when this directory or the workflow
+changes. A push to `main` publishes image `ghcr.io/saidotfun/cosmoguard:main`.
+A tag `lib/cosmoguard/vX.Y.Z` on `main` publishes `:X.Y.Z` and moves
+`:latest` for stable releases. Tag a commit on `main` to release it.
 
 ```bash
 git tag lib/cosmoguard/v6.2.0 && git push origin lib/cosmoguard/v6.2.0
