@@ -42,11 +42,12 @@ class TraceGateTest(unittest.TestCase):
                 verify_library("other build", library)
 
     def test_emits_distinct_totals_for_each_view(self):
-        sample = {"raw": dict(total_ns=15, entry_ns={"execute": 15}),
+        sample = {"endblock_ns": 30, "raw": dict(total_ns=15, entry_ns={"execute": 15}),
                   "host": dict(total_ns=22, entry_ns={"execute": 22})}
         rows = list(records({"go": [sample]}, {}, {"go": "mapped"}, {"execute"}))
         self.assertEqual({r["metric"]: r["median"] for r in rows}, {
             "vm_wall_ms": 0.000015, "vm_execute_wall_ms": 0.000015,
             "host_wall_ms": 0.000022, "host_execute_wall_ms": 0.000022,
+            "endblock_wall_ms": 0.000030, "outside_vm_ms": 0.000008,
         })
         self.assertTrue(all(r["lib_sha256"] == "mapped" for r in rows))

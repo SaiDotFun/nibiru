@@ -117,6 +117,14 @@ def collect(go_command, rust_command, go_env, libraries, gate, sequence):
 
 
 def records(runs, shared, mapped, entries):
+    def record(arm, view, metric, values, provenance):
+        return dict(
+            shared, variant=arm, view=view, metric=metric, n=len(values), samples=values,
+            min=min(values), median=statistics.median(values), max=max(values),
+            load1=os.getloadavg()[0], at=datetime.datetime.now(datetime.UTC).isoformat(),
+            **provenance,
+        )
+
     for arm, samples in runs.items():
         lib_sha256 = mapped[arm] if arm in mapped else mapped["go"]
         for view, prefix in (("raw", "vm"), ("host", "host")):
@@ -129,12 +137,15 @@ def records(runs, shared, mapped, entries):
             for entry in sorted(entries):
                 metrics[f"{prefix}_{entry}_wall_ms"] = [sample["entry_ns"][entry] / 1e6 for sample in spans]
             for metric, values in metrics.items():
-                yield dict(
-                    shared, variant=arm, view=view, metric=metric, n=len(values), samples=values,
-                    lib_sha256=lib_sha256, min=min(values), median=statistics.median(values),
-                    max=max(values), load1=os.getloadavg()[0],
-                    at=datetime.datetime.now(datetime.UTC).isoformat(),
-                )
+                yield record(arm, view, metric, values, {"lib_sha256": lib_sha256})
+        if arm in mapped:
+            endblocks = [sample["endblock_ns"] for sample in samples]
+            outside = [wall - sample["host"]["total_ns"] for wall, sample in zip(endblocks, samples)]
+            if any(value < 0 for value in outside):
+                raise ValueError(f"host-complete VM spans exceed EndBlock wall time in {arm}")
+            for metric, values in (("endblock_wall_ms", endblocks), ("outside_vm_ms", outside)):
+                yield record(arm, "endblock", metric, [n / 1e6 for n in values],
+                             {"lib_sha256": lib_sha256})
 
 
 def main():

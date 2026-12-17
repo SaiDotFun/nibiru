@@ -40,12 +40,13 @@ func TestWasmReplayW1(t *testing.T) {
 			workload := saiSweepWorkloads[0]
 			sample := replayW1Sample(t, artifacts, timer.Wrap)
 			*timer = wasmbench.Timer{}
-			_, hashes := measureSaiSweep(t, sample, workload)
+			measurement, hashes := measureSaiSweep(t, sample, workload)
 			sample.close()
 			printReplayJSON(t, "REPLAY_SAMPLE", struct {
 				*wasmbench.Timer
-				Hashes map[string]string `json:"hashes"`
-			}{timer, replayHashes(hashes)})
+				Hashes     map[string]string `json:"hashes"`
+				EndBlockNS int64             `json:"endblock_ns"`
+			}{timer, replayHashes(hashes), measurement.wall.Nanoseconds()})
 		}
 		require.NoError(t, input.Err())
 		return
