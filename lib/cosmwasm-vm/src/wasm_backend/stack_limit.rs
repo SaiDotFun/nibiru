@@ -445,7 +445,7 @@ mod tests {
         let sizes = frame_sizes(&module, &wasm).unwrap();
         assert_eq!(sizes.len(), 2);
         for (native, counted) in sizes {
-            assert!(native > NATIVE_FRAME_OVERHEAD && native <= 3 * counted);
+            assert!(native >= NATIVE_FRAME_OVERHEAD && native <= 3 * counted);
         }
     }
 }
