@@ -50,10 +50,9 @@ type Node struct {
 	service.BaseService
 
 	// config
-	config           *cfg.Config
-	genesisDoc       *types.GenesisDoc   // initial validator set
-	privValidator    types.PrivValidator // local node's validator key
-	stopRemoteSigner func() error
+	config        *cfg.Config
+	genesisDoc    *types.GenesisDoc   // initial validator set
+	privValidator types.PrivValidator // local node's validator key
 
 	// network
 	transport   *p2p.MultiplexTransport
@@ -89,7 +88,6 @@ type Node struct {
 	prometheusSrv         *http.Server
 	pprofSrv              *http.Server
 	rpcMetrics            *rpcmetrics.Recorder
-	validatorGuard        func(chainID string) error
 }
 
 // Option sets a parameter for the node.
@@ -308,7 +306,7 @@ func NewNodeWithContext(ctx context.Context,
 	metricsProvider MetricsProvider,
 	logger log.Logger,
 	options ...Option,
-) (_ *Node, nodeErr error) {
+) (*Node, error) {
 	blockStore, stateDB, err := initDBs(config, dbProvider)
 	if err != nil {
 		return nil, err
@@ -348,20 +346,12 @@ func NewNodeWithContext(ctx context.Context,
 
 	// If an address is provided, listen on the socket for a connection from an
 	// external signing process.
-	var stopRemoteSigner func() error
 	if config.PrivValidatorListenAddr != "" {
 		// FIXME: we should start services inside OnStart
-		privValidator, stopRemoteSigner, err = createAndStartPrivValidatorSocketClient(config.PrivValidatorListenAddr, genDoc.ChainID, logger)
+		privValidator, err = createAndStartPrivValidatorSocketClient(config.PrivValidatorListenAddr, genDoc.ChainID, logger)
 		if err != nil {
 			return nil, fmt.Errorf("error with private validator socket client: %w", err)
 		}
-		defer func() {
-			if nodeErr != nil {
-				if stopErr := stopRemoteSigner(); stopErr != nil {
-					logger.Error("Error closing remote signer listener", "err", stopErr)
-				}
-			}
-		}()
 	}
 
 	pubKey, err := privValidator.GetPubKey()
@@ -502,10 +492,9 @@ func NewNodeWithContext(ctx context.Context,
 	addrBook.AddPrivateIDs(splitAndTrimEmpty(config.P2P.PrivatePeerIDs, ",", " "))
 
 	node := &Node{
-		config:           config,
-		genesisDoc:       genDoc,
-		privValidator:    privValidator,
-		stopRemoteSigner: stopRemoteSigner,
+		config:        config,
+		genesisDoc:    genDoc,
+		privValidator: privValidator,
 
 		transport: transport,
 		sw:        sw,
@@ -543,14 +532,6 @@ func NewNodeWithContext(ctx context.Context,
 
 // OnStart starts the Node. It implements service.Service.
 func (n *Node) OnStart() (startErr error) {
-	if err := n.guardValidator(); err != nil {
-		n.OnStop()
-		if stopErr := n.proxyApp.Stop(); stopErr != nil {
-			n.Logger.Error("Error closing ABCI connections", "err", stopErr)
-		}
-		return err
-	}
-
 	searchState, searchFirst, err := n.prepareEventSearch()
 	if err != nil {
 		n.Logger.Error("Event search unavailable", "err", err)
@@ -676,11 +657,7 @@ func (n *Node) OnStop() {
 		}
 	}
 
-	if n.stopRemoteSigner != nil {
-		if err := n.stopRemoteSigner(); err != nil {
-			n.Logger.Error("Error closing remote signer listener", "err", err)
-		}
-	} else if pvsc, ok := n.privValidator.(service.Service); ok {
+	if pvsc, ok := n.privValidator.(service.Service); ok {
 		if err := pvsc.Stop(); err != nil {
 			n.Logger.Error("Error closing private validator", "err", err)
 		}

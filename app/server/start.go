@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"runtime/pprof"
 	"syscall"
 	"time"
@@ -120,20 +121,33 @@ which accepts a path for the resulting pprof file.
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			serverCtx := sdkserver.GetServerContextFromCmd(cmd)
+			vm, vmErr := wasmvm.LibwasmvmBuildInfo()
+			serverCtx.Logger.Info("libwasmvm build", "version", vm.Version, "compiler", vm.Compiler,
+				"compiler_version", vm.CompilerVersion, "target", vm.Target, "metadata_error", vmErr)
+
+			skipCheck, _ := cmd.Flags().GetBool(node.SkipMainnetBuildCheckFlag)
+			if skipCheck {
+				serverCtx.Logger.Info("skipping mainnet build check for non-validating operation")
+			} else {
+				buildErr := node.MainnetPlatformError(runtime.GOOS, runtime.GOARCH)
+				if buildErr == nil {
+					buildErr = wasmCompilerError(mainnetWasmCompiler, vm, vmErr)
+				}
+				chainID := serverCtx.Viper.GetString(flags.FlagChainID)
+				if err := node.CheckMainnetBuild(serverCtx.Config.GenesisFile(), chainID, buildErr); err != nil {
+					return err
+				}
+			}
+
 			clientCtx, err := client.GetClientQueryContext(cmd)
 			if err != nil {
 				return err
 			}
-
-			vm, vmErr := wasmvm.LibwasmvmBuildInfo()
-			serverCtx.Logger.Info("libwasmvm build", "version", vm.Version, "compiler", vm.Compiler,
-				"compiler_version", vm.CompilerVersion, "target", vm.Target, "metadata_error", vmErr)
-			buildGuard := validatorBuildGuard(serverCtx.Logger, nodePlatform, vm, vmErr)
 			withTM, _ := cmd.Flags().GetBool(WithTendermint)
 			if !withTM {
 				serverCtx.Logger.Info("starting ABCI without Tendermint")
 				return wrapCPUProfile(serverCtx, func() error {
-					return startStandAlone(serverCtx, opts, buildGuard(cmttypes.NibiruMainnetChainID))
+					return startStandAlone(serverCtx, opts)
 				})
 			}
 
@@ -151,7 +165,7 @@ which accepts a path for the resulting pprof file.
 			serverCtx.Logger.Info("starting ABCI with Tendermint")
 
 			// amino is needed here for backwards compatibility of REST routes
-			err = startInProcess(serverCtx, clientCtx, opts, buildGuard)
+			err = startInProcess(serverCtx, clientCtx, opts)
 			errCode, ok := err.(sdkserver.ErrorCode)
 			if !ok {
 				return err
@@ -222,7 +236,7 @@ which accepts a path for the resulting pprof file.
 	return cmd
 }
 
-func startStandAlone(ctx *sdkserver.Context, opts StartOptions, mainnetValidatorErr error) error {
+func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
 	addr := ctx.Viper.GetString(Address)
 	transport := ctx.Viper.GetString(Transport)
 	home := ctx.Viper.GetString(flags.FlagHome)
@@ -273,10 +287,7 @@ func startStandAlone(ctx *sdkserver.Context, opts StartOptions, mainnetValidator
 
 	ctx.Logger.Info("standalone ABCI app: gRPC, REST, and EVM JSON-RPC servers are not started")
 
-	svr, err := abciserver.NewServer(addr, transport, standaloneValidatorApp{
-		Application:         app.ABCIServer(),
-		mainnetValidatorErr: mainnetValidatorErr,
-	})
+	svr, err := abciserver.NewServer(addr, transport, app.ABCIServer())
 	if err != nil {
 		return fmt.Errorf("error creating listener: %v", err)
 	}
@@ -299,7 +310,7 @@ func startStandAlone(ctx *sdkserver.Context, opts StartOptions, mainnetValidator
 }
 
 // legacyAminoCdc is used for the legacy REST API
-func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts StartOptions, buildGuard func(string) error) (err error) {
+func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts StartOptions) (err error) {
 	cfg := ctx.Config
 	home := cfg.RootDir
 	logger := ctx.Logger
@@ -376,7 +387,6 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 			ctx.Logger.With("server", "node"),
 			node.WithRPCMetrics(recorder),
 			node.WithCommitObserver(blocks.observe),
-			node.WithValidatorGuard(buildGuard),
 		)
 		if err != nil {
 			logger.Error("failed init node", "error", err.Error())
