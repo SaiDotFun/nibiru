@@ -22,16 +22,10 @@ import (
 	wasmtypes "github.com/NibiruChain/nibiru/v2/x/wasm/types"
 )
 
-// TestSaiConditionalSweep runs the actual Pulse registry and Perp through
-// Nibiru's EndBlocker. Use -short for a two-replay smoke test, or the
-// following command for 100 replays from each scenario's starting state.
-//
-// SAI_SWEEP_ARTIFACTS=/absolute/path/to/artifacts go test ./x/wasm/keeper -run '^TestSaiConditionalSweep$' -count=1 -v
-func TestSaiConditionalSweep(t *testing.T) {
-	dir := os.Getenv("SAI_SWEEP_ARTIFACTS")
-	if dir == "" {
-		t.Skip("set SAI_SWEEP_ARTIFACTS to the directory containing the Sai Wasm build")
-	}
+// runSaiConditionalSweep checks the event and state semantics of the original
+// conditional-sweep Perp build through Nibiru's EndBlocker.
+func runSaiConditionalSweep(t *testing.T, dir string) {
+	t.Helper()
 	chain, ctx := testapp.NewNibiruTestAppAndContext()
 	owner := sdk.MustAccAddressFromBech32(testutil.ADDR_SUDO_ROOT)
 	trader := sdk.MustAccAddressFromBech32(testutil.ADDR_GUARD_CREAM)
