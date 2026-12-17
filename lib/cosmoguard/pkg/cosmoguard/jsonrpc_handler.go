@@ -1086,7 +1086,7 @@ func (h *JsonRpcHandler) fetchSingle(r *http.Request, next func(http.ResponseWri
 	if err == nil {
 		res, _, perr = ParseJsonRpcMessage(b)
 	}
-	if cooldownEnabled && (timedOut || upstreamTimedOut(r, out.StatusCode) || (perr == nil && res != nil && jsonRPCTimedOut(res.Error))) {
+	if cooldownEnabled && (timedOut || upstreamTimedOut(r, out.StatusCode) || (perr == nil && res != nil && jsonRPCTimedOut(method, res.Error))) {
 		out.CooldownUntil = h.storeSingleCooldown(hash, cache.TimeoutCooldown)
 		return out, nil
 	}
@@ -1512,10 +1512,13 @@ RequestsLoop:
 			// Correlate by id (Set) — per JSON-RPC 2.0 batch responses
 			// match by id, not position; notifications get none.
 			responses.Set(pendingRequests, upstreamResponses)
-			for _, item := range responses {
-				if item.Cache != nil && item.Cache.TimeoutCooldown > 0 && item.Response != nil && jsonRPCTimedOut(item.Response.Error) {
-					w.Header().Set("Cache-Control", "no-store")
-					h.storeSingleCooldown(item.CacheKey, item.Cache.TimeoutCooldown)
+			if upstreamStatus == http.StatusOK {
+				for _, item := range responses {
+					if item.Cache != nil && item.Cache.TimeoutCooldown > 0 && item.Response != nil &&
+						jsonRPCExecutionTimedOut(item.Request.Method, item.Response.Error) {
+						w.Header().Set("Cache-Control", "no-store")
+						h.storeSingleCooldown(item.CacheKey, item.Cache.TimeoutCooldown)
+					}
 				}
 			}
 			if err = responses.storeInCache(h.cache, nowOrDefault(h.now).UTC(), h.cacheConfig, upstreamStatus, upstreamHeaders, r.Header.Get("Origin") != "", func(ruleTag, method string) {

@@ -47,25 +47,38 @@ func (c *RuleCache) cacheJSONRPCResponse(res *JsonRpcMsg, status int) bool {
 		c.cacheJSONRPCMessage(res)
 }
 
-func jsonRPCTimedOut(err *JsonRpcError) bool {
+func jsonRPCTimedOut(method string, err *JsonRpcError) bool {
+	// Geth emits this error for an entire batch, including calls it never ran.
+	return jsonRPCExecutionTimedOut(method, err) ||
+		(err != nil && err.Code == -32002 && err.Message == "request timed out")
+}
+
+func jsonRPCExecutionTimedOut(method string, err *JsonRpcError) bool {
 	if err == nil {
 		return false
 	}
 	switch err.Code {
-	case -32002:
-		return err.Message == "request timed out"
+	case -32603:
+		// BFT's RPCInternalError puts the tx_search error text in data.
+		return method == "tx_search" && err.Message == "Internal error" && err.Data == "context deadline exceeded"
 	case -32000:
+		switch err.Message {
+		case "context deadline exceeded", "rpc error: code = DeadlineExceeded desc = context deadline exceeded":
+			return true
+		case "rpc error: code = DeadlineExceeded desc = execution timeout", "rpc error: code = Internal desc = execution timeout":
+			switch method {
+			case "debug_traceCall", "debug_traceTransaction", "debug_traceBlockByNumber", "debug_traceBlockByHash":
+				return true
+			}
+		}
 		if duration, ok := strings.CutPrefix(err.Message, "execution aborted (timeout = "); ok {
 			if duration, ok = strings.CutSuffix(duration, ")"); ok {
 				_, err := time.ParseDuration(duration)
 				return err == nil
 			}
 		}
-		return err.Message == "context deadline exceeded" ||
-			err.Message == "rpc error: code = DeadlineExceeded desc = context deadline exceeded"
-	default:
-		return false
 	}
+	return false
 }
 
 type upstreamTimeoutKey struct{}

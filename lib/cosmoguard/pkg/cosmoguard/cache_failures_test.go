@@ -380,7 +380,7 @@ func TestBatchItemTimeoutStartsCooldown(t *testing.T) {
 			for _, req := range batch {
 				if req.Params.([]any)[1] == "0x10" {
 					timedOut.Add(1)
-					replies = append(replies, ErrorResponse(req, -32002, "request timed out", nil))
+					replies = append(replies, ErrorResponse(req, -32000, "rpc error: code = DeadlineExceeded desc = context deadline exceeded", nil))
 				} else {
 					siblings.Add(1)
 					replies = append(replies, WithResult(req, "upstream success"))
@@ -401,7 +401,7 @@ func TestBatchItemTimeoutStartsCooldown(t *testing.T) {
 	}
 	first := send("0x11")
 	require.Equal(t, http.StatusOK, first.Code)
-	require.Contains(t, first.Body.String(), "request timed out")
+	require.Contains(t, first.Body.String(), "context deadline exceeded")
 	require.Contains(t, first.Body.String(), "upstream success")
 
 	second := send("0x12")
@@ -491,5 +491,98 @@ func TestRetryPoolBodyDeadlineStartsCooldown(t *testing.T) {
 	require.Equal(t, int32(1), hits.Load())
 	for _, node := range p.pool.Upstreams() {
 		require.Zero(t, node.inFlight.Load())
+	}
+}
+
+func TestNodeTimeoutFixtures(t *testing.T) {
+	for _, tc := range []struct {
+		name, method, errorJSON string
+		cooldown                bool
+	}{
+		{"BFT search deadline", "tx_search", `{"code":-32603,"message":"Internal error","data":"context deadline exceeded"}`, true},
+		{"BFT other internal error", "tx_search", `{"code":-32603,"message":"Internal error","data":"query capacity exhausted"}`, false},
+		{"BFT deadline on another method", "status", `{"code":-32603,"message":"Internal error","data":"context deadline exceeded"}`, false},
+		{"EVM tracing internal status", "debug_traceCall", `{"code":-32000,"message":"rpc error: code = Internal desc = execution timeout"}`, true},
+		{"EVM tracing deadline status", "debug_traceCall", `{"code":-32000,"message":"rpc error: code = DeadlineExceeded desc = execution timeout"}`, true},
+		{"EVM tracing text on another method", "eth_call", `{"code":-32000,"message":"rpc error: code = Internal desc = execution timeout"}`, false},
+		{"measured execution deadline", "eth_call", `{"code":-32000,"message":"rpc error: code = DeadlineExceeded desc = context deadline exceeded"}`, true},
+		{"measured query capacity", "eth_call", `{"code":-32000,"message":"query capacity exhausted"}`, false},
+		{"measured missing header", "eth_call", `{"code":-32000,"message":"header not found"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wire := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"error":%s}`, tc.errorJSON)
+			msg, _, err := ParseJsonRpcMessage([]byte(wire))
+			require.NoError(t, err)
+			for _, class := range []string{deterministicCacheError, nodeConfigCacheError} {
+				rule := &RuleCache{Enable: true, CacheErrorClass: class}
+				require.False(t, rule.cacheJSONRPCMessage(msg), class)
+			}
+			rule := &RuleCache{Enable: true, TimeoutCooldown: time.Minute, CacheErrorClass: deterministicCacheError}
+			h, p, hits := newFailureProxy(t, rule, &CacheGlobalConfig{}, nil, func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprint(w, wire)
+			})
+			rpcRule := &JsonRpcRule{Action: RuleActionAllow, Methods: []string{tc.method}, Cache: rule}
+			require.NoError(t, rpcRule.Compile())
+			h.SetRules([]*JsonRpcRule{rpcRule}, RuleActionDeny)
+			body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":%q}`, tc.method)
+			for range 2 {
+				rec := httptest.NewRecorder()
+				p.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)))
+				if tc.cooldown {
+					require.Equal(t, http.StatusGatewayTimeout, rec.Code)
+					require.NotEmpty(t, rec.Header().Get("Retry-After"))
+				} else {
+					require.Equal(t, http.StatusOK, rec.Code)
+					require.Empty(t, rec.Header().Get("Retry-After"))
+				}
+			}
+			if tc.cooldown {
+				require.Equal(t, int32(1), hits.Load())
+			} else {
+				require.Equal(t, int32(2), hits.Load())
+			}
+		})
+	}
+}
+
+func TestBatchWideTimeoutDoesNotStartItemCooldown(t *testing.T) {
+	for _, tc := range []struct {
+		name, message string
+		status, code  int
+	}{
+		{"Geth batch deadline", "request timed out", http.StatusOK, -32002},
+		{"transport deadline", "context deadline exceeded", http.StatusGatewayTimeout, -32000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, p, hits := newFailureProxy(t, &RuleCache{Enable: true, TimeoutCooldown: time.Minute}, &CacheGlobalConfig{}, nil,
+				func(w http.ResponseWriter, r *http.Request) {
+					body, err := io.ReadAll(r.Body)
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					single, _, err := ParseJsonRpcRequest(body)
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					if single == nil {
+						w.WriteHeader(tc.status)
+						fmt.Fprintf(w, `[{"jsonrpc":"2.0","id":1,"error":{"code":%d,"message":%q}},{"jsonrpc":"2.0","id":2,"error":{"code":%d,"message":%q}}]`, tc.code, tc.message, tc.code, tc.message)
+						return
+					}
+					fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%v,"result":"healthy sibling"}`, single.ID)
+				})
+			body := `[{"jsonrpc":"2.0","id":1,"method":"eth_call","params":[{},"0x11"]},{"jsonrpc":"2.0","id":2,"method":"eth_call","params":[{},"0x10"]}]`
+			batch := httptest.NewRecorder()
+			p.ServeHTTP(batch, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)))
+			require.Equal(t, http.StatusOK, batch.Code)
+			require.Contains(t, batch.Body.String(), tc.message)
+
+			sibling := sendCacheFailureRequest(p, "jsonrpc", 3)
+			require.Equal(t, http.StatusOK, sibling.Code)
+			require.Contains(t, sibling.Body.String(), "healthy sibling")
+			require.Equal(t, int32(2), hits.Load())
+		})
 	}
 }
