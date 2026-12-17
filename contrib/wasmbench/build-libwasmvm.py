@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Build a local Linux libwasmvm and its E8 provenance manifest."""
+"""Build a Linux libwasmvm for compiler benchmarking or profiling."""
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -86,11 +87,76 @@ def cargo_source_dirs(repo, manifest, target, env):
     return directories
 
 
+def stage_sources(repo, stage, jit_ranges):
+    for source in SOURCE_DIRS:
+        shutil.copytree(repo / source, stage / source,
+                        ignore=shutil.ignore_patterns("target", ".git"))
+    if not jit_ranges:
+        return
+
+    engine = stage / "lib/wasmer/lib/compiler/src/engine"
+
+    def patch(path, replacements):
+        source = path.read_text()
+        for before, after in replacements:
+            if source.count(before) != 1:
+                raise ValueError(f"could not locate Wasmer JIT hook in {path.name}: {before!r}")
+            source = source.replace(before, after)
+        path.write_text(source)
+
+    patch(engine / "inner.rs", [
+        (".allocate(\n                    function_bodies", ".allocate(\n                    functions_len,\n                    function_bodies"),
+    ])
+    patch(engine / "code_memory.rs", [
+        ("    mmap: Mmap,", "    jit_ranges: Option<JitRanges>,\n    mmap: Mmap,"),
+        ("            mmap: Mmap::new(),", "            jit_ranges: None,\n            mmap: Mmap::new(),"),
+        ("        functions: &'memory", "        function_count: usize,\n        functions: &'memory"),
+        ("        Ok((\n            function_result,", "        self.jit_ranges = JitRanges::register(&function_result, function_count)\n"
+         "            .map_err(|err| format!(\"write E3 JIT ranges: {err}\"))?;\n"
+         "        Ok((\n            function_result,"),
+    ])
+    with (engine / "code_memory.rs").open("a") as stream:
+        stream.write('\ninclude!("wbb_jit_ranges.rs");\n')
+    shutil.copyfile(Path(__file__).with_name("wasmer-jit-ranges.rs"), engine / "wbb_jit_ranges.rs")
+
+
+def build_profile(repo, output, arch, args):
+    target = f"{arch}-unknown-linux-gnu"
+    target_dir = output / "target"
+    command = [
+        "cargo", "+1.95.0", "build", "--locked", "--release", "--target", target,
+        "--target-dir", str(target_dir), "--jobs", str(args.jobs or 4),
+    ]
+    if args.cranelift:
+        command.extend(["--features", "cosmwasm-vm/cranelift"])
+    env = os.environ | {
+        "CC": "clang",
+        "CXX": "clang++",
+        "CARGO_PROFILE_RELEASE_DEBUG": "line-tables-only",
+        "CARGO_ENCODED_RUSTFLAGS": RUSTFLAGS,
+    }
+    output.mkdir(parents=True, exist_ok=True)
+    # Cargo releases its own lock before we copy the binary.
+    with (output / ".build.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with TemporaryDirectory(prefix="source-", dir=output) as scratch:
+            stage = Path(scratch)
+            stage_sources(repo, stage, args.jit_ranges)
+            subprocess.run(command, cwd=stage / VM_CRATE, env=env, check=True)
+        built = target_dir / target / "release/libwasmvm.so"
+        library = output / f"libwasmvm.{arch}.so"
+        digest = sha256(built)
+        atomic_write(library, lambda staging: shutil.copy2(built, staging))
+    print(digest, library)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="directory outside the checkout for the shared library")
     parser.add_argument("--cranelift", action="store_true", help="select Cranelift instead of Singlepass")
     parser.add_argument("--source-commit", help="source commit of a source copy without Git metadata")
+    parser.add_argument("--jit-ranges", action="store_true", help="build the E3 profiling library with JIT ranges")
+    parser.add_argument("--jobs", type=int, choices=range(1, 5), help="build the E3 profiling library with this job limit")
     args = parser.parse_args()
     arch = platform.machine()
     if platform.system() != "Linux" or arch not in ("x86_64", "aarch64"):
@@ -101,6 +167,12 @@ def main():
         output = output_directory(args.output, repo)
     except ValueError as err:
         parser.error(str(err))
+    if args.jit_ranges or args.jobs is not None:
+        if args.source_commit:
+            parser.error("--source-commit applies only to compiler benchmark builds")
+        build_profile(repo, output, arch, args)
+        return
+
     manifest = repo / VM_CRATE / "Cargo.toml"
     if (repo / ".git").exists():
         source_commit = subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD"], text=True).strip()

@@ -53,7 +53,8 @@ include = [
     "GoError",
     "ErrnoValue",
 ]
-exclude = []
+# The benchmark resolves this private export at runtime.
+exclude = ["e2_replay_store"]
 # prefix = "CAPI_"
 item_types = []
 renaming_overrides_prefixing = false

@@ -1,0 +1,24 @@
+[package]
+name = "knob-contract"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+cosmwasm-std = "=1.5.11"
+cw-storage-plus = "=1.2.0"
+serde = { version = "1", features = ["derive"] }
+
+[features]
+key-only = ["cosmwasm-std/cosmwasm_1_4"]
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+overflow-checks = true
