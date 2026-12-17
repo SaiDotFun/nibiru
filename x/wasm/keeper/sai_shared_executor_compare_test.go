@@ -47,9 +47,9 @@ var saiSweepWorkloads = []saiSweepWorkload{
 }
 
 type saiSweepFixture struct {
-	ctx                 sdk.Context
-	perp, vault, trader sdk.AccAddress
-	want                []string
+	ctx                                        sdk.Context
+	perp, vault, trader, oracle, pulse, minter sdk.AccAddress
+	want                                       []string
 }
 
 func saiSweepArtifactDir(t *testing.T) string {
@@ -70,7 +70,7 @@ func setupSaiSweep(t *testing.T, chain *app.NibiruApp, ctx sdk.Context, artifact
 	ctx = ctx.WithBlockTime(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
 	owner := sdk.MustAccAddressFromBech32(testutil.ADDR_SUDO_ROOT)
 	trader := sdk.MustAccAddressFromBech32(testutil.ADDR_GUARD_CREAM)
-	oracle, perp, pulse, vault := deploySweepContracts(t, chain, ctx, owner, artifacts, scenario.markets, false)
+	oracle, perp, pulse, vault, minter := deploySweepContracts(t, chain, ctx, owner, artifacts, scenario.markets, false)
 	exec := func(addr sdk.AccAddress, msg string) {
 		executePulseArtifact(t, chain, ctx, owner, addr, json.RawMessage(msg))
 	}
@@ -130,7 +130,7 @@ func setupSaiSweep(t *testing.T, chain *app.NibiruApp, ctx sdk.Context, artifact
 		advance(1001)
 		price(105)
 	}
-	return saiSweepFixture{ctx: ctx, perp: perp, vault: vault, trader: trader, want: want}
+	return saiSweepFixture{ctx: ctx, perp: perp, vault: vault, trader: trader, oracle: oracle, pulse: pulse, minter: minter, want: want}
 }
 
 // One order per market, then allocate by largest remainder.

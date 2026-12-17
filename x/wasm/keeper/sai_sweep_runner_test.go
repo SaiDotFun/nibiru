@@ -14,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"github.com/NibiruChain/nibiru/v2/x/wasm/keeper/wasmbench"
 )
@@ -37,15 +38,24 @@ func sweepStores(t *testing.T) []string {
 }
 
 func measureSaiSweep(t *testing.T, sample saiSweepSample, workload saiSweepWorkload) (saiSweepMeasurement, saiSweepHashes) {
+	return measureSaiSweepWith(t, sample, workload, func(run func()) time.Duration {
+		start := time.Now()
+		run()
+		return time.Since(start)
+	})
+}
+
+func measureSaiSweepWith(t *testing.T, sample saiSweepSample, workload saiSweepWorkload, measure func(func()) time.Duration) (saiSweepMeasurement, saiSweepHashes) {
 	t.Helper()
 	chain, fixture := sample.chain, sample.fixture
 	meter := &sweepGasMeter{GasMeter: sdk.NewInfiniteGasMeter()}
 	fixture.ctx = fixture.ctx.WithGasMeter(meter)
 	var before, after syscall.Rusage
 	require.NoError(t, syscall.Getrusage(syscall.RUSAGE_SELF, &before))
-	start := time.Now()
-	events := chain.EndBlocker(fixture.ctx, sdk.RequestEndBlock{Height: fixture.ctx.BlockHeight()}).Events
-	wall := time.Since(start)
+	var events []abci.Event
+	wall := measure(func() {
+		events = chain.EndBlocker(fixture.ctx, sdk.RequestEndBlock{Height: fixture.ctx.BlockHeight()}).Events
+	})
 	require.NoError(t, syscall.Getrusage(syscall.RUSAGE_SELF, &after))
 	cpu := time.Duration(after.Utime.Nano() + after.Stime.Nano() - before.Utime.Nano() - before.Stime.Nano())
 	gas := meter.GasConsumed()
@@ -58,7 +68,7 @@ func measureSaiSweep(t *testing.T, sample saiSweepSample, workload saiSweepWorkl
 	require.Len(t, meter.children, children)
 
 	// Include the legacy replay cache write in the commit phase.
-	start = time.Now()
+	start := time.Now()
 	if sample.flush != nil {
 		sample.flush()
 	}
@@ -90,7 +100,7 @@ func TestSaiSharedExecutorComparison(t *testing.T) {
 		warmups, n = 5, 30
 		var err error
 		metadata = baselineMetadata(t, artifacts)
-		output, err = os.Create(path)
+		output, err = os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
 		require.NoError(t, err)
 		defer func() { require.NoError(t, output.Close()) }()
 	}
