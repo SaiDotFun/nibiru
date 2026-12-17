@@ -1,4 +1,4 @@
-//go:build wasmbench && pebbledb
+//go:build wasmbench && pebbledb && cgo && !nolink_libwasmvm
 
 package keeper_test
 

@@ -1,4 +1,4 @@
-//go:build wasmbench
+//go:build wasmbench && cgo && !nolink_libwasmvm
 
 package wasmbench
 
