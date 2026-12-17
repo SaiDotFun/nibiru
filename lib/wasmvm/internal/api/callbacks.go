@@ -462,17 +462,29 @@ func cQueryExternal(ptr *C.querier_t, gasLimit cu64, usedGas *cu64, request C.U8
 	querier := *(*Querier)(unsafe.Pointer(ptr))
 	req := copyU8Slice(request)
 
-	gasBefore := querier.GasConsumed()
-	res := wvm.RustQuery(querier, req, uint64(gasLimit))
-	gasAfter := querier.GasConsumed()
-	*usedGas = (cu64)(gasAfter - gasBefore)
-
-	// serialize the response
-	bz, err := json.Marshal(res)
+	bz, gas, err := queryExternal(querier, req, uint64(gasLimit))
+	*usedGas = cu64(gas)
 	if err != nil {
 		*errOut = newUnmanagedVector([]byte(err.Error()))
 		return C.GoError_CannotSerialize
 	}
 	*result = newUnmanagedVector(bz)
 	return C.GoError_None
+}
+
+func queryExternal(querier wvm.Querier, req []byte, limit uint64) (response []byte, gas uint64, err error) {
+	if finish := observeExternalQuery(querier, len(req)); finish != nil {
+		defer func() {
+			size := len(response)
+			if err != nil {
+				size = len(err.Error())
+			}
+			finish(size)
+		}()
+	}
+	gasBefore := querier.GasConsumed()
+	res := wvm.RustQuery(querier, req, limit)
+	gas = querier.GasConsumed() - gasBefore
+	response, err = json.Marshal(res)
+	return response, gas, err
 }

@@ -31,27 +31,28 @@ func RunSamples[T any](variants []string, warmups, n int, sample func(variant st
 
 // Record holds measurements for one metric in one variant.
 type Record struct {
-	Schema     string            `json:"schema"`
-	Experiment string            `json:"experiment"`
-	Lane       string            `json:"lane"`
-	Workload   string            `json:"workload"`
-	Variant    string            `json:"variant"`
-	Metric     string            `json:"metric"`
-	Unit       string            `json:"unit"`
-	N          int               `json:"n"`
-	Min        float64           `json:"min"`
-	Median     float64           `json:"median"`
-	Max        float64           `json:"max"`
-	Samples    []float64         `json:"samples"`
-	Machine    string            `json:"machine"`
-	Arch       string            `json:"arch"`
-	Governor   string            `json:"governor"`
-	Load1      float64           `json:"load1"`
-	Commits    map[string]string `json:"commits"`
-	Artifacts  map[string]string `json:"artifacts"`
-	LibSHA256  string            `json:"lib_sha256"`
-	Command    string            `json:"command"`
-	At         time.Time         `json:"at"`
+	Schema      string            `json:"schema"`
+	Experiment  string            `json:"experiment"`
+	Lane        string            `json:"lane"`
+	Workload    string            `json:"workload"`
+	Variant     string            `json:"variant"`
+	Metric      string            `json:"metric"`
+	Unit        string            `json:"unit"`
+	N           int               `json:"n"`
+	Min         float64           `json:"min"`
+	Median      float64           `json:"median"`
+	Max         float64           `json:"max"`
+	Samples     []float64         `json:"samples"`
+	Machine     string            `json:"machine"`
+	Arch        string            `json:"arch"`
+	Governor    string            `json:"governor"`
+	Load1       float64           `json:"load1"`
+	Provisional bool              `json:"provisional,omitempty"`
+	Commits     map[string]string `json:"commits"`
+	Artifacts   map[string]string `json:"artifacts"`
+	LibSHA256   string            `json:"lib_sha256"`
+	Command     string            `json:"command"`
+	At          time.Time         `json:"at"`
 }
 
 // WriteRecord summarizes samples and writes one JSONL record. Raw samples
