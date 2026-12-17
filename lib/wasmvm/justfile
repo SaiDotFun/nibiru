@@ -266,9 +266,15 @@ docker-image-cross:
 
 # Build static musl release artifacts.
 [positional-arguments]
-artifact-static *cargo_args:
+artifact-static compiler="singlepass":
   #!/usr/bin/env bash
   set -euo pipefail
+  cargo_args=()
+  case "$1" in
+    singlepass) ;;
+    cranelift) cargo_args=(--features cranelift) ;;
+    *) echo "expected singlepass or cranelift" >&2; exit 2 ;;
+  esac
   user_id="$(id -u)"
   user_group="$(id -g)"
   repo_root="$(git rev-parse --show-toplevel)"
@@ -278,26 +284,44 @@ artifact-static *cargo_args:
   docker run --rm -u "${user_id}:${user_group}" \
     -v "${repo_root}":/code \
     -w /code/lib/wasmvm/libwasmvm \
-    cosmwasm/go-ext-builder:0019-alpine /opt/build_muslc.sh "$@"
-  cp libwasmvm/artifacts/libwasmvm_muslc.a internal/api
-  cp libwasmvm/artifacts/libwasmvm_muslc.aarch64.a internal/api
-  just update-bindings
+    cosmwasm/go-ext-builder:0019-alpine /opt/build_muslc.sh "${cargo_args[@]}"
+  if [[ "$1" == cranelift ]]; then
+    mkdir -p build/cranelift-artifacts
+    cp libwasmvm/artifacts/libwasmvm_muslc.a build/cranelift-artifacts/libwasmvm_muslc-cranelift.x86_64.a
+    cp libwasmvm/artifacts/libwasmvm_muslc.aarch64.a build/cranelift-artifacts/libwasmvm_muslc-cranelift.aarch64.a
+  else
+    cp libwasmvm/artifacts/libwasmvm_muslc.a internal/api
+    cp libwasmvm/artifacts/libwasmvm_muslc.aarch64.a internal/api
+    just update-bindings
+  fi
 
 # Build Linux shared release artifacts.
 [positional-arguments]
-artifact-linux *cargo_args:
+artifact-linux compiler="singlepass":
   #!/usr/bin/env bash
   set -euo pipefail
+  cargo_args=()
+  case "$1" in
+    singlepass) ;;
+    cranelift) cargo_args=(--features cranelift) ;;
+    *) echo "expected singlepass or cranelift" >&2; exit 2 ;;
+  esac
   repo_root="$(git rev-parse --show-toplevel)"
   rm -rf libwasmvm/target/x86_64-unknown-linux-gnu/release
   rm -rf libwasmvm/target/aarch64-unknown-linux-gnu/release
   docker run --rm -u "$(id -u):$(id -g)" \
     -v "${repo_root}":/code \
     -w /code/lib/wasmvm/libwasmvm \
-    cosmwasm/go-ext-builder:0019-debian build_linux.sh "$@"
-  cp libwasmvm/artifacts/libwasmvm.x86_64.so internal/api
-  cp libwasmvm/artifacts/libwasmvm.aarch64.so internal/api
-  just update-bindings
+    cosmwasm/go-ext-builder:0019-debian build_linux.sh "${cargo_args[@]}"
+  if [[ "$1" == cranelift ]]; then
+    mkdir -p build/cranelift-artifacts
+    cp libwasmvm/artifacts/libwasmvm.x86_64.so build/cranelift-artifacts/libwasmvm-cranelift.x86_64.so
+    cp libwasmvm/artifacts/libwasmvm.aarch64.so build/cranelift-artifacts/libwasmvm-cranelift.aarch64.so
+  else
+    cp libwasmvm/artifacts/libwasmvm.x86_64.so internal/api
+    cp libwasmvm/artifacts/libwasmvm.aarch64.so internal/api
+    just update-bindings
+  fi
 
 # Build Darwin shared and static release artifacts.
 artifact-darwin:
