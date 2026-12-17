@@ -82,14 +82,19 @@ make release-build-windows
 
 ### Compiler Cache and Rollback
 
-Singlepass stores compiled modules under `cache/modules/v16-wasmer24/` in
-each VM data directory. Cranelift uses `cache/modules/v16-wasmer24-cranelift/`.
+Singlepass stores compiled modules under `cache/modules/v17-wasmer24/` in
+each VM data directory. Cranelift uses `cache/modules/v17-wasmer24-cranelift/`.
 Both rebuild missing modules from the original bytecode in `state/wasm/`.
 
-If you ran a Cranelift build that predated this directory split, stop the node
-and move aside `cache/modules/v16-wasmer24/` in each Wasm VM data directory before
-starting a Singlepass build. The old directory may contain Cranelift modules.
-Keep `state/wasm/` so the VM can recompile them.
+Directories named `v16-*` hold modules from earlier builds, whose Singlepass
+returned a non-canonical NaN from `f64.promote_f32` and `f32.demote_f64`. This
+build does not read them.
+
+Before you roll back to a build that reads `v16`, stop the node and move aside
+`cache/modules/v16-wasmer24/` in each Wasm VM data directory. A Cranelift build
+that predated the directory split may have written Cranelift modules there, and
+a `v16` Singlepass build would load them. Keep `state/wasm/` so the VM can
+recompile.
 
 ### Go code
 
