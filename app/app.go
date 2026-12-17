@@ -509,8 +509,12 @@ func NewNibiruApp(
 
 	if loadLatest {
 		// Initialize pinned codes in wasmvm as they are not persisted there
-		if err := ibcwasmkeeper.InitializePinnedCodes(app.NewUncachedContext(true, cmtproto.Header{}), app.appCodec); err != nil {
+		ctx := app.NewUncachedContext(true, cmtproto.Header{})
+		if err := ibcwasmkeeper.InitializePinnedCodes(ctx, app.appCodec); err != nil {
 			cmtos.Exit(fmt.Sprintf("failed to initialize pinned codes %s", err))
+		}
+		if err := app.WasmKeeper.InitializePinnedCodes(ctx); err != nil {
+			cmtos.Exit(fmt.Sprintf("failed to initialize pinned contract codes %s", err))
 		}
 		app.warmXConsensusCommitWait()
 		app.RefreshCommittedCommitWait()

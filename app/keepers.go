@@ -263,7 +263,7 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 		}, ",")
 
 	// Create wasm VM outside keeper so it can be re-used in client keeper
-	wasmVM, err := wasmvm.NewVM(filepath.Join(wasmDir, "wasm"), supportedWasmVMFeatures, wasmVmContractMemoryLimit, wasmConfig.ContractDebugMode, wasmConfig.MemoryCacheSize)
+	wasmVM, err := wasmvm.NewVM(wasmDataDir(homePath), supportedWasmVMFeatures, wasmVmContractMemoryLimit, wasmConfig.ContractDebugMode, wasmConfig.MemoryCacheSize)
 	if err != nil {
 		panic(err)
 	}
