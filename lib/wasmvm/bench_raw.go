@@ -5,6 +5,7 @@ package wasmvm
 import (
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/NibiruChain/nibiru/v2/lib/wasmvm/internal/api"
 	"github.com/NibiruChain/nibiru/v2/lib/wasmvm/wvm"
@@ -35,6 +36,11 @@ func (vm BenchRawVM) raw(entry string, code Checksum, env wvm.Env, info *wvm.Mes
 		}
 	}
 
+	observer, timed := querier.(interface{ ObserveRawTime(time.Duration) })
+	var started time.Time
+	if timed {
+		started = time.Now()
+	}
 	var raw []byte
 	var gas wvm.GasReport
 	core := vm.VM
@@ -60,6 +66,9 @@ func (vm BenchRawVM) raw(entry string, code Checksum, env wvm.Env, info *wvm.Mes
 		panic("unexpected benchmark VM entry point " + entry)
 	}
 
+	if timed {
+		observer.ObserveRawTime(time.Since(started))
+	}
 	if err != nil {
 		querier.(benchObserver).ObserveRaw(raw, gas, 0, err)
 		return gas.UsedInternally, err

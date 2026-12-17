@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 
 use address::NibiApi;
 use anyhow::{bail, ensure, Context, Result};
-use cosmwasm_std::{Binary, ContractResult, SystemResult};
+use cosmwasm_std::{
+    Binary, ContractResult, Env, MessageInfo, Reply, Response, SystemResult,
+};
 use cosmwasm_vm::{
     call_execute_raw, call_instantiate_raw, call_migrate_raw, call_query_raw,
     call_reply_raw, call_sudo_raw, Backend, BackendError, BackendResult, Cache,
@@ -43,7 +45,34 @@ struct Call {
     wasm_internal_gas: u64,
     wasm_external_gas: u64,
     deserialize_gas: u64,
-    go_ns: u64,
+}
+
+struct HostInput {
+    env: Env,
+    info: Option<MessageInfo>,
+    reply: Option<Reply>,
+}
+
+impl HostInput {
+    fn decode(call: &Call) -> Result<Self> {
+        Ok(Self {
+            env: serde_json::from_slice(call.env.as_slice())?,
+            info: call
+                .info
+                .as_ref()
+                .map(|info| serde_json::from_slice(info.as_slice()))
+                .transpose()?,
+            reply: (call.entry == "reply")
+                .then(|| serde_json::from_slice(call.msg.as_slice()))
+                .transpose()?,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct CallTiming {
+    raw: Duration,
+    host: Duration,
 }
 
 #[derive(Deserialize)]
@@ -59,7 +88,8 @@ struct Run {
     cache: Rc<ReplayCache>,
     calls: Rc<Vec<Call>>,
     stores: RefCell<Vec<Option<MapStorage>>>,
-    times: RefCell<Vec<Duration>>,
+    times: RefCell<Vec<CallTiming>>,
+    inputs: Vec<HostInput>,
     mismatches: RefCell<Vec<String>>,
     mode: StorageMode,
 }
@@ -71,7 +101,8 @@ struct ReplayQuerier {
 }
 
 struct Outcome {
-    result: Result<Vec<u8>, cosmwasm_vm::VmError>,
+    result: Result<Vec<u8>, VmError>,
+    query_result: Option<ContractResult<Binary>>,
     internal: u64,
     external: u64,
 }
@@ -104,12 +135,22 @@ impl Run {
             print_debug: false,
         };
 
+        let input = &self.inputs[id];
         let started = Instant::now();
+        // Price typed encoding, then use the trace's exact wire bytes for the
+        // VM call. Rust and Go can differ in escaping and omitted null fields.
+        let encoded = (
+            serde_json::to_vec(&input.env)?,
+            input.info.as_ref().map(serde_json::to_vec).transpose()?,
+            input.reply.as_ref().map(serde_json::to_vec).transpose()?,
+        );
+        std::hint::black_box(&encoded);
+        let env = call.env.as_slice();
+        let info = call.info.as_ref().map(Binary::as_slice);
+        let msg = call.msg.as_slice();
+        let raw_started = Instant::now();
         let mut instance =
             self.cache.get_instance(&checksum, backend, config)?;
-        let env = call.env.as_slice();
-        let msg = call.msg.as_slice();
-        let info = call.info.as_ref().map(Binary::as_slice);
         let result = match call.entry.as_str() {
             "instantiate" => call_instantiate_raw(
                 &mut instance,
@@ -130,10 +171,26 @@ impl Run {
             other => bail!("unknown entry point {other}"),
         };
         let report = instance.create_gas_report();
-        let consumed =
-            instance.with_querier(|querier| Ok(*querier.next.borrow()))?;
-        drop(instance);
-        self.times.borrow_mut()[id] = started.elapsed();
+        let backend = instance.recycle().context("missing instance backend")?;
+        let raw = raw_started.elapsed();
+        let (query_result, response) = match (&result, call.entry.as_str()) {
+            (Ok(bytes), "query") => (Some(serde_json::from_slice(bytes)?), None),
+            (Ok(bytes), _) => {
+                let typed: ContractResult<Response<Value>> =
+                    serde_json::from_slice(bytes)?;
+                (None, Some(typed))
+            }
+            (Err(error), "query") => {
+                (Some(ContractResult::Err(error.to_string())), None)
+            }
+            (Err(_), _) => (None, None),
+        };
+        std::hint::black_box(&response);
+        self.times.borrow_mut()[id] = CallTiming {
+            raw,
+            host: started.elapsed(),
+        };
+        let consumed = *backend.querier.next.borrow();
         if consumed != call.queries.len() {
             self.mismatch(
                 id,
@@ -186,6 +243,7 @@ impl Run {
         }
         Ok(Outcome {
             result,
+            query_result,
             internal: report.used_internally,
             external: report.used_externally,
         })
@@ -233,17 +291,18 @@ impl ReplayQuerier {
                     .clone(),
             )?;
             let call = &self.run.calls[child];
-            let env: Value = serde_json::from_slice(call.env.as_slice())?;
             ensure!(
-                env.pointer("/contract/address") == Some(target)
+                target.as_str()
+                    == Some(
+                        self.run.inputs[child].env.contract.address.as_str()
+                    )
                     && call.msg == msg,
                 "smart query target or message differs from child {child}"
             );
             let outcome = self.run.call(child)?;
-            let result: ContractResult<Binary> = match &outcome.result {
-                Ok(bytes) => serde_json::from_slice(bytes)?,
-                Err(error) => ContractResult::Err(error.to_string()),
-            };
+            let result = outcome
+                .query_result
+                .context("child did not return a query result")?;
             // QuerySmart wraps VM errors in wasm/9, which QueryHandler redacts.
             let result = match result {
                 ContractResult::Err(_) => {
@@ -336,11 +395,18 @@ impl Timing {
     }
 }
 
+#[derive(Default, Serialize)]
+struct SweepTiming {
+    #[serde(flatten)]
+    raw: Timing,
+    host: Timing,
+}
+
 fn time_sweep(
     cache: Rc<ReplayCache>,
     calls: Rc<Vec<Call>>,
     mode: StorageMode,
-) -> Result<Timing> {
+) -> Result<SweepTiming> {
     let run = Rc::new(Run {
         cache,
         stores: RefCell::new(
@@ -358,7 +424,8 @@ fn time_sweep(
                 })
                 .collect(),
         ),
-        times: RefCell::new(vec![Duration::ZERO; calls.len()]),
+        times: RefCell::new(vec![CallTiming::default(); calls.len()]),
+        inputs: calls.iter().map(HostInput::decode).collect::<Result<_>>()?,
         mismatches: RefCell::default(),
         calls: calls.clone(),
         mode,
@@ -372,8 +439,16 @@ fn time_sweep(
     let mut exclusive = run.times.borrow().clone();
     for call in calls.iter() {
         if let Some(parent) = call.parent {
-            exclusive[parent] =
-                exclusive[parent].saturating_sub(run.times.borrow()[call.id]);
+            let child = run.times.borrow()[call.id].host;
+            exclusive[parent].raw = exclusive[parent]
+                .raw
+                .checked_sub(child)
+                .context("child host span exceeds parent raw span")?;
+            exclusive[parent].host =
+                exclusive[parent]
+                    .host
+                    .checked_sub(child)
+                    .context("child host span exceeds parent host span")?;
         }
         if run.stores.borrow()[call.id].is_some() {
             run.mismatch(call.id, "call was never reached");
@@ -389,9 +464,15 @@ fn time_sweep(
         mismatches.len()
     );
 
-    let mut output = Timing::default();
+    let mut output = SweepTiming::default();
     for call in calls.iter() {
-        output.add(&call.entry, exclusive[call.id].as_nanos().try_into()?);
+        let timing = exclusive[call.id];
+        output
+            .raw
+            .add(&call.entry, timing.raw.as_nanos().try_into()?);
+        output
+            .host
+            .add(&call.entry, timing.host.as_nanos().try_into()?);
     }
     Ok(output)
 }
@@ -489,25 +570,12 @@ fn run() -> Result<()> {
         return Ok(());
     }
 
-    let mut go = Timing::default();
-    let mut exclusive: Vec<_> = calls.iter().map(|call| call.go_ns).collect();
-    for call in calls.iter() {
-        if let Some(parent) = call.parent {
-            exclusive[parent] = exclusive[parent]
-                .checked_sub(call.go_ns)
-                .context("child exceeds parent Go wall time")?;
-        }
-    }
-    for call in calls.iter() {
-        go.add(&call.entry, exclusive[call.id]);
-    }
     let fair = time_sweep(cache.clone(), calls.clone(), StorageMode::Fair);
     let bare = time_sweep(cache, calls.clone(), StorageMode::Bare);
     println!(
         "{}",
         serde_json::json!({
             "calls": calls.len(),
-            "recorded_go": go,
             "rust_fair": fair?,
             "rust_bare": bare?,
         })

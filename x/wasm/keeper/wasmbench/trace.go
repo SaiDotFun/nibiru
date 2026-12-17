@@ -35,7 +35,6 @@ type traceCall struct {
 	InternalGas uint64        `json:"wasm_internal_gas"`
 	ExternalGas uint64        `json:"wasm_external_gas"`
 	Deserialize uint64        `json:"deserialize_gas"`
-	GoNS        uint64        `json:"go_ns"`
 	HostError   string        `json:"host_error,omitempty"`
 }
 
@@ -53,19 +52,41 @@ type CallIdentity struct {
 	Parent   *int   `json:"parent"`
 }
 
-// Timer records exclusive VM wall time for one serial Go sweep.
+type Timing struct {
+	TotalNS uint64            `json:"total_ns"`
+	EntryNS map[string]uint64 `json:"entry_ns"`
+}
+
+func (span *Timing) add(entry string, elapsed uint64) {
+	if span.EntryNS == nil {
+		span.EntryNS = make(map[string]uint64)
+	}
+	span.TotalNS += elapsed
+	span.EntryNS[entry] += elapsed
+}
+
+// Timer measures both boundaries during a sweep without the trace recorder.
 type Timer struct {
-	TotalNS  uint64            `json:"total_ns"`
-	EntryNS  map[string]uint64 `json:"entry_ns"`
-	Sequence []CallIdentity    `json:"sequence"`
+	Raw      Timing         `json:"raw"`
+	Host     Timing         `json:"host"`
+	Sequence []CallIdentity `json:"sequence"`
 	parent   *int
 	children *uint64
 }
 
+func (t *Timer) Wrap(engine wasmtypes.WasmEngine) wasmtypes.WasmEngine {
+	return WrapEngine(wasmvm.BenchRawVM{VM: engine.(*wasmvm.VM)}, t)
+}
+
+type timedQuerier struct {
+	wasmvm.Querier
+	raw time.Duration
+}
+
+func (*timedQuerier) ObserveRaw([]byte, wvm.GasReport, uint64, error) {}
+func (q *timedQuerier) ObserveRawTime(elapsed time.Duration)          { q.raw = elapsed }
+
 func (t *Timer) Before(call Call, callbacks Callbacks) (Callbacks, func(any, uint64, error)) {
-	if t.EntryNS == nil {
-		t.EntryNS = make(map[string]uint64)
-	}
 	id := len(t.Sequence)
 	t.Sequence = append(t.Sequence, CallIdentity{Entry: call.EntryPoint, Checksum: hex.EncodeToString(call.Checksum), Parent: t.parent})
 	parentID := t.parent
@@ -73,6 +94,8 @@ func (t *Timer) Before(call Call, callbacks Callbacks) (Callbacks, func(any, uin
 	var nested uint64
 	parent := t.children
 	t.children = &nested
+	querier := &timedQuerier{Querier: callbacks.Querier}
+	callbacks.Querier = querier
 	started := time.Now()
 	return callbacks, func(_ any, _ uint64, _ error) {
 		elapsed := uint64(time.Since(started))
@@ -81,8 +104,8 @@ func (t *Timer) Before(call Call, callbacks Callbacks) (Callbacks, func(any, uin
 		if parent != nil {
 			*parent += elapsed
 		}
-		t.TotalNS += elapsed - nested
-		t.EntryNS[call.EntryPoint] += elapsed - nested
+		t.Host.add(call.EntryPoint, elapsed-nested)
+		t.Raw.add(call.EntryPoint, uint64(querier.raw)-nested)
 	}
 }
 
@@ -148,9 +171,7 @@ func (t *Trace) Before(call Call, callbacks Callbacks) (Callbacks, func(any, uin
 
 	wrapped.call = row
 	t.active = row
-	started := time.Now()
 	return callbacks, func(_ any, _ uint64, err error) {
-		row.GoNS = uint64(time.Since(started))
 		t.active = parent
 		if err != nil {
 			row.HostError = err.Error()

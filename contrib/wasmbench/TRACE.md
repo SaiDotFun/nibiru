@@ -22,7 +22,6 @@ artifact is named `<sha256>.wasm`.
 | `host_error` | Error surfaced by the Go binding, when present. |
 | `wasm_internal_gas`, `wasm_external_gas` | Raw VM gas report before Go decodes the response. |
 | `deserialize_gas` | Additional Wasm gas Go charges for decoding the response. |
-| `go_ns` | Inclusive VM wall time inside the instrumented trace, in nanoseconds. |
 
 Each object in `queries` has a `request` containing the decoded request
 as JSON, a `response` with the Go `QuerierResult` envelope, the callback
@@ -38,5 +37,4 @@ gets its own copy of that snapshot. A write made before a smart query is
 visible in the child's snapshot only if Go exposed it through that query
 context. Later snapshots use the state visible in their own Go contexts.
 
-Trace wall time includes recorder work performed by nested calls and
-callbacks. Use the timed Go samples for host comparisons.
+The timed Go process runs without the trace recorder.

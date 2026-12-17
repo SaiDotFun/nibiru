@@ -87,6 +87,7 @@ def collect(go_command, rust_command, gate, sequence):
                         verify_sweep(sample, gate, sequence)
                     else:
                         sample = command_sample(rust, arm, "")
+                        sample = {"raw": sample, "host": sample["host"]}
                     if index >= 5:
                         measurements[arm].append(sample)
         finally:
@@ -135,14 +136,17 @@ def main():
                   command=command, correctness_hashes=gate["hashes"],
                   trace_sha256=gate["trace_sha256"])
     for arm, samples in runs.items():
-        metrics = {"vm_wall_ms": [sample["total_ns"] / 1e6 for sample in samples]}
-        entries = sorted(samples[0]["entry_ns"])
-        if any(sorted(sample["entry_ns"]) != entries for sample in samples):
-            raise RuntimeError(f"entry point set differs across {arm} samples")
-        for entry in entries:
-            metrics[f"vm_{entry}_wall_ms"] = [
-                sample["entry_ns"][entry] / 1e6 for sample in samples
-            ]
+        metrics = {}
+        for view, prefix in (("raw", "vm"), ("host", "host")):
+            spans = [sample[view] for sample in samples]
+            metrics[f"{prefix}_wall_ms"] = [span["total_ns"] / 1e6 for span in spans]
+            entries = sorted(spans[0]["entry_ns"])
+            if any(sorted(span["entry_ns"]) != entries for span in spans):
+                raise RuntimeError(f"entry point set differs across {arm} {view} samples")
+            for entry in entries:
+                metrics[f"{prefix}_{entry}_wall_ms"] = [
+                    span["entry_ns"][entry] / 1e6 for span in spans
+                ]
         for metric, values in metrics.items():
             print(json.dumps(dict(
                 shared, variant=arm, metric=metric, n=len(values), samples=values,

@@ -36,9 +36,7 @@ func TestWasmReplayW1(t *testing.T) {
 		for input.Scan() {
 			require.Equal(t, "go", input.Text())
 			workload := saiSweepWorkloads[0]
-			sample := replayW1Sample(t, artifacts, func(engine wasmtypes.WasmEngine) wasmtypes.WasmEngine {
-				return wasmbench.WrapEngine(engine, timer)
-			})
+			sample := replayW1Sample(t, artifacts, timer.Wrap)
 			*timer = wasmbench.Timer{}
 			_, hashes := measureSaiSweep(t, sample, workload)
 			sample.close()
