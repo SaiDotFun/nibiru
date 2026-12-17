@@ -3,15 +3,39 @@ use cosmwasm_std::testing::{mock_dependencies, mock_env, mock_info};
 use cosmwasm_std::{from_json, Storage};
 
 use crate::contract::{
-    execute, instantiate, query, ContractError, CHAIN_PARAMS,
+    execute as execute_contract, instantiate, query, ContractError, CHAIN_PARAMS,
 };
 use crate::msg::{
-    ExecuteMsg, InstantiateMsg, QueryMsg, RoleMembers, Sudoers, ZeroGasActors,
+    Action, ExecuteMsg, InstantiateMsg, QueryMsg, RoleMembers, Sudoers,
+    ZeroGasActors,
 };
-use crate::state::{SUDOERS, WASM_BLOCK_HOOKS_CONTRACT, ZERO_GAS_ACTORS};
+use crate::state::{
+    ADAPTER, SUDOERS, WASM_BLOCK_HOOKS_CONTRACT, ZERO_GAS_ACTORS,
+};
 
 fn addr(byte: u8, len: usize) -> String {
     bech32::encode("nibi", vec![byte; len].to_base32(), Variant::Bech32).unwrap()
+}
+
+fn adapter() -> String {
+    addr(99, 20)
+}
+
+fn execute(
+    deps: cosmwasm_std::DepsMut,
+    env: cosmwasm_std::Env,
+    original_signer: cosmwasm_std::MessageInfo,
+    action: Action,
+) -> Result<cosmwasm_std::Response, ContractError> {
+    execute_contract(
+        deps,
+        env,
+        mock_info(&adapter(), &original_signer.funds),
+        ExecuteMsg {
+            sender: original_signer.sender.to_string(),
+            action,
+        },
+    )
 }
 
 fn init(
@@ -26,6 +50,7 @@ fn init(
         mock_env(),
         mock_info("uploader", &[]),
         InstantiateMsg {
+            adapter: adapter(),
             sudoers: Sudoers { root, roles },
             zero_gas_actors: actors,
             wasm_block_hooks_contract: hook,
@@ -49,7 +74,7 @@ fn role_aliases_normalize_and_conflicting_edits_do_not_write() {
         deps.as_mut(),
         mock_env(),
         mock_info(&root, &[]),
-        ExecuteMsg::UpdateRoleMembers {
+        Action::UpdateRoleMembers {
             role: wasm_deployer.clone(),
             add: vec![
                 eth.clone(),
@@ -84,7 +109,7 @@ fn role_aliases_normalize_and_conflicting_edits_do_not_write() {
             deps.as_mut(),
             mock_env(),
             mock_info(&root, &[]),
-            ExecuteMsg::UpdateRoleMembers {
+            Action::UpdateRoleMembers {
                 role: wasm_deployer.clone(),
                 add: vec![uppercase.clone()],
                 remove: vec![eth.clone()],
@@ -99,7 +124,7 @@ fn role_aliases_normalize_and_conflicting_edits_do_not_write() {
             deps.as_mut(),
             mock_env(),
             mock_info(&member, &[]),
-            ExecuteMsg::UpdateRoleMembers {
+            Action::UpdateRoleMembers {
                 role: wasm_deployer.clone(),
                 add: vec![],
                 remove: vec![uppercase],
@@ -113,7 +138,7 @@ fn role_aliases_normalize_and_conflicting_edits_do_not_write() {
         deps.as_mut(),
         mock_env(),
         mock_info(&root, &[]),
-        ExecuteMsg::UpdateRoleMembers {
+        Action::UpdateRoleMembers {
             role: wasm_deployer,
             add: vec![],
             remove: vec![eth, cw],
@@ -134,14 +159,41 @@ fn root_rotation_and_hook_registry_keep_native_identity_rules() {
     let next_root = addr(2, 32);
     let uppercase_root = root.to_ascii_uppercase();
     let hook = addr(3, 32);
-    init(deps.as_mut(), uppercase_root, vec![], None, hook.clone()).unwrap();
+    init(
+        deps.as_mut(),
+        uppercase_root.clone(),
+        vec![],
+        None,
+        hook.clone(),
+    )
+    .unwrap();
+
+    let edit = Action::EditWasmBlockHooksContract {
+        contract: hook.clone(),
+    };
+    assert_eq!(
+        execute(
+            deps.as_mut(),
+            mock_env(),
+            mock_info(&root, &[]),
+            edit.clone()
+        ),
+        Err(ContractError::Unauthorized),
+    );
+    execute(
+        deps.as_mut(),
+        mock_env(),
+        mock_info(&uppercase_root, &[]),
+        edit,
+    )
+    .unwrap();
 
     assert_eq!(
         execute(
             deps.as_mut(),
             mock_env(),
             mock_info(&root, &[]),
-            ExecuteMsg::UpdateRoleMembers {
+            Action::UpdateRoleMembers {
                 role: CHAIN_PARAMS.to_string(),
                 add: vec![next_root.clone()],
                 remove: vec![],
@@ -154,12 +206,12 @@ fn root_rotation_and_hook_registry_keep_native_identity_rules() {
         deps.as_mut(),
         mock_env(),
         mock_info(&root, &[]),
-        ExecuteMsg::ChangeRoot {
+        Action::ChangeRoot {
             new_root: next_root.clone(),
         },
     )
     .unwrap();
-    let clear = ExecuteMsg::EditWasmBlockHooksContract {
+    let clear = Action::EditWasmBlockHooksContract {
         contract: String::new(),
     };
     assert_eq!(
@@ -176,7 +228,7 @@ fn root_rotation_and_hook_registry_keep_native_identity_rules() {
         deps.as_mut(),
         mock_env(),
         mock_info(&next_root, &[]),
-        ExecuteMsg::EditWasmBlockHooksContract { contract: root },
+        Action::EditWasmBlockHooksContract { contract: root },
     )
     .is_err());
     assert_eq!(
@@ -229,7 +281,7 @@ fn zero_gas_state_uses_exact_text_dedup_and_a_stable_raw_key() {
             deps.as_mut(),
             mock_env(),
             mock_info(&hook, &[]),
-            ExecuteMsg::EditZeroGasActors {
+            Action::EditZeroGasActors {
                 actors: actors.clone(),
             },
         )
@@ -240,7 +292,7 @@ fn zero_gas_state_uses_exact_text_dedup_and_a_stable_raw_key() {
         deps.as_mut(),
         mock_env(),
         mock_info(&editor, &[]),
-        ExecuteMsg::EditZeroGasActors { actors },
+        Action::EditZeroGasActors { actors },
     )
     .unwrap();
 
@@ -256,7 +308,7 @@ fn zero_gas_state_uses_exact_text_dedup_and_a_stable_raw_key() {
         deps.as_mut(),
         mock_env(),
         mock_info(&editor, &[]),
-        ExecuteMsg::EditZeroGasActors {
+        Action::EditZeroGasActors {
             actors: ZeroGasActors {
                 always_zero_gas_contracts: vec![hook],
                 ..ZeroGasActors::default()
@@ -286,4 +338,67 @@ fn genesis_validates_duplicate_roles_before_writing() {
         ContractError::DuplicateRole(CHAIN_PARAMS.into())
     );
     assert!(deps.storage.get(b"sudoers").is_none());
+}
+
+#[test]
+fn only_adapter_can_forward_and_forged_senders_do_not_write() {
+    let mut deps = mock_dependencies();
+    let root = addr(1, 20);
+    let stranger = addr(2, 20);
+    init(deps.as_mut(), root.clone(), vec![], None, String::new()).unwrap();
+    let envelope = ExecuteMsg {
+        sender: root.clone(),
+        action: Action::ChangeRoot {
+            new_root: stranger.clone(),
+        },
+    };
+    for untrusted in [&root, &stranger] {
+        assert_eq!(
+            execute_contract(
+                deps.as_mut(),
+                mock_env(),
+                mock_info(untrusted, &[]),
+                envelope.clone()
+            ),
+            Err(ContractError::Unauthorized),
+        );
+    }
+    assert_eq!(
+        execute_contract(
+            deps.as_mut(),
+            mock_env(),
+            mock_info(&adapter(), &[cosmwasm_std::coin(1, "unibi")]),
+            envelope,
+        ),
+        Err(ContractError::FundsNotAllowed),
+    );
+    assert_eq!(SUDOERS.load(deps.as_ref().storage).unwrap().root, root);
+    assert_eq!(ADAPTER.load(deps.as_ref().storage).unwrap(), adapter());
+}
+
+#[test]
+fn rejects_noncanonical_or_wrong_width_adapter() {
+    let mut deps = mock_dependencies();
+    for bad in [
+        adapter().to_ascii_uppercase(),
+        addr(99, 32),
+        "malformed".into(),
+    ] {
+        let result = instantiate(
+            deps.as_mut(),
+            mock_env(),
+            mock_info("uploader", &[]),
+            InstantiateMsg {
+                adapter: bad,
+                sudoers: Sudoers {
+                    root: addr(1, 20),
+                    roles: vec![],
+                },
+                zero_gas_actors: None,
+                wasm_block_hooks_contract: String::new(),
+            },
+        );
+        assert_eq!(result, Err(ContractError::InvalidAdapter));
+        assert!(deps.storage.get(b"adapter").is_none());
+    }
 }

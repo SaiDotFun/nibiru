@@ -9,10 +9,12 @@ use crate::address::{
     account_bytes, evm_bytes, normalize_member, validate_hook,
 };
 use crate::msg::{
-    ExecuteMsg, InstantiateMsg, QueryMsg, RoleMembers, Sudoers, SudoersResponse,
-    ZeroGasActors, ZeroGasActorsResponse,
+    Action, ExecuteMsg, InstantiateMsg, QueryMsg, RoleMembers, Sudoers,
+    SudoersResponse, ZeroGasActors, ZeroGasActorsResponse,
 };
-use crate::state::{SUDOERS, WASM_BLOCK_HOOKS_CONTRACT, ZERO_GAS_ACTORS};
+use crate::state::{
+    ADAPTER, SUDOERS, WASM_BLOCK_HOOKS_CONTRACT, ZERO_GAS_ACTORS,
+};
 
 pub const CHAIN_PARAMS: &str = "chain_params";
 
@@ -22,6 +24,8 @@ pub enum ContractError {
     Std(#[from] StdError),
     #[error("unauthorized")]
     Unauthorized,
+    #[error("adapter must be a canonical 20-byte Nibiru module address")]
+    InvalidAdapter,
     #[error("funds must be empty")]
     FundsNotAllowed,
     #[error("role must be nonempty without surrounding whitespace")]
@@ -40,6 +44,13 @@ pub fn instantiate(
     msg: InstantiateMsg,
 ) -> Result<Response, ContractError> {
     require_no_funds(&info)?;
+    let adapter_bytes = account_bytes(&msg.adapter)
+        .map_err(|_| ContractError::InvalidAdapter)?;
+    if adapter_bytes.len() != 20
+        || msg.adapter != msg.adapter.to_ascii_lowercase()
+    {
+        return Err(ContractError::InvalidAdapter);
+    }
     let mut state = msg.sudoers;
     account_bytes(&state.root)?;
     for entry in &mut state.roles {
@@ -58,6 +69,7 @@ pub fn instantiate(
     validate_actors(&actors)?;
     validate_hook(&msg.wasm_block_hooks_contract)?;
 
+    ADAPTER.save(deps.storage, &msg.adapter)?;
     SUDOERS.save(deps.storage, &state)?;
     ZERO_GAS_ACTORS.save(deps.storage, &actors)?;
     WASM_BLOCK_HOOKS_CONTRACT
@@ -73,25 +85,36 @@ pub fn execute(
     msg: ExecuteMsg,
 ) -> Result<Response, ContractError> {
     require_no_funds(&info)?;
+    // The app constructs a dedicated module account and forwards only after
+    // protobuf validation and verification of the message's GetSigners.
+    require(info.sender.as_str() == ADAPTER.load(deps.storage)?)?;
+    let sender_bytes = account_bytes(&msg.sender)?;
     let mut state = SUDOERS.load(deps.storage)?;
-    let sender = info.sender.as_str();
-    let action = match msg {
-        ExecuteMsg::ChangeRoot { new_root } => {
+    let action = match msg.action {
+        Action::ChangeRoot { new_root } => {
             account_bytes(&new_root)?;
             // The native ChangeRoot handler compares the decoded account bytes.
-            require(account_bytes(&state.root)? == account_bytes(sender)?)?;
+            require(account_bytes(&state.root)? == sender_bytes)?;
             state.root = new_root;
             SUDOERS.save(deps.storage, &state)?;
             "change_root"
         }
-        ExecuteMsg::UpdateRoleMembers { role, add, remove } => {
-            require(has_permission(&state, sender, ""))?;
+        Action::UpdateRoleMembers { role, add, remove } => {
+            require(has_permission(
+                &state,
+                &msg.sender.to_ascii_lowercase(),
+                "",
+            ))?;
             update_role_members(&mut state, role, &add, &remove)?;
             SUDOERS.save(deps.storage, &state)?;
             "update_role_members"
         }
-        ExecuteMsg::EditZeroGasActors { mut actors } => {
-            require(has_permission(&state, sender, CHAIN_PARAMS))?;
+        Action::EditZeroGasActors { mut actors } => {
+            require(has_permission(
+                &state,
+                &msg.sender.to_ascii_lowercase(),
+                CHAIN_PARAMS,
+            ))?;
             validate_actors(&actors)?;
             dedup(&mut actors.senders);
             dedup(&mut actors.contracts);
@@ -99,10 +122,9 @@ pub fn execute(
             ZERO_GAS_ACTORS.save(deps.storage, &actors)?;
             "edit_zero_gas_actors"
         }
-        ExecuteMsg::EditWasmBlockHooksContract { contract } => {
-            // The protobuf adapter must additionally compare the original message sender
-            // string against the stored root, as the native hook edit handler does.
-            require(account_bytes(&state.root)? == account_bytes(sender)?)?;
+        Action::EditWasmBlockHooksContract { contract } => {
+            // The native registry edit uses the original protobuf sender text.
+            require(msg.sender == state.root)?;
             validate_hook(&contract)?;
             WASM_BLOCK_HOOKS_CONTRACT.save(deps.storage, &contract)?;
             "edit_wasm_block_hooks_contract"

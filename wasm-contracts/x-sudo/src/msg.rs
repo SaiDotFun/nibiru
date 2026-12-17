@@ -27,6 +27,7 @@ pub struct ZeroGasActors {
 
 #[cw_serde]
 pub struct InstantiateMsg {
+    pub adapter: String,
     pub sudoers: Sudoers,
     pub zero_gas_actors: Option<ZeroGasActors>,
     #[serde(default)]
@@ -34,7 +35,15 @@ pub struct InstantiateMsg {
 }
 
 #[cw_serde]
-pub enum ExecuteMsg {
+pub struct ExecuteMsg {
+    /// The original signer string from a validated protobuf message.
+    /// Only the native adapter may submit this envelope.
+    pub sender: String,
+    pub action: Action,
+}
+
+#[cw_serde]
+pub enum Action {
     ChangeRoot {
         new_root: String,
     },
