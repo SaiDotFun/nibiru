@@ -21,10 +21,6 @@ const writeRequiredArtifacts = async (artifactsDir: string): Promise<void> => {
       "libwasmvm_muslc.aarch64.a",
       "libwasmvm.x86_64.so",
       "libwasmvm.aarch64.so",
-      "libwasmvm_muslc-cranelift.x86_64.a",
-      "libwasmvm_muslc-cranelift.aarch64.a",
-      "libwasmvm-cranelift.x86_64.so",
-      "libwasmvm-cranelift.aarch64.so",
       "libwasmvm.dylib",
       "libwasmvmstatic_darwin.a",
     ].map((fileName) => Bun.write(join(artifactsDir, fileName), fileName)),
@@ -59,12 +55,12 @@ describe("release tags", () => {
 });
 
 describe("release assets", () => {
-  test("requires every downloaded release artifact", async () => {
+  test("accepts a Singlepass-only release and requires every Singlepass artifact", async () => {
     const artifactsDir = await mkdtemp(join(tmpdir(), "libwasmvm-artifacts-"));
     try {
       await writeRequiredArtifacts(artifactsDir);
       await expect(validateExistingArtifacts(artifactsDir)).resolves.toBeUndefined();
-      await rm(join(artifactsDir, "libwasmvm_muslc-cranelift.aarch64.a"));
+      await rm(join(artifactsDir, "libwasmvm.dylib"));
       await expect(validateExistingArtifacts(artifactsDir)).rejects.toThrow(
         "Missing required artifact file",
       );
@@ -85,7 +81,7 @@ describe("publishing", () => {
 
     expect(plan.commands).toEqual([
       "test -d tmp-artifacts",
-      'gh release create lib/wasmvm/v1.12.0 tmp-artifacts/libwasmvm_muslc.x86_64.a tmp-artifacts/libwasmvm_muslc.aarch64.a tmp-artifacts/libwasmvm.x86_64.so tmp-artifacts/libwasmvm.aarch64.so tmp-artifacts/libwasmvm_muslc-cranelift.x86_64.a tmp-artifacts/libwasmvm_muslc-cranelift.aarch64.a tmp-artifacts/libwasmvm-cranelift.x86_64.so tmp-artifacts/libwasmvm-cranelift.aarch64.so tmp-artifacts/libwasmvm.dylib tmp-artifacts/libwasmvmstatic_darwin.a tmp-artifacts/checksums.txt --repo NibiruChain/nibiru --target abc123 --latest=false --title "lib/wasmvm/v1.12.0" --notes-file <release-body.md>',
+      'gh release create lib/wasmvm/v1.12.0 tmp-artifacts/libwasmvm_muslc.x86_64.a tmp-artifacts/libwasmvm_muslc.aarch64.a tmp-artifacts/libwasmvm.x86_64.so tmp-artifacts/libwasmvm.aarch64.so tmp-artifacts/libwasmvm.dylib tmp-artifacts/libwasmvmstatic_darwin.a tmp-artifacts/checksums.txt --repo NibiruChain/nibiru --target abc123 --latest=false --title "lib/wasmvm/v1.12.0" --notes-file <release-body.md>',
     ]);
     expect(plan.commands.join("\n")).not.toContain("git tag");
     expect(plan.commands.join("\n")).not.toContain("git push");
@@ -122,7 +118,7 @@ describe("publishing", () => {
       );
       expect(commands.find((command) => command.startsWith("gh release create"))).toContain("--target 'abc123' --latest=false");
       expect(await Bun.file(join(artifactsDir, "checksums.txt")).text()).toContain(
-        new Bun.CryptoHasher("sha256").update("libwasmvm-cranelift.aarch64.so").digest("hex") + "  libwasmvm-cranelift.aarch64.so",
+        new Bun.CryptoHasher("sha256").update("libwasmvm.dylib").digest("hex") + "  libwasmvm.dylib",
       );
       expect(commands.some((command) => command.startsWith("git tag"))).toBe(false);
       expect(commands.some((command) => command.startsWith("git push"))).toBe(false);

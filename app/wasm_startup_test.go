@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -103,26 +104,43 @@ func TestWasmStartupWarmsMissingModulesAndRestoresPins(t *testing.T) {
 		return found
 	}
 	damaged := []byte("partial module")
-	require.NoError(t, os.WriteFile(modulePath(upgradeChecksum), damaged, 0o600))
+	replaceArtifact := func(path string, contents []byte) {
+		t.Helper()
+		require.FileExists(t, path)
+		// Leave any existing file mapping backed by the intact inode.
+		replacement := path + ".truncated"
+		require.NoError(t, os.WriteFile(replacement, contents, 0o600))
+		require.NoError(t, os.Rename(replacement, path))
+	}
+	upgradePath := modulePath(upgradeChecksum)
+	upgradeFile, err := os.Open(upgradePath)
+	require.NoError(t, err)
+	truncated := make([]byte, 32)
+	_, readErr := io.ReadFull(upgradeFile, truncated)
+	require.NoError(t, upgradeFile.Close())
+	require.NoError(t, readErr)
+	replaceArtifact(upgradePath, truncated)
 	require.NoError(t, os.Remove(modulePath(consensusChecksum)))
-	require.NoError(t, os.WriteFile(modulePath(unrecoverableChecksum), damaged, 0o600))
+	replaceArtifact(modulePath(unrecoverableChecksum), damaged)
 	require.NoError(t, os.Remove(filepath.Join(home, "data", "wasm", "state", "wasm", hex.EncodeToString(unrecoverableChecksum)+".wasm")))
-	require.NoError(t, os.WriteFile(modulePath(pinnedChecksum), damaged, 0o600))
+	replaceArtifact(modulePath(pinnedChecksum), damaged)
 	require.NoError(t, os.Remove(modulePath(checksum)))
 	registry := prometheus.NewRegistry()
 	prevRegisterer := prometheus.DefaultRegisterer
 	prometheus.DefaultRegisterer = registry
 	t.Cleanup(func() { prometheus.DefaultRegisterer = prevRegisterer })
 	options["telemetry.enabled"] = true
+	started := time.Now()
 	restarted := app.NewNibiruApp(log.NewNopLogger(), db, nil, true, options)
+	t.Logf("constructor with damaged x/upgrade and missing x/consensus artifacts took %s", time.Since(started))
 	require.Equal(t, uint64(7), restarted.Info(abci.RequestInfo{}).AppVersion)
 	wait, set := restarted.ConsensusKeeper.CommitWait()
 	require.True(t, set)
 	require.Equal(t, 250*time.Millisecond, wait)
 	artifact, err := os.ReadFile(modulePath(upgradeChecksum))
 	require.NoError(t, err)
-	require.Equal(t, damaged, artifact, "constructor must read committed state without loading Wasm")
-	require.Empty(t, modulePath(consensusChecksum))
+	require.NotEqual(t, truncated, artifact, "constructor query must repair the x/upgrade artifact")
+	require.FileExists(t, modulePath(consensusChecksum), "constructor query must rebuild the x/consensus artifact")
 	readCacheMetric := func(name, cache string) float64 {
 		t.Helper()
 		metrics, err := registry.Gather()
@@ -150,10 +168,6 @@ func TestWasmStartupWarmsMissingModulesAndRestoresPins(t *testing.T) {
 	require.ErrorIs(t, restarted.WarmWasmCache(canceled, home), context.Canceled)
 	require.Empty(t, modulePath(checksum))
 	require.NoError(t, restarted.WarmWasmCache(context.Background(), home))
-	require.NotEmpty(t, modulePath(consensusChecksum))
-	artifact, err = os.ReadFile(modulePath(upgradeChecksum))
-	require.NoError(t, err)
-	require.NotEqual(t, damaged, artifact)
 	require.NotEmpty(t, modulePath(checksum))
 	require.Empty(t, modulePath(unrecoverableChecksum))
 	repaired, err := os.ReadFile(modulePath(pinnedChecksum))
@@ -174,7 +188,7 @@ func TestWasmStartupWarmsMissingModulesAndRestoresPins(t *testing.T) {
 	// An unpinned cache hit is a presence check. Leave validation to the
 	// first call that actually needs the artifact.
 	path := modulePath(checksum)
-	require.NoError(t, os.WriteFile(path, damaged, 0o600))
+	replaceArtifact(path, damaged)
 	require.NoError(t, restarted.WarmWasmCache(context.Background(), home))
 	contents, err := os.ReadFile(path)
 	require.NoError(t, err)
