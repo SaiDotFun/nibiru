@@ -1,5 +1,6 @@
 mod decimal;
 
+use bech32::{FromBase32, Variant};
 use cosmwasm_schema::{cw_serde, QueryResponses};
 use cosmwasm_std::{
     to_json_binary, Binary, Deps, DepsMut, Env, MessageInfo, Response, StdError,
@@ -8,6 +9,7 @@ use cosmwasm_std::{
 use cw_storage_plus::Item;
 use decimal::LegacyDec;
 
+const ADAPTER: Item<String> = Item::new("adapter");
 const STATE: Item<State> = Item::new("state");
 const DAY: &str = "day";
 
@@ -37,6 +39,12 @@ pub struct State {
 }
 
 #[cw_serde]
+pub struct InstantiateMsg {
+    pub adapter: String,
+    pub state: State,
+}
+
+#[cw_serde]
 pub struct ParamsUpdate {
     pub polynomial_factors: Option<Vec<String>>,
     pub inflation_distribution: Option<Distribution>,
@@ -46,7 +54,7 @@ pub struct ParamsUpdate {
 }
 
 #[cw_serde]
-pub enum SudoMsg {
+pub enum ExecuteMsg {
     EditParams(ParamsUpdate),
     ToggleInflation {
         enabled: bool,
@@ -250,11 +258,14 @@ pub struct CompletedEpoch {
 pub fn instantiate(
     deps: DepsMut,
     _: Env,
-    _: MessageInfo,
-    state: State,
+    info: MessageInfo,
+    msg: InstantiateMsg,
 ) -> StdResult<Response> {
-    state.params.validate()?;
-    STATE.save(deps.storage, &state)?;
+    reject_funds(&info)?;
+    validate_adapter(&msg.adapter)?;
+    msg.state.params.validate()?;
+    ADAPTER.save(deps.storage, &msg.adapter)?;
+    STATE.save(deps.storage, &msg.state)?;
     Ok(Response::new())
 }
 
@@ -275,19 +286,29 @@ pub fn query(deps: Deps, _: Env, msg: QueryMsg) -> StdResult<Binary> {
 // The host authenticates legacy param edits against x/sudo. After reading the
 // plan it invokes the existing native allocation, then reports its result.
 #[cfg_attr(not(feature = "library"), cosmwasm_std::entry_point)]
-pub fn sudo(deps: DepsMut, _: Env, msg: SudoMsg) -> StdResult<Response> {
+pub fn execute(
+    deps: DepsMut,
+    _: Env,
+    info: MessageInfo,
+    msg: ExecuteMsg,
+) -> StdResult<Response> {
+    reject_funds(&info)?;
+    // Only the native module adapter may perform these state transitions.
+    if info.sender.as_str() != ADAPTER.load(deps.storage)? {
+        return Err(StdError::generic_err("unauthorized mint adapter"));
+    }
     let mut state = STATE.load(deps.storage)?;
     let response = match msg {
-        SudoMsg::EditParams(change) => {
+        ExecuteMsg::EditParams(change) => {
             state.params.edit(change)?;
             Response::new()
         }
-        SudoMsg::ToggleInflation { enabled } => {
+        ExecuteMsg::ToggleInflation { enabled } => {
             state.params.inflation_enabled = enabled;
             state.params.has_inflation_started |= enabled;
             Response::new()
         }
-        SudoMsg::CompleteEpoch {
+        ExecuteMsg::CompleteEpoch {
             epoch_identifier,
             epoch_number,
             allocation_succeeded,
@@ -299,6 +320,27 @@ pub fn sudo(deps: DepsMut, _: Env, msg: SudoMsg) -> StdResult<Response> {
     };
     STATE.save(deps.storage, &state)?;
     Ok(response)
+}
+
+fn reject_funds(info: &MessageInfo) -> StdResult<()> {
+    if !info.funds.is_empty() {
+        return Err(StdError::generic_err("mint adapter does not accept funds"));
+    }
+    Ok(())
+}
+
+fn validate_adapter(adapter: &str) -> StdResult<()> {
+    let invalid = || StdError::generic_err("invalid mint adapter address");
+    let (prefix, words, variant) =
+        bech32::decode(adapter).map_err(|_| invalid())?;
+    if prefix != "nibi"
+        || variant != Variant::Bech32
+        || Vec::<u8>::from_base32(&words).map_err(|_| invalid())?.len() != 20
+        || adapter != adapter.to_ascii_lowercase()
+    {
+        return Err(invalid());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

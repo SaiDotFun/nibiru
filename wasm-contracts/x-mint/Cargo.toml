@@ -13,6 +13,7 @@ crate-type = ["cdylib", "rlib"]
 library = []
 
 [dependencies]
+bech32 = "0.9.1"
 bnum = "0.10"
 cosmwasm-schema.workspace = true
 cosmwasm-std.workspace = true

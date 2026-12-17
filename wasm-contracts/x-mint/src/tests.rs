@@ -1,8 +1,13 @@
 use super::*;
+use bech32::ToBase32;
 use cosmwasm_std::{
-    from_json,
+    coins, from_json,
     testing::{mock_dependencies, mock_env, mock_info},
 };
+
+fn adapter() -> String {
+    bech32::encode("nibi", [7u8; 20].to_base32(), Variant::Bech32).unwrap()
+}
 
 fn state() -> State {
     State {
@@ -129,24 +134,35 @@ fn disabled_epochs_and_failures_match_go_counter_transitions() {
 }
 
 #[test]
-fn host_messages_edit_and_query_state() {
+fn adapter_messages_edit_and_query_state() {
     let mut deps = mock_dependencies();
     let mut initial = state();
     initial.params.inflation_enabled = false;
     initial.params.has_inflation_started = false;
-    instantiate(deps.as_mut(), mock_env(), mock_info("host", &[]), initial)
-        .unwrap();
-
-    sudo(
+    let adapter = adapter();
+    instantiate(
         deps.as_mut(),
         mock_env(),
-        SudoMsg::ToggleInflation { enabled: true },
+        mock_info("creator", &[]),
+        InstantiateMsg {
+            adapter: adapter.clone(),
+            state: initial,
+        },
     )
     .unwrap();
-    let result = sudo(
+
+    execute(
         deps.as_mut(),
         mock_env(),
-        SudoMsg::EditParams(ParamsUpdate {
+        mock_info(&adapter, &[]),
+        ExecuteMsg::ToggleInflation { enabled: true },
+    )
+    .unwrap();
+    let result = execute(
+        deps.as_mut(),
+        mock_env(),
+        mock_info(&adapter, &[]),
+        ExecuteMsg::EditParams(ParamsUpdate {
             max_period: Some(0u64.into()),
             periods_per_year: None,
             epochs_per_period: None,
@@ -167,4 +183,97 @@ fn host_messages_edit_and_query_state() {
     )
     .unwrap();
     assert_eq!(provision, "0.000000000000000000");
+}
+
+#[test]
+fn completion_returns_the_pre_transition_provision() {
+    let mut deps = mock_dependencies();
+    let adapter = adapter();
+    instantiate(
+        deps.as_mut(),
+        mock_env(),
+        mock_info("creator", &[]),
+        InstantiateMsg {
+            adapter: adapter.clone(),
+            state: state(),
+        },
+    )
+    .unwrap();
+
+    let response = execute(
+        deps.as_mut(),
+        mock_env(),
+        mock_info(&adapter, &[]),
+        ExecuteMsg::CompleteEpoch {
+            epoch_identifier: DAY.into(),
+            epoch_number: 30u64.into(),
+            allocation_succeeded: true,
+        },
+    )
+    .unwrap();
+    let completed: CompletedEpoch = from_json(response.data.unwrap()).unwrap();
+    assert_eq!(completed.epoch_number.u64(), 30);
+    assert_eq!(completed.provision, "594248830218.002200133333333333");
+    assert_eq!(completed.amount, "594248830218");
+    assert_eq!(STATE.load(deps.as_ref().storage).unwrap().period.u64(), 1);
+}
+
+#[test]
+fn rejects_invalid_adapter_or_bootstrap_funds() {
+    let mut deps = mock_dependencies();
+    let contract =
+        bech32::encode("nibi", [8u8; 32].to_base32(), Variant::Bech32).unwrap();
+    for (address, funds) in [
+        (adapter(), coins(1, "unibi")),
+        (adapter().to_ascii_uppercase(), vec![]),
+        (contract, vec![]),
+        ("nibi1invalid".into(), vec![]),
+    ] {
+        assert!(instantiate(
+            deps.as_mut(),
+            mock_env(),
+            mock_info("creator", &funds),
+            InstantiateMsg {
+                adapter: address,
+                state: state()
+            },
+        )
+        .is_err());
+    }
+    assert!(!STATE.exists(deps.as_ref().storage));
+}
+
+#[test]
+fn rejects_unauthorized_mutations_and_execute_funds() {
+    let mut deps = mock_dependencies();
+    let adapter = adapter();
+    let initial = state();
+    instantiate(
+        deps.as_mut(),
+        mock_env(),
+        mock_info("creator", &[]),
+        InstantiateMsg {
+            adapter: adapter.clone(),
+            state: initial.clone(),
+        },
+    )
+    .unwrap();
+
+    for (sender, funds) in [
+        ("creator", vec![]),
+        ("external-user", vec![]),
+        (adapter.as_str(), coins(1, "unibi")),
+    ] {
+        assert!(execute(
+            deps.as_mut(),
+            mock_env(),
+            mock_info(sender, &funds),
+            ExecuteMsg::ToggleInflation { enabled: false },
+        )
+        .is_err());
+    }
+    let saved: State =
+        from_json(query(deps.as_ref(), mock_env(), QueryMsg::State {}).unwrap())
+            .unwrap();
+    assert_eq!(saved, initial);
 }
