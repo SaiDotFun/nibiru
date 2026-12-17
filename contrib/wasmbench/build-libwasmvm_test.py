@@ -55,3 +55,28 @@ def test_source_inputs_cover_all_local_crates_and_lockfile(tmp_path):
     assert build.source_inputs(tmp_path, directories) == initial
     lockfile.write_text("# Changed dependency lock\nversion = 4")
     assert build.source_inputs(tmp_path, directories)["cargo_lock_sha256"] != initial["cargo_lock_sha256"]
+
+
+def test_build_environment_normalizes_inherited_compiler_overrides():
+    allowed = {
+        "PATH": "/toolchain/bin:/usr/bin",
+        "HOME": "/build-user",
+        "CARGO_HOME": "/cargo-cache",
+        "RUSTUP_HOME": "/rustup",
+        "RUSTUP_TOOLCHAIN": "stable",
+    }
+    overrides = {
+        "CFLAGS": "-O0", "CXXFLAGS": "-O0", "HOST_CFLAGS": "-O0", "TARGET_CFLAGS": "-O0",
+        "CFLAGS_x86_64_unknown_linux_gnu": "-O0", "CC_x86_64-unknown-linux-gnu": "other-cc",
+        "CC": "other-cc", "HOST_CXX": "other-cxx", "AR": "other-ar", "CXX": "other-cxx",
+        "RUSTFLAGS": "-C opt-level=0", "CARGO_ENCODED_RUSTFLAGS": "-C\x1fopt-level=0",
+        "CARGO_BUILD_RUSTFLAGS": "-C opt-level=0", "CARGO_PROFILE_RELEASE_OPT_LEVEL": "0",
+        "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS": "-C opt-level=0",
+        "CARGO_TARGET_DIR": "/unrelated-target", "UNRELATED_TOKEN": "fixture",
+    }
+    env = build.build_environment(allowed | overrides)
+    assert env == allowed | {"CARGO_ENCODED_RUSTFLAGS": build.RUSTFLAGS}
+    manifest = build.environment_manifest(env)
+    assert manifest["build_env_names"] == sorted(env)
+    assert manifest == build.environment_manifest(build.build_environment(allowed))
+    assert manifest != build.environment_manifest(env | {"PATH": "/other-toolchain/bin"})

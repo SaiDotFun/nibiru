@@ -17,8 +17,22 @@ from compiler_artifact import atomic_write, backend_feature, compiler_backend, m
 
 
 RUSTFLAGS = "-C\x1fforce-frame-pointers=yes"
+INHERITED_BUILD_ENV = ("PATH", "HOME", "CARGO_HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN")
 VM_CRATE = Path("lib/wasmvm/libwasmvm")
 SOURCE_DIRS = (VM_CRATE, Path("lib/cosmwasm-vm"), Path("lib/cosmwasm-std"), Path("lib/wasmer"))
+
+
+def build_environment(inherited):
+    env = {name: inherited[name] for name in INHERITED_BUILD_ENV if name in inherited}
+    env["CARGO_ENCODED_RUSTFLAGS"] = RUSTFLAGS
+    return env
+
+
+def environment_manifest(env):
+    return {
+        "build_env_names": sorted(env),
+        "build_env_sha256": hashlib.sha256(json.dumps(env, sort_keys=True).encode()).hexdigest(),
+    }
 
 
 def output_directory(path, repo):
@@ -101,11 +115,7 @@ def main():
 
     if not re.fullmatch(r"[a-f0-9]{40}", source_commit):
         parser.error("source commit must be a full Git SHA")
-    env = {
-        key: value for key, value in os.environ.items()
-        if not key.startswith(("CARGO_PROFILE_", "CARGO_BUILD_", "CARGO_TARGET_", "RUSTC_")) and key not in {"RUSTC", "CARGO_INCREMENTAL"}
-    }
-    env["CARGO_ENCODED_RUSTFLAGS"] = RUSTFLAGS
+    env = build_environment(os.environ)
     release = tomllib.loads(manifest.read_text())["profile"]["release"] | {"debug": "line-tables-only"}
     target = f"{arch}-unknown-linux-gnu"
     backend = "cranelift" if args.cranelift else "singlepass"
@@ -115,10 +125,7 @@ def main():
         "backend": backend, "backend_feature": backend_feature(backend), "cargo_profile": "release",
         "release_settings": release, "rustflags": RUSTFLAGS.split("\x1f"), "target": target,
         "source_commit": source_commit,
-        "native_toolchain_env_sha256": hashlib.sha256(json.dumps({
-            key: env[key] for key in sorted(env)
-            if key.split("_", 1)[0] in {"CC", "CXX", "AR", "CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS"}
-        }).encode()).hexdigest(),
+        **environment_manifest(env),
         "cargo_config_sha256": {
             str(config): sha256(config) for directory in [Path(env.get("CARGO_HOME", Path.home() / ".cargo")),
                                                *(parent / ".cargo" for parent in manifest.parents)]

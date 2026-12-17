@@ -11,7 +11,7 @@ from tempfile import NamedTemporaryFile
 
 PROVENANCE_KEYS = {"backend", "backend_feature", "cargo_profile", "release_settings", "rustc", "cargo",
                    "rustflags", "target", "wasmer_revision", "cosmwasm_vm_revision", "source_commit", "sha256",
-                   "source_tree_sha256", "cargo_lock_sha256"}
+                   "source_tree_sha256", "cargo_lock_sha256", "build_env_names", "build_env_sha256"}
 
 
 def sha256(path):
@@ -45,7 +45,11 @@ def check_pair(libraries):
         manifest = json.loads(manifest_path(library).read_text())
         if not PROVENANCE_KEYS <= manifest.keys() or not {"opt-level", "lto"} <= manifest["release_settings"].keys():
             raise ValueError(f"{library}: incomplete build manifest")
-        for key in ("source_tree_sha256", "cargo_lock_sha256"):
+        names = manifest["build_env_names"]
+        if (not isinstance(names, list) or not all(isinstance(name, str) for name in names)
+                or names != sorted(set(names)) or "CARGO_ENCODED_RUSTFLAGS" not in names):
+            raise ValueError(f"{library}: invalid build_env_names")
+        for key in ("source_tree_sha256", "cargo_lock_sha256", "build_env_sha256"):
             if not re.fullmatch(r"[a-f0-9]{64}", manifest[key]):
                 raise ValueError(f"{library}: invalid {key}")
         if manifest["sha256"] != sha256(library):

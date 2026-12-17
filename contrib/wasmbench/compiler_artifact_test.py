@@ -18,6 +18,7 @@ def library_with_compiler(tmp_path, backend):
         "backend": backend, "backend_feature": backend_feature(backend), "sha256": sha256(library),
         "release_settings": {"opt-level": 3, "lto": False},
         "source_tree_sha256": "a" * 64, "cargo_lock_sha256": "b" * 64,
+        "build_env_names": ["CARGO_ENCODED_RUSTFLAGS", "PATH"], "build_env_sha256": "d" * 64,
     }
     manifest_path(library).write_text(json.dumps(manifest))
     return library, manifest
@@ -38,12 +39,17 @@ def test_manifest_must_match_elf_digest_and_build_settings(tmp_path):
         check_pair(pair)
 
 
-@pytest.mark.parametrize("field", ["source_tree_sha256", "cargo_lock_sha256"])
-def test_pair_rejects_missing_or_different_source_hash_with_same_commit(tmp_path, field):
+@pytest.mark.parametrize(("field", "different"), [
+    ("source_tree_sha256", "c" * 64),
+    ("cargo_lock_sha256", "c" * 64),
+    ("build_env_names", ["CARGO_ENCODED_RUSTFLAGS", "HOME", "PATH"]),
+    ("build_env_sha256", "c" * 64),
+])
+def test_pair_rejects_missing_or_different_provenance_with_same_commit(tmp_path, field, different):
     singlepass, _ = library_with_compiler(tmp_path, "singlepass")
     cranelift, manifest = library_with_compiler(tmp_path, "cranelift")
     pair = {"singlepass": singlepass, "cranelift": cranelift}
-    manifest_path(cranelift).write_text(json.dumps(manifest | {field: "c" * 64}))
+    manifest_path(cranelift).write_text(json.dumps(manifest | {field: different}))
     with pytest.raises(ValueError, match="build settings differ"):
         check_pair(pair)
     del manifest[field]
