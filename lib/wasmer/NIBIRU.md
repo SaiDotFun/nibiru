@@ -40,6 +40,12 @@ Nibiru adds method `inspect_module` to trait `ModuleMiddleware` in
 with the module's Wasm bytes before `transform_module_info`. The v1 VM's
 call stack limit uses it to size each function's frame before compiling.
 
+Nibiru fills `CompiledFunction::maximum_stack_usage` in
+`lib/compiler-cranelift/src/compiler.rs` with the frame size Cranelift
+computed for the function. Upstream 7.4.2 fills it for Singlepass only. The
+v1 VM checks it against the counted frame of the call stack limit when it
+compiles a module.
+
 Nibiru restores FPCR in `canonicalize_nan` in
 `lib/compiler-singlepass/src/machine_arm64.rs` before the canonical value
 moves to its destination, which can be a store to linear memory that traps.
