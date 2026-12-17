@@ -95,7 +95,7 @@ func (xUpgradeContractAdapter) PredictContractAddress(checksum []byte, creator s
 type xMintRuntime struct{ *wasmkeeper.Keeper }
 
 func (m xMintRuntime) QuerySmart(ctx sdk.Context, addr sdk.AccAddress, msg []byte) ([]byte, error) {
-	return m.Keeper.QueryFixedContract(ctx, addr, msg)
+	return m.QueryFixedContract(ctx, addr, msg)
 }
 
 func (m xMintRuntime) Execute(ctx sdk.Context, addr, sender sdk.AccAddress, msg []byte, funds sdk.Coins) ([]byte, error) {
