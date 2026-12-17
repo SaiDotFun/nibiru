@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from measure import records, trace_sequence, verify_library, verify_sweep
+from measure import records, trace_sequence, verify_build, verify_library, verify_sweep
 
 
 class TraceGateTest(unittest.TestCase):
@@ -41,6 +41,28 @@ class TraceGateTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "mapped library"):
                 verify_library("other build", library)
 
+    def test_rejects_stale_build_metadata_and_artifacts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            artifacts = {name: root / name for name in ("rust_replay_sha256", "matched_lib_sha256")}
+            for item in artifacts.values():
+                item.write_bytes(item.name.encode())
+            metadata = root / "build.json"
+            metadata.write_text(json.dumps(dict(
+                nibiru_commit="current", profile="release",
+                hashes={name: hashlib.sha256(item.read_bytes()).hexdigest()
+                        for name, item in artifacts.items()},
+            )))
+            verify_build(metadata, "current", artifacts)
+            with self.assertRaisesRegex(ValueError, "revision"):
+                verify_build(metadata, "previous", artifacts)
+            for item in artifacts.values():
+                original = item.read_bytes()
+                item.write_bytes(b"changed binary")
+                with self.assertRaisesRegex(ValueError, "build digest"):
+                    verify_build(metadata, "current", artifacts)
+                item.write_bytes(original)
+
     def test_emits_distinct_totals_for_each_view(self):
         sample = {"endblock_ns": 30, "raw": dict(total_ns=15, entry_ns={"execute": 15}),
                   "host": dict(total_ns=22, entry_ns={"execute": 22})}
@@ -51,3 +73,10 @@ class TraceGateTest(unittest.TestCase):
             "endblock_wall_ms": 0.000030, "outside_vm_ms": 0.000008,
         })
         self.assertTrue(all(r["lib_sha256"] == "mapped" for r in rows))
+
+    def test_rust_rows_have_no_library_digest(self):
+        span = dict(total_ns=5, entry_ns={"query": 5})
+        samples = {"fair": [{"raw": span, "host": span}]}
+        rows = list(records(samples, {}, {"go": "matched"}, {"query"}))
+        self.assertEqual(len(rows), 4)
+        self.assertTrue(all("lib_sha256" not in row for row in rows))

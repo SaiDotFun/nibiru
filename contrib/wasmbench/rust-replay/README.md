@@ -6,22 +6,23 @@ Rust host could remove across the VM binding, store, and query path.
 
 ## Build on Homebox
 
-Build the Go test binary with tags `wasmbench,pebbledb`. Build the Rust
-replay and the matched shared library from the same checkout, using the
-release profiles and lockfiles of their respective manifests.
+Sync one clean, committed checkout to Homebox. Build the Go test binary,
+Rust replay, and matched shared library together. Pass the full Git SHA
+of the checkout that was synced.
 
 ```sh
-taskset -c 8-15 cargo +1.95.0 build --release --locked -j4 \
-  --manifest-path contrib/wasmbench/rust-replay/Cargo.toml
-taskset -c 8-15 cargo +1.95.0 build --release --locked -j4 \
-  --manifest-path lib/wasmvm/libwasmvm/Cargo.toml
+python3 contrib/wasmbench/rust-replay/build.py \
+  --out-dir /w/ud/wbb/l5/review2/build \
+  --target-dir /w/ud/wbb/l5/nibiru/contrib/wasmbench/rust-replay/target \
+  --nibiru-commit NIBIRU_REVISION
 ```
 
-Copy the second build's `libwasmvm.so` to a separate directory as
-`libwasmvm.x86_64.so`. Keep the shipped library at its original path.
-Both Rust builds use Singlepass, the same Wasmer source, 16 codegen units,
-and overflow checks. The Go arms use a shared library and the Rust
-replay links the VM directly.
+The build uses Rust 1.95.0, the locked release profiles, and four build
+jobs. Both Rust artifacts use Singlepass, the same Wasmer source, 16
+codegen units, and overflow checks. The Go arms use a shared library.
+The Rust replay links the VM directly. The builder writes `build.json`
+after staging the prebuilt artifacts and their digests. The shipped
+library stays at its original path.
 
 ## Rerun W1
 
@@ -30,11 +31,12 @@ build's Git revision and the 48-market Perp artifact revision.
 
 ```sh
 python3 contrib/wasmbench/rust-replay/measure.py \
-  --binary /w/ud/wbb/l5/review1/keeper.test \
-  --rust-replay /w/ud/wbb/l5/nibiru/contrib/wasmbench/rust-replay/target/release/rust-replay \
-  --matched-lib /w/ud/wbb/l5/review1/lib/libwasmvm.x86_64.so \
+  --binary /w/ud/wbb/l5/review2/build/keeper.test \
+  --rust-replay /w/ud/wbb/l5/review2/build/rust-replay \
+  --matched-lib /w/ud/wbb/l5/review2/build/lib/libwasmvm.x86_64.so \
+  --build-metadata /w/ud/wbb/l5/review2/build/build.json \
   --shipped-lib /w/ud/wbb/l5/nibiru/lib/wasmvm/internal/api/libwasmvm.x86_64.so \
-  --work-dir /w/ud/wbb/l5/review1/run \
+  --work-dir /w/ud/wbb/l5/review2/run \
   --artifacts /w/ud/sai-sweep-bench/index/wasm-wide \
   --nibiru-commit NIBIRU_REVISION \
   --sai-perps-commit db69e8b36dd7c72f372eb2874150b124079eb9d9 \
@@ -50,16 +52,25 @@ driver rewrites the result only after all four arms pass.
 The Go gate provides the trace digest and correctness hashes. Timed Go
 runs verify the same ordered entry points, module checksums, and parent
 calls. Each Go process reports the hash of the library it actually mapped.
-The shipped-library rows give a separate reference.
+The shipped-library rows give a separate reference. The driver checks
+the build manifest's revision, profile, and artifact digests before the
+gate. Both executable digests appear in every record. Only Go rows
+carry a mapped library digest. The Go gate, matched Go worker, and
+shipped Go worker each write their own Wasm cache under `--work-dir`.
 
 Raw VM time uses the exact recorded argument bytes and covers instance
-creation, execution, and gas reporting. The Go span includes the binding
+creation, execution, gas reporting, and per-call iterator cleanup. The Go span includes the binding
 and its callbacks. Host-complete time also covers typed input encoding
 and typed response decoding. For a Rust reply this includes serializing
 the typed `Reply`, and for a successful execute it includes deserializing
 the typed `Response` and its submessages, events, and attributes. Contracts'
 ordinary application messages arrive as bytes in both hosts. The per-entry
 totals subtract each nested call's host span from its parent's spans.
+
+For each Go sample, `endblock_wall_ms` comes from the same EndBlock
+timer as E0. The measurement ends before Commit. The record
+`outside_vm_ms` is the paired EndBlock wall time minus the sum of
+host-complete VM spans in that sample.
 
 ## Replay Another Trace
 

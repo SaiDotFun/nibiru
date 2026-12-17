@@ -24,6 +24,16 @@ def file_sha256(path):
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
+def verify_build(path, commit, artifacts):
+    build = json.loads(path.read_text())
+    if build["nibiru_commit"] != commit or build["profile"] != "release":
+        raise ValueError("build metadata does not match the requested revision and release profile")
+    for name, artifact in artifacts.items():
+        if build["hashes"][name] != file_sha256(artifact):
+            raise ValueError(f"{artifact} does not match its recorded build digest")
+    return build
+
+
 def trace_sequence(path, gate):
     with path.open("rb") as source:
         digest = hashlib.sha256()
@@ -129,7 +139,7 @@ def records(runs, shared, mapped, entries):
         )
 
     for arm, samples in runs.items():
-        lib_sha256 = mapped[arm] if arm in mapped else mapped["go"]
+        provenance = {"lib_sha256": mapped[arm]} if arm in mapped else {}
         for view, prefix in (("raw", "vm"), ("host", "host")):
             spans = [sample[view] for sample in samples]
             if any(set(span["entry_ns"]) != entries for span in spans):
@@ -140,7 +150,7 @@ def records(runs, shared, mapped, entries):
             for entry in sorted(entries):
                 metrics[f"{prefix}_{entry}_wall_ms"] = [sample["entry_ns"][entry] / 1e6 for sample in spans]
             for metric, values in metrics.items():
-                yield record(arm, view, metric, values, {"lib_sha256": lib_sha256})
+                yield record(arm, view, metric, values, provenance)
         if arm in mapped:
             endblocks = [sample["endblock_ns"] for sample in samples]
             outside = [wall - sample["host"]["total_ns"] for wall, sample in zip(endblocks, samples)]
@@ -148,7 +158,7 @@ def records(runs, shared, mapped, entries):
                 raise ValueError(f"host-complete VM spans exceed EndBlock wall time in {arm}")
             for metric, values in (("endblock_wall_ms", endblocks), ("outside_vm_ms", outside)):
                 yield record(arm, "endblock", metric, [n / 1e6 for n in values],
-                             {"lib_sha256": lib_sha256})
+                             provenance)
 
 
 def main():
@@ -156,6 +166,7 @@ def main():
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--rust-replay", type=Path, required=True)
     parser.add_argument("--matched-lib", type=Path, required=True)
+    parser.add_argument("--build-metadata", type=Path, required=True)
     parser.add_argument("--shipped-lib", type=Path, required=True)
     parser.add_argument("--artifacts", type=Path, required=True)
     parser.add_argument("--work-dir", type=Path, required=True)
@@ -173,7 +184,11 @@ def main():
         (worker / "tmp").mkdir(parents=True, exist_ok=True)
     trace_dir = args.work_dir / "trace"
     trace = trace_dir / "trace.jsonl"
-    rust_sha = file_sha256(args.rust_replay)
+    build = verify_build(args.build_metadata, args.nibiru_commit, {
+        "go_test_sha256": args.binary, "rust_replay_sha256": args.rust_replay,
+        "matched_lib_sha256": args.matched_lib,
+    })
+    rust_sha = build["hashes"]["rust_replay_sha256"]
     libraries = {"go": args.matched_lib.resolve(), "go-shipped": args.shipped_lib.resolve()}
     if file_sha256(args.matched_lib) == file_sha256(args.shipped_lib):
         parser.error("matched and shipped libraries must be distinct")
@@ -222,7 +237,9 @@ def main():
                       commits={"nibiru": args.nibiru_commit, "sai_perps": args.sai_perps_commit},
                       artifacts={p.name: file_sha256(p) for p in sorted(args.artifacts.glob("*.wasm"))},
                       command=shlex.join(["python3", *sys.argv]), correctness_hashes=gate["hashes"],
-                      trace_sha256=gate["trace_sha256"], rust_replay_sha256=rust_sha)
+                      trace_sha256=gate["trace_sha256"], rust_replay_sha256=rust_sha,
+                      go_test_sha256=build["hashes"]["go_test_sha256"],
+                      rust_toolchain=build["rust_toolchain"], rust_profile=build["profile"])
         entries = {item["entry"] for item in sequence}
         with tempfile.TemporaryDirectory(prefix=".e5-", dir=args.out.parent) as stage:
             staged = Path(stage) / args.out.name
