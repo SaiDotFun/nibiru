@@ -85,7 +85,7 @@ type knobRecord struct {
 
 // The optional replay build supplies the E5 recorder.
 var newKnobReplay func(*testing.T, func() *app.NibiruApp) (
-	func(wasmtypes.WasmEngine) wasmtypes.WasmEngine, func(int, func()),
+	func(wasmtypes.WasmEngine) wasmtypes.WasmEngine, func(int, [32]byte, func()),
 )
 
 func TestKnobDensity(t *testing.T) {
@@ -117,7 +117,7 @@ func TestKnobDensity(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	var chain *app.NibiruApp
 	var decorate func(wasmtypes.WasmEngine) wasmtypes.WasmEngine
-	var traceCell func(int, func())
+	var traceCell func(int, [32]byte, func())
 	if replayInput != "" {
 		require.NotNil(t, newKnobReplay, "build with the knob_replay tag and the E5 recorder")
 		require.Empty(t, out, "trace capture and timing are separate")
@@ -203,12 +203,14 @@ func TestKnobDensity(t *testing.T) {
 		decoder := json.NewDecoder(f)
 		var i int
 		for ; ; i++ {
-			var row knobRecord
-			err := decoder.Decode(&row)
+			var raw json.RawMessage
+			err := decoder.Decode(&raw)
 			if err == io.EOF {
 				break
 			}
 			require.NoError(t, err)
+			var row knobRecord
+			require.NoError(t, json.Unmarshal(raw, &row))
 			require.Equal(t, "e6", row.Experiment)
 			require.Equal(t, store, row.Store)
 			require.Equal(t, seedKeys, row.SeedKeys)
@@ -220,7 +222,7 @@ func TestKnobDensity(t *testing.T) {
 				cell := knobCell{row.Variant, fixture, row.Knobs}
 				msg, err := json.Marshal(cell.knobs)
 				require.NoError(t, err)
-				traceCell(i, func() {
+				traceCell(i, sha256.Sum256(raw), func() {
 					data, _, gas := sample(cell, msg)
 					checkKnobCounts(t, data, expectedKnobCounts(cell))
 					require.Equal(t, row.SDKGas, gas)
