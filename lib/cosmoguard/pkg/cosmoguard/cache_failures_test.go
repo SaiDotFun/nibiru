@@ -465,8 +465,13 @@ func TestConfigRequiresCoalescingForCooldown(t *testing.T) {
 }
 
 func TestRetryPoolBodyDeadlineStartsCooldown(t *testing.T) {
+	const searchPath = "/tx_search"
 	var hits atomic.Int32
 	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != searchPath {
+			http.NotFound(w, r)
+			return
+		}
 		hits.Add(1)
 		w.WriteHeader(http.StatusOK)
 		w.(http.Flusher).Flush()
@@ -484,7 +489,7 @@ func TestRetryPoolBodyDeadlineStartsCooldown(t *testing.T) {
 	t.Cleanup(frontend.Close)
 
 	for range 2 {
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, frontend.URL+"/tx_search", nil)
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, frontend.URL+searchPath, nil)
 		require.NoError(t, err)
 		res, err := frontend.Client().Do(req)
 		require.NoError(t, err)
