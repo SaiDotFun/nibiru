@@ -76,6 +76,10 @@ import (
 
 const wasmVmContractMemoryLimit = 32
 
+// WasmEngineDecorator lets serial benchmark tests wrap the Wasm keeper's engine
+// before constructing the app. A nil decorator uses the VM directly.
+var WasmEngineDecorator func(wasmtypes.WasmEngine) wasmtypes.WasmEngine
+
 type AppKeepers struct {
 	keepers.PublicKeepers
 
@@ -267,6 +271,10 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 	if err != nil {
 		panic(err)
 	}
+	var wasmEngine wasmtypes.WasmEngine = wasmVM
+	if WasmEngineDecorator != nil {
+		wasmEngine = WasmEngineDecorator(wasmEngine)
+	}
 
 	wmha := wasmext.MsgHandlerArgs{
 		Router:           app.MsgServiceRouter(),
@@ -299,7 +307,7 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 		govModuleAddr,
 		append(
 			GetWasmOpts(*app, appOpts, wmha),
-			wasmkeeper.WithWasmEngine(wasmVM),
+			wasmkeeper.WithWasmEngine(wasmEngine),
 			wasmkeeper.WithStrictContractJSON(app.UpgradeKeeper.MessageValidationActive),
 			wasmkeeper.WithWasm20AliasRegistration(func(ctx sdk.Context, address sdk.AccAddress) error {
 				_, err := app.EvmKeeper.RegisterWasm20AliasForContract(ctx, address)
