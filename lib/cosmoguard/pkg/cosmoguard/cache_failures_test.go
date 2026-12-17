@@ -5,9 +5,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -183,7 +185,7 @@ func TestCacheTimeoutCooldown(t *testing.T) {
 				if route == "jsonrpc" {
 					require.Contains(t, second.Body.String(), `"id":2`)
 					batch := sendCacheFailureRequest(p, "batch", 2)
-					require.Equal(t, http.StatusGatewayTimeout, batch.Code)
+					require.Equal(t, http.StatusOK, batch.Code)
 					require.Contains(t, batch.Body.String(), `"id":2`)
 					require.Equal(t, int32(1), hits.Load())
 					req := &JsonRpcMsg{Version: "2.0", Method: "eth_call", Params: []any{map[string]any{}, "0x10"}}
@@ -271,4 +273,148 @@ func TestRuleFailureCacheValidationAndFingerprint(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCachedAnswerWinsOverCooldown(t *testing.T) {
+	h, p, hits := newFailureProxy(t, &RuleCache{Enable: true, TTL: time.Minute, TimeoutCooldown: time.Minute}, &CacheGlobalConfig{}, nil,
+		func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "unexpected upstream request", http.StatusInternalServerError)
+		})
+	until := time.Now().Add(time.Minute)
+	rpc := &JsonRpcMsg{Version: "2.0", Method: "eth_call", Params: []any{map[string]any{}, "0x10"}}
+	rpcKey := rpc.HashWithRule(h.rules[0].Fingerprint)
+	require.NoError(t, h.cache.Set(t.Context(), jsonRPCCooldownKey(rpcKey), &JsonRpcMsg{CooldownUntil: until}, time.Minute))
+	require.NoError(t, h.cache.Set(t.Context(), rpcKey, WithResult(rpc, "cached answer"), time.Minute))
+
+	req := httptest.NewRequest(http.MethodGet, "/tx_search", nil)
+	rule := p.rules[0]
+	httpKey, err := p.getRequestHash(req, rule.Fingerprint, rule.Cache.EffectiveHTTPKeyMetadata())
+	require.NoError(t, err)
+	require.NoError(t, p.cache.Set(t.Context(), httpCooldownKey(httpKey), CachedResponse{CooldownUntil: until}, time.Minute))
+	require.NoError(t, p.cache.Set(t.Context(), httpKey, CachedResponse{StatusCode: 200, Data: []byte("cached answer")}, time.Minute))
+
+	for _, mode := range []string{"rpc uri", "jsonrpc", "batch"} {
+		t.Run(mode, func(t *testing.T) {
+			res := sendCacheFailureRequest(p, mode, 8)
+			require.Equal(t, http.StatusOK, res.Code)
+			require.Contains(t, res.Body.String(), "cached answer")
+			require.Empty(t, res.Header().Get("Retry-After"))
+		})
+	}
+	require.Zero(t, hits.Load())
+
+	t.Run("HTTP flight recheck", func(t *testing.T) {
+		res, ok := p.recentHTTPResponse(req, httpKey, rule.Cache)
+		require.True(t, ok)
+		require.NotNil(t, res.Cached)
+		require.Equal(t, "cached answer", string(res.Cached.Data))
+	})
+	t.Run("JSON-RPC flight recheck", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/", nil)
+		res, ok := h.recentSingleResponse(req, rpcKey, h.rules[0].Cache)
+		require.True(t, ok)
+		require.NotNil(t, res.Cached)
+		require.JSONEq(t, `"cached answer"`, string(res.Cached.Result))
+	})
+}
+
+func TestExpiredCooldownFlightRetries(t *testing.T) {
+	for _, mode := range []string{"rpc uri", "jsonrpc"} {
+		t.Run(mode, func(t *testing.T) {
+			h, p, hits := newFailureProxy(t, &RuleCache{Enable: true, TTL: time.Minute, TimeoutCooldown: time.Minute}, &CacheGlobalConfig{}, nil,
+				func(w http.ResponseWriter, _ *http.Request) {
+					w.Write([]byte(`{"jsonrpc":"2.0","id":8,"result":"recovered"}`))
+				})
+
+			synctest.Test(t, func(t *testing.T) {
+				expired := time.Now().Add(-time.Second)
+				release := make(chan struct{})
+				if mode == "jsonrpc" {
+					rpc := &JsonRpcMsg{Version: "2.0", Method: "eth_call", Params: []any{map[string]any{}, "0x10"}}
+					key := strconv.FormatUint(rpc.HashWithRule(h.rules[0].Fingerprint), 16)
+					h.sf.g.DoChan(key, func() (any, error) {
+						<-release
+						return bufferedJsonRpcResponse{CooldownUntil: expired, Owner: &jsonRpcResponseOwner{}}, nil
+					})
+				} else {
+					rule := p.rules[0]
+					req := httptest.NewRequest(http.MethodGet, "/tx_search", nil)
+					key, err := p.getRequestHash(req, rule.Fingerprint, rule.Cache.EffectiveHTTPKeyMetadata())
+					require.NoError(t, err)
+					p.sf.g.DoChan(key, func() (any, error) {
+						<-release
+						return bufferedUpstreamResponse{CooldownUntil: expired, Owner: &responseOwner{}}, nil
+					})
+				}
+				done := make(chan *httptest.ResponseRecorder, 1)
+				go func() { done <- sendCacheFailureRequest(p, mode, 8) }()
+				synctest.Wait()
+				close(release)
+				res := <-done
+				p.pool.transport.CloseIdleConnections()
+				require.Equal(t, http.StatusOK, res.Code)
+				require.Contains(t, res.Body.String(), "recovered")
+				require.Empty(t, res.Header().Get("Retry-After"))
+				require.Equal(t, int32(1), hits.Load())
+			})
+		})
+	}
+}
+
+func TestBatchItemTimeoutStartsCooldown(t *testing.T) {
+	var timedOut, siblings atomic.Int32
+	_, p, _ := newFailureProxy(t, &RuleCache{Enable: true, TTL: time.Minute, TimeoutCooldown: 10 * time.Second}, &CacheGlobalConfig{}, nil,
+		func(w http.ResponseWriter, r *http.Request) {
+			b, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_, batch, err := ParseJsonRpcRequest(b)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			var replies JsonRpcMsgs
+			for _, req := range batch {
+				if req.Params.([]any)[1] == "0x10" {
+					timedOut.Add(1)
+					replies = append(replies, ErrorResponse(req, -32002, "request timed out", nil))
+				} else {
+					siblings.Add(1)
+					replies = append(replies, WithResult(req, "upstream success"))
+				}
+			}
+			body, err := replies.Marshal()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			w.Write(body)
+		})
+	send := func(siblingBlock string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		body := fmt.Sprintf(`[{"jsonrpc":"2.0","id":1,"method":"eth_call","params":[{},"0x10"]},{"jsonrpc":"2.0","id":2,"method":"eth_call","params":[{},%q]}]`, siblingBlock)
+		p.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)))
+		return rec
+	}
+	first := send("0x11")
+	require.Equal(t, http.StatusOK, first.Code)
+	require.Contains(t, first.Body.String(), "request timed out")
+	require.Contains(t, first.Body.String(), "upstream success")
+
+	second := send("0x12")
+	require.Equal(t, http.StatusOK, second.Code)
+	require.Empty(t, second.Header().Get("Retry-After"))
+	_, replies, err := ParseJsonRpcMessage(second.Body.Bytes())
+	require.NoError(t, err)
+	require.Len(t, replies, 2)
+	require.Equal(t, int64(1), normalizeJsonRpcID(replies[0].ID))
+	require.Equal(t, cooldownRPCCode, replies[0].Error.Code)
+	require.Equal(t, cooldownMessage, replies[0].Error.Message)
+	require.EqualValues(t, 10, replies[0].Error.Data.(map[string]any)["retryAfter"])
+	require.Equal(t, int64(2), normalizeJsonRpcID(replies[1].ID))
+	require.JSONEq(t, `"upstream success"`, string(replies[1].Result))
+	require.Equal(t, int32(1), timedOut.Load())
+	require.Equal(t, int32(2), siblings.Load())
 }

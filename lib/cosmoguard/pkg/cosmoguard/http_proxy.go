@@ -833,10 +833,6 @@ func (p *HttpProxy) allow(w http.ResponseWriter, r *http.Request, rule *HttpRule
 			// We could not get the hash, but we can still serve the request
 			p.log.Errorf("error getting hash of request: %v", err)
 		} else {
-			if until := p.httpCooldown(r.Context(), hash, ruleCache); until.After(p.timeNow()) {
-				p.writeTimeoutCooldown(w, r, until, startTime)
-				return
-			}
 			// Single round-trip lookup. ErrNotFound is a miss (cold
 			// path, no logging); bounded waits also use the miss/store path so
 			// L1 stays useful during an L2 stall. Other errors are backend failures
@@ -1154,7 +1150,12 @@ func (p *HttpProxy) cacheMiss(w http.ResponseWriter, r *http.Request, requestHas
 	}
 
 	owner := &responseOwner{}
-	out, err := p.sf.do(r.Context(), requestHash, p.foregroundFetchFn(r, requestHash, cache, ruleTag, owner))
+	arrived := p.timeNow()
+	fetch := p.foregroundFetchFn(r, requestHash, cache, ruleTag, owner)
+	out, err := p.sf.do(r.Context(), requestHash, fetch)
+	for err == nil && retryExpiredCooldown(out.CooldownUntil, arrived, p.timeNow(), out.Owner != nil) {
+		out, err = p.sf.do(r.Context(), requestHash, fetch)
+	}
 	// A canceled/expired caller context means this waiter's client went away
 	// (or its share of a coalesced fetch timed out) — nothing to write. The
 	// leader's fetch keeps running for the remaining waiters.
@@ -1250,6 +1251,14 @@ func (p *HttpProxy) foregroundFetchFn(r *http.Request, requestHash string, cache
 		if recent, ok := p.recentHTTPResponse(r, requestHash, cache); ok {
 			return recent, nil
 		}
+		if cache.TimeoutCooldown > 0 {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), httpCacheWriteTimeout)
+			until := p.httpCooldown(ctx, requestHash)
+			cancel()
+			if until.After(p.timeNow()) {
+				return bufferedUpstreamResponse{CooldownUntil: until}, nil
+			}
+		}
 		body := snapshotRequestBody(r)
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), configuredHTTPForegroundFetchTimeout(p.cacheConfig))
 		defer cancel()
@@ -1260,15 +1269,13 @@ func (p *HttpProxy) foregroundFetchFn(r *http.Request, requestHash string, cache
 	}
 }
 
-func (p *HttpProxy) httpCooldown(ctx context.Context, hash string, rule *RuleCache) time.Time {
-	if rule.TimeoutCooldown > 0 {
-		marker, err := p.cache.Get(ctx, httpCooldownKey(hash))
-		if err == nil {
-			return marker.CooldownUntil
-		}
-		if !errors.Is(err, cache.ErrNotFound) {
-			logCacheBackendError(p.log, err, "error reading timeout cooldown")
-		}
+func (p *HttpProxy) httpCooldown(ctx context.Context, hash string) time.Time {
+	marker, err := p.cache.Get(ctx, httpCooldownKey(hash))
+	if err == nil {
+		return marker.CooldownUntil
+	}
+	if !errors.Is(err, cache.ErrNotFound) {
+		logCacheBackendError(p.log, err, "error reading timeout cooldown")
 	}
 	return time.Time{}
 }
@@ -1308,9 +1315,6 @@ func (p *HttpProxy) recentHTTPResponse(r *http.Request, requestHash string, cach
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), httpCacheWriteTimeout)
 	defer cancel()
-	if until := p.httpCooldown(ctx, requestHash, cache); until.After(p.timeNow()) {
-		return bufferedUpstreamResponse{CooldownUntil: until}, true
-	}
 	res, err := p.cache.Get(ctx, requestHash)
 	if err != nil {
 		return bufferedUpstreamResponse{}, false
@@ -1412,7 +1416,7 @@ func (p *HttpProxy) fetchAndStore(r *http.Request, requestHash string, cache *Ru
 		if err := p.cache.Set(ctx, httpCooldownKey(requestHash), CachedResponse{CooldownUntil: until}, cache.TimeoutCooldown); err != nil {
 			logCacheBackendError(p.log, err, "error setting timeout cooldown")
 		}
-		return bufferedUpstreamResponse{CooldownUntil: until, Upstream: upstream}, nil
+		return bufferedUpstreamResponse{CooldownUntil: until, Upstream: upstream, Owner: owner}, nil
 	}
 	if err != nil {
 		if errors.Is(err, errResponseCaptureTooLarge) {

@@ -204,8 +204,9 @@ class also admits out-of-gas, invalid-opcode, and method-not-found errors.
 On an HTTP or JSON-RPC cache rule, set `timeoutCooldown: 15s` to pause retries
 of the same request after a shared upstream fetch times out. CosmoGuard
 returns HTTP `504` with `Retry-After` while the cooldown is active. JSON-RPC
-clients also receive an error with their request ID. A zero duration disables
-the cooldown.
+clients also receive an error with their request ID. A batch keeps HTTP
+`200` and returns a retry hint on each cooling item. Cached answers take
+precedence. A zero duration disables the cooldown.
 
 See [CONFIG.md](./CONFIG.md) for the complete reference.
 

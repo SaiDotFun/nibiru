@@ -700,10 +700,6 @@ func (h *JsonRpcHandler) handleHttpSingle(request *JsonRpcMsg, w http.ResponseWr
 					// cache first won). Computed only here: it marshals params.
 					hash := jsonRPCHTTPCacheKey(request, rule.Fingerprint, r)
 					ruleTag := ruleTagOrFingerprint(rule.Tag, rule.Fingerprint)
-					if until := h.singleCooldown(r.Context(), hash, rule.Cache); until.After(nowOrDefault(h.now)) {
-						h.writeTimeoutCooldown(w, r, request, until, startTime)
-						return
-					}
 					// Single round-trip lookup; ErrNotFound = miss, other
 					// errors are backend failures that we log and fall
 					// through on.
@@ -902,7 +898,13 @@ func (h *JsonRpcHandler) serveSingleMiss(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	owner := &jsonRpcResponseOwner{}
-	res, err := h.sf.do(r.Context(), strconv.FormatUint(hash, 16), h.singleForegroundFetchFn(r, next, hash, cache, ruleTag, request.Method, owner))
+	arrived := nowOrDefault(h.now)
+	key := strconv.FormatUint(hash, 16)
+	fetch := h.singleForegroundFetchFn(r, next, hash, cache, ruleTag, request.Method, owner)
+	res, err := h.sf.do(r.Context(), key, fetch)
+	for err == nil && retryExpiredCooldown(res.CooldownUntil, arrived, nowOrDefault(h.now), res.Owner != nil) {
+		res, err = h.sf.do(r.Context(), key, fetch)
+	}
 	h.applySingleUpstreamStats(r, res.Upstream)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -972,6 +974,14 @@ func (h *JsonRpcHandler) singleForegroundFetchFn(r *http.Request, next func(http
 		if recent, ok := h.recentSingleResponse(r, hash, cache); ok {
 			return recent, nil
 		}
+		if cache.TimeoutCooldown > 0 {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), httpCacheWriteTimeout)
+			until := h.singleCooldown(ctx, hash, cache)
+			cancel()
+			if until.After(nowOrDefault(h.now)) {
+				return bufferedJsonRpcResponse{CooldownUntil: until}, nil
+			}
+		}
 		body := snapshotRequestBody(r)
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), configuredHTTPForegroundFetchTimeout(h.cacheConfig))
 		defer cancel()
@@ -1012,9 +1022,6 @@ func (h *JsonRpcHandler) recentSingleResponse(r *http.Request, hash uint64, cach
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), httpCacheWriteTimeout)
 	defer cancel()
-	if until := h.singleCooldown(ctx, hash, cache); until.After(nowOrDefault(h.now)) {
-		return bufferedJsonRpcResponse{CooldownUntil: until}, true
-	}
 	res, err := h.cache.Get(ctx, hash)
 	if err != nil {
 		return bufferedJsonRpcResponse{}, false
@@ -1041,6 +1048,16 @@ func (h *JsonRpcHandler) singleCooldown(ctx context.Context, hash uint64, rule *
 		}
 	}
 	return time.Time{}
+}
+
+func (h *JsonRpcHandler) storeSingleCooldown(hash uint64, ttl time.Duration) time.Time {
+	until := nowOrDefault(h.now).Add(ttl)
+	ctx, cancel := context.WithTimeout(context.Background(), httpCacheWriteTimeout)
+	defer cancel()
+	if err := h.cache.Set(ctx, jsonRPCCooldownKey(hash), &JsonRpcMsg{CooldownUntil: until}, ttl); err != nil {
+		logCacheBackendError(h.log, err, "error setting timeout cooldown")
+	}
+	return until
 }
 
 func (h *JsonRpcHandler) writeTimeoutCooldown(w http.ResponseWriter, r *http.Request, request *JsonRpcMsg, until, startTime time.Time) {
@@ -1070,12 +1087,7 @@ func (h *JsonRpcHandler) fetchSingle(r *http.Request, next func(http.ResponseWri
 		res, _, perr = ParseJsonRpcMessage(b)
 	}
 	if cooldownEnabled && (timedOut || upstreamTimedOut(r, out.StatusCode) || (perr == nil && res != nil && jsonRPCTimedOut(res.Error))) {
-		out.CooldownUntil = nowOrDefault(h.now).Add(cache.TimeoutCooldown)
-		ctx, cancel := context.WithTimeout(context.Background(), httpCacheWriteTimeout)
-		defer cancel()
-		if err := h.cache.Set(ctx, jsonRPCCooldownKey(hash), &JsonRpcMsg{CooldownUntil: out.CooldownUntil}, cache.TimeoutCooldown); err != nil {
-			logCacheBackendError(h.log, err, "error setting timeout cooldown")
-		}
+		out.CooldownUntil = h.storeSingleCooldown(hash, cache.TimeoutCooldown)
 		return out, nil
 	}
 	if err != nil {
@@ -1257,7 +1269,6 @@ func (h *JsonRpcHandler) handleHttpBatch(requests JsonRpcMsgs, w http.ResponseWr
 	responses := JsonRpcResponses{}
 
 	var cacheHits, cacheMisses, allowed, denied int
-	var latestCooldown time.Time
 	requestIDs := make([]interface{}, len(requests))
 
 	// Snapshot rules + defaultAction under a short RLock so the long
@@ -1370,14 +1381,6 @@ RequestsLoop:
 					// Per-rule cache namespace; see HashWithRule.
 					hash := jsonRPCHTTPCacheKey(req, rule.Fingerprint, r)
 					ruleTag := ruleTagOrFingerprint(rule.Tag, rule.Fingerprint)
-					if until := h.singleCooldown(r.Context(), hash, rule.Cache); until.After(nowOrDefault(h.now)) {
-						if until.After(latestCooldown) {
-							latestCooldown = until
-						}
-						responses.AddResponse(req, ErrorResponse(req, cooldownRPCCode, cooldownMessage, nil))
-						h.recordBatchItem(r, req, cacheMiss, cooldownMessage)
-						continue RequestsLoop
-					}
 					// Single round-trip lookup; ErrNotFound = miss
 					// (fall through to upstream), other errors are
 					// backend failures (also fall through, but log).
@@ -1404,6 +1407,14 @@ RequestsLoop:
 							h.recordBatchItem(r, req, cacheHit, "request in batch allowed")
 							continue RequestsLoop
 						}
+					}
+
+					if remaining := h.singleCooldown(r.Context(), hash, rule.Cache).Sub(nowOrDefault(h.now)); remaining > 0 {
+						w.Header().Set("Cache-Control", "no-store")
+						data := map[string]int64{"retryAfter": cooldownSeconds(remaining)}
+						responses.AddResponse(req, ErrorResponse(req, cooldownRPCCode, cooldownMessage, data))
+						h.recordBatchItem(r, req, cacheMiss, cooldownMessage)
+						continue RequestsLoop
 					}
 
 					cacheMisses++
@@ -1501,6 +1512,12 @@ RequestsLoop:
 			// Correlate by id (Set) — per JSON-RPC 2.0 batch responses
 			// match by id, not position; notifications get none.
 			responses.Set(pendingRequests, upstreamResponses)
+			for _, item := range responses {
+				if item.Cache != nil && item.Cache.TimeoutCooldown > 0 && item.Response != nil && jsonRPCTimedOut(item.Response.Error) {
+					w.Header().Set("Cache-Control", "no-store")
+					h.storeSingleCooldown(item.CacheKey, item.Cache.TimeoutCooldown)
+				}
+			}
 			if err = responses.storeInCache(h.cache, nowOrDefault(h.now).UTC(), h.cacheConfig, upstreamStatus, upstreamHeaders, r.Header.Get("Origin") != "", func(ruleTag, method string) {
 				h.cgDashboard.RecordCardinality(h.section, ruleTag, method)
 			}); err != nil {
@@ -1530,13 +1547,7 @@ RequestsLoop:
 		return
 	}
 
-	status := http.StatusOK
-	if !latestCooldown.IsZero() {
-		setCooldownHeaders(w, latestCooldown.Sub(nowOrDefault(h.now)))
-		status = http.StatusGatewayTimeout
-		markSpanOutcome(r.Context(), status, RuleActionAllow)
-	}
-	WriteData(w, status, b, "Content-Type", "application/json")
+	WriteData(w, http.StatusOK, b, "Content-Type", "application/json")
 
 	duration := time.Since(startTime)
 	if h.batchResTimeHist != nil {

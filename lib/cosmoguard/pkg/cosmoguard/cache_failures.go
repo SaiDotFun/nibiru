@@ -110,9 +110,21 @@ func upstreamTimedOut(r *http.Request, status int) bool {
 		((status == 0 || status == http.StatusBadGateway) && errors.Is(r.Context().Err(), context.DeadlineExceeded))
 }
 
+// Waiters that arrived before a fetch's cooldown expired can still receive
+// that fetch's timeout. A later waiter must fetch again after the old flight
+// finishes writing its marker. An expired marker alone cannot answer anyone.
+func retryExpiredCooldown(until, arrived, now time.Time, fetched bool) bool {
+	return !until.IsZero() && !now.Before(until) && (!fetched || !arrived.Before(until))
+}
+
+func cooldownSeconds(remaining time.Duration) int64 {
+	return int64((remaining-1)/time.Second + 1)
+}
+
 func setCooldownHeaders(w http.ResponseWriter, remaining time.Duration) {
-	seconds := (max(remaining, 1)-1)/time.Second + 1
-	w.Header().Set("Retry-After", strconv.FormatInt(int64(seconds), 10))
+	if remaining > 0 {
+		w.Header().Set("Retry-After", strconv.FormatInt(cooldownSeconds(remaining), 10))
+	}
 	w.Header().Set("Cache-Control", "no-store")
 }
 
