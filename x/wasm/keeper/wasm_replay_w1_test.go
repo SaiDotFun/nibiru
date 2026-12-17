@@ -4,8 +4,10 @@ package keeper_test
 
 import (
 	"bufio"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -62,13 +64,17 @@ func TestWasmReplayW1(t *testing.T) {
 	_, actual := measureSaiSweep(t, traced, workload)
 	trace.Active = false
 	require.Equal(t, plain, actual)
-	printReplayJSON(t, "REPLAY_GATE", replayHashes(actual))
 
 	require.NoError(t, os.MkdirAll(dir, 0o755))
 	file, err := os.Create(filepath.Join(dir, "trace.jsonl"))
 	require.NoError(t, err)
-	require.NoError(t, trace.Write(file, filepath.Join(dir, "wasm")))
+	digest := sha256.New()
+	require.NoError(t, trace.Write(io.MultiWriter(file, digest), filepath.Join(dir, "wasm")))
 	require.NoError(t, file.Close())
+	printReplayJSON(t, "REPLAY_GATE", struct {
+		Hashes      map[string]string `json:"hashes"`
+		TraceSHA256 string            `json:"trace_sha256"`
+	}{replayHashes(actual), fmt.Sprintf("%x", digest.Sum(nil))})
 }
 
 func replayW1Sample(t *testing.T, artifacts map[string]sweepArtifact, decorate func(wasmtypes.WasmEngine) wasmtypes.WasmEngine) saiSweepSample {

@@ -19,6 +19,26 @@ def file_sha256(path):
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
+def trace_sequence(path, gate):
+    with path.open("rb") as source:
+        digest = hashlib.sha256()
+        sequence = []
+        for line in source:
+            digest.update(line)
+            call = json.loads(line)
+            sequence.append({key: call[key] for key in ("entry", "checksum", "parent")})
+    if not sequence or digest.hexdigest() != gate["trace_sha256"]:
+        raise ValueError("trace digest differs from the untimed sweep gate")
+    return sequence
+
+
+def verify_sweep(sample, gate, sequence):
+    if sample["hashes"] != gate["hashes"]:
+        raise ValueError("timed Go sample state or events differ from the untimed sweep gate")
+    if sample["sequence"] != sequence:
+        raise ValueError("timed Go call sequence differs from the trace")
+
+
 def read_line(process, prefix):
     for line in process.stdout:
         if line.startswith(prefix):
@@ -42,7 +62,7 @@ def stop(process):
         raise subprocess.CalledProcessError(code, process.args)
 
 
-def collect(go_command, rust_command, hashes):
+def collect(go_command, rust_command, gate, sequence):
     arms = ["go", "fair", "bare"]
     measurements = {arm: [] for arm in arms}
     with contextlib.ExitStack() as stack:
@@ -64,8 +84,7 @@ def collect(go_command, rust_command, hashes):
                 for arm in order:
                     if arm == "go":
                         sample = command_sample(go, arm, "REPLAY_SAMPLE ")
-                        if sample.pop("hashes") != hashes:
-                            raise RuntimeError("timed Go sample differs from the untimed sweep gate")
+                        verify_sweep(sample, gate, sequence)
                     else:
                         sample = command_sample(rust, arm, "")
                     if index >= 5:
@@ -92,15 +111,16 @@ def main():
 
     os.environ["WASM_REPLAY_W1"] = str(args.trace_dir)
     artifact_dir = Path(os.environ["SAI_SWEEP_ARTIFACTS"])
-    hashes = next(json.loads(line.removeprefix("REPLAY_GATE ")) for line in
+    gate = next(json.loads(line.removeprefix("REPLAY_GATE ")) for line in
                   args.gate_log.read_text().splitlines() if line.startswith("REPLAY_GATE "))
+    sequence = trace_sequence(args.trace_dir / "trace.jsonl", gate)
     go = [str(args.go_test), "-test.run", "^TestWasmReplayW1$", "-test.v"]
     rust = [str(args.rust_replay), str(args.trace_dir / "trace.jsonl"),
             str(args.trace_dir / "wasm"), str(args.cache_dir)]
     # Gate both Rust arms before accepting any timing samples.
-    gate = subprocess.run(rust, check=True, capture_output=False, stdout=subprocess.PIPE, text=True)
-    print(f"Rust parity gate {gate.stdout.strip()}", file=sys.stderr)
-    runs = collect(go, rust, hashes)
+    parity = subprocess.run(rust, check=True, capture_output=False, stdout=subprocess.PIPE, text=True)
+    print(f"Rust parity gate {parity.stdout.strip()}", file=sys.stderr)
+    runs = collect(go, rust, gate, sequence)
     artifacts = {path.name: file_sha256(path) for path in
                  sorted(artifact_dir.glob("*.wasm"))}
     governor = Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor").read_text().strip()
@@ -112,7 +132,8 @@ def main():
                   governor=governor, commits={"nibiru": args.nibiru_commit,
                                               "sai_perps": args.sai_perps_commit},
                   artifacts=artifacts, lib_sha256=file_sha256(args.libwasmvm),
-                  command=command, correctness_hashes=hashes)
+                  command=command, correctness_hashes=gate["hashes"],
+                  trace_sha256=gate["trace_sha256"])
     for arm, samples in runs.items():
         metrics = {"vm_wall_ms": [sample["total_ns"] / 1e6 for sample in samples]}
         entries = sorted(samples[0]["entry_ns"])

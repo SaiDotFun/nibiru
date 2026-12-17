@@ -47,10 +47,18 @@ type traceQuery struct {
 	Child    *int              `json:"child"`
 }
 
+type CallIdentity struct {
+	Entry    string `json:"entry"`
+	Checksum string `json:"checksum"`
+	Parent   *int   `json:"parent"`
+}
+
 // Timer records exclusive VM wall time for one serial Go sweep.
 type Timer struct {
 	TotalNS  uint64            `json:"total_ns"`
 	EntryNS  map[string]uint64 `json:"entry_ns"`
+	Sequence []CallIdentity    `json:"sequence"`
+	parent   *int
 	children *uint64
 }
 
@@ -58,6 +66,10 @@ func (t *Timer) Before(call Call, callbacks Callbacks) (Callbacks, func(any, uin
 	if t.EntryNS == nil {
 		t.EntryNS = make(map[string]uint64)
 	}
+	id := len(t.Sequence)
+	t.Sequence = append(t.Sequence, CallIdentity{Entry: call.EntryPoint, Checksum: hex.EncodeToString(call.Checksum), Parent: t.parent})
+	parentID := t.parent
+	t.parent = &id
 	var nested uint64
 	parent := t.children
 	t.children = &nested
@@ -65,6 +77,7 @@ func (t *Timer) Before(call Call, callbacks Callbacks) (Callbacks, func(any, uin
 	return callbacks, func(_ any, _ uint64, _ error) {
 		elapsed := uint64(time.Since(started))
 		t.children = parent
+		t.parent = parentID
 		if parent != nil {
 			*parent += elapsed
 		}
