@@ -341,15 +341,14 @@ impl<A: BackendApi, S: Storage, Q: Querier> Environment<A, S, Q> {
 
     /// Increments the call depth by 1 and returns the new value
     pub fn increment_call_depth(&self) -> VmResult<usize> {
-        let new = self.with_context_data_mut(|context_data| {
+        self.with_context_data_mut(|context_data| {
             let new = context_data.call_depth + 1;
+            if new > MAX_CALL_DEPTH {
+                return Err(VmError::max_call_depth_exceeded());
+            }
             context_data.call_depth = new;
-            new
-        });
-        if new > MAX_CALL_DEPTH {
-            return Err(VmError::max_call_depth_exceeded());
-        }
-        Ok(new)
+            Ok(new)
+        })
     }
 
     /// Decrements the call depth by 1 and returns the new value
@@ -1054,5 +1053,22 @@ mod tests {
             env.with_gas_state(|gas_state| gas_state.externally_used_gas);
         assert!(gas_after > gas_before);
         assert_eq!(u64::MAX, gas_after);
+    }
+
+    #[test]
+    fn rejected_call_depth_is_not_counted() {
+        let env = Environment::<MockApi, MockStorage, MockQuerier>::new(
+            MockApi::default(),
+            0,
+        );
+        assert_eq!(env.increment_call_depth().unwrap(), 1);
+        assert_eq!(env.increment_call_depth().unwrap(), 2);
+        match env.increment_call_depth().unwrap_err() {
+            VmError::MaxCallDepthExceeded { .. } => {}
+            other => panic!("unexpected error: {other:?}"),
+        }
+        // The two accepted calls unwind to zero.
+        assert_eq!(env.decrement_call_depth(), 1);
+        assert_eq!(env.decrement_call_depth(), 0);
     }
 }
