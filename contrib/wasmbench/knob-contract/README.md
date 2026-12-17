@@ -78,3 +78,47 @@ the estimate. A batch must still advance the iterator and deliver its data.
 ```sh
 python3 contrib/wasmbench/knob-contract/summarize.py /w/ud/wbb/l6/e6-density.jsonl
 ```
+
+## Replay the Same Cells in Rust
+
+Build or copy the E5 `rust-replay` binary from branch `ud/bb-l5`. Its
+recorder is a separate dependency while the lane PRs are open. Copy the
+three recorder files from the corresponding E5 commit into the Homebox
+source copy for this lane.
+
+```sh
+git archive origin/ud/bb-l5 \
+  lib/wasmvm/bench_raw.go \
+  x/wasm/keeper/wasmbench/trace.go \
+  x/wasm/keeper/wasm_replay_test.go |
+  ssh homebox tar -x -C /w/ud/wbb/l6/nibiru
+```
+
+From the Nibiru root on Homebox, build the optional recorder and capture
+one committed-state trace per Go record. The test checks the artifact,
+operation counts, compute checksum, and SDK gas against the Go run. Trace
+capture runs on build cores and writes the raw fixture data to the lane
+directory.
+
+```sh
+taskset -c 8-15 env GOFLAGS=-p=6 go test -c -tags wasmbench,pebbledb,knob_replay \
+  ./x/wasm/keeper -o /w/ud/wbb/l6/replay.test
+
+taskset -c 8-15 env GOMAXPROCS=6 \
+  WBB_KNOB_ARTIFACTS=/w/ud/wbb/l6/artifacts \
+  WBB_KNOB_REPLAY_INPUT=/w/ud/wbb/l6/e6-density.jsonl \
+  WBB_KNOB_REPLAY_DIR=/w/ud/wbb/l6/traces \
+  /w/ud/wbb/l6/replay.test -test.run '^TestKnobDensity$' -test.v
+
+flock /tmp/boundary-bench-timing.lock taskset -c 0,2,4,6 env GOMAXPROCS=4 \
+  python3 contrib/wasmbench/knob-contract/rust_grid.py \
+  /w/ud/wbb/l6/e6-density.jsonl /w/ud/wbb/l6/traces /w/ud/wbb/l6/rust-replay \
+  /w/ud/wbb/l6/rust-cache REPLACE_WITH_E5_SOURCE_SHA \
+  > /w/ud/wbb/l6/e6-rust.jsonl
+```
+
+The fair Rust storage mode checks raw VM response bytes and both VM gas
+counters on each run. It uses the E5 B-tree backend and records VM wall
+time. Go records cover the keeper call, and the runs acquire the timing
+lock separately. The two series compare the same cells with different
+host storage and timer scopes.

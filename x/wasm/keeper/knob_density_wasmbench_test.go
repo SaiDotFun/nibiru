@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -82,16 +83,22 @@ type knobRecord struct {
 	ComputeHint int    `json:"target_compute_us,omitempty"`
 }
 
+// The optional replay build supplies the E5 recorder.
+var newKnobReplay func(*testing.T, func() *app.NibiruApp) (
+	func(wasmtypes.WasmEngine) wasmtypes.WasmEngine, func(int, func()),
+)
+
 func TestKnobDensity(t *testing.T) {
 	dir := os.Getenv("WBB_KNOB_ARTIFACTS")
 	if dir == "" {
 		t.Skip("set WBB_KNOB_ARTIFACTS to deploy the knob contracts")
 	}
 	out := os.Getenv("WBB_KNOB_JSONL")
+	replayInput := os.Getenv("WBB_KNOB_REPLAY_INPUT")
 	store := os.Getenv("WBB_KNOB_STORE")
 	if store == "" {
 		store = sweepPebble
-		if out == "" {
+		if out == "" && replayInput == "" {
 			store = sweepMemory
 		}
 	}
@@ -109,11 +116,21 @@ func TestKnobDensity(t *testing.T) {
 	}
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	var chain *app.NibiruApp
+	var decorate func(wasmtypes.WasmEngine) wasmtypes.WasmEngine
+	var traceCell func(int, func())
+	if replayInput != "" {
+		require.NotNil(t, newKnobReplay, "build with the knob_replay tag and the E5 recorder")
+		require.Empty(t, out, "trace capture and timing are separate")
+		decorate, traceCell = newKnobReplay(t, func() *app.NibiruApp { return chain })
+	}
 	func() {
 		previous := app.WasmEngineDecorator
 		defer func() { app.WasmEngineDecorator = previous }()
 		app.WasmEngineDecorator = func(engine wasmtypes.WasmEngine) wasmtypes.WasmEngine {
 			t.Cleanup(engine.Cleanup)
+			if decorate != nil {
+				return decorate(engine)
+			}
 			return engine
 		}
 		chain, _ = testapp.NewNibiruTestAppWithDB(db, app.GenesisState{})
@@ -123,7 +140,7 @@ func TestKnobDensity(t *testing.T) {
 	deployer := sdk.MustAccAddressFromBech32(testutil.ADDR_SUDO_ROOT)
 	sizes := []int{1, 32, 1024, 16384}
 	seedKeys := knobSeedKeys
-	if out == "" {
+	if out == "" && replayInput == "" {
 		sizes = []int{32}
 		seedKeys = 8
 	}
@@ -178,6 +195,41 @@ func TestKnobDensity(t *testing.T) {
 		smoke.fixture = fixture
 		data, _, _ := sample(smoke, msg)
 		checkKnobCounts(t, data, expectedKnobCounts(smoke))
+	}
+	if replayInput != "" {
+		f, err := os.Open(replayInput)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, f.Close()) }()
+		decoder := json.NewDecoder(f)
+		var i int
+		for ; ; i++ {
+			var row knobRecord
+			err := decoder.Decode(&row)
+			if err == io.EOF {
+				break
+			}
+			require.NoError(t, err)
+			require.Equal(t, "e6", row.Experiment)
+			require.Equal(t, store, row.Store)
+			require.Equal(t, seedKeys, row.SeedKeys)
+			require.Len(t, row.Artifacts, 1)
+			for artifact, hash := range row.Artifacts {
+				require.Equal(t, hashes[artifact], hash)
+				fixture, ok := fixtures[artifact][row.ValueSize]
+				require.True(t, ok)
+				cell := knobCell{row.Variant, fixture, row.Knobs}
+				msg, err := json.Marshal(cell.knobs)
+				require.NoError(t, err)
+				traceCell(i, func() {
+					data, _, gas := sample(cell, msg)
+					checkKnobCounts(t, data, expectedKnobCounts(cell))
+					require.Equal(t, row.SDKGas, gas)
+				})
+			}
+		}
+		require.Positive(t, i)
+		t.Logf("traced %d E6 grid cells with matching counts and SDK gas", i)
+		return
 	}
 	if out == "" {
 		return
