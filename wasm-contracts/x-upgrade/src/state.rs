@@ -5,7 +5,6 @@ use cw_storage_plus::{Index, IndexList, IndexedMap, Item, Map, MultiIndex};
 pub const CONFIG: Item<Config> = Item::new("config");
 pub const PENDING: Item<PendingSchedule> = Item::new("pending");
 pub const NEXT_ID: Item<u64> = Item::new("next_id");
-// The native app reads this item directly when restoring ABCI Info on startup.
 pub const PROTOCOL_VERSION: Item<Uint64> = Item::new("protocol_version");
 pub const MODULE_VERSIONS: Map<&str, Uint64> = Map::new("module_versions");
 

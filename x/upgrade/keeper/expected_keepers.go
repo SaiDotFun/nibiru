@@ -10,7 +10,6 @@ import (
 // Depending on this interface keeps the upgrade module independent of the
 // concrete Wasm keeper, including in Wasm's own native test applications.
 type ContractAdapter interface {
-	QueryRaw(sdk.Context, sdk.AccAddress, []byte) []byte
 	QuerySmartBounded(sdk.Context, sdk.AccAddress, []byte, uint64) ([]byte, uint64, error)
 	Sudo(sdk.Context, sdk.AccAddress, []byte) ([]byte, error)
 	SudoWithErrorCause(sdk.Context, sdk.AccAddress, []byte) ([]byte, error)

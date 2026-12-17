@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"time"
 
 	"cosmossdk.io/depinject"
 	dbm "github.com/cometbft/cometbft-db"
@@ -512,10 +513,7 @@ func NewNibiruApp(
 		app.warmXConsensusCommitWait()
 		app.RefreshCommittedCommitWait()
 		if app.LastBlockHeight() > 0 {
-			ctx := app.NewUncachedContext(true, cmtproto.Header{Height: app.LastBlockHeight()})
-			if err := app.UpgradeKeeper.WarmProtocolVersion(ctx); err != nil {
-				panic(err)
-			}
+			app.UpgradeKeeper.WarmProtocolVersion(app.NewUncachedContext(true, cmtproto.Header{Height: app.LastBlockHeight(), Time: time.Unix(1, 0).UTC()}))
 		}
 	}
 
