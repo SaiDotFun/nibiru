@@ -9,15 +9,15 @@ import (
 
 // testdata/nibiru_subscribe_params.json lists named params that Nibiru's
 // node accepts for subscribe and unsubscribe; the node's own test,
-// bft/rpc/core/cosmoguard_contract_test.go, checks that. Here every case
-// must get a subscription key, and the params rebuilt from that key for
-// the node must equal what the client sent.
+// bft/rpc/core/cosmoguard_contract_test.go, checks that. Here equivalent
+// requests must share a key and forward the same canonical params.
 func TestNibiruSubscribeContract(t *testing.T) {
 	raw, err := os.ReadFile("testdata/nibiru_subscribe_params.json")
 	assert.NilError(t, err)
 	var contract struct {
-		ArgNames []string         `json:"arg_names"`
-		Cases    []map[string]any `json:"cases"`
+		ArgNames   []string           `json:"arg_names"`
+		Cases      []map[string]any   `json:"cases"`
+		Equivalent [][]map[string]any `json:"equivalent"`
 	}
 	assert.NilError(t, json.Unmarshal(raw, &contract))
 	assert.Assert(t, len(contract.Cases) > 0)
@@ -43,4 +43,16 @@ func TestNibiruSubscribeContract(t *testing.T) {
 		}
 	}
 	assert.Equal(t, len(keys), len(contract.Cases), "distinct requests must get distinct keys")
+	for _, group := range contract.Equivalent {
+		assert.Assert(t, len(group) >= 2)
+		want, err := getSubscriptionParam(&JsonRpcMsg{Method: methodSubscribeCosmos, Params: group[0]})
+		assert.NilError(t, err)
+		for _, params := range group {
+			for _, method := range []string{methodSubscribeCosmos, methodUnsubscribeCosmos} {
+				got, err := getSubscriptionParam(&JsonRpcMsg{Method: method, Params: params})
+				assert.NilError(t, err)
+				assert.Equal(t, got, want, "%s %v", method, params)
+			}
+		}
+	}
 }

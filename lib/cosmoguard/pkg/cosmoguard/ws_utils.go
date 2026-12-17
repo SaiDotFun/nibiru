@@ -1,7 +1,10 @@
 package cosmoguard
 
 import (
+	"bytes"
+	stdjson "encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 )
 
@@ -25,30 +28,27 @@ func hasSubscriptionMethod(request *JsonRpcMsg) bool {
 }
 
 func getSubscriptionParam(req *JsonRpcMsg) (string, error) {
-	// Named params (cosmos only). A plain {"query": "..."} keeps the
-	// query string as its key. Nibiru's structured form, {"filter": {...}}
-	// or {"query": "...", "slim": true}, uses the whole object as the key,
-	// so each distinct filter gets its own upstream subscription; the
-	// encoder sorts object keys, so equivalent requests still share one.
-	// A query that starts with "{" is encoded too, so it cannot pass for
-	// an encoded object.
 	if params, ok := req.Params.(map[string]interface{}); ok {
 		if req.Method == methodSubscribeEth {
 			return "", fmt.Errorf("bad params for subscribe")
 		}
 		query, isQuery := params["query"].(string)
-		if isQuery && len(params) == 1 && !strings.HasPrefix(query, "{") {
-			return query, nil
-		}
-		_, hasFilter := params["filter"]
+		filter, hasFilter := params["filter"]
 		if !isQuery && !hasFilter {
 			return "", fmt.Errorf("bad params for subscribe")
 		}
-		key, err := json.Marshal(params)
-		if err != nil {
-			return "", fmt.Errorf("bad subscription params: %w", err)
+		params = maps.Clone(params)
+		// BFT's subscriptionQuery receives a bool, whose omitted value is false.
+		if slim, ok := params["slim"].(bool); ok && !slim {
+			delete(params, "slim")
 		}
-		return string(key), nil
+		if isQuery && len(params) == 1 {
+			return cosmosQueryKey(query)
+		}
+		if hasFilter {
+			params["filter"] = canonicalCosmosFilter(filter)
+		}
+		return encodeSubscriptionKey(params)
 	}
 
 	// Otherwise, get from array of values (Both cosmos and eth)
@@ -69,6 +69,12 @@ func getSubscriptionParam(req *JsonRpcMsg) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("bad query format (should be string)")
 	}
+	if req.Method == methodSubscribeCosmos || req.Method == methodUnsubscribeCosmos {
+		if len(params) != 1 {
+			return "", fmt.Errorf("expected one positional query")
+		}
+		return cosmosQueryKey(query)
+	}
 
 	// eth_subscribe options (log address/topics filters and the like)
 	// follow the subscription name. The whole array is the subscription
@@ -77,14 +83,57 @@ func getSubscriptionParam(req *JsonRpcMsg) (string, error) {
 	// A bare name starting with "[" is encoded too, so it cannot pass for
 	// an encoded array.
 	if req.Method == methodSubscribeEth && (len(params) > 1 || strings.HasPrefix(query, "[")) {
-		key, err := json.Marshal(params)
-		if err != nil {
-			return "", fmt.Errorf("bad subscription params: %w", err)
-		}
-		return string(key), nil
+		return encodeSubscriptionKey(params)
 	}
 
 	return query, nil
+}
+
+func encodeSubscriptionKey(params any) (string, error) {
+	key, err := json.Marshal(params)
+	if err != nil {
+		return "", fmt.Errorf("bad subscription params: %w", err)
+	}
+	return string(key), nil
+}
+
+func cosmosQueryKey(query string) (string, error) {
+	// Reserve JSON object and array prefixes for encoded params.
+	if strings.HasPrefix(query, "{") || strings.HasPrefix(query, "[") {
+		return encodeSubscriptionKey([]any{query})
+	}
+	return query, nil
+}
+
+// Mirror the JSON defaults in BFT's eventsearch.LiveFilter.String. Keep
+// unrecognized or oversized input intact so the node can validate it.
+func canonicalCosmosFilter(input any) any {
+	var filter struct {
+		Blocks bool `json:"blocks,omitempty"`
+		Any    []*struct {
+			Type       string   `json:"type,omitempty"`
+			Phases     []string `json:"phases,omitempty"`
+			Attributes []struct {
+				Key          string  `json:"key"`
+				Eq           *string `json:"eq,omitempty"`
+				JSONStringEq *string `json:"json_string_eq,omitempty"`
+				Exists       bool    `json:"exists,omitempty"`
+			} `json:"attributes,omitempty"`
+		} `json:"any,omitempty"`
+	}
+	if _, ok := input.(map[string]any); !ok {
+		return input
+	}
+	raw, err := json.Marshal(input)
+	if err != nil || len(raw) > 16*1024 {
+		return input
+	}
+	dec := stdjson.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&filter); err != nil {
+		return input
+	}
+	return filter
 }
 
 // ethSubscribeParams rebuilds the eth_subscribe params from a key
@@ -103,6 +152,9 @@ func ethSubscribeParams(param string) []interface{} {
 // a key produced by getSubscriptionParam: the named object for a
 // structured subscription, or the positional query string.
 func cosmosSubscribeParams(param string) interface{} {
+	if strings.HasPrefix(param, "[") {
+		return ethSubscribeParams(param)
+	}
 	if strings.HasPrefix(param, "{") {
 		var params map[string]interface{}
 		if err := json.Unmarshal([]byte(param), &params); err == nil {
