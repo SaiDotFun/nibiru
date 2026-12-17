@@ -27,6 +27,7 @@ import (
 	tmcmd "github.com/NibiruChain/nibiru/v2/bft/cmd/nibiru-bft/commands"
 	cmtcfg "github.com/NibiruChain/nibiru/v2/bft/config"
 	tmlog "github.com/NibiruChain/nibiru/v2/bft/libs/log"
+	tmnode "github.com/NibiruChain/nibiru/v2/bft/node"
 
 	tmstore "github.com/NibiruChain/nibiru/v2/bft/store"
 	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
@@ -86,6 +87,9 @@ func bindFlags(basename string, cmd *cobra.Command, v *viper.Viper) (err error) 
 	}()
 
 	cmd.Flags().VisitAll(func(f *pflag.Flag) {
+		if f.Name == tmnode.SkipMainnetBuildCheckFlag {
+			return
+		}
 		// Environment variables can't have dashes in them, so bind them to their equivalent
 		// keys with underscores, e.g. --favorite-color to STING_FAVORITE_COLOR
 		err = v.BindEnv(f.Name, fmt.Sprintf("%s_%s", basename, strings.ToUpper(strings.ReplaceAll(f.Name, "-", "_"))))
@@ -472,15 +476,10 @@ func DefaultBaseappOptions(appOpts types.AppOptions, loggers ...tmlog.Logger) []
 		panic(err)
 	}
 
-	homeDir := cast.ToString(appOpts.Get(flags.FlagHome))
 	chainID := cast.ToString(appOpts.Get(flags.FlagChainID))
 	if chainID == "" {
 		// read the chainID from home directory (either from comet or genesis).
-		dbBackend := cast.ToString(appOpts.Get("db_backend"))
-		if dbBackend == "" {
-			dbBackend = cast.ToString(appOpts.Get("app-db-backend"))
-		}
-		chainId, err := readChainIdFromHome(homeDir, dbBackend, logger)
+		chainId, err := readChainIdFromHome(AppBlockStoreConfig(appOpts), logger)
 		if err != nil {
 			panic(err)
 		}
@@ -520,12 +519,19 @@ func DefaultBaseappOptions(appOpts types.AppOptions, loggers ...tmlog.Logger) []
 	}
 }
 
-// readChainIdFromHome reads chain id from home directory.
-func readChainIdFromHome(homeDir string, dbBackend string, logger tmlog.Logger) (string, error) {
+// AppBlockStoreConfig locates the block store and fallback genesis used to resolve the app's chain ID.
+func AppBlockStoreConfig(appOpts types.AppOptions) *cmtcfg.Config {
 	cfg := cmtcfg.DefaultConfig()
-	cfg.SetRoot(homeDir)
-	cfg.DBBackend = dbBackend
+	cfg.SetRoot(cast.ToString(appOpts.Get(flags.FlagHome)))
+	cfg.DBBackend = cast.ToString(appOpts.Get("db_backend"))
+	if cfg.DBBackend == "" {
+		cfg.DBBackend = cast.ToString(appOpts.Get("app-db-backend"))
+	}
+	return cfg
+}
 
+// readChainIdFromHome reads chain id from home directory.
+func readChainIdFromHome(cfg *cmtcfg.Config, logger tmlog.Logger) (string, error) {
 	// if the node's current height is not zero then try to read the chainID from comet db.
 	db, err := cmtcfg.OpenDBWithLogger("blockstore", dbm.BackendType(cfg.DBBackend), cfg.DBDir(), logger)
 	if err != nil {
@@ -545,7 +551,7 @@ func readChainIdFromHome(homeDir string, dbBackend string, logger tmlog.Logger) 
 		return baseMeta.Header.ChainID, nil
 	}
 
-	appGenesis, err := cmttypes.GenesisDocFromFile(filepath.Join(homeDir, "config", "genesis.json"))
+	appGenesis, err := cmttypes.GenesisDocFromFile(cfg.GenesisFile())
 	if err != nil {
 		return "", err
 	}

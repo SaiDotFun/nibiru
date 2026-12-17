@@ -6,8 +6,21 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
+	sdkserver "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server"
 	"github.com/NibiruChain/nibiru/v2/lib/wasmvm"
 )
+
+func TestCheckStandaloneAppMainnetBuildUsesConfiguredChain(t *testing.T) {
+	ctx := sdkserver.NewDefaultContext()
+	ctx.Config.SetRoot(t.TempDir())
+	buildErr := errors.New("wrong compiler")
+	ctx.Viper.Set(flags.FlagChainID, "nibiru-localnet-0")
+	require.NoError(t, checkAppMainnetBuild(ctx, false, buildErr))
+	ctx.Viper.Set(flags.FlagChainID, cmttypes.NibiruMainnetChainID)
+	require.ErrorContains(t, checkAppMainnetBuild(ctx, false, buildErr), "cannot start on mainnet")
+}
 
 func TestWasmCompilerError(t *testing.T) {
 	for _, tc := range []struct {
