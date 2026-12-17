@@ -155,8 +155,9 @@ func (p *HttpProxy) SetRequestLog(rl *requestLog) { p.cgRequestLog = rl }
 // Content-Type to application/json, breaking compatibility for endpoints
 // that return text/plain, application/grpc-web, etc.
 type CachedResponse struct {
-	Data       []byte
-	StatusCode int
+	Data          []byte
+	StatusCode    int
+	CooldownUntil time.Time `msgpack:"cooldown_until,omitempty"`
 	// Headers is the subset of upstream response headers preserved across
 	// cache hits. We retain Content-Type, Content-Encoding, and any header
 	// explicitly listed in the rule's cache.preserveHeaders. Hop-by-hop
@@ -281,6 +282,9 @@ func NewHttpProxy(name, localAddr string, nodes []NodeConfig, service string, op
 	// production with autoscaled headless services.
 	modifyResponse := func(u *HttpUpstream, resp *http.Response) error {
 		u.RecordOutcome(!upstreamStatusIsFailure(resp.StatusCode))
+		if resp.Request != nil {
+			recordUpstreamTimeout(resp.Request, nil)
+		}
 		recordUpstreamVary(resp)
 		if proxy.cors != nil && proxy.cors.Enable {
 			origin := ""
@@ -298,6 +302,7 @@ func NewHttpProxy(name, localAddr string, nodes []NodeConfig, service string, op
 	// the request to the next upstream with a clean writer.
 	errorHandler := func(u *HttpUpstream, w http.ResponseWriter, r *http.Request, err error) {
 		u.RecordOutcome(false)
+		recordUpstreamTimeout(r, err)
 		if rs := retryStateFromCtx(r.Context()); rs != nil {
 			rs.failed = true
 			return
@@ -828,6 +833,10 @@ func (p *HttpProxy) allow(w http.ResponseWriter, r *http.Request, rule *HttpRule
 			// We could not get the hash, but we can still serve the request
 			p.log.Errorf("error getting hash of request: %v", err)
 		} else {
+			if until := p.httpCooldown(r.Context(), hash, ruleCache); until.After(p.timeNow()) {
+				p.writeTimeoutCooldown(w, r, until, startTime)
+				return
+			}
 			// Single round-trip lookup. ErrNotFound is a miss (cold
 			// path, no logging); bounded waits also use the miss/store path so
 			// L1 stays useful during an L2 stall. Other errors are backend failures
@@ -1108,6 +1117,7 @@ type bufferedUpstreamResponse struct {
 	Upstream      string
 	Cached        *CachedResponse
 	CacheState    string
+	CooldownUntil time.Time
 }
 
 type responseOwner [1]byte
@@ -1149,6 +1159,11 @@ func (p *HttpProxy) cacheMiss(w http.ResponseWriter, r *http.Request, requestHas
 	// (or its share of a coalesced fetch timed out) — nothing to write. The
 	// leader's fetch keeps running for the remaining waiters.
 	if err != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+		return
+	}
+	if !out.CooldownUntil.IsZero() {
+		p.applyUpstreamStats(r, out.Upstream)
+		p.writeTimeoutCooldown(w, r, out.CooldownUntil, startTime)
 		return
 	}
 	if errors.Is(err, errResponseCaptureTooLarge) {
@@ -1245,6 +1260,28 @@ func (p *HttpProxy) foregroundFetchFn(r *http.Request, requestHash string, cache
 	}
 }
 
+func (p *HttpProxy) httpCooldown(ctx context.Context, hash string, rule *RuleCache) time.Time {
+	if rule.TimeoutCooldown > 0 {
+		marker, err := p.cache.Get(ctx, httpCooldownKey(hash))
+		if err == nil {
+			return marker.CooldownUntil
+		}
+		if !errors.Is(err, cache.ErrNotFound) {
+			logCacheBackendError(p.log, err, "error reading timeout cooldown")
+		}
+	}
+	return time.Time{}
+}
+
+func (p *HttpProxy) writeTimeoutCooldown(w http.ResponseWriter, r *http.Request, until time.Time, startTime time.Time) {
+	setCooldownHeaders(w, until.Sub(p.timeNow()))
+	if p.cors != nil {
+		p.cors.ApplyToResponse(w.Header(), r.Header.Get("Origin"))
+	}
+	http.Error(w, cooldownMessage, http.StatusGatewayTimeout)
+	p.recordOutcome(r, http.StatusGatewayTimeout, cacheMiss, RuleActionAllow, startTime, cooldownMessage)
+}
+
 func (p *HttpProxy) recentHTTPResponse(r *http.Request, requestHash string, cache *RuleCache) (bufferedUpstreamResponse, bool) {
 	if pending, ok := p.pendingMisses.Load(requestHash); ok {
 		entry := pending.(*httpPendingResponse)
@@ -1271,6 +1308,9 @@ func (p *HttpProxy) recentHTTPResponse(r *http.Request, requestHash string, cach
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), httpCacheWriteTimeout)
 	defer cancel()
+	if until := p.httpCooldown(ctx, requestHash, cache); until.After(p.timeNow()) {
+		return bufferedUpstreamResponse{CooldownUntil: until}, true
+	}
 	res, err := p.cache.Get(ctx, requestHash)
 	if err != nil {
 		return bufferedUpstreamResponse{}, false
@@ -1356,13 +1396,23 @@ func (p *HttpProxy) cacheMissStreaming(w http.ResponseWriter, r *http.Request, r
 func (p *HttpProxy) fetchAndStore(r *http.Request, requestHash string, cache *RuleCache, ruleTag string, owner *responseOwner, asyncStore bool) (bufferedUpstreamResponse, error) {
 	sink := WrapResponseWriter(&discardResponseWriter{})
 	r, varyCapture := withUpstreamVaryCapture(r)
-	p.pool.ServeHTTP(sink, r)
+	cooldownEnabled := asyncStore && cache.TimeoutCooldown > 0
+	timedOut := upstreamFetchTimedOut(sink, r, p.pool.ServeHTTP, cooldownEnabled)
 
 	status := sink.GetStatusCode()
 	b, err := sink.GetWrittenBytes()
 	upstream := ""
 	if stats := RequestStatsFromCtx(r.Context()); stats != nil {
 		upstream = stats.Upstream
+	}
+	if cooldownEnabled && (timedOut || upstreamTimedOut(r, status)) {
+		until := p.timeNow().Add(cache.TimeoutCooldown)
+		ctx, cancel := context.WithTimeout(context.Background(), httpCacheWriteTimeout)
+		defer cancel()
+		if err := p.cache.Set(ctx, httpCooldownKey(requestHash), CachedResponse{CooldownUntil: until}, cache.TimeoutCooldown); err != nil {
+			logCacheBackendError(p.log, err, "error setting timeout cooldown")
+		}
+		return bufferedUpstreamResponse{CooldownUntil: until, Upstream: upstream}, nil
 	}
 	if err != nil {
 		if errors.Is(err, errResponseCaptureTooLarge) {

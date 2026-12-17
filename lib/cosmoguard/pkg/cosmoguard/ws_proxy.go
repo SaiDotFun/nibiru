@@ -695,13 +695,7 @@ func (p *JsonRpcWebSocketProxy) handleRequest(client *JsonRpcWsClient, request *
 					return nil
 				}
 
-				if res.Error != nil && !rule.Cache.CacheError {
-					return nil
-				}
-				if res.IsEmptyResult() && !rule.Cache.CacheEmptyResult {
-					return nil
-				}
-				if !storeResponse {
+				if !storeResponse || !rule.Cache.cacheJSONRPCMessage(res) {
 					return nil
 				}
 				res.StoredAt = nowOrDefault(p.now).UTC()
@@ -833,13 +827,7 @@ func websocketAdmissionIdentity(identity *Identity) string {
 }
 
 func wsResponseShareable(res *JsonRpcMsg, cache *RuleCache) bool {
-	if res == nil {
-		return false
-	}
-	if res.Error != nil && !cache.CacheError {
-		return false
-	}
-	return !res.IsEmptyResult() || cache.CacheEmptyResult
+	return res != nil && cache.cacheJSONRPCMessage(res)
 }
 
 func (p *JsonRpcWebSocketProxy) coalescedWSRequest(ctx context.Context, hash uint64, request *JsonRpcMsg, cacheRule *RuleCache, ruleID string) (*JsonRpcMsg, error) {

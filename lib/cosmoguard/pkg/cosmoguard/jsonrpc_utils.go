@@ -78,7 +78,8 @@ type JsonRpcMsg struct {
 	// entries written before this field existed → treated as fresh (see
 	// classifyFreshness): those entries have no stale window, so the
 	// backend TTL still evicts them correctly.
-	StoredAt time.Time `json:"-" msgpack:"stored_at,omitempty"`
+	StoredAt      time.Time `json:"-" msgpack:"stored_at,omitempty"`
+	CooldownUntil time.Time `json:"-" msgpack:"cooldown_until,omitempty"`
 
 	// CORSWildcard records that the upstream answered this browser request with
 	// `Access-Control-Allow-Origin: *`, the same answer for every origin (a node
@@ -978,21 +979,22 @@ func (l *JsonRpcResponses) Deny(request *JsonRpcMsg) {
 // single-request paths do this inline; batch fans out through here).
 // onWrite receives the rule tag and the original JSON-RPC method.
 func (l *JsonRpcResponses) StoreInCache(cache cache.Cache[uint64, *JsonRpcMsg], now time.Time, global *CacheGlobalConfig, upstreamHeaders http.Header, requestHasOrigin bool, onWrite func(ruleTag, method string)) error {
+	return l.storeInCache(cache, now, global, http.StatusOK, upstreamHeaders, requestHasOrigin, onWrite)
+}
+
+func (l *JsonRpcResponses) storeInCache(cache cache.Cache[uint64, *JsonRpcMsg], now time.Time, global *CacheGlobalConfig, upstreamStatus int, upstreamHeaders http.Header, requestHasOrigin bool, onWrite func(ruleTag, method string)) error {
 	// A batch shares one HTTP response, so its Cache-Control governs every
 	// message in it. Anti-cache directives (no-store/no-cache/private/zero
 	// max-age) forbid storage: entries here are written under a stale-extended
 	// TTL for single-path / WS serve-stale, so a stored no-cache reply would be
 	// served stale without the revalidation it requires. Mirror the HTTP path.
-	if !cacheableByUpstream(upstreamHeaders) || !jsonRPCCacheableByVary(upstreamHeaders, requestHasOrigin) {
+	if upstreamStatus >= 500 || !cacheableByUpstream(upstreamHeaders) || !jsonRPCCacheableByVary(upstreamHeaders, requestHasOrigin) {
 		return nil
 	}
 	corsWildcard := wildcardCORSAnswer(upstreamHeaders, requestHasOrigin)
 	for _, r := range *l {
 		if r.Response != nil && r.Cache != nil && r.Cache.Enable {
-			if r.Response.Error != nil && !r.Cache.CacheError {
-				continue
-			}
-			if r.Response.IsEmptyResult() && !r.Cache.CacheEmptyResult {
+			if !r.Cache.cacheJSONRPCResponse(r.Response, upstreamStatus) {
 				continue
 			}
 

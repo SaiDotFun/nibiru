@@ -189,6 +189,19 @@ rpc:
 A fuller example with multi-upstream, auth, CORS, and rate limiting is
 in [`example.config.yml`](./example.config.yml).
 
+### Failure Caching and Timeout Cooldowns
+
+On a JSON-RPC rule with caching enabled, set `cacheErrorClass: deterministic`
+to cache execution reverts, out-of-gas and invalid-opcode errors, invalid
+parameters, and unknown methods for the rule's normal TTL. Use the rule's TTL
+to account for state changes when the request uses `latest`.
+
+On an HTTP or JSON-RPC cache rule, set `timeoutCooldown: 15s` to pause retries
+of the same request after a shared upstream fetch times out. CosmoGuard
+returns HTTP `504` with `Retry-After` while the cooldown is active. JSON-RPC
+clients also receive an error with their request ID. A zero duration disables
+the cooldown.
+
 See [CONFIG.md](./CONFIG.md) for the complete reference.
 
 ## Validate + run

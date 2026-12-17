@@ -1,0 +1,118 @@
+package cosmoguard
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const deterministicCacheError = "deterministic"
+
+func (c *RuleCache) cacheJSONRPCMessage(res *JsonRpcMsg) bool {
+	err := res.Error
+	if err == nil || c.CacheErrorClass != deterministicCacheError {
+		return (err == nil || c.CacheError) && (!res.IsEmptyResult() || c.CacheEmptyResult)
+	}
+	switch err.Code {
+	case -32601, -32602:
+		return true
+	case 3:
+		return err.Message == "execution reverted" || strings.HasPrefix(err.Message, "execution reverted: ")
+	case -32000:
+		// Nibiru's Backend.DoCall returns NewRevertError or a gRPC
+		// Internal status for VM errors. Geth uses -32000 for both.
+		msg := err.Message
+		switch msg {
+		case "execution reverted", "out of gas", "contract creation code storage out of gas",
+			"rpc error: code = Internal desc = out of gas", "rpc error: code = Internal desc = contract creation code storage out of gas":
+			return true
+		}
+		return strings.HasPrefix(msg, "execution reverted with reason \"") ||
+			strings.HasPrefix(msg, "execution reverted with undecodable reason (raw hex: ") ||
+			strings.HasPrefix(msg, "invalid opcode: ") ||
+			strings.HasPrefix(msg, "rpc error: code = Internal desc = invalid opcode: ")
+	default:
+		return false
+	}
+}
+
+func (c *RuleCache) cacheJSONRPCResponse(res *JsonRpcMsg, status int) bool {
+	return status < 500 && (status != http.StatusTooManyRequests || c.CacheErrorClass == "") &&
+		(c.TimeoutCooldown == 0 || !jsonRPCTimedOut(res.Error)) &&
+		c.cacheJSONRPCMessage(res)
+}
+
+func jsonRPCTimedOut(err *JsonRpcError) bool {
+	if err == nil {
+		return false
+	}
+	switch err.Code {
+	case -32002:
+		return err.Message == "request timed out"
+	case -32000:
+		if duration, ok := strings.CutPrefix(err.Message, "execution aborted (timeout = "); ok {
+			if duration, ok = strings.CutSuffix(duration, ")"); ok {
+				_, err := time.ParseDuration(duration)
+				return err == nil
+			}
+		}
+		return err.Message == "context deadline exceeded" ||
+			err.Message == "rpc error: code = DeadlineExceeded desc = context deadline exceeded"
+	default:
+		return false
+	}
+}
+
+type upstreamTimeoutKey struct{}
+
+// Track the last transport error for this fetch. The pool may otherwise
+// surface a response-header timeout as a generic 502.
+func upstreamFetchTimedOut(w http.ResponseWriter, r *http.Request, fetch http.HandlerFunc, enabled bool) (timedOut bool) {
+	if !enabled {
+		fetch(w, r)
+		return false
+	}
+	// ReverseProxy aborts if the deadline interrupts a response body copy.
+	defer func() {
+		if v := recover(); v != nil {
+			if v == http.ErrAbortHandler && errors.Is(r.Context().Err(), context.DeadlineExceeded) {
+				timedOut = true
+				return
+			}
+			panic(v)
+		}
+	}()
+	fetch(w, r.WithContext(context.WithValue(r.Context(), upstreamTimeoutKey{}, &timedOut)))
+	return timedOut
+}
+
+func recordUpstreamTimeout(r *http.Request, err error) {
+	if timedOut, ok := r.Context().Value(upstreamTimeoutKey{}).(*bool); ok {
+		var netErr net.Error
+		*timedOut = errors.As(err, &netErr) && netErr.Timeout()
+	}
+}
+
+func upstreamTimedOut(r *http.Request, status int) bool {
+	return status == http.StatusGatewayTimeout ||
+		((status == 0 || status == http.StatusBadGateway) && errors.Is(r.Context().Err(), context.DeadlineExceeded))
+}
+
+func setCooldownHeaders(w http.ResponseWriter, remaining time.Duration) {
+	seconds := (max(remaining, 1)-1)/time.Second + 1
+	w.Header().Set("Retry-After", strconv.FormatInt(int64(seconds), 10))
+	w.Header().Set("Cache-Control", "no-store")
+}
+
+const cooldownMessage = "upstream timeout cooldown"
+const cooldownRPCCode = -32002
+
+// Keep markers in the same cache backend as answers under a separate key.
+// A concurrent batch or WebSocket answer must not overwrite a marker.
+func httpCooldownKey(hash string) string { return "timeout:" + hash }
+
+func jsonRPCCooldownKey(hash uint64) uint64 { return hash ^ 0xbb67ae8584caa73b }

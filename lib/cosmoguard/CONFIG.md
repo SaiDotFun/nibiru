@@ -969,7 +969,8 @@ Atom values support these forms:
 cache:
   enable: true
   ttl: 1h                            # 0 means use global cache.ttl
-  cacheError: false                  # cache non-2xx responses?
+  cacheError: false                  # legacy HTTP and JSON-RPC error caching
+  timeoutCooldown: 15s               # HTTP or JSON-RPC; 0 disables
   cacheEmptyResult: false            # cache JSON-RPC results that came back null?
   coalesce: true                     # single-flight concurrent misses (0/unset = inherit global, default on)
   staleWhileRevalidate: 30s          # serve stale up to this long while refreshing (0/unset = inherit global)
@@ -989,6 +990,8 @@ Cache keys are namespaced per rule fingerprint — two rules matching the same r
 Both `coalesce` and `staleWhileRevalidate` are per-rule overrides of the global `cache.*` defaults, inherited when unset (an unset/`0` value falls through to the global, exactly as `ttl: 0` inherits `cache.ttl`).
 
 - **`coalesce` (single-flight)** — on by default. When a cacheable key is a hard miss, only ONE request fetches upstream; concurrent requests for the same key wait and share that result. This collapses the thundering herd that hits the upstream every time a hot key expires. Set `coalesce: false` to disable per rule (each concurrent miss then fetches independently — the previous behaviour).
+- **`cacheErrorClass: deterministic`** applies to JSON-RPC rules with `cache.enable: true` and `cacheError` off. It admits execution reverted, out of gas, invalid opcode, invalid parameters (`-32602`), and unknown method (`-32601`) errors. Normal response cache admission and TTL apply. Pruned state, syncing, missing headers or blocks, node capacity errors, and other internal errors fall outside this class. The legacy `cacheError: true` option admits HTTP non-200 responses below 500, subject to response cache admission. Legacy JSON-RPC error caching also applies `cacheEmptyResult` when the error envelope has no result. Upstream HTTP 5xx responses are ineligible for the response cache.
+- **`timeoutCooldown`** applies to HTTP rules and JSON-RPC rules with caching enabled. A shared foreground miss starts the cooldown on a proxy fetch deadline, a transport timeout, upstream HTTP `504`, or a recognized Nibiru or Geth JSON-RPC timeout. The shared fetch and subsequent requests for the same cache key receive HTTP `504` with `Retry-After` in whole seconds. JSON-RPC replies include error code `-32002` and the caller's ID. The marker has its own TTL and no stale window. Set `coalesce: true` on the rule if the global config disables coalescing. JSON-RPC batches honor existing cooldowns per item and return an array with HTTP `504` if any item is cooling down. Batch fetches and background refreshes do not start cooldowns.
 - **`staleWhileRevalidate` (serve-stale)** — off by default (`0`). When set, an entry that has passed its `ttl` but is still within the window is served **immediately** (with `X-Cosmoguard-Cache: stale`, or `x-cosmoguard-cache: stale` metadata for gRPC) while ONE background request refreshes it — so the client never waits on the upstream and the entry stays warm. Requires a positive freshness `ttl` (the rule's `ttl`, or the global default) to extend. Set `disableStaleWhileRevalidate: true` on a rule that must opt out of a positive global window; it cannot be combined with a positive per-rule window.
 - **`keyMetadata` (response-affecting request metadata)** — applies to HTTP-family and gRPC rules. HTTP-family rules default to `x-cosmos-block-height` and `grpc-metadata-x-cosmos-block-height`; gRPC defaults to `x-cosmos-block-height`. A non-empty list replaces the protocol default, so include the defaults explicitly when adding custom dimensions. `keyMetadata: []` opts out. HTTP names are case-insensitive, and all values participate in their received order with value boundaries preserved. `Host` uses the request authority. `X-Forwarded-Host` also uses a non-empty request authority, but retains the inbound header when the authority is empty; `X-Forwarded-Proto` uses `http` or `https` according to the inbound transport. These derived values match what CosmoGuard sends upstream and ignore overwritten request headers. The two HTTP height aliases remain independent dimensions because gateways can interpret them differently. JSON-RPC message caches and WebSocket caches do not use this setting.
 
@@ -1089,6 +1092,14 @@ rules:
     cache:
       enable: true
       ttl: 2s
+
+  - action: allow
+    methods: [eth_call]
+    cache:
+      enable: true
+      ttl: 1s
+      cacheErrorClass: deterministic
+      timeoutCooldown: 15s
 ```
 
 `params` accepts only flat scalar values: strings, booleans, null, finite

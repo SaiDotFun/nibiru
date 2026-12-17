@@ -1,0 +1,267 @@
+package cosmoguard
+
+import (
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/pkg/cache"
+)
+
+func TestJSONRPCFailureCachePolicy(t *testing.T) {
+	tests := []struct {
+		name       string
+		status     int
+		code       int
+		message    string
+		cacheError bool
+		store      bool
+	}{
+		{name: "revert", code: -32000, message: "execution reverted", store: true},
+		{name: "revert with reason", code: -32000, message: `execution reverted with reason "Not authorized"`, store: true},
+		{name: "geth revert with reason", code: 3, message: "execution reverted: Not authorized", store: true},
+		{name: "out of gas", code: -32000, message: "rpc error: code = Internal desc = out of gas", store: true},
+		{name: "invalid opcode", code: -32000, message: "rpc error: code = Internal desc = invalid opcode: INVALID", store: true},
+		{name: "invalid parameters", code: -32602, message: "invalid argument 0", store: true},
+		{name: "unknown method", code: -32601, message: "the method eth_unknown does not exist/is not available", store: true},
+		{name: "pruned state at fixed height", code: -32000, message: "couldn't fetch balance. Node state is pruned"},
+		{name: "node execution timeout", code: -32000, message: "rpc error: code = DeadlineExceeded desc = context deadline exceeded"},
+		{name: "node request timeout", code: -32002, message: "request timed out"},
+		{name: "node bad gateway", status: 502, code: -32603, message: "upstream error"},
+		{name: "node unavailable", status: 503, code: -32602, message: "invalid argument 0"},
+		{name: "node unavailable with legacy enabled", status: 503, code: -32603, message: "upstream error", cacheError: true},
+		{name: "recent header missing", code: -32000, message: "header not found"},
+		{name: "recent block missing", code: -32000, message: "block not found"},
+		{name: "node syncing", code: -32000, message: "node is syncing"},
+		{name: "rate limit", status: 429, code: -32602, message: "invalid argument 0"},
+		{name: "node capacity", code: -32005, message: "query capacity exhausted"},
+		{name: "generic internal error", code: -32603, message: "internal error"},
+		{name: "legacy caches node conditions", code: -32000, message: "header not found", cacheError: true, store: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, mode := range []string{"coalesced", "streamed", "batch"} {
+				t.Run(mode, func(t *testing.T) {
+					ruleCache := &RuleCache{Enable: true, TTL: time.Minute, CacheErrorClass: deterministicCacheError}
+					if tt.cacheError {
+						ruleCache.CacheError = true
+						ruleCache.CacheEmptyResult = true
+						ruleCache.CacheErrorClass = ""
+					}
+					if mode == "streamed" {
+						off := false
+						ruleCache.Coalesce = &off
+					}
+					h, p, hits := newFailureProxy(t, ruleCache, &CacheGlobalConfig{}, nil, func(w http.ResponseWriter, r *http.Request) {
+						b, err := io.ReadAll(r.Body)
+						if err != nil {
+							t.Error(err)
+							return
+						}
+						req, batch, err := ParseJsonRpcMessage(b)
+						if err != nil {
+							t.Error(err)
+							return
+						}
+						status := tt.status
+						if status == 0 {
+							status = http.StatusOK
+						}
+						w.WriteHeader(status)
+						if req != nil {
+							fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%v,"error":{"code":%d,"message":%q}}`, req.ID, tt.code, tt.message)
+						} else {
+							fmt.Fprintf(w, `[{"jsonrpc":"2.0","id":%v,"error":{"code":%d,"message":%q}}]`, batch[0].ID, tt.code, tt.message)
+						}
+					})
+					first := sendCacheFailureRequest(p, mode, 1)
+					require.Contains(t, first.Body.String(), tt.message[:min(len(tt.message), 14)])
+					req := &JsonRpcMsg{Version: "2.0", Method: "eth_call", Params: []any{map[string]any{}, "0x10"}}
+					hash := req.HashWithRule(h.rules[0].Fingerprint)
+					if tt.store {
+						require.Eventually(t, func() bool {
+							_, err := h.cache.Get(t.Context(), hash)
+							return err == nil
+						}, time.Second, 5*time.Millisecond)
+					}
+					second := sendCacheFailureRequest(p, mode, 2)
+					require.Contains(t, second.Body.String(), `"id":2`)
+					if tt.store {
+						require.Equal(t, int32(1), hits.Load())
+					} else {
+						require.Equal(t, int32(2), hits.Load())
+						_, err := h.cache.Get(t.Context(), hash)
+						require.ErrorIs(t, err, cache.ErrNotFound)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestCacheTimeoutCooldown(t *testing.T) {
+	for _, signal := range []string{"foreground deadline", "response header timeout", "upstream 504", "node execution timeout", "node request timeout", "upstream 503", "connection refused"} {
+		for _, route := range []string{"rest", "rpc uri", "jsonrpc"} {
+			if route != "jsonrpc" && strings.HasPrefix(signal, "node ") {
+				continue
+			}
+			t.Run(signal+"/"+route, func(t *testing.T) {
+				const ttl = 2 * time.Second
+				ruleCache := &RuleCache{Enable: true, CacheError: true, CacheEmptyResult: true, TTL: time.Minute, TimeoutCooldown: ttl, StaleWhileRevalidate: time.Minute}
+				global := &CacheGlobalConfig{HTTPForegroundFetchTimeout: time.Second}
+				var server *ServerConfig
+				if signal == "foreground deadline" {
+					global.HTTPForegroundFetchTimeout = 75 * time.Millisecond
+				}
+				if signal == "response header timeout" {
+					server = &ServerConfig{WriteTimeout: 75 * time.Millisecond}
+				}
+				var recovered atomic.Bool
+				var upstream http.HandlerFunc = func(w http.ResponseWriter, r *http.Request) {
+					if recovered.Load() {
+						w.Write([]byte(`{"jsonrpc":"2.0","id":3,"result":"healthy"}`))
+						return
+					}
+					switch signal {
+					case "foreground deadline", "response header timeout":
+						// Read the body so the server can detect a disconnected POST.
+						_, _ = io.Copy(io.Discard, r.Body)
+						<-r.Context().Done()
+					case "upstream 504":
+						http.Error(w, "node-side timeout", http.StatusGatewayTimeout)
+					case "upstream 503":
+						http.Error(w, "node unavailable", http.StatusServiceUnavailable)
+					case "node execution timeout":
+						w.Write([]byte(`{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"rpc error: code = DeadlineExceeded desc = context deadline exceeded"}}`))
+					case "node request timeout":
+						w.Write([]byte(`{"jsonrpc":"2.0","id":1,"error":{"code":-32002,"message":"request timed out"}}`))
+					}
+				}
+				if signal == "connection refused" {
+					upstream = nil
+				}
+				h, p, hits := newFailureProxy(t, ruleCache, global, server, upstream)
+
+				now := time.Now()
+				h.now = func() time.Time { return now }
+				p.now = h.now
+				send := func(id int) *httptest.ResponseRecorder { return sendCacheFailureRequest(p, route, id) }
+				first := send(1)
+				second := send(2)
+				if signal == "connection refused" || signal == "upstream 503" {
+					require.Empty(t, first.Header().Get("Retry-After"))
+					require.Empty(t, second.Header().Get("Retry-After"))
+					require.NotEqual(t, http.StatusGatewayTimeout, second.Code)
+					if signal == "upstream 503" {
+						require.Equal(t, int32(2), hits.Load())
+					}
+					return
+				}
+
+				for _, response := range []*httptest.ResponseRecorder{first, second} {
+					require.Equal(t, http.StatusGatewayTimeout, response.Code)
+					require.Equal(t, "2", response.Header().Get("Retry-After"))
+					require.Equal(t, "no-store", response.Header().Get("Cache-Control"))
+					require.Contains(t, response.Body.String(), cooldownMessage)
+				}
+				require.Equal(t, int32(1), hits.Load())
+				if route == "jsonrpc" {
+					require.Contains(t, second.Body.String(), `"id":2`)
+					batch := sendCacheFailureRequest(p, "batch", 2)
+					require.Equal(t, http.StatusGatewayTimeout, batch.Code)
+					require.Contains(t, batch.Body.String(), `"id":2`)
+					require.Equal(t, int32(1), hits.Load())
+					req := &JsonRpcMsg{Version: "2.0", Method: "eth_call", Params: []any{map[string]any{}, "0x10"}}
+					_, err := h.cache.Get(t.Context(), req.HashWithRule(h.rules[0].Fingerprint))
+					require.ErrorIs(t, err, cache.ErrNotFound)
+				}
+
+				// Advance the proxy clock past logical expiry. The cache backend
+				// can still hold the marker until its physical TTL elapses.
+				now = now.Add(ttl)
+				recovered.Store(true)
+				after := send(3)
+				require.Equal(t, http.StatusOK, after.Code)
+				require.Empty(t, after.Header().Get("Retry-After"))
+				require.Equal(t, int32(2), hits.Load())
+			})
+		}
+	}
+}
+
+func newFailureProxy(t *testing.T, ruleCache *RuleCache, global *CacheGlobalConfig, server *ServerConfig, upstream http.HandlerFunc) (*JsonRpcHandler, *HttpProxy, *atomic.Int32) {
+	t.Helper()
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		upstream(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	if upstream == nil {
+		srv.Close()
+	}
+	h := newJSONCacheHandler(t, &JsonRpcRule{Action: RuleActionAllow, Methods: []string{"eth_call"}, Cache: ruleCache})
+	h.cacheConfig = global
+	p := newHardeningProxy(t, []NodeConfig{{LcdURL: srv.URL}}, WithCacheConfig[HttpProxyOptions](global),
+		WithServerConfig[HttpProxyOptions](server), WithEndpointHandler[HttpProxyOptions]([]Endpoint{{Method: http.MethodPost, Path: "/"}}, h))
+	rule := &HttpRule{Action: RuleActionAllow, Paths: []string{"/tx_search", "/cosmos/tx/v1beta1/txs"}, Cache: &RuleCache{
+		Enable: true, TTL: ruleCache.TTL, CacheError: ruleCache.CacheError, TimeoutCooldown: ruleCache.TimeoutCooldown,
+	}}
+	require.NoError(t, rule.Compile())
+	p.SetRules([]*HttpRule{rule}, RuleActionAllow)
+	return h, p, &hits
+}
+
+func sendCacheFailureRequest(p *HttpProxy, mode string, id int) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	switch mode {
+	case "rest":
+		p.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/cosmos/tx/v1beta1/txs", nil))
+	case "rpc uri":
+		p.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/tx_search", nil))
+	default:
+		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"eth_call","params":[{},"0x10"]}`, id)
+		if mode == "batch" {
+			body = "[" + body + "]"
+		}
+		p.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)))
+	}
+	return rec
+}
+
+func TestRuleFailureCacheValidationAndFingerprint(t *testing.T) {
+	tests := []struct {
+		name  string
+		cache RuleCache
+		valid bool
+	}{
+		{name: "deterministic", cache: RuleCache{Enable: true, CacheErrorClass: deterministicCacheError}, valid: true},
+		{name: "unknown class", cache: RuleCache{Enable: true, CacheErrorClass: "transient"}},
+		{name: "legacy conflict", cache: RuleCache{Enable: true, CacheErrorClass: deterministicCacheError, CacheError: true}},
+		{name: "cooldown", cache: RuleCache{Enable: true, TimeoutCooldown: time.Second}, valid: true},
+		{name: "negative cooldown", cache: RuleCache{Enable: true, TimeoutCooldown: -time.Second}},
+		{name: "cache disabled", cache: RuleCache{TimeoutCooldown: time.Second}},
+	}
+	rule := &JsonRpcRule{Action: RuleActionAllow, Methods: []string{"eth_call"}, Cache: &RuleCache{Enable: true}}
+	require.NoError(t, rule.Compile())
+	initial := rule.Fingerprint
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rule.Cache = &tt.cache
+			if tt.valid {
+				require.NoError(t, rule.Compile())
+				require.NotEqual(t, initial, rule.Fingerprint)
+			} else {
+				require.Error(t, rule.Compile())
+			}
+		})
+	}
+}

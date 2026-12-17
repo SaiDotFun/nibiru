@@ -700,6 +700,10 @@ func (h *JsonRpcHandler) handleHttpSingle(request *JsonRpcMsg, w http.ResponseWr
 					// cache first won). Computed only here: it marshals params.
 					hash := jsonRPCHTTPCacheKey(request, rule.Fingerprint, r)
 					ruleTag := ruleTagOrFingerprint(rule.Tag, rule.Fingerprint)
+					if until := h.singleCooldown(r.Context(), hash, rule.Cache); until.After(nowOrDefault(h.now)) {
+						h.writeTimeoutCooldown(w, r, request, until, startTime)
+						return
+					}
 					// Single round-trip lookup; ErrNotFound = miss, other
 					// errors are backend failures that we log and fall
 					// through on.
@@ -822,6 +826,9 @@ func (h *JsonRpcHandler) getSingleUpstreamResponse(w http.ResponseWriter, r *htt
 	ww.setHeaderOnCommit(cacheStateHeader, cacheMiss)
 	r, varyCapture := withUpstreamVaryCapture(r)
 	next(ww, r)
+	if ww.GetStatusCode() >= 500 {
+		return
+	}
 
 	b, err := ww.GetWrittenBytes()
 	if err != nil {
@@ -862,10 +869,7 @@ func (h *JsonRpcHandler) getSingleUpstreamResponse(w http.ResponseWriter, r *htt
 		"cache-empty-result": cache.CacheEmptyResult,
 	}).Debug("got response from upstream")
 
-	if res.Error != nil && !cache.CacheError {
-		return
-	}
-	if res.IsEmptyResult() && !cache.CacheEmptyResult {
+	if !cache.cacheJSONRPCResponse(res, ww.GetStatusCode()) {
 		return
 	}
 	// Anti-cache Cache-Control directives (no-store/no-cache/private/zero
@@ -918,6 +922,10 @@ func (h *JsonRpcHandler) serveSingleMiss(w http.ResponseWriter, r *http.Request,
 		h.recordSingle(r, request, cacheMiss, RuleActionAllow, startTime, "request allowed (upstream error)")
 		return
 	}
+	if !res.CooldownUntil.IsZero() {
+		h.writeTimeoutCooldown(w, r, request, res.CooldownUntil, startTime)
+		return
+	}
 	if res.Cached != nil {
 		if res.CacheState == cacheStale {
 			h.sf.refresh(strconv.FormatUint(hash, 16), h.singleBackgroundRefreshFn(r, next, hash, cache, ruleTag, request.Method))
@@ -952,6 +960,7 @@ type bufferedJsonRpcResponse struct {
 	Cached        *JsonRpcMsg
 	CacheState    string
 	StaleWindow   time.Duration
+	CooldownUntil time.Time
 }
 
 type jsonRpcResponseOwner [1]byte
@@ -1006,6 +1015,9 @@ func (h *JsonRpcHandler) recentSingleResponse(r *http.Request, hash uint64, cach
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), httpCacheWriteTimeout)
 	defer cancel()
+	if until := h.singleCooldown(ctx, hash, cache); until.After(nowOrDefault(h.now)) {
+		return bufferedJsonRpcResponse{CooldownUntil: until}, true
+	}
 	res, err := h.cache.Get(ctx, hash)
 	if err != nil {
 		return bufferedJsonRpcResponse{}, false
@@ -1021,27 +1033,61 @@ func (h *JsonRpcHandler) recentSingleResponse(r *http.Request, hash uint64, cach
 	return bufferedJsonRpcResponse{Cached: res, CacheState: cacheState}, true
 }
 
+func (h *JsonRpcHandler) singleCooldown(ctx context.Context, hash uint64, rule *RuleCache) time.Time {
+	if rule.TimeoutCooldown > 0 {
+		marker, err := h.cache.Get(ctx, jsonRPCCooldownKey(hash))
+		if err == nil {
+			return marker.CooldownUntil
+		}
+		if !errors.Is(err, cache.ErrNotFound) {
+			logCacheBackendError(h.log, err, "error reading timeout cooldown")
+		}
+	}
+	return time.Time{}
+}
+
+func (h *JsonRpcHandler) writeTimeoutCooldown(w http.ResponseWriter, r *http.Request, request *JsonRpcMsg, until, startTime time.Time) {
+	setCooldownHeaders(w, until.Sub(nowOrDefault(h.now)))
+	res := ErrorResponse(request, cooldownRPCCode, cooldownMessage, nil)
+	h.writeBufferedSingleResponse(w, r, bufferedJsonRpcResponse{Message: res, StatusCode: http.StatusGatewayTimeout}, request.ID, nil)
+	h.recordSingle(r, request, cacheMiss, RuleActionAllow, startTime, cooldownMessage)
+	markSpanOutcome(r.Context(), http.StatusGatewayTimeout, RuleActionAllow)
+}
+
 // fetchSingle captures the transport response so coalesced callers keep the
 // upstream status while receiving their own JSON-RPC id. Only the fetch owner
 // receives request-specific headers.
 func (h *JsonRpcHandler) fetchSingle(r *http.Request, next func(http.ResponseWriter, *http.Request), hash uint64, cache *RuleCache, ruleTag, method string, owner *jsonRpcResponseOwner, asyncStore bool) (bufferedJsonRpcResponse, error) {
 	sink := WrapResponseWriter(&discardResponseWriter{})
 	r, varyCapture := withUpstreamVaryCapture(r)
-	next(sink, r)
+	cooldownEnabled := asyncStore && cache.TimeoutCooldown > 0
+	timedOut := upstreamFetchTimedOut(sink, r, next, cooldownEnabled)
 	b, err := sink.GetWrittenBytes()
-	out := bufferedJsonRpcResponse{Owner: owner}
+	out := bufferedJsonRpcResponse{Owner: owner, StatusCode: sink.GetStatusCode()}
 	if stats := RequestStatsFromCtx(r.Context()); stats != nil {
 		out.Upstream = stats.Upstream
+	}
+	var res *JsonRpcMsg
+	var perr error
+	if err == nil {
+		res, _, perr = ParseJsonRpcMessage(b)
+	}
+	if cooldownEnabled && (timedOut || upstreamTimedOut(r, out.StatusCode) || (perr == nil && res != nil && jsonRPCTimedOut(res.Error))) {
+		out.CooldownUntil = nowOrDefault(h.now).Add(cache.TimeoutCooldown)
+		ctx, cancel := context.WithTimeout(context.Background(), httpCacheWriteTimeout)
+		defer cancel()
+		if err := h.cache.Set(ctx, jsonRPCCooldownKey(hash), &JsonRpcMsg{CooldownUntil: out.CooldownUntil}, cache.TimeoutCooldown); err != nil {
+			logCacheBackendError(h.log, err, "error setting timeout cooldown")
+		}
+		return out, nil
 	}
 	if err != nil {
 		return out, err
 	}
 	committed := sink.GetCommittedHeaders()
-	out.StatusCode = sink.GetStatusCode()
 	out.Headers = committed
 	out.SharedHeaders = pickSharedResponseHeaders(committed)
 	out.RawBody = b
-	res, _, perr := ParseJsonRpcMessage(b)
 	if perr != nil || res == nil {
 		if perr != nil {
 			h.log.Warnf("upstream returned unparseable JSON-RPC; skipping cache: %v", perr)
@@ -1060,7 +1106,7 @@ func (h *JsonRpcHandler) fetchSingle(r *http.Request, next func(http.ResponseWri
 	// path's cacheableByUpstream gate.
 	admission := cacheAdmissionHeaders(committed, varyCapture)
 	hasOrigin := r.Header.Get("Origin") != ""
-	if (res.Error != nil && !cache.CacheError) || (res.IsEmptyResult() && !cache.CacheEmptyResult) || !cacheableByUpstream(admission) || !jsonRPCCacheableByVary(admission, hasOrigin) {
+	if !cache.cacheJSONRPCResponse(res, out.StatusCode) || !cacheableByUpstream(admission) || !jsonRPCCacheableByVary(admission, hasOrigin) {
 		return out, nil
 	}
 	res.CORSWildcard = wildcardCORSAnswer(admission, hasOrigin)
@@ -1214,6 +1260,7 @@ func (h *JsonRpcHandler) handleHttpBatch(requests JsonRpcMsgs, w http.ResponseWr
 	responses := JsonRpcResponses{}
 
 	var cacheHits, cacheMisses, allowed, denied int
+	var latestCooldown time.Time
 	requestIDs := make([]interface{}, len(requests))
 
 	// Snapshot rules + defaultAction under a short RLock so the long
@@ -1326,6 +1373,14 @@ RequestsLoop:
 					// Per-rule cache namespace; see HashWithRule.
 					hash := jsonRPCHTTPCacheKey(req, rule.Fingerprint, r)
 					ruleTag := ruleTagOrFingerprint(rule.Tag, rule.Fingerprint)
+					if until := h.singleCooldown(r.Context(), hash, rule.Cache); until.After(nowOrDefault(h.now)) {
+						if until.After(latestCooldown) {
+							latestCooldown = until
+						}
+						responses.AddResponse(req, ErrorResponse(req, cooldownRPCCode, cooldownMessage, nil))
+						h.recordBatchItem(r, req, cacheMiss, cooldownMessage)
+						continue RequestsLoop
+					}
 					// Single round-trip lookup; ErrNotFound = miss
 					// (fall through to upstream), other errors are
 					// backend failures (also fall through, but log).
@@ -1437,7 +1492,7 @@ RequestsLoop:
 		if stats := RequestStatsFromCtx(r.Context()); stats != nil {
 			stats.RuleTag = responses.pendingRuleTag()
 		}
-		upstreamResponses, upstreamHeaders, err := h.getResponsesFromUpstream(r, pendingRequests, next)
+		upstreamResponses, upstreamHeaders, upstreamStatus, err := h.getResponsesFromUpstream(r, pendingRequests, next)
 		if err != nil {
 			// Don't fail the whole batch with a non-JSON 500: that breaks
 			// batch semantics and discards cache hits already resolved
@@ -1449,7 +1504,7 @@ RequestsLoop:
 			// Correlate by id (Set) — per JSON-RPC 2.0 batch responses
 			// match by id, not position; notifications get none.
 			responses.Set(pendingRequests, upstreamResponses)
-			if err = responses.StoreInCache(h.cache, nowOrDefault(h.now).UTC(), h.cacheConfig, upstreamHeaders, r.Header.Get("Origin") != "", func(ruleTag, method string) {
+			if err = responses.storeInCache(h.cache, nowOrDefault(h.now).UTC(), h.cacheConfig, upstreamStatus, upstreamHeaders, r.Header.Get("Origin") != "", func(ruleTag, method string) {
 				h.cgDashboard.RecordCardinality(h.section, ruleTag, method)
 			}); err != nil {
 				h.log.Errorf("error caching responses: %v", err)
@@ -1478,7 +1533,13 @@ RequestsLoop:
 		return
 	}
 
-	WriteData(w, http.StatusOK, b, "Content-Type", "application/json")
+	status := http.StatusOK
+	if !latestCooldown.IsZero() {
+		setCooldownHeaders(w, latestCooldown.Sub(nowOrDefault(h.now)))
+		status = http.StatusGatewayTimeout
+		markSpanOutcome(r.Context(), status, RuleActionAllow)
+	}
+	WriteData(w, status, b, "Content-Type", "application/json")
 
 	duration := time.Since(startTime)
 	if h.batchResTimeHist != nil {
@@ -1514,10 +1575,10 @@ func hasDuplicateJsonRpcIDs(requests JsonRpcMsgs) bool {
 	return false
 }
 
-func (h *JsonRpcHandler) getResponsesFromUpstream(httpRequest *http.Request, requests JsonRpcMsgs, next func(http.ResponseWriter, *http.Request)) (JsonRpcMsgs, http.Header, error) {
+func (h *JsonRpcHandler) getResponsesFromUpstream(httpRequest *http.Request, requests JsonRpcMsgs, next func(http.ResponseWriter, *http.Request)) (JsonRpcMsgs, http.Header, int, error) {
 	b, err := requests.Marshal()
 	if err != nil {
-		return nil, nil, fmt.Errorf("error marshalling requests to upstream: %v", err)
+		return nil, nil, 0, fmt.Errorf("error marshalling requests to upstream: %v", err)
 	}
 	req := httpRequest.Clone(httpRequest.Context())
 	req.Body = io.NopCloser(bytes.NewReader(b))
@@ -1536,22 +1597,22 @@ func (h *JsonRpcHandler) getResponsesFromUpstream(httpRequest *http.Request, req
 	w := newCappedResponseWriter(maxUpstreamBatchResponse)
 	next(w, req)
 	if w.overflowed {
-		return nil, nil, fmt.Errorf("upstream batch response exceeded %d bytes (cap)", maxUpstreamBatchResponse)
+		return nil, nil, w.status, fmt.Errorf("upstream batch response exceeded %d bytes (cap)", maxUpstreamBatchResponse)
 	}
 	b = w.buf.Bytes()
 	committed := w.Header().Clone()
 	admission := cacheAdmissionHeaders(committed, varyCapture)
 	if len(bytes.TrimSpace(b)) == 0 {
-		return nil, admission, nil
+		return nil, admission, w.status, nil
 	}
 	single, responses, parseErr := ParseJsonRpcMessage(b)
 	if parseErr != nil {
-		return nil, nil, fmt.Errorf("error parsing upstream batch response: %w", parseErr)
+		return nil, nil, w.status, fmt.Errorf("error parsing upstream batch response: %w", parseErr)
 	}
 	if len(responses) == 0 && single != nil {
 		responses = JsonRpcMsgs{single}
 	}
-	return responses, admission, nil
+	return responses, admission, w.status, nil
 }
 
 // cappedResponseWriter is an http.ResponseWriter that buffers the body up
@@ -1566,6 +1627,7 @@ type cappedResponseWriter struct {
 	limit      int
 	written    int
 	overflowed bool
+	status     int
 }
 
 func newCappedResponseWriter(limit int) *cappedResponseWriter {
@@ -1574,9 +1636,14 @@ func newCappedResponseWriter(limit int) *cappedResponseWriter {
 
 func (w *cappedResponseWriter) Header() http.Header { return w.header }
 
-func (w *cappedResponseWriter) WriteHeader(int) {}
+func (w *cappedResponseWriter) WriteHeader(status int) {
+	if w.status == 0 && status >= 200 {
+		w.status = status
+	}
+}
 
 func (w *cappedResponseWriter) Write(p []byte) (int, error) {
+	w.WriteHeader(http.StatusOK)
 	if w.overflowed {
 		// Pretend success so the upstream handler keeps draining its
 		// source instead of erroring; we've already decided to fail the

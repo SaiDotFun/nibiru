@@ -571,6 +571,8 @@ type RuleCache struct {
 	Enable           bool          `yaml:"enable,omitempty"`
 	TTL              time.Duration `yaml:"ttl,omitempty"`
 	CacheError       bool          `yaml:"cacheError,omitempty"`
+	CacheErrorClass  string        `yaml:"cacheErrorClass,omitempty"`
+	TimeoutCooldown  time.Duration `yaml:"timeoutCooldown,omitempty"`
 	CacheEmptyResult bool          `yaml:"cacheEmptyResult,omitempty"`
 
 	// Coalesce overrides the global cache.coalesce default for this rule

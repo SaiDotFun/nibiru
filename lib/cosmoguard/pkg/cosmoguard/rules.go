@@ -44,6 +44,12 @@ func validateRuleCacheFeatures(c *RuleCache, ruleKind string, priority int) erro
 	if c == nil {
 		return nil
 	}
+	if c.CacheErrorClass != "" && (ruleKind != "jsonrpc" || c.CacheErrorClass != deterministicCacheError || c.CacheError || !c.Enable) {
+		return fmt.Errorf("%s rule (priority %d) cache.cacheErrorClass requires a JSON-RPC rule with cache.enable: true, cacheError off, and class %q", ruleKind, priority, deterministicCacheError)
+	}
+	if c.TimeoutCooldown < 0 || (c.TimeoutCooldown > 0 && (ruleKind == "grpc" || !c.Enable || !resolveCoalesce(c, nil))) {
+		return fmt.Errorf("%s rule (priority %d) cache.timeoutCooldown must be nonnegative and requires HTTP or JSON-RPC caching with per-rule coalescing enabled or inherited", ruleKind, priority)
+	}
 	if ruleKind == "http" {
 		for _, key := range c.KeyMetadata {
 			if !httpguts.ValidHeaderFieldName(key) {
@@ -73,6 +79,11 @@ func writeFingerprintCacheFeatures(h hash.Hash64, c *RuleCache) {
 	}
 	writeFingerprintInt(h, int(c.StaleWhileRevalidate))
 	writeFingerprintBool(h, c.DisableStaleWhileRevalidate)
+	// Keep existing cache keys when neither feature is configured.
+	if c.CacheErrorClass != "" || c.TimeoutCooldown != 0 {
+		writeFingerprintStr(h, c.CacheErrorClass)
+		writeFingerprintStr(h, c.TimeoutCooldown.String())
+	}
 }
 
 func writeFingerprintStr(h hash.Hash64, s string) {
