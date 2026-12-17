@@ -3,6 +3,7 @@
 package keeper_test
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -36,6 +37,8 @@ type countReplay struct {
 	Perp    string                  `json:"perp"`
 	Vault   string                  `json:"vault"`
 	Bank    string                  `json:"bank"`
+	Oracle  string                  `json:"oracle"`
+	SDKGas  uint64                  `json:"sdk_gas"`
 	Metrics map[string]uint64       `json:"metrics,omitempty"`
 	Calls   []*wasmbench.CallCounts `json:"calls,omitempty"`
 }
@@ -75,12 +78,14 @@ func TestSaiBoundaryCounts(t *testing.T) {
 				defer sample.close()
 				counts.Enabled = enabled
 				chain, fixture := sample.chain, sample.fixture
+				gasBefore := fixture.ctx.GasMeter().GasConsumed()
 				events := chain.EndBlocker(fixture.ctx, sdk.RequestEndBlock{Height: fixture.ctx.BlockHeight()}).Events
+				gas := fixture.ctx.GasMeter().GasConsumed() - gasBefore
 				counts.Enabled = false
 				require.Equal(t, fixture.want, outcomeStatuses(events))
 				chain.Commit()
 				sample.fixture.ctx = chain.NewUncachedContext(false, fixture.ctx.BlockHeader())
-				return map[string]countReplay{sweepPebble: countOutcome(t, sample, events, &counts)}
+				return map[string]countReplay{sweepPebble: countOutcome(t, sample, events, gas, &counts)}
 			})
 		})
 	}
@@ -125,7 +130,7 @@ func checkCountReplays(t *testing.T, replay func(*testing.T, bool) map[string]co
 		want.Metrics, want.Calls = nil, nil
 		require.Equal(t, want, uninstrumented, name)
 
-		t.Logf("E1_HASHES %s events=%s perp=%s vault=%s trader=%s", name, measured.Events, measured.Perp, measured.Vault, measured.Bank)
+		t.Logf("E1_HASHES %s events=%s perp=%s vault=%s trader=%s oracle=%s sdk_gas=%d", name, measured.Events, measured.Perp, measured.Vault, measured.Bank, measured.Oracle, measured.SDKGas)
 		raw, err := json.Marshal(measured)
 		require.NoError(t, err)
 		t.Logf("E1_COUNTS %s %s", name, raw)
@@ -133,14 +138,23 @@ func checkCountReplays(t *testing.T, replay func(*testing.T, bool) map[string]co
 	return first
 }
 
-func countOutcome(t *testing.T, sample saiSweepSample, events []abci.Event, counts *wasmbench.Counts) countReplay {
+func countOutcome(t *testing.T, sample saiSweepSample, events []abci.Event, gas uint64, counts *wasmbench.Counts) countReplay {
 	t.Helper()
 	hashes := hashSaiSweep(t, sample, events)
+	require.NotEmpty(t, sample.fixture.oracle)
+	oracle := sha256.New()
+	encoder := json.NewEncoder(oracle)
+	sample.chain.WasmKeeper.IterateContractState(sample.fixture.ctx, sample.fixture.oracle, func(key, value []byte) bool {
+		require.NoError(t, encoder.Encode([2][]byte{key, value}))
+		return false
+	})
 	return countReplay{
 		Events:  fmt.Sprintf("%x", hashes.Events),
 		Perp:    fmt.Sprintf("%x", hashes.Perp),
 		Vault:   fmt.Sprintf("%x", hashes.Vault),
 		Bank:    fmt.Sprintf("%x", hashes.Trader),
+		Oracle:  fmt.Sprintf("%x", oracle.Sum(nil)),
+		SDKGas:  gas,
 		Metrics: counts.Totals(),
 		Calls:   counts.Calls,
 	}
@@ -219,9 +233,9 @@ func countUserTransactions(t *testing.T, chain *app.NibiruApp, artifacts map[str
 		chain.Commit()
 		sample := saiSweepSample{
 			chain:   chain,
-			fixture: saiSweepFixture{ctx: chain.NewUncachedContext(false, header), perp: perp, vault: vault, trader: trader},
+			fixture: saiSweepFixture{ctx: chain.NewUncachedContext(false, header), perp: perp, vault: vault, trader: trader, oracle: oracle},
 		}
-		outcomes[variant] = countOutcome(t, sample, result.Events, counts)
+		outcomes[variant] = countOutcome(t, sample, result.Events, uint64(result.GasUsed), counts)
 		return sample.fixture.ctx
 	}
 	checkTrade := func(ctx sdk.Context, wantOpen bool) {
