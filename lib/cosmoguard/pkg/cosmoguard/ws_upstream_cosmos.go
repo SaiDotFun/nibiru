@@ -1,7 +1,6 @@
 package cosmoguard
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	jsoniter "github.com/json-iterator/go"
 
 	"github.com/SaiDotFun/nibiru/lib/cosmoguard/v6/pkg/util"
 )
@@ -255,7 +255,21 @@ func (u *UpstreamConnManagerCosmos) onUpstreamMessage(client *JsonRpcWsClient, m
 		return
 	}
 
-	// Let's first check if it's a response to a request. Read under
+	handle, routed := u.subscriptionLifecycle().route(client, msgID)
+	// Nibiru BFT's relay can send an event before the subscribe response.
+	// Both frames carry the request ID.
+	var ack bool
+	if routed && msg.Error == nil {
+		var event bool
+		event, ack = classifyCosmosSubscriptionResult(msg.Result)
+		if event {
+			msg.ID = handle
+			u.onSubscriptionMessage(msg)
+			return
+		}
+	}
+
+	// Check for a response to a request. Read under
 	// respMux so we don't race with concurrent writers in
 	// makeRequestWithID. Delete the entry while still holding the lock,
 	// BEFORE send+close: a buggy/malicious upstream that emits two
@@ -276,15 +290,11 @@ func (u *UpstreamConnManagerCosmos) onUpstreamMessage(client *JsonRpcWsClient, m
 		return
 	}
 
-	// Otherwise let's check if it's a cosmos subscription notification.
-	// A subscribe acknowledgement that outlived its request carries the
-	// same id but an empty result; it is not an event.
-	handle, ok := u.subscriptionLifecycle().route(client, msgID)
-	if ok && msg.Error == nil && isEmptyJSONObject(msg.Result) {
+	if ack {
 		u.log.WithField("ID", msgID).Warn("dropped late subscribe acknowledgement from upstream")
 		return
 	}
-	if ok {
+	if routed {
 		u.log.WithFields(map[string]interface{}{
 			"ID": handle,
 		}).Debug("got message from subscription")
@@ -398,7 +408,7 @@ func (u *UpstreamConnManagerCosmos) subscribeWithIDOnClient(cli *JsonRpcWsClient
 	return err
 }
 
-func (u *UpstreamConnManagerCosmos) subscribeOn(cli *JsonRpcWsClient, id, param string, _ bool) (string, error) {
+func (u *UpstreamConnManagerCosmos) subscribeOn(cli *JsonRpcWsClient, id, param string, _ bool) (string, *JsonRpcMsg, error) {
 	msg := &JsonRpcMsg{
 		Version: jsonRpcVersion,
 		ID:      id,
@@ -408,12 +418,12 @@ func (u *UpstreamConnManagerCosmos) subscribeOn(cli *JsonRpcWsClient, id, param 
 
 	response, err := u.makeRequestWithIDOnClient(cli, id, msg)
 	if err != nil {
-		return id, err
+		return id, nil, err
 	}
 	if err := validateCosmosSubscribeResponse(response, cli.Closed()); err != nil {
-		return id, err
+		return id, nil, err
 	}
-	return id, nil
+	return id, response, nil
 }
 
 func validateCosmosSubscribeResponse(response *JsonRpcMsg, settled <-chan struct{}) error {
@@ -510,8 +520,25 @@ func (u *UpstreamConnManagerCosmos) reSubmitSubscriptionsOnClient(cli *JsonRpcWs
 	return u.subscriptionLifecycle().resubmit(cli, u)
 }
 
-func isEmptyJSONObject(raw []byte) bool {
-	trimmed := bytes.TrimSpace(raw)
-	return len(trimmed) >= 2 && trimmed[0] == '{' && trimmed[len(trimmed)-1] == '}' &&
-		len(bytes.TrimSpace(trimmed[1:len(trimmed)-1])) == 0
+func classifyCosmosSubscriptionResult(raw []byte) (event, ack bool) {
+	iter := json.BorrowIterator(raw)
+	defer json.ReturnIterator(iter)
+	if iter.WhatIsNext() != jsoniter.ObjectValue {
+		return false, false
+	}
+	var fields int
+	var query bool
+	iter.ReadObjectCB(func(iter *jsoniter.Iterator, field string) bool {
+		fields++
+		switch field {
+		case "height", "data", "events":
+			event = true
+			return false
+		case "query":
+			query = iter.WhatIsNext() == jsoniter.StringValue
+		}
+		iter.Skip()
+		return true
+	})
+	return event, !event && iter.Error == nil && (fields == 0 || (fields == 1 && query))
 }

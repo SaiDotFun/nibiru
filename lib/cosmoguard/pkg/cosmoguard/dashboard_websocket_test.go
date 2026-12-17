@@ -63,7 +63,7 @@ func TestBrokerSubStatsJoinsUpstream(t *testing.T) {
 	b := NewBroker([]string{"ws://backend:26657"}, "/websocket", 2, fakeConstructor)
 	b.log = log.WithField("t", "ws")
 	c := &JsonRpcWsClient{}
-	_, err := b.addSubscription(c, &JsonRpcMsg{Method: methodSubscribeCosmos, Params: []any{"tm.event='NewBlock'"}})
+	_, _, err := b.addSubscription(c, &JsonRpcMsg{Method: methodSubscribeCosmos, Params: []any{"tm.event='NewBlock'"}})
 	assert.NilError(t, err)
 
 	subs := b.SubStats()

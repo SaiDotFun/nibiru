@@ -329,6 +329,18 @@ func (p *UpstreamPool) Subscribe(param string) (string, error) {
 	return p.subscribe(param, nil)
 }
 
+func (p *UpstreamPool) subscribeAcknowledgement(id string) *JsonRpcMsg {
+	p.subMux.Lock()
+	conn := p.subscriptionConn[id]
+	p.subMux.Unlock()
+	if manager, ok := conn.(interface {
+		subscriptionLifecycle() *wsSubscriptionLifecycle
+	}); ok {
+		return manager.subscriptionLifecycle().acknowledgement(id)
+	}
+	return nil
+}
+
 // wsCreatedSubscriber is a connection that reports a new subscription's id
 // before sending the subscribe; see wsSubscriptionLifecycle.subscribe.
 type wsCreatedSubscriber interface {

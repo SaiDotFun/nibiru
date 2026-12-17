@@ -269,12 +269,15 @@ func (b *Broker) serveSubscription(client *JsonRpcWsClient, msg *JsonRpcMsg, ide
 
 	switch msg.Method {
 	case methodSubscribeCosmos:
-		id, err := b.addSubscription(client, msg, identity...)
+		id, ack, err := b.addSubscription(client, msg, identity...)
 		if err != nil {
 			if data := wsResourceExhaustedData(err); data != nil {
 				return ErrorResponse(msg, -32005, "WebSocket resource exhausted", data), "", nil
 			}
 			return subscriptionErrorResponse(msg, err), "", nil
+		}
+		if ack != nil {
+			return ack.CloneWithID(msg.ID), id, nil
 		}
 		return EmptyResult(msg), id, nil
 
@@ -291,7 +294,7 @@ func (b *Broker) serveSubscription(client *JsonRpcWsClient, msg *JsonRpcMsg, ide
 		return EmptyResult(msg), "", nil
 
 	case methodSubscribeEth:
-		id, err := b.addSubscription(client, msg, identity...)
+		id, _, err := b.addSubscription(client, msg, identity...)
 		if err != nil {
 			if data := wsResourceExhaustedData(err); data != nil {
 				return ErrorResponse(msg, -32005, "WebSocket resource exhausted", data), "", nil
@@ -312,30 +315,31 @@ func (b *Broker) serveSubscription(client *JsonRpcWsClient, msg *JsonRpcMsg, ide
 	}
 }
 
-func (b *Broker) addSubscription(client *JsonRpcWsClient, msg *JsonRpcMsg, identity ...string) (string, error) {
+func (b *Broker) addSubscription(client *JsonRpcWsClient, msg *JsonRpcMsg, identity ...string) (string, *JsonRpcMsg, error) {
 	param, err := getSubscriptionParam(msg)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 
 	defer b.lockParam(param)()
 	if client.IsClosed() {
-		return "", ErrClosed
+		return "", nil, ErrClosed
 	}
 
 	id, exists := b.sm.GetSubscriptionID(param)
 	if exists && b.sm.ClientSubscribed(id, client) {
 		if msg.Method == methodSubscribeCosmos && msg.ID != nil && !b.joinClient(client, id, msg.ID, nil, false) {
-			return "", ErrClosed
+			return "", nil, ErrClosed
 		}
-		return id, nil
+		upstreamID, _ := b.sm.UpstreamID(id)
+		return id, b.pool.subscribeAcknowledgement(upstreamID), nil
 	}
 	identityName := ""
 	if len(identity) > 0 {
 		identityName = identity[0]
 	}
 	if err := b.admission.reserveSubscription(client, identityName); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	admitted := true
 	defer func() {
@@ -352,8 +356,7 @@ func (b *Broker) addSubscription(client *JsonRpcWsClient, msg *JsonRpcMsg, ident
 	if !exists {
 		b.log.WithField("client", client).Debug("upstream subscription does not exist")
 
-		// Register before the subscribe goes out: the upstream may push an
-		// event right behind its acknowledgement.
+		// Register before the subscribe goes out so early events can queue.
 		created := ""
 		id, err = b.pool.subscribe(param, func(handle string) {
 			created = handle
@@ -366,7 +369,7 @@ func (b *Broker) addSubscription(client *JsonRpcWsClient, msg *JsonRpcMsg, ident
 			joined = false
 		}
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		if id != created {
 			b.sm.AddSubscription(param, id)
@@ -383,9 +386,9 @@ func (b *Broker) addSubscription(client *JsonRpcWsClient, msg *JsonRpcMsg, ident
 		admitted = false
 		b.admission.releaseSubscription(client)
 		if b.sm.SubscriptionEmpty(id) {
-			return "", errors.Join(ErrClosed, b.removeEmptySubscriptionLocked(id))
+			return "", nil, errors.Join(ErrClosed, b.removeEmptySubscriptionLocked(id))
 		}
-		return "", ErrClosed
+		return "", nil, ErrClosed
 	}
 	admitted = false
 
@@ -394,7 +397,8 @@ func (b *Broker) addSubscription(client *JsonRpcWsClient, msg *JsonRpcMsg, ident
 		"client": client,
 	}).Debug("subscribed client")
 
-	return id, nil
+	upstreamID, _ := b.sm.UpstreamID(id)
+	return id, b.pool.subscribeAcknowledgement(upstreamID), nil
 }
 
 func (b *Broker) removeSubscription(client *JsonRpcWsClient, msg *JsonRpcMsg) error {

@@ -83,7 +83,7 @@ func TestBrokerUnsubscribeWaitsForMigrationOfItsParam(t *testing.T) {
 	})
 	broker.log = log.WithField("test", t.Name())
 	client := NewJsonRpcWsClient(nil)
-	_, err := broker.addSubscription(client, &JsonRpcMsg{
+	_, _, err := broker.addSubscription(client, &JsonRpcMsg{
 		Version: jsonRpcVersion, ID: 1, Method: methodSubscribeCosmos, Params: []any{"p"},
 	})
 	assert.NilError(t, err)
