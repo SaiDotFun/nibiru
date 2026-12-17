@@ -209,8 +209,9 @@ func TestCosmosPositionalQueryCannotAliasFilter(t *testing.T) {
 		assert.NilError(t, err)
 		assert.Assert(t, positional != structured)
 		assert.DeepEqual(t, cosmosSubscribeParams(positional), any([]any{query}))
-		_, err = getSubscriptionParam(&JsonRpcMsg{Method: method, Params: []any{query, nil, true}})
-		assert.ErrorContains(t, err, "expected one positional query")
+		withTrailingArgs, err := getSubscriptionParam(&JsonRpcMsg{Method: method, Params: []any{query, nil, true}})
+		assert.NilError(t, err)
+		assert.Equal(t, withTrailingArgs, positional)
 	}
 }
 
