@@ -15,9 +15,9 @@
    `wasmvm/checksums.txt` and `wasmvm/provenance.txt` outputs.
 
    ```bash
-   docker buildx build --platform linux/amd64 \\
-     --file contrib/docker/Dockerfile.release-musl \\
-     --build-arg VERSION=v2.26.0 --output type=local,dest=build/release .
+   docker buildx build --platform linux/amd64 \
+     --file contrib/docker/Dockerfile.release-musl \
+     --build-arg VERSION=2.26.0 --output type=local,dest=build/release .
    ```
 
    Use `linux/arm64` on an aarch64 builder. Add
