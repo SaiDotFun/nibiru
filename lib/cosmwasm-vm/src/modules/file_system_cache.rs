@@ -209,9 +209,18 @@ impl FileSystemCache {
 
         let path = self.module_file(checksum);
         catch_unwind(|| {
-            module.serialize_to_file(&path).map_err(|e| {
+            let write_error = |e| {
                 VmError::cache_err(format!("Error writing module to disk: {e}"))
-            })
+            };
+            // Publish the artifact after serialization finishes so an
+            // interrupted warmup cannot leave a partial module at its cache key.
+            let tmp = tempfile::NamedTempFile::new_in(&self.modules_path)
+                .map_err(write_error)?;
+            module.serialize_to_file(tmp.path()).map_err(|e| {
+                VmError::cache_err(format!("Error writing module to disk: {e}"))
+            })?;
+            tmp.persist(&path).map_err(|e| write_error(e.error))?;
+            Ok::<_, VmError>(())
         })
         .map_err(|_| VmError::cache_err("Could not write module to disk"))??;
         let module_size = module_size(&path)?;
