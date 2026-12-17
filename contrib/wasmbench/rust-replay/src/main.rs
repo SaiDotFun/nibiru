@@ -171,7 +171,10 @@ impl Run {
             other => bail!("unknown entry point {other}"),
         };
         let report = instance.create_gas_report();
-        let backend = instance.recycle().context("missing instance backend")?;
+        let mut backend =
+            instance.recycle().context("missing instance backend")?;
+        // Go closes its per-call iterators before returning from the raw call.
+        backend.storage.close_iterators();
         let raw = raw_started.elapsed();
         let (query_result, response) = match (&result, call.entry.as_str()) {
             (Ok(bytes), "query") => (Some(serde_json::from_slice(bytes)?), None),

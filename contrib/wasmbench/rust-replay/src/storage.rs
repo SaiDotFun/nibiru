@@ -33,6 +33,10 @@ impl MapStorage {
         }
     }
 
+    pub fn close_iterators(&mut self) {
+        self.iterators.clear();
+    }
+
     fn gas(&self, sdk_gas: u64) -> GasInfo {
         match self.mode {
             StorageMode::Bare => GasInfo::free(),
@@ -136,5 +140,32 @@ mod tests {
             )
         );
         assert_eq!(store.next(id), (Ok(None), GasInfo::free()));
+    }
+
+    #[test]
+    fn closes_partially_consumed_ranges_without_dropping_storage() {
+        let mut store = MapStorage::new(
+            BTreeMap::from([
+                (b"a".to_vec(), vec![1; 4096]),
+                (b"b".to_vec(), vec![2; 4096]),
+            ]),
+            33,
+            StorageMode::Fair,
+        );
+        let (ascending, _) = store.scan(None, None, Order::Ascending);
+        let (descending, _) = store.scan(None, None, Order::Descending);
+        let ascending = ascending.unwrap();
+        let descending = descending.unwrap();
+        assert_eq!(store.next_key(ascending).0.unwrap(), Some(b"a".to_vec()));
+
+        store.close_iterators();
+
+        for id in [ascending, descending] {
+            assert_eq!(
+                store.next(id).0,
+                Err(BackendError::iterator_does_not_exist(id))
+            );
+        }
+        assert_eq!(store.get(b"b").0.unwrap(), Some(vec![2; 4096]));
     }
 }
