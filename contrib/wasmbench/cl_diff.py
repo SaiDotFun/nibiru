@@ -20,13 +20,16 @@ RUN_FIELDS = {"schema", "lane", "machine", "arch", "nibiru_commit", "lib_sha256"
 
 
 def load(path):
-    records = {}
+    """Keys each record by suite, case, and how often that case came before.
+
+    The edge suite repeats a few calls, so runs pair repeated cases in order.
+    """
+    records, seen = {}, {}
     for line in Path(path).read_text().splitlines():
         record = json.loads(line)
-        key = record["suite"], record["case"]
-        if key in records:
-            raise ValueError(f"{path}: duplicate case {key}")
-        records[key] = record
+        case = record["suite"], record["case"]
+        seen[case] = seen.get(case, 0) + 1
+        records[(*case, seen[case])] = record
     return records
 
 

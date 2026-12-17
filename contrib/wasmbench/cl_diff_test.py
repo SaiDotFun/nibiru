@@ -1,11 +1,11 @@
 import pytest
 
-from cl_diff import binary_compiler, compare, stamp
+from cl_diff import binary_compiler, compare, load, stamp
 
 
 def run(compiler, **fields):
     record = {"suite": "edge", "case": "a", "compiler": compiler, "arch": "x86_64", "outcome": "ok", "gas_used": 5}
-    return {("edge", "a"): record | fields}
+    return {("edge", "a", 1): record | fields}
 
 
 def test_runs_that_differ_only_in_run_fields_agree():
@@ -20,7 +20,7 @@ def test_a_gas_difference_is_reported_with_both_values():
 
 
 def test_runs_with_different_cases_cannot_be_compared():
-    other = {("edge", "b"): run("cranelift")[("edge", "a")]}
+    other = {("edge", "b", 1): run("cranelift")[("edge", "a", 1)]}
     with pytest.raises(ValueError, match="different cases"):
         compare(run("singlepass"), other)
 
@@ -35,3 +35,9 @@ def test_stamp_rejects_a_run_from_the_other_compiler(tmp_path):
     assert record["schema"] == "cl/v1" and record["lib_sha256"] == digest
     with pytest.raises(ValueError, match="the binary is cranelift"):
         list(stamp(run("singlepass").values(), metadata))
+
+
+def test_load_pairs_repeated_cases_in_order(tmp_path):
+    path = tmp_path / "run.jsonl"
+    path.write_text('{"suite": "edge", "case": "a", "gas": 1}\n{"suite": "edge", "case": "a", "gas": 2}\n')
+    assert [(key, record["gas"]) for key, record in load(path).items()] == [(("edge", "a", 1), 1), (("edge", "a", 2), 2)]
