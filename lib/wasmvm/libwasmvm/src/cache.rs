@@ -402,7 +402,6 @@ pub extern "C" fn release_cache(cache: *mut cache_t) {
 
 #[cfg(test)]
 mod tests {
-    use crate::assert_approx_eq;
 
     use super::*;
     use std::iter::FromIterator;
@@ -872,11 +871,10 @@ mod tests {
         assert_eq!(elements_pinned_memory_cache, 1);
         assert_eq!(elements_memory_cache, 0);
         // Compiled module size varies by compiler and architecture.
-        assert_approx_eq!(
-            size_pinned_memory_cache,
-            2_970_000,
-            "0.25",
-            "size_pinned_memory_cache: {size_pinned_memory_cache}"
+        let expected_size = 2_970_000;
+        assert!(
+            size_pinned_memory_cache.abs_diff(expected_size) <= expected_size / 4,
+            "size_pinned_memory_cache: {size_pinned_memory_cache}, expected {expected_size} within 25%"
         );
         assert_eq!(size_memory_cache, 0);
 
