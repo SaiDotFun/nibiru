@@ -1,8 +1,9 @@
-# Inflation System Contract
+# Mint System Contract
 
 This crate ports the policy and counters from the Go `x/mint` module.
 The Go node still runs the existing module. Its bank, distribution, and
 `x/sudo` keepers remain responsible for coin movements.
+The Go module and store retain the existing `inflation` identifier.
 
 ## Go Adapter Contract
 
