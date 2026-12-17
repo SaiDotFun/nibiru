@@ -60,7 +60,7 @@ def comparisons(rows):
     }
     read1 = existence["go-read", 1]
     print(
-        "\nValue B | Has µs/check | Has minus 1 B read µs/check | Has minus same-size read µs/check"
+        "\nValue B | Get-backed has µs/check | Read value-size sensitivity vs 1 B µs/read | Has minus same-size read µs/check"
     )
     for size in (32, 1024, 16384):
         has = existence["go-has", size]
@@ -68,7 +68,7 @@ def comparisons(rows):
         read_same = existence["go-read", size]
         print(
             f"{size} | {1000 * has['median'] / n:.3f} | "
-            f"{1000 * paired_delta(has, read1) / n:.3f} | "
+            f"{1000 * paired_delta(read_same, read1) / n:.3f} | "
             f"{1000 * paired_delta(has, read_same) / n:.3f}"
         )
 
@@ -97,7 +97,7 @@ def comparisons(rows):
             * (keys["median"] - scans["go-next-key", size, 0]["median"])
             / (ranges * steps)
         )
-        savings = 1000 * paired_delta(full, keys) / (ranges * steps)
+        savings = full_step - key_step
         eliminated = steps - (steps + 7) // 8
         print(
             f"{size} | {steps} | {full_step:.3f} | {key_step:.3f} | "
