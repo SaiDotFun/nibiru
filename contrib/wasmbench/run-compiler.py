@@ -17,7 +17,7 @@ import subprocess
 from tempfile import TemporaryDirectory, mkdtemp
 import time
 
-from compiler_artifact import atomic_write, check_pair, compiler_backend, manifest_path, sha256
+from compiler_artifact import atomic_write, check_pair, compiler_backend, file_identity, manifest_path, sha256
 
 
 TIMING_LOCK = Path("/tmp/boundary-bench-timing.lock")
@@ -128,11 +128,6 @@ def parse_sweep(log):
     if rows.keys() != {"w1", "w2", "w3"} or "--- PASS: TestWasmCompilerSweep" not in log:
         raise ValueError("incomplete committed-state sweep")
     return rows, fingerprints
-
-
-def file_identity(path):
-    stat = path.stat()
-    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
 
 def sample_order(variants, round_index):

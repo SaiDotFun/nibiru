@@ -1,4 +1,4 @@
-//go:build wasmbench
+//go:build wasmbench && cgo && linux
 
 package keeper_test
 
@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	"github.com/NibiruChain/nibiru/v2/lib/wasmvm/wasmbench"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testutil"
 	wasmtypes "github.com/NibiruChain/nibiru/v2/x/wasm/types"
@@ -24,6 +25,7 @@ func TestWasmKeeperCompileCost(t *testing.T) {
 	if targetPath == "" {
 		t.Skip("set WASM_COMPILE_COST_INPUT to the migration target")
 	}
+	wasmbench.CheckLibrary(t)
 	target, err := os.ReadFile(targetPath)
 	require.NoError(t, err)
 	previous, err := os.ReadFile(os.Getenv("WASM_COMPILE_COST_PREVIOUS"))
@@ -40,16 +42,23 @@ func TestWasmKeeperCompileCost(t *testing.T) {
 		msg := &wasmtypes.MsgStoreCode{Sender: owner.String(), WASMByteCode: wasm}
 		handler := chain.MsgServiceRouter().Handler(msg)
 		startGas := ctx.GasMeter().GasConsumed()
+		var loadBefore, loadAfter float64
+		if timed {
+			loadBefore = wasmbench.Load1(t)
+		}
 		start := time.Now()
 		result, err := handler(ctx, msg)
 		elapsed := time.Since(start)
+		if timed {
+			loadAfter = wasmbench.Load1(t)
+		}
 		gas := ctx.GasMeter().GasConsumed() - startGas
 		require.NoError(t, err)
 		var response wasmtypes.MsgStoreCodeResponse
 		require.NoError(t, chain.AppCodec().Unmarshal(result.Data, &response))
 		require.Equal(t, fmt.Sprintf("%x", sha256.Sum256(wasm)), fmt.Sprintf("%x", response.Checksum))
 		if timed {
-			logKeeperCompileCost(t, "keeper_store_code", wasm, result, elapsed, gas)
+			logKeeperCompileCost(t, "keeper_store_code", wasm, result, elapsed, gas, loadBefore, loadAfter)
 		}
 		return response.CodeID
 	}
@@ -80,22 +89,25 @@ func TestWasmKeeperCompileCost(t *testing.T) {
 	}
 	handler := chain.MsgServiceRouter().Handler(migrate)
 	startGas := ctx.GasMeter().GasConsumed()
+	loadBefore := wasmbench.Load1(t)
 	start := time.Now()
 	result, err := handler(ctx, migrate)
 	elapsed := time.Since(start)
+	loadAfter := wasmbench.Load1(t)
 	gas := ctx.GasMeter().GasConsumed() - startGas
 	require.NoError(t, err)
 	require.Equal(t, targetCodeID, chain.WasmKeeper.GetContractInfo(ctx, contract).CodeID)
 	require.FileExists(t, modules[0])
-	logKeeperCompileCost(t, "keeper_cold_migrate", target, result, elapsed, gas)
+	logKeeperCompileCost(t, "keeper_cold_migrate", target, result, elapsed, gas, loadBefore, loadAfter)
 }
 
-func logKeeperCompileCost(t *testing.T, name string, wasm []byte, result *sdk.Result, elapsed time.Duration, gas uint64) {
+func logKeeperCompileCost(t *testing.T, name string, wasm []byte, result *sdk.Result, elapsed time.Duration, gas uint64, loadBefore, loadAfter float64) {
 	t.Helper()
 	events, err := json.Marshal(result.Events)
 	require.NoError(t, err)
 	row, err := json.Marshal(map[string]any{
 		"case": name, "wall_ns": elapsed.Nanoseconds(), "sdk_gas": gas,
+		"load_1m_before": loadBefore, "load_1m_after": loadAfter,
 		"wasm_bytes": len(wasm), "wasm_sha256": fmt.Sprintf("%x", sha256.Sum256(wasm)),
 		"events_sha256":   fmt.Sprintf("%x", sha256.Sum256(events)),
 		"response_sha256": fmt.Sprintf("%x", sha256.Sum256(result.Data)),

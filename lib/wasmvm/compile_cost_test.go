@@ -9,13 +9,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
-	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/NibiruChain/nibiru/v2/lib/wasmvm/wasmbench"
 )
 
 func TestWasmCompileCost(t *testing.T) {
@@ -23,7 +23,7 @@ func TestWasmCompileCost(t *testing.T) {
 	if input == "" {
 		t.Skip("set WASM_COMPILE_COST_INPUT to a Wasm file")
 	}
-	checkCompileCostLibrary(t)
+	wasmbench.CheckLibrary(t)
 
 	code, err := os.ReadFile(input)
 	require.NoError(t, err)
@@ -35,14 +35,17 @@ func TestWasmCompileCost(t *testing.T) {
 
 	var before, after syscall.Rusage
 	require.NoError(t, syscall.Getrusage(syscall.RUSAGE_SELF, &before))
+	loadBefore := wasmbench.Load1(t)
 	start := time.Now()
 	checksum, compileErr := vm.StoreCode(code)
 	elapsed := time.Since(start)
 	require.NoError(t, syscall.Getrusage(syscall.RUSAGE_SELF, &after))
+	loadAfter := wasmbench.Load1(t)
 
 	digest := sha256.Sum256(code)
 	row := map[string]any{
 		"wall_ns": elapsed.Nanoseconds(), "peak_rss_kib": after.Maxrss,
+		"load_1m_before": loadBefore, "load_1m_after": loadAfter,
 		"pre_compile_peak_rss_kib": before.Maxrss,
 		"wasm_bytes":               len(code), "wasm_sha256": hex.EncodeToString(digest[:]),
 	}
@@ -61,22 +64,4 @@ func TestWasmCompileCost(t *testing.T) {
 	output, err := json.Marshal(row)
 	require.NoError(t, err)
 	fmt.Printf("COMPILE_COST %s\n", output)
-}
-
-func checkCompileCostLibrary(t *testing.T) {
-	t.Helper()
-	path, err := filepath.EvalSymlinks(os.Getenv("WASM_COMPILE_COST_LIBRARY"))
-	require.NoError(t, err)
-	info, err := os.Stat(path)
-	require.NoError(t, err)
-	maps, err := os.ReadFile("/proc/self/maps")
-	require.NoError(t, err)
-	inode := strconv.FormatUint(info.Sys().(*syscall.Stat_t).Ino, 10)
-	for _, line := range strings.Split(string(maps), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) >= 6 && fields[4] == inode && strings.Join(fields[5:], " ") == path {
-			return
-		}
-	}
-	t.Fatalf("expected libwasmvm mapping missing for %s", path)
 }
