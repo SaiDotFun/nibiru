@@ -418,3 +418,27 @@ func TestBatchItemTimeoutStartsCooldown(t *testing.T) {
 	require.Equal(t, int32(1), timedOut.Load())
 	require.Equal(t, int32(2), siblings.Load())
 }
+
+func TestConfigRequiresCoalescingForCooldown(t *testing.T) {
+	for _, section := range []string{"lcd", "rpc.jsonrpc", "evm.rpc.httpRules"} {
+		t.Run(section, func(t *testing.T) {
+			off, on := false, true
+			rule := &RuleCache{Enable: true, TimeoutCooldown: time.Second}
+			cfg := &Config{Cache: CacheGlobalConfig{Coalesce: &off}}
+			switch section {
+			case "lcd":
+				cfg.LCD.Rules = []*HttpRule{{Action: RuleActionAllow, Cache: rule}}
+			case "rpc.jsonrpc":
+				cfg.RPC.JsonRpc.Rules = []*JsonRpcRule{{Action: RuleActionAllow, Cache: rule}}
+			case "evm.rpc.httpRules":
+				cfg.EVM.RPC.HttpRules = []*HttpRule{{Action: RuleActionAllow, Cache: rule}}
+			}
+			require.ErrorContains(t, PrepareConfig(cfg), "cache.timeoutCooldown requires coalescing")
+			rule.Coalesce = &on
+			require.NoError(t, PrepareConfig(cfg))
+			cfg.Cache.Coalesce = &on
+			rule.Coalesce = &off
+			require.ErrorContains(t, PrepareConfig(cfg), "cache.timeoutCooldown")
+		})
+	}
+}

@@ -48,8 +48,11 @@ func validateRuleCacheFeatures(c *RuleCache, ruleKind string, priority int) erro
 		(c.CacheErrorClass != deterministicCacheError && c.CacheErrorClass != nodeConfigCacheError)) {
 		return fmt.Errorf("%s rule (priority %d) cache.cacheErrorClass requires a JSON-RPC rule with cache.enable: true, cacheError off, and class %q or %q", ruleKind, priority, deterministicCacheError, nodeConfigCacheError)
 	}
-	if c.TimeoutCooldown < 0 || (c.TimeoutCooldown > 0 && (ruleKind == "grpc" || !c.Enable || !resolveCoalesce(c, nil))) {
-		return fmt.Errorf("%s rule (priority %d) cache.timeoutCooldown must be nonnegative and requires HTTP or JSON-RPC caching with per-rule coalescing enabled or inherited", ruleKind, priority)
+	if c.TimeoutCooldown < 0 || (c.TimeoutCooldown > 0 && (ruleKind == "grpc" || !c.Enable)) {
+		return fmt.Errorf("%s rule (priority %d) cache.timeoutCooldown must be nonnegative and requires HTTP or JSON-RPC caching", ruleKind, priority)
+	}
+	if err := validateCooldownCoalescing(c, nil, ruleKind, priority); err != nil {
+		return err
 	}
 	if ruleKind == "http" {
 		for _, key := range c.KeyMetadata {
@@ -63,6 +66,13 @@ func validateRuleCacheFeatures(c *RuleCache, ruleKind string, priority int) erro
 	}
 	if c.DisableStaleWhileRevalidate && c.StaleWhileRevalidate > 0 {
 		return fmt.Errorf("%s rule (priority %d) cannot set both cache.staleWhileRevalidate and cache.disableStaleWhileRevalidate", ruleKind, priority)
+	}
+	return nil
+}
+
+func validateCooldownCoalescing(c *RuleCache, coalesce *bool, ruleKind string, priority int) error {
+	if c != nil && c.TimeoutCooldown > 0 && !resolveCoalesce(c, coalesce) {
+		return fmt.Errorf("%s rule (priority %d) cache.timeoutCooldown requires coalescing", ruleKind, priority)
 	}
 	return nil
 }

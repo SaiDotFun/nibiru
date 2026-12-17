@@ -1105,25 +1105,25 @@ func prepareConfig(cfg *Config, lookupEnv func(string) (string, bool)) error {
 			return fmt.Errorf("nodes[%d] (%s): %w", i, cfg.Nodes[i].Name, err)
 		}
 	}
-	if err := sortAndCompileHttp(cfg.LCD.Rules); err != nil {
+	if err := sortAndCompileHttp(cfg.LCD.Rules, cfg.Cache.Coalesce); err != nil {
 		return fmt.Errorf("lcd: %w", err)
 	}
-	if err := sortAndCompileHttp(cfg.RPC.Rules); err != nil {
+	if err := sortAndCompileHttp(cfg.RPC.Rules, cfg.Cache.Coalesce); err != nil {
 		return fmt.Errorf("rpc: %w", err)
 	}
-	if err := sortAndCompileJsonRpc(cfg.RPC.JsonRpc.Rules); err != nil {
+	if err := sortAndCompileJsonRpc(cfg.RPC.JsonRpc.Rules, cfg.Cache.Coalesce); err != nil {
 		return fmt.Errorf("rpc.jsonrpc: %w", err)
 	}
 	if err := sortAndCompileGrpc(cfg.GRPC.Rules); err != nil {
 		return fmt.Errorf("grpc: %w", err)
 	}
-	if err := sortAndCompileJsonRpc(cfg.EVM.RPC.Rules); err != nil {
+	if err := sortAndCompileJsonRpc(cfg.EVM.RPC.Rules, cfg.Cache.Coalesce); err != nil {
 		return fmt.Errorf("evm.rpc: %w", err)
 	}
-	if err := sortAndCompileHttp(cfg.EVM.RPC.HttpRules); err != nil {
+	if err := sortAndCompileHttp(cfg.EVM.RPC.HttpRules, cfg.Cache.Coalesce); err != nil {
 		return fmt.Errorf("evm.rpc.httpRules: %w", err)
 	}
-	if err := sortAndCompileJsonRpc(cfg.EVM.WS.Rules); err != nil {
+	if err := sortAndCompileJsonRpc(cfg.EVM.WS.Rules, cfg.Cache.Coalesce); err != nil {
 		return fmt.Errorf("evm.ws: %w", err)
 	}
 	if err := cfg.CORS.Compile(); err != nil {
@@ -1643,7 +1643,7 @@ func validateTracing(t *TracingConfig) error {
 	return nil
 }
 
-func sortAndCompileHttp(rules []*HttpRule) error {
+func sortAndCompileHttp(rules []*HttpRule, coalesce *bool) error {
 	for i, r := range rules {
 		if r == nil {
 			return fmt.Errorf("http rules[%d] must not be null", i)
@@ -1656,11 +1656,14 @@ func sortAndCompileHttp(rules []*HttpRule) error {
 		if err := r.Compile(); err != nil {
 			return err
 		}
+		if err := validateCooldownCoalescing(r.Cache, coalesce, "http", r.Priority); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-func sortAndCompileJsonRpc(rules []*JsonRpcRule) error {
+func sortAndCompileJsonRpc(rules []*JsonRpcRule, coalesce *bool) error {
 	for i, r := range rules {
 		if r == nil {
 			return fmt.Errorf("jsonrpc rules[%d] must not be null", i)
@@ -1671,6 +1674,9 @@ func sortAndCompileJsonRpc(rules []*JsonRpcRule) error {
 	})
 	for _, r := range rules {
 		if err := r.Compile(); err != nil {
+			return err
+		}
+		if err := validateCooldownCoalescing(r.Cache, coalesce, "jsonrpc", r.Priority); err != nil {
 			return err
 		}
 	}
