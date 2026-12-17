@@ -1130,9 +1130,7 @@ func (p *HttpUpstreamPool) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			rWithCtx.Body = io.NopCloser(bytes.NewReader(body))
 		}
 
-		u.inFlight.Add(1)
-		u.proxy.ServeHTTP(rw, rWithCtx)
-		u.inFlight.Add(-1)
+		u.serveRetryAttempt(rw, rWithCtx)
 
 		// Success path (no transport failure recorded) or response
 		// already committed — return.
@@ -1154,6 +1152,22 @@ func (p *HttpUpstreamPool) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// Exhausted retries — surface 502.
 	w.WriteHeader(http.StatusBadGateway)
+}
+
+func (u *HttpUpstream) serveRetryAttempt(w http.ResponseWriter, r *http.Request) {
+	u.inFlight.Add(1)
+	defer u.inFlight.Add(-1)
+	// The retry pool's deadline can interrupt a body copy while the
+	// foreground fetch context is still live.
+	defer func() {
+		if v := recover(); v != nil {
+			if v == http.ErrAbortHandler && errors.Is(r.Context().Err(), context.DeadlineExceeded) {
+				recordUpstreamTimeout(r, r.Context().Err())
+			}
+			panic(v)
+		}
+	}()
+	u.proxy.ServeHTTP(w, r)
 }
 
 func (p *HttpUpstreamPool) applyCORS(w http.ResponseWriter, r *http.Request) {

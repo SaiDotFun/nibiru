@@ -87,7 +87,7 @@ func upstreamFetchTimedOut(w http.ResponseWriter, r *http.Request, fetch http.Ha
 	// ReverseProxy aborts if the deadline interrupts a response body copy.
 	defer func() {
 		if v := recover(); v != nil {
-			if v == http.ErrAbortHandler && errors.Is(r.Context().Err(), context.DeadlineExceeded) {
+			if v == http.ErrAbortHandler && (timedOut || errors.Is(r.Context().Err(), context.DeadlineExceeded)) {
 				timedOut = true
 				return
 			}

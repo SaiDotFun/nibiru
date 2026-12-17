@@ -442,3 +442,40 @@ func TestConfigRequiresCoalescingForCooldown(t *testing.T) {
 		})
 	}
 }
+
+func TestRetryPoolBodyDeadlineStartsCooldown(t *testing.T) {
+	var hits atomic.Int32
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	t.Cleanup(stub.Close)
+	p := newHardeningProxy(t, []NodeConfig{{Name: "first", LcdURL: stub.URL}, {Name: "second", LcdURL: stub.URL}},
+		WithCacheConfig[HttpProxyOptions](&CacheGlobalConfig{HTTPForegroundFetchTimeout: 5 * time.Second}),
+		WithServerConfig[HttpProxyOptions](&ServerConfig{WriteTimeout: 100 * time.Millisecond}),
+		WithUpstreamConfig[HttpProxyOptions](retryUpstreamConfig()))
+	rule := &HttpRule{Action: RuleActionAllow, Cache: &RuleCache{Enable: true, TimeoutCooldown: time.Minute}}
+	require.NoError(t, rule.Compile())
+	p.SetRules([]*HttpRule{rule}, RuleActionDeny)
+	frontend := httptest.NewServer(p)
+	t.Cleanup(frontend.Close)
+
+	for range 2 {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, frontend.URL+"/tx_search", nil)
+		require.NoError(t, err)
+		res, err := frontend.Client().Do(req)
+		require.NoError(t, err)
+		body, err := io.ReadAll(res.Body)
+		res.Body.Close()
+		require.NoError(t, err)
+		require.Equal(t, http.StatusGatewayTimeout, res.StatusCode)
+		require.NotEmpty(t, res.Header.Get("Retry-After"))
+		require.Contains(t, string(body), cooldownMessage)
+	}
+	require.Equal(t, int32(1), hits.Load())
+	for _, node := range p.pool.Upstreams() {
+		require.Zero(t, node.inFlight.Load())
+	}
+}
