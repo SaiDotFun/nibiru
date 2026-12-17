@@ -3,16 +3,17 @@
 //!
 //! Each function gets a frame size computed from its Wasm alone:
 //! [`FRAME_BASE`] plus [`SLOT`] bytes for every parameter, local, and
-//! operand stack value. A call adds the caller's frame at that call to a
-//! per-instance counter and takes it off again when the call returns. A
-//! function traps on entry if the counter plus its largest possible frame
-//! exceeds [`STACK_BUDGET`].
+//! operand stack value, plus the stack arguments of the function's widest
+//! call. A call adds the caller's frame at that call to a per-instance
+//! counter and takes it off again when the call returns. A function traps on
+//! entry if the counter plus its largest possible frame exceeds
+//! [`STACK_BUDGET`].
 //!
 //! The native stack is [`NATIVE_STACK_SIZE`], larger than the budget, so the
 //! count is exhausted before the native stack is.
 //!
-//! The counter is not reset after a trap. An instance that trapped inside a
-//! call keeps a raised counter.
+//! A trap leaves the counter raised. The host resets it with
+//! [`reset_stack_used`] when the outermost call into the instance ends.
 
 use std::sync::{Arc, Mutex};
 
@@ -40,8 +41,8 @@ const FRAME_BASE: u64 = 64;
 /// Counted bytes for one parameter, local, or operand stack value.
 const SLOT: u64 = 8;
 
-/// A call's arguments beyond this many are counted twice at the call, for
-/// the place they are computed and the place they are passed.
+/// A call's arguments beyond this many are passed on the stack. They are
+/// counted where they are computed and again where they are passed.
 const REGISTER_ARGUMENTS: u64 = 5;
 
 /// Name of the exported global that holds the counted bytes in use.
@@ -62,6 +63,14 @@ pub fn stack_limit_exceeded(
         .exports
         .get_global(STACK_USED)
         .is_ok_and(|used| used.get(store) == Value::I64(EXCEEDED))
+}
+
+/// Clears the counter, which a trap leaves raised.
+pub fn reset_stack_used(store: &mut impl AsStoreMut, instance: &Instance) {
+    if let Ok(used) = instance.exports.get_global(STACK_USED) {
+        used.set(store, Value::I64(0))
+            .expect("the stack counter is a mutable i64 global");
+    }
 }
 
 fn error(message: impl Into<String>) -> MiddlewareError {
@@ -97,10 +106,10 @@ fn module_frames(wasm: &[u8]) -> Result<Vec<Frames>, String> {
                 function.define_locals(offset, count, ty)?;
             }
             let fixed = FRAME_BASE + SLOT * u64::from(function.len_locals());
-            let mut frames = Frames {
-                entry: fixed,
-                calls: Vec::new(),
-            };
+            // Per call: the operands below the arguments, and the
+            // arguments passed on the stack.
+            let mut calls = Vec::new();
+            let mut height = 0;
             let mut operators = body.get_operators_reader()?;
             while !operators.eof() {
                 let (operator, offset) = operators.read_with_offset()?;
@@ -121,13 +130,24 @@ fn module_frames(wasm: &[u8]) -> Result<Vec<Frames>, String> {
                     let passed = arguments.saturating_sub(REGISTER_ARGUMENTS);
                     let below = u64::from(function.operand_stack_height())
                         .saturating_sub(arguments + table_index);
-                    frames.calls.push(fixed + SLOT * (below + 2 * passed));
+                    calls.push((below, passed));
                 }
                 function.op(offset, &operator)?;
-                let height = u64::from(function.operand_stack_height());
-                frames.entry = frames.entry.max(fixed + SLOT * height);
+                height = height.max(u64::from(function.operand_stack_height()));
             }
-            module.push(frames);
+            // A compiler may reserve room for the widest call's stack
+            // arguments in the frame for as long as the function runs.
+            let reserved =
+                calls.iter().map(|&(_, passed)| passed).max().unwrap_or(0);
+            let frame =
+                |slots: u64| fixed + SLOT * (slots + reserved);
+            module.push(Frames {
+                entry: frame(height),
+                calls: calls
+                    .iter()
+                    .map(|&(below, passed)| frame(below + passed))
+                    .collect(),
+            });
             wasmer::wasmparser::Result::Ok(())
         })()
         .map_err(|e: wasmer::wasmparser::BinaryReaderError| e.to_string())?;
@@ -285,33 +305,107 @@ mod tests {
                 (call_indirect (type $t) {arguments} (i32.const 0))))"#
         ));
         assert_eq!(module[1].calls, [64 + 8 * 2 * 5]);
-        assert_eq!(module[1].entry, 64 + 8 * 10);
+        assert_eq!(module[1].entry, 64 + 8 * (10 + 5));
         assert_eq!(module[2].calls, [64 + 8 * 2 * 5]);
-        assert_eq!(module[2].entry, 64 + 8 * 11);
+        assert_eq!(module[2].entry, 64 + 8 * (11 + 5));
     }
 
     #[test]
-    fn stopped_call_returns_a_fixed_runtime_error() {
-        let wasm = wat::parse_str(
+    fn frames_count_the_widest_call_at_every_call() {
+        let params = "(param i64)".repeat(10);
+        let arguments = "(i64.const 0)".repeat(10);
+        let module = frames(&format!(
+            r#"(module
+              (func $many {params})
+              (func $none)
+              (func $both (call $none) (call $many {arguments})))"#
+        ));
+        // Five stack arguments are reserved at the call that passes none.
+        assert_eq!(module[2].calls, [64 + 8 * 5, 64 + 8 * 2 * 5]);
+    }
+
+    #[test]
+    fn instance_is_usable_after_a_stopped_call() {
+        let mut instance = crate::testing::mock_instance(&recursive(), &[]);
+        for _ in 0..2 {
+            instance.call_function1("rec", &[Value::I32(i32::MAX)]).unwrap_err();
+            let result =
+                instance.call_function1("rec", &[Value::I32(100)]).unwrap();
+            assert_eq!(result, Value::I32(0));
+        }
+    }
+
+    /// A contract with the given functions besides the required exports.
+    fn contract(functions: &str) -> Vec<u8> {
+        wat::parse_str(format!(
             r#"(module
                 (memory 1)
                 (export "memory" (memory 0))
                 (type (func))
                 (func (type 0) nop)
-                (func $rec (result i32) (call $rec))
                 (export "interface_version_8" (func 0))
                 (export "instantiate" (func 0))
                 (export "allocate" (func 0))
                 (export "deallocate" (func 0))
-                (export "rec" (func $rec)))"#,
+                {functions})"#
+        ))
+        .unwrap()
+    }
+
+    /// A contract whose export `rec` calls itself as often as its argument.
+    fn recursive() -> Vec<u8> {
+        contract(
+            r#"(func $rec (export "rec") (param i32) (result i32)
+                (if (result i32) (local.get 0)
+                  (then (call $rec (i32.sub (local.get 0) (i32.const 1))))
+                  (else (i32.const 0))))"#,
         )
-        .unwrap();
-        let mut instance = crate::testing::mock_instance(&wasm, &[]);
-        match instance.call_function1("rec", &[]).unwrap_err() {
+    }
+
+    #[test]
+    fn stopped_call_returns_a_fixed_runtime_error() {
+        let mut instance = crate::testing::mock_instance(&recursive(), &[]);
+        let result = instance.call_function1("rec", &[Value::I32(i32::MAX)]);
+        match result.unwrap_err() {
             crate::VmError::RuntimeErr { msg, .. } => {
                 assert_eq!(msg, STACK_LIMIT_MESSAGE)
             }
             other => panic!("unexpected error: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn start_function_over_the_limit_fails_like_any_start_function() {
+        // A start function runs with no gas, so instantiation fails for
+        // every start function. One whose frame is over the budget fails
+        // the same way. The text after this prefix names the code offset.
+        let instantiate = |start: &str| {
+            let wasm = contract(&format!("(func $start {start}) (start $start)"));
+            let (options, memory_limit) =
+                crate::testing::mock_instance_options();
+            let result = crate::Instance::from_code(
+                &wasm,
+                crate::testing::mock_backend(&[]),
+                options,
+                memory_limit,
+            );
+            match result.map(|_| ()).unwrap_err() {
+                crate::VmError::InstantiationErr { msg, .. } => msg,
+                other => panic!("unexpected error: {other:?}"),
+            }
+        };
+        let operands = 140_000;
+        let oversized = "(i64.const 1)".repeat(operands)
+            + &"i64.add ".repeat(operands - 1)
+            + "drop";
+        for start in ["", "nop", &oversized] {
+            let error = instantiate(start);
+            assert!(
+                error.starts_with(
+                    "Error instantiating module: RuntimeError: unreachable"
+                ),
+                "{error}"
+            );
         }
     }
 }

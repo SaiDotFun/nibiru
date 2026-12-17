@@ -16,7 +16,9 @@ use wasmer_middlewares::metering::{
 
 use crate::backend::{BackendApi, GasInfo, Querier, Storage};
 use crate::errors::{VmError, VmResult};
-use crate::wasm_backend::{stack_limit_exceeded, STACK_LIMIT_MESSAGE};
+use crate::wasm_backend::{
+    reset_stack_used, stack_limit_exceeded, STACK_LIMIT_MESSAGE,
+};
 
 /// Keep this as low as necessary to avoid deepy nested errors like this:
 ///
@@ -251,7 +253,14 @@ impl<A: BackendApi, S: Storage, Q: Querier> Environment<A, S, Q> {
             })
             .unwrap_err() // with_wasmer_instance can only succeed if the callback succeeds
         });
-        self.decrement_call_depth();
+        if self.decrement_call_depth() == 0 {
+            // A trap leaves the counter raised. Nested calls keep it, so
+            // the outer call reports the same error.
+            self.with_wasmer_instance(|instance| {
+                reset_stack_used(store, instance);
+                Ok(())
+            })?;
+        }
         res
     }
 
