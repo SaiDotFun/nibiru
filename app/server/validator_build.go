@@ -19,8 +19,6 @@ func nodePlatform() (goos, goarch string) {
 func validatorBuildGuard(logger log.Logger, platform func() (string, string), vm wasmvm.BuildInfo, vmErr error) func(string) error {
 	goos, goarch := platform()
 	platformErr := node.ValidatorPlatformError(logger, goos, goarch)
-	logger.Info("libwasmvm build", "version", vm.Version, "compiler", vm.Compiler,
-		"compiler_version", vm.CompilerVersion, "target", vm.Target, "metadata_error", vmErr)
 
 	return func(chainID string) error {
 		if chainID != appconst.SDK_CHAIN_ID_MAINNET {

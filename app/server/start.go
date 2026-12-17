@@ -126,6 +126,8 @@ which accepts a path for the resulting pprof file.
 			}
 
 			vm, vmErr := wasmvm.LibwasmvmBuildInfo()
+			serverCtx.Logger.Info("libwasmvm build", "version", vm.Version, "compiler", vm.Compiler,
+				"compiler_version", vm.CompilerVersion, "target", vm.Target, "metadata_error", vmErr)
 			buildGuard := validatorBuildGuard(serverCtx.Logger, nodePlatform, vm, vmErr)
 			withTM, _ := cmd.Flags().GetBool(WithTendermint)
 			if !withTM {

@@ -79,9 +79,6 @@ func TestValidatorBuildGuard(t *testing.T) {
 			} else {
 				require.ErrorContains(t, check(tc.chainID), tc.wantErr)
 			}
-			require.Contains(t, logs.String(), vm.Version)
-			require.Contains(t, logs.String(), vm.CompilerVersion)
-			require.Contains(t, logs.String(), vm.Target)
 			require.Equal(t, tc.wantPlatformWarning, bytes.Contains(logs.Bytes(), []byte("platform is unsupported")))
 		})
 	}
