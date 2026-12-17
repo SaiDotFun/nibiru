@@ -12,6 +12,8 @@ mod gas_report;
 mod iterator;
 mod memory;
 mod querier;
+#[cfg(feature = "wasmbench-replay")]
+mod replay;
 mod storage;
 mod test_utils;
 mod tests;
