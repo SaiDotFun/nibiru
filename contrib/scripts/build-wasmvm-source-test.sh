@@ -17,10 +17,14 @@ cat >"$fixture_dir/bin/docker" <<'STUB'
 #!/usr/bin/env bash
 set -Eeuo pipefail
 printf 'build\n' >> "$BUILD_CALLS"
+features=""
 for argument in "$@"; do
+  if [[ "$argument" == WASMVM_CARGO_FEATURES=* ]]; then
+    features="${argument#*=}"
+  fi
   if [[ "$argument" == type=local,dest=* ]]; then
     destination="${argument#type=local,dest=}"
-    printf 'rebuilt fixture archive\n' > "$destination/libwasmvm_muslc.a"
+    printf 'fixture archive features=%s\n' "$features" > "$destination/libwasmvm_muslc.a"
     exit 0
   fi
 done
@@ -28,7 +32,7 @@ exit 1
 STUB
 chmod +x "$fixture_dir/bin/docker"
 export PATH="$fixture_dir/bin:$PATH"
-unset NIBIRU_WASMVM_NATIVE
+unset NIBIRU_WASMVM_NATIVE NIBIRU_WASMVM_CRANELIFT
 builder="$fixture_dir/repo/contrib/scripts/build-wasmvm-source.sh"
 output="$fixture_dir/output"
 # A previously downloaded archive cannot qualify as a source-built cache.
@@ -45,5 +49,14 @@ printf 'damaged archive\n' >"$output/libwasmvm_muslc.a"
 printf 'edited source\n' >>"$fixture_dir/repo/Cargo.toml"
 "$builder" linux arm64 "$output"
 [[ "$(wc -l <"$BUILD_CALLS")" == 3 ]]
+# A valid Singlepass cache cannot satisfy a Cranelift build, even in the same output directory.
+NIBIRU_WASMVM_CRANELIFT=true "$builder" linux arm64 "$output"
+[[ "$(wc -l <"$BUILD_CALLS")" == 4 ]]
+[[ "$(cat "$output/libwasmvm_muslc.a")" == 'fixture archive features=cranelift' ]]
+NIBIRU_WASMVM_CRANELIFT=true "$builder" linux arm64 "$output"
+[[ "$(wc -l <"$BUILD_CALLS")" == 4 ]]
+"$builder" linux arm64 "$output"
+[[ "$(wc -l <"$BUILD_CALLS")" == 5 ]]
+[[ "$(cat "$output/libwasmvm_muslc.a")" == 'fixture archive features=' ]]
 (cd "$output" && sha256sum -c checksums.txt)
 printf 'source library cache checks passed\n'
