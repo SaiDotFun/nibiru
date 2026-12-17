@@ -83,13 +83,13 @@ func TestSaiStateSize(t *testing.T) {
 
 	out, root := os.Getenv("WBB_E7_OUTPUT"), os.Getenv("WBB_E7_SEEDS")
 	preparing := os.Getenv("WBB_E7_PREPARE") == "1"
-	smoke := root == "" && out == "" && !preparing
+	smoke := root == "" && out == "" && !preparing && os.Getenv("WBB_E7_MAINNET_KEYS") == ""
 	sizes := []int{0, 100}
 	if smoke {
 		root = t.TempDir()
 	} else {
-		require.True(t, filepath.IsAbs(root), "WBB_E7_SEEDS must be an absolute directory")
 		sizes = e7Sizes(t)
+		require.True(t, filepath.IsAbs(root), "WBB_E7_SEEDS must be an absolute directory")
 	}
 	if preparing {
 		require.NoError(t, os.Mkdir(root, 0o755), "prepare into a new seed directory")
