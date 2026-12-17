@@ -3,6 +3,7 @@ package keeper
 import (
 	"fmt"
 
+	sdkmath "cosmossdk.io/math"
 	"github.com/armon/go-metrics"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/telemetry"
@@ -42,6 +43,13 @@ func (h Hooks) BeforeEpochStart(ctx sdk.Context, epochIdentifier string, epochNu
 // "NumSkippedEpochs" increments.
 func (h Hooks) AfterEpochEnd(ctx sdk.Context, epochIdentifier string, epochNumber uint64) {
 	if epochIdentifier != epochs.DayEpochID {
+		return
+	}
+
+	if addr, active := h.K.ContractAddr(ctx); active {
+		if err := h.runContractEpoch(ctx, addr, epochIdentifier, epochNumber); err != nil {
+			h.K.Logger(ctx).Error("mint epoch failed", "error", err)
+		}
 		return
 	}
 
@@ -124,47 +132,37 @@ func (h Hooks) AfterEpochEnd(ctx sdk.Context, epochIdentifier string, epochNumbe
 		h.K.Logger(ctx).Info(fmt.Sprintf("setting new period: %d", periodBeforeIncrement+1))
 	}
 
-	defer func() {
-		stakingAmt := staking.Amount
-		strategicAmt := strategic.Amount
-		cpAmt := communityPool.Amount
+	recordMintTelemetry(mintedCoin, staking, strategic, communityPool)
+	emitInflationEvent(ctx, epochNumber-numSkippedEpochs, epochMintProvision, mintedCoin)
+}
 
-		if mintedCoin.Amount.IsInt64() {
+func recordMintTelemetry(minted, staking, strategic, community sdk.Coin) {
+	for _, metric := range []struct {
+		name []string
+		coin sdk.Coin
+	}{
+		{[]string{mint.ModuleName, "allocate", "total"}, minted},
+		{[]string{mint.ModuleName, "allocate", "staking", "total"}, staking},
+		{[]string{mint.ModuleName, "allocate", "strategic", "total"}, strategic},
+		{[]string{mint.ModuleName, "allocate", "community_pool", "total"}, community},
+	} {
+		if !metric.coin.Amount.IsNil() && metric.coin.Amount.IsInt64() {
 			telemetry.IncrCounterWithLabels(
-				[]string{mint.ModuleName, "allocate", "total"},
-				float32(mintedCoin.Amount.Int64()),
-				[]metrics.Label{telemetry.NewLabel("denom", mintedCoin.Denom)},
+				metric.name,
+				float32(metric.coin.Amount.Int64()),
+				[]metrics.Label{telemetry.NewLabel("denom", minted.Denom)},
 			)
 		}
-		if stakingAmt.IsInt64() {
-			telemetry.IncrCounterWithLabels(
-				[]string{mint.ModuleName, "allocate", "staking", "total"},
-				float32(stakingAmt.Int64()),
-				[]metrics.Label{telemetry.NewLabel("denom", mintedCoin.Denom)},
-			)
-		}
-		if strategicAmt.IsInt64() {
-			telemetry.IncrCounterWithLabels(
-				[]string{mint.ModuleName, "allocate", "strategic", "total"},
-				float32(strategicAmt.Int64()),
-				[]metrics.Label{telemetry.NewLabel("denom", mintedCoin.Denom)},
-			)
-		}
-		if cpAmt.IsInt64() {
-			telemetry.IncrCounterWithLabels(
-				[]string{mint.ModuleName, "allocate", "community_pool", "total"},
-				float32(cpAmt.Int64()),
-				[]metrics.Label{telemetry.NewLabel("denom", mintedCoin.Denom)},
-			)
-		}
-	}()
+	}
+}
 
+func emitInflationEvent(ctx sdk.Context, epoch uint64, provision sdkmath.LegacyDec, minted sdk.Coin) {
 	ctx.EventManager().EmitEvent(
 		sdk.NewEvent(
 			mint.EventTypeInflation,
-			sdk.NewAttribute(mint.AttributeEpochNumber, fmt.Sprintf("%d", epochNumber-numSkippedEpochs)),
-			sdk.NewAttribute(mint.AttributeKeyEpochProvisions, epochMintProvision.String()),
-			sdk.NewAttribute(sdk.AttributeKeyAmount, mintedCoin.Amount.String()),
+			sdk.NewAttribute(mint.AttributeEpochNumber, fmt.Sprintf("%d", epoch)),
+			sdk.NewAttribute(mint.AttributeKeyEpochProvisions, provision.String()),
+			sdk.NewAttribute(sdk.AttributeKeyAmount, minted.Amount.String()),
 		),
 	)
 }

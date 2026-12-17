@@ -17,13 +17,12 @@ import (
 // network. The functions on the Keeper contain all the business logic for
 // reading and modifying state.
 type Keeper struct {
-	cdc      codec.BinaryCodec
 	storeKey storetypes.StoreKey
+	wasm     *ContractRuntime
 
 	accountKeeper mint.AccountKeeper
 	bankKeeper    mint.BankKeeper
 	distrKeeper   mint.DistrKeeper
-	stakingKeeper mint.StakingKeeper
 	sudoKeeper    mint.SudoKeeper
 	// feeCollectorName is the name of x/auth module's fee collector module
 	// account, "fee_collector", which collects transaction fees for distribution
@@ -57,7 +56,6 @@ func NewKeeper(
 	accountKeeper mint.AccountKeeper,
 	bankKeeper mint.BankKeeper,
 	distributionKeeper mint.DistrKeeper,
-	stakingKeeper mint.StakingKeeper,
 	sudoKeeper mint.SudoKeeper,
 	feeCollectorName string,
 ) Keeper {
@@ -68,11 +66,10 @@ func NewKeeper(
 
 	return Keeper{
 		storeKey:         storeKey,
-		cdc:              cdc,
+		wasm:             new(ContractRuntime),
 		accountKeeper:    accountKeeper,
 		bankKeeper:       bankKeeper,
 		distrKeeper:      distributionKeeper,
-		stakingKeeper:    stakingKeeper,
 		sudoKeeper:       sudoKeeper,
 		feeCollectorName: feeCollectorName,
 		CurrentPeriod:    collections.NewSequence(storeKey, 0),
@@ -84,14 +81,4 @@ func NewKeeper(
 // Logger returns a module-specific logger.
 func (k Keeper) Logger(ctx sdk.Context) log.Logger {
 	return ctx.Logger().With("module", "x/"+mint.ModuleName)
-}
-
-func (k Keeper) Burn(ctx sdk.Context, coins sdk.Coins, sender sdk.AccAddress) error {
-	if err := k.bankKeeper.SendCoinsFromAccountToModule(
-		ctx, sender, mint.ModuleName, coins,
-	); err != nil {
-		return err
-	}
-
-	return k.bankKeeper.BurnCoins(ctx, mint.ModuleName, coins)
 }

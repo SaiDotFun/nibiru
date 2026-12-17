@@ -73,22 +73,28 @@ func (k Keeper) AllocatePolynomialInflation(
 	staking, strategic, community sdk.Coin,
 	err error,
 ) {
-	inflationDistribution := params.InflationDistribution
-	inflationModuleAddr := k.accountKeeper.GetModuleAddress(mint.ModuleName)
+	distribution := params.InflationDistribution
+	staking = k.GetProportions(ctx, mintedCoin, distribution.StakingRewards)
+	community = k.GetProportions(ctx, mintedCoin, distribution.CommunityPool)
+	return k.allocateMintedCoins(ctx, staking, community)
+}
 
-	// Allocate staking rewards into fee collector account
-	staking = k.GetProportions(ctx, mintedCoin, inflationDistribution.StakingRewards)
+func (k Keeper) allocateMintedCoins(ctx sdk.Context, staking, community sdk.Coin) (
+	stakingReward, strategic, communityReward sdk.Coin,
+	err error,
+) {
+	inflationModuleAddr := k.accountKeeper.GetModuleAddress(mint.ModuleName)
+	// Allocate staking rewards into fee collector account.
 	if err := k.bankKeeper.SendCoinsFromModuleToModule(
 		ctx,
 		mint.ModuleName,
 		k.feeCollectorName,
 		sdk.NewCoins(staking),
 	); err != nil {
-		return staking, strategic, community, err
+		return staking, strategic, sdk.Coin{}, err
 	}
 
-	// Allocate community pool rewards into community pool
-	community = k.GetProportions(ctx, mintedCoin, inflationDistribution.CommunityPool)
+	// Allocate community pool rewards into community pool.
 	if err = k.distrKeeper.FundCommunityPool(
 		ctx,
 		sdk.NewCoins(community),
@@ -144,32 +150,51 @@ func (k Keeper) GetCirculatingSupply(ctx sdk.Context, mintDenom string) sdkmath.
 
 // GetInflationRate returns the inflation rate for the current period.
 func (k Keeper) GetInflationRate(ctx sdk.Context, mintDenom string) sdkmath.LegacyDec {
-	epochMintProvision := k.GetEpochMintProvision(ctx)
-	if epochMintProvision.IsZero() {
-		return sdkmath.LegacyZeroDec()
+	rate, err := k.readInflationRate(ctx, mintDenom)
+	if err != nil {
+		panic(err)
 	}
-
-	circulatingSupply := k.GetCirculatingSupply(ctx, mintDenom)
-	if circulatingSupply.IsZero() {
-		return sdkmath.LegacyZeroDec()
-	}
-
-	// EpochMintProvision * 365 / circulatingSupply * 100
-	circulatingSupplyToDec := sdkmath.LegacyNewDecFromInt(circulatingSupply)
-	return epochMintProvision.
-		MulInt64(int64(k.GetEpochsPerPeriod(ctx))).
-		MulInt64(int64(k.GetPeriodsPerYear(ctx))).
-		Quo(circulatingSupplyToDec).
-		Mul(sdkmath.LegacyNewDec(100))
+	return rate
 }
 
-// GetEpochMintProvision retrieves necessary params KV storage
-// and calculate EpochMintProvision
-func (k Keeper) GetEpochMintProvision(ctx sdk.Context) sdkmath.LegacyDec {
-	peek := k.CurrentPeriod.Peek(ctx)
+func (k Keeper) readInflationRate(ctx sdk.Context, mintDenom string) (sdkmath.LegacyDec, error) {
+	provision, err := k.readEpochMintProvision(ctx)
+	if err != nil {
+		return sdkmath.LegacyDec{}, err
+	}
+	if provision.IsZero() {
+		return sdkmath.LegacyZeroDec(), nil
+	}
 
-	return mint.CalculateEpochMintProvision(
-		k.GetParams(ctx),
-		peek,
-	)
+	supply := k.GetCirculatingSupply(ctx, mintDenom)
+	if supply.IsZero() {
+		return sdkmath.LegacyZeroDec(), nil
+	}
+
+	params, err := k.readParams(ctx)
+	if err != nil {
+		return sdkmath.LegacyDec{}, err
+	}
+	return provision.
+		MulInt64(int64(params.EpochsPerPeriod)).
+		MulInt64(int64(params.PeriodsPerYear)).
+		Quo(sdkmath.LegacyNewDecFromInt(supply)).
+		Mul(sdkmath.LegacyNewDec(100)), nil
+}
+
+func (k Keeper) GetEpochMintProvision(ctx sdk.Context) sdkmath.LegacyDec {
+	provision, err := k.readEpochMintProvision(ctx)
+	if err != nil {
+		panic(err)
+	}
+	return provision
+}
+
+func (k Keeper) readEpochMintProvision(ctx sdk.Context) (sdkmath.LegacyDec, error) {
+	if _, active := k.ContractAddr(ctx); active {
+		var provision sdkmath.LegacyDec
+		err := k.queryContract(ctx, []byte(`{"epoch_mint_provision":{}}`), &provision)
+		return provision, err
+	}
+	return mint.CalculateEpochMintProvision(k.GetParams(ctx), k.CurrentPeriod.Peek(ctx)), nil
 }

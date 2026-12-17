@@ -23,7 +23,7 @@ type QueryServerSuite struct {
 }
 
 func (s *QueryServerSuite) SetupSuite() {
-	nibiruApp, ctx := testapp.NewNibiruTestAppAndContext()
+	nibiruApp, ctx := testapp.NewNibiruTestAppAndContextPreXConsensus()
 	s.nibiruApp = nibiruApp
 	s.ctx = ctx
 }

@@ -34,6 +34,18 @@ func (k sudoExtension) EditInflationParams(
 		return
 	}
 
+	if addr, active := k.ContractAddr(ctx); active {
+		patch := map[string]any{
+			"polynomial_factors":     newParams.PolynomialFactors,
+			"inflation_distribution": newParams.InflationDistribution,
+			"epochs_per_period":      newParams.EpochsPerPeriod,
+			"periods_per_year":       newParams.PeriodsPerYear,
+			"max_period":             newParams.MaxPeriod,
+		}
+		_, err := k.executeContract(ctx, addr, map[string]any{"edit_params": patch})
+		return err
+	}
+
 	params, err := k.Params.Get(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to read inflation params: %w", err)
@@ -53,6 +65,13 @@ func (k sudoExtension) ToggleInflation(
 ) (err error) {
 	if err = k.sudoKeeper.CheckPermissions(sender, ctx, sudo.RoleChainParams); err != nil {
 		return
+	}
+
+	if addr, active := k.ContractAddr(ctx); active {
+		_, err := k.executeContract(ctx, addr, map[string]any{
+			"toggle_inflation": map[string]bool{"enabled": enabled},
+		})
+		return err
 	}
 
 	params, err := k.Params.Get(ctx)

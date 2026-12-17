@@ -66,7 +66,7 @@ func TestMintAndAllocateInflation(t *testing.T) {
 	}
 	for _, tc := range testCases {
 		t.Run(fmt.Sprintf("Case %s", tc.name), func(t *testing.T) {
-			nibiruApp, ctx := testapp.NewNibiruTestAppAndContext()
+			nibiruApp, ctx := testapp.NewNibiruTestAppAndContextPreXConsensus()
 
 			t.Logf("setting root account to %s", tc.rootAccount)
 			nibiruApp.SudoKeeper.Sudoers.Set(ctx, sudo.Sudoers{
@@ -165,7 +165,7 @@ func TestGetCirculatingSupplyAndInflationRate(t *testing.T) {
 	}
 	for _, tc := range testCases {
 		t.Run(fmt.Sprintf("Case %s", tc.name), func(t *testing.T) {
-			nibiruApp, ctx := testapp.NewNibiruTestAppAndContext()
+			nibiruApp, ctx := testapp.NewNibiruTestAppAndContextPreXConsensus()
 
 			tc.malleate(nibiruApp, ctx)
 
@@ -187,7 +187,7 @@ func TestGetCirculatingSupplyAndInflationRate(t *testing.T) {
 }
 
 func TestGetters(t *testing.T) {
-	nibiruApp, ctx := testapp.NewNibiruTestAppAndContext()
+	nibiruApp, ctx := testapp.NewNibiruTestAppAndContextPreXConsensus()
 	k := nibiruApp.InflationKeeper
 	require.NotPanics(t, func() {
 		_ = k.GetPolynomialFactors(ctx)
