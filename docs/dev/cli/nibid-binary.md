@@ -193,16 +193,17 @@ against `contrib/scripts/wasmvm-checksums.txt`, and points CGO at the verified
 archive. The workflow packages the linked binary as `nibid` in a
 platform-specific tarball.
 
-The Linux Cranelift archives are named `libwasmvm_muslc-cranelift.<arch>.a`.
-The VM release also includes Linux glibc shared libraries named
-`libwasmvm.<arch>.so` for Singlepass and `libwasmvm-cranelift.<arch>.so` for
-Cranelift. Here `<arch>` is `x86_64` or `aarch64`.
+The VM release includes Singlepass glibc shared libraries named
+`libwasmvm.<arch>.so`. When the Cranelift checks pass, the workflow appends
+`libwasmvm_muslc-cranelift.<arch>.a`, `libwasmvm-cranelift.<arch>.so`, and
+`checksums-cranelift.txt` to that release. Here `<arch>` is `x86_64` or
+`aarch64`.
 
 To publish the VM assets, a maintainer pushes a new `lib/wasmvm/vX.Y.Z` tag
 whose commit is reachable from `main`. After the tag workflow completes,
-check that the Release contains both Linux variants and that every listed
-digest matches its asset. The ordinary node release keeps using its pinned
-Singlepass assets until a maintainer updates that pin and its checksums.
+verify the published assets against their checksums. The ordinary node
+release keeps using its pinned Singlepass assets until a maintainer
+updates that pin and its checksums.
 
 ## Post-installation
 
