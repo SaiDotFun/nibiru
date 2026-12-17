@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -68,7 +69,11 @@ func (cache *ModuleCache) Compile(ctx context.Context, checksum []byte) error {
 	if err != nil {
 		return err
 	}
-	defer RemoveCode(cache.staged, stored)
+	defer func() {
+		if err := RemoveCode(cache.staged, stored); err != nil {
+			slog.Warn("could not remove staged Wasm code", "checksum", hex.EncodeToString(stored), "error", err)
+		}
+	}()
 	if !bytes.Equal(stored, checksum) {
 		return fmt.Errorf("Wasm checksum changed during compilation")
 	}
