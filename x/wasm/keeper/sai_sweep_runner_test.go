@@ -3,7 +3,6 @@
 package keeper_test
 
 import (
-	"crypto/sha256"
 	"fmt"
 	"os"
 	"runtime"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"github.com/NibiruChain/nibiru/v2/x/wasm/keeper/wasmbench"
 )
@@ -38,15 +38,24 @@ func sweepStores(t *testing.T) []string {
 }
 
 func measureSaiSweep(t *testing.T, sample saiSweepSample, workload saiSweepWorkload) (saiSweepMeasurement, saiSweepHashes) {
+	return measureSaiSweepWith(t, sample, workload, func(run func()) time.Duration {
+		start := time.Now()
+		run()
+		return time.Since(start)
+	})
+}
+
+func measureSaiSweepWith(t *testing.T, sample saiSweepSample, workload saiSweepWorkload, measure func(func()) time.Duration) (saiSweepMeasurement, saiSweepHashes) {
 	t.Helper()
 	chain, fixture := sample.chain, sample.fixture
 	meter := &sweepGasMeter{GasMeter: sdk.NewInfiniteGasMeter()}
 	fixture.ctx = fixture.ctx.WithGasMeter(meter)
 	var before, after syscall.Rusage
 	require.NoError(t, syscall.Getrusage(syscall.RUSAGE_SELF, &before))
-	start := time.Now()
-	events := chain.EndBlocker(fixture.ctx, sdk.RequestEndBlock{Height: fixture.ctx.BlockHeight()}).Events
-	wall := time.Since(start)
+	var events []abci.Event
+	wall := measure(func() {
+		events = chain.EndBlocker(fixture.ctx, sdk.RequestEndBlock{Height: fixture.ctx.BlockHeight()}).Events
+	})
 	require.NoError(t, syscall.Getrusage(syscall.RUSAGE_SELF, &after))
 	cpu := time.Duration(after.Utime.Nano() + after.Stime.Nano() - before.Utime.Nano() - before.Stime.Nano())
 	gas := meter.GasConsumed()
@@ -59,7 +68,7 @@ func measureSaiSweep(t *testing.T, sample saiSweepSample, workload saiSweepWorkl
 	require.Len(t, meter.children, children)
 
 	// Include the legacy replay cache write in the commit phase.
-	start = time.Now()
+	start := time.Now()
 	if sample.flush != nil {
 		sample.flush()
 	}
@@ -69,10 +78,19 @@ func measureSaiSweep(t *testing.T, sample saiSweepSample, workload saiSweepWorkl
 	return saiSweepMeasurement{wall: wall, cpu: cpu, commit: commit, gas: gas}, hashSaiSweep(t, sample, events)
 }
 
+func TestSaiConditionalSweep(t *testing.T) {
+	dir := os.Getenv("SAI_SWEEP_LEGACY_ARTIFACTS")
+	if dir == "" {
+		t.Skip("set SAI_SWEEP_LEGACY_ARTIFACTS to run the original event suite with its Perp build")
+	}
+	runSaiConditionalSweep(t, dir)
+}
+
 // TestSaiSharedExecutorComparison replays the synthetic book against the
 // supplied Perp build. Set WBB_OUTPUT on Homebox to write the full baseline.
 func TestSaiSharedExecutorComparison(t *testing.T) {
 	artifacts := loadSweepArtifacts(t, saiSweepArtifactDir(t))
+	require.NoError(t, checkSaiSweepArtifacts(artifacts))
 	stores := sweepStores(t)
 	warmups, n := 0, 1
 	path := os.Getenv("WBB_OUTPUT")
@@ -82,22 +100,23 @@ func TestSaiSharedExecutorComparison(t *testing.T) {
 		warmups, n = 5, 30
 		var err error
 		metadata = baselineMetadata(t, artifacts)
-		output, err = os.Create(path)
+		output, err = os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
 		require.NoError(t, err)
 		defer func() { require.NoError(t, output.Close()) }()
 	}
 	for _, workload := range saiSweepWorkloads {
 		t.Run(workload.name, func(t *testing.T) {
-			var expected *saiSweepHashes
+			expected, ok := saiSweepResultPins[workload.name]
+			require.True(t, ok, "missing baseline hashes for %s", workload.name)
 			gas := make(map[string]uint64)
 			results := wasmbench.RunSamples(stores, warmups, n, func(store string) saiSweepMeasurement {
 				sample := newSaiSweepSample(t, artifacts, workload, store)
 				defer sample.close()
 				measurement, hashes := measureSaiSweep(t, sample, workload)
-				if expected == nil {
-					expected = &hashes
-				}
-				require.Equal(t, *expected, hashes, "event and state hashes for %s", store)
+				require.Equal(t, expected[0], fmt.Sprintf("%x", hashes.Events), "%s ordered events", store)
+				require.Equal(t, expected[1], fmt.Sprintf("%x", hashes.Perp), "%s Perp state", store)
+				require.Equal(t, expected[2], fmt.Sprintf("%x", hashes.Vault), "%s Vault state", store)
+				require.Equal(t, saiSweepTraderPin, fmt.Sprintf("%x", hashes.Trader), "%s trader balance", store)
 				if initial, ok := gas[store]; ok {
 					require.Equal(t, initial, measurement.gas, "SDK gas for %s", store)
 				} else {
@@ -132,7 +151,7 @@ func baselineMetadata(t *testing.T, artifacts map[string]sweepArtifact) wasmbenc
 	require.Equal(t, "amd64", runtime.GOARCH)
 	governor, err := os.ReadFile("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")
 	require.NoError(t, err)
-	lib, err := os.ReadFile(readEnv("WBB_LIBWASMVM"))
+	libHash, err := wasmbench.LoadedLibWasmVMHash()
 	require.NoError(t, err)
 	hashes := make(map[string]string, len(artifacts))
 	for name, artifact := range artifacts {
@@ -141,9 +160,10 @@ func baselineMetadata(t *testing.T, artifacts map[string]sweepArtifact) wasmbenc
 	return wasmbench.Record{
 		Experiment: "e0", Lane: "l0", Machine: "homebox", Arch: "x86_64",
 		Governor:  strings.TrimSpace(string(governor)),
-		Artifacts: hashes, LibSHA256: fmt.Sprintf("%x", sha256.Sum256(lib)),
-		Commits: map[string]string{"nibiru": readEnv("WBB_NIBIRU_COMMIT"), "sai_perps": readEnv("WBB_SAI_PERPS_COMMIT")},
-		Command: readEnv("WBB_COMMAND"),
+		Artifacts: hashes, LibSHA256: libHash,
+		Commits:     map[string]string{"nibiru": readEnv("WBB_NIBIRU_COMMIT"), "sai_perps": saiSweepPerpsRevision},
+		Command:     readEnv("WBB_COMMAND"),
+		Provisional: os.Getenv("WBB_QUIET_WINDOW") != "1",
 	}
 }
 

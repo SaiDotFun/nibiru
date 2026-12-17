@@ -68,6 +68,11 @@ def check_pair(libraries):
     return manifests
 
 
+def file_identity(path):
+    stat = path.stat()
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
 def atomic_write(path, write):
     with NamedTemporaryFile(dir=path.parent, delete=False) as temp:
         staging = Path(temp.name)

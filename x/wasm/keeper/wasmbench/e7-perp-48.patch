@@ -1,0 +1,36 @@
+--- a/contracts/perp/src/conditional.rs
++++ b/contracts/perp/src/conditional.rs
+@@ -33 +33 @@
+-const MAX_MARKETS: usize = 16;
++const MAX_MARKETS: usize = 48;
+@@ -381,14 +381,16 @@
+-    let rates: Vec<Option<StampedExchangeRateResp>> = deps
+-        .querier
+-        .query_wasm_smart(
+-            ORACLE_ADDRESS.load(deps.storage)?,
+-            &OracleQueryMsg::GetExchangeRatesStamped {
+-                pairs: active
+-                    .iter()
+-                    .map(|(_, row)| (row.base.0, row.quote.0))
+-                    .collect(),
+-            },
+-        )
+-        .unwrap_or_default();
+-    if rates.len() != active.len() {
+-        return Ok(selection);
++    let oracle = ORACLE_ADDRESS.load(deps.storage)?;
++    let mut rates = Vec::with_capacity(active.len());
++    for chunk in active.chunks(oracle::state::MAX_STAMPED_PAIRS) {
++        let result: Vec<Option<StampedExchangeRateResp>> = deps
++            .querier
++            .query_wasm_smart(
++                &oracle,
++                &OracleQueryMsg::GetExchangeRatesStamped {
++                    pairs: chunk.iter().map(|(_, row)| (row.base.0, row.quote.0)).collect(),
++                },
++            )
++            .unwrap_or_default();
++        if result.len() != chunk.len() {
++            return Ok(selection);
++        }
++        rates.extend(result);
