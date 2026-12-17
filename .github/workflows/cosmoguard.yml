@@ -60,23 +60,43 @@ jobs:
             echo "run=true" >> "$GITHUB_OUTPUT"
           fi
 
-  # A release tag that is not strict SemVer fails before anything publishes.
   release-tag:
-    name: release tag is SemVer
-    if: startsWith(github.ref, 'refs/tags/')
+    name: validate image publish ref
+    if: github.event_name == 'push' && !github.event.deleted
     runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.validate.outputs.publish }}
     steps:
-      - name: Validate tag
+      - uses: actions/checkout@v7
+        if: github.repository == 'SaiDotFun/nibiru' && startsWith(github.ref, 'refs/tags/lib/cosmoguard/v')
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate publish ref
+        id: validate
         working-directory: .
-        env:
-          TAG: ${{ github.ref_name }}
         run: |
-          id='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
-          re="^lib/cosmoguard/v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-${id}(\\.${id})*)?$"
-          if ! [[ "$TAG" =~ $re ]]; then
-            echo "::error::tag ${TAG} is not lib/cosmoguard/vX.Y.Z or lib/cosmoguard/vX.Y.Z-<prerelease>"
-            exit 1
+          if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REPOSITORY" != SaiDotFun/nibiru ]]; then
+            exit 0
           fi
+          case "$GITHUB_REF" in
+            refs/heads/main) ;;
+            refs/tags/lib/cosmoguard/v*)
+              id='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+              re="^lib/cosmoguard/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-${id}(\.${id})*)?$"
+              if ! [[ "$GITHUB_REF_NAME" =~ $re ]]; then
+                echo "::error::tag ${GITHUB_REF_NAME} must be lib/cosmoguard/vX.Y.Z or lib/cosmoguard/vX.Y.Z-<prerelease>"
+                exit 1
+              fi
+              if ! git merge-base --is-ancestor HEAD origin/main; then
+                echo "::error::release tag must point to a commit on main"
+                exit 1
+              fi
+              ;;
+            *) exit 0 ;;
+          esac
+          echo 'publish=true' >> "$GITHUB_OUTPUT"
 
   test:
     name: go test (race + cover)
@@ -166,11 +186,8 @@ jobs:
   # X.Y.Z and `latest`. PRs build nothing.
   build:
     name: image (${{ matrix.build.platform }})
-    needs: [changes, test, fuzz, govulncheck]
-    if: |
-      needs.changes.outputs.run == 'true' &&
-      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')) &&
-      github.event_name != 'schedule'
+    needs: [changes, release-tag, test, fuzz, govulncheck]
+    if: needs.changes.outputs.run == 'true' && needs.release-tag.outputs.publish == 'true'
     permissions:
       contents: read
       packages: write
@@ -223,11 +240,7 @@ jobs:
 
   merge:
     name: multi-arch image
-    needs: [build, release-tag]
-    # release-tag is skipped on main, so accept skipped but not failed.
-    if: |
-      always() && needs.build.result == 'success' &&
-      (needs.release-tag.result == 'success' || needs.release-tag.result == 'skipped')
+    needs: [build]
     permissions:
       contents: read
       packages: write
