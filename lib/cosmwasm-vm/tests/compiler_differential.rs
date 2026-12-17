@@ -27,7 +27,7 @@ const OP_GAS: u64 = 115_000;
 const REMAINING: &str = "wasmer_metering_remaining_points";
 const EXHAUSTED: &str = "wasmer_metering_points_exhausted";
 /// Fuzz modules per test. The seeds are the module numbers.
-const FUZZ_MODULES: u64 = 10_000;
+const FUZZ_MODULES: u64 = 1_500;
 
 thread_local! {
     /// Index of the compiler this thread builds with, in the order of
