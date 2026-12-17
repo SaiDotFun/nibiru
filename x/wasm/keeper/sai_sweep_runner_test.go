@@ -82,7 +82,7 @@ func TestSaiSharedExecutorComparison(t *testing.T) {
 		warmups, n = 5, 30
 		var err error
 		metadata = baselineMetadata(t, artifacts)
-		output, err = os.Create(path)
+		output, err = os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
 		require.NoError(t, err)
 		defer func() { require.NoError(t, output.Close()) }()
 	}

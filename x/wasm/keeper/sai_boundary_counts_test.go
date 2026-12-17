@@ -76,8 +76,18 @@ func TestSaiBoundaryCounts(t *testing.T) {
 				}
 				sample := newSaiSweepSample(t, artifacts, workload, sweepPebble)
 				defer sample.close()
-				counts.Enabled = enabled
 				chain, fixture := sample.chain, sample.fixture
+				counts.ContractLabels = map[string]string{
+					fixture.oracle.String(): "oracle",
+					fixture.perp.String():   "perp",
+					fixture.pulse.String():  "sai_pulse",
+					fixture.vault.String():  "vault",
+					fixture.minter.String(): "vault_token_minter",
+				}
+				if addr, ok := chain.ConsensusKeeper.ContractAddr(fixture.ctx); ok {
+					counts.ContractLabels[addr.String()] = "x/consensus"
+				}
+				counts.Enabled = enabled
 				gasBefore := fixture.ctx.GasMeter().GasConsumed()
 				events := chain.EndBlocker(fixture.ctx, sdk.RequestEndBlock{Height: fixture.ctx.BlockHeight()}).Events
 				gas := fixture.ctx.GasMeter().GasConsumed() - gasBefore
@@ -101,7 +111,7 @@ func TestSaiBoundaryCounts(t *testing.T) {
 			return countUserTransactions(t, chain, artifacts, &counts)
 		})
 	})
-	path := os.Getenv("WBB_OUTPUT")
+	path := os.Getenv("WBB_E1_OUTPUT")
 	if t.Failed() || path == "" {
 		return
 	}
@@ -170,18 +180,32 @@ func writeCountRecords(t *testing.T, path string, record wasmbench.Record, resul
 	record.Load1, err = strconv.ParseFloat(strings.Fields(string(load))[0], 64)
 	require.NoError(t, err)
 	record.At = time.Now().UTC()
-	record.Unit = "count"
-	output, err := os.Create(path)
+	record.Schema, record.Unit, record.N = "wbb/v1", "count", 1
+	output, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, output.Close()) }()
+	encoder := json.NewEncoder(output)
+	writeMetrics := func(metrics map[string]uint64, call *wasmbench.CountedCall) {
+		t.Helper()
+		for _, metric := range slices.Sorted(maps.Keys(metrics)) {
+			record.Metric = metric
+			value := float64(metrics[metric])
+			record.Min, record.Median, record.Max = value, value, value
+			record.Samples = []float64{value}
+			require.NoError(t, encoder.Encode(struct {
+				wasmbench.Record
+				Call *wasmbench.CountedCall `json:"call,omitempty"`
+			}{Record: record, Call: call}))
+		}
+	}
 	for _, workload := range slices.Sorted(maps.Keys(results)) {
 		record.Workload = workload
 		for _, variant := range slices.Sorted(maps.Keys(results[workload])) {
 			record.Variant = variant
-			metrics := results[workload][variant].Metrics
-			for _, metric := range slices.Sorted(maps.Keys(metrics)) {
-				record.Metric = metric
-				require.NoError(t, wasmbench.WriteRecord(output, record, []float64{float64(metrics[metric])}))
+			replay := results[workload][variant]
+			writeMetrics(replay.Metrics, nil)
+			for _, call := range replay.Calls {
+				writeMetrics(call.Totals(), &call.CountedCall)
 			}
 		}
 	}
@@ -196,7 +220,11 @@ func countUserTransactions(t *testing.T, chain *app.NibiruApp, artifacts map[str
 	chain.BeginBlock(sdk.RequestBeginBlock{Header: header})
 	ctx := chain.GetContextForDeliverTx(nil)
 	owner := sdk.MustAccAddressFromBech32(testutil.ADDR_SUDO_ROOT)
-	oracle, perp, _, vault := deploySweepContracts(t, chain, ctx, owner, artifacts, 1, false)
+	oracle, perp, pulse, vault, minter := deploySweepContracts(t, chain, ctx, owner, artifacts, 1, false)
+
+	counts.ContractLabels = map[string]string{
+		oracle.String(): "oracle", perp.String(): "perp", pulse.String(): "sai_pulse", vault.String(): "vault", minter.String(): "vault_token_minter",
+	}
 
 	key := secp256k1.GenPrivKeyFromSecret([]byte("E1 fixture signer"))
 	trader := sdk.AccAddress(key.PubKey().Address())

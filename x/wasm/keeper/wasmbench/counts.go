@@ -5,6 +5,7 @@ package wasmbench
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 
 	wasmvm "github.com/NibiruChain/nibiru/v2/lib/wasmvm"
 	"github.com/NibiruChain/nibiru/v2/lib/wasmvm/wvm"
@@ -16,18 +17,27 @@ var queryKinds = []string{"smart", "raw", "bank", "stargate", "other", "invalid"
 // CallCounts describes one Go-to-VM entry, including entries inside a querier
 // callback. Each entry owns its callbacks, even while a nested call runs.
 type CallCounts struct {
-	EntryPoint string            `json:"entry_point"`
-	Depth      int               `json:"depth"`
-	Metrics    map[string]uint64 `json:"metrics"`
+	CountedCall
+	Metrics map[string]uint64 `json:"metrics"`
+}
+
+// CountedCall identifies a VM entry within one replay. Parent is nil when no
+// other VM entry is active, including replies dispatched after a VM returns.
+type CountedCall struct {
+	Index      int    `json:"index"`
+	EntryPoint string `json:"entry_point"`
+	Contract   string `json:"contract"`
+	Parent     *int   `json:"parent"`
 }
 
 // Counts implements Decorator for an untimed replay. Enable scopes recording
 // to the workload so setup and state verification do not enter the totals.
 type Counts struct {
-	Enabled bool
-	Calls   []*CallCounts
+	Enabled        bool
+	Calls          []*CallCounts
+	ContractLabels map[string]string
 
-	depth int
+	current *CallCounts
 }
 
 func (c *Counts) Before(call Call, cb Callbacks) (Callbacks, func(any, uint64, error)) {
@@ -35,13 +45,21 @@ func (c *Counts) Before(call Call, cb Callbacks) (Callbacks, func(any, uint64, e
 		return cb, nil
 	}
 	m := make(map[string]uint64)
-	c.Calls = append(c.Calls, &CallCounts{call.EntryPoint, c.depth, m})
-	c.depth++
+	info := CountedCall{Index: len(c.Calls) + 1, EntryPoint: call.EntryPoint, Contract: call.Env.Contract.Address}
+	if label := c.ContractLabels[info.Contract]; label != "" {
+		info.Contract = label
+	}
+	parent := c.current
+	if parent != nil {
+		info.Parent = &parent.Index
+	}
+	c.current = &CallCounts{CountedCall: info, Metrics: m}
+	c.Calls = append(c.Calls, c.current)
 	entry := "vm_" + call.EntryPoint
 	m[entry+"_calls"]++
 	m[entry+"_message_bytes"] += messageSize(call.Message)
 	m["vm_calls"]++
-	if c.depth == 1 {
+	if parent == nil {
 		m["vm_root_calls"]++
 	} else {
 		m["vm_nested_calls"]++
@@ -63,7 +81,7 @@ func (c *Counts) Before(call Call, cb Callbacks) (Callbacks, func(any, uint64, e
 		},
 	}
 	return cb, func(result any, _ uint64, err error) {
-		c.depth--
+		c.current = parent
 		size, available := responseSize(result, err)
 		m[entry+"_response_bytes"] += size
 		if !available {
@@ -91,7 +109,6 @@ func (c *Counts) Totals() map[string]uint64 {
 			totals["vm_"+entry+"_"+suffix] = 0
 		}
 	}
-	var queryCalls, requestBytes, responseBytes uint64
 	for _, kind := range queryKinds {
 		for _, suffix := range []string{"calls", "request_bytes", "response_bytes"} {
 			totals["query_"+kind+"_"+suffix] = 0
@@ -102,6 +119,16 @@ func (c *Counts) Totals() map[string]uint64 {
 			totals[key] += value
 		}
 	}
+	return withCallbackTotals(totals)
+}
+
+// Totals copies the call metrics and adds the same callback sums as the replay.
+func (c CallCounts) Totals() map[string]uint64 {
+	return withCallbackTotals(maps.Clone(c.Metrics))
+}
+
+func withCallbackTotals(totals map[string]uint64) map[string]uint64 {
+	var queryCalls, requestBytes, responseBytes uint64
 	for _, kind := range queryKinds {
 		queryCalls += totals["query_"+kind+"_calls"]
 		requestBytes += totals["query_"+kind+"_request_bytes"]
