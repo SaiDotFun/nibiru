@@ -23,7 +23,8 @@ def run_test(binary, library, artifacts, log, test):
             f"SAI_SWEEP_ARTIFACTS={artifacts}", str(binary),
             "-test.run", f"^{test}$", "-test.v", "-test.count=1",
         ]
-        with subprocess.Popen(command, cwd=directory, stdout=output, stderr=subprocess.STDOUT) as process:
+        env = os.environ | {"TMPDIR": directory}
+        with subprocess.Popen(command, cwd=directory, env=env, stdout=output, stderr=subprocess.STDOUT) as process:
             mapped = None
             maps_path = Path(f"/proc/{process.pid}/maps")
             while process.poll() is None:
@@ -45,18 +46,19 @@ def run_test(binary, library, artifacts, log, test):
     return command, load
 
 
-def parse_cold(log, artifacts):
+def parse_cold(log, artifacts, workloads, test):
     rows = {}
     for match in re.finditer(
-        r"E8_COLD contract=(\w+) sha256=([0-9a-f]{64}) compile_ns=([0-9]+) first_call_ns=([0-9]+)",
+        r"E8_COLD workload=(w[123]) contract=(\w+) sha256=([0-9a-f]{64}) compile_ns=([0-9]+) first_call_ns=([0-9]+)",
         log,
     ):
-        contract, digest, compile_ns, first_call_ns = match.groups()
+        workload, contract, digest, compile_ns, first_call_ns = match.groups()
         artifact = f"{contract}.wasm"
-        if artifact not in artifacts or artifacts[artifact] != digest or contract in rows:
+        key = (workload, contract)
+        if workload not in workloads or artifacts.get(artifact) != digest or key in rows:
             raise ValueError(f"unexpected measurement for {artifact} ({digest})")
-        rows[contract] = int(compile_ns) / 1_000_000, int(first_call_ns) / 1_000_000
-    if len(rows) != len(artifacts) or "--- PASS: TestWasmCompilerCold" not in log:
+        rows[key] = int(compile_ns) / 1_000_000, int(first_call_ns) / 1_000_000
+    if len(rows) != len(artifacts) * len(workloads) or f"--- PASS: {test}" not in log:
         raise ValueError("incomplete cold benchmark log")
     return rows
 
@@ -96,7 +98,9 @@ def main():
     parser.add_argument("--cranelift", type=Path, required=True)
     parser.add_argument("--nibiru", required=True)
     parser.add_argument("--sai-perps", required=True)
-    parser.add_argument("--sweep", action="store_true", help="measure committed-state W1, W2, and W3")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--sweep", action="store_true", help="measure committed-state W1, W2, and W3")
+    mode.add_argument("--cold-closes", action="store_true", help="measure cold deployments for W2 and W3")
     parser.add_argument("--samples", type=int, default=30)
     args = parser.parse_args()
     if args.samples < 1:
@@ -124,7 +128,12 @@ def main():
     governor = Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor").read_text().strip()
     commands = {}
     expected = None
-    test = "TestWasmCompilerSweep" if args.sweep else "TestWasmCompilerCold"
+    if args.sweep:
+        test = "TestWasmCompilerSweep"
+    elif args.cold_closes:
+        test, workloads = "TestWasmCompilerCloseCold", ("w2", "w3")
+    else:
+        test, workloads = "TestWasmCompilerCold", ("w1",)
     for index in range(-5, args.samples):
         order = list(variants) if index % 2 == 0 else list(reversed(variants))
         for name in order:
@@ -138,7 +147,7 @@ def main():
                 if fingerprints != expected:
                     raise ValueError(f"{log}: gas, event or state mismatch: {fingerprints} vs {expected}")
             else:
-                measurements = parse_cold(log.read_text(), artifacts)
+                measurements = parse_cold(log.read_text(), artifacts, workloads, test)
             if index >= 0:
                 samples[name].append(measurements)
                 loads[name].append(load)
@@ -151,7 +160,7 @@ def main():
         for key in batch[0]:
             scope = (
                 {"workload": key, "store": "pebble", "fingerprint": expected[key]}
-                if args.sweep else {"workload": "w1", "contract": key}
+                if args.sweep else dict(zip(("workload", "contract"), key))
             )
             for (metric, unit), values in zip(metrics, zip(*(row[key] for row in batch))):
                 print(json.dumps({

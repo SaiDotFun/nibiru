@@ -21,10 +21,25 @@ import (
 )
 
 func TestWasmCompilerCold(t *testing.T) {
+	measureWasmCompilerCold(t, loadSweepArtifacts(t, saiSweepArtifactDir(t)), saiSweepWorkloads[0])
+}
+
+func TestWasmCompilerCloseCold(t *testing.T) {
 	artifacts := loadSweepArtifacts(t, saiSweepArtifactDir(t))
+	for _, workload := range saiSweepWorkloads {
+		if workload.close {
+			t.Run(workload.name, func(t *testing.T) {
+				measureWasmCompilerCold(t, artifacts, workload)
+			})
+		}
+	}
+}
+
+func measureWasmCompilerCold(t *testing.T, artifacts map[string]sweepArtifact, workload saiSweepWorkload) {
+	t.Helper()
 	t.Chdir(t.TempDir())
 
-	probe := &compilerProbe{t: t, artifacts: make(map[string]string), uploads: make(map[string]time.Duration)}
+	probe := &compilerProbe{t: t, workload: workload.name, artifacts: make(map[string]string), uploads: make(map[string]time.Duration)}
 	for name, artifact := range artifacts {
 		probe.artifacts[artifact.sha256] = name
 	}
@@ -36,8 +51,9 @@ func TestWasmCompilerCold(t *testing.T) {
 	}
 
 	chain, ctx := testapp.NewNibiruTestAppAndContext()
+	t.Cleanup(probe.WasmEngine.Cleanup)
 	owner := sdk.MustAccAddressFromBech32(testutil.ADDR_SUDO_ROOT)
-	deploySweepContracts(t, chain, ctx, owner, artifacts, saiSweepWorkloads[0].markets, false)
+	deploySweepContracts(t, chain, ctx, owner, artifacts, workload.markets, false)
 	require.Empty(t, probe.artifacts, "all five contracts must reach the cold instantiate path")
 }
 
@@ -58,6 +74,7 @@ func TestWasmCompilerSweep(t *testing.T) {
 type compilerProbe struct {
 	wasmtypes.WasmEngine
 	t         *testing.T
+	workload  string
 	artifacts map[string]string
 	uploads   map[string]time.Duration
 }
@@ -100,7 +117,8 @@ func (p *compilerProbe) Instantiate(
 	require.NoError(p.t, err)
 	require.Greater(p.t, after.Misses, before.Misses, "first call must miss the module cache")
 	require.Positive(p.t, p.uploads[key], "contract upload was timed")
-	p.t.Logf("E8_COLD contract=%s sha256=%s compile_ns=%d first_call_ns=%d", name, key, p.uploads[key].Nanoseconds(), cold.Nanoseconds())
+	p.t.Logf("E8_COLD workload=%s contract=%s sha256=%s compile_ns=%d first_call_ns=%d",
+		p.workload, name, key, p.uploads[key].Nanoseconds(), cold.Nanoseconds())
 	delete(p.artifacts, key)
 	return response, gas, nil
 }

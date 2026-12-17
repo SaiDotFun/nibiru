@@ -14,13 +14,14 @@ def test_parse_measurements_checks_artifact_and_completion(tmp_path):
     artifact = tmp_path / "perp.wasm"
     artifact.write_bytes(b"fixture")
     digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
-    line = f"E8_COLD contract=perp sha256={digest} compile_ns=12500000 first_call_ns=34000000"
+    line = f"E8_COLD workload=w1 contract=perp sha256={digest} compile_ns=12500000 first_call_ns=34000000"
     log = f"{line}\n--- PASS: TestWasmCompilerCold (2.00s)"
-    assert compiler.parse_cold(log, {"perp.wasm": compiler.sha256(artifact)}) == {"perp": (12.5, 34)}
+    test = "TestWasmCompilerCold"
+    assert compiler.parse_cold(log, {"perp.wasm": compiler.sha256(artifact)}, ("w1",), test) == {("w1", "perp"): (12.5, 34)}
     with pytest.raises(ValueError, match="unexpected measurement"):
-        compiler.parse_cold(log, {"perp.wasm": "0" * 64})
+        compiler.parse_cold(log, {"perp.wasm": "0" * 64}, ("w1",), test)
     with pytest.raises(ValueError, match="incomplete"):
-        compiler.parse_cold(line, {"perp.wasm": digest})
+        compiler.parse_cold(line, {"perp.wasm": digest}, ("w1",), test)
 
 
 def test_parse_sweep_checks_all_workloads_and_preserves_fingerprints():
