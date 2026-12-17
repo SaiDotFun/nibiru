@@ -18,6 +18,10 @@ func TestNibiruSubscribeContract(t *testing.T) {
 		ArgNames   []string           `json:"arg_names"`
 		Cases      []map[string]any   `json:"cases"`
 		Equivalent [][]map[string]any `json:"equivalent"`
+		Positional []struct {
+			Client []any `json:"client"`
+			Node   []any `json:"node"`
+		} `json:"positional"`
 	}
 	assert.NilError(t, json.Unmarshal(raw, &contract))
 	assert.Assert(t, len(contract.Cases) > 0)
@@ -43,6 +47,18 @@ func TestNibiruSubscribeContract(t *testing.T) {
 		}
 	}
 	assert.Equal(t, len(keys), len(contract.Cases), "distinct requests must get distinct keys")
+	t.Run("positional trailing arguments", func(t *testing.T) {
+		assert.Assert(t, len(contract.Positional) > 0)
+		for _, tc := range contract.Positional {
+			assert.Equal(t, len(tc.Node), 1)
+			for _, method := range []string{methodSubscribeCosmos, methodUnsubscribeCosmos} {
+				key, err := getSubscriptionParam(&JsonRpcMsg{Method: method, Params: tc.Client})
+				assert.NilError(t, err, "%s %v", method, tc.Client)
+				assert.Equal(t, key, tc.Node[0].(string))
+				assert.DeepEqual(t, cosmosSubscribeParams(key), any(tc.Node))
+			}
+		}
+	})
 	for _, group := range contract.Equivalent {
 		assert.Assert(t, len(group) >= 2)
 		want, err := getSubscriptionParam(&JsonRpcMsg{Method: methodSubscribeCosmos, Params: group[0]})

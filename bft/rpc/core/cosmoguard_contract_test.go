@@ -2,11 +2,18 @@ package core
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
+
+	rpcserver "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/server"
+	rpctypes "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/types"
 )
 
 // The public RPC proxy in lib/cosmoguard is a separate Go module, so it
@@ -25,6 +32,10 @@ func TestCosmoguardSubscribeContract(t *testing.T) {
 		ArgNames   []string   `json:"arg_names"`
 		Cases      []params   `json:"cases"`
 		Equivalent [][]params `json:"equivalent"`
+		Positional []struct {
+			Client json.RawMessage `json:"client"`
+			Node   json.RawMessage `json:"node"`
+		} `json:"positional"`
 	}
 	require.NoError(t, json.Unmarshal(raw, &contract))
 	require.NotEmpty(t, contract.Cases)
@@ -62,4 +73,36 @@ func TestCosmoguardSubscribeContract(t *testing.T) {
 			require.Equal(t, want, checkKey(c))
 		}
 	}
+	t.Run("positional wire params", func(t *testing.T) {
+		require.NotEmpty(t, contract.Positional)
+		env, _ := newSlimTestRPC(t)
+		manager := rpcserver.NewWebsocketManager(env.GetRoutes())
+		server := httptest.NewServer(http.HandlerFunc(manager.WebsocketHandler))
+		defer server.Close()
+		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+		require.NoError(t, err)
+		defer conn.Close()
+		require.NoError(t, conn.SetReadDeadline(time.Now().Add(3*time.Second)))
+
+		id := 0
+		call := func(method string, params json.RawMessage) rpctypes.RPCResponse {
+			t.Helper()
+			id++
+			req := rpctypes.NewRPCRequest(rpctypes.JSONRPCIntID(id), method, params)
+			require.NoError(t, conn.WriteJSON(req))
+			var response rpctypes.RPCResponse
+			require.NoError(t, conn.ReadJSON(&response))
+			require.Equal(t, req.ID, response.ID)
+			return response
+		}
+		for _, tc := range contract.Positional {
+			for _, method := range []string{"subscribe", "unsubscribe"} {
+				raw := call(method, tc.Client)
+				require.NotNil(t, raw.Error)
+				require.Contains(t, raw.Error.Data, "expected 1 parameters")
+				forwarded := call(method, tc.Node)
+				require.Nil(t, forwarded.Error)
+			}
+		}
+	})
 }

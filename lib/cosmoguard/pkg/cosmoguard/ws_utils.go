@@ -76,9 +76,7 @@ func getSubscriptionParam(req *JsonRpcMsg) (string, error) {
 		return "", fmt.Errorf("bad query format (should be string)")
 	}
 	if req.Method == methodSubscribeCosmos || req.Method == methodUnsubscribeCosmos {
-		if len(params) != 1 {
-			return "", fmt.Errorf("expected one positional query")
-		}
+		// Legacy clients can send extra params. BFT receives only the query.
 		return cosmosQueryKey(query)
 	}
 
