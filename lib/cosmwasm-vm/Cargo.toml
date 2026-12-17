@@ -85,6 +85,8 @@ clap = "4"
 rand = "0.8"
 leb128 = "0.2"
 target-lexicon = "0.13.5"
+wasm-smith = "0.252"
+arbitrary = "1"
 
 [[bench]]
 name = "main"
