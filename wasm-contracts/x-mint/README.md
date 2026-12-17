@@ -1,47 +1,40 @@
 # Mint System Contract
 
-This crate ports the policy and counters from the Go `x/mint` module.
-The Go adapter invokes the contract at the existing daily epoch boundary.
-The native bank and distribution keepers move coins, and `x/sudo` supplies the
-strategic reserve recipient and authorizes parameter changes.
-The Go module and store retain the existing `inflation` identifier.
+The `x-mint-wasm` software upgrade imports the existing mint parameters,
+period, and skipped epochs into the contract. The native `inflation` store
+keeps the contract address. The Go keeper continues to read its original
+state at heights before activation. A fresh genesis creates the contract
+after Wasm initializes. An exported genesis restores the same instance and
+checks that its state matches the legacy genesis view.
 
-## Go Adapter Contract
+The native adapter checks the live `x/sudo` root or `chain_params` role before
+forwarding parameter edits and toggles. The contract accepts mutations only
+from that adapter and rejects attached funds. The same gRPC, REST, CLI, and
+Stargate interfaces remain available. State-backed queries now run Wasm and
+consume query gas. The inflation-rate and circulating-supply queries also
+need bank supply.
 
-The upgrade handler imports the existing params, period, and skipped epoch
-counter in `state` and provides the native sender as `adapter`. Params use
-LegacyDec strings and counters use CosmWasm `Uint64` strings. The host keeps the current protobuf query and transaction routes.
-It checks the caller against the live `x/sudo` root or `chain_params` role
-before forwarding parameter edits and toggles. The contract accepts execute
-messages from the configured native adapter and rejects attached funds.
-The inflation-rate and circulating-supply gRPC adapters still need bank supply.
+## Daily Issuance
 
-At the existing daily epoch callback position, the host reads `plan_epoch`.
-It completes `CountSkipped` with no allocation and skips `Ignore` and
-`NoProvision`. For `Allocate`, the Go adapter preserves the existing operation
-order:
+The existing daily epoch callback reads `plan_epoch`. It completes
+`CountSkipped` without allocating coins and skips `Ignore` and `NoProvision`.
+For `Allocate`, the adapter does the following:
 
-1. Mint the unibi amount to the inflation module account.
-2. Send the truncated staking share to the fee collector.
-3. Fund the distribution community pool with the truncated community share.
-4. Send the whole remaining unibi balance to the current `x/sudo` root.
-5. Emit the typed distribution event and complete the epoch on success.
-   The contract returns the provision, minted amount, and effective epoch
-   number for the adapter's existing inflation event.
+1. Mint the truncated amount to the inflation module account.
+2. Send the staking share to the fee collector.
+3. Fund the distribution community pool.
+4. Send the remaining unibi balance to the current `x/sudo` root, including
+   rounding dust or a preexisting balance.
+5. Emit the distribution event, complete the epoch, and emit the legacy
+   inflation event with the contract's period provision and effective epoch.
 
-The strategic reserve receives the actual remaining balance, including
-rounding dust or a balance already present before this mint. The Go hook
-currently logs allocation failures and returns. Earlier bank writes can
-survive when a later operation fails. The failed callback leaves the period
-counter and the final inflation event untouched. Keeping or changing that
-partial-write behavior is part of adapter review. The contract grants no
-bank permissions.
+A bank operation can fail after earlier operations succeeded. The native
+adapter preserves those earlier writes and leaves the period and final
+inflation event untouched. A failed contract completion discards the
+allocation together with the contract write. A positive provision below one
+unibi completes the epoch without minting or moving coins.
 
-The Go code checks the decimal provision for positivity before truncating
-the mint amount. A positive provision below one unibi therefore still
-produces an allocation plan with zero coins. Exercise that case against
-the native hook and its telemetry when validating the adapter.
-
-Contract tests check provisions against the Go calculation at periods 0, 1,
-12, 95, and 96. They also check that rejected execute messages leave state
-unchanged.
+The issuance schedule still uses the configured number of daily epochs per
+period. Contract tests compare provisions at periods 0, 1, 12, 95, and 96.
+App tests exercise the upgrade on a daily boundary and compare bank balances,
+legacy queries, and event order across the cutover.
