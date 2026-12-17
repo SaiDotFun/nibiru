@@ -160,6 +160,57 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "cranelift")]
+    #[test]
+    fn cranelift_x86_baseline_ignores_extended_cpu_features() {
+        let triple: Triple = "x86_64-unknown-linux-gnu".parse().unwrap();
+        let baseline = cranelift_target(triple.clone());
+        let mut features = *baseline.cpu_features();
+        for feature in [
+            CpuFeature::SSE3,
+            CpuFeature::SSSE3,
+            CpuFeature::SSE41,
+            CpuFeature::SSE42,
+            CpuFeature::POPCNT,
+            CpuFeature::AVX,
+            CpuFeature::AVX2,
+            CpuFeature::BMI1,
+            CpuFeature::BMI2,
+        ] {
+            features.insert(feature);
+        }
+        let extended = Target::new(triple, features);
+        let wasm = wat::parse_str(
+            r#"(module
+                (func (export "bits") (param i64) (result i64)
+                    local.get 0 i64.popcnt local.get 0 i64.ctz i64.add))"#,
+        )
+        .unwrap();
+        let artifact = |engine: Engine| {
+            super::super::compile(&engine, &wasm)
+                .unwrap()
+                .serialize()
+                .unwrap()
+        };
+
+        let with_host_features = |host| {
+            artifact(Engine::from(
+                EngineBuilder::new(ActiveCompiler::default())
+                    .set_target(Some(host)),
+            ))
+        };
+        // The raw control must actually emit POPCNT when the ISA enables it.
+        let has_popcnt =
+            |bytes: &[u8]| bytes.windows(2).any(|op| op == [0x0f, 0xb8]);
+        assert!(!has_popcnt(&with_host_features(baseline.clone())));
+        assert!(has_popcnt(&with_host_features(extended.clone())));
+
+        assert_eq!(
+            artifact(make_compiling_engine_for_target(None, Some(baseline))),
+            artifact(make_compiling_engine_for_target(None, Some(extended))),
+        );
+    }
+
     fn instantiate(wat: &str) -> (wasmer::Store, wasmer::Instance) {
         let mut store =
             wasmer::Store::new(make_compiling_engine(Some(Size::mebi(16))));
