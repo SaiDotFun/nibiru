@@ -1,11 +1,9 @@
 package keeper_test
 
 import (
-	"encoding/json"
 	"errors"
 	"testing"
 
-	sdkmath "cosmossdk.io/math"
 	"github.com/stretchr/testify/require"
 
 	"github.com/NibiruChain/nibiru/v2/app/appconst"
@@ -44,7 +42,7 @@ func (r *epochRuntime) Execute(ctx sdk.Context, addr, caller sdk.AccAddress, msg
 	require.Equal(r.t, mintkeeper.ContractSender(), caller)
 	require.Empty(r.t, coins)
 	require.Positive(r.t, ctx.GasMeter().Limit())
-	require.True(r.t, json.Valid(msg))
+	require.JSONEq(r.t, `{"complete_epoch":{"epoch_identifier":"day","epoch_number":"4","allocation_succeeded":true}}`, string(msg))
 	ctx.EventManager().EmitEvent(sdk.NewEvent("internal-execute"))
 	return r.result, r.executeError
 }
@@ -88,7 +86,7 @@ func TestContractEpochCompletion(t *testing.T) {
 			app.EpochsKeeper.AfterEpochEnd(ctx, epochs.DayEpochID, 4)
 
 			after := app.BankKeeper.GetSupply(ctx, appconst.DENOM_UNIBI).Amount
-			require.Equal(t, sdkmath.NewInt(tc.expected), after.Sub(before))
+			require.Equal(t, tc.expected, after.Sub(before).Int64())
 			require.Equal(t, 1, runtime.executions)
 			var emitted bool
 			for _, event := range ctx.EventManager().Events() {
