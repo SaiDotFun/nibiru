@@ -22,7 +22,7 @@ use wasmer::wasmparser::{
     Validator, WasmFeatures, WasmModuleResources,
 };
 use wasmer::{
-    AsStoreMut, ExportIndex, GlobalInit, GlobalType, Instance,
+    AsStoreMut, ExportIndex, GlobalInit, GlobalType, Instance, Module,
     LocalFunctionIndex, Mutability, Type, Value,
 };
 use wasmer_types::{GlobalIndex, MiddlewareError, ModuleInfo};
@@ -30,9 +30,22 @@ use wasmer_types::{GlobalIndex, MiddlewareError, ModuleInfo};
 /// Bytes of counted call stack one instance may use.
 pub const STACK_BUDGET: u64 = 16 * 1024 * 1024;
 
-/// Bytes of native stack for Wasm code. The compilers use at most twice the
-/// counted size for a frame, so this leaves the same amount again spare.
+/// Bytes of native stack for Wasm code. [`check_native_frames`] holds every
+/// compiled frame to [`NATIVE_FRAME_RATIO`] times its counted size and to
+/// [`MAX_NATIVE_FRAME`]. A call chain within the budget plus the frame of
+/// one more function, which checks the budget only after its frame exists,
+/// then uses at most 56 MiB.
 pub const NATIVE_STACK_SIZE: usize = 64 * 1024 * 1024;
+
+/// The most native stack a compiled frame may use for each counted byte.
+const NATIVE_FRAME_RATIO: u64 = 3;
+
+/// The most native stack any one compiled frame may use.
+const MAX_NATIVE_FRAME: u64 = 8 * 1024 * 1024;
+
+/// Native bytes a frame uses besides what the compiler reports: the return
+/// address and the registers the function entry saves.
+const NATIVE_FRAME_OVERHEAD: u64 = 32;
 
 /// Counted bytes for a frame with no parameters, locals, or operators.
 const FRAME_BASE: u64 = 64;
@@ -70,6 +83,49 @@ pub fn reset_stack_used(store: &mut impl AsStoreMut, instance: &Instance) {
         used.set(store, Value::I64(0))
             .expect("the stack counter is a mutable i64 global");
     }
+}
+
+/// The native and the counted frame size of every function in a compiled
+/// module.
+fn frame_sizes(module: &Module, wasm: &[u8]) -> Result<Vec<(u64, u64)>, String> {
+    let native = module
+        .sys_artifact()
+        .and_then(|artifact| artifact.finished_functions_max_stack_usage())
+        .ok_or("the module has no compiled functions to check")?;
+    let counted = module_frames(wasm)?;
+    if native.len() != counted.len() {
+        return Err("the compiler reported another number of functions".into());
+    }
+    native
+        .into_iter()
+        .zip(counted)
+        .map(|((_, native), counted)| {
+            let native = native.ok_or("the compiler reported no frame size")?;
+            Ok((native as u64 + NATIVE_FRAME_OVERHEAD, counted))
+        })
+        .collect()
+}
+
+/// Checks that no compiled function uses more native stack than its counted
+/// frame allows. With this, a call chain reaches [`STACK_BUDGET`] before it
+/// can reach the end of the native stack.
+pub fn check_native_frames(module: &Module, wasm: &[u8]) -> Result<(), String> {
+    for (function, (native, counted)) in
+        frame_sizes(module, wasm)?.into_iter().enumerate()
+    {
+        check_native_frame(native, counted)
+            .map_err(|e| format!("Function {function}: {e}"))?;
+    }
+    Ok(())
+}
+
+fn check_native_frame(native: u64, counted: u64) -> Result<(), String> {
+    if native > MAX_NATIVE_FRAME || native > NATIVE_FRAME_RATIO * counted {
+        return Err(format!(
+            "native stack frame of {native} bytes is too large for a counted frame of {counted} bytes"
+        ));
+    }
+    Ok(())
 }
 
 fn error(message: impl Into<String>) -> MiddlewareError {
@@ -372,6 +428,24 @@ mod tests {
                 ),
                 "{error}"
             );
+        }
+    }
+
+    #[test]
+    fn native_frames_are_held_to_their_counted_size() {
+        check_native_frame(3 * 72, 72).unwrap();
+        check_native_frame(3 * 72 + 1, 72).unwrap_err();
+        check_native_frame(MAX_NATIVE_FRAME, STACK_BUDGET).unwrap();
+        check_native_frame(MAX_NATIVE_FRAME + 1, STACK_BUDGET).unwrap_err();
+
+        // A compiled module reports a frame for every function.
+        let wasm = recursive();
+        let engine = crate::wasm_backend::make_compiling_engine(None);
+        let module = crate::wasm_backend::compile(&engine, &wasm).unwrap();
+        let sizes = frame_sizes(&module, &wasm).unwrap();
+        assert_eq!(sizes.len(), 2);
+        for (native, counted) in sizes {
+            assert!(native > NATIVE_FRAME_OVERHEAD && native <= 3 * counted);
         }
     }
 }
