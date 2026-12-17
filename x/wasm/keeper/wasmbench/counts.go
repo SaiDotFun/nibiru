@@ -11,7 +11,7 @@ import (
 )
 
 var entryPoints = []string{"execute", "sudo", "query", "reply"}
-var queryKinds = []string{"smart", "raw", "bank", "stargate", "other"}
+var queryKinds = []string{"smart", "raw", "bank", "stargate", "other", "invalid"}
 
 // CallCounts describes one Go-to-VM entry, including entries inside a querier
 // callback. Each entry owns its callbacks, even while a nested call runs.
@@ -47,7 +47,7 @@ func (c *Counts) Before(call Call, cb Callbacks) (Callbacks, func(any, uint64, e
 		m["vm_nested_calls"]++
 	}
 	cb.Store = countedStore{cb.Store, m}
-	cb.Querier = countedQuerier{cb.Querier, m}
+	cb.Querier = &countedQuerier{Querier: cb.Querier, m: m}
 	cb.GasMeter = countedGasMeter{cb.GasMeter, m}
 	api := cb.API
 	cb.API = wvm.GoAPI{
@@ -227,30 +227,40 @@ func (i countedIterator) Value() []byte {
 
 type countedQuerier struct {
 	wasmvm.Querier
-	m map[string]uint64
+	m    map[string]uint64
+	kind string
 }
 
-func (q countedQuerier) Query(request wvm.QueryRequest, limit uint64) ([]byte, error) {
-	kind := "other"
-	switch {
-	case request.Wasm != nil && request.Wasm.Smart != nil:
-		kind = "smart"
-	case request.Wasm != nil && request.Wasm.Raw != nil:
-		kind = "raw"
-	case request.Bank != nil:
-		kind = "bank"
-	case request.Stargate != nil:
-		kind = "stargate"
+func (q *countedQuerier) ObserveQuery(requestBytes int) func(int) {
+	q.kind = "invalid"
+	return func(responseBytes int) {
+		prefix := "query_" + q.kind
+		q.m[prefix+"_calls"]++
+		q.m[prefix+"_request_bytes"] += uint64(requestBytes)
+		q.m[prefix+"_response_bytes"] += uint64(responseBytes)
 	}
-	prefix := "query_" + kind
-	q.m[prefix+"_calls"]++
-	q.m[prefix+"_request_bytes"] += jsonSize(request)
-	response, err := q.Querier.Query(request, limit)
-	q.m[prefix+"_response_bytes"] += jsonSize(wvm.ToQuerierResult(response, err))
-	return response, err
 }
 
-func (q countedQuerier) GasConsumed() uint64 {
+func (q *countedQuerier) Query(request wvm.QueryRequest, limit uint64) ([]byte, error) {
+	// Match keeper.QueryPlugins.HandleQuery and keeper.WasmQuerier precedence.
+	switch {
+	case request.Bank != nil:
+		q.kind = "bank"
+	case request.Custom != nil || request.IBC != nil || request.Staking != nil:
+		q.kind = "other"
+	case request.Stargate != nil:
+		q.kind = "stargate"
+	case request.Wasm != nil && request.Wasm.Smart != nil:
+		q.kind = "smart"
+	case request.Wasm != nil && request.Wasm.Raw != nil:
+		q.kind = "raw"
+	default:
+		q.kind = "other"
+	}
+	return q.Querier.Query(request, limit)
+}
+
+func (q *countedQuerier) GasConsumed() uint64 {
 	q.m["querier_gas_meter_reads"]++
 	return q.Querier.GasConsumed()
 }
