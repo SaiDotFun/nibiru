@@ -18,7 +18,8 @@ import (
 // reading and modifying state.
 type Keeper struct {
 	storeKey storetypes.StoreKey
-	wasm     *ContractRuntime
+	// Epoch hooks copy the keeper before the app binds Wasm.
+	wasm *ContractRuntime
 
 	accountKeeper mint.AccountKeeper
 	bankKeeper    mint.BankKeeper

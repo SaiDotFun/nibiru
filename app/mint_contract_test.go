@@ -147,6 +147,12 @@ func TestMintContractAuthorityAndGenesisRestore(t *testing.T) {
 	require.True(t, active)
 	root, err := chain.SudoKeeper.GetRootAddr(ctx)
 	require.NoError(t, err)
+	atDepthLimit := wasmtypes.WithQueryStackSize(ctx, wasmtypes.DefaultMaxQueryStackSize).
+		WithGasMeter(sdk.NewGasMeter(2_000_000))
+	_, err = chain.WasmKeeper.QuerySmart(atDepthLimit, addr, []byte(`{"state":{}}`))
+	require.ErrorIs(t, err, wasmtypes.ErrExceedMaxQueryStackSize)
+	require.Equal(t, mintQueries(t, chain, ctx), mintQueries(t, chain, atDepthLimit))
+	require.Positive(t, atDepthLimit.GasMeter().GasConsumed())
 	msg := []byte(`{"toggle_inflation":{"enabled":true}}`)
 	_, err = wasmkeeper.NewDefaultPermissionKeeper(&chain.WasmKeeper).Execute(ctx, addr, root, msg, nil)
 	require.ErrorContains(t, err, "adapter")
