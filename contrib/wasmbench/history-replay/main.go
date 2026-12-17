@@ -4,22 +4,27 @@ package main
 import (
 	"bytes"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"maps"
-	"math"
 	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
+	"time"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	rpchttp "github.com/NibiruChain/nibiru/v2/bft/rpc/client/http"
 	ctypes "github.com/NibiruChain/nibiru/v2/bft/rpc/core/types"
 	bfttypes "github.com/NibiruChain/nibiru/v2/bft/types"
+	"github.com/NibiruChain/nibiru/v2/contrib/wasmbench"
 	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
 	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/tx"
@@ -27,8 +32,8 @@ import (
 )
 
 type node struct {
-	name, digest string
-	rpc          *rpchttp.HTTP
+	process
+	rpc *rpchttp.HTTP
 }
 
 type coverage struct {
@@ -50,6 +55,8 @@ type record struct {
 	Arch               string                     `json:"arch"`
 	Commit             string                     `json:"nibiru_commit"`
 	Digest             string                     `json:"lib_sha256"`
+	ProcessID          int                        `json:"pid"`
+	ExecutableSHA      string                     `json:"executable_sha256"`
 	Compiler           string                     `json:"compiler"`
 	Chain              string                     `json:"chain_id"`
 	Height             int64                      `json:"height"`
@@ -64,87 +71,195 @@ type record struct {
 	Difference         *ctypes.ResultBlockResults `json:"finalize_block_on_mismatch,omitempty"`
 }
 
-func main() {
-	var first, last int64
-	var common record
-	var reference, singlepass, cranelift, singlepassSHA, craneliftSHA string
-	flag.Int64Var(&first, "first", 0, "first executed block height")
-	flag.Int64Var(&last, "last", 0, "last executed block height")
-	flag.StringVar(&common.Chain, "chain-id", "cataclysm-1", "expected chain ID")
-	flag.StringVar(&common.Machine, "machine", "homebox", "execution machine")
-	flag.StringVar(&common.Arch, "arch", "x86_64", "execution architecture")
-	flag.StringVar(&common.Commit, "commit", "", "source commit of both nodes")
-	flag.StringVar(&reference, "reference", "", "canonical CometBFT RPC")
-	flag.StringVar(&singlepass, "singlepass", "", "Singlepass node RPC")
-	flag.StringVar(&cranelift, "cranelift", "", "Cranelift node RPC")
-	flag.StringVar(&singlepassSHA, "singlepass-sha256", "", "mapped Singlepass library SHA-256")
-	flag.StringVar(&craneliftSHA, "cranelift-sha256", "", "mapped Cranelift library SHA-256")
-	flag.Parse()
-	if first < 1 || last < first || last == math.MaxInt64 || len(common.Commit) != 40 ||
-		len(singlepassSHA) != 64 || len(craneliftSHA) != 64 || singlepassSHA == craneliftSHA ||
-		reference == "" || singlepass == "" || cranelift == "" || singlepass == cranelift ||
-		reference == singlepass || reference == cranelift {
-		flag.Usage()
-		os.Exit(2)
-	}
+type process struct {
+	Compiler      string `json:"compiler"`
+	LibrarySHA    string `json:"lib_sha256"`
+	ExecutableSHA string `json:"executable_sha256"`
+	PID           int    `json:"pid"`
+	URL           string `json:"rpc"`
+}
 
-	common.Schema, common.Lane = "cl/v1", "c1"
-	err := run(context.Background(), os.Stdout, common, first, last, reference, []nodeURL{
-		{"singlepass", singlepassSHA, singlepass},
-		{"cranelift", craneliftSHA, cranelift},
-	})
-	if err != nil {
+type session struct {
+	LogDir       string    `json:"log_dir"`
+	Chain        string    `json:"chain_id"`
+	Machine      string    `json:"machine"`
+	Arch         string    `json:"arch"`
+	Commit       string    `json:"nibiru_commit"`
+	Reference    string    `json:"reference"`
+	Baseline     int64     `json:"baseline_height"`
+	BaselineHash string    `json:"baseline_app_hash"`
+	Deadline     time.Time `json:"deadline"`
+	Nodes        []process `json:"nodes"`
+}
+
+//go:embed launch.py
+var launcher string
+
+const pythonBootstrap = `import sys, types
+artifact = types.ModuleType("compiler_artifact")
+exec(sys.argv.pop(1), artifact.__dict__)
+sys.modules["compiler_artifact"] = artifact
+exec(sys.argv.pop(1))
+`
+
+func main() {
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	if err := run(ctx, os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-type nodeURL struct {
-	name, digest, url string
+func run(ctx context.Context, args []string) (err error) {
+	cmd := exec.Command("python3", append([]string{"-I", "-c", pythonBootstrap, wasmbench.CompilerArtifactSource, launcher}, args...)...)
+	cmd.Stderr = os.Stderr
+	control, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	evidence, err := cmd.StdoutPipe()
+	if err != nil {
+		control.Close()
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		control.Close()
+		return err
+	}
+	stopSignal := context.AfterFunc(ctx, func() { _ = cmd.Process.Signal(syscall.SIGTERM) })
+	defer stopSignal()
+	defer func() {
+		control.Close()
+		err = errors.Join(err, cmd.Wait())
+	}()
+
+	var s session
+	if err := json.NewDecoder(evidence).Decode(&s); err != nil {
+		if errors.Is(err, io.EOF) && (slices.Contains(args, "--help") || slices.Contains(args, "-h")) {
+			// argparse sends usage to stderr so stdout is reserved for evidence.
+			return nil
+		}
+		return fmt.Errorf("read verified replay session: %w", err)
+	}
+	out, err := os.OpenFile(filepath.Join(s.LogDir, "replay.jsonl"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	return compareSession(ctx, out, s, cmd.Process.Pid)
 }
 
-func run(ctx context.Context, out io.Writer, common record, first, last int64, reference string, urls []nodeURL) error {
-	canonical, err := rpchttp.NewWithTimeout(reference, "/websocket", 15)
+func compareSession(ctx context.Context, out io.Writer, s session, launcherPID int) error {
+	if len(s.Nodes) != 2 || s.Nodes[0].PID == s.Nodes[1].PID || s.Nodes[0].URL == s.Nodes[1].URL ||
+		s.Nodes[0].Compiler != "singlepass" || s.Nodes[1].Compiler != "cranelift" ||
+		s.Nodes[0].ExecutableSHA != s.Nodes[1].ExecutableSHA || s.Nodes[0].LibrarySHA == s.Nodes[1].LibrarySHA ||
+		s.Baseline < 1 || s.BaselineHash == "" || s.Reference == "" || !s.Deadline.After(time.Now()) {
+		return errors.New("invalid verified replay session")
+	}
+	for _, n := range s.Nodes {
+		status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", n.PID))
+		if err != nil || !bytes.Contains(status, []byte(fmt.Sprintf("\nPPid:\t%d\n", launcherPID))) {
+			return fmt.Errorf("%s process is not owned by the replay launcher", n.Compiler)
+		}
+	}
+	canonical, err := rpchttp.NewWithTimeout(s.Reference, "/websocket", 15)
 	if err != nil {
 		return err
 	}
 	var nodes []node
-	for _, config := range urls {
-		client, err := rpchttp.NewWithTimeout(config.url, "/websocket", 15)
+	for _, proc := range s.Nodes {
+		client, err := rpchttp.NewWithTimeout(proc.URL, "/websocket", 15)
 		if err != nil {
 			return err
 		}
-		nodes = append(nodes, node{config.name, config.digest, client})
+		nodes = append(nodes, node{proc, client})
 	}
 
+	common := record{Schema: "cl/v1", Lane: "c1", Machine: s.Machine, Arch: s.Arch, Commit: s.Commit, Chain: s.Chain}
 	enc := json.NewEncoder(out)
-	// /blockchain returns at most 20 headers. Each batch needs one extra
-	// header because execution at H is committed by the header at H+1.
-	for start := first; start <= last; {
-		end := start + min(18, last-start)
-		metas, err := canonical.BlockchainInfo(ctx, start, end+1)
+	var overlap *bfttypes.BlockMeta
+	for first := s.Baseline + 1; time.Now().Before(s.Deadline); {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		tip, err := retryRPC(func() (*ctypes.ResultStatus, error) { return canonical.Status(ctx) })
 		if err != nil {
-			return fmt.Errorf("reference heights %d through %d: %w", start, end+1, err)
+			return err
 		}
-		headers := make(map[int64]*bfttypes.BlockMeta, len(metas.BlockMetas))
-		for _, meta := range metas.BlockMetas {
-			if meta == nil || meta.Header.ChainID != common.Chain {
-				return errors.New("reference returned a missing header or a different chain")
+		end := tip.SyncInfo.LatestBlockHeight - 1
+		for _, n := range nodes {
+			info, err := n.rpc.ABCIInfo(ctx)
+			if err != nil {
+				return err
 			}
-			headers[meta.Header.Height] = meta
+			end = min(end, info.Response.LastBlockHeight)
 		}
-		for h := start; h <= end; h++ {
-			current, next := headers[h], headers[h+1]
-			if current == nil || next == nil || !next.Header.LastBlockID.Equals(current.BlockID) {
-				return fmt.Errorf("reference does not contain linked headers for %d and %d", h, h+1)
-			}
-			if err := compare(ctx, enc, common, nodes, current, next); err != nil {
+		if time.Now().After(s.Deadline) {
+			return nil
+		}
+		if end < first {
+			time.Sleep(min(3*time.Second, time.Until(s.Deadline)))
+			continue
+		}
+		// /blockchain returns at most 20 headers, including the successor.
+		end = min(end, first+18)
+		metas, err := retryRPC(func() (*ctypes.ResultBlockchainInfo, error) {
+			return canonical.BlockchainInfo(ctx, first, end+1)
+		})
+		if err != nil {
+			return fmt.Errorf("reference heights %d through %d: %w", first, end+1, err)
+		}
+		headers, err := verifiedHeaders(metas.BlockMetas, s.Chain, first, end+1, overlap)
+		if err != nil {
+			return err
+		}
+		if overlap == nil && !strings.EqualFold(fmt.Sprintf("%X", headers[first].Header.AppHash), s.BaselineHash) {
+			return errors.New("shared starting app hash differs from the canonical header")
+		}
+		for h := first; h <= end; h++ {
+			if err := compare(ctx, enc, common, nodes, headers[h], headers[h+1]); err != nil {
 				return fmt.Errorf("height %d: %w", h, err)
 			}
 		}
-		start = end + 1
+		first, overlap = end+1, headers[end+1]
 	}
 	return nil
+}
+
+func retryRPC[T any](read func() (T, error)) (T, error) {
+	value, err := read()
+	for delay := time.Second; err != nil && delay <= 4*time.Second; delay *= 2 {
+		time.Sleep(delay)
+		value, err = read()
+	}
+	return value, err
+}
+
+// These checks tie fields to the operator's block IDs. They do not verify a
+// validator commit or establish that the operator follows the intended chain.
+func verifiedHeaders(metas []*bfttypes.BlockMeta, chain string, first, last int64, overlap *bfttypes.BlockMeta) (map[int64]*bfttypes.BlockMeta, error) {
+	headers := make(map[int64]*bfttypes.BlockMeta, len(metas))
+	for _, meta := range metas {
+		if meta == nil || meta.Header.ChainID != chain {
+			return nil, errors.New("reference returned a missing header or a different chain")
+		}
+		h := meta.Header.Height
+		if h < first || h > last || headers[h] != nil || len(meta.BlockID.Hash) == 0 ||
+			!bytes.Equal(meta.Header.Hash(), meta.BlockID.Hash) {
+			return nil, fmt.Errorf("invalid reference header or block ID at height %d", h)
+		}
+		headers[h] = meta
+	}
+	for h := first; h <= last; h++ {
+		if headers[h] == nil || (h > first && !headers[h].Header.LastBlockID.Equals(headers[h-1].BlockID)) {
+			return nil, fmt.Errorf("reference headers are missing or unlinked at height %d", h)
+		}
+	}
+	if overlap != nil && !headers[first].BlockID.Equals(overlap.BlockID) {
+		return nil, fmt.Errorf("reference changed across batches at height %d", first)
+	}
+	return headers, nil
 }
 
 func compare(ctx context.Context, enc *json.Encoder, common record, nodes []node, current, next *bfttypes.BlockMeta) error {
@@ -165,27 +280,28 @@ func compare(ctx context.Context, enc *json.Encoder, common record, nodes []node
 	for _, n := range nodes {
 		result, err := n.rpc.BlockResults(ctx, &h)
 		if err != nil {
-			return fmt.Errorf("%s block results: %w", n.name, err)
+			return fmt.Errorf("%s block results: %w", n.Compiler, err)
 		}
 		// Results are keyed by height. The local header identifies the block
 		// that produced those results, including on a mismatching fork.
 		header, err := n.rpc.Header(ctx, &h)
 		if err != nil {
-			return fmt.Errorf("%s header: %w", n.name, err)
+			return fmt.Errorf("%s header: %w", n.Compiler, err)
 		}
 		if header.Header == nil || !bytes.Equal(header.Header.Hash(), current.BlockID.Hash) ||
 			result.Height != h || len(result.TxsResults) != len(block.Block.Txs) {
-			return fmt.Errorf("%s returned a different block or incomplete results", n.name)
+			return fmt.Errorf("%s returned a different block or incomplete results", n.Compiler)
 		}
 		for _, txResult := range result.TxsResults {
 			if txResult == nil {
-				return fmt.Errorf("%s returned a missing transaction result", n.name)
+				return fmt.Errorf("%s returned a missing transaction result", n.Compiler)
 			}
 		}
 
 		hash := bfttypes.NewResults(result.TxsResults).Hash()
 		r := common
-		r.Compiler, r.Digest, r.Height = n.name, n.digest, h
+		r.Compiler, r.Digest, r.Height = n.Compiler, n.LibrarySHA, h
+		r.ProcessID, r.ExecutableSHA = n.PID, n.ExecutableSHA
 		r.BlockHash = current.BlockID.Hash.String()
 		r.AppHash = fmt.Sprintf("%X", result.AppHash)
 		r.LastResultsHash = fmt.Sprintf("%X", hash)
