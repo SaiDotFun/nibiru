@@ -219,7 +219,7 @@ func (cli *socketClient) didRecvResponse(res *types.Response) error {
 	}
 
 	reqres.Response = res
-	reqres.Done()            // release waiters
+	completeSocketRequest(reqres)
 	cli.reqSent.Remove(next) // pop first item from linked list
 
 	// Notify client listener if set (global callback).
@@ -243,8 +243,13 @@ func (cli *socketClient) Flush(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	reqRes.Wait()
-	return nil
+	select {
+	case <-reqRes.flushDone:
+		return nil
+	case <-ctx.Done():
+		// Keep the request queued so a late response still matches the wire order.
+		return ctx.Err()
+	}
 }
 
 func (cli *socketClient) Echo(ctx context.Context, msg string) (*types.ResponseEcho, error) {
@@ -414,6 +419,10 @@ func (cli *socketClient) FinalizeBlock(ctx context.Context, req *types.RequestFi
 
 func (cli *socketClient) queueRequest(ctx context.Context, req *types.Request) (*ReqRes, error) {
 	reqres := NewReqRes(req)
+	_, isFlush := req.Value.(*types.Request_Flush)
+	if isFlush {
+		reqres.flushDone = make(chan struct{})
+	}
 
 	// TODO: set cli.err if reqQueue times out
 	select {
@@ -423,14 +432,20 @@ func (cli *socketClient) queueRequest(ctx context.Context, req *types.Request) (
 	}
 
 	// Maybe auto-flush, or unset auto-flush
-	switch req.Value.(type) {
-	case *types.Request_Flush:
+	if isFlush {
 		cli.flushTimer.Unset()
-	default:
+	} else {
 		cli.flushTimer.Set()
 	}
 
 	return reqres, nil
+}
+
+func completeSocketRequest(reqres *ReqRes) {
+	reqres.Done()
+	if reqres.flushDone != nil {
+		close(reqres.flushDone)
+	}
 }
 
 // flushQueue marks as complete and discards all remaining pending requests
@@ -442,7 +457,7 @@ func (cli *socketClient) flushQueue() {
 	// mark all in-flight messages as resolved (they will get cli.Error())
 	for req := cli.reqSent.Front(); req != nil; req = req.Next() {
 		reqres := req.Value.(*ReqRes)
-		reqres.Done()
+		completeSocketRequest(reqres)
 	}
 
 	// mark all queued messages as resolved
@@ -450,7 +465,7 @@ LOOP:
 	for {
 		select {
 		case reqres := <-cli.reqQueue:
-			reqres.Done()
+			completeSocketRequest(reqres)
 		default:
 			break LOOP
 		}

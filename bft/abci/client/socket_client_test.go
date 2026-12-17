@@ -74,6 +74,56 @@ func TestHangingAsyncCalls(t *testing.T) {
 	}
 }
 
+func TestSocketQueryCancellationWhileWaitingForReply(t *testing.T) {
+	received := make(chan struct{})
+	reply := make(chan struct{})
+	release := sync.OnceFunc(func() { close(reply) })
+	defer release()
+
+	_, c := setupClientServer(t, stalledQueryApp{received: received, reply: reply})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	result := make(chan error, 1)
+	go func() {
+		_, err := c.Query(ctx, &types.RequestQuery{Path: types.ValidatorBuildQuery})
+		result <- err
+	}()
+	select {
+	case <-received:
+	case <-time.After(5 * time.Second):
+		t.Fatal("peer did not receive the query")
+	}
+
+	cancel()
+	select {
+	case err := <-result:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(5 * time.Second):
+		t.Fatal("query waited for the stalled peer after cancellation")
+	}
+
+	// A reply to the cancelled call must stay ahead of the next reply.
+	release()
+	echoCtx, stopEcho := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stopEcho()
+	res, err := c.Echo(echoCtx, "still connected")
+	require.NoError(t, err)
+	require.Equal(t, "still connected", res.Message)
+}
+
+type stalledQueryApp struct {
+	types.BaseApplication
+	received chan<- struct{}
+	reply    <-chan struct{}
+}
+
+func (app stalledQueryApp) Query(context.Context, *types.RequestQuery) (*types.ResponseQuery, error) {
+	close(app.received)
+	<-app.reply
+	return &types.ResponseQuery{}, nil
+}
+
 func TestBulk(t *testing.T) {
 	const numTxs = 700000
 	// use a socket instead of a port

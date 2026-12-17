@@ -64,6 +64,9 @@ type ReqRes struct {
 	*sync.WaitGroup
 	*types.Response // Not set atomically, so be sure to use WaitGroup.
 
+	// Only an explicit socket Flush needs a cancellable completion signal.
+	flushDone chan struct{}
+
 	mtx cmtsync.Mutex
 
 	// callbackInvoked as a variable to track if the callback was already
