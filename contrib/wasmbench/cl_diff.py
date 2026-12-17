@@ -35,20 +35,21 @@ def compare(left, right):
     if left.keys() != right.keys():
         only = sorted(left.keys() ^ right.keys())
         raise ValueError(f"the runs hold different cases, first: {only[:5]}")
+    first, other = next(iter(left.values())), next(iter(right.values()))
+    run = lambda record: {f: record.get(f) for f in ("machine", "arch", "compiler", "lib_sha256")}
+    shared = {f: first[f] for f in ("schema", "lane", "nibiru_commit") if f in first}
+    shared |= {"left_run": run(first), "right_run": run(other)}
     mismatches = []
     for key, a in left.items():
         b = right[key]
         fields = sorted(f for f in (a.keys() | b.keys()) - RUN_FIELDS if a.get(f) != b.get(f))
         if fields:
-            mismatches.append({
+            mismatches.append(shared | {
                 "kind": "mismatch", "suite": key[0], "case": key[1],
                 "left": {f: a.get(f) for f in fields}, "right": {f: b.get(f) for f in fields},
             })
-    first, other = next(iter(left.values())), next(iter(right.values()))
-    run = lambda record: {f: record.get(f) for f in ("machine", "arch", "compiler", "lib_sha256")}
-    suites = sorted({key[0] for key in left})
-    summary = {
-        "kind": "comparison", "suites": suites, "left_run": run(first), "right_run": run(other),
+    summary = shared | {
+        "kind": "comparison", "suites": sorted({key[0] for key in left}),
         "cases": len(left), "calls": sum(record.get("calls", 1) for record in left.values()),
         "mismatches": len(mismatches),
     }
