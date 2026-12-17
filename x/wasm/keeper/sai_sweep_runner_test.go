@@ -151,8 +151,9 @@ func baselineMetadata(t *testing.T, artifacts map[string]sweepArtifact) wasmbenc
 		Experiment: "e0", Lane: "l0", Machine: "homebox", Arch: "x86_64",
 		Governor:  strings.TrimSpace(string(governor)),
 		Artifacts: hashes, LibSHA256: libHash,
-		Commits: map[string]string{"nibiru": readEnv("WBB_NIBIRU_COMMIT"), "sai_perps": saiSweepPerpsRevision},
-		Command: readEnv("WBB_COMMAND"),
+		Commits:     map[string]string{"nibiru": readEnv("WBB_NIBIRU_COMMIT"), "sai_perps": saiSweepPerpsRevision},
+		Command:     readEnv("WBB_COMMAND"),
+		Provisional: os.Getenv("WBB_QUIET_WINDOW") != "1",
 	}
 }
 
