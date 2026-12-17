@@ -1112,7 +1112,12 @@ fn edge_big() {
             let args = &argument_sets[0];
             let calls = [("f", vec![], AMPLE_GAS), ("direct", args.clone(), AMPLE_GAS)];
             let calls = fresh_calls(&module, &calls);
-            assert_eq!(calls[0]["result"], calls[1]["result"]);
+            let expected = (0..args.len() as i64).fold(7i64, |mixed, p| {
+                mixed.wrapping_mul(31).wrapping_add(p * 3 + 1)
+            });
+            for call in &calls {
+                assert_eq!(call["result"], json!([format!("i64:{expected}")]));
+            }
             for call in calls {
                 emit("edge", &format!("big/spill-{}/{}", args.len(), call["fn"].as_str().unwrap()), call);
             }
