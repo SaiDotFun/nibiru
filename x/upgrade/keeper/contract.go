@@ -375,10 +375,28 @@ func (k Keeper) CancelUpgrade(ctx sdk.Context) error {
 	return nil
 }
 
-// WarmProtocolVersion restores only the native host field from canonical state.
-// It writes no consensus state and is safe after loading a committed database.
-func (k Keeper) WarmProtocolVersion(ctx sdk.Context) {
-	if k.versionSetter != nil {
-		k.versionSetter.SetProtocolVersion(k.getProtocolVersion(ctx))
+// WarmProtocolVersion reads the same committed item as the contract query.
+// ABCI Info needs the version even if the Wasm startup worker reaches its deadline.
+func (k Keeper) WarmProtocolVersion(ctx sdk.Context) error {
+	if k.versionSetter == nil {
+		return nil
 	}
+	addr, active := k.ContractAddr(ctx)
+	if !active {
+		k.versionSetter.SetProtocolVersion(k.getProtocolVersion(ctx))
+		return nil
+	}
+	// Keep in sync with PROTOCOL_VERSION in wasm-contracts/x-upgrade/src/state.rs.
+	var version *uint64
+	if raw := k.wasm.QueryRaw(ctx, addr, []byte("protocol_version")); raw != nil {
+		if err := json.Unmarshal(raw, &stringUint64Result{Target: &version}); err != nil {
+			return fmt.Errorf("read x-upgrade protocol version: %w", err)
+		}
+	}
+	if version == nil {
+		k.versionSetter.SetProtocolVersion(0)
+	} else {
+		k.versionSetter.SetProtocolVersion(*version)
+	}
+	return nil
 }
