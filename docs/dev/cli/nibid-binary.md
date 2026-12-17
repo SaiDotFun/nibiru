@@ -148,6 +148,62 @@ cd nibiru
 just install
 ```
 
+### Build a Cranelift Node on Linux
+
+On Linux x86_64 or aarch64, run the following commands from the repository root.
+The source build uses Docker Buildx for the Rust library and your host's C
+toolchain for the Go binary.
+
+```bash
+just build-cranelift
+just localnet-cranelift --log-level info
+```
+
+The build writes `build/cranelift/nibid`. The localnet recipe rebuilds that
+binary and uses `build/cranelift/localnet` as its node home unless you set
+`NIBIRU_LOCALNET_HOME`. Use a fresh localnet home when checking which compiler
+generated the cached Wasm modules. The startup log reports the linked compiler.
+
+The build switch is `NIBIRU_WASMVM_CRANELIFT=true`. It builds a static archive
+from the checkout and implies `NIBIRU_WASMVM_BUILD_FROM_SOURCE=true`. You can
+set it with `NIBID_STATIC_PIE=true` and a musl C toolchain to build a static
+PIE. To build the Rust archive directly on a native Linux host, also set
+`NIBIRU_WASMVM_NATIVE=true` and install Rust 1.95.0 and the corresponding
+`*-unknown-linux-musl` target. The normal build selects Singlepass.
+
+Use Cranelift builds for development and validation. A validator rollout
+requires compiler equivalence and a coordinated chain upgrade.
+
+### How Releases Link libwasmvm
+
+The Wasm VM workflow compiles the vendored Rust crate and tests its Go FFI.
+The platform builders package the libraries below for tags named
+`lib/wasmvm/vX.Y.Z`. The release script publishes them with SHA-256 digests
+in `checksums.txt`.
+
+| Node target | Rust build and pinned Singlepass library | Node release link |
+| --- | --- | --- |
+| Linux x86_64 | Alpine builder, `x86_64-unknown-linux-musl` → `libwasmvm_muslc.x86_64.a` | musl container and tag `muslc` → static PIE |
+| Linux aarch64 | Alpine builder, `aarch64-unknown-linux-musl` → `libwasmvm_muslc.aarch64.a` | musl container and tag `muslc` → static PIE |
+| macOS Intel and Apple Silicon | Cross builder, both Darwin targets combined with `lipo` → `libwasmvmstatic_darwin.a` | native macOS runner and tag `static_wasm` → static Wasm linkage and macOS system libraries |
+
+The node release workflow calls `contrib/scripts/build-nibiru.sh`. That script
+downloads the library at its pinned `wasmvm_version`, verifies the digest
+against `contrib/scripts/wasmvm-checksums.txt`, and points CGO at the verified
+archive. The workflow packages the linked binary as `nibid` in a
+platform-specific tarball.
+
+The Linux Cranelift archives are named `libwasmvm_muslc-cranelift.<arch>.a`.
+The VM release also includes Linux glibc shared libraries named
+`libwasmvm.<arch>.so` for Singlepass and `libwasmvm-cranelift.<arch>.so` for
+Cranelift. Here `<arch>` is `x86_64` or `aarch64`.
+
+To publish the VM assets, a maintainer pushes a new `lib/wasmvm/vX.Y.Z` tag
+whose commit is reachable from `main`. After the tag workflow completes,
+check that the Release contains both Linux variants and that every listed
+digest matches its asset. The ordinary node release keeps using its pinned
+Singlepass assets until a maintainer updates that pin and its checksums.
+
 ## Post-installation
 
 For Bun or npm installs, check the version and available commands:
