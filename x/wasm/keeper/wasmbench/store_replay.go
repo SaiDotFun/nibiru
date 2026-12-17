@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"reflect"
 	"time"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/cachekv"
@@ -36,17 +37,20 @@ type storeBranch struct {
 }
 
 type storeCall struct {
-	branch    int
-	prefix    []byte
-	gasConfig storetypes.GasConfig
+	branch             int
+	prefix             []byte
+	gasConfig          storetypes.GasConfig
+	bounded            bool
+	gasLimit, gasStart sdk.Gas
+	vmLimit            uint64
+	native             vm.PreparedStoreReplay
 }
 
 type storeChunk struct {
-	call   int
-	ops    []vm.StoreReplayOp
-	native vm.PreparedStoreReplay
-	close  bool
-	flush  []int
+	call  int
+	ops   []vm.StoreReplayOp
+	close bool
+	flush []int
 }
 
 // Start records a sweep rooted at the given disposable SDK cache.
@@ -77,11 +81,19 @@ func (trace *StoreTrace) Before(call Call, callbacks Callbacks) (Callbacks, func
 	ctx := trace.Context(callbacks.Querier)
 	addr := sdk.MustAccAddressFromBech32(call.Env.Contract.Address)
 	id := len(trace.calls)
+	meter := ctx.GasMeter()
+	bounded := reflect.TypeOf(meter) == reflect.TypeOf(sdk.NewGasMeter(0))
+	if !bounded && reflect.TypeOf(meter) != reflect.TypeOf(sdk.NewInfiniteGasMeter()) {
+		panic(fmt.Sprintf("unsupported W1 gas meter %T", meter))
+	}
 	trace.calls = append(trace.calls, storeCall{
 		branch:    trace.branch(ctx.MultiStore().GetKVStore(trace.Key)),
 		prefix:    wasmtypes.GetContractStorePrefix(addr),
 		gasConfig: ctx.KVGasConfig(),
+		bounded:   bounded, gasLimit: meter.Limit(), gasStart: meter.GasConsumed(),
+		vmLimit: call.GasLimit,
 	})
+	trace.chunk(id)
 	callbacks.Store = &traceStore{KVStore: callbacks.Store, trace: trace, call: id}
 	return callbacks, func(_ any, _ uint64, err error) {
 		if err != nil {
@@ -104,7 +116,7 @@ func (trace *StoreTrace) Prepare() {
 	trace.stores = nil
 	for i := range trace.chunks {
 		chunk := &trace.chunks[i]
-		chunk.native = vm.PrepareStoreReplay(chunk.ops)
+		trace.calls[chunk.call].native.AddSpan(chunk.ops)
 		written := false
 		for _, op := range chunk.ops {
 			written = written || op.Kind == vm.ReplaySet || op.Kind == vm.ReplayDelete
@@ -137,10 +149,18 @@ func (trace *StoreTrace) WriteTrace(w io.Writer) error {
 			Call      int                `json:"call"`
 			Prefix    []byte             `json:"prefix"`
 			CachePath []int              `json:"cache_leaf_to_root"`
+			Bounded   bool               `json:"bounded_meter"`
+			GasLimit  uint64             `json:"sdk_gas_limit"`
+			GasStart  uint64             `json:"sdk_gas_start"`
+			VMLimit   uint64             `json:"vm_gas_limit"`
 			Ops       []vm.StoreReplayOp `json:"ops"`
 			Close     bool               `json:"close"`
 			Flush     []int              `json:"flush"`
-		}{chunk.call, call.prefix, ancestors, chunk.ops, chunk.close, chunk.flush})
+		}{
+			Call: chunk.call, Prefix: call.prefix, CachePath: ancestors,
+			Bounded: call.bounded, GasLimit: call.gasLimit, GasStart: call.gasStart, VMLimit: call.vmLimit,
+			Ops: chunk.ops, Close: chunk.close, Flush: chunk.flush,
+		})
 		if err != nil {
 			return err
 		}
@@ -282,68 +302,98 @@ func sameBytes(a, b []byte) bool {
 	return (a == nil) == (b == nil) && bytes.Equal(a, b)
 }
 
-func (trace *StoreTrace) Replay(root sdk.KVStore, gas func() (sdk.GasMeter, vm.GasMeter), native, verify, perOp bool) (ReplayTiming, error) {
+func (trace *StoreTrace) Replay(root sdk.KVStore, gas func(sdk.GasMeter) vm.GasMeter, native, verify, perOp bool) (ReplayTiming, error) {
 	stores := make([]sdk.KVStore, len(trace.branches))
 	stores[0] = root
 	for b := 1; b < len(stores); b++ {
 		stores[b] = cachekv.NewStore(stores[trace.branches[b].parent])
 	}
-	type replayCall struct {
-		direct directReplayCall
-		native *vm.StoreReplayCall
-		gas    vm.GasMeter
-	}
-	calls := make([]replayCall, len(trace.calls))
+	calls := make([]directReplayCall, len(trace.calls))
+	meters := make([]sdk.GasMeter, len(trace.calls))
 	for i, definition := range trace.calls {
-		sdkGas, vmGas := gas()
-		store := gaskv.NewStore(stores[definition.branch], sdkGas, definition.gasConfig)
-		calls[i] = replayCall{
-			direct: directReplayCall{store: wasmtypes.NewStoreAdapter(prefix.NewStore(store, definition.prefix))},
-			gas:    vmGas,
+		meter := sdk.NewInfiniteGasMeter()
+		if definition.bounded {
+			meter = sdk.NewGasMeter(definition.gasLimit)
 		}
+		meter.ConsumeGas(definition.gasStart, "gas before recorded VM entry")
+		meters[i] = meter
+		store := gaskv.NewStore(stores[definition.branch], meter, definition.gasConfig)
+		calls[i].store = wasmtypes.NewStoreAdapter(prefix.NewStore(store, definition.prefix))
 	}
 	var sample ReplayTiming
 	var times *[vm.ReplayKinds]uint64
 	if perOp {
 		times = &sample.Ops
 	}
-	for i, chunk := range trace.chunks {
-		call := &calls[chunk.call]
-		start := time.Now()
-		var err error
-		if native {
-			if call.native == nil {
-				call.native = vm.NewStoreReplayCall(call.direct.store, call.gas)
-			}
-			err = call.native.Run(chunk.native, verify, times)
-			if chunk.close || err != nil {
-				call.native.Close()
-				call.native = nil
-			}
-		} else {
-			err = call.direct.run(chunk.ops, verify, times)
-			if chunk.close || err != nil {
-				for _, it := range call.direct.iterators {
-					_ = it.Close()
-				}
-				call.direct.iterators = nil
-			}
-		}
-		sample.Wall += time.Since(start)
-		if err != nil {
-			for _, open := range calls {
-				if open.native != nil {
-					open.native.Close()
-				}
-				for _, it := range open.direct.iterators {
-					_ = it.Close()
-				}
-			}
-			return sample, fmt.Errorf("call %d chunk %d: %w", chunk.call, i, err)
-		}
+	publish := func(chunk storeChunk) {
 		for _, b := range chunk.flush {
 			stores[b].(*cachekv.Store).Write()
 		}
+	}
+	if native {
+		var cursor int
+		var run func() error
+		run = func() error {
+			id := trace.chunks[cursor].call
+			definition := trace.calls[id]
+			meter := gas(meters[id])
+			before := meter.GasConsumed()
+			var nestedErr error
+			ns, used, err := vm.ReplayStoreCall(calls[id].store, meter, definition.vmLimit, definition.native, verify, times, func() bool {
+				publish(trace.chunks[cursor])
+				cursor++
+				for cursor < len(trace.chunks) && trace.chunks[cursor].call != id {
+					if nestedErr = run(); nestedErr != nil {
+						return false
+					}
+				}
+				return cursor < len(trace.chunks)
+			})
+			if nestedErr != nil {
+				return nestedErr
+			}
+			if err != nil {
+				return fmt.Errorf("VM call %d, span %d: %w", id, cursor, err)
+			}
+			if cursor >= len(trace.chunks) || trace.chunks[cursor].call != id || !trace.chunks[cursor].close {
+				return fmt.Errorf("VM call %d did not reach its recorded close", id)
+			}
+			if verify && used != meter.GasConsumed()-before {
+				return fmt.Errorf("VM call %d callback gas %d differs from charged gas %d", id, used, meter.GasConsumed()-before)
+			}
+			sample.Wall += time.Duration(ns)
+			publish(trace.chunks[cursor])
+			cursor++
+			return nil
+		}
+		for cursor < len(trace.chunks) {
+			if err := run(); err != nil {
+				return sample, err
+			}
+		}
+		return sample, nil
+	}
+
+	for i, chunk := range trace.chunks {
+		call := &calls[chunk.call]
+		start := time.Now()
+		err := call.run(chunk.ops, verify, times)
+		sample.Wall += time.Since(start)
+		if chunk.close {
+			for _, it := range call.iterators {
+				_ = it.Close()
+			}
+			call.iterators = nil
+		}
+		if err != nil {
+			for _, open := range calls {
+				for _, it := range open.iterators {
+					_ = it.Close()
+				}
+			}
+			return sample, fmt.Errorf("call %d span %d: %w", chunk.call, i, err)
+		}
+		publish(chunk)
 	}
 	return sample, nil
 }

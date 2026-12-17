@@ -4,10 +4,11 @@ package wasmvm
 
 import "github.com/NibiruChain/nibiru/v2/lib/wasmvm/internal/api"
 
-type StoreReplayOp = api.StoreReplayOp
-type StoreReplayKind = api.StoreReplayKind
-type PreparedStoreReplay = api.PreparedStoreReplay
-type StoreReplayCall = api.StoreReplayCall
+type (
+	StoreReplayOp       = api.StoreReplayOp
+	StoreReplayKind     = api.StoreReplayKind
+	PreparedStoreReplay = api.PreparedStoreReplay
+)
 
 const (
 	ReplayGet    = api.ReplayGet
@@ -18,10 +19,12 @@ const (
 	ReplayKinds  = api.ReplayKinds
 )
 
-func PrepareStoreReplay(ops []StoreReplayOp) PreparedStoreReplay {
-	return api.PrepareStoreReplay(ops)
+func StoreReplayAvailable() bool {
+	return api.StoreReplayAvailable()
 }
 
-func NewStoreReplayCall(store KVStore, gas GasMeter) *StoreReplayCall {
-	return api.NewStoreReplayCall(store, gas)
+func ReplayStoreCall(store KVStore, gas GasMeter, limit uint64, replay PreparedStoreReplay,
+	verify bool, times *[ReplayKinds]uint64, resume func() bool,
+) (uint64, uint64, error) {
+	return api.ReplayStoreCall(store, gas, limit, replay, verify, times, resume)
 }
