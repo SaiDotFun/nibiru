@@ -35,7 +35,7 @@ func TestSaiConditionalSweep(t *testing.T) {
 	chain, ctx := testapp.NewNibiruTestAppAndContext()
 	owner := sdk.MustAccAddressFromBech32(testutil.ADDR_SUDO_ROOT)
 	trader := sdk.MustAccAddressFromBech32(testutil.ADDR_GUARD_CREAM)
-	oracle, perp, pulse := deploySweepContracts(t, chain, ctx, owner, dir)
+	oracle, perp, pulse, _ := deploySweepContracts(t, chain, ctx, owner, loadSweepArtifacts(t, dir), 17, true)
 	exec := func(addr sdk.AccAddress, msg string) {
 		t.Helper()
 		executePulseArtifact(t, chain, ctx, owner, addr, json.RawMessage(msg))
@@ -381,15 +381,30 @@ func measureSweepEndBlock(t *testing.T, chain *app.NibiruApp, ctx sdk.Context, n
 	return events
 }
 
-func deploySweepContracts(t *testing.T, chain *app.NibiruApp, ctx sdk.Context, owner sdk.AccAddress, dir string) (oracle, perp, pulse sdk.AccAddress) {
+type sweepArtifact struct {
+	code   []byte
+	sha256 string
+}
+
+func loadSweepArtifacts(t *testing.T, dir string) map[string]sweepArtifact {
+	t.Helper()
+	artifacts := make(map[string]sweepArtifact)
+	for _, name := range []string{"vault_token_minter", "oracle", "perp", "vault", "sai_pulse"} {
+		code, err := os.ReadFile(filepath.Join(dir, name+".wasm"))
+		require.NoError(t, err)
+		hash := fmt.Sprintf("%x", sha256.Sum256(code))
+		t.Logf("artifact %s.wasm bytes=%d sha256=%s", name, len(code), hash)
+		require.LessOrEqual(t, len(code), int(wasmtypes.MaxWasmSize))
+		artifacts[name] = sweepArtifact{code: code, sha256: hash}
+	}
+	return artifacts
+}
+
+func deploySweepContracts(t *testing.T, chain *app.NibiruApp, ctx sdk.Context, owner sdk.AccAddress, artifacts map[string]sweepArtifact, marketCount int, historicalCross bool) (oracle, perp, pulse, vault sdk.AccAddress) {
 	t.Helper()
 	store := func(name string) uint64 {
 		t.Helper()
-		code, err := os.ReadFile(filepath.Join(dir, name+".wasm"))
-		require.NoError(t, err)
-		t.Logf("artifact %s bytes=%d sha256=%x", name, len(code), sha256.Sum256(code))
-		require.LessOrEqual(t, len(code), int(wasmtypes.MaxWasmSize))
-		msg := wasmtypes.MsgStoreCodeFixture(func(m *wasmtypes.MsgStoreCode) { m.Sender, m.WASMByteCode = owner.String(), code })
+		msg := wasmtypes.MsgStoreCodeFixture(func(m *wasmtypes.MsgStoreCode) { m.Sender, m.WASMByteCode = owner.String(), artifacts[name].code })
 		result, err := chain.MsgServiceRouter().Handler(msg)(ctx, msg)
 		require.NoError(t, err, name)
 		var resp wasmtypes.MsgStoreCodeResponse
@@ -406,19 +421,21 @@ func deploySweepContracts(t *testing.T, chain *app.NibiruApp, ctx sdk.Context, o
 	require.Equal(t, minterAddr, minter)
 	oracle = instantiatePulseArtifact(t, chain, ctx, owner, store("oracle"), map[string]any{"owner": owner.String(), "expiration_time": 1000})
 	markets := map[string]any{}
-	for i := range 16 {
+	for i := range marketCount {
 		markets[fmt.Sprintf("MarketIndex(%d)", i)] = map[string]any{
 			"base": fmt.Sprintf("TokenIndex(%d)", i+2), "quote": "TokenIndex(0)", "spread_p": "0", "group_index": "GroupIndex(0)", "fee_index": "FeeIndex(0)",
 		}
 	}
 	// Separate BTC/USDC cross for the historical two-leg quote replay.
-	markets["MarketIndex(16)"] = map[string]any{
-		"base": "TokenIndex(2)", "quote": "TokenIndex(1)", "spread_p": "0", "group_index": "GroupIndex(0)", "fee_index": "FeeIndex(0)",
+	if historicalCross {
+		markets["MarketIndex(16)"] = map[string]any{
+			"base": "TokenIndex(2)", "quote": "TokenIndex(1)", "spread_p": "0", "group_index": "GroupIndex(0)", "fee_index": "FeeIndex(0)",
+		}
 	}
 	perp = instantiatePulseArtifact(t, chain, ctx, owner, store("perp"), map[string]any{
 		"owner": owner.String(), "oracle_address": oracle.String(), "markets": markets,
 	})
-	vault := instantiatePulseArtifact(t, chain, ctx, owner, store("vault"), map[string]any{
+	vault = instantiatePulseArtifact(t, chain, ctx, owner, store("vault"), map[string]any{
 		"name": "Sweep test vault", "symbol": "SLP", "collateral_denom": "uusd",
 		"owner": owner.String(), "manager": owner.String(), "admin": owner.String(),
 		"open_trades_pnl_feed": perp.String(), "perp_contract": perp.String(), "oracle": oracle.String(),
@@ -458,7 +475,7 @@ func deploySweepContracts(t *testing.T, chain *app.NibiruApp, ctx sdk.Context, o
 	} {
 		executePulseArtifact(t, chain, ctx, owner, perp, map[string]any{"admin": json.RawMessage(msg)})
 	}
-	for i := 1; i <= 16; i++ {
+	for i := 1; i < marketCount; i++ {
 		executePulseArtifact(t, chain, ctx, owner, oracle, map[string]any{"create_token": map[string]any{"base": fmt.Sprintf("asset%d", i), "permission_group": 1}})
 		for _, msg := range []string{
 			fmt.Sprintf(`{"set_borrowing_pair_params":{"collateral_index":"TokenIndex(1)","market_index":"MarketIndex(%d)","group_index":"GroupIndex(0)","fee_per_block":"0","fee_exponent":"1","max_oi":"1000000000000"}}`, i),
