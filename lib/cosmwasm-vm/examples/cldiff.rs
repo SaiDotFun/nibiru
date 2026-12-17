@@ -594,6 +594,7 @@ const INTS: &[i64] = &[
 const ROUTES: &[(&str, &str)] = &[
     ("ret", "X"),
     ("neg", "(F.neg X)"),
+    ("local-neg", "(local.set $t X) (F.neg (local.get $t))"),
     ("abs", "(F.abs X)"),
     ("copysign", "(F.copysign X (F.const -1))"),
     ("select", "(select X (F.const 1) (i32.const 1))"),
@@ -1532,10 +1533,12 @@ fn scan(directory: &str) {
         let wasm = std::fs::read(&path).unwrap();
         let mut operators = 0u64;
         let mut floats = BTreeMap::<String, u64>::new();
+        let mut negations = BTreeMap::<String, u64>::new();
         let mut error = None;
         for payload in Parser::new(0).parse_all(&wasm) {
             match payload {
                 Ok(Payload::CodeSectionEntry(body)) => {
+                    let mut previous = String::new();
                     for operator in body.get_operators_reader().unwrap() {
                         operators += 1;
                         let name = format!("{:?}", operator.unwrap());
@@ -1543,6 +1546,13 @@ fn scan(directory: &str) {
                         if name.contains("F32") || name.contains("F64") {
                             *floats.entry(name.into()).or_default() += 1;
                         }
+                        // The compilers differ on a negated arithmetic
+                        // result, so say what each negation follows.
+                        if name == "F32Neg" || name == "F64Neg" {
+                            let pair = format!("{previous} {name}");
+                            *negations.entry(pair).or_default() += 1;
+                        }
+                        previous = name.into();
                     }
                 }
                 Ok(_) => {}
@@ -1563,6 +1573,7 @@ fn scan(directory: &str) {
                 "operators": operators,
                 "float_operators": floats.values().sum::<u64>(),
                 "float_operator_counts": floats,
+                "negation_operands": negations,
             }),
         );
     }
