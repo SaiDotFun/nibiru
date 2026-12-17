@@ -1,14 +1,14 @@
 use std::sync::Arc;
 use wasmer::sys::BaseTunables;
+#[cfg(feature = "cranelift")]
+use wasmer::sys::Cranelift as ActiveCompiler;
+#[cfg(feature = "cranelift")]
+use wasmer::sys::EngineBuilder;
 #[cfg(not(feature = "cranelift"))]
-use wasmer::sys::Singlepass;
+use wasmer::sys::Singlepass as ActiveCompiler;
 use wasmer::sys::{CompilerConfig, NativeEngineExt};
-#[cfg(feature = "cranelift")]
-use wasmer::sys::{Cranelift, EngineBuilder};
 use wasmer::{wasmparser::Operator, Engine, Pages, WASM_PAGE_SIZE};
-use wasmer_types::target::Target;
-#[cfg(feature = "cranelift")]
-use wasmer_types::target::{Architecture, CpuFeature, Triple};
+use wasmer_types::target::{Architecture, CpuFeature, Target, Triple};
 
 use crate::size::Size;
 
@@ -55,7 +55,6 @@ pub fn make_compiling_engine(memory_limit: Option<Size>) -> Engine {
     make_compiling_engine_for_target(memory_limit, None)
 }
 
-#[cfg(feature = "cranelift")]
 pub(crate) fn cranelift_target(triple: Triple) -> Target {
     // SSE2 is mandatory on x86-64. On AArch64, use the compiler's base ISA
     // with no optional extensions.
@@ -74,11 +73,7 @@ fn make_compiling_engine_for_target(
     let deterministic = Arc::new(Gatekeeper::default());
     let metering = Arc::new(Metering::new(gas_limit, cost));
 
-    #[cfg(feature = "cranelift")]
-    let mut compiler = Cranelift::default();
-
-    #[cfg(not(feature = "cranelift"))]
-    let mut compiler = Singlepass::default();
+    let mut compiler = ActiveCompiler::default();
 
     compiler.canonicalize_nans(true);
     compiler.push_middleware(deterministic);
@@ -103,6 +98,12 @@ fn make_compiling_engine_for_target(
         engine.set_tunables(tunables);
     }
     engine
+}
+
+/// Returns the compiler name and its vendored Wasmer version.
+pub fn compiler_info() -> (String, &'static str) {
+    let config = Box::new(ActiveCompiler::default());
+    (config.compiler().name().to_owned(), wasmer_types::VERSION)
 }
 
 fn limit_to_pages(limit: Size) -> Pages {

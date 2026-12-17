@@ -60,6 +60,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/types"
 	pruningtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	"github.com/NibiruChain/nibiru/v2/lib/wasmvm"
 )
 
 // StartOptions defines options that can be customized in `StartCmd`
@@ -123,6 +124,10 @@ which accepts a path for the resulting pprof file.
 			if err != nil {
 				return err
 			}
+
+			vm, vmErr := wasmvm.LibwasmvmBuildInfo()
+			serverCtx.Logger.Info("libwasmvm build", "version", vm.Version, "compiler", vm.Compiler,
+				"compiler_version", vm.CompilerVersion, "target", vm.Target, "metadata_error", vmErr)
 
 			withTM, _ := cmd.Flags().GetBool(WithTendermint)
 			if !withTM {
