@@ -7,10 +7,8 @@ import (
 	"gotest.tools/assert"
 )
 
-// testdata/nibiru_subscribe_params.json lists named params that Nibiru's
-// node accepts for subscribe and unsubscribe; the node's own test,
-// bft/rpc/core/cosmoguard_contract_test.go, checks that. Here equivalent
-// requests must share a key and forward the same canonical params.
+// The proxy and BFT share a fixture for subscribe and unsubscribe params.
+// It records which requests share a proxy key and which only share a BFT key.
 func TestNibiruSubscribeContract(t *testing.T) {
 	raw, err := os.ReadFile("testdata/nibiru_subscribe_params.json")
 	assert.NilError(t, err)
@@ -22,6 +20,7 @@ func TestNibiruSubscribeContract(t *testing.T) {
 			Client []any `json:"client"`
 			Node   []any `json:"node"`
 		} `json:"positional"`
+		ProxyKeyDifferences map[string][]map[string]any `json:"proxy_key_differences"`
 	}
 	assert.NilError(t, json.Unmarshal(raw, &contract))
 	assert.Assert(t, len(contract.Cases) > 0)
@@ -75,5 +74,29 @@ func TestNibiruSubscribeContract(t *testing.T) {
 				assert.Equal(t, got, want, "%s %v", method, params)
 			}
 		}
+	}
+	assert.Assert(t, len(contract.ProxyKeyDifferences) > 0)
+	for name, group := range contract.ProxyKeyDifferences {
+		t.Run(name, func(t *testing.T) {
+			assert.Assert(t, len(group) >= 2)
+			for _, method := range []string{methodSubscribeCosmos, methodUnsubscribeCosmos} {
+				keys := map[string]bool{}
+				for _, params := range group {
+					key, err := getSubscriptionParam(&JsonRpcMsg{Method: method, Params: params})
+					assert.NilError(t, err)
+					assert.Assert(t, !keys[key], "%s shares a key for %v", method, params)
+					keys[key] = true
+					assert.DeepEqual(t, cosmosSubscribeParams(key), any(params))
+
+					if query, ok := params["query"].(string); ok {
+						for _, plain := range []any{map[string]any{"query": query}, []any{query}} {
+							legacyKey, err := getSubscriptionParam(&JsonRpcMsg{Method: method, Params: plain})
+							assert.NilError(t, err)
+							assert.Equal(t, legacyKey, query)
+						}
+					}
+				}
+			}
+		})
 	}
 }

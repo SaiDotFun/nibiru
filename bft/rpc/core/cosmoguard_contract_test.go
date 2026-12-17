@@ -36,6 +36,7 @@ func TestCosmoguardSubscribeContract(t *testing.T) {
 			Client json.RawMessage `json:"client"`
 			Node   json.RawMessage `json:"node"`
 		} `json:"positional"`
+		ProxyKeyDifferences map[string][]json.RawMessage `json:"proxy_key_differences"`
 	}
 	require.NoError(t, json.Unmarshal(raw, &contract))
 	require.NotEmpty(t, contract.Cases)
@@ -73,8 +74,7 @@ func TestCosmoguardSubscribeContract(t *testing.T) {
 			require.Equal(t, want, checkKey(c))
 		}
 	}
-	t.Run("positional wire params", func(t *testing.T) {
-		require.NotEmpty(t, contract.Positional)
+	t.Run("WebSocket params", func(t *testing.T) {
 		env, _ := newSlimTestRPC(t)
 		manager := rpcserver.NewWebsocketManager(env.GetRoutes())
 		server := httptest.NewServer(http.HandlerFunc(manager.WebsocketHandler))
@@ -95,6 +95,7 @@ func TestCosmoguardSubscribeContract(t *testing.T) {
 			require.Equal(t, req.ID, response.ID)
 			return response
 		}
+		require.NotEmpty(t, contract.Positional)
 		for _, tc := range contract.Positional {
 			for _, method := range []string{"subscribe", "unsubscribe"} {
 				raw := call(method, tc.Client)
@@ -102,6 +103,14 @@ func TestCosmoguardSubscribeContract(t *testing.T) {
 				require.Contains(t, raw.Error.Data, "expected 1 parameters")
 				forwarded := call(method, tc.Node)
 				require.Nil(t, forwarded.Error)
+			}
+		}
+		require.NotEmpty(t, contract.ProxyKeyDifferences)
+		for name, group := range contract.ProxyKeyDifferences {
+			require.GreaterOrEqual(t, len(group), 2, name)
+			for _, variant := range group[1:] {
+				require.Nil(t, call("subscribe", group[0]).Error, name)
+				require.Nil(t, call("unsubscribe", variant).Error, name)
 			}
 		}
 	})

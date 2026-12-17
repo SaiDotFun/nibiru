@@ -28,5 +28,15 @@
       {"filter": {"any": [{"type": "transfer", "attributes": [{"key": "sender", "eq": ""}]}, {"type": "mint"}]}},
       {"filter": {"blocks": false, "any": [{"type": "transfer", "phases": [], "attributes": [{"key": "sender", "eq": "", "exists": false}]}, {"type": "mint", "attributes": []}]}}
     ]
-  ]
+  ],
+  "proxy_key_differences": {
+    "slim_query_whitespace": [
+      {"query": "tm.event='NewBlockEvents' AND wasm-sai/perp/market_order_filled.trader='a  b'", "slim": true},
+      {"query": " tm.event = 'NewBlockEvents'  AND  wasm-sai/perp/market_order_filled.trader = 'a  b' ", "slim": true}
+    ],
+    "extra_named_argument": [
+      {"filter": {"blocks": true}},
+      {"filter": {"blocks": true}, "extra": "ignored by the node"}
+    ]
+  }
 }
