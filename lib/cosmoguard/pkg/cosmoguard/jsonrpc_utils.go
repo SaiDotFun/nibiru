@@ -988,7 +988,7 @@ func (l *JsonRpcResponses) storeInCache(cache cache.Cache[uint64, *JsonRpcMsg], 
 	// max-age) forbid storage: entries here are written under a stale-extended
 	// TTL for single-path / WS serve-stale, so a stored no-cache reply would be
 	// served stale without the revalidation it requires. Mirror the HTTP path.
-	if upstreamStatus >= 500 || !cacheableByUpstream(upstreamHeaders) || !jsonRPCCacheableByVary(upstreamHeaders, requestHasOrigin) {
+	if !cacheableByUpstream(upstreamHeaders) || !jsonRPCCacheableByVary(upstreamHeaders, requestHasOrigin) {
 		return nil
 	}
 	corsWildcard := wildcardCORSAnswer(upstreamHeaders, requestHasOrigin)

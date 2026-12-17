@@ -826,9 +826,6 @@ func (h *JsonRpcHandler) getSingleUpstreamResponse(w http.ResponseWriter, r *htt
 	ww.setHeaderOnCommit(cacheStateHeader, cacheMiss)
 	r, varyCapture := withUpstreamVaryCapture(r)
 	next(ww, r)
-	if ww.GetStatusCode() >= 500 {
-		return
-	}
 
 	b, err := ww.GetWrittenBytes()
 	if err != nil {

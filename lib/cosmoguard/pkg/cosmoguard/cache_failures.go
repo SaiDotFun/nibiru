@@ -10,15 +10,20 @@ import (
 	"time"
 )
 
-const deterministicCacheError = "deterministic"
+const (
+	deterministicCacheError = "deterministic"
+	nodeConfigCacheError    = "node-config"
+)
 
 func (c *RuleCache) cacheJSONRPCMessage(res *JsonRpcMsg) bool {
 	err := res.Error
-	if err == nil || c.CacheErrorClass != deterministicCacheError {
+	if err == nil || c.CacheErrorClass == "" {
 		return (err == nil || c.CacheError) && (!res.IsEmptyResult() || c.CacheEmptyResult)
 	}
 	switch err.Code {
-	case -32601, -32602:
+	case -32601:
+		return c.CacheErrorClass == nodeConfigCacheError
+	case -32602:
 		return true
 	case 3:
 		return err.Message == "execution reverted" || strings.HasPrefix(err.Message, "execution reverted: ")
@@ -27,21 +32,24 @@ func (c *RuleCache) cacheJSONRPCMessage(res *JsonRpcMsg) bool {
 		// Internal status for VM errors. Geth uses -32000 for both.
 		msg := err.Message
 		switch msg {
-		case "execution reverted", "out of gas", "contract creation code storage out of gas",
-			"rpc error: code = Internal desc = out of gas", "rpc error: code = Internal desc = contract creation code storage out of gas":
+		case "execution reverted":
 			return true
+		case "out of gas", "contract creation code storage out of gas",
+			"rpc error: code = Internal desc = out of gas", "rpc error: code = Internal desc = contract creation code storage out of gas":
+			return c.CacheErrorClass == nodeConfigCacheError
 		}
 		return strings.HasPrefix(msg, "execution reverted with reason \"") ||
 			strings.HasPrefix(msg, "execution reverted with undecodable reason (raw hex: ") ||
-			strings.HasPrefix(msg, "invalid opcode: ") ||
-			strings.HasPrefix(msg, "rpc error: code = Internal desc = invalid opcode: ")
+			(c.CacheErrorClass == nodeConfigCacheError && (strings.HasPrefix(msg, "invalid opcode: ") ||
+				strings.HasPrefix(msg, "rpc error: code = Internal desc = invalid opcode: ")))
 	default:
 		return false
 	}
 }
 
 func (c *RuleCache) cacheJSONRPCResponse(res *JsonRpcMsg, status int) bool {
-	return status < 500 && (status != http.StatusTooManyRequests || c.CacheErrorClass == "") &&
+	return (status < 500 || (c.CacheErrorClass == "" && c.TimeoutCooldown == 0)) &&
+		(status != http.StatusTooManyRequests || c.CacheErrorClass == "") &&
 		(c.TimeoutCooldown == 0 || !jsonRPCTimedOut(res.Error)) &&
 		c.cacheJSONRPCMessage(res)
 }

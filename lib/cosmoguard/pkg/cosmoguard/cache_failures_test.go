@@ -22,21 +22,25 @@ func TestJSONRPCFailureCachePolicy(t *testing.T) {
 		code       int
 		message    string
 		cacheError bool
+		class      string
 		store      bool
 	}{
 		{name: "revert", code: -32000, message: "execution reverted", store: true},
 		{name: "revert with reason", code: -32000, message: `execution reverted with reason "Not authorized"`, store: true},
 		{name: "geth revert with reason", code: 3, message: "execution reverted: Not authorized", store: true},
-		{name: "out of gas", code: -32000, message: "rpc error: code = Internal desc = out of gas", store: true},
-		{name: "invalid opcode", code: -32000, message: "rpc error: code = Internal desc = invalid opcode: INVALID", store: true},
+		{name: "out of gas", code: -32000, message: "rpc error: code = Internal desc = out of gas"},
+		{name: "out of gas with uniform RPC config", code: -32000, message: "rpc error: code = Internal desc = out of gas", class: "node-config", store: true},
+		{name: "invalid opcode", code: -32000, message: "rpc error: code = Internal desc = invalid opcode: INVALID"},
+		{name: "invalid opcode with uniform RPC config", code: -32000, message: "rpc error: code = Internal desc = invalid opcode: INVALID", class: "node-config", store: true},
 		{name: "invalid parameters", code: -32602, message: "invalid argument 0", store: true},
-		{name: "unknown method", code: -32601, message: "the method eth_unknown does not exist/is not available", store: true},
+		{name: "unknown method", code: -32601, message: "the method eth_unknown does not exist/is not available"},
+		{name: "unknown method with uniform RPC config", code: -32601, message: "the method eth_unknown does not exist/is not available", class: "node-config", store: true},
 		{name: "pruned state at fixed height", code: -32000, message: "couldn't fetch balance. Node state is pruned"},
 		{name: "node execution timeout", code: -32000, message: "rpc error: code = DeadlineExceeded desc = context deadline exceeded"},
 		{name: "node request timeout", code: -32002, message: "request timed out"},
 		{name: "node bad gateway", status: 502, code: -32603, message: "upstream error"},
 		{name: "node unavailable", status: 503, code: -32602, message: "invalid argument 0"},
-		{name: "node unavailable with legacy enabled", status: 503, code: -32603, message: "upstream error", cacheError: true},
+		{name: "node unavailable with legacy enabled", status: 503, code: -32603, message: "upstream error", cacheError: true, store: true},
 		{name: "recent header missing", code: -32000, message: "header not found"},
 		{name: "recent block missing", code: -32000, message: "block not found"},
 		{name: "node syncing", code: -32000, message: "node is syncing"},
@@ -51,6 +55,9 @@ func TestJSONRPCFailureCachePolicy(t *testing.T) {
 			for _, mode := range []string{"coalesced", "streamed", "batch"} {
 				t.Run(mode, func(t *testing.T) {
 					ruleCache := &RuleCache{Enable: true, TTL: time.Minute, CacheErrorClass: deterministicCacheError}
+					if tt.class != "" {
+						ruleCache.CacheErrorClass = tt.class
+					}
 					if tt.cacheError {
 						ruleCache.CacheError = true
 						ruleCache.CacheEmptyResult = true
