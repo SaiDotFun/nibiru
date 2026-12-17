@@ -1,11 +1,14 @@
 use std::sync::Arc;
 use wasmer::sys::BaseTunables;
-#[cfg(feature = "cranelift")]
-use wasmer::sys::Cranelift;
 #[cfg(not(feature = "cranelift"))]
 use wasmer::sys::Singlepass;
 use wasmer::sys::{CompilerConfig, NativeEngineExt};
+#[cfg(feature = "cranelift")]
+use wasmer::sys::{Cranelift, EngineBuilder};
 use wasmer::{wasmparser::Operator, Engine, Pages, WASM_PAGE_SIZE};
+use wasmer_types::target::Target;
+#[cfg(feature = "cranelift")]
+use wasmer_types::target::{Architecture, CpuFeature, Triple};
 
 use crate::size::Size;
 
@@ -49,6 +52,24 @@ pub fn make_runtime_engine(memory_limit: Option<Size>) -> Engine {
 
 /// Creates an Engine with a compiler attached. Use this when compiling Wasm to a module.
 pub fn make_compiling_engine(memory_limit: Option<Size>) -> Engine {
+    make_compiling_engine_for_target(memory_limit, None)
+}
+
+#[cfg(feature = "cranelift")]
+pub(crate) fn cranelift_target(triple: Triple) -> Target {
+    // SSE2 is mandatory on x86-64. On AArch64, use the compiler's base ISA
+    // with no optional extensions.
+    let mut features = CpuFeature::set();
+    if triple.architecture == Architecture::X86_64 {
+        features.insert(CpuFeature::SSE2);
+    }
+    Target::new(triple, features)
+}
+
+fn make_compiling_engine_for_target(
+    memory_limit: Option<Size>,
+    host: Option<Target>,
+) -> Engine {
     let gas_limit = 0;
     let deterministic = Arc::new(Gatekeeper::default());
     let metering = Arc::new(Metering::new(gas_limit, cost));
@@ -62,7 +83,20 @@ pub fn make_compiling_engine(memory_limit: Option<Size>) -> Engine {
     compiler.canonicalize_nans(true);
     compiler.push_middleware(deterministic);
     compiler.push_middleware(metering);
-    let mut engine = Engine::from(compiler);
+    #[cfg(feature = "cranelift")]
+    let mut engine = {
+        let triple =
+            host.map_or_else(Triple::host, |target| target.triple().clone());
+        Engine::from(
+            EngineBuilder::new(compiler)
+                .set_target(Some(cranelift_target(triple))),
+        )
+    };
+    #[cfg(not(feature = "cranelift"))]
+    let mut engine = {
+        debug_assert!(host.is_none());
+        Engine::from(compiler)
+    };
     if let Some(limit) = memory_limit {
         let base = BaseTunables::new();
         let tunables = LimitingTunables::new(base, limit_to_pages(limit));
@@ -88,6 +122,42 @@ fn limit_to_pages(limit: Size) -> Pages {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(
+        feature = "cranelift",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    #[test]
+    fn cranelift_artifact_ignores_detected_cpu_features() {
+        let wasm = wat::parse_str("(module (func (export \"popcnt\") (param i64) (result i64) local.get 0 i64.popcnt))").unwrap();
+        let triple = Triple::host();
+        let baseline = cranelift_target(triple.clone());
+        let mut features = *baseline.cpu_features();
+        if triple.architecture == Architecture::X86_64 {
+            features.insert(CpuFeature::POPCNT);
+        } else {
+            features.insert(CpuFeature::NEON);
+        }
+        let richer_host = Target::new(triple, features);
+        assert_ne!(baseline, richer_host);
+        let artifact = |engine: Engine| {
+            assert_eq!(engine.target(), &baseline);
+            super::super::compile(&engine, &wasm)
+                .unwrap()
+                .serialize()
+                .unwrap()
+        };
+        let expected = artifact(make_compiling_engine(None));
+        for host in [&baseline, &richer_host] {
+            assert_eq!(
+                expected,
+                artifact(make_compiling_engine_for_target(
+                    None,
+                    Some(host.clone())
+                ))
+            );
+        }
+    }
 
     fn instantiate(wat: &str) -> (wasmer::Store, wasmer::Instance) {
         let mut store =

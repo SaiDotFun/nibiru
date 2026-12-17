@@ -129,12 +129,18 @@ impl FileSystemCache {
                 .map_err(|_e| NewFileSystemCacheError::CouldntCreatePath)?;
         }
 
+        let modules_path = modules_path(
+            &base_path,
+            current_wasmer_module_version(),
+            &cache_target(),
+        );
+        // The detected features could already match the baseline on some hosts.
+        // Skip artifacts from before the baseline was enforced even on those hosts.
+        #[cfg(feature = "cranelift")]
+        let modules_path = modules_path.join("cranelift-baseline");
+
         Ok(Self {
-            modules_path: modules_path(
-                &base_path,
-                current_wasmer_module_version(),
-                &Target::default(),
-            ),
+            modules_path,
             unchecked_modules,
         })
     }
@@ -261,6 +267,16 @@ fn modules_path(
         format!("{MODULE_SERIALIZATION_VERSION}-wasmer{wasmer_module_version}");
     let target_dir = target_id(target);
     base_path.join(version_dir).join(target_dir)
+}
+
+fn cache_target() -> Target {
+    #[cfg(feature = "cranelift")]
+    return crate::wasm_backend::cranelift_target(
+        wasmer_types::target::Triple::host(),
+    );
+
+    #[cfg(not(feature = "cranelift"))]
+    Target::default()
 }
 
 #[cfg(test)]
@@ -405,6 +421,31 @@ mod tests {
         // Remove again
         let existed = cache.remove(&checksum).unwrap();
         assert!(!existed);
+    }
+
+    #[cfg(feature = "cranelift")]
+    #[test]
+    fn cranelift_ignores_pre_baseline_artifact_at_same_target() {
+        let tmp_dir = TempDir::new().unwrap();
+        let target = cache_target();
+        let old_path = modules_path(
+            tmp_dir.path(),
+            current_wasmer_module_version(),
+            &target,
+        );
+        fs::create_dir_all(&old_path).unwrap();
+        let wasm = wat::parse_str(SOME_WAT).unwrap();
+        let checksum = Checksum::generate(&wasm);
+        fs::write(old_path.join(format!("{checksum}.module")), b"old artifact")
+            .unwrap();
+
+        let cache =
+            unsafe { FileSystemCache::new(tmp_dir.path(), false).unwrap() };
+        assert_eq!(cache.modules_path, old_path.join("cranelift-baseline"));
+        assert!(cache
+            .load(&checksum, TESTING_MEMORY_LIMIT)
+            .unwrap()
+            .is_none());
     }
 
     #[test]
