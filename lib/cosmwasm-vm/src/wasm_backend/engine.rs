@@ -2,11 +2,11 @@ use std::sync::Arc;
 use wasmer::sys::BaseTunables;
 #[cfg(feature = "cranelift")]
 use wasmer::sys::Cranelift as ActiveCompiler;
-#[cfg(feature = "cranelift")]
-use wasmer::sys::EngineBuilder;
 #[cfg(not(feature = "cranelift"))]
 use wasmer::sys::Singlepass as ActiveCompiler;
-use wasmer::sys::{CompilerConfig, NativeEngineExt};
+use wasmer::sys::{
+    CompilerConfig, Cranelift, EngineBuilder, NativeEngineExt, Singlepass,
+};
 use wasmer::{wasmparser::Operator, Engine, Pages, WASM_PAGE_SIZE};
 use wasmer_types::target::{Architecture, CpuFeature, Target, Triple};
 
@@ -67,42 +67,65 @@ pub(crate) fn cranelift_target(triple: Triple) -> Target {
     Target::new(triple, features)
 }
 
-fn make_compiling_engine_for_target(
-    memory_limit: Option<Size>,
-    host: Option<Target>,
-) -> Engine {
+/// Returns the compiler with the settings and middlewares every module is
+/// compiled with.
+fn configured<C: CompilerConfig + Default>() -> C {
     wasmer::sys::vm::set_stack_size(NATIVE_STACK_SIZE);
     let gas_limit = 0;
     let deterministic = Arc::new(Gatekeeper::default());
     let metering = Arc::new(Metering::new(gas_limit, cost));
 
-    let mut compiler = ActiveCompiler::default();
+    let mut compiler = C::default();
 
     compiler.canonicalize_nans(true);
     compiler.push_middleware(deterministic);
     compiler.push_middleware(metering);
     // After metering, so the operators it adds cost no gas.
     compiler.push_middleware(Arc::new(StackLimit::default()));
-    #[cfg(feature = "cranelift")]
-    let mut engine = {
-        let triple =
-            host.map_or_else(Triple::host, |target| target.triple().clone());
-        Engine::from(
-            EngineBuilder::new(compiler)
-                .set_target(Some(cranelift_target(triple))),
-        )
-    };
-    #[cfg(not(feature = "cranelift"))]
-    let mut engine = {
-        debug_assert!(host.is_none());
-        Engine::from(compiler)
-    };
+    compiler
+}
+
+fn singlepass_engine() -> Engine {
+    Engine::from(configured::<Singlepass>())
+}
+
+fn cranelift_engine(host: Option<Target>) -> Engine {
+    let triple =
+        host.map_or_else(Triple::host, |target| target.triple().clone());
+    Engine::from(
+        EngineBuilder::new(configured::<Cranelift>())
+            .set_target(Some(cranelift_target(triple))),
+    )
+}
+
+fn limited(mut engine: Engine, memory_limit: Option<Size>) -> Engine {
     if let Some(limit) = memory_limit {
         let base = BaseTunables::new();
         let tunables = LimitingTunables::new(base, limit_to_pages(limit));
         engine.set_tunables(tunables);
     }
     engine
+}
+
+fn make_compiling_engine_for_target(
+    memory_limit: Option<Size>,
+    host: Option<Target>,
+) -> Engine {
+    #[cfg(feature = "cranelift")]
+    let engine = cranelift_engine(host);
+    #[cfg(not(feature = "cranelift"))]
+    let engine = {
+        debug_assert!(host.is_none());
+        singlepass_engine()
+    };
+    limited(engine, memory_limit)
+}
+
+/// Creates a compiling engine for each compiler, Singlepass first, whatever
+/// compiler this build uses. Tests use it to compare the two.
+pub fn make_compiling_engines(memory_limit: Option<Size>) -> [Engine; 2] {
+    [singlepass_engine(), cranelift_engine(None)]
+        .map(|engine| limited(engine, memory_limit))
 }
 
 /// Returns the compiler name and its vendored Wasmer version.
