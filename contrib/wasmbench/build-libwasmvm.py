@@ -91,6 +91,7 @@ def main():
     parser.add_argument("output", type=Path, help="directory outside the checkout for the shared library")
     parser.add_argument("--cranelift", action="store_true", help="select Cranelift instead of Singlepass")
     parser.add_argument("--source-commit", help="source commit of a source copy without Git metadata")
+    parser.add_argument("--jobs", type=int, default=4, help="parallel Cargo jobs; use 3 on userbox")
     args = parser.parse_args()
     arch = platform.machine()
     if platform.system() != "Linux" or arch not in ("x86_64", "aarch64"):
@@ -142,7 +143,7 @@ def main():
     # A private target directory keeps overlapping builds from replacing each other's artifact.
     with TemporaryDirectory(prefix=f"target-{backend}-", dir=output) as build_dir:
         command = ["cargo", "build", "--manifest-path", str(manifest), "--locked",
-                   "--release", "--jobs", "4", "--target", target, "--target-dir", build_dir]
+                   "--release", "--jobs", str(args.jobs), "--target", target, "--target-dir", build_dir]
         for key, value in release.items():
             command += ["--config", f"profile.release.{key}={json.dumps(value)}"]
         if args.cranelift:
