@@ -76,6 +76,12 @@ impl InMemoryCache {
         }
     }
 
+    pub fn remove(&mut self, checksum: &Checksum) {
+        if let Some(modules) = &mut self.modules {
+            modules.pop(checksum);
+        }
+    }
+
     /// Returns the number of elements in the cache.
     pub fn len(&self) -> usize {
         self.modules
