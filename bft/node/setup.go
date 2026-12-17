@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"runtime"
 	"strings"
 	"time"
 
@@ -75,6 +76,7 @@ func DefaultNewNode(config *cfg.Config, logger log.Logger) (*Node, error) {
 		cfg.DefaultDBProvider,
 		DefaultMetricsProvider(config.Instrumentation),
 		logger,
+		withStandaloneValidatorGuard(runtime.GOOS, runtime.GOARCH),
 	)
 }
 
@@ -616,21 +618,21 @@ func createAndStartPrivValidatorSocketClient(
 	listenAddr,
 	chainID string,
 	logger log.Logger,
-) (types.PrivValidator, error) {
+) (types.PrivValidator, func() error, error) {
 	pve, err := privval.NewSignerListener(listenAddr, logger)
 	if err != nil {
-		return nil, fmt.Errorf("failed to start private validator: %w", err)
+		return nil, nil, fmt.Errorf("failed to start private validator: %w", err)
 	}
 
 	pvsc, err := privval.NewSignerClient(pve, chainID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to start private validator: %w", err)
+		return nil, nil, fmt.Errorf("failed to start private validator: %w", err)
 	}
 
 	// try to get a pubkey from private validate first time
 	_, err = pvsc.GetPubKey()
 	if err != nil {
-		return nil, fmt.Errorf("can't get pubkey: %w", err)
+		return nil, nil, errors.Join(fmt.Errorf("can't get pubkey: %w", err), pve.Stop())
 	}
 
 	const (
@@ -639,7 +641,7 @@ func createAndStartPrivValidatorSocketClient(
 	)
 	pvscWithRetries := privval.NewRetrySignerClient(pvsc, retries, timeout)
 
-	return pvscWithRetries, nil
+	return pvscWithRetries, pve.Stop, nil
 }
 
 // splitAndTrimEmpty slices s into all subslices separated by sep and returns a
