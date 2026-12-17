@@ -22,20 +22,14 @@ import (
 	wasmtypes "github.com/NibiruChain/nibiru/v2/x/wasm/types"
 )
 
-// TestSaiConditionalSweep runs the actual Pulse registry and Perp through
-// Nibiru's EndBlocker. Use -short for a two-replay smoke test, or the
-// following command for 100 replays from each scenario's starting state.
-//
-// SAI_SWEEP_ARTIFACTS=/absolute/path/to/artifacts go test ./x/wasm/keeper -run '^TestSaiConditionalSweep$' -count=1 -v
-func TestSaiConditionalSweep(t *testing.T) {
-	dir := os.Getenv("SAI_SWEEP_ARTIFACTS")
-	if dir == "" {
-		t.Skip("set SAI_SWEEP_ARTIFACTS to the directory containing the Sai Wasm build")
-	}
+// runSaiConditionalSweep checks the event and state semantics of the original
+// conditional-sweep Perp build through Nibiru's EndBlocker.
+func runSaiConditionalSweep(t *testing.T, dir string) {
+	t.Helper()
 	chain, ctx := testapp.NewNibiruTestAppAndContext()
 	owner := sdk.MustAccAddressFromBech32(testutil.ADDR_SUDO_ROOT)
 	trader := sdk.MustAccAddressFromBech32(testutil.ADDR_GUARD_CREAM)
-	oracle, perp, pulse, _ := deploySweepContracts(t, chain, ctx, owner, loadSweepArtifacts(t, dir), 17, true)
+	oracle, perp, pulse, _, _ := deploySweepContracts(t, chain, ctx, owner, loadSweepArtifacts(t, dir), 17, true)
 	exec := func(addr sdk.AccAddress, msg string) {
 		t.Helper()
 		executePulseArtifact(t, chain, ctx, owner, addr, json.RawMessage(msg))
@@ -400,7 +394,7 @@ func loadSweepArtifacts(t *testing.T, dir string) map[string]sweepArtifact {
 	return artifacts
 }
 
-func deploySweepContracts(t *testing.T, chain *app.NibiruApp, ctx sdk.Context, owner sdk.AccAddress, artifacts map[string]sweepArtifact, marketCount int, historicalCross bool) (oracle, perp, pulse, vault sdk.AccAddress) {
+func deploySweepContracts(t *testing.T, chain *app.NibiruApp, ctx sdk.Context, owner sdk.AccAddress, artifacts map[string]sweepArtifact, marketCount int, historicalCross bool) (oracle, perp, pulse, vault, minter sdk.AccAddress) {
 	t.Helper()
 	store := func(name string) uint64 {
 		t.Helper()
@@ -417,7 +411,7 @@ func deploySweepContracts(t *testing.T, chain *app.NibiruApp, ctx sdk.Context, o
 		Sender: owner.String(), Role: sudo.RoleTFOper, Add: []string{minterAddr.String()},
 	})
 	require.NoError(t, err)
-	minter := instantiatePulseArtifact(t, chain, ctx, owner, minterCode, map[string]any{"denom": "shares", "owner": owner.String()})
+	minter = instantiatePulseArtifact(t, chain, ctx, owner, minterCode, map[string]any{"denom": "shares", "owner": owner.String()})
 	require.Equal(t, minterAddr, minter)
 	oracle = instantiatePulseArtifact(t, chain, ctx, owner, store("oracle"), map[string]any{"owner": owner.String(), "expiration_time": 1000})
 	markets := map[string]any{}
