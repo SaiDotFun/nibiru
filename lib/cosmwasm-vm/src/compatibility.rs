@@ -252,7 +252,7 @@ fn check_wasm_capabilities(
     Ok(())
 }
 
-fn check_wasm_functions(module: &ParsedWasm) -> VmResult<()> {
+pub(crate) fn check_wasm_functions(module: &ParsedWasm) -> VmResult<()> {
     if module.function_count > MAX_FUNCTIONS {
         return Err(VmError::static_validation_err(format!(
             "Wasm contract contains more than {MAX_FUNCTIONS} functions"
