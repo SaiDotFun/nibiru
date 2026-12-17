@@ -393,25 +393,6 @@ func (k *Keeper) WarmCommitWait(ctx sdk.Context) error {
 	if err != nil {
 		return err
 	}
-	return k.restoreCommitWait(params)
-}
-
-// RestoreCommitWait reads the canonical params item at startup or after
-// state sync, so restoring the host setting does not compile or execute Wasm.
-func (k *Keeper) RestoreCommitWait(ctx sdk.Context) error {
-	addr, found := k.ContractAddr(ctx)
-	if !found {
-		return errors.New("x-consensus contract not found")
-	}
-	// Keep in sync with PARAMS in wasm-contracts/x-consensus/src/state.rs.
-	var params types.ConsensusParams
-	if err := json.Unmarshal(k.wasm.QueryRaw(ctx, addr, []byte("params")), &params); err != nil {
-		return fmt.Errorf("read x-consensus params: %w", err)
-	}
-	return k.restoreCommitWait(params)
-}
-
-func (k *Keeper) restoreCommitWait(params types.ConsensusParams) error {
 	if _, err := params.ValidatedProto(nil); err != nil {
 		return err
 	}

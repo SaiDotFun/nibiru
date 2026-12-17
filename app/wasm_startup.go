@@ -85,17 +85,7 @@ func (app *NibiruApp) prepareWasmCache(ctx context.Context, dataDir string, heig
 	if err != nil {
 		logger.Error("could not read pinned IBC Wasm codes", "error", err)
 	}
-	// Prioritize the contracts whose committed state supplies startup metadata,
-	// even when their code isn't marked as pinned on-chain.
-	startupIDs := make(map[uint64]struct{}, 2)
-	for _, contractAddr := range []func(sdk.Context) (sdk.AccAddress, bool){app.UpgradeKeeper.ContractAddr, app.ConsensusKeeper.ContractAddr} {
-		if addr, found := contractAddr(sdkCtx); found {
-			if info := app.WasmKeeper.GetContractInfo(sdkCtx, addr); info != nil {
-				startupIDs[info.CodeID] = struct{}{}
-			}
-		}
-	}
-	var codes, startupCodes []wasmvm.Checksum
+	var codes []wasmvm.Checksum
 	app.WasmKeeper.IterateCodeInfos(sdkCtx, func(id uint64, info wasmtypes.CodeInfo) bool {
 		if ctx.Err() != nil {
 			return true
@@ -104,9 +94,6 @@ func (app *NibiruApp) prepareWasmCache(ctx context.Context, dataDir string, heig
 			pinned = append(pinned, info.CodeHash)
 		} else {
 			codes = append(codes, info.CodeHash)
-		}
-		if _, startup := startupIDs[id]; startup {
-			startupCodes = append(startupCodes, info.CodeHash)
 		}
 		return false
 	})
@@ -161,21 +148,6 @@ func (app *NibiruApp) prepareWasmCache(ctx context.Context, dataDir string, heig
 			}
 			if len(seen)%20 == 0 {
 				logger.Info("Wasm module cache warmup progress", "checked", len(seen), "failed", failed)
-			}
-		}
-	}
-	visit(vm, startupCodes, true)
-	pinSet := make(map[string]struct{}, len(pinned))
-	for _, checksum := range pinned {
-		pinSet[string(checksum)] = struct{}{}
-	}
-	for _, checksum := range startupCodes {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if _, keep := pinSet[string(checksum)]; !keep {
-			if err := vm.Unpin(checksum); err != nil {
-				logger.Error("could not release temporary startup Wasm pin", "checksum", hex.EncodeToString(checksum), "error", err)
 			}
 		}
 	}
