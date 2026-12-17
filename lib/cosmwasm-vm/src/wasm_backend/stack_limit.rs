@@ -86,11 +86,15 @@ pub fn reset_stack_used(store: &mut impl AsStoreMut, instance: &Instance) {
 }
 
 /// The native and the counted frame size of every function in a compiled
-/// module.
+/// module that can run on this machine.
 fn frame_sizes(module: &Module, wasm: &[u8]) -> Result<Vec<(u64, u64)>, String> {
-    let native = module
-        .sys_artifact()
-        .and_then(|artifact| artifact.finished_functions_max_stack_usage())
+    let artifact = module.sys_artifact().ok_or("the module has no artifact")?;
+    if !artifact.allocated() {
+        // Compiled for another kind of machine. It cannot run here.
+        return Ok(Vec::new());
+    }
+    let native = artifact
+        .finished_functions_max_stack_usage()
         .ok_or("the module has no compiled functions to check")?;
     let counted = module_frames(wasm)?;
     if native.len() != counted.len() {
