@@ -274,14 +274,6 @@ jobs:
         if: ${{ needs.changes-wasmvm.outputs['do-run'] == 'true' }}
         run: just wasmvm test-go
 
-      - name: Run Go race-safety tests
-        if: ${{ needs.changes-wasmvm.outputs['do-run'] == 'true' }}
-        run: just wasmvm test-go-safety
-
-      - name: Build Go packages
-        if: ${{ needs.changes-wasmvm.outputs['do-run'] == 'true' }}
-        run: just wasmvm build-go
-
   cranelift-tests:
     needs: changes-wasmvm
     if: ${{ needs.changes-wasmvm.outputs['do-run'] == 'true' }}
@@ -311,9 +303,19 @@ jobs:
         run: just wasmvm build-rust --features cranelift
       - name: Test Go FFI and x/wasm against the rebuilt library
         run: go test -count=1 -tags wasmvm_cranelift ./lib/wasmvm/... ./x/wasm/...
+      - name: Run Go FFI race and cgo checks with Cranelift
+        env:
+          GOEXPERIMENT: cgocheck2
+        run: go test -race -count=1 -tags wasmvm_cranelift ./lib/wasmvm/...
+      - name: Build Go packages with Cranelift
+        run: just wasmvm build-go
       - name: Test the Cranelift VM
         if: ${{ !cancelled() && steps.rust-toolchain.outcome == 'success' }}
         run: cargo test --locked -p cosmwasm-vm --features cranelift
+      - name: Test the Cranelift Rust FFI
+        if: ${{ !cancelled() && steps.rust-toolchain.outcome == 'success' }}
+        working-directory: lib/wasmvm/libwasmvm
+        run: cargo test --locked --features cranelift
 
   # rust-cargo-audit (job): Audits Rust dependencies for crate `wasmvm` when
   # enabled by repository vars.

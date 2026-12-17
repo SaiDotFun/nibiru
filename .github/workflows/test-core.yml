@@ -14,8 +14,30 @@ concurrency:
   cancel-in-progress: ${{ ! (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')) }}
 
 jobs:
-  unit-tests:
+  build-cranelift-test-library:
     needs: changes-nibiru-go
+    if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.95.0
+      - uses: taiki-e/install-action@just
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: lib/wasmvm/libwasmvm -> target
+          shared-key: nibiru-core-test-cranelift
+          cache-bin: "false"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: just wasmvm build-rust --features cranelift
+      - uses: actions/upload-artifact@v7
+        with:
+          name: core-test-libwasmvm-cranelift
+          path: lib/wasmvm/internal/api/libwasmvm.x86_64.so
+          if-no-files-found: error
+
+  unit-tests:
+    needs: [changes-nibiru-go, build-cranelift-test-library]
+    if: ${{ !cancelled() && needs.changes-nibiru-go.result == 'success' && needs.build-cranelift-test-library.result != 'failure' }}
     runs-on: ubuntu-latest
     steps:
       - name: skip-tests
@@ -56,6 +78,13 @@ jobs:
       - name: Check source library cache behavior
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
         run: contrib/scripts/build-wasmvm-source-test.sh
+
+      - name: Load Cranelift for Go tests
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: core-test-libwasmvm-cranelift
+          path: lib/wasmvm/internal/api
 
       - name: Run all unit tests.
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
@@ -326,7 +355,8 @@ jobs:
 
   heavy-tests:
     # Job that runs all tests and publishes code coverage reports.
-    needs: [changes-nibiru-go, build]
+    needs: [changes-nibiru-go, build, build-cranelift-test-library]
+    if: ${{ !cancelled() && needs.changes-nibiru-go.result == 'success' && needs.build.result == 'success' && needs.build-cranelift-test-library.result != 'failure' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -397,6 +427,13 @@ jobs:
 
           echo "Localnet is running in the background { pid=$pid_localnet }"
           sleep 12
+
+      - name: Load Cranelift for Go tests
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: core-test-libwasmvm-cranelift
+          path: lib/wasmvm/internal/api
 
       - name: "Run all tests."
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
