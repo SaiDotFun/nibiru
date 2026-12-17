@@ -1,6 +1,7 @@
 package wasmvm
 
 import (
+	"encoding/hex"
 	"fmt"
 	"strings"
 )
@@ -50,8 +51,12 @@ func parseBuildInfo(raw string) (BuildInfo, error) {
 	if version == "" || compiler == "" || targetStart < 1 || targetStart == len(rest)-1 {
 		return info, fmt.Errorf("invalid libwasmvm build metadata %q", metadata)
 	}
+	target, err := hex.DecodeString(rest[targetStart+1:])
+	if err != nil {
+		return info, fmt.Errorf("invalid libwasmvm target metadata: %w", err)
+	}
 	info.Compiler = compiler
 	info.CompilerVersion = rest[:targetStart]
-	info.Target = rest[targetStart+1:]
+	info.Target = string(target)
 	return info, nil
 }

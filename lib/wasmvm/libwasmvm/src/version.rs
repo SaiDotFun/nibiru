@@ -14,10 +14,10 @@ pub extern "C" fn version_str() -> *const c_char {
             // Carry build metadata in the existing ABI so older bundled libraries still link.
             let (compiler, compiler_version) =
                 cosmwasm_vm::internals::compiler_info();
+            let target = hex::encode(env!("WASMVM_TARGET"));
             CString::new(format!(
-                "{}+nibiru-wasmvm.{compiler}.{compiler_version}.{}",
+                "{}+nibiru-wasmvm.{compiler}.{compiler_version}.{target}",
                 env!("CARGO_PKG_VERSION"),
-                env!("WASMVM_TARGET"),
             ))
             .expect("version metadata contains no NULs")
         })
@@ -46,7 +46,10 @@ mod tests {
             cosmwasm_vm::internals::compiler_info();
         assert_eq!(
             metadata,
-            format!("{compiler}.{compiler_version}.{}", env!("WASMVM_TARGET"))
+            format!(
+                "{compiler}.{compiler_version}.{}",
+                hex::encode(env!("WASMVM_TARGET"))
+            )
         );
 
         let mut parts = version.split('-');
