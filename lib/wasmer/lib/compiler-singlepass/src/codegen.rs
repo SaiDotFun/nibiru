@@ -2121,7 +2121,9 @@ impl<'a, M: Machine> FuncGen<'a, M> {
             Operator::F64PromoteF32 => {
                 let (loc, canonicalize) = self.pop_value_released()?;
                 let ret = self.acquire_location(&WpType::F64)?;
-                self.value_stack.push((ret, CanonicalizeType::None));
+                // Nibiru: a converted NaN keeps the input's sign and payload,
+                // so mark the result like an arithmetic result.
+                self.value_stack.push((ret, CanonicalizeType::F64));
                 if self.config.enable_nan_canonicalization
                     && let Some(canonicalize_size) = canonicalize.to_size()
                 {
@@ -2134,7 +2136,9 @@ impl<'a, M: Machine> FuncGen<'a, M> {
             Operator::F32DemoteF64 => {
                 let (loc, canonicalize) = self.pop_value_released()?;
                 let ret = self.acquire_location(&WpType::F32)?;
-                self.value_stack.push((ret, CanonicalizeType::None));
+                // Nibiru: a converted NaN keeps the input's sign and payload,
+                // so mark the result like an arithmetic result.
+                self.value_stack.push((ret, CanonicalizeType::F32));
                 if self.config.enable_nan_canonicalization
                     && let Some(canonicalize_size) = canonicalize.to_size()
                 {
