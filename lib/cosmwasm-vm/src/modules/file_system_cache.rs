@@ -194,6 +194,17 @@ impl FileSystemCache {
                     "Error opening module file: {err}"
                 ))),
             },
+            Err(
+                DeserializeError::CorruptedBinary(_)
+                | DeserializeError::Incompatible(_)
+                | DeserializeError::InvalidByteLength { .. },
+            ) => match fs::remove_file(&file_path) {
+                Ok(()) => Ok(None),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(_) => Err(VmError::cache_err(
+                    "Error deleting invalid module from disk",
+                )),
+            },
             Err(err) => Err(VmError::cache_err(format!(
                 "Error deserializing module: {err}"
             ))),
@@ -466,6 +477,26 @@ mod tests {
         // Remove again
         let existed = cache.remove(&checksum).unwrap();
         assert!(!existed);
+    }
+
+    #[test]
+    fn file_system_cache_discard_truncated_artifact() {
+        let tmp_dir = TempDir::new().unwrap();
+        let mut cache =
+            unsafe { FileSystemCache::new(tmp_dir.path(), false).unwrap() };
+        let wasm = wat::parse_str(SOME_WAT).unwrap();
+        let checksum = Checksum::generate(&wasm);
+        let engine = make_compiling_engine(TESTING_MEMORY_LIMIT);
+        let module = compile(&engine, &wasm).unwrap();
+        cache.store(&checksum, &module).unwrap();
+        let module_path = module_file(&cache.modules_path, &checksum);
+        fs::write(&module_path, b"partial").unwrap();
+
+        assert!(cache
+            .load(&checksum, TESTING_MEMORY_LIMIT)
+            .unwrap()
+            .is_none());
+        assert!(!module_path.exists());
     }
 
     #[cfg(feature = "cranelift")]
