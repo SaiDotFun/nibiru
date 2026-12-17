@@ -6,14 +6,14 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 use wasmer::{DeserializeError, Module};
-use wasmer_types::target::Target;
+use wasmer_types::target::{Target, Triple};
 
 use crate::checksum::Checksum;
 use crate::errors::{VmError, VmResult};
 
 use crate::filesystem::mkdir_p;
 use crate::modules::current_wasmer_module_version;
-use crate::wasm_backend::make_runtime_engine;
+use crate::wasm_backend::{cranelift_target, make_runtime_engine};
 use crate::Size;
 
 use super::cached_module::engine_size_estimate;
@@ -80,6 +80,7 @@ const MODULE_SERIALIZATION_VERSION: &str = "v16";
 /// Representation of a directory that contains compiled Wasm artifacts.
 pub struct FileSystemCache {
     modules_path: PathBuf,
+    other_compiler_modules_path: PathBuf,
     /// If true, the cache uses the `*_unchecked` wasmer functions for loading modules from disk.
     unchecked_modules: bool,
 }
@@ -129,18 +130,28 @@ impl FileSystemCache {
                 .map_err(|_e| NewFileSystemCacheError::CouldntCreatePath)?;
         }
 
-        let modules_path = modules_path(
+        let version = current_wasmer_module_version();
+        let singlepass_path =
+            modules_path(&base_path, version, &Target::default(), false);
+        // Skip artifacts from before the baseline even on hosts whose detected
+        // feature set already matched it.
+        let cranelift_path = modules_path(
             &base_path,
-            current_wasmer_module_version(),
-            &cache_target(),
-        );
-        // The detected features could already match the baseline on some hosts.
-        // Skip artifacts from before the baseline was enforced even on those hosts.
-        #[cfg(feature = "cranelift")]
-        let modules_path = modules_path.join("cranelift-baseline");
+            version,
+            &cranelift_target(Triple::host()),
+            true,
+        )
+        .join("cranelift-baseline");
+        let (modules_path, other_compiler_modules_path) =
+            if cfg!(feature = "cranelift") {
+                (cranelift_path, singlepass_path)
+            } else {
+                (singlepass_path, cranelift_path)
+            };
 
         Ok(Self {
             modules_path,
+            other_compiler_modules_path,
             unchecked_modules,
         })
     }
@@ -151,14 +162,6 @@ impl FileSystemCache {
         self.unchecked_modules = unchecked;
     }
 
-    /// Returns the path to the serialized module with the given checksum.
-    fn module_file(&self, checksum: &Checksum) -> PathBuf {
-        let mut path = self.modules_path.clone();
-        path.push(checksum.to_hex());
-        path.set_extension("module");
-        path
-    }
-
     /// Loads a serialized module from the file system and returns a Module + Engine,
     /// along with a size estimation for the pair.
     pub fn load(
@@ -166,7 +169,7 @@ impl FileSystemCache {
         checksum: &Checksum,
         memory_limit: Option<Size>,
     ) -> VmResult<Option<CachedModule>> {
-        let file_path = self.module_file(checksum);
+        let file_path = module_file(&self.modules_path, checksum);
 
         let engine = make_runtime_engine(memory_limit);
         let result = if self.unchecked_modules {
@@ -207,7 +210,7 @@ impl FileSystemCache {
             VmError::cache_err("Error creating modules directory")
         })?;
 
-        let path = self.module_file(checksum);
+        let path = module_file(&self.modules_path, checksum);
         catch_unwind(|| {
             module.serialize_to_file(&path).map_err(|e| {
                 VmError::cache_err(format!("Error writing module to disk: {e}"))
@@ -218,21 +221,30 @@ impl FileSystemCache {
         Ok(module_size)
     }
 
-    /// Removes a serialized module from the file system.
+    /// Removes a serialized module from both compiler caches for this target.
     ///
     /// Returns true if the file existed and false if the file did not exist.
     pub fn remove(&mut self, checksum: &Checksum) -> VmResult<bool> {
-        let file_path = self.module_file(checksum);
-
-        if file_path.exists() {
-            fs::remove_file(file_path).map_err(|_e| {
-                VmError::cache_err("Error deleting module from disk")
-            })?;
-            Ok(true)
-        } else {
-            Ok(false)
+        let mut removed = false;
+        for path in [&self.modules_path, &self.other_compiler_modules_path] {
+            match fs::remove_file(module_file(path, checksum)) {
+                Ok(()) => removed = true,
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => {
+                    return Err(VmError::cache_err(
+                        "Error deleting module from disk",
+                    ));
+                }
+            }
         }
+        Ok(removed)
     }
+}
+
+fn module_file(modules_path: &Path, checksum: &Checksum) -> PathBuf {
+    modules_path
+        .join(checksum.to_hex())
+        .with_extension("module")
 }
 
 /// Returns the size of the module stored on disk
@@ -262,21 +274,15 @@ fn modules_path(
     base_path: &Path,
     wasmer_module_version: u32,
     target: &Target,
+    cranelift: bool,
 ) -> PathBuf {
-    let version_dir =
-        format!("{MODULE_SERIALIZATION_VERSION}-wasmer{wasmer_module_version}");
+    // Keep the existing Singlepass directory available for rollback.
+    let compiler_suffix = if cranelift { "-cranelift" } else { "" };
+    let version_dir = format!(
+        "{MODULE_SERIALIZATION_VERSION}-wasmer{wasmer_module_version}{compiler_suffix}"
+    );
     let target_dir = target_id(target);
     base_path.join(version_dir).join(target_dir)
-}
-
-fn cache_target() -> Target {
-    #[cfg(feature = "cranelift")]
-    return crate::wasm_backend::cranelift_target(
-        wasmer_types::target::Triple::host(),
-    );
-
-    #[cfg(not(feature = "cranelift"))]
-    Target::default()
 }
 
 #[cfg(test)]
@@ -313,10 +319,15 @@ mod tests {
         let wasm = wat::parse_str(SOME_WAT).unwrap();
         let checksum = Checksum::generate(&wasm);
 
-        // A previous runtime's compiled artifact must never be deserialized.
+        // A previous runtime's or a different compiler's artifact must be skipped.
+        let old_version = if cfg!(feature = "cranelift") {
+            "v16-wasmer24"
+        } else {
+            "v15-wasmer24"
+        };
         let old_dir = tmp_dir
             .path()
-            .join("v15-wasmer24")
+            .join(old_version)
             .join(target_id(&Target::default()));
         fs::create_dir_all(&old_dir).unwrap();
         fs::write(
@@ -377,8 +388,13 @@ mod tests {
         let module = compile(&engine, &wasm).unwrap();
         cache.store(&checksum, &module).unwrap();
 
+        let version = if cfg!(feature = "cranelift") {
+            "v16-wasmer24-cranelift"
+        } else {
+            "v16-wasmer24"
+        };
         let mut globber = glob::glob(&format!(
-            "{}/v16-wasmer24/**/{}.module",
+            "{}/{version}/**/{}.module",
             tmp_dir.path().to_string_lossy(),
             checksum
         ))
@@ -408,6 +424,25 @@ mod tests {
             .unwrap()
             .is_some());
 
+        // Seed the inactive compiler's directory at its expected path so the
+        // test exercises removal across compiler builds and target keys.
+        let other_path = if cfg!(feature = "cranelift") {
+            tmp_dir
+                .path()
+                .join("v16-wasmer24")
+                .join(target_id(&Target::default()))
+        } else {
+            tmp_dir
+                .path()
+                .join("v16-wasmer24-cranelift")
+                .join(target_id(&cranelift_target(Triple::host())))
+                .join("cranelift-baseline")
+        };
+        let other_module = module_file(&other_path, &checksum);
+        fs::create_dir_all(&other_path).unwrap();
+        fs::copy(module_file(&cache.modules_path, &checksum), &other_module)
+            .unwrap();
+
         // Remove module
         let existed = cache.remove(&checksum).unwrap();
         assert!(existed);
@@ -417,6 +452,7 @@ mod tests {
             .load(&checksum, TESTING_MEMORY_LIMIT)
             .unwrap()
             .is_none());
+        assert!(!other_module.exists());
 
         // Remove again
         let existed = cache.remove(&checksum).unwrap();
@@ -427,11 +463,12 @@ mod tests {
     #[test]
     fn cranelift_ignores_pre_baseline_artifact_at_same_target() {
         let tmp_dir = TempDir::new().unwrap();
-        let target = cache_target();
+        let target = cranelift_target(Triple::host());
         let old_path = modules_path(
             tmp_dir.path(),
             current_wasmer_module_version(),
             &target,
+            true,
         );
         fs::create_dir_all(&old_path).unwrap();
         let wasm = wat::parse_str(SOME_WAT).unwrap();
@@ -485,14 +522,16 @@ mod tests {
             binary_format: target_lexicon::BinaryFormat::Coff,
         };
         let target = Target::new(triple, wasmer::sys::CpuFeature::POPCNT.into());
-        let p = modules_path(&base, 17, &target);
+        let p = modules_path(&base, 17, &target, cfg!(feature = "cranelift"));
+        let version = if cfg!(feature = "cranelift") {
+            "v16-wasmer17-cranelift"
+        } else {
+            "v16-wasmer17"
+        };
         assert_eq!(
-            p.as_os_str(),
-            if cfg!(windows) {
-                "modules\\v16-wasmer17\\x86_64-nintendo-fuchsia-gnu-coff-305F9BA3"
-            } else {
-                "modules/v16-wasmer17/x86_64-nintendo-fuchsia-gnu-coff-305F9BA3"
-            }
+            p,
+            base.join(version)
+                .join("x86_64-nintendo-fuchsia-gnu-coff-305F9BA3")
         );
     }
 }
