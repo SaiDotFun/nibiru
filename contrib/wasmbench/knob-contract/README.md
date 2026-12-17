@@ -70,9 +70,9 @@ The feature flag `key-only` changes range steps from `db_next` to
 `db_next_key`. Both variants consume the same keys. The `db_has` estimate
 compares successful existence checks on full-sized values with reads of
 1-byte values at the same key count. This measures a proxy for avoiding
-value transfer on a hit. The batch-eight estimate subtracts the zero-step
-range cost, divides by the number of steps, and multiplies by the number of
-callbacks batch-eight would eliminate. Treat this as an ideal ceiling for
+value transfer on a hit. The batch-eight estimate subtracts the median zero-step
+range cost from the median scan cost, divides by the number of steps, and
+multiplies by the number of callbacks batch-eight would eliminate. Treat this as an ideal ceiling for
 the estimate. A batch must still advance the iterator and deliver its data.
 
 ```sh
