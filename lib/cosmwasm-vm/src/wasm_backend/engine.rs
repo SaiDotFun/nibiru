@@ -188,6 +188,15 @@ mod tests {
                 end i32.const 12 return
                 end i32.const 13))"#
         );
+        if cfg!(all(target_arch = "aarch64", not(feature = "cranelift"))) {
+            // Singlepass on ARM64 rejects a table this large at compile
+            // time, so no branch can be taken.
+            let engine = make_compiling_engine(Some(Size::mebi(16)));
+            let wasm = wat::parse_str(&wat).unwrap();
+            let err = wasmer::Module::new(&engine, wasm).unwrap_err();
+            assert!(err.to_string().contains("ImpossibleRelocation"));
+            return;
+        }
         let (mut store, instance) = instantiate(&wat);
         let pick = instance
             .exports
