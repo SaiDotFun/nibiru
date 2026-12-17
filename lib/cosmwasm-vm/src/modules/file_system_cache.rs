@@ -80,7 +80,7 @@ const MODULE_SERIALIZATION_VERSION: &str = "v16";
 /// Representation of a directory that contains compiled Wasm artifacts.
 pub struct FileSystemCache {
     modules_path: PathBuf,
-    other_compiler_modules_path: PathBuf,
+    compiler_paths: [PathBuf; 2],
     /// If true, the cache uses the `*_unchecked` wasmer functions for loading modules from disk.
     unchecked_modules: bool,
 }
@@ -131,13 +131,12 @@ impl FileSystemCache {
         }
 
         let version = current_wasmer_module_version();
-        let target = Target::default();
         let cranelift = cfg!(feature = "cranelift");
+        let compiler_paths = [cranelift, !cranelift]
+            .map(|compiler| compiler_path(&base_path, version, compiler));
         Ok(Self {
-            modules_path: modules_path(&base_path, version, &target, cranelift),
-            other_compiler_modules_path: modules_path(
-                &base_path, version, &target, !cranelift,
-            ),
+            modules_path: compiler_paths[0].join(target_id(&Target::default())),
+            compiler_paths,
             unchecked_modules,
         })
     }
@@ -207,19 +206,39 @@ impl FileSystemCache {
         Ok(module_size)
     }
 
-    /// Removes a serialized module from both compiler caches for this target.
+    /// Removes a serialized module across both compiler caches and all targets.
     ///
     /// Returns true if the file existed and false if the file did not exist.
     pub fn remove(&mut self, checksum: &Checksum) -> VmResult<bool> {
         let mut removed = false;
-        for path in [&self.modules_path, &self.other_compiler_modules_path] {
-            match fs::remove_file(module_file(path, checksum)) {
-                Ok(()) => removed = true,
-                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        for path in &self.compiler_paths {
+            let targets = match fs::read_dir(path) {
+                Ok(targets) => targets,
+                Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
                 Err(_) => {
                     return Err(VmError::cache_err(
-                        "Error deleting module from disk",
+                        "Error reading compiler cache directory",
                     ));
+                }
+            };
+            for entry in targets {
+                let entry = entry.map_err(|_| {
+                    VmError::cache_err("Error reading cache target")
+                })?;
+                let kind = entry.file_type().map_err(|_| {
+                    VmError::cache_err("Error reading cache target")
+                })?;
+                if !kind.is_dir() {
+                    continue;
+                }
+                match fs::remove_file(module_file(&entry.path(), checksum)) {
+                    Ok(()) => removed = true,
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                    Err(_) => {
+                        return Err(VmError::cache_err(
+                            "Error deleting module from disk",
+                        ))
+                    }
                 }
             }
         }
@@ -256,10 +275,9 @@ fn target_id(target: &Target) -> String {
 }
 
 /// The path to the latest version of the modules.
-fn modules_path(
+fn compiler_path(
     base_path: &Path,
     wasmer_module_version: u32,
-    target: &Target,
     cranelift: bool,
 ) -> PathBuf {
     // Keep the existing Singlepass directory available for rollback.
@@ -267,8 +285,7 @@ fn modules_path(
     let version_dir = format!(
         "{MODULE_SERIALIZATION_VERSION}-wasmer{wasmer_module_version}{compiler_suffix}"
     );
-    let target_dir = target_id(target);
-    base_path.join(version_dir).join(target_dir)
+    base_path.join(version_dir)
 }
 
 #[cfg(test)]
@@ -410,11 +427,19 @@ mod tests {
             .unwrap()
             .is_some());
 
-        let other_module =
-            module_file(&cache.other_compiler_modules_path, &checksum);
-        fs::create_dir_all(&cache.other_compiler_modules_path).unwrap();
-        fs::copy(module_file(&cache.modules_path, &checksum), &other_module)
+        let other_paths = [
+            cache.compiler_paths[0].join("other-target"),
+            cache.compiler_paths[1].join(target_id(&Target::default())),
+            cache.compiler_paths[1].join("other-target"),
+        ];
+        for path in &other_paths {
+            fs::create_dir_all(path).unwrap();
+            fs::copy(
+                module_file(&cache.modules_path, &checksum),
+                module_file(path, &checksum),
+            )
             .unwrap();
+        }
 
         // Remove module
         let existed = cache.remove(&checksum).unwrap();
@@ -425,7 +450,9 @@ mod tests {
             .load(&checksum, TESTING_MEMORY_LIMIT)
             .unwrap()
             .is_none());
-        assert!(!other_module.exists());
+        for path in &other_paths {
+            assert!(!module_file(path, &checksum).exists());
+        }
 
         // Remove again
         let existed = cache.remove(&checksum).unwrap();
@@ -469,7 +496,8 @@ mod tests {
             binary_format: target_lexicon::BinaryFormat::Coff,
         };
         let target = Target::new(triple, wasmer::sys::CpuFeature::POPCNT.into());
-        let p = modules_path(&base, 17, &target, cfg!(feature = "cranelift"));
+        let p = compiler_path(&base, 17, cfg!(feature = "cranelift"))
+            .join(target_id(&target));
         let version = if cfg!(feature = "cranelift") {
             "v16-wasmer17-cranelift"
         } else {
