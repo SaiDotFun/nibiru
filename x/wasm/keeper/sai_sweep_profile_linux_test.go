@@ -36,6 +36,7 @@ func TestSaiSweepProfile(t *testing.T) {
 
 	var expected saiSweepHashes
 	for i := -5; i < n; i++ {
+		jitStart := p.jitOffset(t)
 		sample := newSaiSweepSample(t, artifacts, workload, sweepPebble)
 		var hashes saiSweepHashes
 		if i < 0 {
@@ -46,6 +47,9 @@ func TestSaiSweepProfile(t *testing.T) {
 					p.allocSnapshot(t, "before")
 				}
 				elapsed := p.sample(t, i, run)
+				if p.jit != "" {
+					fmt.Printf("WBB_JIT %d %d %d\n", i, jitStart, p.jitOffset(t))
+				}
 				if i == 0 {
 					p.allocSnapshot(t, "after")
 				}
@@ -66,18 +70,22 @@ type sweepProfile struct {
 	control *os.File
 	ack     *bufio.Reader
 	alloc   string
+	jit     string
 }
 
-// newSweepProfile is called after fixture setup. Capture allocation profiles
-// in a separate process from timing so forced collections stay out of that arm.
+// Capture allocation profiles in their own process so forced collections
+// stay outside perf and GC timing runs.
 func newSweepProfile(t *testing.T) *sweepProfile {
 	controlPath := os.Getenv("WBB_PROFILE_CONTROL")
 	ackPath := os.Getenv("WBB_PROFILE_ACK")
 	allocPath := os.Getenv("WBB_PROFILE_ALLOC")
-	if controlPath == "" && ackPath == "" && allocPath == "" && os.Getenv("WBB_PROFILE_METRICS") == "" {
+	metrics := os.Getenv("WBB_PROFILE_METRICS")
+	if controlPath == "" && ackPath == "" && allocPath == "" && metrics == "" {
 		return nil
 	}
-	p := &sweepProfile{alloc: allocPath}
+	p := &sweepProfile{alloc: allocPath, jit: os.Getenv("WBB_JIT_RANGES")}
+	require.False(t, allocPath != "" && (controlPath != "" || metrics != ""),
+		"allocation profiling requires its own process")
 	require.Equal(t, controlPath != "", ackPath != "", "provide both perf control paths")
 	if controlPath != "" {
 		control, err := os.OpenFile(controlPath, os.O_WRONLY, 0)
@@ -103,6 +111,16 @@ func newSweepProfile(t *testing.T) *sweepProfile {
 		}
 	}
 	return p
+}
+
+func (p *sweepProfile) jitOffset(t *testing.T) int64 {
+	t.Helper()
+	if p.jit == "" {
+		return 0
+	}
+	info, err := os.Stat(p.jit)
+	require.NoError(t, err)
+	return info.Size()
 }
 
 func (p *sweepProfile) enable(t *testing.T, enabled bool) {
@@ -152,8 +170,8 @@ func (p *sweepProfile) sample(t *testing.T, i int, run func()) time.Duration {
 		fmt.Printf("WBB_PROFILE start %d %d %d\nWBB_PROFILE stop %d %d %d\n",
 			start.Nano(), pid, tid, stop.Nano(), pid, tid)
 	}
-	fmt.Printf("WBB_SWEEP sample=%d wall_ns=%d caller_cpu_ns=%d offcpu_ns=%d alloc_bytes=%d\n",
-		i, elapsed, user+system, max(0, elapsed-user-system), memAfter.TotalAlloc-memBefore.TotalAlloc)
+	fmt.Printf("WBB_SWEEP sample=%d wall_ns=%d caller_user_ns=%d caller_system_ns=%d offcpu_ns=%d alloc_bytes=%d\n",
+		i, elapsed, user, system, max(0, elapsed-user-system), memAfter.TotalAlloc-memBefore.TotalAlloc)
 	return time.Duration(elapsed)
 }
 
