@@ -257,8 +257,15 @@ fn modules_path(
     wasmer_module_version: u32,
     target: &Target,
 ) -> PathBuf {
-    let version_dir =
-        format!("{MODULE_SERIALIZATION_VERSION}-wasmer{wasmer_module_version}");
+    // Keep the existing Singlepass directory available for rollback.
+    let compiler_suffix = if cfg!(feature = "cranelift") {
+        "-cranelift"
+    } else {
+        ""
+    };
+    let version_dir = format!(
+        "{MODULE_SERIALIZATION_VERSION}-wasmer{wasmer_module_version}{compiler_suffix}"
+    );
     let target_dir = target_id(target);
     base_path.join(version_dir).join(target_dir)
 }
@@ -297,10 +304,15 @@ mod tests {
         let wasm = wat::parse_str(SOME_WAT).unwrap();
         let checksum = Checksum::generate(&wasm);
 
-        // A previous runtime's compiled artifact must never be deserialized.
+        // A previous runtime's or a different compiler's artifact must be skipped.
+        let old_version = if cfg!(feature = "cranelift") {
+            "v16-wasmer24"
+        } else {
+            "v15-wasmer24"
+        };
         let old_dir = tmp_dir
             .path()
-            .join("v15-wasmer24")
+            .join(old_version)
             .join(target_id(&Target::default()));
         fs::create_dir_all(&old_dir).unwrap();
         fs::write(
@@ -361,8 +373,13 @@ mod tests {
         let module = compile(&engine, &wasm).unwrap();
         cache.store(&checksum, &module).unwrap();
 
+        let version = if cfg!(feature = "cranelift") {
+            "v16-wasmer24-cranelift"
+        } else {
+            "v16-wasmer24"
+        };
         let mut globber = glob::glob(&format!(
-            "{}/v16-wasmer24/**/{}.module",
+            "{}/{version}/**/{}.module",
             tmp_dir.path().to_string_lossy(),
             checksum
         ))
@@ -445,13 +462,15 @@ mod tests {
         };
         let target = Target::new(triple, wasmer::sys::CpuFeature::POPCNT.into());
         let p = modules_path(&base, 17, &target);
+        let version = if cfg!(feature = "cranelift") {
+            "v16-wasmer17-cranelift"
+        } else {
+            "v16-wasmer17"
+        };
         assert_eq!(
-            p.as_os_str(),
-            if cfg!(windows) {
-                "modules\\v16-wasmer17\\x86_64-nintendo-fuchsia-gnu-coff-305F9BA3"
-            } else {
-                "modules/v16-wasmer17/x86_64-nintendo-fuchsia-gnu-coff-305F9BA3"
-            }
+            p,
+            base.join(version)
+                .join("x86_64-nintendo-fuchsia-gnu-coff-305F9BA3")
         );
     }
 }
