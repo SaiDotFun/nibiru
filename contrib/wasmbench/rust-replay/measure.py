@@ -72,20 +72,23 @@ def verify_library(actual, library):
     return actual
 
 
-def collect(go_command, rust_command, go_env, libraries, gate, sequence):
+def collect(go_command, rust_command, go_env, libraries, worker_dirs, gate, sequence):
     arms = ["go", "fair", "go-shipped", "bare"]
     measurements = {arm: [] for arm in arms}
     mapped = {}
     with contextlib.ExitStack() as stack:
-        def start(command, env):
+        def start(command, env, cwd):
             return stack.enter_context(subprocess.Popen(
                 command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env,
+                cwd=cwd,
             ))
 
         go_workers = {arm: start(go_command, go_env | {
             "WASM_REPLAY_STREAM": "1", "LD_LIBRARY_PATH": str(lib.parent),
-        }) for arm, lib in libraries.items()}
-        rust = start(rust_command + ["--stream"], os.environ | {"GOMAXPROCS": "4"})
+            "TMPDIR": str(worker_dirs[arm] / "tmp"),
+        }, worker_dirs[arm]) for arm, lib in libraries.items()}
+        rust = start(rust_command + ["--stream"], os.environ | {"GOMAXPROCS": "4"},
+                     worker_dirs["rust"])
         try:
             for arm, process in go_workers.items():
                 actual = json.loads(read_line(process, "REPLAY_READY "))
@@ -165,28 +168,29 @@ def main():
         parser.error("run E5 on Homebox")
 
     args.work_dir = args.work_dir.resolve()
-    args.work_dir.mkdir(parents=True, exist_ok=True)
-    tmp_dir = args.work_dir / "tmp"
-    tmp_dir.mkdir(exist_ok=True)
+    worker_dirs = {arm: args.work_dir / arm for arm in ("gate", "go", "go-shipped", "rust")}
+    for worker in worker_dirs.values():
+        (worker / "tmp").mkdir(parents=True, exist_ok=True)
     trace_dir = args.work_dir / "trace"
     trace = trace_dir / "trace.jsonl"
     rust_sha = file_sha256(args.rust_replay)
-    libraries = {"go": args.matched_lib, "go-shipped": args.shipped_lib}
+    libraries = {"go": args.matched_lib.resolve(), "go-shipped": args.shipped_lib.resolve()}
     if file_sha256(args.matched_lib) == file_sha256(args.shipped_lib):
         parser.error("matched and shipped libraries must be distinct")
-    go_env = os.environ | {"GOMAXPROCS": "4", "SAI_SWEEP_ARTIFACTS": str(args.artifacts),
+    go_env = os.environ | {"GOMAXPROCS": "4", "SAI_SWEEP_ARTIFACTS": str(args.artifacts.resolve()),
                            "WASM_REPLAY_W1": str(trace_dir), "WASM_REPLAY_STREAM": "0",
-                           "TMPDIR": str(tmp_dir)}
+                           "TMPDIR": str(worker_dirs["gate"] / "tmp")}
     go_test = [str(args.binary.resolve()), "-test.run", "^TestWasmReplayW1$",
                "-test.count=1", "-test.timeout=30m", "-test.v"]
     rust_replay = [str(args.rust_replay.resolve()), str(trace), str(trace_dir / "wasm"),
-                   str(args.work_dir / f"cache-{rust_sha[:16]}")]
+                   str(worker_dirs["rust"] / f"cache-{rust_sha[:16]}")]
 
     with Path("/tmp/boundary-bench-timing.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         checked = subprocess.run(
             ["taskset", "-c", "8-15", *go_test], stdout=subprocess.PIPE,
-            text=True, env=go_env | {"LD_LIBRARY_PATH": str(args.matched_lib.resolve().parent)},
+            text=True, env=go_env | {"LD_LIBRARY_PATH": str(libraries["go"].parent)},
+            cwd=worker_dirs["gate"],
         )
         (args.work_dir / "go-gate.log").write_text(checked.stdout)
         checked.check_returncode()
@@ -195,7 +199,8 @@ def main():
         verify_library(gate["lib_sha256"], args.matched_lib)
         sequence = trace_sequence(trace, gate)
         parity = subprocess.run(
-            ["taskset", "-c", "8-15", *rust_replay], check=True, stdout=subprocess.PIPE, text=True
+            ["taskset", "-c", "8-15", *rust_replay], check=True, stdout=subprocess.PIPE, text=True,
+            cwd=worker_dirs["rust"],
         )
         (args.work_dir / "rust-gate.log").write_text(parity.stdout)
         quiet = wait_for_quiet(Path("/proc/loadavg"), 600)
@@ -206,7 +211,7 @@ def main():
         pinned = ["taskset", "-c", "0,2,4,6"]
         runs, mapped = collect(
             pinned + go_test, pinned + rust_replay, go_env,
-            {arm: lib.resolve() for arm, lib in libraries.items()}, gate, sequence,
+            libraries, worker_dirs, gate, sequence,
         )
         end_load = os.getloadavg()[0]
         governor = Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor").read_text().strip()
