@@ -9,14 +9,19 @@ on:
       - main
     tags:
       - "lib/cosmoguard/v*.*.*"
+    paths:
+      - "lib/cosmoguard/**"
+      - ".github/workflows/cosmoguard.yml"
   pull_request:
+    paths:
+      - "lib/cosmoguard/**"
+      - ".github/workflows/cosmoguard.yml"
   schedule:
     - cron: "20 5 * * *" # Daily: long storage tests and new advisories.
   workflow_dispatch:
 
 permissions:
   contents: read
-  pull-requests: read
 
 concurrency:
   group: cosmoguard-${{ github.event_name }}-${{ github.ref }}
@@ -27,39 +32,6 @@ defaults:
     working-directory: lib/cosmoguard
 
 jobs:
-  changes:
-    if: github.event_name != 'schedule' || github.repository == 'SaiDotFun/nibiru'
-    runs-on: ubuntu-latest
-    outputs:
-      run: ${{ steps.decide.outputs.run }}
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Check for CosmoGuard changes
-        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
-        id: filter
-        uses: dorny/paths-filter@v4
-        with:
-          # Main uses the complete pushed range; PRs compare with their base.
-          base: ${{ github.event_name == 'push' && github.event.before || github.base_ref }}
-          filters: |
-            cosmoguard:
-              - "lib/cosmoguard/**"
-              - ".github/workflows/cosmoguard.yml"
-
-      # Tags, the daily run, and manual runs always do the work.
-      - name: Decide
-        id: decide
-        working-directory: .
-        env:
-          CHANGED: ${{ steps.filter.outputs.cosmoguard }}
-        run: |
-          if [[ "$GITHUB_EVENT_NAME" == "pull_request" || "$GITHUB_REF" == "refs/heads/main" && "$GITHUB_EVENT_NAME" == "push" ]]; then
-            echo "run=${CHANGED:-false}" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          fi
-
   release-tag:
     name: validate image publish ref
     if: github.event_name == 'push' && !github.event.deleted
@@ -100,8 +72,7 @@ jobs:
 
   test:
     name: go test (race + cover)
-    needs: changes
-    if: needs.changes.outputs.run == 'true'
+    if: github.event_name != 'schedule' || github.repository == 'SaiDotFun/nibiru'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -124,8 +95,7 @@ jobs:
 
   fuzz:
     name: short fuzz pass
-    needs: changes
-    if: needs.changes.outputs.run == 'true'
+    if: github.event_name != 'schedule' || github.repository == 'SaiDotFun/nibiru'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -143,8 +113,7 @@ jobs:
 
   govulncheck:
     name: govulncheck
-    needs: changes
-    if: needs.changes.outputs.run == 'true'
+    if: github.event_name != 'schedule' || github.repository == 'SaiDotFun/nibiru'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -163,8 +132,10 @@ jobs:
   # release tags, and on manual runs, not on every PR.
   bounded-l2:
     name: bounded l2 (${{ matrix.runner }})
-    needs: changes
-    if: needs.changes.outputs.run == 'true' && github.event_name != 'pull_request' && github.ref != 'refs/heads/main'
+    if: |
+      (github.event_name == 'schedule' && github.repository == 'SaiDotFun/nibiru') ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && !github.event.deleted && startsWith(github.ref, 'refs/tags/lib/cosmoguard/v'))
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     strategy:
@@ -186,8 +157,8 @@ jobs:
   # X.Y.Z and `latest`. PRs build nothing.
   build:
     name: image (${{ matrix.build.platform }})
-    needs: [changes, release-tag, test, fuzz, govulncheck]
-    if: needs.changes.outputs.run == 'true' && needs.release-tag.outputs.publish == 'true'
+    needs: [release-tag, test, fuzz, govulncheck]
+    if: needs.release-tag.outputs.publish == 'true'
     permissions:
       contents: read
       packages: write
