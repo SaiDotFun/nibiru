@@ -3,7 +3,6 @@
 package keeper_test
 
 import (
-	"crypto/sha256"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -22,20 +21,12 @@ import (
 )
 
 func TestWasmCompilerCold(t *testing.T) {
-	dir := os.Getenv("SAI_SWEEP_ARTIFACTS")
-	if dir == "" {
-		t.Skip("set SAI_SWEEP_ARTIFACTS")
-	}
-	dir, err := filepath.Abs(dir)
-	require.NoError(t, err)
+	artifacts := loadSweepArtifacts(t, saiSweepArtifactDir(t))
 	t.Chdir(t.TempDir())
 
-	names := []string{"vault_token_minter", "oracle", "perp", "vault", "sai_pulse"}
 	probe := &compilerProbe{t: t, artifacts: make(map[string]string), uploads: make(map[string]time.Duration)}
-	for _, name := range names {
-		code, err := os.ReadFile(filepath.Join(dir, name+".wasm"))
-		require.NoError(t, err)
-		probe.artifacts[fmt.Sprintf("%x", sha256.Sum256(code))] = name
+	for name, artifact := range artifacts {
+		probe.artifacts[artifact.sha256] = name
 	}
 	oldDecorator := app.WasmEngineDecorator
 	t.Cleanup(func() { app.WasmEngineDecorator = oldDecorator })
@@ -44,12 +35,9 @@ func TestWasmCompilerCold(t *testing.T) {
 		return probe
 	}
 
-	oldMaxSize := wasmtypes.MaxWasmSize
-	t.Cleanup(func() { wasmtypes.MaxWasmSize = oldMaxSize })
-	wasmtypes.MaxWasmSize = 3 * 1024 * 1024
 	chain, ctx := testapp.NewNibiruTestAppAndContext()
 	owner := sdk.MustAccAddressFromBech32(testutil.ADDR_SUDO_ROOT)
-	deploySweepContracts(t, chain, ctx, owner, dir)
+	deploySweepContracts(t, chain, ctx, owner, artifacts, saiSweepWorkloads[0].markets, false)
 	require.Empty(t, probe.artifacts, "all five contracts must reach the cold instantiate path")
 }
 
