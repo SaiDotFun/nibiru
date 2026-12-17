@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 from statistics import median
 import subprocess
 import sys
@@ -20,6 +21,12 @@ import time
 HASHES = re.compile(r"store=pebble events=(\w{64}) perp=(\w{64}) vault=(\w{64}) trader=(\w{64})")
 SWEEP = re.compile(r"^WBB_SWEEP sample=(\d+) wall_ns=(\d+) caller_user_ns=(\d+) "
                    r"caller_system_ns=(\d+) offcpu_ns=(\d+) alloc_bytes=(\d+)$", re.M)
+ARTIFACT = re.compile(r"^\s+\S+\.go:\d+: artifact ([\w]+\.wasm) bytes=\d+ sha256=([0-9a-f]{64})$", re.M)
+ARTIFACT_NAMES = ("oracle.wasm", "perp.wasm", "sai_pulse.wasm", "vault.wasm", "vault_token_minter.wasm")
+JIT_COVERAGE = {
+    "exported": ["contract_function_bodies", "function_call_trampolines", "dynamic_import_trampolines"],
+    "excluded": ["singlepass_static_import_trampolines_in_executable_custom_sections"],
+}
 TIMES = ("wall_ms", "caller_user_ms", "caller_system_ms", "caller_offcpu_ms")
 PROFILE_GATES = ("WBB_PROFILE_CONTROL", "WBB_PROFILE_ACK", "WBB_PROFILE_ALLOC",
                  "WBB_PROFILE_METRICS", "WBB_JIT_RANGES")
@@ -48,7 +55,44 @@ def observations(log, n):
     rows = [tuple(map(int, row)) for row in SWEEP.findall(text)]
     if not hashes or "\nPASS\n" not in text or [row[0] for row in rows] != list(range(n)):
         raise ValueError(f"incomplete benchmark log {log}")
-    return dict(zip(("events", "perp", "vault", "trader"), hashes.groups())), rows
+    entries = ARTIFACT.findall(text)
+    artifacts = dict(entries)
+    if len(entries) != len(ARTIFACT_NAMES) or artifacts.keys() != set(ARTIFACT_NAMES):
+        raise ValueError(f"missing or duplicate Wasm artifact digests in {log}")
+    return dict(zip(("events", "perp", "vault", "trader"), hashes.groups())), rows, artifacts
+
+
+def pin_inputs(args, root):
+    inputs = root / "inputs"
+    inputs.mkdir()
+    keeper = inputs / args.keeper.name
+    shutil.copyfile(args.keeper, keeper)
+    keeper.chmod(0o555)
+    artifacts = inputs / "wasm"
+    artifacts.mkdir()
+    for name in ARTIFACT_NAMES:
+        path = artifacts / name
+        shutil.copyfile(args.artifacts / name, path)
+        path.chmod(0o444)
+    args.keeper = keeper
+    args.artifacts = artifacts
+    args.keeper_sha256 = sha(keeper)
+    args.artifact_sha256 = {name: sha(artifacts / name) for name in ARTIFACT_NAMES}
+
+
+def replay_command(root, out, settings, command, library, *, sampled, allocation):
+    unset = [flag for gate in PROFILE_GATES if gate not in settings for flag in ("-u", gate)]
+    argv = ["flock", TIMING_LOCK, "env", *unset, *(f"{key}={value}" for key, value in settings.items()), *command]
+    words = [shlex.quote(word) for word in argv]
+    if sampled:
+        words[argv.index("--library") + 1] = shlex.quote(str(out / library.name))
+        words[argv.index("--output") + 1] = '"${wbb_replay}/profile"'
+    if allocation:
+        words[argv.index(f"WBB_PROFILE_ALLOC={settings['WBB_PROFILE_ALLOC']}")] = '"WBB_PROFILE_ALLOC=${wbb_replay}/allocs"'
+    template = shlex.quote(str(root / f"{out.name}-replay-XXXXXX"))
+    log = "summary.json" if sampled else "sweep.log"
+    return (f'wbb_replay=$(mktemp -d -- {template}) && printf "%s\\n" "$wbb_replay" && '
+            + " ".join(words) + f' > "${{wbb_replay}}/{log}"')
 
 
 def gc_pair(default, off):
@@ -82,15 +126,17 @@ def run(args, root, name, n, library, *, sampled=False, jit=False, gc="100", all
             settings["WBB_PROFILE_METRICS"] = "1"
     command.extend(test)
     env = {key: value for key, value in os.environ.items() if key not in PROFILE_GATES} | settings
-    unset = [flag for gate in PROFILE_GATES for flag in ("-u", gate) if gate not in settings]
-    replay = ["flock", TIMING_LOCK, "env", *unset,
-              *(f"{key}={value}" for key, value in settings.items()), *command]
     meta = {"load1": load1(), "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "command": shlex.join(replay)}
+            "command": replay_command(root, out, settings, command, library,
+                                       sampled=sampled, allocation=allocation),
+            "keeper_sha256": args.keeper_sha256}
     print(f"{name} -> {out}", file=sys.stderr, flush=True)
     with (root / f"{name}.json" if sampled else log).open("w") as stream:
         subprocess.run(command, env=env, stdout=stream, check=True)
-    hashes, rows = observations(log, n)
+    hashes, rows, artifacts = observations(log, n)
+    if artifacts != args.artifact_sha256:
+        raise ValueError(f"benchmark loaded different Wasm artifacts in {log}")
+    meta["artifacts"] = artifacts
     if allocation:
         with (out / "callback-allocs.top.txt").open("w") as stream:
             subprocess.run(["go", "tool", "pprof", "-top", "-sample_index=alloc_space", "-base",
@@ -102,8 +148,6 @@ def run(args, root, name, n, library, *, sampled=False, jit=False, gc="100", all
 
 def experiment(args, root, gate_load):
     governor = Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor").read_text().strip()
-    artifacts = {name: sha(args.artifacts / name) for name in
-                 ("oracle.wasm", "perp.wasm", "sai_pulse.wasm", "vault.wasm", "vault_token_minter.wasm")}
     records = []
     expected = None
 
@@ -120,7 +164,7 @@ def experiment(args, root, gate_load):
         records.append(dict(
             schema="wbb/v1", experiment="e3", lane="l3", workload="w1", variant=variant,
             metric=metric, unit=unit, n=len(data), min=min(data), median=median(data), max=max(data),
-            samples=data, machine="homebox", arch="x86_64", governor=governor, artifacts=artifacts,
+            samples=data, machine="homebox", arch="x86_64", governor=governor,
             lib_sha256=library, hashes=expected, commits={"nibiru": args.nibiru, "sai_perps": args.sai_perps},
             provisional=gate_load >= 2 or meta["load1"] >= 2, gate_load1=gate_load, **meta, **extra,
         ))
@@ -139,11 +183,12 @@ def experiment(args, root, gate_load):
             raise ValueError("range build did not resolve any sampled contract code")
         for bucket, pooled in profile["shares"].items():
             data = [row.get(bucket, 0) / row["samples"] for row in counts]
-            bound = {"b1": "lower", "b1_upper": "upper"}.get(bucket)
+            bound = {"b1": "lower", "b1_upper": "upper", "b2": "lower", "b2_upper": "upper"}.get(bucket)
             emit(variant, f"share_{bucket}", "fraction", data, meta, library,
                  pooled=pooled, denominator="caller_user_mode_samples",
                  sample_counts=[row["samples"] for row in counts],
                  b1_address_source="live_wasmer_ranges" if jit else "shipped_without_ranges",
+                 **({"jit_range_coverage": JIT_COVERAGE} if jit else {}),
                  **({"bound": bound} if bound else {}))
         for i, metric in enumerate(TIMES, start=1):
             emit(variant, metric, "ms", [row[i] / 1e6 for row in timings], meta, library)
@@ -193,6 +238,7 @@ def main():
             parser.error(f"missing prebuilt input {file}")
     args.raw_dir.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="e3-", dir=args.raw_dir))
+    pin_inputs(args, root)
     with Path(TIMING_LOCK).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         load = wait_for_quiet()
