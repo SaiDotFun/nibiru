@@ -310,7 +310,7 @@ jobs:
       - name: Build the Cranelift shared library
         run: just wasmvm build-rust --features cranelift
       - name: Test Go FFI and x/wasm against the rebuilt library
-        run: go test -count=1 ./lib/wasmvm/... ./x/wasm/...
+        run: go test -count=1 -tags wasmvm_cranelift ./lib/wasmvm/... ./x/wasm/...
       - name: Test the Cranelift VM
         if: ${{ !cancelled() && steps.rust-toolchain.outcome == 'success' }}
         run: cargo test --locked -p cosmwasm-vm --features cranelift
