@@ -102,6 +102,11 @@ func TestMintContractCutoverAtDailyBoundary(t *testing.T) {
 
 	addr, active := cutover.InflationKeeper.ContractAddr(cutoverCtx)
 	require.True(t, active)
+	require.True(t, cutover.WasmKeeper.IsPinnedCode(cutoverCtx, cutover.WasmKeeper.GetContractInfo(cutoverCtx, addr).CodeID))
+	// The direct smart query reads bank state. Fixed gRPC queries pass a snapshot.
+	supply, err := cutover.WasmKeeper.QuerySmart(cutoverCtx, addr, []byte(`{"circulating_supply":{}}`))
+	require.NoError(t, err)
+	require.JSONEq(t, `"`+cutover.BankKeeper.GetSupply(cutoverCtx, appconst.DENOM_UNIBI).Amount.String()+`.000000000000000000"`, string(supply))
 	snapshot, err := cutover.InflationKeeper.ContractState(cutoverCtx)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, snapshot.Period)
@@ -114,7 +119,7 @@ func TestMintContractCutoverAtDailyBoundary(t *testing.T) {
 	events := cutoverEvents.Events[:0]
 	for _, event := range cutoverEvents.Events {
 		switch event.Type {
-		case wasmtypes.EventTypeStoreCode, wasmtypes.EventTypeInstantiate:
+		case wasmtypes.EventTypeStoreCode, wasmtypes.EventTypeInstantiate, wasmtypes.EventTypePinCode:
 			continue
 		}
 		events = append(events, event)
@@ -210,6 +215,7 @@ func TestMintContractAuthorityAndGenesisRestore(t *testing.T) {
 	imported, importedCtx := restoreUpgradeTestGenesis(t, chain, ctx)
 	importedAddr, active := imported.InflationKeeper.ContractAddr(importedCtx)
 	require.True(t, active)
+	require.True(t, imported.WasmKeeper.IsPinnedCode(importedCtx, imported.WasmKeeper.GetContractInfo(importedCtx, importedAddr).CodeID))
 	require.Equal(t, addr, importedAddr)
 	require.Equal(t, mintQueries(t, chain, ctx), mintQueries(t, imported, importedCtx))
 }
@@ -232,6 +238,7 @@ func TestMintContractSurvivesRestart(t *testing.T) {
 	require.NoError(t, err)
 	got, active := restarted.InflationKeeper.ContractAddr(restartedCtx)
 	require.True(t, active)
+	require.True(t, restarted.WasmKeeper.IsPinnedCode(restartedCtx, restarted.WasmKeeper.GetContractInfo(restartedCtx, got).CodeID))
 	require.Equal(t, addr, got)
 	require.Equal(t, want, mintQueries(t, restarted, restartedCtx))
 }
@@ -256,4 +263,15 @@ func TestMintHistoricalQueries(t *testing.T) {
 	_, active := chain.InflationKeeper.ContractAddr(historical)
 	require.False(t, active)
 	require.Equal(t, want, mintQueries(t, chain, historical))
+}
+
+func TestMintActivationChecksInflationAccount(t *testing.T) {
+	chain, ctx := testapp.NewNibiruTestAppAndContext()
+	addr, active := chain.InflationKeeper.ContractAddr(ctx)
+	require.True(t, active)
+	require.NoError(t, chain.InflationKeeper.ActivateContract(ctx))
+	store := ctx.KVStore(chain.UnsafeFindStoreKey(wasmtypes.StoreKey))
+	key := append(wasmtypes.GetContractStorePrefix(addr), []byte("inflation_account")...)
+	store.Set(key, []byte(`"`+mintkeeper.ContractSender().String()+`"`))
+	require.ErrorContains(t, chain.InflationKeeper.ActivateContract(ctx), "invalid x-mint inflation account")
 }
