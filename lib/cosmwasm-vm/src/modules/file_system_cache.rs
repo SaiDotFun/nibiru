@@ -77,9 +77,9 @@ use super::CachedModule;
 // compiler fixes.
 // v17 invalidates Singlepass modules compiled before `f64.promote_f32` and
 // `f32.demote_f64` returned the canonical NaN.
-// v18 invalidates modules compiled before the call stack limit and its check
-// of every compiled frame.
-const MODULE_SERIALIZATION_VERSION: &str = "v18";
+// v18 and v19 invalidate modules compiled before the call depth limit and the
+// frame limit took their present form.
+const MODULE_SERIALIZATION_VERSION: &str = "v19";
 const CRANELIFT_BASELINE_DIR: &str = "cranelift-baseline";
 
 /// Representation of a directory that contains compiled Wasm artifacts.
@@ -392,7 +392,7 @@ mod tests {
 
         // A previous runtime's or a different compiler's artifact must be skipped.
         let old_version = if cfg!(feature = "cranelift") {
-            "v18-wasmer24"
+            "v19-wasmer24"
         } else {
             "v16-wasmer24"
         };
@@ -460,9 +460,9 @@ mod tests {
         cache.store(&checksum, &module).unwrap();
 
         let version = if cfg!(feature = "cranelift") {
-            "v18-wasmer24-cranelift"
+            "v19-wasmer24-cranelift"
         } else {
-            "v18-wasmer24"
+            "v19-wasmer24"
         };
         let mut globber = glob::glob(&format!(
             "{}/{version}/**/{}.module",
@@ -554,7 +554,7 @@ mod tests {
             unsafe { FileSystemCache::new(tmp_dir.path(), false).unwrap() };
         let checksum = Checksum::generate(b"remove");
         let keep = Checksum::generate(b"keep");
-        let compiler = tmp_dir.path().join("v18-wasmer24-cranelift");
+        let compiler = tmp_dir.path().join("v19-wasmer24-cranelift");
         let paths = [
             target_id(&cranelift_target(Triple::host())),
             "other-target".to_owned(),
@@ -637,9 +637,9 @@ mod tests {
         let p = compiler_path(&base, 17, cfg!(feature = "cranelift"))
             .join(target_id(&target));
         let version = if cfg!(feature = "cranelift") {
-            "v18-wasmer17-cranelift"
+            "v19-wasmer17-cranelift"
         } else {
-            "v18-wasmer17"
+            "v19-wasmer17"
         };
         assert_eq!(
             p,
