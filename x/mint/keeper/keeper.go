@@ -2,14 +2,12 @@ package keeper
 
 import (
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
-
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
-
 	"github.com/NibiruChain/nibiru/v2/x/collections"
-
 	"github.com/NibiruChain/nibiru/v2/x/mint"
+	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
 )
 
 // Keeper of the inflation module. Keepers are module-specific "gate keepers"
@@ -18,13 +16,12 @@ import (
 // reading and modifying state.
 type Keeper struct {
 	storeKey storetypes.StoreKey
-	// Epoch hooks copy the keeper before the app binds Wasm.
-	wasm *ContractRuntime
+	wasm     *wasmkeeper.Keeper
 
-	accountKeeper mint.AccountKeeper
-	bankKeeper    mint.BankKeeper
-	distrKeeper   mint.DistrKeeper
-	sudoKeeper    mint.SudoKeeper
+	moduleAddr  sdk.AccAddress
+	bankKeeper  mint.BankKeeper
+	distrKeeper mint.DistrKeeper
+	sudoKeeper  mint.SudoKeeper
 	// feeCollectorName is the name of x/auth module's fee collector module
 	// account, "fee_collector", which collects transaction fees for distribution
 	// to all stakers.
@@ -59,16 +56,18 @@ func NewKeeper(
 	distributionKeeper mint.DistrKeeper,
 	sudoKeeper mint.SudoKeeper,
 	feeCollectorName string,
+	wasm *wasmkeeper.Keeper,
 ) Keeper {
 	// ensure mint module account is set
-	if addr := accountKeeper.GetModuleAddress(mint.ModuleName); addr == nil {
+	addr := accountKeeper.GetModuleAddress(mint.ModuleName)
+	if addr == nil {
 		panic("the inflation module account has not been set")
 	}
 
 	return Keeper{
+		wasm:             wasm,
 		storeKey:         storeKey,
-		wasm:             new(ContractRuntime),
-		accountKeeper:    accountKeeper,
+		moduleAddr:       addr,
 		bankKeeper:       bankKeeper,
 		distrKeeper:      distributionKeeper,
 		sudoKeeper:       sudoKeeper,

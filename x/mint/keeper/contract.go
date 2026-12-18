@@ -6,38 +6,16 @@ import (
 
 	sdkmath "cosmossdk.io/math"
 
+	"github.com/NibiruChain/nibiru/v2/app/appconst"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	"github.com/NibiruChain/nibiru/v2/x/mint"
-	wasmtypes "github.com/NibiruChain/nibiru/v2/x/wasm/types"
+	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
 )
 
 const contractGasLimit uint64 = 3_000_000
 
-// Namespaces 0, 1, and 2 hold legacy mint state.
-var contractAddressKey = []byte{3}
-
-type ContractRuntime interface {
-	QueryRaw(sdk.Context, sdk.AccAddress, []byte) []byte
-	QuerySmart(sdk.Context, sdk.AccAddress, []byte) ([]byte, error)
-	QuerySmartBounded(sdk.Context, sdk.AccAddress, []byte, uint64) ([]byte, uint64, error)
-	Execute(sdk.Context, sdk.AccAddress, sdk.AccAddress, []byte, sdk.Coins) ([]byte, error)
-}
-
 func ContractSender() sdk.AccAddress { return authtypes.NewModuleAddress("x-mint-adapter") }
-
-func (k *Keeper) BindWasm(runtime ContractRuntime) { *k.wasm = runtime }
-
-func (k Keeper) ContractAddr(ctx sdk.Context) (sdk.AccAddress, bool) {
-	addr := ctx.KVStore(k.storeKey).Get(contractAddressKey)
-	if len(addr) == 0 {
-		return nil, false
-	}
-	if len(addr) != wasmtypes.ContractAddrLen {
-		panic("invalid x/mint contract address marker")
-	}
-	return sdk.AccAddress(addr), true
-}
 
 type contractState struct {
 	Params        contractParams `json:"params"`
@@ -79,10 +57,7 @@ func (k Keeper) ContractState(ctx sdk.Context) (mint.GenesisState, error) {
 }
 
 func (k Keeper) contractStateAt(ctx sdk.Context, addr sdk.AccAddress) (mint.GenesisState, error) {
-	if *k.wasm == nil {
-		return mint.GenesisState{}, fmt.Errorf("x/mint Wasm runtime unavailable")
-	}
-	data := (*k.wasm).QueryRaw(ctx, addr, contractStateKey)
+	data := k.wasm.QueryRaw(ctx, addr, contractStateKey)
 	var state contractState
 	if err := json.Unmarshal(data, &state); err != nil {
 		return mint.GenesisState{}, fmt.Errorf("decode x/mint state: %w", err)
@@ -92,40 +67,38 @@ func (k Keeper) contractStateAt(ctx sdk.Context, addr sdk.AccAddress) (mint.Gene
 
 func (k Keeper) queryContract(ctx sdk.Context, request []byte, response any) error {
 	addr, active := k.ContractAddr(ctx)
-	if !active || *k.wasm == nil {
+	if !active {
 		return fmt.Errorf("x/mint Wasm runtime unavailable")
 	}
-	data, err := (*k.wasm).QuerySmart(ctx, addr, request)
+	data, err := k.wasm.QueryFixedContract(ctx, addr, request)
 	if err != nil {
 		return fmt.Errorf("query x/mint contract: %w", err)
 	}
 	return json.Unmarshal(data, response)
 }
 
-func (k Keeper) queryContractBounded(ctx sdk.Context, addr sdk.AccAddress, request []byte, response any) error {
-	if *k.wasm == nil {
-		return fmt.Errorf("x/mint Wasm runtime unavailable")
-	}
-	data, _, err := (*k.wasm).QuerySmartBounded(ctx, addr, request, contractGasLimit)
-	if err != nil {
-		return fmt.Errorf("query x/mint contract: %w", err)
-	}
-	return json.Unmarshal(data, response)
+const contractRole = "x/mint"
+
+func (k Keeper) ContractAddr(ctx sdk.Context) (sdk.AccAddress, bool) {
+	return k.wasm.XContract(ctx, contractRole)
 }
 
-func (k Keeper) executeContract(ctx sdk.Context, addr sdk.AccAddress, request any) ([]byte, error) {
-	if *k.wasm == nil {
-		return nil, fmt.Errorf("x/mint Wasm runtime unavailable")
-	}
+func (k Keeper) executeContract(ctx sdk.Context, addr, sender sdk.AccAddress, request any) error {
 	msg, err := json.Marshal(request)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	// Internal Wasm events have no equivalent in the legacy mint API.
-	ctx = ctx.WithEventManager(sdk.NewEventManager())
-	data, err := (*k.wasm).Execute(ctx, addr, ContractSender(), msg, nil)
+	_, err = wasmkeeper.NewDefaultPermissionKeeper(k.wasm).Execute(ctx.WithEventManager(sdk.NewEventManager()), addr, sender, msg, nil)
+	return err
+}
+
+func (k Keeper) supplyQuery(ctx sdk.Context, name string) (sdkmath.LegacyDec, error) {
+	supply := k.bankKeeper.GetSupply(ctx, appconst.DENOM_UNIBI).Amount
+	request, err := json.Marshal(map[string]map[string]string{name: {"supply": supply.String()}})
 	if err != nil {
-		return nil, fmt.Errorf("execute x/mint contract: %w", err)
+		return sdkmath.LegacyDec{}, err
 	}
-	return data, nil
+	var value sdkmath.LegacyDec
+	err = k.queryContract(ctx, request, &value)
+	return value, err
 }

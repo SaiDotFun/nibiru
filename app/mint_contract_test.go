@@ -22,6 +22,7 @@ import (
 	mintkeeper "github.com/NibiruChain/nibiru/v2/x/mint/keeper"
 	"github.com/NibiruChain/nibiru/v2/x/mint/mintmod"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
+	"github.com/NibiruChain/nibiru/v2/x/sudo"
 	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
 	wasmtypes "github.com/NibiruChain/nibiru/v2/x/wasm/types"
 )
@@ -122,7 +123,7 @@ func TestMintContractCutoverAtDailyBoundary(t *testing.T) {
 	_, err = cutover.InflationKeeper.Params.Get(cutoverCtx)
 	require.Error(t, err)
 	require.Zero(t, cutover.InflationKeeper.CurrentPeriod.Peek(cutoverCtx))
-	require.NoError(t, cutover.InflationKeeper.ActivateContract(cutoverCtx, &cutover.WasmKeeper))
+	require.NoError(t, cutover.InflationKeeper.ActivateContract(cutoverCtx))
 	gotAddr, active := cutover.InflationKeeper.ContractAddr(cutoverCtx)
 	require.True(t, active)
 	require.Equal(t, addr, gotAddr)
@@ -155,8 +156,24 @@ func TestMintContractAuthorityAndGenesisRestore(t *testing.T) {
 	require.Equal(t, mintQueries(t, chain, ctx), mintQueries(t, chain, atDepthLimit))
 	require.Positive(t, atDepthLimit.GasMeter().GasConsumed())
 	msg := []byte(`{"toggle_inflation":{"enabled":true}}`)
-	_, err = wasmkeeper.NewDefaultPermissionKeeper(&chain.WasmKeeper).Execute(ctx, addr, root, msg, nil)
-	require.ErrorContains(t, err, "adapter")
+	server := wasmkeeper.NewMsgServerImpl(&chain.WasmKeeper)
+	execute := func(sender sdk.AccAddress, payload []byte) error {
+		_, err := server.ExecuteContract(sdk.WrapSDKContext(ctx), &wasmtypes.MsgExecuteContract{Sender: sender.String(), Contract: addr.String(), Msg: payload})
+		return err
+	}
+	member := authtypes.NewModuleAddress("other")
+	require.Error(t, execute(member, msg))
+	sudoers, err := chain.SudoKeeper.Sudoers.Get(ctx)
+	require.NoError(t, err)
+	sudoers.Roles = []sudo.RoleMembers{{Role: sudo.RoleChainParams, Members: []string{member.String()}}}
+	chain.SudoKeeper.Sudoers.Set(ctx, sudoers)
+	require.NoError(t, execute(member, msg))
+	require.Error(t, execute(member, []byte(`{"edit_params":{"epochs_per_period":"0"}}`)))
+	require.Error(t, execute(root, []byte(`{"after_epoch_end":{"epoch_identifier":"day","epoch_number":"30"}}`)))
+	require.NoError(t, execute(root, msg))
+	require.True(t, chain.InflationKeeper.GetParams(ctx).InflationEnabled)
+	require.NoError(t, execute(root, []byte(`{"edit_params":{"max_period":"17"}}`)))
+	require.EqualValues(t, 17, chain.InflationKeeper.GetParams(ctx).MaxPeriod)
 	_, err = chain.WasmKeeper.Sudo(ctx, addr, msg)
 	require.Error(t, err)
 	gov := wasmkeeper.NewGovPermissionKeeper(&chain.WasmKeeper)
@@ -217,4 +234,26 @@ func TestMintContractSurvivesRestart(t *testing.T) {
 	require.True(t, active)
 	require.Equal(t, addr, got)
 	require.Equal(t, want, mintQueries(t, restarted, restartedCtx))
+}
+
+func TestMintHistoricalQueries(t *testing.T) {
+	chain, ctx := testapp.NewNibiruTestAppAndContextPreXConsensus()
+	seedMintBoundary(t, chain, ctx)
+	want := mintQueries(t, chain, ctx)
+	chain.EndBlock(sdk.RequestEndBlock{Height: ctx.BlockHeight()})
+	chain.Commit()
+	height := chain.LastBlockHeight()
+	header := cmtproto.Header{Height: height + 1, Time: ctx.BlockTime().Add(time.Hour)}
+	chain.BeginBlock(sdk.RequestBeginBlock{Header: header})
+	next := chain.NewContext(false, header)
+	require.NoError(t, chain.InflationKeeper.ActivateContract(next))
+	chain.EpochsKeeper.AfterEpochEnd(next, epochs.DayEpochID, 62)
+	require.NotEqual(t, want, mintQueries(t, chain, next))
+	chain.EndBlock(sdk.RequestEndBlock{Height: header.Height})
+	chain.Commit()
+	historical, err := chain.CreateQueryContext(height, false)
+	require.NoError(t, err)
+	_, active := chain.InflationKeeper.ContractAddr(historical)
+	require.False(t, active)
+	require.Equal(t, want, mintQueries(t, chain, historical))
 }

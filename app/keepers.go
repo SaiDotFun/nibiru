@@ -152,6 +152,7 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 		app.DistrKeeper,
 		app.SudoKeeper,
 		authtypes.FeeCollectorName,
+		&app.WasmKeeper,
 	)
 	app.EpochsKeeper = epochskeeper.NewKeeper(
 		app.appCodec,
@@ -268,6 +269,7 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 	}
 
 	wmha := wasmext.MsgHandlerArgs{
+		CustomQuery:      app.InflationKeeper.HostQuery,
 		Router:           app.MsgServiceRouter(),
 		Ics4Wrapper:      app.IbcKeeper.ChannelKeeper,
 		ChannelKeeper:    app.IbcKeeper.ChannelKeeper,
@@ -309,7 +311,6 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 		)...,
 	)
 
-	app.InflationKeeper.BindWasm(xMintRuntime{Keeper: &app.WasmKeeper})
 	app.EvmKeeper.SetWasm20AliasStorage(&app.WasmKeeper)
 	app.EvmKeeper.SetPrecompileABILimit(app.UpgradeKeeper.MessageValidationActive)
 	app.EvmKeeper.SetLogLimit(app.UpgradeKeeper.MessageValidationActive)

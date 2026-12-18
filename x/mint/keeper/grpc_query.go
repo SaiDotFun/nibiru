@@ -104,8 +104,16 @@ func (k Keeper) CirculatingSupply(
 ) (*mint.QueryCirculatingSupplyResponse, error) {
 	ctx := sdk.UnwrapSDKContext(c)
 
-	circulatingSupply := k.GetCirculatingSupply(ctx, appconst.DENOM_UNIBI)
-	circulatingToDec := sdkmath.LegacyNewDecFromInt(circulatingSupply)
+	var circulatingToDec sdkmath.LegacyDec
+	if _, active := k.ContractAddr(ctx); active {
+		var err error
+		circulatingToDec, err = k.supplyQuery(ctx, "circulating_supply")
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		circulatingToDec = sdkmath.LegacyNewDecFromInt(k.bankKeeper.GetSupply(ctx, appconst.DENOM_UNIBI).Amount)
+	}
 	coin := sdk.NewDecCoinFromDec(appconst.DENOM_UNIBI, circulatingToDec)
 
 	return &mint.QueryCirculatingSupplyResponse{CirculatingSupply: coin}, nil

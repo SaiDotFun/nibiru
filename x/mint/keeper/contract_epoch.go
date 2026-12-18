@@ -3,122 +3,115 @@ package keeper
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 
 	sdkmath "cosmossdk.io/math"
 
 	"github.com/NibiruChain/nibiru/v2/app/appconst"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	"github.com/NibiruChain/nibiru/v2/x/mint"
+	"github.com/NibiruChain/nibiru/v2/x/sudo"
+	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
+	wasmtypes "github.com/NibiruChain/nibiru/v2/x/wasm/types"
 )
 
-type epochAllocation struct {
-	Provision sdkmath.LegacyDec `json:"provision"`
-	Amount    sdkmath.Int       `json:"amount"`
-	Staking   sdkmath.Int       `json:"staking_rewards"`
-	Community sdkmath.Int       `json:"community_pool"`
+func (k Keeper) HostQuery(ctx sdk.Context, raw json.RawMessage) ([]byte, error) {
+	if _, active := k.ContractAddr(ctx); !active {
+		return wasmkeeper.NoCustomQuerier(ctx, raw)
+	}
+	var query struct {
+		ChainParams *struct{ Sender string } `json:"chain_params"`
+		MintBalance *struct{}                `json:"mint_balance"`
+		Supply      *struct{}                `json:"unibi_supply"`
+	}
+	if err := json.Unmarshal(raw, &query); err != nil {
+		return nil, err
+	}
+	switch {
+	case query.ChainParams != nil:
+		sender, err := sdk.AccAddressFromBech32(query.ChainParams.Sender)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(k.sudoKeeper.CheckPermissions(sender, ctx, sudo.RoleChainParams) == nil)
+	case query.MintBalance != nil:
+		return json.Marshal(k.bankKeeper.GetBalance(ctx, k.moduleAddr, appconst.DENOM_UNIBI).Amount)
+	case query.Supply != nil:
+		return json.Marshal(k.bankKeeper.GetSupply(ctx, appconst.DENOM_UNIBI).Amount)
+	default:
+		return wasmkeeper.NoCustomQuerier(ctx, raw)
+	}
 }
 
-type completeEpoch struct {
-	Identifier string `json:"epoch_identifier"`
-	Number     uint64 `json:"epoch_number,string"`
-	Allocated  bool   `json:"allocation_succeeded"`
+// applyMintMessage fixes the source, denomination and destinations.
+func (k Keeper) applyMintMessage(ctx sdk.Context, raw json.RawMessage) error {
+	var operations map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &operations); err != nil {
+		return err
+	}
+	if len(operations) != 1 {
+		return wasmtypes.ErrUnknownMsg
+	}
+	for name, data := range operations {
+		var op struct {
+			Amount    sdkmath.Int       `json:"amount"`
+			Epoch     uint64            `json:"epoch_number,string"`
+			Provision sdkmath.LegacyDec `json:"provision"`
+			Staking   sdkmath.Int       `json:"staking_rewards"`
+			Community sdkmath.Int       `json:"community_pool"`
+			Strategic sdkmath.Int       `json:"strategic_reserve"`
+		}
+		if err := json.Unmarshal(data, &op); err != nil {
+			return err
+		}
+		if op.Amount.IsNil() || op.Amount.IsNegative() {
+			return fmt.Errorf("invalid unibi amount")
+		}
+		coin := func(n sdkmath.Int) sdk.Coin { return sdk.NewCoin(appconst.DENOM_UNIBI, n) }
+		minted := coin(op.Amount)
+		coins := sdk.NewCoins(minted)
+		switch name {
+		case "mint_module":
+			return k.bankKeeper.MintCoins(ctx, mint.ModuleName, coins)
+		case "fund_staking":
+			return k.bankKeeper.SendCoinsFromModuleToModule(ctx, mint.ModuleName, k.feeCollectorName, coins)
+		case "fund_community":
+			return k.distrKeeper.FundCommunityPool(ctx, coins, k.moduleAddr)
+		case "fund_reserve":
+			root, err := k.sudoKeeper.GetRootAddr(ctx)
+			if err != nil {
+				return err
+			}
+			return k.bankKeeper.SendCoinsFromModuleToAccount(ctx, mint.ModuleName, root, coins)
+		case "inflation_event":
+			if op.Provision.IsNil() || !op.Provision.IsPositive() {
+				return fmt.Errorf("invalid provision")
+			}
+			for _, n := range []sdkmath.Int{op.Staking, op.Community, op.Strategic} {
+				if n.IsNil() || n.IsNegative() {
+					return fmt.Errorf("invalid allocation")
+				}
+			}
+			staking, community, strategic := coin(op.Staking), coin(op.Community), coin(op.Strategic)
+			if minted.IsPositive() {
+				if err := ctx.EventManager().EmitTypedEvents(&mint.EventInflationDistribution{StakingRewards: staking, CommunityPool: community, StrategicReserve: strategic}); err != nil {
+					return err
+				}
+			}
+			emitInflationEvent(ctx, op.Epoch, op.Provision, minted)
+			recordMintTelemetry(minted, staking, strategic, community)
+			return nil
+		}
+	}
+	return wasmtypes.ErrUnknownMsg
 }
 
-type completedEpoch struct {
-	Number    uint64            `json:"epoch_number,string"`
-	Provision sdkmath.LegacyDec `json:"provision"`
-	Amount    sdkmath.Int       `json:"amount"`
-}
-
-func (h Hooks) runContractEpoch(ctx sdk.Context, addr sdk.AccAddress, identifier string, number uint64) error {
-	request, err := json.Marshal(map[string]map[string]string{
-		"plan_epoch": {"epoch_identifier": identifier},
+func (h Hooks) runContractEpoch(ctx sdk.Context, identifier string, number uint64) (uint64, error) {
+	msg, err := json.Marshal(map[string]map[string]string{
+		"after_epoch_end": {"epoch_identifier": identifier, "epoch_number": strconv.FormatUint(number, 10)},
 	})
 	if err != nil {
-		return err
+		return 0, err
 	}
-	var plan json.RawMessage
-	if err := h.K.queryContractBounded(ctx, addr, request, &plan); err != nil {
-		return err
-	}
-
-	completion := completeEpoch{Identifier: identifier, Number: number}
-	cache, write := ctx.CacheContext()
-	switch string(plan) {
-	case `"ignore"`, `"no_provision"`:
-		return nil
-	case `"count_skipped"`:
-		if _, err := h.K.completeContractEpoch(cache, addr, completion); err != nil {
-			return err
-		}
-		write()
-		return nil
-	}
-
-	var response struct {
-		Allocate *epochAllocation `json:"allocate"`
-	}
-	if err := json.Unmarshal(plan, &response); err != nil {
-		return err
-	}
-	value := response.Allocate
-	if value == nil || value.Provision.IsNil() || !value.Provision.IsPositive() ||
-		value.Amount.IsNil() || value.Amount.IsNegative() ||
-		value.Staking.IsNil() || value.Staking.IsNegative() ||
-		value.Community.IsNil() || value.Community.IsNegative() {
-		return fmt.Errorf("invalid allocation plan from x/mint contract")
-	}
-
-	denom := appconst.DENOM_UNIBI
-	minted := sdk.NewCoin(denom, value.Amount)
-	staking := sdk.NewCoin(denom, value.Staking)
-	community := sdk.NewCoin(denom, value.Community)
-	strategic := sdk.NewCoin(denom, sdkmath.ZeroInt())
-	if minted.IsPositive() {
-		if err := h.K.MintCoins(cache, minted); err != nil {
-			write()
-			return err
-		}
-		staking, strategic, community, err = h.K.allocateMintedCoins(cache, staking, community)
-		if err != nil {
-			// Earlier native writes survive a later allocation failure.
-			write()
-			return err
-		}
-	}
-
-	completion.Allocated = true
-	data, err := h.K.completeContractEpoch(cache, addr, completion)
-	if err != nil {
-		return err
-	}
-	var result completedEpoch
-	if err := json.Unmarshal(data, &result); err != nil {
-		return err
-	}
-	if result.Provision.IsNil() || !result.Provision.Equal(value.Provision) ||
-		result.Amount.IsNil() || !result.Amount.Equal(value.Amount) {
-		return fmt.Errorf("x/mint completion differs from allocation plan")
-	}
-
-	emitInflationEvent(cache, result.Number, result.Provision, minted)
-	write()
-	recordMintTelemetry(minted, staking, strategic, community)
-	return nil
-}
-
-// The block gas meter is infinite. Use a finite limit for the internal execution.
-func (k Keeper) completeContractEpoch(ctx sdk.Context, addr sdk.AccAddress, completion completeEpoch) (data []byte, err error) {
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			if _, ok := recovered.(sdk.ErrorOutOfGas); !ok {
-				panic(recovered)
-			}
-			err = fmt.Errorf("x/mint epoch completion exceeded gas limit %d", contractGasLimit)
-		}
-	}()
-	return k.executeContract(
-		ctx.WithGasMeter(sdk.NewGasMeter(contractGasLimit)),
-		addr,
-		map[string]completeEpoch{"complete_epoch": completion},
-	)
+	return h.K.wasm.ExecuteXCallback(ctx, contractRole, ContractSender(), msg, contractGasLimit, h.K.applyMintMessage)
 }

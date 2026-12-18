@@ -16,22 +16,27 @@ import (
 const contractSalt = "x-mint"
 
 // ActivateContract installs the embedded policy during the enabling upgrade.
-func (k Keeper) ActivateContract(ctx sdk.Context, wasm *wasmkeeper.Keeper) error {
-	return k.InitContract(ctx, wasm, true)
+func (k Keeper) ActivateContract(ctx sdk.Context) error {
+	if _, active := k.ContractAddr(ctx); active {
+		return nil
+	}
+	return k.InitContract(ctx, true)
 }
 
 // InitContract restores the mint binding after Wasm genesis, or installs the
 // policy when creating is enabled and the contract does not exist yet.
-func (k Keeper) InitContract(ctx sdk.Context, wasm *wasmkeeper.Keeper, create bool) error {
-	if _, active := k.ContractAddr(ctx); active {
-		return nil
-	}
+func (k Keeper) InitContract(ctx sdk.Context, create bool) error {
+	wasm := k.wasm
+	registered, active := k.ContractAddr(ctx)
 
 	cache, commit := ctx.CacheContext()
 	creator := ContractSender()
 	code := mint.ContractWasm()
 	hash := sha256.Sum256(code)
 	addr := wasmkeeper.BuildContractAddressPredictable(hash[:], creator, []byte(contractSalt), nil)
+	if active {
+		addr = registered
+	}
 	var unexpected sdk.AccAddress
 	wasm.IterateContractsByCreator(cache, creator, func(existing sdk.AccAddress) bool {
 		if !existing.Equals(addr) {
@@ -44,6 +49,9 @@ func (k Keeper) InitContract(ctx sdk.Context, wasm *wasmkeeper.Keeper, create bo
 		return fmt.Errorf("unexpected x-mint contract at %s", unexpected)
 	}
 	info := wasm.GetContractInfo(cache, addr)
+	if active && info == nil {
+		return fmt.Errorf("missing registered x/mint instance")
+	}
 	if info == nil && !create {
 		return nil
 	}
@@ -82,7 +90,7 @@ func (k Keeper) InitContract(ctx sdk.Context, wasm *wasmkeeper.Keeper, create bo
 		}
 	} else {
 		codeInfo := wasm.GetCodeInfo(cache, info.CodeID)
-		if info.Creator != creator.String() || info.Admin != "" ||
+		if !active || info.Creator != creator.String() || info.Admin != "" ||
 			codeInfo == nil || !bytes.Equal(codeInfo.CodeHash, hash[:]) {
 			return fmt.Errorf("invalid imported x-mint contract metadata at %s", addr)
 		}
@@ -117,7 +125,11 @@ func (k Keeper) InitContract(ctx sdk.Context, wasm *wasmkeeper.Keeper, create bo
 	for _, namespace := range []collections.Namespace{0, 1, 2} {
 		store.Delete(append(namespace.Prefix(), sdk.Uint64ToBigEndian(0)...))
 	}
-	store.Set(contractAddressKey, addr)
+	if !active {
+		if err := wasm.RegisterXContract(cache, contractRole, addr); err != nil {
+			return err
+		}
+	}
 	commit()
 	return nil
 }

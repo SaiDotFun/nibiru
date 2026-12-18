@@ -20,7 +20,7 @@ func (mintWasmHandler) Handler(mm *module.Manager, cfg module.Configurator, nibi
 		if err != nil {
 			return nil, err
 		}
-		if err := nibiru.InflationKeeper.ActivateContract(ctx, &nibiru.WasmKeeper); err != nil {
+		if err := nibiru.InflationKeeper.ActivateContract(ctx); err != nil {
 			return nil, fmt.Errorf("activate x-mint: %w", err)
 		}
 		return versions, nil

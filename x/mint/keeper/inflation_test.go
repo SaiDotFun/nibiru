@@ -174,26 +174,18 @@ func TestGetCirculatingSupplyAndInflationRate(t *testing.T) {
 				appconst.DENOM_UNIBI,
 				tc.supply,
 			)
-			err := nibiruApp.InflationKeeper.MintCoins(ctx, coin)
+			err := nibiruApp.BankKeeper.MintCoins(ctx, mint.ModuleName, sdk.Coins{coin})
 			require.NoError(t, err)
 
-			circulatingSupply := nibiruApp.InflationKeeper.GetCirculatingSupply(ctx, appconst.DENOM_UNIBI)
+			supply, err := nibiruApp.InflationKeeper.CirculatingSupply(sdk.WrapSDKContext(ctx), &mint.QueryCirculatingSupplyRequest{})
+			require.NoError(t, err)
+			circulatingSupply := supply.CirculatingSupply.Amount.TruncateInt()
 			require.EqualValues(t, tc.supply.Add(sdk.TokensFromConsensusPower(100_000_001, sdk.DefaultPowerReduction)), circulatingSupply)
 
-			inflationRate := nibiruApp.InflationKeeper.GetInflationRate(ctx, appconst.DENOM_UNIBI)
+			rate, err := nibiruApp.InflationKeeper.InflationRate(sdk.WrapSDKContext(ctx), &mint.QueryInflationRateRequest{})
+			require.NoError(t, err)
+			inflationRate := rate.InflationRate
 			require.Equal(t, tc.expInflationRate, inflationRate)
 		})
 	}
-}
-
-func TestGetters(t *testing.T) {
-	nibiruApp, ctx := testapp.NewNibiruTestAppAndContextPreXConsensus()
-	k := nibiruApp.InflationKeeper
-	require.NotPanics(t, func() {
-		_ = k.GetPolynomialFactors(ctx)
-		_ = k.GetPeriodsPerYear(ctx)
-		_ = k.GetInflationDistribution(ctx)
-		_ = k.GetInflationEnabled(ctx)
-		_ = k.GetEpochsPerPeriod(ctx)
-	})
 }

@@ -42,7 +42,7 @@ func (k sudoExtension) EditInflationParams(
 			"periods_per_year":       newParams.PeriodsPerYear,
 			"max_period":             newParams.MaxPeriod,
 		}
-		_, err := k.executeContract(ctx, addr, map[string]any{"edit_params": patch})
+		err = k.executeContract(ctx, addr, sender, map[string]any{"edit_params": patch})
 		return err
 	}
 
@@ -68,7 +68,7 @@ func (k sudoExtension) ToggleInflation(
 	}
 
 	if addr, active := k.ContractAddr(ctx); active {
-		_, err := k.executeContract(ctx, addr, map[string]any{
+		err = k.executeContract(ctx, addr, sender, map[string]any{
 			"toggle_inflation": map[string]bool{"enabled": enabled},
 		})
 		return err
