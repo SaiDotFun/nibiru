@@ -23,6 +23,14 @@ pub struct Querier_vtable {
         *mut UnmanagedVector, // result output
         *mut UnmanagedVector, // error message output
     ) -> i32,
+    pub module_kv_read: extern "C" fn(
+        *const querier_t,
+        u64,
+        *mut u64,
+        U8SliceView,
+        *mut UnmanagedVector, // result output
+        *mut UnmanagedVector, // error message output
+    ) -> i32,
 }
 
 #[repr(C)]
@@ -36,6 +44,31 @@ pub struct GoQuerier {
 unsafe impl Send for GoQuerier {}
 
 impl Querier for GoQuerier {
+    fn module_kv_read(
+        &self,
+        request: &[u8],
+        gas_limit: u64,
+    ) -> BackendResult<Vec<u8>> {
+        let mut output = UnmanagedVector::default();
+        let mut error = UnmanagedVector::default();
+        let mut used = 0;
+        let status: GoError = (self.vtable.module_kv_read)(
+            self.state,
+            gas_limit,
+            &mut used,
+            U8SliceView::new(Some(request)),
+            &mut output,
+            &mut error,
+        )
+        .into();
+        let bytes = output.consume();
+        let result = unsafe {
+            status.into_result(error, || "module KV read failed".into())
+        }
+        .map(|_| bytes.unwrap_or_default());
+        (result, GasInfo::with_externally_used(used))
+    }
+
     fn query_raw(
         &self,
         request: &[u8],

@@ -8,6 +8,8 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-cosmwasm-std = { workspace = true, features = ["cosmwasm_1_1"] }
+cosmwasm-std = { workspace = true, features = ["cosmwasm_1_1", "module-kv-bench"] }
 nibiru-std.workspace = true
 serde.workspace = true
+prost.workspace = true
+bech32 = "0.9"

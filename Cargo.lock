@@ -2796,8 +2796,10 @@ dependencies = [
 name = "query-multi-bench"
 version = "0.1.0"
 dependencies = [
+ "bech32 0.9.1",
  "cosmwasm-std",
  "nibiru-std",
+ "prost 0.12.6",
  "serde",
 ]
 

@@ -117,6 +117,9 @@ pub use crate::exports::{
     do_ibc_packet_receive, do_ibc_packet_timeout,
 };
 #[cfg(target_arch = "wasm32")]
+#[cfg(feature = "module-kv-bench")]
+pub use crate::imports::bench_module_kv_read;
+#[cfg(target_arch = "wasm32")]
 pub use crate::imports::{ExternalApi, ExternalQuerier, ExternalStorage};
 
 /// Exposed for testing only

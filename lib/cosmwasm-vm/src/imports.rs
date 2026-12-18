@@ -565,6 +565,29 @@ pub fn do_abort<
     Err(VmError::aborted(msg))
 }
 
+pub fn do_module_kv_read<
+    A: BackendApi + 'static,
+    S: Storage + 'static,
+    Q: Querier + 'static,
+>(
+    mut env: FunctionEnvMut<Environment<A, S, Q>>,
+    request_ptr: u32,
+) -> VmResult<u32> {
+    let (data, mut store) = env.data_and_store_mut();
+    let request = read_region(&data.memory(&store), request_ptr, 64 * KI)?;
+    let gas_remaining = data.get_gas_left(&mut store);
+    let (result, gas_info) =
+        data.with_querier_from_context::<_, _>(|querier| {
+            Ok(querier.module_kv_read(&request, gas_remaining))
+        })?;
+    process_gas_info(data, &mut store, gas_info)?;
+    let response = result?;
+    if response.len() > MI {
+        return Err(BackendError::unknown("module KV response too large").into());
+    }
+    write_to_contract(data, &mut store, &response)
+}
+
 pub fn do_query_chain<
     A: BackendApi + 'static,
     S: Storage + 'static,
@@ -2067,6 +2090,24 @@ mod tests {
             do_ed25519_verify(fe_mut, msg_ptr, sig_ptr, pubkey_ptr).unwrap(),
             1 // verification failure
         )
+    }
+
+    #[test]
+    fn do_module_kv_read_requires_opt_in_and_bounds_requests() {
+        let (fe, mut store, _instance) = make_instance(MockApi::default());
+        let mut env = fe.into_mut(&mut store);
+        let ptr = write_data(&mut env, &vec![1; 64 * KI]);
+        leave_default_data(&mut env);
+        let err = do_module_kv_read(env.as_mut(), ptr).unwrap_err();
+        assert!(err.to_string().contains("module KV reads disabled"));
+        let ptr = write_data(&mut env, &vec![1; 64 * KI + 1]);
+        assert!(matches!(
+            do_module_kv_read(env.as_mut(), ptr),
+            Err(VmError::CommunicationErr {
+                source: CommunicationError::RegionLengthTooBig { .. },
+                ..
+            })
+        ));
     }
 
     #[test]

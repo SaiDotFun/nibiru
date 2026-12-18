@@ -13,6 +13,7 @@ readme = "README.md"
 features = ["abort", "stargate", "staking", "ibc3", "cosmwasm_1_4"]
 
 [features]
+module-kv-bench = []
 default = ["iterator", "abort"]
 abort = []
 # iterator allows us to iterate over all DB items in a given range

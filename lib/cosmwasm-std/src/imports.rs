@@ -514,3 +514,14 @@ pub fn handle_panic(message: &str) {
     let region_ptr = region.as_ref() as *const Region as u32;
     unsafe { abort(region_ptr) };
 }
+
+/// Binary module reads for the experimental benchmark VM only.
+#[cfg(feature = "module-kv-bench")]
+pub fn bench_module_kv_read(request: &[u8]) -> Vec<u8> {
+    extern "C" {
+        fn module_kv_read(request: u32) -> u32;
+    }
+    let region = build_region(request);
+    // The host returns a fresh region allocated using this guest's allocator.
+    unsafe { consume_region(module_kv_read(&*region as *const Region as u32) as *mut Region) }
+}

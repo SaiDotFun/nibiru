@@ -37,6 +37,13 @@ type Cache struct {
 type Querier = wvm.Querier
 
 func InitCache(dataDir string, supportedCapabilities string, cacheSize uint32, instanceMemoryLimit uint32) (Cache, error) {
+	// This benchmark adds a function pointer to Querier_vtable. Never call
+	// a bundled library compiled with the old GoQuerier layout.
+	if v, err := LibwasmvmVersion(); err != nil {
+		return Cache{}, err
+	} else if v != "1.5.10-nibiru.1.kv1" {
+		return Cache{}, fmt.Errorf("expected module KV benchmark libwasmvm, got %q", v)
+	}
 	dataDirBytes := []byte(dataDir)
 	supportedCapabilitiesBytes := []byte(supportedCapabilities)
 

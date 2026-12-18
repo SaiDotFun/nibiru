@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/NibiruChain/nibiru/v2/app"
 	"github.com/NibiruChain/nibiru/v2/app/wasmext"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"github.com/NibiruChain/nibiru/v2/lib/wasmvm/wvm"
@@ -48,9 +49,8 @@ type multiSample struct {
 	Gas, Allocs, Bytes uint64
 }
 
-// TestQueryMultiReplay compares the same reads in randomized, paired rounds.
-// Build the release fixture first and supply its path in QUERY_MULTI_WASM.
-func TestQueryMultiReplay(t *testing.T) {
+func newReplay(t *testing.T) (*app.NibiruApp, sdk.Context, sdk.AccAddress) {
+	t.Helper()
 	path := os.Getenv("QUERY_MULTI_WASM")
 	if path == "" {
 		t.Skip("set QUERY_MULTI_WASM to the query-multi-bench release artifact")
@@ -89,6 +89,14 @@ func TestQueryMultiReplay(t *testing.T) {
 		})
 	})
 
+	return chain, ctx, contract
+}
+
+// TestQueryMultiReplay compares the same reads in randomized, paired rounds.
+// Build the release fixture first and supply its path in QUERY_MULTI_WASM.
+func TestQueryMultiReplay(t *testing.T) {
+	chain, ctx, contract := newReplay(t)
+	var err error
 	const denom = "unibi"
 	addresses := make([]string, 4096)
 	for i := range addresses {

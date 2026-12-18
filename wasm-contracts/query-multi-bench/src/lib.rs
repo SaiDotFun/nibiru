@@ -10,6 +10,8 @@ use nibiru_std::{
 };
 use serde::{Deserialize, Serialize};
 
+mod kv;
+
 #[derive(Deserialize)]
 pub struct QueryMsg {
     mode: Mode,
@@ -27,6 +29,13 @@ enum Mode {
     Raw,
     Multi,
     Typed,
+    KvOne,
+    KvBatch,
+    KvWide,
+    BytesOne,
+    BytesBatch,
+    BytesWide,
+    BytesEcho,
 }
 
 #[derive(Serialize)]
@@ -144,6 +153,18 @@ pub fn query(deps: Deps, _: Env, msg: QueryMsg) -> StdResult<Binary> {
         || (mixed && matches!(mode, Mode::Typed))
     {
         return Err(StdError::generic_err("invalid benchmark input"));
+    }
+    let width = match mode {
+        Mode::KvOne | Mode::BytesOne => 1,
+        Mode::KvBatch | Mode::BytesBatch => 256,
+        Mode::KvWide | Mode::BytesWide | Mode::BytesEcho => 2048,
+        _ => 0,
+    };
+    if width != 0 {
+        if mixed || count != addresses.len() {
+            return Err(StdError::generic_err("invalid KV input"));
+        }
+        return kv::query(mode, addresses, denom, width);
     }
     let mut output = Vec::with_capacity(count);
     for start in (0..count).step_by(256) {
