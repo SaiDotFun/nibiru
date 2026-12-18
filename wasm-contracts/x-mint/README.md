@@ -1,42 +1,50 @@
 # Mint System Contract
 
-The `x-mint-wasm` software upgrade imports the existing mint parameters,
-period, and skipped epochs into the contract. The native `inflation` store
-keeps the contract address. The Go keeper continues to read its original
-state at heights before activation. A fresh genesis creates the contract
-after Wasm initializes. An exported genesis restores the same instance and
-checks that its state matches the legacy genesis view.
+The `x-mint-wasm` upgrade imports the mint parameters, period, and skipped
+epochs. The Wasm registry identifies the canonical instance for role
+`x/mint`. At earlier heights the Go keeper reads the original `inflation`
+store. Genesis export reads the contract state directly, so it works without
+a block timestamp.
 
-The native adapter checks the live `x/sudo` root or `chain_params` role before
-forwarding parameter edits and toggles. The contract accepts mutations only
-from that adapter and rejects attached funds. The same gRPC, REST, CLI, and
-Stargate interfaces remain available. The adapter reads params and counters
-directly from contract storage, including during genesis export. Provision
-queries run a metered Wasm call with chain callbacks disabled, so a Stargate
-caller keeps the same query depth budget. Inflation-rate and circulating
-supply also use the native bank supply.
+## Parameter Changes
+
+Send a CosmWasm `MsgExecuteContract` to the registered instance without funds.
+The contract checks the sender against the live `x/sudo` root and
+`chain_params` role. Legacy parameter messages forward the caller's address.
+For example, these two execute payloads pause issuance and change the
+configured period length, respectively.
+
+```json
+{"toggle_inflation":{"enabled":false}}
+```
+
+```json
+{"edit_params":{"epochs_per_period":"30"}}
+```
+
+## Queries
+
+The gRPC adapters read parameters and counters from the contract's `state`
+item. The contract computes the provision and annualized inflation rate.
+The smart queries `{"circulating_supply":{}}` and `{"inflation_rate":{}}`
+read the bank supply through a host query. An explicit `supply` field
+overrides that input for calculation, so callers looking for the actual
+supply should omit it. The fixed gRPC queries pass the bank snapshot in
+this field because they run without callbacks.
 
 ## Daily Issuance
 
-The existing daily epoch callback reads `plan_epoch`. It completes
-`CountSkipped` without allocating coins and skips `Ignore` and `NoProvision`.
-For `Allocate`, the adapter does the following:
+Only the chain adapter can execute `after_epoch_end`. For a daily epoch the
+contract handles pauses, evaluates the polynomial at the current period,
+and divides the period budget by the number of eligible days. It truncates
+the provision to whole unibi before calculating payouts.
 
-1. Mint the truncated amount to the inflation module account.
-2. Send the staking share to the fee collector.
-3. Fund the distribution community pool.
-4. Send the remaining unibi balance to the current `x/sudo` root, including
-   rounding dust or a preexisting balance.
-5. Emit the distribution event, complete the epoch, and emit the legacy
-   inflation event with the contract's period provision and effective epoch.
+The contract returns ordered messages to mint into the inflation account,
+pay the fee collector, fund the community pool, and send the remainder to
+the live sudo root. The remainder includes rounding dust and the account's
+prior balance. All amounts are known before dispatch. The last message
+provides the values for the legacy SDK events.
 
-A bank operation can fail after earlier operations succeeded. The native
-adapter preserves those earlier writes and leaves the period and final
-inflation event untouched. A failed contract completion discards the
-allocation together with the contract write. A positive provision below one
-unibi completes the epoch without minting or moving coins.
-
-The issuance schedule still uses the configured number of daily epochs per
-period. Contract tests compare provisions at periods 0, 1, 12, 95, and 96.
-App tests exercise the upgrade on a daily boundary and compare bank balances,
-legacy queries, and event order across the cutover.
+The host commits the counter changes, payouts, and events together. A failed
+message discards the entire callback. A positive provision below one unibi
+counts toward the period and emits the inflation event without moving coins.
