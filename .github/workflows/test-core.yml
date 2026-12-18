@@ -143,7 +143,6 @@ jobs:
               - "contrib/docker/Dockerfile.wasmvm-source"
               - "lib/wasmer/**"
               - "lib/cosmwasm-vm/**"
-              - "lib/cosmwasm-std/**"
               - "lib/nibiru-std/**"
               - "lib/nibiru-std-derive/**"
               - "lib/wasmvm/**"
