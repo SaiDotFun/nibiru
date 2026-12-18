@@ -1,6 +1,6 @@
 [package]
 name = "wasmvm"
-version = "1.5.10-nibiru.1"
+version = "2.26.0"
 publish = false
 authors = ["Ethan Frey <ethanfrey@users.noreply.github.com>"]
 edition = "2021"
@@ -27,7 +27,7 @@ cranelift = ["cosmwasm-vm/cranelift"]
 backtraces = []
 
 [dependencies]
-cosmwasm-std = { version = "1.5.11", features = [
+nibiru-std = { path = "../../nibiru-std", default-features = false, features = [
   "staking",
   "stargate",
   "iterator",
@@ -63,6 +63,3 @@ codegen-units = 16
 panic = 'unwind'
 incremental = true
 overflow-checks = true
-
-[patch.crates-io]
-cosmwasm-std = { path = "../../cosmwasm-std" }

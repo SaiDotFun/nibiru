@@ -62,7 +62,7 @@ else
 fi
 
 source_inputs=(
-  Cargo.toml Cargo.lock rust-toolchain.toml lib/wasmer lib/cosmwasm-vm lib/cosmwasm-std
+  Cargo.toml Cargo.lock rust-toolchain.toml lib/wasmer lib/cosmwasm-vm
   lib/nibiru-std lib/nibiru-std-derive
   lib/wasmvm/libwasmvm lib/wasmvm/builders contrib/scripts/build-wasmvm-source.sh
   contrib/docker/Dockerfile.wasmvm-source
@@ -114,6 +114,6 @@ fi
   cd "$output_dir"
   "${sha256[@]}" "$library" >checksums.txt
   printf '%s\n' "$stamp" >source-id
-  printf 'commit=%s\nsource_sha256=%s\ntarget=%s\ncompiler=%s\nrust=1.95.0\nwasmer=7.4.2\nwasmvm=1.5.10-nibiru.1\n' \
+  printf 'commit=%s\nsource_sha256=%s\ntarget=%s\ncompiler=%s\nrust=1.95.0\nwasmer=7.4.2\nwasmvm=2.26.0\n' \
     "$source_commit" "$source_hash" "$rust_target" "$compiler" >provenance.txt
 )
