@@ -1,7 +1,7 @@
-use nibiru_std::cw_schema::{cw_serde, QueryResponses};
-use nibiru_std::cw::{CosmosMsg, Empty};
 use cw3::{UncheckedDepositInfo, Vote};
 use cw4::MemberChangedHookMsg;
+use nibiru_std::cw::{CosmosMsg, Empty};
+use nibiru_std::cw_schema::{cw_serde, QueryResponses};
 use nibiru_std::cw_utils::{Duration, Expiration, Threshold};
 use serde::{Deserialize, Deserializer};
 

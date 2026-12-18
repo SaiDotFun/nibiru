@@ -1,12 +1,18 @@
 use nibiru_std::cw::{Addr, Api, CanonicalAddr, StdResult};
 
 // this is used for pagination. Maybe we move it into the std lib one day?
-pub fn maybe_canonical(api: &dyn Api, human: Option<Addr>) -> StdResult<Option<CanonicalAddr>> {
+pub fn maybe_canonical(
+    api: &dyn Api,
+    human: Option<Addr>,
+) -> StdResult<Option<CanonicalAddr>> {
     human.map(|x| api.addr_canonicalize(x.as_ref())).transpose()
 }
 
 // This is used for pagination. Maybe we move it into the std lib one day?
-pub fn maybe_addr(api: &dyn Api, human: Option<String>) -> StdResult<Option<Addr>> {
+pub fn maybe_addr(
+    api: &dyn Api,
+    human: Option<String>,
+) -> StdResult<Option<Addr>> {
     human.map(|x| api.addr_validate(&x)).transpose()
 }
 

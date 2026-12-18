@@ -9,7 +9,6 @@ use crate::msg::{
     ExecuteMsg, InstantiateMsg, ProposalListResponse, ProposalResponse, QueryMsg,
 };
 use crate::ContractError;
-use nibiru_std::cw2::{query_contract_info, ContractVersion};
 use cw3::UncheckedDenom;
 use cw3::{
     DepositError, UncheckedDepositInfo, Vote, VoteInfo, VoteListResponse,
@@ -17,12 +16,13 @@ use cw3::{
 };
 use cw4::{Cw4ExecuteMsg, Member, MemberChangedHookMsg, MemberDiff};
 use cw4_group::helpers::Cw4GroupContract;
+use nibiru_std::addr;
+use nibiru_std::cw2::{query_contract_info, ContractVersion};
+use nibiru_std::cw_utils::{Duration, Expiration, Threshold, ThresholdResponse};
 use nibiru_std::multi_test::{
     next_block, App, AppBuilder, AppResponse, BankSudo, Contract,
     ContractWrapper, Executor, SudoMsg,
 };
-use nibiru_std::cw_utils::{Duration, Expiration, Threshold, ThresholdResponse};
-use nibiru_std::addr;
 
 pub type TestResult = Result<(), anyhow::Error>;
 
@@ -267,7 +267,9 @@ fn test_instantiate_works() -> TestResult {
         )
         .unwrap_err();
     assert_eq!(
-        ContractError::Threshold(nibiru_std::cw_utils::ThresholdError::InvalidThreshold {}),
+        ContractError::Threshold(
+            nibiru_std::cw_utils::ThresholdError::InvalidThreshold {}
+        ),
         err.downcast().unwrap()
     );
 
@@ -291,7 +293,9 @@ fn test_instantiate_works() -> TestResult {
         )
         .unwrap_err();
     assert_eq!(
-        ContractError::Threshold(nibiru_std::cw_utils::ThresholdError::UnreachableWeight {}),
+        ContractError::Threshold(
+            nibiru_std::cw_utils::ThresholdError::UnreachableWeight {}
+        ),
         err.downcast().unwrap()
     );
 
@@ -2560,10 +2564,10 @@ fn migration_checks_state_before_writing() -> TestResult {
 
 #[test]
 fn close_refunds_legacy_passed_proposal_rejected_by_migration() -> TestResult {
-    use nibiru_std::cw::testing::{mock_dependencies, mock_env, mock_info};
     use cw3::Denom;
     use cw3::{DepositInfo, Proposal, Votes};
     use cw3_fixed_multisig::state::PROPOSALS;
+    use nibiru_std::cw::testing::{mock_dependencies, mock_env, mock_info};
 
     use crate::state::{
         Config, FinalOutcome, CONFIG, OPEN_IDS, PROPOSAL_STATES,
@@ -2785,11 +2789,11 @@ fn migration_carries_unpaid_rejection_refunds_without_paying_twice() -> TestResu
 {
     use crate::msg::MigrateMsg;
     use crate::state::{PENDING_REFUNDS, PROPOSAL_STATES};
-    use nibiru_std::cw::testing::{mock_env, mock_info, MockApi};
-    use nibiru_std::cw::{DepsMut, MemoryStorage};
     use cw3::Denom;
     use cw3::{DepositInfo, Proposal, Votes};
     use cw3_fixed_multisig::state::{PROPOSALS, PROPOSAL_COUNT};
+    use nibiru_std::cw::testing::{mock_env, mock_info, MockApi};
+    use nibiru_std::cw::{DepsMut, MemoryStorage};
 
     let mut app = mock_app(&[]);
     let group = instantiate_group(&mut app, vec![member(VOTER1, 3)])?;

@@ -1,8 +1,8 @@
+use cw3::{Proposal, Status};
+use cw3_fixed_multisig::state::{BALLOTS, PROPOSALS, PROPOSAL_COUNT};
 use nibiru_std::cw::{
     BlockInfo, DepsMut, Env, Order, Response, StdResult, Storage,
 };
-use cw3::{Proposal, Status};
-use cw3_fixed_multisig::state::{BALLOTS, PROPOSALS, PROPOSAL_COUNT};
 use nibiru_std::cw_utils::{Expiration, Threshold};
 
 use crate::error::ContractError;

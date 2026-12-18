@@ -1,9 +1,9 @@
-use nibiru_std::cw_schema::cw_serde;
 #[cfg(not(feature = "library"))]
 use nibiru_std::cw::entry_point;
 use nibiru_std::cw::{
     DepsMut, Env, Order, Response, StdError, StdResult, Uint128, Uint64,
 };
+use nibiru_std::cw_schema::cw_serde;
 use nibiru_std::cw_state::{Item, Map};
 
 use crate::{

@@ -6,6 +6,7 @@ use crate::msg::{
     VestingData, VestingSchedule,
 };
 
+use crate::msg::{Cw20ReceiveMsg, Denom};
 use nibiru_std::cw::testing::{MockApi, MockQuerier, MockStorage};
 use nibiru_std::cw::MessageInfo;
 use nibiru_std::cw::{
@@ -14,7 +15,6 @@ use nibiru_std::cw::{
     to_json_binary, Addr, Attribute, BankMsg, Coin, Env, OwnedDeps, Response,
     StdError, SubMsg, Timestamp, Uint128, Uint64, WasmMsg,
 };
-use crate::msg::{Cw20ReceiveMsg, Denom};
 
 #[test]
 fn proper_initialization() -> TestResult {

@@ -20,7 +20,10 @@ pub struct MsgExecuteContractResponse {
 
 /// Base128 varint decoding.
 /// The remaining of the data is kept in the data parameter.
-fn parse_protobuf_varint(data: &mut Vec<u8>, field_number: u8) -> Result<usize, ParseReplyError> {
+fn parse_protobuf_varint(
+    data: &mut Vec<u8>,
+    field_number: u8,
+) -> Result<usize, ParseReplyError> {
     let data_len = data.len();
     let mut len: u64 = 0;
     let mut i = 0;
@@ -86,7 +89,10 @@ fn parse_protobuf_length_prefixed(
     Ok(rest_1)
 }
 
-fn parse_protobuf_string(data: &mut Vec<u8>, field_number: u8) -> Result<String, ParseReplyError> {
+fn parse_protobuf_string(
+    data: &mut Vec<u8>,
+    field_number: u8,
+) -> Result<String, ParseReplyError> {
     let str_field = parse_protobuf_length_prefixed(data, field_number)?;
     Ok(String::from_utf8(str_field)?)
 }
@@ -111,17 +117,23 @@ pub fn parse_reply_instantiate_data(
         .into_result()
         .map_err(ParseReplyError::SubMsgFailure)?
         .data
-        .ok_or_else(|| ParseReplyError::ParseFailure("Missing reply data".to_owned()))?;
+        .ok_or_else(|| {
+            ParseReplyError::ParseFailure("Missing reply data".to_owned())
+        })?;
     parse_instantiate_response_data(&data.0)
 }
 
-pub fn parse_reply_execute_data(msg: Reply) -> Result<MsgExecuteContractResponse, ParseReplyError> {
+pub fn parse_reply_execute_data(
+    msg: Reply,
+) -> Result<MsgExecuteContractResponse, ParseReplyError> {
     let data = msg
         .result
         .into_result()
         .map_err(ParseReplyError::SubMsgFailure)?
         .data
-        .ok_or_else(|| ParseReplyError::ParseFailure("Missing reply data".to_owned()))?;
+        .ok_or_else(|| {
+            ParseReplyError::ParseFailure("Missing reply data".to_owned())
+        })?;
     parse_execute_response_data(&data.0)
 }
 
@@ -266,13 +278,15 @@ mod test {
         let field_number = 1;
         // Single-byte length-prefixed works
         let mut data = b"\x0a\x03abc".to_vec();
-        let res = parse_protobuf_length_prefixed(&mut data, field_number).unwrap();
+        let res =
+            parse_protobuf_length_prefixed(&mut data, field_number).unwrap();
         assert_eq!(res, b"abc".to_vec());
         assert_eq!(data, vec![0u8; 0]);
 
         // Rest is returned
         let mut data = b"\x0a\x03abcd".to_vec();
-        let res = parse_protobuf_length_prefixed(&mut data, field_number).unwrap();
+        let res =
+            parse_protobuf_length_prefixed(&mut data, field_number).unwrap();
         assert_eq!(res, b"abc".to_vec());
         assert_eq!(data, b"d".to_vec());
 
@@ -280,7 +294,8 @@ mod test {
         let mut data = [b"\x0a\xac\x02", vec![65u8; 300].as_slice()]
             .concat()
             .to_vec();
-        let res = parse_protobuf_length_prefixed(&mut data, field_number).unwrap();
+        let res =
+            parse_protobuf_length_prefixed(&mut data, field_number).unwrap();
         assert_eq!(res, vec![65u8; 300]);
         assert_eq!(data, vec![0u8; 0]);
 
@@ -288,25 +303,29 @@ mod test {
         let mut data = [b"\x0a\xac\x02", vec![65u8; 300].as_slice(), b"rest"]
             .concat()
             .to_vec();
-        let res = parse_protobuf_length_prefixed(&mut data, field_number).unwrap();
+        let res =
+            parse_protobuf_length_prefixed(&mut data, field_number).unwrap();
         assert_eq!(res, vec![65u8; 300]);
         assert_eq!(data, b"rest");
 
         // message too short
         let mut data = b"\x0a\x01".to_vec();
         let field_number = 1;
-        let err = parse_protobuf_length_prefixed(&mut data, field_number).unwrap_err();
+        let err =
+            parse_protobuf_length_prefixed(&mut data, field_number).unwrap_err();
         assert!(matches!(err, ParseFailure(..)));
 
         // invalid wire type
         let mut data = b"\x0b\x01a".to_vec();
-        let err = parse_protobuf_length_prefixed(&mut data, field_number).unwrap_err();
+        let err =
+            parse_protobuf_length_prefixed(&mut data, field_number).unwrap_err();
         assert!(matches!(err, ParseFailure(..)));
 
         // invalid field number
         let field_number = 2;
         let mut data = b"\x0a\x01a".to_vec();
-        let err = parse_protobuf_length_prefixed(&mut data, field_number).unwrap_err();
+        let err =
+            parse_protobuf_length_prefixed(&mut data, field_number).unwrap_err();
         assert!(matches!(err, ParseFailure(..)));
     }
 
@@ -364,14 +383,16 @@ mod test {
         let data = "";
         let mut encoded_data = encode_string(data);
 
-        let res = parse_protobuf_string(&mut encoded_data, field_number).unwrap();
+        let res =
+            parse_protobuf_string(&mut encoded_data, field_number).unwrap();
         assert_eq!(res, data);
 
         // Simple works
         let data = "test";
         let mut encoded_data = encode_string(data);
 
-        let res = parse_protobuf_string(&mut encoded_data, field_number).unwrap();
+        let res =
+            parse_protobuf_string(&mut encoded_data, field_number).unwrap();
         assert_eq!(res, data);
 
         // Large works
@@ -379,7 +400,8 @@ mod test {
         let str_data = from_utf8(data.as_slice()).unwrap();
         let mut encoded_data = encode_string(str_data);
 
-        let res = parse_protobuf_string(&mut encoded_data, field_number).unwrap();
+        let res =
+            parse_protobuf_string(&mut encoded_data, field_number).unwrap();
         assert_eq!(res, str_data);
 
         // Field number works
@@ -388,7 +410,8 @@ mod test {
         let mut encoded_data = encode_string(data);
         encoded_data[0] = (field_number << 3) + WIRE_TYPE_LENGTH_DELIMITED;
 
-        let res = parse_protobuf_string(&mut encoded_data, field_number).unwrap();
+        let res =
+            parse_protobuf_string(&mut encoded_data, field_number).unwrap();
         assert_eq!(res, data);
 
         // Remainder is kept
@@ -398,7 +421,8 @@ mod test {
         let mut encoded_data = encode_string(data);
         encoded_data[1] = test_len as u8;
 
-        let res = parse_protobuf_string(&mut encoded_data, field_number).unwrap();
+        let res =
+            parse_protobuf_string(&mut encoded_data, field_number).unwrap();
         assert_eq!(res, data[..test_len]);
         assert_eq!(encoded_data, data[test_len..].as_bytes());
 
@@ -408,7 +432,8 @@ mod test {
         let mut encoded_data = encode_string(data);
         let encoded_len = encoded_data.len();
         encoded_data[encoded_len - 1] = 0xd3;
-        let err = parse_protobuf_string(&mut encoded_data, field_number).unwrap_err();
+        let err =
+            parse_protobuf_string(&mut encoded_data, field_number).unwrap_err();
         assert!(matches!(err, BrokenUtf8(..)));
     }
 
@@ -507,7 +532,8 @@ mod test {
             ),
         ] {
             let execute_reply = MsgExecuteContractResponse { data };
-            let mut encoded_execute_reply = Vec::<u8>::with_capacity(execute_reply.encoded_len());
+            let mut encoded_execute_reply =
+                Vec::<u8>::with_capacity(execute_reply.encoded_len());
             // The data must encode successfully
             execute_reply.encode(&mut encoded_execute_reply).unwrap();
 

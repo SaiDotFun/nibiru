@@ -1,10 +1,10 @@
+use crate::msg::Denom;
 #[cfg(not(feature = "library"))]
 use nibiru_std::cw::entry_point;
 use nibiru_std::cw::{
     to_json_binary, BankMsg, Binary, Coin, CosmosMsg, Deps, DepsMut, Env, Event,
     MessageInfo, Response, StdError, StdResult, Storage, Timestamp, Uint128,
 };
-use crate::msg::Denom;
 use std::cmp::min;
 
 use serde_json::to_string;

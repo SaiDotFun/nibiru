@@ -1,18 +1,18 @@
 use std::io::Read;
 
+use cw3::{Status, VoteListResponse};
+use cw3_fixed_multisig::state::{BALLOTS, PROPOSALS, PROPOSAL_COUNT};
+use cw4::{Cw4Contract, Member};
+use flate2::read::GzDecoder;
+use nibiru_std::addr;
 use nibiru_std::cw::{
     from_json,
     testing::{mock_env, mock_info, MockApi},
     Binary, Deps, DepsMut, HexBinary, MemoryStorage, Order, Storage, Timestamp,
 };
 use nibiru_std::cw2::get_contract_version;
-use cw3::{Status, VoteListResponse};
-use cw3_fixed_multisig::state::{BALLOTS, PROPOSALS, PROPOSAL_COUNT};
-use cw4::{Cw4Contract, Member};
-use nibiru_std::multi_test::App;
 use nibiru_std::cw_utils::Threshold;
-use nibiru_std::addr;
-use flate2::read::GzDecoder;
+use nibiru_std::multi_test::App;
 use serde::Deserialize;
 
 use crate::contract::{

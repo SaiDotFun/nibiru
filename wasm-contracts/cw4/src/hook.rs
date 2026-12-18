@@ -1,5 +1,5 @@
-use nibiru_std::cw_schema::cw_serde;
 use nibiru_std::cw::{to_binary, Binary, CosmosMsg, StdResult, WasmMsg};
+use nibiru_std::cw_schema::cw_serde;
 
 /// MemberDiff shows the old and new states for a given cw4 member
 /// They cannot both be None.
@@ -14,7 +14,11 @@ pub struct MemberDiff {
 }
 
 impl MemberDiff {
-    pub fn new<T: Into<String>>(addr: T, old_weight: Option<u64>, new_weight: Option<u64>) -> Self {
+    pub fn new<T: Into<String>>(
+        addr: T,
+        old_weight: Option<u64>,
+        new_weight: Option<u64>,
+    ) -> Self {
         MemberDiff {
             key: addr.into(),
             old: old_weight,
@@ -46,7 +50,10 @@ impl MemberChangedHookMsg {
     }
 
     /// creates a cosmos_msg sending this struct to the named contract
-    pub fn into_cosmos_msg<T: Into<String>>(self, contract_addr: T) -> StdResult<CosmosMsg> {
+    pub fn into_cosmos_msg<T: Into<String>>(
+        self,
+        contract_addr: T,
+    ) -> StdResult<CosmosMsg> {
         let msg = self.into_binary()?;
         let execute = WasmMsg::Execute {
             contract_addr: contract_addr.into(),

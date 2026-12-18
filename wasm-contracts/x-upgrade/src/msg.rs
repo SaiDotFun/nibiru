@@ -1,5 +1,5 @@
-use nibiru_std::cw_schema::{cw_serde, QueryResponses};
 use nibiru_std::cw::{Binary, Int64, Uint64};
+use nibiru_std::cw_schema::{cw_serde, QueryResponses};
 
 /// Scheduling authority and runtime policy for this Chain contract. The native
 /// governance module authorizes requests; the live x/sudo root manages policy.

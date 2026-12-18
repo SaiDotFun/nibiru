@@ -24,8 +24,8 @@
 //!   params object that still carries `version` is rejected rather than
 //!   silently losing it.
 
-use nibiru_std::cw_schema::{cw_serde, QueryResponses};
 use nibiru_std::cw::{Binary, Int64};
+use nibiru_std::cw_schema::{cw_serde, QueryResponses};
 
 /// Creates x-consensus with its initial params.
 ///

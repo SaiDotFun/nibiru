@@ -2,11 +2,11 @@ use schemars::JsonSchema;
 use std::fmt;
 use thiserror::Error;
 
-use nibiru_std::cw_schema::cw_serde;
 use nibiru_std::cw::{
-    attr, Addr, CustomQuery, Deps, DepsMut, MessageInfo, Response, StdError, StdResult, Storage,
-    SubMsg,
+    attr, Addr, CustomQuery, Deps, DepsMut, MessageInfo, Response, StdError,
+    StdResult, Storage, SubMsg,
 };
+use nibiru_std::cw_schema::cw_serde;
 use nibiru_std::cw_state::Item;
 
 use crate::admin::{Admin, AdminError};
@@ -41,7 +41,11 @@ impl<'a> Hooks<'a> {
         Hooks(Item::new(storage_key))
     }
 
-    pub fn add_hook(&self, storage: &mut dyn Storage, addr: Addr) -> Result<(), HookError> {
+    pub fn add_hook(
+        &self,
+        storage: &mut dyn Storage,
+        addr: Addr,
+    ) -> Result<(), HookError> {
         let mut hooks = self.0.may_load(storage)?.unwrap_or_default();
         if !hooks.iter().any(|h| h == addr) {
             hooks.push(addr);
@@ -51,7 +55,11 @@ impl<'a> Hooks<'a> {
         Ok(self.0.save(storage, &hooks)?)
     }
 
-    pub fn remove_hook(&self, storage: &mut dyn Storage, addr: Addr) -> Result<(), HookError> {
+    pub fn remove_hook(
+        &self,
+        storage: &mut dyn Storage,
+        addr: Addr,
+    ) -> Result<(), HookError> {
         let mut hooks = self.0.load(storage)?;
         if let Some(p) = hooks.iter().position(|x| x == addr) {
             hooks.remove(p);
@@ -116,14 +124,21 @@ impl<'a> Hooks<'a> {
         Ok(Response::new().add_attributes(attributes))
     }
 
-    pub fn query_hooks<Q: CustomQuery>(&self, deps: Deps<Q>) -> StdResult<HooksResponse> {
+    pub fn query_hooks<Q: CustomQuery>(
+        &self,
+        deps: Deps<Q>,
+    ) -> StdResult<HooksResponse> {
         let hooks = self.0.may_load(deps.storage)?.unwrap_or_default();
         let hooks = hooks.into_iter().map(String::from).collect();
         Ok(HooksResponse { hooks })
     }
 
     // Return true if hook is in hooks
-    pub fn query_hook<Q: CustomQuery>(&self, deps: Deps<Q>, hook: String) -> StdResult<bool> {
+    pub fn query_hook<Q: CustomQuery>(
+        &self,
+        deps: Deps<Q>,
+        hook: String,
+    ) -> StdResult<bool> {
         Ok(self.query_hooks(deps)?.hooks.into_iter().any(|h| h == hook))
     }
 }

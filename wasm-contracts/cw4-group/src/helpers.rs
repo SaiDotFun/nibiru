@@ -1,8 +1,8 @@
 use std::ops::Deref;
 
-use nibiru_std::cw_schema::cw_serde;
-use nibiru_std::cw::{to_binary, Addr, CosmosMsg, StdResult, WasmMsg};
 use cw4::{Cw4Contract, Member};
+use nibiru_std::cw::{to_binary, Addr, CosmosMsg, StdResult, WasmMsg};
+use nibiru_std::cw_schema::cw_serde;
 
 use crate::{msg::ExecuteMsg, ContractError};
 
@@ -35,14 +35,20 @@ impl Cw4GroupContract {
         .into())
     }
 
-    pub fn update_members(&self, remove: Vec<String>, add: Vec<Member>) -> StdResult<CosmosMsg> {
+    pub fn update_members(
+        &self,
+        remove: Vec<String>,
+        add: Vec<Member>,
+    ) -> StdResult<CosmosMsg> {
         let msg = ExecuteMsg::UpdateMembers { remove, add };
         self.encode_msg(msg)
     }
 }
 
 /// Sorts the slice and verifies all member addresses are unique.
-pub fn validate_unique_members(members: &mut [Member]) -> Result<(), ContractError> {
+pub fn validate_unique_members(
+    members: &mut [Member],
+) -> Result<(), ContractError> {
     members.sort_by(|a, b| a.addr.cmp(&b.addr));
     for (a, b) in members.iter().zip(members.iter().skip(1)) {
         if a.addr == b.addr {

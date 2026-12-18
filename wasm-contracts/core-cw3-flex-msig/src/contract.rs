@@ -16,7 +16,9 @@ use cw3::{
 use cw3_fixed_multisig::state::{next_id, PROPOSAL_COUNT};
 use cw4::{Cw4Contract, MemberChangedHookMsg, MemberDiff};
 use nibiru_std::cw_utils::migrate::ensure_older_version;
-use nibiru_std::cw_utils::{maybe_addr, Expiration, Threshold, ThresholdResponse};
+use nibiru_std::cw_utils::{
+    maybe_addr, Expiration, Threshold, ThresholdResponse,
+};
 use nibiru_std::events::{
     EventAttributeKey, EventAttributeValue, EventAttributes,
 };

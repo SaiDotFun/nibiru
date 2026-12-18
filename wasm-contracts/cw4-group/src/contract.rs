@@ -1,14 +1,14 @@
+use cw4::{
+    Member, MemberChangedHookMsg, MemberDiff, MemberListResponse,
+    MemberResponse, TotalWeightResponse,
+};
 #[cfg(not(feature = "library"))]
 use nibiru_std::cw::entry_point;
 use nibiru_std::cw::{
-    attr, to_binary, Addr, Binary, Deps, DepsMut, Env, MessageInfo, Order, Response, StdResult,
-    SubMsg, Uint64,
+    attr, to_binary, Addr, Binary, Deps, DepsMut, Env, MessageInfo, Order,
+    Response, StdResult, SubMsg, Uint64,
 };
 use nibiru_std::cw2::set_contract_version;
-use cw4::{
-    Member, MemberChangedHookMsg, MemberDiff, MemberListResponse, MemberResponse,
-    TotalWeightResponse,
-};
 use nibiru_std::cw_state::Bound;
 use nibiru_std::cw_utils::maybe_addr;
 
@@ -56,7 +56,12 @@ pub fn create(
         let member_weight = Uint64::from(member.weight);
         total = total.checked_add(member_weight)?;
         let member_addr = deps.api.addr_validate(&member.addr)?;
-        MEMBERS.save(deps.storage, &member_addr, &member_weight.u64(), height)?;
+        MEMBERS.save(
+            deps.storage,
+            &member_addr,
+            &member_weight.u64(),
+            height,
+        )?;
     }
     TOTAL.save(deps.storage, &total.u64(), height)?;
 
@@ -81,12 +86,18 @@ pub fn execute(
         ExecuteMsg::UpdateMembers { add, remove } => {
             execute_update_members(deps, env, info, add, remove)
         }
-        ExecuteMsg::AddHook { addr } => {
-            Ok(HOOKS.execute_add_hook(&ADMIN, deps, info, api.addr_validate(&addr)?)?)
-        }
-        ExecuteMsg::RemoveHook { addr } => {
-            Ok(HOOKS.execute_remove_hook(&ADMIN, deps, info, api.addr_validate(&addr)?)?)
-        }
+        ExecuteMsg::AddHook { addr } => Ok(HOOKS.execute_add_hook(
+            &ADMIN,
+            deps,
+            info,
+            api.addr_validate(&addr)?,
+        )?),
+        ExecuteMsg::RemoveHook { addr } => Ok(HOOKS.execute_remove_hook(
+            &ADMIN,
+            deps,
+            info,
+            api.addr_validate(&addr)?,
+        )?),
     }
 }
 
@@ -105,7 +116,13 @@ pub fn execute_update_members(
     ];
 
     // make the local update
-    let diff = update_members(deps.branch(), env.block.height, info.sender, add, remove)?;
+    let diff = update_members(
+        deps.branch(),
+        env.block.height,
+        info.sender,
+        add,
+        remove,
+    )?;
     // call all registered hooks
     let messages = HOOKS.prepare_hooks(deps.storage, |h| {
         diff.clone().into_cosmos_msg(h).map(SubMsg::new)
@@ -134,12 +151,18 @@ pub fn update_members(
     // add all new members and update total
     for add in to_add.into_iter() {
         let add_addr = deps.api.addr_validate(&add.addr)?;
-        MEMBERS.update(deps.storage, &add_addr, height, |old| -> StdResult<_> {
-            total = total.checked_sub(Uint64::from(old.unwrap_or_default()))?;
-            total = total.checked_add(Uint64::from(add.weight))?;
-            diffs.push(MemberDiff::new(add.addr, old, Some(add.weight)));
-            Ok(add.weight)
-        })?;
+        MEMBERS.update(
+            deps.storage,
+            &add_addr,
+            height,
+            |old| -> StdResult<_> {
+                total =
+                    total.checked_sub(Uint64::from(old.unwrap_or_default()))?;
+                total = total.checked_add(Uint64::from(add.weight))?;
+                diffs.push(MemberDiff::new(add.addr, old, Some(add.weight)));
+                Ok(add.weight)
+            },
+        )?;
     }
 
     for remove in to_remove.into_iter() {
@@ -175,7 +198,10 @@ pub fn query(deps: Deps, _env: Env, msg: QueryMsg) -> StdResult<Binary> {
     }
 }
 
-pub fn query_total_weight(deps: Deps, height: Option<u64>) -> StdResult<TotalWeightResponse> {
+pub fn query_total_weight(
+    deps: Deps,
+    height: Option<u64>,
+) -> StdResult<TotalWeightResponse> {
     let weight = match height {
         Some(h) => TOTAL.may_load_at_height(deps.storage, h),
         None => TOTAL.may_load(deps.storage),
@@ -184,7 +210,11 @@ pub fn query_total_weight(deps: Deps, height: Option<u64>) -> StdResult<TotalWei
     Ok(TotalWeightResponse { weight })
 }
 
-pub fn query_member(deps: Deps, addr: String, height: Option<u64>) -> StdResult<MemberResponse> {
+pub fn query_member(
+    deps: Deps,
+    addr: String,
+    height: Option<u64>,
+) -> StdResult<MemberResponse> {
     let addr = deps.api.addr_validate(&addr)?;
     let weight = match height {
         Some(h) => MEMBERS.may_load_at_height(deps.storage, &addr, h),

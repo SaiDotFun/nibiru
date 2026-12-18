@@ -1,5 +1,5 @@
-use nibiru_std::cw_schema::cw_serde;
 use nibiru_std::cw::Coin;
+use nibiru_std::cw_schema::cw_serde;
 use nibiru_std::cw_state::{Index, IndexList, IndexedMap, Item, MultiIndex};
 
 /// A sentinel value to represent that a Lock is not currently unlocking. It

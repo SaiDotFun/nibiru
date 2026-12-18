@@ -1,5 +1,5 @@
-use nibiru_std::cw_schema::cw_serde;
 use nibiru_std::cw::{Addr, BlockInfo, CosmosMsg, Decimal, Empty, Uint128};
+use nibiru_std::cw_schema::cw_serde;
 use nibiru_std::cw_utils::{Expiration, Threshold};
 
 use crate::{DepositInfo, Status, Vote};

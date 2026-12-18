@@ -3,7 +3,8 @@ use nibiru_std::cw_utils::{must_pay, PaymentError};
 use thiserror::Error;
 
 use nibiru_std::cw::{
-    to_binary, Addr, BankMsg, Coin, CosmosMsg, Deps, MessageInfo, StdResult, Uint128, WasmMsg,
+    to_binary, Addr, BankMsg, Coin, CosmosMsg, Deps, MessageInfo, StdResult,
+    Uint128, WasmMsg,
 };
 
 #[cw_serde]
@@ -38,7 +39,8 @@ impl UncheckedDenom {
             Self::Cw20(addr) => {
                 let addr = deps.api.addr_validate(&addr)?;
                 let _: TokenInfoResponse = deps.querier.query_wasm_smart(
-                    addr.clone(), &TokenQueryMsg::TokenInfo {},
+                    addr.clone(),
+                    &TokenQueryMsg::TokenInfo {},
                 )?;
                 Ok(Denom::Cw20(addr))
             }
@@ -48,8 +50,15 @@ impl UncheckedDenom {
 
 #[cw_serde]
 enum TokenExecuteMsg {
-    TransferFrom { owner: String, recipient: String, amount: Uint128 },
-    Transfer { recipient: String, amount: Uint128 },
+    TransferFrom {
+        owner: String,
+        recipient: String,
+        amount: Uint128,
+    },
+    Transfer {
+        recipient: String,
+        amount: Uint128,
+    },
 }
 
 /// Information about the deposit required to create a proposal.
@@ -78,7 +87,9 @@ pub struct UncheckedDepositInfo {
 
 #[derive(Error, Debug, PartialEq, Eq)]
 pub enum DepositError {
-    #[error("Invalid zero deposit. Set the deposit to None to have no deposit.")]
+    #[error(
+        "Invalid zero deposit. Set the deposit to None to have no deposit."
+    )]
     ZeroDeposit {},
 
     #[error("Invalid cw20")]
@@ -110,7 +121,10 @@ impl UncheckedDepositInfo {
 }
 
 impl DepositInfo {
-    pub fn check_native_deposit_paid(&self, info: &MessageInfo) -> Result<(), DepositError> {
+    pub fn check_native_deposit_paid(
+        &self,
+        info: &MessageInfo,
+    ) -> Result<(), DepositError> {
         if let Self {
             amount,
             denom: Denom::Native(denom),
@@ -161,7 +175,10 @@ impl DepositInfo {
         Ok(take_deposit_msg)
     }
 
-    pub fn get_return_deposit_message(&self, depositor: &Addr) -> StdResult<CosmosMsg> {
+    pub fn get_return_deposit_message(
+        &self,
+        depositor: &Addr,
+    ) -> StdResult<CosmosMsg> {
         let message = match &self.denom {
             Denom::Native(denom) => BankMsg::Send {
                 to_address: depositor.to_string(),

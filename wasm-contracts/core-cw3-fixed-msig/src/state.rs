@@ -1,5 +1,5 @@
-use nibiru_std::cw_schema::cw_serde;
 use nibiru_std::cw::{Addr, StdResult, Storage};
+use nibiru_std::cw_schema::cw_serde;
 
 use cw3::{Ballot, Proposal};
 use nibiru_std::cw_state::{Item, Map};

@@ -1,5 +1,5 @@
-use nibiru_std::cw_schema::{cw_serde, QueryResponses};
 use cw4::Member;
+use nibiru_std::cw_schema::{cw_serde, QueryResponses};
 
 #[cw_serde]
 pub struct InstantiateMsg {

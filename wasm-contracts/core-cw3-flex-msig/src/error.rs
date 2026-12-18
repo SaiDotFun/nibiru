@@ -1,5 +1,5 @@
-use nibiru_std::cw::StdError;
 use cw3::DepositError;
+use nibiru_std::cw::StdError;
 use nibiru_std::cw_utils::{PaymentError, ThresholdError};
 
 use thiserror::Error;

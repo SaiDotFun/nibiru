@@ -4,8 +4,8 @@ use std::fs::create_dir_all;
 use nibiru_std::cw_schema::{export_schema, remove_schemas, schema_for};
 
 pub use cw4::{
-    AdminResponse, Cw4ExecuteMsg, Cw4QueryMsg, Member, MemberChangedHookMsg, MemberListResponse,
-    MemberResponse, TotalWeightResponse,
+    AdminResponse, Cw4ExecuteMsg, Cw4QueryMsg, Member, MemberChangedHookMsg,
+    MemberListResponse, MemberResponse, TotalWeightResponse,
 };
 
 fn main() {

@@ -1,13 +1,14 @@
-use nibiru_std::cw_schema::cw_serde;
 use nibiru_std::cw::{
-    to_binary, Addr, CosmosMsg, CustomQuery, QuerierWrapper, QueryRequest, StdResult, WasmMsg,
-    WasmQuery,
+    to_binary, Addr, CosmosMsg, CustomQuery, QuerierWrapper, QueryRequest,
+    StdResult, WasmMsg, WasmQuery,
 };
+use nibiru_std::cw_schema::cw_serde;
 
 use crate::msg::Cw4ExecuteMsg;
 use crate::query::HooksResponse;
 use crate::{
-    AdminResponse, Cw4QueryMsg, Member, MemberListResponse, MemberResponse, MEMBERS_KEY, TOTAL_KEY,
+    AdminResponse, Cw4QueryMsg, Member, MemberListResponse, MemberResponse,
+    MEMBERS_KEY, TOTAL_KEY,
 };
 use nibiru_std::cw_state::{Item, Map};
 
@@ -46,14 +47,20 @@ impl Cw4Contract {
         self.encode_msg(msg)
     }
 
-    pub fn update_admin<T: Into<String>>(&self, admin: Option<T>) -> StdResult<CosmosMsg> {
+    pub fn update_admin<T: Into<String>>(
+        &self,
+        admin: Option<T>,
+    ) -> StdResult<CosmosMsg> {
         let msg = Cw4ExecuteMsg::UpdateAdmin {
             admin: admin.map(|x| x.into()),
         };
         self.encode_msg(msg)
     }
 
-    fn encode_smart_query<Q: CustomQuery>(&self, msg: Cw4QueryMsg) -> StdResult<QueryRequest<Q>> {
+    fn encode_smart_query<Q: CustomQuery>(
+        &self,
+        msg: Cw4QueryMsg,
+    ) -> StdResult<QueryRequest<Q>> {
         Ok(WasmQuery::Smart {
             contract_addr: self.addr().into(),
             msg: to_binary(&msg)?,
@@ -62,7 +69,10 @@ impl Cw4Contract {
     }
 
     /// Show the hooks
-    pub fn hooks<Q: CustomQuery>(&self, querier: &QuerierWrapper<Q>) -> StdResult<Vec<String>> {
+    pub fn hooks<Q: CustomQuery>(
+        &self,
+        querier: &QuerierWrapper<Q>,
+    ) -> StdResult<Vec<String>> {
         let query = self.encode_smart_query(Cw4QueryMsg::Hooks {})?;
         let res: HooksResponse = querier.query(&query)?;
         Ok(res.hooks)
@@ -81,7 +91,9 @@ impl Cw4Contract {
         height: Option<u64>,
     ) -> StdResult<Option<u64>> {
         match height {
-            Some(height) => self.member_at_height(querier, member.to_string(), height.into()),
+            Some(height) => {
+                self.member_at_height(querier, member.to_string(), height.into())
+            }
             None => Map::new(MEMBERS_KEY).query(querier, self.addr(), member),
         }
     }
@@ -94,7 +106,9 @@ impl Cw4Contract {
         member: &Addr,
         height: impl Into<Option<u64>>,
     ) -> StdResult<Option<u64>> {
-        if let Some(weight) = self.member_at_height(querier, member.to_string(), height.into())? {
+        if let Some(weight) =
+            self.member_at_height(querier, member.to_string(), height.into())?
+        {
             if weight >= 1 {
                 return Ok(Some(weight));
             }
@@ -123,7 +137,10 @@ impl Cw4Contract {
         start_after: Option<String>,
         limit: Option<u32>,
     ) -> StdResult<Vec<Member>> {
-        let query = self.encode_smart_query(Cw4QueryMsg::ListMembers { start_after, limit })?;
+        let query = self.encode_smart_query(Cw4QueryMsg::ListMembers {
+            start_after,
+            limit,
+        })?;
         let res: MemberListResponse = querier.query(&query)?;
         Ok(res.members)
     }

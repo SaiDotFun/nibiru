@@ -1,8 +1,8 @@
 use nibiru_std::cw_schema::cw_serde;
 
+use crate::msg::Denom;
 use crate::msg::VestingSchedule;
 use nibiru_std::cw::Uint128;
-use crate::msg::Denom;
 use nibiru_std::cw_state::Map;
 
 pub const VESTING_ACCOUNTS: Map<(&str, &str), VestingAccount> =

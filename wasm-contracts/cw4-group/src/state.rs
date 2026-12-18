@@ -1,9 +1,9 @@
-use nibiru_std::cw::Addr;
-use cw4::{
-    MEMBERS_CHANGELOG, MEMBERS_CHECKPOINTS, MEMBERS_KEY, TOTAL_KEY, TOTAL_KEY_CHANGELOG,
-    TOTAL_KEY_CHECKPOINTS,
-};
 use crate::{Admin, Hooks};
+use cw4::{
+    MEMBERS_CHANGELOG, MEMBERS_CHECKPOINTS, MEMBERS_KEY, TOTAL_KEY,
+    TOTAL_KEY_CHANGELOG, TOTAL_KEY_CHECKPOINTS,
+};
+use nibiru_std::cw::Addr;
 use nibiru_std::cw_state::{SnapshotItem, SnapshotMap, Strategy};
 
 pub const ADMIN: Admin = Admin::new("admin");

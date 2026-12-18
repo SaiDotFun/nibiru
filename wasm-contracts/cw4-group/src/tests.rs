@@ -1,10 +1,13 @@
-use nibiru_std::cw::testing::{mock_dependencies, mock_env, mock_info};
-use nibiru_std::cw::{from_slice, Addr, Api, DepsMut, OwnedDeps, Querier, Storage, SubMsg};
-use cw4::{member_key, Member, MemberChangedHookMsg, MemberDiff, TOTAL_KEY};
 use crate::{AdminError, HookError};
+use cw4::{member_key, Member, MemberChangedHookMsg, MemberDiff, TOTAL_KEY};
+use nibiru_std::cw::testing::{mock_dependencies, mock_env, mock_info};
+use nibiru_std::cw::{
+    from_slice, Addr, Api, DepsMut, OwnedDeps, Querier, Storage, SubMsg,
+};
 
 use crate::contract::{
-    execute, instantiate, query_list_members, query_member, query_total_weight, update_members,
+    execute, instantiate, query_list_members, query_member, query_total_weight,
+    update_members,
 };
 use crate::msg::{ExecuteMsg, InstantiateMsg};
 use crate::state::{ADMIN, HOOKS};
@@ -312,24 +315,28 @@ fn add_remove_hooks() {
     let remove_msg = ExecuteMsg::RemoveHook {
         addr: contract2.clone(),
     };
-    let err = execute(deps.as_mut(), mock_env(), admin_info.clone(), remove_msg).unwrap_err();
+    let err = execute(deps.as_mut(), mock_env(), admin_info.clone(), remove_msg)
+        .unwrap_err();
     assert_eq!(err, HookError::HookNotRegistered {}.into());
 
     // add second contract
     let add_msg2 = ExecuteMsg::AddHook {
         addr: contract2.clone(),
     };
-    let _ = execute(deps.as_mut(), mock_env(), admin_info.clone(), add_msg2).unwrap();
+    let _ = execute(deps.as_mut(), mock_env(), admin_info.clone(), add_msg2)
+        .unwrap();
     let hooks = HOOKS.query_hooks(deps.as_ref()).unwrap();
     assert_eq!(hooks.hooks, vec![contract1.clone(), contract2.clone()]);
 
     // cannot re-add an existing contract
-    let err = execute(deps.as_mut(), mock_env(), admin_info.clone(), add_msg).unwrap_err();
+    let err = execute(deps.as_mut(), mock_env(), admin_info.clone(), add_msg)
+        .unwrap_err();
     assert_eq!(err, HookError::HookAlreadyRegistered {}.into());
 
     // non-admin cannot remove
     let remove_msg = ExecuteMsg::RemoveHook { addr: contract1 };
-    let err = execute(deps.as_mut(), mock_env(), user_info, remove_msg.clone()).unwrap_err();
+    let err = execute(deps.as_mut(), mock_env(), user_info, remove_msg.clone())
+        .unwrap_err();
     assert_eq!(err, HookError::Admin(AdminError::NotAdmin {}).into());
 
     // remove the original
@@ -358,7 +365,8 @@ fn hooks_fire() {
         addr: contract2.clone(),
     };
     for msg in [add_msg, add_msg2] {
-        let _ = execute(deps.as_mut(), mock_env(), admin_info.clone(), msg).unwrap();
+        let _ =
+            execute(deps.as_mut(), mock_env(), admin_info.clone(), msg).unwrap();
     }
 
     // make some changes - add 3, remove 2, and update 1

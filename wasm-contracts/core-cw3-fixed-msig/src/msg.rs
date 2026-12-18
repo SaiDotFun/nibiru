@@ -1,6 +1,6 @@
-use nibiru_std::cw_schema::{cw_serde, QueryResponses};
-use nibiru_std::cw::{CosmosMsg, Empty};
 use cw3::Vote;
+use nibiru_std::cw::{CosmosMsg, Empty};
+use nibiru_std::cw_schema::{cw_serde, QueryResponses};
 use nibiru_std::cw_utils::{Duration, Expiration, Threshold};
 
 #[cw_serde]

@@ -1,5 +1,5 @@
-use nibiru_std::cw_schema::cw_serde;
 use nibiru_std::cw::{Decimal, StdError};
+use nibiru_std::cw_schema::cw_serde;
 use thiserror::Error;
 
 /// This defines the different ways tallies can happen.
@@ -58,14 +58,18 @@ impl Threshold {
     /// Creates a response from the saved data, just missing the total_weight info
     pub fn to_response(&self, total_weight: u64) -> ThresholdResponse {
         match self.clone() {
-            Threshold::AbsoluteCount { weight } => ThresholdResponse::AbsoluteCount {
-                weight,
-                total_weight,
-            },
-            Threshold::AbsolutePercentage { percentage } => ThresholdResponse::AbsolutePercentage {
-                percentage,
-                total_weight,
-            },
+            Threshold::AbsoluteCount { weight } => {
+                ThresholdResponse::AbsoluteCount {
+                    weight,
+                    total_weight,
+                }
+            }
+            Threshold::AbsolutePercentage { percentage } => {
+                ThresholdResponse::AbsolutePercentage {
+                    percentage,
+                    total_weight,
+                }
+            }
             Threshold::ThresholdQuorum { threshold, quorum } => {
                 ThresholdResponse::ThresholdQuorum {
                     threshold,
@@ -170,7 +174,9 @@ pub enum ThresholdError {
     #[error("{0}")]
     Std(#[from] StdError),
 
-    #[error("Invalid voting threshold percentage, must be in the 0.5-1.0 range")]
+    #[error(
+        "Invalid voting threshold percentage, must be in the 0.5-1.0 range"
+    )]
     InvalidThreshold {},
 
     #[error("Required quorum threshold cannot be zero")]
@@ -299,7 +305,8 @@ mod tests {
     fn threshold_response() {
         let total_weight: u64 = 100;
 
-        let res = Threshold::AbsoluteCount { weight: 42 }.to_response(total_weight);
+        let res =
+            Threshold::AbsoluteCount { weight: 42 }.to_response(total_weight);
         assert_eq!(
             res,
             ThresholdResponse::AbsoluteCount {

@@ -1,6 +1,6 @@
-use nibiru_std::cw_schema::cw_serde;
-use nibiru_std::cw::{StdResult, Timestamp, Uint128, Uint64};
 use nibiru_std::cw::{Addr, Binary};
+use nibiru_std::cw::{StdResult, Timestamp, Uint128, Uint64};
+use nibiru_std::cw_schema::cw_serde;
 
 #[cw_serde]
 pub enum Denom {
@@ -325,7 +325,8 @@ mod legacy_json_tests {
 
     #[test]
     fn legacy_receive_and_denom_round_trip() {
-        let receive = r#"{"receive":{"sender":"sender","amount":"42","msg":"e30="}}"#;
+        let receive =
+            r#"{"receive":{"sender":"sender","amount":"42","msg":"e30="}}"#;
         let message: ExecuteMsg = from_json(receive).unwrap();
         assert_eq!(to_json_vec(&message).unwrap(), receive.as_bytes());
         for json in [r#"{"native":"unibi"}"#, r#"{"cw20":"token-contract"}"#] {
@@ -336,6 +337,9 @@ mod legacy_json_tests {
             recipient: "recipient".into(),
             amount: Uint128::new(42),
         };
-        assert_eq!(to_json_vec(&transfer).unwrap(), br#"{"transfer":{"recipient":"recipient","amount":"42"}}"#);
+        assert_eq!(
+            to_json_vec(&transfer).unwrap(),
+            br#"{"transfer":{"recipient":"recipient","amount":"42"}}"#
+        );
     }
 }

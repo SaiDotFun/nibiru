@@ -8,7 +8,9 @@ use crate::state::{locks, Lock, LockState, NOT_UNLOCKING_BLOCK_IDENTIFIER};
 use nibiru_std::cw::testing::{
     mock_dependencies, mock_env, mock_info, MockApi, MockQuerier, MockStorage,
 };
-use nibiru_std::cw::{coins, BankMsg, Coin, Env, MessageInfo, OwnedDeps, SubMsg};
+use nibiru_std::cw::{
+    coins, BankMsg, Coin, Env, MessageInfo, OwnedDeps, SubMsg,
+};
 
 const OWNER: &str = "owner";
 const USER: &str = "user";

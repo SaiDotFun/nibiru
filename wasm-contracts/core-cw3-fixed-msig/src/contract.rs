@@ -7,12 +7,12 @@ use nibiru_std::cw::{
     MessageInfo, Order, Response, StdResult,
 };
 
-use nibiru_std::cw2::set_contract_version;
 use cw3::{
     Ballot, Proposal, ProposalListResponse, ProposalResponse, Status, Vote,
     VoteInfo, VoteListResponse, VoteResponse, VoterDetail, VoterListResponse,
     VoterResponse, Votes,
 };
+use nibiru_std::cw2::set_contract_version;
 use nibiru_std::cw_state::Bound;
 use nibiru_std::cw_utils::{Expiration, ThresholdResponse};
 

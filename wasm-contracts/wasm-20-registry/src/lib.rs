@@ -1,8 +1,8 @@
-use nibiru_std::cw_schema::cw_serde;
 use nibiru_std::cw::{
     entry_point, to_json_binary, Binary, Deps, DepsMut, Env, HexBinary,
     MessageInfo, Response, StdError, StdResult, Storage,
 };
+use nibiru_std::cw_schema::cw_serde;
 
 const WASM_TO_20: u8 = 1;
 const ALIAS_20_TO_WASM: u8 = 2;

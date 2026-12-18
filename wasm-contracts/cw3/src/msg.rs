@@ -2,8 +2,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-use nibiru_std::cw_schema::cw_serde;
 use nibiru_std::cw::{CosmosMsg, Empty};
+use nibiru_std::cw_schema::cw_serde;
 use nibiru_std::cw_utils::Expiration;
 
 #[cw_serde]
@@ -31,7 +31,9 @@ where
     },
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, JsonSchema, Debug)]
+#[derive(
+    Serialize, Deserialize, Clone, Copy, PartialEq, Eq, JsonSchema, Debug,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum Vote {
     /// Marks support for the proposal.

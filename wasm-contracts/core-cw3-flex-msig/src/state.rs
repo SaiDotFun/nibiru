@@ -1,7 +1,7 @@
-use nibiru_std::cw_schema::cw_serde;
-use nibiru_std::cw::{Addr, BlockInfo, CosmosMsg, QuerierWrapper, Timestamp};
 use cw3::{DepositInfo, Proposal, Vote, Votes};
 use cw4::Cw4Contract;
+use nibiru_std::cw::{Addr, BlockInfo, CosmosMsg, QuerierWrapper, Timestamp};
+use nibiru_std::cw_schema::cw_serde;
 use nibiru_std::cw_state::{Item, Map};
 use nibiru_std::cw_utils::{Duration, Expiration, Threshold};
 

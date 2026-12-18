@@ -1,7 +1,9 @@
 use std::{fmt, ops};
 
+use nibiru_std::cw::{
+    Coin, OverflowError, OverflowOperation, StdError, StdResult, Uint128,
+};
 use nibiru_std::cw_schema::cw_serde;
-use nibiru_std::cw::{Coin, OverflowError, OverflowOperation, StdError, StdResult, Uint128};
 
 // Balance wraps Vec<Coin> and provides some nice helpers. It mutates the Vec and can be
 // unwrapped when done.
@@ -75,7 +77,8 @@ impl NativeBalance {
                 if c.amount <= other.amount {
                     self.0.remove(i);
                 } else {
-                    self.0[i].amount = self.0[i].amount.checked_sub(other.amount)?;
+                    self.0[i].amount =
+                        self.0[i].amount.checked_sub(other.amount)?;
                 }
             }
             // error if no tokens
@@ -234,13 +237,21 @@ mod test {
         balance += NativeBalance(vec![coin(666, "ETH"), coin(123, "ATOM")]);
         assert_eq!(
             &balance,
-            &NativeBalance(vec![coin(900, "ATOM"), coin(555, "BTC"), coin(666, "ETH")])
+            &NativeBalance(vec![
+                coin(900, "ATOM"),
+                coin(555, "BTC"),
+                coin(666, "ETH")
+            ])
         );
 
         let sum = balance + NativeBalance(vec![coin(234, "BTC")]);
         assert_eq!(
             sum,
-            NativeBalance(vec![coin(900, "ATOM"), coin(789, "BTC"), coin(666, "ETH")])
+            NativeBalance(vec![
+                coin(900, "ATOM"),
+                coin(789, "BTC"),
+                coin(666, "ETH")
+            ])
         );
     }
 
@@ -273,7 +284,8 @@ mod test {
         let balance = NativeBalance(vec![coin(555, "BTC"), coin(12345, "ETH")]);
 
         // subtract less than we have
-        let less_eth = balance.clone().sub_saturating(coin(2345, "ETH")).unwrap();
+        let less_eth =
+            balance.clone().sub_saturating(coin(2345, "ETH")).unwrap();
         assert_eq!(
             less_eth,
             NativeBalance(vec![coin(555, "BTC"), coin(10000, "ETH")])
@@ -296,7 +308,11 @@ mod test {
     #[test]
     fn normalize_balance() {
         // remove 0 value items and sort
-        let mut balance = NativeBalance(vec![coin(123, "ETH"), coin(0, "BTC"), coin(8990, "ATOM")]);
+        let mut balance = NativeBalance(vec![
+            coin(123, "ETH"),
+            coin(0, "BTC"),
+            coin(8990, "ATOM"),
+        ]);
         balance.normalize();
         assert_eq!(
             balance,

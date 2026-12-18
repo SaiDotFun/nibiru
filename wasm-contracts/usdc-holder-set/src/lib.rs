@@ -1,13 +1,13 @@
 //! Temporary candidate registry, deployed before the v2.23 upgrade.
 //! It holds no balances or funds. The upgrade reads current chain balances.
 
-use nibiru_std::cw_schema::{cw_serde, QueryResponses};
+use nibiru_std::address::UserAddr;
 use nibiru_std::cw::{
     entry_point, to_json_binary, Addr, Binary, Deps, DepsMut, Env, MessageInfo,
     Order, Response, StdError, StdResult,
 };
+use nibiru_std::cw_schema::{cw_serde, QueryResponses};
 use nibiru_std::cw_state::{Bound, Item, Map};
-use nibiru_std::address::UserAddr;
 use std::collections::BTreeSet;
 
 const ADMIN: Item<Addr> = Item::new("admin");

@@ -1,5 +1,5 @@
-use nibiru_std::cw_schema::cw_serde;
 use nibiru_std::cw::{to_binary, Addr, CosmosMsg, StdResult, WasmMsg};
+use nibiru_std::cw_schema::cw_serde;
 
 use crate::msg::{Cw3ExecuteMsg, Vote};
 use nibiru_std::cw_utils::Expiration;

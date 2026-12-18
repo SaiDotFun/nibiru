@@ -1,6 +1,6 @@
-use nibiru_std::cw_schema::cw_serde;
-use nibiru_std::cw::{Uint128, Uint64};
 use nibiru_std::cw::Addr;
+use nibiru_std::cw::{Uint128, Uint64};
+use nibiru_std::cw_schema::cw_serde;
 
 /// Legacy query cursor, including the CW20 variant accepted by existing clients.
 #[cw_serde]
