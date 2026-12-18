@@ -99,3 +99,41 @@ mod tests {
         assert_eq!(entry_point_impl(function).to_string(), expected.to_string());
     }
 }
+
+use quote::quote;
+use syn::ItemStruct;
+
+// Derived from cw-storage-macro 1.2.0 (Apache-2.0).
+#[proc_macro_attribute]
+pub fn index_list(
+    attr: proc_macro::TokenStream,
+    item: proc_macro::TokenStream,
+) -> proc_macro::TokenStream {
+    let input = parse_macro_input!(item as ItemStruct);
+
+    let ty = syn::Ident::new(&attr.to_string(), proc_macro2::Span::call_site());
+    let struct_ty = input.ident.clone();
+
+    let names = input
+        .fields
+        .clone()
+        .into_iter()
+        .map(|e| {
+            let name = e.ident.unwrap();
+            quote! { &self.#name }
+        })
+        .collect::<Vec<_>>();
+
+    let expanded = quote! {
+        #input
+
+        impl ::nibiru_std::cw_state::IndexList<#ty> for #struct_ty<'_> {
+            fn get_indexes(&'_ self) -> Box<dyn Iterator<Item = &'_ dyn ::nibiru_std::cw_state::Index<#ty>> + '_> {
+                let v: Vec<&dyn ::nibiru_std::cw_state::Index<#ty>> = vec![#(#names),*];
+                Box::new(v.into_iter())
+            }
+        }
+    };
+
+    proc_macro::TokenStream::from(expanded)
+}

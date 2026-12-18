@@ -515,7 +515,7 @@ mod tests {
 
     #[test]
     fn wasm_msg_debug_decodes_binary_string_when_possible() {
-        #[cosmwasm_schema::cw_serde]
+        #[nibiru_std_derive::cw_serde]
         enum ExecuteMsg {
             Mint { coin: Coin },
         }
