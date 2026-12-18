@@ -6,7 +6,7 @@
 use std::{env, fs, path::PathBuf};
 
 use anyhow::{Context, Result};
-use cosmwasm_std::{Binary, ContractResult, Empty, Response};
+use nibiru_std::cw::{Binary, ContractResult, Empty, Response};
 use cosmwasm_vm::{
     call_execute_raw, call_instantiate_raw, call_query_raw,
     capabilities_from_csv,
