@@ -2338,6 +2338,7 @@ version = "0.10.1"
 dependencies = [
  "anyhow",
  "base64",
+ "bech32 0.11.1",
  "bech32 0.9.1",
  "bnum",
  "chrono",
@@ -2348,8 +2349,10 @@ dependencies = [
  "forward_ref",
  "hex",
  "hex-literal",
+ "itertools 0.13.0",
  "k256",
  "nibiru-std-derive",
+ "once_cell",
  "prost 0.12.6",
  "prost-types",
  "rand_core 0.6.4",

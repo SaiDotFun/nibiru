@@ -40,3 +40,6 @@ pub mod cw2;
 pub mod cw_utils;
 #[cfg(any(feature = "contract", test))]
 pub mod cw_schema;
+
+#[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+pub mod multi_test;
