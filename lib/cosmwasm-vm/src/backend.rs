@@ -179,6 +179,18 @@ pub trait BackendApi: Copy + Clone + Send {
 }
 
 pub trait Querier {
+    /// Binary module reads. Backends must opt in.
+    fn module_kv_read(
+        &self,
+        _request: &[u8],
+        _gas_limit: u64,
+    ) -> BackendResult<Vec<u8>> {
+        (
+            Err(BackendError::unknown("module KV reads disabled")),
+            GasInfo::free(),
+        )
+    }
+
     /// This is all that must be implemented for the Querier.
     /// This allows us to pass through binary queries from one level to another without
     /// knowing the custom format, or we can decode it, with the knowledge of the allowed
