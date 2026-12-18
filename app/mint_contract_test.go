@@ -228,8 +228,8 @@ func TestMintContractSurvivesRestart(t *testing.T) {
 	chain.Commit()
 
 	restarted := app.NewNibiruApp(log.NewNopLogger(), db, nil, true, sims.EmptyAppOptions{})
-	header := cmtproto.Header{Height: restarted.LastBlockHeight(), Time: ctx.BlockTime()}
-	restartedCtx := restarted.NewUncachedContext(true, header)
+	restartedCtx, err := restarted.CreateQueryContext(0, false)
+	require.NoError(t, err)
 	got, active := restarted.InflationKeeper.ContractAddr(restartedCtx)
 	require.True(t, active)
 	require.Equal(t, addr, got)

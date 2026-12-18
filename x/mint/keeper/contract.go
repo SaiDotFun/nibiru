@@ -3,6 +3,7 @@ package keeper
 import (
 	"encoding/json"
 	"fmt"
+	"time"
 
 	sdkmath "cosmossdk.io/math"
 
@@ -69,6 +70,11 @@ func (k Keeper) queryContract(ctx sdk.Context, request []byte, response any) err
 	addr, active := k.ContractAddr(ctx)
 	if !active {
 		return fmt.Errorf("x/mint Wasm runtime unavailable")
+	}
+	// Before the first block after restart, the latest query header has no time.
+	// Mint calculations ignore time, but Wasm requires a positive timestamp.
+	if ctx.BlockTime().IsZero() {
+		ctx = ctx.WithBlockTime(time.Unix(0, 1).UTC())
 	}
 	data, err := k.wasm.QueryFixedContract(ctx, addr, request)
 	if err != nil {
