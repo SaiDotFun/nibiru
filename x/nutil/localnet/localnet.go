@@ -18,6 +18,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	cmtcli "github.com/NibiruChain/nibiru/v2/bft/libs/cli"
 	cmtlog "github.com/NibiruChain/nibiru/v2/bft/libs/log"
+	cmtrpcclient "github.com/NibiruChain/nibiru/v2/bft/rpc/client"
 	rpcclient "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/client"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
@@ -484,6 +485,7 @@ func quoteShellArg(arg string) string {
 
 func (c CLI) WaitForTx(txHash string) (*sdk.TxResponse, error) {
 	var lastErr error
+	var initialHeight int64
 	for attempt := 0; attempt < 3; attempt++ {
 		txResp, err := c.QueryTx(txHash)
 		if err == nil {
@@ -491,12 +493,46 @@ func (c CLI) WaitForTx(txHash string) (*sdk.TxResponse, error) {
 		}
 		lastErr = err
 		if attempt < 2 {
-			if waitErr := c.WaitForNextBlock(); waitErr != nil {
+			nextHeight, waitErr := c.WaitForNextBlockVerbose()
+			if waitErr != nil {
 				return nil, fmt.Errorf("failed waiting for tx %s block inclusion: %w", txHash, waitErr)
+			}
+			if attempt == 0 {
+				initialHeight = nextHeight - 1
 			}
 		}
 	}
-	return nil, fmt.Errorf("failed to query tx %s after waiting two blocks: %w", txHash, lastErr)
+	return nil, c.txInclusionDiagnostic(txHash, initialHeight, lastErr)
+}
+
+// Keep the original two-block failure, but distinguish a late inclusion from
+// a transaction that is still missing after ten more blocks.
+func (c CLI) txInclusionDiagnostic(txHash string, initialHeight int64, originalErr error) error {
+	failedHeight, err := c.LatestHeight()
+	if err != nil {
+		return fmt.Errorf("failed to query tx %s after waiting two blocks (cannot read diagnostic height: %v): %w", txHash, err, originalErr)
+	}
+	currentHeight, waitErr := c.WaitForHeightWithTimeout(failedHeight+10, 30*time.Second)
+	if currentHeight < failedHeight {
+		currentHeight = failedHeight
+	}
+	poolSize := "unavailable"
+	if mempool, ok := c.ClientCtx.Client.(cmtrpcclient.MempoolClient); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if result, err := mempool.NumUnconfirmedTxs(ctx); err == nil {
+			poolSize = strconv.Itoa(result.Total)
+		}
+	}
+	details := fmt.Sprintf("initial observed height %d, original failure height %d, current height %d, mempool size %s", initialHeight, failedHeight, currentHeight, poolSize)
+	if waitErr != nil {
+		details += fmt.Sprintf(", diagnostic wait: %v", waitErr)
+	}
+	txResp, queryErr := c.QueryTx(txHash)
+	if queryErr == nil {
+		return fmt.Errorf("failed to query tx %s after waiting two blocks: included late at height %d, %d blocks after broadcast (%s, code %d): %w", txHash, txResp.Height, txResp.Height-initialHeight, details, txResp.Code, originalErr)
+	}
+	return fmt.Errorf("failed to query tx %s after waiting two blocks: not included after %d blocks (%s): %w", txHash, currentHeight-initialHeight, details, queryErr)
 }
 
 func (c CLI) LatestHeight() (int64, error) {

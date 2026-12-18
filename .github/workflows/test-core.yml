@@ -451,6 +451,21 @@ jobs:
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
         run: just test-cover
 
+      - name: Collect localnet node logs on failure
+        if: failure()
+        run: |
+          if [[ -f log-localnet.txt ]]; then
+            jq -Rc 'fromjson? | objects | select(has("level") and has("message"))' log-localnet.txt > localnet-node.jsonl
+          fi
+
+      - name: Upload localnet node logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: localnet-node-log
+          path: localnet-node.jsonl
+          if-no-files-found: ignore
+
       - name: "Upload coverage reports to Codecov"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
         uses: codecov/codecov-action@v7
