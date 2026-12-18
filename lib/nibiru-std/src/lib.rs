@@ -3,6 +3,8 @@ pub mod errors;
 pub mod events;
 pub mod math;
 pub mod proto;
+mod query_multi;
+pub use query_multi::{query_multi, MultiQueryResult};
 pub mod storage_txn;
 pub mod sudo;
 pub mod tutil;
