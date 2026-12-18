@@ -6,7 +6,6 @@
 use std::{env, fs, path::PathBuf};
 
 use anyhow::{Context, Result};
-use nibiru_std::cw::{Binary, ContractResult, Empty, Response};
 use cosmwasm_vm::{
     call_execute_raw, call_instantiate_raw, call_query_raw,
     capabilities_from_csv,
@@ -14,6 +13,7 @@ use cosmwasm_vm::{
         mock_env, mock_info, mock_instance_with_options, MockInstanceOptions,
     },
 };
+use nibiru_std::cw::{Binary, ContractResult, Empty, Response};
 use sai_wasm_optimizer::validation::{check_file, NIBIRU_CAPABILITIES};
 
 #[test]
