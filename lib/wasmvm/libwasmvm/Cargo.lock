@@ -482,7 +482,7 @@ dependencies = [
 
 [[package]]
 name = "cosmwasm-vm"
-version = "2.26.0"
+version = "1.6.1"
 dependencies = [
  "bitflags 1.3.2",
  "bytecheck 0.6.12",
@@ -3216,7 +3216,7 @@ dependencies = [
 
 [[package]]
 name = "wasmvm"
-version = "2.26.0"
+version = "1.5.10-nibiru.1"
 dependencies = [
  "cbindgen",
  "cosmwasm-vm",
