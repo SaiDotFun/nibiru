@@ -599,7 +599,7 @@ mod tests {
     use crate::testing::{
         mock_backend, mock_env, mock_info, MockApi, MockQuerier, MockStorage,
     };
-    use cosmwasm_std::{coins, Empty};
+    use nibiru_std::cw::{coins, Empty};
     use std::fs::{create_dir_all, remove_dir_all, OpenOptions};
     use std::io::Write;
     use tempfile::TempDir;

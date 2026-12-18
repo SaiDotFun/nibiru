@@ -481,36 +481,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cosmwasm-crypto"
-version = "1.5.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a9c82e56962f0f18c9a292aa59940e03a82ce15ef79b93679d5838bb8143f0df"
-dependencies = [
- "digest 0.10.7",
- "ed25519-zebra",
- "k256",
- "rand_core 0.6.4",
- "thiserror 1.0.69",
-]
-
-[[package]]
-name = "cosmwasm-derive"
-version = "1.5.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d9b804ff15a0e059c88f85ae0e868cf8c7aba9d61221e46f1ad7250f270628c7"
-dependencies = [
- "syn 1.0.109",
-]
-
-[[package]]
-name = "cosmwasm-std"
-version = "1.5.11"
-dependencies = [
- "cosmwasm-derive",
- "nibiru-std",
-]
-
-[[package]]
 name = "cosmwasm-vm"
 version = "1.6.1"
 dependencies = [
@@ -518,12 +488,11 @@ dependencies = [
  "bytecheck 0.6.12",
  "bytes",
  "clru",
- "cosmwasm-crypto",
- "cosmwasm-std",
  "crc32fast",
  "derivative",
  "enumset",
  "hex",
+ "nibiru-std",
  "schemars",
  "serde",
  "serde_json",
@@ -3250,10 +3219,10 @@ name = "wasmvm"
 version = "1.5.10-nibiru.1"
 dependencies = [
  "cbindgen",
- "cosmwasm-std",
  "cosmwasm-vm",
  "errno 0.2.8",
  "hex",
+ "nibiru-std",
  "serde",
  "serde_json",
  "tempfile",

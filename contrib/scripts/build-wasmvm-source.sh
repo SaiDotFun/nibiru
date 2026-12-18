@@ -62,7 +62,7 @@ else
 fi
 
 source_inputs=(
-  Cargo.toml Cargo.lock rust-toolchain.toml lib/wasmer lib/cosmwasm-vm lib/cosmwasm-std
+  Cargo.toml Cargo.lock rust-toolchain.toml lib/wasmer lib/cosmwasm-vm
   lib/nibiru-std lib/nibiru-std-derive
   lib/wasmvm/libwasmvm lib/wasmvm/builders contrib/scripts/build-wasmvm-source.sh
   contrib/docker/Dockerfile.wasmvm-source
