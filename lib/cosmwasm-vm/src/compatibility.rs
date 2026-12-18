@@ -27,6 +27,7 @@ const SUPPORTED_IMPORTS: &[&str] = &[
     "env.ed25519_batch_verify",
     "env.debug",
     "env.query_chain",
+    "env.module_kv_read",
     #[cfg(feature = "iterator")]
     "env.db_scan",
     #[cfg(feature = "iterator")]
@@ -841,6 +842,7 @@ mod tests {
         let wasm = wat::parse_str(
             r#"(module
             (import "env" "db_read" (func (param i32 i32) (result i32)))
+            (import "env" "module_kv_read" (func (param i32) (result i32)))
             (import "env" "db_write" (func (param i32 i32) (result i32)))
             (import "env" "db_remove" (func (param i32) (result i32)))
             (import "env" "addr_validate" (func (param i32) (result i32)))
