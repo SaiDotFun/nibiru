@@ -21,7 +21,7 @@ tempfile = "3"
 
 [dev-dependencies]
 wat = "1"
-cosmwasm-std = "1.5.11"
+nibiru-std = { workspace = true }
 
 # Native release assets live alongside chain releases, under their own tag prefix.
 [package.metadata.binstall]
