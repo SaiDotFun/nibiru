@@ -43,6 +43,8 @@ message Contract {
   repeated Model contract_state   = 3 [(gogoproto.nullable) = false, (amino.dont_omitempty) = true];
   repeated ContractCodeHistoryEntry contract_code_history = 4
       [(gogoproto.nullable) = false, (amino.dont_omitempty) = true];
+  // Only the chain may bind a protocol role to this instance. Empty for ordinary contracts.
+  string x_role = 5;
 }
 
 // Sequence key and value of an id generation counter
