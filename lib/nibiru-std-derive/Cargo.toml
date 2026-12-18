@@ -14,3 +14,8 @@ proc-macro = true
 proc-macro2.workspace = true
 quote.workspace = true
 syn = { workspace = true, features = ["printing", "extra-traits"] }
+bech32 = "0.9"
+sha2 = "0.10"
+
+[dev-dependencies]
+nibiru-std = { path = "../nibiru-std" }

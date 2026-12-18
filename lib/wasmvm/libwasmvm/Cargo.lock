@@ -1757,8 +1757,10 @@ dependencies = [
 name = "nibiru-std-derive"
 version = "0.10.1"
 dependencies = [
+ "bech32",
  "proc-macro2",
  "quote",
+ "sha2 0.10.9",
  "syn 1.0.109",
 ]
 
