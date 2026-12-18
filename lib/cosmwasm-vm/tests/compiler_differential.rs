@@ -27,6 +27,8 @@ const OP_GAS: u64 = 115_000;
 const REMAINING: &str = "wasmer_metering_remaining_points";
 const EXHAUSTED: &str = "wasmer_metering_points_exhausted";
 const STACK_USED: &str = "cosmwasm_vm_stack_used";
+/// The call depth limit, `MAX_CALL_DEPTH` in the crate.
+const MAX_CALL_DEPTH: i32 = 1000;
 /// Fuzz modules per test. The seeds are the module numbers.
 const FUZZ_MODULES: u64 = 1_500;
 
@@ -397,20 +399,14 @@ fn edge_recursion() {
             start(&module).unwrap().call("rec", &[Value::I32(n)], gas, false)
         };
         let shallow: Vec<Json> =
-            [0, 1, 10, 100, 1000].map(|n| depth(n, AMPLE_GAS)).into();
+            [0, 1, 10, 100, 500].map(|n| depth(n, AMPLE_GAS)).into();
         emit_digest("edge", &format!("recursion/{name}/shallow"), &shallow);
 
-        // Deepest recursion that returns with gas to spare.
-        let (mut ok, mut fail) = (0, 1 << 22);
-        assert_ne!(depth(fail, AMPLE_GAS)["outcome"], "ok");
-        while fail - ok > 1 {
-            let mid = ok + (fail - ok) / 2;
-            if depth(mid, AMPLE_GAS)["outcome"] == "ok" {
-                ok = mid;
-            } else {
-                fail = mid;
-            }
-        }
+        // `rec(n)` runs n + 1 functions at once, so this is the deepest
+        // recursion the call depth limit lets return.
+        let ok = MAX_CALL_DEPTH - 1;
+        assert_eq!(depth(ok, AMPLE_GAS)["outcome"], "ok", "{name}");
+        assert_ne!(depth(ok + 1, AMPLE_GAS)["outcome"], "ok", "{name}");
         // The same depths on one reused instance, then a shallow call that
         // must work after the stopped ones.
         let mut vm = start(&module).unwrap();

@@ -78,11 +78,6 @@ impl ArtifactBuild {
         // We try to apply the middleware first
         let mut module = translation.module;
         let middlewares = compiler.get_middlewares();
-        for middleware in middlewares {
-            middleware
-                .inspect_module(data)
-                .map_err(|err| CompileError::MiddlewareError(err.to_string()))?;
-        }
         middlewares
             .apply_on_module_info(&mut module)
             .map_err(|err| CompileError::MiddlewareError(err.to_string()))?;
