@@ -173,6 +173,8 @@ jobs:
               - "lib/wasmer/**"
               - "lib/cosmwasm-vm/**"
               - "lib/cosmwasm-std/**"
+              - "lib/nibiru-std/**"
+              - "lib/nibiru-std-derive/**"
               - "lib/wasmvm/**"
               - "Cargo.toml"
               - "Cargo.lock"
