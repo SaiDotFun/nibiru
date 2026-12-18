@@ -143,3 +143,12 @@ func WasmAcceptedStargateQueries() wasmkeeper.AcceptedStargateQueries {
 		"/nibiru.devgas.v1.Query/FeeSharesByWithdrawer": new(devgas.QueryFeeSharesByWithdrawerResponse),
 	}
 }
+
+// WasmAcceptedMultiQueries excludes EVM simulations that set their own gas
+// meter and can reenter Wasm. Every item must share the batch's gas budget.
+func WasmAcceptedMultiQueries() wasmkeeper.AcceptedStargateQueries {
+	allowed := WasmAcceptedStargateQueries()
+	delete(allowed, "/eth.evm.v1.Query/EthCall")
+	delete(allowed, "/eth.evm.v1.Query/EstimateGas")
+	return allowed
+}
