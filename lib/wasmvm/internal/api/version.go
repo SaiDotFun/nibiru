@@ -23,9 +23,9 @@ func LibwasmvmVersion() (string, error) {
 }
 
 func checkABI(raw string) error {
-	version, _, _ := strings.Cut(raw, "+")
-	if version != wvm.ExpectedVersion {
-		return fmt.Errorf("libwasmvm ABI mismatch: expected %q, got %q", wvm.ExpectedVersion, raw)
+	version, _, ok := strings.Cut(raw, wvm.BuildMetadataPrefix)
+	if !ok || version != wvm.ExpectedVersion {
+		return fmt.Errorf("libwasmvm ABI mismatch: expected in-tree build %q, got %q", wvm.ExpectedVersion, raw)
 	}
 	return nil
 }

@@ -1,6 +1,6 @@
 # Bundled WasmVM libraries
 
-The binary module reader requires ABI `1.5.10-nibiru.2`. Its additional
+The binary module reader requires ABI `1.5.11`. Its additional
 querier callback changes the size of the structure passed by value.
 Use `just wasmvm build-rust --features cranelift` on Linux to build the
 matching shared library before running the node or its Go tests. Keep
