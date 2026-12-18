@@ -2,14 +2,12 @@ package keeper
 
 import (
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
-
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
-
 	"github.com/NibiruChain/nibiru/v2/x/collections"
-
 	"github.com/NibiruChain/nibiru/v2/x/mint"
+	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
 )
 
 // Keeper of the inflation module. Keepers are module-specific "gate keepers"
@@ -17,14 +15,13 @@ import (
 // network. The functions on the Keeper contain all the business logic for
 // reading and modifying state.
 type Keeper struct {
-	cdc      codec.BinaryCodec
 	storeKey storetypes.StoreKey
+	wasm     *wasmkeeper.Keeper
 
-	accountKeeper mint.AccountKeeper
-	bankKeeper    mint.BankKeeper
-	distrKeeper   mint.DistrKeeper
-	stakingKeeper mint.StakingKeeper
-	sudoKeeper    mint.SudoKeeper
+	moduleAddr  sdk.AccAddress
+	bankKeeper  mint.BankKeeper
+	distrKeeper mint.DistrKeeper
+	sudoKeeper  mint.SudoKeeper
 	// feeCollectorName is the name of x/auth module's fee collector module
 	// account, "fee_collector", which collects transaction fees for distribution
 	// to all stakers.
@@ -57,22 +54,22 @@ func NewKeeper(
 	accountKeeper mint.AccountKeeper,
 	bankKeeper mint.BankKeeper,
 	distributionKeeper mint.DistrKeeper,
-	stakingKeeper mint.StakingKeeper,
 	sudoKeeper mint.SudoKeeper,
 	feeCollectorName string,
+	wasm *wasmkeeper.Keeper,
 ) Keeper {
 	// ensure mint module account is set
-	if addr := accountKeeper.GetModuleAddress(mint.ModuleName); addr == nil {
+	addr := accountKeeper.GetModuleAddress(mint.ModuleName)
+	if addr == nil {
 		panic("the inflation module account has not been set")
 	}
 
 	return Keeper{
+		wasm:             wasm,
 		storeKey:         storeKey,
-		cdc:              cdc,
-		accountKeeper:    accountKeeper,
+		moduleAddr:       addr,
 		bankKeeper:       bankKeeper,
 		distrKeeper:      distributionKeeper,
-		stakingKeeper:    stakingKeeper,
 		sudoKeeper:       sudoKeeper,
 		feeCollectorName: feeCollectorName,
 		CurrentPeriod:    collections.NewSequence(storeKey, 0),
@@ -84,14 +81,4 @@ func NewKeeper(
 // Logger returns a module-specific logger.
 func (k Keeper) Logger(ctx sdk.Context) log.Logger {
 	return ctx.Logger().With("module", "x/"+mint.ModuleName)
-}
-
-func (k Keeper) Burn(ctx sdk.Context, coins sdk.Coins, sender sdk.AccAddress) error {
-	if err := k.bankKeeper.SendCoinsFromAccountToModule(
-		ctx, sender, mint.ModuleName, coins,
-	); err != nil {
-		return err
-	}
-
-	return k.bankKeeper.BurnCoins(ctx, mint.ModuleName, coins)
 }

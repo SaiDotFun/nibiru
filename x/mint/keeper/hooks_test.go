@@ -23,7 +23,7 @@ import (
 // pool after an epoch ends is greater than the amount before the epoch ends
 // with the default module parameters.
 func TestEpochIdentifierAfterEpochEnd(t *testing.T) {
-	nibiruApp, ctx := testapp.NewNibiruTestAppAndContext()
+	nibiruApp, ctx := testapp.NewNibiruTestAppAndContextPreXConsensus()
 
 	params := nibiruApp.InflationKeeper.GetParams(ctx)
 	params.InflationEnabled = true
@@ -41,7 +41,7 @@ func TestEpochIdentifierAfterEpochEnd(t *testing.T) {
 // the number of skipped epochs are accurately updated and that skipped epochs
 // are handled correctly.
 func TestPeriodChangesSkippedEpochsAfterEpochEnd(t *testing.T) {
-	nibiruApp, ctx := testapp.NewNibiruTestAppAndContext()
+	nibiruApp, ctx := testapp.NewNibiruTestAppAndContextPreXConsensus()
 	inflationKeeper := nibiruApp.InflationKeeper
 
 	testCases := []struct {
@@ -166,7 +166,9 @@ func TestPeriodChangesSkippedEpochsAfterEpochEnd(t *testing.T) {
 			// original values
 			prevSkippedEpochs := inflationKeeper.NumSkippedEpochs.Peek(ctx)
 			prevPeriod := inflationKeeper.CurrentPeriod.Peek(ctx)
-			originalProvision := inflationKeeper.GetEpochMintProvision(ctx)
+			response, err := inflationKeeper.EpochMintProvision(sdk.WrapSDKContext(ctx), &mint.QueryEpochMintProvisionRequest{})
+			require.NoError(t, err)
+			originalProvision := response.EpochMintProvision.Amount
 
 			// Perform Epoch Hooks
 			futureCtx := ctx.WithBlockTime(time.Now().Add(time.Minute))
@@ -178,7 +180,9 @@ func TestPeriodChangesSkippedEpochsAfterEpochEnd(t *testing.T) {
 			newPeriod := inflationKeeper.CurrentPeriod.Peek(ctx)
 
 			if tc.periodChanges {
-				newProvision := inflationKeeper.GetEpochMintProvision(ctx)
+				response, err := inflationKeeper.EpochMintProvision(sdk.WrapSDKContext(ctx), &mint.QueryEpochMintProvisionRequest{})
+				require.NoError(t, err)
+				newProvision := response.EpochMintProvision.Amount
 
 				expectedProvision := mint.CalculateEpochMintProvision(
 					inflationKeeper.GetParams(ctx),
@@ -215,7 +219,7 @@ func TestManual(t *testing.T) {
 	// We turn it off again and check if the balance is not increasing
 	// We turn it on again and check if the balance is increasing again with the correct amount
 
-	nibiruApp, ctx := testapp.NewNibiruTestAppAndContext()
+	nibiruApp, ctx := testapp.NewNibiruTestAppAndContextPreXConsensus()
 	inflationKeeper := nibiruApp.InflationKeeper
 
 	params := inflationKeeper.GetParams(ctx)
