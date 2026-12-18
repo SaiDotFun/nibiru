@@ -26,11 +26,8 @@ func NibiruWasmOptions(
 	msgHandlerArgs MsgHandlerArgs,
 ) []wasmkeeper.Option {
 	wasmQueryOption := wasmkeeper.WithQueryPlugins(&wasmkeeper.QueryPlugins{
-		Stargate: wasmkeeper.AcceptListStargateQuerier(
-			WasmAcceptedStargateQueries(),
-			grpcQueryRouter,
-			appCodec,
-		),
+		Stargate: wasmkeeper.AcceptListStargateQuerier(WasmAcceptedStargateQueries(), grpcQueryRouter, appCodec),
+		Custom:   wasmkeeper.MultiQuerier(wasmkeeper.AcceptListStargateProtoQuerier(WasmAcceptedMultiQueries(), grpcQueryRouter)),
 	})
 
 	wasmMsgHandlerOption := wasmkeeper.WithMessageHandler(WasmMessageHandler(msgHandlerArgs))

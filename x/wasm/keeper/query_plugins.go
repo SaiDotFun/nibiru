@@ -339,8 +339,23 @@ type AcceptedStargateQueries map[string]codec.ProtoMarshaler
 // This queries can be set via WithQueryPlugins option in the wasm keeper constructor:
 // WithQueryPlugins(&QueryPlugins{Stargate: AcceptListStargateQuerier(acceptList, queryRouter, codec)})
 func AcceptListStargateQuerier(acceptList AcceptedStargateQueries, queryRouter GRPCQueryRouter, cdc codec.Codec) func(ctx sdk.Context, request *wvm.StargateQuery) ([]byte, error) {
+	raw := AcceptListStargateProtoQuerier(acceptList, queryRouter)
 	return func(ctx sdk.Context, request *wvm.StargateQuery) ([]byte, error) {
-		responsePrototype, accepted := acceptList[request.Path]
+		value, err := raw(ctx, request)
+		if err != nil {
+			return nil, err
+		}
+		responsePrototype := acceptList[request.Path]
+		protoResponse := reflect.New(reflect.TypeOf(responsePrototype).Elem()).Interface().(codec.ProtoMarshaler)
+		return ConvertProtoToJSONMarshal(cdc, protoResponse, value)
+	}
+}
+
+// AcceptListStargateProtoQuerier runs the same allowlisted routes as Stargate
+// and returns the router's original protobuf bytes.
+func AcceptListStargateProtoQuerier(acceptList AcceptedStargateQueries, queryRouter GRPCQueryRouter) func(sdk.Context, *wvm.StargateQuery) ([]byte, error) {
+	return func(ctx sdk.Context, request *wvm.StargateQuery) ([]byte, error) {
+		_, accepted := acceptList[request.Path]
 		if !accepted {
 			return nil, wvm.UnsupportedRequest{Kind: fmt.Sprintf("'%s' path is not allowed from the contract", request.Path)}
 		}
@@ -357,9 +372,7 @@ func AcceptListStargateQuerier(acceptList AcceptedStargateQueries, queryRouter G
 		if err != nil {
 			return nil, err
 		}
-
-		protoResponse := reflect.New(reflect.TypeOf(responsePrototype).Elem()).Interface().(codec.ProtoMarshaler)
-		return ConvertProtoToJSONMarshal(cdc, protoResponse, res.Value)
+		return res.Value, nil
 	}
 }
 
