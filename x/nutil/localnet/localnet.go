@@ -484,33 +484,36 @@ func quoteShellArg(arg string) string {
 }
 
 func (c CLI) WaitForTx(txHash string) (*sdk.TxResponse, error) {
-	var lastErr error
-	var initialHeight int64
-	for attempt := 0; attempt < 3; attempt++ {
+	initialHeight, err := c.LatestHeight()
+	if err != nil {
+		return nil, fmt.Errorf("failed to read initial height for tx %s: %w", txHash, err)
+	}
+
+	// A block can become visible before its transactions are indexed.
+	// Poll the transaction itself until it is queryable.
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	timer := time.NewTimer(30 * time.Second)
+	defer timer.Stop()
+	for {
 		txResp, err := c.QueryTx(txHash)
 		if err == nil {
 			return txResp, nil
 		}
-		lastErr = err
-		if attempt < 2 {
-			nextHeight, waitErr := c.WaitForNextBlockVerbose()
-			if waitErr != nil {
-				return nil, fmt.Errorf("failed waiting for tx %s block inclusion: %w", txHash, waitErr)
-			}
-			if attempt == 0 {
-				initialHeight = nextHeight - 1
-			}
+		select {
+		case <-timer.C:
+			return nil, c.txInclusionDiagnostic(txHash, initialHeight, err)
+		case <-ticker.C:
 		}
 	}
-	return nil, c.txInclusionDiagnostic(txHash, initialHeight, lastErr)
 }
 
-// Keep the original two-block failure, but distinguish a late inclusion from
-// a transaction that is still missing after ten more blocks.
+// After a timeout, distinguish a late inclusion from a transaction that is
+// still missing after ten more blocks.
 func (c CLI) txInclusionDiagnostic(txHash string, initialHeight int64, originalErr error) error {
 	failedHeight, err := c.LatestHeight()
 	if err != nil {
-		return fmt.Errorf("failed to query tx %s after waiting two blocks (cannot read diagnostic height: %v): %w", txHash, err, originalErr)
+		return fmt.Errorf("failed to query tx %s before the inclusion timeout (cannot read diagnostic height: %v): %w", txHash, err, originalErr)
 	}
 	currentHeight, waitErr := c.WaitForHeightWithTimeout(failedHeight+10, 30*time.Second)
 	if currentHeight < failedHeight {
@@ -530,9 +533,9 @@ func (c CLI) txInclusionDiagnostic(txHash string, initialHeight int64, originalE
 	}
 	txResp, queryErr := c.QueryTx(txHash)
 	if queryErr == nil {
-		return fmt.Errorf("failed to query tx %s after waiting two blocks: included late at height %d, %d blocks after broadcast (%s, code %d): %w", txHash, txResp.Height, txResp.Height-initialHeight, details, txResp.Code, originalErr)
+		return fmt.Errorf("failed to query tx %s before the inclusion timeout: included late at height %d, %d blocks after broadcast (%s, code %d): %w", txHash, txResp.Height, txResp.Height-initialHeight, details, txResp.Code, originalErr)
 	}
-	return fmt.Errorf("failed to query tx %s after waiting two blocks: not included after %d blocks (%s): %w", txHash, currentHeight-initialHeight, details, queryErr)
+	return fmt.Errorf("failed to query tx %s before the inclusion timeout: not included after %d blocks (%s): %w", txHash, currentHeight-initialHeight, details, queryErr)
 }
 
 func (c CLI) LatestHeight() (int64, error) {
