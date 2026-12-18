@@ -1,9 +1,9 @@
 use serde::de::DeserializeOwned;
 
-use cosmwasm_std::testing::{
+use nibiru_std::cw::testing::{
     MockQuerier as StdMockQuerier, MockQuerierCustomHandlerResult,
 };
-use cosmwasm_std::{
+use nibiru_std::cw::{
     to_json_binary, to_json_vec, Binary, Coin, ContractResult, CustomQuery,
     Empty, Querier as _, QueryRequest, SystemError, SystemResult,
 };
@@ -41,15 +41,15 @@ impl<C: CustomQuery + DeserializeOwned> MockQuerier<C> {
     pub fn update_staking(
         &mut self,
         denom: &str,
-        validators: &[cosmwasm_std::Validator],
-        delegations: &[cosmwasm_std::FullDelegation],
+        validators: &[nibiru_std::cw::Validator],
+        delegations: &[nibiru_std::cw::FullDelegation],
     ) {
         self.querier.update_staking(denom, validators, delegations);
     }
 
     pub fn update_wasm<WH>(&mut self, handler: WH)
     where
-        WH: Fn(&cosmwasm_std::WasmQuery) -> cosmwasm_std::QuerierResult
+        WH: Fn(&nibiru_std::cw::WasmQuery) -> nibiru_std::cw::QuerierResult
             + 'static,
     {
         self.querier.update_wasm(handler)
@@ -118,7 +118,7 @@ impl MockQuerier {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cosmwasm_std::{
+    use nibiru_std::cw::{
         coin, from_json, AllBalanceResponse, BalanceResponse, BankQuery, Empty,
     };
 

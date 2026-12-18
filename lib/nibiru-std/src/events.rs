@@ -1,6 +1,6 @@
 //! Build ordered CosmWasm events with one value per attribute key.
 
-use cosmwasm_std::{Attribute, Event, Response, StdError};
+use crate::cw::{Attribute, Event, Response, StdError};
 use thiserror::Error;
 
 /// An invalid contract event attribute.
@@ -59,7 +59,7 @@ impl EventAttributeValue {
 /// are case sensitive.
 ///
 /// ```
-/// use cosmwasm_std::Empty;
+/// use nibiru_std::cw::Empty;
 /// use nibiru_std::events::{EventAttributeKey, EventAttributeValue, EventAttributes};
 ///
 /// let mut attributes = EventAttributes::new();
@@ -110,7 +110,7 @@ impl EventAttributes {
 
 #[cfg(test)]
 mod tests {
-    use cosmwasm_std::{attr, to_json_binary, Empty, StdResult};
+    use crate::cw::{attr, to_json_binary, Empty, StdResult};
     use serde_json::json;
 
     use super::*;
