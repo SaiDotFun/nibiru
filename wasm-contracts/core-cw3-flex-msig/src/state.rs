@@ -1,9 +1,9 @@
-use cosmwasm_schema::cw_serde;
-use cosmwasm_std::{Addr, BlockInfo, CosmosMsg, QuerierWrapper, Timestamp};
 use cw3::{DepositInfo, Proposal, Vote, Votes};
 use cw4::Cw4Contract;
-use cw_storage_plus::{Item, Map};
-use cw_utils::{Duration, Expiration, Threshold};
+use nibiru_std::cw::{Addr, BlockInfo, CosmosMsg, QuerierWrapper, Timestamp};
+use nibiru_std::cw_schema::cw_serde;
+use nibiru_std::cw_state::{Item, Map};
+use nibiru_std::cw_utils::{Duration, Expiration, Threshold};
 
 use crate::error::ContractError;
 

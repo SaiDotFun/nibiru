@@ -1,4 +1,4 @@
-use cosmwasm_schema::{cw_serde, QueryResponses};
+use nibiru_std::cw_schema::{cw_serde, QueryResponses};
 use serde_json::Value;
 
 /// InstantiateMsg creates a blank fixture. Tests configure behavior later with

@@ -1,5 +1,5 @@
-use cosmwasm_schema::cw_serde;
-use cosmwasm_std::{BlockInfo, StdError, StdResult, Timestamp};
+use nibiru_std::cw::{BlockInfo, StdError, StdResult, Timestamp};
+use nibiru_std::cw_schema::cw_serde;
 use std::cmp::Ordering;
 use std::fmt;
 use std::ops::{Add, Mul};
@@ -21,7 +21,9 @@ pub enum Expiration {
 impl fmt::Display for Expiration {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            Expiration::AtHeight(height) => write!(f, "expiration height: {}", height),
+            Expiration::AtHeight(height) => {
+                write!(f, "expiration height: {}", height)
+            }
             Expiration::AtTime(time) => write!(f, "expiration time: {}", time),
             Expiration::Never {} => write!(f, "expiration: never"),
         }
@@ -67,10 +69,14 @@ impl PartialOrd for Expiration {
     fn partial_cmp(&self, other: &Expiration) -> Option<Ordering> {
         match (self, other) {
             // compare if both height or both time
-            (Expiration::AtHeight(h1), Expiration::AtHeight(h2)) => Some(h1.cmp(h2)),
+            (Expiration::AtHeight(h1), Expiration::AtHeight(h2)) => {
+                Some(h1.cmp(h2))
+            }
             (Expiration::AtTime(t1), Expiration::AtTime(t2)) => Some(t1.cmp(t2)),
             // if at least one is never, we can compare with anything
-            (Expiration::Never {}, Expiration::Never {}) => Some(Ordering::Equal),
+            (Expiration::Never {}, Expiration::Never {}) => {
+                Some(Ordering::Equal)
+            }
             (Expiration::Never {}, _) => Some(Ordering::Greater),
             (_, Expiration::Never {}) => Some(Ordering::Less),
             // if they are mis-matched finite ends, no compare possible
@@ -126,8 +132,12 @@ impl Add<Duration> for Duration {
 
     fn add(self, rhs: Duration) -> StdResult<Duration> {
         match (self, rhs) {
-            (Duration::Time(t), Duration::Time(t2)) => Ok(Duration::Time(t + t2)),
-            (Duration::Height(h), Duration::Height(h2)) => Ok(Duration::Height(h + h2)),
+            (Duration::Time(t), Duration::Time(t2)) => {
+                Ok(Duration::Time(t + t2))
+            }
+            (Duration::Height(h), Duration::Height(h2)) => {
+                Ok(Duration::Height(h + h2))
+            }
             _ => Err(StdError::generic_err("Cannot add height and time")),
         }
     }
@@ -164,7 +174,10 @@ mod test {
 
         // never as infinity
         assert!(Expiration::AtHeight(500000) < Expiration::Never {});
-        assert!(Expiration::Never {} > Expiration::AtTime(Timestamp::from_seconds(500000)));
+        assert!(
+            Expiration::Never {}
+                > Expiration::AtTime(Timestamp::from_seconds(500000))
+        );
 
         // what happens for the uncomparables?? all compares are false
         assert_eq!(
@@ -182,7 +195,10 @@ mod test {
                 .partial_cmp(&Expiration::AtHeight(230)),
             None
         );
-        assert!(!(Expiration::AtTime(Timestamp::from_seconds(1000)) == Expiration::AtHeight(230)));
+        assert!(
+            !(Expiration::AtTime(Timestamp::from_seconds(1000))
+                == Expiration::AtHeight(230))
+        );
     }
 
     #[test]
@@ -192,7 +208,8 @@ mod test {
         assert_eq!(end.unwrap(), Expiration::AtHeight(12745));
 
         // time
-        let end = Expiration::AtTime(Timestamp::from_seconds(55544433)) + Duration::Time(40300);
+        let end = Expiration::AtTime(Timestamp::from_seconds(55544433))
+            + Duration::Time(40300);
         assert_eq!(
             end.unwrap(),
             Expiration::AtTime(Timestamp::from_seconds(55584733))

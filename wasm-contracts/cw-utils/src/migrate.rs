@@ -1,12 +1,12 @@
-use cosmwasm_std::{StdError, StdResult, Storage};
-use cw2::{get_contract_version, set_contract_version};
+use nibiru_std::cw::{StdError, StdResult, Storage};
+use nibiru_std::cw2::{get_contract_version, set_contract_version};
 use semver::Version;
 
 /// This function not only validates that the right contract and version can be migrated, but also
 /// updates the contract version from the original (stored) version to the new version.
 /// It returns the original version for the convenience of doing external checks.
 #[deprecated(
-    note = "Use cw2::ensure_from_older_version, which is an equivalent of this function."
+    note = "Use nibiru_std::cw2::ensure_from_older_version, which is an equivalent of this function."
 )]
 pub fn ensure_from_older_version(
     storage: &mut dyn Storage,
@@ -71,7 +71,7 @@ fn from_semver(err: semver::Error) -> StdError {
 #[allow(deprecated)]
 mod tests {
     use super::*;
-    use cosmwasm_std::testing::MockStorage;
+    use nibiru_std::cw::testing::MockStorage;
 
     #[test]
     fn accepts_identical_version() {
