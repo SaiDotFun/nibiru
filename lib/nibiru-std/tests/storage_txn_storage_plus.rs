@@ -3,7 +3,7 @@
 use nibiru_std::storage_txn::StorageTransaction;
 use nibiru_std::cw::{Order, Record, Storage};
 use nibiru_std::cw::testing::MockStorage;
-use cw_storage_plus::{
+use nibiru_std::cw_state::{
     Bound as SpBound, Index, IndexList, IndexedMap, Item, Map,
     MultiIndex,
 };
