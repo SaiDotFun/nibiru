@@ -55,12 +55,14 @@ switch requires no store changes or new contract pins.
 
 ## Restore and Replay
 
-To recover from a snapshot below the upgrade height, restore it with
-v2.25 and replay blocks until that binary stops for `v2.26.0`. Switch to
-the v2.26.0 Cranelift binary using the restored home. For a sync from
-genesis, follow the historical binary sequence, including v2.25 up to
-this upgrade. A snapshot at or above the upgrade height can be restored
-with the v2.26.0 Cranelift binary.
+For a snapshot taken while v2.25 was running, restore it with v2.25
+and replay blocks until that binary stops for `v2.26.0`. Switch to the
+v2.26.0 Cranelift binary using the restored home.
+
+For an older snapshot, start with the release that was running at the
+snapshot height and follow the historical binary sequence. For a sync
+from genesis, follow that sequence from the start. A snapshot taken
+under v2.26.0 can be restored with the v2.26.0 Cranelift binary.
 
 ## Coordinated Fallback
 
