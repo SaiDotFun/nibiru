@@ -4509,9 +4509,7 @@ version = "0.1.0"
 dependencies = [
  "bech32 0.9.1",
  "bnum",
- "cosmwasm-schema",
- "cosmwasm-std",
- "cw-storage-plus",
+ "nibiru-std",
 ]
 
 [[package]]

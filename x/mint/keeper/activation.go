@@ -17,8 +17,8 @@ const contractSalt = "x-mint"
 
 // ActivateContract installs the embedded policy during the enabling upgrade.
 func (k Keeper) ActivateContract(ctx sdk.Context) error {
-	if _, active := k.ContractAddr(ctx); active {
-		return nil
+	if addr, active := k.ContractAddr(ctx); active {
+		return k.validateMintContract(ctx, addr, sha256.Sum256(mint.ContractWasm()))
 	}
 	return k.InitContract(ctx, true)
 }
@@ -75,8 +75,9 @@ func (k Keeper) InitContract(ctx sdk.Context, create bool) error {
 			return fmt.Errorf("store x-mint code: %w", err)
 		}
 		msg, err := json.Marshal(map[string]any{
-			"adapter": creator.String(),
-			"state":   ContractSnapshot(snapshot),
+			"adapter":           creator.String(),
+			"inflation_account": k.moduleAddr.String(),
+			"state":             ContractSnapshot(snapshot),
 		})
 		if err != nil {
 			return fmt.Errorf("encode x-mint instantiate message: %w", err)
@@ -88,20 +89,11 @@ func (k Keeper) InitContract(ctx sdk.Context, create bool) error {
 		if !created.Equals(addr) {
 			return fmt.Errorf("x-mint address differs from prediction")
 		}
-	} else {
-		codeInfo := wasm.GetCodeInfo(cache, info.CodeID)
-		if !active || info.Creator != creator.String() || info.Admin != "" ||
-			codeInfo == nil || !bytes.Equal(codeInfo.CodeHash, hash[:]) {
-			return fmt.Errorf("invalid imported x-mint contract metadata at %s", addr)
-		}
+	} else if !active {
+		return fmt.Errorf("unregistered x-mint contract at %s", addr)
 	}
-
-	var adapter string
-	if err := json.Unmarshal(wasm.QueryRaw(cache, addr, []byte("adapter")), &adapter); err != nil {
-		return fmt.Errorf("read x-mint adapter: %w", err)
-	}
-	if adapter != creator.String() {
-		return fmt.Errorf("invalid x-mint adapter at %s", addr)
+	if err := k.validateMintContract(cache, addr, hash); err != nil {
+		return err
 	}
 	actual, err := k.contractStateAt(cache, addr)
 	if err != nil {
@@ -130,6 +122,41 @@ func (k Keeper) InitContract(ctx sdk.Context, create bool) error {
 			return err
 		}
 	}
+	codeID := wasm.GetContractInfo(cache, addr).CodeID
+	if !wasm.IsPinnedCode(cache, codeID) {
+		if err := wasmkeeper.NewGovPermissionKeeper(wasm).PinCode(cache, codeID); err != nil {
+			return fmt.Errorf("pin x-mint: %w", err)
+		}
+	}
 	commit()
+	return nil
+}
+
+// An adminless draft instance needs a separate migration. Registration
+// alone cannot prove that the instance understands the current policy.
+func (k Keeper) validateMintContract(ctx sdk.Context, addr sdk.AccAddress, hash [32]byte) error {
+	info := k.wasm.GetContractInfo(ctx, addr)
+	if info == nil {
+		return fmt.Errorf("missing registered x/mint instance")
+	}
+	code := k.wasm.GetCodeInfo(ctx, info.CodeID)
+	if info.Creator != ContractSender().String() || info.Admin != "" ||
+		code == nil || !bytes.Equal(code.CodeHash, hash[:]) {
+		return fmt.Errorf("incompatible x-mint contract metadata, migration required")
+	}
+	var adapter string
+	if err := json.Unmarshal(k.wasm.QueryRaw(ctx, addr, []byte("adapter")), &adapter); err != nil {
+		return fmt.Errorf("read x-mint adapter: %w", err)
+	}
+	if adapter != ContractSender().String() {
+		return fmt.Errorf("invalid x-mint adapter at %s", addr)
+	}
+	var account string
+	if err := json.Unmarshal(k.wasm.QueryRaw(ctx, addr, []byte("inflation_account")), &account); err != nil {
+		return fmt.Errorf("read x-mint inflation account: %w", err)
+	}
+	if account != k.moduleAddr.String() {
+		return fmt.Errorf("invalid x-mint inflation account at %s", addr)
+	}
 	return nil
 }

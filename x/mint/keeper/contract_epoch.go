@@ -15,6 +15,8 @@ import (
 	wasmtypes "github.com/NibiruChain/nibiru/v2/x/wasm/types"
 )
 
+// HostQuery retains mint_balance and unibi_supply for older bytecode at
+// historical heights. The embedded contract only uses chain_params.
 func (k Keeper) HostQuery(ctx sdk.Context, raw json.RawMessage) ([]byte, error) {
 	if _, active := k.ContractAddr(ctx); !active {
 		return wasmkeeper.NoCustomQuerier(ctx, raw)

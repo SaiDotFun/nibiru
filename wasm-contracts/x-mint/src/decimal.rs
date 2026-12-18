@@ -1,6 +1,6 @@
 // LegacyDec uses signed fixed point with 18 decimals and rounds ties to even.
 use bnum::types::I1024;
-use cosmwasm_std::{StdError, StdResult};
+use nibiru_std::cw::{StdError, StdResult};
 
 #[derive(Clone, Copy, PartialEq, PartialOrd)]
 pub(crate) struct LegacyDec(I1024);

@@ -11,7 +11,7 @@ import (
 )
 
 // ContractWasmSHA256 is the checksum of the optimized x-sudo artifact.
-const ContractWasmSHA256 = "1487cb9117829d66d479965c2e11e39221c0b4fd8ed6836e1c814103a6503238"
+const ContractWasmSHA256 = "6618d5225e33a2632df889dce0ebe4936f12fbbb24bbd5776679d2fbd6b2264e"
 
 //go:embed x_sudo.wasm.gz
 var contractWasmGz []byte
