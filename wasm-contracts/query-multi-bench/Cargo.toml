@@ -1,0 +1,13 @@
+[package]
+name = "query-multi-bench"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+cosmwasm-std = { workspace = true, features = ["cosmwasm_1_1"] }
+nibiru-std.workspace = true
+serde.workspace = true
