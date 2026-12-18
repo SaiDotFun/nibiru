@@ -802,10 +802,7 @@ mod tests {
         let params = |count: usize| "(param i64)".repeat(count);
 
         // The contract itself has one function without parameters.
-        assert_eq!(
-            store_both_ways(&format!("(type (func {}))", params(50))),
-            [None, None]
-        );
+        assert_eq!(store_both_ways(&format!("(type (func {}))", params(50))), [None, None]);
         assert_eq!(
             store_both_ways(&format!("(type (func {}))", params(51))),
             both("Wasm contract contains function with more than 50 parameters")

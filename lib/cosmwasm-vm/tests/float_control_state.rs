@@ -48,8 +48,7 @@ fn trap_in_a_float_store_leaves_float_control_state_unchanged() {
         let wasm = wat::parse_str(module(ty, false)).unwrap();
         let compiled = compile(&engine, &wasm).unwrap();
         let mut store = Store::new(engine);
-        let instance =
-            Instance::new(&mut store, &compiled, &imports! {}).unwrap();
+        let instance = Instance::new(&mut store, &compiled, &imports! {}).unwrap();
         instance
             .exports
             .get_global("wasmer_metering_remaining_points")
@@ -63,10 +62,8 @@ fn trap_in_a_float_store_leaves_float_control_state_unchanged() {
         };
         for address in [0, 65536, -1] {
             let before = float_control();
-            let result = function.call(
-                &mut store,
-                &[Value::I32(address), one.clone(), three.clone()],
-            );
+            let result = function
+                .call(&mut store, &[Value::I32(address), one.clone(), three.clone()]);
             assert_eq!(result.is_ok(), address == 0, "{ty} at {address}");
             assert_eq!(float_control(), before, "{ty} at {address}");
         }
