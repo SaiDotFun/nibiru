@@ -97,8 +97,8 @@ that predated the directory split may have written Cranelift modules there, and
 a `v16` Singlepass build would load them. Keep `state/wasm/` so the VM can
 recompile.
 
-Fill the `v18` cache with the release binary only. If a development build made
-from an earlier commit than the release wrote to `cache/modules/v18-wasmer24/`,
+Fill the `v19` cache with the release binary only. If a development build made
+from an earlier commit than the release wrote to `cache/modules/v19-wasmer24/`,
 stop the node and move that directory aside before you start the release binary
 on the same data directory.
 
