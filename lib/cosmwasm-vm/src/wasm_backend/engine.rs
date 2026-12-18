@@ -1,9 +1,9 @@
 use std::sync::Arc;
 use wasmer::sys::BaseTunables;
 #[cfg(feature = "cranelift")]
-use wasmer::sys::Cranelift;
+use wasmer::sys::Cranelift as ActiveCompiler;
 #[cfg(not(feature = "cranelift"))]
-use wasmer::sys::Singlepass;
+use wasmer::sys::Singlepass as ActiveCompiler;
 use wasmer::sys::{CompilerConfig, NativeEngineExt};
 use wasmer::{wasmparser::Operator, Engine, Pages, WASM_PAGE_SIZE};
 
@@ -53,11 +53,7 @@ pub fn make_compiling_engine(memory_limit: Option<Size>) -> Engine {
     let deterministic = Arc::new(Gatekeeper::default());
     let metering = Arc::new(Metering::new(gas_limit, cost));
 
-    #[cfg(feature = "cranelift")]
-    let mut compiler = Cranelift::default();
-
-    #[cfg(not(feature = "cranelift"))]
-    let mut compiler = Singlepass::default();
+    let mut compiler = ActiveCompiler::default();
 
     compiler.canonicalize_nans(true);
     compiler.push_middleware(deterministic);
@@ -69,6 +65,12 @@ pub fn make_compiling_engine(memory_limit: Option<Size>) -> Engine {
         engine.set_tunables(tunables);
     }
     engine
+}
+
+/// Returns the compiler name and its vendored Wasmer version.
+pub fn compiler_info() -> (String, &'static str) {
+    let config = Box::new(ActiveCompiler::default());
+    (config.compiler().name().to_owned(), wasmer_types::VERSION)
 }
 
 fn limit_to_pages(limit: Size) -> Pages {
