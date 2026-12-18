@@ -1701,7 +1701,7 @@ dependencies = [
 
 [[package]]
 name = "nibiru-std"
-version = "0.10.1"
+version = "1.0.0"
 dependencies = [
  "base64",
  "bech32",
@@ -1724,7 +1724,7 @@ dependencies = [
 
 [[package]]
 name = "nibiru-std-derive"
-version = "0.10.1"
+version = "1.0.0"
 dependencies = [
  "bech32",
  "proc-macro2",

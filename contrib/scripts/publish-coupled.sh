@@ -9,7 +9,7 @@ cd "$repo_root"
 
 # Default values - DRY RUN BY DEFAULT for safety
 DRY_RUN=true
-PACKAGES=("nibiru-std" "nibiru-ownable-derive" "nibiru-ownable")
+PACKAGES=("nibiru-std-derive" "nibiru-std")
 
 # Parse arguments
 while [[ $# -gt 0 ]]; do
@@ -39,12 +39,11 @@ done
 VERSION=$(grep '^package.version' Cargo.toml | sed 's/.*= *"\([^"]*\)".*/\1/')
 echo "📖 Reading workspace version from Cargo.toml: $VERSION"
 
-# Verify the workspace dependency has the correct version
-for dependency in nibiru-std nibiru-ownable-derive; do
-    workspace_dep_version=$(grep "^$dependency.*=.*{ path = \"lib/$dependency\"" Cargo.toml | sed 's/.*version = "\([^"]*\)".*/\1/' | head -1)
-    if [ "$workspace_dep_version" != "$VERSION" ]; then
-        echo "⚠️  Warning: $dependency workspace version ($workspace_dep_version) doesn't match $VERSION"
-        echo "   Please update the workspace dependency version in Cargo.toml"
+# Verify both the workspace dependency and the standard library's derive dependency.
+for manifest in Cargo.toml lib/nibiru-std/Cargo.toml; do
+    dependency_version=$(grep -E '^nibiru-std(-derive)? = .*version = "' "$manifest" | sed 's/.*version = "\([^"]*\)".*/\1/')
+    if [ "$dependency_version" != "$VERSION" ]; then
+        echo "Dependency version in $manifest ($dependency_version) doesn't match $VERSION"
         exit 1
     fi
 done
@@ -97,26 +96,15 @@ publish_package() {
 }
 
 if [ "$DRY_RUN" = true ]; then
-    # cargo publish --dry-run resolves dependencies from crates.io. The final
-    # package cannot resolve this release's unpublished derive crate, so dry-run
-    # the publishable leaves and inspect the final package's archive instead.
-    for package in nibiru-std nibiru-ownable-derive; do
-        echo "🔍 Dry run: would publish $package@$VERSION"
-        (
-            cd "lib/$package"
-            cargo publish --dry-run --allow-dirty
-        )
-    done
-
-    echo "🔍 Inspecting nibiru-ownable@$VERSION package contents"
-    cargo package --package nibiru-ownable --list --allow-dirty
-    echo "nibiru-ownable publish validation runs after its dependencies are public."
+    # The standard library depends on the derive crate at this unpublished version.
+    # Package the derive crate first and inspect the standard library's file list.
+    cargo publish -p nibiru-std-derive --dry-run --allow-dirty
+    cargo package -p nibiru-std --list --allow-dirty
+    echo "nibiru-std publish validation runs after its derive dependency is public."
 else
+    publish_package nibiru-std-derive
+    wait_for_registry_package nibiru-std-derive
     publish_package nibiru-std
-    wait_for_registry_package nibiru-std
-    publish_package nibiru-ownable-derive
-    wait_for_registry_package nibiru-ownable-derive
-    publish_package nibiru-ownable
 fi
 
 if [ "$DRY_RUN" = true ]; then
