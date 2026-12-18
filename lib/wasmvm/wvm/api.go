@@ -2,7 +2,7 @@ package wvm
 
 // ExpectedVersion identifies the native ABI shared by Go and libwasmvm.
 // Keep this in sync with libwasmvm/Cargo.toml.
-const ExpectedVersion = "1.5.11"
+const ExpectedVersion = "1.6.0"
 
 // BuildMetadataPrefix distinguishes the in-tree ABI from a plain upstream version.
 const BuildMetadataPrefix = "+wasmvm."
