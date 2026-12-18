@@ -491,6 +491,19 @@ impl ExternalQuerier {
 }
 
 impl Querier for ExternalQuerier {
+    #[cfg(feature = "ext-raw")]
+    fn module_kv_read(&self, request: &[u8]) -> StdResult<Vec<u8>> {
+        extern "C" {
+            fn module_kv_read(request: u32) -> u32;
+        }
+        let region = build_region(request);
+        let ptr = unsafe { module_kv_read(&*region as *const Region as u32) };
+        if ptr == 0 {
+            return Err(StdError::generic_err("module KV read failed"));
+        }
+        Ok(unsafe { consume_region(ptr as *mut Region) })
+    }
+
     fn raw_query(&self, bin_request: &[u8]) -> QuerierResult {
         let req = build_region(bin_request);
         let request_ptr = &*req as *const Region as u32;

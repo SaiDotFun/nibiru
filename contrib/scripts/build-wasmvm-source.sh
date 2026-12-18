@@ -114,6 +114,6 @@ fi
   cd "$output_dir"
   "${sha256[@]}" "$library" >checksums.txt
   printf '%s\n' "$stamp" >source-id
-  printf 'commit=%s\nsource_sha256=%s\ntarget=%s\ncompiler=%s\nrust=1.95.0\nwasmer=7.4.2\nwasmvm=1.5.10-nibiru.1\n' \
+  printf 'commit=%s\nsource_sha256=%s\ntarget=%s\ncompiler=%s\nrust=1.95.0\nwasmer=7.4.2\nwasmvm=1.6.0\n' \
     "$source_commit" "$source_hash" "$rust_target" "$compiler" >provenance.txt
 )
