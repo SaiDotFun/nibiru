@@ -2366,14 +2366,18 @@ dependencies = [
  "tempfile",
  "thiserror 1.0.69",
  "tiny-keccak",
+ "trybuild",
 ]
 
 [[package]]
 name = "nibiru-std-derive"
 version = "0.10.1"
 dependencies = [
+ "bech32 0.9.1",
+ "nibiru-std",
  "proc-macro2",
  "quote",
+ "sha2 0.10.9",
  "syn 1.0.109",
 ]
 

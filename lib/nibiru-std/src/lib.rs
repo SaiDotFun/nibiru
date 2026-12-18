@@ -43,3 +43,9 @@ pub mod cw_schema;
 
 #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
 pub mod multi_test;
+
+#[cfg(feature = "contract")]
+pub mod ownable;
+
+#[cfg(feature = "contract")]
+pub use nibiru_std_derive::addr;
