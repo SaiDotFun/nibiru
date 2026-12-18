@@ -80,6 +80,7 @@ const MODULE_SERIALIZATION_VERSION: &str = "v16";
 /// Representation of a directory that contains compiled Wasm artifacts.
 pub struct FileSystemCache {
     modules_path: PathBuf,
+    compiler_paths: [PathBuf; 2],
     /// If true, the cache uses the `*_unchecked` wasmer functions for loading modules from disk.
     unchecked_modules: bool,
 }
@@ -129,12 +130,13 @@ impl FileSystemCache {
                 .map_err(|_e| NewFileSystemCacheError::CouldntCreatePath)?;
         }
 
+        let version = current_wasmer_module_version();
+        let cranelift = cfg!(feature = "cranelift");
+        let compiler_paths = [cranelift, !cranelift]
+            .map(|compiler| compiler_path(&base_path, version, compiler));
         Ok(Self {
-            modules_path: modules_path(
-                &base_path,
-                current_wasmer_module_version(),
-                &Target::default(),
-            ),
+            modules_path: compiler_paths[0].join(target_id(&Target::default())),
+            compiler_paths,
             unchecked_modules,
         })
     }
@@ -145,14 +147,6 @@ impl FileSystemCache {
         self.unchecked_modules = unchecked;
     }
 
-    /// Returns the path to the serialized module with the given checksum.
-    fn module_file(&self, checksum: &Checksum) -> PathBuf {
-        let mut path = self.modules_path.clone();
-        path.push(checksum.to_hex());
-        path.set_extension("module");
-        path
-    }
-
     /// Loads a serialized module from the file system and returns a Module + Engine,
     /// along with a size estimation for the pair.
     pub fn load(
@@ -160,7 +154,7 @@ impl FileSystemCache {
         checksum: &Checksum,
         memory_limit: Option<Size>,
     ) -> VmResult<Option<CachedModule>> {
-        let file_path = self.module_file(checksum);
+        let file_path = module_file(&self.modules_path, checksum);
 
         let engine = make_runtime_engine(memory_limit);
         let result = if self.unchecked_modules {
@@ -201,7 +195,7 @@ impl FileSystemCache {
             VmError::cache_err("Error creating modules directory")
         })?;
 
-        let path = self.module_file(checksum);
+        let path = module_file(&self.modules_path, checksum);
         catch_unwind(|| {
             module.serialize_to_file(&path).map_err(|e| {
                 VmError::cache_err(format!("Error writing module to disk: {e}"))
@@ -212,21 +206,50 @@ impl FileSystemCache {
         Ok(module_size)
     }
 
-    /// Removes a serialized module from the file system.
+    /// Removes a serialized module across both compiler caches and all targets.
     ///
     /// Returns true if the file existed and false if the file did not exist.
     pub fn remove(&mut self, checksum: &Checksum) -> VmResult<bool> {
-        let file_path = self.module_file(checksum);
-
-        if file_path.exists() {
-            fs::remove_file(file_path).map_err(|_e| {
-                VmError::cache_err("Error deleting module from disk")
-            })?;
-            Ok(true)
-        } else {
-            Ok(false)
+        let mut removed = false;
+        for path in &self.compiler_paths {
+            let targets = match fs::read_dir(path) {
+                Ok(targets) => targets,
+                Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+                Err(_) => {
+                    return Err(VmError::cache_err(
+                        "Error reading compiler cache directory",
+                    ));
+                }
+            };
+            for entry in targets {
+                let entry = entry.map_err(|_| {
+                    VmError::cache_err("Error reading cache target")
+                })?;
+                let kind = entry.file_type().map_err(|_| {
+                    VmError::cache_err("Error reading cache target")
+                })?;
+                if !kind.is_dir() {
+                    continue;
+                }
+                match fs::remove_file(module_file(&entry.path(), checksum)) {
+                    Ok(()) => removed = true,
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                    Err(_) => {
+                        return Err(VmError::cache_err(
+                            "Error deleting module from disk",
+                        ))
+                    }
+                }
+            }
         }
+        Ok(removed)
     }
+}
+
+fn module_file(modules_path: &Path, checksum: &Checksum) -> PathBuf {
+    modules_path
+        .join(checksum.to_hex())
+        .with_extension("module")
 }
 
 /// Returns the size of the module stored on disk
@@ -252,15 +275,17 @@ fn target_id(target: &Target) -> String {
 }
 
 /// The path to the latest version of the modules.
-fn modules_path(
+fn compiler_path(
     base_path: &Path,
     wasmer_module_version: u32,
-    target: &Target,
+    cranelift: bool,
 ) -> PathBuf {
-    let version_dir =
-        format!("{MODULE_SERIALIZATION_VERSION}-wasmer{wasmer_module_version}");
-    let target_dir = target_id(target);
-    base_path.join(version_dir).join(target_dir)
+    // Keep the existing Singlepass directory available for rollback.
+    let compiler_suffix = if cranelift { "-cranelift" } else { "" };
+    let version_dir = format!(
+        "{MODULE_SERIALIZATION_VERSION}-wasmer{wasmer_module_version}{compiler_suffix}"
+    );
+    base_path.join(version_dir)
 }
 
 #[cfg(test)]
@@ -297,10 +322,15 @@ mod tests {
         let wasm = wat::parse_str(SOME_WAT).unwrap();
         let checksum = Checksum::generate(&wasm);
 
-        // A previous runtime's compiled artifact must never be deserialized.
+        // A previous runtime's or a different compiler's artifact must be skipped.
+        let old_version = if cfg!(feature = "cranelift") {
+            "v16-wasmer24"
+        } else {
+            "v15-wasmer24"
+        };
         let old_dir = tmp_dir
             .path()
-            .join("v15-wasmer24")
+            .join(old_version)
             .join(target_id(&Target::default()));
         fs::create_dir_all(&old_dir).unwrap();
         fs::write(
@@ -361,8 +391,13 @@ mod tests {
         let module = compile(&engine, &wasm).unwrap();
         cache.store(&checksum, &module).unwrap();
 
+        let version = if cfg!(feature = "cranelift") {
+            "v16-wasmer24-cranelift"
+        } else {
+            "v16-wasmer24"
+        };
         let mut globber = glob::glob(&format!(
-            "{}/v16-wasmer24/**/{}.module",
+            "{}/{version}/**/{}.module",
             tmp_dir.path().to_string_lossy(),
             checksum
         ))
@@ -392,6 +427,20 @@ mod tests {
             .unwrap()
             .is_some());
 
+        let other_paths = [
+            cache.compiler_paths[0].join("other-target"),
+            cache.compiler_paths[1].join(target_id(&Target::default())),
+            cache.compiler_paths[1].join("other-target"),
+        ];
+        for path in &other_paths {
+            fs::create_dir_all(path).unwrap();
+            fs::copy(
+                module_file(&cache.modules_path, &checksum),
+                module_file(path, &checksum),
+            )
+            .unwrap();
+        }
+
         // Remove module
         let existed = cache.remove(&checksum).unwrap();
         assert!(existed);
@@ -401,6 +450,9 @@ mod tests {
             .load(&checksum, TESTING_MEMORY_LIMIT)
             .unwrap()
             .is_none());
+        for path in &other_paths {
+            assert!(!module_file(path, &checksum).exists());
+        }
 
         // Remove again
         let existed = cache.remove(&checksum).unwrap();
@@ -444,14 +496,17 @@ mod tests {
             binary_format: target_lexicon::BinaryFormat::Coff,
         };
         let target = Target::new(triple, wasmer::sys::CpuFeature::POPCNT.into());
-        let p = modules_path(&base, 17, &target);
+        let p = compiler_path(&base, 17, cfg!(feature = "cranelift"))
+            .join(target_id(&target));
+        let version = if cfg!(feature = "cranelift") {
+            "v16-wasmer17-cranelift"
+        } else {
+            "v16-wasmer17"
+        };
         assert_eq!(
-            p.as_os_str(),
-            if cfg!(windows) {
-                "modules\\v16-wasmer17\\x86_64-nintendo-fuchsia-gnu-coff-305F9BA3"
-            } else {
-                "modules/v16-wasmer17/x86_64-nintendo-fuchsia-gnu-coff-305F9BA3"
-            }
+            p,
+            base.join(version)
+                .join("x86_64-nintendo-fuchsia-gnu-coff-305F9BA3")
         );
     }
 }

@@ -261,14 +261,10 @@ where
     pub fn remove_wasm(&self, checksum: &Checksum) -> VmResult<()> {
         let mut cache = self.inner.lock().unwrap();
 
-        // Remove compiled moduled from disk (if it exists).
-        // Here we could also delete from memory caches but this is not really
-        // necessary as they are pushed out from the LRU over time or disappear
-        // when the node process restarts.
         cache.fs_cache.remove(checksum)?;
-
-        let path = &cache.wasm_path;
-        remove_wasm_from_disk(path, checksum)?;
+        remove_wasm_from_disk(&cache.wasm_path, checksum)?;
+        cache.pinned_memory_cache.remove(checksum)?;
+        cache.memory_cache.remove(checksum);
         Ok(())
     }
 
@@ -868,9 +864,15 @@ mod tests {
 
         // Exists
         cache.load_wasm(&checksum).unwrap();
+        cache.get_module(&checksum).unwrap();
+        cache.pin(&checksum).unwrap();
+        assert_eq!(cache.metrics().elements_memory_cache, 1);
+        assert_eq!(cache.metrics().elements_pinned_memory_cache, 1);
 
         // Remove
         cache.remove_wasm(&checksum).unwrap();
+        assert!(cache.get_module(&checksum).is_err());
+        assert!(cache.pin(&checksum).is_err());
 
         // Does not exist anymore
         match cache.load_wasm(&checksum).unwrap_err() {
