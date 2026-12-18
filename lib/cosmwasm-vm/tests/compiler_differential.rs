@@ -26,6 +26,7 @@ const AMPLE_GAS: u64 = 1 << 62;
 const OP_GAS: u64 = 115_000;
 const REMAINING: &str = "wasmer_metering_remaining_points";
 const EXHAUSTED: &str = "wasmer_metering_points_exhausted";
+const STACK_USED: &str = "cosmwasm_vm_stack_used";
 /// Fuzz modules per test. The seeds are the module numbers.
 const FUZZ_MODULES: u64 = 1_500;
 
@@ -313,6 +314,10 @@ impl Vm {
         if let Some(leak) = fp_leak {
             record["fp_control_leak"] = leak.into();
         }
+        // A trap leaves the stack counter raised. The node clears it after
+        // each outermost call, in `Environment::call_function`.
+        let stack_used = self.instance.exports.get_global(STACK_USED).unwrap();
+        stack_used.set(&mut self.store, Value::I64(0)).unwrap();
         record
     }
 }
@@ -406,19 +411,21 @@ fn edge_recursion() {
                 fail = mid;
             }
         }
-        // The same search on one reused instance, as a repeatability check.
+        // The same depths on one reused instance, then a shallow call that
+        // must work after the stopped ones.
         let mut vm = start(&module).unwrap();
-        let reused = (ok - 2..=ok + 2)
+        let reused: Vec<Json> = (ok - 2..=ok + 2)
+            .chain([10])
             .map(|n| vm.call("rec", &[Value::I32(n)], AMPLE_GAS, false))
-            .filter(|call| call["outcome"] == "ok")
-            .count() as i32;
+            .collect();
+        assert_eq!(reused[5]["outcome"], "ok", "{name}");
+        emit_digest("edge", &format!("recursion/{name}/reused"), &reused);
         emit(
             "edge",
             &format!("recursion/{name}/max-depth"),
             json!({
                 "outcome": "measured",
                 "max_ok_depth": ok,
-                "max_ok_depth_reused_instance": ok - 3 + reused,
                 "at_max": depth(ok, AMPLE_GAS),
                 "past_max": depth(ok + 1, AMPLE_GAS),
             }),
@@ -1049,30 +1056,27 @@ fn edge_big() {
         vec![vec![Value::I64(1)]],
     ));
 
-    // Many parameters and many results in one signature, where both spill
-    // to the stack.
-    for params in [1, 4, 7, 8, 9, 10, 12, 16, 32, 64] {
-        for results in [1, 2, 8, 9, 10, 12, 16] {
-            let types = "i64 ".repeat(params);
-            let returns = "i64 ".repeat(results);
-            let consts: String =
-                (0..params).map(|p| format!("(i64.const {}) ", p * 3 + 1)).collect();
-            let gets: String =
-                (0..params).map(|p| format!("(local.get {p}) ")).collect();
-            let picks: String = (0..results)
-                .map(|r| format!("(local.get {}) ", (r * 7 + params - 1) % params))
-                .collect();
-            cases.push((
-                "spill",
-                format!(
-                    "(module (func $callee (param {types}) (result {returns}) {picks})\n\
-                     (func $relay (param {types}) (result {returns}) (call $callee {gets}))\n\
-                     (func (export \"f\") (result {returns}) (call $relay {consts}))\n\
-                     (func (export \"direct\") (param {types}) (result {returns}) (call $callee {gets})))"
-                ),
-                vec![(0..params).map(|p| Value::I64(p as i64 * 3 + 1)).collect()],
-            ));
-        }
+    // Many parameters, so that some travel on the stack. The result
+    // depends on every parameter and its position.
+    for params in [1, 4, 7, 8, 9, 10, 12, 16, 32, 50] {
+        let types = "i64 ".repeat(params);
+        let consts: String =
+            (0..params).map(|p| format!("(i64.const {}) ", p * 3 + 1)).collect();
+        let gets: String =
+            (0..params).map(|p| format!("(local.get {p}) ")).collect();
+        let mix: String = (0..params)
+            .map(|p| format!("(i64.const 31) i64.mul (local.get {p}) i64.add "))
+            .collect();
+        cases.push((
+            "spill",
+            format!(
+                "(module (func $callee (param {types}) (result i64) (i64.const 7) {mix})\n\
+                 (func $relay (param {types}) (result i64) (call $callee {gets}))\n\
+                 (func (export \"f\") (result i64) (call $relay {consts}))\n\
+                 (func (export \"direct\") (param {types}) (result i64) (call $callee {gets})))"
+            ),
+            vec![(0..params).map(|p| Value::I64(p as i64 * 3 + 1)).collect()],
+        ));
     }
 
     // Results past the return registers travel through memory. `direct`
@@ -1098,10 +1102,25 @@ fn edge_big() {
     }
 
     for (name, text, argument_sets) in cases {
-        if name == "spill" || name == "params-64-results-16" {
-            // Functions with 9 to 16 results. No store path admits more
-            // than one result, and Singlepass on aarch64 does not return
-            // stable values for these.
+        if name == "params-64-results-16" {
+            // No store path admits more than one result, and Singlepass on
+            // aarch64 does not return stable values for this many.
+            continue;
+        }
+        if name == "spill" {
+            let module = build(&wat(&text)).unwrap();
+            let args = &argument_sets[0];
+            let calls = [("f", vec![], AMPLE_GAS), ("direct", args.clone(), AMPLE_GAS)];
+            let calls = fresh_calls(&module, &calls);
+            let expected = (0..args.len() as i64).fold(7i64, |mixed, p| {
+                mixed.wrapping_mul(31).wrapping_add(p * 3 + 1)
+            });
+            for call in &calls {
+                assert_eq!(call["result"], json!([format!("i64:{expected}")]));
+            }
+            for call in calls {
+                emit("edge", &format!("big/spill-{}/{}", args.len(), call["fn"].as_str().unwrap()), call);
+            }
             continue;
         }
         if name == "results" {

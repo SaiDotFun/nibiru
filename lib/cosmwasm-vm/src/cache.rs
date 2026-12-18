@@ -9,7 +9,7 @@ use wasmer::{Module, Store};
 use crate::backend::{Backend, BackendApi, Querier, Storage};
 use crate::capabilities::required_capabilities_from_module;
 use crate::checksum::Checksum;
-use crate::compatibility::{check_wasm, check_wasm_functions};
+use crate::compatibility::{check_wasm, check_wasm_function_limits};
 use crate::errors::{VmError, VmResult};
 use crate::filesystem::mkdir_p;
 use crate::instance::{Instance, InstanceOptions};
@@ -226,7 +226,7 @@ where
         } else {
             // The compilers rely on the function limits, so they hold for
             // code that skips the other checks.
-            check_wasm_functions(&ParsedWasm::parse(wasm)?)?;
+            check_wasm_function_limits(wasm)?;
         }
 
         let module = compile_module(wasm)?;
@@ -770,32 +770,75 @@ mod tests {
         cache.store_code(&wasm, false, true).unwrap();
     }
 
-    #[test]
-    fn store_code_unchecked_enforces_function_limits() {
+    /// Stores a contract with the given module fields with and without
+    /// the static checks. Returns the error text of each, if any.
+    fn store_both_ways(fields: &str) -> [Option<String>; 2] {
+        let wasm = wat::parse_str(format!(
+            r#"(module
+                (memory 1)
+                (export "memory" (memory 0))
+                (func $nop)
+                (export "interface_version_8" (func $nop))
+                (export "instantiate" (func $nop))
+                (export "allocate" (func $nop))
+                (export "deallocate" (func $nop))
+                {fields})"#
+        ))
+        .unwrap();
         let cache: Cache<MockApi, MockStorage, MockQuerier> =
             unsafe { Cache::new(make_testing_options()).unwrap() };
-        let store = |signature: &str| {
-            let wasm =
-                wat::parse_str(format!("(module (type (func {signature})))"))
-                    .unwrap();
-            cache.store_code(&wasm, false, false)
-        };
+        [true, false].map(|checked| {
+            match cache.store_code(&wasm, checked, false) {
+                Ok(_) => None,
+                Err(VmError::StaticValidationErr { msg, .. }) => Some(msg),
+                Err(other) => panic!("unexpected error: {other:?}"),
+            }
+        })
+    }
 
-        store(&"(param i64)".repeat(50)).unwrap();
-        store("(result i64)").unwrap();
+    #[test]
+    fn store_code_unchecked_enforces_function_limits() {
+        let both = |message: &str| [(); 2].map(|()| Some(message.to_string()));
+        let params = |count: usize| "(param i64)".repeat(count);
 
-        let message = |err: VmError| match err {
-            VmError::StaticValidationErr { msg, .. } => msg,
-            other => panic!("unexpected error: {other:?}"),
+        // The contract itself has one function without parameters.
+        assert_eq!(store_both_ways(&format!("(type (func {}))", params(50))), [None, None]);
+        assert_eq!(
+            store_both_ways(&format!("(type (func {}))", params(51))),
+            both("Wasm contract contains function with more than 50 parameters")
+        );
+
+        assert_eq!(store_both_ways("(type (func (result i64)))"), [None, None]);
+        assert_eq!(
+            store_both_ways("(type (func (result i64 i64)))"),
+            both("Wasm contract contains function with more than 1 results")
+        );
+
+        assert_eq!(store_both_ways(&"(func)".repeat(9_999)), [None, None]);
+        assert_eq!(
+            store_both_ways(&"(func)".repeat(10_000)),
+            both("Wasm contract contains more than 10000 functions")
+        );
+
+        let wide = |count: usize| {
+            format!("(type $wide (func {}))", params(50))
+                + &"(func (type $wide))".repeat(count)
         };
+        assert_eq!(store_both_ways(&wide(200)), [None, None]);
         assert_eq!(
-            message(store(&"(param i64)".repeat(51)).unwrap_err()),
-            "Wasm contract contains function with more than 50 parameters"
+            store_both_ways(&wide(201)),
+            both("Wasm contract contains more than 10000 function parameters in total")
         );
-        assert_eq!(
-            message(store("(result i64 i64)").unwrap_err()),
-            "Wasm contract contains function with more than 1 results"
-        );
+    }
+
+    #[test]
+    fn store_code_unchecked_ignores_the_migrate_version_section() {
+        // The static checks require a number here. Code that skips them
+        // was stored without that requirement before.
+        let [checked, unchecked] =
+            store_both_ways(r#"(@custom "cw_migrate_version" "one")"#);
+        assert!(checked.is_some());
+        assert_eq!(unchecked, None);
     }
 
     #[test]

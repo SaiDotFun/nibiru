@@ -1,10 +1,13 @@
 use wasmer::{Engine, Module};
 
-use crate::errors::VmResult;
+use crate::errors::{VmError, VmResult};
+
+use super::stack_limit::check_native_frames;
 
 /// Compiles a given Wasm bytecode into a module.
 pub fn compile(engine: &Engine, code: &[u8]) -> VmResult<Module> {
     let module = Module::new(&engine, code)?;
+    check_native_frames(&module, code).map_err(VmError::compile_err)?;
     Ok(module)
 }
 
