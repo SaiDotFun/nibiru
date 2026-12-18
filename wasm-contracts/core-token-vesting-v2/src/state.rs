@@ -1,10 +1,10 @@
 use std::collections::HashSet;
 
-use cosmwasm_schema::cw_serde;
+use nibiru_std::cw_schema::cw_serde;
 
 use crate::msg::VestingSchedule;
-use cosmwasm_std::{StdResult, Timestamp, Uint128};
-use cw_storage_plus::{Item, Map};
+use nibiru_std::cw::{StdResult, Timestamp, Uint128};
+use nibiru_std::cw_state::{Item, Map};
 
 pub const VESTING_ACCOUNTS: Map<&str, VestingAccount> =
     Map::new("vesting_accounts");

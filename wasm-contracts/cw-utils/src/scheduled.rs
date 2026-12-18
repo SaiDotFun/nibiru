@@ -1,6 +1,6 @@
 use crate::Duration;
-use cosmwasm_schema::cw_serde;
-use cosmwasm_std::{BlockInfo, StdError, StdResult, Timestamp};
+use nibiru_std::cw::{BlockInfo, StdError, StdResult, Timestamp};
+use nibiru_std::cw_schema::cw_serde;
 use std::cmp::Ordering;
 use std::fmt;
 use std::ops::Add;
@@ -20,7 +20,9 @@ pub enum Scheduled {
 impl fmt::Display for Scheduled {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            Scheduled::AtHeight(height) => write!(f, "scheduled height: {}", height),
+            Scheduled::AtHeight(height) => {
+                write!(f, "scheduled height: {}", height)
+            }
             Scheduled::AtTime(time) => write!(f, "scheduled time: {}", time),
         }
     }
@@ -44,7 +46,9 @@ impl Add<Duration> for Scheduled {
             (Scheduled::AtTime(t), Duration::Time(delta)) => {
                 Ok(Scheduled::AtTime(t.plus_seconds(delta)))
             }
-            (Scheduled::AtHeight(h), Duration::Height(delta)) => Ok(Scheduled::AtHeight(h + delta)),
+            (Scheduled::AtHeight(h), Duration::Height(delta)) => {
+                Ok(Scheduled::AtHeight(h + delta))
+            }
             _ => Err(StdError::generic_err("Cannot add height and time")),
         }
     }
@@ -54,7 +58,9 @@ impl PartialOrd for Scheduled {
     fn partial_cmp(&self, other: &Scheduled) -> Option<Ordering> {
         match (self, other) {
             // compare if both height or both time
-            (Scheduled::AtHeight(h1), Scheduled::AtHeight(h2)) => Some(h1.cmp(h2)),
+            (Scheduled::AtHeight(h1), Scheduled::AtHeight(h2)) => {
+                Some(h1.cmp(h2))
+            }
             (Scheduled::AtTime(t1), Scheduled::AtTime(t2)) => Some(t1.cmp(t2)),
             _ => None,
         }
@@ -82,17 +88,23 @@ mod test {
         // what happens for the uncomparables?? all compares are false
         assert_eq!(
             None,
-            Scheduled::AtTime(Timestamp::from_seconds(1000)).partial_cmp(&Scheduled::AtHeight(230))
+            Scheduled::AtTime(Timestamp::from_seconds(1000))
+                .partial_cmp(&Scheduled::AtHeight(230))
         );
         assert_eq!(
-            Scheduled::AtTime(Timestamp::from_seconds(1000)).partial_cmp(&Scheduled::AtHeight(230)),
+            Scheduled::AtTime(Timestamp::from_seconds(1000))
+                .partial_cmp(&Scheduled::AtHeight(230)),
             None
         );
         assert_eq!(
-            Scheduled::AtTime(Timestamp::from_seconds(1000)).partial_cmp(&Scheduled::AtHeight(230)),
+            Scheduled::AtTime(Timestamp::from_seconds(1000))
+                .partial_cmp(&Scheduled::AtHeight(230)),
             None
         );
-        assert!(!(Scheduled::AtTime(Timestamp::from_seconds(1000)) == Scheduled::AtHeight(230)));
+        assert!(
+            !(Scheduled::AtTime(Timestamp::from_seconds(1000))
+                == Scheduled::AtHeight(230))
+        );
     }
 
     #[test]
@@ -102,7 +114,8 @@ mod test {
         assert_eq!(end.unwrap(), Scheduled::AtHeight(12745));
 
         // time
-        let end = Scheduled::AtTime(Timestamp::from_seconds(55544433)) + Duration::Time(40300);
+        let end = Scheduled::AtTime(Timestamp::from_seconds(55544433))
+            + Duration::Time(40300);
         assert_eq!(
             end.unwrap(),
             Scheduled::AtTime(Timestamp::from_seconds(55584733))

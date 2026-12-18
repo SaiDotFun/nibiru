@@ -1,6 +1,6 @@
 extern crate core;
 
-use cosmwasm_std::Coin;
+use nibiru_std::cw::Coin;
 
 mod contract;
 mod error;
@@ -21,7 +21,7 @@ pub fn add_coins(coins: &mut Vec<Coin>, coin: Coin) {
 
 #[cfg(test)]
 mod tests {
-    use cosmwasm_std::{Coin, Uint128};
+    use nibiru_std::cw::{Coin, Uint128};
 
     use crate::add_coins;
 

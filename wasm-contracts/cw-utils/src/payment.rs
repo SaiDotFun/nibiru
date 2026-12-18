@@ -1,4 +1,4 @@
-use cosmwasm_std::{Coin, MessageInfo, Uint128};
+use nibiru_std::cw::{Coin, MessageInfo, Uint128};
 use thiserror::Error;
 
 /// returns an error if any coins were sent
@@ -29,7 +29,10 @@ pub fn one_coin(info: &MessageInfo) -> Result<Coin, PaymentError> {
 
 /// Requires exactly one denom sent, which matches the requested denom.
 /// Returns the amount if only one denom and non-zero amount. Errors otherwise.
-pub fn must_pay(info: &MessageInfo, denom: &str) -> Result<Uint128, PaymentError> {
+pub fn must_pay(
+    info: &MessageInfo,
+    denom: &str,
+) -> Result<Uint128, PaymentError> {
     let coin = one_coin(info)?;
     if coin.denom != denom {
         Err(PaymentError::MissingDenom(denom.to_string()))
@@ -40,7 +43,10 @@ pub fn must_pay(info: &MessageInfo, denom: &str) -> Result<Uint128, PaymentError
 
 /// Similar to must_pay, but it any payment is optional. Returns an error if a different
 /// denom was sent. Otherwise, returns the amount of `denom` sent, or 0 if nothing sent.
-pub fn may_pay(info: &MessageInfo, denom: &str) -> Result<Uint128, PaymentError> {
+pub fn may_pay(
+    info: &MessageInfo,
+    denom: &str,
+) -> Result<Uint128, PaymentError> {
     if info.funds.is_empty() {
         Ok(Uint128::zero())
     } else if info.funds.len() == 1 && info.funds[0].denom == denom {
@@ -73,8 +79,8 @@ pub enum PaymentError {
 #[cfg(test)]
 mod test {
     use super::*;
-    use cosmwasm_std::testing::mock_info;
-    use cosmwasm_std::{coin, coins};
+    use nibiru_std::cw::testing::mock_info;
+    use nibiru_std::cw::{coin, coins};
 
     const SENDER: &str = "sender";
 
@@ -94,7 +100,8 @@ mod test {
         let no_payment = mock_info(SENDER, &[]);
         let atom_payment = mock_info(SENDER, &coins(100, atom));
         let eth_payment = mock_info(SENDER, &coins(100, "wei"));
-        let mixed_payment = mock_info(SENDER, &[coin(50, atom), coin(120, "wei")]);
+        let mixed_payment =
+            mock_info(SENDER, &[coin(50, atom), coin(120, "wei")]);
 
         let res = may_pay(&no_payment, atom).unwrap();
         assert_eq!(res, Uint128::zero());
@@ -116,7 +123,8 @@ mod test {
         let atom_payment = mock_info(SENDER, &coins(100, atom));
         let zero_payment = mock_info(SENDER, &coins(0, atom));
         let eth_payment = mock_info(SENDER, &coins(100, "wei"));
-        let mixed_payment = mock_info(SENDER, &[coin(50, atom), coin(120, "wei")]);
+        let mixed_payment =
+            mock_info(SENDER, &[coin(50, atom), coin(120, "wei")]);
 
         let res = must_pay(&atom_payment, atom).unwrap();
         assert_eq!(res, Uint128::new(100));
