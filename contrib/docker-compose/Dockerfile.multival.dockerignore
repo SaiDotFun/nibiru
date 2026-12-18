@@ -4,16 +4,24 @@
 *
 !go.mod
 !go.sum
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
 !app/
 !bft/
 !eth/
 !evm/
+!internal/
 !x/
 !lib/cosmos-sdk/
 !lib/ibc-go/
 !lib/wasmvm/
+!lib/wasmer/
+!lib/cosmwasm-vm/
+!lib/cosmwasm-std/
 !contrib/scripts/build-nibiru.sh
-!contrib/scripts/wasmvm-checksums.txt
+!contrib/scripts/nibid-elf-test.sh
+!contrib/docker/Dockerfile.wasmvm-source
 !contrib/scripts/build-wasmvm-source.sh
 
 **/target/

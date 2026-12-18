@@ -164,46 +164,35 @@ binary and uses `build/cranelift/localnet` as its node home unless you set
 `NIBIRU_LOCALNET_HOME`. Use a fresh localnet home when checking which compiler
 generated the cached Wasm modules. The startup log reports the linked compiler.
 
-The build switch is `NIBIRU_WASMVM_CRANELIFT=true`. It builds a static archive
-from the checkout and implies `NIBIRU_WASMVM_BUILD_FROM_SOURCE=true`. You can
-set it with `NIBID_STATIC_PIE=true` and a musl C toolchain to build a static
-PIE. To build the Rust archive directly on a native Linux host, also set
-`NIBIRU_WASMVM_NATIVE=true` and install Rust 1.95.0 and the corresponding
-`*-unknown-linux-musl` target. The normal build selects Singlepass.
+On Linux x86_64 and aarch64, `just build` compiles Cranelift from the
+checkout and links it statically. Use `just build-singlepass` for a
+source-built Singlepass binary at `build/singlepass/nibid`. The build
+switch is `NIBIRU_WASMVM_CRANELIFT=false`. To build the Rust archive with
+the host toolchain, set `NIBIRU_WASMVM_NATIVE=true` and install Rust 1.95.0
+with the corresponding `*-unknown-linux-musl` target. A musl C toolchain
+supports `NIBID_STATIC_PIE=true`.
 
-Use Cranelift builds for development and validation. A validator rollout
-requires compiler equivalence and a coordinated chain upgrade.
+macOS builds use the pinned universal Singlepass archive for development.
+Set `NIBIRU_WASMVM_BUILD_FROM_SOURCE=true` to compile Singlepass locally
+on macOS.
 
 ### How Releases Link libwasmvm
 
-The Wasm VM workflow compiles the vendored Rust crate and tests its Go FFI.
-The platform builders package the libraries below for tags named
-`lib/wasmvm/vX.Y.Z`. The release script publishes them with SHA-256 digests
-in `checksums.txt`.
+The Linux release build compiles the vendored libwasmvm crate with Cargo
+feature `cranelift` and the checked-in lockfile. Docker uses the pinned Rust
+and Go images and builds a static PIE on each Linux architecture. The
+build exports the archive checksum and provenance under `wasmvm/` beside
+`nibid`. The release workflow packages `nibid` in a platform-specific
+tarball.
 
-| Node target | Rust build and pinned Singlepass library | Node release link |
-| --- | --- | --- |
-| Linux x86_64 | Alpine builder, `x86_64-unknown-linux-musl` → `libwasmvm_muslc.x86_64.a` | musl container and tag `muslc` → static PIE |
-| Linux aarch64 | Alpine builder, `aarch64-unknown-linux-musl` → `libwasmvm_muslc.aarch64.a` | musl container and tag `muslc` → static PIE |
-| macOS Intel and Apple Silicon | Cross builder, both Darwin targets combined with `lipo` → `libwasmvmstatic_darwin.a` | native macOS runner and tag `static_wasm` → static Wasm linkage and macOS system libraries |
+Push the node version tag from the approved main commit to run the Release
+workflow. The Linux binary build gets libwasmvm from that commit. The
+independent `lib/wasmvm/vX.Y.Z` tag publishes reusable libraries.
+Singlepass assets have digests in `checksums.txt`. The Cranelift libraries
+and `checksums-cranelift.txt` are added after the Cranelift checks pass.
 
-The node release workflow calls `contrib/scripts/build-nibiru.sh`. That script
-downloads the library at its pinned `wasmvm_version`, verifies the digest
-against `contrib/scripts/wasmvm-checksums.txt`, and points CGO at the verified
-archive. The workflow packages the linked binary as `nibid` in a
-platform-specific tarball.
-
-The VM release includes Singlepass glibc shared libraries named
-`libwasmvm.<arch>.so`. When the Cranelift checks pass, the workflow appends
-`libwasmvm_muslc-cranelift.<arch>.a`, `libwasmvm-cranelift.<arch>.so`, and
-`checksums-cranelift.txt` to that release. Here `<arch>` is `x86_64` or
-`aarch64`.
-
-To publish the VM assets, a maintainer pushes a new `lib/wasmvm/vX.Y.Z` tag
-whose commit is reachable from `main`. After the tag workflow completes,
-verify the published assets against their checksums. The ordinary node
-release keeps using its pinned Singlepass assets until a maintainer
-updates that pin and its checksums.
+See the [v2.26.0 validator procedure](../../run-nodes/validators/cranelift-upgrade.md)
+for the release order, supported hosts, and coordinated fallback.
 
 ## Post-installation
 

@@ -9,8 +9,8 @@
 #   VERSION   Release version string (default: latest git tag, or branch-commit)
 #   BUILDDIR  Output directory (default: $REPO_ROOT/build)
 #   TEMPDIR   WasmVM artifact cache (default: $REPO_ROOT/temp)
-#   NIBIRU_WASMVM_BUILD_FROM_SOURCE  Build the vendored runtime (default: false).
-#   NIBIRU_WASMVM_CRANELIFT  Build the vendored runtime with Cranelift on Linux (default: false).
+#   NIBIRU_WASMVM_BUILD_FROM_SOURCE  Build the vendored runtime on macOS (default: false). Linux always builds from source.
+#   NIBIRU_WASMVM_CRANELIFT  Build with Cranelift (default: true on Linux, false on macOS).
 #   GOARCH    Target GOARCH for cross-compilation
 #   GOOS      Target GOOS for cross-compilation
 #   NIBID_STATIC_PIE  Build a Linux static PIE (default: false). Requires a
@@ -444,7 +444,13 @@ main() {
     false) ;;
     *) log_error "NIBIRU_WASMVM_BUILD_FROM_SOURCE must be true or false"; exit 1 ;;
   esac
-  case "${NIBIRU_WASMVM_CRANELIFT:-false}" in
+  local cranelift_default=false
+  if [[ "$os_name" == linux ]]; then
+    wasmvm_version="source"
+    cranelift_default=true
+  fi
+  export NIBIRU_WASMVM_CRANELIFT="${NIBIRU_WASMVM_CRANELIFT:-$cranelift_default}"
+  case "$NIBIRU_WASMVM_CRANELIFT" in
     true)
       case "$os_name:${GOARCH:-$(uname -m)}" in
         linux:amd64 | linux:x86_64 | linux:arm64 | linux:aarch64) ;;

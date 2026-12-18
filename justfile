@@ -24,6 +24,10 @@ build:
 
 alias b := build
 
+# Build a Linux nibid with the Singlepass fallback runtime.
+build-singlepass:
+    NIBIRU_WASMVM_CRANELIFT=false BUILDDIR="$PWD/build/singlepass" contrib/scripts/build-nibiru.sh --run --just-build
+
 # Build a Linux nibid with the vendored Cranelift runtime.
 build-cranelift:
     NIBIRU_WASMVM_CRANELIFT=true BUILDDIR="$PWD/build/cranelift" contrib/scripts/build-nibiru.sh --run --just-build

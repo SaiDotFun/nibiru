@@ -61,13 +61,23 @@ else
   sha256=(shasum -a 256)
 fi
 
-# Include untracked imported sources, and ignore removed files and build outputs.
+source_inputs=(
+  Cargo.toml Cargo.lock rust-toolchain.toml lib/wasmer lib/cosmwasm-vm lib/cosmwasm-std
+  lib/wasmvm/libwasmvm lib/wasmvm/builders contrib/scripts/build-wasmvm-source.sh
+  contrib/docker/Dockerfile.wasmvm-source
+)
+source_commit="$(git -C "$repo_root" rev-parse HEAD 2>/dev/null || printf unknown)"
+source_files() {
+  if [[ "$source_commit" != unknown ]]; then
+    git ls-files -z --cached --others --exclude-standard -- "${source_inputs[@]}"
+  else
+    find "${source_inputs[@]}" -type d \( -name target -o -name artifacts \) -prune \
+      -o \( -type f -o -type l \) -print0
+  fi
+}
 source_hash="$(
   cd "$repo_root"
-  git ls-files -z --cached --others --exclude-standard -- \
-    Cargo.toml Cargo.lock rust-toolchain.toml lib/wasmer lib/cosmwasm-vm lib/cosmwasm-std \
-    lib/wasmvm/libwasmvm lib/wasmvm/builders contrib/scripts/build-wasmvm-source.sh \
-    contrib/docker/Dockerfile.wasmvm-source |
+  source_files |
     sort -zu |
     while IFS= read -r -d '' source_file; do
       if [[ -f "$source_file" ]]; then
@@ -76,7 +86,6 @@ source_hash="$(
     done |
     "${sha256[@]}" | awk '{print $1}'
 )"
-source_commit="$(git -C "$repo_root" rev-parse HEAD)"
 stamp="$source_hash/$rust_target/rust-1.95.0/$source_commit/$compiler"
 if [[ -f "$output_dir/source-id" && -f "$output_dir/checksums.txt" &&
   "$(cat "$output_dir/source-id")" == "$stamp" ]]; then
