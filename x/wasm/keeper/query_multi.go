@@ -15,11 +15,16 @@ const (
 	maxMultiResponse = 1 << 20
 )
 
+type multiQueryKey struct{}
+
 // MultiQuerier exposes a single batch of allowlisted protobuf queries.
-// The VM caps the full JSON request at 64 KiB. A batch can only dispatch
-// Stargate routes, so an item cannot recursively invoke this custom query.
+// The VM caps the full JSON request at 64 KiB.
 func MultiQuerier(raw func(sdk.Context, *wvm.StargateQuery) ([]byte, error)) CustomQuerier {
 	return func(ctx sdk.Context, request json.RawMessage) ([]byte, error) {
+		// An allowlisted EVM route can call back into Wasm through a precompile.
+		if ctx.Value(multiQueryKey{}) != nil {
+			return nil, errors.New("nested query_multi is not allowed")
+		}
 		var batch struct {
 			Queries []byte `json:"query_multi"`
 		}
@@ -31,6 +36,7 @@ func MultiQuerier(raw func(sdk.Context, *wvm.StargateQuery) ([]byte, error)) Cus
 			return nil, err
 		}
 
+		ctx = ctx.WithValue(multiQueryKey{}, true)
 		var response []byte
 		for i := range queries {
 			// Discard each item's writes and events while sharing the outer gas meter.

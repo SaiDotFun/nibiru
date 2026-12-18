@@ -98,3 +98,21 @@ func TestMultiQuerierLimits(t *testing.T) {
 	_, err = large(ctx, multiRequest(t, bytes.Repeat(item, 2)))
 	require.ErrorContains(t, err, "1 MiB")
 }
+
+func TestMultiQuerierRejectsReentry(t *testing.T) {
+	ctx := testutil.DefaultContext(sdk.NewKVStoreKey("test"), sdk.NewTransientStoreKey("transient"))
+	request := multiRequest(t, []byte("\x0a\x03\x0a\x01a"))
+	var query keeper.CustomQuerier
+	query = keeper.MultiQuerier(func(child sdk.Context, _ *wvm.StargateQuery) ([]byte, error) {
+		// Follow the gRPC router's SDK context round trip and the Wasm query cache.
+		nested, _ := sdk.UnwrapSDKContext(sdk.WrapSDKContext(child)).CacheContext()
+		_, err := query(nested, multiRequest(t, []byte{}))
+		require.ErrorContains(t, err, "nested query_multi")
+		return nil, err
+	})
+	response, err := query(ctx, request)
+	require.NoError(t, err)
+	require.Equal(t, "\x0a\x0e\x12\x0cquery_failed", string(response))
+	_, err = query(ctx, multiRequest(t, []byte{}))
+	require.NoError(t, err)
+}
