@@ -1,10 +1,10 @@
 #[cfg(not(feature = "library"))]
-use cosmwasm_std::entry_point;
-use cosmwasm_std::{
+use nibiru_std::cw::entry_point;
+use nibiru_std::cw::{
     to_json_binary, BankMsg, Binary, Coin, CosmosMsg, Deps, DepsMut, Env, Event,
     MessageInfo, Response, StdError, StdResult, Storage, Timestamp, Uint128,
 };
-use cw20::Denom;
+use crate::msg::Denom;
 use std::cmp::min;
 
 use serde_json::to_string;

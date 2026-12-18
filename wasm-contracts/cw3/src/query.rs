@@ -1,6 +1,6 @@
-use cosmwasm_schema::cw_serde;
-use cosmwasm_std::{Addr, CosmosMsg, Empty};
-use cw_utils::{Expiration, ThresholdResponse};
+use nibiru_std::cw_schema::cw_serde;
+use nibiru_std::cw::{Addr, CosmosMsg, Empty};
+use nibiru_std::cw_utils::{Expiration, ThresholdResponse};
 
 use crate::{msg::Vote, DepositInfo};
 

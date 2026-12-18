@@ -1,6 +1,6 @@
-use cosmwasm_schema::cw_serde;
-use cosmwasm_std::Coin;
-use cw_storage_plus::{Index, IndexList, IndexedMap, Item, MultiIndex};
+use nibiru_std::cw_schema::cw_serde;
+use nibiru_std::cw::Coin;
+use nibiru_std::cw_state::{Index, IndexList, IndexedMap, Item, MultiIndex};
 
 /// A sentinel value to represent that a Lock is not currently unlocking. It
 /// ensures that the "not unlocking" state is distinct from any valid block

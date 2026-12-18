@@ -1,6 +1,13 @@
-use cosmwasm_schema::cw_serde;
-use cosmwasm_std::{Uint128, Uint64};
-use cw20::Denom;
+use nibiru_std::cw_schema::cw_serde;
+use nibiru_std::cw::{Uint128, Uint64};
+use nibiru_std::cw::Addr;
+
+/// Legacy query cursor, including the CW20 variant accepted by existing clients.
+#[cw_serde]
+pub enum Denom {
+    Native(String),
+    Cw20(Addr),
+}
 
 use crate::errors::{ContractError, VestingError};
 
@@ -204,6 +211,20 @@ impl VestingSchedule {
                 }
                 Ok(())
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod legacy_json_tests {
+    use super::*;
+    use nibiru_std::cw::{from_json, to_json_vec};
+
+    #[test]
+    fn legacy_cursor_round_trips() {
+        for json in [r#"{"native":"unibi"}"#, r#"{"cw20":"token-contract"}"#] {
+            let denom: Denom = from_json(json).unwrap();
+            assert_eq!(to_json_vec(&denom).unwrap(), json.as_bytes());
         }
     }
 }

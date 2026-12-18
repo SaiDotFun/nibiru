@@ -1,5 +1,5 @@
 use crate::state::ProposalStatus as Status;
-use cosmwasm_std::{
+use nibiru_std::cw::{
     coin, coins, Addr, BankMsg, BlockInfo, Coin, CosmosMsg, Decimal, Empty,
     Timestamp, Uint128,
 };
@@ -9,20 +9,20 @@ use crate::msg::{
     ExecuteMsg, InstantiateMsg, ProposalListResponse, ProposalResponse, QueryMsg,
 };
 use crate::ContractError;
-use cw2::{query_contract_info, ContractVersion};
-use cw20::{Cw20Coin, UncheckedDenom};
+use nibiru_std::cw2::{query_contract_info, ContractVersion};
+use cw3::UncheckedDenom;
 use cw3::{
     DepositError, UncheckedDepositInfo, Vote, VoteInfo, VoteListResponse,
     VoteResponse, VoterDetail, VoterListResponse, VoterResponse,
 };
 use cw4::{Cw4ExecuteMsg, Member, MemberChangedHookMsg, MemberDiff};
 use cw4_group::helpers::Cw4GroupContract;
-use cw_multi_test::{
+use nibiru_std::multi_test::{
     next_block, App, AppBuilder, AppResponse, BankSudo, Contract,
     ContractWrapper, Executor, SudoMsg,
 };
-use cw_utils::{Duration, Expiration, Threshold, ThresholdResponse};
-use easy_addr::addr;
+use nibiru_std::cw_utils::{Duration, Expiration, Threshold, ThresholdResponse};
+use nibiru_std::addr;
 
 pub type TestResult = Result<(), anyhow::Error>;
 
@@ -56,15 +56,6 @@ pub fn contract_group() -> Box<dyn Contract<Empty>> {
         cw4_group::contract::execute,
         cw4_group::contract::instantiate,
         cw4_group::contract::query,
-    );
-    Box::new(contract)
-}
-
-fn contract_cw20() -> Box<dyn Contract<Empty>> {
-    let contract = ContractWrapper::new(
-        cw20_base::contract::execute,
-        cw20_base::contract::instantiate,
-        cw20_base::contract::query,
     );
     Box::new(contract)
 }
@@ -276,7 +267,7 @@ fn test_instantiate_works() -> TestResult {
         )
         .unwrap_err();
     assert_eq!(
-        ContractError::Threshold(cw_utils::ThresholdError::InvalidThreshold {}),
+        ContractError::Threshold(nibiru_std::cw_utils::ThresholdError::InvalidThreshold {}),
         err.downcast().unwrap()
     );
 
@@ -300,7 +291,7 @@ fn test_instantiate_works() -> TestResult {
         )
         .unwrap_err();
     assert_eq!(
-        ContractError::Threshold(cw_utils::ThresholdError::UnreachableWeight {}),
+        ContractError::Threshold(nibiru_std::cw_utils::ThresholdError::UnreachableWeight {}),
         err.downcast().unwrap()
     );
 
@@ -2108,179 +2099,6 @@ fn test_instantiate_with_invalid_deposit() -> TestResult {
 }
 
 #[test]
-fn test_cw20_proposal_deposit() -> TestResult {
-    let mut app = App::default();
-
-    let cw20_id = app.store_code(contract_cw20());
-
-    let cw20_addr = app.instantiate_contract(
-        cw20_id,
-        Addr::unchecked(OWNER),
-        &cw20_base::msg::InstantiateMsg {
-            name: "Token".to_string(),
-            symbol: "TOKEN".to_string(),
-            decimals: 6,
-            initial_balances: vec![
-                Cw20Coin {
-                    address: VOTER4.to_string(),
-                    amount: Uint128::new(10),
-                },
-                Cw20Coin {
-                    address: OWNER.to_string(),
-                    amount: Uint128::new(10),
-                },
-            ],
-            mint: None,
-            marketing: None,
-        },
-        &[],
-        "Token",
-        None,
-    )?;
-
-    let (flex_addr, _) = setup_test_case(
-        &mut app,
-        Threshold::AbsoluteCount { weight: 10 },
-        Duration::Height(10),
-        vec![],
-        true,
-        None,
-        Some(UncheckedDepositInfo {
-            amount: Uint128::new(10),
-            denom: UncheckedDenom::Cw20(cw20_addr.to_string()),
-            refund_failed_proposals: true,
-        }),
-    )?;
-
-    app.execute_contract(
-        Addr::unchecked(VOTER4),
-        cw20_addr.clone(),
-        &cw20::Cw20ExecuteMsg::IncreaseAllowance {
-            spender: flex_addr.to_string(),
-            amount: Uint128::new(10),
-            expires: None,
-        },
-        &[],
-    )?;
-
-    // Make a proposal that will pass.
-    let proposal = text_proposal();
-    app.execute_contract(
-        Addr::unchecked(VOTER4),
-        flex_addr.clone(),
-        &proposal,
-        &[],
-    )?;
-
-    // Make sure the deposit was transfered.
-    let balance: cw20::BalanceResponse = app.wrap().query_wasm_smart(
-        cw20_addr.clone(),
-        &cw20::Cw20QueryMsg::Balance {
-            address: VOTER4.to_string(),
-        },
-    )?;
-    assert_eq!(balance.balance, Uint128::zero());
-
-    let balance: cw20::BalanceResponse = app.wrap().query_wasm_smart(
-        cw20_addr.clone(),
-        &cw20::Cw20QueryMsg::Balance {
-            address: flex_addr.to_string(),
-        },
-    )?;
-    assert_eq!(balance.balance, Uint128::new(10));
-
-    app.execute_contract(
-        Addr::unchecked(VOTER4),
-        flex_addr.clone(),
-        &ExecuteMsg::Execute { proposal_id: 1 },
-        &[],
-    )?;
-
-    // Make sure the deposit was returned.
-    let balance: cw20::BalanceResponse = app.wrap().query_wasm_smart(
-        cw20_addr.clone(),
-        &cw20::Cw20QueryMsg::Balance {
-            address: VOTER4.to_string(),
-        },
-    )?;
-    assert_eq!(balance.balance, Uint128::new(10));
-
-    let balance: cw20::BalanceResponse = app.wrap().query_wasm_smart(
-        cw20_addr.clone(),
-        &cw20::Cw20QueryMsg::Balance {
-            address: flex_addr.to_string(),
-        },
-    )?;
-    assert_eq!(balance.balance, Uint128::zero());
-
-    app.execute_contract(
-        Addr::unchecked(OWNER),
-        cw20_addr.clone(),
-        &cw20::Cw20ExecuteMsg::IncreaseAllowance {
-            spender: flex_addr.to_string(),
-            amount: Uint128::new(10),
-            expires: None,
-        },
-        &[],
-    )?;
-
-    // Make a proposal that fails.
-    let proposal = text_proposal();
-    app.execute_contract(
-        Addr::unchecked(OWNER),
-        flex_addr.clone(),
-        &proposal,
-        &[],
-    )?;
-
-    // Check that the deposit was transfered.
-    let balance: cw20::BalanceResponse = app.wrap().query_wasm_smart(
-        cw20_addr.clone(),
-        &cw20::Cw20QueryMsg::Balance {
-            address: flex_addr.to_string(),
-        },
-    )?;
-    assert_eq!(balance.balance, Uint128::new(10));
-
-    // Cast a no vote below the no threshold.
-    app.execute_contract(
-        Addr::unchecked(VOTER1),
-        flex_addr.clone(),
-        &ExecuteMsg::Vote {
-            proposal_id: 2,
-            vote: Vote::No,
-        },
-        &[],
-    )?;
-
-    // Expire the proposal.
-    app.update_block(|b| b.height += 10);
-
-    app.execute_contract(
-        Addr::unchecked(VOTER4),
-        flex_addr.clone(),
-        &ExecuteMsg::Close { proposal_id: 2 },
-        &[],
-    )?;
-    app.execute_contract(
-        Addr::unchecked(SOMEBODY),
-        flex_addr,
-        &ExecuteMsg::ClaimRefund { proposal_id: 2 },
-        &[],
-    )?;
-
-    // Make sure the deposit was returned despite the proposal failing.
-    let balance: cw20::BalanceResponse = app.wrap().query_wasm_smart(
-        cw20_addr,
-        &cw20::Cw20QueryMsg::Balance {
-            address: OWNER.to_string(),
-        },
-    )?;
-    assert_eq!(balance.balance, Uint128::new(10));
-    Ok(())
-}
-
-#[test]
 fn proposal_deposit_no_failed_refunds() -> TestResult {
     let mut app = App::default();
 
@@ -2646,8 +2464,8 @@ fn expired_proposals_accept_only_no_while_passed() -> TestResult {
 
 #[test]
 fn migration_checks_state_before_writing() -> TestResult {
-    use cosmwasm_std::testing::{mock_env, mock_info, MockApi};
-    use cosmwasm_std::{DepsMut, MemoryStorage};
+    use nibiru_std::cw::testing::{mock_env, mock_info, MockApi};
+    use nibiru_std::cw::{DepsMut, MemoryStorage};
 
     use crate::msg::MigrateMsg;
     use crate::state::{CONFIG, MIGRATION_CURSOR};
@@ -2703,13 +2521,13 @@ fn migration_checks_state_before_writing() -> TestResult {
         (CONTRACT_NAME, "1.0.1", 0, "weight"),
         (CONTRACT_NAME, "1.0.1", 4, "weight"),
     ] {
-        cw2::set_contract_version(deps.storage, name, version)?;
-        let before = cw2::get_contract_version(deps.storage)?;
+        nibiru_std::cw2::set_contract_version(deps.storage, name, version)?;
+        let before = nibiru_std::cw2::get_contract_version(deps.storage)?;
         let err =
             migrate(deps.branch(), env.clone(), MigrateMsg { reject_threshold })
                 .unwrap_err();
         assert!(err.to_string().contains(error), "{err}");
-        assert_eq!(cw2::get_contract_version(deps.storage)?, before);
+        assert_eq!(nibiru_std::cw2::get_contract_version(deps.storage)?, before);
         assert_eq!(MIGRATION_CURSOR.may_load(deps.storage)?, None);
         assert_eq!(deps.storage.get(b"config"), config);
     }
@@ -2722,7 +2540,7 @@ fn migration_checks_state_before_writing() -> TestResult {
         },
     )?;
     assert_eq!(
-        cw2::get_contract_version(deps.storage)?.version,
+        nibiru_std::cw2::get_contract_version(deps.storage)?.version,
         CONTRACT_VERSION
     );
     assert_eq!(CONFIG.load(deps.storage)?.reject_threshold, 3);
@@ -2735,15 +2553,15 @@ fn migration_checks_state_before_writing() -> TestResult {
             ("to_version", CONTRACT_VERSION),
             ("reject_threshold", "3"),
         ]
-        .map(|(key, value)| cosmwasm_std::attr(key, value)),
+        .map(|(key, value)| nibiru_std::cw::attr(key, value)),
     );
     Ok(())
 }
 
 #[test]
 fn close_refunds_legacy_passed_proposal_rejected_by_migration() -> TestResult {
-    use cosmwasm_std::testing::{mock_dependencies, mock_env, mock_info};
-    use cw20::Denom;
+    use nibiru_std::cw::testing::{mock_dependencies, mock_env, mock_info};
+    use cw3::Denom;
     use cw3::{DepositInfo, Proposal, Votes};
     use cw3_fixed_multisig::state::PROPOSALS;
 
@@ -2929,7 +2747,7 @@ fn rejection_commits_before_an_explicit_refund_claim() -> TestResult {
 
 #[test]
 fn readme_instantiate_examples_work() -> TestResult {
-    use cosmwasm_std::from_json;
+    use nibiru_std::cw::from_json;
 
     let readme = include_str!("../README.md");
     let section = readme.split_once("### Instantiate").unwrap().1;
@@ -2967,9 +2785,9 @@ fn migration_carries_unpaid_rejection_refunds_without_paying_twice() -> TestResu
 {
     use crate::msg::MigrateMsg;
     use crate::state::{PENDING_REFUNDS, PROPOSAL_STATES};
-    use cosmwasm_std::testing::{mock_env, mock_info, MockApi};
-    use cosmwasm_std::{DepsMut, MemoryStorage};
-    use cw20::Denom;
+    use nibiru_std::cw::testing::{mock_env, mock_info, MockApi};
+    use nibiru_std::cw::{DepsMut, MemoryStorage};
+    use cw3::Denom;
     use cw3::{DepositInfo, Proposal, Votes};
     use cw3_fixed_multisig::state::{PROPOSALS, PROPOSAL_COUNT};
 
@@ -2999,7 +2817,7 @@ fn migration_carries_unpaid_rejection_refunds_without_paying_twice() -> TestResu
             }),
         },
     )?;
-    cw2::set_contract_version(deps.storage, CONTRACT_NAME, "1.0.1")?;
+    nibiru_std::cw2::set_contract_version(deps.storage, CONTRACT_NAME, "1.0.1")?;
 
     let rejected = Proposal {
         title: "Legacy vote".into(),
@@ -3141,9 +2959,9 @@ fn config_proposal(
     flex: &Addr,
     update: crate::msg::ConfigUpdate,
 ) -> anyhow::Result<u64> {
-    let message = cosmwasm_std::WasmMsg::Execute {
+    let message = nibiru_std::cw::WasmMsg::Execute {
         contract_addr: flex.to_string(),
-        msg: cosmwasm_std::to_json_binary(&ExecuteMsg::UpdateConfig(update))?,
+        msg: nibiru_std::cw::to_json_binary(&ExecuteMsg::UpdateConfig(update))?,
         funds: vec![],
     };
     let response = app.execute_contract(
@@ -3278,7 +3096,7 @@ fn update_config_requires_a_self_proposal_and_refuses_deadlocks() -> TestResult 
     assert_eq!(updated.executor, Some(Executor::Member));
     assert!(updated.proposal_deposit.is_some());
 
-    let patch: ExecuteMsg = cosmwasm_std::from_json(
+    let patch: ExecuteMsg = nibiru_std::cw::from_json(
         br#"{"update_config":{"executor":null,"proposal_deposit":null}}"#,
     )?;
     assert_eq!(

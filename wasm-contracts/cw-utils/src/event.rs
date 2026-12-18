@@ -1,4 +1,4 @@
-use cosmwasm_std::Response;
+use nibiru_std::cw::Response;
 
 /// This defines a set of attributes which should be added to `Response`.
 #[deprecated(

@@ -5,10 +5,10 @@ use crate::error::ContractError;
 use crate::msgs::{ExecuteMsg, InstantiateMsg};
 use crate::state::{locks, Lock, LockState, NOT_UNLOCKING_BLOCK_IDENTIFIER};
 
-use cosmwasm_std::testing::{
+use nibiru_std::cw::testing::{
     mock_dependencies, mock_env, mock_info, MockApi, MockQuerier, MockStorage,
 };
-use cosmwasm_std::{coins, BankMsg, Coin, Env, MessageInfo, OwnedDeps, SubMsg};
+use nibiru_std::cw::{coins, BankMsg, Coin, Env, MessageInfo, OwnedDeps, SubMsg};
 
 const OWNER: &str = "owner";
 const USER: &str = "user";

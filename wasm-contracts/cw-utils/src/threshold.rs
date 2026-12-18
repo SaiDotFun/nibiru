@@ -1,5 +1,5 @@
-use cosmwasm_schema::cw_serde;
-use cosmwasm_std::{Decimal, StdError};
+use nibiru_std::cw_schema::cw_serde;
+use nibiru_std::cw::{Decimal, StdError};
 use thiserror::Error;
 
 /// This defines the different ways tallies can happen.

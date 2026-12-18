@@ -6,11 +6,11 @@ use crate::state::{
     funding, EpochInfo, Funding, Program, EPOCH_INFO, FUNDING_ID,
     LAST_EPOCH_PROCESSED, LOCKUP_ADDR, PROGRAMS, PROGRAMS_ID, WITHDRAWALS,
 };
-use cosmwasm_std::{
+use nibiru_std::cw::{
     entry_point, to_json_binary, BankMsg, Binary, Coin, Decimal, Deps, DepsMut,
     Env, MessageInfo, Order, Response, StdResult, Uint128,
 };
-use cw_storage_plus::Bound;
+use nibiru_std::cw_state::Bound;
 use lockup::msgs::QueryMsg as LockupQueryMsg;
 use lockup::state::Lock;
 

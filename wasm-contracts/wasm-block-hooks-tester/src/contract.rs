@@ -1,4 +1,4 @@
-use cosmwasm_std::{
+use nibiru_std::cw::{
     to_json_binary, Binary, Deps, DepsMut, Env, MessageInfo, Response,
 };
 
@@ -9,7 +9,7 @@ use crate::{
 
 type ContractError = anyhow::Error;
 
-#[cfg_attr(not(feature = "library"), cosmwasm_std::entry_point)]
+#[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
 pub fn instantiate(
     deps: DepsMut,
     _env: Env,
@@ -29,7 +29,7 @@ pub fn instantiate(
     Ok(Response::default().add_attribute("method", "instantiate"))
 }
 
-#[cfg_attr(not(feature = "library"), cosmwasm_std::entry_point)]
+#[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
 pub fn execute(
     deps: DepsMut,
     _env: Env,
@@ -62,7 +62,7 @@ pub fn execute(
     }
 }
 
-#[cfg_attr(not(feature = "library"), cosmwasm_std::entry_point)]
+#[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
 pub fn query(
     deps: Deps,
     env: Env,
@@ -77,7 +77,7 @@ pub fn query(
     }
 }
 
-#[cfg_attr(not(feature = "library"), cosmwasm_std::entry_point)]
+#[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
 pub fn sudo(
     deps: DepsMut,
     _env: Env,
@@ -137,7 +137,7 @@ fn query_plan(deps: Deps, _env: Env) -> Result<Vec<WasmSudoMsg>, ContractError> 
 
 #[cfg(test)]
 mod tests {
-    use cosmwasm_std::{
+    use nibiru_std::cw::{
         from_json,
         testing::{mock_dependencies, mock_env, mock_info},
     };
@@ -152,12 +152,12 @@ mod tests {
     const TARGET: &str = "target_contract";
 
     fn setup() -> anyhow::Result<(
-        cosmwasm_std::OwnedDeps<
-            cosmwasm_std::testing::MockStorage,
-            cosmwasm_std::testing::MockApi,
-            cosmwasm_std::testing::MockQuerier,
+        nibiru_std::cw::OwnedDeps<
+            nibiru_std::cw::testing::MockStorage,
+            nibiru_std::cw::testing::MockApi,
+            nibiru_std::cw::testing::MockQuerier,
         >,
-        cosmwasm_std::Env,
+        nibiru_std::cw::Env,
     )> {
         let mut deps = mock_dependencies();
         let env = mock_env();
@@ -171,8 +171,8 @@ mod tests {
     }
 
     fn query_state(
-        deps: cosmwasm_std::Deps,
-        env: cosmwasm_std::Env,
+        deps: nibiru_std::cw::Deps,
+        env: nibiru_std::cw::Env,
     ) -> anyhow::Result<State> {
         Ok(from_json(query(deps, env, QueryMsg::State {})?)?)
     }

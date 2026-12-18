@@ -2,9 +2,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-use cosmwasm_schema::cw_serde;
-use cosmwasm_std::{CosmosMsg, Empty};
-use cw_utils::Expiration;
+use nibiru_std::cw_schema::cw_serde;
+use nibiru_std::cw::{CosmosMsg, Empty};
+use nibiru_std::cw_utils::Expiration;
 
 #[cw_serde]
 
@@ -48,7 +48,7 @@ pub enum Vote {
 #[cfg(test)]
 mod test {
     use super::*;
-    use cosmwasm_std::to_vec;
+    use nibiru_std::cw::to_vec;
 
     #[test]
     fn vote_encoding() {

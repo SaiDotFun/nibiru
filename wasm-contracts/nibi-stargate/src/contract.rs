@@ -1,7 +1,7 @@
 use crate::error::ContractError;
 use crate::msgs::{ExecuteMsg, InstantiateMsg};
 use crate::state::TOKEN_SUPPLY;
-use cosmwasm_std::{
+use nibiru_std::cw::{
     entry_point, CosmosMsg, DepsMut, Env, MessageInfo, Response, StdError,
     Uint256,
 };
@@ -125,10 +125,10 @@ mod tests {
     use crate::contract::instantiate;
     use crate::error::ContractError;
     use crate::msgs::InstantiateMsg;
-    use cosmwasm_std::testing::{mock_env, mock_info};
+    use nibiru_std::cw::testing::{mock_env, mock_info};
 
-    use cosmwasm_std as cw;
-    use cosmwasm_std::DepsMut;
+    use nibiru_std::cw as cw;
+    use nibiru_std::cw::DepsMut;
     use cw::testing::mock_dependencies;
 
     fn init(deps: DepsMut) -> Result<cw::Response, ContractError> {

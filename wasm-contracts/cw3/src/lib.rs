@@ -16,7 +16,7 @@ mod msg;
 mod proposal;
 mod query;
 
-pub use crate::deposit::{DepositError, DepositInfo, UncheckedDepositInfo};
+pub use crate::deposit::{Denom, DepositError, DepositInfo, UncheckedDenom, UncheckedDepositInfo};
 pub use crate::helpers::Cw3Contract;
 pub use crate::msg::{Cw3ExecuteMsg, Vote};
 pub use crate::proposal::{Ballot, Proposal, Votes};

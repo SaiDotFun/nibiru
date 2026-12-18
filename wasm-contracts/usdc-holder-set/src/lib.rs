@@ -1,12 +1,12 @@
 //! Temporary candidate registry, deployed before the v2.23 upgrade.
 //! It holds no balances or funds. The upgrade reads current chain balances.
 
-use cosmwasm_schema::{cw_serde, QueryResponses};
-use cosmwasm_std::{
+use nibiru_std::cw_schema::{cw_serde, QueryResponses};
+use nibiru_std::cw::{
     entry_point, to_json_binary, Addr, Binary, Deps, DepsMut, Env, MessageInfo,
     Order, Response, StdError, StdResult,
 };
-use cw_storage_plus::{Bound, Item, Map};
+use nibiru_std::cw_state::{Bound, Item, Map};
 use nibiru_std::address::UserAddr;
 use std::collections::BTreeSet;
 
@@ -232,7 +232,7 @@ pub fn query(deps: Deps, env: Env, msg: QueryMsg) -> StdResult<Binary> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cosmwasm_std::{
+    use nibiru_std::cw::{
         from_json,
         testing::{mock_dependencies, mock_env, mock_info},
     };
@@ -633,7 +633,7 @@ mod tests {
 
     #[test]
     fn every_write_rejects_attached_funds_before_state_changes() {
-        use cosmwasm_std::coins;
+        use nibiru_std::cw::coins;
         let mut deps = mock_dependencies();
         let mut env = mock_env();
         env.block.chain_id = TESTNET.into();

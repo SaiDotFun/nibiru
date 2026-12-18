@@ -1,20 +1,20 @@
 use std::cmp::Ordering;
 
 #[cfg(not(feature = "library"))]
-use cosmwasm_std::entry_point;
-use cosmwasm_std::{
+use nibiru_std::cw::entry_point;
+use nibiru_std::cw::{
     to_json_binary, Binary, BlockInfo, CosmosMsg, Deps, DepsMut, Empty, Env,
     MessageInfo, Order, Response, StdResult,
 };
 
-use cw2::set_contract_version;
+use nibiru_std::cw2::set_contract_version;
 use cw3::{
     Ballot, Proposal, ProposalListResponse, ProposalResponse, Status, Vote,
     VoteInfo, VoteListResponse, VoteResponse, VoterDetail, VoterListResponse,
     VoterResponse, Votes,
 };
-use cw_storage_plus::Bound;
-use cw_utils::{Expiration, ThresholdResponse};
+use nibiru_std::cw_state::Bound;
+use nibiru_std::cw_utils::{Expiration, ThresholdResponse};
 
 use crate::error::ContractError;
 use crate::msg::{ExecuteMsg, InstantiateMsg, QueryMsg};
@@ -434,13 +434,13 @@ fn list_voters(
 
 #[cfg(test)]
 mod tests {
-    use cosmwasm_std::testing::{mock_dependencies, mock_env, mock_info};
-    use cosmwasm_std::{coin, from_json, BankMsg, Decimal};
+    use nibiru_std::cw::testing::{mock_dependencies, mock_env, mock_info};
+    use nibiru_std::cw::{coin, from_json, BankMsg, Decimal};
 
-    use cw2::{get_contract_version, ContractVersion};
-    use cw_utils::{Duration, Threshold};
+    use nibiru_std::cw2::{get_contract_version, ContractVersion};
+    use nibiru_std::cw_utils::{Duration, Threshold};
 
-    use easy_addr::addr;
+    use nibiru_std::addr;
 
     use crate::msg::Voter;
 
@@ -561,7 +561,7 @@ mod tests {
         assert_eq!(
             err,
             ContractError::Threshold(
-                cw_utils::ThresholdError::InvalidThreshold {}
+                nibiru_std::cw_utils::ThresholdError::InvalidThreshold {}
             )
         );
 
@@ -577,7 +577,7 @@ mod tests {
         assert_eq!(
             err,
             ContractError::Threshold(
-                cw_utils::ThresholdError::UnreachableWeight {}
+                nibiru_std::cw_utils::ThresholdError::UnreachableWeight {}
             )
         );
 

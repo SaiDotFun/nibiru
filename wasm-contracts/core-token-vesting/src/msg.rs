@@ -1,6 +1,24 @@
-use cosmwasm_schema::cw_serde;
-use cosmwasm_std::{StdResult, Timestamp, Uint128, Uint64};
-use cw20::{Cw20ReceiveMsg, Denom};
+use nibiru_std::cw_schema::cw_serde;
+use nibiru_std::cw::{StdResult, Timestamp, Uint128, Uint64};
+use nibiru_std::cw::{Addr, Binary};
+
+#[cw_serde]
+pub enum Denom {
+    Native(String),
+    Cw20(Addr),
+}
+
+#[cw_serde]
+pub struct Cw20ReceiveMsg {
+    pub sender: String,
+    pub amount: Uint128,
+    pub msg: Binary,
+}
+
+#[cw_serde]
+pub(crate) enum Cw20ExecuteMsg {
+    Transfer { recipient: String, amount: Uint128 },
+}
 
 use crate::errors::{CliffError, VestingError};
 
@@ -297,5 +315,27 @@ pub mod tests {
         assert_eq!(schedule.vested_amount(109)?, Uint128::new(820_000)); // after cliff time but before end time
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod legacy_json_tests {
+    use super::*;
+    use nibiru_std::cw::{from_json, to_json_vec};
+
+    #[test]
+    fn legacy_receive_and_denom_round_trip() {
+        let receive = r#"{"receive":{"sender":"sender","amount":"42","msg":"e30="}}"#;
+        let message: ExecuteMsg = from_json(receive).unwrap();
+        assert_eq!(to_json_vec(&message).unwrap(), receive.as_bytes());
+        for json in [r#"{"native":"unibi"}"#, r#"{"cw20":"token-contract"}"#] {
+            let denom: Denom = from_json(json).unwrap();
+            assert_eq!(to_json_vec(&denom).unwrap(), json.as_bytes());
+        }
+        let transfer = Cw20ExecuteMsg::Transfer {
+            recipient: "recipient".into(),
+            amount: Uint128::new(42),
+        };
+        assert_eq!(to_json_vec(&transfer).unwrap(), br#"{"transfer":{"recipient":"recipient","amount":"42"}}"#);
     }
 }

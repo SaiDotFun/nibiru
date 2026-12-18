@@ -1,13 +1,13 @@
 use std::cmp::Ordering;
 
 #[cfg(not(feature = "library"))]
-use cosmwasm_std::entry_point;
-use cosmwasm_std::{
+use nibiru_std::cw::entry_point;
+use nibiru_std::cw::{
     to_json_binary, Addr, Binary, BlockInfo, CosmosMsg, Deps, DepsMut, Empty,
     Env, MessageInfo, Order, Response, StdResult,
 };
 
-use cw2::set_contract_version;
+use nibiru_std::cw2::set_contract_version;
 
 use cw3::{
     Vote, VoteInfo, VoteListResponse, VoteResponse, VoterDetail,
@@ -15,8 +15,8 @@ use cw3::{
 };
 use cw3_fixed_multisig::state::{next_id, PROPOSAL_COUNT};
 use cw4::{Cw4Contract, MemberChangedHookMsg, MemberDiff};
-use cw_utils::migrate::ensure_older_version;
-use cw_utils::{maybe_addr, Expiration, Threshold, ThresholdResponse};
+use nibiru_std::cw_utils::migrate::ensure_older_version;
+use nibiru_std::cw_utils::{maybe_addr, Expiration, Threshold, ThresholdResponse};
 use nibiru_std::events::{
     EventAttributeKey, EventAttributeValue, EventAttributes,
 };
@@ -259,7 +259,7 @@ fn take_proposal_deposit(
 }
 
 fn record_rejection(
-    storage: &mut dyn cosmwasm_std::Storage,
+    storage: &mut dyn nibiru_std::cw::Storage,
     id: u64,
     state: &mut ProposalState,
     block: &BlockInfo,
@@ -382,7 +382,7 @@ pub fn exec_vote(
     // Frozen ballots can outlive their membership. Keep the sum representable
     // even if more than one generation of weighted voters participates.
     prop.votes.total().checked_add(vote_power).ok_or_else(|| {
-        cosmwasm_std::StdError::generic_err("Total ballot weight exceeds u64")
+        nibiru_std::cw::StdError::generic_err("Total ballot weight exceeds u64")
     })?;
     prop.votes.add_vote(vote, vote_power);
     let status = record_rejection(

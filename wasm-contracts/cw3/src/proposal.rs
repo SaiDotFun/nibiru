@@ -1,6 +1,6 @@
-use cosmwasm_schema::cw_serde;
-use cosmwasm_std::{Addr, BlockInfo, CosmosMsg, Decimal, Empty, Uint128};
-use cw_utils::{Expiration, Threshold};
+use nibiru_std::cw_schema::cw_serde;
+use nibiru_std::cw::{Addr, BlockInfo, CosmosMsg, Decimal, Empty, Uint128};
+use nibiru_std::cw_utils::{Expiration, Threshold};
 
 use crate::{DepositInfo, Status, Vote};
 
@@ -199,7 +199,7 @@ pub struct Ballot {
 #[cfg(test)]
 mod test {
     use super::*;
-    use cosmwasm_std::testing::mock_env;
+    use nibiru_std::cw::testing::mock_env;
 
     #[test]
     fn count_votes() {

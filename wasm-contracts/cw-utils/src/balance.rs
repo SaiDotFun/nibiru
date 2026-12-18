@@ -1,7 +1,7 @@
 use std::{fmt, ops};
 
-use cosmwasm_schema::cw_serde;
-use cosmwasm_std::{Coin, OverflowError, OverflowOperation, StdError, StdResult, Uint128};
+use nibiru_std::cw_schema::cw_serde;
+use nibiru_std::cw::{Coin, OverflowError, OverflowOperation, StdError, StdResult, Uint128};
 
 // Balance wraps Vec<Coin> and provides some nice helpers. It mutates the Vec and can be
 // unwrapped when done.
@@ -182,7 +182,7 @@ impl ops::Sub<Vec<Coin>> for NativeBalance {
 #[cfg(test)]
 mod test {
     use super::*;
-    use cosmwasm_std::coin;
+    use nibiru_std::cw::coin;
 
     #[test]
     fn balance_has_works() {

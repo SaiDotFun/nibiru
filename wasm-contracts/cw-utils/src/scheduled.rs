@@ -1,6 +1,6 @@
 use crate::Duration;
-use cosmwasm_schema::cw_serde;
-use cosmwasm_std::{BlockInfo, StdError, StdResult, Timestamp};
+use nibiru_std::cw_schema::cw_serde;
+use nibiru_std::cw::{BlockInfo, StdError, StdResult, Timestamp};
 use std::cmp::Ordering;
 use std::fmt;
 use std::ops::Add;

@@ -1,6 +1,6 @@
 use crate::msg::{CompletedUpgrade, Config, PendingSchedule};
-use cosmwasm_std::Uint64;
-use cw_storage_plus::{Index, IndexList, IndexedMap, Item, Map, MultiIndex};
+use nibiru_std::cw::Uint64;
+use nibiru_std::cw_state::{Index, IndexList, IndexedMap, Item, Map, MultiIndex};
 
 pub const CONFIG: Item<Config> = Item::new("config");
 pub const PENDING: Item<PendingSchedule> = Item::new("pending");

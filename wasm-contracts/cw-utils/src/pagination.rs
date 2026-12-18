@@ -1,4 +1,4 @@
-use cosmwasm_std::{Addr, Api, CanonicalAddr, StdResult};
+use nibiru_std::cw::{Addr, Api, CanonicalAddr, StdResult};
 
 // this is used for pagination. Maybe we move it into the std lib one day?
 pub fn maybe_canonical(api: &dyn Api, human: Option<Addr>) -> StdResult<Option<CanonicalAddr>> {
@@ -36,8 +36,8 @@ pub fn calc_range_start_string(start_after: Option<String>) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod test {
     use super::*;
-    use cosmwasm_std::{testing::mock_dependencies, Order};
-    use cw_storage_plus::{Bound, Map};
+    use nibiru_std::cw::{testing::mock_dependencies, Order};
+    use nibiru_std::cw_state::{Bound, Map};
 
     pub const HOLDERS: Map<&Addr, usize> = Map::new("some_data");
     const LIMIT: usize = 30;

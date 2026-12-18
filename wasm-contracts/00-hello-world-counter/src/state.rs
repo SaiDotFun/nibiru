@@ -1,6 +1,6 @@
-use cosmwasm_schema::cw_serde;
-use cosmwasm_std::Addr;
-use cw_storage_plus::Item;
+use nibiru_std::cw_schema::cw_serde;
+use nibiru_std::cw::Addr;
+use nibiru_std::cw_state::Item;
 
 pub const STATE: Item<State> = Item::new("state");
 
