@@ -59,7 +59,9 @@ impl MultiQueryResult {
 /// Run allowlisted Stargate queries in one host call, preserving input order.
 /// Build each request with `NibiruStargateQuery::into_stargate_query`.
 /// Individual failures occupy their original slots. Invalid batches and
-/// transport failures return an outer error.
+/// transport failures return an outer error. A batch can contain up to
+/// 256 queries. The serialized JSON request must fit in 64 KiB including
+/// base64 encoding. The host limits the protobuf response to 1 MiB.
 ///
 /// ```rust
 /// use cosmwasm_std::Deps;
@@ -82,6 +84,9 @@ pub fn query_multi<C: CustomQuery>(
     requests: Vec<QueryRequest<Empty>>,
 ) -> StdResult<Vec<MultiQueryResult>> {
     let count = requests.len();
+    if count > 256 {
+        return Err(StdError::generic_err("query_multi exceeds 256 queries"));
+    }
     let mut queries = Vec::with_capacity(count);
     for request in requests {
         let QueryRequest::Stargate { path, data } = request else {
@@ -98,8 +103,12 @@ pub fn query_multi<C: CustomQuery>(
     let request = QueryRequest::Custom(MultiQuery {
         query_multi: BatchRequest { queries }.encode_to_vec().into(),
     });
+    let encoded = to_json_vec(&request)?;
+    if encoded.len() > 64 * 1024 {
+        return Err(StdError::generic_err("query_multi request exceeds 64 KiB"));
+    }
     let response = querier
-        .raw_query(&to_json_vec(&request)?)
+        .raw_query(&encoded)
         .into_result()
         .map_err(|err| StdError::generic_err(err.to_string()))?
         .into_result()
@@ -192,6 +201,24 @@ mod tests {
         assert!(batch(b"").is_err());
         assert!(batch(b"\x0a\x00\x0a\x00\x0a\x00").is_err());
         assert!(batch(b"\xff").is_err());
+    }
+
+    #[test]
+    fn query_multi_checks_limits_before_calling_host() {
+        struct NoHost;
+        impl Querier for NoHost {
+            fn raw_query(&self, _: &[u8]) -> QuerierResult {
+                panic!("oversized request reached the host")
+            }
+        }
+        let querier = QuerierWrapper::<Empty>::new(&NoHost);
+        let request = |size| QueryRequest::Stargate {
+            path: "/cosmos.bank.v1beta1.Query/Balance".into(),
+            data: vec![0; size].into(),
+        };
+        assert!(query_multi(&querier, vec![request(1); 257]).is_err());
+        // The payload fits before base64 encoding.
+        assert!(query_multi(&querier, vec![request(49_152)]).is_err());
     }
 
     #[test]
