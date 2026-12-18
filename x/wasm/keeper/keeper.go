@@ -102,7 +102,6 @@ type Keeper struct {
 	registerWasm20Alias          func(sdk.Context, sdk.AccAddress) error
 	wasmDeployerGuard            *wasmDeployerGuard
 	strictContractJSON           func(sdk.Context) bool
-	fixedContract                func(sdk.Context, sdk.AccAddress) bool
 
 	// the address capable of executing a MsgUpdateParams message. Typically, this
 	// should be the x/gov module account.
@@ -449,7 +448,7 @@ func (k Keeper) migrate(
 	authZ types.AuthorizationPolicy,
 ) ([]byte, error) {
 	defer telemetry.MeasureSince(time.Now(), "wasm", "contract", "migrate")
-	if k.fixedContract != nil && k.fixedContract(ctx, contractAddress) {
+	if k.xRole(ctx, contractAddress) != "" {
 		return nil, sdkioerrors.Wrap(sdkerrors.ErrUnauthorized, "contract code changes require a software upgrade")
 	}
 	if err := k.validateContractJSON(ctx, msg); err != nil {
@@ -680,7 +679,7 @@ func (k Keeper) IterateContractsByCode(ctx sdk.Context, codeID uint64, cb func(a
 }
 
 func (k Keeper) setContractAdmin(ctx sdk.Context, contractAddress, caller, newAdmin sdk.AccAddress, authZ types.AuthorizationPolicy) error {
-	if k.fixedContract != nil && k.fixedContract(ctx, contractAddress) {
+	if k.xRole(ctx, contractAddress) != "" {
 		return sdkioerrors.Wrap(sdkerrors.ErrUnauthorized, "contract admin changes require a software upgrade")
 	}
 	contractInfo := k.GetContractInfo(ctx, contractAddress)
@@ -794,7 +793,7 @@ func (k Keeper) QuerySmart(ctx sdk.Context, contractAddr sdk.AccAddress, req []b
 // adapter. The contract cannot call back into the chain on this path, so it
 // does not take a frame from the caller's contract query stack.
 func (k Keeper) QueryFixedContract(ctx sdk.Context, contractAddr sdk.AccAddress, req []byte) ([]byte, error) {
-	if k.fixedContract == nil || !k.fixedContract(ctx, contractAddr) {
+	if k.xRole(ctx, contractAddr) == "" {
 		return nil, sdkioerrors.Wrap(sdkerrors.ErrInvalidRequest, "expected an active fixed contract")
 	}
 	if err := k.validateContractJSON(ctx, req); err != nil {

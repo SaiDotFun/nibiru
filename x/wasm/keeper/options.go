@@ -38,12 +38,6 @@ func WithStrictContractJSON(active func(sdk.Context) bool) Option {
 	return optsFn(func(k *Keeper) { k.strictContractJSON = active })
 }
 
-// WithFixedContract reserves code and admin changes on the selected instance
-// for a software upgrade, including changes through Wasm governance messages.
-func WithFixedContract(matches func(sdk.Context, sdk.AccAddress) bool) Option {
-	return optsFn(func(k *Keeper) { k.fixedContract = matches })
-}
-
 // WithWasmEngine is an optional constructor parameter to replace the default wasmVM engine with the
 // given one.
 func WithWasmEngine(x types.WasmEngine) Option {

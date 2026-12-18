@@ -44,6 +44,26 @@ func TestValidateGenesisState(t *testing.T) {
 			},
 			expError: true,
 		},
+		"duplicate protocol role": {
+			srcMutator: func(s *GenesisState) {
+				s.Contracts[0].XRole = "x/mint"
+				s.Contracts[1].XRole = "x/mint"
+			},
+			expError: true,
+		},
+		"protocol role with ordinary admin": {
+			srcMutator: func(s *GenesisState) {
+				s.Contracts[0].XRole = "x/mint"
+				s.Contracts[0].ContractInfo.Admin = fixtureAddress()
+			},
+			expError: true,
+		},
+		"sequence writing to registry": {
+			srcMutator: func(s *GenesisState) {
+				s.Sequences[0].IDKey = append(XContractPrefix, "x/mint"...)
+			},
+			expError: true,
+		},
 		"sequence invalid": {
 			srcMutator: func(s *GenesisState) {
 				s.Sequences[0].IDKey = nil

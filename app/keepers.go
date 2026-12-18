@@ -300,10 +300,6 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 			GetWasmOpts(*app, appOpts, wmha),
 			wasmkeeper.WithWasmEngine(wasmVM),
 			wasmkeeper.WithStrictContractJSON(app.UpgradeKeeper.MessageValidationActive),
-			wasmkeeper.WithFixedContract(func(ctx sdk.Context, addr sdk.AccAddress) bool {
-				canonical, active := app.InflationKeeper.ContractAddr(ctx)
-				return active && canonical.Equals(addr)
-			}),
 			wasmkeeper.WithWasm20AliasRegistration(func(ctx sdk.Context, address sdk.AccAddress) error {
 				_, err := app.EvmKeeper.RegisterWasm20AliasForContract(ctx, address)
 				return err

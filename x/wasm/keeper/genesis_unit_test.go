@@ -173,12 +173,38 @@ func TestGenesisExportImportWithPredictableAddress(t *testing.T) {
 	eCtx, _ := ctx.CacheContext()
 	codeID := StoreReflectContract(t, eCtx, keepers).CodeID
 	creator := RandomAccountAddress(t)
-	_, _, err := keepers.ContractKeeper.Instantiate2(eCtx, codeID, creator, nil, []byte("{}"), "testing", nil, []byte("my_salt"), false)
+	addr, _, err := keepers.ContractKeeper.Instantiate2(eCtx, codeID, creator, nil, []byte("{}"), "testing", nil, []byte("my_salt"), false)
 	require.NoError(t, err)
+	other, _, err := keepers.ContractKeeper.Instantiate2(eCtx, codeID, creator, nil, []byte("{}"), "other", nil, []byte("other_salt"), false)
+	require.NoError(t, err)
+	const role = "x/mint"
+	require.Error(t, k.RegisterXContract(eCtx, role, creator))
+	require.Error(t, k.RegisterXContract(eCtx, "", addr))
+	require.NoError(t, k.RegisterXContract(eCtx, role, addr))
+	require.Error(t, k.RegisterXContract(eCtx, role, other))
+	require.Error(t, k.RegisterXContract(eCtx, "x/epochs", addr))
+	require.Empty(t, k.xRole(eCtx, other))
+	_, active := k.XContract(ctx, role)
+	require.False(t, active)
+
 	genesisState := ExportGenesis(eCtx, k)
-	// when imported
-	_, err = InitGenesis(ctx, k, *genesisState)
+	bz, err := k.cdc.MarshalJSON(genesisState)
 	require.NoError(t, err)
+	var restored types.GenesisState
+	require.NoError(t, k.cdc.UnmarshalJSON(bz, &restored))
+	require.NoError(t, restored.ValidateBasic())
+
+	_, err = InitGenesis(ctx, k, restored)
+	require.NoError(t, err)
+	got, active := k.XContract(ctx, role)
+	require.True(t, active)
+	require.Equal(t, addr, got)
+	require.Equal(t, role, k.xRole(ctx, addr))
+	require.Empty(t, k.xRole(ctx, other))
+	gov := NewGovPermissionKeeper(k)
+	require.ErrorContains(t, gov.UpdateContractAdmin(ctx, addr, creator, creator), "software upgrade")
+	_, err = gov.Migrate(ctx, addr, creator, codeID, []byte("{}"))
+	require.ErrorContains(t, err, "software upgrade")
 }
 
 func TestGenesisInit(t *testing.T) {
@@ -446,8 +472,8 @@ func TestGenesisInit(t *testing.T) {
 		"prevent duplicate sequences": {
 			src: types.GenesisState{
 				Sequences: []types.Sequence{
-					{IDKey: []byte("foo"), Value: 1},
-					{IDKey: []byte("foo"), Value: 9999},
+					{IDKey: types.KeySequenceCodeID, Value: 1},
+					{IDKey: types.KeySequenceCodeID, Value: 9999},
 				},
 				Params: types.DefaultParams(),
 			},

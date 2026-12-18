@@ -50,9 +50,17 @@ func InitGenesis(ctx sdk.Context, keeper *Keeper, data types.GenesisState) ([]ab
 		if err != nil {
 			return nil, sdkioerrors.Wrapf(err, "contract number %d", i)
 		}
+		if contract.XRole != "" {
+			if err := keeper.RegisterXContract(ctx, contract.XRole, contractAddr); err != nil {
+				return nil, sdkioerrors.Wrapf(err, "contract number %d", i)
+			}
+		}
 	}
 
 	for i, seq := range data.Sequences {
+		if err := seq.ValidateBasic(); err != nil {
+			return nil, err
+		}
 		err := keeper.importAutoIncrementID(ctx, seq.IDKey, seq.Value)
 		if err != nil {
 			return nil, sdkioerrors.Wrapf(err, "sequence number %d", i)
@@ -105,6 +113,7 @@ func ExportGenesis(ctx sdk.Context, keeper *Keeper) *types.GenesisState {
 
 		genState.Contracts = append(genState.Contracts, types.Contract{
 			ContractAddress:     addr.String(),
+			XRole:               keeper.xRole(ctx, addr),
 			ContractInfo:        contract,
 			ContractState:       state,
 			ContractCodeHistory: contractCodeHistory,
