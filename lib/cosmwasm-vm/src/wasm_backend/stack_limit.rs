@@ -44,8 +44,9 @@ const NATIVE_FRAME_RATIO: u64 = 3;
 const MAX_NATIVE_FRAME: u64 = 8 * 1024 * 1024;
 
 /// Native bytes a frame uses besides what the compiler reports: the return
-/// address and the registers the function entry saves.
-const NATIVE_FRAME_OVERHEAD: u64 = 32;
+/// address, the registers the function entry saves (32 bytes at most), and
+/// padding to the stack alignment (16 bytes at most).
+const NATIVE_FRAME_OVERHEAD: u64 = 48;
 
 /// Counted bytes for a frame with no parameters, locals, or operators.
 const FRAME_BASE: u64 = 64;
