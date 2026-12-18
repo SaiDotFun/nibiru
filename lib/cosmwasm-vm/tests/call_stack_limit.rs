@@ -4,7 +4,9 @@
 
 use std::fmt::Write;
 
-use cosmwasm_vm::internals::{compile, make_compiling_engine, make_runtime_engine};
+use cosmwasm_vm::internals::{
+    compile, make_compiling_engine, make_runtime_engine,
+};
 use cosmwasm_vm::Size;
 use sha2::{Digest, Sha256};
 use wasmer::{imports, Engine, Instance, Module, Store, Value};
@@ -60,7 +62,8 @@ fn locals_shape(locals: usize) -> String {
     let mut sum = String::from("(local.get $r)");
     for i in 0..locals {
         write!(declare, "(local $l{i} i64)").unwrap();
-        write!(load, "(local.set $l{i} (i64.load (i32.const {})))", 8 * i).unwrap();
+        write!(load, "(local.set $l{i} (i64.load (i32.const {})))", 8 * i)
+            .unwrap();
         sum = format!("(i64.add {sum} (local.get $l{i}))");
     }
     format!(
@@ -94,7 +97,8 @@ fn operands_shape(operands: usize, ty: &str) -> String {
 /// Recursion that passes `params` arguments of type `ty` besides the depth.
 fn params_shape(params: usize, ty: &str) -> String {
     let declare = format!("(param {ty})").repeat(params);
-    let pass: String = (1..=params).map(|i| format!("(local.get {i})")).collect();
+    let pass: String =
+        (1..=params).map(|i| format!("(local.get {i})")).collect();
     let sum = (1..=params).fold(String::from("(local.get $r)"), |sum, i| {
         format!("({ty}.add {sum} (local.get {i}))")
     });
@@ -144,7 +148,11 @@ fn shapes() -> Vec<(String, String, i32)> {
     ];
     for ty in ["i64", "f64"] {
         shapes.push((format!("wide-call-49-{ty}"), params_shape(49, ty), 2));
-        shapes.push((format!("operands-2000-{ty}"), operands_shape(2000, ty), 1));
+        shapes.push((
+            format!("operands-2000-{ty}"),
+            operands_shape(2000, ty),
+            1,
+        ));
     }
     shapes
 }
@@ -163,10 +171,18 @@ fn every_shape_stops_at_the_same_depth_with_the_same_error() {
                 assert_eq!(stack_used, 0, "{name} at depth {depth}");
             } else {
                 // Never the native stack: that error is "call stack exhausted".
-                assert_eq!(result, Err("unreachable".into()), "{name} at depth {depth}");
+                assert_eq!(
+                    result,
+                    Err("unreachable".into()),
+                    "{name} at depth {depth}"
+                );
                 assert_eq!(stack_used, i64::MAX, "{name} at depth {depth}");
             }
-            writeln!(report, "{name} {depth} {result:?} {gas_used} {stack_used}").unwrap();
+            writeln!(
+                report,
+                "{name} {depth} {result:?} {gas_used} {stack_used}"
+            )
+            .unwrap();
         }
     }
     let digest = hex::encode(Sha256::digest(&report));
@@ -180,6 +196,8 @@ fn function_over_the_frame_limit_does_not_compile() {
         compile(&make_compiling_engine(None), &wasm)
     };
     compile_locals(FRAME_LIMIT_LOCALS - 100).unwrap();
-    let error = compile_locals(FRAME_LIMIT_LOCALS + 100).unwrap_err().to_string();
+    let error = compile_locals(FRAME_LIMIT_LOCALS + 100)
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("native stack frame"), "{error}");
 }

@@ -12,7 +12,7 @@ import (
 // Keep this value in sync with libwasmvm/Cargo.toml. It is used by nibid at
 // startup to ensure that a dynamically linked libwasmvm matches the version
 // the binary was built against.
-const ExpectedVersion = "1.5.10-nibiru.1"
+const ExpectedVersion = "2.26.0"
 
 const buildMetadataPrefix = "+nibiru-wasmvm."
 

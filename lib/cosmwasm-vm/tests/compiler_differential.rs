@@ -57,7 +57,11 @@ fn assert_compilers_agree(cases: impl Fn()) {
     for ((case, left), (_, right)) in singlepass.iter().zip(&cranelift) {
         assert_eq!(left, right, "{case}: Singlepass left, Cranelift right");
     }
-    assert_eq!(FP_LEAKS.get(), 0, "calls changed the float control register");
+    assert_eq!(
+        FP_LEAKS.get(),
+        0,
+        "calls changed the float control register"
+    );
 }
 
 #[test]
@@ -258,9 +262,8 @@ impl Vm {
         let mut hasher = Sha256::new();
         for (name, export) in self.instance.exports.iter() {
             match export {
-                Extern::Memory(memory) => {
-                    hasher.update(memory.view(&self.store).copy_to_vec().unwrap())
-                }
+                Extern::Memory(memory) => hasher
+                    .update(memory.view(&self.store).copy_to_vec().unwrap()),
                 Extern::Global(global)
                     if name != REMAINING && name != EXHAUSTED =>
                 {
@@ -272,7 +275,13 @@ impl Vm {
         hex::encode(hasher.finalize())
     }
 
-    fn call(&mut self, name: &str, args: &[Value], gas: u64, state: bool) -> Json {
+    fn call(
+        &mut self,
+        name: &str,
+        args: &[Value],
+        gas: u64,
+        state: bool,
+    ) -> Json {
         let exports = &self.instance.exports;
         let remaining = exports.get_global(REMAINING).unwrap().clone();
         let exhausted = exports.get_global(EXHAUSTED).unwrap().clone();
@@ -394,9 +403,12 @@ fn edge_recursion() {
         ("loaded-l256", 256, false, true),
     ];
     for (name, locals, indirect, loaded) in variants {
-        let module = build(&wat(&recursion_wat(locals, indirect, loaded))).unwrap();
+        let module =
+            build(&wat(&recursion_wat(locals, indirect, loaded))).unwrap();
         let depth = |n: i32, gas: u64| {
-            start(&module).unwrap().call("rec", &[Value::I32(n)], gas, false)
+            start(&module)
+                .unwrap()
+                .call("rec", &[Value::I32(n)], gas, false)
         };
         let shallow: Vec<Json> =
             [0, 1, 10, 100, 500].map(|n| depth(n, AMPLE_GAS)).into();
@@ -610,9 +622,9 @@ fn f32_bits() -> Vec<u32> {
         .filter(|b| !f32::from_bits(*b).is_nan())
         .collect();
     bits.extend([
-        0x7fc00000, 0xffc00000, 0x7f800001, 0x7fc00123, 0xffa00abc,
-        0x00000001, 0x007fffff, 0x00800000, 0x7f7fffff, 0x4f000000,
-        0xcf000000, 0x4f800000, 0x5f000000, 0xdf000000, 0x5f800000,
+        0x7fc00000, 0xffc00000, 0x7f800001, 0x7fc00123, 0xffa00abc, 0x00000001,
+        0x007fffff, 0x00800000, 0x7f7fffff, 0x4f000000, 0xcf000000, 0x4f800000,
+        0x5f000000, 0xdf000000, 0x5f800000,
     ]);
     bits.sort();
     bits.dedup();
@@ -663,10 +675,15 @@ fn edge_float() {
         let a = format!("({f}.reinterpret_{i} (local.get 0))");
         let b = format!("({f}.reinterpret_{i} (local.get 1))");
         let mut names: Vec<(String, usize)> = Vec::new();
-        let mut add = |name: String, arity: usize, expr: String, memory: bool| {
+        let mut add = |name: String,
+                       arity: usize,
+                       expr: String,
+                       memory: bool| {
             let params = [i; 3][..arity].join(" ");
             let body = if memory {
-                format!("({f}.store (i32.const 0) {expr}) ({i}.load (i32.const 0))")
+                format!(
+                    "({f}.store (i32.const 0) {expr}) ({i}.load (i32.const 0))"
+                )
             } else {
                 format!("({i}.reinterpret_{f} {expr})")
             };
@@ -678,7 +695,11 @@ fn edge_float() {
             names.push((name, arity));
         };
         let routed = |route: &str, expr: &str| {
-            route.replace('X', expr).replace("F.", &format!("{f}.")).replace("$gF", "$g").replace("$idF", "$id")
+            route
+                .replace('X', expr)
+                .replace("F.", &format!("{f}."))
+                .replace("$gF", "$g")
+                .replace("$idF", "$id")
         };
         for op in binary {
             let expr = format!("({f}.{op} {a} {b})");
@@ -695,12 +716,22 @@ fn edge_float() {
             add(format!("{op}/memory"), 1, expr, true);
         }
         // No arithmetic: the payload must pass through unchanged.
-        for (route, template) in ROUTES.iter().filter(|(name, _)| *name != "add0") {
+        for (route, template) in
+            ROUTES.iter().filter(|(name, _)| *name != "add0")
+        {
             add(format!("pass/{route}"), 1, routed(template, &a), false);
         }
         add("pass/memory".into(), 1, a.clone(), true);
-        let convert = if f == "f64" { "promote_f32" } else { "demote_f64" };
-        let back = if f == "f64" { "demote_f64" } else { "promote_f32" };
+        let convert = if f == "f64" {
+            "promote_f32"
+        } else {
+            "demote_f64"
+        };
+        let back = if f == "f64" {
+            "demote_f64"
+        } else {
+            "promote_f32"
+        };
         add(
             "roundtrip".into(),
             1,
@@ -708,7 +739,12 @@ fn edge_float() {
             false,
         );
         let c = format!("({f}.reinterpret_{i} (local.get 2))");
-        add("muladd".into(), 3, format!("({f}.add ({f}.mul {a} {b}) {c})"), false);
+        add(
+            "muladd".into(),
+            3,
+            format!("({f}.add ({f}.mul {a} {b}) {c})"),
+            false,
+        );
         for op in compare {
             write!(
                 funcs,
@@ -755,7 +791,9 @@ fn edge_float() {
             let mut calls = Vec::new();
             for x in &inputs {
                 match arity {
-                    1 => calls.push(vm.call(&name, &[bits(*x)], AMPLE_GAS, false)),
+                    1 => {
+                        calls.push(vm.call(&name, &[bits(*x)], AMPLE_GAS, false))
+                    }
                     3 => {
                         for y in &inputs {
                             let z = inputs[(*x ^ *y) as usize % inputs.len()];
@@ -799,10 +837,13 @@ fn edge_float() {
             }
         }
     }
-    let mut vm = start(&build(&wat(&format!("(module {funcs})"))).unwrap()).unwrap();
+    let mut vm =
+        start(&build(&wat(&format!("(module {funcs})"))).unwrap()).unwrap();
     for (name, input, from_float) in names {
         let args: Vec<Value> = match (from_float, input) {
-            (true, "f64") => F64_BITS.iter().map(|b| Value::I64(*b as i64)).collect(),
+            (true, "f64") => {
+                F64_BITS.iter().map(|b| Value::I64(*b as i64)).collect()
+            }
             (true, _) => f32s.iter().map(|b| Value::I32(*b as i32)).collect(),
             (false, "i64") => INTS.iter().map(|v| Value::I64(*v)).collect(),
             (false, _) => INTS.iter().map(|v| Value::I32(*v as i32)).collect(),
@@ -828,9 +869,25 @@ fn edge_traps() {
     for ty in ["i32", "i64"] {
         for op in ["div_s", "div_u", "rem_s", "rem_u"] {
             write!(funcs, "(func (export \"{ty}.{op}\") (param {ty} {ty}) (result {ty}) ({ty}.{op} (local.get 0) (local.get 1)))\n").unwrap();
-            let min = if ty == "i32" { i32::MIN as i64 } else { i64::MIN };
-            for pair in [[7, 0], [0, 0], [min, -1], [min, 0], [-7, 2], [min, 1], [-1, -1]] {
-                let args = if ty == "i32" { i32s(&pair) } else { i64s(&pair) };
+            let min = if ty == "i32" {
+                i32::MIN as i64
+            } else {
+                i64::MIN
+            };
+            for pair in [
+                [7, 0],
+                [0, 0],
+                [min, -1],
+                [min, 0],
+                [-7, 2],
+                [min, 1],
+                [-1, -1],
+            ] {
+                let args = if ty == "i32" {
+                    i32s(&pair)
+                } else {
+                    i64s(&pair)
+                };
                 calls.push((format!("{ty}.{op}"), args));
             }
         }
@@ -860,7 +917,16 @@ fn edge_traps() {
                 write!(funcs, "(func (export \"{name}\") (param i32) (result {ty}) ({op} offset={offset} (local.get 0)))\n").unwrap();
             }
             let end = 65536i64 - offset as i64 - size;
-            for address in [0, end - 1, end, end + 1, 65535, 65536, 0x7fff_ffff, 0xffff_ffff] {
+            for address in [
+                0,
+                end - 1,
+                end,
+                end + 1,
+                65535,
+                65536,
+                0x7fff_ffff,
+                0xffff_ffff,
+            ] {
                 calls.push((name.clone(), i32s(&[address])));
             }
         }
@@ -932,15 +998,20 @@ fn edge_traps() {
             .map(|step| (name.as_str(), args.clone(), step * OP_GAS))
             .collect();
         emit("edge", &case, ample[0].clone());
-        emit_digest("edge", &format!("{case}/gas"), &fresh_calls(&module, &near));
+        emit_digest(
+            "edge",
+            &format!("{case}/gas"),
+            &fresh_calls(&module, &near),
+        );
     }
 
     let start_traps = r#"(module (memory (export "memory") 1)
       (func $s (unreachable)) (start $s) (func (export "f") (result i32) (i32.const 1)))"#;
-    let outcome = match build(&wat(start_traps)).and_then(|m| start(&m).map(|_| ())) {
-        Ok(()) => json!({"outcome": "ok"}),
-        Err(error) => error,
-    };
+    let outcome =
+        match build(&wat(start_traps)).and_then(|m| start(&m).map(|_| ())) {
+            Ok(()) => json!({"outcome": "ok"}),
+            Err(error) => error,
+        };
     emit("edge", "trap/start-function", outcome);
 }
 
@@ -950,7 +1021,8 @@ fn edge_big() {
         values.iter().map(|v| vec![Value::I32(*v)]).collect()
     };
 
-    let mut body = String::from("local.get 0 local.get 1 i64.div_u local.set 0 ");
+    let mut body =
+        String::from("local.get 0 local.get 1 i64.div_u local.set 0 ");
     for _ in 0..100_000 {
         body.push_str("local.get 0 i64.const 1 i64.add local.set 0 ");
     }
@@ -971,7 +1043,12 @@ fn edge_big() {
     let targets: String = (0..depth).rev().map(|l| format!("$b{l} ")).collect();
     write!(nest, "(br_table {targets} (local.get 0))").unwrap();
     for level in (0..depth).rev() {
-        write!(nest, ") (local.set 1 (i32.add (local.get 1) (i32.const {})))", level + 1).unwrap();
+        write!(
+            nest,
+            ") (local.set 1 (i32.add (local.get 1) (i32.const {})))",
+            level + 1
+        )
+        .unwrap();
     }
     cases.push((
         "nested-blocks-2000",
@@ -997,8 +1074,17 @@ fn edge_big() {
     let mut sum = String::from("(i64.const 0)");
     for index in 0..count {
         locals.push_str(" i64");
-        write!(sets, "(local.set {} (i64.mul (local.get 0) (i64.const {}))) ", index + 1, index + 3).unwrap();
-        sum = format!("(i64.xor (i64.rotl {sum} (i64.const 7)) (local.get {}))", index + 1);
+        write!(
+            sets,
+            "(local.set {} (i64.mul (local.get 0) (i64.const {}))) ",
+            index + 1,
+            index + 3
+        )
+        .unwrap();
+        sum = format!(
+            "(i64.xor (i64.rotl {sum} (i64.const 7)) (local.get {}))",
+            index + 1
+        );
     }
     cases.push((
         "locals-5000",
@@ -1013,8 +1099,11 @@ fn edge_big() {
     let consts: String = (0..64)
         .map(|p| format!("({}.const {}) ", types[p % 4], p * 3 + 1))
         .collect();
-    let results: String = (0..16).map(|p| format!("{} ", types[p % 4])).collect();
-    let picks: String = (0..16).map(|p| format!("(local.get {}) ", 63 - p * 4 - (3 - p % 4))).collect();
+    let results: String =
+        (0..16).map(|p| format!("{} ", types[p % 4])).collect();
+    let picks: String = (0..16)
+        .map(|p| format!("(local.get {}) ", 63 - p * 4 - (3 - p % 4)))
+        .collect();
     cases.push((
         "params-64-results-16",
         format!(
@@ -1056,8 +1145,9 @@ fn edge_big() {
     // depends on every parameter and its position.
     for params in [1, 4, 7, 8, 9, 10, 12, 16, 32, 50] {
         let types = "i64 ".repeat(params);
-        let consts: String =
-            (0..params).map(|p| format!("(i64.const {}) ", p * 3 + 1)).collect();
+        let consts: String = (0..params)
+            .map(|p| format!("(i64.const {}) ", p * 3 + 1))
+            .collect();
         let gets: String =
             (0..params).map(|p| format!("(local.get {p}) ")).collect();
         let mix: String = (0..params)
@@ -1106,7 +1196,10 @@ fn edge_big() {
         if name == "spill" {
             let module = build(&wat(&text)).unwrap();
             let args = &argument_sets[0];
-            let calls = [("f", vec![], AMPLE_GAS), ("direct", args.clone(), AMPLE_GAS)];
+            let calls = [
+                ("f", vec![], AMPLE_GAS),
+                ("direct", args.clone(), AMPLE_GAS),
+            ];
             let calls = fresh_calls(&module, &calls);
             let expected = (0..args.len() as i64).fold(7i64, |mixed, p| {
                 mixed.wrapping_mul(31).wrapping_add(p * 3 + 1)
@@ -1115,17 +1208,42 @@ fn edge_big() {
                 assert_eq!(call["result"], json!([format!("i64:{expected}")]));
             }
             for call in calls {
-                emit("edge", &format!("big/spill-{}/{}", args.len(), call["fn"].as_str().unwrap()), call);
+                emit(
+                    "edge",
+                    &format!(
+                        "big/spill-{}/{}",
+                        args.len(),
+                        call["fn"].as_str().unwrap()
+                    ),
+                    call,
+                );
             }
             continue;
         }
         if name == "results" {
             let module = build(&wat(&text)).unwrap();
-            let calls = ["f", "relayed", "summed"].map(|f| (f, vec![], AMPLE_GAS));
+            let calls =
+                ["f", "relayed", "summed"].map(|f| (f, vec![], AMPLE_GAS));
             let calls = fresh_calls(&module, &calls);
-            let shape = format!("{}x{}", calls[2]["result"][0].as_str().unwrap().split(':').next().unwrap(), calls[0]["result"].as_array().unwrap().len());
+            let shape = format!(
+                "{}x{}",
+                calls[2]["result"][0]
+                    .as_str()
+                    .unwrap()
+                    .split(':')
+                    .next()
+                    .unwrap(),
+                calls[0]["result"].as_array().unwrap().len()
+            );
             for call in calls {
-                emit("edge", &format!("big/results-{shape}/{}", call["fn"].as_str().unwrap()), call);
+                emit(
+                    "edge",
+                    &format!(
+                        "big/results-{shape}/{}",
+                        call["fn"].as_str().unwrap()
+                    ),
+                    call,
+                );
             }
             continue;
         }
@@ -1161,10 +1279,25 @@ fn edge_fp_state() {
     let probes = |label: &str| {
         let mut vm = start(&module).unwrap();
         let calls = [
-            vm.call("demote", &[Value::I64(0x7ff8000000000123)], AMPLE_GAS, false),
-            vm.call("demote", &[Value::I64(0xfff4000000000abcu64 as i64)], AMPLE_GAS, false),
+            vm.call(
+                "demote",
+                &[Value::I64(0x7ff8000000000123)],
+                AMPLE_GAS,
+                false,
+            ),
+            vm.call(
+                "demote",
+                &[Value::I64(0xfff4000000000abcu64 as i64)],
+                AMPLE_GAS,
+                false,
+            ),
             vm.call("promote", &[Value::I32(0x7fc00123)], AMPLE_GAS, false),
-            vm.call("promote", &[Value::I32(0xffa00abcu32 as i32)], AMPLE_GAS, false),
+            vm.call(
+                "promote",
+                &[Value::I32(0xffa00abcu32 as i32)],
+                AMPLE_GAS,
+                false,
+            ),
         ];
         emit_digest_with(
             "edge",
@@ -1175,9 +1308,18 @@ fn edge_fp_state() {
     };
     probes("before");
     let traps = [
-        ("store_f64", vec![Value::I32(65536), Value::F64(1.0), Value::F64(3.0)]),
-        ("store_f64", vec![Value::I32(-1), Value::F64(0.0), Value::F64(0.0)]),
-        ("store_f32", vec![Value::I32(65533), Value::F32(1.0), Value::F32(3.0)]),
+        (
+            "store_f64",
+            vec![Value::I32(65536), Value::F64(1.0), Value::F64(3.0)],
+        ),
+        (
+            "store_f64",
+            vec![Value::I32(-1), Value::F64(0.0), Value::F64(0.0)],
+        ),
+        (
+            "store_f32",
+            vec![Value::I32(65533), Value::F32(1.0), Value::F32(3.0)],
+        ),
     ];
     for (index, (name, args)) in traps.iter().enumerate() {
         let mut vm = start(&module).unwrap();
@@ -1193,7 +1335,8 @@ fn edge_fp_state() {
     let in_start = r#"(module (memory (export "memory") 1)
       (func $s (f64.store (i32.const 65536) (f64.div (f64.const 1) (f64.const 3))))
       (start $s))"#;
-    let outcome = match build(&wat(in_start)).and_then(|m| start(&m).map(|_| ())) {
+    let outcome = match build(&wat(in_start)).and_then(|m| start(&m).map(|_| ()))
+    {
         Ok(()) => json!({"outcome": "ok"}),
         Err(error) => error,
     };
@@ -1279,9 +1422,13 @@ fn fuzz(first: u64, count: u64, floats: bool) {
                             match param {
                                 Type::I32 => Value::I32(bits as i32),
                                 Type::I64 => Value::I64(bits as i64),
-                                Type::F32 => Value::F32(f32::from_bits(bits as u32)),
+                                Type::F32 => {
+                                    Value::F32(f32::from_bits(bits as u32))
+                                }
                                 Type::F64 => Value::F64(f64::from_bits(bits)),
-                                other => panic!("unexpected parameter {other:?}"),
+                                other => {
+                                    panic!("unexpected parameter {other:?}")
+                                }
                             }
                         })
                         .collect();

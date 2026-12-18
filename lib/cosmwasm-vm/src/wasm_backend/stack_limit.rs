@@ -105,7 +105,9 @@ impl ModuleMiddleware for StackLimit {
         let index = module_info
             .globals
             .push(GlobalType::new(Type::I64, Mutability::Var));
-        module_info.global_initializers.push(GlobalInit::I64Const(0));
+        module_info
+            .global_initializers
+            .push(GlobalInit::I64Const(0));
         module_info
             .exports
             .insert(STACK_USED.to_string(), ExportIndex::Global(index));
@@ -119,7 +121,9 @@ impl ModuleMiddleware for StackLimit {
     ) -> Box<dyn FunctionMiddleware<'a> + 'a> {
         let stack_used = *self.stack_used.lock().unwrap();
         Box::new(FunctionStackLimit {
-            stack_used: stack_used.expect("transform_module_info runs first").as_u32(),
+            stack_used: stack_used
+                .expect("transform_module_info runs first")
+                .as_u32(),
             entered: false,
         })
     }
@@ -138,7 +142,11 @@ impl FunctionStackLimit {
         [
             Operator::GlobalGet { global_index },
             Operator::I64Const { value: 1 },
-            if add { Operator::I64Add } else { Operator::I64Sub },
+            if add {
+                Operator::I64Add
+            } else {
+                Operator::I64Sub
+            },
             Operator::GlobalSet { global_index },
         ]
     }
@@ -157,16 +165,23 @@ impl<'a> FunctionMiddleware<'a> for FunctionStackLimit {
             // if stack_used >= MAX_CALL_DEPTH { stack_used = EXCEEDED; trap }
             state.extend(&[
                 Operator::GlobalGet { global_index },
-                Operator::I64Const { value: MAX_CALL_DEPTH },
+                Operator::I64Const {
+                    value: MAX_CALL_DEPTH,
+                },
                 Operator::I64GeS,
-                Operator::If { blockty: BlockType::Empty },
+                Operator::If {
+                    blockty: BlockType::Empty,
+                },
                 Operator::I64Const { value: EXCEEDED },
                 Operator::GlobalSet { global_index },
                 Operator::Unreachable,
                 Operator::End,
             ]);
         }
-        if matches!(operator, Operator::Call { .. } | Operator::CallIndirect { .. }) {
+        if matches!(
+            operator,
+            Operator::Call { .. } | Operator::CallIndirect { .. }
+        ) {
             state.extend(&self.adjust(true));
             state.push_operator(operator);
             state.extend(&self.adjust(false));
@@ -213,8 +228,8 @@ mod tests {
 
     /// An instance of [`recursive`] with gas for several calls that reach
     /// the limit.
-    fn recursive_instance(
-    ) -> crate::Instance<MockApi, MockStorage, MockQuerier> {
+    fn recursive_instance() -> crate::Instance<MockApi, MockStorage, MockQuerier>
+    {
         mock_instance_with_gas_limit(&recursive(), u64::MAX / 2)
     }
 
@@ -234,7 +249,9 @@ mod tests {
     fn instance_is_usable_after_a_stopped_call() {
         let mut instance = recursive_instance();
         for _ in 0..2 {
-            instance.call_function1("rec", &[Value::I32(i32::MAX)]).unwrap_err();
+            instance
+                .call_function1("rec", &[Value::I32(i32::MAX)])
+                .unwrap_err();
             let result =
                 instance.call_function1("rec", &[Value::I32(100)]).unwrap();
             assert_eq!(result, Value::I32(0));
@@ -246,7 +263,10 @@ mod tests {
         let mut instance = recursive_instance();
         // `rec(n)` runs n + 1 functions at once.
         let deepest = Value::I32(MAX_CALL_DEPTH as i32 - 1);
-        assert_eq!(instance.call_function1("rec", &[deepest]).unwrap(), Value::I32(0));
+        assert_eq!(
+            instance.call_function1("rec", &[deepest]).unwrap(),
+            Value::I32(0)
+        );
         let too_deep = Value::I32(MAX_CALL_DEPTH as i32);
         instance.call_function1("rec", &[too_deep]).unwrap_err();
     }
