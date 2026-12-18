@@ -23,11 +23,6 @@ pub trait ModuleMiddleware: Debug + Send + Sync {
         local_function_index: LocalFunctionIndex,
     ) -> Box<dyn FunctionMiddleware<'a> + 'a>;
 
-    /// Shows the middleware the module's Wasm bytes. This is called before `transform_module_info`.
-    fn inspect_module(&self, _wasm: &[u8]) -> Result<(), MiddlewareError> {
-        Ok(())
-    }
-
     /// Transforms a `ModuleInfo` struct in-place. This is called before application on functions begins.
     fn transform_module_info(&self, _: &mut ModuleInfo) -> Result<(), MiddlewareError> {
         Ok(())
