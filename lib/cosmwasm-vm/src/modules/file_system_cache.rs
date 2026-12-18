@@ -6,14 +6,14 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 use wasmer::{DeserializeError, Module};
-use wasmer_types::target::Target;
+use wasmer_types::target::{Target, Triple};
 
 use crate::checksum::Checksum;
 use crate::errors::{VmError, VmResult};
 
 use crate::filesystem::mkdir_p;
 use crate::modules::current_wasmer_module_version;
-use crate::wasm_backend::make_runtime_engine;
+use crate::wasm_backend::{cranelift_target, make_runtime_engine};
 use crate::Size;
 
 use super::cached_module::engine_size_estimate;
@@ -76,6 +76,7 @@ use super::CachedModule;
 // v16 invalidates native modules compiled before the December 2026 Singlepass
 // compiler fixes.
 const MODULE_SERIALIZATION_VERSION: &str = "v16";
+const CRANELIFT_BASELINE_DIR: &str = "cranelift-baseline";
 
 /// Representation of a directory that contains compiled Wasm artifacts.
 pub struct FileSystemCache {
@@ -131,11 +132,18 @@ impl FileSystemCache {
         }
 
         let version = current_wasmer_module_version();
-        let cranelift = cfg!(feature = "cranelift");
-        let compiler_paths = [cranelift, !cranelift]
+        let compiler_paths = [false, true]
             .map(|compiler| compiler_path(&base_path, version, compiler));
+        let modules_path = if cfg!(feature = "cranelift") {
+            // Skip pre-baseline artifacts even when the detected features matched.
+            compiler_paths[1]
+                .join(target_id(&cranelift_target(Triple::host())))
+                .join(CRANELIFT_BASELINE_DIR)
+        } else {
+            compiler_paths[0].join(target_id(&Target::default()))
+        };
         Ok(Self {
-            modules_path: compiler_paths[0].join(target_id(&Target::default())),
+            modules_path,
             compiler_paths,
             unchecked_modules,
         })
@@ -211,7 +219,7 @@ impl FileSystemCache {
     /// Returns true if the file existed and false if the file did not exist.
     pub fn remove(&mut self, checksum: &Checksum) -> VmResult<bool> {
         let mut removed = false;
-        for path in &self.compiler_paths {
+        for (path, cranelift) in self.compiler_paths.iter().zip([false, true]) {
             let targets = match fs::read_dir(path) {
                 Ok(targets) => targets,
                 Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
@@ -231,13 +239,22 @@ impl FileSystemCache {
                 if !kind.is_dir() {
                     continue;
                 }
-                match fs::remove_file(module_file(&entry.path(), checksum)) {
-                    Ok(()) => removed = true,
-                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-                    Err(_) => {
-                        return Err(VmError::cache_err(
-                            "Error deleting module from disk",
-                        ))
+                let target_path = entry.path();
+                removed |= remove_module_file(&target_path, checksum)?;
+                if cranelift {
+                    let baseline = target_path.join(CRANELIFT_BASELINE_DIR);
+                    // As with target directories, traverse only real directories.
+                    match fs::symlink_metadata(&baseline) {
+                        Ok(metadata) if metadata.is_dir() => {
+                            removed |= remove_module_file(&baseline, checksum)?;
+                        }
+                        Ok(_) => {}
+                        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                        Err(_) => {
+                            return Err(VmError::cache_err(
+                                "Error reading baseline cache directory",
+                            ));
+                        }
                     }
                 }
             }
@@ -250,6 +267,17 @@ fn module_file(modules_path: &Path, checksum: &Checksum) -> PathBuf {
     modules_path
         .join(checksum.to_hex())
         .with_extension("module")
+}
+
+fn remove_module_file(
+    modules_path: &Path,
+    checksum: &Checksum,
+) -> VmResult<bool> {
+    match fs::remove_file(module_file(modules_path, checksum)) {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(VmError::cache_err("Error deleting module from disk")),
+    }
 }
 
 /// Returns the size of the module stored on disk
@@ -457,6 +485,56 @@ mod tests {
         // Remove again
         let existed = cache.remove(&checksum).unwrap();
         assert!(!existed);
+    }
+
+    #[test]
+    fn file_system_cache_remove_finds_nested_baseline_modules_across_targets() {
+        let tmp_dir = TempDir::new().unwrap();
+        let mut cache =
+            unsafe { FileSystemCache::new(tmp_dir.path(), false).unwrap() };
+        let checksum = Checksum::generate(b"remove");
+        let keep = Checksum::generate(b"keep");
+        let compiler = tmp_dir.path().join("v16-wasmer24-cranelift");
+        let paths = [
+            target_id(&cranelift_target(Triple::host())),
+            "other-target".to_owned(),
+        ]
+        .map(|target| compiler.join(target).join("cranelift-baseline"));
+        for path in &paths {
+            fs::create_dir_all(path).unwrap();
+            fs::write(module_file(path, &checksum), b"old artifact").unwrap();
+            fs::write(module_file(path, &keep), b"unrelated artifact").unwrap();
+        }
+
+        assert!(cache.remove(&checksum).unwrap());
+        for path in &paths {
+            assert!(!module_file(path, &checksum).exists());
+            assert!(module_file(path, &keep).is_file());
+        }
+        assert!(!cache.remove(&checksum).unwrap());
+    }
+
+    #[cfg(feature = "cranelift")]
+    #[test]
+    fn cranelift_ignores_pre_baseline_artifact_at_same_target() {
+        let tmp_dir = TempDir::new().unwrap();
+        let target = cranelift_target(Triple::host());
+        let old_path =
+            compiler_path(tmp_dir.path(), current_wasmer_module_version(), true)
+                .join(target_id(&target));
+        fs::create_dir_all(&old_path).unwrap();
+        let wasm = wat::parse_str(SOME_WAT).unwrap();
+        let checksum = Checksum::generate(&wasm);
+        fs::write(old_path.join(format!("{checksum}.module")), b"old artifact")
+            .unwrap();
+
+        let cache =
+            unsafe { FileSystemCache::new(tmp_dir.path(), false).unwrap() };
+        assert_eq!(cache.modules_path, old_path.join("cranelift-baseline"));
+        assert!(cache
+            .load(&checksum, TESTING_MEMORY_LIMIT)
+            .unwrap()
+            .is_none());
     }
 
     #[test]
