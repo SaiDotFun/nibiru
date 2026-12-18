@@ -211,6 +211,10 @@ jobs:
         if: ${{ needs.changes-rust.outputs['run-workspace'] == 'true' }}
         run: just rs test-all
 
+      - name: Run standard library tests with testing and schema
+        if: ${{ needs.changes-rust.outputs['run-workspace'] == 'true' }}
+        run: cargo test -p nibiru-std --features testing,schema
+
   # rust-build (job): Builds the legacy root Cargo workspace.
   rust-build:
     needs: changes-rust
