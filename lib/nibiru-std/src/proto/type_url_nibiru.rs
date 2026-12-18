@@ -450,7 +450,7 @@ pub mod tests {
         },
     };
 
-    use cosmwasm_std as cw;
+    use crate::cw;
 
     #[test]
     fn stargate_tokenfactory_msgs() -> TestResult {

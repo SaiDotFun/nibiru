@@ -703,25 +703,8 @@ dependencies = [
 name = "cosmwasm-std"
 version = "1.5.11"
 dependencies = [
- "base64",
- "bech32 0.9.1",
- "bnum",
- "chrono",
- "cosmwasm-crypto",
  "cosmwasm-derive",
- "cosmwasm-schema",
- "crc32fast",
- "derivative",
- "forward_ref",
- "hex",
- "hex-literal",
- "schemars",
- "serde",
- "serde-json-wasm 0.5.2",
- "serde_json",
- "sha2 0.10.9",
- "static_assertions",
- "thiserror 1.0.69",
+ "nibiru-std",
 ]
 
 [[package]]
@@ -2354,15 +2337,30 @@ name = "nibiru-std"
 version = "0.10.1"
 dependencies = [
  "anyhow",
+ "base64",
  "bech32 0.9.1",
+ "bnum",
+ "chrono",
  "cosmwasm-schema",
- "cosmwasm-std",
+ "crc32fast",
  "cw-storage-plus",
+ "derivative",
+ "digest 0.10.7",
+ "ed25519-zebra",
+ "forward_ref",
  "hex",
+ "hex-literal",
+ "k256",
+ "nibiru-std-derive",
  "prost 0.12.6",
  "prost-types",
+ "rand_core 0.6.4",
+ "schemars",
  "serde",
+ "serde-json-wasm 0.5.2",
  "serde_json",
+ "sha2 0.10.9",
+ "static_assertions",
  "thiserror 1.0.69",
  "tiny-keccak",
 ]
