@@ -1,7 +1,7 @@
 use std::fs;
 use std::hash::Hash;
 use std::io;
-use std::panic::catch_unwind;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
@@ -165,13 +165,20 @@ impl FileSystemCache {
         let file_path = module_file(&self.modules_path, checksum);
 
         let engine = make_runtime_engine(memory_limit);
-        let result = if self.unchecked_modules {
-            unsafe {
-                Module::deserialize_from_file_unchecked(&engine, &file_path)
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            if self.unchecked_modules {
+                unsafe {
+                    Module::deserialize_from_file_unchecked(&engine, &file_path)
+                }
+            } else {
+                unsafe { Module::deserialize_from_file(&engine, &file_path) }
             }
-        } else {
-            unsafe { Module::deserialize_from_file(&engine, &file_path) }
-        };
+        }))
+        .unwrap_or_else(|_| {
+            Err(DeserializeError::CorruptedBinary(
+                "panic loading cached module".to_owned(),
+            ))
+        });
         match result {
             Ok(module) => {
                 let module_size = module_size(&file_path)?;
@@ -181,12 +188,32 @@ impl FileSystemCache {
                     size_estimate: module_size + engine_size_estimate(),
                 }))
             }
-            Err(DeserializeError::Io(err)) => match err.kind() {
-                io::ErrorKind::NotFound => Ok(None),
-                _ => Err(VmError::cache_err(format!(
-                    "Error opening module file: {err}"
-                ))),
-            },
+            Err(DeserializeError::Io(err))
+                if err.kind() == io::ErrorKind::NotFound =>
+            {
+                Ok(None)
+            }
+            Err(DeserializeError::Io(err))
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidData
+                ) =>
+            {
+                remove_module_file(&self.modules_path, checksum)?;
+                Ok(None)
+            }
+            Err(DeserializeError::Io(err)) => Err(VmError::cache_err(format!(
+                "Error opening module file: {err}"
+            ))),
+            Err(
+                DeserializeError::CorruptedBinary(_)
+                | DeserializeError::Incompatible(_)
+                | DeserializeError::Generic(_)
+                | DeserializeError::InvalidByteLength { .. },
+            ) => {
+                remove_module_file(&self.modules_path, checksum)?;
+                Ok(None)
+            }
             Err(err) => Err(VmError::cache_err(format!(
                 "Error deserializing module: {err}"
             ))),
@@ -205,9 +232,18 @@ impl FileSystemCache {
 
         let path = module_file(&self.modules_path, checksum);
         catch_unwind(|| {
-            module.serialize_to_file(&path).map_err(|e| {
+            let write_error = |e| {
                 VmError::cache_err(format!("Error writing module to disk: {e}"))
-            })
+            };
+            // Publish the artifact after serialization finishes so an
+            // interrupted warmup cannot leave a partial module at its cache key.
+            let tmp = tempfile::NamedTempFile::new_in(&self.modules_path)
+                .map_err(write_error)?;
+            module.serialize_to_file(tmp.path()).map_err(|e| {
+                VmError::cache_err(format!("Error writing module to disk: {e}"))
+            })?;
+            tmp.persist(&path).map_err(|e| write_error(e.error))?;
+            Ok::<_, VmError>(())
         })
         .map_err(|_| VmError::cache_err("Could not write module to disk"))??;
         let module_size = module_size(&path)?;
@@ -485,6 +521,26 @@ mod tests {
         // Remove again
         let existed = cache.remove(&checksum).unwrap();
         assert!(!existed);
+    }
+
+    #[test]
+    fn file_system_cache_discard_truncated_artifact() {
+        let tmp_dir = TempDir::new().unwrap();
+        let mut cache =
+            unsafe { FileSystemCache::new(tmp_dir.path(), false).unwrap() };
+        let wasm = wat::parse_str(SOME_WAT).unwrap();
+        let checksum = Checksum::generate(&wasm);
+        let engine = make_compiling_engine(TESTING_MEMORY_LIMIT);
+        let module = compile(&engine, &wasm).unwrap();
+        cache.store(&checksum, &module).unwrap();
+        let module_path = module_file(&cache.modules_path, &checksum);
+        fs::write(&module_path, b"partial").unwrap();
+
+        assert!(cache
+            .load(&checksum, TESTING_MEMORY_LIMIT)
+            .unwrap()
+            .is_none());
+        assert!(!module_path.exists());
     }
 
     #[test]
