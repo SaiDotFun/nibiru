@@ -448,15 +448,15 @@ func (k Keeper) migrate(
 	authZ types.AuthorizationPolicy,
 ) ([]byte, error) {
 	defer telemetry.MeasureSince(time.Now(), "wasm", "contract", "migrate")
-	if k.xRole(ctx, contractAddress) != "" {
-		return nil, sdkioerrors.Wrap(sdkerrors.ErrUnauthorized, "contract code changes require a software upgrade")
-	}
 	if err := k.validateContractJSON(ctx, msg); err != nil {
 		return nil, err
 	}
 	// Check admission before loading the replacement code or invoking the VM.
 	if err := k.requireActorIsAuthedDeployer(ctx, caller, authZ, wasmDeploymentMigrate); err != nil {
 		return nil, err
+	}
+	if k.xRole(ctx, contractAddress) != "" {
+		return nil, sdkioerrors.Wrap(sdkerrors.ErrUnauthorized, "contract code changes require a software upgrade")
 	}
 	migrateSetupCosts := k.gasRegister.InstantiateContractCosts(k.IsPinnedCode(ctx, newCodeID), len(msg))
 	ctx.GasMeter().ConsumeGas(migrateSetupCosts, "Loading CosmWasm module: migrate")
