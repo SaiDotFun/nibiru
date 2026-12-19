@@ -4272,6 +4272,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "x-epochs"
+version = "0.1.0"
+dependencies = [
+ "cosmwasm-schema",
+ "cosmwasm-std",
+ "cw-storage-plus",
+ "cw2",
+]
+
+[[package]]
+name = "x-mint"
+version = "0.1.0"
+dependencies = [
+ "bnum",
+ "cosmwasm-schema",
+ "cosmwasm-std",
+ "cw-storage-plus",
+]
+
+[[package]]
+name = "x-sudo"
+version = "0.1.0"
+dependencies = [
+ "bech32 0.9.1",
+ "cosmwasm-schema",
+ "cosmwasm-std",
+ "cw-storage-plus",
+ "hex",
+ "schemars",
+ "serde",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "x-upgrade"
 version = "0.1.0"
 dependencies = [

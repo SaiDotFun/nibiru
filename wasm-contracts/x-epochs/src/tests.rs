@@ -1,0 +1,153 @@
+use cosmwasm_std::{
+    from_json,
+    testing::{mock_dependencies, mock_env, mock_info},
+    Timestamp,
+};
+
+use super::*;
+
+fn epoch(identifier: &str) -> EpochInfo {
+    EpochInfo {
+        identifier: identifier.into(),
+        start_time_ns: Int128::new(100),
+        duration_ns: Int64::new(500),
+        current_epoch: Uint64::zero(),
+        current_epoch_start_time_ns: Int128::new(-62_135_596_800_000_000_000),
+        epoch_counting_started: false,
+        current_epoch_start_height: Int64::new(1),
+    }
+}
+
+fn initialize(deps: DepsMut, epochs: Vec<EpochInfo>) {
+    instantiate(
+        deps,
+        mock_env(),
+        mock_info("bootstrap", &[]),
+        InstantiateMsg { epochs },
+    )
+    .unwrap();
+}
+
+fn tick(deps: DepsMut, timestamp: u64, height: u64) -> Vec<EpochTransition> {
+    let mut env = mock_env();
+    env.block.time = Timestamp::from_nanos(timestamp);
+    env.block.height = height;
+    let response = sudo(deps, env, SudoMsg::BeginBlock {}).unwrap();
+    assert!(response.events.is_empty());
+    assert!(response.messages.is_empty());
+    from_json::<BeginBlockResponse>(response.data.unwrap())
+        .unwrap()
+        .transitions
+}
+
+fn current_epoch(deps: Deps, identifier: &str) -> StdResult<Uint64> {
+    let response: CurrentEpochResponse = from_json(query(
+        deps,
+        mock_env(),
+        QueryMsg::CurrentEpoch {
+            identifier: identifier.into(),
+        },
+    )?)?;
+    Ok(response.current_epoch)
+}
+
+#[test]
+fn first_epoch_starts_at_exact_start_time_and_rolls_at_exact_deadline() {
+    let mut deps = mock_dependencies();
+    initialize(deps.as_mut(), vec![epoch("day")]);
+
+    assert!(tick(deps.as_mut(), 99, 2).is_empty());
+    let first = tick(deps.as_mut(), 100, 3);
+    assert_eq!(
+        first,
+        vec![EpochTransition {
+            identifier: "day".into(),
+            ended_epoch: None,
+            started_epoch: Uint64::one(),
+        }]
+    );
+    assert!(tick(deps.as_mut(), 599, 4).is_empty());
+    let rolled = tick(deps.as_mut(), 600, 5);
+    assert_eq!(rolled[0].ended_epoch, Some(Uint64::one()));
+    assert_eq!(rolled[0].started_epoch, Uint64::new(2));
+    let saved = EPOCHS.load(&deps.storage, "day").unwrap();
+    assert_eq!(saved.current_epoch_start_time_ns, Int128::new(600));
+    assert_eq!(saved.current_epoch_start_height, Int64::new(5));
+}
+
+#[test]
+fn imported_schedules_roll_once_after_a_gap_in_go_key_order() {
+    let mut deps = mock_dependencies();
+    let mut day = epoch("day");
+    day.current_epoch = Uint64::new(42);
+    day.epoch_counting_started = true;
+    day.current_epoch_start_time_ns = Int128::new(100);
+    day.current_epoch_start_height = Int64::new(90);
+    let week = EpochInfo {
+        identifier: "week".into(),
+        ..day.clone()
+    };
+    let half_hour = EpochInfo {
+        identifier: "30 min".into(),
+        ..day.clone()
+    };
+    initialize(
+        deps.as_mut(),
+        vec![week.clone(), day.clone(), half_hour.clone()],
+    );
+
+    let imported: EpochInfosResponse = from_json(
+        query(deps.as_ref(), mock_env(), QueryMsg::EpochInfos {}).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(imported.epochs, vec![half_hour, day, week]);
+    let transitions = tick(deps.as_mut(), 10_000, 2_000);
+    let keys: Vec<_> =
+        transitions.iter().map(|t| t.identifier.as_str()).collect();
+    assert_eq!(keys, ["30 min", "day", "week"]);
+    for transition in transitions {
+        assert_eq!(transition.ended_epoch, Some(Uint64::new(42)));
+        assert_eq!(transition.started_epoch, Uint64::new(43));
+    }
+    assert!(tick(deps.as_mut(), 10_001, 2_001).is_empty());
+    assert_eq!(
+        current_epoch(deps.as_ref(), "day").unwrap(),
+        Uint64::new(43)
+    );
+    assert!(current_epoch(deps.as_ref(), "missing").is_err());
+}
+
+#[test]
+fn nonzero_negative_duration_is_accepted_like_go_genesis() {
+    let mut deps = mock_dependencies();
+    let mut schedule = epoch("day");
+    schedule.duration_ns = Int64::new(-500);
+    initialize(deps.as_mut(), vec![schedule]);
+    assert!(tick(deps.as_mut(), 99, 2).is_empty());
+    assert_eq!(tick(deps.as_mut(), 100, 3).len(), 1);
+    assert_eq!(tick(deps.as_mut(), 101, 4)[0].started_epoch, Uint64::new(2));
+}
+
+#[test]
+fn invalid_imports_fail() {
+    let mut zero_duration = epoch("day");
+    zero_duration.duration_ns = Int64::zero();
+    let mut negative_height = epoch("day");
+    negative_height.current_epoch_start_height = Int64::new(-1);
+    for invalid in [
+        vec![epoch("day"), epoch("day")],
+        vec![epoch("")],
+        vec![epoch("day\0week")],
+        vec![zero_duration],
+        vec![negative_height],
+    ] {
+        let mut deps = mock_dependencies();
+        assert!(instantiate(
+            deps.as_mut(),
+            mock_env(),
+            mock_info("bootstrap", &[]),
+            InstantiateMsg { epochs: invalid },
+        )
+        .is_err());
+    }
+}
