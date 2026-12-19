@@ -40,7 +40,7 @@ There are several ways to acquire cbBTC on Nibiru:
 
 ## Smart Contract Addresses
 
-- **On Nibiru:** [[View on Nibiscan](https://nibiscan.io/address/0x9568F2AFd09D845D48Cf999244e18B1a9467eAdB)]
+- **On Nibiru:** [[View on Sai Explore](https://sai.fun/explore/account/0x9568f2afd09d845d48cf999244e18b1a9467eadb)]
     ```
     0x9568F2AFd09D845D48Cf999244e18B1a9467eAdB
     ```

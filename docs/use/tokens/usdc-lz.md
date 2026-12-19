@@ -31,7 +31,7 @@ description: >-
 
 ## Smart Contract Address
 
-- **On Nibiru:** [[View on Nibiscan](https://nibiscan.io/token/0x0829F361A05D993d5CEb035cA6DF3446b060970b)]
+- **On Nibiru:** [[View on Sai Explore](https://sai.fun/explore/account/0x0829f361a05d993d5ceb035ca6df3446b060970b)]
     ```
     0x0829F361A05D993d5CEb035cA6DF3446b060970b
     ```

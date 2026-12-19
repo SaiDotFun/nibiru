@@ -18,7 +18,7 @@ effectively.
 | Chain          | Address                                                                                                                         |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------- |
 | Nibiru Testnet | [0x8c064bCf7C0DA3B3b090BAbFE8f3323534D84d68](https://evm-explorer.nibiru.fi/address/0x8c064bCf7C0DA3B3b090BAbFE8f3323534D84d68) |
-| Nibiru Mainnet | [0x9503d502435f8e228b874Ba0F792301d4401b523](https://nibiscan.io/address/0x9503d502435f8e228b874Ba0F792301d4401b523)            |
+| Nibiru Mainnet | [0x9503d502435f8e228b874Ba0F792301d4401b523](https://sai.fun/explore/account/0x9503d502435f8e228b874ba0f792301d4401b523)            |
 
 ## Smart Contracts
 
