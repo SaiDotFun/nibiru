@@ -143,8 +143,40 @@ func TestMintContractCutoverAtDailyBoundary(t *testing.T) {
 	require.Equal(t, mintBalances(t, legacy, legacyCtx), mintBalances(t, cutover, cutoverCtx))
 }
 
+func TestMintStaysNativeOnUnregisteredGenesis(t *testing.T) {
+	chain, ctx := testapp.NewNibiruTestAppAndContext()
+	metered := ctx.WithGasMeter(sdk.NewGasMeter(10_000))
+	_, active := chain.InflationKeeper.ContractAddr(metered)
+	require.False(t, active)
+	// A missing x/mint registration still costs one seven-byte store read.
+	require.EqualValues(t, 1_021, metered.GasMeter().GasConsumed())
+	seedMintBoundary(t, chain, ctx)
+	want := mintmod.ExportGenesis(ctx, chain.InflationKeeper)
+
+	imported, importedCtx := restoreUpgradeTestGenesis(t, chain, ctx)
+	_, active = imported.InflationKeeper.ContractAddr(importedCtx)
+	require.False(t, active)
+	require.Equal(t, want, mintmod.ExportGenesis(importedCtx, imported.InflationKeeper))
+}
+
+func TestMintRejectsUnregisteredInstanceOnImport(t *testing.T) {
+	chain, ctx := testapp.NewNibiruTestAppAndContext()
+	require.NoError(t, chain.InflationKeeper.ActivateContract(ctx))
+	addr, active := chain.InflationKeeper.ContractAddr(ctx)
+	require.True(t, active)
+	store := ctx.KVStore(chain.GetKey(wasmtypes.StoreKey))
+	store.Delete(append(wasmtypes.XContractPrefix, "x/mint"...))
+	store.Delete(append(wasmtypes.XRolePrefix, addr...))
+	// Module genesis writes the native snapshot before checking the registry.
+	chain.InflationKeeper.Params.Set(ctx, mint.DefaultParams())
+	require.ErrorContains(t, chain.InflationKeeper.InitContract(ctx, false), "invalid imported x-mint contract metadata")
+	_, active = chain.InflationKeeper.ContractAddr(ctx)
+	require.False(t, active)
+}
+
 func TestMintContractAuthorityAndGenesisRestore(t *testing.T) {
 	chain, ctx := testapp.NewNibiruTestAppAndContext()
+	require.NoError(t, chain.InflationKeeper.ActivateContract(ctx))
 	addr, active := chain.InflationKeeper.ContractAddr(ctx)
 	require.True(t, active)
 	root, err := chain.SudoKeeper.GetRootAddr(ctx)
@@ -218,6 +250,7 @@ func TestMintContractSurvivesRestart(t *testing.T) {
 	db := tmdb.NewMemDB()
 	chain, _ := testapp.NewNibiruTestAppWithDB(db, app.GenesisState{})
 	ctx := testapp.NewContext(chain)
+	require.NoError(t, chain.InflationKeeper.ActivateContract(ctx))
 	root, err := chain.SudoKeeper.GetRootAddr(ctx)
 	require.NoError(t, err)
 	require.NoError(t, chain.InflationKeeper.Sudo().ToggleInflation(ctx, true, root))
