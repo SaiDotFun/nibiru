@@ -1,8 +1,9 @@
 package app_test
 
 import (
-	cmtproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 	"testing"
+
+	cmtproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 
 	tmdb "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
@@ -27,9 +28,9 @@ func TestInertStoreRetirement(t *testing.T) {
 	db := tmdb.NewMemDB()
 	opts := sims.AppOptionsMap{flags.FlagHome: t.TempDir()}
 	open := func(load bool) *app.NibiruApp { return app.NewNibiruApp(log.NewNopLogger(), db, nil, load, opts) }
-	plan := upgrades.NewVanillaUpgrade("test-retire")
-	names := []string{"feeibc", "devgas", "authz"}
-	plan.StoreUpgrades.Deleted = names
+	plan := upgrades.NewStoreRetirementUpgrade("test-retire")
+	names := plan.StoreUpgrades.Deleted
+	require.ElementsMatch(t, []string{"authz", "devgas", "feeibc"}, names)
 	previous := app.Upgrades
 	defer func() { app.Upgrades = previous }()
 	app.Upgrades = []upgrades.Upgrade{plan}
@@ -101,5 +102,44 @@ func TestDisabledAuthzRoutesWithoutStore(t *testing.T) {
 	}
 	for _, method := range []string{"Grants", "GranterGrants", "GranteeGrants"} {
 		require.NotNil(t, a.GRPCQueryRouter().Route("/cosmos.authz.v1beta1.Query/"+method))
+	}
+}
+
+func TestStoreRetirementRejectsUnexpectedLayout(t *testing.T) {
+	plan := upgrades.NewStoreRetirementUpgrade("test-retire")
+	previous := app.Upgrades
+	defer func() { app.Upgrades = previous }()
+	app.Upgrades = []upgrades.Upgrade{plan}
+	for _, tc := range []struct {
+		name        string
+		stores      []string
+		populateFee bool
+		want        string
+	}{
+		{"all stores absent", nil, false, "incomplete store retirement layout"},
+		{"missing store", []string{"authz", "devgas"}, false, "incomplete store retirement layout"},
+		{"extra store", append(upgrades.RetiredStoreNames(), "forgotten"), false, "cannot drop forgotten without a scheduled store deletion at height 2"},
+		{"unexpected fee state", upgrades.RetiredStoreNames(), true, "feeibc must be empty before retirement"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := tmdb.NewMemDB()
+			opts := sims.NewAppOptionsWithFlagHome(t.TempDir())
+			open := func() *app.NibiruApp { return app.NewNibiruApp(log.NewNopLogger(), db, nil, false, opts) }
+			before := open()
+			ms := before.CommitMultiStore().(*rootmulti.Store)
+			for _, name := range tc.stores {
+				ms.MountStoreWithDB(storetypes.NewKVStoreKey(name), storetypes.StoreTypeIAVL, nil)
+			}
+			require.NoError(t, before.LoadLatestVersion())
+			if tc.populateFee {
+				ms.GetStoreByName("feeibc").(storetypes.KVStore).Set([]byte("key"), []byte("unexpected"))
+			}
+			first := ms.Commit()
+			require.NoError(t, before.UpgradeKeeper.DumpUpgradeInfoToDisk(2, upgradetypes.Plan{Name: plan.UpgradeName}))
+			require.PanicsWithValue(t, tc.want, func() { open() })
+			info, err := ms.GetCommitInfo(1)
+			require.NoError(t, err)
+			require.Equal(t, first, info.CommitID())
+		})
 	}
 }

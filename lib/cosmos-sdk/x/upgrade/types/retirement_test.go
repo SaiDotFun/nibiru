@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -197,12 +198,16 @@ func TestDetachRetiredStores(t *testing.T) {
 		db := open(dir)
 		ms := mount(db, true)
 		require.NoError(t, ms.LoadLatestVersion())
-		for _, name := range []string{"bank", "ibc", "authz", "capability", "devgas", "icahost", "transfer"} {
-			store := ms.GetKVStore(ms.StoreKeysByName()[name])
-			store.Set([]byte("key"), []byte("original"))
+		counts := map[string]uint64{"bank": 1, "ibc": 10000, "authz": 1, "capability": 1, "devgas": 1, "icahost": 1, "transfer": 1}
+		if os.Getenv("NIBIRU_RETIREMENT_FULL") == "1" {
+			// Mainnet at 52,995,955. Only the retiring key counts are real.
+			counts["ibc"], counts["authz"], counts["capability"], counts["transfer"] = 138856, 409, 15, 16
 		}
-		for i := uint64(0); i < 10000; i++ {
-			ms.GetKVStore(ms.StoreKeysByName()["ibc"]).Set(binary.BigEndian.AppendUint64(nil, i), bytes.Repeat([]byte{byte(i)}, 128))
+		for name, count := range counts {
+			store := ms.GetKVStore(ms.StoreKeysByName()[name])
+			for i := uint64(0); i < count; i++ {
+				store.Set(binary.BigEndian.AppendUint64(nil, i), bytes.Repeat([]byte{byte(i)}, 128))
+			}
 		}
 		first := ms.Commit()
 		require.NoError(t, db.Close())

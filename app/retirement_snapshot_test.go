@@ -37,8 +37,7 @@ func TestRetirementSnapshot(t *testing.T) {
 	}
 	sourceDB, sourceHome := tmdb.NewMemDB(), t.TempDir()
 	src := app.NewNibiruApp(log.NewNopLogger(), sourceDB, nil, false, sims.NewAppOptionsWithFlagHome(sourceHome))
-	retire := upgrades.NewVanillaUpgrade("test-detach")
-	retire.StoreUpgrades.Deleted = []string{"authz", "devgas", "feeibc"}
+	retire := upgrades.NewStoreRetirementUpgrade("test-detach")
 	for _, name := range retire.StoreUpgrades.Deleted {
 		key := storetypes.NewKVStoreKey(name)
 		src.CommitMultiStore().MountStoreWithDB(key, storetypes.StoreTypeIAVL, nil)

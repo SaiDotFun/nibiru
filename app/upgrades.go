@@ -1,6 +1,8 @@
 package app
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"fmt"
 	"slices"
 
@@ -87,6 +89,12 @@ func (app *NibiruApp) setUpgradeStoreLoaders() {
 	// without scanning historical keys. Only the test plan permits this
 	// transition. The old physical trees remain until a clean restore.
 	ms := app.CommitMultiStore().(*rootmulti.Store)
+	retired := upgrades.RetiredStoreNames()
+	for _, name := range retired {
+		if ms.StoreKeysByName()[name] != nil {
+			panic(fmt.Sprintf("retired store %s is still mounted", name))
+		}
+	}
 	last := ms.LastCommitID().Version
 	if last == 0 {
 		return
@@ -95,21 +103,26 @@ func (app *NibiruApp) setUpgradeStoreLoaders() {
 	if err != nil {
 		panic(err)
 	}
-	detach := false
-	retired := []string{deprecatedIBCFeeStoreKey, "authz", "devgas"}
+	detached := 0
 	for _, store := range info.StoreInfos {
-		if !slices.Contains(retired, store.Name) {
+		if ms.StoreKeysByName()[store.Name] != nil {
 			continue
 		}
-		if upgradeInfo.Height != last+1 || !changes.IsDeleted(store.Name) {
+		if upgradeInfo.Height != last+1 || !changes.IsDeleted(store.Name) || !slices.Contains(retired, store.Name) {
 			panic(fmt.Sprintf("cannot drop %s without a scheduled store deletion at height %d", store.Name, last+1))
 		}
-		if ms.StoreKeysByName()[store.Name] != nil {
-			panic(fmt.Sprintf("retired store %s is still mounted", store.Name))
+		if store.Name == deprecatedIBCFeeStoreKey {
+			empty := sha256.Sum256(nil)
+			if !bytes.Equal(store.CommitId.Hash, empty[:]) {
+				panic("feeibc must be empty before retirement")
+			}
 		}
-		detach = true
+		detached++
 	}
-	if detach {
+	if detached > 0 || (upgradeInfo.Height == last+1 && len(changes.Deleted) > 0) {
+		if detached != len(retired) || len(changes.Deleted) != detached {
+			panic("incomplete store retirement layout")
+		}
 		// A stale local upgrade-info.json cannot authorize a layout change.
 		load := upgradetypes.UpgradeStoreLoader(upgradeInfo.Height, &changes)
 		app.SetStoreLoader(func(ms sdk.CommitMultiStore) error {
