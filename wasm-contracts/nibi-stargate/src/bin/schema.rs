@@ -1,4 +1,4 @@
-use cosmwasm_schema::write_api;
+use nibiru_std::cw_schema::write_api;
 
 use nibi_stargate::msgs::{ExecuteMsg, InstantiateMsg, QueryMsg};
 

@@ -1,10 +1,37 @@
-# nibiru-std
+# `nibiru-std`
 
-`nibiru-std` contains Nibiru-specific types for CosmWasm contracts. It provides
-Stargate message and query types, numeric helpers, and the shared address type
-used by Nibiru contract APIs.
+`nibiru-std` 1.0 is the standard library shared by Nibiru's contracts and VM.
+It includes the CosmWasm contract API, storage helpers, schema macros, tests,
+ownership macros, and Nibiru-specific types.
 
-## User addresses
+## Migrating Imports
+
+In the contract's `Cargo.toml`, replace the old dependencies with
+`nibiru-std`. Enable `schema` to generate JSON schemas and `testing` in
+`[dev-dependencies]` for native multi-test integration tests.
+
+| Old Import | New Import |
+| --- | --- |
+| `cosmwasm_std` | `nibiru_std::cw` |
+| `cosmwasm_crypto` | `nibiru_std::crypto` |
+| `cw_storage_plus` | `nibiru_std::cw_state` |
+| `cw_utils` | `nibiru_std::cw_utils` |
+| `cw2` | `nibiru_std::cw2` |
+| `cosmwasm_schema` | `nibiru_std::cw_schema` |
+| `cw_multi_test` | `nibiru_std::multi_test` |
+| `nibiru_ownable` | `nibiru_std::ownable` |
+| `cw_address_like::AddressLike` | `nibiru_std::ownable::AddressLike` |
+| `easy_addr::addr` | `nibiru_std::addr` |
+
+The `entry_point`, `cw_serde`, schema, and ownership macros are provided by
+`nibiru-std-derive` and re-exported at the paths above. `cw3`, `cw4`, and
+`cw4-group` remain independent crates under `wasm-contracts/`.
+
+The default features enable contract support. Native VM consumers can disable
+default features and enable `iterator`, `staking`, or `stargate` as needed.
+The Wasm interface and existing JSON representations stay the same.
+
+## User Addresses
 
 Type `UserAddr` represents a 20-byte Nibiru externally owned account. It
 accepts either canonical Nibiru bech32 or a `0x`-prefixed EVM address when
@@ -26,28 +53,28 @@ assert_eq!(
 
 `UserAddr` serializes as canonical EIP-55 hex. It models the 20-byte identity
 used by EVM-compatible user flows. It is not a generic CosmWasm account type.
-Use a validated `cosmwasm_std::Addr` for contract callers, CW3 multisigs, and
+Use a validated `nibiru_std::cw::Addr` for contract callers, CW3 multisigs, and
 permission members.
 
-## Stargate support
+## Stargate Support
 
 The crate supplies typed constructors for Nibiru and Cosmos SDK messages that
 contracts send through `CosmosMsg::Stargate`, plus matching
 `QueryRequest::Stargate` request and response types. See the generated API docs
 for the available modules and message types.
 
-## Documentation and license
+## Documentation and License
 
 - [API documentation](https://docs.rs/nibiru-std)
 - [Nibiru source repository](https://github.com/NibiruChain/nibiru)
 
 `nibiru-std` is licensed under the terms in [LICENSE](LICENSE).
 
-## Storage transactions
+## Storage Transactions
 
 Module `storage_txn` provides `StorageTransaction`, a write overlay over
 read-only CosmWasm storage. Reads see pending writes; range iteration merges
-pending changes over the base in key order, so `cw-storage-plus` maps and
+pending changes over the base in key order, so `cw_state` maps and
 indexes work unchanged. Nothing reaches the base storage unless the caller
 commits with `txn.prepare().commit(&mut base)`.
 

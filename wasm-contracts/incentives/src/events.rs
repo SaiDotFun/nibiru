@@ -1,5 +1,5 @@
 use crate::state::Program;
-use cosmwasm_std::{Coin, Event};
+use nibiru_std::cw::{Coin, Event};
 
 pub const NEW_PROGRAM_EVENT_NAME: &str = "new_incentives_program";
 pub const PROGRAM_FUNDING_EVENT_NAME: &str = "incentives_program_funding";

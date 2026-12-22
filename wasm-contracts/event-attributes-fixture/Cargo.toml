@@ -9,6 +9,5 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-cosmwasm-std.workspace = true
-nibiru-std.workspace = true
+nibiru-std = { workspace = true }
 serde.workspace = true
