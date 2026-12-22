@@ -5,7 +5,7 @@ use core_token_vesting_v2::migration::MigrateMsg;
 use core_token_vesting_v2::msg::{
     ExecuteMsg, InstantiateMsg, QueryMsg, VestingAccountResponse,
 };
-use cosmwasm_schema::{export_schema, remove_schemas, schema_for};
+use nibiru_std::cw_schema::{export_schema, remove_schemas, schema_for};
 
 fn main() {
     let mut out_dir = current_dir().unwrap();

@@ -7,6 +7,8 @@ trap 'rm -rf -- "$fixture_dir"' EXIT
 mkdir -p "$fixture_dir/repo/contrib/scripts" "$fixture_dir/bin" "$fixture_dir/output"
 cp "$script_dir/build-wasmvm-source.sh" "$fixture_dir/repo/contrib/scripts/"
 printf 'fixture source\n' >"$fixture_dir/repo/Cargo.toml"
+mkdir -p "$fixture_dir/repo/lib/nibiru-std/src"
+printf 'fixture library\n' >"$fixture_dir/repo/lib/nibiru-std/src/lib.rs"
 git -C "$fixture_dir/repo" init -q
 git -C "$fixture_dir/repo" add .
 fixture_tree="$(git -C "$fixture_dir/repo" write-tree)"
@@ -45,5 +47,9 @@ printf 'damaged archive\n' >"$output/libwasmvm_muslc.a"
 printf 'edited source\n' >>"$fixture_dir/repo/Cargo.toml"
 "$builder" linux arm64 "$output"
 [[ "$(wc -l <"$BUILD_CALLS")" == 3 ]]
+# A consolidated library edit must invalidate the native library cache.
+printf 'edited library\n' >>"$fixture_dir/repo/lib/nibiru-std/src/lib.rs"
+"$builder" linux arm64 "$output"
+[[ "$(wc -l <"$BUILD_CALLS")" == 4 ]]
 (cd "$output" && sha256sum -c checksums.txt)
 printf 'source library cache checks passed\n'

@@ -1,5 +1,7 @@
-use cosmwasm_std::{Addr, Coin, Uint128};
-use cw_storage_plus::{Index, IndexList, IndexedMap, Item, Map, MultiIndex};
+use nibiru_std::cw::{Addr, Coin, Uint128};
+use nibiru_std::cw_state::{
+    Index, IndexList, IndexedMap, Item, Map, MultiIndex,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
