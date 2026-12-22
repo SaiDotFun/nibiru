@@ -50,6 +50,7 @@ jobs:
               - "lib/wasmvm/**"
               - "lib/wasmer/**"
               - "lib/cosmwasm-vm/**"
+              - "x/wasm/**"
               - "lib/nibiru-std/**"
               - "lib/nibiru-std-derive/**"
               - "go.mod"
@@ -59,6 +60,7 @@ jobs:
               - "Cargo.lock"
               - "rust-toolchain.toml"
               - "contrib/scripts/build-wasmvm-source*.sh"
+              - "contrib/scripts/build-nibiru.sh"
               - "contrib/scripts/wasmvm-ci-policy*.sh"
               - "contrib/docker/Dockerfile.wasmvm-source"
               - ".github/workflows/wasmvm.yml"
@@ -273,13 +275,48 @@ jobs:
         if: ${{ needs.changes-wasmvm.outputs['do-run'] == 'true' }}
         run: just wasmvm test-go
 
-      - name: Run Go race-safety tests
-        if: ${{ needs.changes-wasmvm.outputs['do-run'] == 'true' }}
-        run: just wasmvm test-go-safety
-
-      - name: Build Go packages
-        if: ${{ needs.changes-wasmvm.outputs['do-run'] == 'true' }}
+  cranelift-tests:
+    needs: changes-wasmvm
+    if: ${{ needs.changes-wasmvm.outputs['do-run'] == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.95.0
+        id: rust-toolchain
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: taiki-e/install-action@just
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            . -> target
+            lib/wasmvm/libwasmvm -> target
+          shared-key: nibiru-wasmvm-cranelift-tests
+          cache-bin: "false"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build the Cranelift shared library
+        run: just wasmvm build-rust --features cranelift
+      - name: Test Go FFI and x/wasm against the rebuilt library
+        run: go test -count=1 -tags wasmvm_cranelift ./lib/wasmvm/... ./x/wasm/...
+      - name: Run Go FFI race and cgo checks with Cranelift
+        env:
+          GOEXPERIMENT: cgocheck2
+        run: go test -race -count=1 -tags wasmvm_cranelift ./lib/wasmvm/...
+      - name: Build Go packages with Cranelift
         run: just wasmvm build-go
+      - name: Test the Cranelift VM
+        if: ${{ !cancelled() && steps.rust-toolchain.outcome == 'success' }}
+        run: cargo test --locked -p cosmwasm-vm --features cranelift
+      - name: Test the Cranelift Rust FFI
+        if: ${{ !cancelled() && steps.rust-toolchain.outcome == 'success' }}
+        working-directory: lib/wasmvm/libwasmvm
+        run: cargo test --locked --features cranelift
 
   # rust-cargo-audit (job): Audits Rust dependencies for crate `wasmvm` when
   # enabled by repository vars.
@@ -371,19 +408,16 @@ jobs:
         if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' }}
         run: |
           mkdir -p artifacts/static-musl
-          cp lib/wasmvm/internal/api/libwasmvm_muslc.a artifacts/static-musl/libwasmvm_muslc.x86_64.a
-          cp lib/wasmvm/internal/api/libwasmvm_muslc.aarch64.a artifacts/static-musl/
-          (cd artifacts/static-musl && sha256sum -- libwasmvm_muslc.x86_64.a libwasmvm_muslc.aarch64.a > checksums.txt && cat checksums.txt)
+          cp lib/wasmvm/internal/api/libwasmvm_muslc.a "artifacts/static-musl/libwasmvm_muslc.x86_64.a"
+          cp lib/wasmvm/internal/api/libwasmvm_muslc.aarch64.a "artifacts/static-musl/libwasmvm_muslc.aarch64.a"
+          (cd artifacts/static-musl && sha256sum -- libwasmvm*.a > checksums.txt && cat checksums.txt)
 
       - name: Upload musl static libraries
         if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' }}
         uses: actions/upload-artifact@v7
         with:
           name: libwasmvm-muslc
-          path: |
-            artifacts/static-musl/libwasmvm_muslc.x86_64.a
-            artifacts/static-musl/libwasmvm_muslc.aarch64.a
-            artifacts/static-musl/checksums.txt
+          path: artifacts/static-musl/
           if-no-files-found: error
 
   # test-go-alpine-musl (job): Tests Go packages against the musl static
@@ -443,19 +477,40 @@ jobs:
         if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' }}
         run: |
           mkdir -p artifacts/linux-shared
-          cp lib/wasmvm/internal/api/libwasmvm.x86_64.so artifacts/linux-shared/
-          cp lib/wasmvm/internal/api/libwasmvm.aarch64.so artifacts/linux-shared/
-          (cd artifacts/linux-shared && sha256sum -- libwasmvm.aarch64.so libwasmvm.x86_64.so > checksums.txt && cat checksums.txt)
+          cp lib/wasmvm/internal/api/libwasmvm.x86_64.so "artifacts/linux-shared/libwasmvm.x86_64.so"
+          cp lib/wasmvm/internal/api/libwasmvm.aarch64.so "artifacts/linux-shared/libwasmvm.aarch64.so"
+          (cd artifacts/linux-shared && sha256sum -- libwasmvm*.so > checksums.txt && cat checksums.txt)
 
       - name: Upload Linux shared libraries
         if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' }}
         uses: actions/upload-artifact@v7
         with:
           name: libwasmvm-glibc
-          path: |
-            artifacts/linux-shared/libwasmvm.x86_64.so
-            artifacts/linux-shared/libwasmvm.aarch64.so
-            artifacts/linux-shared/checksums.txt
+          path: artifacts/linux-shared/
+          if-no-files-found: error
+
+  build-libwasmvm-cranelift:
+    needs: [changes-wasmvm, cranelift-tests]
+    if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' }}
+    strategy:
+      matrix:
+        builder: [static, linux]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@just
+      - name: Build Cranelift release libraries
+        env:
+          BUILDER: ${{ matrix.builder }}
+        run: |
+          just wasmvm "docker-image-$BUILDER"
+          just wasmvm "artifact-$BUILDER" cranelift
+      - name: Upload Cranelift libraries
+        uses: actions/upload-artifact@v7
+        with:
+          name: cranelift-libwasmvm-${{ matrix.builder }}
+          path: lib/wasmvm/build/cranelift-artifacts/
           if-no-files-found: error
 
   # build-libwasmvm-darwin (job): Builds Darwin shared and static library
@@ -549,22 +604,10 @@ jobs:
       - name: Install just
         uses: taiki-e/install-action@just
 
-      - name: Download tested musl artifacts
+      - name: Download tested libwasmvm artifacts
         uses: actions/download-artifact@v8
         with:
-          name: libwasmvm-muslc
-          path: dist/libwasmvm
-
-      - name: Download tested glibc artifacts
-        uses: actions/download-artifact@v8
-        with:
-          name: libwasmvm-glibc
-          path: dist/libwasmvm
-
-      - name: Download tested Darwin artifacts
-        uses: actions/download-artifact@v8
-        with:
-          name: libwasmvm-darwin
+          pattern: libwasmvm-*
           path: dist/libwasmvm
 
       - name: Collect libwasmvm release artifacts
@@ -581,3 +624,34 @@ jobs:
 
       - name: Publish tested libwasmvm release
         run: just wasmvm release publish "$GITHUB_REF_NAME" --run
+
+  publish-libwasmvm-cranelift:
+    needs: [changes-wasmvm, publish-libwasmvm-release, build-libwasmvm-cranelift]
+    if: ${{ needs.changes-wasmvm.outputs['do-release'] == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: ${{ github.workflow }}-publish-libwasmvm-cranelift-${{ github.ref }}
+      cancel-in-progress: true
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Download tested Cranelift libraries
+        uses: actions/download-artifact@v8
+        with:
+          pattern: cranelift-libwasmvm-*
+          path: dist/cranelift
+          merge-multiple: true
+
+      - name: Append Cranelift libraries and checksums to the release
+        working-directory: dist/cranelift
+        run: |
+          assets=(
+            libwasmvm_muslc-cranelift.x86_64.a
+            libwasmvm_muslc-cranelift.aarch64.a
+            libwasmvm-cranelift.x86_64.so
+            libwasmvm-cranelift.aarch64.so
+          )
+          sha256sum -- "${assets[@]}" > checksums-cranelift.txt
+          gh release upload "$GITHUB_REF_NAME" "${assets[@]}" checksums-cranelift.txt --repo "$GITHUB_REPOSITORY"

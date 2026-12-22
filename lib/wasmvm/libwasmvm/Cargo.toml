@@ -1,6 +1,6 @@
 [package]
 name = "wasmvm"
-version = "1.5.10-nibiru.1"
+version = "1.6.0"
 publish = false
 authors = ["Ethan Frey <ethanfrey@users.noreply.github.com>"]
 edition = "2021"
@@ -22,6 +22,7 @@ crate-type = ["staticlib"]
 
 [features]
 default = []
+cranelift = ["cosmwasm-vm/cranelift"]
 # This feature requires Rust nightly because it depends on the unstable backtrace feature.
 backtraces = []
 

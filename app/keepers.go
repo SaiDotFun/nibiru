@@ -263,10 +263,14 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 		}, ",")
 
 	// Create wasm VM outside keeper so it can be re-used in client keeper
-	wasmVM, err := wasmvm.NewVM(filepath.Join(wasmDir, "wasm"), supportedWasmVMFeatures, wasmVmContractMemoryLimit, wasmConfig.ContractDebugMode, wasmConfig.MemoryCacheSize)
+	app.newWasmVM = func(dir string) (*wasmvm.VM, error) {
+		return wasmvm.NewVM(dir, supportedWasmVMFeatures, wasmVmContractMemoryLimit, wasmConfig.ContractDebugMode, wasmConfig.MemoryCacheSize)
+	}
+	wasmVM, err := app.newWasmVM(wasmDataDir(homePath))
 	if err != nil {
 		panic(err)
 	}
+	app.wasmVM = wasmVM
 
 	wmha := wasmext.MsgHandlerArgs{
 		CustomQuery:      app.InflationKeeper.HostQuery,
@@ -301,6 +305,7 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 		append(
 			GetWasmOpts(*app, appOpts, wmha),
 			wasmkeeper.WithWasmEngine(wasmVM),
+			wasmkeeper.WithModuleKVStores(app.kvStoreKeys()),
 			wasmkeeper.WithStrictContractJSON(app.UpgradeKeeper.MessageValidationActive),
 			wasmkeeper.WithWasm20AliasRegistration(func(ctx sdk.Context, address sdk.AccAddress) error {
 				_, err := app.EvmKeeper.RegisterWasm20AliasForContract(ctx, address)

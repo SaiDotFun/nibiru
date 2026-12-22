@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"runtime/pprof"
 	"syscall"
 	"time"
@@ -60,6 +61,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/types"
 	pruningtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	"github.com/NibiruChain/nibiru/v2/lib/wasmvm"
 )
 
 // StartOptions defines options that can be customized in `StartCmd`
@@ -119,12 +121,38 @@ which accepts a path for the resulting pprof file.
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			serverCtx := sdkserver.GetServerContextFromCmd(cmd)
+			skipCheck, _ := cmd.Flags().GetBool(node.SkipMainnetBuildCheckFlag)
+			if skipCheck {
+				serverCtx.Logger.Error(node.SkipMainnetBuildCheckWarning)
+			}
+			withTM, _ := cmd.Flags().GetBool(WithTendermint)
+			if !withTM && serverCtx.Viper.GetString(flags.FlagChainID) == "" {
+				// The separate BFT process may already have the block store open.
+				genesis, err := cmttypes.GenesisDocFromFile(serverCtx.Config.GenesisFile())
+				if err != nil {
+					return fmt.Errorf("read chain ID from genesis: %w", err)
+				}
+				serverCtx.Viper.Set(flags.FlagChainID, genesis.ChainID)
+			}
+
+			vm, vmErr := wasmvm.LibwasmvmBuildInfo()
+			serverCtx.Logger.Info("libwasmvm build", "version", vm.Version, "compiler", vm.Compiler,
+				"compiler_version", vm.CompilerVersion, "target", vm.Target, "metadata_error", vmErr)
+
+			if !skipCheck {
+				buildErr := node.MainnetPlatformError(runtime.GOOS, runtime.GOARCH)
+				if buildErr == nil {
+					buildErr = wasmCompilerError(mainnetWasmCompiler, vm, vmErr)
+				}
+				if err := checkAppMainnetBuild(serverCtx, withTM, buildErr); err != nil {
+					return err
+				}
+			}
+
 			clientCtx, err := client.GetClientQueryContext(cmd)
 			if err != nil {
 				return err
 			}
-
-			withTM, _ := cmd.Flags().GetBool(WithTendermint)
 			if !withTM {
 				serverCtx.Logger.Info("starting ABCI without Tendermint")
 				return wrapCPUProfile(serverCtx, func() error {
@@ -222,15 +250,6 @@ func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
 	transport := ctx.Viper.GetString(Transport)
 	home := ctx.Viper.GetString(flags.FlagHome)
 
-	// The separate consensus process may already have the block store open.
-	if ctx.Viper.GetString(flags.FlagChainID) == "" {
-		genesis, err := cmttypes.GenesisDocFromFile(ctx.Config.GenesisFile())
-		if err != nil {
-			return fmt.Errorf("read chain ID from genesis: %w", err)
-		}
-		ctx.Viper.Set(flags.FlagChainID, genesis.ChainID)
-	}
-
 	db, err := cmtcfg.OpenDBWithLogger("application", sdkserver.GetAppDBBackend(ctx.Viper), filepath.Join(home, "data"), ctx.Logger)
 	if err != nil {
 		return err
@@ -258,6 +277,9 @@ func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
 
 	if err := conf.ValidateBasic(); err != nil {
 		ctx.Logger.Error("invalid server config", "error", err.Error())
+		return err
+	}
+	if err := warmWasmCache(app, home); err != nil {
 		return err
 	}
 
@@ -327,6 +349,9 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 	}
 
 	app := opts.AppCreator(ctx.Logger, db, traceWriter, ctx.Viper)
+	if err := warmWasmCache(app, home); err != nil {
+		return err
+	}
 
 	recorder := rpcmetrics.New(prometheus.DefaultRegisterer)
 	observeCtx, stopObserving := context.WithCancel(context.Background())
@@ -668,6 +693,18 @@ func openTraceWriter(traceWriterFile string) (w io.Writer, err error) {
 		os.O_WRONLY|os.O_APPEND|os.O_CREATE,
 		0o600,
 	)
+}
+
+func warmWasmCache(app types.Application, home string) error {
+	warmer, ok := app.(interface {
+		WarmWasmCache(context.Context, string) error
+	})
+	if !ok {
+		return nil
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return warmer.WarmWasmCache(ctx, home)
 }
 
 func startTelemetry(cfg config.Config) (*telemetry.Metrics, error) {

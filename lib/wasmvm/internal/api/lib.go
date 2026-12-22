@@ -31,12 +31,22 @@ type (
 )
 
 type Cache struct {
-	ptr *C.cache_t
+	ptr     *C.cache_t
+	dataDir string
 }
 
 type Querier = wvm.Querier
 
 func InitCache(dataDir string, supportedCapabilities string, cacheSize uint32, instanceMemoryLimit uint32) (Cache, error) {
+	// Querier_vtable is passed by value. Reject mismatched layouts before
+	// any calls can pass a GoQuerier across the ABI boundary.
+	version, err := LibwasmvmVersion()
+	if err != nil {
+		return Cache{}, err
+	}
+	if err := checkABI(version); err != nil {
+		return Cache{}, err
+	}
 	dataDirBytes := []byte(dataDir)
 	supportedCapabilitiesBytes := []byte(supportedCapabilities)
 
@@ -51,7 +61,7 @@ func InitCache(dataDir string, supportedCapabilities string, cacheSize uint32, i
 	if err != nil {
 		return Cache{}, errorWithMessage(err, errmsg)
 	}
-	return Cache{ptr: ptr}, nil
+	return Cache{ptr: ptr, dataDir: dataDir}, nil
 }
 
 func ReleaseCache(cache Cache) {
@@ -105,12 +115,15 @@ func GetCode(cache Cache, checksum []byte) ([]byte, error) {
 func Pin(cache Cache, checksum []byte) error {
 	cs := makeView(checksum)
 	defer runtime.KeepAlive(checksum)
-	errmsg := uninitializedUnmanagedVector()
-	_, err := C.pin(cache.ptr, cs, &errmsg)
-	if err != nil {
-		return errorWithMessage(err, errmsg)
-	}
-	return nil
+	_, _, err := callWithModuleRepair(cache, checksum, func() ([]byte, wvm.GasReport, error) {
+		errmsg := uninitializedUnmanagedVector()
+		_, err := C.pin(cache.ptr, cs, &errmsg)
+		if err != nil {
+			err = errorWithMessage(err, errmsg)
+		}
+		return nil, wvm.GasReport{}, err
+	})
+	return err
 }
 
 func Unpin(cache Cache, checksum []byte) error {
@@ -189,15 +202,17 @@ func Instantiate(
 	db := buildDB(&dbState, gasMeter)
 	a := buildAPI(api)
 	q := buildQuerier(querier)
-	var gasReport C.GasReport
-	errmsg := uninitializedUnmanagedVector()
+	return callWithModuleRepair(cache, checksum, func() ([]byte, wvm.GasReport, error) {
+		var gasReport C.GasReport
+		errmsg := uninitializedUnmanagedVector()
 
-	res, err := C.instantiate(cache.ptr, cs, e, i, m, db, a, q, cu64(gasLimit), cbool(printDebug), &gasReport, &errmsg)
-	if err != nil && err.(syscall.Errno) != C.ErrnoValue_Success {
-		// Depending on the nature of the error, `gasUsed` will either have a meaningful value, or just 0.
-		return nil, convertGasReport(gasReport), errorWithMessage(err, errmsg)
-	}
-	return copyAndDestroyUnmanagedVector(res), convertGasReport(gasReport), nil
+		res, err := C.instantiate(cache.ptr, cs, e, i, m, db, a, q, cu64(gasLimit), cbool(printDebug), &gasReport, &errmsg)
+		if err != nil && err.(syscall.Errno) != C.ErrnoValue_Success {
+			// Depending on the nature of the error, `gasUsed` will either have a meaningful value, or just 0.
+			return nil, convertGasReport(gasReport), errorWithMessage(err, errmsg)
+		}
+		return copyAndDestroyUnmanagedVector(res), convertGasReport(gasReport), nil
+	})
 }
 
 func Execute(
@@ -229,15 +244,17 @@ func Execute(
 	db := buildDB(&dbState, gasMeter)
 	a := buildAPI(api)
 	q := buildQuerier(querier)
-	var gasReport C.GasReport
-	errmsg := uninitializedUnmanagedVector()
+	return callWithModuleRepair(cache, checksum, func() ([]byte, wvm.GasReport, error) {
+		var gasReport C.GasReport
+		errmsg := uninitializedUnmanagedVector()
 
-	res, err := C.execute(cache.ptr, cs, e, i, m, db, a, q, cu64(gasLimit), cbool(printDebug), &gasReport, &errmsg)
-	if err != nil && err.(syscall.Errno) != C.ErrnoValue_Success {
-		// Depending on the nature of the error, `gasUsed` will either have a meaningful value, or just 0.
-		return nil, convertGasReport(gasReport), errorWithMessage(err, errmsg)
-	}
-	return copyAndDestroyUnmanagedVector(res), convertGasReport(gasReport), nil
+		res, err := C.execute(cache.ptr, cs, e, i, m, db, a, q, cu64(gasLimit), cbool(printDebug), &gasReport, &errmsg)
+		if err != nil && err.(syscall.Errno) != C.ErrnoValue_Success {
+			// Depending on the nature of the error, `gasUsed` will either have a meaningful value, or just 0.
+			return nil, convertGasReport(gasReport), errorWithMessage(err, errmsg)
+		}
+		return copyAndDestroyUnmanagedVector(res), convertGasReport(gasReport), nil
+	})
 }
 
 func Migrate(
@@ -266,15 +283,17 @@ func Migrate(
 	db := buildDB(&dbState, gasMeter)
 	a := buildAPI(api)
 	q := buildQuerier(querier)
-	var gasReport C.GasReport
-	errmsg := uninitializedUnmanagedVector()
+	return callWithModuleRepair(cache, checksum, func() ([]byte, wvm.GasReport, error) {
+		var gasReport C.GasReport
+		errmsg := uninitializedUnmanagedVector()
 
-	res, err := C.migrate(cache.ptr, cs, e, m, db, a, q, cu64(gasLimit), cbool(printDebug), &gasReport, &errmsg)
-	if err != nil && err.(syscall.Errno) != C.ErrnoValue_Success {
-		// Depending on the nature of the error, `gasUsed` will either have a meaningful value, or just 0.
-		return nil, convertGasReport(gasReport), errorWithMessage(err, errmsg)
-	}
-	return copyAndDestroyUnmanagedVector(res), convertGasReport(gasReport), nil
+		res, err := C.migrate(cache.ptr, cs, e, m, db, a, q, cu64(gasLimit), cbool(printDebug), &gasReport, &errmsg)
+		if err != nil && err.(syscall.Errno) != C.ErrnoValue_Success {
+			// Depending on the nature of the error, `gasUsed` will either have a meaningful value, or just 0.
+			return nil, convertGasReport(gasReport), errorWithMessage(err, errmsg)
+		}
+		return copyAndDestroyUnmanagedVector(res), convertGasReport(gasReport), nil
+	})
 }
 
 func Sudo(
@@ -303,15 +322,17 @@ func Sudo(
 	db := buildDB(&dbState, gasMeter)
 	a := buildAPI(api)
 	q := buildQuerier(querier)
-	var gasReport C.GasReport
-	errmsg := uninitializedUnmanagedVector()
+	return callWithModuleRepair(cache, checksum, func() ([]byte, wvm.GasReport, error) {
+		var gasReport C.GasReport
+		errmsg := uninitializedUnmanagedVector()
 
-	res, err := C.sudo(cache.ptr, cs, e, m, db, a, q, cu64(gasLimit), cbool(printDebug), &gasReport, &errmsg)
-	if err != nil && err.(syscall.Errno) != C.ErrnoValue_Success {
-		// Depending on the nature of the error, `gasUsed` will either have a meaningful value, or just 0.
-		return nil, convertGasReport(gasReport), errorWithMessage(err, errmsg)
-	}
-	return copyAndDestroyUnmanagedVector(res), convertGasReport(gasReport), nil
+		res, err := C.sudo(cache.ptr, cs, e, m, db, a, q, cu64(gasLimit), cbool(printDebug), &gasReport, &errmsg)
+		if err != nil && err.(syscall.Errno) != C.ErrnoValue_Success {
+			// Depending on the nature of the error, `gasUsed` will either have a meaningful value, or just 0.
+			return nil, convertGasReport(gasReport), errorWithMessage(err, errmsg)
+		}
+		return copyAndDestroyUnmanagedVector(res), convertGasReport(gasReport), nil
+	})
 }
 
 func Reply(
@@ -340,15 +361,17 @@ func Reply(
 	db := buildDB(&dbState, gasMeter)
 	a := buildAPI(api)
 	q := buildQuerier(querier)
-	var gasReport C.GasReport
-	errmsg := uninitializedUnmanagedVector()
+	return callWithModuleRepair(cache, checksum, func() ([]byte, wvm.GasReport, error) {
+		var gasReport C.GasReport
+		errmsg := uninitializedUnmanagedVector()
 
-	res, err := C.reply(cache.ptr, cs, e, r, db, a, q, cu64(gasLimit), cbool(printDebug), &gasReport, &errmsg)
-	if err != nil && err.(syscall.Errno) != C.ErrnoValue_Success {
-		// Depending on the nature of the error, `gasUsed` will either have a meaningful value, or just 0.
-		return nil, convertGasReport(gasReport), errorWithMessage(err, errmsg)
-	}
-	return copyAndDestroyUnmanagedVector(res), convertGasReport(gasReport), nil
+		res, err := C.reply(cache.ptr, cs, e, r, db, a, q, cu64(gasLimit), cbool(printDebug), &gasReport, &errmsg)
+		if err != nil && err.(syscall.Errno) != C.ErrnoValue_Success {
+			// Depending on the nature of the error, `gasUsed` will either have a meaningful value, or just 0.
+			return nil, convertGasReport(gasReport), errorWithMessage(err, errmsg)
+		}
+		return copyAndDestroyUnmanagedVector(res), convertGasReport(gasReport), nil
+	})
 }
 
 func Query(
@@ -377,15 +400,17 @@ func Query(
 	db := buildDB(&dbState, gasMeter)
 	a := buildAPI(api)
 	q := buildQuerier(querier)
-	var gasReport C.GasReport
-	errmsg := uninitializedUnmanagedVector()
+	return callWithModuleRepair(cache, checksum, func() ([]byte, wvm.GasReport, error) {
+		var gasReport C.GasReport
+		errmsg := uninitializedUnmanagedVector()
 
-	res, err := C.query(cache.ptr, cs, e, m, db, a, q, cu64(gasLimit), cbool(printDebug), &gasReport, &errmsg)
-	if err != nil && err.(syscall.Errno) != C.ErrnoValue_Success {
-		// Depending on the nature of the error, `gasUsed` will either have a meaningful value, or just 0.
-		return nil, convertGasReport(gasReport), errorWithMessage(err, errmsg)
-	}
-	return copyAndDestroyUnmanagedVector(res), convertGasReport(gasReport), nil
+		res, err := C.query(cache.ptr, cs, e, m, db, a, q, cu64(gasLimit), cbool(printDebug), &gasReport, &errmsg)
+		if err != nil && err.(syscall.Errno) != C.ErrnoValue_Success {
+			// Depending on the nature of the error, `gasUsed` will either have a meaningful value, or just 0.
+			return nil, convertGasReport(gasReport), errorWithMessage(err, errmsg)
+		}
+		return copyAndDestroyUnmanagedVector(res), convertGasReport(gasReport), nil
+	})
 }
 
 func IBCChannelOpen(
@@ -414,15 +439,17 @@ func IBCChannelOpen(
 	db := buildDB(&dbState, gasMeter)
 	a := buildAPI(api)
 	q := buildQuerier(querier)
-	var gasReport C.GasReport
-	errmsg := uninitializedUnmanagedVector()
+	return callWithModuleRepair(cache, checksum, func() ([]byte, wvm.GasReport, error) {
+		var gasReport C.GasReport
+		errmsg := uninitializedUnmanagedVector()
 
-	res, err := C.ibc_channel_open(cache.ptr, cs, e, m, db, a, q, cu64(gasLimit), cbool(printDebug), &gasReport, &errmsg)
-	if err != nil && err.(syscall.Errno) != C.ErrnoValue_Success {
-		// Depending on the nature of the error, `gasUsed` will either have a meaningful value, or just 0.
-		return nil, convertGasReport(gasReport), errorWithMessage(err, errmsg)
-	}
-	return copyAndDestroyUnmanagedVector(res), convertGasReport(gasReport), nil
+		res, err := C.ibc_channel_open(cache.ptr, cs, e, m, db, a, q, cu64(gasLimit), cbool(printDebug), &gasReport, &errmsg)
+		if err != nil && err.(syscall.Errno) != C.ErrnoValue_Success {
+			// Depending on the nature of the error, `gasUsed` will either have a meaningful value, or just 0.
+			return nil, convertGasReport(gasReport), errorWithMessage(err, errmsg)
+		}
+		return copyAndDestroyUnmanagedVector(res), convertGasReport(gasReport), nil
+	})
 }
 
 func IBCChannelConnect(
@@ -451,15 +478,17 @@ func IBCChannelConnect(
 	db := buildDB(&dbState, gasMeter)
 	a := buildAPI(api)
 	q := buildQuerier(querier)
-	var gasReport C.GasReport
-	errmsg := uninitializedUnmanagedVector()
+	return callWithModuleRepair(cache, checksum, func() ([]byte, wvm.GasReport, error) {
+		var gasReport C.GasReport
+		errmsg := uninitializedUnmanagedVector()
 
-	res, err := C.ibc_channel_connect(cache.ptr, cs, e, m, db, a, q, cu64(gasLimit), cbool(printDebug), &gasReport, &errmsg)
-	if err != nil && err.(syscall.Errno) != C.ErrnoValue_Success {
-		// Depending on the nature of the error, `gasUsed` will either have a meaningful value, or just 0.
-		return nil, convertGasReport(gasReport), errorWithMessage(err, errmsg)
-	}
-	return copyAndDestroyUnmanagedVector(res), convertGasReport(gasReport), nil
+		res, err := C.ibc_channel_connect(cache.ptr, cs, e, m, db, a, q, cu64(gasLimit), cbool(printDebug), &gasReport, &errmsg)
+		if err != nil && err.(syscall.Errno) != C.ErrnoValue_Success {
+			// Depending on the nature of the error, `gasUsed` will either have a meaningful value, or just 0.
+			return nil, convertGasReport(gasReport), errorWithMessage(err, errmsg)
+		}
+		return copyAndDestroyUnmanagedVector(res), convertGasReport(gasReport), nil
+	})
 }
 
 func IBCChannelClose(
@@ -488,15 +517,17 @@ func IBCChannelClose(
 	db := buildDB(&dbState, gasMeter)
 	a := buildAPI(api)
 	q := buildQuerier(querier)
-	var gasReport C.GasReport
-	errmsg := uninitializedUnmanagedVector()
+	return callWithModuleRepair(cache, checksum, func() ([]byte, wvm.GasReport, error) {
+		var gasReport C.GasReport
+		errmsg := uninitializedUnmanagedVector()
 
-	res, err := C.ibc_channel_close(cache.ptr, cs, e, m, db, a, q, cu64(gasLimit), cbool(printDebug), &gasReport, &errmsg)
-	if err != nil && err.(syscall.Errno) != C.ErrnoValue_Success {
-		// Depending on the nature of the error, `gasUsed` will either have a meaningful value, or just 0.
-		return nil, convertGasReport(gasReport), errorWithMessage(err, errmsg)
-	}
-	return copyAndDestroyUnmanagedVector(res), convertGasReport(gasReport), nil
+		res, err := C.ibc_channel_close(cache.ptr, cs, e, m, db, a, q, cu64(gasLimit), cbool(printDebug), &gasReport, &errmsg)
+		if err != nil && err.(syscall.Errno) != C.ErrnoValue_Success {
+			// Depending on the nature of the error, `gasUsed` will either have a meaningful value, or just 0.
+			return nil, convertGasReport(gasReport), errorWithMessage(err, errmsg)
+		}
+		return copyAndDestroyUnmanagedVector(res), convertGasReport(gasReport), nil
+	})
 }
 
 func IBCPacketReceive(
@@ -525,15 +556,17 @@ func IBCPacketReceive(
 	db := buildDB(&dbState, gasMeter)
 	a := buildAPI(api)
 	q := buildQuerier(querier)
-	var gasReport C.GasReport
-	errmsg := uninitializedUnmanagedVector()
+	return callWithModuleRepair(cache, checksum, func() ([]byte, wvm.GasReport, error) {
+		var gasReport C.GasReport
+		errmsg := uninitializedUnmanagedVector()
 
-	res, err := C.ibc_packet_receive(cache.ptr, cs, e, pa, db, a, q, cu64(gasLimit), cbool(printDebug), &gasReport, &errmsg)
-	if err != nil && err.(syscall.Errno) != C.ErrnoValue_Success {
-		// Depending on the nature of the error, `gasUsed` will either have a meaningful value, or just 0.
-		return nil, convertGasReport(gasReport), errorWithMessage(err, errmsg)
-	}
-	return copyAndDestroyUnmanagedVector(res), convertGasReport(gasReport), nil
+		res, err := C.ibc_packet_receive(cache.ptr, cs, e, pa, db, a, q, cu64(gasLimit), cbool(printDebug), &gasReport, &errmsg)
+		if err != nil && err.(syscall.Errno) != C.ErrnoValue_Success {
+			// Depending on the nature of the error, `gasUsed` will either have a meaningful value, or just 0.
+			return nil, convertGasReport(gasReport), errorWithMessage(err, errmsg)
+		}
+		return copyAndDestroyUnmanagedVector(res), convertGasReport(gasReport), nil
+	})
 }
 
 func IBCPacketAck(
@@ -562,15 +595,17 @@ func IBCPacketAck(
 	db := buildDB(&dbState, gasMeter)
 	a := buildAPI(api)
 	q := buildQuerier(querier)
-	var gasReport C.GasReport
-	errmsg := uninitializedUnmanagedVector()
+	return callWithModuleRepair(cache, checksum, func() ([]byte, wvm.GasReport, error) {
+		var gasReport C.GasReport
+		errmsg := uninitializedUnmanagedVector()
 
-	res, err := C.ibc_packet_ack(cache.ptr, cs, e, ac, db, a, q, cu64(gasLimit), cbool(printDebug), &gasReport, &errmsg)
-	if err != nil && err.(syscall.Errno) != C.ErrnoValue_Success {
-		// Depending on the nature of the error, `gasUsed` will either have a meaningful value, or just 0.
-		return nil, convertGasReport(gasReport), errorWithMessage(err, errmsg)
-	}
-	return copyAndDestroyUnmanagedVector(res), convertGasReport(gasReport), nil
+		res, err := C.ibc_packet_ack(cache.ptr, cs, e, ac, db, a, q, cu64(gasLimit), cbool(printDebug), &gasReport, &errmsg)
+		if err != nil && err.(syscall.Errno) != C.ErrnoValue_Success {
+			// Depending on the nature of the error, `gasUsed` will either have a meaningful value, or just 0.
+			return nil, convertGasReport(gasReport), errorWithMessage(err, errmsg)
+		}
+		return copyAndDestroyUnmanagedVector(res), convertGasReport(gasReport), nil
+	})
 }
 
 func IBCPacketTimeout(
@@ -599,15 +634,17 @@ func IBCPacketTimeout(
 	db := buildDB(&dbState, gasMeter)
 	a := buildAPI(api)
 	q := buildQuerier(querier)
-	var gasReport C.GasReport
-	errmsg := uninitializedUnmanagedVector()
+	return callWithModuleRepair(cache, checksum, func() ([]byte, wvm.GasReport, error) {
+		var gasReport C.GasReport
+		errmsg := uninitializedUnmanagedVector()
 
-	res, err := C.ibc_packet_timeout(cache.ptr, cs, e, pa, db, a, q, cu64(gasLimit), cbool(printDebug), &gasReport, &errmsg)
-	if err != nil && err.(syscall.Errno) != C.ErrnoValue_Success {
-		// Depending on the nature of the error, `gasUsed` will either have a meaningful value, or just 0.
-		return nil, convertGasReport(gasReport), errorWithMessage(err, errmsg)
-	}
-	return copyAndDestroyUnmanagedVector(res), convertGasReport(gasReport), nil
+		res, err := C.ibc_packet_timeout(cache.ptr, cs, e, pa, db, a, q, cu64(gasLimit), cbool(printDebug), &gasReport, &errmsg)
+		if err != nil && err.(syscall.Errno) != C.ErrnoValue_Success {
+			// Depending on the nature of the error, `gasUsed` will either have a meaningful value, or just 0.
+			return nil, convertGasReport(gasReport), errorWithMessage(err, errmsg)
+		}
+		return copyAndDestroyUnmanagedVector(res), convertGasReport(gasReport), nil
+	})
 }
 
 func convertGasReport(report C.GasReport) wvm.GasReport {

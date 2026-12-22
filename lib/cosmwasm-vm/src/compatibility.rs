@@ -3,6 +3,7 @@ use std::collections::HashSet;
 
 use wasmer::wasmparser::Import;
 use wasmer::wasmparser::TypeRef;
+use wasmer::wasmparser::{CompositeInnerType, Parser, Payload};
 
 use crate::capabilities::required_capabilities_from_module;
 use crate::errors::{VmError, VmResult};
@@ -26,6 +27,7 @@ const SUPPORTED_IMPORTS: &[&str] = &[
     "env.ed25519_batch_verify",
     "env.debug",
     "env.query_chain",
+    "env.module_kv_read",
     #[cfg(feature = "iterator")]
     "env.db_scan",
     #[cfg(feature = "iterator")]
@@ -253,22 +255,74 @@ fn check_wasm_capabilities(
 }
 
 fn check_wasm_functions(module: &ParsedWasm) -> VmResult<()> {
-    if module.function_count > MAX_FUNCTIONS {
+    check_function_limits(
+        module.function_count,
+        module.max_func_params,
+        module.max_func_results,
+        module.total_func_params,
+    )
+}
+
+/// Checks the function limits of code that skips the other static checks.
+/// It reads only the sections that declare functions, so it rejects nothing
+/// else.
+pub(crate) fn check_wasm_function_limits(wasm: &[u8]) -> VmResult<()> {
+    // Parameters per type index. Types that are no function count none.
+    let mut type_params = Vec::new();
+    let (mut functions, mut max_params, mut max_results, mut total_params) =
+        (0, 0, 0, 0);
+    for payload in Parser::new(0).parse_all(wasm) {
+        match payload? {
+            Payload::TypeSection(section) => {
+                for group in section {
+                    for ty in group?.into_types() {
+                        let (params, results) = match ty.composite_type.inner {
+                            CompositeInnerType::Func(ty) => {
+                                (ty.params().len(), ty.results().len())
+                            }
+                            _ => (0, 0),
+                        };
+                        type_params.push(params);
+                        max_params = max_params.max(params);
+                        max_results = max_results.max(results);
+                    }
+                }
+            }
+            Payload::FunctionSection(section) => {
+                for type_index in section {
+                    let params = type_params.get(type_index? as usize);
+                    total_params += params.copied().unwrap_or(0);
+                    functions += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    check_function_limits(functions, max_params, max_results, total_params)
+}
+
+fn check_function_limits(
+    function_count: usize,
+    max_func_params: usize,
+    max_func_results: usize,
+    total_func_params: usize,
+) -> VmResult<()> {
+    if function_count > MAX_FUNCTIONS {
         return Err(VmError::static_validation_err(format!(
             "Wasm contract contains more than {MAX_FUNCTIONS} functions"
         )));
     }
-    if module.max_func_params > MAX_FUNCTION_PARAMS {
+    if max_func_params > MAX_FUNCTION_PARAMS {
         return Err(VmError::static_validation_err(format!(
             "Wasm contract contains function with more than {MAX_FUNCTION_PARAMS} parameters"
         )));
     }
-    if module.max_func_results > MAX_FUNCTION_RESULTS {
+    if max_func_results > MAX_FUNCTION_RESULTS {
         return Err(VmError::static_validation_err(format!(
             "Wasm contract contains function with more than {MAX_FUNCTION_RESULTS} results"
         )));
     }
-    if module.total_func_params > MAX_TOTAL_FUNCTION_PARAMS {
+    if total_func_params > MAX_TOTAL_FUNCTION_PARAMS {
         return Err(VmError::static_validation_err(format!(
             "Wasm contract contains more than {MAX_TOTAL_FUNCTION_PARAMS} function parameters in total"
         )));
@@ -788,6 +842,7 @@ mod tests {
         let wasm = wat::parse_str(
             r#"(module
             (import "env" "db_read" (func (param i32 i32) (result i32)))
+            (import "env" "module_kv_read" (func (param i32) (result i32)))
             (import "env" "db_write" (func (param i32 i32) (result i32)))
             (import "env" "db_remove" (func (param i32) (result i32)))
             (import "env" "addr_validate" (func (param i32) (result i32)))

@@ -70,4 +70,22 @@ if ((fails > 0)); then
   printf '%d failure(s)\n' "$fails"
   exit 1
 fi
+
+# Stop before verification or compilation and inspect the selected runtime.
+check_darwin_runtime() (
+  unset NIBIRU_WASMVM_CRANELIFT NIBIRU_WASMVM_BUILD_FROM_SOURCE
+  if [[ -n "$1" ]]; then export NIBIRU_WASMVM_BUILD_FROM_SOURCE="$1"; fi
+  require_cmds() { :; }
+  detect_os_name() { echo darwin; }
+  detect_arch_name() { echo arm64; }
+  compute_version() { echo test; }
+  compute_commit() { echo test; }
+  verify_go_modules() { [[ "$wasmvm_version" == source ]] || exit 2; exit 0; }
+  main --run
+)
+check_darwin_runtime ""
+if check_darwin_runtime false 2>/dev/null; then
+  echo "expected an incompatible prebuilt runtime to be rejected" >&2
+  exit 1
+fi
 printf 'all passed\n'

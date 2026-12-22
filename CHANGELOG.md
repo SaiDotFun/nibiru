@@ -50,6 +50,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   CosmWasm APIs, storage, schema, ownership and test helpers in
   [`nibiru-std` 1.0](lib/nibiru-std/README.md). Contract authors can
   migrate imports without waiting for a node upgrade.
+- [#3081](https://github.com/SaiDotFun/nibiru/pull/3081) adds batched reads
+  from bank, staking, and slashing to CosmWasm. The node requires
+  `libwasmvm` 1.6.0 for the new callback. Contracts using the default
+  `nibiru-std` features can run without that callback.
 
 ## v2.25.0: ABCI 2.0, Reliable Event Search, and Live Sai Event Streams
 
