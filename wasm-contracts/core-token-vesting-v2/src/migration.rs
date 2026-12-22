@@ -1,10 +1,10 @@
-use cosmwasm_schema::cw_serde;
 #[cfg(not(feature = "library"))]
-use cosmwasm_std::entry_point;
-use cosmwasm_std::{
+use nibiru_std::cw::entry_point;
+use nibiru_std::cw::{
     DepsMut, Env, Order, Response, StdError, StdResult, Uint128, Uint64,
 };
-use cw_storage_plus::{Item, Map};
+use nibiru_std::cw_schema::cw_serde;
+use nibiru_std::cw_state::{Item, Map};
 
 use crate::{
     msg::{NativeDenom, VestingSchedule},
@@ -251,7 +251,7 @@ mod tests {
             VestingScheduleQueryOutput,
         },
     };
-    use cosmwasm_std::{
+    use nibiru_std::cw::{
         attr, coin, from_json,
         testing::{mock_dependencies, mock_env, mock_info, MockQuerier},
         to_json_binary, BankMsg, ContractInfoResponse, ContractResult,

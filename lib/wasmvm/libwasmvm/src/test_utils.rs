@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use cosmwasm_std::{Decimal, Uint128};
+use nibiru_std::cw::{Decimal, Uint128};
 use std::str::FromStr as _;
 
 /// Asserts that two expressions are approximately equal to each other.
