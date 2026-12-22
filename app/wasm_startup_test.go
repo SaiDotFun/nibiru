@@ -44,6 +44,7 @@ func TestWasmStartupWarmsMissingModulesAndRestoresPins(t *testing.T) {
 	require.NoError(t, err)
 	chain.InitChain(abci.RequestInitChain{Time: now, ConsensusParams: sims.DefaultConsensusParams, AppStateBytes: state})
 	ctx := testapp.NewContext(chain)
+	require.NoError(t, chain.InflationKeeper.ActivateContract(ctx))
 	keeper := wasmkeeper.NewGovPermissionKeeper(chain.WasmKeeper)
 	upgradeAddr, found := chain.UpgradeKeeper.ContractAddr(ctx)
 	require.True(t, found)

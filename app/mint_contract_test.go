@@ -174,7 +174,7 @@ func TestMintRejectsUnregisteredInstanceOnImport(t *testing.T) {
 	store.Delete(append(wasmtypes.XRolePrefix, addr...))
 	// Module genesis writes the native snapshot before checking the registry.
 	chain.InflationKeeper.Params.Set(ctx, mint.DefaultParams())
-	require.ErrorContains(t, chain.InflationKeeper.InitContract(ctx, false), "invalid imported x-mint contract metadata")
+	require.ErrorContains(t, chain.InflationKeeper.InitContract(ctx, false), "unregistered x-mint contract")
 	_, active = chain.InflationKeeper.ContractAddr(ctx)
 	require.False(t, active)
 }
@@ -300,6 +300,7 @@ func TestMintHistoricalQueries(t *testing.T) {
 
 func TestMintActivationChecksInflationAccount(t *testing.T) {
 	chain, ctx := testapp.NewNibiruTestAppAndContext()
+	require.NoError(t, chain.InflationKeeper.ActivateContract(ctx))
 	addr, active := chain.InflationKeeper.ContractAddr(ctx)
 	require.True(t, active)
 	require.NoError(t, chain.InflationKeeper.ActivateContract(ctx))
