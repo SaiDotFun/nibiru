@@ -159,7 +159,7 @@ impl Name for cosmos::gov::v1::QueryTallyResultRequest {
 #[cfg(test)]
 mod tests {
 
-    use cosmwasm_std::{Empty, QueryRequest};
+    use crate::cw::{Empty, QueryRequest};
 
     use crate::{
         errors::{NibiruResult, TestResult},
