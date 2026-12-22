@@ -20,7 +20,7 @@ import (
 )
 
 // Build the guest with the instructions in wasm-contracts/ext-raw-fixture.
-func moduleReader(t testing.TB) (*app.NibiruApp, sdk.Context, func(sdk.Context, []byte) ([]byte, error)) {
+func moduleReader(t testing.TB) (*app.NibiruApp, sdk.Context, sdk.AccAddress, func(sdk.Context, []byte) ([]byte, error)) {
 	t.Helper()
 	code, err := os.ReadFile("testdata/ext_raw_fixture.wasm")
 	require.NoError(t, err)
@@ -32,11 +32,11 @@ func moduleReader(t testing.TB) (*app.NibiruApp, sdk.Context, func(sdk.Context, 
 	require.NoError(t, gov.PinCode(ctx, id))
 	addr, _, err := gov.Instantiate(ctx, id, owner, nil, []byte("{}"), "module-reader", nil)
 	require.NoError(t, err)
-	return chain, ctx, func(c sdk.Context, msg []byte) ([]byte, error) { return chain.WasmKeeper.QuerySmart(c, addr, msg) }
+	return chain, ctx, addr, func(c sdk.Context, msg []byte) ([]byte, error) { return chain.WasmKeeper.QuerySmart(c, addr, msg) }
 }
 
 func TestModuleKVContract(t *testing.T) {
-	chain, ctx, query := moduleReader(t)
+	chain, ctx, addr, query := moduleReader(t)
 	dels := chain.StakingKeeper.GetAllDelegations(ctx)
 	require.NotEmpty(t, dels)
 	d := dels[0]
@@ -52,6 +52,10 @@ func TestModuleKVContract(t *testing.T) {
 	require.NoError(t, err)
 	out, err := query(ctx, msg)
 	require.NoError(t, err)
+	require.NoError(t, chain.WasmKeeper.RegisterXContract(ctx, "x/reader", addr))
+	registered, err := query(ctx, msg)
+	require.NoError(t, err)
+	require.Equal(t, out, registered)
 	var fields []string
 	require.NoError(t, json.Unmarshal(out, &fields))
 	require.Equal(t, []string{
@@ -73,7 +77,7 @@ func TestModuleKVContract(t *testing.T) {
 }
 
 func balanceBatch(t testing.TB, count int) (func() ([]byte, error), []byte) {
-	chain, ctx, query := moduleReader(t)
+	chain, ctx, _, query := moduleReader(t)
 	addresses := make([]string, count)
 	amounts := make([]string, count)
 	for i := range addresses {

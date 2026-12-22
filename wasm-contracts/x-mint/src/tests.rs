@@ -8,7 +8,7 @@ use nibiru_std::cw::{
 
 fn mock_dependencies(
 ) -> OwnedDeps<MockStorage, MockApi, MockQuerier<HostQuery>, HostQuery> {
-    OwnedDeps {
+    let mut deps = OwnedDeps {
         storage: MockStorage::default(),
         api: MockApi::default(),
         querier: MockQuerier::new(&[]).with_custom_handler(|query| {
@@ -17,14 +17,42 @@ fn mock_dependencies(
                     HostQuery::ChainParams { sender } => {
                         to_json_binary(&(sender == "admin"))
                     }
-                    HostQuery::MintBalance {} => to_json_binary("7"),
-                    HostQuery::UnibiSupply {} => to_json_binary("36000"),
                 }
                 .unwrap(),
             ))
         }),
         custom_query_type: Default::default(),
-    }
+    };
+    INFLATION_ACCOUNT
+        .save(&mut deps.storage, &inflation_account())
+        .unwrap();
+    deps.querier.update_ext_raw(|module, key| {
+        assert_eq!(module, nibiru_std::ext_raw::Module::Bank);
+        if key == b"\x00unibi" {
+            return Ok(Some(Binary::from(b"36000")));
+        }
+        assert_eq!(key, [b"\x02\x14".as_slice(), &[8; 20], b"unibi"].concat());
+        Ok(Some(Binary::from(b"7")))
+    });
+    deps
+}
+
+fn inflation_account() -> String {
+    bech32::encode("nibi", [8u8; 20].to_base32(), Variant::Bech32).unwrap()
+}
+
+#[test]
+fn missing_balance_is_zero_but_invalid_data_stops_issuance() {
+    let mut deps = mock_dependencies();
+    deps.querier.update_ext_raw(|_, _| Ok(None));
+    assert!(state()
+        .after_epoch_end(deps.as_ref(), DAY, 1u64.into())
+        .is_ok());
+    deps.querier
+        .update_ext_raw(|_, _| Ok(Some(Binary::from(b"bad"))));
+    assert!(state()
+        .after_epoch_end(deps.as_ref(), DAY, 1u64.into())
+        .is_err());
 }
 
 fn adapter() -> String {
@@ -242,6 +270,7 @@ fn chain_params_messages_edit_and_query_state() {
         mock_env(),
         mock_info("creator", &[]),
         InstantiateMsg {
+            inflation_account: inflation_account(),
             adapter: adapter.clone(),
             state: initial,
         },
@@ -291,6 +320,7 @@ fn epoch_requires_adapter_and_emits_pre_transition_provision() {
         mock_env(),
         mock_info("creator", &[]),
         InstantiateMsg {
+            inflation_account: inflation_account(),
             adapter: adapter.clone(),
             state: state(),
         },
@@ -337,6 +367,7 @@ fn rejects_invalid_adapter_or_bootstrap_funds() {
             mock_env(),
             mock_info("creator", &funds),
             InstantiateMsg {
+                inflation_account: inflation_account(),
                 adapter: address,
                 state: state()
             },
@@ -356,6 +387,7 @@ fn rejects_unauthorized_mutations_and_execute_funds() {
         mock_env(),
         mock_info("creator", &[]),
         InstantiateMsg {
+            inflation_account: inflation_account(),
             adapter: adapter.clone(),
             state: initial.clone(),
         },

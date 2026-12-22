@@ -9,6 +9,18 @@ use nibiru_std::cw::{
 };
 use nibiru_std::cw_schema::{cw_serde, QueryResponses};
 use nibiru_std::cw_state::Item;
+use nibiru_std::ext_raw::{BankBalances, BankSupply, RawRead};
+
+const INFLATION_ACCOUNT: Item<String> = Item::new("inflation_account");
+const DENOM: &str = "unibi";
+
+fn bank_amount(reads: Vec<RawRead<Uint256>>) -> StdResult<Uint256> {
+    match reads.as_slice() {
+        [RawRead::Value(amount)] => Ok(*amount),
+        [RawRead::Missing] => Ok(Uint256::zero()),
+        _ => Err(StdError::generic_err("invalid mint bank record")),
+    }
+}
 
 const ADAPTER: Item<String> = Item::new("adapter");
 const STATE: Item<State> = Item::new("state");
@@ -42,6 +54,7 @@ pub struct State {
 #[cw_serde]
 pub struct InstantiateMsg {
     pub adapter: String,
+    pub inflation_account: String,
     pub state: State,
 }
 
@@ -82,8 +95,6 @@ pub enum QueryMsg {
 #[cw_serde]
 pub enum HostQuery {
     ChainParams { sender: String },
-    MintBalance {},
-    UnibiSupply {},
 }
 impl CustomQuery for HostQuery {}
 
@@ -253,8 +264,11 @@ impl State {
         let mut strategic_reserve = Uint256::zero();
         if !amount.is_zero() {
             // Sweep any prior balance together with the remainder after truncation.
-            let balance: Uint256 =
-                deps.querier.query(&Custom(HostQuery::MintBalance {}))?;
+            let account = INFLATION_ACCOUNT.load(deps.storage)?;
+            let balance = bank_amount(
+                deps.querier
+                    .query_ext_raw(BankBalances::new(&[account], DENOM))?,
+            )?;
             strategic_reserve = balance
                 .checked_add(amount)?
                 .checked_sub(staking_rewards)?
@@ -311,8 +325,13 @@ pub fn instantiate(
     msg: InstantiateMsg,
 ) -> StdResult<Response> {
     reject_funds(&info)?;
-    validate_adapter(&msg.adapter)?;
+    validate_address(&msg.adapter)?;
+    validate_address(&msg.inflation_account)?;
+    if msg.adapter == msg.inflation_account {
+        return Err(StdError::generic_err("mint account cannot be the adapter"));
+    }
     msg.state.params.validate()?;
+    INFLATION_ACCOUNT.save(deps.storage, &msg.inflation_account)?;
     ADAPTER.save(deps.storage, &msg.adapter)?;
     STATE.save(deps.storage, &msg.state)?;
     Ok(Response::new())
@@ -331,9 +350,9 @@ pub fn query(deps: Deps<HostQuery>, _: Env, msg: QueryMsg) -> StdResult<Binary> 
             // Fixed gRPC queries supply the bank snapshot because callbacks are disabled.
             let amount: Uint256 = match supply {
                 Some(amount) => amount,
-                None => {
-                    deps.querier.query(&Custom(HostQuery::UnibiSupply {}))?
-                }
+                None => bank_amount(
+                    deps.querier.query_ext_raw(BankSupply::new(&[DENOM]))?,
+                )?,
             };
             let supply = LegacyDec::parse(&amount.to_string())?;
             if matches!(msg, QueryMsg::InflationRate { .. }) {
@@ -397,14 +416,14 @@ fn reject_funds(info: &MessageInfo) -> StdResult<()> {
     Ok(())
 }
 
-fn validate_adapter(adapter: &str) -> StdResult<()> {
-    let invalid = || StdError::generic_err("invalid mint adapter address");
+fn validate_address(address: &str) -> StdResult<()> {
+    let invalid = || StdError::generic_err("invalid mint address");
     let (prefix, words, variant) =
-        bech32::decode(adapter).map_err(|_| invalid())?;
+        bech32::decode(address).map_err(|_| invalid())?;
     if prefix != "nibi"
         || variant != Variant::Bech32
         || Vec::<u8>::from_base32(&words).map_err(|_| invalid())?.len() != 20
-        || adapter != adapter.to_ascii_lowercase()
+        || address != address.to_ascii_lowercase()
     {
         return Err(invalid());
     }
