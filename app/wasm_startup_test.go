@@ -90,7 +90,7 @@ func TestWasmStartupWarmsMissingModulesAndRestoresPins(t *testing.T) {
 	require.NoError(t, err)
 	readerID, _, err := keeper.Create(ctx, creator, reader, nil)
 	require.NoError(t, err)
-	readerAddr, err := keeper.Instantiate(ctx, readerID, creator, nil, []byte("{}"), "reader", nil)
+	readerAddr, _, err := keeper.Instantiate(ctx, readerID, creator, nil, []byte("{}"), "reader", nil)
 	require.NoError(t, err)
 	balanceQuery := []byte(fmt.Sprintf(`{"balances":{"addresses":[%q],"denom":"unibi"}}`, creator.String()))
 	require.NoError(t, testapp.FundAccount(chain.BankKeeper, ctx, creator, sdk.NewCoins(sdk.NewInt64Coin("unibi", 71))))
