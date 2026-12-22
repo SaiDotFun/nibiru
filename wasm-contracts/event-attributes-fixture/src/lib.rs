@@ -1,4 +1,4 @@
-use cosmwasm_std::{
+use nibiru_std::cw::{
     entry_point, Attribute, DepsMut, Empty, Env, Event, MessageInfo, Response,
     StdResult,
 };

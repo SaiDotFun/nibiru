@@ -1,9 +1,9 @@
-use cosmwasm_schema::cw_serde;
-use cosmwasm_std::{Addr, StdResult, Storage};
+use nibiru_std::cw::{Addr, StdResult, Storage};
+use nibiru_std::cw_schema::cw_serde;
 
 use cw3::{Ballot, Proposal};
-use cw_storage_plus::{Item, Map};
-use cw_utils::{Duration, Threshold};
+use nibiru_std::cw_state::{Item, Map};
+use nibiru_std::cw_utils::{Duration, Threshold};
 
 #[cw_serde]
 pub struct Config {
