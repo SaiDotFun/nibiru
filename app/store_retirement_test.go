@@ -1,0 +1,98 @@
+package app_test
+
+import (
+	"testing"
+
+	tmdb "github.com/cometbft/cometbft-db"
+	"github.com/stretchr/testify/require"
+
+	"github.com/NibiruChain/nibiru/v2/app"
+	"github.com/NibiruChain/nibiru/v2/app/upgrades"
+	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
+	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
+	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz"
+	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
+	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
+)
+
+// Exercise application startup with synthetic legacy trees. This deliberately
+// stops below ABCI. No production upgrade declares this layout change.
+func TestInertStoreRetirement(t *testing.T) {
+	db := tmdb.NewMemDB()
+	opts := sims.AppOptionsMap{flags.FlagHome: t.TempDir()}
+	open := func(load bool) *app.NibiruApp { return app.NewNibiruApp(log.NewNopLogger(), db, nil, load, opts) }
+	plan := upgrades.NewVanillaUpgrade("test-retire")
+	names := []string{"feeibc", "devgas", "authz"}
+	plan.StoreUpgrades.Deleted = names
+	previous := app.Upgrades
+	defer func() { app.Upgrades = previous }()
+	app.Upgrades = []upgrades.Upgrade{plan}
+
+	before := open(false)
+	ms := before.CommitMultiStore().(*rootmulti.Store)
+	for _, name := range names {
+		require.Nil(t, before.GetKey(name))
+		require.NotContains(t, before.ModuleManager.Modules, name)
+		ms.MountStoreWithDB(storetypes.NewKVStoreKey(name), storetypes.StoreTypeIAVL, nil)
+	}
+	require.NoError(t, before.LoadLatestVersion())
+	key := []byte{1}
+	for _, name := range []string{"authz", "devgas", "bank"} {
+		ms.GetStoreByName(name).(storetypes.KVStore).Set(key, []byte("fixture"))
+	}
+	first := ms.Commit()
+	require.Equal(t, int64(1), first.Version)
+	require.Panics(t, func() { open(true) })
+	write := func(name string, height int64) {
+		require.NoError(t, before.UpgradeKeeper.DumpUpgradeInfoToDisk(height, upgradetypes.Plan{Name: name}))
+	}
+	write("unrelated", 2)
+	require.Panics(t, func() { open(true) })
+	write(plan.UpgradeName, 3)
+	require.Panics(t, func() { open(true) })
+	write(plan.UpgradeName, 2)
+	transition := open(true)
+	current := transition.CommitMultiStore().(*rootmulti.Store)
+	require.Equal(t, first, current.LastCommitID())
+	for _, name := range names {
+		require.Nil(t, current.GetStoreByName(name).(storetypes.KVStore).Get(key))
+	}
+	expected := current.WorkingHash()
+	second := current.Commit()
+	require.Equal(t, expected, second.Hash)
+	restarted := open(true)
+	after := restarted.CommitMultiStore().(*rootmulti.Store)
+	require.Equal(t, second, after.LastCommitID())
+	for _, name := range names {
+		require.Nil(t, current.GetStoreByName(name))
+		require.Nil(t, after.GetStoreByName(name))
+	}
+	require.True(t, restarted.BankKeeper.BlockedAddr(authtypes.NewModuleAddress("feeibc")))
+	require.Equal(t, []byte("fixture"), after.GetStoreByName("bank").(storetypes.KVStore).Get(key))
+	require.Equal(t, current.WorkingHash(), after.Commit().Hash)
+}
+
+func TestDisabledAuthzRoutesWithoutStore(t *testing.T) {
+	a, ctx := testapp.NewNibiruTestAppAndContext()
+	require.Nil(t, a.GetKey("authz"))
+	from, to := authtypes.NewModuleAddress("from"), authtypes.NewModuleAddress("to")
+	const send = "/cosmos.bank.v1beta1.MsgSend"
+	grant, err := authz.NewMsgGrant(from, to, authz.NewGenericAuthorization(send), nil)
+	require.NoError(t, err)
+	revoke := authz.NewMsgRevoke(from, to, send)
+	exec := authz.NewMsgExec(to, []sdk.Msg{&revoke})
+	for _, msg := range []sdk.Msg{grant, &exec, &revoke} {
+		handler := a.MsgServiceRouter().Handler(msg)
+		require.NotNil(t, handler)
+		_, err := handler(ctx, msg)
+		require.ErrorIs(t, err, authz.ErrAuthzDisabled)
+	}
+	for _, method := range []string{"Grants", "GranterGrants", "GranteeGrants"} {
+		require.NotNil(t, a.GRPCQueryRouter().Route("/cosmos.authz.v1beta1.Query/"+method))
+	}
+}

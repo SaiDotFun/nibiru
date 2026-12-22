@@ -2,6 +2,10 @@ package app
 
 import (
 	"fmt"
+	"slices"
+
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
+	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/docs/statik"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
@@ -67,13 +71,37 @@ func (app *NibiruApp) setUpgradeStoreLoaders() {
 		panic(fmt.Sprintf("failed to read upgrade info from disk: %s", err.Error()))
 	}
 
-	if app.UpgradeKeeper.IsSkipHeight(upgradeInfo.Height) {
-		return
+	var changes storetypes.StoreUpgrades
+	if !app.UpgradeKeeper.IsSkipHeight(upgradeInfo.Height) {
+		for _, u := range Upgrades {
+			if upgradeInfo.Name == u.UpgradeName {
+				changes = u.StoreUpgrades
+				app.SetStoreLoader(upgradetypes.UpgradeStoreLoader(upgradeInfo.Height, &changes))
+				break
+			}
+		}
 	}
 
-	for _, u := range Upgrades {
-		if upgradeInfo.Name == u.UpgradeName {
-			app.SetStoreLoader(upgradetypes.UpgradeStoreLoader(upgradeInfo.Height, &u.StoreUpgrades))
+	// Rootmulti only deletes mounted stores. Refuse to silently omit a
+	// previously committed tree on ordinary startup. Only the rehearsal
+	// test registers an upgrade deleting these stores.
+	ms := app.CommitMultiStore().(*rootmulti.Store)
+	last := ms.LastCommitID().Version
+	if last == 0 {
+		return
+	}
+	info, err := ms.GetCommitInfo(last)
+	if err != nil {
+		panic(err)
+	}
+	retired := []string{deprecatedIBCFeeStoreKey, "authz", "devgas"}
+	for _, store := range info.StoreInfos {
+		if !slices.Contains(retired, store.Name) {
+			continue
 		}
+		if upgradeInfo.Height != last+1 || !changes.IsDeleted(store.Name) {
+			panic(fmt.Sprintf("cannot drop %s without a scheduled store deletion at height %d", store.Name, last+1))
+		}
+		ms.MountStoreWithDB(storetypes.NewKVStoreKey(store.Name), storetypes.StoreTypeIAVL, nil)
 	}
 }

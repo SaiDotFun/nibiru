@@ -276,8 +276,6 @@ func NewNibiruApp(
 
 			// ibc keys
 			ibctransfertypes.StoreKey,
-			// Retain the empty historical ICS-29 store as an inert tombstone.
-			deprecatedIBCFeeStoreKey,
 			ibcexported.StoreKey,
 			icahosttypes.StoreKey,
 			icacontrollertypes.StoreKey,
