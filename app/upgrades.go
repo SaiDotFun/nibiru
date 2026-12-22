@@ -4,10 +4,11 @@ import (
 	"fmt"
 	"slices"
 
+	cmtproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
+	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/docs/statik"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
-
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/docs/statik"
+	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	crisistypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis/types"
@@ -82,9 +83,9 @@ func (app *NibiruApp) setUpgradeStoreLoaders() {
 		}
 	}
 
-	// Rootmulti only deletes mounted stores. Refuse to silently omit a
-	// previously committed tree on ordinary startup. Only the rehearsal
-	// test registers an upgrade deleting these stores.
+	// Leave retired stores unmounted. The next commit excludes their roots
+	// without scanning historical keys. Only the test plan permits this
+	// transition. The old physical trees remain until a clean restore.
 	ms := app.CommitMultiStore().(*rootmulti.Store)
 	last := ms.LastCommitID().Version
 	if last == 0 {
@@ -94,6 +95,7 @@ func (app *NibiruApp) setUpgradeStoreLoaders() {
 	if err != nil {
 		panic(err)
 	}
+	detach := false
 	retired := []string{deprecatedIBCFeeStoreKey, "authz", "devgas"}
 	for _, store := range info.StoreInfos {
 		if !slices.Contains(retired, store.Name) {
@@ -102,6 +104,24 @@ func (app *NibiruApp) setUpgradeStoreLoaders() {
 		if upgradeInfo.Height != last+1 || !changes.IsDeleted(store.Name) {
 			panic(fmt.Sprintf("cannot drop %s without a scheduled store deletion at height %d", store.Name, last+1))
 		}
-		ms.MountStoreWithDB(storetypes.NewKVStoreKey(store.Name), storetypes.StoreTypeIAVL, nil)
+		if ms.StoreKeysByName()[store.Name] != nil {
+			panic(fmt.Sprintf("retired store %s is still mounted", store.Name))
+		}
+		detach = true
+	}
+	if detach {
+		// A stale local upgrade-info.json cannot authorize a layout change.
+		load := upgradetypes.UpgradeStoreLoader(upgradeInfo.Height, &changes)
+		app.SetStoreLoader(func(ms sdk.CommitMultiStore) error {
+			if err := load(ms); err != nil {
+				return err
+			}
+			ctx := app.NewUncachedContext(true, cmtproto.Header{Height: last, Time: info.Timestamp})
+			plan, found := app.UpgradeKeeper.GetUpgradePlan(ctx)
+			if !found || plan.Name != upgradeInfo.Name || plan.Height != upgradeInfo.Height {
+				return fmt.Errorf("store retirement requires committed upgrade %q at height %d", upgradeInfo.Name, upgradeInfo.Height)
+			}
+			return nil
+		})
 	}
 }

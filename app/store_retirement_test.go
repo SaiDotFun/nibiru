@@ -1,6 +1,7 @@
 package app_test
 
 import (
+	cmtproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 	"testing"
 
 	tmdb "github.com/cometbft/cometbft-db"
@@ -56,11 +57,17 @@ func TestInertStoreRetirement(t *testing.T) {
 	write(plan.UpgradeName, 3)
 	require.Panics(t, func() { open(true) })
 	write(plan.UpgradeName, 2)
+	stale := open(false)
+	require.ErrorContains(t, stale.LoadLatestVersion(), "requires committed upgrade")
+	ctx := before.NewUncachedContext(false, cmtproto.Header{Height: 1})
+	require.NoError(t, before.UpgradeKeeper.ScheduleUpgrade(ctx, upgradetypes.Plan{Name: plan.UpgradeName, Height: 3}))
+	scheduled := ms.Commit()
+	write(plan.UpgradeName, 3)
 	transition := open(true)
 	current := transition.CommitMultiStore().(*rootmulti.Store)
-	require.Equal(t, first, current.LastCommitID())
+	require.Equal(t, scheduled, current.LastCommitID())
 	for _, name := range names {
-		require.Nil(t, current.GetStoreByName(name).(storetypes.KVStore).Get(key))
+		require.Nil(t, current.GetStoreByName(name))
 	}
 	expected := current.WorkingHash()
 	second := current.Commit()
