@@ -1,7 +1,7 @@
-use cosmwasm_std::{
+use nibiru_std::cw::{
     to_json_binary, Binary, Deps, DepsMut, Env, MessageInfo, Response,
 };
-use cw2::set_contract_version;
+use nibiru_std::cw2::set_contract_version;
 
 use crate::{
     msg::{ExecuteMsg, InstantiateMsg, QueryMsg},
@@ -10,7 +10,7 @@ use crate::{
 
 type ContractError = anyhow::Error;
 
-#[cfg_attr(not(feature = "library"), cosmwasm_std::entry_point)]
+#[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
 pub fn instantiate(
     deps: DepsMut,
     _env: Env,
@@ -33,7 +33,7 @@ pub fn instantiate(
     Ok(Response::default())
 }
 
-#[cfg_attr(not(feature = "library"), cosmwasm_std::entry_point)]
+#[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
 pub fn execute(
     deps: DepsMut,
     _env: Env,
@@ -70,7 +70,7 @@ pub fn execute(
     }
 }
 
-#[cfg_attr(not(feature = "library"), cosmwasm_std::entry_point)]
+#[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
 pub fn query(
     deps: Deps,
     _env: Env,
@@ -90,7 +90,6 @@ pub const CONTRACT_VERSION: &str = env!("CARGO_PKG_VERSION");
 #[cfg(test)]
 pub mod tests {
 
-    use easy_addr;
     use nibiru_std::errors::TestResult;
 
     use crate::{
@@ -112,7 +111,7 @@ pub mod tests {
     /// the smart contract owner.
     #[test]
     pub fn test_exec() -> TestResult {
-        let not_owner = easy_addr::addr!("not-owner");
+        let not_owner = nibiru_std::addr!("not-owner");
 
         let test_cases: Vec<TestCaseExec> = vec![
             TestCaseExec {
@@ -173,7 +172,7 @@ pub mod tests {
 
             let query_req = QueryMsg::Count {};
             let binary = query(deps.as_ref(), env, query_req)?;
-            let query_resp: State = cosmwasm_std::from_json(binary)?;
+            let query_resp: State = nibiru_std::cw::from_json(binary)?;
 
             let state = query_resp;
             let got_count_after = state.count;

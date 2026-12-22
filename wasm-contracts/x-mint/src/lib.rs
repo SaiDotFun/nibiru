@@ -1,14 +1,14 @@
 mod decimal;
 
 use bech32::{FromBase32, Variant};
-use cosmwasm_schema::{cw_serde, QueryResponses};
-use cosmwasm_std::{
+use decimal::LegacyDec;
+use nibiru_std::cw::{
     to_json_binary, Binary, CosmosMsg, CustomMsg, CustomQuery, Deps, DepsMut,
     Env, MessageInfo, QueryRequest::Custom, Response, StdError, StdResult,
     Uint256, Uint64,
 };
-use cw_storage_plus::Item;
-use decimal::LegacyDec;
+use nibiru_std::cw_schema::{cw_serde, QueryResponses};
+use nibiru_std::cw_state::Item;
 
 const ADAPTER: Item<String> = Item::new("adapter");
 const STATE: Item<State> = Item::new("state");
@@ -303,7 +303,7 @@ impl State {
     }
 }
 
-#[cfg_attr(not(feature = "library"), cosmwasm_std::entry_point)]
+#[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
 pub fn instantiate(
     deps: DepsMut<HostQuery>,
     _: Env,
@@ -318,7 +318,7 @@ pub fn instantiate(
     Ok(Response::new())
 }
 
-#[cfg_attr(not(feature = "library"), cosmwasm_std::entry_point)]
+#[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
 pub fn query(deps: Deps<HostQuery>, _: Env, msg: QueryMsg) -> StdResult<Binary> {
     let state = STATE.load(deps.storage)?;
     match msg {
@@ -345,7 +345,7 @@ pub fn query(deps: Deps<HostQuery>, _: Env, msg: QueryMsg) -> StdResult<Binary> 
     }
 }
 
-#[cfg_attr(not(feature = "library"), cosmwasm_std::entry_point)]
+#[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
 pub fn execute(
     deps: DepsMut<HostQuery>,
     _: Env,

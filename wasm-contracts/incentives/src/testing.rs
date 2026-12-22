@@ -4,10 +4,10 @@ mod integration_test {
     use crate::msgs::{ExecuteMsg, InstantiateMsg, QueryMsg};
     use crate::state::{EpochInfo, Funding};
 
-    use cosmwasm_std::{from_json, Addr, Coin};
-    use cw_multi_test::{App, BankSudo, ContractWrapper, Executor};
-    use easy_addr::addr;
+    use nibiru_std::addr;
+    use nibiru_std::cw::{from_json, Addr, Coin};
     use nibiru_std::errors::TestResult;
+    use nibiru_std::multi_test::{App, BankSudo, ContractWrapper, Executor};
 
     const ADDR_ROOT: &str = addr!("root");
 

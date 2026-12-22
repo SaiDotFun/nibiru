@@ -1,5 +1,5 @@
 use bech32::{FromBase32, ToBase32, Variant};
-use cosmwasm_std::{StdError, StdResult};
+use nibiru_std::cw::{StdError, StdResult};
 
 const PREFIX: &str = "nibi";
 

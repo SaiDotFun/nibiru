@@ -1,5 +1,5 @@
-use cosmwasm_schema::cw_serde;
-use cw_storage_plus::Item;
+use nibiru_std::cw_schema::cw_serde;
+use nibiru_std::cw_state::Item;
 
 use crate::msg::WasmSudoMsg;
 

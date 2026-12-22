@@ -1,6 +1,6 @@
 use bech32::{ToBase32, Variant};
-use cosmwasm_std::testing::{mock_dependencies, mock_env, mock_info};
-use cosmwasm_std::{from_json, Storage};
+use nibiru_std::cw::testing::{mock_dependencies, mock_env, mock_info};
+use nibiru_std::cw::{from_json, Storage};
 
 use crate::contract::{
     execute as execute_contract, instantiate, query, ContractError, CHAIN_PARAMS,
@@ -22,11 +22,11 @@ fn adapter() -> String {
 }
 
 fn execute(
-    deps: cosmwasm_std::DepsMut,
-    env: cosmwasm_std::Env,
-    original_signer: cosmwasm_std::MessageInfo,
+    deps: nibiru_std::cw::DepsMut,
+    env: nibiru_std::cw::Env,
+    original_signer: nibiru_std::cw::MessageInfo,
     action: Action,
-) -> Result<cosmwasm_std::Response, ContractError> {
+) -> Result<nibiru_std::cw::Response, ContractError> {
     execute_contract(
         deps,
         env,
@@ -39,7 +39,7 @@ fn execute(
 }
 
 fn init(
-    storage: cosmwasm_std::DepsMut,
+    storage: nibiru_std::cw::DepsMut,
     root: String,
     roles: Vec<RoleMembers>,
     actors: Option<ZeroGasActors>,
@@ -367,7 +367,7 @@ fn only_adapter_can_forward_and_forged_senders_do_not_write() {
         execute_contract(
             deps.as_mut(),
             mock_env(),
-            mock_info(&adapter(), &[cosmwasm_std::coin(1, "unibi")]),
+            mock_info(&adapter(), &[nibiru_std::cw::coin(1, "unibi")]),
             envelope,
         ),
         Err(ContractError::FundsNotAllowed),

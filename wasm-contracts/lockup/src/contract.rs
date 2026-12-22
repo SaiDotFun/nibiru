@@ -6,13 +6,13 @@ use crate::msgs::{ExecuteMsg, InstantiateMsg, QueryMsg};
 use crate::state::{
     locks, Lock, LockState, LOCKS_ID, NOT_UNLOCKING_BLOCK_IDENTIFIER,
 };
-use cosmwasm_std::{
+use nibiru_std::cw::{
     to_json_binary, BankMsg, Binary, CosmosMsg, Deps, DepsMut, Env, Event,
     MessageInfo, Order, Response, StdResult,
 };
-use cw_storage_plus::Bound;
+use nibiru_std::cw_state::Bound;
 
-#[cfg_attr(not(feature = "library"), cosmwasm_std::entry_point)]
+#[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
 pub fn instantiate(
     deps: DepsMut,
     _env: Env,
@@ -24,7 +24,7 @@ pub fn instantiate(
     Ok(Response::new())
 }
 
-#[cfg_attr(not(feature = "library"), cosmwasm_std::entry_point)]
+#[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
 pub fn execute(
     deps: DepsMut,
     env: Env,
@@ -170,7 +170,7 @@ pub(crate) fn execute_lock(
     Ok(Response::new().add_events(events))
 }
 
-#[cfg_attr(not(feature = "library"), cosmwasm_std::entry_point)]
+#[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
 pub fn query(deps: Deps, env: Env, msg: QueryMsg) -> StdResult<Binary> {
     match msg {
         QueryMsg::LocksByDenomAndAddressUnlockingAfter {
@@ -278,9 +278,9 @@ mod tests {
     use crate::contract::{execute_lock, instantiate, query};
     use crate::msgs::{InstantiateMsg, QueryMsg};
     use crate::state::Lock;
-    use cosmwasm_std::testing::{mock_dependencies, mock_env, mock_info};
+    use nibiru_std::cw::testing::{mock_dependencies, mock_env, mock_info};
 
-    use cosmwasm_std::{from_json, Coin, DepsMut, Env};
+    use nibiru_std::cw::{from_json, Coin, DepsMut, Env};
 
     /// A 'TestLock' is struct representating an "owner" locking "coins" for
     /// some "duration".

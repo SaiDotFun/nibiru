@@ -1,6 +1,6 @@
 use thiserror::Error;
 
-use cosmwasm_std as cw;
+use crate::cw;
 
 /// Shorthand for an empty anyhow::Result. Useful for idiomatic tests.
 pub type TestResult = anyhow::Result<()>;

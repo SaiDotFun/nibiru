@@ -1,6 +1,6 @@
 //! error.rs: Errors returned by the x-consensus contract.
 
-use cosmwasm_std::StdError;
+use nibiru_std::cw::StdError;
 use thiserror::Error;
 
 /// Every error the contract returns. Any error fails the whole message, so
