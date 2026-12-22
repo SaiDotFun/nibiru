@@ -5,7 +5,7 @@ use std::{
     str::FromStr,
 };
 
-use cosmwasm_std as cw;
+use crate::cw;
 
 // cosmwasm dec from sdk dec
 // TODO: cosmwasm dec from sdk int  -> What's the max value
@@ -21,7 +21,7 @@ pub enum Sign {
     Zero,
 }
 
-/// DecimalExt: Implements a signed version of `cosmwasm_std::Decimal`
+/// DecimalExt: Implements a signed version of `nibiru_std::cw::Decimal`
 /// with extentions for generating protobuf type strings.
 #[derive(Copy, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct DecimalExt {
@@ -39,7 +39,7 @@ impl DecimalExt {
         self.sign
     }
 
-    /// Getter for the underlying `cosmwasm_std::Decimal`.
+    /// Getter for the underlying `nibiru_std::cw::Decimal`.
     pub fn abc_cw_dec(&self) -> cw::Decimal {
         self.dec
     }
@@ -342,7 +342,7 @@ impl DecimalExt {
 
 #[cfg(test)]
 mod test_sign_dec {
-    use cosmwasm_std as cw;
+    use crate::cw;
     use std::str::FromStr;
 
     use crate::{

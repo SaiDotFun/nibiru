@@ -6,6 +6,21 @@ cached archives. Set `NIBIRU_WASMVM_BUILD_FROM_SOURCE=true` to test changes to
 the vendored Rust runtime locally. Ordinary Go CI uses the bundled shared
 libraries; the WasmVM workflow builds and tests the Rust sources.
 
+### Upgrading a Dynamic Library
+
+Older consumers that run the strict Wasm version check expect a plain
+version string and reject the build metadata suffix. Stop the node and
+upgrade the binary and shared library together. The upgraded binary also
+accepts the legacy library, so a staged upgrade can install the binary
+first. For a rollback, restore the old library before starting the old
+binary. Static builds ship the binary and library together.
+
+Use an isolated VM data directory for Cranelift experiments until the
+compiler cache split ships. Switching compilers on a warm, unsplit cache can
+reuse modules compiled by the previous backend.
+
+### Publishing Artifacts
+
 To publish prebuilt libraries, place the six platform artifacts in
 `dist/libwasmvm`, create the next library tag at the source commit on `main`,
 and run `just wasmvm release publish <tag> --run`. The helper pins the GitHub
