@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gofrs/flock"
 	"github.com/stretchr/testify/require"
 
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
@@ -43,4 +44,23 @@ func TestWaitForTxResultCancellation(t *testing.T) {
 	require.ErrorIs(t, err, missing)
 	require.ErrorIs(t, err, context.Canceled)
 	require.ErrorContains(t, err, "abc123")
+}
+
+func TestValidatorLockSharedByNodeHome(t *testing.T) {
+	var cli CLI
+	cli.ClientCtx = cli.ClientCtx.WithHomeDir(t.TempDir())
+	first, err := cli.LockValidator()
+	require.NoError(t, err)
+	defer func() { require.NoError(t, first.Unlock()) }()
+
+	other := flock.New(first.Path())
+	locked, err := other.TryLock()
+	require.NoError(t, err)
+	require.False(t, locked)
+
+	require.NoError(t, first.Unlock())
+	locked, err = other.TryLock()
+	require.NoError(t, err)
+	require.True(t, locked)
+	require.NoError(t, other.Unlock())
 }

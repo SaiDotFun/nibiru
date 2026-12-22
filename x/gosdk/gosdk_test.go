@@ -88,18 +88,16 @@ func (s *Suite) TestNewNibiruSdk() {
 	s.nibiruSdk = &nibiruSdk
 	s.nibiruSdk.Keyring = s.localnetCLI.ClientCtx.Keyring
 
-	s.Run("DoTestBroadcastMsgs", func() {
-		txHashHex := s.DoTestBroadcastMsgs()
-		delivered, err := s.localnetCLI.WaitForTx(txHashHex)
+	broadcastAndWait := func(broadcast func() string) {
+		lock, err := s.localnetCLI.LockValidator()
+		s.Require().NoError(err)
+		defer func() { s.Require().NoError(lock.Unlock()) }()
+		delivered, err := s.localnetCLI.WaitForTx(broadcast())
 		s.Require().NoError(err)
 		s.Require().Zerof(delivered.Code, "transaction failed: %s", delivered.RawLog)
-	})
-	s.Run("DoTestBroadcastMsgsGrpc", func() {
-		txHashHex := s.DoTestBroadcastMsgsGrpc()
-		delivered, err := s.localnetCLI.WaitForTx(txHashHex)
-		s.Require().NoError(err)
-		s.Require().Zerof(delivered.Code, "transaction failed: %s", delivered.RawLog)
-	})
+	}
+	s.Run("DoTestBroadcastMsgs", func() { broadcastAndWait(s.DoTestBroadcastMsgs) })
+	s.Run("DoTestBroadcastMsgsGrpc", func() { broadcastAndWait(s.DoTestBroadcastMsgsGrpc) })
 	s.Run("DoTestNewQueryClient", func() {
 		s.NotNil(s.nibiruSdk.Querier)
 		s.NotNil(s.nibiruSdk.Querier.ClientConn)

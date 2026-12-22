@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"slices"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,6 +14,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/ethclient"
 	gethrpc "github.com/ethereum/go-ethereum/rpc"
+	"github.com/gofrs/flock"
 	"github.com/spf13/cobra"
 
 	"github.com/NibiruChain/nibiru/v2/bft/abci/types"
@@ -301,11 +302,33 @@ func (c CLI) QueryTx(txHash string) (*sdk.TxResponse, error) {
 	return &queryResp, nil
 }
 
+// LockValidator serializes transactions signed by the shared localnet validator
+// across Go test processes. Hold the lock from account lookup through delivery.
+func (c CLI) LockValidator() (*flock.Flock, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	lock := flock.New(filepath.Join(c.ClientCtx.HomeDir, ".localnet-validator.lock"))
+	if _, err := lock.TryLockContext(ctx, 25*time.Millisecond); err != nil {
+		return nil, fmt.Errorf("lock localnet validator: %w", err)
+	}
+	return lock, nil
+}
+
 func (c CLI) ExecTxCmd(
 	cmd *cobra.Command,
 	args []string,
 	opts ...TxOption,
-) (*sdk.TxResponse, error) {
+) (response *sdk.TxResponse, err error) {
+	lock, err := c.LockValidator()
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if unlockErr := lock.Unlock(); unlockErr != nil {
+			err = errors.Join(err, unlockErr)
+		}
+	}()
+
 	renderedCmd := c.RenderTxCmd(cmd, args, opts...)
 	txArgs := c.txArgs(args, opts...)
 
@@ -313,13 +336,6 @@ func (c CLI) ExecTxCmd(
 		resetCmdContexts(cmd)
 		out, err := clitestutil.ExecTestCLICmd(c.ClientCtx, cmd, txArgs)
 		if err != nil {
-			// Another package can advance the shared signer between the
-			// account lookup and gas simulation. No transaction was sent.
-			if attempt < 2 && strings.Contains(err.Error(), "gas simulation with limit") {
-				if _, _, mismatch := nutil.ParseAccountSequenceMismatch(err.Error()); mismatch {
-					continue
-				}
-			}
 			return nil, fmt.Errorf("failed to execute tx %s: %w: %s", renderedCmd, err, out.String())
 		}
 
@@ -352,14 +368,6 @@ func (c CLI) ExecTxCmd(
 			return nil, fmt.Errorf("tx failed for %s with code %d: %s", renderedCmd, failureCode, failureLog)
 		}
 
-		// Automatic gas estimation needs online account state. Allow
-		// pending transactions to commit before simulating again.
-		if slices.Contains(txArgs, "--"+flags.FlagGas+"="+flags.GasFlagAuto) {
-			if err := c.WaitForNextBlock(); err != nil {
-				return nil, fmt.Errorf("waiting to retry %s: %w", renderedCmd, err)
-			}
-			continue
-		}
 		accountNumber, _, err := c.ClientCtx.AccountRetriever.GetAccountNumberSequence(c.ClientCtx, c.FromAddr)
 		if err != nil {
 			return nil, fmt.Errorf("failed to get account number for sequence retry of %s: %w", renderedCmd, err)
