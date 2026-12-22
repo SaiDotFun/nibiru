@@ -1,5 +1,5 @@
 use super::*;
-use cosmwasm_std::{
+use nibiru_std::cw::{
     from_json,
     testing::{mock_dependencies, mock_env, mock_info},
 };

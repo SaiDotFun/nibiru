@@ -14,6 +14,4 @@ library = []
 
 [dependencies]
 bnum = "0.10"
-cosmwasm-schema.workspace = true
-cosmwasm-std.workspace = true
-cw-storage-plus.workspace = true
+nibiru-std.workspace = true

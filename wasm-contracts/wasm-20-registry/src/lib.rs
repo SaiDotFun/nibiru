@@ -1,8 +1,8 @@
-use cosmwasm_schema::cw_serde;
-use cosmwasm_std::{
+use nibiru_std::cw::{
     entry_point, to_json_binary, Binary, Deps, DepsMut, Env, HexBinary,
     MessageInfo, Response, StdError, StdResult, Storage,
 };
+use nibiru_std::cw_schema::cw_serde;
 
 const WASM_TO_20: u8 = 1;
 const ALIAS_20_TO_WASM: u8 = 2;
@@ -121,8 +121,8 @@ fn query_forward(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cosmwasm_std::from_json;
-    use cosmwasm_std::testing::{mock_dependencies, mock_env};
+    use nibiru_std::cw::from_json;
+    use nibiru_std::cw::testing::{mock_dependencies, mock_env};
 
     fn bind(
         deps: DepsMut,

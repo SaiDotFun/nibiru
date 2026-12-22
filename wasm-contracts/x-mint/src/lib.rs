@@ -1,12 +1,12 @@
 mod decimal;
 
-use cosmwasm_schema::{cw_serde, QueryResponses};
-use cosmwasm_std::{
+use decimal::LegacyDec;
+use nibiru_std::cw::{
     to_json_binary, Binary, Deps, DepsMut, Env, MessageInfo, Response, StdError,
     StdResult, Uint64,
 };
-use cw_storage_plus::Item;
-use decimal::LegacyDec;
+use nibiru_std::cw_schema::{cw_serde, QueryResponses};
+use nibiru_std::cw_state::Item;
 
 const STATE: Item<State> = Item::new("state");
 const DAY: &str = "day";
@@ -246,7 +246,7 @@ pub struct CompletedEpoch {
     pub amount: String,
 }
 
-#[cfg_attr(not(feature = "library"), cosmwasm_std::entry_point)]
+#[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
 pub fn instantiate(
     deps: DepsMut,
     _: Env,
@@ -258,7 +258,7 @@ pub fn instantiate(
     Ok(Response::new())
 }
 
-#[cfg_attr(not(feature = "library"), cosmwasm_std::entry_point)]
+#[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
 pub fn query(deps: Deps, _: Env, msg: QueryMsg) -> StdResult<Binary> {
     let state = STATE.load(deps.storage)?;
     match msg {
@@ -274,7 +274,7 @@ pub fn query(deps: Deps, _: Env, msg: QueryMsg) -> StdResult<Binary> {
 
 // The host authenticates legacy param edits against x/sudo. After reading the
 // plan it invokes the existing native allocation, then reports its result.
-#[cfg_attr(not(feature = "library"), cosmwasm_std::entry_point)]
+#[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
 pub fn sudo(deps: DepsMut, _: Env, msg: SudoMsg) -> StdResult<Response> {
     let mut state = STATE.load(deps.storage)?;
     let response = match msg {
