@@ -304,6 +304,7 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 		append(
 			GetWasmOpts(*app, appOpts, wmha),
 			wasmkeeper.WithWasmEngine(wasmVM),
+			wasmkeeper.WithModuleKVStores(app.kvStoreKeys()),
 			wasmkeeper.WithStrictContractJSON(app.UpgradeKeeper.MessageValidationActive),
 			wasmkeeper.WithWasm20AliasRegistration(func(ctx sdk.Context, address sdk.AccAddress) error {
 				_, err := app.EvmKeeper.RegisterWasm20AliasForContract(ctx, address)

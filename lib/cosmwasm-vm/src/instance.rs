@@ -17,8 +17,8 @@ use crate::errors::{CommunicationError, VmError, VmResult};
 use crate::imports::{
     do_abort, do_addr_canonicalize, do_addr_humanize, do_addr_validate,
     do_db_read, do_db_remove, do_db_write, do_debug, do_ed25519_batch_verify,
-    do_ed25519_verify, do_query_chain, do_secp256k1_recover_pubkey,
-    do_secp256k1_verify,
+    do_ed25519_verify, do_module_kv_read, do_query_chain,
+    do_secp256k1_recover_pubkey, do_secp256k1_verify,
 };
 #[cfg(feature = "iterator")]
 use crate::imports::{do_db_next, do_db_next_key, do_db_next_value, do_db_scan};
@@ -222,6 +222,11 @@ where
         env_imports.insert(
             "query_chain",
             Function::new_typed_with_env(&mut store, &fe, do_query_chain),
+        );
+
+        env_imports.insert(
+            "module_kv_read",
+            Function::new_typed_with_env(&mut store, &fe, do_module_kv_read),
         );
 
         // Creates an iterator that will go from start to end.
