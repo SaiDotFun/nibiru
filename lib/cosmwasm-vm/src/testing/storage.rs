@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::ops::{Bound, RangeBounds};
 
 #[cfg(feature = "iterator")]
-use cosmwasm_std::{Order, Record};
+use nibiru_std::cw::{Order, Record};
 
 #[cfg(feature = "iterator")]
 use crate::BackendError;

@@ -1,6 +1,6 @@
 // crate::wasm.rs
 
-use cosmwasm_std::{QueryRequest, StdResult, WasmQuery};
+use crate::cw::{QueryRequest, StdResult, WasmQuery};
 
 /// Generic helper for constructing WasmQuery::Smart query requests.
 pub fn wasm_query_smart<CosmosMsg>(
@@ -40,7 +40,7 @@ mod tests {
         let proto_msg = nibiru::perp::QueryMarketsRequest { versioned: false };
         let contract: &str = "mock_contract_addr";
         let query_req =
-            wasm_query_smart::<cosmwasm_std::Empty>(contract, &proto_msg)?;
+            wasm_query_smart::<crate::cw::Empty>(contract, &proto_msg)?;
 
         match query_req {
             QueryRequest::Wasm(WasmQuery::Smart {
@@ -108,7 +108,7 @@ mod tests {
     #[test]
     fn test_wasm_query_raw() -> anyhow::Result<()> {
         let query_req =
-            wasm_query_raw::<cosmwasm_std::Empty>("contract", "key")?;
+            wasm_query_raw::<crate::cw::Empty>("contract", "key")?;
         match query_req {
             QueryRequest::Wasm(WasmQuery::Raw { contract_addr, key }) => {
                 assert_eq!(contract_addr, "contract");
