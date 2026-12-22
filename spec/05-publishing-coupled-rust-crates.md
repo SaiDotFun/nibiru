@@ -1,65 +1,35 @@
-# Publishing coupled Rust crates
+# Publishing the Nibiru Rust crates
 
-- Status: active
-- Code scope: root `Cargo.toml`, crates `lib/nibiru-std/`,
-  `lib/nibiru-ownable-derive/`, and `lib/nibiru-ownable/`
-- Source of truth: script `contrib/scripts/publish-coupled.sh`
+The workspace releases `nibiru-std-derive` and `nibiru-std` together.
+The standard library re-exports the procedural macros. Contract authors
+only need to depend on [the standard library](../lib/nibiru-std/README.md).
 
-Three crates share the root workspace version, and the publishing script
-releases them together in this order:
+## Prepare the release
 
-```text
-nibiru-std
-nibiru-ownable-derive -> nibiru-ownable
-```
+1. Set the workspace version, its `nibiru-std` dependency and the library's
+   `nibiru-std-derive` dependency to the same release version. Refresh the
+   workspace and native WasmVM lockfiles.
+2. Check both names and versions on crates.io. An uploaded version is immutable.
+3. Run the workspace tests, the library tests with `testing,schema`, Clippy,
+   documentation and optimized contract builds. Check the contract fixtures
+   and the native VM tests.
+4. From a clean checkout of the reviewed commit, run `just rs publish`.
+   Cargo packages and verifies both crates using a temporary registry.
+   The dry run skips both uploads.
 
-Crate `nibiru-std` is part of the coupled release set but is not a dependency
-of the other two crates. Crate `nibiru-ownable` depends on the procedural
-macros in crate `nibiru-ownable-derive`.
+## Publish and verify
 
-## Before publishing
+After CI and review pass, use the merged revision and authenticate Cargo
+with the publishing account. Run `just rs publish-run` once. The
+[publishing script](../contrib/scripts/publish-coupled.sh) uses the
+workspace toolchain to publish the derive crate before the standard library.
 
-1. Set `workspace.package.version` in root file `Cargo.toml` to the intended
-   release version.
-2. Keep the `nibiru-std` and `nibiru-ownable-derive` workspace dependency
-   versions in file `Cargo.toml` equal to that release version.
-3. Run the focused crate tests, documentation build, format check, and Clippy.
-4. Commit and push the reviewed release changes.
-5. Confirm that crates.io does not already contain the target versions.
+From outside the repository, create a fresh consumer pinned to the exact
+release of `nibiru-std`. Build for `wasm32-unknown-unknown` and run native
+tests with the `testing` feature. Confirm both packages resolve from
+crates.io in the consumer lockfile.
 
-## Dry run
-
-From the repository root, run:
-
-```bash
-just rs publish
-```
-
-The command invokes script `contrib/scripts/publish-coupled.sh`. It dry-runs
-crates `nibiru-std` and `nibiru-ownable-derive`, then inspects the package
-contents for crate `nibiru-ownable`. Cargo cannot dry-run the final crate while
-its release-version derive dependency is absent from crates.io.
-
-## Publish
-
-After the dry run and CI pass, authenticate Cargo for the Nibiru crates.io
-owner account and run:
-
-```bash
-just rs publish-run
-```
-
-The script publishes the crates in dependency order and waits for each version
-to appear on crates.io before publishing its dependent crate. A crates.io
-publication cannot be undone.
-
-## Verify
-
-```bash
-cargo search nibiru-std --limit 1
-cargo search nibiru-ownable-derive --limit 1
-cargo search nibiru-ownable --limit 1
-```
-
-Then update downstream contracts from local path dependencies to the published
-version and run their focused tests.
+If publication stops after the derive upload, verify the published archive
+against the reviewed source. Once the exact derive version is available,
+run `cargo publish --locked --registry crates-io -p nibiru-std --dry-run`
+and repeat without `--dry-run` to finish the release.

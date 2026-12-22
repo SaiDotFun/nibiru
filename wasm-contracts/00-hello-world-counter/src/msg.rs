@@ -1,4 +1,4 @@
-use cosmwasm_schema::cw_serde;
+use nibiru_std::cw_schema::cw_serde;
 
 #[cw_serde]
 pub enum ExecuteMsg {
@@ -7,7 +7,7 @@ pub enum ExecuteMsg {
 }
 
 #[cw_serde]
-#[derive(cosmwasm_schema::QueryResponses)]
+#[derive(nibiru_std::cw_schema::QueryResponses)]
 pub enum QueryMsg {
     // Count returns the JSON-encoded state
     #[returns(crate::state::State)]

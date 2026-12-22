@@ -2,7 +2,7 @@
 //! returns JSON, so this module decodes the regenerated sudo response with
 //! serde rather than using the protobuf-byte query helper.
 
-use cosmwasm_std::{QuerierWrapper, StdResult};
+use crate::cw::{QuerierWrapper, StdResult};
 
 use crate::proto::nibiru::sudo::{QuerySudoersRequest, QuerySudoersResponse};
 use crate::proto::NibiruStargateQuery;
@@ -26,7 +26,7 @@ pub fn query_sudo_root(querier: &QuerierWrapper) -> StdResult<String> {
     let request = QuerySudoersRequest {};
     let response: QuerySudoersResponse =
         querier.query(&request.into_stargate_query().map_err(|error| {
-            cosmwasm_std::StdError::generic_err(error.to_string())
+            crate::cw::StdError::generic_err(error.to_string())
         })?)?;
     Ok(response.sudoers.map(|state| state.root).unwrap_or_default())
 }
@@ -35,7 +35,7 @@ pub fn query_sudo_root(querier: &QuerierWrapper) -> StdResult<String> {
 mod tests {
     use super::*;
     use crate::proto::nibiru::sudo::{RoleMembers, Sudoers};
-    use cosmwasm_std::{
+    use crate::cw::{
         from_json, Binary, ContractResult, Empty, Querier, QuerierResult,
         QueryRequest, SystemResult,
     };

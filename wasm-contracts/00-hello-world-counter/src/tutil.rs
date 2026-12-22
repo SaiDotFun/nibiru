@@ -1,16 +1,16 @@
 //! tutil.rs: Test helpers for the contract
 #![cfg(not(target_arch = "wasm32"))]
 
-use cosmwasm_std::{Env, MessageInfo, OwnedDeps};
+use nibiru_std::cw::{Env, MessageInfo, OwnedDeps};
 
 #[cfg(not(target_arch = "wasm32"))]
-use cosmwasm_std::testing::{
+use nibiru_std::cw::testing::{
     mock_dependencies, mock_env, mock_info, MockApi, MockQuerier, MockStorage,
 };
 
 use crate::{contract::instantiate, msg::InstantiateMsg};
 
-pub const TEST_OWNER: &str = easy_addr::addr!("owner");
+pub const TEST_OWNER: &str = nibiru_std::addr!("owner");
 
 pub fn setup_contract(
     count: i64,
