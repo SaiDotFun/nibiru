@@ -24,6 +24,17 @@ fn bank_amount(reads: Vec<RawRead<Uint256>>) -> StdResult<Uint256> {
 
 const ADAPTER: Item<String> = Item::new("adapter");
 const STATE: Item<State> = Item::new("state");
+const CURSOR: Item<Cursor> = Item::new("cursor");
+
+#[cw_serde]
+struct Cursor {
+    epoch: Uint64,
+    elapsed: u64,
+    duration: u64,
+    // Keep the first enabled quote until close. Pauses remain immediate.
+    terms: Option<Params>,
+}
+
 const DAY: &str = "day";
 
 #[cw_serde]
@@ -72,6 +83,11 @@ pub enum ExecuteMsg {
     EditParams(ParamsUpdate),
     ToggleInflation {
         enabled: bool,
+    },
+    Harvest {
+        epoch_number: Uint64,
+        elapsed_nanos: Uint64,
+        duration_nanos: Uint64,
     },
     AfterEpochEnd {
         epoch_identifier: String,
@@ -227,26 +243,106 @@ impl State {
             .mul(LegacyDec::integer(100))
     }
 
+    fn count_day(&mut self, epoch: Uint64, terms: &Params) {
+        // The Go hook uses uint64 products and signed wrapped subtraction.
+        let epochs_per_period = terms.epochs_per_period.u64();
+        let elapsed = (epoch.u64() as i64)
+            .wrapping_sub(
+                epochs_per_period.wrapping_mul(self.period.u64()) as i64
+            )
+            .wrapping_sub(self.skipped_epochs.u64() as i64);
+        if elapsed >= epochs_per_period as i64 {
+            self.period = self.period.u64().wrapping_add(1).into();
+        }
+    }
+
     fn after_epoch_end(
         &mut self,
-        deps: Deps<HostQuery>,
+        deps: DepsMut<HostQuery>,
         identifier: &str,
         epoch: Uint64,
     ) -> StdResult<Response<HostMsg>> {
-        let mut response = Response::new();
         if identifier != DAY {
+            return Ok(Response::new());
+        }
+        self.settle(deps, epoch, None)
+    }
+
+    // Only the day-end callback closes an epoch and advances the schedule.
+    fn settle(
+        &mut self,
+        deps: DepsMut<HostQuery>,
+        epoch: Uint64,
+        sample: Option<(u64, u64)>,
+    ) -> StdResult<Response<HostMsg>> {
+        let mut response = Response::new();
+        let previous = CURSOR.may_load(deps.storage)?;
+        if previous.as_ref().is_some_and(|p| p.epoch > epoch) {
+            return Err(StdError::generic_err("stale mint epoch"));
+        }
+        // A failed close rolls back its period increment. Never issue an
+        // extra day at the old rate after paying part of a boundary day.
+        if let Some(p) = previous.as_ref().filter(|p| p.epoch < epoch) {
+            if let Some(terms) = &p.terms {
+                if terms.provision(self.period)? > LegacyDec::ZERO {
+                    self.count_day(p.epoch, terms);
+                }
+            }
+        }
+        let current = previous.filter(|p| p.epoch == epoch);
+        let start = current.as_ref().map_or(0, |p| p.elapsed);
+        let (end, duration) = match sample {
+            Some((elapsed, duration)) => {
+                if elapsed >= duration
+                    || elapsed < start
+                    || current.as_ref().is_some_and(|p| p.duration != duration)
+                {
+                    return Err(StdError::generic_err(
+                        "invalid harvest interval",
+                    ));
+                }
+                (elapsed, duration)
+            }
+            None => {
+                let duration = current.as_ref().map_or(1, |p| p.duration);
+                (duration, duration)
+            }
+        };
+        if start == end {
             return Ok(response);
         }
-        if !self.params.inflation_enabled {
-            self.skipped_epochs = if self.params.has_inflation_started {
-                self.skipped_epochs.u64().wrapping_add(1).into()
-            } else {
-                epoch
-            };
+        let enabled = self.params.inflation_enabled;
+        let terms = current
+            .and_then(|p| p.terms)
+            .or_else(|| enabled.then(|| self.params.clone()));
+        let closing = sample.is_none();
+        CURSOR.save(
+            deps.storage,
+            &Cursor {
+                epoch,
+                elapsed: end,
+                duration,
+                terms: if closing { None } else { terms.clone() },
+            },
+        )?;
+        let Some(terms) = terms else {
+            if closing {
+                self.skipped_epochs = if self.params.has_inflation_started {
+                    self.skipped_epochs.u64().wrapping_add(1).into()
+                } else {
+                    epoch
+                };
+            }
             return Ok(response);
-        }
-        let provision = self.params.provision(self.period)?;
+        };
+        let provision = terms.provision(self.period)?;
         if provision <= LegacyDec::ZERO {
+            return Ok(response);
+        }
+        if closing {
+            self.count_day(epoch, &terms);
+        }
+        if !enabled {
             return Ok(response);
         }
 
@@ -258,10 +354,20 @@ impl State {
                 .trunc()
                 .parse::<Uint256>()
         };
-        let distribution = &self.params.inflation_distribution;
-        let staking_rewards = share(&distribution.staking_rewards)?;
-        let community_pool = share(&distribution.community_pool)?;
-        let mut strategic_reserve = Uint256::zero();
+        let distribution = &terms.inflation_distribution;
+        let staking = share(&distribution.staking_rewards)?;
+        let community = share(&distribution.community_pool)?;
+        let reserve = amount.checked_sub(staking)?.checked_sub(community)?;
+        // Differences of cumulative floors preserve each daily integer allocation.
+        // Both endpoints are bounded by the same nonzero duration.
+        let portion = |daily: Uint256| {
+            daily.multiply_ratio(end, duration)
+                - daily.multiply_ratio(start, duration)
+        };
+        let staking_rewards = portion(staking);
+        let community_pool = portion(community);
+        let mut strategic_reserve = portion(reserve);
+        let amount = staking_rewards + community_pool + strategic_reserve;
         if !amount.is_zero() {
             // Sweep any prior balance together with the remainder after truncation.
             let account = INFLATION_ACCOUNT.load(deps.storage)?;
@@ -269,10 +375,7 @@ impl State {
                 deps.querier
                     .query_ext_raw(BankBalances::new(&[account], DENOM))?,
             )?;
-            strategic_reserve = balance
-                .checked_add(amount)?
-                .checked_sub(staking_rewards)?
-                .checked_sub(community_pool)?;
+            strategic_reserve = balance.checked_add(strategic_reserve)?;
             response = response.add_messages(
                 [
                     HostMsg::MintModule { amount },
@@ -290,16 +393,6 @@ impl State {
             );
         }
 
-        // The Go hook uses uint64 products and signed wrapped subtraction.
-        let epochs_per_period = self.params.epochs_per_period.u64();
-        let elapsed = (epoch.u64() as i64)
-            .wrapping_sub(
-                epochs_per_period.wrapping_mul(self.period.u64()) as i64
-            )
-            .wrapping_sub(self.skipped_epochs.u64() as i64);
-        if elapsed >= epochs_per_period as i64 {
-            self.period = self.period.u64().wrapping_add(1).into();
-        }
         // Every message must succeed for the enclosing callback to commit.
         Ok(
             response.add_message(CosmosMsg::Custom(HostMsg::InflationEvent {
@@ -339,7 +432,18 @@ pub fn instantiate(
 
 #[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
 pub fn query(deps: Deps<HostQuery>, _: Env, msg: QueryMsg) -> StdResult<Binary> {
-    let state = STATE.load(deps.storage)?;
+    let mut state = STATE.load(deps.storage)?;
+    if state.params.inflation_enabled
+        && matches!(
+            msg,
+            QueryMsg::EpochMintProvision {} | QueryMsg::InflationRate { .. }
+        )
+    {
+        if let Some(terms) = CURSOR.may_load(deps.storage)?.and_then(|p| p.terms)
+        {
+            state.params = terms;
+        }
+    }
     match msg {
         QueryMsg::State {} => to_json_binary(&state),
         QueryMsg::EpochMintProvision {} => {
@@ -366,14 +470,14 @@ pub fn query(deps: Deps<HostQuery>, _: Env, msg: QueryMsg) -> StdResult<Binary> 
 
 #[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
 pub fn execute(
-    deps: DepsMut<HostQuery>,
+    mut deps: DepsMut<HostQuery>,
     _: Env,
     info: MessageInfo,
     msg: ExecuteMsg,
 ) -> StdResult<Response<HostMsg>> {
     reject_funds(&info)?;
     let allowed = match msg {
-        ExecuteMsg::AfterEpochEnd { .. } => {
+        ExecuteMsg::Harvest { .. } | ExecuteMsg::AfterEpochEnd { .. } => {
             info.sender.as_str() == ADAPTER.load(deps.storage)?
         }
         ExecuteMsg::EditParams(_) | ExecuteMsg::ToggleInflation { .. } => {
@@ -396,11 +500,20 @@ pub fn execute(
             state.params.has_inflation_started |= enabled;
             Response::new()
         }
+        ExecuteMsg::Harvest {
+            epoch_number,
+            elapsed_nanos,
+            duration_nanos,
+        } => state.settle(
+            deps.branch(),
+            epoch_number,
+            Some((elapsed_nanos.u64(), duration_nanos.u64())),
+        )?,
         ExecuteMsg::AfterEpochEnd {
             epoch_identifier,
             epoch_number,
         } => state.after_epoch_end(
-            deps.as_ref(),
+            deps.branch(),
             &epoch_identifier,
             epoch_number,
         )?,

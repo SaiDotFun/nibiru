@@ -3,6 +3,7 @@ package keeper_test
 import (
 	"errors"
 	"testing"
+	"time"
 
 	sdkmath "cosmossdk.io/math"
 
@@ -21,8 +22,9 @@ import (
 type allocationFailure struct {
 	mint.BankKeeper
 	mint.DistrKeeper
-	failAt int
-	calls  int
+	exhaustGas bool
+	failAt     int
+	calls      int
 }
 
 func (k *allocationFailure) fail() error {
@@ -55,6 +57,9 @@ func (k *allocationFailure) FundCommunityPool(ctx sdk.Context, amount sdk.Coins,
 }
 
 func (k *allocationFailure) SendCoinsFromModuleToAccount(ctx sdk.Context, from string, to sdk.AccAddress, amount sdk.Coins) error {
+	if k.exhaustGas {
+		ctx.GasMeter().ConsumeGas(ctx.GasMeter().Limit(), "reserve transfer")
+	}
 	if err := k.fail(); err != nil {
 		return err
 	}
@@ -143,6 +148,58 @@ func TestContractEpochAllocationFailureAtomicity(t *testing.T) {
 	}
 }
 
+func TestMintCallbackOutOfGasAtReserve(t *testing.T) {
+	app, ctx := testapp.NewNibiruTestAppAndContextPreXConsensus()
+	bank := &allocationFailure{BankKeeper: app.BankKeeper, exhaustGas: true}
+	k := mintkeeper.NewKeeper(app.AppCodec(), app.GetKey(mint.StoreKey), app.AccountKeeper, bank, app.DistrKeeper, app.SudoKeeper, authtypes.FeeCollectorName, &app.WasmKeeper)
+	params := mint.DefaultParams()
+	params.InflationEnabled = true
+	k.Params.Set(ctx, params)
+	require.NoError(t, k.ActivateContract(ctx))
+	supply := app.BankKeeper.GetSupply(ctx, appconst.DENOM_UNIBI)
+	pool := app.DistrKeeper.GetFeePoolCommunityCoins(ctx)
+	ctx = ctx.WithEventManager(sdk.NewEventManager())
+	gas, err := mintkeeper.RunContractEpoch(k.Hooks(), ctx, epochs.DayEpochID, params.EpochsPerPeriod)
+	require.ErrorContains(t, err, "exceeded gas limit")
+	require.EqualValues(t, 3000000, gas)
+	require.Equal(t, 2, bank.calls)
+	require.Empty(t, ctx.EventManager().Events())
+	require.Equal(t, supply, app.BankKeeper.GetSupply(ctx, appconst.DENOM_UNIBI))
+	require.Equal(t, pool, app.DistrKeeper.GetFeePoolCommunityCoins(ctx))
+	state, err := k.ContractState(ctx)
+	require.NoError(t, err)
+	require.Zero(t, state.Period)
+}
+
+func TestHarvestCatchesUpAfterFailedTransfer(t *testing.T) {
+	app, ctx := testapp.NewNibiruTestAppAndContextPreXConsensus()
+	bank := &allocationFailure{BankKeeper: app.BankKeeper, failAt: 3}
+	k := mintkeeper.NewKeeper(app.AppCodec(), app.GetKey(mint.StoreKey), app.AccountKeeper, bank, app.DistrKeeper, app.SudoKeeper, authtypes.FeeCollectorName, &app.WasmKeeper)
+	params := mint.DefaultParams()
+	params.InflationEnabled = true
+	// 24,000 unibi per day, split into three amounts divisible by 24.
+	params.PolynomialFactors = []sdkmath.LegacyDec{sdkmath.LegacyMustNewDecFromStr("0.72")}
+	params.InflationDistribution = mint.InflationDistribution{
+		StakingRewards:    sdkmath.LegacyMustNewDecFromStr("0.3"),
+		CommunityPool:     sdkmath.LegacyMustNewDecFromStr("0.3"),
+		StrategicReserves: sdkmath.LegacyMustNewDecFromStr("0.4"),
+	}
+	k.Params.Set(ctx, params)
+	require.NoError(t, k.ActivateContract(ctx))
+	supply := func() sdkmath.Int { return app.BankKeeper.GetSupply(ctx, appconst.DENOM_UNIBI).Amount }
+	before := supply()
+	ctx = ctx.WithEventManager(sdk.NewEventManager())
+	_, err := k.Harvest(ctx, 1, time.Hour, 24*time.Hour)
+	require.ErrorContains(t, err, "injected mint allocation failure")
+	require.Empty(t, ctx.EventManager().Events())
+	require.Equal(t, before, supply())
+	_, err = k.Harvest(ctx, 1, 2*time.Hour, 24*time.Hour)
+	require.NoError(t, err)
+	require.Equal(t, before.AddRaw(2000), supply())
+	k.Hooks().AfterEpochEnd(ctx, epochs.DayEpochID, 1)
+	require.Equal(t, before.AddRaw(24000), supply())
+}
+
 func BenchmarkDailyMint(b *testing.B) {
 	chain, base := testapp.NewNibiruTestAppAndContextPreXConsensus()
 	k := chain.InflationKeeper
@@ -152,20 +209,29 @@ func BenchmarkDailyMint(b *testing.B) {
 	k.Params.Set(base, params)
 	active, _ := base.CacheContext()
 	require.NoError(b, k.ActivateContract(active))
+	midDay, _ := active.CacheContext()
+	_, err := k.Harvest(midDay, 30, time.Hour, 24*time.Hour)
+	require.NoError(b, err)
 	for _, mode := range []struct {
 		name string
 		ctx  sdk.Context
-	}{{"native", base}, {"contract", active}} {
+	}{{"native", base}, {"contract", active}, {"harvest", midDay}} {
 		b.Run(mode.name, func(b *testing.B) {
 			var total uint64
 			for b.Loop() {
 				ctx, _ := mode.ctx.CacheContext()
-				if mode.name == "contract" {
+				if mode.name != "native" {
 					ctx = ctx.WithGasMeter(sdk.NewInfiniteGasMeter())
 					if _, ok := k.ContractAddr(ctx); !ok {
 						b.Fatal("missing registration")
 					}
-					gas, err := mintkeeper.RunContractEpoch(k.Hooks(), ctx, epochs.DayEpochID, 30)
+					var gas uint64
+					var err error
+					if mode.name == "harvest" {
+						gas, err = k.Harvest(ctx, 30, 2*time.Hour, 24*time.Hour)
+					} else {
+						gas, err = mintkeeper.RunContractEpoch(k.Hooks(), ctx, epochs.DayEpochID, 30)
+					}
 					if err != nil {
 						b.Fatal(err)
 					}

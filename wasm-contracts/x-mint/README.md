@@ -45,12 +45,37 @@ overrides that input for calculation, so callers looking for the actual
 supply should omit it. The fixed gRPC queries pass the bank snapshot in
 this field because they run without callbacks.
 
-## Daily Issuance
+## Issuance Every 3,600 Blocks
 
-Only the chain adapter can execute `after_epoch_end`. For a daily epoch the
-contract handles pauses, evaluates the polynomial at the current period,
-and divides the period budget by the number of eligible days. It truncates
-the provision to whole unibi before calculating payouts.
+Only the chain adapter can execute `harvest` and `after_epoch_end`.
+Every 3,600 blocks, after the epoch module runs, the adapter passes
+the current day number, elapsed nanoseconds and duration. The daily
+callback settles the remainder even if the height falls between harvests.
+On a boundary block the new day has zero elapsed time, so mint skips the
+intermediate call. Midday activation includes time since the day started.
+The daily scheduler still advances once after a long halt.
+
+The first enabled harvest fixes the day's polynomial and distribution.
+Compute the three daily budgets in whole unibi using the native truncation
+rules. For each budget B, pay the difference between the cumulative amounts
+at the new and previous positions, each rounded down. A day worth 103
+unibi split 30, 30 and 43 pays 24 by quarter-day, 76 by three quarters
+and 103 by close. The new issuance is the sum of the three increments.
+The reserve also receives any balance already in the inflation account.
+
+The inflation switch applies to the entire interval since the last
+successful check. If issuance is off at the check, advance the cursor
+without paying. If it is on, pay the full interval. Multiple toggles
+between checks have the same effect as the final setting. A toggle
+never reverses an earlier payment.
+
+The Wasm store preserves the cursor across restarts and genesis export.
+The host commits it with the transfers and events. A failed harvest leaves
+the cursor unchanged. The next successful call in the same day catches up.
+A failed close drops the unpaid remainder. A partially paid day still
+counts toward the period. A fully paused day increments the skipped count.
+The inflation event amount is per payment. Its provision is the daily
+quote, and the epoch number can repeat.
 
 The contract returns ordered messages to mint into the inflation account,
 pay the fee collector, fund the community pool, and send the remainder to
