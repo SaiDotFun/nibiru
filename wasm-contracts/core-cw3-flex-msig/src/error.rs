@@ -1,6 +1,6 @@
-use cosmwasm_std::StdError;
 use cw3::DepositError;
-use cw_utils::{PaymentError, ThresholdError};
+use nibiru_std::cw::StdError;
+use nibiru_std::cw_utils::{PaymentError, ThresholdError};
 
 use thiserror::Error;
 

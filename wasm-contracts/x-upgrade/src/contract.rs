@@ -1,17 +1,17 @@
 use crate::msg::*;
 use crate::state::*;
 use crate::sudo::query_sudo_root;
-use cosmwasm_std::{
+use nibiru_std::cw::{
     to_json_binary, Binary, Deps, DepsMut, Env, Event, Int64, MessageInfo,
     Order, Response, StdError, StdResult, Uint64, WasmMsg,
 };
-use cw_storage_plus::Bound;
+use nibiru_std::cw_state::Bound;
 
 fn invalid(message: &str) -> StdError {
     StdError::generic_err(message)
 }
 
-#[cfg_attr(not(feature = "library"), cosmwasm_std::entry_point)]
+#[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
 pub fn instantiate(
     deps: DepsMut,
     _env: Env,
@@ -59,7 +59,7 @@ pub fn instantiate(
     Ok(Response::new().add_attribute("action", "instantiate"))
 }
 
-#[cfg_attr(not(feature = "library"), cosmwasm_std::entry_point)]
+#[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
 pub fn execute(
     deps: DepsMut,
     env: Env,
@@ -179,7 +179,7 @@ fn schedule(
     Ok(Response::new().add_attribute("action", "schedule"))
 }
 
-#[cfg_attr(not(feature = "library"), cosmwasm_std::entry_point)]
+#[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
 pub fn sudo(deps: DepsMut, env: Env, msg: SudoMsg) -> StdResult<Response> {
     match msg {
         SudoMsg::SelectExecutionHeight {} => {
@@ -240,7 +240,7 @@ pub fn sudo(deps: DepsMut, env: Env, msg: SudoMsg) -> StdResult<Response> {
     }
 }
 fn set_versions(
-    store: &mut dyn cosmwasm_std::Storage,
+    store: &mut dyn nibiru_std::cw::Storage,
     versions: Vec<ModuleVersion>,
 ) -> StdResult<()> {
     for version in versions {
@@ -285,7 +285,7 @@ fn modules(deps: Deps, name: Option<String>) -> StdResult<Vec<ModuleVersion>> {
         .collect()
 }
 
-#[cfg_attr(not(feature = "library"), cosmwasm_std::entry_point)]
+#[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
 pub fn query(deps: Deps, _env: Env, msg: QueryMsg) -> StdResult<Binary> {
     match msg {
         QueryMsg::CurrentPlan {} => to_json_binary(&current_plan(deps)?),
@@ -351,7 +351,7 @@ pub fn query(deps: Deps, _env: Env, msg: QueryMsg) -> StdResult<Binary> {
     }
 }
 
-#[cfg_attr(not(feature = "library"), cosmwasm_std::entry_point)]
+#[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
 pub fn migrate(
     _deps: DepsMut,
     _env: Env,

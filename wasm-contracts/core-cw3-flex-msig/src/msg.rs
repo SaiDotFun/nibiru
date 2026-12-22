@@ -1,8 +1,8 @@
-use cosmwasm_schema::{cw_serde, QueryResponses};
-use cosmwasm_std::{CosmosMsg, Empty};
 use cw3::{UncheckedDepositInfo, Vote};
 use cw4::MemberChangedHookMsg;
-use cw_utils::{Duration, Expiration, Threshold};
+use nibiru_std::cw::{CosmosMsg, Empty};
+use nibiru_std::cw_schema::{cw_serde, QueryResponses};
+use nibiru_std::cw_utils::{Duration, Expiration, Threshold};
 use serde::{Deserialize, Deserializer};
 
 use crate::state::{Executor, ProposalState, ProposalStatus};
@@ -103,7 +103,7 @@ pub enum ExecuteMsg {
 #[cw_serde]
 #[derive(QueryResponses)]
 pub enum QueryMsg {
-    #[returns(cw_utils::ThresholdResponse)]
+    #[returns(nibiru_std::cw_utils::ThresholdResponse)]
     Threshold {},
     #[returns(u64)]
     RejectThreshold {},

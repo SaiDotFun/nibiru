@@ -9,5 +9,4 @@ repository.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-cosmwasm-schema.workspace = true
-cosmwasm-std.workspace = true
+nibiru-std = { workspace = true }

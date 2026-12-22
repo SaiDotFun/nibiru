@@ -1,18 +1,18 @@
 use crate::contract::{execute, instantiate, migrate, query, sudo};
 use crate::msg::*;
-use cosmwasm_std::testing::{
+use nibiru_std::cw::testing::{
     mock_env, mock_info, MockApi, MockQuerier, MockStorage,
 };
-use cosmwasm_std::{
+use nibiru_std::cw::{
     from_json, to_json_binary, ContractResult, CosmosMsg, Empty, Int64,
     OwnedDeps, Querier, QuerierResult, QueryRequest, SystemResult, Uint64,
     WasmMsg,
 };
 use std::marker::PhantomData;
 
-const ROOT: &str = easy_addr::addr!("root");
-const GOV: &str = easy_addr::addr!("governance");
-const OTHER: &str = easy_addr::addr!("other");
+const ROOT: &str = nibiru_std::addr!("root");
+const GOV: &str = nibiru_std::addr!("governance");
+const OTHER: &str = nibiru_std::addr!("other");
 /// Answers the native sudo query with a mutable root and extra role fields,
 /// exercising live authority lookup and tolerant decoding of module responses.
 struct RootQuerier {
@@ -458,7 +458,7 @@ fn invalid_imported_delay_cannot_select_a_same_block_height() {
     crate::state::CONFIG
         .update(
             &mut deps.storage,
-            |mut config| -> cosmwasm_std::StdResult<_> {
+            |mut config| -> nibiru_std::cw::StdResult<_> {
                 config.activation_delay_blocks = Uint64::new(1);
                 Ok(config)
             },

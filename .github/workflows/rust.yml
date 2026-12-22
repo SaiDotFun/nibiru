@@ -49,13 +49,9 @@ jobs:
               - "just-rs.just"
               - "contrib/scripts/**"
               - "lib/cosmwasm-vm/**"
-              - "lib/cosmwasm-std/**"
               - "lib/cosmwasm-optimizer/**"
-              - "lib/cw-address-like/**"
-              - "lib/easy-addr/**"
-              - "lib/nibiru-ownable/**"
-              - "lib/nibiru-ownable-derive/**"
               - "lib/nibiru-std/**"
+              - "lib/nibiru-std-derive/**"
               - "lib/wasmer/**"
               - "wasm-contracts/**"
               - ".github/workflows/rust.yml"
@@ -73,7 +69,8 @@ jobs:
               - "Cargo.toml"
               - "Cargo.lock"
               - "just-rs.just"
-              - "lib/cosmwasm-std/**"
+              - "lib/nibiru-std/**"
+              - "lib/nibiru-std-derive/**"
               - "lib/cosmwasm-optimizer/**"
               - ".github/workflows/rust.yml"
 
@@ -207,6 +204,10 @@ jobs:
       - name: Run Rust tests
         if: ${{ needs.changes-rust.outputs['run-workspace'] == 'true' }}
         run: just rs test-all
+
+      - name: Run standard library tests with testing and schema
+        if: ${{ needs.changes-rust.outputs['run-workspace'] == 'true' }}
+        run: cargo test -p nibiru-std --features testing,schema
 
   # rust-build (job): Builds the legacy root Cargo workspace.
   rust-build:
