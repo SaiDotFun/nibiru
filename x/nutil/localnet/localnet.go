@@ -47,6 +47,8 @@ const (
 	LocalnetEVMURI = "http://127.0.0.1:8545"
 	TxFeeDefault   = "1000" + appconst.DENOM_UNIBI
 	TxGasDefault   = "5000000"
+
+	localnetPollInterval = 10 * time.Millisecond
 )
 
 type CLI struct {
@@ -529,7 +531,7 @@ func WaitForTxResult[T any](hash string, query func() (*T, error)) (*T, error) {
 }
 
 func waitForTxResult[T any](ctx context.Context, hash string, query func() (*T, error)) (*T, error) {
-	ticker := time.NewTicker(100 * time.Millisecond)
+	ticker := time.NewTicker(localnetPollInterval)
 	defer ticker.Stop()
 	for {
 		result, err := query()
@@ -577,7 +579,7 @@ func (c CLI) WaitForHeightWithTimeout(h int64, timeout time.Duration) (int64, er
 		}
 	}
 
-	ticker := time.NewTicker(100 * time.Millisecond)
+	ticker := time.NewTicker(localnetPollInterval)
 	defer ticker.Stop()
 
 	timer := time.NewTimer(timeout)
