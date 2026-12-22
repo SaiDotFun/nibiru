@@ -382,6 +382,9 @@ jobs:
 
       - name: "Launch localnet"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+        # Only this single-validator chain runs the Go transaction tests.
+        env:
+          NIBIRU_CONSENSUS_TIMEOUT_COMMIT: 250ms
         run: |
           (set -o pipefail; just localnet --no-build 2>&1 | tee log-localnet.txt) &
           pid_localnet=$!
