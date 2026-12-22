@@ -314,6 +314,21 @@ func (c CLI) LockValidator() (*flock.Flock, error) {
 	return lock, nil
 }
 
+func (c CLI) broadcastTx(cmd *cobra.Command, txArgs []string, renderedCmd string) (*sdk.TxResponse, error) {
+	resetCmdContexts(cmd)
+	out, err := clitestutil.ExecTestCLICmd(c.ClientCtx, cmd, txArgs)
+	if err != nil {
+		return nil, fmt.Errorf("failed to execute tx %s: %w: %s", renderedCmd, err, out.String())
+	}
+
+	txResp := new(sdk.TxResponse)
+	if err := c.ClientCtx.Codec.UnmarshalJSON(out.Bytes(), txResp); err != nil {
+		return nil, fmt.Errorf("failed to decode tx response for %s: %w: %s", renderedCmd, err, out.String())
+	}
+
+	return txResp, nil
+}
+
 func (c CLI) ExecTxCmd(
 	cmd *cobra.Command,
 	args []string,
@@ -333,15 +348,9 @@ func (c CLI) ExecTxCmd(
 	txArgs := c.txArgs(args, opts...)
 
 	for attempt := 0; attempt < 3; attempt++ {
-		resetCmdContexts(cmd)
-		out, err := clitestutil.ExecTestCLICmd(c.ClientCtx, cmd, txArgs)
+		txResp, err := c.broadcastTx(cmd, txArgs, renderedCmd)
 		if err != nil {
-			return nil, fmt.Errorf("failed to execute tx %s: %w: %s", renderedCmd, err, out.String())
-		}
-
-		txResp := new(sdk.TxResponse)
-		if err := c.ClientCtx.Codec.UnmarshalJSON(out.Bytes(), txResp); err != nil {
-			return nil, fmt.Errorf("failed to decode tx response for %s: %w: %s", renderedCmd, err, out.String())
+			return nil, err
 		}
 
 		failureCode := txResp.Code
