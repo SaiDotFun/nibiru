@@ -541,7 +541,8 @@ func (app *NibiruApp) InitChainer(ctx sdk.Context, req abci.RequestInitChain) ab
 		panic(fmt.Errorf("initialize x-upgrade contract: %w", err))
 	}
 
-	if err := app.InflationKeeper.InitContract(ctx, req.ConsensusParams != nil); err != nil {
+	// Restore registered mint contracts. Only the x-mint-wasm upgrade creates one.
+	if err := app.InflationKeeper.InitContract(ctx, false); err != nil {
 		panic(fmt.Errorf("initialize x-mint contract: %w", err))
 	}
 

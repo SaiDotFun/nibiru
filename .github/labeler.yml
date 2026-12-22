@@ -8,7 +8,8 @@ Z-wasm:
           - x/wasm/**
           - lib/wasmvm/**
           - lib/cosmwasm-vm/**
-          - lib/cosmwasm-std/**
+          - lib/nibiru-std/**
+          - lib/nibiru-std-derive/**
           - lib/wasmer/**
           - lib/nibi-wasm/**
 

@@ -48,4 +48,3 @@ Basic update messages, queries, and hooks are defined by the
 members, as well as removing any provided addresses. If an address is on both
 lists, it will be removed. If it appears multiple times in `add`, only the
 last occurrence will be used.
-

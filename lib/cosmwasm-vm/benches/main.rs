@@ -6,7 +6,6 @@ use std::thread;
 use std::time::{Duration, SystemTime};
 use tempfile::TempDir;
 
-use cosmwasm_std::{coins, Empty};
 use cosmwasm_vm::testing::{
     mock_backend, mock_env, mock_info, mock_instance_options, MockApi,
     MockQuerier, MockStorage,
@@ -15,6 +14,7 @@ use cosmwasm_vm::{
     call_execute, call_instantiate, capabilities_from_csv, Cache, CacheOptions,
     Checksum, Instance, InstanceOptions, Size,
 };
+use nibiru_std::cw::{coins, Empty};
 
 // Instance
 const DEFAULT_MEMORY_LIMIT: Size = Size::mebi(64);

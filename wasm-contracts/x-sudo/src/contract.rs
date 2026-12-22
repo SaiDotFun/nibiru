@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use cosmwasm_std::{
+use nibiru_std::cw::{
     to_json_binary, Binary, Deps, DepsMut, Env, MessageInfo, Response, StdError,
 };
 use thiserror::Error;
@@ -36,7 +36,7 @@ pub enum ContractError {
     ConflictingRoleEdit(String),
 }
 
-#[cfg_attr(not(feature = "library"), cosmwasm_std::entry_point)]
+#[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
 pub fn instantiate(
     deps: DepsMut,
     _env: Env,
@@ -77,7 +77,7 @@ pub fn instantiate(
     Ok(Response::new())
 }
 
-#[cfg_attr(not(feature = "library"), cosmwasm_std::entry_point)]
+#[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
 pub fn execute(
     deps: DepsMut,
     _env: Env,
@@ -133,7 +133,7 @@ pub fn execute(
     Ok(Response::new().add_attribute("action", action))
 }
 
-#[cfg_attr(not(feature = "library"), cosmwasm_std::entry_point)]
+#[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
 pub fn query(deps: Deps, _env: Env, msg: QueryMsg) -> Result<Binary, StdError> {
     match msg {
         QueryMsg::Sudoers {} => to_json_binary(&SudoersResponse {

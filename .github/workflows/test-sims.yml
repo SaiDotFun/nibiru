@@ -11,23 +11,38 @@ on:
     - cron: "0 0 * * *"
 
 jobs:
-  test-sim-nondeterminism:
+  build-cranelift-test-library:
     if: github.event_name != 'schedule' || github.repository == 'SaiDotFun/nibiru'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.95.0
       - uses: taiki-e/install-action@just
-      - uses: actions/setup-go@v7
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          go-version-file: go.mod
-          cache: true
-      - name: TestAppStateDeterminism
-        run: |
-          just test-sim-nondeterminism
+          workspaces: lib/wasmvm/libwasmvm -> target
+          shared-key: nibiru-core-test-cranelift
+          cache-bin: "false"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: just wasmvm build-rust --features cranelift
+      - uses: actions/upload-artifact@v7
+        with:
+          name: core-test-libwasmvm-cranelift
+          path: lib/wasmvm/internal/api/libwasmvm.x86_64.so
+          if-no-files-found: error
 
-  test-sim-default-genesis-fast:
-    if: github.event_name != 'schedule' || github.repository == 'SaiDotFun/nibiru'
+  simulation:
+    name: ${{ matrix.recipe }}
+    needs: build-cranelift-test-library
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        recipe:
+          - test-sim-nondeterminism
+          - test-sim-default-genesis-fast
+          - test-sim-import-export
+          - test-sim-after-import
     steps:
       - uses: actions/checkout@v7
       - uses: taiki-e/install-action@just
@@ -35,34 +50,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - name: TestFullAppSimulation
-        run: |
-          just test-sim-default-genesis-fast
-
-  test-sim-import-export:
-    if: github.event_name != 'schedule' || github.repository == 'SaiDotFun/nibiru'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: taiki-e/install-action@just
-      - uses: actions/setup-go@v7
+      - uses: actions/download-artifact@v8
         with:
-          go-version-file: go.mod
-          cache: true
-      - name: TestAppImportExport
-        run: |
-          just test-sim-import-export
-
-  test-sim-after-import:
-    if: github.event_name != 'schedule' || github.repository == 'SaiDotFun/nibiru'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: taiki-e/install-action@just
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
-      - name: TestAppSimulationAfterImport
-        run: |
-          just test-sim-after-import
+          name: core-test-libwasmvm-cranelift
+          path: lib/wasmvm/internal/api
+      - run: just ${{ matrix.recipe }}

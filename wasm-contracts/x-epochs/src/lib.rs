@@ -1,11 +1,11 @@
-use cosmwasm_schema::{cw_serde, QueryResponses};
 #[cfg(not(feature = "library"))]
-use cosmwasm_std::entry_point;
-use cosmwasm_std::{
+use nibiru_std::cw::entry_point;
+use nibiru_std::cw::{
     to_json_binary, Binary, Deps, DepsMut, Env, Int128, Int64, MessageInfo,
     Order, Response, StdError, StdResult, Storage, Uint64,
 };
-use cw_storage_plus::Map;
+use nibiru_std::cw_schema::{cw_serde, QueryResponses};
+use nibiru_std::cw_state::Map;
 
 const EPOCHS: Map<&str, EpochInfo> = Map::new("epochs");
 
@@ -94,7 +94,7 @@ pub fn instantiate(
         }
         EPOCHS.save(deps.storage, identifier, &epoch)?;
     }
-    cw2::set_contract_version(
+    nibiru_std::cw2::set_contract_version(
         deps.storage,
         "x-epochs",
         env!("CARGO_PKG_VERSION"),
