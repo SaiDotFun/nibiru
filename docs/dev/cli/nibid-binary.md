@@ -192,7 +192,7 @@ Singlepass assets have digests in `checksums.txt`. The Cranelift libraries
 and `checksums-cranelift.txt` are added after the Cranelift checks pass.
 
 See the [v2.26.0 validator procedure](../../run-nodes/validators/cranelift-upgrade.md)
-for the release order, supported hosts, and coordinated fallback.
+for the release order, supported hosts, and automatic mainnet observer mode.
 
 ## Post-installation
 

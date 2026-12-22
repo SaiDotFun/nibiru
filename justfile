@@ -24,7 +24,7 @@ build:
 
 alias b := build
 
-# Build a Linux nibid with the Singlepass fallback runtime.
+# Build Singlepass for development and compiler comparison tests.
 build-singlepass:
     NIBIRU_WASMVM_CRANELIFT=false BUILDDIR="$PWD/build/singlepass" contrib/scripts/build-nibiru.sh --run --just-build
 

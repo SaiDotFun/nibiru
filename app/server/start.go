@@ -43,7 +43,6 @@ import (
 	pvm "github.com/NibiruChain/nibiru/v2/bft/privval"
 	"github.com/NibiruChain/nibiru/v2/bft/proxy"
 	"github.com/NibiruChain/nibiru/v2/bft/rpc/client/local"
-	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/rosetta"
 	crgserver "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/rosetta/lib/server"
@@ -121,30 +120,22 @@ which accepts a path for the resulting pprof file.
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			serverCtx := sdkserver.GetServerContextFromCmd(cmd)
-			skipCheck, _ := cmd.Flags().GetBool(node.SkipMainnetBuildCheckFlag)
-			if skipCheck {
-				serverCtx.Logger.Error(node.SkipMainnetBuildCheckWarning)
-			}
 			withTM, _ := cmd.Flags().GetBool(WithTendermint)
-			if !withTM && serverCtx.Viper.GetString(flags.FlagChainID) == "" {
-				// The separate BFT process may already have the block store open.
-				genesis, err := cmttypes.GenesisDocFromFile(serverCtx.Config.GenesisFile())
-				if err != nil {
-					return fmt.Errorf("read chain ID from genesis: %w", err)
-				}
-				serverCtx.Viper.Set(flags.FlagChainID, genesis.ChainID)
+			chainID, err := startupChainID(serverCtx, withTM)
+			if err != nil {
+				return err
 			}
-
+			serverCtx.Viper.Set(flags.FlagChainID, chainID)
 			vm, vmErr := wasmvm.LibwasmvmBuildInfo()
-			serverCtx.Logger.Info("libwasmvm build", "version", vm.Version, "compiler", vm.Compiler,
+			serverCtx.Logger.Info("libwasmvm build", "chain_id", chainID, "platform", runtime.GOOS+"/"+runtime.GOARCH, "version", vm.Version, "compiler", vm.Compiler,
 				"compiler_version", vm.CompilerVersion, "target", vm.Target, "metadata_error", vmErr)
 
-			if !skipCheck {
-				buildErr := node.MainnetPlatformError(runtime.GOOS, runtime.GOARCH)
-				if buildErr == nil {
-					buildErr = wasmCompilerError(mainnetWasmCompiler, vm, vmErr)
-				}
-				if err := checkAppMainnetBuild(serverCtx, withTM, buildErr); err != nil {
+			buildErr := node.MainnetPlatformError(runtime.GOOS, runtime.GOARCH)
+			if buildErr == nil {
+				buildErr = wasmCompilerError(mainnetWasmCompiler, vm, vmErr)
+			}
+			if !withTM {
+				if err := node.CheckChainBuild(chainID, buildErr); err != nil {
 					return err
 				}
 			}
@@ -174,7 +165,7 @@ which accepts a path for the resulting pprof file.
 			serverCtx.Logger.Info("starting ABCI with Tendermint")
 
 			// amino is needed here for backwards compatibility of REST routes
-			err = startInProcess(serverCtx, clientCtx, opts)
+			err = startInProcess(serverCtx, clientCtx, opts, buildErr)
 			errCode, ok := err.(sdkserver.ErrorCode)
 			if !ok {
 				return err
@@ -290,7 +281,7 @@ func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
 
 	ctx.Logger.Info("standalone ABCI app: gRPC, REST, and EVM JSON-RPC servers are not started")
 
-	svr, err := abciserver.NewServer(addr, transport, app.ABCIServer())
+	svr, err := abciserver.NewServer(addr, transport, standaloneApp{app.ABCIServer(), ctx.Viper.GetString(flags.FlagChainID)})
 	if err != nil {
 		return fmt.Errorf("error creating listener: %v", err)
 	}
@@ -313,7 +304,7 @@ func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
 }
 
 // legacyAminoCdc is used for the legacy REST API
-func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts StartOptions) (err error) {
+func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts StartOptions, buildErr error) (err error) {
 	cfg := ctx.Config
 	home := cfg.RootDir
 	logger := ctx.Logger
@@ -380,7 +371,8 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 	} else {
 		logger.Info("starting node with ABCI Tendermint in-process")
 
-		tmNode, err = node.NewNode(
+		tmNode, err = node.NewNodeWithBuildCheck(
+			ctx.Viper.GetString(flags.FlagChainID), buildErr,
 			cfg,
 			pvm.LoadOrGenFilePV(cfg.PrivValidatorKeyFile(), cfg.PrivValidatorStateFile()),
 			nodeKey,
