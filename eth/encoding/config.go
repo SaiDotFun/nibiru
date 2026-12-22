@@ -8,6 +8,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/std"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/tx"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz"
 
 	"github.com/NibiruChain/nibiru/v2/app"
 	"github.com/NibiruChain/nibiru/v2/eth"
@@ -30,11 +31,13 @@ func MakeConfig() eip712.EncodingConfig {
 	cryptocodec.RegisterCrypto(encodingConfig.Amino)
 	amino.RegisterEvidences(encodingConfig.Amino)
 	app.ModuleBasics.RegisterLegacyAminoCodec(encodingConfig.Amino)
+	authz.RegisterLegacyAminoCodec(encodingConfig.Amino)
 
 	std.RegisterInterfaces(interfaceRegistry)
 	cryptocodec.RegisterInterfaces(interfaceRegistry)
 	eth.RegisterInterfaces(interfaceRegistry)
 	app.ModuleBasics.RegisterInterfaces(encodingConfig.InterfaceRegistry)
+	authz.RegisterInterfaces(interfaceRegistry)
 
 	return encodingConfig
 }

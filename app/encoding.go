@@ -6,6 +6,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/std"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/tx"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz"
 )
 
 // EncodingConfig specifies the concrete encoding types to use for a given app.
@@ -35,5 +36,7 @@ func MakeEncodingConfig() EncodingConfig {
 	std.RegisterInterfaces(encodingConfig.InterfaceRegistry)
 	ModuleBasics.RegisterLegacyAminoCodec(encodingConfig.Amino)
 	ModuleBasics.RegisterInterfaces(encodingConfig.InterfaceRegistry)
+	authz.RegisterLegacyAminoCodec(encodingConfig.Amino)
+	authz.RegisterInterfaces(encodingConfig.InterfaceRegistry)
 	return encodingConfig
 }
