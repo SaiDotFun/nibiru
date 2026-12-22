@@ -2,7 +2,6 @@ package types_test
 
 import (
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -15,7 +14,7 @@ func TestAccountRetriever(t *testing.T) {
 	cfg, err := network.DefaultConfigWithAppConfig(testutil.AppConfig)
 	require.NoError(t, err)
 	cfg.NumValidators = 1
-	cfg.TimeoutCommit = 100 * time.Millisecond
+	cfg.TimeoutCommit = 0
 	cfg.SkipREST = true
 	cfg.SkipGRPC = true
 

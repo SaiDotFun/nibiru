@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strconv"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/suite"
 	"google.golang.org/grpc"
@@ -33,7 +32,7 @@ func (s *IntegrationTestSuite) SetupSuite() {
 	cfg, err := network.DefaultConfigWithAppConfig(network.MinimumAppConfig())
 	s.Require().NoError(err)
 	cfg.NumValidators = 1
-	cfg.TimeoutCommit = 100 * time.Millisecond
+	cfg.TimeoutCommit = 0
 	cfg.SkipREST = true
 	cfg.SkipGRPC = true
 
