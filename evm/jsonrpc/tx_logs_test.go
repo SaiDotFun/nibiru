@@ -46,13 +46,13 @@ func (s *BackendSuite) TestLogs() {
 
 	s.T().Log("TX1: Send simple nibi transfer")
 	randomEthAddr := evmtest.NewEthPrivAcc().EthAddr
-	txHashFirst := s.SendNibiViaEthTransfer(randomEthAddr, amountToSend, false)
+	txHashFirst := s.SendNibiViaEthTransfer(randomEthAddr, amountToSend)
 	debugLogs["s.evmSenderEthAddr"] = s.evmSenderEthAddr.Hex()
 	debugLogs["addr of recipient from tx 1"] = randomEthAddr.Hex()
 	debugLogs["tx hash of tx 1"] = txHashFirst.Hex()
 
 	s.T().Log("TX2: Deploy ERC20 contract")
-	txHashDeploy, erc20AddrTx2 := s.DeployTestContract(false)
+	txHashDeploy, erc20AddrTx2 := s.DeployTestContract()
 	erc20Addr, _ := eth.NewEIP55AddrFromStr(erc20AddrTx2.String())
 	debugLogs["erc20 addr deployed in tx 2"] = erc20Addr.Hex()
 
@@ -152,7 +152,6 @@ func (s *BackendSuite) TestLogs() {
 			Gas:      1_500_000,
 			GasPrice: big.NewInt(1),
 		},
-		false,
 	)
 
 	s.T().Log("Wait for all txs to be included in a block")

@@ -53,8 +53,8 @@ func (s *BackendSuite) TestGasUsedTransfers() {
 	// Send 2 similar transfers
 	randomEthAddr := evmtest.NewEthPrivAcc().EthAddr
 	recipientBalanceBefore := s.getUnibiBalance(randomEthAddr)
-	txHash1 := s.SendNibiViaEthTransfer(randomEthAddr, amountToSend, false)
-	txHash2 := s.SendNibiViaEthTransfer(randomEthAddr, amountToSend, false)
+	txHash1 := s.SendNibiViaEthTransfer(randomEthAddr, amountToSend)
+	txHash2 := s.SendNibiViaEthTransfer(randomEthAddr, amountToSend)
 
 	blockNumber1, _, receipt1, _ := WaitForReceipt(s, txHash1)
 	blockNumber2, _, receipt2, _ := WaitForReceipt(s, txHash2)
@@ -138,7 +138,6 @@ func (s *BackendSuite) TestGasUsedFunTokens() {
 			Gas:      1_500_000,
 			GasPrice: big.NewInt(1),
 		},
-		false,
 	)
 
 	packedArgsFail, err := embeds.SmartContract_FunToken.ABI.Pack(
@@ -157,7 +156,6 @@ func (s *BackendSuite) TestGasUsedFunTokens() {
 			Gas:      1_500_000,
 			GasPrice: big.NewInt(1),
 		},
-		false,
 	)
 	txHash3 := SendTransaction(
 		s,
@@ -168,7 +166,6 @@ func (s *BackendSuite) TestGasUsedFunTokens() {
 			Gas:      1_500_000,
 			GasPrice: big.NewInt(1),
 		},
-		false,
 	)
 	blockNumber1, _, receipt1, err1 := WaitForReceipt(s, txHash1)
 	blockNumber2, _, receipt2, err2 := WaitForReceipt(s, txHash2)

@@ -90,15 +90,15 @@ func (s *Suite) TestNewNibiruSdk() {
 
 	s.Run("DoTestBroadcastMsgs", func() {
 		txHashHex := s.DoTestBroadcastMsgs()
-		s.Require().NoError(s.localnetCLI.WaitForNextBlock())
-		_, err := s.localnetCLI.WaitForTx(txHashHex)
+		delivered, err := s.localnetCLI.WaitForTx(txHashHex)
 		s.Require().NoError(err)
+		s.Require().Zerof(delivered.Code, "transaction failed: %s", delivered.RawLog)
 	})
 	s.Run("DoTestBroadcastMsgsGrpc", func() {
 		txHashHex := s.DoTestBroadcastMsgsGrpc()
-		s.Require().NoError(s.localnetCLI.WaitForNextBlock())
-		_, err := s.localnetCLI.WaitForTx(txHashHex)
+		delivered, err := s.localnetCLI.WaitForTx(txHashHex)
 		s.Require().NoError(err)
+		s.Require().Zerof(delivered.Code, "transaction failed: %s", delivered.RawLog)
 	})
 	s.Run("DoTestNewQueryClient", func() {
 		s.NotNil(s.nibiruSdk.Querier)

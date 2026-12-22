@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -312,6 +313,13 @@ func (c CLI) ExecTxCmd(
 		resetCmdContexts(cmd)
 		out, err := clitestutil.ExecTestCLICmd(c.ClientCtx, cmd, txArgs)
 		if err != nil {
+			// Another package can advance the shared signer between the
+			// account lookup and gas simulation. No transaction was sent.
+			if attempt < 2 && strings.Contains(err.Error(), "gas simulation with limit") {
+				if _, _, mismatch := nutil.ParseAccountSequenceMismatch(err.Error()); mismatch {
+					continue
+				}
+			}
 			return nil, fmt.Errorf("failed to execute tx %s: %w: %s", renderedCmd, err, out.String())
 		}
 
@@ -344,6 +352,14 @@ func (c CLI) ExecTxCmd(
 			return nil, fmt.Errorf("tx failed for %s with code %d: %s", renderedCmd, failureCode, failureLog)
 		}
 
+		// Automatic gas estimation needs online account state. Allow
+		// pending transactions to commit before simulating again.
+		if slices.Contains(txArgs, "--"+flags.FlagGas+"="+flags.GasFlagAuto) {
+			if err := c.WaitForNextBlock(); err != nil {
+				return nil, fmt.Errorf("waiting to retry %s: %w", renderedCmd, err)
+			}
+			continue
+		}
 		accountNumber, _, err := c.ClientCtx.AccountRetriever.GetAccountNumberSequence(c.ClientCtx, c.FromAddr)
 		if err != nil {
 			return nil, fmt.Errorf("failed to get account number for sequence retry of %s: %w", renderedCmd, err)
@@ -483,20 +499,35 @@ func quoteShellArg(arg string) string {
 }
 
 func (c CLI) WaitForTx(txHash string) (*sdk.TxResponse, error) {
-	var lastErr error
-	for attempt := 0; attempt < 3; attempt++ {
-		txResp, err := c.QueryTx(txHash)
-		if err == nil {
-			return txResp, nil
+	return WaitForTxResult(txHash, func() (*sdk.TxResponse, error) { return c.QueryTx(txHash) })
+}
+
+// WaitForTxResult polls the index directly. A new block does not imply
+// that its transactions are queryable yet. A failed delivery is still a
+// result and the caller must check its code or receipt status.
+func WaitForTxResult[T any](hash string, query func() (*T, error)) (*T, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return waitForTxResult(ctx, hash, query)
+}
+
+func waitForTxResult[T any](ctx context.Context, hash string, query func() (*T, error)) (*T, error) {
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		result, err := query()
+		if err == nil && result != nil {
+			return result, nil
 		}
-		lastErr = err
-		if attempt < 2 {
-			if waitErr := c.WaitForNextBlock(); waitErr != nil {
-				return nil, fmt.Errorf("failed waiting for tx %s block inclusion: %w", txHash, waitErr)
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			if err != nil {
+				return nil, fmt.Errorf("waiting for tx %s: %w (last query: %w)", hash, ctx.Err(), err)
 			}
+			return nil, fmt.Errorf("waiting for tx %s: %w", hash, ctx.Err())
 		}
 	}
-	return nil, fmt.Errorf("failed to query tx %s after waiting two blocks: %w", txHash, lastErr)
 }
 
 func (c CLI) LatestHeight() (int64, error) {
@@ -529,7 +560,7 @@ func (c CLI) WaitForHeightWithTimeout(h int64, timeout time.Duration) (int64, er
 		}
 	}
 
-	ticker := time.NewTicker(time.Second)
+	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 
 	timer := time.NewTimer(timeout)

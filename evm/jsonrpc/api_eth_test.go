@@ -396,10 +396,9 @@ func (s *NodeSuite) Test_SimpleTransferTransaction() {
 	resTxHash, err := s.ethAPI.SendRawTransaction(txBz)
 	s.Require().NoError(err)
 	s.Require().Equal(tx.Hash(), resTxHash)
-	s.Require().NoError(s.cli.WaitForNextBlock())
 
-	txReceipt, err := s.waitForEthReceipt(tx.Hash())
-	s.NoError(err)
+	txReceipt, err := waitForEthReceipt(s.ethAPI, tx.Hash())
+	s.Require().NoError(err)
 	s.Require().Equal(tx.Hash(), txReceipt.TxHash)
 
 	s.T().Log("Assert balances")
@@ -428,21 +427,6 @@ func latestBlockOrHash() rpc.BlockNumberOrHash {
 func pendingBlockOrHash() rpc.BlockNumberOrHash {
 	pending := rpc.EthPendingBlockNumber
 	return rpc.BlockNumberOrHash{BlockNumber: &pending}
-}
-
-func (s *NodeSuite) waitForEthReceipt(txHash gethcommon.Hash) (*jsonrpc.TransactionReceipt, error) {
-	var lastErr error
-	for attempt := 0; attempt < 3; attempt++ {
-		txReceipt, err := s.ethAPI.GetTransactionReceipt(txHash)
-		if err == nil && txReceipt != nil {
-			return txReceipt, nil
-		}
-		lastErr = err
-		if attempt < 2 {
-			s.Require().NoError(s.cli.WaitForNextBlock())
-		}
-	}
-	return nil, fmt.Errorf("receipt not found after waiting two blocks for tx %s: %w", txHash.Hex(), lastErr)
 }
 
 // Test_SmartContract includes contract deployment, query, execution
@@ -494,7 +478,7 @@ func (s *NodeSuite) Test_SmartContract() {
 		s.Require().NoError(err)
 		s.Require().Equal(tx.Hash(), txHash)
 
-		txReceipt, err := s.waitForEthReceipt(txHash)
+		txReceipt, err := waitForEthReceipt(s.ethAPI, txHash)
 		s.Require().NoErrorf(err, "receipt for txHash: %s", txHash.Hex())
 		s.Equal(txHash, txReceipt.TxHash)
 
@@ -543,7 +527,7 @@ func (s *NodeSuite) Test_SmartContract() {
 		s.Require().NoError(err)
 		s.Equal(tx.Hash().Hex(), resTxHash.Hex())
 
-		txReceipt, err := s.waitForEthReceipt(resTxHash)
+		txReceipt, err := waitForEthReceipt(s.ethAPI, resTxHash)
 		s.Require().NoError(err)
 		s.NotNil(txReceipt)
 		txHashFromReceipt := txReceipt.TxHash

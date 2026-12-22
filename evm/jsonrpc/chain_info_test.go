@@ -53,7 +53,7 @@ func (s *BackendSuite) TestPendingTransactionLifecycle() {
 	s.Require().NoError(err)
 	defer rpcClient.Close()
 
-	txHash := s.SendNibiViaEthTransfer(evmtest.NewEthPrivAcc().EthAddr, big.NewInt(123), false)
+	txHash := s.SendNibiViaEthTransfer(evmtest.NewEthPrivAcc().EthAddr, big.NewInt(123))
 	observedPending := false
 	const lifecycleTimeout = 30 * time.Second
 	lifecycleCtx, cancelLifecycle := context.WithTimeout(context.Background(), lifecycleTimeout)
