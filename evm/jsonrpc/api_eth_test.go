@@ -2,14 +2,10 @@ package jsonrpc_test
 
 import (
 	"context"
-	"crypto/ecdsa"
 	"encoding/json"
 	"fmt"
 	"math/big"
 	"sort"
-	"strings"
-
-	sdkmath "cosmossdk.io/math"
 
 	cmtlog "github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	cmtrpcclient "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/client"
@@ -22,7 +18,6 @@ import (
 	gethcommon "github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	gethcore "github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/params"
 
 	"github.com/NibiruChain/nibiru/v2/app/appconst"
@@ -59,9 +54,8 @@ type NodeSuite struct {
 	ethQueryClient *rpc.QueryClient
 	netAPI         *jsonrpc.NetAPI
 
-	fundedAccPrivateKey *ecdsa.PrivateKey
-	fundedAccEthAddr    gethcommon.Address
-	fundedAccNibiAddr   sdk.AccAddress
+	transferAccount evmtest.EthPrivKeyAcc
+	contractAccount evmtest.EthPrivKeyAcc
 
 	contractData embeds.CompiledEvmContract
 }
@@ -191,18 +185,20 @@ func (s *NodeSuite) SetupSuite() {
 	s.netAPI = localnetCLI.EvmRpc.Net
 	s.contractData = embeds.SmartContract_TestERC20
 
-	testAccPrivateKey, _ := crypto.GenerateKey()
-	s.fundedAccPrivateKey = testAccPrivateKey
-	s.fundedAccEthAddr = crypto.PubkeyToAddress(testAccPrivateKey.PublicKey)
-	s.fundedAccNibiAddr = eth.EthAddrToNibiruAddr(s.fundedAccEthAddr)
-
-	funds := sdk.NewCoins(sdk.NewInt64Coin(eth.EthBaseDenom, 100_000_000)) // 10 NIBI
-	txResp, err := s.cli.ExecTxCmd(
-		nibidcmd.TxCmd(),
-		[]string{"bank", "send", localnet.KeyName, s.fundedAccNibiAddr.String(), funds.String()},
+	s.transferAccount = evmtest.NewEthPrivAcc()
+	s.contractAccount = evmtest.NewEthPrivAcc()
+	fund := func(acc evmtest.EthPrivKeyAcc, amount int64) []string {
+		return []string{"bank", "send", localnet.KeyName, acc.NibiruAddr.String(), sdk.NewInt64Coin(eth.EthBaseDenom, amount).String()}
+	}
+	results, err := s.cli.ExecTxBatch(nibidcmd.TxCmd,
+		fund(s.transferAccount, 105_000_000),
+		fund(s.contractAccount, 1_005_000_000),
 	)
 	s.Require().NoError(err)
-	s.Require().NotNil(txResp.TxHash)
+	s.Require().Len(results, 2)
+	for _, result := range results {
+		s.Require().NotEmpty(result.TxHash)
+	}
 }
 
 // Test_ChainID EVM method: eth_chainId
@@ -267,16 +263,16 @@ func (s *NodeSuite) Test_BalanceAt() {
 	s.Equal(int64(0), balance.ToInt().Int64())
 
 	// Funded account balance should be > 0
-	balance, err = s.ethAPI.GetBalance(s.fundedAccEthAddr, latestBlockOrHash())
+	balance, err = s.ethAPI.GetBalance(s.transferAccount.EthAddr, latestBlockOrHash())
 	s.NoError(err)
 	s.NotNil(balance)
-	s.Greater(balance.ToInt().Int64(), int64(0))
+	s.Positive(balance.ToInt().Sign())
 }
 
 // Test_StorageAt EVM method: eth_getStorageAt
 func (s *NodeSuite) Test_StorageAt() {
 	storage, err := s.ethAPI.GetStorageAt(
-		s.fundedAccEthAddr, gethcommon.Hash{}.Hex(), latestBlockOrHash(),
+		s.transferAccount.EthAddr, gethcommon.Hash{}.Hex(), latestBlockOrHash(),
 	)
 	s.NoError(err)
 	// TODO: add more checks
@@ -286,7 +282,7 @@ func (s *NodeSuite) Test_StorageAt() {
 // Test_PendingStorageAt EVM method: eth_getStorageAt | pending
 func (s *NodeSuite) Test_PendingStorageAt() {
 	storage, err := s.ethAPI.GetStorageAt(
-		s.fundedAccEthAddr, gethcommon.Hash{}.Hex(), pendingBlockOrHash(),
+		s.transferAccount.EthAddr, gethcommon.Hash{}.Hex(), pendingBlockOrHash(),
 	)
 	s.NoError(err)
 
@@ -296,7 +292,7 @@ func (s *NodeSuite) Test_PendingStorageAt() {
 
 // Test_CodeAt EVM method: eth_getCode
 func (s *NodeSuite) Test_CodeAt() {
-	code, err := s.ethAPI.GetCode(s.fundedAccEthAddr, latestBlockOrHash())
+	code, err := s.ethAPI.GetCode(s.transferAccount.EthAddr, latestBlockOrHash())
 	s.NoError(err)
 
 	s.Empty(code)
@@ -304,7 +300,7 @@ func (s *NodeSuite) Test_CodeAt() {
 
 // Test_PendingCodeAt EVM method: eth_getCode
 func (s *NodeSuite) Test_PendingCodeAt() {
-	code, err := s.ethAPI.GetCode(s.fundedAccEthAddr, pendingBlockOrHash())
+	code, err := s.ethAPI.GetCode(s.transferAccount.EthAddr, pendingBlockOrHash())
 	s.NoError(err)
 	s.Empty(code)
 }
@@ -315,7 +311,7 @@ func (s *NodeSuite) Test_EstimateGas() {
 	gasLimit := uint64(21000)
 	gasHex := hexutil.Uint64(gasLimit)
 	msg := evm.JsonTxArgs{
-		From:  &s.fundedAccEthAddr,
+		From:  &s.transferAccount.EthAddr,
 		To:    &testAccEthAddr,
 		Gas:   &gasHex,
 		Value: (*hexutil.Big)(evm.NativeToWei(big.NewInt(1))),
@@ -346,7 +342,7 @@ func (s *NodeSuite) Test_SuggestGasPrice() {
 func (s *NodeSuite) Test_SimpleTransferTransaction() {
 	chainID, err := s.ethAPI.ChainId()
 	s.NoError(err)
-	nonce, err := s.ethAPI.GetTransactionCount(s.fundedAccEthAddr, pendingBlockOrHash())
+	nonce, err := s.ethAPI.GetTransactionCount(s.transferAccount.EthAddr, pendingBlockOrHash())
 	s.NoError(err)
 
 	recipientAddr := evmtest.NewEthPrivAcc().EthAddr
@@ -354,34 +350,27 @@ func (s *NodeSuite) Test_SimpleTransferTransaction() {
 	s.Require().NoError(err)
 	s.Equal(int64(0), recipientBalanceBefore.ToInt().Int64())
 
-	s.T().Log("make sure the sender has enough funds")
-	weiToSend := evm.NativeToWei(big.NewInt(1))                          // 1 unibi
-	funds := sdk.NewCoins(sdk.NewInt64Coin(eth.EthBaseDenom, 5_000_000)) // 5 * 10^6 unibi
-	txResp, err := s.cli.ExecTxCmd(
-		nibidcmd.TxCmd(),
-		[]string{"bank", "send", localnet.KeyName, s.fundedAccNibiAddr.String(), funds.String()},
-	)
+	weiToSend := evm.NativeToWei(big.NewInt(1))
+	key, err := s.transferAccount.PrivKey.ToECDSA()
 	s.Require().NoError(err)
-	s.Require().NotNil(txResp.TxHash)
-
-	senderBalanceBeforeWei, err := s.ethAPI.GetBalance(s.fundedAccEthAddr, latestBlockOrHash())
+	senderBalanceBeforeWei, err := s.ethAPI.GetBalance(s.transferAccount.EthAddr, latestBlockOrHash())
 	s.NoError(err)
 
 	{
 		querier := bank.NewQueryClient(s.cli.ClientCtx)
 		resp, err := querier.Balance(context.Background(), &bank.QueryBalanceRequest{
-			Address: s.fundedAccNibiAddr.String(),
+			Address: s.transferAccount.NibiruAddr.String(),
 			Denom:   eth.EthBaseDenom,
 		})
 		s.Require().NoError(err)
-		s.Equal("105"+strings.Repeat("0", 6), resp.Balance.Amount.String())
+		s.Equal("105000000", resp.Balance.Amount.String())
 	}
 
 	s.T().Logf("Sending %d wei to %s", weiToSend, recipientAddr.Hex())
 	signer := gethcore.LatestSignerForChainID(chainID.ToInt())
 	gasPrice := evm.NativeToWei(big.NewInt(1))
 	tx, err := gethcore.SignNewTx(
-		s.fundedAccPrivateKey,
+		key,
 		signer,
 		&gethcore.LegacyTx{
 			Nonce:    uint64(*nonce),
@@ -402,7 +391,7 @@ func (s *NodeSuite) Test_SimpleTransferTransaction() {
 	s.Require().Equal(tx.Hash(), txReceipt.TxHash)
 
 	s.T().Log("Assert balances")
-	senderBalanceAfterWei, err := s.ethAPI.GetBalance(s.fundedAccEthAddr, latestBlockOrHash())
+	senderBalanceAfterWei, err := s.ethAPI.GetBalance(s.transferAccount.EthAddr, latestBlockOrHash())
 	s.NoError(err)
 
 	costOfTx := new(big.Int).Add(
@@ -433,34 +422,25 @@ func pendingBlockOrHash() rpc.BlockNumberOrHash {
 func (s *NodeSuite) Test_SmartContract() {
 	chainID, err := s.ethAPI.ChainId()
 	s.NoError(err)
-	nonce, err := s.ethAPI.GetTransactionCount(s.fundedAccEthAddr, latestBlockOrHash())
+	nonce, err := s.ethAPI.GetTransactionCount(s.contractAccount.EthAddr, latestBlockOrHash())
 	s.NoError(err)
 
-	s.T().Log("Make sure the account has funds.")
-
-	funds := sdk.NewCoins(sdk.NewInt64Coin(eth.EthBaseDenom, 1_000_000_000))
-	txResp, err := s.cli.ExecTxCmd(
-		nibidcmd.TxCmd(),
-		[]string{"bank", "send", localnet.KeyName, s.fundedAccNibiAddr.String(), funds.String()},
-	)
+	key, err := s.contractAccount.PrivKey.ToECDSA()
 	s.Require().NoError(err)
-	s.Require().NotNil(txResp.TxHash)
-
 	querier := bank.NewQueryClient(s.cli.ClientCtx)
 	resp, err := querier.Balance(context.Background(), &bank.QueryBalanceRequest{
-		Address: s.fundedAccNibiAddr.String(),
+		Address: s.contractAccount.NibiruAddr.String(),
 		Denom:   eth.EthBaseDenom,
 	})
 	s.Require().NoError(err)
-	// Expect 1.005 billion because of the setup function before this test.
-	s.True(resp.Balance.Amount.GT(sdkmath.NewInt(1_004_900_000)), "unexpectedly low balance ", resp.Balance.Amount.String())
+	s.Require().Equal("1005000000", resp.Balance.Amount.String())
 
 	s.T().Log("Deploy contract")
 	{
 		signer := gethcore.LatestSignerForChainID(chainID.ToInt())
 		txData := s.contractData.Bytecode
 		tx, err := gethcore.SignNewTx(
-			s.fundedAccPrivateKey,
+			key,
 			signer,
 			&gethcore.LegacyTx{
 				Nonce: uint64(*nonce),
@@ -501,7 +481,7 @@ func (s *NodeSuite) Test_SmartContract() {
 		s.T().Logf("Sending %d wei (sanity check)", weiToSend)
 		accResp, err := s.ethQueryClient.EthAccount(blankCtx,
 			&evm.QueryEthAccountRequest{
-				Address: s.fundedAccEthAddr.Hex(),
+				Address: s.contractAccount.EthAddr.Hex(),
 			})
 		s.NoError(err)
 		nonce := accResp.Nonce
@@ -510,7 +490,7 @@ func (s *NodeSuite) Test_SmartContract() {
 		signer := gethcore.LatestSignerForChainID(chainID.ToInt())
 		gasPrice := evm.NativeToWei(big.NewInt(1))
 		tx, err := gethcore.SignNewTx(
-			s.fundedAccPrivateKey,
+			key,
 			signer,
 			&gethcore.LegacyTx{
 				Nonce:    nonce,
