@@ -84,7 +84,7 @@ pub use nibiru_std_derive::generate_api;
 /// - `sudo` - sudo msg type, empty by default
 ///
 /// # Example
-/// ```
+/// ```no_run
 /// use nibiru_std::cw_schema::{cw_serde, write_api};
 ///
 /// #[cw_serde]

@@ -86,6 +86,14 @@ func TestWasmStartupWarmsMissingModulesAndRestoresPins(t *testing.T) {
 	init := []byte(fmt.Sprintf(`{"verifier":%q,"beneficiary":%q}`, creator.String(), creator.String()))
 	address, _, err := keeper.Instantiate(ctx, codeID, creator, nil, init, "warmup test", nil)
 	require.NoError(t, err)
+	reader, err := os.ReadFile("testdata/ext_raw_fixture.wasm")
+	require.NoError(t, err)
+	readerID, _, err := keeper.Create(ctx, creator, reader, nil)
+	require.NoError(t, err)
+	readerAddr, err := keeper.Instantiate(ctx, readerID, creator, nil, []byte("{}"), "reader", nil)
+	require.NoError(t, err)
+	balanceQuery := []byte(fmt.Sprintf(`{"balances":{"addresses":[%q],"denom":"unibi"}}`, creator.String()))
+	require.NoError(t, testapp.FundAccount(chain.BankKeeper, ctx, creator, sdk.NewCoins(sdk.NewInt64Coin("unibi", 71))))
 	chain.EndBlock(sdk.RequestEndBlock{Height: ctx.BlockHeight()})
 	chain.Commit()
 	commit := chain.LastCommitID()
@@ -184,6 +192,10 @@ func TestWasmStartupWarmsMissingModulesAndRestoresPins(t *testing.T) {
 	require.JSONEq(t, fmt.Sprintf(`{"verifier":%q}`, creator.String()), string(response))
 	require.Equal(t, beforeMisses, readCacheMetric(misses, ""))
 	require.Equal(t, beforeHits+1, readCacheMetric(hits, "fs"))
+
+	after, err := restarted.WasmKeeper.QuerySmart(queryCtx, readerAddr, balanceQuery)
+	require.NoError(t, err)
+	require.JSONEq(t, `["71"]`, string(after))
 
 	// An unpinned cache hit is a presence check. Leave validation to the
 	// first call that actually needs the artifact.

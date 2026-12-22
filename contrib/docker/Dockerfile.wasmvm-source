@@ -7,7 +7,6 @@ WORKDIR /nibiru
 COPY Cargo.toml Cargo.lock ./
 COPY lib/wasmer lib/wasmer
 COPY lib/cosmwasm-vm lib/cosmwasm-vm
-COPY lib/cosmwasm-std lib/cosmwasm-std
 COPY lib/nibiru-std lib/nibiru-std
 COPY lib/nibiru-std-derive lib/nibiru-std-derive
 COPY lib/wasmvm/libwasmvm lib/wasmvm/libwasmvm

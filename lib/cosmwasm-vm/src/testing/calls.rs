@@ -4,11 +4,11 @@
 use schemars::JsonSchema;
 use serde::{de::DeserializeOwned, Serialize};
 
-use cosmwasm_std::{
+use nibiru_std::cw::{
     ContractResult, CustomMsg, Env, MessageInfo, QueryResponse, Reply, Response,
 };
 #[cfg(feature = "stargate")]
-use cosmwasm_std::{
+use nibiru_std::cw::{
     Ibc3ChannelOpenResponse, IbcBasicResponse, IbcChannelCloseMsg,
     IbcChannelConnectMsg, IbcChannelOpenMsg, IbcPacketAckMsg,
     IbcPacketReceiveMsg, IbcPacketTimeoutMsg, IbcReceiveResponse,

@@ -232,7 +232,7 @@ where
         // Creates an iterator that will go from start to end.
         // If start_ptr == 0, the start is unbounded.
         // If end_ptr == 0, the end is unbounded.
-        // Order is defined in cosmwasm_std::Order and may be 1 (ascending) or 2 (descending). All other values result in an error.
+        // Order is defined in nibiru_std::cw::Order and may be 1 (ascending) or 2 (descending). All other values result in an error.
         // Ownership of both start and end pointer is not transferred to the host.
         // Returns an iterator ID.
         #[cfg(feature = "iterator")]
@@ -556,7 +556,7 @@ mod tests {
         mock_instance_with_gas_limit, mock_instance_with_options,
         MockInstanceOptions,
     };
-    use cosmwasm_std::{
+    use nibiru_std::cw::{
         coin, coins, from_json, AllBalanceResponse, BalanceResponse, BankQuery,
         Empty, QueryRequest,
     };
