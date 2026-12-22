@@ -10,26 +10,7 @@ echo "🔍 PACKAGE COMPATIBILITY VERIFICATION"
 echo "======================================"
 
 get_workspace_version() {
-  local v
-  # Prefer [workspace.package] version (Cargo workspaces with unified versioning)
-  v="$(awk '
-    BEGIN{ in=0 }
-    /^\[workspace\.package\]/{ in=1; next }
-    /^\[.*\]/{ if(in) exit; in=0 }
-    in && $1 ~ /^version/ { print; exit }
-  ' Cargo.toml | sed -E 's/.*=\s*"([^"]+)".*/\1/')" || true
-
-  # Fallback to root [package] version
-  if [ -z "${v:-}" ]; then
-    v="$(awk '
-      BEGIN{ in=0 }
-      /^\[package\]/{ in=1; next }
-      /^\[.*\]/{ if(in) exit; in=0 }
-      in && $1 ~ /^version/ { print; exit }
-    ' Cargo.toml | sed -E 's/.*=\s*"([^"]+)".*/\1/')" || true
-  fi
-
-  printf '%s\n' "${v:-unknown}"
+  sed -nE 's/^package\.version = "([^"]+)"/\1/p' Cargo.toml
 }
 
 printf "\n1️⃣ Checking workspace configuration...\n"
@@ -43,9 +24,11 @@ else
   exit 1
 fi
 
-printf "\n3️⃣ Analyzing cosmwasm-std versions...\n"
-echo "All cosmwasm-std versions in use:"
-cargo tree --workspace 2>/dev/null | grep -F "cosmwasm-std" | sed -E 's/.*(cosmwasm-std v[0-9][^ ]*).*/\1/' | sort | uniq -c
+printf "\n3️⃣ Checking for legacy contract dependencies...\n"
+if cargo tree --workspace | grep -E 'cosmwasm-std v|cosmwasm-schema v|cw-storage-plus v|cw20 v'; then
+  echo "Legacy contract dependencies remain"
+  exit 1
+fi
 
 printf "\n4️⃣ Checking nibiru-std usage...\n"
 echo "Packages using nibiru-std:"
@@ -74,7 +57,7 @@ fi
 
 printf "\n7️⃣ Package-specific dependency analysis...\n"
 echo "Dependencies for key packages:"
-for pkg in cw-address-like easy-addr nibiru-ownable nibiru-ownable-derive; do
+for pkg in nibiru-std nibiru-std-derive; do
   if [ -d "lib/${pkg}" ]; then
     echo "--- ${pkg} ---"
     cargo tree -p "${pkg}" --depth 1 2>/dev/null || echo "Package not found or has issues"

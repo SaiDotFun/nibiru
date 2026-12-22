@@ -1,4 +1,4 @@
-use cw_storage_plus::Item;
+use nibiru_std::cw_state::Item;
 
 use crate::msg::{Sudoers, ZeroGasActors};
 

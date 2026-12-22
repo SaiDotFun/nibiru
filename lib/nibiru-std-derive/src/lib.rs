@@ -103,6 +103,7 @@ mod tests {
 use quote::quote;
 use syn::ItemStruct;
 
+// Derived from cw-storage-macro 1.2.0 (Apache-2.0).
 #[proc_macro_attribute]
 pub fn index_list(
     attr: proc_macro::TokenStream,

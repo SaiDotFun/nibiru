@@ -30,7 +30,7 @@ schema = ["contract"]
 macro = ["contract"]
 
 [dependencies]
-nibiru-std-derive = { path = "../nibiru-std-derive", version = "0.10.1" }
+nibiru-std-derive = { path = "../nibiru-std-derive", version = "1.0.0" }
 prost = { workspace = true, optional = true }
 prost-types = { workspace = true, optional = true }
 serde = { workspace = true, features = ["alloc"] }

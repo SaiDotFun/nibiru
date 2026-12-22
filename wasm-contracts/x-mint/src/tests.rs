@@ -1,6 +1,6 @@
 use super::*;
 use bech32::ToBase32;
-use cosmwasm_std::{
+use nibiru_std::cw::{
     coins, from_json,
     testing::{mock_env, mock_info, MockApi, MockQuerier, MockStorage},
     ContractResult, OwnedDeps, SystemResult,

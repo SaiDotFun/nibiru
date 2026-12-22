@@ -1,11 +1,11 @@
 use serde::de::DeserializeOwned;
 use wasmer::Value;
 
-use cosmwasm_std::{
+use nibiru_std::cw::{
     ContractResult, CustomMsg, Env, MessageInfo, QueryResponse, Reply, Response,
 };
 #[cfg(feature = "stargate")]
-use cosmwasm_std::{
+use nibiru_std::cw::{
     Ibc3ChannelOpenResponse, IbcBasicResponse, IbcChannelCloseMsg,
     IbcChannelConnectMsg, IbcChannelOpenMsg, IbcPacketAckMsg,
     IbcPacketReceiveMsg, IbcPacketTimeoutMsg, IbcReceiveResponse,
@@ -605,7 +605,7 @@ mod tests {
         mock_env, mock_info, mock_instance, mock_instance_with_options,
         MockInstanceOptions,
     };
-    use cosmwasm_std::{coins, from_json, to_json_string, Empty};
+    use nibiru_std::cw::{coins, from_json, to_json_string, Empty};
     use sha2::{Digest, Sha256};
 
     static CONTRACT: &[u8] = include_bytes!("../testdata/hackatom.wasm");
@@ -900,12 +900,12 @@ mod tests {
             mock_env, mock_info, mock_instance, MockApi, MockQuerier,
             MockStorage,
         };
-        use cosmwasm_std::testing::{
+        use nibiru_std::cw::testing::{
             mock_ibc_channel_close_init, mock_ibc_channel_connect_ack,
             mock_ibc_channel_open_init, mock_ibc_packet_ack,
             mock_ibc_packet_recv, mock_ibc_packet_timeout, mock_wasmd_attr,
         };
-        use cosmwasm_std::{
+        use nibiru_std::cw::{
             Empty, Event, IbcAcknowledgement, IbcOrder, Reply, ReplyOn,
             SubMsgResponse, SubMsgResult,
         };
