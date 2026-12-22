@@ -62,8 +62,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/evm"
 	evmstate "github.com/NibiruChain/nibiru/v2/evm/evmstate"
 	"github.com/NibiruChain/nibiru/v2/evm/precompile"
-	devgaskeeper "github.com/NibiruChain/nibiru/v2/x/devgas/v1/keeper"
-	devgastypes "github.com/NibiruChain/nibiru/v2/x/devgas/v1/types"
 	"github.com/NibiruChain/nibiru/v2/x/epochs"
 	epochskeeper "github.com/NibiruChain/nibiru/v2/x/epochs/keeper"
 	inflationtypes "github.com/NibiruChain/nibiru/v2/x/mint"
@@ -329,16 +327,6 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 		app.GRPCQueryRouter(),
 	)
 
-	// DevGas uses WasmKeeper
-	app.DevGasKeeper = devgaskeeper.NewKeeper(
-		app.keys[devgastypes.StoreKey],
-		app.appCodec,
-		app.BankKeeper,
-		app.WasmKeeper,
-		app.AccountKeeper,
-		authtypes.FeeCollectorName,
-		govModuleAddr,
-	)
 	app.TokenFactoryKeeper = tokenfactorykeeper.NewKeeper(
 		app.keys[tokenfactorytypes.StoreKey],
 		app.appCodec,

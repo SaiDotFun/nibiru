@@ -54,7 +54,7 @@ func (s *KeeperTestSuite) TestClearFeeShareState() {
 	)
 	s.Require().NoError(err)
 	s.Require().Empty(byWithdrawer.Feeshare)
-	store := s.ctx.KVStore(s.app.GetKey(devgastypes.StoreKey))
+	store := s.ctx.KVStore(s.app.DevGasKey)
 	for _, prefix := range [][]byte{
 		devgastypes.KeyPrefixFeeShare.Prefix(),
 		devgastypes.KeyPrefixDeployer.Prefix(),

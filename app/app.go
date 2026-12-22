@@ -98,8 +98,6 @@ import (
 	bankkeeper "github.com/NibiruChain/nibiru/v2/x/bank/keeper"
 	consensusmodule "github.com/NibiruChain/nibiru/v2/x/consensus"
 	consensuskeeper "github.com/NibiruChain/nibiru/v2/x/consensus/keeper"
-	"github.com/NibiruChain/nibiru/v2/x/devgas/v1"
-	devgastypes "github.com/NibiruChain/nibiru/v2/x/devgas/v1/types"
 	"github.com/NibiruChain/nibiru/v2/x/epochs"
 	"github.com/NibiruChain/nibiru/v2/x/epochs/epochsmod"
 	"github.com/NibiruChain/nibiru/v2/x/genmsg"
@@ -165,7 +163,6 @@ var (
 		mintmod.AppModuleBasic{},
 		sudomodule.AppModuleBasic{},
 		wasm.AppModuleBasic{},
-		devgas.AppModuleBasic{},
 		tokenfactory.AppModuleBasic{},
 		genmsg.AppModule{},
 	)
@@ -300,7 +297,6 @@ func NewNibiruApp(
 			sudo.StoreKey,
 			evm.StoreKey,
 			wasmtypes.StoreKey,
-			devgastypes.StoreKey,
 			tokenfactorytypes.StoreKey,
 		),
 		tkeys: sdk.NewTransientStoreKeys(
@@ -405,7 +401,6 @@ func NewNibiruApp(
 
 		// wasm
 		wasm.NewAppModule(app.appCodec, &app.WasmKeeper, app.StakingKeeper, app.AccountKeeper, app.BankKeeper, app.MsgServiceRouter(), app.getSubspace(wasmtypes.ModuleName)),
-		devgas.NewAppModule(app.DevGasKeeper, app.AccountKeeper),
 		tokenfactory.NewAppModule(app.TokenFactoryKeeper, app.AccountKeeper),
 		consensusmodule.NewAppModule(app.ConsensusKeeper),
 	); err != nil {
