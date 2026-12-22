@@ -1,4 +1,4 @@
-use cosmwasm_std::{Coin, Event};
+use nibiru_std::cw::{Coin, Event};
 
 pub const COINS_LOCKED_EVENT_NAME: &str = "coins_locked";
 pub const UNLOCK_INITIATION_EVENT_NAME: &str = "unlock_initiated";

@@ -489,7 +489,7 @@ mod tests {
     use crate::size::Size;
     use crate::testing::{MockApi, MockQuerier, MockStorage};
     use crate::wasm_backend::{compile, make_compiling_engine};
-    use cosmwasm_std::{
+    use nibiru_std::cw::{
         coins, from_json, to_json_vec, AllBalanceResponse, BankQuery, Empty,
         QueryRequest,
     };

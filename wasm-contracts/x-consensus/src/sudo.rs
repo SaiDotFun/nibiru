@@ -1,7 +1,7 @@
 //! sudo.rs: Reads the x/sudo root, the only address allowed to change
 //! x-consensus.
 
-use cosmwasm_std::{Binary, QuerierWrapper, QueryRequest, StdResult};
+use nibiru_std::cw::{Binary, QuerierWrapper, QueryRequest, StdResult};
 use serde::{Deserialize, Serialize};
 
 /// Stargate path of the x/sudo `QuerySudoers` gRPC method. It is on Nibiru's

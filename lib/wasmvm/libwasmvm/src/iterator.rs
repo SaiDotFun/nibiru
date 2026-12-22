@@ -1,5 +1,5 @@
-use cosmwasm_std::Record;
 use cosmwasm_vm::{BackendError, BackendResult, GasInfo};
+use nibiru_std::cw::Record;
 
 use crate::error::GoError;
 use crate::gas_meter::gas_meter_t;
