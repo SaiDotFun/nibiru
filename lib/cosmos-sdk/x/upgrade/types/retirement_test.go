@@ -122,3 +122,32 @@ func TestEmptyStoreRetirement(t *testing.T) {
 	require.Equal(t, expected, retry.Commit().Hash)
 	require.Nil(t, retry.GetStoreByName("feeibc"))
 }
+
+// Historical exports and rollback both walk the current store set. Check
+// before emitting a partial snapshot or overwriting the old CommitInfo.
+func TestRetiredStoreLayoutBoundary(t *testing.T) {
+	db := dbm.NewMemDB()
+	defer db.Close()
+	bank := storetypes.NewKVStoreKey("bank")
+	old := storetypes.NewKVStoreKey("transfer")
+	ms := rootmulti.NewStore(db, log.NewNopLogger())
+	ms.MountStoreWithDB(bank, storetypes.StoreTypeIAVL, nil)
+	ms.MountStoreWithDB(old, storetypes.StoreTypeIAVL, nil)
+	require.NoError(t, ms.LoadLatestVersion())
+	ms.GetKVStore(old).Set([]byte("key"), []byte("legacy"))
+	first := ms.Commit()
+	require.NoError(t, ms.LoadLatestVersionAndUpgrade(&storetypes.StoreUpgrades{Deleted: []string{"transfer"}}))
+	second := ms.Commit()
+	var out bytes.Buffer
+	require.ErrorContains(t, ms.Snapshot(1, protoio.NewDelimitedWriter(&out)), "store layout mismatch")
+	require.Zero(t, out.Len())
+	require.ErrorContains(t, ms.RollbackToVersion(1), "store layout mismatch")
+	require.Equal(t, second, ms.LastCommitID())
+	info, err := ms.GetCommitInfo(1)
+	require.NoError(t, err)
+	require.Equal(t, first, info.CommitID())
+	ms.GetKVStore(bank).Set([]byte("key"), []byte("changed"))
+	ms.Commit()
+	require.NoError(t, ms.RollbackToVersion(2))
+	require.Equal(t, second, ms.LastCommitID())
+}

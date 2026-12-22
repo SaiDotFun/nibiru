@@ -35,14 +35,16 @@ application.
 				return err
 			}
 			app := appCreator(ctx.Logger, db, nil, ctx.Viper)
-			// rollback tendermint state
-			height, hash, err := tmcmd.RollbackState(ctx.Config, removeBlock)
+			store := app.CommitMultiStore()
+			var check func(int64) error
+			if checker, ok := store.(interface{ CheckStoreLayout(int64) error }); ok {
+				check = checker.CheckStoreLayout
+			}
+			height, hash, err := tmcmd.RollbackStateWithPreflight(ctx.Config, removeBlock, check)
 			if err != nil {
 				return fmt.Errorf("failed to rollback tendermint state: %w", err)
 			}
-			// rollback the multistore
-
-			if err := app.CommitMultiStore().RollbackToVersion(height); err != nil {
+			if err := store.RollbackToVersion(height); err != nil {
 				return fmt.Errorf("failed to rollback to version: %w", err)
 			}
 
