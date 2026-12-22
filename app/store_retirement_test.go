@@ -3,14 +3,13 @@ package app_test
 import (
 	"testing"
 
-	cmtproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
-
 	tmdb "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
 
 	"github.com/NibiruChain/nibiru/v2/app"
 	"github.com/NibiruChain/nibiru/v2/app/upgrades"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
+	cmtproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
@@ -28,12 +27,15 @@ func TestInertStoreRetirement(t *testing.T) {
 	db := tmdb.NewMemDB()
 	opts := sims.AppOptionsMap{flags.FlagHome: t.TempDir()}
 	open := func(load bool) *app.NibiruApp { return app.NewNibiruApp(log.NewNopLogger(), db, nil, load, opts) }
-	plan := upgrades.NewStoreRetirementUpgrade("test-retire")
+	plan := upgrades.InertStoreRetirement{}.Upgrade("test-retire")
 	names := plan.StoreUpgrades.Deleted
 	require.ElementsMatch(t, []string{"authz", "devgas", "feeibc"}, names)
 	previous := app.Upgrades
 	defer func() { app.Upgrades = previous }()
-	app.Upgrades = []upgrades.Upgrade{plan}
+	// Copying this plan's keys into an unrelated upgrade must not authorize detachment.
+	other := upgrades.NewVanillaUpgrade("unrelated")
+	other.StoreUpgrades.Deleted = names
+	app.Upgrades = []upgrades.Upgrade{plan, other}
 
 	before := open(false)
 	ms := before.CommitMultiStore().(*rootmulti.Store)
@@ -53,7 +55,7 @@ func TestInertStoreRetirement(t *testing.T) {
 	write := func(name string, height int64) {
 		require.NoError(t, before.UpgradeKeeper.DumpUpgradeInfoToDisk(height, upgradetypes.Plan{Name: name}))
 	}
-	write("unrelated", 2)
+	write(other.UpgradeName, 2)
 	require.Panics(t, func() { open(true) })
 	write(plan.UpgradeName, 3)
 	require.Panics(t, func() { open(true) })
@@ -106,7 +108,8 @@ func TestDisabledAuthzRoutesWithoutStore(t *testing.T) {
 }
 
 func TestStoreRetirementRejectsUnexpectedLayout(t *testing.T) {
-	plan := upgrades.NewStoreRetirementUpgrade("test-retire")
+	retirement := upgrades.InertStoreRetirement{}
+	plan := retirement.Upgrade("test-retire")
 	previous := app.Upgrades
 	defer func() { app.Upgrades = previous }()
 	app.Upgrades = []upgrades.Upgrade{plan}
@@ -118,8 +121,8 @@ func TestStoreRetirementRejectsUnexpectedLayout(t *testing.T) {
 	}{
 		{"all stores absent", nil, false, "incomplete store retirement layout"},
 		{"missing store", []string{"authz", "devgas"}, false, "incomplete store retirement layout"},
-		{"extra store", append(upgrades.RetiredStoreNames(), "forgotten"), false, "cannot drop forgotten without a scheduled store deletion at height 2"},
-		{"unexpected fee state", upgrades.RetiredStoreNames(), true, "feeibc must be empty before retirement"},
+		{"extra store", append(retirement.RetiredStoreNames(), "forgotten"), false, "cannot drop forgotten without a scheduled store deletion at height 2"},
+		{"unexpected fee state", retirement.RetiredStoreNames(), true, "feeibc must be empty before retirement"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := tmdb.NewMemDB()

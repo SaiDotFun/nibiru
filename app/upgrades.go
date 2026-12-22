@@ -75,10 +75,12 @@ func (app *NibiruApp) setUpgradeStoreLoaders() {
 	}
 
 	var changes storetypes.StoreUpgrades
+	var retiringInertStores bool
 	if !app.UpgradeKeeper.IsSkipHeight(upgradeInfo.Height) {
 		for _, u := range Upgrades {
 			if upgradeInfo.Name == u.UpgradeName {
 				changes = u.StoreUpgrades
+				_, retiringInertStores = u.Handler.(upgrades.InertStoreRetirement)
 				app.SetStoreLoader(upgradetypes.UpgradeStoreLoader(upgradeInfo.Height, &changes))
 				break
 			}
@@ -89,7 +91,9 @@ func (app *NibiruApp) setUpgradeStoreLoaders() {
 	// without scanning historical keys. Only the test plan permits this
 	// transition. The old physical trees remain until a clean restore.
 	ms := app.CommitMultiStore().(*rootmulti.Store)
-	retired := upgrades.RetiredStoreNames()
+	// Keep the retired prefixes reserved on subsequent restarts, even
+	// when a different upgrade is scheduled.
+	retired := upgrades.InertStoreRetirement{}.RetiredStoreNames()
 	for _, name := range retired {
 		if ms.StoreKeysByName()[name] != nil {
 			panic(fmt.Sprintf("retired store %s is still mounted", name))
@@ -108,7 +112,7 @@ func (app *NibiruApp) setUpgradeStoreLoaders() {
 		if ms.StoreKeysByName()[store.Name] != nil {
 			continue
 		}
-		if upgradeInfo.Height != last+1 || !changes.IsDeleted(store.Name) || !slices.Contains(retired, store.Name) {
+		if !retiringInertStores || upgradeInfo.Height != last+1 || !changes.IsDeleted(store.Name) || !slices.Contains(retired, store.Name) {
 			panic(fmt.Sprintf("cannot drop %s without a scheduled store deletion at height %d", store.Name, last+1))
 		}
 		if store.Name == deprecatedIBCFeeStoreKey {
@@ -119,7 +123,7 @@ func (app *NibiruApp) setUpgradeStoreLoaders() {
 		}
 		detached++
 	}
-	if detached > 0 || (upgradeInfo.Height == last+1 && len(changes.Deleted) > 0) {
+	if retiringInertStores && upgradeInfo.Height == last+1 {
 		if detached != len(retired) || len(changes.Deleted) != detached {
 			panic("incomplete store retirement layout")
 		}

@@ -1,18 +1,24 @@
 package upgrades
 
-// RetiredStoreNames returns a fresh list so callers cannot mutate the
-// retirement policy by modifying a plan. Do not reuse these IAVL prefixes
-// even after the stores leave CommitInfo. Old database files may persist.
-func RetiredStoreNames() []string {
+import store "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
+
+// InertStoreRetirement removes the three disabled stores in one upgrade.
+// Any data needed later must be migrated before the cutover block.
+type InertStoreRetirement struct {
+	DefaultUpgradeHandler
+}
+
+// RetiredStoreNames returns a new slice so edits to a plan cannot change
+// the expected layout. Old databases may still contain these prefixes.
+func (InertStoreRetirement) RetiredStoreNames() []string {
 	return []string{"authz", "devgas", "feeibc"}
 }
 
-// NewStoreRetirementUpgrade declares only the already disabled modules.
-// This is deliberately absent from AllUpgrades until a cutover is selected.
-// Anything needed from these stores must be migrated in a prior block.
-// The startup loader checks the plan before BeginBlock runs migrations.
-func NewStoreRetirementUpgrade(name string) Upgrade {
-	u := NewVanillaUpgrade(name)
-	u.StoreUpgrades.Deleted = RetiredStoreNames()
-	return u
+// Upgrade is deliberately absent from AllUpgrades until a cutover is selected.
+func (h InertStoreRetirement) Upgrade(name string) Upgrade {
+	return Upgrade{
+		UpgradeName:   name,
+		Handler:       h,
+		StoreUpgrades: store.StoreUpgrades{Deleted: h.RetiredStoreNames()},
+	}
 }
