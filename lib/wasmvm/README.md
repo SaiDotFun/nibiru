@@ -1,10 +1,21 @@
 # wasmvm
 
-Nibiru node builds download the static runtime from `lib/wasmvm/v1.13.2`.
-`contrib/scripts/wasmvm-checksums.txt` pins the SHA-256 digests, including for
-cached archives. Set `NIBIRU_WASMVM_BUILD_FROM_SOURCE=true` to test changes to
-the vendored Rust runtime locally. Ordinary Go CI uses the bundled shared
-libraries; the WasmVM workflow builds and tests the Rust sources.
+Linux node builds compile the vendored runtime with Cranelift by default.
+Set `NIBIRU_WASMVM_CRANELIFT=false` to build with Singlepass. macOS node
+builds use Singlepass. Set `NIBIRU_WASMVM_BUILD_FROM_SOURCE=true` on
+macOS to compile the vendored runtime locally.
+
+### Upgrading a Dynamic Library
+
+Stop the node and upgrade the binary and shared library together. Older
+binaries with a strict version check reject compiler build metadata. For a
+rollback, restore the matching library before starting the old binary.
+Static binaries include the library.
+
+Compiled modules use separate caches for each compiler. When testing an
+older binary without that cache separation, use an isolated VM data directory.
+
+### Publishing Artifacts
 
 To publish prebuilt libraries, place the six platform artifacts in
 `dist/libwasmvm`, create the next library tag at the source commit on `main`,
