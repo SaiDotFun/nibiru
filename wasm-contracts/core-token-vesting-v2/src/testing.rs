@@ -6,9 +6,9 @@ use crate::msg::{
     VestingSchedule, VestingScheduleQueryOutput,
 };
 
-use cosmwasm_std::testing::{MockApi, MockQuerier, MockStorage};
-use cosmwasm_std::{coin, testing, Empty, MessageInfo};
-use cosmwasm_std::{
+use nibiru_std::cw::testing::{MockApi, MockQuerier, MockStorage};
+use nibiru_std::cw::{coin, testing, Empty, MessageInfo};
+use nibiru_std::cw::{
     from_json,
     testing::{mock_dependencies, mock_env, mock_info},
     Attribute, BankMsg, Coin, Env, Event, OwnedDeps, Response, StdError, SubMsg,
@@ -685,8 +685,8 @@ fn register_vesting_account_with_native_token() -> TestResult {
             env,
             QueryMsg::VestingAccount {
                 address: "addr0001".to_string(),
-                start_after: Some(cw20::Denom::Cw20(
-                    cosmwasm_std::Addr::unchecked("token0001")
+                start_after: Some(crate::msg::Denom::Cw20(
+                    nibiru_std::cw::Addr::unchecked("token0001")
                 )),
                 limit: None,
             },

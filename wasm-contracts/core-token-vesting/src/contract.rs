@@ -1,6 +1,6 @@
 #[cfg(not(feature = "library"))]
-use cosmwasm_std::entry_point;
-use cosmwasm_std::{
+use nibiru_std::cw::entry_point;
+use nibiru_std::cw::{
     from_json, to_json_binary, Attribute, BankMsg, Binary, Coin, CosmosMsg,
     Deps, DepsMut, Env, MessageInfo, Order, Response, StdError, StdResult,
     Storage, Timestamp, Uint128, WasmMsg,
@@ -8,8 +8,8 @@ use cosmwasm_std::{
 
 use serde_json::to_string;
 
-use cw20::{Cw20ExecuteMsg, Cw20ReceiveMsg, Denom};
-use cw_storage_plus::Bound;
+use crate::msg::{Cw20ExecuteMsg, Cw20ReceiveMsg, Denom};
+use nibiru_std::cw_state::Bound;
 
 use crate::errors::ContractError;
 use crate::msg::{
@@ -400,7 +400,7 @@ pub mod tests {
 
     use super::*;
     use anyhow::anyhow;
-    use cosmwasm_std::{
+    use nibiru_std::cw::{
         coin,
         testing::{self, MockApi, MockQuerier, MockStorage},
         Empty, OwnedDeps, Uint64,

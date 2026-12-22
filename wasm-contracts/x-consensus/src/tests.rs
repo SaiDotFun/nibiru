@@ -2,10 +2,10 @@
 
 use std::marker::PhantomData;
 
-use cosmwasm_std::testing::{
+use nibiru_std::cw::testing::{
     mock_env, mock_info, MockApi, MockQuerier, MockStorage,
 };
-use cosmwasm_std::{
+use nibiru_std::cw::{
     from_json, to_json_binary, Binary, ContractResult, CosmosMsg, Empty, Int64,
     OwnedDeps, Querier, QuerierResult, QueryRequest, SystemError, SystemResult,
     WasmMsg,
@@ -22,9 +22,9 @@ use crate::sudo::QUERY_SUDOERS_PATH;
 use crate::validate::MAX_BLOCK_SIZE_BYTES;
 
 /// x/sudo root address made by the default mock API.
-const ROOT: &str = easy_addr::addr!("root");
+const ROOT: &str = nibiru_std::addr!("root");
 /// A different valid address with no rights.
-const NOT_ROOT: &str = easy_addr::addr!("not-root");
+const NOT_ROOT: &str = nibiru_std::addr!("not-root");
 
 /// Fixture shared with the Go package `x/consensus/types`.
 const INSTANTIATE_FIXTURE: &str =
@@ -141,7 +141,7 @@ fn update(
     deps: &mut Deps,
     sender: &str,
     params: ConsensusParams,
-) -> Result<cosmwasm_std::Response, ContractError> {
+) -> Result<nibiru_std::cw::Response, ContractError> {
     execute(
         deps.as_mut(),
         mock_env(),

@@ -1,13 +1,13 @@
 //! nibiru-std::proto - traits.rs : Implements extensions for prost::Message
 //! types for easy conversion to types needed for CosmWasm smart contracts.
 
-// Allow deprecated variant `cosmwasm_std::CosmosMsg::Stargate` for compatibility
+// Allow deprecated variant `crate::cw::CosmosMsg::Stargate` for compatibility
 // with CosmWasm v1. Once we upgrade everything to v2 on Nibiru, we can remove
 // this deprecate statement.
 #![allow(deprecated)]
 // TODO: remove allow(deprevated) ↑
 
-use cosmwasm_std::{
+use crate::cw::{
     to_json_vec, Binary, ContractResult, CosmosMsg, CustomQuery, QuerierWrapper,
     QueryRequest, StdError, StdResult, SystemResult,
 };
@@ -29,7 +29,7 @@ pub trait NibiruProstMsg: prost::Message {
     /// `prost::Name`, so the type URL must be provided explicitly.
     ///
     /// ```rust
-    /// use cosmwasm_std::CosmosMsg;
+    /// use nibiru_std::cw::CosmosMsg;
     /// use nibiru_std::proto::{self, NibiruProstMsg};
     ///
     /// let bank_coin = proto::cosmos::base::v1beta1::Coin {
@@ -97,7 +97,7 @@ where
     /// Returns the `prost::Message` as a `CosmosMsg::Stargate` object.
     ///
     /// ```rust
-    /// use cosmwasm_std::CosmosMsg;
+    /// use nibiru_std::cw::CosmosMsg;
     /// use nibiru_std::proto::{self, NibiruStargateMsg};
     ///
     /// let msg = proto::nibiru::tokenfactory::MsgMint {
@@ -148,7 +148,7 @@ pub trait NibiruStargateQuery: prost::Message + prost::Name {
     #![allow(clippy::wrong_self_convention)]
     fn into_stargate_query(
         &self,
-    ) -> NibiruResult<QueryRequest<cosmwasm_std::Empty>>;
+    ) -> NibiruResult<QueryRequest<crate::cw::Empty>>;
 
     fn path(&self) -> String;
 }
@@ -162,7 +162,7 @@ where
     /// query.
     ///
     /// ```rust
-    /// use cosmwasm_std::{Empty, QueryRequest};
+    /// use nibiru_std::cw::{Empty, QueryRequest};
     /// use nibiru_std::proto::{cosmos, NibiruStargateQuery};
     ///
     /// let query = cosmos::bank::v1beta1::QuerySupplyOfRequest {
@@ -179,7 +179,7 @@ where
     /// ```
     fn into_stargate_query(
         &self,
-    ) -> NibiruResult<QueryRequest<cosmwasm_std::Empty>> {
+    ) -> NibiruResult<QueryRequest<crate::cw::Empty>> {
         if !self.type_url().contains("Query") {
             return Err(NibiruError::ProstNameisNotQuery {
                 type_url: self.type_url(),
@@ -224,7 +224,7 @@ where
 /// Contract usage should let Rust infer the request and querier types:
 ///
 /// ```rust
-/// use cosmwasm_std::{Deps, StdResult};
+/// use nibiru_std::cw::{Deps, StdResult};
 /// use nibiru_std::proto::{
 ///     cosmos::bank::v1beta1::{QueryBalanceRequest, QueryBalanceResponse},
 ///     query_stargate_proto,
@@ -271,8 +271,8 @@ where
     })
 }
 
-impl From<cosmwasm_std::Coin> for cosmos::base::v1beta1::Coin {
-    fn from(cw_coin: cosmwasm_std::Coin) -> Self {
+impl From<crate::cw::Coin> for cosmos::base::v1beta1::Coin {
+    fn from(cw_coin: crate::cw::Coin) -> Self {
         cosmos::base::v1beta1::Coin {
             denom: cw_coin.denom,
             amount: cw_coin.amount.to_string(),
@@ -282,7 +282,7 @@ impl From<cosmwasm_std::Coin> for cosmos::base::v1beta1::Coin {
 
 #[cfg(test)]
 mod tests {
-    use cosmwasm_std::{
+    use crate::cw::{
         from_json, Binary, ContractResult, Empty, Querier, QuerierResult,
         QuerierWrapper, QueryRequest, SystemError, SystemResult,
     };
