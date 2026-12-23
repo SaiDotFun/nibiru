@@ -63,7 +63,7 @@ func choose(dir string, height int64) (bool, error) { return chooseWith(dir, hei
 
 func chooseWith(dir string, height int64, compare bool) (bool, error) {
 	return ChooseStore(context.Background(), dir, height, compare, func() (dbm.DB, error) {
-		return dbm.NewDB("application", dbm.PebbleDBBackend, dir)
+		return dbm.NewDB("application", engine, dir)
 	}, log.NewNopLogger())
 }
 
