@@ -79,7 +79,7 @@ fn run(v: &Vector, store: &mut MemStore) -> Outcome {
         chain_id: v.chain_id.clone(),
         height: v.height,
         time_unix_nanos: 1_700_000_000_000_000_000,
-        proposer: vec![],
+        ..Default::default()
     };
     let prices: Vec<_> = v
         .min_gas_prices

@@ -66,6 +66,9 @@ pub struct BlockCtx {
     pub height: u64,
     pub time_unix_nanos: i64,
     pub proposer: Vec<u8>,
+    /// `last_commit_hash` of the block's header. Go's EVM derives prevrandao
+    /// from it. Empty where Go has no header.
+    pub last_commit_hash: Vec<u8>,
 }
 
 /// A decoded message: protobuf type URL and its encoded body.
