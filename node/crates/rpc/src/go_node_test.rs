@@ -158,3 +158,39 @@ fn reads_and_writes_through_a_go_node() {
     assert!(node.mempool(0).unwrap().txs.is_empty());
     node.mempool(5).unwrap();
 }
+
+/// CosmJS sends gRPC paths through `abci_query`, the simulation of a
+/// transaction included. `testdata/appquery` recorded these from the Nibiru
+/// app behind a Go node.
+#[test]
+fn keeps_the_app_queries_of_cosmjs() {
+    use crate::methods::{query, Method};
+
+    let recorded = include_str!("../testdata/appquery/recorded.jsonl");
+    let mut codes = Vec::new();
+    for line in recorded.lines() {
+        let line: Value = serde_json::from_str(line).unwrap();
+        let read = |field: &str| -> Value {
+            serde_json::from_str(line[field].as_str().unwrap()).unwrap()
+        };
+        let params = read("request")["params"].clone();
+        let data = hex::decode(params["data"].as_str().unwrap()).unwrap();
+        let expected = line["response"].as_str().unwrap();
+        let (start, result) = expected.split_once(r#""result":"#).unwrap();
+        assert!(start.starts_with(r#"{"jsonrpc":"2.0""#));
+        let result = result.trim_end().strip_suffix('}').unwrap();
+
+        // The arguments reach the app as they are, and its answer the client.
+        let method = Method::find("abci_query").unwrap();
+        let raw = serde_json::value::to_raw_value(&params).unwrap();
+        let args = Args::from_json(Some(&raw), method.args).unwrap();
+        let request = query(&args).unwrap();
+        assert_eq!(request.path, params["path"].as_str().unwrap());
+        assert_eq!(request.data, data);
+        let answer: AbciQuery = serde_json::from_str(result).unwrap();
+        assert_eq!(encode(&answer), result);
+        codes.push(answer.response.code);
+    }
+    assert_eq!(codes.len(), 4);
+    assert!(codes[0] == 0 && codes[1] != 0 && codes[2] == 0, "{codes:?}");
+}

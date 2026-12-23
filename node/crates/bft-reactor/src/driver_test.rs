@@ -336,7 +336,10 @@ fn lock(driver: &Driver) -> (i32, Option<BlockId>) {
 
 impl Four {
     fn new() -> Self {
-        let mut homes: Vec<_> = (0..4).map(|_| Home::new()).collect();
+        Self::with((0..4).map(|_| Home::new()).collect())
+    }
+
+    fn with(mut homes: Vec<Home>) -> Self {
         let state = genesis(&homes.iter().collect::<Vec<_>>(), 0);
         let first = state.validators.proposer().unwrap().address.clone();
         homes.sort_by_key(|home| address(home)[..] == first[..]);

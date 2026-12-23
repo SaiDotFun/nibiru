@@ -23,6 +23,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -51,28 +53,45 @@ var (
 	seed   = flag.Uint64("seed", 1, "seed of the random messages")
 )
 
-// startApp runs the Rust kvstore on the state in dir until the test ends or
-// stop is called.
-func startApp(t testing.TB, addr, dir string) (stop func()) {
+// app is a running Rust kvstore.
+type app struct {
+	cmd   *exec.Cmd
+	stdin io.Closer
+}
+
+// startApp runs the Rust kvstore on the state in dir until the test ends or it
+// is stopped.
+func startApp(t testing.TB, addr, dir string, options ...string) *app {
 	t.Helper()
 	binary := os.Getenv("NIBIRU_ABCI_KVSTORE")
 	if binary == "" {
 		t.Skip("NIBIRU_ABCI_KVSTORE is not set")
 	}
-	cmd := exec.Command(binary, addr, dir)
+	cmd := exec.Command(binary, append([]string{addr, dir}, options...)...)
 	cmd.Stderr = os.Stderr
+	stdin, err := cmd.StdinPipe()
+	require.NoError(t, err)
 	stdout, err := cmd.StdoutPipe()
 	require.NoError(t, err)
 	require.NoError(t, cmd.Start())
-	stop = func() {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-	}
-	t.Cleanup(stop)
+	a := &app{cmd, stdin}
+	t.Cleanup(a.kill)
 	line, err := bufio.NewReader(stdout).ReadString('\n')
 	require.NoError(t, err)
 	require.Contains(t, line, "listening")
-	return stop
+	return a
+}
+
+func (a *app) kill() {
+	_ = a.cmd.Process.Kill()
+	_ = a.cmd.Wait()
+}
+
+// stop lets the app finish its disk writes and exit by itself.
+func (a *app) stop(t *testing.T) {
+	t.Helper()
+	require.NoError(t, a.stdin.Close())
+	require.NoError(t, a.cmd.Wait())
 }
 
 // addresses returns one Unix and one TCP address. Socket paths have a short
@@ -230,8 +249,11 @@ const nodeSpecEnv = "NIBIRU_ABCI_TEST_NODE"
 
 func TestMain(m *testing.M) {
 	if spec := os.Getenv(nodeSpecEnv); spec != "" {
-		fmt.Fprintln(os.Stderr, "node stopped:", runNode(spec))
-		os.Exit(1)
+		if err := runNode(spec); err != nil {
+			fmt.Fprintln(os.Stderr, "node failed:", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
 	}
 	os.Exit(m.Run())
 }
@@ -277,23 +299,29 @@ func runNode(encoded string) error {
 		proxy.NewRemoteClientCreator(spec.App, "socket", true),
 		node.DefaultGenesisDocProviderFunc(config), cfg.DefaultDBProvider,
 		node.DefaultMetricsProvider(config.Instrumentation),
-		log.NewFilter(log.NewTMLogger(os.Stderr), log.AllowError()))
+		// The consensus module logs what a restart has to replay.
+		log.NewFilter(log.NewTMLogger(os.Stderr), log.AllowError(),
+			log.AllowInfoWith("module", "consensus")))
 	if err != nil {
 		return err
 	}
 	if err := n.Start(); err != nil {
 		return err
 	}
-	_, err = io.Copy(io.Discard, os.Stdin)
-	return err
+	if _, err := io.Copy(io.Discard, os.Stdin); err != nil {
+		return err
+	}
+	return n.Stop()
 }
 
 type chainNode struct {
 	nodeSpec
-	rpc     *rpchttp.HTTP
-	stopApp func()
-	process *os.Process
-	exited  chan struct{}
+	appOptions []string
+	rpc        *rpchttp.HTTP
+	app        *app
+	stdin      io.Closer
+	process    *os.Process
+	exited     chan struct{}
 }
 
 // newChain writes the files for n nodes, each with its own app. The first ones
@@ -343,7 +371,7 @@ func (c *chainNode) appDir() string { return filepath.Join(c.Dir, "app") }
 // start runs the app and the node, and waits until the node answers.
 func (c *chainNode) start(t *testing.T) {
 	t.Helper()
-	c.stopApp = startApp(t, c.App, c.appDir())
+	c.app = startApp(t, c.App, c.appDir(), c.appOptions...)
 	spec, err := json.Marshal(c.nodeSpec)
 	require.NoError(t, err)
 	logFile, err := os.OpenFile(filepath.Join(c.Dir, "node.log"),
@@ -353,7 +381,7 @@ func (c *chainNode) start(t *testing.T) {
 	cmd := exec.Command(os.Args[0])
 	cmd.Env = append(os.Environ(), nodeSpecEnv+"="+string(spec))
 	cmd.Stdout, cmd.Stderr = logFile, logFile
-	_, err = cmd.StdinPipe()
+	c.stdin, err = cmd.StdinPipe()
 	require.NoError(t, err)
 	require.NoError(t, cmd.Start())
 	exited := make(chan struct{})
@@ -376,10 +404,22 @@ func (c *chainNode) start(t *testing.T) {
 	}, time.Minute, 20*time.Millisecond, "the node does not answer")
 }
 
+// stop ends the node first and then its app, both cleanly.
+func (c *chainNode) stop(t *testing.T) {
+	t.Helper()
+	require.NoError(t, c.stdin.Close())
+	select {
+	case <-c.exited:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the node does not stop")
+	}
+	c.app.stop(t)
+}
+
 // loseApp kills the app and waits for the node to stop itself.
 func (c *chainNode) loseApp(t *testing.T) {
 	t.Helper()
-	c.stopApp()
+	c.app.kill()
 	select {
 	case <-c.exited:
 	case <-time.After(10 * time.Second):
@@ -477,6 +517,49 @@ func TestConsensusNode(t *testing.T) {
 		n.requireValue(t, "big109", big)
 		n.requireValue(t, "key199", "value199")
 		n.waitFor(t, stopped+20)
+	}
+}
+
+// TestCleanRestart stops the node and then an app that syncs its blocks in the
+// background, and starts both again. The app must still have its last block, and
+// the chain goes on with the same hashes.
+func TestCleanRestart(t *testing.T) {
+	ctx := context.Background()
+	n := newChain(t, 1, 1, time.Second, 0)[0]
+	n.appOptions = []string{"background-sync"}
+	n.start(t)
+	n.waitFor(t, 1)
+	for i := 0; i < 3; i++ {
+		n.send(t, fmt.Sprintf("key%d=value%d", i, i))
+		n.waitFor(t, n.height(t)+3)
+		n.stop(t)
+		n.start(t)
+		n.requireValue(t, fmt.Sprintf("key%d", i), fmt.Sprintf("value%d", i))
+		n.waitFor(t, n.height(t)+3)
+	}
+
+	last := n.height(t)
+	for h := int64(1); h < last; h++ {
+		results, err := n.rpc.BlockResults(ctx, &h)
+		require.NoError(t, err)
+		next := h + 1
+		block, err := n.rpc.Block(ctx, &next)
+		require.NoError(t, err)
+		require.Equal(t, results.AppHash, []byte(block.Block.AppHash), "height %d", h)
+	}
+
+	// The node logs the heights that it finds at each start.
+	text, err := os.ReadFile(filepath.Join(n.Dir, "node.log"))
+	require.NoError(t, err)
+	starts := regexp.MustCompile(`ABCI Replay Blocks .*appHeight=(\d+) .*stateHeight=(\d+)`).
+		FindAllStringSubmatch(string(text), -1)
+	require.Len(t, starts, 4)
+	for _, start := range starts {
+		app, err := strconv.Atoi(start[1])
+		require.NoError(t, err)
+		state, err := strconv.Atoi(start[2])
+		require.NoError(t, err)
+		require.GreaterOrEqual(t, app, state, "a clean stop lost a block")
 	}
 }
 

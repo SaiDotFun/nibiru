@@ -132,7 +132,7 @@ async fn start_with(
     let server = Arc::new(Server::new(api, limits));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap().to_string();
-    tokio::spawn(accept(listener, server.clone()));
+    tokio::spawn(accept(listener, server.clone(), std::future::pending()));
     (node, server, address)
 }
 
@@ -282,6 +282,53 @@ async fn serves_only_the_namespaces_it_was_given() {
     let get = move || ureq::get(format!("http://{at}")).call().unwrap();
     let reply = tokio::task::spawn_blocking(get).await.unwrap();
     assert_eq!(reply.status(), 200);
+}
+
+#[tokio::test]
+async fn a_stop_lets_running_requests_end() {
+    use std::io::{Read, Write};
+    let all = recorded();
+    let limits = ServerLimits::default();
+    let (_, server, _) = start(all.bft, all.first, limits).await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let stopped = async {
+        let _ = stopped.await;
+    };
+    let ended = tokio::spawn(accept(listener, server.clone(), stopped));
+
+    let url = format!("ws://{address}");
+    let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    let body = json!({"jsonrpc": "2.0", "id": 1, "method": "web3_sha3",
+        "params": ["0x"]})
+    .to_string();
+    let head = format!(
+        "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    );
+    let mut client = std::net::TcpStream::connect(address).unwrap();
+    let time = Some(Duration::from_secs(20));
+    client.set_read_timeout(time).unwrap();
+    client.write_all(head.as_bytes()).unwrap();
+    // The request runs once it holds a place. Its body is still missing.
+    while server.requests.available_permits() == server.limits.requests {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    stop.send(()).unwrap();
+    while matches!(socket.next().await, Some(Ok(_))) {}
+    assert!(!ended.is_finished(), "a request still runs");
+
+    client.write_all(body.as_bytes()).unwrap();
+    let read = move || {
+        let mut reply = String::new();
+        client.read_to_string(&mut reply).unwrap();
+        reply
+    };
+    let reply = tokio::task::spawn_blocking(read).await.unwrap();
+    assert!(reply.contains("0xc5d2460186f7233c"), "{reply}");
+    let ended = tokio::time::timeout(Duration::from_secs(10), ended);
+    ended.await.unwrap().unwrap();
 }
 
 #[tokio::test]

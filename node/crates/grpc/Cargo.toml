@@ -20,7 +20,7 @@ nibiru-std.workspace = true
 percent-encoding = "2"
 prost.workspace = true
 prost-types = "0.12.3"
-prost-reflect = { version = "0.13", features = ["serde"] }
+prost-reflect = "0.13"
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 sha2 = "0.10"

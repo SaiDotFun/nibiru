@@ -11,7 +11,7 @@ use nibiru_bft_p2p::{
     SwitchConfig,
 };
 use nibiru_bft_types::Bytes;
-use tokio::task::JoinHandle;
+use tokio::task::{spawn_blocking, JoinHandle};
 use tokio::time::{sleep, timeout};
 
 use crate::gossip::encode;
@@ -200,6 +200,27 @@ async fn ends_with_an_error_if_the_application_fails() {
     let ended = timeout(Duration::from_secs(20), b.running).await;
     let error = ended.expect("ends").unwrap().unwrap_err();
     assert!(error.to_string().contains("the disk is full"), "{error}");
+}
+
+/// The transaction comes from this node's own user, and there are no peers.
+#[tokio::test(flavor = "multi_thread")]
+async fn ends_if_the_application_fails_for_a_local_transaction() {
+    let node = start(0).await;
+    node.app.fails.store(true, SeqCst);
+    node.pool.check_tx(tx(0), None).unwrap_err();
+    let ended = timeout(Duration::from_secs(20), node.running).await;
+    let error = ended.expect("ends").unwrap().unwrap_err();
+    assert!(error.to_string().contains("the disk is full"), "{error}");
+
+    let node = start(0).await;
+    // The application panics if it is asked now.
+    node.app.in_block.store(true, SeqCst);
+    let pool = node.pool.clone();
+    let checked = spawn_blocking(move || pool.check_tx(tx(0), None)).await;
+    assert!(checked.unwrap_err().is_panic());
+    let ended = timeout(Duration::from_secs(20), node.running).await;
+    let error = ended.expect("ends").unwrap().unwrap_err();
+    assert!(error.to_string().contains("panicked"), "{error}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
