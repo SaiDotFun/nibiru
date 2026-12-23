@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 
 use super::*;
 use crate::go_block_test::{code, recorded_state};
+use crate::modules::sudo_key;
 use crate::steps::tests::{begin, modules};
 
 const START: i64 = 2_000_000_000_000_000_000;

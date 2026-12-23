@@ -139,13 +139,14 @@ fn replay(dir: &Path, file: &File) -> NodeApp {
     store.commit(1, start).unwrap();
     let hackatom =
         std::fs::read(repo().join("x/wasm/testdata/hackatom.wasm")).unwrap();
-    // The first step of every block asks this contract for a due upgrade.
-    let upgrade = code("upgrade");
+    // Every block asks the first for a due upgrade and the second for the
+    // consensus parameters.
+    let codes = [hackatom, code("upgrade"), code("consensus")];
     let config = Config {
         wasm_dir: dir.join("wasm"),
         min_gas_prices: vec![],
     };
-    let app = NodeApp::from_store(store, config, &[hackatom, upgrade]).unwrap();
+    let app = NodeApp::from_store(store, config, &codes).unwrap();
 
     let request = RequestFinalizeBlock {
         txs: file.txs.iter().map(|tx| b64(&tx.tx).into()).collect(),
