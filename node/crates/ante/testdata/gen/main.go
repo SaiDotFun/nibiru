@@ -235,6 +235,14 @@ func (g *gen) dump(ctx sdk.Context) map[string]string {
 	if bz := ctx.KVStore(storeKey(g.chain, "wasm")).Get(wasm.TXCounterPrefix); bz != nil {
 		out["wasm/"+hex.EncodeToString(wasm.TXCounterPrefix)] = hex.EncodeToString(bz)
 	}
+	// Records of contracts, and the contracts that stand in for modules.
+	for _, prefix := range []byte{0x03, 0x11} {
+		it := ctx.KVStore(storeKey(g.chain, "wasm")).Iterator([]byte{prefix}, []byte{prefix + 1})
+		for ; it.Valid(); it.Next() {
+			out["wasm/"+hex.EncodeToString(it.Key())] = hex.EncodeToString(it.Value())
+		}
+		_ = it.Close()
+	}
 	return out
 }
 
@@ -518,6 +526,9 @@ func ethKey(name string) *ethsecp256k1.PrivKey {
 	seed := sha256.Sum256([]byte(name))
 	return &ethsecp256k1.PrivKey{Key: seed[:]}
 }
+
+// contractCases replaces the fixed cases when sudo_contract.go is built in.
+var contractCases func(*gen, world)
 
 func main() {
 	count := flag.Int("random", 0, "write this many random cases instead of the fixed ones")
@@ -927,27 +938,32 @@ func main() {
 	}
 	g.add(tc{name: "eth max gas limit", eth: plain(func(a *evm.EvmTxArgs) { a.GasLimit = math.MaxInt64 }), from: eve, setup: seeded(3, nibi(1))})
 
+	w := world{
+		singles: []signer{alice, bob, carol, ethan, rita, eddy, poor}, multi: multi, zero: zero,
+		contract: contract, target: target, eve: eve,
+		fund: func(ctx sdk.Context, a sdk.AccAddress, n int64) error {
+			return testapp.FundAccount(chain.BankKeeper, ctx, a, unibi(n))
+		},
+		account: func(ctx sdk.Context, a sdk.AccAddress, seq uint64, key cryptotypes.PubKey, known bool) {
+			acc := chain.AccountKeeper.GetAccount(ctx, a)
+			if acc == nil {
+				acc = chain.AccountKeeper.NewAccountWithAddress(ctx, a)
+			}
+			_ = acc.SetSequence(seq)
+			if known && acc.GetPubKey() == nil {
+				_ = acc.SetPubKey(key)
+			}
+			chain.AccountKeeper.SetAccount(ctx, acc)
+		},
+		addWei: func(ctx sdk.Context, a sdk.AccAddress, wei *uint256.Int) { chain.BankKeeper.AddWei(ctx, a, wei) },
+	}
+	if contractCases != nil {
+		g.out = nil
+		contractCases(g, w)
+	}
 	if *count > 0 {
 		g.strict = true
-		g.random(*count, *seed, world{
-			singles: []signer{alice, bob, carol, ethan, rita, eddy, poor}, multi: multi, zero: zero,
-			contract: contract, target: target, eve: eve,
-			fund: func(ctx sdk.Context, a sdk.AccAddress, n int64) error {
-				return testapp.FundAccount(chain.BankKeeper, ctx, a, unibi(n))
-			},
-			account: func(ctx sdk.Context, a sdk.AccAddress, seq uint64, key cryptotypes.PubKey, known bool) {
-				acc := chain.AccountKeeper.GetAccount(ctx, a)
-				if acc == nil {
-					acc = chain.AccountKeeper.NewAccountWithAddress(ctx, a)
-				}
-				_ = acc.SetSequence(seq)
-				if known && acc.GetPubKey() == nil {
-					_ = acc.SetPubKey(key)
-				}
-				chain.AccountKeeper.SetAccount(ctx, acc)
-			},
-			addWei: func(ctx sdk.Context, a sdk.AccAddress, wei *uint256.Int) { chain.BankKeeper.AddWei(ctx, a, wei) },
-		})
+		g.random(*count, *seed, w)
 	}
 	enc := json.NewEncoder(os.Stdout)
 	if err := enc.Encode(map[string]any{"initial": g.initial, "vectors": g.out}); err != nil {
