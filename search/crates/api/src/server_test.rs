@@ -288,6 +288,65 @@ async fn quotes_in_a_url_need_no_escapes() {
     assert!(replies.contains(r#""id":"\u003c\"é\u003e""#), "{replies}");
 }
 
+/// Every value holds the word "secret", also where an answer would hide it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_log_of_slow_searches_has_no_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let limits = Limits { search_time: Duration::ZERO, ..FAST };
+    let server = server(dir.path(), &blocks(), &blocks(), limits, "http://127.0.0.1:1");
+    let port = listen(server.clone()).await;
+    let call = |method: &str, params: Value| {
+        serde_json::json!({"id": 1, "method": method, "params": params}).to_string()
+    };
+    let known = json::hash(&tx(0, "again", vec![]).hash);
+    let calls = [
+        (
+            call("tx_search", serde_json::json!({"query":
+                "a.b='secret' AND c.d CONTAINS 'secret' AND e.f EXISTS AND g.h>=77123 AND tx.height>0"})),
+            "tx_search: a.b = AND c.d CONTAINS AND e.f EXISTS AND g.h >= AND tx.height >",
+        ),
+        (
+            call("tx_search", serde_json::json!({"filter": {"max_height": "4", "events": [
+                {"type": "tick", "attributes": [
+                    {"key": "n", "eq": "secret"}, {"key": "x\ny", "json_string_eq": "secret"}]}]}})),
+            "tx_search: tx.height <= AND tick.n = AND tick.x\\ny = JSON",
+        ),
+        (
+            call("block_search", serde_json::json!({"query": "tick.n='secret'"})),
+            "block_search: tick.n =",
+        ),
+        (
+            call("event_search", serde_json::json!({"filter": {
+                "phases": ["tx"], "attributes": [{"key": "n", "eq": "secret"}]}})),
+            "event_search: phase = AND *.n =",
+        ),
+        (
+            call("eth_getLogs", serde_json::json!([{
+                "fromBlock": "0x1", "toBlock": "0x4", "secret": "secret",
+                "address": format!("0x{}", "77".repeat(20)),
+                "topics": [null, format!("0x{}", "77".repeat(32))]}])),
+            "eth_getLogs: fromBlock AND toBlock AND address AND topics[1]",
+        ),
+    ];
+    for (body, expected) in &calls {
+        server.slow.forget_pause();
+        let reply = post(port, body).await.1.to_string();
+        assert!(reply.contains("context deadline exceeded"), "{body}: {reply}");
+        let lines = server.slow.lines.lock().unwrap().clone();
+        assert_eq!(lines.last(), Some(&format!("time limit reached: {expected}")));
+    }
+    server.slow.forget_pause();
+    get(port, &format!("/tx?hash=0x{known}&prove=true")).await;
+    // The last call was less than a second ago, so this one is not logged.
+    post(port, &calls[0].0).await;
+    let lines = server.slow.lines.lock().unwrap().clone();
+    assert_eq!(lines.len(), calls.len() + 1);
+    assert_eq!(lines.last().unwrap(), "time limit reached: tx: tx.hash =");
+    for value in ["secret", "77", known.as_str()] {
+        assert!(lines.iter().all(|line| !line.contains(value)), "{value} in {lines:?}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn slow_and_surplus_searches_end_with_an_error() {
     let dir = tempfile::tempdir().unwrap();

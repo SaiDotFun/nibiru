@@ -1,6 +1,7 @@
 //! The Ethereum methods that the EVM index answers, over JSON-RPC only.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use nibiru_search_evm::rpc::{call, RpcError, METHODS};
 use nibiru_search_evm::Limits;
@@ -9,7 +10,8 @@ use serde_json::value::RawValue;
 use serde_json::Value;
 
 use crate::methods::Failure;
-use crate::server::{error, success, Held, Server};
+use crate::server::{error, success, Held, Server, TIME_LIMIT};
+use crate::slow::eth_shape;
 
 /// Answers one call under the limits every search has. `None` means that the
 /// EVM index does not have the method.
@@ -22,14 +24,18 @@ pub(crate) async fn reply<E: Engine + 'static>(
     let method = METHODS.into_iter().find(|m| *m == method)?;
     // The request parsed, so its parameters do.
     let params = params.map_or(Value::Null, |p| serde_json::from_str(p.get()).unwrap_or_default());
-    let evm = server.api.evm.clone();
+    let (evm, owner) = (server.api.evm.clone(), server.clone());
     let size = |result: &std::result::Result<String, RpcError>| {
         result.as_ref().map_or(0, String::len)
     };
     // Wallets poll for receipts, and one costs a few reads, like `tx`.
-    let result = server.limited(method == "eth_getLogs", size, move |_, check| {
-        let result = call(&evm, Limits::default(), method, &params, check);
-        Ok(result.expect("the method is in the list").map(|v| v.to_string()))
+    let result = server.limited(method == "eth_getLogs", size, move |deadline, check| {
+        let result = call(&evm, Limits::default(), method, &params, check)
+            .expect("the method is in the list");
+        if result.as_ref().is_err_and(|e| e.message == TIME_LIMIT) && Instant::now() >= deadline {
+            owner.slow.write(method, || eth_shape(&params));
+        }
+        Ok(result.map(|v| v.to_string()))
     });
     let failure = match result.await {
         Ok((Ok(result), share)) => return Some((success(id, &result), share)),

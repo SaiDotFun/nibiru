@@ -10,6 +10,7 @@ mod json;
 mod methods;
 mod node;
 mod server;
+mod slow;
 mod target;
 
 pub use args::Args;
