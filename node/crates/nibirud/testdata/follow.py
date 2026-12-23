@@ -40,6 +40,7 @@ NODES = {"go": 48000, "rust": 49000}
 GO, RUST = HOME / "go", HOME / "rust"
 
 failures = 0
+sent = 0
 
 
 def check(ok: Any, what: str) -> None:
@@ -124,14 +125,18 @@ def start_rust() -> subprocess.Popen:
 
 def cosmos(*args: str) -> None:
     """Sends a transaction to Go and waits until it is in a block."""
+    global sent
     node = ("--node", f"tcp://127.0.0.1:{NODES['go'] + 657}", "--home", GO)
     pay = ("--gas", "3000000", "--fees", "300000unibi", "--chain-id", CHAIN)
     sign = ("--from", "node0", *KEYRING, "-y", "--output", "json")
     text = run(NIBID, "tx", *args, *sign, *pay, *node)
-    sent = json.loads(text[text.index("{") :])
-    assert sent["code"] == 0, sent
-    found = wait("transaction", lambda: result(sent["txhash"]))
-    check(found["code"] == 0, f"{' '.join(args[:2])} {found.get('log', '')[:200]}")
+    answer = json.loads(text[text.index("{") :])
+    assert answer["code"] == 0, answer
+    found = wait("transaction", lambda: result(answer["txhash"]))
+    sent += 1
+    check(found["code"] == 0, " ".join(args[:2]))
+    if found["code"]:
+        print(found["log"])
 
 
 def result(tx_hash: str) -> Any:
@@ -144,12 +149,14 @@ def query(*args: str) -> Any:
 
 
 def ethereum(what: str, *args: str) -> str:
+    global sent
     node = ("--rpc-url", f"http://127.0.0.1:{NODES['go'] + 545}")
     pay = ("--private-key", CAST_KEY, "--async")
     tx = run("cast", "send", *node, *pay, *args).strip()
     # cast itself gives up if it asks before Go's index has the block.
     receipt = ("cast", "rpc", *node, "eth_getTransactionReceipt", tx)
     found = wait("receipt", lambda: json.loads(run(*receipt)))
+    sent += 1
     check(found["status"] == "0x1", f"Ethereum {what}")
     return found["contractAddress"]
 
@@ -171,7 +178,7 @@ def traffic() -> None:
 
 def follows(process: subprocess.Popen) -> None:
     """The newest block waits for the next one."""
-    goal = height("go")
+    goal = height("go") + 2
 
     def there() -> bool:
         if process.poll() is not None:
@@ -203,6 +210,7 @@ def compare(first: int, last: int) -> None:
                 bad.append(f"{call} {at}: {keys}")
     print("\n".join(bad))
     blocks = last + 1 - first
+    check(txs == sent, f"{txs} of the {sent} transactions are in these blocks")
     check(not bad, f"{blocks} blocks equal, {first} to {last}, {txs} transactions")
 
 
@@ -254,8 +262,9 @@ try:
         processes.append(rust)
         wait("follower after the restart", lambda: height("rust"))
         traffic()
+        last = height("go")
         follows(rust)
-        compare(seeded + 1, height("rust") - 1)
+        compare(seeded + 1, last)
         check(rust.poll() is None, "nibirud still runs")
 finally:
     for process in reversed(processes):
