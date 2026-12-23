@@ -24,28 +24,31 @@ type CrashFS struct {
 }
 
 // NewCrashFS returns a file system with no crash scheduled. It holds only the
-// durable, empty directory dir: Pebble does not sync the parent of a database
+// durable, empty directories dirs: Pebble does not sync the parent of a database
 // directory it creates, and a node's data directory is older than any crash.
-func NewCrashFS(dir string) (*CrashFS, error) {
+func NewCrashFS(dirs ...string) (*CrashFS, error) {
 	mem := vfs.NewStrictMem()
-	if err := mem.MkdirAll(dir, 0o755); err != nil {
-		return nil, err
+	for _, dir := range dirs {
+		if err := mem.MkdirAll(dir, 0o755); err != nil {
+			return nil, err
+		}
+		for path := dir; ; path = mem.PathDir(path) {
+			f, err := mem.OpenDir(path)
+			if err != nil {
+				return nil, err
+			}
+			if err := f.Sync(); err != nil {
+				return nil, err
+			}
+			if err := f.Close(); err != nil {
+				return nil, err
+			}
+			if path == mem.PathDir(path) {
+				break
+			}
+		}
 	}
-	for path := dir; ; path = mem.PathDir(path) {
-		f, err := mem.OpenDir(path)
-		if err != nil {
-			return nil, err
-		}
-		if err := f.Sync(); err != nil {
-			return nil, err
-		}
-		if err := f.Close(); err != nil {
-			return nil, err
-		}
-		if path == mem.PathDir(path) {
-			return &CrashFS{FS: mem, mem: mem}, nil
-		}
-	}
+	return &CrashFS{FS: mem, mem: mem}, nil
 }
 
 // CrashAt schedules a crash at the n-th sync from now, starting at 1. That

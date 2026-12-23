@@ -31,8 +31,10 @@ var backends = []Backend{iavlBackend, flatBackend}
 
 // openPebble uses small limits so that flushes, log rotations and compactions
 // happen within a short script.
-func openPebble(fs *CrashFS) (*dbm.PebbleDB, error) {
-	return dbm.NewPebbleDBWithOpts("application", "/data", &pebble.Options{
+func openPebble(fs *CrashFS) (*dbm.PebbleDB, error) { return openPebbleNamed(fs, "application") }
+
+func openPebbleNamed(fs *CrashFS, name string) (*dbm.PebbleDB, error) {
+	return dbm.NewPebbleDBWithOpts(name, "/data", &pebble.Options{
 		FS:                    fs,
 		MemTableSize:          64 << 10,
 		L0CompactionThreshold: 2,
@@ -42,7 +44,7 @@ func openPebble(fs *CrashFS) (*dbm.PebbleDB, error) {
 
 func newFS(t *testing.T) *CrashFS {
 	t.Helper()
-	fs, err := NewCrashFS("/data/application.db")
+	fs, err := NewCrashFS("/data/application.db", "/data/flat.db", "/data/journal")
 	require.NoError(t, err)
 	return fs
 }
