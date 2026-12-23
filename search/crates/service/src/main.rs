@@ -128,7 +128,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             let mut archive = connect(&archive_url, &stop)?;
             let mut config = Config::new(args.chain_id);
             config.first_height = args.first_height;
-            config.blocks_per_second = args.blocks_per_second;
+            config.history_blocks_per_second = args.blocks_per_second;
             let report = |e: &_| eprintln!("retrying: {e}");
             nibiru_search_backfill::run(&*store, &mut live, &mut archive, &config, &stop, &report)
         })
