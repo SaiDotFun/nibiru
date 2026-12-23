@@ -20,6 +20,8 @@ pub enum DecodeError {
     Reference,
     #[error("bytes left after the record")]
     Trailing,
+    #[error("compressed row is damaged")]
+    Compressed,
     #[error("coverage ranges are out of order")]
     Coverage,
 }

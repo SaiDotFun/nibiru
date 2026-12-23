@@ -4,10 +4,12 @@
 //! transaction ([`encode_tx`]), so a transaction loads without its block.
 //! [`encode_block`] joins the same bytes into one value for files and tests.
 //!
-//! Decoders accept arbitrary bytes. They return an error instead of panicking,
-//! and the memory they use is proportional to the length of the input.
+//! Decoders accept arbitrary bytes and return an error instead of panicking.
+//! Their memory is proportional to the row, after expanding it to 64 MiB at
+//! most if it is compressed.
 
 mod coverage;
+mod pack;
 mod record;
 mod wire;
 

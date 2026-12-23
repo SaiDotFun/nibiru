@@ -56,19 +56,23 @@ proptest! {
 
     #[test]
     fn every_prefix_and_extra_byte_is_an_error(t in tx()) {
-        let mut bytes = encode_tx(&t);
-        for n in 0..bytes.len() {
-            prop_assert!(decode_tx(&bytes[..n]).is_err());
+        for mut bytes in [plain_tx(&t), encode_tx(&t)] {
+            prop_assert_eq!(decode_tx(&bytes).as_ref(), Ok(&t));
+            for n in 0..bytes.len() {
+                prop_assert!(decode_tx(&bytes[..n]).is_err());
+            }
+            bytes.push(0);
+            prop_assert!(decode_tx(&bytes).is_err());
         }
-        bytes.push(0);
-        prop_assert_eq!(decode_tx(&bytes), Err(DecodeError::Trailing));
     }
 
     #[test]
     fn random_bytes_never_panic(mut bytes in vec(any::<u8>(), 0..400)) {
         let _ = (decode_tx(&bytes), decode_head(&bytes), decode_block(&bytes));
-        if let Some(b) = bytes.first_mut() { *b = VERSION }
-        let _ = (decode_tx(&bytes), decode_head(&bytes), decode_block(&bytes));
+        for version in [1, 2] {
+            if let Some(b) = bytes.first_mut() { *b = version }
+            let _ = (decode_tx(&bytes), decode_head(&bytes), decode_block(&bytes));
+        }
     }
 
     #[test]
@@ -76,12 +80,13 @@ proptest! {
         b in block(),
         damage in vec(any::<(prop::sample::Index, u8)>(), 1..8),
     ) {
-        let mut bytes = encode_block(&b);
-        for (at, v) in damage {
-            let at = at.index(bytes.len());
-            bytes[at] = v;
+        for mut bytes in [plain_head(&b), encode_head(&b), encode_block(&b)] {
+            for (at, v) in &damage {
+                let at = at.index(bytes.len());
+                bytes[at] = *v;
+            }
+            let _ = (decode_head(&bytes), decode_block(&bytes));
         }
-        let _ = decode_block(&bytes);
     }
 }
 
@@ -118,10 +123,10 @@ fn version_1_bytes() {
     want.extend(b"\x06sdk\x00\x03\x02");
     want.extend(b"\x04tx\x03\x06fee\x021");
     want.extend(b"\x05\x02\x07\x09\x00");
-    assert_eq!(encode_tx(&sample()), want);
+    assert_eq!(plain_tx(&sample()), want);
     assert_eq!(decode_tx(&want).unwrap(), sample());
-    want[0] = 2;
-    assert_eq!(decode_tx(&want), Err(DecodeError::Version(2)));
+    want[0] = 3;
+    assert_eq!(decode_tx(&want), Err(DecodeError::Version(3)));
 }
 
 #[test]

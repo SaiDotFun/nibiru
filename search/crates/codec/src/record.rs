@@ -1,7 +1,29 @@
 //! Encoding of blocks and transactions.
+//!
+//! A row starts with a version byte. Version 1 is plain. Version 2 is a zstd
+//! frame that holds a version 1 row, see `pack`. Decoders take both, so a
+//! writer in another language can skip compression.
+//!
+//! Version 1 fields, in order, with nothing between them:
+//!
+//! ```text
+//! head   = hash[32] parent_hash[32] height:uint time_unix_nanos:int
+//!          chain_id:string tx_count:uint events
+//! tx     = hash[32] index:uint code:uint gas_wanted:int gas_used:int
+//!          bytes:bytes data:bytes codespace:string log:string info:string
+//!          events
+//! events = count:uint { kind:string (attributes * 2 + all_indexed):uint
+//!          { key:string value:string [indexed:byte unless all_indexed] } }
+//! block  = head:bytes { tx:bytes }       each one a complete row
+//!
+//! uint   = LEB128        int = zigzag uint        bytes = length:uint data
+//! string = (length * 2):uint data, or (n * 2 + 1):uint for the nth string of
+//!          at most 128 bytes written out in this row, counting from 0
+//! ```
 
 use nibiru_search_types::{Attribute, BlockRecord, Event, TxRecord};
 
+use crate::pack::{pack, unpack};
 use crate::wire::{DecodeError, Reader, Result, Writer};
 
 const VERSION: u8 = 1;
@@ -36,6 +58,10 @@ impl BlockHead {
 /// Encodes everything in the block except the transactions, whose number is
 /// kept.
 pub fn encode_head(block: &BlockRecord) -> Vec<u8> {
+    pack(plain_head(block))
+}
+
+fn plain_head(block: &BlockRecord) -> Vec<u8> {
     let mut w = Writer::new(VERSION);
     w.out.extend_from_slice(&block.hash);
     w.out.extend_from_slice(&block.parent_hash);
@@ -48,7 +74,8 @@ pub fn encode_head(block: &BlockRecord) -> Vec<u8> {
 }
 
 pub fn decode_head(bytes: &[u8]) -> Result<BlockHead> {
-    let mut r = Reader::new(bytes, VERSION)?;
+    let bytes = unpack(bytes)?;
+    let mut r = Reader::new(&bytes, VERSION)?;
     let head = BlockHead {
         hash: r.array()?,
         parent_hash: r.array()?,
@@ -63,6 +90,10 @@ pub fn decode_head(bytes: &[u8]) -> Result<BlockHead> {
 }
 
 pub fn encode_tx(tx: &TxRecord) -> Vec<u8> {
+    pack(plain_tx(tx))
+}
+
+fn plain_tx(tx: &TxRecord) -> Vec<u8> {
     let mut w = Writer::new(VERSION);
     w.out.extend_from_slice(&tx.hash);
     w.uint(tx.index.into());
@@ -79,7 +110,8 @@ pub fn encode_tx(tx: &TxRecord) -> Vec<u8> {
 }
 
 pub fn decode_tx(bytes: &[u8]) -> Result<TxRecord> {
-    let mut r = Reader::new(bytes, VERSION)?;
+    let bytes = unpack(bytes)?;
+    let mut r = Reader::new(&bytes, VERSION)?;
     let tx = TxRecord {
         hash: r.array()?,
         index: r.u32()?,
