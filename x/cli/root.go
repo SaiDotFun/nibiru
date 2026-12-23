@@ -6,6 +6,7 @@ import (
 	"os"
 
 	dbm "github.com/cometbft/cometbft-db"
+	"github.com/spf13/cast"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
@@ -203,6 +204,9 @@ type appCreator struct{}
 // newApp is an appCreator
 func (a appCreator) newApp(logger log.Logger, db dbm.DB, traceStore io.Writer, appOpts servertypes.AppOptions) servertypes.Application {
 	baseappOptions := sdkserver.DefaultBaseappOptions(appOpts, logger)
+	if cast.ToBool(appOpts.Get(server.FlatStore)) {
+		return newFlatApp(logger, db, traceStore, appOpts, baseappOptions)
+	}
 
 	return app.NewNibiruApp(
 		logger, db, traceStore, true,

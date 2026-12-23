@@ -17,6 +17,9 @@ const (
 	CPUProfile     = "cpu-profile"
 	// The type of database for application and snapshots databases
 	AppDBBackend = "app-db-backend"
+	// FlatStore opens the flat store as the main store. The app hash changes
+	// with it, so newApp accepts it on localnet chain IDs only.
+	FlatStore = "flat-store"
 )
 
 // GRPC-related flags.
