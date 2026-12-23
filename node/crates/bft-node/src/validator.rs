@@ -562,7 +562,7 @@ mod tests {
     use std::io::{BufRead, BufReader};
     use std::process::{Child, Command, Stdio};
 
-    use nibiru_bft_types::{Commit, CommitSig, Time};
+    use nibiru_bft_types::{BlockId, Commit, CommitSig, PartSetHeader, Time};
 
     use super::*;
 
@@ -627,6 +627,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("db")).unwrap();
         let me = [7; 20];
+        let block_id = BlockId {
+            hash: vec![1; 32].into(),
+            parts: PartSetHeader {
+                total: 1,
+                hash: vec![2; 32].into(),
+            },
+        };
         for (height, flag, signer) in [
             (4, BlockIdFlag::Commit, me),
             (5, BlockIdFlag::Commit, [8; 20]),
@@ -641,7 +648,7 @@ mod tests {
             let commit = Commit {
                 height,
                 round: 0,
-                block_id: Default::default(),
+                block_id: block_id.clone(),
                 signatures: vec![sig],
             };
             store.save_seen_commit(&commit).unwrap();

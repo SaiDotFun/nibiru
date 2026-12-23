@@ -43,6 +43,13 @@ func newApp() *snapshotApp {
 	}
 }
 
+// Info forgets a block that was run but not committed. A node calls this when it
+// connects, and expects what an application has after a restart.
+func (a *snapshotApp) Info(ctx context.Context, r *abci.RequestInfo) (*abci.ResponseInfo, error) {
+	a.Application = kvstore.NewApplication(a.db)
+	return a.Application.Info(ctx, r)
+}
+
 func (a *snapshotApp) FinalizeBlock(ctx context.Context, r *abci.RequestFinalizeBlock) (*abci.ResponseFinalizeBlock, error) {
 	a.height = r.Height
 	return a.Application.FinalizeBlock(ctx, r)
