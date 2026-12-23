@@ -36,6 +36,7 @@ type xFixture struct {
 	replies map[uint64][]wvm.SubMsg
 	got     []wvm.Reply
 	senders []string
+	engine  *wasmtesting.MockWasmEngine
 }
 
 func newXFixture(t *testing.T) *xFixture { t.Helper(); return newXFixtureOn(t, false) }
@@ -46,6 +47,15 @@ func newXFixtureOn(t *testing.T, base bool) *xFixture {
 	f := &xFixture{replies: map[uint64][]wvm.SubMsg{}}
 	engine := &wasmtesting.MockWasmEngine{}
 	wasmtesting.MakeInstantiable(engine)
+	codes := map[string]wasmvm.WasmCode{}
+	engine.StoreCodeFn = func(code wasmvm.WasmCode) (wasmvm.Checksum, error) {
+		hash, err := wasmtesting.HashOnlyStoreCodeFn(code)
+		codes[string(hash)] = code
+		return hash, err
+	}
+	engine.StoreCodeUncheckedFn = engine.StoreCodeFn
+	engine.GetCodeFn = func(hash wasmvm.Checksum) (wasmvm.WasmCode, error) { return codes[string(hash)], nil }
+	f.engine = engine
 	engine.ExecuteFn = func(_ wasmvm.Checksum, _ wvm.Env, info wvm.MessageInfo, msg []byte, _ wasmvm.KVStore, _ wasmvm.GoAPI, _ wasmvm.Querier, _ wasmvm.GasMeter, _ uint64, _ wvm.UFraction) (*wvm.Response, uint64, error) {
 		f.senders = append(f.senders, info.Sender)
 		var msgs []wvm.SubMsg
@@ -409,4 +419,36 @@ func TestXGrantNoRoleMatchesBase(t *testing.T) {
 		require.Equal(t, run(true, inCallback), run(false, inCallback), "in callback: %v", inCallback)
 	}
 	require.EqualValues(t, types.ErrUnknownMsg.ABCICode(), run(true, false).code)
+}
+
+func TestXGrantGenesisRoundTrip(t *testing.T) {
+	f := newXFixture(t)
+	grant := XGrant{Module: xTestModule, Mint: []string{"tf/*"}, Metadata: []string{"tf/a"}, ActAsModule: true}
+	f.grant(t, grant)
+	exported := ExportGenesis(f.ctx, f.keepers.WasmKeeper)
+	require.NoError(t, exported.ValidateBasic())
+	byAddr := map[string]types.Contract{}
+	for _, c := range exported.Contracts {
+		byAddr[c.ContractAddress] = c
+	}
+	require.Equal(t, &grant, byAddr[f.system.String()].XGrant)
+	require.Nil(t, byAddr[f.plain.String()].XGrant)
+
+	bz, err := f.keepers.WasmKeeper.cdc.MarshalJSON(exported)
+	require.NoError(t, err)
+	var imported types.GenesisState
+	require.NoError(t, f.keepers.WasmKeeper.cdc.UnmarshalJSON(bz, &imported))
+	ctx, dst := CreateTestInput(t, false, AvailableCapabilities, WithWasmEngine(f.engine))
+	_, err = InitGenesis(ctx, dst.WasmKeeper, imported)
+	require.NoError(t, err)
+	require.Equal(t, grant, dst.WasmKeeper.XGrantOf(ctx, xTestRole))
+	require.Equal(t, exported.Contracts, ExportGenesis(ctx, dst.WasmKeeper).Contracts)
+
+	// A grant without a role is invalid genesis.
+	for i, c := range exported.Contracts {
+		if c.XRole != "" {
+			exported.Contracts[i].XRole = ""
+		}
+	}
+	require.ErrorIs(t, exported.ValidateBasic(), types.ErrInvalid)
 }

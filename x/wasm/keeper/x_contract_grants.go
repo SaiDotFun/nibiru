@@ -18,26 +18,9 @@ import (
 	"github.com/NibiruChain/nibiru/v2/x/wasm/types"
 )
 
-// xGrantPrefix keys each role's XGrant. It follows XRolePrefix (0x12).
-var xGrantPrefix = []byte{0x13}
-
 // XGrant lists the native operations a system contract role may perform in
 // ordinary transactions. The zero value grants nothing.
-type XGrant struct {
-	// Module is the role's own module account: the source of
-	// send_from_module and the account that mints and burns.
-	Module string `json:"module,omitempty"`
-	// Mint and Burn list denoms: an exact denom, or a prefix ending in "*".
-	Mint           []string `json:"mint,omitempty"`
-	Burn           []string `json:"burn,omitempty"`
-	SendFromModule bool     `json:"send_from_module,omitempty"`
-	SendFromCaller bool     `json:"send_from_caller,omitempty"`
-	// ActAsModule lets the contract send any standard CosmosMsg with its
-	// module account as sender, so authority checks keep today's address.
-	ActAsModule bool `json:"act_as_module,omitempty"`
-	// Metadata lists denom patterns whose bank metadata the contract sets.
-	Metadata []string `json:"metadata,omitempty"`
-}
+type XGrant = types.XGrant
 
 // SetXGrant replaces a registered role's grant, during genesis or a software
 // upgrade.
@@ -45,27 +28,32 @@ func (k Keeper) SetXGrant(ctx sdk.Context, role string, grant XGrant) error {
 	if _, ok := k.XContract(ctx, role); !ok {
 		return types.ErrNotFound.Wrapf("X contract role %q", role)
 	}
-	if grant.Module == "" && (len(grant.Mint) > 0 || len(grant.Burn) > 0 || grant.SendFromModule || grant.ActAsModule) {
-		return types.ErrInvalid.Wrap("X grant needs a module account")
+	if err := grant.Validate(); err != nil {
+		return err
 	}
-	for _, pattern := range append(append(append([]string{}, grant.Mint...), grant.Burn...), grant.Metadata...) {
-		if err := sdk.ValidateDenom(strings.TrimSuffix(pattern, "*")); err != nil {
-			return types.ErrInvalid.Wrapf("X grant denom %q: %s", pattern, err)
-		}
-	}
-	bz, err := json.Marshal(grant)
+	bz, err := grant.Marshal()
 	if err != nil {
 		return err
 	}
-	ctx.KVStore(k.storeKey).Set(append(xGrantPrefix, role...), bz)
+	ctx.KVStore(k.storeKey).Set(append(types.XGrantPrefix, role...), bz)
 	return nil
+}
+
+// xGrantExport returns the stored grant for genesis, or nil when there is
+// none, so exports of chains without grants do not change.
+func (k Keeper) xGrantExport(ctx sdk.Context, role string) *XGrant {
+	if role == "" || !ctx.KVStore(k.storeKey).Has(append(types.XGrantPrefix, role...)) {
+		return nil
+	}
+	grant := k.XGrantOf(ctx, role)
+	return &grant
 }
 
 // XGrantOf returns the role's grant, or the zero grant.
 func (k Keeper) XGrantOf(ctx sdk.Context, role string) XGrant {
 	var grant XGrant
-	if bz := ctx.KVStore(k.storeKey).Get(append(xGrantPrefix, role...)); bz != nil {
-		if err := json.Unmarshal(bz, &grant); err != nil {
+	if bz := ctx.KVStore(k.storeKey).Get(append(types.XGrantPrefix, role...)); bz != nil {
+		if err := grant.Unmarshal(bz); err != nil {
 			panic(fmt.Errorf("decode X grant for %q: %w", role, err))
 		}
 	}
