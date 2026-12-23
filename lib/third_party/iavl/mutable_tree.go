@@ -928,15 +928,7 @@ func (tree *MutableTree) saveFastNodeVersion() error {
 	return tree.ndb.setFastStorageVersionToBatch()
 }
 
-func (tree *MutableTree) getUnsavedFastNodeAdditions() map[string]*fastnode.Node {
-	return tree.unsavedFastNodeAdditions
-}
-
 // getUnsavedFastNodeRemovals returns unsaved FastNodes to remove
-
-func (tree *MutableTree) getUnsavedFastNodeRemovals() map[string]interface{} {
-	return tree.unsavedFastNodeRemovals
-}
 
 func (tree *MutableTree) addUnsavedAddition(key []byte, node *fastnode.Node) {
 	skey := ibytes.UnsafeBytesToStr(key)

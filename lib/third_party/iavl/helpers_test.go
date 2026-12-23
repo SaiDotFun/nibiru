@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	ics23 "github.com/confio/ics23/go"
+
+	"github.com/cosmos/iavl/fastnode"
 )
 
 func (ndb *nodeDB) leafNodes() ([]*Node, error) {
@@ -236,4 +238,33 @@ func (tree *MutableTree) GetVersionedProof(key []byte, version int64) (*ics23.Co
 		return t.GetProof(key)
 	}
 	return nil, ErrVersionDoesNotExist
+}
+
+func (tree *MutableTree) getUnsavedFastNodeAdditions() map[string]*fastnode.Node {
+	return tree.unsavedFastNodeAdditions
+}
+
+func (tree *MutableTree) getUnsavedFastNodeRemovals() map[string]interface{} {
+	return tree.unsavedFastNodeRemovals
+}
+
+// traverse is a wrapper over traverseInRange when we want the whole tree
+// nolint: unparam
+func (node *Node) traverse(t *ImmutableTree, ascending bool, cb func(*Node) bool) bool {
+	return node.traverseInRange(t, nil, nil, ascending, false, false, func(node *Node) bool {
+		return cb(node)
+	})
+}
+
+// Traverse orphans and return error if any, nil otherwise
+func (ndb *nodeDB) traverseOrphans(fn func(keyWithPrefix, v []byte) error) error {
+	return ndb.traversePrefix(orphanKeyFormat.Key(), fn)
+}
+
+func (ndb *nodeDB) traverseFastNodes(fn func(k, v []byte) error) error {
+	return ndb.traversePrefix(fastKeyFormat.Key(), fn)
+}
+
+func (ndb *nodeDB) traverse(fn func(key, value []byte) error) error {
+	return ndb.traverseRange(nil, nil, fn)
 }
