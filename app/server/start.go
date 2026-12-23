@@ -10,11 +10,14 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"runtime/pprof"
 	"syscall"
 	"time"
 
 	"github.com/NibiruChain/nibiru/v2/app/server/config"
+	"github.com/NibiruChain/nibiru/v2/app/server/dbconvert"
+	"github.com/NibiruChain/nibiru/v2/app/server/flatshadow"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/rpcmetrics"
 	"github.com/NibiruChain/nibiru/v2/eth"
 	"github.com/NibiruChain/nibiru/v2/evm/indexer"
@@ -149,6 +152,13 @@ which accepts a path for the resulting pprof file.
 				}
 			}
 
+			if err := checkFlatStoreChain(serverCtx, withTM); err != nil {
+				return err
+			}
+			if err := dbconvert.BeforeStart(serverCtx, withTM); err != nil {
+				return err
+			}
+
 			clientCtx, err := client.GetClientQueryContext(cmd)
 			if err != nil {
 				return err
@@ -204,6 +214,10 @@ which accepts a path for the resulting pprof file.
 	cmd.Flags().Uint64(sdkserver.FlagMinRetainBlocks, 0, "Minimum block height offset during ABCI commit to prune Tendermint blocks")
 	cmd.Flags().String(AppDBBackend, "", "The type of database for application and snapshots databases")
 
+	cmd.Flags().Bool(dbconvert.FlagConvert, false, "Convert GoLevelDB databases to Pebble before starting")
+	cmd.Flags().Bool(flatshadow.Flag, false, "Build and follow a flat copy of the application state; the node keeps using IAVL")
+	cmd.Flags().Bool(flatshadow.StoreFlag, false, "Run the application on the flat store, which changes the app hash (localnet only)")
+
 	cmd.Flags().Bool(GRPCOnly, false, "Start the node in gRPC query only mode without Tendermint process")
 	cmd.Flags().Bool(GRPCEnable, config.DefaultGRPCEnable, "Define if the gRPC server should be enabled")
 	cmd.Flags().String(GRPCAddress, serverconfig.DefaultGRPCAddress, "the gRPC server address to listen on")
@@ -245,12 +259,45 @@ which accepts a path for the resulting pprof file.
 	return cmd
 }
 
+// checkFlatStoreChain refuses the flat store on mainnet and testnet, where its
+// different app hash would halt the node. Remove it with the upgrade that
+// activates the flat store.
+func checkFlatStoreChain(ctx *sdkserver.Context, embedded bool) error {
+	if !ctx.Viper.GetBool(flatshadow.StoreFlag) {
+		return nil
+	}
+	chainID := ctx.Viper.GetString(flags.FlagChainID)
+	if embedded {
+		genesis, err := cmttypes.GenesisDocFromFile(ctx.Config.GenesisFile())
+		if err != nil {
+			return fmt.Errorf("--%s: read chain ID from genesis: %w", flatshadow.StoreFlag, err)
+		}
+		chainID = genesis.ChainID
+	}
+	if chainID == cmttypes.NibiruMainnetChainID || strings.HasPrefix(chainID, "nibiru-testnet-") {
+		return fmt.Errorf("--%s cannot be used on %s: it changes the app hash, so the node would halt", flatshadow.StoreFlag, chainID)
+	}
+	return nil
+}
+
+// openAppDB opens the database that holds the application state.
+func openAppDB(ctx *sdkserver.Context, home string) (dbm.DB, error) {
+	dataDir := filepath.Join(home, "data")
+	if !ctx.Viper.GetBool(flatshadow.StoreFlag) {
+		return cmtcfg.OpenDBWithLogger("application", sdkserver.GetAppDBBackend(ctx.Viper), dataDir, ctx.Logger)
+	}
+	if ctx.Viper.GetBool(flatshadow.Flag) {
+		return nil, fmt.Errorf("--%s and --%s cannot be used together", flatshadow.StoreFlag, flatshadow.Flag)
+	}
+	return flatshadow.OpenStore(dataDir, ctx.Logger)
+}
+
 func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
 	addr := ctx.Viper.GetString(Address)
 	transport := ctx.Viper.GetString(Transport)
 	home := ctx.Viper.GetString(flags.FlagHome)
 
-	db, err := cmtcfg.OpenDBWithLogger("application", sdkserver.GetAppDBBackend(ctx.Viper), filepath.Join(home, "data"), ctx.Logger)
+	db, err := openAppDB(ctx, home)
 	if err != nil {
 		return err
 	}
@@ -268,6 +315,13 @@ func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
 	}
 
 	app := opts.AppCreator(ctx.Logger, db, traceWriter, ctx.Viper)
+	if ctx.Viper.GetBool(flatshadow.StoreFlag) {
+		closeStore, err := flatshadow.CloseStore(app)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = closeStore() }()
+	}
 
 	conf, err := config.GetConfig(ctx.Viper)
 	if err != nil {
@@ -318,7 +372,17 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 	home := cfg.RootDir
 	logger := ctx.Logger
 
-	db, err := cmtcfg.OpenDBWithLogger("application", sdkserver.GetAppDBBackend(ctx.Viper), filepath.Join(home, "data"), ctx.Logger)
+	// Registered first, so it runs after every database has closed.
+	committedBlock := false
+	defer func() {
+		if _, stopped := err.(sdkserver.ErrorCode); stopped && committedBlock {
+			if err := dbconvert.MarkCleanStop(home); err != nil {
+				logger.Error("failed to record the clean stop", "error", err.Error())
+			}
+		}
+	}()
+
+	db, err := openAppDB(ctx, home)
 	if err != nil {
 		logger.Error("failed to open DB", "error", err.Error())
 		return err
@@ -349,6 +413,13 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 	}
 
 	app := opts.AppCreator(ctx.Logger, db, traceWriter, ctx.Viper)
+	if ctx.Viper.GetBool(flatshadow.StoreFlag) {
+		closeStore, err := flatshadow.CloseStore(app)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = closeStore() }()
+	}
 	if err := warmWasmCache(app, home); err != nil {
 		return err
 	}
@@ -380,6 +451,21 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 	} else {
 		logger.Info("starting node with ABCI Tendermint in-process")
 
+		if ctx.Viper.GetBool(flatshadow.Flag) {
+			shadow, err := flatshadow.Start(app, db, filepath.Join(home, "data"), logger)
+			if err != nil {
+				return err
+			}
+			defer func() {
+				if shadow == nil {
+					return
+				}
+				if err := shadow.Stop(); err != nil {
+					logger.Error("failed to close the flat copy", "error", err.Error())
+				}
+			}()
+		}
+
 		tmNode, err = node.NewNode(
 			cfg,
 			pvm.LoadOrGenFilePV(cfg.PrivValidatorKeyFile(), cfg.PrivValidatorStateFile()),
@@ -398,6 +484,9 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 			logger.Error("failed init node", "error", err.Error())
 			return err
 		}
+
+		startHeight := tmNode.BlockStore().Height()
+		defer func() { committedBlock = tmNode.BlockStore().Height() > startHeight }()
 
 		if err := tmNode.Start(); err != nil {
 			logger.Error("failed start tendermint server", "error", err.Error())
