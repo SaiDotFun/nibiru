@@ -709,6 +709,52 @@ fn a_called_contract_does_not_inherit_the_signer() {
     assert_eq!(signers("b effect"), [unsigned]);
 }
 
+#[test]
+fn code_of_up_to_3_mib_is_stored() {
+    let (host, _dir) = new_host("");
+    let block = BlockCtx {
+        chain_id: "test".into(),
+        height: 1,
+        time_unix_nanos: 1,
+        ..Default::default()
+    };
+    let echo = include_str!("../testdata/echo.wat");
+    let echo = wat::parse_str(echo).unwrap();
+    // The bytes that a custom section adds: its ID, its length in four bytes,
+    // an empty name and the padding.
+    let padded = |size: usize| {
+        let rest = size - echo.len() - 5;
+        let length = [0, 7, 14, 21].map(|shift| {
+            let more = if shift < 21 { 0x80 } else { 0 };
+            (rest >> shift) as u8 & 0x7f | more
+        });
+        [&echo[..], &[0], &length, &vec![0; rest]].concat()
+    };
+    let mut store = MemStore::default();
+    store
+        .set(&crate::keys::params(), &open_params().encode_to_vec())
+        .unwrap();
+    let mut upload = |size: usize| {
+        let sender = encode_address(&[1; 20]);
+        let code = MsgStoreCode {
+            sender: sender.clone(),
+            wasm_byte_code: padded(size),
+            instantiate_permission: None,
+        };
+        assert_eq!(code.wasm_byte_code.len(), size);
+        let msg = AnyMsg {
+            type_url: "/cosmwasm.wasm.v1.MsgStoreCode".into(),
+            value: code.encode_to_vec(),
+        };
+        let gas = &mut TxGas::finite(u64::MAX);
+        Module::execute(&host, &block, &mut store, gas, &sender, &msg)
+    };
+    upload(800 * 1024 + 1).unwrap();
+    upload(3 * 1024 * 1024).unwrap();
+    let error = upload(3 * 1024 * 1024 + 1).unwrap_err().to_string();
+    assert!(error.contains("longer than 3145728 bytes"), "{error}");
+}
+
 /// A contract that aborts fails in the ordinary way, and so does one whose
 /// call panics in the host. A code file that is missing or damaged is a fault
 /// of this node, also when another contract made the call.
