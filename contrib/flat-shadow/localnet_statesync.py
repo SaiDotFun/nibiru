@@ -9,7 +9,9 @@ A failed check is recorded and the run goes on; the exit code is nonzero if any
 failed.
 
 --records N adds N EVM storage records to genesis, for a snapshot of many chunks.
-1.6 million give about 11 chunks. The last restore is measured and printed.
+1.6 million give about 11 chunks. --base HOME starts node A from a copy of a stopped
+localnet.sh home on IAVL instead, with its unmodified app.toml and config.toml in
+HOME/config-stock. The last restore is measured and printed.
 
 A listens on 127.0.0.30 and B on 127.0.0.31, which needs Linux.
 
@@ -144,7 +146,7 @@ def join(nodes, home, trusted):
     """Write an empty home that state syncs from node a and trusts one header."""
     a, b = nodes[0], Localnet(nodes[0].nibid, home, B_HOST)
     nodes.append(b)
-    b.flags = ["--json-rpc.enable", "--log_level", "info"]
+    b.flags = ["--json-rpc.enable", "--grpc.enable", "--log_level", "info"]
     # A validator key of its own: with A's key both nodes would sign.
     run(b.nibid, "init", "b", "--chain-id", CHAIN_ID, "--home", home)
     # B never runs genesis, so it does not need the added records.
@@ -225,8 +227,8 @@ def interrupted(nodes, out, trusted, chunks):
     return b or join(nodes, f"{out}/b{homes + 1}", trusted)
 
 
-def milestone(nodes, flat_import, out, records):
-    a = nodes[0]
+def milestone(nodes, flat_import, out, records, base_home):
+    a, large = nodes[0], bool(records or base_home)
     localnet_sh = f"{REPO}/x/cli/localnet.sh"
     with open(localnet_sh) as f:
         mnemonic = re.search(r'^MNEMONIC="(.*)"', f.read(), re.M)[1]
@@ -234,8 +236,16 @@ def milestone(nodes, flat_import, out, records):
     eth_addr = run("cast", "wallet", "address", "--private-key", key)
 
     print("== IAVL")
-    setup(a, localnet_sh)
-    fill(a, records)
+    if base_home:
+        run("cp", "-a", base_home, a.home, timeout=600)
+        shutil.copy(f"{a.home}/config/genesis.json", small_genesis(a))
+        for name in ("config", "app"):
+            # edit() expects the listeners that localnet.sh writes.
+            shutil.copy(f"{a.home}/config-stock/{name}.toml", f"{a.home}/config")
+            edit(f"{a.home}/config/{name}.toml", a.host, {})
+    else:
+        setup(a, localnet_sh)
+        fill(a, records)
     a.start_node(env={"GOGC": "50"} if records else None)  # Genesis needs the most memory.
     a.wait(2, limit=900)
     addr = run(a.nibid, "keys", "show", "validator", "-a", "--home", a.home)
@@ -291,7 +301,7 @@ def milestone(nodes, flat_import, out, records):
     print(f"== Flat, H = {H}")
     # Keep every snapshot, so that none goes away while B fetches it. A large one
     # takes many blocks to write, and A should not write while B is measured.
-    interval = 40 if records else 5
+    interval = 40 if large else 5
     a.flags = ["--state-sync.snapshot-interval", str(interval),
                "--state-sync.snapshot-keep-recent", "0", "--log_level", "info"]
     a.start_flat()
@@ -308,7 +318,7 @@ def milestone(nodes, flat_import, out, records):
 
     def chunks():
         return len(glob.glob(f"{a.home}/data/snapshots/{taken[-1]}/4/*"))
-    check(chunks() >= (10 if records else 1), f"snapshot {taken[-1]} has {chunks()} chunks")
+    check(chunks() >= (10 if large else 1), f"snapshot {taken[-1]} has {chunks()} chunks")
 
     print("== Join")
     b = interrupted(nodes, out, H + 1, chunks)
@@ -339,12 +349,15 @@ def main():
     ap.add_argument("--flat-import", required=True)
     ap.add_argument("--home", required=True, help="new directory for the nodes")
     ap.add_argument("--records", type=int, default=0, help="EVM storage records to add")
+    ap.add_argument("--base", help="stopped localnet.sh home on IAVL, which is copied")
     args = ap.parse_args()
+    if args.base and args.records:
+        ap.error("--base and --records cannot be used together")
     out = os.path.abspath(args.home)
     os.makedirs(out)
     nodes = [Localnet(os.path.abspath(args.nibid), f"{out}/a", A_HOST)]
     try:
-        attempt(milestone, nodes, os.path.abspath(args.flat_import), out, args.records)
+        attempt(milestone, nodes, os.path.abspath(args.flat_import), out, args.records, args.base and os.path.abspath(args.base))
     finally:
         for net in nodes:
             if net.node is not None and net.node.poll() is None:
