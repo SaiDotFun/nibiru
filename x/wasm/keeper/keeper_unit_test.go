@@ -15,7 +15,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
-	cmtrand "github.com/NibiruChain/nibiru/v2/bft/libs/rand"
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 
 	wasmvm "github.com/NibiruChain/nibiru/v2/lib/wasmvm"
@@ -30,8 +29,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/address"
 	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/vesting"
-	vestingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/vesting/types"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	distributiontypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/types"
 
@@ -603,31 +600,6 @@ func TestInstantiateWithAccounts(t *testing.T) {
 			deposit:    sdk.NewCoins(sdk.NewCoin("denom", sdk.NewInt(1_000))),
 			expBalance: sdk.NewCoins(sdk.NewCoin("denom", sdk.NewInt(1_000))),
 		},
-		"prunable DelayedVestingAccount gets overwritten": {
-			account: vestingtypes.NewDelayedVestingAccount(
-				authtypes.NewBaseAccount(contractAddr, nil, 0, 0),
-				sdk.NewCoins(sdk.NewCoin("denom", sdk.NewInt(1_000))), time.Now().Add(30*time.Hour).Unix()),
-			initBalance: sdk.NewCoin("denom", sdk.NewInt(1_000)),
-			deposit:     sdk.NewCoins(sdk.NewCoin("denom", sdk.NewInt(1))),
-			expAccount:  authtypes.NewBaseAccount(contractAddr, nil, lastAccountNumber+2, 0), // +1 for next seq, +1 for spec.account created
-			expBalance:  sdk.NewCoins(sdk.NewCoin("denom", sdk.NewInt(1))),
-		},
-		"prunable ContinuousVestingAccount gets overwritten": {
-			account: vestingtypes.NewContinuousVestingAccount(
-				authtypes.NewBaseAccount(contractAddr, nil, 0, 0),
-				sdk.NewCoins(sdk.NewCoin("denom", sdk.NewInt(1_000))), time.Now().Add(time.Hour).Unix(), time.Now().Add(2*time.Hour).Unix()),
-			initBalance: sdk.NewCoin("denom", sdk.NewInt(1_000)),
-			deposit:     sdk.NewCoins(sdk.NewCoin("denom", sdk.NewInt(1))),
-			expAccount:  authtypes.NewBaseAccount(contractAddr, nil, lastAccountNumber+2, 0), // +1 for next seq, +1 for spec.account created
-			expBalance:  sdk.NewCoins(sdk.NewCoin("denom", sdk.NewInt(1))),
-		},
-		"prunable account without balance gets overwritten": {
-			account: vestingtypes.NewContinuousVestingAccount(
-				authtypes.NewBaseAccount(contractAddr, nil, 0, 0),
-				sdk.NewCoins(sdk.NewCoin("denom", sdk.NewInt(0))), time.Now().Add(time.Hour).Unix(), time.Now().Add(2*time.Hour).Unix()),
-			expAccount: authtypes.NewBaseAccount(contractAddr, nil, lastAccountNumber+2, 0), // +1 for next seq, +1 for spec.account created
-			expBalance: sdk.NewCoins(),
-		},
 		"unknown account type is rejected with error": {
 			account: authtypes.NewModuleAccount(
 				authtypes.NewBaseAccount(contractAddr, nil, 0, 0),
@@ -637,24 +609,14 @@ func TestInstantiateWithAccounts(t *testing.T) {
 			expErr:      types.ErrAccountExists,
 		},
 		"with option used to set non default type to accept list": {
-			option: WithAcceptedAccountTypesOnContractInstantiation(&vestingtypes.DelayedVestingAccount{}),
-			account: vestingtypes.NewDelayedVestingAccount(
-				authtypes.NewBaseAccount(contractAddr, nil, 0, 0),
-				sdk.NewCoins(sdk.NewCoin("denom", sdk.NewInt(1_000))), time.Now().Add(30*time.Hour).Unix()),
+			option: WithAcceptedAccountTypesOnContractInstantiation(&authtypes.ModuleAccount{}),
+			account: authtypes.NewModuleAccount(
+				authtypes.NewBaseAccount(contractAddr, nil, 0, 0), "testing"),
 			initBalance: sdk.NewCoin("denom", sdk.NewInt(1_000)),
 			deposit:     sdk.NewCoins(sdk.NewCoin("denom", sdk.NewInt(1))),
-			expAccount: vestingtypes.NewDelayedVestingAccount(authtypes.NewBaseAccount(contractAddr, nil, lastAccountNumber+1, 0),
-				sdk.NewCoins(sdk.NewCoin("denom", sdk.NewInt(1_000))), time.Now().Add(30*time.Hour).Unix()),
+			expAccount: authtypes.NewModuleAccount(
+				authtypes.NewBaseAccount(contractAddr, nil, lastAccountNumber+1, 0), "testing"),
 			expBalance: sdk.NewCoins(sdk.NewCoin("denom", sdk.NewInt(1_001))),
-		},
-		"pruning account fails": {
-			option: WithAccountPruner(wasmtesting.AccountPrunerMock{CleanupExistingAccountFn: func(ctx sdk.Context, existingAccount authtypes.AccountI) (handled bool, err error) {
-				return false, types.ErrUnsupportedForContract.Wrap("testing")
-			}}),
-			account: vestingtypes.NewDelayedVestingAccount(
-				authtypes.NewBaseAccount(contractAddr, nil, 0, 0),
-				sdk.NewCoins(sdk.NewCoin("denom", sdk.NewInt(1_000))), time.Now().Add(30*time.Hour).Unix()),
-			expErr: types.ErrUnsupportedForContract,
 		},
 	}
 	for name, spec := range specs {
@@ -672,7 +634,6 @@ func TestInstantiateWithAccounts(t *testing.T) {
 			defer func() {
 				if spec.option != nil { // reset
 					WithAcceptedAccountTypesOnContractInstantiation(&authtypes.BaseAccount{}).apply(keepers.WasmKeeper)
-					WithAccountPruner(NewVestingCoinBurner(keepers.BankKeeper)).apply(keepers.WasmKeeper)
 				}
 			}()
 			// when
@@ -2204,74 +2165,6 @@ func TestAppendToContractHistory(t *testing.T) {
 				assert.Equal(t, orderedEntries[j], gotHistory, "%d: %X", j, addr)
 				assert.Equal(t, orderedEntries[j][len(orderedEntries[j])-1], k.getLastContractHistoryEntry(ctx, addr))
 			}
-		})
-	}
-}
-
-func TestCoinBurnerPruneBalances(t *testing.T) {
-	parentCtx, keepers := CreateTestInput(t, false, AvailableCapabilities)
-	amts := sdk.NewCoins(sdk.NewInt64Coin("denom", 100))
-	senderAddr := keepers.Faucet.NewFundedRandomAccount(parentCtx, amts...)
-
-	// create vesting account
-	var vestingAddr sdk.AccAddress = cmtrand.Bytes(types.ContractAddrLen)
-	msgCreateVestingAccount := vestingtypes.NewMsgCreateVestingAccount(senderAddr, vestingAddr, amts, time.Now().Add(time.Minute).Unix(), false)
-	_, err := vesting.NewMsgServerImpl(keepers.AccountKeeper, keepers.BankKeeper).CreateVestingAccount(sdk.WrapSDKContext(parentCtx), msgCreateVestingAccount)
-	require.NoError(t, err)
-	myVestingAccount := keepers.AccountKeeper.GetAccount(parentCtx, vestingAddr)
-	require.NotNil(t, myVestingAccount)
-
-	specs := map[string]struct {
-		setupAcc    func(t *testing.T, ctx sdk.Context) authtypes.AccountI
-		expBalances sdk.Coins
-		expHandled  bool
-		expErr      *sdkioerrors.Error
-	}{
-		"vesting account - all removed": {
-			setupAcc: func(t *testing.T, ctx sdk.Context) authtypes.AccountI {
-				t.Helper()
-				return myVestingAccount
-			},
-			expBalances: sdk.NewCoins(),
-			expHandled:  true,
-		},
-		"vesting account with other tokens - only original denoms removed": {
-			setupAcc: func(t *testing.T, ctx sdk.Context) authtypes.AccountI {
-				t.Helper()
-				keepers.Faucet.Fund(ctx, vestingAddr, sdk.NewCoin("other", sdk.NewInt(2)))
-				return myVestingAccount
-			},
-			expBalances: sdk.NewCoins(sdk.NewCoin("other", sdk.NewInt(2))),
-			expHandled:  true,
-		},
-		"non vesting account - not handled": {
-			setupAcc: func(t *testing.T, ctx sdk.Context) authtypes.AccountI {
-				t.Helper()
-				return &authtypes.BaseAccount{Address: myVestingAccount.GetAddress().String()}
-			},
-			expBalances: sdk.NewCoins(sdk.NewCoin("denom", sdk.NewInt(100))),
-			expHandled:  false,
-		},
-	}
-	for name, spec := range specs {
-		t.Run(name, func(t *testing.T) {
-			ctx, _ := parentCtx.CacheContext()
-			existingAccount := spec.setupAcc(t, ctx)
-			// overwrite account in store as in keeper before calling prune
-			keepers.AccountKeeper.SetAccount(ctx, keepers.AccountKeeper.NewAccountWithAddress(ctx, vestingAddr))
-
-			// when
-			noGasCtx := ctx.WithGasMeter(sdk.NewGasMeter(0)) // should not use callers gas
-			gotHandled, gotErr := NewVestingCoinBurner(keepers.BankKeeper).CleanupExistingAccount(noGasCtx, existingAccount)
-			// then
-			if spec.expErr != nil {
-				require.ErrorIs(t, gotErr, spec.expErr)
-				return
-			}
-			require.NoError(t, gotErr)
-			assert.Equal(t, spec.expBalances, keepers.BankKeeper.GetAllBalances(ctx, vestingAddr))
-			assert.Equal(t, spec.expHandled, gotHandled)
-			// and no out of gas panic
 		})
 	}
 }

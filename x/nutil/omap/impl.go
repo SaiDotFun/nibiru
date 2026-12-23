@@ -4,8 +4,6 @@ import (
 	"math/big"
 
 	gethcommon "github.com/ethereum/go-ethereum/common"
-
-	"github.com/NibiruChain/nibiru/v2/x/oracle/types"
 )
 
 func stringIsLess(a, b string) bool {
@@ -29,27 +27,6 @@ var _ Sorter[string] = (*stringSorter)(nil)
 
 func (sorter stringSorter) Less(a, b string) bool {
 	return stringIsLess(a, b)
-}
-
-// ---------------------------------------------------------------------------
-// SortedMap[types.Pair, V]
-// ---------------------------------------------------------------------------
-
-func SortedMap_Pair[V any](
-	data map[types.Pair]V,
-) SortedMap[types.Pair, V] {
-	omap := SortedMap[types.Pair, V]{}
-	return *omap.BuildFrom(data, pairSorter{})
-}
-
-// pairSorter is a Sorter implementation for keys of type types.Pair. It uses
-// the built-in string comparison to determine order.
-type pairSorter struct{}
-
-var _ Sorter[types.Pair] = (*pairSorter)(nil)
-
-func (sorter pairSorter) Less(a, b types.Pair) bool {
-	return stringIsLess(a.String(), b.String())
 }
 
 // ---------------------------------------------------------------------------

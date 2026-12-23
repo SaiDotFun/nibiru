@@ -29,7 +29,7 @@ func TestInertStoreRetirement(t *testing.T) {
 	open := func(load bool) *app.NibiruApp { return app.NewNibiruApp(log.NewNopLogger(), db, nil, load, opts) }
 	plan := upgrades.InertStoreRetirement{}.Upgrade("test-retire")
 	names := plan.StoreUpgrades.Deleted
-	require.ElementsMatch(t, []string{"authz", "devgas", "feeibc"}, names)
+	require.ElementsMatch(t, []string{"authz", "devgas", "feeibc", "feegrant", "crisis", "oracle"}, names)
 	previous := app.Upgrades
 	defer func() { app.Upgrades = previous }()
 	// Copying this plan's keys into an unrelated upgrade must not authorize detachment.
@@ -46,7 +46,7 @@ func TestInertStoreRetirement(t *testing.T) {
 	}
 	require.NoError(t, before.LoadLatestVersion())
 	key := []byte{1}
-	for _, name := range []string{"authz", "devgas", "bank"} {
+	for _, name := range []string{"authz", "devgas", "feegrant", "crisis", "oracle", "bank"} {
 		ms.GetStoreByName(name).(storetypes.KVStore).Set(key, []byte("fixture"))
 	}
 	first := ms.Commit()
@@ -154,7 +154,7 @@ func TestStoreRetirementRejectsUnexpectedLayout(t *testing.T) {
 }
 
 // The IBC retirement also deletes feeibc. If it ran first, this retirement
-// must still detach authz and devgas.
+// must still detach the other retired stores.
 func TestInertStoreRetirementAfterFeeIBCRetired(t *testing.T) {
 	plan := upgrades.InertStoreRetirement{}.Upgrade("test-retire")
 	previous := app.Upgrades
@@ -166,8 +166,10 @@ func TestInertStoreRetirementAfterFeeIBCRetired(t *testing.T) {
 	open := func(load bool) *app.NibiruApp { return app.NewNibiruApp(log.NewNopLogger(), db, nil, load, opts) }
 	before := open(false)
 	ms := before.CommitMultiStore().(*rootmulti.Store)
-	for _, name := range []string{"authz", "devgas"} {
-		ms.MountStoreWithDB(storetypes.NewKVStoreKey(name), storetypes.StoreTypeIAVL, nil)
+	for _, name := range plan.StoreUpgrades.Deleted {
+		if name != "feeibc" {
+			ms.MountStoreWithDB(storetypes.NewKVStoreKey(name), storetypes.StoreTypeIAVL, nil)
+		}
 	}
 	require.NoError(t, before.LoadLatestVersion())
 	ms.GetStoreByName("authz").(storetypes.KVStore).Set([]byte{1}, []byte("grant"))
@@ -201,7 +203,7 @@ func TestStoreRetirementWithAnotherDeletingUpgrade(t *testing.T) {
 		run     upgrades.Upgrade
 		present []string
 	}{
-		{"inert after the other", inert, []string{"authz", "devgas"}},
+		{"inert after the other", inert, []string{"authz", "devgas", "feegrant", "crisis", "oracle"}},
 		{"other after the inert", other, []string{"legacyx"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

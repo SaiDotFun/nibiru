@@ -79,7 +79,6 @@ Production-grade modules imported from the Cosmos-SDK:
 |  [crypto][cosmos-x-crypto]  |  ✔️ |
 |  [distribution][cosmos-x-distribution]  |  ✔️ | Fee distribution, and staking token provision distribution. |
 |  [evidence][cosmos-x-evidence]  |  ✔️ | Evidence handling for double signing, misbehaviour, etc. |
-|  [feegrant][cosmos-x-feegrant]  |  ✔️ |
 |  [genutil][cosmos-x-genutil]  |  ✔️ |
 |  [gov][cosmos-x-gov]  |  ✔️ | On-chain proposals and voting. |
 |  [mint][cosmos-x-mint]  |  ✔️ | Creation of tokens native to the chain. |
@@ -88,7 +87,6 @@ Production-grade modules imported from the Cosmos-SDK:
 |  [staking][cosmos-x-staking]  |  ✔️ | Proof-of-Stake layer for public blockchains. |
 |  [tx][cosmos-x-tx]  |  ✔️ |
 |  [upgrade][cosmos-x-upgrade]  |  ✔️ | Software upgrades handling and coordination. |
-|  [vesting][cosmos-x-vesting]  |  ✔️ |
 
 [cosmos-x-auth]: ./cosmos-sdk/auth
 [cosmos-x-authz]: ./cosmos-sdk/authz
@@ -99,7 +97,6 @@ Production-grade modules imported from the Cosmos-SDK:
 [cosmos-x-crypto]: https://github.com/cosmos/cosmos-sdk/tree/v0.47.5/x/crypto
 [cosmos-x-distribution]: ./cosmos-sdk/distribution
 [cosmos-x-evidence]: ./cosmos-sdk/evidence
-[cosmos-x-feegrant]: ./cosmos-sdk/feegrant
 [cosmos-x-genutil]: https://github.com/cosmos/cosmos-sdk/tree/v0.47.5/x/genutil
 [cosmos-x-gov]: ./cosmos-sdk/gov
 [cosmos-x-mint]: https://github.com/cosmos/cosmos-sdk/tree/v0.47.5/x/mint
@@ -108,7 +105,6 @@ Production-grade modules imported from the Cosmos-SDK:
 [cosmos-x-staking]: ./cosmos-sdk/staking
 [cosmos-x-tx]: https://github.com/cosmos/cosmos-sdk/tree/v0.47.5/x/tx
 [cosmos-x-upgrade]: ./cosmos-sdk/upgrade
-[cosmos-x-vesting]: https://github.com/cosmos/cosmos-sdk/tree/v0.47.5/x/vesting
 
 ## Inter-Blockchain Communication (IBC)
 
