@@ -1,6 +1,8 @@
-//! Compares every exported block with the same block read over a node's RPC:
+//! Compares exported blocks with the same blocks read over a node's RPC:
 //!
-//! export_check NODE_URL EXPORTER [ARG...]
+//! export_check NODE_URL FROM TO EXPORTER [ARG...]
+//!
+//! Heights outside the export are left out.
 
 use nibiru_search_backfill::Export;
 use nibiru_search_feed::{Options, RpcSource, MAX_RUN};
@@ -9,14 +11,20 @@ use std::time::Duration;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [url, exporter, rest @ ..] = &args[..] else {
-        return Err("usage: export_check NODE_URL EXPORTER [ARG...]".into());
+    let [url, from, to, exporter, rest @ ..] = &args[..] else {
+        return Err(
+            "usage: export_check NODE_URL FROM TO EXPORTER [ARG...]".into()
+        );
     };
     let mut command = std::process::Command::new(exporter);
     command.args(rest);
     let mut export = Export::spawn(command)?;
     let mut node = RpcSource::connect(url, Options::default())?;
-    let (first, last) = (export.base(), export.latest()?);
+    let first = export.base().max(from.parse()?);
+    let last = export.latest()?.min(to.parse()?);
+    if first > last {
+        return Err("the export has none of these heights".into());
+    }
     // The node's RPC serves a height only when the next one exists. A node that
     // was just restarted may still be at the last height of the copy.
     let ready = node.wait(last, Duration::from_secs(60))?;
