@@ -19,8 +19,8 @@ var sharedDeps = sync.OnceValue(func() TestDeps {
 // SharedTestDeps is NewTestDeps on the shared chain. Each call has a new
 // sender, a default EVM genesis and its own branch of the genesis state.
 //
-// Use NewTestDeps in a test that commits a block, begins one, or changes the
-// app outside its stores: ApplyUpgrade, SetUpgradeHandler, BindWasm and
+// Use NewTestDeps in a test that commits a block (DeployAndExecuteERC20Transfer
+// does), begins one, or changes the app outside its stores: ApplyUpgrade, SetUpgradeHandler, BindWasm and
 // ConfigureEthCallQueries do. A chain without x-consensus also needs its own
 // app, because the consensus keeper remembers the contract address in memory.
 func SharedTestDeps() TestDeps {
