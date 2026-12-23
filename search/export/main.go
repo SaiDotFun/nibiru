@@ -7,7 +7,8 @@
 // It writes frames to stdout: a type byte, a big-endian uint32 length and the
 // payload.
 //
-//	'L'  the highest committed height as a big-endian uint64, once, at the start
+//	'L'  the lowest stored height and the highest committed one, each as a
+//	     big-endian uint64, once, at the start
 //	'B'  one block in the encoding of search/crates/codec
 //	'.'  the end of a request
 //	'E'  the end of a request that failed, with the reason as text

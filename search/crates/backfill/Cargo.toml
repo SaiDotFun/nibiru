@@ -9,5 +9,6 @@ nibiru-search-types.workspace = true
 nibiru-search-codec = { path = "../codec" }
 
 [dev-dependencies]
+nibiru-search-feed = { path = "../feed" }
 nibiru-search-store = { path = "../store" }
 tempfile = "3"
