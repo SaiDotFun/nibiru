@@ -50,7 +50,7 @@ func openTree(src Source, store string, version int64, want []byte) (*tree, erro
 		return nil, fmt.Errorf("store %q: read root: %w", store, err)
 	}
 	if root == nil {
-		return nil, fmt.Errorf("store %q: the source has no IAVL root at height %d", store, version)
+		return nil, fmt.Errorf("%w: store %q has no IAVL root at height %d", ErrIncomplete, store, version)
 	}
 	got := root
 	if len(root) == 0 {
@@ -73,8 +73,8 @@ func (t *tree) node(hash []byte) (iavlnode.Node, error) {
 		return iavlnode.Node{}, fmt.Errorf("store %q: read node %X: %w", t.store, hash, err)
 	}
 	if raw == nil {
-		return iavlnode.Node{}, fmt.Errorf("store %q: node %X is missing; was height %d pruned?",
-			t.store, hash, t.version)
+		return iavlnode.Node{}, fmt.Errorf("%w: store %q at height %d has no node %X",
+			ErrIncomplete, t.store, t.version, hash)
 	}
 	n, err := iavlnode.Decode(raw, hash)
 	if err != nil {
