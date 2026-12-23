@@ -34,4 +34,3 @@ func NewQuerySpendableBalancesRequest(addr sdk.AccAddress, req *query.PageReques
 func NewQuerySpendableBalanceByDenomRequest(addr sdk.AccAddress, denom string) *QuerySpendableBalanceByDenomRequest {
 	return &QuerySpendableBalanceByDenomRequest{Address: addr.String(), Denom: denom}
 }
-
