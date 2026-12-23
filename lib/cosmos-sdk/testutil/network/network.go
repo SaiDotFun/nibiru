@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	dbm "github.com/cometbft/cometbft-db"
+	dbm "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
 	"github.com/spf13/cobra"
 	"google.golang.org/grpc"
 
@@ -23,7 +23,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/node"
 	cmtrpcclient "github.com/NibiruChain/nibiru/v2/bft/rpc/client"
 
-	sdkmath "cosmossdk.io/math"
+	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
 
 	tmlog "github.com/NibiruChain/nibiru/v2/bft/libs/log"
 

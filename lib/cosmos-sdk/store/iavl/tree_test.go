@@ -3,8 +3,8 @@ package iavl
 import (
 	"testing"
 
-	dbm "github.com/cometbft/cometbft-db"
-	"github.com/cosmos/iavl"
+	dbm "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/iavl"
 	"github.com/stretchr/testify/require"
 )
 

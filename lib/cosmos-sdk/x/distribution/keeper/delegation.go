@@ -3,7 +3,7 @@ package keeper
 import (
 	"fmt"
 
-	sdkmath "cosmossdk.io/math"
+	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
 
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/types"

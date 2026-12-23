@@ -4,7 +4,7 @@ import (
 	"fmt"
 	time "time"
 
-	sdkmath "cosmossdk.io/math"
+	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
 )
 
 // Default parameter values

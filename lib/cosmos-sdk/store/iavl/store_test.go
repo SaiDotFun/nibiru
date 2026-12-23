@@ -7,8 +7,8 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/cachekv"
 
-	dbm "github.com/cometbft/cometbft-db"
-	"github.com/cosmos/iavl"
+	dbm "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/iavl"
 	"github.com/stretchr/testify/require"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"

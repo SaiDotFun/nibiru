@@ -6,7 +6,7 @@ import (
 
 	"github.com/cosmos/gogoproto/proto"
 
-	sdkmath "cosmossdk.io/math"
+	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
 
 	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"

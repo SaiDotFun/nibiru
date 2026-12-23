@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"reflect"
 
-	sdkmath "cosmossdk.io/math"
+	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
 	"github.com/btcsuite/btcd/btcec/v2"
 	rosettatypes "github.com/coinbase/rosetta-sdk-go/types"
 

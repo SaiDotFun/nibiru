@@ -1,7 +1,7 @@
 package ante
 
 import (
-	sdkioerrors "cosmossdk.io/errors"
+	sdkioerrors "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/errors"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"

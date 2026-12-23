@@ -4,7 +4,7 @@ package eip712
 import (
 	"fmt"
 
-	sdkioerrors "cosmossdk.io/errors"
+	sdkioerrors "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/errors"
 
 	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
 

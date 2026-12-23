@@ -15,7 +15,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	dbm "github.com/cometbft/cometbft-db"
+	dbm "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
 )
 
 func bz(s string) []byte { return []byte(s) }

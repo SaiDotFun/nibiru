@@ -8,7 +8,7 @@ import (
 	pkgerrors "github.com/pkg/errors"
 	"gopkg.in/yaml.v2"
 
-	sdkioerrors "cosmossdk.io/errors"
+	sdkioerrors "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/errors"
 
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 )

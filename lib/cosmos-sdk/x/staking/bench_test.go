@@ -3,7 +3,7 @@ package staking_test
 import (
 	"testing"
 
-	sdkmath "cosmossdk.io/math"
+	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/ed25519"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"

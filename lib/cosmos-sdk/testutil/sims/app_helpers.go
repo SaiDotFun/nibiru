@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	dbm "github.com/cometbft/cometbft-db"
+	dbm "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	tmjson "github.com/NibiruChain/nibiru/v2/bft/libs/json"
@@ -14,7 +14,7 @@ import (
 	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 
 	"cosmossdk.io/depinject"
-	sdkmath "cosmossdk.io/math"
+	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"

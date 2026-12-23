@@ -5,7 +5,7 @@ package evmante
 // evmante_zero_gas.go: Ante step for detecting zero-gas EVM transactions.
 
 import (
-	sdkioerrors "cosmossdk.io/errors"
+	sdkioerrors "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/errors"
 
 	"github.com/NibiruChain/nibiru/v2/evm"
 	evmstate "github.com/NibiruChain/nibiru/v2/evm/evmstate"

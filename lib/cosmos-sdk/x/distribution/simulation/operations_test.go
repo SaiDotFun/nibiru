@@ -4,7 +4,7 @@ import (
 	"math/rand"
 	"testing"
 
-	sdkmath "cosmossdk.io/math"
+	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
 	"github.com/stretchr/testify/suite"
 
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"

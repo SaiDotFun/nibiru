@@ -12,7 +12,7 @@ import (
 
 	gethcommon "github.com/ethereum/go-ethereum/common"
 
-	db "github.com/cometbft/cometbft-db"
+	db "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
 
 	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/version"

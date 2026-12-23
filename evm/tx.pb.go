@@ -5,13 +5,13 @@ package evm
 
 import (
 	context "context"
-	cosmossdk_io_math "cosmossdk.io/math"
 	encoding_binary "encoding/binary"
 	fmt "fmt"
 	github_com_NibiruChain_nibiru_v2_eth "github.com/NibiruChain/nibiru/v2/eth"
 	types "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
 	types1 "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/msgservice"
+	cosmossdk_io_math "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
 	_ "github.com/cosmos/cosmos-proto"
 	_ "github.com/cosmos/gogoproto/gogoproto"
 	grpc1 "github.com/cosmos/gogoproto/grpc"

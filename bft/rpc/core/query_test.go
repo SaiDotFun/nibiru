@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	dbm "github.com/cometbft/cometbft-db"
+	dbm "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
 	"github.com/stretchr/testify/require"
 
 	cmtquery "github.com/NibiruChain/nibiru/v2/bft/libs/pubsub/query"

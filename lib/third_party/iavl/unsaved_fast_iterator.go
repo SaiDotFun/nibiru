@@ -5,9 +5,9 @@ import (
 	"errors"
 	"sort"
 
-	dbm "github.com/cometbft/cometbft-db"
-	"github.com/cosmos/iavl/fastnode"
-	ibytes "github.com/cosmos/iavl/internal/bytes"
+	dbm "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/iavl/fastnode"
+	ibytes "github.com/NibiruChain/nibiru/v2/lib/third_party/iavl/internal/bytes"
 )
 
 var (

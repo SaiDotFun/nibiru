@@ -1,7 +1,7 @@
 package mint
 
 import (
-	sdkmath "cosmossdk.io/math"
+	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
 )
 
 // CalculateEpochMintProvision returns mint provision per epoch

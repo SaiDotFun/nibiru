@@ -7,7 +7,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/cosmos/go-bip39"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/go-bip39"
 	"github.com/stretchr/testify/require"
 
 	"github.com/NibiruChain/nibiru/v2/bft/crypto"

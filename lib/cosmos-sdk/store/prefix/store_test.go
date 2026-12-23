@@ -6,10 +6,10 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/cachekv"
 
-	dbm "github.com/cometbft/cometbft-db"
+	dbm "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
 	"github.com/stretchr/testify/require"
 
-	tiavl "github.com/cosmos/iavl"
+	tiavl "github.com/NibiruChain/nibiru/v2/lib/third_party/iavl"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/dbadapter"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/gaskv"

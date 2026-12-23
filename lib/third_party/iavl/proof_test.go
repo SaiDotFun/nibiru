@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	iavlrand "github.com/cosmos/iavl/internal/rand"
+	iavlrand "github.com/NibiruChain/nibiru/v2/lib/third_party/iavl/internal/rand"
 )
 
 func TestTreeGetProof(t *testing.T) {

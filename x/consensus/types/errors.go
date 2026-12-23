@@ -1,7 +1,7 @@
 package types
 
 import (
-	sdkioerrors "cosmossdk.io/errors"
+	sdkioerrors "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/errors"
 )
 
 // ErrUpdateParamsDisabled rejects MsgUpdateParams. The x-consensus contract is

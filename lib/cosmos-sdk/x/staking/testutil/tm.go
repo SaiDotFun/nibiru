@@ -1,7 +1,7 @@
 package testutil
 
 import (
-	sdkmath "cosmossdk.io/math"
+	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
 
 	tmcrypto "github.com/NibiruChain/nibiru/v2/bft/crypto"
 	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"

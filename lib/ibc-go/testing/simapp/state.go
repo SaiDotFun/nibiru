@@ -8,7 +8,7 @@ import (
 	"os"
 	"time"
 
-	sdkmath "cosmossdk.io/math"
+	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
 
 	tmjson "github.com/NibiruChain/nibiru/v2/bft/libs/json"
 	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"

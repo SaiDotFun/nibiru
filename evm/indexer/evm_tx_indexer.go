@@ -4,8 +4,8 @@ package indexer
 import (
 	"fmt"
 
-	sdkioerrors "cosmossdk.io/errors"
-	dbm "github.com/cometbft/cometbft-db"
+	dbm "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
+	sdkioerrors "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/errors"
 	"github.com/ethereum/go-ethereum/common"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"

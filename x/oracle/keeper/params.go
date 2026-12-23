@@ -3,7 +3,7 @@ package keeper
 import (
 	"github.com/NibiruChain/nibiru/v2/x/oracle/types"
 
-	sdkmath "cosmossdk.io/math"
+	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
 
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 )

@@ -48,9 +48,9 @@ func trimInternal(st errors.StackTrace) errors.StackTrace {
 	// manual error creation, or runtime for caught panics
 	for matchesFunc(st[0],
 		// where we create errors
-		"cosmossdk.io/errors.Wrap",
-		"cosmossdk.io/errors.Wrapf",
-		"cosmossdk.io/errors.WithType",
+		"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/errors.Wrap",
+		"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/errors.Wrapf",
+		"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/errors.WithType",
 		// runtime is added on panics
 		"runtime.",
 		// _test is defined in coverage tests, causing failure

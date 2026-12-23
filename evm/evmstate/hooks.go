@@ -4,7 +4,7 @@ package evmstate
 import (
 	"fmt"
 
-	sdkmath "cosmossdk.io/math"
+	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
 
 	gethcoretypes "github.com/ethereum/go-ethereum/core/types"
 

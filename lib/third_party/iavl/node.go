@@ -11,9 +11,9 @@ import (
 	"io"
 	"math"
 
-	"github.com/cosmos/iavl/cache"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/iavl/cache"
 
-	"github.com/cosmos/iavl/internal/encoding"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/iavl/internal/encoding"
 )
 
 // Node represents a node in a Tree.

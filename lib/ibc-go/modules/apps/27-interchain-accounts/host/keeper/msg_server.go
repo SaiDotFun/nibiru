@@ -3,7 +3,7 @@ package keeper
 import (
 	"context"
 
-	sdkioerrors "cosmossdk.io/errors"
+	sdkioerrors "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/errors"
 
 	_ "cosmossdk.io/api/cosmos/bank/v1beta1"    // workaround to successfully retrieve bank module safe queries
 	_ "cosmossdk.io/api/cosmos/staking/v1beta1" // workaround to successfully retrieve staking module safe queries

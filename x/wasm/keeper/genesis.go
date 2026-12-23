@@ -3,7 +3,7 @@ package keeper
 import (
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 
-	sdkioerrors "cosmossdk.io/errors"
+	sdkioerrors "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/errors"
 
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 

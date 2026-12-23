@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	gateway "github.com/cosmos/gogogateway"
+	gateway "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogogateway"
 	"github.com/gorilla/handlers"
 	"github.com/gorilla/mux"
 	"github.com/grpc-ecosystem/grpc-gateway/runtime"

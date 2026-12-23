@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/99designs/keyring"
-	"github.com/cosmos/go-bip39"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/go-bip39"
 	pkgerrors "github.com/pkg/errors"
 	"github.com/stretchr/testify/require"
 

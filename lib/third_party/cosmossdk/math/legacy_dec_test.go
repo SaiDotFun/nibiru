@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/suite"
 	"sigs.k8s.io/yaml"
 
-	"cosmossdk.io/math"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
 )
 
 type decimalTestSuite struct {

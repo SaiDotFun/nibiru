@@ -8,7 +8,7 @@ import (
 	"github.com/cosmos/gogoproto/proto"
 	lru "github.com/hashicorp/golang-lru/v2"
 
-	dbm "github.com/cometbft/cometbft-db"
+	dbm "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
 
 	"github.com/NibiruChain/nibiru/v2/bft/evidence"
 	cmtsync "github.com/NibiruChain/nibiru/v2/bft/libs/sync"

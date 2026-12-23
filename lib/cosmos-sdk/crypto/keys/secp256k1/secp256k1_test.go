@@ -7,9 +7,9 @@ import (
 	"math/big"
 	"testing"
 
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/btcutil/base58"
 	btcSecp256k1 "github.com/btcsuite/btcd/btcec/v2"
 	btcecdsa "github.com/btcsuite/btcd/btcec/v2/ecdsa"
-	"github.com/cosmos/btcutil/base58"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 

@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"math/big"
 
-	sdkioerrors "cosmossdk.io/errors"
-	sdkmath "cosmossdk.io/math"
+	sdkioerrors "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/errors"
+	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
 	gethcommon "github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
 	gethcore "github.com/ethereum/go-ethereum/core/types"

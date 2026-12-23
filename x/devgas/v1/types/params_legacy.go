@@ -3,7 +3,7 @@ package types
 // TODO: Remove this and params_legacy_test.go after v0.47.x (v16) upgrade
 
 import (
-	sdkmath "cosmossdk.io/math"
+	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
 
 	paramtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params/types"
 )

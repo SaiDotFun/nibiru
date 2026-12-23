@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	sdkmath "cosmossdk.io/math"
+	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
 	"github.com/stretchr/testify/suite"
 
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"

@@ -5,9 +5,9 @@ package types
 
 import (
 	fmt "fmt"
+	_go "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/ics23/go"
 	_ "github.com/cosmos/gogoproto/gogoproto"
 	proto "github.com/cosmos/gogoproto/proto"
-	_go "github.com/cosmos/ics23/go"
 	io "io"
 	math "math"
 	math_bits "math/bits"

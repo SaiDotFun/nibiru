@@ -3,7 +3,7 @@ package types
 import (
 	"sort"
 
-	sdkmath "cosmossdk.io/math"
+	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
 
 	"github.com/cosmos/gogoproto/proto"
 
