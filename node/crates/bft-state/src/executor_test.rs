@@ -1,6 +1,7 @@
 use nibiru_bft_types::BlockIdFlag;
 
 use crate::testnode::Node;
+use crate::tx_limits;
 
 #[test]
 fn holds_the_pool_from_finalize_to_update() {
@@ -52,4 +53,16 @@ fn publishes_committed_blocks() {
         assert_eq!(node.store.results(height).unwrap().unwrap(), *sent.results);
     }
     assert!(blocks.try_recv().is_err());
+}
+
+#[test]
+fn a_chain_without_a_block_limit_takes_transactions() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = Node::new(dir.path()).chain.state;
+    state.consensus_params.block.max_bytes = 1_000_000;
+    let limited = tx_limits(&state).unwrap().max_bytes;
+    // The header and the commit take their part.
+    assert!((1..1_000_000).contains(&limited), "{limited}");
+    state.consensus_params.block.max_bytes = -1;
+    assert!(tx_limits(&state).unwrap().max_bytes > limited);
 }

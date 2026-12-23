@@ -4,8 +4,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use nibiru_bft_p2p::{ConnConfig, NetAddress, NodeId, SwitchConfig};
+use nibiru_bft_pex::{AddrBook, PexConfig};
 use serde::{Deserialize, Deserializer};
 
+use crate::validator::{Consensus, Mempool, GO_BACKEND};
 use crate::Result;
 
 /// The settings that this node reads from Go's `config.toml`. It ignores the
@@ -22,6 +24,8 @@ pub struct Config {
     pub p2p: P2p,
     /// Only a node without any state uses this.
     pub statesync: crate::statesync::Settings,
+    pub mempool: Mempool,
+    pub consensus: Consensus,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -31,7 +35,13 @@ pub struct Base {
     pub moniker: String,
     pub genesis_file: PathBuf,
     pub node_key_file: PathBuf,
+    pub priv_validator_key_file: PathBuf,
+    pub priv_validator_state_file: PathBuf,
+    /// Listen here for a signer in another process, instead of the files.
+    pub priv_validator_laddr: String,
     pub db_dir: PathBuf,
+    /// What a Go node in this home keeps its databases in.
+    pub db_backend: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -42,7 +52,22 @@ pub struct P2p {
     /// Comma-separated, like the ID lists below.
     pub persistent_peers: String,
     pub unconditional_peer_ids: String,
+    /// Peers whose addresses this node does not give to others.
+    pub private_peer_ids: String,
     pub max_num_inbound_peers: usize,
+    /// Peers to dial, not counting unconditional ones.
+    pub max_num_outbound_peers: usize,
+    /// Trade addresses with peers, and dial new ones. Without it, the node
+    /// dials only its persistent peers, and the next four settings do nothing.
+    pub pex: bool,
+    /// Asked for addresses when the address book has nobody to dial.
+    pub seeds: String,
+    /// Go through the network for addresses, and hang up on each peer that
+    /// has got some.
+    pub seed_mode: bool,
+    pub addr_book_file: PathBuf,
+    /// Keep only addresses that can be reached from the internet.
+    pub addr_book_strict: bool,
     #[serde(deserialize_with = "duration")]
     pub flush_throttle_timeout: Duration,
     pub max_packet_msg_payload_size: usize,
@@ -58,7 +83,11 @@ impl Default for Base {
             moniker: "anonymous".into(),
             genesis_file: "config/genesis.json".into(),
             node_key_file: "config/node_key.json".into(),
+            priv_validator_key_file: "config/priv_validator_key.json".into(),
+            priv_validator_state_file: "data/priv_validator_state.json".into(),
+            priv_validator_laddr: String::new(),
             db_dir: "data".into(),
+            db_backend: GO_BACKEND.into(),
         }
     }
 }
@@ -66,12 +95,20 @@ impl Default for Base {
 impl Default for P2p {
     fn default() -> Self {
         let (switch, conn) = (SwitchConfig::default(), ConnConfig::default());
+        let pex = PexConfig::default();
         Self {
             laddr: "tcp://0.0.0.0:26656".into(),
             external_address: String::new(),
             persistent_peers: String::new(),
             unconditional_peer_ids: String::new(),
+            private_peer_ids: String::new(),
             max_num_inbound_peers: switch.max_inbound,
+            max_num_outbound_peers: pex.max_outbound,
+            pex: true,
+            seeds: String::new(),
+            seed_mode: pex.seed_mode,
+            addr_book_file: "config/addrbook.json".into(),
+            addr_book_strict: true,
             flush_throttle_timeout: conn.flush_throttle,
             max_packet_msg_payload_size: conn.max_packet_payload,
             send_rate: conn.send_rate,
@@ -136,25 +173,8 @@ impl Config {
         }
     }
 
-    /// Looks up the host names of the persistent peers, and leaves out those
-    /// that it does not find.
     pub async fn switch(&self) -> Result<SwitchConfig> {
         let p2p = &self.p2p;
-        let mut persistent = Vec::new();
-        for addr in list(&p2p.persistent_peers) {
-            match NetAddress::resolve(addr).await {
-                Ok(addr) => persistent.push(addr),
-                // The other peers may be enough.
-                Err(err @ nibiru_bft_p2p::Error::Lookup(..)) => {
-                    tracing::warn!(addr, %err, "left out a persistent peer");
-                }
-                Err(err) => return Err(err.into()),
-            }
-        }
-        let unconditional = list(&p2p.unconditional_peer_ids)
-            .map(str::parse)
-            .collect::<std::result::Result<HashSet<NodeId>, _>>(
-        )?;
         Ok(SwitchConfig {
             conn: ConnConfig {
                 send_rate: p2p.send_rate,
@@ -164,12 +184,58 @@ impl Config {
                 ..Default::default()
             },
             max_inbound: p2p.max_num_inbound_peers,
-            unconditional,
-            persistent,
+            unconditional: ids(&p2p.unconditional_peer_ids)?,
+            persistent: resolve(&p2p.persistent_peers).await?,
             allow_duplicate_ip: p2p.allow_duplicate_ip,
             ..Default::default()
         })
     }
+
+    /// The address book of the node `our_id`, and how to use it. `None` if
+    /// `pex` is off.
+    pub async fn pex(
+        &self,
+        our_id: NodeId,
+    ) -> Result<Option<(AddrBook, PexConfig)>> {
+        let p2p = &self.p2p;
+        if !p2p.pex {
+            return Ok(None);
+        }
+        let path = self.home.join(&p2p.addr_book_file);
+        let private = ids(&p2p.private_peer_ids)?;
+        let book =
+            AddrBook::open(path.clone(), p2p.addr_book_strict, our_id, private)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+        let config = PexConfig {
+            seeds: resolve(&p2p.seeds).await?,
+            seed_mode: p2p.seed_mode,
+            max_outbound: p2p.max_num_outbound_peers,
+            ..Default::default()
+        };
+        Ok(Some((book, config)))
+    }
+}
+
+/// Looks up the host names, and leaves out peers whose name it does not find.
+async fn resolve(peers: &str) -> Result<Vec<NetAddress>> {
+    let mut found = Vec::new();
+    for addr in list(peers) {
+        match NetAddress::resolve(addr).await {
+            Ok(addr) => found.push(addr),
+            // The other peers may be enough.
+            Err(err @ nibiru_bft_p2p::Error::Lookup(..)) => {
+                tracing::warn!(addr, %err, "left out a peer");
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Ok(found)
+}
+
+fn ids(text: &str) -> Result<HashSet<NodeId>> {
+    Ok(list(text)
+        .map(str::parse)
+        .collect::<std::result::Result<_, _>>()?)
 }
 
 fn without_protocol(addr: &str) -> &str {
@@ -199,7 +265,12 @@ mod tests {
             laddr = "tcp://127.0.0.1:1234"
             persistent_peers = "a@127.0.0.1:1, b@127.0.0.1:2,"
             flush_throttle_timeout = "1m5s"
-            pex = true
+            pex = false
+            seeds = "c@127.0.0.1:3"
+            seed_mode = true
+            addr_book_file = "book.json"
+            addr_book_strict = false
+            max_num_outbound_peers = 7
             "#,
         )
         .unwrap();
@@ -211,6 +282,19 @@ mod tests {
         assert_eq!(config.listen().unwrap().unwrap().port(), 1234);
         assert_eq!(config.advertised(), "127.0.0.1:1234");
         assert_eq!(list(&config.p2p.persistent_peers).count(), 2);
+        assert!(!config.p2p.pex && config.p2p.seed_mode);
+        assert_eq!(config.p2p.seeds, "c@127.0.0.1:3");
+        assert_eq!(config.p2p.addr_book_file, Path::new("book.json"));
+        assert!(!config.p2p.addr_book_strict);
+        assert_eq!(config.p2p.max_num_outbound_peers, 7);
+    }
+
+    #[test]
+    fn finds_peers_by_default_like_go() {
+        let p2p = Config::default().p2p;
+        assert!(p2p.pex && p2p.addr_book_strict && !p2p.seed_mode);
+        assert_eq!(p2p.addr_book_file, Path::new("config/addrbook.json"));
+        assert_eq!(p2p.max_num_outbound_peers, 10);
     }
 
     #[test]

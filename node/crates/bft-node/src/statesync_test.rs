@@ -3,6 +3,7 @@ use nibiru_bft_types::proto::abci::RequestQuery;
 
 use super::*;
 use crate::node_test::{reach, start as start_node, Localnet};
+use crate::Role;
 
 /// Must match the constant in `testdata/localnet/snapshots.go`.
 const SNAPSHOT_INTERVAL: i64 = 20;
@@ -95,7 +96,7 @@ fn refuses_the_settings_that_go_refuses() {
 #[tokio::test(flavor = "multi_thread")]
 async fn restores_from_a_go_localnet_and_follows_it() {
     let home = tempfile::tempdir().unwrap();
-    let net = Localnet::start(home.path());
+    let net = Localnet::start(home.path(), &[]);
     // The light client needs two blocks after the snapshot.
     net.reach(SNAPSHOT_INTERVAL + 2).await;
     let trusted = net.get("block?height=2");
@@ -125,7 +126,7 @@ async fn restores_from_a_go_localnet_and_follows_it() {
         assert!(reason.contains("statesync.trust_hash"), "{reason}");
     }
 
-    let node = start_node(&config).await;
+    let node = start_node(&config, Role::Follower).await;
     reach(&net, &node, SNAPSHOT_INTERVAL + 1).await;
     let base = node.store.base().unwrap();
     assert!(base > SNAPSHOT_INTERVAL, "synced blocks from {base}");
@@ -146,7 +147,7 @@ async fn restores_from_a_go_localnet_and_follows_it() {
     node.stop().await.unwrap();
 
     net.reach(net.height() + 5).await;
-    let node = start_node(&config).await;
+    let node = start_node(&config, Role::Follower).await;
     let last = net.height() + 5;
     reach(&net, &node, last).await;
     let store = node.store.clone();
