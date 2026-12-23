@@ -112,6 +112,7 @@ func (s *TestSuite) SetupSuite() {
 func (s *TestSuite) TestCmdUpdateRoleMembers() {
 	initial := s.querySudoers()
 	members := s.newContracts(3, set.New[string]())
+	var commands [][]string
 	for _, edit := range []sudo.MsgUpdateRoleMembers{
 		{Role: "cli_test", Add: members},
 		{Role: "cli_test", Remove: members},
@@ -120,8 +121,11 @@ func (s *TestSuite) TestCmdUpdateRoleMembers() {
 		s.Require().NoError(err)
 		path := s.T().TempDir() + "/role.json"
 		s.Require().NoError(os.WriteFile(path, contents, 0o600))
-		s.Require().NoError(s.execLocalTx("update-role-members", path))
+		commands = append(commands, []string{"update-role-members", path})
 	}
+	// Only the sudo root may edit roles, so this signs as the validator.
+	_, err := s.localnetCLI.ExecTxBatch(cli.GetTxCmd, commands...)
+	s.Require().NoError(err)
 	s.Require().Equal(initial.Sudoers, s.querySudoers().Sudoers)
 }
 
@@ -169,13 +173,6 @@ func (s *TestSuite) execLocalQuery(
 	cmd := cli.GetQueryCmd()
 	s.T().Log(s.localnetCLI.RenderQueryCmd(cmd, args))
 	return s.localnetCLI.ExecQueryCmd(cmd, args, result)
-}
-
-func (s *TestSuite) execLocalTx(args ...string) error {
-	cmd := cli.GetTxCmd()
-	s.T().Log(s.localnetCLI.RenderTxCmd(cmd, args))
-	_, err := s.localnetCLI.ExecTxCmd(cmd, args)
-	return err
 }
 
 func (s *TestSuite) newContracts(

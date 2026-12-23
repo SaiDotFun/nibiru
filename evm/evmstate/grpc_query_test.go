@@ -316,7 +316,7 @@ func (s *Suite) TestQueryEvmAccount() {
 
 	for _, tc := range testCases {
 		s.Run(tc.name, func() {
-			deps := evmtest.NewTestDeps()
+			deps := evmtest.SharedTestDeps()
 			if tc.setup != nil {
 				tc.setup(&deps)
 			}
@@ -426,7 +426,7 @@ func (s *Suite) TestQueryValidatorAccount() {
 
 	for _, tc := range testCases {
 		s.Run(tc.name, func() {
-			deps := evmtest.NewTestDeps()
+			deps := evmtest.SharedTestDeps()
 			if tc.setup != nil {
 				tc.setup(&deps)
 			}
@@ -501,7 +501,7 @@ func (s *Suite) TestQueryStorage() {
 
 	for _, tc := range testCases {
 		s.Run(tc.name, func() {
-			deps := evmtest.NewTestDeps()
+			deps := evmtest.SharedTestDeps()
 			if tc.setup != nil {
 				tc.setup(&deps)
 			}
@@ -560,7 +560,7 @@ func (s *Suite) TestQueryCode() {
 
 	for _, tc := range testCases {
 		s.Run(tc.name, func() {
-			deps := evmtest.NewTestDeps()
+			deps := evmtest.SharedTestDeps()
 			if tc.setup != nil {
 				tc.setup(&deps)
 			}
@@ -582,7 +582,7 @@ func (s *Suite) TestQueryCode() {
 }
 
 func (s *Suite) TestQueryParams() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	want := evm.DefaultParams()
 	want.WasmPlugins = []evm.WasmPlugin{
 		{
@@ -661,7 +661,7 @@ func (s *Suite) TestQueryEthCall() {
 
 	for _, tc := range testCases {
 		s.Run(tc.name, func() {
-			deps := evmtest.NewTestDeps()
+			deps := evmtest.SharedTestDeps()
 			if tc.setup != nil {
 				tc.setup(&deps)
 			}
@@ -1106,7 +1106,7 @@ func (s *Suite) TestQueryBalance() {
 
 	for _, tc := range testCases {
 		s.Run(tc.name, func() {
-			deps := evmtest.NewTestDeps()
+			deps := evmtest.SharedTestDeps()
 			if tc.setup != nil {
 				tc.setup(&deps)
 			}
@@ -1145,7 +1145,7 @@ func (s *Suite) TestQueryBaseFee() {
 
 	for _, tc := range testCases {
 		s.Run(tc.name, func() {
-			deps := evmtest.NewTestDeps()
+			deps := evmtest.SharedTestDeps()
 			if tc.setup != nil {
 				tc.setup(&deps)
 			}
@@ -1282,7 +1282,7 @@ func (s *Suite) TestEstimateGasForEvmCallType() {
 
 	for _, tc := range testCases {
 		s.Run(tc.name, func() {
-			deps := evmtest.NewTestDeps()
+			deps := evmtest.SharedTestDeps()
 			if tc.setup != nil {
 				tc.setup(&deps)
 			}
@@ -1370,7 +1370,7 @@ func (s *Suite) TestTraceTx() {
 
 	for _, tc := range testCases {
 		s.Run(tc.name, func() {
-			deps := evmtest.NewTestDeps()
+			deps := evmtest.NewTestDeps() // the ERC-20 case commits a block
 			if tc.setup != nil {
 				tc.setup(&deps)
 			}
@@ -1477,7 +1477,7 @@ func (s *Suite) TestTraceBlock() {
 
 	for _, tc := range testCases {
 		s.Run(tc.name, func() {
-			deps := evmtest.NewTestDeps()
+			deps := evmtest.NewTestDeps() // the ERC-20 case commits a block
 			if tc.setup != nil {
 				tc.setup(&deps)
 			}
@@ -1617,7 +1617,7 @@ func (s *Suite) TestTraceCall() {
 
 	for _, tc := range testCases {
 		s.Run(tc.name, func() {
-			deps := evmtest.NewTestDeps()
+			deps := evmtest.SharedTestDeps()
 			if tc.setup != nil {
 				tc.setup(&deps)
 			}
@@ -1712,7 +1712,7 @@ func (s *Suite) TestQueryFunTokenMapping() {
 
 	for _, tc := range testCases {
 		s.Run(tc.name, func() {
-			deps := evmtest.NewTestDeps()
+			deps := evmtest.SharedTestDeps()
 			if tc.setup != nil {
 				tc.setup(&deps)
 			}
@@ -1731,7 +1731,7 @@ func (s *Suite) TestQueryFunTokenMapping() {
 
 // Both mappings coexist after v2.23. A USDC query must never read legacy custody.
 func (s *Suite) TestQueryBalanceUSDCAliases() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	wasmAddr := sdk.MustAccAddressFromBech32("nibi1udqqx30cw8nwjxtl4l28ym9hhrp933zlq8dqxfjzcdhvl8y24zcqpzmh8m")
 	tokens := []struct {
 		address, symbol string

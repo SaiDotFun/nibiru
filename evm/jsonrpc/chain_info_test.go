@@ -46,9 +46,6 @@ func (s *BackendSuite) TestCurrentHeader() {
 // can confirm before the first query; the controlled RPC snapshot test covers
 // the genuinely unconfirmed phase without relying on that scheduling window.
 func (s *BackendSuite) TestPendingTransactionLifecycle() {
-	testMutex.Lock()
-	defer testMutex.Unlock()
-
 	rpcClient, err := gethrpc.DialHTTP(localnet.LocalnetEVMURI)
 	s.Require().NoError(err)
 	defer rpcClient.Close()
