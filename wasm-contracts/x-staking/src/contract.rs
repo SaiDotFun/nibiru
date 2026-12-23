@@ -243,14 +243,6 @@ pub fn query(deps: Deps<HostQuery>, _: Env, msg: QueryMsg) -> StdResult<Binary> 
                 .collect::<StdResult<_>>()?;
             to_json_binary(&TallyDelegations { delegations })
         }
-        QueryMsg::LastValidators {} => to_json_binary(
-            &state::scan(storage, &[key::LAST_VALIDATOR_POWER])
-                .map(|(key, _)| {
-                    let operator = key::addresses(&key)?.swap_remove(0);
-                    state::must_validator(storage, &ValAddr(operator))
-                })
-                .collect::<StdResult<Vec<_>>>()?,
-        ),
         QueryMsg::Delegation {
             delegator,
             validator,
