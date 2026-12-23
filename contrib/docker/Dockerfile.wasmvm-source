@@ -12,11 +12,12 @@ COPY lib/nibiru-std-derive lib/nibiru-std-derive
 COPY lib/wasmvm/libwasmvm lib/wasmvm/libwasmvm
 COPY rust-toolchain.toml rust-toolchain.toml
 ARG TARGETARCH
+ARG WASMVM_CARGO_FEATURES=""
 ENV RUSTFLAGS="-C relocation-model=pic"
 RUN --mount=type=cache,id=wasmvm-registry,sharing=locked,target=/usr/local/cargo/registry \
     --mount=type=cache,id=wasmvm-static-${TARGETARCH},sharing=locked,target=/nibiru/lib/wasmvm/libwasmvm/target \
     cargo build --locked --release --manifest-path lib/wasmvm/libwasmvm/Cargo.toml \
-    --example wasmvmstatic \
+    --example wasmvmstatic --features "$WASMVM_CARGO_FEATURES" \
     && mkdir /out \
     && cp lib/wasmvm/libwasmvm/target/release/examples/libwasmvmstatic.a /out/libwasmvm_muslc.a
 FROM scratch AS artifact

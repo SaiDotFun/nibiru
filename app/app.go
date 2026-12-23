@@ -19,7 +19,6 @@ import (
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
-	cmtos "github.com/NibiruChain/nibiru/v2/bft/libs/os"
 	cmtproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
@@ -82,6 +81,7 @@ import (
 	ibcwasmkeeper "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/light-clients/08-wasm/keeper"
 	ibcwasmtypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/light-clients/08-wasm/types"
 	ibctesting "github.com/NibiruChain/nibiru/v2/lib/ibc-go/testing"
+	"github.com/NibiruChain/nibiru/v2/lib/wasmvm"
 
 	"github.com/NibiruChain/nibiru/v2/x/wasm"
 	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
@@ -208,6 +208,8 @@ type NibiruApp struct {
 	txConfig          client.TxConfig
 	interfaceRegistry codectypes.InterfaceRegistry
 	EvmMempool        *evm.Mempool
+	wasmVM            *wasmvm.VM
+	newWasmVM         func(string) (*wasmvm.VM, error)
 
 	// keys to access the substores
 	keys  map[string]*storetypes.KVStoreKey
@@ -508,10 +510,6 @@ func NewNibiruApp(
 	}
 
 	if loadLatest {
-		// Initialize pinned codes in wasmvm as they are not persisted there
-		if err := ibcwasmkeeper.InitializePinnedCodes(app.NewUncachedContext(true, cmtproto.Header{}), app.appCodec); err != nil {
-			cmtos.Exit(fmt.Sprintf("failed to initialize pinned codes %s", err))
-		}
 		app.warmXConsensusCommitWait()
 		app.RefreshCommittedCommitWait()
 		if app.LastBlockHeight() > 0 {
