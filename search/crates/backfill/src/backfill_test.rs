@@ -62,14 +62,14 @@ pub(crate) fn block(fork: u8, height: u64) -> BlockRecord {
 /// Keeps blocks as the durable part of the store. It can fail one append,
 /// before or after the commit, as a kill at that moment would.
 #[derive(Default)]
-struct Store {
+pub(crate) struct Store {
     blocks: Mutex<BTreeMap<u64, BlockRecord>>,
     appends: AtomicUsize,
     kill_at: Option<(usize, bool)>,
 }
 
 impl Store {
-    fn with(blocks: impl IntoIterator<Item = BlockRecord>) -> Self {
+    pub(crate) fn with(blocks: impl IntoIterator<Item = BlockRecord>) -> Self {
         let blocks = blocks.into_iter().map(|b| (b.height, b)).collect();
         Store {
             blocks: Mutex::new(blocks),
@@ -85,7 +85,7 @@ impl Store {
         }
     }
 
-    fn assert_holds(&self, low: u64, high: u64) {
+    pub(crate) fn assert_holds(&self, low: u64, high: u64) {
         let blocks = self.blocks.lock().unwrap();
         assert!(blocks
             .values()
@@ -153,7 +153,7 @@ pub(crate) struct Source<'a> {
 }
 
 impl<'a> Source<'a> {
-    fn new(head: &'a AtomicU64) -> Self {
+    pub(crate) fn new(head: &'a AtomicU64) -> Self {
         Source {
             head,
             make: |h| block(0, h),
@@ -214,10 +214,10 @@ pub(crate) fn config() -> Config {
 }
 
 /// Runs until the store covers `1..=target`, a job fails, or 20 seconds pass.
-fn run_until(
+pub(crate) fn run_until(
     store: &Store,
     live: &mut Source,
-    archive: &mut Source,
+    archive: &mut (dyn BlockSource + Send),
     target: u64,
     config: &Config,
 ) -> Result<()> {

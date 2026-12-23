@@ -3,48 +3,37 @@
 use nibiru_search_codec::decode_block;
 use nibiru_search_types::{BlockRecord, BlockSource, Error, Result};
 use std::io::{BufReader, Read, Write};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 
-/// A running exporter. It exits when this is dropped.
+/// Failures in a row before a broken exporter ends the backfill.
+const MAX_FAILURES: u32 = 5;
+
+/// An exporter process. If it stops, the next `fetch` starts it again.
 pub struct Export {
-    requests: Box<dyn Write + Send>,
-    frames: Box<dyn Read + Send>,
+    start: Box<dyn FnMut() -> Result<Pipes> + Send>,
+    running: Option<Pipes>,
     latest: u64,
+    failures: u32,
 }
 
-impl Export {
-    /// Starts the exporter, on this machine or through `ssh`.
-    pub fn spawn(command: &mut Command) -> Result<Self> {
-        let child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .map_err(|e| Error::Source(format!("start the exporter: {e}")))?;
-        let (Some(requests), Some(frames)) = (child.stdin, child.stdout) else {
-            return Err(Error::Source("the exporter has no pipes".into()));
-        };
-        Self::new(requests, BufReader::with_capacity(1 << 20, frames))
-    }
+struct Pipes {
+    requests: Box<dyn Write + Send>,
+    frames: Box<dyn Read + Send>,
+    /// Ends the process when dropped.
+    _process: Option<Process>,
+}
 
-    fn new(
-        requests: impl Write + Send + 'static,
-        frames: impl Read + Send + 'static,
-    ) -> Result<Self> {
-        let mut export = Export {
-            requests: Box::new(requests),
-            frames: Box::new(frames),
-            latest: 0,
-        };
-        let (b'L', height) = export.frame().map_err(stopped)? else {
-            return Err(Error::Source("not an exporter".into()));
-        };
-        export.latest = height
-            .try_into()
-            .map(u64::from_be_bytes)
-            .map_err(|_| Error::Source("not an exporter".into()))?;
-        Ok(export)
-    }
+struct Process(Child);
 
+impl Drop for Process {
+    fn drop(&mut self) {
+        // It may have ended already. Waiting removes it from the process table.
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl Pipes {
     fn frame(&mut self) -> std::io::Result<(u8, Vec<u8>)> {
         let mut head = [0; 5];
         self.frames.read_exact(&mut head)?;
@@ -57,6 +46,91 @@ impl Export {
             return Err(std::io::ErrorKind::UnexpectedEof.into());
         }
         Ok((kind, payload))
+    }
+}
+
+impl Export {
+    /// Starts the exporter, on this machine or through `ssh`.
+    pub fn spawn(mut command: Command) -> Result<Self> {
+        command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        Self::new(move || {
+            let mut child = command
+                .spawn()
+                .map_err(|e| Error::Source(format!("start the exporter: {e}")))?;
+            let pipes = (child.stdin.take(), child.stdout.take());
+            let process = Process(child);
+            let (Some(requests), Some(frames)) = pipes else {
+                return Err(Error::Source("the exporter has no pipes".into()));
+            };
+            Ok(Pipes {
+                requests: Box::new(requests),
+                frames: Box::new(BufReader::with_capacity(1 << 20, frames)),
+                _process: Some(process),
+            })
+        })
+    }
+
+    fn new(
+        start: impl FnMut() -> Result<Pipes> + Send + 'static,
+    ) -> Result<Self> {
+        let mut export = Export {
+            start: Box::new(start),
+            running: None,
+            latest: 0,
+            failures: 0,
+        };
+        export.restart()?;
+        Ok(export)
+    }
+
+    fn restart(&mut self) -> Result<()> {
+        let mut pipes = (self.start)()?;
+        let (b'L', height) = pipes.frame().map_err(stopped)? else {
+            return Err(Error::Source("not an exporter".into()));
+        };
+        self.latest = height
+            .try_into()
+            .map(u64::from_be_bytes)
+            .map_err(|_| Error::Source("not an exporter".into()))?;
+        self.running = Some(pipes);
+        Ok(())
+    }
+
+    /// The outer error means that the process cannot be used any more. The inner
+    /// one is its answer to this request.
+    fn ask(&mut self, from: u64, to: u64) -> Result<Result<Vec<BlockRecord>>> {
+        if self.running.is_none() {
+            self.restart()?;
+        }
+        let Some(pipes) = &mut self.running else {
+            return Err(Error::Source("the exporter is not running".into()));
+        };
+        writeln!(pipes.requests, "{from} {to}")
+            .and_then(|()| pipes.requests.flush())
+            .map_err(stopped)?;
+        let mut blocks = Ok(Vec::new());
+        loop {
+            let (kind, payload) = pipes.frame().map_err(stopped)?;
+            match kind {
+                // After a bad block, read on to the end of this answer.
+                b'B' => {
+                    if let Ok(run) = &mut blocks {
+                        match decode_block(&payload) {
+                            Ok(block) => run.push(block),
+                            Err(e) => blocks = Err(e.into()),
+                        }
+                    }
+                }
+                b'.' => return Ok(blocks),
+                b'E' => {
+                    let reason = String::from_utf8_lossy(&payload);
+                    return Ok(Err(Error::Source(reason.into_owned())));
+                }
+                _ => {
+                    return Err(Error::Source(format!("unknown frame {kind}")))
+                }
+            }
+        }
     }
 }
 
@@ -80,28 +154,22 @@ impl BlockSource for Export {
             )));
         }
         let to = self.latest.min(from.saturating_add(max as u64 - 1));
-        writeln!(self.requests, "{from} {to}")
-            .and_then(|()| self.requests.flush())
-            .map_err(stopped)?;
-        let mut blocks = Ok(Vec::new());
-        loop {
-            let (kind, payload) = self.frame().map_err(stopped)?;
-            match kind {
-                // After a bad block, read on to the end of this answer.
-                b'B' => {
-                    if let Ok(run) = &mut blocks {
-                        match decode_block(&payload) {
-                            Ok(block) => run.push(block),
-                            Err(e) => blocks = Err(e.into()),
-                        }
-                    }
+        match self.ask(from, to) {
+            Ok(answer) => {
+                self.failures = 0;
+                answer
+            }
+            Err(e) => {
+                self.running = None;
+                self.failures += 1;
+                if self.failures < MAX_FAILURES {
+                    // The caller waits longer before each new try.
+                    return Err(e);
                 }
-                b'.' => return blocks,
-                b'E' => {
-                    let reason = String::from_utf8_lossy(&payload);
-                    return Err(Error::Source(reason.into_owned()));
-                }
-                _ => return Err(Error::Source(format!("unknown frame {kind}"))),
+                // Only `Error::Source` is tried again, so this ends the job.
+                Err(Error::Storage(format!(
+                    "gave up after {MAX_FAILURES} failures in a row: {e}"
+                )))
             }
         }
     }

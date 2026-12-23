@@ -17,8 +17,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     };
     let (blocks, batch) = (blocks.parse::<u64>()?, batch.parse::<u64>()?);
-    let mut export =
-        Export::spawn(std::process::Command::new(exporter).args(rest))?;
+    let mut command = std::process::Command::new(exporter);
+    command.args(rest);
+    let mut export = Export::spawn(command)?;
     let store = match index.as_str() {
         "-" => None,
         path => Some(Store::open_fjall(path, 256 << 20)?),
