@@ -33,3 +33,5 @@ pub use wasm::{
 mod ethereum_tx_test;
 #[cfg(test)]
 mod vectors_test;
+#[cfg(test)]
+mod wasm_host_test;
