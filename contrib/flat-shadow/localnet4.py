@@ -110,7 +110,10 @@ def halt_all(nets, H, *halt):
     end = time.time() + 90
     while time.time() < end and sum(n.node.poll() is None for n in nets) > 1:
         time.sleep(0.2)
-    time.sleep(5)
+    # A node that got there while it was starting finishes that first, in about 10 s.
+    end = time.time() + 20
+    while time.time() < end and any(n.node.poll() is None for n in nets):
+        time.sleep(0.2)
     late = [n for n in nets if n.node.poll() is None]
     done = [n for n in nets if n not in late]
     if not check(done, f"a node halts at height {H}"):
