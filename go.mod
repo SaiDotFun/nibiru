@@ -312,16 +312,6 @@ require (
 replace (
 	cosmossdk.io/api => cosmossdk.io/api v0.3.1
 
-	// In-tree copies of github.com/cosmos modules at the versions required
-	// above. gogoproto and cosmos-proto keep only the packages Nibiru builds.
-	github.com/cosmos/btcutil => ./lib/third_party/cosmos/btcutil
-	github.com/cosmos/cosmos-proto => ./lib/third_party/cosmos/cosmos-proto
-	github.com/cosmos/go-bip39 => ./lib/third_party/cosmos/go-bip39
-	github.com/cosmos/gogogateway => ./lib/third_party/cosmos/gogogateway
-	github.com/cosmos/gogoproto => ./lib/third_party/cosmos/gogoproto
-	github.com/cosmos/ics23/go => ./lib/third_party/cosmos/ics23/go
-	github.com/cosmos/ledger-cosmos-go => ./lib/third_party/cosmos/ledger-cosmos-go
-
 	// NOTE: Use Nibiru's wasmvm fork for patched Wasmer runtime artifacts that fix
 	// ARM64 Singlepass relocation panics.
 	// github.com/CosmWasm/wasmvm => ./lib/wasmvm-ffi
@@ -334,7 +324,17 @@ replace (
 	// In-tree copy with only the Pebble, GoLevelDB, MemDB and PrefixDB backends.
 	github.com/cometbft/cometbft-db => ./lib/third_party/cometbft-db
 
+	// In-tree copies of github.com/cosmos modules at the versions required
+	// above. gogoproto and cosmos-proto keep only the packages Nibiru builds.
+	github.com/cosmos/btcutil => ./lib/third_party/cosmos/btcutil
+	github.com/cosmos/cosmos-proto => ./lib/third_party/cosmos/cosmos-proto
+	github.com/cosmos/go-bip39 => ./lib/third_party/cosmos/go-bip39
+	github.com/cosmos/gogogateway => ./lib/third_party/cosmos/gogogateway
+	github.com/cosmos/gogoproto => ./lib/third_party/cosmos/gogoproto
+
 	github.com/cosmos/iavl => ./lib/third_party/iavl
+	github.com/cosmos/ics23/go => ./lib/third_party/cosmos/ics23/go
+	github.com/cosmos/ledger-cosmos-go => ./lib/third_party/cosmos/ledger-cosmos-go
 
 	github.com/ethereum/go-ethereum => github.com/NibiruChain/go-ethereum v1.14.14-0.20261210053317-452fd11f165a
 
