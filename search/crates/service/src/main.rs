@@ -108,6 +108,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
         connections: args.max_connections,
         searches: args.max_searches,
         search_time,
+        reply_time: Duration::from_secs(10),
+        reply_bytes: 256 << 20,
     };
     let listener = tokio::net::TcpListener::bind(args.listen).await?;
     eprintln!("listening on {}", listener.local_addr()?);
@@ -166,15 +168,24 @@ fn connect(url: &str, stop: &AtomicBool) -> nibiru_search_types::Result<RpcSourc
 
 /// Keeps the chain's height for searches and `/health`.
 fn watch_height(url: &str, progress: &Progress) {
-    let mut source = None;
+    let step = Duration::from_secs(2);
     loop {
-        if source.is_none() {
-            source = RpcSource::connect(url, Options::default()).ok();
+        // Its subscription reports a block as soon as it is committed.
+        let Ok(mut source) = RpcSource::connect(url, Options::default()) else {
+            std::thread::sleep(step);
+            continue;
+        };
+        let _ = source.follow();
+        let mut next = 0;
+        loop {
+            match source.wait(next, step) {
+                Ok(latest) => {
+                    progress.saw(latest);
+                    next = latest + 1;
+                }
+                Err(_) => std::thread::sleep(step),
+            }
         }
-        if let Some(Ok(latest)) = source.as_mut().map(|s| s.latest()) {
-            progress.saw(latest);
-        }
-        std::thread::sleep(Duration::from_secs(2));
     }
 }
 

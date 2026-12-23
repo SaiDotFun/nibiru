@@ -60,8 +60,13 @@ fn blocks() -> Vec<BlockRecord> {
         .collect()
 }
 
-const FAST: Limits =
-    Limits { connections: 16, searches: 2, search_time: Duration::from_secs(5) };
+const FAST: Limits = Limits {
+    connections: 16,
+    searches: 2,
+    search_time: Duration::from_secs(5),
+    reply_time: Duration::from_secs(10),
+    reply_bytes: 12 << 20,
+};
 
 async fn start(dir: &Path, blocks: &[BlockRecord], limits: Limits, node: &str) -> u16 {
     listen(server(dir, blocks, blocks, limits, node)).await

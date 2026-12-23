@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use serde_json::Value;
 use tokio::net::TcpListener;
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::args::Args;
 use crate::eth;
@@ -46,15 +46,36 @@ pub struct Limits {
     pub searches: usize,
     /// Longest search, and longest wait for a free place.
     pub search_time: Duration,
+    /// Longest time to send one reply.
+    pub reply_time: Duration,
+    /// Bytes of finished replies that may be in memory together.
+    pub reply_bytes: usize,
 }
 
 pub struct Server<E> {
     pub(crate) api: Api<E>,
     limits: Limits,
     searches: Arc<Semaphore>,
+    /// One permit for each KiB of `Limits::reply_bytes`.
+    replies: Arc<Semaphore>,
 }
 
 type Reply = Response<Full<Bytes>>;
+
+/// Smaller replies are not counted. The connection limit is enough for them.
+const SMALL_REPLY: usize = 64 << 10;
+
+/// A result with its share of the memory for replies.
+pub(crate) type Held<T> = (T, Option<OwnedSemaphorePermit>);
+
+/// A reply body that gives its memory share back once it is sent or dropped.
+struct HeldBody(String, #[allow(dead_code)] Vec<OwnedSemaphorePermit>);
+
+impl AsRef<[u8]> for HeldBody {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
+}
 
 /// Stops the search of a client that went away.
 struct Cancel(Arc<AtomicBool>);
@@ -67,7 +88,9 @@ impl Drop for Cancel {
 
 impl<E: Engine + 'static> Server<E> {
     pub fn new(api: Api<E>, limits: Limits) -> Arc<Self> {
-        Arc::new(Server { api, limits, searches: Arc::new(Semaphore::new(limits.searches)) })
+        let searches = Arc::new(Semaphore::new(limits.searches));
+        let replies = Arc::new(Semaphore::new(limits.reply_bytes >> 10));
+        Arc::new(Server { api, limits, searches, replies })
     }
 
     /// Answers requests until the listener fails.
@@ -86,9 +109,7 @@ impl<E: Engine + 'static> Server<E> {
             };
             let server = self.clone();
             tokio::spawn(async move {
-                let mut stream = tokio_io_timeout::TimeoutStream::new(stream);
-                stream.set_write_timeout(Some(CLIENT_TIMEOUT));
-                let (stream, next) = LenientTarget::new(Box::pin(stream));
+                let (stream, next) = LenientTarget::new(stream, server.limits.reply_time);
                 let service = service_fn(|request| {
                     let (server, next) = (server.clone(), next.clone());
                     async move { Ok::<_, Infallible>(server.answer(request, &next).await) }
@@ -127,7 +148,7 @@ impl<E: Engine + 'static> Server<E> {
         }
         let Some(method) = METHODS.iter().find(|m| path.strip_prefix('/') == Some(m.name)) else {
             let page = "404 page not found\n";
-            return respond(StatusCode::NOT_FOUND, "text/plain; charset=utf-8", page.into());
+            return respond(StatusCode::NOT_FOUND, "text/plain; charset=utf-8", page);
         };
         let form = head.headers.get(CONTENT_TYPE).is_some_and(|v| {
             v.as_bytes().starts_with(b"application/x-www-form-urlencoded")
@@ -144,9 +165,10 @@ impl<E: Engine + 'static> Server<E> {
         }
         let id = Value::from(-1);
         match self.call(method, Args::from_uri(values)).await {
-            Ok(result) => {
-                let mut reply = json(StatusCode::OK, success(&id, &result));
-                if method.cacheable {
+            Ok(((result, cacheable), share)) => {
+                let body = HeldBody(success(&id, &result), share.into_iter().collect());
+                let mut reply = json(StatusCode::OK, Bytes::from_owner(body));
+                if cacheable {
                     cache(&mut reply);
                 }
                 reply
@@ -177,6 +199,7 @@ impl<E: Engine + 'static> Server<E> {
         }
         let mut cacheable = true;
         let mut replies = Vec::new();
+        let mut shares = Vec::new();
         // A call without an ID is a notification and gets no reply.
         for call in &calls {
             let Some(id) = &call.id else { continue };
@@ -184,7 +207,10 @@ impl<E: Engine + 'static> Server<E> {
                 cacheable = false;
                 let params = call.params.as_deref();
                 let reply = eth::reply(self.clone(), id, &call.method, params).await;
-                replies.push(reply.unwrap_or_else(|| error(Some(id), NOT_FOUND, "")));
+                let (reply, share) =
+                    reply.unwrap_or_else(|| (error(Some(id), NOT_FOUND, ""), None));
+                replies.push(reply);
+                shares.extend(share);
                 continue;
             };
             let positional = &method.args[..method.positional];
@@ -192,10 +218,16 @@ impl<E: Engine + 'static> Server<E> {
                 Ok(args) => self.clone().call(method, args).await,
                 Err(e) => Err(Failure::Params(e)),
             };
-            cacheable &= method.cacheable && result.is_ok();
             replies.push(match result {
-                Ok(result) => success(id, &result),
-                Err(failure) => failed(id, failure, "json params"),
+                Ok(((result, may_cache), share)) => {
+                    cacheable &= may_cache;
+                    shares.extend(share);
+                    success(id, &result)
+                }
+                Err(failure) => {
+                    cacheable = false;
+                    failed(id, failure, "json params")
+                }
             });
         }
         let body = match &replies[..] {
@@ -203,30 +235,39 @@ impl<E: Engine + 'static> Server<E> {
             [_] => replies.remove(0),
             _ => format!("[{}]", replies.join(",")),
         };
-        let mut reply = json(StatusCode::OK, body);
+        let mut reply = json(StatusCode::OK, Bytes::from_owner(HeldBody(body, shares)));
         if cacheable {
             cache(&mut reply);
         }
         reply
     }
 
-    async fn call(self: Arc<Self>, method: &'static Method, args: Args) -> Result<String, Failure> {
+    /// Returns the result and whether clients may cache it.
+    async fn call(
+        self: Arc<Self>,
+        method: &'static Method,
+        args: Args,
+    ) -> Result<Held<(String, bool)>, Failure> {
         let server = self.clone();
-        self.limited(method.needs_place(&args), move |deadline, check| {
-            server.api.call(method.name, &args, deadline, check)
+        let size = |result: &(String, bool)| result.0.len();
+        self.limited(method.needs_place(&args), size, move |deadline, check| {
+            let result = server.api.call(method.name, &args, deadline, check)?;
+            Ok((result, method.cacheable && server.api.complete()?))
         })
         .await
     }
 
     /// Runs work on a blocking thread. A search holds its place until it
-    /// really ends, even if the client leaves.
+    /// really ends, even if the client leaves, but not while the reply is sent.
+    /// Fails if the replies that are being sent use all the memory for them.
     pub(crate) async fn limited<T: Send + 'static>(
         &self,
         search: bool,
+        size: impl Fn(&T) -> usize,
         work: impl FnOnce(Instant, &dyn Fn() -> Result<(), Error>) -> Result<T, Failure>
             + Send
             + 'static,
-    ) -> Result<T, Failure> {
+    ) -> Result<Held<T>, Failure> {
         let limit = self.limits.search_time;
         let place = if search {
             let wait = self.searches.clone().acquire_owned();
@@ -251,9 +292,20 @@ impl<E: Engine + 'static> Server<E> {
                 Ok(())
             })
         });
-        let result = work.await;
+        let ended = work.await;
         drop(cancel);
-        result.unwrap_or_else(|_| Err(Failure::Call("the search stopped unexpectedly".into())))
+        let result = ended
+            .unwrap_or_else(|_| Err(Failure::Call("the search stopped unexpectedly".into())))?;
+        let bytes = size(&result);
+        if bytes <= SMALL_REPLY {
+            return Ok((result, None));
+        }
+        // A reply above the whole limit is sent alone.
+        let share = bytes.min(self.limits.reply_bytes) >> 10;
+        match self.replies.clone().try_acquire_many_owned(share as u32) {
+            Ok(share) => Ok((result, Some(share))),
+            Err(_) => Err(Failure::Call("too many replies are being sent, try again".into())),
+        }
     }
 }
 
@@ -339,11 +391,11 @@ fn bad_body(why: &str) -> Reply {
     json(StatusCode::BAD_REQUEST, error(None, INVALID_REQUEST, &why))
 }
 
-fn json(status: StatusCode, body: String) -> Reply {
+fn json(status: StatusCode, body: impl Into<Bytes>) -> Reply {
     respond(status, "application/json", body)
 }
 
-fn respond(status: StatusCode, content_type: &'static str, body: String) -> Reply {
+fn respond(status: StatusCode, content_type: &'static str, body: impl Into<Bytes>) -> Reply {
     let now = SystemTime::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs());
     Response::builder()
         .status(status)

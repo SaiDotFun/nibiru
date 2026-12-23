@@ -53,7 +53,11 @@ node, and only for the returned page.
 - `latest` in `eth_getLogs` is the last height of the Ethereum index, which can be
   a few blocks behind the node. A client that polls by block number should name
   the number in `toBlock`: it then gets an error instead of missing logs.
-- Clients may cache a found transaction for a day, but not a failed lookup.
+- A reply that takes longer than 10 seconds to send is cut off, as in Go. All
+  replies being sent may use 256 MiB together. Above that, a search returns the
+  error `too many replies are being sent, try again`.
+- Clients may cache a found transaction for a day, but not a failed lookup, and
+  nothing while heights are missing from the index.
 - Errors for malformed or unknown arguments of `eth_` methods have the code of the
   Go node, but other wording.
 - The `data` text of errors for malformed JSON is worded differently. Codes,
