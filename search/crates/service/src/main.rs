@@ -153,7 +153,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 None => Box::new(rpc),
                 Some(socket) => {
                     let url = args.node;
-                    let open = move || RpcSource::connect(&url, Options::default());
+                    let open =
+                        move || RpcSource::connect(&url, Options::default());
                     let confirm = Confirm::start(open, stop.clone());
                     recheck(&store, &confirm)?;
                     let chain_id = args.chain_id.clone();
@@ -201,13 +202,20 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
 /// Confirms the newest stored blocks again. The process may have ended before
 /// all of them were confirmed.
-fn recheck<E: Engine>(store: &Store<E>, confirm: &Confirm) -> nibiru_search_types::Result<()> {
-    let Some(&(first, last)) = store.coverage()?.last() else { return Ok(()) };
+fn recheck<E: Engine>(
+    store: &Store<E>,
+    confirm: &Confirm,
+) -> nibiru_search_types::Result<()> {
+    let Some(&(first, last)) = store.coverage()?.last() else {
+        return Ok(());
+    };
     for height in first.max((last + 1).saturating_sub(MAX_UNCONFIRMED))..=last {
-        confirm.add(&store.block(height)?.ok_or(nibiru_search_types::Error::NotCovered {
-            from: height,
-            to: height,
-        })?);
+        confirm.add(&store.block(height)?.ok_or(
+            nibiru_search_types::Error::NotCovered {
+                from: height,
+                to: height,
+            },
+        )?);
     }
     Ok(())
 }

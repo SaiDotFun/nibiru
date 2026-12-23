@@ -42,7 +42,10 @@ pub struct Patience {
 
 impl Default for Patience {
     fn default() -> Self {
-        Patience { late: Duration::from_secs(1), retry: Duration::from_secs(5) }
+        Patience {
+            late: Duration::from_secs(1),
+            retry: Duration::from_secs(5),
+        }
     }
 }
 
@@ -115,8 +118,13 @@ impl<R: BlockSource> LiveSource<R> {
         match checked {
             Ok(run) => {
                 self.ready = run.into();
-                if let (Some(first), false) = (self.ready.front(), self.streaming) {
-                    eprintln!("block stream: in use from height {}", first.height);
+                if let (Some(first), false) =
+                    (self.ready.front(), self.streaming)
+                {
+                    eprintln!(
+                        "block stream: in use from height {}",
+                        first.height
+                    );
                     self.streaming = true;
                     self.told = false;
                 }
@@ -132,17 +140,23 @@ impl<R: BlockSource> LiveSource<R> {
         self.streaming = false;
         if !std::mem::replace(&mut self.told, true) {
             let next = self.last.map_or(0, |(height, _)| height + 1);
-            eprintln!("block stream: {why}. Continuing over RPC from height {next}");
+            eprintln!(
+                "block stream: {why}. Continuing over RPC from height {next}"
+            );
         }
     }
 
     /// Drops blocks that RPC delivered meanwhile and checks the others: chain,
     /// order, parent hashes and transaction hashes.
     fn check(&self, mut run: Vec<BlockRecord>) -> Result<Vec<BlockRecord>> {
-        let Some((mut height, mut parent)) = self.last else { return Ok(vec![]) };
+        let Some((mut height, mut parent)) = self.last else {
+            return Ok(vec![]);
+        };
         run.retain(|block| block.height > height);
         for block in &run {
-            let bad = |what: &str| Error::Source(format!("block {}: {what}", block.height));
+            let bad = |what: &str| {
+                Error::Source(format!("block {}: {what}", block.height))
+            };
             height += 1;
             if block.height != height {
                 return Err(bad(&format!("sent instead of {height}")));
@@ -154,8 +168,12 @@ impl<R: BlockSource> LiveSource<R> {
                 return Err(bad("does not follow the block before it"));
             }
             for (i, tx) in block.txs.iter().enumerate() {
-                if tx.index as usize != i || tx.hash != Hash::from(Sha256::digest(&tx.bytes)) {
-                    return Err(bad(&format!("transaction {i} has a wrong index or hash")));
+                if tx.index as usize != i
+                    || tx.hash != Hash::from(Sha256::digest(&tx.bytes))
+                {
+                    return Err(bad(&format!(
+                        "transaction {i} has a wrong index or hash"
+                    )));
                 }
             }
             parent = block.hash;
@@ -169,7 +187,8 @@ impl<R: BlockSource> LiveSource<R> {
             self.late_since = None;
             return false;
         }
-        self.late_since.get_or_insert_with(Instant::now).elapsed() >= self.patience.late
+        self.late_since.get_or_insert_with(Instant::now).elapsed()
+            >= self.patience.late
     }
 }
 
@@ -183,7 +202,9 @@ impl<R: BlockSource> BlockSource for LiveSource<R> {
                 return Ok(block.height);
             }
             // The first block comes from RPC. It is joined to the index there.
-            let Some((last, _)) = self.last else { return self.rpc.latest() };
+            let Some((last, _)) = self.last else {
+                return self.rpc.latest();
+            };
             if self.confirm.waiting() >= MAX_UNCONFIRMED {
                 self.leave("RPC has not confirmed the last blocks");
             }
@@ -201,7 +222,9 @@ impl<R: BlockSource> BlockSource for LiveSource<R> {
                     }
                 }
                 Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => self.leave("its reader ended"),
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.leave("its reader ended")
+                }
             }
             if !self.streaming {
                 return self.rpc.latest();
@@ -218,9 +241,11 @@ impl<R: BlockSource> BlockSource for LiveSource<R> {
     }
 
     fn fetch(&mut self, from: u64, max: usize) -> Result<Vec<BlockRecord>> {
-        let streamed = self.ready.front().is_some_and(|block| block.height == from);
+        let streamed =
+            self.ready.front().is_some_and(|block| block.height == from);
         let run: Vec<_> = if streamed {
-            let run: Vec<_> = self.ready.drain(..max.min(self.ready.len())).collect();
+            let run: Vec<_> =
+                self.ready.drain(..max.min(self.ready.len())).collect();
             run.iter().for_each(|block| self.confirm.add(block));
             run
         } else {
@@ -232,7 +257,11 @@ impl<R: BlockSource> BlockSource for LiveSource<R> {
             // The backfill reads its newest block again after a start, so
             // blocks that still follow are kept.
             self.ready.retain(|next| next.height > block.height);
-            if self.ready.front().is_some_and(|next| next.parent_hash != block.hash) {
+            if self
+                .ready
+                .front()
+                .is_some_and(|next| next.parent_hash != block.hash)
+            {
                 self.ready.clear();
             }
         }
@@ -295,7 +324,9 @@ impl Confirm {
         std::thread::spawn(move || {
             let mut rpc = None;
             for (height, digest) in blocks {
-                let Some(same) = compare(&connect, &mut rpc, height, digest, &stop) else {
+                let Some(same) =
+                    compare(&connect, &mut rpc, height, digest, &stop)
+                else {
                     return;
                 };
                 if !same {
@@ -365,7 +396,9 @@ fn compare<R: BlockSource>(
                 return Some(true);
             }
             Err(e) => {
-                eprintln!("block stream: cannot confirm block {height} yet: {e}");
+                eprintln!(
+                    "block stream: cannot confirm block {height} yet: {e}"
+                );
                 failures += 1;
                 POLL * failures.min(20)
             }

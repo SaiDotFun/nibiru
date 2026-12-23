@@ -40,10 +40,13 @@ Every block passes the same checks, but not at the same time:
 | Results match the next header | before indexing | one block later |
 
 For the last three, the service reads the same block from `--node` when the next
-one exists, and compares everything, events and logs included. Until then a
-search can return a block that only the node's own stores vouch for. If a block
-differs, the service stops with `conflicting block at height N`. The index then
-holds a wrong block, so delete it and start again.
+one exists, and compares everything, events and logs included. Until then a search
+can return a block that only the node's own stores vouch for. No header commits to
+events and logs, so over RPC and over the stream they are what the node says.
+
+If a block differs, the service stops with `conflicting block at height N`. The
+index then holds a wrong block, so delete `--db` and the Ethereum index beside it,
+and start again.
 
 At most 100 blocks can wait for this comparison. After that the service uses RPC
 until they are confirmed. After a start it compares the newest 100 blocks again.
@@ -134,8 +137,8 @@ It is off by default, as in the Go node. All names start with `nibiru_search_`:
 - `eth_getLogs` returns an error for heights that are not indexed, also above the
   newest block. Go returns an empty list there. `eth_getBlockReceipts` is new.
 - `eth_getTransactionByHash` can answer `null` for about one block after a
-  transaction leaves the mempool, because the service indexes a block once its
-  successor arrives. Go has the same moment, only shorter.
+  transaction leaves the mempool, because without `--stream` the service indexes a
+  block once its successor arrives. Go has the same moment, only shorter.
 - `latest` in `eth_getLogs` is the last height of the Ethereum index, which can be
   a few blocks behind the node. A client that polls by block number should name
   the number in `toBlock`: it then gets an error instead of missing logs.

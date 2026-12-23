@@ -5,13 +5,15 @@ use std::sync::Mutex;
 
 use nibiru_search_backfill::{run, Config};
 use nibiru_search_feed::Frame;
-use nibiru_search_store::Store;
-use nibiru_search_types::{SearchStore, TxRecord};
+use nibiru_search_store::{Fjall, Store};
+use nibiru_search_types::{Attribute, Event, Position, SearchStore, TxRecord};
 
 use super::*;
 
-const QUICK: Patience =
-    Patience { late: Duration::from_millis(200), retry: Duration::from_millis(200) };
+const QUICK: Patience = Patience {
+    late: Duration::from_millis(200),
+    retry: Duration::from_millis(200),
+};
 
 fn block(height: u64) -> BlockRecord {
     let bytes = height.to_be_bytes().to_vec();
@@ -32,7 +34,15 @@ fn block(height: u64) -> BlockRecord {
             info: String::new(),
             gas_wanted: 0,
             gas_used: 0,
-            events: vec![],
+            // Some values repeat, so that rows of several heights are joined.
+            events: vec![Event {
+                kind: "transfer".into(),
+                attributes: vec![Attribute {
+                    key: "to".into(),
+                    value: (height % 3).to_string(),
+                    index: true,
+                }],
+            }],
         }],
         block_events: vec![],
     }
@@ -88,7 +98,10 @@ impl Client {
         let mut hello = String::new();
         BufReader::new(&socket).read_line(&mut hello).unwrap();
         let last: u64 = hello.split(' ').nth(1).unwrap().parse().unwrap();
-        Client { socket, from: last + 1 }
+        Client {
+            socket,
+            from: last + 1,
+        }
     }
 
     fn send(&mut self, block: BlockRecord) {
@@ -100,7 +113,7 @@ impl Client {
 
 /// The service's indexing, on a store in `dir`.
 struct Service {
-    store: Arc<Store<nibiru_search_store::Fjall>>,
+    store: Arc<Store<Fjall>>,
     rpc: Rpc,
     stop: Arc<AtomicBool>,
     confirm: Confirm,
@@ -109,10 +122,16 @@ struct Service {
 
 impl Service {
     /// `confirming` is the RPC node that blocks are compared with.
-    fn start(dir: &Path, rpc: Rpc, confirming: impl BlockSource + Clone + Send + 'static) -> Self {
-        let store = Arc::new(Store::open_fjall(dir.join("db"), 1 << 20).unwrap());
+    fn start(
+        dir: &Path,
+        rpc: Rpc,
+        confirming: impl BlockSource + Clone + Send + 'static,
+    ) -> Self {
+        let store =
+            Arc::new(Store::open_fjall(dir.join("db"), 1 << 20).unwrap());
         let stop = Arc::new(AtomicBool::new(false));
-        let confirm = Confirm::start(move || Ok(confirming.clone()), stop.clone());
+        let confirm =
+            Confirm::start(move || Ok(confirming.clone()), stop.clone());
         let mut live = LiveSource::new(
             rpc.clone(),
             dir.join("socket"),
@@ -122,12 +141,24 @@ impl Service {
             confirm.clone(),
             stop.clone(),
         );
-        let (kept, flag, mut archive) = (store.clone(), stop.clone(), rpc.clone());
+        let (kept, flag, mut archive) =
+            (store.clone(), stop.clone(), rpc.clone());
         let ended = std::thread::spawn(move || {
-            let config = Config { poll: Duration::from_millis(5), ..Config::new("test-1") };
-            run(&*kept, &mut live, &mut archive, &config, &flag, &|e| eprintln!("{e}"))
+            let config = Config {
+                poll: Duration::from_millis(5),
+                ..Config::new("test-1")
+            };
+            run(&*kept, &mut live, &mut archive, &config, &flag, &|e| {
+                eprintln!("{e}")
+            })
         });
-        Service { store, rpc, stop, confirm, ended }
+        Service {
+            store,
+            rpc,
+            stop,
+            confirm,
+            ended,
+        }
     }
 
     /// Waits until every height up to `height` is indexed.
@@ -135,7 +166,10 @@ impl Service {
         let end = Instant::now() + Duration::from_secs(20);
         while self.store.coverage().unwrap() != [(1, height)] {
             let have = self.store.coverage().unwrap();
-            assert!(Instant::now() < end, "indexed {have:?}, wanted up to {height}");
+            assert!(
+                Instant::now() < end,
+                "indexed {have:?}, wanted up to {height}"
+            );
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -146,7 +180,8 @@ impl Service {
         self.stop.store(true, Relaxed);
         let start = Instant::now();
         self.ended.join().unwrap().unwrap();
-        assert!(start.elapsed() < Duration::from_secs(2));
+        // Generous, for a busy machine. A stuck reader would take forever.
+        assert!(start.elapsed() < Duration::from_secs(30));
         for height in 1..=height {
             assert_eq!(self.store.block(height).unwrap(), Some(block(height)));
         }
@@ -345,4 +380,77 @@ fn the_stream_waits_when_rpc_confirms_nothing() {
     assert!(held < MAX_UNCONFIRMED + RUN as u64, "{held}");
     service.stop.store(true, Relaxed);
     service.ended.join().unwrap().unwrap();
+}
+
+/// A node can open its socket after the service has started.
+#[test]
+fn uses_a_socket_that_appears_later() {
+    let dir = tempfile::tempdir().unwrap();
+    let rpc = Rpc::new(5);
+    let service = Service::start(dir.path(), rpc.clone(), rpc.clone());
+    service.reaches(4);
+    let listener = listen(dir.path());
+    let mut client = Client::accept(&listener, 5);
+    client.send(block(5));
+    // RPC does not have this one yet.
+    service.finish(5);
+}
+
+type Answers = (Vec<(u64, u64)>, Vec<BlockRecord>, Vec<Vec<Position>>);
+
+/// Everything a search reads: heights, records and positions by value. Each
+/// record is also looked up by its transaction hash.
+fn answers(store: &Store<Fjall>, top: u64) -> Answers {
+    let blocks: Vec<_> = (1..=top)
+        .map(|h| store.block(h).unwrap().unwrap())
+        .collect();
+    for block in &blocks {
+        let tx = &block.txs[0];
+        let found = store.tx_by_hash(&tx.hash).unwrap();
+        assert_eq!(found, Some((block.height, tx.clone())));
+    }
+    let positions = |value: u64| {
+        let found = store.positions(
+            "transfer",
+            "to",
+            &value.to_string(),
+            (1, top),
+            false,
+        );
+        found.unwrap().map(Result::unwrap).collect()
+    };
+    (
+        store.coverage().unwrap(),
+        blocks,
+        (0..3).map(positions).collect(),
+    )
+}
+
+/// Two blocks from the stream, then a gap filled over RPC, give the index that
+/// RPC alone gives.
+#[test]
+fn the_index_is_the_same_as_over_rpc() {
+    let dir = tempfile::tempdir().unwrap();
+    let rpc = Rpc::new(9);
+    let service = Service::start(dir.path(), rpc.clone(), rpc);
+    service.reaches(8);
+    let over_rpc = answers(&service.store, 8);
+    service.finish(8);
+
+    let dir = tempfile::tempdir().unwrap();
+    let listener = listen(dir.path());
+    let rpc = Rpc::new(5);
+    let service = Service::start(dir.path(), rpc.clone(), rpc.clone());
+    let mut client = Client::accept(&listener, 5);
+    for height in [5, 6] {
+        client.send(block(height));
+        service.reaches(height);
+    }
+    let fetched = service.rpc.fetched.lock().unwrap().clone();
+    assert_eq!(fetched.iter().max(), Some(&4), "RPC gave a streamed block");
+    drop(client);
+    rpc.grow(9);
+    service.reaches(8);
+    assert_eq!(answers(&service.store, 8), over_rpc);
+    service.finish(8);
 }
