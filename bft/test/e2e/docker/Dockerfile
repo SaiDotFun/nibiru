@@ -35,7 +35,7 @@ COPY bft ./bft
 
 # Passed by `just bft e2e-image`. The build context has no .git directory.
 ARG GIT_COMMIT=""
-RUN ldflags="-X github.com/NibiruChain/nibiru/v2/bft/version.TMGitCommitHash=${GIT_COMMIT}" \
+RUN --mount=type=cache,target=/root/.cache/go-build ldflags="-X github.com/NibiruChain/nibiru/v2/bft/version.TMGitCommitHash=${GIT_COMMIT}" \
   && go build -tags pebbledb -mod=readonly -trimpath \
     -ldflags "${ldflags}" -o /usr/bin/nibiru-bft ./bft/cmd/nibiru-bft \
   && go build -tags pebbledb -mod=readonly -trimpath \
