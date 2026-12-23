@@ -1,47 +1,26 @@
 package ante_test
 
 import (
-	"testing"
-
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
-	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
 
 	wasm "github.com/NibiruChain/nibiru/v2/x/wasm/types"
 
-	sdkioerrors "cosmossdk.io/errors"
 	sdkmath "cosmossdk.io/math"
 
 	cryptotypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/signing"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
-	bank "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 
-	"github.com/NibiruChain/nibiru/v2/app/ante"
 	"github.com/NibiruChain/nibiru/v2/app/appconst"
 	"github.com/NibiruChain/nibiru/v2/evm/evmtest"
 	devgastypes "github.com/NibiruChain/nibiru/v2/x/devgas/v1/types"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
-	"github.com/NibiruChain/nibiru/v2/x/nutil/testutil"
 	"github.com/NibiruChain/nibiru/v2/x/sudo"
 
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 
 	"github.com/NibiruChain/nibiru/v2/evm/precompile/test"
 )
-
-func (s *Suite) ValidateTx(tx signing.Tx, t *testing.T) {
-	memoTx, ok := tx.(sdk.TxWithMemo)
-	if !ok {
-		s.Fail(sdkioerrors.Wrap(sdkerrors.ErrTxDecode, "invalid transaction type").Error(), "memoTx: %t", memoTx)
-	}
-
-	params := s.app.AccountKeeper.GetParams(s.ctx)
-	s.EqualValues(256, params.MaxMemoCharacters)
-
-	memoLen := len(memoTx.GetMemo())
-	s.True(memoLen < int(params.MaxMemoCharacters))
-}
 
 func (s *Suite) TestZeroGasActors() {
 	deps := evmtest.NewTestDeps()
