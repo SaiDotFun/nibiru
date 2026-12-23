@@ -23,6 +23,7 @@ crate-type = ["staticlib"]
 [features]
 default = []
 cranelift = ["cosmwasm-vm/cranelift"]
+wasmbench-replay = []
 # This feature requires Rust nightly because it depends on the unstable backtrace feature.
 backtraces = []
 
