@@ -42,7 +42,7 @@ func TestConsensusABCIInfo(t *testing.T) {
 		},
 		{
 			"fmt wrap hides code",
-			fmt.Errorf("x: %w", errFoo),
+			fmt.Errorf("x: %w", error(errFoo)), // error(): vet rejects %w on *Error
 			txResult{"undefined", 1, "x: foo failed"},
 		},
 		{
