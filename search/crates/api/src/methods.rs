@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use nibiru_search_query::{parse_order, EventGroup, PageRequest, TxFilter, MAX_QUERY_LENGTH};
+use nibiru_search_query::{parse_order, EventGroup, PageRequest, TxFilter};
 use nibiru_search_store::{Engine, Store};
 use nibiru_search_types::{Error, Result, SearchStore, TxRecord};
 use serde::Serialize;
@@ -236,7 +236,6 @@ impl<E: Engine> Api<E> {
         let engine = self.engine(check);
         let search = |page: PageRequest| match (&query, &filter) {
             (Some(query), None) => {
-                limit_query(query)?;
                 engine.tx_search(query, page)
             }
             (None, Some(filter)) => {
@@ -281,7 +280,6 @@ impl<E: Engine> Api<E> {
         let mut page = page(args)?;
         let order = args.string("order_by").map_err(Failure::Params)?.unwrap_or_default();
 
-        limit_query(&query)?;
         let engine = self.engine(check);
         match parse_order(&order, true) {
             Ok(reverse) => page.reverse = reverse,
@@ -344,13 +342,6 @@ fn page(args: &Args) -> std::result::Result<PageRequest, Failure> {
     let page = args.int("page").map_err(Failure::Params)?;
     let per_page = args.int("per_page").map_err(Failure::Params)?;
     Ok(PageRequest { page, per_page, reverse: false })
-}
-
-fn limit_query(query: &str) -> Result<()> {
-    if query.len() > MAX_QUERY_LENGTH {
-        return Err(Error::Query("maximum query length exceeded".into()));
-    }
-    Ok(())
 }
 
 /// The limit applies to the filter as Go would write it.
