@@ -27,10 +27,7 @@ var genesisApp = sync.OnceValues(testapp.NewNibiruTestAppAndContext)
 // changes. A test that commits blocks needs its own app.
 func setup() (*app.NibiruApp, keeper.Keeper, sdk.Context) {
 	nibiru, genesis := genesisApp()
-	// A new context also gets its own gas meter and events.
-	ctx := sdk.NewContext(genesis.MultiStore().CacheMultiStore(),
-		genesis.BlockHeader(), genesis.IsCheckTx(), genesis.Logger())
-	return nibiru, nibiru.SudoKeeper, ctx
+	return nibiru, nibiru.SudoKeeper, testapp.BranchState(genesis)
 }
 
 func (s *Suite) TestGenesis() {

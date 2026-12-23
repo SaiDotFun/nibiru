@@ -37,7 +37,7 @@ import (
 func TestUpgrade2_21_0MigratesAndSeedsEveryChain(t *testing.T) {
 	for _, chainID := range []string{"cataclysm-1", "nibiru-testnet-3", "localnet"} {
 		t.Run(chainID, func(t *testing.T) {
-			deps := newTestDeps()
+			deps := evmtest.SharedTestDeps()
 			deps.SetCtx(deps.Ctx().WithChainID(chainID).WithBlockHeight(1))
 			app, ctx := deps.App, deps.Ctx()
 			root, former := testutil.NewAccAddress(), testutil.NewAccAddress()
@@ -127,7 +127,7 @@ func setupErisReplay(t *testing.T) (*app.NibiruApp, sdk.Context) {
 	if erisReplay.app == nil {
 		erisReplay.app, erisReplay.ctx = importErisReplay(t)
 	}
-	return erisReplay.app, branchState(erisReplay.ctx)
+	return erisReplay.app, testapp.BranchState(erisReplay.ctx)
 }
 
 func importErisReplay(t *testing.T) (*app.NibiruApp, sdk.Context) {

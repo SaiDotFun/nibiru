@@ -51,16 +51,15 @@ type usdcUpgradeFixture struct {
 var usdcUpgrades = map[string]usdcUpgradeFixture{}
 
 // setupUSDCUpgrade returns the shared fixture for chainID on its own branch of
-// the state. See newTestDeps for the tests that need their own app.
+// the state. See evmtest.SharedTestDeps for the tests that need their own app.
 func setupUSDCUpgrade(t *testing.T, chainID string) usdcUpgradeFixture {
 	t.Helper()
 	f, ok := usdcUpgrades[chainID]
 	if !ok {
-		f = setupUSDCUpgradeFromDeps(t, chainID, newTestDeps())
-		requireShareable(f.deps)
+		f = setupUSDCUpgradeFromDeps(t, chainID, evmtest.SharedTestDeps())
 		usdcUpgrades[chainID] = f
 	}
-	f.deps.SetCtx(branchState(f.deps.Ctx()))
+	f.deps = f.deps.Branch()
 	return f
 }
 
@@ -636,7 +635,7 @@ func TestUSDCHolderSetKeeper(t *testing.T) {
 
 func testUSDCHolderSetKeeper(t *testing.T, chainID string) {
 	t.Helper()
-	deps := newTestDeps()
+	deps := evmtest.SharedTestDeps()
 	deps.SetCtx(deps.Ctx().WithChainID(chainID).WithGasMeter(sdk.NewInfiniteGasMeter()))
 	creator := sdk.AccAddress(bytes.Repeat([]byte{17}, 20))
 	deps.App.SudoKeeper.Sudoers.Set(deps.Ctx(), sudo.Sudoers{Root: creator.String()})
@@ -701,7 +700,7 @@ func TestUSDCHolderSetInstantiate2Parity(t *testing.T) {
 	creator := sdk.AccAddress(bytes.Repeat([]byte{17}, 20))
 	for index, chainID := range []string{"nibiru-localnet-0", "nibiru-testnet-2", "cataclysm-1"} {
 		t.Run(chainID, func(t *testing.T) {
-			deps := newTestDeps()
+			deps := evmtest.SharedTestDeps()
 			deps.SetCtx(deps.Ctx().WithChainID(chainID).WithGasMeter(sdk.NewInfiniteGasMeter()))
 			// Provision deployment authority explicitly, including on mainnet.
 			deps.App.SudoKeeper.Sudoers.Set(deps.Ctx(), sudo.Sudoers{Root: creator.String()})

@@ -8,10 +8,11 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/app/appconst"
 	"github.com/NibiruChain/nibiru/v2/app/upgrades"
+	"github.com/NibiruChain/nibiru/v2/evm/evmtest"
 )
 
 func TestUpgrade2_16_0_SetsGovVotingPeriodOnMainnet(t *testing.T) {
-	deps := newTestDeps()
+	deps := evmtest.SharedTestDeps()
 	deps.SetCtx(deps.Ctx().WithChainID(appconst.SDK_CHAIN_ID_MAINNET))
 
 	require.NoError(t, deps.RunUpgrade(upgrades.Upgrade2_16_0))
@@ -22,7 +23,7 @@ func TestUpgrade2_16_0_SetsGovVotingPeriodOnMainnet(t *testing.T) {
 }
 
 func TestUpgrade2_16_0_SkipsGovVotingPeriodOnNonMainnet(t *testing.T) {
-	deps := newTestDeps()
+	deps := evmtest.SharedTestDeps()
 	ctx := deps.Ctx()
 
 	before := deps.App.GovKeeper.GetParams(ctx)

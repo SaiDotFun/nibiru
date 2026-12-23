@@ -18,6 +18,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/eth"
 	"github.com/NibiruChain/nibiru/v2/evm"
 	"github.com/NibiruChain/nibiru/v2/evm/embeds"
+	"github.com/NibiruChain/nibiru/v2/evm/evmtest"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testutil"
 	tf "github.com/NibiruChain/nibiru/v2/x/tokenfactory/types"
@@ -26,7 +27,7 @@ import (
 func (s *Suite) TestUpgrade() {
 	s.T().Log("Set up a token with default metadata that mimics stNIBI on mainnet prior to v2.5.0")
 	var (
-		deps = newTestDeps()
+		deps = evmtest.SharedTestDeps()
 
 		// Original creator of the Bank Coin version of the token
 		erisAddr = testutil.NewAccAddress()

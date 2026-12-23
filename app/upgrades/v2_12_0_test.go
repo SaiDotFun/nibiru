@@ -10,13 +10,14 @@ import (
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 
 	"github.com/NibiruChain/nibiru/v2/app/upgrades"
+	"github.com/NibiruChain/nibiru/v2/evm/evmtest"
 	"github.com/NibiruChain/nibiru/v2/x/collections"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/denoms"
 	oracletypes "github.com/NibiruChain/nibiru/v2/x/oracle/types"
 )
 
 func TestV2_12_0_ClearsOracleState(t *testing.T) {
-	deps := newTestDeps()
+	deps := evmtest.SharedTestDeps()
 	ctx := deps.Ctx()
 	oracleKeeper := deps.App.OracleKeeper
 

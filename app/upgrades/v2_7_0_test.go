@@ -12,6 +12,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/eth"
 	"github.com/NibiruChain/nibiru/v2/evm"
 	"github.com/NibiruChain/nibiru/v2/evm/embeds"
+	"github.com/NibiruChain/nibiru/v2/evm/evmtest"
 )
 
 // Prior to v2.7.0 on mainnet, WNIBI.sol is live as a contract, but the EVM
@@ -19,7 +20,7 @@ import (
 // This test shows that the upgrade edits only the EVM module parameters without
 // deploying anything.
 func (s *Suite2_7_0) TestMainnet() {
-	deps := newTestDeps()
+	deps := evmtest.SharedTestDeps()
 
 	deps.SetCtx(deps.Ctx().WithChainID(appconst.SDK_CHAIN_ID_MAINNET)) // Pretend to be mainnet
 	s.Equal(
@@ -52,7 +53,7 @@ func (s *Suite2_7_0) TestMainnet() {
 // "0x0CaCF669f8446BeCA826913a3c6B96aCD4b02a97". If an account already exists
 // with that address, it gets overwritten to become WNIBI.sol.
 func (s *Suite2_7_0) TestOtherNibirus() {
-	deps := newTestDeps()
+	deps := evmtest.SharedTestDeps()
 
 	s.NotEqual(
 		big.NewInt(appconst.ETH_CHAIN_ID_MAINNET).String(),
