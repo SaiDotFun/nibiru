@@ -45,7 +45,7 @@ func searchChain(t *testing.T, height int64, seed string) *Environment {
 		blockStore.SaveBlock(block, parts, &types.Commit{Height: h})
 
 		blockEvents := []abci.Event{searchEvent("epoch", "number", fmt.Sprint(h), "mode", "EndBlock")}
-		response := &abci.ResponseFinalizeBlock{Events: blockEvents}
+		response := &abci.ResponseFinalizeBlock{Events: blockEvents, AppHash: []byte{1}}
 		batch := txindex.NewBatch(2)
 		for i, tx := range block.Txs {
 			result := abci.ExecTxResult{
