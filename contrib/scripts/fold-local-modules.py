@@ -12,7 +12,8 @@ the root module:
   3. Deletes the copies' go.mod and go.sum.
   4. Drops their replace and require lines from the root go.mod and rewrites
      their `tool` lines.
-  5. With --run: gofmt -w on changed files, then `go mod tidy`.
+  5. With --run: gofmt -w on changed files, then `go mod tidy`, then fails if
+     `go list -m all` still lists a folded module (a second copy in the build).
 
 A module stays as it is (replace line and go.mod kept) while a package from a
 module outside the repo imports it: folding it would make that importer pull
@@ -33,7 +34,8 @@ import sys
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SKIP_DIRS = {".git", "node_modules", "target", "vendor", "testdata"}
+# testdata stays in: Go code may import a package under testdata by its path.
+SKIP_DIRS = {".git", "node_modules", "target", "vendor"}
 LOOPVAR_GO = (1, 22)  # per-iteration loop variables start here
 
 
@@ -137,6 +139,12 @@ def outside_importers(listing: str, olds: set[str], root_module: str) -> dict[st
         for old, importers in new.items():
             found[old] = sorted(set(importers))
             folded.discard(old)
+
+
+def still_required(listing: str, olds: list[str]) -> list[str]:
+    """Folded module paths that `go list -m all` output still names."""
+    present = {line.split()[0] for line in listing.splitlines() if line.strip()}
+    return sorted(old for old in olds if old in present)
 
 
 def go_list(root: Path) -> str:
@@ -332,6 +340,11 @@ def apply(plan: Plan, root: Path, tidy: bool) -> None:
         run(["gofmt", "-w", *changed[i:i + 500]], root)
     if tidy:
         run(["go", "mod", "tidy"], root)
+        listing = subprocess.run(["go", "list", "-m", "all"], cwd=root,
+                                 capture_output=True, text=True, check=True).stdout
+        left = still_required(listing, [m.old for m in plan.modules])
+        if left:
+            raise SystemExit("error: folded modules still in the build: " + ", ".join(left))
 
 
 def main(argv: list[str] | None = None) -> int:

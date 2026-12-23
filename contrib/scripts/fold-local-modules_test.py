@@ -136,6 +136,12 @@ class Parsing(unittest.TestCase):
         self.assertEqual(fold.outside_importers(listing.replace("remote.io/x\tremote.io/x\tupstream.io/a", ""),
                                                 {"upstream.io/a", "upstream.io/b"}, "example.com/root"), {})
 
+    def test_still_required(self):
+        listing = "example.com/root\nupstream.io/math v1.0.0 => ./lib\nother.io/keep v1.2.3\n"
+        self.assertEqual(fold.still_required(listing, ["upstream.io/math", "upstream.io/math/extra"]),
+                         ["upstream.io/math"])
+        self.assertEqual(fold.still_required("example.com/root\n", ["upstream.io/math"]), [])
+
     def test_go_version_compare(self):
         self.assertTrue(fold.older_than("1.18", (1, 22)))
         self.assertTrue(fold.older_than("1.21.6", (1, 22)))
@@ -164,7 +170,8 @@ class Rewriting(unittest.TestCase):
               "module upstream.io/math/extra\n\ngo 1.22\n\nrequire upstream.io/math v1.0.0\n")
         write(root, "lib/third_party/extra/extra.go", EXTRA_GO)
         write(root, "cmd/app/main.go", MAIN_GO)
-        write(root, "testdata/fixture.go", 'package x\n\nimport "upstream.io/math"\n')
+        write(root, "testutil/testdata/fixture.go",
+              'package testdata\n\nimport "upstream.io/math"\n\nvar Three = math.Add(1, 2)\n')
         write(root, "tools/go.mod", "module example.com/tools\n\ngo 1.22\n")
         write(root, "tools/t.go", 'package tools\n\nimport _ "upstream.io/math"\n')
         write(root, "proto/a.proto", 'option (gogoproto.customtype) = "upstream.io/math.Int";\n')
@@ -195,7 +202,8 @@ class Rewriting(unittest.TestCase):
         main_go = plan.edits[self.tmp / "cmd/app/main.go"]
         self.assertIn('unresolved "upstream.io/math/missing"', main_go)
         self.assertTrue(any("upstream.io/math/missing" in x for x in plan.left))
-        self.assertNotIn(self.tmp / "testdata/fixture.go", plan.edits)
+        fixture = plan.edits[self.tmp / "testutil/testdata/fixture.go"]
+        self.assertIn('import "example.com/root/lib/third_party/math"', fixture)
         self.assertNotIn(self.tmp / "tools/t.go", plan.edits)
 
     def test_dry_run_writes_nothing(self):
@@ -217,8 +225,9 @@ class Rewriting(unittest.TestCase):
     @unittest.skipUnless(shutil.which("go"), "go toolchain not installed")
     def test_run_builds_and_tests(self):
         main = self.tmp / "cmd/app/main.go"
-        main.write_text(MAIN_GO.replace('\tunresolved "upstream.io/math/missing"\n', "")
-                        .replace("var _ = unresolved.X\n", ""))
+        main.write_text(MAIN_GO.replace('\tunresolved "upstream.io/math/missing"\n',
+                                        '\t"example.com/root/testutil/testdata"\n')
+                        .replace("var _ = unresolved.X\n", "var _ = testdata.Three\n"))
         with redirect_stdout(io.StringIO()):
             self.assertEqual(fold.main(["--root", str(self.tmp), "--run"]), 0)
         self.assertFalse((self.tmp / "lib/third_party/math/go.mod").exists())
