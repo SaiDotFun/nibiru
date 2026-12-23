@@ -2,8 +2,13 @@ package keeper
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strconv"
+	"strings"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/ed25519"
@@ -176,6 +181,12 @@ func (s contractMsgServer) CancelUnbondingDelegation(goCtx context.Context, msg 
 		"validator": msg.ValidatorAddress, "amount": newContractCoin(msg.Amount),
 		"creation_height": msg.CreationHeight,
 	}}); err != nil {
+		// The module reports this one failure as a gRPC status.
+		missing := fmt.Sprintf("unbonding delegation with delegator %s not found for validator %s",
+			msg.DelegatorAddress, msg.ValidatorAddress)
+		if strings.Contains(err.Error(), missing) {
+			return nil, status.Error(codes.NotFound, missing)
+		}
 		return nil, err
 	}
 	return &types.MsgCancelUnbondingDelegationResponse{}, nil

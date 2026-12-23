@@ -16,21 +16,33 @@ import (
 // The end-to-end comparison with the contract in the VM is
 // TestStakingContractMatchesModule in x/wasm/keeper.
 
-// host has a contract once addr is set, and fails every call with err.
+// host has a staking contract once addr is set. Every call sends effects to
+// the keeper, if there are any, and then fails with err.
 type host struct {
-	addr sdk.AccAddress
-	err  error
+	addr    sdk.AccAddress
+	err     error
+	keeper  *stakingkeeper.Keeper
+	effects string
 }
 
-func (h *host) XContract(ctx sdk.Context, _ string) (sdk.AccAddress, bool) {
-	ctx.GasMeter().ConsumeGas(1_000, "role lookup")
-	return h.addr, h.addr != nil
-}
-
-func (h *host) Sudo(sdk.Context, sdk.AccAddress, []byte) ([]byte, error) { return nil, h.err }
-
-func (h *host) ExecuteXWithSigner(sdk.Context, string, sdk.AccAddress, []byte, sdk.Coins) ([]byte, error) {
+func (h *host) call(ctx sdk.Context) ([]byte, error) {
+	if h.effects != "" {
+		if _, err := h.keeper.HandleContractMessage(ctx, json.RawMessage(`{"staking":[`+h.effects+`]}`)); err != nil {
+			return nil, err
+		}
+	}
 	return nil, h.err
+}
+
+func (h *host) XContract(ctx sdk.Context, role string) (sdk.AccAddress, bool) {
+	ctx.GasMeter().ConsumeGas(1_000, "role lookup")
+	return h.addr, h.addr != nil && role == stakingkeeper.ContractRole
+}
+
+func (h *host) Sudo(ctx sdk.Context, _ sdk.AccAddress, _ []byte) ([]byte, error) { return h.call(ctx) }
+
+func (h *host) ExecuteXWithSigner(ctx sdk.Context, _ string, _ sdk.AccAddress, _ []byte, _ sdk.Coins) ([]byte, error) {
+	return h.call(ctx)
 }
 
 func (s *KeeperTestSuite) TestUnregisteredContractChangesNoGas() {
@@ -74,39 +86,71 @@ func (s *KeeperTestSuite) TestContractErrorsKeepTheirCode() {
 }
 
 func (s *KeeperTestSuite) TestContractEffects() {
-	delegator := sdk.AccAddress(PKs[1].Address())
+	signer := sdk.AccAddress(PKs[1].Address())
 	coins := sdk.NewCoins(sdk.NewInt64Coin("stake", 7))
-	var hooks []string
-	s.stakingKeeper.BindContract(&host{}, nil, func(_ sdk.Context, hook json.RawMessage) error {
-		hooks = append(hooks, string(hook))
+	h := &host{addr: sdk.AccAddress(PKs[0].Address()), keeper: s.stakingKeeper}
+	var batches [][]json.RawMessage
+	s.stakingKeeper.BindContract(h, nil, func(_ sdk.Context, hooks []json.RawMessage) error {
+		batches = append(batches, hooks)
 		return nil
 	})
+	send := func(effects string) error {
+		h.effects = effects
+		_, err := s.msgServer.Delegate(s.ctx, &stakingtypes.MsgDelegate{
+			DelegatorAddress: signer.String(), Amount: sdk.NewInt64Coin("stake", 7),
+		})
+		return err
+	}
+	amount := `"amount":{"denom":"stake","amount":"7"}`
+	delegate := func(from sdk.AccAddress, pool string) string {
+		return `{"delegate_coins":{"delegator":"` + from.String() + `","pool":"` + pool + `",` + amount + `}}`
+	}
+
 	gomock.InOrder(
-		s.bankKeeper.EXPECT().DelegateCoinsFromAccountToModule(gomock.Any(), delegator, stakingtypes.BondedPoolName, coins),
+		s.bankKeeper.EXPECT().DelegateCoinsFromAccountToModule(gomock.Any(), signer, stakingtypes.BondedPoolName, coins),
 		s.bankKeeper.EXPECT().SendCoinsFromModuleToModule(gomock.Any(), stakingtypes.BondedPoolName, stakingtypes.NotBondedPoolName, coins),
 		s.bankKeeper.EXPECT().BurnCoins(gomock.Any(), stakingtypes.NotBondedPoolName, coins),
 	)
-	amount := `{"denom":"stake","amount":"7"}`
-	_, err := s.stakingKeeper.HandleContractMessage(s.ctx, json.RawMessage(`{"staking":[
-		{"delegate_coins":{"delegator":"`+delegator.String()+`","pool":"bonded_tokens_pool","amount":`+amount+`}},
-		{"hook":{"a":1}},
-		{"move_pool":{"to":"not_bonded_tokens_pool","amount":`+amount+`}},
-		{"burn":{"pool":"not_bonded_tokens_pool","amount":`+amount+`}}
-	]}`))
-	s.Require().NoError(err)
-	s.Require().Equal([]string{`{"a":1}`}, hooks)
+	s.Require().NoError(send(`{"hook":{"a":1}},` + delegate(signer, "bonded_tokens_pool") + `,{"hook":{"b":2}},
+		{"move_pool":{"to":"not_bonded_tokens_pool",` + amount + `}},
+		{"burn":{"pool":"not_bonded_tokens_pool",` + amount + `}}`))
+	s.Require().Equal([][]json.RawMessage{{[]byte(`{"a":1}`), []byte(`{"b":2}`)}}, batches)
+
+	// A hook that pays rewards waits for the effects before it.
+	batches = nil
+	s.Require().NoError(send(`{"hook":{"a":1}},{"event":{"type":"x","attributes":[]}},
+		{"hook":{"after_validator_removed":{}}},{"hook":{"b":2}}`))
+	s.Require().Equal([][]json.RawMessage{
+		{[]byte(`{"a":1}`)}, {[]byte(`{"after_validator_removed":{}}`), []byte(`{"b":2}`)},
+	}, batches)
 
 	// None of these reaches the bank.
 	for _, effect := range []string{
-		`{"burn":{"pool":"gov","amount":` + amount + `}}`,
-		`{"move_pool":{"to":"distribution","amount":` + amount + `}}`,
-		`{"delegate_coins":{"delegator":"` + delegator.String() + `","pool":"mint","amount":` + amount + `}}`,
+		delegate(sdk.AccAddress(PKs[2].Address()), "bonded_tokens_pool"),
+		delegate(signer, "mint"),
+		`{"burn":{"pool":"gov",` + amount + `}}`,
+		`{"move_pool":{"to":"distribution",` + amount + `}}`,
 		`{"burn":{"pool":"bonded_tokens_pool","amount":{"denom":"stake","amount":"-7"}}}`,
+		`{"burn":{"pool":"bonded_tokens_pool",` + amount + `,"extra":1}}`,
+		`{"burn":{"pool":"bonded_tokens_pool",` + amount + `},"move_pool":{"to":"bonded_tokens_pool",` + amount + `}}`,
 		`{"mint":{}}`,
+		`{}`,
 	} {
-		_, err := s.stakingKeeper.HandleContractMessage(s.ctx, json.RawMessage(`{"staking":[`+effect+`]}`))
-		s.Require().Error(err, effect)
+		s.Require().Error(send(effect), effect)
 	}
+
+	// Nobody signs the end of a block or a direct call.
+	h.effects = delegate(signer, "bonded_tokens_pool")
+	s.Require().Panics(func() { s.stakingKeeper.BlockValidatorUpdates(s.ctx) })
+	_, err := h.call(s.ctx)
+	s.Require().ErrorIs(err, sdkerrors.ErrUnauthorized)
+}
+
+func (s *KeeperTestSuite) TestSlashNeedsTheSlashingContract() {
+	s.stakingKeeper.BindContract(&host{addr: sdk.AccAddress(PKs[0].Address())}, nil)
+	s.Require().PanicsWithValue("x/staking is active without x/slashing", func() {
+		s.stakingKeeper.Slash(s.ctx, sdk.ConsAddress(PKs[1].Address()), 0, 1, sdk.OneDec())
+	})
 }
 
 var _ stakingkeeper.ContractHost = &host{}

@@ -17,7 +17,7 @@ import (
 )
 
 // BindWasm makes the native keepers, and every copy of them, use the contract
-// from the block where an upgrade registers it. Pass the result's StakingHook
+// from the block where an upgrade registers it. Pass the result's StakingHooks
 // to the staking keeper's BindContract, after distribution's hook.
 func BindWasm(wasm *wasmkeeper.Keeper, slashing slashingkeeper.Keeper, evidence evidencekeeper.Keeper) Contract {
 	contract := NewContract(wasm, wasmkeeper.NewDefaultPermissionKeeper(wasm))

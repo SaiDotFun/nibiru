@@ -119,15 +119,23 @@ func newBeginBlock(ctx sdk.Context, req sdk.RequestBeginBlock) beginBlock {
 	return msg
 }
 
-// StakingHook passes on the one x-staking hook that affects slashing.
-func (c Contract) StakingHook(ctx sdk.Context, hook json.RawMessage) error {
-	var name struct {
-		AfterValidatorBonded json.RawMessage `json:"after_validator_bonded"`
+// StakingHooks passes on the one x-staking hook that affects slashing.
+func (c Contract) StakingHooks(ctx sdk.Context, hooks []json.RawMessage) error {
+	for _, hook := range hooks {
+		var name struct {
+			AfterValidatorBonded json.RawMessage `json:"after_validator_bonded"`
+		}
+		if err := json.Unmarshal(hook, &name); err != nil {
+			return err
+		}
+		if name.AfterValidatorBonded == nil {
+			continue
+		}
+		if err := c.sudo(ctx, "hook", hook); err != nil {
+			return err
+		}
 	}
-	if err := json.Unmarshal(hook, &name); err != nil || name.AfterValidatorBonded == nil {
-		return err
-	}
-	return c.sudo(ctx, "hook", hook)
+	return nil
 }
 
 // Settle stores the live offset and missed count of every validator the

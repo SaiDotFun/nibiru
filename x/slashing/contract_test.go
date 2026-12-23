@@ -116,8 +116,9 @@ func TestSudoMessages(t *testing.T) {
 	})
 	bonded := fmt.Sprintf(`{"after_validator_bonded":{"validator":%q,"cons_addr":%q}}`,
 		sdk.ValAddress(one).String(), sdk.ConsAddress(one).String())
-	require.NoError(t, contract.StakingHook(ctx, json.RawMessage(bonded)))
-	require.NoError(t, contract.StakingHook(ctx, json.RawMessage(`{"after_validator_removed":{}}`)))
+	require.NoError(t, contract.StakingHooks(ctx, []json.RawMessage{
+		json.RawMessage(`{"after_validator_removed":{}}`), json.RawMessage(bonded),
+	}))
 	require.NoError(t, contract.Settle(ctx))
 	require.Len(t, v.sent, len(want.Sudo))
 	for i := range want.Sudo {

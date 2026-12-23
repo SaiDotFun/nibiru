@@ -85,7 +85,7 @@ func newSlashingWorld(t *testing.T) *slashingWorld {
 	w.staking.SetHooks(w.slashing.Hooks())
 	w.evidence = *evidencekeeper.NewKeeper(cdc, w.keys[evidencetypes.StoreKey], w.staking, w.slashing)
 	contract := slashing.BindWasm(w.k.WasmKeeper, w.slashing, w.evidence)
-	w.staking.BindContract(w.k.WasmKeeper, w.k.WasmStoreKey, contract.StakingHook)
+	w.staking.BindContract(w.k.WasmKeeper, w.k.WasmStoreKey, contract.StakingHooks)
 	return w
 }
 

@@ -1,6 +1,7 @@
 package keeper
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	sdkmath "cosmossdk.io/math"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/prefix"
@@ -21,7 +24,12 @@ import (
 // ContractRole is the x/wasm role of the x-staking contract. Once an instance
 // is registered it owns the module's state: this keeper passes messages and
 // block ends to it, and reads its records.
+//
+// Staking, slashing and distribution must be registered in the same upgrade.
 const ContractRole = "x/staking"
+
+// slashingRole is the contract that may slash and unjail.
+const slashingRole = "x/slashing"
 
 // ContractHost is the part of the x/wasm keeper that runs the contract.
 type ContractHost interface {
@@ -32,21 +40,22 @@ type ContractHost interface {
 	ExecuteXWithSigner(ctx sdk.Context, role string, signer sdk.AccAddress, msg []byte, funds sdk.Coins) ([]byte, error)
 }
 
-// ContractHook receives one staking hook as the contract wrote it.
-type ContractHook func(ctx sdk.Context, hook json.RawMessage) error
+// ContractHooks receives staking hooks as the contract wrote them, in order. One
+// contract call can need more than one batch; see batchHooks.
+type ContractHooks func(ctx sdk.Context, hooks []json.RawMessage) error
 
 // contractBinding is shared by every copy of the keeper, because the Wasm
 // keeper is built after the copies are handed out.
 type contractBinding struct {
 	host     ContractHost
 	storeKey storetypes.StoreKey
-	hooks    []ContractHook
+	hooks    []ContractHooks
 }
 
 // BindContract connects the keeper to the Wasm keeper, its store key and the
 // modules that act on staking hooks, in order. Nothing changes until an upgrade
 // registers an instance for [ContractRole].
-func (k Keeper) BindContract(host ContractHost, storeKey storetypes.StoreKey, hooks ...ContractHook) {
+func (k Keeper) BindContract(host ContractHost, storeKey storetypes.StoreKey, hooks ...ContractHooks) {
 	*k.contract = contractBinding{host, storeKey, hooks}
 }
 
@@ -80,17 +89,30 @@ func (readOnlyStore) Delete(_ []byte) { panic("x/staking state belongs to its co
 
 type obj = map[string]any
 
-type nativeEventsKey struct{}
+type contractCallKey struct{}
+
+// jailOnlyKey marks a jail that the contract sees as a slash of nothing.
+type jailOnlyKey struct{}
+
+// contractCall is what the effects of a call need to know about it.
+type contractCall struct {
+	// signer is nil in a host call.
+	signer sdk.AccAddress
+	events *sdk.EventManager
+}
 
 // callContract runs one contract call. A nil signer means a host call. It emits
-// what the effects emit, in order, and drops the events of the Wasm module.
+// what the effects emit, in order, and drops the events of the Wasm module. The
+// contract asks for no replies, so an effect that fails also fails the call, and
+// none of its events remain.
 func (k Keeper) callContract(ctx sdk.Context, addr, signer sdk.AccAddress, msg obj) (data []byte, err error) {
 	bz, err := json.Marshal(msg)
 	if err != nil {
 		return nil, err
 	}
 	events := sdk.NewEventManager()
-	call := ctx.WithEventManager(sdk.NewEventManager()).WithValue(nativeEventsKey{}, events)
+	call := ctx.WithEventManager(sdk.NewEventManager()).
+		WithValue(contractCallKey{}, contractCall{signer, events})
 	if signer == nil {
 		data, err = k.contract.host.Sudo(call, addr, bz)
 	} else {
@@ -138,6 +160,39 @@ func (k Keeper) contractEndBlock(ctx sdk.Context, addr sdk.AccAddress) []abci.Va
 	var updates types.ValidatorUpdates
 	k.cdc.MustUnmarshal(data, &updates)
 	return updates.Updates
+}
+
+// executeSlashing runs a message that the contract accepts only from the
+// slashing contract. The native slashing and evidence modules stop when that
+// contract takes over, so this serves other callers of the keeper. Like the
+// native methods, it panics on failure.
+func (k Keeper) executeSlashing(ctx sdk.Context, addr sdk.AccAddress, msg obj) []byte {
+	slashing, active := k.contract.host.XContract(ctx, slashingRole)
+	if !active {
+		panic(fmt.Sprintf("%s is active without %s", ContractRole, slashingRole))
+	}
+	data, err := k.callContract(ctx, addr, slashing, msg)
+	if err != nil {
+		panic(fmt.Errorf("x-staking slashing: %w", err))
+	}
+	return data
+}
+
+func (k Keeper) contractSlash(
+	ctx sdk.Context, addr sdk.AccAddress, consAddr sdk.ConsAddress, infractionHeight, power int64, fraction sdk.Dec, jail bool,
+) sdkmath.Int {
+	data := k.executeSlashing(ctx, addr, obj{"slash": obj{
+		"consensus_address": consAddr.Bytes(),
+		"infraction_height": strconv.FormatInt(infractionHeight, 10),
+		"power":             strconv.FormatInt(power, 10),
+		"fraction":          fraction.String(),
+		"jail":              jail,
+	}})
+	var burned sdkmath.Int
+	if err := json.Unmarshal(data, &burned); err != nil {
+		panic(fmt.Errorf("x-staking slash reply: %w", err))
+	}
+	return burned
 }
 
 // contractCoin is one coin in a contract message.
@@ -195,23 +250,91 @@ func (k Keeper) HandleContractMessage(ctx sdk.Context, raw json.RawMessage) ([]b
 	var msg struct {
 		Staking []contractEffect `json:"staking"`
 	}
-	if err := json.Unmarshal(raw, &msg); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&msg); err != nil {
 		return nil, sdkerrors.ErrInvalidRequest.Wrapf("x-staking effects: %s", err)
 	}
 	// Calls that do not come through this keeper, such as a slash by the
-	// x-slashing contract, return their events to the Wasm module.
-	if events, ok := ctx.Value(nativeEventsKey{}).(*sdk.EventManager); ok {
-		ctx = ctx.WithEventManager(events)
+	// slashing contract, return their events to the Wasm module.
+	call, _ := ctx.Value(contractCallKey{}).(contractCall)
+	if call.events != nil {
+		ctx = ctx.WithEventManager(call.events)
 	}
 	for _, effect := range msg.Staking {
-		if err := k.applyEffect(ctx, effect); err != nil {
-			return nil, err
+		if effect.count() != 1 {
+			return nil, sdkerrors.ErrInvalidRequest.Wrap("an x-staking effect needs exactly one step")
+		}
+	}
+	jailOnly := ctx.Value(jailOnlyKey{}) != nil
+	for _, step := range batchHooks(msg.Staking) {
+		if jailOnly && step.hooks != nil {
+			continue // Its only hook reports the slash, and nothing was slashed.
+		}
+		if step.hooks == nil {
+			if err := k.applyEffect(ctx, call.signer, step.effect); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		for _, run := range k.contract.hooks {
+			if err := run(ctx, step.hooks); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return nil, nil
 }
 
-func (k Keeper) applyEffect(ctx sdk.Context, effect contractEffect) error {
+// effectStep is a batch of hooks, or one other effect.
+type effectStep struct {
+	hooks  []json.RawMessage
+	effect contractEffect
+}
+
+// batchHooks groups hooks to save contract calls, and keeps every event where
+// the native module emits it. A hook that pays rewards starts a new batch when
+// other effects come before it. The rest emit nothing and carry their own
+// staking values, so they join the batch before them.
+func batchHooks(effects []contractEffect) (steps []effectStep) {
+	last := -1
+	for _, effect := range effects {
+		switch {
+		case effect.Hook == nil:
+			steps = append(steps, effectStep{effect: effect})
+		case last >= 0 && (last == len(steps)-1 || !paysRewards(effect.Hook)):
+			steps[last].hooks = append(steps[last].hooks, effect.Hook)
+		default:
+			last = len(steps)
+			steps = append(steps, effectStep{hooks: []json.RawMessage{effect.Hook}})
+		}
+	}
+	return steps
+}
+
+func paysRewards(hook json.RawMessage) bool {
+	var body struct {
+		SharesModified   json.RawMessage `json:"before_delegation_shares_modified"`
+		ValidatorRemoved json.RawMessage `json:"after_validator_removed"`
+	}
+	// A hook that does not parse keeps its place, and its receiver reports it.
+	return json.Unmarshal(hook, &body) != nil || body.SharesModified != nil || body.ValidatorRemoved != nil
+}
+
+func (e contractEffect) count() (n int) {
+	for _, set := range []bool{
+		e.DelegateCoins != nil, e.UndelegateCoins != nil, e.MovePool != nil,
+		e.Burn != nil, e.Hook != nil, e.Event != nil,
+	} {
+		if set {
+			n++
+		}
+	}
+	return n
+}
+
+// applyEffect runs every step except hooks.
+func (k Keeper) applyEffect(ctx sdk.Context, signer sdk.AccAddress, effect contractEffect) error {
 	switch {
 	case effect.DelegateCoins != nil:
 		e := effect.DelegateCoins
@@ -221,6 +344,10 @@ func (k Keeper) applyEffect(ctx sdk.Context, effect contractEffect) error {
 		delegator, coins, err := parsePayment(e.Delegator, e.Amount)
 		if err != nil {
 			return err
+		}
+		// The contract may only take coins from the account that signed.
+		if signer == nil || !delegator.Equals(signer) {
+			return sdkerrors.ErrUnauthorized.Wrapf("%s did not sign this delegation", delegator)
 		}
 		return k.bankKeeper.DelegateCoinsFromAccountToModule(ctx, delegator, e.Pool, coins)
 	case effect.UndelegateCoins != nil:
@@ -248,22 +375,14 @@ func (k Keeper) applyEffect(ctx sdk.Context, effect contractEffect) error {
 			return err
 		}
 		return k.bankKeeper.BurnCoins(ctx, effect.Burn.Pool, coins)
-	case effect.Hook != nil:
-		for _, run := range k.contract.hooks {
-			if err := run(ctx, effect.Hook); err != nil {
-				return err
-			}
-		}
-		return nil
 	case effect.Event != nil:
 		event := sdk.NewEvent(effect.Event.Type)
 		for _, attribute := range effect.Event.Attributes {
 			event = event.AppendAttributes(sdk.NewAttribute(attribute[0], attribute[1]))
 		}
 		ctx.EventManager().EmitEvent(event)
-		return nil
 	}
-	return sdkerrors.ErrUnknownRequest.Wrap("x-staking effect")
+	return nil
 }
 
 func parsePayment(address string, amount contractCoin) (sdk.AccAddress, sdk.Coins, error) {
