@@ -14,14 +14,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/query"
 )
 
-// AddressGenerator creates and returns a random address generator using rapid.
-func AddressGenerator(t *rapid.T) *rapid.Generator[sdk.AccAddress] {
-	return rapid.Custom(func(t *rapid.T) sdk.AccAddress {
-		pkBz := rapid.SliceOfN(rapid.Byte(), 20, 20).Draw(t, "hex")
-		return sdk.AccAddress(pkBz)
-	})
-}
-
 // PaginationGenerator creates and returns a pagination PageRequest generator
 // using rapid.
 func PaginationGenerator(t *rapid.T, maxLimit uint64) *rapid.Generator[*query.PageRequest] {

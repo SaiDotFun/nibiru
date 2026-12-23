@@ -119,18 +119,6 @@ func (sm *simpleMap) Sort() {
 	sm.sorted = true
 }
 
-// Returns a copy of sorted KVPairs.
-// NOTE these contain the hashed key and value.
-func (sm *simpleMap) KVPairs() kv.Pairs {
-	sm.Sort()
-	kvs := kv.Pairs{
-		Pairs: make([]kv.Pair, len(sm.Kvs.Pairs)),
-	}
-
-	copy(kvs.Pairs, sm.Kvs.Pairs)
-	return kvs
-}
-
 //----------------------------------------
 
 // A local extension to KVPair that can be hashed.
