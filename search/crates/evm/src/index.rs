@@ -357,6 +357,20 @@ impl EvmIndex {
         filter: &Filter,
         check: &dyn Fn() -> Result<()>,
     ) -> Result<Vec<Log>> {
+        let mut logs = Vec::new();
+        self.each_block_log(hash, filter, check, &mut |log| logs.push(log))?;
+        Ok(logs)
+    }
+
+    /// Like [`Self::block_logs`], without holding the logs together. Those
+    /// passed on before an error are not a result.
+    pub(crate) fn each_block_log(
+        &self,
+        hash: &Hash,
+        filter: &Filter,
+        check: &dyn Fn() -> Result<()>,
+        found: &mut dyn FnMut(Log),
+    ) -> Result<()> {
         let r = self.read();
         let height = match r.height(hash)? {
             Some(height) => height,
@@ -366,7 +380,7 @@ impl EvmIndex {
             }
         };
         // Go applies no limit here: the block is one that fit in consensus.
-        r.logs(filter, height, height, usize::MAX, check)
+        r.logs(filter, height, height, usize::MAX, check, found)
     }
 
     /// Logs from `from` to `to` in chain order. `None` stands for the highest
@@ -381,6 +395,21 @@ impl EvmIndex {
         limits: Limits,
         check: &dyn Fn() -> Result<()>,
     ) -> Result<Vec<Log>> {
+        let mut logs = Vec::new();
+        self.each_log(filter, (from, to), limits, check, &mut |log| logs.push(log))?;
+        Ok(logs)
+    }
+
+    /// Like [`Self::logs`], without holding the logs together. Those passed on
+    /// before an error are not a result.
+    pub(crate) fn each_log(
+        &self,
+        filter: &Filter,
+        (from, to): (Option<u64>, Option<u64>),
+        limits: Limits,
+        check: &dyn Fn() -> Result<()>,
+        found: &mut dyn FnMut(Log),
+    ) -> Result<()> {
         let r = self.read();
         let head = self.head(&r)?;
         let from = from.unwrap_or(head).max(1);
@@ -390,10 +419,10 @@ impl EvmIndex {
             return Err(Error::Query(format!("maximum [from, to] blocks distance: {max}")));
         }
         if from > to {
-            return Ok(vec![]);
+            return Ok(());
         }
         require(&r.coverage()?.heights(), from, to)?;
-        r.logs(filter, from, to, limits.logs, check)
+        r.logs(filter, from, to, limits.logs, check, found)
     }
 
     fn read(&self) -> Reader<'_> {
@@ -501,7 +530,8 @@ impl Reader<'_> {
         to: u64,
         max: usize,
         check: &dyn Fn() -> Result<()>,
-    ) -> Result<Vec<Log>> {
+        found: &mut dyn FnMut(Log),
+    ) -> Result<()> {
         let mut clauses: Vec<Vec<Cursor>> = Vec::new();
         if !filter.addresses.is_empty() {
             clauses.push(filter.addresses.iter().map(|a| Cursor::new(term(0, a))).collect());
@@ -510,7 +540,7 @@ impl Reader<'_> {
             clauses.push(any.iter().map(|t| Cursor::new(term(n, t))).collect());
         }
 
-        let mut out = Vec::new();
+        let mut count = 0;
         let mut block: Option<(u64, Hash, bool)> = None;
         let mut at = (from, 0);
         loop {
@@ -520,7 +550,7 @@ impl Reader<'_> {
                 let (first, last) = (key(&[], at), key(&[], (to, u32::MAX)));
                 match self.range(&self.tables.logs, first, last).next() {
                     Some(row) => at = split_key(&row?.0)?,
-                    None => return Ok(out),
+                    None => return Ok(()),
                 }
             }
             // Move `at` forward until every clause has a log exactly there.
@@ -535,7 +565,7 @@ impl Reader<'_> {
                         let found = cursor.seek(self, at, to)?;
                         next = [next, found].into_iter().flatten().min();
                     }
-                    let Some(next) = next else { return Ok(out) };
+                    let Some(next) = next else { return Ok(()) };
                     moved |= next != at;
                     at = next;
                 }
@@ -551,7 +581,7 @@ impl Reader<'_> {
             if !open {
                 // Go skips the whole block.
                 if at.0 == to {
-                    return Ok(out);
+                    return Ok(());
                 }
                 at = (at.0 + 1, 0);
                 continue;
@@ -559,10 +589,11 @@ impl Reader<'_> {
             let row = self.get(&self.tables.logs, &key(&[], at))?.ok_or_else(corrupt)?;
             let log = read_log(&row, at.0, &hash)?;
             if filter.matches(&log) {
-                if out.len() == max {
+                if count == max {
                     return Err(Error::Query(format!("query returned more than {max} results")));
                 }
-                out.push(log);
+                count += 1;
+                found(log);
             }
             at.1 += 1;
         }

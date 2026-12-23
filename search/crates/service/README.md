@@ -61,6 +61,20 @@ node, and only for the returned page.
 - Keep `storage.discard_abci_responses = false`. This service reads
   `/block_results`, which stops without the stored responses.
 
+## Metrics
+
+`--metrics 127.0.0.1:26661` serves `/metrics` for Prometheus on a port of its own.
+It is off by default, as in the Go node. All names start with `nibiru_search_`:
+
+- `indexed_height`, `node_height`, `missing_heights`, `evm_indexed_height` and
+  `evm_missing_heights`. Alert when `node_height - indexed_height` stays large, and
+  when `node_height` stops rising, because a silent node keeps its last value.
+- For each `method`: `requests_total`, `not_indexed_total` (refused for a missing
+  height), `time_limit_total` (reached `--search-seconds`), `busy_total` (no free
+  search place) and `replies_full_total` (no memory left for the reply). One call
+  can count for more than one of these reasons, so do not add them up. A call whose
+  client left before its end is not counted.
+
 ## Differences From the Go Node
 
 - A search that names a height outside the index, with `=` or as an upper bound
@@ -71,7 +85,8 @@ node, and only for the returned page.
   searched in `coverage`, as Go does.
 - A transaction that is included again counts at its last inclusion, as in Go. Until
   that block is indexed, a search can return the earlier inclusion without an
-  error.
+  error. After a stop of more than 100 blocks this can last longer, because the
+  missing blocks are filled in later.
 - A numeric or time comparison works on event types with a slash, such as
   `wasm-sai/perp/trade.leverage > 5`. Go returns no matches for these.
 - A search ends after `--search-seconds`, and waits as long for one of
@@ -92,8 +107,9 @@ node, and only for the returned page.
 - A reply that takes longer than 10 seconds to send is cut off, as in Go. All
   replies being sent may use 256 MiB together. Above that, a search returns the
   error `too many replies are being sent, try again`.
-- Clients may cache a found transaction for a day, but not a failed lookup, and
-  nothing while heights are missing from the index.
+- `/tx` lets clients keep a transaction for a day only if it succeeded and no
+  height is missing from the index. A failed one can be included again. Go allows
+  it for every transaction it finds, and over JSON-RPC also for a failed lookup.
 - Errors for malformed or unknown arguments of `eth_` methods have the code of the
   Go node, but other wording.
 - The `data` text of errors for malformed JSON is worded differently. Codes,

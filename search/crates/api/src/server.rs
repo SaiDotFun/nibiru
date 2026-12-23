@@ -26,6 +26,7 @@ use crate::args::Args;
 use crate::eth;
 use crate::json::encode;
 use crate::methods::{Api, Failure, Method, METHODS};
+use crate::metrics::{self, Calls};
 use crate::slow::{shape, SlowLog};
 use crate::target::{LenientTarget, NextRequest};
 
@@ -33,9 +34,14 @@ use crate::target::{LenientTarget, NextRequest};
 const MAX_BODY: usize = 1_000_000;
 const MAX_BATCH: usize = 10;
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Connections to the metrics are served in turn, and Prometheus waits for 10
+/// seconds by default, so one of them must not take long.
+const SCRAPE_TIME: Duration = Duration::from_secs(2);
 
 /// What Go says when a search runs out of time.
 pub(crate) const TIME_LIMIT: &str = "context deadline exceeded";
+pub(crate) const BUSY: &str = "too many searches are running, try again";
+pub(crate) const REPLIES_FULL: &str = "too many replies are being sent, try again";
 
 const PARSE: (i64, &str) = (-32700, "Parse error. Invalid JSON");
 const INVALID_REQUEST: (i64, &str) = (-32600, "Invalid Request");
@@ -61,6 +67,7 @@ pub struct Server<E> {
     limits: Limits,
     searches: Arc<Semaphore>,
     pub(crate) slow: SlowLog,
+    pub(crate) calls: Calls,
     /// One permit for each KiB of `Limits::reply_bytes`.
     replies: Arc<Semaphore>,
 }
@@ -95,7 +102,14 @@ impl<E: Engine + 'static> Server<E> {
     pub fn new(api: Api<E>, limits: Limits) -> Arc<Self> {
         let searches = Arc::new(Semaphore::new(limits.searches));
         let replies = Arc::new(Semaphore::new(limits.reply_bytes >> 10));
-        Arc::new(Server { api, limits, searches, slow: SlowLog::default(), replies })
+        Arc::new(Server {
+            api,
+            limits,
+            searches,
+            slow: SlowLog::default(),
+            calls: Calls::default(),
+            replies,
+        })
     }
 
     /// Answers requests until the listener fails.
@@ -127,6 +141,36 @@ impl<E: Engine + 'static> Server<E> {
                     .await;
                 drop(place);
             });
+        }
+    }
+
+    /// Answers `GET /metrics` on a port of its own, one connection at a time.
+    pub async fn serve_metrics(self: Arc<Self>, listener: TcpListener) {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            };
+            let service = service_fn(|request: Request<Incoming>| {
+                let server = self.clone();
+                async move {
+                    if request.uri().path() != "/metrics" {
+                        let page = "404 page not found\n";
+                        return Ok::<_, Infallible>(respond(StatusCode::NOT_FOUND, "text/plain", page));
+                    }
+                    let text = tokio::task::spawn_blocking(move || {
+                        metrics::text(&server.api, &server.calls)
+                    });
+                    Ok(match text.await {
+                        Ok(Ok(text)) => respond(StatusCode::OK, "text/plain; version=0.0.4", text),
+                        _ => respond(StatusCode::INTERNAL_SERVER_ERROR, "text/plain", ""),
+                    })
+                }
+            });
+            let connection = hyper::server::conn::http1::Builder::new()
+                .keep_alive(false)
+                .serve_connection(TokioIo::new(stream), service);
+            let _ = tokio::time::timeout(SCRAPE_TIME, connection).await;
         }
     }
 
@@ -215,7 +259,10 @@ impl<E: Engine + 'static> Server<E> {
                 let positional = &method.args[..method.positional];
                 let result = match Args::from_json(call.params.as_deref(), positional) {
                     Ok(args) => self.clone().call(method, args).await,
-                    Err(e) => Err(Failure::Params(e)),
+                    Err(e) => {
+                        self.calls.count(method.name, Some(&e));
+                        Err(Failure::Params(e))
+                    }
                 };
                 cacheable &= matches!(result, Ok(((_, true), _)));
                 match result {
@@ -233,6 +280,7 @@ impl<E: Engine + 'static> Server<E> {
                     Ok(None) => {}
                     Ok(held) => (share, uncounted) = (held, 0),
                     Err(failure) => {
+                        self.calls.refuse(&call.method, REPLIES_FULL);
                         cacheable = false;
                         uncounted -= reply.len();
                         reply = failed(id, failure, "json params");
@@ -262,7 +310,7 @@ impl<E: Engine + 'static> Server<E> {
     ) -> Result<Held<(String, bool)>, Failure> {
         let server = self.clone();
         let size = |result: &(String, bool)| result.0.len();
-        self.limited(method.needs_place(&args), size, move |deadline, check| {
+        let result = self.limited(method.needs_place(&args), size, move |deadline, check| {
             let result = server.api.call(method.name, &args, deadline, check);
             // A client that left ends its search with the same error, but earlier.
             if matches!(&result, Err(Failure::Call(e)) if e == TIME_LIMIT)
@@ -270,10 +318,12 @@ impl<E: Engine + 'static> Server<E> {
             {
                 server.slow.write(method.name, || shape(method.name, &args));
             }
-            let result = result?;
-            Ok((result, method.cacheable && server.api.complete()?))
-        })
-        .await
+            result
+        });
+        let result = result.await;
+        let error = result.as_ref().err().map(|(Failure::Call(e) | Failure::Params(e))| e.as_str());
+        self.calls.count(method.name, error);
+        result
     }
 
     /// Runs work on a blocking thread. A search holds its place until it
@@ -292,9 +342,7 @@ impl<E: Engine + 'static> Server<E> {
             let wait = self.searches.clone().acquire_owned();
             match tokio::time::timeout(limit, wait).await {
                 Ok(place) => Some(place.expect("never closed")),
-                Err(_) => {
-                    return Err(Failure::Call("too many searches are running, try again".into()))
-                }
+                Err(_) => return Err(Failure::Call(BUSY.into())),
             }
         } else {
             None
@@ -328,7 +376,7 @@ impl<E: Engine + 'static> Server<E> {
         let share = bytes.min(self.limits.reply_bytes) >> 10;
         match self.replies.clone().try_acquire_many_owned(share as u32) {
             Ok(share) => Ok(Some(share)),
-            Err(_) => Err(Failure::Call("too many replies are being sent, try again".into())),
+            Err(_) => Err(Failure::Call(REPLIES_FULL.into())),
         }
     }
 }
@@ -379,7 +427,12 @@ fn parse_calls(body: &[u8]) -> Result<Vec<Call>, String> {
 }
 
 pub(crate) fn success(id: &Value, result: &str) -> String {
-    format!("{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{result}}}", encode(id))
+    format!("{}{result}}}", begin_success(id))
+}
+
+/// A successful reply up to its result. The result and a brace complete it.
+pub(crate) fn begin_success(id: &Value) -> String {
+    format!("{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":", encode(id))
 }
 
 fn failed(id: &Value, failure: Failure, source: &str) -> String {

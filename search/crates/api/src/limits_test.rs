@@ -382,6 +382,11 @@ async fn a_transaction_is_not_cached_while_heights_are_missing() {
     let dir = tempfile::tempdir().unwrap();
     let port = listen(server(dir.path(), &gap, &blocks(), FAST, &node[0])).await;
     assert!(!cached(port).await);
+    // Without a gap, only a transaction that succeeded stays as it is.
+    let mut failed = blocks();
+    failed[2].txs[0].code = 5;
+    let (_dir, port) = serve(&failed, FAST, &node, Some(4)).await;
+    assert!(!cached(port).await);
 }
 
 /// Four blocks, one with a transaction whose log has 8 MB.
@@ -510,19 +515,16 @@ impl Engine for Growing {
     }
 }
 
-/// The hash is read before the coverage. A block that is indexed in between
-/// must not turn an existing transaction into one that does not exist.
-#[test]
-fn a_transaction_indexed_during_its_lookup_is_found() {
-    let dir = tempfile::tempdir().unwrap();
+/// An API whose first `reads` see `before` and whose later reads see `blocks()`.
+fn growing(dir: &Path, before: &[BlockRecord], reads: usize) -> Api<Growing> {
     let index = |name: &str, blocks: &[BlockRecord]| {
-        let path = dir.path().join(name);
+        let path = dir.join(name);
         Store::open_fjall(&path, 1 << 20).unwrap().append(blocks).unwrap();
         Fjall::open(&path, 1 << 20).unwrap()
     };
     let left = Arc::new(AtomicUsize::new(usize::MAX));
     let engine = Growing {
-        before: index("before", &blocks()[..2]),
+        before: index("before", before),
         after: index("after", &blocks()),
         left: left.clone(),
     };
@@ -530,20 +532,48 @@ fn a_transaction_indexed_during_its_lookup_is_found() {
     progress.saw(4);
     let api = Api {
         store: Arc::new(Store::new(engine).unwrap()),
-        evm: Arc::new(EvmIndex::open(dir.path().join("evm"), "test-1", 1).unwrap()),
+        evm: Arc::new(EvmIndex::open(dir.join("evm"), "test-1", 1).unwrap()),
         node: Node::new(vec!["http://127.0.0.1:1".into()], Duration::from_secs(1)),
         progress,
         first_height: 1,
         max_lag: 1,
     };
-    // Block 3 has the transaction. Only the first read comes before it.
-    left.store(1, Ordering::Relaxed);
-    let hash = json::hash(&tx(1, "t3", vec![]).hash);
-    let args = Args::from_uri(HashMap::from([("hash".into(), format!("0x{hash}"))]));
+    left.store(reads, Ordering::Relaxed);
+    api
+}
+
+fn look_up(api: &Api<Growing>, tx: &TxRecord) -> (Value, bool) {
+    let hash = format!("0x{}", json::hash(&tx.hash));
+    let args = Args::from_uri(HashMap::from([("hash".into(), hash)]));
     let deadline = Instant::now() + Duration::from_secs(5);
-    let found = api.call("tx", &args, deadline, &|| Ok(())).unwrap();
-    let found: Value = serde_json::from_str(&found).unwrap();
-    assert_eq!((&found["hash"], &found["height"]), (&hash.into(), &"3".into()));
+    let (found, keep) = api.call("tx", &args, deadline, &|| Ok(())).unwrap();
+    (serde_json::from_str(&found).unwrap(), keep)
+}
+
+/// The hash is read before the coverage. A block that is indexed in between
+/// must not turn an existing transaction into one that does not exist.
+#[test]
+fn a_transaction_indexed_during_its_lookup_is_found() {
+    let dir = tempfile::tempdir().unwrap();
+    // Block 3 has the transaction. Two reads come before it: whether heights are
+    // missing, and the hash.
+    let api = growing(dir.path(), &blocks()[..2], 2);
+    let (found, _) = look_up(&api, &tx(1, "t3", vec![]));
+    assert_eq!(found["height"], "3");
+}
+
+/// "again" is at heights 1 and 3. Block 3 is missing when the lookup starts and
+/// fills the gap before it ends, so the reply may be the inclusion at height 1.
+#[test]
+fn a_reply_from_an_index_with_a_gap_is_not_kept_when_the_gap_closes() {
+    let mut gap = blocks();
+    gap.remove(2);
+    for (reads, height) in [(1, "3"), (2, "1")] {
+        let dir = tempfile::tempdir().unwrap();
+        let api = growing(dir.path(), &gap, reads);
+        let (found, keep) = look_up(&api, &tx(0, "again", vec![]));
+        assert_eq!((&found["height"], keep), (&height.into(), false));
+    }
 }
 
 /// A block with real Ethereum transactions at height 1, and the Go node's

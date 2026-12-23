@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use nibiru_search_evm::rpc::{call, hash_argument, transaction_json, RpcError, METHODS};
+use nibiru_search_evm::rpc::{hash_argument, transaction_json, write, RpcError, METHODS};
 use nibiru_search_evm::{decode, eth_chain_id, Hash, Limits};
 use nibiru_search_store::Engine;
 use nibiru_search_types::{Error, Result, SearchStore};
@@ -11,7 +11,7 @@ use serde_json::value::RawValue;
 use serde_json::Value;
 
 use crate::methods::{Api, Failure};
-use crate::server::{error, success, Held, Server, TIME_LIMIT};
+use crate::server::{begin_success, error, success, Held, Server, TIME_LIMIT};
 use crate::slow::eth_shape;
 
 /// Needs the transaction itself, which the search store has and the EVM index
@@ -21,6 +21,10 @@ const BY_HASH: &str = "eth_getTransactionByHash";
 /// What a method gives: its result as JSON, or why there is none.
 type Outcome = std::result::Result<String, RpcError>;
 
+pub(crate) fn names() -> impl Iterator<Item = &'static str> {
+    METHODS.into_iter().chain([BY_HASH])
+}
+
 /// Answers one call under the limits every search has. `None` means that the
 /// service does not have the method.
 pub(crate) async fn reply<E: Engine + 'static>(
@@ -29,34 +33,49 @@ pub(crate) async fn reply<E: Engine + 'static>(
     method: &str,
     params: Option<&RawValue>,
 ) -> Option<Held<String>> {
-    let method = METHODS.into_iter().chain([BY_HASH]).find(|m| *m == method)?;
+    let method = names().find(|m| *m == method)?;
     // The request parsed, so its parameters do.
     let params = params.map_or(Value::Null, |p| serde_json::from_str(p.get()).unwrap_or_default());
+    let counting = server.clone();
     let result = if method == BY_HASH {
         match hash_argument(&params) {
-            Ok(hash) => transaction(server, hash).await,
+            Ok(hash) => transaction(server, hash)
+                .await
+                .map(|(outcome, share)| (outcome.map(|result| success(id, &result)), share)),
             Err(e) => Ok((Err(e), None)),
         }
     } else {
         // Wallets poll for a receipt, and one costs a few reads, like `tx`.
         let search = matches!(method, "eth_getLogs" | "eth_getBlockReceipts");
         let owner = server.clone();
+        // The result goes straight into the reply, so that it is held once.
+        let mut reply = begin_success(id);
         let work = move |deadline: Instant, check: &dyn Fn() -> Result<()>| {
-            let result = call(&owner.api.evm, Limits::default(), method, &params, check)
+            let evm = &owner.api.evm;
+            let result = write(evm, Limits::default(), method, &params, check, &mut reply)
                 .expect("the method is in the list");
             if out_of_time(&result, deadline) {
                 owner.slow.write(method, || eth_shape(&params));
             }
-            Ok(result.map(|v| v.to_string()))
+            Ok(result.map(|()| {
+                reply.push('}');
+                // Its length counts against the memory for replies.
+                reply.shrink_to_fit();
+                reply
+            }))
         };
         server.limited(search, size, work).await
     };
     let failure = match result {
-        Ok((Ok(result), share)) => return Some((success(id, &result), share)),
+        Ok((Ok(reply), share)) => {
+            counting.calls.count(method, None);
+            return Some((reply, share));
+        }
         Ok((Err(e), _)) => e,
         // The code Go's Ethereum server gives any failed call.
         Err(Failure::Call(message) | Failure::Params(message)) => RpcError { code: -32000, message },
     };
+    counting.calls.count(method, Some(&failure.message));
     Some((error(Some(id), (failure.code, &failure.message), ""), None))
 }
 
