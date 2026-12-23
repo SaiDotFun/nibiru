@@ -14,10 +14,19 @@ use crate::server::{BUSY, REPLIES_FULL, TIME_LIMIT};
 
 const COUNTERS: [(&str, &str); 5] = [
     ("requests", "Calls of a method."),
-    ("not_indexed", "Calls refused because they need a height that is not indexed."),
+    (
+        "not_indexed",
+        "Calls refused because they need a height that is not indexed.",
+    ),
     ("time_limit", "Calls stopped at --search-seconds."),
-    ("busy", "Calls refused because all --max-searches places were taken."),
-    ("replies_full", "Calls refused because the replies being sent used all their memory."),
+    (
+        "busy",
+        "Calls refused because all --max-searches places were taken.",
+    ),
+    (
+        "replies_full",
+        "Calls refused because the replies being sent used all their memory.",
+    ),
 ];
 
 /// Counters for each method the service has, in the order of `COUNTERS`. Names
@@ -48,7 +57,9 @@ impl Calls {
             TIME_LIMIT => 2,
             BUSY => 3,
             REPLIES_FULL => 4,
-            e if e.starts_with("heights ") && e.contains(" are not indexed") => 1,
+            e if e.starts_with("heights ") && e.contains(" are not indexed") => {
+                1
+            }
             _ => return,
         };
         self.add(method, reason);
@@ -63,29 +74,55 @@ impl Calls {
 
 pub(crate) fn text<E: Engine>(api: &Api<E>, calls: &Calls) -> Result<String> {
     let (own, evm) = (api.store.coverage()?, api.evm.coverage()?);
-    let head = |covered: &[(u64, u64)]| covered.last().map_or(0, |range| range.1);
+    let head =
+        |covered: &[(u64, u64)]| covered.last().map_or(0, |range| range.1);
     let node = api.progress.latest.load(Relaxed);
     let missing = |covered: &[(u64, u64)]| -> u64 {
-        gaps(covered, api.first_height, node.max(head(&own))).map(|(from, to)| to - from + 1).sum()
+        gaps(covered, api.first_height, node.max(head(&own)))
+            .map(|(from, to)| to - from + 1)
+            .sum()
     };
     let mut out = String::new();
     let mut gauge = |name: &str, help: &str, value: u64| {
         let name = format!("nibiru_search_{name}");
-        let _ = writeln!(out, "# HELP {name} {help}\n# TYPE {name} gauge\n{name} {value}");
+        let _ = writeln!(
+            out,
+            "# HELP {name} {help}\n# TYPE {name} gauge\n{name} {value}"
+        );
     };
     gauge("indexed_height", "Highest indexed height.", head(&own));
-    gauge("missing_heights", "Heights up to the node's that are not indexed.", missing(&own));
-    gauge("evm_indexed_height", "Highest height in the Ethereum index.", head(&evm));
-    gauge("evm_missing_heights", "The same for the Ethereum index.", missing(&evm));
+    gauge(
+        "missing_heights",
+        "Heights up to the node's that are not indexed.",
+        missing(&own),
+    );
+    gauge(
+        "evm_indexed_height",
+        "Highest height in the Ethereum index.",
+        head(&evm),
+    );
+    gauge(
+        "evm_missing_heights",
+        "The same for the Ethereum index.",
+        missing(&evm),
+    );
     // Left out while it is unknown, since zero would look like a height.
     if node > 0 {
-        gauge("node_height", "Highest height the node can serve, one below its newest.", node);
+        gauge(
+            "node_height",
+            "Highest height the node can serve, one below its newest.",
+            node,
+        );
     }
     for (i, (name, help)) in COUNTERS.iter().enumerate() {
         let name = format!("nibiru_search_{name}_total");
         let _ = writeln!(out, "# HELP {name} {help}\n# TYPE {name} counter");
         for (method, counters) in &calls.0 {
-            let _ = writeln!(out, "{name}{{method=\"{method}\"}} {}", counters[i].load(Relaxed));
+            let _ = writeln!(
+                out,
+                "{name}{{method=\"{method}\"}} {}",
+                counters[i].load(Relaxed)
+            );
         }
     }
     Ok(out)

@@ -60,10 +60,12 @@ fn node(
             std::thread::spawn(move || {
                 let mut request = [0; 4096];
                 let length = stream.read(&mut request).unwrap_or(0);
-                let request = String::from_utf8_lossy(&request[..length]).into_owned();
+                let request =
+                    String::from_utf8_lossy(&request[..length]).into_owned();
                 counter.fetch_add(1, Ordering::Relaxed);
                 let height = request.split("height=").nth(1).unwrap_or("");
-                let digits: String = height.chars().take_while(char::is_ascii_digit).collect();
+                let digits: String =
+                    height.chars().take_while(char::is_ascii_digit).collect();
                 std::thread::sleep(delay);
                 let body = reply(digits.parse().unwrap_or(0));
                 let length = body.len();
@@ -79,16 +81,23 @@ fn node(
 
 /// A node at this height. It answers `/status` only.
 fn at_height(tip: u64) -> String {
-    let status = format!(r#"{{"result":{{"sync_info":{{"latest_block_height":"{tip}"}}}}}}"#);
+    let status = format!(
+        r#"{{"result":{{"sync_info":{{"latest_block_height":"{tip}"}}}}}}"#
+    );
     node(Duration::ZERO, move |_| status.clone()).0
 }
 
 fn found(height: u64) -> String {
-    format!(r#"{{"result":{{"block_id":{{"hash":"{height}"}},"block":{{"data":{{"txs":[]}}}}}}}}"#)
+    format!(
+        r#"{{"result":{{"block_id":{{"hash":"{height}"}},"block":{{"data":{{"txs":[]}}}}}}}}"#
+    )
 }
 
 fn block_search(query: &str) -> String {
-    format!("/block_search?per_page=100&query={}", encoded(&format!("{query:?}")))
+    format!(
+        "/block_search?per_page=100&query={}",
+        encoded(&format!("{query:?}"))
+    )
 }
 
 fn again() -> String {
@@ -99,22 +108,30 @@ fn again() -> String {
 /// that stops at the index would look complete.
 #[tokio::test(flavor = "multi_thread")]
 async fn heights_above_the_index_are_an_error_while_the_tip_is_unknown() {
-    let (_dir, port) = serve(&blocks(), FAST, &["http://127.0.0.1:1".into()], None).await;
+    let (_dir, port) =
+        serve(&blocks(), FAST, &["http://127.0.0.1:1".into()], None).await;
     let query = encoded(r#""tx.height <= 9""#);
     let (status, body) = get(port, &format!("/tx_search?query={query}")).await;
     assert_eq!(status, 500, "{body}");
-    assert_eq!(body["error"]["data"], "heights 5..=9 are not indexed, the last indexed height is 4");
+    assert_eq!(
+        body["error"]["data"],
+        "heights 5..=9 are not indexed, the last indexed height is 4"
+    );
 }
 
 /// The node reports the highest height it can serve, which is one below its
 /// newest block. A search that asks for that block must not end before it.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_newest_block_of_the_chain_is_not_left_out_silently() {
-    let (_dir, port) = serve(&blocks(), FAST, &["http://127.0.0.1:1".into()], Some(4)).await;
+    let (_dir, port) =
+        serve(&blocks(), FAST, &["http://127.0.0.1:1".into()], Some(4)).await;
     let query = encoded(r#""tx.height <= 5""#);
     let (status, body) = get(port, &format!("/tx_search?query={query}")).await;
     assert_eq!(status, 500, "{body}");
-    assert_eq!(body["error"]["data"], "heights 5..=5 are not indexed, the last indexed height is 4");
+    assert_eq!(
+        body["error"]["data"],
+        "heights 5..=5 are not indexed, the last indexed height is 4"
+    );
 }
 
 /// Clients poll for what comes after the newest height they have seen.
@@ -123,15 +140,20 @@ async fn polling_above_the_newest_indexed_height_finds_nothing_yet() {
     for latest in [Some(4), None] {
         let (_dir, port) =
             serve(&blocks(), FAST, &["http://127.0.0.1:1".into()], latest).await;
-        for (method, query) in [("tx_search", "tx.height>4"), ("block_search", "block.height>4")] {
+        for (method, query) in [
+            ("tx_search", "tx.height>4"),
+            ("block_search", "block.height>4"),
+        ] {
             let query = encoded(&format!("{query:?}"));
-            let (status, body) = get(port, &format!("/{method}?query={query}")).await;
+            let (status, body) =
+                get(port, &format!("/{method}?query={query}")).await;
             assert_eq!(status, 200, "{method}, latest {latest:?}: {body}");
             assert_eq!(body["result"]["total_count"], "0");
         }
         // A named height that is not indexed is still an error.
         let query = encoded(r#""tx.height>4 AND tx.height<=5""#);
-        let (status, body) = get(port, &format!("/tx_search?query={query}")).await;
+        let (status, body) =
+            get(port, &format!("/tx_search?query={query}")).await;
         assert_eq!(status, 500, "latest {latest:?}: {body}");
     }
 }
@@ -140,9 +162,15 @@ async fn polling_above_the_newest_indexed_height_finds_nothing_yet() {
 #[tokio::test(flavor = "multi_thread")]
 async fn waiting_for_the_node_ends_with_the_search_time() {
     let ((_a, first), (_b, second)) = (silent(), silent());
-    let limits = Limits { search_time: Duration::from_secs(2), ..FAST };
+    let limits = Limits {
+        search_time: Duration::from_secs(2),
+        ..FAST
+    };
     let (_dir, port) = serve(&blocks(), limits, &[first, second], Some(4)).await;
-    for target in [block_search("block.height = 1"), format!("{}&prove=true", again())] {
+    for target in [
+        block_search("block.height = 1"),
+        format!("{}&prove=true", again()),
+    ] {
         let start = Instant::now();
         assert_eq!(get(port, &target).await.0, 500);
         let took = start.elapsed();
@@ -154,19 +182,32 @@ async fn waiting_for_the_node_ends_with_the_search_time() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lookup_names_the_time_limit_when_the_node_is_slow() {
     let (url, _) = node(Duration::from_secs(2), |_| "{}".into());
-    let limits = Limits { search_time: Duration::from_millis(300), ..FAST };
+    let limits = Limits {
+        search_time: Duration::from_millis(300),
+        ..FAST
+    };
     let (_dir, port) = serve(&blocks(), limits, &[url], None).await;
-    let (status, body) = get(port, &format!("/tx?hash=0x{}", "00".repeat(32))).await;
-    assert_eq!((status, &body["error"]["data"]), (500, &"context deadline exceeded".into()));
+    let (status, body) =
+        get(port, &format!("/tx?hash=0x{}", "00".repeat(32))).await;
+    assert_eq!(
+        (status, &body["error"]["data"]),
+        (500, &"context deadline exceeded".into())
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_proof_is_not_fetched_after_the_deadline() {
     let (url, calls) = fake_node(&["again", "t3"]);
-    let limits = Limits { search_time: Duration::ZERO, ..FAST };
+    let limits = Limits {
+        search_time: Duration::ZERO,
+        ..FAST
+    };
     let (_dir, port) = serve(&blocks(), limits, &[url], Some(4)).await;
     let (status, body) = get(port, &format!("{}&prove=true", again())).await;
-    assert_eq!((status, &body["error"]["data"]), (500, &"context deadline exceeded".into()));
+    assert_eq!(
+        (status, &body["error"]["data"]),
+        (500, &"context deadline exceeded".into())
+    );
     assert_eq!(calls.load(Ordering::Relaxed), 0);
 }
 
@@ -175,27 +216,46 @@ async fn a_proof_is_not_fetched_after_the_deadline() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lookup_does_not_wait_for_searches() {
     let (_listener, url) = silent();
-    let limits = Limits { searches: 1, search_time: Duration::from_secs(3), ..FAST };
+    let limits = Limits {
+        searches: 1,
+        search_time: Duration::from_secs(3),
+        ..FAST
+    };
     let (_dir, port) = serve(&blocks(), limits, &[url], Some(4)).await;
-    let held =
-        tokio::spawn(async move { get(port, &block_search("block.height = 1")).await });
+    let held = tokio::spawn(async move {
+        get(port, &block_search("block.height = 1")).await
+    });
     tokio::time::sleep(Duration::from_millis(200)).await;
     let start = Instant::now();
     let (status, body) = get(port, &again()).await;
     let took = start.elapsed();
-    assert_eq!((status, &body["result"]["height"]), (200, &"3".into()), "{body}");
-    assert!(took < Duration::from_millis(1500), "the lookup waited {took:?}");
+    assert_eq!(
+        (status, &body["result"]["height"]),
+        (200, &"3".into()),
+        "{body}"
+    );
+    assert!(
+        took < Duration::from_millis(1500),
+        "the lookup waited {took:?}"
+    );
     assert!(!held.is_finished());
     let start = Instant::now();
     assert_eq!(get(port, &format!("{}&prove=true", again())).await.0, 500);
-    assert!(start.elapsed() > Duration::from_secs(1), "a proof did not wait for a place");
+    assert!(
+        start.elapsed() > Duration::from_secs(1),
+        "a proof did not wait for a place"
+    );
     held.await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_client_that_leaves_ends_its_search() {
     let (url, calls) = node(Duration::from_millis(100), found);
-    let limits = Limits { searches: 1, search_time: Duration::from_secs(30), ..FAST };
+    let limits = Limits {
+        searches: 1,
+        search_time: Duration::from_secs(30),
+        ..FAST
+    };
     let many: Vec<_> = (1..=80)
         .map(|height| BlockRecord {
             height,
@@ -222,7 +282,10 @@ async fn a_client_that_leaves_ends_its_search() {
     let query = format!("/event_search?filter={}", encoded("{}"));
     assert_eq!(get(port, &query).await.0, 200);
     let took = start.elapsed();
-    assert!(took < Duration::from_secs(3), "the place was free after {took:?}");
+    assert!(
+        took < Duration::from_secs(3),
+        "the place was free after {took:?}"
+    );
     let seen = calls.load(Ordering::Relaxed);
     assert!(seen < 40, "{seen} blocks were read for a client that left");
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -232,7 +295,11 @@ async fn a_client_that_leaves_ends_its_search() {
 #[tokio::test(flavor = "multi_thread")]
 async fn surplus_searches_wait_for_a_free_place() {
     let (url, _) = node(Duration::from_millis(300), found);
-    let limits = Limits { searches: 1, search_time: Duration::from_secs(5), ..FAST };
+    let limits = Limits {
+        searches: 1,
+        search_time: Duration::from_secs(5),
+        ..FAST
+    };
     let (_dir, port) = serve(&blocks(), limits, &[url], Some(4)).await;
     let search = |height: u64| async move {
         get(port, &block_search(&format!("block.height = {height}"))).await
@@ -240,17 +307,22 @@ async fn surplus_searches_wait_for_a_free_place() {
     let (a, b, c) = tokio::join!(search(1), search(2), search(3));
     for (height, (status, body)) in [(1, a), (2, b), (3, c)] {
         assert_eq!(status, 200, "{body}");
-        assert_eq!(body["result"]["blocks"][0]["block_id"]["hash"], height.to_string());
+        assert_eq!(
+            body["result"]["blocks"][0]["block_id"]["hash"],
+            height.to_string()
+        );
     }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn blocks_come_from_the_first_node_that_has_them() {
     // The first node has pruned heights below 3 and fails at height 4.
-    let (pruned, _) = node(Duration::ZERO, |height| match height {
+    let (pruned, _) = node(Duration::ZERO, |height| {
+        match height {
         1 | 2 => r#"{"error":{"code":-32603,"message":"Internal error","data":"height 1 is not available, lowest height is 3"}}"#.into(),
         4 => r#"{"error":{"code":-32603,"message":"Internal error","data":"disk"}}"#.into(),
         _ => found(height),
+    }
     });
     let (archive, archive_calls) = node(Duration::ZERO, |height| match height {
         // A null block means that the node knows only the height.
@@ -276,19 +348,26 @@ async fn blocks_come_from_the_first_node_that_has_them() {
 
     // A failure is not a missing block.
     let (status, body) = get(port, &block_search("block.height = 4")).await;
-    assert_eq!((status, &body["error"]["code"]), (500, &Value::from(-32603)));
+    assert_eq!(
+        (status, &body["error"]["code"]),
+        (500, &Value::from(-32603))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn errors_name_their_cause_and_are_not_cached() {
-    let (_dir, port) = serve(&blocks(), FAST, &["http://127.0.0.1:1".into()], Some(4)).await;
+    let (_dir, port) =
+        serve(&blocks(), FAST, &["http://127.0.0.1:1".into()], Some(4)).await;
     let (status, head, body) = send(port, "GET", "/tx?hash=0x1", "").await;
     let why = "error converting http params to arguments: encoding/hex: odd length hex string";
     let reply: Value = serde_json::from_str(&body).unwrap();
     assert_eq!((status, &reply["id"]), (500, &Value::from(-1)));
-    assert_eq!(reply["error"], serde_json::json!({
-        "code": -32602, "message": "Invalid params", "data": why
-    }));
+    assert_eq!(
+        reply["error"],
+        serde_json::json!({
+            "code": -32602, "message": "Invalid params", "data": why
+        })
+    );
     assert!(!head.contains("cache-control"));
 
     let call = r#"{"id":-7.9,"method":"tx","params":{"hash":5}}"#;
@@ -296,21 +375,30 @@ async fn errors_name_their_cause_and_are_not_cached() {
     // Go drops the fraction of an ID.
     assert_eq!((status, &body["id"]), (200, &Value::from(-7)));
     let data = body["error"]["data"].as_str().unwrap();
-    assert!(data.starts_with("error converting json params to arguments: "), "{data}");
+    assert!(
+        data.starts_with("error converting json params to arguments: "),
+        "{data}"
+    );
 
     // The node is down.
-    let (status, head, body) = send(port, "GET", &format!("{}&prove=true", again()), "").await;
+    let (status, head, body) =
+        send(port, "GET", &format!("{}&prove=true", again()), "").await;
     assert_eq!(status, 500);
-    assert!(body.contains("block 3: ") && !head.contains("cache-control"), "{body}");
+    assert!(
+        body.contains("block 3: ") && !head.contains("cache-control"),
+        "{body}"
+    );
 
     // One failed call keeps a batch out of caches.
     let hash = {
         use base64::Engine as _;
         base64::prelude::BASE64_STANDARD.encode(tx(0, "again", vec![]).hash)
     };
-    let good = format!(r#"{{"id":1,"method":"tx","params":{{"hash":"{hash}"}}}}"#);
+    let good =
+        format!(r#"{{"id":1,"method":"tx","params":{{"hash":"{hash}"}}}}"#);
     let bad = r#"{"id":2,"method":"tx","params":{"hash":"AAEC"}}"#;
-    let (_, head, _) = send(port, "POST", "/", &format!("[{good},{good}]")).await;
+    let (_, head, _) =
+        send(port, "POST", "/", &format!("[{good},{good}]")).await;
     assert!(head.contains("cache-control"));
     let (_, head, _) = send(port, "POST", "/", &format!("[{good},{bad}]")).await;
     assert!(!head.contains("cache-control"));
@@ -323,28 +411,47 @@ async fn errors_name_their_cause_and_are_not_cached() {
 async fn a_bound_above_the_known_height_is_checked_with_the_node() {
     let searches = [
         format!("/tx_search?query={}", encoded(r#""tx.height <= 6""#)),
-        format!("/tx_search?query={}", encoded(r#""tx.height < 7 AND tx.height > 1""#)),
-        format!("/tx_search?filter={}", encoded(r#"{"min_height":"1","max_height":"6"}"#)),
+        format!(
+            "/tx_search?query={}",
+            encoded(r#""tx.height < 7 AND tx.height > 1""#)
+        ),
+        format!(
+            "/tx_search?filter={}",
+            encoded(r#"{"min_height":"1","max_height":"6"}"#)
+        ),
         format!("/block_search?query={}", encoded(r#""block.height <= 6""#)),
     ];
     let error = "heights 5..=6 are not indexed, the last indexed height is 4";
     let (_dir, port) = serve(&blocks(), FAST, &[at_height(7)], Some(4)).await;
     for target in &searches {
         let (status, body) = get(port, target).await;
-        assert_eq!((status, &body["error"]["data"]), (500, &error.into()), "{target}: {body}");
+        assert_eq!(
+            (status, &body["error"]["data"]),
+            (500, &error.into()),
+            "{target}: {body}"
+        );
     }
     // Nobody can say whether these heights exist.
     for target in &searches {
         let (_dir, port) =
-            serve(&blocks(), FAST, &["http://127.0.0.1:1".into()], Some(4)).await;
+            serve(&blocks(), FAST, &["http://127.0.0.1:1".into()], Some(4))
+                .await;
         let (status, body) = get(port, target).await;
-        assert_eq!((status, &body["error"]["data"]), (500, &error.into()), "{target}: {body}");
+        assert_eq!(
+            (status, &body["error"]["data"]),
+            (500, &error.into()),
+            "{target}: {body}"
+        );
     }
     // The chain has not grown, so the bound is open, as in Go.
     let (_dir, port) = serve(&blocks(), FAST, &[at_height(5)], Some(4)).await;
     let (status, body) = get(port, &searches[0]).await;
     // Four inclusions, but the one that is there twice counts once.
-    assert_eq!((status, &body["result"]["total_count"]), (200, &"3".into()), "{body}");
+    assert_eq!(
+        (status, &body["result"]["total_count"]),
+        (200, &"3".into()),
+        "{body}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -416,7 +523,10 @@ async fn slow_client(port: u16) -> TcpStream {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_client_that_reads_slowly_is_cut_off() {
     let node = ["http://127.0.0.1:1".to_string()];
-    let limits = Limits { reply_time: Duration::from_secs(1), ..FAST };
+    let limits = Limits {
+        reply_time: Duration::from_secs(1),
+        ..FAST
+    };
     let (_dir, port) = serve(&large(), limits, &node, Some(4)).await;
     let mut stream = slow_client(port).await;
     let start = Instant::now();
@@ -424,7 +534,12 @@ async fn a_client_that_reads_slowly_is_cut_off() {
     let mut read = 0;
     let cut = loop {
         let mut part = [0; 20_000];
-        match tokio::time::timeout(Duration::from_secs(3), stream.read(&mut part)).await {
+        match tokio::time::timeout(
+            Duration::from_secs(3),
+            stream.read(&mut part),
+        )
+        .await
+        {
             Ok(Ok(0) | Err(_)) => break true,
             Ok(Ok(n)) => read += n,
             Err(_) => {}
@@ -447,7 +562,11 @@ async fn a_client_that_reads_slowly_is_cut_off() {
 async fn finished_replies_share_a_limit() {
     let node = ["http://127.0.0.1:1".to_string()];
     // The slow client must not run out of time before it leaves.
-    let limits = Limits { searches: 1, reply_time: Duration::from_secs(60), ..FAST };
+    let limits = Limits {
+        searches: 1,
+        reply_time: Duration::from_secs(60),
+        ..FAST
+    };
     let (_dir, port) = serve(&large(), limits, &node, Some(4)).await;
     // 8 of 12 MiB are taken as long as this client does not read.
     let slow = slow_client(port).await;
@@ -455,29 +574,47 @@ async fn finished_replies_share_a_limit() {
     let search = format!("/tx_search?query={}", encoded(r#""tx.height = 1""#));
     for target in [large_tx(), search] {
         let (status, body) = get(port, &target).await;
-        assert_eq!((status, &body["error"]["data"]), (500, &busy.into()), "{target}");
+        assert_eq!(
+            (status, &body["error"]["data"]),
+            (500, &busy.into()),
+            "{target}"
+        );
     }
     // Two results of one batch count together.
     let (_dir, free) = serve(&large(), limits, &node, Some(4)).await;
-    let call = r#"{"id":1,"method":"tx_search","params":{"query":"tx.height = 1"}}"#;
+    let call =
+        r#"{"id":1,"method":"tx_search","params":{"query":"tx.height = 1"}}"#;
     let (_, body) = post(free, &format!("[{call},{call}]")).await;
     assert!(body[0]["result"].is_object());
     assert_eq!(body[1]["error"]["data"], busy);
     // So do small ones, once their sum is large.
     let mut small = blocks();
     small[0].txs[1].log = "x".repeat(60 << 10);
-    let limits = Limits { reply_bytes: 130 << 10, ..FAST };
+    let limits = Limits {
+        reply_bytes: 130 << 10,
+        ..FAST
+    };
     let (_dir, free) = serve(&small, limits, &node, Some(4)).await;
     let calls = vec![call; 6].join(",");
     let (_, body) = post(free, &format!("[{calls}]")).await;
-    let sent = body.as_array().unwrap().iter().filter(|r| r["result"].is_object()).count();
+    let sent = body
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["result"].is_object())
+        .count();
     // Two of them fill the limit, and one more is still too small to count.
     assert_eq!(sent, 3, "{sent} of 6 replies were sent");
     // Small replies and the only search place are free meanwhile.
     // Not `/health`: that also fails when the test itself takes 30 seconds.
     assert_eq!(get(port, "/coverage").await.0, 200);
     assert_eq!(get(port, &block_search("block.height = 9")).await.0, 500);
-    assert_eq!(get(port, &format!("/event_search?filter={}", encoded("{}"))).await.0, 200);
+    assert_eq!(
+        get(port, &format!("/event_search?filter={}", encoded("{}")))
+            .await
+            .0,
+        200
+    );
     // The share comes back when the client leaves.
     drop(slow);
     let end = Instant::now() + Duration::from_secs(5);
@@ -500,17 +637,26 @@ impl Engine for Growing {
 
     fn snapshot(&self) -> nibiru_search_types::Result<Self::Snapshot> {
         let less = |left: usize| left.checked_sub(1);
-        match self.left.fetch_update(Ordering::Relaxed, Ordering::Relaxed, less) {
+        match self
+            .left
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, less)
+        {
             Ok(_) => self.before.snapshot(),
             Err(_) => self.after.snapshot(),
         }
     }
 
-    fn commit(&self, _: Vec<nibiru_search_store::Entry>) -> nibiru_search_types::Result<()> {
+    fn commit(
+        &self,
+        _: Vec<nibiru_search_store::Entry>,
+    ) -> nibiru_search_types::Result<()> {
         unreachable!("both indexes are complete")
     }
 
-    fn table_bytes(&self, table: nibiru_search_store::Table) -> nibiru_search_types::Result<u64> {
+    fn table_bytes(
+        &self,
+        table: nibiru_search_store::Table,
+    ) -> nibiru_search_types::Result<u64> {
         self.after.table_bytes(table)
     }
 }
@@ -519,7 +665,10 @@ impl Engine for Growing {
 fn growing(dir: &Path, before: &[BlockRecord], reads: usize) -> Api<Growing> {
     let index = |name: &str, blocks: &[BlockRecord]| {
         let path = dir.join(name);
-        Store::open_fjall(&path, 1 << 20).unwrap().append(blocks).unwrap();
+        Store::open_fjall(&path, 1 << 20)
+            .unwrap()
+            .append(blocks)
+            .unwrap();
         Fjall::open(&path, 1 << 20).unwrap()
     };
     let left = Arc::new(AtomicUsize::new(usize::MAX));
@@ -533,7 +682,10 @@ fn growing(dir: &Path, before: &[BlockRecord], reads: usize) -> Api<Growing> {
     let api = Api {
         store: Arc::new(Store::new(engine).unwrap()),
         evm: Arc::new(EvmIndex::open(dir.join("evm"), "test-1", 1).unwrap()),
-        node: Node::new(vec!["http://127.0.0.1:1".into()], Duration::from_secs(1)),
+        node: Node::new(
+            vec!["http://127.0.0.1:1".into()],
+            Duration::from_secs(1),
+        ),
         progress,
         first_height: 1,
         max_lag: 1,
@@ -586,7 +738,9 @@ fn ethereum_block(at: u64) -> (BlockRecord, Value) {
     let found = all.into_iter().find(|b| b["height"] == at).unwrap();
     let record = |(index, t): (usize, &Value)| {
         let text = |name: &str| t[name].as_str().unwrap().to_string();
-        let bytes = base64::prelude::BASE64_STANDARD.decode(text("bytes")).unwrap();
+        let bytes = base64::prelude::BASE64_STANDARD
+            .decode(text("bytes"))
+            .unwrap();
         let attribute = |a: &Value| Attribute {
             key: a["key"].as_str().unwrap().into(),
             value: a["value"].as_str().unwrap().into(),
@@ -594,7 +748,12 @@ fn ethereum_block(at: u64) -> (BlockRecord, Value) {
         };
         let event = |e: &Value| Event {
             kind: e["type"].as_str().unwrap().into(),
-            attributes: e["attributes"].as_array().unwrap().iter().map(attribute).collect(),
+            attributes: e["attributes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(attribute)
+                .collect(),
         };
         TxRecord {
             hash: sha2::Sha256::digest(&bytes).into(),
@@ -612,7 +771,13 @@ fn ethereum_block(at: u64) -> (BlockRecord, Value) {
         time_unix_nanos: 0,
         hash: [1; 32],
         parent_hash: [0; 32],
-        txs: found["txs"].as_array().unwrap().iter().enumerate().map(record).collect(),
+        txs: found["txs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .map(record)
+            .collect(),
         block_events: vec![],
     };
     (block, found)
@@ -622,13 +787,25 @@ fn ethereum_block(at: u64) -> (BlockRecord, Value) {
 async fn a_transaction_comes_from_a_block_or_from_the_mempool() {
     let (block, included) = ethereum_block(51999951);
     let (_, waiting) = ethereum_block(51999953);
-    let txs: Vec<_> =
-        waiting["txs"].as_array().unwrap().iter().map(|tx| tx["bytes"].clone()).collect();
-    let mempool = serde_json::json!({ "result": { "n_txs": "5", "txs": txs } }).to_string();
+    let txs: Vec<_> = waiting["txs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tx| tx["bytes"].clone())
+        .collect();
+    let mempool = serde_json::json!({ "result": { "n_txs": "5", "txs": txs } })
+        .to_string();
     let (url, _) = node(Duration::ZERO, move |_| mempool.clone());
-    let (_dir, port) = serve(std::slice::from_ref(&block), FAST, std::slice::from_ref(&url), Some(1)).await;
+    let (_dir, port) = serve(
+        std::slice::from_ref(&block),
+        FAST,
+        std::slice::from_ref(&url),
+        Some(1),
+    )
+    .await;
     let ask = |port, method: &str, hash: &str| {
-        let body = format!(r#"{{"id":1,"method":"{method}","params":["{hash}"]}}"#);
+        let body =
+            format!(r#"{{"id":1,"method":"{method}","params":["{hash}"]}}"#);
         async move { post(port, &body).await.1 }
     };
 
@@ -638,9 +815,15 @@ async fn a_transaction_comes_from_a_block_or_from_the_mempool() {
         let mut want = want.clone();
         want["blockNumber"] = "0x1".into();
         want["blockHash"] = format!("0x{}", "01".repeat(32)).into();
-        assert_eq!(ask(port, "eth_getTransactionByHash", hash).await["result"], want);
+        assert_eq!(
+            ask(port, "eth_getTransactionByHash", hash).await["result"],
+            want
+        );
         let logs = &included["go"]["receipts"][hash]["logs"];
-        assert_eq!(ask(port, "eth_getTransactionLogs", hash).await["result"], *logs);
+        assert_eq!(
+            ask(port, "eth_getTransactionLogs", hash).await["result"],
+            *logs
+        );
     }
     // A waiting transaction has no block, and shows the price it offers.
     for (hash, want) in waiting["go"]["transactions"].as_object().unwrap() {
@@ -649,37 +832,66 @@ async fn a_transaction_comes_from_a_block_or_from_the_mempool() {
         for field in ["blockHash", "blockNumber", "transactionIndex"] {
             want[field] = Value::Null;
         }
-        assert_eq!(ask(port, "eth_getTransactionByHash", hash).await["result"], want);
+        assert_eq!(
+            ask(port, "eth_getTransactionByHash", hash).await["result"],
+            want
+        );
     }
     let unknown = format!("0x{}", "11".repeat(32));
     let reply = ask(port, "eth_getTransactionByHash", &unknown).await;
     assert_eq!(reply.get("result"), Some(&Value::Null));
 
     // Without the node, null would be a guess. Included ones need no node.
-    let (_dir, port) =
-        serve(std::slice::from_ref(&block), FAST, &["http://127.0.0.1:1".into()], Some(1)).await;
+    let (_dir, port) = serve(
+        std::slice::from_ref(&block),
+        FAST,
+        &["http://127.0.0.1:1".into()],
+        Some(1),
+    )
+    .await;
     let reply = ask(port, "eth_getTransactionByHash", &unknown).await;
     assert_eq!(reply["error"]["code"], -32000);
-    assert!(reply["error"]["message"].as_str().unwrap().contains("mempool"), "{reply}");
+    assert!(
+        reply["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("mempool"),
+        "{reply}"
+    );
     let (hash, _) = known.iter().next().unwrap();
-    assert!(ask(port, "eth_getTransactionByHash", hash).await["result"].is_object());
+    assert!(
+        ask(port, "eth_getTransactionByHash", hash).await["result"].is_object()
+    );
 
     // The hash may be in a block that is still missing. A waiting transaction is
     // found all the same.
-    let (_dir, port) = serve(&blocks()[1..], FAST, std::slice::from_ref(&url), Some(4)).await;
+    let (_dir, port) =
+        serve(&blocks()[1..], FAST, std::slice::from_ref(&url), Some(4)).await;
     for method in ["eth_getTransactionByHash", "eth_getTransactionLogs"] {
-        let message = ask(port, method, &unknown).await["error"]["message"].clone();
+        let message =
+            ask(port, method, &unknown).await["error"]["message"].clone();
         assert_eq!(message, "heights 1..=1 are not indexed", "{method}");
     }
-    let (hash, _) = waiting["go"]["transactions"].as_object().unwrap().iter().next().unwrap();
+    let (hash, _) = waiting["go"]["transactions"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .next()
+        .unwrap();
     let reply = ask(port, "eth_getTransactionByHash", hash).await;
     assert_eq!(reply["result"]["hash"], **hash);
     assert_eq!(reply["result"]["blockHash"], Value::Null);
 
     // A node that answers too late is reported as the time limit.
-    let (late, _) = node(Duration::from_secs(2), |_| r#"{"result":{"txs":[]}}"#.into());
-    let limits = Limits { search_time: Duration::from_millis(300), ..FAST };
-    let (_dir, port) = serve(std::slice::from_ref(&block), limits, &[late], Some(1)).await;
+    let (late, _) = node(Duration::from_secs(2), |_| {
+        r#"{"result":{"txs":[]}}"#.into()
+    });
+    let limits = Limits {
+        search_time: Duration::from_millis(300),
+        ..FAST
+    };
+    let (_dir, port) =
+        serve(std::slice::from_ref(&block), limits, &[late], Some(1)).await;
     let reply = ask(port, "eth_getTransactionByHash", &unknown).await;
     assert_eq!(reply["error"]["message"], "context deadline exceeded");
 }

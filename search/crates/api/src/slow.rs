@@ -41,7 +41,11 @@ pub(crate) fn shape(method: &str, args: &Args) -> Vec<String> {
     } else if method == "tx" {
         parts.push("tx.hash =".into());
     } else if method == "event_search" {
-        let filter = args.event_filter("filter").ok().flatten().unwrap_or_default();
+        let filter = args
+            .event_filter("filter")
+            .ok()
+            .flatten()
+            .unwrap_or_default();
         heights(&mut parts, "height", filter.min_height, filter.max_height);
         if !filter.phases.is_empty() {
             parts.push("phase =".into());
@@ -52,7 +56,12 @@ pub(crate) fn shape(method: &str, args: &Args) -> Vec<String> {
         if !filter.hash.is_empty() {
             parts.push("tx.hash =".into());
         }
-        heights(&mut parts, "tx.height", filter.min_height, filter.max_height);
+        heights(
+            &mut parts,
+            "tx.height",
+            filter.min_height,
+            filter.max_height,
+        );
         for group in &filter.events {
             event(&mut parts, &group.kind, &group.attributes);
         }
@@ -63,13 +72,18 @@ pub(crate) fn shape(method: &str, args: &Args) -> Vec<String> {
 /// The fields of an `eth_getLogs` filter. Only known names are written.
 pub(crate) fn eth_shape(params: &Value) -> Vec<String> {
     let filter = &params[0];
-    let mut parts: Vec<String> = ["blockHash", "fromBlock", "toBlock", "address"]
-        .into_iter()
-        .filter(|name| !filter[*name].is_null())
-        .map(String::from)
-        .collect();
+    let mut parts: Vec<String> =
+        ["blockHash", "fromBlock", "toBlock", "address"]
+            .into_iter()
+            .filter(|name| !filter[*name].is_null())
+            .map(String::from)
+            .collect();
     let topics = filter["topics"].as_array().map_or(&[][..], Vec::as_slice);
-    let set = topics.iter().take(4).enumerate().filter(|(_, topic)| !topic.is_null());
+    let set = topics
+        .iter()
+        .take(4)
+        .enumerate()
+        .filter(|(_, topic)| !topic.is_null());
     parts.extend(set.map(|(i, _)| format!("topics[{i}]")));
     parts
 }

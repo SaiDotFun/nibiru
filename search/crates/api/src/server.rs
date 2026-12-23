@@ -41,7 +41,8 @@ const SCRAPE_TIME: Duration = Duration::from_secs(2);
 /// What Go says when a search runs out of time.
 pub(crate) const TIME_LIMIT: &str = "context deadline exceeded";
 pub(crate) const BUSY: &str = "too many searches are running, try again";
-pub(crate) const REPLIES_FULL: &str = "too many replies are being sent, try again";
+pub(crate) const REPLIES_FULL: &str =
+    "too many replies are being sent, try again";
 
 const PARSE: (i64, &str) = (-32700, "Parse error. Invalid JSON");
 const INVALID_REQUEST: (i64, &str) = (-32600, "Invalid Request");
@@ -113,10 +114,17 @@ impl<E: Engine + 'static> Server<E> {
     }
 
     /// Answers requests until the listener fails.
-    pub async fn serve(self: Arc<Self>, listener: TcpListener) -> io::Result<()> {
+    pub async fn serve(
+        self: Arc<Self>,
+        listener: TcpListener,
+    ) -> io::Result<()> {
         let connections = Arc::new(Semaphore::new(self.limits.connections));
         loop {
-            let place = connections.clone().acquire_owned().await.expect("never closed");
+            let place = connections
+                .clone()
+                .acquire_owned()
+                .await
+                .expect("never closed");
             let stream = match listener.accept().await {
                 Ok((stream, _)) => stream,
                 Err(e) => {
@@ -128,10 +136,13 @@ impl<E: Engine + 'static> Server<E> {
             };
             let server = self.clone();
             tokio::spawn(async move {
-                let (stream, next) = LenientTarget::new(stream, server.limits.reply_time);
+                let (stream, next) =
+                    LenientTarget::new(stream, server.limits.reply_time);
                 let service = service_fn(|request| {
                     let (server, next) = (server.clone(), next.clone());
-                    async move { Ok::<_, Infallible>(server.answer(request, &next).await) }
+                    async move {
+                        Ok::<_, Infallible>(server.answer(request, &next).await)
+                    }
                 });
                 // A failed connection concerns only its client.
                 let _ = hyper::server::conn::http1::Builder::new()
@@ -156,14 +167,26 @@ impl<E: Engine + 'static> Server<E> {
                 async move {
                     if request.uri().path() != "/metrics" {
                         let page = "404 page not found\n";
-                        return Ok::<_, Infallible>(respond(StatusCode::NOT_FOUND, "text/plain", page));
+                        return Ok::<_, Infallible>(respond(
+                            StatusCode::NOT_FOUND,
+                            "text/plain",
+                            page,
+                        ));
                     }
                     let text = tokio::task::spawn_blocking(move || {
                         metrics::text(&server.api, &server.calls)
                     });
                     Ok(match text.await {
-                        Ok(Ok(text)) => respond(StatusCode::OK, "text/plain; version=0.0.4", text),
-                        _ => respond(StatusCode::INTERNAL_SERVER_ERROR, "text/plain", ""),
+                        Ok(Ok(text)) => respond(
+                            StatusCode::OK,
+                            "text/plain; version=0.0.4",
+                            text,
+                        ),
+                        _ => respond(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "text/plain",
+                            "",
+                        ),
                     })
                 }
             });
@@ -174,7 +197,11 @@ impl<E: Engine + 'static> Server<E> {
         }
     }
 
-    async fn answer(self: Arc<Self>, request: Request<Incoming>, next: &NextRequest) -> Reply {
+    async fn answer(
+        self: Arc<Self>,
+        request: Request<Incoming>,
+        next: &NextRequest,
+    ) -> Reply {
         let (head, body) = request.into_parts();
         let body = Limited::new(body, MAX_BODY).collect();
         let body = match tokio::time::timeout(CLIENT_TIMEOUT, body).await {
@@ -195,12 +222,20 @@ impl<E: Engine + 'static> Server<E> {
         if path == "/" {
             return self.json_rpc(&body).await;
         }
-        let Some(method) = METHODS.iter().find(|m| path.strip_prefix('/') == Some(m.name)) else {
+        let Some(method) = METHODS
+            .iter()
+            .find(|m| path.strip_prefix('/') == Some(m.name))
+        else {
             let page = "404 page not found\n";
-            return respond(StatusCode::NOT_FOUND, "text/plain; charset=utf-8", page);
+            return respond(
+                StatusCode::NOT_FOUND,
+                "text/plain; charset=utf-8",
+                page,
+            );
         };
         let form = head.headers.get(CONTENT_TYPE).is_some_and(|v| {
-            v.as_bytes().starts_with(b"application/x-www-form-urlencoded")
+            v.as_bytes()
+                .starts_with(b"application/x-www-form-urlencoded")
         });
         let query = head.uri.query().unwrap_or_default().as_bytes();
         // The first value counts, and the query before the form.
@@ -208,14 +243,17 @@ impl<E: Engine + 'static> Server<E> {
         for source in [query, if form { &body[..] } else { &[] }] {
             for (name, value) in form_urlencoded::parse(source) {
                 if !value.is_empty() {
-                    values.entry(name.into_owned()).or_insert(value.into_owned());
+                    values
+                        .entry(name.into_owned())
+                        .or_insert(value.into_owned());
                 }
             }
         }
         let id = Value::from(-1);
         match self.call(method, Args::from_uri(values)).await {
             Ok(((result, cacheable), share)) => {
-                let body = HeldBody(success(&id, &result), share.into_iter().collect());
+                let body =
+                    HeldBody(success(&id, &result), share.into_iter().collect());
                 let mut reply = json(StatusCode::OK, Bytes::from_owner(body));
                 if cacheable {
                     cache(&mut reply);
@@ -237,7 +275,10 @@ impl<E: Engine + 'static> Server<E> {
             Ok(calls) => calls,
             Err(e) => {
                 let why = format!("error unmarshaling request: {e}");
-                return json(StatusCode::INTERNAL_SERVER_ERROR, error(None, PARSE, &why));
+                return json(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    error(None, PARSE, &why),
+                );
             }
         };
         if calls.len() > MAX_BATCH {
@@ -257,13 +298,14 @@ impl<E: Engine + 'static> Server<E> {
             let method = METHODS.iter().find(|m| m.name == call.method);
             let (mut reply, mut share) = if let Some(method) = method {
                 let positional = &method.args[..method.positional];
-                let result = match Args::from_json(call.params.as_deref(), positional) {
-                    Ok(args) => self.clone().call(method, args).await,
-                    Err(e) => {
-                        self.calls.count(method.name, Some(&e));
-                        Err(Failure::Params(e))
-                    }
-                };
+                let result =
+                    match Args::from_json(call.params.as_deref(), positional) {
+                        Ok(args) => self.clone().call(method, args).await,
+                        Err(e) => {
+                            self.calls.count(method.name, Some(&e));
+                            Err(Failure::Params(e))
+                        }
+                    };
                 cacheable &= matches!(result, Ok(((_, true), _)));
                 match result {
                     Ok(((result, _), share)) => (success(id, &result), share),
@@ -271,8 +313,15 @@ impl<E: Engine + 'static> Server<E> {
                 }
             } else {
                 cacheable = false;
-                let reply = eth::reply(self.clone(), id, &call.method, call.params.as_deref());
-                reply.await.unwrap_or_else(|| (error(Some(id), NOT_FOUND, ""), None))
+                let reply = eth::reply(
+                    self.clone(),
+                    id,
+                    &call.method,
+                    call.params.as_deref(),
+                );
+                reply
+                    .await
+                    .unwrap_or_else(|| (error(Some(id), NOT_FOUND, ""), None))
             };
             if share.is_none() {
                 uncounted += reply.len();
@@ -295,7 +344,8 @@ impl<E: Engine + 'static> Server<E> {
             [_] => replies.remove(0),
             _ => format!("[{}]", replies.join(",")),
         };
-        let mut reply = json(StatusCode::OK, Bytes::from_owner(HeldBody(body, shares)));
+        let mut reply =
+            json(StatusCode::OK, Bytes::from_owner(HeldBody(body, shares)));
         if cacheable {
             cache(&mut reply);
         }
@@ -310,18 +360,26 @@ impl<E: Engine + 'static> Server<E> {
     ) -> Result<Held<(String, bool)>, Failure> {
         let server = self.clone();
         let size = |result: &(String, bool)| result.0.len();
-        let result = self.limited(method.needs_place(&args), size, move |deadline, check| {
-            let result = server.api.call(method.name, &args, deadline, check);
-            // A client that left ends its search with the same error, but earlier.
-            if matches!(&result, Err(Failure::Call(e)) if e == TIME_LIMIT)
-                && Instant::now() >= deadline
-            {
-                server.slow.write(method.name, || shape(method.name, &args));
-            }
-            result
-        });
+        let result = self.limited(
+            method.needs_place(&args),
+            size,
+            move |deadline, check| {
+                let result =
+                    server.api.call(method.name, &args, deadline, check);
+                // A client that left ends its search with the same error, but earlier.
+                if matches!(&result, Err(Failure::Call(e)) if e == TIME_LIMIT)
+                    && Instant::now() >= deadline
+                {
+                    server.slow.write(method.name, || shape(method.name, &args));
+                }
+                result
+            },
+        );
         let result = result.await;
-        let error = result.as_ref().err().map(|(Failure::Call(e) | Failure::Params(e))| e.as_str());
+        let error = result
+            .as_ref()
+            .err()
+            .map(|(Failure::Call(e) | Failure::Params(e))| e.as_str());
         self.calls.count(method.name, error);
         result
     }
@@ -353,7 +411,9 @@ impl<E: Engine + 'static> Server<E> {
         let work = tokio::task::spawn_blocking(move || {
             let _place = place;
             work(deadline, &|| {
-                if cancelled.load(Ordering::Relaxed) || Instant::now() >= deadline {
+                if cancelled.load(Ordering::Relaxed)
+                    || Instant::now() >= deadline
+                {
                     return Err(Error::Query(TIME_LIMIT.into()));
                 }
                 Ok(())
@@ -361,14 +421,18 @@ impl<E: Engine + 'static> Server<E> {
         });
         let ended = work.await;
         drop(cancel);
-        let result = ended
-            .unwrap_or_else(|_| Err(Failure::Call("the search stopped unexpectedly".into())))?;
+        let result = ended.unwrap_or_else(|_| {
+            Err(Failure::Call("the search stopped unexpectedly".into()))
+        })?;
         let share = self.share(size(&result))?;
         Ok((result, share))
     }
 
     /// Reserves memory for a reply, unless it is small.
-    fn share(&self, bytes: usize) -> Result<Option<OwnedSemaphorePermit>, Failure> {
+    fn share(
+        &self,
+        bytes: usize,
+    ) -> Result<Option<OwnedSemaphorePermit>, Failure> {
         if bytes <= SMALL_REPLY {
             return Ok(None);
         }
@@ -398,12 +462,21 @@ fn parse_calls(body: &[u8]) -> Result<Vec<Call>, String> {
         params: Option<Box<RawValue>>,
     }
     let read = |raw: Option<Raw>| {
-        let Some(Raw { id, method, params, .. }) = raw else {
-            return Ok(Call { id: None, method: String::new(), params: None });
+        let Some(Raw {
+            id, method, params, ..
+        }) = raw
+        else {
+            return Ok(Call {
+                id: None,
+                method: String::new(),
+                params: None,
+            });
         };
         let id = match id {
             // Go reads numbers as floats and drops the fraction.
-            Some(Value::Number(n)) => Some(Value::from(n.as_f64().unwrap_or_default() as i64)),
+            Some(Value::Number(n)) => {
+                Some(Value::from(n.as_f64().unwrap_or_default() as i64))
+            }
             Some(Value::String(_)) | None => id,
             Some(other) => {
                 let go_type = match other {
@@ -411,10 +484,16 @@ fn parse_calls(body: &[u8]) -> Result<Vec<Call>, String> {
                     Value::Array(_) => "[]interface {}",
                     _ => "map[string]interface {}",
                 };
-                return Err(format!("json-rpc ID ({other}) is of unknown type ({go_type})"));
+                return Err(format!(
+                    "json-rpc ID ({other}) is of unknown type ({go_type})"
+                ));
             }
         };
-        Ok(Call { id, method: method.unwrap_or_default(), params })
+        Ok(Call {
+            id,
+            method: method.unwrap_or_default(),
+            params,
+        })
     };
     if let Ok(list) = serde_json::from_slice::<Option<Vec<Option<Raw>>>>(body) {
         return list.unwrap_or_default().into_iter().map(read).collect();
@@ -445,7 +524,11 @@ fn failed(id: &Value, failure: Failure, source: &str) -> String {
     }
 }
 
-pub(crate) fn error(id: Option<&Value>, (code, message): (i64, &str), data: &str) -> String {
+pub(crate) fn error(
+    id: Option<&Value>,
+    (code, message): (i64, &str),
+    data: &str,
+) -> String {
     #[derive(Serialize)]
     struct Body<'a> {
         jsonrpc: &'a str,
@@ -460,7 +543,15 @@ pub(crate) fn error(id: Option<&Value>, (code, message): (i64, &str), data: &str
         #[serde(skip_serializing_if = "str::is_empty")]
         data: &'a str,
     }
-    encode(&Body { jsonrpc: "2.0", id, error: Details { code, message, data } })
+    encode(&Body {
+        jsonrpc: "2.0",
+        id,
+        error: Details {
+            code,
+            message,
+            data,
+        },
+    })
 }
 
 fn bad_body(why: &str) -> Reply {
@@ -472,7 +563,11 @@ fn json(status: StatusCode, body: impl Into<Bytes>) -> Reply {
     respond(status, "application/json", body)
 }
 
-fn respond(status: StatusCode, content_type: &'static str, body: impl Into<Bytes>) -> Reply {
+fn respond(
+    status: StatusCode,
+    content_type: &'static str,
+    body: impl Into<Bytes>,
+) -> Reply {
     let now = SystemTime::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs());
     Response::builder()
         .status(status)
@@ -491,7 +586,8 @@ fn cache(reply: &mut Reply) {
 fn endpoints() -> String {
     let mut page = String::from("<html><body><br>Available endpoints:<br>");
     for method in METHODS {
-        let args: Vec<_> = method.args.iter().map(|a| format!("{a}=_")).collect();
+        let args: Vec<_> =
+            method.args.iter().map(|a| format!("{a}=_")).collect();
         let link = format!("/{}?{}", method.name, args.join("&"));
         let link = link.trim_end_matches('?');
         page += &format!("<a href=\"{link}\">{link}</a><br>");

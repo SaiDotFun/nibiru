@@ -3,7 +3,9 @@ use std::sync::atomic::AtomicUsize;
 
 use nibiru_search_evm::EvmIndex;
 use nibiru_search_store::{Fjall, Store};
-use nibiru_search_types::{Attribute, BlockRecord, Event, SearchStore, TxRecord};
+use nibiru_search_types::{
+    Attribute, BlockRecord, Event, SearchStore, TxRecord,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -17,7 +19,10 @@ fn event(kind: &str, attributes: &[(&str, &str, bool)]) -> Event {
         value: value.into(),
         index,
     };
-    Event { kind: kind.into(), attributes: attributes.iter().map(attribute).collect() }
+    Event {
+        kind: kind.into(),
+        attributes: attributes.iter().map(attribute).collect(),
+    }
 }
 
 fn tx(index: u32, bytes: &str, events: Vec<Event>) -> TxRecord {
@@ -39,8 +44,14 @@ fn tx(index: u32, bytes: &str, events: Vec<Event>) -> TxRecord {
 
 /// Heights 1 to 4. "again" is included at heights 1 and 3.
 fn blocks() -> Vec<BlockRecord> {
-    let send = |n: &str| event("bank.v1.Send", &[("amount", n, true), ("note", "hidden", false)]);
-    let begin = event("tick", &[("n", "1", true), ("mode", "BeginBlock", false)]);
+    let send = |n: &str| {
+        event(
+            "bank.v1.Send",
+            &[("amount", n, true), ("note", "hidden", false)],
+        )
+    };
+    let begin =
+        event("tick", &[("n", "1", true), ("mode", "BeginBlock", false)]);
     let end = event("tick", &[("n", "2", true), ("mode", "EndBlock", false)]);
     let plain = event("tick", &[("n", "3", true)]);
     (1..=4)
@@ -51,7 +62,10 @@ fn blocks() -> Vec<BlockRecord> {
             hash: [height as u8; 32],
             parent_hash: [height as u8 - 1; 32],
             txs: match height {
-                1 | 3 => vec![tx(0, "again", vec![send("5")]), tx(1, &format!("t{height}"), vec![])],
+                1 | 3 => vec![
+                    tx(0, "again", vec![send("5")]),
+                    tx(1, &format!("t{height}"), vec![]),
+                ],
                 _ => vec![],
             },
             // The end event comes first to show that phases set the order.
@@ -68,7 +82,12 @@ const FAST: Limits = Limits {
     reply_bytes: 12 << 20,
 };
 
-async fn start(dir: &Path, blocks: &[BlockRecord], limits: Limits, node: &str) -> u16 {
+async fn start(
+    dir: &Path,
+    blocks: &[BlockRecord],
+    limits: Limits,
+    node: &str,
+) -> u16 {
     listen(server(dir, blocks, blocks, limits, node)).await
 }
 
@@ -104,7 +123,12 @@ fn server(
 }
 
 /// Sends one request on its own connection. Returns status, headers and body.
-async fn send(port: u16, method: &str, target: &str, body: &str) -> (u16, String, String) {
+async fn send(
+    port: u16,
+    method: &str,
+    target: &str,
+    body: &str,
+) -> (u16, String, String) {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let length = body.len();
     let request = format!(
@@ -115,7 +139,11 @@ async fn send(port: u16, method: &str, target: &str, body: &str) -> (u16, String
     let mut reply = String::new();
     stream.read_to_string(&mut reply).await.unwrap();
     let (head, body) = reply.split_once("\r\n\r\n").unwrap();
-    (head[9..12].parse().unwrap(), head.to_lowercase(), body.to_string())
+    (
+        head[9..12].parse().unwrap(),
+        head.to_lowercase(),
+        body.to_string(),
+    )
 }
 
 async fn get(port: u16, target: &str) -> (u16, Value) {
@@ -137,7 +165,8 @@ async fn a_transaction_is_encoded_like_go() {
     let dir = tempfile::tempdir().unwrap();
     let port = start(dir.path(), &blocks(), FAST, "http://127.0.0.1:1").await;
     let hash = json::hash(&tx(0, "again", vec![]).hash);
-    let (status, head, body) = send(port, "GET", &format!("/tx?hash=0x{hash}"), "").await;
+    let (status, head, body) =
+        send(port, "GET", &format!("/tx?hash=0x{hash}"), "").await;
     let expected = format!(
         r#"{{"jsonrpc":"2.0","id":-1,"result":{{"hash":"{hash}","height":"3","index":0,"tx_result":{{"code":0,"data":null,"log":"\u003ca \u0026 b\u003e\u2028","info":"","gas_wanted":"-1","gas_used":"9223372036854775807","events":[{{"type":"bank.v1.Send","attributes":[{{"key":"amount","value":"5","index":true}},{{"key":"note","value":"hidden","index":false}}]}}],"codespace":""}},"tx":"YWdhaW4="}}}}"#
     );
@@ -145,7 +174,8 @@ async fn a_transaction_is_encoded_like_go() {
     assert!(head.contains("cache-control: public, max-age=86400"));
 
     // Go would let clients keep this error for a day.
-    let missing = r#"{"jsonrpc":"2.0","id":"a","method":"tx","params":{"hash":"AAEC"}}"#;
+    let missing =
+        r#"{"jsonrpc":"2.0","id":"a","method":"tx","params":{"hash":"AAEC"}}"#;
     let (status, head, body) = send(port, "POST", "/", missing).await;
     let expected = r#"{"jsonrpc":"2.0","id":"a","error":{"code":-32603,"message":"Internal error","data":"tx (000102) not found"}}"#;
     assert_eq!((status, body.as_str()), (200, expected));
@@ -160,12 +190,19 @@ async fn a_missing_block_is_an_error_and_not_an_empty_result() {
     let port = start(dir.path(), &partial, FAST, "http://127.0.0.1:1").await;
     for target in [
         "/tx?hash=0x00".to_string(),
-        format!("/tx_search?query={}", encoded(r#""bank.v1.Send.amount = '9'""#)),
+        format!(
+            "/tx_search?query={}",
+            encoded(r#""bank.v1.Send.amount = '9'""#)
+        ),
         format!("/block_search?query={}", encoded(r#""tick.n = '9'""#)),
     ] {
         let (status, body) = get(port, &target).await;
         assert_eq!(status, 500, "{target}");
-        assert_eq!(body["error"]["data"], "heights 1..=1 are not indexed, the last indexed height is 4", "{target}");
+        assert_eq!(
+            body["error"]["data"],
+            "heights 1..=1 are not indexed, the last indexed height is 4",
+            "{target}"
+        );
     }
     let (_, body) = get(port, "/coverage").await;
     assert_eq!(body["result"]["missing_heights"], "1");
@@ -177,15 +214,20 @@ async fn events_come_in_execution_order_from_every_inclusion() {
     let dir = tempfile::tempdir().unwrap();
     let port = start(dir.path(), &blocks(), FAST, "http://127.0.0.1:1").await;
     let search = |params: String| async move {
-        let body = format!(r#"{{"id":1,"method":"event_search","params":{params}}}"#);
+        let body =
+            format!(r#"{{"id":1,"method":"event_search","params":{params}}}"#);
         post(port, &body).await.1["result"].clone()
     };
 
     // `note` is not marked for indexing, and height 1 is a repeated transaction.
     let hidden = r#"{"filter":{"attributes":[{"key":"note","eq":"hidden"}]}}"#;
     let found = search(hidden.into()).await;
-    let heights: Vec<_> =
-        found["events"].as_array().unwrap().iter().map(|e| e["height"].clone()).collect();
+    let heights: Vec<_> = found["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["height"].clone())
+        .collect();
     assert_eq!(heights, ["1", "3"]);
 
     // Begin block, then the two events without a begin mark, with `mode` gone.
@@ -195,24 +237,40 @@ async fn events_come_in_execution_order_from_every_inclusion() {
         .as_array()
         .unwrap()
         .iter()
-        .map(|e| (e["phase"].as_str().unwrap(), &e["event_index"], &e["event"]["tick"]))
-        .map(|(phase, index, attributes)| format!("{phase} {index} {attributes}"))
+        .map(|e| {
+            (
+                e["phase"].as_str().unwrap(),
+                &e["event_index"],
+                &e["event"]["tick"],
+            )
+        })
+        .map(|(phase, index, attributes)| {
+            format!("{phase} {index} {attributes}")
+        })
         .collect();
-    let expected =
-        [r#"begin_block 0 {"n":"1"}"#, r#"end_block 0 {"n":"2"}"#, r#"end_block 1 {"n":"3"}"#];
+    let expected = [
+        r#"begin_block 0 {"n":"1"}"#,
+        r#"end_block 0 {"n":"2"}"#,
+        r#"end_block 1 {"n":"3"}"#,
+    ];
     assert_eq!(seen, expected);
     let none = r#"{"filter":{"attributes":[{"key":"mode","exists":true}]}}"#;
     assert_eq!(search(none.into()).await["events"], Value::Array(vec![]));
 
     // Pages of one give the same list as one large page, with and without an
     // index to read.
-    for filter in [r#"{}"#, r#"{"type":"tick"}"#, r#"{"phases":["tx","end_block"]}"#] {
+    for filter in [
+        r#"{}"#,
+        r#"{"type":"tick"}"#,
+        r#"{"phases":["tx","end_block"]}"#,
+    ] {
         let whole = search(format!(r#"{{"filter":{filter}}}"#)).await;
         let mut pages = vec![];
         let mut cursor = String::new();
         loop {
-            let params =
-                format!(r#"{{"filter":{filter},"limit":"1","cursor":"{cursor}"}}"#);
+            let params = format!(
+                r#"{{"filter":{filter},"limit":"1","cursor":"{cursor}"}}"#
+            );
             let page = search(params).await;
             pages.extend(page["events"].as_array().unwrap().clone());
             match page["next_cursor"].as_str() {
@@ -241,21 +299,39 @@ async fn json_rpc_follows_the_rules_of_the_node() {
 
     let many = format!("[{}]", vec![health; 11].join(","));
     let (status, body) = post(port, &many).await;
-    assert_eq!((status, &body["error"]["code"]), (200, &Value::from(-32600)));
+    assert_eq!(
+        (status, &body["error"]["code"]),
+        (200, &Value::from(-32600))
+    );
 
     for (body, status, code) in [
         ("{", 500, -32700),
         (r#"{"id":true,"method":"health"}"#, 500, -32700),
         (r#"{"id":1,"method":"status"}"#, 200, -32601),
-        (r#"{"id":1,"method":"tx_search","params":["tx.height=1"]}"#, 200, -32602),
-        (r#"{"id":1,"method":"tx_search","params":{"page":1}}"#, 200, -32602),
+        (
+            r#"{"id":1,"method":"tx_search","params":["tx.height=1"]}"#,
+            200,
+            -32602,
+        ),
+        (
+            r#"{"id":1,"method":"tx_search","params":{"page":1}}"#,
+            200,
+            -32602,
+        ),
         (r#"{"id":1,"method":"tx_search"}"#, 200, -32603),
     ] {
         let (got, reply) = post(port, body).await;
-        assert_eq!((got, &reply["error"]["code"]), (status, &Value::from(code)), "{body}");
+        assert_eq!(
+            (got, &reply["error"]["code"]),
+            (status, &Value::from(code)),
+            "{body}"
+        );
     }
     let (status, reply) = post(port, &"x".repeat(MAX_BODY + 1)).await;
-    assert_eq!((status, &reply["error"]["code"]), (400, &Value::from(-32600)));
+    assert_eq!(
+        (status, &reply["error"]["code"]),
+        (400, &Value::from(-32600))
+    );
     assert_eq!(send(port, "GET", "/status", "").await.0, 404);
 }
 
@@ -283,8 +359,16 @@ async fn quotes_in_a_url_need_no_escapes() {
     stream.read_to_string(&mut replies).await.unwrap();
     assert_eq!(replies.matches("HTTP/1.1 200").count(), 3, "{replies}");
     // "again" is at heights 1 and 3, and only its last inclusion counts.
-    assert_eq!(replies.matches(r#""total_count":"2""#).count(), 1, "{replies}");
-    assert_eq!(replies.matches(r#""total_count":"1""#).count(), 1, "{replies}");
+    assert_eq!(
+        replies.matches(r#""total_count":"2""#).count(),
+        1,
+        "{replies}"
+    );
+    assert_eq!(
+        replies.matches(r#""total_count":"1""#).count(),
+        1,
+        "{replies}"
+    );
     assert!(replies.contains(r#""id":"\u003c\"é\u003e""#), "{replies}");
 }
 
@@ -299,7 +383,9 @@ async fn metrics_show_heights_and_count_calls() {
     let metrics = listener.local_addr().unwrap().port();
     tokio::spawn(server.serve_metrics(listener));
 
-    let search = |query: &str| format!("/tx_search?query={}", encoded(&format!("{query:?}")));
+    let search = |query: &str| {
+        format!("/tx_search?query={}", encoded(&format!("{query:?}")))
+    };
     assert_eq!(get(port, &search("tx.height = 1")).await.0, 200);
     assert_eq!(get(port, &search("tx.height = 2")).await.0, 500);
     let logs = r#"{"id":1,"method":"eth_getLogs","params":[{"fromBlock":"0x9","toBlock":"0x9"}]}"#;
@@ -313,9 +399,16 @@ async fn metrics_show_heights_and_count_calls() {
     let _idle = TcpStream::connect(("127.0.0.1", metrics)).await.unwrap();
     let start = Instant::now();
     let (status, head, text) = send(metrics, "GET", "/metrics", "").await;
-    assert!(start.elapsed() < Duration::from_secs(8), "{:?}", start.elapsed());
+    assert!(
+        start.elapsed() < Duration::from_secs(8),
+        "{:?}",
+        start.elapsed()
+    );
     assert_eq!(status, 200);
-    assert!(head.contains("content-type: text/plain; version=0.0.4"), "{head}");
+    assert!(
+        head.contains("content-type: text/plain; version=0.0.4"),
+        "{head}"
+    );
     for line in [
         "# HELP nibiru_search_indexed_height Highest indexed height.",
         "# TYPE nibiru_search_indexed_height gauge",
@@ -347,11 +440,21 @@ async fn metrics_show_heights_and_count_calls() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_log_of_slow_searches_has_no_values() {
     let dir = tempfile::tempdir().unwrap();
-    let limits = Limits { search_time: Duration::ZERO, ..FAST };
-    let server = server(dir.path(), &blocks(), &blocks(), limits, "http://127.0.0.1:1");
+    let limits = Limits {
+        search_time: Duration::ZERO,
+        ..FAST
+    };
+    let server = server(
+        dir.path(),
+        &blocks(),
+        &blocks(),
+        limits,
+        "http://127.0.0.1:1",
+    );
     let port = listen(server.clone()).await;
     let call = |method: &str, params: Value| {
-        serde_json::json!({"id": 1, "method": method, "params": params}).to_string()
+        serde_json::json!({"id": 1, "method": method, "params": params})
+            .to_string()
     };
     let known = json::hash(&tx(0, "again", vec![]).hash);
     let calls = [
@@ -386,9 +489,15 @@ async fn the_log_of_slow_searches_has_no_values() {
     for (body, expected) in &calls {
         server.slow.limit.reset();
         let reply = post(port, body).await.1.to_string();
-        assert!(reply.contains("context deadline exceeded"), "{body}: {reply}");
+        assert!(
+            reply.contains("context deadline exceeded"),
+            "{body}: {reply}"
+        );
         let lines = server.slow.lines.lock().unwrap().clone();
-        assert_eq!(lines.last(), Some(&format!("time limit reached: {expected}")));
+        assert_eq!(
+            lines.last(),
+            Some(&format!("time limit reached: {expected}"))
+        );
     }
     server.slow.limit.reset();
     get(port, &format!("/tx?hash=0x{known}&prove=true")).await;
@@ -398,31 +507,55 @@ async fn the_log_of_slow_searches_has_no_values() {
     assert_eq!(lines.len(), calls.len() + 1);
     assert_eq!(lines.last().unwrap(), "time limit reached: tx: tx.hash =");
     for value in ["secret", "77", known.as_str()] {
-        assert!(lines.iter().all(|line| !line.contains(value)), "{value} in {lines:?}");
+        assert!(
+            lines.iter().all(|line| !line.contains(value)),
+            "{value} in {lines:?}"
+        );
     }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn slow_and_surplus_searches_end_with_an_error() {
     let dir = tempfile::tempdir().unwrap();
-    let limits = Limits { searches: 1, search_time: Duration::ZERO, ..FAST };
+    let limits = Limits {
+        searches: 1,
+        search_time: Duration::ZERO,
+        ..FAST
+    };
     let port = start(dir.path(), &blocks(), limits, "http://127.0.0.1:1").await;
     let query = format!("/event_search?filter={}", encoded("{}"));
     let (status, body) = get(port, &query).await;
-    assert_eq!((status, &body["error"]["data"]), (500, &"context deadline exceeded".into()));
+    assert_eq!(
+        (status, &body["error"]["data"]),
+        (500, &"context deadline exceeded".into())
+    );
 
     // Something else holds the only place for as long as the test runs.
     let dir = tempfile::tempdir().unwrap();
-    let limits = Limits { searches: 1, search_time: Duration::from_millis(300), ..FAST };
-    let server = server(dir.path(), &blocks(), &blocks(), limits, "http://127.0.0.1:1");
+    let limits = Limits {
+        searches: 1,
+        search_time: Duration::from_millis(300),
+        ..FAST
+    };
+    let server = server(
+        dir.path(),
+        &blocks(),
+        &blocks(),
+        limits,
+        "http://127.0.0.1:1",
+    );
     let _place = server.searches.clone().try_acquire_owned().unwrap();
     let progress = server.api.progress.clone();
     let port = listen(server).await;
     let (status, body) = get(port, &query).await;
     let busy = "too many searches are running, try again";
     assert_eq!((status, &body["error"]["data"]), (500, &busy.into()));
-    let eth = |method, param| format!(r#"{{"id":1,"method":"{method}","params":[{param}]}}"#);
-    for (method, param) in [("eth_getLogs", "{}"), ("eth_getBlockReceipts", r#""0x1""#)] {
+    let eth = |method, param| {
+        format!(r#"{{"id":1,"method":"{method}","params":[{param}]}}"#)
+    };
+    for (method, param) in
+        [("eth_getLogs", "{}"), ("eth_getBlockReceipts", r#""0x1""#)]
+    {
         let (_, body) = post(port, &eth(method, param)).await;
         assert_eq!(body["error"]["message"], busy, "{method}");
     }
@@ -441,8 +574,10 @@ fn fake_node(txs: &[&str]) -> (String, Arc<AtomicUsize>) {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    let txs: Vec<_> =
-        txs.iter().map(|tx| base64::prelude::BASE64_STANDARD.encode(tx)).collect();
+    let txs: Vec<_> = txs
+        .iter()
+        .map(|tx| base64::prelude::BASE64_STANDARD.encode(tx))
+        .collect();
     let result = serde_json::json!({"block_id": {"hash": "AB"}, "block": {"data": {"txs": txs}}});
     let body = format!(r#"{{"jsonrpc":"2.0","id":-1,"result":{result}}}"#);
     let calls = Arc::new(AtomicUsize::new(0));
@@ -468,7 +603,11 @@ async fn blocks_and_proofs_come_from_the_node_for_one_page() {
     let dir = tempfile::tempdir().unwrap();
     let port = start(dir.path(), &blocks(), FAST, &url).await;
     let query = encoded(r#""tick.n = '1'""#);
-    let (_, body) = get(port, &format!("/block_search?query={query}&per_page=1&page=2")).await;
+    let (_, body) = get(
+        port,
+        &format!("/block_search?query={query}&per_page=1&page=2"),
+    )
+    .await;
     assert_eq!(body["result"]["total_count"], "4");
     assert_eq!(body["result"]["blocks"][0]["block_id"]["hash"], "AB");
     assert_eq!(calls.load(Ordering::Relaxed), 1);
@@ -476,7 +615,10 @@ async fn blocks_and_proofs_come_from_the_node_for_one_page() {
     let hash = json::hash(&tx(0, "again", vec![]).hash);
     let (_, body) = get(port, &format!("/tx?hash=0x{hash}&prove=true")).await;
     let expected = TxProof::new(&[b"again".to_vec(), b"t3".to_vec()], 0);
-    assert_eq!(body["result"]["proof"], serde_json::to_value(expected).unwrap());
+    assert_eq!(
+        body["result"]["proof"],
+        serde_json::to_value(expected).unwrap()
+    );
     // Height 1 holds another transaction at this index.
     let hash = json::hash(&tx(0, "t1", vec![]).hash);
     let (status, _) = get(port, &format!("/tx?hash=0x{hash}&prove=true")).await;
@@ -486,9 +628,7 @@ async fn blocks_and_proofs_come_from_the_node_for_one_page() {
 #[tokio::test(flavor = "multi_thread")]
 async fn ethereum_calls_share_the_server_and_its_limits() {
     let mut blocks = blocks();
-    let log = |address: &str| {
-        serde_json::json!({"address": address, "topics": [], "data": "AQ==", "block_number": "4"})
-    };
+    let log = |address: &str| serde_json::json!({"address": address, "topics": [], "data": "AQ==", "block_number": "4"});
     let address = format!("0x{}", "11".repeat(20));
     let logs = serde_json::json!([log(&address), log("0x22")]).to_string();
     let logs = event("eth.evm.v1.EventTxLog", &[("logs", &logs, true)]);
@@ -497,7 +637,9 @@ async fn ethereum_calls_share_the_server_and_its_limits() {
     let dir = tempfile::tempdir().unwrap();
     let port = start(dir.path(), &blocks, FAST, "http://127.0.0.1:1").await;
     let call = |method: &str, params: &str| {
-        format!(r#"{{"jsonrpc":"2.0","id":"x","method":"{method}","params":{params}}}"#)
+        format!(
+            r#"{{"jsonrpc":"2.0","id":"x","method":"{method}","params":{params}}}"#
+        )
     };
     let all = call("eth_getLogs", r#"[{"fromBlock":"0x1"}]"#);
     let (status, reply) = post(port, &all).await;
@@ -507,8 +649,12 @@ async fn ethereum_calls_share_the_server_and_its_limits() {
     assert_eq!(reply["result"][0]["data"], "0x01");
 
     // Both kinds of search in one batch.
-    let search = r#"{"id":1,"method":"tx_search","params":{"query":"tx.height > 0"}}"#;
-    let unknown = call("eth_getTransactionReceipt", &format!(r#"["0x{}"]"#, "00".repeat(32)));
+    let search =
+        r#"{"id":1,"method":"tx_search","params":{"query":"tx.height > 0"}}"#;
+    let unknown = call(
+        "eth_getTransactionReceipt",
+        &format!(r#"["0x{}"]"#, "00".repeat(32)),
+    );
     let (_, both) = post(port, &format!("[{search},{unknown}]")).await;
     assert_eq!(both[0]["result"]["total_count"], "4");
     assert_eq!(both[1].get("result"), Some(&Value::Null));
@@ -517,8 +663,12 @@ async fn ethereum_calls_share_the_server_and_its_limits() {
     let refused = call("eth_getLogs", r#"[{"toBlock":"0x9"}]"#);
     let (_, _, good) = send(port, "POST", "/", &all).await;
     let (_, _, bad) = send(port, "POST", "/", &refused).await;
-    assert!(bad.contains(r#""error":"#) && !bad.contains(r#""result":"#), "{bad}");
-    let (_, _, batch) = send(port, "POST", "/", &format!("[{all},{refused},{all}]")).await;
+    assert!(
+        bad.contains(r#""error":"#) && !bad.contains(r#""result":"#),
+        "{bad}"
+    );
+    let (_, _, batch) =
+        send(port, "POST", "/", &format!("[{all},{refused},{all}]")).await;
     assert_eq!(batch, format!("[{good},{bad},{good}]"));
 
     for (method, params, code) in [
@@ -533,7 +683,10 @@ async fn ethereum_calls_share_the_server_and_its_limits() {
     assert_eq!(body["result"]["evm_coverage"], body["result"]["coverage"]);
 
     let dir = tempfile::tempdir().unwrap();
-    let limits = Limits { search_time: Duration::ZERO, ..FAST };
+    let limits = Limits {
+        search_time: Duration::ZERO,
+        ..FAST
+    };
     let port = start(dir.path(), &blocks, limits, "http://127.0.0.1:1").await;
     let (_, reply) = post(port, &all).await;
     let late = serde_json::json!({"code": -32000, "message": "context deadline exceeded"});
@@ -547,7 +700,13 @@ async fn health_fails_while_the_ethereum_index_is_behind() {
     for (evm_blocks, status) in [(3, 200), (2, 500)] {
         let dir = dir.path().join(evm_blocks.to_string());
         std::fs::create_dir(&dir).unwrap();
-        let server = server(&dir, &blocks, &blocks[..evm_blocks], FAST, "http://127.0.0.1:1");
+        let server = server(
+            &dir,
+            &blocks,
+            &blocks[..evm_blocks],
+            FAST,
+            "http://127.0.0.1:1",
+        );
         let port = listen(server).await;
         assert_eq!(get(port, "/health").await.0, status);
     }
@@ -561,21 +720,37 @@ async fn coverage_names_the_chain_and_its_newest_indexed_block() {
     let dir = tempfile::tempdir().unwrap();
     let mut split = blocks();
     split.remove(1);
-    let port = listen(server(dir.path(), &split, &blocks(), FAST, "http://127.0.0.1:1")).await;
+    let port = listen(server(
+        dir.path(),
+        &split,
+        &blocks(),
+        FAST,
+        "http://127.0.0.1:1",
+    ))
+    .await;
     let (_, body) = get(port, "/coverage").await;
     let result = &body["result"];
     assert_eq!(result["coverage"][1]["max_height"], "4");
     assert_eq!(result["chain_id"], "test-1");
     assert_eq!(result["highest_height"], "4");
     assert_eq!(result["highest_hash"], "04".repeat(32));
-    for name in ["first_height", "latest_height", "missing_heights", "evm_coverage", "keys_read"] {
+    for name in [
+        "first_height",
+        "latest_height",
+        "missing_heights",
+        "evm_coverage",
+        "keys_read",
+    ] {
         assert!(!result[name].is_null(), "{name}");
     }
 
     let dir = tempfile::tempdir().unwrap();
     let port = start(dir.path(), &[], FAST, "http://127.0.0.1:1").await;
     let (status, body) = get(port, "/coverage").await;
-    assert_eq!((status, &body["result"]["coverage"]), (200, &Value::Array(vec![])));
+    assert_eq!(
+        (status, &body["result"]["coverage"]),
+        (200, &Value::Array(vec![]))
+    );
     for name in ["chain_id", "highest_height", "highest_hash"] {
         assert!(body["result"].get(name).is_none(), "{name}");
     }

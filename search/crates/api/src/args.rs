@@ -26,12 +26,18 @@ impl Args {
     }
 
     /// `positional` are the names an array of parameters may fill.
-    pub fn from_json(params: Option<&RawValue>, positional: &[&str]) -> Result<Self> {
+    pub fn from_json(
+        params: Option<&RawValue>,
+        positional: &[&str],
+    ) -> Result<Self> {
         let raw = params.map_or("null", RawValue::get);
         let owned = |v: Box<RawValue>| v.get().to_string();
         type Object = Option<HashMap<String, Box<RawValue>>>;
         let values = if let Ok(map) = serde_json::from_str::<Object>(raw) {
-            map.unwrap_or_default().into_iter().map(|(k, v)| (k, owned(v))).collect()
+            map.unwrap_or_default()
+                .into_iter()
+                .map(|(k, v)| (k, owned(v)))
+                .collect()
         } else {
             let list: Vec<Box<RawValue>> = serde_json::from_str(raw).map_err(|_| {
                 let kind = kind(&serde_json::from_str(raw).unwrap_or_default());
@@ -50,7 +56,11 @@ impl Args {
                     given.join(" ")
                 ));
             }
-            positional.iter().map(|n| n.to_string()).zip(list.into_iter().map(owned)).collect()
+            positional
+                .iter()
+                .map(|n| n.to_string())
+                .zip(list.into_iter().map(owned))
+                .collect()
         };
         Ok(Args { uri: false, values })
     }
@@ -58,23 +68,29 @@ impl Args {
     /// The value of an argument, or `None` if it is missing or null.
     fn json(&self, name: &str) -> Result<Option<Value>> {
         match self.values.get(name).filter(|text| !text.is_empty()) {
-            Some(text) => match serde_json::from_str(text).map_err(|e| syntax(text, &e))? {
-                Value::Null => Ok(None),
-                value => Ok(Some(value)),
-            },
+            Some(text) => {
+                match serde_json::from_str(text).map_err(|e| syntax(text, &e))? {
+                    Value::Null => Ok(None),
+                    value => Ok(Some(value)),
+                }
+            }
             None => Ok(None),
         }
     }
 
     /// The bytes of a `0x` argument, which only URI calls accept.
     fn hex(&self, name: &str) -> Result<Option<Vec<u8>>> {
-        let Some(text) = self.values.get(name).filter(|_| self.uri) else { return Ok(None) };
+        let Some(text) = self.values.get(name).filter(|_| self.uri) else {
+            return Ok(None);
+        };
         match text.get(..2) {
             Some("0x" | "0X") => {
                 let invalid = |c: &char| !c.is_ascii_hexdigit();
                 if let Some(c) = text[2..].chars().find(invalid) {
                     let code = u32::from(c);
-                    return Err(format!("encoding/hex: invalid byte: U+{code:04X} '{c}'"));
+                    return Err(format!(
+                        "encoding/hex: invalid byte: U+{code:04X} '{c}'"
+                    ));
                 }
                 let odd = |_| "encoding/hex: odd length hex string".to_string();
                 hex::decode(&text[2..]).map(Some).map_err(odd)
@@ -103,7 +119,9 @@ impl Args {
         if let Some(bytes) = self.hex(name)? {
             return Ok(bytes);
         }
-        let Some(value) = self.json(name)? else { return Ok(Vec::new()) };
+        let Some(value) = self.json(name)? else {
+            return Ok(Vec::new());
+        };
         let text = match value {
             Value::String(text) => text,
             other => return Err(mismatch(&other, "[]uint8")),
@@ -137,7 +155,9 @@ impl Args {
         }
         match self.values.get(name).map(String::as_str) {
             // Go looks for the quotes before it parses.
-            Some(text) if !matches!(text, "" | "null") && !text.starts_with('"') => {
+            Some(text)
+                if !matches!(text, "" | "null") && !text.starts_with('"') =>
+            {
                 Err(not_a_string(text))
             }
             _ => self.json(name)?.map(|v| int(&v, "int")).transpose(),
@@ -146,7 +166,9 @@ impl Args {
 
     pub fn tx_filter(&self, name: &str) -> Result<Option<TxFilter>> {
         self.no_hex(name, "struct")?;
-        let Some(value) = self.json(name)? else { return Ok(None) };
+        let Some(value) = self.json(name)? else {
+            return Ok(None);
+        };
         let fields = object(&value)?;
         Ok(Some(TxFilter {
             hash: field(fields, "hash", string)?,
@@ -166,7 +188,9 @@ impl Args {
 
     pub fn event_filter(&self, name: &str) -> Result<Option<EventFilter>> {
         self.no_hex(name, "struct")?;
-        let Some(value) = self.json(name)? else { return Ok(None) };
+        let Some(value) = self.json(name)? else {
+            return Ok(None);
+        };
         let fields = object(&value)?;
         Ok(Some(EventFilter {
             min_height: field(fields, "min_height", height)?,
@@ -184,7 +208,9 @@ fn attributes(value: &Value) -> Result<Vec<AttributeFilter>> {
         Ok(AttributeFilter {
             key: field(fields, "key", string)?,
             eq: field(fields, "eq", |v| string(v).map(Some))?,
-            json_string_eq: field(fields, "json_string_eq", |v| string(v).map(Some))?,
+            json_string_eq: field(fields, "json_string_eq", |v| {
+                string(v).map(Some)
+            })?,
             exists: field(fields, "exists", bool)?,
         })
     })
@@ -203,17 +229,36 @@ fn field<T: Default>(
 }
 
 /// Null elements have the default value.
-fn list<T: Default>(value: &Value, decode: impl Fn(&Value) -> Result<T>) -> Result<Vec<T>> {
-    let Value::Array(items) = value else { return Err(mismatch(value, "[]jsontext.Value")) };
-    items.iter().map(|v| if v.is_null() { Ok(T::default()) } else { decode(v) }).collect()
+fn list<T: Default>(
+    value: &Value,
+    decode: impl Fn(&Value) -> Result<T>,
+) -> Result<Vec<T>> {
+    let Value::Array(items) = value else {
+        return Err(mismatch(value, "[]jsontext.Value"));
+    };
+    items
+        .iter()
+        .map(|v| {
+            if v.is_null() {
+                Ok(T::default())
+            } else {
+                decode(v)
+            }
+        })
+        .collect()
 }
 
 fn object(value: &Value) -> Result<&Map<String, Value>> {
-    value.as_object().ok_or_else(|| mismatch(value, "map[string]jsontext.Value"))
+    value
+        .as_object()
+        .ok_or_else(|| mismatch(value, "map[string]jsontext.Value"))
 }
 
 fn string(value: &Value) -> Result<String> {
-    value.as_str().map(String::from).ok_or_else(|| mismatch(value, "string"))
+    value
+        .as_str()
+        .map(String::from)
+        .ok_or_else(|| mismatch(value, "string"))
 }
 
 fn bool(value: &Value) -> Result<bool> {
@@ -260,7 +305,12 @@ fn not_a_string(text: &str) -> String {
 fn syntax(text: &str, error: &serde_json::Error) -> String {
     match text.trim_start().chars().next() {
         _ if error.is_eof() => "unexpected end of JSON input".into(),
-        Some(c) if !matches!(c, '"' | '-' | '0'..='9' | '[' | '{' | 't' | 'f' | 'n') => {
+        Some(c)
+            if !matches!(
+                c,
+                '"' | '-' | '0'..='9' | '[' | '{' | 't' | 'f' | 'n'
+            ) =>
+        {
             format!("invalid character '{c}' looking for beginning of value")
         }
         _ => error.to_string(),
@@ -279,7 +329,10 @@ fn kind(value: &Value) -> &'static str {
 }
 
 fn mismatch(value: &Value, go_type: &str) -> String {
-    format!("json: cannot unmarshal {} into Go value of type {go_type}", kind(value))
+    format!(
+        "json: cannot unmarshal {} into Go value of type {go_type}",
+        kind(value)
+    )
 }
 
 #[cfg(test)]

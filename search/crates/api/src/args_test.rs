@@ -14,7 +14,13 @@ fn rpc(value: &str) -> Args {
 /// `bft/rpc/jsonrpc/server/parse_test.go`.
 #[test]
 fn accepts_and_refuses_what_the_go_tests_do() {
-    for (text, want) in [("7", 7), ("22", 22), ("-10", -10), (r#""7""#, 7), (r#""-10""#, -10)] {
+    for (text, want) in [
+        ("7", 7),
+        ("22", 22),
+        ("-10", -10),
+        (r#""7""#, 7),
+        (r#""-10""#, -10),
+    ] {
         assert_eq!(uri(text).int("v"), Ok(Some(want)), "{text}");
     }
     assert_eq!(uri(r#""flew""#).string("v"), Ok(Some("flew".into())));
@@ -22,7 +28,10 @@ fn accepts_and_refuses_what_the_go_tests_do() {
 
     let names = ["height", "name"];
     let parse = |text: &str| {
-        Args::from_json(Some(&RawValue::from_string(text.into()).unwrap()), &names)
+        Args::from_json(
+            Some(&RawValue::from_string(text.into()).unwrap()),
+            &names,
+        )
     };
     for (text, height, name) in [
         (r#"["7", "flew"]"#, Some(7), "flew"),
@@ -35,7 +44,10 @@ fn accepts_and_refuses_what_the_go_tests_do() {
     }
     assert!(parse(r#"["flew", "7"]"#).unwrap().int("height").is_err());
     let count = parse(r#"[7,"flew",100]"#).err().unwrap();
-    assert_eq!(count, r#"expected 2 parameters ([height name]), got 3 ([7 "flew" 100])"#);
+    assert_eq!(
+        count,
+        r#"expected 2 parameters ([height name]), got 3 ([7 "flew" 100])"#
+    );
     let types = parse(r#"{"name": -12, "height": "fred"}"#).unwrap();
     assert!(types.int("height").is_err() && types.string("name").is_err());
     assert!(parse("7").is_err());
@@ -66,7 +78,10 @@ fn integers_are_strings_except_bare_digits_in_a_url() {
     for args in [uri(over), rpc(&format!("{over:?}"))] {
         assert!(args.int("v").unwrap_err().contains(over));
     }
-    for text in ["05", "+5", "1.5", "1e3", "-", " 5", "x", "true", r#""""#, r#""5 ""#, "0x05"] {
+    for text in [
+        "05", "+5", "1.5", "1e3", "-", " 5", "x", "true", r#""""#, r#""5 ""#,
+        "0x05",
+    ] {
         assert!(uri(text).int("v").is_err(), "{text}");
     }
 }
@@ -100,13 +115,27 @@ fn filters_decode_every_field_and_check_types() {
         {"type":"t","attributes":[{"key":"k","eq":""},{"key":"j","json_string_eq":"x","exists":true},null]},
         null]}"#;
     let filter = rpc(text).tx_filter("v").unwrap().unwrap();
-    assert_eq!((&filter.hash[..], filter.min_height, filter.max_height), ("AB", 3, 9));
+    assert_eq!(
+        (&filter.hash[..], filter.min_height, filter.max_height),
+        ("AB", 3, 9)
+    );
     assert_eq!(filter.events.len(), 2);
-    assert_eq!((&filter.events[0].kind[..], &filter.events[1].kind[..]), ("t", ""));
-    let [empty, json, null] = &filter.events[0].attributes[..] else { panic!("three") };
+    assert_eq!(
+        (&filter.events[0].kind[..], &filter.events[1].kind[..]),
+        ("t", "")
+    );
+    let [empty, json, null] = &filter.events[0].attributes[..] else {
+        panic!("three")
+    };
     // An empty value to compare with is not the same as none.
-    assert_eq!((&empty.eq, &empty.json_string_eq, empty.exists), (&Some("".into()), &None, false));
-    assert_eq!((&json.eq, &json.json_string_eq, json.exists), (&None, &Some("x".into()), true));
+    assert_eq!(
+        (&empty.eq, &empty.json_string_eq, empty.exists),
+        (&Some("".into()), &None, false)
+    );
+    assert_eq!(
+        (&json.eq, &json.json_string_eq, json.exists),
+        (&None, &Some("x".into()), true)
+    );
     assert_eq!((&null.key[..], &null.eq, null.exists), ("", &None, false));
 
     let text = r#"{"type":"t","phases":["tx"],"min_height":null,"max_height":"4","other":1}"#;

@@ -35,19 +35,33 @@ impl Node {
     /// `timeout` limits one request, which also ends at its search's deadline.
     pub fn new(urls: Vec<String>, timeout: Duration) -> Self {
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        let tls = ureq::tls::TlsConfig::builder().unversioned_rustls_crypto_provider(provider);
+        let tls = ureq::tls::TlsConfig::builder()
+            .unversioned_rustls_crypto_provider(provider);
         let config = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .tls_config(tls.build())
             .build();
-        let urls = urls.iter().map(|url| url.trim_end_matches('/').to_string()).collect();
-        Node { agent: config.into(), urls, timeout }
+        let urls = urls
+            .iter()
+            .map(|url| url.trim_end_matches('/').to_string())
+            .collect();
+        Node {
+            agent: config.into(),
+            urls,
+            timeout,
+        }
     }
 
     /// The newest height of the first server, which is the one that is indexed.
-    pub fn height(&self, deadline: Instant, check: &dyn Fn() -> Result<()>) -> Result<u64> {
+    pub fn height(
+        &self,
+        deadline: Instant,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<u64> {
         check()?;
-        let left = deadline.saturating_duration_since(Instant::now()).min(self.timeout);
+        let left = deadline
+            .saturating_duration_since(Instant::now())
+            .min(self.timeout);
         // A request cut off by the deadline is reported as that.
         self.status(left).or_else(|e| check().and(Err(e)))
     }
@@ -61,15 +75,31 @@ impl Node {
         struct SyncInfo {
             latest_block_height: String,
         }
-        let fail = |e: String| Error::Source(format!("asking for the height of the chain: {e}"));
+        let fail = |e: String| {
+            Error::Source(format!("asking for the height of the chain: {e}"))
+        };
         let url = self.urls.first().ok_or_else(|| fail("no node".into()))?;
-        let request = self.agent.get(format!("{url}/status")).config().timeout_global(Some(timeout));
-        let mut response = request.build().call().map_err(|e| fail(e.to_string()))?;
-        let body = response.body_mut().read_to_vec().map_err(|e| fail(e.to_string()))?;
-        let reply: Reply = serde_json::from_slice(&body).map_err(|e| fail(e.to_string()))?;
+        let request = self
+            .agent
+            .get(format!("{url}/status"))
+            .config()
+            .timeout_global(Some(timeout));
+        let mut response =
+            request.build().call().map_err(|e| fail(e.to_string()))?;
+        let body = response
+            .body_mut()
+            .read_to_vec()
+            .map_err(|e| fail(e.to_string()))?;
+        let reply: Reply =
+            serde_json::from_slice(&body).map_err(|e| fail(e.to_string()))?;
         let result = reply.result.ok_or_else(|| fail("no result".into()))?;
-        let status: Status = serde_json::from_str(result.get()).map_err(|e| fail(e.to_string()))?;
-        status.sync_info.latest_block_height.parse().map_err(|e| fail(format!("{e}")))
+        let status: Status = serde_json::from_str(result.get())
+            .map_err(|e| fail(e.to_string()))?;
+        status
+            .sync_info
+            .latest_block_height
+            .parse()
+            .map_err(|e| fail(format!("{e}")))
     }
 
     /// The result of `/block`, unchanged. `None` means that every server has
@@ -102,7 +132,9 @@ impl Node {
         timeout: Duration,
     ) -> Result<Option<Box<RawValue>>> {
         let fail = |e: String| Error::Source(format!("block {height}: {e}"));
-        let reply = self.request(&format!("{url}/block?height={height}"), timeout).map_err(fail)?;
+        let reply = self
+            .request(&format!("{url}/block?height={height}"), timeout)
+            .map_err(fail)?;
         match (reply.result, reply.error) {
             (_, Some(e)) if e.data.contains("lowest height is") => Ok(None),
             (_, Some(e)) => Err(fail(format!("{} {}", e.message, e.data))),
@@ -111,12 +143,26 @@ impl Node {
         }
     }
 
-    fn request(&self, url: &str, timeout: Duration) -> std::result::Result<Reply, String> {
-        let request = self.agent.get(url).config().timeout_global(Some(timeout)).build();
+    fn request(
+        &self,
+        url: &str,
+        timeout: Duration,
+    ) -> std::result::Result<Reply, String> {
+        let request = self
+            .agent
+            .get(url)
+            .config()
+            .timeout_global(Some(timeout))
+            .build();
         let mut response = request.call().map_err(|e| e.to_string())?;
-        let body = response.body_mut().with_config().limit(MAX_BODY).read_to_vec();
+        let body = response
+            .body_mut()
+            .with_config()
+            .limit(MAX_BODY)
+            .read_to_vec();
         let body = body.map_err(|e| e.to_string())?;
-        serde_json::from_slice(&body).map_err(|e| format!("HTTP {}: {e}", response.status()))
+        serde_json::from_slice(&body)
+            .map_err(|e| format!("HTTP {}: {e}", response.status()))
     }
 
     /// The first transactions in the mempool of the followed node, as many as it
@@ -132,19 +178,25 @@ impl Node {
         }
         check()?;
         let read = || {
-            let left = deadline.saturating_duration_since(Instant::now()).min(self.timeout);
+            let left = deadline
+                .saturating_duration_since(Instant::now())
+                .min(self.timeout);
             let url = self.urls.first().ok_or("no node")?;
             let reply = self.request(&format!("{url}/unconfirmed_txs"), left)?;
             if let Some(e) = reply.error {
                 return Err(format!("{} {}", e.message, e.data));
             }
             let raw = reply.result.ok_or("no result")?;
-            let mempool: Mempool = serde_json::from_str(raw.get()).map_err(|e| e.to_string())?;
-            let decode = |tx| BASE64_STANDARD.decode(tx).map_err(|e| e.to_string());
+            let mempool: Mempool =
+                serde_json::from_str(raw.get()).map_err(|e| e.to_string())?;
+            let decode =
+                |tx| BASE64_STANDARD.decode(tx).map_err(|e| e.to_string());
             mempool.txs.unwrap_or_default().iter().map(decode).collect()
         };
         // A request cut off by the deadline is reported as that.
-        read().or_else(|e: String| check().and(Err(Error::Source(format!("mempool: {e}")))))
+        read().or_else(|e: String| {
+            check().and(Err(Error::Source(format!("mempool: {e}"))))
+        })
     }
 
     /// The transactions of a block, for an inclusion proof.
@@ -166,11 +218,15 @@ impl Node {
         struct Data {
             txs: Option<Vec<String>>,
         }
-        let Some(raw) = self.block(height, deadline, check)? else { return Ok(None) };
+        let Some(raw) = self.block(height, deadline, check)? else {
+            return Ok(None);
+        };
         let fail = |e: String| Error::Source(format!("block {height}: {e}"));
-        let body: Body = serde_json::from_str(raw.get()).map_err(|e| fail(e.to_string()))?;
+        let body: Body =
+            serde_json::from_str(raw.get()).map_err(|e| fail(e.to_string()))?;
         let txs = body.block.data.txs.unwrap_or_default();
-        let decode = |tx| BASE64_STANDARD.decode(tx).map_err(|e| fail(e.to_string()));
+        let decode =
+            |tx| BASE64_STANDARD.decode(tx).map_err(|e| fail(e.to_string()));
         txs.iter().map(decode).collect::<Result<_>>().map(Some)
     }
 }
@@ -181,5 +237,6 @@ fn has_block(result: &RawValue) -> bool {
     struct Found {
         block: Option<serde::de::IgnoredAny>,
     }
-    serde_json::from_str::<Found>(result.get()).is_ok_and(|found| found.block.is_some())
+    serde_json::from_str::<Found>(result.get())
+        .is_ok_and(|found| found.block.is_some())
 }

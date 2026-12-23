@@ -65,8 +65,18 @@ pub const METHODS: &[Method] = &[
         positional: 3,
         search: true,
     },
-    Method { name: "health", args: &[], positional: 0, search: false },
-    Method { name: "coverage", args: &[], positional: 0, search: false },
+    Method {
+        name: "health",
+        args: &[],
+        positional: 0,
+        search: false,
+    },
+    Method {
+        name: "coverage",
+        args: &[],
+        positional: 0,
+        search: false,
+    },
 ];
 
 #[derive(Debug)]
@@ -107,7 +117,8 @@ impl Progress {
     /// Records an answer from the node.
     pub fn saw(&self, latest: u64) {
         self.latest.fetch_max(latest, Ordering::Relaxed);
-        *self.seen.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+        *self.seen.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(Instant::now());
     }
 
     fn silent(&self) -> bool {
@@ -147,13 +158,24 @@ impl<E: Engine> Api<E> {
             "tx_search" => self.tx_search(args, deadline, check),
             "block_search" => self.block_search(args, deadline, check),
             "event_search" => {
-                let filter = args.event_filter("filter").map_err(Failure::Params)?;
-                let cursor = args.string("cursor").map_err(Failure::Params)?.unwrap_or_default();
-                let limit = args.int("limit").map_err(Failure::Params)?.unwrap_or(0);
+                let filter =
+                    args.event_filter("filter").map_err(Failure::Params)?;
+                let cursor = args
+                    .string("cursor")
+                    .map_err(Failure::Params)?
+                    .unwrap_or_default();
+                let limit =
+                    args.int("limit").map_err(Failure::Params)?.unwrap_or(0);
                 let Some(filter) = filter else {
                     return call_error("event_search requires a filter");
                 };
-                Ok(encode(&event_search(&self.store, &filter, &cursor, limit, check)?))
+                Ok(encode(&event_search(
+                    &self.store,
+                    &filter,
+                    &cursor,
+                    limit,
+                    check,
+                )?))
             }
             "health" => self.health(),
             _ => self.coverage(),
@@ -179,7 +201,9 @@ impl<E: Engine> Api<E> {
     /// Whether no height is missing below the newest indexed one. Until then a
     /// transaction may have a later inclusion in a block that is missing.
     fn complete(&self) -> Result<bool> {
-        Ok(matches!(self.store.coverage()?[..], [(from, _)] if from <= self.first_height))
+        Ok(
+            matches!(self.store.coverage()?[..], [(from, _)] if from <= self.first_height),
+        )
     }
 
     /// The engine for a search up to `upper`. If that is above the height last
@@ -201,10 +225,12 @@ impl<E: Engine> Api<E> {
                     if self.progress.failures.allows() {
                         eprintln!("{e}");
                     }
-                    let head = self.store.coverage()?.last().map_or(0, |range| range.1);
+                    let head =
+                        self.store.coverage()?.last().map_or(0, |range| range.1);
                     let (from, to) = (head + 1, upper.unwrap_or(head));
                     if to >= from {
-                        return self.explain(Err(Error::NotCovered { from, to }));
+                        return self
+                            .explain(Err(Error::NotCovered { from, to }));
                     }
                 }
             }
@@ -217,7 +243,12 @@ impl<E: Engine> Api<E> {
             served => served + 1,
         };
         let first = self.first_height;
-        Ok(nibiru_search_query::Engine { store: &*self.store, first, latest, check })
+        Ok(nibiru_search_query::Engine {
+            store: &*self.store,
+            first,
+            latest,
+            check,
+        })
     }
 
     fn tx(
@@ -247,7 +278,11 @@ impl<E: Engine> Api<E> {
             };
             let head = covered.last().map_or(0, |range| range.1);
             let head = head.max(latest).max(self.first_height);
-            self.explain(nibiru_search_codec::require(&covered, self.first_height, head))?;
+            self.explain(nibiru_search_codec::require(
+                &covered,
+                self.first_height,
+                head,
+            ))?;
             // Or its block was indexed since the first lookup. Coverage only
             // grows, so this one is conclusive.
             found = find()?;
@@ -263,7 +298,10 @@ impl<E: Engine> Api<E> {
         // A failed transaction can be included again, unless it failed after its
         // sequence was used, which the result does not say. Then the hash stands
         // for the later inclusion.
-        Ok((encode(&Tx::new(height, &tx, proof)), complete && tx.code == 0))
+        Ok((
+            encode(&Tx::new(height, &tx, proof)),
+            complete && tx.code == 0,
+        ))
     }
 
     /// `None` if the node no longer has the block, as in Go.
@@ -274,10 +312,14 @@ impl<E: Engine> Api<E> {
         deadline: Instant,
         check: &dyn Fn() -> Result<()>,
     ) -> Result<Option<TxProof>> {
-        let Some(txs) = self.node.txs(height, deadline, check)? else { return Ok(None) };
+        let Some(txs) = self.node.txs(height, deadline, check)? else {
+            return Ok(None);
+        };
         let index = tx.index as usize;
         if txs.get(index) != Some(&tx.bytes) {
-            let message = format!("block {height}: the node has another transaction {index}");
+            let message = format!(
+                "block {height}: the node has another transaction {index}"
+            );
             return Err(Error::Source(message));
         }
         Ok(Some(TxProof::new(&txs, index)))
@@ -292,24 +334,29 @@ impl<E: Engine> Api<E> {
         let query = args.string("query").map_err(Failure::Params)?;
         let prove = args.bool("prove").map_err(Failure::Params)?;
         let mut page = page(args)?;
-        let order = args.string("order_by").map_err(Failure::Params)?.unwrap_or_default();
+        let order = args
+            .string("order_by")
+            .map_err(Failure::Params)?
+            .unwrap_or_default();
         let filter = args.tx_filter("filter").map_err(Failure::Params)?;
 
         let upper = match (&query, &filter) {
             (Some(query), _) => upper_bound(query, "tx.height"),
-            (_, Some(filter)) => u64::try_from(filter.max_height).ok().filter(|&max| max > 0),
+            (_, Some(filter)) => {
+                u64::try_from(filter.max_height).ok().filter(|&max| max > 0)
+            }
             _ => None,
         };
         let engine = self.engine(upper, deadline, check)?;
         let search = |page: PageRequest| match (&query, &filter) {
-            (Some(query), None) => {
-                self.explain(engine.tx_search(query, page))
-            }
+            (Some(query), None) => self.explain(engine.tx_search(query, page)),
             (None, Some(filter)) => {
                 limit_filter(filter)?;
                 self.explain(engine.tx_filter(filter, page))
             }
-            _ => Err(Error::Query("provide exactly one of query or filter".into())),
+            _ => Err(Error::Query(
+                "provide exactly one of query or filter".into(),
+            )),
         };
         match parse_order(&order, false) {
             Ok(reverse) => page.reverse = reverse,
@@ -329,7 +376,10 @@ impl<E: Engine> Api<E> {
             };
             txs.push(Tx::new(*height, tx, proof));
         }
-        Ok(encode(&TxSearch { txs, total_count: found.total.to_string() }))
+        Ok(encode(&TxSearch {
+            txs,
+            total_count: found.total.to_string(),
+        }))
     }
 
     fn block_search(
@@ -343,16 +393,24 @@ impl<E: Engine> Api<E> {
             blocks: Vec<Box<RawValue>>,
             total_count: String,
         }
-        let query = args.string("query").map_err(Failure::Params)?.unwrap_or_default();
+        let query = args
+            .string("query")
+            .map_err(Failure::Params)?
+            .unwrap_or_default();
         let mut page = page(args)?;
-        let order = args.string("order_by").map_err(Failure::Params)?.unwrap_or_default();
+        let order = args
+            .string("order_by")
+            .map_err(Failure::Params)?
+            .unwrap_or_default();
 
         let upper = upper_bound(&query, "block.height");
         let engine = self.engine(upper, deadline, check)?;
         match parse_order(&order, true) {
             Ok(reverse) => page.reverse = reverse,
             Err(e) => {
-                self.explain(engine.block_search(&query, PageRequest::default()))?;
+                self.explain(
+                    engine.block_search(&query, PageRequest::default()),
+                )?;
                 return Err(e.into());
             }
         }
@@ -362,7 +420,10 @@ impl<E: Engine> Api<E> {
             // Go also leaves out blocks that the node has pruned.
             blocks.extend(self.node.block(height, deadline, check)?);
         }
-        Ok(encode(&BlockSearch { blocks, total_count: found.total.to_string() }))
+        Ok(encode(&BlockSearch {
+            blocks,
+            total_count: found.total.to_string(),
+        }))
     }
 
     /// Go's empty result while the index keeps up with the chain. Missing
@@ -376,7 +437,9 @@ impl<E: Engine> Api<E> {
                 call_error("the node has not reported its height recently")
             }
             Some(head) if latest.saturating_sub(head) > self.max_lag => {
-                call_error(&format!("indexed up to height {head}, the chain is at {latest}"))
+                call_error(&format!(
+                    "indexed up to height {head}, the chain is at {latest}"
+                ))
             }
             Some(head) => {
                 let evm = self.evm.coverage()?.last().map_or(0, |range| range.1);
@@ -421,16 +484,26 @@ impl<E: Engine> Api<E> {
         let latest = self.progress.latest.load(Ordering::Relaxed).max(head);
         let missing = nibiru_search_codec::gaps(&covered, first, latest);
         let ranges = |covered: &[(u64, u64)]| {
-            covered.iter().map(|range| HeightRange(range.0, range.1)).collect()
+            covered
+                .iter()
+                .map(|range| HeightRange(range.0, range.1))
+                .collect()
         };
         Ok(encode(&Coverage {
             highest,
             coverage: ranges(&covered),
             first_height: first.to_string(),
             latest_height: latest.to_string(),
-            missing_heights: missing.map(|(from, to)| to - from + 1).sum::<u64>().to_string(),
+            missing_heights: missing
+                .map(|(from, to)| to - from + 1)
+                .sum::<u64>()
+                .to_string(),
             evm_coverage: ranges(&self.evm.coverage()?),
-            keys_read: self.progress.keys_read.load(Ordering::Relaxed).to_string(),
+            keys_read: self
+                .progress
+                .keys_read
+                .load(Ordering::Relaxed)
+                .to_string(),
         }))
     }
 }
@@ -440,7 +513,9 @@ impl<E: Engine> Api<E> {
 fn upper_bound(query: &str, key: &str) -> Option<u64> {
     let bound = |c: Condition| match (c.op, c.arg) {
         (Op::Eq | Op::Le, Arg::Number(n)) if c.tag == key => n.parse().ok(),
-        (Op::Lt, Arg::Number(n)) if c.tag == key => n.parse::<u64>().ok()?.checked_sub(1),
+        (Op::Lt, Arg::Number(n)) if c.tag == key => {
+            n.parse::<u64>().ok()?.checked_sub(1)
+        }
         _ => None,
     };
     parse(query).ok()?.into_iter().filter_map(bound).min()
@@ -449,7 +524,11 @@ fn upper_bound(query: &str, key: &str) -> Option<u64> {
 fn page(args: &Args) -> std::result::Result<PageRequest, Failure> {
     let page = args.int("page").map_err(Failure::Params)?;
     let per_page = args.int("per_page").map_err(Failure::Params)?;
-    Ok(PageRequest { page, per_page, reverse: false })
+    Ok(PageRequest {
+        page,
+        per_page,
+        reverse: false,
+    })
 }
 
 /// The limit applies to the filter as Go would write it.
@@ -468,13 +547,19 @@ fn limit_filter<'a>(filter: &'a TxFilter) -> Result<()> {
     #[derive(Serialize)]
     struct Group<'a> {
         r#type: &'a str,
-        #[serde(skip_serializing_if = "<[_]>::is_empty", serialize_with = "attributes")]
+        #[serde(
+            skip_serializing_if = "<[_]>::is_empty",
+            serialize_with = "attributes"
+        )]
         attributes: &'a [nibiru_search_query::AttributeFilter],
     }
     fn is_zero(n: &i64) -> bool {
         *n == 0
     }
-    let group = |g: &'a EventGroup| Group { r#type: &g.kind, attributes: &g.attributes };
+    let group = |g: &'a EventGroup| Group {
+        r#type: &g.kind,
+        attributes: &g.attributes,
+    };
     let encoded = encode(&Filter {
         hash: &filter.hash,
         min_height: filter.min_height,

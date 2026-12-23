@@ -51,7 +51,10 @@ pub struct LenientTarget<S> {
 
 impl<S> LenientTarget<S> {
     pub fn new(stream: S, reply_time: Duration) -> (Self, NextRequest) {
-        let flags = Flags { in_line: true.into(), new_reply: true.into() };
+        let flags = Flags {
+            in_line: true.into(),
+            new_reply: true.into(),
+        };
         let next = NextRequest(Arc::new(flags));
         let target = LenientTarget {
             stream,
@@ -69,7 +72,8 @@ impl<S> LenientTarget<S> {
             self.deadline = None;
         }
         let time = self.reply_time;
-        let deadline = self.deadline.get_or_insert_with(|| Box::pin(sleep(time)));
+        let deadline =
+            self.deadline.get_or_insert_with(|| Box::pin(sleep(time)));
         match deadline.as_mut().poll(cx) {
             Poll::Ready(()) => Err(io::ErrorKind::TimedOut.into()),
             Poll::Pending => Ok(()),
@@ -85,7 +89,17 @@ fn escape_line(input: &[u8], out: &mut Vec<u8>) -> bool {
                 out.extend_from_slice(&input[at..]);
                 return true;
             }
-            b'"' | b'#' | b'<' | b'>' | b'\\' | b'^' | b'`' | b'{' | b'|' | b'}' | 0x80.. => {
+            b'"'
+            | b'#'
+            | b'<'
+            | b'>'
+            | b'\\'
+            | b'^'
+            | b'`'
+            | b'{'
+            | b'|'
+            | b'}'
+            | 0x80.. => {
                 out.extend_from_slice(format!("%{byte:02X}").as_bytes());
             }
             _ => out.push(byte),
@@ -144,11 +158,17 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for LenientTarget<S> {
         self.stream.is_write_vectored()
     }
 
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+    fn poll_flush(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<io::Result<()>> {
         Pin::new(&mut self.stream).poll_flush(cx)
     }
 
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+    fn poll_shutdown(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<io::Result<()>> {
         Pin::new(&mut self.stream).poll_shutdown(cx)
     }
 }

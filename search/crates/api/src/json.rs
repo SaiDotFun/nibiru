@@ -11,7 +11,9 @@ pub fn encode(value: &impl Serialize) -> String {
     let mut out = String::with_capacity(plain.len());
     let mut copied = 0;
     // These characters occur only inside strings.
-    for (at, found) in plain.match_indices(['<', '>', '&', '\u{2028}', '\u{2029}']) {
+    for (at, found) in
+        plain.match_indices(['<', '>', '&', '\u{2028}', '\u{2029}'])
+    {
         out.push_str(&plain[copied..at]);
         let c = found.chars().next().expect("a match is not empty");
         out.push_str(&format!("\\u{:04x}", u32::from(c)));
@@ -73,7 +75,11 @@ impl<'a> Tx<'a> {
             attributes: e
                 .attributes
                 .iter()
-                .map(|a| TxAttribute { key: &a.key, value: &a.value, index: a.index })
+                .map(|a| TxAttribute {
+                    key: &a.key,
+                    value: &a.value,
+                    index: a.index,
+                })
                 .collect(),
         };
         Tx {
@@ -124,7 +130,11 @@ impl TxProof {
     /// `txs` are all transactions of the block. `index` must be one of them.
     pub fn new(txs: &[Vec<u8>], index: usize) -> Self {
         let leaf = |tx: &Vec<u8>| -> Hash {
-            Sha256::new().chain_update([0]).chain_update(Sha256::digest(tx)).finalize().into()
+            Sha256::new()
+                .chain_update([0])
+                .chain_update(Sha256::digest(tx))
+                .finalize()
+                .into()
         };
         let leaves: Vec<Hash> = txs.iter().map(leaf).collect();
         let mut aunts = Vec::new();
@@ -143,7 +153,12 @@ impl TxProof {
 }
 
 fn inner(left: Hash, right: Hash) -> Hash {
-    Sha256::new().chain_update([1]).chain_update(left).chain_update(right).finalize().into()
+    Sha256::new()
+        .chain_update([1])
+        .chain_update(left)
+        .chain_update(right)
+        .finalize()
+        .into()
 }
 
 /// The left subtree holds the largest power of two below the leaf count.
