@@ -408,14 +408,14 @@ fn random_filters_match_brute_force() {
                 ..Default::default()
             };
             for _ in 0..rng.below(3) {
-                // Kinds without a dotted twin: the index joins kind and key.
+                // The index cannot tell ("a", "b.k") from ("a.b", "k").
                 let mut group = EventGroup {
-                    kind: "m".into(),
+                    kind: rng.pick(&["m", "a", "a.b"]).into(),
                     ..Default::default()
                 };
                 for _ in 0..rng.below(3) {
                     let mut a = AttributeFilter {
-                        key: rng.pick(&["k", "v"]).into(),
+                        key: rng.pick(&["k", "v", "b.k"]).into(),
                         ..Default::default()
                     };
                     match rng.below(3) {
