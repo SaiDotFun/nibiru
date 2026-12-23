@@ -43,24 +43,32 @@ func (s *BackendSuite) assertBlockGasCoversReceipts(receipts ...*jsonrpc.Transac
 // Test creates 2 eth transfer txs that are supposed to be included in the same block.
 // It checks that gas used is the same for both txs and the total block gas is greater than the sum of 2 gas used.
 func (s *BackendSuite) TestGasUsedTransfers() {
-	// Test is broadcasting txs. Lock to avoid nonce conflicts.
-	testMutex.Lock()
-	defer testMutex.Unlock()
-
-	// Prepare both transfers before the next height so queries and signing
-	// do not consume the inclusion window on a fast localnet.
 	randomEthAddr := evmtest.NewEthPrivAcc().EthAddr
 	recipientBalanceBefore := s.getUnibiBalance(randomEthAddr)
 	nonce := s.getCurrentNonce(s.evmSenderEthAddr)
-	first := s.signTx(transferTx(randomEthAddr, amountToSend, nonce))
-	second := s.signTx(transferTx(randomEthAddr, amountToSend, nonce+1))
-	s.Require().NoError(s.cli.WaitForNextBlock())
-	txHash1 := s.broadcastRaw(first)
-	txHash2 := s.broadcastRaw(second)
-	blockNumber1, _, receipt1, err := WaitForReceipt(s, txHash1)
-	s.Require().NoError(err)
-	blockNumber2, _, receipt2, err := WaitForReceipt(s, txHash2)
-	s.Require().NoError(err)
+
+	// A pair can straddle a block boundary on a fast localnet. Send another
+	// one until both transfers share a block, which the checks below need.
+	const maxPairs = 5
+	var blockNumber1, blockNumber2 *big.Int
+	var receipt1, receipt2 *jsonrpc.TransactionReceipt
+	pairs := int64(0)
+	for pairs < maxPairs {
+		first := s.signTx(transferTx(randomEthAddr, amountToSend, nonce))
+		second := s.signTx(transferTx(randomEthAddr, amountToSend, nonce+1))
+		nonce += 2
+		pairs++
+		txHash1 := s.broadcastRaw(first)
+		txHash2 := s.broadcastRaw(second)
+		var err error
+		blockNumber1, _, receipt1, err = WaitForReceipt(s, txHash1)
+		s.Require().NoError(err)
+		blockNumber2, _, receipt2, err = WaitForReceipt(s, txHash2)
+		s.Require().NoError(err)
+		if blockNumber1.Cmp(blockNumber2) == 0 {
+			break
+		}
+	}
 
 	s.Require().NotNil(receipt1)
 	s.Require().NotNil(receipt2)
@@ -86,7 +94,7 @@ func (s *BackendSuite) TestGasUsedTransfers() {
 	recipientBalanceAfter := s.getUnibiBalance(randomEthAddr)
 	expectedRecipientBalance := new(big.Int).Add(
 		recipientBalanceBefore,
-		new(big.Int).Mul(evm.WeiToNative(amountToSend), big.NewInt(2)),
+		new(big.Int).Mul(evm.WeiToNative(amountToSend), big.NewInt(2*pairs)),
 	)
 	s.Require().Equal(
 		expectedRecipientBalance,
