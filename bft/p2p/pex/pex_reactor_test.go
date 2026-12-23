@@ -131,7 +131,9 @@ func TestPEXReactorsDialingEachOtherConnect(t *testing.T) {
 		delay  = 100 * time.Millisecond // each way, as between distant nodes
 		rounds = 20
 	)
-	var connected sync.WaitGroup
+	// Make all pairs before any starts, so that no connection takes a port that
+	// a later switch is about to listen on.
+	var start, watch []func()
 	for range pairs {
 		switches, reactors, books := make([]*p2p.Switch, 2), make([]*Reactor, 2), make([]AddrBook, 2)
 		for i := range switches {
@@ -153,12 +155,10 @@ func TestPEXReactorsDialingEachOtherConnect(t *testing.T) {
 			require.NoError(t, books[i].AddAddress(addr, addr))
 		}
 		for _, sw := range switches {
-			go func() { assert.NoError(t, sw.Start()) }()
+			start = append(start, func() { assert.NoError(t, sw.Start()) })
 		}
 
-		connected.Add(1)
-		go func() {
-			defer connected.Done()
+		watch = append(watch, func() {
 			var since time.Time
 			for deadline := time.Now().Add(rounds * period); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
 				// The first redial waits (at least 2 s) are shorter than the real
@@ -175,14 +175,19 @@ func TestPEXReactorsDialingEachOtherConnect(t *testing.T) {
 				}
 			}
 			t.Errorf("not connected after %d rounds", rounds)
-		}()
+		})
 		t.Cleanup(func() {
 			for _, sw := range switches {
 				assert.NoError(t, sw.Stop())
 			}
 		})
 	}
-	connected.Wait()
+
+	var running sync.WaitGroup
+	for _, run := range append(start, watch...) {
+		running.Go(run)
+	}
+	running.Wait()
 }
 
 // relayWithDelay forwards connections to target. A new connection, its data and
