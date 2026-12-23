@@ -28,7 +28,11 @@ runs:
           echo "prefix=go-shared-${RUNNER_OS}-${RUNNER_ARCH}-$(go env GOVERSION)-"
           echo "key=go-shared-${RUNNER_OS}-${RUNNER_ARCH}-$(go env GOVERSION)-${{ hashFiles('go.sum') }}-$(date -u +%F)"
           echo "paths<<PATHS"
-          go env GOMODCACHE GOCACHE
+          go env GOMODCACHE
+          # Blacksmith shares compiled objects directly through Go's cache protocol.
+          if [[ -z "$(go env GOCACHEPROG)" ]]; then
+            go env GOCACHE
+          fi
           echo "PATHS"
         } >>"$GITHUB_OUTPUT"
     - id: restore

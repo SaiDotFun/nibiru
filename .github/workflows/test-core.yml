@@ -15,6 +15,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.head_ref }}
   cancel-in-progress: ${{ ! (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')) }}
 
+env:
+  # Share compiled objects, but always execute tests against the current node.
+  BLACKSMITH_GOCACHEPROG_DISABLE_TEST_SHARING: "1"
+
 jobs:
   # Go packages whose tests need no localnet, in parallel groups.
   go-tests:
@@ -73,12 +77,15 @@ jobs:
           disable_search: true
           files: coverage.out
 
-  # Fills the cache that .github/actions/setup-go restores. This is the only job
-  # that saves a Go cache, and only on main: other branches cannot restore a
-  # branch's copy, and the repository has 10 GB for all caches.
+  # GitHub and Blacksmith have separate caches. Simulations, determinism,
+  # proto and BFT workflows still restore from GitHub. Only Core uses lint.
   go-cache:
     if: github.ref == 'refs/heads/main' && (github.event_name != 'schedule' || github.repository == 'SaiDotFun/nibiru')
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, blacksmith-4vcpu-ubuntu-2604]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -105,7 +112,7 @@ jobs:
       # Lint reuses its analysis of every package a pull request does not affect.
       # The golangci job reports issues, so they do not fail this one.
       - name: "Fill the lint cache"
-        if: steps.go.outputs.hit != 'true'
+        if: matrix.runner != 'ubuntu-latest' && steps.go.outputs.hit != 'true'
         uses: golangci/golangci-lint-action@v9
         env:
           GOGC: "300"
@@ -115,7 +122,7 @@ jobs:
           skip-cache: true
 
       - name: "Save the lint cache"
-        if: steps.go.outputs.hit != 'true'
+        if: matrix.runner != 'ubuntu-latest' && steps.go.outputs.hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: ~/.cache/golangci-lint
@@ -126,7 +133,7 @@ jobs:
     needs: [changes-nibiru-go, go-tests]
     # Not always(): a superseded run would wait for a runner and block the next one.
     if: ${{ !cancelled() && needs.changes-nibiru-go.result != 'skipped' && (needs.changes-nibiru-go.result != 'success' || needs.changes-nibiru-go.outputs.nibiru-go == 'true') }}
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     steps:
       - name: Require every go-tests group to pass
         env:
@@ -140,7 +147,7 @@ jobs:
     name: lint
     needs: changes-nibiru-go
     if: ${{ !cancelled() && needs.changes-nibiru-go.result != 'skipped' && (needs.changes-nibiru-go.result != 'success' || needs.changes-nibiru-go.outputs.nibiru-go == 'true') }}
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: blacksmith-8vcpu-ubuntu-2604
     steps:
       # Without this, a failed dependency skips this required check, and GitHub
       # accepts a skipped check.
@@ -184,7 +191,7 @@ jobs:
 
   changes-nibiru-go:
     if: github.event_name != 'schedule' || github.repository == 'SaiDotFun/nibiru'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     outputs:
       nibiru-go: ${{ steps.check_nibiru_go.outputs.nibiru-go }}
       ibc-go: ${{ steps.decide.outputs.ibc-go }}
@@ -493,7 +500,7 @@ jobs:
   localnet-scripts:
     needs: [changes-nibiru-go, build-linux-amd64]
     if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     steps:
       - name: skip-localnet-scripts
         if: needs.changes-nibiru-go.outputs.nibiru-go != 'true'
@@ -649,7 +656,7 @@ jobs:
     name: EVM E2E tests
     needs: [changes-nibiru-go, build-linux-amd64]
     if: ${{ !cancelled() && needs.changes-nibiru-go.result != 'skipped' && (needs.changes-nibiru-go.result != 'success' || needs.changes-nibiru-go.outputs.nibiru-go == 'true') }}
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
       # Without this, a failed dependency skips this required check, and GitHub
       # accepts a skipped check.
@@ -822,7 +829,7 @@ jobs:
     name: bft-race (${{ matrix.group.name }})
     needs: changes-nibiru-go
     if: needs.changes-nibiru-go.outputs.bft == 'true'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     timeout-minutes: 45
     strategy:
       fail-fast: false
