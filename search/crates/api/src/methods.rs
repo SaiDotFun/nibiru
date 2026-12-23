@@ -120,21 +120,22 @@ pub struct Api<E> {
 
 impl<E: Engine> Api<E> {
     /// Runs a method and returns its result as JSON. `check` stops the search
-    /// with the error it returns.
+    /// with the error it returns. Requests to the node end at `deadline`.
     pub fn call(
         &self,
         method: &str,
         args: &Args,
+        deadline: Instant,
         check: &dyn Fn() -> Result<()>,
     ) -> std::result::Result<String, Failure> {
         match method {
             "tx" => {
                 let hash = args.bytes("hash").map_err(Failure::Params)?;
                 let prove = args.bool("prove").map_err(Failure::Params)?;
-                self.tx(&hash, prove, check)
+                self.tx(&hash, prove, deadline, check)
             }
-            "tx_search" => self.tx_search(args, check),
-            "block_search" => self.block_search(args, check),
+            "tx_search" => self.tx_search(args, deadline, check),
+            "block_search" => self.block_search(args, deadline, check),
             "event_search" => {
                 let filter = args.event_filter("filter").map_err(Failure::Params)?;
                 let cursor = args.string("cursor").map_err(Failure::Params)?.unwrap_or_default();
@@ -168,6 +169,7 @@ impl<E: Engine> Api<E> {
         &self,
         wanted: &[u8],
         prove: bool,
+        deadline: Instant,
         check: &dyn Fn() -> Result<()>,
     ) -> std::result::Result<String, Failure> {
         if wanted.is_empty() {
@@ -187,8 +189,7 @@ impl<E: Engine> Api<E> {
             return call_error(&format!("tx ({}) not found", hash(wanted)));
         };
         let proof = if prove {
-            check()?;
-            self.proof(height, &tx)?
+            self.proof(height, &tx, deadline, check)?
         } else {
             None
         };
@@ -196,8 +197,14 @@ impl<E: Engine> Api<E> {
     }
 
     /// `None` if the node no longer has the block, as in Go.
-    fn proof(&self, height: u64, tx: &TxRecord) -> Result<Option<TxProof>> {
-        let Some(txs) = self.node.txs(height)? else { return Ok(None) };
+    fn proof(
+        &self,
+        height: u64,
+        tx: &TxRecord,
+        deadline: Instant,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<Option<TxProof>> {
+        let Some(txs) = self.node.txs(height, deadline, check)? else { return Ok(None) };
         let index = tx.index as usize;
         if txs.get(index) != Some(&tx.bytes) {
             let message = format!("block {height}: the node has another transaction {index}");
@@ -209,6 +216,7 @@ impl<E: Engine> Api<E> {
     fn tx_search(
         &self,
         args: &Args,
+        deadline: Instant,
         check: &dyn Fn() -> Result<()>,
     ) -> std::result::Result<String, Failure> {
         let query = args.string("query").map_err(Failure::Params)?;
@@ -241,8 +249,7 @@ impl<E: Engine> Api<E> {
         let mut txs = Vec::with_capacity(found.items.len());
         for (height, tx) in &found.items {
             let proof = if prove {
-                check()?;
-                self.proof(*height, tx)?
+                self.proof(*height, tx, deadline, check)?
             } else {
                 None
             };
@@ -254,6 +261,7 @@ impl<E: Engine> Api<E> {
     fn block_search(
         &self,
         args: &Args,
+        deadline: Instant,
         check: &dyn Fn() -> Result<()>,
     ) -> std::result::Result<String, Failure> {
         #[derive(Serialize)]
@@ -277,9 +285,8 @@ impl<E: Engine> Api<E> {
         let found = engine.block_search(&query, page)?;
         let mut blocks = Vec::with_capacity(found.items.len());
         for height in found.items {
-            check()?;
             // Go also leaves out blocks that the node has pruned.
-            blocks.extend(self.node.block(height)?);
+            blocks.extend(self.node.block(height, deadline, check)?);
         }
         Ok(encode(&BlockSearch { blocks, total_count: found.total.to_string() }))
     }

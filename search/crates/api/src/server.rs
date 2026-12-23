@@ -227,7 +227,7 @@ impl<E: Engine + 'static> Server<E> {
         let deadline = Instant::now() + limit;
         let work = tokio::task::spawn_blocking(move || {
             let _place = place;
-            self.api.call(method.name, &args, &|| {
+            self.api.call(method.name, &args, deadline, &|| {
                 if cancelled.load(Ordering::Relaxed) || Instant::now() >= deadline {
                     return Err(Error::Query("context deadline exceeded".into()));
                 }
