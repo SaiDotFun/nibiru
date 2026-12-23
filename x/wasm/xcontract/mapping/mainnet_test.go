@@ -40,6 +40,16 @@ func TestMappingOverAppDB(t *testing.T) {
 		EVM: open("evm"),
 	}
 
+	// x/evidence is not mapped; x-slashing starts with no evidence records.
+	ev := open("evidence")
+	it := ev.Iterator(nil, nil)
+	nEvidence := 0
+	for ; it.Valid(); it.Next() {
+		nEvidence++
+	}
+	it.Close()
+	t.Logf("evidence: %d records left in x/evidence", nEvidence)
+
 	var r mapping.Report
 	failed := false
 	run := func(name string, f func(mapping.Sink) error) {
