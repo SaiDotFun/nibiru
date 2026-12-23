@@ -114,8 +114,9 @@ jobs:
         run: make fuzz FUZZTIME="$FUZZTIME"
 
       # Commit a failing input with its fix. Every `go test` then replays it.
+      # A job that hits its time limit counts as cancelled.
       - name: Upload failing inputs
-        if: failure()
+        if: failure() || cancelled()
         uses: actions/upload-artifact@v7
         with:
           name: cosmoguard-fuzz

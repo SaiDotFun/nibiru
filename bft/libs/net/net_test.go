@@ -54,7 +54,7 @@ func TestGetFreePort(t *testing.T) {
 	}
 
 	// A port in use is skipped.
-	next := ownPorts.first + ownPorts.last + 1
+	next := ownPorts.first + ownPorts.last%(blockSize-1) + 1
 	l, err := listenLocal(next)
 	require.NoError(t, err)
 	defer l.Close()
@@ -75,6 +75,7 @@ func TestGetFreePortDiffersBetweenProcesses(t *testing.T) {
 	}
 
 	var stdins []io.Closer
+	var outputs []io.Reader
 	var children []*exec.Cmd
 	defer func() {
 		// Stop all of them before waiting. With -race each takes 1s to exit.
@@ -85,7 +86,6 @@ func TestGetFreePortDiffersBetweenProcesses(t *testing.T) {
 			_ = cmd.Wait()
 		}
 	}()
-	blocks := make(map[int]bool)
 	for range 20 {
 		cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$")
 		cmd.Env = append(os.Environ(), child+"=1")
@@ -94,9 +94,14 @@ func TestGetFreePortDiffersBetweenProcesses(t *testing.T) {
 		stdout, err := cmd.StdoutPipe()
 		require.NoError(t, err)
 		require.NoError(t, cmd.Start())
-		stdins, children = append(stdins, stdin), append(children, cmd)
+		stdins, outputs, children = append(stdins, stdin), append(outputs, stdout), append(children, cmd)
+	}
+
+	// All of them are running, so they claim their blocks at about the same time.
+	blocks := make(map[int]bool)
+	for _, stdout := range outputs {
 		var port int
-		_, err = fmt.Fscanf(stdout, "port=%d\n", &port)
+		_, err := fmt.Fscanf(stdout, "port=%d\n", &port)
 		require.NoError(t, err)
 		block := (port - firstPort) / blockSize
 		require.False(t, blocks[block], "two processes share port block %d", block)
