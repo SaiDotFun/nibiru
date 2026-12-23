@@ -24,10 +24,12 @@ codes! {
     internal = "undefined" 1;
     tx_decode = "sdk" 2;
     unauthorized = "sdk" 4;
+    unknown_request = "sdk" 6;
     invalid_address = "sdk" 7;
     insufficient_fee = "sdk" 13;
     no_signatures = "sdk" 15;
     invalid_request = "sdk" 18;
+    invalid_signer = "sdk" 24;
     // A panic that Go's runTx recovers from.
     panicked = "undefined" 111222;
 }
