@@ -397,18 +397,23 @@ test-cover group="all":
     #!/usr/bin/env bash
     set -euo pipefail
     echo "Running: just test-cover {{ group }}"
-    needs_localnet=false
-    case "{{ group }}" in all | live) needs_localnet=true ;; esac
-    if $needs_localnet; then just localnet-check; fi
+    case "{{ group }}" in all | live) just localnet-check ;; esac
     GO_TEST_PKGS="$(just _go-test-pkgs {{ group }})"
-    printf '%s\n' 'RUN: go test -tags=pebbledb -coverprofile=coverage.out -count=1 $GO_TEST_PKGS'
-    go test \
-      -tags=pebbledb \
-      -coverprofile=coverage.out \
-      -count=1 \
-      $GO_TEST_PKGS
-    # Live tests skip when the node is down, so a node that died is a failure.
-    if $needs_localnet; then just localnet-check; fi
+    # -w leaves out debugger data, which halves the link time. Stack traces do not use it.
+    test_cmd=(go test -tags=pebbledb -ldflags=-w -coverprofile=coverage.out -count=1)
+    if [[ "{{ group }}" == live ]]; then
+      # Live tests skip when the node does not answer. Here that is a failure.
+      mkdir -p logs
+      "${test_cmd[@]}" -v $GO_TEST_PKGS 2>&1 | tee logs/test-live.txt
+      if grep -E -- '--- SKIP' logs/test-live.txt; then
+        echo "ERROR: the tests above were skipped, but every live test must run" >&2
+        exit 1
+      fi
+      echo "live tests passed: $(grep -cE -- '--- PASS' logs/test-live.txt), skipped: 0"
+    else
+      echo "RUN: ${test_cmd[*]} \$GO_TEST_PKGS"
+      "${test_cmd[@]}" $GO_TEST_PKGS
+    fi
     go tool cover -func=coverage.out
 
 # Compile what CI builds and tests, without linking or running the tests, so that it can cache the result.
@@ -417,8 +422,12 @@ warm-go-cache:
     #!/usr/bin/env bash
     set -euo pipefail
     contrib/scripts/build-nibiru.sh --run --just-build
-    go list -export -deps -test -tags=pebbledb -f '{{{{.ImportPath}}' $(just _go-test-pkgs) >/dev/null
+    # Every package, not only those CI tests, because lint loads them all.
+    go list -export -deps -test -tags=pebbledb -f '{{{{.ImportPath}}' ./... >/dev/null
     go list -export -deps -test -tags='ledger test_ledger_mock' -f '{{{{.ImportPath}}' ./lib/cosmos-sdk/... >/dev/null
+    # go test also vets every dependency. One package that imports the whole app fills
+    # those results; `go vet` stores them under other keys.
+    go test -tags=pebbledb -cover -count=1 -run '^$' ./app
 
 # Alias for "test"
 [private]

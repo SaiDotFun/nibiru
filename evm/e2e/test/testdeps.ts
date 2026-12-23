@@ -11,11 +11,12 @@ const JSON_RPC_ENDPOINT =
 const RPC_READY_TIMEOUT_MS = 24000
 /** How often to print progress while waiting for EVM JSON-RPC readiness. */
 const RPC_READY_PULSE_MS = 3000
-/** How frequently to probe `eth_chainId` while waiting for readiness. */
+/** How frequently to probe `eth_blockNumber` while waiting for readiness. */
 const RPC_READY_RETRY_MS = 250
 
 /**
- * Poll `eth_chainId` until EVM JSON-RPC is ready, or throw after timeout.
+ * Poll `eth_blockNumber` until the chain has a block, or throw after timeout.
+ * `eth_chainId` answers from the config, also before the first block.
  *
  * Localnet brings up multiple RPC surfaces with different startup times.
  * In CI benchmarking, the EVM JSON-RPC endpoint (:8545) is typically the last
@@ -36,7 +37,7 @@ const waitForEvmJsonRpcReady = async () => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           jsonrpc: "2.0",
-          method: "eth_chainId",
+          method: "eth_blockNumber",
           params: [],
           id: 1,
         }),
@@ -49,12 +50,12 @@ const waitForEvmJsonRpcReady = async () => {
           result?: string
           error?: unknown
         }
-        if (typeof payload.result === "string" && payload.result.length > 0) {
+        if (payload.result && BigInt(payload.result) > 0n) {
           return
         }
         lastError = payload.error
           ? JSON.stringify(payload.error)
-          : "missing result in response"
+          : `no block yet (result: ${payload.result})`
       }
     } catch (err) {
       lastError = err instanceof Error ? err.message : String(err)
