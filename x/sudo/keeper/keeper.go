@@ -19,6 +19,9 @@ type Keeper struct {
 	Sudoers                collections.Item[sudo.Sudoers]
 	ZeroGasActors          collections.Item[sudo.ZeroGasActors]
 	WasmBlockHooksContract collections.Item[string]
+
+	storeKey types.StoreKey
+	contract *contractBinding
 }
 
 func NewKeeper(
@@ -41,12 +44,14 @@ func NewKeeper(
 			sudo.NamespaceWasmBlockHooksContract,
 			nutil.StringValueEncoder,
 		),
+		storeKey: storeKey,
+		contract: new(contractBinding),
 	}
 }
 
 // Returns the root address of the sudo module.
 func (k Keeper) GetRootAddr(ctx sdk.Context) (sdk.AccAddress, error) {
-	sudoers, err := k.Sudoers.Get(ctx)
+	sudoers, err := k.getSudoers(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -79,20 +84,33 @@ func (k Keeper) EditWasmBlockHooksContract(
 	}
 
 	ctx := sdk.UnwrapSDKContext(goCtx)
-	pbSudoers, err := k.Sudoers.Get(ctx)
-	if err != nil {
-		return nil, err
+	var contractAddr string
+	var pbSudoers sudo.Sudoers
+	if addr, active := k.ContractAddr(ctx); active {
+		if contractAddr, err = sudo.WasmBlockHooksContractFromMsgContracts(msg.Contracts); err != nil {
+			return nil, err
+		}
+		err = k.forward(ctx, addr, msg.Sender, map[string]any{
+			"edit_wasm_block_hooks_contract": map[string]string{"contract": contractAddr},
+		})
+		if err != nil {
+			return nil, err
+		}
+		if pbSudoers, err = k.getSudoers(ctx); err != nil {
+			return nil, err
+		}
+	} else {
+		if pbSudoers, err = k.Sudoers.Get(ctx); err != nil {
+			return nil, err
+		}
+		if err = k.senderHasPermission(msg.Sender, pbSudoers.Root); err != nil {
+			return nil, err
+		}
+		if contractAddr, err = sudo.WasmBlockHooksContractFromMsgContracts(msg.Contracts); err != nil {
+			return nil, err
+		}
+		k.WasmBlockHooksContract.Set(ctx, contractAddr)
 	}
-	err = k.senderHasPermission(msg.Sender, pbSudoers.Root)
-	if err != nil {
-		return nil, err
-	}
-
-	contractAddr, err := sudo.WasmBlockHooksContractFromMsgContracts(msg.Contracts)
-	if err != nil {
-		return nil, err
-	}
-	k.WasmBlockHooksContract.Set(ctx, contractAddr)
 	ctx.EventManager().EmitEvent(sdk.NewEvent(
 		sudo.EventTypeWasmBlockHooksContractUpdate,
 		sdk.NewAttribute(sudo.AttributeKeyWasmBlockHooksContract, contractAddr),
@@ -107,7 +125,7 @@ func (k Keeper) EditWasmBlockHooksContract(
 
 // CheckPermissions allows root or a member of role. An empty role is root-only.
 func (k Keeper) CheckPermissions(actor sdk.AccAddress, ctx sdk.Context, role string) error {
-	state, err := k.Sudoers.Get(ctx)
+	state, err := k.getSudoers(ctx)
 	if err != nil {
 		return err
 	}
@@ -145,17 +163,15 @@ func (k Keeper) InitGenesis(ctx sdk.Context, genState sudo.GenesisState) {
 // ExportGenesis returns the module's exported genesis state.
 // This fn assumes [Keeper.InitGenesis] has already been called.
 func (k Keeper) ExportGenesis(ctx sdk.Context) *sudo.GenesisState {
-	pbSudoers, err := k.Sudoers.Get(ctx)
+	pbSudoers, err := k.getSudoers(ctx)
 	if err != nil {
 		panic(err)
 	}
-
-	// Get ZeroGasActors, use default if not set
-	zeroGasActors := k.ZeroGasActors.GetOr(ctx, sudo.DefaultZeroGasActors())
+	zeroGasActors := k.getZeroGasActors(ctx)
 
 	return &sudo.GenesisState{
 		Sudoers:                pbSudoers,
 		ZeroGasActors:          &zeroGasActors,
-		WasmBlockHooksContract: k.WasmBlockHooksContract.GetOr(ctx, ""),
+		WasmBlockHooksContract: k.getWasmBlockHooksContract(ctx),
 	}
 }
