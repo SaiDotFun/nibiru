@@ -22,28 +22,6 @@ func RegisterInvariants(ir sdk.InvariantRegistry, k *Keeper) {
 		DelegatorSharesInvariant(k))
 }
 
-// AllInvariants runs all invariants of the staking module.
-func AllInvariants(k *Keeper) sdk.Invariant {
-	return func(ctx sdk.Context) (string, bool) {
-		res, stop := ModuleAccountInvariants(k)(ctx)
-		if stop {
-			return res, stop
-		}
-
-		res, stop = NonNegativePowerInvariant(k)(ctx)
-		if stop {
-			return res, stop
-		}
-
-		res, stop = PositiveDelegationInvariant(k)(ctx)
-		if stop {
-			return res, stop
-		}
-
-		return DelegatorSharesInvariant(k)(ctx)
-	}
-}
-
 // ModuleAccountInvariants checks that the bonded and notBonded ModuleAccounts pools
 // reflects the tokens actively bonded and not bonded
 func ModuleAccountInvariants(k *Keeper) sdk.Invariant {
