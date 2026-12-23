@@ -203,7 +203,6 @@ which accepts a path for the resulting pprof file.
 	cmd.Flags().Uint(sdkserver.FlagInvCheckPeriod, 0, "Assert registered invariants every N blocks")
 	cmd.Flags().Uint64(sdkserver.FlagMinRetainBlocks, 0, "Minimum block height offset during ABCI commit to prune Tendermint blocks")
 	cmd.Flags().String(AppDBBackend, "", "The type of database for application and snapshots databases")
-	cmd.Flags().Bool(FlatStore, false, "Keep application state in data/flat.db instead of application.db (localnet chain IDs only)")
 
 	cmd.Flags().Bool(GRPCOnly, false, "Start the node in gRPC query only mode without Tendermint process")
 	cmd.Flags().Bool(GRPCEnable, config.DefaultGRPCEnable, "Define if the gRPC server should be enabled")
@@ -269,11 +268,6 @@ func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
 	}
 
 	app := opts.AppCreator(ctx.Logger, db, traceWriter, ctx.Viper)
-	defer func() {
-		if err := app.Close(); err != nil {
-			ctx.Logger.Error("error closing app", "error", err.Error())
-		}
-	}()
 
 	conf, err := config.GetConfig(ctx.Viper)
 	if err != nil {
@@ -355,11 +349,6 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 	}
 
 	app := opts.AppCreator(ctx.Logger, db, traceWriter, ctx.Viper)
-	defer func() {
-		if err := app.Close(); err != nil {
-			ctx.Logger.Error("error closing app", "error", err.Error())
-		}
-	}()
 	if err := warmWasmCache(app, home); err != nil {
 		return err
 	}
