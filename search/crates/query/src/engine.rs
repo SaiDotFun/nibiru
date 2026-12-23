@@ -32,7 +32,7 @@ pub struct Page<T> {
     pub total: u64,
     /// Heights that were searched, all of them indexed. A query without an
     /// upper bound stops at the last indexed height, which can be behind the
-    /// chain. `None` means that no height could match.
+    /// chain. `None` means that no indexed height fits the bounds.
     pub heights: Option<(u64, u64)>,
 }
 
@@ -54,9 +54,11 @@ pub fn parse_order(order_by: &str, default_reverse: bool) -> Result<bool> {
 #[derive(Clone, Copy)]
 pub struct Engine<'a> {
     pub store: &'a dyn ScanStore,
-    /// First and latest height of the chain that searches must cover. Queries
-    /// never look below `first`.
+    /// Lowest height that is meant to be indexed. A search without a lower
+    /// bound starts here.
     pub first: u64,
+    /// Latest height of the chain. An upper bound above it means "up to the
+    /// last indexed height". Use `u64::MAX` while it is unknown.
     pub latest: u64,
     /// Called at regular intervals. An error stops the search and is returned,
     /// so this is the place for deadlines and cancellation.
@@ -91,8 +93,17 @@ impl<'a> Engine<'a> {
         };
         let meter = self.meter();
         let context = self.context(heights, page.reverse, &meter);
+        let total = match &plan.predicates[..] {
+            [Predicate {
+                source: Source::Attribute { kind, key },
+                test: Test::Equals(value),
+            }] => self
+                .store
+                .count_txs(kind, key, value, heights, self.check)?,
+            _ => None,
+        };
         let matches = Intersection::new(context, Scope::Tx, &plan.predicates)?;
-        self.collect_txs(matches, context, page, |_, _| Ok(true))
+        self.collect_txs(matches, context, page, total, |_, _| Ok(true))
     }
 
     /// `tx_search` with a structured filter.
@@ -131,7 +142,7 @@ impl<'a> Engine<'a> {
             false => Intersection::of_events(context, &groups)?,
         };
         let needs_receipts = filter.needs_receipts();
-        self.collect_txs(matches, context, page, |height, index| {
+        self.collect_txs(matches, context, page, None, |height, index| {
             if !needs_receipts {
                 return Ok(true);
             }
@@ -215,16 +226,26 @@ impl<'a> Engine<'a> {
     }
 
     /// Counts all matches and then loads the receipts of the requested page.
+    /// With a known `total` it stops reading matches when the page is full.
     fn collect_txs(
         &self,
         mut matches: Intersection<'_>,
         context: Context<'_>,
         page: PageRequest,
+        total: Option<u64>,
         verify: impl Fn(u64, u32) -> Result<bool>,
     ) -> Result<Page<(u64, TxRecord)>> {
         let mut pager = Pager::new(page);
         let mut target = start(context);
-        while let Some(p) = matches.seek(target)? {
+        let mut enough = u64::MAX;
+        if let Some(total) = total {
+            pager.check_page(total)?;
+            enough = total.min(pager.skip.saturating_add(pager.per_page));
+        }
+        while pager.total < enough {
+            let Some(p) = matches.seek(target)? else {
+                break;
+            };
             target = Target::after(p);
             let Position {
                 height,
@@ -239,6 +260,7 @@ impl<'a> Engine<'a> {
                 pager.offer(|| (height, index));
             }
         }
+        pager.total = total.unwrap_or(pager.total);
         let Page {
             items,
             total,
@@ -285,21 +307,39 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// Clips the bounds to the chain and requires every height left to be
-    /// indexed. Returns `None` when the chain has no such height.
+    /// Turns the bounds into a range and requires all of it to be indexed.
+    /// Without a lower bound the range starts at `first`, and without an upper
+    /// bound, or with one above `latest`, it ends at the last indexed height.
+    /// Clients poll for new transactions above that height, so such a search is
+    /// empty. An upper bound that the chain has and the index lacks is an error.
+    /// So is `=` on any height above the index, even above `latest`, because the
+    /// chain may have grown since the caller asked.
+    /// Returns `None` when there is nothing to search.
     fn resolve(&self, bounds: &Heights) -> Result<Option<(u64, u64)>> {
         let covered = self.store.coverage()?;
         let head = covered.last().map(|range| range.1);
         let latest = head.map_or(self.latest, |head| head.max(self.latest));
-        let from = bounds.lower.max(self.first);
-        if from > latest || bounds.upper.is_some_and(|upper| upper < from) {
+        let from = match (bounds.lower, bounds.upper) {
+            (0, Some(upper)) if upper < self.first => 1,
+            (0, _) => self.first,
+            (lower, _) => lower,
+        };
+        if bounds.upper.is_some_and(|upper| upper < from) {
             return Ok(None);
         }
-        let to = match (bounds.upper, head) {
-            (Some(upper), _) if upper <= latest => upper,
+        if head.is_none_or(|head| from > head) {
+            let open =
+                !bounds.exact && bounds.upper.is_none_or(|upper| upper > latest);
+            if head.is_some() && bounds.lower > 0 && open {
+                return Ok(None);
+            }
+            let to = bounds.upper.unwrap_or(latest).min(latest).max(from);
+            return Err(Error::NotCovered { from, to });
+        }
+        let to = match bounds.upper {
+            Some(upper) if upper <= latest => upper,
             // No upper bound inside the chain means everything indexed so far.
-            (_, Some(head)) if head >= from => head,
-            _ => latest,
+            _ => head.unwrap_or(from),
         };
         require(&covered, from, to)?;
         Ok(Some((from, to)))
@@ -358,8 +398,8 @@ impl<T> Pager<T> {
         self.total += 1;
     }
 
-    fn finish(self, heights: Option<(u64, u64)>) -> Result<Page<T>> {
-        let pages = self.total.div_ceil(self.per_page).max(1);
+    fn check_page(&self, total: u64) -> Result<()> {
+        let pages = total.div_ceil(self.per_page).max(1);
         if let Some(page) = self.request.page {
             if page < 1 || page.unsigned_abs() > pages {
                 return Err(Error::Query(format!(
@@ -367,6 +407,11 @@ impl<T> Pager<T> {
                 )));
             }
         }
+        Ok(())
+    }
+
+    fn finish(self, heights: Option<(u64, u64)>) -> Result<Page<T>> {
+        self.check_page(self.total)?;
         Ok(Page {
             items: self.items,
             total: self.total,

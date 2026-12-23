@@ -75,6 +75,13 @@ pub fn posting(term: &TermKey, height: u64) -> Vec<u8> {
     [&term[..], &height.to_be_bytes()[2..]].concat()
 }
 
+/// The first height of a posting row, from its key.
+pub fn posting_height(key: &[u8]) -> Result<u64> {
+    let mut height = [0; 8];
+    height[2..].copy_from_slice(key.get(10..16).ok_or_else(|| storage("bad posting key"))?);
+    Ok(u64::from_be_bytes(height))
+}
+
 pub fn be32(bytes: &[u8]) -> Result<u32> {
     Ok(u32::from_be_bytes(bytes.try_into().map_err(storage)?))
 }

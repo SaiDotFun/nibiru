@@ -1,0 +1,38 @@
+//! The Ethereum methods that the EVM index answers, over JSON-RPC only.
+
+use std::sync::Arc;
+
+use nibiru_search_evm::rpc::{call, RpcError, METHODS};
+use nibiru_search_evm::Limits;
+use nibiru_search_store::Engine;
+use serde_json::value::RawValue;
+use serde_json::Value;
+
+use crate::methods::Failure;
+use crate::server::{error, success, Server};
+
+/// Answers one call under the limits every search has. `None` means that the
+/// EVM index does not have the method.
+pub(crate) async fn reply<E: Engine + 'static>(
+    server: Arc<Server<E>>,
+    id: &Value,
+    method: &str,
+    params: Option<&RawValue>,
+) -> Option<String> {
+    let method = METHODS.into_iter().find(|m| *m == method)?;
+    // The request parsed, so its parameters do.
+    let params = params.map_or(Value::Null, |p| serde_json::from_str(p.get()).unwrap_or_default());
+    let evm = server.api.evm.clone();
+    // Wallets poll for receipts, and one costs a few reads, like `tx`.
+    let result = server.limited(method == "eth_getLogs", move |_, check| {
+        let result = call(&evm, Limits::default(), method, &params, check);
+        Ok(result.expect("the method is in the list").map(|v| v.to_string()))
+    });
+    let failure = match result.await {
+        Ok(Ok(result)) => return Some(success(id, &result)),
+        Ok(Err(e)) => e,
+        // The code Go's Ethereum server gives any failed call.
+        Err(Failure::Call(message) | Failure::Params(message)) => RpcError { code: -32000, message },
+    };
+    Some(error(Some(id), (failure.code, &failure.message), ""))
+}
