@@ -28,6 +28,7 @@ import (
 	"io"
 	"os"
 	"runtime"
+	"sync"
 
 	dbm "github.com/cometbft/cometbft-db"
 	"github.com/syndtr/goleveldb/leveldb/opt"
@@ -139,8 +140,14 @@ type encoded struct {
 func (h *history) stream(w io.Writer, from, to int64) error {
 	next := make(chan chan encoded, 2*runtime.GOMAXPROCS(0))
 	stop := make(chan struct{})
+	// An early return must not leave loads running: the caller closes the
+	// databases next.
+	var loading sync.WaitGroup
+	defer loading.Wait()
 	defer close(stop)
+	loading.Add(1)
 	go func() {
+		defer loading.Done()
 		defer close(next)
 		for height := from; height <= to; height++ {
 			result := make(chan encoded, 1)
@@ -149,7 +156,9 @@ func (h *history) stream(w io.Writer, from, to int64) error {
 			case <-stop:
 				return
 			}
+			loading.Add(1)
 			go func() {
+				defer loading.Done()
 				bytes, err := h.encode(height)
 				result <- encoded{bytes, err}
 			}()

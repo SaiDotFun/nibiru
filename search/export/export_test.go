@@ -275,6 +275,26 @@ func TestExportReportsWhatItCannotRead(t *testing.T) {
 	require.Error(t, run(dir, "goleveldb", strings.NewReader("nonsense\n"), io.Discard))
 }
 
+// A request that fails early must leave no load running once it returns,
+// because the caller closes the databases next.
+func TestFailedRequestStopsItsLoadsBeforeReturning(t *testing.T) {
+	eachBackend(t, func(t *testing.T, dir, backend string) {
+		writeVectors(t, dir, dbm.BackendType(backend))
+		db, err := dbm.NewDB("state", dbm.BackendType(backend), dir)
+		require.NoError(t, err)
+		require.NoError(t, db.Delete([]byte("abciResponsesKey:1")))
+		require.NoError(t, db.Close())
+		for range 20 {
+			h, err := openHistory(dir, backend)
+			require.NoError(t, err)
+			var out bytes.Buffer
+			require.NoError(t, h.stream(&out, 1, 3))
+			h.Close()
+			require.Equal(t, "E", kinds(readFrames(t, out.Bytes())))
+		}
+	})
+}
+
 // TestWriteStore generates a store for measurements:
 //
 //	go test ./search/export -run TestWriteStore -store DIR -blocks 100000
