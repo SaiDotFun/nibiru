@@ -26,7 +26,7 @@ use crate::wire::{
     self, Attribute, CosmosMsg, Reply, ReplyOk, ReplyOn, ReplyResult, Response,
     Vote, WasmMsg,
 };
-use crate::{address, msg};
+use crate::{address, keys, msg};
 
 /// Native stack that one more level of calls may need, and the size of each
 /// segment added when less is left.
@@ -229,22 +229,47 @@ impl WasmHost {
         contract: &[u8],
         msg: String,
     ) -> Result<()> {
-        let callback = ctx.callback.ok_or_else(unknown_message)?;
-        if callback.contract != contract {
-            return Err(Error::undefined("unauthorized X contract operation"));
-        }
         let msg = RawValue::from_string(msg)
             .map_err(|e| Error::undefined(e.to_string()))?;
         let mut events = vec![];
-        let result = self.chain.role_message(
+        if let Some(callback) =
+            ctx.callback.filter(|call| call.contract == contract)
+        {
+            let result = self.chain.role_message(
+                ctx,
+                state.store,
+                state.gas,
+                &mut events,
+                callback.role,
+                &msg,
+            );
+            callback.events.borrow_mut().extend(events);
+            return result;
+        }
+        // Go looks the role up without gas.
+        let role = state.store.get(&keys::x_role(contract))?;
+        let role = String::from_utf8(role.unwrap_or_default())
+            .map_err(|e| Error::Store(format!("corrupt role: {e}")))?;
+        if role.is_empty() {
+            return Err(match ctx.callback {
+                Some(_) => Error::undefined("unauthorized X contract operation"),
+                None => unknown_message(),
+            });
+        }
+        let result = self.chain.role_effect(
             ctx,
             state.store,
             state.gas,
             &mut events,
-            callback.role,
+            &role,
             &msg,
         );
-        callback.events.borrow_mut().extend(events);
+        // A failed message leaves no events in the block, but Go's staking
+        // module keeps those of its own call.
+        match ctx.role_call.filter(|call| call.contract == contract) {
+            Some(call) => call.events.borrow_mut().extend(events),
+            None => state.events.extend(events),
+        }
         result
     }
 
