@@ -62,4 +62,5 @@ gen-mocks:
 
 # Run the complete cosmos-sdk test suite
 test:
-  go test -tags='ledger test_ledger_mock' ./...
+  # -w leaves out debugger data, which makes linking faster. Stack traces do not use it.
+  go test -tags='ledger test_ledger_mock' -ldflags=-w ./...
