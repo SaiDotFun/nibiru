@@ -104,7 +104,6 @@ type chain struct {
 	t       *testing.T
 	db      dbm.DB
 	opts    sims.AppOptionsMap
-	capture *capture.Capture
 	journal *journal.Journal
 	copy    *flatCopy
 
@@ -173,9 +172,7 @@ func newChain(t *testing.T) *chain {
 func (c *chain) open() {
 	c.t.Helper()
 	c.NibiruApp = app.NewNibiruApp(log.NewNopLogger(), c.db, nil, true, c.opts, baseapp.SetChainID(chainID))
-	var err error
-	c.capture, err = capture.Attach(c.BaseApp, c.journal.Append)
-	require.NoError(c.t, err)
+	require.NoError(c.t, capture.Attach(c.BaseApp, c.journal))
 }
 
 func (c *chain) source() *rootmulti.Store {
@@ -213,7 +210,7 @@ func (c *chain) commit() flat.Delta {
 	c.t.Helper()
 	_, err := c.ABCIServer().Commit(c.t.Context(), &abci.RequestCommit{})
 	require.NoError(c.t, err)
-	require.NoError(c.t, c.capture.Err())
+	require.NoError(c.t, c.journal.Err())
 	e, err := c.journal.At(c.LastBlockHeight())
 	require.NoError(c.t, err)
 	require.Equal(c.t, c.LastCommitID().Hash, e.Root)

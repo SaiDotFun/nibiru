@@ -57,11 +57,14 @@ func (a smallApp) runBlock() {
 
 type recorder struct {
 	entries []journal.Entry
-	fail    error
+	fail    error // returned by Append
 	calls   int
+	stopped error // reported to Fail
 }
 
-func (r *recorder) add(e journal.Entry) error {
+func (r *recorder) Fail(err error) { r.stopped = err }
+
+func (r *recorder) Append(e journal.Entry) error {
 	r.calls++
 	if r.fail != nil {
 		return r.fail
@@ -73,7 +76,7 @@ func (r *recorder) add(e journal.Entry) error {
 func TestEntryHoldsFinalWrites(t *testing.T) {
 	a := newSmallApp(t, dbm.NewMemDB(), nil, "b", "a")
 	var r recorder
-	c, err := Attach(a.BaseApp, r.add)
+	err := Attach(a.BaseApp, &r)
 	require.NoError(t, err)
 
 	ctx := a.begin()
@@ -86,7 +89,7 @@ func TestEntryHoldsFinalWrites(t *testing.T) {
 	reverted.KVStore(a.keys[0]).Set([]byte("reverted"), []byte("x"))
 	root := a.Commit().Data
 
-	require.NoError(t, c.Err())
+	require.NoError(t, r.stopped)
 	require.Len(t, r.entries, 1)
 	require.Equal(t, root, r.entries[0].Root)
 	require.Equal(t, []byte{1}, r.entries[0].BlockHash)
@@ -122,7 +125,7 @@ func TestStoreUpgradesAreRefused(t *testing.T) {
 
 			a := newSmallApp(t, db, &tc.upgrades, tc.stores...)
 			var r recorder
-			c, err := Attach(a.BaseApp, r.add)
+			err := Attach(a.BaseApp, &r)
 			if !tc.atCommit {
 				require.ErrorIs(t, err, ErrStoresChanged)
 				return
@@ -130,27 +133,27 @@ func TestStoreUpgradesAreRefused(t *testing.T) {
 			require.NoError(t, err)
 			a.keys = a.keys[:1]
 			a.runBlock()
-			require.ErrorIs(t, c.Err(), ErrStoresChanged)
+			require.ErrorIs(t, r.stopped, ErrStoresChanged)
 			require.Zero(t, r.calls)
 		})
 	}
 
 	db := dbm.NewMemDB()
 	newSmallApp(t, db, nil, "a", "b").runBlock()
-	_, err := Attach(newSmallApp(t, db, nil, "a", "b").BaseApp, (&recorder{}).add)
+	err := Attach(newSmallApp(t, db, nil, "a", "b").BaseApp, &recorder{})
 	require.NoError(t, err, "a plain restart is fine")
 }
 
 func TestSinkFailureStopsCaptureNotTheApp(t *testing.T) {
 	a := newSmallApp(t, dbm.NewMemDB(), nil, "a")
 	r := recorder{fail: errors.New("disk full")}
-	c, err := Attach(a.BaseApp, r.add)
+	err := Attach(a.BaseApp, &r)
 	require.NoError(t, err)
 	for range 3 {
 		a.runBlock()
 	}
 	require.EqualValues(t, 3, a.LastBlockHeight())
-	require.ErrorIs(t, c.Err(), r.fail)
+	require.ErrorIs(t, r.stopped, r.fail)
 	require.Equal(t, 1, r.calls, "nothing may follow a missing block")
 }
 
@@ -158,10 +161,10 @@ func TestAttachMidBlockIsRefused(t *testing.T) {
 	a := newSmallApp(t, dbm.NewMemDB(), nil, "a")
 	ctx := a.begin()
 	var r recorder
-	c, err := Attach(a.BaseApp, r.add)
+	err := Attach(a.BaseApp, &r)
 	require.NoError(t, err)
 	ctx.KVStore(a.keys[0]).Set([]byte("k"), []byte("v"))
 	a.Commit()
-	require.ErrorIs(t, c.Err(), ErrPartialBlock)
+	require.ErrorIs(t, r.stopped, ErrPartialBlock)
 	require.Zero(t, r.calls)
 }

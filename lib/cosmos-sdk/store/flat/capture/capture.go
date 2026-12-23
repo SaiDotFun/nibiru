@@ -34,18 +34,22 @@ type source interface {
 	GetCommitInfo(version int64) (*types.CommitInfo, error)
 }
 
+// Sink receives the captured blocks. *journal.Journal is one.
+type Sink interface {
+	Append(journal.Entry) error
+	// Fail reports that the capture stopped, so no block follows.
+	Fail(error)
+}
+
 // Capture collects the final value of every key written in a block and hands
 // the block to a sink once the app has committed it. A failure stops the
 // capture for good and never reaches the app.
 type Capture struct {
 	source source
-	sink   func(journal.Entry) error
+	sink   Sink
 	block  sdk.RequestBeginBlock
-	stores []string // ascending
-	writes map[string]map[string]flat.Value
-
-	mu  sync.Mutex
-	err error
+	stores []string                         // ascending
+	writes map[string]map[string]flat.Value // nil once stopped
 }
 
 var (
@@ -53,23 +57,22 @@ var (
 	_ types.WriteListener      = (*Capture)(nil)
 )
 
-// Attach starts capturing every IAVL store of app, for example into
-// (*journal.Journal).Append. The sink runs inside Commit.
+// Attach starts capturing every IAVL store of app. The sink runs inside Commit.
 //
 // Call it after the stores are loaded and before the app runs anything. An
 // app's block state only reports its writes if the listeners were there when
 // it was created: attached after InitChain, a capture misses the genesis
 // writes and cannot tell.
-func Attach(app *baseapp.BaseApp, sink func(journal.Entry) error) (*Capture, error) {
+func Attach(app *baseapp.BaseApp, sink Sink) error {
 	src, ok := app.CommitMultiStore().(source)
 	if !ok {
-		return nil, fmt.Errorf("capture: unsupported store %T", app.CommitMultiStore())
+		return fmt.Errorf("capture: unsupported store %T", app.CommitMultiStore())
 	}
 	c := &Capture{source: src, sink: sink, stores: persistentStores(src)}
 	if height := src.LastCommitID().Version; height > 0 {
 		info, err := src.GetCommitInfo(height)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		committed := make([]string, 0, len(info.StoreInfos))
 		for _, store := range info.StoreInfos {
@@ -77,13 +80,13 @@ func Attach(app *baseapp.BaseApp, sink func(journal.Entry) error) (*Capture, err
 		}
 		slices.Sort(committed)
 		if !slices.Equal(committed, c.stores) {
-			return nil, fmt.Errorf("%w after height %d: %v became %v",
+			return fmt.Errorf("%w after height %d: %v became %v",
 				ErrStoresChanged, height, committed, c.stores)
 		}
 	}
 	c.clear()
 	app.SetStreamingService(c)
-	return c, nil
+	return nil
 }
 
 func persistentStores(src source) []string {
@@ -102,13 +105,6 @@ func (c *Capture) clear() {
 	for _, name := range c.stores {
 		c.writes[name] = map[string]flat.Value{}
 	}
-}
-
-// Err returns why the capture stopped, or nil while it is running.
-func (c *Capture) Err() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.err
 }
 
 // Listeners implements baseapp.StreamingService.
@@ -143,9 +139,7 @@ func (c *Capture) ListenCommit(_ context.Context, res sdk.ResponseCommit) error 
 	}
 	if err := c.emit(res.Data); err != nil {
 		c.writes = nil
-		c.mu.Lock()
-		c.err = err
-		c.mu.Unlock()
+		c.sink.Fail(err)
 	}
 	return nil
 }
@@ -168,7 +162,7 @@ func (c *Capture) emit(root []byte) error {
 		e.Stores = append(e.Stores, s)
 	}
 	c.clear()
-	return c.sink(e)
+	return c.sink.Append(e)
 }
 
 // ListenDeliverTx implements baseapp.ABCIListener.
