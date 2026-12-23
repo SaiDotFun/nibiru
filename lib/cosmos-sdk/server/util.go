@@ -24,7 +24,6 @@ import (
 	"cosmossdk.io/log"
 	dbm "github.com/cometbft/cometbft-db"
 
-	tmcmd "github.com/NibiruChain/nibiru/v2/bft/cmd/nibiru-bft/commands"
 	cmtcfg "github.com/NibiruChain/nibiru/v2/bft/config"
 	tmlog "github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	tmnode "github.com/NibiruChain/nibiru/v2/bft/node"
@@ -42,7 +41,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/mempool"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/version"
 )
 
 // DONTCOVER
@@ -310,36 +308,6 @@ func interceptConfigs(rootViper *viper.Viper, customAppTemplate string, customCo
 	}
 
 	return conf, nil
-}
-
-// add server commands
-func AddCommands(rootCmd *cobra.Command, defaultNodeHome string, appCreator types.AppCreator, appExport types.AppExporter, addStartFlags types.ModuleInitFlags) {
-	tendermintCmd := &cobra.Command{
-		Use:     "tendermint",
-		Aliases: []string{"comet", "cometbft"},
-		Short:   "Tendermint subcommands",
-	}
-
-	tendermintCmd.AddCommand(
-		ShowNodeIDCmd(),
-		ShowValidatorCmd(),
-		ShowAddressCmd(),
-		VersionCmd(),
-		tmcmd.ResetAllCmd,
-		tmcmd.ResetStateCmd,
-		BootstrapStateCmd(appCreator),
-	)
-
-	startCmd := StartCmd(appCreator, defaultNodeHome)
-	addStartFlags(startCmd)
-
-	rootCmd.AddCommand(
-		startCmd,
-		tendermintCmd,
-		ExportCmd(appExport, defaultNodeHome),
-		version.NewVersionCommand(),
-		NewRollbackCmd(appCreator, defaultNodeHome),
-	)
 }
 
 // https://stackoverflow.com/questions/23558425/how-do-i-get-the-local-ip-address-in-go
