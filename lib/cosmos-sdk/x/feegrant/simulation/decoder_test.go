@@ -4,17 +4,16 @@ import (
 	"fmt"
 	"testing"
 
+	moduletestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module/testutil"
+	feegrantmodule "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/feegrant/module"
+
 	"github.com/stretchr/testify/require"
 
-	"cosmossdk.io/depinject"
-
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/ed25519"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/kv"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/feegrant"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/feegrant/simulation"
-	feegranttestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/feegrant/testutil"
 )
 
 var (
@@ -24,9 +23,7 @@ var (
 )
 
 func TestDecodeStore(t *testing.T) {
-	var cdc codec.Codec //nolint:errcheck
-	//nolint:errcheck
-	depinject.Inject(feegranttestutil.AppConfig, &cdc)
+	cdc := moduletestutil.MakeTestEncodingConfig(feegrantmodule.AppModuleBasic{}).Codec
 	dec := simulation.NewDecodeStore(cdc)
 
 	grant, err := feegrant.NewGrant(granterAddr, granteeAddr, &feegrant.BasicAllowance{

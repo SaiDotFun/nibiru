@@ -13,7 +13,7 @@ mod generated {
     include!(concat!(env!("OUT_DIR"), "/proto.rs"));
 }
 
-pub use decode::decode;
+pub use decode::{decode, BytesValue};
 pub use generated::tendermint::*;
 pub use prost::{Message, Name};
 pub use prost_types::{Duration, Timestamp};

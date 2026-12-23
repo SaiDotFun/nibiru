@@ -51,6 +51,9 @@ pub trait StateStore: Send + Sync {
     fn app_hash(&self) -> [u8; 32];
     fn latest(&self) -> Result<Self::View>;
     fn at(&self, height: u64) -> Result<Self::View>;
+    /// The app hash that `commit` would return for the same arguments. Writes
+    /// nothing. Consensus needs it from `FinalizeBlock`, before `Commit`.
+    fn next_app_hash(&self, height: u64, batch: &Batch) -> Result<[u8; 32]>;
     fn commit(&self, height: u64, batch: Batch) -> Result<[u8; 32]>;
 }
 
@@ -66,6 +69,9 @@ pub struct BlockCtx {
     pub height: u64,
     pub time_unix_nanos: i64,
     pub proposer: Vec<u8>,
+    /// `last_commit_hash` of the block's header. Go's EVM derives prevrandao
+    /// from it. Empty where Go has no header.
+    pub last_commit_hash: Vec<u8>,
 }
 
 /// A decoded message: protobuf type URL and its encoded body.

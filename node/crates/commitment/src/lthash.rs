@@ -136,19 +136,34 @@ pub struct OutOfOrder {
 impl Builder {
     pub fn new(store: &str) -> Self {
         let (sum, pending) = (Summary::default(), Vec::new());
-        Self { store: store.into(), sum, pending, last: None }
+        Self {
+            store: store.into(),
+            sum,
+            pending,
+            last: None,
+        }
     }
 
     pub fn store(&self) -> &str {
         &self.store
     }
 
-    pub fn add(&mut self, key: Vec<u8>, value: Vec<u8>) -> Result<(), OutOfOrder> {
+    pub fn add(
+        &mut self,
+        key: Vec<u8>,
+        value: Vec<u8>,
+    ) -> Result<(), OutOfOrder> {
         let last = self.pending.last().map(|c| &c.key).or(self.last.as_ref());
         if last.is_some_and(|last| *last >= key) {
-            return Err(OutOfOrder { store: self.store.clone() });
+            return Err(OutOfOrder {
+                store: self.store.clone(),
+            });
         }
-        self.pending.push(Change { key, old: None, new: Some(value) });
+        self.pending.push(Change {
+            key,
+            old: None,
+            new: Some(value),
+        });
         if self.pending.len() == 16 * MIN_CHANGES_PER_THREAD {
             self.flush();
         }
