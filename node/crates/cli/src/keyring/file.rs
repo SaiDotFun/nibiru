@@ -1,9 +1,9 @@
 //! A directory with one encrypted file per entry, as the Go library
 //! `99designs/keyring` writes it: a compact JWE whose key comes from a password.
 
-use std::fs::{self, OpenOptions, Permissions};
+use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{ErrorKind, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -97,17 +97,19 @@ impl FileStore {
             keychain_not_trust_application: false,
             keychain_not_synchronizable: false,
         };
-        self.create_dir()?;
         let token = encrypt(&serde_json::to_vec(&item)?, self.unlock(io)?)?;
-        // A crash must not leave half a key, so the file appears in one step.
-        let name = format!(".new-{}", hex::encode(random::<8>()?));
-        let new = self.dir.join(name);
-        let written = write_new(&new, token.as_bytes(), 0o600)
-            .and_then(|()| fs::rename(&new, self.path(key)));
+        self.write(&self.path(key), token.as_bytes())
+    }
+
+    /// A crash must not leave half a file, so it appears in one step.
+    fn write(&self, path: &Path, bytes: &[u8]) -> Result<()> {
+        self.create_dir()?;
+        let new = self.dir.join(format!(".new-{}", hex::encode(random::<8>()?)));
+        let written = write_new(&new, bytes).and_then(|()| fs::rename(&new, path));
         if written.is_err() {
             let _ = fs::remove_file(&new);
         }
-        written.with_context(|| self.path(key).display().to_string())
+        written.with_context(|| path.display().to_string())
     }
 
     pub fn remove(&mut self, key: &str) -> Result<()> {
@@ -116,12 +118,11 @@ impl FileStore {
     }
 
     fn create_dir(&self) -> Result<()> {
-        if !self.dir.exists() {
-            fs::create_dir_all(&self.dir)
-                .and_then(|()| fs::set_permissions(&self.dir, Permissions::from_mode(0o700)))
-                .with_context(|| self.dir.display().to_string())?;
-        }
-        Ok(())
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&self.dir)
+            .with_context(|| self.dir.display().to_string())
     }
 
     fn unlock(&mut self, io: &mut Io) -> Result<&str> {
@@ -167,17 +168,15 @@ impl FileStore {
                 }
             }
             let hash = bcrypt::hash_with_salt(&password, 10, random::<16>()?)?;
-            self.create_dir()?;
-            write_new(&path, hash.format_for_version(bcrypt::Version::TwoA).as_bytes(), 0o600)
-                .with_context(|| path.display().to_string())?;
+            self.write(&path, hash.format_for_version(bcrypt::Version::TwoA).as_bytes())?;
             return Ok(password);
         }
         bail!("too many failed passphrase attempts")
     }
 }
 
-fn write_new(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
-    let mut file = OpenOptions::new().write(true).create_new(true).mode(mode).open(path)?;
+fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
     file.write_all(bytes)?;
     file.sync_all()
 }

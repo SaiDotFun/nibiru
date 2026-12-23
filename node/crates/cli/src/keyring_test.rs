@@ -71,3 +71,21 @@ fn an_exported_key_needs_its_passphrase() {
         assert_eq!(private_key(&record).unwrap().bytes(), key.bytes());
     });
 }
+
+#[test]
+fn only_the_owner_can_read_the_files() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    // Neither directory exists yet.
+    let home = home.path().join("new");
+    let key = PrivateKey::new(&[7; 32], false).unwrap();
+    with_io("right-password\nright-password\n", |io| {
+        Keyring::open("file", &home).unwrap().save_private("k", &key, io).unwrap();
+    });
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let dir = home.join("keyring-file");
+    assert_eq!((mode(&home), mode(&dir)), (0o700, 0o700));
+    let files: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().path()).collect();
+    assert_eq!(files.len(), 3, "the key, its address and the hash: {files:?}");
+    assert!(files.iter().all(|f| mode(f) == 0o600));
+}
