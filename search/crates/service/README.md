@@ -12,6 +12,41 @@ nibiru-search --db /var/lib/nibiru-search --chain-id cataclysm-1 \
 to `--node`. Stop the service at any time: the next start continues from the
 heights that are already indexed. `nibiru-search --help` lists the limits.
 
+## Block Stream
+
+RPC can serve a block only after the next one is committed, so the index is one
+block behind the node. A node with a block stream (`bft/blockstream`) sends each
+block as soon as it is committed. Use it with `--stream`:
+
+```sh
+nibiru-search ... --node http://127.0.0.1:26657 --stream /run/nibiru/blocks.sock
+```
+
+It is off by default, and `--node` is still required. RPC delivers every height
+that the stream does not: when the socket is missing or closes, when a block is
+damaged or skipped, and when the stream is more than a second later than RPC.
+The log says when this starts and when the stream is in use again. No height is
+left out.
+
+Every block passes the same checks, but not at the same time:
+
+| Check | RPC | Stream |
+|---|---|---|
+| Chain ID, height, parent hash | before indexing | before indexing |
+| Transaction hash of each transaction | before indexing | before indexing |
+| The next header names this block | before indexing | one block later |
+| Transactions match the block's header | before indexing | one block later |
+| Results match the next header | before indexing | one block later |
+
+For the last three, the service reads the same block from `--node` when the next
+one exists, and compares everything, events and logs included. Until then a
+search can return a block that only the node's own stores vouch for. If a block
+differs, the service stops with `conflicting block at height N`. The index then
+holds a wrong block, so delete it and start again.
+
+At most 100 blocks can wait for this comparison. After that the service uses RPC
+until they are confirmed. After a start it compares the newest 100 blocks again.
+
 ## Methods
 
 `tx`, `tx_search`, `block_search` and `event_search` take the arguments of the

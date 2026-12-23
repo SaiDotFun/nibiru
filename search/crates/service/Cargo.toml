@@ -8,10 +8,12 @@ description = "Indexes a chain from its nodes and answers searches"
 [dependencies]
 nibiru-search-api = { path = "../api" }
 nibiru-search-backfill = { path = "../backfill" }
+nibiru-search-codec = { path = "../codec" }
 nibiru-search-evm = { path = "../evm" }
 nibiru-search-feed = { path = "../feed" }
 nibiru-search-store = { path = "../store" }
 nibiru-search-types.workspace = true
+sha2 = "0.10"
 clap = { version = "4", features = ["derive"] }
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "time"] }
 

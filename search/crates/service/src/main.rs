@@ -2,6 +2,7 @@
 
 mod counted;
 mod evm;
+mod live;
 
 use std::error::Error;
 use std::net::SocketAddr;
@@ -16,10 +17,11 @@ use nibiru_search_backfill::Config;
 use nibiru_search_evm::EvmIndex;
 use nibiru_search_feed::{Options, RpcSource};
 use nibiru_search_store::{Engine, Fjall, Store};
-use nibiru_search_types::BlockSource;
+use nibiru_search_types::{BlockSource, SearchStore};
 use tokio::signal::unix::{signal, SignalKind};
 
 use counted::Counted;
+use live::{Confirm, LiveSource, Patience, MAX_UNCONFIRMED};
 
 #[derive(Parser)]
 #[command(name = "nibiru-search", about, version)]
@@ -37,6 +39,11 @@ struct Args {
     /// RPC of a node with full history. The default is --node.
     #[arg(long)]
     archive: Option<String>,
+    /// Unix socket on which the node sends new blocks. They arrive one block
+    /// earlier than over --node, which remains in use to confirm them and
+    /// whenever the socket fails.
+    #[arg(long)]
+    stream: Option<PathBuf>,
     /// Blocks of any other chain are refused.
     #[arg(long)]
     chain_id: String,
@@ -114,8 +121,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let stop = Arc::new(AtomicBool::new(false));
     let node = args.node.clone();
+    let seen = progress.clone();
     // Detached: it holds nothing that needs a clean end.
-    std::thread::spawn(move || watch_height(&node, &progress));
+    std::thread::spawn(move || watch_height(&node, &seen));
     let indexed = store.clone();
     std::thread::spawn(move || evm::follow(&evm, &indexed));
     let tidied = store.clone();
@@ -123,14 +131,29 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let ingest = {
         let stop = stop.clone();
         tokio::task::spawn_blocking(move || {
-            let mut live = connect(&args.node, &stop)?;
-            live.follow()?;
+            let mut rpc = connect(&args.node, &stop)?;
+            rpc.follow()?;
+            let mut live: Box<dyn BlockSource + Send> = match args.stream {
+                None => Box::new(rpc),
+                Some(socket) => {
+                    let url = args.node;
+                    let open = move || RpcSource::connect(&url, Options::default());
+                    let confirm = Confirm::start(open, stop.clone());
+                    recheck(&store, &confirm)?;
+                    let chain_id = args.chain_id.clone();
+                    let patience = Patience::default();
+                    let stop = stop.clone();
+                    Box::new(LiveSource::new(
+                        rpc, socket, chain_id, patience, progress, confirm, stop,
+                    ))
+                }
+            };
             let mut archive = connect(&archive_url, &stop)?;
             let mut config = Config::new(args.chain_id);
             config.first_height = args.first_height;
             config.blocks_per_second = args.blocks_per_second;
             let report = |e: &_| eprintln!("retrying: {e}");
-            nibiru_search_backfill::run(&*store, &mut live, &mut archive, &config, &stop, &report)
+            nibiru_search_backfill::run(&*store, &mut *live, &mut archive, &config, &stop, &report)
         })
     };
     tokio::pin!(ingest);
@@ -151,6 +174,19 @@ async fn main() -> Result<(), Box<dyn Error>> {
         Err(_) => std::process::exit(i32::from(served.is_err())),
     }
     Ok(served?)
+}
+
+/// Confirms the newest stored blocks again. The process may have ended before
+/// all of them were confirmed.
+fn recheck<E: Engine>(store: &Store<E>, confirm: &Confirm) -> nibiru_search_types::Result<()> {
+    let Some(&(first, last)) = store.coverage()?.last() else { return Ok(()) };
+    for height in first.max((last + 1).saturating_sub(MAX_UNCONFIRMED))..=last {
+        confirm.add(&store.block(height)?.ok_or(nibiru_search_types::Error::NotCovered {
+            from: height,
+            to: height,
+        })?);
+    }
+    Ok(())
 }
 
 /// Waits for a node that is not up yet.
