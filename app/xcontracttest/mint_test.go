@@ -170,7 +170,7 @@ func TestMintParity(t *testing.T) {
 // renamed, so the contract ignores every daily epoch.
 func wrongMintWasm(t *testing.T) []byte {
 	code := mint.ContractWasm()
-	from, to := []byte("factorsdayinflation_account"), []byte("factorsdaxinflation_account")
+	from, to := []byte("factorsdaycursor"), []byte("factorsdaxcursor")
 	require.Equal(t, 1, bytes.Count(code, from), "x-mint artifact changed; pick a new mutation")
 	return bytes.Replace(code, from, to, 1)
 }
