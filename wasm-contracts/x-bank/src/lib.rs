@@ -23,3 +23,5 @@ pub mod state;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod vectors_test;

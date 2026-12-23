@@ -14,6 +14,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/app"
 	"github.com/NibiruChain/nibiru/v2/evm"
+	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	bank "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
@@ -151,7 +153,11 @@ func (g *generator) policy() obj {
 // records dumps every bank record that the contract stores under the same key.
 func (g *generator) records() map[string]string {
 	out := map[string]string{}
-	iter := g.ctx.KVStore(g.app.GetKey(bank.StoreKey)).Iterator(nil, nil)
+	keys := g.app.GetStoreKeys()
+	at := slices.IndexFunc(keys, func(key storetypes.StoreKey) bool {
+		return key.Name() == bank.StoreKey
+	})
+	iter := g.ctx.KVStore(keys[at]).Iterator(nil, nil)
 	defer iter.Close()
 	for ; iter.Valid(); iter.Next() {
 		switch iter.Key()[0] {
