@@ -8,7 +8,9 @@ import (
 
 	dbm "github.com/cometbft/cometbft-db"
 
+	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/kv"
 )
 
 // Backend is a CommitMultiStore implementation under test. New must not load a
@@ -229,12 +231,53 @@ func (n *Node) CheckHistory(from int64, rng *rand.Rand) error {
 		if err := n.CheckHeight(h, rng); err != nil {
 			return err
 		}
+		if err := n.checkQuery(h, rng); err != nil {
+			return fmt.Errorf("query height %d: %w", h, err)
+		}
 	}
 	if n.backend.SeparateCommits {
 		return nil
 	}
 	if _, err := n.MS.CacheMultiStoreWithVersion(tip + 1); err == nil {
 		return fmt.Errorf("height %d is above the tip but opened", tip+1)
+	}
+	return nil
+}
+
+// checkQuery compares ABCI store queries with the model. IAVL answers subspace
+// queries from its live tree, so they are compared at the tip only.
+func (n *Node) checkQuery(height int64, rng *rand.Rand) error {
+	store := n.MS.(types.Queryable)
+	state := n.Model.At(height)
+	for name := range n.keys {
+		records, exists := state[name]
+		if len(n.Model.Keys) == 0 || !exists && n.backend.SkipAbsentStores {
+			continue
+		}
+		key := n.Model.Keys[rng.Intn(len(n.Model.Keys))]
+		res := store.Query(abci.RequestQuery{Path: "/" + name + "/key", Data: key, Height: height})
+		if !res.IsOK() || res.Height != height || !bytes.Equal(res.Value, records[string(key)]) {
+			return fmt.Errorf("%s key %x: got %s at %d (%s), want %s",
+				name, key, short(res.Value), res.Height, res.Log, short(records[string(key)]))
+		}
+		if height != n.MS.LastCommitID().Version {
+			continue
+		}
+		var want kv.Pairs
+		for _, k := range sortedKeys(records) {
+			if bytes.HasPrefix(k, key[:1]) {
+				want.Pairs = append(want.Pairs, kv.Pair{Key: k, Value: records[string(k)]})
+			}
+		}
+		bz, err := want.Marshal()
+		if err != nil {
+			return err
+		}
+		res = store.Query(abci.RequestQuery{Path: "/" + name + "/subspace", Data: key[:1], Height: height})
+		if !res.IsOK() || !bytes.Equal(res.Value, bz) {
+			return fmt.Errorf("%s subspace %x: got %d bytes (%s), want %d",
+				name, key[:1], len(res.Value), res.Log, len(bz))
+		}
 	}
 	return nil
 }

@@ -5,6 +5,7 @@ package difftest
 import (
 	"fmt"
 	"math/rand"
+	"sync/atomic"
 	"testing"
 
 	dbm "github.com/cometbft/cometbft-db"
@@ -79,8 +80,10 @@ func TestFlatCrashDuringRollback(t *testing.T) {
 				}
 
 				node, done := open()
-				fs.CrashAt(n, nil)
+				var returned, durable atomic.Bool
+				fs.CrashAt(n, func() { durable.Store(returned.Load()) })
 				require.NoError(t, node.MS.RollbackToVersion(target))
+				returned.Store(true)
 				done()
 				var err error
 				crashed, err = fs.Restart(rng)
@@ -89,6 +92,9 @@ func TestFlatCrashDuringRollback(t *testing.T) {
 				node, done = open()
 				height := check(node)
 				require.GreaterOrEqual(t, height, int64(target))
+				if durable.Load() || !crashed {
+					require.EqualValues(t, target, height, "sync %d: a finished rollback was lost", n)
+				}
 				require.NoError(t, node.MS.RollbackToVersion(target))
 				require.EqualValues(t, target, check(node))
 				done()
