@@ -1,7 +1,7 @@
 use nibiru_std::cw::{Coin, StdError, Timestamp, Uint128};
+use nibiru_std::legacy_dec::LegacyDec;
 
 use crate::ctx::Ctx;
-use nibiru_std::legacy_dec::LegacyDec;
 use crate::delegation::{self, Source};
 use crate::error::{ContractError, ContractResult};
 use crate::msg::Hook;
