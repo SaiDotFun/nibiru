@@ -205,7 +205,7 @@ func begin(src Source, dst dbm.DB, height int64) (*storetypes.CommitInfo, error)
 		return nil, err
 	}
 	if raw == nil {
-		return nil, fmt.Errorf("the source has no commit info for height %d", height)
+		return nil, fmt.Errorf("%w: no commit info for height %d", ErrIncomplete, height)
 	}
 	if started != nil && !bytes.Equal(raw, started) {
 		return nil, fmt.Errorf("the source's commit at height %d is not the one this import started from", height)
@@ -324,6 +324,11 @@ func (im *importer) run(ctx context.Context, phase string, want byte, do func(co
 }
 
 // errMismatch means that copied records are not the source tree's.
+// ErrIncomplete means that the source lacks part of the height, usually because
+// a running node has pruned it. An import of that height cannot finish.
+var ErrIncomplete = errors.New("the source does not have the complete height; " +
+	"import a newer one into an empty database, from a checkpoint or snapshot if the node runs")
+
 var errMismatch = fmt.Errorf("%w: records differ from the source tree", flat.ErrCorrupt)
 
 // copy writes a subtree's records by the quickest route. Redoing a partly

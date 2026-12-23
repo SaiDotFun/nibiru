@@ -516,7 +516,7 @@ func TestImportRefusals(t *testing.T) {
 
 	dst := dbm.NewMemDB()
 	_, err := Import(ctx, c.db, dst, Options{Height: 9})
-	require.ErrorContains(t, err, "no commit info for height 9")
+	require.ErrorIs(t, err, ErrIncomplete)
 	keys, _ := dump(t, dst)
 	require.Empty(t, keys, "a refused import must leave no trace")
 
