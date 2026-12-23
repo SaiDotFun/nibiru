@@ -6,6 +6,7 @@ import (
 
 	db "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/encoding/protowire"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/pubsub/query"
@@ -104,4 +105,54 @@ func TestSearchKeepsHashesAtOnePositionApart(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, want, total, predicate)
 	}
+}
+
+// Two transactions at one position each appear on one page, in both orders. They
+// share a key in the height index, so the search uses an event.
+func TestSearchPagesAtOnePosition(t *testing.T) {
+	idx := NewTxIndex(db.NewMemDB())
+	for _, tx := range []string{"first", "second"} {
+		require.NoError(t, idx.Index(&abci.TxResult{Height: 5, Tx: types.Tx(tx), Result: abci.ExecTxResult{Events: []abci.Event{{
+			Type: "message", Attributes: []abci.EventAttribute{{Key: "action", Value: "send", Index: true}},
+		}}}}))
+	}
+	var orders [2][]string
+	for i, descending := range []bool{false, true} {
+		for number := 1; number <= 2; number++ {
+			results, total, err := idx.SearchPage(t.Context(), query.MustParse("message.action = 'send'"),
+				Page{Number: number, Size: 1, Descending: descending})
+			require.NoError(t, err)
+			require.Equal(t, 2, total)
+			require.Len(t, results, 1)
+			orders[i] = append(orders[i], string(results[0].Tx))
+		}
+	}
+	require.ElementsMatch(t, []string{"first", "second"}, orders[0])
+	require.Equal(t, []string{orders[0][1], orders[0][0]}, orders[1])
+}
+
+// A record that cannot be decoded fails only the page that it is on.
+func TestSearchWithUnreadableReceipt(t *testing.T) {
+	store := db.NewMemDB()
+	idx := NewTxIndex(store)
+	for height := int64(1); height <= 3; height++ {
+		require.NoError(t, idx.Index(&abci.TxResult{Height: height, Tx: types.Tx(fmt.Sprintf("tx-%d", height))}))
+	}
+	// Height 2 keeps its position, and its result field holds no valid message.
+	record := protowire.AppendVarint(protowire.AppendTag(nil, 1, protowire.VarintType), 2)
+	record = protowire.AppendBytes(protowire.AppendTag(record, 4, protowire.BytesType), []byte{0xff})
+	require.NoError(t, store.Set(types.Tx("tx-2").Hash(), record))
+
+	search := func(number int) ([]*abci.TxResult, int, error) {
+		return idx.SearchPage(t.Context(), query.MustParse("tx.height > 0"), Page{Number: number, Size: 1})
+	}
+	for _, number := range []int{1, 3} {
+		results, total, err := search(number)
+		require.NoError(t, err)
+		require.Equal(t, 3, total)
+		require.Len(t, results, 1)
+		require.EqualValues(t, number, results[0].Height)
+	}
+	_, _, err := search(2)
+	require.ErrorContains(t, err, "failed to get Tx")
 }
