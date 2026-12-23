@@ -42,6 +42,11 @@ class Checks(unittest.TestCase):
         self.run_.step("next", lambda: "still runs")
         self.assertEqual(self.run_.failed, ["compare"])
 
+    def test_a_missing_comparison_program_fails(self):
+        self.run_.options.searchbench = pathlib.Path("/nowhere/searchbench")
+        self.run_.step("random comparison", self.run_.random_comparison)
+        self.assertEqual(self.run_.failed, ["random comparison"])
+
     def test_waiting_ends(self):
         with self.assertRaises(TimeoutError):
             run.wait_for("nothing", 0.1, lambda: None)

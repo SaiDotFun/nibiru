@@ -18,6 +18,7 @@ import hashlib
 import json
 import pathlib
 import random
+import socket
 import time
 
 import chain
@@ -406,6 +407,13 @@ def main() -> None:
     options = parser.parse_args()
 
     node = chain.Localnet(options.rpc, options.evm)
+    # Two loads would use the same sequence numbers. The kernel frees this name
+    # when the process ends.
+    lock = socket.socket(socket.AF_UNIX)
+    try:
+        lock.bind(f"\0load of {node.chain_id} at {options.rpc}")
+    except OSError:
+        raise SystemExit("another load is running on this localnet") from None
     load = Load(node, options.seed)
     first = node.height() + 1
     start = time.monotonic()

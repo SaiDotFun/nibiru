@@ -119,6 +119,15 @@ class Run:
                 return None
         return report
 
+    def random_comparison(self) -> str:
+        program = self.options.searchbench
+        if not program.is_file():
+            raise RuntimeError(f"nothing was compared: {program} does not exist")
+        return self.tool(
+            "compare", program, "live", "--node", self.options.node,
+            "--node-evm", self.options.node_evm, "--rust", self.service_url,
+        )  # fmt: skip
+
     def same_transactions(self, load: dict) -> str:
         """Every loaded transaction has the same answer from both servers."""
         for tx in load["txs"]:
@@ -190,6 +199,8 @@ class Run:
             "the node", options.wait, lambda: chain.Localnet(options.node, options.node_evm)
         )
         wait_for("the first block", options.wait, lambda: self.node.height() > 1)
+        if not options.service.is_file():
+            raise SystemExit(f"{options.service} does not exist")
         options.work.mkdir(parents=True)
         service = self.start_service()
         try:
@@ -208,13 +219,7 @@ class Run:
             )
             self.step("loaded transactions", lambda: self.same_transactions(load))
             self.step("ranges with a slash", lambda: self.slash_ranges(last))
-            self.step(
-                "random comparison",
-                lambda: self.tool(
-                    "compare", options.searchbench, "live", "--node", options.node,
-                    "--node-evm", options.node_evm, "--rust", self.service_url,
-                ),
-            )  # fmt: skip
+            self.step("random comparison", self.random_comparison)
         finally:
             service.terminate()
             code = service.wait(30)
