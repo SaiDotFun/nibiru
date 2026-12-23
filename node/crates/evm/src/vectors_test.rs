@@ -16,11 +16,14 @@ use std::collections::{BTreeMap, VecDeque};
 pub(crate) type Records = BTreeMap<String, Option<String>>;
 
 #[derive(Deserialize)]
-struct File {
-    block: Block,
+pub(crate) struct File {
+    pub block: Block,
     state: Records,
     txs: Vec<Tx>,
     limit_abi: bool,
+    /// Contracts stored before the first transaction, from the repo's root.
+    #[serde(default)]
+    pub wasm_files: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -37,7 +40,7 @@ pub(crate) struct Block {
 }
 
 impl Block {
-    fn ctx(&self) -> BlockCtx {
+    pub fn ctx(&self) -> BlockCtx {
         BlockCtx {
             chain_id: self.chain_id.clone(),
             height: self.height,
@@ -88,7 +91,7 @@ struct WasmQuery {
 
 /// Stands in for the Wasm module: gives Go's answers to the same queries.
 #[derive(Default)]
-struct Recorded(RefCell<VecDeque<WasmQuery>>);
+pub(crate) struct Recorded(RefCell<VecDeque<WasmQuery>>);
 
 impl WasmContracts for Recorded {
     fn query(
@@ -222,7 +225,6 @@ pub(crate) fn show(batch: &Batch) -> Vec<String> {
         .collect()
 }
 
-/// Returns a description of each transaction that differs.
 /// Go writes one U+FFFD into JSON for each byte that is not UTF-8.
 pub(crate) fn go_json(text: &str) -> String {
     let mut out = String::new();
@@ -235,14 +237,23 @@ pub(crate) fn go_json(text: &str) -> String {
 
 fn replay(text: &str) -> Vec<String> {
     let file: File = serde_json::from_str(text).unwrap();
-    let mut state = MemStore::default();
-    apply(batch(&file.state), &mut state).unwrap();
     let contracts = Recorded::default();
     let oracle = OraclePrecompile {
         contracts: &contracts,
     };
     let precompiles: [&dyn Precompile; 2] = [&FunToken, &oracle];
-    let block = config(&file.block, &precompiles, file.limit_abi);
+    replay_file(&file, &precompiles, &contracts)
+}
+
+/// Returns a description of each transaction that differs.
+pub(crate) fn replay_file(
+    file: &File,
+    precompiles: &[&dyn Precompile],
+    contracts: &Recorded,
+) -> Vec<String> {
+    let mut state = MemStore::default();
+    apply(batch(&file.state), &mut state).unwrap();
+    let block = config(&file.block, precompiles, file.limit_abi);
     let mut failures = vec![];
     let mut last_error = None;
     for tx in &file.txs {
@@ -325,8 +336,11 @@ pub(crate) fn vectors(file: &str) -> String {
 }
 
 fn assert_replays(text: &str) {
-    let failures = replay(text);
-    let first: Vec<_> = failures.iter().take(5).map(String::as_str).collect();
+    assert_equal(replay(text));
+}
+
+fn assert_equal(failures: Vec<String>) {
+    let first: Vec<_> = failures.iter().take(20).map(String::as_str).collect();
     let names: Vec<_> = failures
         .iter()
         .filter_map(|f| f.split(':').next())
@@ -381,6 +395,11 @@ fn oracle_calls_match_go() {
 }
 
 #[test]
+fn wasm_calls_match_go() {
+    assert_equal(crate::wasm_host_test::replay(&vectors("wasm.json")));
+}
+
+#[test]
 fn limits_match_go() {
     assert_replays(&vectors("limits.json"));
 }
@@ -396,6 +415,8 @@ fn vector_files_match_go() {
                 let text = std::fs::read_to_string(path).unwrap();
                 if path.contains("ethereum_tx") {
                     crate::ethereum_tx_test::assert_replays(&text);
+                } else if path.contains("wasm") {
+                    assert_equal(crate::wasm_host_test::replay(&text));
                 } else {
                     assert_replays(&text);
                 }

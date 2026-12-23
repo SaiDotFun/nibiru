@@ -14,14 +14,14 @@ use nibiru_node_fees::GasKv;
 use nibiru_node_store::Overlay;
 use nibiru_node_types::{GasMeter, KvRead, KvWrite};
 use nibiru_std::cw::{Binary, ContractResult, Order, Record, SystemResult};
-use serde::de::DeserializeOwned;
 
-use crate::address::NibiApi;
-use crate::error::{Error, Result};
+use crate::address::{self, NibiApi};
+use crate::error::{Code, Error, Result};
 use crate::gas;
+use crate::gojson::{self, Decode};
 use crate::host::{Branch, Ctx, State, WasmHost};
+use crate::keys;
 use crate::wire::{self, Outcome};
-use crate::{gojson, keys};
 
 pub(crate) type VmCache = Cache<NibiApi, HostStorage, HostQuerier>;
 
@@ -45,6 +45,20 @@ pub(crate) enum Entry<'a> {
     Query {
         local: bool,
     },
+}
+
+impl Entry<'_> {
+    /// Type of the event that records a call without its own handling.
+    pub fn event(&self) -> &'static str {
+        match self {
+            Self::Instantiate { .. } => "instantiate",
+            Self::Execute { .. } => "execute",
+            Self::Migrate => "migrate",
+            Self::Sudo => "sudo",
+            Self::Reply => "reply",
+            Self::Query { .. } => "query",
+        }
+    }
 }
 
 /// The state one running contract may reach.
@@ -105,7 +119,8 @@ impl FramePtr {
             Err(Error::Panic(_)) => {
                 (Err(BackendError::foreign_panic()), GasInfo::free())
             }
-            Err(Error::Abci { message, .. }) => {
+            Err(error @ Error::Abci { .. }) => {
+                let message = error.to_string();
                 (Err(BackendError::user_err(message)), GasInfo::free())
             }
             Err(error @ Error::Store(_)) => {
@@ -249,10 +264,11 @@ impl Frame<'_> {
         let key = self.key(key);
         keep(&mut self.undo, &*self.store, self.iterators.len(), &key)?;
         let mut kv = GasKv::new(self.store, self.gas);
-        Ok(match value {
+        match value {
             Some(value) => kv.set(&key, value)?,
             None => kv.delete(&key)?,
-        })
+        }
+        Ok(())
     }
 
     fn scan(
@@ -382,7 +398,7 @@ impl Querier for HostQuerier {
 impl WasmHost {
     /// Calls a contract and charges its gas. The inner result is the
     /// contract's answer or the text of its failure.
-    pub(crate) fn call<T: DeserializeOwned>(
+    pub(crate) fn call<T: Decode>(
         &self,
         ctx: &Ctx,
         state: &mut State,
@@ -407,13 +423,20 @@ impl WasmHost {
         };
         let env = wire::to_json(&ctx.env(contract)?);
         let pointer = FramePtr::new(&mut frame);
-        let (result, mut used) = catch_unwind(AssertUnwindSafe(|| {
+        // As in Go, a caught panic is a failure of the contract. Every node runs
+        // the same VM, so stopping here would stop them all.
+        let ran = catch_unwind(AssertUnwindSafe(|| {
             self.run(pointer, checksum, entry, &env, msg, limit)
         }))
-        .unwrap_or_else(|_| (Err("Caught panic".into()), 0));
+        .unwrap_or_else(|_| {
+            let contract = address::encode(contract);
+            eprintln!("Panic in the Wasm host, contract {contract}");
+            Ok((Err("Caught panic".into()), 0))
+        });
         if let Some(error) = frame.fatal {
             return Err(error);
         }
+        let (result, mut used) = ran?;
 
         let result = result.and_then(|json| {
             let parse_gas = json.len() as u64 * gas::MULTIPLIER;
@@ -444,7 +467,7 @@ impl WasmHost {
         env: &[u8],
         msg: &[u8],
         gas_limit: u64,
-    ) -> (std::result::Result<Vec<u8>, String>, u64) {
+    ) -> Result<(std::result::Result<Vec<u8>, String>, u64)> {
         let backend = Backend {
             api: NibiApi,
             storage: HostStorage(frame),
@@ -454,14 +477,12 @@ impl WasmHost {
             gas_limit,
             print_debug: false,
         };
-        let instance = Checksum::try_from(checksum)
-            .map_err(VmError::from)
-            .and_then(|checksum| {
-                self.cache.get_instance(&checksum, backend, options)
-            });
+        let instance = Checksum::try_from(checksum).and_then(|checksum| {
+            self.cache.get_instance(&checksum, backend, options)
+        });
         let mut instance = match instance {
             Ok(instance) => instance,
-            Err(error) => return (Err(vm_error(error)), 0),
+            Err(error) => return Ok((Err(vm_error(error)?), 0)),
         };
         let result = match entry {
             Entry::Instantiate { info } => {
@@ -475,18 +496,31 @@ impl WasmHost {
             Entry::Reply => call_reply_raw(&mut instance, env, msg),
             Entry::Query { .. } => call_query_raw(&mut instance, env, msg),
         };
-        (
-            result.map_err(vm_error),
-            instance.create_gas_report().used_internally,
-        )
+        let result = match result {
+            Ok(answer) => Ok(answer),
+            Err(error) => Err(vm_error(error)?),
+        };
+        Ok((result, instance.create_gas_report().used_internally))
     }
 }
 
-/// The Go binding's error text.
-pub(crate) fn vm_error(error: VmError) -> String {
+/// The Go binding's text for a failure of the contract. A code file that is
+/// missing, unreadable or damaged is this node's fault, and returns an error.
+pub(crate) fn vm_error(error: VmError) -> Result<String> {
     match error {
-        VmError::GasDepletion { .. } => "Out of gas".into(),
-        error => format!("Error calling the VM: {error}"),
+        VmError::CacheErr { .. } | VmError::IntegrityErr { .. } => {
+            Err(Error::Store(error.to_string()))
+        }
+        VmError::GasDepletion { .. } => Ok("Out of gas".into()),
+        error => Ok(format!("Error calling the VM: {error}")),
+    }
+}
+
+/// [`vm_error`] for an operation that fails with a registered error.
+pub(crate) fn wrap_vm_error(code: &Code, error: VmError) -> Error {
+    match vm_error(error) {
+        Ok(text) => code.wrap(text),
+        Err(fault) => fault,
     }
 }
 

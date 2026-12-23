@@ -7,18 +7,22 @@ mod ethereum_tx;
 mod exec;
 mod failure;
 mod funtoken;
+mod hook;
 mod journal;
 pub mod layout;
 mod method;
 mod oracle;
 pub mod precompile;
+// Tracers also read the cost and the refund.
+#[allow(dead_code)]
+mod step_cost;
 mod text;
 mod wasm;
 
 pub use ethereum_tx::*;
 pub use exec::{
-    intrinsic_gas, simulate, transact, BlockConfig, Evm, Message, MessageError,
-    Receipt, TxOutcome,
+    intrinsic_gas, simulate, transact, transact_until, BlockConfig, Evm,
+    Message, MessageError, Receipt, TxOutcome,
 };
 pub use funtoken::FunToken;
 pub use journal::{Sdb, EVM_MODULE, EVM_READONLY};
@@ -32,4 +36,8 @@ pub use wasm::{
 #[cfg(test)]
 mod ethereum_tx_test;
 #[cfg(test)]
+mod hook_test;
+#[cfg(test)]
 mod vectors_test;
+#[cfg(test)]
+mod wasm_host_test;

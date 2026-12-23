@@ -8,7 +8,7 @@ use std::sync::Arc;
 use nibiru_node_fees::{
     validate_coins, Bank, Coin, GasKv, NativeBank, TxGas, U256,
 };
-use nibiru_node_store::{apply, store_key, Checkpoint, Overlay};
+use nibiru_node_store::{apply, store_key, Overlay};
 use nibiru_node_types::{
     AnyMsg, Batch, BlockCtx, Event, ExecResult, GasMeter, KvRead, KvWrite,
     MemStore, Module,
@@ -21,11 +21,13 @@ use serde_json::value::RawValue;
 
 use crate::error::{sdk, wasm, Error, Result};
 use crate::proto::{
-    AccessConfig, AccessType, MsgInstantiateContract, MsgPinCodes, MsgStoreCode,
+    AccessConfig, AccessType, CodeInfo, ContractInfo, MsgInstantiateContract,
+    MsgStoreCode,
 };
+use crate::vm::Entry;
 use crate::{
-    decode_address, encode_address, gojson, wire, Branch, Chain, ChainQuery,
-    Config, Ctx, State, WasmHost,
+    decode_address, encode_address, gojson, wire, Chain, ChainQuery, Config,
+    Ctx, State, WasmHost,
 };
 
 #[derive(Deserialize)]
@@ -185,15 +187,19 @@ impl Chain for TestChain {
         match query {
             ChainQuery::Bank(BankQuery::Balance { address, denom }) => {
                 let address = decode_address(address)
-                    .map_err(|_| sdk::INVALID_ADDRESS.wrap(address))?;
+                    .map_err(|_| sdk::INVALID_ADDRESS.wrap(address.clone()))?;
                 let amount =
                     NativeBank.balance(&store, &address, denom)?.to_string();
+                // Go fails after the read, so its gas counts.
+                if nibiru_node_fees::validate_denom(denom).is_err() {
+                    return Err(Error::Panic("invalid denom".into()));
+                }
                 let amount = BTreeMap::from([("amount", coin(denom, amount))]);
                 Ok(wire::to_json(&amount))
             }
             ChainQuery::Bank(BankQuery::AllBalances { address }) => {
                 let address = decode_address(address)
-                    .map_err(|_| sdk::INVALID_ADDRESS.wrap(address))?;
+                    .map_err(|_| sdk::INVALID_ADDRESS.wrap(address.clone()))?;
                 let prefix =
                     [&[2, address.len() as u8], address.as_slice()].concat();
                 let start = store_key("bank", &prefix);
@@ -325,6 +331,7 @@ fn repeats_recordings() {
     let mut paths: Vec<_> = std::fs::read_dir(dir)
         .unwrap()
         .map(|f| f.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|e| e == "jsonl"))
         .collect();
     paths.sort();
     assert!(!paths.is_empty());
@@ -333,6 +340,21 @@ fn repeats_recordings() {
         .filter(|path| std::panic::catch_unwind(|| replay(path)).is_err())
         .collect();
     assert!(failed.is_empty(), "{failed:?}");
+}
+
+/// The errors whose text is not Go's yet. A contract can read such text through
+/// the EVM's Wasm precompile.
+fn known_text_difference(go: &str) -> Option<&'static str> {
+    [
+        ("code verification info", "source reference"),
+        ("json: ", "contract JSON"),
+        ("illegal base64", "contract JSON"),
+        ("invalid reply_on", "contract JSON"),
+        ("invalid vote option", "contract JSON"),
+    ]
+    .iter()
+    .find(|(text, _)| go.contains(text))
+    .map(|(_, kind)| *kind)
 }
 
 fn replay(path: &Path) {
@@ -351,6 +373,7 @@ fn replay(path: &Path) {
     let (host, _dir) = new_host(&header.authority);
 
     let mut problems = vec![];
+    let mut texts = BTreeMap::<&str, usize>::new();
     let mut count = 0;
     for line in lines {
         let step: Step = serde_json::from_str(line).unwrap();
@@ -407,6 +430,7 @@ fn replay(path: &Path) {
         };
         let mut batch = branch.into_batch();
 
+        let before = problems.len();
         let mut differ = |what: &str, got: String, want: String| {
             if got != want {
                 problems.push(format!(
@@ -434,9 +458,11 @@ fn replay(path: &Path) {
             format!("{codespace}/{code}"),
             format!("{}/{}", step.codespace, step.code),
         );
-        // The text of JSON errors is not Go's. It is not part of consensus.
-        if step.kind != "encode" && !step.name.ends_with("echo") {
-            differ("log", failure, step.log.clone());
+        if failure != step.log {
+            match known_text_difference(&step.log) {
+                Some(kind) => *texts.entry(kind).or_default() += 1,
+                None => differ("log", failure, step.log.clone()),
+            }
         }
         differ("gas", gas.used().to_string(), step.gas_used.to_string());
         if let Ok(data) = &result {
@@ -471,9 +497,19 @@ fn replay(path: &Path) {
             format!("{:#?}", text(&batch)),
             format!("{:#?}", text(&want)),
         );
+        // Such a call must differ, so that it is not forgotten when it no
+        // longer does. It leaves no other trace here.
+        if step.name.starts_with("expected difference: ") {
+            assert!(problems.len() > before, "{} is equal now", step.name);
+            problems.truncate(before);
+        }
         // Go's records keep one difference from hiding in later calls.
         apply(want, &mut store).unwrap();
     }
+    println!(
+        "{}: {count} calls, error text differs: {texts:?}",
+        path.display()
+    );
     assert!(count > 100, "only {count} calls recorded");
     assert!(
         problems.is_empty(),
@@ -523,13 +559,13 @@ fn role_callbacks_commit_or_leave_no_trace() {
             .unwrap()
     };
     let code = MsgStoreCode {
-        sender: sender.clone(),
+        sender: sender.clone().into(),
         wasm_byte_code: repo_file("x/wasm/testdata/reflect.wasm"),
         instantiate_permission: None,
     };
     run("MsgStoreCode", code.encode_to_vec());
     let init = MsgInstantiateContract {
-        sender,
+        sender: sender.into(),
         code_id: 1,
         label: "x".into(),
         msg: b"{}".to_vec(),
@@ -681,4 +717,133 @@ fn a_called_contract_does_not_inherit_the_signer() {
         .collect();
     assert_eq!(called.len(), 1);
     assert!(called[0].attributes.is_empty(), "{:?}", called[0]);
+}
+
+/// A contract that aborts fails in the ordinary way, and so does one whose
+/// call panics in the host. A code file that is missing or damaged is a fault
+/// of this node, also when another contract made the call.
+#[test]
+fn faults_of_the_node_are_not_contract_failures() {
+    let (host, dir) = new_host("");
+    let echo = include_str!("../testdata/echo.wat").trim_end();
+    let aborts = r#"(func (export "migrate") (param i32 i32) (result i32)
+        unreachable))"#;
+    let source = [echo.strip_suffix(')').unwrap(), aborts].concat();
+    let wasm = wat::parse_str(source).unwrap();
+    let good = host.restore_code(&wasm).unwrap();
+    let (missing, damaged) = ([1; 32], [2; 32]);
+    let file = format!("state/wasm/{}.wasm", hex::encode(damaged));
+    std::fs::write(dir.path().join(file), "damaged").unwrap();
+    assert_eq!(host.code(&good).unwrap(), wasm);
+    for bad in [&missing[..], &damaged, b"short"] {
+        assert!(matches!(host.code(bad), Err(Error::Store(_))));
+    }
+
+    // A contract whose code file is damaged, for the nested call.
+    let callee = [7; 32];
+    let mut store = MemStore::default();
+    let code = CodeInfo {
+        code_hash: damaged.to_vec(),
+        ..Default::default()
+    };
+    store
+        .set(&crate::keys::code(1), &code.encode_to_vec())
+        .unwrap();
+    let info = ContractInfo {
+        code_id: 1,
+        ..Default::default()
+    };
+    store
+        .set(&crate::keys::contract(&callee), &info.encode_to_vec())
+        .unwrap();
+
+    let block = BlockCtx {
+        height: 1,
+        time_unix_nanos: 1,
+        ..Default::default()
+    };
+    let call = |checksum: &[u8], entry, msg: &[u8]| {
+        let mut gas = TxGas::finite(10_000_000);
+        let state = &mut State {
+            store: &mut Overlay::new(&store as &dyn KvRead),
+            gas: &mut gas,
+            events: &mut vec![],
+        };
+        let ctx = Ctx::new(&block);
+        let result = host
+            .call::<gojson::Bytes>(&ctx, state, &[3; 32], checksum, entry, msg);
+        (result.map(|answer| answer.map(|_| ())), gas.used())
+    };
+
+    let (result, _) = call(&good, Entry::Migrate, b"{}");
+    let text = result.unwrap().unwrap_err();
+    assert!(
+        text.starts_with("Error calling the VM: Error executing Wasm: "),
+        "{text}"
+    );
+
+    let query = |json: String| format!("\"{}\"", hex::encode(json));
+    let nested = query(format!(
+        r#"{{"wasm":{{"smart":{{"contract_addr":"{}","msg":"e30="}}}}}}"#,
+        encode_address(&callee)
+    ));
+    // `TestChain` panics on staking queries. As in Go, the contract fails.
+    let panics = query(r#"{"staking":{"bonded_denom":{}}}"#.into());
+    let (result, used) = call(&good, Entry::Sudo, panics.as_bytes());
+    assert_eq!(result.unwrap().unwrap_err(), "Caught panic");
+    assert_eq!(used, 0);
+
+    for (checksum, entry, msg, fault) in [
+        (
+            &missing[..],
+            Entry::Migrate,
+            "{}",
+            "Error opening Wasm file",
+        ),
+        (&damaged[..], Entry::Migrate, "{}", "Hash doesn't match"),
+        (
+            &good[..],
+            Entry::Sudo,
+            nested.as_str(),
+            "Hash doesn't match",
+        ),
+    ] {
+        let error = call(checksum, entry, msg.as_bytes()).0.unwrap_err();
+        assert!(
+            matches!(&error, Error::Store(text) if text.contains(fault)),
+            "{error:?}"
+        );
+    }
+}
+
+/// A refused custom part refuses the whole message, so its burn does not run.
+/// This follows `XHost` in x/wasm/keeper/x_contract_grants.go. In a node without
+/// it the burn still runs, so the recorded calls leave this case out.
+#[test]
+fn a_custom_part_decides_the_whole_message() {
+    let (host, _dir) = new_host("");
+    let block = BlockCtx::default();
+    let contract = [3; 32];
+    let mut store = MemStore::default();
+    let coin = |amount: u64| Coin::new("uusd", U256::from(amount));
+    NativeBank.mint(&mut store, &contract, &[coin(5)]).unwrap();
+    let left = |json: &str| {
+        let mut branch = Overlay::new(&store as &dyn KvRead);
+        let state = &mut State {
+            store: &mut branch,
+            gas: &mut TxGas::finite(1_000_000),
+            events: &mut vec![],
+        };
+        let msg = gojson::from_slice(json.as_bytes()).unwrap();
+        let result = host.dispatch(&Ctx::new(&block), state, &contract, msg);
+        let left = NativeBank.balance(&branch, &contract, "uusd").unwrap();
+        (result.map_err(|e| e.redacted().unwrap()), left)
+    };
+    let burn = r#""bank":{"burn":{"amount":[{"denom":"uusd","amount":"2"}]}}"#;
+    let unknown = Err("codespace: wasm, code: 20".to_string());
+    for custom in ["{}", "null"] {
+        let both = left(&format!(r#"{{"custom":{custom},{burn}}}"#));
+        assert_eq!(both, (unknown.clone(), U256::from(5)));
+    }
+    assert_eq!(left(&format!("{{{burn}}}")), (Ok(vec![]), U256::from(3)));
 }

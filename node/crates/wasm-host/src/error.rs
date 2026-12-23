@@ -1,6 +1,8 @@
 //! Errors that carry the ABCI codespace and code. Contracts see both in
 //! replies and query results, so they are part of consensus.
 
+use std::borrow::Cow;
+
 use nibiru_std::cw::SystemError;
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -12,21 +14,36 @@ pub enum Error {
     #[error("out of gas")]
     OutOfGas,
     /// An ordinary failure, which a sub-message reply can catch.
-    #[error("{message}")]
+    #[error("{}{message}", Contexts(contexts))]
     Abci {
         codespace: String,
         code: u32,
         message: String,
+        /// What the failure passed through, innermost first. Joined only when
+        /// shown, because every calling contract adds to them.
+        contexts: Vec<Cow<'static, str>>,
         /// Set when a contract may see the unredacted query error.
         system: Option<Box<SystemError>>,
     },
     /// Fails the whole transaction. `reply_on` never catches it.
     #[error("panic: {0}")]
     Panic(String),
-    /// The state store failed. The node must stop, because continuing could
-    /// give a different result from other nodes.
+    /// This node's state store or code files failed. It must stop, because
+    /// continuing could give a different result from other nodes. It passes
+    /// through every calling contract.
     #[error("store: {0}")]
     Store(String),
+}
+
+struct Contexts<'a>(&'a [Cow<'static, str>]);
+
+impl std::fmt::Display for Contexts<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0
+            .iter()
+            .rev()
+            .try_for_each(|context| write!(f, "{context}: "))
+    }
 }
 
 impl Error {
@@ -35,6 +52,7 @@ impl Error {
             codespace: codespace.into(),
             code,
             message: message.into(),
+            contexts: vec![],
             system: None,
         }
     }
@@ -50,9 +68,9 @@ impl Error {
     }
 
     /// Prefixes the message as `errorsmod.Wrap` does.
-    pub fn wrap(mut self, context: impl std::fmt::Display) -> Self {
-        if let Self::Abci { message, .. } = &mut self {
-            *message = format!("{context}: {message}");
+    pub fn wrap(mut self, context: impl Into<Cow<'static, str>>) -> Self {
+        if let Self::Abci { contexts, .. } = &mut self {
+            contexts.push(context.into());
         }
         self
     }
@@ -102,6 +120,8 @@ impl From<nibiru_node_fees::Error> for Error {
     }
 }
 
+/// Loses the code and the kind of most errors. Call [`crate::WasmHost`]
+/// directly for results that go into a block, not through `Module`.
 impl From<Error> for nibiru_node_types::Error {
     fn from(error: Error) -> Self {
         match error {
@@ -131,7 +151,7 @@ impl Code {
         Error::new(self.codespace, self.code, self.text)
     }
 
-    pub fn wrap(&self, context: impl std::fmt::Display) -> Error {
+    pub fn wrap(&self, context: impl Into<Cow<'static, str>>) -> Error {
         self.error().wrap(context)
     }
 }

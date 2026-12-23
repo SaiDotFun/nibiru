@@ -476,6 +476,24 @@ func chosen(r *recorder, alice, bob, carol, authority sdk.AccAddress) {
 	r.execute("stargate unknown type", ref, alice, reflectMsg(obj{"stargate": obj{"type_url": "/nope.Msg", "value": ""}}))
 	r.execute("custom message", ref, alice, reflectMsg(obj{"custom": obj{"debug": "x"}}))
 
+	// Protobuf that Go's generated code reads and stricter readers refuse. The
+	// Rust host is expected to differ until it reads messages by Go's rules.
+	overlong := func(n byte) string { // a tenth byte with bits above 64
+		return string([]byte{0x80 | n, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02})
+	}
+	stargate := func(name, value string) obj {
+		return obj{"stargate": obj{"type_url": "/cosmwasm.wasm.v1." + name, "value": []byte(value)}}
+	}
+	init := string(js(obj{"verifier": ref, "beneficiary": bob.String()}))
+	r.execute("expected difference: number over 64 bits", ref, alice, reflectMsg(stargate("MsgInstantiateContract",
+		field(1, ref)+"\x18"+overlong(byte(hackatom))+field(4, "label")+field(5, init))))
+	r.execute("expected difference: denom that is not UTF-8", ref, alice, reflectMsg(stargate("MsgExecuteContract",
+		field(1, ref)+field(2, hack)+field(3, "{}")+field(5, field(1, "\xff")+field(2, "1")))))
+	r.query("expected difference: number over 64 bits in a gRPC query", ref, chainQuery(obj{"stargate": obj{
+		"path": "/cosmos.bank.v1beta1.Query/AllBalances",
+		"data": []byte(field(1, alice.String()) + field(2, "\x18"+overlong(5))),
+	}}))
+
 	// Queries through the chain.
 	wasmQuery := func(name string, body obj) obj { return chainQuery(obj{"wasm": obj{name: body}}) }
 	r.query("chain smart", ref, wasmQuery("smart", obj{"contract_addr": hack, "msg": js(obj{"verifier": obj{}})}))

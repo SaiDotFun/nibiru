@@ -118,6 +118,7 @@ pub(crate) fn row_size(key: &[u8], value: &[u8]) -> (u64, u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gojson::Fresh;
 
     #[test]
     fn the_free_tier_spans_all_attributes_of_a_response() {
@@ -127,7 +128,7 @@ mod tests {
         };
         let event = Event {
             kind: "ev".into(),
-            attributes: vec![attribute(50)],
+            attributes: Fresh(vec![attribute(50)]),
         };
         assert_eq!(events(&[attribute(60)], &[]), 10);
         assert_eq!(events(&[attribute(60)], &[event]), 10 + 20 + 2 + 10 + 10);

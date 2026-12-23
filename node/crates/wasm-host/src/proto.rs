@@ -87,12 +87,13 @@ pub struct ContractCodeHistoryEntry {
     pub msg: Vec<u8>,
 }
 
-// Messages. An empty response encodes to no bytes and has no type here.
+// Messages. An empty response encodes to no bytes and has no type here. Text is
+// bytes, because Go accepts invalid UTF-8 here and refuses it in later checks.
 
 #[derive(Clone, PartialEq, Message)]
 pub struct MsgStoreCode {
-    #[prost(string, tag = "1")]
-    pub sender: String,
+    #[prost(bytes = "vec", tag = "1")]
+    pub sender: Vec<u8>,
     #[prost(bytes = "vec", tag = "2")]
     pub wasm_byte_code: Vec<u8>,
     #[prost(message, optional, tag = "5")]
@@ -109,14 +110,14 @@ pub struct MsgStoreCodeResponse {
 
 #[derive(Clone, PartialEq, Message)]
 pub struct MsgInstantiateContract {
-    #[prost(string, tag = "1")]
-    pub sender: String,
-    #[prost(string, tag = "2")]
-    pub admin: String,
+    #[prost(bytes = "vec", tag = "1")]
+    pub sender: Vec<u8>,
+    #[prost(bytes = "vec", tag = "2")]
+    pub admin: Vec<u8>,
     #[prost(uint64, tag = "3")]
     pub code_id: u64,
-    #[prost(string, tag = "4")]
-    pub label: String,
+    #[prost(bytes = "vec", tag = "4")]
+    pub label: Vec<u8>,
     #[prost(bytes = "vec", tag = "5")]
     pub msg: Vec<u8>,
     #[prost(message, repeated, tag = "6")]
@@ -133,14 +134,14 @@ pub struct MsgInstantiateContractResponse {
 
 #[derive(Clone, PartialEq, Message)]
 pub struct MsgInstantiateContract2 {
-    #[prost(string, tag = "1")]
-    pub sender: String,
-    #[prost(string, tag = "2")]
-    pub admin: String,
+    #[prost(bytes = "vec", tag = "1")]
+    pub sender: Vec<u8>,
+    #[prost(bytes = "vec", tag = "2")]
+    pub admin: Vec<u8>,
     #[prost(uint64, tag = "3")]
     pub code_id: u64,
-    #[prost(string, tag = "4")]
-    pub label: String,
+    #[prost(bytes = "vec", tag = "4")]
+    pub label: Vec<u8>,
     #[prost(bytes = "vec", tag = "5")]
     pub msg: Vec<u8>,
     #[prost(message, repeated, tag = "6")]
@@ -161,10 +162,10 @@ pub struct MsgInstantiateContract2Response {
 
 #[derive(Clone, PartialEq, Message)]
 pub struct MsgExecuteContract {
-    #[prost(string, tag = "1")]
-    pub sender: String,
-    #[prost(string, tag = "2")]
-    pub contract: String,
+    #[prost(bytes = "vec", tag = "1")]
+    pub sender: Vec<u8>,
+    #[prost(bytes = "vec", tag = "2")]
+    pub contract: Vec<u8>,
     #[prost(bytes = "vec", tag = "3")]
     pub msg: Vec<u8>,
     #[prost(message, repeated, tag = "5")]
@@ -179,10 +180,10 @@ pub struct MsgExecuteContractResponse {
 
 #[derive(Clone, PartialEq, Message)]
 pub struct MsgMigrateContract {
-    #[prost(string, tag = "1")]
-    pub sender: String,
-    #[prost(string, tag = "2")]
-    pub contract: String,
+    #[prost(bytes = "vec", tag = "1")]
+    pub sender: Vec<u8>,
+    #[prost(bytes = "vec", tag = "2")]
+    pub contract: Vec<u8>,
     #[prost(uint64, tag = "3")]
     pub code_id: u64,
     #[prost(bytes = "vec", tag = "4")]
@@ -197,26 +198,26 @@ pub struct MsgMigrateContractResponse {
 
 #[derive(Clone, PartialEq, Message)]
 pub struct MsgUpdateAdmin {
-    #[prost(string, tag = "1")]
-    pub sender: String,
-    #[prost(string, tag = "2")]
-    pub new_admin: String,
-    #[prost(string, tag = "3")]
-    pub contract: String,
+    #[prost(bytes = "vec", tag = "1")]
+    pub sender: Vec<u8>,
+    #[prost(bytes = "vec", tag = "2")]
+    pub new_admin: Vec<u8>,
+    #[prost(bytes = "vec", tag = "3")]
+    pub contract: Vec<u8>,
 }
 
 #[derive(Clone, PartialEq, Message)]
 pub struct MsgClearAdmin {
-    #[prost(string, tag = "1")]
-    pub sender: String,
-    #[prost(string, tag = "3")]
-    pub contract: String,
+    #[prost(bytes = "vec", tag = "1")]
+    pub sender: Vec<u8>,
+    #[prost(bytes = "vec", tag = "3")]
+    pub contract: Vec<u8>,
 }
 
 #[derive(Clone, PartialEq, Message)]
 pub struct MsgUpdateInstantiateConfig {
-    #[prost(string, tag = "1")]
-    pub sender: String,
+    #[prost(bytes = "vec", tag = "1")]
+    pub sender: Vec<u8>,
     #[prost(uint64, tag = "2")]
     pub code_id: u64,
     #[prost(message, optional, tag = "3")]
@@ -225,18 +226,18 @@ pub struct MsgUpdateInstantiateConfig {
 
 #[derive(Clone, PartialEq, Message)]
 pub struct MsgUpdateParams {
-    #[prost(string, tag = "1")]
-    pub authority: String,
+    #[prost(bytes = "vec", tag = "1")]
+    pub authority: Vec<u8>,
     #[prost(message, required, tag = "2")]
     pub params: Params,
 }
 
 #[derive(Clone, PartialEq, Message)]
 pub struct MsgSudoContract {
-    #[prost(string, tag = "1")]
-    pub authority: String,
-    #[prost(string, tag = "2")]
-    pub contract: String,
+    #[prost(bytes = "vec", tag = "1")]
+    pub authority: Vec<u8>,
+    #[prost(bytes = "vec", tag = "2")]
+    pub contract: Vec<u8>,
     #[prost(bytes = "vec", tag = "3")]
     pub msg: Vec<u8>,
 }
@@ -249,44 +250,45 @@ pub struct MsgSudoContractResponse {
 
 #[derive(Clone, PartialEq, Message)]
 pub struct MsgPinCodes {
-    #[prost(string, tag = "1")]
-    pub authority: String,
+    #[prost(bytes = "vec", tag = "1")]
+    pub authority: Vec<u8>,
     #[prost(uint64, repeated, tag = "2")]
     pub code_ids: Vec<u64>,
 }
 
 #[derive(Clone, PartialEq, Message)]
 pub struct MsgUnpinCodes {
-    #[prost(string, tag = "1")]
-    pub authority: String,
+    #[prost(bytes = "vec", tag = "1")]
+    pub authority: Vec<u8>,
     #[prost(uint64, repeated, tag = "2")]
     pub code_ids: Vec<u64>,
 }
 
 #[derive(Clone, PartialEq, Message)]
 pub struct MsgStoreAndInstantiateContract {
-    #[prost(string, tag = "1")]
-    pub authority: String,
+    #[prost(bytes = "vec", tag = "1")]
+    pub authority: Vec<u8>,
     #[prost(bytes = "vec", tag = "3")]
     pub wasm_byte_code: Vec<u8>,
     #[prost(message, optional, tag = "4")]
     pub instantiate_permission: Option<AccessConfig>,
     #[prost(bool, tag = "5")]
     pub unpin_code: bool,
-    #[prost(string, tag = "6")]
-    pub admin: String,
-    #[prost(string, tag = "7")]
-    pub label: String,
+    #[prost(bytes = "vec", tag = "6")]
+    pub admin: Vec<u8>,
+    #[prost(bytes = "vec", tag = "7")]
+    pub label: Vec<u8>,
     #[prost(bytes = "vec", tag = "8")]
     pub msg: Vec<u8>,
     #[prost(message, repeated, tag = "9")]
     pub funds: Vec<Coin>,
-    #[prost(string, tag = "10")]
-    pub source: String,
-    #[prost(string, tag = "11")]
-    pub builder: String,
-    #[prost(bytes = "vec", tag = "12")]
-    pub code_hash: Vec<u8>,
+    #[prost(bytes = "vec", tag = "10")]
+    pub source: Vec<u8>,
+    #[prost(bytes = "vec", tag = "11")]
+    pub builder: Vec<u8>,
+    /// Go tells an empty hash from an absent one.
+    #[prost(bytes = "vec", optional, tag = "12")]
+    pub code_hash: Option<Vec<u8>>,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -299,30 +301,30 @@ pub struct MsgStoreAndInstantiateContractResponse {
 
 #[derive(Clone, PartialEq, Message)]
 pub struct MsgAddCodeUploadParamsAddresses {
-    #[prost(string, tag = "1")]
-    pub authority: String,
+    #[prost(bytes = "vec", tag = "1")]
+    pub authority: Vec<u8>,
     #[prost(string, repeated, tag = "2")]
     pub addresses: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Message)]
 pub struct MsgRemoveCodeUploadParamsAddresses {
-    #[prost(string, tag = "1")]
-    pub authority: String,
+    #[prost(bytes = "vec", tag = "1")]
+    pub authority: Vec<u8>,
     #[prost(string, repeated, tag = "2")]
     pub addresses: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Message)]
 pub struct MsgStoreAndMigrateContract {
-    #[prost(string, tag = "1")]
-    pub authority: String,
+    #[prost(bytes = "vec", tag = "1")]
+    pub authority: Vec<u8>,
     #[prost(bytes = "vec", tag = "2")]
     pub wasm_byte_code: Vec<u8>,
     #[prost(message, optional, tag = "3")]
     pub instantiate_permission: Option<AccessConfig>,
-    #[prost(string, tag = "4")]
-    pub contract: String,
+    #[prost(bytes = "vec", tag = "4")]
+    pub contract: Vec<u8>,
     #[prost(bytes = "vec", tag = "5")]
     pub msg: Vec<u8>,
 }
@@ -339,12 +341,12 @@ pub struct MsgStoreAndMigrateContractResponse {
 
 #[derive(Clone, PartialEq, Message)]
 pub struct MsgUpdateContractLabel {
-    #[prost(string, tag = "1")]
-    pub sender: String,
-    #[prost(string, tag = "2")]
-    pub new_label: String,
-    #[prost(string, tag = "3")]
-    pub contract: String,
+    #[prost(bytes = "vec", tag = "1")]
+    pub sender: Vec<u8>,
+    #[prost(bytes = "vec", tag = "2")]
+    pub new_label: Vec<u8>,
+    #[prost(bytes = "vec", tag = "3")]
+    pub contract: Vec<u8>,
 }
 
 // Messages of `cosmos.distribution.v1beta1`, which nibiru-std does not export.
