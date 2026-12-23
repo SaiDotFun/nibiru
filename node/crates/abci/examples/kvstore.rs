@@ -253,7 +253,7 @@ impl Application for KvStore {
                 &self.store,
                 KEEP_SNAPSHOTS,
                 |_| Ok(()),
-            )?;
+            );
         }
         Ok(ResponseCommit::default())
     }

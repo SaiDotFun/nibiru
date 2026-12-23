@@ -40,8 +40,9 @@ impl SnapshotAdapter {
 
     /// Writes a snapshot of the store's last block on a thread of its own and
     /// then keeps only the newest `keep`. Skips it when an earlier one is still
-    /// being written. `extensions` adds what the state refers to but does not
-    /// hold, such as contract code.
+    /// being written. A failure is only logged, because the block is already
+    /// saved. `extensions` adds what the state refers to but does not hold,
+    /// such as contract code.
     pub fn create_in_background(
         self: &Arc<Self>,
         store: &Arc<FlatStore>,
@@ -49,16 +50,21 @@ impl SnapshotAdapter {
         extensions: impl FnOnce(&mut ItemWriter<ChunkWriter>) -> Result<()>
             + Send
             + 'static,
-    ) -> Result<()> {
-        let view = store.latest()?;
+    ) {
+        let view = match store.latest() {
+            Ok(view) => view,
+            Err(err) => return eprintln!("abci: no snapshot: {err}"),
+        };
         let (this, store) = (self.clone(), store.clone());
         let write = move || {
+            let height = view.height();
             let _creating = match this.creating.try_lock() {
                 Ok(guard) => guard,
                 Err(TryLockError::Poisoned(err)) => err.into_inner(),
-                Err(TryLockError::WouldBlock) => return,
+                Err(TryLockError::WouldBlock) => {
+                    return eprintln!("abci: snapshot of height {height} skipped: the last one is not done");
+                }
             };
-            let height = view.height();
             // A crash must not leave a snapshot of a block that the store lost.
             let written = store
                 .sync()
@@ -72,7 +78,6 @@ impl SnapshotAdapter {
         if let Err(err) = thread.spawn(write) {
             eprintln!("abci: no thread for a snapshot: {err}");
         }
-        Ok(())
     }
 
     pub fn list(&self) -> ResponseListSnapshots {

@@ -22,7 +22,7 @@ fn source(dir: &Path) -> (Arc<FlatStore>, Arc<SnapshotAdapter>, AbciSnapshot) {
             .collect();
         store.commit(height.into(), batch).unwrap();
     }
-    adapter.create_in_background(&store, 2, |_| Ok(())).unwrap();
+    adapter.create_in_background(&store, 2, |_| Ok(()));
     let start = Instant::now();
     while adapter.list().snapshots.is_empty() {
         assert!(start.elapsed() < Duration::from_secs(20), "no snapshot");
@@ -128,12 +128,10 @@ fn a_snapshot_waits_until_its_block_is_on_disk() {
     let (send, written) = mpsc::channel();
     let seen = store.clone();
     // The extensions come after the records and before the snapshot is listed.
-    adapter
-        .create_in_background(&store, 2, move |_| {
-            send.send(seen.synced_height()).unwrap();
-            Ok(())
-        })
-        .unwrap();
+    adapter.create_in_background(&store, 2, move |_| {
+        send.send(seen.synced_height()).unwrap();
+        Ok(())
+    });
     let early = written.recv_timeout(Duration::from_millis(300));
     assert_eq!(early, Err(mpsc::RecvTimeoutError::Timeout));
     assert!(adapter.list().snapshots.is_empty());
