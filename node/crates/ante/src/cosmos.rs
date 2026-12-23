@@ -100,6 +100,11 @@ pub fn check_cosmos_tx(
     let mut outer_gas = None;
     let result = run(ctx, bank, store, tx, &mut gas, &mut outer_gas).map_err(
         |e| match e {
+            // The count stops here when it overflows, and then Go panics.
+            Error::Node(nibiru_node_types::Error::OutOfGas {
+                used: u64::MAX,
+                ..
+            }) => sdk::panicked("gas overflow"),
             Error::Node(nibiru_node_types::Error::OutOfGas { used, limit }) => {
                 // Go reports the meter from before the simulation limit.
                 if let Some(outer) = outer_gas.take() {
