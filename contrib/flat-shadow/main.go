@@ -15,7 +15,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	sm "github.com/NibiruChain/nibiru/v2/bft/state"
 	"github.com/NibiruChain/nibiru/v2/bft/store"
-	"github.com/NibiruChain/nibiru/v2/bft/types"
+	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 
 	"github.com/NibiruChain/nibiru/v2/app"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
@@ -112,7 +112,7 @@ func run(c config) (err error) {
 		if side.App.LastBlockHeight() > 0 {
 			continue
 		}
-		genesis, err := types.GenesisDocFromFile(filepath.Join(c.blocks, "config", "genesis.json"))
+		genesis, err := cmttypes.GenesisDocFromFile(filepath.Join(c.blocks, "config", "genesis.json"))
 		if err != nil {
 			return err
 		}
