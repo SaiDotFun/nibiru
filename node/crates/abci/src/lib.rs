@@ -4,7 +4,7 @@
 mod app;
 mod server;
 
-pub use app::Application;
+pub use app::{fit_txs, Application};
 pub use nibiru_bft_proto::{abci, crypto, types, version};
 pub use server::Server;
 

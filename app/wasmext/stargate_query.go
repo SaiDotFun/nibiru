@@ -5,7 +5,6 @@ import (
 
 	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
 
-	devgas "github.com/NibiruChain/nibiru/v2/x/devgas/v1/types"
 	epochs "github.com/NibiruChain/nibiru/v2/x/epochs"
 	inflation "github.com/NibiruChain/nibiru/v2/x/mint"
 	"github.com/NibiruChain/nibiru/v2/x/sudo"
@@ -136,11 +135,5 @@ func WasmAcceptedStargateQueries() wasmkeeper.AcceptedStargateQueries {
 		"/eth.evm.v1.Query/EstimateGas":     new(evm.EstimateGasResponse),
 		"/eth.evm.v1.Query/BaseFee":         new(evm.QueryBaseFeeResponse),
 		"/eth.evm.v1.Query/FunTokenMapping": new(evm.QueryFunTokenMappingResponse),
-
-		// nibiru devgas
-		"/nibiru.devgas.v1.Query/FeeShares":             new(devgas.QueryFeeSharesResponse),
-		"/nibiru.devgas.v1.Query/FeeShare":              new(devgas.QueryFeeShareResponse),
-		"/nibiru.devgas.v1.Query/Params":                new(devgas.QueryParamsResponse),
-		"/nibiru.devgas.v1.Query/FeeSharesByWithdrawer": new(devgas.QueryFeeSharesByWithdrawerResponse),
 	}
 }

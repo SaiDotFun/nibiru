@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"maps"
 	"math/bits"
+	"slices"
 
 	gogotypes "github.com/cosmos/gogoproto/types"
 
@@ -68,7 +70,8 @@ func MapSlashing(store storetypes.KVStore, out Sink) (SlashingTotals, error) {
 	if err := emit(out, ItemKey("authority"), GovModuleAddr.String()); err != nil {
 		return SlashingTotals{}, err
 	}
-	for cons, n := range m.counters {
+	for _, cons := range slices.Sorted(maps.Keys(m.counters)) {
+		n := m.counters[cons]
 		if n != 0 {
 			return SlashingTotals{}, fmt.Errorf("slashing: %s counts %d misses, no slots set", sdk.ConsAddress(cons), n)
 		}
