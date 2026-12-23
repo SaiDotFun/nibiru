@@ -10,6 +10,11 @@ again until nothing is missing. The output is a vector file for the Rust test:
         --first 45870167 --out replay.json
     ANTE_VECTORS=replay.json cargo test -p nibiru-node-ante matches_the_go
 
+The state folder's items.json then holds each transaction with all records its
+ante handler reads, so this repeats the Go run without a network:
+
+    ./gen -mainnet items.json > replay.json
+
 The transactions come from crates/tx/testdata/mainnet.py, which also fetches
 and caches here, one request at a time. Then each result is compared with what
 the chain recorded. Other rules applied to blocks before the last upgrade, and
