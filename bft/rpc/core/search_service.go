@@ -16,6 +16,8 @@ import (
 	sm "github.com/NibiruChain/nibiru/v2/bft/state"
 	"github.com/NibiruChain/nibiru/v2/bft/state/eventsearch"
 	"github.com/NibiruChain/nibiru/v2/bft/state/indexer"
+	blockidxnull "github.com/NibiruChain/nibiru/v2/bft/state/indexer/block/null"
+	"github.com/NibiruChain/nibiru/v2/bft/state/txindex/null"
 )
 
 const (
@@ -89,8 +91,9 @@ type heightRange struct{ min, max int64 }
 // requireCoverage fails unless the service follows the same chain as the node and
 // has indexed every height from lowest to highest, without a hole up to its last
 // block. Otherwise a search would be wrong, and its result would not show it. A
-// service that lacks only the newest heights has until the deadline.
-func (env *Environment) requireCoverage(ctx context.Context, state sm.State, lowest, highest int64, deadline time.Time) error {
+// service that lacks only the newest heights has until the deadline. If highest
+// is zero, any last height will do. The result is that last height.
+func (env *Environment) requireCoverage(ctx context.Context, state sm.State, lowest, highest int64, deadline time.Time) (int64, error) {
 	for {
 		var indexed struct {
 			ChainID     string                    `json:"chain_id"`
@@ -98,10 +101,10 @@ func (env *Environment) requireCoverage(ctx context.Context, state sm.State, low
 			Coverage    []eventsearch.HeightRange `json:"coverage"`
 		}
 		if err := env.SearchService.call(ctx, "coverage", nil, &indexed); err != nil {
-			return err
+			return 0, err
 		}
 		if indexed.ChainID != state.ChainID {
-			return fmt.Errorf("the search service follows chain %q, not %q", indexed.ChainID, state.ChainID)
+			return 0, fmt.Errorf("the search service follows chain %q, not %q", indexed.ChainID, state.ChainID)
 		}
 		// Only the last range counts. A hole after an earlier one can hold a later
 		// inclusion of a transaction, however new the last block is.
@@ -113,12 +116,12 @@ func (env *Environment) requireCoverage(ctx context.Context, state sm.State, low
 		if behind && last.MaxHeight >= highest {
 			meta := env.BlockStore.LoadBlockMeta(last.MaxHeight)
 			if meta == nil || meta.BlockID.Hash.String() != indexed.HighestHash.String() {
-				return fmt.Errorf("the node does not have the search service's block at height %d", last.MaxHeight)
+				return 0, fmt.Errorf("the node does not have the search service's block at height %d", last.MaxHeight)
 			}
 			if last.MaxHeight < state.LastBlockHeight-maxSearchLag {
-				return fmt.Errorf("the search service is at height %d, too far behind %d", last.MaxHeight, state.LastBlockHeight)
+				return 0, fmt.Errorf("the search service is at height %d, too far behind %d", last.MaxHeight, state.LastBlockHeight)
 			}
-			return nil
+			return last.MaxHeight, nil
 		}
 		if !behind || !time.Now().Before(deadline) {
 			break
@@ -126,15 +129,19 @@ func (env *Environment) requireCoverage(ctx context.Context, state sm.State, low
 		select {
 		case <-time.After(searchCatchUpPoll):
 		case <-ctx.Done():
-			return ctx.Err()
+			return 0, ctx.Err()
 		}
 	}
-	return fmt.Errorf("the search service has not indexed all heights from %d to %d", lowest, highest)
+	if highest == 0 {
+		highest = state.LastBlockHeight
+	}
+	return 0, fmt.Errorf("the search service has not indexed all heights from %d to %d", lowest, highest)
 }
 
 // search asks the search service first, if there is one, and otherwise runs
 // local. The service must cover the heights of the search. params returns the
-// arguments for a search that ends at the node's height. The finish step
+// arguments for a search that ends at the given height, the last one that both
+// the node and the service have. The finish step
 // completes a result of the service, and its error also leads to local.
 //
 // A transaction included twice counts only at its last inclusion. If that one is
@@ -186,6 +193,20 @@ func search[T any](
 	return result, err
 }
 
+// lacksIndex tells whether the node has turned off the index for the method.
+func (env *Environment) lacksIndex(method string) bool {
+	switch method {
+	case "block_search":
+		_, off := env.BlockIndexer.(*blockidxnull.BlockerIndexer)
+		return off
+	case "event_search":
+		return env.EventIndex == nil
+	default:
+		_, off := env.TxIndexer.(*null.TxIndex)
+		return off
+	}
+}
+
 func askService[T any](
 	ctx context.Context,
 	env *Environment,
@@ -200,23 +221,30 @@ func askService[T any](
 	if err != nil {
 		return nil, err
 	}
-	highest := state.LastBlockHeight
-	var deadline time.Time
-	if heights.max > 0 && heights.max < highest {
-		highest = heights.max
-	} else {
-		deadline = env.SearchService.catchUpDeadline(highest)
-	}
 	// The node's index can hold heights below its lowest block, so only the search
 	// itself or the start of the chain limits the range.
-	lowest := min(max(heights.min, state.InitialHeight, 1), highest)
+	lowest, highest := max(heights.min, state.InitialHeight, 1), state.LastBlockHeight
+	var deadline time.Time
+	switch {
+	case heights.max > 0 && heights.max < highest:
+		highest = heights.max
+	case heights.max == 0 && env.lacksIndex(method):
+		// Nothing else can answer, so the search ends where the service does.
+		highest = 0
+	default:
+		deadline = env.SearchService.catchUpDeadline(highest)
+	}
+	if highest > 0 {
+		lowest = min(lowest, highest)
+	}
 	coverageCtx, cancelCoverage := context.WithTimeout(ctx, searchCoverageTimeout)
 	defer cancelCoverage()
-	if err := env.requireCoverage(coverageCtx, state, lowest, highest, deadline); err != nil {
+	indexed, err := env.requireCoverage(coverageCtx, state, lowest, highest, deadline)
+	if err != nil {
 		return nil, err
 	}
 	result := new(T)
-	if err := env.SearchService.call(ctx, method, params(state.LastBlockHeight), result); err != nil {
+	if err := env.SearchService.call(ctx, method, params(min(indexed, state.LastBlockHeight)), result); err != nil {
 		return nil, err
 	}
 	return result, finish(result)

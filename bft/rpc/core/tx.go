@@ -23,10 +23,13 @@ import (
 // transaction is in the mempool, invalidated, or was not sent in the first
 // place.
 // More: https://docs.cometbft.com/v0.38.x/rpc/#/Info/tx
-func (env *Environment) Tx(_ *rpctypes.Context, hash []byte, prove bool) (*ctypes.ResultTx, error) {
-	// if index is disabled, return error
-	if _, ok := env.TxIndexer.(*null.TxIndex); ok {
-		return nil, fmt.Errorf("transaction indexing is disabled")
+func (env *Environment) Tx(ctx *rpctypes.Context, hash []byte, prove bool) (*ctypes.ResultTx, error) {
+	// if index is disabled, ask the search service or return an error
+	if env.lacksIndex("tx") {
+		if env.SearchService == nil {
+			return nil, fmt.Errorf("transaction %w", errSearchDisabled)
+		}
+		return env.serviceTx(ctx.Context(), hash, prove)
 	}
 
 	r, err := env.TxIndexer.Get(hash)
@@ -35,7 +38,7 @@ func (env *Environment) Tx(_ *rpctypes.Context, hash []byte, prove bool) (*ctype
 	}
 
 	if r == nil {
-		return nil, fmt.Errorf("tx (%X) not found", hash)
+		return nil, notFound(hash)
 	}
 
 	var proof types.TxProof
@@ -55,6 +58,39 @@ func (env *Environment) Tx(_ *rpctypes.Context, hash []byte, prove bool) (*ctype
 		Proof:    proof,
 	}, nil
 }
+
+// serviceTx looks a transaction up in the search service. The node checks the
+// result and builds the proof.
+func (env *Environment) serviceTx(ctx context.Context, hash []byte, prove bool) (*ctypes.ResultTx, error) {
+	state, err := env.StateStore.Load()
+	if err != nil {
+		return nil, err
+	}
+	var indexed int64
+	params := func(height int64) map[string]any {
+		indexed = height
+		return map[string]any{"hash": hash, "prove": false}
+	}
+	result, err := askService(ctx, env, "tx", heightRange{}, params, func(r *ctypes.ResultTx) error {
+		if !bytes.Equal(types.Tx(r.Tx).Hash(), hash) {
+			return fmt.Errorf("the search service returned another transaction for %X", hash)
+		}
+		if r.Height > env.BlockStore.Height() {
+			return fmt.Errorf("the search service has the transaction at height %d, above the node", r.Height)
+		}
+		if !prove {
+			return nil
+		}
+		return env.addProofs(&ctypes.ResultTxSearch{Txs: []*ctypes.ResultTx{r}}, true)
+	})
+	// The transaction can be in a block that the service does not have yet.
+	if err != nil && err.Error() == notFound(hash).Error() && indexed < state.LastBlockHeight {
+		return nil, fmt.Errorf("tx (%X) is unknown, and heights %d to %d are not indexed yet", hash, indexed+1, state.LastBlockHeight)
+	}
+	return result, err
+}
+
+func notFound(hash []byte) error { return fmt.Errorf("tx (%X) not found", hash) }
 
 // TxSearch allows you to query for multiple transactions results. It returns a
 // list of transactions (maximum ?per_page entries) and the total count.

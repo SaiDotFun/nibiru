@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -79,7 +80,7 @@ func searchChain(t *testing.T, height int64, seed string) *Environment {
 
 func searchHandler(env *Environment) http.Handler {
 	routes := map[string]*rpc.RPCFunc{}
-	for _, name := range []string{"tx_search", "block_search", "event_search"} {
+	for _, name := range []string{"tx", "tx_search", "block_search", "event_search"} {
 		routes[name] = env.GetRoutes()[name]
 	}
 	type coverage struct {
@@ -228,8 +229,10 @@ func TestSearchFallsBackToNode(t *testing.T) {
 					postSearch(t, routed, request.method, request.params), request.params)
 			}
 			// Without its own indexes the node reports what is wrong with the service.
-			for _, method := range []string{"tx_search", "block_search"} {
-				reply := postSearch(t, withoutIndexes(plain, service), method, `{"query":"tx.height > 0"}`)
+			for method, params := range map[string]string{
+				"tx_search": `{"query":"tx.height <= 5"}`, "block_search": `{"query":"block.height <= 5"}`,
+			} {
+				reply := postSearch(t, withoutIndexes(plain, service), method, params)
 				require.Contains(t, reply, test.cause)
 			}
 		})
@@ -382,31 +385,97 @@ func TestSearchFallbackLimit(t *testing.T) {
 }
 
 func TestSearchWaitsForNewBlock(t *testing.T) {
-	plain := searchChain(t, 5, "main")
-	served := searchChain(t, 5, "main")
+	plain, served := searchChain(t, 5, "main"), searchChain(t, 5, "main")
 	service, _ := serveSearch(t, served)
 	events := eventsearch.New(dbm.NewMemDB())
-	for h := int64(1); h <= 4; h++ {
+	index := func(h int64) error {
 		response, err := plain.StateStore.LoadFinalizeBlockResponse(h)
-		require.NoError(t, err)
-		require.NoError(t, events.IndexBlock(h, plain.BlockStore.LoadBlock(h), response))
+		if err != nil {
+			return err
+		}
+		return events.IndexBlock(h, plain.BlockStore.LoadBlock(h), response)
 	}
-	served.EventIndex = events
-	routed := withoutIndexes(plain, service)
+	for h := int64(1); h <= 4; h++ {
+		require.NoError(t, index(h))
+	}
+	served.EventIndex = events // reports the coverage
+	routed := withService(plain, service)
+	routed.TxIndexer = unusedTxIndex{plain.TxIndexer, t}
 
 	// The service indexes the newest block while the search waits for it.
 	go func() {
 		time.Sleep(searchCatchUp / 5)
-		response, err := plain.StateStore.LoadFinalizeBlockResponse(5)
-		if err == nil {
-			err = events.IndexBlock(5, plain.BlockStore.LoadBlock(5), response)
-		}
-		if err != nil {
+		if err := index(5); err != nil {
 			t.Error(err)
 		}
 	}()
-	params := `{"filter":{"type":"message"}}`
-	require.Equal(t, postSearch(t, plain, "event_search", params), postSearch(t, routed, "event_search", params))
+	params := `{"query":"tx.height > 0"}`
+	require.Equal(t, postSearch(t, plain, "tx_search", params), postSearch(t, routed, "tx_search", params))
+}
+
+// Without its own indexes the node ends a search without an upper height where
+// the service ends. A height that the search names must still be indexed.
+func TestSearchWithoutIndexEndsAtService(t *testing.T) {
+	plain, shorter := searchChain(t, 5, "main"), searchChain(t, 4, "main")
+	service, _ := serveSearch(t, shorter)
+	routed := withoutIndexes(plain, service)
+	start := time.Now()
+	for _, request := range []struct{ method, params string }{
+		{"tx_search", `{"query":"tx.height > 0","order_by":"desc"}`},
+		{"tx_search", `{"query":"message.action = '<send>'","prove":true}`},
+		{"tx_search", `{"query":"tx.height > 4"}`},
+		{"tx_search", `{"filter":{"events":[{"type":"message","attributes":[{"key":"action","exists":true}]}]}}`},
+		{"block_search", `{"query":"epoch.number > 0"}`},
+		{"event_search", `{"filter":{"type":"epoch"}}`},
+	} {
+		require.Equal(t,
+			postSearch(t, shorter, request.method, request.params),
+			postSearch(t, routed, request.method, request.params), request.params)
+	}
+	require.Less(t, time.Since(start), searchCatchUp, "the node waited for the newest block")
+
+	for method, params := range map[string]string{
+		"tx_search": `{"query":"tx.height = 5"}`, "block_search": `{"query":"block.height >= 2 AND block.height <= 5"}`,
+		"event_search": `{"filter":{"max_height":"5"}}`,
+	} {
+		require.Contains(t, postSearch(t, routed, method, params), "has not indexed all heights")
+	}
+	far := withoutIndexes(searchChain(t, 5+maxSearchLag, "main"), service)
+	require.Contains(t, postSearch(t, far, "tx_search", `{"query":"tx.height > 0"}`), "too far behind")
+}
+
+func TestTxFromSearchService(t *testing.T) {
+	plain := searchChain(t, 5, "main")
+	service, server := serveSearch(t, plain)
+	behind, _ := serveSearch(t, searchChain(t, 4, "main"))
+	params := func(tx types.Tx, prove bool) string {
+		return fmt.Sprintf(`{"hash":%q,"prove":%t}`, base64.StdEncoding.EncodeToString(tx.Hash()), prove)
+	}
+	old, newest, unknown := types.Tx("main-3-1"), types.Tx("main-5-0"), types.Tx("unknown")
+
+	for _, request := range []string{params(old, false), params(old, true), params(newest, true), params(unknown, false)} {
+		require.Equal(t, postSearch(t, plain, "tx", request), postSearch(t, withoutIndexes(plain, service), "tx", request))
+	}
+	require.Contains(t, postSearch(t, plain, "tx", params(unknown, false)), "not found")
+
+	// A service that lacks a block finds what it has, and cannot rule out the rest.
+	routed := withoutIndexes(plain, behind)
+	require.Equal(t, postSearch(t, plain, "tx", params(old, true)), postSearch(t, routed, "tx", params(old, true)))
+	for _, tx := range []types.Tx{newest, unknown} {
+		reply := postSearch(t, routed, "tx", params(tx, false))
+		require.Contains(t, reply, "heights 5 to 5 are not indexed yet")
+		require.NotContains(t, reply, "not found")
+	}
+
+	// The service has more blocks than the node once it answers.
+	grown := withoutIndexes(plain, serveSplit(t, plain, searchChain(t, 8, "main")))
+	require.Contains(t, postSearch(t, grown, "tx", params(types.Tx("main-7-0"), false)), "above the node")
+
+	// The node's own index answers when it is on. With both off, it says so.
+	server.Close()
+	require.Equal(t, postSearch(t, plain, "tx", params(newest, true)), postSearch(t, withService(plain, service), "tx", params(newest, true)))
+	require.Contains(t, postSearch(t, withoutIndexes(plain, service), "tx", params(old, false)), "connection refused")
+	require.Contains(t, postSearch(t, withoutIndexes(plain, nil), "tx", params(old, false)), "transaction indexing is disabled")
 }
 
 // The node answers if the service does not index the newest block in time. Later
