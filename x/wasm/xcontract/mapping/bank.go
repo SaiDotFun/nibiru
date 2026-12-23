@@ -2,7 +2,9 @@ package mapping
 
 import (
 	"fmt"
+	"maps"
 	"math/big"
+	"slices"
 	"sort"
 
 	sdkmath "cosmossdk.io/math"
@@ -266,13 +268,15 @@ func (m *bankMapper) finish() (BankTotals, error) {
 		return BankTotals{}, fmt.Errorf("bank: no params")
 	}
 	coins := sdk.Coins{}
-	for denom, s := range m.supply {
+	for _, denom := range slices.Sorted(maps.Keys(m.supply)) {
+		s := m.supply[denom]
 		if sum, ok := m.sums[denom]; !ok || !sum.Equal(s) {
 			return BankTotals{}, fmt.Errorf("bank: %s balances sum to %v, supply is %s", denom, m.sums[denom], s)
 		}
 		coins = append(coins, sdk.NewCoin(denom, s))
 	}
-	for denom, sum := range m.sums {
+	for _, denom := range slices.Sorted(maps.Keys(m.sums)) {
+		sum := m.sums[denom]
 		if _, ok := m.supply[denom]; !ok {
 			return BankTotals{}, fmt.Errorf("bank: %s balances sum to %s, no supply", denom, sum)
 		}
@@ -286,15 +290,6 @@ func (m *bankMapper) finish() (BankTotals, error) {
 		return BankTotals{}, err
 	}
 	return BankTotals{Supply: coins.Sort(), NetWei: m.weiSum, Balances: m.balance}, nil
-}
-
-// bankBalance reads one balance from the x/bank store by point lookup.
-func bankBalance(store storetypes.KVStore, addr sdk.AccAddress, denom string) (sdkmath.Int, error) {
-	bz := store.Get(banktypes.CreatePrefixedAccountStoreKey(addr, []byte(denom)))
-	if bz == nil {
-		return sdkmath.ZeroInt(), nil
-	}
-	return balanceAmount(bz, denom)
 }
 
 // bankCoins reads all balances of one account by a bounded prefix scan.

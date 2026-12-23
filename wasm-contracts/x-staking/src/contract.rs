@@ -8,7 +8,7 @@ use prost::Message;
 use nibiru_std::cw::entry_point;
 
 use crate::ctx::Ctx;
-use crate::error::{ContractError, ContractResult};
+use crate::error::ContractResult;
 use crate::msg::{
     CompletionResponse, ConsensusStatus, ExecuteMsg, HostMsg,
     InstantiateMsg, QueryMsg, SudoMsg, TallyDelegations, TallyValidator,
@@ -150,7 +150,7 @@ pub fn execute(
                 ctx.storage,
                 &ConsAddr(consensus_address.into()),
             )?
-            .ok_or(ContractError::NoValidatorFound)?;
+            .ok_or_else(|| StdError::not_found("validator"))?;
             validator::unjail(&mut ctx, &mut found)?;
         }
     }
