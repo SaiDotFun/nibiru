@@ -1,4 +1,23 @@
 //! Encoding of blocks and transactions.
+//!
+//! A row is a version byte, 1, and these fields in order with nothing between
+//! them. Rows are not compressed one by one: neighboring rows repeat the same
+//! text, so the store should compress blocks of them.
+//!
+//! ```text
+//! head   = hash[32] parent_hash[32] height:uint time_unix_nanos:int
+//!          chain_id:string tx_count:uint events
+//! tx     = hash[32] index:uint code:uint gas_wanted:int gas_used:int
+//!          bytes:bytes data:bytes codespace:string log:string info:string
+//!          events
+//! events = count:uint { kind:string (attributes * 2 + all_indexed):uint
+//!          { key:string value:string [indexed:byte unless all_indexed] } }
+//! block  = head:bytes { tx:bytes }       each one a complete row
+//!
+//! uint   = LEB128        int = zigzag uint        bytes = length:uint data
+//! string = (length * 2):uint data, or (n * 2 + 1):uint for the nth string of
+//!          at most 128 bytes written out in this row, counting from 0
+//! ```
 
 use nibiru_search_types::{Attribute, BlockRecord, Event, TxRecord};
 
