@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [app, evm, rest]
+        group: [app, evm, x-n-to-z, rest]
     steps:
       - name: skip-tests
         if: needs.changes-nibiru-go.outputs.nibiru-go != 'true'

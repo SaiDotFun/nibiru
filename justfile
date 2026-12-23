@@ -278,7 +278,7 @@ release-image-publish release_tag version:
     contrib/scripts/publish-release-image.sh --release-tag '{{release_tag}}' --version '{{version}}' --push
 
 # List Go test packages. "live" is every package with a test that needs a running
-# localnet. "app", "evm" and "rest" split the others.
+# localnet. "app", "evm", "x-n-to-z" and "rest" split the others.
 [private]
 _go-test-pkgs group="all":
     #!/usr/bin/env bash
@@ -293,7 +293,8 @@ _go-test-pkgs group="all":
       live) grep -xF "$live" <<<"$pkgs" ;;
       app) grep -E "^$module/app(/|$)" <<<"$offline" ;;
       evm) grep -E "^$module/(evm|eth)(/|$)" <<<"$offline" ;;
-      rest) grep -vE "^$module/(app|evm|eth)(/|$)" <<<"$offline" ;;
+      x-n-to-z) grep -E "^$module/x/[n-z]" <<<"$offline" ;;
+      rest) grep -vE "^$module/((app|evm|eth)(/|$)|x/[n-z])" <<<"$offline" ;;
       *) echo "unknown package group: {{ group }}" >&2; exit 1 ;;
     esac
 
@@ -391,7 +392,7 @@ test-ibc:
     echo "RUN: go test ./lib/ibc-go/... # includes cache, skips localnet"
     go test ./lib/ibc-go/...
 
-# Run Go tests without cached test results and generate coverage.out. Groups: all, live, app, evm, rest
+# Run Go tests without cached test results and generate coverage.out. Groups: all, live, app, evm, x-n-to-z, rest
 test-cover group="all":
     #!/usr/bin/env bash
     set -euo pipefail
