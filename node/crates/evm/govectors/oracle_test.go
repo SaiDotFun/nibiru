@@ -183,6 +183,12 @@ func TestOracle(t *testing.T) {
 		`{"price_18":"1","token_index":65536}`, `{"price_18":"1","decimals":256}`, `{"price_18":"1","decimals":true}`,
 		`{"price_18":1}`, `{"price_18":["1"]}`, `{"price_18":{}}`, `{"symbol":1,"decimals":"x","price_18":"1"}`,
 		`{}`, `null`, `[]`, `"text"`, `5`, `true`, ``,
+		// Text that is not JSON, and half a surrogate pair in a value or a key.
+		` `, `{`, `{"price_18":"1"`, `{"price_18":"1",}`, `{"price_18" "1"}`, `{price_18:"1"}`, `{"price_18":"1"} {}`,
+		`{"price_18":"1","decimals":01}`, `{"price_18":"1","decimals":1.}`, `{"price_18":nul}`, `{"price_18":"\x"}`,
+		`{"price_18":"\u12"}`, "{\"price_18\":\"\n\"}", "{\"price_18\":\"1\"}\xff", `[1,2`, `{"price_18":"1"]`,
+		`{"price_18":"\ud800"}`, `{"price_18":"\udc00\ud800"}`, `{"price_18":"\ud83d\ude00"}`, `{"price_18":"\ud800\u0031"}`,
+		`{"\ud800":1,"price_18":"2"}`, `{"price_18":"\\ud800"}`,
 	}
 	for _, p := range []string{
 		"0", "-0", "+5", "-1", "", " 1", "1.5", "1e3", "0x10", "1_000", "abc", "007", "\\u0031", "\\u0000", "\xff", "\\\"", "é",
