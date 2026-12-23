@@ -138,7 +138,8 @@ var unknownYet = regexp.MustCompile(`is unknown, and heights (\d+) to \d+ are no
 
 // knownRestDifference accepts what knownDifference accepts for the RPC: a range
 // on a name with a slash, and a hash that the first node does not have either,
-// if only blocks above last could hold it.
+// if only blocks above last could hold it. The node says so in its own words, or
+// passes on the error of the service.
 func knownRestDifference(m *Mismatch, last int64) bool {
 	events := strings.Join(m.Request.Params["values"].(url.Values)["events"], " AND ")
 	if slashRange.MatchString(quotedText.ReplaceAllString(events, "''")) {
@@ -146,6 +147,9 @@ func knownRestDifference(m *Mismatch, last int64) bool {
 	}
 	reply, _ := m.B.(string)
 	heights := unknownYet.FindStringSubmatch(reply)
+	if heights == nil {
+		heights = unindexedHeights.FindStringSubmatch(reply)
+	}
 	if m.A != http.StatusNotFound || heights == nil {
 		return false
 	}
