@@ -8,7 +8,7 @@ members = [
   "wasm-contracts/*",
 ]
 # Wasmer and wasmvm keep independent Cargo workspaces and lockfiles.
-exclude = ["lib/wasmer", "lib/wasmvm/libwasmvm", "wasm-contracts/artifacts"]
+exclude = ["lib/wasmer", "lib/wasmvm/libwasmvm", "node", "wasm-contracts/artifacts"]
 resolver = "2"
 package.version = "1.0.0"
 package.homepage = "https://github.com/NibiruChain/nibiru"
