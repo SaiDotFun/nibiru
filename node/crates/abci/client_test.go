@@ -1,7 +1,7 @@
 // Package abci_test checks the Rust ABCI server with the Go client and the Go
 // consensus node. Build the example app first:
 //
-//	(cd node && cargo build --release -p nibiru-node-abci --example kvstore)
+//	(cd node && cargo build --release -p nibiru-node-abci --examples)
 //	NIBIRU_ABCI_KVSTORE=$PWD/node/target/release/examples/kvstore \
 //	  go test ./node/crates/abci/
 package abci_test
@@ -17,6 +17,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"os/exec"
@@ -45,7 +46,10 @@ import (
 	cmttime "github.com/NibiruChain/nibiru/v2/bft/types/time"
 )
 
-var update = flag.Bool("update", false, "rewrite testdata/messages.hex")
+var (
+	update = flag.Bool("update", false, "rewrite testdata/messages.hex")
+	seed   = flag.Uint64("seed", 1, "seed of the random messages")
+)
 
 // startApp runs the Rust kvstore on the state in dir until the test ends or
 // stop is called.
@@ -689,6 +693,122 @@ func TestMessageVectors(t *testing.T) {
 	want, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Equal(t, string(want), out.String(), "run with -update after a proto change")
+}
+
+// TestRandomMessages compares random messages with Go: the Rust types must
+// decode each one and encode it to the same bytes. Fields are often empty,
+// which the vectors above never are.
+func TestRandomMessages(t *testing.T) {
+	const count = 20_000
+	kvstore := os.Getenv("NIBIRU_ABCI_KVSTORE")
+	if kvstore == "" {
+		t.Skip("NIBIRU_ABCI_KVSTORE is not set")
+	}
+	t.Logf("%d messages from seed %d", count, *seed)
+	random := rand.New(rand.NewPCG(*seed, 0))
+	var lines []string
+	for i := 0; i < count; i++ {
+		var message interface{ Marshal() ([]byte, error) }
+		kind, wrappers := "request", (*abci.Request)(nil).XXX_OneofWrappers()
+		if i%2 == 0 {
+			message = &abci.Request{}
+		} else {
+			kind, wrappers = "response", (*abci.Response)(nil).XXX_OneofWrappers()
+			message = &abci.Response{}
+		}
+		value := reflect.New(reflect.TypeOf(wrappers[random.IntN(len(wrappers))]).Elem())
+		body := reflect.New(value.Elem().Field(0).Type().Elem())
+		fillRandom(t, body.Elem(), random)
+		value.Elem().Field(0).Set(body)
+		reflect.ValueOf(message).Elem().FieldByName("Value").Set(value)
+		bz, err := message.Marshal()
+		require.NoError(t, err)
+		lines = append(lines, kind+" "+hex.EncodeToString(bz))
+	}
+	cmd := exec.Command(filepath.Join(filepath.Dir(kvstore), "roundtrip"))
+	cmd.Stdin = strings.NewReader(strings.Join(lines, "\n"))
+	cmd.Stderr = os.Stderr
+	out, err := cmd.Output()
+	require.NoError(t, err)
+	got := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+	require.Len(t, got, count)
+	for i, line := range lines {
+		_, want, _ := strings.Cut(line, " ")
+		require.Equal(t, want, got[i], "message %d: %s", i, line)
+	}
+}
+
+// fillRandom sets each field below v to a random value, or often leaves it
+// empty.
+func fillRandom(t *testing.T, v reflect.Value, random *rand.Rand) {
+	if v.Kind() != reflect.Struct && random.IntN(3) == 0 {
+		return
+	}
+	if _, ok := v.Interface().(time.Time); ok {
+		// Go refuses to encode years outside 1 to 9999.
+		seconds := random.Int64N(253402300800+62135596800) - 62135596800
+		v.Set(reflect.ValueOf(time.Unix(seconds, random.Int64N(1e9)).UTC()))
+		return
+	}
+	randomBytes := func() []byte {
+		bz := make([]byte, random.IntN(200))
+		for i := range bz {
+			bz[i] = byte(random.Uint32())
+		}
+		return bz
+	}
+	// Small and extreme numbers have different encoded lengths.
+	number := random.Uint64() >> random.IntN(64)
+	switch v.Kind() {
+	case reflect.Pointer:
+		v.Set(reflect.New(v.Type().Elem()))
+		fillRandom(t, v.Elem(), random)
+	case reflect.Struct:
+		for i := 0; i < v.NumField(); i++ {
+			fillRandom(t, v.Field(i), random)
+		}
+	case reflect.Interface:
+		// The only nested oneof is the public key.
+		v.Set(reflect.ValueOf([]any{
+			&pc.PublicKey_Ed25519{Ed25519: randomBytes()},
+			&pc.PublicKey_Secp256K1{Secp256K1: randomBytes()},
+			&pc.PublicKey_Mldsa65{Mldsa65: randomBytes()},
+		}[random.IntN(3)]))
+	case reflect.Slice:
+		if v.Type().Elem().Kind() == reflect.Uint8 {
+			v.SetBytes(randomBytes())
+			return
+		}
+		v.Set(reflect.MakeSlice(v.Type(), random.IntN(4), 4))
+		for i := 0; i < v.Len(); i++ {
+			// A list holds no nil messages.
+			if element := v.Index(i); element.Kind() == reflect.Pointer {
+				element.Set(reflect.New(element.Type().Elem()))
+				fillRandom(t, element.Elem(), random)
+			} else {
+				fillRandom(t, element, random)
+			}
+		}
+	case reflect.String:
+		v.SetString(strings.ToValidUTF8(string(randomBytes()), "\u00e9\U0001f600"))
+	case reflect.Bool:
+		v.SetBool(true)
+	case reflect.Int32, reflect.Int64:
+		value := int64(number)
+		if random.IntN(2) == 0 {
+			value = -value
+		}
+		if v.Kind() == reflect.Int32 {
+			value = int64(int32(value))
+		}
+		v.SetInt(value)
+	case reflect.Uint32:
+		v.SetUint(uint64(uint32(number)))
+	case reflect.Uint64:
+		v.SetUint(number)
+	default:
+		t.Fatalf("no value for %s", v.Type())
+	}
 }
 
 // fill sets every field below v to a value that is not its default.
