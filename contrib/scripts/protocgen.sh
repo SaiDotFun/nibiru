@@ -32,7 +32,7 @@ cp bft/proto/tendermint/rpc/grpc/types.pb.go bft/rpc/grpc/
 # ---------------------------------------------------------------------------
 # 3. Cosmos SDK protos: lib/cosmos-sdk/proto
 # ---------------------------------------------------------------------------
-# Adapted from lib/cosmos-sdk/scripts/protocgen.sh. Upstream runs buf once per
+# Adapted from the Cosmos SDK scripts/protocgen.sh. Upstream runs buf once per
 # file under cosmos/ and amino/. Upstream also skipped the depinject module
 # config protos and the cosmossdk.io/api ones; neither exists here.
 # Keep one buf call per file, as upstream does. One call for the whole tree
