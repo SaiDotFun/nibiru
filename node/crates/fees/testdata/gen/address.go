@@ -64,7 +64,7 @@ func addressTexts(n int, seed int64) (out []addressText) {
 			text = strings.ToUpper(text)
 		case 1:
 			b := []byte(text)
-			b[r.Intn(len(b))] = pick(r, 'q', 'p', '1', 'b', 'Q', ' ', '~', 0x7f, 0)
+			b[r.Intn(len(b))] = pick(r, byte('q'), 'p', '1', 'b', 'Q', ' ', '~', 0x7f, 0)
 			text = string(b)
 		case 2:
 			i := r.Intn(len(text))
