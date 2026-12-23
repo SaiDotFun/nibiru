@@ -1362,39 +1362,6 @@ func TestCopyValueSemantics(t *testing.T) {
 	require.Equal([]byte("v2"), val)
 }
 
-func TestRollback(t *testing.T) {
-	require := require.New(t)
-
-	tree, err := getTestTree(0)
-	require.NoError(err)
-
-	tree.Set([]byte("k"), []byte("v"))
-	tree.SaveVersion()
-
-	tree.Set([]byte("r"), []byte("v"))
-	tree.Set([]byte("s"), []byte("v"))
-
-	tree.Rollback()
-
-	tree.Set([]byte("t"), []byte("v"))
-
-	tree.SaveVersion()
-
-	require.Equal(int64(2), tree.Size())
-
-	val, err := tree.Get([]byte("r"))
-	require.NoError(err)
-	require.Nil(val)
-
-	val, err = tree.Get([]byte("s"))
-	require.NoError(err)
-	require.Nil(val)
-
-	val, err = tree.Get([]byte("t"))
-	require.NoError(err)
-	require.Equal([]byte("v"), val)
-}
-
 func TestLazyLoadVersion(t *testing.T) {
 	tree, err := getTestTree(0)
 	require.NoError(t, err)
@@ -2004,63 +1971,4 @@ func Benchmark_GetByIndex(b *testing.B) {
 			itree.GetByIndex(int64(randIdx))
 		}
 	})
-}
-
-func TestNodeCacheStatisic(t *testing.T) {
-	const numKeyVals = 100000
-	testcases := map[string]struct {
-		cacheSize              int
-		expectFastCacheHitCnt  int
-		expectFastCacheMissCnt int
-		expectCacheHitCnt      int
-		expectCacheMissCnt     int
-	}{
-		"with_cache": {
-			cacheSize:              numKeyVals,
-			expectFastCacheHitCnt:  numKeyVals,
-			expectFastCacheMissCnt: 0,
-			expectCacheHitCnt:      1,
-			expectCacheMissCnt:     0,
-		},
-		"without_cache": {
-			cacheSize:              0,
-			expectFastCacheHitCnt:  100000, // this value is hardcoded in nodedb for fast cache.
-			expectFastCacheMissCnt: 0,
-			expectCacheHitCnt:      0,
-			expectCacheMissCnt:     1,
-		},
-	}
-
-	for name, tc := range testcases {
-		tc := tc
-		t.Run(name, func(sub *testing.T) {
-			stat := &Statistics{}
-			opts := &Options{Stat: stat}
-			db, err := db.NewDB("test", db.MemDBBackend, "")
-			require.NoError(t, err)
-			mt, err := NewMutableTreeWithOpts(db, tc.cacheSize, opts, false)
-			require.NoError(t, err)
-
-			for i := 0; i < numKeyVals; i++ {
-				key := []byte(strconv.Itoa(i))
-				_, err := mt.Set(key, iavlrand.RandBytes(10))
-				require.NoError(t, err)
-			}
-			_, ver, _ := mt.SaveVersion()
-			it, err := mt.GetImmutable(ver)
-			require.NoError(t, err)
-
-			for i := 0; i < numKeyVals; i++ {
-				key := []byte(strconv.Itoa(i))
-				val, err := it.Get(key)
-				require.NoError(t, err)
-				require.NotNil(t, val)
-				require.NotEmpty(t, val)
-			}
-			require.Equal(t, tc.expectFastCacheHitCnt, int(opts.Stat.GetFastCacheHitCnt()))
-			require.Equal(t, tc.expectFastCacheMissCnt, int(opts.Stat.GetFastCacheMissCnt()))
-			require.Equal(t, tc.expectCacheHitCnt, int(opts.Stat.GetCacheHitCnt()))
-			require.Equal(t, tc.expectCacheMissCnt, int(opts.Stat.GetCacheMissCnt()))
-		})
-	}
 }

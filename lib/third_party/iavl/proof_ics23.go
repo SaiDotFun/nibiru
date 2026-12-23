@@ -24,20 +24,6 @@ func (t *ImmutableTree) GetMembershipProof(key []byte) (*ics23.CommitmentProof, 
 	return proof, nil
 }
 
-// VerifyMembership returns true iff proof is an ExistenceProof for the given key.
-func (t *ImmutableTree) VerifyMembership(proof *ics23.CommitmentProof, key []byte) (bool, error) {
-	val, err := t.Get(key)
-	if err != nil {
-		return false, err
-	}
-	root, err := t.Hash()
-	if err != nil {
-		return false, err
-	}
-
-	return ics23.VerifyMembership(ics23.IavlSpec, root, proof, key, val), nil
-}
-
 /*
 GetNonMembershipProof will produce a CommitmentProof that the given key doesn't exist in the iavl tree.
 If the key exists in the tree, this will return an error.
@@ -89,16 +75,6 @@ func (t *ImmutableTree) GetNonMembershipProof(key []byte) (*ics23.CommitmentProo
 		},
 	}
 	return proof, nil
-}
-
-// VerifyNonMembership returns true iff proof is a NonExistenceProof for the given key.
-func (t *ImmutableTree) VerifyNonMembership(proof *ics23.CommitmentProof, key []byte) (bool, error) {
-	root, err := t.Hash()
-	if err != nil {
-		return false, err
-	}
-
-	return ics23.VerifyNonMembership(ics23.IavlSpec, root, proof, key), nil
 }
 
 // createExistenceProof will get the proof from the tree and convert the proof into a valid
@@ -177,41 +153,4 @@ func convertInnerOps(path PathToLeaf) []*ics23.InnerOp {
 func convertVarIntToBytes(orig int64, buf [binary.MaxVarintLen64]byte) []byte {
 	n := binary.PutVarint(buf[:], orig)
 	return buf[:n]
-}
-
-// GetProof gets the proof for the given key.
-func (t *ImmutableTree) GetProof(key []byte) (*ics23.CommitmentProof, error) {
-	if t.root == nil {
-		return nil, fmt.Errorf("cannot generate the proof with nil root")
-	}
-
-	exist, err := t.Has(key)
-	if err != nil {
-		return nil, err
-	}
-
-	if exist {
-		return t.GetMembershipProof(key)
-	}
-	return t.GetNonMembershipProof(key)
-}
-
-// VerifyProof checks if the proof is correct for the given key.
-func (t *ImmutableTree) VerifyProof(proof *ics23.CommitmentProof, key []byte) (bool, error) {
-	if proof.GetExist() != nil {
-		return t.VerifyMembership(proof, key)
-	}
-	return t.VerifyNonMembership(proof, key)
-}
-
-// GetVersionedProof gets the proof for the given key at the specified version.
-func (tree *MutableTree) GetVersionedProof(key []byte, version int64) (*ics23.CommitmentProof, error) {
-	if tree.VersionExists(version) {
-		t, err := tree.GetImmutable(version)
-		if err != nil {
-			return nil, err
-		}
-		return t.GetProof(key)
-	}
-	return nil, ErrVersionDoesNotExist
 }

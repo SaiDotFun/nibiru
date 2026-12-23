@@ -8,7 +8,6 @@ import (
 
 	db "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
-
 )
 
 func BenchmarkNodeKey(b *testing.B) {

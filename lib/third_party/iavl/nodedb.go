@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -123,11 +122,8 @@ func (ndb *nodeDB) unsafeGetNode(hash []byte) (*Node, error) {
 
 	// Check the cache.
 	if cachedNode := ndb.nodeCache.Get(hash); cachedNode != nil {
-		ndb.opts.Stat.IncCacheHitCnt()
 		return cachedNode.(*Node), nil
 	}
-
-	ndb.opts.Stat.IncCacheMissCnt()
 
 	// Doesn't exist, load.
 	buf, err := ndb.db.Get(ndb.nodeKey(hash))
@@ -163,11 +159,8 @@ func (ndb *nodeDB) GetFastNode(key []byte) (*fastnode.Node, error) {
 	}
 
 	if cachedFastNode := ndb.fastNodeCache.Get(key); cachedFastNode != nil {
-		ndb.opts.Stat.IncFastCacheHitCnt()
 		return cachedFastNode.(*fastnode.Node), nil
 	}
-
-	ndb.opts.Stat.IncFastCacheMissCnt()
 
 	// Doesn't exist, load.
 	buf, err := ndb.db.Get(ndb.fastNodeKey(key))
@@ -383,17 +376,10 @@ func (ndb *nodeDB) SaveBranch(node *Node) ([]byte, error) {
 
 // resetBatch reset the db batch, keep low memory used
 func (ndb *nodeDB) resetBatch() error {
-	var err error
-	if ndb.opts.Sync {
-		err = ndb.batch.WriteSync()
-	} else {
-		err = ndb.batch.Write()
-	}
-	if err != nil {
+	if err := ndb.batch.Write(); err != nil {
 		return err
 	}
-	err = ndb.batch.Close()
-	if err != nil {
+	if err := ndb.batch.Close(); err != nil {
 		return err
 	}
 
@@ -881,13 +867,7 @@ func (ndb *nodeDB) Commit() error {
 	ndb.mtx.Lock()
 	defer ndb.mtx.Unlock()
 
-	var err error
-	if ndb.opts.Sync {
-		err = ndb.batch.WriteSync()
-	} else {
-		err = ndb.batch.Write()
-	}
-	if err != nil {
+	if err := ndb.batch.Write(); err != nil {
 		return fmt.Errorf("failed to write batch, %w", err)
 	}
 
@@ -968,146 +948,10 @@ func (ndb *nodeDB) decrVersionReaders(version int64) {
 
 // Utility and test functions
 
-func (ndb *nodeDB) leafNodes() ([]*Node, error) {
-	leaves := []*Node{}
-
-	err := ndb.traverseNodes(func(hash []byte, node *Node) error {
-		if node.isLeaf() {
-			leaves = append(leaves, node)
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	return leaves, nil
-}
-
-func (ndb *nodeDB) nodes() ([]*Node, error) {
-	nodes := []*Node{}
-
-	err := ndb.traverseNodes(func(hash []byte, node *Node) error {
-		nodes = append(nodes, node)
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	return nodes, nil
-}
-
-func (ndb *nodeDB) orphans() ([][]byte, error) {
-	orphans := [][]byte{}
-
-	err := ndb.traverseOrphans(func(k, v []byte) error {
-		orphans = append(orphans, v)
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	return orphans, nil
-}
-
 // Not efficient.
 // NOTE: DB cannot implement Size() because
 // mutations are not always synchronous.
 //
-
-func (ndb *nodeDB) size() int {
-	size := 0
-	err := ndb.traverse(func(k, v []byte) error {
-		size++
-		return nil
-	})
-	if err != nil {
-		return -1
-	}
-	return size
-}
-
-func (ndb *nodeDB) traverseNodes(fn func(hash []byte, node *Node) error) error {
-	nodes := []*Node{}
-
-	err := ndb.traversePrefix(nodeKeyFormat.Key(), func(key, value []byte) error {
-		node, err := MakeNode(value)
-		if err != nil {
-			return err
-		}
-		nodeKeyFormat.Scan(key, &node.hash)
-		nodes = append(nodes, node)
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-
-	sort.Slice(nodes, func(i, j int) bool {
-		return bytes.Compare(nodes[i].key, nodes[j].key) < 0
-	})
-
-	for _, n := range nodes {
-		if err := fn(n.hash, n); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (ndb *nodeDB) String() (string, error) {
-	buf := bufPool.Get().(*bytes.Buffer)
-	defer bufPool.Put(buf)
-	buf.Reset()
-
-	index := 0
-
-	err := ndb.traversePrefix(rootKeyFormat.Key(), func(key, value []byte) error {
-		fmt.Fprintf(buf, "%s: %x\n", key, value)
-		return nil
-	})
-	if err != nil {
-		return "", err
-	}
-
-	buf.WriteByte('\n')
-
-	err = ndb.traverseOrphans(func(key, value []byte) error {
-		fmt.Fprintf(buf, "%s: %x\n", key, value)
-		return nil
-	})
-
-	if err != nil {
-		return "", err
-	}
-
-	buf.WriteByte('\n')
-
-	err = ndb.traverseNodes(func(hash []byte, node *Node) error {
-		switch {
-		case len(hash) == 0:
-			buf.WriteByte('\n')
-		case node == nil:
-			fmt.Fprintf(buf, "%s%40x: <nil>\n", nodeKeyFormat.Prefix(), hash)
-		case node.value == nil && node.subtreeHeight > 0:
-			fmt.Fprintf(buf, "%s%40x: %s   %-16s h=%d version=%d\n",
-				nodeKeyFormat.Prefix(), hash, node.key, "", node.subtreeHeight, node.version)
-		default:
-			fmt.Fprintf(buf, "%s%40x: %s = %-16s h=%d version=%d\n",
-				nodeKeyFormat.Prefix(), hash, node.key, node.value, node.subtreeHeight, node.version)
-		}
-		index++
-		return nil
-	})
-
-	if err != nil {
-		return "", err
-	}
-
-	return "-" + "\n" + buf.String() + "-", nil
-}
 
 var (
 	ErrNodeMissingHash      = fmt.Errorf("node does not have a hash")

@@ -40,7 +40,7 @@ func newImporter(tree *MutableTree, version int64) (*Importer, error) {
 	if tree.ndb.latestVersion > 0 {
 		return nil, fmt.Errorf("found database at version %d, must be 0", tree.ndb.latestVersion)
 	}
-	if !tree.IsEmpty() {
+	if tree.Size() != 0 {
 		return nil, errors.New("tree must be empty")
 	}
 

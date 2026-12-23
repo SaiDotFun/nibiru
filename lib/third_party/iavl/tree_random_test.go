@@ -72,9 +72,8 @@ func testRandomOperations(t *testing.T, randSeed int64) {
 	// loadTree loads the last persisted version of a tree with random pruning settings.
 	loadTree := func(levelDB db.DB) (tree *MutableTree, version int64, options *Options) { //nolint:unparam
 		var err error
-		options = &Options{
-			Sync: r.Float64() < syncChance,
-		}
+		options = &Options{}
+		_ = r.Float64() < syncChance // Keeps the RNG sequence of the upstream test.
 		// set the cache size regardless of whether caching is enabled. This ensures we always
 		// call the RNG the same number of times, such that changing settings does not affect
 		// the RNG sequence.
@@ -86,7 +85,7 @@ func testRandomOperations(t *testing.T, randSeed int64) {
 		require.NoError(t, err)
 		version, err = tree.Load()
 		require.NoError(t, err)
-		t.Logf("Loaded version %v (sync=%v cache=%v)", version, options.Sync, cacheSize)
+		t.Logf("Loaded version %v (cache=%v)", version, cacheSize)
 		return
 	}
 

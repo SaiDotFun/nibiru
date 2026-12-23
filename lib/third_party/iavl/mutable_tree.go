@@ -66,12 +66,6 @@ func NewMutableTreeWithOpts(db dbm.DB, cacheSize int, opts *Options, skipFastSto
 	}, nil
 }
 
-// IsEmpty returns whether or not the tree has any keys. Only trees that are
-// not empty can be saved.
-func (tree *MutableTree) IsEmpty() bool {
-	return tree.ImmutableTree.Size() == 0
-}
-
 // VersionExists returns whether or not a version exists.
 func (tree *MutableTree) VersionExists(version int64) bool {
 	tree.mtx.Lock()
@@ -114,11 +108,6 @@ func (tree *MutableTree) Hash() ([]byte, error) {
 // WorkingHash returns the hash of the current working tree.
 func (tree *MutableTree) WorkingHash() ([]byte, error) {
 	return tree.ImmutableTree.Hash()
-}
-
-// String returns a string representation of the tree.
-func (tree *MutableTree) String() (string, error) {
-	return tree.ndb.String()
 }
 
 // Set/Remove will orphan at most tree.Height nodes,
@@ -800,25 +789,6 @@ func (tree *MutableTree) GetImmutable(version int64) (*ImmutableTree, error) {
 		version:                version,
 		skipFastStorageUpgrade: tree.skipFastStorageUpgrade,
 	}, nil
-}
-
-// Rollback resets the working tree to the latest saved version, discarding
-// any unsaved modifications.
-func (tree *MutableTree) Rollback() {
-	if tree.version > 0 {
-		tree.ImmutableTree = tree.lastSaved.clone()
-	} else {
-		tree.ImmutableTree = &ImmutableTree{
-			ndb:                    tree.ndb,
-			version:                0,
-			skipFastStorageUpgrade: tree.skipFastStorageUpgrade,
-		}
-	}
-	tree.orphans = map[string]int64{}
-	if !tree.skipFastStorageUpgrade {
-		tree.unsavedFastNodeAdditions = map[string]*fastnode.Node{}
-		tree.unsavedFastNodeRemovals = map[string]interface{}{}
-	}
 }
 
 // GetVersioned gets the value at the specified key and version. The returned value must not be

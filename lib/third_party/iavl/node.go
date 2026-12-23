@@ -119,10 +119,8 @@ func (node *Node) String() string {
 	if len(node.hash) > 0 {
 		hashstr = fmt.Sprintf("%X", node.hash)
 	}
-	return fmt.Sprintf("Node{%s:%s@%d %X;%X}#%s",
-		ColoredBytes(node.key, Green, Blue),
-		ColoredBytes(node.value, Cyan, Blue),
-		node.version,
+	return fmt.Sprintf("Node{%X:%X@%d %X;%X}#%s",
+		node.key, node.value, node.version,
 		node.leftHash, node.rightHash,
 		hashstr)
 }

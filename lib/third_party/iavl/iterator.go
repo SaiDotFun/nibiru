@@ -254,8 +254,3 @@ func (iter *Iterator) Close() error {
 func (iter *Iterator) Error() error {
 	return iter.err
 }
-
-// IsFast returnts true if iterator uses fast strategy
-func (iter *Iterator) IsFast() bool {
-	return false
-}

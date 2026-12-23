@@ -40,26 +40,6 @@ type ProofInnerNode struct {
 	Right   []byte `json:"right"`
 }
 
-func (pin ProofInnerNode) String() string {
-	return pin.stringIndented("")
-}
-
-func (pin ProofInnerNode) stringIndented(indent string) string {
-	return fmt.Sprintf(`ProofInnerNode{
-%s  Height:  %v
-%s  Size:    %v
-%s  Version: %v
-%s  Left:    %X
-%s  Right:   %X
-%s}`,
-		indent, pin.Height,
-		indent, pin.Size,
-		indent, pin.Version,
-		indent, pin.Left,
-		indent, pin.Right,
-		indent)
-}
-
 func (pin ProofInnerNode) Hash(childHash []byte) ([]byte, error) {
 	hasher := sha256.New()
 
@@ -112,22 +92,6 @@ type ProofLeafNode struct {
 	Key       hexbytes.HexBytes `json:"key"`
 	ValueHash hexbytes.HexBytes `json:"value"`
 	Version   int64             `json:"version"`
-}
-
-func (pln ProofLeafNode) String() string {
-	return pln.stringIndented("")
-}
-
-func (pln ProofLeafNode) stringIndented(indent string) string {
-	return fmt.Sprintf(`ProofLeafNode{
-%s  Key:       %v
-%s  ValueHash: %X
-%s  Version:   %v
-%s}`,
-		indent, pln.Key,
-		indent, pln.ValueHash,
-		indent, pln.Version,
-		indent)
 }
 
 func (pln ProofLeafNode) Hash() ([]byte, error) {
