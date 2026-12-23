@@ -5,7 +5,7 @@ use std::fmt;
 
 use nibiru_std::cw::{StdError, StdResult, Uint256};
 use nibiru_std::cw_schema::cw_serde;
-use x_staking::decimal::LegacyDec as Dec;
+use nibiru_std::legacy_dec::LegacyDec as Dec;
 
 /// A bank coin. SDK amounts have 256 bits, which `cw::Coin` cannot hold.
 #[cw_serde]
