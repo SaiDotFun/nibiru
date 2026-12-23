@@ -139,16 +139,16 @@ func (c *wiringChain) votes() abci.CommitInfo {
 		if !found || !v.IsBonded() {
 			continue
 		}
-		flag := tmproto.BlockIDFlagCommit
+		idFlag := tmproto.BlockIDFlagCommit
 		if c.absent[val.valoper.String()] {
-			flag = tmproto.BlockIDFlagAbsent
+			idFlag = tmproto.BlockIDFlagAbsent
 		}
 		info.Votes = append(info.Votes, abci.VoteInfo{
 			Validator: abci.Validator{
 				Address: val.cons.PubKey().Address(),
 				Power:   v.ConsensusPower(sdk.DefaultPowerReduction),
 			},
-			BlockIdFlag: flag,
+			BlockIdFlag: idFlag,
 		})
 	}
 	return info
