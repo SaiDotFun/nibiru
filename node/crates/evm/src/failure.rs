@@ -7,18 +7,20 @@
 //! other one. `Step` keeps what geth would have looked at.
 
 use crate::journal::Sdb;
+use crate::step_cost::Prices;
+use nibiru_node_types::Result;
 use revm::bytecode::opcode::{self as op, OpCode};
 use revm::handler::EthFrame;
-use revm::interpreter::interpreter_types::Jumps;
+use revm::interpreter::interpreter_types::{Jumps, RuntimeFlag};
 use revm::interpreter::InstructionResult as R;
 use revm::primitives::{Address, U256};
 
 const OUT_OF_GAS: &str = "out of gas";
 const OVERFLOW: &str = "gas uint64 overflow";
-const MAX_INITCODE: u64 = 49_152;
-const COLD_SURCHARGE: u64 = 2_500;
+pub(crate) const MAX_INITCODE: u64 = 49_152;
+pub(crate) const COLD_SURCHARGE: u64 = 2_500;
 /// The most memory geth prices without overflowing.
-const MAX_MEMORY: u64 = 0x1F_FFFF_FFE0;
+pub(crate) const MAX_MEMORY: u64 = 0x1F_FFFF_FFE0;
 
 /// The outermost frame just before its current opcode.
 #[derive(Default)]
@@ -123,8 +125,18 @@ impl Step {
         None
     }
 
+    /// Bytes of memory before the step. Only for opcodes that touch memory.
+    pub fn memory(&self) -> u64 {
+        self.memory as u64
+    }
+
+    /// The operand at `i` from the top. Only for opcodes that touch memory.
+    pub fn arg(&self, i: usize) -> U256 {
+        self.args[i]
+    }
+
     /// The memory this step needs, or `None` if the size overflows.
-    fn memory_size(&self) -> Option<u64> {
+    pub fn memory_size(&self) -> Option<u64> {
         let a = &self.args;
         let end = |offset: U256, len: U256| -> Option<u64> {
             let len = u64::try_from(len).ok()?;
@@ -169,9 +181,34 @@ pub(crate) fn describe(result: R) -> &'static str {
     }
 }
 
+/// geth takes an opcode's gas before it refuses a write in a read-only frame,
+/// revm refuses first. This is geth's text if the gas does not suffice.
+pub(crate) fn unpaid_write(
+    frame: &EthFrame,
+    sdb: &Sdb<'_>,
+) -> Result<Option<String>> {
+    let i = &frame.interpreter;
+    if !i.runtime_flag.is_static() {
+        return Ok(None);
+    }
+    let writes = match i.bytecode.opcode() {
+        op::SSTORE
+        | op::LOG0..=op::LOG4
+        | op::CREATE
+        | op::CREATE2
+        | op::SELFDESTRUCT => true,
+        op::CALL => i.stack.peek(2).is_ok_and(|value| !value.is_zero()),
+        _ => false,
+    };
+    if !writes {
+        return Ok(None);
+    }
+    Ok(Prices::new().of(frame, sdb)?.failure)
+}
+
 /// Constant gas and operand count of the opcodes that touch memory.
 #[inline]
-fn memory_op(code: u8) -> Option<(u64, usize)> {
+pub(crate) fn memory_op(code: u8) -> Option<(u64, usize)> {
     Some(match code {
         op::KECCAK256 => (30, 2),
         op::CALLDATACOPY | op::CODECOPY | op::RETURNDATACOPY => (3, 3),
@@ -188,7 +225,7 @@ fn memory_op(code: u8) -> Option<(u64, usize)> {
 }
 
 /// Opcodes that revm knows from upgrades after Shanghai, and INVALID.
-fn is_later(code: u8) -> bool {
+pub(crate) fn is_later(code: u8) -> bool {
     matches!(code, 0x1e | 0x49..=0x4f | op::TLOAD | op::TSTORE | op::MCOPY | 0xa5..=0xef | 0xf6..=0xf9)
         || matches!(code, 0xfb | 0xfc | op::INVALID)
 }
@@ -226,7 +263,7 @@ fn undefined(code: u8) -> String {
     format!("invalid opcode: {name}")
 }
 
-fn is_call(code: u8) -> bool {
+pub(crate) fn is_call(code: u8) -> bool {
     matches!(
         code,
         op::CALL | op::CALLCODE | op::DELEGATECALL | op::STATICCALL

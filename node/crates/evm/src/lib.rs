@@ -13,6 +13,9 @@ pub mod layout;
 mod method;
 mod oracle;
 pub mod precompile;
+// Tracers also read the cost and the refund.
+#[allow(dead_code)]
+mod step_cost;
 mod text;
 mod wasm;
 
