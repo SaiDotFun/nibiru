@@ -16,8 +16,8 @@ use super::*;
 use crate::{
     state::{load_messages, Config},
     tally::{
-        current, step_by, StakingQuery, TallyDelegationsResponse,
-        TallyOutcome, TallyValidator, TallyValidatorsResponse,
+        current, step_by, StakingQuery, TallyDelegationsResponse, TallyOutcome,
+        TallyValidator, TallyValidatorsResponse,
     },
 };
 
@@ -82,9 +82,8 @@ fn setup(case: &Case) -> TestDeps {
                 })
             }
             StakingQuery::TallyDelegations { delegators } => {
-                let of = |addr: &Addr| {
-                    case.delegations.get(addr.as_str()).cloned()
-                };
+                let of =
+                    |addr: &Addr| case.delegations.get(addr.as_str()).cloned();
                 to_json_binary(&TallyDelegationsResponse {
                     delegations: delegators
                         .iter()
@@ -164,9 +163,7 @@ fn import_keeps_every_proposal() {
     finish(&mut deps).unwrap();
 
     let mut statuses = vec![];
-    for item in
-        PROPOSALS.range(&deps.storage, None, None, Order::Ascending)
-    {
+    for item in PROPOSALS.range(&deps.storage, None, None, Order::Ascending) {
         let (id, proposal) = item.unwrap();
         assert_eq!(proposal.title, "Title");
         let messages = load_messages(&deps.storage, id).unwrap();

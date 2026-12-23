@@ -18,7 +18,10 @@ fn rounds_ties_to_even() {
     assert_eq!(mul(tiny(1), half).unwrap(), tiny(0));
     assert_eq!(mul(tiny(3), half).unwrap(), tiny(2));
     assert_eq!(mul(tiny(5), half).unwrap(), tiny(2));
-    assert_eq!(quo(dec("2"), dec("3")).unwrap(), dec("0.666666666666666667"));
+    assert_eq!(
+        quo(dec("2"), dec("3")).unwrap(),
+        dec("0.666666666666666667")
+    );
     assert!(quo(half, Decimal256::zero()).is_err());
 }
 
@@ -27,12 +30,9 @@ fn answer(query: &WasmQuery, tokens: u128) -> StdResult<nibiru_std::cw::Binary> 
     let WasmQuery::Smart { msg, .. } = query else {
         panic!("unexpected query")
     };
-    let operator = bech32::encode(
-        "nibivaloper",
-        [9u8; 20].to_base32(),
-        Variant::Bech32,
-    )
-    .unwrap();
+    let operator =
+        bech32::encode("nibivaloper", [9u8; 20].to_base32(), Variant::Bech32)
+            .unwrap();
     match nibiru_std::cw::from_json(msg)? {
         StakingQuery::TallyValidators {} => {
             to_json_binary(&TallyValidatorsResponse {

@@ -271,7 +271,8 @@ impl Tally {
                 continue;
             }
             let vote = validator.vote.clone();
-            let undecided = validator.shares.checked_sub(validator.deductions)?;
+            let undecided =
+                validator.shares.checked_sub(validator.deductions)?;
             self.add(validator.power(undecided)?, &vote)?;
         }
 
@@ -329,7 +330,7 @@ pub(crate) fn account(bytes: &[u8]) -> StdResult<Addr> {
 }
 
 /// The SDK also accepts a leading plus sign.
-fn parse_dec(text: &str) -> StdResult<Decimal256> {
+pub(crate) fn parse_dec(text: &str) -> StdResult<Decimal256> {
     text.strip_prefix('+').unwrap_or(text).parse()
 }
 

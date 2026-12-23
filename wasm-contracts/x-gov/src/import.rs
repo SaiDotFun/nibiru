@@ -28,7 +28,7 @@ use crate::{
         save_messages, Vote, ACTIVE_QUEUE, CONFIG, DEPOSITS, INACTIVE_QUEUE,
         NEXT_PROPOSAL_ID, PARAMS, PROPOSALS, VOTES,
     },
-    tally::account,
+    tally::{account, parse_dec},
 };
 
 #[cw_serde]
@@ -101,7 +101,9 @@ impl Progress {
         };
         match prefix {
             0x00 => self.proposal(storage, be_u64(key)?, value),
-            0x01 => self.queue(storage, key, value, ProposalStatus::VotingPeriod),
+            0x01 => {
+                self.queue(storage, key, value, ProposalStatus::VotingPeriod)
+            }
             0x02 => {
                 self.queue(storage, key, value, ProposalStatus::DepositPeriod)
             }
@@ -341,11 +343,18 @@ fn expect_status(
 fn coins(coins: Vec<ProtoCoin>) -> StdResult<Vec<Coin>> {
     coins
         .into_iter()
-        .map(|coin| Ok(Coin::new(coin.amount.parse::<u128>().map_err(invalid)?, coin.denom)))
+        .map(|coin| {
+            Ok(Coin::new(
+                coin.amount.parse::<u128>().map_err(invalid)?,
+                coin.denom,
+            ))
+        })
         .collect()
 }
 
-fn vote_option(record: proto::WeightedVoteOption) -> StdResult<WeightedVoteOption> {
+fn vote_option(
+    record: proto::WeightedVoteOption,
+) -> StdResult<WeightedVoteOption> {
     let option = match record.option {
         1 => VoteOption::Yes,
         2 => VoteOption::Abstain,
@@ -353,6 +362,8 @@ fn vote_option(record: proto::WeightedVoteOption) -> StdResult<WeightedVoteOptio
         4 => VoteOption::NoWithVeto,
         _ => return Err(invalid("vote option")),
     };
+    // A bad weight must fail here, not when the vote is tallied.
+    parse_dec(&record.weight)?;
     Ok(WeightedVoteOption {
         option,
         weight: record.weight,
@@ -366,7 +377,8 @@ fn time(record: Option<prost_types::Timestamp>) -> StdResult<Option<Timestamp>> 
     else {
         return Ok(None);
     };
-    let nanos = i128::from(time.seconds) * 1_000_000_000 + i128::from(time.nanos);
+    let nanos =
+        i128::from(time.seconds) * 1_000_000_000 + i128::from(time.nanos);
     let nanos = u64::try_from(nanos).map_err(invalid)?;
     Ok(Some(Timestamp::from_nanos(nanos)))
 }
