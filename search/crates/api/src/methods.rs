@@ -342,6 +342,8 @@ impl<E: Engine> Api<E> {
     fn coverage(&self) -> std::result::Result<String, Failure> {
         #[derive(Serialize)]
         struct Coverage {
+            #[serde(flatten)]
+            highest: Option<Highest>,
             coverage: Vec<HeightRange>,
             first_height: String,
             latest_height: String,
@@ -349,15 +351,29 @@ impl<E: Engine> Api<E> {
             evm_coverage: Vec<HeightRange>,
             keys_read: String,
         }
+        /// The newest indexed block, so that a client can tell whether its node
+        /// follows the same chain. Absent while nothing is indexed.
+        #[derive(Serialize)]
+        struct Highest {
+            chain_id: String,
+            highest_height: String,
+            highest_hash: String,
+        }
         let covered = self.store.coverage()?;
         let first = self.first_height;
         let head = covered.last().map_or(0, |range| range.1);
+        let highest = self.store.block_head(head)?.map(|block| Highest {
+            chain_id: block.chain_id,
+            highest_height: head.to_string(),
+            highest_hash: hash(&block.hash),
+        });
         let latest = self.progress.latest.load(Ordering::Relaxed).max(head);
         let missing = nibiru_search_codec::gaps(&covered, first, latest);
         let ranges = |covered: &[(u64, u64)]| {
             covered.iter().map(|range| HeightRange(range.0, range.1)).collect()
         };
         Ok(encode(&Coverage {
+            highest,
             coverage: ranges(&covered),
             first_height: first.to_string(),
             latest_height: latest.to_string(),

@@ -23,6 +23,9 @@ JSON. Two more methods report on the service:
   behind.
 - `/coverage` returns the indexed height ranges, the number of missing heights
   and `keys_read`, a counter of index reads since the start.
+  `chain_id`, `highest_height` and `highest_hash` name the newest indexed block,
+  so a client can compare them with its node. They are absent while nothing is
+  indexed.
 
 `eth_getLogs`, `eth_getTransactionReceipt` and `eth_getBlockReceipts` are
 answered as JSON-RPC at `/`, like the node's Ethereum server on its own port.
