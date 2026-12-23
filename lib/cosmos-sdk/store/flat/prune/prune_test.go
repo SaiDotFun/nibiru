@@ -500,3 +500,50 @@ func TestCorruptRecordsStopPruning(t *testing.T) {
 	_, err = New(db, custom(2, 10), 0)
 	require.ErrorIs(t, err, flat.ErrCorrupt)
 }
+
+// TestCatchingUpKeepsResting prunes a long old backlog while few blocks commit,
+// as after a history backfill. Its rests must stay whole however many blocks
+// commit before it ends.
+func TestCatchingUpKeepsResting(t *testing.T) {
+	c := newChain(openDB(t, vfs.NewMem()), 1)
+	for range 500 {
+		c.commit(t)
+	}
+	tip := c.tip()
+	p := newPruner(t, c.db, custom(10, 1_000_000), 0)
+	p.fullSpeedLag = 20
+	require.NoError(t, p.Committed(tip))
+	pace := &pacer{p: p, seen: tip}
+	var batches, deleted, committed int64
+	shortest := time.Hour
+	_, err := p.prune(context.Background(), tip, func(heights int64, _ time.Duration) time.Duration {
+		deleted += heights
+		if batches++; batches%10 == 0 {
+			committed++
+			require.NoError(t, p.Committed(tip+committed))
+		}
+		shortest = min(shortest, pace.rest(heights, time.Second))
+		return 0
+	})
+	require.NoError(t, err)
+	require.Greater(t, committed, p.fullSpeedLag, "the pass was too short")
+	require.InDelta(t, tip-10, deleted, 5, "heights reported by the pass")
+	require.Greater(t, shortest, 3*time.Second)
+}
+
+// TestBacklogBoundInSimulatedTime deletes a height per millisecond of work while
+// blocks commit at half that rate, which is 2.5 times faster than a fully
+// resting pass can follow.
+func TestBacklogBoundInSimulatedTime(t *testing.T) {
+	const backlog, blockTime = 5_000, 2 * time.Millisecond
+	p := newPruner(t, openDB(t, vfs.NewMem()), custom(10, 1_000_000), 0)
+	pace := &pacer{p: p, seen: backlog}
+	var now time.Duration
+	for deleted := int64(1); deleted <= 200_000; deleted++ {
+		now += time.Millisecond
+		tip := backlog + int64(now/blockTime)
+		require.NoError(t, p.Committed(tip))
+		now += pace.rest(1, time.Millisecond)
+		require.LessOrEqual(t, tip-deleted, int64(backlog+defaultFullSpeedLag))
+	}
+}
