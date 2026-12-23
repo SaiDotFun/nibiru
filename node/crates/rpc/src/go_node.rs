@@ -24,6 +24,7 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 /// Fits a genesis chunk and the largest block, both in base64.
 const MAX_RESPONSE: u64 = 256 << 20;
 const POLL: Duration = Duration::from_millis(100);
+const EVIDENCE_REFUSED: &str = "failed to add evidence: ";
 /// Blocks that a slow subscriber may be behind.
 const BLOCK_BUFFER: usize = 64;
 
@@ -94,7 +95,7 @@ impl Client {
         struct GoError {
             message: String,
             #[serde(default)]
-            data: String,
+            data: Value,
         }
         let failed = |e: &dyn std::fmt::Display| {
             Error(format!("{method} on the Go node failed: {e}"))
@@ -117,9 +118,10 @@ impl Client {
         let reply: Reply =
             serde_json::from_slice(&body).map_err(|e| failed(&e))?;
         if let Some(e) = reply.error {
-            return Err(Error(match e.data.is_empty() {
-                true => e.message,
-                false => e.data,
+            return Err(Error(match e.data {
+                Value::Null => e.message,
+                Value::String(why) => why,
+                why => format!("{}: {why}", e.message),
             }));
         }
         // Go leaves out the result of a commit that it does not have.
@@ -159,14 +161,19 @@ impl Client {
         }))
     }
 
-    /// Sends the blocks from `next` on. The results are there once the state
-    /// is saved. After an error it tries again at the next poll.
+    /// Sends the blocks from `next` on, or skips them if nobody listens. The
+    /// results are there once the state is saved. After an error it tries again
+    /// at the next poll.
     fn follow(
         &self,
         next: &mut i64,
         to: &broadcast::Sender<Arc<CommittedBlock>>,
     ) {
         let Ok(heights) = self.heights() else { return };
+        if to.receiver_count() == 0 {
+            *next = heights.latest + 1;
+            return;
+        }
         *next = heights.base.max(*next);
         while *next <= heights.latest {
             let Ok(Some((id, block))) = self.block(*next) else {
@@ -175,7 +182,7 @@ impl Client {
             let Ok(Some(results)) = self.results(*next) else {
                 return;
             };
-            // Fails if nobody listens.
+            // Fails if the last listener just left.
             let _ = to.send(Arc::new(CommittedBlock {
                 block: Arc::new(block),
                 id,
@@ -223,7 +230,7 @@ impl ChainBackend for GoNode {
         });
         let found: Option<Blockchain> =
             known(self.client.call("blockchain", range))?;
-        Ok(found.and_then(|mut f| f.block_metas.pop()))
+        Ok(found.and_then(|mut f| f.block_metas.pop().flatten()))
     }
 
     fn block(&self, height: i64) -> Result<Option<(BlockId, Block)>> {
@@ -246,9 +253,11 @@ impl ChainBackend for GoNode {
     fn commit(&self, height: i64) -> Result<Option<FoundCommit>> {
         let found: Option<Option<CommitResult>> =
             known(self.client.call("commit", at(height)))?;
-        Ok(found.flatten().map(|f| FoundCommit {
-            commit: f.signed_header.commit,
-            canonical: f.canonical,
+        Ok(found.flatten().and_then(|f| {
+            Some(FoundCommit {
+                commit: f.signed_header.commit?,
+                canonical: f.canonical,
+            })
         }))
     }
 
@@ -415,9 +424,14 @@ impl ChainBackend for GoNode {
 
     fn broadcast_evidence(&self, evidence: Evidence) -> Result<Hash> {
         let params = json!({ "evidence": Go(evidence) });
-        let sent: BroadcastEvidence =
-            self.client.call("broadcast_evidence", params)?;
-        Ok(sent.hash)
+        let sent: Result<BroadcastEvidence> =
+            self.client.call("broadcast_evidence", params);
+        // The server that uses this backend adds the prefix itself.
+        let bare = |e: Error| match e.0.strip_prefix(EVIDENCE_REFUSED) {
+            Some(why) => Error(why.into()),
+            None => e,
+        };
+        sent.map(|s| s.hash).map_err(bare)
     }
 }
 
