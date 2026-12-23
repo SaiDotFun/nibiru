@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 
 use crate::state::{self, Account, NIBI, WEI_PER_UNIBI};
 
-type Records = Vec<(Vec<u8>, Vec<u8>)>;
+pub type Records = Vec<(Vec<u8>, Vec<u8>)>;
 
 /// Calls one entry point of both contracts and returns both results.
 macro_rules! both {
@@ -26,7 +26,7 @@ macro_rules! both {
     }};
 }
 
-type Deps = nibiru_std::cw::OwnedDeps<
+pub type Deps = nibiru_std::cw::OwnedDeps<
     nibiru_std::cw::MemoryStorage,
     nibiru_std::cw::testing::MockApi,
     nibiru_std::cw::testing::MockQuerier,
@@ -135,7 +135,7 @@ impl Bank {
     }
 }
 
-fn records(deps: &Deps) -> Records {
+pub fn records(deps: &Deps) -> Records {
     deps.storage.range(None, None, Order::Ascending).collect()
 }
 

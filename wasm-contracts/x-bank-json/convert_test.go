@@ -68,6 +68,43 @@ func TestConvertedStateEqualsNativeState(t *testing.T) {
 	}
 }
 
+// The Go keeper's records before and after x-bank's replay vectors, converted
+// for `matches_the_go_keeper` in src/vectors_test.rs. Rewrite with
+// UPDATE_TESTDATA=1.
+func TestConvertedKeeperVectors(t *testing.T) {
+	bz, err := os.ReadFile("../x-bank/testdata/vectors.json")
+	require.NoError(t, err)
+	var vectors struct{ Initial, Final map[string]string }
+	require.NoError(t, json.Unmarshal(bz, &vectors))
+	convertAll := func(old map[string]string) map[string]string {
+		converted := map[string]string{}
+		sink := Records(func(key, value []byte) error {
+			converted[hex.EncodeToString(key)] = hex.EncodeToString(value)
+			return nil
+		})
+		for key, value := range old {
+			rawKey, err := hex.DecodeString(key)
+			require.NoError(t, err)
+			rawValue, err := hex.DecodeString(value)
+			require.NoError(t, err)
+			require.NoError(t, sink(rawKey, rawValue))
+		}
+		require.Len(t, converted, len(old))
+		return converted
+	}
+	got, err := json.MarshalIndent(map[string]any{
+		"initial": convertAll(vectors.Initial), "final": convertAll(vectors.Final),
+	}, "", " ")
+	require.NoError(t, err)
+	const path = "testdata/keeper.json"
+	if os.Getenv("UPDATE_TESTDATA") != "" {
+		require.NoError(t, os.WriteFile(path, got, 0o644))
+	}
+	want, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, string(want), string(got))
+}
+
 func TestConvertRejects(t *testing.T) {
 	addr := bytes.Repeat([]byte{7}, 20)
 	balance := append(banktypes.CreateAccountBalancesPrefix(addr), "unibi"...)

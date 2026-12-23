@@ -17,8 +17,8 @@ use std::time::Instant;
 
 use cosmwasm_vm::testing::{mock_env, mock_info, MockApi, MockQuerier};
 use cosmwasm_vm::{
-    call_instantiate_raw, call_query_raw, call_sudo_raw, Backend, BackendResult,
-    GasInfo, Instance, InstanceOptions, Size, Storage,
+    call_instantiate_raw, call_query_raw, call_sudo_raw, Backend,
+    BackendResult, GasInfo, Instance, InstanceOptions, Size, Storage,
 };
 use nibiru_std::cw::{Order, Record};
 use serde_json::{json, Value};
