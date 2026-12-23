@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/ethclient"
 	gethrpc "github.com/ethereum/go-ethereum/rpc"
+	"github.com/gofrs/flock"
 	"github.com/spf13/cobra"
 
 	"github.com/NibiruChain/nibiru/v2/bft/abci/types"
@@ -32,6 +34,8 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/app"
 	"github.com/NibiruChain/nibiru/v2/app/appconst"
+	cryptocodec "github.com/NibiruChain/nibiru/v2/eth/crypto/codec"
+	"github.com/NibiruChain/nibiru/v2/evm/evmtest"
 	"github.com/NibiruChain/nibiru/v2/evm/jsonrpc"
 	"github.com/NibiruChain/nibiru/v2/x/nutil"
 )
@@ -45,6 +49,8 @@ const (
 	LocalnetEVMURI = "http://127.0.0.1:8545"
 	TxFeeDefault   = "1000" + appconst.DENOM_UNIBI
 	TxGasDefault   = "5000000"
+
+	localnetPollInterval = 10 * time.Millisecond
 )
 
 type CLI struct {
@@ -58,6 +64,11 @@ type CLI struct {
 
 	EvmRpcClient *ethclient.Client
 	EvmRpc       EvmRpcAPI
+
+	// Account holds the key of a CLI from [CLI.NewAccounts]. It is zero when
+	// the shared validator signs.
+	Account evmtest.EthPrivKeyAcc
+	signer  *signer
 
 	tmWSClient *rpcclient.WSClient
 	closeState *cliCloseState
@@ -223,6 +234,8 @@ func buildEvmRpcAPI(apis []gethrpc.API) (EvmRpcAPI, error) {
 
 func newClientCtx() (client.Context, error) {
 	encCfg := app.MakeEncodingConfig()
+	// The keyring of an account and its delivered transactions hold eth keys.
+	cryptocodec.RegisterInterfaces(encCfg.InterfaceRegistry)
 
 	nodeHome := os.Getenv("NIBIRU_LOCALNET_HOME")
 	if nodeHome == "" {
@@ -300,24 +313,73 @@ func (c CLI) QueryTx(txHash string) (*sdk.TxResponse, error) {
 	return &queryResp, nil
 }
 
+// LockValidator serializes transactions signed by the shared localnet validator
+// across Go test processes. Hold the lock from account lookup through delivery.
+func (c CLI) LockValidator() (*flock.Flock, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	lock := flock.New(filepath.Join(c.ClientCtx.HomeDir, ".localnet-validator.lock"))
+	if _, err := lock.TryLockContext(ctx, 25*time.Millisecond); err != nil {
+		return nil, fmt.Errorf("lock localnet validator: %w", err)
+	}
+	return lock, nil
+}
+
+func (c CLI) broadcastTx(cmd *cobra.Command, txArgs []string, renderedCmd string) (*sdk.TxResponse, error) {
+	resetCmdContexts(cmd)
+	out, err := clitestutil.ExecTestCLICmd(c.ClientCtx, cmd, txArgs)
+	// Other signers' transactions change what each simulation measures, and
+	// "--gas auto" gives up when the gas keeps rising. It has sent nothing yet.
+	for retry := 0; retry < 2 && err != nil && strings.Contains(err.Error(), "gas estimate did not stabilize"); retry++ {
+		resetCmdContexts(cmd)
+		out, err = clitestutil.ExecTestCLICmd(c.ClientCtx, cmd, txArgs)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to execute tx %s: %w: %s", renderedCmd, err, out.String())
+	}
+
+	txResp := new(sdk.TxResponse)
+	if err := c.ClientCtx.Codec.UnmarshalJSON(out.Bytes(), txResp); err != nil {
+		return nil, fmt.Errorf("failed to decode tx response for %s: %w: %s", renderedCmd, err, out.String())
+	}
+
+	return txResp, nil
+}
+
 func (c CLI) ExecTxCmd(
 	cmd *cobra.Command,
 	args []string,
 	opts ...TxOption,
-) (*sdk.TxResponse, error) {
+) (response *sdk.TxResponse, err error) {
+	if c.signer != nil {
+		hash, err := c.Broadcast(cmd, args, opts...)
+		if err != nil {
+			return nil, err
+		}
+		results, err := c.WaitForTxs(hash)
+		if err != nil {
+			return nil, fmt.Errorf("tx failed for %s: %w", c.RenderTxCmd(cmd, args, opts...), err)
+		}
+		return results[0], nil
+	}
+
+	lock, err := c.LockValidator()
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if unlockErr := lock.Unlock(); unlockErr != nil {
+			err = errors.Join(err, unlockErr)
+		}
+	}()
+
 	renderedCmd := c.RenderTxCmd(cmd, args, opts...)
 	txArgs := c.txArgs(args, opts...)
 
 	for attempt := 0; attempt < 3; attempt++ {
-		resetCmdContexts(cmd)
-		out, err := clitestutil.ExecTestCLICmd(c.ClientCtx, cmd, txArgs)
+		txResp, err := c.broadcastTx(cmd, txArgs, renderedCmd)
 		if err != nil {
-			return nil, fmt.Errorf("failed to execute tx %s: %w: %s", renderedCmd, err, out.String())
-		}
-
-		txResp := new(sdk.TxResponse)
-		if err := c.ClientCtx.Codec.UnmarshalJSON(out.Bytes(), txResp); err != nil {
-			return nil, fmt.Errorf("failed to decode tx response for %s: %w: %s", renderedCmd, err, out.String())
+			return nil, err
 		}
 
 		failureCode := txResp.Code
@@ -427,7 +489,12 @@ func (c CLI) txArgs(args []string, opts ...TxOption) []string {
 		fmt.Sprintf("--%s=true", flags.FlagSkipConfirmation),
 		fmt.Sprintf("--%s=%s", flags.FlagBroadcastMode, flags.BroadcastSync),
 		fmt.Sprintf("--%s=%s", flags.FlagChainID, ChainID),
-		fmt.Sprintf("--%s=%s", flags.FlagKeyringBackend, keyring.BackendTest),
+	)
+	if c.signer == nil {
+		// Naming a backend would replace the in-memory keyring of an account.
+		txArgs = append(txArgs, fmt.Sprintf("--%s=%s", flags.FlagKeyringBackend, keyring.BackendTest))
+	}
+	txArgs = append(txArgs,
 		fmt.Sprintf("--%s=%s", flags.FlagNode, c.NodeURI),
 		fmt.Sprintf("--%s=%s", cmtcli.OutputFlag, "json"),
 	)
@@ -483,20 +550,35 @@ func quoteShellArg(arg string) string {
 }
 
 func (c CLI) WaitForTx(txHash string) (*sdk.TxResponse, error) {
-	var lastErr error
-	for attempt := 0; attempt < 3; attempt++ {
-		txResp, err := c.QueryTx(txHash)
-		if err == nil {
-			return txResp, nil
+	return WaitForTxResult(txHash, func() (*sdk.TxResponse, error) { return c.QueryTx(txHash) })
+}
+
+// WaitForTxResult polls the index directly. A new block does not imply
+// that its transactions are queryable yet. A failed delivery is still a
+// result and the caller must check its code or receipt status.
+func WaitForTxResult[T any](hash string, query func() (*T, error)) (*T, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return waitForTxResult(ctx, hash, query)
+}
+
+func waitForTxResult[T any](ctx context.Context, hash string, query func() (*T, error)) (*T, error) {
+	ticker := time.NewTicker(localnetPollInterval)
+	defer ticker.Stop()
+	for {
+		result, err := query()
+		if err == nil && result != nil {
+			return result, nil
 		}
-		lastErr = err
-		if attempt < 2 {
-			if waitErr := c.WaitForNextBlock(); waitErr != nil {
-				return nil, fmt.Errorf("failed waiting for tx %s block inclusion: %w", txHash, waitErr)
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			if err != nil {
+				return nil, fmt.Errorf("waiting for tx %s: %w (last query: %w)", hash, ctx.Err(), err)
 			}
+			return nil, fmt.Errorf("waiting for tx %s: %w", hash, ctx.Err())
 		}
 	}
-	return nil, fmt.Errorf("failed to query tx %s after waiting two blocks: %w", txHash, lastErr)
 }
 
 func (c CLI) LatestHeight() (int64, error) {
@@ -529,7 +611,7 @@ func (c CLI) WaitForHeightWithTimeout(h int64, timeout time.Duration) (int64, er
 		}
 	}
 
-	ticker := time.NewTicker(time.Second)
+	ticker := time.NewTicker(localnetPollInterval)
 	defer ticker.Stop()
 
 	timer := time.NewTimer(timeout)
