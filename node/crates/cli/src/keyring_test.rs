@@ -1,0 +1,73 @@
+use serde_json::Value;
+
+use super::*;
+use crate::io::Io;
+
+/// Runs `test` with these lines as the user's input.
+fn with_io<T>(input: &str, test: impl FnOnce(&mut Io) -> T) -> T {
+    let (mut out, mut err) = (vec![], vec![]);
+    test(&mut Io { input: &mut input.as_bytes(), out: &mut out, err: &mut err, terminal: false })
+}
+
+#[test]
+fn reads_and_converts_records_of_old_versions() {
+    let vectors: Value =
+        serde_json::from_str(include_str!("../testdata/vectors.json")).expect("vectors");
+    for case in vectors["records"].as_array().expect("a list") {
+        let kind = case["kind"].as_str().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut keyring = Keyring::open("test", dir.path()).unwrap();
+        let old = hex::decode(case["bytes"].as_str().unwrap()).unwrap();
+        with_io("", |io| {
+            keyring.set(&info_entry("old"), old.clone(), io).unwrap();
+            let record = keyring.key("old", io).unwrap();
+            assert_eq!(hex::encode(address(&record).unwrap()), case["address"], "{kind}");
+            let item = match record.item.as_ref().unwrap() {
+                record::Item::Local(_) => "local",
+                record::Item::Ledger(_) => "ledger",
+                record::Item::Multi(_) => "multi",
+                record::Item::Offline(_) => "offline",
+            };
+            assert_eq!(item, kind);
+            if let Some(private) = case["private"].as_str() {
+                assert_eq!(hex::encode(private_key(&record).unwrap().bytes()), private);
+            }
+            // The file now has the current form, with the same content.
+            let new = keyring.get(&info_entry("old"), io).unwrap().unwrap();
+            assert_ne!(new, old);
+            assert_eq!(current_record(&new), Some(record));
+        });
+    }
+}
+
+#[test]
+fn a_wrong_password_reads_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = PrivateKey::new(&[7; 32], false).unwrap();
+    let mut keyring = Keyring::open("file", dir.path()).unwrap();
+    with_io("right-password\nright-password\n", |io| {
+        keyring.save_private("k", &key, io).unwrap();
+    });
+    let mut keyring = Keyring::open("file", dir.path()).unwrap();
+    assert!(with_io("wrong-password\n", |io| keyring.key("k", io)).is_err());
+    let mut keyring = Keyring::open("file", dir.path()).unwrap();
+    let record = with_io("right-password\n", |io| keyring.key("k", io)).unwrap();
+    assert_eq!(private_key(&record).unwrap().bytes(), key.bytes());
+}
+
+#[test]
+fn an_exported_key_needs_its_passphrase() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut keyring = Keyring::open("test", dir.path()).unwrap();
+    with_io("", |io| {
+        let key = PrivateKey::new(&[7; 32], false).unwrap();
+        keyring.save_private("k", &key, io).unwrap();
+        let armor = keyring.export("k", "passphrase", io).unwrap();
+        assert!(keyring.import("l", &armor, "passphrase", io).is_err(), "the key exists");
+        keyring.delete("k", io).unwrap();
+        assert!(keyring.import("l", &armor, "other-one", io).is_err());
+        keyring.import("l", &armor, "passphrase", io).unwrap();
+        let record = keyring.key("l", io).unwrap();
+        assert_eq!(private_key(&record).unwrap().bytes(), key.bytes());
+    });
+}

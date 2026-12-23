@@ -15,7 +15,7 @@ use crate::coin::parse_coin;
 use crate::context::{print_json, to_json};
 use crate::io::Io;
 use crate::output::{go_json, go_json_indent, object};
-use crate::proto_json::{any_from_json, eth_address};
+use crate::proto_json::{any, eth_address};
 use crate::pubkey::parse_address;
 use crate::query::QueryFlags;
 use crate::tx::{TxContext, TxFlags};
@@ -161,10 +161,9 @@ pub fn run_tx(command: EvmTx, home: &Path, io: &mut Io) -> Result<()> {
             (context, "MsgRegisterWasm20Alias", vec![("wasm_addr", go_json(&contract))])
         }
     };
-    let url = go_json(&format!("/eth.evm.v1.{name}"));
-    let mut message = vec![("@type", url), ("sender", go_json(&context.sender()))];
+    let mut message = vec![("sender", go_json(&context.sender()))];
     message.extend(fields);
-    context.run(vec![any_from_json(&object(&message))?], io)
+    context.run(vec![any(&format!("eth.evm.v1.{name}"), &message)?], io)
 }
 
 #[derive(Default, Serialize)]

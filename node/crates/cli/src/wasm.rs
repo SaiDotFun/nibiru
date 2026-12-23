@@ -9,6 +9,9 @@ use anyhow::{anyhow, bail, ensure, Context as _, Result};
 use base64::prelude::{Engine, BASE64_STANDARD};
 use clap::{Args, Subcommand};
 use nibiru_node_fees::bech32_address;
+use nibiru_std::proto::cosmos::authz::v1beta1::{Grant as AuthzGrant, MsgGrant};
+use prost::Message;
+use prost_types::{Any, Timestamp};
 use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 
@@ -16,7 +19,7 @@ use crate::bank::coins_json;
 use crate::coin::parse_coins;
 use crate::io::Io;
 use crate::output::{go_json, object};
-use crate::proto_json::any_from_json;
+use crate::proto_json::any;
 use crate::pubkey::parse_address;
 use crate::query::{QueryFlags, WasmPageFlags};
 use crate::tx::{TxContext, TxFlags};
@@ -148,10 +151,10 @@ pub enum Grant {
 #[derive(Args)]
 pub struct GrantLimits {
     /// Allowed msg keys
-    #[arg(long, value_delimiter = ',')]
+    #[arg(long)]
     allow_msg_keys: Vec<String>,
     /// Allowed raw msgs
-    #[arg(long, value_delimiter = ',')]
+    #[arg(long)]
     allow_raw_msgs: Vec<String>,
     /// Allow all messages
     #[arg(long)]
@@ -179,7 +182,7 @@ pub struct AccessFlags {
     #[arg(long, default_value = "")]
     instantiate_nobody: String,
     /// Any of the addresses can instantiate a contract from the code, optional
-    #[arg(long, value_delimiter = ',')]
+    #[arg(long)]
     instantiate_anyof_addresses: Vec<String>,
 }
 
@@ -338,6 +341,47 @@ pub enum ContractState {
     },
 }
 
+/// Go reads each list flag as a line of CSV, so an item with a quote or comma,
+/// such as JSON, is quoted: `"{""a"":1}"`.
+fn comma_separated(flags: &[String]) -> Result<Vec<String>> {
+    let mut items = vec![];
+    for flag in flags.iter().filter(|f| !f.is_empty()) {
+        let mut rest = Some(flag.as_str());
+        while let Some(text) = rest {
+            let Some(mut quoted) = text.strip_prefix('"') else {
+                let (item, tail) = match text.split_once(',') {
+                    Some((item, tail)) => (item, Some(tail)),
+                    None => (text, None),
+                };
+                ensure!(!item.contains('"'), "bare \" in non-quoted-field");
+                items.push(item.into());
+                rest = tail;
+                continue;
+            };
+            let mut item = String::new();
+            loop {
+                let (part, tail) = quoted.split_once('"').context("missing \" in quoted-field")?;
+                item.push_str(part);
+                match tail.strip_prefix('"') {
+                    Some(tail) => {
+                        item.push('"');
+                        quoted = tail;
+                    }
+                    None => {
+                        rest = match tail {
+                            "" => None,
+                            tail => Some(tail.strip_prefix(',').context("extraneous \" in field")?),
+                        };
+                        break;
+                    }
+                }
+            }
+            items.push(item);
+        }
+    }
+    Ok(items)
+}
+
 fn is_json(text: &str) -> bool {
     serde_json::from_str::<&RawValue>(text).is_ok()
 }
@@ -398,8 +442,9 @@ fn permission(name: &str) -> String {
 impl AccessFlags {
     /// `null` without any of the flags.
     fn json(&self) -> Result<String> {
-        if !self.instantiate_anyof_addresses.is_empty() {
-            return only_these(&self.instantiate_anyof_addresses);
+        let addresses = comma_separated(&self.instantiate_anyof_addresses)?;
+        if !addresses.is_empty() {
+            return only_these(&addresses);
         }
         let is_set = |text: &str, who: &str| match text {
             "" | "0" | "f" | "F" | "false" | "FALSE" | "False" => Ok(false),
@@ -428,9 +473,8 @@ fn compressed(code: Vec<u8>) -> Result<Vec<u8>> {
 }
 
 fn send(context: &mut TxContext, name: &str, fields: &[(&str, String)], io: &mut Io) -> Result<()> {
-    let url = go_json(&format!("/cosmwasm.wasm.v1.{name}"));
-    let message = [&[("@type", url), ("sender", go_json(&context.sender()))], fields].concat();
-    context.run(vec![any_from_json(&object(&message))?], io)
+    let message = [&[("sender", go_json(&context.sender()))], fields].concat();
+    context.run(vec![any(&format!("cosmwasm.wasm.v1.{name}"), &message)?], io)
 }
 
 /// The fields that both ways to instantiate share.
@@ -445,7 +489,7 @@ fn instantiation(
     ensure!(!flags.label.is_empty(), "label is required on all contracts");
     ensure!(
         !flags.admin.is_empty() || flags.no_admin,
-        "you must set an admin or explicitly pass --no-admin to make it immutable (wasmd issue \
+        "you must set an admin or explicitly pass --no-admin to make it immutible (wasmd issue \
          #719)"
     );
     ensure!(
@@ -562,57 +606,81 @@ pub fn run_tx(command: WasmTx, home: &Path, io: &mut Io) -> Result<()> {
                 other => bail!("{other} authorization type not supported"),
             };
             ensure!(limits.expiration != 0, "expiration must be set");
-            let contract = bech32_address(&parse_address(&contract)?);
-            let grant = object(&[
-                ("contract", go_json(&contract)),
-                ("limit", limits.limit()?),
-                ("filter", limits.filter()?),
-            ]);
-            grant_to(context, &grantee, kind, &[grant], limits.expiration, io)
+            let grant = ContractGrant {
+                contract: bech32_address(&parse_address(&contract)?),
+                limit: Some(limits.limit()?),
+                filter: Some(limits.filter()?),
+            };
+            let grants = ContractAuthorization { grants: vec![grant] };
+            let authorization = Any {
+                type_url: format!("/cosmwasm.wasm.v1.{kind}"),
+                value: grants.encode_to_vec(),
+            };
+            grant_to(context, &grantee, authorization, limits.expiration, io)
         }
         WasmTx::Grant(Grant::StoreCode { grantee, grants, expiration, tx }) => {
             let context = TxContext::new(*tx, home, io)?;
             let grants = grants.iter().map(|g| code_grant(g)).collect::<Result<Vec<_>>>()?;
-            grant_to(context, &grantee, "StoreCodeAuthorization", &grants, expiration, io)
+            let grants = [("grants", format!("[{}]", grants.join(",")))];
+            let authorization = any("cosmwasm.wasm.v1.StoreCodeAuthorization", &grants)?;
+            grant_to(context, &grantee, authorization, expiration, io)
         }
     }
 }
 
+#[derive(Clone, PartialEq, Message)]
+struct ContractAuthorization {
+    #[prost(message, repeated, tag = "1")]
+    grants: Vec<ContractGrant>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct ContractGrant {
+    #[prost(string, tag = "1")]
+    contract: String,
+    #[prost(message, optional, tag = "2")]
+    limit: Option<Any>,
+    #[prost(message, optional, tag = "3")]
+    filter: Option<Any>,
+}
+
 impl GrantLimits {
-    fn limit(&self) -> Result<String> {
-        let kind = |name: &str| ("@type", go_json(&format!("/cosmwasm.wasm.v1.{name}")));
+    fn limit(&self) -> Result<Any> {
         let calls = go_json(&self.max_calls.to_string());
         let funds = || Ok::<_, anyhow::Error>(coins_json(&parse_coins(&self.max_funds)?));
-        Ok(match (!self.max_funds.is_empty(), self.max_calls != 0, self.no_token_transfer) {
-            (true, true, false) => object(&[
-                kind("CombinedLimit"),
-                ("calls_remaining", calls),
-                ("amounts", funds().context("max funds")?),
-            ]),
-            (true, false, false) => {
-                object(&[kind("MaxFundsLimit"), ("amounts", funds().context("max funds")?)])
-            }
-            (false, true, true) => object(&[kind("MaxCallsLimit"), ("remaining", calls)]),
-            _ => bail!("invalid limit setup"),
-        })
+        let (name, fields) =
+            match (!self.max_funds.is_empty(), self.max_calls != 0, self.no_token_transfer) {
+                (true, true, false) => (
+                    "CombinedLimit",
+                    vec![("calls_remaining", calls), ("amounts", funds().context("max funds")?)],
+                ),
+                (true, false, false) => {
+                    ("MaxFundsLimit", vec![("amounts", funds().context("max funds")?)])
+                }
+                (false, true, true) => ("MaxCallsLimit", vec![("remaining", calls)]),
+                _ => bail!("invalid limit setup"),
+            };
+        any(&format!("cosmwasm.wasm.v1.{name}"), &fields)
     }
 
-    fn filter(&self) -> Result<String> {
-        let kind = |name: &str| ("@type", go_json(&format!("/cosmwasm.wasm.v1.{name}")));
-        let (keys, messages) = (&self.allow_msg_keys, &self.allow_raw_msgs);
-        Ok(match (self.allow_all_messages, !keys.is_empty(), !messages.is_empty()) {
-            (true, false, false) => object(&[kind("AllowAllMessagesFilter")]),
-            (false, true, false) => {
-                object(&[kind("AcceptedMessageKeysFilter"), ("keys", go_json(keys))])
-            }
-            (false, false, true) => {
-                messages.iter().try_for_each(|m| check_message(m))?;
-                let messages = format!("[{}]", messages.join(","));
-                object(&[kind("AcceptedMessagesFilter"), ("messages", messages)])
-            }
-            (false, false, false) => bail!("invalid filter setup"),
-            _ => bail!("cannot set more than one filter within one grant"),
-        })
+    fn filter(&self) -> Result<Any> {
+        let keys = comma_separated(&self.allow_msg_keys)?;
+        let messages = comma_separated(&self.allow_raw_msgs)?;
+        let (name, fields) =
+            match (self.allow_all_messages, !keys.is_empty(), !messages.is_empty()) {
+                (true, false, false) => ("AllowAllMessagesFilter", vec![]),
+                (false, true, false) => {
+                    ("AcceptedMessageKeysFilter", vec![("keys", go_json(&keys))])
+                }
+                (false, false, true) => {
+                    messages.iter().try_for_each(|m| check_message(m))?;
+                    let messages = format!("[{}]", messages.join(","));
+                    ("AcceptedMessagesFilter", vec![("messages", messages)])
+                }
+                (false, false, false) => bail!("invalid filter setup"),
+                _ => bail!("cannot set more than one filter within one grant"),
+            };
+        any(&format!("cosmwasm.wasm.v1.{name}"), &fields)
     }
 }
 
@@ -633,8 +701,7 @@ fn code_grant(text: &str) -> Result<String> {
 fn grant_to(
     mut context: TxContext,
     grantee: &str,
-    kind: &str,
-    grants: &[String],
+    authorization: Any,
     expiration: i64,
     io: &mut Io,
 ) -> Result<()> {
@@ -643,22 +710,14 @@ fn grant_to(
         grantee != context.from,
         "cannot be self-grant: grantee and granter should be different"
     );
-    let authorization = object(&[
-        ("@type", go_json(&format!("/cosmwasm.wasm.v1.{kind}"))),
-        ("grants", format!("[{}]", grants.join(","))),
-    ]);
-    let expiration = match expiration {
-        0 => "null".into(),
-        seconds => go_json(&prost_types::Timestamp { seconds, nanos: 0 }.to_string()),
+    let expiration = (expiration != 0).then_some(Timestamp { seconds: expiration, nanos: 0 });
+    let message = MsgGrant {
+        granter: context.sender(),
+        grantee: bech32_address(&grantee),
+        grant: Some(AuthzGrant { authorization: Some(authorization), expiration }),
     };
-    let grant = object(&[("authorization", authorization), ("expiration", expiration)]);
-    let message = object(&[
-        ("@type", go_json("/cosmos.authz.v1beta1.MsgGrant")),
-        ("granter", go_json(&context.sender())),
-        ("grantee", go_json(&bech32_address(&grantee))),
-        ("grant", grant),
-    ]);
-    context.run(vec![any_from_json(&message)?], io)
+    let type_url = "/cosmos.authz.v1beta1.MsgGrant".into();
+    context.run(vec![Any { type_url, value: message.encode_to_vec() }], io)
 }
 
 /// The address of a contract made with `instantiate2`.

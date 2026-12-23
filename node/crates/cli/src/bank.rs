@@ -10,7 +10,7 @@ use nibiru_node_tx::U256;
 use crate::coin::parse_coins;
 use crate::io::Io;
 use crate::output::{go_json, object};
-use crate::proto_json::any_from_json;
+use crate::proto_json::any;
 use crate::pubkey::parse_address;
 use crate::query::{PageFlags, QueryFlags};
 use crate::tx::{TxContext, TxFlags};
@@ -112,13 +112,12 @@ pub fn run_tx(command: BankTx, home: &Path, io: &mut Io) -> Result<()> {
             let to = bech32_address(&parse_address(&to)?);
             let coins = parse_coins(&amount)?;
             ensure!(!coins.is_empty() && positive(&coins), ": invalid coins");
-            let message = object(&[
-                ("@type", go_json("/cosmos.bank.v1beta1.MsgSend")),
+            let fields = [
                 ("from_address", go_json(&context.sender())),
                 ("to_address", go_json(&to)),
                 ("amount", coins_json(&coins)),
-            ]);
-            context.run(vec![any_from_json(&message)?], io)
+            ];
+            context.run(vec![any("cosmos.bank.v1beta1.MsgSend", &fields)?], io)
         }
         BankTx::MultiSend { from, to_and_amount, split, mut tx } => {
             tx.from = from;
@@ -144,12 +143,11 @@ pub fn run_tx(command: BankTx, home: &Path, io: &mut Io) -> Result<()> {
                 .iter()
                 .map(|to| Ok(part(&bech32_address(&parse_address(to)?), &each)))
                 .collect::<Result<Vec<_>>>()?;
-            let message = object(&[
-                ("@type", go_json("/cosmos.bank.v1beta1.MsgMultiSend")),
+            let fields = [
                 ("inputs", format!("[{}]", part(&context.sender(), &total))),
                 ("outputs", format!("[{}]", outputs.join(","))),
-            ]);
-            context.run(vec![any_from_json(&message)?], io)
+            ];
+            context.run(vec![any("cosmos.bank.v1beta1.MsgMultiSend", &fields)?], io)
         }
     }
 }

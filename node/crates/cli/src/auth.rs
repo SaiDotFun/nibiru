@@ -209,7 +209,14 @@ pub fn run(command: AuthTx, home: &Path, io: &mut Io) -> Result<()> {
 }
 
 fn require_from(flags: Box<TxFlags>) -> Result<Box<TxFlags>> {
-    ensure!(!flags.from.is_empty(), "required flag(s) \"from\" not set");
+    let missing = [
+        ("account-number", flags.offline && flags.account_number.is_none()),
+        ("from", flags.from.is_empty()),
+        ("sequence", flags.offline && flags.sequence.is_none()),
+    ];
+    let missing: Vec<_> =
+        missing.iter().filter(|(_, m)| *m).map(|(name, _)| format!("{name:?}")).collect();
+    ensure!(missing.is_empty(), "required flag(s) {} not set", missing.join(", "));
     Ok(flags)
 }
 
