@@ -202,7 +202,7 @@ pub fn sudo(
             let shares = voting_shares(deps.querier, votes)?;
             rewards::allocate(deps.storage, &fees, shares)
         }
-        SudoMsg::StakingHook(hook) => {
+        SudoMsg::Hook(hook) => {
             run_hook(deps.storage, env.block.height, hook)
         }
         SudoMsg::CommunityPoolFunded { amount } => {

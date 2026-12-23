@@ -191,7 +191,7 @@ func (r *recorder) hook(name string, fields obj, err error) {
 	if err != nil {
 		panic(err)
 	}
-	r.hooks = append(r.hooks, obj{"staking_hook": obj{name: fields}})
+	r.hooks = append(r.hooks, obj{"hook": obj{name: fields}})
 }
 
 // run applies one operation atomically and records it.

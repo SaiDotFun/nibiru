@@ -119,7 +119,7 @@ impl Chain {
 
     fn hook(&mut self, hook: Hook) {
         let env = self.env();
-        let msg = SudoMsg::StakingHook(hook);
+        let msg = SudoMsg::Hook(hook);
         let response = sudo(self.deps.as_mut(), env, msg).unwrap();
         self.settle(response);
     }

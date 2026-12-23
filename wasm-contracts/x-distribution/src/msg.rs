@@ -44,7 +44,7 @@ pub enum SudoMsg {
     BeginBlock { fees: Vec<Coin>, votes: Vec<Vote> },
     /// Staking's calls, in the order the Go keeper makes them. Rewards that a
     /// hook pays must reach the delegator before staking takes its coins.
-    StakingHook(Hook),
+    Hook(Hook),
     /// Records coins that a native module already moved to the
     /// distribution account for the pool.
     CommunityPoolFunded { amount: Vec<Coin> },
