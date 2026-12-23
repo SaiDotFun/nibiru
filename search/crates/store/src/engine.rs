@@ -4,7 +4,7 @@ use std::path::Path;
 
 use fjall::Readable as _;
 use nibiru_search_types::{Error, Result};
-use redb::{ReadableDatabase as _, ReadableTable as _, TableDefinition};
+use redb::{ReadableDatabase as _, ReadableTable as _, ReadableTableMetadata as _, TableDefinition};
 
 /// One ordered key space per kind of entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -16,8 +16,8 @@ pub enum Table {
     Tx,
     Hash,
     Superseded,
-    Exact,
-    Scan,
+    Posting,
+    Run,
 }
 
 impl Table {
@@ -29,8 +29,8 @@ impl Table {
         Table::Tx,
         Table::Hash,
         Table::Superseded,
-        Table::Exact,
-        Table::Scan,
+        Table::Posting,
+        Table::Run,
     ];
 
     pub fn name(self) -> &'static str {
@@ -42,8 +42,8 @@ impl Table {
             Table::Tx => "tx",
             Table::Hash => "hash",
             Table::Superseded => "superseded",
-            Table::Exact => "exact",
-            Table::Scan => "scan",
+            Table::Posting => "posting",
+            Table::Run => "run",
         }
     }
 }
@@ -51,7 +51,18 @@ impl Table {
 pub struct Entry {
     pub table: Table,
     pub key: Vec<u8>,
-    pub value: Vec<u8>,
+    /// `None` deletes the key.
+    pub value: Option<Vec<u8>>,
+}
+
+impl Entry {
+    pub fn put(table: Table, key: impl Into<Vec<u8>>, value: impl Into<Vec<u8>>) -> Self {
+        Self { table, key: key.into(), value: Some(value.into()) }
+    }
+
+    pub fn delete(table: Table, key: impl Into<Vec<u8>>) -> Self {
+        Self { table, key: key.into(), value: None }
+    }
 }
 
 pub type EntryIter = Box<dyn Iterator<Item = Result<(Vec<u8>, Vec<u8>)>>>;
@@ -62,6 +73,8 @@ pub trait Engine: Send + Sync {
     fn snapshot(&self) -> Result<Self::Snapshot>;
     /// Writes every entry or none, and returns once they are on disk.
     fn commit(&self, entries: Vec<Entry>) -> Result<()>;
+    /// Bytes on disk, without data that is still in memory or in a journal.
+    fn table_bytes(&self, table: Table) -> Result<u64>;
 }
 
 /// A consistent view that later commits do not change.
@@ -125,10 +138,20 @@ impl Engine for Redb {
         for group in entries.chunk_by(|a, b| a.table == b.table) {
             let mut table = tx.open_table(redb_table(group[0].table)).map_err(storage)?;
             for e in group {
-                table.insert(e.key.as_slice(), e.value.as_slice()).map_err(storage)?;
+                match &e.value {
+                    Some(value) => table.insert(e.key.as_slice(), value.as_slice()),
+                    None => table.remove(e.key.as_slice()),
+                }
+                .map_err(storage)?;
             }
         }
         tx.commit().map_err(storage)
+    }
+
+    fn table_bytes(&self, table: Table) -> Result<u64> {
+        let table = self.snapshot()?.open_table(redb_table(table)).map_err(storage)?;
+        let stats = table.stats().map_err(storage)?;
+        Ok(stats.stored_bytes() + stats.metadata_bytes() + stats.fragmented_bytes())
     }
 }
 
@@ -195,9 +218,17 @@ impl Engine for Fjall {
     fn commit(&self, entries: Vec<Entry>) -> Result<()> {
         let mut batch = self.db.batch().durability(Some(fjall::PersistMode::SyncAll));
         for e in entries {
-            batch.insert(&self.tables[e.table as usize], e.key, e.value);
+            let table = &self.tables[e.table as usize];
+            match e.value {
+                Some(value) => batch.insert(table, e.key, value),
+                None => batch.remove(table, e.key),
+            }
         }
         batch.commit().map_err(storage)
+    }
+
+    fn table_bytes(&self, table: Table) -> Result<u64> {
+        Ok(self.tables[table as usize].disk_space())
     }
 }
 
