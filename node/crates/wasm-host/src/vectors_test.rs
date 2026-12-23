@@ -552,9 +552,9 @@ fn role_callbacks_commit_or_leave_no_trace() {
     assert_eq!(error.redacted().unwrap(), "codespace: wasm, code: 20");
 }
 
-/// A contract that aborts fails in the ordinary way. A code file that is
-/// missing or damaged, and a panic of the host's own code, are faults of this
-/// node, also when another contract made the call.
+/// A contract that aborts fails in the ordinary way, and so does one whose
+/// call panics in the host. A code file that is missing or damaged is a fault
+/// of this node, also when another contract made the call.
 #[test]
 fn faults_of_the_node_are_not_contract_failures() {
     let (host, dir) = new_host("");
@@ -621,8 +621,12 @@ fn faults_of_the_node_are_not_contract_failures() {
         r#"{{"wasm":{{"smart":{{"contract_addr":"{}","msg":"e30="}}}}}}"#,
         encode_address(&callee)
     ));
-    // `TestChain` panics on staking queries.
+    // `TestChain` panics on staking queries. As in Go, the contract fails.
     let panics = query(r#"{"staking":{"bonded_denom":{}}}"#.into());
+    let (result, used) = call(&good, Entry::Sudo, panics.as_bytes());
+    assert_eq!(result.unwrap().unwrap_err(), "Caught panic");
+    assert_eq!(used, 0);
+
     for (checksum, entry, msg, fault) in [
         (
             &missing[..],
@@ -637,7 +641,6 @@ fn faults_of_the_node_are_not_contract_failures() {
             nested.as_str(),
             "Hash doesn't match",
         ),
-        (&good[..], Entry::Sudo, panics.as_str(), "Caught panic"),
     ] {
         let error = call(checksum, entry, msg.as_bytes()).0.unwrap_err();
         assert!(
