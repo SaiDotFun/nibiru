@@ -382,6 +382,140 @@ fn catches_up_from_another_store_newest_first() {
     assert_eq!(index.coverage().unwrap(), [(3, 27)]);
 }
 
+#[test]
+fn a_block_that_does_not_parse_hides_no_other() {
+    let mut blocks: Vec<_> =
+        (1..=30).map(|h| synthetic(h, &[vec![(1, vec![])]], false)).collect();
+    for height in [12, 30] {
+        blocks[height - 1].txs[0].events[0].attributes[0].value = "not JSON".into();
+    }
+    let load = |h: u64| Ok(blocks[h as usize - 1].clone());
+    let (_dir, index) = open(1);
+    while index.catch_up(&[(1, 30)], 7, load).unwrap() > 0 {}
+    assert_eq!(index.skipped(), [12, 30]);
+    assert_eq!(index.coverage().unwrap(), [(1, 11), (13, 29)]);
+    let logs = |from, to| {
+        index.logs(&Filter::default(), Some(from), Some(to), Limits::default(), &go_on)
+    };
+    assert_eq!(logs(1, 11).unwrap().len(), 11);
+    assert!(matches!(logs(1, 20), Err(Error::NotCovered { from: 12, to: 12 })));
+}
+
+/// A wallet polls for a hash until it is included, so a skipped block may not
+/// turn every unknown hash into an error, only those it holds.
+#[test]
+fn a_skipped_block_hides_only_its_own_hashes() {
+    let run: Vec<_> = mainnet()
+        .0
+        .into_iter()
+        .filter(|b| (42999639..42999651).contains(&b.height))
+        .collect();
+    let (first, last) = (run[0].height, run[11].height);
+    // This block has included transactions and ones refused for their nonce,
+    // of which some are in no later block of the run.
+    let bad = run.iter().find(|b| b.height == 42999640).unwrap();
+    let held = receipt_hashes(bad);
+    assert_eq!(held.len(), 2);
+    let refused: Vec<Hash> = bad
+        .txs
+        .iter()
+        .filter(|tx| tx.code != 0)
+        .flat_map(|tx| crate::tx::decode(&tx.bytes).unwrap())
+        .map(|tx| tx.hash)
+        .collect();
+    assert_eq!(refused.len(), 6);
+
+    let load = |h: u64| {
+        let mut block = run[(h - first) as usize].clone();
+        if h == bad.height {
+            let log = block.txs.iter_mut().flat_map(|tx| &mut tx.events);
+            log.filter(|e| e.kind.ends_with("EventTxLog"))
+                .for_each(|e| e.attributes[0].value = "not JSON".into());
+        }
+        Ok(block)
+    };
+    let (_dir, index) = open(first);
+    index.catch_up(&[(first, last)], 4, load).unwrap();
+    // Older heights are still to come, so any unknown hash is an error.
+    assert!(matches!(index.receipt(&[1; 32]), Err(Error::NotCovered { .. })));
+    while index.catch_up(&[(first, last)], 4, load).unwrap() > 0 {}
+    assert_eq!(index.skipped(), [bad.height]);
+
+    let hidden = |h: u64| move |e: Error| {
+        matches!(e, Error::NotCovered { from, to } if (from, to) == (h, h))
+    };
+    for hash in &held {
+        assert!(index.receipt(hash).is_err_and(hidden(bad.height)));
+    }
+    assert!(index.block_receipts(BlockId::Hash(bad.hash)).is_err_and(hidden(bad.height)));
+    assert_eq!(index.receipt(&[1; 32]).unwrap(), None);
+    assert_eq!(index.block_receipts(BlockId::Hash([1; 32])).unwrap(), None);
+    // Go has no receipt for a refused transaction, unless a later block
+    // includes it.
+    for hash in &refused {
+        let found = index.receipt(hash).unwrap();
+        assert!(found.is_none_or(|(r, _)| r.block_number > bad.height));
+    }
+}
+
+const CHILD: &str = "NIBIRU_SEARCH_EVM_TEST_CHILD";
+
+/// Runs only as the child process of `survives_kill`.
+#[test]
+fn append_until_killed() {
+    use std::io::Write;
+    let Ok(path) = std::env::var(CHILD) else { return };
+    let index = EvmIndex::open(path, 1).unwrap();
+    let from = index.coverage().unwrap().last().map_or(1, |r| r.1 + 1);
+    for h in (from..).step_by(2) {
+        let blocks = [h, h + 1].map(|h| synthetic(h, &[vec![(1, vec![2]); 3]], false));
+        index.append(&blocks).unwrap();
+        // Written directly, because the test harness captures `println!`.
+        writeln!(std::io::stdout(), "\ncommitted {}", h + 1).unwrap();
+    }
+}
+
+#[test]
+fn survives_kill() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("evm");
+    for round in 0..4 {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "index::tests::append_until_killed"])
+            .env(CHILD, &path)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // The kill lands somewhere inside a later append.
+        let mut committed = BufReader::new(child.stdout.take().unwrap())
+            .lines()
+            .map_while(|line| line.ok())
+            .filter_map(|line| line.strip_prefix("committed ")?.parse::<u64>().ok());
+        let mut kept = committed.nth(10 + 5 * round).unwrap();
+        std::thread::sleep(std::time::Duration::from_micros(700 * round as u64));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        kept = committed.last().unwrap_or(kept);
+
+        let index = EvmIndex::open(&path, 1).unwrap();
+        let coverage = index.coverage().unwrap();
+        let top = coverage[0].1;
+        // One more append may have reached the disk before it was reported.
+        assert!(coverage == [(1, top)] && (kept..=kept + 2).contains(&top), "{coverage:?} {kept}");
+        assert_eq!(top % 2, 0, "half of an append is visible");
+        let filter = Filter { addresses: vec![[1; 20]], topics: vec![vec![[2; 32]]] };
+        let logs = index.logs(&filter, Some(1), Some(top), Limits::default(), &go_on).unwrap();
+        assert_eq!(logs.len() as u64, 3 * top);
+        // Nothing of a lost append is left behind either.
+        let reader = index.read();
+        assert!(reader.get(&index.tables.blocks, &(top + 1).to_be_bytes()).unwrap().is_none());
+        let after = key(&[], (top + 1, 0));
+        assert!(reader.range(&index.tables.logs, after, vec![0xff; 12]).next().is_none());
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(48))]
 
