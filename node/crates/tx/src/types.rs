@@ -47,11 +47,12 @@ pub enum PubKey {
     Multisig {
         threshold: u32,
         keys: Vec<PubKey>,
+        /// `keys` as they were sent. Go stores and signs over these bytes,
+        /// and only encodes the outer key again.
+        sent: Vec<AnyMsg>,
     },
     /// A registered type that cannot sign, such as a module credential.
-    Other {
-        type_url: String,
-    },
+    Other(AnyMsg),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

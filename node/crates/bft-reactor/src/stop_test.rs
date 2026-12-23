@@ -56,14 +56,23 @@ impl Signer for StoppingSigner {
 
 /// Starts the first validator. Its own messages wait in `own`.
 fn start_first(net: &Four, signed: &Signed, stop: bool) -> Driver {
-    let mut parts = net.homes[0].parts(false, Box::new(|_, _| {}));
+    start_signing(&net.homes[0], &net.state, signed, stop)
+}
+
+fn start_signing(
+    home: &Home,
+    state: &State,
+    signed: &Signed,
+    stop: bool,
+) -> Driver {
+    let mut parts = home.parts(false, Box::new(|_, _| {}));
     parts.signer = Some(Box::new(StoppingSigner {
         signer: parts.signer.take().unwrap(),
         signed: signed.clone(),
         stop,
     }));
     let (mut driver, _) =
-        Driver::new(config(Duration::ZERO), net.state.clone(), parts).unwrap();
+        Driver::new(config(Duration::ZERO), state.clone(), parts).unwrap();
     driver.handle(Input::Start).unwrap();
     driver
 }
@@ -244,11 +253,16 @@ fn stop_and_restart(stop: Stop, with_claim: bool) {
         "{case}: left its locked block"
     );
 
-    // One signature for each round and step, however often it was asked.
+    signed_once(&signed, &case);
+}
+
+/// One signature for each height, round and step, however often it was asked.
+fn signed_once(signed: &Signed, case: &str) {
     let signed = signed.lock().unwrap();
+    let slot = |v: &Vote| (v.height, v.round, v.vote_type);
     for a in signed.iter() {
         for b in signed.iter() {
-            if (a.round, a.vote_type) == (b.round, b.vote_type) {
+            if slot(a) == slot(b) {
                 assert_eq!(a, b, "{case}: signed twice");
             }
         }
@@ -272,3 +286,6 @@ fn stopped_before_sending_its_precommit() {
     stop_and_restart(Stop::BeforeSending, false);
     stop_and_restart(Stop::BeforeSending, true);
 }
+
+#[path = "power_test.rs"]
+mod power;

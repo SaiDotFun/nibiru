@@ -61,9 +61,15 @@ impl Snapshots {
     pub fn list(&self) -> Result<Vec<Snapshot>> {
         let mut out = Vec::new();
         for height in self.heights()? {
-            let info = fs::read(self.dir.join(height.to_string()).join(INFO))
-                .map_err(db_err)?;
-            out.push(Snapshot::decode(&info[..]).map_err(db_err)?);
+            let path = self.dir.join(height.to_string()).join(INFO);
+            match fs::read(path) {
+                Ok(info) => {
+                    out.push(Snapshot::decode(&info[..]).map_err(db_err)?);
+                }
+                // Pruned since the folder was read.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(db_err(e)),
+            }
         }
         Ok(out)
     }
@@ -85,8 +91,12 @@ impl Snapshots {
         }
     }
 
-    /// Deletes all but the newest `keep` snapshots.
+    /// Deletes all but the newest `keep` snapshots. 0 keeps all, as Go's
+    /// `snapshot-keep-recent` does.
     pub fn prune(&self, keep: usize) -> Result<()> {
+        if keep == 0 {
+            return Ok(());
+        }
         for height in self.heights()?.into_iter().skip(keep) {
             // Renamed first, so that a crash cannot leave half a snapshot listed.
             let gone = self.staging("prune")?;
@@ -224,7 +234,12 @@ impl Restore {
         };
         let mut items = ItemReader::new(chunks);
         store.restore(self.snapshot.height, app_hash, &mut items, extensions)?;
-        publish(&self.dir, &self.staging, &self.snapshot)
+        // The store is complete, so the node can go on without serving this.
+        if let Err(e) = publish(&self.dir, &self.staging, &self.snapshot) {
+            let height = self.snapshot.height;
+            eprintln!("restored snapshot of height {height} was not kept: {e}");
+        }
+        Ok(())
     }
 }
 
