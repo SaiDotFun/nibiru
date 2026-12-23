@@ -5,8 +5,10 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -20,7 +22,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
-	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 )
 
 var testKeys = []types.StoreKey{types.NewKVStoreKey("bank"), types.NewKVStoreKey("wasm")}
@@ -49,22 +50,32 @@ func blockHash(height int64) []byte {
 	return binary.BigEndian.AppendUint64(make([]byte, 24), uint64(height))
 }
 
-// chain drives an IAVL store and its Capture the way BaseApp does.
+// chain drives an IAVL store and records its writes the way flat/capture does.
 type chain struct {
 	root    *rootmulti.Store
-	capture *Capture
+	journal *Journal
+	header  tmproto.Header
+	writes  map[string]map[string]flat.Value
 }
 
 func newChain(t *testing.T, db dbm.DB, j *Journal) *chain {
-	c := &chain{root: newRoot(t, db), capture: NewCapture(j, log.NewNopLogger(), testKeys)}
-	for key, l := range c.capture.Listeners() {
-		c.root.AddListeners(key, l)
+	c := &chain{root: newRoot(t, db), journal: j}
+	c.clear()
+	for _, key := range testKeys {
+		c.root.AddListeners(key, []types.WriteListener{c})
 	}
 	return c
 }
 
-// execute commits the next block to IAVL without telling the capture, which is
-// the state a crash before the journal sync leaves behind.
+func (c *chain) clear() { c.writes = map[string]map[string]flat.Value{"bank": {}, "wasm": {}} }
+
+func (c *chain) OnWrite(store types.StoreKey, key, value []byte, deleted bool) error {
+	c.writes[store.Name()][string(key)] = flat.Value{Present: !deleted, Bytes: value}
+	return nil
+}
+
+// execute commits the next block to IAVL but not to the journal, which is the
+// state a crash before the journal sync leaves behind.
 func (c *chain) execute(t *testing.T) types.CommitID {
 	last := c.root.LastCommitID()
 	h := last.Version + 1
@@ -72,8 +83,7 @@ func (c *chain) execute(t *testing.T) types.CommitID {
 		Height: h, Time: time.Unix(h, 0).UTC(), AppHash: last.Hash,
 		LastBlockId: tmproto.BlockID{Hash: blockHash(h - 1)},
 	}
-	require.NoError(t, c.capture.ListenBeginBlock(context.Background(),
-		sdk.RequestBeginBlock{Hash: blockHash(h), Header: header}, sdk.ResponseBeginBlock{}))
+	c.header = header
 	rng := rand.New(rand.NewSource(h))
 	block := c.root.CacheMultiStore()
 	for _, key := range testKeys {
@@ -97,9 +107,24 @@ func (c *chain) execute(t *testing.T) types.CommitID {
 	return c.root.Commit()
 }
 
-func (c *chain) commit(t *testing.T) types.CommitID {
+// try commits the next block and returns what the journal said.
+func (c *chain) try(t *testing.T) (types.CommitID, error) {
 	id := c.execute(t)
-	require.NoError(t, c.capture.ListenCommit(context.Background(), sdk.ResponseCommit{Data: id.Hash}))
+	e := Entry{Header: c.header, BlockHash: blockHash(id.Version), Root: id.Hash}
+	for _, key := range testKeys {
+		s := StoreWrites{Store: key.Name()}
+		for _, k := range slices.Sorted(maps.Keys(c.writes[s.Store])) {
+			s.Writes = append(s.Writes, Write{Key: []byte(k), New: c.writes[s.Store][k]})
+		}
+		e.Stores = append(e.Stores, s)
+	}
+	c.clear()
+	return id, c.journal.Append(e)
+}
+
+func (c *chain) commit(t *testing.T) types.CommitID {
+	id, err := c.try(t)
+	require.NoError(t, err)
 	return id
 }
 
@@ -187,8 +212,9 @@ func TestReplayMatchesSourceWhileBlocksArrive(t *testing.T) {
 	require.Equal(t, time.Unix(blocks, 0).UTC(), info.Timestamp, "historical block time must survive replay")
 	base, tip, ok := j.Range()
 	require.True(t, ok)
-	require.EqualValues(t, blocks, base)
+	require.EqualValues(t, 2*pruneEvery, base)
 	require.EqualValues(t, blocks, tip)
+	require.NoError(t, j.Prune(blocks))
 	require.Zero(t, j.Bytes())
 }
 
@@ -258,17 +284,12 @@ func TestCrashBetweenCommitAndJournal(t *testing.T) {
 	src = newChain(t, db, j)
 	require.ErrorIs(t, j.Recover(src.root.LastCommitID(), 4), ErrGap)
 
-	src.commitExpectingFailure(t)
+	_, err := src.try(t)
+	require.ErrorIs(t, err, ErrGap)
 	require.ErrorIs(t, j.Wait(context.Background(), 9), ErrGap, "the replayer must learn that recording stopped")
 	require.NoError(t, j.Wait(context.Background(), 8), "entries before the gap stay readable")
 	_, tip, _ = j.Range()
 	require.EqualValues(t, 9, tip)
-}
-
-func (c *chain) commitExpectingFailure(t *testing.T) {
-	c.commit(t)
-	require.True(t, c.capture.stopped)
-	c.commit(t) // the app keeps running
 }
 
 func TestRecover(t *testing.T) {
@@ -291,7 +312,6 @@ func TestRecover(t *testing.T) {
 	_, tip, _ := j.Range()
 	require.EqualValues(t, 7, tip)
 	src.commit(t)
-	require.False(t, src.capture.stopped)
 
 	require.NoError(t, j.Prune(8))
 	require.ErrorIs(t, j.Recover(ids[6], 0), ErrConflict, "the rollback target was already pruned")
@@ -351,16 +371,17 @@ func TestOpenFindsMissingEntry(t *testing.T) {
 	require.ErrorIs(t, err, ErrGap)
 }
 
-func TestSizeLimitStopsRecordingButNotTheApp(t *testing.T) {
+func TestSizeLimitStopsRecording(t *testing.T) {
 	j := openMem(t, vfs.NewMem())
 	defer j.Close()
 	j.maxBytes = 2000
 	src := newChain(t, dbm.NewMemDB(), j)
-	for !src.capture.stopped {
-		src.commit(t)
+	var full error
+	for full == nil {
+		_, full = src.try(t)
 	}
+	require.ErrorIs(t, full, ErrFull)
 	require.LessOrEqual(t, j.Bytes(), j.maxBytes)
-	src.commit(t)
 	target := newRoot(t, dbm.NewMemDB())
 	err := NewReplayer(j, target, testKeys, types.CommitID{}).Follow(context.Background())
 	require.ErrorIs(t, err, ErrFull)
@@ -381,4 +402,46 @@ func TestReplayReportsTargetPanic(t *testing.T) {
 	require.ErrorContains(t, err, "disk failed")
 	_, err = NewReplayer(j, target, testKeys[:1], types.CommitID{}).CatchUp(context.Background())
 	require.ErrorIs(t, err, ErrConflict)
+}
+
+func TestFailWakesTheReplayer(t *testing.T) {
+	j := openMem(t, vfs.NewMem())
+	defer j.Close()
+	src := newChain(t, dbm.NewMemDB(), j)
+	src.commit(t)
+	target := newRoot(t, dbm.NewMemDB())
+	replayer := NewReplayer(j, target, testKeys, types.CommitID{})
+	done := make(chan error, 1)
+	go func() { done <- replayer.Follow(context.Background()) }()
+
+	stopped := errors.New("capture stopped")
+	j.Fail(stopped)
+	j.Fail(errors.New("later"))
+	require.ErrorIs(t, <-done, stopped)
+	require.EqualValues(t, 1, target.LastCommitID().Version, "recorded blocks are applied first")
+	_, err := src.try(t)
+	require.ErrorIs(t, err, stopped)
+	require.ErrorIs(t, replayer.Ready(src.root.LastCommitID()), stopped)
+}
+
+func TestReady(t *testing.T) {
+	j := openMem(t, vfs.NewMem())
+	defer j.Close()
+	src, target := newChain(t, dbm.NewMemDB(), j), newRoot(t, dbm.NewMemDB())
+	src.commit(t)
+	second := src.commit(t)
+	replayer := NewReplayer(j, target, testKeys, types.CommitID{})
+	require.ErrorIs(t, replayer.Ready(second), ErrGap, "behind")
+	_, err := replayer.CatchUp(context.Background())
+	require.NoError(t, err)
+	require.NoError(t, replayer.Ready(second))
+	require.ErrorIs(t, replayer.Ready(types.CommitID{Version: 2, Hash: []byte("other")}), ErrConflict)
+	require.ErrorIs(t, replayer.Ready(src.execute(t)), ErrGap, "the source committed a block the journal lacks")
+
+	// A node that stopped for the import has no journal at all.
+	empty := openMem(t, vfs.NewMem())
+	defer empty.Close()
+	require.NoError(t, NewReplayer(empty, target, testKeys, second).Ready(second))
+	require.ErrorIs(t, NewReplayer(empty, target, testKeys, types.CommitID{Version: 1, Hash: second.Hash}).Ready(second), ErrGap)
+	require.ErrorIs(t, NewReplayer(empty, target, testKeys, types.CommitID{Version: 2}).Ready(second), ErrConflict)
 }

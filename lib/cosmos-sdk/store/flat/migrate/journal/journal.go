@@ -41,7 +41,7 @@ func entryKey(height int64) []byte {
 
 // Journal holds the entries base+1 through tip without holes. The base is the
 // identity of the block before the oldest entry. One goroutine may append
-// while another reads and prunes.
+// while another reads and prunes. Recover and Reset need both to be stopped.
 type Journal struct {
 	db       *pebble.DB
 	maxBytes int64
@@ -152,12 +152,34 @@ func (j *Journal) Append(e Entry) error {
 	if j.failed != nil {
 		return j.failed
 	}
-	if err := j.append(e); err != nil {
+	j.failed = j.append(e)
+	j.wake()
+	return j.failed
+}
+
+// Fail reports that recording stopped before a block reached Append. Append
+// then refuses further blocks, and Wait returns err after the recorded ones. An
+// earlier failure is kept. The failure is not stored: after a restart, Recover
+// finds the missing heights.
+func (j *Journal) Fail(err error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.failed == nil && err != nil {
 		j.failed = err
+		j.wake()
 	}
+}
+
+// Err returns why recording stopped, or nil.
+func (j *Journal) Err() error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.failed
+}
+
+func (j *Journal) wake() {
 	close(j.changed)
 	j.changed = make(chan struct{})
-	return j.failed
 }
 
 func (j *Journal) append(e Entry) error {
@@ -224,16 +246,22 @@ func (j *Journal) Wait(ctx context.Context, height int64) error {
 	}
 }
 
+// span returns the base and tip identities.
+func (j *Journal) span() (base, tip *Entry) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.base, j.tip
+}
+
 // At returns the entry at a height from base through tip. The base has no
 // writes.
 func (j *Journal) At(height int64) (Entry, error) {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	if j.base == nil || height < j.base.Height() || height > j.tip.Height() {
+	base, tip := j.span()
+	if base == nil || height < base.Height() || height > tip.Height() {
 		return Entry{}, fmt.Errorf("%w: height %d is not in the journal", ErrGap, height)
 	}
-	if height == j.base.Height() {
-		return *j.base, nil
+	if height == base.Height() {
+		return *base, nil
 	}
 	e, err := j.read(entryKey(height))
 	if err != nil {
@@ -284,14 +312,14 @@ func (j *Journal) Recover(source types.CommitID, shadow int64) error {
 }
 
 // Prune drops the entries through height, which must be durable in the flat
-// store, and makes that block the new base.
+// store, and makes that block the new base. It does its disk work without the
+// lock, so it does not delay Append.
 func (j *Journal) Prune(height int64) error {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	if j.base == nil || height > j.tip.Height() {
+	base, tip := j.span()
+	if base == nil || height > tip.Height() {
 		return fmt.Errorf("%w: cannot prune through %d", ErrGap, height)
 	}
-	if height <= j.base.Height() {
+	if height <= base.Height() {
 		return nil
 	}
 	e, err := j.read(entryKey(height))
@@ -299,7 +327,7 @@ func (j *Journal) Prune(height int64) error {
 		return err
 	}
 	var freed int64
-	for h := j.base.Height() + 1; h <= height; h++ {
+	for h := base.Height() + 1; h <= height; h++ {
 		value, closer, err := j.db.Get(entryKey(h))
 		if err != nil {
 			return err
@@ -309,10 +337,10 @@ func (j *Journal) Prune(height int64) error {
 			return err
 		}
 	}
-	base := e.identity()
+	newBase := e.identity()
 	batch := j.db.NewBatch()
 	defer batch.Close()
-	if err := setBase(batch, base); err != nil {
+	if err := setBase(batch, newBase); err != nil {
 		return err
 	}
 	if err := batch.DeleteRange(entryKey(0), entryKey(height+1), nil); err != nil {
@@ -321,7 +349,9 @@ func (j *Journal) Prune(height int64) error {
 	if err := batch.Commit(pebble.Sync); err != nil {
 		return err
 	}
-	j.base = &base
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.base = &newBase
 	j.bytes -= freed
 	return nil
 }
