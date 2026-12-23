@@ -116,18 +116,23 @@ fn replay(
         first > blocks || first >= base,
         "application needs block {first}, but the first stored one is {base}"
     );
+    // The store may have discarded the results that `finalize` compares with.
+    // The next header has their hash.
+    let mut results_hash = None;
     // The state already covers these, so only the application runs them.
     for height in first..=state.last_block_height {
         let block = load(store, height)?;
-        check_hash(&app_hash, &block)?;
+        check_header(&app_hash, results_hash.as_ref(), &block)?;
         let signers = if height == state.initial_height {
             ValidatorSet::default()
         } else {
             let signers = store.validators(height - 1)?;
             required(signers, "validators", height - 1)?
         };
-        app_hash = finalize(app, store, &block, state.initial_height, &signers)?
-            .app_hash;
+        let results =
+            finalize(app, store, &block, state.initial_height, &signers)?;
+        results_hash = Some(nibiru_bft_types::results_hash(&results.tx_results));
+        app_hash = results.app_hash;
         app.commit(abci::RequestCommit {})?;
     }
     if blocks == state.last_block_height {
@@ -142,7 +147,7 @@ fn replay(
         let results = required(store.results(blocks)?, "results", blocks)?;
         next_state(state, id, &block.header, block.txs.len(), &results)?
     } else {
-        check_hash(&app_hash, &block)?;
+        check_header(&app_hash, results_hash.as_ref(), &block)?;
         let ran = run_block(app, store, state, id, &block)?;
         app_hash = ran.state.app_hash.clone();
         ran.state
@@ -151,14 +156,24 @@ fn replay(
     Ok(app_hash)
 }
 
-/// A header holds the application's hash after the block before it.
-fn check_hash(app_hash: &Hash, block: &Block) -> Result<()> {
+/// A header holds the application's hash and the hash of the results after the
+/// block before it. `results_hash` is `None` if that block did not run now.
+fn check_header(
+    app_hash: &Hash,
+    results_hash: Option<&Hash>,
+    block: &Block,
+) -> Result<()> {
     ensure!(
         *app_hash == block.header.app_hash,
         "application has hash {} before block {}, expected {}",
         hex::encode_upper(app_hash),
         block.header.height,
         hex::encode_upper(&block.header.app_hash)
+    );
+    ensure!(
+        results_hash.is_none_or(|h| *h == block.header.last_results_hash),
+        "block {} ran again with other results",
+        block.header.height - 1
     );
     Ok(())
 }

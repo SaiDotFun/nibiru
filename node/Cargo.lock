@@ -3747,6 +3747,7 @@ dependencies = [
  "nibiru-bft",
  "nibiru-bft-consensus",
  "nibiru-bft-crypto",
+ "nibiru-bft-evidence",
  "nibiru-bft-p2p",
  "nibiru-bft-state",
  "nibiru-bft-types",

@@ -1,8 +1,10 @@
 // Command localnet runs four Go validators in one process, and an ABCI socket
 // application for a fifth node that is not in this process.
 //
-//	go run ./node/crates/bft-node/testdata/localnet HOME [validator]
+//	go run ./node/crates/bft-node/testdata/localnet HOME PORT [validator]
 //	go run ./node/crates/bft-node/testdata/localnet HOME signer ADDRESS
+//
+// It listens on PORT and the ports after it, fewer than 20.
 //
 // With "validator", only three of the four run here. HOME gets the key of the
 // other one, and that is all it needs to take part. Each has power 10. The
@@ -23,10 +25,10 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"math/rand/v2"
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -63,9 +65,13 @@ func main() {
 		}
 		return
 	}
-	validator := len(args) == 2 && args[1] == "validator"
-	if len(args) != 1 && !validator {
-		log.Fatal("usage: localnet HOME [validator | signer ADDRESS]")
+	validator := len(args) == 3 && args[2] == "validator"
+	if len(args) != 2 && !validator {
+		log.Fatal("usage: localnet HOME PORT [validator], or localnet HOME signer ADDRESS")
+	}
+	var err error
+	if nextPort, err = strconv.Atoi(args[1]); err != nil {
+		log.Fatal(err)
 	}
 	if err := run(args[0], validator); err != nil {
 		log.Fatal(err)
@@ -244,14 +250,17 @@ func nodeConfig(root, addr string, peers []string) *cfg.Config {
 	return config
 }
 
-// freeAddr returns a loopback address that nothing listens on right now. Its port
-// is below those that systems give to outgoing connections, so that none of them
-// takes it before a node listens there.
+// nextPort is the first port that this process has not used yet.
+var nextPort int
+
+// freeAddr returns a loopback address that nothing listens on right now, and
+// never the same one twice.
 func freeAddr() (string, error) {
 	var err error
 	for range 100 {
 		var l net.Listener
-		l, err = net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", 10_000+rand.IntN(20_000)))
+		l, err = net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", nextPort))
+		nextPort++
 		if err == nil {
 			return l.Addr().String(), l.Close()
 		}

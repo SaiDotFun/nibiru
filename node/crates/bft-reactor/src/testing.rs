@@ -20,6 +20,7 @@ use nibiru_node_abci::Application;
 use nibiru_node_types::Error;
 use tempfile::TempDir;
 
+use crate::test_locks::released;
 use crate::{Listener, Parts};
 
 /// What the application and the signer were asked, in order.
@@ -69,6 +70,8 @@ impl Home {
     }
 
     pub fn signer(&self) -> FileSigner {
+        // Most tests have had this key's lock before.
+        released();
         let path = |name| self.path().join("signer").join(name);
         FileSigner::load_or_generate(&path("key.json"), &path("state.json"))
             .unwrap()

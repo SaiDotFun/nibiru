@@ -12,6 +12,8 @@ mod peer_state;
 mod reactor;
 mod record;
 #[cfg(test)]
+mod test_locks;
+#[cfg(test)]
 mod testing;
 
 pub use driver::*;
