@@ -1,12 +1,10 @@
-use nibiru_std::cw::{
-    Binary, Coin, CustomMsg, Int64, Timestamp, Uint128,
-};
+use nibiru_std::cw::{Binary, Coin, CustomMsg, Int64, Timestamp, Uint128};
 use nibiru_std::cw_schema::{cw_serde, QueryResponses};
-
 use nibiru_std::legacy_dec::LegacyDec;
+
 use crate::types::{
-    AccAddr, CommissionRates, ConsAddr, Delegation, Description, Params, Pool,
-    ValAddr, Validator,
+    AccAddr, CommissionRates, ConsAddr, Description, Params, Pool, ValAddr,
+    Validator,
 };
 
 #[cw_serde]
@@ -105,13 +103,13 @@ pub enum QueryMsg {
     /// Per delegator, in request order.
     #[returns(TallyDelegations)]
     TallyDelegations { delegators: Vec<AccAddr> },
-    #[returns(Option<Delegation>)]
+    #[returns(Option<crate::types::Delegation>)]
     Delegation {
         delegator: AccAddr,
         validator: ValAddr,
     },
     /// Up to 100 at a time, in validator order.
-    #[returns(Vec<Delegation>)]
+    #[returns(Vec<crate::types::Delegation>)]
     DelegatorDelegations {
         delegator: AccAddr,
         start_after: Option<ValAddr>,

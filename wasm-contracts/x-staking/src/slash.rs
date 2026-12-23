@@ -1,7 +1,7 @@
 use nibiru_std::cw::{StdError, StdResult, Uint128};
+use nibiru_std::legacy_dec::LegacyDec;
 
 use crate::ctx::Ctx;
-use nibiru_std::legacy_dec::LegacyDec;
 use crate::delegation::unbond;
 use crate::error::ContractResult;
 use crate::msg::Hook;
