@@ -4,38 +4,12 @@ import (
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 )
 
-// DONTCOVER
-
-// query endpoints supported by the governance Querier
+// Parameter subsets served by the Params query.
 const (
-	QueryParams    = "params"
-	QueryProposals = "proposals"
-	QueryProposal  = "proposal"
-	QueryDeposits  = "deposits"
-	QueryDeposit   = "deposit"
-	QueryVotes     = "votes"
-	QueryVote      = "vote"
-	QueryTally     = "tally"
-
 	ParamDeposit  = "deposit"
 	ParamVoting   = "voting"
 	ParamTallying = "tallying"
 )
-
-// QueryProposalParams is used for queries:
-// - 'custom/gov/proposal'
-// - 'custom/gov/deposits'
-// - 'custom/gov/tally'
-type QueryProposalParams struct {
-	ProposalID uint64
-}
-
-// NewQueryProposalParams creates a new instance of QueryProposalParams
-func NewQueryProposalParams(proposalID uint64) QueryProposalParams {
-	return QueryProposalParams{
-		ProposalID: proposalID,
-	}
-}
 
 // QueryProposalVotesParams is used to query 'custom/gov/votes'.
 type QueryProposalVotesParams struct {
@@ -50,20 +24,6 @@ func NewQueryProposalVotesParams(proposalID uint64, page, limit int) QueryPropos
 		ProposalID: proposalID,
 		Page:       page,
 		Limit:      limit,
-	}
-}
-
-// QueryDepositParams is used to query 'custom/gov/deposit'
-type QueryDepositParams struct {
-	ProposalID uint64
-	Depositor  sdk.AccAddress
-}
-
-// NewQueryDepositParams creates a new instance of QueryDepositParams
-func NewQueryDepositParams(proposalID uint64, depositor sdk.AccAddress) QueryDepositParams {
-	return QueryDepositParams{
-		ProposalID: proposalID,
-		Depositor:  depositor,
 	}
 }
 

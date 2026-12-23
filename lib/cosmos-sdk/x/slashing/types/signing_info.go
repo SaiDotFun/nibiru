@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 )
 
@@ -36,11 +35,4 @@ func (i ValidatorSigningInfo) String() string {
   Missed Blocks Counter: %d`,
 		i.Address, i.StartHeight, i.IndexOffset, i.JailedUntil,
 		i.Tombstoned, i.MissedBlocksCounter)
-}
-
-// unmarshal a validator signing info from a store value
-// UnmarshalValSigningInfo unmarshals a validator signing info from a store value
-func UnmarshalValSigningInfo(cdc codec.Codec, value []byte) (signingInfo ValidatorSigningInfo, err error) {
-	err = cdc.Unmarshal(value, &signingInfo)
-	return signingInfo, err
 }

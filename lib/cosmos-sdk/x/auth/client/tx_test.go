@@ -8,50 +8,17 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
-	cryptocodec "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/codec"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/ed25519"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/testdata"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	moduletestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module/testutil"
 	authclient "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/client"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/migrations/legacytx"
-	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 )
 
 var (
 	priv = ed25519.GenPrivKey()
 	addr = sdk.AccAddress(priv.PubKey().Address())
 )
-
-func TestParseQueryResponse(t *testing.T) {
-	simRes := &sdk.SimulationResponse{
-		GasInfo: sdk.GasInfo{GasUsed: 10, GasWanted: 20},
-		Result:  &sdk.Result{Data: []byte("tx data"), Log: "log"},
-	}
-
-	bz, err := codec.ProtoMarshalJSON(simRes, nil)
-	require.NoError(t, err)
-
-	res, err := authclient.ParseQueryResponse(bz)
-	require.NoError(t, err)
-	require.Equal(t, 10, int(res.GasUsed))
-	require.NotNil(t, res.Result)
-
-	res, err = authclient.ParseQueryResponse([]byte("fuzzy"))
-	require.Error(t, err)
-}
-
-// TODO: remove this and authclient.GetTxEncoder after the proto tx migration is complete
-func TestDefaultTxEncoder(t *testing.T) {
-	cdc := makeCodec()
-
-	defaultEncoder := legacytx.DefaultTxEncoder(cdc)
-	encoder := authclient.GetTxEncoder(cdc)
-
-	compareEncoders(t, defaultEncoder, encoder)
-}
 
 func TestReadTxFromFile(t *testing.T) {
 	t.Parallel()
@@ -134,24 +101,4 @@ func TestBatchScanner_Scan(t *testing.T) {
 			require.Equal(t, tt.numTxs, i)
 		})
 	}
-}
-
-func compareEncoders(t *testing.T, expected sdk.TxEncoder, actual sdk.TxEncoder) {
-	msgs := []sdk.Msg{testdata.NewTestMsg(addr)}
-	tx := legacytx.NewStdTx(msgs, legacytx.StdFee{}, []legacytx.StdSignature{}, "")
-
-	defaultEncoderBytes, err := expected(tx)
-	require.NoError(t, err)
-	encoderBytes, err := actual(tx)
-	require.NoError(t, err)
-	require.Equal(t, defaultEncoderBytes, encoderBytes)
-}
-
-func makeCodec() *codec.LegacyAmino {
-	cdc := codec.NewLegacyAmino()
-	sdk.RegisterLegacyAminoCodec(cdc)
-	cryptocodec.RegisterCrypto(cdc)
-	authtypes.RegisterLegacyAminoCodec(cdc)
-	cdc.RegisterConcrete(testdata.TestMsg{}, "cosmos-sdk/Test", nil)
-	return cdc
 }
