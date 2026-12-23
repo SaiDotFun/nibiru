@@ -13,6 +13,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/lthash"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/prune"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/snapshot"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 )
 
@@ -21,11 +22,14 @@ func (s *Store) LoadLatestVersion() error { return s.LoadLatestVersionAndUpgrade
 
 // LoadLatestVersionAndUpgrade implements types.CommitMultiStore.
 func (s *Store) LoadLatestVersionAndUpgrade(upgrades *types.StoreUpgrades) error {
+	if err := s.discardUnfinishedRestore(); err != nil {
+		return err
+	}
 	latest, err := getHeight(s.db, LatestKey())
 	if err != nil {
 		return err
 	}
-	return s.LoadVersionAndUpgrade(latest, upgrades)
+	return s.load(latest, upgrades)
 }
 
 // LoadVersion implements types.CommitMultiStore.
@@ -35,6 +39,23 @@ func (s *Store) LoadVersion(version int64) error { return s.LoadVersionAndUpgrad
 // next block: they reach the disk with its Commit, so a restart before that
 // applies them again from the same state.
 func (s *Store) LoadVersionAndUpgrade(version int64, upgrades *types.StoreUpgrades) error {
+	if err := s.discardUnfinishedRestore(); err != nil {
+		return err
+	}
+	return s.load(version, upgrades)
+}
+
+// discardUnfinishedRestore empties the database if a state-sync restore stopped
+// before its extensions were done.
+func (s *Store) discardUnfinishedRestore() error {
+	discarded, err := snapshot.DiscardUnfinished(s.db)
+	if discarded {
+		s.logger.Info("discarded an unfinished snapshot restore")
+	}
+	return err
+}
+
+func (s *Store) load(version int64, upgrades *types.StoreUpgrades) error {
 	tip, err := getHeight(s.db, LatestKey())
 	if err != nil {
 		return err
@@ -43,7 +64,7 @@ func (s *Store) LoadVersionAndUpgrade(version int64, upgrades *types.StoreUpgrad
 	if tip == 0 && version == 0 {
 		err = requireEmpty(s.db)
 	} else {
-		reader, err = newPinned(s.db, version)
+		reader, err = s.readers.pin(s.db, version)
 	}
 	if err != nil {
 		return fmt.Errorf("load height %d: %w", version, err)
@@ -249,9 +270,9 @@ func (s *Store) RollbackToVersion(target int64) error {
 		return fmt.Errorf("roll back to height %d, latest %d: %w", target, tip, flat.ErrFutureHeight)
 	}
 	// Drop a pass that is due for the current tip: it could prune the target.
-	if err := s.Close(); err != nil {
-		return err
-	}
+	s.pruneMu.Lock()
+	s.resetPruner()
+	s.pruneMu.Unlock()
 	var release func()
 	err = s.withPruner(func(p *prune.Pruner) error {
 		release, err = p.Pin(target)
@@ -262,11 +283,8 @@ func (s *Store) RollbackToVersion(target int64) error {
 	}
 	defer release()
 	// Fail before the first write if the target is not covered.
-	if _, err := newPinned(s.db, target); err != nil {
+	if _, err := s.readers.pin(s.db, target); err != nil {
 		return fmt.Errorf("roll back to height %d: %w", target, err)
-	}
-	if _, err := s.GetCommitInfo(target); err != nil {
-		return err
 	}
 
 	summaries, err := storedSummaries(s.db)

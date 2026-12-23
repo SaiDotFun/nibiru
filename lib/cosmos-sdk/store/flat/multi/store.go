@@ -7,6 +7,7 @@ package multi
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"maps"
@@ -17,19 +18,18 @@ import (
 
 	"github.com/cockroachdb/pebble"
 	dbm "github.com/cometbft/cometbft-db"
-	protoio "github.com/cosmos/gogoproto/io"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	cmtproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 
-	snapshottypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/snapshots/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/cachemulti"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/delta"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/lthash"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/prune"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/snapshot"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/listenkv"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/mem"
 	pruningtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning/types"
@@ -43,13 +43,15 @@ import (
 var (
 	_ types.CommitMultiStore = (*Store)(nil)
 	_ types.Queryable        = (*Store)(nil)
+	_ types.HeightPruner     = (*Store)(nil)
 )
 
 // Store implements types.CommitMultiStore on flat records. One goroutine
 // writes and commits. Other goroutines may read at the same time.
 type Store struct {
-	db     *pebble.DB
-	logger log.Logger
+	db      *pebble.DB
+	logger  log.Logger
+	readers readers
 
 	mounts         map[types.StoreKey]types.StoreType
 	keysByName     map[string]types.StoreKey
@@ -98,12 +100,13 @@ func NewStore(db *pebble.DB, logger log.Logger) *Store {
 	}
 }
 
-// Close stops background pruning. It leaves the database open.
+// Close stops background pruning and releases every database snapshot. Later
+// reads from the Store or its branches fail. It leaves the database open.
 func (s *Store) Close() error {
 	s.pruneMu.Lock()
 	defer s.pruneMu.Unlock()
 	s.resetPruner()
-	return nil
+	return s.readers.closeAll()
 }
 
 // ---------------------------------------------------------------------------
@@ -203,15 +206,9 @@ func (s *Store) CacheMultiStore() types.CacheMultiStore {
 // CacheMultiStoreWithVersion branches the state at the end of a committed
 // height. Transient and memory stores have no history and stay current.
 func (s *Store) CacheMultiStoreWithVersion(version int64) (types.CacheMultiStore, error) {
-	reader, err := newPinned(s.db, version)
+	reader, err := s.readers.pin(s.db, version)
 	if err != nil {
 		return nil, err
-	}
-	if version > 0 {
-		// Heights below the first commit are covered but never existed.
-		if _, err := s.GetCommitInfo(version); err != nil {
-			return nil, err
-		}
 	}
 	return s.branch(func(key types.StoreKey, store types.KVStore) types.KVStore {
 		if store.GetStoreType() != types.StoreTypeIAVL {
@@ -334,7 +331,7 @@ func (s *Store) Commit() types.CommitID {
 		info = *stored
 	}
 
-	reader, err := newPinned(s.db, version)
+	reader, err := s.readers.pin(s.db, version)
 	if err != nil {
 		panic(fmt.Errorf("read committed height %d: %w", version, err))
 	}
@@ -373,6 +370,11 @@ func (s *Store) write(p *prepared, info *types.CommitInfo) error {
 	if err := putCommitInfo(batch, info); err != nil {
 		return err
 	}
+	if s.tip == 0 { // a new chain has no state below its first height
+		if err := batch.Set(flat.MetaKey("backfill/oldest"), encodeHeight(info.Version), nil); err != nil {
+			return err
+		}
+	}
 	return batch.Commit(pebble.Sync)
 }
 
@@ -399,15 +401,26 @@ func putLive(batch *pebble.Batch, stores []flat.StoreDelta, summaries map[string
 	return nil
 }
 
-func putCommitInfo(batch *pebble.Batch, info *types.CommitInfo) error {
+// commitRecords makes info's height the latest one.
+func commitRecords(info types.CommitInfo) ([]snapshot.Record, error) {
 	value, err := info.Marshal()
+	return []snapshot.Record{
+		{Key: CommitInfoKey(info.Version), Value: value},
+		{Key: LatestKey(), Value: encodeHeight(info.Version)},
+	}, err
+}
+
+func putCommitInfo(batch *pebble.Batch, info *types.CommitInfo) error {
+	records, err := commitRecords(*info)
 	if err != nil {
 		return err
 	}
-	if err := batch.Set(CommitInfoKey(info.Version), value, nil); err != nil {
-		return err
+	for _, record := range records {
+		if err := batch.Set(record.Key, record.Value, nil); err != nil {
+			return err
+		}
 	}
-	return batch.Set(LatestKey(), encodeHeight(info.Version), nil)
+	return nil
 }
 
 // LastCommitID implements types.Committer. Before a load it has only the
@@ -472,7 +485,7 @@ func (s *Store) Query(req abci.RequestQuery) abci.ResponseQuery {
 	if height == 0 {
 		height = s.LatestVersion()
 	}
-	reader, err := newPinned(s.db, height)
+	reader, err := s.readers.pin(s.db, height)
 	if err != nil {
 		return fail(sdkerrors.ErrInvalidRequest, "%s", err)
 	}
@@ -587,6 +600,31 @@ func (s *Store) PruneSnapshotHeight(height int64) {
 	}
 }
 
+// PruneStores implements types.HeightPruner for the prune command. The flat
+// store keeps one unbroken range, so it prunes everything up to the highest
+// given height, but never the latest one.
+func (s *Store) PruneStores(_ bool, heights []int64) error {
+	if len(heights) == 0 {
+		return nil
+	}
+	tip, err := getHeight(s.db, LatestKey())
+	if err != nil {
+		return err
+	}
+	keep := max(tip-slices.Max(heights)-1, 0)
+
+	s.pruneMu.Lock()
+	defer s.pruneMu.Unlock()
+	s.resetPruner()
+	pruner, err := prune.New(s.db, pruningtypes.NewCustomPruningOptions(uint64(keep), 1), 0)
+	if err != nil {
+		return err
+	}
+	defer pruner.Close()
+	_, err = pruner.Prune(context.Background(), tip)
+	return err
+}
+
 func (s *Store) resetPruner() {
 	if s.pruner != nil {
 		s.pruner.Close()
@@ -605,20 +643,6 @@ func (s *Store) withPruner(f func(*prune.Pruner) error) error {
 		s.pruner = pruner
 	}
 	return f(s.pruner)
-}
-
-// Snapshot implements snapshottypes.Snapshotter.
-//
-// shortcut: state-sync snapshots are not supported until flat/snapshot is
-// merged.
-func (s *Store) Snapshot(uint64, protoio.Writer) error {
-	return sdkerrors.Wrap(sdkerrors.ErrLogic, "the flat store cannot take snapshots yet")
-}
-
-// Restore implements snapshottypes.Snapshotter. See Snapshot.
-func (s *Store) Restore(uint64, uint32, protoio.Reader) (snapshottypes.SnapshotItem, error) {
-	return snapshottypes.SnapshotItem{},
-		sdkerrors.Wrap(sdkerrors.ErrLogic, "the flat store cannot restore snapshots yet")
 }
 
 func newMemoryStore(typ types.StoreType) types.CommitKVStore {
