@@ -12,6 +12,7 @@ use alloy_primitives::B256;
 use axum::extract::ws::{Message, WebSocket};
 use futures::stream::{FuturesUnordered, SplitSink};
 use futures::{SinkExt, StreamExt};
+use nibiru_bft_state::CommittedBlock;
 use nibiru_node_rpc::jsonrpc::{reply, RpcError};
 use nibiru_search_evm::{rpc::log_json, Bloom, Filter, Log};
 use serde_json::value::RawValue;
@@ -55,27 +56,35 @@ pub(crate) type Heads = broadcast::Sender<Option<Arc<Head>>>;
 /// Starts the task that follows the chain. It ends with `api`.
 pub(crate) fn follow(api: &Arc<EthApi>) -> Heads {
     let (heads, _) = broadcast::channel(HEADS);
-    tokio::spawn(run(Arc::downgrade(api), heads.clone()));
+    // Subscribed here, so that no block passes before the task starts.
+    let blocks = api.subscribe();
+    tokio::spawn(run(blocks, Arc::downgrade(api), heads.clone()));
     heads
 }
 
-async fn run(api: Weak<EthApi>, heads: Heads) {
+pub(crate) async fn run(
+    mut blocks: broadcast::Receiver<Arc<CommittedBlock>>,
+    api: Weak<EthApi>,
+    heads: Heads,
+) {
     let reads = Arc::new(Semaphore::new(READS));
-    let Some(mut blocks) = api.upgrade().map(|a| a.subscribe()) else {
-        return;
-    };
     let mut next = None;
+    // Blocks that were dropped before the first one arrived.
+    let mut dropped = 0;
     loop {
         let block = match blocks.recv().await {
             Ok(block) => block,
             // The next block shows which ones are missing.
-            Err(RecvError::Lagged(_)) => continue,
+            Err(RecvError::Lagged(n)) => {
+                dropped += n;
+                continue;
+            }
             Err(RecvError::Closed) => return,
         };
         let Some(api) = api.upgrade() else { return };
         let api = api.with_reads(reads.clone());
         let height = block.block.header.height as u64;
-        let first = next.unwrap_or(height);
+        let first = next.unwrap_or(height.saturating_sub(dropped));
         next = Some(height + 1);
         if heads.receiver_count() == 0 {
             continue;

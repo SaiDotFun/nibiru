@@ -446,6 +446,35 @@ async fn a_connection_holds_few_filters() {
     assert_eq!(refused, [false, false, true, true]);
 }
 
+/// The task may start late, after its channel dropped blocks.
+#[tokio::test]
+async fn blocks_dropped_before_the_first_one_still_arrive() {
+    let all = recorded();
+    let (first, last) = (all.first, all.first + all.count - 1);
+    let limits = ServerLimits::default();
+    let (node, server, _) = start(all.bft, first, limits).await;
+    let mut source = server.api.subscribe();
+    node.tip.store(last, Ordering::SeqCst);
+
+    // Room for one block, so all but the last are dropped.
+    let (small, blocks) = tokio::sync::broadcast::channel(1);
+    for _ in first..last {
+        small.send(source.recv().await.unwrap()).unwrap();
+    }
+    drop(small);
+    let (heads, mut got) = tokio::sync::broadcast::channel(8);
+    subscribe::run(blocks, Arc::downgrade(&server.api), heads).await;
+    let mut numbers = vec![];
+    while let Ok(head) = got.recv().await {
+        let head = head.expect("each block can be read");
+        let header: Value = serde_json::from_str(head.header.get()).unwrap();
+        numbers.push(header["number"].clone());
+    }
+    let wanted = (first + 1..=last).map(|h| json!(crate::tx::hex_u64(h)));
+    assert!(numbers.len() > 1);
+    assert_eq!(numbers, wanted.collect::<Vec<_>>());
+}
+
 #[tokio::test]
 async fn subscriptions_follow_the_chain() {
     let all = recorded();
