@@ -355,12 +355,11 @@ def main() -> None:
     sys.exit(compare() > 0)
 
 
-def compare(steps: bool = True) -> int:
+def compare() -> int:
     received = {node: Received(node) for node in NODES}
     for node in received.values():
         check(node)
-        if steps:
-            check_steps(node)
+        check_steps(node)
     return report(received, {n: comparisons(r) for n, r in received.items()})
 
 
