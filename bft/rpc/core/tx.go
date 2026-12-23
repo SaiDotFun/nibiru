@@ -5,11 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
 	"time"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
-	cmtmath "github.com/NibiruChain/nibiru/v2/bft/libs/math"
 	cmtquery "github.com/NibiruChain/nibiru/v2/bft/libs/pubsub/query"
 	ctypes "github.com/NibiruChain/nibiru/v2/bft/rpc/core/types"
 	rpctypes "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/types"
@@ -84,47 +82,25 @@ func (env *Environment) txSearchRPC(
 	if (query == nil) == (filter == nil) {
 		return nil, errors.New("provide exactly one of query or filter")
 	}
-	results, err := env.matchingTransactions(ctx.Context(), query, filter)
+	page := kv.Page{Number: 1, Size: env.validatePerPage(perPagePtr), Descending: orderBy == "desc"}
+	if pagePtr != nil {
+		page.Number = *pagePtr
+	}
+	results, totalCount, err := env.matchingTransactions(ctx.Context(), query, filter, page)
 	if err != nil {
 		return nil, err
 	}
-
-	// sort results (must be done before pagination)
 	switch orderBy {
-	case "desc":
-		sort.Slice(results, func(i, j int) bool {
-			if results[i].Height == results[j].Height {
-				return results[i].Index > results[j].Index
-			}
-			return results[i].Height > results[j].Height
-		})
-	case "asc", "":
-		sort.Slice(results, func(i, j int) bool {
-			if results[i].Height == results[j].Height {
-				return results[i].Index < results[j].Index
-			}
-			return results[i].Height < results[j].Height
-		})
+	case "desc", "asc", "":
 	default:
 		return nil, errors.New("expected order_by to be either `asc` or `desc` or empty")
 	}
-
-	// paginate results
-	totalCount := len(results)
-	perPage := env.validatePerPage(perPagePtr)
-
-	page, err := validatePage(pagePtr, perPage, totalCount)
-	if err != nil {
+	if _, err := validatePage(pagePtr, page.Size, totalCount); err != nil {
 		return nil, err
 	}
 
-	skipCount := validateSkipCount(page, perPage)
-	pageSize := cmtmath.MinInt(perPage, totalCount-skipCount)
-
-	apiResults := make([]*ctypes.ResultTx, 0, pageSize)
-	for i := skipCount; i < skipCount+pageSize; i++ {
-		r := results[i]
-
+	apiResults := make([]*ctypes.ResultTx, 0, len(results))
+	for _, r := range results {
 		var proof types.TxProof
 		if prove {
 			block := env.BlockStore.LoadBlock(r.Height)
@@ -146,37 +122,43 @@ func (env *Environment) txSearchRPC(
 	return &ctypes.ResultTxSearch{Txs: apiResults, TotalCount: totalCount}, nil
 }
 
-func (env *Environment) matchingTransactions(ctx context.Context, query *string, filter *kv.SearchFilter) ([]*abci.TxResult, error) {
+func (env *Environment) matchingTransactions(ctx context.Context, query *string, filter *kv.SearchFilter, page kv.Page) ([]*abci.TxResult, int, error) {
 	if filter != nil {
 		encoded, err := json.Marshal(filter)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		if len(encoded) > 16*1024 {
-			return nil, errors.New("maximum structured transaction filter length exceeded")
+			return nil, 0, errors.New("maximum structured transaction filter length exceeded")
 		}
 		index, ok := env.TxIndexer.(interface {
-			SearchFilter(context.Context, kv.SearchFilter) ([]*abci.TxResult, error)
+			SearchFilter(context.Context, kv.SearchFilter, kv.Page) ([]*abci.TxResult, int, error)
 		})
 		if !ok {
-			return nil, errors.New("structured transaction search is not supported by the configured transaction indexer")
+			return nil, 0, errors.New("structured transaction search is not supported by the configured transaction indexer")
 		}
 		searchCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		return index.SearchFilter(searchCtx, *filter)
+		return index.SearchFilter(searchCtx, *filter, page)
 	}
 
 	if len(*query) > maxQueryLength {
-		return nil, errors.New("maximum query length exceeded")
+		return nil, 0, errors.New("maximum query length exceeded")
 	}
 	q, err := cmtquery.New(*query)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	if index, ok := env.TxIndexer.(interface {
-		SearchByTransaction(context.Context, *cmtquery.Query) ([]*abci.TxResult, error)
-	}); ok {
-		return index.SearchByTransaction(ctx, q)
+	index, ok := env.TxIndexer.(interface {
+		SearchPage(context.Context, *cmtquery.Query, kv.Page) ([]*abci.TxResult, int, error)
+	})
+	if !ok {
+		// The PostgreSQL sink is the only other indexer. Its Search reports why
+		// it cannot serve queries.
+		if _, err := env.TxIndexer.Search(ctx, q); err != nil {
+			return nil, 0, err
+		}
+		return nil, 0, errors.New("transaction search is not supported by the configured transaction indexer")
 	}
-	return env.TxIndexer.Search(ctx, q)
+	return index.SearchPage(ctx, q, page)
 }

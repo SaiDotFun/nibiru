@@ -6,7 +6,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -192,75 +194,76 @@ func (txi *TxIndex) indexEvents(result *abci.TxResult, hash []byte, store dbm.Ba
 	return nil
 }
 
-// Search performs a search using the given query.
+// Search returns every transaction for which one event satisfies all of the
+// event conditions in the query, in block order.
 //
 // It breaks the query into conditions (like "tx.height > 5"). For each
 // condition, it queries the DB index. A hash-only query uses direct lookup.
 // Other conditions use the event and height indexes, and any hash condition
 // further restricts their matches. Providing both bounds for a range can
-// reduce the scan. Results are returned in no particular order.
+// reduce the scan.
 //
 // Search will exit early and return any result fetched so far,
 // when a message is received on the context chan.
 func (txi *TxIndex) Search(ctx context.Context, q *query.Query) ([]*abci.TxResult, error) {
-	return txi.search(ctx, q, false)
+	results, _, err := txi.search(ctx, q, false, Page{Number: 1, Size: math.MaxInt})
+	return results, err
 }
 
-// SearchByTransaction allows conditions to match different indexed events
-// within the same transaction inclusion.
-func (txi *TxIndex) SearchByTransaction(ctx context.Context, q *query.Query) ([]*abci.TxResult, error) {
-	return txi.search(ctx, q, true)
+// SearchPage returns one page of matching transactions and the total number of
+// matches. Conditions can match different indexed events within the same
+// transaction inclusion. Only the receipts on the page are decoded.
+func (txi *TxIndex) SearchPage(ctx context.Context, q *query.Query, page Page) ([]*abci.TxResult, int, error) {
+	return txi.search(ctx, q, true, page)
 }
 
-func (txi *TxIndex) search(ctx context.Context, q *query.Query, byTransaction bool) ([]*abci.TxResult, error) {
+func (txi *TxIndex) search(ctx context.Context, q *query.Query, byTransaction bool, page Page) ([]*abci.TxResult, int, error) {
 	conditions, err := q.ConditionsWithExactDecimals()
 	if err != nil {
-		return nil, fmt.Errorf("error during parsing conditions from query: %w", err)
+		return nil, 0, fmt.Errorf("error during parsing conditions from query: %w", err)
 	}
-	return txi.searchConditions(ctx, conditions, byTransaction)
+	collector := newPageCollector(page)
+	if err := txi.visitMatches(ctx, conditions, byTransaction, collector.add); err != nil {
+		return nil, 0, err
+	}
+	return txi.loadPage(collector)
 }
 
-func (txi *TxIndex) searchConditions(ctx context.Context, conditions []query.Condition, byTransaction bool) ([]*abci.TxResult, error) {
-	select {
-	case <-ctx.Done():
-		return make([]*abci.TxResult, 0), nil
-
-	default:
+// visitMatches calls visit once for each matching transaction, in no particular
+// order. A repeated transaction matches only at the position of its receipt.
+func (txi *TxIndex) visitMatches(ctx context.Context, conditions []query.Condition, byTransaction bool, visit func(eventMatch)) error {
+	if ctx.Err() != nil {
+		return nil
 	}
-
-	var hashesInitialized bool
-	filteredMatches := make(map[eventMatch]struct{})
 
 	hash, conditions, conflicting, err := extractHashFilter(conditions)
 	if err != nil {
-		return nil, fmt.Errorf("error during searching for a hash in the query: %w", err)
+		return fmt.Errorf("error during searching for a hash in the query: %w", err)
 	}
 	conditions, heightRange, err := indexer.ExtractHeightFilter(conditions, types.TxHeightKey)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	ranges, rangeIndexes, err := indexer.CollectHistoricalRanges(conditions)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if conflicting {
-		return []*abci.TxResult{}, nil
+		return nil
 	}
 	heightInfo := HeightInfo{heightRange: heightRange}
 	var hashResult *abci.TxResult
 	if hash != nil {
 		hashResult, err = txi.Get(hash)
 		if err != nil {
-			return []*abci.TxResult{}, fmt.Errorf("error while retrieving the result: %w", err)
+			return fmt.Errorf("error while retrieving the result: %w", err)
 		}
-		if hashResult == nil {
-			return []*abci.TxResult{}, nil
-		}
-		if !checkHeightConditions(heightInfo, hashResult.Height) {
-			return []*abci.TxResult{}, nil
+		if hashResult == nil || !checkHeightConditions(heightInfo, hashResult.Height) {
+			return nil
 		}
 		if len(conditions) == 0 {
-			return []*abci.TxResult{hashResult}, nil
+			visit(eventMatch{hash: string(hash), height: hashResult.Height, index: hashResult.Index})
+			return nil
 		}
 		// Only event entries at the known transaction height can match the hash.
 		heightInfo.height = hashResult.Height
@@ -271,7 +274,7 @@ func (txi *TxIndex) searchConditions(ctx context.Context, conditions []query.Con
 	if lower != nil && upper != nil {
 		switch lower.Cmp(upper) {
 		case 1:
-			return []*abci.TxResult{}, nil
+			return nil
 		case 0:
 			exactHeight = true
 			if lower.IsInt64() {
@@ -288,71 +291,44 @@ func (txi *TxIndex) searchConditions(ctx context.Context, conditions []query.Con
 			ranges[types.TxHeightKey] = indexer.IntegerHistoricalRange(heightRange)
 		}
 	}
+
+	scans := make([]keyScan, 0, len(ranges)+len(conditions))
 	for attribute, qr := range ranges {
-		filteredMatches = txi.matchRange(ctx, attribute, qr, filteredMatches, !hashesInitialized, heightInfo, byTransaction)
-		hashesInitialized = true
-		if len(filteredMatches) == 0 {
-			break
+		// A slash can be part of either the composite key or the indexed value.
+		// Preserve legacy range behavior until the index can distinguish them.
+		if strings.Contains(attribute, tagKeySeparator) {
+			return nil
 		}
+		scans = append(scans, rangeScan(attribute, qr))
 	}
-
-	// Match the remaining non-range conditions.
 	for i, c := range conditions {
-		if intInSlice(i, rangeIndexes) {
-			continue
-		}
-
-		if !hashesInitialized {
-			filteredMatches = txi.match(ctx, c, startKeyForCondition(c, heightInfo.height), filteredMatches, true, heightInfo, byTransaction)
-			hashesInitialized = true
-
-			// Ignore any remaining conditions if the first condition resulted
-			// in no matches (assuming implicit AND operand).
-			if len(filteredMatches) == 0 {
-				break
-			}
-		} else {
-			filteredMatches = txi.match(ctx, c, startKeyForCondition(c, heightInfo.height), filteredMatches, false, heightInfo, byTransaction)
+		if !intInSlice(i, rangeIndexes) {
+			scans = append(scans, conditionScan(c, heightInfo.height))
 		}
 	}
-
-	results := make([]*abci.TxResult, 0, len(filteredMatches))
-	type receipt struct {
-		result   *abci.TxResult
-		returned bool
+	if len(scans) == 0 {
+		return nil
 	}
-	loaded := make(map[string]receipt)
-	hashString := string(hash)
-RESULTS_LOOP:
-	for match := range filteredMatches {
-		select {
-		case <-ctx.Done():
-			break RESULTS_LOOP
-		default:
-		}
-		if hashResult != nil {
-			if match.hash == hashString && match.matchesReceipt(hashResult) {
-				return []*abci.TxResult{hashResult}, nil
-			}
-			continue
-		}
 
-		entry, ok := loaded[match.hash]
-		if !ok {
-			res, err := txi.Get([]byte(match.hash))
+	visitCurrent := func(match eventMatch) error {
+		receipt := hashResult
+		if hashResult == nil {
+			receipt, err = txi.receiptPosition([]byte(match.hash))
 			if err != nil {
-				return nil, fmt.Errorf("failed to get Tx{%X}: %w", match.hash, err)
+				return fmt.Errorf("failed to get Tx{%X}: %w", match.hash, err)
 			}
-			entry.result = res
-			loaded[match.hash] = entry
+		} else if match.hash != string(hash) {
+			return nil
 		}
-		if !entry.returned && match.matchesReceipt(entry.result) {
-			results = append(results, entry.result)
-			entry.returned = true
-			loaded[match.hash] = entry
+		if match.matchesReceipt(receipt) {
+			visit(match)
 		}
+		return nil
 	}
-	return results, nil
+	if byTransaction && !slices.ContainsFunc(scans, func(s keyScan) bool { return !s.ordered }) {
+		return txi.visitOrdered(ctx, scans, heightInfo, visitCurrent)
+	}
+	return txi.visitUnordered(ctx, scans, heightInfo, byTransaction, visitCurrent)
 }
 
 func extractHashFilter(conditions []query.Condition) (hash []byte, remaining []query.Condition, conflicting bool, err error) {
@@ -388,235 +364,6 @@ type eventMatch struct {
 
 func (m eventMatch) matchesReceipt(result *abci.TxResult) bool {
 	return result != nil && m.height == result.Height && m.index == result.Index
-}
-
-func addEventMatch(matches map[eventMatch]struct{}, key, hash []byte, heightInfo HeightInfo, byTransaction bool) {
-	match, ok := eventMatchFromKey(key)
-	if !ok || !checkHeightConditions(heightInfo, match.height) {
-		return
-	}
-	if byTransaction {
-		match.eventSeq = ""
-	}
-	// The iterator may reuse its buffers on the next iteration.
-	match.hash = string(hash)
-	matches[match] = struct{}{}
-}
-
-// match returns all matching txs by hash that meet a given condition and start
-// key. An already filtered result (filteredMatches) is provided such that any
-// non-intersecting matches are removed.
-//
-// NOTE: filteredMatches may be empty if no previous condition has matched.
-func (txi *TxIndex) match(
-	ctx context.Context,
-	c query.Condition,
-	startKeyBz []byte,
-	filteredMatches map[eventMatch]struct{},
-	firstRun bool,
-	heightInfo HeightInfo,
-	byTransaction bool,
-) map[eventMatch]struct{} {
-	// A previous match was attempted but resulted in no matches, so we return
-	// no matches (assuming AND operand).
-	if !firstRun && len(filteredMatches) == 0 {
-		return filteredMatches
-	}
-
-	matches := make(map[eventMatch]struct{})
-
-	switch c.Op {
-	case query.OpEqual:
-		it, err := dbm.IteratePrefix(txi.store, startKeyBz)
-		if err != nil {
-			panic(err)
-		}
-		defer it.Close()
-		operand := fmt.Sprint(c.Operand)
-
-	EQ_LOOP:
-		for ; it.Valid(); it.Next() {
-			key := it.Key()
-			// The prefix can also match values that continue after a slash.
-			if value, ok := indexedAttributeValue(key, c.CompositeKey); ok && value == operand {
-				addEventMatch(matches, key, it.Value(), heightInfo, byTransaction)
-			}
-			// Potentially exit early.
-			select {
-			case <-ctx.Done():
-				break EQ_LOOP
-			default:
-			}
-		}
-		if err := it.Error(); err != nil {
-			panic(err)
-		}
-
-	case query.OpExists:
-		// XXX: can't use startKeyBz here because c.Operand is nil
-		// (e.g. "account.owner/<nil>/" won't match w/ a single row)
-		it, err := dbm.IteratePrefix(txi.store, startKey(c.CompositeKey))
-		if err != nil {
-			panic(err)
-		}
-		defer it.Close()
-
-	EXISTS_LOOP:
-		for ; it.Valid(); it.Next() {
-			addEventMatch(matches, it.Key(), it.Value(), heightInfo, byTransaction)
-
-			// Potentially exit early.
-			select {
-			case <-ctx.Done():
-				break EXISTS_LOOP
-			default:
-			}
-		}
-		if err := it.Error(); err != nil {
-			panic(err)
-		}
-
-	case query.OpContains:
-		// XXX: startKey does not apply here.
-		// For example, if startKey = "account.owner/an/" and search query = "account.owner CONTAINS an"
-		// we can't iterate with prefix "account.owner/an/" because we might miss keys like "account.owner/Ulan/"
-		it, err := dbm.IteratePrefix(txi.store, startKey(c.CompositeKey))
-		if err != nil {
-			panic(err)
-		}
-		defer it.Close()
-
-	CONTAINS_LOOP:
-		for ; it.Valid(); it.Next() {
-			key := it.Key()
-			if value, ok := indexedAttributeValue(key, c.CompositeKey); ok && strings.Contains(value, c.Operand.(string)) {
-				addEventMatch(matches, key, it.Value(), heightInfo, byTransaction)
-			}
-
-			// Potentially exit early.
-			select {
-			case <-ctx.Done():
-				break CONTAINS_LOOP
-			default:
-			}
-		}
-		if err := it.Error(); err != nil {
-			panic(err)
-		}
-	default:
-		panic("other operators should be handled already")
-	}
-
-	if len(matches) == 0 || firstRun {
-		// Either:
-		//
-		// 1. Regardless if a previous match was attempted, which may have had
-		// results, but no match was found for the current condition, then we
-		// return no matches (assuming AND operand).
-		//
-		// 2. A previous match was not attempted, so we return all results.
-		return matches
-	}
-
-	// Remove/reduce matches in filteredMatches that were not found in this
-	// match (matches).
-REMOVE_LOOP:
-	for k := range filteredMatches {
-		if _, ok := matches[k]; !ok {
-			delete(filteredMatches, k)
-
-			// Potentially exit early.
-			select {
-			case <-ctx.Done():
-				break REMOVE_LOOP
-			default:
-			}
-		}
-	}
-
-	return filteredMatches
-}
-
-// matchRange returns all matching txs by hash that meet a given queryRange and
-// start key. An already filtered result (filteredMatches) is provided such that
-// any non-intersecting matches are removed.
-//
-// NOTE: filteredMatches may be empty if no previous condition has matched.
-func (txi *TxIndex) matchRange(
-	ctx context.Context,
-	attribute string,
-	qr indexer.HistoricalRange,
-	filteredMatches map[eventMatch]struct{},
-	firstRun bool,
-	heightInfo HeightInfo,
-	byTransaction bool,
-) map[eventMatch]struct{} {
-	// A previous match was attempted but resulted in no matches, so we return
-	// no matches (assuming AND operand).
-	if !firstRun && len(filteredMatches) == 0 {
-		return filteredMatches
-	}
-
-	matches := make(map[eventMatch]struct{})
-
-	// A slash can be part of either the composite key or the indexed value.
-	// Preserve legacy range behavior until the index can distinguish them.
-	if strings.Contains(attribute, tagKeySeparator) {
-		return matches
-	}
-
-	it, err := dbm.IteratePrefix(txi.store, startKey(attribute))
-	if err != nil {
-		panic(err)
-	}
-	defer it.Close()
-
-LOOP:
-	for ; it.Valid(); it.Next() {
-		key := it.Key()
-		if value, ok := indexedAttributeValue(key, attribute); ok && qr.MatchWithTrimmedNumbers(value) {
-			addEventMatch(matches, key, it.Value(), heightInfo, byTransaction)
-		}
-
-		// Potentially exit early.
-		select {
-		case <-ctx.Done():
-			break LOOP
-		default:
-		}
-	}
-	if err := it.Error(); err != nil {
-		panic(err)
-	}
-
-	if len(matches) == 0 || firstRun {
-		// Either:
-		//
-		// 1. Regardless if a previous match was attempted, which may have had
-		// results, but no match was found for the current condition, then we
-		// return no matches (assuming AND operand).
-		//
-		// 2. A previous match was not attempted, so we return all results.
-		return matches
-	}
-
-	// Remove/reduce matches in filteredMatches that were not found in this
-	// match (matches).
-REMOVE_LOOP:
-	for k := range filteredMatches {
-		if _, ok := matches[k]; !ok {
-			delete(filteredMatches, k)
-
-			// Potentially exit early.
-			select {
-			case <-ctx.Done():
-				break REMOVE_LOOP
-			default:
-			}
-		}
-	}
-
-	return filteredMatches
 }
 
 // Keys
@@ -683,13 +430,6 @@ func keyForHeight(result *abci.TxResult) []byte {
 		// Otherwise queries break expecting 5 entries
 		eventSeqSeparator+"0",
 	))
-}
-
-func startKeyForCondition(c query.Condition, height int64) []byte {
-	if height > 0 {
-		return startKey(c.CompositeKey, c.Operand, height)
-	}
-	return startKey(c.CompositeKey, c.Operand)
 }
 
 func startKey(fields ...interface{}) []byte {
