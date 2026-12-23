@@ -638,6 +638,9 @@ func (g *gen) handmade() []Vector {
 		must(err)
 		sign(name, msg)
 	}
+	add("amino validator without commission limits", tx(sized(1, wrap("/cosmos.staking.v1beta1.MsgCreateValidator", join(
+		sized(2, join(sized(1, []byte("1")), sized(2, nil))), sized(3, []byte("1")),
+		sized(4, []byte(from.String())), sized(5, []byte(sdk.ValAddress(from).String()))))), auth))
 	member := &secp256k1.PubKey{Key: append([]byte{3}, make([]byte, 32)...)}
 	keys := map[string]cryptotypes.PubKey{
 		"validator with ed25519 key":  &ed25519.PubKey{Key: make([]byte, 32)},
