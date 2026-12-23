@@ -110,10 +110,7 @@ impl Drop for Process {
             let _ = self.child.wait();
         }
         if std::thread::panicking() {
-            let log = fs::read_to_string(&self.log).unwrap_or_default();
-            let lines: Vec<_> = log.lines().collect();
-            let last = &lines[lines.len().saturating_sub(25)..];
-            eprintln!("== {}\n{}", self.log.display(), last.join("\n"));
+            eprintln!("== {}\n{}", self.log.display(), self.output());
         }
     }
 }
@@ -131,8 +128,10 @@ fn run(command: &mut Command) -> String {
         stdout,
         stderr,
     } = command.output().unwrap();
-    let error = String::from_utf8_lossy(&stderr);
-    assert!(status.success(), "{:?}: {error}", command.get_args());
+    if !status.success() {
+        let [out, err] = [&stdout, &stderr].map(|s| String::from_utf8_lossy(s));
+        panic!("{:?}: {status}\n{out}\n{err}", command.get_args());
+    }
     String::from_utf8(stdout).unwrap().trim().into()
 }
 
@@ -311,15 +310,20 @@ impl Validators {
             env!("CARGO_MANIFEST_DIR"),
             "/../../../app/wasmext/wasm_cli_test/testdata/cw_nameservice.wasm"
         );
-        self.submit(&["wasm", "store", code]).await;
-        let new = ["wasm", "instantiate", "1", "{}", "--label", "names"];
-        let result = self.submit(&[&new[..], &["--no-admin"]].concat()).await;
-        let events = result["events"].as_array().unwrap();
-        let mut attributes = events
-            .iter()
-            .flat_map(|e| e["attributes"].as_array().unwrap());
-        let address = attributes.find(|a| a["key"] == "_contract_address");
-        address.unwrap()["value"].as_str().unwrap().into()
+        let attribute = |result: Value, key: &str| -> String {
+            let events = result["events"].as_array().unwrap();
+            let mut attributes = events
+                .iter()
+                .flat_map(|e| e["attributes"].as_array().unwrap());
+            let found = attributes.find(|a| a["key"] == key).unwrap();
+            found["value"].as_str().unwrap().into()
+        };
+        // nibid has code of its own from the first block on.
+        let stored = self.submit(&["wasm", "store", code]).await;
+        let id = attribute(stored, "code_id");
+        let new = ["wasm", "instantiate", &id, "{}", "--label", "names"];
+        let created = self.submit(&[&new[..], &["--no-admin"]].concat()).await;
+        attribute(created, "_contract_address")
     }
 
     async fn register(&self, name_service: &str, name: &str) {
@@ -541,8 +545,10 @@ async fn goes_on_after_it_is_killed_within_a_block() {
         })
         .await;
         if node.ended() {
-            let output = node.output();
-            assert!(output.contains("while a commit is pending"), "{output}");
+            // Only the application tells why.
+            let reason = "while a commit is pending";
+            let (ours, output) = (node.output(), app.output());
+            assert!(output.contains(reason), "{ours}\n{output}");
             unfinished += 1;
             app.kill();
             app = start_app(&config).await;
