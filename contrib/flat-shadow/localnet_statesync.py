@@ -33,6 +33,7 @@ P2P_PORT = 36656
 # The node dials its own gRPC server at 127.0.0.1, whatever its address is. On a
 # shared port, node B would answer EVM calls from A's state.
 GRPC_PORTS = {A_HOST: 19130, B_HOST: 19131}
+LOG = ["--log_level", "info", "--log_format", "json"]  # logged() reads it.
 TRIES = 5  # per kill: a small state restores in milliseconds
 
 
@@ -106,7 +107,7 @@ def join(nodes, home, trusted):
     """Write an empty home that state syncs from node a and trusts one header."""
     a, b = nodes[0], Localnet(nodes[0].nibid, home, B_HOST)
     nodes.append(b)
-    b.flags = ["--json-rpc.enable", "--log_level", "info"]
+    b.flags = ["--json-rpc.enable", *LOG]
     # A validator key of its own: with A's key both nodes would sign.
     run(b.nibid, "init", "b", "--chain-id", CHAIN_ID, "--home", home)
     shutil.copy(f"{a.home}/config/genesis.json", f"{home}/config")
@@ -225,7 +226,7 @@ def milestone(nodes, flat_import, out):
     print(f"== Flat, H = {H}")
     # Keep every snapshot, so that none goes away while B fetches it.
     a.flags = ["--state-sync.snapshot-interval", "5", "--state-sync.snapshot-keep-recent", "0",
-               "--log_level", "info"]
+               *LOG]
     a.start_flat()
     a.wait(H + 2)
     check(a.app_hash(H + 1) == iavl_hash, "header H+1 carries the IAVL hash of H")
