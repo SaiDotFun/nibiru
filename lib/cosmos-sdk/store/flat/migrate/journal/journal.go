@@ -152,12 +152,34 @@ func (j *Journal) Append(e Entry) error {
 	if j.failed != nil {
 		return j.failed
 	}
-	if err := j.append(e); err != nil {
+	j.failed = j.append(e)
+	j.wake()
+	return j.failed
+}
+
+// Fail reports that recording stopped before a block reached Append. Append
+// then refuses further blocks, and Wait returns err after the recorded ones. An
+// earlier failure is kept. The failure is not stored: after a restart, Recover
+// finds the missing heights.
+func (j *Journal) Fail(err error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.failed == nil && err != nil {
 		j.failed = err
+		j.wake()
 	}
+}
+
+// Err returns why recording stopped, or nil.
+func (j *Journal) Err() error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.failed
+}
+
+func (j *Journal) wake() {
 	close(j.changed)
 	j.changed = make(chan struct{})
-	return j.failed
 }
 
 func (j *Journal) append(e Entry) error {
@@ -255,8 +277,11 @@ func (j *Journal) At(height int64) (Entry, error) {
 // resumes, or Reset and import again.
 //
 // shadow is the height of the flat store, or 0 while it does not exist. A flat
-// store above the source holds abandoned blocks and is an ErrConflict.
-func (j *Journal) Recover(source types.CommitID, shadow int64) error {
+// store above the source holds abandoned blocks and is an ErrConflict. imported
+// is the source's commit that the flat store was imported from. Without entries,
+// nothing shows which blocks a flat store followed after its import, so only one
+// that is still at an import of the source's last commit is accepted.
+func (j *Journal) Recover(source, imported types.CommitID, shadow int64) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if shadow > source.Version {
@@ -265,6 +290,10 @@ func (j *Journal) Recover(source types.CommitID, shadow int64) error {
 	if j.base == nil {
 		if shadow > 0 && shadow < source.Version {
 			return fmt.Errorf("%w: %d through %d", ErrGap, shadow+1, source.Version)
+		}
+		if shadow > 0 && (shadow != imported.Version || !bytes.Equal(imported.Hash, source.Hash)) {
+			return fmt.Errorf("%w: no journal for the flat store at %d, imported at %d with app hash %X; source has %X",
+				ErrConflict, shadow, imported.Version, imported.Hash, source.Hash)
 		}
 		return nil
 	}

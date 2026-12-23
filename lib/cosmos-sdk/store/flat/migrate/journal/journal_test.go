@@ -282,7 +282,7 @@ func TestCrashBetweenCommitAndJournal(t *testing.T) {
 	require.EqualValues(t, 0, base)
 	require.EqualValues(t, 9, tip)
 	src = newChain(t, db, j)
-	require.ErrorIs(t, j.Recover(src.root.LastCommitID(), 4), ErrGap)
+	require.ErrorIs(t, j.Recover(src.root.LastCommitID(), types.CommitID{}, 4), ErrGap)
 
 	_, err := src.try(t)
 	require.ErrorIs(t, err, ErrGap)
@@ -295,26 +295,26 @@ func TestCrashBetweenCommitAndJournal(t *testing.T) {
 func TestRecover(t *testing.T) {
 	j := openMem(t, vfs.NewMem())
 	defer j.Close()
-	require.NoError(t, j.Recover(types.CommitID{Version: 7}, 0), "nothing recorded and no copy yet")
-	require.ErrorIs(t, j.Recover(types.CommitID{Version: 7}, 5), ErrGap, "a copy without its journal")
+	require.NoError(t, j.Recover(types.CommitID{Version: 7}, types.CommitID{}, 0), "nothing recorded and no copy yet")
+	require.ErrorIs(t, j.Recover(types.CommitID{Version: 7}, types.CommitID{}, 5), ErrGap, "a copy without its journal")
 
 	src := newChain(t, dbm.NewMemDB(), j)
 	var ids []types.CommitID
 	for range 10 {
 		ids = append(ids, src.commit(t))
 	}
-	require.NoError(t, j.Recover(ids[9], 10))
-	require.ErrorIs(t, j.Recover(types.CommitID{Version: 10, Hash: ids[8].Hash}, 0), ErrConflict)
-	require.ErrorIs(t, j.Recover(ids[6], 8), ErrConflict, "flat store kept abandoned blocks")
+	require.NoError(t, j.Recover(ids[9], types.CommitID{}, 10))
+	require.ErrorIs(t, j.Recover(types.CommitID{Version: 10, Hash: ids[8].Hash}, types.CommitID{}, 0), ErrConflict)
+	require.ErrorIs(t, j.Recover(ids[6], types.CommitID{}, 8), ErrConflict, "flat store kept abandoned blocks")
 
 	require.NoError(t, src.root.RollbackToVersion(7))
-	require.NoError(t, j.Recover(src.root.LastCommitID(), 7))
+	require.NoError(t, j.Recover(src.root.LastCommitID(), types.CommitID{}, 7))
 	_, tip, _ := j.Range()
 	require.EqualValues(t, 7, tip)
 	src.commit(t)
 
 	require.NoError(t, j.Prune(8))
-	require.ErrorIs(t, j.Recover(ids[6], 0), ErrConflict, "the rollback target was already pruned")
+	require.ErrorIs(t, j.Recover(ids[6], types.CommitID{}, 0), ErrConflict, "the rollback target was already pruned")
 	require.NoError(t, j.Reset())
 	_, _, ok := j.Range()
 	require.False(t, ok)
@@ -402,4 +402,62 @@ func TestReplayReportsTargetPanic(t *testing.T) {
 	require.ErrorContains(t, err, "disk failed")
 	_, err = NewReplayer(j, target, testKeys[:1], types.CommitID{}).CatchUp(context.Background())
 	require.ErrorIs(t, err, ErrConflict)
+}
+
+func TestFailWakesTheReplayer(t *testing.T) {
+	j := openMem(t, vfs.NewMem())
+	defer j.Close()
+	src := newChain(t, dbm.NewMemDB(), j)
+	src.commit(t)
+	target := newRoot(t, dbm.NewMemDB())
+	replayer := NewReplayer(j, target, testKeys, types.CommitID{})
+	done := make(chan error, 1)
+	go func() { done <- replayer.Follow(context.Background()) }()
+
+	stopped := errors.New("capture stopped")
+	j.Fail(stopped)
+	j.Fail(errors.New("later"))
+	require.ErrorIs(t, <-done, stopped)
+	require.EqualValues(t, 1, target.LastCommitID().Version, "recorded blocks are applied first")
+	_, err := src.try(t)
+	require.ErrorIs(t, err, stopped)
+	require.ErrorIs(t, replayer.Ready(src.root.LastCommitID()), stopped)
+}
+
+// Without entries, a copy past its import may hold blocks that the source has
+// rolled back and executed again, even if the heights agree.
+func TestRecoverWithoutEntries(t *testing.T) {
+	j := openMem(t, vfs.NewMem())
+	defer j.Close()
+	last := types.CommitID{Version: 7, Hash: []byte("app hash at 7")}
+	require.NoError(t, j.Recover(last, last, 7), "imported from the stopped source")
+	for name, imported := range map[string]types.CommitID{
+		"followed since": {Version: 5, Hash: []byte("app hash at 5")},
+		"abandoned":      {Version: 7, Hash: []byte("another block 7")},
+		"unknown":        {},
+	} {
+		require.ErrorIs(t, j.Recover(last, imported, 7), ErrConflict, name)
+	}
+}
+
+func TestReady(t *testing.T) {
+	j := openMem(t, vfs.NewMem())
+	defer j.Close()
+	src, target := newChain(t, dbm.NewMemDB(), j), newRoot(t, dbm.NewMemDB())
+	src.commit(t)
+	second := src.commit(t)
+	replayer := NewReplayer(j, target, testKeys, types.CommitID{})
+	require.ErrorIs(t, replayer.Ready(second), ErrGap, "behind")
+	_, err := replayer.CatchUp(context.Background())
+	require.NoError(t, err)
+	require.NoError(t, replayer.Ready(second))
+	require.ErrorIs(t, replayer.Ready(types.CommitID{Version: 2, Hash: []byte("other")}), ErrConflict)
+	require.ErrorIs(t, replayer.Ready(src.execute(t)), ErrGap, "the source committed a block the journal lacks")
+
+	// A node that stopped for the import has no journal at all.
+	empty := openMem(t, vfs.NewMem())
+	defer empty.Close()
+	require.NoError(t, NewReplayer(empty, target, testKeys, second).Ready(second))
+	require.ErrorIs(t, NewReplayer(empty, target, testKeys, types.CommitID{Version: 1, Hash: second.Hash}).Ready(second), ErrGap)
+	require.ErrorIs(t, NewReplayer(empty, target, testKeys, types.CommitID{Version: 2}).Ready(second), ErrConflict)
 }
