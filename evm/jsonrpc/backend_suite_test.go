@@ -112,10 +112,7 @@ func (s *BackendSuite) SetupSuite() {
 		ExpectedERC20InitialSupplyWei: erc20InitialSupplyWei(),
 	}
 
-	// Both transactions use the pending nonce. Send them in order before
-	// waiting for either receipt, so they can land in the same block.
-	transfer := s.SendNibiViaEthTransfer(recipient, amountToSend)
-	deploy, contract := s.DeployTestContract()
+	transfer, deploy, contract := s.transferAndDeploy(recipient)
 	for _, pending := range []struct {
 		name string
 		hash gethcommon.Hash
@@ -174,27 +171,21 @@ func (s *BackendSuite) SendNibiViaEthTransfer(
 	to gethcommon.Address,
 	amount *big.Int,
 ) gethcommon.Hash {
-	nonce := s.getCurrentNonce(s.evmSenderEthAddr)
-	return SendTransaction(
-		s,
-		&gethcore.LegacyTx{
-			To:       &to,
-			Nonce:    uint64(nonce),
-			Value:    amount,
-			Gas:      params.TxGas,
-			GasPrice: big.NewInt(1),
-		},
-	)
+	return SendTransaction(s, transferTx(to, amount, s.getCurrentNonce(s.evmSenderEthAddr)))
 }
 
-// DeployTestContract deploys test erc20 contract
-func (s *BackendSuite) DeployTestContract() (gethcommon.Hash, gethcommon.Address) {
+func transferTx(to gethcommon.Address, amount *big.Int, nonce uint64) *gethcore.LegacyTx {
+	return &gethcore.LegacyTx{To: &to, Nonce: nonce, Value: amount, Gas: params.TxGas, GasPrice: big.NewInt(1)}
+}
+
+// Only this suite signs with the sender, so reserve both nonces from one read.
+func (s *BackendSuite) transferAndDeploy(to gethcommon.Address) (gethcommon.Hash, gethcommon.Hash, gethcommon.Address) {
 	packedArgs, err := embeds.SmartContract_TestERC20.ABI.Pack("")
 	s.Require().NoError(err)
 	bytecodeForCall := append(embeds.SmartContract_TestERC20.Bytecode, packedArgs...)
 	nonce := s.getCurrentNonce(s.evmSenderEthAddr)
-	s.Require().NoError(err)
-
+	transfer := SendTransaction(s, transferTx(to, amountToSend, nonce))
+	nonce++
 	txHash := SendTransaction(
 		s,
 		&gethcore.LegacyTx{
@@ -205,16 +196,24 @@ func (s *BackendSuite) DeployTestContract() (gethcommon.Hash, gethcommon.Address
 		},
 	)
 	contractAddr := crypto.CreateAddress(s.evmSenderEthAddr, nonce)
-	return txHash, contractAddr
+	return transfer, txHash, contractAddr
 }
 
 // SendTransaction signs and sends raw ethereum transaction
 func SendTransaction(s *BackendSuite, tx *gethcore.LegacyTx) gethcommon.Hash {
+	return s.broadcastRaw(s.signTx(tx))
+}
+
+func (s *BackendSuite) signTx(tx *gethcore.LegacyTx) []byte {
 	signer := gethcore.LatestSignerForChainID(s.ethChainID)
 	signedTx, err := gethcore.SignNewTx(s.evmSenderPrivateKey, signer, tx)
 	s.Require().NoError(err)
 	txBz, err := signedTx.MarshalBinary()
 	s.Require().NoError(err)
+	return txBz
+}
+
+func (s *BackendSuite) broadcastRaw(txBz []byte) gethcommon.Hash {
 	txHash, err := s.cli.EvmRpc.Eth.SendRawTransaction(txBz)
 	s.Require().NoError(err)
 	return txHash

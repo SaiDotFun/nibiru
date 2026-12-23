@@ -47,6 +47,8 @@ const (
 	LocalnetEVMURI = "http://127.0.0.1:8545"
 	TxFeeDefault   = "1000" + appconst.DENOM_UNIBI
 	TxGasDefault   = "5000000"
+
+	localnetPollInterval = 10 * time.Millisecond
 )
 
 type CLI struct {
@@ -314,6 +316,21 @@ func (c CLI) LockValidator() (*flock.Flock, error) {
 	return lock, nil
 }
 
+func (c CLI) broadcastTx(cmd *cobra.Command, txArgs []string, renderedCmd string) (*sdk.TxResponse, error) {
+	resetCmdContexts(cmd)
+	out, err := clitestutil.ExecTestCLICmd(c.ClientCtx, cmd, txArgs)
+	if err != nil {
+		return nil, fmt.Errorf("failed to execute tx %s: %w: %s", renderedCmd, err, out.String())
+	}
+
+	txResp := new(sdk.TxResponse)
+	if err := c.ClientCtx.Codec.UnmarshalJSON(out.Bytes(), txResp); err != nil {
+		return nil, fmt.Errorf("failed to decode tx response for %s: %w: %s", renderedCmd, err, out.String())
+	}
+
+	return txResp, nil
+}
+
 func (c CLI) ExecTxCmd(
 	cmd *cobra.Command,
 	args []string,
@@ -333,15 +350,9 @@ func (c CLI) ExecTxCmd(
 	txArgs := c.txArgs(args, opts...)
 
 	for attempt := 0; attempt < 3; attempt++ {
-		resetCmdContexts(cmd)
-		out, err := clitestutil.ExecTestCLICmd(c.ClientCtx, cmd, txArgs)
+		txResp, err := c.broadcastTx(cmd, txArgs, renderedCmd)
 		if err != nil {
-			return nil, fmt.Errorf("failed to execute tx %s: %w: %s", renderedCmd, err, out.String())
-		}
-
-		txResp := new(sdk.TxResponse)
-		if err := c.ClientCtx.Codec.UnmarshalJSON(out.Bytes(), txResp); err != nil {
-			return nil, fmt.Errorf("failed to decode tx response for %s: %w: %s", renderedCmd, err, out.String())
+			return nil, err
 		}
 
 		failureCode := txResp.Code
@@ -520,7 +531,7 @@ func WaitForTxResult[T any](hash string, query func() (*T, error)) (*T, error) {
 }
 
 func waitForTxResult[T any](ctx context.Context, hash string, query func() (*T, error)) (*T, error) {
-	ticker := time.NewTicker(100 * time.Millisecond)
+	ticker := time.NewTicker(localnetPollInterval)
 	defer ticker.Stop()
 	for {
 		result, err := query()
@@ -568,7 +579,7 @@ func (c CLI) WaitForHeightWithTimeout(h int64, timeout time.Duration) (int64, er
 		}
 	}
 
-	ticker := time.NewTicker(100 * time.Millisecond)
+	ticker := time.NewTicker(localnetPollInterval)
 	defer ticker.Stop()
 
 	timer := time.NewTimer(timeout)
