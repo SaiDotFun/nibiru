@@ -199,12 +199,14 @@ func (n *node) imported() types.CommitID {
 	return types.CommitID{Version: done.Height, Hash: done.AppHash}
 }
 
-func (n *node) finish(app *baseapp.BaseApp) error {
+func (n *node) finish(app *baseapp.BaseApp) error { return n.finishWith(app, nil) }
+
+func (n *node) finishWith(app *baseapp.BaseApp, check func(context.Context, int64) error) error {
 	n.t.Helper()
 	store := n.store()
 	defer store.Close()
 	return Finish(context.Background(), Copy{
-		DB: n.flat.DB(), Store: store, Journal: n.journal, Keys: keys, Imported: n.imported(),
+		DB: n.flat.DB(), Store: store, Journal: n.journal, Keys: keys, Imported: n.imported(), Check: check,
 	}, app.CommitMultiStore(), switchAt)
 }
 
@@ -346,9 +348,23 @@ func TestGateRefusesTheSwitchHeight(t *testing.T) {
 }
 
 // A copy that lacks a block is refused, and an import of the stopped store
-// takes its place.
+// takes its place, whatever is left in the journal.
 func TestUnusableCopyIsRebuilt(t *testing.T) {
 	for name, damage := range map[string]func(*node){
+		"journal stopped early": func(n *node) {
+			// As after a failed capture: the last entry is missing for good.
+			require.NoError(n.t, n.journal.Close())
+			db, err := pebble.Open("/journal", &pebble.Options{FS: n.disk})
+			require.NoError(n.t, err)
+			it, err := db.NewIter(nil)
+			require.NoError(n.t, err)
+			require.True(n.t, it.Last())
+			require.NoError(n.t, db.Delete(it.Key(), pebble.Sync))
+			require.NoError(n.t, it.Close())
+			require.NoError(n.t, db.Close())
+			n.journal, err = journal.Open("/journal", &pebble.Options{FS: n.disk})
+			require.NoError(n.t, err)
+		},
 		"no journal": func(n *node) { require.NoError(n.t, n.journal.Reset()) },
 		"altered record": func(n *node) {
 			require.NoError(n.t, n.flat.SetSync(flat.LiveKey("wasm", []byte("extra")), []byte("x")))
@@ -362,7 +378,6 @@ func TestUnusableCopyIsRebuilt(t *testing.T) {
 
 			n.close()
 			require.NoError(t, n.disk.RemoveAll("/flat.db"))
-			require.NoError(t, n.disk.RemoveAll("/journal"))
 			require.NoError(t, n.disk.MkdirAll("/flat.db", 0o755))
 			n.open()
 			n.importAndAdopt(iavl.CommitMultiStore(), switchAt-1)
@@ -384,6 +399,45 @@ func TestFinishIsDurable(t *testing.T) {
 	n.powerCut()
 	defer n.close()
 	require.Equal(t, Flat, n.side(iavl))
+}
+
+// The caller's check sees the complete copy before the switch writes anything.
+// Finish returns its error unchanged, also one that Finish itself would answer
+// with a new import.
+func TestCallersCheck(t *testing.T) {
+	n, iavl := newStoppedNode(t)
+	defer n.close()
+	handedOver := func() bool {
+		ok, err := n.flat.Has(multi.SourceKey())
+		require.NoError(t, err)
+		return ok
+	}
+	before := handedOver()
+	different := fmt.Errorf("block 7 differs: %w", flat.ErrCorrupt)
+	calls := 0
+	for _, result := range []error{different, nil} {
+		err := n.finishWith(iavl, func(_ context.Context, height int64) error {
+			calls++
+			require.EqualValues(t, switchAt-1, height)
+			require.Equal(t, before, handedOver())
+			store := n.store()
+			defer store.Close()
+			require.EqualValues(t, height, store.LastCommitID().Version)
+			require.Equal(t, dump(iavl.CommitMultiStore()), dump(store))
+			return result
+		})
+		require.Equal(t, result, err)
+		if result != nil {
+			require.Equal(t, Pending, n.side(iavl))
+			require.Equal(t, before, handedOver())
+		}
+	}
+	require.Equal(t, 2, calls)
+	require.Equal(t, Flat, n.side(iavl))
+	require.NoError(t, n.finishWith(iavl, func(context.Context, int64) error {
+		t.Error("asked after the switch")
+		return nil
+	}))
 }
 
 // Without a mark, Finish compares the records with the last commit info too. A
