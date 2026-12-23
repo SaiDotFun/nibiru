@@ -16,8 +16,9 @@
 # failed nightly run opens or comments on one tracking issue.
 #
 # Compose builds the images in a Docker builder that keeps the layers and the Go
-# build cache between runs. The WasmVM library comes from main if its inputs are
-# the same.
+# build cache between runs. The nightly run starts with an empty builder, so it
+# also notices a base image or package that breaks the build. The WasmVM library
+# comes from main if its inputs are the same.
 
 name: "Determinism"
 
@@ -26,8 +27,11 @@ on:
     paths:
       - ".github/workflows/test-determinism.yml"
       - "contrib/docker-compose/Dockerfile.multival"
+      - "contrib/docker-compose/Dockerfile.multival.dockerignore"
       - "contrib/docker-compose/docker-compose-chaosnet.yml"
       - "contrib/scripts/build-nibiru.sh"
+      - "contrib/scripts/build-wasmvm-source.sh"
+      - "contrib/scripts/wasmvm-reuse-library.py"
       - "contrib/scripts/determinism.sh"
       - "contrib/scripts/determinism/**"
       - "contrib/scripts/multival-genesis.sh"
@@ -74,7 +78,10 @@ jobs:
       - name: "Install just"
         uses: taiki-e/install-action@just
 
+      - uses: docker/setup-buildx-action@v4 # Creates an empty builder.
+        if: github.event_name == 'schedule'
       - uses: useblacksmith/setup-docker-builder@v2
+        if: github.event_name != 'schedule'
         with:
           cache-key: nibiru-multival-${{ runner.arch }}
 
