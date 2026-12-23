@@ -39,9 +39,10 @@ pub enum SudoMsg {
     /// The host first moves all of the fee collector's coins to the
     /// distribution account, and passes them as `fees`.
     BeginBlock { fees: Vec<Coin>, votes: Vec<Vote> },
-    /// Staking's calls, in the order the Go keeper makes them. Rewards that a
+    /// All hooks of one staking call, in the order the Go keeper makes them.
+    /// They succeed or fail together. Rewards that a
     /// hook pays must reach the delegator before staking takes its coins.
-    Hook(Hook),
+    Hooks { hooks: Vec<Hook> },
     /// Records coins that a native module already moved to the
     /// distribution account for the pool.
     CommunityPoolFunded { amount: Vec<Coin> },

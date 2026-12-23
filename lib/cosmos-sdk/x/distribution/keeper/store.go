@@ -209,6 +209,10 @@ func (k Keeper) GetValidatorHistoricalReferenceCount(ctx sdk.Context) (count uin
 
 // get current rewards for a validator
 func (k Keeper) GetValidatorCurrentRewards(ctx sdk.Context, val sdk.ValAddress) (rewards types.ValidatorCurrentRewards) {
+	if addr, active := k.contractAddr(ctx); active {
+		v := k.contractValidator(ctx, addr, val)
+		return types.NewValidatorCurrentRewards(v.Current, v.Period)
+	}
 	store := ctx.KVStore(k.storeKey)
 	b := store.Get(types.GetValidatorCurrentRewardsKey(val))
 	k.cdc.MustUnmarshal(b, &rewards)

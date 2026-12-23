@@ -256,16 +256,7 @@ fn replay(deps: &mut Deps, step: Step) {
         }
         "execute" => execute(deps.as_mut(), env, info, msg(&step.msg)),
         "sudo" => sudo(deps.as_mut(), env, msg(&step.msg)),
-        "hooks" => {
-            let mut all = Response::new();
-            for hook in step.msg.as_array().unwrap() {
-                let response =
-                    sudo(deps.as_mut(), env.clone(), msg(hook)).unwrap();
-                all.messages.extend(response.messages);
-                all.events.extend(response.events);
-            }
-            Ok(all)
-        }
+        "hooks" => sudo(deps.as_mut(), env, msg(&step.msg)),
         "query" => query(deps.as_ref(), env, msg(&step.msg))
             .map(|data| Response::new().set_data(data)),
         entry => panic!("unknown entry {entry}"),

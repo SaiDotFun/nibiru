@@ -43,9 +43,9 @@ var (
 // step is one contract call and its expected outcome.
 type step struct {
 	Height uint64 `json:"height"`
-	Entry  string `json:"entry"` // init, execute, sudo, hooks or query
+	Entry  string `json:"entry"` // init, execute, sudo, hooks (a sudo call) or query
 	Sender string `json:"sender,omitempty"`
-	Msg    any    `json:"msg"` // for "hooks", a list of sudo messages
+	Msg    any    `json:"msg"`
 	// Staking is the staking state that the call may query.
 	Staking any     `json:"staking,omitempty"`
 	OK      bool    `json:"ok"`
@@ -191,7 +191,7 @@ func (r *recorder) hook(name string, fields obj, err error) {
 	if err != nil {
 		panic(err)
 	}
-	r.hooks = append(r.hooks, obj{"hook": obj{name: fields}})
+	r.hooks = append(r.hooks, obj{name: fields})
 }
 
 // run applies one operation atomically and records it.
@@ -209,7 +209,7 @@ func (r *recorder) run(s step, op func(ctx sdk.Context) (any, error)) bool {
 		s.OK, s.Data = err == nil, data
 	}()
 	if s.Msg == nil {
-		s.Msg = r.hooks
+		s.Msg = obj{"hooks": obj{"hooks": r.hooks}}
 	}
 	if s.OK && s.Entry != "query" {
 		write()

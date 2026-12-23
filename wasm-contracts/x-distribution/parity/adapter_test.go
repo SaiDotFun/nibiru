@@ -1,10 +1,11 @@
 package parity
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"testing"
@@ -19,7 +20,6 @@ import (
 	moduletestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module/testutil"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/activation"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/keeper"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/types"
 	stakingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
@@ -30,7 +30,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/x/wasm/xcontract/mapping"
 )
 
-var wasmDir = flag.String("wasm", "", "directory with x_distribution.wasm and x_staking.wasm, for the adapter test")
+var stakingWasm = flag.String("staking", "", "optimized x-staking build, for the adapter test")
 
 const denom = "unibi"
 
@@ -40,8 +40,10 @@ var cdc = moduletestutil.MakeTestEncodingConfig(distribution.AppModuleBasic{}).C
 // TestAdapterMatchesModule branches one app state, activates the contracts on
 // one branch, and compares every keeper operation between the two.
 func TestAdapterMatchesModule(t *testing.T) {
-	if *wasmDir == "" {
-		t.Skip("needs -args -wasm=DIR with the compiled contracts")
+	sum := sha256.Sum256(distribution.ContractWasm())
+	require.Equal(t, distribution.ContractWasmSHA256, hex.EncodeToString(sum[:]))
+	if *stakingWasm == "" {
+		t.Skip("needs -args -staking=FILE, an optimized x-staking build")
 	}
 	nibiru, ctx := testapp.NewNibiruTestAppAndContext()
 	k, sk := nibiru.DistrKeeper, nibiru.StakingKeeper
@@ -104,11 +106,10 @@ func TestAdapterMatchesModule(t *testing.T) {
 	native, _ := ctx.CacheContext()
 	contract, _ := ctx.CacheContext()
 	installStaking(t, nibiru, contract)
-	code, err := os.ReadFile(filepath.Join(*wasmDir, "x_distribution.wasm"))
-	require.NoError(t, err)
-	c := activation.Contract(&nibiru.WasmKeeper, nibiru.UnsafeFindStoreKey(types.StoreKey), denom, code)
-	require.NoError(t, c.Activate(contract))
-	require.NoError(t, activation.Grant(contract, &nibiru.WasmKeeper))
+	require.NoError(t, nibiru.ActivateDistributionContract(contract))
+	left := contract.KVStore(nibiru.UnsafeFindStoreKey(types.StoreKey)).Iterator(nil, nil)
+	require.False(t, left.Valid(), "the Go store must be empty after activation")
+	require.NoError(t, left.Close())
 
 	stake := func(ctx sdk.Context) obj {
 		v, _ := sk.GetValidator(ctx, op)
@@ -169,6 +170,20 @@ func TestAdapterMatchesModule(t *testing.T) {
 		{"after modified", hook("after_delegation_modified", delegation(alice), func(ctx sdk.Context) error {
 			return k.Hooks().AfterDelegationModified(ctx, alice, op)
 		})},
+		{"both hooks in one call", func(ctx sdk.Context) (any, error) {
+			if _, active := nibiru.WasmKeeper.XContract(ctx, keeper.ContractRole); active {
+				fields := delegation(bob)(ctx)
+				before, err := json.Marshal(obj{"before_delegation_shares_modified": fields})
+				require.NoError(t, err)
+				after, err := json.Marshal(obj{"after_delegation_modified": fields})
+				require.NoError(t, err)
+				return nil, k.RunContractHooks(ctx, []json.RawMessage{before, after})
+			}
+			if err := k.Hooks().BeforeDelegationSharesModified(ctx, bob, op); err != nil {
+				return nil, err
+			}
+			return nil, k.Hooks().AfterDelegationModified(ctx, bob, op)
+		}},
 		{"slash", hook("before_validator_slashed", func(ctx sdk.Context) obj {
 			return obj{"validator": stake(ctx), "fraction": sdk.ZeroDec()}
 		}, func(ctx sdk.Context) error { return k.Hooks().BeforeValidatorSlashed(ctx, op, sdk.ZeroDec()) })},
@@ -180,6 +195,10 @@ func TestAdapterMatchesModule(t *testing.T) {
 		}},
 		{"set disabled withdraw address", func(ctx sdk.Context) (any, error) { return nil, k.SetWithdrawAddr(ctx, bob, bob) }},
 		{"withdraw after slash", func(ctx sdk.Context) (any, error) { return k.WithdrawDelegationRewards(ctx, owner, op) }},
+		{"query current rewards", func(ctx sdk.Context) (any, error) {
+			r := k.GetValidatorCurrentRewards(ctx, op)
+			return &r, nil
+		}},
 		{"query params", func(ctx sdk.Context) (any, error) { return q.Params(ctx, &types.QueryParamsRequest{}) }},
 		{"query pool", func(ctx sdk.Context) (any, error) { return q.CommunityPool(ctx, &types.QueryCommunityPoolRequest{}) }},
 		{"query info", func(ctx sdk.Context) (any, error) {
@@ -259,7 +278,7 @@ func genesis(k keeper.Keeper, ctx sdk.Context) json.RawMessage {
 // installStaking registers an x-staking contract holding a copy of the Go
 // staking state. It answers queries only.
 func installStaking(t *testing.T, nibiru *app.NibiruApp, ctx sdk.Context) {
-	code, err := os.ReadFile(filepath.Join(*wasmDir, "x_staking.wasm"))
+	code, err := os.ReadFile(*stakingWasm)
 	require.NoError(t, err)
 	wasm, creator := nibiru.WasmKeeper, authtypes.NewModuleAddress("x-staking-adapter")
 	host := wasmkeeper.NewGovPermissionKeeper(wasm)

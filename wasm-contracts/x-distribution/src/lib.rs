@@ -202,7 +202,14 @@ pub fn sudo(
             let shares = voting_shares(deps.querier, votes)?;
             rewards::allocate(deps.storage, &fees, shares)
         }
-        SudoMsg::Hook(hook) => run_hook(deps.storage, env.block.height, hook),
+        SudoMsg::Hooks { hooks } => {
+            let mut all = Response::new();
+            for hook in hooks {
+                let one = run_hook(deps.storage, env.block.height, hook)?;
+                all = all.add_submessages(one.messages).add_events(one.events);
+            }
+            Ok(all)
+        }
         SudoMsg::CommunityPoolFunded { amount } => {
             add_to_pool(deps.storage, &DecCoins::from_coins(&amount)?)?;
             Ok(Response::new())
