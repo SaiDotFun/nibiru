@@ -17,6 +17,7 @@ use crate::args::Args;
 use crate::events::{attributes, event_search, HeightRange};
 use crate::json::{encode, hash, Tx, TxProof, TxSearch};
 use crate::node::Node;
+use crate::pause::OncePerSecond;
 
 const MAX_FILTER_LENGTH: usize = 16 * 1024;
 /// How long the chain's height may be unknown before `health` fails.
@@ -104,6 +105,8 @@ pub struct Progress {
     /// Keys read from the index since the start.
     pub keys_read: Arc<AtomicU64>,
     seen: Mutex<Option<Instant>>,
+    /// Every search above the known height asks the node, and can fail.
+    failures: OncePerSecond,
 }
 
 impl Progress {
@@ -199,7 +202,9 @@ impl<E: Engine> Api<E> {
                 Ok(tip) => self.progress.saw(tip.saturating_sub(1)),
                 Err(e) => {
                     check()?;
-                    eprintln!("{e}");
+                    if self.progress.failures.allows() {
+                        eprintln!("{e}");
+                    }
                     let head = self.store.coverage()?.last().map_or(0, |range| range.1);
                     let (from, to) = (head + 1, upper.unwrap_or(head));
                     if to >= from {
