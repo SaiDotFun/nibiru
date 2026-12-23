@@ -15,6 +15,7 @@
 !x/
 !lib/cosmos-sdk/
 !lib/ibc-go/
+!lib/third_party/
 !lib/wasmvm/
 !lib/wasmer/
 !lib/cosmwasm-vm/
