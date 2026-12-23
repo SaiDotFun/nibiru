@@ -9,8 +9,9 @@ use prost::Message;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
+use crate::messages_gov::apply_gov_operation;
 use crate::mint::tolerate;
-use crate::modules::{run_native, unknown_message, Modules, WASM_PREFIX};
+use crate::modules::{run_module, unknown_message, Modules, WASM_PREFIX};
 use crate::steps::Block;
 use crate::Result;
 
@@ -91,12 +92,13 @@ pub(crate) fn apply_gov_message(
     events: &mut Vec<Event>,
     msg: &RawValue,
 ) -> wasm::Result<()> {
-    let GovMessage::ExecuteProposal { proposal_id } =
-        serde_json::from_str(msg.get()).map_err(|e| {
-            // An ordinary error would leave the proposal open for good.
-            wasm::Error::Store(format!("this node cannot run {msg} yet: {e}"))
-        })?;
-    execute_proposal(host, ctx, store, gas, events, proposal_id)
+    if let Ok(GovMessage::ExecuteProposal { proposal_id }) =
+        serde_json::from_str(msg.get())
+    {
+        return execute_proposal(host, ctx, store, gas, events, proposal_id);
+    }
+    let sender = ctx.callback_sender().unwrap_or_default();
+    apply_gov_operation(store, gas, events, sender, msg)
 }
 
 /// Runs the messages of a passed proposal as the gov account. The Wasm host
@@ -150,20 +152,24 @@ fn run_as_gov(
         apply(branch.into_batch(), store)?;
         return Ok(());
     }
-    let result = run_native(store, gas, &gov, msg).map_err(|error| {
-        // Go has a handler for every message that a proposal can hold, so
-        // failing the proposal would be a different result.
-        if error.to_string() == unknown_message(msg).to_string() {
-            return wasm::Error::Store(format!("proposal: {error}"));
-        }
-        error.into()
-    })?;
+    let result =
+        run_module(host, ctx, store, gas, &gov, msg).map_err(|error| {
+            // Go has a handler for every message that a proposal can hold, so
+            // failing the proposal would be a different result.
+            if error.to_string() == unknown_message(msg).to_string() {
+                return wasm::Error::Store(format!("proposal: {error}"));
+            }
+            error
+        })?;
     events.extend(result.events);
     Ok(())
 }
 
 /// Joins the chunks in which the contract stores a proposal's messages.
-fn proposal_messages(store: &dyn KvRead, id: u64) -> wasm::Result<Vec<AnyMsg>> {
+pub(crate) fn proposal_messages(
+    store: &dyn KvRead,
+    id: u64,
+) -> wasm::Result<Vec<AnyMsg>> {
     let contract = store.get(&keys::x_contract(GOV))?.unwrap_or_default();
     let prefix = [
         &keys::contract_store(&contract)[..],
