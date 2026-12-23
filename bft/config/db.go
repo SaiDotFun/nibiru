@@ -2,7 +2,10 @@ package config
 
 import (
 	"context"
+	"fmt"
+	"os"
 
+	"github.com/cockroachdb/pebble"
 	dbm "github.com/cometbft/cometbft-db"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
@@ -31,10 +34,20 @@ func DefaultDBProvider(ctx *DBContext) (dbm.DB, error) {
 
 // OpenDBWithLogger keeps database diagnostics in the daemon's log format.
 func OpenDBWithLogger(name string, backend dbm.BackendType, dir string, logger log.Logger) (dbm.DB, error) {
-	if backend == dbm.PebbleDBBackend && openLoggedPebble != nil && logger != nil {
-		return openLoggedPebble(name, dir, logger.With("database", name))
+	if backend == dbm.PebbleDBBackend && logger != nil {
+		opts := &pebble.Options{Logger: pebbleLogger{logger.With("database", name)}}
+		return dbm.NewPebbleDBWithOpts(name, dir, opts)
 	}
 	return dbm.NewDB(name, backend, dir)
 }
 
-var openLoggedPebble func(name, dir string, logger log.Logger) (dbm.DB, error)
+type pebbleLogger struct{ log.Logger }
+
+func (logger pebbleLogger) Infof(format string, args ...any) {
+	logger.Info(fmt.Sprintf(format, args...))
+}
+
+func (logger pebbleLogger) Fatalf(format string, args ...any) {
+	logger.Error(fmt.Sprintf(format, args...))
+	os.Exit(1)
+}
