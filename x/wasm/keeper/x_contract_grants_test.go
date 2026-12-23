@@ -453,3 +453,41 @@ func TestXGrantGenesisRoundTrip(t *testing.T) {
 	}
 	require.ErrorIs(t, exported.ValidateBasic(), types.ErrInvalid)
 }
+
+func TestXGrantAdapterSigner(t *testing.T) {
+	f := newXFixture(t)
+	f.grant(t, XGrant{SendFromCaller: true})
+	other := sdk.AccAddress("x_grant_test_other__")
+	pull := func(from sdk.AccAddress) wvm.SubMsg {
+		return custom(t, XMsg{SendFromCaller: &XSendFromCaller{
+			From: from.String(), To: other.String(), Amount: sdk.NewCoins(sdk.NewInt64Coin("unibi", 5)),
+		}})
+	}
+	run := func(ctx sdk.Context, caller sdk.AccAddress, msgs ...wvm.SubMsg) error {
+		bz, err := json.Marshal(msgs)
+		require.NoError(t, err)
+		cache, commit := ctx.CacheContext()
+		if _, err = f.keepers.WasmKeeper.ExecuteXWithSigner(cache, xTestRole, caller, bz, nil); err == nil {
+			commit()
+		}
+		return err
+	}
+	// No transaction message names the system contract: the adapter's signer
+	// is enough, but only for that signer.
+	require.NoError(t, run(f.ctx, f.user, pull(f.user)))
+	require.EqualValues(t, 995, f.balance(f.user, "unibi"))
+	stranger := f.keepers.Faucet.NewFundedRandomAccount(f.ctx, sdk.NewInt64Coin("unibi", 100))
+	require.ErrorIs(t, run(f.ctx, f.user, pull(stranger)), sdkerrors.ErrUnauthorized)
+
+	// Not inherited: the system contract calls itself through another
+	// contract, which reaches it as a nested call.
+	require.ErrorIs(t, run(f.ctx, f.user, execMsg(t, f.plain, execMsg(t, f.system, pull(f.user)))), sdkerrors.ErrUnauthorized)
+
+	// A contract's message that reaches the adapter starts a fresh frame: the
+	// contract itself is the verified signer.
+	nested := f.ctx.WithValue(xNestedKey{}, true)
+	f.keepers.Faucet.Fund(f.ctx, f.plain, sdk.NewInt64Coin("unibi", 10))
+	require.NoError(t, run(nested, f.plain, pull(f.plain)))
+	require.EqualValues(t, 5, f.balance(f.plain, "unibi"))
+	require.EqualValues(t, 10, f.balance(other, "unibi"))
+}

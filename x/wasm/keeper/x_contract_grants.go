@@ -143,7 +143,27 @@ type XAccountKeeper interface {
 // xSignerCheckGasPerByte prices decoding the transaction for send_from_caller.
 const xSignerCheckGasPerByte = 10
 
+// xNestedKey marks a context that a contract's message created: contracts
+// reached through it were not called directly by a signer.
 type xNestedKey struct{}
+
+// xSignerKey carries a signer a Go adapter verified, for one contract call.
+type xSignerKey struct{}
+
+type xSigner struct{ contract, caller sdk.AccAddress }
+
+// ExecuteXWithSigner runs a role's contract for a Go adapter that has already
+// checked caller's protobuf signature, with caller as the sender. For this
+// call, and its replies, the contract may use send_from_caller from caller.
+// Contracts it calls do not inherit that.
+func (k *Keeper) ExecuteXWithSigner(ctx sdk.Context, role string, caller sdk.AccAddress, msg []byte, funds sdk.Coins) ([]byte, error) {
+	addr, ok := k.XContract(ctx, role)
+	if !ok {
+		return nil, types.ErrNotFound.Wrapf("no registered instance for %s", role)
+	}
+	ctx = ctx.WithValue(xNestedKey{}, false).WithValue(xSignerKey{}, xSigner{addr, caller})
+	return NewDefaultPermissionKeeper(k).Execute(ctx, addr, caller, msg, funds)
+}
 
 // XHost routes custom messages: a lifecycle callback's own handler first,
 // then the emitting contract's role grant. Everything else is denied.
@@ -358,8 +378,14 @@ func (h *XHost) burn(ctx sdk.Context, actor sdk.AccAddress, role string, grant X
 // that the transaction holds a message from `from`, who signed it, executing
 // this contract. Contract-to-contract calls and EVM precompile calls fail.
 func (h *XHost) calledBySigner(ctx sdk.Context, actor, from sdk.AccAddress) error {
-	if ctx.Value(xNestedKey{}) != nil {
+	if nested, _ := ctx.Value(xNestedKey{}).(bool); nested {
 		return unauthorized("send_from_caller needs a direct call from the signer")
+	}
+	if signer, ok := ctx.Value(xSignerKey{}).(xSigner); ok && signer.contract.Equals(actor) {
+		if signer.caller.Equals(from) {
+			return nil
+		}
+		return unauthorized("%s is not the signer of this call", from)
 	}
 	txBytes := ctx.TxBytes()
 	if len(txBytes) == 0 || h.decodeTx == nil {
