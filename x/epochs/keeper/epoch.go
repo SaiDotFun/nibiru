@@ -13,13 +13,8 @@ import (
 
 // GetEpochInfo returns epoch info by identifier.
 func (k Keeper) GetEpochInfo(ctx sdk.Context, identifier string) (epoch epochs.EpochInfo, err error) {
-	if _, active := k.ContractAddr(ctx); active {
-		for _, epoch := range k.AllEpochInfos(ctx) {
-			if epoch.Identifier == identifier {
-				return epoch, nil
-			}
-		}
-		return epoch, fmt.Errorf("epoch with identifier %s not found", identifier)
+	if addr, active := k.ContractAddr(ctx); active {
+		return k.contractEpoch(ctx, addr, identifier)
 	}
 	epoch, err = k.Epochs.Get(ctx, identifier)
 	if err != nil {

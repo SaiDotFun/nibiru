@@ -14,16 +14,18 @@ import (
 )
 
 // TestEpochsAndMintContractsMatchNative activates x-mint and x-epochs together,
-// as one upgrade handler would, then runs five days of blocks through the full
-// BeginBlocker. The daily rollover reaches mint through x-epochs and the
-// adapter's hook replay; payouts, events and schedules must match the chain
-// that keeps both native modules.
+// as one upgrade handler would, against a chain with x-mint and the native
+// epochs loop. Five days of blocks run through the full BeginBlocker; the
+// daily rollover reaches mint through x-epochs and the adapter's hook replay.
+// Heights step by 150 from 3600, so every 12 hours a block height is a
+// multiple of 3600 (mint's harvest height), alternating between rollover
+// blocks and mid-day blocks.
 func TestEpochsAndMintContractsMatchNative(t *testing.T) {
 	native, nativeCtx := testapp.NewNibiruTestAppAndContextPreXConsensus()
 	wasm, wasmCtx := testapp.NewNibiruTestAppAndContextPreXConsensus()
 	start := time.Unix(1_800_000_000, 0).UTC()
-	nativeCtx = nativeCtx.WithBlockHeight(77).WithBlockTime(start)
-	wasmCtx = wasmCtx.WithBlockHeight(77).WithBlockTime(start)
+	nativeCtx = nativeCtx.WithBlockHeight(3599).WithBlockTime(start)
+	wasmCtx = wasmCtx.WithBlockHeight(3599).WithBlockTime(start)
 	seedMintBoundary(t, native, nativeCtx)
 	seedMintBoundary(t, wasm, wasmCtx)
 	// Each test app takes its genesis time from the clock; align the schedules.
@@ -31,13 +33,16 @@ func TestEpochsAndMintContractsMatchNative(t *testing.T) {
 		wasm.EpochsKeeper.Epochs.Insert(wasmCtx, epoch.Identifier, epoch)
 	}
 
+	require.NoError(t, native.InflationKeeper.ActivateContract(nativeCtx))
 	// Until the integrator wires it in app/keepers.go.
 	wasm.EpochsKeeper.SetWasmKeeper(&wasm.WasmKeeper)
 	upgrade, commit := wasmCtx.CacheContext()
 	require.NoError(t, wasm.InflationKeeper.ActivateContract(upgrade))
+	_, active := native.EpochsKeeper.ContractAddr(nativeCtx)
+	require.False(t, active)
 	require.NoError(t, wasm.EpochsKeeper.ActivateContract(upgrade))
 	commit()
-	_, active := wasm.EpochsKeeper.ContractAddr(wasmCtx)
+	_, active = wasm.EpochsKeeper.ContractAddr(wasmCtx)
 	require.True(t, active)
 	_, active = wasm.InflationKeeper.ContractAddr(wasmCtx)
 	require.True(t, active)
@@ -46,7 +51,7 @@ func TestEpochsAndMintContractsMatchNative(t *testing.T) {
 	initial := mintBalances(t, wasm, wasmCtx)
 	payouts := 0
 	for i := 0; i < 5*24*2; i++ { // every 30 minutes for five days
-		height := int64(78 + i)
+		height := int64(3600 + 150*i)
 		at := start.Add(time.Duration(i) * 30 * time.Minute)
 		var events [2][]abci.Event
 		for j, chain := range []struct {

@@ -157,6 +157,20 @@ func (k Keeper) InitContract(ctx sdk.Context, create bool) error {
 	return k.Contract().Init(ctx, create)
 }
 
+// contractEpoch reads one schedule with a single raw read. Callers in
+// BeginBlock get an error, never a panic.
+func (k Keeper) contractEpoch(ctx sdk.Context, addr sdk.AccAddress, identifier string) (epochs.EpochInfo, error) {
+	raw := k.wasm.QueryRaw(ctx, addr, append(bytes.Clone(epochsPrefix), identifier...))
+	if raw == nil {
+		return epochs.EpochInfo{}, fmt.Errorf("epoch with identifier %s not found", identifier)
+	}
+	var record contractEpoch
+	if err := json.Unmarshal(raw, &record); err != nil {
+		return epochs.EpochInfo{}, fmt.Errorf("decode x-epochs schedule: %w", err)
+	}
+	return record.info()
+}
+
 // contractEpochs reads the schedules from contract storage in identifier
 // order. Raw reads need no block time, so genesis export can use them.
 func (k Keeper) contractEpochs(ctx sdk.Context, addr sdk.AccAddress) (out []epochs.EpochInfo, err error) {

@@ -178,3 +178,19 @@ func TestContractDueFallsBackWhenKeyIsMissing(t *testing.T) {
 	require.True(t, k.ContractDue(ctx, addr))
 	run()
 }
+
+func TestContractEpochReadErrorsInsteadOfPanicking(t *testing.T) {
+	chain, ctx := newEpochsChain(t, true)
+	k := chain.EpochsKeeper
+	addr, _ := k.ContractAddr(ctx)
+	day, err := k.GetEpochInfo(ctx, epochs.DayEpochID)
+	require.NoError(t, err)
+	require.Equal(t, epochs.DayEpochID, day.Identifier)
+	store := ctx.KVStore(chain.GetKey(wasmtypes.StoreKey))
+	key := append(wasmtypes.GetContractStorePrefix(addr), append([]byte{0, 6}, "epochsday"...)...)
+	store.Set(key, []byte("not json"))
+	_, err = k.GetEpochInfo(ctx, epochs.DayEpochID)
+	require.ErrorContains(t, err, "decode x-epochs schedule")
+	_, err = k.GetEpochInfo(ctx, "missing")
+	require.ErrorContains(t, err, "not found")
+}
