@@ -69,8 +69,9 @@ func TestInertStoreRetirement(t *testing.T) {
 	transition := open(true)
 	current := transition.CommitMultiStore().(*rootmulti.Store)
 	require.Equal(t, scheduled, current.LastCommitID())
+	// feeibc is mounted to check it is empty; the next commit removes it.
 	for _, name := range names {
-		require.Nil(t, current.GetStoreByName(name))
+		require.Nil(t, transition.GetKey(name))
 	}
 	expected := current.WorkingHash()
 	second := current.Commit()
