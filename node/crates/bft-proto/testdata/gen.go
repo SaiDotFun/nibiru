@@ -15,8 +15,10 @@ import (
 	"math/rand"
 	"os"
 	"reflect"
+	"strings"
 
 	"github.com/cosmos/gogoproto/proto"
+	_ "github.com/cosmos/gogoproto/types"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
@@ -161,8 +163,11 @@ func main() {
 		"p2p.AuthSigMessage", "p2p.DefaultNodeInfo", "p2p.Message", "p2p.Packet", "privval.Message",
 		"state.State", "statesync.Message", "types.Block", "types.Evidence", "types.ExtendedCommit",
 		"types.LightBlock", "types.Part", "types.Proposal", "types.Vote",
+		"google.protobuf.BytesValue",
 	} {
-		name = "tendermint." + name
+		if !strings.HasPrefix(name, "google.") {
+			name = "tendermint." + name
+		}
 		d, err := proto.HybridResolver.FindDescriptorByName(protoreflect.FullName(name))
 		if err != nil {
 			panic(err)

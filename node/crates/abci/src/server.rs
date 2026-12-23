@@ -1,4 +1,7 @@
-use crate::abci::{request, response, Request, Response, ResponseEcho, ResponseException, ResponseFlush};
+use crate::abci::{
+    request, response, Request, Response, ResponseEcho, ResponseException, ResponseFlush,
+    ResponseQuery,
+};
 use crate::Application;
 use bytes::Bytes;
 use nibiru_node_types::{Error, Result};
@@ -13,6 +16,9 @@ use std::{fs, thread};
 
 /// The largest message the Go side accepts (`maxMsgSize`).
 const MAX_MESSAGE: u64 = i32::MAX as u64;
+
+/// How an encoded [`Request`] that holds a query starts: field 6, with a length.
+const QUERY_TAG: u8 = 6 << 3 | 2;
 
 /// Serves an [`Application`] over the CometBFT socket protocol.
 ///
@@ -116,9 +122,9 @@ fn serve_connection(
 ) -> Result<()> {
     let mut writer = BufWriter::new(writer);
     loop {
-        let answered = match read_request(reader) {
+        let answered = match read_message(reader) {
             Ok(None) => return Ok(()),
-            Ok(Some(request)) => handle(app, request),
+            Ok(Some(body)) => answer(app, body),
             Err(err) => Err(err),
         };
         let (value, failure) = match answered {
@@ -146,7 +152,7 @@ fn io_error(err: io::Error) -> Error {
 
 /// Reads one message prefixed by its varint length. `None` means the client
 /// closed the connection between messages.
-fn read_request(reader: &mut impl BufRead) -> Result<Option<Request>> {
+fn read_message(reader: &mut impl BufRead) -> Result<Option<Bytes>> {
     if reader.fill_buf().map_err(io_error)?.is_empty() {
         return Ok(None);
     }
@@ -168,9 +174,25 @@ fn read_request(reader: &mut impl BufRead) -> Result<Option<Request>> {
     if body.len() as u64 != len {
         return Err(io_error(ErrorKind::UnexpectedEof.into()));
     }
-    Request::decode(Bytes::from(body))
-        .map(Some)
+    Ok(Some(Bytes::from(body)))
+}
+
+fn answer(app: &dyn Application, body: Bytes) -> Result<response::Value> {
+    let is_query = body.first() == Some(&QUERY_TAG);
+    let answered = Request::decode(body)
         .map_err(|err| Error::Invalid(format!("ABCI request: {err}")))
+        .and_then(|request| handle(app, request));
+    match answered {
+        // RPC users write the queries, so a bad one gets an error code, the one
+        // the Cosmos SDK uses for an unregistered error.
+        Err(err) if is_query => Ok(response::Value::Query(ResponseQuery {
+            code: 1,
+            codespace: "undefined".into(),
+            log: err.to_string(),
+            ..Default::default()
+        })),
+        answered => answered,
+    }
 }
 
 fn handle(app: &dyn Application, request: Request) -> Result<response::Value> {

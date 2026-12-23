@@ -7,4 +7,4 @@ mod app_hash;
 mod lthash;
 
 pub use app_hash::app_hash;
-pub use lthash::{Change, Summary, SIZE};
+pub use lthash::{Builder, Change, OutOfOrder, Summary, SIZE};
