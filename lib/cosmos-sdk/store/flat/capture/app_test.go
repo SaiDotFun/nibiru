@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	sdkmath "cosmossdk.io/math"
 	dbm "github.com/cometbft/cometbft-db"
 	gethcommon "github.com/ethereum/go-ethereum/common"
 	gethcore "github.com/ethereum/go-ethereum/core/types"
@@ -499,14 +498,13 @@ func TestCaptureClosesAtCommit(t *testing.T) {
 	key := append(banktypes.CreateAccountBalancesPrefix(to), appconst.DENOM_UNIBI...)
 	require.NotNil(t, c.source().GetCommitKVStore(bank).Get(key), "the live tree already has the new balance")
 
-	c.NewContext(false, *req.Header).KVStore(bank).Set([]byte("late"), []byte("write"))
+	c.NewContext(false, *req.Header).KVStore(bank).Set(key, []byte("6"))
 	d := c.commit()
-	require.Equal(t, "write", string(c.copy.stores[banktypes.StoreKey]["late"]))
 	for _, s := range d.Stores {
 		for _, change := range s.Changes {
 			if s.Store == banktypes.StoreKey && bytes.Equal(change.Key, key) {
 				require.False(t, change.Old.Present)
-				require.Equal(t, sdkmath.NewInt(5).String(), string(change.New.Bytes))
+				require.Equal(t, "6", string(change.New.Bytes), "the later write wins")
 				return
 			}
 		}
