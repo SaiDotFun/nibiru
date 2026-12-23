@@ -22,6 +22,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
 )
 
 const (
@@ -72,13 +73,6 @@ func Oldest(r pebble.Reader) (height int64, found bool, err error) {
 
 // cutoffKey is written by the pruner, which only raises it.
 func cutoffKey() []byte { return flat.MetaKey("prune/cutoff") }
-
-// commitInfoKey holds a height's CommitInfo. The bytes are copied from the
-// source, so the block time and the IAVL hashes behind that height's app hash
-// stay available.
-func commitInfoKey(height int64) []byte {
-	return binary.BigEndian.AppendUint64(flat.MetaKey("commit/"), uint64(height))
-}
 
 func metaHeight(r pebble.Reader, key []byte) (height int64, found bool, err error) {
 	bz, closer, err := r.Get(key)
@@ -203,7 +197,9 @@ func (r *runner) convert(ctx context.Context, s *span) error {
 		batch := r.Dest.NewBatch()
 		records, err := r.transition(ctx, batch, h, older.roots, newer.roots)
 		if err == nil {
-			err = batch.Set(commitInfoKey(h-1), older.raw, nil)
+			// Copied unchanged, so the block time and the IAVL hashes behind
+			// that height's app hash stay available.
+			err = batch.Set(history.CommitInfoKey(h-1), older.raw, nil)
 		}
 		if err != nil {
 			return errors.Join(err, batch.Close())

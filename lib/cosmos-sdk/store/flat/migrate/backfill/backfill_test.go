@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"math/rand"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
 	pruningtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
@@ -149,7 +151,7 @@ func (c *chain) requireHistory(dst *pebble.DB, tip int64) int64 {
 	for h := oldest; h < tip; h++ {
 		want, err := c.db.Get([]byte(fmt.Sprintf("s/%d", h)))
 		require.NoError(c.t, err)
-		got, closer, err := dst.Get(commitInfoKey(h))
+		got, closer, err := dst.Get(history.CommitInfoKey(h))
 		require.NoError(c.t, err)
 		require.Equal(c.t, want, got)
 		require.NoError(c.t, closer.Close())
@@ -263,6 +265,36 @@ func TestStoreAddedAndRemovedBetweenHeights(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, flat.EncodeValue(want.old), got)
 		require.NoError(t, closer.Close())
+	}
+}
+
+// Queries see every backfilled height through the flat store's own reader.
+func TestReaderServesBackfilledHeights(t *testing.T) {
+	c := newChain(t, 10)
+	c.randomBlocks(150, "bank", "wasm")
+	dst := newDest(t, c.tip())
+	setMeta(t, dst, history.LatestKey(), c.tip())
+	for id, v := range c.states[c.tip()] {
+		store, key, _ := strings.Cut(id, "/")
+		require.NoError(t, dst.Set(flat.LiveKey(store, []byte(key)), []byte(v), pebble.NoSync))
+	}
+	_, err := history.NewReader(dst, 1)
+	require.ErrorIs(t, err, flat.ErrPruned)
+	require.NoError(t, Run(context.Background(), Config{Source: c.db, Dest: dst, Workers: 2}))
+	for h := int64(1); h <= c.tip(); h++ {
+		r, err := history.NewReader(dst, h)
+		require.NoError(t, err)
+		got := state{}
+		for _, store := range []string{"bank", "idle", "wasm"} {
+			it, err := r.Iterator(store, nil, nil, false)
+			require.NoError(t, err)
+			for ; it.Valid(); it.Next() {
+				got[store+"/"+string(it.Key())] = string(it.Value())
+			}
+			require.NoError(t, errors.Join(it.Error(), it.Close()))
+		}
+		require.NoError(t, r.Close())
+		require.Equal(t, c.states[h], got, "height %d", h)
 	}
 }
 
