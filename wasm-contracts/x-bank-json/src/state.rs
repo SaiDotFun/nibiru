@@ -248,11 +248,13 @@ pub fn metadata(
     Ok(METADATA.may_load(store, denom)?)
 }
 
+/// Whoever creates the metadata validates its text.
 pub fn set_metadata(
     store: &mut dyn Storage,
-    metadata: &DenomMetadata,
+    metadata: DenomMetadata,
 ) -> Result<()> {
-    Ok(METADATA.save(store, &metadata.base, metadata)?)
+    check_denom(&metadata.base)?;
+    Ok(METADATA.save(store, &metadata.base, &metadata)?)
 }
 
 fn coin(record: StdResult<(String, Uint256)>) -> Result<Coin> {

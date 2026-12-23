@@ -4,9 +4,8 @@
 copies the records. **Design B** (`x-bank-json`) stores typed Rust values as
 JSON behind `cw_state` maps. An upgrade converts every record.
 
-Both compile the same `ledger.rs`, `msg.rs` and `error.rs`. `contract.rs` and
-`query.rs` differ only where design A encodes denom metadata. Everything below
-is therefore the cost of the format.
+Both compile the same source files except `state.rs`. Everything below is
+therefore the cost of the format.
 
 ## Recommendation
 
@@ -18,7 +17,7 @@ JSON makes readable is denom metadata, and mainnet has 18 of those. In return, B
 rewrites every balance on the chain at an upgrade, costs 3.5% more gas on a Sai
 trade, and needs a second definition of the layout in Go.
 
-B has two real advantages. Its state layer is 49 lines shorter and follows the
+B has two real advantages. Its state layer is 107 lines shorter and follows the
 rule that contract storage is JSON. It also makes small EVM transfers 18%
 cheaper in gas, because Go's wei record is large. Neither pays for converting
 all the money on the chain.
@@ -76,7 +75,7 @@ host and the database. Times are the median of three runs of 2,000 calls.
 | Query of 100 holders | 176,457 | 182,503 | +3.4% | 1,120 | 1,107 |
 
 The gas difference is almost all key and value bytes. Running the code itself
-costs B 13 to 44 more gas in each of these operations except the holder query,
+costs B 15 to 44 more gas in each of these operations except the holder query,
 where it costs 346.
 
 ## Activation of One Million Records
@@ -101,11 +100,10 @@ which should be in place before bank moves.
 
 | Part | A | B |
 |---|--:|--:|
-| `state.rs`, lines without comments and blanks | 306 | 257 |
-| Metadata encoding in `contract.rs` and `query.rs` | about 45 | 0 |
+| `state.rs`, lines without comments and blanks | 365 | 258 |
 | Go converter | 0 | 150 lines |
-| Contract, optimized | 465,868 bytes | 472,951 bytes |
-| Contract, gzip | 156,483 bytes | 158,178 bytes |
+| Contract, optimized | 465,418 bytes | 472,729 bytes |
+| Contract, gzip | 156,096 bytes | 158,065 bytes |
 
 The Go converter can be deleted after the upgrade.
 
