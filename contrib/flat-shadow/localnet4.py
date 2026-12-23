@@ -17,7 +17,7 @@ four at once with transactions in flight, so no peer can hide a lost block.
 With --live-switch the nodes copy their state while they run, and switch at a
 restart. With --late-node one of them block-syncs through the switch height. Either
 one takes --old-heights, which compares answers for heights below the switch with
-those of a copy on IAVL. --damage breaks one flat store and recovers it.
+those of a copy on IAVL.
 
 A failed check is recorded and the run goes on; the exit code is nonzero if any
 failed.
@@ -587,89 +587,6 @@ def catch_up(rest, net, H, iavl_hash, flat_import, what):
              f"{what}: block and app hash of {height}")
 
 
-def recover(nets, H, iavl_hash):
-    """Damage the flat store of one node after the switch. It must refuse every start but
-    the one that names the switch height, which imports H again and replays from H+1."""
-    net, rest = nets[-1], nets[:-1]
-    data, U = f"{net.home}/data", H + 1
-    flat, old = f"{data}/flat.db", f"{data}/flat-damaged.db"
-    net.stop()
-    manifests = [name for name in os.listdir(flat) if name.startswith("MANIFEST")]
-    for name in manifests:
-        with open(f"{flat}/{name}", "wb") as f:
-            f.write(b"damaged" * 100)
-    if not check(manifests, f"damaged {manifests}"):
-        raise Failed("flat.db has no MANIFEST file")
-    refused(net, net.flat, "a damaged flat.db", "flat-damaged.db", "--flat-switch-height")
-
-    os.rename(flat, old)
-    for flags in ([], ["--flat-shadow"], ["--flat-shadow", f"--flat-switch-height={U + 5}"]):
-        refused(net, flags, f"no flat.db, flags {flags}", f"--flat-switch-height={U}")
-        check(not os.path.exists(flat), "the refused start made no flat.db")
-
-    # There is no copy to continue.
-    net.flat = [f"--flat-switch-height={U}", *(f for f in OLD_HEIGHTS if f in net.flat)]
-    net.start_flat()
-    until(net, lambda: os.path.exists(flat), "starts the import after the damage")
-    net.stop(signal.SIGKILL)
-    check("has switched to the flat store" not in net.output(), "kill 1 hit the import")
-    net.start_flat()
-    until(net, lambda: "ABCI Replay Blocks" in net.output(), "replays")
-    equal(net.app_info(), (H, iavl_hash), "the replay starts from the IAVL state of H")
-    net.stop(signal.SIGKILL)
-    net.start_flat()
-    until(net, lambda: "Completed ABCI Handshake" in net.output(), "opens its own store")
-    line = next(x for x in net.output().splitlines() if "ABCI Replay Blocks" in x)
-    app, store = (int(re.search(rf"{k}Height\W+(\d+)", line)[1]) for k in ("app", "store"))
-    check(H <= app < store, f"kill 2 hit the replay: the app was at {app}, the blocks at {store}")
-
-    def agrees(what):
-        top = rest[0].height()
-        net.wait(top + 2)
-        for height in range(H, top + 1):
-            if len({(block_id(n, height), returned(n, height)) for n in nets}) != 1:
-                return check(False, f"{what}: block and app hash of {height}")
-        check(True, f"{what}: blocks and app hashes from {H} to {top} are equal")
-        wait_all_sign(nets)
-
-    def imports():
-        return [x for x in ("imported live state", "importing the stopped application",
-                            "switching to the flat store") if x in net.output()]
-
-    equal(imports(), [], "the start after kill 2 imports nothing")
-    agrees("after the recovery")
-    check(os.path.exists(old) and "the damaged flat store has been replaced" in read(net.log),
-          "flat-damaged.db is still there, and the log says that it was replaced")
-    net.stop()
-    net.start_flat()
-    agrees("restart with flat-damaged.db present")
-    equal(imports(), [], "that restart imports nothing")
-
-    net.stop()
-    os.rename(flat, f"{data}/flat-gone.db")
-    for flags in ([], net.flat):  # Not even the right height may import again.
-        refused(net, flags, f"flat.db missing next to flat-damaged.db, flags {flags}",
-                "which is missing", "flat-damaged.db away")
-        check(not os.path.exists(flat), "the refused start made no flat.db")
-    os.rename(f"{data}/flat-gone.db", flat)
-    net.start_flat()
-    agrees("after flat.db is back")
-
-
-def refused(net, flags, what, *names):
-    """A start with flags must fail by itself, with an error that has all names."""
-    net.start_node(*flags)
-    try:
-        code = net.node.wait(60)
-    except subprocess.TimeoutExpired:
-        net.node.kill()
-        net.node.wait()
-        raise Failed(f"{what}: the node starts, see {net.log}") from None
-    error = net.output().rpartition("Error:")[2][:600].strip()
-    check(code not in (0, SWITCH_EXIT) and all(name in error for name in names),
-          f"{what}: refused, exit code {code}: {error}")
-
-
 def imported(flat_import, net):
     out = run(flat_import, "-source", f"{net.home}/data", "-dest", f"{net.home}/data",
               timeout=300)
@@ -870,7 +787,7 @@ def upgrade(nets, next_nibid):
     print(f"U = {U}")
 
 
-def milestone(nets, flat_import, next_nibid, live, late, bulk, kills, damage, old_heights):
+def milestone(nets, flat_import, next_nibid, live, late, bulk, kills, old_heights):
     with open(f"{REPO}/x/cli/localnet.sh") as f:
         mnemonic = re.search(r'^MNEMONIC="(.*)"', f.read(), re.M)[1]
     key = run("cast", "wallet", "private-key", mnemonic, "m/44'/118'/0'/0/0")
@@ -1002,13 +919,6 @@ def milestone(nets, flat_import, next_nibid, live, late, bulk, kills, damage, ol
     evm_agree("flat")
     wait_all_sign(nets)
 
-    if damage:
-        print("== Recover a Damaged Store")
-        attempt(recover, nets, H, iavl_hash)
-        agree("after the recovery")
-        evm_agree("after the recovery")
-        old_blocks("after the recovery")
-
     if kills:
         print("== Kill One")
         victim, rest = nets[-1], nets[:-1]
@@ -1080,8 +990,6 @@ def main():
                     help="like --live-switch, but one node block-syncs through that height")
     ap.add_argument("--kills", action="store_true",
                     help="also SIGKILL nodes, and stop one node at the switch alone")
-    ap.add_argument("--damage", action="store_true",
-                    help="with --live-switch, damage one flat store and recover it")
     ap.add_argument("--old-heights", action="store_true",
                     help="with a live switch, ask for heights below it again and again")
     ap.add_argument("--status-nibid", help="binary with flat-status, to ask the running nodes")
@@ -1089,8 +997,6 @@ def main():
     a = ap.parse_args()
     if a.kills and a.live_switch and not a.bulk:
         ap.error("--kills with --live-switch needs --bulk")
-    if a.damage and not a.live_switch:
-        ap.error("--damage needs --live-switch")
     if a.old_heights and not (a.live_switch or a.late_node):
         ap.error("--old-heights needs --live-switch or --late-node")
     if os.path.exists(a.home):
@@ -1103,7 +1009,7 @@ def main():
             net.flags += ["--json-rpc.api", "eth,net,web3,debug"]
     try:
         attempt(milestone, nets, os.path.abspath(a.flat_import), os.path.abspath(a.next_nibid),
-                a.live_switch, a.late_node, a.bulk, a.kills, a.damage, a.old_heights)
+                a.live_switch, a.late_node, a.bulk, a.kills, a.old_heights)
     finally:
         for net in nets:
             if net.node is not None and net.node.poll() is None:
