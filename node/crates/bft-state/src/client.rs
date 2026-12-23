@@ -88,8 +88,8 @@ fn exchange(
             .encode_length_delimited(&mut frames)
             .map_err(error)?;
     }
-    stream.get_mut().write_all(&frames).map_err(error)?;
-    stream.get_mut().flush().map_err(error)?;
+    stream.get_mut().write_all(&frames).map_err(lost)?;
+    stream.get_mut().flush().map_err(lost)?;
 
     let response = read_response(stream)?;
     if let response::Value::Exception(e) = response {
@@ -105,7 +105,7 @@ fn read_response(reader: &mut impl Read) -> Result<response::Value> {
     let mut len = 0u64;
     for shift in (0..).step_by(7) {
         let mut byte = [0];
-        reader.read_exact(&mut byte).map_err(error)?;
+        reader.read_exact(&mut byte).map_err(lost)?;
         len |= u64::from(byte[0] & 0x7f) << shift;
         if len > MAX_MESSAGE || shift > 28 {
             return Err(error("message is too large"));
@@ -116,12 +116,19 @@ fn read_response(reader: &mut impl Read) -> Result<response::Value> {
     }
     // Grow the buffer as data arrives instead of trusting the length.
     let mut body = Vec::new();
-    reader.take(len).read_to_end(&mut body).map_err(error)?;
+    reader.take(len).read_to_end(&mut body).map_err(lost)?;
     if body.len() as u64 != len {
         return Err(error("connection closed inside a message"));
     }
     let response = Response::decode(Bytes::from(body)).map_err(error)?;
     response.value.ok_or_else(|| error("unknown response"))
+}
+
+fn lost(err: io::Error) -> Error {
+    error(format!(
+        "lost the connection to the application ({err}). Its own log may say \
+         why. Start both again"
+    ))
 }
 
 fn error(reason: impl ToString) -> Error {
