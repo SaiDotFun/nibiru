@@ -36,8 +36,9 @@ fn max_message(config: &Config) -> usize {
     field(field(config.max_tx_bytes))
 }
 
-/// Exchanges transactions with peers. Returns when `events` closes. After an
-/// error the node must stop.
+/// Exchanges transactions with peers. Returns when `events` closes. Fails if the
+/// application does, whoever gave the transaction to the pool, and then the
+/// node must stop.
 pub async fn gossip(
     mut events: mpsc::Receiver<PeerEvent>,
     pool: Arc<Pool>,
@@ -57,13 +58,16 @@ pub async fn gossip(
     let mut connections = HashMap::new();
     let mut last = 0;
 
-    loop {
+    let ended = loop {
         let event = tokio::select! {
             event = events.recv() => event,
+            err = pool.app_error() => {
+                break Err(format!("application: {err}").into());
+            }
             // Only a failure ends it before `batches` is gone.
             done = &mut checks => return done?,
         };
-        let Some(event) = event else { break };
+        let Some(event) = event else { break Ok(()) };
         match event {
             PeerEvent::Up(peer) => {
                 last += 1;
@@ -117,9 +121,10 @@ pub async fn gossip(
                 }
             }
         }
-    }
+    };
     drop(batches);
-    checks.await?
+    checks.await??;
+    ended
 }
 
 /// What a decoded message of `size` bytes holds while it waits.
