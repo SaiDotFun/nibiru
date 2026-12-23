@@ -1,10 +1,20 @@
 #!/usr/bin/env bash
 # Build a native static WasmVM library from this checkout, never a release download.
+#
+# With --download it never compiles. It fetches the library that a run on main
+# built from the same inputs, if there is one, and leaves the directory without
+# a source-id if there is none. A later normal call then uses the library or
+# compiles it. This needs `gh` with a token, as in GitHub Actions.
 set -Eeuo pipefail
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+download=false
+if [[ "${1:-}" == --download ]]; then
+  download=true
+  shift
+fi
 if [[ $# != 3 ]]; then
-  echo "usage: $0 <linux|darwin> <amd64|arm64> <output-directory>" >&2
+  echo "usage: $0 [--download] <linux|darwin> <amd64|arm64> <output-directory>" >&2
   exit 2
 fi
 os_name="$1"
@@ -65,6 +75,8 @@ source_inputs=(
   Cargo.toml Cargo.lock rust-toolchain.toml lib/wasmer lib/cosmwasm-vm lib/nibiru-std lib/nibiru-std-derive
   lib/wasmvm/libwasmvm lib/wasmvm/builders contrib/scripts/build-wasmvm-source.sh
   contrib/docker/Dockerfile.wasmvm-source
+  # These also compile the library, so a change to them must not reuse a copy.
+  contrib/docker/Dockerfile.release-musl Dockerfile
 )
 source_commit="$(git -C "$repo_root" rev-parse HEAD 2>/dev/null || printf unknown)"
 source_files() {
@@ -78,7 +90,7 @@ source_files() {
 source_hash="$(
   cd "$repo_root"
   source_files |
-    sort -zu |
+    LC_ALL=C sort -zu |
     while IFS= read -r -d '' source_file; do
       if [[ -f "$source_file" ]]; then
         "${sha256[@]}" "$source_file"
@@ -86,12 +98,31 @@ source_hash="$(
     done |
     "${sha256[@]}" | awk '{print $1}'
 )"
-stamp="$source_hash/$rust_target/rust-1.95.0/$source_commit/$compiler"
+# The commit is not part of the stamp: the same inputs give the same library.
+# provenance.txt records the commit that compiled it.
+stamp="$source_hash/$rust_target/rust-1.95.0/$compiler"
 if [[ -f "$output_dir/source-id" && -f "$output_dir/checksums.txt" &&
   "$(cat "$output_dir/source-id")" == "$stamp" ]]; then
   if (cd "$output_dir" && "${sha256[@]}" -c checksums.txt); then
     exit 0
   fi
+fi
+
+artifact="static-wasmvm-$compiler-$os_name-$arch_name-$source_hash"
+if [[ "$download" == true ]]; then
+  # Other steps read this name to save a library that they had to compile.
+  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+    echo "artifact=$artifact" >>"$GITHUB_OUTPUT"
+  fi
+  rm -f -- "$output_dir"/{"$library",source-id,checksums.txt,provenance.txt}
+  download_dir="$(mktemp -d)"
+  trap 'rm -rf -- "$download_dir"' EXIT
+  result="$(python3 "$repo_root/contrib/scripts/wasmvm-reuse-library.py" "$artifact" "$download_dir/library")"
+  if [[ "$result" == reused=true && -f "$download_dir/library/provenance.txt" &&
+    "$(cat "$download_dir/library/source-id")" == "$stamp" ]]; then
+    cp "$download_dir/library"/{"$library",source-id,checksums.txt,provenance.txt} "$output_dir/"
+  fi
+  exit 0
 fi
 
 if [[ "${NIBIRU_WASMVM_NATIVE:-false}" == true || "$os_name" == darwin && "$(uname -s)" == Darwin ]]; then
