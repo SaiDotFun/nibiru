@@ -217,12 +217,18 @@ func (a appCreator) appExport(
 	logger log.Logger, db dbm.DB, traceStore io.Writer, height int64,
 	forZeroHeight bool, jailAllowedAddrs []string, appOpts servertypes.AppOptions,
 	modulesToExport []string,
-) (servertypes.ExportedApp, error) {
+) (exported servertypes.ExportedApp, err error) {
 	var nibiruApp *app.NibiruApp
 	homePath, ok := appOpts.Get(flags.FlagHome).(string)
 	if !ok || homePath == "" {
 		return servertypes.ExportedApp{}, errors.New("application home is not set")
 	}
+
+	options, closeStore, err := exportOptions(db, logger, appOpts)
+	if err != nil {
+		return servertypes.ExportedApp{}, err
+	}
+	defer func() { err = errors.Join(err, closeStore()) }()
 
 	loadLatestHeight := height == -1
 	nibiruApp = app.NewNibiruApp(
@@ -231,6 +237,7 @@ func (a appCreator) appExport(
 		traceStore,
 		loadLatestHeight,
 		appOpts,
+		options...,
 	)
 	if height != -1 {
 		if err := nibiruApp.LoadHeight(height); err != nil {
