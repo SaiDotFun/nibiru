@@ -11,8 +11,6 @@ use crate::sudo;
 
 /// Answers a query that Go accepts from contracts. `None` is any other path.
 /// `contract_query_modules` has the paths of the modules in contracts.
-/// shortcut: Go also accepts the paths of `eth.evm.v1`. Add them with recorded
-/// answers.
 pub(crate) fn answer(
     store: &dyn KvRead,
     path: &str,

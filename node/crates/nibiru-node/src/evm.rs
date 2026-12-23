@@ -150,12 +150,12 @@ fn header_hash(header: &Header) -> B256 {
 /// The account of the validator with a consensus address, or none.
 pub(crate) fn validator_account(
     state: &dyn KvRead,
+    records: &[u8],
     consensus_address: &[u8],
 ) -> types::Result<Option<Vec<u8>>> {
-    let records = staking_records(state)?;
     let record = |prefix: u8, address: &[u8]| {
         let length = address.len() as u8;
-        state.get(&[&records, &[prefix, length][..], address].concat())
+        state.get(&[records, &[prefix, length][..], address].concat())
     };
     let Some(operator) = record(0x22, consensus_address)? else {
         return Ok(None);
@@ -165,7 +165,9 @@ pub(crate) fn validator_account(
 
 /// The account of the block's proposer, or zero.
 fn coinbase(state: &dyn KvRead, ctx: &BlockCtx) -> types::Result<Address> {
-    let operator = validator_account(state, &ctx.proposer)?.unwrap_or_default();
+    let records = staking_records(state)?;
+    let operator =
+        validator_account(state, &records, &ctx.proposer)?.unwrap_or_default();
     // Like geth's BytesToAddress: the last 20 bytes, padded on the left.
     let last = &operator[operator.len().saturating_sub(20)..];
     Ok(Address::left_padding_from(last))

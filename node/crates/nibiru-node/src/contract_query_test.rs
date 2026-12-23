@@ -89,8 +89,9 @@ fn compare(chain: &dyn Chain) -> BTreeSet<String> {
     let (mut without_code, mut wrong) = (BTreeSet::new(), vec![]);
     for question in &recorded.queries {
         let text = question.request.get();
-        // shortcut: these are refused, where Go answers them. Port them next.
-        if text.contains("/eth.evm.v1.Query/") {
+        // shortcut: these are refused, where Go answers them. They need an EVM
+        // that charges for its reads.
+        if text.contains("/EthCall") || text.contains("/EstimateGas") {
             continue;
         }
         let (name, query) = match serde_json::from_str(text).unwrap() {

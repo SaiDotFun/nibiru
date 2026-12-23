@@ -22,6 +22,7 @@ use serde_json::json;
 
 use crate::contract_query::json;
 use crate::contract_query_staking::{distribution, staking};
+use crate::evm_query::{self, Places};
 use crate::mint::{EPOCHS, MINT};
 use crate::queries::{
     self, address, from_json, from_proto, from_text, paginate, proto_decimal,
@@ -120,6 +121,11 @@ pub(crate) fn plain(error: Error) -> wasm::Error {
     match error {
         Error::OutOfGas => wasm::Error::OutOfGas,
         Error::Node(log) => wasm::Error::Store(log),
+        Error::Abci {
+            codespace,
+            code,
+            log,
+        } if is_panic(&codespace, code) => wasm::Error::Panic(log),
         Error::Abci { log, .. } => wasm::Error::undefined(log),
     }
 }
@@ -300,6 +306,13 @@ fn stargate(
         ("/cosmos.gov.v1.Query", "Proposal" | "Vote" | "Params") => {
             let records = q.records(crate::gov::GOV)?;
             gov::one(&q.kv(), &records, method, data)?
+        }
+        ("/eth.evm.v1.Query", _) => {
+            // shortcut: EthCall and EstimateGas, and the balance of a token,
+            // are refused until the EVM can charge a contract for its reads.
+            let places = Places::find(&*q.store)?;
+            return evm_query::read(&q.kv(), &places, method, data)
+                .map_err(plain);
         }
         ("/nibiru.epochs.v1.Query", "EpochInfos") => epoch_infos(q)?,
         ("/nibiru.epochs.v1.Query", "CurrentEpoch") => current_epoch(q, data)?,

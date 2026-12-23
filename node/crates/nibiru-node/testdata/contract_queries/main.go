@@ -19,12 +19,15 @@ import (
 	"cosmossdk.io/math"
 	"github.com/cosmos/gogoproto/proto"
 	gethcommon "github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/holiman/uint256"
 
 	sdkioerrors "cosmossdk.io/errors"
 
 	"github.com/NibiruChain/nibiru/v2/app/wasmext"
 	"github.com/NibiruChain/nibiru/v2/eth"
 	"github.com/NibiruChain/nibiru/v2/evm"
+	"github.com/NibiruChain/nibiru/v2/evm/evmstate"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/ed25519"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/prefix"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
@@ -105,6 +108,15 @@ func aliases(c *testapp.HashChain) {
 	records.Set(append([]byte{1}, wasmContract...), append(alias.Bytes(), 0, 0, 0, 0, 0, 0, 0, 1))
 	records.Set(append([]byte{2}, alias.Bytes()...), wasmContract)
 	check(c.App.BankKeeper.SendCoins(c.Ctx(), c.Addr(0), wasmContract, sdk.NewCoins(coin(55))))
+
+	// And an Ethereum contract.
+	code := []byte{0x60, 0x01, 0x60, 0x00}
+	account := evmstate.NewEmptyAccount()
+	account.Nonce, account.CodeHash = 1, crypto.Keccak256(code)
+	account.BalanceNwei = uint256.NewInt(1_000_000_000_007)
+	check(c.App.EvmKeeper.SetAccount(c.Ctx(), token, *account))
+	c.App.EvmKeeper.SetCode(c.Ctx(), account.CodeHash, code)
+	c.App.EvmKeeper.SetState(c.Ctx(), token, gethcommon.HexToHash("0x99"), []byte{5})
 }
 
 // fill writes records of every module that the queries read.
@@ -345,7 +357,7 @@ func record(c *testapp.HashChain, vals []sdk.ValAddress) block {
 	wnibi := c.App.EvmKeeper.GetParams(c.Ctx()).CanonicalWnibi.Hex()
 	hexA := eth.NibiruAddrToEthAddr(c.Addr(0)).Hex()
 	for _, address := range []string{
-		a, hexA, wnibi, nobody, "", "0x12", "nibi1nope", alias.Hex(), vals[0].String(),
+		a, hexA, wnibi, nobody, "", "0x12", "nibi1nope", alias.Hex(), token.Hex(), vals[0].String(),
 		sdk.AccAddress(wasmContract).String(), sdk.AccAddress(unregistered).String(), sdk.AccAddress{1, 2}.String(),
 	} {
 		grpc(e+"EthAccount", &evm.QueryEthAccountRequest{Address: address})
@@ -360,7 +372,7 @@ func record(c *testapp.HashChain, vals []sdk.ValAddress) block {
 	}
 	grpc(e+"Params", &evm.QueryParamsRequest{})
 	grpc(e+"BaseFee", &evm.QueryBaseFeeRequest{})
-	for _, name := range []string{"ibc/a", token.Hex(), "unibi", ""} {
+	for _, name := range []string{"ibc/a", token.Hex(), "unibi", "", "a\x00b"} {
 		grpc(e+"FunTokenMapping", &evm.QueryFunTokenMappingRequest{Token: name})
 	}
 	// name(), a transfer between accounts, a call that reverts, and bad ones.
