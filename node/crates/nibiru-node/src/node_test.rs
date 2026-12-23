@@ -1,5 +1,6 @@
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use k256::ecdsa::{signature::Signer, Signature, SigningKey};
@@ -9,7 +10,7 @@ use nibiru_bft_proto::types::{
 use nibiru_node_abci::{abci::*, Application};
 use nibiru_node_fees::bech32_address;
 use nibiru_node_tx::PubKey;
-use nibiru_node_types::KvRead;
+use nibiru_node_types::{KvRead, StateStore};
 use nibiru_node_wasm_host::proto as wasm;
 use nibiru_std::proto::cosmos::auth::v1beta1::{
     QueryAccountRequest, QueryAccountResponse,
@@ -184,6 +185,12 @@ fn open(dir: &Path, accounts: &[&Wallet]) -> (Arc<NodeApp>, LocalChain) {
         LocalChain::start(app.clone(), CHAIN, START, params, genesis(accounts))
             .unwrap();
     (app, chain)
+}
+
+/// A chain that already has blocks.
+fn go_on(app: &Arc<NodeApp>) -> LocalChain {
+    let params = ConsensusParams::default();
+    LocalChain::start(app.clone(), CHAIN, START, params, vec![]).unwrap()
 }
 
 fn query<R: Message + Default>(
@@ -561,4 +568,92 @@ fn a_contract_runs_and_survives_a_restart() {
     assert_eq!(block.tx_results[0].code, 0, "{}", block.tx_results[0].log);
     assert_eq!(balance(&app, 0, &contract), "0");
     assert_eq!(balance(&app, 0, &b.address()), "1000000100");
+}
+
+#[test]
+fn a_node_restored_from_a_snapshot_runs_the_next_block() {
+    let (dir, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir());
+    let other = other.unwrap();
+    let (mut a, b) = (Wallet::new(1, 0), Wallet::new(2, 1));
+    let start = |dir: &Path| {
+        let app = NodeApp::open(dir, vec![]).unwrap();
+        app.with_snapshots(&dir.join("snapshots"), 2, 1).unwrap()
+    };
+    // The first block commits the genesis.
+    drop(
+        open(dir.path(), &[&a, &b])
+            .1
+            .produce(START + SECOND, vec![]),
+    );
+    let app = Arc::new(start(dir.path()));
+    let mut chain = go_on(&app);
+    let to = b.address();
+    let paid = send(&mut a, &to, 5);
+    chain.produce(START + 2 * SECOND, vec![paid]).unwrap();
+
+    let list = || app.list_snapshots(RequestListSnapshots {}).unwrap();
+    let until = Instant::now() + Duration::from_secs(60);
+    while list().snapshots.is_empty() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let snapshot = list().snapshots.remove(0);
+    assert_eq!((snapshot.height, snapshot.format), (2, 4));
+    let chunk = |chunk| {
+        let request = RequestLoadSnapshotChunk {
+            height: snapshot.height,
+            format: snapshot.format,
+            chunk,
+        };
+        app.load_snapshot_chunk(request).unwrap().chunk
+    };
+
+    let restored = Arc::new(start(other.path()));
+    let offer = |app_hash: &[u8]| {
+        let request = RequestOfferSnapshot {
+            snapshot: Some(snapshot.clone()),
+            app_hash: app_hash.to_vec().into(),
+        };
+        restored.offer_snapshot(request).unwrap().result
+    };
+    let apply = |index, chunk| {
+        let request = RequestApplySnapshotChunk {
+            index,
+            chunk,
+            sender: "peer".into(),
+        };
+        restored.apply_snapshot_chunk(request).unwrap().result
+    };
+    use response_apply_snapshot_chunk::Result as Applied;
+    use response_offer_snapshot::Result as Offered;
+    let run = |app_hash: &[u8]| {
+        assert_eq!(offer(app_hash), Offered::Accept as i32);
+        let applied = (0..snapshot.chunks).map(|i| apply(i, chunk(i)));
+        applied.reduce(|_, last| last)
+    };
+    // Records of another app hash leave nothing behind.
+    assert_eq!(run(&[1; 32]), Some(Applied::RejectSnapshot as i32));
+    assert_eq!(restored.store().height(), 0);
+    let info = app.info(RequestInfo::default()).unwrap();
+    let hash = info.last_block_app_hash.clone();
+    assert_eq!(run(&hash), Some(Applied::Accept as i32));
+    assert_eq!(restored.info(RequestInfo::default()).unwrap(), info);
+    assert_eq!(balance(&restored, 0, &to), "1000000005");
+
+    // Each block calls the chain's own contracts, whose code came along.
+    let more = send(&mut a, &to, 7);
+    // A new `LocalChain` does not know the last results, so both are new.
+    let (mut chain, mut second) = (go_on(&app), go_on(&restored));
+    let time = START + 3 * SECOND;
+    let want = chain.produce(time, vec![more.clone()]).unwrap();
+    let got = second.produce(time, vec![more]).unwrap();
+    assert_eq!(want.tx_results[0].code, 0);
+    assert_eq!(got, want);
+    drop((second, restored));
+
+    // Without a contract's code the node does not start.
+    let codes = other.path().join("wasm/state/wasm");
+    let code = std::fs::read_dir(codes).unwrap().next().unwrap().unwrap();
+    std::fs::remove_file(code.path()).unwrap();
+    let error = NodeApp::open(other.path(), vec![]).err().unwrap();
+    assert!(error.to_string().contains("Wasm code "), "{error}");
 }

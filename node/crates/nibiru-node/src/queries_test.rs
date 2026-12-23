@@ -10,8 +10,9 @@ use nibiru_node_wasm_host::keys;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+use crate::messages::parse_address;
 use crate::queries::{
-    address, answer, as_go_reports, check_account_request, request, ListRequest,
+    answer, as_go_reports, check_account_request, request, ListRequest,
 };
 use crate::{Error, STORES};
 
@@ -155,7 +156,7 @@ fn addresses_are_read_as_go_reads_them() {
     for Text { text, hex } in texts {
         // A request with a text that is not UTF-8 is refused before this.
         if let Ok(text) = String::from_utf8(b64(&text)) {
-            let ours = address(&text, "nibi").ok().map(hex::encode);
+            let ours = parse_address(&text, "nibi").ok().map(hex::encode);
             assert_eq!(ours, hex, "{text}");
         }
     }

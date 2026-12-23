@@ -23,8 +23,9 @@ pub enum Error {
     /// Fails the whole transaction. `reply_on` never catches it.
     #[error("panic: {0}")]
     Panic(String),
-    /// The state store failed. The node must stop, because continuing could
-    /// give a different result from other nodes.
+    /// This node's state store or code files failed. It must stop, because
+    /// continuing could give a different result from other nodes. It passes
+    /// through every calling contract.
     #[error("store: {0}")]
     Store(String),
 }
@@ -102,6 +103,8 @@ impl From<nibiru_node_fees::Error> for Error {
     }
 }
 
+/// Loses the code and the kind of most errors. Call [`crate::WasmHost`]
+/// directly for results that go into a block, not through `Module`.
 impl From<Error> for nibiru_node_types::Error {
     fn from(error: Error) -> Self {
         match error {

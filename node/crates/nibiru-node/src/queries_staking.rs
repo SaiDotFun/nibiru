@@ -11,8 +11,9 @@ use nibiru_std::proto::cosmos::base::v1beta1::Coin;
 use nibiru_std::proto::cosmos::staking::v1beta1::*;
 use prost::Message;
 
+use crate::messages::parse_address;
 use crate::queries::{
-    address, contract_store, from_proto, paginate, request, status, PageRequest,
+    contract_store, from_proto, paginate, request, status, PageRequest,
 };
 use crate::{Error, Result};
 
@@ -356,11 +357,11 @@ fn not_empty(role: &str, address: &str) -> Result<()> {
 type Address = std::result::Result<Vec<u8>, String>;
 
 fn validator_address(text: &str) -> Address {
-    address(text, "nibivaloper")
+    parse_address(text, "nibivaloper")
 }
 
 fn account(text: &str) -> Address {
-    address(text, "nibi")
+    parse_address(text, "nibi")
 }
 
 fn stored_validator(text: &str) -> Result<Vec<u8>> {

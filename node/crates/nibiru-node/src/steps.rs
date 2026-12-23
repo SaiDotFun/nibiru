@@ -112,11 +112,11 @@ pub(crate) fn sudo_text(
     Ok((data, events))
 }
 
-/// Whether the contract itself returned this error. Any other failure of a
-/// call can be a fault of this node.
+/// Whether the contract itself returned this error. Go stops at any other
+/// failure of the call.
 fn is_refusal(error: &wasm::Error) -> bool {
-    // shortcut: the Wasm host gives its own failures the same code, so this
-    // compares their texts. Use an error kind once the host has one.
+    // shortcut: the VM's failures have the same code, so this compares their
+    // texts. Use an error kind once the host has one for them.
     const HOST_FAILURES: [&str; 4] = [
         "Error calling the VM",
         "Caught panic",
@@ -164,24 +164,35 @@ fn ask_upgrade<T: DeserializeOwned>(
         .map_err(|e| wasm::Error::undefined(format!("x-upgrade answer: {e}")))
 }
 
-/// The name and height of the plan that x-upgrade holds, once it has a height.
+pub(crate) struct UpgradePlan {
+    pub name: String,
+    pub height: u64,
+    pub info: String,
+}
+
+/// The plan that x-upgrade holds, once it has a height.
 /// The query runs on a gas meter of its own.
 pub(crate) fn current_plan(
     host: &WasmHost,
     state: &dyn KvRead,
     ctx: &Ctx,
     contract: &[u8],
-) -> wasm::Result<Option<(String, u64)>> {
+) -> wasm::Result<Option<UpgradePlan>> {
     #[derive(Deserialize)]
     struct ContractPlan {
         name: String,
         block_height: String,
+        info: String,
     }
     let query = r#"{"current_plan":{}}"#;
     let plan: Option<ContractPlan> =
         ask_upgrade(host, state, ctx, contract, query)?;
-    plan.map(|p| Ok((p.name, upgrade_number(&p.block_height)?)))
-        .transpose()
+    let Some(plan) = plan else { return Ok(None) };
+    Ok(Some(UpgradePlan {
+        name: plan.name,
+        height: upgrade_number(&plan.block_height)?,
+        info: plan.info,
+    }))
 }
 
 /// Lets the x-upgrade contract choose the height of an upgrade whose time has
@@ -274,7 +285,7 @@ fn upgrade(
     let mut events = vec![];
     // The marker that Go calls `contractAddressKey`.
     let contract = state.get(&upgrade_contract_key())?;
-    let (name, height) = if let Some(contract) = contract {
+    let plan = if let Some(contract) = contract {
         events = select_upgrade_height(modules, state, block.ctx, &contract)?;
         let ctx = &Ctx::new(block.ctx);
         match current_plan(&modules.wasm, &*state, ctx, &contract)? {
@@ -285,11 +296,16 @@ fn upgrade(
         let plan = state.get(&store_key("upgrade", &[0]))?.unwrap_or_default();
         let plan = Plan::decode(&plan[..])
             .map_err(|e| Error::Node(format!("corrupt upgrade plan: {e}")))?;
-        (plan.name, u64::try_from(plan.height).unwrap_or(0))
+        UpgradePlan {
+            name: plan.name,
+            height: u64::try_from(plan.height).unwrap_or(0),
+            info: plan.info,
+        }
     };
+    let UpgradePlan { name, height, info } = plan;
     if height > 0 && height <= block.ctx.height {
         return Err(Error::Node(format!(
-            "UPGRADE \"{name}\" NEEDED at height: {height}: this node has no handler for it"
+            "UPGRADE \"{name}\" NEEDED at height: {height}: {info}"
         )));
     }
     Ok(events)
@@ -344,16 +360,40 @@ fn distribution_message(fees: &[Coin], votes: &[VoteInfo]) -> Result<Value> {
     } }))
 }
 
+/// The sender, if `events[i]` ends a bank send. Bank emits `transfer`, then
+/// `wei_change` when unibi moves, then a `message` that names the sender. Wasm
+/// drops that message from a contract's sends.
+fn send_end(events: &[Event], i: usize) -> Option<String> {
+    let is_wei = |event: &Event| event.kind == "wei_change";
+    let transfer = if is_wei(&events[i]) {
+        events.get(i.checked_sub(1)?)?
+    } else if events.get(i + 1).is_some_and(is_wei) {
+        return None;
+    } else {
+        &events[i]
+    };
+    let sender = transfer.attributes.iter().find(|(key, _)| key == "sender");
+    let sender = sender.filter(|_| transfer.kind == "transfer")?;
+    Some(sender.1.clone())
+}
+
 /// Gives the contract's events the names and attributes of the module it
-/// replaces, after the bank's events.
+/// replaces, after the bank's events. Each bank send gets back the message
+/// event that Wasm drops.
 pub(crate) fn distribution_events(events: Vec<Event>) -> Vec<Event> {
     let (mut other, mut own) = (vec![], vec![]);
-    for event in events {
+    let senders: Vec<_> =
+        (0..events.len()).map(|i| send_end(&events, i)).collect();
+    for (event, sender) in events.into_iter().zip(senders) {
         let Some(name) = event.kind.strip_prefix("wasm-") else {
             let host = ["wasm", "execute", "sudo", "reply"];
             if !host.contains(&event.kind.as_str()) {
                 other.push(event);
             }
+            other.extend(sender.map(|sender| Event {
+                kind: "message".into(),
+                attributes: vec![("sender".into(), sender)],
+            }));
             continue;
         };
         let mut attributes = event.attributes;
@@ -1019,6 +1059,28 @@ pub(crate) mod tests {
             event("commission", &[("amount", ""), ("validator", "v")]),
             event("rewards", &[("amount", "2"), ("validator", "v")]),
             event("set_withdraw_address", &[]),
+        ];
+        assert_eq!(distribution_events(events), want);
+    }
+
+    #[test]
+    fn a_send_of_distribution_names_its_sender() {
+        let transfer = |from| event("transfer", &[("sender", from)]);
+        let message = |from| event("message", &[("sender", from)]);
+        let wei = event("wei_change", &[]);
+        let events = vec![
+            transfer("a"),
+            wei.clone(),
+            transfer("b"),
+            event("burn", &[]),
+        ];
+        let want = [
+            transfer("a"),
+            wei,
+            message("a"),
+            transfer("b"),
+            message("b"),
+            event("burn", &[]),
         ];
         assert_eq!(distribution_events(events), want);
     }

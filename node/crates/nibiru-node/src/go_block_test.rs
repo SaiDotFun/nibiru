@@ -715,3 +715,105 @@ fn the_wasm_section_of_a_go_genesis_restores_every_record() {
     let again = genesis::init(&mut state, &modules.wasm, &sections).unwrap_err();
     assert!(again.to_string().contains("duplicate record"), "{again}");
 }
+
+#[derive(Deserialize)]
+struct Halt {
+    /// Go's records at height 1.
+    state: BTreeMap<String, String>,
+    /// The header of the block that needs the upgrade.
+    next: String,
+    halts: HaltChain,
+    cancelled: HaltChain,
+}
+
+#[derive(Deserialize)]
+struct HaltChain {
+    /// The records at height 1 that are others than in `state`.
+    start: BTreeMap<String, Option<String>>,
+    blocks: Vec<HaltBlock>,
+    #[serde(default)]
+    error: String,
+}
+
+#[derive(Deserialize)]
+struct HaltBlock {
+    header: String,
+    changes: BTreeMap<String, Option<String>>,
+}
+
+#[test]
+fn a_node_without_the_upgrade_stops_where_the_go_node_stops() {
+    let file = include_str!("../testdata/halt.json");
+    let file: Halt = serde_json::from_str(file).unwrap();
+    // This node writes no record for IBC's localhost client.
+    let localhost = store_key("ibc", b"clients/09-localhost/clientState");
+    let update = |records: &mut BTreeMap<Vec<u8>, Vec<u8>>,
+                  changes: &BTreeMap<String, Option<String>>| {
+        for (key, value) in changes {
+            match value {
+                Some(value) => records.insert(state_key(key), b64(value)),
+                None => records.remove(&state_key(key)),
+            };
+        }
+        records.remove(&localhost);
+    };
+    let records = |app: &NodeApp| -> BTreeMap<_, _> {
+        let view = app.store().latest().unwrap();
+        let rows = view.range(None, None, false).unwrap();
+        rows.map(Result::unwrap).collect()
+    };
+    let block = |header: &str| {
+        let header = Header::decode(&b64(header)[..]).unwrap();
+        RequestFinalizeBlock {
+            height: header.height,
+            time: header.time.clone(),
+            header: Some(header),
+            ..Default::default()
+        }
+    };
+
+    for chain in [&file.halts, &file.cancelled] {
+        let mut want: BTreeMap<_, _> = file
+            .state
+            .iter()
+            .map(|(k, v)| (state_key(k), b64(v)))
+            .collect();
+        update(&mut want, &chain.start);
+        let dir = tempfile::tempdir().unwrap();
+        let start = want.iter().map(|(k, v)| (k.clone(), Some(v.clone())));
+        let start: Batch = start.collect();
+        let open = |codes: &[Vec<u8>]| {
+            let store =
+                FlatStore::open(dir.path().join("state"), &STORES).unwrap();
+            if store.height() == 0 {
+                store.commit(1, start.clone()).unwrap();
+            }
+            let config = Config {
+                wasm_dir: dir.path().join("wasm"),
+                min_gas_prices: vec![],
+            };
+            NodeApp::from_store(store, config, codes).unwrap()
+        };
+        let mut app = open(&[code("upgrade"), code("consensus")]);
+        for (i, b) in chain.blocks.iter().enumerate() {
+            app.finalize_block(block(&b.header)).unwrap();
+            app.commit(RequestCommit {}).unwrap();
+            update(&mut want, &b.changes);
+            assert!(records(&app) == want, "block {}", i + 2);
+        }
+        if chain.error.is_empty() {
+            assert_eq!(chain.blocks.last().unwrap().header, file.next);
+            continue;
+        }
+        for _ in 0..2 {
+            let before = app.info(Default::default()).unwrap();
+            let error = app.finalize_block(block(&file.next)).unwrap_err();
+            assert!(error.to_string().ends_with(&chain.error), "{error}");
+            assert!(app.commit(RequestCommit {}).is_err());
+            assert_eq!(app.info(Default::default()).unwrap(), before);
+            assert!(records(&app) == want, "a stopped block wrote records");
+            drop(app);
+            app = open(&[]);
+        }
+    }
+}

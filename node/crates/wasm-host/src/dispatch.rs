@@ -16,7 +16,7 @@ use serde_json::value::RawValue;
 
 use crate::error::{sdk, wasm, Error, Result};
 use crate::gas;
-use crate::host::{Ctx, State, WasmHost};
+use crate::host::{Ctx, RoleCaller, State, WasmHost};
 use crate::proto::{
     self, MsgClearAdmin, MsgExecuteContract, MsgFundCommunityPool,
     MsgInstantiateContract, MsgInstantiateContract2, MsgMigrateContract,
@@ -203,7 +203,7 @@ impl WasmHost {
             None => match encode(contract, msg) {
                 Ok(None) => Ok(vec![]),
                 Ok(Some(msg)) => {
-                    self.run_any(&ctx.without_signer(), state, contract, &msg)
+                    self.run_any(&ctx.nested(), state, contract, &msg)
                 }
                 Err(error) => Err(error),
             },
@@ -258,9 +258,15 @@ impl WasmHost {
                 None => unknown_message(),
             });
         }
+        let own_call = ctx.role_call.filter(|call| call.contract == contract);
+        let caller = RoleCaller {
+            contract,
+            signer: ctx.signer,
+            from_module: own_call.is_some(),
+        };
         let result = self.chain.role_effect(
-            &ctx.without_signer(),
-            ctx.signer,
+            &ctx.nested(),
+            caller,
             state.store,
             state.gas,
             &mut events,
@@ -269,7 +275,7 @@ impl WasmHost {
         );
         // A failed message leaves no events in the block, but Go's staking
         // module keeps those of its own call.
-        match ctx.role_call.filter(|call| call.contract == contract) {
+        match own_call {
             Some(call) => call.events.borrow_mut().extend(events),
             None => state.events.extend(events),
         }

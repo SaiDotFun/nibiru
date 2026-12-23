@@ -15,16 +15,19 @@ use nibiru_node_types::{
     AnyMsg, BlockCtx, Event, ExecResult, GasMeter, KvRead, KvWrite,
 };
 use nibiru_node_wasm_host::{
-    self as wasm, encode_address, sdk, Chain, ChainQuery, Ctx, State, WasmHost,
+    self as wasm, encode_address, sdk, Chain, ChainQuery, Ctx, RoleCaller,
+    State, WasmHost,
 };
 use nibiru_std::cw::{BankQuery, SystemError};
 use serde::Serialize;
 use serde_json::{json, value::RawValue, Value};
 
-use crate::effects::apply_role_effect;
+use crate::block::STAKING;
+use crate::effects::apply_staking;
 use crate::evm::{self, MSG_ETHEREUM_TX};
 use crate::evm_messages::{self, register_alias};
 use crate::gov::{apply_gov_message, GOV};
+use crate::grants::apply_grant;
 use crate::messages::{self, json_coin};
 use crate::messages_tokenfactory::{apply_bank_message, TOKENFACTORY};
 use crate::mint::{apply_mint_message, MINT};
@@ -309,19 +312,25 @@ impl Chain for NodeChain {
     fn role_effect(
         &self,
         ctx: &Ctx,
-        signer: Option<&[u8]>,
+        caller: RoleCaller,
         store: &mut dyn KvWrite,
         gas: &mut dyn GasMeter,
         events: &mut Vec<Event>,
         role: &str,
         msg: &RawValue,
     ) -> wasm::Result<()> {
-        // Without a signer the contract was called directly, on its grant.
-        if let (TOKENFACTORY, Some(signer)) = (role, signer) {
-            return apply_bank_message(signer, store, gas, events, msg);
+        // These two modules accept only a signer whom they checked themselves.
+        let signer = caller.signer.filter(|_| caller.from_module);
+        match (role, signer) {
+            (STAKING, _) => {
+                let host = self.wasm_host()?;
+                apply_staking(&host, ctx, signer, store, gas, events, msg)
+            }
+            (TOKENFACTORY, Some(signer)) => {
+                apply_bank_message(signer, store, gas, events, msg)
+            }
+            _ => apply_grant(caller, store, gas, events, role, msg),
         }
-        let host = self.wasm_host()?;
-        apply_role_effect(&host, ctx, signer, store, gas, events, role, msg)
     }
 }
 

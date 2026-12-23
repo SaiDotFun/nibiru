@@ -10,8 +10,9 @@ use nibiru_node_wasm_host::{
 use nibiru_std::proto::cosmos::base::query::v1beta1::PageResponse;
 use prost::Message;
 
+use crate::messages::parse_address;
 use crate::queries::{
-    address, from_proto, paginate, request, status, ListRequest, PageRequest,
+    from_proto, paginate, request, status, ListRequest, PageRequest,
 };
 use crate::{Error, Result};
 
@@ -83,7 +84,7 @@ pub(crate) fn all_contract_state(
 ) -> Result<Vec<u8>> {
     let request: AllStateRequest = request(path, data)?;
     let contract =
-        address(&request.address, "nibi").map_err(sdk::invalid_request)?;
+        parse_address(&request.address, "nibi").map_err(sdk::invalid_request)?;
     let page = short_page(request.pagination)?;
     if view.get(&keys::contract(&contract))?.is_none() {
         let address = encode_address(&contract);
