@@ -21,7 +21,7 @@ use crate::error::{Code, Error, Result};
 use crate::gas;
 use crate::host::{Branch, Ctx, State, WasmHost};
 use crate::wire::{self, Outcome};
-use crate::{gojson, keys};
+use crate::{address, gojson, keys};
 
 pub(crate) type VmCache = Cache<NibiApi, HostStorage, HostQuerier>;
 
@@ -404,12 +404,16 @@ impl WasmHost {
         };
         let env = wire::to_json(&ctx.env(contract)?);
         let pointer = FramePtr::new(&mut frame);
-        // Go makes a caught panic a failure of the contract. Here it is a fault
-        // of the host's own code, which other nodes may not have.
+        // As in Go, a caught panic is a failure of the contract. Every node runs
+        // the same VM, so stopping here would stop them all.
         let ran = catch_unwind(AssertUnwindSafe(|| {
             self.run(pointer, checksum, entry, &env, msg, limit)
         }))
-        .unwrap_or_else(|_| Err(Error::Store("Caught panic".into())));
+        .unwrap_or_else(|_| {
+            let contract = address::encode(contract);
+            eprintln!("Panic in the Wasm host, contract {contract}");
+            Ok((Err("Caught panic".into()), 0))
+        });
         if let Some(error) = frame.fatal {
             return Err(error);
         }

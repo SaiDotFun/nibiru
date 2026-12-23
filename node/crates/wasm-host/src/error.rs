@@ -23,9 +23,9 @@ pub enum Error {
     /// Fails the whole transaction. `reply_on` never catches it.
     #[error("panic: {0}")]
     Panic(String),
-    /// This node failed: its state store, its code files or its own code. It
-    /// must stop, because continuing could give a different result from other
-    /// nodes. It passes through every calling contract.
+    /// This node's state store or code files failed. It must stop, because
+    /// continuing could give a different result from other nodes. It passes
+    /// through every calling contract.
     #[error("store: {0}")]
     Store(String),
 }
