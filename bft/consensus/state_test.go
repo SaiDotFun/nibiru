@@ -1711,14 +1711,14 @@ func TestPrepareProposalReceivesVoteExtensions(t *testing.T) {
 		Hash:          proposalBlockID.Hash,
 		PartSetHeader: proposalBlockID.PartSetHeader,
 	}
+	// The three peers can form a quorum before the local prevote is processed.
+	ensurePrevoteMatch(t, voteCh, height, round, blockID.Hash)
 	signAddVotes(cs1, cmtproto.PrevoteType, blockID.Hash, blockID.PartSetHeader, false, vss[1:]...)
 
 	// create a precommit for each validator with the associated vote extension.
 	for i, vs := range vss[1:] {
 		signAddPrecommitWithExtension(t, cs1, blockID.Hash, blockID.PartSetHeader, voteExtensions[i+1], vs)
 	}
-
-	ensurePrevote(voteCh, height, round)
 
 	// ensure that the height is committed.
 	ensurePrecommitMatch(t, voteCh, height, round, blockID.Hash)

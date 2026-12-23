@@ -1,0 +1,45 @@
+name: Set up Go with the shared cache
+description: >-
+  Installs the go.mod Go version and restores the module and build cache that
+  the go-cache job in test-core.yml saves once a day per platform. setup-go's
+  own cache has one key for every job, so the first job to finish fills it,
+  even one that compiled almost nothing.
+outputs:
+  key:
+    description: Cache key for today
+    value: ${{ steps.go.outputs.key }}
+  hit:
+    description: "'true' when today's cache was restored"
+    value: ${{ steps.restore.outputs.cache-hit }}
+  paths:
+    description: Cached directories
+    value: ${{ steps.go.outputs.paths }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@v7
+      with:
+        go-version-file: go.mod
+        cache: false
+    - id: go
+      shell: bash
+      run: |
+        {
+          echo "prefix=go-shared-${RUNNER_OS}-${RUNNER_ARCH}-$(go env GOVERSION)-"
+          echo "key=go-shared-${RUNNER_OS}-${RUNNER_ARCH}-$(go env GOVERSION)-${{ hashFiles('go.sum') }}-$(date -u +%F)"
+          echo "paths<<PATHS"
+          go env GOMODCACHE
+          # Blacksmith shares compiled objects directly through Go's cache protocol.
+          if [[ -z "$(go env GOCACHEPROG)" ]]; then
+            go env GOCACHE
+          fi
+          echo "PATHS"
+        } >>"$GITHUB_OUTPUT"
+    - id: restore
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ steps.go.outputs.paths }}
+        key: ${{ steps.go.outputs.key }}
+        restore-keys: |
+          ${{ steps.go.outputs.prefix }}${{ hashFiles('go.sum') }}-
+          ${{ steps.go.outputs.prefix }}
