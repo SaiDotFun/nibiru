@@ -15,7 +15,7 @@ use nibiru_node_types::{AnyMsg, Event, KvRead, KvWrite};
 use nibiru_std::proto::cosmos::auth::v1beta1::Params;
 use prost::Message;
 
-use crate::keys::{address, amino_bytes, from_any, to_any, verify_single};
+use crate::keys::{address, amino_bytes, verify_single};
 use crate::sudo::{sudo_contract, zero_gas_actors};
 use crate::{
     reject_quarantined, validate_contract_json, Admitted, AnteCtx, Mode, Outcome,
@@ -284,7 +284,9 @@ fn run(
         }
         let mut account = signer_account(&kv, signer)?;
         if account.base().pub_key.is_none() {
-            account.base_mut().pub_key = Some(to_any(&key));
+            let AnyMsg { type_url, value } = key.to_any();
+            account.base_mut().pub_key =
+                Some(prost_types::Any { type_url, value });
             Accounts::set(&mut kv, signer, &account)?;
         }
     }
@@ -613,7 +615,19 @@ fn signer_account(store: &dyn KvRead, address: &[u8]) -> Result<Account> {
 }
 
 fn account_key(account: &Account) -> Result<Option<PubKey>> {
-    account.base().pub_key.as_ref().map(from_any).transpose()
+    let Some(any) = &account.base().pub_key else {
+        return Ok(None);
+    };
+    let any = AnyMsg {
+        type_url: any.type_url.clone(),
+        value: any.value.clone(),
+    };
+    PubKey::from_any(&any).map(Some).map_err(|e| {
+        Error::Node(nibiru_node_types::Error::Store(format!(
+            "account public key: {}",
+            e.msg
+        )))
+    })
 }
 
 fn fee_coins(fee: &nibiru_node_tx::Fee) -> Result<Vec<Coin>> {
@@ -818,7 +832,9 @@ fn verify_signature(
 ) -> Result<bool> {
     match (key, data) {
         (
-            PubKey::Multisig { threshold, keys },
+            PubKey::Multisig {
+                threshold, keys, ..
+            },
             SignatureData::Multi {
                 bit_array,
                 signatures,

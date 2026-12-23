@@ -9,13 +9,14 @@ use tungstenite::{Message, WebSocket};
 
 use super::*;
 use crate::go_node::tests::GoProcess;
+use crate::go_node::GoNode;
 use crate::server::tests::start;
 use crate::server::Config;
 
-struct Client(WebSocket<TcpStream>);
+pub(crate) struct Client(WebSocket<TcpStream>);
 
 impl Client {
-    fn connect(address: &str) -> Self {
+    pub(crate) fn connect(address: &str) -> Self {
         let stream = TcpStream::connect(address).unwrap();
         let limit = Some(Duration::from_secs(20));
         stream.set_read_timeout(limit).unwrap();
@@ -23,11 +24,11 @@ impl Client {
         Self(tungstenite::client(url, stream).unwrap().0)
     }
 
-    fn send(&mut self, text: &str) {
+    pub(crate) fn send(&mut self, text: &str) {
         self.0.send(Message::text(text)).unwrap();
     }
 
-    fn receive(&mut self) -> String {
+    pub(crate) fn receive(&mut self) -> String {
         loop {
             match self.0.read().unwrap() {
                 Message::Text(text) => return text.to_string(),
@@ -37,13 +38,13 @@ impl Client {
         }
     }
 
-    fn ask(&mut self, text: &str) -> String {
+    pub(crate) fn ask(&mut self, text: &str) -> String {
         self.send(text);
         self.receive()
     }
 }
 
-fn call(id: Value, method: &str, params: Value) -> String {
+pub(crate) fn call(id: Value, method: &str, params: Value) -> String {
     let call = json!({
         "jsonrpc": "2.0", "id": id, "method": method, "params": params,
     });
@@ -238,4 +239,43 @@ fn limits_connections_and_idle_clients() {
     drop(client);
     receiver.recv_timeout(Duration::from_secs(20)).unwrap();
     waiting.join().unwrap();
+}
+
+#[test]
+fn tells_subscribers_that_the_node_stops() {
+    let node = GoNode::connect(&GoProcess::shared().url).unwrap();
+    let server = Server::new(Arc::new(node), None, Config::default());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0");
+    let listener = runtime.block_on(listener).unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = runtime.spawn(server.serve_until(listener, async {
+        let _ = stopped.await;
+    }));
+
+    let mut quiet = Client::connect(&address);
+    let mut client = Client::connect(&address);
+    // No event matches these.
+    for id in ["a", "b"] {
+        let query = json!({ "query": format!("a.b='{id}'") });
+        let answer = client.ask(&call(json!(id), "subscribe", query));
+        assert!(answer.contains(r#""result":{}"#), "{answer}");
+    }
+    stop.send(()).unwrap();
+    let mut notices = [client.receive(), client.receive()];
+    notices.sort();
+    // As `subscribe` in bft/rpc/core/events.go words it.
+    let notice = |id| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":"{id}","error":{{"code":-32000,"message":"Server error","data":"subscription was canceled (reason: CometBFT exited)"}}}}"#
+        )
+    };
+    assert_eq!(notices, [notice("a"), notice("b")]);
+    assert!(client.0.read().is_err());
+    assert!(quiet.0.read().is_err());
+    // Well before `client_time`.
+    let ended =
+        async { tokio::time::timeout(Duration::from_secs(5), serving).await };
+    runtime.block_on(ended).unwrap().unwrap();
 }

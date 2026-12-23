@@ -11,7 +11,9 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::messages::parse_address;
-use crate::queries::{answer, as_go_reports, check_account_request};
+use crate::queries::{
+    answer, as_go_reports, check_account_request, request, ListRequest,
+};
 use crate::{Error, STORES};
 
 #[derive(Deserialize)]
@@ -193,4 +195,26 @@ fn a_wrong_account_request_is_the_clients_error() {
     }
     let gov = "nibi10d07y265gmmuvt4z0w9aw880jnsr700jd8hulq";
     check_account_request(all, &field(1, gov)).unwrap();
+    // A page with a limit of 200, which is no text.
+    let supply = "/cosmos.bank.v1beta1.Query/TotalSupply";
+    check_account_request(supply, &[10, 3, 24, 200, 1]).unwrap();
+}
+
+/// Go reads a number of more than 64 bits and drops the rest, and it skips
+/// fields that it does not know.
+#[test]
+fn requests_are_read_as_go_reads_them() {
+    let path = "/cosmos.bank.v1beta1.Query/DenomsMetadata";
+    let limit = [&[24][..], &[0x85], &[0x80; 8], &[0x7e]].concat();
+    let page = [&[10, limit.len() as u8][..], &limit, &[0x78, 1]].concat();
+    let read: ListRequest = request(path, &page).unwrap();
+    assert_eq!(read.pagination.unwrap().limit, 5);
+    match request::<ListRequest>(path, &[10, 9]).unwrap_err() {
+        crate::Error::Abci {
+            codespace, code, ..
+        } => {
+            assert_eq!((&codespace[..], code), ("sdk", 18));
+        }
+        other => panic!("{other:?}"),
+    }
 }

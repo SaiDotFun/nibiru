@@ -48,7 +48,7 @@ const EMPTY_TRIE: B256 = alloy_consensus::constants::EMPTY_ROOT_HASH;
 const EMPTY_UNCLES: B256 = alloy_consensus::constants::EMPTY_OMMER_ROOT_HASH;
 
 /// Limits on single calls. The defaults are those of the Go node.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Limits {
     /// The groups of methods to serve: eth, net, web3, txpool, debug.
     pub namespaces: Vec<String>,
@@ -311,8 +311,7 @@ impl EthApi {
             }
             "eth_syncing" => {
                 args(0)?;
-                let status = self.read(|n| n.status()).await?;
-                if !status.catching_up {
+                if !self.read(|n| n.catching_up()).await? {
                     return Ok(json!(false));
                 }
                 let heights = self.read(|n| n.heights()).await?;

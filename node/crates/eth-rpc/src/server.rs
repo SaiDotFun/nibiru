@@ -1,6 +1,7 @@
 //! JSON-RPC over HTTP POST and WebSocket, at the same address.
 
 use std::convert::Infallible;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,7 +14,8 @@ use axum::http::{HeaderMap, Method, Request as HttpRequest, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::Router;
-use futures::{stream, StreamExt};
+use futures::future::join_all;
+use futures::{stream, FutureExt, StreamExt};
 use nibiru_node_rpc::jsonrpc::{reply, RpcError};
 use nibiru_node_rpc::transport;
 use serde::{Deserialize, Deserializer};
@@ -33,7 +35,7 @@ const CHUNK: usize = 64 << 10;
 
 /// The defaults are those of the Go node, except `requests`, `connections` and
 /// `sockets`, which have no limit there.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ServerLimits {
     /// Bytes in a request.
     pub body: usize,
@@ -44,6 +46,8 @@ pub struct ServerLimits {
     /// Time to answer a request, and for a client to send one or to take more of
     /// a reply.
     pub time: Duration,
+    /// How long an open connection may wait for its next request.
+    pub idle_time: Duration,
     /// Requests at a time. More get status 503.
     pub requests: usize,
     /// Open connections of any kind. More wait to be accepted.
@@ -59,6 +63,7 @@ impl Default for ServerLimits {
             batch: 1000,
             batch_response: 25_000_000,
             time: Duration::from_secs(30),
+            idle_time: Duration::from_secs(120),
             requests: 1024,
             connections: 4096,
             sockets: 500,
@@ -74,23 +79,37 @@ pub(crate) struct Server {
     pub(crate) heads: Heads,
 }
 
-/// Serves `api` until this future is dropped.
+/// Serves `api` at every listener until `stop` resolves. Running requests then
+/// get `limits.time` to finish, and WebSockets close at once. Each listener has
+/// its own `limits.connections`, and they share the other limits.
 pub async fn serve(
-    listener: TcpListener,
+    listeners: Vec<TcpListener>,
     api: Arc<EthApi>,
     limits: ServerLimits,
+    stop: impl Future<Output = ()>,
 ) {
-    accept(listener, Arc::new(Server::new(api, limits))).await;
+    let stop = stop.shared();
+    let server = Arc::new(Server::new(api, limits));
+    let servers = listeners
+        .into_iter()
+        .map(|listener| accept(listener, server.clone(), stop.clone()));
+    // Without listeners it still waits for the stop.
+    futures::join!(stop.clone(), join_all(servers));
 }
 
-async fn accept(listener: TcpListener, server: Arc<Server>) {
+async fn accept(
+    listener: TcpListener,
+    server: Arc<Server>,
+    stop: impl Future<Output = ()>,
+) {
     let limits = transport::Limits {
         connections: server.limits.connections,
         body_bytes: server.limits.body,
         client_time: server.limits.time,
+        idle_time: server.limits.idle_time,
         ..Default::default()
     };
-    transport::serve(listener, routes(server), limits).await;
+    transport::serve_until(listener, routes(server), limits, stop).await;
 }
 
 fn routes(server: Arc<Server>) -> Router {

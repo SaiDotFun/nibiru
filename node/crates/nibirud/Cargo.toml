@@ -1,0 +1,47 @@
+[package]
+name = "nibirud"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "The Rust node: application, block store and servers in one process"
+
+[dependencies]
+hex = "0.4"
+humantime = "2"
+nibiru-bft = { path = "../bft" }
+nibiru-bft-crypto = { path = "../bft-crypto" }
+nibiru-bft-mempool = { path = "../bft-mempool" }
+nibiru-bft-node = { path = "../bft-node" }
+nibiru-bft-p2p = { path = "../bft-p2p" }
+nibiru-bft-state = { path = "../bft-state" }
+nibiru-bft-types = { path = "../bft-types" }
+nibiru-node = { path = "../nibiru-node" }
+nibiru-node-eth-rpc = { path = "../eth-rpc" }
+nibiru-node-fees = { path = "../fees" }
+nibiru-node-grpc = { path = "../grpc" }
+nibiru-node-rpc = { path = "../rpc" }
+nibiru-search-api = { path = "../../../search/crates/api" }
+nibiru-search-evm = { path = "../../../search/crates/evm" }
+nibiru-search-store = { path = "../../../search/crates/store" }
+nibiru-search-types = { path = "../../../search/crates/types" }
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+toml = "0.8"
+
+[dev-dependencies]
+base64 = "0.22"
+k256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+nibiru-node-ante = { path = "../ante" }
+nibiru-node-tx = { path = "../tx" }
+nibiru-std.workspace = true
+prost.workspace = true
+prost-types = "0.12.3"
+tempfile = "3"
+tonic = { version = "0.14", default-features = false, features = ["channel"] }
+ureq = "3"
+
+# Runs the program itself, so Cargo has to build it first.
+[[test]]
+name = "nibirud"
+path = "src/main_test.rs"

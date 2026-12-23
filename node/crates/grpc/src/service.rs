@@ -61,10 +61,10 @@ pub(crate) struct NodeInfoResponse {
 }
 
 #[derive(Clone, PartialEq, Message)]
-struct GetTxResponse {
+pub(crate) struct GetTxResponse {
     /// `TxRaw` and `Tx` have the same encoding, so this is the transaction.
     #[prost(bytes = "bytes", tag = "1")]
-    tx: Bytes,
+    pub tx: Bytes,
     #[prost(message, optional, tag = "2")]
     tx_response: Option<TxResponse>,
 }
@@ -212,7 +212,7 @@ impl Service {
             })
             .map_err(unknown)?;
         if response.code != 0 {
-            return Err(query_error(&response));
+            return Err(query_error(&method.path, &response));
         }
         Ok(Reply { body: response.value, height: response.height })
     }
@@ -362,11 +362,15 @@ fn parse_height(text: &str) -> Result<i64, Status> {
     Ok(height)
 }
 
+/// The Wasm module's errors for a query. sai-web compares the whole message to
+/// tell an address without a contract from a failure.
+const WASM_ERRORS: [(u32, &str); 2] =
+    [(9, "query wasm contract failed"), (22, "no such contract")];
+
 /// Undoes what Go's application does to a status on its way through an ABCI
-/// query: it adds the text of an SDK error and replaces the code. A module's own
-/// error loses its codespace and code there, so only its text is left. Go's gRPC
-/// server writes those too.
-fn query_error(response: &abci::ResponseQuery) -> Status {
+/// query: it adds the text of an SDK error and replaces the code. An error of
+/// the Wasm module loses its code there, and `WASM_ERRORS` puts it back.
+fn query_error(path: &str, response: &abci::ResponseQuery) -> Status {
     let log = &response.log;
     if response.codespace != "sdk" {
         return Status::unknown(log);
@@ -384,6 +388,17 @@ fn query_error(response: &abci::ResponseQuery) -> Status {
         .and_then(|rest| rest.split_once(" desc = "))
     {
         return Status::new(code_by_name(name), message);
+    }
+    if path.starts_with("/cosmwasm.wasm.v1.Query/") {
+        for (code, text) in WASM_ERRORS {
+            if let Some(detail) =
+                detail.strip_suffix(text).and_then(|rest| rest.strip_suffix(": "))
+            {
+                return Status::unknown(format!(
+                    "codespace wasm code {code}: {text}: {detail}"
+                ));
+            }
+        }
     }
     match (response.code, detail.rsplit_once(": ")) {
         (22, _) => Status::not_found(detail),

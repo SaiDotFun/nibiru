@@ -1,6 +1,7 @@
 //! The HTTP side: URI calls, JSON-RPC calls, and the limits on work.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -15,7 +16,7 @@ use nibiru_bft_types::proto::abci;
 use serde_json::value::RawValue;
 use serde_json::Value;
 use tokio::net::TcpListener;
-use tokio::sync::Semaphore;
+use tokio::sync::{watch, Semaphore};
 
 use crate::blocks::Blocks;
 use crate::events::Hub;
@@ -66,6 +67,8 @@ pub struct Server {
     searches: Arc<Semaphore>,
     pub(crate) clients: Arc<Clients>,
     pub(crate) hub: Hub,
+    /// Set when the node stops. Each WebSocket holds a receiver.
+    pub(crate) stopping: watch::Sender<bool>,
 }
 
 impl Server {
@@ -83,6 +86,7 @@ impl Server {
             searches: Arc::new(Semaphore::new(config.searches)),
             clients: Arc::default(),
             hub: Hub::default(),
+            stopping: watch::Sender::new(false),
         })
     }
 
@@ -96,6 +100,24 @@ impl Server {
     /// Answers requests until the future is dropped.
     pub async fn serve(self: Arc<Self>, listener: TcpListener) {
         transport::serve(listener, self.router(), self.config.http).await
+    }
+
+    /// Answers requests until `stop` resolves, tells the subscribers, then ends
+    /// as [`transport::serve_until`] does. Each of the two may take
+    /// `client_time`: a running `broadcast_tx_commit` keeps its WebSocket.
+    pub async fn serve_until(
+        self: Arc<Self>,
+        listener: TcpListener,
+        stop: impl Future<Output = ()>,
+    ) {
+        let http = self.config.http;
+        let told = async {
+            stop.await;
+            self.stopping.send_replace(true);
+            let closed = self.stopping.closed();
+            let _ = tokio::time::timeout(http.client_time, closed).await;
+        };
+        transport::serve_until(listener, self.router(), http, told).await
     }
 
     /// Runs a method that one reply answers.
