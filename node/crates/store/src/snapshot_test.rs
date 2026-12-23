@@ -223,6 +223,67 @@ fn power_loss_during_a_restore_leaves_all_or_nothing() {
     assert!(outcomes.iter().all(|n| *n > 5), "one-sided test: {outcomes:?}");
 }
 
+/// Commits a block, and prunes all history, each time the export writes.
+struct CommitOnWrite<'a> {
+    store: &'a FlatStore,
+    rng: Rng,
+    out: Vec<u8>,
+}
+
+impl Write for CommitOnWrite<'_> {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        let keys: Vec<Vec<u8>> = self
+            .store
+            .latest()
+            .unwrap()
+            .range(None, None, false)
+            .unwrap()
+            .map(|r| r.unwrap().0)
+            .collect();
+        // Overwrites, deletions and creations across the whole key space.
+        let mut batch: Batch = (0..300)
+            .map(|i| (keys[self.rng.below(keys.len())].clone(), (i % 3 > 0).then(|| vec![i as u8])))
+            .collect();
+        batch.extend((0..50).map(|_| (store_key("bank", &self.rng.bytes(9)), Some(vec![9]))));
+        let height = self.store.height() + 1;
+        self.store.commit(height, batch).unwrap();
+        assert!(self.store.prune(height, usize::MAX).unwrap());
+        self.out.extend(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_snapshot_stays_exact_while_blocks_commit_and_its_height_is_pruned() {
+    let rng = &mut Rng(4);
+    let store = empty(&GO_STORES);
+    let first: Batch = (0..4000)
+        .map(|_| {
+            let name = ["acc", "bank", "wasm"][rng.below(3)];
+            (store_key(name, &rng.bytes(12)), Some(rng.bytes(300)))
+        })
+        .collect();
+    let hash = store.commit(1, first).unwrap();
+
+    let view = store.latest().unwrap();
+    let out = CommitOnWrite { store: &store, rng: Rng(5), out: Vec::new() };
+    let mut items = ItemWriter::new(out);
+    export(&view, &mut items).unwrap();
+    let during = store.height() - 1;
+    assert!(during >= 3, "only {during} commits ran during the export");
+    let bytes = items.finish().unwrap().out;
+    assert!(matches!(store.at(1), Err(Error::Pruned(1))));
+
+    let restored = empty(&GO_STORES);
+    restored.restore(1, hash, &mut ItemReader::new(&bytes[..]), |_| Ok(())).unwrap();
+    assert_same(&restored.latest().unwrap(), &view, rng, 12);
+    store.verify().unwrap();
+}
+
 #[test]
 fn pruning_keeps_the_newest_snapshots() {
     let dir = tempfile::tempdir().unwrap();
