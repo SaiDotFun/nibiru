@@ -22,6 +22,12 @@ Json = dict | list | str | int | float | bool | None
 
 ZERO = "0x" + "00" * 20
 MISSING = "0x" + "11" * 32
+ABOVE_TIP = "0x7fffffffffff"
+# Fails with a reason: transferFrom without an allowance, on WNIBI.
+REVERTS = {
+    "to": "0x0CaCF669f8446BeCA826913a3c6B96aCD4b02a97",
+    "data": "0x23b872dd" + "11".rjust(64, "0") + "22".rjust(64, "0") + "f" * 64,
+}
 TRANSFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
 
 
@@ -163,7 +169,26 @@ def requests(go: str, first: int, last: int) -> list[tuple[str, list]]:
         ("eth_sendRawTransaction", ["0x1234"]),
         ("eth_sendRawTransaction", ["0x"]),
         ("eth_noSuchMethod", []),
+        ("eth_getBlockByHash", [MISSING, False]),
+        ("eth_getBalance", [ZERO, {"blockHash": MISSING}]),
+        ("eth_getLogs", [{"blockHash": MISSING}]),
+        ("eth_call", [REVERTS, at]),
+        ("eth_estimateGas", [REVERTS, at]),
     ]
+    for tag in ("earliest", "0x0", ABOVE_TIP, "0x8000000000000000"):
+        out += [
+            ("eth_getBlockByNumber", [tag, False]),
+            ("eth_getBlockTransactionCountByNumber", [tag]),
+            ("eth_getBalance", [ZERO, tag]),
+            ("eth_getTransactionCount", [ZERO, tag]),
+            ("eth_getCode", [ZERO, tag]),
+            ("eth_getStorageAt", [ZERO, "0x0", tag]),
+            ("eth_call", [{"to": ZERO}, tag]),
+            ("eth_estimateGas", [{"to": ZERO}, tag]),
+            ("eth_feeHistory", [1, tag, []]),
+            ("eth_getLogs", [{"fromBlock": tag, "toBlock": tag}]),
+            ("debug_traceBlockByNumber", [tag, {"tracer": "callTracer"}]),
+        ]
     return out
 
 
@@ -230,7 +255,13 @@ def main() -> None:
         for c in cases:
             del c["rust"]
         with open(args.write, "w") as f:
-            json.dump({"cases": cases, "bft": proxy.seen}, f, indent=0)
+            recorded = {
+                "first": args.first,
+                "count": args.count,
+                "cases": cases,
+                "bft": proxy.seen,
+            }
+            json.dump(recorded, f, indent=0)
 
 
 if __name__ == "__main__":

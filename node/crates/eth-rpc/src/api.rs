@@ -12,6 +12,7 @@ use futures::{stream, StreamExt, TryStreamExt};
 use nibiru_node_tx::EthTx;
 use nibiru_search_evm::{eth_chain_id, rpc as logs_json, EvmBlock, Filter, Log};
 use nibiru_search_types::{Attribute, BlockRecord, Event, TxRecord};
+use nibiru_bft_state::CommittedBlock;
 use nibiru_bft_types::proto::abci;
 use nibiru_bft_types::Header;
 use nibiru_node_rpc::ChainBackend;
@@ -19,7 +20,7 @@ use nibiru_std::proto::eth::evm as pb;
 use nibiru_std::proto::nibiru::sudo;
 use prost::Message;
 use serde_json::{json, Value};
-use tokio::sync::Semaphore;
+use tokio::sync::{broadcast, Semaphore};
 
 use crate::error::{
     failed, invalid_params, method_not_found, overloaded, within, Result, RpcError,
@@ -617,29 +618,56 @@ impl EthApi {
         }
     }
 
+    pub(crate) fn subscribe(
+        &self,
+    ) -> broadcast::Receiver<Arc<CommittedBlock>> {
+        self.node.subscribe()
+    }
+
+    pub(crate) fn committed(&self, b: &CommittedBlock) -> Result<EvmView> {
+        let block = FoundBlock {
+            hash: B256::try_from(&b.id.hash[..]).map_err(failed)?,
+            header: b.block.header.clone(),
+            txs: b.block.txs.clone(),
+        };
+        self.derive(block, b.results.clone())
+    }
+
     async fn block_json(&self, view: EvmView, full: bool) -> Result<Value> {
-        let h = &view.block.header;
-        let height = view.height();
-        let (miner, gas_limit, meta) = futures::join!(
-            self.miner(&h.proposer_address, height),
-            self.gas_limit(height),
-            self.read(move |n| n.meta(height as i64))
+        let height = view.height() as i64;
+        let (mut out, meta) = futures::join!(
+            self.header_json(&view),
+            self.read(move |n| n.meta(height))
         );
         let size = meta?.map_or(0, |m| m.block_size) as u64;
-        let count = view.evm.receipts.len();
         let txs: Vec<Value> = if full {
-            (0..count)
+            (0..view.evm.receipts.len())
                 .map(|i| view.tx_json(i, self.chain_id))
                 .collect::<Result<_>>()?
         } else {
             let receipts = view.evm.receipts.iter();
             receipts.map(|r| json!(B256::new(r.tx_hash))).collect()
         };
-        let root = match count {
+        out["size"] = json!(hex_u64(size));
+        out["totalDifficulty"] = json!("0x0");
+        out["uncles"] = json!([]);
+        out["transactions"] = json!(txs);
+        Ok(out)
+    }
+
+    /// The part of a block that `newHeads` reports too.
+    pub(crate) async fn header_json(&self, view: &EvmView) -> Value {
+        let h = &view.block.header;
+        let height = view.height();
+        let (miner, gas_limit) = futures::join!(
+            self.miner(&h.proposer_address, height),
+            self.gas_limit(height)
+        );
+        let root = match view.evm.receipts.len() {
             0 => EMPTY_TRIE,
             _ => B256::left_padding_from(&h.data_hash),
         };
-        Ok(json!({
+        json!({
             "number": hex_u64(height),
             "hash": view.hash(),
             "parentHash": B256::left_padding_from(&h.last_block_id.hash),
@@ -651,17 +679,13 @@ impl EthApi {
             "mixHash": B256::ZERO,
             "difficulty": "0x0",
             "extraData": "0x",
-            "size": hex_u64(size),
             "gasLimit": hex_u64(gas_limit),
             "gasUsed": hex_u64(view.gas_used),
             "timestamp": hex_u64(h.time.seconds() as u64),
             "transactionsRoot": root,
             "receiptsRoot": EMPTY_TRIE,
-            "uncles": [],
-            "transactions": txs,
-            "totalDifficulty": "0x0",
             "baseFeePerGas": "0x0",
-        }))
+        })
     }
 
     /// The account of the validator that proposed a block, or zero when the
@@ -1109,7 +1133,7 @@ pub(crate) fn logs_array(logs: &[Log]) -> Value {
 }
 
 /// A log with fewer topics than the filter has positions never matches.
-fn matches(filter: &Filter, log: &Log) -> bool {
+pub(crate) fn matches(filter: &Filter, log: &Log) -> bool {
     let topics = filter.topics.iter().zip(&log.topics);
     (filter.addresses.is_empty() || filter.addresses.contains(&log.address))
         && filter.topics.len() <= log.topics.len()

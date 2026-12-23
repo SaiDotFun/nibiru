@@ -107,12 +107,12 @@ impl EthApi {
                 self.trace_call(&call, at, config(&a, 2)?).await
             }
             "debug_getHeaderRlp" => {
-                let height = args(1)?.required(0, p::lenient_uint64)?;
+                let height = args(1)?.required(0, p::block_number)?;
                 let view = self.view_at(height).await?;
                 Ok(json!(Bytes::from(alloy_rlp::encode(header(&view)))))
             }
             "debug_getBlockRlp" => {
-                let height = args(1)?.required(0, p::lenient_uint64)?;
+                let height = args(1)?.required(0, p::block_number)?;
                 let view = self.view_at(height).await?;
                 Ok(json!(Bytes::from(block_rlp(&view)?)))
             }

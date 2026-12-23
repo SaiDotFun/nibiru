@@ -1,9 +1,10 @@
-//! JSON-RPC over HTTP POST.
+//! JSON-RPC over HTTP POST and WebSocket, at the same address.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::{to_bytes, Body};
+use axum::extract::ws::{WebSocket, WebSocketUpgrade};
 use axum::extract::State;
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{Method, Request as HttpRequest, StatusCode};
@@ -16,16 +17,17 @@ use nibiru_node_rpc::jsonrpc::{
 };
 use serde_json::value::RawValue;
 use serde_json::Value;
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tower_http::cors::{Any, CorsLayer};
 
 use crate::api::EthApi;
+use crate::subscribe::{self, Heads};
 
 /// Calls of one batch that run at the same time.
 const BATCH_AHEAD: usize = 8;
 
-/// The defaults are those of the Go node, except `requests`, which has no
-/// limit there.
+/// The defaults are those of the Go node, except `requests` and `sockets`,
+/// which have no limit there.
 #[derive(Clone, Debug)]
 pub struct ServerLimits {
     /// Bytes in a request.
@@ -38,6 +40,8 @@ pub struct ServerLimits {
     pub time: Duration,
     /// Requests at a time. More get status 503.
     pub requests: usize,
+    /// WebSocket connections. More get status 503.
+    pub sockets: usize,
 }
 
 impl Default for ServerLimits {
@@ -48,22 +52,28 @@ impl Default for ServerLimits {
             batch_response: 25_000_000,
             time: Duration::from_secs(30),
             requests: 1024,
+            sockets: 500,
         }
     }
 }
 
-struct Server {
+pub(crate) struct Server {
     api: Arc<EthApi>,
     limits: ServerLimits,
     requests: Semaphore,
+    sockets: Arc<Semaphore>,
+    pub(crate) heads: Heads,
 }
 
+/// Must be called inside a Tokio runtime, because it starts the task that
+/// feeds subscriptions.
 pub fn router(api: Arc<EthApi>, limits: ServerLimits) -> Router {
-    let requests = Semaphore::new(limits.requests);
     let server = Server {
+        heads: subscribe::follow(&api),
+        requests: Semaphore::new(limits.requests),
+        sockets: Arc::new(Semaphore::new(limits.sockets)),
         api,
         limits,
-        requests,
     };
     // Web pages call this RPC from any origin, as they do the Go node's.
     let cors = CorsLayer::new()
@@ -71,7 +81,7 @@ pub fn router(api: Arc<EthApi>, limits: ServerLimits) -> Router {
         .allow_methods([Method::POST])
         .allow_headers([CONTENT_TYPE]);
     Router::new()
-        .route("/", post(handle))
+        .route("/", post(handle).get(upgrade))
         .layer(cors)
         .with_state(Arc::new(server))
 }
@@ -99,7 +109,41 @@ async fn handle(
     }
 }
 
+async fn upgrade(
+    State(server): State<Arc<Server>>,
+    socket: WebSocketUpgrade,
+) -> Response {
+    let Ok(permit) = server.sockets.clone().try_acquire_owned() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let most = server.limits.body;
+    socket
+        .max_message_size(most)
+        .max_frame_size(most)
+        .on_upgrade(move |socket| serve(server, socket, permit))
+}
+
+async fn serve(
+    server: Arc<Server>,
+    socket: WebSocket,
+    _permit: OwnedSemaphorePermit,
+) {
+    subscribe::serve(server, socket).await;
+}
+
 impl Server {
+    /// Like `handle`, for a message that is not a request of its own.
+    pub(crate) async fn answer_within_limits(&self, body: &[u8]) -> String {
+        let Ok(_permit) = self.requests.try_acquire() else {
+            return fail(None, &RpcError::new(-32005, "too many requests", ""));
+        };
+        tokio::time::timeout(self.limits.time, self.answer(body))
+            .await
+            .unwrap_or_else(|_| {
+                fail(None, &RpcError::new(-32002, "request timed out", ""))
+            })
+    }
+
     /// The response body. Empty when every call was a notification.
     async fn answer(&self, body: &[u8]) -> String {
         match Request::parse(body, self.limits.batch) {
@@ -168,3 +212,7 @@ impl Server {
 fn fail(id: Option<&RawValue>, error: &RpcError) -> String {
     reply(id, Err(error))
 }
+
+#[cfg(test)]
+#[path = "server_test.rs"]
+mod tests;

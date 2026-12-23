@@ -3,7 +3,8 @@
 use std::error::Error;
 use std::sync::Arc;
 
-use nibiru_node_eth_rpc::{router, EthApi, GoNode, Limits, ServerLimits};
+use nibiru_node_eth_rpc::{router, EthApi, Limits, ServerLimits};
+use nibiru_node_rpc::GoNode;
 
 const USAGE: &str = "usage: nibiru-eth-rpc BFT_RPC_URL LISTEN_ADDRESS\n\
     example: nibiru-eth-rpc http://127.0.0.1:26657 127.0.0.1:8545";
@@ -14,7 +15,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let [url, listen] = args.as_slice() else {
         return Err(USAGE.into());
     };
-    let node = Arc::new(GoNode::new(url));
+    let url = url.clone();
+    let connect = move || GoNode::connect(&url);
+    let node = Arc::new(tokio::task::spawn_blocking(connect).await??);
     let api = EthApi::new(node, Limits::default())
         .await
         .map_err(|e| e.message)?;

@@ -69,7 +69,7 @@ impl Filters {
                 "error creating filter: max limit reached",
             ));
         }
-        let id = format!("{:#x}", U128::from_be_bytes(rand_id()));
+        let id = new_id();
         let entry = Entry {
             kind,
             next: next.into(),
@@ -93,11 +93,9 @@ impl Filters {
 }
 
 /// Unguessable, because an ID is all it takes to poll or remove a filter.
-fn rand_id() -> [u8; 16] {
+pub(crate) fn new_id() -> String {
     let random = B256::random();
-    let mut id = [0; 16];
-    id.copy_from_slice(&random[..16]);
-    id
+    format!("{:#x}", U128::from_be_slice(&random[..16]))
 }
 
 impl EthApi {

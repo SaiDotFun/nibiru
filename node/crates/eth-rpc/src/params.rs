@@ -72,7 +72,7 @@ fn digits(v: &Value) -> Parsed<&str> {
 }
 
 pub fn bytes(v: &Value) -> Parsed<Bytes> {
-    let bytes = hex::decode(digits(v)?).map_err(|e| e.to_string())?;
+    let bytes = alloy_primitives::hex::decode(digits(v)?).map_err(|e| e.to_string())?;
     Ok(bytes.into())
 }
 
@@ -151,14 +151,18 @@ pub fn block_tag(v: &Value) -> Parsed<BlockTag> {
         Some("latest" | "safe" | "finalized") => BlockTag::Latest,
         Some("pending") => BlockTag::Pending,
         Some("earliest") => BlockTag::Number(0),
-        _ => {
-            let n = lenient_uint64(v)?;
-            if n > i64::MAX as u64 {
-                return Err("block number larger than int64".into());
-            }
-            BlockTag::Number(n)
-        }
+        _ => BlockTag::Number(block_number(v)?),
     })
+}
+
+/// A height. The node counts them in `i64`.
+pub fn block_number(v: &Value) -> Parsed<u64> {
+    match lenient_uint64(v)? {
+        n if n > i64::MAX as u64 => {
+            Err("block number larger than int64".into())
+        }
+        n => Ok(n),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
