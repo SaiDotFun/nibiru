@@ -101,7 +101,8 @@ pub async fn serve(listener: TcpListener, router: Router, limits: Limits) {
 }
 
 /// Reads the whole body within the limits. The error is worded as in Go. Every
-/// handler must call this, also for a request without a body.
+/// handler must call this, also for a request without a body, except one that
+/// upgrades the connection: escaping would then change its frames.
 pub async fn read_body(request: Request) -> Result<Bytes, String> {
     let connection = request.extensions().get::<Connection>().cloned();
     let limits = connection.as_ref().map(|c| c.limits).unwrap_or_default();
@@ -144,8 +145,17 @@ fn escape_line(input: &[u8], out: &mut Vec<u8>) -> bool {
                 out.extend_from_slice(&input[at..]);
                 return true;
             }
-            b'"' | b'#' | b'<' | b'>' | b'\\' | b'^' | b'`' | b'{' | b'|'
-            | b'}' | 0x80.. => {
+            b'"'
+            | b'#'
+            | b'<'
+            | b'>'
+            | b'\\'
+            | b'^'
+            | b'`'
+            | b'{'
+            | b'|'
+            | b'}'
+            | 0x80.. => {
                 out.extend_from_slice(format!("%{byte:02X}").as_bytes());
             }
             _ => out.push(byte),

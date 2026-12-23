@@ -53,18 +53,21 @@ pub mod go {
     }
 }
 
-struct Ref<'a, T>(&'a T);
+/// For writing only.
+impl<T: Json> Json for &T {
+    fn write<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        (**self).write(s)
+    }
 
-impl<T: Json> Serialize for Ref<'_, T> {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        self.0.write(s)
+    fn read<'de, D: Deserializer<'de>>(_: D) -> Result<Self, D::Error> {
+        Err(D::Error::custom("a reference cannot be read"))
     }
 }
 
 /// An empty list is `[]`. See [`nullable`] for the lists where it is `null`.
 impl<T: Json> Json for Vec<T> {
     fn write<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.collect_seq(self.iter().map(Ref))
+        s.collect_seq(self.iter().map(Go))
     }
 
     fn read<'de, D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -75,7 +78,7 @@ impl<T: Json> Json for Vec<T> {
 
 impl<T: Json> Json for Option<T> {
     fn write<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        self.as_ref().map(Ref).serialize(s)
+        self.as_ref().map(Go).serialize(s)
     }
 
     fn read<'de, D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -250,17 +253,33 @@ impl Json for Time {
 }
 
 fn parse_time(text: &str) -> Option<Time> {
-    let (date, time) = text.strip_suffix('Z')?.split_once('T')?;
-    let (time, fraction) = time.split_once('.').unwrap_or((time, "0"));
-    let numbers = |text: &str, by: char| -> Option<[i64; 3]> {
-        let parts: Option<Vec<_>> = text
-            .split(by)
-            .map(|p| p.parse::<u16>().ok().map(i64::from))
-            .collect();
-        parts?.try_into().ok()
+    parse_rfc3339(text).filter(|_| text.ends_with('Z'))
+}
+
+/// Reads a time in any zone, as Go's `time.Parse` does. Digits after the
+/// nanoseconds are cut.
+pub(crate) fn parse_rfc3339(text: &str) -> Option<Time> {
+    let (date, rest) = text.split_once('T')?;
+    let (time, offset) = match rest.strip_suffix('Z') {
+        Some(time) => (time, 0),
+        None => {
+            let (time, zone) =
+                rest.split_at_checked(rest.len().checked_sub(6)?)?;
+            let sign = match zone.chars().next()? {
+                '+' => 1,
+                '-' => -1,
+                _ => return None,
+            };
+            let [hours, minutes] = numbers(&zone[1..], ':', [2, 2])?;
+            if hours > 24 || minutes > 60 {
+                return None;
+            }
+            (time, sign * (hours * 3600 + minutes * 60))
+        }
     };
-    let [year, month, day] = numbers(date, '-')?;
-    let [hours, minutes, seconds] = numbers(time, ':')?;
+    let (time, fraction) = time.split_once('.').unwrap_or((time, "0"));
+    let [year, month, day] = numbers(date, '-', [4, 2, 2])?;
+    let [hours, minutes, seconds] = numbers(time, ':', [2, 2, 2])?;
     let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
     let last_day = match month {
         2 => 28 + i64::from(leap),
@@ -272,7 +291,7 @@ fn parse_time(text: &str) -> Option<Time> {
         && hours < 24
         && minutes < 60
         && seconds < 60
-        && (1..=9).contains(&fraction.len())
+        && !fraction.is_empty()
         && fraction.bytes().all(|b| b.is_ascii_digit());
     if !valid {
         return None;
@@ -281,13 +300,32 @@ fn parse_time(text: &str) -> Option<Time> {
     let y = year - i64::from(month <= 2);
     let mp = (month + 9) % 12;
     let doy = (153 * mp + 2) / 5 + day - 1;
-    let days = y * 365 + y.div_euclid(4) - y.div_euclid(100)
-        + y.div_euclid(400)
-        + doy
-        - 719_468;
-    let nanos = format!("{fraction:0<9}").parse().ok()?;
-    let seconds = days * DAY + hours * 3600 + minutes * 60 + seconds;
+    let days =
+        y * 365 + y.div_euclid(4) - y.div_euclid(100) + y.div_euclid(400) + doy
+            - 719_468;
+    let nanos = format!("{fraction:0<9}")[..9].parse().ok()?;
+    let seconds = days * DAY + hours * 3600 + minutes * 60 + seconds - offset;
     Time::new(seconds, nanos).ok()
+}
+
+/// Numbers with exactly these counts of digits.
+fn numbers<const N: usize>(
+    text: &str,
+    by: char,
+    digits: [usize; N],
+) -> Option<[i64; N]> {
+    let parts: Vec<_> = text.split(by).collect();
+    let mut found = [0; N];
+    if parts.len() != N {
+        return None;
+    }
+    for ((part, digits), found) in parts.iter().zip(digits).zip(&mut found) {
+        if part.len() != digits || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        *found = part.parse().ok()?;
+    }
+    Some(found)
 }
 
 /// Describes the JSON of a struct from another crate, with serde attributes.
@@ -551,6 +589,89 @@ json! {
     }
 }
 
+// As part of a subscription's message.
+json! {
+    FinalizeDef for "abci::ResponseFinalizeBlock"
+        abci::ResponseFinalizeBlock
+    {
+        #[serde(with = "go", default, skip_serializing_if = "Vec::is_empty")]
+        events: Vec<abci::Event>,
+        #[serde(with = "go", default, skip_serializing_if = "Vec::is_empty")]
+        tx_results: Vec<abci::ExecTxResult>,
+        // The app gives an empty list, which the store would lose.
+        #[serde(with = "go")]
+        validator_updates: Vec<abci::ValidatorUpdate>,
+        #[serde(with = "go", default, skip_serializing_if = "Option::is_none")]
+        consensus_param_updates: Option<pb::ConsensusParams>,
+        #[serde(
+            with = "base64_bytes",
+            default,
+            skip_serializing_if = "Bytes::is_empty"
+        )]
+        app_hash: Bytes,
+        #[serde(with = "go", default, skip_serializing_if = "Option::is_none")]
+        next_block_commit_wait: Option<abci::CommitWait>,
+    }
+}
+
+/// A transaction as a subscription sends it. Go leaves out empty fields there,
+/// also in the result, unlike everywhere else.
+#[derive(Serialize)]
+pub struct LiveTxResult<'a> {
+    #[serde(with = "go")]
+    height: i64,
+    #[serde(skip_serializing_if = "zero")]
+    index: u32,
+    #[serde(with = "base64_bytes", skip_serializing_if = "Bytes::is_empty")]
+    tx: Bytes,
+    result: LiveResult<'a>,
+}
+
+#[derive(Serialize)]
+struct LiveResult<'a> {
+    #[serde(skip_serializing_if = "zero")]
+    code: u32,
+    #[serde(with = "base64_bytes", skip_serializing_if = "Bytes::is_empty")]
+    data: Bytes,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    log: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    info: &'a str,
+    #[serde(with = "go", skip_serializing_if = "zero")]
+    gas_wanted: i64,
+    #[serde(with = "go", skip_serializing_if = "zero")]
+    gas_used: i64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    events: Vec<Go<&'a abci::Event>>,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    codespace: &'a str,
+}
+
+impl<'a> LiveTxResult<'a> {
+    pub fn new(
+        height: i64,
+        index: u32,
+        tx: &Bytes,
+        result: &'a abci::ExecTxResult,
+    ) -> Self {
+        Self {
+            height,
+            index,
+            tx: tx.clone(),
+            result: LiveResult {
+                code: result.code,
+                data: result.data.clone(),
+                log: &result.log,
+                info: &result.info,
+                gas_wanted: result.gas_wanted,
+                gas_used: result.gas_used,
+                events: result.events.iter().map(Go).collect(),
+                codespace: &result.codespace,
+            },
+        }
+    }
+}
+
 fn zero<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }
@@ -576,16 +697,6 @@ mod full_events {
     }
 
     pub use super::go::deserialize;
-}
-
-impl<T: Json> Json for &Vec<T> {
-    fn write<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        (**self).write(s)
-    }
-
-    fn read<'de, D: Deserializer<'de>>(_: D) -> Result<Self, D::Error> {
-        Err(D::Error::custom("a reference cannot be read"))
-    }
 }
 
 mod nanoseconds {
@@ -879,3 +990,7 @@ impl Json for ConsensusParams {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "json_test.rs"]
+mod tests;

@@ -7,16 +7,20 @@
 mod args;
 mod backend;
 mod blocks;
+mod events;
+mod filter;
 mod go_node;
 pub mod json;
 pub mod jsonrpc;
 mod methods;
+mod query;
 mod results;
 mod server;
 pub mod transport;
+mod ws;
 
-pub use backend::*;
 pub use args::Args;
+pub use backend::*;
 pub use go_node::GoNode;
 pub use methods::{Failure, Search};
 pub use server::{Config, Server};

@@ -318,8 +318,7 @@ pub fn call(node: &dyn ChainBackend, method: &str, args: &Args) -> Output {
             })
         }
         "broadcast_evidence" => {
-            let evidence =
-                args.evidence("evidence").map_err(Failure::Params)?;
+            let evidence = args.evidence("evidence").map_err(Failure::Params)?;
             let Some(evidence) = evidence else {
                 return fail("no evidence was provided");
             };
@@ -350,7 +349,7 @@ pub fn tx_hash(tx: &[u8]) -> Bytes {
     Bytes::copy_from_slice(&merkle::sha256(tx))
 }
 
-fn query(args: &Args) -> Result<abci::RequestQuery, String> {
+pub(crate) fn query(args: &Args) -> Result<abci::RequestQuery, String> {
     Ok(abci::RequestQuery {
         path: args.string("path")?.unwrap_or_default(),
         data: args.hex_bytes("data")?,
@@ -360,10 +359,7 @@ fn query(args: &Args) -> Result<abci::RequestQuery, String> {
 }
 
 /// The height argument for a stored block, which defaults to the latest.
-fn stored_height(
-    node: &dyn ChainBackend,
-    args: &Args,
-) -> Result<i64, Failure> {
+fn stored_height(node: &dyn ChainBackend, args: &Args) -> Result<i64, Failure> {
     height(node, args, false)
 }
 
@@ -425,8 +421,7 @@ fn status(node: &dyn ChainBackend) -> Output {
     let address = Bytes::copy_from_slice(&status.public_key.address());
     let validators = node.validators(next)?.unwrap_or_default();
     let power = validators.iter().find(|v| v.address == address);
-    let (latest_block_hash, latest_app_hash, latest_block_time) =
-        head(&latest);
+    let (latest_block_hash, latest_app_hash, latest_block_time) = head(&latest);
     let (earliest_block_hash, earliest_app_hash, earliest_block_time) =
         head(&earliest);
     json(&Status {
@@ -513,7 +508,8 @@ fn commit(node: &dyn ChainBackend, args: &Args) -> Output {
 
 fn validators(node: &dyn ChainBackend, args: &Args) -> Output {
     let int = |name| args.int::<i64>(name, "int").map_err(Failure::Params);
-    args.int::<i64>("height", "int64").map_err(Failure::Params)?;
+    args.int::<i64>("height", "int64")
+        .map_err(Failure::Params)?;
     let (page, size) = (int("page")?, per_page(int("per_page")?));
     let block_height = state_height(node, args)?;
     let Some(all) = node.validators(block_height)? else {

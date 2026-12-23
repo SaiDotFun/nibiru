@@ -38,7 +38,16 @@ impl Request {
         max_batch: usize,
     ) -> std::result::Result<Self, BadRequest> {
         let first = body.iter().find(|b| !b.is_ascii_whitespace());
-        let json = |e: serde_json::Error| BadRequest::Json(e.to_string());
+        let json = |e: serde_json::Error| {
+            BadRequest::Json(match e.is_eof() {
+                true => "unexpected end of JSON input".into(),
+                false => e.to_string(),
+            })
+        };
+        // Go reads it as an empty batch.
+        if body.trim_ascii() == b"null" {
+            return Ok(Self::Batch(Vec::new()));
+        }
         if first != Some(&b'[') {
             return serde_json::from_slice(body).map(Self::Single).map_err(json);
         }

@@ -12,6 +12,12 @@ pub struct GoProcess {
 }
 
 impl GoProcess {
+    /// One node for all tests that only read. It ends with the test process.
+    pub fn shared() -> &'static Self {
+        static NODE: OnceLock<GoProcess> = OnceLock::new();
+        NODE.get_or_init(Self::start)
+    }
+
     pub fn start() -> Self {
         let repo = concat!(env!("CARGO_MANIFEST_DIR"), "/../../..");
         let mut process = Command::new("go")
@@ -117,7 +123,10 @@ fn reads_and_writes_through_a_go_node() {
     // A new transaction, from the mempool to a block.
     let tx = Bytes::from_static(b"fresh=1");
     assert_eq!(node.check_tx(tx.clone()).unwrap().code, 0);
-    assert_ne!(node.broadcast_tx(Bytes::from_static(b"bad")).unwrap().code, 0);
+    assert_ne!(
+        node.broadcast_tx(Bytes::from_static(b"bad")).unwrap().code,
+        0
+    );
     assert_eq!(node.broadcast_tx(tx.clone()).unwrap().code, 0);
     let again = node.broadcast_tx(tx.clone()).unwrap_err();
     assert!(again.0.contains("already exists in cache"), "{again}");
@@ -144,7 +153,8 @@ fn reads_and_writes_through_a_go_node() {
     assert_eq!(node.tx(&[7; 32]).unwrap(), None);
     assert_eq!(node.height_of_eth_tx(&[7; 32]).unwrap(), None);
 
-    node.broadcast_tx_async(Bytes::from_static(b"async=1")).unwrap();
+    node.broadcast_tx_async(Bytes::from_static(b"async=1"))
+        .unwrap();
     assert!(node.mempool(0).unwrap().txs.is_empty());
     node.mempool(5).unwrap();
 }

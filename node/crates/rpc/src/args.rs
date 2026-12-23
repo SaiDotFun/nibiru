@@ -51,15 +51,7 @@ impl Args {
                 )
             })?;
         if list.len() != positional.len() {
-            // Go prints the raw values as lists of byte values.
-            let given: Vec<_> = list
-                .iter()
-                .map(|v| {
-                    let bytes: Vec<_> =
-                        v.get().bytes().map(|b| b.to_string()).collect();
-                    format!("[{}]", bytes.join(" "))
-                })
-                .collect();
+            let given: Vec<_> = list.iter().map(|v| v.get()).collect();
             return Err(format!(
                 "expected {} parameters ([{}]), got {} ([{}])",
                 positional.len(),
@@ -83,7 +75,9 @@ impl Args {
         let Some(text) = self.text(name) else {
             return Ok(None);
         };
-        serde_json::from_str(text).map(Some).map_err(|e| syntax(text, &e))
+        serde_json::from_str(text)
+            .map(Some)
+            .map_err(|e| syntax(text, &e))
     }
 
     /// The bytes of a `0x` argument, which only a URI may have, and only for
@@ -97,9 +91,9 @@ impl Args {
 
     fn no_hex(&self, name: &str, expected: &str) -> Result<()> {
         match self.text(name).and_then(|text| text.get(..2)) {
-            Some("0x" | "0X") if self.uri => Err(format!(
-                "got a hex string arg, but expected '{expected}'"
-            )),
+            Some("0x" | "0X") if self.uri => {
+                Err(format!("got a hex string arg, but expected '{expected}'"))
+            }
             _ => Ok(()),
         }
     }
@@ -117,6 +111,7 @@ impl Args {
 
     /// `[]byte` in Go: base64 in JSON.
     pub fn bytes(&self, name: &str) -> Result<Bytes> {
+        let go_type = if name == "tx" { "types.Tx" } else { "[]uint8" };
         if let Some(bytes) = self.uri_bytes(name)? {
             return Ok(bytes);
         }
@@ -133,11 +128,11 @@ impl Args {
                     };
                     format!(
                         "json: cannot unmarshal string into Go value of type \
-                         []uint8: {why}"
+                         {go_type}: {why}"
                     )
                 })
             }
-            Some(other) => Err(mismatch(&other, "[]uint8")),
+            Some(other) => Err(mismatch(&other, go_type)),
         }
     }
 
@@ -203,8 +198,9 @@ impl Args {
             Err(e) => return Err(syntax(digits, &e)),
         };
         if !value.is_number() {
+            // Go leaves the number at zero for a null in quotes.
             return match value.is_null() {
-                true => Ok(None),
+                true => Ok("0".parse().ok()),
                 false => Err(mismatch(&value, kind)),
             };
         }
@@ -242,7 +238,13 @@ fn decode_hex(digits: &str) -> Result<Vec<u8>> {
 
 /// Words the common syntax errors as Go does.
 fn syntax(text: &str, error: &serde_json::Error) -> String {
-    match text.trim_start().chars().next() {
+    let mut chars = text.trim_start().chars();
+    match chars.next() {
+        // A number ends after a leading zero.
+        Some('0') if text.len() > 1 => {
+            let c = chars.next().unwrap_or_default();
+            format!("invalid character '{c}' after top-level value")
+        }
         _ if error.is_eof() => "unexpected end of JSON input".into(),
         Some(c)
             if !matches!(

@@ -73,8 +73,7 @@ pub trait ChainBackend: Send + Sync + 'static {
     /// `/cosmos.tx.v1beta1.Service/Simulate` included. Height 0 is the latest,
     /// and the response has the height that was read. A failed query is an `Ok`
     /// with a code.
-    fn query(&self, request: abci::RequestQuery)
-        -> Result<abci::ResponseQuery>;
+    fn query(&self, request: abci::RequestQuery) -> Result<abci::ResponseQuery>;
 
     // Transactions
 
