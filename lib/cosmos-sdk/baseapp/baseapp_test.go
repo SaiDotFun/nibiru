@@ -141,21 +141,21 @@ func NewBaseAppSuiteWithSnapshots(t *testing.T, cfg SnapshotsConfig, opts ...fun
 		// The snapshot is taken and old ones are pruned asynchronously. Wait for
 		// both: a snapshot due while either is in progress is skipped.
 		if cfg.snapshotInterval > 0 && uint64(height)%cfg.snapshotInterval == 0 {
-			retain := cfg.snapshotKeepRecent
-			if retain == 0 {
-				retain = math.MaxUint32 // 0 keeps every snapshot
-			}
 			start := time.Now()
 			for {
-				require.Less(t, time.Since(start), snapshotTimeout, "waiting for the snapshot at height %d", height)
+				require.Less(t, time.Since(start), snapshotTimeout, "waiting for the snapshot and the prune at height %d", height)
 
 				snapshot, err := snapshotStore.Get(uint64(height), snapshottypes.CurrentFormat)
 				require.NoError(t, err)
 
-				if snapshot != nil {
-					// This conflicts while the manager is busy. Once it succeeds, the
-					// manager's own prune at this height has nothing left to delete.
-					_, err = suite.baseApp.SnapshotManager().Prune(retain)
+				stored, err := snapshotStore.List()
+				require.NoError(t, err)
+
+				// The manager itself must delete the old snapshots; 0 keeps them all.
+				pruned := cfg.snapshotKeepRecent == 0 || len(stored) <= int(cfg.snapshotKeepRecent)
+				if snapshot != nil && pruned {
+					// This deletes nothing. It conflicts while the manager is busy.
+					_, err = suite.baseApp.SnapshotManager().Prune(math.MaxUint32)
 					if err == nil {
 						break
 					}
