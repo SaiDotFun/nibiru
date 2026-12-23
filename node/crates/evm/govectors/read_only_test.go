@@ -15,9 +15,9 @@ import (
 // TestReadOnly records opcodes that write in a read-only frame, with gas just
 // below and above their price. geth charges an opcode before it refuses it.
 //
-// Only the outermost frame of a message gives its reason. A message starts
-// read-only if a precompile sends it that a read-only frame called. So each
-// case is a token whose balanceOf writes, asked through FunToken.balance.
+// Only the outermost frame of a message gives its reason, so each case is a
+// token whose balanceOf writes. A contract that runs read-only asks for its
+// balance through the FunToken precompile.
 func TestReadOnly(t *testing.T) {
 	r := newRunner(t)
 	r.fund(alice, nibi(1_000))
