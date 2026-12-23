@@ -417,7 +417,8 @@ warm-go-cache:
     #!/usr/bin/env bash
     set -euo pipefail
     contrib/scripts/build-nibiru.sh --run --just-build
-    go list -export -deps -test -tags=pebbledb -f '{{{{.ImportPath}}' $(just _go-test-pkgs) >/dev/null
+    # Every package, not only those CI tests, because lint loads them all.
+    go list -export -deps -test -tags=pebbledb -f '{{{{.ImportPath}}' ./... >/dev/null
 
 # Alias for "test"
 [private]
