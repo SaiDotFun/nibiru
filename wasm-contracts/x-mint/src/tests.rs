@@ -164,12 +164,14 @@ fn default_curve_matches_go_provision_and_allocations() {
         .is_empty());
     state.period = 0u64.into();
     state.params.polynomial_factors = vec!["-0.1".into()];
+    let mut deps = mock_dependencies();
     assert!(state
         .after_epoch_end(deps.as_mut(), DAY, 2u64.into())
         .unwrap()
         .messages
         .is_empty());
     state.params.polynomial_factors = vec!["0.000015".into()];
+    let mut deps = mock_dependencies();
     let response = state
         .after_epoch_end(deps.as_mut(), DAY, 30u64.into())
         .unwrap();
@@ -279,28 +281,28 @@ fn decimal_rounding_matches_legacy_half_even() {
 
 #[test]
 fn disabled_epochs_match_go_counter_transitions() {
-    let mut deps = mock_dependencies();
+    // Each close starts without a cursor, as on the first call after activation.
     let mut state = state();
     state.params.inflation_enabled = false;
     state.params.has_inflation_started = false;
     state
-        .after_epoch_end(deps.as_mut(), "week", 70u64.into())
+        .after_epoch_end(mock_dependencies().as_mut(), "week", 70u64.into())
         .unwrap();
     assert!(state.skipped_epochs.is_zero());
 
     state
-        .after_epoch_end(deps.as_mut(), DAY, 10u64.into())
+        .after_epoch_end(mock_dependencies().as_mut(), DAY, 10u64.into())
         .unwrap();
     assert_eq!(state.skipped_epochs.u64(), 10);
     state.params.has_inflation_started = true;
     state
-        .after_epoch_end(deps.as_mut(), DAY, 11u64.into())
+        .after_epoch_end(mock_dependencies().as_mut(), DAY, 11u64.into())
         .unwrap();
     assert_eq!(state.skipped_epochs.u64(), 11);
 
     state.params.inflation_enabled = true;
     let result = state
-        .after_epoch_end(deps.as_mut(), DAY, 41u64.into())
+        .after_epoch_end(mock_dependencies().as_mut(), DAY, 41u64.into())
         .unwrap();
     assert!(
         matches!(result.messages.last().unwrap().msg, CosmosMsg::Custom(HostMsg::InflationEvent {epoch_number,..}) if epoch_number.u64()==30)
@@ -602,23 +604,25 @@ fn disabled_harvest_advances_time_without_skipping_a_day() {
 }
 
 #[test]
-fn new_epoch_discards_unsettled_time_and_edits_apply_next_day() {
+fn new_epoch_closes_unsettled_days_and_edits_apply_next_day() {
     let mut deps = mock_dependencies();
     let mut initial = state();
     initial.params.polynomial_factors = vec!["0.000300".into()];
     STATE.save(deps.as_mut().storage, &initial).unwrap();
     ADAPTER.save(deps.as_mut().storage, &adapter()).unwrap();
 
-    // Each first half pays 1 + 1 + 2 unibi, even after a missed day-end.
-    for day in [1, 3] {
+    // A first half pays 1 + 1 + 2 unibi. After two missed day-ends the
+    // next call also pays the rest of day 1 and all of day 2.
+    for (day, amount) in [(1, 4u64), (3, 6 + 10 + 4)] {
         let first = callback(deps.as_mut(), harvest(day, 1, 2)).unwrap();
         assert_eq!(
             first.messages[0].msg,
             CosmosMsg::Custom(HostMsg::MintModule {
-                amount: 4u64.into()
+                amount: amount.into()
             })
         );
     }
+    assert_eq!(STATE.load(&deps.storage).unwrap().period.u64(), 0);
     execute(
         deps.as_mut(),
         mock_env(),
@@ -651,7 +655,7 @@ fn new_epoch_discards_unsettled_time_and_edits_apply_next_day() {
 }
 
 #[test]
-fn partial_final_day_cannot_issue_again_after_pause_or_failed_close() {
+fn partial_final_day_issues_its_rest_once_after_failed_close() {
     for pause in [true, false] {
         let mut deps = mock_dependencies();
         let mut initial = state();
@@ -694,7 +698,19 @@ fn partial_final_day_cannot_issue_again_after_pause_or_failed_close() {
                 }
             }
         }
-        // A failed close leaves exactly the cursor from the last successful harvest.
+        // A paused close drops the rest. After a failed close the next call
+        // pays it, and the expired schedule pays nothing for day 31.
+        let next = callback(deps.as_mut(), harvest(31, 1, 2)).unwrap();
+        if pause {
+            assert!(next.messages.is_empty());
+        } else {
+            assert_eq!(
+                next.messages[0].msg,
+                CosmosMsg::Custom(HostMsg::MintModule {
+                    amount: 50u64.into()
+                })
+            );
+        }
         assert!(callback(deps.as_mut(), harvest(31, 1, 2))
             .unwrap()
             .messages
@@ -772,4 +788,140 @@ fn toggle_at_payment_applies_to_the_whole_unsettled_interval() {
             assert!(result.messages.is_empty());
         }
     }
+}
+
+// Sums the transfers of one response, less the seven unibi the mock
+// inflation account holds on every call.
+fn transfers(response: &Response<HostMsg>) -> [Uint256; 4] {
+    let mut sums = [Uint256::zero(); 4];
+    for message in &response.messages {
+        match &message.msg {
+            CosmosMsg::Custom(HostMsg::MintModule { amount }) => {
+                sums[0] += *amount
+            }
+            CosmosMsg::Custom(HostMsg::FundStaking { amount }) => {
+                sums[1] += *amount
+            }
+            CosmosMsg::Custom(HostMsg::FundCommunity { amount }) => {
+                sums[2] += *amount
+            }
+            CosmosMsg::Custom(HostMsg::FundReserve { amount }) => {
+                sums[3] += *amount - Uint256::from(7u32)
+            }
+            CosmosMsg::Custom(HostMsg::InflationEvent { .. }) => {}
+            other => panic!("unexpected mint message: {other:?}"),
+        }
+    }
+    sums
+}
+
+#[test]
+fn failed_harvests_and_closes_keep_the_full_schedule_totals() {
+    // A failed call reverts all of its writes, the same as skipping it.
+    let fails = |day: u64, call: u64| {
+        (1000..=1008).contains(&day)
+            || day % 97 == 0
+            || (call == 0 && day % 11 == 0)
+            || (call > 0 && (day * 7 + call) % 5 == 0)
+    };
+    let mut deps = mock_dependencies();
+    let mut state = state();
+    let mut sums = [Uint256::zero(); 4];
+    for day in 1..=2881u64 {
+        // Four harvests at fifths of the day, then the close (call 0).
+        for call in [1, 2, 3, 4, 0] {
+            if fails(day, call) {
+                continue;
+            }
+            let sample = (call > 0).then_some((call, 5));
+            let response =
+                state.settle(deps.as_mut(), day.into(), sample).unwrap();
+            for (sum, part) in sums.iter_mut().zip(transfers(&response)) {
+                *sum += part;
+            }
+        }
+    }
+    let [minted, staking, community, reserve] = sums;
+    assert_eq!(minted, staking + community + reserve);
+    // The same totals as closing all 2,880 days without failures.
+    assert_eq!(minted, Uint256::from(800_000_000_040_210u64));
+    assert_eq!(staking, Uint256::from(225_000_000_009_900u64));
+    assert_eq!(community, Uint256::from(283_860_000_012_780u64));
+    assert_eq!(reserve, Uint256::from(291_140_000_017_530u64));
+    assert_eq!(state.period.u64(), 96);
+    assert!(state.skipped_epochs.is_zero());
+}
+
+#[test]
+fn late_closes_mint_once_and_resume_after_the_bound() {
+    let mut deps = mock_dependencies();
+    let mut state = state();
+    // Ten unibi daily, split into two staking, three community and five reserve.
+    state.params.polynomial_factors = vec!["0.000300".into()];
+    state.settle(deps.as_mut(), 1u64.into(), Some((1, 2))).unwrap();
+    // Day 1 did not close. Day 2 pays its rest and its own first half.
+    let response =
+        state.settle(deps.as_mut(), 2u64.into(), Some((1, 2))).unwrap();
+    let event = |epoch: u64, s: u64, c: u64, r: u64, swept: u64| {
+        CosmosMsg::Custom(HostMsg::InflationEvent {
+            epoch_number: epoch.into(),
+            provision: "10.000000000000000000".into(),
+            amount: (s + c + r).into(),
+            staking_rewards: s.into(),
+            community_pool: c.into(),
+            strategic_reserve: (r + swept).into(),
+        })
+    };
+    assert_eq!(
+        response.messages.iter().map(|m| m.msg.clone()).collect::<Vec<_>>(),
+        [
+            CosmosMsg::Custom(HostMsg::MintModule {
+                amount: 10u64.into()
+            }),
+            CosmosMsg::Custom(HostMsg::FundStaking {
+                amount: 2u64.into()
+            }),
+            CosmosMsg::Custom(HostMsg::FundCommunity {
+                amount: 3u64.into()
+            }),
+            CosmosMsg::Custom(HostMsg::FundReserve {
+                amount: (5 + 7u64).into()
+            }),
+            // Only the first payment reports the swept seven unibi.
+            event(1, 1, 2, 3, 7),
+            event(2, 1, 1, 2, 0),
+        ]
+    );
+    assert_eq!(state.period.u64(), 0);
+
+    // Days 2 to 11 miss their closes. One call closes at most seven.
+    let response = state.settle(deps.as_mut(), 12u64.into(), None).unwrap();
+    assert_eq!(transfers(&response)[0], Uint256::from(6u64 + 6 * 10));
+    assert_eq!(response.messages.len(), 4 + MAX_LATE_CLOSES);
+    let cursor = CURSOR.load(&deps.storage).unwrap();
+    assert_eq!((cursor.epoch.u64(), cursor.elapsed), (9, 0));
+    // The retried close finishes days 9 to 11, then closes day 12.
+    let response = state.settle(deps.as_mut(), 12u64.into(), None).unwrap();
+    assert_eq!(transfers(&response)[0], Uint256::from(4u64 * 10));
+    assert!(state
+        .settle(deps.as_mut(), 12u64.into(), None)
+        .unwrap()
+        .messages
+        .is_empty());
+}
+
+#[test]
+fn paused_catch_up_counts_late_days_as_skipped_or_partial() {
+    let mut deps = mock_dependencies();
+    let mut state = state();
+    state.params.polynomial_factors = vec!["0.000300".into()];
+    state.settle(deps.as_mut(), 1u64.into(), Some((1, 2))).unwrap();
+    // Paused at the next call: no payment for the whole unsettled time.
+    state.params.inflation_enabled = false;
+    let response = state.settle(deps.as_mut(), 3u64.into(), None).unwrap();
+    assert!(response.messages.is_empty());
+    // Day 1 was partly paid, so it counts toward the period. Days 2 and 3
+    // had no enabled call, so they are skipped.
+    assert_eq!(state.skipped_epochs.u64(), 2);
+    assert_eq!(state.period.u64(), 0);
 }

@@ -269,81 +269,107 @@ impl State {
     }
 
     // Only the day-end callback closes an epoch and advances the schedule.
+    // The next call closes a day whose close failed, so the unpaid part of
+    // that day is issued late instead of lost.
     fn settle(
         &mut self,
         deps: DepsMut<HostQuery>,
         epoch: Uint64,
         sample: Option<(u64, u64)>,
     ) -> StdResult<Response<HostMsg>> {
-        let mut response = Response::new();
-        let previous = CURSOR.may_load(deps.storage)?;
-        if previous.as_ref().is_some_and(|p| p.epoch > epoch) {
+        let mut payments = Vec::new();
+        let mut day = CURSOR.may_load(deps.storage)?;
+        if day.as_ref().is_some_and(|d| d.epoch > epoch) {
             return Err(StdError::generic_err("stale mint epoch"));
         }
-        // A failed close rolls back its period increment. Never issue an
-        // extra day at the old rate after paying part of a boundary day.
-        if let Some(p) = previous.as_ref().filter(|p| p.epoch < epoch) {
-            if let Some(terms) = &p.terms {
-                if terms.provision(self.period)? > LegacyDec::ZERO {
-                    self.count_day(p.epoch, terms);
+        let mut late_closes = 0;
+        while let Some(mut d) = day.clone().filter(|d| d.epoch < epoch) {
+            if d.elapsed < d.duration {
+                if late_closes == MAX_LATE_CLOSES {
+                    // Bound the gas of one call. The next call resumes here.
+                    CURSOR.save(deps.storage, &d)?;
+                    return pay(deps.as_ref(), payments);
                 }
+                late_closes += 1;
+                d = self.advance(&d, d.duration, true, &mut payments)?;
             }
+            // A day with no successful call at all is closed as a whole day.
+            let next = d.epoch.u64().wrapping_add(1);
+            day = (next < epoch.u64()).then(|| Cursor {
+                epoch: next.into(),
+                elapsed: 0,
+                duration: 1,
+                terms: None,
+            });
         }
-        let current = previous.filter(|p| p.epoch == epoch);
-        let start = current.as_ref().map_or(0, |p| p.elapsed);
-        let (end, duration) = match sample {
+        let current = day.unwrap_or(Cursor {
+            epoch,
+            elapsed: 0,
+            duration: sample.map_or(1, |(_, duration)| duration),
+            terms: None,
+        });
+        let end = match sample {
             Some((elapsed, duration)) => {
                 if elapsed >= duration
-                    || elapsed < start
-                    || current.as_ref().is_some_and(|p| p.duration != duration)
+                    || elapsed < current.elapsed
+                    || duration != current.duration
                 {
                     return Err(StdError::generic_err(
                         "invalid harvest interval",
                     ));
                 }
-                (elapsed, duration)
+                elapsed
             }
-            None => {
-                let duration = current.as_ref().map_or(1, |p| p.duration);
-                (duration, duration)
-            }
+            None => current.duration,
         };
-        if start == end {
-            return Ok(response);
+        let current =
+            self.advance(&current, end, sample.is_none(), &mut payments)?;
+        CURSOR.save(deps.storage, &current)?;
+        pay(deps.as_ref(), payments)
+    }
+
+    // Moves `day` to `end` and records what that time issues. A close also
+    // counts the day toward the period, or as skipped when nothing was due.
+    fn advance(
+        &mut self,
+        day: &Cursor,
+        end: u64,
+        closing: bool,
+        payments: &mut Vec<Payment>,
+    ) -> StdResult<Cursor> {
+        if day.elapsed == end {
+            return Ok(day.clone());
         }
         let enabled = self.params.inflation_enabled;
-        let terms = current
-            .and_then(|p| p.terms)
+        let terms = day
+            .terms
+            .clone()
             .or_else(|| enabled.then(|| self.params.clone()));
-        let closing = sample.is_none();
-        CURSOR.save(
-            deps.storage,
-            &Cursor {
-                epoch,
-                elapsed: end,
-                duration,
-                terms: if closing { None } else { terms.clone() },
-            },
-        )?;
+        let next = Cursor {
+            epoch: day.epoch,
+            elapsed: end,
+            duration: day.duration,
+            terms: if closing { None } else { terms.clone() },
+        };
         let Some(terms) = terms else {
             if closing {
                 self.skipped_epochs = if self.params.has_inflation_started {
                     self.skipped_epochs.u64().wrapping_add(1).into()
                 } else {
-                    epoch
+                    day.epoch
                 };
             }
-            return Ok(response);
+            return Ok(next);
         };
         let provision = terms.provision(self.period)?;
         if provision <= LegacyDec::ZERO {
-            return Ok(response);
+            return Ok(next);
         }
         if closing {
-            self.count_day(epoch, &terms);
+            self.count_day(day.epoch, &terms);
         }
         if !enabled {
-            return Ok(response);
+            return Ok(next);
         }
 
         let amount = provision.trunc().parse::<Uint256>()?;
@@ -360,54 +386,102 @@ impl State {
         let reserve = amount.checked_sub(staking)?.checked_sub(community)?;
         // Differences of cumulative floors preserve each daily integer allocation.
         // Both endpoints are bounded by the same nonzero duration.
+        let (start, duration) = (day.elapsed, day.duration);
         let portion = |daily: Uint256| {
             daily.multiply_ratio(end, duration)
                 - daily.multiply_ratio(start, duration)
         };
-        let staking_rewards = portion(staking);
-        let community_pool = portion(community);
-        let mut strategic_reserve = portion(reserve);
-        let amount = staking_rewards + community_pool + strategic_reserve;
-        if !amount.is_zero() {
-            // Sweep any prior balance together with the remainder after truncation.
-            let account = INFLATION_ACCOUNT.load(deps.storage)?;
-            let balance = bank_amount(
-                deps.querier
-                    .query_ext_raw(BankBalances::new(&[account], DENOM))?,
-            )?;
-            strategic_reserve = balance.checked_add(strategic_reserve)?;
-            response = response.add_messages(
-                [
-                    HostMsg::MintModule { amount },
-                    HostMsg::FundStaking {
-                        amount: staking_rewards,
-                    },
-                    HostMsg::FundCommunity {
-                        amount: community_pool,
-                    },
-                    HostMsg::FundReserve {
-                        amount: strategic_reserve,
-                    },
-                ]
-                .map(CosmosMsg::Custom),
-            );
-        }
-
-        // Every message must succeed for the enclosing callback to commit.
-        Ok(
-            response.add_message(CosmosMsg::Custom(HostMsg::InflationEvent {
-                epoch_number: epoch
-                    .u64()
-                    .wrapping_sub(self.skipped_epochs.u64())
-                    .into(),
-                provision: provision.format(),
-                amount,
-                staking_rewards,
-                community_pool,
-                strategic_reserve,
-            })),
-        )
+        payments.push(Payment {
+            epoch: day
+                .epoch
+                .u64()
+                .wrapping_sub(self.skipped_epochs.u64())
+                .into(),
+            provision: provision.format(),
+            staking_rewards: portion(staking),
+            community_pool: portion(community),
+            strategic_reserve: portion(reserve),
+        });
+        Ok(next)
     }
+}
+
+// One day's issuance for the time a call settled.
+struct Payment {
+    epoch: Uint64,
+    provision: String,
+    staking_rewards: Uint256,
+    community_pool: Uint256,
+    strategic_reserve: Uint256,
+}
+
+impl Payment {
+    fn amount(&self) -> Uint256 {
+        self.staking_rewards + self.community_pool + self.strategic_reserve
+    }
+}
+
+// Days whose close failed that one call may close before the current day.
+const MAX_LATE_CLOSES: usize = 7;
+
+// Mints every payment as one set of transfers, then emits one inflation
+// event per payment. Every message must succeed for the callback to commit.
+fn pay(
+    deps: Deps<HostQuery>,
+    payments: Vec<Payment>,
+) -> StdResult<Response<HostMsg>> {
+    let total = |part: fn(&Payment) -> Uint256| {
+        payments.iter().map(part).fold(Uint256::zero(), |a, b| a + b)
+    };
+    let staking_rewards = total(|p| p.staking_rewards);
+    let community_pool = total(|p| p.community_pool);
+    let strategic_reserve = total(|p| p.strategic_reserve);
+    let amount = staking_rewards + community_pool + strategic_reserve;
+    let mut response = Response::new();
+    let mut sweep = Uint256::zero();
+    if !amount.is_zero() {
+        // Sweep any prior balance together with the remainder after truncation.
+        let account = INFLATION_ACCOUNT.load(deps.storage)?;
+        sweep = bank_amount(
+            deps.querier
+                .query_ext_raw(BankBalances::new(&[account], DENOM))?,
+        )?;
+        response = response.add_messages(
+            [
+                HostMsg::MintModule { amount },
+                HostMsg::FundStaking {
+                    amount: staking_rewards,
+                },
+                HostMsg::FundCommunity {
+                    amount: community_pool,
+                },
+                HostMsg::FundReserve {
+                    amount: strategic_reserve.checked_add(sweep)?,
+                },
+            ]
+            .map(CosmosMsg::Custom),
+        );
+    }
+    for p in payments {
+        let amount = p.amount();
+        // The first nonzero payment reports the swept balance.
+        let swept = if amount.is_zero() {
+            Uint256::zero()
+        } else {
+            std::mem::take(&mut sweep)
+        };
+        response = response.add_message(CosmosMsg::Custom(
+            HostMsg::InflationEvent {
+                epoch_number: p.epoch,
+                provision: p.provision,
+                amount,
+                staking_rewards: p.staking_rewards,
+                community_pool: p.community_pool,
+                strategic_reserve: p.strategic_reserve.checked_add(swept)?,
+            },
+        ));
+    }
+    Ok(response)
 }
 
 #[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]

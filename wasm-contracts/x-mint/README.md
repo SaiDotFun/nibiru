@@ -71,11 +71,18 @@ never reverses an earlier payment.
 
 The Wasm store preserves the cursor across restarts and genesis export.
 The host commits it with the transfers and events. A failed harvest leaves
-the cursor unchanged. The next successful call in the same day catches up.
-A failed close drops the unpaid remainder. A partially paid day still
-counts toward the period. A fully paused day increments the skipped count.
-The inflation event amount is per payment. Its provision is the daily
-quote, and the epoch number can repeat.
+the cursor unchanged, and the next successful call in the same day pays
+the missed time. A failed close leaves the day open. The next successful
+call, a harvest or a close, first closes that day with its stored quote
+and pays the rest. A day with no successful call at all closes as a whole
+day at the current parameters. One call closes at most seven late days so
+its gas stays bounded; the following calls resume from the cursor. A
+partially paid day still counts toward the period. A day with no enabled
+payment increments the skipped count.
+
+A call mints the sum of its payments with one set of transfers and emits
+one inflation event per day it settled. The event amount is that day's
+part. Its provision is the daily quote, and the epoch number can repeat.
 
 The contract returns ordered messages to mint into the inflation account,
 pay the fee collector, fund the community pool, and send the remainder to
