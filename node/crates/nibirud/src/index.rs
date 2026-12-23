@@ -46,6 +46,8 @@ pub struct Index {
     blocks: Arc<Blocks>,
     /// The last height that both indexes have.
     indexed: AtomicI64,
+    /// Nothing more is indexed.
+    ended: AtomicBool,
 }
 
 impl Index {
@@ -59,14 +61,18 @@ impl Index {
         rpc: SocketAddr,
     ) -> Result<Self> {
         let state = blocks.state()?.ok_or("the node has no state")?;
-        let first_height = u64::try_from(state.initial_height)?;
+        let last = state.last_block_height;
         std::fs::create_dir_all(dir)?;
         let store = Store::open_fjall(dir.join("tx"), CACHE_BYTES)?;
         let covered = store.coverage()?;
         if let Some((_, head)) = covered.last() {
             let ours = blocks.meta(*head as i64)?.map(|meta| meta.block_id.hash);
             let theirs = store.block_head(*head)?.map(|block| block.hash);
-            if ours.as_deref() != theirs.as_ref().map(|hash| &hash[..]) {
+            // Without the block, the next one must still link to the index.
+            let other = ours.is_some_and(|ours| {
+                Some(&ours[..]) != theirs.as_ref().map(|hash| &hash[..])
+            });
+            if other || *head as i64 > last {
                 return Err(format!(
                     "{}: block {head} of the index is not in the block store. \
                      Delete the index, and it is filled again",
@@ -75,6 +81,14 @@ impl Index {
                 .into());
             }
         }
+        // Not always the first height of the chain: after state sync or pruning
+        // the store starts later. The library would report the heights before
+        // as missing in every search.
+        let first_height = match (covered.first(), blocks.base()?) {
+            (Some((first, _)), _) => *first,
+            (None, 0) => state.initial_height.max(last + 1).try_into()?,
+            (None, base) => base.try_into()?,
+        };
         let evm =
             EvmIndex::open(dir.join("evm"), &state.chain_id, first_height)?;
         evm.verify(&covered, |height| {
@@ -101,6 +115,7 @@ impl Index {
             },
             blocks,
             indexed: AtomicI64::new(0),
+            ended: AtomicBool::new(false),
         };
         index.catch_up()?;
         index.tidy()?;
@@ -110,9 +125,28 @@ impl Index {
     /// Indexes every block until the executor is gone. `committed` must be
     /// older than the first block after `open`. It blocks.
     ///
+    /// An error does not stop the node, as in Go. The index is left as it is,
+    /// lookups fail at once, and the next start tries again.
+    pub fn follow(&self, committed: Receiver<Arc<CommittedBlock>>) {
+        /// Also ends the lookups' wait after a panic.
+        struct Ended<'a>(&'a AtomicBool);
+        impl Drop for Ended<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+        let _ended = Ended(&self.ended);
+        if let Err(e) = self.index_blocks(committed) {
+            eprintln!(
+                "the transaction index stopped, and lookups of transactions \
+                 fail until the next start: {e}"
+            );
+        }
+    }
+
     /// The index is written after the node's state. A stop in between leaves it
     /// behind, and the next `open` reads what is missing from the block store.
-    pub fn follow(
+    fn index_blocks(
         &self,
         mut committed: Receiver<Arc<CommittedBlock>>,
     ) -> Result<()> {
@@ -153,7 +187,18 @@ impl Index {
     fn catch_up(&self) -> Result<()> {
         let blocks = &self.blocks;
         let last = blocks.state()?.map_or(0, |state| state.last_block_height);
-        let mut next = (self.head()? + 1).max(blocks.base()?);
+        let (head, base) = (self.head()?, blocks.base()?);
+        if head > 0 && base > head + 1 {
+            return Err(format!(
+                "the transaction index ends at block {head}, and the block \
+                 store has pruned the blocks before {base}. Delete the index, \
+                 and it starts there"
+            )
+            .into());
+        }
+        // The state can be ahead of an empty store, after state sync.
+        let last = if base == 0 { 0 } else { last };
+        let mut next = (head + 1).max(base);
         self.api.progress.saw(last as u64);
         while next <= last {
             let to = last.min(next + BATCH - 1);
@@ -197,6 +242,11 @@ impl Index {
     fn wait(&self, deadline: Instant) -> Result<()> {
         let last = self.blocks.height()?;
         while self.indexed.load(Ordering::Acquire) < last {
+            if self.ended.load(Ordering::Acquire) {
+                return Err("the transaction index has stopped, see the \
+                            node's log"
+                    .into());
+            }
             if Instant::now() >= deadline {
                 return Err(format!("block {last} is not indexed yet").into());
             }
@@ -358,3 +408,7 @@ impl Search for Index {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "index_test.rs"]
+mod tests;

@@ -20,7 +20,7 @@ use nibiru_bft_state::{handshake, Executor, Genesis, Store};
 use nibiru_bft_types::proto::p2p::{DefaultNodeInfo, DefaultNodeInfoOther};
 use nibiru_bft_types::{max_data_bytes, Bytes, MAX_BLOCK_SIZE};
 use nibiru_node::NodeApp;
-use nibiru_node_eth_rpc::EthApi;
+use nibiru_node_eth_rpc::{serve as serve_ethereum, EthApi};
 use nibiru_node_grpc::{serve_grpc, serve_rest, Service, VersionInfo};
 use nibiru_node_rpc::{ChainBackend, NativeNode, Parts, Server};
 use tokio::net::TcpListener;
@@ -50,8 +50,6 @@ pub struct Node {
     blocks: JoinHandle<Result<()>>,
     /// Dropping it ends `blocks` after the block in progress.
     stop_blocks: blocking::Sender<()>,
-    /// Follows the blocks until the executor is gone.
-    index: JoinHandle<Result<()>>,
     /// Gets an error of the application that nothing else reports.
     failed: mpsc::Receiver<String>,
 }
@@ -159,6 +157,8 @@ fn open(home: &Path, config: &Config, rpc: SocketAddr) -> Result<Opened> {
         catching_up: Arc::default(),
         index: Some(index.clone()),
         node_info,
+        // shortcut: no peers, until b15's transport is connected.
+        peer_listeners: Vec::new(),
         public_key: key.public(),
     };
     Ok(Opened {
@@ -254,19 +254,14 @@ impl Node {
         });
         let stop = stopped();
         servers.spawn(async {
-            // shortcut: a stop cuts running requests off here, until a4's
-            // `serve` takes a future to stop it like the others.
-            tokio::select! {
-                () = nibiru_node_eth_rpc::serve(
-                    ethereum,
-                    Arc::new(api),
-                    Default::default(),
-                ) => {}
-                () = stop => {}
-            }
+            let api = Arc::new(api);
+            serve_ethereum(ethereum, api, Default::default(), stop).await;
             "Ethereum RPC"
         });
 
+        // It ends once the executor is gone. Nobody waits for it: what it did
+        // not write by then, the next start catches up.
+        spawn_blocking(move || index.follow(committed));
         let (stop_blocks, stop) = blocking::channel();
         let solo = opened.solo;
         Ok(Self {
@@ -277,7 +272,6 @@ impl Node {
             stop_servers,
             blocks: spawn_blocking(move || solo.run(stop, wait)),
             stop_blocks,
-            index: spawn_blocking(move || index.follow(committed)),
             failed: opened.failed,
         })
     }
@@ -297,11 +291,6 @@ impl Node {
             ended = &mut self.blocks => {
                 blocks = Some(ended);
                 None
-            }
-            // It ends by itself only with an error. After a stop nobody waits
-            // for it: what it did not write, the next start catches up.
-            ended = &mut self.index => {
-                Some(format!("the transaction index ended: {ended:?}").into())
             }
         };
         // Blocks go on, for the requests that wait for one.

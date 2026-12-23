@@ -98,6 +98,7 @@ pub(crate) fn parts(
         catching_up: Arc::default(),
         index: None,
         node_info: Default::default(),
+        peer_listeners: vec!["Listener(@1.2.3.4:26656)".into()],
         public_key: PublicKey([0; 32]),
     }
 }
@@ -228,6 +229,17 @@ fn answers_from_its_own_stores_as_the_go_node() {
     let last = go.meta(latest).unwrap().unwrap().header;
     assert_eq!(versions["app"], last.version.app.to_string());
     assert_eq!(ours["validator_info"]["voting_power"], "0");
+
+    let net = |node: &dyn ChainBackend| -> serde_json::Value {
+        serde_json::from_str(node.net_info().unwrap().get()).unwrap()
+    };
+    let (mut net, go_net) = (net(&*node), net(&go));
+    assert_eq!(
+        net["listeners"],
+        serde_json::json!(["Listener(@1.2.3.4:26656)"])
+    );
+    net["listeners"] = go_net["listeners"].clone();
+    assert_eq!(net, go_net);
 
     // The next height is known only to a node that is not behind.
     node.parts.catching_up.store(true, Ordering::Relaxed);

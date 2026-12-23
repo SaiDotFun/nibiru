@@ -46,6 +46,8 @@ pub struct Parts {
     /// The node's ID, addresses, channels and moniker. `status` adds the rest.
     /// CosmJS connects only if none of them is empty.
     pub node_info: p2p::DefaultNodeInfo,
+    /// Where the node accepts peers. Empty if it does not.
+    pub peer_listeners: Vec<String>,
     /// The key that this node signs votes with.
     pub public_key: PublicKey,
     /// Whether the node is in block sync or state sync. The node sets it.
@@ -55,7 +57,7 @@ pub struct Parts {
 
 /// This node, as the RPC servers see it.
 ///
-/// The methods that need peers or the consensus state machine fail, and without
+/// The methods that need the consensus state machine fail, and without
 /// an index those that look for a transaction.
 pub struct NativeNode {
     parts: Parts,
@@ -230,11 +232,27 @@ impl ChainBackend for NativeNode {
     }
 
     fn peer_count(&self) -> Result<usize> {
-        missing("its peers")
+        Ok(0)
     }
 
+    // shortcut: no peers are listed, until the node can connect to any.
     fn net_info(&self) -> Result<Box<RawValue>> {
-        missing("its peers")
+        #[derive(Serialize)]
+        struct NetInfo<'a> {
+            listening: bool,
+            listeners: &'a [String],
+            #[serde(with = "go")]
+            n_peers: usize,
+            peers: [(); 0],
+        }
+        let listeners = &self.parts.peer_listeners;
+        let info = encode(&NetInfo {
+            listening: !listeners.is_empty(),
+            listeners,
+            n_peers: self.peer_count()?,
+            peers: [],
+        });
+        RawValue::from_string(info).map_err(failed)
     }
 
     fn consensus_state(&self) -> Result<Box<RawValue>> {
