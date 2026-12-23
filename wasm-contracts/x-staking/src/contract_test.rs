@@ -229,3 +229,110 @@ fn only_slashing_can_slash_and_unjail() {
     assert_eq!(response.data.unwrap(), Binary::from(b"\"0\""));
     assert!(response.messages.is_empty());
 }
+
+/// Undelegates and redelegates through the contract, then lets both finish.
+#[test]
+fn stake_leaves_by_undelegating_and_redelegating() {
+    let mut deps = deps_with(&Store::new(), "");
+    let mut env = mock_env();
+    env.block.height = 10;
+    let operators = [AccAddr(vec![1; 20]), AccAddr(vec![2; 20])];
+    let [a, b] = operators.clone().map(|account| ValAddr(account.0));
+    let user = AccAddr(vec![3; 32]).to_string();
+    let unibi = |amount| nibiru_std::cw::Coin::new(amount, "unibi");
+    let params = types::Params {
+        unbonding_time: 1_000_000_000u64.into(),
+        max_validators: 5,
+        max_entries: 2,
+        historical_entries: 0,
+        bond_denom: "unibi".to_string(),
+        min_commission_rate: nibiru_std::legacy_dec::LegacyDec::ZERO,
+    };
+    let info = mock_info(&user, &[]);
+    instantiate(
+        deps.as_mut(),
+        env.clone(),
+        info.clone(),
+        InstantiateMsg { params },
+    )
+    .unwrap();
+    for (i, operator) in operators.iter().enumerate() {
+        let msg = from_json(
+            json!({"create_validator": {
+                "description": {"moniker": "v", "identity": "", "website": "",
+                    "security_contact": "", "details": ""},
+                "commission": {"rate": "0", "max_rate": "0", "max_change_rate": "0"},
+                "min_self_delegation": "1",
+                "pubkey": Binary::from([i as u8; 32]),
+                "value": unibi(10_000_000),
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        let info = mock_info(&operator.to_string(), &[]);
+        execute(deps.as_mut(), env.clone(), info, msg).unwrap();
+    }
+    let mut run = |env: &Env, msg| {
+        execute(deps.as_mut(), env.clone(), info.clone(), msg)
+    };
+    run(&env, ExecuteMsg::Delegate {
+        validator: a.clone(),
+        amount: unibi(5_000_000),
+    })
+    .unwrap();
+    sudo(deps.as_mut(), env.clone(), SudoMsg::EndBlock {}).unwrap();
+
+    let mut run = |env: &Env, msg| {
+        execute(deps.as_mut(), env.clone(), info.clone(), msg)
+    };
+    let redelegate = |src: &ValAddr, dst: &ValAddr| ExecuteMsg::BeginRedelegate {
+        validator_src: src.clone(),
+        validator_dst: dst.clone(),
+        amount: unibi(1_000_000),
+    };
+    let undelegate = ExecuteMsg::Undelegate {
+        validator: a.clone(),
+        amount: unibi(1_000_000),
+    };
+    for _ in 0..2 {
+        run(&env, redelegate(&a, &b)).unwrap();
+    }
+    assert_eq!(
+        run(&env, redelegate(&a, &b)).unwrap_err(),
+        ContractError::MaxRedelegationEntries
+    );
+    assert_eq!(
+        run(&env, redelegate(&b, &a)).unwrap_err(),
+        ContractError::TransitiveRedelegation
+    );
+    assert_eq!(
+        run(&env, redelegate(&a, &a)).unwrap_err(),
+        ContractError::SelfRedelegation
+    );
+    run(&env, undelegate).unwrap();
+
+    env.block.height += 1;
+    env.block.time = env.block.time.plus_seconds(1);
+    let response = sudo(deps.as_mut(), env.clone(), SudoMsg::EndBlock {}).unwrap();
+    let kinds: Vec<String> = effects(&response)
+        .iter()
+        .map(|effect| effect["event"]["type"].as_str().unwrap_or("coins").into())
+        .collect();
+    assert!(kinds.contains(&"complete_unbonding".to_string()), "{kinds:?}");
+    assert!(kinds.contains(&"complete_redelegation".to_string()), "{kinds:?}");
+
+    let user: AccAddr = user.parse().unwrap();
+    let held = |validator| {
+        state::delegation(&deps.storage, &user, validator)
+            .unwrap()
+            .unwrap()
+            .shares
+            .to_string()
+    };
+    assert_eq!(held(&a), "2000000.000000000000000000");
+    assert_eq!(held(&b), "2000000.000000000000000000");
+    // Nothing is left of either operation.
+    for prefix in [0x32, 0x33, 0x34, 0x35, 0x36, 0x41, 0x42] {
+        assert_eq!(state::scan(&deps.storage, &[prefix]).count(), 0, "{prefix:x}");
+    }
+}

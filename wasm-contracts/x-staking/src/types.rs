@@ -776,3 +776,7 @@ pub enum Pool {
     #[serde(rename = "not_bonded_tokens_pool")]
     NotBonded,
 }
+
+#[cfg(test)]
+#[path = "types_test.rs"]
+mod tests;

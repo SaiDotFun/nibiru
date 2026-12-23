@@ -1,5 +1,5 @@
 use nibiru_std::cw::{
-    Binary, Coin, CustomMsg, CustomQuery, Int64, Timestamp, Uint128,
+    Binary, Coin, CustomMsg, Int64, Timestamp, Uint128,
 };
 use nibiru_std::cw_schema::{cw_serde, QueryResponses};
 
@@ -72,17 +72,6 @@ pub struct CompletionResponse {
     /// `None` when a redelegation from an unbonded validator is already done.
     pub completion_time: Option<Timestamp>,
 }
-
-pub const SLASHING_ROLE: &str = "x/slashing";
-
-/// Answered by the host, which owns the registry of system contracts.
-#[cw_serde]
-pub enum HostQuery {
-    /// Address registered for `role`, or null.
-    XContract { role: String },
-}
-
-impl CustomQuery for HostQuery {}
 
 /// Calls only the host can make. It checks the gov authority for
 /// `update_params`.

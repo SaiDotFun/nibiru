@@ -1,7 +1,8 @@
 use nibiru_std::cw::{
     to_json_binary, Binary, CosmosMsg, Deps, DepsMut, Env, MessageInfo, Order,
-    QueryRequest, Response, StdError, StdResult, Storage, Uint128,
+    Response, StdError, StdResult, Storage, Uint128,
 };
+use nibiru_std::xcontract::{x_contract, HostQuery, SLASHING_ROLE};
 use prost::Message;
 #[cfg(not(feature = "library"))]
 use nibiru_std::cw::entry_point;
@@ -9,9 +10,9 @@ use nibiru_std::cw::entry_point;
 use crate::ctx::Ctx;
 use crate::error::{ContractError, ContractResult};
 use crate::msg::{
-    CompletionResponse, ConsensusStatus, ExecuteMsg, HostMsg, HostQuery,
+    CompletionResponse, ConsensusStatus, ExecuteMsg, HostMsg,
     InstantiateMsg, QueryMsg, SudoMsg, TallyDelegations, TallyValidator,
-    TallyValidators, UnjailInfo, SLASHING_ROLE,
+    TallyValidators, UnjailInfo,
 };
 use crate::state::{self, key};
 use crate::types::{AccAddr, ConsAddr, Record, ValAddr, Validator};
@@ -41,10 +42,7 @@ pub fn execute(
 ) -> ContractResult<Response<HostMsg>> {
     reject_funds(&info)?;
     if matches!(msg, ExecuteMsg::Slash { .. } | ExecuteMsg::Unjail { .. }) {
-        let slashing: Option<String> =
-            deps.querier.query(&QueryRequest::Custom(HostQuery::XContract {
-                role: SLASHING_ROLE.to_string(),
-            }))?;
+        let slashing = x_contract(deps.querier, SLASHING_ROLE)?;
         if slashing.as_deref() != Some(info.sender.as_str()) {
             return Err(StdError::generic_err(
                 "only the x/slashing contract can slash and unjail",
