@@ -12,6 +12,8 @@ mod api;
 mod machine;
 #[cfg(test)]
 mod testing;
+#[cfg(test)]
+mod trace_test;
 mod vote_set;
 
 pub use api::*;
