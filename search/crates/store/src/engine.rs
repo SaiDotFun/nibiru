@@ -89,7 +89,10 @@ pub(crate) fn storage(e: impl std::fmt::Display) -> Error {
 
 fn fjall_options(table: Table) -> fjall::KeyspaceCreateOptions {
     use fjall::config::{BlockSizePolicy, FilterPolicy};
-    let options = fjall::KeyspaceCreateOptions::default();
+    // Every table has its own write buffer, and full ones wait in memory until
+    // they are on disk. With the default of 64 MiB a first fill peaked at 417 MiB,
+    // with 16 MiB at 270 MiB, and it was no slower.
+    let options = fjall::KeyspaceCreateOptions::default().max_memtable_size(16 << 20);
     match table {
         // Neighboring records share most of their text. With lz4 on 64 KiB,
         // real records take a third of the space they do on 4 KiB.
