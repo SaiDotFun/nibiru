@@ -1728,7 +1728,6 @@ name = "nibiru-node-tx"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
- "bech32 0.11.1",
  "hex",
  "k256",
  "nibiru-node-types",

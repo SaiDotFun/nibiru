@@ -711,6 +711,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nibiru-search-backfill"
+version = "0.1.0"
+dependencies = [
+ "nibiru-search-codec",
+ "nibiru-search-store",
+ "nibiru-search-types",
+ "tempfile",
+]
+
+[[package]]
 name = "nibiru-search-codec"
 version = "0.1.0"
 dependencies = [
@@ -724,13 +734,13 @@ name = "nibiru-search-evm"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "fjall",
  "hex",
  "k256",
  "nibiru-search-codec",
  "nibiru-search-types",
  "proptest",
  "prost",
- "redb",
  "serde",
  "serde_json",
  "sha3",
@@ -1015,15 +1025,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "60aa6af80be32871323012e02e6e65f8a7cc7890931ae421d217ad8fe0df2ccf"
 dependencies = [
  "rand_core 0.10.1",
-]
-
-[[package]]
-name = "redb"
-version = "5.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ef6032b210f6fbd634cb44e40f960d25b7b48f93f7e6a7d4b4e30692f5c7717c"
-dependencies = [
- "libc",
 ]
 
 [[package]]
