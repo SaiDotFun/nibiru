@@ -57,6 +57,10 @@ pub trait ChainBackend: Send + Sync + 'static {
     fn validators(&self, height: i64) -> Result<Option<Vec<Validator>>>;
     fn consensus_params(&self, height: i64) -> Result<Option<ConsensusParams>>;
     fn status(&self) -> Result<NodeStatus>;
+    /// [`NodeStatus::catching_up`] alone.
+    fn catching_up(&self) -> Result<bool> {
+        Ok(self.status()?.catching_up)
+    }
     /// The genesis document in the JSON form that Go writes.
     fn genesis(&self) -> Result<Arc<RawValue>>;
     /// Connected peers.
@@ -73,8 +77,7 @@ pub trait ChainBackend: Send + Sync + 'static {
     /// `/cosmos.tx.v1beta1.Service/Simulate` included. Height 0 is the latest,
     /// and the response has the height that was read. A failed query is an `Ok`
     /// with a code.
-    fn query(&self, request: abci::RequestQuery)
-        -> Result<abci::ResponseQuery>;
+    fn query(&self, request: abci::RequestQuery) -> Result<abci::ResponseQuery>;
 
     // Transactions
 

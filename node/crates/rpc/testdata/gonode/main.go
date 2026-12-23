@@ -76,12 +76,13 @@ func main() {
 		"name=satoshi",
 		"html=<b>&amp;</b>",
 		// A validator that never signs, so later commits have a gap.
-		"val=" + base64.StdEncoding.EncodeToString(key) + "!1",
+		"val=ed25519!" + base64.StdEncoding.EncodeToString(key) + "!1",
 		"last=1",
 		"later=2",
 	} {
-		if _, err := client.BroadcastTxCommit(context.Background(), types.Tx(tx)); err != nil {
-			fmt.Fprintln(os.Stderr, err)
+		res, err := client.BroadcastTxCommit(context.Background(), types.Tx(tx))
+		if err != nil || res.CheckTx.IsErr() || res.TxResult.IsErr() {
+			fmt.Fprintln(os.Stderr, tx, res, err)
 			os.Exit(1)
 		}
 	}

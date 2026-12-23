@@ -18,11 +18,12 @@ use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 
 use crate::blocks::Blocks;
+use crate::events::Hub;
 use crate::jsonrpc::{encode, reply, BadRequest, Call, RpcError};
 use crate::methods::{self, tx_hash, Kind, Method, Output, METHODS};
 use crate::results::BroadcastTxCommit;
 use crate::transport::{self, read_body, Limits};
-use crate::{Args, ChainBackend, Failure, Search};
+use crate::{ws, Args, ChainBackend, Failure, Search};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Config {
@@ -63,7 +64,8 @@ pub struct Server {
     pub(crate) config: Config,
     calls: Arc<Semaphore>,
     searches: Arc<Semaphore>,
-    pub(crate) clients: Clients,
+    pub(crate) clients: Arc<Clients>,
+    pub(crate) hub: Hub,
 }
 
 impl Server {
@@ -79,12 +81,16 @@ impl Server {
             config,
             calls: Arc::new(Semaphore::new(config.calls)),
             searches: Arc::new(Semaphore::new(config.searches)),
-            clients: Clients::default(),
+            clients: Arc::default(),
+            hub: Hub::default(),
         })
     }
 
     pub fn router(self: &Arc<Self>) -> Router {
-        Router::new().fallback(http).with_state(self.clone())
+        Router::new()
+            .route("/websocket", axum::routing::any(ws::upgrade))
+            .fallback(http)
+            .with_state(self.clone())
     }
 
     /// Answers requests until the future is dropped.
@@ -221,17 +227,18 @@ pub(crate) struct Clients {
     waiting: Mutex<HashMap<u64, usize>>,
 }
 
-pub(crate) struct Place<'a> {
-    clients: &'a Clients,
+/// Counts until it is dropped.
+pub(crate) struct Place {
+    clients: Arc<Clients>,
     client: u64,
 }
 
 impl Clients {
     pub fn enter(
-        &self,
+        self: &Arc<Self>,
         client: u64,
         config: &Config,
-    ) -> Result<Place<'_>, Failure> {
+    ) -> Result<Place, Failure> {
         let mut waiting = self.waiting.lock().unwrap();
         if waiting.len() >= config.subscription_clients {
             return Err(Failure::Call(format!(
@@ -248,13 +255,13 @@ impl Clients {
         }
         waiting.insert(client, own + 1);
         Ok(Place {
-            clients: self,
+            clients: self.clone(),
             client,
         })
     }
 }
 
-impl Drop for Place<'_> {
+impl Drop for Place {
     fn drop(&mut self) {
         let mut waiting = self.clients.waiting.lock().unwrap();
         if let Some(own) = waiting.get_mut(&self.client) {
@@ -305,8 +312,7 @@ async fn answer(server: &Arc<Server>, request: Request) -> Response {
         );
     };
     let id = RawValue::from_string("-1".into()).expect("a number is JSON");
-    let error =
-        |status, e: RpcError| json(status, reply(Some(&id), Err(&e)));
+    let error = |status, e: RpcError| json(status, reply(Some(&id), Err(&e)));
     if method.kind == Kind::Subscription {
         return error(StatusCode::NOT_FOUND, RpcError::method_not_found());
     }
@@ -358,8 +364,8 @@ async fn json_rpc(server: &Arc<Server>, body: &[u8], client: u64) -> Response {
     let mut replies = Vec::new();
     for call in calls {
         let Some(id) = call.id else { continue };
-        let method = Method::find(&call.method)
-            .filter(|m| m.kind != Kind::Subscription);
+        let method =
+            Method::find(&call.method).filter(|m| m.kind != Kind::Subscription);
         let Some(method) = method else {
             cacheable = false;
             replies.push(reply(Some(&id), Err(&RpcError::method_not_found())));
@@ -406,7 +412,12 @@ pub(crate) fn read_calls(
         let Some(id) = &call.id else { continue };
         let value: Value = serde_json::from_str(id.get()).unwrap_or_default();
         let kind = match value {
-            Value::String(_) => continue,
+            Value::String(text) => {
+                // Escaped as Go does.
+                let text = RawValue::from_string(encode(&text));
+                call.id = Some(text.expect("a string is JSON"));
+                continue;
+            }
             Value::Number(n) => {
                 // Go reads numbers as floats and drops the fraction.
                 let whole = n.as_f64().unwrap_or_default() as i64;
@@ -446,7 +457,7 @@ fn to_error(failure: Failure, source: &str) -> RpcError {
 }
 
 /// Go counts the subscriptions of an address with its port.
-fn client_number(client: std::net::SocketAddr) -> u64 {
+pub(crate) fn client_number(client: std::net::SocketAddr) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut hasher = DefaultHasher::new();
     client.hash(&mut hasher);
@@ -455,7 +466,10 @@ fn client_number(client: std::net::SocketAddr) -> u64 {
 
 fn header(request: &Request, name: axum::http::HeaderName) -> String {
     let value = request.headers().get(name);
-    value.and_then(|v| v.to_str().ok()).unwrap_or_default().into()
+    value
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .into()
 }
 
 fn json(status: StatusCode, body: String) -> Response {
@@ -494,4 +508,4 @@ fn endpoints(host: &str) -> String {
 
 #[cfg(test)]
 #[path = "server_test.rs"]
-mod tests;
+pub(crate) mod tests;
