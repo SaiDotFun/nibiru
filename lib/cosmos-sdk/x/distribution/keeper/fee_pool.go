@@ -8,6 +8,12 @@ import (
 // DistributeFromFeePool distributes funds from the distribution module account to
 // a receiver address while updating the community pool
 func (k Keeper) DistributeFromFeePool(ctx sdk.Context, amount sdk.Coins, receiveAddr sdk.AccAddress) error {
+	if addr, active := k.contractAddr(ctx); active {
+		_, err := k.callContract(ctx, addr, sdk.MustAccAddressFromBech32(k.authority), obj{"community_pool_spend": obj{
+			"recipient": receiveAddr.String(), "amount": amount,
+		}})
+		return err
+	}
 	feePool := k.GetFeePool(ctx)
 
 	// NOTE the community pool isn't a module account, however its coins

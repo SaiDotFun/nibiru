@@ -9,6 +9,9 @@ import (
 
 // GetParams returns the total set of distribution parameters.
 func (k Keeper) GetParams(clientCtx sdk.Context) (params types.Params) {
+	if addr, active := k.contractAddr(clientCtx); active {
+		return k.contractParams(clientCtx, addr)
+	}
 	store := clientCtx.KVStore(k.storeKey)
 	bz := store.Get(types.ParamsKey)
 	if bz == nil {
@@ -22,6 +25,12 @@ func (k Keeper) GetParams(clientCtx sdk.Context) (params types.Params) {
 // SetParams sets the distribution parameters to the param space.
 func (k Keeper) SetParams(ctx sdk.Context, params types.Params) error {
 	if err := params.ValidateBasic(); err != nil {
+		return err
+	}
+	if addr, active := k.contractAddr(ctx); active {
+		_, err := k.callContract(ctx, addr, sdk.MustAccAddressFromBech32(k.authority), obj{"update_params": obj{
+			"params": contractParams{params.CommunityTax, params.WithdrawAddrEnabled},
+		}})
 		return err
 	}
 
