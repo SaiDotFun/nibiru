@@ -2,8 +2,9 @@
 //! on the application at `proxy_app`. Without the flag it only follows the chain.
 
 use std::future::Future;
-use std::io::ErrorKind;
+use std::io::{stderr, ErrorKind, IsTerminal};
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,10 +16,25 @@ use tokio::signal::unix::{signal, SignalKind};
 const RETRY: Duration = Duration::from_secs(3);
 
 #[tokio::main]
-async fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .init();
+async fn main() -> ExitCode {
+    let log = tracing_subscriber::fmt().with_writer(stderr);
+    if stderr().is_terminal() {
+        log.init();
+    } else {
+        // No color codes in a log file or a service manager's journal.
+        log.with_ansi(false).init();
+    }
+    match run().await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            // A returned error would be printed with quotes and escapes.
+            eprintln!("Error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let (role, home) = match &args[..] {
         [home] => (Role::Follower, home),
