@@ -29,8 +29,7 @@ use crate::wire::{
 };
 use crate::{address, keys, msg};
 
-/// Native stack that one more level of calls may need, and the size of each
-/// segment added when less is left.
+/// Native stack to have before a call, and how much to add when there is less.
 const STACK_RESERVE: usize = 1 << 20;
 const STACK_SEGMENT: usize = 8 << 20;
 
@@ -145,7 +144,7 @@ impl WasmHost {
                 gas,
                 events: &mut events,
             };
-            // Calls nest on the native stack, so add to it when little is left.
+            // Makes sure there is enough native stack for the next call.
             stacker::maybe_grow(STACK_RESERVE, STACK_SEGMENT, || {
                 self.dispatch(ctx, state, contract, msg)
             })
