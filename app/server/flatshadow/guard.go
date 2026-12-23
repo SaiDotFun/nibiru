@@ -1,6 +1,7 @@
 package flatshadow
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -26,11 +27,24 @@ const (
 )
 
 var (
-	// A block waits this long for the journal, once. Then the copy is given up.
-	commitLimit = 500 * time.Millisecond
-	// The journal may hold up a hundred blocks for this long in all, so that a
-	// disk that is always slow does not slow the node for as long as the copy runs.
+	// A commit waits this long for the journal. Then the node goes on and the
+	// block stays queued in memory until the journal has it.
+	commitLimit = 100 * time.Millisecond
+	// Commits stop waiting while the last hundred of them have waited this long in
+	// all, so that a disk that is always slow does not slow the node for as long
+	// as the copy runs.
 	recentLimit = 5 * time.Second
+	// Blocks that wait in memory. At either bound the copy is given up. A disk that
+	// also serves the node can stall for seconds, which is a few blocks, or a few
+	// hundred while the node catches up. A queue that grows past a thousand does
+	// not come from a stall: the journal is slower than the chain. The bytes keep
+	// very large blocks from taking the node's memory.
+	//
+	// With pruning=everything IAVL keeps two heights, so a queue of more than two
+	// blocks makes the comparison with IAVL begin again (capture.ErrGap). That
+	// costs time and is safe.
+	maxQueuedBlocks       = 1000
+	maxQueuedBytes  int64 = 64 << 20
 	// A copy that does not stop within this time is left behind.
 	stopLimit = 10 * time.Second
 
@@ -180,75 +194,184 @@ func (f guardFile) SyncTo(length int64) (bool, error) {
 	return full, f.g.check(err)
 }
 
-// sink hands the node's blocks to the journal, inside the node's commit.
+// sink hands the node's blocks to the journal, in order. The journal is always
+// behind the node, because a block is committed before it gets here. After a
+// crash with blocks in the queue the journal ends below the node, and the next
+// start sees that gap and imports again.
 type sink struct {
 	*guard
-	mu     sync.Mutex // held during append
 	append func(journal.Entry) error
 
+	mu      sync.Mutex
+	queue   []queued // without the block being written
+	pending int      // blocks that the journal does not have yet
+	bytes   int64    // of the pending blocks
+	height  int64    // of the newest block
+	writing bool     // a goroutine runs write
+	waiting bool     // a commit waits for the newest block
+
+	// Only commits use these, one at a time.
 	waits  [100]time.Duration // of the last blocks, as a ring
 	next   int
 	recent time.Duration // sum of waits
 }
 
-// Append implements capture.Sink.
+type queued struct {
+	entry journal.Entry
+	size  int64
+	done  chan struct{} // closed when the journal has the block
+}
+
+// Append implements capture.Sink. It returns nil for a block that is still
+// queued. If the journal refuses that block later, the copy is given up then.
 func (s *sink) Append(e journal.Entry) error {
 	if err := s.Err(); err != nil {
 		return err
 	}
-	done := make(chan error, 1)
-	go func() {
+	e, size, err := copyEntry(e)
+	if err != nil {
+		return err
+	}
+	wait := s.recent < recentLimit
+	block := queued{e, size, make(chan struct{})}
+	if err := s.push(block, wait); err != nil {
+		s.fail(err)
+		return s.err
+	}
+	var took time.Duration
+	if wait {
+		begun := time.Now()
+		limit := time.NewTimer(commitLimit)
+		defer limit.Stop()
+		select {
+		case <-block.done:
+		case <-s.failed:
+			return s.err
+		case <-limit.C:
+		}
+		took = time.Since(begun)
 		s.mu.Lock()
-		defer s.mu.Unlock()
-		defer func() {
-			if p := recover(); p != nil {
-				done <- fmt.Errorf("panic: %v", p)
-			}
-		}()
-		if err := s.Err(); err != nil {
-			done <- err
+		s.waiting = false
+		s.mu.Unlock()
+	}
+	s.recent += took - s.waits[s.next]
+	s.waits[s.next] = took
+	s.next = (s.next + 1) % len(s.waits)
+	return nil
+}
+
+func (s *sink) push(block queued, wait bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// A single block has no bound, so that the journal's own decides.
+	if s.pending > 0 && (s.pending >= maxQueuedBlocks || s.bytes+block.size > maxQueuedBytes) {
+		return fmt.Errorf("the journal is too slow: %d blocks with %d MiB wait for it in memory at height %d; "+
+			"the limits are %d blocks and %d MiB", s.pending, s.bytes>>20, block.entry.Height(),
+			maxQueuedBlocks, maxQueuedBytes>>20)
+	}
+	s.queue = append(s.queue, block)
+	s.pending++
+	s.bytes += block.size
+	s.height = block.entry.Height()
+	s.waiting = wait
+	if !s.writing {
+		s.writing = true
+		go s.write()
+	}
+	return nil
+}
+
+// write empties the queue. It ends when nothing is left or the copy is given up.
+func (s *sink) write() {
+	for {
+		s.mu.Lock()
+		if s.Err() != nil {
+			s.queue = nil
+		}
+		if len(s.queue) == 0 {
+			s.writing = false
+			s.mu.Unlock()
 			return
 		}
-		done <- s.append(e)
-	}()
-	begun := time.Now()
-	limit := time.NewTimer(commitLimit)
-	defer limit.Stop()
-	select {
-	case err := <-done:
-		if err != nil {
-			return err
+		block := s.queue[0]
+		s.queue[0] = queued{} // the array lives on
+		s.queue = s.queue[1:]
+		s.mu.Unlock()
+
+		if err := s.tryAppend(block.entry); err != nil {
+			s.fail(err)
+			continue
 		}
-		took := time.Since(begun)
-		s.recent += took - s.waits[s.next]
-		s.waits[s.next] = took
-		s.next = (s.next + 1) % len(s.waits)
-		if s.recent <= recentLimit {
-			return nil
-		}
-		s.fail(fmt.Errorf("the journal held up the last %d blocks for %s in all, more than %s",
-			len(s.waits), s.recent.Round(time.Millisecond), recentLimit))
-	case <-s.failed:
-	case <-limit.C:
-		s.fail(fmt.Errorf("writing block %d to the journal took more than %s", e.Height(), commitLimit))
+		s.mu.Lock()
+		s.pending--
+		s.bytes -= block.size
+		s.mu.Unlock()
+		close(block.done)
 	}
-	return s.err
+}
+
+func (s *sink) tryAppend(e journal.Entry) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("panic: %v", p)
+		}
+	}()
+	return s.append(e)
 }
 
 // Fail implements capture.Sink.
 func (s *sink) Fail(err error) { s.fail(err) }
 
-// idle waits until no append is running. After it returns true, none starts
-// again if the guard has failed.
+// behind returns how many blocks the node has committed without the journal, and
+// the height of the newest. A block that a commit still waits for does not count.
+// Unlike the journal's methods it never waits for the disk.
+func (s *sink) behind() (blocks int, height int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.waiting && s.pending > 0 {
+		return s.pending - 1, s.height
+	}
+	return s.pending, s.height
+}
+
+// idle waits until the queue is empty and nothing is being written. After it
+// returns true, no write starts again if the guard has failed.
 func (s *sink) idle(limit time.Duration) bool {
 	for end := time.Now().Add(limit); ; time.Sleep(time.Millisecond) {
-		if s.mu.TryLock() {
-			s.mu.Unlock()
+		s.mu.Lock()
+		writing := s.writing
+		s.mu.Unlock()
+		if !writing {
 			return true
 		} else if time.Now().After(end) {
 			return false
 		}
 	}
+}
+
+// copyEntry returns a copy that shares no memory with the node, which goes on to
+// the next block while this one is queued, and about how much memory it takes.
+func copyEntry(e journal.Entry) (journal.Entry, int64, error) {
+	raw, err := e.Header.Marshal()
+	if err != nil {
+		return e, 0, err
+	}
+	out := journal.Entry{BlockHash: bytes.Clone(e.BlockHash), Root: bytes.Clone(e.Root)}
+	if err := out.Header.Unmarshal(raw); err != nil {
+		return e, 0, err
+	}
+	size := int64(len(raw))
+	for _, store := range e.Stores {
+		writes := make([]journal.Write, len(store.Writes))
+		for i, w := range store.Writes {
+			writes[i].Key = bytes.Clone(w.Key)
+			writes[i].New.Present = w.New.Present
+			writes[i].New.Bytes = bytes.Clone(w.New.Bytes)
+			size += int64(64 + len(w.Key) + len(w.New.Bytes)) // 64 for the Write itself
+		}
+		out.Stores = append(out.Stores, journal.StoreWrites{Store: store.Store, Writes: writes})
+	}
+	return out, size, nil
 }
 
 // outOfSpace reports whether deleting the copy helps the node.

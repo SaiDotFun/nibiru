@@ -18,10 +18,13 @@ import (
 	"github.com/cockroachdb/pebble/vfs/errorfs"
 	"github.com/stretchr/testify/require"
 
+	"github.com/NibiruChain/nibiru/v2/app"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
-
+	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/journal"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
 )
 
 // errorLog keeps the errors that a shadow logs.
@@ -76,7 +79,9 @@ func newDisk(t *testing.T, free uint64) *disk {
 	return d
 }
 
-func setTime(t *testing.T, limit *time.Duration, value time.Duration) {
+func setTime(t *testing.T, limit *time.Duration, value time.Duration) { setLimit(t, limit, value) }
+
+func setLimit[T any](t *testing.T, limit *T, value T) {
 	old := *limit
 	*limit = value
 	t.Cleanup(func() { *limit = old })
@@ -127,19 +132,10 @@ func TestAFailingCopyIsGivenUp(t *testing.T) {
 		{"the journal panics", func(s *Shadow, _ *disk) {
 			s.sink.append = func(journal.Entry) error { panic("planted") }
 		}, "panic: planted", false},
-		{"the journal is always slow", func(s *Shadow, _ *disk) {
-			for i := range s.sink.waits { // a hundred blocks just below the limit
-				s.sink.waits[i] = recentLimit / 100
-				s.sink.recent += recentLimit / 100
-			}
-			s.sink.append = func(e journal.Entry) error {
-				time.Sleep(recentLimit/100 + 20*time.Millisecond)
-				return s.journal.Append(e)
-			}
-		}, "held up the last 100 blocks", false},
 		{"the journal hangs", func(s *Shadow, _ *disk) {
+			maxQueuedBlocks = 1
 			s.sink.append = func(journal.Entry) error { <-release; return nil }
-		}, "took more than", false},
+		}, "the journal is too slow", false},
 		{"the disk is nearly full", func(_ *Shadow, d *disk) { d.free.Store(freeToKeep - 1) }, "not enough free disk space", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -150,18 +146,17 @@ func TestAFailingCopyIsGivenUp(t *testing.T) {
 			n.blocks(1)
 			require.Eventually(t, func() bool { return s.Height() == n.height }, time.Minute, time.Millisecond)
 
-			if tc.name != "the journal is always slow" { // a busy machine must not reach this limit first
-				setTime(t, &commitLimit, 200*time.Millisecond)
-			}
+			setTime(t, &commitLimit, 200*time.Millisecond)
+			setLimit(t, &maxQueuedBlocks, maxQueuedBlocks)
 			tc.fail(s, d)
 			begun := time.Now()
-			n.blocks(1)
+			n.blocks(2)
 			require.Less(t, time.Since(begun), 2*time.Second)
 			<-s.guard.failed
 			begun = time.Now()
 			n.blocks(5)
-			require.Less(t, time.Since(begun), 2*time.Second, "the limit applies once")
-			require.EqualValues(t, 9, n.app.LastBlockHeight())
+			require.Less(t, time.Since(begun), 2*time.Second, "nothing waits any more")
+			require.EqualValues(t, 10, n.app.LastBlockHeight())
 			require.NotEmpty(t, s.Note())
 			begun = time.Now()
 			require.NoError(t, s.Stop())
@@ -188,47 +183,183 @@ func TestAFailingCopyIsGivenUp(t *testing.T) {
 	}
 }
 
-// The write of block N can finish after the node has stopped waiting for it.
-func TestALateJournalWrite(t *testing.T) {
-	for _, more := range []int{0, 1} {
-		t.Run(fmt.Sprintf("%d blocks later", more), func(t *testing.T) {
+// hold makes the journal's writes wait until release is called. It returns the
+// heights that were written, to be read after the shadow has stopped.
+func hold(t *testing.T, s *Shadow) (release func(), written *[]int64) {
+	setTime(t, &commitLimit, 10*time.Millisecond)
+	held := make(chan struct{})
+	release = sync.OnceFunc(func() { close(held) })
+	t.Cleanup(release)
+	written = new([]int64)
+	s.sink.append = func(e journal.Entry) error {
+		<-held
+		*written = append(*written, e.Height())
+		return s.journal.Append(e)
+	}
+	return release, written
+}
+
+func (n *node) startFollowing() (*Shadow, *errorLog) {
+	s, l := n.startLogged()
+	l.showOnFailure(n.t)
+	n.blocks(1)
+	require.Eventually(n.t, func() bool { return s.Height() == n.height }, time.Minute, time.Millisecond)
+	return s, l
+}
+
+// Blocks that the journal does not take in time wait in memory, and the copy gets
+// them in order, also if the node stops meanwhile.
+func TestLateBlocksWaitInOrder(t *testing.T) {
+	for _, stop := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stop=%t", stop), func(t *testing.T) {
 			n := newNode(t)
 			n.blocks(2)
-			s, _ := n.startLogged()
-			n.blocks(1)
-			require.Eventually(t, func() bool { return s.Height() == n.height }, time.Minute, time.Millisecond)
-			s.sink.append = func(e journal.Entry) error {
-				time.Sleep(200 * time.Millisecond)
-				return s.journal.Append(e)
-			}
-			setTime(t, &commitLimit, 50*time.Millisecond)
-			late := n.height + 1
-			n.blocks(1)
-			require.ErrorContains(t, s.guard.Err(), "took more than")
-			n.blocks(more)
-			require.NoError(t, s.Stop())
-			_, tip, ok := s.journal.Range()
-			require.True(t, ok)
-			require.Equal(t, late, tip, "the write did finish")
+			s, l := n.startFollowing()
+			release, written := hold(t, s)
+			first := n.height + 1
+			n.blocks(3)
+			require.NoError(t, s.guard.Err())
+			blocks, height := s.sink.behind()
+			require.Equal(t, 3, blocks)
+			require.Equal(t, n.height, height)
+			require.Contains(t, s.Note(), "3 blocks still wait")
+			status := s.status()
+			require.False(t, status.Ready)
+			require.Equal(t, n.height, status.NodeHeight)
+			require.Contains(t, status.Missing, "wait in memory")
 
-			setTime(t, &commitLimit, time.Minute) // only the write above is meant to be late
-			n.restart()
-			s, l := n.startLogged()
-			l.showOnFailure(t)
-			n.blocks(1)
-			n.stopCaughtUp(s) // compares every record with IAVL
-			if more == 0 {
-				require.Empty(t, l.errors, "the copy was complete")
+			if stop {
+				time.AfterFunc(200*time.Millisecond, release)
+				require.NoError(t, s.Stop())
 			} else {
-				require.Len(t, l.errors, 1)
-				require.Contains(t, l.errors[0], "rebuilding the flat copy")
+				release()
+				require.Eventually(t, func() bool { return s.Note() == "" }, time.Minute, time.Millisecond)
+				n.stopCaughtUp(s) // compares every record with IAVL
 			}
+			require.Equal(t, []int64{first, first + 1, first + 2}, *written)
+
+			setTime(t, &commitLimit, time.Minute)
+			n.restart()
+			s, l2 := n.startLogged()
+			n.blocks(1)
+			n.stopCaughtUp(s)
+			require.Empty(t, append(l.errors, l2.errors...), "the copy was complete")
 		})
 	}
 }
 
-// One late write is enough to give up a copy that is being rebuilt. The error
-// must say so, because the copy then stays behind until the node restarts.
+// If the node stops without its queued blocks, the next start sees that the
+// journal lacks them and imports again.
+func TestQueuedBlocksAreLost(t *testing.T) {
+	importsAgain := func(t *testing.T, n *node) {
+		setTime(t, &commitLimit, time.Minute)
+		s, l := n.startLogged()
+		n.blocks(1)
+		n.stopCaughtUp(s)
+		require.Greater(t, n.importHeight(s), int64(3))
+		require.Len(t, l.errors, 1)
+		require.Contains(t, l.errors[0], "rebuilding the flat copy")
+	}
+	t.Run("the disk is too slow for the stop", func(t *testing.T) {
+		n := newNode(t)
+		n.blocks(2)
+		s, l := n.startFollowing()
+		release, written := hold(t, s)
+		first := n.height + 1
+		n.blocks(2)
+		setTime(t, &stopLimit, 2*time.Second)
+		time.AfterFunc(3*time.Second, release) // late, after the stop has given up on the queue
+		require.NoError(t, s.Stop())
+		require.Equal(t, []int64{first}, *written)
+		require.Len(t, l.errors, 1)
+		require.Contains(t, l.errors[0], "the next start imports the state again")
+		n.restart()
+		importsAgain(t, n)
+	})
+	t.Run("kill", func(t *testing.T) {
+		n := newNode(t)
+		n.blocks(2)
+		s, _ := n.startFollowing()
+		release, _ := hold(t, s)
+		n.blocks(2)
+		killed := n.in(t.TempDir()) // the files as a kill leaves them
+		require.NoError(t, os.CopyFS(killed.dir, os.DirFS(n.dir)))
+		release()
+		require.NoError(t, s.Stop())
+		require.NoError(t, n.db.Close())
+		killed.openDB()
+		killed.app = app.NewNibiruApp(log.NewNopLogger(), killed.db, nil, true, sims.EmptyAppOptions{})
+		require.Equal(t, killed.height, killed.app.LastBlockHeight())
+		importsAgain(t, killed)
+	})
+}
+
+// A journal that is always slow costs the node recentLimit in a hundred blocks.
+func TestCommitsStopWaitingForASlowJournal(t *testing.T) {
+	n := newNode(t)
+	n.blocks(2)
+	s, _ := n.startFollowing()
+	release, _ := hold(t, s)
+	setTime(t, &commitLimit, time.Hour)
+	for i := range s.sink.waits {
+		s.sink.waits[i] = recentLimit / 100
+	}
+	s.sink.recent = recentLimit
+	n.blocks(1) // hangs if it waits
+	blocks, _ := s.sink.behind()
+	require.Equal(t, 1, blocks)
+	require.Less(t, s.sink.recent, recentLimit, "later commits wait again")
+	release()
+	n.stopCaughtUp(s)
+}
+
+// The queue has a bound in blocks and in bytes, and shares no memory with the node.
+func TestQueueBounds(t *testing.T) {
+	setTime(t, &commitLimit, time.Millisecond)
+	entry := func(height int64) journal.Entry {
+		return journal.Entry{
+			Header: tmproto.Header{Height: height, AppHash: []byte("parent")}, BlockHash: []byte("hash"), Root: []byte("root"),
+			Stores: []journal.StoreWrites{{Store: "bank", Writes: []journal.Write{
+				{Key: []byte("key"), New: flat.Value{Present: true, Bytes: make([]byte, 1000)}},
+				{Key: []byte("removed")},
+			}}},
+		}
+	}
+	for name, set := range map[string]func(*testing.T){
+		"blocks": func(t *testing.T) { setLimit(t, &maxQueuedBlocks, 3) },
+		"bytes":  func(t *testing.T) { setLimit(t, &maxQueuedBytes, 4000) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			set(t)
+			held, got := make(chan struct{}), make(chan journal.Entry, 3)
+			s := &sink{guard: newGuard(), append: func(e journal.Entry) error { <-held; got <- e; return nil }}
+			for height := range int64(3) {
+				e := entry(height + 1)
+				require.NoError(t, s.Append(e))
+				for _, b := range [][]byte{e.Header.AppHash, e.BlockHash, e.Root, e.Stores[0].Writes[0].Key, e.Stores[0].Writes[0].New.Bytes} {
+					b[0] = 'X' // the node goes on
+				}
+				e.Stores[0].Writes[1] = journal.Write{}
+			}
+			require.NoError(t, s.Err())
+			close(held)
+			for height := range int64(3) {
+				require.Equal(t, entry(height+1), <-got)
+			}
+			require.True(t, s.idle(time.Minute))
+
+			held = make(chan struct{})
+			defer close(held)
+			for height := range int64(3) {
+				require.NoError(t, s.Append(entry(height+4)))
+			}
+			require.ErrorContains(t, s.Append(entry(7)), "the journal is too slow: 3 blocks")
+			require.Error(t, s.Err())
+		})
+	}
+}
+
+// A late write does not cost a copy that is being rebuilt.
 func TestALateWriteDuringTheRebuild(t *testing.T) {
 	n := newNode(t)
 	n.blocks(2)
@@ -238,22 +369,11 @@ func TestALateWriteDuringTheRebuild(t *testing.T) {
 	n.restart()
 	n.blocks(1) // without the shadow, so the next start rebuilds the copy
 	n.restart()
-	s, l := n.startLogged()
-	l.showOnFailure(t)
-	setTime(t, &commitLimit, 50*time.Millisecond)
-	s.sink.append = func(e journal.Entry) error {
-		time.Sleep(200 * time.Millisecond)
-		return s.journal.Append(e)
-	}
-	n.blocks(1)
-	require.ErrorContains(t, s.guard.Err(), "took more than")
-	require.NotEmpty(t, s.Note())
-	require.NoError(t, s.Stop())
-
-	setTime(t, &commitLimit, time.Minute)
-	n.restart()
-	s = n.start()
-	n.blocks(1)
+	s, _ = n.startLogged()
+	release, _ := hold(t, s)
+	n.blocks(2)
+	require.NoError(t, s.guard.Err())
+	release()
 	n.stopCaughtUp(s)
 }
 
