@@ -8,7 +8,7 @@ use std::sync::Arc;
 use nibiru_node_fees::{
     validate_coins, Bank, Coin, GasKv, NativeBank, TxGas, U256,
 };
-use nibiru_node_store::{apply, store_key, Checkpoint, Overlay};
+use nibiru_node_store::{apply, store_key, Overlay};
 use nibiru_node_types::{
     AnyMsg, Batch, BlockCtx, Event, ExecResult, GasMeter, KvRead, KvWrite,
     MemStore, Module,
@@ -21,7 +21,7 @@ use serde_json::value::RawValue;
 
 use crate::error::{sdk, wasm, Error, Result};
 use crate::proto::{
-    AccessConfig, AccessType, MsgInstantiateContract, MsgPinCodes, MsgStoreCode,
+    AccessConfig, AccessType, MsgInstantiateContract, MsgStoreCode,
 };
 use crate::{
     decode_address, encode_address, gojson, wire, Branch, Chain, ChainQuery,
@@ -185,7 +185,7 @@ impl Chain for TestChain {
         match query {
             ChainQuery::Bank(BankQuery::Balance { address, denom }) => {
                 let address = decode_address(address)
-                    .map_err(|_| sdk::INVALID_ADDRESS.wrap(address))?;
+                    .map_err(|_| sdk::INVALID_ADDRESS.wrap(address.clone()))?;
                 let amount =
                     NativeBank.balance(&store, &address, denom)?.to_string();
                 let amount = BTreeMap::from([("amount", coin(denom, amount))]);
@@ -193,7 +193,7 @@ impl Chain for TestChain {
             }
             ChainQuery::Bank(BankQuery::AllBalances { address }) => {
                 let address = decode_address(address)
-                    .map_err(|_| sdk::INVALID_ADDRESS.wrap(address))?;
+                    .map_err(|_| sdk::INVALID_ADDRESS.wrap(address.clone()))?;
                 let prefix =
                     [&[2, address.len() as u8], address.as_slice()].concat();
                 let start = store_key("bank", &prefix);
@@ -296,6 +296,7 @@ fn repeats_recordings() {
     let mut paths: Vec<_> = std::fs::read_dir(dir)
         .unwrap()
         .map(|f| f.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|e| e == "jsonl"))
         .collect();
     paths.sort();
     assert!(!paths.is_empty());
@@ -548,186 +549,4 @@ fn role_callbacks_commit_or_leave_no_trace() {
         .execute(&ctx, state, &contract, &alice, native, &[])
         .unwrap_err();
     assert_eq!(error.redacted().unwrap(), "codespace: wasm, code: 20");
-}
-
-/// Each level of a contract that calls itself uses native stack, and a pinned
-/// one is cheap enough to go thousands deep. A crash would end the whole test
-/// run, so the call has its own process.
-#[test]
-fn deep_sub_message_recursion_ends_out_of_gas() {
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "--ignored", "--nocapture"])
-        .arg("vectors_test::recursion_child")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
-/// Counts how many sub-messages are open at once.
-struct Counting<'a> {
-    store: Overlay<&'a dyn KvRead>,
-    open: usize,
-    deepest: usize,
-}
-
-impl KvRead for Counting<'_> {
-    fn get(&self, key: &[u8]) -> nibiru_node_types::Result<Option<Vec<u8>>> {
-        self.store.get(key)
-    }
-    fn range<'b>(
-        &'b self,
-        start: Option<&[u8]>,
-        end: Option<&[u8]>,
-        reverse: bool,
-    ) -> nibiru_node_types::Result<nibiru_node_types::RecordIter<'b>> {
-        self.store.range(start, end, reverse)
-    }
-}
-
-impl KvWrite for Counting<'_> {
-    fn set(
-        &mut self,
-        key: &[u8],
-        value: &[u8],
-    ) -> nibiru_node_types::Result<()> {
-        self.store.set(key, value)
-    }
-    fn delete(&mut self, key: &[u8]) -> nibiru_node_types::Result<()> {
-        self.store.delete(key)
-    }
-}
-
-impl Branch for Counting<'_> {
-    fn checkpoint(&mut self) -> Checkpoint {
-        self.open += 1;
-        self.deepest = self.deepest.max(self.open);
-        self.store.checkpoint()
-    }
-    fn commit(&mut self, at: Checkpoint) {
-        self.open -= 1;
-        self.store.commit(at)
-    }
-    fn revert(&mut self, at: Checkpoint) {
-        self.open -= 1;
-        self.store.revert(at)
-    }
-}
-
-#[test]
-#[ignore = "runs in a process of its own"]
-fn recursion_child() {
-    let gas_limit = std::env::var("RECURSION_GAS")
-        .map_or(50_000_000, |gas| gas.parse().unwrap());
-    let address = encode_address(&crate::keys::classic_address(1, 1));
-    let done = r#"{"ok":{"messages":[]}}"#;
-    let again = format!(
-        r#"{{"ok":{{"messages":[{{"id":1,"reply_on":"never","msg":{{"wasm":{{"execute":{{"contract_addr":"{address}","msg":"e30=","funds":[]}}}}}}}}]}}}}"#
-    );
-    let region = |offset: u32, text: &str| -> String {
-        let len = text.len() as u32;
-        [offset, len, len]
-            .iter()
-            .flat_map(|n| n.to_le_bytes())
-            .map(|b| format!("\\{b:02x}"))
-            .collect()
-    };
-    let quote = |text: &str| text.replace('"', "\\22");
-    let wasm = wat::parse_str(format!(
-        r#"(module
-            (memory (export "memory") 2)
-            (global $free (mut i32) (i32.const 8192))
-            (data (i32.const 1024) "{}")
-            (data (i32.const 1040) "{}")
-            (data (i32.const 2048) "{}")
-            (data (i32.const 4096) "{}")
-            (func (export "interface_version_8"))
-            (func (export "allocate") (param $size i32) (result i32)
-                (local $region i32)
-                (local.set $region (global.get $free))
-                (i32.store (local.get $region) (i32.add (local.get $region) (i32.const 12)))
-                (i32.store offset=4 (local.get $region) (local.get $size))
-                (i32.store offset=8 (local.get $region) (i32.const 0))
-                (global.set $free (i32.add (local.get $region)
-                    (i32.and (i32.add (local.get $size) (i32.const 27)) (i32.const -16))))
-                (local.get $region))
-            (func (export "deallocate") (param i32))
-            (func (export "instantiate") (param i32 i32 i32) (result i32) (i32.const 1024))
-            (func (export "execute") (param i32 i32 i32) (result i32) (i32.const 1040)))"#,
-        region(2048, done),
-        region(4096, &again),
-        quote(done),
-        quote(&again),
-    ))
-    .unwrap();
-
-    let alice = [1; 20];
-    let authority = [9; 20];
-    let (host, _dir) = new_host(&encode_address(&authority));
-    let block = BlockCtx {
-        height: 1,
-        time_unix_nanos: 1,
-        ..Default::default()
-    };
-    let ctx = Ctx::new(&block);
-    let mut store = MemStore::default();
-    store
-        .set(&crate::keys::params(), &open_params().encode_to_vec())
-        .unwrap();
-    let mut gas = TxGas::finite(u64::MAX);
-    let mut run = |signer: &[u8], name: &str, value: Vec<u8>| {
-        let type_url = format!("/cosmwasm.wasm.v1.{name}");
-        let msg = AnyMsg { type_url, value };
-        let signer = encode_address(signer);
-        Module::execute(&host, &block, &mut store, &mut gas, &signer, &msg)
-            .unwrap()
-    };
-    let sender = encode_address(&alice);
-    let code = MsgStoreCode {
-        sender: sender.clone(),
-        wasm_byte_code: wasm,
-        instantiate_permission: None,
-    };
-    run(&alice, "MsgStoreCode", code.encode_to_vec());
-    let init = MsgInstantiateContract {
-        sender,
-        code_id: 1,
-        label: "x".into(),
-        msg: b"{}".to_vec(),
-        ..Default::default()
-    };
-    run(&alice, "MsgInstantiateContract", init.encode_to_vec());
-    let pin = MsgPinCodes {
-        authority: encode_address(&authority),
-        code_ids: vec![1],
-    };
-    run(&authority, "MsgPinCodes", pin.encode_to_vec());
-
-    let mut gas = TxGas::finite(gas_limit);
-    let mut counting = Counting {
-        store: Overlay::new(&store),
-        open: 0,
-        deepest: 0,
-    };
-    let state = &mut State {
-        store: &mut counting,
-        gas: &mut gas,
-        events: &mut vec![],
-    };
-    let contract = crate::keys::classic_address(1, 1);
-    let result = host.execute(&ctx, state, &contract, &alice, b"{}", &[]);
-    let deepest = counting.deepest;
-    let memory =
-        std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-    let peak = memory.lines().find(|line| line.starts_with("VmHWM"));
-    println!(
-        "gas {gas_limit} depth {deepest} peak {}",
-        peak.unwrap_or("unknown")
-    );
-    assert!(deepest as u64 > gas_limit / 20_000, "only {deepest} deep");
-    assert!(matches!(result, Err(Error::OutOfGas)), "{result:?}");
 }

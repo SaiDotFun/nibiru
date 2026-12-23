@@ -1,6 +1,6 @@
 //! The module's messages: x/wasm/keeper/msg_server.go and types/tx.go.
 
-use nibiru_node_fees::{validate_coins, Coin, TxGas, U256};
+use nibiru_node_fees::{validate_coins, validate_denom, Coin, TxGas, U256};
 use nibiru_node_store::{apply, Overlay};
 use nibiru_node_types::{
     self as types, AnyMsg, BlockCtx, ExecResult, GasMeter, KvRead, KvWrite,
@@ -21,7 +21,7 @@ const MAX_LABEL: usize = 128;
 const MAX_SALT: usize = 64;
 const MAX_CODE_IDS: usize = 50;
 
-fn parse_address(text: &str, field: &str) -> Result<Vec<u8>> {
+fn parse_address(text: &str, field: &'static str) -> Result<Vec<u8>> {
     address::decode(text).map_err(|e| Error::undefined(e).wrap(field))
 }
 
@@ -52,6 +52,14 @@ fn parse_funds(
             denom: coin.denom.clone(),
             amount,
         });
+    }
+    // Go words the check of a list's first coin differently.
+    if let Some(first) = coins.first().filter(|coin| coin.amount.is_zero()) {
+        if validate_denom(&first.denom).is_ok() {
+            return Err(invalid(&format!(
+                "coin {first} amount is not positive"
+            )));
+        }
     }
     validate_coins(&coins).map_err(|e| invalid(&e))?;
     Ok(coins)
@@ -193,7 +201,7 @@ impl WasmHost {
             })
         }
         // The sender must sign. `field` names the address in errors.
-        let sign = |text: &str, field: &str| -> Result<Vec<u8>> {
+        let sign = |text: &str, field: &'static str| -> Result<Vec<u8>> {
             let sender = parse_address(text, field)?;
             if sender != signer {
                 return Err(
