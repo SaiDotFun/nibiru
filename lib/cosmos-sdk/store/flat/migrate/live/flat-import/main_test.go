@@ -92,9 +92,13 @@ func TestImportedDatabaseContinuesTheChain(t *testing.T) {
 			s, closeFlat := openFlat()
 			adopted := s.LastCommitID()
 			require.EqualValues(t, 3, adopted.Version)
-			requireOutput(first, adopted.Hash)
+			// The next header carries the source's hash, not the flat one.
+			require.Equal(t, iavlHash, adopted.Hash)
 			info, err := s.GetCommitInfo(3)
 			require.NoError(t, err)
+			flatHash := info.CommitID().Hash
+			require.NotEqual(t, iavlHash, flatHash)
+			requireOutput(first, flatHash)
 			require.Equal(t, blockTime(3), info.Timestamp)
 			require.Len(t, info.StoreInfos, 2)
 			require.Equal(t, []byte{3}, s.GetKVStore(bank).Get([]byte("k")))
@@ -107,7 +111,7 @@ func TestImportedDatabaseContinuesTheChain(t *testing.T) {
 			closeFlat()
 
 			// A rerun reports the same commit and leaves the later one alone.
-			requireOutput(command(), adopted.Hash)
+			requireOutput(command(), flatHash)
 			s, closeFlat = openFlat()
 			defer closeFlat()
 			require.Equal(t, next, s.LastCommitID())

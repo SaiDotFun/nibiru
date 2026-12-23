@@ -11,9 +11,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
+	cmtversion "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/version"
 	sm "github.com/NibiruChain/nibiru/v2/bft/state"
 	"github.com/NibiruChain/nibiru/v2/bft/store"
 	"github.com/NibiruChain/nibiru/v2/bft/types"
+	"github.com/NibiruChain/nibiru/v2/bft/version"
 )
 
 // saveState writes a consensus state whose last block is height.
@@ -35,6 +37,7 @@ func saveBlock(t *testing.T, db dbm.DB, height int64, appHash []byte) {
 	hash := bytes.Repeat([]byte{1}, 32)
 	block := &types.Block{
 		Header: types.Header{
+			Version: cmtversion.Consensus{Block: version.BlockProtocol},
 			ChainID: "test", Height: height, Time: time.Unix(1_700_000_000, 0).UTC(), AppHash: appHash,
 			LastCommitHash: hash, DataHash: hash, ValidatorsHash: hash, NextValidatorsHash: hash,
 			ConsensusHash: hash, LastResultsHash: hash, EvidenceHash: hash, ProposerAddress: hash[:20],
