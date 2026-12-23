@@ -8,7 +8,7 @@ blocks with all four signatures. Then one node gets SIGKILL and must catch up.
 A failed check is recorded and the run goes on; the exit code is nonzero if any
 failed.
 
-Node i listens on 127.0.0.(i+1) with the default ports, which needs Linux.
+Node i listens on 127.0.0.(11+i), which needs Linux.
 
   contrib/flat-shadow/localnet4.py --nibid BIN --flat-import BIN --home NEW_DIR
 """
@@ -24,8 +24,8 @@ import subprocess
 import sys
 import time
 
-from localnet import (OTHER, Evm, REPO, Failed, Localnet, attempt, check, equal, finish,
-                      missing, run)
+from localnet import (OTHER, P2P_PORT, REPO, Evm, Failed, Localnet, attempt, check, edit,
+                      equal, finish, missing, run)
 
 COUNT = 4
 CHAIN_ID = "nibiru-localnet-0"
@@ -37,7 +37,7 @@ def create(nibid, out):
     """Write four homes with one genesis. `nibid testnet` panics on app.toml."""
     nets = []
     for i in range(COUNT):
-        net = Localnet(nibid, f"{out}/node{i}", f"127.0.0.{i + 1}", f"node{i}")
+        net = Localnet(nibid, f"{out}/node{i}", f"127.0.0.{11 + i}", f"node{i}")
         os.makedirs(net.home)
         net.flags = ["--json-rpc.enable", "--json-rpc.enable-indexer", "--grpc.enable"]
         cli = ["--home", net.home]
@@ -66,7 +66,7 @@ def create(nibid, out):
     run(nibid, "genesis", "validate-genesis", *home)
     for config in others:
         shutil.copy(f"{first}/genesis.json", config)
-    peers = [run(nibid, "tendermint", "show-node-id", "--home", net.home) + f"@{net.host}:26656"
+    peers = [run(nibid, "tendermint", "show-node-id", "--home", net.home) + f"@{net.host}:{P2P_PORT}"
              for net in nets]
     for i, net in enumerate(nets):
         edit(f"{net.home}/config/config.toml", net.host, {
@@ -82,22 +82,6 @@ def create(nibid, out):
 def address(net, *args):
     return run(net.nibid, "keys", "show", net.signer, *args, "-a", "--keyring-backend", "test",
                "--home", net.home)
-
-
-def edit(path, host, settings):
-    """Move every listener to host and change settings, which must exist."""
-    with open(path) as f:
-        text = f.read()
-    text, moved = re.subn(r'^((?:[\w-]*addr|[\w-]*address) = "(?:tcp://)?)[^":/]*(:\d+")',
-                          rf"\g<1>{host}\g<2>", text, flags=re.M)
-    if not moved:
-        sys.exit(f"FAIL no listener in {path}")
-    for key, value in settings.items():
-        text, n = re.subn(rf"^{key} = .*$", f"{key} = {value}", text, flags=re.M)
-        if n != 1:
-            sys.exit(f"FAIL {n} lines set {key} in {path}")
-    with open(path, "w") as f:
-        f.write(text)
 
 
 def halt_all(nets, H):

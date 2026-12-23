@@ -65,9 +65,10 @@ contrib/flat-shadow/localnet4.py --nibid /tmp/bin/nibid \
   the app lost. A process kill keeps the page cache, so this does not test fsync.
 - `localnet4.py` halts four validators at the same H and imports each home
   separately. All four must return the same app hash from H+1 on. It then kills
-  one validator, which must catch up and sign again. It needs Linux, because
-  node i listens on `127.0.0.(i+1)`.
+  one validator, which must catch up and sign again.
 
 Header H+1 still carries the IAVL hash of H. Header H+2 is the first with a
-flat hash. Both scripts need `cast`, free default ports and a new `--home`. A
-failed check does not end the run, but the exit code is then 1.
+flat hash. Both scripts need `cast` and a new `--home`. They also need Linux,
+because the nodes listen on `127.0.0.10` to `127.0.0.14`, with peers on port 27656.
+That keeps them apart from a localnet on the default addresses. A failed check
+does not end the run, but the exit code is then 1.

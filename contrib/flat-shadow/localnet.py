@@ -6,7 +6,7 @@ imports H, and crashes copies of that home at each step of block H+1. Then it
 starts the home with --flat-store and, between transactions, kills the node with
 SIGKILL and restarts it. A failed check
 is recorded and the run goes on; the exit code is nonzero if any failed. Needs
-`cast` and the default localnet ports.
+`cast` and Linux, because the node listens on 127.0.0.10.
 
   contrib/flat-shadow/localnet.py --nibid BIN --flat-import BIN --home NEW_DIR
 """
@@ -25,7 +25,9 @@ import time
 import urllib.request
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-PORTS = (26656, 26657, 6060, 1317, 9090, 8545, 8546)
+HOST = "127.0.0.10"
+P2P_PORT = 27656
+PORTS = (P2P_PORT, 26657, 6060, 1317, 9090, 8545, 8546)
 WNIBI = "0x0CaCF669f8446BeCA826913a3c6B96aCD4b02a97"
 # Receives the bank sends. Not the account that `cast` spends from.
 OTHER = "nibi1cr6tg4cjvux00pj6zjqkh6d0jzg7mksaywxyl3"
@@ -72,8 +74,9 @@ def finish():
     sys.exit(bool(FAILED))
 
 
-def run(*args, timeout=60):
-    p = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+def run(*args, timeout=60, env=None):
+    p = subprocess.run(args, capture_output=True, text=True, timeout=timeout,
+                       env={**os.environ, **(env or {})})
     if p.returncode:
         lines = (p.stderr or p.stdout).strip().splitlines()
         errors = [line for line in lines if "error" in line.lower()] or lines[-5:]
@@ -81,10 +84,44 @@ def run(*args, timeout=60):
     return p.stdout.strip()
 
 
+def free(host, port, limit=120):
+    """Wait until host:port can be used, or fail with the process that holds it."""
+    end = time.time() + limit
+    while True:
+        with socket.socket() as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                return s.bind((host, port))
+            except OSError:
+                pass
+        if time.time() > end:
+            holder = run("ss", "-Hltnp", f"sport = :{port}")
+            raise Failed(f"{host}:{port} is still in use after {limit} s: {holder}")
+        time.sleep(1)
+
+
+def edit(path, host, settings):
+    """Move every listener to host and change settings, which must exist."""
+    with open(path) as f:
+        text = f.read()
+    text, moved = re.subn(r'^((?:[\w-]*addr|[\w-]*address) = "(?:tcp://)?)[^":/]*(:\d+")',
+                          rf"\g<1>{host}\g<2>", text, flags=re.M)
+    if not moved:
+        sys.exit(f"FAIL no listener in {path}")
+    for key, value in settings.items():
+        text, n = re.subn(rf"^{key} = .*$", f"{key} = {value}", text, flags=re.M)
+        if n != 1:
+            sys.exit(f"FAIL {n} lines set {key} in {path}")
+    # Other localnets listen for peers on 0.0.0.0:26656, which takes every address.
+    text = text.replace(f"{host}:26656", f"{host}:{P2P_PORT}")
+    with open(path, "w") as f:
+        f.write(text)
+
+
 class Localnet:
     """One node. signer is the key that sends its transactions."""
 
-    def __init__(self, nibid, home, host="127.0.0.1", signer="validator"):
+    def __init__(self, nibid, home, host=HOST, signer="validator"):
         self.nibid, self.home, self.host, self.signer = nibid, home, host, signer
         self.node, self.flags = None, []
         self.client = ["--home", home, "--node", f"tcp://{host}:26657"]
@@ -92,12 +129,7 @@ class Localnet:
 
     def start(self, *args, env=None):
         for port in PORTS:
-            with socket.socket() as s:
-                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                try:
-                    s.bind((self.host, port))
-                except OSError:
-                    sys.exit(f"{self.host}:{port} is in use")
+            free(self.host, port)
         self.log_start = os.path.getsize(self.log) if os.path.exists(self.log) else 0
         with open(self.log, "a") as log:
             self.node = subprocess.Popen(args, env={**os.environ, **(env or {})},
@@ -370,6 +402,17 @@ def main():
     finish()
 
 
+def setup(net, localnet_sh):
+    """Let localnet.sh write the home, but not start the node on 127.0.0.1."""
+    binary = f"{net.home}.setup"
+    with open(binary, "w") as f:
+        f.write(f'#!/bin/sh\n[ "$1" = start ] && exit 0\nexec "{net.nibid}" "$@"\n')
+    os.chmod(binary, 0o755)
+    run("bash", localnet_sh, env={"NIBIRU_LOCALNET_HOME": net.home, "BINARY": binary})
+    edit(f"{net.home}/config/config.toml", net.host, {})
+    edit(f"{net.home}/config/app.toml", net.host, {})
+
+
 def crash_sweep(net, H, iavl_hash, read, before, crashes):
     """Crash copies of the imported home at each fail point from block H+1 on.
 
@@ -413,7 +456,7 @@ def milestone(net, flat_import, kills, crashes):
     with open(localnet_sh) as f:
         mnemonic = re.search(r'^MNEMONIC="(.*)"', f.read(), re.M)[1]
     key = run("cast", "wallet", "private-key", mnemonic, "m/44'/118'/0'/0/0")
-    eth = ["--rpc-url", "http://127.0.0.1:8545"]
+    eth = ["--rpc-url", f"http://{net.host}:8545"]
 
     def deposit():
         out = json.loads(run("cast", "send", WNIBI, "deposit()", "--value", "1ether",
@@ -427,8 +470,8 @@ def milestone(net, flat_import, kills, crashes):
         return int(out.split()[0])
 
     print("== IAVL")
-    net.start("bash", localnet_sh, "--log-level", "error",
-              env={"NIBIRU_LOCALNET_HOME": net.home, "BINARY": net.nibid})
+    setup(net, localnet_sh)
+    net.start_node()
     net.wait(2)
     eth_addr = run("cast", "wallet", "address", "--private-key", key)
     addr = run(net.nibid, "keys", "show", "validator", "-a", "--home", net.home)
