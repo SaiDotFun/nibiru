@@ -1,5 +1,24 @@
 use crate::abci::*;
+use bytes::Bytes;
 use nibiru_node_types::Result;
+
+/// Keeps the leading transactions that fit in `max_tx_bytes`. With vote
+/// extensions on, consensus offers the whole mempool, so a proposal must cut it.
+pub fn fit_txs(mut txs: Vec<Bytes>, max_tx_bytes: i64) -> Vec<Bytes> {
+    let mut left = u64::try_from(max_tx_bytes).unwrap_or(0);
+    let fit = txs
+        .iter()
+        .take_while(|tx| {
+            // Consensus counts each transaction as a protobuf list entry.
+            let size = 1 + prost::length_delimiter_len(tx.len()) + tx.len();
+            let rest = left.checked_sub(size as u64);
+            left = rest.unwrap_or(0);
+            rest.is_some()
+        })
+        .count();
+    txs.truncate(fit);
+    txs
+}
 
 /// The state machine that consensus drives.
 ///
@@ -26,19 +45,7 @@ pub trait Application: Send + Sync + 'static {
 
     /// Keeps the mempool's order and drops what does not fit in the block.
     fn prepare_proposal(&self, request: RequestPrepareProposal) -> Result<ResponsePrepareProposal> {
-        let mut left = u64::try_from(request.max_tx_bytes).unwrap_or(0);
-        let mut txs = request.txs;
-        let fit = txs
-            .iter()
-            .take_while(|tx| {
-                // Consensus counts each transaction as a protobuf list entry.
-                let size = 1 + prost::length_delimiter_len(tx.len()) + tx.len();
-                let rest = left.checked_sub(size as u64);
-                left = rest.unwrap_or(0);
-                rest.is_some()
-            })
-            .count();
-        txs.truncate(fit);
+        let txs = fit_txs(request.txs, request.max_tx_bytes);
         Ok(ResponsePrepareProposal { txs })
     }
 

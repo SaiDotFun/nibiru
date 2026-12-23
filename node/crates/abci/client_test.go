@@ -273,7 +273,8 @@ type chainNode struct {
 }
 
 // newChain writes the files for a chain of n validators, each with its own app.
-func newChain(t *testing.T, n int, commitTimeout time.Duration) []*chainNode {
+// Votes carry extensions from extensionHeight on, or never when it is 0.
+func newChain(t *testing.T, n int, commitTimeout time.Duration, extensionHeight int64) []*chainNode {
 	t.Helper()
 	freeAddr := func() string {
 		port, err := cmtnet.GetFreePort()
@@ -301,6 +302,7 @@ func newChain(t *testing.T, n int, commitTimeout time.Duration) []*chainNode {
 		nodes = append(nodes, c)
 	}
 	require.NoError(t, genesis.ValidateAndComplete())
+	genesis.ConsensusParams.ABCI.VoteExtensionsEnableHeight = extensionHeight
 	for i, c := range nodes {
 		require.NoError(t, genesis.SaveAs(c.config().GenesisFile()))
 		others := append(append([]string{}, peers[:i]...), peers[i+1:]...)
@@ -365,7 +367,7 @@ func (c *chainNode) height(t *testing.T) int64 {
 
 func (c *chainNode) waitFor(t *testing.T, height int64) {
 	t.Helper()
-	deadline := time.Now().Add(time.Minute)
+	deadline := time.Now().Add(2 * time.Minute)
 	for c.height(t) < height {
 		if time.Now().After(deadline) {
 			t.Fatalf("stuck at height %d, want %d", c.height(t), height)
@@ -392,7 +394,7 @@ func (c *chainNode) requireValue(t *testing.T, key, value string) {
 // block, then loses the app's state and checks that the node replays every
 // block into a new one.
 func TestConsensusNode(t *testing.T) {
-	n := newChain(t, 1, 10*time.Second)[0]
+	n := newChain(t, 1, 10*time.Second, 0)[0]
 	n.start(t)
 	// Block 1 waits for the commit timeout, so these all land in it.
 	big := strings.Repeat("x", 50_000)
@@ -436,10 +438,11 @@ func TestConsensusNode(t *testing.T) {
 }
 
 // TestFourValidators gives each validator its own app, replaces one app with an
-// empty one while the others go on, and compares the app hashes at each height.
+// empty one while the others go on, and compares the app hashes at each of 200
+// heights. Votes carry extensions, which each block's first transaction counts.
 func TestFourValidators(t *testing.T) {
 	ctx := context.Background()
-	nodes := newChain(t, 4, 5*time.Second)
+	nodes := newChain(t, 4, 5*time.Second, 1)
 	for _, n := range nodes {
 		n.start(t)
 	}
@@ -467,25 +470,35 @@ func TestFourValidators(t *testing.T) {
 	lost.start(t)
 	send(nodes, 50)
 
-	last := others[0].height(t) + 10
+	last := max(200, others[0].height(t)+10)
 	for _, n := range nodes {
 		n.waitFor(t, last)
 		n.requireValue(t, "key199", "value199")
 	}
 	var previous []byte
+	counts := map[string]int{}
 	for h := int64(1); h <= last; h++ {
 		want, err := nodes[0].rpc.BlockResults(ctx, &h)
 		require.NoError(t, err)
 		require.Len(t, want.AppHash, 8)
 		require.NotEqual(t, previous, want.AppHash)
 		previous = want.AppHash
+		if h > 1 {
+			block, err := nodes[0].rpc.Block(ctx, &h)
+			require.NoError(t, err)
+			count, ok := strings.CutPrefix(string(block.Block.Txs[0]), fmt.Sprintf("extensions=%d/", h-1))
+			require.True(t, ok, "height %d: %s", h, block.Block.Txs[0])
+			counts[count]++
+		}
 		for i, n := range nodes[1:] {
 			got, err := n.rpc.BlockResults(ctx, &h)
 			require.NoError(t, err)
 			require.Equal(t, want.AppHash, got.AppHash, "height %d, node %d", h, i+1)
 		}
 	}
-	t.Logf("equal app hashes on four nodes at heights 1 to %d", last)
+	t.Logf("equal app hashes on four nodes at heights 1 to %d; blocks by number of extensions: %v", last, counts)
+	require.Positive(t, counts["4"], "no block saw all four extensions")
+	require.Equal(t, int(last-1), counts["3"]+counts["4"], "a block needs three of four votes")
 }
 
 // BenchmarkBlocks measures the time to propose, check, run and commit a 5 MB
