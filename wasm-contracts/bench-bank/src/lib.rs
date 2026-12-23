@@ -1,15 +1,19 @@
 //! Minimal contract bank for the x/wasm bank benchmark.
 //!
-//! One instance acts as the bank: balances, a user send, a host send (what a
-//! Go keeper would call), and a balance query. A second instance stands in for
-//! a Sai perp: it accepts funded calls and makes the bank calls a trade makes,
-//! through x/bank or through a bank contract.
+//! It speaks the subset of x-bank's messages the benchmark uses, so the
+//! harness drives both the same way: host-only sudo moves and a balance
+//! query. A second instance stands in for a Sai perp: it accepts funded calls
+//! and makes the bank calls a trade makes. The host routes those to whichever
+//! bank is under test.
 
 use nibiru_std::cw::{
-    to_json_binary, BankMsg, Binary, Coin, CosmosMsg, Deps, DepsMut, Env, MessageInfo, QueryRequest, Response, StdError, StdResult,
-    Storage, Uint128, WasmMsg, WasmQuery,
+    to_json_binary, BankMsg, Binary, Coin, CosmosMsg, Deps, DepsMut, Env,
+    MessageInfo, Response, StdError, StdResult, Storage, Uint128, WasmMsg,
 };
 use nibiru_std::cw_schema::cw_serde;
+
+/// Account of the `fee_collector` module, as in x-bank.
+pub const FEE_COLLECTOR: &str = "nibi17xpfvakm2amg962yls6f84z3kell8c5l8u8ezw";
 
 /// Balance key: `b`, the bech32 address, a zero byte, then the denom. The value
 /// is the amount as 16 big-endian bytes. Hosts read it raw with this layout.
@@ -21,10 +25,6 @@ pub fn balance_key(address: &str, denom: &str) -> Vec<u8> {
     key.extend_from_slice(denom.as_bytes());
     key
 }
-
-/// Key holding the bank contract address when this instance is a perp
-/// stand-in that settles through a contract bank.
-const BANK_KEY: &[u8] = b"bank";
 
 fn balance(storage: &dyn Storage, address: &str, denom: &str) -> StdResult<u128> {
     match storage.get(&balance_key(address, denom)) {
@@ -46,6 +46,14 @@ fn set_balance(storage: &mut dyn Storage, address: &str, denom: &str, amount: u1
     }
 }
 
+fn add(storage: &mut dyn Storage, to: &str, coin: &Coin) -> StdResult<()> {
+    let total = balance(storage, to, &coin.denom)?
+        .checked_add(coin.amount.u128())
+        .ok_or_else(|| StdError::generic_err("balance overflow"))?;
+    set_balance(storage, to, &coin.denom, total);
+    Ok(())
+}
+
 fn move_coins(storage: &mut dyn Storage, from: &str, to: &str, amount: &[Coin]) -> StdResult<()> {
     for coin in amount {
         let value = coin.amount.u128();
@@ -54,25 +62,32 @@ fn move_coins(storage: &mut dyn Storage, from: &str, to: &str, amount: &[Coin]) 
             StdError::generic_err(format!("insufficient {}: {have} < {value}", coin.denom))
         })?;
         set_balance(storage, from, &coin.denom, left);
-        let got = balance(storage, to, &coin.denom)?;
-        let total = got
-            .checked_add(value)
-            .ok_or_else(|| StdError::generic_err("balance overflow"))?;
-        set_balance(storage, to, &coin.denom, total);
+        add(storage, to, coin)?;
     }
     Ok(())
 }
 
 #[cw_serde]
+#[derive(Default)]
 pub struct InstantiateMsg {
-    /// Set only on a perp stand-in that settles through a contract bank.
-    pub bank: Option<String>,
+    #[serde(default)]
+    pub genesis: Genesis,
+}
+
+#[cw_serde]
+#[derive(Default)]
+pub struct Genesis {
+    pub balances: Vec<Balance>,
+}
+
+#[cw_serde]
+pub struct Balance {
+    pub address: String,
+    pub coins: Vec<Coin>,
 }
 
 #[cw_serde]
 pub enum ExecuteMsg {
-    /// Bank: move coins from the sender.
-    Send { to_address: String, amount: Vec<Coin> },
     /// Funded-call target that does nothing.
     Noop {},
     /// Perp stand-in: read its own balance, pay out to a trader, and settle
@@ -85,89 +100,51 @@ pub enum ExecuteMsg {
     },
 }
 
+/// Host-only moves, named and shaped as in x-bank. The host has already
+/// validated every address.
 #[cw_serde]
 pub enum SudoMsg {
-    /// Bank: a host move, as fee deduction or attached funds would make.
-    Send {
-        from_address: String,
-        to_address: String,
-        amount: Vec<Coin>,
-    },
-    /// Bank: create coins.
-    Mint { to_address: String, amount: Vec<Coin> },
+    Send { from: String, to: String, amount: Vec<Coin> },
+    Transfer { from: String, to: String, amount: Vec<Coin> },
+    AttachFunds { from: String, contract: String, amount: Vec<Coin> },
+    PayFee { payer: String, amount: Vec<Coin> },
 }
 
 #[cw_serde]
 pub enum QueryMsg {
+    /// Returns a `Coin`.
     Balance { address: String, denom: String },
-}
-
-#[cw_serde]
-pub struct BalanceResponse {
-    pub amount: Coin,
 }
 
 #[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
 pub fn instantiate(deps: DepsMut, _: Env, _: MessageInfo, msg: InstantiateMsg) -> StdResult<Response> {
-    if let Some(bank) = msg.bank {
-        let bank = deps.api.addr_validate(&bank)?;
-        deps.storage.set(BANK_KEY, bank.as_bytes());
+    for Balance { address, coins } in msg.genesis.balances {
+        let address = deps.api.addr_validate(&address)?;
+        for coin in &coins {
+            add(deps.storage, address.as_str(), coin)?;
+        }
     }
     Ok(Response::new())
 }
 
 #[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
-pub fn execute(deps: DepsMut, env: Env, info: MessageInfo, msg: ExecuteMsg) -> StdResult<Response> {
+pub fn execute(deps: DepsMut, env: Env, _: MessageInfo, msg: ExecuteMsg) -> StdResult<Response> {
     match msg {
-        ExecuteMsg::Send { to_address, amount } => {
-            let to = deps.api.addr_validate(&to_address)?;
-            move_coins(deps.storage, info.sender.as_str(), to.as_str(), &amount)?;
-            Ok(Response::new())
-        }
         ExecuteMsg::Noop {} => Ok(Response::new()),
         ExecuteMsg::Trade { payout_to, payout, vault, settle } => {
-            let me = env.contract.address.to_string();
-            let bank = deps
-                .storage
-                .get(BANK_KEY)
-                .map(String::from_utf8)
-                .transpose()
-                .map_err(|_| StdError::generic_err("corrupt bank address"))?;
-            let have = match &bank {
-                None => deps.querier.query_balance(&me, &payout.denom)?.amount,
-                Some(bank) => {
-                    let query = QueryMsg::Balance { address: me, denom: payout.denom.clone() };
-                    let resp: BalanceResponse = deps.querier.query(&QueryRequest::Wasm(
-                        WasmQuery::Smart { contract_addr: bank.clone(), msg: to_json_binary(&query)? },
-                    ))?;
-                    resp.amount.amount
-                }
-            };
+            let have = deps.querier.query_balance(env.contract.address, &payout.denom)?.amount;
             if have < payout.amount + settle.amount {
                 return Err(StdError::generic_err("perp stand-in is underfunded"));
             }
-            let noop = to_json_binary(&ExecuteMsg::Noop {})?;
-            let msgs: Vec<CosmosMsg> = match bank {
-                None => vec![
-                    BankMsg::Send { to_address: payout_to, amount: vec![payout] }.into(),
-                    WasmMsg::Execute { contract_addr: vault, msg: noop, funds: vec![settle] }.into(),
-                ],
-                Some(bank) => {
-                    let send = |to_address: String, coin: Coin| -> StdResult<CosmosMsg> {
-                        Ok(WasmMsg::Execute {
-                            contract_addr: bank.clone(),
-                            msg: to_json_binary(&ExecuteMsg::Send { to_address, amount: vec![coin] })?,
-                            funds: vec![],
-                        }
-                        .into())
-                    };
-                    vec![
-                        send(payout_to, payout)?,
-                        send(vault.clone(), settle)?,
-                        WasmMsg::Execute { contract_addr: vault, msg: noop, funds: vec![] }.into(),
-                    ]
+            let msgs: Vec<CosmosMsg> = vec![
+                BankMsg::Send { to_address: payout_to, amount: vec![payout] }.into(),
+                WasmMsg::Execute {
+                    contract_addr: vault,
+                    msg: to_json_binary(&ExecuteMsg::Noop {})?,
+                    funds: vec![settle],
                 }
-            };
+                .into(),
+            ];
             Ok(Response::new().add_messages(msgs))
         }
     }
@@ -176,18 +153,13 @@ pub fn execute(deps: DepsMut, env: Env, info: MessageInfo, msg: ExecuteMsg) -> S
 #[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
 pub fn sudo(deps: DepsMut, _: Env, msg: SudoMsg) -> StdResult<Response> {
     match msg {
-        SudoMsg::Send { from_address, to_address, amount } => {
-            move_coins(deps.storage, &from_address, &to_address, &amount)?;
+        SudoMsg::Send { from, to, amount } | SudoMsg::Transfer { from, to, amount } => {
+            move_coins(deps.storage, &from, &to, &amount)?
         }
-        SudoMsg::Mint { to_address, amount } => {
-            for coin in amount {
-                let got = balance(deps.storage, &to_address, &coin.denom)?;
-                let total = got
-                    .checked_add(coin.amount.u128())
-                    .ok_or_else(|| StdError::generic_err("balance overflow"))?;
-                set_balance(deps.storage, &to_address, &coin.denom, total);
-            }
+        SudoMsg::AttachFunds { from, contract, amount } => {
+            move_coins(deps.storage, &from, &contract, &amount)?
         }
+        SudoMsg::PayFee { payer, amount } => move_coins(deps.storage, &payer, FEE_COLLECTOR, &amount)?,
     }
     Ok(Response::new())
 }
@@ -197,7 +169,7 @@ pub fn query(deps: Deps, _: Env, msg: QueryMsg) -> StdResult<Binary> {
     match msg {
         QueryMsg::Balance { address, denom } => {
             let amount = Uint128::new(balance(deps.storage, &address, &denom)?);
-            to_json_binary(&BalanceResponse { amount: Coin { denom, amount } })
+            to_json_binary(&Coin { denom, amount })
         }
     }
 }
