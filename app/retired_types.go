@@ -12,7 +12,7 @@ import (
 // proposals still decode. No message server handles them: a new transaction
 // carrying one fails.
 func RegisterRetiredTypes(
-	registry codectypes.InterfaceRegistry, amino *codec.LegacyAmino,
+	amino *codec.LegacyAmino, registry codectypes.InterfaceRegistry,
 ) {
 	crisistypes.RegisterInterfaces(registry)
 	crisistypes.RegisterLegacyAminoCodec(amino)

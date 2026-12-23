@@ -35,6 +35,6 @@ func MakeEncodingConfig() EncodingConfig {
 	std.RegisterInterfaces(encodingConfig.InterfaceRegistry)
 	ModuleBasics.RegisterLegacyAminoCodec(encodingConfig.Amino)
 	ModuleBasics.RegisterInterfaces(encodingConfig.InterfaceRegistry)
-	RegisterRetiredTypes(encodingConfig.InterfaceRegistry, encodingConfig.Amino)
+	RegisterRetiredTypes(encodingConfig.Amino, encodingConfig.InterfaceRegistry)
 	return encodingConfig
 }
