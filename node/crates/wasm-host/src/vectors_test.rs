@@ -336,16 +336,8 @@ fn repeats_recordings() {
 /// The errors whose text is not Go's yet. A contract can read such text through
 /// the EVM's Wasm precompile.
 fn known_text_difference(go: &str) -> Option<&'static str> {
-    [
-        ("code verification info", "source reference"),
-        ("json: ", "contract JSON"),
-        ("illegal base64", "contract JSON"),
-        ("invalid reply_on", "contract JSON"),
-        ("invalid vote option", "contract JSON"),
-    ]
-    .iter()
-    .find(|(text, _)| go.contains(text))
-    .map(|(_, kind)| *kind)
+    go.contains("code verification info")
+        .then_some("source reference")
 }
 
 fn replay(path: &Path) {
