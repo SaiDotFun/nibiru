@@ -2,6 +2,7 @@ package mapping_test
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -13,6 +14,7 @@ import (
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	distrtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/types"
+	slashingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing/types"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
 	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
 	wasmtypes "github.com/NibiruChain/nibiru/v2/x/wasm/types"
@@ -205,4 +207,88 @@ func TestXDistributionReadsMappedRecords(t *testing.T) {
 	withdraw := query[string](t, nibiru, ctx, addr, fmt.Sprintf(`{"withdraw_address":{"delegator":%q}}`, del.String()))
 	require.Equal(t, nibiru.DistrKeeper.GetDelegatorWithdrawAddr(ctx, del).String(), withdraw)
 	require.NotEqual(t, del.String(), withdraw, "populate sets a withdraw address")
+}
+
+// TestXSlashingReadsMappedRecords: x-slashing (m10) instantiates from the
+// authority and params records, then answers params, signing info and missed
+// slot queries from the mapped records as the Go keeper does.
+// M16_XSLASHING_WASM: cargo build --release --target wasm32-unknown-unknown -p x-slashing
+func TestXSlashingReadsMappedRecords(t *testing.T) {
+	nibiru, ctx := testapp.NewNibiruTestAppAndContextPreXConsensus()
+	ctx, _, _ = populate(t, nibiru, ctx)
+	store := ctx.KVStore(nibiru.UnsafeFindStoreKey("slashing"))
+	records := map[string][]byte{}
+	_, err := mapping.MapSlashing(store, func(k, v []byte) error {
+		records[string(k)] = append([]byte{}, v...)
+		return nil
+	})
+	require.NoError(t, err)
+	addr := loadContract(t, nibiru, ctx, "M16_XSLASHING_WASM",
+		map[string]any{
+			"authority": json.RawMessage(records["authority"]), "params": json.RawMessage(records["params"]),
+			"signing_infos": []any{}, "evidence": []any{},
+		},
+		func(out mapping.Sink) error {
+			if _, err := mapping.MapSlashing(store, out); err != nil {
+				return err
+			}
+			_, err := mapping.MapEvidence(ctx.KVStore(nibiru.UnsafeFindStoreKey("evidence")), out)
+			return err
+		})
+
+	got := query[json.RawMessage](t, nibiru, ctx, addr, `{"params":{}}`)
+	require.True(t, jsonEqual(got, records["params"]), "%s vs %s", got, records["params"])
+
+	sk := slashing(nibiru)
+	type info struct {
+		StartHeight         string `json:"start_height"`
+		IndexOffset         string `json:"index_offset"`
+		JailedUntilNs       string `json:"jailed_until_ns"`
+		Tombstoned          bool   `json:"tombstoned"`
+		MissedBlocksCounter string `json:"missed_blocks_counter"`
+	}
+	infos, missedTotal := 0, 0
+	sk.IterateValidatorSigningInfos(ctx, func(cons sdk.ConsAddress, want slashingtypes.ValidatorSigningInfo) bool {
+		resp := query[struct{ Info info }](t, nibiru, ctx, addr, fmt.Sprintf(`{"signing_info":{"address":%q}}`, cons.String()))
+		require.Equal(t, info{
+			StartHeight: fmt.Sprint(want.StartHeight), IndexOffset: fmt.Sprint(want.IndexOffset),
+			JailedUntilNs: fmt.Sprint(want.JailedUntil.UnixNano()), Tombstoned: want.Tombstoned,
+			MissedBlocksCounter: fmt.Sprint(want.MissedBlocksCounter),
+		}, resp.Info, cons.String())
+
+		var wantSlots []string
+		for _, m := range sk.GetValidatorMissedBlocks(ctx, cons) {
+			if m.Missed {
+				wantSlots = append(wantSlots, fmt.Sprint(m.Index))
+			}
+		}
+		slots := query[[]string](t, nibiru, ctx, addr, fmt.Sprintf(`{"missed_slots":{"address":%q}}`, cons.String()))
+		require.ElementsMatch(t, wantSlots, slots, cons.String())
+		infos++
+		missedTotal += len(slots)
+		return false
+	})
+	require.Greater(t, infos, 0)
+	require.Greater(t, missedTotal, 0, "populate records missed votes")
+
+	// x-slashing keys evidence by a hash it computes itself; it must be Go's.
+	all := query[[]struct {
+		Hash     string               `json:"hash"`
+		Evidence mapping.Equivocation `json:"evidence"`
+	}](t, nibiru, ctx, addr, `{"all_evidence":{}}`)
+	want := map[string]mapping.Equivocation{}
+	_, err = mapping.MapEvidence(ctx.KVStore(nibiru.UnsafeFindStoreKey("evidence")), func(k, v []byte) error {
+		var e mapping.Equivocation
+		if err := json.Unmarshal(v, &e); err != nil {
+			return err
+		}
+		want[hex.EncodeToString(k[len(mapping.MapKey("evidence", nil)):])] = e
+		return nil
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, want)
+	require.Len(t, all, len(want))
+	for _, item := range all {
+		require.Equal(t, want[item.Hash], item.Evidence, item.Hash)
+	}
 }
