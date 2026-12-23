@@ -153,7 +153,7 @@ func (s *Suite) TestAnteDecoratorAuthzGuard() {
 
 	for _, tc := range testCases {
 		s.Run(tc.name, func() {
-			deps := evmtest.NewTestDeps()
+			deps := evmtest.SharedTestDeps()
 			anteDec := ante.AnteDecAuthzGuard{}
 
 			txBuilder, err := sdkclienttx.Factory{}.
