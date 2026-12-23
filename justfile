@@ -147,6 +147,10 @@ localnet *PASS_FLAGS:
 localnet-cranelift *PASS_FLAGS: build-cranelift
     BINARY="$PWD/build/cranelift/nibid" NIBIRU_LOCALNET_HOME="${NIBIRU_LOCALNET_HOME:-$PWD/build/cranelift/localnet}" bash x/cli/localnet.sh --run {{ PASS_FLAGS }}
 
+# Reset and run a single-validator localnet with short blocks for integration tests.
+localnet-fast *PASS_FLAGS:
+    NIBIRU_CONSENSUS_TIMEOUT_COMMIT=25ms NIBID_CONSENSUS_TIMEOUT_COMMIT=25ms just localnet {{ PASS_FLAGS }}
+
 # Clears the logs directory
 log-clear:
     #!/usr/bin/env bash
@@ -158,8 +162,7 @@ log-clear:
       echo "Logs directory is already empty."
     fi
 
-# Runs localnet as two processes, app and consensus, talking ABCI over a
-# socket. Ex: "just localnet-split", "just localnet-split tcp"
+# Run localnet with separate app and consensus processes over a Unix or TCP socket.
 localnet-split transport="unix" *PASS_FLAGS:
     just bft build-nibiru-bft
     BFT_BINARY="$PWD/bft/build/nibiru-bft" bash x/cli/localnet.sh --run --split {{ transport }} {{ PASS_FLAGS }}

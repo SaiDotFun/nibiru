@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/ethclient"
 	gethrpc "github.com/ethereum/go-ethereum/rpc"
+	"github.com/gofrs/flock"
 	"github.com/spf13/cobra"
 
 	"github.com/NibiruChain/nibiru/v2/bft/abci/types"
@@ -46,6 +48,8 @@ const (
 	LocalnetEVMURI = "http://127.0.0.1:8545"
 	TxFeeDefault   = "1000" + appconst.DENOM_UNIBI
 	TxGasDefault   = "5000000"
+
+	localnetPollInterval = 10 * time.Millisecond
 )
 
 type CLI struct {
@@ -301,24 +305,55 @@ func (c CLI) QueryTx(txHash string) (*sdk.TxResponse, error) {
 	return &queryResp, nil
 }
 
+// LockValidator serializes transactions signed by the shared localnet validator
+// across Go test processes. Hold the lock from account lookup through delivery.
+func (c CLI) LockValidator() (*flock.Flock, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	lock := flock.New(filepath.Join(c.ClientCtx.HomeDir, ".localnet-validator.lock"))
+	if _, err := lock.TryLockContext(ctx, 25*time.Millisecond); err != nil {
+		return nil, fmt.Errorf("lock localnet validator: %w", err)
+	}
+	return lock, nil
+}
+
+func (c CLI) broadcastTx(cmd *cobra.Command, txArgs []string, renderedCmd string) (*sdk.TxResponse, error) {
+	resetCmdContexts(cmd)
+	out, err := clitestutil.ExecTestCLICmd(c.ClientCtx, cmd, txArgs)
+	if err != nil {
+		return nil, fmt.Errorf("failed to execute tx %s: %w: %s", renderedCmd, err, out.String())
+	}
+
+	txResp := new(sdk.TxResponse)
+	if err := c.ClientCtx.Codec.UnmarshalJSON(out.Bytes(), txResp); err != nil {
+		return nil, fmt.Errorf("failed to decode tx response for %s: %w: %s", renderedCmd, err, out.String())
+	}
+
+	return txResp, nil
+}
+
 func (c CLI) ExecTxCmd(
 	cmd *cobra.Command,
 	args []string,
 	opts ...TxOption,
-) (*sdk.TxResponse, error) {
+) (response *sdk.TxResponse, err error) {
+	lock, err := c.LockValidator()
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if unlockErr := lock.Unlock(); unlockErr != nil {
+			err = errors.Join(err, unlockErr)
+		}
+	}()
+
 	renderedCmd := c.RenderTxCmd(cmd, args, opts...)
 	txArgs := c.txArgs(args, opts...)
 
 	for attempt := 0; attempt < 3; attempt++ {
-		resetCmdContexts(cmd)
-		out, err := clitestutil.ExecTestCLICmd(c.ClientCtx, cmd, txArgs)
+		txResp, err := c.broadcastTx(cmd, txArgs, renderedCmd)
 		if err != nil {
-			return nil, fmt.Errorf("failed to execute tx %s: %w: %s", renderedCmd, err, out.String())
-		}
-
-		txResp := new(sdk.TxResponse)
-		if err := c.ClientCtx.Codec.UnmarshalJSON(out.Bytes(), txResp); err != nil {
-			return nil, fmt.Errorf("failed to decode tx response for %s: %w: %s", renderedCmd, err, out.String())
+			return nil, err
 		}
 
 		failureCode := txResp.Code
@@ -488,24 +523,13 @@ func (c CLI) WaitForTx(txHash string) (*sdk.TxResponse, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to read initial height for tx %s: %w", txHash, err)
 	}
-
-	// A block can become visible before its transactions are indexed.
-	// Poll the transaction itself until it is queryable.
-	ticker := time.NewTicker(250 * time.Millisecond)
-	defer ticker.Stop()
-	timer := time.NewTimer(30 * time.Second)
-	defer timer.Stop()
-	for {
-		txResp, err := c.QueryTx(txHash)
-		if err == nil {
-			return txResp, nil
-		}
-		select {
-		case <-timer.C:
-			return nil, c.txInclusionDiagnostic(txHash, initialHeight, err)
-		case <-ticker.C:
-		}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	txResp, err := waitForTxResult(ctx, txHash, func() (*sdk.TxResponse, error) { return c.QueryTx(txHash) })
+	if err != nil {
+		return nil, c.txInclusionDiagnostic(txHash, initialHeight, err)
 	}
+	return txResp, nil
 }
 
 // After a timeout, distinguish a late inclusion from a transaction that is
@@ -538,6 +562,34 @@ func (c CLI) txInclusionDiagnostic(txHash string, initialHeight int64, originalE
 	return fmt.Errorf("failed to query tx %s before the inclusion timeout: not included after %d blocks (%s): %w", txHash, currentHeight-initialHeight, details, queryErr)
 }
 
+// WaitForTxResult polls the index directly. A new block does not imply
+// that its transactions are queryable yet. A failed delivery is still a
+// result and the caller must check its code or receipt status.
+func WaitForTxResult[T any](hash string, query func() (*T, error)) (*T, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return waitForTxResult(ctx, hash, query)
+}
+
+func waitForTxResult[T any](ctx context.Context, hash string, query func() (*T, error)) (*T, error) {
+	ticker := time.NewTicker(localnetPollInterval)
+	defer ticker.Stop()
+	for {
+		result, err := query()
+		if err == nil && result != nil {
+			return result, nil
+		}
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			if err != nil {
+				return nil, fmt.Errorf("waiting for tx %s: %w (last query: %w)", hash, ctx.Err(), err)
+			}
+			return nil, fmt.Errorf("waiting for tx %s: %w", hash, ctx.Err())
+		}
+	}
+}
+
 func (c CLI) LatestHeight() (int64, error) {
 	if c.ClientCtx.Client == nil {
 		return 0, errors.New("localnet client context has no RPC client")
@@ -568,7 +620,7 @@ func (c CLI) WaitForHeightWithTimeout(h int64, timeout time.Duration) (int64, er
 		}
 	}
 
-	ticker := time.NewTicker(time.Second)
+	ticker := time.NewTicker(localnetPollInterval)
 	defer ticker.Stop()
 
 	timer := time.NewTimer(timeout)

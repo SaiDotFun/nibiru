@@ -39,8 +39,8 @@ A typical flow is:
  1. gate the suite with nutil.EnsureLocalBlockchain()
  2. call localnet.NewCLI()
  3. use ExecQueryCmd(...) and ExecTxCmd(...) for in-process CLI handlers
- 4. use WaitForNextBlock(), WaitForHeight(...), or WaitForTx(...) when the test
-    depends on delivered state
+ 4. ExecTxCmd already waits for delivery. Use WaitForTx for a separately
+    broadcast hash. Wait for a block only when the height itself matters.
  5. use EthRpcBackend or EvmRpcClient when the suite also needs direct backend
     or Ethereum JSON-RPC access
 */
