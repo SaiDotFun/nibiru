@@ -1,0 +1,281 @@
+//! A [`ChainBackend`] over the stores of this node and its application.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use nibiru_bft_state::{CommittedBlock, Executor, Store};
+use nibiru_bft_types::proto::abci;
+use nibiru_bft_types::*;
+use nibiru_node_abci::Application;
+use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
+use tokio::sync::broadcast;
+
+use crate::json::{go, hex_upper};
+use crate::jsonrpc::encode;
+use crate::{
+    ChainBackend, Error, FoundCommit, Heights, Mempool, NodeStatus, Result,
+};
+
+const P2P_PROTOCOL: u64 = 8;
+const ABCI_VERSION: &str = "2.0.0";
+
+/// The parts of a running node that [`NativeNode`] reads.
+pub struct Parts {
+    pub store: Arc<Store>,
+    pub executor: Arc<Executor>,
+    pub app: Arc<dyn Application>,
+    /// Whether the node is in block sync or state sync. The node sets it.
+    pub catching_up: Arc<AtomicBool>,
+}
+
+/// This node, as the RPC servers see it.
+///
+/// It has blocks, consensus state and the application so far. The methods that
+/// need peers, the consensus state machine, the mempool or an index fail.
+pub struct NativeNode {
+    parts: Parts,
+    genesis: Arc<RawValue>,
+}
+
+impl NativeNode {
+    /// `genesis` is the genesis file, which the node has checked already with
+    /// `nibiru_bft_state::Genesis`.
+    pub fn new(parts: Parts, genesis: &[u8]) -> Result<Self> {
+        let genesis = genesis_document(genesis)?;
+        Ok(Self { parts, genesis })
+    }
+}
+
+fn failed(e: impl std::fmt::Display) -> Error {
+    Error(e.to_string())
+}
+
+fn missing<T>(what: &str) -> Result<T> {
+    Err(Error(format!("this node does not serve {what} yet")))
+}
+
+impl ChainBackend for NativeNode {
+    fn heights(&self) -> Result<Heights> {
+        let store = &self.parts.store;
+        Ok(Heights {
+            base: store.base().map_err(failed)?,
+            latest: store.height().map_err(failed)?,
+        })
+    }
+
+    fn meta(&self, height: i64) -> Result<Option<BlockMeta>> {
+        self.parts.store.meta(height).map_err(failed)
+    }
+
+    fn block(&self, height: i64) -> Result<Option<(BlockId, Block)>> {
+        let Some(meta) = self.meta(height)? else {
+            return Ok(None);
+        };
+        let block = self.parts.store.block(height).map_err(failed)?;
+        Ok(block.map(|block| (meta.block_id, block)))
+    }
+
+    fn height_of(&self, block_hash: &[u8]) -> Result<Option<i64>> {
+        self.parts.store.height_of(block_hash).map_err(failed)
+    }
+
+    fn results(
+        &self,
+        height: i64,
+    ) -> Result<Option<Arc<abci::ResponseFinalizeBlock>>> {
+        let results = self.parts.store.results(height).map_err(failed)?;
+        Ok(results.map(Arc::new))
+    }
+
+    fn commit(&self, height: i64) -> Result<Option<FoundCommit>> {
+        let store = &self.parts.store;
+        // The first block carries an empty commit, for a height without a block.
+        if self.meta(height)?.is_none() {
+            return Ok(None);
+        }
+        // The next block may arrive between the two reads, so this does not
+        // ask for the latest height first.
+        if let Some(commit) = store.commit(height).map_err(failed)? {
+            let canonical = true;
+            return Ok(Some(FoundCommit { commit, canonical }));
+        }
+        let seen = store.seen_commit(height).map_err(failed)?;
+        Ok(seen.map(|commit| FoundCommit {
+            commit,
+            canonical: false,
+        }))
+    }
+
+    fn subscribe(&self) -> broadcast::Receiver<Arc<CommittedBlock>> {
+        self.parts.executor.subscribe()
+    }
+
+    fn validators(&self, height: i64) -> Result<Option<Vec<Validator>>> {
+        let set = self.parts.store.validators(height).map_err(failed)?;
+        Ok(set.map(|set| set.validators().to_vec()))
+    }
+
+    fn consensus_params(&self, height: i64) -> Result<Option<ConsensusParams>> {
+        self.parts.store.consensus_params(height).map_err(failed)
+    }
+
+    fn status(&self) -> Result<NodeStatus> {
+        missing("its status")
+    }
+
+    fn catching_up(&self) -> Result<bool> {
+        Ok(self.parts.catching_up.load(Ordering::Relaxed))
+    }
+
+    fn genesis(&self) -> Result<Arc<RawValue>> {
+        Ok(self.genesis.clone())
+    }
+
+    fn peer_count(&self) -> Result<usize> {
+        missing("its peers")
+    }
+
+    fn net_info(&self) -> Result<Box<RawValue>> {
+        missing("its peers")
+    }
+
+    fn consensus_state(&self) -> Result<Box<RawValue>> {
+        missing("the consensus state")
+    }
+
+    fn dump_consensus_state(&self) -> Result<Box<RawValue>> {
+        missing("the consensus state")
+    }
+
+    fn app_info(&self) -> Result<abci::ResponseInfo> {
+        let request = abci::RequestInfo {
+            version: env!("CARGO_PKG_VERSION").into(),
+            block_version: BLOCK_PROTOCOL,
+            p2p_version: P2P_PROTOCOL,
+            abci_version: ABCI_VERSION.into(),
+        };
+        self.parts.app.info(request).map_err(failed)
+    }
+
+    fn query(&self, request: abci::RequestQuery) -> Result<abci::ResponseQuery> {
+        // The application may return an error for a bad query. The ABCI server
+        // turns it into the same response.
+        Ok(self.parts.app.query(request).unwrap_or_else(|e| {
+            abci::ResponseQuery {
+                code: 1,
+                codespace: "undefined".into(),
+                log: e.to_string(),
+                ..Default::default()
+            }
+        }))
+    }
+
+    fn check_tx(&self, tx: Bytes) -> Result<abci::ResponseCheckTx> {
+        let request = abci::RequestCheckTx {
+            tx,
+            ..Default::default()
+        };
+        self.parts.app.check_tx(request).map_err(failed)
+    }
+
+    fn broadcast_tx(&self, _: Bytes) -> Result<abci::ResponseCheckTx> {
+        missing("transactions")
+    }
+
+    fn broadcast_tx_async(&self, _: Bytes) -> Result<()> {
+        missing("transactions")
+    }
+
+    fn mempool(&self, _: usize) -> Result<Mempool> {
+        missing("its mempool")
+    }
+
+    fn tx(&self, _: &[u8]) -> Result<Option<abci::TxResult>> {
+        Err(Error("transaction indexing is disabled".into()))
+    }
+
+    fn height_of_eth_tx(&self, _: &[u8; 32]) -> Result<Option<i64>> {
+        Err(Error("transaction indexing is disabled".into()))
+    }
+
+    fn broadcast_evidence(&self, _: Evidence) -> Result<Hash> {
+        missing("evidence")
+    }
+}
+
+/// The fields of Go's `GenesisDoc`, in its order.
+#[derive(Deserialize, Serialize)]
+struct GenesisDoc {
+    #[serde(with = "go")]
+    genesis_time: Time,
+    chain_id: String,
+    #[serde(with = "go", default)]
+    initial_height: i64,
+    #[serde(with = "go", default)]
+    consensus_params: Option<ConsensusParams>,
+    #[serde(
+        default,
+        deserialize_with = "list",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    validators: Vec<GenesisValidator>,
+    #[serde(with = "hex_upper", default)]
+    app_hash: Bytes,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    app_state: Option<Box<RawValue>>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct GenesisValidator {
+    #[serde(with = "hex_upper", default)]
+    address: Bytes,
+    #[serde(with = "go")]
+    pub_key: PublicKey,
+    #[serde(with = "go")]
+    power: i64,
+    #[serde(default)]
+    name: String,
+}
+
+fn list<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Vec<GenesisValidator>, D::Error> {
+    Ok(Option::deserialize(d)?.unwrap_or_default())
+}
+
+/// The genesis file as Go writes it after reading it: with its defaults, in its
+/// field order and without spaces. `genesis_chunked` sends these bytes.
+fn genesis_document(file: &[u8]) -> Result<Arc<RawValue>> {
+    let bad = |e: serde_json::Error| Error(format!("genesis file: {e}"));
+    let mut doc: GenesisDoc = serde_json::from_slice(file).map_err(bad)?;
+    doc.initial_height = doc.initial_height.max(1);
+    doc.consensus_params.get_or_insert_default();
+    for v in &mut doc.validators {
+        v.address = Bytes::copy_from_slice(&v.pub_key.address());
+    }
+    let compact = doc.app_state.map(|state| without_spaces(state.get()));
+    doc.app_state = compact.map(RawValue::from_string).transpose().map_err(bad)?;
+    let doc = RawValue::from_string(encode(&doc)).map_err(bad)?;
+    Ok(doc.into())
+}
+
+/// Drops the white space between the tokens of valid JSON.
+fn without_spaces(json: &str) -> String {
+    let (mut in_string, mut escaped) = (false, false);
+    json.chars()
+        .filter(|&c| {
+            if in_string {
+                in_string = escaped || c != '"';
+                escaped = c == '\\' && !escaped;
+                return true;
+            }
+            in_string = c == '"';
+            !c.is_ascii_whitespace()
+        })
+        .collect()
+}
+
+#[cfg(test)]
+#[path = "native_test.rs"]
+mod tests;
