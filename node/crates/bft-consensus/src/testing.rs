@@ -108,6 +108,9 @@ pub struct Net {
     pub timer: Option<Timeout>,
     last_timer: Option<Timeout>,
     pending: Option<Arc<Block>>,
+    /// The inputs that a driver logs.
+    pub log: Vec<Input>,
+    replaying: bool,
 }
 
 impl Net {
@@ -170,7 +173,20 @@ impl Net {
             timer: None,
             last_timer: None,
             pending: None,
+            log: vec![],
+            replaying: false,
         }
+    }
+
+    /// A new node of the same validator, after the replay of `log`.
+    pub fn restarted(&self, log: Vec<Input>) -> Self {
+        let mut net = Net::new(self.keys.len() as u8);
+        net.replaying = true;
+        for input in log {
+            net.input(input);
+        }
+        net.replaying = false;
+        net
     }
 
     pub fn rs(&self) -> &RoundState {
@@ -204,6 +220,16 @@ impl Net {
     fn run(&mut self, actions: Vec<Action>, mut inputs: VecDeque<Input>) {
         self.act(actions, &mut inputs);
         while let Some(input) = inputs.pop_front() {
+            if matches!(
+                input,
+                Input::Proposal { .. }
+                    | Input::BlockPart { .. }
+                    | Input::Vote { .. }
+                    | Input::PeerMaj23 { .. }
+                    | Input::Timeout(_)
+            ) {
+                self.log.push(input.clone());
+            }
             let actions = self.m.step(self.now, input).unwrap();
             self.act(actions, &mut inputs);
         }
@@ -212,6 +238,9 @@ impl Net {
     fn act(&mut self, actions: Vec<Action>, inputs: &mut VecDeque<Input>) {
         for action in actions {
             match action {
+                // Our own messages come from the log.
+                Action::CreateProposal { .. } | Action::SignVote { .. }
+                    if self.replaying => {}
                 Action::ScheduleTimeout(t) => {
                     if self.last_timer.is_none_or(|last| t.replaces(&last)) {
                         self.timer = Some(t);
