@@ -17,6 +17,11 @@ import (
 func BeginBlocker(ctx sdk.Context, req sdk.RequestBeginBlock, k keeper.Keeper) {
 	defer telemetry.ModuleMeasureSince(types.ModuleName, time.Now(), telemetry.MetricKeyBeginBlocker)
 
+	// The x-slashing contract handles evidence in x/slashing's begin block.
+	if _, active := k.Routed(ctx); active {
+		return
+	}
+
 	for _, tmEvidence := range req.ByzantineValidators {
 		switch tmEvidence.Type {
 		// It's still ongoing discussion how should we treat and slash attacks with

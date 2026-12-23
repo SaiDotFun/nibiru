@@ -24,6 +24,9 @@ type Keeper struct {
 	router         types.Router
 	stakingKeeper  types.StakingKeeper
 	slashingKeeper types.SlashingKeeper
+	// route is shared by every copy of the keeper, because the Wasm keeper is
+	// built after the copies are handed out.
+	route *ContractRoute
 }
 
 // NewKeeper creates a new Keeper object.
@@ -36,6 +39,7 @@ func NewKeeper(
 		storeKey:       storeKey,
 		stakingKeeper:  stakingKeeper,
 		slashingKeeper: slashingKeeper,
+		route:          new(ContractRoute),
 	}
 }
 

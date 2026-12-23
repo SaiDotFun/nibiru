@@ -34,6 +34,13 @@ func InitGenesis(ctx sdk.Context, k keeper.Keeper, gs *types.GenesisState) {
 
 // ExportGenesis returns the evidence module's exported genesis.
 func ExportGenesis(ctx sdk.Context, k keeper.Keeper) *types.GenesisState {
+	if route, active := k.Routed(ctx); active {
+		genesis, err := route.ExportGenesis(ctx)
+		if err != nil {
+			panic(err)
+		}
+		return genesis
+	}
 	e := k.GetAllEvidence(ctx)
 	evidence := make([]*codectypes.Any, len(e))
 	for i, evi := range e {
