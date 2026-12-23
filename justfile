@@ -397,18 +397,22 @@ test-cover group="all":
     #!/usr/bin/env bash
     set -euo pipefail
     echo "Running: just test-cover {{ group }}"
-    needs_localnet=false
-    case "{{ group }}" in all | live) needs_localnet=true ;; esac
-    if $needs_localnet; then just localnet-check; fi
+    case "{{ group }}" in all | live) just localnet-check ;; esac
     GO_TEST_PKGS="$(just _go-test-pkgs {{ group }})"
-    printf '%s\n' 'RUN: go test -tags=pebbledb -coverprofile=coverage.out -count=1 $GO_TEST_PKGS'
-    go test \
-      -tags=pebbledb \
-      -coverprofile=coverage.out \
-      -count=1 \
-      $GO_TEST_PKGS
-    # Live tests skip when the node is down, so a node that died is a failure.
-    if $needs_localnet; then just localnet-check; fi
+    test_cmd=(go test -tags=pebbledb -coverprofile=coverage.out -count=1)
+    if [[ "{{ group }}" == live ]]; then
+      # Live tests skip when the node does not answer. Here that is a failure.
+      mkdir -p logs
+      "${test_cmd[@]}" -v $GO_TEST_PKGS 2>&1 | tee logs/test-live.txt
+      if grep -E -- '--- SKIP' logs/test-live.txt; then
+        echo "ERROR: the tests above were skipped, but every live test must run" >&2
+        exit 1
+      fi
+      echo "live tests passed: $(grep -cE -- '--- PASS' logs/test-live.txt), skipped: 0"
+    else
+      echo "RUN: ${test_cmd[*]} \$GO_TEST_PKGS"
+      "${test_cmd[@]}" $GO_TEST_PKGS
+    fi
     go tool cover -func=coverage.out
 
 # Compile what CI builds and tests, without linking or running the tests, so that it can cache the result.
