@@ -10,16 +10,9 @@ import (
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 
-	modulev1 "cosmossdk.io/api/cosmos/authz/module/v1"
-	"cosmossdk.io/core/appmodule"
-
-	"cosmossdk.io/depinject"
-
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	sdkclient "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	cdctypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
-	store "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module"
@@ -120,14 +113,6 @@ func NewAppModule(cdc codec.Codec, keeper keeper.Keeper, ak authz.AccountKeeper,
 	}
 }
 
-var _ appmodule.AppModule = AppModule{}
-
-// IsOnePerModuleType implements the depinject.OnePerModuleType interface.
-func (am AppModule) IsOnePerModuleType() {}
-
-// IsAppModule implements the appmodule.AppModule interface.
-func (am AppModule) IsAppModule() {}
-
 // Name returns the authz module's name.
 func (AppModule) Name() string {
 	return authz.ModuleName
@@ -163,41 +148,6 @@ func (AppModule) ConsensusVersion() uint64 { return 2 }
 func (am AppModule) BeginBlock(ctx sdk.Context, req sdk.RequestBeginBlock) {
 	BeginBlocker(ctx, am.keeper)
 }
-
-func init() {
-	appmodule.Register(
-		&modulev1.Module{},
-		appmodule.Provide(ProvideModule),
-	)
-}
-
-type AuthzInputs struct {
-	depinject.In
-
-	Key              *store.KVStoreKey
-	Cdc              codec.Codec
-	AccountKeeper    authz.AccountKeeper
-	BankKeeper       authz.BankKeeper
-	Registry         cdctypes.InterfaceRegistry
-	MsgServiceRouter *baseapp.MsgServiceRouter
-}
-
-type AuthzOutputs struct {
-	depinject.Out
-
-	AuthzKeeper keeper.Keeper
-	Module      appmodule.AppModule
-}
-
-func ProvideModule(in AuthzInputs) AuthzOutputs {
-	k := keeper.NewKeeper(in.Key, in.Cdc, in.MsgServiceRouter, in.AccountKeeper)
-	m := NewAppModule(in.Cdc, k, in.AccountKeeper, in.BankKeeper, in.Registry)
-	return AuthzOutputs{AuthzKeeper: k, Module: m}
-}
-
-// ____________________________________________________________________________
-
-// AppModuleSimulation functions
 
 // GenerateGenesisState creates a randomized GenState of the authz module.
 func (AppModule) GenerateGenesisState(simState *module.SimulationState) {

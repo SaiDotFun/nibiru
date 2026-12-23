@@ -10,14 +10,9 @@ import (
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 
-	modulev1 "cosmossdk.io/api/cosmos/evidence/module/v1"
-	"cosmossdk.io/core/appmodule"
-	"cosmossdk.io/depinject"
-
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
-	store "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module"
 	eviclient "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence/client"
@@ -119,14 +114,6 @@ func NewAppModule(keeper keeper.Keeper) AppModule {
 	}
 }
 
-var _ appmodule.AppModule = AppModule{}
-
-// IsOnePerModuleType implements the depinject.OnePerModuleType interface.
-func (am AppModule) IsOnePerModuleType() {}
-
-// IsAppModule implements the appmodule.AppModule interface.
-func (am AppModule) IsAppModule() {}
-
 // Name returns the evidence module's name.
 func (am AppModule) Name() string {
 	return am.AppModuleBasic.Name()
@@ -165,38 +152,4 @@ func (AppModule) ConsensusVersion() uint64 { return 1 }
 // BeginBlock executes all ABCI BeginBlock logic respective to the evidence module.
 func (am AppModule) BeginBlock(ctx sdk.Context, req sdk.RequestBeginBlock) {
 	BeginBlocker(ctx, req, am.keeper)
-}
-
-//
-// App Wiring Setup
-//
-
-func init() {
-	appmodule.Register(&modulev1.Module{},
-		appmodule.Provide(ProvideModule),
-	)
-}
-
-type EvidenceInputs struct {
-	depinject.In
-
-	Key *store.KVStoreKey
-	Cdc codec.Codec
-
-	StakingKeeper  types.StakingKeeper
-	SlashingKeeper types.SlashingKeeper
-}
-
-type EvidenceOutputs struct {
-	depinject.Out
-
-	EvidenceKeeper keeper.Keeper
-	Module         appmodule.AppModule
-}
-
-func ProvideModule(in EvidenceInputs) EvidenceOutputs {
-	k := keeper.NewKeeper(in.Cdc, in.Key, in.StakingKeeper, in.SlashingKeeper)
-	m := NewAppModule(*k)
-
-	return EvidenceOutputs{EvidenceKeeper: *k, Module: m}
 }
