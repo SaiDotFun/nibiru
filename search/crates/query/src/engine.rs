@@ -289,10 +289,11 @@ impl<'a> Engine<'a> {
 
     /// Turns the bounds into a range and requires all of it to be indexed.
     /// Without a lower bound the range starts at `first`, and without an upper
-    /// bound it ends at the last indexed height. Clients poll for new
-    /// transactions above that height, so such a search is empty. An upper
-    /// bound that names a height outside the index is an error, even above
-    /// `latest`, because the chain may have grown since the caller asked.
+    /// bound, or with one above `latest`, it ends at the last indexed height.
+    /// Clients poll for new transactions above that height, so such a search is
+    /// empty. An upper bound that the chain has and the index lacks is an error.
+    /// So is `=` on any height above the index, even above `latest`, because the
+    /// chain may have grown since the caller asked.
     /// Returns `None` when there is nothing to search.
     fn resolve(&self, bounds: &Heights) -> Result<Option<(u64, u64)>> {
         let covered = self.store.coverage()?;
@@ -307,7 +308,9 @@ impl<'a> Engine<'a> {
             return Ok(None);
         }
         if head.is_none_or(|head| from > head) {
-            if head.is_some() && bounds.lower > 0 && bounds.upper.is_none() {
+            let open =
+                !bounds.exact && bounds.upper.is_none_or(|upper| upper > latest);
+            if head.is_some() && bounds.lower > 0 && open {
                 return Ok(None);
             }
             let to = bounds.upper.unwrap_or(latest).min(latest).max(from);
