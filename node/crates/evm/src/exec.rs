@@ -135,6 +135,19 @@ pub fn transact(
     })
 }
 
+/// Runs a message for a query. Unlike in a transaction, the calls that
+/// precompiles make may together use more gas than the message has.
+pub fn simulate(
+    state: &dyn KvRead,
+    block: &BlockConfig<'_>,
+    msg: &Message,
+) -> std::result::Result<(Receipt, Vec<Log>), MessageError> {
+    let mut evm = Evm::new(state, block, msg)?;
+    evm.inner_gas = TxGas::unbounded(msg.gas_limit);
+    let (receipt, logs, _) = evm.finish(msg)?;
+    Ok((receipt, logs))
+}
+
 struct Frame {
     eth: EthFrame<EthInterpreter>,
     /// The address whose account a mutable precompile may act for.
