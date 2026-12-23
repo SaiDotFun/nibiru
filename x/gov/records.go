@@ -262,8 +262,14 @@ func encodeJSON(value any) ([]byte, error) {
 func (k Keeper) records(ctx sdk.Context, emit xcontract.Emit) error {
 	store := ctx.KVStore(k.storeKey)
 	discard := func(_, _ []byte) error { return nil }
-	if _, err := mapping.MapGov(store, discard); err != nil {
+	totals, err := mapping.MapGov(store, discard)
+	if err != nil {
 		return err
+	}
+	// Anyone may send coins to the gov account, so it can hold more.
+	held := k.bank.GetAllBalances(ctx, mapping.GovModuleAddr)
+	if !held.IsAllGTE(totals.Deposits) {
+		return fmt.Errorf("gov account holds %s, less than its deposits %s", held, totals.Deposits)
 	}
 	put := func(key []byte, value any) error {
 		bz, err := encodeJSON(value)
