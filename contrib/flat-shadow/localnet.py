@@ -171,6 +171,15 @@ class Localnet:
         check(app >= state, f"{what}: no lost commit, app {app}, store {store}, state {state}")
         return heights
 
+    def app_info(self):
+        """The height and app hash that the store itself reported at the last start."""
+        line = next((x for x in self.output().splitlines() if "ABCI Handshake App Info" in x), "")
+        height = re.search(r"\bheight\W+(\d+)", line)
+        app_hash = re.search(r"\bhash\W+([0-9A-F]{64})", line)
+        if not height or not app_hash:
+            raise Failed(f"no app hash of the start in {self.log}")
+        return int(height[1]), app_hash[1]
+
     def rollback(self, *flags):
         """Undo the last block. Returns the height and app hash that it reports."""
         out = run(self.nibid, "rollback", *flags, "--home", self.home)
@@ -526,6 +535,7 @@ def rollback_to_import(net, H, iavl_hash, crash):
         copy.start_flat()
         copy.wait(H + 3, evm=False)
         equal(copy.recovered("after the rollbacks"), (H, H, H), "both rollbacks left all heights at H")
+        equal(copy.app_info(), (H, iavl_hash), "the store starts with the IAVL hash of H")
         check(copy.app_hash(H + 1) == iavl_hash, "the new header H+1 carries the IAVL hash")
     finally:
         if copy.node is not None and copy.node.poll() is None:

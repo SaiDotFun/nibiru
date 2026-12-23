@@ -265,6 +265,7 @@ def rollback(nets, *flags):
     net.start_flat()
     net.wait(nets[0].height() + 2)
     equal(net.recovered(what), (height, height + (not flags), height), f"{what}: heights at the start")
+    equal(net.app_info(), (height, app_hash), f"{what}: height and hash the store starts with")
     same([app_hash] + [n.app_hash(height + 1) for n in nets], f"{what}: app hash of {height}")
     same([(block_id(n, height + 1), returned(n, height + 1)) for n in nets],
          f"{what}: block {height + 1} and its app hash again")
