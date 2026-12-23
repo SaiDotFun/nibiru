@@ -1,3 +1,4 @@
+use std::future::Future;
 use std::sync::Arc;
 
 use nibiru_bft::{EvidencePool, TxLimits, TxPool, TxPoolGuard};
@@ -17,7 +18,8 @@ pub struct Node {
     pub store: Arc<Store>,
     pub executor: Arc<Executor>,
     pub switch: Switch,
-    sync: JoinHandle<Result<()>>,
+    /// `None` once `wait` has returned its result.
+    work: Option<JoinHandle<Result<()>>>,
 }
 
 impl Node {
@@ -78,25 +80,53 @@ impl Node {
             executor.clone(),
             state,
         ));
+        let work = {
+            let switch = switch.clone();
+            tokio::spawn(
+                async move { or_stop(&switch, async { sync.await? }).await },
+            )
+        };
         Ok(Self {
             store,
             executor,
             switch,
-            sync,
+            work: Some(work),
         })
     }
 
-    /// Runs until block sync fails, which means that the node must stop.
+    /// Runs until a part fails, and returns why. By then every part has ended
+    /// and every connection is closed.
     pub async fn wait(&mut self) -> Result<()> {
-        (&mut self.sync).await?
+        let Some(work) = &mut self.work else {
+            return Ok(());
+        };
+        let ended = work.await;
+        self.work = None;
+        ended?
     }
 
-    /// Finishes the block in progress and closes every connection.
+    /// Finishes the block in progress and closes every connection. Returns an
+    /// error that `wait` has not returned.
     pub async fn stop(self) -> Result<()> {
-        // Block sync ends when the switch closes its queue.
+        // Everything ends when the switch closes the queues.
         self.switch.stop().await;
-        self.sync.await?
+        match self.work {
+            Some(work) => work.await?,
+            None => Ok(()),
+        }
     }
+}
+
+/// Stops the switch if `part` fails.
+async fn or_stop(
+    switch: &Switch,
+    part: impl Future<Output = Result<()>>,
+) -> Result<()> {
+    let ended = part.await;
+    if ended.is_err() {
+        switch.stop().await;
+    }
+    ended
 }
 
 /// This node takes no transactions and proposes no blocks.
