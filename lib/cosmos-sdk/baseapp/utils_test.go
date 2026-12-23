@@ -19,7 +19,6 @@ import (
 	authmodulev1 "cosmossdk.io/api/cosmos/auth/module/v1"
 	bankmodulev1 "cosmossdk.io/api/cosmos/bank/module/v1"
 	consensusmodulev1 "cosmossdk.io/api/cosmos/consensus/module/v1"
-	paramsmodulev1 "cosmossdk.io/api/cosmos/params/module/v1"
 	stakingmodulev1 "cosmossdk.io/api/cosmos/staking/module/v1"
 	txconfigv1 "cosmossdk.io/api/cosmos/tx/config/v1"
 	"cosmossdk.io/core/appconfig"
@@ -51,7 +50,6 @@ import (
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/consensus"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params"
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking"
 	stakingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
 	"github.com/NibiruChain/nibiru/v2/x/mint"
@@ -111,14 +109,12 @@ func makeTestConfig() depinject.Config {
 						"staking",
 						"auth",
 						"bank",
-						"params",
 						"consensus",
 					},
 					EndBlockers: []string{
 						"staking",
 						"auth",
 						"bank",
-						"params",
 						"consensus",
 					},
 					OverrideStoreKeys: []*runtimev1alpha1.StoreKeyConfig{
@@ -131,7 +127,6 @@ func makeTestConfig() depinject.Config {
 						"auth",
 						"bank",
 						"staking",
-						"params",
 						"consensus",
 					},
 				}),
@@ -151,10 +146,6 @@ func makeTestConfig() depinject.Config {
 			{
 				Name:   "bank",
 				Config: appconfig.WrapAny(&bankmodulev1.Module{}),
-			},
-			{
-				Name:   "params",
-				Config: appconfig.WrapAny(&paramsmodulev1.Module{}),
 			},
 			{
 				Name:   "staking",

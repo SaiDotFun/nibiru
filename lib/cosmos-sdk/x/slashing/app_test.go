@@ -53,7 +53,6 @@ func TestSlashingMsgs(t *testing.T) {
 	)
 
 	app, err := sims.SetupWithConfiguration(configurator.NewAppConfig(
-		configurator.ParamsModule(),
 		configurator.AuthModule(),
 		configurator.StakingModule(),
 		configurator.SlashingModule(),

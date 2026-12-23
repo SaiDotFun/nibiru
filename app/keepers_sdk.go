@@ -1,17 +1,11 @@
 package app
 
 import (
-	"github.com/spf13/cast"
-
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server"
 	servertypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	authzkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz/keeper"
 	authzmodule "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz/module"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis"
-	crisiskeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis/keeper"
-	crisistypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis/types"
 	distr "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution"
 	distrkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/keeper"
 	distrtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/types"
@@ -23,9 +17,6 @@ import (
 	feegrantmodule "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/feegrant/module"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/genutil"
 	govtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params"
-	paramskeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params/keeper"
-	paramstypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing"
 	slashingkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing/keeper"
 	slashingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing/types"
@@ -35,8 +26,8 @@ import (
 )
 
 // initSDKKeepers builds the Cosmos SDK keepers that depinject used to
-// provide, the way its providers built them: params, staking,
-// distribution, slashing, evidence, crisis, feegrant and authz. Their stores
+// provide, the way its providers built them: staking, distribution,
+// slashing, evidence, feegrant and authz. Their stores
 // are mounted in [NewNibiruApp] under the names depinject gave them.
 //
 // It needs the codecs, the account and bank keepers and the BaseApp, and it
@@ -44,9 +35,6 @@ import (
 func (app *NibiruApp) initSDKKeepers(appOpts servertypes.AppOptions) {
 	cdc := app.appCodec
 	govAddr := authtypes.NewModuleAddress(govtypes.ModuleName).String()
-
-	app.paramsKeeper = paramskeeper.NewKeeper(cdc, app.legacyAmino,
-		app.keys[paramstypes.StoreKey], app.tkeys[paramsTransientKey])
 
 	app.StakingKeeper = stakingkeeper.NewKeeper(cdc,
 		app.keys[stakingtypes.StoreKey], app.AccountKeeper, app.BankKeeper,
@@ -68,13 +56,6 @@ func (app *NibiruApp) initSDKKeepers(appOpts servertypes.AppOptions) {
 	app.evidenceKeeper = *evidencekeeper.NewKeeper(cdc,
 		app.keys[evidencetypes.StoreKey], app.StakingKeeper, app.slashingKeeper)
 
-	var invCheckPeriod uint
-	if appOpts != nil {
-		invCheckPeriod = cast.ToUint(appOpts.Get(server.FlagInvCheckPeriod))
-	}
-	app.crisisKeeper = crisiskeeper.NewKeeper(cdc, app.keys[crisistypes.StoreKey],
-		invCheckPeriod, app.BankKeeper, authtypes.FeeCollectorName, govAddr)
-
 	app.FeeGrantKeeper = feegrantkeeper.NewKeeper(cdc,
 		app.keys[feegrant.StoreKey], app.AccountKeeper)
 	app.authzKeeper = authzkeeper.NewKeeper(app.keys[authzkeeper.StoreKey], cdc,
@@ -86,12 +67,7 @@ func (app *NibiruApp) initSDKKeepers(appOpts servertypes.AppOptions) {
 // left them: they only serve migrations from x/params, which have all run.
 func (app *NibiruApp) sdkModules(appOpts servertypes.AppOptions) []module.AppModule {
 	cdc := app.appCodec
-	var skipGenesisInvariants bool
-	if appOpts != nil {
-		skipGenesisInvariants = cast.ToBool(appOpts.Get(crisis.FlagSkipGenesisInvariants))
-	}
 	return []module.AppModule{
-		params.NewAppModule(app.paramsKeeper),
 		staking.NewAppModule(cdc, app.StakingKeeper,
 			app.AccountKeeper, app.BankKeeper, nil),
 		distr.NewAppModule(cdc, app.DistrKeeper,
@@ -99,7 +75,6 @@ func (app *NibiruApp) sdkModules(appOpts servertypes.AppOptions) []module.AppMod
 		slashing.NewAppModule(cdc, app.slashingKeeper,
 			app.AccountKeeper, app.BankKeeper, app.StakingKeeper, nil),
 		evidence.NewAppModule(app.evidenceKeeper),
-		crisis.NewAppModule(app.crisisKeeper, skipGenesisInvariants, nil),
 		feegrantmodule.NewAppModule(cdc, app.AccountKeeper,
 			app.BankKeeper, app.FeeGrantKeeper, app.interfaceRegistry),
 		authzmodule.NewAppModule(cdc, app.authzKeeper,

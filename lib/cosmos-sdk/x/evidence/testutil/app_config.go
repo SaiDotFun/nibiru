@@ -7,7 +7,6 @@ import (
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/consensus"
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence"
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/genutil"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params"
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing"
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking"
 
@@ -17,7 +16,6 @@ import (
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	evidencetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence/types"
 	genutiltypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/genutil/types"
-	paramstypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params/types"
 	slashingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing/types"
 	stakingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
 	consensustypes "github.com/NibiruChain/nibiru/v2/x/consensus/types"
@@ -30,7 +28,6 @@ import (
 	consensusmodulev1 "cosmossdk.io/api/cosmos/consensus/module/v1"
 	evidencemodulev1 "cosmossdk.io/api/cosmos/evidence/module/v1"
 	genutilmodulev1 "cosmossdk.io/api/cosmos/genutil/module/v1"
-	paramsmodulev1 "cosmossdk.io/api/cosmos/params/module/v1"
 	slashingmodulev1 "cosmossdk.io/api/cosmos/slashing/module/v1"
 	stakingmodulev1 "cosmossdk.io/api/cosmos/staking/module/v1"
 	txconfigv1 "cosmossdk.io/api/cosmos/tx/config/v1"
@@ -49,7 +46,6 @@ var AppConfig = appconfig.Compose(&appv1alpha1.Config{
 					authtypes.ModuleName,
 					banktypes.ModuleName,
 					genutiltypes.ModuleName,
-					paramstypes.ModuleName,
 					consensustypes.ModuleName,
 				},
 				EndBlockers: []string{
@@ -59,7 +55,6 @@ var AppConfig = appconfig.Compose(&appv1alpha1.Config{
 					slashingtypes.ModuleName,
 					genutiltypes.ModuleName,
 					evidencetypes.ModuleName,
-					paramstypes.ModuleName,
 					consensustypes.ModuleName,
 				},
 				InitGenesis: []string{
@@ -69,7 +64,6 @@ var AppConfig = appconfig.Compose(&appv1alpha1.Config{
 					slashingtypes.ModuleName,
 					genutiltypes.ModuleName,
 					evidencetypes.ModuleName,
-					paramstypes.ModuleName,
 					consensustypes.ModuleName,
 				},
 			}),
@@ -97,10 +91,6 @@ var AppConfig = appconfig.Compose(&appv1alpha1.Config{
 		{
 			Name:   slashingtypes.ModuleName,
 			Config: appconfig.WrapAny(&slashingmodulev1.Module{}),
-		},
-		{
-			Name:   paramstypes.ModuleName,
-			Config: appconfig.WrapAny(&paramsmodulev1.Module{}),
 		},
 		{
 			Name:   consensustypes.ModuleName,

@@ -28,7 +28,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/testutil"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/consensus"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params"
 )
 
 const (
@@ -68,7 +67,6 @@ func (s *paginationTestSuite) SetupTest() {
 		configurator.NewAppConfig(
 			configurator.AuthModule(),
 			configurator.BankModule(),
-			configurator.ParamsModule(),
 			configurator.ConsensusModule(),
 			configurator.OmitInitGenesis(),
 		),

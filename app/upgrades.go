@@ -4,13 +4,6 @@ import (
 	"fmt"
 
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/docs/statik"
-	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
-	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
-	distrtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/types"
-	govtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types"
-	govv1types "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1"
-	slashingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing/types"
-	stakingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
 	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
 
 	"github.com/NibiruChain/nibiru/v2/app/upgrades"
@@ -19,24 +12,6 @@ import (
 var Upgrades = upgrades.AllUpgrades
 
 func (app *NibiruApp) setupUpgrades() {
-	// see https://github.com/cosmos/cosmos-sdk/blob/666c345ad23ddda9523cc5cd1b71187d91c26f34/simapp/upgrades.go#L35-L57
-	for _, subspace := range app.paramsKeeper.GetSubspaces() {
-		switch subspace.Name() {
-		case authtypes.ModuleName:
-			subspace.WithKeyTable(authtypes.ParamKeyTable()) //nolint:staticcheck
-		case banktypes.ModuleName:
-			subspace.WithKeyTable(banktypes.ParamKeyTable()) //nolint:staticcheck
-		case stakingtypes.ModuleName:
-			subspace.WithKeyTable(stakingtypes.ParamKeyTable()) //nolint:staticcheck
-		case distrtypes.ModuleName:
-			subspace.WithKeyTable(distrtypes.ParamKeyTable()) //nolint:staticcheck
-		case slashingtypes.ModuleName:
-			subspace.WithKeyTable(slashingtypes.ParamKeyTable()) //nolint:staticcheck
-		case govtypes.ModuleName:
-			subspace.WithKeyTable(govv1types.ParamKeyTable()) //nolint:staticcheck
-		}
-	}
-
 	app.setUpgradeHandlers()
 	app.setUpgradeStoreLoaders()
 }

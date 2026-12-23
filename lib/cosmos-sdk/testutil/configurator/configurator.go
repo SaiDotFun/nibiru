@@ -11,7 +11,6 @@ import (
 	evidencemodulev1 "cosmossdk.io/api/cosmos/evidence/module/v1"
 	feegrantmodulev1 "cosmossdk.io/api/cosmos/feegrant/module/v1"
 	genutilmodulev1 "cosmossdk.io/api/cosmos/genutil/module/v1"
-	paramsmodulev1 "cosmossdk.io/api/cosmos/params/module/v1"
 	slashingmodulev1 "cosmossdk.io/api/cosmos/slashing/module/v1"
 	stakingmodulev1 "cosmossdk.io/api/cosmos/staking/module/v1"
 	txconfigv1 "cosmossdk.io/api/cosmos/tx/config/v1"
@@ -49,7 +48,6 @@ func defaultConfig() *Config {
 			"genutil",
 			"authz",
 			"feegrant",
-			"params",
 			"consensus",
 			"vesting",
 		},
@@ -65,7 +63,6 @@ func defaultConfig() *Config {
 			"evidence",
 			"authz",
 			"feegrant",
-			"params",
 			"consensus",
 			"upgrade",
 			"vesting",
@@ -82,7 +79,6 @@ func defaultConfig() *Config {
 			"evidence",
 			"authz",
 			"feegrant",
-			"params",
 			"consensus",
 			"upgrade",
 			"vesting",
@@ -135,15 +131,6 @@ func AuthModule() ModuleOption {
 					{Account: "gov", Permissions: []string{"burner"}},
 				},
 			}),
-		}
-	}
-}
-
-func ParamsModule() ModuleOption {
-	return func(config *Config) {
-		config.ModuleConfigs["params"] = &appv1alpha1.ModuleConfig{
-			Name:   "params",
-			Config: appconfig.WrapAny(&paramsmodulev1.Module{}),
 		}
 	}
 }

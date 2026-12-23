@@ -4,6 +4,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
 	crisistypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis/types"
+	paramproposal "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params/types/proposal"
 	oracletypes "github.com/NibiruChain/nibiru/v2/x/oracle/types"
 )
 
@@ -18,4 +19,6 @@ func RegisterRetiredTypes(
 	crisistypes.RegisterLegacyAminoCodec(amino)
 	oracletypes.RegisterInterfaces(registry)
 	oracletypes.RegisterLegacyAminoCodec(amino)
+	paramproposal.RegisterInterfaces(registry)
+	paramproposal.RegisterLegacyAminoCodec(amino)
 }

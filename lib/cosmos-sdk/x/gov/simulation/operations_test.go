@@ -29,7 +29,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types"
 	v1 "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1beta1"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params"
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking"
 	stakingkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/keeper"
 )
@@ -349,7 +348,6 @@ func createTestSuite(t *testing.T, isCheckTx bool) (suite, sdk.Context) {
 	app, err := simtestutil.SetupWithConfiguration(configurator.NewAppConfig(
 		configurator.AuthModule(),
 		configurator.TxModule(),
-		configurator.ParamsModule(),
 		configurator.BankModule(),
 		configurator.StakingModule(),
 		configurator.ConsensusModule(),

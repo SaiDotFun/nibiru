@@ -7,7 +7,6 @@ import (
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/consensus"
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution"
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/genutil"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params"
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking"
 
 	"cosmossdk.io/core/appconfig"
@@ -16,7 +15,6 @@ import (
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	distrtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/types"
 	genutiltypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/genutil/types"
-	paramstypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params/types"
 	stakingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
 	consensustypes "github.com/NibiruChain/nibiru/v2/x/consensus/types"
 	"github.com/NibiruChain/nibiru/v2/x/mint"
@@ -28,7 +26,6 @@ import (
 	consensusmodulev1 "cosmossdk.io/api/cosmos/consensus/module/v1"
 	distrmodulev1 "cosmossdk.io/api/cosmos/distribution/module/v1"
 	genutilmodulev1 "cosmossdk.io/api/cosmos/genutil/module/v1"
-	paramsmodulev1 "cosmossdk.io/api/cosmos/params/module/v1"
 	stakingmodulev1 "cosmossdk.io/api/cosmos/staking/module/v1"
 	txconfigv1 "cosmossdk.io/api/cosmos/tx/config/v1"
 )
@@ -45,7 +42,6 @@ var AppConfig = appconfig.Compose(&appv1alpha1.Config{
 					authtypes.ModuleName,
 					banktypes.ModuleName,
 					genutiltypes.ModuleName,
-					paramstypes.ModuleName,
 					consensustypes.ModuleName,
 				},
 				EndBlockers: []string{
@@ -54,7 +50,6 @@ var AppConfig = appconfig.Compose(&appv1alpha1.Config{
 					banktypes.ModuleName,
 					distrtypes.ModuleName,
 					genutiltypes.ModuleName,
-					paramstypes.ModuleName,
 					consensustypes.ModuleName,
 				},
 				InitGenesis: []string{
@@ -63,7 +58,6 @@ var AppConfig = appconfig.Compose(&appv1alpha1.Config{
 					distrtypes.ModuleName,
 					stakingtypes.ModuleName,
 					genutiltypes.ModuleName,
-					paramstypes.ModuleName,
 					consensustypes.ModuleName,
 				},
 			}),
@@ -88,10 +82,6 @@ var AppConfig = appconfig.Compose(&appv1alpha1.Config{
 		{
 			Name:   stakingtypes.ModuleName,
 			Config: appconfig.WrapAny(&stakingmodulev1.Module{}),
-		},
-		{
-			Name:   paramstypes.ModuleName,
-			Config: appconfig.WrapAny(&paramsmodulev1.Module{}),
 		},
 		{
 			Name:   consensustypes.ModuleName,
