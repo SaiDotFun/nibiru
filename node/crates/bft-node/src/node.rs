@@ -33,9 +33,8 @@ pub struct Node {
     pub store: Arc<Store>,
     pub executor: Arc<Executor>,
     pub switch: Switch,
-    /// Takes transactions and passes them on to peers.
-    /// Whoever calls `check_tx` must stop the node on `Rejected::App`: the
-    /// application has failed, and the pool cannot stop the node itself.
+    /// Takes transactions and passes them on to peers. The node stops if the
+    /// application fails to check one.
     pub txs: Arc<Pool>,
     /// `None` once `wait` has returned its result.
     work: Option<JoinHandle<Result<()>>>,

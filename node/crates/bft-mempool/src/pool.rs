@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Bound;
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockWriteGuard};
 use std::time::{Duration, Instant};
@@ -85,6 +86,8 @@ pub struct Pool {
     /// The number of the newest transaction.
     newest: watch::Sender<u64>,
     failed: AtomicU64,
+    /// Why the application can check no more transactions.
+    app_error: watch::Sender<Option<String>>,
 }
 
 struct Inner {
@@ -140,12 +143,15 @@ impl Pool {
             inner: Mutex::new(inner),
             newest: watch::Sender::new(0),
             failed: AtomicU64::new(0),
+            app_error: watch::Sender::new(None),
         }
     }
 
     /// Asks the application about a transaction, and adds it if the answer has
     /// code 0. `from` is the number of the connection it came from, which must
     /// not be used again. Blocks, also while a block is applied.
+    ///
+    /// If the application fails or panics, [`gossip`](crate::gossip) ends with its error.
     pub fn check_tx(
         &self,
         tx: Bytes,
@@ -168,10 +174,18 @@ impl Pool {
             }
         }
 
-        let answer = self.app.check_tx(request(&tx, CheckTxType::New));
+        let check = || self.app.check_tx(request(&tx, CheckTxType::New));
+        let answer = catch_unwind(AssertUnwindSafe(check));
+        let answer = answer.unwrap_or_else(|panic| {
+            self.app_error.send_replace(Some("it panicked".into()));
+            resume_unwind(panic)
+        });
 
         let mut inner = self.inner();
-        let response = answer.inspect_err(|_| inner.seen.remove(&key))?;
+        let response = answer.inspect_err(|err| {
+            inner.seen.remove(&key);
+            self.app_error.send_replace(Some(err.to_string()));
+        })?;
         if response.code != 0 {
             self.failed.fetch_add(1, Ordering::Relaxed);
             inner.forget_invalid(&self.config, &key);
@@ -205,6 +219,14 @@ impl Pool {
     /// application, or wanting more gas than a block has.
     pub fn failed(&self) -> u64 {
         self.failed.load(Ordering::Relaxed)
+    }
+
+    /// Resolves when the application has failed to check a transaction.
+    pub(crate) async fn app_error(&self) -> String {
+        let mut error = self.app_error.subscribe();
+        let error = error.wait_for(Option::is_some).await;
+        let error = error.expect("the pool has the sender");
+        error.clone().unwrap_or_default()
     }
 
     /// Resolves when the pool has a transaction. Consensus waits for this at
