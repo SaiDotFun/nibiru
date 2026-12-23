@@ -40,6 +40,15 @@ func ChooseStore(
 	openApp func() (dbm.DB, error), logger log.Logger,
 ) (flat bool, err error) {
 	s := &Shadow{dataDir: dataDir, logger: logger.With("module", "flatswitch")}
+	if err := os.RemoveAll(s.path(discardedName)); err != nil {
+		return false, err
+	}
+	defer func() {
+		if flat && err == nil {
+			// A kill during flatswitch.Check leaves it, and no later check runs.
+			err = os.RemoveAll(filepath.Join(dataDir, "flat-verify-checkpoint"))
+		}
+	}()
 	recorded, err := s.recorded()
 	if err != nil || recorded == 0 && height == 0 {
 		return false, err

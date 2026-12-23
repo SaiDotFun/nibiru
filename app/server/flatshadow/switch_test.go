@@ -143,6 +143,7 @@ func TestSwitchSurvivesAKillAtEveryStep(t *testing.T) {
 		{step: "finishing"},
 		{step: "finished", flat: true},
 		{step: "released", flat: true},
+		{step: "discarding", rebuild: true},
 		{step: "discarded", rebuild: true},
 		{step: "import copy", rebuild: true},
 		{step: "import verify", rebuild: true},
@@ -158,6 +159,12 @@ func TestSwitchSurvivesAKillAtEveryStep(t *testing.T) {
 				require.NoError(t, os.RemoveAll(filepath.Join(n.dir, journalDir)))
 			}
 			killAt(t, n.dir, tc.step)
+			if tc.step == "discarding" {
+				require.NoDirExists(t, filepath.Join(n.dir, "flat.db"), "never half deleted")
+				require.DirExists(t, filepath.Join(n.dir, "flat-discarded.db"))
+			}
+			verifying := filepath.Join(n.dir, "flat-verify-checkpoint")
+			require.NoError(t, os.MkdirAll(verifying, 0o755))
 
 			// Without the setting, the record alone decides.
 			flat, err := choose(n.dir, 0)
@@ -175,6 +182,8 @@ func TestSwitchSurvivesAKillAtEveryStep(t *testing.T) {
 			flat, err = choose(n.dir, switchAt)
 			require.NoError(t, err)
 			require.True(t, flat)
+			require.NoDirExists(t, verifying)
+			require.NoDirExists(t, filepath.Join(n.dir, "flat-discarded.db"))
 			require.Equal(t, want, n.runFlat())
 
 			// From now on the node is on flat, with or without the setting.
@@ -199,6 +208,15 @@ func TestSwitchSurvivesAKillAtEveryStep(t *testing.T) {
 	})
 	t.Run("ran past the switch", func(t *testing.T) {
 		_, err := choose(stayed.dir, switchAt)
+		require.ErrorIs(t, err, flatswitch.ErrPassed)
+	})
+	t.Run("ran on IAVL after the switch", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.CopyFS(dir, os.DirFS(n.dir)))
+		killAt(t, dir, "finished")
+		require.NoError(t, os.RemoveAll(filepath.Join(dir, "application.db")))
+		require.NoError(t, os.CopyFS(filepath.Join(dir, "application.db"), os.DirFS(filepath.Join(stayed.dir, "application.db"))))
+		_, err := choose(dir, 0)
 		require.ErrorIs(t, err, flatswitch.ErrPassed)
 	})
 	t.Run("crash before the mark is removed", func(t *testing.T) {

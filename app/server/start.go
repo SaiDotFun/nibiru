@@ -263,29 +263,31 @@ which accepts a path for the resulting pprof file.
 	return cmd
 }
 
-// checkFlatChain refuses the flat store and the flat copy on mainnet and
-// testnet. The store has another app hash, which would halt the node, and the
-// copy is untested at their size. Remove it with the upgrade that activates
+// checkFlatChain refuses the flat flags on chains that they would harm. The
+// store has another app hash than the chain, so only a localnet may use it or
+// switch to it. The copy changes nothing for the node, but it is untested at
+// the size of mainnet and testnet. Remove it with the upgrade that activates
 // the flat store.
 func checkFlatChain(ctx *sdkserver.Context, embedded bool) error {
-	flag := flatshadow.StoreFlag
-	if !ctx.Viper.GetBool(flag) {
-		if flag = flatshadow.Flag; !ctx.Viper.GetBool(flag) {
-			if flag = flatshadow.SwitchFlag; ctx.Viper.GetInt64(flag) == 0 {
-				return nil
-			}
-		}
+	if ctx.Viper.GetInt64(flatshadow.SwitchFlag) != 0 {
+		return flatshadow.RequireLocalnet(flatshadow.SwitchFlag, ctx.Config.GenesisFile())
+	}
+	if ctx.Viper.GetBool(flatshadow.StoreFlag) {
+		return flatshadow.RequireLocalnet(flatshadow.StoreFlag, ctx.Config.GenesisFile())
+	}
+	if !ctx.Viper.GetBool(flatshadow.Flag) {
+		return nil
 	}
 	chainID := ctx.Viper.GetString(flags.FlagChainID)
 	if embedded {
 		genesis, err := cmttypes.GenesisDocFromFile(ctx.Config.GenesisFile())
 		if err != nil {
-			return fmt.Errorf("--%s: read chain ID from genesis: %w", flag, err)
+			return fmt.Errorf("--%s: read chain ID from genesis: %w", flatshadow.Flag, err)
 		}
 		chainID = genesis.ChainID
 	}
 	if chainID == cmttypes.NibiruMainnetChainID || strings.HasPrefix(chainID, "nibiru-testnet-") {
-		return fmt.Errorf("--%s cannot be used on %s yet", flag, chainID)
+		return fmt.Errorf("--%s cannot be used on %s yet", flatshadow.Flag, chainID)
 	}
 	return nil
 }
@@ -294,11 +296,8 @@ func checkFlatChain(ctx *sdkserver.Context, embedded bool) error {
 // store for this run if the node has switched, whatever the flags say.
 func chooseStore(ctx *sdkserver.Context, embedded bool) error {
 	height := ctx.Viper.GetInt64(flatshadow.SwitchFlag)
-	if ctx.Viper.GetBool(flatshadow.StoreFlag) {
-		if height != 0 {
-			return fmt.Errorf("--%s and --%s cannot be used together", flatshadow.StoreFlag, flatshadow.SwitchFlag)
-		}
-		return nil
+	if height != 0 && ctx.Viper.GetBool(flatshadow.StoreFlag) {
+		return fmt.Errorf("--%s and --%s cannot be used together", flatshadow.StoreFlag, flatshadow.SwitchFlag)
 	}
 	if height != 0 && (height < 2 || !embedded) {
 		return fmt.Errorf("--%s needs a height above 1 and --%s", flatshadow.SwitchFlag, WithTendermint)

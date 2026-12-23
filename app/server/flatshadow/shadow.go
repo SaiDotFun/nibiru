@@ -39,6 +39,7 @@ const Flag = "flat-shadow"
 const (
 	flatName       = "flat"
 	checkpointName = "flat-source"
+	discardedName  = "flat-discarded"
 	journalDir     = "flat-journal.db"
 	ownedFile      = "flat-shadow.owned"
 )
@@ -205,8 +206,20 @@ func syncDir(dir string) error {
 	return errors.Join(d.Sync(), d.Close())
 }
 
+// discard deletes the copy. It renames the copy first, because every start reads
+// flat.db and a half-deleted one would stop a node that is on IAVL.
 func (s *Shadow) discard() error {
-	return errors.Join(os.RemoveAll(s.path(flatName)), os.RemoveAll(s.path(checkpointName)))
+	if err := os.RemoveAll(s.path(discardedName)); err != nil {
+		return err
+	}
+	if err := os.Rename(s.path(flatName), s.path(discardedName)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := syncDir(s.dataDir); err != nil {
+		return err
+	}
+	atStep("discarding")
+	return errors.Join(os.RemoveAll(s.path(discardedName)), os.RemoveAll(s.path(checkpointName)))
 }
 
 // copiedHeight is the committed height of the copy, or 0 without a usable one.

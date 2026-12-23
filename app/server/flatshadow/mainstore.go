@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/cockroachdb/pebble"
 	dbm "github.com/cometbft/cometbft-db"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
+	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/flatswitch"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/live"
@@ -61,6 +63,20 @@ func own(dataDir string) error {
 		return err
 	}
 	return syncDir(dataDir)
+}
+
+// RequireLocalnet refuses flag unless the genesis file is a localnet's. It is
+// the one rule for running on the flat store and for switching to it: a node
+// that could switch where it cannot start on flat would never start again.
+func RequireLocalnet(flag, genesisFile string) error {
+	genesis, err := cmttypes.GenesisDocFromFile(genesisFile)
+	if err != nil {
+		return fmt.Errorf("--%s: read chain ID from genesis: %w", flag, err)
+	}
+	if !strings.HasPrefix(genesis.ChainID, "nibiru-localnet-") {
+		return fmt.Errorf("--%s cannot be used on %s: it is not a localnet", flag, genesis.ChainID)
+	}
+	return nil
 }
 
 // OwnsStore reports whether the node's state is in the flat database, so that
