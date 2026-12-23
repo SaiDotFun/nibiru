@@ -107,7 +107,7 @@ func TestContractAdapterWrites(t *testing.T) {
 	require.NoError(t, k.CheckPermissions(stranger, ctx, sudo.RoleWasmDeployer))
 	events := ctx.EventManager().Events()
 	require.Len(t, events, 1, "contract events stay hidden behind the native event")
-	require.Equal(t, "eth.sudo.v1.EventUpdateSudoers", events[0].Type)
+	require.Equal(t, "nibiru.sudo.v1.EventUpdateSudoers", events[0].Type)
 	_, err = k.UpdateRoleMembers(ctx, &sudo.MsgUpdateRoleMembers{Sender: root.String(), Role: sudo.RoleWasmDeployer, Remove: []string{stranger.String()}})
 	require.NoError(t, err)
 	require.Error(t, k.CheckPermissions(stranger, ctx, sudo.RoleWasmDeployer))
@@ -193,14 +193,15 @@ func TestContractConsumers(t *testing.T) {
 		msg := &wasmtypes.MsgExecuteContract{Sender: actor.String(), Contract: contract.String(), Msg: []byte(`{}`)}
 		tx := zeroGasTx{msgs: []sdk.Msg{msg}}
 		require.True(t, ante.IsZeroGasActorTx(tx, nibiru.SudoKeeper.GetZeroGasActors(ctx)), "proposal lanes")
-		var gasLimit uint64
-		_, err := zeroGasAnte.AnteHandle(ctx.WithGasMeter(sdk.NewGasMeter(1)), tx, false,
+		var used uint64
+		_, err := zeroGasAnte.AnteHandle(ctx.WithGasMeter(sdk.NewGasMeter(1_000_000)), tx, false,
 			func(ctx sdk.Context, _ sdk.Tx, _ bool) (sdk.Context, error) {
-				gasLimit = ctx.GasMeter().Limit()
+				ctx.GasMeter().ConsumeGas(1_000, "execute")
+				used = ctx.GasMeter().GasConsumed()
 				return ctx, nil
 			})
 		require.NoError(t, err)
-		require.Zero(t, gasLimit, "ante copy sees the contract's zero-gas actors")
+		require.Zero(t, used, "ante copy sees the contract's zero-gas actors")
 	})
 
 	t.Run("EVM", func(t *testing.T) {
