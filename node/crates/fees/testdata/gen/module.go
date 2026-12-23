@@ -4,16 +4,20 @@ import (
 	"encoding/hex"
 	"fmt"
 	"math"
+	"math/rand"
 	"sort"
 
 	sdkioerrors "cosmossdk.io/errors"
 	sdkmath "cosmossdk.io/math"
 	"github.com/cosmos/gogoproto/proto"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protowire"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/query"
 	auth "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	bank "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
@@ -28,6 +32,8 @@ type message struct {
 	Sender  string `json:"sender"`
 	TypeURL string `json:"type_url"`
 	Value   string `json:"value"`
+	// GasLimit is zero for no limit.
+	GasLimit uint64 `json:"gas_limit,omitempty"`
 
 	Setup     map[string]*string `json:"setup"`
 	Codespace string             `json:"codespace"`
@@ -47,7 +53,9 @@ type queryCase struct {
 
 func unibiCoins(n int64) sdk.Coins { return sdk.NewCoins(sdk.NewInt64Coin("unibi", n)) }
 
-func moduleVectors(chain *app.NibiruApp, ctx sdk.Context) map[string]any {
+// moduleVectors runs the fixed cases, or count random messages and as many
+// queries when count is not zero.
+func moduleVectors(chain *app.NibiruApp, ctx sdk.Context, count int, seed int64) map[string]any {
 	person := func(b byte) sdk.AccAddress {
 		out := make(sdk.AccAddress, 20)
 		for i := range out {
@@ -77,33 +85,32 @@ func moduleVectors(chain *app.NibiruApp, ctx sdk.Context) map[string]any {
 	initial := dump(chain, ctx)
 
 	var messages []message
-	run := func(name string, off bool, msg sdk.Msg) {
+	exec := func(name string, limit uint64, value []byte, msg sdk.Msg, setup func(sdk.Context)) message {
 		base, _ := ctx.CacheContext()
-		if off {
-			if err := chain.BankKeeper.SetParams(base, bank.Params{DefaultSendEnabled: false}); err != nil {
-				panic(err)
-			}
-		}
+		setup(base)
 		before := dump(chain, base)
-		value, err := proto.Marshal(msg)
-		if err != nil {
-			panic(err)
-		}
 		m := message{
 			Name: name, Sender: alice.String(), TypeURL: sdk.MsgTypeURL(msg), Value: hex.EncodeToString(value),
-			Setup: diff(initial, before), Events: []event{},
+			GasLimit: limit, Setup: diff(initial, before), Events: []event{},
 		}
 		meter := sdk.NewInfiniteGasMeter()
+		if limit > 0 {
+			meter = sdk.NewGasMeter(limit)
+		}
 		branch, _ := base.WithGasMeter(meter).CacheContext()
 		result, err := func() (r *sdk.Result, err error) {
 			defer func() {
-				if p := recover(); p != nil {
+				p := recover()
+				if out, ok := p.(sdk.ErrorOutOfGas); ok {
+					err = sdkioerrors.Wrap(sdkerrors.ErrOutOfGas, out.Descriptor)
+				} else if p != nil {
 					err = sdkioerrors.Wrap(sdkioerrors.ErrPanic, fmt.Sprint(p))
 				}
 			}()
 			if err := msg.ValidateBasic(); err != nil {
 				return nil, err
 			}
+			m.Sender = msg.GetSigners()[0].String()
 			return chain.MsgServiceRouter().Handler(msg)(branch, msg)
 		}()
 		m.Codespace, m.Code, _ = sdkioerrors.ABCIInfo(err, false)
@@ -118,7 +125,20 @@ func moduleVectors(chain *app.NibiruApp, ctx sdk.Context) map[string]any {
 			}
 			m.Changes = diff(before, dump(chain, branch))
 		}
-		messages = append(messages, m)
+		return m
+	}
+	run := func(name string, off bool, msg sdk.Msg) {
+		value, err := proto.Marshal(msg)
+		if err != nil {
+			panic(err)
+		}
+		messages = append(messages, exec(name, 0, value, msg, func(ctx sdk.Context) {
+			if off {
+				if err := chain.BankKeeper.SetParams(ctx, bank.Params{DefaultSendEnabled: false}); err != nil {
+					panic(err)
+				}
+			}
+		}))
 	}
 	send := func(to string, coins ...sdk.Coin) *bank.MsgSend {
 		return &bank.MsgSend{FromAddress: alice.String(), ToAddress: to, Amount: coins}
@@ -127,6 +147,35 @@ func moduleVectors(chain *app.NibiruApp, ctx sdk.Context) map[string]any {
 	out := func(to sdk.AccAddress, coins ...sdk.Coin) bank.Output { return bank.NewOutput(to, coins) }
 	multi := func(input bank.Input, outputs ...bank.Output) *bank.MsgMultiSend {
 		return bank.NewMsgMultiSend([]bank.Input{input}, outputs)
+	}
+
+	var queries []queryCase
+	askRaw := func(name, path string, data []byte) *abci.ResponseQuery {
+		defer func() {
+			// The gRPC server answers a panic with this code.
+			if p := recover(); p != nil {
+				queries = append(queries, queryCase{Name: name, Path: path, Request: hex.EncodeToString(data), GrpcCode: uint32(codes.Internal)})
+			}
+		}()
+		res, err := chain.GRPCQueryRouter().Route(path)(ctx, abci.RequestQuery{Path: path, Data: data})
+		q := queryCase{Name: name, Path: path, Request: hex.EncodeToString(data)}
+		if err != nil {
+			q.GrpcCode = uint32(status.Code(err))
+		} else {
+			q.Response = hex.EncodeToString(res.Value)
+		}
+		queries = append(queries, q)
+		return &res
+	}
+	if count > 0 {
+		r := randomModule{
+			Rand: rand.New(rand.NewSource(seed)), chain: chain, ctx: ctx,
+			people: []sdk.AccAddress{alice, alice, alice, bob, fresh, make(sdk.AccAddress, 32)},
+			run:    exec, ask: func(name, path string, data []byte) { askRaw(name, path, data) },
+		}
+		messages = r.messages(count, seed)
+		r.queries(count, seed)
+		return map[string]any{"initial": initial, "messages": messages, "queries": queries}
 	}
 
 	run("send", false, send(bob.String(), c("unibi", 5)))
@@ -181,22 +230,42 @@ func moduleVectors(chain *app.NibiruApp, ctx sdk.Context) map[string]any {
 	run("multi to blocked module", false, multi(in(c("unibi", 2)), out(bob, c("unibi", 1)), out(auth.NewModuleAddress("evm"), c("unibi", 1))))
 	run("multi too much", false, multi(in(c("unibi", 2_000_000)), out(bob, c("unibi", 2_000_000))))
 
-	var queries []queryCase
 	ask := func(name, path string, req proto.Message) *abci.ResponseQuery {
 		data, err := proto.Marshal(req)
 		if err != nil {
 			panic(err)
 		}
-		res, err := chain.GRPCQueryRouter().Route(path)(ctx, abci.RequestQuery{Path: path, Data: data})
-		q := queryCase{Name: name, Path: path, Request: hex.EncodeToString(data)}
-		if err != nil {
-			q.GrpcCode = uint32(status.Code(err))
-		} else {
-			q.Response = hex.EncodeToString(res.Value)
-		}
-		queries = append(queries, q)
-		return &res
+		return askRaw(name, path, data)
 	}
+	// Found by random cases. Go reads amounts in any base, and a coin may lack one.
+	for _, amount := range []string{"", "0x10", "010", "1_000", "+5", "-0", "0b11", "08", "1__0", "1_"} {
+		coins := []rawCoin{{"unibi", amount}}
+		party := func(n protowire.Number, a sdk.AccAddress) []byte {
+			return field(nil, n, putCoins(field(nil, 1, []byte(a.String())), 2, coins))
+		}
+		for _, raw := range [][]byte{
+			putCoins(field(field(nil, 1, []byte(alice.String())), 2, []byte(bob.String())), 3, coins),
+			append(party(1, alice), party(2, bob)...),
+		} {
+			var msg sdk.Msg = &bank.MsgSend{}
+			if raw[1] != 43 { // An address alone is 43 bytes long.
+				msg = &bank.MsgMultiSend{}
+			}
+			if err := proto.Unmarshal(raw, msg); err != nil {
+				continue // The transaction decoder refuses it.
+			}
+			messages = append(messages, exec(fmt.Sprintf("%T with amount %q", msg, amount), 0, raw, msg, func(sdk.Context) {}))
+		}
+	}
+	for _, limit := range []uint64{500, 2500, 6000, 12000} {
+		msg := send(fresh.String(), c("unibi", 5))
+		raw, err := proto.Marshal(msg)
+		if err != nil {
+			panic(err)
+		}
+		messages = append(messages, exec(fmt.Sprintf("send with gas limit %d", limit), limit, raw, msg, func(sdk.Context) {}))
+	}
+
 	const bankQuery, authQuery = "/cosmos.bank.v1beta1.Query/", "/cosmos.auth.v1beta1.Query/"
 	ask("balance", bankQuery+"Balance", &bank.QueryBalanceRequest{Address: alice.String(), Denom: "unibi"})
 	ask("no balance", bankQuery+"Balance", &bank.QueryBalanceRequest{Address: fresh.String(), Denom: "unibi"})
@@ -221,6 +290,21 @@ func moduleVectors(chain *app.NibiruApp, ctx sdk.Context) map[string]any {
 		ask(fmt.Sprintf("spendable page %d", i), bankQuery+"SpendableBalances", &bank.QuerySpendableBalancesRequest{Address: alice.String(), Pagination: page})
 		ask(fmt.Sprintf("total supply page %d", i), bankQuery+"TotalSupply", &bank.QueryTotalSupplyRequest{Pagination: page})
 	}
+	// Found by random cases.
+	for i, page := range []*query.PageRequest{
+		{Key: []byte("many0500"), Limit: 2, Reverse: true}, {Key: []byte("many050"), Limit: 2, Reverse: true}, {Key: []byte("zzz"), Limit: 2, Reverse: true},
+		{Key: []byte("many119"), Limit: 2, Reverse: true},
+		{Offset: 5, Limit: math.MaxUint64}, {Offset: 5, Limit: math.MaxUint64 - 5}, {Offset: 5, Limit: math.MaxUint64 - 2, CountTotal: true},
+	} {
+		ask(fmt.Sprintf("odd page %d", i), bankQuery+"AllBalances", &bank.QueryAllBalancesRequest{Address: bob.String(), Pagination: page})
+		ask(fmt.Sprintf("odd supply page %d", i), bankQuery+"TotalSupply", &bank.QueryTotalSupplyRequest{Pagination: page})
+	}
+	// An empty key counts as a key. The Go types cannot write one.
+	limit := field(nil, 1, nil)
+	limit = protowire.AppendVarint(protowire.AppendTag(limit, 3, protowire.VarintType), 2)
+	offset := protowire.AppendVarint(protowire.AppendTag(limit, 2, protowire.VarintType), 5)
+	askRaw("empty key", bankQuery+"TotalSupply", field(nil, 1, limit))
+	askRaw("empty key and offset", bankQuery+"TotalSupply", field(nil, 1, offset))
 	ask("all balances bad address", bankQuery+"AllBalances", &bank.QueryAllBalancesRequest{Address: "x"})
 	// Follow next_key to the end, in both directions.
 	for _, reverse := range []bool{false, true} {

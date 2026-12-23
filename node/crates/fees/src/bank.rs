@@ -349,11 +349,12 @@ pub(crate) fn set_amount(
     key: &[u8],
     amount: U256,
 ) -> Result<()> {
-    Ok(if amount.is_zero() {
-        store.delete(key)?
+    if amount.is_zero() {
+        store.delete(key)?;
     } else {
-        store.set(key, amount.to_string().as_bytes())?
-    })
+        store.set(key, amount.to_string().as_bytes())?;
+    }
+    Ok(())
 }
 
 fn word_at(store: &dyn KvRead, key: &[u8]) -> Result<U256> {
@@ -414,11 +415,12 @@ pub(crate) fn set_remainder(
     wei: U256,
 ) -> Result<()> {
     let key = remainder_key(addr);
-    Ok(if wei.is_zero() {
-        store.delete(&key)?
+    if wei.is_zero() {
+        store.delete(&key)?;
     } else {
-        store.set(&key, &wei.to_be_bytes::<32>())?
-    })
+        store.set(&key, &wei.to_be_bytes::<32>())?;
+    }
+    Ok(())
 }
 
 fn has_unibi(coins: &[Coin]) -> bool {

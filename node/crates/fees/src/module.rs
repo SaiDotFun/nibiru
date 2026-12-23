@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 
+use nibiru_node_tx::Int;
 use nibiru_node_types::{
     self as types, AnyMsg, BlockCtx, Event, ExecResult, GasMeter, KvRead,
     KvWrite, Module,
@@ -14,13 +15,10 @@ use nibiru_std::proto::cosmos::auth::v1beta1::{
     QueryAccountRequest, QueryAccountResponse,
 };
 use nibiru_std::proto::cosmos::bank::v1beta1::{
-    Params, QueryAllBalancesRequest, QueryAllBalancesResponse,
-    QueryBalanceRequest, QueryBalanceResponse, QuerySupplyOfRequest,
-    QuerySupplyOfResponse, QueryTotalSupplyRequest, QueryTotalSupplyResponse,
+    Params, QueryAllBalancesResponse, QueryBalanceRequest, QueryBalanceResponse,
+    QuerySupplyOfRequest, QuerySupplyOfResponse, QueryTotalSupplyResponse,
 };
-use nibiru_std::proto::cosmos::base::query::v1beta1::{
-    PageRequest, PageResponse,
-};
+use nibiru_std::proto::cosmos::base::query::v1beta1::PageResponse;
 use nibiru_std::proto::cosmos::base::v1beta1::Coin as ProtoCoin;
 use prost::Message;
 use ruint::aliases::U256;
@@ -29,9 +27,8 @@ use crate::bank::{event, BALANCES, STORE, SUPPLY};
 use crate::coin::parse_amount;
 use crate::keys::{has, key};
 use crate::{
-    coins_to_string, module_address, parse_bech32_address, sdk, validate_coins,
-    validate_denom, Accounts, Bank, Coin, Error, GasKv, NativeBank, Result,
-    DENOM_UNIBI,
+    coins_to_string, module_address, parse_bech32_address, sdk, validate_denom,
+    Accounts, Bank, Coin, Error, GasKv, NativeBank, Result, DENOM_UNIBI,
 };
 
 pub const MSG_SEND: &str = "/cosmos.bank.v1beta1.MsgSend";
@@ -140,7 +137,7 @@ impl BankModule {
             // methods have the same request and response fields.
             "/cosmos.bank.v1beta1.Query/AllBalances"
             | "/cosmos.bank.v1beta1.Query/SpendableBalances" => {
-                let QueryAllBalancesRequest {
+                let wire::BalancesRequest {
                     address,
                     pagination,
                 } = request(data)?;
@@ -156,7 +153,7 @@ impl BankModule {
                 Ok(response.encode_to_vec())
             }
             "/cosmos.bank.v1beta1.Query/TotalSupply" => {
-                let QueryTotalSupplyRequest { pagination } = request(data)?;
+                let wire::SupplyRequest { pagination } = request(data)?;
                 let (mut supply, pagination) =
                     coin_page(store, &key(STORE, &[SUPPLY]), pagination)
                         .map_err(|e| match e {
@@ -291,6 +288,35 @@ mod wire {
         pub address: Vec<u8>,
         #[prost(message, repeated, tag = "2")]
         pub coins: Vec<Coin>,
+    }
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct BalancesRequest {
+        #[prost(string, tag = "1")]
+        pub address: String,
+        #[prost(message, optional, tag = "2")]
+        pub pagination: Option<PageRequest>,
+    }
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct SupplyRequest {
+        #[prost(message, optional, tag = "1")]
+        pub pagination: Option<PageRequest>,
+    }
+
+    /// Go tells an empty key from an absent one.
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct PageRequest {
+        #[prost(bytes = "vec", optional, tag = "1")]
+        pub key: Option<Vec<u8>>,
+        #[prost(uint64, tag = "2")]
+        pub offset: u64,
+        #[prost(uint64, tag = "3")]
+        pub limit: u64,
+        #[prost(bool, tag = "4")]
+        pub count_total: bool,
+        #[prost(bool, tag = "5")]
+        pub reverse: bool,
     }
 
     #[derive(Clone, PartialEq, prost::Message)]
@@ -512,15 +538,28 @@ fn positive_coins(coins: &[wire::Coin]) -> Result<Vec<Coin>> {
             .collect();
         sdk::invalid_coins(all.join(","))
     };
-    let coins = coins
-        .iter()
-        .map(|c| Ok(Coin::new(text(&c.denom), parse_amount(&c.amount)?)))
-        .collect::<Result<Vec<_>>>()
-        .map_err(|_| invalid())?;
-    if coins.is_empty() || validate_coins(&coins).is_err() {
+    let mut out: Vec<Coin> = Vec::with_capacity(coins.len());
+    for coin in coins {
+        let denom = text(&coin.denom);
+        if validate_denom(&denom).is_err()
+            || out.last().is_some_and(|last| denom <= last.denom)
+        {
+            return Err(invalid());
+        }
+        if coin.amount.is_empty() {
+            return Err(sdk::panicked("nil pointer dereference"));
+        }
+        let amount = Int::parse(&coin.amount)
+            .ok_or_else(|| sdk::tx_decode("invalid integer"))?;
+        if amount.negative || amount.abs.is_zero() {
+            return Err(invalid());
+        }
+        out.push(Coin::new(denom, amount.abs));
+    }
+    if out.is_empty() {
         return Err(invalid());
     }
-    Ok(coins)
+    Ok(out)
 }
 
 fn bank_error(code: u32, log: &str) -> Error {
@@ -548,7 +587,7 @@ fn query_address(text: &str) -> Result<Vec<u8>> {
 fn coin_page(
     store: &dyn KvRead,
     prefix: &[u8],
-    page: Option<PageRequest>,
+    page: Option<wire::PageRequest>,
 ) -> Result<(Vec<ProtoCoin>, PageResponse)> {
     let (records, response) = paginate(store, prefix, page.unwrap_or_default())?;
     let coins = records
@@ -569,9 +608,9 @@ fn coin_page(
 fn paginate(
     store: &dyn KvRead,
     prefix: &[u8],
-    page: PageRequest,
+    page: wire::PageRequest,
 ) -> Result<(Vec<types::Record>, PageResponse)> {
-    if page.offset > 0 && !page.key.is_empty() {
+    if page.offset > 0 && page.key.is_some() {
         return Err(sdk::invalid_request(
             "paginate: invalid request, either offset or key is expected, got both",
         ));
@@ -580,16 +619,31 @@ fn paginate(
         0 => (100, true),
         limit => (limit, page.count_total),
     };
+    let key = page.key.unwrap_or_default();
     // Keys carry the total only for offsets.
-    let count_total = count_total && page.key.is_empty();
-    let at_key = [prefix, &page.key].concat();
-    let (start, end) = if page.reverse && !page.key.is_empty() {
-        // The key itself is the first record of the page.
-        (prefix.to_vec(), [&at_key[..], &[0]].concat())
+    let count_total = count_total && key.is_empty();
+    let at_key = [prefix, &key].concat();
+    let after_all = prefix_end(prefix);
+    let (start, end) = if page.reverse && !key.is_empty() {
+        // Go starts at the first record from the key on, and ends the range at
+        // the one after it. It panics when there is no such record, and reads
+        // everything when no record follows the key.
+        let mut rows = store.range(Some(&at_key), Some(&after_all), false)?;
+        let end = match (rows.next().transpose()?, rows.next().transpose()?) {
+            (None, _) => after_all,
+            (Some(_), Some((next, _))) => next,
+            (Some(_), None) => {
+                return Err(sdk::unknown_request(
+                    "prefixIterator invalid, cannot call Key()",
+                ))
+            }
+        };
+        (prefix.to_vec(), end)
     } else {
-        (at_key, prefix_end(prefix))
+        (at_key, after_all)
     };
-    let last = page.offset.saturating_add(limit);
+    // Go's sums wrap around.
+    let last = page.offset.wrapping_add(limit);
     let (mut count, mut records, mut next_key) = (0u64, vec![], vec![]);
     for record in store.range(Some(&start), Some(&end), page.reverse)? {
         let (key, value) = record?;
@@ -600,10 +654,8 @@ fn paginate(
         let key = key[prefix.len()..].to_vec();
         if count <= last {
             records.push((key, value));
-        } else {
-            if count == last + 1 {
-                next_key = key;
-            }
+        } else if count == last.wrapping_add(1) {
+            next_key = key;
             if !count_total {
                 break;
             }

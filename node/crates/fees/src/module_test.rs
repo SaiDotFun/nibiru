@@ -1,5 +1,6 @@
 //! Replays the `module` part of `testdata/bank.json`: messages through Go's
-//! message router and queries through its gRPC router.
+//! message router and queries through its gRPC router. `BANK_VECTORS` names
+//! another file to replay, such as random cases.
 
 use nibiru_node_types::MemStore;
 use serde::Deserialize;
@@ -26,6 +27,7 @@ struct Msg {
     sender: String,
     type_url: String,
     value: String,
+    gas_limit: Option<u64>,
     setup: Changes,
     codespace: String,
     code: u32,
@@ -44,8 +46,11 @@ struct Query {
 }
 
 fn load() -> (MemStore, Vectors) {
-    let file: File =
-        serde_json::from_str(include_str!("../testdata/bank.json")).unwrap();
+    let text = match std::env::var("BANK_VECTORS") {
+        Ok(path) => std::fs::read_to_string(path).unwrap(),
+        Err(_) => include_str!("../testdata/bank.json").into(),
+    };
+    let file: File = serde_json::from_str(&text).unwrap();
     let mut state = MemStore::default();
     apply(&mut state, &file.module.initial);
     (state, file.module)
@@ -59,7 +64,10 @@ fn messages_match_go() {
         let mut before = initial.clone();
         apply(&mut before, &m.setup);
         let mut after = before.clone();
-        let mut gas = TxGas::unbounded(u64::MAX);
+        let mut gas = match m.gas_limit {
+            Some(limit) => TxGas::finite(limit),
+            None => TxGas::unbounded(u64::MAX),
+        };
         let msg = AnyMsg {
             type_url: m.type_url.clone(),
             value: hex::decode(&m.value).unwrap(),
@@ -70,6 +78,10 @@ fn messages_match_go() {
             Err(Error::Abci {
                 codespace, code, ..
             }) => (codespace.to_string(), *code),
+            // The transaction's caller turns this into a result code.
+            Err(Error::Node(types::Error::OutOfGas { .. })) => {
+                ("sdk".into(), 11)
+            }
             Err(e) => (e.to_string(), u32::MAX),
         };
         let want = (m.codespace.clone(), m.code);
