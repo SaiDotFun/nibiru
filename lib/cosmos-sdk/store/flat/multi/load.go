@@ -69,7 +69,7 @@ func (s *Store) load(version int64, upgrades *types.StoreUpgrades) error {
 	if err != nil {
 		return fmt.Errorf("load height %d: %w", version, err)
 	}
-	source, err := readCommitInfo(s.db, sourceKey())
+	source, err := readCommitInfo(s.db, SourceKey())
 	if err != nil {
 		return fmt.Errorf("import source: %w", err)
 	}
@@ -79,9 +79,18 @@ func (s *Store) load(version int64, upgrades *types.StoreUpgrades) error {
 			return err
 		}
 	}
-	summaries, err := s.summariesAt(info, tip)
+	var sourceID types.CommitID
+	if source != nil {
+		sourceID = source.CommitID()
+	}
+	summaries, err := s.summariesAt(info, tip, sourceID.Version)
 	if err != nil {
 		return fmt.Errorf("load height %d: %w", version, err)
+	}
+
+	if version < sourceID.Version {
+		s.logger.Info("WARNING: this height was committed on IAVL, so its flat records are not checked",
+			"height", version, "last_iavl_height", sourceID.Version)
 	}
 
 	committed := map[string]bool{}
@@ -120,30 +129,40 @@ func (s *Store) load(version int64, upgrades *types.StoreUpgrades) error {
 	}
 	s.block.Store(block)
 	s.summaries, s.prepared, s.removed = summaries, nil, removed
-	s.tip, s.lastCommitInfo, s.lastCommitID = tip, info, info.CommitID()
-	s.imported = 0
-	if source != nil {
-		s.imported = source.Version
-		if version == source.Version {
-			s.lastCommitID = source.CommitID()
-		}
-	}
+	s.source, s.tip, s.lastCommitInfo = sourceID, tip, info
 	return nil
 }
 
 // summariesAt returns the summary of every store with records at info's
-// height, checked against the hashes in info.
-func (s *Store) summariesAt(info *types.CommitInfo, tip int64) (map[string]lthash.Summary, error) {
+// height. On the way down from tip it checks them against every commit info:
+// a damaged record can cancel out between two heights. Below source, the last
+// height committed on IAVL, commit info may have IAVL hashes, which say nothing
+// about flat records.
+func (s *Store) summariesAt(
+	info *types.CommitInfo, tip, source int64,
+) (map[string]lthash.Summary, error) {
 	summaries, err := storedSummaries(s.db)
 	if err != nil {
 		return nil, err
 	}
 	for height := tip; height > info.Version; height-- {
+		if height >= source {
+			committed, err := s.GetCommitInfo(height)
+			if err != nil {
+				return nil, err
+			}
+			if err := checkSummaries(committed, summaries); err != nil {
+				return nil, err
+			}
+		}
 		net, err := s.blockDelta(height)
 		if err != nil {
 			return nil, err
 		}
 		undo(net, summaries)
+	}
+	if info.Version < source {
+		return summaries, nil
 	}
 	return summaries, checkSummaries(info, summaries)
 }
@@ -232,11 +251,23 @@ func (s *Store) upgrade(
 		}
 		removed[name] = true
 	}
+	renamed := map[string]bool{}
 	for _, rename := range upgrades.Renamed {
-		if !existing[rename.OldKey] {
-			return nil, fmt.Errorf("cannot rename store %s: it does not exist", rename.OldKey)
+		renamed[rename.OldKey] = true
+	}
+	targets := map[string]bool{}
+	for _, rename := range upgrades.Renamed {
+		from, to := rename.OldKey, rename.NewKey
+		switch {
+		case !existing[from]:
+			return nil, fmt.Errorf("cannot rename store %s: it does not exist", from)
+		case existing[to] && !renamed[to], targets[to]:
+			return nil, fmt.Errorf("cannot rename store %s to %s: that store has records", from, to)
+		case s.mounts[s.keysByName[to]] != types.StoreTypeIAVL || s.keysByName[to] == nil:
+			return nil, fmt.Errorf("cannot rename store %s to %s: that store is not mounted", from, to)
 		}
-		for _, name := range []string{rename.OldKey, rename.NewKey} {
+		targets[to] = true
+		for _, name := range []string{from, to} {
 			if err := clearStore(name); err != nil {
 				return nil, err
 			}
@@ -269,6 +300,10 @@ func scan(r flat.Reader, store string, f func(key, value []byte)) (err error) {
 // RollbackToVersion makes target the latest height and reloads it. Each undone
 // block is one synced batch, so an interrupted rollback leaves a complete
 // height at or above target and can be run again.
+//
+// The mounted stores must be those of target. To cross an upgrade that changed
+// them, mount the old stores and call this without loading first. The rollback
+// command loads first, so it cannot do that.
 func (s *Store) RollbackToVersion(target int64) error {
 	if target <= 0 {
 		return fmt.Errorf("invalid rollback height target: %d", target)
@@ -279,6 +314,14 @@ func (s *Store) RollbackToVersion(target int64) error {
 	}
 	if target > tip {
 		return fmt.Errorf("roll back to height %d, latest %d: %w", target, tip, flat.ErrFutureHeight)
+	}
+	source, err := readCommitInfo(s.db, SourceKey())
+	if err != nil {
+		return fmt.Errorf("import source: %w", err)
+	}
+	if source != nil && target < source.Version {
+		return fmt.Errorf("roll back to height %d: blocks up to %d were committed on IAVL",
+			target, source.Version)
 	}
 	// Drop a pass that is due for the current tip: it could prune the target.
 	s.pruneMu.Lock()
@@ -299,13 +342,12 @@ func (s *Store) RollbackToVersion(target int64) error {
 	}
 	s.readers.release(reader.handle)
 	// Compute the target's hashes before the first write, so that a rollback
-	// that cannot finish changes nothing. Heights below an import fail here:
-	// their commit info has IAVL hashes.
+	// that cannot finish changes nothing.
 	info, err := s.GetCommitInfo(target)
 	if err != nil {
 		return err
 	}
-	if _, err := s.summariesAt(info, tip); err != nil {
+	if _, err := s.summariesAt(info, tip, 0); err != nil {
 		return fmt.Errorf("roll back to height %d: %w", target, err)
 	}
 	if err := s.CheckStoreLayout(target); err != nil {

@@ -55,8 +55,7 @@ func (r *Replayer) Follow(ctx context.Context) error {
 }
 
 // CatchUp applies every entry up to the journal's tip and returns the height
-// the target reached. Before a handoff, compare that height with the last
-// height of the source.
+// the target reached. Before a handoff, call Ready.
 func (r *Replayer) CatchUp(ctx context.Context) (int64, error) {
 	height := r.target.LastCommitID().Version
 	prev, err := r.journal.At(height)
@@ -124,6 +123,33 @@ func (r *Replayer) apply(e Entry) (err error) {
 	block.Write()
 	if got := r.target.Commit().Version; got != e.Height() {
 		return fmt.Errorf("%w: target committed %d instead of %d", ErrConflict, got, e.Height())
+	}
+	return nil
+}
+
+// Ready returns nil if the target holds exactly the state of last, the source's
+// final commit before the switch, with no block missing since the import. Call
+// it once the source has stopped. It compares heights, app hashes and the
+// journal's chain of blocks. It does not rescan the records.
+func (r *Replayer) Ready(last types.CommitID) error {
+	if err := r.journal.Err(); err != nil {
+		return err
+	}
+	height := r.target.LastCommitID().Version
+	if height != last.Version {
+		return fmt.Errorf("%w: target is at %d, source stopped at %d", ErrGap, height, last.Version)
+	}
+	root := r.imported.Hash // nothing to replay: the import is the last commit
+	if height != r.imported.Version {
+		e, err := r.journal.At(height)
+		if err != nil {
+			return err
+		}
+		root = e.Root
+	}
+	if len(root) == 0 || !bytes.Equal(root, last.Hash) {
+		return fmt.Errorf("%w: target was built from app hash %X at %d, source has %X",
+			ErrConflict, root, height, last.Hash)
 	}
 	return nil
 }

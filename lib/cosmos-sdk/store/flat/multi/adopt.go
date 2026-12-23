@@ -33,11 +33,14 @@ func Adopt(db *pebble.DB, height int64, timestamp time.Time) (types.CommitID, er
 	if latest != nil {
 		return types.CommitID{}, errors.New("adopt: the database already has a commit")
 	}
-	source, err := readCommitInfo(db, sourceKey())
+	source, err := readCommitInfo(db, SourceKey())
 	if err != nil {
 		return types.CommitID{}, fmt.Errorf("adopt: import source: %w", err)
 	}
-	if source != nil && source.Version != height {
+	if source == nil {
+		return types.CommitID{}, errors.New("adopt: the database has no import")
+	}
+	if source.Version != height {
 		return types.CommitID{}, fmt.Errorf(
 			"adopt: the import has height %d, not %d", source.Version, height)
 	}
@@ -61,6 +64,61 @@ func Adopt(db *pebble.DB, height int64, timestamp time.Time) (types.CommitID, er
 		return types.CommitID{}, err
 	}
 	return info.CommitID(), nil
+}
+
+// HandOff ends the time in which db followed a running IAVL store. source is the
+// commit info of IAVL's last block. The Store then reports that block's IAVL ID
+// until it commits the next one, whose header carries the IAVL hash. Call it
+// with IAVL stopped, before loading a Store on db, and only after the journal's
+// Ready has passed: HandOff cannot tell if the records are those of source. It
+// is one synced batch and can be repeated.
+func HandOff(db *pebble.DB, source *types.CommitInfo) error {
+	latest, err := getHeight(db, history.LatestKey())
+	if err != nil {
+		return err
+	}
+	if latest == 0 || source.Version != latest {
+		return fmt.Errorf("hand off: the copy is at height %d, IAVL at %d", latest, source.Version)
+	}
+	imported, err := readCommitInfo(db, SourceKey())
+	if err != nil {
+		return fmt.Errorf("hand off: import source: %w", err)
+	}
+	if imported == nil {
+		return errors.New("hand off: the database has no import")
+	}
+	info, err := getCommitInfo(db, latest)
+	if err != nil {
+		return fmt.Errorf("hand off: %w", err)
+	}
+	var want, got []string
+	for _, store := range info.StoreInfos {
+		want = append(want, store.Name)
+	}
+	for _, store := range source.StoreInfos {
+		// Older binaries also listed memory stores, which have no state.
+		if store.CommitId.Version != 0 || len(store.CommitId.Hash) != 0 {
+			got = append(got, store.Name)
+		}
+	}
+	slices.Sort(got)
+	if !slices.Equal(want, got) {
+		return fmt.Errorf("hand off: the copy has stores %v, IAVL has %v", want, got)
+	}
+
+	value, err := source.Marshal()
+	if err != nil {
+		return err
+	}
+	batch := db.NewBatch()
+	defer batch.Close()
+	if err := batch.Set(SourceKey(), value, nil); err != nil {
+		return err
+	}
+	if err := batch.Delete(ActiveKey(), nil); err != nil {
+		return err
+	}
+	return batch.Commit(pebble.Sync)
 }
 
 // newCommitInfo hashes the named stores, which must be sorted. A name without
