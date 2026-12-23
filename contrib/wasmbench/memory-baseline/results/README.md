@@ -23,6 +23,11 @@ state. Raw samples are in the `.jsonl` files. The flat store is `ud/rome-f4` at
 - **The flat store gets part of the way.** Its commit uses 12 to 15 ms of CPU in
   the sweeps against 22 to 52 on IAVL. In wall time it takes 25 to 35 ms against
   42 to 59, because it still waits for the disk.
+- **The tree costs more as the state grows, and the flat store does not.** With
+  200,000 extra Sai records, the w1 commit without a disk goes from 18 to 46 ms
+  of CPU on IAVL. The flat store's goes from 14 to 16 ms, with its disk. Tree and
+  hashing together go from 44 to 74 ms. Blocks change by 6% at most, and bank
+  sends by less, because they do not touch those records.
 
 ## Care With These Numbers
 
@@ -34,6 +39,10 @@ state. Raw samples are in the `.jsonl` files. The flat store is `ud/rome-f4` at
 - w2 was run twice, because the first run overlapped a disk stall. This is the
   second. Block medians of the two runs differ by at most 4%.
 - w2 and w3 ran at the same time as each other.
+- During w1 with the larger state, tasks waited on the disk about 30% of the time.
+  Its wall times for Commit on Pebble, 159 and 114 ms, are too high.
+- Mainnet had at least 130,438 Sai records in December. The extra records here
+  copy the shapes of real keys, but they are synthetic.
 
 ## Small State
 
@@ -148,3 +157,26 @@ state. Raw samples are in the `.jsonl` files. The flat store is `ud/rome-f4` at
 | --- | ---: | ---: |
 | Disk | 30.8 (9.4 to 489.2) | 3.5 (-115.1 to 5.3) |
 | Tree and hashing | 6.4 (-10.7 to 42.4) | 6.6 (-67.9 to 128.1) |
+
+### w1
+
+201621 records, 8 samples, load 20 to 28, milliseconds.
+
+| Store | Block | Block CPU | Commit | Commit CPU |
+| --- | ---: | ---: | ---: | ---: |
+| iavl-pebble | 187.6 (178.3 to 240.1) | 189.7 (180.6 to 199.5) | 159.4 (84.5 to 474.5) | 68.4 (60.5 to 75.7) |
+| iavl-memory | 181.7 (175.9 to 211.5) | 183.5 (180.7 to 218.9) | 48.4 (41.4 to 82.9) | 45.8 (41.8 to 166.0) |
+| flat-pebble | 169.3 (167.1 to 283.6) | 172.0 (169.5 to 511.2) | 113.8 (39.7 to 352.1) | 15.7 (13.0 to 41.3) |
+| memory | 155.2 (150.5 to 161.0) | 158.1 (153.7 to 196.4) | 1.9 (1.6 to 4.7) | 2.0 (1.8 to 7.7) |
+
+| Step removes | Wall | CPU |
+| --- | ---: | ---: |
+| Disk | 129.4 (33.7 to 440.0) | 25.5 (-134.8 to 42.2) |
+| Tree and hashing | 74.1 (60.0 to 124.5) | 71.3 (22.6 to 228.4) |
+
+| Store | Contract | JSON | Get | Write | Iterate | Query | API | Outside | Crossings |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| iavl-pebble | 137.0 | 15.3 | 24.9 | 0.9 | 4.2 | 0.2 | 0.0 | 7.0 | 5153 |
+| iavl-memory | 131.3 | 14.8 | 12.6 | 0.9 | 11.3 | 0.2 | 0.0 | 6.7 | 5153 |
+| flat-pebble | 142.8 | 15.0 | 14.2 | 1.0 | 2.6 | 0.2 | 0.0 | 7.4 | 5153 |
+| memory | 126.6 | 15.3 | 5.6 | 0.8 | 1.2 | 0.2 | 0.0 | 7.3 | 5153 |
