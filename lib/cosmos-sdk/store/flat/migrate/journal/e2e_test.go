@@ -23,6 +23,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/app"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/capture"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/lthash"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/journal"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/live"
@@ -41,7 +42,6 @@ type node struct {
 	db   dbm.DB // the IAVL application database, durable at every commit
 	home string
 	app  *app.NibiruApp
-	cap  *capture.Capture
 	rng  *rand.Rand
 
 	disk    *vfs.MemFS
@@ -89,9 +89,7 @@ func (n *node) open() {
 }
 
 func (n *node) attach() {
-	var err error
-	n.cap, err = capture.Attach(n.app.BaseApp, n.journal.Append)
-	require.NoError(n.t, err)
+	require.NoError(n.t, capture.Attach(n.app.BaseApp, n.journal))
 }
 
 // powerCut loses all unsynced data, restarts the node and recovers the journal.
@@ -109,7 +107,7 @@ func (n *node) powerCut() {
 
 // flatHeight is the flat copy's height, or 0 before Adopt.
 func (n *node) flatHeight() int64 {
-	raw, err := n.flat.Get(multi.LatestKey())
+	raw, err := n.flat.Get(history.LatestKey())
 	require.NoError(n.t, err)
 	if raw == nil {
 		return 0
@@ -168,7 +166,7 @@ func (n *node) block() {
 	}
 	_, err = n.app.ABCIServer().Commit(context.Background(), &abci.RequestCommit{})
 	require.NoError(n.t, err)
-	require.NoError(n.t, n.cap.Err())
+	require.NoError(n.t, n.journal.Err())
 	n.parent = hash
 }
 
