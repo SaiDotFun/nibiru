@@ -9,14 +9,11 @@ publish = false
 [dependencies]
 anyhow = "1"
 bech32 = "0.9.1"
-cosmwasm-std = { path = "../../../../lib/cosmwasm-std", features = ["iterator", "staking", "stargate"] }
+cosmwasm-std = { package = "nibiru-std", path = "../../../../lib/nibiru-std", default-features = false, features = ["iterator", "staking", "stargate"] }
 cosmwasm-vm = { path = "../../../../lib/cosmwasm-vm", features = ["cranelift", "iterator", "staking", "stargate"] }
 hex = "0.4.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-
-[patch.crates-io]
-cosmwasm-std = { path = "../../../../lib/cosmwasm-std" }
 
 # Match lib/wasmvm/libwasmvm/Cargo.toml.
 [profile.release]

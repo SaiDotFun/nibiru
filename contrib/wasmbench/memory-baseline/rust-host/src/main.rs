@@ -140,16 +140,24 @@ impl Storage for TimedStorage {
     }
 }
 
-#[derive(Clone)]
-struct TimedApi(Rc<Clock>);
+thread_local! {
+    /// The running sweep's clock. The VM requires its API to be Copy and Send,
+    /// so TimedApi cannot hold the clock itself.
+    static CLOCK: RefCell<Rc<Clock>> = RefCell::default();
+}
+
+#[derive(Clone, Copy)]
+struct TimedApi;
 
 impl BackendApi for TimedApi {
     fn canonical_address(&self, human: &str) -> BackendResult<Vec<u8>> {
-        self.0
+        CLOCK
+            .with_borrow(Rc::clone)
             .callback(|p| &mut p.api_ns, || NibiApi.canonical_address(human))
     }
     fn human_address(&self, canonical: &[u8]) -> BackendResult<String> {
-        self.0
+        CLOCK
+            .with_borrow(Rc::clone)
             .callback(|p| &mut p.api_ns, || NibiApi.human_address(canonical))
     }
 }
@@ -183,7 +191,7 @@ impl Run {
             .take()
             .context("a call ran twice")?;
         let backend = Backend {
-            api: TimedApi(self.clock.clone()),
+            api: TimedApi,
             storage: TimedStorage(storage, self.clock.clone()),
             querier: ReplayQuerier {
                 run: self.clone(),
@@ -352,6 +360,7 @@ fn sweep(
         stores: RefCell::new(stores.collect()),
         clock: Rc::new(Clock { enabled: timed, ..Clock::default() }),
     });
+    CLOCK.set(run.clock.clone());
     let mut wall = Duration::ZERO;
     for id in 0..calls.len() {
         if calls[id].parent.is_none() {
