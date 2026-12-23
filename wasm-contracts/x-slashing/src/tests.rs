@@ -763,3 +763,74 @@ fn minimum_signed_rounds_ties_to_even() {
         assert_eq!(params.max_missed(), max_missed);
     }
 }
+
+/// The native genesis of `chain`, as the host exports it.
+fn export(chain: &Chain) -> Vec<GenesisSigningInfo> {
+    let infos: Vec<SigningInfoResponse> = chain.ask(QueryMsg::SigningInfos {
+        start_after: None,
+        limit: None,
+    });
+    infos
+        .into_iter()
+        .map(|record| GenesisSigningInfo {
+            consensus_address: crate::contract::parse_bech32(&record.address)
+                .unwrap()
+                .to_vec()
+                .into(),
+            missed_slots: chain.ask(QueryMsg::MissedSlots {
+                address: record.address,
+            }),
+            info: record.info,
+        })
+        .collect()
+}
+
+#[test]
+fn settled_restore_equals_import_of_its_export() {
+    // Validator 1 misses blocks while counted, validator 2 leaves the set.
+    let mut msg = genesis(signing_info(6, 1), &[0]);
+    msg.params = params(10, Decimal::percent(10));
+    msg.signing_infos.push(GenesisSigningInfo {
+        consensus_address: validator(2),
+        info: signing_info(3, 0),
+        missed_slots: vec![],
+    });
+    let mut chain = Chain::new(vec![validator(1), validator(2)], msg.clone());
+    for height in 100..106 {
+        chain.at(height, 1_000 + height);
+        let mut votes = vec![vote(1, height % 2 == 0)];
+        if height < 103 {
+            votes.push(vote(2, true));
+        }
+        chain.sudo(votes, vec![]).unwrap();
+    }
+    let exported = export(&chain);
+    assert_eq!(exported[0].info, signing_info(12, 3));
+    assert_eq!(exported[1].info, signing_info(6, 0));
+
+    // What the native genesis maps to.
+    let imported =
+        Chain::new(vec![], InstantiateMsg { signing_infos: exported.clone(), ..msg });
+
+    // The raw restore, settled at the next height.
+    chain.at(106, 2_000);
+    sudo(chain.deps.as_mut(), chain.env.clone(), SudoMsg::Settle {}).unwrap();
+    assert_eq!(chain.records(), imported.records());
+    assert_eq!(export(&chain), exported);
+
+    // Counting continues where it stopped.
+    chain.sudo(vec![vote(1, false)], vec![]).unwrap();
+    assert_eq!(chain.info(&validator(1)), signing_info(13, 4));
+}
+
+#[test]
+fn settle_refuses_a_height_before_the_window_base() {
+    let mut chain =
+        Chain::new(vec![validator(1)], genesis(signing_info(0, 0), &[]));
+    chain.at(100, 1_000);
+    chain.sudo(vec![vote(1, true)], vec![]).unwrap();
+    chain.at(50, 1_000);
+    let err = sudo(chain.deps.as_mut(), chain.env.clone(), SudoMsg::Settle {})
+        .unwrap_err();
+    assert!(err.to_string().contains("before"), "{err}");
+}

@@ -116,6 +116,7 @@ func TestSudoMessages(t *testing.T) {
 		},
 	})
 	require.NoError(t, contract.AfterValidatorBonded(ctx, one, one))
+	require.NoError(t, contract.Settle(ctx))
 	require.Len(t, v.sent, len(want.Sudo))
 	for i := range want.Sudo {
 		require.JSONEq(t, string(want.Sudo[i]), v.sent[i])

@@ -14,7 +14,8 @@
     {"hook": {"after_validator_bonded": {
       "validator": "nibivaloper1qyqszqgpqyqszqgpqyqszqgpqyqszqgpvdtusj",
       "cons_addr": "nibivalcons1qyqszqgpqyqszqgpqyqszqgpqyqszqgpc7cqun"
-    }}}
+    }}},
+    {"settle": {}}
   ],
   "execute": [
     {"unjail": {}},

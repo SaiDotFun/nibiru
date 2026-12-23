@@ -34,7 +34,7 @@ pub fn bech32_address(address: &ConsAddress) -> String {
         .expect("the prefix is valid")
 }
 
-fn parse_bech32(text: &str) -> Result<ConsAddress, ContractError> {
+pub(crate) fn parse_bech32(text: &str) -> Result<ConsAddress, ContractError> {
     let invalid = || ContractError::InvalidAddress(text.to_string());
     let (prefix, words, variant) =
         bech32::decode(text).map_err(|_| invalid())?;
@@ -117,6 +117,7 @@ pub fn sudo(
                 evidence_max_age,
             },
         ),
+        SudoMsg::Settle {} => liveness::settle(deps, env),
         SudoMsg::Hook(Hook::AfterValidatorBonded { cons_addr, .. }) => {
             liveness::after_validator_bonded(
                 deps,

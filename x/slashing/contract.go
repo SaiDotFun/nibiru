@@ -129,6 +129,14 @@ func (c Contract) AfterValidatorBonded(ctx sdk.Context, cons sdk.ConsAddress, va
 	})
 }
 
+// Settle stores the live offset and missed count of every validator the
+// contract is counting, so its records equal the native genesis. Call it
+// once on a contract restored from genesis, before checking it against the
+// native records: the import height is the export height plus one.
+func (c Contract) Settle(ctx sdk.Context) error {
+	return c.sudo(ctx, "settle", struct{}{})
+}
+
 func (c Contract) sudo(ctx sdk.Context, name string, body any) error {
 	return c.call(ctx, name, body, func(ctx sdk.Context, contract sdk.AccAddress, msg []byte) error {
 		_, err := c.wasm.Sudo(ctx, contract, msg)
