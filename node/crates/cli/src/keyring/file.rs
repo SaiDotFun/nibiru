@@ -168,7 +168,7 @@ impl FileStore {
             }
             let hash = bcrypt::hash_with_salt(&password, 10, random::<16>()?)?;
             self.create_dir()?;
-            write_new(&path, hash.format_for_version(bcrypt::Version::TwoA).as_bytes(), 0o555)
+            write_new(&path, hash.format_for_version(bcrypt::Version::TwoA).as_bytes(), 0o600)
                 .with_context(|| path.display().to_string())?;
             return Ok(password);
         }

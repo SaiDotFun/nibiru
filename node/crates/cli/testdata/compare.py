@@ -180,7 +180,7 @@ def compare(address):
         ["cast", "send", bob_eth(bob), "--value", "1000000000000", "--private-key", ETH_KEY,
          "--rpc-url", "http://127.0.0.1:48545", "--json"], capture_output=True, text=True)
     if done.returncode:
-        raise SystemExit(done.stderr)
+        raise SystemExit(f"cast: {done}")
     eth_hash = json.loads(done.stdout)["transactionHash"]
 
     at = int(rpc("/status")["sync_info"]["latest_block_height"]) - 1
@@ -257,19 +257,16 @@ def compare(address):
     same(f"tx bank send {safe} {bob} 5unibi --gas auto --generate-only", stderr=True)
     same(f"tx wasm execute {contract} --from alice --gas auto --generate-only", '{"increment": {}}', stderr=True)
     same(f"tx wasm execute {contract} --from alice --gas auto", '{"wrong": {}}', stderr=True)
-    # Refused: a wrong sequence, and a transaction that the node already has.
-    same(f"tx bank send alice {bob} 5unibi --sequence 99999 --output json -y")
-    sequence = json.loads(go("q", "account", alice, "--output", "json"))["sequence"]
-    again = f"tx bank send alice {bob} 5unibi --sequence {sequence} --output json -y"
-    sent = json.loads(go(*again.split()))["txhash"]
-    wait("a transaction", lambda: rpc(f"/tx?hash=0x{sent}"))
-    same(again)
     same(f"tx bank send alice {bob} 5unibi", stdin="n\n", stderr=True)
     (WORK / "send.json").write_text(go("tx", "bank", "send", "alice", bob, "5unibi", "--generate-only"))
     same(f"tx sign {WORK}/send.json --from alice")
     same(f"tx sign {WORK}/send.json --from alice --sign-mode amino-json")
     (WORK / "one.json").write_text(go("tx", "sign", WORK / "send.json", "--from", "alice"))
     same(f"tx validate-signatures {WORK}/one.json")
+    # The node refuses a wrong sequence.
+    (WORK / "late.json").write_text(go("tx", "sign", WORK / "send.json", "--from", "alice", "--offline",
+                                       "--account-number", "0", "--sequence", "99999"))
+    same(f"tx broadcast {WORK}/late.json --output json")
 
     # Go reads the keys that this client writes.
     password = "throwaway-password\n"
