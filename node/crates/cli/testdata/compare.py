@@ -238,7 +238,10 @@ def compare(address):
     same(f"q tx {eth_hash} --evm --evm-rpc http://127.0.0.1:48545")
     same(f"q tx {funtoken} --evm")
     same("q tx 12")
-    same(f"q tx {'AB' * 32}")
+    # Go's HTTP client adds its own words before the node's.
+    own_words = ("error in json rpc client, with http response metadata: "
+                 "(Status: 200 OK, Protocol HTTP/1.1). RPC error -32603 - Internal error: ")
+    same(f"q tx {'AB' * 32}", clean=lambda s: s.replace(own_words, ""))
     same(f"q tx 0x{'ab' * 32} --evm-rpc http://127.0.0.1:48545")
     number = json.loads(go("q", "account", bob, "--output", "json"))["sequence"]
     same(f"q tx --type acc_seq {bob}/{int(number) - 1} --output json")
@@ -256,7 +259,7 @@ def compare(address):
     same(f"tx wasm execute {contract} --from alice --gas auto", '{"wrong": {}}', stderr=True)
     # Refused: a wrong sequence, and a transaction that the node already has.
     same(f"tx bank send alice {bob} 5unibi --sequence 99999 --output json -y")
-    sequence = json.loads(go("q", "account", alice, "--output", "json"))["base_account"]["sequence"]
+    sequence = json.loads(go("q", "account", alice, "--output", "json"))["sequence"]
     again = f"tx bank send alice {bob} 5unibi --sequence {sequence} --output json -y"
     sent = json.loads(go(*again.split()))["txhash"]
     wait("a transaction", lambda: rpc(f"/tx?hash=0x{sent}"))
