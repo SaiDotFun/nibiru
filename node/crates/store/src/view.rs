@@ -34,7 +34,9 @@ impl View {
         let mut changes =
             self.table.range(&from[..]..=&to[..]).map_err(db_err)?;
         match changes.next() {
-            Some(change) => Ok(Some(decode_prior(change.map_err(db_err)?.1.value())?)),
+            Some(change) => {
+                Ok(Some(decode_prior(change.map_err(db_err)?.1.value())?))
+            }
             None => Ok(None),
         }
     }
@@ -46,14 +48,15 @@ impl View {
         reverse: bool,
     ) -> Result<RecordIter<'_>> {
         type Entry<'a> = (AccessGuard<'a, Bytes>, AccessGuard<'a, Bytes>);
-        fn decode(r: std::result::Result<Entry, StorageError>) -> Result<(Vec<u8>, Vec<u8>)> {
+        fn decode(
+            r: std::result::Result<Entry, StorageError>,
+        ) -> Result<(Vec<u8>, Vec<u8>)> {
             let (k, v) = r.map_err(db_err)?;
             Ok((k.value()[1..].to_vec(), v.value().to_vec()))
         }
         let lo = live_key(start.unwrap_or_default());
         let hi = end.map_or(vec![key::LIVE + 1], live_key);
-        let records =
-            self.table.range(&lo[..]..&hi[..]).map_err(db_err)?;
+        let records = self.table.range(&lo[..]..&hi[..]).map_err(db_err)?;
         Ok(if reverse {
             Box::new(records.rev().map(decode))
         } else {
@@ -91,7 +94,9 @@ impl KvRead for View {
         let changed = ChangedSince {
             view: self,
             lo: Bound::Included(history_bound(start.unwrap_or_default())),
-            hi: Bound::Excluded(end.map_or(vec![key::HISTORY + 1], history_bound)),
+            hi: Bound::Excluded(
+                end.map_or(vec![key::HISTORY + 1], history_bound),
+            ),
             reverse,
         };
         Ok(Box::new(Merge::new(changed, live, reverse)))
@@ -117,9 +122,12 @@ impl ChangedSince<'_> {
                 self.lo.as_ref().map(Vec::as_slice),
                 self.hi.as_ref().map(Vec::as_slice),
             );
-            let mut entries =
-                self.view.table.range(bounds).map_err(db_err)?;
-            let edge = if self.reverse { entries.next_back() } else { entries.next() };
+            let mut entries = self.view.table.range(bounds).map_err(db_err)?;
+            let edge = if self.reverse {
+                entries.next_back()
+            } else {
+                entries.next()
+            };
             let Some(entry) = edge else { return Ok(None) };
             let entry = entry.map_err(db_err)?;
             let physical = entry.0.value();
