@@ -150,7 +150,6 @@ pub(crate) fn with_block<T>(
             stored.as_ref()
         }
     };
-    let last_commit = current.map_or(&[][..], |h| &h.last_commit_hash);
     let time = ctx.time_unix_nanos.to_be_bytes();
     let coinbase = validator_account(state, &ctx.proposer)?;
 
@@ -185,7 +184,7 @@ pub(crate) fn with_block<T>(
         }),
         gas_limit,
         base_fee_wei: BASE_FEE_WEI.to::<u64>(),
-        prevrandao: keccak256([&time[..], last_commit].concat()),
+        prevrandao: keccak256([&time[..], &ctx.last_commit_hash].concat()),
         block_hash: &block_hash,
         bank: &NativeBank,
         precompiles: &precompiles,

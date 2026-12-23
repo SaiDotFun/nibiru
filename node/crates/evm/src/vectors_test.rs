@@ -102,7 +102,7 @@ pub(crate) fn config<'a>(
             chain_id: b.chain_id.clone(),
             height: b.height,
             time_unix_nanos: b.time_nanos,
-            proposer: vec![],
+            ..Default::default()
         },
         evm_chain_id: b.evm_chain_id,
         coinbase: addr(&b.coinbase),
