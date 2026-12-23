@@ -206,6 +206,7 @@ const account = new NonceRetryingSigner(mnemonicWallet, {
 
 export {
   account,
+  JSON_RPC_ENDPOINT,
   mnemonicWallet,
   pollUntil,
   preflight,

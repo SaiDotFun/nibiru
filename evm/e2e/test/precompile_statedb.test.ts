@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test"
 import * as fs from "fs"
-import { Contract, Wallet } from "ethers"
+import { Contract, JsonRpcProvider, Wallet } from "ethers"
 
-import { account, provider, TEST_TIMEOUT } from "./testdeps"
+import { account, JSON_RPC_ENDPOINT, provider, TEST_TIMEOUT } from "./testdeps"
 import { txWait } from "./utils"
 
 // Load the full ABI from the artifact file
@@ -68,6 +68,15 @@ describe("StateDB corruption test", () => {
         contractArtifact.abi,
         account,
       )
+      // Ethers batches requests per provider. With a provider of their own, the
+      // simulations run beside the real transactions instead of delaying them.
+      const simulationProvider = new JsonRpcProvider(JSON_RPC_ENDPOINT)
+      const simulated = new Contract(
+        FUNTOKEN_PRECOMPILE,
+        contractArtifact.abi,
+        simulationProvider,
+      )
+      const from = account.address
       const recipient = Wallet.createRandom()
 
       // Get initial balances
@@ -88,14 +97,18 @@ describe("StateDB corruption test", () => {
         for (let i = 0; i < SIMULATION_COUNT; i++) {
           if (i % 2 === 0) {
             promises.push(
-              contract.bankMsgSend
-                .estimateGas(recipient.address, "unibi", SIMULATION_AMOUNT)
+              simulated.bankMsgSend
+                .estimateGas(recipient.address, "unibi", SIMULATION_AMOUNT, {
+                  from,
+                })
                 .catch(() => {}),
             )
           } else {
             promises.push(
-              contract.bankMsgSend
-                .staticCall(recipient.address, "unibi", SIMULATION_AMOUNT)
+              simulated.bankMsgSend
+                .staticCall(recipient.address, "unibi", SIMULATION_AMOUNT, {
+                  from,
+                })
                 .catch(() => {}),
             )
           }
@@ -146,6 +159,7 @@ describe("StateDB corruption test", () => {
       // Stop simulations
       simulationRunning = false
       await simulationPromise
+      simulationProvider.destroy()
 
       // Get final balances
       const senderBalanceAfter = await provider.getBalance(account.address)
