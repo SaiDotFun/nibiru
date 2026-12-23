@@ -200,8 +200,13 @@ func (r randomModule) send() []byte {
 func (r randomModule) multi() []byte {
 	var outputs []byte
 	total := map[string]*big.Int{}
+	// Some messages have large amounts next to outputs without coins.
+	large := r.Intn(10) == 0
 	for range pick(r.Rand, 0, 1, 1, 2, 2, 3, 4, 20) {
 		coins := r.coins()
+		if large && r.Intn(4) > 0 {
+			coins = pick(r.Rand, []rawCoin{{"unibi", maxUint256.String()}}, []rawCoin{{"unibi", "1"}}, []rawCoin{})
+		}
 		outputs = field(outputs, 2, putCoins(field(nil, 1, []byte(r.address())), 2, coins))
 		for _, c := range coins {
 			n, ok := new(big.Int).SetString(c.amount, 10)
@@ -222,7 +227,8 @@ func (r randomModule) multi() []byte {
 		input[denom] = rawCoin{denom, n.String()}
 	}
 	coins := r.disorder(sorted(input))
-	if r.Intn(20) == 0 {
+	// Go cannot decode an input over 256 bits.
+	if large || r.Intn(20) == 0 {
 		coins = r.coins()
 	}
 	var b []byte

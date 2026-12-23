@@ -21,7 +21,7 @@ pub fn zero_gas_actors(
         // With a missing or malformed record Go goes on, and nobody is exempt.
         return Ok(store
             .get(&store_key("wasm", &key))?
-            .and_then(|json| serde_json::from_slice(&json).ok())
+            .and_then(|json| parse_actors(&json).ok())
             .unwrap_or_default());
     }
     let key = store_key("sudo", &[&[2u8][..], &0u64.to_be_bytes()].concat());
@@ -33,6 +33,26 @@ pub fn zero_gas_actors(
             )))
         }),
     }
+}
+
+/// Reads the contract's record as Go does: any capitals in a key, null for an
+/// empty list, and fields it does not know.
+/// shortcut: of one key in two spellings Go takes the last, this the one in
+/// lower case; the contract writes each key once.
+fn parse_actors(json: &[u8]) -> serde_json::Result<ZeroGasActors> {
+    let mut actors = ZeroGasActors::default();
+    let record: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_slice(json)?;
+    for (key, value) in record {
+        let list = match key.to_ascii_lowercase().as_str() {
+            "senders" => &mut actors.senders,
+            "contracts" => &mut actors.contracts,
+            "always_zero_gas_contracts" => &mut actors.always_zero_gas_contracts,
+            _ => continue,
+        };
+        *list = serde_json::from_value::<Option<_>>(value)?.unwrap_or_default();
+    }
+    Ok(actors)
 }
 
 #[cfg(test)]
