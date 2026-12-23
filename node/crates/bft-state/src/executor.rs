@@ -278,8 +278,13 @@ pub(crate) fn run_block(
     id: BlockId,
     block: &Block,
 ) -> Result<Ran> {
-    let results =
-        finalize(app, block, state.initial_height, &state.last_validators)?;
+    let results = finalize(
+        app,
+        store,
+        block,
+        state.initial_height,
+        &state.last_validators,
+    )?;
     let next = next_state(state, id, &block.header, block.txs.len(), &results)?;
     store.save_results(block.header.height, &results)?;
     let retain_height = app.commit(abci::RequestCommit {})?.retain_height;
@@ -290,9 +295,12 @@ pub(crate) fn run_block(
     })
 }
 
-/// Calls `FinalizeBlock`. `signers` are the validators of the last commit.
+/// Calls `FinalizeBlock`. `signers` are the validators of the last commit. Fails
+/// if the block ran before with other results, so the application does not
+/// commit them.
 pub(crate) fn finalize(
     app: &dyn Application,
+    store: &Store,
     block: &Block,
     initial_height: i64,
     signers: &ValidatorSet,
@@ -315,6 +323,15 @@ pub(crate) fn finalize(
         results.tx_results.len(),
         block.txs.len()
     );
+    if let Some(before) = store.results(header.height)? {
+        ensure!(
+            agree(&before, &results),
+            "block {} ran again with other results: application hash {}, before {}",
+            header.height,
+            hex::encode_upper(&results.app_hash),
+            hex::encode_upper(&before.app_hash)
+        );
+    }
     Ok(results)
 }
 
@@ -325,6 +342,17 @@ pub fn tx_limits(state: &State) -> Result<TxLimits> {
         max_bytes: max_data_bytes(max_bytes(params), 0, state.validators.len())?,
         max_gas: params.block.max_gas,
     })
+}
+
+/// Compares what all nodes must agree on. Logs and events may differ.
+fn agree(
+    a: &abci::ResponseFinalizeBlock,
+    b: &abci::ResponseFinalizeBlock,
+) -> bool {
+    a.app_hash == b.app_hash
+        && results_hash(&a.tx_results) == results_hash(&b.tx_results)
+        && a.validator_updates == b.validator_updates
+        && a.consensus_param_updates == b.consensus_param_updates
 }
 
 fn max_bytes(params: &ConsensusParams) -> i64 {
