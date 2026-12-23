@@ -109,6 +109,20 @@ class Node(Localnet):
         self.start_node(*self.flags)
         self.wait(top + 1)
 
+    def receipt(self, tx_hash):
+        """Wait for a receipt. `cast send` fails if the EVM index is behind the block."""
+        body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "eth_getTransactionReceipt",
+                           "params": [tx_hash]}).encode()
+        request = urllib.request.Request(EVM_RPC, body, {"Content-Type": "application/json"})
+        end = time.time() + 30
+        while time.time() < end:
+            with urllib.request.urlopen(request, timeout=5) as r:
+                found = json.load(r).get("result")
+            if found:
+                return found
+            time.sleep(0.2)
+        check(False, f"receipt of {tx_hash} within 30 s")
+
     def store_query(self, height):
         """The unibi supply record, read straight from the bank store."""
         return self.rpc('abci_query?path=%22/store/bank/key%22&data=0x00'
@@ -171,11 +185,11 @@ def stages(net, iavl, flat_import, flat_backfill):
         """Change bank, Wasm and EVM state in at least two blocks."""
         net.tx("bank", "send", addr, OTHER, "7unibi")
         net.tx("wasm", "execute", contract, '{"increment":{}}')
-        out = json.loads(run("cast", "send", WNIBI, "deposit()", "--value", "1ether",
-                             "--private-key", key, "--legacy", "--json",
-                             "--rpc-url", EVM_RPC))
-        height = int(out["blockNumber"], 16)
-        check(out["status"] == "0x1", f"WNIBI deposit at height {height}")
+        sent = run("cast", "send", WNIBI, "deposit()", "--value", "1ether", "--private-key", key,
+                   "--legacy", "--async", "--rpc-url", EVM_RPC)
+        receipt = net.receipt(sent)
+        height = int(receipt["blockNumber"], 16)
+        check(receipt["status"] == "0x1", f"WNIBI deposit at height {height}")
         # A receipt can arrive before the commit; the next sender needs the new sequence.
         net.wait(height + 1)
 
