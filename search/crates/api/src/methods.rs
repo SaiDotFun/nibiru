@@ -229,12 +229,13 @@ impl<E: Engine> Api<E> {
         if wanted.is_empty() {
             return call_error("transaction hash cannot be empty");
         }
-        let found = match wanted.try_into() {
-            Ok(hash) => self.store.tx_by_hash(hash)?,
-            // No transaction has a hash of another length.
-            Err(_) => None,
+        // No transaction has a hash of another length.
+        let find = || match wanted.try_into() {
+            Ok(hash) => self.store.tx_by_hash(hash),
+            Err(_) => Ok(None),
         };
-        let Some((height, tx)) = found else {
+        let mut found = find()?;
+        if found.is_none() {
             // The transaction can be in a block that is not indexed yet.
             let covered = self.store.coverage()?;
             let latest = match self.progress.latest.load(Ordering::Relaxed) {
@@ -244,6 +245,11 @@ impl<E: Engine> Api<E> {
             let head = covered.last().map_or(0, |range| range.1);
             let head = head.max(latest).max(self.first_height);
             self.explain(nibiru_search_codec::require(&covered, self.first_height, head))?;
+            // Or its block was indexed since the first lookup. Coverage only
+            // grows, so this one is conclusive.
+            found = find()?;
+        }
+        let Some((height, tx)) = found else {
             return call_error(&format!("tx ({}) not found", hash(wanted)));
         };
         let proof = if prove {
