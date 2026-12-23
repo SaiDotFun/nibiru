@@ -500,7 +500,7 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 	)
 
 	if conf.GRPC.Enable {
-		grpcSrv, err = servergrpc.StartGRPCServer(clientCtx, app, conf.GRPC, recorder)
+		grpcSrv, err = servergrpc.StartGRPCServer(ctx.Logger, clientCtx, app, conf.GRPC, recorder)
 		if err != nil {
 			return err
 		}
@@ -510,7 +510,7 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 			clientCtx.GRPCClient.ResetConnectBackoff()
 		}
 		if conf.GRPCWeb.Enable {
-			grpcWebSrv, err = servergrpc.StartGRPCWeb(grpcSrv, conf.Config)
+			grpcWebSrv, err = servergrpc.StartGRPCWeb(ctx.Logger, grpcSrv, conf.Config)
 			if err != nil {
 				ctx.Logger.Error("failed to start grpc-web http server", "error", err.Error())
 				return err
