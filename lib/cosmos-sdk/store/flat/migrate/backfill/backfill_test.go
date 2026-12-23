@@ -553,3 +553,34 @@ func TestLimiterBoundsIO(t *testing.T) {
 	want := time.Duration(got.Lookups+got.Records-1) * time.Second / perSecond
 	require.GreaterOrEqual(t, time.Since(start), want*9/10)
 }
+
+// The changes of each block turn the state before it into the state after it.
+func TestDifferMatchesCommittedStates(t *testing.T) {
+	c := upgradedChain(t)
+	differ, err := NewDiffer(c.db, nil)
+	require.NoError(t, err)
+	for h := int64(2); h <= c.tip(); h++ {
+		got, last := maps.Clone(c.states[h-1]), ""
+		require.NoError(t, differ.Changes(t.Context(), h, func(store string, key []byte, before, after flat.Value) error {
+			name := store + "/" + string(key)
+			require.Less(t, last, store+"\x00"+string(key), "order")
+			last = store + "\x00" + string(key)
+			old, ok := got[name]
+			require.Equal(t, ok, before.Present, name)
+			require.Equal(t, old, string(before.Bytes), name)
+			require.NotEqual(t, before, after, name)
+			if after.Present {
+				got[name] = string(after.Bytes)
+			} else {
+				delete(got, name)
+			}
+			return nil
+		}))
+		require.Equal(t, c.states[h], got, "height %d", h)
+	}
+	planted := errors.New("planted")
+	require.ErrorIs(t, differ.Changes(t.Context(), 2, func(string, []byte, flat.Value, flat.Value) error { return planted }), planted)
+	none := func(string, []byte, flat.Value, flat.Value) error { return nil }
+	require.ErrorIs(t, differ.Changes(t.Context(), 1, none), ErrSourcePruned)
+	require.ErrorIs(t, differ.Changes(t.Context(), c.tip()+1, none), ErrSourcePruned)
+}
