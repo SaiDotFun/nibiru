@@ -2789,6 +2789,7 @@ name = "nibiru-bft-reactor"
 version = "0.1.0"
 dependencies = [
  "ed25519-consensus",
+ "hex",
  "nibiru-bft",
  "nibiru-bft-consensus",
  "nibiru-bft-crypto",
@@ -2831,6 +2832,7 @@ dependencies = [
 name = "nibiru-bft-statesync"
 version = "0.1.0"
 dependencies = [
+ "hex",
  "nibiru-bft",
  "nibiru-bft-crypto",
  "nibiru-bft-p2p",
