@@ -16,7 +16,10 @@ pub struct Scoped<P> {
 
 impl<P> Scoped<P> {
     pub fn new(space: P, store: &str) -> Self {
-        Self { space, prefix: store_key(store, b"") }
+        Self {
+            space,
+            prefix: store_key(store, b""),
+        }
     }
 
     fn key(&self, key: &[u8]) -> Vec<u8> {
@@ -102,6 +105,9 @@ mod tests {
         assert_eq!(keys(None, None, true), [&b"\xff\xff"[..], b"\0", b""]);
         assert_eq!(keys(Some(b"\0"), Some(b"\xff"), false), [b"\0"]);
         assert_eq!(a.get(b"k").unwrap(), None);
-        assert_eq!(Scoped::new(read, "b").get(b"k").unwrap(), Some(b"b".to_vec()));
+        assert_eq!(
+            Scoped::new(read, "b").get(b"k").unwrap(),
+            Some(b"b".to_vec())
+        );
     }
 }
