@@ -394,9 +394,9 @@ class Evm:
         want[f"code {n}"], want[f"slot 0 of {n}"] = "0x" + self.TINY[-22:], word(42)
         now = self.read()
         spent = int(old["wei"], 16) - int(now["wei"], 16) - 10**18
-        fees = sum(int(r["gasUsed"], 16) * int(r["effectiveGasPrice"], 16) for r in receipts)
-        # Fees are charged in unibi, so each may be up to 1e12 wei off.
-        check(abs(spent - fees) <= len(receipts) * 10**12, f"EVM fees: {spent} wei, receipts say {fees}")
+        # RPC shows a gas price of 0 (WalletZeroBaseFeeWei), but gas costs 1 unibi.
+        fees = sum(int(r["gasUsed"], 16) for r in receipts) * 10**12
+        check(spent == fees, f"EVM fees: {spent} wei, the gas used costs {fees}")
         want["wei"] = now["wei"]
         self.same(now, want, f"EVM round {i}")
         past = int(first["blockNumber"], 16) - 1
