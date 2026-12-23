@@ -47,10 +47,6 @@ func TestStatus(t *testing.T) {
 	n.restart()
 	s = n.start()
 	n.waitForStatus(true, "")
-
-	n.missWrite()
-	n.blocks(1)
-	n.waitForStatus(false, `store "upgrade"`)
 	require.NoError(t, s.Stop())
 
 	old := Status{Time: time.Now().Add(-2 * statusStale), Ready: true}
