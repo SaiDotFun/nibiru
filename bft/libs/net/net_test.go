@@ -2,7 +2,9 @@ package net
 
 import (
 	"fmt"
-	"net"
+	"io"
+	"os"
+	"os/exec"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -52,11 +54,52 @@ func TestGetFreePort(t *testing.T) {
 	}
 
 	// A port in use is skipped.
-	next := minFreePort + int((lastFreePort.Load()+1)%numFreePort)
-	l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", next))
+	next := ownPorts.first + ownPorts.last + 1
+	l, err := listenLocal(next)
 	require.NoError(t, err)
 	defer l.Close()
 	port, err := GetFreePort()
 	require.NoError(t, err)
 	require.NotEqual(t, next, port)
+}
+
+// Test binaries run at the same time, so none may get another one's ports.
+func TestGetFreePortDiffersBetweenProcesses(t *testing.T) {
+	const child = "GET_FREE_PORT_CHILD"
+	if os.Getenv(child) != "" {
+		port, err := GetFreePort()
+		require.NoError(t, err)
+		fmt.Printf("port=%d\n", port)
+		_, _ = io.Copy(io.Discard, os.Stdin) // run until the parent has all ports
+		return
+	}
+
+	var stdins []io.Closer
+	var children []*exec.Cmd
+	defer func() {
+		// Stop all of them before waiting. With -race each takes 1s to exit.
+		for _, stdin := range stdins {
+			_ = stdin.Close()
+		}
+		for _, cmd := range children {
+			_ = cmd.Wait()
+		}
+	}()
+	blocks := make(map[int]bool)
+	for range 20 {
+		cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$")
+		cmd.Env = append(os.Environ(), child+"=1")
+		stdin, err := cmd.StdinPipe()
+		require.NoError(t, err)
+		stdout, err := cmd.StdoutPipe()
+		require.NoError(t, err)
+		require.NoError(t, cmd.Start())
+		stdins, children = append(stdins, stdin), append(children, cmd)
+		var port int
+		_, err = fmt.Fscanf(stdout, "port=%d\n", &port)
+		require.NoError(t, err)
+		block := (port - firstPort) / blockSize
+		require.False(t, blocks[block], "two processes share port block %d", block)
+		blocks[block] = true
+	}
 }

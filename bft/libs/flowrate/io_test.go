@@ -30,15 +30,24 @@ func nextStatus(m *Monitor) Status {
 	return m.Status()
 }
 
+// nextTick returns clock() just after it changes. A test that starts between two
+// ticks can see one 20ms tick pass during its first, immediate steps. Compare
+// waits with clock() too, because the monitor does not use real time.
+func nextTick() time.Duration {
+	for c := clock(); ; time.Sleep(time.Millisecond) {
+		if now := clock(); now != c {
+			return now
+		}
+	}
+}
+
 func TestReader(t *testing.T) {
 	in := make([]byte, 100)
 	for i := range in {
 		in[i] = byte(i)
 	}
 	b := make([]byte, 100)
-	// The monitor counts in clock() ticks of 20ms, so 100ms of its time can be
-	// 80ms of real time. Measure the wait with the same clock.
-	startClock := clock()
+	startClock := nextTick()
 	r := NewReader(bytes.NewReader(in), 100)
 	start := time.Now()
 
@@ -107,7 +116,7 @@ func TestWriter(t *testing.T) {
 	for i := range b {
 		b[i] = byte(i)
 	}
-	startClock := clock() // see TestReader
+	startClock := nextTick()
 	w := NewWriter(&bytes.Buffer{}, 200)
 	start := time.Now()
 

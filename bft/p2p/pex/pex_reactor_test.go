@@ -88,7 +88,9 @@ func TestPEXReactorRunning(t *testing.T) {
 
 			r := NewReactor(books[i], &ReactorConfig{})
 			r.SetLogger(logger.With("pex", i))
-			r.SetEnsurePeersPeriod(250 * time.Millisecond)
+			// With equal periods, two switches can dial each other in step.
+			// Both then reject the other's connection as a duplicate, each time.
+			r.SetEnsurePeersPeriod(time.Duration(250+50*i) * time.Millisecond)
 			sw.AddReactor("pex", r)
 
 			return sw

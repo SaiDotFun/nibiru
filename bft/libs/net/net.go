@@ -1,25 +1,36 @@
 package net
 
 import (
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"net"
 	"strings"
-	"sync/atomic"
+	"sync"
 )
 
-// Ports for GetFreePort. They are below the ranges that Linux and macOS use for
-// outgoing connections, so a connection cannot take one before the caller listens.
+// Ports for GetFreePort, in blocks. They are below the ranges that Linux and
+// macOS use for outgoing connections, so a connection cannot take one before
+// the caller listens.
 const (
-	minFreePort = 12000
-	numFreePort = 14000
+	firstPort  = 10000
+	portBlocks = 80
+	blockSize  = 200
 )
 
-// lastFreePort makes the ports of one process distinct. Processes start at
-// different places.
-var lastFreePort atomic.Uint32
+// ownPorts is the block that this process hands ports out from.
+var ownPorts struct {
+	sync.Mutex
+	// claim listens on the block's first port until the process exits, so
+	// test binaries that run at the same time use different blocks.
+	claim net.Listener
+	first int
+	last  int // offset of the latest port in the block
+}
 
-func init() { lastFreePort.Store(rand.Uint32N(numFreePort)) }
+func listenLocal(port int) (net.Listener, error) {
+	return net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+}
 
 // Connect dials the given address and returns a net.Conn. The protoAddr argument should be prefixed with the protocol,
 // eg. "tcp://127.0.0.1:8080" or "unix:///tmp/test.sock"
@@ -41,15 +52,29 @@ func ProtocolAndAddress(listenAddr string) (string, string) {
 	return protocol, address
 }
 
-// GetFreePort returns a localhost port that nothing is listening on.
+// GetFreePort returns a localhost port that nothing is listening on. No other
+// process gets the same port from GetFreePort while this one runs.
 func GetFreePort() (int, error) {
-	var err error
-	for range numFreePort {
-		port := minFreePort + int(lastFreePort.Add(1)%numFreePort)
-		var l net.Listener
-		if l, err = net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port)); err == nil {
-			return port, l.Close()
+	own := &ownPorts
+	own.Lock()
+	defer own.Unlock()
+
+	start := rand.IntN(portBlocks)
+	for i := 0; own.claim == nil; i++ {
+		if i == portBlocks {
+			return 0, errors.New("other processes use all port blocks")
+		}
+		own.first = firstPort + (start+i)%portBlocks*blockSize
+		if l, err := listenLocal(own.first); err == nil {
+			own.claim = l
 		}
 	}
-	return 0, fmt.Errorf("no free port from %d to %d: %w", minFreePort, minFreePort+numFreePort-1, err)
+
+	for range blockSize - 1 {
+		own.last = own.last%(blockSize-1) + 1
+		if l, err := listenLocal(own.first + own.last); err == nil {
+			return own.first + own.last, l.Close()
+		}
+	}
+	return 0, fmt.Errorf("all ports from %d to %d are in use", own.first+1, own.first+blockSize-1)
 }
