@@ -9,6 +9,13 @@ import (
 
 // get the delegator withdraw address, defaulting to the delegator address
 func (k Keeper) GetDelegatorWithdrawAddr(ctx sdk.Context, delAddr sdk.AccAddress) sdk.AccAddress {
+	if addr, active := k.contractAddr(ctx); active {
+		var to string
+		if k.readContract(ctx, addr, mapKey('w', delAddr), &to) {
+			return sdk.MustAccAddressFromBech32(to)
+		}
+		return delAddr
+	}
 	store := ctx.KVStore(k.storeKey)
 	b := store.Get(types.GetDelegatorWithdrawAddrKey(delAddr))
 	if b == nil {
@@ -45,6 +52,10 @@ func (k Keeper) IterateDelegatorWithdrawAddrs(ctx sdk.Context, handler func(del 
 
 // get the global fee pool distribution info
 func (k Keeper) GetFeePool(ctx sdk.Context) (feePool types.FeePool) {
+	if addr, active := k.contractAddr(ctx); active {
+		k.readContract(ctx, addr, []byte("pool"), &feePool.CommunityPool)
+		return feePool
+	}
 	store := ctx.KVStore(k.storeKey)
 	b := store.Get(types.FeePoolKey)
 	if b == nil {
@@ -77,6 +88,9 @@ func (k Keeper) GetPreviousProposerConsAddr(ctx sdk.Context) sdk.ConsAddress {
 
 // set the proposer public key for this block
 func (k Keeper) SetPreviousProposerConsAddr(ctx sdk.Context, consAddr sdk.ConsAddress) {
+	if _, active := k.contractAddr(ctx); active {
+		return // only the genesis export read it
+	}
 	store := ctx.KVStore(k.storeKey)
 	bz := k.cdc.MustMarshal(&gogotypes.BytesValue{Value: consAddr})
 	store.Set(types.ProposerKey, bz)
@@ -231,6 +245,9 @@ func (k Keeper) IterateValidatorCurrentRewards(ctx sdk.Context, handler func(val
 
 // get accumulated commission for a validator
 func (k Keeper) GetValidatorAccumulatedCommission(ctx sdk.Context, val sdk.ValAddress) (commission types.ValidatorAccumulatedCommission) {
+	if addr, active := k.contractAddr(ctx); active {
+		return types.ValidatorAccumulatedCommission{Commission: k.contractValidator(ctx, addr, val).Commission}
+	}
 	store := ctx.KVStore(k.storeKey)
 	b := store.Get(types.GetValidatorAccumulatedCommissionKey(val))
 	if b == nil {
@@ -277,6 +294,9 @@ func (k Keeper) IterateValidatorAccumulatedCommissions(ctx sdk.Context, handler 
 
 // get validator outstanding rewards
 func (k Keeper) GetValidatorOutstandingRewards(ctx sdk.Context, val sdk.ValAddress) (rewards types.ValidatorOutstandingRewards) {
+	if addr, active := k.contractAddr(ctx); active {
+		return types.ValidatorOutstandingRewards{Rewards: k.contractValidator(ctx, addr, val).Outstanding}
+	}
 	store := ctx.KVStore(k.storeKey)
 	bz := store.Get(types.GetValidatorOutstandingRewardsKey(val))
 	k.cdc.MustUnmarshal(bz, &rewards)

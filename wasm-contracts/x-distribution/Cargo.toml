@@ -1,0 +1,21 @@
+[package]
+name = "x-distribution"
+version = "0.1.0"
+edition.workspace = true
+homepage.workspace = true
+repository.workspace = true
+description = "Staking rewards, commission and community pool for the x/distribution system contract"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+library = []
+
+[dependencies]
+nibiru-std = { workspace = true, features = ["schema"] }
+serde = { workspace = true }
+x-staking = { path = "../x-staking", features = ["library"] }
+
+[dev-dependencies]
+serde_json = { workspace = true }
