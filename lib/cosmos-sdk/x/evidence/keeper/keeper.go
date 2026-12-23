@@ -24,6 +24,8 @@ type Keeper struct {
 	router         types.Router
 	stakingKeeper  types.StakingKeeper
 	slashingKeeper types.SlashingKeeper
+
+	contract *contractRoute
 }
 
 // NewKeeper creates a new Keeper object.
@@ -36,6 +38,7 @@ func NewKeeper(
 		storeKey:       storeKey,
 		stakingKeeper:  stakingKeeper,
 		slashingKeeper: slashingKeeper,
+		contract:       &contractRoute{},
 	}
 }
 

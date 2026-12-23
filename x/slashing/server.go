@@ -123,8 +123,12 @@ func (s Server) UpdateParams(goCtx context.Context, msg *slashingtypes.MsgUpdate
 
 func (s Server) Params(goCtx context.Context, req *slashingtypes.QueryParamsRequest) (*slashingtypes.QueryParamsResponse, error) {
 	ctx := sdk.UnwrapSDKContext(goCtx)
-	if req == nil || !s.contract.Active(ctx) {
+	if !s.contract.Active(ctx) {
 		return s.queries.Params(goCtx, req)
+	}
+	// The native server routes back here once the contract is active.
+	if req == nil {
+		return nil, status.Errorf(codes.InvalidArgument, "empty request")
 	}
 	var p contractParams
 	if err := s.contract.query(ctx, "params", struct{}{}, &p); err != nil {
@@ -138,8 +142,14 @@ func (s Server) Params(goCtx context.Context, req *slashingtypes.QueryParamsRequ
 
 func (s Server) SigningInfo(goCtx context.Context, req *slashingtypes.QuerySigningInfoRequest) (*slashingtypes.QuerySigningInfoResponse, error) {
 	ctx := sdk.UnwrapSDKContext(goCtx)
-	if req == nil || req.ConsAddress == "" || !s.contract.Active(ctx) {
+	if !s.contract.Active(ctx) {
 		return s.queries.SigningInfo(goCtx, req)
+	}
+	if req == nil {
+		return nil, status.Errorf(codes.InvalidArgument, "empty request")
+	}
+	if req.ConsAddress == "" {
+		return nil, status.Errorf(codes.InvalidArgument, "invalid request")
 	}
 	if _, err := sdk.ConsAddressFromBech32(req.ConsAddress); err != nil {
 		return nil, err
@@ -154,8 +164,11 @@ func (s Server) SigningInfo(goCtx context.Context, req *slashingtypes.QuerySigni
 
 func (s Server) SigningInfos(goCtx context.Context, req *slashingtypes.QuerySigningInfosRequest) (*slashingtypes.QuerySigningInfosResponse, error) {
 	ctx := sdk.UnwrapSDKContext(goCtx)
-	if req == nil || !s.contract.Active(ctx) {
+	if !s.contract.Active(ctx) {
 		return s.queries.SigningInfos(goCtx, req)
+	}
+	if req == nil {
+		return nil, status.Errorf(codes.InvalidArgument, "empty request")
 	}
 	records, err := s.contract.signingInfos(ctx)
 	if err != nil {
@@ -190,8 +203,14 @@ type evidenceRecord struct {
 
 func (s EvidenceServer) Evidence(goCtx context.Context, req *evidencetypes.QueryEvidenceRequest) (*evidencetypes.QueryEvidenceResponse, error) {
 	ctx := sdk.UnwrapSDKContext(goCtx)
-	if req == nil || req.Hash == "" || !s.contract.Active(ctx) {
+	if !s.contract.Active(ctx) {
 		return s.queries.Evidence(goCtx, req)
+	}
+	if req == nil {
+		return nil, status.Errorf(codes.InvalidArgument, "empty request")
+	}
+	if req.Hash == "" {
+		return nil, status.Errorf(codes.InvalidArgument, "invalid request; hash is empty")
 	}
 	if _, err := hex.DecodeString(req.Hash); err != nil {
 		return nil, sdkioerrors.Wrap(err, "invalid evidence hash")
@@ -212,8 +231,11 @@ func (s EvidenceServer) Evidence(goCtx context.Context, req *evidencetypes.Query
 
 func (s EvidenceServer) AllEvidence(goCtx context.Context, req *evidencetypes.QueryAllEvidenceRequest) (*evidencetypes.QueryAllEvidenceResponse, error) {
 	ctx := sdk.UnwrapSDKContext(goCtx)
-	if req == nil || !s.contract.Active(ctx) {
+	if !s.contract.Active(ctx) {
 		return s.queries.AllEvidence(goCtx, req)
+	}
+	if req == nil {
+		return nil, status.Errorf(codes.InvalidArgument, "empty request")
 	}
 	records, err := s.contract.allEvidence(ctx)
 	if err != nil {
