@@ -283,7 +283,15 @@ impl<E: Engine> Api<E> {
             Some(head) if latest.saturating_sub(head) > self.max_lag => {
                 call_error(&format!("indexed up to height {head}, the chain is at {latest}"))
             }
-            Some(_) => Ok("{}".into()),
+            Some(head) => {
+                let evm = self.evm.coverage()?.last().map_or(0, |range| range.1);
+                if head.saturating_sub(evm) > self.max_lag {
+                    return call_error(&format!(
+                        "indexed Ethereum logs up to height {evm}, the index is at {head}"
+                    ));
+                }
+                Ok("{}".into())
+            }
         }
     }
 

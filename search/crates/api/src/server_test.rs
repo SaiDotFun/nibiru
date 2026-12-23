@@ -64,10 +64,20 @@ const FAST: Limits =
     Limits { connections: 16, searches: 2, search_time: Duration::from_secs(5) };
 
 async fn start(dir: &Path, blocks: &[BlockRecord], limits: Limits, node: &str) -> u16 {
+    start_with(dir, blocks, blocks, limits, node).await
+}
+
+async fn start_with(
+    dir: &Path,
+    blocks: &[BlockRecord],
+    evm_blocks: &[BlockRecord],
+    limits: Limits,
+    node: &str,
+) -> u16 {
     let store = Store::open_redb(dir.join("index"), 1 << 20).unwrap();
     store.append(blocks).unwrap();
     let evm = EvmIndex::open(dir.join("evm"), 1).unwrap();
-    evm.append(blocks).unwrap();
+    evm.append(evm_blocks).unwrap();
     let progress = Arc::new(Progress::default());
     progress.saw(blocks.last().map_or(0, |b| b.height));
     let api = Api {
@@ -361,4 +371,17 @@ async fn ethereum_calls_share_the_server_and_its_limits() {
     let (_, reply) = post(port, &all).await;
     let late = serde_json::json!({"code": -32000, "message": "context deadline exceeded"});
     assert_eq!(reply["error"], late);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn health_fails_while_the_ethereum_index_is_behind() {
+    let (dir, blocks) = (tempfile::tempdir().unwrap(), blocks());
+    // One block behind is allowed here, two are not.
+    for (evm_blocks, status) in [(3, 200), (2, 500)] {
+        let dir = dir.path().join(evm_blocks.to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let port =
+            start_with(&dir, &blocks, &blocks[..evm_blocks], FAST, "http://127.0.0.1:1").await;
+        assert_eq!(get(port, "/health").await.0, status);
+    }
 }

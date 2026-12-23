@@ -113,10 +113,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let node = args.node.clone();
     // Detached: it holds nothing that needs a clean end.
     std::thread::spawn(move || watch_height(&node, &progress));
-    let follow = {
-        let (stop, store) = (stop.clone(), store.clone());
-        tokio::task::spawn_blocking(move || evm::follow(&evm, &store, &stop))
-    };
+    let indexed = store.clone();
+    std::thread::spawn(move || evm::follow(&evm, &indexed));
     let tidied = store.clone();
     std::thread::spawn(move || tidy(&tidied));
     let ingest = {
@@ -132,27 +130,18 @@ async fn main() -> Result<(), Box<dyn Error>> {
             nibiru_search_backfill::run(&*store, &mut live, &mut archive, &config, &stop, &report)
         })
     };
-    tokio::pin!(ingest, follow);
+    tokio::pin!(ingest);
 
     let mut terminate = signal(SignalKind::terminate())?;
     let served = tokio::select! {
         served = Server::new(api, limits).serve(listener) => served,
         // Stale answers would look current, so the whole service stops.
-        // The other thread has to end too, or the process would wait for it.
-        ended = &mut ingest => {
-            stop.store(true, Ordering::Relaxed);
-            return Ok(ended??);
-        }
-        ended = &mut follow => {
-            stop.store(true, Ordering::Relaxed);
-            return Ok(ended??);
-        }
+        ended = &mut ingest => return Ok(ended??),
         _ = tokio::signal::ctrl_c() => Ok(()),
         _ = terminate.recv() => Ok(()),
     };
     stop.store(true, Ordering::Relaxed);
     ingest.await??;
-    follow.await??;
     Ok(served?)
 }
 
