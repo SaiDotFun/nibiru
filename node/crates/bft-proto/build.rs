@@ -14,6 +14,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     files.sort();
     prost_build::Config::new()
         .bytes(["."])
+        .extern_path(".tendermint.types.Evidence", "crate::evidence::Evidence")
         .include_file("proto.rs")
         .compile_fds(protox::compile(files, includes)?)?;
     Ok(())

@@ -4,6 +4,8 @@
 //! even when empty. prost has no such option: those fields are `Option` here,
 //! and code that must match Go byte for byte sets them to `Some`.
 
+pub mod evidence;
+
 #[allow(clippy::all)]
 mod generated {
     include!(concat!(env!("OUT_DIR"), "/proto.rs"));
