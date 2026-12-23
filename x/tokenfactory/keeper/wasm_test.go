@@ -25,7 +25,6 @@ import (
 	fixture "github.com/NibiruChain/nibiru/v2/x/tokenfactory/testdata"
 	tftypes "github.com/NibiruChain/nibiru/v2/x/tokenfactory/types"
 	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
-	"github.com/NibiruChain/nibiru/v2/x/wasm/keeper/wasmtesting"
 	wasmtypes "github.com/NibiruChain/nibiru/v2/x/wasm/types"
 )
 
@@ -281,10 +280,7 @@ func (s *TestSuite) TestStargateSerde() {
 				s.Equal(bz, sgMsgValue)
 			}
 
-			ibcTransferPort := wasmtesting.MockIBCTransferKeeper{
-				GetPortFn: func(ctx sdk.Context) string { return "myTransferPort" },
-			}
-			wasmEncoders := wasmkeeper.DefaultEncoders(s.encConfig.Codec, ibcTransferPort)
+			wasmEncoders := wasmkeeper.DefaultEncoders(s.encConfig.Codec)
 			mockContractAddr := testutil.NewAccAddress()
 			sdkMsgs, err := wasmEncoders.Encode(s.ctx, mockContractAddr, "mock-ibc-port",
 				wvm.CosmosMsg{

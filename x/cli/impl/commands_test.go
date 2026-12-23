@@ -34,7 +34,7 @@ func TestTxHelpGroups(t *testing.T) {
 	for _, name := range []string{
 		"bank", "wasm", "evm", "sign", "sign-batch", "multi-sign",
 		"multisign-batch", "validate-signatures", "encode", "decode",
-		"broadcast", "tokenfactory", "ibc-transfer",
+		"broadcast", "tokenfactory",
 	} {
 		_, _, err := cmd.Find([]string{name})
 		require.NoError(t, err, name)
