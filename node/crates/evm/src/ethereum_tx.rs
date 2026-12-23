@@ -11,6 +11,7 @@ use base64::Engine;
 use nibiru_node_fees::{self as fees, refund_gas, take_wei_block_delta};
 use nibiru_node_store::store_key;
 use nibiru_node_types::{Batch, Event, KvRead, KvWrite};
+use nibiru_std::proto::eth::evm as proto;
 use prost::Message as _;
 use revm::primitives::alloy_primitives::{Bloom, BloomInput};
 use revm::primitives::{hex, Address, B256, U256};
@@ -66,42 +67,6 @@ impl From<nibiru_node_types::Error> for EthereumTxError {
     }
 }
 
-/// `eth.evm.v1.Log`.
-#[derive(Clone, PartialEq, prost::Message)]
-pub struct LogRecord {
-    #[prost(string, tag = "1")]
-    pub address: String,
-    #[prost(string, repeated, tag = "2")]
-    pub topics: Vec<String>,
-    #[prost(bytes = "vec", tag = "3")]
-    pub data: Vec<u8>,
-    #[prost(uint64, tag = "4")]
-    pub block_number: u64,
-    #[prost(string, tag = "5")]
-    pub tx_hash: String,
-    #[prost(uint64, tag = "6")]
-    pub tx_index: u64,
-    #[prost(string, tag = "7")]
-    pub block_hash: String,
-    #[prost(uint64, tag = "8")]
-    pub index: u64,
-}
-
-/// `eth.evm.v1.MsgEthereumTxResponse`.
-#[derive(Clone, PartialEq, prost::Message)]
-pub struct EthereumTxResponse {
-    #[prost(string, tag = "1")]
-    pub hash: String,
-    #[prost(message, repeated, tag = "2")]
-    pub logs: Vec<LogRecord>,
-    #[prost(bytes = "vec", tag = "3")]
-    pub ret: Vec<u8>,
-    #[prost(string, tag = "4")]
-    pub vm_error: String,
-    #[prost(uint64, tag = "5")]
-    pub gas_used: u64,
-}
-
 /// Runs a transaction on top of `state` without changing it. On success the
 /// caller applies `writes`, and `progress` has moved past the transaction. On
 /// an error `progress` is unchanged.
@@ -124,7 +89,7 @@ pub fn execute_ethereum_tx(
     let failed = !receipt.vm_error.is_empty();
 
     let mut bloom = progress.bloom;
-    let logs: Vec<LogRecord> = logs
+    let logs: Vec<proto::Log> = logs
         .iter()
         .enumerate()
         .map(|(i, log)| {
@@ -132,15 +97,16 @@ pub fn execute_ethereum_tx(
             for topic in log.data.topics() {
                 bloom.accrue(BloomInput::Raw(&topic[..]));
             }
-            LogRecord {
+            proto::Log {
                 address: log.address.to_string(),
                 topics: log.data.topics().iter().map(hex::encode_prefixed).collect(),
-                data: log.data.data.to_vec(),
+                data: log.data.data.0.clone(),
                 block_number: block.ctx.height,
                 tx_hash: hex::encode_prefixed(tx.hash),
                 tx_index: progress.tx_index,
                 block_hash: hex::encode_prefixed(tx.block_hash),
                 index: progress.log_count + i as u64,
+                removed: false,
             }
         })
         .collect();
@@ -166,10 +132,10 @@ pub fn execute_ethereum_tx(
         bloom,
     };
     let (gas_used, vm_error) = (receipt.gas_used, receipt.vm_error);
-    let response = EthereumTxResponse {
+    let response = proto::MsgEthereumTxResponse {
         hash,
         logs,
-        ret: receipt.output.to_vec(),
+        ret: receipt.output.0.clone(),
         vm_error: vm_error.clone(),
         gas_used,
     };
@@ -312,8 +278,8 @@ fn json_string(s: &str) -> String {
     out
 }
 
-fn json_logs(logs: &[LogRecord]) -> String {
-    let log = |l: &LogRecord| {
+fn json_logs(logs: &[proto::Log]) -> String {
+    let log = |l: &proto::Log| {
         let topics: Vec<String> = l.topics.iter().map(|t| json_string(t)).collect();
         let data = if l.data.is_empty() {
             "null".to_string()

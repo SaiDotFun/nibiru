@@ -9,6 +9,7 @@ base64 = "0.22"
 nibiru-node-fees = { path = "../fees" }
 nibiru-node-store = { path = "../store" }
 nibiru-node-types.workspace = true
+nibiru-std.workspace = true
 prost.workspace = true
 revm = { version = "=43.0.3", default-features = false, features = ["std", "secp256k1"] }
 thiserror.workspace = true
