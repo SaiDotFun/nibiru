@@ -57,8 +57,11 @@ ARGS=$(cast abi-encode "constructor(uint256)" 42)
 INIT_CODE=$(cast concat-hex "$(forge inspect MyContract bytecode)" "$ARGS")
 SALT=$(cast keccak "my-app-v1")
 
-# 1. Predict the address without sending a transaction.
-cast create2 --deployer $FACTORY --salt $SALT --init-code $INIT_CODE
+# 1. Predict the address without sending a transaction. cast prints the address,
+#    a tab, and the hash of initCode.
+PREDICTED_ADDRESS=$(cast create2 --deployer $FACTORY --salt $SALT \
+  --init-code $INIT_CODE | cut -f1)
+echo $PREDICTED_ADDRESS
 
 # 2. Deploy through the factory.
 cast send $FACTORY "deploy(bytes,bytes32)" $INIT_CODE $SALT \
