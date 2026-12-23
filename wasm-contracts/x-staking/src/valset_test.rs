@@ -1,15 +1,21 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use nibiru_std::cw::testing::MockStorage;
-use nibiru_std::cw::{Binary, Timestamp, Uint64};
+use nibiru_std::cw::testing::{
+    mock_env, MockApi, MockQuerier, MockStorage,
+};
+use nibiru_std::cw::{
+    Binary, CosmosMsg, DepsMut, QuerierWrapper, Timestamp, Uint64,
+};
 use nibiru_std::cw_schema::cw_serde;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use super::*;
 use nibiru_std::legacy_dec::LegacyDec;
-use crate::msg::Effect;
+use nibiru_std::xcontract::HostQuery;
+use crate::contract::sudo;
+use crate::msg::{Effect, SudoMsg};
 use crate::types::{
     AccAddr, Commission, CommissionRates, Description, Params, Redelegation,
     RedelegationEntry, UnbondingDelegation, UnbondingEntry, POWER_REDUCTION,
@@ -247,17 +253,45 @@ fn matches_the_go_keeper() {
             for op in block.ops {
                 apply(&mut ctx, scenario.unbonding_time_ns, op);
             }
-            let updates = end_block(&mut ctx).unwrap();
+            let (updates, effects) =
+                sudo_end_block(&mut storage, block.height, block.time_ns);
             assert_eq!(
-                updates,
+                ValidatorUpdates::decode(updates.as_slice()).unwrap(),
                 ValidatorUpdates::decode(block.updates.as_slice()).unwrap(),
                 "{at}"
             );
-            assert_eq!(updates.encode_to_vec(), block.updates.as_slice());
-            assert_eq!(ctx.effects, block.effects, "{at}");
+            assert_eq!(updates, block.updates, "{at}");
+            assert_eq!(effects, block.effects, "{at}");
             assert_eq!(store_hash(&storage), block.store, "{at}");
         }
     }
+}
+
+/// Ends a block the way the host does, and returns the bytes and the effects
+/// that reach it.
+fn sudo_end_block(
+    storage: &mut MockStorage,
+    height: i64,
+    time_ns: u64,
+) -> (Binary, Vec<Effect>) {
+    let mut env = mock_env();
+    env.block.height = height as u64;
+    env.block.time = Timestamp::from_nanos(time_ns);
+    let querier = MockQuerier::<HostQuery>::new(&[]);
+    let deps = DepsMut {
+        storage,
+        api: &MockApi::default(),
+        querier: QuerierWrapper::new(&querier),
+    };
+    let response = sudo(deps, env, SudoMsg::EndBlock {}).unwrap();
+    let mut effects = vec![];
+    for message in response.messages {
+        match message.msg {
+            CosmosMsg::Custom(host) => effects.extend(host.staking),
+            other => panic!("unexpected message {other:?}"),
+        }
+    }
+    (response.data.unwrap(), effects)
 }
 
 /// Validators 1 to 5 with as many units of power, and room for three.
