@@ -6,6 +6,12 @@
 // changed-key list, which is ordered by height, and deletes a record together
 // with its list entry. It never touches live records or summaries, so nodes
 // with different settings compute the same app hash.
+//
+// Pruning never slows block commits. If blocks commit faster than history can
+// be deleted at full speed, the database holds more history than the settings
+// ask for, without a fixed limit, until commits slow down. The pruner logs an
+// error with the number of heights it has fallen behind. Reads and app hashes
+// are not affected.
 package prune
 
 import (
@@ -19,6 +25,7 @@ import (
 
 	"github.com/cockroachdb/pebble"
 
+	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
 	pruningtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning/types"
@@ -70,6 +77,7 @@ type Pruner struct {
 	batchBytes       int
 	fullSpeedLag     int64
 
+	logger            log.Logger
 	beforeBatchCommit func() // test hook
 
 	ctx    context.Context
@@ -103,6 +111,7 @@ func New(
 		opts:             opts,
 		snapshotInterval: snapshotInterval,
 		batchBytes:       defaultBatchBytes,
+		logger:           log.NewNopLogger(),
 		fullSpeedLag:     defaultFullSpeedLag,
 		ctx:              ctx,
 		cancel:           cancel,
@@ -111,6 +120,10 @@ func New(
 		snapshots:        map[int64]struct{}{},
 	}, nil
 }
+
+// SetLogger sets where the pruner reports that it is falling behind. Call it
+// before the first Committed.
+func (p *Pruner) SetLogger(logger log.Logger) { p.logger = logger }
 
 // Committed tells the pruner that height is durable. Call it before starting a
 // state-sync snapshot of that height: snapshot heights stay readable until
@@ -153,7 +166,7 @@ func (p *Pruner) runDue() {
 		}
 		p.mu.Unlock()
 		if pace == nil {
-			pace = &pacer{p: p, seen: tip}
+			pace = &pacer{p: p, seen: tip, warnAt: 2 * p.fullSpeedLag}
 		}
 		// prune records its own failure for the next Committed call.
 		_, _ = p.prune(p.ctx, tip, pace.rest)
@@ -201,6 +214,7 @@ type pacer struct {
 	p      *Pruner
 	seen   int64 // last committed height at the previous batch
 	behind int64 // growth of the backlog since it was smallest
+	warnAt int64 // growth that is reported next
 }
 
 // rest returns how long to wait after a batch that deleted the given number of
@@ -212,6 +226,11 @@ func (c *pacer) rest(heights int64, worked time.Duration) time.Duration {
 	c.p.mu.Unlock()
 	c.behind = max(c.behind+tip-c.seen-heights, 0)
 	c.seen = tip
+	if c.behind >= c.warnAt {
+		c.p.logger.Error("pruning is slower than block commits, so old history is using more disk",
+			"heights_behind", c.behind)
+		c.warnAt = 2 * c.behind
+	}
 	left := max(c.p.fullSpeedLag-c.behind, 0)
 	return time.Duration(restFactor * float64(worked) * float64(left) / float64(c.p.fullSpeedLag))
 }

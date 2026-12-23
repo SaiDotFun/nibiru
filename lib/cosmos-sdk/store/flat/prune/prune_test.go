@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"math/rand"
+	"strings"
 	"testing"
 	"time"
 
@@ -513,7 +515,7 @@ func TestCatchingUpKeepsResting(t *testing.T) {
 	p := newPruner(t, c.db, custom(10, 1_000_000), 0)
 	p.fullSpeedLag = 20
 	require.NoError(t, p.Committed(tip))
-	pace := &pacer{p: p, seen: tip}
+	pace := &pacer{p: p, seen: tip, warnAt: math.MaxInt64}
 	var batches, deleted, committed int64
 	shortest := time.Hour
 	_, err := p.prune(context.Background(), tip, func(heights int64, _ time.Duration) time.Duration {
@@ -543,7 +545,7 @@ func TestRestEndsWhenBacklogGrows(t *testing.T) {
 	p := newPruner(t, c.db, custom(10, 1_000_000), 0)
 	p.batchBytes = defaultBatchBytes // one batch
 	require.NoError(t, p.Committed(tip))
-	pace := &pacer{p: p, seen: tip}
+	pace := &pacer{p: p, seen: tip, warnAt: math.MaxInt64}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	calls := 0
@@ -563,7 +565,7 @@ func TestRestEndsWhenBacklogGrows(t *testing.T) {
 func TestBacklogBoundInSimulatedTime(t *testing.T) {
 	const backlog, blockTime = 5_000, 2 * time.Millisecond
 	p := newPruner(t, openDB(t, vfs.NewMem()), custom(10, 1_000_000), 0)
-	pace := &pacer{p: p, seen: backlog}
+	pace := &pacer{p: p, seen: backlog, warnAt: math.MaxInt64}
 	var now time.Duration
 	for deleted := int64(1); deleted <= 200_000; deleted++ {
 		now += time.Millisecond
@@ -572,4 +574,37 @@ func TestBacklogBoundInSimulatedTime(t *testing.T) {
 		now += pace.rest(1, time.Millisecond)
 		require.LessOrEqual(t, tip-deleted, int64(backlog+defaultFullSpeedLag))
 	}
+}
+
+// TestReportsFallingBehind keeps a background pass busy while blocks commit. It
+// must report the backlog at twice the full-speed lag, then each time that
+// doubles, and Committed must never wait for it.
+func TestReportsFallingBehind(t *testing.T) {
+	c := newChain(openDB(t, vfs.NewMem()), 1)
+	defer c.db.Close()
+	for range 40 {
+		c.commit(t)
+	}
+	p := newPruner(t, c.db, custom(5, 10), 0)
+	p.fullSpeedLag = 10
+	var out bytes.Buffer // the pass writes to it; read it after Close
+	p.SetLogger(log.NewTMLogger(log.NewSyncWriter(&out)))
+	tip := c.tip()
+	next := make(chan struct{})
+	p.beforeBatchCommit = func() { <-next }
+	require.NoError(t, p.Committed(tip))
+	// Each batch deletes at most a few heights while 30 commit.
+	for range 5 {
+		for range 30 {
+			tip++
+			require.NoError(t, p.Committed(tip))
+		}
+		next <- struct{}{}
+	}
+	close(next)
+	p.Close()
+	require.Contains(t, out.String(), "heights_behind")
+	reports := strings.Count(out.String(), "heights_behind")
+	require.GreaterOrEqual(t, reports, 2)
+	require.LessOrEqual(t, reports, 3, "reports must get rarer:\n%s", out.String())
 }
