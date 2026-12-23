@@ -351,7 +351,7 @@ func (node *Node) writeHashBytes(w io.Writer) error {
 		}
 
 		// Indirection needed to provide proofs without values.
-		// (e.g. ProofLeafNode.ValueHash)
+		// (e.g. the value hash of an ICS23 leaf)
 		valueHash := sha256.Sum256(node.value)
 
 		err = encoding.EncodeBytes(w, valueHash[:])

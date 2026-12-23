@@ -97,20 +97,6 @@ func EncodeBytes(w io.Writer, bz []byte) error {
 	return err
 }
 
-// encodeBytesSlice length-prefixes the byte slice and returns it.
-func EncodeBytesSlice(bz []byte) ([]byte, error) {
-	buf := bufPool.Get().(*bytes.Buffer)
-	buf.Reset()
-	defer bufPool.Put(buf)
-
-	err := EncodeBytes(buf, bz)
-
-	bytesCopy := make([]byte, buf.Len())
-	copy(bytesCopy, buf.Bytes())
-
-	return bytesCopy, err
-}
-
 // encodeBytesSize returns the byte size of the given slice including length-prefixing.
 func EncodeBytesSize(bz []byte) int {
 	return EncodeUvarintSize(uint64(len(bz))) + len(bz)

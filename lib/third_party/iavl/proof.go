@@ -2,13 +2,8 @@ package iavl
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"errors"
-	"fmt"
 	"sync"
-
-	hexbytes "github.com/cosmos/iavl/internal/bytes"
-	"github.com/cosmos/iavl/internal/encoding"
 )
 
 var bufPool = &sync.Pool{
@@ -17,21 +12,8 @@ var bufPool = &sync.Pool{
 	},
 }
 
-var (
-	// ErrInvalidProof is returned by Verify when a proof cannot be validated.
-	ErrInvalidProof = fmt.Errorf("invalid proof")
-
-	// ErrInvalidInputs is returned when the inputs passed to the function are invalid.
-	ErrInvalidInputs = fmt.Errorf("invalid inputs")
-
-	// ErrInvalidRoot is returned when the root passed in does not match the proof's.
-	ErrInvalidRoot = fmt.Errorf("invalid root")
-)
-
-//----------------------------------------
-// ProofInnerNode
-// Contract: Left and Right can never both be set. Will result in a empty `[]` roothash
-
+// ProofInnerNode is one inner node on the path to a leaf.
+// Contract: Left and Right can never both be set.
 type ProofInnerNode struct {
 	Height  int8   `json:"height"`
 	Size    int64  `json:"size"`
@@ -40,92 +22,10 @@ type ProofInnerNode struct {
 	Right   []byte `json:"right"`
 }
 
-func (pin ProofInnerNode) Hash(childHash []byte) ([]byte, error) {
-	hasher := sha256.New()
-
-	buf := bufPool.Get().(*bytes.Buffer)
-	buf.Reset()
-	defer bufPool.Put(buf)
-
-	err := encoding.EncodeVarint(buf, int64(pin.Height))
-	if err == nil {
-		err = encoding.EncodeVarint(buf, pin.Size)
-	}
-	if err == nil {
-		err = encoding.EncodeVarint(buf, pin.Version)
-	}
-
-	if len(pin.Left) > 0 && len(pin.Right) > 0 {
-		return nil, errors.New("both left and right child hashes are set")
-	}
-
-	if len(pin.Left) == 0 {
-		if err == nil {
-			err = encoding.EncodeBytes(buf, childHash)
-		}
-		if err == nil {
-			err = encoding.EncodeBytes(buf, pin.Right)
-		}
-	} else {
-		if err == nil {
-			err = encoding.EncodeBytes(buf, pin.Left)
-		}
-		if err == nil {
-			err = encoding.EncodeBytes(buf, childHash)
-		}
-	}
-
-	if err != nil {
-		return nil, fmt.Errorf("failed to hash ProofInnerNode: %v", err)
-	}
-
-	_, err = hasher.Write(buf.Bytes())
-	if err != nil {
-		return nil, err
-	}
-	return hasher.Sum(nil), nil
-}
-
-//----------------------------------------
-
-type ProofLeafNode struct {
-	Key       hexbytes.HexBytes `json:"key"`
-	ValueHash hexbytes.HexBytes `json:"value"`
-	Version   int64             `json:"version"`
-}
-
-func (pln ProofLeafNode) Hash() ([]byte, error) {
-	hasher := sha256.New()
-
-	buf := bufPool.Get().(*bytes.Buffer)
-	buf.Reset()
-	defer bufPool.Put(buf)
-
-	err := encoding.EncodeVarint(buf, 0)
-	if err == nil {
-		err = encoding.EncodeVarint(buf, 1)
-	}
-	if err == nil {
-		err = encoding.EncodeVarint(buf, pln.Version)
-	}
-	if err == nil {
-		err = encoding.EncodeBytes(buf, pln.Key)
-	}
-	if err == nil {
-		err = encoding.EncodeBytes(buf, pln.ValueHash)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("failed to hash ProofLeafNode: %v", err)
-	}
-	_, err = hasher.Write(buf.Bytes())
-	if err != nil {
-		return nil, err
-	}
-
-	return hasher.Sum(nil), nil
-}
-
-//----------------------------------------
+// PathToLeaf represents an inner path to a leaf node.
+// Note that the nodes are ordered such that the last one is closest
+// to the root of the tree.
+type PathToLeaf []ProofInnerNode
 
 // If the key does not exist, returns the path to the next leaf left of key (w/
 // path), except when key is less than the least item, in which case it returns
