@@ -1,0 +1,21 @@
+[package]
+name = "x-staking"
+version = "0.1.0"
+edition.workspace = true
+homepage.workspace = true
+repository.workspace = true
+description = "Nibiru validators, delegations and unbonding as a system contract"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+library = []
+
+[dependencies]
+nibiru-std.workspace = true
+
+[dev-dependencies]
+nibiru-std = { workspace = true, features = ["testing"] }
+serde.workspace = true
+serde_json.workspace = true
