@@ -6,24 +6,13 @@ use std::io::{Error, ErrorKind, Result};
 use prost::{Message, Name};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-/// Reads one message, decoded by the rules of the Go code. See
-/// [`read_bytes`].
+/// Reads one message of at most `max` bytes, by the rules of the Go code. Also
+/// returns the bytes consumed, prefix included. Reads the prefix byte by byte so
+/// that nothing after the message is taken; wrap raw sockets in a `BufReader`.
 pub async fn read<M: Message + Name + Default>(
     r: &mut (impl AsyncRead + Unpin),
     max: usize,
 ) -> Result<(M, usize)> {
-    let (buf, total) = read_bytes(r, max).await?;
-    let msg = nibiru_bft_proto::decode(buf).map_err(invalid)?;
-    Ok((msg, total))
-}
-
-/// Reads one encoded message of at most `max` bytes. Also returns the bytes
-/// consumed, prefix included. Reads the prefix byte by byte so that nothing
-/// after the message is taken; wrap raw sockets in a `BufReader`.
-pub(crate) async fn read_bytes(
-    r: &mut (impl AsyncRead + Unpin),
-    max: usize,
-) -> Result<(Vec<u8>, usize)> {
     let mut len = 0u64;
     let mut prefix = 0;
     loop {
@@ -46,7 +35,8 @@ pub(crate) async fn read_bytes(
     let mut buf = vec![0; len as usize];
     r.read_exact(&mut buf).await?;
     let total = prefix + buf.len();
-    Ok((buf, total))
+    let msg = nibiru_bft_proto::decode(buf).map_err(invalid)?;
+    Ok((msg, total))
 }
 
 /// Writes one message and flushes it.
@@ -66,19 +56,20 @@ pub(crate) fn invalid(
 
 #[cfg(test)]
 mod tests {
+    use nibiru_bft_proto::BytesValue;
+
     use super::*;
 
     #[tokio::test]
     async fn reads_one_message_and_leaves_the_rest() {
-        let msg = vec![7u8; 300];
+        let msg = BytesValue {
+            value: vec![7; 300],
+        };
         let mut wire = msg.encode_length_delimited_to_vec();
         let size = wire.len();
         wire.push(42);
         let mut r = wire.as_slice();
-        assert_eq!(
-            read_bytes(&mut r, 303).await.unwrap(),
-            (msg.encode_to_vec(), size)
-        );
+        assert_eq!(read::<BytesValue>(&mut r, 303).await.unwrap(), (msg, size));
         assert_eq!(r, [42]);
     }
 
@@ -89,10 +80,14 @@ mod tests {
             vec![0xe8, 0x07],
             vec![0xff; 9].into_iter().chain([2]).collect(),
         ] {
-            let err = read_bytes(&mut wire.as_slice(), 999).await.unwrap_err();
+            let err = read::<BytesValue>(&mut wire.as_slice(), 999)
+                .await
+                .unwrap_err();
             assert_eq!(err.kind(), ErrorKind::InvalidData, "{wire:x?}");
         }
-        let err = read_bytes(&mut [5u8, 1].as_slice(), 10).await.unwrap_err();
+        let err = read::<BytesValue>(&mut [5u8, 1].as_slice(), 10)
+            .await
+            .unwrap_err();
         assert_eq!(err.kind(), ErrorKind::UnexpectedEof);
     }
 }

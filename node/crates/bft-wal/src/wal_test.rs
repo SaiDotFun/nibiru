@@ -8,6 +8,8 @@ use crate::{Error, Message};
 
 /// The consensus log of a Go validator, from genesis on.
 const GO_LOG: &[u8] = include_bytes!("../../bft/testdata/chain/wal");
+/// From `testdata/claims/main.go`.
+const GO_CLAIMS: &[u8] = include_bytes!("../testdata/claims.wal");
 
 fn read_all(mut reader: Reader) -> (Vec<Entry>, Option<Error>) {
     let mut entries = Vec::new();
@@ -108,6 +110,16 @@ fn keeps_claims_of_peers() {
     }
     let logged = records(wal.after_end_height(0).unwrap().unwrap());
     assert_eq!(logged, claims);
+
+    let path = dir.path().join("go");
+    fs::write(&path, GO_CLAIMS).unwrap();
+    let (entries, error) = read_all(Reader::new(vec![path]));
+    assert!(error.is_none(), "{error:?}");
+    let again: Vec<u8> =
+        entries.iter().flat_map(|e| e.encode().unwrap()).collect();
+    assert!(again == GO_CLAIMS, "encodes to other bytes");
+    let from_go: Vec<_> = entries.into_iter().map(|e| e.record).collect();
+    assert_eq!(from_go, claims);
 }
 
 /// Cuts the log at every byte. Everything that was complete survives, and the
@@ -207,6 +219,44 @@ fn finds_heights_across_files_and_behind_damage() {
     assert!(total <= 2000, "{total} bytes");
     assert!(wal.after_end_height(1).unwrap().is_none());
     assert!(wal.after_end_height(200).unwrap().is_some());
+}
+
+/// A height may need more room than the whole log should take.
+#[test]
+fn keeps_everything_since_the_last_end_of_a_height() {
+    for reopen in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wal");
+        let open = || Wal::with_limits(path.clone(), 100, 2000).unwrap();
+        let mut wal = open();
+        for height in 1..=30 {
+            wal.write(timeout(height)).unwrap();
+            wal.write_sync(Record::EndHeight(height)).unwrap();
+        }
+        if reopen {
+            drop(wal);
+            wal = open();
+        }
+        let long = vec![timeout(31); 200];
+        for record in long.clone() {
+            wal.write_sync(record).unwrap();
+        }
+        let size = |(_, path): &(u64, _)| fs::metadata(path).unwrap().len();
+        let files = old_files(&path).unwrap();
+        assert!(files.iter().map(size).sum::<u64>() > 2000);
+        let rest = wal.after_end_height(30).unwrap().unwrap();
+        assert_eq!(records(rest), long, "reopened: {reopen}");
+
+        // The next height frees the room again.
+        wal.write_sync(Record::EndHeight(31)).unwrap();
+        for _ in 0..10 {
+            wal.write_sync(timeout(32)).unwrap();
+        }
+        let files = old_files(&path).unwrap();
+        assert!(files.iter().map(size).sum::<u64>() <= 2000);
+        assert!(wal.after_end_height(30).unwrap().is_none());
+        assert!(wal.after_end_height(31).unwrap().is_some());
+    }
 }
 
 /// Damages a record in the middle, then cuts the last one.
