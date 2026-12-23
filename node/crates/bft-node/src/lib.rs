@@ -19,4 +19,6 @@ mod mainnet_test;
 #[cfg(test)]
 mod node_test;
 #[cfg(test)]
+mod peers_test;
+#[cfg(test)]
 mod validator_test;

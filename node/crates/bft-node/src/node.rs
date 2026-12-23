@@ -4,7 +4,8 @@ use std::sync::Arc;
 use nibiru_bft::{EvidencePool, TxLimits, TxPool, TxPoolGuard};
 use nibiru_bft_crypto::{NodeKey, PrivateKey};
 use nibiru_bft_mempool::Pool;
-use nibiru_bft_p2p::{NodeInfo, Switch, SwitchBuilder};
+use nibiru_bft_p2p::{NodeId, NodeInfo, Switch, SwitchBuilder};
+use nibiru_bft_pex::Pex;
 use nibiru_bft_state::{handshake, Executor, Genesis, Store};
 use nibiru_bft_types::proto::abci::ExecTxResult;
 use nibiru_bft_types::{Bytes, Evidence, State, Vote};
@@ -113,13 +114,14 @@ impl Node {
             tolerance,
         ));
 
-        let mut builder = switch_builder(config, key, &state).await?;
+        let (mut builder, pex) = switch_builder(config, key, &state).await?;
         statesync::serve(config, &mut builder, app)?;
         let events = builder.register(&[nibiru_bft_blocksync::CHANNEL], 100)?;
         if let Some(validator) = &mut validator {
             validator.register(&mut builder)?;
         }
         let (switch, _) = builder.start(config.listen()?).await?;
+        let pex = tokio::spawn(find_peers(pex, switch.clone()));
 
         let pool = validator.as_ref().map(Validator::txs);
         let work = match validator {
@@ -156,6 +158,12 @@ impl Node {
                 tokio::spawn(run_both(switch.clone(), sync, consensus))
             }
         };
+        let stop = switch.clone();
+        let work = tokio::spawn(async move {
+            let pex = or_stop(&stop, async { Ok(pex.await?) });
+            let (work, pex) = tokio::join!(work, pex);
+            work?.and(pex)
+        });
         Ok(Self {
             store,
             executor,
@@ -216,20 +224,37 @@ async fn run_both(
     sync.and(consensus)
 }
 
-/// A switch with this node's settings and identity, and no channels yet.
+/// Trades addresses and dials new peers until the switch stops, then saves the
+/// address book. Does nothing if that is turned off.
+pub(crate) async fn find_peers(pex: Option<Pex>, switch: Switch) {
+    if let Some(pex) = pex {
+        pex.run(switch).await;
+    }
+}
+
+/// A switch with this node's settings and identity, and no channels yet except
+/// the one of the peer exchange, which is for [`find_peers`].
 pub(crate) async fn switch_builder(
     config: &Config,
     key: PrivateKey,
     state: &State,
-) -> Result<SwitchBuilder> {
+) -> Result<(SwitchBuilder, Option<Pex>)> {
+    let id = NodeId::from(key.public());
     let mut info = NodeInfo::new(
-        key.public().into(),
+        id,
         &state.chain_id,
         &config.base.moniker,
         config.advertised(),
     );
     info.app_version = state.version.app;
-    Ok(SwitchBuilder::new(config.switch().await?, key, info))
+    let mut builder = SwitchBuilder::new(config.switch().await?, key, info);
+    let pex = match config.pex(id).await? {
+        Some((book, config)) => {
+            Some(Pex::register(&mut builder, Arc::new(book), config)?)
+        }
+        None => None,
+    };
+    Ok((builder, pex))
 }
 
 /// This node takes no transactions and proposes no blocks.
@@ -280,7 +305,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
-    use nibiru_bft_p2p::{NodeId, SwitchConfig};
+    use nibiru_bft_p2p::SwitchConfig;
     use nibiru_bft_types::proto::abci::*;
     use nibiru_node_types::Result as AppResult;
 
