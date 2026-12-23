@@ -113,6 +113,53 @@ fn answers_like_the_go_node() {
     assert!(receipts >= 20, "{receipts}");
 }
 
+/// Cases the mainnet blocks lack, checked against the Go indexer. See
+/// `testdata/vectors_test.go`.
+#[test]
+fn derives_receipts_like_the_go_indexer() {
+    let mut raw: Value =
+        serde_json::from_str(include_str!("../testdata/go_vectors.json")).unwrap();
+    let go = raw["go"].take();
+    raw["height"] = 5.into();
+    raw["hash"] = "05".into();
+    raw["parent"] = "04".into();
+    raw["events"] = json!([]);
+    let block = block(&raw);
+    let index = open(5);
+    index.append(std::slice::from_ref(&block)).unwrap();
+
+    let mut found = 0;
+    for want in go.as_array().unwrap() {
+        let receipt = index.receipt(&hex_to(&text(&want["hash"]))).unwrap();
+        if want.get("index").is_none() {
+            assert_eq!(receipt, None, "{want}");
+            continue;
+        }
+        let r = receipt.unwrap().0;
+        let before: i64 = block.txs[..r.tx_index as usize].iter().map(|t| t.gas_used).sum();
+        let address = |a: Option<Address>| a.map(|a| format!("0x{}", hex::encode(a)));
+        let mut got = json!({
+            "hash": want["hash"],
+            "tx_index": r.tx_index,
+            "msg_index": r.msg_index,
+            "index": r.index,
+            "failed": r.failed,
+            "gas_used": r.gas_used,
+            "cumulative_in_tx": r.cumulative_gas_used - before as u64,
+            "type": r.kind,
+        });
+        if let Some(from) = address(r.from) {
+            got["from"] = from.into();
+        }
+        if let Some(created) = address(r.created) {
+            got["created"] = created.into();
+        }
+        assert_eq!(got, *want);
+        found += 1;
+    }
+    assert_eq!(found, 7);
+}
+
 #[test]
 fn unindexed_heights_are_an_error() {
     let (blocks, _) = mainnet();
