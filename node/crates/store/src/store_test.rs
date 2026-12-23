@@ -1,7 +1,7 @@
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
 
-use nibiru_node_types::{KvWrite, MemStore};
+use nibiru_node_types::MemStore;
 
 use super::*;
 use crate::store_key;
@@ -253,8 +253,15 @@ fn invalid_commits_change_nothing() {
     assert!(store.commit(6, set(b"no store".to_vec())).is_err());
     assert_eq!((store.height(), store.app_hash()), (5, hash));
     assert_eq!(store.latest().unwrap().get(&store_key("a", b"k2")).unwrap(), None);
-    store.commit(6, Batch::new()).unwrap();
+    // Neither a transient write nor a rewrite of the same value is a change.
+    let mut nothing = set(store_key("transient_params", b"k"));
+    nothing.extend(set(store_key("a", b"k")));
+    store.commit(6, nothing).unwrap();
     assert_eq!(store.app_hash(), hash);
+    let view = store.latest().unwrap();
+    assert_eq!(view.range(None, None, false).unwrap().count(), 1);
+    let changed = view.table.range(&[key::HISTORY][..]..&[key::CHANGED + 1][..]);
+    assert_eq!(changed.unwrap().count(), 0);
 }
 
 #[test]
@@ -264,7 +271,7 @@ fn opening_checks_the_store_list_and_the_summaries() {
     batch.insert(store_key("a", b"k"), Some(b"v".to_vec()));
     open_disk(&disk).commit(1, batch).unwrap();
     let db = || Database::builder().create_with_backend(disk.clone()).unwrap();
-    for stores in [&["a"][..], &["a", "b"], &[], &["a", "a"], &["a", ""]] {
+    for stores in [&["a"][..], &["a", "b"], &[], &["a", "a"], &["a", ""], &["transient_a"]] {
         assert!(matches!(FlatStore::from_db(db(), stores), Err(Error::Invalid(_))));
     }
 

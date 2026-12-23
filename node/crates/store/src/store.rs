@@ -22,6 +22,10 @@ const OLDEST: &str = "backfill/oldest";
 /// Written by the pruner, and only rises.
 const CUTOFF: &str = "prune/cutoff";
 
+/// Stores with this name prefix last for one block. They are never written to
+/// disk and have no part in the app hash.
+const TRANSIENT: &str = "transient_";
+
 type Summaries = BTreeMap<String, Summary>;
 
 /// Durable state on redb: live records, one reverse delta per changed key and
@@ -45,6 +49,9 @@ impl FlatStore {
     pub(crate) fn from_db(db: Database, stores: &[&str]) -> Result<Self> {
         if stores.is_empty() || stores.contains(&"") {
             return Err(Error::Invalid("stores need non-empty names".into()));
+        }
+        if stores.iter().any(|s| s.starts_with(TRANSIENT)) {
+            return Err(Error::Invalid("transient stores are not mounted".into()));
         }
         let mut summaries: Summaries =
             stores.iter().map(|s| (s.to_string(), Summary::default())).collect();
@@ -184,7 +191,7 @@ impl StateStore for FlatStore {
     }
 
     /// The first commit may have any height above zero. Later ones follow
-    /// without a gap.
+    /// without a gap. Writes to `transient_*` stores are dropped.
     fn commit(&self, height: u64, batch: Batch) -> Result<[u8; 32]> {
         let mut current = self.summaries.lock().unwrap();
         let tip = self.height();
@@ -200,6 +207,9 @@ impl StateStore for FlatStore {
             let mut changes: BTreeMap<String, Vec<Change>> = BTreeMap::new();
             for (state_key, new) in batch {
                 let (store, key) = split_store_key(&state_key)?;
+                if store.starts_with(TRANSIENT) {
+                    continue;
+                }
                 if !next.contains_key(&store) {
                     return Err(Error::Invalid(format!("store {store:?} is not mounted")));
                 }

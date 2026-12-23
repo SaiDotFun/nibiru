@@ -14,3 +14,7 @@ redb = "5.0.1"
 hex = "0.4"
 serde_json.workspace = true
 tempfile = "3"
+
+[[bench]]
+name = "store"
+harness = false
