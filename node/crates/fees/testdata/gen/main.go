@@ -136,8 +136,11 @@ func unhex(s string) []byte {
 
 func main() {
 	chain, ctx := testapp.NewNibiruTestAppAndContext()
+	// Branches read through to ctx, so use them before the steps change it.
 	moduleCtx, _ := ctx.CacheContext()
+	messages := moduleVectors(chain, moduleCtx)
 	genesisCtx, _ := ctx.CacheContext()
+	genesis := genesisVector(chain, genesisCtx)
 	module := hex.EncodeToString(chain.AccountKeeper.GetModuleAccount(ctx, evm.ModuleName).GetAddress())
 	addr := func(b byte, n int) sdk.AccAddress {
 		out := make(sdk.AccAddress, n)
@@ -216,8 +219,8 @@ func main() {
 
 	enc := json.NewEncoder(os.Stdout)
 	if err := enc.Encode(map[string]any{
-		"initial": initial, "steps": steps, "module": moduleVectors(chain, moduleCtx),
-		"genesis": genesisVector(chain, genesisCtx),
+		"initial": initial, "steps": steps, "module": messages,
+		"genesis": genesis,
 	}); err != nil {
 		panic(err)
 	}

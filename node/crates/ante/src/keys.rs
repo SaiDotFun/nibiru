@@ -78,6 +78,10 @@ pub fn address(key: &PubKey) -> Result<Vec<u8>> {
         PubKey::Secp256k1(_) | PubKey::Ed25519(_) => {
             return Err(sdk::panicked("length of pubkey is incorrect"))
         }
+        // The decoder lets only an absent key through with another length.
+        PubKey::Secp256r1(k) if k.len() != 33 => {
+            return Err(sdk::panicked("nil pointer dereference"))
+        }
         PubKey::Secp256r1(k) => {
             let kind = Sha256::digest(&SECP256R1[1..]);
             Sha256::new().chain_update(kind).chain_update(k).finalize().to_vec()

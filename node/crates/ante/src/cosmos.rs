@@ -252,7 +252,7 @@ fn run(
             public_key: key.clone(),
         };
         let (Some(key), Some(data)) = (key.filter(|_| verify), &signature.data) else { continue };
-        if !verify_signature(tx, &signer_data, &key, data) {
+        if !verify_signature(tx, &signer_data, &key, data)? {
             let sequence = if only_amino(data) {
                 format!(", sequence ({})", signer_data.sequence)
             } else {
@@ -585,30 +585,39 @@ fn consume_signature_gas(
     }
 }
 
+/// An error is a Go panic, which has its own result code. A message without
+/// amino sign bytes causes one.
 fn verify_signature(
     tx: &DecodedTx,
     signer: &SignerData,
     key: &PubKey,
     data: &SignatureData,
-) -> bool {
+) -> Result<bool> {
     match (key, data) {
         (PubKey::Multisig { threshold, keys }, SignatureData::Multi { bit_array, signatures }) => {
             let threshold = *threshold as usize;
-            let Ok(set) = set_bits(bit_array) else { return false };
+            let set = set_bits(bit_array)?;
             // More signatures than set bits is fine: Go ignores the rest.
-            bit_count(bit_array) == keys.len() as i64
-                && (threshold..=keys.len()).contains(&signatures.len())
-                && set.len() >= threshold
-                && set.len() <= signatures.len()
-                && set.iter().zip(signatures).all(|(i, signature)| {
-                    verify_signature(tx, signer, &keys[*i], signature)
-                })
+            if bit_count(bit_array) != keys.len() as i64
+                || !(threshold..=keys.len()).contains(&signatures.len())
+                || set.len() < threshold
+                || set.len() > signatures.len()
+            {
+                return Ok(false);
+            }
+            for (i, signature) in set.into_iter().zip(signatures) {
+                if !verify_signature(tx, signer, &keys[i], signature)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
         }
-        (key, SignatureData::Single { mode, signature }) => {
-            tx.sign_bytes(*mode, signer)
-                .is_ok_and(|message| verify_single(key, &message, signature))
-        }
-        _ => false,
+        (key, SignatureData::Single { mode, signature }) => match tx.sign_bytes(*mode, signer) {
+            Ok(message) => Ok(verify_single(key, &message, signature)),
+            Err(e) if e.code == 111222 => Err(e.into()),
+            Err(_) => Ok(false),
+        },
+        _ => Ok(false),
     }
 }
 
