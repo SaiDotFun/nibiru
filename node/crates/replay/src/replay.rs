@@ -1,5 +1,6 @@
 use std::any::Any;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 
@@ -53,6 +54,45 @@ pub struct Report {
     /// The heights at which each kind of thing differed, once per difference.
     pub different: BTreeMap<String, Vec<u64>>,
     pub intended: BTreeMap<String, Vec<u64>>,
+    /// One entry for each block run.
+    pub phases: Vec<BlockPhases>,
+}
+
+/// Which phases of a block had an unintended difference, to show progress
+/// before whole blocks are equal. The responses and the records that Go wrote
+/// count for their phase. Go's last writer of a record decides, so an early
+/// phase can look equal although a later one hides its difference.
+#[derive(Debug, PartialEq, Eq)]
+pub struct BlockPhases {
+    pub height: u64,
+    pub txs: usize,
+    /// Holds [`Phase::Unknown`] if only the application under test wrote a
+    /// record, or if it failed.
+    pub different: BTreeSet<Phase>,
+    /// The application failed, so nothing was compared.
+    pub failed: bool,
+}
+
+impl BlockPhases {
+    pub fn equal(&self) -> Vec<Phase> {
+        if self.failed {
+            return vec![];
+        }
+        let txs = (0..self.txs).map(Phase::Tx);
+        let all = std::iter::once(Phase::Begin).chain(txs).chain([Phase::End]);
+        all.filter(|p| !self.different.contains(p)).collect()
+    }
+}
+
+impl fmt::Display for BlockPhases {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let list = |phases: Vec<Phase>| match phases.is_empty() {
+            true => "none".to_string(),
+            false => phases.iter().map(Phase::to_string).collect::<Vec<_>>().join(", "),
+        };
+        let different = list(self.different.iter().copied().collect());
+        write!(f, "height {}: equal: {}; different: {different}", self.height, list(self.equal()))
+    }
 }
 
 /// Runs the trace on `node` and passes each unintended difference to `found`, in
@@ -133,6 +173,7 @@ pub fn replay(
 
         let mut c = Comparison { height, found: vec![] };
         let sent = block.request.txs.clone();
+        let mut failed = false;
         match execute(node.app(), block.request) {
             Ok(rust) => {
                 c.responses(&sent, &block.response, &rust);
@@ -151,11 +192,19 @@ pub fn replay(
             Err(e) => {
                 c.add(Phase::Unknown, "failure", String::new(), "none".into(), e);
                 ready = false;
+                failed = true;
             }
         }
         writers.clear();
         report.blocks += 1;
         report.txs += txs as u64;
+        let unintended = c.found.iter().filter(|d| !options.intended.contains(&&d.what[..]));
+        report.phases.push(BlockPhases {
+            height,
+            txs,
+            different: unintended.map(|d| d.phase).collect(),
+            failed,
+        });
         if settle(c, options, &mut report, &mut found) {
             report.equal += 1;
         } else if !options.keep_going {

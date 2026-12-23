@@ -213,6 +213,13 @@ fn each_kind_of_fault_is_found_where_it_happened() {
         assert_eq!(first, Some((at, phase, what)), "{found:?}");
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(report.equal, report.blocks - 1, "{what}");
+        let block = report.phases.last().unwrap();
+        assert_eq!(block.different, [phase].into(), "{what}");
+        let equal = match what {
+            "failure" => 0,
+            _ => block.txs + 2 - usize::from(phase != Phase::Unknown),
+        };
+        assert_eq!(block.equal().len(), equal, "{what}: {block}");
     }
 }
 
@@ -233,6 +240,10 @@ fn keep_going_restarts_from_the_state_of_go() {
     assert_eq!(report.different["store bank"], [5]);
     assert_eq!(report.different["failure"], [7]);
     assert_eq!(found[1].rust, "panic: planted");
+    assert_eq!(report.phases.len() as u64, last);
+    let shown = |height: usize| report.phases[height - 1].to_string();
+    assert_eq!(shown(6), "height 6: equal: begin block, end block; different: none");
+    assert_eq!(shown(7), "height 7: equal: none; different: unknown phase");
 }
 
 /// A transaction with this gas limit in its fee.
