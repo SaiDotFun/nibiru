@@ -29,7 +29,6 @@ const (
 	//	config.SetBech32PrefixForAccount(yourBech32PrefixAccAddr, yourBech32PrefixAccPub)
 	//	config.SetBech32PrefixForValidator(yourBech32PrefixValAddr, yourBech32PrefixValPub)
 	//	config.SetBech32PrefixForConsensusNode(yourBech32PrefixConsAddr, yourBech32PrefixConsPub)
-	//	config.SetCoinType(yourCoinType)
 	//	config.Seal()
 
 	// Bech32MainPrefix defines the main SDK Bech32 prefix of an account's address
@@ -161,11 +160,6 @@ func AccAddressFromHexUnsafe(address string) (addr AccAddress, err error) {
 // TODO make an issue to get rid of global Config
 // ref: https://github.com/cosmos/cosmos-sdk/issues/9690
 func VerifyAddressFormat(bz []byte) error {
-	verifier := GetConfig().GetAddressVerifier()
-	if verifier != nil {
-		return verifier(bz)
-	}
-
 	if len(bz) == 0 {
 		return sdkerrors.Wrap(sdkerrors.ErrUnknownAddress, "addresses cannot be empty")
 	}
@@ -624,17 +618,6 @@ func Bech32ifyAddressBytes(prefix string, bs []byte) (string, error) {
 		return "", errors.New("prefix cannot be empty")
 	}
 	return bech32.ConvertAndEncode(prefix, bs)
-}
-
-// MustBech32ifyAddressBytes returns a bech32 representation of address bytes.
-// Returns an empty sting if the byte slice is 0-length. It panics if the bech32 conversion
-// fails or the prefix is empty.
-func MustBech32ifyAddressBytes(prefix string, bs []byte) string {
-	s, err := Bech32ifyAddressBytes(prefix, bs)
-	if err != nil {
-		panic(err)
-	}
-	return s
 }
 
 // Format implements the fmt.Formatter interface.

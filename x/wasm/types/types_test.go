@@ -1,7 +1,6 @@
 package types
 
 import (
-	"bytes"
 	"context"
 	"strings"
 	"testing"
@@ -336,46 +335,6 @@ func TestNewEnv(t *testing.T) {
 	for name, spec := range specs {
 		t.Run(name, func(t *testing.T) {
 			assert.Equal(t, spec.exp, NewEnv(spec.srcCtx, myContractAddr))
-		})
-	}
-}
-
-func TestVerifyAddressLen(t *testing.T) {
-	specs := map[string]struct {
-		src    []byte
-		expErr bool
-	}{
-		"valid contract address": {
-			src: bytes.Repeat([]byte{1}, 32),
-		},
-		"valid legacy address": {
-			src: bytes.Repeat([]byte{1}, 20),
-		},
-		"address too short for legacy": {
-			src:    bytes.Repeat([]byte{1}, 19),
-			expErr: true,
-		},
-		"address too short for contract": {
-			src:    bytes.Repeat([]byte{1}, 31),
-			expErr: true,
-		},
-		"address too long for legacy": {
-			src:    bytes.Repeat([]byte{1}, 21),
-			expErr: true,
-		},
-		"address too long for contract": {
-			src:    bytes.Repeat([]byte{1}, 33),
-			expErr: true,
-		},
-	}
-	for name, spec := range specs {
-		t.Run(name, func(t *testing.T) {
-			gotErr := VerifyAddressLen()(spec.src)
-			if spec.expErr {
-				require.Error(t, gotErr)
-				return
-			}
-			require.NoError(t, gotErr)
 		})
 	}
 }

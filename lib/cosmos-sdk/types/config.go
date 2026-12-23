@@ -15,11 +15,7 @@ const DefaultKeyringServiceName = "cosmos"
 // This could be used to initialize certain configuration parameters for the SDK.
 type Config struct {
 	bech32AddressPrefix map[string]string
-	addressVerifier     func([]byte) error
 	mtx                 sync.RWMutex
-
-	// SLIP-44 coin type
-	coinType uint32
 
 	sealed   bool
 	sealedch chan struct{}
@@ -43,7 +39,6 @@ func NewConfig() *Config {
 			"validator_pub":  Bech32PrefixValPub,
 			"consensus_pub":  Bech32PrefixConsPub,
 		},
-		coinType: CoinType,
 	}
 }
 
@@ -100,19 +95,6 @@ func (config *Config) SetBech32PrefixForConsensusNode(addressPrefix, pubKeyPrefi
 	config.bech32AddressPrefix["consensus_pub"] = pubKeyPrefix
 }
 
-// SetAddressVerifier builds the Config with the provided function for verifying that addresses
-// have the correct format
-func (config *Config) SetAddressVerifier(addressVerifier func([]byte) error) {
-	config.assertNotSealed()
-	config.addressVerifier = addressVerifier
-}
-
-// Set the BIP-0044 CoinType code on the config
-func (config *Config) SetCoinType(coinType uint32) {
-	config.assertNotSealed()
-	config.coinType = coinType
-}
-
 // Seal seals the config such that the config state could not be modified further
 func (config *Config) Seal() *Config {
 	config.mtx.Lock()
@@ -160,19 +142,14 @@ func (config *Config) GetBech32ConsensusPubPrefix() string {
 	return config.bech32AddressPrefix["consensus_pub"]
 }
 
-// GetAddressVerifier returns the function to verify that addresses have the correct format
-func (config *Config) GetAddressVerifier() func([]byte) error {
-	return config.addressVerifier
-}
-
-// GetCoinType returns the BIP-0044 CoinType code on the config.
+// GetCoinType returns the BIP-0044 CoinType code.
 func (config *Config) GetCoinType() uint32 {
-	return config.coinType
+	return CoinType
 }
 
 // GetFullBIP44Path returns the BIP44Prefix.
 func (config *Config) GetFullBIP44Path() string {
-	return fmt.Sprintf("m/%d'/%d'/0'/0/0", Purpose, config.coinType)
+	return fmt.Sprintf("m/%d'/%d'/0'/0/0", Purpose, CoinType)
 }
 
 func KeyringServiceName() string {

@@ -364,16 +364,6 @@ memory_cache_size = %d
 `, c.SmartQueryGasLimit, c.MemoryCacheSize, simGasLimit)
 }
 
-// VerifyAddressLen ensures that the address matches the expected length
-func VerifyAddressLen() func(addr []byte) error {
-	return func(addr []byte) error {
-		if len(addr) != ContractAddrLen && len(addr) != SDKAddrLen {
-			return sdkerrors.ErrInvalidAddress
-		}
-		return nil
-	}
-}
-
 // IsSubset will return true if the caller is the same as the superset,
 // or if the caller is more restrictive than the superset.
 func (a AccessType) IsSubset(superSet AccessType) bool {

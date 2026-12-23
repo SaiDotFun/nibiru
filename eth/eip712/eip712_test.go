@@ -367,12 +367,14 @@ func (suite *EIP712TestSuite) TestEIP712() {
 					txBuilder.SetTimeoutHeight(tc.timeoutHeight)
 				}
 
+				signerAddr, err := sdk.Bech32ifyAddressBytes(appconst.AccountAddressPrefix, pubKey.Bytes())
+				suite.Require().NoError(err)
 				signerData := authsigning.SignerData{
 					ChainID:       chainID,
 					AccountNumber: params.accountNumber,
 					Sequence:      params.sequence,
 					PubKey:        pubKey,
-					Address:       sdk.MustBech32ifyAddressBytes(appconst.AccountAddressPrefix, pubKey.Bytes()),
+					Address:       signerAddr,
 				}
 
 				bz, err := suite.clientCtx.TxConfig.SignModeHandler().GetSignBytes(

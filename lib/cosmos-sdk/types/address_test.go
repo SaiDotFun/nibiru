@@ -3,7 +3,6 @@ package types_test
 import (
 	"bytes"
 	"encoding/hex"
-	"fmt"
 	"math/rand"
 	"strings"
 	"testing"
@@ -368,15 +367,13 @@ func (s *addressTestSuite) TestVerifyAddressFormat() {
 	s.Require().EqualError(err, "address max length is 255, got 256: unknown address")
 }
 
-func (s *addressTestSuite) TestCustomAddressVerifier() {
+func (s *addressTestSuite) TestShortAddressAccepted() {
 	// Create a 10 byte address
 	addr := []byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}
 	accBech := sdk.AccAddress(addr).String()
 	valBech := sdk.ValAddress(addr).String()
 	consBech := sdk.ConsAddress(addr).String()
-	// Verify that the default logic doesn't reject this 10 byte address
-	// The default verifier is nil, we're only checking address length is
-	// between 1-255 bytes.
+	// Any address length between 1 and 255 bytes is accepted.
 	err := sdk.VerifyAddressFormat(addr)
 	s.Require().Nil(err)
 	_, err = sdk.AccAddressFromBech32(accBech)
@@ -385,28 +382,6 @@ func (s *addressTestSuite) TestCustomAddressVerifier() {
 	s.Require().Nil(err)
 	_, err = sdk.ConsAddressFromBech32(consBech)
 	s.Require().Nil(err)
-
-	// Set a custom address verifier only accepts 20 byte addresses
-	sdk.GetConfig().SetAddressVerifier(func(bz []byte) error {
-		n := len(bz)
-		if n == 20 {
-			return nil
-		}
-		return fmt.Errorf("incorrect address length %d", n)
-	})
-
-	// Verifiy that the custom logic rejects this 10 byte address
-	err = sdk.VerifyAddressFormat(addr)
-	s.Require().NotNil(err)
-	_, err = sdk.AccAddressFromBech32(accBech)
-	s.Require().NotNil(err)
-	_, err = sdk.ValAddressFromBech32(valBech)
-	s.Require().NotNil(err)
-	_, err = sdk.ConsAddressFromBech32(consBech)
-	s.Require().NotNil(err)
-
-	// Reinitialize the global config to default address verifier (nil)
-	sdk.GetConfig().SetAddressVerifier(nil)
 }
 
 func (s *addressTestSuite) TestBech32ifyAddressBytes() {
@@ -438,38 +413,6 @@ func (s *addressTestSuite) TestBech32ifyAddressBytes() {
 				return
 			}
 			require.Equal(t, tt.want, got)
-		})
-	}
-}
-
-func (s *addressTestSuite) TestMustBech32ifyAddressBytes() {
-	addr10byte := []byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}
-	addr20byte := []byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19}
-	type args struct {
-		prefix string
-		bs     []byte
-	}
-	tests := []struct {
-		name      string
-		args      args
-		want      string
-		wantPanic bool
-	}{
-		{"empty address", args{"prefixa", []byte{}}, "", false},
-		{"empty prefix", args{"", addr20byte}, "", true},
-		{"10-byte address", args{"prefixa", addr10byte}, "prefixa1qqqsyqcyq5rqwzqf3953cc", false},
-		{"10-byte address", args{"prefixb", addr10byte}, "prefixb1qqqsyqcyq5rqwzqf20xxpc", false},
-		{"20-byte address", args{"prefixa", addr20byte}, "prefixa1qqqsyqcyq5rqwzqfpg9scrgwpugpzysn7hzdtn", false},
-		{"20-byte address", args{"prefixb", addr20byte}, "prefixb1qqqsyqcyq5rqwzqfpg9scrgwpugpzysnrujsuw", false},
-	}
-	for _, tt := range tests {
-		tt := tt
-		s.T().Run(tt.name, func(t *testing.T) {
-			if tt.wantPanic {
-				require.Panics(t, func() { sdk.MustBech32ifyAddressBytes(tt.args.prefix, tt.args.bs) })
-				return
-			}
-			require.Equal(t, tt.want, sdk.MustBech32ifyAddressBytes(tt.args.prefix, tt.args.bs))
 		})
 	}
 }
