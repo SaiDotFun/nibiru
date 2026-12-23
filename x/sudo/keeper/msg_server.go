@@ -35,6 +35,15 @@ func (k Keeper) ChangeRoot(
 	if err := msg.ValidateBasic(); err != nil {
 		return nil, err
 	}
+	if addr, active := k.ContractAddr(ctx); active {
+		err := k.forward(ctx, addr, msg.Sender, map[string]any{
+			"change_root": map[string]string{"new_root": msg.NewRoot},
+		})
+		if err != nil {
+			return nil, err
+		}
+		return &sudo.MsgChangeRootResponse{}, nil
+	}
 
 	pbSudoers, err := k.Sudoers.Get(ctx)
 	if err != nil {
@@ -82,6 +91,16 @@ func (k Keeper) EditZeroGasActors(
 	err := msg.ValidateBasic()
 	if err != nil {
 		return nil, err
+	}
+
+	if addr, active := k.ContractAddr(ctx); active {
+		err := k.forward(ctx, addr, msg.Sender, map[string]any{
+			"edit_zero_gas_actors": map[string]any{"actors": msg.Actors},
+		})
+		if err != nil {
+			return nil, err
+		}
+		return &sudo.MsgEditZeroGasActorsResponse{}, nil
 	}
 
 	err = k.CheckPermissions(msg.GetSigners()[0], ctx, sudo.RoleChainParams)
