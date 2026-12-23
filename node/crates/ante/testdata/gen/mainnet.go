@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 
 	dbm "github.com/cometbft/cometbft-db"
 
@@ -94,8 +95,8 @@ func (g *gen) replay(path string) [][]string {
 		}
 		for id, value := range t.State {
 			if value != nil {
-				name, key := splitID(id)
-				stores[storeKey(g.chain, name)].(recorder).Store.Set(key, must(hex.DecodeString(*value)))
+				name, key, _ := strings.Cut(id, "/")
+				stores[storeKey(g.chain, name)].(recorder).Store.Set(must(hex.DecodeString(key)), must(hex.DecodeString(*value)))
 			}
 		}
 		g.chain.UpgradeKeeper.EnableMessageValidation(base.WithBlockHeight(1))
