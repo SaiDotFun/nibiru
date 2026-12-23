@@ -15,6 +15,16 @@ struct File {
     eth_chain: u64,
     txs: Vec<Vector>,
     eth: Vec<EthVector>,
+    #[serde(default)]
+    addresses: Vec<AddressText>,
+}
+
+/// What Go's `AccAddressFromBech32` reads from a text, or `None`.
+#[derive(Deserialize)]
+struct AddressText {
+    /// Base64, because some texts are not UTF-8.
+    text: String,
+    hex: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -211,6 +221,22 @@ fn transactions_match_go() {
         check("amino", sign(SignMode::LegacyAminoJson), &v.amino);
     }
     finish(txs.count(), &wrong);
+}
+
+#[test]
+fn addresses_match_go() {
+    let files = load();
+    let texts: Vec<_> = files.iter().flat_map(|f| &f.addresses).collect();
+    let mut wrong = vec![];
+    for v in &texts {
+        let raw = BASE64_STANDARD.decode(&v.text).unwrap();
+        let text = String::from_utf8_lossy(&raw);
+        let got = from_bech32(&text).ok().map(hex::encode);
+        if got != v.hex {
+            wrong.push(format!("{text:?}: got {got:?}, want {:?}", v.hex));
+        }
+    }
+    finish(texts.len(), &wrong);
 }
 
 #[test]
