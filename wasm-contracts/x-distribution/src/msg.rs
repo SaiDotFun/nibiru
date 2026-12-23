@@ -1,20 +1,17 @@
 use nibiru_std::cw::{CosmosMsg, CustomMsg, CustomQuery};
 use nibiru_std::cw_schema::{cw_serde, QueryResponses};
 
-use x_staking::decimal::LegacyDec as Dec;
+use nibiru_std::legacy_dec::LegacyDec as Dec;
 use x_staking::msg::Hook;
 use x_staking::types::{AccAddr, ConsAddr, ValAddr};
 
 use crate::coins::{Coin, DecCoins};
 use crate::state::{Config, Params, ValidatorRewards};
 
-/// Validators, delegations and slashes are imported as storage records.
+/// Carries nothing. The upgrade that installs the contract writes its records,
+/// and without them every call fails.
 #[cw_serde]
-pub struct InstantiateMsg {
-    pub config: Config,
-    pub params: Params,
-    pub community_pool: DecCoins,
-}
+pub struct InstantiateMsg {}
 
 #[cw_serde]
 pub enum ExecuteMsg {

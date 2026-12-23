@@ -6,7 +6,7 @@ use nibiru_std::cw::{
 };
 use nibiru_std::cw_state::Bound;
 
-use x_staking::decimal::LegacyDec as Dec;
+use nibiru_std::legacy_dec::LegacyDec as Dec;
 use x_staking::msg::ValidatorStake;
 use x_staking::types::{AccAddr, ValAddr};
 
@@ -457,5 +457,5 @@ pub fn withdraw_address(
     account: &AccAddr,
 ) -> StdResult<AccAddr> {
     let address = WITHDRAW_ADDRS.may_load(storage, &account.0)?;
-    Ok(address.unwrap_or_else(|| account.clone()))
+    Ok(address.map_or_else(|| account.clone(), |to| AccAddr(to.0)))
 }

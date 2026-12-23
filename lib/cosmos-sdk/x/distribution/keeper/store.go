@@ -10,9 +10,9 @@ import (
 // get the delegator withdraw address, defaulting to the delegator address
 func (k Keeper) GetDelegatorWithdrawAddr(ctx sdk.Context, delAddr sdk.AccAddress) sdk.AccAddress {
 	if addr, active := k.contractAddr(ctx); active {
-		var to string
+		var to []byte
 		if k.readContract(ctx, addr, mapKey('w', delAddr), &to) {
-			return sdk.MustAccAddressFromBech32(to)
+			return to
 		}
 		return delAddr
 	}

@@ -12,7 +12,7 @@ use x_staking::types::{Commission, CommissionRates};
 
 use super::*;
 use crate::coins::Coin;
-use crate::state::{HISTORICAL, STARTING_INFOS};
+use crate::state::{Config, HISTORICAL, STARTING_INFOS};
 
 pub type Deps =
     OwnedDeps<MockStorage, MockApi, MockQuerier<HostQuery>, HostQuery>;
@@ -69,6 +69,19 @@ pub fn validator(
     }
 }
 
+#[derive(Deserialize)]
+struct Init {
+    config: Config,
+    params: Params,
+}
+
+/// The records that the state import writes for a chain without rewards.
+pub fn init_state(storage: &mut MockStorage, config: Config, params: Params) {
+    CONFIG.save(storage, &config).unwrap();
+    PARAMS.save(storage, &params).unwrap();
+    COMMUNITY_POOL.save(storage, &DecCoins::default()).unwrap();
+}
+
 /// Answers x-staking's queries from this state. Pages hold two delegations.
 pub fn serve_staking(
     deps: &mut Deps,
@@ -87,8 +100,10 @@ pub fn serve_staking(
                 StakingQuery::Validator { operator } => {
                     to_json_binary(&find(&operator.0))
                 }
-                StakingQuery::ValidatorByConsAddr { cons_addr } => {
-                    to_json_binary(&find(&cons_addr.0))
+                StakingQuery::ValidatorsByConsAddr { cons_addrs } => {
+                    let found: Vec<_> =
+                        cons_addrs.iter().map(|a| find(&a.0)).collect();
+                    to_json_binary(&found)
                 }
                 StakingQuery::Delegation {
                     delegator,
@@ -212,7 +227,7 @@ fn state_hash(storage: &MockStorage) -> String {
     }));
     lines.extend(WITHDRAW_ADDRS.range(storage, None, None, all).map(|entry| {
         let (d, a) = entry.unwrap();
-        format!("w {} {a}", account(&d))
+        format!("w {} {}", account(&d), account(&a))
     }));
     lines.sort();
     let hash = lines
@@ -234,8 +249,11 @@ fn replay(deps: &mut Deps, step: Step) {
     env.block.height = step.height;
     let info = mock_info(&step.sender, &[]);
     let result = match step.entry.as_str() {
-        "init" => instantiate(deps.as_mut(), env, info, msg(&step.msg))
-            .map(|_| Response::new()),
+        "init" => {
+            let init: Init = msg(&step.msg);
+            init_state(&mut deps.storage, init.config, init.params);
+            Ok(Response::new())
+        }
         "execute" => execute(deps.as_mut(), env, info, msg(&step.msg)),
         "sudo" => sudo(deps.as_mut(), env, msg(&step.msg)),
         "hooks" => {

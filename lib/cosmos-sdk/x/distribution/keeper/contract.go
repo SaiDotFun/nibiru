@@ -330,10 +330,10 @@ func (k Keeper) exportContract(ctx sdk.Context, addr sdk.AccAddress) *types.Gene
 		}
 		switch name {
 		case 'w':
-			var to string
+			var to []byte
 			mustDecode(key, value, &to)
 			gs.DelegatorWithdrawInfos = append(gs.DelegatorWithdrawInfos, types.DelegatorWithdrawInfo{
-				DelegatorAddress: sdk.AccAddress(rest).String(), WithdrawAddress: to,
+				DelegatorAddress: sdk.AccAddress(rest).String(), WithdrawAddress: sdk.AccAddress(to).String(),
 			})
 		case 'v':
 			var v contractValidator
