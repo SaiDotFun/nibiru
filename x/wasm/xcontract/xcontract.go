@@ -77,6 +77,10 @@ type Contract[S State] struct {
 	// Snapshot reads the legacy Go state that goes into the instantiate
 	// message. Nil means the message carries no state.
 	Snapshot func(sdk.Context) (S, error)
+	// Instantiate adds fields to the instantiate message when the contract
+	// is created, for contracts that take their state as top-level fields
+	// rather than one "state" object. Nil adds nothing.
+	Instantiate func(sdk.Context) (map[string]any, error)
 	// Records streams the legacy Go state as contract storage records. It
 	// must emit the same records each time it runs on the same state, and
 	// it runs before the legacy keys are deleted. Nil means no records.
@@ -208,6 +212,15 @@ func (c Contract[S]) stage(cache sdk.Context, create bool) (func() error, error)
 			return nil, fmt.Errorf("store %s code: %w", c.Label, err)
 		}
 		fields := map[string]any{}
+		if c.Instantiate != nil {
+			extra, err := c.Instantiate(cache)
+			if err != nil {
+				return nil, err
+			}
+			for key, value := range extra {
+				fields[key] = value
+			}
+		}
 		if c.Snapshot != nil {
 			fields[StateKey] = snapshot
 		}
