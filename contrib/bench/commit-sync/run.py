@@ -11,7 +11,8 @@ call creates the stores with 200,000 records, and later calls continue them.
 With the pause, a round gives each row the same block in turn, and the next row
 starts once the last one is on disk. So no two rows use the disk at once, other
 load on the machine reaches all of them, and each row rests for at least
-PAUSE seconds between its blocks. Every row must return the same app hash.
+PAUSE seconds between its blocks. Without the pause, each row commits TURN blocks
+in a row before the next one's turn. Every row must return the same app hash.
 
 A block on a worker's stdin is: one byte, 1 to wait for the disk; two big-endian
 uint32, the number of changes and the size of what follows; then for each change
@@ -35,7 +36,7 @@ STORES = (
     ("acc", 1_521_757, 21, 81), ("bank", 1_637_256, 28, 12), ("other", 412_827, 24, 109),
     ("slashing", 1_239_622, 22, 8), ("staking", 148_761, 40, 741), ("wasm", 3_167_377, 60, 125),
 )
-RECORDS, PAUSE = 200_000, 1.0
+RECORDS, PAUSE, TURN = 200_000, 1.0, 10
 SIZES = (55, 1_000)
 ROWS = ("rust", "rust-background", "go", "fsync", "rust-tmpfs", "go-tmpfs")
 
@@ -135,9 +136,9 @@ def sample(args: argparse.Namespace) -> None:
 
     results, size = [], args.changes
     for paused in (True, False):
-        # Without a pause, only the last block waits for the disk. So a run ends
-        # with every block on disk, and none of it reaches the next row.
-        blocks = [encode(rng.sample(keys, size), rng, paused or i == args.blocks - 1)
+        # Without a pause, only the last block of a turn waits for the disk. So a
+        # turn ends with every block on disk, and none of it reaches the next row.
+        blocks = [encode(rng.sample(keys, size), rng, paused or i % TURN == TURN - 1 or i == args.blocks - 1)
                   for i in range(args.blocks)]
         times = {row: [] for row in rows}
         hashes = {row: [] for row in rows}
@@ -157,19 +158,22 @@ def sample(args: argparse.Namespace) -> None:
                     commit(row, block)
                 time.sleep(max(0, start + PAUSE - time.monotonic()))
         else:
-            for row in order:
-                start = time.perf_counter_ns()
-                for block in blocks:
-                    commit(row, block)
-                times[row].append((time.perf_counter_ns() - start, None))
+            total = dict.fromkeys(rows, 0)
+            for at in range(0, args.blocks, TURN):
+                for row in order:
+                    start = time.perf_counter_ns()
+                    for block in blocks[at:at + TURN]:
+                        commit(row, block)
+                    total[row] += time.perf_counter_ns() - start
+                order.append(order.pop(0))
         stores = [tuple(h) for row, h in hashes.items() if row != "fsync"]
         assert len(set(stores)) == 1, "the stores disagree on an app hash"
         for row, worker in rows.items():
             results.append({
                 "row": row, "changes": size, "paused": paused, "seed": seed,
-                "commit_ns": [t[0] for t in times[row][:args.blocks]],
-                "durable_ns": [t[1] for t in times[row][:args.blocks]],
-                "total_ns": times[row][args.blocks][0] if not paused else None,
+                "commit_ns": [t[0] for t in times[row]],
+                "durable_ns": [t[1] for t in times[row]],
+                "total_ns": None if paused else total[row],
                 "bytes": (worker.written() - before[row]) // args.blocks,
                 "load1": [load[0], os.getloadavg()[0]], "io_full60": [load[1], pressure()],
             })
