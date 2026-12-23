@@ -133,3 +133,10 @@ type countErrors struct {
 }
 
 func (l *countErrors) Error(string, ...any) { l.n++ }
+
+// The node can reach the switch height before startup has finished.
+func TestASwitchThatIsAlreadyDueStopsTheNode(t *testing.T) {
+	switchDue := make(chan struct{})
+	close(switchDue)
+	require.Equal(t, 128+int(syscall.SIGTERM), waitForStop(switchDue).Code)
+}

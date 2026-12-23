@@ -220,7 +220,7 @@ which accepts a path for the resulting pprof file.
 
 	cmd.Flags().Bool(dbconvert.FlagConvert, false, "Convert GoLevelDB databases to Pebble before starting")
 	cmd.Flags().Bool(flatshadow.Flag, false, "Build and follow a flat copy of the application state; the node keeps using IAVL")
-	cmd.Flags().Int64(flatshadow.SwitchFlag, 0, "With --"+flatshadow.Flag+": first height that runs on the flat store. The node exits with code 0 before it and switches when it is started again, which Restart=on-failure does not do (localnet only)")
+	cmd.Flags().Int64(flatshadow.SwitchFlag, 0, "With --"+flatshadow.Flag+": first height that runs on the flat store. The node exits with code 0 before it and switches when it is started again, which Restart=on-failure does not do. A node that is still catching up exits once with a failure instead; start it again as well (localnet only)")
 	cmd.Flags().Bool(flatshadow.StoreFlag, false, "Run the application on the flat store, which changes the app hash (localnet only)")
 
 	cmd.Flags().Bool(GRPCOnly, false, "Start the node in gRPC query only mode without Tendermint process")
@@ -440,6 +440,9 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 	home := cfg.RootDir
 	logger := ctx.Logger
 
+	// Closed after the last IAVL block, which can be before startup has finished.
+	switchDue := make(chan struct{})
+
 	// Registered first, so it runs after every database has closed.
 	committedBlock := false
 	defer func() { recordCleanStop(logger, home, err, committedBlock) }()
@@ -531,7 +534,7 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 				// After the capture, so that the copy has the last block.
 				if err := flatshadow.AttachGate(app, switchAt, func() {
 					logger.Info("stopping to switch to the flat store; the exit code is 0, so start the node again if nothing else does", "height", switchAt)
-					_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+					close(switchDue)
 				}); err != nil {
 					return err
 				}
@@ -810,8 +813,22 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 		case <-time.After(types.ServerStartTime): // assume server started successfully
 		}
 	}
-	// Wait for SIGINT or SIGTERM signal
-	return sdkserver.WaitForQuitSignals()
+	return waitForStop(switchDue)
+}
+
+// waitForStop waits for SIGINT, SIGTERM or the switch to the flat store, which
+// is a clean stop like SIGTERM.
+func waitForStop(switchDue <-chan struct{}) sdkserver.ErrorCode {
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sigs)
+	sig := syscall.SIGTERM
+	select {
+	case s := <-sigs:
+		sig = s.(syscall.Signal)
+	case <-switchDue:
+	}
+	return sdkserver.ErrorCode{Code: int(sig) + 128}
 }
 
 // OpenIndexerDB opens the custom eth indexer db, using the same db backend as the main app
