@@ -156,8 +156,8 @@ func conformanceBatch(
 	require.NoError(t, batch.Close())
 }
 
-// conformanceDomains lists iterator bounds, including nil, equal and bounds
-// that fall between stored keys.
+// conformanceDomains lists iterator bounds, including nil, equal, inverted
+// and bounds that fall between stored keys.
 func conformanceDomains() [][2][]byte {
 	bounds := [][]byte{nil, {0x00}, {0x00, 0x00}, []byte("a"), []byte("ab"),
 		[]byte("az"), []byte("key"), {0xff}, {0xff, 0xff, 0xff}}
@@ -227,7 +227,15 @@ func checkModel(t *testing.T, db DB, m model) {
 	for _, d := range conformanceDomains() {
 		start, end := d[0], d[1]
 		if start != nil && end != nil && bytes.Compare(start, end) > 0 {
-			// Callers pass start <= end; other bounds are outside the contract.
+			// A start after end is an empty domain on every backend.
+			for _, open := range []func([]byte, []byte) (Iterator, error){
+				db.Iterator, db.ReverseIterator,
+			} {
+				itr, err := open(start, end)
+				require.NoError(t, err)
+				require.False(t, itr.Valid())
+				require.NoError(t, itr.Close())
+			}
 			continue
 		}
 		itr, err := db.Iterator(start, end)

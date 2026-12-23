@@ -1,6 +1,7 @@
 package db
 
 import (
+	"bytes"
 	"fmt"
 	"path/filepath"
 
@@ -182,7 +183,7 @@ func (db *GoLevelDB) Iterator(start, end []byte) (Iterator, error) {
 	if (start != nil && len(start) == 0) || (end != nil && len(end) == 0) {
 		return nil, errKeyEmpty
 	}
-	itr := db.db.NewIterator(&util.Range{Start: start, Limit: end}, nil)
+	itr := db.db.NewIterator(levelRange(start, end), nil)
 	return newGoLevelDBIterator(itr, start, end, false), nil
 }
 
@@ -191,8 +192,17 @@ func (db *GoLevelDB) ReverseIterator(start, end []byte) (Iterator, error) {
 	if (start != nil && len(start) == 0) || (end != nil && len(end) == 0) {
 		return nil, errKeyEmpty
 	}
-	itr := db.db.NewIterator(&util.Range{Start: start, Limit: end}, nil)
+	itr := db.db.NewIterator(levelRange(start, end), nil)
 	return newGoLevelDBIterator(itr, start, end, true), nil
+}
+
+// levelRange returns the goleveldb range for [start, end). A start after end
+// is an empty domain, as on the other backends, so the limit becomes start.
+func levelRange(start, end []byte) *util.Range {
+	if start != nil && end != nil && bytes.Compare(start, end) > 0 {
+		end = start
+	}
+	return &util.Range{Start: start, Limit: end}
 }
 
 // Compact range
