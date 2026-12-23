@@ -19,6 +19,7 @@ tracing = "0.1"
 
 [dev-dependencies]
 ed25519-consensus = "2.1"
+libc = "0.2"
 nibiru-bft-crypto = { path = "../bft-crypto" }
 nibiru-node-abci = { path = "../abci" }
 nibiru-node-types.workspace = true

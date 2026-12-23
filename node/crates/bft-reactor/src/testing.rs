@@ -34,10 +34,24 @@ pub struct Home {
 
 impl Home {
     pub fn new() -> Self {
+        Self::open(Self::directory())
+    }
+
+    /// The signer and the store have their own directories, so that no part of
+    /// the node syncs a file name for another one.
+    pub fn directory() -> TempDir {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&dir.path().join("db")).unwrap());
+        for name in ["signer", "store"] {
+            std::fs::create_dir(dir.path().join(name)).unwrap();
+        }
+        dir
+    }
+
+    pub fn open(dir: TempDir) -> Self {
+        let store = dir.path().join("store/db");
+        let store = Arc::new(Store::open(&store).unwrap());
         let app = App {
-            log: dir.path().join("wal"),
+            log: dir.path().join("cs.wal/wal"),
             store: store.clone(),
             calls: Calls::default(),
             fail_extend_at: Mutex::new(0),
@@ -50,8 +64,12 @@ impl Home {
         }
     }
 
+    pub fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
     pub fn signer(&self) -> FileSigner {
-        let path = |name| self.dir.path().join(name);
+        let path = |name| self.path().join("signer").join(name);
         FileSigner::load_or_generate(&path("key.json"), &path("state.json"))
             .unwrap()
     }
@@ -59,7 +77,7 @@ impl Home {
     /// Signs even what contradicts an earlier vote.
     pub fn sign_anything(&self, chain_id: &str, vote: &mut Vote) {
         let empty = r#"{"height": "0", "round": 0, "step": 0}"#;
-        std::fs::write(self.dir.path().join("state.json"), empty).unwrap();
+        std::fs::write(self.path().join("signer/state.json"), empty).unwrap();
         self.signer().sign_vote(chain_id, vote).unwrap();
     }
 
@@ -183,8 +201,9 @@ impl App {
 }
 
 impl Application for App {
+    /// It keeps nothing, so after a restart it runs every block again.
     fn info(&self, _: RequestInfo) -> Result<ResponseInfo, Error> {
-        unimplemented!()
+        Ok(ResponseInfo::default())
     }
     fn query(&self, _: RequestQuery) -> Result<ResponseQuery, Error> {
         unimplemented!()
@@ -196,7 +215,7 @@ impl Application for App {
         &self,
         _: RequestInitChain,
     ) -> Result<ResponseInitChain, Error> {
-        unimplemented!()
+        Ok(ResponseInitChain::default())
     }
 
     fn extend_vote(
