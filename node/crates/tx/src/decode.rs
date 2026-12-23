@@ -3,7 +3,7 @@
 
 use nibiru_node_types::AnyMsg;
 
-use crate::address::{from_bech32, to_bech32, ACCOUNT, VALIDATOR};
+use crate::address::{parse_bech32, to_bech32, ACCOUNT, VALIDATOR};
 use crate::error::*;
 use crate::message::{check, Message, Val};
 use crate::schema::schema;
@@ -262,7 +262,7 @@ pub fn message_signers(msg: &AnyMsg) -> Result<Vec<Vec<u8>>> {
         };
         for parent in parents {
             let prefix = if signer.validator { VALIDATOR } else { ACCOUNT };
-            let address = match from_bech32(&parent.text(field[0]), prefix) {
+            let address = match parse_bech32(&parent.text(field[0]), prefix) {
                 Ok(address) => address,
                 Err(e) if signer.panics => return Err(panicked(e.msg)),
                 Err(_) => vec![],
@@ -294,7 +294,7 @@ impl DecodedTx {
             return Err(insufficient_fee("invalid fee provided"));
         }
         if !fee.payer.is_empty() {
-            from_bech32(&fee.payer, ACCOUNT)
+            parse_bech32(&fee.payer, ACCOUNT)
                 .map_err(|e| invalid_address(e.msg))?;
         }
         if self.signatures.is_empty() {
@@ -327,7 +327,7 @@ impl DecodedTx {
             .payer;
         // Go compares text, so an upper-case payer counts as another signer.
         if !payer.is_empty() && !out.iter().any(|s| to_bech32(s) == *payer) {
-            out.push(from_bech32(payer, ACCOUNT).map_err(|e| panicked(e.msg))?);
+            out.push(parse_bech32(payer, ACCOUNT).map_err(|e| panicked(e.msg))?);
         }
         Ok(out)
     }
@@ -336,7 +336,7 @@ impl DecodedTx {
     pub fn fee_payer(&self) -> Result<Vec<u8>> {
         match &self.fee {
             Some(fee) if !fee.payer.is_empty() => {
-                from_bech32(&fee.payer, ACCOUNT).map_err(|e| panicked(e.msg))
+                parse_bech32(&fee.payer, ACCOUNT).map_err(|e| panicked(e.msg))
             }
             _ => {
                 let first = self.signers()?.into_iter().next();
