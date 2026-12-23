@@ -14,3 +14,6 @@ nibiru-search-store = { path = "../store" }
 nibiru-search-types.workspace = true
 clap = { version = "4", features = ["derive"] }
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal"] }
+
+[dev-dependencies]
+tempfile = "3"

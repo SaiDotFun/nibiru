@@ -31,3 +31,56 @@ fn advance<E: Engine>(index: &EvmIndex, store: &Store<E>) -> Result<u64> {
         store.block(height)?.ok_or_else(lost)
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use nibiru_search_types::{Attribute, BlockRecord, Event, TxRecord};
+
+    use super::*;
+
+    fn block(height: u64, logs: Option<&str>) -> BlockRecord {
+        let event = |logs: &str| Event {
+            kind: "eth.evm.v1.EventTxLog".into(),
+            attributes: vec![Attribute { key: "logs".into(), value: logs.into(), index: true }],
+        };
+        let tx = |logs| TxRecord {
+            index: 0,
+            hash: [height as u8; 32],
+            bytes: vec![height as u8],
+            code: 0,
+            codespace: String::new(),
+            data: vec![],
+            log: String::new(),
+            info: String::new(),
+            gas_wanted: 0,
+            gas_used: 0,
+            events: vec![event(logs)],
+        };
+        BlockRecord {
+            chain_id: "test-1".into(),
+            height,
+            time_unix_nanos: 0,
+            hash: [height as u8; 32],
+            parent_hash: [height as u8 - 1; 32],
+            txs: logs.map(tx).into_iter().collect(),
+            block_events: vec![],
+        }
+    }
+
+    #[test]
+    fn a_bad_event_stops_only_the_evm_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_fjall(dir.path().join("db"), 1 << 20).unwrap();
+        let index = EvmIndex::open(dir.path().join("evm"), 1).unwrap();
+        assert_eq!(advance(&index, &store).unwrap(), 0);
+
+        store.append(&[block(1, Some("[{}]")), block(2, None)]).unwrap();
+        assert_eq!(advance(&index, &store).unwrap(), 2);
+        assert_eq!(advance(&index, &store).unwrap(), 0);
+
+        store.append(&[block(3, Some("not JSON"))]).unwrap();
+        assert!(advance(&index, &store).is_err());
+        assert_eq!(index.coverage().unwrap(), [(1, 2)]);
+        assert_eq!(store.coverage().unwrap(), [(1, 3)]);
+    }
+}
