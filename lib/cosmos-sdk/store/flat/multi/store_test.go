@@ -2,10 +2,13 @@ package multi
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"maps"
 	"math/rand"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -376,8 +379,9 @@ func TestDeletedStoreCanBeAddedAgain(t *testing.T) {
 
 	require.Error(t, s.RollbackToVersion(2), "height 2 has no store b")
 	s = load(t, db, "a")
-	require.NoError(t, s.RollbackToVersion(1), "a committed store may stay unmounted")
+	require.ErrorContains(t, s.RollbackToVersion(1), `missing persistent store "b"`)
 	s = load(t, db, "a", "b")
+	require.NoError(t, s.RollbackToVersion(1))
 	require.Equal(t, first, s.LastCommitID())
 	requireState(t, state{"a": {}, "b": {"old": "1"}}, s.kv)
 }
@@ -402,6 +406,36 @@ func TestCloseReleasesReaders(t *testing.T) {
 	}
 	_, err = s.CacheMultiStoreWithVersion(1)
 	require.ErrorIs(t, err, errClosed)
+}
+
+// The app's upgrade check and the rollback command find these methods with the
+// same type assertions on types.CommitMultiStore.
+func TestStoreLayout(t *testing.T) {
+	db := newDB(t)
+	commit(t, load(t, db, "a", "b"))
+	open := func(names ...string) types.CommitMultiStore {
+		s := mount(t, db, names...)
+		s.MountStoreWithDB(types.NewTransientStoreKey("transient"), types.StoreTypeTransient, nil)
+		s.MountStoreWithDB(types.NewMemoryStoreKey("memory"), types.StoreTypeMemory, nil)
+		return s
+	}
+	check := func(s types.CommitMultiStore, height int64) error {
+		return s.(interface{ CheckStoreLayout(int64) error }).CheckStoreLayout(height)
+	}
+
+	s := open("a", "b")
+	keys := s.(interface {
+		StoreKeysByName() map[string]types.StoreKey
+	}).StoreKeysByName()
+	require.Len(t, keys, 4)
+	require.Equal(t, "a", keys["a"].Name())
+	require.Nil(t, keys["c"])
+	require.NoError(t, check(s, 1), "before loading, without transient and memory stores")
+	require.NoError(t, s.LoadLatestVersion())
+	require.NoError(t, check(s, 1))
+	require.ErrorContains(t, check(s, 2), "no commit info found")
+	require.ErrorContains(t, check(open("a"), 1), `missing persistent store "b"`)
+	require.ErrorContains(t, check(open("a", "b", "c"), 1), "1 extra persistent stores")
 }
 
 func TestTransientAndMemoryStores(t *testing.T) {
@@ -486,6 +520,21 @@ func TestAdopt(t *testing.T) {
 	requireVersion(t, s, 100, want)
 	_, err = s.CacheMultiStoreWithVersion(99)
 	require.ErrorIs(t, err, flat.ErrPruned)
+
+	// A backfilled height is readable but has the hashes of its IAVL stores, so
+	// the flat store cannot roll back to it. It must not undo any block.
+	old := types.CommitInfo{Version: 99, StoreInfos: []types.StoreInfo{
+		{Name: "bank", CommitId: types.CommitID{Version: 99, Hash: []byte("iavl root")}},
+	}}
+	value, err := old.Marshal()
+	require.NoError(t, err)
+	require.NoError(t, db.Set(history.CommitInfoKey(99), value, nil))
+	require.NoError(t, db.Set(flat.MetaKey("backfill/oldest"), encodeHeight(99), nil))
+	requireVersion(t, s, 99, want)
+	require.ErrorIs(t, s.RollbackToVersion(99), flat.ErrCorrupt)
+	require.Equal(t, int64(101), load(t, db, "acc", "bank").LatestVersion())
+	require.NoError(t, s.RollbackToVersion(100))
+	require.Equal(t, id, s.LastCommitID())
 }
 
 func TestPruningKeepsHashAndRecentHeights(t *testing.T) {
@@ -542,6 +591,12 @@ func TestQuery(t *testing.T) {
 	commit(t, s)
 	set(s, "bank", "a1", "uncommitted")
 
+	openReaders := func() int {
+		s.readers.mu.Lock()
+		defer s.readers.mu.Unlock()
+		return len(s.readers.open)
+	}
+	before := openReaders()
 	res := s.Query(abci.RequestQuery{Path: "/bank/key", Data: []byte("a1")})
 	require.Equal(t, "new", string(res.Value))
 	require.Equal(t, int64(2), res.Height)
@@ -552,6 +607,7 @@ func TestQuery(t *testing.T) {
 	require.NoError(t, pairs.Unmarshal(res.Value))
 	require.Len(t, pairs.Pairs, 2)
 
+	require.LessOrEqual(t, openReaders(), before, "queries release their snapshots")
 	for _, req := range []abci.RequestQuery{
 		{Path: "bank/key", Data: []byte("a")},
 		{Path: "/bank", Data: []byte("a")},
@@ -608,47 +664,70 @@ func TestInterBlockCache(t *testing.T) {
 	require.Equal(t, "1", string(s.kv("bank").Get([]byte("a"))), "the cache was reset")
 }
 
-// Readers run while blocks commit, as queries do on a node. Run with -race.
+// Readers run while blocks commit and history is pruned, as queries do on a
+// node. Run with -race.
 func TestConcurrentQueries(t *testing.T) {
 	s := load(t, newDB(t), "bank")
 	s.SetPruning(pruningtypes.NewCustomPruningOptions(20, 10))
+	bank := s.keysByName["bank"]
 	set(s, "bank", "a", "1")
 	set(s, "bank", "b", "1")
 	commit(t, s)
-	stop, done := make(chan struct{}), make(chan error, 4)
-	bank := s.keysByName["bank"]
-	for range 4 {
-		go func() {
+
+	read := func() error {
+		height := s.LatestVersion()
+		branch, err := s.CacheMultiStoreWithVersion(height)
+		if err != nil {
+			return err
+		}
+		a := branch.GetKVStore(bank).Get([]byte("a"))
+		b := branch.GetKVStore(bank).Get([]byte("b"))
+		if string(a) != fmt.Sprint(height) || !bytes.Equal(a, b) {
+			return fmt.Errorf("height %d read %s and %s", height, a, b)
+		}
+		s.CacheMultiStore().GetKVStore(bank).Get([]byte("a"))
+		return nil
+	}
+	const readers, wantReads = 4, 200
+	var (
+		wg    sync.WaitGroup
+		reads atomic.Int64
+		done  = make(chan struct{})
+		errs  = make(chan error, readers)
+	)
+	// A failed check must not close the store under a running reader, so stop
+	// is also the first cleanup to run.
+	stop := sync.OnceFunc(func() { close(done); wg.Wait() })
+	t.Cleanup(stop)
+	for range readers {
+		wg.Go(func() {
 			for {
 				select {
-				case <-stop:
-					done <- nil
+				case <-done:
 					return
 				default:
 				}
-				height := s.LatestVersion()
-				branch, err := s.CacheMultiStoreWithVersion(height)
-				if err != nil {
-					done <- err
+				switch err := read(); {
+				case err == nil:
+					reads.Add(1)
+				case errors.Is(err, flat.ErrPruned):
+					// More than 20 heights were committed since LatestVersion.
+				default:
+					errs <- err
 					return
 				}
-				a := branch.GetKVStore(bank).Get([]byte("a"))
-				b := branch.GetKVStore(bank).Get([]byte("b"))
-				if string(a) != fmt.Sprint(height) || !bytes.Equal(a, b) {
-					done <- fmt.Errorf("height %d read %s and %s", height, a, b)
-					return
-				}
-				s.CacheMultiStore().GetKVStore(bank).Get([]byte("a"))
 			}
-		}()
+		})
 	}
-	for i := 2; i <= 300; i++ {
+	for i := 2; (i <= 300 || reads.Load() < wantReads) && i <= 20_000 && len(errs) == 0; i++ {
 		set(s, "bank", "a", fmt.Sprint(i))
 		set(s, "bank", "b", fmt.Sprint(i))
 		commit(t, s)
 	}
-	close(stop)
-	for range 4 {
-		require.NoError(t, <-done)
+	stop()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
 	}
+	require.GreaterOrEqual(t, reads.Load(), int64(wantReads))
 }
