@@ -1,5 +1,5 @@
-import * as fs from "fs"
 import { describe, expect, it } from "bun:test"
+import * as fs from "fs"
 import { Contract, Wallet } from "ethers"
 
 import { account, provider, TEST_TIMEOUT } from "./testdeps"
@@ -13,7 +13,7 @@ const contractArtifact = JSON.parse(
 const FUNTOKEN_PRECOMPILE = "0x0000000000000000000000000000000000000800"
 const SENDER_SLOT_LIMIT_ERROR = "EVM mempool sender slot limit reached"
 const SENDER_SLOT_RETRY_ATTEMPTS = 4
-const BLOCK_POLL_INTERVAL_MS = 250
+const BLOCK_POLL_INTERVAL_MS = 25
 
 const waitForNextBlock = async (blockNumber: number): Promise<number> => {
   const startedAt = Date.now()

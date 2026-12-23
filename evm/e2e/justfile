@@ -35,7 +35,8 @@ test *args:
     #!/usr/bin/env bash
     set -euo pipefail
     just gen-types
-    bun test {{ args }}
+    # Files mostly wait for blocks, so run more of them than there are cores.
+    bun test --parallel=6 {{ args }}
 
 # Runs tx receipt tests. Used for testnet quick check.
 test-basic:

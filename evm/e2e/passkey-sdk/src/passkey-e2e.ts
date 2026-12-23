@@ -58,7 +58,10 @@ function getSeedFromEnv(): Uint8Array | undefined {
 }
 
 async function main() {
-  const provider = new JsonRpcProvider(RPC_URL)
+  const provider = new JsonRpcProvider(RPC_URL, undefined, {
+    pollingInterval: 100,
+    cacheTimeout: -1,
+  })
   await ensureP256Stub(provider)
   const wallet = new NonceRetryingSigner(
     Wallet.fromPhrase(MNEMONIC, provider),
@@ -139,6 +142,7 @@ async function main() {
   const userOpReceipt = await waitForUserOpReceipt({
     bundlerUrl: BUNDLER_URL,
     userOpHash: bundlerUserOpHash,
+    pollIntervalMs: 100,
   })
   const txHash = userOpReceipt?.receipt?.transactionHash
   if (txHash) {
