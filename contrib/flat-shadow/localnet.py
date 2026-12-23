@@ -195,8 +195,8 @@ def milestone(net, flat_import, kills):
     net.stop()
 
     print("== Import")
-    imports = [flat_import, "-source", f"{net.home}/data", "-dest", f"{net.home}/data"]
-    out = run(*imports, timeout=300)
+    source = [flat_import, "-source", f"{net.home}/data", "-dest"]
+    out = run(*source, f"{net.home}/data", timeout=300)
     H = int(re.search(r"^height +(\d+)", out, re.M)[1])
     iavl_hash = re.search(r"^IAVL app hash +(\w+)", out, re.M)[1]
     flat_hash = re.search(r"^flat app hash +(\w+)", out, re.M)[1]
@@ -244,8 +244,8 @@ def milestone(net, flat_import, kills):
     net.wait(top + 1)
     check(True, f"clean stop and restart, height {net.height()}")
     net.stop()
-    # A finished import only compares itself with the latest IAVL commit.
-    out = run(*imports, timeout=300)
+    # A new import takes the latest height in application.db.
+    out = run(*source, f"{net.home}/second-import", timeout=300)
     check(re.search(rf"^height +{H}$", out, re.M) and iavl_hash in out,
           "application.db is still at H, so only the flat store committed blocks")
 
