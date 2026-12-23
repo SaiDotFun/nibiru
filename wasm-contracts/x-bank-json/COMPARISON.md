@@ -43,6 +43,11 @@ key. Addresses have 20 bytes, and `n` is the number of digits.
 One million records, half balances and half index, average 32.9 bytes in A and
 42.4 in B. That is 9.5 MB more, before the store's own overhead.
 
+Mainnet had 1,637,257 bank records with 66 MB of keys and values at height
+52,536,008, as m16 counted in `x/wasm/xcontract/mapping/README.md`. B would add
+at most about 16 MB to that. The estimate takes every record as a balance or an
+index entry, which grow by 9.5 bytes on average. Each wei remainder lowers it.
+
 ## Gas and Time per Operation
 
 From m15's `BenchmarkBank`, on the Go node with Cranelift, pinned code and warm
@@ -92,9 +97,12 @@ GoLevelDB), reads every one back to compare it, and commits.
 | Whole run | 42 to 56 s | 41 to 73 s |
 
 Three runs each, with other builds on the machine. The ranges overlap. Speed is
-no reason to reject B, because the commit takes most of the time in both. I did
-not count mainnet's bank records, and I did not run this on the flat store,
-which should be in place before bank moves.
+no reason to reject B, because the commit takes most of the time in both.
+
+Mainnet's 1,637,257 bank records are 1.64 times this test. In proportion that is
+69 to 92 s for A and 67 to 119 s for B, on this machine and under this load. I
+did not measure at that size. I also did not run this on the flat store, which
+should be in place before bank moves.
 
 ## Code Size
 
@@ -159,7 +167,7 @@ A copy has none of the last four problems.
   results, events and records.
 - `TestConvertRejects`: malformed records fail.
 
-Not verified: real mainnet records, an activation through m2's helper or
+Not verified: converting real mainnet records, an activation through m2's helper or
 together with m16's `MapBank`, and timing on a quiet machine.
 
 ## Run It Again
