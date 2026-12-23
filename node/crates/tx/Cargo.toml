@@ -12,7 +12,6 @@ ruint = "1"
 sha3 = "0.10"
 k256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 p256 = { version = "0.13", default-features = false, features = ["arithmetic", "std"] }
-bech32 = "0.11"
 base64 = "0.22"
 
 [dev-dependencies]

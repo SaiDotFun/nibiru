@@ -82,7 +82,6 @@ func newXFixtureOn(t *testing.T, base bool) *xFixture {
 	k := f.keepers
 	if !base {
 		f.host.keeper, f.host.bank, f.host.accounts = k.WasmKeeper, k.BankKeeper, k.AccountKeeper
-		f.host.decodeTx = k.EncodingConfig.TxConfig.TxDecoder()
 	}
 
 	code := StoreRandomContract(t, f.ctx, k, engine)
@@ -119,29 +118,31 @@ func execMsg(t *testing.T, contract sdk.AccAddress, msgs ...wvm.SubMsg) wvm.SubM
 	}
 }
 
-// exec runs contract as the target of a transaction message from sender, in
-// a cache that is kept only on success, like a delivered transaction.
+// exec delivers a MsgExecuteContract from sender to contract, in a cache
+// that is kept only on success, like a delivered transaction message.
 func (f *xFixture) exec(t *testing.T, ctx sdk.Context, sender, contract sdk.AccAddress, msgs ...wvm.SubMsg) error {
 	t.Helper()
 	bz, err := json.Marshal(msgs)
 	require.NoError(t, err)
 	cache, commit := ctx.CacheContext()
-	if _, err = f.keepers.ContractKeeper.Execute(cache, contract, sender, bz, nil); err == nil {
+	_, err = NewMsgServerImpl(f.keepers.WasmKeeper).ExecuteContract(sdk.WrapSDKContext(cache), &types.MsgExecuteContract{
+		Sender: sender.String(), Contract: contract.String(), Msg: bz,
+	})
+	if err == nil {
 		commit()
 	}
 	return err
 }
 
-// signedBy returns ctx carrying a transaction with one MsgExecuteContract.
-func (f *xFixture) signedBy(t *testing.T, sender, contract sdk.AccAddress) sdk.Context {
+// execUnsigned calls the keeper directly, as the EVM precompile and Go
+// modules do: no transaction message vouches for sender.
+func (f *xFixture) execUnsigned(t *testing.T, sender, contract sdk.AccAddress, msgs ...wvm.SubMsg) error {
 	t.Helper()
-	builder := f.keepers.EncodingConfig.TxConfig.NewTxBuilder()
-	require.NoError(t, builder.SetMsgs(&types.MsgExecuteContract{
-		Sender: sender.String(), Contract: contract.String(), Msg: []byte(`[]`),
-	}))
-	bz, err := f.keepers.EncodingConfig.TxConfig.TxEncoder()(builder.GetTx())
+	bz, err := json.Marshal(msgs)
 	require.NoError(t, err)
-	return f.ctx.WithTxBytes(bz)
+	cache, _ := f.ctx.CacheContext()
+	_, err = f.keepers.ContractKeeper.Execute(cache, contract, sender, bz, nil)
+	return err
 }
 
 func (f *xFixture) balance(addr sdk.AccAddress, denom string) int64 {
@@ -158,13 +159,14 @@ func TestXGrantMintBurn(t *testing.T) {
 	err := f.exec(t, f.ctx, f.user, f.system, custom(t, mintOp("tf/a", 5, f.user)))
 	require.ErrorIs(t, err, sdkerrors.ErrUnauthorized)
 
-	f.grant(t, XGrant{Module: xTestModule, Mint: []string{"tf/*"}, Burn: []string{"tf/a"}})
+	f.grant(t, XGrant{Module: xTestModule, Mint: []string{"tf/*"}, Burn: []string{"tf/a"}, BurnFromAny: []string{"tf/a"}})
 	require.NoError(t, f.exec(t, f.ctx, f.user, f.system, custom(t, mintOp("tf/a", 5, f.user))))
 	require.EqualValues(t, 5, f.balance(f.user, "tf/a"))
 	require.EqualValues(t, 5, f.keepers.BankKeeper.GetSupply(f.ctx, "tf/a").Amount.Int64())
 
 	for name, msg := range map[string]XMsg{
 		"denom outside grant": mintOp("unibi", 5, f.user),
+		"mint to module":      mintOp("tf/a", 5, authtypes.NewModuleAddress(xTestModule)),
 		"burn outside grant":  {Burn: &XBurn{Denom: "tf/b", Amount: sdkmath.NewInt(1)}},
 		"burn from module": {Burn: &XBurn{
 			Denom: "tf/a", Amount: sdkmath.NewInt(1), From: authtypes.NewModuleAddress(xTestModule).String(),
@@ -184,6 +186,12 @@ func TestXGrantMintBurn(t *testing.T) {
 	require.EqualValues(t, 0, f.balance(f.system, "tf/a"))
 	require.EqualValues(t, 2, f.balance(f.user, "tf/a"))
 	require.EqualValues(t, 2, f.keepers.BankKeeper.GetSupply(f.ctx, "tf/a").Amount.Int64())
+
+	// Burn alone covers only the contract's own balance.
+	f.grant(t, XGrant{Module: xTestModule, Burn: []string{"tf/a"}})
+	err = f.exec(t, f.ctx, f.user, f.system, custom(t, XMsg{Burn: &XBurn{Denom: "tf/a", Amount: sdkmath.NewInt(1), From: f.user.String()}}))
+	require.ErrorIs(t, err, sdkerrors.ErrUnauthorized)
+	require.EqualValues(t, 2, f.balance(f.user, "tf/a"))
 
 	// A module account without the Minter permission errors instead of panicking.
 	f.grant(t, XGrant{Module: types.ModuleName, Mint: []string{"tf/a"}})
@@ -216,6 +224,11 @@ func TestXGrantUnauthorizedSenders(t *testing.T) {
 	require.Error(t, f.keepers.WasmKeeper.SetXGrant(f.ctx, "x/other", XGrant{}))
 	require.Error(t, f.keepers.WasmKeeper.SetXGrant(f.ctx, xTestRole, XGrant{Mint: []string{"tf/a"}}))
 	require.Error(t, f.keepers.WasmKeeper.SetXGrant(f.ctx, xTestRole, XGrant{Module: xTestModule, Mint: []string{"*"}}))
+	require.Error(t, f.keepers.WasmKeeper.SetXGrant(f.ctx, xTestRole, XGrant{Module: xTestModule, Burn: []string{"*"}}))
+	require.Error(t, f.keepers.WasmKeeper.SetXGrant(f.ctx, xTestRole, XGrant{Module: xTestModule, BurnFromAny: []string{"*"}}))
+	require.Error(t, f.keepers.WasmKeeper.SetXGrant(f.ctx, xTestRole, XGrant{Module: "x-mint-adapter", SendFromModule: true}))
+	// Metadata alone may cover every denom.
+	require.NoError(t, f.keepers.WasmKeeper.SetXGrant(f.ctx, xTestRole, XGrant{Metadata: []string{"*"}}))
 }
 
 func TestXGrantSpend(t *testing.T) {
@@ -229,20 +242,24 @@ func TestXGrantSpend(t *testing.T) {
 		custom(t, XMsg{SendFromModule: &XSendFromModule{To: other.String(), Amount: coins}})))
 	require.EqualValues(t, 1010, f.balance(other, "unibi"))
 
+	// An unknown module account errors instead of panicking in the bank keeper.
+	f.grant(t, XGrant{Module: "no_such_module", SendFromModule: true})
+	require.ErrorIs(t, f.exec(t, f.ctx, f.user, f.system,
+		custom(t, XMsg{SendFromModule: &XSendFromModule{To: other.String(), Amount: coins}})), sdkerrors.ErrUnauthorized)
+	f.grant(t, XGrant{Module: xTestModule, SendFromModule: true, SendFromCaller: true})
+
 	pull := custom(t, XMsg{SendFromCaller: &XSendFromCaller{From: f.user.String(), To: other.String(), Amount: coins}})
-	for name, ctx := range map[string]sdk.Context{
-		"no transaction":              f.ctx,
-		"signed by another user":      f.signedBy(t, other, f.system),
-		"signed for another contract": f.signedBy(t, f.user, f.plain),
-	} {
-		require.ErrorIs(t, f.exec(t, ctx, f.user, f.system, pull), sdkerrors.ErrUnauthorized, name)
-	}
-	// Reached through another contract, even within a transaction the user signed.
-	ctx := f.signedBy(t, f.user, f.system)
-	require.ErrorIs(t, f.exec(t, ctx, f.user, f.plain, execMsg(t, f.system, pull)), sdkerrors.ErrUnauthorized)
+	// Another signer's call cannot pull the user's funds, even after the user
+	// called the same contract in the same transaction.
+	require.NoError(t, f.exec(t, f.ctx, f.user, f.system))
+	require.ErrorIs(t, f.exec(t, f.ctx, other, f.system, pull), sdkerrors.ErrUnauthorized)
+	// No transaction message vouches for the sender.
+	require.ErrorIs(t, f.execUnsigned(t, f.user, f.system, pull), sdkerrors.ErrUnauthorized)
+	// Reached through another contract the user called.
+	require.ErrorIs(t, f.exec(t, f.ctx, f.user, f.plain, execMsg(t, f.system, pull)), sdkerrors.ErrUnauthorized)
 	require.EqualValues(t, 1000, f.balance(f.user, "unibi"))
 
-	require.NoError(t, f.exec(t, ctx, f.user, f.system, pull))
+	require.NoError(t, f.exec(t, f.ctx, f.user, f.system, pull))
 	require.EqualValues(t, 990, f.balance(f.user, "unibi"))
 	require.EqualValues(t, 1020, f.balance(other, "unibi"))
 }
@@ -271,7 +288,7 @@ func TestXGrantRepliesAndRollback(t *testing.T) {
 	f.replies[2] = []wvm.SubMsg{custom(t, XMsg{SendFromCaller: &XSendFromCaller{
 		From: f.user.String(), To: other.String(), Amount: sdk.NewCoins(sdk.NewInt64Coin("tf/a", 3)),
 	}})}
-	require.NoError(t, f.exec(t, f.signedBy(t, f.user, f.system), f.user, f.system, ok))
+	require.NoError(t, f.exec(t, f.ctx, f.user, f.system, ok))
 	require.Len(t, f.got, 2)
 	require.EqualValues(t, 0, f.balance(f.user, "tf/a"))
 	require.EqualValues(t, 3, f.balance(other, "tf/a"))
@@ -370,12 +387,13 @@ func TestXGrantBurnFromSignedCaller(t *testing.T) {
 	f := newXFixture(t)
 	burn := custom(t, XMsg{Burn: &XBurn{Denom: "unibi", Amount: sdkmath.NewInt(4), From: f.user.String()}})
 	f.grant(t, XGrant{Module: xTestModule})
-	require.ErrorIs(t, f.exec(t, f.signedBy(t, f.user, f.system), f.user, f.system, burn), sdkerrors.ErrUnauthorized)
+	require.ErrorIs(t, f.exec(t, f.ctx, f.user, f.system, burn), sdkerrors.ErrUnauthorized)
 
 	// Any denom, but only the signer's own coins through a direct call.
 	f.grant(t, XGrant{Module: xTestModule, SendFromCaller: true})
-	require.ErrorIs(t, f.exec(t, f.ctx, f.user, f.system, burn), sdkerrors.ErrUnauthorized)
-	require.NoError(t, f.exec(t, f.signedBy(t, f.user, f.system), f.user, f.system, burn))
+	other := f.keepers.Faucet.NewFundedRandomAccount(f.ctx, sdk.NewInt64Coin("unibi", 1))
+	require.ErrorIs(t, f.exec(t, f.ctx, other, f.system, burn), sdkerrors.ErrUnauthorized)
+	require.NoError(t, f.exec(t, f.ctx, f.user, f.system, burn))
 	require.EqualValues(t, 996, f.balance(f.user, "unibi"))
 }
 
@@ -419,6 +437,19 @@ func TestXGrantNoRoleMatchesBase(t *testing.T) {
 	for _, inCallback := range []bool{false, true} {
 		require.Equal(t, run(true, inCallback), run(false, inCallback), "in callback: %v", inCallback)
 	}
+
+	// The same holds for a role contract whose message no grant covers, like
+	// x-mint's lifecycle messages sent outside a callback.
+	roleRun := func(base bool) result {
+		f := newXFixtureOn(t, base)
+		ctx := f.ctx.WithGasMeter(sdk.NewGasMeter(10_000_000))
+		msg := wvm.SubMsg{Msg: wvm.CosmosMsg{Custom: json.RawMessage(`{"mint_module":{"amount":"1"}}`)}, ReplyOn: wvm.ReplyNever}
+		err := f.exec(t, ctx, f.user, f.system, msg)
+		require.Error(t, err)
+		codespace, code, _ := sdkioerrors.ABCIInfo(err, false)
+		return result{code, codespace, ctx.GasMeter().GasConsumed()}
+	}
+	require.Equal(t, roleRun(true), roleRun(false))
 	require.EqualValues(t, types.ErrUnknownMsg.ABCICode(), run(true, false).code)
 }
 
@@ -479,6 +510,13 @@ func TestXGrantAdapterSigner(t *testing.T) {
 	stranger := f.keepers.Faucet.NewFundedRandomAccount(f.ctx, sdk.NewInt64Coin("unibi", 100))
 	require.ErrorIs(t, run(f.ctx, f.user, pull(stranger)), sdkerrors.ErrUnauthorized)
 
+	// A failed call writes nothing, even if the adapter goes on.
+	bz, err := json.Marshal([]wvm.SubMsg{pull(f.user), pull(stranger)})
+	require.NoError(t, err)
+	_, err = f.keepers.WasmKeeper.ExecuteXWithSigner(f.ctx, xTestRole, f.user, bz, nil)
+	require.ErrorIs(t, err, sdkerrors.ErrUnauthorized)
+	require.EqualValues(t, 995, f.balance(f.user, "unibi"))
+
 	// Not inherited: the system contract calls itself through another
 	// contract, which reaches it as a nested call.
 	require.ErrorIs(t, run(f.ctx, f.user, execMsg(t, f.plain, execMsg(t, f.system, pull(f.user)))), sdkerrors.ErrUnauthorized)
@@ -490,4 +528,61 @@ func TestXGrantAdapterSigner(t *testing.T) {
 	require.NoError(t, run(nested, f.plain, pull(f.plain)))
 	require.EqualValues(t, 5, f.balance(f.plain, "unibi"))
 	require.EqualValues(t, 10, f.balance(other, "unibi"))
+}
+
+func TestXQueryRoleAddress(t *testing.T) {
+	f := newXFixture(t)
+	k := f.keepers.WasmKeeper
+	require.NoError(t, k.RegisterXContract(f.ctx, "x/other", f.plain))
+	fallback := QueryPlugins{Custom: func(sdk.Context, json.RawMessage) ([]byte, error) { return []byte(`"fallback"`), nil }}
+	// Neither role has its own querier.
+	router := NewXQueryRouter(k, nil)(fallback)
+	query := func(caller sdk.AccAddress, role string) string {
+		got, err := router.HandleQuery(f.ctx, caller, wvm.QueryRequest{
+			Custom: json.RawMessage(`{"x_contract":{"role":"` + role + `"}}`),
+		})
+		require.NoError(t, err)
+		return string(got)
+	}
+	require.Equal(t, `"`+f.plain.String()+`"`, query(f.system, "x/other"))
+	require.Equal(t, `"`+f.system.String()+`"`, query(f.plain, xTestRole))
+	require.Equal(t, `null`, query(f.system, "x/missing"))
+	// Accounts without a role keep the old path.
+	require.Equal(t, `"fallback"`, query(f.user, xTestRole))
+	// Other custom queries from a role without a querier are still denied.
+	_, err := router.HandleQuery(f.ctx, f.system, wvm.QueryRequest{Custom: json.RawMessage(`{"ping":{}}`)})
+	require.ErrorAs(t, err, new(wvm.UnsupportedRequest))
+}
+
+func TestXRoleHandler(t *testing.T) {
+	f := newXFixture(t)
+	var got []string
+	f.host.handlers = map[string]XRoleHandler{xTestRole: func(ctx sdk.Context, raw json.RawMessage) ([]byte, error) {
+		nested, _ := ctx.Value(xNestedKey{}).(bool)
+		require.True(t, nested, "contracts the handler calls are not direct calls")
+		got = append(got, string(raw))
+		if string(raw) == `{"staking":"fail"}` {
+			f.keepers.Faucet.Fund(ctx, f.user, sdk.NewInt64Coin("unibi", 1))
+			return nil, types.ErrInvalid
+		}
+		return []byte("done"), nil
+	}}
+	effect := wvm.SubMsg{ID: 1, Msg: wvm.CosmosMsg{Custom: json.RawMessage(`{"staking":[]}`)}, ReplyOn: wvm.ReplySuccess}
+	require.NoError(t, f.exec(t, f.ctx, f.user, f.system, effect))
+	require.Equal(t, []string{`{"staking":[]}`}, got)
+	require.Len(t, f.got, 1)
+	require.Equal(t, []byte("done"), f.got[0].Result.Ok.Data)
+
+	// Grant operations still go to the grant checks, not the handler.
+	require.ErrorIs(t, f.exec(t, f.ctx, f.user, f.system, custom(t, mintOp("tf/a", 1, f.user))), sdkerrors.ErrUnauthorized)
+	require.Len(t, got, 1)
+
+	// Other contracts never reach the handler.
+	require.ErrorIs(t, f.exec(t, f.ctx, f.user, f.plain, effect), types.ErrUnknownMsg)
+	require.Len(t, got, 1)
+
+	// A handler error rolls back what the handler wrote.
+	fail := wvm.SubMsg{Msg: wvm.CosmosMsg{Custom: json.RawMessage(`{"staking":"fail"}`)}, ReplyOn: wvm.ReplyNever}
+	require.ErrorIs(t, f.exec(t, f.ctx, f.user, f.system, fail), types.ErrInvalid)
+	require.EqualValues(t, 1000, f.balance(f.user, "unibi"))
 }

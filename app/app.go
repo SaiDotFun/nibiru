@@ -11,8 +11,6 @@ import (
 	"path/filepath"
 	"time"
 
-	autocliv1 "cosmossdk.io/api/cosmos/autocli/v1"
-	reflectionv1 "cosmossdk.io/api/cosmos/reflection/v1"
 	dbm "github.com/cometbft/cometbft-db"
 	"github.com/gorilla/mux"
 	"github.com/prometheus/client_golang/prometheus"
@@ -30,8 +28,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/grpc/tmservice"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/runtime"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/runtime/services"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/api"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/config"
 	servertypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/types"
@@ -196,7 +192,6 @@ var (
 )
 
 var (
-	_ runtime.AppI            = (*NibiruApp)(nil)
 	_ servertypes.Application = (*NibiruApp)(nil)
 	_ ibctesting.TestingApp   = (*NibiruApp)(nil)
 )
@@ -482,9 +477,6 @@ func NewNibiruApp(
 		}
 	}
 
-	if err := app.registerRuntimeServices(); err != nil {
-		panic(err)
-	}
 	app.SetBeginBlocker(app.BeginBlocker)
 	app.SetEndBlocker(app.EndBlocker)
 	if loadLatest {
@@ -644,18 +636,6 @@ func (app *NibiruApp) UnsafeFindStoreKey(name string) storetypes.StoreKey {
 // were registered with.
 func (app *NibiruApp) Configurator() module.Configurator {
 	return app.configurator
-}
-
-// registerRuntimeServices registers the AutoCLI and reflection query services
-// that client tooling reads.
-func (app *NibiruApp) registerRuntimeServices() error {
-	autocliv1.RegisterQueryServer(app.GRPCQueryRouter(), services.NewAutoCLIQueryService(app.ModuleManager.Modules))
-	reflectionSvc, err := services.NewReflectionService()
-	if err != nil {
-		return err
-	}
-	reflectionv1.RegisterReflectionServiceServer(app.GRPCQueryRouter(), reflectionSvc)
-	return nil
 }
 
 // getSubspace returns a param subspace for a given module name.
