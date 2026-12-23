@@ -99,6 +99,9 @@ STUB_BRANCH=feature rejects
 printf 'other inputs\n' >"$STUB_LIBRARY/source-id"
 rejects
 cp "$output/source-id" "$STUB_LIBRARY/source-id"
+rm "$STUB_LIBRARY/provenance.txt"
+rejects
+cp "$output/provenance.txt" "$STUB_LIBRARY/"
 printf 'damaged\n' >>"$STUB_LIBRARY/libwasmvm_muslc.a"
 rejects
 [[ "$(wc -l <"$BUILD_CALLS")" == 6 ]]

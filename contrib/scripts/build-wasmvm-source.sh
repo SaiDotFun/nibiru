@@ -75,6 +75,8 @@ source_inputs=(
   Cargo.toml Cargo.lock rust-toolchain.toml lib/wasmer lib/cosmwasm-vm lib/nibiru-std lib/nibiru-std-derive
   lib/wasmvm/libwasmvm lib/wasmvm/builders contrib/scripts/build-wasmvm-source.sh
   contrib/docker/Dockerfile.wasmvm-source
+  # These also compile the library, so a change to them must not reuse a copy.
+  contrib/docker/Dockerfile.release-musl Dockerfile
 )
 source_commit="$(git -C "$repo_root" rev-parse HEAD 2>/dev/null || printf unknown)"
 source_files() {
@@ -116,7 +118,8 @@ if [[ "$download" == true ]]; then
   download_dir="$(mktemp -d)"
   trap 'rm -rf -- "$download_dir"' EXIT
   result="$(python3 "$repo_root/contrib/scripts/wasmvm-reuse-library.py" "$artifact" "$download_dir/library")"
-  if [[ "$result" == reused=true && "$(cat "$download_dir/library/source-id")" == "$stamp" ]]; then
+  if [[ "$result" == reused=true && -f "$download_dir/library/provenance.txt" &&
+    "$(cat "$download_dir/library/source-id")" == "$stamp" ]]; then
     cp "$download_dir/library"/{"$library",source-id,checksums.txt,provenance.txt} "$output_dir/"
   fi
   exit 0

@@ -35,7 +35,7 @@ def reuse(name: str, directory: str) -> bool:
     try:
         reply = subprocess.run(
             ["gh", "api", f"repos/{repo}/actions/artifacts?name={name}&per_page=100"],
-            check=True, stdout=subprocess.PIPE,
+            check=True, stdout=subprocess.PIPE, timeout=60,
         ).stdout
         run = find_run(json.loads(reply)["artifacts"])
         if run is None:
@@ -43,13 +43,13 @@ def reuse(name: str, directory: str) -> bool:
             return False
         subprocess.run(
             ["gh", "run", "download", str(run), "-R", repo, "-n", name, "-D", directory],
-            check=True, stdout=sys.stderr,
+            check=True, stdout=sys.stderr, timeout=180,
         )
         subprocess.run(
             ["sha256sum", "--check", "--strict", "checksums.txt"],
             check=True, cwd=directory, stdout=sys.stderr,
         )
-    except (subprocess.CalledProcessError, OSError, ValueError, KeyError) as error:
+    except (subprocess.SubprocessError, OSError, ValueError, KeyError, TypeError) as error:
         print(f"cannot reuse {name}: {error}", file=sys.stderr)
         shutil.rmtree(directory, ignore_errors=True)
         return False
