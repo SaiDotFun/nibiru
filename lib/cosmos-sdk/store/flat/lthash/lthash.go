@@ -18,8 +18,11 @@ package lthash
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"maps"
 	"runtime"
+	"slices"
 	"sync"
 
 	"lukechampine.com/blake3"
@@ -180,7 +183,7 @@ func NewBuilder(store string) *Builder { return &Builder{store: store} }
 // the summary, when key is not greater than the previous one.
 func (b *Builder) Add(key, value []byte) error {
 	if b.started && bytes.Compare(key, b.last) <= 0 {
-		return fmt.Errorf("%w: store %q: key %x is not after %x", flat.ErrCorrupt, b.store, key, b.last)
+		return orderError(b.store, key, b.last)
 	}
 	b.started = true
 	b.last = append(b.last[:0], key...)
@@ -191,26 +194,83 @@ func (b *Builder) Add(key, value []byte) error {
 // Summary returns the summary of the records added so far.
 func (b *Builder) Summary() Summary { return b.summary }
 
+// Records are handed to hashing goroutines in batches of about this many, or
+// this many bytes of keys and values.
+const (
+	scanBatchRecords = 256
+	scanBatchBytes   = 64 << 10
+)
+
 // Scan computes a store's summary from every live record at the reader's
-// height, independently of the persisted summary.
+// height, independently of the persisted summary. It reads on the calling
+// goroutine and hashes on up to GOMAXPROCS others. It returns flat.ErrCorrupt
+// when the keys are not in ascending order.
 func Scan(r flat.Reader, store string) (sum Summary, err error) {
 	it, err := r.Iterator(store, nil, nil, false)
 	if err != nil {
 		return Summary{}, err
 	}
-	defer func() {
-		if closeErr := it.Close(); err == nil && closeErr != nil {
-			sum, err = Summary{}, closeErr
-		}
-	}()
-	b := NewBuilder(store)
-	for ; it.Valid(); it.Next() {
-		if err := b.Add(it.Key(), it.Value()); err != nil {
-			return Summary{}, err
-		}
+	parts := make([]Summary, runtime.GOMAXPROCS(0))
+	batches := make(chan []flat.Change)
+	var wg sync.WaitGroup
+	for i := range parts {
+		wg.Go(func() {
+			for batch := range batches {
+				parts[i].apply(store, batch)
+			}
+		})
 	}
-	if err := it.Error(); err != nil {
+	err = readBatches(it, store, batches)
+	close(batches)
+	wg.Wait()
+	if err := errors.Join(err, it.Close()); err != nil {
 		return Summary{}, err
 	}
-	return b.Summary(), nil
+	for i := range parts {
+		sum.Merge(&parts[i])
+	}
+	return sum, nil
+}
+
+// readBatches sends every record as an insertion, copied out of the iterator.
+func readBatches(it flat.Iterator, store string, batches chan<- []flat.Change) error {
+	var last []byte
+	for first := true; it.Valid(); {
+		batch := make([]flat.Change, 0, scanBatchRecords)
+		buf := make([]byte, 0, scanBatchBytes)
+		for ; it.Valid() && len(batch) < scanBatchRecords && len(buf) < scanBatchBytes; it.Next() {
+			key, value := it.Key(), it.Value()
+			if !first && bytes.Compare(key, last) <= 0 {
+				return orderError(store, key, last)
+			}
+			start, mid := len(buf), len(buf)+len(key)
+			buf = append(append(buf, key...), value...)
+			last, first = buf[start:mid], false
+			batch = append(batch, flat.Change{Key: last, New: flat.Value{Present: true, Bytes: buf[mid:]}})
+		}
+		batches <- batch
+	}
+	return it.Error()
+}
+
+func orderError(store string, key, last []byte) error {
+	return fmt.Errorf("%w: store %q: key %x is not after %x", flat.ErrCorrupt, store, key, last)
+}
+
+// Verify rescans every store in want at the reader's height and compares the
+// result with its summary. It returns flat.ErrCorrupt naming the first store,
+// in name order, that differs. A Reader cannot list stores, so the caller must
+// pass a summary for each one, including empty stores.
+func Verify(r flat.Reader, want map[string]Summary) error {
+	for _, store := range slices.Sorted(maps.Keys(want)) {
+		got, err := Scan(r, store)
+		if err != nil {
+			return fmt.Errorf("store %q: %w", store, err)
+		}
+		if stored := want[store]; got != stored {
+			return fmt.Errorf("%w: store %q at height %d: records give checksum %x, the stored summary %x",
+				flat.ErrCorrupt, store, r.Height(), got.Checksum(), stored.Checksum())
+		}
+	}
+	return nil
 }

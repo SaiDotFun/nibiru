@@ -20,6 +20,16 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
 )
 
+// LatestKey holds the last committed height as uint64 BE. Every block's batch
+// writes it, also when the block changed nothing.
+func LatestKey() []byte { return flat.MetaKey("commit/latest") }
+
+// CommitInfoKey holds the commit info of one height. The height is 8 bytes and
+// "latest" is 6, so the keys cannot collide.
+func CommitInfoKey(height int64) []byte {
+	return binary.BigEndian.AppendUint64(flat.MetaKey("commit/"), uint64(height))
+}
+
 // Coverage is the inclusive range of end-of-block heights that can be read.
 // Every change at heights in (Oldest, Tip] has a reverse record.
 type Coverage struct {
@@ -31,18 +41,18 @@ type Coverage struct {
 // backfill packages. Pass a snapshot to read them consistently. An absent
 // cutoff or oldest height counts as 0; an absent tip is an error.
 func ReadCoverage(r pebble.Reader) (Coverage, error) {
-	tip, found, err := readHeight(r, "commit/latest")
+	tip, found, err := readHeight(r, LatestKey())
 	if err != nil {
 		return Coverage{}, err
 	}
 	if !found {
 		return Coverage{}, errors.New("flat: no committed height")
 	}
-	cutoff, _, err := readHeight(r, "prune/cutoff")
+	cutoff, _, err := readHeight(r, flat.MetaKey("prune/cutoff"))
 	if err != nil {
 		return Coverage{}, err
 	}
-	oldest, _, err := readHeight(r, "backfill/oldest")
+	oldest, _, err := readHeight(r, flat.MetaKey("backfill/oldest"))
 	if err != nil {
 		return Coverage{}, err
 	}
@@ -54,8 +64,8 @@ func ReadCoverage(r pebble.Reader) (Coverage, error) {
 	return Coverage{Oldest: oldest, Tip: tip}, nil
 }
 
-func readHeight(r pebble.Reader, name string) (height int64, found bool, err error) {
-	value, closer, err := r.Get(flat.MetaKey(name))
+func readHeight(r pebble.Reader, key []byte) (height int64, found bool, err error) {
+	value, closer, err := r.Get(key)
 	if errors.Is(err, pebble.ErrNotFound) {
 		return 0, false, nil
 	}
@@ -64,7 +74,7 @@ func readHeight(r pebble.Reader, name string) (height int64, found bool, err err
 	}
 	defer closer.Close()
 	if len(value) != 8 || binary.BigEndian.Uint64(value) > math.MaxInt64 {
-		return 0, false, fmt.Errorf("%w: %s", flat.ErrCorrupt, name)
+		return 0, false, fmt.Errorf("%w: height record %q", flat.ErrCorrupt, key)
 	}
 	return int64(binary.BigEndian.Uint64(value)), true, nil
 }
