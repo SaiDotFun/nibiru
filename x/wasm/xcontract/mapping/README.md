@@ -109,7 +109,10 @@ Every record is copied unchanged. x-gov imports the raw Go records through
 
 The pool and account checks span modules, so the per-module `Records`
 functions cannot run them. `Verify(stores, blocked)` runs every mapper and
-these checks without writing; call it before any `Activate`.
+these checks without writing; call it before any `Activate`. It also
+fails when bank's `net_wei` differs from the EVM's `NetWeiBlockDelta`
+(evm namespace 8, absent means 0), which catches a wrong unibi balance.
+Activation stores `net_wei` as computed and does not halt.
 
 ## Before an Upgrade
 
