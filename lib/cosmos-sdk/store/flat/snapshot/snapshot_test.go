@@ -34,14 +34,19 @@ var commitKey = flat.MetaKey("commit/latest")
 
 // node is a flat store reduced to what snapshots touch, on a real database.
 type node struct {
-	db     *pebble.DB
-	stores []string
-	// info is what the last restore passed to meta.
-	info storetypes.CommitInfo
-	// appHash is the committed hash used by Snapshot.
-	appHash []byte
-	close   func() error
+	db *pebble.DB
+	// info is set by Commit or by the last restore.
+	info  storetypes.CommitInfo
+	close func() error
 }
+
+// These serve the tests in package snapshot_test, which import the app.
+type TestNode = *node
+
+var (
+	OpenNode   = openNode
+	NewManager = newManager
+)
 
 var _ snapshottypes.VerifiedSnapshotter = (*node)(nil)
 
@@ -58,24 +63,35 @@ type quiet struct{}
 func (quiet) Infof(string, ...any)           {}
 func (quiet) Fatalf(format string, a ...any) { panic(fmt.Sprintf(format, a...)) }
 
-// fill writes n records to each of two stores, plus an empty one, and computes
-// the app hash apart from the code under test.
+// fill writes count records to each of two stores, plus an empty one.
 func (n *node) fill(t testing.TB, count int) {
-	n.stores = []string{"bank", "empty", "wasm"}
-	info := storetypes.CommitInfo{Version: testHeight}
-	batch := n.db.NewBatch()
-	for _, store := range n.stores {
-		var sum lthash.Summary
-		if store != "empty" {
-			for i := range count {
-				// Zero bytes and an empty value exercise the encodings.
-				key := fmt.Appendf(nil, "%s\x00%08d", store, i)
-				seed := sha256.Sum256(key)
-				value := bytes.Repeat(seed[:], i%5)
-				require.NoError(t, batch.Set(flat.LiveKey(store, key), value, nil))
-				sum.Add(store, key, value)
-			}
+	n.Commit(t, testHeight, []string{"bank", "empty", "wasm"}, func(store string, set func(k, v []byte)) {
+		if store == "empty" {
+			return
 		}
+		for i := range count {
+			// Zero bytes and an empty value exercise the encodings.
+			key := fmt.Appendf(nil, "%s\x00%08d", store, i)
+			seed := sha256.Sum256(key)
+			set(key, bytes.Repeat(seed[:], i%5))
+		}
+	})
+}
+
+// Commit writes each store's records and computes the app hash apart from the
+// code under test.
+func (n *node) Commit(
+	t testing.TB, height int64, stores []string,
+	records func(store string, set func(k, v []byte)),
+) {
+	info := storetypes.CommitInfo{Version: height}
+	batch := n.db.NewBatch()
+	for _, store := range stores {
+		var sum lthash.Summary
+		records(store, func(key, value []byte) {
+			require.NoError(t, batch.Set(flat.LiveKey(store, key), value, nil))
+			sum.Add(store, key, value)
+		})
 		require.NoError(t, batch.Set(flat.SummaryKey(store), sum[:], nil))
 		hash := sum.Checksum()
 		info.StoreInfos = append(info.StoreInfos, storetypes.StoreInfo{
@@ -83,11 +99,20 @@ func (n *node) fill(t testing.TB, count int) {
 		})
 	}
 	require.NoError(t, batch.Commit(pebble.Sync))
-	n.appHash = info.Hash()
+	n.info = info
 }
 
-func (n *node) Height() int64 { return testHeight }
-func (n *node) Close() error  { return nil }
+func (n *node) AppHash() []byte                   { return n.info.Hash() }
+func (n *node) Height() int64                     { return n.info.Version }
+func (n *node) LastCommitID() storetypes.CommitID { return n.info.CommitID() }
+
+func (n *node) stores() (names []string) {
+	for _, store := range n.info.StoreInfos {
+		names = append(names, store.Name)
+	}
+	return names
+}
+func (n *node) Close() error { return nil }
 
 func (n *node) Get(string, []byte) (flat.Value, error) { panic("not used") }
 
@@ -113,7 +138,7 @@ func (it *iterator) Key() []byte   { return it.Iterator.Key()[it.prefix:] }
 func (it *iterator) Value() []byte { return it.Iterator.Value() }
 
 func (n *node) Snapshot(_ uint64, w protoio.Writer) error {
-	return Export(w, n, n.stores, n.appHash)
+	return Export(w, n, n.stores(), n.AppHash())
 }
 func (n *node) PruneSnapshotHeight(int64)  {}
 func (n *node) SetSnapshotInterval(uint64) {}
@@ -261,7 +286,7 @@ func TestRestoreNeedsTrustedHashAndEmptyDatabase(t *testing.T) {
 
 	n.fill(t, 3)
 	before := n.dump(t)
-	_, err = Restore(n.db, dir, testHeight, n.appHash, &itemReader{}, n.meta)
+	_, err = Restore(n.db, dir, testHeight, n.AppHash(), &itemReader{}, n.meta)
 	require.ErrorIs(t, err, ErrStateExists)
 	require.Equal(t, before, n.dump(t))
 }
@@ -286,12 +311,12 @@ func TestExportRejectsStateThatMissesTheAppHash(t *testing.T) {
 	n := openNode(t, t.TempDir())
 	n.fill(t, 10)
 	w := protoio.NewDelimitedWriter(io.Discard)
-	require.NoError(t, Export(w, n, n.stores, n.appHash))
-	require.ErrorIs(t, Export(w, n, n.stores[:2], n.appHash), ErrAppHash)
-	require.ErrorContains(t, Export(w, n, []string{"wasm", "bank"}, n.appHash), "out of order")
+	require.NoError(t, Export(w, n, n.stores(), n.AppHash()))
+	require.ErrorIs(t, Export(w, n, n.stores()[:2], n.AppHash()), ErrAppHash)
+	require.ErrorContains(t, Export(w, n, []string{"wasm", "bank"}, n.AppHash()), "out of order")
 
 	require.NoError(t, n.db.Set(flat.LiveKey("bank", []byte("stray")), nil, pebble.Sync))
-	require.ErrorIs(t, Export(w, n, n.stores, n.appHash), ErrAppHash)
+	require.ErrorIs(t, Export(w, n, n.stores(), n.AppHash()), ErrAppHash)
 }
 
 // codeExtension stands for the Wasm extension: payloads kept outside the store.
@@ -367,6 +392,25 @@ func describe(chunks [][]byte) snapshottypes.Snapshot {
 	return s
 }
 
+// TestDroppedRestoreGivesWayToTheNextOffer covers a syncer that gives up on a
+// snapshot between chunks, as it does when a chunk times out.
+func TestDroppedRestoreGivesWayToTheNextOffer(t *testing.T) {
+	source, snap, chunks := takeSnapshot(t, 2000, 6, &codeExtension{codes: [][]byte{{1}}})
+	for _, applied := range []int{0, 3, 5} {
+		target := openNode(t, t.TempDir())
+		m := newManager(t, t.TempDir(), target, &codeExtension{})
+		require.NoError(t, m.RestoreWithAppHash(snap, source.AppHash()))
+		_, err := apply(m, chunks[:applied])
+		require.NoError(t, err)
+
+		require.NoError(t, m.RestoreWithAppHash(snap, source.AppHash()))
+		done, err := apply(m, chunks)
+		require.NoError(t, err)
+		require.True(t, done)
+		requireSameState(t, source, target)
+	}
+}
+
 func apply(m *snapshots.Manager, chunks [][]byte) (done bool, err error) {
 	for _, chunk := range chunks {
 		if done, err = m.RestoreChunk(chunk); err != nil {
@@ -384,18 +428,17 @@ func TestManagerRoundTrip(t *testing.T) {
 	ext := &codeExtension{}
 	m := newManager(t, t.TempDir(), target, ext)
 	require.Error(t, m.Restore(snap), "a restore without the app hash must fail")
-	require.NoError(t, m.RestoreWithAppHash(snap, source.appHash))
+	require.NoError(t, m.RestoreWithAppHash(snap, source.AppHash()))
 	done, err := apply(m, chunks)
 	require.NoError(t, err)
 	require.True(t, done)
 
 	requireSameState(t, source, target)
 	require.Equal(t, [][]byte{{1, 2}, {3}}, ext.codes)
-	require.Equal(t, source.appHash, target.info.Hash())
+	require.Equal(t, source.AppHash(), target.info.Hash())
 	require.EqualValues(t, testHeight, target.info.Version)
 
 	// The restored node serves the same snapshot, byte for byte.
-	target.stores, target.appHash = source.stores, source.appHash
 	list, err := m.List()
 	require.NoError(t, err)
 	require.Len(t, list, 1)
@@ -414,7 +457,7 @@ func TestManagerRejectsBadChunks(t *testing.T) {
 	m := newManager(t, t.TempDir(), target, &codeExtension{})
 
 	// A chunk that misses its advertised hash can be fetched again.
-	require.NoError(t, m.RestoreWithAppHash(snap, source.appHash))
+	require.NoError(t, m.RestoreWithAppHash(snap, source.AppHash()))
 	_, err := apply(m, chunks[:3])
 	require.NoError(t, err)
 	for name, chunk := range map[string][]byte{
@@ -438,9 +481,10 @@ func TestManagerRejectsBadChunks(t *testing.T) {
 		"repeated":       {chunks[0], chunks[1], chunks[1], chunks[2], chunks[3], chunks[4], chunks[5]},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			target := openNode(t, t.TempDir())
 			m := newManager(t, t.TempDir(), target, &codeExtension{})
-			require.NoError(t, m.RestoreWithAppHash(describe(bad), source.appHash))
+			require.NoError(t, m.RestoreWithAppHash(describe(bad), source.AppHash()))
 			done, err := apply(m, bad)
 			require.ErrorIs(t, err, snapshottypes.ErrInvalidSnapshot)
 			require.False(t, done)
@@ -450,7 +494,7 @@ func TestManagerRejectsBadChunks(t *testing.T) {
 			require.Empty(t, list, "a bad snapshot must not be offered to peers")
 
 			// The node accepts the next offer.
-			require.NoError(t, m.RestoreWithAppHash(snap, source.appHash))
+			require.NoError(t, m.RestoreWithAppHash(snap, source.AppHash()))
 			done, err = apply(m, chunks)
 			require.NoError(t, err)
 			require.True(t, done)
@@ -472,7 +516,7 @@ func TestBadFirstChunkIsReportedBeforeTheLast(t *testing.T) {
 	source, _, chunks := takeSnapshot(t, 2000, 6, &codeExtension{})
 	bad := append([][]byte{[]byte("not a zlib stream")}, chunks...)
 	m := newManager(t, t.TempDir(), openNode(t, t.TempDir()), &codeExtension{})
-	require.NoError(t, m.RestoreWithAppHash(describe(bad), source.appHash))
+	require.NoError(t, m.RestoreWithAppHash(describe(bad), source.AppHash()))
 	_, err := m.RestoreChunk(bad[0])
 	require.NoError(t, err)
 	time.Sleep(200 * time.Millisecond) // the restore runs in its own goroutine
@@ -486,13 +530,13 @@ func TestFailedExtensionLeavesUnfinishedState(t *testing.T) {
 	target := openNode(t, path)
 	ext := &codeExtension{fail: errors.New("bad code")}
 	m := newManager(t, t.TempDir(), target, ext)
-	require.NoError(t, m.RestoreWithAppHash(snap, source.appHash))
+	require.NoError(t, m.RestoreWithAppHash(snap, source.AppHash()))
 	_, err := apply(m, chunks)
 	require.ErrorContains(t, err, "bad code")
 
 	// The next restore replaces the unfinished state without a restart.
 	ext.fail = nil
-	require.NoError(t, m.RestoreWithAppHash(snap, source.appHash))
+	require.NoError(t, m.RestoreWithAppHash(snap, source.AppHash()))
 	_, err = apply(m, chunks)
 	require.NoError(t, err)
 	requireSameState(t, source, target)
@@ -517,7 +561,7 @@ func TestSnapshotWithoutTheExtensionIsRejected(t *testing.T) {
 
 	target := openNode(t, t.TempDir())
 	m = newManager(t, t.TempDir(), target, &codeExtension{})
-	require.NoError(t, m.RestoreWithAppHash(*snap, source.appHash))
+	require.NoError(t, m.RestoreWithAppHash(*snap, source.AppHash()))
 	_, err = m.RestoreChunk(chunk)
 	require.ErrorIs(t, err, snapshottypes.ErrInvalidSnapshot)
 	discarded, err := DiscardUnfinished(target.db)
@@ -541,9 +585,9 @@ func TestLocalRestore(t *testing.T) {
 
 	target := openNode(t, t.TempDir())
 	m := manager(target)
-	require.ErrorContains(t, m.RestoreLocalSnapshot(testHeight, Format), "trusted app hash")
-	require.ErrorIs(t, m.RestoreLocalSnapshotWithAppHash(testHeight, 3, source.appHash), snapshottypes.ErrUnknownFormat)
-	require.NoError(t, m.RestoreLocalSnapshotWithAppHash(testHeight, Format, source.appHash))
+	require.ErrorContains(t, m.RestoreLocalSnapshot(testHeight, Format, nil), "trusted app hash")
+	require.ErrorIs(t, m.RestoreLocalSnapshot(testHeight, 3, source.AppHash()), snapshottypes.ErrUnknownFormat)
+	require.NoError(t, m.RestoreLocalSnapshot(testHeight, Format, source.AppHash()))
 	requireSameState(t, source, target)
 }
 
@@ -584,7 +628,7 @@ func TestKilledRestore(t *testing.T) {
 
 			source, snap, chunks := takeSnapshot(t, 3000, 4, &codeExtension{codes: [][]byte{{1}}})
 			m := newManager(t, filepath.Join(dir, "snapshots"), target, &codeExtension{})
-			require.NoError(t, m.RestoreWithAppHash(snap, source.appHash))
+			require.NoError(t, m.RestoreWithAppHash(snap, source.AppHash()))
 			done, err := apply(m, chunks)
 			require.NoError(t, err)
 			require.True(t, done)
@@ -607,7 +651,7 @@ func restoreUntilKilled(t *testing.T, dir, at string) {
 	source, snap, chunks := takeSnapshot(t, 3000, 4, &codeExtension{codes: [][]byte{{1}}})
 	target := openNode(t, filepath.Join(dir, "db"))
 	m := newManager(t, filepath.Join(dir, "snapshots"), target, &blockingExtension{})
-	require.NoError(t, m.RestoreWithAppHash(snap, source.appHash))
+	require.NoError(t, m.RestoreWithAppHash(snap, source.AppHash()))
 	if at == "installed" {
 		_, err := apply(m, chunks)
 		require.NoError(t, err)
@@ -645,7 +689,7 @@ func BenchmarkSnapshot(b *testing.B) {
 	b.Run("restore", func(b *testing.B) {
 		for b.Loop() {
 			target := newManager(b, b.TempDir(), openNode(b, b.TempDir()))
-			require.NoError(b, target.RestoreWithAppHash(*snap, source.appHash))
+			require.NoError(b, target.RestoreWithAppHash(*snap, source.AppHash()))
 			for i := range snap.Chunks {
 				chunk, err := m.LoadChunk(testHeight, Format, i)
 				require.NoError(b, err)

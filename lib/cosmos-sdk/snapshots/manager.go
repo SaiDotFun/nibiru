@@ -306,6 +306,7 @@ func (m *Manager) RestoreWithAppHash(snapshot types.Snapshot, appHash []byte) er
 		return err
 	}
 
+	m.abandonRestoreLocked()
 	err := m.beginLocked(opRestore)
 	if err != nil {
 		return err
@@ -336,6 +337,20 @@ func (m *Manager) RestoreWithAppHash(snapshot types.Snapshot, appHash []byte) er
 	m.restoreSnapshot = &snapshot
 	m.restoreChunkIndex = 0
 	return nil
+}
+
+// abandonRestoreLocked ends a restore that still waits for chunks. State sync offers another
+// snapshot without notice when it gives up on one, for example after a chunk timeout. Only a
+// VerifiedSnapshotter can start over, because it installs nothing before the last chunk.
+func (m *Manager) abandonRestoreLocked() {
+	if _, ok := m.multistore.(types.VerifiedSnapshotter); !ok || m.operation != opRestore {
+		return
+	}
+	close(m.chRestore)
+	m.chRestore = nil
+	done := <-m.chRestoreDone
+	m.logger.Info("abandoned snapshot restore", "height", m.restoreSnapshot.Height, "err", done.err)
+	m.endLocked()
 }
 
 // checkAppHash rejects a restore that a VerifiedSnapshotter could not verify.
@@ -505,15 +520,9 @@ func (m *Manager) RestoreChunk(chunk []byte) (bool, error) {
 	return false, nil
 }
 
-// RestoreLocalSnapshot restores app state from a local snapshot. It fails for a
-// VerifiedSnapshotter, which needs RestoreLocalSnapshotWithAppHash.
-func (m *Manager) RestoreLocalSnapshot(height uint64, format uint32) error {
-	return m.RestoreLocalSnapshotWithAppHash(height, format, nil)
-}
-
-// RestoreLocalSnapshotWithAppHash is RestoreLocalSnapshot with the trusted app hash for the
-// height, which is the app hash in the header of the next block.
-func (m *Manager) RestoreLocalSnapshotWithAppHash(height uint64, format uint32, appHash []byte) error {
+// RestoreLocalSnapshot restores app state from a local snapshot. appHash is the trusted app
+// hash for the height. Only a VerifiedSnapshotter checks it, and needs it.
+func (m *Manager) RestoreLocalSnapshot(height uint64, format uint32, appHash []byte) error {
 	if format != m.format() {
 		return sdkerrors.Wrapf(types.ErrUnknownFormat, "snapshot format %v", format)
 	}
