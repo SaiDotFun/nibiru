@@ -29,7 +29,6 @@ const (
 	//	config.SetBech32PrefixForAccount(yourBech32PrefixAccAddr, yourBech32PrefixAccPub)
 	//	config.SetBech32PrefixForValidator(yourBech32PrefixValAddr, yourBech32PrefixValPub)
 	//	config.SetBech32PrefixForConsensusNode(yourBech32PrefixConsAddr, yourBech32PrefixConsPub)
-	//	config.SetPurpose(yourPurpose)
 	//	config.SetCoinType(yourCoinType)
 	//	config.Seal()
 
@@ -334,12 +333,6 @@ func (aa AccAddress) Format(s fmt.State, verb rune) {
 // operator. When marshaled to a string or JSON, it uses Bech32.
 type ValAddress []byte
 
-// ValAddressFromHex creates a ValAddress from a hex string.
-func ValAddressFromHex(address string) (addr ValAddress, err error) {
-	bz, err := addressBytesFromHexString(address)
-	return ValAddress(bz), err
-}
-
 // ValAddressFromBech32 creates a ValAddress from a Bech32 string.
 func ValAddressFromBech32(address string) (addr ValAddress, err error) {
 	if len(strings.TrimSpace(address)) == 0 {
@@ -487,12 +480,6 @@ func (va ValAddress) Format(s fmt.State, verb rune) {
 // ConsAddress defines a wrapper around bytes meant to present a consensus node.
 // When marshaled to a string or JSON, it uses Bech32.
 type ConsAddress []byte
-
-// ConsAddressFromHex creates a ConsAddress from a hex string.
-func ConsAddressFromHex(address string) (addr ConsAddress, err error) {
-	bz, err := addressBytesFromHexString(address)
-	return ConsAddress(bz), err
-}
 
 // ConsAddressFromBech32 creates a ConsAddress from a Bech32 string.
 func ConsAddressFromBech32(address string) (addr ConsAddress, err error) {
