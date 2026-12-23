@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	dbm "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/app"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/flatswitch"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/live"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
 )
@@ -93,6 +95,17 @@ func (n *node) in(dir string) *node {
 	return &other
 }
 
+// importedAt is the height that the copy was imported at.
+func (n *node) importedAt() int64 {
+	db, err := dbm.NewDB(flatName, dbm.PebbleDBBackend, n.dir)
+	require.NoError(n.t, err)
+	defer db.Close()
+	imported, err := live.Completed(db)
+	require.NoError(n.t, err)
+	require.NotNil(n.t, imported)
+	return imported.Height
+}
+
 // runFlat runs one block on the flat store and closes it.
 func (n *node) runFlat() []string {
 	db, err := OpenStore(n.dir, false, log.NewNopLogger())
@@ -109,6 +122,45 @@ func (n *node) runFlat() []string {
 	return state
 }
 
+// A copy that was imported at the last IAVL block is complete by itself. The
+// switch then needs no journal and does not import again.
+func TestSwitchWithAnImportOfTheLastBlock(t *testing.T) {
+	n := newNode(t)
+	n.blocks(switchAt - 2)
+	s := n.start()
+	n.blocks(1) // the first block that the import can start from
+	n.stopCaughtUp(s)
+	require.EqualValues(t, switchAt-1, n.importedAt())
+	require.NoError(t, n.db.Close())
+
+	stayed := n.in(t.TempDir())
+	require.NoError(t, os.CopyFS(stayed.dir, os.DirFS(n.dir)))
+	stayed.openDB()
+	stayed.app = app.NewNibiruApp(log.NewNopLogger(), stayed.db, nil, true, sims.EmptyAppOptions{})
+	stayed.blocks(1)
+	want := stayed.state()
+	require.NoError(t, stayed.db.Close())
+
+	for _, lost := range []bool{false, true} {
+		t.Run(fmt.Sprintf("journal lost %v", lost), func(t *testing.T) {
+			n := n.in(t.TempDir())
+			n.t = t
+			require.NoError(t, os.CopyFS(n.dir, os.DirFS(s.dataDir)))
+			if lost {
+				require.NoError(t, os.RemoveAll(filepath.Join(n.dir, journalDir)))
+			}
+			var steps []string
+			atStep = func(step string) { steps = append(steps, step) }
+			defer func() { atStep = func(string) {} }()
+			flat, err := choose(n.dir, switchAt)
+			require.NoError(t, err)
+			require.True(t, flat)
+			require.Equal(t, []string{"finishing", "finished"}, steps)
+			require.Equal(t, want, n.runFlat())
+		})
+	}
+}
+
 // A kill at any step leaves the node on IAVL or on the flat store. Either way
 // the next start finishes the switch, and the first flat block has the state
 // that IAVL would have had.
@@ -118,9 +170,13 @@ func TestSwitchSurvivesAKillAtEveryStep(t *testing.T) {
 	s := n.start()
 	stops := 0
 	require.NoError(t, AttachGate(n.app, switchAt, func() { stops++ }))
-	n.blocks(switchAt - 1 - 2)
+	n.blocks(1)
+	// Or a slow import can start from the last block and need no journal.
+	require.Eventually(t, func() bool { return s.Height() == n.height }, time.Minute, time.Millisecond)
+	n.blocks(switchAt - 1 - 3)
 	require.Equal(t, 1, stops)
 	n.stopCaughtUp(s)
+	require.EqualValues(t, 3, n.importedAt())
 	last := n.app.LastCommitID()
 	require.Panics(t, func() { n.in(n.dir).blocks(1) }, "the gate")
 	require.NoError(t, n.db.Close())
