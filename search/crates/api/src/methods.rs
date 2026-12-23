@@ -153,7 +153,13 @@ impl<E: Engine> Api<E> {
         &'a self,
         check: &'a dyn Fn() -> Result<()>,
     ) -> nibiru_search_query::Engine<'a> {
-        let latest = self.progress.latest.load(Ordering::Relaxed);
+        let latest = match self.progress.latest.load(Ordering::Relaxed) {
+            // Unknown, so a search must not stop short of its upper bound.
+            0 => u64::MAX,
+            // The chain has one more block, which the node cannot serve before
+            // the next one is committed.
+            served => served + 1,
+        };
         let first = self.first_height;
         nibiru_search_query::Engine { store: &*self.store, first, latest, check }
     }
