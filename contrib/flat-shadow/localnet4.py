@@ -251,6 +251,25 @@ def kill_all(nets, addrs, contract, sent):
             sent[kind] += 7 if kind == "unibi" else 1
 
 
+def rollback(nets, *flags):
+    """Undo the last block of one stopped node, which must then get it again: from its
+    own block store, or with --hard from its peers."""
+    net, what = nets[-1], " ".join(("rollback", *flags))
+    net.stop()
+    try:
+        run(net.nibid, "prune", "--home", net.home)
+        check(False, "prune is refused on the flat store")
+    except Failed as e:
+        check("flat.db" in str(e), f"prune is refused on the flat store: {str(e)[-160:]}")
+    height, app_hash = net.rollback(*flags)
+    net.start_flat()
+    net.wait(nets[0].height() + 2)
+    equal(net.recovered(what), (height, height + (not flags), height), f"{what}: heights at the start")
+    same([app_hash] + [n.app_hash(height + 1) for n in nets], f"{what}: app hash of {height}")
+    same([(block_id(n, height + 1), returned(n, height + 1)) for n in nets],
+         f"{what}: block {height + 1} and its app hash again")
+
+
 def upgrade(nets, next_nibid):
     """Pass a height-based upgrade, halt every node there, go on with next_nibid."""
     first = nets[0]
@@ -451,6 +470,13 @@ def milestone(nets, flat_import, next_nibid):
     agree("traffic after the upgrade")
     evm_agree("traffic after the upgrade")
     wait_all_sign(nets)
+
+    print("== Rollback on Flat")
+    for flags in ((), ("--hard",)):
+        attempt(rollback, nets, *flags)
+        attempt(agree, "after the rollback")
+        attempt(evm_agree, "after the rollback")
+        attempt(wait_all_sign, nets)
     for net in nets:
         net.stop()
 

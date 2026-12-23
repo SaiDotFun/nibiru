@@ -171,6 +171,14 @@ class Localnet:
         check(app >= state, f"{what}: no lost commit, app {app}, store {store}, state {state}")
         return heights
 
+    def rollback(self, *flags):
+        """Undo the last block. Returns the height and app hash that it reports."""
+        out = run(self.nibid, "rollback", *flags, "--home", self.home)
+        found = re.search(r"Rolled back .*to height (\d+) and hash (\w+)", out)
+        if not found:
+            raise Failed(f"rollback reports no height: {out[-200:]}")
+        return int(found[1]), found[2].upper()
+
     def handles_signals(self, limit=60):
         """Wait until SIGINT stops the node cleanly. It installs its handler last, right
         after the WebSocket port opens, which is 5 s after 8545 opens."""
@@ -462,7 +470,7 @@ def crash_sweep(net, H, iavl_hash, read, before, crashes):
     bft/libs/fail exits the process at the nth point it passes. The sweep must
     hit both sides of the app's Commit, or it tested nothing.
     """
-    seen = []
+    seen, finished = [], None
     for n in range(crashes):
         what = f"crash point {n}"
         copy = Localnet(net.nibid, f"{net.home}-crash{n}")
@@ -479,6 +487,8 @@ def crash_sweep(net, H, iavl_hash, read, before, crashes):
             copy.start_flat()
             copy.wait(H + 3, evm=False)
             seen.append(copy.recovered(what))
+            if finished is None and seen[-1] == (H + 1,) * 3:
+                finished = n
             check(copy.app_hash(H + 1) == iavl_hash, f"{what}: header H+1 carries the IAVL hash")
             equal(read(copy), before, f"{what}: state")
             copy.stop(signal.SIGKILL)  # Thrown away, so no clean stop is needed.
@@ -492,6 +502,35 @@ def crash_sweep(net, H, iavl_hash, read, before, crashes):
           "a crash hit block H+1 before the app's commit")
     check(any(app == H + 1 and state == H for app, _, state in seen),
           "a crash hit block H+1 after the app's commit")
+    if check(finished is not None, "a crash hit the end of block H+1"):
+        attempt(rollback_to_import, net, H, iavl_hash, finished)
+
+
+def rollback_to_import(net, H, iavl_hash, crash):
+    """Roll a node that finished H+1 back to H, the last IAVL block and no further."""
+    copy = Localnet(net.nibid, f"{net.home}-rollback")
+    shutil.copytree(net.home, copy.home)
+    try:
+        copy.start_flat(env={"FAIL_TEST_INDEX": str(crash)})
+        copy.node.wait(60)
+        # Without --hard the block stays, and a second rollback is a no-op that passes.
+        equal(copy.rollback("--hard"), (H, iavl_hash), "rollback from H+1 to H")
+        try:
+            check(False, f"a second rollback is refused, not {copy.rollback('--hard')}")
+        except Failed as e:
+            check("nothing was rolled back in consensus" in str(e),
+                  f"a second rollback is refused: {str(e)[-200:]}")
+        # A validator never signs a height twice. This one has no peers with block H+1.
+        with open(f"{copy.home}/data/priv_validator_state.json", "w") as f:
+            json.dump({"height": "0", "round": 0, "step": 0}, f)
+        copy.start_flat()
+        copy.wait(H + 3, evm=False)
+        equal(copy.recovered("after the rollbacks"), (H, H, H), "both rollbacks left all heights at H")
+        check(copy.app_hash(H + 1) == iavl_hash, "the new header H+1 carries the IAVL hash")
+    finally:
+        if copy.node is not None and copy.node.poll() is None:
+            copy.node.kill()
+            copy.node.wait()
 
 
 def milestone(net, flat_import, kills, crashes):
