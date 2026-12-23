@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use nibiru_bft::{EvidencePool, TxLimits, TxPool};
 use nibiru_bft_types::proto::abci;
@@ -244,6 +244,8 @@ impl Executor {
             block,
             id,
             results: Arc::new(ran.results),
+            before: state.clone(),
+            finalize_time: ran.finalize_time,
         }));
         if ran.retain_height > 0 {
             if let Err(err) = self.store.prune(ran.retain_height, &ran.state) {
@@ -266,6 +268,7 @@ pub(crate) struct Ran {
     /// Not saved yet.
     pub state: State,
     pub results: abci::ResponseFinalizeBlock,
+    pub finalize_time: Duration,
     pub retain_height: i64,
 }
 
@@ -278,14 +281,17 @@ pub(crate) fn run_block(
     id: BlockId,
     block: &Block,
 ) -> Result<Ran> {
+    let begin = Instant::now();
     let results =
         finalize(app, block, state.initial_height, &state.last_validators)?;
+    let finalize_time = begin.elapsed();
     let next = next_state(state, id, &block.header, block.txs.len(), &results)?;
     store.save_results(block.header.height, &results)?;
     let retain_height = app.commit(abci::RequestCommit {})?.retain_height;
     Ok(Ran {
         state: next,
         results,
+        finalize_time,
         retain_height,
     })
 }
