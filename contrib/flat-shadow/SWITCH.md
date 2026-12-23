@@ -1,0 +1,274 @@
+# Switch a Node from IAVL to the Flat Store
+
+A node can copy its application state into the flat store while it runs, and
+then change over to that copy at a chosen height. This guide is for the
+operator of such a node.
+
+The switch works on localnet chains only. Flag `--flat-switch-height` needs a
+chain ID that starts with `nibiru-localnet-`. Flag `--flat-shadow`, which only
+makes the copy, also refuses mainnet and chain IDs that start with
+`nibiru-testnet-`. All flags in this guide are off by default.
+
+In this guide, `U` is the switch height, the first block that runs on the flat
+store. Block `U-1` is the last one on IAVL. **Unverified** marks a statement
+that the code in this repository does not prove.
+
+## The Steps
+
+1. Choose `U` and start every validator with the flags below.
+2. The node imports its state into `data/flat.db`, follows each block, and
+   compares the copy with IAVL. It keeps running on IAVL.
+3. Run command `nibid flat-status` until it reports that the node is ready.
+4. The node stops after block `U-1` with exit code 75.
+5. The next start with the same flags finishes the switch and runs block `U` on
+   the flat store.
+6. Keep `data/application.db` until you have read
+   [When to Delete `application.db`](#when-to-delete-applicationdb).
+
+## What to Set
+
+```sh
+nibid start --flat-shadow --flat-switch-height U
+```
+
+- All validators need the same `U`, because the flat store changes the app hash.
+- Choose `U` well after the import and the comparison can have finished. A node
+  whose copy is not ready still stops at `U`, and then does the missing work
+  while it is down.
+- Without `--flat-switch-height` the node makes a copy but does not compare it
+  with IAVL and writes no status. Set both flags from the beginning.
+- Do not choose the height of a planned chain upgrade. That combination is
+  untested. The node refuses it only if file `data/upgrade-info.json` already
+  names `U`, so check the upgrade plan yourself.
+- To cancel before `U`, restart without `--flat-switch-height`. Do this on all
+  validators.
+
+After the switch, a record in `flat.db` decides which store the node uses. You
+can keep the two flags or remove both. A different switch height is refused. Do
+not add `--flat-store` while `--flat-switch-height` is set, because the node
+refuses that pair.
+
+A node that ran block `U` on IAVL cannot switch at `U` any more. Its next start
+with the flag fails with `the IAVL store is past the switch height`.
+
+## Disk and Time
+
+The time and disk space for a node of mainnet size are not measured yet.
+
+The code sets these limits:
+
+- The import needs 10 GiB of free disk space, also when it runs at the stop.
+- Below 5 GiB of free space the node deletes the copy and continues on IAVL.
+- Blocks that wait to be copied may use up to 32 GiB in `data/flat-journal.db`.
+  At that limit the node also gives the copy up.
+- During the import and the comparison, a checkpoint of `application.db` keeps
+  old files on disk that would otherwise be deleted.
+- The node gives the copy up if one block waits more than 500 ms for the
+  journal, or the last 100 blocks more than 5 s in all.
+
+Giving the copy up does not stop the node. The log says
+`the flat copy stopped; the node is not affected`, and repeats every 10 minutes
+that there is `still no usable flat copy`. Restart the node to import again.
+
+While the node is down for the switch it reads all files of the copy, applies
+the last blocks, and checks them. If the comparison was not complete, it also
+compares the whole state. If the copy is unusable, it imports the state again.
+Flag `--flat-switch-compare` forces the comparison of the whole state.
+
+## Read `nibid flat-status`
+
+Run the command on the node's machine while the node runs. It opens no database.
+It prints one line of JSON. The exit code is 0 only if the node is ready:
+
+```json
+{"time":"...","switch_height":168,"node_height":116,"copy_height":116,"ready":true}
+```
+
+`copy_height` is the last block that was compared with IAVL. During the import
+both heights are 0. Compare `switch_height` on all validators.
+
+If the node is not ready, field `missing` says why:
+
+- `the flat copy is still being imported`: Wait.
+- `the whole flat copy has not been compared with IAVL yet`, or
+  `the flat copy has not been compared with IAVL yet`: Wait. The first
+  comparison reads the whole state.
+- `the flat copy has not been checked against its own hashes yet`: Wait.
+- `the flat copy or its comparison is more than 100 blocks behind the node`:
+  Wait if `copy_height` gains on `node_height`. If it does not, look for errors
+  in the log. After 10 minutes without progress the node logs
+  `the flat copy stands still`. Restart it if that goes on.
+- `a block of the flat copy could not be compared with IAVL, see the errors in
+  the log`: The node tries again by itself. The log names the cause.
+- `the check of the flat copy failed, restart the node to try again`: Restart.
+- `there is no usable flat copy, restart the node to import it again`: Remove
+  the cause that follows in the message, such as a full disk, and restart.
+- `this node cannot switch, because a comparison found a wrong flat copy`: See
+  [If the Node Refuses to Switch](#if-the-node-refuses-to-switch).
+
+Three answers come without JSON and with exit code 1:
+
+- `no node with --flat-shadow and --flat-switch-height has run here`: Check the
+  flags and `--home`.
+- `the last status is ... old`: The node is stopped, hangs, or runs without the
+  flags. This is also the answer while a node finishes the switch at its start.
+- `this node has switched, its state is in the flat store`: Nothing is left to do.
+
+## The Stop at `U-1`
+
+After block `U-1` the node logs `stopping to switch to the flat store`, stops,
+and exits with code 75. If it has not stopped after 2 minutes, it ends itself
+with the same code.
+
+A node that is still catching up through `U` can exit with another failure
+instead. Start it again in the same way.
+
+### systemd
+
+The service must restart after a failure. `Restart=on-failure` and
+`Restart=always` do that. `Restart=no`, the default of systemd, leaves the node
+down. The unit in the
+[systemctl guide](../../docs/run-nodes/full-nodes/systemctl.md) has
+`Restart=on-failure`. Add the flags to its `ExecStart` line.
+
+If the start after the stop fails, systemd tries again until it reaches the start
+limit of the unit. Read the first error in the journal, and stop the service
+while you remove the cause.
+
+### Cosmovisor
+
+Cosmovisor does not start the node again after exit code 75. It exits with code
+1 itself, and its own service has to restart it. Setting
+`DAEMON_RESTART_AFTER_UPGRADE=true` does not help, because it applies only to
+chain upgrades. The unit in the
+[Cosmovisor guide](../../docs/run-nodes/full-nodes/cosmovisor.md) has
+`Restart=on-failure`, which is enough. Cosmovisor started by hand in a terminal
+stays down.
+
+**Unverified:** The behavior of the two supervisors comes from the systemd 262
+manual and the source of Cosmovisor 1.7.1. Neither is in this repository, and
+other versions can differ.
+
+**Unverified:** Localnet runs stopped with code 75 and switched when a script
+started the nodes again. No run used systemd or Cosmovisor.
+
+## If the Node Refuses to Switch
+
+The start fails and the node stays down. Its state is safe in `application.db`
+at height `U-1` until the switch is complete.
+
+- `this node cannot switch, because a comparison found a wrong flat copy`: File
+  `data/flat-copy.differs` records the difference. Keep a copy of it for the
+  developers. Then delete that file and `data/flat.db`, and start with the same
+  flags. The node makes a new copy.
+- `the switch to the flat store did not finish. Nothing is lost`: Remove the
+  cause at the end of the message, then start with the same flags. If the disk
+  cannot read the copy, the message asks you to move `data/flat.db` away.
+- `not enough free disk space for the flat copy`: The node has to import again.
+  Free at least 10 GiB and start with the same flags.
+- `upgrade "..." runs at height U; choose a later height`: Agree on a later
+  height with the other validators.
+- `--flat-shadow did not create .../flat.db`: The directory comes from somewhere
+  else and may be a node's state. Find out what it is before you move it away.
+
+The log line `importing the stopped application again` is not a refusal. The
+copy was unusable, and the node is replacing it before it switches.
+
+## A Node on GoLevelDB
+
+The live copy needs `application.db` on Pebble. On GoLevelDB, a start with
+`--flat-shadow` fails with
+`--flat-shadow needs application.db on Pebble; convert it with --db-convert`.
+
+Convert before you plan the switch, in one of two ways:
+
+- Stop the node and run command `nibid convert-db`.
+- Start it once with flag `--db-convert`. The node converts, then runs.
+
+Both convert all databases of the node, and the node is down meanwhile. The
+copies need about as much free disk space as the originals. The originals stay
+as `NAME.db.goleveldb-old`. The node removes them at a start that follows a clean
+stop, once it has committed a block on Pebble. RocksDB cannot be converted.
+
+## Pruning and Old Heights
+
+The flat store follows the node's pruning settings. The live copy has its own
+history, which begins at the height of its import. After the switch the node
+therefore answers queries from the later of these two heights on:
+
+- The height of the import.
+- The oldest height that the pruning settings keep.
+
+The two databases are pruned separately. A height that you pruned from
+`application.db` by hand can still be in `flat.db`.
+
+For heights before the import, start the node with flag `--flat-old-heights`. It
+opens the old `application.db` read-only and answers from it. That database is
+not pruned after the switch, so it can also answer heights that the pruning
+settings no longer keep.
+
+The flat store has no IAVL proofs. With `--flat-old-heights` the node gives proofs
+for heights through `U-1` that `application.db` still has. For later heights there
+are none.
+
+After the switch, commands `nibid export` and `nibid prune` refuse to run.
+Command `nibid tendermint bootstrap-state` needs flag `--height`.
+
+## Rollback
+
+Command `nibid rollback` works on the flat store and undoes one block per run.
+Stop the node first. If the command is interrupted, run it again before you start
+the node.
+
+It can go back to height `U-1`, but not below. Blocks through `U-1` were committed
+on IAVL, and the command refuses a lower target without changing anything. It
+also needs the target height in `flat.db`, so rollback to `U-1` ends when pruning
+removes that height.
+
+A rollback to `U-1` does not undo the switch. The next start runs block `U` on the
+flat store again.
+
+## When to Delete `application.db`
+
+The node does not delete its old database. Stop the node and ask:
+
+```sh
+nibid check-old-app-db
+```
+
+Pass the same pruning flags and `--min-retain-blocks` as to `nibid start`, because
+the command cannot see them. It only reads. The answers are:
+
+- `NEEDED`: Only `application.db` has some heights that the pruning settings keep,
+  or it is the source for a new `flat.db`. Keep it.
+- `NEEDED FOR PROOFS ONLY`: `flat.db` has the state of all kept heights, but no
+  proofs for some of them. Keep it if you serve proofs.
+- `NOT NEEDED FOR QUERIES`: It can still replace a damaged `flat.db`, together
+  with the blocks since the switch. You decide whether that is worth the space.
+- `FREE TO REMOVE`: None of these applies.
+
+With `pruning = "nothing"` the answer stays `NEEDED`. With `min-retain-blocks = 0`,
+the default, the node keeps all blocks and does not reach `FREE TO REMOVE`.
+
+A line `REMOVING IT LOSES heights A to B` names heights that only this database
+has, whether or not the settings keep them. Remove flag `--flat-old-heights`
+before you delete the database, because the node does not start without it.
+
+After the deletion, the next start creates an empty `application.db`. It is not a
+backup of anything.
+
+### Replace a Damaged `flat.db`
+
+This needs `application.db` at height `U-1` and all blocks since then. If the
+chain was upgraded after the switch, start with the program from before the
+upgrade.
+
+1. Stop the node.
+2. Rename `data/flat.db` to `data/flat-damaged.db`.
+3. Start with `--flat-shadow --flat-switch-height U`, with the same `U` as before.
+   The node imports the old state and replays the blocks.
+4. Delete `data/flat-damaged.db` after the log says
+   `the damaged flat store has been replaced`.
+
+Without the old database or the blocks, the node has to join again by state sync.
+Keep `data/priv_validator_state.json` in that case.
