@@ -16,7 +16,7 @@ concurrency:
 jobs:
   build-cranelift-test-library:
     needs: changes-nibiru-go
-    if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+    if: needs.changes-nibiru-go.outputs.nibiru-go == 'true' || needs.changes-nibiru-go.outputs.ibc-go == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -479,7 +479,8 @@ jobs:
           files: coverage.out
 
   test-ibc:
-    needs: changes-nibiru-go
+    needs: [changes-nibiru-go, build-cranelift-test-library]
+    if: ${{ !cancelled() && needs.changes-nibiru-go.result == 'success' && needs.build-cranelift-test-library.result != 'failure' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -501,6 +502,13 @@ jobs:
       - name: "Install just"
         if: needs.changes-nibiru-go.outputs.ibc-go == 'true'
         uses: taiki-e/install-action@just
+
+      - name: Load Cranelift for Go tests
+        if: needs.changes-nibiru-go.outputs.ibc-go == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: core-test-libwasmvm-cranelift
+          path: lib/wasmvm/internal/api
 
       - name: "Run IBC tests"
         if: needs.changes-nibiru-go.outputs.ibc-go == 'true'
