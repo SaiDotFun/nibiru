@@ -4,10 +4,11 @@
 //	go run ./node/crates/bft-node/testdata/localnet HOME [validator [POWER]]
 //
 // With "validator", only three of the four run here. HOME gets the key of the
-// other one, and that is all it needs to take part. The three have a power of 10
-// at first, and so has the other one unless POWER is given.
+// other one, and that is all it needs to take part. Each has power 10, unless
+// POWER gives the other one more. The second one here grows to 30.
 //
-// The homes of the Go nodes are HOME/go/0 and so on. They stay when it stops.
+// The homes of the Go validators are HOME/go/0 and up. They stay there, so that
+// a test can read their consensus logs.
 //
 // It writes config.toml and genesis.json for the fifth node to HOME, then
 // prints "ready RPC_ADDRESS" with the address of a validator's RPC server. It
@@ -18,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math/rand/v2"
 	"net"
 	"os"
 	"path/filepath"
@@ -46,11 +48,13 @@ const validators = 4
 func main() {
 	args := os.Args[1:]
 	power := int64(10)
-	var err error
-	if len(args) == 3 {
+	ok := len(args) == 1 || len(args) > 1 && len(args) < 4 && args[1] == "validator"
+	if ok && len(args) == 3 {
+		var err error
 		power, err = strconv.ParseInt(args[2], 10, 64)
+		ok = err == nil && power > 0
 	}
-	if err != nil || len(args) < 1 || len(args) > 3 || (len(args) > 1 && args[1] != "validator") {
+	if !ok {
 		log.Fatal("usage: localnet HOME [validator [POWER]]")
 	}
 	if err := run(args[0], len(args) > 1, power); err != nil {
@@ -58,8 +62,8 @@ func main() {
 	}
 }
 
+// run gives the last validator the power lastPower.
 func run(follower string, validator bool, lastPower int64) error {
-	var err error
 	genesis := &types.GenesisDoc{
 		ChainID:         "bft-localnet",
 		GenesisTime:     time.Now().UTC(),
@@ -70,6 +74,7 @@ func run(follower string, validator bool, lastPower int64) error {
 	nodeKeys := make([]*p2p.NodeKey, validators)
 	addrs := make([]string, validators)
 	peers := make([]string, validators)
+	var err error
 	for i := range keys {
 		keys[i] = ed25519.GenPrivKey()
 		nodeKeys[i] = &p2p.NodeKey{PrivKey: ed25519.GenPrivKey()}
@@ -77,11 +82,14 @@ func run(follower string, validator bool, lastPower int64) error {
 			return err
 		}
 		peers[i] = p2p.IDAddressString(nodeKeys[i].ID(), addrs[i])
+		power := int64(10)
+		if i == validators-1 {
+			power = lastPower
+		}
 		genesis.Validators = append(genesis.Validators, types.GenesisValidator{
-			PubKey: keys[i].PubKey(), Power: 10, Name: fmt.Sprint(i),
+			PubKey: keys[i].PubKey(), Power: power, Name: fmt.Sprint(i),
 		})
 	}
-	genesis.Validators[validators-1].Power = lastPower
 	if err := genesis.ValidateAndComplete(); err != nil {
 		return err
 	}
@@ -196,12 +204,17 @@ func nodeConfig(root, addr string, peers []string) *cfg.Config {
 	return config
 }
 
-// freeAddr returns a loopback address that nothing listens on right now.
+// freeAddr returns a loopback address that nothing listens on right now. Its port
+// is below those that systems give to outgoing connections, so that none of them
+// takes it before a node listens there.
 func freeAddr() (string, error) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return "", err
+	var err error
+	for range 100 {
+		var l net.Listener
+		l, err = net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", 10_000+rand.IntN(20_000)))
+		if err == nil {
+			return l.Addr().String(), l.Close()
+		}
 	}
-	defer l.Close()
-	return l.Addr().String(), nil
+	return "", err
 }
