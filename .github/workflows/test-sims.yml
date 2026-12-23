@@ -17,10 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: taiki-e/install-action@just
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
+      - uses: ./.github/actions/setup-go
       - name: TestAppStateDeterminism
         run: |
           just test-sim-nondeterminism
@@ -31,10 +28,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: taiki-e/install-action@just
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
+      - uses: ./.github/actions/setup-go
       - name: TestFullAppSimulation
         run: |
           just test-sim-default-genesis-fast
@@ -45,10 +39,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: taiki-e/install-action@just
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
+      - uses: ./.github/actions/setup-go
       - name: TestAppImportExport
         run: |
           just test-sim-import-export
@@ -59,10 +50,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: taiki-e/install-action@just
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
+      - uses: ./.github/actions/setup-go
       - name: TestAppSimulationAfterImport
         run: |
           just test-sim-after-import

@@ -60,10 +60,7 @@ jobs:
 
       # determinism.sh builds its compare and EVM load tool on the host.
       - name: "Set up Go"
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
+        uses: ./.github/actions/setup-go
 
       - name: "Install just"
         uses: taiki-e/install-action@just

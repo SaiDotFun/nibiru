@@ -81,6 +81,7 @@ jobs:
         with:
           go-version-file: lib/cosmoguard/go.mod
           cache-dependency-path: lib/cosmoguard/go.sum
+          cache: ${{ github.ref == 'refs/heads/main' }}
 
       - name: go.mod and go.sum are tidy
         run: |
@@ -104,6 +105,7 @@ jobs:
         with:
           go-version-file: lib/cosmoguard/go.mod
           cache-dependency-path: lib/cosmoguard/go.sum
+          cache: ${{ github.ref == 'refs/heads/main' }}
 
       # 10s per target on PRs and main; the daily run gives each 5m.
       - name: fuzz
@@ -122,6 +124,7 @@ jobs:
         with:
           go-version-file: lib/cosmoguard/go.mod
           cache-dependency-path: lib/cosmoguard/go.sum
+          cache: ${{ github.ref == 'refs/heads/main' }}
 
       - name: govulncheck
         run: |
@@ -150,6 +153,7 @@ jobs:
         with:
           go-version-file: lib/cosmoguard/go.mod
           cache-dependency-path: lib/cosmoguard/go.sum
+          cache: ${{ github.ref == 'refs/heads/main' }}
       - run: make test.bounded-l2
       - run: make test.mixed-engine MIXED_ENGINE_COUNT=1
 

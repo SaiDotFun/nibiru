@@ -201,10 +201,7 @@ jobs:
 
       - name: Install Go
         if: ${{ needs.changes-wasmvm.outputs['do-run'] == 'true' }}
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
+        uses: ./.github/actions/setup-go
 
       - name: Install just
         if: ${{ needs.changes-wasmvm.outputs['do-run'] == 'true' }}
@@ -272,10 +269,7 @@ jobs:
 
       - name: Install Go
         if: ${{ needs.changes-wasmvm.outputs['do-run'] == 'true' }}
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
+        uses: ./.github/actions/setup-go
 
       - name: Install just
         if: ${{ needs.changes-wasmvm.outputs['do-run'] == 'true' }}
