@@ -3,12 +3,17 @@
 // queries through the Go routers. Run from the repo root:
 //
 //	go run ./node/crates/fees/testdata/gen > node/crates/fees/testdata/bank.json
+//
+// With -random 3000 -seed 7 it writes random messages and queries instead.
+// Replay those by setting BANK_VECTORS to the file. When one differs, add it
+// to moduleVectors as a named case.
 package main
 
 import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"math/big"
 	"math/rand"
@@ -136,10 +141,20 @@ func unhex(s string) []byte {
 }
 
 func main() {
+	count := flag.Int("random", 0, "write this many random messages and queries instead")
+	seed := flag.Int64("seed", 1, "seed of the random cases")
+	flag.Parse()
+	enc := json.NewEncoder(os.Stdout)
 	chain, ctx := testapp.NewNibiruTestAppAndContext()
 	// Branches read through to ctx, so use them before the steps change it.
 	moduleCtx, _ := ctx.CacheContext()
-	messages := moduleVectors(chain, moduleCtx)
+	messages := moduleVectors(chain, moduleCtx, *count, *seed)
+	if *count > 0 {
+		if err := enc.Encode(map[string]any{"module": messages}); err != nil {
+			panic(err)
+		}
+		return
+	}
 	genesisCtx, _ := ctx.CacheContext()
 	genesis := genesisVector(chain, genesisCtx)
 	module := hex.EncodeToString(chain.AccountKeeper.GetModuleAccount(ctx, evm.ModuleName).GetAddress())
@@ -224,7 +239,6 @@ func main() {
 		steps = append(steps, s)
 	}
 
-	enc := json.NewEncoder(os.Stdout)
 	if err := enc.Encode(map[string]any{
 		"initial": initial, "steps": steps, "module": messages,
 		"genesis": genesis,

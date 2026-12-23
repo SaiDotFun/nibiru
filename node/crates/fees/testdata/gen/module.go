@@ -4,6 +4,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"math"
+	"math/rand"
+	"os"
 	"sort"
 
 	sdkioerrors "cosmossdk.io/errors"
@@ -14,6 +16,7 @@ import (
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/query"
 	auth "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	bank "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
@@ -28,6 +31,8 @@ type message struct {
 	Sender  string `json:"sender"`
 	TypeURL string `json:"type_url"`
 	Value   string `json:"value"`
+	// GasLimit is zero for no limit.
+	GasLimit uint64 `json:"gas_limit,omitempty"`
 
 	Setup     map[string]*string `json:"setup"`
 	Codespace string             `json:"codespace"`
@@ -47,7 +52,9 @@ type queryCase struct {
 
 func unibiCoins(n int64) sdk.Coins { return sdk.NewCoins(sdk.NewInt64Coin("unibi", n)) }
 
-func moduleVectors(chain *app.NibiruApp, ctx sdk.Context) map[string]any {
+// moduleVectors runs the fixed cases, or count random messages and as many
+// queries when count is not zero.
+func moduleVectors(chain *app.NibiruApp, ctx sdk.Context, count int, seed int64) map[string]any {
 	person := func(b byte) sdk.AccAddress {
 		out := make(sdk.AccAddress, 20)
 		for i := range out {
@@ -77,33 +84,32 @@ func moduleVectors(chain *app.NibiruApp, ctx sdk.Context) map[string]any {
 	initial := dump(chain, ctx)
 
 	var messages []message
-	run := func(name string, off bool, msg sdk.Msg) {
+	exec := func(name string, limit uint64, value []byte, msg sdk.Msg, setup func(sdk.Context)) message {
 		base, _ := ctx.CacheContext()
-		if off {
-			if err := chain.BankKeeper.SetParams(base, bank.Params{DefaultSendEnabled: false}); err != nil {
-				panic(err)
-			}
-		}
+		setup(base)
 		before := dump(chain, base)
-		value, err := proto.Marshal(msg)
-		if err != nil {
-			panic(err)
-		}
 		m := message{
 			Name: name, Sender: alice.String(), TypeURL: sdk.MsgTypeURL(msg), Value: hex.EncodeToString(value),
-			Setup: diff(initial, before), Events: []event{},
+			GasLimit: limit, Setup: diff(initial, before), Events: []event{},
 		}
 		meter := sdk.NewInfiniteGasMeter()
+		if limit > 0 {
+			meter = sdk.NewGasMeter(limit)
+		}
 		branch, _ := base.WithGasMeter(meter).CacheContext()
 		result, err := func() (r *sdk.Result, err error) {
 			defer func() {
-				if p := recover(); p != nil {
+				p := recover()
+				if out, ok := p.(sdk.ErrorOutOfGas); ok {
+					err = sdkioerrors.Wrap(sdkerrors.ErrOutOfGas, out.Descriptor)
+				} else if p != nil {
 					err = sdkioerrors.Wrap(sdkioerrors.ErrPanic, fmt.Sprint(p))
 				}
 			}()
 			if err := msg.ValidateBasic(); err != nil {
 				return nil, err
 			}
+			m.Sender = msg.GetSigners()[0].String()
 			return chain.MsgServiceRouter().Handler(msg)(branch, msg)
 		}()
 		m.Codespace, m.Code, _ = sdkioerrors.ABCIInfo(err, false)
@@ -118,7 +124,20 @@ func moduleVectors(chain *app.NibiruApp, ctx sdk.Context) map[string]any {
 			}
 			m.Changes = diff(before, dump(chain, branch))
 		}
-		messages = append(messages, m)
+		return m
+	}
+	run := func(name string, off bool, msg sdk.Msg) {
+		value, err := proto.Marshal(msg)
+		if err != nil {
+			panic(err)
+		}
+		messages = append(messages, exec(name, 0, value, msg, func(ctx sdk.Context) {
+			if off {
+				if err := chain.BankKeeper.SetParams(ctx, bank.Params{DefaultSendEnabled: false}); err != nil {
+					panic(err)
+				}
+			}
+		}))
 	}
 	send := func(to string, coins ...sdk.Coin) *bank.MsgSend {
 		return &bank.MsgSend{FromAddress: alice.String(), ToAddress: to, Amount: coins}
@@ -127,6 +146,36 @@ func moduleVectors(chain *app.NibiruApp, ctx sdk.Context) map[string]any {
 	out := func(to sdk.AccAddress, coins ...sdk.Coin) bank.Output { return bank.NewOutput(to, coins) }
 	multi := func(input bank.Input, outputs ...bank.Output) *bank.MsgMultiSend {
 		return bank.NewMsgMultiSend([]bank.Input{input}, outputs)
+	}
+
+	var queries []queryCase
+	askRaw := func(name, path string, data []byte) *abci.ResponseQuery {
+		res, err := chain.GRPCQueryRouter().Route(path)(ctx, abci.RequestQuery{Path: path, Data: data})
+		q := queryCase{Name: name, Path: path, Request: hex.EncodeToString(data)}
+		if err != nil {
+			q.GrpcCode = uint32(status.Code(err))
+		} else {
+			q.Response = hex.EncodeToString(res.Value)
+		}
+		queries = append(queries, q)
+		return &res
+	}
+	if count > 0 {
+		r := randomModule{
+			Rand: rand.New(rand.NewSource(seed)), chain: chain, ctx: ctx,
+			people: []sdk.AccAddress{alice, alice, alice, bob, fresh, make(sdk.AccAddress, 32)},
+			run:    exec, ask: func(name, path string, data []byte) {
+				defer func() {
+					if p := recover(); p != nil {
+						fmt.Fprintln(os.Stderr, "query panicked, not kept:", name, p)
+					}
+				}()
+				askRaw(name, path, data)
+			},
+		}
+		messages = r.messages(count, seed)
+		r.queries(count, seed)
+		return map[string]any{"initial": initial, "messages": messages, "queries": queries}
 	}
 
 	run("send", false, send(bob.String(), c("unibi", 5)))
@@ -181,21 +230,12 @@ func moduleVectors(chain *app.NibiruApp, ctx sdk.Context) map[string]any {
 	run("multi to blocked module", false, multi(in(c("unibi", 2)), out(bob, c("unibi", 1)), out(auth.NewModuleAddress("evm"), c("unibi", 1))))
 	run("multi too much", false, multi(in(c("unibi", 2_000_000)), out(bob, c("unibi", 2_000_000))))
 
-	var queries []queryCase
 	ask := func(name, path string, req proto.Message) *abci.ResponseQuery {
 		data, err := proto.Marshal(req)
 		if err != nil {
 			panic(err)
 		}
-		res, err := chain.GRPCQueryRouter().Route(path)(ctx, abci.RequestQuery{Path: path, Data: data})
-		q := queryCase{Name: name, Path: path, Request: hex.EncodeToString(data)}
-		if err != nil {
-			q.GrpcCode = uint32(status.Code(err))
-		} else {
-			q.Response = hex.EncodeToString(res.Value)
-		}
-		queries = append(queries, q)
-		return &res
+		return askRaw(name, path, data)
 	}
 	const bankQuery, authQuery = "/cosmos.bank.v1beta1.Query/", "/cosmos.auth.v1beta1.Query/"
 	ask("balance", bankQuery+"Balance", &bank.QueryBalanceRequest{Address: alice.String(), Denom: "unibi"})
