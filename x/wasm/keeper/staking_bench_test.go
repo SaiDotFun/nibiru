@@ -361,7 +361,50 @@ func stakingBlockWork() []blockWork {
 				}})
 			},
 		},
+		{
+			// What distribution's lookups cost alone: one x-staking query per
+			// voter, as m11 does now.
+			name: "x_staking_lookup_single",
+			contract: func(sb *stakingBench, ctx sdk.Context) error {
+				for _, v := range sb.vals {
+					msg := fmt.Sprintf(`{"validators_by_cons_addr":{"cons_addrs":[%q]}}`, v.cons.String())
+					if _, err := sb.keepers.WasmKeeper.QuerySmart(ctx, sb.xStaking, []byte(msg)); err != nil {
+						return err
+					}
+				}
+				return nil
+			},
+		},
+		{
+			// The same lookups as one batched query.
+			name: "x_staking_lookup_batch",
+			contract: func(sb *stakingBench, ctx sdk.Context) error {
+				addrs := make([]string, len(sb.vals))
+				for i, v := range sb.vals {
+					addrs[i] = v.cons.String()
+				}
+				msg, err := json.Marshal(map[string]any{"validators_by_cons_addr": map[string]any{"cons_addrs": addrs}})
+				if err != nil {
+					return err
+				}
+				_, err = sb.keepers.WasmKeeper.QuerySmart(ctx, sb.xStaking, msg)
+				return err
+			},
+		},
 	}
+}
+
+type blockSide struct {
+	name string
+	op   func(*stakingBench, sdk.Context) error
+}
+
+// sides lists the Go side, when there is one, then the contract side.
+func (w blockWork) sides() []blockSide {
+	if w.native == nil {
+		return []blockSide{{"contract", w.contract}}
+	}
+	return []blockSide{{"go", w.native}, {"contract", w.contract}}
 }
 
 // runBlock runs op as the next block: a new height, a cached context written
@@ -395,6 +438,9 @@ func TestStakingBench(t *testing.T) {
 	for range 4 {
 		_, err := sb.runBlock(func(sb *stakingBench, ctx sdk.Context) error {
 			for _, w := range work {
+				if w.native == nil {
+					continue // lookups only; nothing to compare
+				}
 				if err := w.native(sb, ctx); err != nil {
 					return fmt.Errorf("%s go: %w", w.name, err)
 				}
@@ -438,10 +484,7 @@ func TestStakingBench(t *testing.T) {
 	}
 
 	for _, w := range work {
-		for _, side := range []struct {
-			name string
-			op   func(*stakingBench, sdk.Context) error
-		}{{"go", w.native}, {"contract", w.contract}} {
+		for _, side := range w.sides() {
 			c, err := sb.measure(side.op)
 			require.NoError(t, err, "%s %s", w.name, side.name)
 			t.Logf("%-24s %-8s gas=%-7d vm=%-2d cb=%-3d %+v store=%+v",
@@ -455,10 +498,7 @@ func TestStakingBench(t *testing.T) {
 func BenchmarkStakingBlock(bm *testing.B) {
 	sb := newStakingBench(bm)
 	for _, w := range stakingBlockWork() {
-		for _, side := range []struct {
-			name string
-			op   func(*stakingBench, sdk.Context) error
-		}{{"go", w.native}, {"contract", w.contract}} {
+		for _, side := range w.sides() {
 			bm.Run(w.name+"/"+side.name, func(bm *testing.B) {
 				for range 3 {
 					_, err := sb.runBlock(side.op)
