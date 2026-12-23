@@ -7,6 +7,8 @@ on:
   push:
     branches: ["main"]
   pull_request:
+    # ready_for_review runs the complete set that a draft leaves out.
+    types: [opened, synchronize, reopened, ready_for_review]
 
 # Allow concurrent runs on main/release branches but isolates other branches
 concurrency:
@@ -16,8 +18,15 @@ concurrency:
 jobs:
   unit-tests:
     needs: changes-nibiru-go
+    if: ${{ !cancelled() && needs.changes-nibiru-go.result != 'skipped' && (needs.changes-nibiru-go.result != 'success' || needs.changes-nibiru-go.outputs.nibiru-go == 'true') }}
     runs-on: ubuntu-latest
     steps:
+      # Without this, a failed dependency skips this required check, and GitHub
+      # accepts a skipped check.
+      - name: Require the jobs before this one
+        if: needs.changes-nibiru-go.result != 'success'
+        run: exit 1
+
       - name: skip-tests
         if: needs.changes-nibiru-go.outputs.nibiru-go != 'true'
         run: |
@@ -64,8 +73,15 @@ jobs:
   golangci:
     name: lint
     needs: changes-nibiru-go
+    if: ${{ !cancelled() && needs.changes-nibiru-go.result != 'skipped' && (needs.changes-nibiru-go.result != 'success' || needs.changes-nibiru-go.outputs.nibiru-go == 'true') }}
     runs-on: ubuntu-latest
     steps:
+      # Without this, a failed dependency skips this required check, and GitHub
+      # accepts a skipped check.
+      - name: Require the jobs before this one
+        if: needs.changes-nibiru-go.result != 'success'
+        run: exit 1
+
       - name: skip-golangci
         if: needs.changes-nibiru-go.outputs.nibiru-go != 'true'
         run: |
@@ -115,9 +131,9 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       nibiru-go: ${{ steps.check_nibiru_go.outputs.nibiru-go }}
-      ibc-go: ${{ steps.check_nibiru_go.outputs.ibc-go }}
+      ibc-go: ${{ steps.decide.outputs.ibc-go }}
       cosmos-sdk: ${{ steps.check_nibiru_go.outputs.cosmos-sdk }}
-      bft: ${{ steps.check_nibiru_go.outputs.bft }}
+      bft: ${{ steps.decide.outputs.bft }}
     steps:
       - uses: actions/checkout@v7
 
@@ -172,13 +188,39 @@ jobs:
               - "go.mod"
               - "go.sum"
               - ".github/workflows/test-core.yml"
+            # Drafts: go.mod, go.sum and the justfile alone do not count.
+            ibc-go-draft:
+              - "lib/ibc-go/**"
+              - ".github/workflows/test-core.yml"
+            bft-draft:
+              - "bft/**"
+              - "lib/cosmoguard/pkg/cosmoguard/testdata/nibiru_subscribe_params.json"
+              - ".github/workflows/test-core.yml"
+
+      - name: Choose the draft or the complete filter
+        id: decide
+        env:
+          DRAFT: ${{ github.event.pull_request.draft }}
+          IBC_GO: ${{ steps.check_nibiru_go.outputs.ibc-go }}
+          IBC_GO_DRAFT: ${{ steps.check_nibiru_go.outputs.ibc-go-draft }}
+          BFT: ${{ steps.check_nibiru_go.outputs.bft }}
+          BFT_DRAFT: ${{ steps.check_nibiru_go.outputs.bft-draft }}
+        run: |
+          if [[ "$DRAFT" == true ]]; then
+            IBC_GO="$IBC_GO_DRAFT"
+            BFT="$BFT_DRAFT"
+          fi
+          {
+            echo "ibc-go=$IBC_GO"
+            echo "bft=$BFT"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Log change outputs
         env:
           NIBIRU_GO: ${{ steps.check_nibiru_go.outputs.nibiru-go }}
-          IBC_GO: ${{ steps.check_nibiru_go.outputs.ibc-go }}
+          IBC_GO: ${{ steps.decide.outputs.ibc-go }}
           COSMOS_SDK: ${{ steps.check_nibiru_go.outputs.cosmos-sdk }}
-          BFT: ${{ steps.check_nibiru_go.outputs.bft }}
+          BFT: ${{ steps.decide.outputs.bft }}
         run: |
           jq -cn \
             --arg event "$GITHUB_EVENT_NAME" \
@@ -197,6 +239,7 @@ jobs:
 
   build:
     needs: changes-nibiru-go
+    if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -243,6 +286,7 @@ jobs:
   build-linux-static-pie:
     name: Build Linux static PIE (${{ matrix.runner }})
     needs: changes-nibiru-go
+    if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -278,6 +322,7 @@ jobs:
 
   localnet-scripts:
     needs: [changes-nibiru-go, build]
+    if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: skip-localnet-scripts
@@ -328,9 +373,16 @@ jobs:
   heavy-tests:
     # Job that runs all tests and publishes code coverage reports.
     needs: [changes-nibiru-go, build]
+    if: ${{ !cancelled() && needs.changes-nibiru-go.result != 'skipped' && (needs.changes-nibiru-go.result != 'success' || needs.changes-nibiru-go.outputs.nibiru-go == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      # Without this, a failed dependency skips this required check, and GitHub
+      # accepts a skipped check.
+      - name: Require the jobs before this one
+        if: needs.changes-nibiru-go.result != 'success' || needs.build.result != 'success'
+        run: exit 1
+
       - name: skip-heavy-tests
         if: needs.changes-nibiru-go.outputs.nibiru-go != 'true'
         run: |
@@ -416,6 +468,7 @@ jobs:
 
   test-ibc:
     needs: changes-nibiru-go
+    if: needs.changes-nibiru-go.outputs.ibc-go == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -445,8 +498,15 @@ jobs:
   e2e-evm:
     name: EVM E2E tests
     needs: [changes-nibiru-go, build]
+    if: ${{ !cancelled() && needs.changes-nibiru-go.result != 'skipped' && (needs.changes-nibiru-go.result != 'success' || needs.changes-nibiru-go.outputs.nibiru-go == 'true') }}
     runs-on: ubuntu-latest
     steps:
+      # Without this, a failed dependency skips this required check, and GitHub
+      # accepts a skipped check.
+      - name: Require the jobs before this one
+        if: needs.changes-nibiru-go.result != 'success' || needs.build.result != 'success'
+        run: exit 1
+
       - name: skip-e2e-evm
         if: needs.changes-nibiru-go.outputs.nibiru-go != 'true'
         run: |
@@ -516,6 +576,7 @@ jobs:
   # proto-gen-rs: Tests the script that generates protobuf bindings in Rust
   proto-gen-rs:
     needs: changes-nibiru-go
+    if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: skip-tests
@@ -564,6 +625,7 @@ jobs:
 
   cosmos-sdk:
     needs: changes-nibiru-go
+    if: needs.changes-nibiru-go.outputs.cosmos-sdk == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: skip-tests
@@ -598,6 +660,7 @@ jobs:
 
   bft:
     needs: changes-nibiru-go
+    if: needs.changes-nibiru-go.outputs.bft == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: skip-tests
@@ -636,6 +699,7 @@ jobs:
   bft-race:
     name: bft-race (${{ matrix.group.name }})
     needs: changes-nibiru-go
+    if: needs.changes-nibiru-go.outputs.bft == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:

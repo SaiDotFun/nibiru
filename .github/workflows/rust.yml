@@ -5,6 +5,8 @@ on:
     branches:
       - main
   pull_request:
+    # ready_for_review runs the complete set that a draft leaves out.
+    types: [opened, synchronize, reopened, ready_for_review]
   schedule:
     - cron: "20 4 * * *"
   workflow_dispatch:
@@ -87,6 +89,32 @@ jobs:
               - "lib/wasmer/**"
               - "rust-toolchain.toml"
               - ".github/workflows/rust.yml"
+            # Drafts: only the Rust folders and this file count, not the lockfiles,
+            # justfiles or scripts.
+            workspace-draft:
+              - "lib/cosmwasm-vm/**"
+              - "lib/cosmwasm-optimizer/**"
+              - "lib/nibiru-std/**"
+              - "lib/nibiru-std-derive/**"
+              - "lib/wasmer/**"
+              - "wasm-contracts/**"
+              - ".github/workflows/rust.yml"
+            wasmer-draft:
+              - "lib/wasmer/**"
+              - ".github/workflows/rust.yml"
+            contracts-draft:
+              - "lib/cosmwasm-optimizer/**"
+              - "lib/nibiru-std/**"
+              - "lib/nibiru-std-derive/**"
+              - "wasm-contracts/**"
+              - ".github/workflows/rust.yml"
+            node-draft:
+              - "node/**"
+              - "lib/cosmwasm-vm/**"
+              - "lib/nibiru-std/**"
+              - "lib/nibiru-std-derive/**"
+              - "lib/wasmer/**"
+              - ".github/workflows/rust.yml"
 
       - name: Decide Rust run mode
         id: decision
@@ -96,8 +124,20 @@ jobs:
           HAS_WASMER_CHANGES: ${{ steps.filter.outputs.wasmer }}
           HAS_CONTRACT_CHANGES: ${{ steps.filter.outputs.contracts }}
           HAS_NODE_CHANGES: ${{ steps.filter.outputs.node }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+          DRAFT_WORKSPACE_CHANGES: ${{ steps.filter.outputs.workspace-draft }}
+          DRAFT_WASMER_CHANGES: ${{ steps.filter.outputs.wasmer-draft }}
+          DRAFT_CONTRACT_CHANGES: ${{ steps.filter.outputs.contracts-draft }}
+          DRAFT_NODE_CHANGES: ${{ steps.filter.outputs.node-draft }}
         run: |
           set -euo pipefail
+
+          if [[ "$DRAFT" == true ]]; then
+            HAS_WORKSPACE_CHANGES="$DRAFT_WORKSPACE_CHANGES"
+            HAS_WASMER_CHANGES="$DRAFT_WASMER_CHANGES"
+            HAS_CONTRACT_CHANGES="$DRAFT_CONTRACT_CHANGES"
+            HAS_NODE_CHANGES="$DRAFT_NODE_CHANGES"
+          fi
 
           # Log the decision inputs first so a failed step still shows them.
           jq -cn \
@@ -197,6 +237,7 @@ jobs:
   # rust-test (job): Runs the legacy root Cargo workspace test suite.
   rust-test:
     needs: changes-rust
+    if: ${{ needs.changes-rust.outputs['run-workspace'] == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -235,6 +276,7 @@ jobs:
   # rust-build (job): Builds the legacy root Cargo workspace.
   rust-build:
     needs: changes-rust
+    if: ${{ needs.changes-rust.outputs['run-workspace'] == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -297,24 +339,15 @@ jobs:
   wasmer:
     needs: [changes-rust, wasmer-tests]
     # Not always(): a superseded run would wait for a runner and block the next one.
-    if: ${{ !cancelled() && needs.changes-rust.result != 'skipped' }}
+    if: ${{ !cancelled() && needs.changes-rust.result != 'skipped' && (needs.changes-rust.result != 'success' || needs.changes-rust.outputs['run-wasmer'] == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Require every wasmer-tests part to pass
-        env:
-          CHANGES: ${{ needs.changes-rust.result }}
-          RUN_WASMER: ${{ needs.changes-rust.outputs['run-wasmer'] }}
-          REASON: ${{ needs.changes-rust.outputs['wasmer-reason'] }}
-          TESTS: ${{ needs.wasmer-tests.result }}
-        run: |
-          echo "changes-rust: $CHANGES, wasmer-tests: $TESTS. $REASON"
-          [[ "$CHANGES" == success ]]
-          if [[ "$RUN_WASMER" == true ]]; then
-            [[ "$TESTS" == success ]]
-          else
-            [[ "$TESTS" == skipped ]]
-          fi
+      # Without this, a failed dependency skips this required check, and GitHub
+      # accepts a skipped check.
+      - name: Require the jobs before this one
+        if: needs.changes-rust.result != 'success' || needs.wasmer-tests.result != 'success'
+        run: exit 1
 
   # node (job): Tests the Rust node workspace in node/.
   node:
