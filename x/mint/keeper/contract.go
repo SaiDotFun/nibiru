@@ -38,17 +38,22 @@ func ContractSnapshot(state mint.GenesisState) contractState {
 	return contractState{contractParams(state.Params), state.Period, state.SkippedEpochs}
 }
 
+// Marshal returns the protobuf encoding that activation compares between the
+// legacy store and the contract.
+func (state contractState) Marshal() ([]byte, error) {
+	genesis := state.genesis()
+	return genesis.Marshal()
+}
+
 func (state contractState) genesis() mint.GenesisState {
 	return mint.GenesisState{
 		Params: mint.Params(state.Params), Period: state.Period, SkippedEpochs: state.SkippedEpochs,
 	}
 }
 
-// contractStateKey is the x-mint contract's cw-storage-plus Item key.
-// Genesis export can run without a block timestamp, so read the snapshot
-// directly. The same read avoids a VM call for state-only gRPC responses.
-var contractStateKey = []byte("state")
-
+// Genesis export can run without a block timestamp, so ContractState reads
+// the snapshot directly. The same read avoids a VM call for state-only gRPC
+// responses.
 func (k Keeper) ContractState(ctx sdk.Context) (mint.GenesisState, error) {
 	addr, active := k.ContractAddr(ctx)
 	if !active {
@@ -58,12 +63,8 @@ func (k Keeper) ContractState(ctx sdk.Context) (mint.GenesisState, error) {
 }
 
 func (k Keeper) contractStateAt(ctx sdk.Context, addr sdk.AccAddress) (mint.GenesisState, error) {
-	data := k.wasm.QueryRaw(ctx, addr, contractStateKey)
-	var state contractState
-	if err := json.Unmarshal(data, &state); err != nil {
-		return mint.GenesisState{}, fmt.Errorf("decode x/mint state: %w", err)
-	}
-	return state.genesis(), nil
+	state, err := k.contract().StateAt(ctx, addr)
+	return state.genesis(), err
 }
 
 func (k Keeper) queryContract(ctx sdk.Context, request []byte, response any) error {
