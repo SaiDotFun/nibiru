@@ -143,7 +143,9 @@ func requireScannedHash(t testing.TB, s *Store) {
 		require.NoError(t, err)
 	}
 	info := newCommitInfo(id.Version, s.persistentNames(), summaries)
-	require.Equal(t, info.Hash(), id.Hash)
+	committed, err := s.GetCommitInfo(id.Version)
+	require.NoError(t, err)
+	require.Equal(t, info.Hash(), committed.Hash())
 }
 
 // randomBlock writes through a branch, as the SDK does, and drops some branches.
@@ -310,8 +312,10 @@ func TestUpgradeAddDeleteRename(t *testing.T) {
 	requireVersion(t, s, 1, state{"b": {"k": "from b"}, "c": {}, "keep": {"k": "from keep"}, "new": {}})
 
 	// Rolling back across the upgrade brings the old stores back.
-	require.Error(t, s.RollbackToVersion(1), "the new mounts do not fit height 1")
-	s = load(t, db, "a", "b", "gone", "keep")
+	require.ErrorContains(t, s.RollbackToVersion(1), "store layout mismatch")
+	require.Equal(t, int64(2), load(t, db, "b", "c", "keep", "new").LatestVersion())
+	s = mount(t, db, "a", "b", "gone", "keep")
+	require.NoError(t, s.RollbackToVersion(1))
 	require.Equal(t, before, s.LastCommitID())
 	requireState(t, state{"a": {"k": "from a"}, "gone": {"k": "from gone"}}, s.kv)
 	requireScannedHash(t, s)
@@ -328,6 +332,19 @@ func TestUpgradeEdgeCases(t *testing.T) {
 		Renamed: []types.StoreRename{{OldKey: "typo", NewKey: "c"}},
 	})
 	require.ErrorContains(t, err, "typo")
+
+	// A rename must not lose or hide records.
+	for want, renames := range map[string][]types.StoreRename{
+		"cannot rename store a to b: that store has records": {{OldKey: "a", NewKey: "b"}},
+		"cannot rename store b to c: that store has records": {
+			{OldKey: "a", NewKey: "c"}, {OldKey: "b", NewKey: "c"},
+		},
+		"cannot rename store b to d: that store is not mounted": {{OldKey: "b", NewKey: "d"}},
+	} {
+		s = mount(t, db, "a", "b", "c")
+		err = s.LoadLatestVersionAndUpgrade(&types.StoreUpgrades{Added: []string{"c"}, Renamed: renames})
+		require.EqualError(t, err, "upgrade stores at height 1: "+want)
+	}
 
 	// b is dropped without being deleted, then added again: it starts empty.
 	s = load(t, db, "a")
@@ -506,35 +523,44 @@ func TestAdopt(t *testing.T) {
 	require.NoError(t, db.Set(flat.MetaKey("backfill/oldest"), encodeHeight(100), nil))
 	require.ErrorContains(t, mount(t, db, "acc", "bank").LoadLatestVersion(), "finish the import")
 
-	id, err := Adopt(db, 100, blockTime(100))
+	_, err = Adopt(db, 100, blockTime(100))
+	require.ErrorContains(t, err, "no import")
+	source := types.CommitInfo{Version: 100, StoreInfos: []types.StoreInfo{
+		{Name: "acc", CommitId: types.CommitID{Version: 100, Hash: []byte("iavl acc")}},
+		{Name: "bank", CommitId: types.CommitID{Version: 100, Hash: []byte("iavl bank")}},
+	}}
+	value, err := source.Marshal()
+	require.NoError(t, err)
+	require.NoError(t, db.Set(SourceKey(), value, nil))
+	_, err = Adopt(db, 100, blockTime(100))
 	require.NoError(t, err)
 	_, err = Adopt(db, 100, blockTime(100))
 	require.Error(t, err, "already adopted")
 
 	s := load(t, db, "acc", "bank")
-	require.Equal(t, id, s.LastCommitID())
+	require.Equal(t, source.CommitID(), s.LastCommitID())
 	requireState(t, want, s.kv)
-	requireScannedHash(t, s)
 	set(s, "acc", "x", "2")
 	require.Equal(t, int64(101), commit(t, s).Version)
 	requireVersion(t, s, 100, want)
 	_, err = s.CacheMultiStoreWithVersion(99)
 	require.ErrorIs(t, err, flat.ErrPruned)
 
-	// A backfilled height is readable but has the hashes of its IAVL stores, so
-	// the flat store cannot roll back to it. It must not undo any block.
+	// A backfilled height is readable, but its app hash came from IAVL, so the
+	// flat store cannot roll back to it. It must not undo any block.
 	old := types.CommitInfo{Version: 99, StoreInfos: []types.StoreInfo{
 		{Name: "bank", CommitId: types.CommitID{Version: 99, Hash: []byte("iavl root")}},
 	}}
-	value, err := old.Marshal()
+	value, err = old.Marshal()
 	require.NoError(t, err)
 	require.NoError(t, db.Set(history.CommitInfoKey(99), value, nil))
 	require.NoError(t, db.Set(flat.MetaKey("backfill/oldest"), encodeHeight(99), nil))
 	requireVersion(t, s, 99, want)
-	require.ErrorIs(t, s.RollbackToVersion(99), flat.ErrCorrupt)
+	require.ErrorContains(t, s.RollbackToVersion(99), "committed on IAVL")
 	require.Equal(t, int64(101), load(t, db, "acc", "bank").LatestVersion())
 	require.NoError(t, s.RollbackToVersion(100))
-	require.Equal(t, id, s.LastCommitID())
+	require.Equal(t, source.CommitID(), s.LastCommitID())
+	requireScannedHash(t, s)
 }
 
 func TestPruningKeepsHashAndRecentHeights(t *testing.T) {

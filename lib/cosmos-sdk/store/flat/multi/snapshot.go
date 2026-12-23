@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	protoio "github.com/cosmos/gogoproto/io"
+	"github.com/cosmos/gogoproto/proto"
 
 	snapshottypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/snapshots/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/snapshot"
@@ -16,8 +17,21 @@ var _ snapshottypes.VerifiedSnapshotter = (*Store)(nil)
 func (s *Store) SnapshotFormat() uint32 { return snapshot.Format }
 
 // Snapshot writes the stores that were committed at height. It fails if their
-// records do not produce the app hash of that height.
+// records do not produce the app hash of that height, or if the next header
+// carries an IAVL hash, because then nobody could verify the snapshot.
 func (s *Store) Snapshot(height uint64, w protoio.Writer) error {
+	if err := s.readers.startScan(); err != nil {
+		return err
+	}
+	defer s.readers.scans.Done()
+	source, err := readCommitInfo(s.db, SourceKey())
+	if err != nil {
+		return fmt.Errorf("import source: %w", err)
+	}
+	if source != nil && int64(height) <= source.Version {
+		return fmt.Errorf("no flat snapshot of height %d: blocks up to %d were committed on IAVL",
+			height, source.Version)
+	}
 	reader, err := s.readers.pin(s.db, int64(height))
 	if err != nil {
 		return err
@@ -31,7 +45,21 @@ func (s *Store) Snapshot(height uint64, w protoio.Writer) error {
 	for i, store := range info.StoreInfos {
 		names[i] = store.Name
 	}
-	return snapshot.Export(w, reader, names, info.Hash())
+	return snapshot.Export(stoppableWriter{w, &s.readers}, reader, names, info.Hash())
+}
+
+// stoppableWriter ends an export at its next record once the Store closes, so
+// that a node need not finish a snapshot before it stops.
+type stoppableWriter struct {
+	protoio.Writer
+	readers *readers
+}
+
+func (w stoppableWriter) WriteMsg(msg proto.Message) error {
+	if w.readers.isClosed() {
+		return errClosed
+	}
+	return w.Writer.WriteMsg(msg)
 }
 
 // Restore fails: without a trusted app hash the records cannot be checked. The
