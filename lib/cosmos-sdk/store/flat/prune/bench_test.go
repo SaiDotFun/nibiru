@@ -24,26 +24,27 @@ const (
 )
 
 type benchChain struct {
-	db     *pebble.DB
-	rng    *rand.Rand
-	height int64
+	db      *pebble.DB
+	rng     *rand.Rand
+	changes int // per block
+	height  int64
 }
 
-func newBenchChain(b *testing.B) *benchChain {
+func newBenchChain(b testing.TB) *benchChain {
 	db, err := pebble.Open(b.TempDir(), &pebble.Options{FS: vfs.Default, Logger: quiet{}})
 	require.NoError(b, err)
 	b.Cleanup(func() { require.NoError(b, db.Close()) })
-	return &benchChain{db: db, rng: rand.New(rand.NewSource(1))}
+	return &benchChain{db: db, rng: rand.New(rand.NewSource(1)), changes: benchChanges}
 }
 
-func (c *benchChain) commit(b *testing.B, sync *pebble.WriteOptions) time.Duration {
+func (c *benchChain) commit(b testing.TB, sync *pebble.WriteOptions) time.Duration {
 	c.height++
 	batch := c.db.NewBatch()
 	defer batch.Close()
 	key, value, prior := make([]byte, 40), make([]byte, 128), make([]byte, 129)
 	prior[0] = 1
-	picked := make(map[int]struct{}, benchChanges)
-	for len(picked) < benchChanges {
+	picked := make(map[int]struct{}, c.changes)
+	for len(picked) < c.changes {
 		n := c.rng.Intn(benchKeys)
 		if _, dup := picked[n]; dup {
 			continue
@@ -120,15 +121,8 @@ func BenchmarkCommitDuringCatchUp(b *testing.B) {
 				}
 				p, err := New(c.db, custom(0, 10), 0)
 				require.NoError(b, err)
-				ctx, cancel := context.WithCancel(context.Background())
-				done := make(chan int, 1)
 				if pruning {
-					go func(tip int64) {
-						deleted, _ := p.Prune(ctx, tip)
-						done <- deleted
-					}(c.height)
-				} else {
-					done <- 0
+					require.NoError(b, p.Committed(c.height))
 				}
 				var commits []time.Duration
 				for range 300 {
@@ -136,9 +130,8 @@ func BenchmarkCommitDuringCatchUp(b *testing.B) {
 					commits = append(commits, c.commit(b, pebble.Sync))
 					time.Sleep(25*time.Millisecond - time.Since(start))
 				}
-				cancel()
-				b.ReportMetric(float64(<-done), "deleted")
 				p.Close()
+				b.ReportMetric(float64(oldestLeft(b, c.db)-1), "blocks-deleted")
 				slices.Sort(commits)
 				b.ReportMetric(float64(commits[len(commits)/2].Microseconds()), "p50-µs")
 				b.ReportMetric(float64(commits[len(commits)*99/100].Microseconds()), "p99-µs")
@@ -159,7 +152,7 @@ func bytesWritten(b *testing.B, db *pebble.DB) uint64 {
 }
 
 // oldestLeft is the lowest height in the changed-key list.
-func oldestLeft(b *testing.B, db *pebble.DB) int64 {
+func oldestLeft(b testing.TB, db *pebble.DB) int64 {
 	iter, err := db.NewIter(&pebble.IterOptions{
 		LowerBound: []byte{flat.NSChanged}, UpperBound: []byte{flat.NSChanged + 1},
 	})

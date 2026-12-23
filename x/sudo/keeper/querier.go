@@ -19,7 +19,7 @@ func (k Keeper) QuerySudoers(
 	req *sudo.QuerySudoersRequest,
 ) (resp *sudo.QuerySudoersResponse, err error) {
 	ctx := sdk.UnwrapSDKContext(goCtx)
-	sudoers, err := k.Sudoers.Get(ctx)
+	sudoers, err := k.getSudoers(ctx)
 
 	return &sudo.QuerySudoersResponse{
 		Sudoers: sudoers,
@@ -29,7 +29,7 @@ func (k Keeper) QuerySudoers(
 // GetWasmBlockHooksContract returns the configured Wasm block-hooks contract
 // address and whether the address is present.
 func (k Keeper) GetWasmBlockHooksContract(ctx sdk.Context) (sdk.AccAddress, bool) {
-	contract := k.WasmBlockHooksContract.GetOr(ctx, "")
+	contract := k.getWasmBlockHooksContract(ctx)
 	if contract == "" {
 		return nil, false
 	}
@@ -41,7 +41,7 @@ func (k Keeper) GetWasmBlockHooksContract(ctx sdk.Context) (sdk.AccAddress, bool
 }
 
 func (k Keeper) GetZeroGasActors(ctx sdk.Context) sudo.ZeroGasActors {
-	return k.ZeroGasActors.GetOr(ctx, sudo.DefaultZeroGasActors())
+	return k.getZeroGasActors(ctx)
 }
 
 // GetZeroGasEvmContracts loads the ZeroGasActors state and returns a set (map) of
