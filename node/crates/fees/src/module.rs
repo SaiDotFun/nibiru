@@ -594,6 +594,8 @@ fn request<M: Message + Default>(
 /// Writes the known fields again in the form that prost reads. Go's generated
 /// code accepts more: it drops the bits of a number over 64 bits, and skips
 /// unknown groups whose ends have another number.
+/// shortcut: queries only, replace it with the shared reader in crate tx when
+/// that exists. bft-proto/src/decode.rs has the same rules for consensus.
 fn known_fields(mut data: &[u8], fields: i32, page: i32) -> Option<Vec<u8>> {
     let mut out = vec![];
     let mut depth = 0;
