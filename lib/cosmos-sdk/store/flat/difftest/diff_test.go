@@ -27,7 +27,7 @@ var iavlBackend = Backend{
 }
 
 // backends lists every implementation that must pass the same tests.
-var backends = []Backend{iavlBackend}
+var backends = []Backend{iavlBackend, flatBackend}
 
 // openPebble uses small limits so that flushes, log rotations and compactions
 // happen within a short script.
