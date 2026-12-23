@@ -16,7 +16,7 @@ use prost::Message;
 pub(crate) const STAKING: &str = "x/staking";
 
 const LAST_VALIDATOR_POWER: u8 = 0x11;
-const VALIDATORS: u8 = 0x21;
+pub(crate) const VALIDATORS: u8 = 0x21;
 const HISTORICAL_INFO: u8 = 0x50;
 const PARAMS: u8 = 0x51;
 

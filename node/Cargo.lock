@@ -1291,17 +1291,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cutover-reader"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64 0.21.7",
- "serde",
- "serde_json",
- "sha2 0.10.9",
-]
-
-[[package]]
 name = "darling"
 version = "0.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2715,21 +2704,14 @@ dependencies = [
  "humantime",
  "nibiru-bft",
  "nibiru-bft-blocksync",
- "nibiru-bft-consensus",
  "nibiru-bft-crypto",
- "nibiru-bft-evidence",
  "nibiru-bft-light",
- "nibiru-bft-mempool",
  "nibiru-bft-p2p",
- "nibiru-bft-pex",
- "nibiru-bft-reactor",
  "nibiru-bft-state",
  "nibiru-bft-statesync",
  "nibiru-bft-types",
- "nibiru-bft-wal",
  "nibiru-node-abci",
  "nibiru-node-types",
- "rustix",
  "serde",
  "serde_json",
  "tempfile",
@@ -2974,21 +2956,6 @@ dependencies = [
  "tokio-io-timeout",
  "tonic",
  "tower-http",
-]
-
-[[package]]
-name = "nibiru-node-replay"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "cutover-reader",
- "hex",
- "nibiru-node-abci",
- "nibiru-node-commitment",
- "nibiru-node-store",
- "nibiru-node-types",
- "prost 0.12.6",
- "tempfile",
 ]
 
 [[package]]
@@ -4305,16 +4272,6 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.2.17",
  "digest 0.10.7",
- "sha2-asm",
-]
-
-[[package]]
-name = "sha2-asm"
-version = "0.6.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b845214d6175804686b2bd482bcffe96651bb2d1200742b712003504a2dac1ab"
-dependencies = [
- "cc",
 ]
 
 [[package]]

@@ -33,7 +33,9 @@ const CAPABILITIES: &str =
     "iterator,staking,stargate,cosmwasm_1_1,cosmwasm_1_2,cosmwasm_1_3,cosmwasm_1_4";
 /// Memory limit of one contract. Consensus depends on it.
 const CONTRACT_MEMORY_MIB: usize = 32;
-pub(crate) const MAX_WASM_SIZE: usize = 800 * 1024;
+/// The largest code, unpacked. The Go app sets this in place of x/wasm's
+/// 800 KiB.
+pub const MAX_WASM_SIZE: usize = 3 * 1024 * 1024;
 const MAX_QUERY_DEPTH: u32 = 10;
 const MODULE_ACCOUNT: &str = "wasm";
 
