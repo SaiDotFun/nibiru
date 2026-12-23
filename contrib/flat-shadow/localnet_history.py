@@ -11,7 +11,7 @@ store, with a SIGKILL and restart in each part:
   contrib/flat-shadow/localnet_history.py --nibid BIN --flat-import BIN \\
       --flat-backfill BIN --home NEW_DIR
 
-Needs `cast` and the default localnet ports. An untouched copy of the node on
+Needs `cast` and the default localnet ports on 127.0.0.20. An untouched copy of the node on
 IAVL gives the expected answers.
 """
 import argparse
@@ -19,26 +19,62 @@ import base64
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import socket
+import subprocess
 import sys
 import time
+import urllib.request
 
-from localnet import OTHER, REPO, WNIBI, Localnet, check, run
+from localnet import OTHER, PORTS, REPO, WNIBI, Localnet, check, run
 
+HOST = "127.0.0.20"  # other localnets use 127.0.0.1 and up
+EVM_RPC = f"http://{HOST}:8545"
 BELOW = 10  # heights below H to compare
 PRUNE_EVERY = 30  # blocks, long enough for the checks between two passes
 
 
+def move_listeners(home):
+    """Move every listener and the CLI's default node to HOST."""
+    for name in ("app.toml", "config.toml"):
+        path = f"{home}/config/{name}"
+        with open(path) as f:
+            text = f.read()
+        text, moved = re.subn(r'^((?:[\w-]*addr|[\w-]*address) = "(?:tcp://)?)[^":/]*(:\d+")',
+                              rf"\g<1>{HOST}\g<2>", text, flags=re.M)
+        if not moved:
+            sys.exit(f"FAIL no listener in {path}")
+        with open(path, "w") as f:
+            f.write(text)
+
+
 class Node(Localnet):
+    def create(self):
+        """Let localnet.sh write the home, but not start the node on 127.0.0.1."""
+        setup = self.home + "-setup.sh"
+        with open(setup, "w") as f:
+            f.write(f'#!/bin/sh\n[ "$1" = start ] || exec {shlex.quote(self.nibid)} "$@"\n')
+        os.chmod(setup, 0o755)
+        with open(self.log, "a") as log:
+            subprocess.run(["bash", f"{REPO}/x/cli/localnet.sh"], check=True, timeout=120,
+                           stdout=log, stderr=subprocess.STDOUT,
+                           env={**os.environ, "NIBIRU_LOCALNET_HOME": self.home, "BINARY": setup})
+        move_listeners(self.home)
+        run(self.nibid, "config", "node", f"tcp://{HOST}:26657", "--home", self.home)
+
+    def rpc(self, path):
+        with urllib.request.urlopen(f"http://{HOST}:26657/{path}", timeout=5) as r:
+            return json.load(r)["result"]
+
     def wait(self, height, limit=90):
         """Wait for height and for the EVM RPC server, which starts seconds later."""
         super().wait(height, limit)
         end = time.time() + limit
         while True:
             try:
-                socket.create_connection(("127.0.0.1", 8545), timeout=1).close()
+                socket.create_connection((HOST, 8545), timeout=1).close()
                 return
             except OSError:
                 if time.time() > end or self.node.poll() is not None:
@@ -47,7 +83,17 @@ class Node(Localnet):
 
     def start_node(self, *flags):
         self.flags = flags
-        self.start(self.nibid, "start", "--home", self.home, "--log_level", "error", *flags)
+        for port in PORTS:
+            with socket.socket() as s:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                try:
+                    s.bind((HOST, port))
+                except OSError:
+                    sys.exit(f"{HOST}:{port} is in use")
+        with open(self.log, "a") as log:
+            self.node = subprocess.Popen(
+                [self.nibid, "start", "--home", self.home, "--log_level", "error", *flags],
+                stdout=log, stderr=subprocess.STDOUT)
 
     def kill_and_restart(self):
         top = self.height()
@@ -67,7 +113,7 @@ class Node(Localnet):
                            base64.b64encode(b'{"count":{}}').decode(), "--b64",
                            "--height", str(height))["data"]
         wnibi = run("cast", "call", WNIBI, "balanceOf(address)(uint256)", eth_addr,
-                    "--block", str(height), "--rpc-url", "http://127.0.0.1:8545")
+                    "--block", str(height), "--rpc-url", EVM_RPC)
         return record["value"], self.balance(height), count, wnibi
 
     def refused(self, height):
@@ -104,8 +150,8 @@ def stages(net, iavl, flat_import, flat_backfill):
     eth_addr = run("cast", "wallet", "address", "--private-key", key)
 
     print("== IAVL")
-    net.start("bash", localnet_sh, "--log-level", "error",
-              env={"NIBIRU_LOCALNET_HOME": net.home, "BINARY": net.nibid})
+    net.create()
+    net.start_node("--pruning", "nothing")
     net.wait(2)
     addr = run(net.nibid, "keys", "show", "validator", "-a", "--home", net.home)
     net.tx("wasm", "store", f"{REPO}/evm/precompile/test/hello_world_counter.wasm")
@@ -119,7 +165,7 @@ def stages(net, iavl, flat_import, flat_backfill):
         net.tx("wasm", "execute", contract, '{"increment":{}}')
         out = json.loads(run("cast", "send", WNIBI, "deposit()", "--value", "1ether",
                              "--private-key", key, "--legacy", "--json",
-                             "--rpc-url", "http://127.0.0.1:8545"))
+                             "--rpc-url", EVM_RPC))
         height = int(out["blockNumber"], 16)
         check(out["status"] == "0x1", f"WNIBI deposit at height {height}")
         # A receipt can arrive before the commit; the next sender needs the new sequence.

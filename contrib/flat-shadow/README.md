@@ -44,4 +44,5 @@ is then compared again. The exit code is 0 without a difference and 1 otherwise.
 `localnet.py` moves a one-validator localnet from IAVL to the flat store and
 kills it several times. `localnet_history.py` checks what comes after the
 switch: heights below it before and after `flat-backfill`, and pruning past it.
-Each script needs `cast`, the default localnet ports and a new `--home`. Build `nibid`, `flat-import` and `flat-backfill` with `-tags pebbledb`.
+Each script needs `cast`, the default localnet ports and a new `--home`; the
+second listens on 127.0.0.20, which needs Linux. Build `nibid`, `flat-import` and `flat-backfill` with `-tags pebbledb`.
