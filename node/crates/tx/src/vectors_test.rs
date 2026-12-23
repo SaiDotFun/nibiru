@@ -8,6 +8,7 @@ use crate::*;
 
 #[derive(Deserialize)]
 struct File {
+    eth_chain: u64,
     txs: Vec<Vector>,
     eth: Vec<EthVector>,
 }
@@ -110,12 +111,16 @@ fn compare(
     }
 }
 
-fn load() -> File {
-    let text = match std::env::var("TX_VECTORS") {
-        Ok(path) => std::fs::read_to_string(path).unwrap(),
-        Err(_) => include_str!("../testdata/vectors.json").into(),
-    };
-    serde_json::from_str(&text).unwrap()
+/// The random vectors and a sample of mainnet, or the file in TX_VECTORS.
+fn load() -> Vec<File> {
+    let parse = |text: &str| serde_json::from_str(text).unwrap();
+    match std::env::var("TX_VECTORS") {
+        Ok(path) => vec![parse(&std::fs::read_to_string(path).unwrap())],
+        Err(_) => vec![
+            parse(include_str!("../testdata/vectors.json")),
+            parse(include_str!("../testdata/mainnet.json")),
+        ],
+    }
 }
 
 fn finish(total: usize, wrong: &[String]) {
@@ -134,9 +139,10 @@ fn finish(total: usize, wrong: &[String]) {
 
 #[test]
 fn transactions_match_go() {
-    let file = load();
+    let files = load();
     let mut wrong = vec![];
-    for v in &file.txs {
+    let txs = files.iter().flat_map(|f| &f.txs);
+    for v in txs.clone() {
         let tx = match decode(&hex::decode(&v.tx).unwrap()) {
             Ok(tx) if v.decode.is_empty() => tx,
             r => {
@@ -200,7 +206,7 @@ fn transactions_match_go() {
         check("aux", sign(SignMode::DirectAux), &v.aux);
         check("amino", sign(SignMode::LegacyAminoJson), &v.amino);
     }
-    finish(file.txs.len(), &wrong);
+    finish(txs.count(), &wrong);
 }
 
 #[test]
@@ -221,9 +227,12 @@ fn invalid_utf8_keeps_its_bytes() {
 
 #[test]
 fn ethereum_messages_match_go() {
-    let file = load();
+    let files = load();
     let mut wrong = vec![];
-    for v in &file.eth {
+    let pairs = files
+        .iter()
+        .flat_map(|f| f.eth.iter().map(|v| (f.eth_chain, v)));
+    for (chain, v) in pairs.clone() {
         let value = hex::decode(&v.msg).unwrap();
         let msg = AnyMsg {
             type_url: MSG_ETHEREUM_TX.into(),
@@ -250,12 +259,12 @@ fn ethereum_messages_match_go() {
         }
         let tx = msg.tx().unwrap();
         check("hash", Ok(format!("0x{}", hex::encode(tx.hash))), &v.hash);
-        let sender = tx.sender(U256::from(6930));
+        let sender = tx.sender(U256::from(chain));
         check(
             "sender",
             sender.map(|a| format!("0x{}", hex::encode(a))),
             &v.sender,
         );
     }
-    finish(file.eth.len(), &wrong);
+    finish(pairs.count(), &wrong);
 }

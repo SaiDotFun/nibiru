@@ -12,7 +12,7 @@ use crate::json;
 use crate::message::{duration, timestamp, Message, Val, ANY};
 use crate::number::{parse_dec, parse_int};
 use crate::schema::{schema, Custom, Field, Kind};
-use crate::types::{Coin, DecodedTx, Fee, Int, SignerData, Tip};
+use crate::types::{Coin, DecodedTx, Fee, SignerData, Tip};
 use crate::wire::Res;
 
 pub(crate) fn sign_bytes(
@@ -436,10 +436,4 @@ fn rfc3339((seconds, nanos): (i64, i32)) -> String {
         out += format!(".{nanos:09}").trim_end_matches('0');
     }
     out + "Z"
-}
-
-impl std::fmt::Display for Int {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}{}", if self.negative { "-" } else { "" }, self.abs)
-    }
 }
