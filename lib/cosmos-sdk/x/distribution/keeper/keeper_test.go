@@ -13,6 +13,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil"
 	simtestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
 	moduletestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module/testutil"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution"
@@ -199,4 +200,51 @@ func TestFundCommunityPool(t *testing.T) {
 	require.Nil(t, err)
 
 	require.Equal(t, initPool.CommunityPool.Add(sdk.NewDecCoinsFromCoins(amount...)...), distrKeeper.GetFeePool(ctx).CommunityPool)
+}
+
+// executor records the calls the keeper routes to the contract.
+type executor struct{ calls []string }
+
+func (e *executor) Execute(_ sdk.Context, _, _ sdk.AccAddress, msg []byte, _ sdk.Coins) ([]byte, error) {
+	e.calls = append(e.calls, string(msg))
+	return nil, nil
+}
+
+// registry reports one active x-distribution instance.
+type registry struct{ keeper.WasmKeeper }
+
+func (registry) XContract(sdk.Context, string) (sdk.AccAddress, bool) {
+	return authtypes.NewModuleAddress("x-distribution"), true
+}
+
+// TestSetWithdrawAddrRoutedRefusesBlocked: once the contract is active, a
+// blocked withdraw address, such as a module account, gets native's error
+// and never reaches the contract; an ordinary address is routed.
+func TestSetWithdrawAddrRoutedRefusesBlocked(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	key := sdk.NewKVStoreKey(types.StoreKey)
+	ctx := testutil.DefaultContextWithDB(t, key, sdk.NewTransientStoreKey("transient_test")).Ctx
+	encCfg := moduletestutil.MakeTestEncodingConfig(distribution.AppModuleBasic{})
+	addrs := simtestutil.CreateIncrementalAccounts(2)
+	delegator, ordinary := addrs[0], addrs[1]
+	gov := authtypes.NewModuleAddress("gov")
+
+	bankKeeper := distrtestutil.NewMockBankKeeper(ctrl)
+	accountKeeper := distrtestutil.NewMockAccountKeeper(ctrl)
+	accountKeeper.EXPECT().GetModuleAddress("distribution").Return(distrAcc.GetAddress())
+	bankKeeper.EXPECT().BlockedAddr(gov).Return(true).AnyTimes()
+	bankKeeper.EXPECT().BlockedAddr(ordinary).Return(false).AnyTimes()
+
+	k := keeper.NewKeeper(encCfg.Codec, key, accountKeeper, bankKeeper,
+		distrtestutil.NewMockStakingKeeper(ctrl), "fee_collector", gov.String())
+	exec := &executor{}
+	k.BindWasm(registry{}, exec)
+
+	err := k.SetWithdrawAddr(ctx, delegator, gov)
+	require.ErrorIs(t, err, sdkerrors.ErrUnauthorized)
+	require.ErrorContains(t, err, "is not allowed to receive external funds")
+	require.Empty(t, exec.calls)
+
+	require.NoError(t, k.SetWithdrawAddr(ctx, delegator, ordinary))
+	require.Equal(t, []string{`{"set_withdraw_address":{"withdraw_address":"` + ordinary.String() + `"}}`}, exec.calls)
 }
