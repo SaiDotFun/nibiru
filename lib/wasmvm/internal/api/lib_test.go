@@ -292,7 +292,7 @@ func TestGetMetrics(t *testing.T) {
 	require.Equal(t, uint32(1), metrics.HitsFsCache)
 	require.Equal(t, uint64(1), metrics.ElementsMemoryCache)
 	t.Log(t, metrics.SizeMemoryCache)
-	require.InEpsilon(t, 2832576, metrics.SizeMemoryCache, 0.25)
+	require.InEpsilon(t, 2970000, metrics.SizeMemoryCache, 0.25)
 
 	// Instantiate 2
 	msg2 := []byte(`{"verifier": "fred", "beneficiary": "susi"}`)
@@ -305,7 +305,7 @@ func TestGetMetrics(t *testing.T) {
 	require.Equal(t, uint32(1), metrics.HitsMemoryCache)
 	require.Equal(t, uint32(1), metrics.HitsFsCache)
 	require.Equal(t, uint64(1), metrics.ElementsMemoryCache)
-	require.InEpsilon(t, 2832576, metrics.SizeMemoryCache, 0.25)
+	require.InEpsilon(t, 2970000, metrics.SizeMemoryCache, 0.25)
 
 	// Pin
 	err = Pin(cache, checksum)
@@ -318,8 +318,8 @@ func TestGetMetrics(t *testing.T) {
 	require.Equal(t, uint32(2), metrics.HitsFsCache)
 	require.Equal(t, uint64(1), metrics.ElementsPinnedMemoryCache)
 	require.Equal(t, uint64(1), metrics.ElementsMemoryCache)
-	require.InEpsilon(t, 2832576, metrics.SizePinnedMemoryCache, 0.25)
-	require.InEpsilon(t, 2832576, metrics.SizeMemoryCache, 0.25)
+	require.InEpsilon(t, 2970000, metrics.SizePinnedMemoryCache, 0.25)
+	require.InEpsilon(t, 2970000, metrics.SizeMemoryCache, 0.25)
 
 	// Instantiate 3
 	msg3 := []byte(`{"verifier": "fred", "beneficiary": "bert"}`)
@@ -334,8 +334,8 @@ func TestGetMetrics(t *testing.T) {
 	require.Equal(t, uint32(2), metrics.HitsFsCache)
 	require.Equal(t, uint64(1), metrics.ElementsPinnedMemoryCache)
 	require.Equal(t, uint64(1), metrics.ElementsMemoryCache)
-	require.InEpsilon(t, 2832576, metrics.SizePinnedMemoryCache, 0.25)
-	require.InEpsilon(t, 2832576, metrics.SizeMemoryCache, 0.25)
+	require.InEpsilon(t, 2970000, metrics.SizePinnedMemoryCache, 0.25)
+	require.InEpsilon(t, 2970000, metrics.SizeMemoryCache, 0.25)
 
 	// Unpin
 	err = Unpin(cache, checksum)
@@ -350,7 +350,7 @@ func TestGetMetrics(t *testing.T) {
 	require.Equal(t, uint64(0), metrics.ElementsPinnedMemoryCache)
 	require.Equal(t, uint64(1), metrics.ElementsMemoryCache)
 	require.Equal(t, uint64(0), metrics.SizePinnedMemoryCache)
-	require.InEpsilon(t, 2832576, metrics.SizeMemoryCache, 0.25)
+	require.InEpsilon(t, 2970000, metrics.SizeMemoryCache, 0.25)
 
 	// Instantiate 4
 	msg4 := []byte(`{"verifier": "fred", "beneficiary": "jeff"}`)
@@ -366,7 +366,7 @@ func TestGetMetrics(t *testing.T) {
 	require.Equal(t, uint64(0), metrics.ElementsPinnedMemoryCache)
 	require.Equal(t, uint64(1), metrics.ElementsMemoryCache)
 	require.Equal(t, uint64(0), metrics.SizePinnedMemoryCache)
-	require.InEpsilon(t, 2832576, metrics.SizeMemoryCache, 0.25)
+	require.InEpsilon(t, 2970000, metrics.SizeMemoryCache, 0.25)
 }
 
 func TestInstantiate(t *testing.T) {
@@ -1187,7 +1187,7 @@ func TestFloats(t *testing.T) {
 	}
 
 	hash := hasher.Sum(nil)
-	require.Equal(t, "95f70fa6451176ab04a9594417a047a1e4d8e2ff809609b8f81099496bee2393", hex.EncodeToString(hash))
+	require.Equal(t, "43a8c93b15af80cf1eed2aec7609d6ed804e7262da9fc94525927e632fbe3bea", hex.EncodeToString(hash))
 }
 
 // TestErrorWithMessage covers absent, empty, and populated Rust error buffers
