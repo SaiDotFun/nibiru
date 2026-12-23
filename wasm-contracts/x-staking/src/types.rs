@@ -5,13 +5,13 @@ use std::{fmt, str::FromStr};
 use bech32::{FromBase32, ToBase32, Variant};
 use nibiru_std::cw::{StdError, StdResult, Timestamp, Uint128, Uint64};
 use nibiru_std::cw_schema::cw_serde;
+use nibiru_std::legacy_dec::LegacyDec;
 use nibiru_std::proto::cosmos::staking::v1beta1 as pb;
 use prost::Message;
 use schemars::{gen::SchemaGenerator, schema::Schema, JsonSchema};
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
-use nibiru_std::legacy_dec::LegacyDec;
 use crate::error::{ContractError, ContractResult};
 
 /// Tokens per unit of consensus power.
