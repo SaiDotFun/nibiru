@@ -8,7 +8,8 @@ use std::sync::{MutexGuard, PoisonError};
 use nibiru_bft_proto::types::Header;
 use nibiru_bft_types::{self as bft, merkle::sha256};
 use nibiru_node_ante::{
-    check_evm_tx, eth_chain_id, Admitted, AnteCtx, EvmMempool, Mode, Outcome,
+    self as ante, check_evm_tx, eth_chain_id, Admitted, AnteCtx, EvmMempool,
+    Mode, Outcome,
 };
 use nibiru_node_evm::{
     end_block, execute_ethereum_tx, BlockConfig, BlockProgress, EthereumTx,
@@ -32,7 +33,7 @@ use revm::primitives::{address, Address, B256};
 
 use crate::block::{header, staking_records, Env};
 use crate::evm_query::hex_address;
-use crate::modules::{sudo_key, Modules};
+use crate::modules::Modules;
 use crate::{Error, Result};
 
 pub(crate) const MSG_ETHEREUM_TX: &str = "/eth.evm.v1.MsgEthereumTx";
@@ -121,23 +122,12 @@ fn check_extra_eips(state: &dyn KvRead) -> types::Result<()> {
     )))
 }
 
-/// Who the sudo module exempts from fees. The sudo contract keeps them as JSON.
+/// Who the sudo module or its contract exempts from fees, without gas.
 pub(crate) fn zero_gas_actors(
     state: &dyn KvRead,
 ) -> types::Result<ZeroGasActors> {
-    if let Some(contract) = state.get(&keys::x_contract("x/sudo"))? {
-        let item = [&keys::contract_store(&contract)[..], b"zero_gas_actors"];
-        // Go goes on without actors if the contract's record is corrupt.
-        return Ok(state
-            .get(&item.concat())?
-            .and_then(|json| serde_json::from_slice(&json).ok())
-            .unwrap_or_default());
-    }
-    // In the module's own record, which only this node writes, that is a fault.
-    let bytes = state.get(&sudo_key(2))?.unwrap_or_default();
-    ZeroGasActors::decode(&bytes[..]).map_err(|e| {
-        types::Error::Store(format!("corrupt zero-gas actors: {e}"))
-    })
+    let contract = ante::sudo_contract(state)?;
+    Ok(ante::zero_gas_actors(state, contract.as_deref())?)
 }
 
 /// Whether calls to this contract cost nothing.
