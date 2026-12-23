@@ -14,6 +14,7 @@ import (
 
 	dbm "github.com/cometbft/cometbft-db"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 	gethcore "github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
@@ -24,6 +25,7 @@ import (
 	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 	"github.com/NibiruChain/nibiru/v2/evm"
 	"github.com/NibiruChain/nibiru/v2/evm/indexer"
+	"github.com/NibiruChain/nibiru/v2/evm/rpc"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
@@ -137,6 +139,12 @@ func TestWriteVectors(t *testing.T) {
 			want["tx_index"], want["msg_index"], want["index"] = r.TxIndex, r.MsgIndex, r.EthTxIndex
 			want["failed"], want["gas_used"], want["cumulative_in_tx"] = r.Failed, r.GasUsed, r.CumulativeGasUsed
 			want["type"] = msg.AsTransaction().Type()
+			block, zero := common.HexToHash("05"), new(big.Int)
+			included := rpc.NewRPCTxFromMsgEthTx(msg, block, 5, uint64(r.EthTxIndex), zero, chainID)
+			// As GetTransactionByHash does for a transaction in a block.
+			included.GasPrice = (*hexutil.Big)(zero)
+			want["rpc"] = included
+			want["pending"] = rpc.NewRPCTxFromMsgEthTx(msg, common.Hash{}, 0, 0, nil, chainID)
 			if from, err := msg.GetSender(chainID); err == nil {
 				want["from"] = from
 				if msg.AsTransaction().To() == nil {

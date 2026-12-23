@@ -14,7 +14,8 @@ async fn serve(
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open_fjall(dir.path().join("index"), 1 << 20).unwrap();
     store.append(blocks).unwrap();
-    let evm = EvmIndex::open(dir.path().join("evm"), "test-1", 1).unwrap();
+    let chain_id = blocks.first().map_or("test-1", |block| &block.chain_id);
+    let evm = EvmIndex::open(dir.path().join("evm"), chain_id, 1).unwrap();
     evm.append(blocks).unwrap();
     let progress = Arc::new(Progress::default());
     if let Some(latest) = latest {
@@ -531,4 +532,100 @@ fn a_transaction_indexed_during_its_lookup_is_found() {
     let found = api.call("tx", &args, deadline, &|| Ok(())).unwrap();
     let found: Value = serde_json::from_str(&found).unwrap();
     assert_eq!((&found["hash"], &found["height"]), (&hash.into(), &"3".into()));
+}
+
+/// A block with real Ethereum transactions at height 1, and the Go node's
+/// answers about them. `at` is its height on mainnet.
+fn ethereum_block(at: u64) -> (BlockRecord, Value) {
+    use base64::Engine as _;
+    use sha2::Digest;
+    let raw = include_str!("../../evm/testdata/mainnet.json");
+    let all: Vec<Value> = serde_json::from_str(raw).unwrap();
+    let found = all.into_iter().find(|b| b["height"] == at).unwrap();
+    let record = |(index, t): (usize, &Value)| {
+        let text = |name: &str| t[name].as_str().unwrap().to_string();
+        let bytes = base64::prelude::BASE64_STANDARD.decode(text("bytes")).unwrap();
+        let attribute = |a: &Value| Attribute {
+            key: a["key"].as_str().unwrap().into(),
+            value: a["value"].as_str().unwrap().into(),
+            index: a["index"].as_bool().unwrap(),
+        };
+        let event = |e: &Value| Event {
+            kind: e["type"].as_str().unwrap().into(),
+            attributes: e["attributes"].as_array().unwrap().iter().map(attribute).collect(),
+        };
+        TxRecord {
+            hash: sha2::Sha256::digest(&bytes).into(),
+            code: t["code"].as_u64().unwrap() as u32,
+            log: text("log"),
+            gas_used: text("gas_used").parse().unwrap(),
+            events: t["events"].as_array().unwrap().iter().map(event).collect(),
+            bytes,
+            ..tx(index as u32, "", vec![])
+        }
+    };
+    let block = BlockRecord {
+        chain_id: "cataclysm-1".into(),
+        height: 1,
+        time_unix_nanos: 0,
+        hash: [1; 32],
+        parent_hash: [0; 32],
+        txs: found["txs"].as_array().unwrap().iter().enumerate().map(record).collect(),
+        block_events: vec![],
+    };
+    (block, found)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transaction_comes_from_a_block_or_from_the_mempool() {
+    let (block, included) = ethereum_block(51999951);
+    let (_, waiting) = ethereum_block(51999953);
+    let txs: Vec<_> =
+        waiting["txs"].as_array().unwrap().iter().map(|tx| tx["bytes"].clone()).collect();
+    let mempool = serde_json::json!({ "result": { "n_txs": "5", "txs": txs } }).to_string();
+    let (url, _) = node(Duration::ZERO, move |_| mempool.clone());
+    let (_dir, port) = serve(std::slice::from_ref(&block), FAST, &[url], Some(1)).await;
+    let ask = |port, method: &str, hash: &str| {
+        let body = format!(r#"{{"id":1,"method":"{method}","params":["{hash}"]}}"#);
+        async move { post(port, &body).await.1 }
+    };
+
+    let known = included["go"]["transactions"].as_object().unwrap();
+    assert_eq!(known.len(), 3);
+    for (hash, want) in known {
+        let mut want = want.clone();
+        want["blockNumber"] = "0x1".into();
+        want["blockHash"] = format!("0x{}", "01".repeat(32)).into();
+        assert_eq!(ask(port, "eth_getTransactionByHash", hash).await["result"], want);
+        let logs = &included["go"]["receipts"][hash]["logs"];
+        assert_eq!(ask(port, "eth_getTransactionLogs", hash).await["result"], *logs);
+    }
+    // A waiting transaction has no block, and shows the price it offers.
+    for (hash, want) in waiting["go"]["transactions"].as_object().unwrap() {
+        let mut want = want.clone();
+        want["gasPrice"] = want["maxFeePerGas"].clone();
+        for field in ["blockHash", "blockNumber", "transactionIndex"] {
+            want[field] = Value::Null;
+        }
+        assert_eq!(ask(port, "eth_getTransactionByHash", hash).await["result"], want);
+    }
+    let unknown = format!("0x{}", "11".repeat(32));
+    let reply = ask(port, "eth_getTransactionByHash", &unknown).await;
+    assert_eq!(reply.get("result"), Some(&Value::Null));
+
+    // Without the node, null would be a guess. Included ones need no node.
+    let (_dir, port) =
+        serve(std::slice::from_ref(&block), FAST, &["http://127.0.0.1:1".into()], Some(1)).await;
+    let reply = ask(port, "eth_getTransactionByHash", &unknown).await;
+    assert_eq!(reply["error"]["code"], -32000);
+    assert!(reply["error"]["message"].as_str().unwrap().contains("mempool"), "{reply}");
+    let (hash, _) = known.iter().next().unwrap();
+    assert!(ask(port, "eth_getTransactionByHash", hash).await["result"].is_object());
+
+    // The hash may be in a block that is still missing.
+    let (_dir, port) = serve(&blocks()[1..], FAST, &["http://127.0.0.1:1".into()], Some(4)).await;
+    for method in ["eth_getTransactionByHash", "eth_getTransactionLogs"] {
+        let message = ask(port, method, &unknown).await["error"]["message"].clone();
+        assert_eq!(message, "heights 1..=1 are not indexed", "{method}");
+    }
 }

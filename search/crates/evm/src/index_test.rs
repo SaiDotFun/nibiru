@@ -106,6 +106,21 @@ fn answers_like_the_go_node() {
             let at = receipt["blockNumber"].as_str().unwrap();
             if blocks.iter().any(|b| format!("{:#x}", b.height) == at) {
                 assert_eq!(ask(&index, "eth_getTransactionReceipt", json!(tx)).unwrap(), *receipt);
+                let logs = ask(&index, "eth_getTransactionLogs", json!(tx));
+                if receipt["status"] == "0x1" {
+                    assert_eq!(logs.unwrap(), receipt["logs"]);
+                } else {
+                    let message = format!("eth tx did not succeed: txHash {tx}");
+                    assert_eq!(logs, Err(RpcError { code: -32000, message }));
+                }
+                if at == height {
+                    let hash = hex_to(tx);
+                    let (r, _) = index.receipt(&hash).unwrap().unwrap();
+                    let msgs = crate::tx::decode(&block.txs[r.tx_index as usize].bytes).unwrap();
+                    let msg = &msgs[r.msg_index as usize];
+                    let json = crate::rpc::transaction_json(msg, 6900, Some(&r));
+                    assert_eq!(json, go["transactions"][tx]);
+                }
                 receipts += 1;
             }
             if at == height {
@@ -135,13 +150,27 @@ fn derives_receipts_like_the_go_indexer() {
     let (_dir, index) = open(5);
     index.append(std::slice::from_ref(&block)).unwrap();
 
+    let txs: BTreeMap<Hash, _> = block
+        .txs
+        .iter()
+        .flat_map(|tx| crate::tx::decode(&tx.bytes).unwrap())
+        .map(|tx| (tx.hash, tx))
+        .collect();
     let mut found = 0;
     for want in go.as_array().unwrap() {
+        let mut want = want.clone();
+        let (included, pending) = (want["rpc"].take(), want["pending"].take());
+        want.as_object_mut().unwrap().retain(|k, _| k != "rpc" && k != "pending");
+        let want = &want;
         let receipt = index.receipt(&hex_to(&text(&want["hash"]))).unwrap();
         if want.get("index").is_none() {
             assert_eq!(receipt, None, "{want}");
             continue;
         }
+        let tx = &txs[&hex_to::<32>(&text(&want["hash"]))];
+        let at = receipt.as_ref().map(|(r, _)| r);
+        assert_eq!(crate::rpc::transaction_json(tx, 6900, at), included);
+        assert_eq!(crate::rpc::transaction_json(tx, 6900, None), pending);
         let r = receipt.unwrap().0;
         let before: i64 = block.txs[..r.tx_index as usize].iter().map(|t| t.gas_used).sum();
         let address = |a: Option<Address>| a.map(|a| format!("0x{}", hex::encode(a)));
@@ -224,6 +253,12 @@ fn unindexed_heights_are_an_error() {
     assert_eq!(index.receipt(&[1; 32]).unwrap(), None);
     assert_eq!(index.block_receipts(BlockId::Hash([1; 32]), &go_on).unwrap(), None);
     assert!(matches!(index.block_logs(&[1; 32], &any, &go_on), Err(Error::Query(_))));
+    let unknown = format!("0x{}", "01".repeat(32));
+    let message = format!("tx not found: ethereum transaction not found, hash: {unknown}");
+    assert_eq!(
+        ask(&index, "eth_getTransactionLogs", json!(unknown)),
+        Err(RpcError { code: -32000, message })
+    );
     // Polling for logs after the newest block finds none yet.
     assert_eq!(index.logs(&any, Some(last + 1), None, Limits::default(), &go_on).unwrap(), []);
 

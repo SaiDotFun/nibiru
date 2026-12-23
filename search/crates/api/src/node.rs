@@ -97,24 +97,43 @@ impl Node {
         timeout: Duration,
     ) -> Result<Option<Box<RawValue>>> {
         let fail = |e: String| Error::Source(format!("block {height}: {e}"));
-        let mut response = self
-            .agent
-            .get(format!("{url}/block?height={height}"))
-            .config()
-            .timeout_global(Some(timeout))
-            .build()
-            .call()
-            .map_err(|e| fail(e.to_string()))?;
-        let body = response.body_mut().with_config().limit(MAX_BODY).read_to_vec();
-        let body = body.map_err(|e| fail(e.to_string()))?;
-        let reply: Reply = serde_json::from_slice(&body)
-            .map_err(|e| fail(format!("HTTP {}: {e}", response.status())))?;
+        let reply = self.request(&format!("{url}/block?height={height}"), timeout).map_err(fail)?;
         match (reply.result, reply.error) {
             (_, Some(e)) if e.data.contains("lowest height is") => Ok(None),
             (_, Some(e)) => Err(fail(format!("{} {}", e.message, e.data))),
             (Some(result), None) => Ok(has_block(&result).then_some(result)),
             (None, None) => Err(fail("no result".into())),
         }
+    }
+
+    fn request(&self, url: &str, timeout: Duration) -> std::result::Result<Reply, String> {
+        let request = self.agent.get(url).config().timeout_global(Some(timeout)).build();
+        let mut response = request.call().map_err(|e| e.to_string())?;
+        let body = response.body_mut().with_config().limit(MAX_BODY).read_to_vec();
+        let body = body.map_err(|e| e.to_string())?;
+        serde_json::from_slice(&body).map_err(|e| format!("HTTP {}: {e}", response.status()))
+    }
+
+    /// The first transactions in the mempool of the followed node, as many as it
+    /// lists by default. Go looks for pending Ethereum transactions among these.
+    pub fn pending(&self, deadline: Instant) -> Result<Vec<Vec<u8>>> {
+        #[derive(Deserialize)]
+        struct Mempool {
+            txs: Option<Vec<String>>,
+        }
+        let read = || {
+            let left = deadline.saturating_duration_since(Instant::now()).min(self.timeout);
+            let url = self.urls.first().ok_or("no node")?;
+            let reply = self.request(&format!("{url}/unconfirmed_txs"), left)?;
+            if let Some(e) = reply.error {
+                return Err(format!("{} {}", e.message, e.data));
+            }
+            let raw = reply.result.ok_or("no result")?;
+            let mempool: Mempool = serde_json::from_str(raw.get()).map_err(|e| e.to_string())?;
+            let decode = |tx| BASE64_STANDARD.decode(tx).map_err(|e| e.to_string());
+            mempool.txs.unwrap_or_default().iter().map(decode).collect()
+        };
+        read().map_err(|e: String| Error::Source(format!("mempool: {e}")))
     }
 
     /// The transactions of a block, for an inclusion proof.

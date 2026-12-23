@@ -28,8 +28,10 @@ JSON. Two more methods report on the service:
   so a client can compare them with its node. They are absent while nothing is
   indexed.
 
-`eth_getLogs`, `eth_getTransactionReceipt` and `eth_getBlockReceipts` are
-answered as JSON-RPC at `/`, like the node's Ethereum server on its own port.
+`eth_getLogs`, `eth_getTransactionReceipt`, `eth_getBlockReceipts`,
+`eth_getTransactionByHash` and `eth_getTransactionLogs` are answered as JSON-RPC
+at `/`, like the node's Ethereum server on its own port. For a hash that is in no
+block, `eth_getTransactionByHash` asks the node for the start of its mempool.
 Their index is a second directory, `--db` with `.evm` added unless `--evm-db`
 names another. The service fills it from the first index, so it can be deleted.
 Delete it whenever you delete `--db`: the service does not start with an Ethereum
@@ -46,12 +48,13 @@ node, and only for the returned page.
   `tx_search` and `block_search` to this service. The transaction routes of REST
   (`/cosmos/tx/v1beta1/txs`) and gRPC then stop, and this service has no
   replacement for them.
-- Set `json-rpc.enable-indexer = true` in `app.toml` before that. It is off by
-  default, and the node then finds Ethereum transactions through `tx_index`. With
-  both off, `eth_getTransactionByHash`, `eth_getTransactionLogs` and
-  `debug_traceTransaction` fail, and this service has no replacement. The node also
-  answers `eth_getTransactionReceipt` with `null`, which wallets read as pending,
-  so send that call to this service.
+- Set `json-rpc.enable-indexer = true` in `app.toml` before that, unless clients
+  send `eth_getTransactionReceipt`, `eth_getTransactionByHash` and
+  `eth_getTransactionLogs` to this service too. The setting is off by default, and
+  the node then finds Ethereum transactions through `tx_index`. With both off,
+  `debug_traceTransaction` fails, and this service has no replacement. The node
+  also answers `eth_getTransactionReceipt` with `null`, which wallets read as
+  pending.
 - Keep `storage.discard_abci_responses = false`. This service reads
   `/block_results`, which stops without the stored responses.
 
