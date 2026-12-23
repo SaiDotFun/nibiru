@@ -282,8 +282,19 @@ func (s *Store) RollbackToVersion(target int64) error {
 		return fmt.Errorf("roll back to height %d: %w", target, err)
 	}
 	defer release()
-	// Fail before the first write if the target is not covered.
-	if _, err := s.readers.pin(s.db, target); err != nil {
+	reader, err := s.readers.pin(s.db, target) // checks that target is covered
+	if err != nil {
+		return fmt.Errorf("roll back to height %d: %w", target, err)
+	}
+	s.readers.release(reader.handle)
+	// Compute the target's hashes before the first write, so that a rollback
+	// that cannot finish changes nothing. Heights below an import fail here:
+	// their commit info has IAVL hashes.
+	info, err := s.GetCommitInfo(target)
+	if err != nil {
+		return err
+	}
+	if _, err := s.summariesAt(info, tip); err != nil {
 		return fmt.Errorf("roll back to height %d: %w", target, err)
 	}
 

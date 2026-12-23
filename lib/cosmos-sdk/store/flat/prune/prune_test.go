@@ -97,6 +97,8 @@ func (c *chain) commit(t testing.TB) int64 {
 		}
 	}
 	require.NoError(t, batch.Set(flat.SummaryKey("bank"), fmt.Appendf(nil, "summary %d", height), nil))
+	require.NoError(t, batch.Set(commitInfoKey(height), []byte("info"), nil))
+	require.NoError(t, batch.Set(flat.MetaKey("commit/latest"), []byte("latest"), nil))
 	require.NoError(t, batch.Commit(pebble.Sync))
 	c.states = append(c.states, next)
 	return height
@@ -340,6 +342,7 @@ func TestResumeAfterCrash(t *testing.T) {
 			cutoff, err := Cutoff(db)
 			require.NoError(t, err)
 			require.Equal(t, int64(26), cutoff, "the cutoff must precede deletions")
+			requireCommitInfo(t, db, cutoff, c.tip())
 			c.requireReadable(t, db, cutoff, c.tip())
 			left := len(dump(t, db, flat.NSChanged))
 
@@ -354,6 +357,45 @@ func TestResumeAfterCrash(t *testing.T) {
 		}
 	}
 	require.True(t, resumed, "no case resumed a half-finished pass")
+}
+
+// requireCommitInfo checks that exactly the heights from oldest to tip have
+// commit info.
+func requireCommitInfo(t testing.TB, r pebble.Reader, oldest, tip int64) {
+	t.Helper()
+	want := map[string]string{}
+	for height := oldest; height <= tip; height++ {
+		want[string(commitInfoKey(height))] = "info"
+	}
+	got := dump(t, r, flat.NSMeta)
+	delete(got, string(cutoffKey))
+	delete(got, string(flat.MetaKey("commit/latest")))
+	require.Equal(t, want, got)
+}
+
+// A kill before the cutoff reaches disk must lose the commit info deletions
+// with it.
+func TestCrashBeforeCutoffIsDurable(t *testing.T) {
+	fs := vfs.NewStrictMem()
+	db := openDB(t, fs)
+	c := newChain(db, 2)
+	for range 30 {
+		c.commit(t)
+	}
+	fs.SetIgnoreSyncs(true)
+	_, err := newPruner(t, db, custom(4, 10), 0).Prune(context.Background(), c.tip())
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+	fs.ResetToSyncedState()
+	fs.SetIgnoreSyncs(false)
+
+	db = openDB(t, fs)
+	defer db.Close()
+	cutoff, err := Cutoff(db)
+	require.NoError(t, err)
+	require.Zero(t, cutoff)
+	requireCommitInfo(t, db, 1, c.tip())
+	c.requireReadable(t, db, 0, c.tip())
 }
 
 // Blocks are committed while background passes run and while readers hold
@@ -393,6 +435,49 @@ func TestBackgroundPassWithOpenReaders(t *testing.T) {
 	}
 	p.Close()
 	require.NoError(t, db.Close())
+}
+
+// Backfill may write a height that the cutoff has just passed, in the middle of
+// a deletion batch. The next pass must find those records.
+func TestRecordsWrittenDuringPassAreFoundLater(t *testing.T) {
+	db := openDB(t, vfs.NewMem())
+	defer db.Close()
+	put := func(height int64, key string) {
+		batch := db.NewBatch()
+		defer batch.Close()
+		require.NoError(t, batch.Set(flat.HistoryKey("evm", []byte(key), height), []byte{0}, nil))
+		require.NoError(t, batch.Set(flat.ChangedKey(height, "evm", []byte(key)), nil, nil))
+		require.NoError(t, batch.Commit(pebble.Sync))
+	}
+	put(1, "a")
+	put(9, "a")
+	p := newPruner(t, db, custom(0, 10), 0)
+	p.beforeBatchCommit = func() { put(5, "late") }
+	_, err := p.Prune(context.Background(), 10)
+	require.NoError(t, err)
+	requireOnlyAbove(t, db, 0)
+	p.beforeBatchCommit = nil
+	_, err = p.Prune(context.Background(), 10)
+	require.NoError(t, err)
+	require.Empty(t, dump(t, db, flat.NSHistory))
+	require.Empty(t, dump(t, db, flat.NSChanged))
+}
+
+func TestCommitInfoIsDeletedWithItsHeight(t *testing.T) {
+	db := openDB(t, vfs.NewMem())
+	defer db.Close()
+	c := newChain(db, 5)
+	p := newPruner(t, db, custom(3, 10), 0)
+	for range 300 { // heights beyond one byte
+		c.commit(t)
+	}
+	_, err := p.Prune(context.Background(), c.tip())
+	require.NoError(t, err)
+	requireCommitInfo(t, db, 297, 300)
+	latest, closer, err := db.Get(flat.MetaKey("commit/latest"))
+	require.NoError(t, err)
+	require.Equal(t, "latest", string(latest))
+	require.NoError(t, closer.Close())
 }
 
 func TestCorruptRecordsStopPruning(t *testing.T) {
