@@ -1058,12 +1058,16 @@ fn a_transaction_indexed_during_its_lookup_is_found() {
     blocks[3].txs.push(tx(index, hash, 0, vec![]));
     let text: String = hash.iter().map(|b| format!("{b:02X}")).collect();
     let search = |by_filter: bool| {
-        let store = Committing(MemStore::default(), Some(blocks[3].clone()).into());
+        let store =
+            Committing(MemStore::default(), Some(blocks[3].clone()).into());
         store.append(&blocks[..3]).unwrap();
         let engine = engine(&store, 4);
         let page = PageRequest::default();
         let found = if by_filter {
-            let filter = TxFilter { hash: text.clone(), ..Default::default() };
+            let filter = TxFilter {
+                hash: text.clone(),
+                ..Default::default()
+            };
             engine.tx_filter(&filter, page)
         } else {
             engine.tx_search(&format!("tx.hash='{text}'"), page)
