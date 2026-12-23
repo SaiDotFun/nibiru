@@ -1545,6 +1545,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nibiru-bft-consensus"
+version = "0.1.0"
+dependencies = [
+ "ed25519-consensus",
+ "nibiru-bft-types",
+ "thiserror",
+]
+
+[[package]]
 name = "nibiru-bft-crypto"
 version = "0.1.0"
 dependencies = [
