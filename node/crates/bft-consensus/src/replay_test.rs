@@ -138,3 +138,18 @@ fn completes_a_proposal_that_names_an_earlier_round() {
     again.votes(Prevote, 1, &a.id, &[2, 3]);
     assert_eq!(again.own(Precommit, 1), Some(a.id));
 }
+
+/// After a restart this node proposes its locked block again and names the round
+/// of its lock. It counts the +2/3 prevotes of that round, so it votes at once.
+#[test]
+fn proposes_its_locked_block_after_a_restart() {
+    let (net, a, b) = locked_twice();
+    let mut again = net.restarted(net.log.clone());
+    // Validator 0, this node, proposes in round 4.
+    again.votes(Prevote, 4, &a.id, &[1]);
+    again.votes(Prevote, 4, &BlockId::default(), &[2, 3]);
+    let proposal = again.rs().proposal.as_ref().expect("our proposal");
+    assert_eq!((proposal.round, proposal.pol_round), (4, 2));
+    assert_eq!(proposal.block_id, b.id);
+    assert_eq!(again.own(Prevote, 4), Some(b.id));
+}
