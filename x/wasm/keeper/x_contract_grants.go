@@ -154,6 +154,9 @@ type xSigner struct{ contract, caller sdk.AccAddress }
 // WithXSigner records sender as the verified caller of contract for this call.
 // MsgExecuteContract sets it: the sender there signed the message, was
 // authorized through authz, or is a contract whose call XHost marks nested.
+// An authz grant to execute a role contract therefore also lets the grantee
+// use that contract's send_from_caller from the granter, beyond the grant's
+// funds limit.
 func WithXSigner(ctx sdk.Context, contract, sender sdk.AccAddress) sdk.Context {
 	return ctx.WithValue(xSignerKey{}, xSigner{contract, sender})
 }
