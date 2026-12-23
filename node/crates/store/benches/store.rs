@@ -44,7 +44,8 @@ impl Rng {
 /// Bytes that do not compress.
 fn noise(seed: u64, len: usize) -> Vec<u8> {
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
-    let words = (0..len.div_ceil(8)).flat_map(|_| rng.below(u64::MAX).to_be_bytes());
+    let words =
+        (0..len.div_ceil(8)).flat_map(|_| rng.below(u64::MAX).to_be_bytes());
     words.take(len).collect()
 }
 
@@ -65,7 +66,11 @@ impl Shape {
     /// Record `i` of a store. Keys ascend with `i` and are spread evenly.
     fn key(&self, store: usize, i: u64) -> Vec<u8> {
         let step = u64::MAX / self.count(store);
-        [&(i * step).to_be_bytes()[..], &noise(i, STORES[store].2 - 8)].concat()
+        [
+            &(i * step).to_be_bytes()[..],
+            &noise(i, STORES[store].2 - 8),
+        ]
+        .concat()
     }
 
     /// A state key chosen evenly from all records, and its value length.
@@ -76,7 +81,10 @@ impl Shape {
             i -= self.count(store);
             store += 1;
         }
-        (store_key(STORES[store].0, &self.key(store, i)), STORES[store].3)
+        (
+            store_key(STORES[store].0, &self.key(store, i)),
+            STORES[store].3,
+        )
     }
 
     fn batch(&self, rng: &mut Rng, changes: usize) -> Batch {
@@ -90,24 +98,41 @@ impl Shape {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).filter(|a| a != "--bench").collect();
+    let args: Vec<String> = std::env::args()
+        .skip(1)
+        .filter(|a| a != "--bench")
+        .collect();
     if let [phase, path, percent, blocks] = &args[..] {
-        let shape = Shape { percent: percent.parse().unwrap() };
+        let shape = Shape {
+            percent: percent.parse().unwrap(),
+        };
         let path = Path::new(path);
         match &phase[..] {
             "load" => load(path, &shape),
-            "run" => run(path, &shape, blocks.parse().unwrap()),
+            "commit55" => commits(path, &shape, blocks.parse().unwrap(), 55),
+            "commit1000" => {
+                commits(path, &shape, blocks.parse().unwrap(), 1_000)
+            }
+            "read" => read(path, &shape),
+            "export" => export_snapshot(path),
+            "prune" => prune(path),
             "crash" => crash(path, &shape),
             "open" => drop(open(path)),
             "verify" => verify(path),
             _ => panic!("unknown phase {phase}"),
         }
-        println!("{:<38} {} MiB", format!("peak memory, {phase}"), peak_memory());
+        println!(
+            "{:<38} {} MiB",
+            format!("peak memory, {phase}"),
+            peak_memory()
+        );
         return;
     }
     let percent = args.first().map_or("2", |a| a);
     let blocks = args.get(1).map_or("60", |a| a);
-    let shape = Shape { percent: percent.parse().unwrap() };
+    let shape = Shape {
+        percent: percent.parse().unwrap(),
+    };
     println!("{} records, {percent}% of mainnet state", shape.total());
 
     let dir = tempfile::tempdir().unwrap();
@@ -119,9 +144,17 @@ fn main() {
             .unwrap();
         assert_eq!(status.success(), name != "crash", "{name}");
     };
-    phase("load");
-    phase("run");
-    phase("crash");
+    for name in [
+        "load",
+        "commit55",
+        "commit1000",
+        "read",
+        "export",
+        "prune",
+        "crash",
+    ] {
+        phase(name);
+    }
     phase("open");
     phase("crash");
     drop_page_cache(&path);
@@ -152,10 +185,12 @@ fn load(path: &Path, shape: &Shape) {
             let mut out = ItemWriter::new(output);
             for (s, (name, ..)) in STORES.iter().enumerate() {
                 let name = name.to_string();
-                out.write(Item::Store(pb::SnapshotStoreItem { name })).unwrap();
+                out.write(Item::Store(pb::SnapshotStoreItem { name }))
+                    .unwrap();
                 for (key, value) in records(s) {
                     let (key, value) = (key.into(), value.into());
-                    out.write(Item::Kv(pb::SnapshotKvItem { key, value })).unwrap();
+                    out.write(Item::Kv(pb::SnapshotKvItem { key, value }))
+                        .unwrap();
                 }
             }
             drop(out.finish().unwrap());
@@ -165,26 +200,33 @@ fn load(path: &Path, shape: &Shape) {
     });
     line("restore, limited by compression", took);
     drop(store);
-    println!("{:<38} {} MiB", "file", fs::metadata(path).unwrap().len() >> 20);
+    println!(
+        "{:<38} {} MiB",
+        "file",
+        fs::metadata(path).unwrap().len() >> 20
+    );
 }
 
-fn run(path: &Path, shape: &Shape, blocks: u64) {
+/// Mainnet changes about 55 keys in a block. 1,000 is a stress case.
+fn commits(path: &Path, shape: &Shape, blocks: u64, changes: usize) {
+    let store = open(path);
+    let rng = &mut Rng(42 + store.height());
+    let before = written();
+    let times = (0..blocks).map(|_| {
+        let batch = shape.batch(rng, changes);
+        time(|| store.commit(store.height() + 1, batch).unwrap()).0
+    });
+    report(&format!("commit {changes} changes"), times.collect());
+    println!(
+        "{:<38} {} B",
+        "  written per block",
+        (written() - before) / blocks
+    );
+}
+
+fn read(path: &Path, shape: &Shape) {
     let store = open(path);
     let rng = &mut Rng(42);
-    // Mainnet changes about 55 keys in a block.
-    for changes in [55, 1_000] {
-        let before = written();
-        let times: Vec<Duration> = (0..blocks)
-            .map(|_| {
-                let batch = shape.batch(rng, changes);
-                time(|| store.commit(store.height() + 1, batch).unwrap()).0
-            })
-            .collect();
-        report(&format!("commit {changes} changes"), times);
-        let bytes = (written() - before) / (blocks * changes as u64);
-        println!("{:<38} {bytes} B", "  written per change");
-    }
-
     let latest = store.latest().unwrap();
     let old = store.at(HEIGHT).unwrap();
     for (name, view) in [("latest", &latest), ("oldest height", &old)] {
@@ -196,20 +238,35 @@ fn run(path: &Path, shape: &Shape, blocks: u64) {
         for (way, reverse) in [("forward", false), ("reverse", true)] {
             let scans = (0..500).map(|_| {
                 let at = shape.pick(rng).0;
-                let (from, to) =
-                    if reverse { (None, Some(&at[..])) } else { (Some(&at[..]), None) };
-                time(|| view.range(from, to, reverse).unwrap().take(100).count()).0
+                let (from, to) = if reverse {
+                    (None, Some(&at[..]))
+                } else {
+                    (Some(&at[..]), None)
+                };
+                time(|| view.range(from, to, reverse).unwrap().take(100).count())
+                    .0
             });
             report(&format!("scan 100 {way}, {name}"), scans.collect());
         }
     }
-    drop(old);
-    let mut out = ItemWriter::new(std::io::sink());
-    line("export a snapshot", time(|| export(&latest, &mut out).unwrap()).0);
-    drop(latest);
+}
 
+fn export_snapshot(path: &Path) {
+    let view = open(path).latest().unwrap();
+    let mut out = ItemWriter::new(std::io::sink());
+    line(
+        "export a snapshot",
+        time(|| export(&view, &mut out).unwrap()).0,
+    );
+}
+
+fn prune(path: &Path) {
+    let store = open(path);
     let tip = store.height();
-    line("prune all history", time(|| while !store.prune(tip, 10_000).unwrap() {}).0);
+    line(
+        "prune all history",
+        time(|| while !store.prune(tip, 10_000).unwrap() {}).0,
+    );
 }
 
 /// Commits one block and dies without closing the database.
@@ -226,7 +283,8 @@ fn verify(path: &Path) {
 }
 
 fn open(path: &Path) -> FlatStore {
-    let (took, store) = time(|| FlatStore::open(path, &STORES.map(|s| s.0)).unwrap());
+    let (took, store) =
+        time(|| FlatStore::open(path, &STORES.map(|s| s.0)).unwrap());
     line("open", took);
     store
 }
