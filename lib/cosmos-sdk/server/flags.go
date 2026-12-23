@@ -23,7 +23,4 @@ const (
 	// state sync-related flags
 	FlagStateSyncSnapshotInterval   = "state-sync.snapshot-interval"
 	FlagStateSyncSnapshotKeepRecent = "state-sync.snapshot-keep-recent"
-
-	// mempool flags
-	FlagMempoolMaxTxs = "mempool.max-txs"
 )
