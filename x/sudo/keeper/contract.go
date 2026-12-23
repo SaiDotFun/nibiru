@@ -107,7 +107,7 @@ func (k Keeper) forward(ctx sdk.Context, addr sdk.AccAddress, sender string, act
 		ctx.WithEventManager(sdk.NewEventManager()), addr, ContractSender(), msg, nil,
 	)
 	if err != nil {
-		return sudo.ErrUnauthorized.Wrapf("x-sudo: %s", err)
+		return fmt.Errorf("x-sudo: %w", err)
 	}
 	return nil
 }
