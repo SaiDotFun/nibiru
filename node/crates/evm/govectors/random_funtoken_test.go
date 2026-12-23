@@ -1,0 +1,135 @@
+package govectors
+
+import (
+	"fmt"
+	"math/big"
+	"math/rand"
+	"slices"
+	"testing"
+
+	sdkmath "cosmossdk.io/math"
+	gethcommon "github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/stretchr/testify/require"
+
+	"github.com/NibiruChain/nibiru/v2/evm"
+	"github.com/NibiruChain/nibiru/v2/evm/embeds"
+	"github.com/NibiruChain/nibiru/v2/evm/precompile"
+	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
+)
+
+func TestRandomFunToken(t *testing.T) { random(t, "random_funtoken", 80, randomFunToken) }
+
+// randomFunToken lets generated contracts call the FunToken precompile. Every
+// account that can act there holds coins and tokens of each kind.
+func randomFunToken(r *runner, rng *rand.Rand, count int) {
+	t, bank := r.t, r.deps.App.BankKeeper
+	require.NoError(t, bank.SetParams(r.ctx, banktypes.DefaultParams()))
+	fun, erc20, self := embeds.SmartContract_FunToken, embeds.SmartContract_TestERC20, precompile.PrecompileAddr_FunToken
+	pack := func(c embeds.CompiledEvmContract, method string, args ...any) []byte {
+		bz, err := c.ABI.Pack(method, args...)
+		require.NoError(t, err)
+		return bz
+	}
+	g := randomPool(r, rng)
+	module := evm.EVM_MODULE_ADDRESS
+	coinToken := crypto.CreateAddress(module, r.deps.EvmKeeper.GetAccNonce(r.ctx, module))
+	aliceNonce := r.deps.EvmKeeper.GetAccNonce(r.ctx, alice)
+	token, feeToken := crypto.CreateAddress(alice, aliceNonce), crypto.CreateAddress(alice, aliceNonce+1)
+	require.NoError(t, r.deps.EvmKeeper.FunTokens.SafeInsert(r.ctx, coinToken, "ucoin", true))
+	require.NoError(t, r.deps.EvmKeeper.FunTokens.SafeInsert(r.ctx, token, "utoken", false))
+	require.NoError(t, r.deps.EvmKeeper.FunTokens.SafeInsert(r.ctx, feeToken, "ufee", false))
+
+	holders := []gethcommon.Address{alice, bob, ghost}
+	for i := range int64(poolSize) {
+		holders = append(holders, addr(0xc000+i))
+	}
+	text := func() string {
+		a := g.addr()
+		switch g.Intn(12) {
+		case 0:
+			return "nobody"
+		case 1, 2, 3, 4:
+			return a.Hex()
+		default:
+			return sdk.AccAddress(a.Bytes()).String()
+		}
+	}
+	amount := func() *big.Int {
+		if g.Intn(15) == 0 {
+			return new(big.Int)
+		}
+		return big.NewInt(1 + g.Int63n(40))
+	}
+	tokens := []gethcommon.Address{coinToken, coinToken, token, token, feeToken, nobody}
+	g.input = func() (input []byte) {
+		erc20 := tokens[g.Intn(len(tokens))]
+		denom := []string{"ucoin", "ucoin", "utoken", "unone"}[g.Intn(4)]
+		switch g.Intn(10) {
+		case 0:
+			input = pack(fun, "balance", g.addr(), erc20)
+		case 1:
+			input = pack(fun, "bankBalance", g.addr(), denom)
+		case 2:
+			input = pack(fun, "whoAmI", text())
+		case 3:
+			input = pack(fun, "getErc20Address", denom)
+		case 4, 5, 6:
+			input = pack(fun, "sendToBank", erc20, amount(), text())
+		case 7, 8:
+			input = pack(fun, "sendToEvm", denom, amount(), text())
+		default:
+			input = pack(fun, "bankMsgSend", text(), []string{"ucoin", "utoken", "unibi"}[g.Intn(3)], amount())
+		}
+		if g.Intn(25) == 0 {
+			input = input[:g.Intn(len(input))]
+		}
+		return input
+	}
+
+	// Set everything up with real calls that are not recorded.
+	setup := func(from gethcommon.Address, to *gethcommon.Address, data []byte) {
+		rec := r.run(tx{name: "setup", from: from, to: to, data: data, gas: plenty})
+		require.Empty(t, rec.VMError)
+	}
+	deployed := func(c embeds.CompiledEvmContract, args ...any) []byte {
+		return append(slices.Clone(c.Bytecode), pack(c, "", args...)...)
+	}
+	setup(module, nil, deployed(embeds.SmartContract_ERC20MinterWithMetadataUpdates, "Coin", "COIN", uint8(6)))
+	setup(alice, nil, deployed(erc20))
+	setup(alice, nil, deployed(embeds.SmartContract_TestERC20TransferWithFee, "Fee", "FEE"))
+	coins := sdk.NewCoins(sdk.NewCoin("ucoin", sdkmath.NewInt(1_000_000)))
+	million := big.NewInt(1_000_000)
+	for i, a := range holders {
+		r.fund(a, nibi(1))
+		require.NoError(t, bank.MintCoins(r.ctx, evm.ModuleName, coins.Add(coins...)))
+		require.NoError(t, bank.SendCoinsFromModuleToAccount(r.ctx, evm.ModuleName, alice.Bytes(), coins))
+		require.NoError(t, bank.SendCoinsFromModuleToAccount(r.ctx, evm.ModuleName, a.Bytes(), coins))
+		setup(alice, &self, pack(fun, "sendToEvm", "ucoin", million, a.Hex()))
+		setup(alice, &self, pack(fun, "sendToBank", token, million, a.Hex()))
+		if a != alice {
+			setup(alice, &token, pack(erc20, "transfer", a, million))
+			if i < 12 {
+				setup(alice, &feeToken, pack(erc20, "transfer", a, big.NewInt(60)))
+			}
+		}
+	}
+	// The pool's first programs were made without precompile calls.
+	for i := range int64(poolSize) {
+		a := addr(0xc000 + i)
+		r.account(a, 1, g.program(4+rng.Intn(16), 0))
+	}
+	r.out.Txs = nil
+	r.begin()
+	for i := range count {
+		in := g.message()
+		in.name = fmt.Sprintf("random %d", i)
+		in.from = holders[rng.Intn(3)]
+		in.gas = 1_000_000 + uint64(rng.Intn(4_000_000))
+		if rng.Intn(3) == 0 {
+			in.to, in.data, in.value = &self, g.input(), nil
+		}
+		r.run(in)
+	}
+}

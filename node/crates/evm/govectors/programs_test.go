@@ -12,6 +12,8 @@ import (
 	gethcore "github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/stretchr/testify/require"
+
+	"github.com/NibiruChain/nibiru/v2/evm/precompile"
 )
 
 func addr(n int64) gethcommon.Address { return gethcommon.BigToAddress(big.NewInt(n)) }
@@ -76,13 +78,19 @@ func deploy(runtime []byte) []byte {
 	return append(head(len(head(0))), runtime...)
 }
 
-// create puts init code in memory word by word and creates it.
-func create(op vm.OpCode, init []byte, value, salt int) (code []byte) {
-	for i := 0; i < len(init); i += 32 {
+// memory writes data to memory at 0, word by word.
+func memory(data []byte) (code []byte) {
+	for i := 0; i < len(data); i += 32 {
 		word := make([]byte, 32)
-		copy(word, init[i:])
+		copy(word, data[i:])
 		code = append(code, asm(push(word), push([]byte{byte(i >> 8), byte(i)}), vm.MSTORE)...)
 	}
+	return code
+}
+
+// create puts init code in memory and creates it.
+func create(op vm.OpCode, init []byte, value, salt int) []byte {
+	code := memory(init)
 	if op == vm.CREATE2 {
 		code = append(code, asm(salt)...)
 	}
@@ -292,6 +300,20 @@ func opcodes(r *runner) {
 // randomPrograms fills a pool of contracts with generated code that calls,
 // creates and destroys within the pool, then sends messages at them.
 func randomPrograms(r *runner, rng *rand.Rand, count int) {
+	g := randomPool(r, rng)
+	r.begin()
+	for i := range count {
+		in := g.message()
+		in.name = fmt.Sprintf("random %d", i)
+		in.from = []gethcommon.Address{alice, bob, ghost}[rng.Intn(3)]
+		r.run(in)
+	}
+}
+
+const poolSize = 24
+
+// randomPool funds the senders and deploys the contracts.
+func randomPool(r *runner, rng *rand.Rand) *generator {
 	r.fund(alice, nibi(1_000_000))
 	r.account(alice, 0, nil)
 	r.fund(bob, nibi(1))
@@ -302,12 +324,11 @@ func randomPrograms(r *runner, rng *rand.Rand, count int) {
 		pool = append(pool, addr(i))
 	}
 	pool = append(pool, addr(0x100))
-	const contracts = 24
-	for i := int64(0); i < contracts; i++ {
+	for i := int64(0); i < poolSize; i++ {
 		pool = append(pool, addr(0xc000+i))
 	}
-	g := &generator{rng, pool}
-	for i := int64(0); i < contracts; i++ {
+	g := &generator{Rand: rng, pool: pool}
+	for i := int64(0); i < poolSize; i++ {
 		a := addr(0xc000 + i)
 		r.fund(a, big.NewInt(rng.Int63n(3_000_000_000_000)))
 		r.account(a, 1, g.program(4+rng.Intn(24), 0))
@@ -318,34 +339,38 @@ func randomPrograms(r *runner, rng *rand.Rand, count int) {
 			}
 		}
 	}
-	r.begin()
-	for i := 0; i < count; i++ {
-		in := tx{
-			name: fmt.Sprintf("random %d", i), from: []gethcommon.Address{alice, bob, ghost}[rng.Intn(3)],
-			gas: 100_000 + uint64(rng.Intn(1_500_000)), value: big.NewInt(int64(rng.Intn(3)) * rng.Int63n(2_000_000_000_000)),
-		}
-		if rng.Intn(5) == 0 {
-			in.data = g.program(4+rng.Intn(20), 0)
-		} else {
-			// Mostly contracts, sometimes anything in the pool.
-			to := addr(0xc000 + rng.Int63n(contracts))
-			if rng.Intn(6) == 0 {
-				to = g.addr()
-			}
-			in.to = &to
-			in.data = make([]byte, rng.Intn(70))
-			rng.Read(in.data)
-		}
-		if rng.Intn(4) == 0 {
-			in.accessList = gethcore.AccessList{{Address: g.addr(), StorageKeys: []gethcommon.Hash{{}}}}
-		}
-		r.run(in)
+	return g
+}
+
+// message calls a contract of the pool, or sometimes anything in it, or
+// deploys a program. The caller sets the name and sender.
+func (g *generator) message() tx {
+	in := tx{
+		gas: 100_000 + uint64(g.Intn(1_500_000)), value: big.NewInt(int64(g.Intn(3)) * g.Int63n(2_000_000_000_000)),
 	}
+	if g.Intn(5) == 0 {
+		in.data = g.program(4+g.Intn(20), 0)
+	} else {
+		to := addr(0xc000 + g.Int63n(poolSize))
+		if g.Intn(6) == 0 {
+			to = g.addr()
+		}
+		in.to = &to
+		in.data = make([]byte, g.Intn(70))
+		g.Read(in.data)
+	}
+	if g.Intn(4) == 0 {
+		in.accessList = gethcore.AccessList{{Address: g.addr(), StorageKeys: []gethcommon.Hash{{}}}}
+	}
+	return in
 }
 
 type generator struct {
 	*rand.Rand
 	pool []gethcommon.Address
+	// input makes precompile input. Programs then call the FunToken precompile,
+	// and call each other only with opcodes that may change state.
+	input func() []byte
 }
 
 func (g *generator) addr() gethcommon.Address { return g.pool[g.Intn(len(g.pool))] }
@@ -401,6 +426,9 @@ func (g *generator) step(depth int) []byte {
 	if g.Intn(3) == 0 {
 		keep = asm(g.Intn(96), vm.MSTORE)
 	}
+	if g.input != nil && depth == 0 && g.Intn(3) == 0 {
+		return asm(g.callPrecompile(), keep)
+	}
 	switch g.Intn(13) {
 	case 0:
 		return asm(g.word(), g.word(), binary[g.Intn(len(binary))], keep)
@@ -440,9 +468,25 @@ func (g *generator) step(depth int) []byte {
 	case 10:
 		return asm(vm.RETURNDATASIZE, 0, 0, vm.RETURNDATACOPY)
 	default:
-		op := []vm.OpCode{vm.CALL, vm.CALL, vm.CALLCODE, vm.DELEGATECALL, vm.STATICCALL}[g.Intn(5)]
+		ops := []vm.OpCode{vm.CALL, vm.CALL, vm.CALLCODE, vm.DELEGATECALL, vm.STATICCALL}
+		if g.input != nil {
+			ops = ops[:4]
+		}
+		op := ops[g.Intn(len(ops))]
 		value := g.Intn(3) * g.Intn(1_000)
 		gas := []int{0, 100, 3_000, 40_000, 200_000, 0xffffff}[g.Intn(6)]
 		return asm(call(op, g.addr(), value, gas), keep)
 	}
+}
+
+// callPrecompile leaves the success flag on the stack.
+func (g *generator) callPrecompile() []byte {
+	input := g.input()
+	size := push([]byte{byte(len(input) >> 8), byte(len(input))})
+	op := []vm.OpCode{vm.CALL, vm.CALL, vm.CALLCODE, vm.DELEGATECALL, vm.STATICCALL}[g.Intn(5)]
+	code := asm(memory(input), 64, 32, size, 0)
+	if op == vm.CALL || op == vm.CALLCODE {
+		code = append(code, asm(0)...)
+	}
+	return asm(code, precompile.PrecompileAddr_FunToken, vm.GAS, op)
 }

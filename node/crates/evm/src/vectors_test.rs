@@ -48,6 +48,9 @@ pub(crate) struct Tx {
     logs: Vec<Log>,
     pub events: Vec<Event>,
     pub diff: Records,
+    /// What changed since the transaction before this one.
+    #[serde(default)]
+    pub before: Records,
 }
 
 #[derive(Deserialize)]
@@ -149,6 +152,7 @@ fn replay(text: &str) -> Vec<String> {
     let block = config(&file.block, &precompiles, file.limit_abi);
     let mut failures = vec![];
     for tx in &file.txs {
+        apply(batch(&tx.before), &mut state).unwrap();
         let msg = tx.message();
         let out = transact(&state, &block, &msg).unwrap();
         let mut wrong = vec![];
@@ -234,18 +238,30 @@ fn funtoken_calls_match_go() {
 }
 
 #[test]
+fn random_funtoken_calls_match_go() {
+    assert_replays(&vectors("random_funtoken.json"));
+}
+
+#[test]
 fn limits_match_go() {
     assert_replays(&vectors("limits.json"));
 }
 
-/// Replays large files written with `VECTOR_OUT`, side by side.
+/// Replays large files written with `VECTOR_DIR`, side by side.
 #[test]
 #[ignore = "needs VECTOR_FILES, separated by colons"]
 fn vector_files_match_go() {
     let files = std::env::var("VECTOR_FILES").unwrap();
     std::thread::scope(|s| {
         for path in files.split(':') {
-            s.spawn(move || assert_replays(&std::fs::read_to_string(path).unwrap()));
+            s.spawn(move || {
+                let text = std::fs::read_to_string(path).unwrap();
+                if path.contains("ethereum_tx") {
+                    crate::ethereum_tx_test::assert_replays(&text);
+                } else {
+                    assert_replays(&text);
+                }
+            });
         }
     });
 }

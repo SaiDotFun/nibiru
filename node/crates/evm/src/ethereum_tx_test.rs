@@ -26,8 +26,6 @@ struct File {
 struct EthTx {
     #[serde(flatten)]
     tx: Tx,
-    #[serde(default)]
-    before: Records,
     tx_type: u8,
     eth_hash: String,
     cosmos_hash: String,
@@ -41,8 +39,16 @@ fn events(events: Vec<nibiru_node_types::Event>) -> Vec<Event> {
 
 #[test]
 fn ethereum_txs_match_go() {
-    let text = vectors("ethereum_tx.json");
-    let file: File = serde_json::from_str(&text).unwrap();
+    assert_replays(&vectors("ethereum_tx.json"));
+}
+
+#[test]
+fn random_ethereum_txs_match_go() {
+    assert_replays(&vectors("random_ethereum_tx.json"));
+}
+
+pub(crate) fn assert_replays(text: &str) {
+    let file: File = serde_json::from_str(text).unwrap();
     let mut state = MemStore::default();
     apply(batch(&file.state), &mut state).unwrap();
     let delta = U256::from_str_radix(&file.start_delta, 10).unwrap();
@@ -52,7 +58,7 @@ fn ethereum_txs_match_go() {
     let mut progress = BlockProgress::default();
     for t in &file.txs {
         let name = &t.tx.name;
-        apply(batch(&t.before), &mut state).unwrap();
+        apply(batch(&t.tx.before), &mut state).unwrap();
         let tx = EthereumTx {
             msg: t.tx.message(),
             hash: t.eth_hash.parse().unwrap(),

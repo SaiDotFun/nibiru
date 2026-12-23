@@ -4,12 +4,13 @@
 //	UPDATE_VECTORS=1 go test ./node/crates/evm/govectors
 //
 // Without UPDATE_VECTORS the test fails if the checked-in file is stale.
-// VECTOR_OUT and VECTOR_SEED write one larger random run elsewhere.
+// VECTOR_DIR and VECTOR_SEED write a larger random run into another directory.
 package govectors
 
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"math/big"
 	"math/rand"
 	"os"
@@ -306,14 +307,27 @@ func TestOpcodes(t *testing.T) {
 }
 
 func TestRandomPrograms(t *testing.T) {
-	seed, count, path := int64(1), 120, "../testdata/random.json"
-	if out := os.Getenv("VECTOR_OUT"); out != "" {
-		seed, _ = strconv.ParseInt(os.Getenv("VECTOR_SEED"), 10, 64)
-		count, path = 1_500, out
+	random(t, "random", 120, func(r *runner, rng *rand.Rand, count int) {
+		randomPrograms(r, rng, count)
+	})
+}
+
+// seeded returns the generator, count and file of a random run: a small one to
+// check in, or with VECTOR_DIR and VECTOR_SEED a large one elsewhere.
+func seeded(name string, small int) (rng *rand.Rand, count int, path string, large bool) {
+	dir, seed := os.Getenv("VECTOR_DIR"), int64(1)
+	if dir == "" {
+		return rand.New(rand.NewSource(seed)), small, "../testdata/" + name + ".json", false
 	}
+	seed, _ = strconv.ParseInt(os.Getenv("VECTOR_SEED"), 10, 64)
+	return rand.New(rand.NewSource(seed)), 1_500, fmt.Sprintf("%s/%s-%d.json", dir, name, seed), true
+}
+
+func random(t *testing.T, name string, small int, record func(*runner, *rand.Rand, int)) {
+	rng, count, path, large := seeded(name, small)
 	r := newRunner(t)
-	randomPrograms(r, rand.New(rand.NewSource(seed)), count)
-	if os.Getenv("VECTOR_OUT") != "" {
+	record(r, rng, count)
+	if large {
 		r.save(path)
 		return
 	}
