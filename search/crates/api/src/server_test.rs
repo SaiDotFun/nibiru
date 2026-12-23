@@ -361,6 +361,7 @@ async fn slow_and_surplus_searches_end_with_an_error() {
     let limits = Limits { searches: 1, search_time: Duration::from_millis(300), ..FAST };
     let server = server(dir.path(), &blocks(), &blocks(), limits, "http://127.0.0.1:1");
     let _place = server.searches.clone().try_acquire_owned().unwrap();
+    let progress = server.api.progress.clone();
     let port = listen(server).await;
     let (status, body) = get(port, &query).await;
     let busy = "too many searches are running, try again";
@@ -374,6 +375,8 @@ async fn slow_and_surplus_searches_end_with_an_error() {
     let hash = format!(r#""0x{}""#, "00".repeat(32));
     let (_, body) = post(port, &eth("eth_getTransactionReceipt", &hash)).await;
     assert_eq!(body.get("result"), Some(&Value::Null));
+    // Health fails 30 seconds after the last report, and this test can be slow.
+    progress.saw(4);
     assert_eq!(get(port, "/health").await.0, 200);
 }
 
