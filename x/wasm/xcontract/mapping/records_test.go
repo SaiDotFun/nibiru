@@ -101,6 +101,8 @@ func TestRecordsAfterBlocks(t *testing.T) {
 	short := 60 * time.Second
 	gp.VotingPeriod, gp.MaxDepositPeriod = &short, &short
 	require.NoError(t, nibiru.GovKeeper.SetParams(ctx, gp))
+	populateInBlock = true // the blocks below run the EVM's EndBlock
+	t.Cleanup(func() { populateInBlock = false })
 	ctx, _, val2 := populate(t, nibiru, ctx)
 
 	staking := stakingkeeper.NewMsgServerImpl(nibiru.StakingKeeper)
@@ -153,7 +155,7 @@ func TestRecordsAfterBlocks(t *testing.T) {
 	t.Logf("after 60 blocks: proposal 1 %s, proposal 2 present %v, %d votes missed by %s",
 		p1.Status, p2found, missed, val2)
 
-	report, err := mapping.MapAll(stores(nibiru, ctx), nil, func(string) mapping.Sink { return func(_, _ []byte) error { return nil } })
+	report, err := mapping.Verify(stores(nibiru, ctx), nil)
 	require.NoError(t, err)
 	t.Logf("missed slots carried: %d, unbonding tokens: %s", report.Slashing.MissedSlots, report.Staking.NotBonded)
 
