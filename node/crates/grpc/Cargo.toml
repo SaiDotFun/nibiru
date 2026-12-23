@@ -26,7 +26,7 @@ sha2 = "0.10"
 tokio = { version = "1", features = ["net", "rt", "sync", "time"] }
 # Without its prost support: this crate moves encoded messages itself, so tonic
 # and the workspace may use different prost versions.
-tonic = { version = "0.14", default-features = false, features = ["server"] }
+tonic = { version = "0.14", default-features = false, features = ["router", "server"] }
 tower-http = { version = "0.6", features = ["cors"] }
 
 [build-dependencies]

@@ -3,7 +3,9 @@
 
 use base64::prelude::{Engine, BASE64_STANDARD, BASE64_URL_SAFE};
 use prost::Message;
-use prost_reflect::{DynamicMessage, FieldDescriptor, Kind, MessageDescriptor, Value};
+use prost_reflect::{
+    DynamicMessage, FieldDescriptor, Kind, MessageDescriptor, ReflectMessage, Value,
+};
 
 type Result<T> = std::result::Result<T, String>;
 

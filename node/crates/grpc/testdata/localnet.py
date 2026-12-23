@@ -7,6 +7,7 @@ Ports: RPC 47657, REST 47317, gRPC 47090. Everything in HOME is replaced. The
 node's PID is in HOME/pid and the hashes of its transactions in HOME/txs.json.
 """
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -28,28 +29,19 @@ def cli(*args, stdin=None):
     return done.stdout or done.stderr
 
 
-def replace(path, pairs):
-    text = path.read_text()
-    for old, new in pairs:
-        if old not in text:
-            raise SystemExit(f"{path} has no {old!r}")
-        text = text.replace(old, new)
-    path.write_text(text)
-
-
 def rpc(path):
     with urllib.request.urlopen(RPC + path, timeout=3) as response:
         return json.load(response)["result"]
 
 
 def wait(what, check):
-    for _ in range(120):
+    for _ in range(300):
         try:
             if found := check():
                 return found
         except OSError:
             pass
-        time.sleep(0.5)
+        time.sleep(0.1)
     raise SystemExit(f"timed out waiting for {what}")
 
 
@@ -73,13 +65,21 @@ genesis.write_text(json.dumps(doc))
 cli("genesis", "gentx", "validator", "900000000unibi", "--chain-id", CHAIN, *KEYRING)
 cli("genesis", "collect-gentxs")
 
+app = HOME / "config/app.toml"
+app.write_text(re.sub(r'"tcp://[^"]*:1317"', '"tcp://127.0.0.1:47317"', app.read_text()))
+# Fast blocks keep this script short.
+config = HOME / "config/config.toml"
+config.write_text(
+    re.sub(r'timeout_commit = "[^"]*"', 'timeout_commit = "300ms"', config.read_text())
+)
+
 log = open(HOME / "log", "w")
 node = subprocess.Popen(
     [
         NIBID, "start", "--home", str(HOME), "--pruning", "nothing",
         "--rpc.laddr", "tcp://127.0.0.1:47657", "--p2p.laddr", "tcp://127.0.0.1:47656",
         "--grpc.enable", "--grpc.address", "127.0.0.1:47090",
-        "--api.enable", "--api.address", "tcp://127.0.0.1:47317",
+        "--api.enable",
         "--grpc-web.enable=false", "--json-rpc.enable=false",
         "--log_level", "error",
     ],
