@@ -543,16 +543,16 @@ fn is_zero_gas(store: &dyn KvRead, messages: &[AnyMsg]) -> Result<bool> {
     let Some(first) = messages.first() else {
         return Ok(false);
     };
-    if actors.senders.is_empty()
-        || messages.iter().any(|m| m.type_url != EXECUTE_CONTRACT)
-    {
+    if actors.senders.is_empty() || actors.contracts.is_empty() {
         return Ok(false);
     }
     // Go compares the sender's address, which a message may write in capitals,
     // but a contract as the message writes it.
     let signers = message_signers(first)?;
     let sender = signers.first().map(|s| bech32_address(s));
-    if !sender.is_some_and(|s| actors.senders.contains(&s)) {
+    if !sender.is_some_and(|s| actors.senders.contains(&s))
+        || messages.iter().any(|m| m.type_url != EXECUTE_CONTRACT)
+    {
         return Ok(false);
     }
     for message in messages {
