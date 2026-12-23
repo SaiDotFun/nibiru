@@ -154,7 +154,7 @@ func (cfg *Config) ValidateBasic() error {
 		return fmt.Errorf("error in [instrumentation] section: %w", err)
 	}
 	if (cfg.Consensus.OnDemandBlocks || !cfg.Consensus.CreateEmptyBlocks) && cfg.Mempool.Type == MempoolTypeNop {
-		return fmt.Errorf("`nop` mempool does not support create_empty_blocks = false")
+		return fmt.Errorf("`nop` mempool does not support create_empty_blocks = false or on_demand_blocks = true")
 	}
 	return nil
 }
