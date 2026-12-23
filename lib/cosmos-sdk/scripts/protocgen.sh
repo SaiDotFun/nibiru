@@ -35,4 +35,3 @@ rm -rf github.com
 
 go mod tidy
 
-./scripts/protocgen-pulsar.sh

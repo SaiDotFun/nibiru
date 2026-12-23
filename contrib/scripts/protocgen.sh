@@ -18,11 +18,6 @@ buf generate proto --template proto/buf.gen.gogo.yaml
 cp -r github.com/NibiruChain/nibiru/v2/* ./
 rm -rf github.com
 
-# DEPRECATED: file `protocgen-pulsar.sh` generated local `api/` packages for
-# depinject module config protos. Repo policy is manual module wiring, with no
-# local depinject config protos and no generated directory `api/`.
-# ./contrib/scripts/protocgen-pulsar.sh
-
 # ---------------------------------------------------------------------------
 # 2. Nibiru BFT protos: bft/proto
 # ---------------------------------------------------------------------------
@@ -38,24 +33,18 @@ cp bft/proto/tendermint/rpc/grpc/types.pb.go bft/rpc/grpc/
 # 3. Cosmos SDK protos: lib/cosmos-sdk/proto
 # ---------------------------------------------------------------------------
 # Adapted from lib/cosmos-sdk/scripts/protocgen.sh. Upstream runs buf once per
-# file under cosmos/ and amino/, and skips two kinds of file:
-#   - files with no go_package (the depinject module config protos)
-#   - files whose go_package is cosmossdk.io/api/..., which only the pulsar
-#     generator builds
+# file under cosmos/ and amino/. Upstream also skipped the depinject module
+# config protos and the cosmossdk.io/api ones; neither exists here.
 # Keep one buf call per file, as upstream does. One call for the whole tree
 # would batch each directory into one plugin request, and gogo then embeds
 # every file of the package in staking.pb.go's StakingDescription() set.
 # The template writes to `..` relative to -o, which is lib/cosmos-sdk.
-# Upstream also ran `go mod tidy` and protocgen-pulsar.sh. Neither applies
-# here. lib/cosmos-sdk has no go.mod of its own and no local api/ module.
+# Upstream also ran `go mod tidy`. lib/cosmos-sdk has no go.mod of its own.
 echo "Generating gogo proto code for lib/cosmos-sdk/proto"
 while IFS= read -r file; do
-  if grep -q "option go_package" "${file}" &&
-    ! grep -q 'option go_package.*cosmossdk.io/api' "${file}"; then
-    buf generate lib/cosmos-sdk/proto \
-      --template lib/cosmos-sdk/proto/buf.gen.gogo.yaml \
-      -o lib/cosmos-sdk/proto --path "${file}"
-  fi
+  buf generate lib/cosmos-sdk/proto \
+    --template lib/cosmos-sdk/proto/buf.gen.gogo.yaml \
+    -o lib/cosmos-sdk/proto --path "${file}"
 done < <(find lib/cosmos-sdk/proto/cosmos lib/cosmos-sdk/proto/amino \
   -name '*.proto' | sort)
 
