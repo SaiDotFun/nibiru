@@ -104,8 +104,8 @@ pub fn execute(
             if !admin.eq_ignore_ascii_case(&sender) {
                 return Err(ContractError::CannotChangeAdmin { admin, sender });
             }
-            let new_admin = validate_address(deps.as_ref(), &new_admin)?;
-            ADMINS.save(deps.storage, &denom, &new_admin.to_string())?;
+            validate_address(deps.as_ref(), &new_admin)?;
+            ADMINS.save(deps.storage, &denom, &new_admin)?;
             response
                 .add_attribute("action", "change_admin")
                 .add_attribute("denom", denom)
@@ -249,7 +249,7 @@ fn validate_denom(denom: &str) -> Result<(), ContractError> {
     }
 }
 
-/// Bech32 also permits all-uppercase text. Store the canonical lowercase form.
+/// Bech32 also permits all-uppercase text. Returns the lowercase form.
 fn validate_address(deps: Deps, address: &str) -> StdResult<Addr> {
     if address.bytes().any(|b| b.is_ascii_lowercase()) {
         return deps.api.addr_validate(address);
@@ -277,7 +277,7 @@ fn load_admin(
         .ok_or_else(|| ContractError::DenomNotFound(denom.to_owned()))
 }
 
-/// Imported admins keep their original text, which can be uppercase bech32.
+/// Admins keep the text they were set with, which can be uppercase bech32.
 fn require_admin(
     storage: &dyn Storage,
     denom: &str,

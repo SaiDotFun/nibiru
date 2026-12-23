@@ -29,11 +29,14 @@ const contractGasCap uint64 = 1_000_000_000
 
 // contractGrant covers accounts that execute the contract directly. Protobuf
 // messages use applyContractMessage instead, which also lets sudo edit the
-// metadata of any other denom. A signer may burn any of its own coins.
+// metadata of any other denom. A signer may burn any of its own coins. A denom
+// admin may burn from any account: Burn covers coins held by the contract
+// itself, BurnFromAny every other account.
 var contractGrant = wasmkeeper.XGrant{
 	Module:         types.ModuleName,
 	Mint:           []string{"tf/*"},
 	Burn:           []string{"tf/*"},
+	BurnFromAny:    []string{"tf/*"},
 	Metadata:       []string{"tf/*", "ibc/*"},
 	SendFromCaller: true,
 }
@@ -198,13 +201,15 @@ func (k Keeper) applyContractMessage(
 		if msg.Burn.From == signer.String() {
 			return k.burnFrom(ctx, signer, sdk.NewCoins(coin))
 		}
-		return k.burn(ctx, coin, msg.Burn.From)
-	case msg.SetDenomMetadata != nil:
-		metadata := msg.SetDenomMetadata.Metadata
-		if err := metadata.Validate(); err != nil {
+		from, err := k.burnSource(coin.Denom, msg.Burn.From)
+		if err != nil {
 			return err
 		}
-		k.bankKeeper.SetDenomMetaData(ctx, metadata)
+		return k.burnFrom(ctx, from, sdk.NewCoins(coin))
+	case msg.SetDenomMetadata != nil:
+		// Messages that carry metadata were validated by ValidateBasic. The
+		// default metadata of a new denom is stored even if bank rejects its name.
+		k.bankKeeper.SetDenomMetaData(ctx, msg.SetDenomMetadata.Metadata)
 		return nil
 	default:
 		return wasmtypes.ErrUnknownMsg

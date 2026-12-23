@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 
 	sdkmath "cosmossdk.io/math"
 
@@ -139,6 +140,9 @@ func (s *TestSuite) TestContractMatchesModule() {
 		{"create imported", &types.MsgCreateDenom{Sender: root, Subdenom: "old"}, "attempting to create denom that is already registered"},
 		{"create empty", &types.MsgCreateDenom{Sender: root}, "denom format error"},
 		{"create with slash", &types.MsgCreateDenom{Sender: root, Subdenom: "a/b"}, "denom format error"},
+		{"create odd", &types.MsgCreateDenom{Sender: root, Subdenom: "a b"}, ""},
+		{"create odd twice", &types.MsgCreateDenom{Sender: root, Subdenom: "a b"}, "attempting to create denom that is already registered"},
+		{"create long", &types.MsgCreateDenom{Sender: root, Subdenom: strings.Repeat("l", 200)}, ""},
 		{"create nil", (*types.MsgCreateDenom)(nil), "nil msg"},
 
 		{"mint to self", &types.MsgMint{Sender: oper, Coin: coin(nusd, 69_420)}, ""},
@@ -175,6 +179,15 @@ func (s *TestSuite) TestContractMatchesModule() {
 		{"change admin", &types.MsgChangeAdmin{Sender: oper, Denom: nusd, NewAdmin: admin}, ""},
 		{"old admin cannot mint", &types.MsgMint{Sender: oper, Coin: coin(nusd, 1)}, "sender must be admin"},
 		{"new admin mints", &types.MsgMint{Sender: admin, Coin: coin(nusd, 7), MintTo: holder}, ""},
+		{"upper-case new admin", &types.MsgChangeAdmin{Sender: admin, Denom: nusd, NewAdmin: strings.ToUpper(admin)}, ""},
+		{"admin text must match", &types.MsgMint{Sender: admin, Coin: coin(nusd, 1)}, "sender must be admin"},
+		{"admin text must match to change", &types.MsgChangeAdmin{Sender: admin, Denom: nusd, NewAdmin: admin}, "only the current admin"},
+		{"upper-case admin mints", &types.MsgMint{Sender: strings.ToUpper(admin), Coin: coin(nusd, 3)}, ""},
+		{"upper-case admin burns", &types.MsgBurn{Sender: strings.ToUpper(admin), Coin: coin(nusd, 2)}, ""},
+		{"upper-case admin hands over", &types.MsgChangeAdmin{Sender: strings.ToUpper(admin), Denom: nusd, NewAdmin: admin}, ""},
+
+		{"gov funded", &types.MsgMint{Sender: gov, Coin: coin(denomOf(gov, "a"), 5), MintTo: holder}, ""},
+		{"gov cannot burn from itself", &types.MsgBurn{Sender: gov, Coin: coin(denomOf(gov, "a"), 1)}, types.ErrBlockedAddress.Error()},
 
 		{"params not gov", &types.MsgUpdateModuleParams{Authority: root, Params: types.DefaultModuleParams()}, govtypes.ErrInvalidSigner.Error()},
 		{"params", &types.MsgUpdateModuleParams{Authority: gov, Params: types.ModuleParams{DenomCreationGasConsume: 69_420}}, ""},
@@ -275,6 +288,9 @@ func (s *TestSuite) TestBoundKeeperIsUnchangedBeforeActivation() {
 		return ctx.GasMeter().GasConsumed()
 	}
 	s.Equal(gas(s.keeper), gas(bound))
+
+	_, err := bound.ChangeAdmin(s.GoCtx(), &types.MsgChangeAdmin{Sender: sender, Denom: "tf/" + sender + "/none", NewAdmin: sender})
+	s.ErrorIs(err, types.ErrGetAdmin, "block results include the error code")
 }
 
 // TestDirectExecution covers accounts that call the contract with JSON.
@@ -306,6 +322,12 @@ func (s *TestSuite) TestDirectExecution() {
 	s.Require().NoError(run(s.ctx, admin, mint))
 	s.Require().NoError(run(s.ctx, admin, `{"burn":{"denom":"`+denom+`","amount":"2","burn_from":"`+holder.String()+`"}}`))
 	s.EqualValues(3, s.app.BankKeeper.GetBalance(s.ctx, holder, denom).Amount.Int64())
+
+	s.Require().NoError(run(s.ctx, admin, `{"mint":{"denom":"`+denom+`","amount":"4","mint_to":"`+contract.String()+`"}}`))
+	s.Require().NoError(run(s.ctx, admin, `{"burn":{"denom":"`+denom+`","amount":"1","burn_from":"`+contract.String()+`"}}`))
+	s.EqualValues(3, s.app.BankKeeper.GetBalance(s.ctx, contract, denom).Amount.Int64())
+	gov := testutil.GovModuleAddr().String()
+	s.ErrorContains(run(s.ctx, admin, `{"mint":{"denom":"`+denom+`","amount":"4","mint_to":"`+gov+`"}}`), "may not mint to")
 
 	// Other coins need the holder's own signature on a direct call.
 	s.Require().NoError(testapp.FundAccount(s.app.BankKeeper, s.ctx, holder,
