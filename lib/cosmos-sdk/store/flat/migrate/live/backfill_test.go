@@ -1,60 +1,66 @@
 //go:build pebbledb
 
-package backfill
+package live
 
 import (
-	"context"
 	"maps"
-	"strings"
 	"testing"
 	"time"
 
+	"github.com/cockroachdb/pebble"
 	dbm "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/live"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/backfill"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
 	pruningtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
+	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 )
 
 // A node switches from IAVL to the flat store, commits blocks there, and is
 // backfilled afterwards. Heights on both sides of the switch stay readable.
 func TestBackfillAfterSwitch(t *testing.T) {
-	ctx := context.Background()
-	stores := []string{"bank", "idle", "wasm"}
-	c := newChain(t, 11)
-	c.randomBlocks(150, "bank", "wasm")
-	last := c.tip()
+	db := openPebble(t, t.TempDir(), &pebble.Options{})
+	defer db.Close()
+	c := newChain(t, db, true)
+	const last = 40
+	c.commitTo(last)
 
-	dst, err := dbm.NewPebbleDB("flat", t.TempDir())
-	require.NoError(t, err)
+	dst := openPebble(t, t.TempDir(), &pebble.Options{})
 	defer dst.Close()
-	_, err = live.Import(ctx, c.db, dst, live.Options{Workers: 2})
+	raw := dst.(*dbm.PebbleDB).DB()
+	_, err := Import(t.Context(), db, dst, Options{Workers: 2})
 	require.NoError(t, err)
-	_, err = multi.Adopt(dst.DB(), last, time.Unix(1, 0).UTC())
+	_, err = multi.Adopt(raw, last, time.Unix(1, 0).UTC())
 	require.NoError(t, err)
 
-	keys := map[string]*types.KVStoreKey{}
+	keys := map[string]*storetypes.KVStoreKey{}
 	start := func() *multi.Store {
-		s := multi.NewStore(dst.DB(), log.NewNopLogger())
+		s := multi.NewStore(raw, log.NewNopLogger())
 		s.SetPruning(pruningtypes.NewPruningOptions(pruningtypes.PruningNothing))
-		for _, name := range stores {
-			keys[name] = types.NewKVStoreKey(name)
-			s.MountStoreWithDB(keys[name], types.StoreTypeIAVL, nil)
+		for name := range c.keys {
+			keys[name] = storetypes.NewKVStoreKey(name)
+			s.MountStoreWithDB(keys[name], storetypes.StoreTypeIAVL, nil)
 		}
 		require.NoError(t, s.LoadLatestVersion())
 		return s
 	}
+	var deleted string
+	for deleted = range c.states[last]["wasm"] {
+		break
+	}
 	block := func(s *multi.Store, value string) {
-		st := maps.Clone(c.states[c.tip()])
+		next := state{}
+		for name, records := range c.states[len(c.states)-1] {
+			next[name] = maps.Clone(records)
+		}
 		s.GetKVStore(keys["bank"]).Set([]byte("after"), []byte(value))
-		st["bank/after"] = value
-		s.GetKVStore(keys["wasm"]).Delete([]byte("001"))
-		delete(st, "wasm/001")
-		c.states = append(c.states, st)
-		require.Equal(t, c.tip(), s.Commit().Version)
+		next["bank"]["after"] = value
+		s.GetKVStore(keys["wasm"]).Delete([]byte(deleted))
+		delete(next["wasm"], deleted)
+		c.states = append(c.states, next)
+		require.EqualValues(t, len(c.states)-1, s.Commit().Version)
 	}
 
 	s := start()
@@ -64,22 +70,22 @@ func TestBackfillAfterSwitch(t *testing.T) {
 	require.Error(t, err, "readable before the backfill")
 	require.NoError(t, s.Close())
 
-	require.NoError(t, Run(ctx, Config{Source: c.db, Dest: dst.DB(), Workers: 2}))
+	require.NoError(t, backfill.Run(t.Context(), backfill.Config{Source: db, Dest: raw, Workers: 2}))
 
 	s = start()
 	block(s, "3")
-	for h := int64(1); h <= c.tip(); h++ {
-		ms, err := s.CacheMultiStoreWithVersion(h)
+	for h := 1; h < len(c.states); h++ {
+		ms, err := s.CacheMultiStoreWithVersion(int64(h))
 		require.NoError(t, err)
-		got := state{}
-		for _, name := range stores {
+		for name, want := range c.states[h] {
+			got := map[string]string{}
 			it := ms.GetKVStore(keys[name]).Iterator(nil, nil)
 			for ; it.Valid(); it.Next() {
-				got[strings.Join([]string{name, string(it.Key())}, "/")] = string(it.Value())
+				got[string(it.Key())] = string(it.Value())
 			}
 			require.NoError(t, it.Close())
+			require.Equal(t, want, got, "height %d, store %s", h, name)
 		}
-		require.Equal(t, c.states[h], got, "height %d", h)
 	}
 	require.NoError(t, s.Close())
 }
