@@ -320,7 +320,7 @@ func NewNibiruApp(
 	app.initAuthBankKeepers()
 	app.initSDKKeepers(appOpts)
 
-	// Construct these keepers before IBC and Wasm, which depend on them.
+	// Construct these keepers before Wasm, which depends on them.
 	app.initGovKeeper()
 	app.initUpgradeKeeper(appOpts)
 	wasmConfig := app.initNonDepinjectKeepers(appOpts)
@@ -347,8 +347,6 @@ func NewNibiruApp(
 		sudomodule.NewAppModule(app.appCodec, app.SudoKeeper),
 		evmmodule.NewAppModule(app.EvmKeeper, app.AccountKeeper),
 		genmsg.NewAppModule(app.MsgServiceRouter()),
-
-		// ibc
 
 		// wasm
 		wasm.NewAppModule(app.appCodec, &app.WasmKeeper, app.StakingKeeper, app.AccountKeeper, app.BankKeeper, app.MsgServiceRouter(), app.getSubspace(wasmtypes.ModuleName)),
@@ -670,12 +668,8 @@ func (app *NibiruApp) RegisterTendermintService(clientCtx client.Context) {
 }
 
 // ------------------------------------------------------------------------
-// Functions for ibc-go TestingApp
+// Keeper getters for tests
 // ------------------------------------------------------------------------
-
-/* GetBaseApp, GetStakingKeeper, GetIBCKeeper, and GetScopedIBCKeeper are part
-   of the implementation of the TestingApp interface
-*/
 
 func (app *NibiruApp) GetBaseApp() *baseapp.BaseApp {
 	return app.BaseApp
@@ -685,7 +679,6 @@ func (app *NibiruApp) GetStakingKeeper() *stakingkeeper.Keeper {
 	return app.StakingKeeper
 }
 
-// These keeper getters satisfy the first-party Wasm IBC test harness interface.
 // Production code should prefer direct field access on NibiruApp.
 func (app *NibiruApp) GetWasmKeeper() wasmkeeper.Keeper {
 	return app.WasmKeeper
