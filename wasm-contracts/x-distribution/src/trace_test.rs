@@ -87,8 +87,10 @@ pub fn serve_staking(
                 StakingQuery::Validator { operator } => {
                     to_json_binary(&find(&operator.0))
                 }
-                StakingQuery::ValidatorByConsAddr { cons_addr } => {
-                    to_json_binary(&find(&cons_addr.0))
+                StakingQuery::ValidatorsByConsAddr { cons_addrs } => {
+                    to_json_binary(
+                        &cons_addrs.iter().map(|a| find(&a.0)).collect::<Vec<_>>(),
+                    )
                 }
                 StakingQuery::Delegation {
                     delegator,

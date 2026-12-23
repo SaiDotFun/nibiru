@@ -6,7 +6,7 @@ use nibiru_std::cw::{StdResult, Storage};
 use nibiru_std::cw_schema::cw_serde;
 use nibiru_std::cw_state::{Item, Map};
 
-use x_staking::decimal::LegacyDec as Dec;
+use nibiru_std::legacy_dec::LegacyDec as Dec;
 use x_staking::types::AccAddr;
 
 use crate::coins::DecCoins;

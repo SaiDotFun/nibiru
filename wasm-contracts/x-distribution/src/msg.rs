@@ -1,7 +1,7 @@
 use nibiru_std::cw::{CosmosMsg, CustomMsg, CustomQuery};
 use nibiru_std::cw_schema::{cw_serde, QueryResponses};
 
-use x_staking::decimal::LegacyDec as Dec;
+use nibiru_std::legacy_dec::LegacyDec as Dec;
 use x_staking::msg::Hook;
 use x_staking::types::{AccAddr, ConsAddr, ValAddr};
 
