@@ -184,6 +184,7 @@ func (s *TestSuite) TestContractMatchesModule() {
 		{"admin text must match to change", &types.MsgChangeAdmin{Sender: admin, Denom: nusd, NewAdmin: admin}, "only the current admin"},
 		{"upper-case admin mints", &types.MsgMint{Sender: strings.ToUpper(admin), Coin: coin(nusd, 3)}, ""},
 		{"upper-case admin burns", &types.MsgBurn{Sender: strings.ToUpper(admin), Coin: coin(nusd, 2)}, ""},
+		{"upper-case admin hands over", &types.MsgChangeAdmin{Sender: strings.ToUpper(admin), Denom: nusd, NewAdmin: admin}, ""},
 
 		{"gov funded", &types.MsgMint{Sender: gov, Coin: coin(denomOf(gov, "a"), 5), MintTo: holder}, ""},
 		{"gov cannot burn from itself", &types.MsgBurn{Sender: gov, Coin: coin(denomOf(gov, "a"), 1)}, types.ErrBlockedAddress.Error()},
@@ -318,6 +319,12 @@ func (s *TestSuite) TestDirectExecution() {
 	s.Require().NoError(run(s.ctx, admin, mint))
 	s.Require().NoError(run(s.ctx, admin, `{"burn":{"denom":"`+denom+`","amount":"2","burn_from":"`+holder.String()+`"}}`))
 	s.EqualValues(3, s.app.BankKeeper.GetBalance(s.ctx, holder, denom).Amount.Int64())
+
+	s.Require().NoError(run(s.ctx, admin, `{"mint":{"denom":"`+denom+`","amount":"4","mint_to":"`+contract.String()+`"}}`))
+	s.Require().NoError(run(s.ctx, admin, `{"burn":{"denom":"`+denom+`","amount":"1","burn_from":"`+contract.String()+`"}}`))
+	s.EqualValues(3, s.app.BankKeeper.GetBalance(s.ctx, contract, denom).Amount.Int64())
+	gov := testutil.GovModuleAddr().String()
+	s.ErrorContains(run(s.ctx, admin, `{"mint":{"denom":"`+denom+`","amount":"4","mint_to":"`+gov+`"}}`), "may not mint to")
 
 	// Other coins need the holder's own signature on a direct call.
 	s.Require().NoError(testapp.FundAccount(s.app.BankKeeper, s.ctx, holder,
