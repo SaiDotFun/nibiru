@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cockroachdb/pebble"
 	"github.com/stretchr/testify/require"
 
 	"github.com/NibiruChain/nibiru/v2/app/server/flatshadow"
@@ -46,6 +47,11 @@ func TestFlatStatus(t *testing.T) {
 				raw, err := json.Marshal(tc.status)
 				require.NoError(t, err)
 				require.NoError(t, os.WriteFile(filepath.Join(data, "flat-copy.status"), raw, 0o600))
+			}
+			if tc.prints { // a running node holds the lock of its copy
+				db, err := pebble.Open(filepath.Join(data, "flat.db"), &pebble.Options{})
+				require.NoError(t, err)
+				defer db.Close()
 			}
 			cmd := nodeCommand(t, "flat-status", nil, nil)
 			cmd.SetContext(context.WithValue(t.Context(), sdkserver.ServerContextKey, ctx))

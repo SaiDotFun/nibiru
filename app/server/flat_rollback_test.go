@@ -223,7 +223,7 @@ func switchedNode(t *testing.T) *sdkserver.Context {
 	require.NoError(t, db.Close())
 	writeConsensus(t, ctx, hashes, 4, 0)
 
-	flat, err := flatshadow.ChooseStore(t.Context(), data, 5, openApp, ctx.Logger)
+	flat, err := flatshadow.ChooseStore(t.Context(), data, 5, false, openApp, ctx.Logger)
 	require.NoError(t, err)
 	require.True(t, flat)
 	require.NoFileExists(t, filepath.Join(data, "flat-store.used"), "it comes with the first start")
