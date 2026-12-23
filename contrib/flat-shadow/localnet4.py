@@ -352,11 +352,9 @@ def milestone(nets, flat_import, next_nibid):
             sent["count"] += 1
         if attempt(net.tx, "staking", "delegate", vals[(i + 1) % COUNT], "1000000unibi"):
             sent["staked"] += 1000000
-        transfer = attempt(
-            run, "cast", "send", "0x000000000000000000000000000000000000dEaD", "--value",
-            "0.01ether", "--private-key", key, "--legacy", "--json",
-            "--rpc-url", f"http://{net.host}:8545")
-        check(transfer and json.loads(transfer)["status"] == "0x1", f"EVM transfer through {net.signer}")
+        transfer = attempt(evm.send, "0x000000000000000000000000000000000000dEaD", key=key,
+                           value="0.01ether", url=f"http://{net.host}:8545")
+        check(transfer and transfer["status"] == "0x1", f"EVM transfer through {net.signer}")
 
     def state(net, height):
         at = ("--height", str(height))

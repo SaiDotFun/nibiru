@@ -296,14 +296,15 @@ class Evm:
             raise Failed(f"{method}: {out['error']}")
         return out["result"]
 
-    def send(self, *args, key=None, value="0", fails=False):
+    def send(self, *args, key=None, value="0", fails=False, url=None):
         """Send one transaction and return its receipt. The gas limit is fixed,
-        because an estimate would stop a transaction that is meant to fail."""
+        because an estimate would stop a transaction that is meant to fail. This polls,
+        because cast gives up when it sees the block before its receipt."""
         tx = run("cast", "send", "--async", "--legacy", "--gas-limit", "3000000", "--value", value,
-                 "--private-key", key or self.key, "--rpc-url", self.url, *args).split()[-1]
+                 "--private-key", key or self.key, "--rpc-url", url or self.url, *args).split()[-1]
         end = time.time() + 30
         while time.time() < end:
-            receipt = self.call("eth_getTransactionReceipt", tx)
+            receipt = self.call("eth_getTransactionReceipt", tx, url=url)
             if receipt:
                 what = "EVM " + " ".join(a[:20] for a in args[:2])
                 check(receipt["status"] == ("0x0" if fails else "0x1"),
@@ -502,10 +503,8 @@ def milestone(net, flat_import, kills, crashes):
     eth = ["--rpc-url", f"http://{net.host}:8545"]
 
     def deposit():
-        out = json.loads(run("cast", "send", WNIBI, "deposit()", "--value", "1ether",
-                             "--private-key", key, "--legacy", "--json", *eth))
-        ok = check(out["status"] == "0x1", f"WNIBI deposit at height {int(out['blockNumber'], 16)}")
-        return out["transactionHash"] if ok else None
+        out = evm.send(WNIBI, "deposit()", key=key, value="1ether")
+        return out["transactionHash"] if out["status"] == "0x1" else None
 
     def wnibi(block="latest"):
         out = run("cast", "call", WNIBI, "balanceOf(address)(uint256)", eth_addr,
