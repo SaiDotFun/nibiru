@@ -384,6 +384,39 @@ fn limits_and_parameters() {
     assert!(call(&index, Limits::default(), "eth_chainId", &json!([]), &go_on).is_none());
 }
 
+/// Recorded from the public Go node by the lane that writes the node's own
+/// Ethereum API, which uses the same function.
+#[test]
+fn recorded_transactions_have_the_json_of_the_go_node() {
+    let raw = include_str!("../testdata/transactions.json");
+    let all: Vec<Value> = serde_json::from_str(raw).unwrap();
+    assert!(!all.is_empty());
+    for case in &all {
+        let go = &case["go"];
+        let bytes = base64::engine::general_purpose::STANDARD.decode(text(&case["bytes"]));
+        let tx = crate::tx::decode(&bytes.unwrap()).unwrap().remove(0);
+        let quantity = |name: &str| u64::from_be_bytes(hex_to(&text(&go[name])));
+        let place = Receipt {
+            tx_hash: tx.hash,
+            block_number: quantity("blockNumber"),
+            block_hash: hex_to(&text(&go["blockHash"])),
+            index: quantity("transactionIndex") as u32,
+            tx_index: 0,
+            msg_index: 0,
+            kind: tx.type_id(),
+            failed: false,
+            gas_used: 0,
+            cumulative_gas_used: 0,
+            from: None,
+            to: tx.to,
+            created: None,
+            first_log: 0,
+            log_count: 0,
+        };
+        assert_eq!(crate::rpc::transaction_json(&tx, 6900, Some(&place)), *go);
+    }
+}
+
 /// Builds a block of one non-Ethereum transaction per log group.
 fn synthetic(height: u64, groups: &[Vec<(u8, Vec<u8>)>], hide_bloom: bool) -> BlockRecord {
     let hash = |h: u64| {
