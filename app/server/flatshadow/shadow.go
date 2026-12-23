@@ -285,6 +285,10 @@ func (s *Shadow) run(ctx context.Context) (err error) {
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
 
+	reportCtx, stopReport := context.WithCancel(ctx)
+	defer stopReport()
+	go s.report(reportCtx)
+
 	imported, err := s.importLive(ctx, db, raw)
 	if err != nil {
 		return err
@@ -323,6 +327,31 @@ func (s *Shadow) run(ctx context.Context) (err error) {
 		}()
 	}
 	return journal.NewReplayer(s.journal, store, s.keys, imported).Follow(ctx)
+}
+
+// report logs how far the copy is behind the node, until it has caught up and
+// again whenever it falls behind.
+func (s *Shadow) report(ctx context.Context) {
+	tick := time.NewTicker(5 * time.Second)
+	defer tick.Stop()
+	for late := false; ; {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		base, node, ok := s.journal.Range()
+		if !ok {
+			continue
+		}
+		height := s.Height()
+		behind := node - max(height, base) // the import starts at or after base
+		if late || behind > 1 {
+			s.logger.Info("flat copy progress", "node_height", node, "copy_height", height,
+				"behind", behind, "journal_bytes", s.journal.Bytes())
+		}
+		late = behind > 1
+	}
 }
 
 // importLive copies one height and publishes it as the copy's first commit. It
