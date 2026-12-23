@@ -43,9 +43,9 @@ nibid start --flat-shadow --flat-switch-height U
   while it is down.
 - Without `--flat-switch-height` the node makes a copy but does not compare it
   with IAVL and writes no status. Set both flags from the beginning.
-- Do not choose the height of a planned chain upgrade. That combination is
-  untested. The node refuses it only if file `data/upgrade-info.json` already
-  names `U`, so check the upgrade plan yourself.
+- Do not choose the height of a planned chain upgrade. The node refuses to switch
+  there. Command `nibid flat-status` says so while the node still runs. Restart
+  all validators with a later `--flat-switch-height`.
 - To cancel before `U`, restart without `--flat-switch-height`. Do this on all
   validators.
 
@@ -54,8 +54,8 @@ can keep the two flags or remove both. A different switch height is refused. Do
 not add `--flat-store` while `--flat-switch-height` is set, because the node
 refuses that pair.
 
-A node that ran block `U` on IAVL cannot switch at `U` any more. Its next start
-with the flag fails with `the IAVL store is past the switch height`.
+A node that ran block `U` on IAVL refuses to switch. See
+[If a Node Missed the Switch](#if-a-node-missed-the-switch).
 
 ## Disk and Time
 
@@ -111,6 +111,8 @@ If the node is not ready, field `missing` says why:
   the cause that follows in the message, such as a full disk, and restart.
 - `this node cannot switch, because a comparison found a wrong flat copy`: See
   [If the Node Refuses to Switch](#if-the-node-refuses-to-switch).
+- `a chain upgrade is planned: upgrade "..." runs at height U`: Restart all
+  validators with a later `--flat-switch-height`.
 
 Three answers come without JSON and with exit code 1:
 
@@ -167,12 +169,10 @@ chain upgrades. The unit in the
 `Restart=on-failure`, which is enough. Cosmovisor started by hand in a terminal
 stays down.
 
-**Unverified:** The behavior of the two supervisors comes from the systemd 262
-manual and the source of Cosmovisor 1.7.1. Neither is in this repository, and
-other versions can differ.
-
-**Unverified:** Localnet runs stopped with code 75 and switched when a script
-started the nodes again. No run used systemd or Cosmovisor.
+**Unverified:** The behavior of systemd and Cosmovisor 1.7.1 was checked by reading
+only, in the systemd 262 manual and the Cosmovisor source. No run used either of
+them. In localnet runs, nodes stopped with code 75 and switched when a script
+started them again.
 
 ## If the Node Refuses to Switch
 
@@ -188,13 +188,45 @@ at height `U-1` until the switch is complete.
   cannot read the copy, the message asks you to move `data/flat.db` away.
 - `not enough free disk space for the flat copy`: The node has to import again.
   Free at least 10 GiB and start with the same flags.
-- `upgrade "..." runs at height U; choose a later height`: Agree on a later
-  height with the other validators.
+- `a chain upgrade is planned: upgrade "..." runs at height U; choose a later
+  height, the same on all validators`: Agree on it with the other validators.
 - `--flat-shadow did not create .../flat.db`: The directory comes from somewhere
   else and may be a node's state. Find out what it is before you move it away.
 
 The log line `importing the stopped application again` is not a refusal. The
 copy was unusable, and the node is replacing it before it switches.
+
+## If a Node Missed the Switch
+
+**Unverified:** Nobody has tried these steps. They come from reading the code.
+
+A node without `--flat-switch-height`, or with a height that is too late, runs block
+`U` on IAVL while the others run it on the flat store. It then has another app hash
+and cannot accept block `U+1`. Its log says `wrong Block.Header.AppHash` or
+`CONSENSUS FAILURE!!!`. The process can keep running without new blocks. A start with
+the right flags fails with `the IAVL store is past the switch height: it is at U, the
+flat store starts at U`.
+
+The steps are for a node whose `application.db` is at `U` exactly, on a chain where
+the other validators switched at `U`. If the error names a higher height, do not
+follow them, because the chain went on with IAVL.
+
+1. Stop the node. Leave file `data/priv_validator_state.json` as it is. It keeps the
+   validator from signing a height twice.
+2. Run command `nibid rollback` without flag `--hard`. It must report height `U-1`.
+   Block `U` stays in the block store, so the node can run it again. If the command
+   is interrupted, run it again.
+3. Start with `--flat-shadow --flat-switch-height U`. The node imports
+   `application.db` at `U-1`, which needs 10 GiB of free disk space. Then it switches,
+   runs block `U` on the flat store, and catches up. The error line `importing the
+   stopped application again` is expected here.
+4. Check that command `nibid flat-status` prints `this node has switched, its state is
+   in the flat store`. Its exit code is 1 in this case. Then check that the validator
+   signs new blocks.
+
+[State sync](#add-a-node-after-the-switch) is the other way. It needs a node that
+serves snapshots, and the node has no blocks from before the snapshot. Keep
+`data/priv_validator_state.json` for a validator there too.
 
 ## A Node on GoLevelDB
 
@@ -314,7 +346,8 @@ has, whether or not the settings keep them. Remove flag `--flat-old-heights`
 before you delete the database, because the node does not start without it.
 
 After the deletion, the next start creates an empty `application.db`. It is not a
-backup of anything.
+backup of anything. If `flat.db` is damaged after that, the node has to join again by
+state sync.
 
 ### Replace a Damaged `flat.db`
 
@@ -325,7 +358,8 @@ upgrade.
 1. Stop the node.
 2. Rename `data/flat.db` to `data/flat-damaged.db`.
 3. Start with `--flat-shadow --flat-switch-height U`, with the same `U` as before.
-   The node imports the old state and replays the blocks.
+   The node imports the old state and replays the blocks. The advice in the node's
+   error names a height too. Check that it is `U`.
 4. Delete `data/flat-damaged.db` after the log says
    `the damaged flat store has been replaced`.
 
