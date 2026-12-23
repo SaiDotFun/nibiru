@@ -102,6 +102,8 @@ type Environment struct {
 
 //----------------------------------------------
 
+const pageErrorPrefix = "page should be within [1, "
+
 func validatePage(pagePtr *int, perPage, totalCount int) (int, error) {
 	if perPage < 1 {
 		panic(fmt.Sprintf("zero or negative perPage: %d", perPage))
@@ -117,7 +119,7 @@ func validatePage(pagePtr *int, perPage, totalCount int) (int, error) {
 	}
 	page := *pagePtr
 	if page <= 0 || page > pages {
-		return 1, fmt.Errorf("page should be within [1, %d] range, given %d", pages, page)
+		return 1, fmt.Errorf(pageErrorPrefix+"%d] range, given %d", pages, page)
 	}
 
 	return page, nil

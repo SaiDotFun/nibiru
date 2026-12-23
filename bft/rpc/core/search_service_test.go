@@ -2,6 +2,7 @@ package core
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -16,10 +17,12 @@ import (
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
+	"github.com/NibiruChain/nibiru/v2/bft/libs/pubsub/query"
 	rpc "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/server"
 	rpctypes "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/types"
 	sm "github.com/NibiruChain/nibiru/v2/bft/state"
 	"github.com/NibiruChain/nibiru/v2/bft/state/eventsearch"
+	"github.com/NibiruChain/nibiru/v2/bft/state/indexer"
 	blockkv "github.com/NibiruChain/nibiru/v2/bft/state/indexer/block/kv"
 	blocknull "github.com/NibiruChain/nibiru/v2/bft/state/indexer/block/null"
 	"github.com/NibiruChain/nibiru/v2/bft/state/txindex"
@@ -448,4 +451,43 @@ func TestSearchServiceStoppedFollowing(t *testing.T) {
 	far := searchChain(t, 6+maxSearchLag, "main")
 	require.Equal(t, postSearch(t, far, "tx_search", params), postSearch(t, withService(far, service), "tx_search", params))
 	require.Contains(t, postSearch(t, withoutIndexes(far, service), "tx_search", params), "too far behind 36")
+}
+
+type unusedTxIndex struct {
+	txindex.TxIndexer
+	t *testing.T
+}
+
+func (i unusedTxIndex) Search(context.Context, *query.Query) ([]*abci.TxResult, error) {
+	i.t.Error("the node searched its own transactions")
+	return nil, nil
+}
+
+type unusedBlockIndex struct {
+	indexer.BlockIndexer
+	t *testing.T
+}
+
+func (i unusedBlockIndex) Search(context.Context, *query.Query) ([]int64, error) {
+	i.t.Error("the node searched its own blocks")
+	return nil, nil
+}
+
+// The service already counted the matches, so its error for a page out of range
+// is the answer.
+func TestSearchServicePageOutOfRange(t *testing.T) {
+	plain := searchChain(t, 5, "main")
+	service, _ := serveSearch(t, plain)
+	routed := withService(plain, service)
+	routed.TxIndexer = unusedTxIndex{plain.TxIndexer, t}
+	routed.BlockIndexer = unusedBlockIndex{plain.BlockIndexer, t}
+	for _, request := range []struct{ method, params, err string }{
+		{"tx_search", `{"query":"tx.height > 0","per_page":"4","page":"4"}`, "page should be within [1, 3] range, given 4"},
+		{"tx_search", `{"query":"message.action = 'absent'","page":"0"}`, "page should be within [1, 1] range, given 0"},
+		{"block_search", `{"query":"block.height > 0","per_page":"2","page":"9"}`, "page should be within [1, 3] range, given 9"},
+	} {
+		reply := postSearch(t, routed, request.method, request.params)
+		require.Contains(t, reply, request.err)
+		require.Equal(t, postSearch(t, plain, request.method, request.params), reply)
+	}
 }

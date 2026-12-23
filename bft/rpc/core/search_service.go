@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"strings"
 	"sync"
 	"time"
 
@@ -160,7 +161,12 @@ func search[T any](
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	// A wrong query also ends here, so that the node words its error.
+	// The service counted the matches and words this error as validatePage does, so
+	// a second search would only repeat it.
+	if strings.HasPrefix(serviceErr.Error(), pageErrorPrefix) {
+		return nil, serviceErr
+	}
+	// Any other wrong request also ends here, so that the node words its error.
 	env.Logger.Info("search service did not answer, using the node's index", "method", method, "err", serviceErr)
 
 	wait := time.NewTimer(searchFallbackWait)
