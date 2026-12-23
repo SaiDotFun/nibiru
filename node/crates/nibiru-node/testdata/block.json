@@ -777,5 +777,145 @@
   "wasm/E3gvdGVzdA==": "CglpbmZsYXRpb24SBXVuaWJpGgR0Zi8qIAE6BHRmLyo=",
   "wasm/EXgvdGVzdA==": "uMM+lZ5kIwWIjaiiZL369qyfHEHKuUtBn5QdNTJyDEk=",
   "wasm/ErjDPpWeZCMFiI2oomS9+vasnxxByrlLQZ+UHTUycgxJ": "eC90ZXN0"
- }
+ },
+ "upgrades": [
+  {
+   "msg": "CiovY29zbW9zLnVwZ3JhZGUudjFiZXRhMS5Nc2dTb2Z0d2FyZVVwZ3JhZGUSTAorbmliaTEwZDA3eTI2NWdtbXV2dDR6MHc5YXc4ODBqbnNyNzAwamQ4aHVscRIdCgJ2MxILCICSuMOY/v///wEY6AciBzxhICYgYj4=",
+   "gas": 81096,
+   "events": [
+    [
+     "execute",
+     "_contract_address",
+     "nibi1fft4f9ps0vf2gxtyly9vd5u09mnlhw33wck2yftw7u35ddxnrehqhtsgx3"
+    ],
+    [
+     "wasm",
+     "_contract_address",
+     "nibi1fft4f9ps0vf2gxtyly9vd5u09mnlhw33wck2yftw7u35ddxnrehqhtsgx3",
+     "action",
+     "schedule"
+    ]
+   ],
+   "changes": {
+    "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5ubmV4dF9pZA==": "Mg==",
+    "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5ucGVuZGluZw==": "eyJpZCI6IjIiLCJuYW1lIjoidjMiLCJibG9ja19oZWlnaHQiOiIxMDAwIiwidGFyZ2V0X3RpbWVfdW5peF9uYW5vcyI6bnVsbCwiaW5mbyI6IjxhICYgYj4ifQ=="
+   }
+  },
+  {
+   "msg": "CiovY29zbW9zLnVwZ3JhZGUudjFiZXRhMS5Nc2dTb2Z0d2FyZVVwZ3JhZGUSQworbmliaTFla3Rqc213NjltbDNkMnh3dGh3NDdma2E2ZjV4c3o3NmZ3ZzdldBIUCgJ2NBILCICSuMOY/v///wEY0A8=",
+   "error": "gov/13: expected nibi10d07y265gmmuvt4z0w9aw880jnsr700jd8hulq got nibi1ektjsmw69ml3d2xwthw47fka6f5xsz76fwg7et: expected gov account as only signer for proposal message",
+   "gas": 0,
+   "events": [],
+   "changes": {
+    "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5ubmV4dF9pZA==": "Mg==",
+    "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5ucGVuZGluZw==": "eyJpZCI6IjIiLCJuYW1lIjoidjMiLCJibG9ja19oZWlnaHQiOiIxMDAwIiwidGFyZ2V0X3RpbWVfdW5peF9uYW5vcyI6bnVsbCwiaW5mbyI6IjxhICYgYj4ifQ=="
+   }
+  },
+  {
+   "msg": "CiovY29zbW9zLnVwZ3JhZGUudjFiZXRhMS5Nc2dTb2Z0d2FyZVVwZ3JhZGUSQgorbmliaTEwZDA3eTI2NWdtbXV2dDR6MHc5YXc4ODBqbnNyNzAwamQ4aHVscRITCgJ2NBILCICSuMOY/v///wEYAQ==",
+   "error": "wasm/5: Generic error: upgrade height must not be in the past: execute wasm contract failed",
+   "gas": 69756,
+   "events": [],
+   "changes": {
+    "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5ubmV4dF9pZA==": "Mg==",
+    "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5ucGVuZGluZw==": "eyJpZCI6IjIiLCJuYW1lIjoidjMiLCJibG9ja19oZWlnaHQiOiIxMDAwIiwidGFyZ2V0X3RpbWVfdW5peF9uYW5vcyI6bnVsbCwiaW5mbyI6IjxhICYgYj4ifQ=="
+   }
+  },
+  {
+   "msg": "CiovY29zbW9zLnVwZ3JhZGUudjFiZXRhMS5Nc2dTb2Z0d2FyZVVwZ3JhZGUSOworbmliaTEwZDA3eTI2NWdtbXV2dDR6MHc5YXc4ODBqbnNyNzAwamQ4aHVscRIMCgJ2NRIGCJq6rNkG",
+   "gas": 83335,
+   "events": [
+    [
+     "execute",
+     "_contract_address",
+     "nibi1fft4f9ps0vf2gxtyly9vd5u09mnlhw33wck2yftw7u35ddxnrehqhtsgx3"
+    ],
+    [
+     "wasm",
+     "_contract_address",
+     "nibi1fft4f9ps0vf2gxtyly9vd5u09mnlhw33wck2yftw7u35ddxnrehqhtsgx3",
+     "action",
+     "schedule"
+    ]
+   ],
+   "changes": {
+    "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5ubmV4dF9pZA==": "Mw==",
+    "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5ucGVuZGluZw==": "eyJpZCI6IjMiLCJuYW1lIjoidjUiLCJibG9ja19oZWlnaHQiOm51bGwsInRhcmdldF90aW1lX3VuaXhfbmFub3MiOiIxNzk3OTg3NjEwMDAwMDAwMDAwIiwiaW5mbyI6IiJ9"
+   }
+  },
+  {
+   "msg": "CiovY29zbW9zLnVwZ3JhZGUudjFiZXRhMS5Nc2dTb2Z0d2FyZVVwZ3JhZGUSQAorbmliaTEwZDA3eTI2NWdtbXV2dDR6MHc5YXc4ODBqbnNyNzAwamQ4aHVscRIRCgJ2NhILCP///////////wE=",
+   "error": "undefined/1: target time is outside Wasm timestamp range",
+   "gas": 1099,
+   "events": [],
+   "changes": {
+    "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5ubmV4dF9pZA==": "Mw==",
+    "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5ucGVuZGluZw==": "eyJpZCI6IjMiLCJuYW1lIjoidjUiLCJibG9ja19oZWlnaHQiOm51bGwsInRhcmdldF90aW1lX3VuaXhfbmFub3MiOiIxNzk3OTg3NjEwMDAwMDAwMDAwIiwiaW5mbyI6IiJ9"
+   }
+  },
+  {
+   "msg": "CiovY29zbW9zLnVwZ3JhZGUudjFiZXRhMS5Nc2dTb2Z0d2FyZVVwZ3JhZGUSQworbmliaTEwZDA3eTI2NWdtbXV2dDR6MHc5YXc4ODBqbnNyNzAwamQ4aHVscRIUCgJ2NxILCICSuMOY/v///wEYuBc=",
+   "gas": 80878,
+   "events": [
+    [
+     "execute",
+     "_contract_address",
+     "nibi1fft4f9ps0vf2gxtyly9vd5u09mnlhw33wck2yftw7u35ddxnrehqhtsgx3"
+    ],
+    [
+     "wasm",
+     "_contract_address",
+     "nibi1fft4f9ps0vf2gxtyly9vd5u09mnlhw33wck2yftw7u35ddxnrehqhtsgx3",
+     "action",
+     "schedule"
+    ]
+   ],
+   "changes": {
+    "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5ubmV4dF9pZA==": "NA==",
+    "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5ucGVuZGluZw==": "eyJpZCI6IjQiLCJuYW1lIjoidjciLCJibG9ja19oZWlnaHQiOiIzMDAwIiwidGFyZ2V0X3RpbWVfdW5peF9uYW5vcyI6bnVsbCwiaW5mbyI6IiJ9"
+   }
+  },
+  {
+   "msg": "CigvY29zbW9zLnVwZ3JhZGUudjFiZXRhMS5Nc2dDYW5jZWxVcGdyYWRlEi0KK25pYmkxMGQwN3kyNjVnbW11dnQ0ejB3OWF3ODgwam5zcjcwMGpkOGh1bHE=",
+   "gas": 73731,
+   "events": [
+    [
+     "execute",
+     "_contract_address",
+     "nibi1fft4f9ps0vf2gxtyly9vd5u09mnlhw33wck2yftw7u35ddxnrehqhtsgx3"
+    ],
+    [
+     "wasm",
+     "_contract_address",
+     "nibi1fft4f9ps0vf2gxtyly9vd5u09mnlhw33wck2yftw7u35ddxnrehqhtsgx3",
+     "action",
+     "cancel"
+    ]
+   ],
+   "changes": {
+    "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5ubmV4dF9pZA==": "NA=="
+   }
+  },
+  {
+   "msg": "CigvY29zbW9zLnVwZ3JhZGUudjFiZXRhMS5Nc2dDYW5jZWxVcGdyYWRlEi0KK25pYmkxMGQwN3kyNjVnbW11dnQ0ejB3OWF3ODgwam5zcjcwMGpkOGh1bHE=",
+   "gas": 71731,
+   "events": [
+    [
+     "execute",
+     "_contract_address",
+     "nibi1fft4f9ps0vf2gxtyly9vd5u09mnlhw33wck2yftw7u35ddxnrehqhtsgx3"
+    ],
+    [
+     "wasm",
+     "_contract_address",
+     "nibi1fft4f9ps0vf2gxtyly9vd5u09mnlhw33wck2yftw7u35ddxnrehqhtsgx3",
+     "action",
+     "cancel"
+    ]
+   ],
+   "changes": {
+    "wasm/A0pXVJQwexKkGWT5CsbTjy7n+7oxdiyiJW73I0a00x5ubmV4dF9pZA==": "NA=="
+   }
+  }
+ ]
 }

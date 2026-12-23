@@ -28,9 +28,11 @@ use serde::{Deserialize, Serialize};
 use crate::block::STAKING;
 use crate::gov::GOV;
 use crate::messages_params::{proto_decimal, show, text_decimal, Decimal, ONE};
+use crate::messages_upgrade::UPGRADE;
+use crate::modules::upgrade_contract_key;
 use crate::steps::{distribution_events, slashing_events};
 use crate::tx::go_json;
-use crate::{messages_params, messages_validator};
+use crate::{messages_params, messages_upgrade, messages_validator};
 
 pub(crate) const DISTRIBUTION: &str = "x/distribution";
 pub(crate) const SLASHING: &str = "x/slashing";
@@ -156,6 +158,14 @@ impl Call {
             sudo: false,
             refusal: None,
         }
+    }
+
+    pub(crate) fn json(&self) -> &str {
+        &self.json
+    }
+
+    pub(crate) fn signer(&self) -> &[u8] {
+        &self.signer
     }
 
     pub(crate) fn by_sudo(self) -> Self {
@@ -586,7 +596,10 @@ fn parse(msg: &AnyMsg) -> wasm::Result<Option<Call>> {
         _ => {
             return Ok(match messages_params::parse(msg)? {
                 Some(call) => Some(call),
-                None => messages_validator::parse(msg)?,
+                None => match messages_validator::parse(msg)? {
+                    Some(call) => Some(call),
+                    None => messages_upgrade::parse(msg)?,
+                },
             })
         }
     }))
@@ -605,7 +618,11 @@ pub(crate) fn run(
         return Ok(None);
     };
     // Go's adapters look here for the contract without gas.
-    let Some(contract) = store.get(&keys::x_contract(call.role))? else {
+    let key = match call.role {
+        UPGRADE => upgrade_contract_key(),
+        role => keys::x_contract(role),
+    };
+    let Some(contract) = store.get(&key)? else {
         return Ok(None);
     };
     if let Some(refusal) = call.refusal {
@@ -635,6 +652,9 @@ fn run_call(
     let json = call.json.as_bytes();
     if call.role == GOV {
         return run_gov(host, ctx, branch, gas, contract, call);
+    }
+    if call.role == UPGRADE {
+        return messages_upgrade::run(host, ctx, branch, gas, contract, call);
     }
     if call.role == STAKING {
         if !call.sudo {

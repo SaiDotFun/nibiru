@@ -137,9 +137,13 @@ fn plain_authority(text: &str) -> wasm::Result<Vec<u8>> {
         .map_err(|e| invalid(format!("invalid authority address: {e}")))
 }
 
+pub(crate) fn gov_address() -> String {
+    encode_address(&module_address("gov"))
+}
+
 /// Makes the call fail, after its fee, unless governance signed it.
 fn only_gov(call: Call, authority: &str) -> Call {
-    let gov = encode_address(&module_address("gov"));
+    let gov = gov_address();
     if authority == gov {
         return call;
     }

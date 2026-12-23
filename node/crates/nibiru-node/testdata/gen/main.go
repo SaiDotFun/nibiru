@@ -54,6 +54,9 @@ type file struct {
 	// grant, whose records are in RoleRecords.
 	WasmGenesis string            `json:"wasm_genesis,omitempty"`
 	RoleRecords map[string]string `json:"role_records,omitempty"`
+	// Messages that governance sends to x-upgrade one after the other, on the
+	// state before the block.
+	Upgrades []upgradeMessage `json:"upgrades,omitempty"`
 	// The EVM section exported after the transactions, and the EVM records then.
 	EvmGenesis string            `json:"evm_genesis,omitempty"`
 	EvmRecords map[string]string `json:"evm_records,omitempty"`
@@ -103,6 +106,7 @@ func main() {
 
 	header := c.Ctx().BlockHeader()
 	out := file{Header: b64(must(header.Marshal())), State: dump(c), ContractQueries: contractQueries(c)}
+	out.upgradeMessages(c)
 	out.exportWasm(c, sdk.MustAccAddressFromBech32(contract))
 	txConfig := c.App.GetTxConfig()
 	rng := rand.New(rand.NewSource(2))

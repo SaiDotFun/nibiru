@@ -138,31 +138,50 @@ const UPGRADE_QUERY_GAS: u64 = 1_000_000;
 /// Go's `SelectionGasLimit`.
 const SELECTION_GAS: u64 = 1_000_000;
 
-fn upgrade_number(text: &str) -> Result<u64> {
-    text.parse()
-        .map_err(|e| Error::Node(format!("x-upgrade number {text}: {e}")))
+/// Go's `selectionFailureKey`.
+pub(crate) const SELECTION_FAILURE: &[u8] = &[5];
+
+fn upgrade_number(text: &str) -> wasm::Result<u64> {
+    text.parse().map_err(|e| {
+        wasm::Error::undefined(format!("x-upgrade number {text}: {e}"))
+    })
 }
 
 fn ask_upgrade<T: DeserializeOwned>(
-    modules: &Modules,
+    host: &WasmHost,
     state: &dyn KvRead,
-    ctx: &BlockCtx,
+    ctx: &Ctx,
     contract: &[u8],
     query: &str,
-) -> Result<Option<T>> {
+) -> wasm::Result<Option<T>> {
     let run = &mut State {
         store: &mut Overlay::new(state),
         gas: &mut TxGas::finite(UPGRADE_QUERY_GAS),
         events: &mut vec![],
     };
-    let answer = modules.wasm.query_smart(
-        &Ctx::new(ctx),
-        run,
-        contract,
-        query.as_bytes(),
-    )?;
+    let answer = host.query_smart(ctx, run, contract, query.as_bytes())?;
     serde_json::from_slice(&answer)
-        .map_err(|e| Error::Node(format!("x-upgrade answer: {e}")))
+        .map_err(|e| wasm::Error::undefined(format!("x-upgrade answer: {e}")))
+}
+
+/// The name and height of the plan that x-upgrade holds, once it has a height.
+/// The query runs on a gas meter of its own.
+pub(crate) fn current_plan(
+    host: &WasmHost,
+    state: &dyn KvRead,
+    ctx: &Ctx,
+    contract: &[u8],
+) -> wasm::Result<Option<(String, u64)>> {
+    #[derive(Deserialize)]
+    struct ContractPlan {
+        name: String,
+        block_height: String,
+    }
+    let query = r#"{"current_plan":{}}"#;
+    let plan: Option<ContractPlan> =
+        ask_upgrade(host, state, ctx, contract, query)?;
+    plan.map(|p| Ok((p.name, upgrade_number(&p.block_height)?)))
+        .transpose()
 }
 
 /// Lets the x-upgrade contract choose the height of an upgrade whose time has
@@ -188,13 +207,18 @@ fn select_upgrade_height(
         category: String,
     }
     let query = r#"{"time_target":{}}"#;
-    let Some(target) =
-        ask_upgrade::<TimeTarget>(modules, &*state, ctx, contract, query)?
+    let host = &modules.wasm;
+    let Some(target) = ask_upgrade::<TimeTarget>(
+        host,
+        &*state,
+        &Ctx::new(ctx),
+        contract,
+        query,
+    )?
     else {
         return Ok(vec![]);
     };
-    // Go's `selectionFailureKey`.
-    let failure_key = store_key("upgrade", &[5]);
+    let failure_key = store_key("upgrade", SELECTION_FAILURE);
     if let Some(bytes) = state.get(&failure_key)? {
         let failure: SelectionFailure =
             serde_json::from_slice(&bytes).map_err(|e| {
@@ -247,21 +271,14 @@ fn upgrade(
     state: &mut dyn KvWrite,
     block: &Block,
 ) -> Result<Vec<Event>> {
-    #[derive(Deserialize)]
-    struct ContractPlan {
-        name: String,
-        block_height: String,
-    }
     let mut events = vec![];
     // The marker that Go calls `contractAddressKey`.
     let contract = state.get(&upgrade_contract_key())?;
     let (name, height) = if let Some(contract) = contract {
         events = select_upgrade_height(modules, state, block.ctx, &contract)?;
-        let query = r#"{"current_plan":{}}"#;
-        let plan: Option<ContractPlan> =
-            ask_upgrade(modules, &*state, block.ctx, &contract, query)?;
-        match plan {
-            Some(plan) => (plan.name, upgrade_number(&plan.block_height)?),
+        let ctx = &Ctx::new(block.ctx);
+        match current_plan(&modules.wasm, &*state, ctx, &contract)? {
+            Some(plan) => plan,
             None => return Ok(events),
         }
     } else {
