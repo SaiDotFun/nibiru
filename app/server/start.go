@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -219,6 +220,7 @@ which accepts a path for the resulting pprof file.
 	cmd.Flags().Bool(dbconvert.FlagConvert, false, "Convert GoLevelDB databases to Pebble before starting")
 	cmd.Flags().Bool(flatshadow.Flag, false, "Build and follow a flat copy of the application state; the node keeps using IAVL. The copy needs 10 GiB of free disk space to start and deletes itself below 5 GiB. It is given up when the journal holds up one block for 500 ms, or the last 100 blocks for 5 s in all")
 	cmd.Flags().Int64(flatshadow.SwitchFlag, 0, "With --"+flatshadow.Flag+": first height that runs on the flat store. The node exits with code 75 before it and switches when it is started again. A supervisor must restart it after a failure, as systemd does with Restart=on-failure or Restart=always. A node that is still catching up can exit with another failure instead; start it again as well (localnet only)")
+	cmd.Flags().Bool(flatshadow.OldHeightsFlag, false, "On the flat store: answer queries for heights before the switch from the node's old application.db, which must stay in place. No effect before the switch")
 	cmd.Flags().Bool(flatshadow.StoreFlag, false, "Run the application on the flat store, which changes the app hash (localnet only)")
 
 	cmd.Flags().Bool(GRPCOnly, false, "Start the node in gRPC query only mode without Tendermint process")
@@ -337,7 +339,15 @@ func openAppDB(ctx *sdkserver.Context, home string) (dbm.DB, error) {
 	if ctx.Viper.GetBool(flatshadow.Flag) {
 		return nil, fmt.Errorf("--%s and --%s cannot be used together", flatshadow.StoreFlag, flatshadow.Flag)
 	}
-	return flatshadow.OpenStore(dataDir, ctx.Config.StateSync.Enable, ctx.Logger)
+	db, err := flatshadow.OpenStore(dataDir, ctx.Config.StateSync.Enable, ctx.Logger)
+	if err != nil || !ctx.Viper.GetBool(flatshadow.OldHeightsFlag) {
+		return db, err
+	}
+	both, err := flatshadow.WithOldHeights(db, dataDir)
+	if err != nil {
+		return nil, errors.Join(err, db.Close())
+	}
+	return both, nil
 }
 
 // recordCleanStop lets the next start remove the originals of converted

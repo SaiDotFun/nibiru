@@ -3,6 +3,7 @@ package flatshadow
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -17,12 +18,17 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/flatswitch"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/live"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/router"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/snapshot"
 )
 
 // StoreFlag runs the application on the flat store instead of IAVL. It changes
 // the app hash, so every validator has to switch at the same height.
 const StoreFlag = "flat-store"
+
+// OldHeightsFlag answers queries for heights before the switch from the node's
+// old application.db.
+const OldHeightsFlag = "flat-old-heights"
 
 // usedFile exists once a node has opened the flat database as its state.
 const usedFile = "flat-store.used"
@@ -234,6 +240,36 @@ func (s *Shadow) checkStore(db dbm.DB, raw *pebble.DB, stateSync bool) error {
 	return nil
 }
 
+// database is a name for the embedded field that leaves DB to the method below.
+type database = dbm.DB
+
+// withFrozen is the flat database together with the IAVL database that the node
+// ran on before the switch.
+type withFrozen struct {
+	database
+	raw    *pebble.DB
+	frozen dbm.DB
+}
+
+func (db withFrozen) DB() *pebble.DB { return db.raw }
+
+func (db withFrozen) Close() error { return errors.Join(db.database.Close(), db.frozen.Close()) }
+
+// WithOldHeights adds the node's application.db, read-only, to a database from
+// OpenStore. StoreOption then answers heights before the switch from it. Do not
+// use it with a guard: these files are the node's own.
+func WithOldHeights(db dbm.DB, dataDir string) (dbm.DB, error) {
+	backed, ok := db.(pebbleBacked)
+	if !ok || openPebble == nil {
+		return nil, fmt.Errorf("--%s needs Pebble, not %T", OldHeightsFlag, db)
+	}
+	frozen, err := openPebble("application", dataDir, &pebble.Options{ReadOnly: true, ErrorIfNotExists: true})
+	if err != nil {
+		return nil, fmt.Errorf("--%s: the node's old application.db: %w", OldHeightsFlag, err)
+	}
+	return withFrozen{db, backed.DB(), frozen}, nil
+}
+
 // StoreOption makes a BaseApp use the flat store on a database from OpenStore.
 // Pass it to NewNibiruApp before the options that configure the store.
 func StoreOption(db dbm.DB, logger log.Logger) (func(*baseapp.BaseApp), error) {
@@ -241,14 +277,23 @@ func StoreOption(db dbm.DB, logger log.Logger) (func(*baseapp.BaseApp), error) {
 	if !ok {
 		return nil, fmt.Errorf("--%s needs Pebble, not %T", StoreFlag, db)
 	}
-	return func(app *baseapp.BaseApp) { app.SetCMS(multi.NewStore(backed.DB(), logger)) }, nil
+	store := multi.NewStore(backed.DB(), logger)
+	if old, ok := db.(withFrozen); ok {
+		routed, err := router.NewStore(store, old.raw, old.frozen, logger)
+		if err != nil {
+			return nil, errors.Join(fmt.Errorf("--%s: %w", OldHeightsFlag, err), store.Close())
+		}
+		return func(app *baseapp.BaseApp) { app.SetCMS(routed) }, nil
+	}
+	return func(app *baseapp.BaseApp) { app.SetCMS(store) }, nil
 }
 
 // CloseStore returns the function that closes app's flat store, to call before
 // its database closes. It fails if the app does not use one.
 func CloseStore(app any) (func() error, error) {
 	if a, ok := app.(App); ok {
-		if store, ok := a.GetBaseApp().CommitMultiStore().(*multi.Store); ok {
+		// The IAVL store has no Close.
+		if store, ok := a.GetBaseApp().CommitMultiStore().(io.Closer); ok {
 			return store.Close, nil
 		}
 	}
