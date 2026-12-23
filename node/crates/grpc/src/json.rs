@@ -17,7 +17,7 @@ use sha3::{Digest, Keccak256};
 use crate::methods::POOL;
 
 /// Deeper messages are refused. Go has no limit here, but its decoder does.
-const MAX_DEPTH: usize = 100;
+pub const MAX_DEPTH: usize = 100;
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -175,12 +175,24 @@ fn write_list(
         write_value(out, field, &[value], style, depth)
     };
     let packable = !matches!(field.kind(), Kind::String | Kind::Bytes | Kind::Message(_));
+    let fixed = matches!(
+        field.kind(),
+        Kind::Fixed32
+            | Kind::Fixed64
+            | Kind::Sfixed32
+            | Kind::Sfixed64
+            | Kind::Float
+            | Kind::Double
+    );
     for value in values {
         match value {
             Wire::Varint(n) => item(Wire::Varint(*n))?,
             Wire::Bits64(n) => item(Wire::Bits64(*n))?,
             Wire::Bits32(n) => item(Wire::Bits32(*n))?,
             Wire::Bytes(b) if !packable => item(Wire::Bytes(b))?,
+            Wire::Bytes(_) if fixed => {
+                return Err(format!("{}: not supported", field.full_name()));
+            }
             Wire::Bytes(mut packed) => {
                 while !packed.is_empty() {
                     let n = decode_varint(&mut packed).map_err(|e| e.to_string())?;
@@ -260,11 +272,26 @@ fn write_value(
             Some(value) => out.push_str(&format!("\"{}\"", value.name())),
             None => out.push_str(&(number as i32).to_string()),
         },
-        Kind::Float | Kind::Double => {
-            return Err(format!("{}: floats are not supported", field.full_name()));
-        }
+        Kind::Double => write_double(out, f64::from_bits(number)),
+        Kind::Float => return Err(format!("{}: not supported", field.full_name())),
     }
     Ok(())
+}
+
+/// As `encoding/json` does. The only such field is the retired size of an
+/// Ethereum transaction.
+fn write_double(out: &mut String, n: f64) {
+    let size = n.abs();
+    if n.is_nan() {
+        out.push_str("\"NaN\"");
+    } else if n.is_infinite() {
+        out.push_str(if n > 0.0 { "\"Infinity\"" } else { "\"-Infinity\"" });
+    } else if size != 0.0 && !(1e-6..1e21).contains(&size) {
+        let text = format!("{n:e}");
+        out.push_str(&if text.contains("e-") { text } else { text.replace('e', "e+") });
+    } else {
+        out.push_str(&n.to_string());
+    }
 }
 
 fn is_text(field: &FieldDescriptor) -> bool {
@@ -461,7 +488,7 @@ fn push_char(out: &mut String, c: char) {
 
 /// JSON made by a contract, without the space between its tokens. Go refuses
 /// the whole response when it is not valid.
-fn write_compact(out: &mut String, json: &[u8]) -> Result<()> {
+pub fn write_compact(out: &mut String, json: &[u8]) -> Result<()> {
     serde_json::from_slice::<IgnoredAny>(json)
         .map_err(|e| format!("json: error calling MarshalJSON: {e}"))?;
     let (mut quoted, mut escaped) = (false, false);
@@ -479,14 +506,14 @@ fn write_compact(out: &mut String, json: &[u8]) -> Result<()> {
 }
 
 /// What the gogoproto options of a field change in its JSON.
-struct Rule {
-    nullable: bool,
-    std_time: bool,
-    json_tag: bool,
+pub struct Rule {
+    pub nullable: bool,
+    pub std_time: bool,
+    pub json_tag: bool,
     /// `go_type` is a type with its own JSON, not only another name for bytes.
-    custom: bool,
+    pub custom: bool,
     /// Without its package.
-    go_type: String,
+    pub go_type: String,
 }
 
 const DEFAULT_RULE: &Rule = &Rule {
@@ -528,6 +555,32 @@ static RULES: LazyLock<HashMap<String, Rule>> = LazyLock::new(|| {
     rules
 });
 
-fn rule(field: &FieldDescriptor) -> &'static Rule {
+pub fn rule(field: &FieldDescriptor) -> &'static Rule {
     RULES.get(field.full_name()).unwrap_or(DEFAULT_RULE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use prost::Message;
+    use prost_types::Any;
+
+    #[test]
+    fn refuses_deep_nesting() {
+        let body = POOL.get_message_by_name("cosmos.tx.v1beta1.TxBody").unwrap();
+        let nested = |depth: usize| {
+            (0..depth).fold(Vec::new(), |value, _| {
+                let type_url = "/cosmos.tx.v1beta1.TxBody".into();
+                let any = Any { type_url, value }.encode_to_vec();
+                // Field 1, `messages`.
+                let mut body = vec![0x0a];
+                prost::encoding::encode_varint(any.len() as u64, &mut body);
+                body.extend(any);
+                body
+            })
+        };
+        assert!(to_json(&body, &nested(10)).is_ok());
+        let error = to_json(&body, &nested(5000)).unwrap_err();
+        assert_eq!(error, "message is nested too deeply");
+    }
 }

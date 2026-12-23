@@ -1,5 +1,7 @@
-//! Builds an encoded request from a REST path, its query and its body, by the
-//! rules of Go's grpc-gateway.
+//! Builds an encoded request from a REST path and its query, by the rules of
+//! Go's grpc-gateway.
+
+use std::collections::BTreeMap;
 
 use base64::prelude::{Engine, BASE64_STANDARD, BASE64_URL_SAFE};
 use prost::Message;
@@ -20,30 +22,17 @@ pub fn from_query(
         set(&mut request, &[name], 0, &[value.clone()])
             .map_err(|e| format!("type mismatch, parameter: {name}, error: {e}"))?;
     }
-    let mut query: Vec<(String, Vec<String>)> = form_urlencoded::parse(query.as_bytes())
-        .fold(Vec::new(), |mut all, (key, value)| {
-            match all.iter_mut().find(|(k, _)| *k == key) {
-                Some((_, values)) => values.push(value.into()),
-                None => all.push((key.into(), vec![value.into()])),
-            }
-            all
-        });
-    query.retain(|(key, _)| !path.iter().any(|(name, _)| key.split('.').next() == Some(name)));
-    for (key, values) in &query {
+    let mut fields = BTreeMap::<String, Vec<String>>::new();
+    for (key, value) in form_urlencoded::parse(query.as_bytes()) {
+        let first = key.split('.').next();
+        if !path.iter().any(|(name, _)| first == Some(name)) {
+            fields.entry(key.into()).or_default().push(value.into());
+        }
+    }
+    for (key, values) in &fields {
         set(&mut request, &key.split('.').collect::<Vec<_>>(), 0, values)?;
     }
     Ok(request.encode_to_vec())
-}
-
-pub fn from_body(message: MessageDescriptor, body: &[u8]) -> Result<Vec<u8>> {
-    // Go reads an empty body as an empty request.
-    if body.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut json = serde_json::Deserializer::from_slice(body);
-    DynamicMessage::deserialize(message, &mut json)
-        .map(|m| m.encode_to_vec())
-        .map_err(|e| e.to_string())
 }
 
 /// Sets the field at `path`, of which `message` holds the part from `at` on. Go
@@ -86,7 +75,7 @@ fn set(
 }
 
 /// The type's name in Go's error messages, such as `query.PageRequest`.
-fn go_name(file: &FileDescriptor, name: &str) -> String {
+pub fn go_name(file: &FileDescriptor, name: &str) -> String {
     let options = file.file_descriptor_proto().options.as_ref();
     let package = options.and_then(|o| o.go_package.as_deref()).unwrap_or_default();
     format!("{}.{name}", package.rsplit(['/', ';']).next().unwrap_or_default())
@@ -136,4 +125,24 @@ fn parse(field: &FieldDescriptor, text: &str) -> Result<Value> {
             return Err(format!("{} cannot be set in a query", field.name()));
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::methods::POOL;
+
+    #[test]
+    fn a_long_query_is_read_in_time() {
+        let name = "cosmos.bank.v1beta1.QueryAllBalancesRequest";
+        let message = POOL.get_message_by_name(name).unwrap();
+        let mut query: String = (0..150_000).map(|n| format!("{n}&")).collect();
+        query += "pagination.limit=3&address=other";
+        let path = [("address", "a".to_owned())];
+        let start = std::time::Instant::now();
+        let request = from_query(message, &path, &query).unwrap();
+        assert_eq!(request, b"\x0a\x01a\x12\x02\x18\x03");
+        // Comparing each key with all others takes minutes.
+        assert!(start.elapsed().as_secs() < 10);
+    }
 }

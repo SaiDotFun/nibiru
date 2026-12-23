@@ -12,7 +12,7 @@ pub struct Blockchain {
     #[serde(with = "go")]
     pub last_height: i64,
     #[serde(with = "go")]
-    pub block_metas: Vec<BlockMeta>,
+    pub block_metas: Vec<Option<BlockMeta>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -40,9 +40,17 @@ pub struct FoundHeader {
 
 #[derive(Serialize, Deserialize)]
 pub struct CommitResult {
-    #[serde(with = "go")]
-    pub signed_header: SignedHeader,
+    pub signed_header: HeaderAndCommit,
     pub canonical: bool,
+}
+
+/// A `SignedHeader` whose commit may be missing from the store.
+#[derive(Serialize, Deserialize)]
+pub struct HeaderAndCommit {
+    #[serde(with = "go")]
+    pub header: Header,
+    #[serde(with = "go")]
+    pub commit: Option<Commit>,
 }
 
 #[derive(Serialize, Deserialize)]

@@ -1,7 +1,9 @@
 //! A [`ChainBackend`] over the RPC of a running Go node.
 
+use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::{prelude::BASE64_STANDARD, Engine};
 use nibiru_bft_state::CommittedBlock;
@@ -10,13 +12,15 @@ use nibiru_bft_types::*;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::value::RawValue;
-use serde_json::{json, Value};
+use serde_json::{from_str, json, Map, Value};
 use tokio::sync::broadcast;
 
 use crate::json::{go, Go};
+use crate::jsonrpc::encode;
 use crate::results::*;
 use crate::{
-    ChainBackend, Error, FoundCommit, Heights, Mempool, NodeStatus, Result,
+    Args, ChainBackend, Error, Failure, FoundCommit, Heights, Mempool,
+    NodeStatus, Result, Search,
 };
 
 /// Longest wait for the Go node. It gives up on a request after 10 seconds.
@@ -24,6 +28,7 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 /// Fits a genesis chunk and the largest block, both in base64.
 const MAX_RESPONSE: u64 = 256 << 20;
 const POLL: Duration = Duration::from_millis(100);
+const EVIDENCE_REFUSED: &str = "failed to add evidence: ";
 /// Blocks that a slow subscriber may be behind.
 const BLOCK_BUFFER: usize = 64;
 
@@ -84,6 +89,38 @@ impl Client {
         method: &str,
         params: Value,
     ) -> Result<T> {
+        let call = json!({
+            "jsonrpc": "2.0", "id": 1, "method": method, "params": params,
+        });
+        let sent = self
+            .agent
+            .post(&self.url)
+            .header("Content-Type", "application/json")
+            .send(call.to_string());
+        self.read(method, sent)
+    }
+
+    fn call_uri<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        args: &HashMap<String, String>,
+    ) -> Result<T> {
+        let sent = self
+            .agent
+            .get(format!("{}/{method}", self.url))
+            .query_pairs(args)
+            .call();
+        self.read(method, sent)
+    }
+
+    fn read<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        response: std::result::Result<
+            ureq::http::Response<ureq::Body>,
+            ureq::Error,
+        >,
+    ) -> Result<T> {
         #[derive(Deserialize)]
         struct Reply {
             #[serde(default)]
@@ -94,20 +131,12 @@ impl Client {
         struct GoError {
             message: String,
             #[serde(default)]
-            data: String,
+            data: Value,
         }
         let failed = |e: &dyn std::fmt::Display| {
             Error(format!("{method} on the Go node failed: {e}"))
         };
-        let call = json!({
-            "jsonrpc": "2.0", "id": 1, "method": method, "params": params,
-        });
-        let mut response = self
-            .agent
-            .post(&self.url)
-            .header("Content-Type", "application/json")
-            .send(call.to_string())
-            .map_err(|e| failed(&e))?;
+        let mut response = response.map_err(|e| failed(&e))?;
         let body = response
             .body_mut()
             .with_config()
@@ -117,9 +146,10 @@ impl Client {
         let reply: Reply =
             serde_json::from_slice(&body).map_err(|e| failed(&e))?;
         if let Some(e) = reply.error {
-            return Err(Error(match e.data.is_empty() {
-                true => e.message,
-                false => e.data,
+            return Err(Error(match e.data {
+                Value::Null => e.message,
+                Value::String(why) => why,
+                why => format!("{}: {why}", e.message),
             }));
         }
         // Go leaves out the result of a commit that it does not have.
@@ -159,14 +189,19 @@ impl Client {
         }))
     }
 
-    /// Sends the blocks from `next` on. The results are there once the state
-    /// is saved. After an error it tries again at the next poll.
+    /// Sends the blocks from `next` on, or skips them if nobody listens. The
+    /// results are there once the state is saved. After an error it tries again
+    /// at the next poll.
     fn follow(
         &self,
         next: &mut i64,
         to: &broadcast::Sender<Arc<CommittedBlock>>,
     ) {
         let Ok(heights) = self.heights() else { return };
+        if to.receiver_count() == 0 {
+            *next = heights.latest + 1;
+            return;
+        }
         *next = heights.base.max(*next);
         while *next <= heights.latest {
             let Ok(Some((id, block))) = self.block(*next) else {
@@ -175,7 +210,7 @@ impl Client {
             let Ok(Some(results)) = self.results(*next) else {
                 return;
             };
-            // Fails if nobody listens.
+            // Fails if the last listener just left.
             let _ = to.send(Arc::new(CommittedBlock {
                 block: Arc::new(block),
                 id,
@@ -223,7 +258,7 @@ impl ChainBackend for GoNode {
         });
         let found: Option<Blockchain> =
             known(self.client.call("blockchain", range))?;
-        Ok(found.and_then(|mut f| f.block_metas.pop()))
+        Ok(found.and_then(|mut f| f.block_metas.pop().flatten()))
     }
 
     fn block(&self, height: i64) -> Result<Option<(BlockId, Block)>> {
@@ -246,9 +281,11 @@ impl ChainBackend for GoNode {
     fn commit(&self, height: i64) -> Result<Option<FoundCommit>> {
         let found: Option<Option<CommitResult>> =
             known(self.client.call("commit", at(height)))?;
-        Ok(found.flatten().map(|f| FoundCommit {
-            commit: f.signed_header.commit,
-            canonical: f.canonical,
+        Ok(found.flatten().and_then(|f| {
+            Some(FoundCommit {
+                commit: f.signed_header.commit?,
+                canonical: f.canonical,
+            })
         }))
     }
 
@@ -342,10 +379,7 @@ impl ChainBackend for GoNode {
         Ok(info.response)
     }
 
-    fn query(
-        &self,
-        request: abci::RequestQuery,
-    ) -> Result<abci::ResponseQuery> {
+    fn query(&self, request: abci::RequestQuery) -> Result<abci::ResponseQuery> {
         let params = json!({
             "path": request.path,
             "data": hex::encode(&request.data),
@@ -415,9 +449,52 @@ impl ChainBackend for GoNode {
 
     fn broadcast_evidence(&self, evidence: Evidence) -> Result<Hash> {
         let params = json!({ "evidence": Go(evidence) });
-        let sent: BroadcastEvidence =
-            self.client.call("broadcast_evidence", params)?;
-        Ok(sent.hash)
+        let sent: Result<BroadcastEvidence> =
+            self.client.call("broadcast_evidence", params);
+        // The server that uses this backend adds the prefix itself.
+        let bare = |e: Error| match e.0.strip_prefix(EVIDENCE_REFUSED) {
+            Some(why) => Error(why.into()),
+            None => e,
+        };
+        sent.map(|s| s.hash).map_err(bare)
+    }
+}
+
+/// Passes searches on, with the arguments as the client wrote them.
+impl Search for GoNode {
+    fn call(
+        &self,
+        method: &str,
+        args: &Args,
+        _deadline: Instant,
+        _cancelled: &AtomicBool,
+    ) -> std::result::Result<String, Failure> {
+        let client = &self.client;
+        let (result, prefix) = match args.uri {
+            true => (client.call_uri(method, &args.values), "http params"),
+            false => {
+                let params: std::result::Result<Map<String, Value>, _> = args
+                    .values
+                    .iter()
+                    .map(|(name, v)| Ok((name.clone(), from_str(v)?)))
+                    .collect();
+                let params = params
+                    .map_err(|e: serde_json::Error| {
+                        Failure::Params(e.to_string())
+                    })?
+                    .into();
+                (client.call(method, params), "json params")
+            }
+        };
+        let result: Result<Box<RawValue>> = result;
+        let prefix = format!("error converting {prefix} to arguments: ");
+        match result {
+            Ok(result) => Ok(encode(&result)),
+            Err(e) => Err(match e.0.strip_prefix(&prefix) {
+                Some(why) => Failure::Params(why.into()),
+                None => Failure::Call(e.0),
+            }),
+        }
     }
 }
 
@@ -427,4 +504,4 @@ fn with_tx(tx: &[u8]) -> Value {
 
 #[cfg(test)]
 #[path = "go_node_test.rs"]
-mod tests;
+pub(crate) mod tests;

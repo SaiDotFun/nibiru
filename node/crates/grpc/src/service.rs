@@ -61,10 +61,10 @@ pub(crate) struct NodeInfoResponse {
 }
 
 #[derive(Clone, PartialEq, Message)]
-struct GetTxResponse {
+pub(crate) struct GetTxResponse {
     /// `TxRaw` and `Tx` have the same encoding, so this is the transaction.
     #[prost(bytes = "bytes", tag = "1")]
-    tx: Bytes,
+    pub tx: Bytes,
     #[prost(message, optional, tag = "2")]
     tx_response: Option<TxResponse>,
 }
@@ -107,7 +107,7 @@ struct TxResponse {
 
 impl Service {
     /// Runs at most `max_running` requests at a time and refuses the others.
-    /// `timeout` covers reading a request and answering it.
+    /// One that takes longer than `timeout` fails.
     pub fn new(
         chain: Arc<dyn ChainBackend>,
         version: VersionInfo,
@@ -122,7 +122,12 @@ impl Service {
         }
     }
 
-    /// Reads a request with `read`, then answers it on a blocking thread.
+    pub(crate) fn timeout(&self) -> Duration {
+        self.timeout
+    }
+
+    /// Answers a request on a blocking thread. The caller has read all of it, so
+    /// a slow client holds no place.
     ///
     /// The backend cannot be interrupted, so a request that times out keeps its
     /// place until the backend returns. `finish` runs on the same thread.
@@ -130,7 +135,7 @@ impl Service {
         &self,
         method: &'static Method,
         height: Option<String>,
-        read: impl std::future::Future<Output = Result<Bytes, Status>>,
+        request: Bytes,
         finish: impl FnOnce(Reply) -> Result<T, Status> + Send + 'static,
     ) -> Result<T, Status> {
         let place = self
@@ -138,19 +143,16 @@ impl Service {
             .clone()
             .try_acquire_owned()
             .map_err(|_| Status::resource_exhausted("too many requests are running"))?;
-        let work = async {
-            let request = read.await?;
-            let service = self.clone();
-            tokio::task::spawn_blocking(move || {
-                let _place = place;
-                finish(service.call(method, request, height.as_deref())?)
-            })
-            .await
-            .unwrap_or_else(|_| Err(Status::internal("the request failed")))
-        };
-        tokio::time::timeout(self.timeout, work)
-            .await
-            .unwrap_or_else(|_| Err(Status::deadline_exceeded("the request took too long")))
+        let service = self.clone();
+        let work = tokio::task::spawn_blocking(move || {
+            let _place = place;
+            finish(service.call(method, request, height.as_deref())?)
+        });
+        match tokio::time::timeout(self.timeout, work).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err(Status::internal("the request failed")),
+            Err(_) => Err(Status::deadline_exceeded("the request took too long")),
+        }
     }
 
     /// Answers one request. It may block. `height` is the header's text.

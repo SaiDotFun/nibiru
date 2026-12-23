@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
+use serde_json::Value;
 
 /// One call. A call without an ID is a notification and gets no reply.
 #[derive(Debug, Deserialize)]
@@ -37,7 +38,16 @@ impl Request {
         max_batch: usize,
     ) -> std::result::Result<Self, BadRequest> {
         let first = body.iter().find(|b| !b.is_ascii_whitespace());
-        let json = |e: serde_json::Error| BadRequest::Json(e.to_string());
+        let json = |e: serde_json::Error| {
+            BadRequest::Json(match e.is_eof() {
+                true => "unexpected end of JSON input".into(),
+                false => e.to_string(),
+            })
+        };
+        // Go reads it as an empty batch.
+        if body.trim_ascii() == b"null" {
+            return Ok(Self::Batch(Vec::new()));
+        }
         if first != Some(&b'[') {
             return serde_json::from_slice(body).map(Self::Single).map_err(json);
         }
@@ -59,16 +69,21 @@ impl Request {
 pub struct RpcError {
     pub code: i64,
     pub message: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub data: String,
+    /// The reason. Text, except in a few errors such as an overload.
+    #[serde(skip_serializing_if = "Value::is_null")]
+    pub data: Value,
 }
 
 impl RpcError {
+    /// Leaves out an empty `data`, as Go does.
     pub fn new(code: i64, message: &str, data: impl ToString) -> Self {
         Self {
             code,
             message: message.into(),
-            data: data.to_string(),
+            data: match data.to_string() {
+                text if text.is_empty() => Value::Null,
+                text => text.into(),
+            },
         }
     }
 

@@ -2,11 +2,15 @@
 //!
 //! `record` runs against a live node and writes `testdata/node.jsonl`: every
 //! request, Go's answer, and what the backend returned. `replay` needs only that
-//! file. To record again, from `node/`:
+//! file.
+//!
+//! The recorded node is `ud/rome-base` at ad608f30a, built with `-trimpath`. To
+//! record again, from `node/`:
 //!
 //! ```text
-//! python3 crates/grpc/testdata/localnet.py NIBID HOME ../evm/precompile/test/hello_world_counter.wasm
-//! A6_NET=HOME cargo test -p nibiru-node-grpc record -- --ignored
+//! WASM=../evm/precompile/test/hello_world_counter.wasm
+//! python3 crates/grpc/testdata/localnet.py NIBID HOME $WASM
+//! GO_NODE_HOME=HOME cargo test -p nibiru-node-grpc record -- --ignored
 //! kill $(cat HOME/pid)
 //! ```
 
@@ -23,6 +27,7 @@ use nibiru_bft_state::CommittedBlock;
 use nibiru_bft_types::{
     Block, BlockId, BlockMeta, ConsensusParams, Evidence, Hash, PublicKey, Validator,
 };
+use nibiru_node_rpc::transport::Limits;
 use nibiru_node_rpc::{
     ChainBackend, Error, FoundCommit, GoNode, Heights, Mempool, NodeStatus,
 };
@@ -35,36 +40,37 @@ use tonic::transport::Endpoint;
 use tonic::{Code, Request};
 
 use crate::grpc::Raw;
-use crate::methods::METHODS;
-use crate::request::from_body;
-use crate::service::NodeInfoResponse;
-use crate::{serve_grpc, serve_rest, RestConfig, Service, HEIGHT_HEADER};
+use crate::from_json::from_json;
+use crate::json::to_json;
+use crate::methods::{METHODS, POOL};
+use crate::service::{GetTxResponse, NodeInfoResponse};
+use crate::{serve_grpc, serve_rest, Service, VersionInfo, HEIGHT_HEADER};
 
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/node.jsonl");
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-struct Case {
+pub struct Case {
     /// `GET` if absent, or `POST` if there is a body.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    verb: Option<String>,
+    pub verb: Option<String>,
     /// A REST path, or a gRPC path when `request` is set.
-    path: String,
+    pub path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    request: Option<String>,
+    pub request: Option<String>,
     /// The body of a REST `POST`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    post: Option<String>,
+    pub post: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    height: Option<String>,
+    pub height: Option<String>,
 }
 
 /// An HTTP status or a gRPC code, the height header, and the body. For a gRPC
 /// error the body is its message.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-struct Answer {
-    code: i32,
+pub struct Answer {
+    pub code: i32,
     height: Option<String>,
-    body: String,
+    pub body: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -75,9 +81,9 @@ enum Line {
 }
 
 /// Records what a Go node answers the service, or repeats it.
-struct Tape {
+pub struct Tape {
     node: Option<GoNode>,
-    seen: Mutex<BTreeMap<String, Option<String>>>,
+    pub seen: Mutex<BTreeMap<String, Option<String>>>,
 }
 
 impl Tape {
@@ -348,7 +354,7 @@ fn cases(net: &Value) -> Vec<Case> {
     let mut grpc = |method: &str, body: Value| {
         let path = format!("/{method}");
         let found = METHODS.iter().find(|m| m.path == path).unwrap();
-        let bytes = from_body(found.descriptor.input(), body.to_string().as_bytes()).unwrap();
+        let bytes = from_json(&found.descriptor.input(), &body.to_string()).unwrap();
         all.push(Case {
             path,
             request: Some(BASE64_STANDARD.encode(bytes)),
@@ -444,7 +450,7 @@ fn cases(net: &Value) -> Vec<Case> {
     for body in refused {
         all.push(post("/cosmos/tx/v1beta1/txs", body.clone()));
         let input = METHODS.iter().find(|m| m.path.ends_with("BroadcastTx")).unwrap();
-        let bytes = from_body(input.descriptor.input(), body.to_string().as_bytes()).unwrap();
+        let bytes = from_json(&input.descriptor.input(), &body.to_string()).unwrap();
         all.push(Case {
             path: input.path.clone(),
             request: Some(BASE64_STANDARD.encode(bytes)),
@@ -454,12 +460,12 @@ fn cases(net: &Value) -> Vec<Case> {
     all
 }
 
-struct Servers {
-    rest: String,
-    grpc: String,
+pub struct Servers {
+    pub rest: String,
+    pub grpc: String,
 }
 
-async fn ask(servers: &Servers, case: &Case) -> Answer {
+pub async fn ask(servers: &Servers, case: &Case) -> Answer {
     match &case.request {
         Some(request) => ask_grpc(&servers.grpc, case, request).await,
         None => {
@@ -532,27 +538,46 @@ fn ask_rest(address: &str, case: &Case) -> Answer {
     Answer { code, height, body: body.into() }
 }
 
-async fn serve(tape: Arc<Tape>, go_version: &Answer) -> Servers {
-    let info = BASE64_STANDARD.decode(&go_version.body).unwrap();
-    let info = NodeInfoResponse::decode(&info[..]).unwrap();
-    let version = info.application_version.unwrap();
-    let service = Service::new(tape, version, 16, Duration::from_secs(20));
+async fn serve(tape: Arc<Tape>, version: VersionInfo) -> Servers {
+    let timeout = Duration::from_secs(20);
+    start(tape, version, 16, timeout, Limits::default(), 900).await
+}
+
+pub async fn start(
+    tape: Arc<Tape>,
+    version: VersionInfo,
+    max_running: usize,
+    timeout: Duration,
+    limits: Limits,
+    grpc_connections: usize,
+) -> Servers {
+    let service = Service::new(tape, version, max_running, timeout);
     let bind = || tokio::net::TcpListener::bind("127.0.0.1:0");
     let (rest, grpc) = (bind().await.unwrap(), bind().await.unwrap());
     let servers = Servers {
         rest: rest.local_addr().unwrap().to_string(),
         grpc: grpc.local_addr().unwrap().to_string(),
     };
-    let config = RestConfig { max_body: 1_000_000, cors: false };
-    tokio::spawn(serve_rest(service.clone(), config, rest, std::future::pending()));
-    tokio::spawn(serve_grpc(service, grpc, std::future::pending()));
+    let forever = std::future::pending;
+    tokio::spawn(serve_rest(service.clone(), rest, limits, false, forever()));
+    tokio::spawn(serve_grpc(service, grpc, grpc_connections, forever()));
     servers
 }
 
+/// The two differences that are allowed, both in errors.
+///
+/// Some builds of Go put spaces into the JSON, so that nobody relies on its form.
+///
 /// Go writes `codespace wasm code 22: TEXT: DETAIL` for a module's own error.
 /// The application's ABCI query has only `DETAIL: TEXT`.
-fn without_module_code(go: &Answer) -> Answer {
+fn expected(go: &Answer) -> Answer {
     let mut go = go.clone();
+    if go.body.starts_with("{\"code\":") {
+        go.body = go.body.replacen(", \"message\":", ",\"message\":", 1);
+        if let Some(message) = go.body.strip_suffix(", \"details\":[]}") {
+            go.body = format!("{message},\"details\":[]}}");
+        }
+    }
     let end = go.body.find("\",\"details\":[]}").unwrap_or(go.body.len());
     let Some(start) = go.body.find("codespace ") else { return go };
     let error = &go.body[start..end];
@@ -571,7 +596,7 @@ async fn compare(servers: &Servers, all: &[(Case, Answer)]) -> Vec<String> {
     let mut wrong = Vec::new();
     for (case, go) in all {
         let ours = ask(servers, case).await;
-        let go = &without_module_code(go);
+        let go = &expected(go);
         if ours != *go {
             wrong.push(format!("{case:?}\n  go   {go:?}\n  ours {ours:?}"));
         }
@@ -579,8 +604,28 @@ async fn compare(servers: &Servers, all: &[(Case, Answer)]) -> Vec<String> {
     wrong
 }
 
-fn is_node_info(case: &Case) -> bool {
-    case.path.ends_with("Service/GetNodeInfo")
+/// The version that the Go node gave, for ours to give too.
+fn go_version(all: &[(Case, Answer)]) -> VersionInfo {
+    let is_node_info = |c: &Case| c.path.ends_with("Service/GetNodeInfo");
+    let (_, go) = all.iter().find(|(case, _)| is_node_info(case)).unwrap();
+    let info = BASE64_STANDARD.decode(&go.body).unwrap();
+    let info = NodeInfoResponse::decode(&info[..]).unwrap();
+    info.application_version.unwrap()
+}
+
+pub fn recorded() -> (Vec<(Case, Answer)>, Arc<Tape>, VersionInfo) {
+    let (mut all, mut seen) = (Vec::new(), BTreeMap::new());
+    for line in std::fs::read_to_string(FILE).unwrap().lines() {
+        match serde_json::from_str(line).unwrap() {
+            Line::Case { case, go } => all.push((case, go)),
+            Line::Backend { backend, value } => {
+                seen.insert(backend, value);
+            }
+        }
+    }
+    let version = go_version(&all);
+    let tape = Arc::new(Tape { node: None, seen: Mutex::new(seen) });
+    (all, tape, version)
 }
 
 fn fail(wrong: Vec<String>, total: usize) {
@@ -592,7 +637,7 @@ fn fail(wrong: Vec<String>, total: usize) {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a Go node, see the top of the file"]
 async fn record() {
-    let home = std::env::var("A6_NET").expect("A6_NET is the home of localnet.py");
+    let home = std::env::var("GO_NODE_HOME").expect("GO_NODE_HOME is the home of localnet.py");
     let net = std::fs::read_to_string(format!("{home}/txs.json")).unwrap();
     let go = Servers { rest: "127.0.0.1:47317".into(), grpc: "127.0.0.1:47090".into() };
     let mut all = Vec::new();
@@ -604,8 +649,7 @@ async fn record() {
     let node = node.await.unwrap().unwrap();
     let height = all.iter().find_map(|(_, answer)| answer.height.clone()).unwrap();
     let tape = Arc::new(Tape { node: Some(node), seen: Default::default() });
-    let version = all.iter().find(|(case, _)| is_node_info(case)).unwrap().1.clone();
-    let servers = serve(tape.clone(), &version).await;
+    let servers = serve(tape.clone(), go_version(&all)).await;
     let wrong = compare(&servers, &all).await;
 
     let now = tape.node.as_ref().unwrap().heights().unwrap().latest;
@@ -628,15 +672,7 @@ async fn record() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn replay() {
-    let (mut all, mut seen) = (Vec::new(), BTreeMap::new());
-    for line in std::fs::read_to_string(FILE).unwrap().lines() {
-        match serde_json::from_str(line).unwrap() {
-            Line::Case { case, go } => all.push((case, go)),
-            Line::Backend { backend, value } => {
-                seen.insert(backend, value);
-            }
-        }
-    }
+    let (all, tape, version) = recorded();
     for method in METHODS.iter() {
         let good = |c: &Case, a: &Answer| c.path == method.path && a.code == Code::Ok as i32;
         assert!(
@@ -645,8 +681,59 @@ async fn replay() {
             method.path
         );
     }
-    let tape = Arc::new(Tape { node: None, seen: Mutex::new(seen) });
-    let version = all.iter().find(|(case, _)| is_node_info(case)).unwrap().1.clone();
-    let servers = serve(tape, &version).await;
+    let servers = serve(tape, version).await;
     fail(compare(&servers, &all).await, all.len());
+}
+
+/// Every message that a transaction can hold, each empty and filled, and some
+/// JSON that people may write, from `testdata/messages/main.go`.
+#[test]
+fn messages_match_go() {
+    let body = POOL.get_message_by_name("cosmos.tx.v1beta1.TxBody").unwrap();
+    let decode = |v: &Value| v.as_str().map(|v| BASE64_STANDARD.decode(v).unwrap());
+    let (mut wrong, mut total) = (Vec::new(), 0);
+    for line in include_str!("../testdata/messages.jsonl").lines() {
+        let go: Value = serde_json::from_str(line).unwrap();
+        total += 1;
+        if let Some(bytes) = decode(&go["body"]) {
+            let ours = to_json(&body, &bytes);
+            if ours.as_deref().ok() != go["json"].as_str() {
+                wrong.push(format!("{}\n  go   {}\n  ours {ours:?}", go["type"], go["json"]));
+            }
+        }
+        let Some(json) = go["json"].as_str() else { continue };
+        let (ours, go_read) = (from_json(&body, json), decode(&go["read"]));
+        if ours.as_ref().ok() != go_read.as_ref() {
+            let hex = |b: &Vec<u8>| hex::encode(b);
+            let (go_read, ours) = (go_read.as_ref().map(hex), ours.as_ref().map(hex));
+            let error = &go["read_error"];
+            wrong.push(format!("{} {json}\n  go   {go_read:?} {error}\n  ours {ours:?}", go["type"]));
+        }
+    }
+    fail(wrong, total);
+}
+
+/// The recorded transactions, from the JSON of REST to the bytes on the chain.
+#[test]
+fn reads_whole_transactions() {
+    let (all, ..) = recorded();
+    let tx = POOL.get_message_by_name("cosmos.tx.v1beta1.Tx").unwrap();
+    let raw: Vec<Vec<u8>> = all
+        .iter()
+        .filter(|(c, a)| c.path.ends_with("Service/GetTx") && a.code == 0)
+        .map(|(_, a)| {
+            let reply = BASE64_STANDARD.decode(&a.body).unwrap();
+            GetTxResponse::decode(&reply[..]).unwrap().tx.to_vec()
+        })
+        .collect();
+    assert_eq!(raw.len(), 9);
+    let mut changed = 0;
+    for raw in raw {
+        let json = to_json(&tx, &raw).unwrap();
+        let read = from_json(&tx, &json).unwrap();
+        assert_eq!(to_json(&tx, &read).unwrap(), json);
+        // Go too removes the spaces that these contract messages had.
+        changed += usize::from(read != raw);
+    }
+    assert_eq!(changed, 2, "instantiate and execute");
 }
