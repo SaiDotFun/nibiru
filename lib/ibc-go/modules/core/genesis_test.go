@@ -344,6 +344,14 @@ func (suite *IBCTestSuite) TestExportGenesis() {
 				gs = ibc.ExportGenesis(suite.chainA.GetContext(), *suite.chainA.App.GetIBCKeeper())
 			})
 
+			// the sentinel localhost connection is left out, so the export
+			// validates, and InitGenesis creates it again
+			for _, conn := range gs.ConnectionGenesis.Connections {
+				suite.Require().NotEqual(exported.LocalhostConnectionID, conn.Id)
+			}
+			suite.Require().NotEmpty(gs.ConnectionGenesis.Connections)
+			suite.Require().NoError(gs.Validate())
+
 			// init genesis based on export
 			suite.NotPanics(func() {
 				ibc.InitGenesis(suite.chainA.GetContext(), *suite.chainA.App.GetIBCKeeper(), gs)
@@ -359,6 +367,9 @@ func (suite *IBCTestSuite) TestExportGenesis() {
 			suite.NotPanics(func() {
 				ibc.InitGenesis(suite.chainA.GetContext(), *suite.chainA.App.GetIBCKeeper(), gs)
 			})
+			_, found := suite.chainA.App.GetIBCKeeper().ConnectionKeeper.GetConnection(
+				suite.chainA.GetContext(), exported.LocalhostConnectionID)
+			suite.Require().True(found)
 		})
 	}
 }
