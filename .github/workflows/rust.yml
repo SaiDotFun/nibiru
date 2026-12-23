@@ -5,6 +5,8 @@ on:
     branches:
       - main
   pull_request:
+    # ready_for_review runs the complete set that a draft leaves out.
+    types: [opened, synchronize, reopened, ready_for_review]
   schedule:
     - cron: "20 4 * * *"
   workflow_dispatch:
@@ -75,6 +77,25 @@ jobs:
               - "lib/nibiru-std-derive/**"
               - "lib/cosmwasm-optimizer/**"
               - ".github/workflows/rust.yml"
+            # Drafts: only the Rust folders and this file count, not the lockfiles,
+            # justfiles or scripts.
+            workspace-draft:
+              - "lib/cosmwasm-vm/**"
+              - "lib/cosmwasm-optimizer/**"
+              - "lib/nibiru-std/**"
+              - "lib/nibiru-std-derive/**"
+              - "lib/wasmer/**"
+              - "wasm-contracts/**"
+              - ".github/workflows/rust.yml"
+            wasmer-draft:
+              - "lib/wasmer/**"
+              - ".github/workflows/rust.yml"
+            contracts-draft:
+              - "lib/cosmwasm-optimizer/**"
+              - "lib/nibiru-std/**"
+              - "lib/nibiru-std-derive/**"
+              - "wasm-contracts/**"
+              - ".github/workflows/rust.yml"
 
       - name: Decide Rust run mode
         id: decision
@@ -83,8 +104,18 @@ jobs:
           HAS_WORKSPACE_CHANGES: ${{ steps.filter.outputs.workspace }}
           HAS_WASMER_CHANGES: ${{ steps.filter.outputs.wasmer }}
           HAS_CONTRACT_CHANGES: ${{ steps.filter.outputs.contracts }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+          DRAFT_WORKSPACE_CHANGES: ${{ steps.filter.outputs.workspace-draft }}
+          DRAFT_WASMER_CHANGES: ${{ steps.filter.outputs.wasmer-draft }}
+          DRAFT_CONTRACT_CHANGES: ${{ steps.filter.outputs.contracts-draft }}
         run: |
           set -euo pipefail
+
+          if [[ "$DRAFT" == true ]]; then
+            HAS_WORKSPACE_CHANGES="$DRAFT_WORKSPACE_CHANGES"
+            HAS_WASMER_CHANGES="$DRAFT_WASMER_CHANGES"
+            HAS_CONTRACT_CHANGES="$DRAFT_CONTRACT_CHANGES"
+          fi
 
           # Log the decision inputs first so a failed step still shows them.
           jq -cn \
@@ -176,6 +207,7 @@ jobs:
   # rust-test (job): Runs the legacy root Cargo workspace test suite.
   rust-test:
     needs: changes-rust
+    if: ${{ needs.changes-rust.outputs['run-workspace'] == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -214,6 +246,7 @@ jobs:
   # rust-build (job): Builds the legacy root Cargo workspace.
   rust-build:
     needs: changes-rust
+    if: ${{ needs.changes-rust.outputs['run-workspace'] == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -248,6 +281,7 @@ jobs:
   # wasmer (job): Runs the vendored Wasmer compiler and WAST integration suite.
   wasmer:
     needs: changes-rust
+    if: ${{ needs.changes-rust.outputs['run-wasmer'] == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
