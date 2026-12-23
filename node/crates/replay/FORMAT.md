@@ -7,9 +7,16 @@ to repeat on another application.
   `contrib/cutover` writes it. Absent when the trace starts at genesis.
 - `trace.bin`: frames. A frame is a kind byte, a big-endian `u32` length and
   the payload, as in `search/export`.
+- `wasm/CHECKSUM.wasm`: the code of each contract, which the Go node keeps in
+  its Wasm directory and not in a store. The name is the lowercase hex SHA-256
+  of the file. It holds every code stored up to the last block, so a trace that
+  starts later, or a node restarted in the middle, finds what it needs. Code
+  stored after the current height may be there too, and must not be visible to
+  a transaction.
 
 | Kind | Payload |
 | --- | --- |
+| `S` | The names of the persistent stores, sorted, one per line. First frame. |
 | `I` | `RequestInitChain`. Only in a trace that starts at genesis. |
 | `i` | `ResponseInitChain` |
 | `B` | `RequestFinalizeBlock` |

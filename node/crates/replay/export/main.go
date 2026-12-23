@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	cmtproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
@@ -76,6 +77,9 @@ func run(home, out, backend string, from, to int64) (err error) {
 	}
 	defer func() { err = errors.Join(err, file.Close()) }()
 	w := bufio.NewWriter(file)
+	if err := writeFrame(w, 'S', []byte(strings.Join(a.storeNames(), "\n"))); err != nil {
+		return err
+	}
 
 	request := c.initChain()
 	response, err := a.server.InitChain(context.Background(), request)
@@ -116,6 +120,11 @@ func run(home, out, backend string, from, to int64) (err error) {
 		}
 	}
 	if err := writeFrame(w, '.', binary.BigEndian.AppendUint64(nil, uint64(to))); err != nil {
+		return err
+	}
+	// The Wasm VM keeps code outside the stores.
+	code := os.DirFS(filepath.Join(appHome, "data", "wasm", "state", "wasm"))
+	if err := os.CopyFS(filepath.Join(out, "wasm"), code); err != nil {
 		return err
 	}
 	return w.Flush()

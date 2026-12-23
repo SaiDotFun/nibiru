@@ -53,6 +53,14 @@ func newApplication(home, chainID string) *application {
 	return a
 }
 
+func (a *application) storeNames() []string {
+	names := make([]string, len(a.stores))
+	for i, key := range a.stores {
+		names[i] = key.Name()
+	}
+	return names
+}
+
 // appOptions sets only the home directory, because node settings must not
 // change block execution.
 type appOptions string
@@ -150,9 +158,7 @@ func (a *application) exportState(path string, height int64) (err error) {
 	if !ok {
 		return errors.New("the application does not run on IAVL")
 	}
-	names := make([]string, len(a.stores))
-	for i, key := range a.stores {
-		names[i] = key.Name()
+	for _, key := range a.stores {
 		a.captureStore(nil, key.Name(), root.GetKVStore(key))
 	}
 	file, err := os.Create(path)
@@ -160,7 +166,7 @@ func (a *application) exportState(path string, height int64) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, file.Close()) }()
-	return cutover.Export(file, root, height, names)
+	return cutover.Export(file, root, height, a.storeNames())
 }
 
 // The rest implements baseapp.StreamingService.
