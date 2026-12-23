@@ -8,9 +8,9 @@ use nibiru_std::cw::{
     Empty, Order, StdError, StdResult, Storage, Timestamp, Uint128,
 };
 use nibiru_std::cw_state::{Bound, Item, KeyDeserialize, Map, PrimaryKey};
+use nibiru_std::legacy_dec::LegacyDec;
 use serde::{de::DeserializeOwned, Serialize};
 
-use crate::decimal::LegacyDec;
 use crate::types::{
     AccAddr, ConsAddr, Delegation, Params, Redelegation, RedelegationEntry,
     UnbondingDelegation, UnbondingEntry, ValAddr, Validator,
@@ -136,22 +136,37 @@ pub fn remove_power_index(
     Ok(())
 }
 
-/// The unjailed validators with the most power, strongest first.
-pub fn strongest(
+/// The unjailed validators and their power, strongest first.
+pub fn by_power(
     storage: &dyn Storage,
-    count: u32,
-) -> StdResult<Vec<(ValAddr, i64)>> {
+) -> impl Iterator<Item = StdResult<(ValAddr, i64)>> + '_ {
     BY_POWER
         .keys(storage, None, None, Order::Descending)
-        .take(count as usize)
-        // Validators below one unit of power do not bond.
-        .take_while(|key| !matches!(key, Ok((0, _, _))))
         .map(|key| {
             let (power, _, inverted) = key?;
             let operator = inverted.iter().map(|byte| !byte).collect();
             Ok((ValAddr(operator), power as i64))
         })
+}
+
+/// The `count` strongest validators that have enough power to bond.
+pub fn strongest(
+    storage: &dyn Storage,
+    count: u32,
+) -> StdResult<Vec<(ValAddr, i64)>> {
+    by_power(storage)
+        .take(count as usize)
+        .take_while(|entry| !matches!(entry, Ok((_, 0))))
         .collect()
+}
+
+/// Every validator, by operator.
+pub fn validators(
+    storage: &dyn Storage,
+) -> impl Iterator<Item = StdResult<Validator>> + '_ {
+    VALIDATORS
+        .range_raw(storage, None, None, Order::Ascending)
+        .map(|record| record.map(|(_, validator)| validator))
 }
 
 /// Removes a validator's record and indexes, except its last bonded power.

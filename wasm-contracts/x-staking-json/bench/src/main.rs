@@ -16,7 +16,12 @@ use cosmwasm_vm::{
     BackendResult, GasInfo, Instance, InstanceOptions, Size, Storage,
 };
 use nibiru_std::cw::testing::{mock_env, MockStorage};
-use nibiru_std::cw::{Order, Record, Storage as _, Timestamp};
+use nibiru_std::cw::{
+    to_json_binary, ContractResult, Order, Record, Storage as _, SystemResult,
+    Timestamp,
+};
+use nibiru_std::legacy_dec::LegacyDec;
+use nibiru_std::xcontract::HostQuery;
 use serde_json::{json, to_vec, Value};
 
 const VALIDATORS: u32 = 100;
@@ -26,6 +31,8 @@ const CALLS: u32 = 300;
 const GAS_LIMIT: u64 = u64::MAX / 4;
 /// CosmWasm gas per SDK gas, from x/wasm/types/gas_register.go.
 const GAS_MULTIPLIER: f64 = 140_000_000.0;
+/// The address registered for x/slashing.
+const SLASHING: &str = "nibi1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3kcnmmu";
 /// Every contract key starts with one byte and the contract's address.
 const STORE_PREFIX: u64 = 33;
 
@@ -82,7 +89,8 @@ impl Storage for Counted {
             key.map_or(Bound::Unbounded, |key| wrap(key.to_vec()))
         };
         let start = bound(start, Bound::Included);
-        self.iterators.push((start, bound(end, Bound::Excluded), order));
+        self.iterators
+            .push((start, bound(end, Bound::Excluded), order));
         ok(self.iterators.len() as u32 - 1)
     }
 
@@ -151,7 +159,6 @@ fn delegator_bytes(index: u32) -> Vec<u8> {
 /// Shares that no longer equal tokens, so amounts have all their digits.
 macro_rules! seed {
     ($contract:ident) => {{
-        use $contract::decimal::LegacyDec;
         use $contract::state;
         use $contract::types::*;
 
@@ -193,7 +200,7 @@ macro_rules! seed {
             );
             validator.status = BondStatus::Bonded;
             validator.tokens = tokens.into();
-            validator.delegator_shares = LegacyDec::from_int(tokens.into())
+            validator.delegator_shares = LegacyDec::from_int(tokens)
                 .mul(rate("1.000100010001000100"))
                 .unwrap();
             state::set_validator(&mut storage, &validator);
@@ -211,7 +218,7 @@ macro_rules! seed {
             let delegation = Delegation {
                 delegator: AccAddr(delegator_bytes(index)),
                 validator: ValAddr(operator_bytes(index % VALIDATORS)),
-                shares: LegacyDec::from_int(shares.into())
+                shares: LegacyDec::from_int(shares)
                     .mul(rate("1.000100010001000100"))
                     .unwrap(),
             };
@@ -228,7 +235,7 @@ enum Entry {
 }
 
 struct Side {
-    instance: Instance<MockApi, Counted, MockQuerier>,
+    instance: Instance<MockApi, Counted, MockQuerier<HostQuery>>,
     env: Vec<u8>,
 }
 
@@ -253,7 +260,10 @@ impl Side {
         let backend = Backend {
             api: MockApi::default(),
             storage,
-            querier: MockQuerier::new(&[]),
+            querier: MockQuerier::new(&[]).with_custom_handler(|_| {
+                let answer = to_json_binary(SLASHING).unwrap();
+                SystemResult::Ok(ContractResult::Ok(answer))
+            }),
         };
         let options = InstanceOptions {
             gas_limit: GAS_LIMIT,
@@ -339,69 +349,178 @@ fn main() {
 
     type Make<'a> = Box<dyn Fn(u32) -> (Entry, Value) + 'a>;
     let calls: Vec<(&str, u64, u32, Make)> = vec![
-        ("delegate, new", 2, CALLS, Box::new(|i| {
-            (user(DELEGATORS + i), json!({"delegate": {
-                "validator": operator(i), "amount": amount(5_000_000),
-            }}))
-        })),
-        ("delegate, more", 2, CALLS, Box::new(|i| {
-            (user(i), json!({"delegate": {
-                "validator": operator(i), "amount": amount(5_000_000),
-            }}))
-        })),
-        ("undelegate", 3, CALLS, Box::new(|i| {
-            (user(i), json!({"undelegate": {
-                "validator": operator(i), "amount": amount(3_000_000),
-            }}))
-        })),
-        ("undelegate, 2nd entry", 4, CALLS, Box::new(|i| {
-            (user(i), json!({"undelegate": {
-                "validator": operator(i), "amount": amount(1_000_000),
-            }}))
-        })),
-        ("cancel unbonding", 5, CALLS, Box::new(|i| {
-            (user(i), json!({"cancel_unbonding_delegation": {
-                "validator": operator(i), "amount": amount(1_000_000),
-                "creation_height": 4,
-            }}))
-        })),
-        ("redelegate", 6, CALLS, Box::new(|i| {
-            (user(i + 1000), json!({"begin_redelegate": {
-                "validator_src": operator(i), "validator_dst": operator(i + 1),
-                "amount": amount(2_000_000),
-            }}))
-        })),
-        ("edit validator", 7, VALIDATORS, Box::new(|i| {
-            let sender = operator(i).account().to_string();
-            (Entry::Execute(sender), json!({"edit_validator": {
-                "description": {
-                    "moniker": "Renamed", "identity": "[do-not-modify]",
-                    "website": "[do-not-modify]", "details": "[do-not-modify]",
-                    "security_contact": "[do-not-modify]",
-                },
-                "commission_rate": null, "min_self_delegation": null,
-            }}))
-        })),
-        ("slash, 3 unbonding + 3 redelegating", 8, 20, Box::new(|_| {
-            (Entry::Sudo, json!({"slash": {
-                "cons_addr": slashed, "infraction_height": 2,
-                "power": 5_000_000, "slash_factor": "0.0001",
-            }}))
-        })),
-        ("query validator", 9, CALLS, Box::new(|i| {
-            (Entry::Query, json!({"validator": { "operator": operator(i) }}))
-        })),
-        ("query delegation", 9, CALLS, Box::new(|i| {
-            (Entry::Query, json!({"delegation": {
-                "delegator": delegator(i), "validator": operator(i),
-            }}))
-        })),
-        ("query 100 last validators", 9, 20, Box::new(|_| {
-            (Entry::Query, json!({"last_validators": {}}))
-        })),
+        (
+            "delegate, new",
+            2,
+            CALLS,
+            Box::new(|i| {
+                (
+                    user(DELEGATORS + i),
+                    json!({"delegate": {
+                        "validator": operator(i), "amount": amount(5_000_000),
+                    }}),
+                )
+            }),
+        ),
+        (
+            "delegate, more",
+            2,
+            CALLS,
+            Box::new(|i| {
+                (
+                    user(i),
+                    json!({"delegate": {
+                        "validator": operator(i), "amount": amount(5_000_000),
+                    }}),
+                )
+            }),
+        ),
+        (
+            "undelegate",
+            3,
+            CALLS,
+            Box::new(|i| {
+                (
+                    user(i),
+                    json!({"undelegate": {
+                        "validator": operator(i), "amount": amount(3_000_000),
+                    }}),
+                )
+            }),
+        ),
+        (
+            "undelegate, 2nd entry",
+            4,
+            CALLS,
+            Box::new(|i| {
+                (
+                    user(i),
+                    json!({"undelegate": {
+                        "validator": operator(i), "amount": amount(1_000_000),
+                    }}),
+                )
+            }),
+        ),
+        (
+            "cancel unbonding",
+            5,
+            CALLS,
+            Box::new(|i| {
+                (
+                    user(i),
+                    json!({"cancel_unbonding_delegation": {
+                        "validator": operator(i), "amount": amount(1_000_000),
+                        "creation_height": 4,
+                    }}),
+                )
+            }),
+        ),
+        (
+            "redelegate",
+            6,
+            CALLS,
+            Box::new(|i| {
+                (
+                    user(i + 1000),
+                    json!({"begin_redelegate": {
+                        "validator_src": operator(i), "validator_dst": operator(i + 1),
+                        "amount": amount(2_000_000),
+                    }}),
+                )
+            }),
+        ),
+        (
+            "edit validator",
+            7,
+            VALIDATORS,
+            Box::new(|i| {
+                let sender = operator(i).account().to_string();
+                (
+                    Entry::Execute(sender),
+                    json!({"edit_validator": {
+                        "description": {
+                            "moniker": "Renamed", "identity": "[do-not-modify]",
+                            "website": "[do-not-modify]", "details": "[do-not-modify]",
+                            "security_contact": "[do-not-modify]",
+                        },
+                        "commission_rate": null, "min_self_delegation": null,
+                    }}),
+                )
+            }),
+        ),
+        (
+            "slash, 3 unbonding + 3 redelegating",
+            8,
+            20,
+            Box::new(|_| {
+                (
+                    Entry::Execute(SLASHING.to_string()),
+                    json!({"slash": {
+                        "consensus_address": STANDARD.encode(&slashed.0),
+                        "infraction_height": "2", "power": "5000000",
+                        "fraction": "0.0001", "jail": false,
+                    }}),
+                )
+            }),
+        ),
+        (
+            "end block, no change",
+            9,
+            20,
+            Box::new(|_| (Entry::Sudo, json!({"end_block": {}}))),
+        ),
+        (
+            "query status of 100 voters",
+            9,
+            20,
+            Box::new(|_| {
+                let addresses: Vec<_> = (0..VALIDATORS)
+                    .map(|index| {
+                        let mut pubkey = [7; 32];
+                        pubkey[..4].copy_from_slice(&index.to_be_bytes());
+                        STANDARD.encode(cons_addr(&pubkey).0)
+                    })
+                    .collect();
+                (
+                    Entry::Query,
+                    json!({"consensus_status": {
+                        "addresses": addresses,
+                    }}),
+                )
+            }),
+        ),
+        (
+            "query validator",
+            9,
+            CALLS,
+            Box::new(|i| {
+                (
+                    Entry::Query,
+                    json!({"validator": { "operator": operator(i) }}),
+                )
+            }),
+        ),
+        (
+            "query delegation",
+            9,
+            CALLS,
+            Box::new(|i| {
+                (
+                    Entry::Query,
+                    json!({"delegation": {
+                        "delegator": delegator(i), "validator": operator(i),
+                    }}),
+                )
+            }),
+        ),
+        (
+            "query 100 last validators",
+            9,
+            20,
+            Box::new(|_| (Entry::Query, json!({"last_validators": {}}))),
+        ),
     ];
 
-    println!("pubkey example: {}", STANDARD.encode(pubkey));
     println!(
         "| Call | Layout | Reads | Writes | Deletes | Bytes Read | Bytes \
          Written | Storage Gas | Wasm Gas | Total Gas | Median µs |"

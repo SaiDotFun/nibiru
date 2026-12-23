@@ -4,8 +4,6 @@
 pub mod contract;
 #[path = "../../x-staking/src/ctx.rs"]
 pub mod ctx;
-#[path = "../../x-staking/src/decimal.rs"]
-pub mod decimal;
 #[path = "../../x-staking/src/delegation.rs"]
 pub mod delegation;
 #[path = "../../x-staking/src/error.rs"]

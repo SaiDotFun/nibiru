@@ -12,11 +12,13 @@ use nibiru_std::cw::{Order, Storage};
 use serde_json::{json, Value};
 use x_staking::types::{cons_addr, AccAddr, ValAddr};
 
+/// The address registered for x/slashing.
+const SLASHING: &str = "nibi1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3kcnmmu";
+
 enum Call {
     Instantiate(Value),
     Execute(String, Value),
     Sudo(Value),
-    EndBlock,
 }
 
 struct Block {
@@ -31,13 +33,22 @@ macro_rules! side {
                 mock_env, mock_info, MockApi, MockQuerier,
             };
             use nibiru_std::cw::{
-                Deps, DepsMut, Env, QuerierWrapper, Storage, Timestamp,
+                to_json_binary, ContractResult, Deps, DepsMut, Env,
+                QuerierWrapper, Storage, SystemResult, Timestamp,
             };
             use nibiru_std::storage_txn::transactional;
+            use nibiru_std::xcontract::HostQuery;
             use serde_json::{from_value, to_value, Value};
-            use $contract::{contract, ctx::Ctx, valset};
+            use $contract::contract;
 
-            use super::{Block, Call};
+            use super::{Block, Call, SLASHING};
+
+            fn querier() -> MockQuerier<HostQuery> {
+                MockQuerier::new(&[]).with_custom_handler(|_| {
+                    let answer = to_json_binary(SLASHING).unwrap();
+                    SystemResult::Ok(ContractResult::Ok(answer))
+                })
+            }
 
             fn env(block: &Block) -> Env {
                 let mut env = mock_env();
@@ -53,18 +64,9 @@ macro_rules! side {
                 call: &Call,
             ) -> Result<Value, String> {
                 transactional(storage, |storage, _| {
-                    let querier = MockQuerier::default();
+                    let querier = querier();
                     let api = MockApi::default();
                     let env = env(block);
-                    if let Call::EndBlock = call {
-                        let mut ctx =
-                            Ctx::new(storage, &env, "unibi".to_string());
-                        let updates = valset::end_block(&mut ctx)
-                            .map_err(|e| e.to_string())?;
-                        let updates = format!("{updates:?}");
-                        let effects = to_value(ctx.effects).unwrap();
-                        return Ok(Value::from(vec![updates.into(), effects]));
-                    }
                     let deps = DepsMut {
                         storage,
                         api: &api,
@@ -91,14 +93,13 @@ macro_rules! side {
                             from_value(msg.clone()).unwrap(),
                         )
                         .map(|response| to_value(response).unwrap()),
-                        Call::EndBlock => unreachable!(),
                     };
                     result.map_err(|e| e.to_string())
                 })
             }
 
             pub fn query(storage: &dyn Storage, msg: &Value) -> Value {
-                let querier = MockQuerier::default();
+                let querier = querier();
                 let deps = Deps {
                     storage,
                     api: &MockApi::default(),
@@ -287,24 +288,31 @@ impl Run {
                     }}),
                 ),
             ),
-            19..=20 => (
-                "slash",
-                Call::Sudo(json!({"slash": {
-                    "cons_addr": cons_addr,
-                    "infraction_height": past_height,
-                    "power": self.random.below(4),
-                    "slash_factor":
-                        ["0.05", "0.333333333333333333"]
-                            [self.random.below(2) as usize],
-                }})),
-            ),
-            21 => (
-                "jail",
-                Call::Sudo(json!({"jail": { "cons_addr": cons_addr }})),
-            ),
+            19..=21 => {
+                let jail = self.random.below(3) == 0;
+                let factors = ["0.05", "0.333333333333333333"];
+                (
+                    if jail { "slash_and_jail" } else { "slash" },
+                    Call::Execute(
+                        SLASHING.to_string(),
+                        json!({"slash": {
+                            "consensus_address": STANDARD.encode(cons_addr.0),
+                            "infraction_height": past_height.to_string(),
+                            "power": self.random.below(4).to_string(),
+                            "fraction": factors[self.random.below(2) as usize],
+                            "jail": jail,
+                        }}),
+                    ),
+                )
+            }
             22 => (
                 "unjail",
-                Call::Sudo(json!({"unjail": { "cons_addr": cons_addr }})),
+                Call::Execute(
+                    SLASHING.to_string(),
+                    json!({"unjail": {
+                        "consensus_address": STANDARD.encode(cons_addr.0),
+                    }}),
+                ),
             ),
             _ => (
                 "update_params",
@@ -322,18 +330,29 @@ impl Run {
         for _ in 0..self.random.below(8) {
             self.random_call();
         }
-        self.call("end_block", Call::EndBlock);
+        self.call("end_block", Call::Sudo(json!({"end_block": {}})));
         self.compare_queries();
     }
 
     fn compare_queries(&self) {
-        let mut queries =
-            vec![json!({"params": {}}), json!({"last_validators": {}})];
-        for (operator, pubkey) in &self.operators {
+        let cons_addrs: Vec<_> = self
+            .operators
+            .iter()
+            .map(|(_, key)| cons_addr(key))
+            .collect();
+        let addresses: Vec<_> =
+            cons_addrs.iter().map(|a| STANDARD.encode(&a.0)).collect();
+        let mut queries = vec![
+            json!({"params": {}}),
+            json!({"last_validators": {}}),
+            json!({"tally_validators": {}}),
+            json!({"consensus_status": { "addresses": addresses }}),
+            json!({"validators_by_cons_addr": { "cons_addrs": cons_addrs }}),
+        ];
+        for (operator, _) in &self.operators {
+            let account = operator.account();
             queries.push(json!({"validator": { "operator": operator }}));
-            queries.push(json!({"validator_by_cons_addr": {
-                "cons_addr": cons_addr(pubkey),
-            }}));
+            queries.push(json!({"unjail_info": { "operator": account }}));
         }
         for query in queries {
             assert_eq!(

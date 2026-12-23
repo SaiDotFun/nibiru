@@ -112,7 +112,3 @@ fn update(validator: &Validator, power: i64) -> ValidatorUpdate {
         power,
     }
 }
-
-#[cfg(test)]
-#[path = "valset_test.rs"]
-mod tests;
