@@ -35,6 +35,7 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/app"
 	"github.com/NibiruChain/nibiru/v2/app/appconst"
+	cryptocodec "github.com/NibiruChain/nibiru/v2/eth/crypto/codec"
 	"github.com/NibiruChain/nibiru/v2/evm/evmtest"
 	"github.com/NibiruChain/nibiru/v2/evm/jsonrpc"
 	"github.com/NibiruChain/nibiru/v2/x/nutil"
@@ -242,6 +243,8 @@ func buildEvmRpcAPI(apis []gethrpc.API) (EvmRpcAPI, error) {
 
 func newClientCtx() (client.Context, error) {
 	encCfg := app.MakeEncodingConfig()
+	// The keyring of an account and its delivered transactions hold eth keys.
+	cryptocodec.RegisterInterfaces(encCfg.InterfaceRegistry)
 
 	nodeHome := os.Getenv("NIBIRU_LOCALNET_HOME")
 	if nodeHome == "" {
