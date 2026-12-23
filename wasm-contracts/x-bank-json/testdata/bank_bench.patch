@@ -1,0 +1,55 @@
+diff --git i/x/wasm/keeper/bank_bench_test.go w/x/wasm/keeper/bank_bench_test.go
+index bed4e30c2..1e43ddc26 100644
+--- i/x/wasm/keeper/bank_bench_test.go
++++ w/x/wasm/keeper/bank_bench_test.go
+@@ -10,7 +10,7 @@ package keeper
+ // Build the contracts with the optimizer's toolchain (Rust 1.86 emits no
+ // bulk memory; wasm-opt rewrites call_indirect for the VM):
+ //
+-//	for c in bench-bank x-bank; do
++//	for c in bench-bank x-bank x-bank-json; do
+ //	  RUSTFLAGS='-C link-arg=-s' CARGO_TARGET_DIR=target/rust-1.86 cargo +1.86.0 \
+ //	    build --release --lib --target wasm32-unknown-unknown -p $c
+ //	  bunx --package binaryen@116 wasm-opt -Os \
+@@ -241,6 +241,23 @@ var (
+ 	}
+ )
+ 
++// xBankJSON is x-bank with its records stored as JSON behind cw_state maps
++// (wasm-contracts/x-bank-json/src/state.rs).
++var xBankJSON = contractBank{
++	name: "x_bank_json", envVar: "XBANK_JSON_BENCH_WASM", file: "x_bank_json.wasm",
++	init: xBank.init,
++	rawKey: func(addr sdk.AccAddress, denom string) []byte {
++		key := append([]byte("\x00\x07balance\x00"), byte(len(addr)))
++		return append(append(key, addr...), denom...)
++	},
++	rawAmount: func(value []byte) (amount sdkmath.Int, err error) {
++		return amount, json.Unmarshal(value, &amount)
++	},
++	weiKey: func(addr sdk.AccAddress) []byte {
++		return append([]byte("\x00\x03wei"), addr...)
++	},
++}
++
+ func (cb contractBank) wasm(tb testing.TB) []byte {
+ 	tb.Helper()
+ 	path := os.Getenv(cb.envVar)
+@@ -600,7 +617,7 @@ func TestBankBench(t *testing.T) {
+ 	if info, err := wasmvm.LibwasmvmBuildInfo(); err == nil {
+ 		t.Logf("libwasmvm %s compiler=%s %s", info.Version, info.Compiler, info.CompilerVersion)
+ 	}
+-	for _, cb := range []contractBank{standInBank, xBank} {
++	for _, cb := range []contractBank{standInBank, xBank, xBankJSON} {
+ 		t.Run(cb.name, func(t *testing.T) {
+ 			b := newBankBench(t, cb)
+ 			for _, w := range bankWorkloads() {
+@@ -641,7 +658,7 @@ func BenchmarkBank(bm *testing.B) {
+ 	if info.Compiler != "cranelift" {
+ 		bm.Fatalf("libwasmvm compiler is %q; build it with cranelift", info.Compiler)
+ 	}
+-	for _, cb := range []contractBank{standInBank, xBank} {
++	for _, cb := range []contractBank{standInBank, xBank, xBankJSON} {
+ 		bm.Run(cb.name, func(bm *testing.B) {
+ 			b := newBankBench(bm, cb)
+ 			for _, w := range bankWorkloads() {
