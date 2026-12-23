@@ -1,12 +1,14 @@
 use crate::abci::{
-    response_apply_snapshot_chunk::Result as Applied, response_offer_snapshot::Result as Offered,
-    RequestApplySnapshotChunk, RequestLoadSnapshotChunk, RequestOfferSnapshot,
-    ResponseApplySnapshotChunk, ResponseListSnapshots, ResponseLoadSnapshotChunk,
-    ResponseOfferSnapshot, Snapshot as AbciSnapshot,
+    response_apply_snapshot_chunk::Result as Applied,
+    response_offer_snapshot::Result as Offered, RequestApplySnapshotChunk,
+    RequestLoadSnapshotChunk, RequestOfferSnapshot, ResponseApplySnapshotChunk,
+    ResponseListSnapshots, ResponseLoadSnapshotChunk, ResponseOfferSnapshot,
+    Snapshot as AbciSnapshot,
 };
 use nibiru_node_store::snapshot::{ItemReader, ItemWriter};
 use nibiru_node_store::{
-    ChunkReader, ChunkWriter, FlatStore, Metadata, Restore, Snapshot, Snapshots, View,
+    ChunkReader, ChunkWriter, FlatStore, Metadata, Restore, Snapshot, Snapshots,
+    View,
 };
 use nibiru_node_types::{Error, Result, StateStore};
 use prost::Message;
@@ -33,7 +35,11 @@ impl SnapshotAdapter {
         // shortcut: leaked, because `Restore` borrows it across calls. Store it
         // directly once `Restore` owns its folder.
         let snapshots = Box::leak(Box::new(Snapshots::open(dir)?));
-        Ok(Self { snapshots, restore: Mutex::default(), creating: Mutex::default() })
+        Ok(Self {
+            snapshots,
+            restore: Mutex::default(),
+            creating: Mutex::default(),
+        })
     }
 
     /// Writes a snapshot of the view on its own thread and then keeps only the
@@ -44,21 +50,30 @@ impl SnapshotAdapter {
         self: &Arc<Self>,
         view: View,
         keep: usize,
-        extensions: impl FnOnce(&mut ItemWriter<ChunkWriter>) -> Result<()> + Send + 'static,
+        extensions: impl FnOnce(&mut ItemWriter<ChunkWriter>) -> Result<()>
+            + Send
+            + 'static,
     ) {
         let this = self.clone();
-        let spawned = thread::Builder::new().name("snapshot".into()).spawn(move || {
-            let _creating = match this.creating.try_lock() {
-                Ok(guard) => guard,
-                Err(TryLockError::Poisoned(err)) => err.into_inner(),
-                Err(TryLockError::WouldBlock) => return,
-            };
-            let height = view.height();
-            let created = this.snapshots.create(&view, extensions);
-            if let Err(err) = created.and_then(|_| this.snapshots.prune(keep)) {
-                eprintln!("abci: snapshot of height {height} failed: {err}");
-            }
-        });
+        let spawned =
+            thread::Builder::new()
+                .name("snapshot".into())
+                .spawn(move || {
+                    let _creating = match this.creating.try_lock() {
+                        Ok(guard) => guard,
+                        Err(TryLockError::Poisoned(err)) => err.into_inner(),
+                        Err(TryLockError::WouldBlock) => return,
+                    };
+                    let height = view.height();
+                    let created = this.snapshots.create(&view, extensions);
+                    if let Err(err) =
+                        created.and_then(|_| this.snapshots.prune(keep))
+                    {
+                        eprintln!(
+                            "abci: snapshot of height {height} failed: {err}"
+                        );
+                    }
+                });
         if let Err(err) = spawned {
             eprintln!("abci: no thread for a snapshot: {err}");
         }
@@ -76,22 +91,37 @@ impl SnapshotAdapter {
             hash: s.hash,
             metadata: s.metadata.unwrap_or_default().encode_to_vec().into(),
         });
-        ResponseListSnapshots { snapshots: snapshots.collect() }
+        ResponseListSnapshots {
+            snapshots: snapshots.collect(),
+        }
     }
 
     /// An empty chunk tells the peer that this node does not have it.
-    pub fn load_chunk(&self, request: RequestLoadSnapshotChunk) -> ResponseLoadSnapshotChunk {
-        let RequestLoadSnapshotChunk { height, format, chunk } = request;
+    pub fn load_chunk(
+        &self,
+        request: RequestLoadSnapshotChunk,
+    ) -> ResponseLoadSnapshotChunk {
+        let RequestLoadSnapshotChunk {
+            height,
+            format,
+            chunk,
+        } = request;
         let chunk = self.snapshots.load_chunk(height, format, chunk).unwrap_or_else(|err| {
             eprintln!("abci: loading chunk {chunk} of height {height} failed: {err}");
             None
         });
-        ResponseLoadSnapshotChunk { chunk: chunk.unwrap_or_default().into() }
+        ResponseLoadSnapshotChunk {
+            chunk: chunk.unwrap_or_default().into(),
+        }
     }
 
     /// Starts restoring into `store`, which must be empty. Consensus has
     /// checked the request's app hash with its light client.
-    pub fn offer(&self, request: RequestOfferSnapshot, store: &FlatStore) -> ResponseOfferSnapshot {
+    pub fn offer(
+        &self,
+        request: RequestOfferSnapshot,
+        store: &FlatStore,
+    ) -> ResponseOfferSnapshot {
         let result = match self.start(request, store) {
             Ok(()) => Offered::Accept,
             Err(err) => {
@@ -103,17 +133,30 @@ impl SnapshotAdapter {
                 }
             }
         };
-        ResponseOfferSnapshot { result: result.into() }
+        ResponseOfferSnapshot {
+            result: result.into(),
+        }
     }
 
-    fn start(&self, request: RequestOfferSnapshot, store: &FlatStore) -> Result<()> {
+    fn start(
+        &self,
+        request: RequestOfferSnapshot,
+        store: &FlatStore,
+    ) -> Result<()> {
         if store.height() != 0 {
-            return Err(Error::Store(format!("the store is at height {}", store.height())));
+            return Err(Error::Store(format!(
+                "the store is at height {}",
+                store.height()
+            )));
         }
-        let invalid = |what: &str| Error::Invalid(format!("snapshot offer: {what}"));
+        let invalid =
+            |what: &str| Error::Invalid(format!("snapshot offer: {what}"));
         let offered = request.snapshot.ok_or_else(|| invalid("no snapshot"))?;
-        let app_hash = request.app_hash[..].try_into().map_err(|_| invalid("bad app hash"))?;
-        let metadata = Metadata::decode(offered.metadata).map_err(|_| invalid("bad metadata"))?;
+        let app_hash = request.app_hash[..]
+            .try_into()
+            .map_err(|_| invalid("bad app hash"))?;
+        let metadata = Metadata::decode(offered.metadata)
+            .map_err(|_| invalid("bad metadata"))?;
         let restore = self.snapshots.restore(Snapshot {
             height: offered.height,
             format: offered.format,
@@ -141,7 +184,10 @@ impl SnapshotAdapter {
             ..Default::default()
         };
         let Some((restore, _)) = current.as_mut() else {
-            eprintln!("abci: snapshot chunk {} without a restore", request.index);
+            eprintln!(
+                "abci: snapshot chunk {} without a restore",
+                request.index
+            );
             return answer(Applied::Abort);
         };
         let (err, snapshot_fault) = match restore.add_chunk(&request.chunk) {

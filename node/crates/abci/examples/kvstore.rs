@@ -36,20 +36,30 @@ struct Staged {
 
 impl KvStore {
     fn open(dir: &Path) -> Result<Self> {
-        std::fs::create_dir_all(dir).map_err(|err| Error::Store(err.to_string()))?;
+        std::fs::create_dir_all(dir)
+            .map_err(|err| Error::Store(err.to_string()))?;
         let store = FlatStore::open(dir.join("state"), &[STORE])?;
         let snapshots = Arc::new(SnapshotAdapter::open(dir.join("snapshots"))?);
-        Ok(Self { store, snapshots, staged: Mutex::default() })
+        Ok(Self {
+            store,
+            snapshots,
+            staged: Mutex::default(),
+        })
     }
 
     fn staged(&self) -> Result<MutexGuard<'_, Option<Staged>>> {
-        self.staged.lock().map_err(|_| Error::Store("an earlier call panicked".into()))
+        self.staged
+            .lock()
+            .map_err(|_| Error::Store("an earlier call panicked".into()))
     }
 }
 
 /// Splits `key=value` or `key:value`; anything else is not a transaction.
 fn parse(tx: &Bytes) -> Option<(Bytes, Bytes)> {
-    let mut separators = tx.iter().enumerate().filter(|(_, b)| matches!(b, b'=' | b':'));
+    let mut separators = tx
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| matches!(b, b'=' | b':'));
     let (at, _) = separators.next()?;
     let valid = separators.next().is_none() && at > 0 && at + 1 < tx.len();
     valid.then(|| (tx.slice(..at), tx.slice(at + 1..)))
@@ -84,7 +94,12 @@ impl Application for KvStore {
         let view = self.store.latest()?;
         let value = view.get(&store_key(STORE, &request.data))?;
         Ok(ResponseQuery {
-            log: if value.is_some() { "exists" } else { "does not exist" }.into(),
+            log: if value.is_some() {
+                "exists"
+            } else {
+                "does not exist"
+            }
+            .into(),
             key: request.data,
             value: value.unwrap_or_default().into(),
             height: view.height() as i64,
@@ -94,8 +109,14 @@ impl Application for KvStore {
 
     fn check_tx(&self, request: RequestCheckTx) -> Result<ResponseCheckTx> {
         Ok(match parse(&request.tx) {
-            Some(_) => ResponseCheckTx { gas_wanted: 1, ..Default::default() },
-            None => ResponseCheckTx { code: 2, ..Default::default() },
+            Some(_) => ResponseCheckTx {
+                gas_wanted: 1,
+                ..Default::default()
+            },
+            None => ResponseCheckTx {
+                code: 2,
+                ..Default::default()
+            },
         })
     }
 
@@ -103,19 +124,32 @@ impl Application for KvStore {
         Ok(ResponseInitChain::default())
     }
 
-    fn prepare_proposal(&self, request: RequestPrepareProposal) -> Result<ResponsePrepareProposal> {
+    fn prepare_proposal(
+        &self,
+        request: RequestPrepareProposal,
+    ) -> Result<ResponsePrepareProposal> {
         let voted = request.height - 1;
         let votes = request.local_last_commit.unwrap_or_default().votes;
-        let count = votes.iter().filter(|v| v.vote_extension == extension(voted)).count();
+        let count = votes
+            .iter()
+            .filter(|v| v.vote_extension == extension(voted))
+            .count();
         let mut txs = request.txs;
         if count > 0 {
             txs.insert(0, format!("extensions={voted}/{count}").into());
         }
-        Ok(ResponsePrepareProposal { txs: fit_txs(txs, request.max_tx_bytes) })
+        Ok(ResponsePrepareProposal {
+            txs: fit_txs(txs, request.max_tx_bytes),
+        })
     }
 
-    fn extend_vote(&self, request: RequestExtendVote) -> Result<ResponseExtendVote> {
-        Ok(ResponseExtendVote { vote_extension: extension(request.height) })
+    fn extend_vote(
+        &self,
+        request: RequestExtendVote,
+    ) -> Result<ResponseExtendVote> {
+        Ok(ResponseExtendVote {
+            vote_extension: extension(request.height),
+        })
     }
 
     fn verify_vote_extension(
@@ -128,12 +162,19 @@ impl Application for KvStore {
         } else {
             VerifyStatus::Reject
         };
-        Ok(ResponseVerifyVoteExtension { status: status.into() })
+        Ok(ResponseVerifyVoteExtension {
+            status: status.into(),
+        })
     }
 
-    fn finalize_block(&self, request: RequestFinalizeBlock) -> Result<ResponseFinalizeBlock> {
+    fn finalize_block(
+        &self,
+        request: RequestFinalizeBlock,
+    ) -> Result<ResponseFinalizeBlock> {
         let mut staged = self.staged()?;
-        let header = request.header.ok_or_else(|| Error::Invalid("no header".into()))?;
+        let header = request
+            .header
+            .ok_or_else(|| Error::Invalid("no header".into()))?;
         let height = self.store.height() + 1;
         if header.height != request.height || request.height != height as i64 {
             return Err(Error::Invalid(format!(
@@ -145,7 +186,10 @@ impl Application for KvStore {
         let mut tx_results = vec![];
         for tx in &request.txs {
             let Some((key, value)) = parse(tx) else {
-                tx_results.push(ExecTxResult { code: 2, ..Default::default() });
+                tx_results.push(ExecTxResult {
+                    code: 2,
+                    ..Default::default()
+                });
                 continue;
             };
             let attribute = |key: &str, value: &Bytes| EventAttribute {
@@ -156,19 +200,29 @@ impl Application for KvStore {
             tx_results.push(ExecTxResult {
                 events: vec![Event {
                     r#type: "app".into(),
-                    attributes: vec![attribute("key", &key), attribute("value", &value)],
+                    attributes: vec![
+                        attribute("key", &key),
+                        attribute("value", &value),
+                    ],
                 }],
                 ..Default::default()
             });
             batch.insert(store_key(STORE, &key), Some(value.to_vec()));
         }
-        batch.insert(store_key(STORE, HEIGHT_KEY), Some(height.to_be_bytes().to_vec()));
+        batch.insert(
+            store_key(STORE, HEIGHT_KEY),
+            Some(height.to_be_bytes().to_vec()),
+        );
 
         // Consensus needs the app hash now, and `commit` comes only after it has
         // saved this response. Committing here instead would leave a node that
         // stops in between unable to restart.
         let app_hash = self.store.next_app_hash(height, &batch)?;
-        *staged = Some(Staged { height, batch, app_hash });
+        *staged = Some(Staged {
+            height,
+            batch,
+            app_hash,
+        });
         Ok(ResponseFinalizeBlock {
             tx_results,
             app_hash: app_hash.to_vec().into(),
@@ -179,24 +233,37 @@ impl Application for KvStore {
 
     fn commit(&self, _: RequestCommit) -> Result<ResponseCommit> {
         let mut staged = self.staged()?;
-        let staged = staged
-            .take()
-            .ok_or_else(|| Error::Invalid("commit without a finalized block".into()))?;
+        let staged = staged.take().ok_or_else(|| {
+            Error::Invalid("commit without a finalized block".into())
+        })?;
         if self.store.commit(staged.height, staged.batch)? != staged.app_hash {
-            return Err(Error::Store(format!("another app hash at height {}", staged.height)));
+            return Err(Error::Store(format!(
+                "another app hash at height {}",
+                staged.height
+            )));
         }
         if staged.height % SNAPSHOT_INTERVAL == 0 {
             let view = self.store.latest()?;
-            self.snapshots.create_in_background(view, KEEP_SNAPSHOTS, |_| Ok(()));
+            self.snapshots.create_in_background(
+                view,
+                KEEP_SNAPSHOTS,
+                |_| Ok(()),
+            );
         }
         Ok(ResponseCommit::default())
     }
 
-    fn list_snapshots(&self, _: RequestListSnapshots) -> Result<ResponseListSnapshots> {
+    fn list_snapshots(
+        &self,
+        _: RequestListSnapshots,
+    ) -> Result<ResponseListSnapshots> {
         Ok(self.snapshots.list())
     }
 
-    fn offer_snapshot(&self, request: RequestOfferSnapshot) -> Result<ResponseOfferSnapshot> {
+    fn offer_snapshot(
+        &self,
+        request: RequestOfferSnapshot,
+    ) -> Result<ResponseOfferSnapshot> {
         Ok(self.snapshots.offer(request, &self.store))
     }
 

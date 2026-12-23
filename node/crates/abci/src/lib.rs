@@ -32,7 +32,9 @@ mod tests {
                 .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
                 .collect();
             let again = match kind {
-                "request" => Request::decode(&bytes[..]).unwrap().encode_to_vec(),
+                "request" => {
+                    Request::decode(&bytes[..]).unwrap().encode_to_vec()
+                }
                 _ => Response::decode(&bytes[..]).unwrap().encode_to_vec(),
             };
             assert_eq!(again, bytes, "{name}");
