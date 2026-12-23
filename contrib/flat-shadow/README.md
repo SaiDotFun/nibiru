@@ -38,3 +38,30 @@ This finds a record that changed without a reported write.
 
 An interrupted run can be repeated. An app that is behind catches up alone and
 is then compared again. The exit code is 0 without a difference and 1 otherwise.
+
+## Localnet Runs
+
+Two scripts move a localnet from IAVL to the flat store. The app hash changes
+at the switch, so `nibid start --flat-store` accepts `nibiru-localnet-` chain
+IDs only.
+
+```sh
+go build -tags pebbledb -o /tmp/bin/nibid ./x/cli
+go build -tags pebbledb -o /tmp/bin/flat-import \
+  ./lib/cosmos-sdk/store/flat/migrate/live/flat-import
+contrib/flat-shadow/localnet.py --nibid /tmp/bin/nibid \
+  --flat-import /tmp/bin/flat-import --home /tmp/one
+contrib/flat-shadow/localnet4.py --nibid /tmp/bin/nibid \
+  --flat-import /tmp/bin/flat-import --home /tmp/four
+```
+
+- `localnet.py` runs one validator to height H on IAVL, imports H, starts the
+  same home on flat, and kills the node with SIGKILL five times under traffic.
+- `localnet4.py` halts four validators at the same H and imports each home
+  separately. All four must return the same app hash from H+1 on. It then kills
+  one validator, which must catch up and sign again. It needs Linux, because
+  node i listens on `127.0.0.(i+1)`.
+
+Header H+1 still carries the IAVL hash of H. Header H+2 is the first with a
+flat hash. Both scripts need `cast`, free default ports and a new `--home`. A
+failed check does not end the run, but the exit code is then 1.
