@@ -399,12 +399,17 @@ test-cover group="all":
     echo "Running: just test-cover {{ group }}"
     case "{{ group }}" in all | live) just localnet-check ;; esac
     GO_TEST_PKGS="$(just _go-test-pkgs {{ group }})"
+    if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+      printf "%s\n" "$GO_TEST_PKGS" > packages.txt
+      if [[ "{{ group }}" == rest ]]; then just _go-test-pkgs > all-packages.txt; fi
+    fi
     # -w leaves out debugger data, which halves the link time. Stack traces do not use it.
     test_cmd=(go test -tags=pebbledb -ldflags=-w -coverprofile=coverage.out -count=1)
+    details=contrib/scripts/ci-go-log.sh
     if [[ "{{ group }}" == live ]]; then
       # Live tests skip when the node does not answer. Here that is a failure.
       mkdir -p logs
-      "${test_cmd[@]}" -v $GO_TEST_PKGS 2>&1 | tee logs/test-live.txt
+      "$details" "Go tests (live)" "${test_cmd[@]}" -v $GO_TEST_PKGS 2>&1 | tee logs/test-live.txt
       if grep -E -- '--- SKIP' logs/test-live.txt; then
         echo "ERROR: the tests above were skipped, but every live test must run" >&2
         exit 1
@@ -412,9 +417,9 @@ test-cover group="all":
       echo "live tests passed: $(grep -cE -- '--- PASS' logs/test-live.txt), skipped: 0"
     else
       echo "RUN: ${test_cmd[*]} \$GO_TEST_PKGS"
-      "${test_cmd[@]}" $GO_TEST_PKGS
+      "$details" "Go tests ({{ group }})" "${test_cmd[@]}" $GO_TEST_PKGS
     fi
-    go tool cover -func=coverage.out
+    "$details" "Coverage by function ({{ group }})" go tool cover -func=coverage.out
 
 # Compile what CI builds and tests, without linking or running the tests, so that it can cache the result.
 [private]
