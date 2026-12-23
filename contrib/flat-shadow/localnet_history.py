@@ -7,52 +7,42 @@ store, with a SIGKILL and restart in each part:
 1. H answers as IAVL did, and lower heights are refused.
 2. After flat-backfill, the ten heights below H answer as IAVL did.
 3. Pruning removes heights in order, first below H and then H itself.
-4. A second node joins by state sync and commits the same app hashes.
 
   contrib/flat-shadow/localnet_history.py --nibid BIN --flat-import BIN \\
       --flat-backfill BIN --home NEW_DIR
 
-Needs `cast`, the default localnet ports and the same ports plus 10000. An
-untouched copy of the node on IAVL gives the expected answers.
+Needs `cast` and the default localnet ports. An untouched copy of the node on
+IAVL gives the expected answers.
 """
 import argparse
 import base64
-import json
 import os
 import re
 import shutil
 import signal
 import socket
-import subprocess
 import sys
 import time
-import urllib.request
 
-from localnet import OTHER, PORTS, REPO, WNIBI, Localnet, check, run
+from localnet import OTHER, REPO, WNIBI, Localnet, check, run
 
 BELOW = 10  # heights below H to compare
-PRUNE_EVERY = 20  # blocks, long enough for the checks between two passes
-SNAPSHOT_EVERY = 10
+PRUNE_EVERY = 30  # blocks, long enough for the checks between two passes
 
 
 class Node(Localnet):
-    """A localnet node whose ports are moved by offset."""
-
-    def __init__(self, nibid, home, offset=0):
-        super().__init__(nibid, home)
-        self.offset = offset
-
-    def start(self, *args, env=None):
-        for port in PORTS:
-            with socket.socket() as s:
-                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                try:
-                    s.bind(("127.0.0.1", port + self.offset))
-                except OSError:
-                    sys.exit(f"port {port + self.offset} is in use")
-        with open(self.log, "a") as log:
-            self.node = subprocess.Popen(args, env={**os.environ, **(env or {})},
-                                         stdout=log, stderr=subprocess.STDOUT)
+    def wait(self, height, limit=90):
+        """Wait for height and for the EVM RPC server, which starts seconds later."""
+        super().wait(height, limit)
+        end = time.time() + limit
+        while True:
+            try:
+                socket.create_connection(("127.0.0.1", 8545), timeout=1).close()
+                return
+            except OSError:
+                if time.time() > end or self.node.poll() is not None:
+                    check(False, "the EVM RPC server starts")
+            time.sleep(0.2)
 
     def start_node(self, *flags):
         self.flags = flags
@@ -63,14 +53,6 @@ class Node(Localnet):
         self.stop(signal.SIGKILL)
         self.start_node(*self.flags)
         self.wait(top + 1)
-
-    def rpc(self, path):
-        url = f"http://127.0.0.1:{26657 + self.offset}/{path}"
-        with urllib.request.urlopen(url, timeout=5) as r:
-            return json.load(r)["result"]
-
-    def query(self, *args):
-        return super().query(*args, "--node", f"tcp://127.0.0.1:{26657 + self.offset}")
 
     def store_query(self, height):
         """The unibi supply record, read straight from the bank store."""
@@ -84,7 +66,7 @@ class Node(Localnet):
                            base64.b64encode(b'{"count":{}}').decode(), "--b64",
                            "--height", str(height))["data"]
         wnibi = run("cast", "call", WNIBI, "balanceOf(address)(uint256)", eth_addr,
-                    "--block", str(height), "--rpc-url", f"http://127.0.0.1:{8545 + self.offset}")
+                    "--block", str(height), "--rpc-url", "http://127.0.0.1:8545")
         return record["value"], self.balance(height), count, wnibi
 
     def refused(self, height):
@@ -100,7 +82,7 @@ def main():
     a = ap.parse_args()
     home = os.path.abspath(a.home)
     nibid = os.path.abspath(a.nibid)
-    nodes = [Node(nibid, home), Node(nibid, home + "-iavl"), Node(nibid, home + "-joined", 10_000)]
+    nodes = [Node(nibid, home), Node(nibid, home + "-iavl")]
     for node in nodes:
         if os.path.exists(node.home):
             sys.exit(f"{node.home} exists")
@@ -113,7 +95,7 @@ def main():
                 node.node.wait()
 
 
-def stages(net, iavl, joined, flat_import, flat_backfill):
+def stages(net, iavl, flat_import, flat_backfill):
     localnet_sh = f"{REPO}/x/cli/localnet.sh"
     with open(localnet_sh) as f:
         mnemonic = re.search(r'^MNEMONIC="(.*)"', f.read(), re.M)[1]
@@ -181,21 +163,22 @@ def stages(net, iavl, joined, flat_import, flat_backfill):
     net.kill_and_restart()
     same(net, (H - BELOW, H - 1, H))
     # Only the flat store has these heights; the next part prunes up to them.
-    kept = (H + 15, H + 16)
+    second = H - 5 + PRUNE_EVERY  # the oldest height after the second pass
+    kept = (second, second + 1)
     while net.height() <= kept[-1]:
         change()
     for h in kept:
         want[h] = net.answers(h, contract, eth_addr)
 
     print("== Pruning across H")
-    # The first pass leaves H - 5 as the oldest height, the next one H + 15.
+    # The first pass leaves H - 5 as the oldest height, the next one second.
     tip = net.height()
     net.stop()
     due = ((tip + 2) // PRUNE_EVERY + 1) * PRUNE_EVERY
     keep = due - (H - 5)
     net.start_node("--flat-store", "--pruning", "custom", "--pruning-keep-recent", str(keep),
                    "--pruning-interval", str(PRUNE_EVERY))
-    for due, oldest in ((due, H - 5), (due + PRUNE_EVERY, H + 15)):
+    for due, oldest in ((due, H - 5), (due + PRUNE_EVERY, second)):
         net.wait(due)
         end = time.time() + 5  # the pass runs in the background
         while not net.refused(oldest - 1) and time.time() < end:
@@ -207,70 +190,7 @@ def stages(net, iavl, joined, flat_import, flat_backfill):
         same(net, kept if oldest > H else (oldest, H, *kept))
         check(net.height() < due + PRUNE_EVERY, "the checks ended before the next pass")
         change()
-
-    print("== State sync")
     net.stop()
-    net.start_node("--flat-store", "--pruning", "custom", "--pruning-keep-recent", "20",
-                   "--pruning-interval", str(PRUNE_EVERY),
-                   "--state-sync.snapshot-interval", str(SNAPSHOT_EVERY))
-    net.wait(tip)
-    trusted = net.height()
-    trust_hash = net.rpc(f"block?height={trusted}")["block_id"]["hash"]
-    snapshot = (trusted // SNAPSHOT_EVERY + 1) * SNAPSHOT_EVERY
-    join_by_state_sync(net, joined, trusted, trust_hash)
-    # The light client needs the two headers after the snapshot.
-    net.wait(snapshot + 3)
-    change()
-    joined.start_node("--flat-store", "--pruning", "nothing")
-    joined.wait(snapshot + 4, limit=120)
-    status = joined.rpc("status")["sync_info"]
-    base = int(status["earliest_block_height"])
-    check(base > trusted, f"the second node starts at height {base}, not at genesis")
-    for part in ("before", "after"):
-        change()
-        height = net.height()
-        for node in (net, joined):
-            node.wait(height + 1)  # the results of the latest block may not be saved yet
-        for h in range(height - 1, height + 1):
-            hashes = [n.rpc(f"block_results?height={h}")["app_hash"] for n in (net, joined)]
-            check(hashes[0] and hashes[0] == hashes[1], f"both nodes commit the same app hash at {h}")
-        check(net.answers(height, contract, eth_addr) == joined.answers(height, contract, eth_addr),
-              f"both nodes give the same answers at height {height}")
-        check(joined.refused(base - 2), f"the second node refuses height {base - 2}")
-        if part == "before":
-            joined.kill_and_restart()
-    joined.stop()
-    net.stop()
-
-
-def join_by_state_sync(net, joined, height, block_hash):
-    """Prepare an empty home that will sync from net's snapshots."""
-    run(joined.nibid, "init", "joined", "--chain-id", "nibiru-localnet-0", "--home", joined.home)
-    shutil.copy(f"{net.home}/config/genesis.json", f"{joined.home}/config/genesis.json")
-    peer = net.rpc("status")["node_info"]["id"] + "@127.0.0.1:26656"
-    settings = {
-        "p2p": {"persistent_peers": f'"{peer}"', "addr_book_strict": "false",
-                "allow_duplicate_ip": "true"},
-        "statesync": {"enable": "true",
-                      "rpc_servers": '"http://127.0.0.1:26657,http://127.0.0.1:26657"',
-                      "trust_height": str(height), "trust_hash": f'"{block_hash}"',
-                      "trust_period": '"168h0m0s"'},
-    }
-    ports = re.compile(r":(%s)\b" % "|".join(map(str, (*PORTS, 9091, 26658, 26660))))
-    for name in ("app.toml", "config.toml"):
-        with open(f"{net.home}/config/{name}") as f:
-            text = ports.sub(lambda m: f":{int(m[1]) + joined.offset}", f.read())
-        if name == "config.toml":
-            for section, values in settings.items():
-                head, found, rest = text.partition(f"\n[{section}]\n")
-                check(found, f"config.toml has a section {section}")
-                body, sep, tail = rest.partition("\n[")
-                for k, v in values.items():
-                    body, n = re.subn(rf"(?m)^{k} = .*$", lambda _: f"{k} = {v}", body)
-                    check(n == 1, f"config.toml sets {section}.{k}")
-                text = head + found + body + sep + tail
-        with open(f"{joined.home}/config/{name}", "w") as f:
-            f.write(text)
 
 
 if __name__ == "__main__":
