@@ -155,12 +155,18 @@ impl Accounts {
 
     /// Creates the account kind that Nibiru gives every new address.
     pub fn create(store: &mut dyn KvWrite, addr: &[u8]) -> Result<Account> {
-        let account = Account::Eth(EthAccount {
-            base_account: Some(Self::numbered(store, addr)?),
-            code_hash: EMPTY_CODE_HASH.to_string(),
-        });
+        let account = Self::prepare(store, addr)?;
         Self::set(store, addr, &account)?;
         Ok(account)
+    }
+
+    /// `NewAccountWithAddress`: an account with the next number, which the
+    /// caller still has to `set`.
+    pub fn prepare(store: &mut dyn KvWrite, addr: &[u8]) -> Result<Account> {
+        Ok(Account::Eth(EthAccount {
+            base_account: Some(Self::numbered(store, addr)?),
+            code_hash: EMPTY_CODE_HASH.to_string(),
+        }))
     }
 
     /// The address of module `name`, creating its account on first use.

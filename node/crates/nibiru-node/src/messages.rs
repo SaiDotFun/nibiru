@@ -406,7 +406,10 @@ pub(crate) fn validate_proposed(msg: &AnyMsg) -> wasm::Result<()> {
         MSG_SEND | MSG_MULTI_SEND => Ok(BankModule::validate(msg)?),
         // shortcut: the messages of other modules pass unchecked, where Go
         // checks them too. Add each one when this node can run it.
-        _ => parse(msg).map(drop),
+        _ if parse(msg)?.is_none() => {
+            crate::evm_messages::validate(msg).map(drop)
+        }
+        _ => Ok(()),
     }
 }
 

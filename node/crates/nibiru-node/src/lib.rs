@@ -16,6 +16,7 @@ mod effects;
 mod error;
 mod evm;
 mod evm_call;
+mod evm_messages;
 mod evm_proposal;
 mod evm_query;
 mod genesis;
