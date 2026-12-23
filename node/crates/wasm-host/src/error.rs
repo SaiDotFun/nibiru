@@ -103,6 +103,8 @@ impl From<nibiru_node_fees::Error> for Error {
     }
 }
 
+/// Loses the code and the kind of most errors. Call [`crate::WasmHost`]
+/// directly for results that go into a block, not through `Module`.
 impl From<Error> for nibiru_node_types::Error {
     fn from(error: Error) -> Self {
         match error {
