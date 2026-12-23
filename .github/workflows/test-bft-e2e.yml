@@ -83,10 +83,7 @@ jobs:
 
       # The runner and the tests/ package run on the host.
       - name: "Set up Go"
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
+        uses: ./.github/actions/setup-go
 
       - name: "Install just"
         uses: taiki-e/install-action@just
@@ -153,10 +150,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: "Set up Go"
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
+        uses: ./.github/actions/setup-go
 
       - name: "Install just"
         uses: taiki-e/install-action@just

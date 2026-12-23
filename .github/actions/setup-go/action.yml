@@ -1,0 +1,30 @@
+name: Set up Go, saving the cache only on main
+description: >-
+  actions/setup-go saves one cache of about 800 MB per branch, and the
+  repository has 10 GB for all caches. On main this is plain setup-go. Any other
+  ref only restores what main saved, or its latest copy if go.mod differs.
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@v7
+      id: go
+      with:
+        go-version-file: go.mod
+        cache: ${{ github.ref == 'refs/heads/main' }}
+    # Same key and path order as setup-go, or its caches do not match.
+    - id: cache
+      if: github.ref != 'refs/heads/main'
+      shell: bash
+      run: |
+        arch="$(tr '[:upper:]' '[:lower:]' <<<"$RUNNER_ARCH")"
+        image=""
+        if [[ "$RUNNER_OS" == Linux ]]; then image="$ImageOS-"; fi
+        echo "prefix=setup-go-$RUNNER_OS-$arch-${image}go-${{ steps.go.outputs.go-version }}-" >>"$GITHUB_OUTPUT"
+    - if: github.ref != 'refs/heads/main'
+      uses: actions/cache/restore@v6
+      with:
+        path: |
+          ${{ steps.go.outputs.GOMODCACHE }}
+          ${{ steps.go.outputs.GOCACHE }}
+        key: ${{ steps.cache.outputs.prefix }}${{ hashFiles('go.mod') }}
+        restore-keys: ${{ steps.cache.outputs.prefix }}

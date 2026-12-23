@@ -58,14 +58,7 @@ jobs:
 
       - name: "Set up Go"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          # cache: "The action has a built-in functionality for caching and
-          # restoring go modules and build outputs. It uses [actions/cache@v4]."
-          # - Handles go module cache (go env GOMODCACHE).
-          # - Handles go build cache (go env GOCACHE).
-          cache: true
+        uses: ./.github/actions/setup-go
 
       - name: "Install just"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
@@ -118,20 +111,14 @@ jobs:
       - uses: actions/checkout@v7
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
 
-      - uses: actions/setup-go@v7
+      - uses: ./.github/actions/setup-go
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
-        with:
-          go-version-file: go.mod
-          # cache: "The action has a built-in functionality for caching and
-          # restoring go modules and build outputs. It uses [actions/cache@v4]."
-          # - Handles go module cache (go env GOMODCACHE).
-          # - Handles go build cache (go env GOCACHE).
-          cache: true # Note that golangci-lint action already caches for us (https://github.com/golangci/golangci-lint-action#performance)
 
       - name: golangci-lint
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
         uses: golangci/golangci-lint-action@v9
         with:
+          skip-save-cache: ${{ github.ref != 'refs/heads/main' }}
           # Optional: version of golangci-lint to use in form of v1.2 or v1.2.3 or `latest` to use the latest version
           version: v2.13.2
 
@@ -198,6 +185,7 @@ jobs:
               - "contrib/docker/Dockerfile.release-musl"
               - "Dockerfile"
               - "justfile"
+              - ".github/actions/setup-go/action.yml"
               - ".github/workflows/test-core.yml"
               - "evm/e2e/**"
             ibc-go:
@@ -284,9 +272,7 @@ jobs:
 
       - name: "Set up Go"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
+        uses: ./.github/actions/setup-go
 
       - name: "Build the nibiru binary"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
@@ -441,14 +427,7 @@ jobs:
 
       - name: "Set up Go"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          # cache: "The action has a built-in functionality for caching and
-          # restoring go modules and build outputs. It uses [actions/cache@v4]."
-          # - Handles go module cache (go env GOMODCACHE).
-          # - Handles go build cache (go env GOCACHE).
-          cache: true
+        uses: ./.github/actions/setup-go
 
       - name: "Install just"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
@@ -544,10 +523,7 @@ jobs:
 
       - name: "Set up Go"
         if: needs.changes-nibiru-go.outputs.ibc-go == 'true'
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
+        uses: ./.github/actions/setup-go
 
       - name: "Install just"
         if: needs.changes-nibiru-go.outputs.ibc-go == 'true'
@@ -700,14 +676,7 @@ jobs:
 
       - name: "Set up Go"
         if: needs.changes-nibiru-go.outputs.cosmos-sdk == 'true'
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          # cache: "The action has a built-in functionality for caching and
-          # restoring go modules and build outputs. It uses [actions/cache@v4]."
-          # - Handles go module cache (go env GOMODCACHE).
-          # - Handles go build cache (go env GOCACHE).
-          cache: true
+        uses: ./.github/actions/setup-go
 
       - name: "Install just"
         if: needs.changes-nibiru-go.outputs.cosmos-sdk == 'true'
@@ -735,14 +704,7 @@ jobs:
 
       - name: "Set up Go"
         if: needs.changes-nibiru-go.outputs.bft == 'true'
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          # cache: "The action has a built-in functionality for caching and
-          # restoring go modules and build outputs. It uses [actions/cache@v4]."
-          # - Handles go module cache (go env GOMODCACHE).
-          # - Handles go build cache (go env GOCACHE).
-          cache: true
+        uses: ./.github/actions/setup-go
 
       - name: "Install just"
         if: needs.changes-nibiru-go.outputs.bft == 'true'
@@ -787,10 +749,7 @@ jobs:
 
       - name: "Set up Go"
         if: needs.changes-nibiru-go.outputs.bft == 'true'
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
+        uses: ./.github/actions/setup-go
 
       - name: "Install just"
         if: needs.changes-nibiru-go.outputs.bft == 'true'

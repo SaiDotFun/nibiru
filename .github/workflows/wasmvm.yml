@@ -204,10 +204,7 @@ jobs:
 
       - name: Install Go
         if: ${{ needs.changes-wasmvm.outputs['do-run'] == 'true' }}
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
+        uses: ./.github/actions/setup-go
 
       - name: Install just
         if: ${{ needs.changes-wasmvm.outputs['do-run'] == 'true' }}
@@ -275,10 +272,7 @@ jobs:
 
       - name: Install Go
         if: ${{ needs.changes-wasmvm.outputs['do-run'] == 'true' }}
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
+        uses: ./.github/actions/setup-go
 
       - name: Install just
         if: ${{ needs.changes-wasmvm.outputs['do-run'] == 'true' }}
@@ -314,9 +308,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.95.0
         id: rust-toolchain
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
+      - uses: ./.github/actions/setup-go
       - uses: taiki-e/install-action@just
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:

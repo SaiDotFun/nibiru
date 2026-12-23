@@ -35,14 +35,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: "Set up Go"
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          # cache: "The action has a built-in functionality for caching and
-          # restoring go modules and build outputs. It uses [actions/cache@v4]."
-          # - Handles go module cache (go env GOMODCACHE).
-          # - Handles go build cache (go env GOCACHE).
-          cache: true
+        uses: ./.github/actions/setup-go
 
       - name: "Install just"
         # casey/just: https://just.systems/man/en/chapter_6.html
