@@ -8,11 +8,12 @@ use anyhow::{ensure, Result};
 use nibiru_node_abci::abci::{RequestCommit, RequestFinalizeBlock, ResponseFinalizeBlock};
 use nibiru_node_abci::Application;
 use nibiru_node_commitment::{app_hash, Change, Summary};
-use nibiru_node_store::split_store_key;
+use nibiru_node_store::{split_store_key, store_key};
 use nibiru_node_types::KvRead;
 
 use crate::compare::{
     Comparison, Difference, Phase, GAS_WITHOUT_METER, GAS_WITHOUT_METER_THEN_CONTRACT,
+    IBC_LOCALHOST_CLIENT,
 };
 use crate::trace::{Phases, Records, Start, Trace};
 
@@ -169,9 +170,13 @@ pub fn replay(
         if !ready {
             node.start(&trace.stores, height - 1, &go.records, &wasm)?;
         }
-        go.apply(&block.writes);
-
         let mut c = Comparison { height, found: vec![] };
+        let mut writes = block.writes;
+        if options.intended.contains(&IBC_LOCALHOST_CLIENT) {
+            withhold_ibc_client(&mut writes, &mut c);
+        }
+        go.apply(&writes);
+
         let sent = block.request.txs.clone();
         let mut failed = false;
         match execute(node.app(), block.request) {
@@ -212,6 +217,17 @@ pub fn replay(
         }
     }
     Ok(report)
+}
+
+/// Takes Go's write of [`IBC_LOCALHOST_CLIENT`] out of the block and records it
+/// as a difference. The state that Go's records are compared in then keeps the
+/// old value, so a node that writes this record still differs.
+fn withhold_ibc_client(writes: &mut Phases, c: &mut Comparison) {
+    let key = store_key("ibc", b"clients/09-localhost/clientState");
+    let Some(begin) = writes.get_mut(&0) else { return };
+    for write in begin.extract_if(.., |w| w.state_key == key && w.value.is_some()) {
+        c.bytes(Phase::Begin, IBC_LOCALHOST_CLIENT, String::new(), write.value.as_deref(), None);
+    }
 }
 
 /// Counts and passes on what a comparison found. Returns whether all of it

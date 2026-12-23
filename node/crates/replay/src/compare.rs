@@ -18,6 +18,16 @@ pub const GAS_WITHOUT_METER: &str = "gas used without a gas meter";
 pub const GAS_WITHOUT_METER_THEN_CONTRACT: &str =
     "gas used without a gas meter, before a contract creation";
 
+/// Go's IBC module writes the height into its localhost client at the start of
+/// every block, and the node without IBC does not. Only that record counts, and
+/// only this write. If [`crate::Options::intended`] has this name, the node must
+/// leave the record as it was, and the app hash is compared without the write.
+pub const IBC_LOCALHOST_CLIENT: &str = "ibc localhost client";
+
+/// The log of a transaction that ran out of gas. Go names the place in its code,
+/// and Rust leaves it out. Everything else in the log is equal.
+pub const OUT_OF_GAS_LOCATION: &str = "log without the out-of-gas location";
+
 /// Where in a block something happened. The order is that of execution.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Phase {
@@ -160,7 +170,11 @@ impl Comparison {
                 &a.events.iter().collect::<Vec<_>>(),
                 &b.events.iter().collect::<Vec<_>>(),
             );
-            self.value(tx, "log", &a.log, &b.log);
+            let log = match without_location(&a.log) {
+                Some(log) if log == b.log => OUT_OF_GAS_LOCATION,
+                _ => "log",
+            };
+            self.value(tx, log, &a.log, &b.log);
             self.value(tx, "info", &a.info, &b.info);
         }
         let end = Phase::End;
@@ -201,6 +215,11 @@ impl Comparison {
             }
         }
     }
+}
+
+fn without_location(log: &str) -> Option<String> {
+    let rest = log.strip_prefix("out of gas in location: ")?;
+    Some(format!("out of gas{}", &rest[rest.find("; gasWanted: ")?..]))
 }
 
 /// Whether Go gave the transaction no meter. Its result then has neither a gas

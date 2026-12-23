@@ -322,3 +322,58 @@ fn a_state_export_is_the_state_that_the_blocks_reached() {
     let want: Records = want.into_iter().filter_map(|(k, v)| Some((k, v?))).collect();
     assert_eq!(records, want);
 }
+
+#[test]
+fn only_the_ibc_client_write_of_go_is_intended() {
+    let client = store_key("ibc", b"clients/09-localhost/clientState");
+    let other = store_key("ibc", b"clients/09-localhost/other");
+    let last = read(&fixture()).1.len() as u64;
+    let on = Options { intended: &[IBC_LOCALHOST_CLIENT], ..Default::default() };
+    // The genesis write arrives with the first block.
+    let (key, genesis) = (client.clone(), batch(&read(&fixture()).0.unwrap().writes));
+    let start = genesis[&client].clone();
+    let without_ibc = move |height: u64, w: &mut Batch| {
+        w.remove(&key);
+        if height == 1 {
+            w.insert(key.clone(), start.clone());
+        }
+    };
+
+    let (plain, rest) = (without_ibc.clone(), without_ibc.clone());
+    let (report, found, starts) = run(&on, move |h, _, w| Ok(plain(h, w)));
+    assert_eq!(found, []);
+    assert_eq!((report.equal, starts), (last, vec![0]));
+    assert_eq!(report.intended[IBC_LOCALHOST_CLIENT], (1..=last).collect::<Vec<_>>());
+    let (_, found, _) = run(&Options::default(), move |h, _, w| Ok(rest(h, w)));
+    assert_eq!(found[0].what, "store ibc");
+
+    // Another record, a write of this record, and its deletion still count.
+    for (key, value) in [(other, Some(vec![1])), (client.clone(), Some(vec![1])), (client, None)] {
+        let plain = without_ibc.clone();
+        let (_, found, _) = run(&on, move |h, _, w| {
+            plain(h, w);
+            if h == 5 {
+                w.insert(key.clone(), value.clone());
+            }
+            Ok(())
+        });
+        let found: Vec<_> = found.iter().map(|d| (d.height, &d.what[..])).collect();
+        assert_eq!(found, [(5, "store ibc")]);
+    }
+}
+
+#[test]
+fn an_out_of_gas_log_may_lack_only_the_location() {
+    let what = |rust: &str| {
+        let of = |log: &str| ResponseFinalizeBlock {
+            tx_results: vec![ExecTxResult { log: log.into(), ..Default::default() }],
+            ..Default::default()
+        };
+        let go = "out of gas in location: ReadFlat; gasWanted: 5, gasUsed: 6: out of gas";
+        let mut c = Comparison { height: 3, found: vec![] };
+        c.responses(&[Bytes::new()], &of(go), &of(rust));
+        c.found.into_iter().map(|d| d.what).collect::<Vec<_>>()
+    };
+    assert_eq!(what("out of gas; gasWanted: 5, gasUsed: 6: out of gas"), [OUT_OF_GAS_LOCATION]);
+    assert_eq!(what("out of gas; gasWanted: 5, gasUsed: 7: out of gas"), ["log"]);
+}
