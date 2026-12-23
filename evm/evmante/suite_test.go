@@ -52,7 +52,7 @@ var TEST_TX_HASH gethcommon.Hash = gethcommon.BigToHash(big.NewInt(42))
 func RunAnteTCs(s *suite.Suite, tcs []AnteTC) {
 	for _, tc := range tcs {
 		s.Run(tc.Name, func() {
-			deps := evmtest.NewTestDeps()
+			deps := evmtest.SharedTestDeps()
 			deps.SetCtx(
 				deps.Ctx().
 					WithIsEvmTx(true).

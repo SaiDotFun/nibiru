@@ -42,6 +42,9 @@ type TestCase[In, Out any] struct {
 	)
 	onTestEnd func(deps *evmtest.TestDeps, gotResp Out)
 	wantErr   string
+	// commitsBlock: The scenario commits a block, so the trace tests give the
+	// case its own app instead of the one that tests share.
+	commitsBlock bool
 }
 
 const zeroGasSentinelGasLimit uint64 = 780_749
@@ -1346,7 +1349,8 @@ func (s *Suite) TestTraceTx() {
 				)
 				return req, wantResp
 			},
-			wantErr: "",
+			wantErr:      "",
+			commitsBlock: true,
 		},
 		{
 			name: "happy: zero-gas trace tx with wallet-managed fee fields",
@@ -1370,7 +1374,10 @@ func (s *Suite) TestTraceTx() {
 
 	for _, tc := range testCases {
 		s.Run(tc.name, func() {
-			deps := evmtest.NewTestDeps() // the ERC-20 case commits a block
+			deps := evmtest.SharedTestDeps()
+			if tc.commitsBlock {
+				deps = evmtest.NewTestDeps()
+			}
 			if tc.setup != nil {
 				tc.setup(&deps)
 			}
@@ -1471,13 +1478,17 @@ func (s *Suite) TestTraceBlock() {
 				)
 				return req, wantResp
 			},
-			wantErr: "",
+			wantErr:      "",
+			commitsBlock: true,
 		},
 	}
 
 	for _, tc := range testCases {
 		s.Run(tc.name, func() {
-			deps := evmtest.NewTestDeps() // the ERC-20 case commits a block
+			deps := evmtest.SharedTestDeps()
+			if tc.commitsBlock {
+				deps = evmtest.NewTestDeps()
+			}
 			if tc.setup != nil {
 				tc.setup(&deps)
 			}

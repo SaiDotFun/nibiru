@@ -147,7 +147,7 @@ func (s *Suite) TestEthAnteBlockGasMeter() {
 
 	for _, tc := range testCases {
 		s.Run(tc.name, func() {
-			deps := evmtest.NewTestDeps()
+			deps := evmtest.SharedTestDeps()
 			sdb := deps.NewStateDB()
 
 			tx := tc.beforeTxSetup(&deps, sdb)
@@ -204,7 +204,7 @@ func (s *Suite) TestEthAnteGasWanted() {
 
 	for _, tc := range testCases {
 		s.Run(tc.name, func() {
-			deps := evmtest.NewTestDeps()
+			deps := evmtest.SharedTestDeps()
 			sdb := deps.NewStateDB()
 
 			tx := tc.beforeTxSetup(&deps, sdb)
@@ -233,7 +233,7 @@ func (s *Suite) TestEthAnteGasWanted() {
 }
 
 func (s *Suite) TestEthAnteGasWanted_ZeroGasUsesFixedPriority() {
-	deps := evmtest.NewTestDeps()
+	deps := evmtest.SharedTestDeps()
 	sdb := deps.NewStateDB()
 	tx := evmtest.HappyCreateContractTx(&deps)
 
