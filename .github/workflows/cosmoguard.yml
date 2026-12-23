@@ -73,7 +73,7 @@ jobs:
   test:
     name: go test (race + cover)
     if: github.event_name != 'schedule' || github.repository == 'SaiDotFun/nibiru'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-8vcpu-ubuntu-2604 # The images on main wait for this job.
     steps:
       - uses: actions/checkout@v7
 
