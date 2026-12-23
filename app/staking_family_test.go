@@ -8,11 +8,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	slashingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing/types"
 	"github.com/NibiruChain/nibiru/v2/app"
-	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	evidencetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence/types"
+	slashingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing/types"
+	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
 )
 
@@ -57,6 +57,9 @@ func TestStakingFamilyRefusesPartialSwitch(t *testing.T) {
 	}
 }
 
+var eightRoles = []string{"x/sudo", "x/epochs", "x/mint", "x/tokenfactory",
+	"x/staking", "x/slashing", "x/distribution", "x/gov"}
+
 // TestAllEightUpgrade runs the x-all-eight plan: every system role of the
 // leaf and staking-family upgrades is registered afterwards.
 func TestAllEightUpgrade(t *testing.T) {
@@ -64,11 +67,23 @@ func TestAllEightUpgrade(t *testing.T) {
 	plan := upgradetypes.Plan{Name: app.UpgradeAllEight, Height: ctx.BlockHeight()}
 	require.NoError(t, nibiru.UpgradeKeeper.ScheduleUpgrade(ctx, plan))
 	nibiru.BeginBlocker(ctx, sdk.RequestBeginBlock{Header: ctx.BlockHeader()})
-	for _, role := range []string{"x/sudo", "x/epochs", "x/mint", "x/tokenfactory",
-		"x/staking", "x/slashing", "x/distribution", "x/gov"} {
+	for _, role := range eightRoles {
 		_, ok := nibiru.WasmKeeper.XContract(ctx, role)
 		require.True(t, ok, role)
 	}
+
+	// Export, import: every role comes back and slashing still answers.
+	params, err := nibiru.M4SlashingKeeper().Params(ctx, &slashingtypes.QueryParamsRequest{})
+	require.NoError(t, err)
+	imported, importedCtx := restoreUpgradeTestGenesis(t, nibiru, ctx)
+	for _, role := range eightRoles {
+		_, ok := imported.WasmKeeper.XContract(importedCtx, role)
+		require.True(t, ok, "imported "+role)
+	}
+	got, err := imported.M4SlashingKeeper().Params(importedCtx, &slashingtypes.QueryParamsRequest{})
+	require.NoError(t, err)
+	require.Equal(t, params, got)
+	require.Empty(t, importedCtx.KVStore(imported.UnsafeFindStoreKey("slashing")).Get(slashingtypes.ParamsKey))
 }
 
 // TestActivationMovesEvidence: a mainnet-shaped Equivocation in x/evidence

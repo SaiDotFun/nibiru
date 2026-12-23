@@ -16,10 +16,10 @@ import (
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
-	"github.com/NibiruChain/nibiru/v2/x/wasm/xcontract"
-	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
 	"github.com/NibiruChain/nibiru/v2/x/sudo"
 	tftypes "github.com/NibiruChain/nibiru/v2/x/tokenfactory/types"
+	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
+	"github.com/NibiruChain/nibiru/v2/x/wasm/xcontract"
 )
 
 type leafView struct {

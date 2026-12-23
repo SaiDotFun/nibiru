@@ -9,22 +9,23 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	"io"
 	"os"
 	"sort"
 
+	"github.com/NibiruChain/nibiru/v2/app/upgrades"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module"
+	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	distrkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/keeper"
 	distrtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/types"
-	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence"
 	evidencekeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence/keeper"
-	slashingkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing/keeper"
 	nativeslashing "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing"
+	slashingkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing/keeper"
 	stakingkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/keeper"
-	"github.com/NibiruChain/nibiru/v2/app/upgrades"
 	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
 	"github.com/NibiruChain/nibiru/v2/x/slashing"
 	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
@@ -76,6 +77,20 @@ func (app *NibiruApp) slashingContract() slashing.Contract {
 type slashingModule struct {
 	nativeslashing.AppModule
 	contract slashing.Contract
+	server   slashing.Server
+}
+
+// ExportGenesis reads the contract once it is active: the native store is
+// empty then.
+func (m slashingModule) ExportGenesis(ctx sdk.Context, cdc codec.JSONCodec) json.RawMessage {
+	if !m.contract.Active(ctx) {
+		return m.AppModule.ExportGenesis(ctx, cdc)
+	}
+	genesis, err := m.server.ExportGenesis(ctx)
+	if err != nil {
+		panic(fmt.Errorf("export x-slashing contract: %w", err))
+	}
+	return cdc.MustMarshalJSON(genesis)
 }
 
 func (m slashingModule) BeginBlock(ctx sdk.Context, req sdk.RequestBeginBlock) {
@@ -89,6 +104,18 @@ func (m slashingModule) BeginBlock(ctx sdk.Context, req sdk.RequestBeginBlock) {
 type evidenceModule struct {
 	evidence.AppModule
 	contract slashing.Contract
+	server   slashing.EvidenceServer
+}
+
+func (m evidenceModule) ExportGenesis(ctx sdk.Context, cdc codec.JSONCodec) json.RawMessage {
+	if !m.contract.Active(ctx) {
+		return m.AppModule.ExportGenesis(ctx, cdc)
+	}
+	genesis, err := m.server.ExportGenesis(ctx)
+	if err != nil {
+		panic(fmt.Errorf("export x-slashing evidence: %w", err))
+	}
+	return cdc.MustMarshalJSON(genesis)
 }
 
 func (m evidenceModule) BeginBlock(ctx sdk.Context, req sdk.RequestBeginBlock) {
@@ -108,10 +135,11 @@ func (app *NibiruApp) wrapStakingFamilyModules() {
 	server := slashing.NewServer(c, app.slashingKeeper.GetAuthority(),
 		slashingkeeper.NewMsgServerImpl(app.slashingKeeper), app.slashingKeeper)
 	app.slashingKeeper.RouteToContract(c.Active, server, server)
-	app.evidenceKeeper.RouteToContract(c.Active, slashing.NewEvidenceServer(c, app.evidenceKeeper))
+	evidenceServer := slashing.NewEvidenceServer(c, app.evidenceKeeper)
+	app.evidenceKeeper.RouteToContract(c.Active, evidenceServer)
 	mods := app.ModuleManager.Modules
-	mods["slashing"] = slashingModule{mods["slashing"].(nativeslashing.AppModule), c}
-	mods["evidence"] = evidenceModule{mods["evidence"].(evidence.AppModule), c}
+	mods["slashing"] = slashingModule{mods["slashing"].(nativeslashing.AppModule), c, server}
+	mods["evidence"] = evidenceModule{mods["evidence"].(evidence.AppModule), c, evidenceServer}
 }
 
 // slashingHook passes x-staking's after_validator_bonded to x-slashing, which
@@ -203,9 +231,16 @@ func (app *NibiruApp) ActivateStakingFamily(ctx sdk.Context) error {
 		return fmt.Errorf("verify Go stores: %w", err)
 	}
 
-	sp := app.StakingKeeper.GetParams(ctx)
+	return app.activateStakingFamily(ctx, app.stakingFamily()...)
+}
+
+// stakingFamily describes the x-staking, x-slashing and x-distribution
+// contracts. x-slashing also takes the x/evidence records.
+func (app *NibiruApp) stakingFamily() []xcontract.Contract[xcontract.None] {
+	key := app.UnsafeFindStoreKey
 	staking := app.familyContract("staking", gunzip(xStakingWasmGz), mapping.StakingRecords(key("staking")),
-		func(sdk.Context) (map[string]any, error) {
+		func(ctx sdk.Context) (map[string]any, error) {
+			sp := app.StakingKeeper.GetParams(ctx)
 			return map[string]any{"params": map[string]any{
 				"unbonding_time": fmt.Sprint(sp.UnbondingTime.Nanoseconds()), "max_validators": sp.MaxValidators,
 				"max_entries": sp.MaxEntries, "historical_entries": sp.HistoricalEntries,
@@ -229,7 +264,22 @@ func (app *NibiruApp) ActivateStakingFamily(ctx sdk.Context) error {
 			return map[string]any{"authority": rec["authority"], "params": rec["params"],
 				"signing_infos": []any{}, "evidence": []any{}}, nil
 		})
-	return app.activateStakingFamily(ctx, staking, slash, app.DistributionContract())
+	return []xcontract.Contract[xcontract.None]{staking, slash, app.DistributionContract()}
+}
+
+// InitStakingFamily checks the family contracts restored by Wasm genesis
+// against the native genesis and removes the native records, as the leaf
+// contracts' InitContract does. Without restored instances it does nothing.
+func (app *NibiruApp) InitStakingFamily(ctx sdk.Context) error {
+	for _, c := range app.stakingFamily() {
+		if err := c.Init(ctx, false); err != nil {
+			return fmt.Errorf("initialize %s: %w", c.Label, err)
+		}
+	}
+	if _, active := app.WasmKeeper.XContract(ctx, "x/slashing"); active {
+		clearLegacy(ctx.KVStore(app.UnsafeFindStoreKey("evidence")), "evidence")
+	}
+	return app.xGovKeeper.InitContract(ctx)
 }
 
 // stakingTrio must switch together: x-staking jails through x-slashing and
@@ -254,22 +304,7 @@ func (app *NibiruApp) activateStakingFamily(ctx sdk.Context, contracts ...xcontr
 	}
 	// x-slashing took the evidence records too; its Store is the slashing
 	// store, so the x/evidence records are removed here.
-	keys, prefixes := legacyStore("evidence")
-	evidenceStore := cache.KVStore(app.UnsafeFindStoreKey("evidence"))
-	for _, k := range keys {
-		evidenceStore.Delete(k)
-	}
-	for _, p := range prefixes {
-		var drop [][]byte
-		it := storetypes.KVStorePrefixIterator(evidenceStore, p)
-		for ; it.Valid(); it.Next() {
-			drop = append(drop, it.Key())
-		}
-		it.Close()
-		for _, k := range drop {
-			evidenceStore.Delete(k)
-		}
-	}
+	clearLegacy(cache.KVStore(app.UnsafeFindStoreKey("evidence")), "evidence")
 	grant := wasmkeeper.XGrant{Module: distrtypes.ModuleName, SendFromModule: true, SendFromCaller: true}
 	if err := app.WasmKeeper.SetXGrant(cache, distrkeeper.ContractRole, grant); err != nil {
 		return fmt.Errorf("grant x-distribution: %w", err)
@@ -338,3 +373,22 @@ func (app *NibiruApp) M4ActivateStakingFamilyWithout(ctx sdk.Context, role strin
 
 // M4EvidenceKeeper is for tests of the routed evidence queries.
 func (app *NibiruApp) M4EvidenceKeeper() evidencekeeper.Keeper { return app.evidenceKeeper }
+
+// clearLegacy deletes the module's records that m16's inventory moves.
+func clearLegacy(store storetypes.KVStore, module string) {
+	keys, prefixes := legacyStore(module)
+	for _, k := range keys {
+		store.Delete(k)
+	}
+	for _, p := range prefixes {
+		var drop [][]byte
+		it := storetypes.KVStorePrefixIterator(store, p)
+		for ; it.Valid(); it.Next() {
+			drop = append(drop, it.Key())
+		}
+		it.Close()
+		for _, k := range drop {
+			store.Delete(k)
+		}
+	}
+}

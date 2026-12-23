@@ -562,6 +562,9 @@ func (app *NibiruApp) InitChainer(ctx sdk.Context, req abci.RequestInitChain) ab
 	if err := app.TokenFactoryKeeper.InitContract(ctx, false); err != nil {
 		panic(fmt.Errorf("initialize x-tokenfactory contract: %w", err))
 	}
+	if err := app.InitStakingFamily(ctx); err != nil {
+		panic(err)
+	}
 
 	// Create x-consensus after module genesis: it is seeded from the params
 	// baseapp stored before genesis, Wasm genesis must have run, and on an
