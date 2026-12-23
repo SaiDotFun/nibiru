@@ -116,7 +116,8 @@ fn recovers_from_a_crash_at_every_byte() {
         assert_eq!(entries.len(), complete, "cut at {cut}");
         assert_eq!(error.is_none(), clean, "cut at {cut}: {error:?}");
         if !clean {
-            repair(&path).unwrap();
+            let kept: usize = encoded[..complete].iter().map(Vec::len).sum();
+            assert_eq!(repair(&path).unwrap(), (cut - kept) as u64);
             let saved = fs::read(dir.path().join("wal.CORRUPTED")).unwrap();
             assert_eq!(saved, log[..cut]);
         }
@@ -174,6 +175,71 @@ fn finds_heights_across_files_and_behind_damage() {
     assert!(total <= 2000, "{total} bytes");
     assert!(wal.after_end_height(1).unwrap().is_none());
     assert!(wal.after_end_height(200).unwrap().is_some());
+}
+
+/// Damages a record in the middle, then cuts the last one.
+#[test]
+fn repair_keeps_every_readable_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wal");
+    let mut wal = Wal::open(&path).unwrap();
+    let mut ends = vec![];
+    for height in 1..=5 {
+        wal.write(timeout(height)).unwrap();
+        wal.write_sync(Record::EndHeight(height)).unwrap();
+        ends.push(fs::metadata(&path).unwrap().len() as usize);
+    }
+    wal.write_sync(timeout(6)).unwrap();
+    let whole = fs::read(&path).unwrap();
+    let log = |change: fn(&mut Vec<u8>, &[usize])| {
+        let mut data = whole.clone();
+        change(&mut data, &ends);
+        fs::write(&path, &data).unwrap();
+        data
+    };
+
+    // The last byte of a record is damaged, and a crash cut the end.
+    let data = log(|data, ends| {
+        data[ends[1] - 1] ^= 1; // the end of height 2
+        data.extend([1, 2, 3]);
+    });
+    assert_eq!(repair(&path).unwrap(), 3);
+    assert_eq!(fs::read(&path).unwrap(), data[..whole.len()]);
+    let rest = wal.after_end_height(5).unwrap().unwrap();
+    assert_eq!(records(rest), [timeout(6)]);
+    // Height 2 may have ended there. No height is known to be missing.
+    assert!(matches!(wal.after_end_height(2), Err(Error::Corrupted(_))));
+    assert!(wal.after_end_height(9).unwrap().is_none());
+
+    // Damage behind the height that is replayed is reported again.
+    log(|data, ends| data[ends[3] + 9] ^= 1);
+    assert_eq!(repair(&path).unwrap(), 0);
+    let rest = wal.after_end_height(4).unwrap().unwrap();
+    assert!(matches!(read_all(rest).1, Some(Error::Corrupted(_))));
+
+    // Without the length of a record, the next ones cannot be found.
+    let data = log(|data, ends| data[ends[2] + 4] = 0xff);
+    assert!(matches!(repair(&path), Err(Error::Corrupted(_))));
+    assert_eq!(fs::read(&path).unwrap(), data, "unchanged");
+
+    log(|data, _| data.extend([0; 5000]));
+    assert_eq!(repair(&path).unwrap(), 5000);
+    assert_eq!(fs::read(&path).unwrap(), whole);
+}
+
+#[test]
+fn writes_nothing_after_a_failed_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wal");
+    let mut wal = Wal::open(&path).unwrap();
+    let full = OpenOptions::new().write(true).open("/dev/full").unwrap();
+    let disk = std::mem::replace(&mut wal.file, BufWriter::new(full));
+    wal.write_sync(timeout(1)).unwrap_err();
+    wal.file = disk;
+    wal.write(timeout(2)).unwrap_err();
+    wal.sync().unwrap_err();
+    let all = records(Reader::new(vec![path]));
+    assert_eq!(all, [Record::EndHeight(0)]);
 }
 
 #[test]
