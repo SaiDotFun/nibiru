@@ -66,11 +66,13 @@ fn key_text(key: &PubKey) -> String {
         PubKey::Secp256r1(k) => named("cosmos.crypto.secp256r1", k),
         PubKey::Ed25519(k) => named("cosmos.crypto.ed25519", k),
         PubKey::EthSecp256k1(k) => named("ethermint.crypto.v1.ethsecp256k1", k),
-        PubKey::Multisig { threshold, keys } => {
+        PubKey::Multisig {
+            threshold, keys, ..
+        } => {
             let keys: Vec<_> = keys.iter().map(key_text).collect();
             format!("multi{threshold}({})", keys.join(","))
         }
-        PubKey::Other { type_url } => type_url[1..].into(),
+        PubKey::Other(any) => any.type_url[1..].into(),
     }
 }
 
@@ -157,7 +159,8 @@ fn transactions_match_go() {
     let mut wrong = vec![];
     let txs = files.iter().flat_map(|f| &f.txs);
     for v in txs.clone() {
-        let tx = match decode(&hex::decode(&v.tx).unwrap()) {
+        let bytes = hex::decode(&v.tx).unwrap();
+        let tx = match decode(&bytes) {
             Ok(tx) if v.decode.is_empty() => tx,
             r => {
                 let got = r.map(|_| "ok".into());
@@ -183,12 +186,20 @@ fn transactions_match_go() {
             .ok()
             .and_then(|s| s.first())
             .filter(|s| !s.is_empty());
+        // The generator makes the same choices from the same bytes.
+        let zero = bytes.len() % 4 == 0;
+        let key = tx.signer_infos.first().and_then(|i| i.public_key.clone());
+        // `from_any` reads back what `to_any` writes.
+        if let Some(key) = &key {
+            assert_eq!(&PubKey::from_any(&key.to_any()).unwrap(), key);
+        }
+        let other = || PubKey::Secp256k1([&[2][..], &[0; 32]].concat());
         let signer = SignerData {
             address: to_bech32(first.map_or(&[0; 20], |s| s)),
             chain_id: "nibiru-<test>-1".into(),
-            account_number: 7,
-            sequence: 9,
-            public_key: Some(PubKey::Secp256k1([&[2][..], &[0; 32]].concat())),
+            account_number: if zero { 0 } else { 7 },
+            sequence: if zero { 0 } else { 9 },
+            public_key: Some(key.unwrap_or_else(other)),
         };
         let sign = |mode| tx.sign_bytes(mode, &signer);
         let mut check = |what: &str, got: Result<Vec<u8>>, want: &str| {
@@ -341,7 +352,9 @@ fn verifies(
 ) -> bool {
     match (key, data) {
         (
-            PubKey::Multisig { threshold, keys },
+            PubKey::Multisig {
+                threshold, keys, ..
+            },
             SignatureData::Multi {
                 bit_array,
                 signatures,
