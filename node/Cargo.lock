@@ -3743,6 +3743,7 @@ version = "0.1.0"
 dependencies = [
  "ed25519-consensus",
  "hex",
+ "libc",
  "nibiru-bft",
  "nibiru-bft-consensus",
  "nibiru-bft-crypto",
@@ -3758,6 +3759,22 @@ dependencies = [
  "thiserror 1.0.69",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "nibiru-bft-sim"
+version = "0.1.0"
+dependencies = [
+ "ed25519-consensus",
+ "hex",
+ "nibiru-bft-consensus",
+ "nibiru-bft-node",
+ "nibiru-bft-state",
+ "nibiru-bft-types",
+ "nibiru-bft-wal",
+ "serde_json",
+ "tokio",
+ "tracing-subscriber",
 ]
 
 [[package]]
