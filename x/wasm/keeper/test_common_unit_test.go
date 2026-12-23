@@ -39,7 +39,6 @@ import (
 	authkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/keeper"
 	authtx "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/tx"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/vesting"
 	authzkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz/keeper"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank"
 	bankkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/keeper"
@@ -97,7 +96,6 @@ var moduleBasics = module.NewBasicManager(
 	upgrade.AppModuleBasic{},
 	evidence.AppModuleBasic{},
 	transfer.AppModuleBasic{},
-	vesting.AppModuleBasic{},
 )
 
 func MakeTestCodec(tb testing.TB) codec.Codec {

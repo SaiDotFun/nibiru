@@ -2,13 +2,11 @@ package helpers
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
-	authvesting "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/vesting/types"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/genutil"
 	genutiltypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/genutil/types"
@@ -18,52 +16,19 @@ import (
 // Where `cdc` is client codec, `genesisFileUrl` is the path/url of current genesis file,
 // `accAddr` is the address to be added to the genesis state, `amountStr` is the list of initial coins
 // to be added for the account, `appendAcct` updates the account if already exists.
-// `vestingStart, vestingEnd and vestingAmtStr` respectively are the schedule start time, end time (unix epoch)
-// and coins to be appended to the account already in the genesis.json file.
 func AddGenesisAccount(
 	cdc codec.Codec,
 	accAddr sdk.AccAddress,
 	appendAcct bool,
-	genesisFileUrl, amountStr, vestingAmtStr string,
-	vestingStart, vestingEnd int64,
+	genesisFileUrl, amountStr string,
 ) error {
 	coins, err := sdk.ParseCoinsNormalized(amountStr)
 	if err != nil {
 		return fmt.Errorf("failed to parse coins: %w", err)
 	}
 
-	vestingAmt, err := sdk.ParseCoinsNormalized(vestingAmtStr)
-	if err != nil {
-		return fmt.Errorf("failed to parse vesting amount: %w", err)
-	}
-
-	// create concrete account type based on input parameters
-	var genAccount authtypes.GenesisAccount
-
 	balances := banktypes.Balance{Address: accAddr.String(), Coins: coins.Sort()}
-	baseAccount := authtypes.NewBaseAccount(accAddr, nil, 0, 0)
-
-	if !vestingAmt.IsZero() {
-		baseVestingAccount := authvesting.NewBaseVestingAccount(baseAccount, vestingAmt.Sort(), vestingEnd)
-
-		if (balances.Coins.IsZero() && !baseVestingAccount.OriginalVesting.IsZero()) ||
-			baseVestingAccount.OriginalVesting.IsAnyGT(balances.Coins) {
-			return errors.New("vesting amount cannot be greater than total amount")
-		}
-
-		switch {
-		case vestingStart != 0 && vestingEnd != 0:
-			genAccount = authvesting.NewContinuousVestingAccountRaw(baseVestingAccount, vestingStart)
-
-		case vestingEnd != 0:
-			genAccount = authvesting.NewDelayedVestingAccountRaw(baseVestingAccount)
-
-		default:
-			return errors.New("invalid vesting parameters; must supply start and end time or end time")
-		}
-	} else {
-		genAccount = baseAccount
-	}
+	var genAccount authtypes.GenesisAccount = authtypes.NewBaseAccount(accAddr, nil, 0, 0)
 
 	if err := genAccount.Validate(); err != nil {
 		return fmt.Errorf("failed to validate new genesis account: %w", err)

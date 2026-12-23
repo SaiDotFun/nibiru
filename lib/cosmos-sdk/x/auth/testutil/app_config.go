@@ -3,7 +3,6 @@ package testutil
 import (
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth"
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/tx/config"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/vesting"
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank"
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/consensus"
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/genutil"
@@ -13,7 +12,6 @@ import (
 	"cosmossdk.io/core/appconfig"
 
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
-	vestingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/vesting/types"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	genutiltypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/genutil/types"
 	paramstypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params/types"
@@ -30,7 +28,6 @@ import (
 	paramsmodulev1 "cosmossdk.io/api/cosmos/params/module/v1"
 	stakingmodulev1 "cosmossdk.io/api/cosmos/staking/module/v1"
 	txconfigv1 "cosmossdk.io/api/cosmos/tx/config/v1"
-	vestingmodulev1 "cosmossdk.io/api/cosmos/vesting/module/v1"
 )
 
 var AppConfig = appconfig.Compose(&appv1alpha1.Config{
@@ -46,7 +43,6 @@ var AppConfig = appconfig.Compose(&appv1alpha1.Config{
 					genutiltypes.ModuleName,
 					paramstypes.ModuleName,
 					consensustypes.ModuleName,
-					vestingtypes.ModuleName,
 				},
 				EndBlockers: []string{
 					stakingtypes.ModuleName,
@@ -55,7 +51,6 @@ var AppConfig = appconfig.Compose(&appv1alpha1.Config{
 					genutiltypes.ModuleName,
 					paramstypes.ModuleName,
 					consensustypes.ModuleName,
-					vestingtypes.ModuleName,
 				},
 				InitGenesis: []string{
 					authtypes.ModuleName,
@@ -64,7 +59,6 @@ var AppConfig = appconfig.Compose(&appv1alpha1.Config{
 					genutiltypes.ModuleName,
 					paramstypes.ModuleName,
 					consensustypes.ModuleName,
-					vestingtypes.ModuleName,
 				},
 			}),
 		},
@@ -81,10 +75,6 @@ var AppConfig = appconfig.Compose(&appv1alpha1.Config{
 					{Account: "random permission", Permissions: []string{"random"}},
 				},
 			}),
-		},
-		{
-			Name:   vestingtypes.ModuleName,
-			Config: appconfig.WrapAny(&vestingmodulev1.Module{}),
 		},
 		{
 			Name:   banktypes.ModuleName,
