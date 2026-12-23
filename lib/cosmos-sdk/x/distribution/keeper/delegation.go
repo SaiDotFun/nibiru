@@ -191,14 +191,9 @@ func (k Keeper) withdrawDelegationRewards(ctx sdk.Context, val stakingtypes.Vali
 	k.DeleteDelegatorStartingInfo(ctx, del.GetValidatorAddr(), del.GetDelegatorAddr())
 
 	if finalRewards.IsZero() {
-		baseDenom, _ := sdk.GetBaseDenom()
-		if baseDenom == "" {
-			baseDenom = sdk.DefaultBondDenom
-		}
-
 		// Note, we do not call the NewCoins constructor as we do not want the zero
 		// coin removed.
-		finalRewards = sdk.Coins{sdk.NewCoin(baseDenom, sdkmath.ZeroInt())}
+		finalRewards = sdk.Coins{sdk.NewCoin(sdk.DefaultBondDenom, sdkmath.ZeroInt())}
 	}
 
 	ctx.EventManager().EmitEvent(
