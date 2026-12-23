@@ -144,6 +144,27 @@ func TestStoreUpgradesAreRefused(t *testing.T) {
 	require.NoError(t, err, "a plain restart is fine")
 }
 
+// Older binaries listed memory stores in the commit info, without a version.
+func TestAttachAfterABlockOfAnOlderBinary(t *testing.T) {
+	db := dbm.NewMemDB()
+	newSmallApp(t, db, nil, "a", "b").runBlock()
+	raw, err := db.Get([]byte("s/1"))
+	require.NoError(t, err)
+	var info types.CommitInfo
+	require.NoError(t, info.Unmarshal(raw))
+	info.StoreInfos = append(info.StoreInfos, types.StoreInfo{Name: "mem_capability"})
+	raw, err = info.Marshal()
+	require.NoError(t, err)
+	require.NoError(t, db.Set([]byte("s/1"), raw))
+
+	a := newSmallApp(t, db, nil, "a", "b")
+	var r recorder
+	require.NoError(t, Attach(a.BaseApp, &r))
+	a.runBlock()
+	require.NoError(t, r.stopped)
+	require.Len(t, r.entries, 1)
+}
+
 func TestSinkFailureStopsCaptureNotTheApp(t *testing.T) {
 	a := newSmallApp(t, dbm.NewMemDB(), nil, "a")
 	r := recorder{fail: errors.New("disk full")}
