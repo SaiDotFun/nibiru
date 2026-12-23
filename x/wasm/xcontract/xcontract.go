@@ -85,6 +85,7 @@ type Contract[S State] struct {
 	// must emit the same records each time it runs on the same state, and
 	// it runs before the legacy keys are deleted. Nil means no records.
 	//
+	// A record whose key instantiate already wrote must hold the same bytes.
 	// Records bypass the contract's instantiate and execute code, so the
 	// stream must hold every key the contract reads: secondary index entries
 	// (cw-storage-plus IndexedMap) and stored totals included. All records
@@ -240,6 +241,14 @@ func (c Contract[S]) stage(cache sdk.Context, create bool) (func() error, error)
 		}
 		if c.Records != nil {
 			err := c.Records(cache, func(key, value []byte) error {
+				// Instantiate may already have written a key, such as the
+				// params it was given; the record must agree with it.
+				if have := wasm.QueryRaw(cache, addr, key); have != nil {
+					if !bytes.Equal(have, value) {
+						return fmt.Errorf("record %x = %q differs from instantiate's %q", key, value, have)
+					}
+					return nil
+				}
 				return wasm.ImportXContractState(cache, addr, key, value)
 			})
 			if err != nil {
