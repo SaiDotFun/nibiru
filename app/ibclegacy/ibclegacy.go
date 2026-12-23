@@ -2,6 +2,10 @@
 // that transactions, proposals and grants written before IBC was removed
 // still decode for queries. No keeper, handler or route uses them: every
 // message fails ValidateBasic, so none can run in a new transaction.
+//
+// The *.pb.go files are the generated code lib/ibc-go carried, kept
+// unchanged apart from import paths. Their .proto sources were deleted with
+// lib/ibc-go; the types are frozen, so they are never regenerated.
 package ibclegacy
 
 import (

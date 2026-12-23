@@ -63,19 +63,3 @@ done < <(find lib/cosmos-sdk/proto/cosmos lib/cosmos-sdk/proto/amino \
 cp -r lib/cosmos-sdk/github.com/NibiruChain/nibiru/v2/* ./
 rm -rf lib/cosmos-sdk/github.com
 
-# ---------------------------------------------------------------------------
-# 4. IBC-Go protos: lib/ibc-go/proto
-# ---------------------------------------------------------------------------
-# Adapted from lib/ibc-go/scripts/protocgen.sh, which generates every file in
-# the module. The template writes to `..` relative to -o, which is
-# lib/ibc-go. Upstream copied github.com/cosmos/ibc-go/v*/modules/* into
-# modules/. With the rewritten go_package the output path already starts at
-# the repository root, so it copies to ./ like the other trees.
-echo "Generating gogo proto code for lib/ibc-go/proto"
-buf generate lib/ibc-go/proto \
-  --template lib/ibc-go/proto/buf.gen.gogo.yaml \
-  -o lib/ibc-go/proto
-
-# move proto files to the right places
-cp -r lib/ibc-go/github.com/NibiruChain/nibiru/v2/* ./
-rm -rf lib/ibc-go/github.com
