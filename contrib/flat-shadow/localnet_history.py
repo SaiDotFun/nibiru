@@ -16,6 +16,7 @@ IAVL gives the expected answers.
 """
 import argparse
 import base64
+import json
 import os
 import re
 import shutil
@@ -116,8 +117,13 @@ def stages(net, iavl, flat_import, flat_backfill):
         """Change bank, Wasm and EVM state in at least two blocks."""
         net.tx("bank", "send", addr, OTHER, "7unibi")
         net.tx("wasm", "execute", contract, '{"increment":{}}')
-        run("cast", "send", WNIBI, "deposit()", "--value", "1ether", "--private-key", key,
-            "--legacy", "--rpc-url", "http://127.0.0.1:8545")
+        out = json.loads(run("cast", "send", WNIBI, "deposit()", "--value", "1ether",
+                             "--private-key", key, "--legacy", "--json",
+                             "--rpc-url", "http://127.0.0.1:8545"))
+        height = int(out["blockNumber"], 16)
+        check(out["status"] == "0x1", f"WNIBI deposit at height {height}")
+        # A receipt can arrive before the commit; the next sender needs the new sequence.
+        net.wait(height + 1)
 
     first = net.height()
     while net.height() < first + BELOW + 2:
