@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math/rand/v2"
 	"net"
 	"os"
 	"path/filepath"
@@ -203,12 +204,17 @@ func nodeConfig(root, addr string, peers []string) *cfg.Config {
 	return config
 }
 
-// freeAddr returns a loopback address that nothing listens on right now.
+// freeAddr returns a loopback address that nothing listens on right now. Its port
+// is below those that systems give to outgoing connections, so that none of them
+// takes it before a node listens there.
 func freeAddr() (string, error) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return "", err
+	var err error
+	for range 100 {
+		var l net.Listener
+		l, err = net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", 10_000+rand.IntN(20_000)))
+		if err == nil {
+			return l.Addr().String(), l.Close()
+		}
 	}
-	defer l.Close()
-	return l.Addr().String(), nil
+	return "", err
 }
