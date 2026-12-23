@@ -116,8 +116,15 @@ jobs:
   golangci:
     name: lint
     needs: changes-nibiru-go
+    if: ${{ !cancelled() && needs.changes-nibiru-go.result != 'skipped' }}
     runs-on: ubuntu-latest
     steps:
+      # Without this, a failed dependency skips this required check, and GitHub
+      # accepts a skipped check.
+      - name: Require the jobs before this one
+        if: needs.changes-nibiru-go.result != 'success'
+        run: exit 1
+
       - name: skip-golangci
         if: needs.changes-nibiru-go.outputs.nibiru-go != 'true'
         run: |
@@ -410,9 +417,16 @@ jobs:
     # Runs the Go packages whose tests need a running localnet. The go-tests
     # job covers every other package.
     needs: [changes-nibiru-go, build-linux-amd64]
+    if: ${{ !cancelled() && needs.changes-nibiru-go.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      # Without this, a failed dependency skips this required check, and GitHub
+      # accepts a skipped check.
+      - name: Require the jobs before this one
+        if: needs.changes-nibiru-go.result != 'success' || needs.build-linux-amd64.result != 'success'
+        run: exit 1
+
       - name: skip-heavy-tests
         if: needs.changes-nibiru-go.outputs.nibiru-go != 'true'
         run: |
@@ -509,8 +523,15 @@ jobs:
   e2e-evm:
     name: EVM E2E tests
     needs: [changes-nibiru-go, build-linux-amd64]
+    if: ${{ !cancelled() && needs.changes-nibiru-go.result != 'skipped' }}
     runs-on: ubuntu-latest
     steps:
+      # Without this, a failed dependency skips this required check, and GitHub
+      # accepts a skipped check.
+      - name: Require the jobs before this one
+        if: needs.changes-nibiru-go.result != 'success' || needs.build-linux-amd64.result != 'success'
+        run: exit 1
+
       - name: skip-e2e-evm
         if: needs.changes-nibiru-go.outputs.nibiru-go != 'true'
         run: |
