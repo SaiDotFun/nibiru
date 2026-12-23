@@ -44,9 +44,14 @@ pub enum PubKey {
     Secp256r1(Vec<u8>),
     Ed25519(Vec<u8>),
     EthSecp256k1(Vec<u8>),
-    Multisig { threshold: u32, keys: Vec<PubKey> },
+    Multisig {
+        threshold: u32,
+        keys: Vec<PubKey>,
+    },
     /// A registered type that cannot sign, such as a module credential.
-    Other { type_url: String },
+    Other {
+        type_url: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,7 +66,10 @@ pub enum SignMode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ModeInfo {
     Single(SignMode),
-    Multi { bit_array: BitArray, modes: Vec<ModeInfo> },
+    Multi {
+        bit_array: BitArray,
+        modes: Vec<ModeInfo>,
+    },
     /// The message was present and empty.
     Unset,
 }
@@ -85,8 +93,14 @@ pub struct SignerInfo {
 /// per participating key, in the order of the set bits.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SignatureData {
-    Single { mode: SignMode, signature: Vec<u8> },
-    Multi { bit_array: BitArray, signatures: Vec<SignatureData> },
+    Single {
+        mode: SignMode,
+        signature: Vec<u8>,
+    },
+    Multi {
+        bit_array: BitArray,
+        signatures: Vec<SignatureData>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

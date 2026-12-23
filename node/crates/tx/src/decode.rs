@@ -21,7 +21,8 @@ pub fn decode(tx: &[u8]) -> Result<DecodedTx> {
 fn decode_inner(tx: &[u8]) -> Res<DecodedTx> {
     check_raw_order(tx)?;
     let raw = strict("cosmos.tx.v1beta1.TxRaw", tx)?;
-    let (body_bytes, auth_info_bytes) = (raw.bytes(1).to_vec(), raw.bytes(2).to_vec());
+    let (body_bytes, auth_info_bytes) =
+        (raw.bytes(1).to_vec(), raw.bytes(2).to_vec());
 
     let body_type = schema().message("cosmos.tx.v1beta1.TxBody");
     let has_unknown_non_criticals = check(body_type, &body_bytes, true, 0)?;
@@ -44,7 +45,10 @@ fn decode_inner(tx: &[u8]) -> Res<DecodedTx> {
             payer: f.text(3),
             granter: f.text(4),
         }),
-        tip: auth.msg(3).map(|t| Tip { amount: coins(t, 1), tipper: t.text(2) }),
+        tip: auth.msg(3).map(|t| Tip {
+            amount: coins(t, 1),
+            tipper: t.text(2),
+        }),
         body_bytes,
         auth_info_bytes,
     })
@@ -76,7 +80,9 @@ fn check_raw_order(mut b: &[u8]) -> Res<()> {
         let mut shortest = vec![];
         put_varint(&mut shortest, len);
         if shortest.len() != prefix {
-            return Err(format!("length prefix of field {num} is not as short as possible"));
+            return Err(format!(
+                "length prefix of field {num} is not as short as possible"
+            ));
         }
         b = &b[n + consume_bytes(&b[n..])?.1..];
     }
@@ -85,15 +91,31 @@ fn check_raw_order(mut b: &[u8]) -> Res<()> {
 
 fn byte_list(m: &Message, num: u32) -> Vec<Vec<u8>> {
     let items = m.list(num).iter();
-    items.filter_map(|v| if let Val::Bytes(b) = v { Some(b.clone()) } else { None }).collect()
+    items
+        .filter_map(|v| {
+            if let Val::Bytes(b) = v {
+                Some(b.clone())
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 fn anys(m: &Message, num: u32) -> Vec<AnyMsg> {
-    m.msgs(num).map(|a| AnyMsg { type_url: a.text(1), value: a.bytes(2).to_vec() }).collect()
+    m.msgs(num)
+        .map(|a| AnyMsg {
+            type_url: a.text(1),
+            value: a.bytes(2).to_vec(),
+        })
+        .collect()
 }
 
 fn coins(m: &Message, num: u32) -> Vec<Coin> {
-    let coin = |c: &Message| Coin { denom: c.text(1), amount: number::parse_int(c.bytes(2)) };
+    let coin = |c: &Message| Coin {
+        denom: c.text(1),
+        amount: number::parse_int(c.bytes(2)),
+    };
     m.msgs(num).map(coin).collect()
 }
 
@@ -113,12 +135,16 @@ fn public_key_of(any: &Message) -> Res<PubKey> {
         "cosmos.crypto.secp256k1.PubKey" => PubKey::Secp256k1(bytes()),
         "cosmos.crypto.secp256r1.PubKey" => PubKey::Secp256r1(bytes()),
         "cosmos.crypto.ed25519.PubKey" => PubKey::Ed25519(bytes()),
-        "ethermint.crypto.v1.ethsecp256k1.PubKey" => PubKey::EthSecp256k1(bytes()),
+        "ethermint.crypto.v1.ethsecp256k1.PubKey" => {
+            PubKey::EthSecp256k1(bytes())
+        }
         "cosmos.crypto.multisig.LegacyAminoPubKey" => PubKey::Multisig {
             threshold: key.num(1) as u32,
             keys: key.msgs(2).map(public_key_of).collect::<Res<_>>()?,
         },
-        _ => PubKey::Other { type_url: any.text(1) },
+        _ => PubKey::Other {
+            type_url: any.text(1),
+        },
     })
 }
 
@@ -130,10 +156,13 @@ impl PubKey {
             Self::Secp256k1(k) => ("cosmos.crypto.secp256k1.PubKey", k),
             Self::Secp256r1(k) => ("cosmos.crypto.secp256r1.PubKey", k),
             Self::Ed25519(k) => ("cosmos.crypto.ed25519.PubKey", k),
-            Self::EthSecp256k1(k) => ("ethermint.crypto.v1.ethsecp256k1.PubKey", k),
+            Self::EthSecp256k1(k) => {
+                ("ethermint.crypto.v1.ethsecp256k1.PubKey", k)
+            }
             Self::Multisig { threshold, keys } => {
                 put_uint(&mut value, 1, u64::from(*threshold));
-                keys.iter().for_each(|k| put_bytes(&mut value, 2, &k.to_any()));
+                keys.iter()
+                    .for_each(|k| put_bytes(&mut value, 2, &k.to_any()));
                 ("cosmos.crypto.multisig.LegacyAminoPubKey", &vec![])
             }
             Self::Other { type_url } => (&type_url[1..], &vec![]),
@@ -174,21 +203,32 @@ fn mode_info(m: &Message) -> ModeInfo {
 
 fn signature_data(mode: &ModeInfo, signature: &[u8]) -> Result<SignatureData> {
     match mode {
-        ModeInfo::Single(mode) => {
-            Ok(SignatureData::Single { mode: *mode, signature: signature.to_vec() })
-        }
+        ModeInfo::Single(mode) => Ok(SignatureData::Single {
+            mode: *mode,
+            signature: signature.to_vec(),
+        }),
         ModeInfo::Multi { bit_array, modes } => {
-            let multi = strict("cosmos.crypto.multisig.v1beta1.MultiSignature", signature);
+            let multi = strict(
+                "cosmos.crypto.multisig.v1beta1.MultiSignature",
+                signature,
+            );
             let parts = byte_list(&multi.map_err(internal)?, 1);
             if modes.len() > parts.len() {
                 return Err(panicked("fewer signatures than sign modes"));
             }
+            let pairs = modes.iter().zip(&parts);
+            let mut signatures = pairs
+                .map(|(m, s)| signature_data(m, s))
+                .collect::<Result<Vec<_>>>()?;
             // Go leaves a signature without a mode empty, and it never verifies.
-            let missing = std::iter::repeat(&ModeInfo::Single(SignMode::Other(0)));
-            let pairs = parts.iter().zip(modes.iter().chain(missing));
+            let empty = SignatureData::Single {
+                mode: SignMode::Other(0),
+                signature: vec![],
+            };
+            signatures.resize(parts.len(), empty);
             Ok(SignatureData::Multi {
                 bit_array: bit_array.clone(),
-                signatures: pairs.map(|(s, m)| signature_data(m, s)).collect::<Result<_>>()?,
+                signatures,
             })
         }
         ModeInfo::Unset => Err(panicked("unexpected ModeInfo data type")),
@@ -215,7 +255,9 @@ pub fn message_signers(msg: &AnyMsg) -> Result<Vec<Vec<u8>>> {
             vec![&m]
         } else {
             let found = m.at(list).into_iter();
-            found.filter_map(|v| if let Val::Msg(m) = v { Some(m) } else { None }).collect()
+            found
+                .filter_map(|v| if let Val::Msg(m) = v { Some(m) } else { None })
+                .collect()
         };
         for parent in parents {
             let prefix = if signer.validator { VALIDATOR } else { ACCOUNT };
@@ -238,20 +280,29 @@ impl DecodedTx {
     pub fn validate_basic(&self) -> Result<()> {
         let fee = self.fee.as_ref().ok_or_else(|| internal("missing fee"))?;
         if fee.gas_limit > MAX_GAS_WANTED {
-            return Err(invalid_request(format!("invalid gas supplied: {}", fee.gas_limit)));
+            return Err(invalid_request(format!(
+                "invalid gas supplied: {}",
+                fee.gas_limit
+            )));
         }
-        if fee.amount.iter().any(|c| c.amount.map_or(true, |a| a.negative)) {
+        if fee
+            .amount
+            .iter()
+            .any(|c| c.amount.map_or(true, |a| a.negative))
+        {
             return Err(insufficient_fee("invalid fee provided"));
         }
         if !fee.payer.is_empty() {
-            from_bech32(&fee.payer, ACCOUNT).map_err(|e| invalid_address(e.msg))?;
+            from_bech32(&fee.payer, ACCOUNT)
+                .map_err(|e| invalid_address(e.msg))?;
         }
         if self.signatures.is_empty() {
             return Err(no_signatures("no signatures supplied"));
         }
         let (want, got) = (self.signers()?.len(), self.signatures.len());
         if want != got {
-            let msg = format!("wrong number of signers; expected {want}, got {got}");
+            let msg =
+                format!("wrong number of signers; expected {want}, got {got}");
             return Err(unauthorized(msg));
         }
         Ok(())
@@ -268,7 +319,11 @@ impl DecodedTx {
                 }
             }
         }
-        let payer = &self.fee.as_ref().ok_or_else(|| panicked("missing fee"))?.payer;
+        let payer = &self
+            .fee
+            .as_ref()
+            .ok_or_else(|| panicked("missing fee"))?
+            .payer;
         // Go compares text, so an upper-case payer counts as another signer.
         if !payer.is_empty() && !out.iter().any(|s| to_bech32(s) == *payer) {
             out.push(from_bech32(payer, ACCOUNT).map_err(|e| panicked(e.msg))?);
@@ -295,20 +350,30 @@ impl DecodedTx {
             let data = match &info.mode_info {
                 None => None,
                 Some(mode) => {
-                    let signature =
-                        self.signatures.get(i).ok_or_else(|| panicked("missing signature"))?;
+                    let signature = self
+                        .signatures
+                        .get(i)
+                        .ok_or_else(|| panicked("missing signature"))?;
                     Some(signature_data(mode, signature)?)
                 }
             };
             // Go leaves the sequence unset along with the data.
             let sequence = if data.is_some() { info.sequence } else { 0 };
-            Ok(Signature { public_key: info.public_key.clone(), data, sequence })
+            Ok(Signature {
+                public_key: info.public_key.clone(),
+                data,
+                sequence,
+            })
         };
         self.signer_infos.iter().enumerate().map(pair).collect()
     }
 
     /// The bytes a signer signs over in the given mode.
-    pub fn sign_bytes(&self, mode: SignMode, signer: &SignerData) -> Result<Vec<u8>> {
+    pub fn sign_bytes(
+        &self,
+        mode: SignMode,
+        signer: &SignerData,
+    ) -> Result<Vec<u8>> {
         match mode {
             SignMode::Direct => {
                 let mut doc = vec![];
@@ -320,17 +385,26 @@ impl DecodedTx {
             }
             SignMode::DirectAux => self.aux_sign_bytes(signer),
             SignMode::LegacyAminoJson => amino::sign_bytes(self, signer),
-            SignMode::Other(n) => Err(internal(format!("can't verify sign mode {n}"))),
+            SignMode::Other(n) => {
+                Err(internal(format!("can't verify sign mode {n}")))
+            }
         }
     }
 
     fn aux_sign_bytes(&self, signer: &SignerData) -> Result<Vec<u8>> {
-        let key = signer.public_key.as_ref().ok_or_else(|| internal("missing public key"))?;
+        let key = signer
+            .public_key
+            .as_ref()
+            .ok_or_else(|| internal("missing public key"))?;
         if signer.address.is_empty() {
-            return Err(invalid_request("got empty address in SIGN_MODE_DIRECT_AUX handler"));
+            return Err(invalid_request(
+                "got empty address in SIGN_MODE_DIRECT_AUX handler",
+            ));
         }
         if to_bech32(&self.fee_payer()?) == signer.address {
-            return Err(unauthorized("the fee payer cannot sign with SIGN_MODE_DIRECT_AUX"));
+            return Err(unauthorized(
+                "the fee payer cannot sign with SIGN_MODE_DIRECT_AUX",
+            ));
         }
         let mut doc = vec![];
         put_nonempty(&mut doc, 1, &self.body_bytes);
@@ -338,15 +412,19 @@ impl DecodedTx {
         put_nonempty(&mut doc, 3, signer.chain_id.as_bytes());
         put_uint(&mut doc, 4, signer.account_number);
         put_uint(&mut doc, 5, signer.sequence);
-        if let Some(tip) = &self.tip {
+        // Go encodes the decoded tip again. Take it from the wire, because
+        // `self.tip` has text with invalid bytes replaced.
+        let auth = strict("cosmos.tx.v1beta1.AuthInfo", &self.auth_info_bytes);
+        if let Some(tip) = auth.map_err(tx_decode)?.msg(3) {
             let mut out = vec![];
-            for c in &tip.amount {
+            for c in tip.msgs(1) {
                 let mut coin = vec![];
-                put_nonempty(&mut coin, 1, c.denom.as_bytes());
-                put_bytes(&mut coin, 2, c.amount.unwrap_or_default().to_string().as_bytes());
+                put_nonempty(&mut coin, 1, c.bytes(1));
+                let amount = number::parse_int(c.bytes(2)).unwrap_or_default();
+                put_bytes(&mut coin, 2, amount.to_string().as_bytes());
                 put_bytes(&mut out, 1, &coin);
             }
-            put_nonempty(&mut out, 2, tip.tipper.as_bytes());
+            put_nonempty(&mut out, 2, tip.bytes(2));
             put_bytes(&mut doc, 6, &out);
         }
         Ok(doc)

@@ -41,7 +41,10 @@ impl PartialEq for Message {
 fn wire_matches(wire: u8, kind: Kind) -> bool {
     use Kind::*;
     match wire {
-        VARINT => matches!(kind, Int32 | Int64 | Uint32 | Uint64 | Sint32 | Sint64 | Bool | Enum),
+        VARINT => matches!(
+            kind,
+            Int32 | Int64 | Uint32 | Uint64 | Sint32 | Sint64 | Bool | Enum
+        ),
         FIXED64 => matches!(kind, Fixed64 | Sfixed64 | Double),
         FIXED32 => matches!(kind, Fixed32 | Sfixed32 | Float),
         BYTES => !matches!(kind, Fixed32 | Sfixed32 | Float | Group),
@@ -68,7 +71,10 @@ pub(crate) fn check(
         let field = ty.field(num);
         match field {
             Some(f) if !wire_matches(wire, f.kind) => {
-                return Err(format!("{}: field {num} has wire type {wire}", ty.name));
+                return Err(format!(
+                    "{}: field {num} has wire type {wire}",
+                    ty.name
+                ));
             }
             None if num & NON_CRITICAL == 0 || !allow_non_critical => {
                 return Err(format!("{}: unknown field {num}", ty.name));
@@ -80,24 +86,35 @@ pub(crate) fn check(
         let n = consume_value(num, wire, b)?;
         let value = &b[..n];
         b = &b[n..];
-        let Some(f) = field.filter(|f| f.kind == Kind::Message) else { continue };
+        let Some(f) = field.filter(|f| f.kind == Kind::Message) else {
+            continue;
+        };
         let (inner, _) = consume_bytes(value)?;
         let nested = schema().message(&f.message);
         skipped |= check(nested, inner, allow_non_critical, depth + 1)?;
         if f.message == ANY {
             let any = Message::decode(nested, inner, depth + 1)?;
             let url = any.text(1);
-            let packed =
-                schema().resolve(&url).ok_or_else(|| format!("unable to resolve type URL {url}"))?;
-            skipped |= check(packed, any.bytes(2), allow_non_critical, depth + 1)?;
+            let packed = schema()
+                .resolve(&url)
+                .ok_or_else(|| format!("unable to resolve type URL {url}"))?;
+            skipped |=
+                check(packed, any.bytes(2), allow_non_critical, depth + 1)?;
         }
     }
     Ok(skipped)
 }
 
 impl Message {
-    pub fn decode(ty: &'static MessageType, b: &[u8], depth: usize) -> Res<Self> {
-        let mut m = Self { ty, fields: BTreeMap::new() };
+    pub fn decode(
+        ty: &'static MessageType,
+        b: &[u8],
+        depth: usize,
+    ) -> Res<Self> {
+        let mut m = Self {
+            ty,
+            fields: BTreeMap::new(),
+        };
         m.merge(b, depth)?;
         Ok(m)
     }
@@ -122,13 +139,19 @@ impl Message {
                     at + n
                 }
                 Kind::String | Kind::Bytes | Kind::Message | Kind::Group => {
-                    return Err(format!("{}: wrong wire type for field {num}", self.ty.name));
+                    return Err(format!(
+                        "{}: wrong wire type for field {num}",
+                        self.ty.name
+                    ));
                 }
                 _ if wire == BYTES && f.repeated => {
                     let (len, n) = lax_varint(&b[at..])?;
                     at += n;
-                    let end = usize::try_from(len).ok().and_then(|l| l.checked_add(at));
-                    let end = end.filter(|e| *e <= b.len()).ok_or("unexpected end")?;
+                    let end = usize::try_from(len)
+                        .ok()
+                        .and_then(|l| l.checked_add(at));
+                    let end =
+                        end.filter(|e| *e <= b.len()).ok_or("unexpected end")?;
                     // Like Go, let the last element run past the packed length.
                     while at < end {
                         let (v, n) = scalar(f.kind, &b[at..])?;
@@ -142,7 +165,12 @@ impl Message {
                     self.set(f, Val::Num(v));
                     at + n
                 }
-                _ => return Err(format!("{}: field {num} is not packed", self.ty.name)),
+                _ => {
+                    return Err(format!(
+                        "{}: field {num} is not packed",
+                        self.ty.name
+                    ))
+                }
             };
         }
         Ok(())
@@ -150,7 +178,11 @@ impl Message {
 
     fn set(&mut self, f: &Field, v: Val) {
         if f.repeated {
-            match self.fields.entry(f.num).or_insert_with(|| Val::List(vec![])) {
+            match self
+                .fields
+                .entry(f.num)
+                .or_insert_with(|| Val::List(vec![]))
+            {
                 Val::List(list) => list.push(v),
                 _ => unreachable!("repeated fields hold lists"),
             }
@@ -173,7 +205,9 @@ impl Message {
                 number::parse_dec(value).ok_or("invalid decimal")?;
             }
             // An empty value leaves a Go Int or Dec as it was.
-            Some(Custom::Int | Custom::Dec) if !f.pointer && !f.repeated => return Ok(()),
+            Some(Custom::Int | Custom::Dec) if !f.pointer && !f.repeated => {
+                return Ok(())
+            }
             Some(Custom::Time) => {
                 timestamp(value)?;
             }
@@ -181,7 +215,8 @@ impl Message {
                 duration(value)?;
             }
             Some(Custom::Eip55) => {
-                crate::address::eip55_bytes(value).ok_or("invalid EVM address encoding")?;
+                crate::address::eip55_bytes(value)
+                    .ok_or("invalid EVM address encoding")?;
             }
             Some(Custom::P256) => check_p256(value)?,
             _ if f.kind == Kind::Message => {
@@ -190,7 +225,11 @@ impl Message {
                         return m.merge(value, depth + 1);
                     }
                 }
-                let m = Self::decode(schema().message(&f.message), value, depth + 1)?;
+                let m = Self::decode(
+                    schema().message(&f.message),
+                    value,
+                    depth + 1,
+                )?;
                 self.set(f, Val::Msg(m));
                 return Ok(());
             }
@@ -211,7 +250,10 @@ impl Message {
                     continue;
                 }
                 if !schema().interfaces[&a.iface].contains(&*url) {
-                    return Err(format!("no concrete type registered for {url} as {}", a.iface));
+                    return Err(format!(
+                        "no concrete type registered for {url} as {}",
+                        a.iface
+                    ));
                 }
                 any.packed(depth + 1)?.unpack(depth + 1)?;
             }
@@ -222,13 +264,17 @@ impl Message {
     /// Decodes the value of an `Any` that `check` has accepted.
     pub fn packed(&self, depth: usize) -> Res<Self> {
         let url = self.text(1);
-        let ty = schema().resolve(&url).ok_or_else(|| format!("unable to resolve {url}"))?;
+        let ty = schema()
+            .resolve(&url)
+            .ok_or_else(|| format!("unable to resolve {url}"))?;
         Self::decode(ty, self.bytes(2), depth)
     }
 
     /// All values at a field path, going through lists.
     pub fn at(&self, path: &[u32]) -> Vec<&Val> {
-        let Some((first, rest)) = path.split_first() else { return vec![] };
+        let Some((first, rest)) = path.split_first() else {
+            return vec![];
+        };
         let found = match self.fields.get(first) {
             None => return vec![],
             Some(Val::List(list)) => list.iter().collect(),
@@ -321,7 +367,9 @@ fn check_p256(b: &[u8]) -> Res<()> {
         .then(|| p256::EncodedPoint::from_bytes(b).ok())
         .flatten()
         .and_then(|p| Option::from(p256::PublicKey::from_encoded_point(&p)));
-    point.map(|_: p256::PublicKey| ()).ok_or_else(|| "invalid secp256r1 key".into())
+    point
+        .map(|_: p256::PublicKey| ())
+        .ok_or_else(|| "invalid secp256r1 key".into())
 }
 
 fn seconds_and_nanos(name: &str, b: &[u8]) -> Res<(i64, i32)> {
@@ -332,7 +380,9 @@ fn seconds_and_nanos(name: &str, b: &[u8]) -> Res<(i64, i32)> {
 pub(crate) fn timestamp(b: &[u8]) -> Res<(i64, i32)> {
     let (s, n) = seconds_and_nanos("google.protobuf.Timestamp", b)?;
     // Years 1 to 9999.
-    if !(-62_135_596_800..253_402_300_800).contains(&s) || !(0..1_000_000_000).contains(&n) {
+    if !(-62_135_596_800..253_402_300_800).contains(&s)
+        || !(0..1_000_000_000).contains(&n)
+    {
         return Err("timestamp out of range".into());
     }
     Ok((s, n))
@@ -342,9 +392,34 @@ pub(crate) fn timestamp(b: &[u8]) -> Res<(i64, i32)> {
 pub(crate) fn duration(b: &[u8]) -> Res<i64> {
     let (s, n) = seconds_and_nanos("google.protobuf.Duration", b)?;
     let mixed = (s < 0 && n > 0) || (s > 0 && n < 0);
-    let total = s.checked_mul(1_000_000_000).and_then(|t| t.checked_add(i64::from(n)));
+    let total = s
+        .checked_mul(1_000_000_000)
+        .and_then(|t| t.checked_add(i64::from(n)));
     match total {
         Some(t) if n.abs() < 1_000_000_000 && !mixed => Ok(t),
         _ => Err("duration out of range".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nesting_stops_at_the_limit() {
+        let ty = schema().message("cosmos.tx.v1beta1.ModeInfo");
+        // Each round is a ModeInfo.Multi inside a ModeInfo, two levels.
+        let nested = |rounds| {
+            (0..rounds).fold(vec![], |inner: Vec<u8>, _| {
+                let (mut multi, mut mode) = (vec![], vec![]);
+                put_bytes(&mut multi, 2, &inner);
+                put_bytes(&mut mode, 2, &multi);
+                mode
+            })
+        };
+        assert_eq!(check(ty, &nested(MAX_DEPTH / 2), false, 0), Ok(false));
+        assert!(Message::decode(ty, &nested(MAX_DEPTH / 2), 0).is_ok());
+        assert!(check(ty, &nested(MAX_DEPTH / 2 + 1), false, 0).is_err());
+        assert!(Message::decode(ty, &nested(MAX_DEPTH / 2 + 1), 0).is_err());
     }
 }

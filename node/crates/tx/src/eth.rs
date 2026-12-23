@@ -29,10 +29,15 @@ impl DecodedTx {
     pub fn eth_msg(&self) -> Result<MsgEthereumTx> {
         let [msg] = &self.messages[..] else {
             let n = self.messages.len();
-            return Err(internal(format!("Ethereum transaction must have one message, got {n}")));
+            return Err(internal(format!(
+                "Ethereum transaction must have one message, got {n}"
+            )));
         };
         if msg.type_url != MSG_ETHEREUM_TX {
-            return Err(unknown_request(format!("invalid message type {}", msg.type_url)));
+            return Err(unknown_request(format!(
+                "invalid message type {}",
+                msg.type_url
+            )));
         }
         MsgEthereumTx::decode(msg)
     }
@@ -90,13 +95,25 @@ impl MsgEthereumTx {
     pub(crate) fn decode(msg: &AnyMsg) -> Result<Self> {
         let ty = schema().message(&MSG_ETHEREUM_TX[1..]);
         let m = Message::decode(ty, &msg.value, 0).map_err(tx_decode)?;
-        let data = m.msg(1).map(|any| any.packed(0)).transpose().map_err(tx_decode)?;
+        let data = m
+            .msg(1)
+            .map(|any| any.packed(0))
+            .transpose()
+            .map_err(tx_decode)?;
         let size = f64::from_bits(m.num(2));
-        Ok(Self { data, size, hash: m.text(3), from: m.text(4) })
+        Ok(Self {
+            data,
+            size,
+            hash: m.text(3),
+            from: m.text(4),
+        })
     }
 
     fn data(&self) -> Result<(&Message, &'static Layout)> {
-        let data = self.data.as_ref().ok_or_else(|| internal("transaction data is not set"))?;
+        let data = self
+            .data
+            .as_ref()
+            .ok_or_else(|| internal("transaction data is not set"))?;
         let layout = match &*data.ty.name {
             "eth.evm.v1.LegacyTx" => &LEGACY,
             "eth.evm.v1.AccessListTx" => &ACCESS_LIST,
@@ -132,7 +149,9 @@ impl MsgEthereumTx {
             to: (!to.is_empty()).then(|| fit(&from_hex(to))),
             value: uint(at.to + 1)?,
             data: d.bytes(at.to + 2).to_vec(),
-            access_list: at.accesses.map_or(vec![], |num| d.msgs(num).map(access).collect()),
+            access_list: at
+                .accesses
+                .map_or(vec![], |num| d.msgs(num).map(access).collect()),
             v,
             r: trimmed(at.v + 1),
             s: trimmed(at.v + 2),
@@ -145,7 +164,9 @@ impl MsgEthereumTx {
     /// `MsgEthereumTx.Validate`. Go runs it with `GasKind::Default` on every
     /// Ethereum transaction before the ante handler.
     pub fn validate(&self, kind: GasKind) -> Result<EthTx> {
-        let fail = |msg: &str| Err(internal(format!("MsgEthereumTx ValidateError: {msg}")));
+        let fail = |msg: &str| {
+            Err(internal(format!("MsgEthereumTx ValidateError: {msg}")))
+        };
         if !self.from.is_empty() && !is_hex_address(self.from.as_bytes()) {
             return fail("invalid from address");
         }
@@ -171,9 +192,15 @@ impl MsgEthereumTx {
                     return fail("gas price cannot be nil");
                 }
                 if tx.gas_fee_cap < tx.gas_tip_cap {
-                    return fail("max priority fee per gas higher than max fee per gas");
+                    return fail(
+                        "max priority fee per gas higher than max fee per gas",
+                    );
                 }
-                if tx.gas_fee_cap.checked_mul(U256::from(tx.gas_limit)).is_none() {
+                if tx
+                    .gas_fee_cap
+                    .checked_mul(U256::from(tx.gas_limit))
+                    .is_none()
+                {
                     return fail("gas fee out of bound");
                 }
             }
@@ -199,7 +226,10 @@ impl MsgEthereumTx {
         }
         let hash: String = tx.hash.iter().map(|b| format!("{b:02x}")).collect();
         if self.hash.strip_prefix("0x") != Some(&hash) {
-            return fail(&format!("invalid tx hash {}, expected: 0x{hash}", self.hash));
+            return fail(&format!(
+                "invalid tx hash {}, expected: 0x{hash}",
+                self.hash
+            ));
         }
         Ok(tx)
     }
@@ -272,7 +302,9 @@ impl EthTx {
             out.uint(self.gas_tip_cap);
         }
         out.uint(self.gas_fee_cap).uint(U256::from(self.gas_limit));
-        out.bytes(self.to.as_ref().map_or(&[], |a| &a[..])).uint(self.value).bytes(&self.data);
+        out.bytes(self.to.as_ref().map_or(&[], |a| &a[..]))
+            .uint(self.value)
+            .bytes(&self.data);
         if self.kind != EthTxKind::Legacy {
             let mut tuples = Rlp::default();
             for (address, keys) in &self.access_list {
@@ -322,7 +354,9 @@ impl EthTx {
                 signed.uint(chain_id).bytes(&[]).bytes(&[]);
                 v[v.len() - 1] % 2 == 0
             }
-            _ if self.chain_id != chain_id => return Err(fail("invalid chain id for signer")),
+            _ if self.chain_id != chain_id => {
+                return Err(fail("invalid chain id for signer"))
+            }
             (_, []) => false,
             (_, [1]) => true,
             _ => return Err(fail("invalid transaction v, r, s values")),
@@ -342,7 +376,8 @@ impl EthTx {
             return None; // s is in the upper half
         }
         let id = RecoveryId::new(odd, false);
-        let key = VerifyingKey::recover_from_prehash(hash, &signature, id).ok()?;
+        let key =
+            VerifyingKey::recover_from_prehash(hash, &signature, id).ok()?;
         Some(fit(&keccak(&key.to_encoded_point(false).as_bytes()[1..])))
     }
 }

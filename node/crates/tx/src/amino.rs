@@ -12,32 +12,52 @@ use crate::json;
 use crate::message::{duration, timestamp, Message, Val, ANY};
 use crate::number::{parse_dec, parse_int};
 use crate::schema::{schema, Custom, Field, Kind};
-use crate::types::{Coin, DecodedTx, Int, SignerData, Tip};
+use crate::types::{Coin, DecodedTx, Fee, Int, SignerData, Tip};
 use crate::wire::Res;
 
-pub(crate) fn sign_bytes(tx: &DecodedTx, signer: &SignerData) -> Result<Vec<u8>> {
+pub(crate) fn sign_bytes(
+    tx: &DecodedTx,
+    signer: &SignerData,
+) -> Result<Vec<u8>> {
     if tx.has_unknown_non_criticals {
-        return Err(invalid_request("amino JSON cannot sign unknown non-critical fields"));
+        return Err(invalid_request(
+            "amino JSON cannot sign unknown non-critical fields",
+        ));
     }
-    if !tx.extension_options.is_empty() || !tx.non_critical_extension_options.is_empty() {
-        return Err(invalid_request("amino JSON does not support extension options"));
+    if !tx.extension_options.is_empty()
+        || !tx.non_critical_extension_options.is_empty()
+    {
+        return Err(invalid_request(
+            "amino JSON does not support extension options",
+        ));
     }
     if signer.address.is_empty() {
-        return Err(invalid_request("got empty address in SIGN_MODE_LEGACY_AMINO_JSON handler"));
+        return Err(invalid_request(
+            "got empty address in SIGN_MODE_LEGACY_AMINO_JSON handler",
+        ));
     }
     let tip = tx.tip.as_ref();
     // By convention the tipper signs over an empty fee.
-    let fee = tx.fee.as_ref().ok_or_else(|| panicked("missing fee"))?;
-    let empty = crate::types::Fee::default();
-    let fee = if tip.is_some_and(|t| t.tipper == signer.address) { &empty } else { fee };
+    let empty = Fee::default();
+    let fee = if tip.is_some_and(|t| t.tipper == signer.address) {
+        &empty
+    } else {
+        tx.fee.as_ref().ok_or_else(|| panicked("missing fee"))?
+    };
 
     // Keys are written in sorted order.
-    let mut out = format!(r#"{{"account_number":"{}","chain_id":"#, signer.account_number).into();
+    let mut out = format!(
+        r#"{{"account_number":"{}","chain_id":"#,
+        signer.account_number
+    )
+    .into();
     json::put_str(&mut out, &signer.chain_id);
     out.extend(b",\"fee\":{\"amount\":");
     put_coins(&mut out, &fee.amount);
     out.extend(format!(r#","gas":"{}""#, fee.gas_limit).bytes());
-    for (key, value) in [(",\"granter\":", &fee.granter), (",\"payer\":", &fee.payer)] {
+    for (key, value) in
+        [(",\"granter\":", &fee.granter), (",\"payer\":", &fee.payer)]
+    {
         if !value.is_empty() {
             out.extend(key.bytes());
             json::put_str(&mut out, value);
@@ -54,7 +74,9 @@ pub(crate) fn sign_bytes(tx: &DecodedTx, signer: &SignerData) -> Result<Vec<u8>>
     }
     out.extend(format!(r#"],"sequence":"{}""#, signer.sequence).bytes());
     if tx.timeout_height != 0 {
-        out.extend(format!(r#","timeout_height":"{}""#, tx.timeout_height).bytes());
+        out.extend(
+            format!(r#","timeout_height":"{}""#, tx.timeout_height).bytes(),
+        );
     }
     if let Some(Tip { amount, tipper }) = tip {
         if tipper.is_empty() {
@@ -76,8 +98,13 @@ fn put_coins(out: &mut Vec<u8>, coins: &[Coin]) {
         if i > 0 {
             out.push(b',');
         }
-        out.extend(format!(r#"{{"amount":"{}","denom":"#, c.amount.unwrap_or_default()).bytes());
-        json::put_str(out, &c.denom);
+        out.extend(
+            format!(r#"{{"amount":"{}""#, c.amount.unwrap_or_default()).bytes(),
+        );
+        if !c.denom.is_empty() {
+            out.extend(b",\"denom\":");
+            json::put_str(out, &c.denom);
+        }
         out.push(b'}');
     }
     out.push(b']');
@@ -88,7 +115,9 @@ fn message_sign_bytes(msg: &AnyMsg) -> Result<Vec<u8>> {
     let ty = schema()
         .resolve(&msg.type_url)
         .filter(|ty| !ty.codec.is_empty())
-        .ok_or_else(|| panicked(format!("{} has no amino sign bytes", msg.type_url)))?;
+        .ok_or_else(|| {
+            panicked(format!("{} has no amino sign bytes", msg.type_url))
+        })?;
     let encode = || -> Res<Vec<u8>> {
         let m = Message::decode(ty, &msg.value, 0)?;
         let mut out = vec![];
@@ -112,7 +141,8 @@ struct Encoder {
 impl Encoder {
     /// Writes a value the way amino writes one held in an interface.
     fn registered(&self, out: &mut Vec<u8>, m: &Message) -> Res<()> {
-        let Some(name) = self.names.and_then(|names| names.get(&m.ty.name)) else {
+        let Some(name) = self.names.and_then(|names| names.get(&m.ty.name))
+        else {
             return self.message(out, m);
         };
         out.extend(b"{\"type\":");
@@ -133,12 +163,25 @@ impl Encoder {
                 return Ok(());
             }
             "cosmos.crypto.multisig.LegacyAminoPubKey" => {
-                out.extend(format!(r#"{{"threshold":"{}","pubkeys":["#, m.num(1)).bytes());
+                out.extend(
+                    format!(r#"{{"threshold":"{}","pubkeys":["#, m.num(1))
+                        .bytes(),
+                );
                 for (i, key) in m.msgs(2).enumerate() {
                     if i > 0 {
                         out.push(b',');
                     }
-                    self.registered(out, &key.packed(0)?)?;
+                    let key = key.packed(0)?;
+                    if !self
+                        .names
+                        .is_some_and(|names| names.contains_key(&key.ty.name))
+                    {
+                        return Err(format!(
+                            "{} has no amino name",
+                            key.ty.name
+                        ));
+                    }
+                    self.registered(out, &key)?;
                 }
                 out.extend(b"]}");
                 return Ok(());
@@ -149,6 +192,19 @@ impl Encoder {
         let mut first = true;
         for f in m.ty.fields.iter().filter(|f| f.name != "-") {
             let v = m.fields.get(&f.num);
+            if f.oneof != 0 {
+                // Write each oneof once, where its first member is.
+                let mut group =
+                    m.ty.fields.iter().filter(|o| o.oneof == f.oneof);
+                if group.clone().next().is_some_and(|o| o.num == f.num) {
+                    if !std::mem::take(&mut first) {
+                        out.push(b',');
+                    }
+                    let set = group.find(|o| m.fields.contains_key(&o.num));
+                    self.oneof(out, m, &f.group, set)?;
+                }
+                continue;
+            }
             if v.is_none() && f.message == ANY && !f.repeated && !f.packed {
                 return Err(format!("{} is not set", f.name));
             }
@@ -166,10 +222,37 @@ impl Encoder {
         Ok(())
     }
 
-    fn field(&self, out: &mut Vec<u8>, f: &Field, v: Option<&Val>) -> Res<()> {
-        if f.oneof != 0 {
-            return Err(format!("amino cannot write oneof field {}", f.name));
+    /// Writes a oneof as an interface that holds a struct with one field.
+    fn oneof(
+        &self,
+        out: &mut Vec<u8>,
+        m: &Message,
+        group: &str,
+        set: Option<&Field>,
+    ) -> Res<()> {
+        json::put_str(out, group);
+        out.push(b':');
+        let Some(f) = set else {
+            out.extend(b"null");
+            return Ok(());
+        };
+        let key = format!("{}#{}", m.ty.name, f.num);
+        let name = self.names.and_then(|names| names.get(&key));
+        let name = name.ok_or_else(|| format!("{key} has no amino name"))?;
+        out.extend(b"{\"type\":");
+        json::put_str(out, name);
+        out.extend(b",\"value\":{");
+        let v = m.fields.get(&f.num);
+        if !(f.omit_empty && is_empty(f, v)) {
+            json::put_str(out, &f.name);
+            out.push(b':');
+            self.field(out, f, v)?;
         }
+        out.extend(b"}}");
+        Ok(())
+    }
+
+    fn field(&self, out: &mut Vec<u8>, f: &Field, v: Option<&Val>) -> Res<()> {
         if !f.repeated {
             return self.value(out, f, v);
         }
@@ -206,7 +289,11 @@ impl Encoder {
                 None => out.extend(b"null"),
             },
             Some(Custom::Time) => {
-                let at = if v.is_some() { timestamp(bytes)? } else { (ZERO_TIME, 0) };
+                let at = if v.is_some() {
+                    timestamp(bytes)?
+                } else {
+                    (ZERO_TIME, 0)
+                };
                 json::put_str(out, &rfc3339(at));
             }
             Some(Custom::Duration) => {
@@ -230,17 +317,25 @@ impl Encoder {
                 },
             ),
             Some(Custom::P256) => put_base64(out, v),
-            Some(Custom::Other) => return Err(format!("no JSON encoder for {}", f.name)),
+            Some(Custom::Other) => {
+                return Err(format!("no JSON encoder for {}", f.name))
+            }
             Some(Custom::Pair | Custom::Coins) | None => match f.kind {
                 Kind::String => json::put_str(out, &json::lossy(bytes)),
                 Kind::Bytes => put_base64(out, v),
                 Kind::Message => return self.nested(out, f, v),
-                Kind::Bool => out.extend(if num == 0 { &b"false"[..] } else { b"true" }),
+                Kind::Bool => {
+                    out.extend(if num == 0 { &b"false"[..] } else { b"true" })
+                }
                 Kind::Int64 | Kind::Sint64 | Kind::Sfixed64 => {
                     out.extend(format!("\"{}\"", num as i64).bytes());
                 }
-                Kind::Uint64 | Kind::Fixed64 => out.extend(format!("\"{num}\"").bytes()),
-                Kind::Uint32 | Kind::Fixed32 => out.extend(num.to_string().bytes()),
+                Kind::Uint64 | Kind::Fixed64 => {
+                    out.extend(format!("\"{num}\"").bytes())
+                }
+                Kind::Uint32 | Kind::Fixed32 => {
+                    out.extend(num.to_string().bytes())
+                }
                 Kind::Enum if self.names.is_none() => {
                     return Err(format!("no enum names for {}", f.name));
                 }
@@ -258,7 +353,10 @@ impl Encoder {
     fn nested(&self, out: &mut Vec<u8>, f: &Field, v: Option<&Val>) -> Res<()> {
         let m = match v {
             Some(Val::Msg(m)) => m,
-            _ => &Message { ty: schema().message(&f.message), fields: BTreeMap::new() },
+            _ => &Message {
+                ty: schema().message(&f.message),
+                fields: BTreeMap::new(),
+            },
         };
         if f.packed {
             return Err(format!("{} was not unpacked", f.name));
@@ -303,10 +401,14 @@ fn is_zero(f: &Field, v: &Val) -> bool {
         (Val::Num(n), _) => *n == 0,
         (Val::List(_), _) => false,
         (Val::Msg(m), _) => {
-            let zero = |(num, v): (&u32, &Val)| m.ty.field(*num).is_some_and(|f| is_zero(f, v));
+            let zero = |(num, v): (&u32, &Val)| {
+                m.ty.field(*num).is_some_and(|f| is_zero(f, v))
+            };
             m.fields.iter().all(zero)
         }
-        (Val::Bytes(b), Some(Custom::Time)) => timestamp(b) == Ok((ZERO_TIME, 0)),
+        (Val::Bytes(b), Some(Custom::Time)) => {
+            timestamp(b) == Ok((ZERO_TIME, 0))
+        }
         (Val::Bytes(b), Some(Custom::Duration)) => duration(b) == Ok(0),
         (Val::Bytes(b), Some(Custom::Eip55)) => eip55_bytes(b) == Some([0; 20]),
         // A Go Int or Dec that was set points at a number, even at zero.

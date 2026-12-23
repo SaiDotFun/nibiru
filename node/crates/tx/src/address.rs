@@ -9,16 +9,23 @@ pub(crate) const VALIDATOR: &str = "nibivaloper";
 const CHARSET: &[u8; 32] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
 
 fn polymod(values: impl Iterator<Item = u8>) -> u32 {
-    const GENERATOR: [u32; 5] = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
+    const GENERATOR: [u32; 5] =
+        [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
     values.fold(1, |chk, v| {
         let top = chk >> 25;
         let chk = (chk & 0x1ffffff) << 5 ^ u32::from(v);
-        (0..5).filter(|i| top >> i & 1 == 1).fold(chk, |c, i| c ^ GENERATOR[i])
+        (0..5)
+            .filter(|i| top >> i & 1 == 1)
+            .fold(chk, |c, i| c ^ GENERATOR[i])
     })
 }
 
 fn expand(prefix: &str) -> impl Iterator<Item = u8> + '_ {
-    prefix.bytes().map(|c| c >> 5).chain([0]).chain(prefix.bytes().map(|c| c & 31))
+    prefix
+        .bytes()
+        .map(|c| c >> 5)
+        .chain([0])
+        .chain(prefix.bytes().map(|c| c & 31))
 }
 
 fn regroup(data: &[u8], from: u32, to: u32, pad: bool) -> Option<Vec<u8>> {
@@ -48,14 +55,20 @@ pub fn to_bech32(address: &[u8]) -> String {
         return String::new();
     }
     let data = regroup(address, 8, 5, true).expect("padded");
-    let check = polymod(expand(ACCOUNT).chain(data.iter().copied()).chain([0; 6])) ^ 1;
+    let check =
+        polymod(expand(ACCOUNT).chain(data.iter().copied()).chain([0; 6])) ^ 1;
     let sum = (0..6).map(|i| (check >> (5 * (5 - i)) & 31) as u8);
-    let text = data.iter().copied().chain(sum).map(|v| CHARSET[v as usize] as char);
+    let text = data
+        .iter()
+        .copied()
+        .chain(sum)
+        .map(|v| CHARSET[v as usize] as char);
     format!("{ACCOUNT}1") + &text.collect::<String>()
 }
 
 pub(crate) fn from_bech32(text: &str, prefix: &str) -> Result<Vec<u8>> {
-    decode(text, prefix).ok_or_else(|| internal(format!("invalid {prefix} address {text:?}")))
+    decode(text, prefix)
+        .ok_or_else(|| internal(format!("invalid {prefix} address {text:?}")))
 }
 
 fn decode(text: &str, prefix: &str) -> Option<Vec<u8>> {
@@ -85,7 +98,8 @@ fn decode(text: &str, prefix: &str) -> Option<Vec<u8>> {
 /// stops at the first invalid pair.
 pub(crate) fn from_hex(s: &[u8]) -> Vec<u8> {
     let s = strip_0x(s);
-    let mut digits = s.iter().map(|c| (*c as char).to_digit(16).map(|d| d as u8));
+    let mut digits =
+        s.iter().map(|c| (*c as char).to_digit(16).map(|d| d as u8));
     let mut out = vec![];
     if s.len() % 2 == 1 {
         match digits.next().flatten() {
@@ -93,7 +107,9 @@ pub(crate) fn from_hex(s: &[u8]) -> Vec<u8> {
             None => return out,
         }
     }
-    while let (Some(Some(high)), Some(Some(low))) = (digits.next(), digits.next()) {
+    while let (Some(Some(high)), Some(Some(low))) =
+        (digits.next(), digits.next())
+    {
         out.push(high << 4 | low);
     }
     out
@@ -138,7 +154,11 @@ pub(crate) fn checksummed(address: &EthAddress) -> String {
     let hash = crate::eth::keccak(lower.as_bytes());
     let cased = lower.chars().enumerate().map(|(i, c)| {
         let nibble = hash[i / 2] >> (4 * (1 - i % 2)) & 15;
-        if nibble >= 8 { c.to_ascii_uppercase() } else { c }
+        if nibble >= 8 {
+            c.to_ascii_uppercase()
+        } else {
+            c
+        }
     });
     format!("0x{}", cased.collect::<String>())
 }
@@ -153,9 +173,14 @@ mod tests {
             let address: Vec<u8> = (0..len).map(|i| i as u8).collect();
             let text = to_bech32(&address);
             assert_eq!(from_bech32(&text, ACCOUNT).unwrap(), address);
-            assert_eq!(from_bech32(&text.to_uppercase(), ACCOUNT).unwrap(), address);
+            assert_eq!(
+                from_bech32(&text.to_uppercase(), ACCOUNT).unwrap(),
+                address
+            );
             assert!(from_bech32(&text, VALIDATOR).is_err());
-            assert!(from_bech32(&text.replace("nibi1", "nibi1q"), ACCOUNT).is_err());
+            assert!(
+                from_bech32(&text.replace("nibi1", "nibi1q"), ACCOUNT).is_err()
+            );
             assert!(from_bech32(&text.replace("nibi", "Nibi"), ACCOUNT).is_err());
         }
         assert_eq!(to_bech32(&[]), "");

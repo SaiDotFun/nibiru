@@ -54,7 +54,11 @@ fn put_number(out: &mut Vec<u8>, v: f64) {
     let text = if abs != 0.0 && !(1e-6..1e21).contains(&abs) {
         let s = format!("{v:e}");
         // Go writes the sign of a positive exponent.
-        if s.contains("e-") { s } else { s.replace('e', "e+") }
+        if s.contains("e-") {
+            s
+        } else {
+            s.replace('e', "e+")
+        }
     } else {
         format!("{v}")
     };
@@ -100,10 +104,14 @@ impl Parser<'_> {
     }
 
     fn hex4(&mut self) -> Res<u32> {
-        let digits = self.b.get(self.at..self.at + 4).ok_or("unexpected end of JSON")?;
+        let digits = self
+            .b
+            .get(self.at..self.at + 4)
+            .ok_or("unexpected end of JSON")?;
         let mut v = 0;
         for d in digits {
-            v = v * 16 + (*d as char).to_digit(16).ok_or("bad unicode escape")?;
+            v = v * 16
+                + (*d as char).to_digit(16).ok_or("bad unicode escape")?;
         }
         self.at += 4;
         Ok(v)
@@ -119,7 +127,8 @@ impl Parser<'_> {
                 b'"' => return Ok(lossy(&out)),
                 0..=0x1f => return Err("control character in string".into()),
                 b'\\' => {
-                    let c = *self.b.get(self.at).ok_or("unexpected end of JSON")?;
+                    let c =
+                        *self.b.get(self.at).ok_or("unexpected end of JSON")?;
                     self.at += 1;
                     out.push(match c {
                         b'"' | b'\\' | b'/' => c,
@@ -145,7 +154,9 @@ impl Parser<'_> {
     /// without its partner becomes U+FFFD.
     fn unicode(&mut self) -> Res<char> {
         let first = self.hex4()?;
-        if (0xd800..0xdc00).contains(&first) && self.b[self.at..].starts_with(b"\\u") {
+        if (0xd800..0xdc00).contains(&first)
+            && self.b[self.at..].starts_with(b"\\u")
+        {
             let start = self.at;
             self.at += 2;
             let second = self.hex4()?;
@@ -171,7 +182,8 @@ impl Parser<'_> {
         let sign = take(|c| c == b'-');
         let whole_at = start + sign;
         let whole = take(digit);
-        let mut ok = sign <= 1 && whole > 0 && (whole == 1 || self.b[whole_at] != b'0');
+        let mut ok =
+            sign <= 1 && whole > 0 && (whole == 1 || self.b[whole_at] != b'0');
         if self.b.get(self.at) == Some(&b'.') {
             self.at += 1;
             let from = self.at;
@@ -230,8 +242,15 @@ pub(crate) fn sort(b: &[u8]) -> Res<Vec<u8>> {
                 }
                 p.at += 1;
                 let array = c == b'[';
-                let node = if array { Node::Array(vec![]) } else { Node::Object(BTreeMap::new()) };
-                open.push(Open { node, key: String::new() });
+                let node = if array {
+                    Node::Array(vec![])
+                } else {
+                    Node::Object(BTreeMap::new())
+                };
+                open.push(Open {
+                    node,
+                    key: String::new(),
+                });
                 let end = if array { b']' } else { b'}' };
                 if p.peek() != Some(end) {
                     if !array {
@@ -337,13 +356,17 @@ mod tests {
     use super::*;
 
     fn sorted(s: &str) -> Option<String> {
-        sort(s.as_bytes()).ok().map(|b| String::from_utf8(b).unwrap())
+        sort(s.as_bytes())
+            .ok()
+            .map(|b| String::from_utf8(b).unwrap())
     }
 
     #[test]
     fn sorts_keys_and_keeps_the_last_duplicate() {
-        assert_eq!(sorted(r#" {"b":[1, {"z":null}],"a":"<é\u00e9>","b":[]} "#).unwrap(),
-            r#"{"a":"\u003céé\u003e","b":[]}"#);
+        assert_eq!(
+            sorted(r#" {"b":[1, {"z":null}],"a":"<é\u00e9>","b":[]} "#).unwrap(),
+            r#"{"a":"\u003céé\u003e","b":[]}"#
+        );
         assert_eq!(sorted("[[],{},[1,2]]").unwrap(), "[[],{},[1,2]]");
     }
 
@@ -364,9 +387,25 @@ mod tests {
 
     #[test]
     fn rejects_what_go_rejects() {
-        for bad in ["", "01", "1.", ".5", "+1", "--1", "1e", "1e999", "[1,]", "{\"a\"}", "{a:1}",
-            "\"\n\"", "\"\\x\"", "nul", "1 2", "[", "{\"a\":1,}"]
-        {
+        for bad in [
+            "",
+            "01",
+            "1.",
+            ".5",
+            "+1",
+            "--1",
+            "1e",
+            "1e999",
+            "[1,]",
+            "{\"a\"}",
+            "{a:1}",
+            "\"\n\"",
+            "\"\\x\"",
+            "nul",
+            "1 2",
+            "[",
+            "{\"a\":1,}",
+        ] {
             assert_eq!(sorted(bad), None, "{bad}");
         }
         assert!(sorted(&("[".repeat(10_000) + &"]".repeat(10_000))).is_some());
