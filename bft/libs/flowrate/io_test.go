@@ -36,6 +36,9 @@ func TestReader(t *testing.T) {
 		in[i] = byte(i)
 	}
 	b := make([]byte, 100)
+	// The monitor counts in clock() ticks of 20ms, so 100ms of its time can be
+	// 80ms of real time. Measure the wait with the same clock.
+	startClock := clock()
 	r := NewReader(bytes.NewReader(in), 100)
 	start := time.Now()
 
@@ -63,7 +66,7 @@ func TestReader(t *testing.T) {
 	r.SetBlocking(true)
 	if n, err := r.Read(b[10:]); n != 10 || err != nil {
 		t.Fatalf("r.Read(b[10:]) expected 10 (<nil>); got %v (%v)", n, err)
-	} else if rt := time.Since(start); rt < _100ms {
+	} else if rt := clock() - startClock; rt < _100ms {
 		t.Fatalf("r.Read(b[10:]) returned ahead of time (%v)", rt)
 	}
 
@@ -104,6 +107,7 @@ func TestWriter(t *testing.T) {
 	for i := range b {
 		b[i] = byte(i)
 	}
+	startClock := clock() // see TestReader
 	w := NewWriter(&bytes.Buffer{}, 200)
 	start := time.Now()
 
@@ -122,7 +126,7 @@ func TestWriter(t *testing.T) {
 	w.SetBlocking(true)
 	if n, err := w.Write(b[20:]); n != 80 || err != nil {
 		t.Fatalf("w.Write(b[20:]) expected 80 (<nil>); got %v (%v)", n, err)
-	} else if rt := time.Since(start); rt < _300ms {
+	} else if rt := clock() - startClock; rt < _300ms {
 		// Explanation for `rt < _300ms` (as opposed to `< _400ms`)
 		//
 		//                 |<-- start        |        |

@@ -1,9 +1,25 @@
 package net
 
 import (
+	"fmt"
+	"math/rand/v2"
 	"net"
 	"strings"
+	"sync/atomic"
 )
+
+// Ports for GetFreePort. They are below the ranges that Linux and macOS use for
+// outgoing connections, so a connection cannot take one before the caller listens.
+const (
+	minFreePort = 12000
+	numFreePort = 14000
+)
+
+// lastFreePort makes the ports of one process distinct. Processes start at
+// different places.
+var lastFreePort atomic.Uint32
+
+func init() { lastFreePort.Store(rand.Uint32N(numFreePort)) }
 
 // Connect dials the given address and returns a net.Conn. The protoAddr argument should be prefixed with the protocol,
 // eg. "tcp://127.0.0.1:8080" or "unix:///tmp/test.sock"
@@ -25,19 +41,15 @@ func ProtocolAndAddress(listenAddr string) (string, string) {
 	return protocol, address
 }
 
-// GetFreePort gets a free port from the operating system.
-// Ripped from https://github.com/phayes/freeport.
-// BSD-licensed.
+// GetFreePort returns a localhost port that nothing is listening on.
 func GetFreePort() (int, error) {
-	addr, err := net.ResolveTCPAddr("tcp", "localhost:0")
-	if err != nil {
-		return 0, err
+	var err error
+	for range numFreePort {
+		port := minFreePort + int(lastFreePort.Add(1)%numFreePort)
+		var l net.Listener
+		if l, err = net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port)); err == nil {
+			return port, l.Close()
+		}
 	}
-
-	l, err := net.ListenTCP("tcp", addr)
-	if err != nil {
-		return 0, err
-	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port, nil
+	return 0, fmt.Errorf("no free port from %d to %d: %w", minFreePort, minFreePort+numFreePort-1, err)
 }
