@@ -43,6 +43,7 @@ struct Node {
     /// Messages of the WebSocket connections.
     messages: Arc<Mutex<Vec<Value>>>,
     events: tokio::sync::broadcast::Sender<Value>,
+    sockets: Arc<AtomicUsize>,
 }
 
 impl Node {
@@ -55,6 +56,7 @@ impl Node {
             seen: Arc::default(),
             messages: Arc::default(),
             events: tokio::sync::broadcast::channel(100).0,
+            sockets: Arc::default(),
         };
         let http = node.clone();
         let app = Router::new().fallback(move |request: Request| {
@@ -87,6 +89,7 @@ impl Node {
 
     async fn socket(self, mut socket: axum::extract::ws::WebSocket) {
         let mut events = self.events.subscribe();
+        self.sockets.fetch_add(1, SeqCst);
         let mut subscribed: Vec<Value> = Vec::new();
         loop {
             let text = tokio::select! {
@@ -116,7 +119,16 @@ impl Node {
             let call: Value = serde_json::from_str(&text).unwrap();
             self.messages.lock().unwrap().push(call.clone());
             let id = call["id"].clone();
-            let result = match call["method"].as_str().unwrap() {
+            let method = call["method"].as_str().unwrap();
+            // The WebSocket server of the node reads the ID as a number. The
+            // Go proxy sends text, so its messages pass here.
+            let go = |id: &Value| {
+                id.as_str().is_some_and(|i| i.starts_with("cosmoguard-"))
+            };
+            if method.starts_with("eth_") {
+                assert!(id.is_number() || go(&id), "{call}");
+            }
+            let result = match method {
                 "subscribe" => {
                     subscribed.push(id.clone());
                     json!({})
@@ -287,13 +299,14 @@ impl Proxy {
         let mut proxy = proxy;
         match go {
             Some(program) => {
+                let log = std::fs::File::create(folder.join("log")).unwrap();
                 let child = Command::new(program)
                     .arg("-config")
                     .arg(&proxy.file)
                     // The same for both, whatever the machine has.
                     .env("GOMAXPROCS", "4")
                     .env("TOKIO_WORKER_THREADS", "4")
-                    .stderr(Stdio::null())
+                    .stderr(log)
                     .stdout(Stdio::null())
                     .spawn();
                 proxy.child = Some(child.unwrap());
@@ -318,8 +331,29 @@ impl Proxy {
                 break;
             }
             let time = start.elapsed();
-            assert!(time < Duration::from_secs(20), "not ready: {answer:?}");
+            let ended = match &mut proxy.child {
+                Some(child) => child.try_wait().unwrap().is_some(),
+                None => false,
+            };
+            if ended || time > Duration::from_secs(20) {
+                let log = std::fs::read_to_string(folder.join("log"));
+                let log = log.unwrap_or_default();
+                let end: Vec<_> = log.lines().rev().take(5).collect();
+                panic!("not ready: {answer:?} {end:#?}");
+            }
             tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // `/readyz` says nothing about the WebSockets to the nodes.
+        let expected = match config.contains("webSocketEnabled: true") {
+            _ if config.contains("nodes:") => 0,
+            true => 4,
+            false => 2,
+        };
+        let open =
+            || nodes.iter().map(|n| n.sockets.load(SeqCst)).sum::<usize>();
+        while open() < expected {
+            assert!(start.elapsed() < Duration::from_secs(20), "{}", open());
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
         proxy
     }

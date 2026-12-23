@@ -463,7 +463,19 @@ impl Hub {
     }
 
     fn request_id(&self) -> String {
-        format!("cosmoguard-request-{}", self.next.fetch_add(1, Relaxed))
+        let number = self.next.fetch_add(1, Relaxed);
+        match self.dialect {
+            Dialect::Comet => format!("cosmoguard-request-{number}"),
+            Dialect::Eth => number.to_string(),
+        }
+    }
+
+    /// The node takes only numbers as the ID of `eth_subscribe`.
+    fn wire_id(&self, id: &str) -> Id {
+        match (self.dialect, id.parse()) {
+            (Dialect::Eth, Ok(number)) => Id::Number(number),
+            _ => Id::Text(id.into()),
+        }
     }
 
     /// `subscription`: the key and the ID, if the message starts one.
@@ -478,7 +490,7 @@ impl Hub {
             Some((key, id)) => (id, Waiting::Subscribe(key, send)),
             None => (self.request_id(), Waiting::Request(send)),
         };
-        let text = message.text(Some(&Id::Text(id.as_str().into())));
+        let text = message.text(Some(&self.wire_id(&id)));
         let subscribes = matches!(waiting, Waiting::Subscribe(..));
         let (outgoing, round) = {
             let link = &mut self.table().links[link];
@@ -575,7 +587,7 @@ impl Hub {
                     (wire, &table.links[link].outgoing)
                 {
                     let stop = request("eth_unsubscribe", json!([wire]));
-                    let id = Id::Text(self.request_id().into());
+                    let id = self.wire_id(&self.request_id());
                     // If this fails, its events go nowhere.
                     let _ = outgoing.try_send(stop.text(Some(&id)));
                 }
@@ -796,7 +808,7 @@ impl Hub {
                         method: "unsubscribe".into(),
                         ..message
                     };
-                    let id = Id::Text(self.request_id().into());
+                    let id = self.wire_id(&self.request_id());
                     let table = self.table();
                     if let Some(outgoing) = &table.links[link].outgoing {
                         let _ = outgoing.try_send(stop.text(Some(&id)));
