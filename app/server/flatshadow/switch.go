@@ -116,6 +116,12 @@ func (s *Shadow) recorded() (height int64, err error) {
 	if ok, err := exists(s.path(flatName)); err != nil || !ok {
 		return 0, err
 	}
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("cannot read from %s whether this node has switched to the flat store; "+
+				"move the directory away only if it never has: %w", s.path(flatName), err)
+		}
+	}()
 	db, raw, err := s.openFlat()
 	if err != nil {
 		return 0, err
