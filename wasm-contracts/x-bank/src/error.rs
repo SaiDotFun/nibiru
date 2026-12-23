@@ -16,17 +16,11 @@ pub enum ContractError {
     InvalidDenom(String),
     #[error("invalid coins: {0}")]
     InvalidCoins(String),
-    #[error("insufficient funds: spendable {spendable}{denom} is smaller than {needed}{denom}")]
+    #[error("insufficient funds: balance {balance}{denom} is smaller than {needed}{denom}")]
     InsufficientFunds {
         denom: String,
-        spendable: Uint256,
-        needed: Uint256,
-    },
-    #[error("locked amount exceeds account balance: {locked}{denom} > {balance}{denom}")]
-    LockedExceedsBalance {
-        denom: String,
-        locked: Uint256,
         balance: Uint256,
+        needed: Uint256,
     },
     #[error("insufficient funds: balance {balance} wei is smaller than {needed} wei")]
     InsufficientWei { balance: Uint256, needed: Uint256 },

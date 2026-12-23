@@ -41,6 +41,8 @@ func TestDecodeNodesWrittenByIAVL(t *testing.T) {
 		} else {
 			require.Equal(t, want[string(n.Key)], string(n.Value))
 			delete(want, string(n.Key))
+			sum := LeafHash(1, n.Key, n.Value)
+			require.Equal(t, hash, sum[:])
 			for i := range raw {
 				bad := bytes.Clone(raw)
 				bad[i] ^= 1
