@@ -299,7 +299,19 @@ impl<'a> Sdb<'a> {
         cold
     }
 
-    fn slot_is_cold(&self, addr: Address, slot: U256) -> bool {
+    /// The value before this transaction and the value now.
+    pub(crate) fn slot(
+        &self,
+        addr: Address,
+        slot: U256,
+    ) -> Result<(U256, U256)> {
+        Ok((
+            layout::load_slot(self.base, &addr, slot)?,
+            layout::load_slot(&self.store, &addr, slot)?,
+        ))
+    }
+
+    pub(crate) fn slot_is_cold(&self, addr: Address, slot: U256) -> bool {
         !self.warm.get(&addr).is_some_and(|s| s.contains(&slot))
     }
 

@@ -6,7 +6,7 @@
 //! account a precompile may act for (`true_caller`), and contract calls made
 //! from inside a precompile, which continue the same transaction.
 
-use crate::failure::{describe, Step};
+use crate::failure::{describe, unpaid_write, Step};
 use crate::hook::{Enter, Exit, Hook};
 use crate::journal::{BlockHashes, Sdb, StateError, EVM_MODULE};
 use crate::precompile::{self, Precompile, PrecompileCall, PrecompileOutput};
@@ -503,16 +503,19 @@ impl<'a> Evm<'a> {
                 self.run_watched(&mut top.eth, bottom, refunds)?
             } else if bottom {
                 // Only this frame's failure reaches the receipt.
-                let halted = loop {
-                    step.record(&top.eth, &self.ctx.journaled_state);
+                let (halted, failure) = loop {
+                    let sdb = &self.ctx.journaled_state;
+                    step.record(&top.eth, sdb);
+                    let failure = unpaid_write(&top.eth, sdb)?;
                     if let Err(e) =
                         top.eth.interpreter.step(table, gas_table, &mut self.ctx)
                     {
-                        break e;
+                        break (e, failure);
                     }
                 };
                 if halted.is_halt() {
-                    self.halt = Some(step.explain(halted));
+                    self.halt =
+                        Some(failure.unwrap_or_else(|| step.explain(halted)));
                 }
                 if top.eth.interpreter.bytecode.action().is_none() {
                     top.eth.interpreter.halt(halted);
@@ -586,12 +589,12 @@ impl<'a> Evm<'a> {
             }
             let sdb = &mut self.ctx.journaled_state;
             step.record(frame, sdb);
-            let mut failure = None;
+            let mut failure = unpaid_write(frame, sdb)?;
             if let Some(hook) = &mut self.hook {
                 let refunds = self.outer.refunds.saturating_add_signed(
                     refunds + frame.interpreter.gas.refunded(),
                 );
-                failure = hook.before(frame, sdb, refunds)?;
+                failure = hook.before(frame, sdb, refunds)?.or(failure);
             }
             let result = frame.interpreter.step(
                 self.instructions.instruction_table(),
