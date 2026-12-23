@@ -11,11 +11,13 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/pprof"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/NibiruChain/nibiru/v2/app/server/config"
 	"github.com/NibiruChain/nibiru/v2/app/server/dbconvert"
+	"github.com/NibiruChain/nibiru/v2/app/server/flatshadow"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/rpcmetrics"
 	"github.com/NibiruChain/nibiru/v2/eth"
 	"github.com/NibiruChain/nibiru/v2/evm/indexer"
@@ -151,6 +153,9 @@ which accepts a path for the resulting pprof file.
 				}
 			}
 
+			if err := checkFlatChain(serverCtx, withTM); err != nil {
+				return err
+			}
 			if err := dbconvert.BeforeStart(serverCtx, withTM); err != nil {
 				return err
 			}
@@ -211,6 +216,8 @@ which accepts a path for the resulting pprof file.
 	cmd.Flags().String(AppDBBackend, "", "The type of database for application and snapshots databases")
 
 	cmd.Flags().Bool(dbconvert.FlagConvert, false, "Convert GoLevelDB databases to Pebble before starting")
+	cmd.Flags().Bool(flatshadow.Flag, false, "Build and follow a flat copy of the application state; the node keeps using IAVL")
+	cmd.Flags().Bool(flatshadow.StoreFlag, false, "Run the application on the flat store, which changes the app hash (localnet only)")
 
 	cmd.Flags().Bool(GRPCOnly, false, "Start the node in gRPC query only mode without Tendermint process")
 	cmd.Flags().Bool(GRPCEnable, config.DefaultGRPCEnable, "Define if the gRPC server should be enabled")
@@ -264,6 +271,51 @@ func recordCleanStop(logger log.Logger, home string, stopErr error, committedBlo
 	}
 }
 
+// checkFlatChain refuses the flat store and the flat copy on mainnet and
+// testnet. The store has another app hash, which would halt the node, and the
+// copy is untested at their size. Remove it with the upgrade that activates
+// the flat store.
+func checkFlatChain(ctx *sdkserver.Context, embedded bool) error {
+	flag := flatshadow.StoreFlag
+	if !ctx.Viper.GetBool(flag) {
+		if flag = flatshadow.Flag; !ctx.Viper.GetBool(flag) {
+			return nil
+		}
+	}
+	chainID := ctx.Viper.GetString(flags.FlagChainID)
+	if embedded {
+		genesis, err := cmttypes.GenesisDocFromFile(ctx.Config.GenesisFile())
+		if err != nil {
+			return fmt.Errorf("--%s: read chain ID from genesis: %w", flag, err)
+		}
+		chainID = genesis.ChainID
+	}
+	if chainID == cmttypes.NibiruMainnetChainID || strings.HasPrefix(chainID, "nibiru-testnet-") {
+		return fmt.Errorf("--%s cannot be used on %s yet", flag, chainID)
+	}
+	return nil
+}
+
+// openAppDB opens the database that holds the application state.
+func openAppDB(ctx *sdkserver.Context, home string) (dbm.DB, error) {
+	dataDir := filepath.Join(home, "data")
+	if !ctx.Viper.GetBool(flatshadow.StoreFlag) {
+		// application.db is still at the height before the switch, and running
+		// the next block on it would fork this node from its own state.
+		if flat, err := flatshadow.OwnsStore(dataDir); err != nil {
+			return nil, err
+		} else if flat {
+			return nil, fmt.Errorf("this node's state is in %s: start it with --%s",
+				filepath.Join(dataDir, "flat.db"), flatshadow.StoreFlag)
+		}
+		return cmtcfg.OpenDBWithLogger("application", sdkserver.GetAppDBBackend(ctx.Viper), dataDir, ctx.Logger)
+	}
+	if ctx.Viper.GetBool(flatshadow.Flag) {
+		return nil, fmt.Errorf("--%s and --%s cannot be used together", flatshadow.StoreFlag, flatshadow.Flag)
+	}
+	return flatshadow.OpenStore(dataDir, ctx.Config.StateSync.Enable, ctx.Logger)
+}
+
 func startStandAlone(ctx *sdkserver.Context, opts StartOptions) (err error) {
 	addr := ctx.Viper.GetString(Address)
 	transport := ctx.Viper.GetString(Transport)
@@ -273,7 +325,7 @@ func startStandAlone(ctx *sdkserver.Context, opts StartOptions) (err error) {
 	committedBlock := false
 	defer func() { recordCleanStop(ctx.Logger, home, err, committedBlock) }()
 
-	db, err := cmtcfg.OpenDBWithLogger("application", sdkserver.GetAppDBBackend(ctx.Viper), filepath.Join(home, "data"), ctx.Logger)
+	db, err := openAppDB(ctx, home)
 	if err != nil {
 		return err
 	}
@@ -291,6 +343,13 @@ func startStandAlone(ctx *sdkserver.Context, opts StartOptions) (err error) {
 	}
 
 	app := opts.AppCreator(ctx.Logger, db, traceWriter, ctx.Viper)
+	if ctx.Viper.GetBool(flatshadow.StoreFlag) {
+		closeStore, err := flatshadow.CloseStore(app)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = closeStore() }()
+	}
 
 	conf, err := config.GetConfig(ctx.Viper)
 	if err != nil {
@@ -348,7 +407,7 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 	committedBlock := false
 	defer func() { recordCleanStop(logger, home, err, committedBlock) }()
 
-	db, err := cmtcfg.OpenDBWithLogger("application", sdkserver.GetAppDBBackend(ctx.Viper), filepath.Join(home, "data"), ctx.Logger)
+	db, err := openAppDB(ctx, home)
 	if err != nil {
 		logger.Error("failed to open DB", "error", err.Error())
 		return err
@@ -379,6 +438,13 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 	}
 
 	app := opts.AppCreator(ctx.Logger, db, traceWriter, ctx.Viper)
+	if ctx.Viper.GetBool(flatshadow.StoreFlag) {
+		closeStore, err := flatshadow.CloseStore(app)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = closeStore() }()
+	}
 	if err := warmWasmCache(app, home); err != nil {
 		return err
 	}
@@ -409,6 +475,21 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 		conf.JSONRPC.EnableIndexer = false
 	} else {
 		logger.Info("starting node with ABCI Tendermint in-process")
+
+		if ctx.Viper.GetBool(flatshadow.Flag) {
+			shadow, err := flatshadow.Start(app, db, filepath.Join(home, "data"), logger)
+			if err != nil {
+				return err
+			}
+			defer func() {
+				if shadow == nil {
+					return
+				}
+				if err := shadow.Stop(); err != nil {
+					logger.Error("failed to close the flat copy", "error", err.Error())
+				}
+			}()
+		}
 
 		tmNode, err = node.NewNode(
 			cfg,
