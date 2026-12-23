@@ -107,8 +107,8 @@ func (c *chain) execute(t *testing.T) types.CommitID {
 	return c.root.Commit()
 }
 
-// try commits the next block and returns what the journal said.
-func (c *chain) try(t *testing.T) (types.CommitID, error) {
+// next commits the next block to IAVL and returns its entry.
+func (c *chain) next(t *testing.T) Entry {
 	id := c.execute(t)
 	e := Entry{Header: c.header, BlockHash: blockHash(id.Version), Root: id.Hash}
 	for _, key := range testKeys {
@@ -119,7 +119,13 @@ func (c *chain) try(t *testing.T) (types.CommitID, error) {
 		e.Stores = append(e.Stores, s)
 	}
 	c.clear()
-	return id, c.journal.Append(e)
+	return e
+}
+
+// try commits the next block and returns what the journal said.
+func (c *chain) try(t *testing.T) (types.CommitID, error) {
+	e := c.next(t)
+	return c.root.LastCommitID(), c.journal.Append(e)
 }
 
 func (c *chain) commit(t *testing.T) types.CommitID {
@@ -402,6 +408,77 @@ func TestReplayReportsTargetPanic(t *testing.T) {
 	require.ErrorContains(t, err, "disk failed")
 	_, err = NewReplayer(j, target, testKeys[:1], types.CommitID{}).CatchUp(context.Background())
 	require.ErrorIs(t, err, ErrConflict)
+}
+
+// signalingTarget reports each height it commits.
+type signalingTarget struct {
+	*rootmulti.Store
+	committed chan int64
+}
+
+func (s signalingTarget) Commit() types.CommitID {
+	id := s.Store.Commit()
+	s.committed <- id.Version
+	return id
+}
+
+// TestFollowAfterRebuild: a gap emptied the journal, and a new import starts at
+// the journal's base, inside it, at its tip, or at a block that IAVL has
+// committed and Append has not seen. The follower starts before or after the
+// next blocks arrive. It must reach the last block each time.
+func TestFollowAfterRebuild(t *testing.T) {
+	const gapEnd, tip, last = 3, 5, 7
+	for round := range 20 {
+		for imported := int64(gapEnd); imported <= tip+1; imported++ {
+			for _, early := range []bool{true, false} {
+				j := openMem(t, vfs.NewMem())
+				src, target := newChain(t, dbm.NewMemDB(), j), newRoot(t, dbm.NewMemDB())
+				var entries []Entry
+				for range last {
+					entries = append(entries, src.next(t))
+				}
+				require.NoError(t, j.Append(entries[0]))
+				require.ErrorIs(t, j.Append(entries[2]), ErrGap)
+				require.NoError(t, j.Reset())
+				for _, e := range entries[gapEnd:tip] {
+					require.NoError(t, j.Append(e))
+				}
+				builder := NewReplayer(j, target, testKeys, types.CommitID{})
+				for _, e := range entries[:imported] {
+					require.NoError(t, builder.apply(e))
+				}
+
+				ctx, cancel := context.WithCancel(context.Background())
+				ended, committed := make(chan error, 1), make(chan int64, last)
+				follow := func() {
+					id := types.CommitID{Version: imported, Hash: entries[imported-1].Root}
+					ended <- NewReplayer(j, signalingTarget{target, committed}, testKeys, id).Follow(ctx)
+				}
+				if early {
+					go follow()
+					time.Sleep(time.Duration(round) * 50 * time.Microsecond)
+				}
+				for _, e := range entries[tip:] {
+					require.NoError(t, j.Append(e))
+				}
+				if !early {
+					go follow()
+				}
+				for h := imported + 1; h <= last; h++ {
+					select {
+					case got := <-committed:
+						require.Equal(t, h, got)
+					case <-time.After(20 * time.Second):
+						t.Fatalf("no block %d: imported at %d, early=%v", h, imported, early)
+					}
+				}
+				cancel()
+				require.ErrorIs(t, <-ended, context.Canceled)
+				require.Equal(t, dump(src.root), dump(target))
+				require.NoError(t, j.Close())
+			}
+		}
+	}
 }
 
 func TestFailWakesTheReplayer(t *testing.T) {
