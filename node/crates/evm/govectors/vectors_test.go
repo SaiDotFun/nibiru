@@ -1,0 +1,321 @@
+// Package govectors runs EVM messages through the Go keeper and records what
+// they do, so the Rust crate beside it can be compared record by record.
+//
+//	UPDATE_VECTORS=1 go test ./node/crates/evm/govectors
+//
+// Without UPDATE_VECTORS the test fails if the checked-in file is stale.
+// VECTOR_OUT and VECTOR_SEED write one larger random run elsewhere.
+package govectors
+
+import (
+	"bytes"
+	"encoding/json"
+	"math/big"
+	"math/rand"
+	"os"
+	"strconv"
+	"testing"
+	"time"
+
+	sdkmath "cosmossdk.io/math"
+	gethcommon "github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/core"
+	gethcore "github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/holiman/uint256"
+	"github.com/stretchr/testify/require"
+
+	"github.com/NibiruChain/nibiru/v2/evm"
+	"github.com/NibiruChain/nibiru/v2/evm/evmstate"
+	"github.com/NibiruChain/nibiru/v2/evm/evmtest"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
+	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
+	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
+)
+
+type (
+	hexBytes = hexutil.Bytes
+	// records maps a flat key (hex) to its value; nil is a deletion.
+	records map[string]*hexBytes
+
+	block struct {
+		Height     uint64             `json:"height"`
+		TimeNanos  int64              `json:"time_nanos"`
+		ChainID    string             `json:"chain_id"`
+		EvmChainID uint64             `json:"evm_chain_id"`
+		Coinbase   gethcommon.Address `json:"coinbase"`
+		GasLimit   uint64             `json:"gas_limit"`
+		BaseFee    uint64             `json:"base_fee"`
+		PrevRandao gethcommon.Hash    `json:"prevrandao"`
+	}
+	logRecord struct {
+		Address gethcommon.Address `json:"address"`
+		Topics  []gethcommon.Hash  `json:"topics"`
+		Data    hexBytes           `json:"data"`
+	}
+	eventRecord struct {
+		Kind       string      `json:"kind"`
+		Attributes [][2]string `json:"attributes"`
+	}
+	txRecord struct {
+		Name       string              `json:"name"`
+		From       gethcommon.Address  `json:"from"`
+		To         *gethcommon.Address `json:"to"`
+		Nonce      uint64              `json:"nonce"`
+		Value      string              `json:"value"`
+		GasLimit   uint64              `json:"gas_limit"`
+		GasPrice   uint64              `json:"gas_price"`
+		Data       hexBytes            `json:"data"`
+		AccessList gethcore.AccessList `json:"access_list"`
+
+		GasUsed uint64        `json:"gas_used"`
+		VMError string        `json:"vm_error"`
+		Ret     hexBytes      `json:"ret"`
+		Logs    []logRecord   `json:"logs"`
+		Events  []eventRecord `json:"events"`
+		Diff    records       `json:"diff"`
+		// Before holds what changed since the last transaction.
+		Before records `json:"before,omitempty"`
+	}
+	vectorFile struct {
+		Block    block      `json:"block"`
+		State    records    `json:"state"`
+		Txs      []txRecord `json:"txs"`
+		LimitABI bool       `json:"limit_abi"`
+		// WasmFiles are the contracts stored before the first transaction.
+		WasmFiles []string `json:"wasm_files,omitempty"`
+	}
+)
+
+type runner struct {
+	t    *testing.T
+	deps evmtest.TestDeps
+	ctx  sdk.Context
+	cfg  evmstate.EVMConfig
+	out  vectorFile
+	last map[string][]byte
+	// stores are the Cosmos stores to record.
+	stores []string
+}
+
+func (r *runner) store(name string) sdk.KVStore {
+	for _, key := range r.deps.App.GetStoreKeys() {
+		if key.Name() == name {
+			return r.ctx.KVStore(key)
+		}
+	}
+	r.t.Fatalf("no store %s", name)
+	return nil
+}
+
+func (r *runner) dump() map[string][]byte {
+	out := map[string][]byte{}
+	for _, name := range r.stores {
+		it := r.store(name).Iterator(nil, nil)
+		for ; it.Valid(); it.Next() {
+			key := flat.LiveKey(name, it.Key())[1:]
+			out[string(key)] = bytes.Clone(it.Value())
+		}
+		_ = it.Close()
+	}
+	return out
+}
+
+func newRunner(t *testing.T, more ...string) *runner {
+	cleared := []string{"acc", "bank", "evm"}
+	r := &runner{t: t, deps: evmtest.NewTestDeps(), stores: append(cleared, more...)}
+	params := r.deps.EvmKeeper.GetParams(r.deps.Ctx())
+	r.ctx = r.deps.Ctx().
+		WithBlockHeight(1_234).
+		WithBlockTime(time.Unix(1_800_000_000, 987_654_321).UTC()).
+		WithGasMeter(sdk.NewInfiniteGasMeter())
+	header := r.ctx.BlockHeader()
+	header.LastCommitHash = nil
+	r.ctx = r.ctx.WithBlockHeader(header)
+
+	// Genesis holds random validator keys. Start from empty stores instead.
+	for _, name := range cleared {
+		store := r.store(name)
+		var keys [][]byte
+		it := store.Iterator(nil, nil)
+		for ; it.Valid(); it.Next() {
+			keys = append(keys, bytes.Clone(it.Key()))
+		}
+		_ = it.Close()
+		for _, key := range keys {
+			store.Delete(key)
+		}
+	}
+	require.NoError(t, r.deps.EvmKeeper.SetParams(r.ctx, params))
+	require.NoError(t, r.deps.App.AccountKeeper.SetParams(r.ctx, authtypes.DefaultParams()))
+
+	r.cfg = r.deps.EvmKeeper.GetEVMConfig(r.ctx)
+	r.cfg.BlockCoinbase = gethcommon.HexToAddress("0xc0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0")
+	return r
+}
+
+// begin records the block and the starting state.
+func (r *runner) begin() {
+	obj := r.deps.EvmKeeper.NewEVM(r.ctx, core.Message{
+		GasPrice: big.NewInt(0), Value: big.NewInt(0),
+	}, r.cfg, nil, nil)
+	r.out.Block = block{
+		Height:     uint64(r.ctx.BlockHeight()),
+		TimeNanos:  r.ctx.BlockTime().UnixNano(),
+		ChainID:    r.ctx.ChainID(),
+		EvmChainID: r.cfg.ChainConfig.ChainID.Uint64(),
+		Coinbase:   r.cfg.BlockCoinbase,
+		GasLimit:   obj.Context.GasLimit,
+		BaseFee:    r.cfg.BaseFeeWei.Uint64(),
+		PrevRandao: *obj.Context.Random,
+	}
+	r.out.LimitABI = r.deps.EvmKeeper.PrecompileABILimitActive(r.ctx)
+	r.last = r.dump()
+	r.out.State = records{}
+	for key, value := range r.last {
+		v := hexBytes(value)
+		r.out.State[hexutil.Encode([]byte(key))] = &v
+	}
+}
+
+// blockHash stands in for staking's historical headers.
+func blockHash(n uint64) gethcommon.Hash {
+	return crypto.Keccak256Hash(new(big.Int).SetUint64(n).FillBytes(make([]byte, 8)))
+}
+
+type tx struct {
+	name       string
+	from       gethcommon.Address
+	to         *gethcommon.Address
+	value      *big.Int
+	gas        uint64
+	data       []byte
+	accessList gethcore.AccessList
+}
+
+func (r *runner) run(in tx) txRecord {
+	if in.value == nil {
+		in.value = new(big.Int)
+	}
+	if in.gas == 0 {
+		in.gas = 1_000_000
+	}
+	msg := core.Message{
+		From: in.from, To: in.to, Value: in.value, GasLimit: in.gas, Data: in.data,
+		Nonce: r.deps.EvmKeeper.GetAccNonce(r.ctx, in.from), AccessList: in.accessList,
+		GasPrice: big.NewInt(1_000_000_000_007), GasFeeCap: big.NewInt(0), GasTipCap: big.NewInt(0),
+	}
+	manager := sdk.NewEventManager()
+	r.ctx = r.ctx.WithEventManager(manager)
+	// The meter and prices that the ante handler sets for a transaction.
+	ctx := r.ctx.WithGasMeter(sdk.NewGasMeter(in.gas)).
+		WithKVGasConfig(storetypes.GasConfig{}).
+		WithTransientKVGasConfig(storetypes.GasConfig{})
+	sdb := r.deps.EvmKeeper.NewSDB(ctx, evmstate.TxConfig{})
+	obj := r.deps.EvmKeeper.NewEVM(r.ctx, msg, r.cfg, nil, sdb)
+	obj.Context.GetHash = blockHash
+	resp, err := r.deps.EvmKeeper.ApplyEvmMsg(msg, obj, evm.COMMIT_ETH_TX)
+	require.NoError(r.t, err, in.name)
+
+	rec := txRecord{
+		Name: in.name, From: in.from, To: in.to, Nonce: msg.Nonce, Value: in.value.String(),
+		GasLimit: in.gas, GasPrice: msg.GasPrice.Uint64(), Data: in.data,
+		AccessList: in.accessList, GasUsed: resp.GasUsed, VMError: resp.VmError, Ret: resp.Ret,
+		Logs: []logRecord{}, Events: []eventRecord{}, Diff: records{},
+	}
+	if rec.AccessList == nil {
+		rec.AccessList = gethcore.AccessList{}
+	}
+	for _, l := range sdb.Logs() {
+		rec.Logs = append(rec.Logs, logRecord{l.Address, append([]gethcommon.Hash{}, l.Topics...), l.Data})
+	}
+	for _, e := range manager.Events() {
+		ev := eventRecord{Kind: e.Type}
+		for _, a := range e.Attributes {
+			ev.Attributes = append(ev.Attributes, [2]string{a.Key, a.Value})
+		}
+		rec.Events = append(rec.Events, ev)
+	}
+	now := r.dump()
+	for key, value := range now {
+		if old, ok := r.last[key]; !ok || !bytes.Equal(old, value) {
+			v := hexBytes(value)
+			rec.Diff[hexutil.Encode([]byte(key))] = &v
+		}
+	}
+	for key := range r.last {
+		if _, ok := now[key]; !ok {
+			rec.Diff[hexutil.Encode([]byte(key))] = nil
+		}
+	}
+	r.last = now
+	r.out.Txs = append(r.out.Txs, rec)
+	return rec
+}
+
+func (r *runner) fund(addr gethcommon.Address, wei *big.Int) {
+	r.deps.App.BankKeeper.AddWei(r.ctx, addr.Bytes(), uint256.MustFromBig(wei))
+}
+
+func (r *runner) account(addr gethcommon.Address, nonce uint64, code []byte) {
+	acc := evmstate.NewEmptyAccount()
+	acc.Nonce = nonce
+	acc.BalanceNwei = r.deps.EvmKeeper.GetWeiBalance(r.ctx, addr)
+	if len(code) > 0 {
+		hash := crypto.Keccak256(code)
+		acc.CodeHash = hash
+		r.deps.EvmKeeper.SetCode(r.ctx, hash, code)
+	}
+	require.NoError(r.t, r.deps.EvmKeeper.SetAccount(r.ctx, addr, *acc))
+}
+
+func nibi(n int64) *big.Int {
+	return sdkmath.NewInt(n).Mul(sdkmath.NewInt(1_000_000_000_000_000_000)).BigInt()
+}
+
+func (r *runner) save(path string) {
+	bz, err := json.Marshal(r.out)
+	require.NoError(r.t, err)
+	require.NoError(r.t, os.WriteFile(path, append(bz, '\n'), 0o644))
+}
+
+func (r *runner) saveOrCompare(path string) {
+	if os.Getenv("UPDATE_VECTORS") != "" {
+		r.save(path)
+		return
+	}
+	want, err := os.ReadFile(path)
+	require.NoError(r.t, err)
+	got, err := json.Marshal(r.out)
+	require.NoError(r.t, err)
+	require.True(r.t, bytes.Equal(bytes.TrimSpace(want), got), "%s is stale, set UPDATE_VECTORS=1", path)
+}
+
+func TestScenarios(t *testing.T) {
+	r := newRunner(t)
+	scenarios(r)
+	r.saveOrCompare("../testdata/scenarios.json")
+}
+
+func TestOpcodes(t *testing.T) {
+	r := newRunner(t)
+	opcodes(r)
+	r.saveOrCompare("../testdata/opcodes.json")
+}
+
+func TestRandomPrograms(t *testing.T) {
+	seed, count, path := int64(1), 120, "../testdata/random.json"
+	if out := os.Getenv("VECTOR_OUT"); out != "" {
+		seed, _ = strconv.ParseInt(os.Getenv("VECTOR_SEED"), 10, 64)
+		count, path = 1_500, out
+	}
+	r := newRunner(t)
+	randomPrograms(r, rand.New(rand.NewSource(seed)), count)
+	if os.Getenv("VECTOR_OUT") != "" {
+		r.save(path)
+		return
+	}
+	r.saveOrCompare(path)
+}

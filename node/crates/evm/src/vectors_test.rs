@@ -1,0 +1,251 @@
+//! Replays messages recorded from the Go keeper (`govectors/`) and compares
+//! gas, errors, return data, logs, events, and every changed record.
+
+use crate::{transact, BlockConfig, FunToken, Message, Precompile};
+use nibiru_node_fees::NativeBank;
+use nibiru_node_store::apply;
+use nibiru_node_types::{Batch, BlockCtx, KvRead, MemStore};
+use revm::primitives::{hex, keccak256, Address, Bytes, B256, U256};
+use serde::Deserialize;
+use std::collections::BTreeMap;
+
+pub(crate) type Records = BTreeMap<String, Option<String>>;
+
+#[derive(Deserialize)]
+struct File {
+    block: Block,
+    state: Records,
+    txs: Vec<Tx>,
+    limit_abi: bool,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Block {
+    height: u64,
+    time_nanos: i64,
+    chain_id: String,
+    evm_chain_id: u64,
+    coinbase: String,
+    gas_limit: u64,
+    base_fee: u64,
+    prevrandao: String,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Tx {
+    pub name: String,
+    from: String,
+    to: Option<String>,
+    pub nonce: u64,
+    value: String,
+    gas_limit: u64,
+    pub gas_price: u64,
+    data: String,
+    access_list: Vec<Access>,
+    pub gas_used: u64,
+    pub vm_error: String,
+    ret: String,
+    logs: Vec<Log>,
+    pub events: Vec<Event>,
+    pub diff: Records,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Access {
+    address: String,
+    storage_keys: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+struct Log {
+    address: String,
+    topics: Vec<String>,
+    data: String,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+pub(crate) struct Event {
+    pub kind: String,
+    pub attributes: Vec<(String, String)>,
+}
+
+pub(crate) fn addr(s: &str) -> Address {
+    s.parse().unwrap()
+}
+
+pub(crate) fn batch(records: &Records) -> Batch {
+    records
+        .iter()
+        .map(|(k, v)| (hex::decode(k).unwrap(), v.as_ref().map(|v| hex::decode(v).unwrap())))
+        .collect()
+}
+
+pub(crate) fn config<'a>(
+    b: &Block,
+    precompiles: &'a [&'a dyn Precompile],
+    limit_abi: bool,
+) -> BlockConfig<'a> {
+    BlockConfig {
+        ctx: BlockCtx {
+            chain_id: b.chain_id.clone(),
+            height: b.height,
+            time_unix_nanos: b.time_nanos,
+            proposer: vec![],
+        },
+        evm_chain_id: b.evm_chain_id,
+        coinbase: addr(&b.coinbase),
+        gas_limit: b.gas_limit,
+        base_fee_wei: b.base_fee,
+        prevrandao: b.prevrandao.parse().unwrap(),
+        block_hash: &|n| keccak256(n.to_be_bytes()),
+        bank: &NativeBank,
+        precompiles,
+        limit_logs: true,
+        limit_abi,
+    }
+}
+
+impl Tx {
+    pub fn message(&self) -> Message {
+        let slot = |s: &String| s.parse::<B256>().unwrap().into();
+        Message {
+            from: addr(&self.from),
+            to: self.to.as_deref().map(addr),
+            nonce: self.nonce,
+            value: U256::from_str_radix(&self.value, 10).unwrap(),
+            gas_limit: self.gas_limit,
+            gas_price: self.gas_price.into(),
+            data: Bytes::from(hex::decode(&self.data).unwrap()),
+            access_list: self
+                .access_list
+                .iter()
+                .map(|a| (addr(&a.address), a.storage_keys.iter().map(slot).collect()))
+                .collect(),
+        }
+    }
+}
+
+/// Records as text, so that a mismatch can be read.
+pub(crate) fn show(batch: &Batch) -> Vec<String> {
+    batch
+        .iter()
+        .map(|(k, v)| {
+            let key = k.escape_ascii();
+            match v {
+                Some(v) => format!("{key} = {}", v.escape_ascii()),
+                None => format!("{key} deleted"),
+            }
+        })
+        .collect()
+}
+
+/// Returns a description of each transaction that differs.
+fn replay(text: &str) -> Vec<String> {
+    let file: File = serde_json::from_str(text).unwrap();
+    let mut state = MemStore::default();
+    apply(batch(&file.state), &mut state).unwrap();
+    let precompiles: [&dyn Precompile; 1] = [&FunToken];
+    let block = config(&file.block, &precompiles, file.limit_abi);
+    let mut failures = vec![];
+    for tx in &file.txs {
+        let msg = tx.message();
+        let out = transact(&state, &block, &msg).unwrap();
+        let mut wrong = vec![];
+        let mut check = |what: &str, got: String, want: String| {
+            if got != want {
+                wrong.push(format!("  {what}\n    rust {got}\n    go   {want}"));
+            }
+        };
+        check("gas", out.receipt.gas_used.to_string(), tx.gas_used.to_string());
+        check("error", out.receipt.vm_error, tx.vm_error.clone());
+        check("output", hex::encode_prefixed(&out.receipt.output), tx.ret.clone());
+        let logs: Vec<Log> = out
+            .logs
+            .iter()
+            .map(|l| Log {
+                address: hex::encode_prefixed(l.address),
+                topics: l.data.topics().iter().map(hex::encode_prefixed).collect(),
+                data: hex::encode_prefixed(&l.data.data),
+            })
+            .collect();
+        check("logs", format!("{logs:?}"), format!("{:?}", tx.logs));
+        let events: Vec<Event> = out
+            .events
+            .into_iter()
+            .map(|e| Event { kind: e.kind, attributes: e.attributes })
+            .collect();
+        check("events", format!("{events:?}"), format!("{:?}", tx.events));
+        let mut writes = out.writes;
+        // The wei delta lives in a transient store, which Go does not commit.
+        writes.retain(|k, v| {
+            !k.starts_with(b"transient_") && state.get(k).unwrap() != *v
+        });
+        let want = batch(&tx.diff);
+        let (got_state, want_state) = (show(&writes), show(&want));
+        for line in &got_state {
+            if !want_state.contains(line) {
+                check("state", line.clone(), "no such write".into());
+            }
+        }
+        for line in &want_state {
+            if !got_state.contains(line) {
+                check("state", "no such write".into(), line.clone());
+            }
+        }
+        if !wrong.is_empty() {
+            failures.push(format!("{}:\n{}", tx.name, wrong.join("\n")));
+        }
+        // Follow Go's state, so that one difference is not reported twice.
+        apply(want, &mut state).unwrap();
+    }
+    failures
+}
+
+pub(crate) fn vectors(file: &str) -> String {
+    let path = format!("{}/testdata/{file}", env!("CARGO_MANIFEST_DIR"));
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
+}
+
+fn assert_replays(text: &str) {
+    let failures = replay(text);
+    let first: Vec<_> = failures.iter().take(5).map(String::as_str).collect();
+    assert!(failures.is_empty(), "{} differ:\n{}", failures.len(), first.join("\n"));
+}
+
+#[test]
+fn scenarios_match_go() {
+    assert_replays(&vectors("scenarios.json"));
+}
+
+#[test]
+fn every_opcode_matches_go() {
+    assert_replays(&vectors("opcodes.json"));
+}
+
+#[test]
+fn random_programs_match_go() {
+    assert_replays(&vectors("random.json"));
+}
+
+#[test]
+fn funtoken_calls_match_go() {
+    assert_replays(&vectors("funtoken.json"));
+}
+
+#[test]
+fn limits_match_go() {
+    assert_replays(&vectors("limits.json"));
+}
+
+/// Replays large files written with `VECTOR_OUT`, side by side.
+#[test]
+#[ignore = "needs VECTOR_FILES, separated by colons"]
+fn vector_files_match_go() {
+    let files = std::env::var("VECTOR_FILES").unwrap();
+    std::thread::scope(|s| {
+        for path in files.split(':') {
+            s.spawn(move || assert_replays(&std::fs::read_to_string(path).unwrap()));
+        }
+    });
+}
