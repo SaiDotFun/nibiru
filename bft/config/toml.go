@@ -557,6 +557,14 @@ indexer = "{{ .TxIndex.Indexer }}"
 #   postgresql://<user>:<password>@<host>:<port>/<db>?<opts>
 psql-conn = "{{ .TxIndex.PsqlConn }}"
 
+# Set to false to stop maintaining the index behind the event_search RPC, which
+# then reports that it is disabled. Block results and the indexer above are not
+# affected. The existing index stays on disk. To free its space, stop the node and
+# remove event_search_v1.db from the data directory. If you turn the index on
+# again, it is filled from the block results that the node still has, and its
+# coverage leaves out the heights that are missing.
+event_search_index = {{ .TxIndex.EventSearchIndex }}
+
 #######################################################
 ###       Instrumentation Configuration Options     ###
 #######################################################

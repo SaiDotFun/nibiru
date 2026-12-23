@@ -58,6 +58,23 @@ discard_abci_responses = false
 	require.NoError(t, cfg.ValidateBasic())
 	require.Equal(t, "kv", cfg.TxIndex.Indexer)
 	require.False(t, cfg.Storage.DiscardABCIResponses)
+	// The old key has no effect, and a file without the new one keeps the index.
+	require.True(t, cfg.TxIndex.EventSearchIndex)
+}
+
+func TestEventSearchIndexConfig(t *testing.T) {
+	cfg := config.DefaultConfig()
+	require.True(t, cfg.TxIndex.EventSearchIndex)
+	cfg.TxIndex.EventSearchIndex = false
+
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	config.WriteConfigFile(configPath, cfg)
+	v := viper.New()
+	v.SetConfigFile(configPath)
+	require.NoError(t, v.ReadInConfig())
+	loaded := config.DefaultConfig()
+	require.NoError(t, v.Unmarshal(loaded))
+	require.False(t, loaded.TxIndex.EventSearchIndex)
 }
 
 func TestRPCWebSocketCompressionConfig(t *testing.T) {

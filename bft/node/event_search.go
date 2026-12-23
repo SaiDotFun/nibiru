@@ -122,10 +122,11 @@ func indexEventSearchHeight(state eventSearchState, blocks eventSearchBlocks, in
 	return nil
 }
 
-// prepareEventSearch uses the node's response retention policy. The caller can
+// prepareEventSearch returns no state if the index is turned off or if the node
+// does not retain the responses that it is built from. The caller can
 // start the node even if the auxiliary index is unavailable.
 func (n *Node) prepareEventSearch() (_ eventSearchState, first int64, err error) {
-	if n.config.Storage.DiscardABCIResponses {
+	if n.config.Storage.DiscardABCIResponses || !n.config.TxIndex.EventSearchIndex {
 		return nil, 0, nil
 	}
 	source, ok := n.stateStore.(interface {

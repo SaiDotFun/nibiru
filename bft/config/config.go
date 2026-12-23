@@ -1213,12 +1213,18 @@ type TxIndexConfig struct {
 	// The PostgreSQL connection configuration, the connection format:
 	// postgresql://<user>:<password>@<host>:<port>/<db>?<opts>
 	PsqlConn string `mapstructure:"psql-conn"`
+
+	// EventSearchIndex maintains the index behind the event_search RPC. Without
+	// it, block results are still stored and served. Older config files have an
+	// "event-search" key, which has no effect.
+	EventSearchIndex bool `mapstructure:"event_search_index"`
 }
 
 // DefaultTxIndexConfig returns a default configuration for the transaction indexer.
 func DefaultTxIndexConfig() *TxIndexConfig {
 	return &TxIndexConfig{
-		Indexer: "kv",
+		Indexer:          "kv",
+		EventSearchIndex: true,
 	}
 }
 
