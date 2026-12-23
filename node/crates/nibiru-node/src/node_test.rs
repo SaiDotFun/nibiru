@@ -68,7 +68,7 @@ impl Wallet {
         let body = TxBody {
             messages: vec![Any {
                 type_url: type_url.into(),
-                value: msg.encode_to_vec().into(),
+                value: msg.encode_to_vec(),
             }],
             ..Default::default()
         };
@@ -79,7 +79,7 @@ impl Wallet {
         }
         let public = Any {
             type_url: "/cosmos.crypto.secp256k1.PubKey".into(),
-            value: Key { key: self.public() }.encode_to_vec().into(),
+            value: Key { key: self.public() }.encode_to_vec(),
         };
         let single = mode_info::Single { mode: 1 };
         let auth = AuthInfo {
@@ -418,7 +418,7 @@ fn a_proposal_holds_what_its_block_can_run() {
     );
     assert_eq!(
         prepare(&[&first, &second], first.len() as i64 + 10),
-        [first.clone()]
+        std::slice::from_ref(&first)
     );
 
     let process = |txs| {
