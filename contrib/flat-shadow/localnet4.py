@@ -17,7 +17,8 @@ four at once with transactions in flight, so no peer can hide a lost block.
 With --live-switch the nodes copy their state while they run, and switch at a
 restart. With --late-node one of them block-syncs through the switch height. Either
 one takes --old-heights, which compares answers for heights below the switch with
-those of a copy on IAVL.
+those of a copy on IAVL. Each node restarts right after its own stop, as under a
+supervisor. --two-behind checks that this also helps two nodes that are behind.
 
 A failed check is recorded and the run goes on; the exit code is nonzero if any
 failed.
@@ -154,12 +155,8 @@ def halted(nets, H, *halt):
     done = [n for n in nets if n not in late]
     if not check(done, f"a node halts at height {H}"):
         raise Failed("no node halted")
-    code = SWITCH_EXIT if "--flat-shadow" in halt else 0  # --halt-height exits with 0.
-    equal([n.node.poll() for n in done], [code] * len(done), f"exit codes after height {H}")
-    for net in done:
-        not_forced(net)
+    equal([n.node.poll() for n in done], [0] * len(done), f"exit codes after height {H}")
     for net in late:
-        check("stopping to switch" not in net.output(), f"{net.signer} does not hang in its stop")
         net.stop()
     for net in late:
         print(f"{net.signer} missed height {H}, catching up from {done[0].signer}")
@@ -170,6 +167,43 @@ def halted(nets, H, *halt):
         except subprocess.TimeoutExpired:
             check(False, f"{net.signer} reaches height {H}")
         done[0].stop()
+
+
+class Supervisor:
+    """Restart each node right after it stops for the switch, as systemd does with
+    Restart=on-failure. Waiting for all of them could take forever: two of four nodes
+    can stop with a block that the other two still need.
+
+    at_exit(net) runs before the restart. victim gets SIGKILL when it has switched."""
+
+    def __init__(self, nets, at_exit=None, victim=None):
+        self.at_exit, self.victim = at_exit, victim
+        self.gone = {net: threading.Event() for net in nets}
+        self.pool = concurrent.futures.ThreadPoolExecutor(len(nets))
+        self.jobs = [self.pool.submit(self.watch, net) for net in nets]
+
+    def watch(self, net):
+        try:
+            code = net.node.wait(600)
+        except subprocess.TimeoutExpired:
+            raise Failed(f"{net.signer} never stops for the switch, see {net.log}") from None
+        finally:
+            self.gone[net].set()
+        check(code == SWITCH_EXIT, f"{net.signer} stops for the switch, exit code {code}")
+        not_forced(net)
+        if self.at_exit:
+            attempt(self.at_exit, net)
+        net.start_flat()
+        if net is self.victim:
+            until(net, lambda: "has switched to the flat store" in net.output(), "records the switch")
+            net.stop(signal.SIGKILL)
+            check("switching to the flat store" in net.output(), "kill 3 hit the start that switched")
+            net.start_flat()
+
+    def join(self):
+        self.pool.shutdown()
+        for job in self.jobs:
+            job.result()
 
 
 def not_forced(net):
@@ -196,18 +230,11 @@ def switch_live(nets, H, bulk, kills, old=None, state=None):
             until(net, lambda: "following the node" in net.output(), "follows with its copy")
     if victim.asker:
         attempt(ask_ready, nets, H + 1)
+    supervisor = Supervisor(nets, old and old.at_exit(nets, H, state), victim if kills else None)
     if old:
-        old.feed(nets)
-    halted(nets, H, *victim.flat)
-    if old:
-        old.record(nets, H, state)
-    if not kills:
-        return switched(nets, H)
-    victim.start_flat()
-    until(victim, lambda: "has switched to the flat store" in victim.output(), "records the switch")
-    victim.stop(signal.SIGKILL)
-    check("switching to the flat store" in victim.output(), "kill 3 hit the start that switched")
-    return switched(nets, H, already=victim)
+        old.feed(nets, supervisor.gone[nets[0]])
+    supervisor.join()
+    return on_flat(nets, H)
 
 
 def kill_while_copying(nets, victim):
@@ -308,16 +335,21 @@ def blocks_during_import(net):
           f"{time.time() - begin:.1f} s")
 
 
-def switched(nets, H, already=None):
-    """Start stopped nodes at H, which must switch now, or before if already is that
-    node. Returns the IAVL hash of H."""
+def switched(nets, H):
+    """Start stopped nodes at H, which must switch now. Returns the IAVL hash of H."""
     for net in nets:
         net.start_flat()
+    return on_flat(nets, H)
+
+
+def on_flat(nets, H):
+    """The nodes were started for the switch and must go on. Returns the IAVL hash of H."""
     wait_all(nets, H + 3)
     for net in nets:
-        log = net.output()
-        check(("switching to the flat store" in log) == (net is not already)
-              and "has switched to the flat store" in log, f"{net.signer} runs on the flat store")
+        # Since the stop, because a killed node has started twice.
+        log = re.sub(r"\x1b\[[0-9;]*m", "", read(net.log)).rpartition("stopping to switch")[2]
+        check("switching to the flat store" in log and "has switched to the flat store" in log,
+              f"{net.signer} runs on the flat store")
         # Allowed, but it should not be needed when the node had a complete copy.
         again = [x for x in log.splitlines() if "importing the stopped application again" in x]
         print(f"{net.signer}: " + (again[0][:300] if again else "used the copy it made while it ran"))
@@ -349,12 +381,11 @@ def switch_late(nets, H, flat_import, old=None, state=None):
     late.stop()
     if late.asker:
         attempt(ask_ready, rest, H + 1)
+    supervisor = Supervisor(rest, old and old.at_exit(rest, H, state))
     if old:
-        old.feed(rest)
-    halted(rest, H, *late.flat)
-    if old:
-        old.record(rest, H, state)
-    iavl_hash = switched(rest, H)
+        old.feed(rest, supervisor.gone[rest[0]])
+    supervisor.join()
+    iavl_hash = on_flat(rest, H)
     wait_all(rest, H + 30)  # Far ahead, so that block sync has H+1 as soon as H is done.
 
     empty = Localnet(late.nibid, f"{late.home}-empty", late.host, late.signer)
@@ -385,21 +416,21 @@ class OldBlocks:
         self.evm, self.addrs, self.contract = evm, addrs, contract
         self.ask = SwitchQueries(check, OTHER, contract, evm.token, evm.slots["balance"], evm.addr)
 
-    def feed(self, nets):
-        """Send transactions until the first node stops, so that neighboring heights
+    def feed(self, nets, gone):
+        """Send transactions until the first node is gone, so that neighboring heights
         have different answers."""
         first = nets[0]
         self.low = first.height()
 
         def flood(i, kind):
-            while first.node.poll() is None:
+            while not gone.is_set():
                 send_async(nets[i], kind, self.addrs[i], self.contract)
                 time.sleep(0.1)
 
         threads = [threading.Thread(target=flood, args=pair) for pair in ((0, "unibi"), (1, "count"))]
         for thread in threads:
             thread.start()
-        while first.node.poll() is None:
+        while not gone.is_set():
             try:
                 self.evm.send(self.evm.token, "deposit()", value="1")
             except Exception:
@@ -407,12 +438,28 @@ class OldBlocks:
         for thread in threads:
             thread.join()
 
+    def at_exit(self, nets, H, state):
+        """What to do with the first two nodes while they are stopped at H."""
+        def step(net):
+            if net is nets[0]:
+                self.record(nets, H, state)
+            elif net is nets[1]:
+                run(net.nibid, "prune", "custom", "--pruning-keep-recent", "10",
+                    "--pruning-interval", "10", "--app-db-backend", "pebbledb", "--home", net.home)
+                self.pruned = net
+        return step
+
     def record(self, nets, H, state):
-        """All nets are stopped at H. Sets the state and EVM state of H."""
+        """The first node is stopped at H, the others may go on. Sets the state and EVM state of H."""
         net, self.H = nets[0], H
         copy = Localnet(net.nibid, f"{net.home}-iavl", net.host, net.signer)
         copy.flags = net.flags
         shutil.copytree(net.home, copy.home)
+        # The copy must not take part in the chain: no keys of net, and no peers.
+        for name in ("config/priv_validator_key.json", "data/priv_validator_state.json",
+                     "config/node_key.json"):
+            os.remove(f"{copy.home}/{name}")
+        edit(f"{copy.home}/config/config.toml", copy.host, {"persistent_peers": '""'})
         try:
             copy.start_node()
             copy.wait(H)
@@ -431,12 +478,9 @@ class OldBlocks:
             low, high = (self.ask.known.get(f"height {h}", {}) for h in (H - 1, H))
             changed = [name for name in high if name in low and high[name] != low[name]]
             check(changed, f"answers that differ between {H - 1} and {H}: {changed}")
-            copy.stop()  # It has the validator key of net.
+            copy.stop()
         finally:
             kill([copy])
-        run(net.nibid, "prune", "custom", "--pruning-keep-recent", "10",
-            "--pruning-interval", "10", "--app-db-backend", "pebbledb", "--home", nets[1].home)
-        self.pruned = nets[1]
 
     def again(self, nets, what):
         print(f"old heights {what}")
@@ -513,6 +557,55 @@ def one_stops(nets):
         app, app_hash = one.app_info()
         check(app == H + 1 and app_hash != returned(rest[0], H + 1),
               f"{what}: it ran H+1 = {H + 1} once on flat and nothing after it, app {app}")
+    finally:
+        kill(copies)
+
+
+def two_behind(nets):
+    """On copies of the homes, two nodes are blocks behind when the other two stop for the
+    switch. Two of four cannot make a block, so they need the others back, on flat."""
+    what, copies = "two nodes behind", []
+    H = signed(nets[0]) + 30
+    for net in nets:
+        copy = Localnet(net.nibid, f"{net.home}-behind", net.host, net.signer)
+        copy.flags, copy.flat = net.flags, ["--flat-shadow", f"--flat-switch-height={H + 1}"]
+        shutil.copytree(net.home, copy.home)
+        copies.append(copy)
+    try:
+        for net in copies:
+            net.start_flat()
+        end = time.time() + 120
+        while sum(net.node.poll() == SWITCH_EXIT for net in copies) < 2:
+            if time.time() > end:
+                raise Failed(f"{what}: no two nodes stop for the switch")
+            time.sleep(0.1)
+        ahead = [net for net in copies if net.node.poll() == SWITCH_EXIT][:2]
+        behind = [net for net in copies if net not in ahead]
+        kill(behind)
+        for net in behind:  # Back to the older state, but never sign a height twice.
+            state = f"{net.home}/data/priv_validator_state.json"
+            newest = read(state)
+            shutil.rmtree(f"{net.home}/data")
+            shutil.copytree(f"{nets[copies.index(net)].home}/data", f"{net.home}/data")
+            with open(state, "w") as f:
+                f.write(newest)
+            net.start_flat()
+        wait_all(behind, 1)
+        before = [net.height() for net in behind]
+        time.sleep(10)
+        equal([net.height() for net in behind], before, f"{what}: they make no block alone")
+        check(max(before) < H, f"{what}: at {before}, the others at {H}")
+
+        supervisor, begin = Supervisor(behind), time.time()
+        for net in ahead:
+            net.start_flat()
+        supervisor.join()
+        print(f"{what}: both had block {H} and restarted {time.time() - begin:.1f} s after the others")
+        on_flat(copies, H)
+        print(f"{what}: all four are past {H + 1} after {time.time() - begin:.1f} s")
+        for height in range(H, H + 4):
+            same([(block_id(net, height), returned(net, height)) for net in copies],
+                 f"{what}: block and app hash of {height}")
     finally:
         kill(copies)
 
@@ -787,7 +880,7 @@ def upgrade(nets, next_nibid):
     print(f"U = {U}")
 
 
-def milestone(nets, flat_import, next_nibid, live, late, bulk, kills, old_heights):
+def milestone(nets, flat_import, next_nibid, live, late, bulk, kills, old_heights, behind):
     with open(f"{REPO}/x/cli/localnet.sh") as f:
         mnemonic = re.search(r'^MNEMONIC="(.*)"', f.read(), re.M)[1]
     key = run("cast", "wallet", "private-key", mnemonic, "m/44'/118'/0'/0/0")
@@ -866,6 +959,10 @@ def milestone(nets, flat_import, next_nibid, live, late, bulk, kills, old_height
     if live and kills and SWITCH_EXIT:
         print("== One Node Stops, on Copies")
         attempt(one_stops, nets)
+
+    if behind:
+        print("== Two Nodes Behind, on Copies")
+        attempt(two_behind, nets)
 
     old = OldBlocks(evm, addrs, contract) if old_heights else None
     print("== Live Switch" if live or late else "== Halt and Import")
@@ -992,6 +1089,8 @@ def main():
                     help="also SIGKILL nodes, and stop one node at the switch alone")
     ap.add_argument("--old-heights", action="store_true",
                     help="with a live switch, ask for heights below it again and again")
+    ap.add_argument("--two-behind", action="store_true",
+                    help="first, on copies, let two nodes be behind when the others switch")
     ap.add_argument("--status-nibid", help="binary with flat-status, to ask the running nodes")
     ap.add_argument("--home", required=True, help="new directory for the four nodes")
     a = ap.parse_args()
@@ -1009,7 +1108,7 @@ def main():
             net.flags += ["--json-rpc.api", "eth,net,web3,debug"]
     try:
         attempt(milestone, nets, os.path.abspath(a.flat_import), os.path.abspath(a.next_nibid),
-                a.live_switch, a.late_node, a.bulk, a.kills, a.old_heights)
+                a.live_switch, a.late_node, a.bulk, a.kills, a.old_heights, a.two_behind)
     finally:
         for net in nets:
             if net.node is not None and net.node.poll() is None:
