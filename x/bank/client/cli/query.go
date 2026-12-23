@@ -270,12 +270,7 @@ func GetCmdDenomsMetadata() *cobra.Command {
 				return err
 			}
 
-			// The response prints next_key in base64, so accept it in that form.
-			flagSet, err := client.FlagSetWithPageKeyDecoded(cmd.Flags())
-			if err != nil {
-				return err
-			}
-			pageReq, err := client.ReadPageRequest(flagSet)
+			pageReq, err := client.ReadPageRequest(cmd.Flags())
 			if err != nil {
 				return err
 			}
@@ -382,7 +377,7 @@ Getting all entries:
 			),
 		),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			reqPag, err := client.ReadPageRequest(client.MustFlagSetWithPageKeyDecoded(cmd.Flags()))
+			reqPag, err := client.ReadPageRequest(cmd.Flags())
 			if err != nil {
 				return err
 			}
