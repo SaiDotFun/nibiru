@@ -6,7 +6,6 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	gethcore "github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/eth/filters"
 	"github.com/ethereum/go-ethereum/rpc"
 
 	coretypes "github.com/NibiruChain/nibiru/v2/bft/rpc/core/types"
@@ -15,10 +14,10 @@ import (
 // Subscription defines a wrapper for the private subscription
 type Subscription struct {
 	Id        rpc.ID
-	Typ       filters.Type
+	Typ       FilterType
 	Event     string
 	Created   time.Time
-	logsCrit  filters.FilterCriteria
+	logsCrit  FilterCriteria
 	Logs      chan []*gethcore.Log
 	Hashes    chan []common.Hash
 	Headers   chan *gethcore.Header

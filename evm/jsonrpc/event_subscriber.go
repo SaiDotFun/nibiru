@@ -18,7 +18,6 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	gethcore "github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/eth/filters"
 	gethrpc "github.com/ethereum/go-ethereum/rpc"
 
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
@@ -70,7 +69,7 @@ func NewEventSubscriber(
 	tmWSClient *rpcclient.WSClient,
 ) *EventSubscriber {
 	index := make(FilterIndex)
-	for i := filters.UnknownSubscription; i < filters.LastIndexSubscription; i++ {
+	for i := UnknownSubscription; i < LastIndexSubscription; i++ {
 		index[i] = make(map[gethrpc.ID]*Subscription)
 	}
 
@@ -124,11 +123,11 @@ func (es *EventSubscriber) subscribe(sub *Subscription) (*Subscription, pubsub.U
 	}
 
 	switch sub.Typ {
-	case filters.LogsSubscription:
+	case LogsSubscription:
 		err = es.TmWSClient.Subscribe(ctx, sub.Event)
-	case filters.BlocksSubscription:
+	case BlocksSubscription:
 		err = es.TmWSClient.Subscribe(ctx, sub.Event)
-	case filters.PendingTransactionsSubscription:
+	case PendingTransactionsSubscription:
 		err = es.TmWSClient.Subscribe(ctx, sub.Event)
 	default:
 		err = fmt.Errorf("invalid filter subscription type %d", sub.Typ)
@@ -155,7 +154,7 @@ func (es *EventSubscriber) subscribe(sub *Subscription) (*Subscription, pubsub.U
 // SubscribeLogs creates a subscription that will write all logs matching the
 // given criteria to the given logs channel. Default value for the from and to
 // block is "latest". If the fromBlock > toBlock an error is returned.
-func (es *EventSubscriber) SubscribeLogs(crit filters.FilterCriteria) (*Subscription, pubsub.UnsubscribeFunc, error) {
+func (es *EventSubscriber) SubscribeLogs(crit FilterCriteria) (*Subscription, pubsub.UnsubscribeFunc, error) {
 	var from, to gethrpc.BlockNumber
 	if crit.FromBlock == nil {
 		from = gethrpc.LatestBlockNumber
@@ -179,7 +178,7 @@ func (es *EventSubscriber) SubscribeLogs(crit filters.FilterCriteria) (*Subscrip
 		// given criteria to the given logs channel.
 		sub := &Subscription{
 			Id:        gethrpc.NewID(),
-			Typ:       filters.LogsSubscription,
+			Typ:       LogsSubscription,
 			Event:     evmEventsQuery,
 			logsCrit:  crit,
 			Created:   time.Now().UTC(),
@@ -207,7 +206,7 @@ func (es EventSubscriber) SubscribeNewBlocks() (*Subscription, pubsub.Unsubscrib
 func (es EventSubscriber) subscribeBlocks(query string) (*Subscription, pubsub.UnsubscribeFunc, error) {
 	sub := &Subscription{
 		Id:        gethrpc.NewID(),
-		Typ:       filters.BlocksSubscription,
+		Typ:       BlocksSubscription,
 		Event:     query,
 		Created:   time.Now().UTC(),
 		Headers:   make(chan *gethcore.Header),
@@ -221,7 +220,7 @@ func (es EventSubscriber) subscribeBlocks(query string) (*Subscription, pubsub.U
 func (es EventSubscriber) SubscribePendingTxs() (*Subscription, pubsub.UnsubscribeFunc, error) {
 	sub := &Subscription{
 		Id:        gethrpc.NewID(),
-		Typ:       filters.PendingTransactionsSubscription,
+		Typ:       PendingTransactionsSubscription,
 		Event:     txEventsQuery,
 		Created:   time.Now().UTC(),
 		Hashes:    make(chan []common.Hash),
@@ -231,7 +230,7 @@ func (es EventSubscriber) SubscribePendingTxs() (*Subscription, pubsub.Unsubscri
 	return es.subscribe(sub)
 }
 
-type FilterIndex map[filters.Type]map[gethrpc.ID]*Subscription
+type FilterIndex map[FilterType]map[gethrpc.ID]*Subscription
 
 // EventLoop (un)installs filters and processes mux events.
 func (es *EventSubscriber) EventLoop() {
@@ -324,7 +323,7 @@ func (es *EventSubscriber) consumeEvents() {
 func MakeSubscription(id, event string) *Subscription {
 	return &Subscription{
 		Id:        gethrpc.ID(id),
-		Typ:       filters.LogsSubscription,
+		Typ:       LogsSubscription,
 		Event:     event,
 		Created:   time.Now(),
 		Logs:      make(chan []*gethcore.Log),

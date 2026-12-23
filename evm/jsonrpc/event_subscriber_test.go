@@ -13,7 +13,6 @@ import (
 	tmjson "github.com/NibiruChain/nibiru/v2/bft/libs/json"
 
 	gethcore "github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/eth/filters"
 	"github.com/ethereum/go-ethereum/rpc"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
@@ -31,7 +30,7 @@ import (
 
 func TestEventSubscriber(t *testing.T) {
 	index := make(jsonrpc.FilterIndex)
-	for i := filters.UnknownSubscription; i < filters.LastIndexSubscription; i++ {
+	for i := jsonrpc.UnknownSubscription; i < jsonrpc.LastIndexSubscription; i++ {
 		index[i] = make(map[rpc.ID]*jsonrpc.Subscription)
 	}
 	es := &jsonrpc.EventSubscriber{
@@ -93,10 +92,10 @@ func TestEventSubscriberUninstallKeepsSharedTopic(t *testing.T) {
 		t.Fatalf("timed out waiting for subscription uninstall")
 	}
 
-	if _, ok := es.Index[filters.LogsSubscription][sub1.Id]; ok {
+	if _, ok := es.Index[jsonrpc.LogsSubscription][sub1.Id]; ok {
 		t.Fatalf("expected subscription %s to be removed from index", sub1.Id)
 	}
-	if _, ok := es.Index[filters.LogsSubscription][sub2.Id]; !ok {
+	if _, ok := es.Index[jsonrpc.LogsSubscription][sub2.Id]; !ok {
 		t.Fatalf("expected subscription %s to remain in index", sub2.Id)
 	}
 	if got := es.TopicChans[event]; got != ch {
@@ -220,7 +219,7 @@ func (s *Suite) TestParseBloomFromEvents() {
 
 func newTestEventSubscriber() *jsonrpc.EventSubscriber {
 	index := make(jsonrpc.FilterIndex)
-	for i := filters.UnknownSubscription; i < filters.LastIndexSubscription; i++ {
+	for i := jsonrpc.UnknownSubscription; i < jsonrpc.LastIndexSubscription; i++ {
 		index[i] = make(map[rpc.ID]*jsonrpc.Subscription)
 	}
 

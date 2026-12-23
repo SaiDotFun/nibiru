@@ -8,7 +8,6 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	gethcore "github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/eth/filters"
 	gethrpc "github.com/ethereum/go-ethereum/rpc"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -28,14 +27,14 @@ import (
 )
 
 func TestGetLogsCancellation(t *testing.T) {
-	ranged := filters.FilterCriteria{FromBlock: big.NewInt(1), ToBlock: big.NewInt(2)}
+	ranged := FilterCriteria{FromBlock: big.NewInt(1), ToBlock: big.NewInt(2)}
 	hash := common.Hash{1}
-	single := filters.FilterCriteria{BlockHash: &hash}
+	single := FilterCriteria{BlockHash: &hash}
 	rangeReads := []string{"params", "block:3", "results:3", "results:1", "results:2"}
 	hashReads := []string{"hash", "results:1"}
 	for _, tc := range []struct {
 		name     string
-		criteria filters.FilterCriteria
+		criteria FilterCriteria
 		reads    []string
 	}{
 		{"range", ranged, rangeReads},
@@ -81,9 +80,9 @@ func TestGetFilterLogsCancellationRetry(t *testing.T) {
 	node := &filterReadNode{t: t, ctx: ctx, cancel: cancel, cancelOn: "results:2"}
 	api := node.filtersAPI()
 	id := gethrpc.ID("0x1")
-	criteria := filters.FilterCriteria{FromBlock: big.NewInt(1), ToBlock: big.NewInt(2)}
+	criteria := FilterCriteria{FromBlock: big.NewInt(1), ToBlock: big.NewInt(2)}
 	pending := []*gethcore.Log{{BlockNumber: 3}}
-	installed := &filter{typ: filters.LogsSubscription, crit: criteria, logs: pending}
+	installed := &filter{typ: LogsSubscription, crit: criteria, logs: pending}
 	api.filters[id] = installed
 
 	logs, err := api.GetFilterLogs(ctx, id)

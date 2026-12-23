@@ -24,7 +24,6 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	gethcore "github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/eth/filters"
 	gethrpc "github.com/ethereum/go-ethereum/rpc"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
@@ -634,7 +633,7 @@ func try(fn func(), l log.Logger, desc string) {
 }
 
 func (api *pubSubAPI) subscribeLogs(wsConn *wsConn, subID gethrpc.ID, extra any) (pubsub.UnsubscribeFunc, error) {
-	crit := filters.FilterCriteria{}
+	crit := FilterCriteria{}
 
 	if extra != nil {
 		params, ok := extra.(map[string]any)
