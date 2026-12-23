@@ -12,6 +12,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/app/appconst"
 	"github.com/NibiruChain/nibiru/v2/evm/evmtest"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
+	"github.com/NibiruChain/nibiru/v2/x/nutil/testutil"
 	"github.com/NibiruChain/nibiru/v2/x/sudo"
 )
 
@@ -256,4 +257,39 @@ func (s *Suite) TestZeroGasActorSkipsFeeDeduction() {
 
 	balAfter := deps.App.BankKeeper.GetBalance(deps.Ctx(), zeroGasSender.NibiruAddr, appconst.DENOM_UNIBI)
 	s.Require().Equal(balBefore, balAfter, "expect zero fees deducted for zero gas actor")
+}
+
+// TestDeductFeeDecorator_RejectsFeeGranter checks that a tx naming a fee
+// granter fails before any fee moves, since Nibiru no longer runs feegrant.
+func (s *Suite) TestDeductFeeDecorator_RejectsFeeGranter() {
+	deps := evmtest.NewTestDeps()
+	sender := deps.Sender
+	s.Require().NoError(testapp.FundAccount(deps.App.BankKeeper, deps.Ctx(), sender.NibiruAddr, unibi(1_000)))
+
+	txCfg := deps.App.GetTxConfig()
+	txBuilder := txCfg.NewTxBuilder()
+	s.Require().NoError(txBuilder.SetMsgs(&wasm.MsgExecuteContract{
+		Sender:   sender.NibiruAddr.String(),
+		Contract: sender.NibiruAddr.String(),
+		Msg:      wasm.RawContractMessage([]byte("{}")),
+	}))
+	txBuilder.SetFeeAmount(unibi(100))
+	txBuilder.SetGasLimit(100)
+
+	acc := deps.App.AccountKeeper.GetAccount(deps.Ctx(), sender.NibiruAddr)
+	antehandler := sdk.ChainAnteDecorators(
+		ante.NewDeductFeeDecorator(deps.App.AccountKeeper, deps.App.BankKeeper, nil))
+	for _, granter := range []sdk.AccAddress{testutil.NewAccAddress(), sender.NibiruAddr} {
+		txBuilder.SetFeeGranter(granter)
+		blockTx, err := s.CreateTestTx(
+			txBuilder, []cryptotypes.PrivKey{sender.PrivKey},
+			[]uint64{acc.GetAccountNumber()}, []uint64{acc.GetSequence()},
+			deps.Ctx().ChainID(), txCfg,
+		)
+		s.Require().NoError(err)
+		_, err = antehandler(deps.Ctx(), blockTx, false)
+		s.Require().ErrorContains(err, "fee grants are not enabled")
+	}
+	s.Require().Equal(unibi(1_000),
+		deps.App.BankKeeper.GetAllBalances(deps.Ctx(), sender.NibiruAddr))
 }
