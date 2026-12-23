@@ -9,18 +9,19 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use bech32::{Bech32, Hrp};
 use nibiru_bft_proto::types::{BlockIdFlag, EvidenceParams, Header};
 use nibiru_node_abci::abci::{Misbehavior, MisbehaviorType, VoteInfo};
-use nibiru_node_fees::{
-    module_address, Accounts, Bank, Coin, NativeBank, TxGas, FEE_COLLECTOR,
-};
+use nibiru_node_fees::{Bank, Coin, NativeBank, TxGas, FEE_COLLECTOR};
 use nibiru_node_store::{apply, store_key, Overlay};
-use nibiru_node_types::{BlockCtx, Event, KvRead, KvWrite};
-use nibiru_node_wasm_host::{self as wasm, encode_address, keys, Ctx, State};
+use nibiru_node_types::{BlockCtx, Event, GasMeter, KvRead, KvWrite};
+use nibiru_node_wasm_host::{
+    self as wasm, encode_address, keys, Ctx, State, WasmHost,
+};
 use nibiru_std::proto::cosmos::upgrade::v1beta1::Plan;
 use prost::Message;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::block::{consensus_params, track_header};
+use crate::mint::{begin_epochs, begin_mint, module_account, EPOCHS, MINT};
 use crate::modules::{all_balances, coins_json, sudo_key, Modules};
 use crate::tx::go_json;
 use crate::{Error, Result};
@@ -47,8 +48,8 @@ const BEGIN_BLOCK: [Step; 7] = [
     // Its contract also handles x/evidence.
     Step::Contract("x/slashing", Some(begin_slashing)),
     // Its transitions call the x/mint contract.
-    Step::Contract("x/epochs", None),
-    Step::Contract("x/mint", None),
+    Step::Contract(EPOCHS, Some(begin_epochs)),
+    Step::Contract(MINT, Some(begin_mint)),
     Step::HooksContract,
 ];
 
@@ -67,16 +68,16 @@ pub(crate) struct Block<'a> {
     pub misbehavior: &'a [Misbehavior],
 }
 
-/// Calls a contract as the node itself and returns its events. An error
-/// leaves the state as it was.
-fn sudo(
-    modules: &Modules,
+/// Calls a contract as the node itself and returns its answer and events. An
+/// error leaves the state as it was.
+pub(crate) fn sudo(
+    host: &WasmHost,
     state: &mut dyn KvWrite,
     ctx: &BlockCtx,
     contract: &[u8],
-    gas: &mut TxGas,
+    gas: &mut dyn GasMeter,
     msg: &Value,
-) -> wasm::Result<Vec<Event>> {
+) -> wasm::Result<(Option<Vec<u8>>, Vec<Event>)> {
     let mut events = vec![];
     let mut branch = Overlay::new(&*state);
     let run = &mut State {
@@ -85,11 +86,9 @@ fn sudo(
         events: &mut events,
     };
     let msg = msg.to_string();
-    modules
-        .wasm
-        .sudo(&Ctx::new(ctx), run, contract, msg.as_bytes())?;
+    let data = host.sudo(&Ctx::new(ctx), run, contract, msg.as_bytes())?;
     apply(branch.into_batch(), state)?;
-    Ok(events)
+    Ok((data, events))
 }
 
 /// Whether the contract itself returned this error. Any other failure of a
@@ -191,9 +190,9 @@ fn select_upgrade_height(
 
     let gas = &mut TxGas::finite(SELECTION_GAS);
     let msg = json!({ "select_execution_height": {} });
-    let result = sudo(modules, state, ctx, contract, gas, &msg);
+    let result = sudo(&modules.wasm, state, ctx, contract, gas, &msg);
     let (category, error) = match result {
-        Ok(events) => return Ok(events),
+        Ok((_, events)) => return Ok(events),
         Err(e @ wasm::Error::OutOfGas) => ("out_of_gas", e),
         Err(e) if is_refusal(&e) => ("contract_error", e),
         Err(e) => return Err(e.into()),
@@ -271,21 +270,15 @@ fn begin_distribution(
     let (fees, mut events) = move_fees(state)?;
     let msg = distribution_message(&fees, block.votes)?;
     let gas = &mut TxGas::unbounded(u64::MAX);
-    let own = sudo(modules, state, block.ctx, contract, gas, &msg)?;
+    let (_, own) = sudo(&modules.wasm, state, block.ctx, contract, gas, &msg)?;
     events.extend(distribution_events(own));
     Ok(events)
 }
 
 /// Moves everything that the fee collector holds to the distribution account.
 fn move_fees(state: &mut dyn KvWrite) -> Result<(Vec<Coin>, Vec<Event>)> {
-    let [from, to] = [FEE_COLLECTOR, "distribution"].map(module_address);
-    for (name, address) in [(FEE_COLLECTOR, from), ("distribution", to)] {
-        // Go creates a missing module account with its permissions, and the
-        // transfer below would create an ordinary one.
-        if !Accounts::has(&*state, &address)? {
-            return Err(Error::Node(format!("no module account {name}")));
-        }
-    }
+    let from = module_account(&*state, FEE_COLLECTOR)?;
+    let to = module_account(&*state, "distribution")?;
     let fees = all_balances(&*state, &from)?;
     let events = NativeBank.send(state, &from, &to, &fees)?;
     Ok((fees, events))
@@ -308,7 +301,7 @@ fn distribution_message(fees: &[Coin], votes: &[VoteInfo]) -> Result<Value> {
 
 /// Gives the contract's events the names and attributes of the module it
 /// replaces, after the bank's events.
-fn distribution_events(events: Vec<Event>) -> Vec<Event> {
+pub(crate) fn distribution_events(events: Vec<Event>) -> Vec<Event> {
     let (mut other, mut own) = (vec![], vec![]);
     for event in events {
         let Some(name) = event.kind.strip_prefix("wasm-") else {
@@ -346,7 +339,8 @@ fn begin_slashing(
     let evidence = consensus_params(&*state)?.and_then(|p| p.evidence);
     let msg = slashing_message(block, evidence)?;
     let gas = &mut TxGas::unbounded(u64::MAX);
-    let events = sudo(modules, state, block.ctx, contract, gas, &msg)?;
+    let (_, events) =
+        sudo(&modules.wasm, state, block.ctx, contract, gas, &msg)?;
     Ok(slashing_events(&encode_address(contract), events))
 }
 
@@ -501,19 +495,19 @@ impl Steps {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use nibiru_bft_proto::abci::Validator;
-    use nibiru_node_fees::U256;
+    use nibiru_node_fees::{module_address, Accounts, U256};
     use nibiru_node_types::{AnyMsg, MemStore};
     use nibiru_node_wasm_host::proto::MsgExecuteContract;
     use prost_types::{Duration, Timestamp};
 
     use super::*;
-    use crate::go_block_test::{recorded_state, upgrade_code};
+    use crate::go_block_test::{code, recorded_state};
 
     const SECOND: i64 = 1_000_000_000;
 
-    fn modules(dir: &std::path::Path) -> Modules {
+    pub(crate) fn modules(dir: &std::path::Path) -> Modules {
         let config = wasm::Config {
             dir: dir.into(),
             memory_cache_mib: 10,
@@ -523,7 +517,7 @@ mod tests {
     }
 
     /// Runs the steps before a block's transactions.
-    fn begin(
+    pub(crate) fn begin(
         modules: &Modules,
         state: &mut MemStore,
         height: u64,
@@ -613,7 +607,7 @@ mod tests {
         fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
             let modules = modules(dir.path());
-            modules.wasm.restore_code(&upgrade_code()).unwrap();
+            modules.wasm.restore_code(&code("upgrade")).unwrap();
             let mut state = MemStore::default();
             for (key, value) in recorded_state() {
                 state.set(&key, &value).unwrap();
@@ -751,7 +745,7 @@ mod tests {
             ..Default::default()
         };
         let error = sudo(
-            &chain.modules,
+            &chain.modules.wasm,
             &mut chain.state,
             &ctx,
             &chain.contract,

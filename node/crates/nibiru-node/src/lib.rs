@@ -12,6 +12,7 @@ mod block;
 mod error;
 mod genesis;
 mod localnet;
+mod mint;
 mod modules;
 mod proposal;
 mod query;

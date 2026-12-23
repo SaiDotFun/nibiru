@@ -1,7 +1,7 @@
 //! Routes messages and queries to the modules, and gives contracts their view
 //! of the rest of the chain.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
 
 use nibiru_node_fees::{
     self as fees, check_recipient, check_send_enabled, Bank, BankModule, Coin,
@@ -20,6 +20,7 @@ use nibiru_std::proto::nibiru::sudo::Sudoers;
 use prost::Message;
 use serde_json::{json, value::RawValue, Value};
 
+use crate::mint::{apply_mint_message, MINT};
 use crate::Result;
 
 /// The chain on which only root and `wasm_deployer` members may store code.
@@ -27,7 +28,7 @@ const GUARDED_CHAIN: &str = "cataclysm-1";
 const WASM_PREFIX: &str = "/cosmwasm.wasm.v1.";
 
 pub(crate) struct Modules {
-    pub wasm: WasmHost,
+    pub wasm: Arc<WasmHost>,
     pub min_gas_prices: Vec<MinGasPrice>,
 }
 
@@ -36,8 +37,11 @@ impl Modules {
         config: wasm::Config,
         min_gas_prices: Vec<MinGasPrice>,
     ) -> Result<Self> {
+        let chain = Arc::new(NodeChain::default());
+        let wasm = Arc::new(WasmHost::new(config, chain.clone())?);
+        let _ = chain.host.set(Arc::downgrade(&wasm));
         Ok(Self {
-            wasm: WasmHost::new(config, Arc::new(NodeChain))?,
+            wasm,
             min_gas_prices,
         })
     }
@@ -102,7 +106,11 @@ fn run_native(
 }
 
 /// What contracts reach outside the `wasm` store.
-struct NodeChain;
+#[derive(Default)]
+struct NodeChain {
+    /// The host that calls this, for messages that call another contract.
+    host: OnceLock<Weak<WasmHost>>,
+}
 
 impl Chain for NodeChain {
     fn bank(&self) -> &dyn Bank {
@@ -214,15 +222,21 @@ impl Chain for NodeChain {
 
     fn role_message(
         &self,
-        _: &Ctx,
-        _: &mut dyn KvWrite,
-        _: &mut dyn GasMeter,
-        _: &mut Vec<Event>,
+        ctx: &Ctx,
+        store: &mut dyn KvWrite,
+        gas: &mut dyn GasMeter,
+        events: &mut Vec<Event>,
         role: &str,
-        _: &RawValue,
+        msg: &RawValue,
     ) -> wasm::Result<()> {
-        Err(sdk::UNKNOWN_REQUEST
-            .wrap(format!("no native operations for role {role}")))
+        if role != MINT {
+            return Err(sdk::UNKNOWN_REQUEST
+                .wrap(format!("no native operations for role {role}")));
+        }
+        let host = self.host.get().and_then(Weak::upgrade);
+        let host = host
+            .ok_or_else(|| wasm::Error::Store("no Wasm host is set".into()))?;
+        apply_mint_message(&host, ctx.block, store, gas, events, msg)
     }
 }
 
