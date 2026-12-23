@@ -2,7 +2,7 @@
 
 use nibiru_std::cw::{
     from_json, Binary, DepsMut, Env, Event, Int128, Int64, Reply, Response,
-    SubMsg, Uint128,
+    StdError, SubMsg, Uint128,
 };
 use nibiru_std::cw_utils::parse_execute_response_data;
 use nibiru_std::xcontract::HostQuery;
@@ -41,6 +41,30 @@ fn pause(
     info.missed_blocks_counter = Int64::new(validator.missed);
     INFO.save(deps.storage, &validator.address, &info)?;
     Ok(())
+}
+
+/// Pauses every running validator at this height. The next vote of each one
+/// continues from its stored offset, as after an absence.
+pub fn settle(
+    mut deps: DepsMut<HostQuery>,
+    env: Env,
+) -> Result<Response, ContractError> {
+    let height = env.block.height as i64;
+    let mut running = Running::load(deps.storage)?;
+    while !running.list.is_empty() {
+        let validator = running.remove(running.list.len() - 1);
+        if height < validator.base {
+            return Err(StdError::generic_err(format!(
+                "settle at height {height} is before {}'s window base {}",
+                bech32_address(&validator.address),
+                validator.base
+            ))
+            .into());
+        }
+        pause(deps.branch(), &validator, height)?;
+    }
+    running.save(deps.storage);
+    Ok(Response::new())
 }
 
 pub fn begin_block(
