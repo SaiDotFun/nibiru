@@ -3,19 +3,14 @@ package keepers
 import (
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/docs/statik"
 	authkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/keeper"
-	capabilitykeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability/keeper"
 	distrkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/keeper"
 	feegrantkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/feegrant/keeper"
 	govkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/keeper"
 	stakingkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/keeper"
 
-	ibcwasmkeeper "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/light-clients/08-wasm/keeper"
-
 	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
 
 	// ---------------------------------------------------------------
-	// IBC imports
-	ibckeeper "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/keeper"
 
 	// ---------------------------------------------------------------
 	// Nibiru Custom Modules
@@ -45,16 +40,6 @@ type PublicKeepers struct {
 	FeeGrantKeeper feegrantkeeper.Keeper
 	UpgradeKeeper  *upgradekeeper.Keeper
 
-	// make scoped keepers public for test purposes
-	ScopedIBCKeeper           capabilitykeeper.ScopedKeeper
-	ScopedICAControllerKeeper capabilitykeeper.ScopedKeeper
-	ScopedICAHostKeeper       capabilitykeeper.ScopedKeeper
-	ScopedTransferKeeper      capabilitykeeper.ScopedKeeper
-
-	/* IbcKeeper defines each ICS keeper for IBC. IbcKeeper must be a pointer in
-	   the app, so we can SetRouter on it correctly. */
-	IbcKeeper *ibckeeper.Keeper
-
 	// ---------------
 	// Nibiru keepers
 	// ---------------
@@ -75,7 +60,4 @@ type PublicKeepers struct {
 	// WASM keepers
 	WasmKeeper         wasmkeeper.Keeper
 	WasmMsgHandlerArgs wasmext.MsgHandlerArgs
-
-	ScopedWasmKeeper capabilitykeeper.ScopedKeeper
-	WasmClientKeeper ibcwasmkeeper.Keeper
 }

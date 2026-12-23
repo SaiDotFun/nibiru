@@ -9,7 +9,6 @@ import (
 
 	cmtproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
-	ibcwasmtypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/light-clients/08-wasm/types"
 	"github.com/NibiruChain/nibiru/v2/lib/wasmvm"
 	wasmtypes "github.com/NibiruChain/nibiru/v2/x/wasm/types"
 )
@@ -81,11 +80,7 @@ func (app *NibiruApp) prepareWasmCache(ctx context.Context, dataDir string, heig
 	}
 	sdkCtx := sdk.NewContext(state, cmtproto.Header{Height: height}, true, app.Logger())
 	logger := app.WasmKeeper.Logger(sdkCtx)
-	pinned, err := ibcwasmtypes.GetAllChecksums(sdkCtx, app.appCodec)
-	if err != nil {
-		logger.Error("could not read pinned IBC Wasm codes", "error", err)
-	}
-	var codes []wasmvm.Checksum
+	var pinned, codes []wasmvm.Checksum
 	app.WasmKeeper.IterateCodeInfos(sdkCtx, func(id uint64, info wasmtypes.CodeInfo) bool {
 		if ctx.Err() != nil {
 			return true

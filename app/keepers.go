@@ -18,7 +18,6 @@ import (
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	authzkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz/keeper"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
-	capabilitykeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability/keeper"
 	crisiskeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis/keeper"
 	crisistypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis/types"
 	distrkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/keeper"
@@ -34,10 +33,6 @@ import (
 	stakingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
 	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
 	"github.com/NibiruChain/nibiru/v2/x/upgrade"
-
-	icacontrollerkeeper "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/apps/27-interchain-accounts/controller/keeper"
-	icahostkeeper "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/apps/27-interchain-accounts/host/keeper"
-	ibctransferkeeper "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/apps/transfer/keeper"
 
 	"github.com/NibiruChain/nibiru/v2/x/wasm"
 	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
@@ -68,24 +63,14 @@ const wasmVmContractMemoryLimit = 32
 type AppKeepers struct {
 	keepers.PublicKeepers
 
-	capabilityKeeper *capabilitykeeper.Keeper
-	slashingKeeper   slashingkeeper.Keeper
-	crisisKeeper     *crisiskeeper.Keeper
-	paramsKeeper     paramskeeper.Keeper
-	authzKeeper      authzkeeper.Keeper
+	slashingKeeper slashingkeeper.Keeper
+	crisisKeeper   *crisiskeeper.Keeper
+	paramsKeeper   paramskeeper.Keeper
+	authzKeeper    authzkeeper.Keeper
 
-	// --------------------------------------------------------------------
-	// IBC keepers
-	// --------------------------------------------------------------------
-	/* evidenceKeeper is responsible for managing persistence, state transitions
-	   and query handling for the evidence module. It is required to set up
-	   the IBC light client misbehavior evidence route. */
+	/* evidenceKeeper manages persistence, state transitions and queries for
+	   the evidence module. */
 	evidenceKeeper evidencekeeper.Keeper
-
-	/* ibcTransferKeeper is for cross-chain fungible token transfers. */
-	ibcTransferKeeper   ibctransferkeeper.Keeper
-	icaControllerKeeper icacontrollerkeeper.Keeper
-	icaHostKeeper       icahostkeeper.Keeper
 }
 
 // initAuthBankKeepers builds x/auth and x/bank. Auth stores accounts as
@@ -121,24 +106,6 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 ) (wasmConfig wasmtypes.WasmConfig) {
 	govModuleAddr := authtypes.NewModuleAddress(govtypes.ModuleName).String()
 	initSubspace(app.paramsKeeper)
-
-	app.scopeIBCCapabilities()
-	app.ScopedWasmKeeper = app.capabilityKeeper.ScopeToModule(wasmtypes.ModuleName)
-
-	/* Applications that wish to enforce statically created ScopedKeepers should
-	call `Seal` after creating their scoped modules in `NewApp` with
-	`capabilityKeeper.ScopeToModule`.
-
-	Calling 'app.capabilityKeeper.Seal()' initializes and seals the capability
-	keeper such that all persistent capabilities are loaded in-memory and prevent
-	any further modules from creating scoped sub-keepers.
-
-	NOTE: This must be done during creation of baseapp rather than in InitChain so
-	that in-memory capabilities get regenerated on app restart.
-	Note that since this reads from the store, we can only perform the seal
-	when `loadLatest` is set to true.
-	*/
-	app.capabilityKeeper.Seal()
 
 	// get skipUpgradeHeights from the app options
 	skipUpgradeHeights := map[int64]bool{}
@@ -191,8 +158,6 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 	evmKeeper.ConfigureEthCallQueries(gasCap, callTimeout, cast.ToInt(appOpts.Get("json-rpc.eth-call-max-concurrent")))
 	app.EvmKeeper = &evmKeeper
 
-	app.initIBCKeepers()
-
 	wasmDir := filepath.Join(homePath, "data")
 	wasmConfig, err := wasm.ReadWasmConfig(appOpts)
 	if err != nil {
@@ -232,14 +197,10 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 	app.wasmVM = wasmVM
 
 	wmha := wasmext.MsgHandlerArgs{
-		CustomQuery:      app.InflationKeeper.HostQuery,
-		Router:           app.MsgServiceRouter(),
-		Ics4Wrapper:      app.IbcKeeper.ChannelKeeper,
-		ChannelKeeper:    app.IbcKeeper.ChannelKeeper,
-		CapabilityKeeper: app.ScopedWasmKeeper,
-		BankKeeper:       app.BankKeeper,
-		Unpacker:         app.appCodec,
-		PortSource:       app.ibcTransferKeeper,
+		CustomQuery: app.InflationKeeper.HostQuery,
+		Router:      app.MsgServiceRouter(),
+		BankKeeper:  app.BankKeeper,
+		Unpacker:    app.appCodec,
 	}
 	app.WasmMsgHandlerArgs = wmha
 	app.WasmKeeper = wasmkeeper.NewKeeper(
@@ -249,11 +210,6 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 		app.BankKeeper,
 		app.StakingKeeper,
 		distrkeeper.NewQuerier(app.DistrKeeper),
-		wmha.Ics4Wrapper,
-		wmha.ChannelKeeper,
-		&app.IbcKeeper.PortKeeper,
-		wmha.CapabilityKeeper,
-		wmha.PortSource,
 		wmha.Router,
 		app.GRPCQueryRouter(),
 		wasmDir,
@@ -279,8 +235,6 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 	app.EvmKeeper.SetPrecompileABILimit(app.UpgradeKeeper.MessageValidationActive)
 	app.EvmKeeper.SetLogLimit(app.UpgradeKeeper.MessageValidationActive)
 
-	app.initIBCWasmClientKeeper(wasmVM)
-
 	// DevGas uses WasmKeeper
 	app.DevGasKeeper = devgaskeeper.NewKeeper(
 		app.keys[devgastypes.StoreKey],
@@ -301,14 +255,11 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 		govModuleAddr,
 	)
 
-	app.initIBCRouter()
-
 	govRouter := govv1beta1types.NewRouter()
 	govRouter.
 		AddRoute(govtypes.RouterKey, govv1beta1types.ProposalHandler).
 		AddRoute(paramproposal.RouterKey, params.NewParamChangeProposalHandler(app.paramsKeeper)).
 		AddRoute(upgradetypes.RouterKey, upgrade.NewSoftwareUpgradeProposalHandler(app.UpgradeKeeper))
-	app.registerIBCLegacyProposalRoute(govRouter)
 
 	app.GovKeeper.SetLegacyRouter(govRouter)
 
@@ -342,7 +293,6 @@ func initSubspace(
 	paramsKeeper.Subspace(govtypes.ModuleName)
 	paramsKeeper.Subspace(crisistypes.ModuleName)
 
-	initIBCSubspaces(paramsKeeper)
 	// wasm params keepers
 	paramsKeeper.Subspace(wasmtypes.ModuleName)
 

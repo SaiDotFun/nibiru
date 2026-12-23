@@ -12,9 +12,6 @@ import (
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	authzkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz/keeper"
 	authzmodule "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz/module"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability"
-	capabilitykeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability/keeper"
-	capabilitytypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis"
 	crisiskeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis/keeper"
 	crisistypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis/types"
@@ -46,8 +43,6 @@ func (app *NibiruApp) initSDKKeepers(appOpts servertypes.AppOptions) {
 
 	app.paramsKeeper = paramskeeper.NewKeeper(cdc, app.legacyAmino,
 		app.keys[paramstypes.StoreKey], app.tkeys[paramsTransientKey])
-	app.capabilityKeeper = capabilitykeeper.NewKeeper(cdc,
-		app.keys[capabilitytypes.StoreKey], app.memKeys[capabilityMemKey])
 	app.StakingKeeper = stakingkeeper.NewKeeper(cdc,
 		app.keys[stakingtypes.StoreKey], app.AccountKeeper, app.BankKeeper,
 		govModuleAddr)
@@ -73,7 +68,6 @@ func (app *NibiruApp) initSDKKeepers(appOpts servertypes.AppOptions) {
 func (app *NibiruApp) sdkModules(appOpts servertypes.AppOptions) []module.AppModule {
 	cdc := app.appCodec
 	return []module.AppModule{
-		capability.NewAppModule(cdc, *app.capabilityKeeper, true),
 		staking.NewAppModule(cdc, app.StakingKeeper, app.AccountKeeper, app.BankKeeper, nil),
 		distr.NewAppModule(cdc, app.DistrKeeper, app.AccountKeeper, app.BankKeeper, app.StakingKeeper, nil),
 		slashing.NewAppModule(cdc, app.slashingKeeper, app.AccountKeeper, app.BankKeeper, app.StakingKeeper, nil),

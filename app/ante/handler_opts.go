@@ -8,7 +8,6 @@ import (
 	sdkante "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/ante"
 	authkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/keeper"
 
-	ibckeeper "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/keeper"
 
 	wasmtypes "github.com/NibiruChain/nibiru/v2/x/wasm/types"
 
@@ -18,7 +17,6 @@ import (
 
 type AnteHandlerOptions struct {
 	sdkante.HandlerOptions
-	IBCKeeper     *ibckeeper.Keeper
 	EvmKeeper     *evmstate.Keeper
 	EvmMempool    *evm.Mempool
 	AccountKeeper authkeeper.AccountKeeper
@@ -38,9 +36,6 @@ func (opts *AnteHandlerOptions) ValidateAndClean() error {
 	opts.SigGasConsumer = NibiruSigVerificationGasConsumer
 	if opts.WasmConfig == nil {
 		return AnteHandlerError("wasm config")
-	}
-	if opts.IBCKeeper == nil {
-		return AnteHandlerError("ibc keeper")
 	}
 	if opts.EvmMempool == nil {
 		return AnteHandlerError("evm mempool")

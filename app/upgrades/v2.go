@@ -2,7 +2,6 @@ package upgrades
 
 import (
 	"fmt"
-	"slices"
 	"time"
 
 	store "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
@@ -10,7 +9,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module"
 	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
 
-	ibcwasmtypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/light-clients/08-wasm/types"
 
 	"github.com/NibiruChain/nibiru/v2/app/appconst"
 	"github.com/NibiruChain/nibiru/v2/app/keepers"
@@ -28,9 +26,9 @@ var (
 
 	Upgrade2_1_0 = Upgrade{
 		UpgradeName: "v2.1.0",
-		Handler:     Handler_v2_1{},
+		Handler:     DefaultUpgradeHandler{},
 		StoreUpgrades: store.StoreUpgrades{
-			Added: []string{ibcwasmtypes.ModuleName},
+			Added: []string{"08-wasm"},
 		},
 	}
 
@@ -135,30 +133,6 @@ func (h Handler_v2_16) Handler(
 	}
 }
 
-var _ HandlerImpl = (*Handler_v2_1)(nil)
-
-type Handler_v2_1 struct{}
-
-func (h Handler_v2_1) Handler(
-	mm *module.Manager,
-	cfg module.Configurator,
-	nibiru *keepers.PublicKeepers,
-) upgradetypes.UpgradeHandler {
-	return func(ctx sdk.Context, plan upgradetypes.Plan, fromVM module.VersionMap) (module.VersionMap, error) {
-		clientKeeper := nibiru.IbcKeeper.ClientKeeper
-		// explicitly update the IBC 02-client params, adding the wasm client type if it is not there
-		params := clientKeeper.GetParams(ctx)
-
-		hasWasmClient := slices.Contains(params.AllowedClients, ibcwasmtypes.Wasm)
-
-		if !hasWasmClient {
-			params.AllowedClients = append(params.AllowedClients, ibcwasmtypes.Wasm)
-			clientKeeper.SetParams(ctx, params)
-		}
-
-		return mm.RunMigrations(ctx, cfg, fromVM)
-	}
-}
 
 var _ HandlerImpl = (*Handler_v2_5)(nil)
 
