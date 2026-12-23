@@ -20,6 +20,8 @@ use crate::{Config, Node, Role};
 pub(crate) struct Localnet {
     process: Child,
     pub(crate) rpc: String,
+    /// Where the first Go node serves its metrics.
+    pub(crate) metrics: String,
     _stdout: BufReader<ChildStdout>,
 }
 
@@ -37,14 +39,16 @@ impl Localnet {
         let mut stdout = BufReader::new(process.stdout.take().unwrap());
         let mut line = String::new();
         stdout.read_line(&mut line).unwrap();
-        let rpc = line
+        let (rpc, metrics) = line
             .trim()
             .strip_prefix("ready ")
-            .expect("localnet starts")
-            .into();
+            .and_then(|addrs| addrs.split_once(' '))
+            .expect("localnet starts");
+        let (rpc, metrics) = (rpc.into(), metrics.into());
         Self {
             process,
             rpc,
+            metrics,
             _stdout: stdout,
         }
     }

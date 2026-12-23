@@ -153,6 +153,15 @@ fn follows_adjacent_ranges() {
 /// Go's `TestBlockPoolWaitsForFallbackWithOnlyPrunedPeers`,
 /// `...HandsOffAtGenesisWithHeightZeroPeer` and `...BaseGreaterThanHeight`.
 #[test]
+fn a_node_that_gets_no_blocks_hands_over_but_is_not_synced() {
+    let mut s = new(1);
+    assert!(!s.synced(), "no peers");
+    s.status(secs(0), "a", 1, 1000);
+    assert!(s.caught_up(secs(100)));
+    assert!(!s.synced());
+}
+
+#[test]
 fn hands_over_without_useful_peers() {
     let mut s = new(10);
     assert!(!s.caught_up(secs(100)), "no peers");

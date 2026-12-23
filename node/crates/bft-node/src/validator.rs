@@ -2,6 +2,7 @@ use std::env::consts::{ARCH, OS};
 use std::fs::{File, TryLockError};
 use std::future::pending;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -27,6 +28,7 @@ use tokio::task::{spawn_blocking, JoinHandle};
 use tokio::time::timeout;
 
 use crate::config::duration;
+use crate::metrics::Metrics;
 use crate::node::or_stop;
 use crate::{Config, Result};
 
@@ -408,6 +410,7 @@ impl Validator {
         store: Arc<Store>,
         executor: Arc<Executor>,
         synced: oneshot::Receiver<Synced>,
+        metrics: Arc<Metrics>,
     ) -> Result<()> {
         let queues = self.queues.take().ok_or("no channels registered")?;
         let settings = &self.config.consensus;
@@ -432,7 +435,9 @@ impl Validator {
             let Ok(Synced { state, .. }) = synced.await else {
                 return Ok(());
             };
-            self.decide(state, store, executor, &reactor, begin).await
+            metrics.block_syncing().store(false, Ordering::Relaxed);
+            self.decide(state, store, executor, &reactor, begin, metrics)
+                .await
         };
         // Waits for all of them even if one fails, so that nothing signs any
         // more once this returns. The others end when their queues close.
@@ -454,6 +459,7 @@ impl Validator {
         executor: Arc<Executor>,
         reactor: &Reactor,
         begin: oneshot::Sender<Inbox>,
+        metrics: Arc<Metrics>,
     ) -> Result<()> {
         let height = state.last_block_height;
         tracing::info!(height, "block sync is done, consensus starts");
@@ -462,13 +468,18 @@ impl Validator {
         let listener = reactor.listener();
         // Replaying the log blocks.
         let go_lock = self.go_lock.clone();
+        let of_validator = metrics.clone();
         let opened = spawn_blocking(move || -> Result<_> {
             let _go_lock = go_lock;
             let mut signer = signer(&config, &state.chain_id)?;
+            // Without it the node runs on and does not vote.
+            let me = signer.public_key().map(|key| key.address());
+            if let Ok(me) = &me {
+                of_validator.set_validator(me);
+            }
             let depth = config.consensus.double_sign_check_height;
             if depth != 0 {
-                let me = signer.public_key()?.address();
-                check_recent_commits(&store, height, depth, &me)?;
+                check_recent_commits(&store, height, depth, &me?)?;
             }
             let parts = Parts {
                 log: config.home.join(&config.consensus.wal_file),
@@ -491,6 +502,7 @@ impl Validator {
             let _go_lock = go_lock;
             driver.run(&runtime)
         });
+        let counting = metrics.watch_rounds(round_state.clone());
         let announcing = async {
             if self.config.consensus.waits_for_txs() {
                 announce_txs(&self.txs, control, round_state).await;
@@ -499,7 +511,9 @@ impl Validator {
         };
         tokio::select! {
             ended = &mut thread => Ok(ended??),
-            () = announcing => unreachable!("it never ends"),
+            _ = async { tokio::join!(announcing, counting) } => {
+                unreachable!("announcing never ends")
+            }
         }
     }
 }

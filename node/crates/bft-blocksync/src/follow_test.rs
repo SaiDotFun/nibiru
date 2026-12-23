@@ -259,6 +259,7 @@ async fn catches_up_past_a_forger_and_then_follows() {
         node.store.clone(),
         node.executor,
         node.state,
+        Arc::default(),
     );
     let running = tokio::spawn(run);
 

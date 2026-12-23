@@ -26,6 +26,7 @@ pub struct Config {
     pub statesync: crate::statesync::Settings,
     pub mempool: Mempool,
     pub consensus: Consensus,
+    pub instrumentation: crate::metrics::Settings,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -271,6 +272,11 @@ mod tests {
             addr_book_file = "book.json"
             addr_book_strict = false
             max_num_outbound_peers = 7
+            [instrumentation]
+            prometheus = true
+            prometheus_listen_addr = "127.0.0.1:4"
+            max_open_connections = 5
+            namespace = "nibiru"
             "#,
         )
         .unwrap();
@@ -287,6 +293,20 @@ mod tests {
         assert_eq!(config.p2p.addr_book_file, Path::new("book.json"));
         assert!(!config.p2p.addr_book_strict);
         assert_eq!(config.p2p.max_num_outbound_peers, 7);
+        let metrics = config.instrumentation;
+        assert!(metrics.prometheus);
+        assert_eq!(metrics.prometheus_listen_addr, "127.0.0.1:4");
+        assert_eq!(metrics.max_open_connections, 5);
+        assert_eq!(metrics.namespace, "nibiru");
+    }
+
+    #[test]
+    fn serves_no_metrics_by_default_like_go() {
+        let metrics = Config::default().instrumentation;
+        assert!(!metrics.prometheus);
+        assert_eq!(metrics.prometheus_listen_addr, ":26660");
+        assert_eq!(metrics.max_open_connections, 3);
+        assert_eq!(metrics.namespace, "cometbft");
     }
 
     #[test]
