@@ -1,7 +1,7 @@
 //! Ethereum receipts and logs for the search service.
 //!
 //! [`EvmIndex`] is filled from the same [`BlockRecord`]s as the transaction
-//! index but lives in its own redb file with its own coverage, so it can be
+//! index but lives in its own directory with its own coverage, so it can be
 //! rebuilt alone. [`rpc::call`] answers `eth_getLogs`,
 //! `eth_getTransactionReceipt` and `eth_getBlockReceipts` from it.
 //!
