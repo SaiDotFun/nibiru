@@ -52,6 +52,14 @@ func evmBlock() {
 		AlwaysZeroGasContracts: []string{token.Hex()},
 	})
 	oracleAdapter(c)
+	for _, err := range []error{
+		c.App.EvmKeeper.FunTokens.SafeInsert(c.Ctx(), token, "erc20/"+token.Hex(), false),
+		c.App.EvmKeeper.FunTokens.SafeInsert(c.Ctx(), richAddr, "ucoin", true),
+	} {
+		if err != nil {
+			panic(err)
+		}
+	}
 	c.Commit() // Begins block 2.
 
 	header := c.Ctx().BlockHeader()
@@ -185,6 +193,10 @@ func evmBlock() {
 	ask("another validator", "ValidatorAccount", &evm.QueryValidatorAccountRequest{ConsAddress: sdk.ConsAddress(fresh[:]).String()})
 	ask("no validator", "ValidatorAccount", &evm.QueryValidatorAccountRequest{ConsAddress: "nope"})
 
+	for _, name := range []string{"ucoin", "erc20/" + token.Hex(), token.Hex(), token.Hex()[2:], "uco", "ucoins", "", "0x", fresh.Hex(), "0x00" + token.Hex()[2:]} {
+		ask(fmt.Sprintf("the mapping of %q", name), "FunTokenMapping", &evm.QueryFunTokenMappingRequest{Token: name})
+	}
+
 	hex := func(b []byte) string { return fmt.Sprintf("0x%x", b) }
 	for _, a := range []struct {
 		name, args string
@@ -198,6 +210,8 @@ func evmBlock() {
 		{"both kinds of price", fmt.Sprintf(`{"from":"%s","to":"%s","gasPrice":"0x1","maxFeePerGas":"0x2"}`, richAddr, fresh), 0},
 		{"more wei than there is", fmt.Sprintf(`{"from":"%s","to":"%s","value":"0xffffffffffffffffffffffff"}`, poorAddr, fresh), 0},
 		{"a revert", fmt.Sprintf(`{"from":"%s","to":"%s","data":"%s"}`, poorAddr, token, hex(call("transfer", fresh, new(big.Int).Lsh(one, 200)))), 0},
+		{"a token leaves for the bank", fmt.Sprintf(`{"from":"%s","to":"%s","data":"%s"}`, richAddr, funtoken,
+			hex(must(embeds.SmartContract_FunToken.ABI.Pack("sendToBank", token, big.NewInt(7), sdk.AccAddress(fresh[:]).String())))), 0},
 		{"a creation", fmt.Sprintf(`{"from":"%s","data":"%s"}`, richAddr, hex(erc20.Bytecode)), 0},
 		{"the block", fmt.Sprintf(`{"from":"%s","data":"%s"}`, richAddr, hex(environment(false))), 0},
 		{"a little gas", fmt.Sprintf(`{"from":"%s","to":"%s","gas":"0x7530","data":"%s"}`, richAddr, token, hex(call("transfer", fresh, one))), 0},

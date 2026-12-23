@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use nibiru_node_evm::{transact, BlockConfig, Message, MessageError, Receipt};
+use nibiru_node_evm::{simulate, BlockConfig, Message, MessageError, Receipt};
 use nibiru_node_fees::{sdk, Accounts, BASE_FEE_WEI};
 use nibiru_node_store::Overlay;
 use nibiru_node_types::KvRead;
@@ -218,19 +218,19 @@ pub(crate) fn call(
         .message(gas_cap(request.gas_cap), nonce, zero_gas)
         .map_err(|e| status("InvalidArgument", e))?;
     in_block(wasm, state, |block| {
-        let outcome =
-            transact(view, block, &msg, &mut None).map_err(|e| match e {
+        let (receipt, logs) =
+            simulate(view, block, &msg).map_err(|e| match e {
                 MessageError::Node(e) => Error::from(e),
                 e => status("Internal", e),
             })?;
         let height = block.ctx.height;
-        let logs = outcome.logs.iter().enumerate();
+        let logs = logs.iter().enumerate();
         Ok(MsgEthereumTxResponse {
             hash: hex::encode_prefixed(B256::ZERO),
             logs: logs.map(|(i, l)| log(l, i, height)).collect(),
-            ret: outcome.receipt.output.0,
-            vm_error: outcome.receipt.vm_error,
-            gas_used: outcome.receipt.gas_used,
+            ret: receipt.output.0,
+            vm_error: receipt.vm_error,
+            gas_used: receipt.gas_used,
         }
         .encode_to_vec())
     })
@@ -279,8 +279,8 @@ pub(crate) fn estimate(
                 gas_limit: gas,
                 ..msg.clone()
             };
-            match transact(&store, block, &msg, &mut None) {
-                Ok(outcome) => Ok(Some(outcome.receipt)),
+            match simulate(&store, block, &msg) {
+                Ok((receipt, _)) => Ok(Some(receipt)),
                 Err(MessageError::IntrinsicGas { .. }) => Ok(None),
                 Err(MessageError::Node(e)) => Err(e.into()),
                 Err(e) => Err(sdk::internal(format!(
