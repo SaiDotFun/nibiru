@@ -10,7 +10,7 @@ START is a stopped localnet: the validators' homes in node*/nibid, the key node0
 in the first, and in trace what `replay/export` recorded there. Needs `cast`.
 Replaces HOME. Run it in its own network.
 
-START has three validators, and epochs of seconds with inflation on, so that
+START has at least three validators, and epochs of seconds with inflation on, so that
 several end in the run. The traffic changes the validators and their powers.
 
 With --control, NIBID is a build that does write that record. Then nibirud must
@@ -41,7 +41,8 @@ CODE = "0x6011600c60003960116000f3602a60005260aa60206000a160206000f3"
 SAY = "0x" + "09" * 20
 ED25519 = "/cosmos.crypto.ed25519.PubKey"
 TO = "nibi1zaavvzxez0elundtn32qnk9lkm8kmcsz44g7xl"
-NODES = {"go": 48000, "rust": 49000}
+# Below the ports that Linux gives to outgoing connections.
+NODES = {"go": 28000, "rust": 29000}
 GO, RUST = HOME / "go0", HOME / "rust"
 STARTS = sorted(START.glob("node*/nibid"))
 
