@@ -78,10 +78,11 @@ type (
 		Logs    []logRecord   `json:"logs"`
 		Events  []eventRecord `json:"events"`
 		Diff    records       `json:"diff"`
-		// Uncompared marks a text that depends on how Go was built. It is left out.
+		// Uncompared marks a result that is not compared.
 		Uncompared bool `json:"uncompared,omitempty"`
 		// Before holds what changed since the last transaction.
-		Before records `json:"before,omitempty"`
+		Before      records     `json:"before,omitempty"`
+		WasmQueries []wasmQuery `json:"wasm_queries,omitempty"`
 	}
 	vectorFile struct {
 		Block    block      `json:"block"`

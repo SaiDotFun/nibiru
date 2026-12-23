@@ -121,17 +121,54 @@ pub(crate) fn apply_role_effect(
     let msg: StakingMessage = serde_json::from_str(msg.get()).map_err(|e| {
         sdk::INVALID_REQUEST.wrap(format!("x-staking effects: {e}"))
     })?;
-    // The hooks go first, together: each carries its own staking values, and
-    // the rewards they pay may fund the delegation.
-    let hooks = msg.staking.iter().filter_map(|effect| match effect {
-        Effect::Hook(hook) => Some(&**hook),
-        _ => None,
-    });
-    run_hooks(host, ctx, store, gas, events, &hooks.collect::<Vec<_>>())?;
-    for effect in &msg.staking {
-        apply_effect(signer, store, gas, events, effect)?;
+    for step in batch_hooks(&msg.staking) {
+        match step {
+            Step::Hooks(hooks) => {
+                run_hooks(host, ctx, store, gas, events, &hooks)?
+            }
+            Step::Other(effect) => {
+                apply_effect(signer, store, gas, events, effect)?
+            }
+        }
     }
     Ok(())
+}
+
+/// Hooks that run together, or one other effect.
+enum Step<'a> {
+    Hooks(Vec<&'a RawValue>),
+    Other(&'a Effect),
+}
+
+/// Groups hooks like Go's `batchHooks`. A hook that pays rewards runs in its
+/// own place, because it emits events. The others emit none and carry their
+/// own staking values, so they join the hooks before them.
+fn batch_hooks(effects: &[Effect]) -> Vec<Step<'_>> {
+    let mut steps: Vec<Step> = vec![];
+    for effect in effects {
+        let Effect::Hook(hook) = effect else {
+            steps.push(Step::Other(effect));
+            continue;
+        };
+        let count = if pays_rewards(hook) { 1 } else { steps.len() };
+        let batch = steps.iter_mut().rev().take(count).find_map(|s| match s {
+            Step::Hooks(hooks) => Some(hooks),
+            Step::Other(_) => None,
+        });
+        match batch {
+            Some(hooks) => hooks.push(hook),
+            None => steps.push(Step::Hooks(vec![hook])),
+        }
+    }
+    steps
+}
+
+fn pays_rewards(hook: &RawValue) -> bool {
+    // A hook that does not parse keeps its place, and its receiver reports it.
+    serde_json::from_str::<Value>(hook.get()).map_or(true, |hook| {
+        !hook["before_delegation_shares_modified"].is_null()
+            || !hook["after_validator_removed"].is_null()
+    })
 }
 
 fn grant_key(role: &str) -> Vec<u8> {
@@ -360,6 +397,33 @@ mod tests {
     fn effect(json: Value) -> Effect {
         // From text, because a hook keeps its text.
         serde_json::from_str(&json.to_string()).unwrap()
+    }
+
+    #[test]
+    fn hooks_that_pay_rewards_keep_their_place() {
+        let batches = |names: &[&str]| {
+            let effects: Vec<_> = names
+                .iter()
+                .map(|name| match *name {
+                    "move" => json!({ "move_pool": { "to": BONDED,
+                        "amount": { "denom": DENOM_UNIBI, "amount": "1" } } }),
+                    hook => json!({ "hook": { hook: {} } }),
+                })
+                .map(effect)
+                .collect();
+            let steps = batch_hooks(&effects);
+            let sizes = steps.iter().map(|step| match step {
+                Step::Hooks(hooks) => hooks.len(),
+                Step::Other(_) => 0,
+            });
+            sizes.collect::<Vec<_>>()
+        };
+        let pays = "before_delegation_shares_modified";
+        let silent = "after_delegation_modified";
+        assert_eq!(batches(&[pays, silent, "move", silent]), [3, 0]);
+        assert_eq!(batches(&[pays, "move", pays, silent]), [1, 0, 2]);
+        assert_eq!(batches(&["move", silent, "move"]), [0, 1, 0]);
+        assert_eq!(batches(&["move", "after_validator_removed"]), [0, 1]);
     }
 
     fn state() -> MemStore {

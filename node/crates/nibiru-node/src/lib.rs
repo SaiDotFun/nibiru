@@ -16,17 +16,23 @@ mod effects;
 mod error;
 mod evm;
 mod evm_call;
+mod evm_messages;
 mod evm_proposal;
 mod evm_query;
 mod genesis;
 mod genesis_contracts;
+mod genesis_evm;
 mod genesis_wasm;
 mod gov;
 mod hooks;
 mod localnet;
 mod messages;
 mod messages_gov;
+mod messages_native;
 mod messages_params;
+mod messages_sudo;
+mod messages_tokenfactory;
+mod messages_upgrade;
 mod messages_validator;
 mod mint;
 mod modules;
@@ -53,6 +59,9 @@ mod node_test;
 
 #[cfg(test)]
 mod go_block_test;
+
+#[cfg(test)]
+mod messages_sudo_test;
 
 #[cfg(test)]
 mod messages_test;

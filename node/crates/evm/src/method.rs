@@ -3,10 +3,15 @@
 
 use crate::abi::{self, Type, Value};
 use crate::exec::Evm;
+use crate::journal::EVM_MODULE;
 use crate::layout;
 use crate::precompile::{PrecompileCall, PrecompileOutput};
+use crate::wasm::WasmState;
 use nibiru_node_fees::{self as fees, GasKv, TxGas};
-use nibiru_node_types::{Error, Event, GasMeter, Result};
+use nibiru_node_store::store_key;
+use nibiru_node_types::{
+    Error, Event, GasMeter, KvRead, KvWrite, RecordIter, Result,
+};
 use revm::context_interface::JournalTr;
 use revm::primitives::{hex, keccak256, Address, Log, LogData, B256};
 
@@ -81,15 +86,55 @@ pub(crate) struct Run<'r, 'e, P> {
     pub call: &'r PrecompileCall,
     pub gas: TxGas,
     pub with: &'r P,
+    /// The evm module's account record before the first contract call. In Go,
+    /// the bank steps after that call still read this one.
+    module_before: Option<Vec<u8>>,
 }
 
-/// Which errors name the method. Each Go precompile has its own rule.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Named {
-    Queries,
+/// The state, but with an earlier record at one key.
+struct Earlier<'a> {
+    store: &'a mut dyn KvWrite,
+    key: Vec<u8>,
+    record: Option<&'a Vec<u8>>,
+}
+
+impl KvRead for Earlier<'_> {
+    fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        match self.record {
+            Some(record) if self.key == key => Ok(Some(record.clone())),
+            _ => self.store.get(key),
+        }
+    }
+    fn range<'b>(
+        &'b self,
+        start: Option<&[u8]>,
+        end: Option<&[u8]>,
+        reverse: bool,
+    ) -> Result<RecordIter<'b>> {
+        self.store.range(start, end, reverse)
+    }
+}
+
+impl KvWrite for Earlier<'_> {
+    fn set(&mut self, key: &[u8], value: &[u8]) -> Result<()> {
+        self.store.set(key, value)
+    }
+    fn delete(&mut self, key: &[u8]) -> Result<()> {
+        self.store.delete(key)
+    }
+}
+
+fn module_key() -> Vec<u8> {
+    store_key("acc", &[&[1], &EVM_MODULE[..]].concat())
+}
+
+/// Whose errors name the method.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Naming {
     All,
-    /// None. The caller gets no data either when a query is sent wei.
-    None,
+    Queries,
+    /// Such a precompile also returns no data when a call sends value.
+    Never,
 }
 
 /// `go_name` is the Go type, which errors mention.
@@ -99,7 +144,7 @@ pub(crate) fn run<P>(
     with: &P,
     address: Address,
     go_name: &str,
-    named: Named,
+    naming: Naming,
     methods: &[Method<P>],
 ) -> Result<PrecompileOutput> {
     let failed = |output: Vec<u8>, e: String| {
@@ -121,11 +166,15 @@ pub(crate) fn run<P>(
         call,
         gas: TxGas::finite(call.gas_limit),
         with,
+        module_before: None,
     };
-    let result = match run.guard(method.name(), method.mutates) {
-        Err(Fail::Reason(e)) if named == Named::None => Err(Fail::Silent(e)),
-        guarded => guarded.and_then(|()| (method.run)(&mut run, args)),
-    };
+    let result = run
+        .guard(method.name(), method.mutates)
+        .map_err(|e| match e {
+            Fail::Reason(e) if naming == Naming::Never => Fail::Silent(e),
+            e => e,
+        })
+        .and_then(|()| (method.run)(&mut run, args));
     let gas_used = run.gas.used();
     match result {
         Ok(output) => {
@@ -139,14 +188,15 @@ pub(crate) fn run<P>(
             })
         }
         Err(Fail::Reason(e)) => {
-            let name = match named {
-                Named::Queries => !method.mutates,
-                Named::All => true,
-                Named::None => false,
+            let named = match naming {
+                Naming::All => true,
+                Naming::Queries => !method.mutates,
+                Naming::Never => false,
             };
-            let e = match name {
-                true => format!("{} method called: {e}", method.name()),
-                false => e,
+            let e = if named {
+                format!("{} method called: {e}", method.name())
+            } else {
+                e
             };
             failed(abi::revert(&e), e)
         }
@@ -238,6 +288,37 @@ impl<P> Run<'_, '_, P> {
     /// The state, with every operation charged to this call.
     pub fn kv(&mut self) -> GasKv<'_> {
         GasKv::new(&mut self.evm.ctx.journaled_state.store, &mut self.gas)
+    }
+
+    /// Runs a bank step on the state that Go's bank would read.
+    pub fn bank_step<T>(&mut self, step: impl FnOnce(&mut GasKv<'_>) -> T) -> T {
+        let mut store = Earlier {
+            store: &mut self.evm.ctx.journaled_state.store,
+            key: module_key(),
+            record: self.module_before.as_ref(),
+        };
+        step(&mut GasKv::new(&mut store, &mut self.gas))
+    }
+
+    /// Call this before a contract call.
+    pub fn keep_module_account(&mut self) -> Result<()> {
+        if self.module_before.is_none() {
+            let store = &self.evm.ctx.journaled_state.store;
+            self.module_before = store.get(&module_key())?;
+        }
+        Ok(())
+    }
+
+    /// What a contract called from here may use.
+    pub fn wasm_state(&mut self) -> WasmState<'_> {
+        let block = self.evm.block;
+        let sdb = &mut self.evm.ctx.journaled_state;
+        WasmState {
+            block,
+            store: &mut sdb.store,
+            gas: &mut self.gas,
+            events: &mut sdb.events,
+        }
     }
 
     pub fn emit(&mut self, events: Vec<Event>) {

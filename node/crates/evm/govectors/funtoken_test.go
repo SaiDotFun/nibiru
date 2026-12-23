@@ -92,6 +92,22 @@ func TestFunToken(t *testing.T) {
 		vm.JUMPDEST, 0, vm.SLOAD, vm.ISZERO, vm.MUL, 0, vm.SSTORE, 1, 0, vm.MSTORE, 32, 0, vm.RETURN))
 	require.NoError(t, r.deps.EvmKeeper.FunTokens.SafeInsert(r.ctx, boundless, "uboundless", false))
 
+	// Without input it clears slot 5, which gives a refund, and asks for a
+	// balance. That calls it again, now with input, and restores the slot.
+	refunder := addr(0xf102)
+	ask, err := embeds.SmartContract_FunToken.ABI.Pack("balance", bob, refunder)
+	require.NoError(t, err)
+	refund := func(again, input int) []byte {
+		return asm(vm.CALLDATASIZE, again, vm.JUMPI, 0, 5, vm.SSTORE,
+			len(ask), input, 0, vm.CODECOPY,
+			0, 0, len(ask), 0, 0, precompile.PrecompileAddr_FunToken, vm.GAS, vm.CALL, vm.STOP)
+	}
+	restore := asm(vm.JUMPDEST, 1, 5, vm.SSTORE, 1, 0, vm.MSTORE, 32, 0, vm.RETURN)
+	again := len(refund(1, 1))
+	r.account(refunder, 1, append(append(refund(again, again+len(restore)), restore...), ask...))
+	r.deps.EvmKeeper.SetState(r.ctx, refunder, gethcommon.BigToHash(big.NewInt(5)), gethcommon.BigToHash(big.NewInt(1)).Bytes())
+	require.NoError(t, r.deps.EvmKeeper.FunTokens.SafeInsert(r.ctx, refunder, "urefund", false))
+
 	r.begin()
 
 	deploy := func(name string, from gethcommon.Address, c embeds.CompiledEvmContract, args ...any) {
@@ -252,6 +268,30 @@ func TestFunToken(t *testing.T) {
 	use("delegate", d, "bankMsgSend", bob.Hex(), "ucoin", n(5))
 	use("delegate", d, "sendToBankThroughCallback", at["callback"], token, n(5), bech(bob))
 
+	// The module's account record grows by a byte or more when its first call,
+	// or its 128th, raises the sequence.
+	for _, sequence := range []uint64{0, 126, 127, 16_383} {
+		for _, c := range []struct {
+			name string
+			args []any
+		}{
+			{"sendToEvm", []any{"ucoin", big.NewInt(3), bob.Hex()}},
+			{"sendToEvm", []any{"utoken", big.NewInt(3), bob.Hex()}},
+			{"sendToBank", []any{coinToken, big.NewInt(3), bob.Hex()}},
+			{"sendToBank", []any{token, big.NewInt(3), bob.Hex()}},
+		} {
+			acc := r.deps.EvmKeeper.GetAccount(r.ctx, module)
+			acc.Nonce = sequence
+			require.NoError(t, r.deps.EvmKeeper.SetAccount(r.ctx, module, *acc))
+			before := r.diff()
+			input, err := fun.ABI.Pack(c.name, c.args...)
+			require.NoError(t, err)
+			r.run(tx{name: fmt.Sprintf("module sequence %d: %s %v", sequence, c.name, c.args[0]),
+				from: alice, to: &self, data: input, gas: plenty})
+			r.out.Txs[len(r.out.Txs)-1].Before = before
+		}
+	}
+	r.run(tx{name: "refund taken back in a nested call", from: alice, to: &refunder, gas: plenty})
 	r.saveOrCompare("../testdata/funtoken.json")
 }
 

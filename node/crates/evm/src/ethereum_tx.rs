@@ -196,13 +196,16 @@ fn tx_events(
         typed(
             "EventEthereumTx",
             vec![
-                ("amount", json_string("")),
-                ("eth_hash", json_string(hash)),
-                ("gas_used", json_string(&receipt.gas_used.to_string())),
-                ("hash", json_string(&hex::encode_upper(tx.cosmos_hash))),
-                ("index", json_string(&index.to_string())),
-                ("recipient", json_string(&to)),
-                ("vm_error", json_string(&receipt.vm_error)),
+                ("amount", text::json_string("")),
+                ("eth_hash", text::json_string(hash)),
+                ("gas_used", text::json_string(&receipt.gas_used.to_string())),
+                (
+                    "hash",
+                    text::json_string(&hex::encode_upper(tx.cosmos_hash)),
+                ),
+                ("index", text::json_string(&index.to_string())),
+                ("recipient", text::json_string(&to)),
+                ("vm_error", text::json_string(&receipt.vm_error)),
             ],
         ),
         Event {
@@ -221,8 +224,8 @@ fn tx_events(
         typed(
             name,
             vec![
-                ("contract_addr", json_string(address)),
-                ("sender", json_string(&from)),
+                ("contract_addr", text::json_string(address)),
+                ("sender", text::json_string(&from)),
             ],
         )
     };
@@ -235,9 +238,9 @@ fn tx_events(
         events.push(typed(
             "EventTransfer",
             vec![
-                ("amount", json_string(&msg.value.to_string())),
-                ("recipient", json_string(&to)),
-                ("sender", json_string(&from)),
+                ("amount", text::json_string(&msg.value.to_string())),
+                ("recipient", text::json_string(&to)),
+                ("sender", text::json_string(&from)),
             ],
         ));
     }
@@ -252,7 +255,7 @@ pub fn end_block(
 ) -> fees::Result<Vec<Event>> {
     let mut events = vec![typed(
         "EventBlockBloom",
-        vec![("bloom", json_string(&hex::encode(bloom)))],
+        vec![("bloom", text::json_string(&hex::encode(bloom)))],
     )];
     let (negative, delta) = take_wei_block_delta(store)?;
     if !delta.is_zero() {
@@ -292,9 +295,9 @@ pub fn end_block(
         events.push(typed(
             "EventWeiBlockDelta",
             vec![
-                ("block_number", json_string("0")),
-                ("net_wei_block_delta", json_string(&net)),
-                ("wei_block_delta", json_string(&delta)),
+                ("block_number", text::json_string("0")),
+                ("net_wei_block_delta", text::json_string(&net)),
+                ("wei_block_delta", text::json_string(&delta)),
             ],
         ));
     }
@@ -312,55 +315,25 @@ fn typed(name: &str, fields: Vec<(&str, String)>) -> Event {
     }
 }
 
-/// `json.Marshal` of a string, which also escapes HTML.
-pub(crate) fn json_string(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for chunk in text::to_bytes(s).utf8_chunks() {
-        for c in chunk.valid().chars() {
-            json_char(c, &mut out);
-        }
-        out.extend(chunk.invalid().iter().map(|_| "\\ufffd"));
-    }
-    out.push('"');
-    out
-}
-
-fn json_char(c: char, out: &mut String) {
-    match c {
-        '"' => out.push_str("\\\""),
-        '\\' => out.push_str("\\\\"),
-        '\n' => out.push_str("\\n"),
-        '\r' => out.push_str("\\r"),
-        '\t' => out.push_str("\\t"),
-        '\u{8}' => out.push_str("\\b"),
-        '\u{c}' => out.push_str("\\f"),
-        '<' | '>' | '&' | '\u{2028}' | '\u{2029}' | '\0'..='\u{1f}' => {
-            out.push_str(&format!("\\u{:04x}", c as u32))
-        }
-        c => out.push(c),
-    }
-}
-
 fn json_logs(logs: &[proto::Log]) -> String {
     let log = |l: &proto::Log| {
         let topics: Vec<String> =
-            l.topics.iter().map(|t| json_string(t)).collect();
+            l.topics.iter().map(|t| text::json_string(t)).collect();
         let data = if l.data.is_empty() {
             "null".to_string()
         } else {
-            json_string(
+            text::json_string(
                 &base64::engine::general_purpose::STANDARD.encode(&l.data),
             )
         };
         format!(
             "{{\"address\":{},\"topics\":[{}],\"data\":{data},\"block_number\":\"{}\",\"tx_hash\":{},\"tx_index\":\"{}\",\"block_hash\":{},\"index\":\"{}\",\"removed\":false}}",
-            json_string(&l.address),
+            text::json_string(&l.address),
             topics.join(","),
             l.block_number,
-            json_string(&l.tx_hash),
+            text::json_string(&l.tx_hash),
             l.tx_index,
-            json_string(&l.block_hash),
+            text::json_string(&l.block_hash),
             l.index
         )
     };

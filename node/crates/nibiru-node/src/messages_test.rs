@@ -1,5 +1,5 @@
-//! Messages of staking, slashing, distribution and gov with the codespace and
-//! code that Go gives them. `testdata/messages/main.go` wrote the answers.
+//! Messages of all modules but bank transfers, Wasm and the EVM, with the
+//! codespace and code that Go gives them. `testdata/messages/main.go` wrote the answers.
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use nibiru_node_types::AnyMsg;
@@ -22,7 +22,7 @@ fn transaction(msg: &AnyMsg) -> Vec<u8> {
     tx
 }
 
-fn check(msg: &AnyMsg) -> (String, u32) {
+pub(crate) fn check(msg: &AnyMsg) -> (String, u32) {
     if let Err(e) = nibiru_node_tx::decode(&transaction(msg)) {
         return (e.codespace.into(), e.code);
     }
@@ -39,7 +39,7 @@ fn check(msg: &AnyMsg) -> (String, u32) {
 fn messages_are_refused_with_the_codes_of_go() {
     let cases: Vec<(String, String, String, u32)> =
         serde_json::from_str(include_str!("../testdata/messages.json")).unwrap();
-    assert_eq!(cases.len(), 811);
+    assert_eq!(cases.len(), 1286);
     let mut wrong = vec![];
     for (type_url, value, codespace, code) in cases {
         let value = STANDARD.decode(value).unwrap();

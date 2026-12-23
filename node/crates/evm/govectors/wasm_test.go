@@ -35,6 +35,12 @@ type execute struct {
 	Funds        []coin `json:"funds"`
 }
 
+// sourceDir is the folder of this file, wherever the test runs.
+func sourceDir() string {
+	_, here, _, _ := runtime.Caller(0)
+	return filepath.Dir(here)
+}
+
 func TestWasm(t *testing.T) {
 	r := newRunner(t, "wasm")
 	bank := r.deps.App.BankKeeper
@@ -48,8 +54,7 @@ func TestWasm(t *testing.T) {
 	require.NoError(t, bank.SendCoinsFromModuleToAccount(r.ctx, evm.ModuleName, alice.Bytes(), coins))
 
 	keeper := wasmkeeper.NewDefaultPermissionKeeper(r.deps.App.WasmKeeper)
-	_, here, _, _ := runtime.Caller(0)
-	root := filepath.Join(filepath.Dir(here), "../../../..")
+	root := filepath.Join(sourceDir(), "../../../..")
 	var codes []uint64
 	for _, name := range []string{"hello_world_counter.wasm", "infinite_loop.wasm", "bank_transfer.wasm"} {
 		r.out.WasmFiles = append(r.out.WasmFiles, "evm/precompile/test/"+name)

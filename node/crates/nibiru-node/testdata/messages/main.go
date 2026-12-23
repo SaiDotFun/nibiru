@@ -1,5 +1,5 @@
-// Prints ../messages.json: messages of staking, slashing, distribution and gov,
-// each with the codespace and code that Go gives when it decodes and checks it.
+// Prints ../messages.json: messages of staking, slashing, distribution, gov,
+// tokenfactory, auth, bank and evidence, each with the codespace and code that Go gives when it decodes and checks it.
 package main
 
 import (
@@ -46,6 +46,10 @@ func main() {
 	coin := func(d, a string) []byte { return m(f{1, d}, f{2, a}) }
 	rows := []string{}
 	put := func(name string, value []byte) {
+		url := "/cosmos." + name
+		if strings.HasPrefix(name, "nibiru.") {
+			url = "/" + name
+		}
 		space, code := "", uint32(0)
 		func() {
 			defer func() {
@@ -54,7 +58,7 @@ func main() {
 				}
 			}()
 			var msg sdk.Msg
-			err := reg.UnpackAny(&codectypes.Any{TypeUrl: "/cosmos." + name, Value: value}, &msg)
+			err := reg.UnpackAny(&codectypes.Any{TypeUrl: url, Value: value}, &msg)
 			if err == nil {
 				err = codectypes.UnpackInterfaces(msg, reg)
 			}
@@ -67,7 +71,7 @@ func main() {
 				space, code, _ = sdkerrors.ABCIInfo(err, true)
 			}
 		}()
-		row, err := json.Marshal([]any{"/cosmos." + name, value, space, code})
+		row, err := json.Marshal([]any{url, value, space, code})
 		if err != nil {
 			panic(err)
 		}
@@ -201,5 +205,118 @@ func main() {
 	submit("t", "s", "", inner(m(f{1, acc}, f{2, val}, f{3, ten})))
 	submit("t", "s", "", inner(m(f{1, acc}, f{2, val}, f{3, coin("unibi", "0")})))
 	submit("t", "s", "", inner(m(f{1, acc}, f{2, val}, f{3, coin("unibi", "x")})))
+	system(put, acc, gov, amounts)
 	fmt.Println("[\n" + strings.Join(rows, ",\n") + "\n]")
+}
+
+// system adds the messages of tokenfactory, auth, bank and evidence.
+func system(put func(string, []byte), acc, gov string, amounts []string) {
+	coin := func(d, a string) []byte { return m(f{1, d}, f{2, a}) }
+	contract := sdk.AccAddress(make([]byte, 32)).String()
+	hex := "0x" + strings.Repeat("0a", 20)
+	accounts := []string{acc, "", " ", "x", strings.ToUpper(acc), contract, hex, hex[2:], strings.ToUpper(hex), hex[:41], acc[:len(acc)-1] + "q"}
+	tf := "nibiru.tokenfactory.v1."
+	good := "tf/" + acc + "/sub"
+	meta := func(name, symbol, base, display string, units ...[]byte) []byte {
+		out := m()
+		for _, u := range units {
+			out = append(out, m(f{2, u})...)
+		}
+		return append(out, m(f{3, base}, f{4, display}, f{5, name}, f{6, symbol})...)
+	}
+	unit := func(denom string, exponent int, aliases ...string) []byte {
+		out := m(f{1, denom}, f{2, exponent})
+		for _, a := range aliases {
+			out = append(out, m(f{3, a})...)
+		}
+		return out
+	}
+	base := unit(good, 0)
+	fine := meta("n", "s", good, good, base)
+	for _, a := range accounts {
+		put(tf+"MsgCreateDenom", m(f{1, a}, f{2, "sub"}))
+		put(tf+"MsgChangeAdmin", m(f{1, a}, f{2, good}, f{3, acc}))
+		put(tf+"MsgChangeAdmin", m(f{1, acc}, f{2, good}, f{3, a}))
+		put(tf+"MsgUpdateModuleParams", m(f{1, a}, f{2, m(f{1, 5})}))
+		for _, name := range []string{"MsgMint", "MsgBurn"} {
+			put(tf+name, m(f{1, a}, f{2, coin(good, "1")}))
+			put(tf+name, m(f{1, acc}, f{2, coin(good, "1")}, f{3, a}))
+		}
+		put(tf+"MsgBurnNative", m(f{1, a}, f{2, coin("unibi", "1")}))
+		put(tf+"MsgSetDenomMetadata", m(f{1, a}, f{2, fine}))
+		put(tf+"MsgSudoSetDenomMetadata", m(f{1, a}, f{2, fine}))
+
+		put("auth.v1beta1.MsgUpdateParams", m(f{1, a}, f{2, m(f{1, 1}, f{2, 1}, f{3, 1}, f{4, 1}, f{5, 1})}))
+		put("bank.v1beta1.MsgUpdateParams", m(f{1, a}, f{2, m(f{2, 1})}))
+		put("bank.v1beta1.MsgSetSendEnabled", m(f{1, a}))
+	}
+	denoms := []string{good, "", "unibi", "tf/a/b", "tf/a", "tf//b", "tf/a/", "tf/a/b/c", "TF/a/b", "factory/a/b", "tf/a/b c", "tf/a/" + strings.Repeat("b", 122), "tf/a/" + strings.Repeat("b", 123), "ibc/A"}
+	for _, d := range denoms {
+		put(tf+"MsgChangeAdmin", m(f{1, acc}, f{2, d}, f{3, acc}))
+		for _, name := range []string{"MsgMint", "MsgBurn", "MsgBurnNative"} {
+			put(tf+name, m(f{1, acc}, f{2, coin(d, "1")}))
+		}
+		put(tf+"MsgSetDenomMetadata", m(f{1, acc}, f{2, meta("n", "s", d, d, unit(d, 0))}))
+		put("bank.v1beta1.MsgSetSendEnabled", m(f{1, gov}, f{2, m(f{1, d}, f{2, 1})}))
+		put("bank.v1beta1.MsgSetSendEnabled", m(f{1, gov}, f{3, d}, f{3, d}))
+	}
+	for _, d := range []string{"", "a/b", "/", " ", "sub", strings.Repeat("b", 200), "\u00e9"} {
+		put(tf+"MsgCreateDenom", m(f{1, acc}, f{2, d}))
+	}
+	for _, a := range amounts {
+		for _, d := range []string{good, "unibi", ""} {
+			for _, name := range []string{"MsgMint", "MsgBurn", "MsgBurnNative"} {
+				put(tf+name, m(f{1, acc}, f{2, coin(d, a)}))
+			}
+		}
+	}
+	for _, name := range []string{"MsgMint", "MsgBurn", "MsgBurnNative", "MsgSetDenomMetadata", "MsgSudoSetDenomMetadata"} {
+		put(tf+name, m(f{1, acc}))
+	}
+	put(tf+"MsgUpdateModuleParams", m(f{1, gov}))
+	put(tf+"MsgUpdateModuleParams", m(f{1, gov}, f{2, m(f{1, 0})}))
+	for _, x := range [][]byte{
+		fine,
+		meta("", "s", good, good, base), meta(" ", "s", good, good, base), meta("\u00a0", "s", good, good, base), meta("n", "", good, good, base),
+		meta("n", "s", "", good, base), meta("n", "s", good, "", base), meta("n", "s", good, good),
+		meta("n", "s", good, "other", base), meta("n", "s", good, "other", base, unit("other", 6)),
+		meta("n", "s", good, good, unit("other", 0)), meta("n", "s", good, good, unit(good, 1)),
+		meta("n", "s", good, good, base, unit("other", 0)), meta("n", "s", good, good, base, unit("abc", 6), unit("abd", 3)),
+		meta("n", "s", good, good, base, unit("abc", 3), unit("abc", 6)), meta("n", "s", good, good, base, unit(good, 6)),
+		meta("n", "s", good, good, base, unit("", 6)), meta("n", "s", good, good, base, unit("1", 6)),
+		meta("n", "s", good, good, unit(good, 0, "a", "b")), meta("n", "s", good, good, unit(good, 0, "a", "a")),
+		meta("n", "s", good, good, unit(good, 0, "")), meta("n", "s", good, good, unit(good, 0, " ")),
+	} {
+		put(tf+"MsgSetDenomMetadata", m(f{1, acc}, f{2, x}))
+		put(tf+"MsgSudoSetDenomMetadata", m(f{1, acc}, f{2, x}))
+	}
+
+	for i := 1; i <= 5; i++ {
+		p := m()
+		for n := 1; n <= 5; n++ {
+			if n != i {
+				p = append(p, m(f{protowire.Number(n), 1})...)
+			}
+		}
+		put("auth.v1beta1.MsgUpdateParams", m(f{1, gov}, f{2, p}))
+	}
+	entry := m(f{1, "unibi"}, f{2, 1})
+	put("bank.v1beta1.MsgUpdateParams", m(f{1, gov}, f{2, m(f{1, entry})}))
+	put("bank.v1beta1.MsgUpdateParams", m(f{1, gov}))
+	put("bank.v1beta1.MsgSetSendEnabled", m(f{1, gov}, f{2, entry}, f{2, entry}))
+	put("bank.v1beta1.MsgSetSendEnabled", m(f{1, gov}, f{2, entry}, f{3, "unibi"}))
+
+	double := func(height, seconds, power any, address string) []byte {
+		var at any
+		if seconds != nil {
+			at = m(f{1, seconds})
+		}
+		return m(f{1, "/cosmos.evidence.v1beta1.Equivocation"}, f{2, m(f{1, height}, f{2, at}, f{3, power}, f{4, address})})
+	}
+	for _, a := range accounts {
+		put("evidence.v1beta1.MsgSubmitEvidence", m(f{1, a}, f{2, double(1, 1, 1, "a")}))
+	}
+	for _, e := range []any{nil, double(0, 1, 1, "a"), double(-1, 1, 1, "a"), double(1, nil, 1, "a"), double(1, 0, 1, "a"), double(1, -1, 1, "a"), double(1, 1, 0, "a"), double(1, 1, 1, ""), m(f{1, "/cosmos.bank.v1beta1.MsgSend"}, f{2, m()}), m(f{1, "/x"})} {
+		put("evidence.v1beta1.MsgSubmitEvidence", m(f{1, acc}, f{2, e}))
+	}
 }
