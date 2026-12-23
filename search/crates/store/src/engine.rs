@@ -175,6 +175,21 @@ impl Snapshot for redb::ReadTransaction {
     }
 }
 
+fn fjall_options(table: Table) -> fjall::KeyspaceCreateOptions {
+    use fjall::config::{BlockSizePolicy, FilterPolicy};
+    let options = fjall::KeyspaceCreateOptions::default();
+    match table {
+        // Neighboring records share most of their text. With lz4 on 64 KiB,
+        // real records take a third of the space they do on 4 KiB.
+        Table::Block | Table::Tx => {
+            options.data_block_size_policy(BlockSizePolicy::all(64 * 1024))
+        }
+        // Only range reads, which cannot use a filter.
+        Table::Posting => options.filter_policy(FilterPolicy::disabled()),
+        _ => options,
+    }
+}
+
 pub struct Fjall {
     db: fjall::Database,
     tables: Vec<fjall::Keyspace>,
@@ -188,7 +203,7 @@ impl Fjall {
             .map_err(storage)?;
         let tables = Table::ALL
             .iter()
-            .map(|t| db.keyspace(t.name(), fjall::KeyspaceCreateOptions::default).map_err(storage))
+            .map(|t| db.keyspace(t.name(), || fjall_options(*t)).map_err(storage))
             .collect::<Result<_>>()?;
         Ok(Self { db, tables })
     }
