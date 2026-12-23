@@ -2,8 +2,8 @@
 //! executes, and the bank operations that it asks for in return.
 
 use nibiru_node_fees::{
-    bech32_address, check_recipient, module_address, validate_denom, Bank, Coin,
-    GasKv, NativeBank, TxGas, U256,
+    bech32_address, check_recipient, module_address, validate_denom, Accounts,
+    Bank, Coin, GasKv, NativeBank, TxGas, U256,
 };
 use nibiru_node_store::{apply, store_key, Overlay};
 use nibiru_node_types::{AnyMsg, Event, ExecResult, GasMeter, KvRead, KvWrite};
@@ -19,8 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use crate::messages::{
-    account, action, decode, json_coin, object, parse_address,
-    read_module_account, valid_coins,
+    account, action, decode, json_coin, object, parse_address, valid_coins,
 };
 use crate::messages_gov::INVALID_SIGNER;
 use crate::mint::event;
@@ -294,7 +293,8 @@ fn check_account(address: &[u8], what: &str) -> wasm::Result<()> {
     if check_recipient(address, &text).is_err()
         || address == module_address("gov")
     {
-        return Err(BLOCKED_ADDRESS.wrap(format!("failed to {what} {text}")));
+        return Err(BLOCKED_ADDRESS
+            .wrap(format!("failed to {what} module account {text}")));
     }
     Ok(())
 }
@@ -511,15 +511,26 @@ pub(crate) fn run(
     let before = gas.used();
     if let Some((denom, mismatch)) = &call.admin_of {
         let key = admin_key(&contract, denom);
-        let admin = GasKv::new(store, gas)
-            .get(&key)?
-            .ok_or_else(|| NO_ADMIN.wrap(format!("denom not found: {denom}")))?;
+        let changes = mismatch.code == INVALID_SENDER.code;
+        let admin = GasKv::new(store, gas).get(&key)?.ok_or_else(|| {
+            let text = format!("denom not found: {denom}");
+            // Go wraps the error of this message twice.
+            let again = format!("{text}: {}", NO_ADMIN.text);
+            NO_ADMIN.wrap(if changes { again } else { text })
+        })?;
         let admin: String = serde_json::from_slice(&admin).map_err(|e| {
             wasm::Error::Store(format!("corrupt admin of {denom}: {e}"))
         })?;
         if admin != call.sender {
-            let text = format!("sender ({}), admin ({admin})", call.sender);
-            return Err(mismatch.wrap(text));
+            let sender = &call.sender;
+            return Err(mismatch.wrap(if changes {
+                format!(
+                    "only the current admin can set a new admin: \
+                     current admin ({admin}), sender ({sender})"
+                )
+            } else {
+                format!("sender ({sender}), admin ({admin})")
+            }));
         }
     }
     if let Some(refusal) = call.refusal {
@@ -584,6 +595,15 @@ enum BankMessage {
     },
 }
 
+/// The module's address. Go creates the account when a chain lacks it.
+fn ensure_account(store: &mut dyn KvWrite) -> wasm::Result<[u8; 20]> {
+    Ok(Accounts::ensure_module(
+        store,
+        MODULE,
+        &["minter", "burner"],
+    )?)
+}
+
 /// A coin list never holds a zero, as in Go.
 fn coins(denom: &str, amount: &str) -> wasm::Result<Vec<Coin>> {
     validate_denom(denom).map_err(wasm::Error::undefined)?;
@@ -616,9 +636,7 @@ pub(crate) fn apply_bank_message(
             let to =
                 parse_address(&to, "nibi").map_err(wasm::Error::undefined)?;
             check_account(&to, "mint to")?;
-            // shortcut: Go creates a missing module account here. Genesis or
-            // the first token creates it, so add that if a chain lacks it.
-            let module = read_module_account(store, MODULE)?;
+            let module = ensure_account(store)?;
             events.extend(NativeBank.mint(store, &module, &coins)?);
             events.extend(NativeBank.send(store, &module, &to, &coins)?);
         }
@@ -633,10 +651,10 @@ pub(crate) fn apply_bank_message(
             } else {
                 burn_source(&denom, &from)?
             };
-            let module = read_module_account(store, MODULE)?;
+            let module = ensure_account(store)?;
             events.extend(NativeBank.send(store, &from, &module, &coins)?);
             // Go reads the account again to burn.
-            read_module_account(store, MODULE)?;
+            ensure_account(store)?;
             events.extend(NativeBank.burn(store, &module, &coins)?);
         }
         BankMessage::SetDenomMetadata { metadata } => {
