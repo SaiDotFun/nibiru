@@ -1,0 +1,90 @@
+package mapping
+
+import (
+	"fmt"
+
+	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
+	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+)
+
+// Stores are the Go module stores read at one height.
+type Stores struct {
+	Bank, Staking, Slashing, Distribution, Gov, TokenFactory storetypes.KVStore
+}
+
+// Report is what one full mapping proves.
+type Report struct {
+	Bank         BankTotals
+	Staking      StakingTotals
+	Slashing     SlashingTotals
+	Distribution DistrTotals
+	Gov          GovTotals
+	TokenFactory TFTotals
+}
+
+// MapAll maps every module in turn, sending each module's records to
+// sink(module), then reconciles the module totals against bank balances:
+// staking pools, the distribution account and the gov deposit account.
+func MapAll(s Stores, sink func(module string) Sink) (Report, error) {
+	var r Report
+	var err error
+	if r.Bank, err = MapBank(s.Bank, sink("bank")); err != nil {
+		return r, err
+	}
+	if r.Staking, err = MapStaking(s.Staking, sink("staking")); err != nil {
+		return r, err
+	}
+	if r.Slashing, err = MapSlashing(s.Slashing, sink("slashing")); err != nil {
+		return r, err
+	}
+	if r.Distribution, err = MapDistribution(s.Distribution, sink("distribution")); err != nil {
+		return r, err
+	}
+	if r.Gov, err = MapGov(s.Gov, sink("gov")); err != nil {
+		return r, err
+	}
+	if r.TokenFactory, err = MapTokenFactory(s.TokenFactory, s.Bank, sink("tokenfactory")); err != nil {
+		return r, err
+	}
+	return r, Reconcile(s.Bank, r)
+}
+
+// Reconcile checks module totals against the bank store: the bonded and
+// not-bonded pools hold exactly the staked tokens, the distribution account
+// holds the integer part of outstanding rewards plus the community pool, and
+// the gov account holds exactly the stored deposits.
+func Reconcile(bank storetypes.KVStore, r Report) error {
+	for _, pool := range []struct {
+		name string
+		addr sdk.AccAddress
+		want sdk.Int
+	}{
+		{"bonded pool", BondedPoolAddr, r.Staking.Bonded},
+		{"not-bonded pool", NotBondedPoolAddr, r.Staking.NotBonded},
+	} {
+		got, err := bankBalance(bank, pool.addr, r.Staking.BondDenom)
+		if err != nil {
+			return err
+		}
+		if !got.Equal(pool.want) {
+			return fmt.Errorf("reconcile: %s holds %s%s, staking says %s", pool.name, got, r.Staking.BondDenom, pool.want)
+		}
+	}
+	for _, acct := range []struct {
+		name string
+		addr sdk.AccAddress
+		want sdk.Coins
+	}{
+		{"distribution account", DistributionModuleAddr, r.Distribution.Expected},
+		{"gov account", GovModuleAddr, r.Gov.Deposits},
+	} {
+		got, err := bankCoins(bank, acct.addr)
+		if err != nil {
+			return err
+		}
+		if got.String() != acct.want.String() {
+			return fmt.Errorf("reconcile: %s holds %s, expected %s", acct.name, got, acct.want)
+		}
+	}
+	return nil
+}
