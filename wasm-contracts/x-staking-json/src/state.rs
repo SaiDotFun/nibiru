@@ -488,3 +488,7 @@ pub fn set_last_validator_power(
 pub fn set_last_total_power(storage: &mut dyn Storage, power: u128) {
     saved(LAST_TOTAL_POWER.save(storage, &power.into()))
 }
+
+#[cfg(test)]
+#[path = "state_test.rs"]
+mod tests;

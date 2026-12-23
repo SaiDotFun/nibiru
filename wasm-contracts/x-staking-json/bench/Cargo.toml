@@ -1,0 +1,19 @@
+[package]
+name = "x-staking-bench"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+base64 = "0.21"
+cosmwasm-vm = { path = "../../../lib/cosmwasm-vm" }
+nibiru-std = { path = "../../../lib/nibiru-std", features = ["schema"] }
+serde_json = "1"
+x-staking = { path = "../../x-staking", features = ["library"] }
+x-staking-json = { path = "..", features = ["library"] }
+
+[features]
+cranelift = ["cosmwasm-vm/cranelift"]
+
+# Outside the root workspace, so that testing contracts does not build the VM.
+[workspace]

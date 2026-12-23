@@ -26,3 +26,5 @@ thiserror.workspace = true
 [dev-dependencies]
 hex = "0.4"
 serde_json.workspace = true
+x-staking = { path = "../x-staking", features = ["library"] }
+base64 = "0.21"
