@@ -125,7 +125,7 @@ def stages(net, iavl, joined, flat_import, flat_backfill):
               env={"NIBIRU_LOCALNET_HOME": net.home, "BINARY": net.nibid})
     net.wait(2)
     addr = run(net.nibid, "keys", "show", "validator", "-a", "--home", net.home)
-    net.tx("wasm", "store", f"{REPO}/evm/precompile/test/counter.wasm")
+    net.tx("wasm", "store", f"{REPO}/evm/precompile/test/hello_world_counter.wasm")
     code = net.query("wasm", "list-code")["code_infos"][-1]["code_id"]
     net.tx("wasm", "instantiate", code, '{"count":0}', "--label", "c", "--no-admin")
     contract = net.query("wasm", "list-contract-by-code", code)["contracts"][0]
@@ -149,7 +149,8 @@ def stages(net, iavl, joined, flat_import, flat_backfill):
     iavl.start_node("--pruning", "nothing")
     iavl.wait(H + 1)
     want = {h: iavl.answers(h, contract, eth_addr) for h in range(H - BELOW, H + 1)}
-    check(len(set(want.values())) > 3, "the expected answers differ between heights")
+    for i, what in enumerate(("balance", "Wasm count", "WNIBI balance"), 1):
+        check(len({str(answer[i]) for answer in want.values()}) > 2, f"{what} differs between heights")
     iavl.stop()
 
     def same(node, heights):
