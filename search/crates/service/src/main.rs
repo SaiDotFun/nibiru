@@ -64,6 +64,9 @@ struct Args {
     max_lag: u64,
 }
 
+/// How long a stop waits for the batch that is being written.
+const STOP_TIME: Duration = Duration::from_secs(10);
+
 fn at_least_one(text: &str) -> Result<usize, String> {
     match text.parse() {
         Ok(0) => Err("must be at least 1".into()),
@@ -141,7 +144,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
         _ = terminate.recv() => Ok(()),
     };
     stop.store(true, Ordering::Relaxed);
-    ingest.await??;
+    match tokio::time::timeout(STOP_TIME, ingest).await {
+        Ok(ended) => ended??,
+        // It waits for a node that does not answer. Blocks are stored whole or
+        // not at all, so leaving now loses nothing.
+        Err(_) => std::process::exit(i32::from(served.is_err())),
+    }
     Ok(served?)
 }
 

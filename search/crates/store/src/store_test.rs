@@ -100,7 +100,7 @@ fn go_indexes(position: &Position, kind: &str, a: &Attribute) -> bool {
     a.index && !kind.is_empty() && !a.key.is_empty() && !reserved.contains(&joined.as_str())
 }
 
-fn check<E: Engine>(store: &Store<E>, blocks: &[BlockRecord]) {
+fn check(store: &Store<Fjall>, blocks: &[BlockRecord]) {
     let model = all_events(blocks);
     let top = blocks.last().unwrap().height;
     for heights in [(0, u64::MAX), (top / 3, top / 2), (5, 5), (6, 5)] {
@@ -214,7 +214,7 @@ fn check<E: Engine>(store: &Store<E>, blocks: &[BlockRecord]) {
 }
 
 /// Appends in the order a backfill below a live tail would, with repeats.
-fn append_out_of_order<E: Engine>(store: &Store<E>, blocks: &[BlockRecord]) {
+fn append_out_of_order(store: &Store<Fjall>, blocks: &[BlockRecord]) {
     let (below, above) = blocks.split_at(blocks.len() / 2);
     let mut above = above.chunks(3);
     for chunk in below.rchunks(7) {
@@ -227,7 +227,8 @@ fn append_out_of_order<E: Engine>(store: &Store<E>, blocks: &[BlockRecord]) {
     above.for_each(|live| store.append(live).unwrap());
 }
 
-fn matches_model<E: Engine>(open: impl Fn(&Path) -> Store<E>) {
+#[test]
+fn matches_model() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("index");
     let blocks: Vec<_> = (1..=60).map(block).collect();
@@ -240,7 +241,8 @@ fn matches_model<E: Engine>(open: impl Fn(&Path) -> Store<E>) {
 }
 
 /// Fills one window and part of the next with many short runs, then joins them.
-fn tidy_keeps_every_answer<E: Engine>(open: impl Fn(&Path) -> Store<E>) {
+#[test]
+fn tidy_keeps_every_answer() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(&dir.path().join("index"));
     let blocks: Vec<_> = (1..=1100).map(block).collect();
@@ -267,52 +269,24 @@ fn tidy_keeps_every_answer<E: Engine>(open: impl Fn(&Path) -> Store<E>) {
     check(&store, &blocks);
 }
 
-fn redb(path: &Path) -> Store<Redb> {
-    Store::open_redb(path, 64 << 20).unwrap()
-}
-
-fn fjall(path: &Path) -> Store<Fjall> {
+fn open(path: &Path) -> Store<Fjall> {
     Store::open_fjall(path, 64 << 20).unwrap()
-}
-
-#[test]
-fn redb_matches_model() {
-    matches_model(redb);
-}
-
-#[test]
-fn fjall_matches_model() {
-    matches_model(fjall);
-}
-
-#[test]
-fn redb_tidy() {
-    tidy_keeps_every_answer(redb);
-}
-
-#[test]
-fn fjall_tidy() {
-    tidy_keeps_every_answer(fjall);
 }
 
 #[test]
 fn compaction_keeps_every_answer() {
     let dir = tempfile::tempdir().unwrap();
     let blocks: Vec<_> = (1..=20).map(block).collect();
-    let mut a = redb(&dir.path().join("redb"));
-    a.append(&blocks).unwrap();
-    a.engine_mut().compact().unwrap();
-    check(&a, &blocks);
-    let mut b = fjall(&dir.path().join("fjall"));
-    b.append(&blocks).unwrap();
-    b.engine_mut().compact().unwrap();
-    check(&b, &blocks);
+    let mut store = open(&dir.path().join("index"));
+    store.append(&blocks).unwrap();
+    store.engine_mut().compact().unwrap();
+    check(&store, &blocks);
 }
 
 #[test]
 fn conflicting_blocks_change_nothing() {
     let dir = tempfile::tempdir().unwrap();
-    let store = redb(&dir.path().join("index"));
+    let store = open(&dir.path().join("index"));
     store.append(&[block(10), block(12)]).unwrap();
 
     let mut other = block(10);
@@ -342,33 +316,28 @@ fn conflicting_blocks_change_nothing() {
 
 const CHILD: &str = "NIBIRU_SEARCH_STORE_TEST_CHILD";
 
-/// Runs only as the child process of the kill tests.
+/// Runs only as the child process of `survives_kill`.
 #[test]
 fn append_until_killed() {
-    let Ok(spec) = std::env::var(CHILD) else { return };
-    let (engine, path) = spec.split_once(':').unwrap();
-    fn run<E: Engine>(store: Store<E>) {
-        let from = store.coverage().unwrap().last().map_or(1, |r| r.1 + 1);
-        for height in (from..).step_by(2) {
-            store.append(&[block(height), block(height + 1)]).unwrap();
-            // Written directly, because the test harness captures `println!`.
-            writeln!(std::io::stdout(), "\ncommitted {}", height + 1).unwrap();
-        }
-    }
-    match engine {
-        "redb" => run(redb(Path::new(path))),
-        _ => run(fjall(Path::new(path))),
+    let Ok(path) = std::env::var(CHILD) else { return };
+    let store = open(Path::new(&path));
+    let from = store.coverage().unwrap().last().map_or(1, |r| r.1 + 1);
+    for height in (from..).step_by(2) {
+        store.append(&[block(height), block(height + 1)]).unwrap();
+        // Written directly, because the test harness captures `println!`.
+        writeln!(std::io::stdout(), "\ncommitted {}", height + 1).unwrap();
     }
 }
 
-fn survives_kill<E: Engine>(name: &str, open: impl Fn(&Path) -> Store<E>) {
+#[test]
+fn survives_kill() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("index");
     let mut top = 0;
     for round in 0..5 {
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "store_test::append_until_killed"])
-            .env(CHILD, format!("{name}:{}", path.display()))
+            .env(CHILD, &path)
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
@@ -408,14 +377,4 @@ fn survives_kill<E: Engine>(name: &str, open: impl Fn(&Path) -> Store<E>) {
         }
     }
     assert_eq!(store.tx_positions((top + 1, u64::MAX), false).unwrap().count(), 0);
-}
-
-#[test]
-fn redb_survives_kill() {
-    survives_kill("redb", redb);
-}
-
-#[test]
-fn fjall_survives_kill() {
-    survives_kill("fjall", fjall);
 }

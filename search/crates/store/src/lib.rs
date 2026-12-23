@@ -25,7 +25,7 @@ use nibiru_search_types::{BlockRecord, Error, Event, Position, Result, SearchSto
 
 use batch::Batch;
 use engine::storage;
-pub use engine::{Engine, Entry, EntryIter, Fjall, Redb, Snapshot, Table};
+pub use engine::{Engine, Entry, EntryIter, Fjall, Snapshot, Table};
 use keys::Term;
 use merge::{merge, Stream};
 use posting::{json_string, searchable, Rows};
@@ -45,12 +45,6 @@ pub struct Store<E> {
     /// Keys the hash in `keys::Term`.
     secret: Vec<u8>,
     scanned: Arc<AtomicU64>,
-}
-
-impl Store<Redb> {
-    pub fn open_redb(path: impl AsRef<Path>, cache_bytes: usize) -> Result<Self> {
-        Self::new(Redb::open(path.as_ref(), cache_bytes)?)
-    }
 }
 
 impl Store<Fjall> {
