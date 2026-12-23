@@ -15,7 +15,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
-	cmtrand "github.com/NibiruChain/nibiru/v2/bft/libs/rand"
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 
 	wasmvm "github.com/NibiruChain/nibiru/v2/lib/wasmvm"
