@@ -228,7 +228,7 @@ mod tests {
             let stored = MsgSubmitProposal {
                 messages: vec![Any {
                     type_url: nibiru_node_fees::MSG_SEND.into(),
-                    value: msg.into(),
+                    value: msg,
                 }],
                 ..Default::default()
             }

@@ -283,7 +283,7 @@ pub(crate) fn valid_coins(
     let amounts = amounts.collect::<wasm::Result<Vec<_>>>()?;
     let mut valid: Vec<Coin> = vec![];
     for (coin, amount) in coins.iter().zip(amounts) {
-        let sorted = valid.last().map_or(true, |last| last.denom < coin.denom);
+        let sorted = valid.last().is_none_or(|last| last.denom < coin.denom);
         if validate_denom(&coin.denom).is_err() || !sorted {
             return Ok(None);
         }
@@ -891,7 +891,7 @@ mod tests {
     fn proposal(messages: Vec<AnyMsg>) -> gov::MsgSubmitProposal {
         let any = |m: AnyMsg| prost_types::Any {
             type_url: m.type_url,
-            value: m.value.into(),
+            value: m.value,
         };
         gov::MsgSubmitProposal {
             messages: messages.into_iter().map(any).collect(),

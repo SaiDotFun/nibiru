@@ -103,6 +103,8 @@ impl EffectCoin {
 }
 
 /// Applies one custom message of the contract registered for `role`.
+// The arguments of `Chain::role_effect`, which calls this.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_role_effect(
     host: &WasmHost,
     ctx: &Ctx,

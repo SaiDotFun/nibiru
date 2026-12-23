@@ -323,6 +323,11 @@ pub(crate) fn sudo_key(namespace: u8) -> Vec<u8> {
     store_key("sudo", &[&[namespace][..], &[0; 8]].concat())
 }
 
+/// The record in which x/upgrade names its contract.
+pub(crate) fn upgrade_contract_key() -> Vec<u8> {
+    store_key("upgrade", &[4])
+}
+
 fn query_address(text: &str) -> wasm::Result<Vec<u8>> {
     wasm::decode_address(text).map_err(|_| sdk::INVALID_ADDRESS.wrap(text))
 }

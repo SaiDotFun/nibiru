@@ -256,7 +256,8 @@ pub(crate) fn init(
     Ok(host.load_pinned(store)?)
 }
 
-fn next(store: &dyn KvWrite, key: &[u8]) -> Result<u64> {
+/// The number that a sequence gives next.
+pub(crate) fn next(store: &dyn KvWrite, key: &[u8]) -> Result<u64> {
     let Some(bytes) = store.get(key)? else {
         return Ok(1);
     };

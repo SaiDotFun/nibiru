@@ -215,7 +215,7 @@ mod tests {
             validator_address: bech32::encode::<Bech32>(hrp, &[1; 20]).unwrap(),
             pubkey: Some(prost_types::Any {
                 type_url: ED25519.into(),
-                value: PubKey { key: vec![7; 3] }.encode_to_vec().into(),
+                value: PubKey { key: vec![7; 3] }.encode_to_vec(),
             }),
             value: Some(Coin {
                 denom: "unibi".into(),

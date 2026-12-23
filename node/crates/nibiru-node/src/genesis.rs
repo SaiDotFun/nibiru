@@ -8,6 +8,7 @@ use nibiru_node_wasm_host::WasmHost;
 use nibiru_std::proto::cosmos::staking::v1beta1::Params as StakingParams;
 use nibiru_std::proto::nibiru::sudo::{RoleMembers, Sudoers, ZeroGasActors};
 use prost::Message;
+use serde::de::IgnoredAny;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
@@ -40,6 +41,7 @@ pub(crate) fn init(
             "auth" => init_auth(store, json.get())?,
             "bank" => init_bank(store, json.get())?,
             "staking" => init_staking(store, parse(name, json)?)?,
+            "genutil" => refuse_gen_txs(parse(name, json)?)?,
             "sudo" => init_sudo(store, parse(name, json)?)?,
             "wasm" => genesis_wasm::init(store, wasm, parse(name, json)?)?,
             // shortcut: this node has no such module yet. Fail here instead
@@ -50,6 +52,26 @@ pub(crate) fn init(
         }
     }
     Ok(())
+}
+
+#[derive(Deserialize)]
+struct GenutilGenesis {
+    #[serde(default)]
+    gen_txs: Vec<IgnoredAny>,
+}
+
+/// Genesis transactions create the first validators, which here takes the
+/// x-staking contract. A chain gets that by an upgrade, and the genesis file
+/// that it exports then has no such transactions.
+fn refuse_gen_txs(genesis: GenutilGenesis) -> Result<()> {
+    if genesis.gen_txs.is_empty() {
+        return Ok(());
+    }
+    Err(invalid(
+        "genutil",
+        "gen_txs need the x-staking contract, which a new chain does not have; \
+         remove them and list the validators in the genesis file",
+    ))
 }
 
 #[derive(Deserialize)]
@@ -149,4 +171,25 @@ fn init_sudo(store: &mut dyn KvWrite, genesis: SudoGenesis) -> Result<()> {
         store.set(&sudo_key(2), &actors.encode_to_vec())?;
     }
     Ok(store.set(&sudo_key(3), hooks.as_bytes())?)
+}
+
+#[cfg(test)]
+mod tests {
+    use nibiru_node_types::MemStore;
+
+    use super::*;
+    use crate::steps::tests::modules;
+
+    #[test]
+    fn a_file_with_genesis_transactions_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let modules = modules(dir.path());
+        let run = |txs: &str| {
+            let file = format!(r#"{{"genutil":{{"gen_txs":[{txs}]}}}}"#);
+            init(&mut MemStore::default(), &modules.wasm, &file)
+        };
+        run("").unwrap();
+        let error = run(r#"{"body":{}}"#).unwrap_err().to_string();
+        assert!(error.contains("x-staking"), "{error}");
+    }
 }
