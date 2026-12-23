@@ -272,6 +272,13 @@ func (app *NibiruApp) stakingFamily() []xcontract.Contract[xcontract.None] {
 // against the native genesis and removes the native records, as the leaf
 // contracts' InitContract does. Without restored instances it does nothing.
 func (app *NibiruApp) InitStakingFamily(ctx sdk.Context) error {
+	// x-slashing keeps running counters; settle them into the stored signing
+	// infos so the restored records equal the native genesis (m1, m16).
+	if c := app.slashingContract(); c.Active(ctx) {
+		if err := c.Settle(ctx); err != nil {
+			return fmt.Errorf("settle x-slashing: %w", err)
+		}
+	}
 	for _, c := range app.stakingFamily() {
 		if err := c.Init(ctx, false); err != nil {
 			return fmt.Errorf("initialize %s: %w", c.Label, err)
