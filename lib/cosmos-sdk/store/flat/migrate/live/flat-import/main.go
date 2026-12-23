@@ -101,8 +101,10 @@ func run(args []string, out io.Writer) error {
 	}
 	fmt.Fprintf(out, "%d stores, %d records, %d bytes in %.1fs\n",
 		len(res.Stores), records, size, time.Since(start).Seconds())
-	fmt.Fprintf(out, "height         %d\nIAVL app hash  %X\nflat app hash  %X\n",
-		res.Height, res.AppHash, adopted.Hash)
+	fmt.Fprintf(out, "height         %d\n"+
+		"IAVL app hash  %X  (app_hash in the header of block %d)\n"+
+		"flat app hash  %X  (in no header; the same for every import of this height)\n",
+		res.Height, res.AppHash, res.Height+1, adopted.Hash)
 	return nil
 }
 
