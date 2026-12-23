@@ -46,12 +46,12 @@ fn missing_balance_is_zero_but_invalid_data_stops_issuance() {
     let mut deps = mock_dependencies();
     deps.querier.update_ext_raw(|_, _| Ok(None));
     assert!(state()
-        .after_epoch_end(deps.as_ref(), DAY, 1u64.into())
+        .after_epoch_end(deps.as_mut(), DAY, 1u64.into())
         .is_ok());
     deps.querier
         .update_ext_raw(|_, _| Ok(Some(Binary::from(b"bad"))));
     assert!(state()
-        .after_epoch_end(deps.as_ref(), DAY, 1u64.into())
+        .after_epoch_end(deps.as_mut(), DAY, 2u64.into())
         .is_err());
 }
 
@@ -123,9 +123,9 @@ fn default_curve_matches_go_provision_and_allocations() {
         ),
     ] {
         state.period = Uint64::new(period);
-        let deps = mock_dependencies();
+        let mut deps = mock_dependencies();
         let response = state
-            .after_epoch_end(deps.as_ref(), DAY, 1u64.into())
+            .after_epoch_end(deps.as_mut(), DAY, 1u64.into())
             .unwrap();
         let minted: Uint256 = minted.parse().unwrap();
         let staking: Uint256 = staking.parse().unwrap();
@@ -155,29 +155,79 @@ fn default_curve_matches_go_provision_and_allocations() {
             .map(CosmosMsg::Custom)
         );
     }
-    let deps = mock_dependencies();
+    let mut deps = mock_dependencies();
     state.period = 96u64.into();
     assert!(state
-        .after_epoch_end(deps.as_ref(), DAY, 1u64.into())
+        .after_epoch_end(deps.as_mut(), DAY, 1u64.into())
         .unwrap()
         .messages
         .is_empty());
     state.period = 0u64.into();
     state.params.polynomial_factors = vec!["-0.1".into()];
     assert!(state
-        .after_epoch_end(deps.as_ref(), DAY, 1u64.into())
+        .after_epoch_end(deps.as_mut(), DAY, 2u64.into())
         .unwrap()
         .messages
         .is_empty());
     state.params.polynomial_factors = vec!["0.000015".into()];
     let response = state
-        .after_epoch_end(deps.as_ref(), DAY, 30u64.into())
+        .after_epoch_end(deps.as_mut(), DAY, 30u64.into())
         .unwrap();
     assert_eq!(response.messages.len(), 1);
     assert!(
         matches!(response.messages[0].msg, CosmosMsg::Custom(HostMsg::InflationEvent{amount,..}) if amount.is_zero())
     );
     assert_eq!(state.period.u64(), 1);
+}
+
+#[test]
+fn enabled_default_schedule_matches_go_through_expiry() {
+    let mut deps = mock_dependencies();
+    let mut state = state();
+    let mut minted = Uint256::zero();
+    let mut staking = Uint256::zero();
+    let mut community = Uint256::zero();
+    let mut reserve = Uint256::zero();
+    for day in 1..=2880u64 {
+        let first = state
+            .settle(deps.as_mut(), day.into(), Some((day, 3001)))
+            .unwrap();
+        let close = state
+            .after_epoch_end(deps.as_mut(), DAY, day.into())
+            .unwrap();
+        assert_eq!(state.period.u64(), day / 30, "day {day}");
+        for message in first.messages.into_iter().chain(close.messages) {
+            match message.msg {
+                CosmosMsg::Custom(HostMsg::MintModule { amount }) => {
+                    minted += amount
+                }
+                CosmosMsg::Custom(HostMsg::FundStaking { amount }) => {
+                    staking += amount
+                }
+                CosmosMsg::Custom(HostMsg::FundCommunity { amount }) => {
+                    community += amount
+                }
+                CosmosMsg::Custom(HostMsg::FundReserve { amount }) => {
+                    // The mock supplies seven pre-existing unibi on every call.
+                    reserve += amount - Uint256::from(7u32);
+                }
+                CosmosMsg::Custom(HostMsg::InflationEvent { .. }) => {}
+                other => panic!("unexpected mint message: {other:?}"),
+            }
+        }
+        assert_eq!(minted, staking + community + reserve, "day {day}");
+    }
+    // Go CalculateEpochMintProvision, truncated before splitting each day.
+    assert_eq!(minted, Uint256::from(800_000_000_040_210u64));
+    assert_eq!(staking, Uint256::from(225_000_000_009_900u64));
+    assert_eq!(community, Uint256::from(283_860_000_012_780u64));
+    assert_eq!(reserve, Uint256::from(291_140_000_017_530u64));
+    assert!(state
+        .after_epoch_end(deps.as_mut(), DAY, 2881u64.into())
+        .unwrap()
+        .messages
+        .is_empty());
+    assert_eq!(state.period.u64(), 96);
 }
 
 #[test]
@@ -229,28 +279,28 @@ fn decimal_rounding_matches_legacy_half_even() {
 
 #[test]
 fn disabled_epochs_match_go_counter_transitions() {
-    let deps = mock_dependencies();
+    let mut deps = mock_dependencies();
     let mut state = state();
     state.params.inflation_enabled = false;
     state.params.has_inflation_started = false;
     state
-        .after_epoch_end(deps.as_ref(), "week", 70u64.into())
+        .after_epoch_end(deps.as_mut(), "week", 70u64.into())
         .unwrap();
     assert!(state.skipped_epochs.is_zero());
 
     state
-        .after_epoch_end(deps.as_ref(), DAY, 10u64.into())
+        .after_epoch_end(deps.as_mut(), DAY, 10u64.into())
         .unwrap();
     assert_eq!(state.skipped_epochs.u64(), 10);
     state.params.has_inflation_started = true;
     state
-        .after_epoch_end(deps.as_ref(), DAY, 11u64.into())
+        .after_epoch_end(deps.as_mut(), DAY, 11u64.into())
         .unwrap();
     assert_eq!(state.skipped_epochs.u64(), 11);
 
     state.params.inflation_enabled = true;
     let result = state
-        .after_epoch_end(deps.as_ref(), DAY, 41u64.into())
+        .after_epoch_end(deps.as_mut(), DAY, 41u64.into())
         .unwrap();
     assert!(
         matches!(result.messages.last().unwrap().msg, CosmosMsg::Custom(HostMsg::InflationEvent {epoch_number,..}) if epoch_number.u64()==30)
@@ -436,5 +486,290 @@ fn invalid_edits_leave_state_unchanged() {
         )
         .is_err());
         assert_eq!(STATE.load(deps.as_ref().storage).unwrap(), initial);
+    }
+}
+
+fn callback(
+    deps: DepsMut<HostQuery>,
+    msg: ExecuteMsg,
+) -> StdResult<Response<HostMsg>> {
+    execute(deps, mock_env(), mock_info(&adapter(), &[]), msg)
+}
+
+fn harvest(epoch: u64, elapsed: u64, duration: u64) -> ExecuteMsg {
+    ExecuteMsg::Harvest {
+        epoch_number: epoch.into(),
+        elapsed_nanos: elapsed.into(),
+        duration_nanos: duration.into(),
+    }
+}
+
+#[test]
+fn harvest_rounds_each_bucket_cumulatively_and_closes_once() {
+    let mut deps = mock_dependencies();
+    let mut initial = state();
+    // Ten unibi daily, split into two staking, three community and five reserve.
+    initial.params.polynomial_factors = vec!["0.000300".into()];
+    STATE.save(deps.as_mut().storage, &initial).unwrap();
+    ADAPTER.save(deps.as_mut().storage, &adapter()).unwrap();
+    let close = ExecuteMsg::AfterEpochEnd {
+        epoch_identifier: DAY.into(),
+        epoch_number: 30u64.into(),
+    };
+    assert!(execute(
+        deps.as_mut(),
+        mock_env(),
+        mock_info("admin", &[]),
+        harvest(30, 1, 3)
+    )
+    .is_err());
+    for (msg, staking, community, reserve) in [
+        (harvest(30, 1, 3), 0u64, 1u64, 1u64),
+        (harvest(30, 2, 3), 1, 1, 2),
+        (close, 1, 1, 2),
+    ] {
+        assert_eq!(STATE.load(&deps.storage).unwrap().period.u64(), 0);
+        let result = callback(deps.as_mut(), msg.clone()).unwrap();
+        assert_eq!(
+            result.messages[..4]
+                .iter()
+                .map(|m| m.msg.clone())
+                .collect::<Vec<_>>(),
+            [
+                HostMsg::MintModule {
+                    amount: (staking + community + reserve).into()
+                },
+                HostMsg::FundStaking {
+                    amount: staking.into()
+                },
+                HostMsg::FundCommunity {
+                    amount: community.into()
+                },
+                HostMsg::FundReserve {
+                    amount: (reserve + 7).into()
+                },
+            ]
+            .map(CosmosMsg::Custom)
+        );
+        assert!(callback(deps.as_mut(), msg).unwrap().messages.is_empty());
+    }
+    assert_eq!(STATE.load(&deps.storage).unwrap().period.u64(), 1);
+}
+
+#[test]
+fn disabled_harvest_advances_time_without_skipping_a_day() {
+    let mut deps = mock_dependencies();
+    let mut initial = state();
+    initial.params.inflation_enabled = false;
+    initial.params.polynomial_factors = vec!["0.000300".into()];
+    STATE.save(deps.as_mut().storage, &initial).unwrap();
+    ADAPTER.save(deps.as_mut().storage, &adapter()).unwrap();
+    assert!(callback(deps.as_mut(), harvest(2, 2, 4))
+        .unwrap()
+        .messages
+        .is_empty());
+    for invalid in [
+        harvest(1, 3, 4),
+        harvest(2, 1, 4),
+        harvest(2, 3, 5),
+        harvest(2, 4, 4),
+        harvest(2, 0, 0),
+    ] {
+        assert!(callback(deps.as_mut(), invalid).is_err());
+    }
+    assert_eq!(STATE.load(&deps.storage).unwrap(), initial);
+    execute(
+        deps.as_mut(),
+        mock_env(),
+        mock_info("admin", &[]),
+        ExecuteMsg::ToggleInflation { enabled: true },
+    )
+    .unwrap();
+    let result = callback(
+        deps.as_mut(),
+        ExecuteMsg::AfterEpochEnd {
+            epoch_identifier: DAY.into(),
+            epoch_number: 2u64.into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        result.messages[0].msg,
+        CosmosMsg::Custom(HostMsg::MintModule {
+            amount: 6u64.into()
+        })
+    );
+}
+
+#[test]
+fn new_epoch_discards_unsettled_time_and_edits_apply_next_day() {
+    let mut deps = mock_dependencies();
+    let mut initial = state();
+    initial.params.polynomial_factors = vec!["0.000300".into()];
+    STATE.save(deps.as_mut().storage, &initial).unwrap();
+    ADAPTER.save(deps.as_mut().storage, &adapter()).unwrap();
+
+    // Each first half pays 1 + 1 + 2 unibi, even after a missed day-end.
+    for day in [1, 3] {
+        let first = callback(deps.as_mut(), harvest(day, 1, 2)).unwrap();
+        assert_eq!(
+            first.messages[0].msg,
+            CosmosMsg::Custom(HostMsg::MintModule {
+                amount: 4u64.into()
+            })
+        );
+    }
+    execute(
+        deps.as_mut(),
+        mock_env(),
+        mock_info("admin", &[]),
+        from_json(r#"{"edit_params":{"polynomial_factors":["0","0","0","0","0","0.000600"]}}"#).unwrap(),
+    ).unwrap();
+    // Complete the original ten before switching to twenty tomorrow.
+    let last = callback(
+        deps.as_mut(),
+        ExecuteMsg::AfterEpochEnd {
+            epoch_identifier: DAY.into(),
+            epoch_number: 3u64.into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        last.messages[0].msg,
+        CosmosMsg::Custom(HostMsg::MintModule {
+            amount: 6u64.into()
+        })
+    );
+
+    let next = callback(deps.as_mut(), harvest(4, 1, 2)).unwrap();
+    assert_eq!(
+        next.messages[0].msg,
+        CosmosMsg::Custom(HostMsg::MintModule {
+            amount: 9u64.into()
+        })
+    );
+}
+
+#[test]
+fn partial_final_day_cannot_issue_again_after_pause_or_failed_close() {
+    for pause in [true, false] {
+        let mut deps = mock_dependencies();
+        let mut initial = state();
+        initial.params.max_period = 1u64.into();
+        initial.params.polynomial_factors = vec!["0.003000".into()];
+        initial.params.inflation_distribution = Distribution {
+            staking_rewards: "0.3".into(),
+            community_pool: "0.3".into(),
+            strategic_reserves: "0.4".into(),
+        };
+        STATE.save(deps.as_mut().storage, &initial).unwrap();
+        ADAPTER.save(deps.as_mut().storage, &adapter()).unwrap();
+        let first = callback(deps.as_mut(), harvest(30, 1, 2)).unwrap();
+        assert_eq!(
+            first.messages[0].msg,
+            CosmosMsg::Custom(HostMsg::MintModule {
+                amount: 50u64.into()
+            })
+        );
+        if pause {
+            for enabled in [false, true] {
+                execute(
+                    deps.as_mut(),
+                    mock_env(),
+                    mock_info("admin", &[]),
+                    ExecuteMsg::ToggleInflation { enabled },
+                )
+                .unwrap();
+                if !enabled {
+                    assert!(callback(
+                        deps.as_mut(),
+                        ExecuteMsg::AfterEpochEnd {
+                            epoch_identifier: DAY.into(),
+                            epoch_number: 30u64.into()
+                        }
+                    )
+                    .unwrap()
+                    .messages
+                    .is_empty());
+                }
+            }
+        }
+        // A failed close leaves exactly the cursor from the last successful harvest.
+        assert!(callback(deps.as_mut(), harvest(31, 1, 2))
+            .unwrap()
+            .messages
+            .is_empty());
+        let stored = STATE.load(&deps.storage).unwrap();
+        assert_eq!(stored.period.u64(), 1);
+        assert_eq!(stored.skipped_epochs.u64(), 0);
+    }
+}
+
+#[test]
+fn period_33_matches_mainnet_day_and_prorates_two_real_headers() {
+    // cataclysm-1 day 1140 began at height 52,947,253. Sample heights
+    // 52,988,400 and 52,992,000 using their offsets from that timestamp.
+    let mut deps = mock_dependencies();
+    let mut policy = state();
+    policy.period = 33u64.into();
+    policy.skipped_epochs = 144u64.into();
+    let mut total = Uint256::zero();
+    for (sample, expected) in [
+        (Some((39_112_267_432_638, 86_400_000_000_000)), None),
+        (
+            Some((42_525_958_816_956, 86_400_000_000_000)),
+            Some(12_629_234_936u64),
+        ),
+        (None, None),
+    ] {
+        let response = policy
+            .settle(deps.as_mut(), 1140u64.into(), sample)
+            .unwrap();
+        let CosmosMsg::Custom(HostMsg::MintModule { amount }) =
+            response.messages[0].msg
+        else {
+            panic!("missing mint")
+        };
+        if let Some(expected) = expected {
+            assert_eq!(amount, Uint256::from(expected));
+        }
+        total += amount;
+    }
+    // The preceding day's inflation event in block 52,947,253.
+    assert_eq!(total, Uint256::from(319_643_979_401u64));
+}
+
+#[test]
+fn toggle_at_payment_applies_to_the_whole_unsettled_interval() {
+    let mut deps = mock_dependencies();
+    let mut initial = state();
+    // 300 unibi daily split into 102, 96 and 102.
+    initial.params.polynomial_factors = vec!["0.009000".into()];
+    initial.params.inflation_distribution = Distribution {
+        staking_rewards: "0.34".into(),
+        community_pool: "0.32".into(),
+        strategic_reserves: "0.34".into(),
+    };
+    STATE.save(deps.as_mut().storage, &initial).unwrap();
+    ADAPTER.save(deps.as_mut().storage, &adapter()).unwrap();
+    for (enabled, elapsed) in [(false, 1), (true, 2)] {
+        execute(
+            deps.as_mut(),
+            mock_env(),
+            mock_info("admin", &[]),
+            ExecuteMsg::ToggleInflation { enabled },
+        )
+        .unwrap();
+        let result = callback(deps.as_mut(), harvest(1, elapsed, 3)).unwrap();
+        if enabled {
+            assert_eq!(
+                result.messages[0].msg,
+                CosmosMsg::Custom(HostMsg::MintModule {
+                    amount: 100u64.into()
+                })
+            );
+        } else {
+            assert!(result.messages.is_empty());
+        }
     }
 }
