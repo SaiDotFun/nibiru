@@ -10,8 +10,14 @@ the root module:
      to ROOT_MODULE/<dir>. Comments and raw strings (struct tags) stay.
   2. Rewrites //go:linkname targets the same way.
   3. Deletes the copies' go.mod and go.sum.
-  4. Drops their replace and require lines from the root go.mod.
+  4. Drops their replace and require lines from the root go.mod and rewrites
+     their `tool` lines.
   5. With --run: gofmt -w on changed files, then `go mod tidy`.
+
+A module stays as it is (replace line and go.mod kept) while a package from a
+module outside the repo imports it: folding it would make that importer pull
+the upstream copy next to the in-tree one. `go list -deps -test ./...` finds
+those importers.
 
 Dry run (default) prints the plan and writes nothing. --run applies it.
 """
@@ -49,6 +55,7 @@ class Plan:
     gomod: str = ""  # new root go.mod text
     delete: list[Path] = field(default_factory=list)
     protos: list[str] = field(default_factory=list)  # .proto files naming old paths
+    kept: dict[str, list[str]] = field(default_factory=dict)  # old path -> outside importers
 
 
 def parse_go_mod(text: str) -> tuple[str, list[tuple[str, str]]]:
@@ -75,17 +82,70 @@ def parse_go_mod(text: str) -> tuple[str, list[tuple[str, str]]]:
     return module, local
 
 
-def edit_go_mod(text: str, olds: set[str]) -> str:
-    """Drop replace and require lines whose module path is in olds."""
+def edit_go_mod(text: str, mods: list["Module"]) -> str:
+    """Drop replace and require lines of folded modules; rewrite tool lines."""
+    olds = {m.old for m in mods}
     out = []
+    block = ""
     for raw in text.splitlines(keepends=True):
         words = raw.split("//", 1)[0].split()
-        if words and words[0] in ("replace", "require"):
-            words = words[1:]
-        if words and words[0] in olds and ("=>" in words or len(words) == 2):
+        if len(words) == 2 and words[1] == "(":
+            block = words[0]
+        elif words == [")"]:
+            block = ""
+        kind = block
+        if words and words[0] in ("replace", "require", "tool"):
+            kind, words = words[0], words[1:]
+        if kind in ("replace", "require") and words and words[0] in olds \
+                and ("=>" in words or len(words) == 2):
             continue
+        if kind == "tool" and len(words) == 1:
+            for m in mods:  # longest path first
+                if words[0] == m.old or words[0].startswith(m.old + "/"):
+                    raw = raw.replace(words[0], m.new + words[0][len(m.old):], 1)
+                    break
         out.append(raw)
     return "".join(out)
+
+
+def outside_importers(listing: str, olds: set[str], root_module: str) -> dict[str, list[str]]:
+    """Map each old module path to packages outside the repo that import it.
+
+    listing has one line per package: import path, module path, imports,
+    separated by tabs (see go_list). Packages of the root module and of
+    modules in olds are inside the repo. Modules found are removed from the
+    fold and the search repeats, since a kept module may import another one.
+    """
+    rows = []
+    for line in listing.splitlines():
+        parts = line.split("\t")
+        if len(parts) == 3:
+            rows.append((parts[0], parts[1], parts[2].split()))
+    folded = set(olds)
+    found: dict[str, list[str]] = {}
+    while True:
+        new: dict[str, list[str]] = {}
+        for pkg, module, imports in rows:
+            if not module or module == root_module or module in folded:
+                continue
+            for imp in imports:
+                for old in folded:
+                    if imp == old or imp.startswith(old + "/"):
+                        new.setdefault(old, []).append(f"{pkg} ({module})")
+        if not new:
+            return found
+        for old, importers in new.items():
+            found[old] = sorted(set(importers))
+            folded.discard(old)
+
+
+def go_list(root: Path) -> str:
+    fmt = "{{.ImportPath}}\t{{with .Module}}{{.Path}}{{end}}\t{{join .Imports \" \"}}"
+    result = subprocess.run(["go", "list", "-deps", "-test", "-f", fmt, "./..."],
+                            cwd=root, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise SystemExit(f"error: go list failed:\n{result.stderr}")
+    return result.stdout
 
 
 def go_version(text: str) -> str:
@@ -191,7 +251,7 @@ def go_files(root: Path, skip: list[Path]):
         yield path
 
 
-def make_plan(root: Path) -> Plan:
+def make_plan(root: Path, listing: str | None = None) -> Plan:
     gomod_path = root / "go.mod"
     gomod = gomod_path.read_text()
     root_module, local = parse_go_mod(gomod)
@@ -205,7 +265,9 @@ def make_plan(root: Path) -> Plan:
             raise SystemExit(f"error: replace target {target} for {old} has no go.mod")
         mods.append(Module(old, rel, f"{root_module}/{rel}", go_version(nested.read_text())))
     mods.sort(key=lambda m: len(m.old), reverse=True)  # longest path wins
-    plan = Plan(root_module, mods)
+    kept = outside_importers(listing, {m.old for m in mods}, root_module) if listing else {}
+    plan = Plan(root_module, [m for m in mods if m.old not in kept], kept=kept)
+    mods = plan.modules
 
     # Other nested modules (not folded) keep their own imports.
     folded = {root / m.rel for m in mods}
@@ -224,7 +286,7 @@ def make_plan(root: Path) -> Plan:
         if not any(part in SKIP_DIRS for part in rel.parts) and pattern.search(path.read_text()):
             plan.protos.append(rel.as_posix())
 
-    plan.gomod = edit_go_mod(gomod, {m.old for m in mods})
+    plan.gomod = edit_go_mod(gomod, mods)
     for m in mods:
         for name in ("go.mod", "go.sum"):
             if (root / m.rel / name).is_file():
@@ -237,6 +299,9 @@ def describe(plan: Plan) -> str:
     for m in sorted(plan.modules, key=lambda m: m.old):
         warn = "  (go %s: loop variables become per-iteration)" % m.go if older_than(m.go, LOOPVAR_GO) else ""
         lines.append(f"  {m.old} -> {m.new}  [{plan.counts.get(m.old, 0)} literals]{warn}")
+    for old, importers in sorted(plan.kept.items()):
+        lines.append(f"  KEPT {old}: imported from outside the repo by {len(importers)} packages, e.g.")
+        lines += [f"    {x}" for x in importers[:3]]
     lines += ["", f"files to rewrite: {len(plan.edits)}",
               f"files to delete: {len(plan.delete)}"]
     lines += [f"  {p}" for p in plan.delete]
@@ -274,9 +339,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--run", action="store_true", help="apply the plan (default: dry run)")
     parser.add_argument("--no-tidy", action="store_true", help="skip go mod tidy after --run")
     parser.add_argument("--root", type=Path, default=ROOT, help="repository root")
+    parser.add_argument("--no-import-check", action="store_true",
+                        help="skip the go list check for importers outside the repo")
     args = parser.parse_args(argv)
     root = args.root.resolve()
-    plan = make_plan(root)
+    plan = make_plan(root, None if args.no_import_check else go_list(root))
     print(describe(plan))
     if not plan.modules:
         print("\nnothing to fold: go.mod has no local replace lines")

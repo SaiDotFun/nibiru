@@ -42,6 +42,11 @@ replace (
 )
 
 replace upstream.io/math/extra => ./lib/third_party/extra
+
+tool (
+	upstream.io/math/cmd/gen
+	other.io/keep/cmd/x
+)
 """
 
 MATH_GO = """package math
@@ -106,11 +111,30 @@ class Parsing(unittest.TestCase):
         ])
 
     def test_edit_go_mod_drops_folded_require_and_replace(self):
-        out = fold.edit_go_mod(ROOT_GO_MOD, {"upstream.io/math", "upstream.io/math/extra"})
+        mods = [fold.Module("upstream.io/math/extra", "lib/third_party/extra", "example.com/root/lib/third_party/extra"),
+                fold.Module("upstream.io/math", "lib/third_party/math", "example.com/root/lib/third_party/math")]
+        out = fold.edit_go_mod(ROOT_GO_MOD, mods)
+        self.assertIn("\texample.com/root/lib/third_party/math/cmd/gen\n", out)
+        self.assertIn("\tother.io/keep/cmd/x\n", out)
         self.assertNotIn("upstream.io/math ", out)
         self.assertNotIn("upstream.io/math/extra", out)
         self.assertIn("other.io/keep v1.2.3", out)
         self.assertIn("other.io/keep => other.io/keep v1.2.4", out)
+
+    def test_outside_importers_repeat_until_stable(self):
+        listing = "\n".join([
+            "example.com/root/app\texample.com/root\tupstream.io/a upstream.io/b",
+            "upstream.io/a\tupstream.io/a\tupstream.io/b fmt",
+            "upstream.io/b\tupstream.io/b\tfmt",
+            "remote.io/x\tremote.io/x\tupstream.io/a",
+            "fmt\t\t",
+        ])
+        kept = fold.outside_importers(listing, {"upstream.io/a", "upstream.io/b"}, "example.com/root")
+        # remote.io/x keeps a; a then imports b from outside the fold, so b stays too.
+        self.assertEqual(kept, {"upstream.io/a": ["remote.io/x (remote.io/x)"],
+                                "upstream.io/b": ["upstream.io/a (upstream.io/a)"]})
+        self.assertEqual(fold.outside_importers(listing.replace("remote.io/x\tremote.io/x\tupstream.io/a", ""),
+                                                {"upstream.io/a", "upstream.io/b"}, "example.com/root"), {})
 
     def test_go_version_compare(self):
         self.assertTrue(fold.older_than("1.18", (1, 22)))
@@ -124,9 +148,8 @@ class Rewriting(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp)
         root = self.tmp
-        write(root, "go.mod", ROOT_GO_MOD.replace(
-            "\tupstream.io/math/extra v1.0.0 // indirect\n\tother.io/keep v1.2.3\n", "").replace(
-            "\tother.io/keep => other.io/keep v1.2.4\n", ""))
+        write(root, "go.mod", ROOT_GO_MOD.replace("\tother.io/keep v1.2.3\n", "").replace(
+            "\tother.io/keep => other.io/keep v1.2.4\n", "").split("\ntool (")[0])
         write(root, "lib/third_party/math/go.mod", "module upstream.io/math\n\ngo 1.18\n")
         write(root, "lib/third_party/math/go.sum", "")
         write(root, "lib/third_party/math/math.go", MATH_GO)
@@ -178,7 +201,7 @@ class Rewriting(unittest.TestCase):
     def test_dry_run_writes_nothing(self):
         before = {p: p.read_bytes() for p in self.tmp.rglob("*") if p.is_file()}
         with redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(fold.main(["--root", str(self.tmp)]), 0)
+            self.assertEqual(fold.main(["--root", str(self.tmp), "--no-import-check"]), 0)
         after = {p: p.read_bytes() for p in self.tmp.rglob("*") if p.is_file()}
         self.assertEqual(before, after)
         self.assertIn("dry run", out.getvalue())
