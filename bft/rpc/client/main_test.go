@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"github.com/NibiruChain/nibiru/v2/bft/abci/example/kvstore"
+	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	nm "github.com/NibiruChain/nibiru/v2/bft/node"
 	rpctest "github.com/NibiruChain/nibiru/v2/bft/rpc/test"
 )
