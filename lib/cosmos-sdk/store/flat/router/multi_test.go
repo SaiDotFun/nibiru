@@ -21,8 +21,8 @@ import (
 
 // view is what one request reads: the stores and the block time of a height.
 type view struct {
-	types.CacheMultiStore
-	time time.Time
+	stores types.CacheMultiStore
+	time   time.Time
 }
 
 type committer interface {
@@ -121,8 +121,8 @@ func TestRouterAcrossTheSwitch(t *testing.T) {
 			require.NoError(t, err)
 			want, err := viewAt(reference)(h)
 			require.NoError(t, err)
-			require.Equal(t, scan(want, false), scan(got, false), "height %d", h)
-			require.Equal(t, scan(want, true), scan(got, true), "height %d in reverse", h)
+			require.Equal(t, scan(want.stores, false), scan(got.stores, false), "height %d", h)
+			require.Equal(t, scan(want.stores, true), scan(got.stores, true), "height %d in reverse", h)
 			require.True(t, want.time.Equal(got.time), "block time at %d", h)
 			require.Equal(t, h >= first, served[h] == "flat", "height %d with flat from %d", h, first)
 		}
