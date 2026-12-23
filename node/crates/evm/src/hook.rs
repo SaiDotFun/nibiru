@@ -40,7 +40,8 @@ pub(crate) trait Hook {
     /// A message starts: the transaction's own, or one that a precompile
     /// sends.
     fn tx_start(&mut self, _gas_limit: u64) {}
-    fn tx_end(&mut self, _gas_used: u64) {}
+    /// Follows every `tx_start`. `None` if the message was refused.
+    fn tx_end(&mut self, _gas_used: Option<u64>) {}
     fn enter(&mut self, _: Enter<'_>) {}
     fn exit(&mut self, _: Exit<'_>) {}
 

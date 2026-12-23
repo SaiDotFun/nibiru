@@ -339,11 +339,11 @@ impl<'a> Evm<'a> {
         if let Some(hook) = &mut self.hook {
             hook.tx_start(msg.gas_limit);
         }
-        let receipt = self.apply_message(msg)?;
+        let receipt = self.apply_message(msg);
         if let Some(hook) = &mut self.hook {
-            hook.tx_end(receipt.gas_used);
+            hook.tx_end(receipt.as_ref().ok().map(|r| r.gas_used));
         }
-        Ok(receipt)
+        receipt
     }
 
     /// `ApplyEvmMsg` without the commit.
