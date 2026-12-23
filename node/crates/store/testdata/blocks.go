@@ -6,17 +6,20 @@
 //	go run ./node/crates/store/testdata/blocks.go SEED CASES BLOCKS > FILE
 //
 // A case has several stores with binary names, deletes, rewrites of the same
-// value, empty and large values, restarts, and upgrades that add and remove
-// stores.
+// value, empty and large values, restarts, upgrades that add and remove stores,
+// pruning, and reads at old heights.
 package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"hash"
 	"os"
 	"slices"
 	"strconv"
@@ -26,7 +29,10 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/prune"
+	pruningtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 )
 
@@ -36,6 +42,8 @@ type result struct {
 	Seed   uint64   `json:"seed"`
 	First  int64    `json:"first"`
 	Hashes []string `json:"hashes"`
+	// Reads has one SHA-256 per height read, over everything the reads returned.
+	Reads []string `json:"reads"`
 	// Records is the SHA-256 of every live, history and changed-key record and
 	// of the summaries of the mounted stores after the last block.
 	Records string `json:"records"`
@@ -140,6 +148,7 @@ func run(seed uint64, blocks int) result {
 	n.open(names)
 
 	out := result{Seed: seed, First: n.first}
+	oldest := n.first
 	for i := range blocks {
 		if i > 0 {
 			switch r.below(12) {
@@ -172,6 +181,22 @@ func run(seed uint64, blocks int) result {
 			}
 		}
 		out.Hashes = append(out.Hashes, hex.EncodeToString(n.store.Commit().Hash))
+
+		tip := n.first + int64(i)
+		if r.below(10) == 0 {
+			if keep := int64(r.below(15)); tip-keep >= n.first {
+				pruneTo(db, tip, keep)
+				oldest = max(oldest, tip-keep)
+			}
+		}
+		if r.below(6) == 0 || i == blocks-1 {
+			refused(db, oldest-1, flat.ErrPruned)
+			refused(db, tip+1, flat.ErrFutureHeight)
+			for range 3 {
+				height := oldest + int64(r.below(int(tip-oldest+1)))
+				out.Reads = append(out.Reads, readAt(db, height, &r))
+			}
+		}
 	}
 	out.Records = n.records()
 	check(n.store.Close())
@@ -179,12 +204,65 @@ func run(seed uint64, blocks int) result {
 	return out
 }
 
+// pruneTo keeps tip and the keep heights below it.
+func pruneTo(db *pebble.DB, tip, keep int64) {
+	p, err := prune.New(db, pruningtypes.NewCustomPruningOptions(uint64(keep), 10), 0)
+	check(err)
+	_, err = p.Prune(context.Background(), tip)
+	check(err)
+	p.Close()
+}
+
+func refused(db *pebble.DB, height int64, want error) {
+	if _, err := history.NewReader(db, height); !errors.Is(err, want) {
+		check(fmt.Errorf("height %d gave %v, want %v", height, err, want))
+	}
+}
+
+// readAt scans every store of the pool, also those not mounted now, and reads
+// single keys.
+func readAt(db *pebble.DB, height int64, r *rng) string {
+	reader, err := history.NewReader(db, height)
+	check(err)
+	sum := sha256.New()
+	scan := func(store string, start, end []byte, reverse bool) {
+		it, err := reader.Iterator(store, start, end, reverse)
+		check(err)
+		count := uint32(0)
+		for ; it.Valid(); it.Next() {
+			add(sum, it.Key())
+			add(sum, it.Value())
+			count++
+		}
+		check(it.Error())
+		check(it.Close())
+		add(sum, binary.BigEndian.AppendUint32(nil, count))
+	}
+	for _, store := range pool {
+		scan(store, nil, nil, false)
+		scan(store, nil, nil, true)
+		a, b := r.key(), r.key()
+		scan(store, a, b, false)
+		scan(store, a, b, true)
+		scan(store, a, nil, true)
+		scan(store, nil, b, false)
+		for range 4 {
+			value, err := reader.Get(store, r.key())
+			check(err)
+			add(sum, flat.EncodeValue(value))
+		}
+	}
+	check(reader.Close())
+	return hex.EncodeToString(sum.Sum(nil))
+}
+
+func add(sum hash.Hash, b []byte) {
+	sum.Write(binary.BigEndian.AppendUint32(nil, uint32(len(b))))
+	sum.Write(b)
+}
+
 func (n *node) records() string {
 	sum := sha256.New()
-	add := func(b []byte) {
-		sum.Write(binary.BigEndian.AppendUint32(nil, uint32(len(b))))
-		sum.Write(b)
-	}
 	first := binary.BigEndian.AppendUint64(nil, uint64(n.first))
 	it, err := n.db.NewIter(&pebble.IterOptions{
 		LowerBound: []byte{flat.NSLive}, UpperBound: []byte{flat.NSSummary},
@@ -197,8 +275,8 @@ func (n *node) records() string {
 			key[0] == flat.NSChanged && bytes.HasPrefix(key[1:], first) {
 			continue
 		}
-		add(key)
-		add(it.Value())
+		add(sum, key)
+		add(sum, it.Value())
 	}
 	check(it.Error())
 	check(it.Close())
@@ -211,8 +289,8 @@ func (n *node) records() string {
 			value = slices.Clone(value)
 			check(closer.Close())
 		}
-		add([]byte(name))
-		add(value)
+		add(sum, []byte(name))
+		add(sum, value)
 	}
 	return hex.EncodeToString(sum.Sum(nil))
 }
