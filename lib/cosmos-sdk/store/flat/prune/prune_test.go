@@ -18,6 +18,7 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning"
 	pruningtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning/types"
 )
@@ -97,8 +98,8 @@ func (c *chain) commit(t testing.TB) int64 {
 		}
 	}
 	require.NoError(t, batch.Set(flat.SummaryKey("bank"), fmt.Appendf(nil, "summary %d", height), nil))
-	require.NoError(t, batch.Set(commitInfoKey(height), []byte("info"), nil))
-	require.NoError(t, batch.Set(flat.MetaKey("commit/latest"), []byte("latest"), nil))
+	require.NoError(t, batch.Set(history.CommitInfoKey(height), []byte("info"), nil))
+	require.NoError(t, batch.Set(history.LatestKey(), []byte("latest"), nil))
 	require.NoError(t, batch.Commit(pebble.Sync))
 	c.states = append(c.states, next)
 	return height
@@ -365,11 +366,11 @@ func requireCommitInfo(t testing.TB, r pebble.Reader, oldest, tip int64) {
 	t.Helper()
 	want := map[string]string{}
 	for height := oldest; height <= tip; height++ {
-		want[string(commitInfoKey(height))] = "info"
+		want[string(history.CommitInfoKey(height))] = "info"
 	}
 	got := dump(t, r, flat.NSMeta)
 	delete(got, string(cutoffKey))
-	delete(got, string(flat.MetaKey("commit/latest")))
+	delete(got, string(history.LatestKey()))
 	require.Equal(t, want, got)
 }
 
@@ -474,7 +475,7 @@ func TestCommitInfoIsDeletedWithItsHeight(t *testing.T) {
 	_, err := p.Prune(context.Background(), c.tip())
 	require.NoError(t, err)
 	requireCommitInfo(t, db, 297, 300)
-	latest, closer, err := db.Get(flat.MetaKey("commit/latest"))
+	latest, closer, err := db.Get(history.LatestKey())
 	require.NoError(t, err)
 	require.Equal(t, "latest", string(latest))
 	require.NoError(t, closer.Close())

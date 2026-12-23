@@ -20,6 +20,7 @@ import (
 	"github.com/cockroachdb/pebble"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
 	pruningtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning/types"
 )
 
@@ -49,12 +50,6 @@ func Cutoff(r pebble.Reader) (int64, error) {
 		return 0, fmt.Errorf("%w: prune cutoff %x", flat.ErrCorrupt, bz)
 	}
 	return int64(binary.BigEndian.Uint64(bz)), nil
-}
-
-// commitInfoKey is the key under which flat/multi stores a height's commit
-// info. That package imports this one, so the encoding is repeated here.
-func commitInfoKey(height int64) []byte {
-	return binary.BigEndian.AppendUint64(flat.MetaKey("commit/"), uint64(height))
 }
 
 // Pruner applies the node's pruning settings to one database. Create at most
@@ -238,7 +233,7 @@ func (p *Pruner) persist(cutoff int64) (err error) {
 	if err := batch.Set(cutoffKey, value, nil); err != nil {
 		return err
 	}
-	if err := batch.DeleteRange(commitInfoKey(0), commitInfoKey(cutoff), nil); err != nil {
+	if err := batch.DeleteRange(history.CommitInfoKey(0), history.CommitInfoKey(cutoff), nil); err != nil {
 		return err
 	}
 	return batch.Commit(pebble.Sync)
