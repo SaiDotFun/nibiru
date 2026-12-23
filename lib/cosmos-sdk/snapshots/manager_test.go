@@ -2,6 +2,7 @@ package snapshots_test
 
 import (
 	"errors"
+	"path/filepath"
 	"testing"
 
 	db "github.com/cometbft/cometbft-db"
@@ -245,6 +246,41 @@ func TestManager_Restore(t *testing.T) {
 		Metadata: types.Metadata{ChunkHashes: checksums(chunks)},
 	})
 	require.NoError(t, err)
+}
+
+// A process that dies during a restore leaves chunks that no snapshot lists. The
+// next restore removes them, and keeps the snapshots that are listed.
+func TestManager_RestoreDeletesUnlistedChunks(t *testing.T) {
+	store := setupStore(t)
+	listed, err := store.List()
+	require.NoError(t, err)
+	require.NotEmpty(t, listed)
+	chunks := snapshotItems([][]byte{{1, 2, 3}, {4, 5, 6}}, newExtSnapshotter(10))
+	restore := func(height uint64) *snapshots.Manager {
+		manager := snapshots.NewManager(store, opts, &mockSnapshotter{}, nil, log.NewNopLogger())
+		require.NoError(t, manager.RegisterExtensions(newExtSnapshotter(0)))
+		require.NoError(t, manager.Restore(types.Snapshot{
+			Height:   height,
+			Format:   types.CurrentFormat,
+			Hash:     []byte{1, 2, 3},
+			Chunks:   uint32(len(chunks) + 1),
+			Metadata: types.Metadata{ChunkHashes: append(checksums(chunks), []byte{0})},
+		}))
+		return manager
+	}
+
+	_, err = restore(100).RestoreChunk(chunks[0]) // never gets its last chunk
+	require.NoError(t, err)
+	left := store.PathChunk(100, types.CurrentFormat, 0)
+	require.FileExists(t, left)
+
+	restore(101)
+	require.NoDirExists(t, filepath.Dir(filepath.Dir(left)))
+	for _, snapshot := range listed {
+		for i := uint32(0); i < snapshot.Chunks; i++ {
+			require.FileExists(t, store.PathChunk(snapshot.Height, snapshot.Format, i))
+		}
+	}
 }
 
 func TestManager_TakeError(t *testing.T) {

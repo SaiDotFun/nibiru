@@ -312,6 +312,10 @@ func (m *Manager) RestoreWithAppHash(snapshot types.Snapshot, appHash []byte) er
 		return err
 	}
 
+	if err := m.store.deleteUnlisted(); err != nil {
+		m.logger.Error("failed to delete the chunks of an earlier restore", "err", err)
+	}
+
 	// Start an asynchronous snapshot restoration, passing chunks and completion status via channels.
 	chChunkIDs := make(chan uint32, chunkIDBufferSize)
 	chDone := make(chan restoreDone, 1)
