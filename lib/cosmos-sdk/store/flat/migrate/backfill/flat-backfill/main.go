@@ -21,6 +21,7 @@ import (
 	"github.com/cockroachdb/pebble"
 	dbm "github.com/cometbft/cometbft-db"
 	"github.com/syndtr/goleveldb/leveldb/opt"
+	"golang.org/x/time/rate"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/backfill"
 )
@@ -38,9 +39,17 @@ func run() (err error) {
 	dest := flag.String("dest", "", "directory holding flat.db")
 	workers := flag.Int("workers", 4, "spans of heights to convert at once")
 	cacheMiB := flag.Int64("cache-mib", 1024, "block cache for each Pebble database")
+	maxIO := flag.Int("max-io", 0, "source reads plus records written per second (default: no limit)")
 	flag.Parse()
 	if *source == "" || *dest == "" {
 		return errors.New("-source and -dest are required")
+	}
+	if *maxIO < 0 {
+		return errors.New("-max-io must not be negative")
+	}
+	var limiter *rate.Limiter
+	if *maxIO > 0 {
+		limiter = rate.NewLimiter(rate.Limit(*maxIO), 1)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -63,7 +72,7 @@ func run() (err error) {
 	var reported time.Time
 	var last backfill.Progress
 	err = backfill.Run(ctx, backfill.Config{
-		Source: src, Dest: dst.DB(), Workers: *workers,
+		Source: src, Dest: dst.DB(), Workers: *workers, Limiter: limiter,
 		OnPublish: func(p backfill.Progress) {
 			last = p
 			if time.Since(reported) >= 5*time.Second {
