@@ -1,6 +1,7 @@
 package keeper_test
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"testing"
@@ -381,4 +382,21 @@ func TestCorruptContractStateDoesNotHalt(t *testing.T) {
 	_, ok := k.GetWasmBlockHooksContract(ctx)
 	require.False(t, ok)
 	require.NotPanics(t, func() { nibiru.WasmKeeper.BeginBlockWasmHooks(ctx) })
+}
+
+// TestActivateContractOverEmptyAccount: anyone can send coins to the predicted
+// x-sudo address before the upgrade. Activation must still succeed and keep them.
+func TestActivateContractOverEmptyAccount(t *testing.T) {
+	nibiru, ctx := testapp.NewNibiruTestAppAndContext()
+	seedNative(t, nibiru, ctx)
+	c := nibiru.SudoKeeper.Contract()
+	hash := sha256.Sum256(c.Code)
+	predicted := wasmkeeper.BuildContractAddressPredictable(hash[:], c.Creator, []byte(c.Label), nil)
+	coins := sdk.NewCoins(sdk.NewInt64Coin("unibi", 7_654_321))
+	require.NoError(t, testapp.FundAccount(nibiru.BankKeeper, ctx, predicted, coins))
+	before := nibiru.AccountKeeper.GetAccount(ctx, predicted)
+
+	require.Equal(t, predicted, activate(t, nibiru, ctx))
+	require.Equal(t, coins, nibiru.BankKeeper.GetAllBalances(ctx, predicted))
+	require.Equal(t, before, nibiru.AccountKeeper.GetAccount(ctx, predicted))
 }
