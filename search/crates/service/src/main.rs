@@ -92,6 +92,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         path.into()
     });
     let evm = Arc::new(EvmIndex::open(evm_db, args.first_height)?);
+    evm::verify(&evm, &store)?;
 
     let search_time = Duration::from_secs(args.search_seconds);
     let mut urls = vec![args.node.clone(), archive_url.clone()];

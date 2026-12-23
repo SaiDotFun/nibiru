@@ -186,6 +186,29 @@ impl EvmIndex {
         batch.commit().map_err(storage)
     }
 
+    /// Fails unless every indexed block is also in the store this index is filled
+    /// from. `covered` is that store's coverage and `hash` reads the hash of one
+    /// of its blocks. Call it before answering: an index left over from another
+    /// chain would give that chain's logs. Blocks of a range link to each other,
+    /// so the hash of its last block stands for all of them.
+    pub fn verify(
+        &self,
+        covered: &[(u64, u64)],
+        hash: impl Fn(u64) -> Result<Option<Hash>>,
+    ) -> Result<()> {
+        for range in self.read().coverage()?.ranges() {
+            let inside = covered.iter().any(|(from, to)| *from <= range.from && range.to <= *to);
+            if !inside || hash(range.to)? != Some(range.hash) {
+                let (from, to) = (range.from, range.to);
+                return Err(Error::Storage(format!(
+                    "the Ethereum index holds blocks {from} to {to}, which the main index does not \
+                     have. Delete the Ethereum index, and it is filled again"
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// Indexes up to `max` blocks that another store already holds, newest
     /// first, and returns how many heights it dealt with. `covered` is that
     /// store's coverage and `load` reads one of its blocks. Zero means there is
@@ -252,14 +275,18 @@ impl EvmIndex {
     pub fn receipt(&self, hash: &Hash) -> Result<Option<(Receipt, Vec<Log>)>> {
         let r = self.read();
         match r.tx(hash)? {
-            Some(at) => Ok(r.receipts(at.0, at.1, at.1)?.pop()),
+            Some(at) => Ok(r.receipts(at.0, at.1, at.1, &|| Ok(()))?.pop()),
             None => self.absent(&r, hash),
         }
     }
 
     /// Receipts of a block in transaction order. `None` means there is no
-    /// block with that hash.
-    pub fn block_receipts(&self, id: BlockId) -> Result<Option<Vec<(Receipt, Vec<Log>)>>> {
+    /// block with that hash. `check` stops the search with the error it returns.
+    pub fn block_receipts(
+        &self,
+        id: BlockId,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<Option<Vec<(Receipt, Vec<Log>)>>> {
         let r = self.read();
         let height = match id {
             BlockId::Latest => self.head(&r)?,
@@ -270,7 +297,7 @@ impl EvmIndex {
             },
         };
         require(&r.coverage()?.heights(), height, height)?;
-        r.receipts(height, 0, u32::MAX).map(Some)
+        r.receipts(height, 0, u32::MAX, check).map(Some)
     }
 
     /// Logs of one block. Fails if no block has that hash. `check` stops the
@@ -393,11 +420,13 @@ impl Reader<'_> {
         height: u64,
         first: u32,
         last: u32,
+        check: &dyn Fn() -> Result<()>,
     ) -> Result<Vec<(Receipt, Vec<Log>)>> {
         let block_hash = self.block(height)?.0;
         let mut out = Vec::new();
         let (from, to) = (key(&[], (height, first)), key(&[], (height, last)));
         for row in self.range(&self.tables.receipts, from, to) {
+            check()?;
             let (at, row) = row?;
             let row = ReceiptRow::decode(&row[..]).map_err(|_| corrupt())?;
             let mut own = Vec::new();
@@ -448,11 +477,12 @@ impl Reader<'_> {
             // Move `at` forward until every clause has a log exactly there.
             let mut moved = true;
             while moved {
-                check()?;
                 moved = false;
                 for clause in &mut clauses {
                     let mut next = None;
                     for cursor in clause.iter_mut() {
+                        // A filter can name thousands of addresses.
+                        check()?;
                         let found = cursor.seek(self, at, to)?;
                         next = [next, found].into_iter().flatten().min();
                     }

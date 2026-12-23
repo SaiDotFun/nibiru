@@ -302,8 +302,10 @@ async fn slow_and_surplus_searches_end_with_an_error() {
     let busy = "too many searches are running, try again";
     assert_eq!((status, &body["error"]["data"]), (500, &busy.into()));
     let eth = |method, param| format!(r#"{{"id":1,"method":"{method}","params":[{param}]}}"#);
-    let (_, body) = post(port, &eth("eth_getLogs", "{}")).await;
-    assert_eq!(body["error"]["message"], busy);
+    for (method, param) in [("eth_getLogs", "{}"), ("eth_getBlockReceipts", r#""0x1""#)] {
+        let (_, body) = post(port, &eth(method, param)).await;
+        assert_eq!(body["error"]["message"], busy, "{method}");
+    }
     // Health and receipts still answer while searches are blocked.
     let hash = format!(r#""0x{}""#, "00".repeat(32));
     let (_, body) = post(port, &eth("eth_getTransactionReceipt", &hash)).await;

@@ -220,7 +220,7 @@ fn unindexed_heights_are_an_error() {
 
     index.append(&run[3..5]).unwrap();
     assert_eq!(index.receipt(&[1; 32]).unwrap(), None);
-    assert_eq!(index.block_receipts(BlockId::Hash([1; 32])).unwrap(), None);
+    assert_eq!(index.block_receipts(BlockId::Hash([1; 32]), &go_on).unwrap(), None);
     assert!(matches!(index.block_logs(&[1; 32], &any, &go_on), Err(Error::Query(_))));
     // Polling for logs after the newest block finds none yet.
     assert_eq!(index.logs(&any, Some(last + 1), None, Limits::default(), &go_on).unwrap(), []);
@@ -245,6 +245,42 @@ fn a_search_stops_when_told() {
         let result = index.logs(&filter, None, None, Limits::default(), &check);
         assert!(matches!(result, Err(Error::Query(m)) if m == "late"));
         assert_eq!(steps.get(), 11);
+    }
+}
+
+#[test]
+fn many_addresses_do_not_delay_a_stop() {
+    let (_dir, index) = open(1);
+    index.append(&[synthetic(1, &[vec![(1, vec![])]], false)]).unwrap();
+    let steps = std::cell::Cell::new(0);
+    let check = || {
+        steps.set(steps.get() + 1);
+        if steps.get() > 3 { Err(Error::Query("late".into())) } else { Ok(()) }
+    };
+    let addresses = (0..20_000u32).map(|n| hex_to(&format!("{n:x}"))).collect();
+    let filter = Filter { addresses, topics: vec![] };
+    assert!(index.logs(&filter, None, None, Limits::default(), &check).is_err());
+    assert_eq!(steps.get(), 4);
+}
+
+#[test]
+fn an_index_of_another_chain_is_refused() {
+    let blocks: Vec<_> = (1..=9).map(|h| synthetic(h, &[], false)).collect();
+    let (_dir, index) = open(1);
+    index.verify(&[], |_| Ok(None)).unwrap(); // nothing indexed yet
+    index.append(&blocks[..3]).unwrap();
+    index.append(&blocks[5..8]).unwrap();
+    let same = |h: u64| Ok(blocks.get(h as usize - 1).map(|b| b.hash));
+    index.verify(&[(1, 9)], same).unwrap();
+    index.verify(&[(1, 4), (6, 8)], same).unwrap();
+    // The main store is new, or shorter, or lacks a part.
+    for covered in [vec![], vec![(1, 7)], vec![(2, 9)], vec![(1, 3)]] {
+        assert!(index.verify(&covered, same).is_err(), "{covered:?}");
+    }
+    // Same heights, other blocks, in either range.
+    for other in [3, 8] {
+        let hash = |h| if h == other { Ok(Some([9; 32])) } else { same(h) };
+        assert!(index.verify(&[(1, 9)], hash).is_err());
     }
 }
 
@@ -447,9 +483,9 @@ fn a_skipped_block_hides_only_its_own_hashes() {
     for hash in &held {
         assert!(index.receipt(hash).is_err_and(hidden(bad.height)));
     }
-    assert!(index.block_receipts(BlockId::Hash(bad.hash)).is_err_and(hidden(bad.height)));
+    assert!(index.block_receipts(BlockId::Hash(bad.hash), &go_on).is_err_and(hidden(bad.height)));
     assert_eq!(index.receipt(&[1; 32]).unwrap(), None);
-    assert_eq!(index.block_receipts(BlockId::Hash([1; 32])).unwrap(), None);
+    assert_eq!(index.block_receipts(BlockId::Hash([1; 32]), &go_on).unwrap(), None);
     // Go has no receipt for a refused transaction, unless a later block
     // includes it.
     for hash in &refused {
