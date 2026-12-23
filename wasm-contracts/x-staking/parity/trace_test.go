@@ -18,9 +18,10 @@ import (
 	sdkmath "cosmossdk.io/math"
 	"github.com/stretchr/testify/require"
 
-	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 	"github.com/NibiruChain/nibiru/v2/app/appconst"
+	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/ed25519"
+	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	moduletestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module/testutil"
@@ -40,7 +41,7 @@ type obj = map[string]any
 type step struct {
 	Height int64  `json:"height"`
 	Time   string `json:"time"`
-	// Exactly one of the next three is set.
+	// One of the next three is set.
 	Execute obj    `json:"execute,omitempty"`
 	Sudo    obj    `json:"sudo,omitempty"`
 	End     bool   `json:"end_block,omitempty"`
@@ -173,7 +174,7 @@ func (r *recorder) AfterUnbondingInitiated(sdk.Context, uint64) error { return n
 type fixture struct {
 	rng        *rand.Rand
 	ctx        sdk.Context
-	key        sdk.StoreKey
+	key        *storetypes.KVStoreKey
 	rec        *recorder
 	msgs       types.MsgServer
 	delegators []sdk.AccAddress
@@ -300,15 +301,27 @@ func (f *fixture) dec(choices ...string) sdk.Dec {
 
 func coinOf(c sdk.Coin) obj { return obj{"denom": c.Denom, "amount": c.Amount.String()} }
 
-func (f *fixture) validator() sdk.ValAddress {
+// operator is any account. validator is usually one that exists.
+func (f *fixture) operator() sdk.ValAddress {
 	return sdk.ValAddress(f.delegators[f.rng.Intn(len(f.delegators))])
 }
 
+func (f *fixture) validator() sdk.ValAddress {
+	validators := f.rec.k.GetAllValidators(f.ctx)
+	if len(validators) == 0 || f.rng.Intn(15) == 0 {
+		return f.operator()
+	}
+	return validators[f.rng.Intn(len(validators))].GetOperator()
+}
+
 func (f *fixture) create() {
-	operator := f.validator()
+	operator := f.operator()
 	pk := f.keys[f.rng.Intn(len(f.keys))].PubKey()
-	rates := types.NewCommissionRates(f.dec("0.01", "0.05", "0.1"), f.dec("0.05", "0.2", "1"), f.dec("0.01", "0.3"))
+	rates := types.NewCommissionRates(f.dec("0.01", "0.05", "0.05", "0.05", "0.1"), f.dec("0.05", "0.2", "0.2", "1"), f.dec("0.01", "0.01", "0.3"))
 	value, minSelf := f.amount(), sdk.NewInt(1+f.rng.Int63n(2000))
+	if f.rng.Intn(4) > 0 {
+		value = sdk.NewInt64Coin(denom, 2_000_000+f.rng.Int63n(50_000_000))
+	}
 	msg, err := types.NewMsgCreateValidator(operator, pk, value, types.Description{Moniker: "val"}, rates, minSelf)
 	if err != nil {
 		panic(err)
@@ -448,18 +461,35 @@ func (f *fixture) slash() {
 	}
 	height := f.ctx.BlockHeight() - f.rng.Int63n(12)
 	power := v.PotentialConsensusPower(sdk.DefaultPowerReduction) + f.rng.Int63n(3)
-	factor := f.dec("0.0001", "0.05", "0.05", "0.333333333333333333", "0.5", "1")
-	f.record(step{Sudo: obj{"slash": obj{
-		"cons_addr": cons.String(), "infraction_height": height, "power": power, "slash_factor": factor.String(),
-	}}}, func(ctx sdk.Context) (any, error) {
-		return obj{"burned": f.rec.k.Slash(ctx, cons, height, power, factor).String()}, nil
+	factor := f.dec("0.0001", "0.0001", "0.05", "0.05", "0.05", "0.05", "0.333333333333333333", "0.5", "1")
+	jail := f.rng.Intn(3) == 0
+	f.slashing("slash", obj{
+		"consensus_address": cons.Bytes(), "infraction_height": strconv.FormatInt(height, 10),
+		"power": strconv.FormatInt(power, 10), "fraction": factor.String(), "jail": jail,
+	}, func(ctx sdk.Context) (any, error) {
+		burned := f.rec.k.Slash(ctx, cons, height, power, factor)
+		if jail {
+			f.rec.k.Jail(ctx, cons)
+		}
+		return burned.String(), nil
 	})
 }
 
-func (f *fixture) jail(name string, call func(sdk.Context, sdk.ConsAddress)) {
+// slashing records a call from the x/slashing contract.
+func (f *fixture) slashing(name string, fields obj, call func(ctx sdk.Context) (any, error)) {
+	f.record(step{Sender: authtypes.NewModuleAddress("slashing").String(), Execute: obj{name: fields}}, call)
+}
+
+func (f *fixture) unjail() {
 	cons := sdk.ConsAddress(f.keys[f.rng.Intn(8)].PubKey().Address())
-	f.record(step{Sudo: obj{name: obj{"cons_addr": cons.String()}}}, func(ctx sdk.Context) (any, error) {
-		call(ctx, cons)
+	for _, v := range f.rec.k.GetAllValidators(f.ctx) {
+		if v.Jailed && f.rng.Intn(4) > 0 {
+			cons, _ = v.GetConsAddr()
+			break
+		}
+	}
+	f.slashing("unjail", obj{"consensus_address": cons.Bytes()}, func(ctx sdk.Context) (any, error) {
+		f.rec.k.Unjail(ctx, cons)
 		return nil, nil
 	})
 }
@@ -490,9 +520,8 @@ func (f *fixture) run(steps int) {
 		weight int
 		call   func()
 	}{
-		{6, f.create}, {4, f.edit}, {14, f.delegate}, {14, f.undelegate}, {12, f.redelegate}, {8, f.cancel},
-		{5, f.slash}, {1, func() { f.jail("jail", f.rec.k.Jail) }}, {5, func() { f.jail("unjail", f.rec.k.Unjail) }},
-		{20, f.endBlock},
+		{10, f.create}, {4, f.edit}, {14, f.delegate}, {14, f.undelegate}, {12, f.redelegate}, {8, f.cancel},
+		{6, f.slash}, {6, f.unjail}, {20, f.endBlock},
 	}
 	total := 0
 	for _, w := range weighted {

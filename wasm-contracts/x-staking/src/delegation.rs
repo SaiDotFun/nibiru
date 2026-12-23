@@ -1,14 +1,14 @@
 use nibiru_std::cw::{Coin, StdError, Timestamp, Uint128};
 
 use crate::ctx::Ctx;
-use crate::decimal::LegacyDec;
+use nibiru_std::legacy_dec::LegacyDec;
 use crate::error::{ContractError, ContractResult};
 use crate::msg::{Effect, Hook};
 use crate::state;
 use crate::time::rfc3339;
 use crate::types::{
-    AccAddr, Delegation, Params, Pool, Redelegation, RedelegationEntry,
-    UnbondingDelegation, UnbondingEntry, ValAddr, Validator,
+    whole_tokens, AccAddr, Delegation, Params, Pool, Redelegation,
+    RedelegationEntry, UnbondingDelegation, UnbondingEntry, ValAddr, Validator,
 };
 use crate::validator;
 
@@ -126,9 +126,7 @@ pub fn unbond(
     // An operator who drops below their promised minimum goes to jail.
     if delegator.0 == operator.0
         && !validator.jailed
-        && validator
-            .tokens_from_shares(delegation.shares)?
-            .truncate_int()?
+        && whole_tokens(validator.tokens_from_shares(delegation.shares)?)?
             < validator.min_self_delegation
     {
         validator::jail(ctx, &mut validator)?;

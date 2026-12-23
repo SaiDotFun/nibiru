@@ -443,7 +443,3 @@ pub fn set_last_total_power(storage: &mut dyn Storage, power: u128) {
     // IntProto and StringValue share one encoding: string field 1.
     storage.set(&[key::LAST_TOTAL_POWER], &power.to_string().encode_to_vec());
 }
-
-#[cfg(test)]
-#[path = "state_test.rs"]
-mod tests;

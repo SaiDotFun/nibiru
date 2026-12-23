@@ -1,13 +1,14 @@
 use nibiru_std::cw::{StdError, StdResult, Uint128};
 
 use crate::ctx::Ctx;
-use crate::decimal::LegacyDec;
+use nibiru_std::legacy_dec::LegacyDec;
 use crate::delegation::unbond;
 use crate::error::ContractResult;
 use crate::msg::Hook;
 use crate::state;
 use crate::types::{
-    ConsAddr, Pool, Redelegation, UnbondingDelegation, POWER_REDUCTION,
+    whole_tokens, ConsAddr, Pool, Redelegation, UnbondingDelegation,
+    POWER_REDUCTION,
 };
 
 /// Slashes a validator for a fault at `infraction_height`, when it had
@@ -30,9 +31,8 @@ pub fn slash(
     let Ok(power) = u128::try_from(power) else {
         return invalid("negative power");
     };
-    let mut remaining = LegacyDec::from_int((power * POWER_REDUCTION).into())
-        .mul(factor)?
-        .truncate_int()?;
+    let stake = LegacyDec::from_int(power * POWER_REDUCTION);
+    let mut remaining = whole_tokens(stake.mul(factor)?)?;
 
     let Some(mut validator) =
         state::validator_by_cons_addr(ctx.storage, cons_addr)?
@@ -90,7 +90,7 @@ fn slash_unbonding(
         {
             continue;
         }
-        let slash = factor.mul_int(entry.initial_balance)?.truncate_int()?;
+        let slash = whole_tokens(factor.mul_int(entry.initial_balance)?)?;
         total = total.checked_add(slash)?;
         let taken = slash.min(entry.balance);
         entry.balance -= taken;
@@ -122,7 +122,7 @@ fn slash_redelegation(
             continue;
         }
         let mut slash =
-            factor.mul_int(entry.initial_balance)?.truncate_int()?;
+            whole_tokens(factor.mul_int(entry.initial_balance)?)?;
         total = total.checked_add(slash).map_err(StdError::from)?;
 
         if let Some(mut ubd) =
