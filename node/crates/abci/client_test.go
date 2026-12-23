@@ -1,8 +1,8 @@
 // Package abci_test checks the Rust ABCI server with the Go client and the Go
 // consensus node. Build the example app first:
 //
-//	(cd node && cargo build --example kvstore)
-//	NIBIRU_ABCI_KVSTORE=$PWD/node/target/debug/examples/kvstore \
+//	(cd node && cargo build --release -p nibiru-node-abci --example kvstore)
+//	NIBIRU_ABCI_KVSTORE=$PWD/node/target/release/examples/kvstore \
 //	  go test ./node/crates/abci/
 package abci_test
 
@@ -10,6 +10,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -32,6 +33,7 @@ import (
 	cfg "github.com/NibiruChain/nibiru/v2/bft/config"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	cmtnet "github.com/NibiruChain/nibiru/v2/bft/libs/net"
+	cmtrand "github.com/NibiruChain/nibiru/v2/bft/libs/rand"
 	"github.com/NibiruChain/nibiru/v2/bft/node"
 	"github.com/NibiruChain/nibiru/v2/bft/p2p"
 	"github.com/NibiruChain/nibiru/v2/bft/privval"
@@ -45,14 +47,15 @@ import (
 
 var update = flag.Bool("update", false, "rewrite testdata/messages.hex")
 
-// startApp runs the Rust kvstore until the test ends or stop is called.
-func startApp(t testing.TB, addr string) (stop func()) {
+// startApp runs the Rust kvstore on the state in dir until the test ends or
+// stop is called.
+func startApp(t testing.TB, addr, dir string) (stop func()) {
 	t.Helper()
 	binary := os.Getenv("NIBIRU_ABCI_KVSTORE")
 	if binary == "" {
 		t.Skip("NIBIRU_ABCI_KVSTORE is not set")
 	}
-	cmd := exec.Command(binary, addr)
+	cmd := exec.Command(binary, addr, dir)
 	cmd.Stderr = os.Stderr
 	stdout, err := cmd.StdoutPipe()
 	require.NoError(t, err)
@@ -91,7 +94,7 @@ func TestBlocks(t *testing.T) {
 	var hashes [][]byte
 	for name, addr := range addresses(t) {
 		t.Run(name, func(t *testing.T) {
-			startApp(t, addr)
+			startApp(t, addr, t.TempDir())
 			app := proxy.NewAppConns(
 				proxy.NewRemoteClientCreator(addr, "socket", true), proxy.NopMetrics())
 			require.NoError(t, app.Start())
@@ -195,7 +198,7 @@ func TestBlocks(t *testing.T) {
 
 func TestApplicationErrorStopsTheClient(t *testing.T) {
 	addr := addresses(t)["unix"]
-	startApp(t, addr)
+	startApp(t, addr, t.TempDir())
 	client := abcicli.NewSocketClient(addr, true)
 	require.NoError(t, client.Start())
 	_, err := client.Commit(context.Background(), &abci.RequestCommit{})
@@ -210,6 +213,11 @@ type nodeSpec struct {
 	// CommitTimeout delays block 1. Later blocks come sooner only when the
 	// node uses the wait that the app returns.
 	CommitTimeout time.Duration
+	// SyncFrom lists RPC servers to restore a snapshot from, trusting TrustHash
+	// at TrustHeight.
+	SyncFrom    []string
+	TrustHeight int64
+	TrustHash   string
 }
 
 const nodeSpecEnv = "NIBIRU_ABCI_TEST_NODE"
@@ -234,6 +242,11 @@ func (s nodeSpec) config() *cfg.Config {
 	config.Consensus.TimeoutPropose = 500 * time.Millisecond
 	config.Consensus.TimeoutCommit = s.CommitTimeout
 	config.Consensus.SkipTimeoutCommit = false
+	config.StateSync.Enable = len(s.SyncFrom) > 0
+	config.StateSync.RPCServers = s.SyncFrom
+	config.StateSync.TrustHeight = s.TrustHeight
+	config.StateSync.TrustHash = s.TrustHash
+	config.StateSync.DiscoveryTime = 5 * time.Second
 	return config
 }
 
@@ -272,9 +285,10 @@ type chainNode struct {
 	exited  chan struct{}
 }
 
-// newChain writes the files for a chain of n validators, each with its own app.
-// Votes carry extensions from extensionHeight on, or never when it is 0.
-func newChain(t *testing.T, n int, commitTimeout time.Duration, extensionHeight int64) []*chainNode {
+// newChain writes the files for n nodes, each with its own app. The first ones
+// are the validators. Votes carry extensions from extensionHeight on, or never
+// when it is 0.
+func newChain(t *testing.T, n, validators int, commitTimeout time.Duration, extensionHeight int64) []*chainNode {
 	t.Helper()
 	freeAddr := func() string {
 		port, err := cmtnet.GetFreePort()
@@ -292,8 +306,10 @@ func newChain(t *testing.T, n int, commitTimeout time.Duration, extensionHeight 
 		cfg.EnsureRoot(c.Dir)
 		config := c.config()
 		pv := privval.LoadOrGenFilePV(config.PrivValidatorKeyFile(), config.PrivValidatorStateFile())
-		genesis.Validators = append(genesis.Validators,
-			types.GenesisValidator{PubKey: pv.Key.PubKey, Power: 10})
+		if i < validators {
+			genesis.Validators = append(genesis.Validators,
+				types.GenesisValidator{PubKey: pv.Key.PubKey, Power: 10})
+		}
 		key, err := p2p.LoadOrGenNodeKey(config.NodeKeyFile())
 		require.NoError(t, err)
 		peers = append(peers, p2p.IDAddressString(key.ID(), c.P2P))
@@ -311,10 +327,12 @@ func newChain(t *testing.T, n int, commitTimeout time.Duration, extensionHeight 
 	return nodes
 }
 
-// start runs a new, empty app and the node, and waits until the node answers.
+func (c *chainNode) appDir() string { return filepath.Join(c.Dir, "app") }
+
+// start runs the app and the node, and waits until the node answers.
 func (c *chainNode) start(t *testing.T) {
 	t.Helper()
-	c.stopApp = startApp(t, c.App)
+	c.stopApp = startApp(t, c.App, c.appDir())
 	spec, err := json.Marshal(c.nodeSpec)
 	require.NoError(t, err)
 	logFile, err := os.OpenFile(filepath.Join(c.Dir, "node.log"),
@@ -358,6 +376,12 @@ func (c *chainNode) loseApp(t *testing.T) {
 	}
 }
 
+// forgetState makes the next start use an empty app.
+func (c *chainNode) forgetState(t *testing.T) {
+	t.Helper()
+	require.NoError(t, os.RemoveAll(c.appDir()))
+}
+
 func (c *chainNode) height(t *testing.T) int64 {
 	t.Helper()
 	status, err := c.rpc.Status(context.Background())
@@ -391,10 +415,10 @@ func (c *chainNode) requireValue(t *testing.T, key, value string) {
 }
 
 // TestConsensusNode runs real consensus on the Rust app, starting with a 5 MB
-// block, then loses the app's state and checks that the node replays every
-// block into a new one.
+// block. It then kills the app twice: the node replays every block into an
+// empty one, and goes on with one that kept its state.
 func TestConsensusNode(t *testing.T) {
-	n := newChain(t, 1, 10*time.Second, 0)[0]
+	n := newChain(t, 1, 1, 10*time.Second, 0)[0]
 	n.start(t)
 	// Block 1 waits for the commit timeout, so these all land in it.
 	big := strings.Repeat("x", 50_000)
@@ -428,13 +452,18 @@ func TestConsensusNode(t *testing.T) {
 	require.Contains(t, string(body), "not UTF-8")
 	n.waitFor(t, n.height(t)+5)
 
-	stopped := n.height(t)
-	n.loseApp(t)
-	n.start(t)
-	require.GreaterOrEqual(t, n.height(t), stopped)
-	n.requireValue(t, "big109", big)
-	n.requireValue(t, "key199", "value199")
-	n.waitFor(t, stopped+20)
+	for _, forget := range []bool{true, false} {
+		stopped := n.height(t)
+		n.loseApp(t)
+		if forget {
+			n.forgetState(t)
+		}
+		n.start(t)
+		require.GreaterOrEqual(t, n.height(t), stopped)
+		n.requireValue(t, "big109", big)
+		n.requireValue(t, "key199", "value199")
+		n.waitFor(t, stopped+20)
+	}
 }
 
 // TestFourValidators gives each validator its own app, replaces one app with an
@@ -442,7 +471,7 @@ func TestConsensusNode(t *testing.T) {
 // heights. Votes carry extensions, which each block's first transaction counts.
 func TestFourValidators(t *testing.T) {
 	ctx := context.Background()
-	nodes := newChain(t, 4, 5*time.Second, 1)
+	nodes := newChain(t, 4, 4, 5*time.Second, 1)
 	for _, n := range nodes {
 		n.start(t)
 	}
@@ -464,6 +493,7 @@ func TestFourValidators(t *testing.T) {
 
 	lost, others := nodes[3], nodes[:3]
 	lost.loseApp(t)
+	lost.forgetState(t)
 	before := others[0].height(t)
 	send(others, 50)
 	others[0].waitFor(t, before+5)
@@ -480,7 +510,7 @@ func TestFourValidators(t *testing.T) {
 	for h := int64(1); h <= last; h++ {
 		want, err := nodes[0].rpc.BlockResults(ctx, &h)
 		require.NoError(t, err)
-		require.Len(t, want.AppHash, 8)
+		require.Len(t, want.AppHash, 32)
 		require.NotEqual(t, previous, want.AppHash)
 		previous = want.AppHash
 		if h > 1 {
@@ -501,6 +531,68 @@ func TestFourValidators(t *testing.T) {
 	require.Equal(t, int(last-1), counts["3"]+counts["4"], "a block needs three of four votes")
 }
 
+// TestStateSync restores a new node from a snapshot of two running validators
+// and lets it follow them.
+func TestStateSync(t *testing.T) {
+	ctx := context.Background()
+	nodes := newChain(t, 3, 2, 5*time.Second, 0)
+	validators, fresh := nodes[:2], nodes[2]
+	for _, n := range validators {
+		n.start(t)
+	}
+	// Random data does not compress, so the snapshot has more than one chunk.
+	big := map[string]string{}
+	for i := 0; i < 170; i++ {
+		value := base64.RawStdEncoding.EncodeToString(cmtrand.Bytes(75_000))
+		big[fmt.Sprintf("big%d", i)] = value
+		validators[i%2].send(t, fmt.Sprintf("big%d=%s", i, value))
+	}
+	require.Eventually(t, func() bool {
+		found, err := filepath.Glob(filepath.Join(validators[0].appDir(), "snapshots", "[0-9]*", "1"))
+		return err == nil && len(found) > 0
+	}, 2*time.Minute, 50*time.Millisecond, "no snapshot with two chunks")
+
+	trusted := int64(1)
+	block, err := validators[0].rpc.Block(ctx, &trusted)
+	require.NoError(t, err)
+	fresh.TrustHeight, fresh.TrustHash = trusted, block.BlockID.Hash.String()
+	fresh.SyncFrom = []string{"http://" + validators[0].RPC, "http://" + validators[1].RPC}
+	fresh.start(t)
+	require.Eventually(t, func() bool { return fresh.height(t) > 0 },
+		2*time.Minute, 50*time.Millisecond, "nothing was restored")
+
+	// The node has no earlier blocks, so the state came from the snapshot.
+	status, err := fresh.rpc.Status(ctx)
+	require.NoError(t, err)
+	first := status.SyncInfo.EarliestBlockHeight
+	require.Greater(t, first, int64(20))
+	chunk := filepath.Join(fresh.appDir(), "snapshots", fmt.Sprint(first-1), "1")
+	require.FileExists(t, chunk)
+	for key, value := range big {
+		fresh.requireValue(t, key, value)
+	}
+
+	for i := 0; i < 50; i++ {
+		validators[i%2].send(t, fmt.Sprintf("key%d=value%d", i, i))
+		if i%10 == 9 {
+			validators[0].waitFor(t, validators[0].height(t)+1)
+		}
+	}
+	last := validators[0].height(t) + 20
+	validators[0].waitFor(t, last)
+	fresh.waitFor(t, last)
+	fresh.requireValue(t, "key49", "value49")
+	for h := first; h <= last; h++ {
+		want, err := validators[0].rpc.BlockResults(ctx, &h)
+		require.NoError(t, err)
+		got, err := fresh.rpc.BlockResults(ctx, &h)
+		require.NoError(t, err)
+		require.Len(t, want.AppHash, 32)
+		require.Equal(t, want.AppHash, got.AppHash, "height %d", h)
+	}
+	t.Logf("restored height %d, then equal app hashes at heights %d to %d", first-1, first, last)
+}
+
 // BenchmarkBlocks measures the time to propose, check, run and commit a 5 MB
 // block. Each one crosses the socket four times: proposed to the app, returned,
 // checked and finalized. Use a release build of the app.
@@ -510,7 +602,7 @@ func BenchmarkBlocks(b *testing.B) {
 	for _, txBytes := range []int{250, 50_000} {
 		b.Run(fmt.Sprintf("tx=%dB", txBytes), func(b *testing.B) {
 			addr := addresses(b)["unix"]
-			startApp(b, addr)
+			startApp(b, addr, b.TempDir())
 			app := proxy.NewAppConns(
 				proxy.NewRemoteClientCreator(addr, "socket", true), proxy.NopMetrics())
 			require.NoError(b, app.Start())
