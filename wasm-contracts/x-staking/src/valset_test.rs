@@ -1,28 +1,36 @@
-use nibiru_std::cw::testing::{mock_env, MockStorage};
-use nibiru_std::cw::{Decimal256, Timestamp};
+use nibiru_std::cw::testing::MockStorage;
+use nibiru_std::cw::{Binary, Timestamp, Uint64};
+use nibiru_std::cw_schema::cw_serde;
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 
 use super::*;
+use crate::decimal::LegacyDec;
+use crate::msg::Effect;
+use crate::types::{
+    AccAddr, Commission, CommissionRates, Description, Params, Redelegation,
+    RedelegationEntry, UnbondingDelegation, UnbondingEntry, POWER_REDUCTION,
+};
 
 #[cw_serde]
 enum Op {
     MaxValidators(u32),
-    Jail(Binary),
-    Unjail(Binary),
+    Jail(ValAddr),
+    Unjail(ValAddr),
     SetStake {
-        operator: Binary,
+        operator: ValAddr,
         consensus_pubkey: Binary,
         tokens: Uint128,
     },
     Unbond {
-        delegator: Binary,
-        validator: Binary,
+        delegator: AccAddr,
+        validator: ValAddr,
         balance: Uint128,
     },
     Redelegate {
-        delegator: Binary,
-        src: Binary,
-        dst: Binary,
+        delegator: AccAddr,
+        src: ValAddr,
+        dst: ValAddr,
         done_ns: u64,
         balance: Uint128,
     },
@@ -32,323 +40,332 @@ enum Op {
 struct Scenario {
     unbonding_time_ns: u64,
     blocks: Vec<Block>,
-    validators: Vec<ValidatorState>,
-    unbondings: Vec<Unbonding>,
-    redelegations: Vec<Redelegation>,
 }
 
 #[derive(Deserialize)]
 struct Block {
-    height: u64,
+    height: i64,
     time_ns: u64,
     ops: Vec<Op>,
-    updates: Vec<ValidatorUpdate>,
+    updates: Binary,
     effects: Vec<Effect>,
-    total_power: u64,
+    store: Binary,
 }
 
-#[derive(Debug, Deserialize, PartialEq)]
-struct ValidatorState {
-    operator: Binary,
-    status: BondStatus,
-    jailed: bool,
-    tokens: Uint128,
-    last_power: u64,
+fn params(unbonding_time_ns: u64, max_validators: u32) -> Params {
+    Params {
+        unbonding_time: Uint64::new(unbonding_time_ns),
+        max_validators,
+        max_entries: 7,
+        historical_entries: 10_000,
+        bond_denom: "stake".to_string(),
+        min_commission_rate: LegacyDec::ZERO,
+    }
 }
 
-#[derive(Debug, Deserialize, PartialEq)]
-struct Entry {
-    id: u64,
-    balance: Uint128,
-}
-
-#[derive(Debug, Deserialize, PartialEq)]
-struct Unbonding {
-    delegator: Binary,
-    validator: Binary,
-    entries: Vec<Entry>,
-}
-
-#[derive(Debug, Deserialize, PartialEq)]
-struct Redelegation {
-    delegator: Binary,
-    src: Binary,
-    dst: Binary,
-    entries: Vec<Entry>,
-}
-
-fn block_at(height: u64, time_ns: u64) -> BlockInfo {
-    BlockInfo {
+fn ctx(storage: &mut dyn Storage, height: i64, time_ns: u64) -> Ctx<'_> {
+    Ctx {
+        storage,
         height,
         time: Timestamp::from_nanos(time_ns),
-        ..mock_env().block
+        bond_denom: "stake".to_string(),
+        effects: vec![],
     }
 }
 
 fn set_stake(
     storage: &mut dyn Storage,
-    operator: &[u8],
-    pubkey: &Binary,
+    operator: ValAddr,
+    pubkey: [u8; 32],
     tokens: Uint128,
 ) {
-    let mut validator = VALIDATORS
-        .may_load(storage, operator)
-        .unwrap()
-        .unwrap_or_else(|| Validator {
-            consensus_pubkey: pubkey.clone(),
-            jailed: false,
-            status: BondStatus::Unbonded,
-            tokens: Uint128::zero(),
-            delegator_shares: Decimal256::zero(),
-            unbonding_height: 0,
-            unbonding_time: Timestamp::from_nanos(0),
-        });
-    unrank(storage, operator, &validator).unwrap();
+    let mut validator =
+        state::validator(storage, &operator)
+            .unwrap()
+            .unwrap_or_else(|| {
+                Validator::new(
+                    operator,
+                    pubkey,
+                    Description {
+                        moniker: "validator".to_string(),
+                        ..Default::default()
+                    },
+                    Commission {
+                        commission_rates: CommissionRates {
+                            rate: LegacyDec::ZERO,
+                            max_rate: LegacyDec::ZERO,
+                            max_change_rate: LegacyDec::ZERO,
+                        },
+                        update_time: Timestamp::from_nanos(0),
+                    },
+                    Uint128::one(),
+                )
+            });
+    state::remove_power_index(storage, &validator).unwrap();
     validator.tokens = tokens;
-    validator.delegator_shares = Decimal256::from_ratio(tokens, 1u128);
-    VALIDATORS.save(storage, operator, &validator).unwrap();
-    rank(storage, operator, &validator).unwrap();
+    validator.delegator_shares = LegacyDec::from_int(tokens);
+    state::set_validator(storage, &validator);
+    state::set_cons_addr_index(storage, &validator);
+    state::set_power_index(storage, &validator).unwrap();
 }
 
-fn apply(
-    storage: &mut dyn Storage,
-    block: &BlockInfo,
-    params: &mut Params,
-    op: Op,
+fn unbond(
+    ctx: &mut Ctx,
+    delegator: AccAddr,
+    validator: ValAddr,
+    done: Timestamp,
+    balance: Uint128,
 ) {
-    let done = block.time.plus_nanos(params.unbonding_time_ns);
+    let entry = UnbondingEntry {
+        creation_height: ctx.height,
+        completion_time: done,
+        initial_balance: balance,
+        balance,
+        unbonding_id: state::next_unbonding_id(ctx.storage).unwrap(),
+    };
+    let mut ubd =
+        state::unbonding_delegation(ctx.storage, &delegator, &validator)
+            .unwrap()
+            .unwrap_or(UnbondingDelegation {
+                delegator,
+                validator,
+                entries: vec![],
+            });
+    ubd.add_entry(entry).unwrap();
+    state::save_unbonding_delegation(ctx.storage, &ubd);
+    state::queue_unbonding(ctx.storage, &ubd, done).unwrap();
+}
+
+fn redelegate(
+    ctx: &mut Ctx,
+    delegator: AccAddr,
+    validator_src: ValAddr,
+    validator_dst: ValAddr,
+    done: Timestamp,
+    balance: Uint128,
+) {
+    let entry = RedelegationEntry {
+        creation_height: ctx.height,
+        completion_time: done,
+        initial_balance: balance,
+        shares_dst: LegacyDec::ONE,
+        unbonding_id: state::next_unbonding_id(ctx.storage).unwrap(),
+    };
+    let mut red = state::redelegation(
+        ctx.storage,
+        &delegator,
+        &validator_src,
+        &validator_dst,
+    )
+    .unwrap()
+    .unwrap_or(Redelegation {
+        delegator,
+        validator_src,
+        validator_dst,
+        entries: vec![],
+    });
+    red.entries.push(entry);
+    state::save_redelegation(ctx.storage, &red);
+    state::queue_redelegation(ctx.storage, &red, done).unwrap();
+}
+
+fn set_jailed(storage: &mut dyn Storage, operator: &ValAddr, jailed: bool) {
+    let mut validator = state::must_validator(storage, operator).unwrap();
+    validator.jailed = jailed;
+    state::set_validator(storage, &validator);
+    if jailed {
+        state::remove_power_index(storage, &validator).unwrap();
+    } else {
+        state::set_power_index(storage, &validator).unwrap();
+    }
+}
+
+fn apply(ctx: &mut Ctx, unbonding_time_ns: u64, op: Op) {
     match op {
-        Op::MaxValidators(max) => params.max_validators = max,
-        Op::Jail(operator) => {
-            let mut validator = load(storage, &operator).unwrap();
-            validator.jailed = true;
-            VALIDATORS.save(storage, &operator, &validator).unwrap();
-            unrank(storage, &operator, &validator).unwrap();
+        Op::MaxValidators(max) => {
+            state::set_params(ctx.storage, &params(unbonding_time_ns, max))
         }
-        Op::Unjail(operator) => {
-            let mut validator = load(storage, &operator).unwrap();
-            validator.jailed = false;
-            VALIDATORS.save(storage, &operator, &validator).unwrap();
-            rank(storage, &operator, &validator).unwrap();
-        }
+        Op::Jail(operator) => set_jailed(ctx.storage, &operator, true),
+        Op::Unjail(operator) => set_jailed(ctx.storage, &operator, false),
         Op::SetStake {
             operator,
             consensus_pubkey,
             tokens,
-        } => set_stake(storage, &operator, &consensus_pubkey, tokens),
+        } => set_stake(
+            ctx.storage,
+            operator,
+            consensus_pubkey.as_slice().try_into().unwrap(),
+            tokens,
+        ),
         Op::Unbond {
             delegator,
             validator,
             balance,
-        } => queues::begin_unbonding(
-            storage,
-            &delegator,
-            &validator,
-            block.height,
-            done,
-            balance,
-        )
-        .unwrap(),
+        } => {
+            let done = ctx.time.plus_nanos(unbonding_time_ns);
+            unbond(ctx, delegator, validator, done, balance)
+        }
         Op::Redelegate {
             delegator,
             src,
             dst,
             done_ns,
             balance,
-        } => queues::begin_redelegation(
-            storage,
-            &delegator,
-            &src,
-            &dst,
-            block.height,
-            Timestamp::from_nanos(done_ns),
-            balance,
-            Decimal256::one(),
-        )
-        .unwrap(),
+        } => {
+            let done = Timestamp::from_nanos(done_ns);
+            redelegate(ctx, delegator, src, dst, done, balance)
+        }
     }
 }
 
-fn check_final_state(storage: &dyn Storage, scenario: &Scenario) {
-    let last = last_set(storage).unwrap().validators;
-    let validators: Vec<_> = VALIDATORS
-        .range(storage, None, None, Order::Ascending)
-        .map(|item| {
-            let (operator, validator) = item.unwrap();
-            let operator = Binary::from(operator);
-            ValidatorState {
-                last_power: last
-                    .iter()
-                    .find(|last| last.operator == operator)
-                    .map_or(0, |last| last.power),
-                operator,
-                status: validator.status,
-                jailed: validator.jailed,
-                tokens: validator.tokens,
-            }
-        })
-        .collect();
-    // Go sorts by address length first.
-    assert_eq!(validators.len(), scenario.validators.len());
-    for want in &scenario.validators {
-        assert!(validators.contains(want), "missing {want:?}");
+fn store_hash(storage: &dyn Storage) -> Binary {
+    let mut hash = Sha256::new();
+    for (key, value) in storage.range(None, None, Order::Ascending) {
+        for part in [key, value] {
+            hash.update((part.len() as u32).to_be_bytes());
+            hash.update(part);
+        }
     }
-
-    let unbondings: Vec<_> = queues::UNBONDINGS
-        .range(storage, None, None, Order::Ascending)
-        .map(|item| {
-            let ((delegator, validator), entries) = item.unwrap();
-            Unbonding {
-                delegator: delegator.into(),
-                validator: validator.into(),
-                entries: entries
-                    .into_iter()
-                    .map(|entry| Entry {
-                        id: entry.id,
-                        balance: entry.balance,
-                    })
-                    .collect(),
-            }
-        })
-        .collect();
-    assert_eq!(unbondings.len(), scenario.unbondings.len());
-    for want in &scenario.unbondings {
-        assert!(unbondings.contains(want), "missing {want:?}");
-    }
-
-    let redelegations: Vec<_> = queues::REDELEGATIONS
-        .range(storage, None, None, Order::Ascending)
-        .map(|item| {
-            let ((delegator, src, dst), entries) = item.unwrap();
-            Redelegation {
-                delegator: delegator.into(),
-                src: src.into(),
-                dst: dst.into(),
-                entries: entries
-                    .into_iter()
-                    .map(|entry| Entry {
-                        id: entry.id,
-                        balance: entry.initial_balance,
-                    })
-                    .collect(),
-            }
-        })
-        .collect();
-    assert_eq!(redelegations.len(), scenario.redelegations.len());
-    for want in &scenario.redelegations {
-        assert!(redelegations.contains(want), "missing {want:?}");
-    }
+    Binary::from(hash.finalize().as_slice())
 }
 
 /// Replays blocks recorded from the Go staking keeper by
-/// `testdata/vectors_test.go`.
+/// `testdata/vectors_test.go`, and compares the updates, the effects and every
+/// byte of storage.
 #[test]
 fn matches_the_go_keeper() {
     let vectors = include_str!("../testdata/end_block.json");
     for (index, line) in vectors.lines().enumerate() {
-        let mut scenario: Scenario = serde_json::from_str(line).unwrap();
+        let scenario: Scenario = serde_json::from_str(line).unwrap();
         let mut storage = MockStorage::new();
-        let mut params = Params {
-            unbonding_time_ns: scenario.unbonding_time_ns,
-            max_validators: 0,
-            max_entries: 7,
-        };
-        for expected in std::mem::take(&mut scenario.blocks) {
-            let at = format!("scenario {index} height {}", expected.height);
-            let block = block_at(expected.height, expected.time_ns);
-            for op in expected.ops {
-                apply(&mut storage, &block, &mut params, op);
+        for block in scenario.blocks {
+            let at = format!("scenario {index} height {}", block.height);
+            let mut ctx = ctx(&mut storage, block.height, block.time_ns);
+            for op in block.ops {
+                apply(&mut ctx, scenario.unbonding_time_ns, op);
             }
-            let got = end_block(&mut storage, &block, &params).unwrap();
-            assert_eq!(got.updates, expected.updates, "{at}");
-            assert_eq!(got.effects, expected.effects, "{at}");
+            let updates = end_block(&mut ctx).unwrap();
             assert_eq!(
-                last_set(&storage).unwrap().total_power,
-                expected.total_power,
+                updates,
+                ValidatorUpdates::decode(block.updates.as_slice()).unwrap(),
                 "{at}"
             );
+            assert_eq!(updates.encode_to_vec(), block.updates.as_slice());
+            assert_eq!(ctx.effects, block.effects, "{at}");
+            assert_eq!(store_hash(&storage), block.store, "{at}");
         }
-        check_final_state(&storage, &scenario);
     }
 }
 
-const PARAMS: Params = Params {
-    unbonding_time_ns: 1_000,
-    max_validators: 3,
-    max_entries: 7,
-};
+/// Validators 1 to 5 with as many units of power, and room for three.
+fn five_validators() -> MockStorage {
+    let mut storage = MockStorage::new();
+    state::set_params(&mut storage, &params(1_000, 3));
+    for id in 1..=5u8 {
+        let tokens = Uint128::new(id as u128 * POWER_REDUCTION);
+        set_stake(&mut storage, ValAddr(vec![id; 20]), [id; 32], tokens);
+    }
+    storage
+}
 
 /// A block without stake changes must not cost more as validators are added.
 #[test]
 fn quiet_block_reads_no_validators_and_writes_nothing() {
-    let mut storage = MockStorage::new();
+    let mut storage = five_validators();
+    let updates = end_block(&mut ctx(&mut storage, 1, 1)).unwrap().updates;
+    assert_eq!(updates.len(), 3);
+
     for id in 1..=5u8 {
-        let tokens = Uint128::new(id as u128 * POWER_REDUCTION);
-        set_stake(&mut storage, &[id; 20], &[id; 32].into(), tokens);
+        storage.remove(&key::of(key::VALIDATOR, &[&[id; 20]]));
     }
-    let first = end_block(&mut storage, &block_at(1, 1), &PARAMS).unwrap();
-    assert_eq!(first.updates.len(), 3);
-
-    VALIDATORS.clear(&mut storage);
-    let dump = |storage: &MockStorage| {
-        storage
-            .range(None, None, Order::Ascending)
-            .collect::<Vec<_>>()
-    };
-    let before = dump(&storage);
-    let quiet = end_block(&mut storage, &block_at(2, 2), &PARAMS).unwrap();
-    assert_eq!(quiet, EndBlock::default());
-    assert_eq!(dump(&storage), before);
+    let before = store_hash(&storage);
+    let mut ctx = ctx(&mut storage, 2, 2);
+    assert!(end_block(&mut ctx).unwrap().updates.is_empty());
+    assert!(ctx.effects.is_empty());
+    assert_eq!(store_hash(&storage), before);
 }
 
+/// The amounts paid and the order of delegators, with any block's payments
+/// limited.
 #[test]
-fn a_burst_of_mature_unbondings_is_paid_in_order_over_several_blocks() {
-    let mut storage = MockStorage::new();
-    let done = Timestamp::from_nanos(10);
+fn a_burst_of_mature_entries_finishes_in_order_over_several_blocks() {
+    let mut storage = five_validators();
+    end_block(&mut ctx(&mut storage, 1, 1)).unwrap();
+    let delegator = |id: u32| AccAddr(id.to_be_bytes().repeat(5));
+    let (src, dst) = (ValAddr(vec![4; 20]), ValAddr(vec![5; 20]));
+    let empty = store_len(&storage);
+    let mut begin = ctx(&mut storage, 2, 2);
     for id in 0..250u32 {
-        queues::begin_unbonding(
-            &mut storage,
-            &id.to_be_bytes(),
-            b"validator",
-            1,
+        // Two lists, so that one block's limit falls inside the second.
+        let done = Timestamp::from_nanos(if id < 70 { 10 } else { 11 });
+        let amount = Uint128::new(5);
+        unbond(&mut begin, delegator(id), src.clone(), done, amount);
+        redelegate(
+            &mut begin,
+            delegator(id),
+            src.clone(),
+            dst.clone(),
             done,
-            Uint128::new(5),
-        )
-        .unwrap();
+            amount,
+        );
     }
 
-    let early = end_block(&mut storage, &block_at(2, 9), &PARAMS).unwrap();
-    assert_eq!(early, EndBlock::default());
+    let mut early = ctx(&mut storage, 3, 9);
+    end_block(&mut early).unwrap();
+    assert!(early.effects.is_empty());
 
-    let mut paid = Vec::new();
-    for (height, count) in [(3, 100), (4, 100), (5, 50), (6, 0)] {
-        let block = block_at(height, 10 + height);
-        let effects = end_block(&mut storage, &block, &PARAMS).unwrap().effects;
-        let before = paid.len();
-        paid.extend(effects.into_iter().filter_map(|effect| match effect {
-            Effect::PayUnbonding { delegator, amount } => {
-                assert_eq!(amount, Uint128::new(5));
-                Some(delegator)
+    let mut paid = vec![];
+    let mut redelegated: Vec<AccAddr> = vec![];
+    for (height, count) in [(4, 100), (5, 100), (6, 50), (7, 0)] {
+        let mut ctx = ctx(&mut storage, height, 20);
+        end_block(&mut ctx).unwrap();
+        let before = (paid.len(), redelegated.len());
+        for effect in ctx.effects {
+            match effect {
+                Effect::UndelegateCoins { delegator, amount } => {
+                    assert_eq!(amount.amount, Uint128::new(5));
+                    paid.push(delegator);
+                }
+                Effect::Event { kind, attributes }
+                    if kind == "complete_redelegation" =>
+                {
+                    redelegated.push(attributes[1].1.parse().unwrap());
+                }
+                _ => {}
             }
-            _ => None,
-        }));
-        assert_eq!(paid.len() - before, count);
+        }
+        assert_eq!(paid.len() - before.0, count);
+        assert_eq!(redelegated.len() - before.1, count);
     }
-    let want: Vec<Binary> =
-        (0..250u32).map(|id| id.to_be_bytes().into()).collect();
+    let want: Vec<_> = (0..250).map(delegator).collect();
     assert_eq!(paid, want);
-    assert!(queues::UNBONDINGS.is_empty(&storage));
-    assert!(queues::UNBONDINGS_BY_VALIDATOR.is_empty(&storage));
+    assert_eq!(redelegated, want);
+    // Only the ID counter is new.
+    assert_eq!(store_len(&storage), empty + 1);
+}
+
+fn store_len(storage: &dyn Storage) -> usize {
+    storage.range(None, None, Order::Ascending).count()
 }
 
 #[test]
-fn a_ranking_that_disagrees_with_the_record_is_an_error() {
-    let mut storage = MockStorage::new();
-    let operator = [1u8; 20];
-    let tokens = Uint128::new(POWER_REDUCTION);
-    set_stake(&mut storage, &operator, &[1; 32].into(), tokens);
-    let mut validator = load(&storage, &operator).unwrap();
-    validator.tokens += tokens;
-    VALIDATORS.save(&mut storage, &operator, &validator).unwrap();
-    end_block(&mut storage, &block_at(1, 1), &PARAMS).unwrap_err();
+fn a_power_index_that_disagrees_with_the_record_is_an_error() {
+    let mut storage = five_validators();
+    let operator = ValAddr(vec![5; 20]);
+    let mut validator = state::must_validator(&storage, &operator).unwrap();
+    validator.tokens += Uint128::new(POWER_REDUCTION);
+    state::set_validator(&mut storage, &validator);
+    end_block(&mut ctx(&mut storage, 1, 1)).unwrap_err();
+}
+
+#[test]
+fn only_an_unbonded_validator_without_tokens_can_be_removed() {
+    let mut storage = five_validators();
+    let operator = ValAddr(vec![1; 20]);
+    let mut validator = state::must_validator(&storage, &operator).unwrap();
+    remove(&mut ctx(&mut storage, 1, 1), &validator).unwrap_err();
+
+    validator.tokens = Uint128::zero();
+    validator.status = BondStatus::Unbonding;
+    remove(&mut ctx(&mut storage, 1, 1), &validator).unwrap_err();
 }

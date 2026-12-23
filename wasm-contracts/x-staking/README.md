@@ -1,0 +1,22 @@
+# x-staking
+
+Validators, delegations and unbonding for Nibiru, as a system contract. It
+follows the Go x/staking module: the same share rounding, errors, events and
+order of effects.
+
+- **Storage is the Go module's.** Keys and value bytes match, so activation
+  copies records unchanged and the Go keeper can still answer queries from the
+  contract's store. `src/state.rs` has the key table.
+- **The contract holds no coins.** The bonded and not-bonded pools stay module
+  accounts. Each call returns one ordered list of effects, and the host applies
+  them: bank moves, burns, native events, and hooks for distribution and
+  slashing. Any failure undoes the whole call.
+- **Hooks carry their inputs.** A hook includes the validator's tokens and
+  shares from the moment Go would have called it.
+
+Transactions enter through `execute`, with the delegator as sender. The host
+enters through `sudo` for the end of a block, slashing, jailing and params.
+
+```bash
+cargo test -p x-staking
+```

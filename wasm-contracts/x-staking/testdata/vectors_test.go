@@ -7,6 +7,8 @@ package testdata
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"flag"
 	"math/rand"
@@ -18,7 +20,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
-	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/ed25519"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
@@ -36,20 +37,43 @@ var (
 type obj = map[string]any
 
 type block struct {
-	Height     uint64 `json:"height"`
-	TimeNs     int64  `json:"time_ns"`
-	Ops        []obj  `json:"ops"`
-	Updates    []obj  `json:"updates"`
-	Effects    []obj  `json:"effects"`
-	TotalPower uint64 `json:"total_power"`
+	Height int64 `json:"height"`
+	TimeNs int64 `json:"time_ns"`
+	Ops    []obj `json:"ops"`
+	// Protobuf cosmos.staking.v1beta1.ValidatorUpdates.
+	Updates []byte `json:"updates"`
+	Effects []obj  `json:"effects"`
+	// See storeHash.
+	Store []byte `json:"store"`
 }
 
 type scenario struct {
 	UnbondingTimeNs int64   `json:"unbonding_time_ns"`
 	Blocks          []block `json:"blocks"`
-	Validators      []obj   `json:"validators"`
-	Unbondings      []obj   `json:"unbondings"`
-	Redelegations   []obj   `json:"redelegations"`
+}
+
+// storeHash covers every key and value that the contract also keeps.
+func storeHash(store sdk.KVStore) []byte {
+	hash := sha256.New()
+	iter := store.Iterator(nil, nil)
+	defer iter.Close()
+	for ; iter.Valid(); iter.Next() {
+		switch iter.Key()[0] {
+		case types.UnbondingIndexKey[0], types.UnbondingTypeKey[0],
+			types.HistoricalInfoKey[0], types.ValidatorUpdatesKey[0]:
+			continue
+		}
+		// Index records have no value here. Wasm storage requires one.
+		value := iter.Value()
+		if len(value) == 0 {
+			value = []byte{1}
+		}
+		for _, part := range [][]byte{iter.Key(), value} {
+			hash.Write(binary.BigEndian.AppendUint32(nil, uint32(len(part))))
+			hash.Write(part)
+		}
+	}
+	return hash.Sum(nil)
 }
 
 // trace stores an effect as an event, so that hooks, bank calls and the
@@ -70,75 +94,47 @@ func (accounts) GetModuleAddress(name string) sdk.AccAddress {
 
 type bank struct{ types.BankKeeper }
 
-func (bank) SendCoinsFromModuleToModule(ctx sdk.Context, from, _ string, amt sdk.Coins) error {
-	name := "move_to_bonded"
-	if from == types.BondedPoolName {
-		name = "move_to_not_bonded"
-	}
-	trace(ctx, obj{name: obj{"amount": amt[0].Amount.String()}})
+func coin(amt sdk.Coins) obj {
+	return obj{"denom": amt[0].Denom, "amount": amt[0].Amount.String()}
+}
+
+func (bank) SendCoinsFromModuleToModule(ctx sdk.Context, _, to string, amt sdk.Coins) error {
+	trace(ctx, obj{"move_pool": obj{"to": to, "amount": coin(amt)}})
 	return nil
 }
 
 func (bank) UndelegateCoinsFromModuleToAccount(ctx sdk.Context, _ string, to sdk.AccAddress, amt sdk.Coins) error {
-	trace(ctx, obj{"pay_unbonding": obj{"delegator": to.Bytes(), "amount": amt[0].Amount.String()}})
+	trace(ctx, obj{"undelegate_coins": obj{"delegator": to.String(), "amount": coin(amt)}})
 	return nil
 }
 
-type hooks struct {
-	types.MultiStakingHooks
-	pubkeys map[string][]byte
-}
+// No module acts when a validator begins to unbond, so that hook has no trace.
+type hooks struct{ types.MultiStakingHooks }
 
-func (h hooks) record(ctx sdk.Context, name string, cons sdk.ConsAddress, val sdk.ValAddress) error {
-	trace(ctx, obj{name: obj{"operator": val.Bytes(), "consensus_pubkey": h.pubkeys[string(cons)]}})
+func (hooks) AfterValidatorBonded(ctx sdk.Context, cons sdk.ConsAddress, val sdk.ValAddress) error {
+	trace(ctx, obj{"hook": obj{"after_validator_bonded": obj{"validator": val.String(), "cons_addr": cons.String()}}})
 	return nil
 }
 
-func (h hooks) AfterValidatorBonded(ctx sdk.Context, cons sdk.ConsAddress, val sdk.ValAddress) error {
-	return h.record(ctx, "validator_bonded", cons, val)
-}
-
-func (h hooks) AfterValidatorBeginUnbonding(ctx sdk.Context, cons sdk.ConsAddress, val sdk.ValAddress) error {
-	return h.record(ctx, "validator_began_unbonding", cons, val)
-}
-
-func (h hooks) AfterValidatorRemoved(ctx sdk.Context, cons sdk.ConsAddress, val sdk.ValAddress) error {
-	return h.record(ctx, "validator_removed", cons, val)
+func (hooks) AfterValidatorRemoved(ctx sdk.Context, cons sdk.ConsAddress, val sdk.ValAddress) error {
+	trace(ctx, obj{"hook": obj{"after_validator_removed": obj{"validator": val.String(), "cons_addr": cons.String()}}})
+	return nil
 }
 
 func effects(t *testing.T, ctx sdk.Context) []obj {
 	out := []obj{}
 	for _, event := range ctx.EventManager().Events() {
-		attr := map[string]string{}
-		for _, a := range event.Attributes {
-			attr[a.Key] = a.Value
-		}
-		amount := func() string {
-			coins, err := sdk.ParseCoinsNormalized(attr["amount"])
-			require.NoError(t, err)
-			return coins.AmountOf(sdk.DefaultBondDenom).String()
-		}
-		val := func(key string) []byte {
-			addr, err := sdk.ValAddressFromBech32(attr[key])
-			require.NoError(t, err)
-			return addr
-		}
-		del := func() []byte { return sdk.MustAccAddressFromBech32(attr["delegator"]) }
-		switch event.Type {
-		case "trace":
+		if event.Type == "trace" {
 			var effect obj
-			require.NoError(t, json.Unmarshal([]byte(attr["effect"]), &effect))
+			require.NoError(t, json.Unmarshal([]byte(event.Attributes[0].Value), &effect))
 			out = append(out, effect)
-		case types.EventTypeCompleteUnbonding:
-			out = append(out, obj{"unbonding_completed": obj{
-				"delegator": del(), "validator": val("validator"), "amount": amount(),
-			}})
-		case types.EventTypeCompleteRedelegation:
-			out = append(out, obj{"redelegation_completed": obj{
-				"delegator": del(), "src_validator": val("source_validator"),
-				"dst_validator": val("destination_validator"), "amount": amount(),
-			}})
+			continue
 		}
+		attributes := [][2]string{}
+		for _, a := range event.Attributes {
+			attributes = append(attributes, [2]string{a.Key, a.Value})
+		}
+		out = append(out, obj{"event": obj{"type": event.Type, "attributes": attributes}})
 	}
 	return out
 }
@@ -148,8 +144,7 @@ func run(t *testing.T, seed int64, blocks int, unbondingTime time.Duration) scen
 	key := sdk.NewKVStoreKey(types.StoreKey)
 	ctx := testutil.DefaultContextWithDB(t, key, sdk.NewTransientStoreKey("t")).Ctx
 	k := keeper.NewKeeper(moduletestutil.MakeTestEncodingConfig().Codec, key, accounts{}, bank{}, authtypes.NewModuleAddress("gov").String())
-	h := hooks{pubkeys: map[string][]byte{}}
-	k.SetHooks(h)
+	k.SetHooks(hooks{})
 	params := types.DefaultParams()
 	params.UnbondingTime = unbondingTime
 	params.MaxValidators = 5
@@ -169,7 +164,6 @@ func run(t *testing.T, seed int64, blocks int, unbondingTime time.Duration) scen
 		pubkey := ed25519.GenPrivKeyFromSecret(secret).PubKey().(*ed25519.PubKey)
 		operators = append(operators, operator)
 		pubkeys = append(pubkeys, pubkey)
-		h.pubkeys[string(pubkey.Address())] = pubkey.Key
 	}
 	delegators := make([]sdk.AccAddress, 4)
 	for i := range delegators {
@@ -177,13 +171,13 @@ func run(t *testing.T, seed int64, blocks int, unbondingTime time.Duration) scen
 		r.Read(delegators[i])
 	}
 
-	out := scenario{UnbondingTimeNs: int64(unbondingTime), Unbondings: []obj{}, Redelegations: []obj{}}
+	out := scenario{UnbondingTimeNs: int64(unbondingTime)}
 	now := time.Unix(1_700_000_000, 0).UTC()
 	for height := int64(1); height <= int64(blocks); height++ {
 		now = now.Add(time.Duration(r.Int63n(int64(3 * time.Second))))
 		ctx = ctx.WithBlockHeader(tmproto.Header{Height: height, Time: now}).
 			WithEventManager(sdk.NewEventManager())
-		b := block{Height: uint64(height), TimeNs: now.UnixNano(), Ops: []obj{}}
+		b := block{Height: height, TimeNs: now.UnixNano(), Ops: []obj{}}
 		if r.Intn(8) == 0 {
 			params.MaxValidators = uint32(1 + r.Intn(9))
 		}
@@ -196,13 +190,9 @@ func run(t *testing.T, seed int64, blocks int, unbondingTime time.Duration) scen
 			operator := operators[i]
 			val, found := k.GetValidator(ctx, operator)
 			if !found {
-				pk, err := codectypes.NewAnyWithValue(pubkeys[i])
+				var err error
+				val, err = types.NewValidator(operator, pubkeys[i], types.Description{Moniker: "validator"})
 				require.NoError(t, err)
-				val = types.Validator{
-					OperatorAddress: operator.String(), ConsensusPubkey: pk,
-					Status: types.Unbonded, Tokens: sdkmath.ZeroInt(),
-					DelegatorShares: sdk.ZeroDec(), MinSelfDelegation: sdkmath.OneInt(),
-				}
 			}
 			delegator := delegators[r.Intn(len(delegators))]
 			amount := sdkmath.NewInt(int64(r.Intn(3)) * 700)
@@ -210,16 +200,16 @@ func run(t *testing.T, seed int64, blocks int, unbondingTime time.Duration) scen
 			switch roll := r.Intn(12); {
 			case roll == 0 && found && !val.Jailed:
 				k.Jail(ctx, sdk.ConsAddress(pubkeys[i].Address()))
-				b.Ops = append(b.Ops, obj{"jail": operator.Bytes()})
+				b.Ops = append(b.Ops, obj{"jail": operator.String()})
 			case roll <= 2 && val.Jailed:
 				k.Unjail(ctx, sdk.ConsAddress(pubkeys[i].Address()))
-				b.Ops = append(b.Ops, obj{"unjail": operator.Bytes()})
+				b.Ops = append(b.Ops, obj{"unjail": operator.String()})
 			case roll <= 4:
 				for range 1 + r.Intn(2) {
 					ubd := k.SetUnbondingDelegationEntry(ctx, delegator, operator, height, done, amount)
 					k.InsertUBDQueue(ctx, ubd, done)
 					b.Ops = append(b.Ops, obj{"unbond": obj{
-						"delegator": delegator.Bytes(), "validator": operator.Bytes(), "balance": amount.String(),
+						"delegator": delegator.String(), "validator": operator.String(), "balance": amount.String(),
 					}})
 				}
 			case roll <= 6:
@@ -231,7 +221,7 @@ func run(t *testing.T, seed int64, blocks int, unbondingTime time.Duration) scen
 				red := k.SetRedelegationEntry(ctx, delegator, operator, dst, height, done, amount, sdk.OneDec(), sdk.OneDec())
 				k.InsertRedelegationQueue(ctx, red, done)
 				b.Ops = append(b.Ops, obj{"redelegate": obj{
-					"delegator": delegator.Bytes(), "src": operator.Bytes(), "dst": dst.Bytes(),
+					"delegator": delegator.String(), "src": operator.String(), "dst": dst.String(),
 					"done_ns": done.UnixNano(), "balance": amount.String(),
 				}})
 			default:
@@ -246,61 +236,27 @@ func run(t *testing.T, seed int64, blocks int, unbondingTime time.Duration) scen
 				require.NoError(t, k.SetValidatorByConsAddr(ctx, val))
 				k.SetValidatorByPowerIndex(ctx, val)
 				b.Ops = append(b.Ops, obj{"set_stake": obj{
-					"operator": operator.Bytes(), "consensus_pubkey": pubkeys[i].Key, "tokens": tokens.String(),
+					"operator": operator.String(), "consensus_pubkey": pubkeys[i].Key, "tokens": tokens.String(),
 				}})
 			}
 		}
 
-		b.Updates = []obj{}
-		for _, u := range k.BlockValidatorUpdates(ctx) {
-			b.Updates = append(b.Updates, obj{"consensus_pubkey": u.PubKey.GetEd25519(), "power": u.Power})
-		}
+		updates := types.ValidatorUpdates{Updates: k.BlockValidatorUpdates(ctx)}
+		var err error
+		b.Updates, err = updates.Marshal()
+		require.NoError(t, err)
 		b.Effects = effects(t, ctx)
-		b.TotalPower = k.GetLastTotalPower(ctx).Uint64()
+		b.Store = storeHash(ctx.KVStore(key))
 		out.Blocks = append(out.Blocks, b)
 	}
-
-	for _, val := range k.GetAllValidators(ctx) {
-		out.Validators = append(out.Validators, obj{
-			"operator": val.GetOperator().Bytes(), "status": map[types.BondStatus]string{
-				types.Unbonded: "unbonded", types.Unbonding: "unbonding", types.Bonded: "bonded",
-			}[val.Status],
-			"jailed": val.Jailed, "tokens": val.Tokens.String(),
-			"last_power": k.GetLastValidatorPower(ctx, val.GetOperator()),
-		})
-	}
-	k.IterateUnbondingDelegations(ctx, func(_ int64, ubd types.UnbondingDelegation) bool {
-		entries := []obj{}
-		for _, e := range ubd.Entries {
-			entries = append(entries, obj{"id": e.UnbondingId, "balance": e.Balance.String()})
-		}
-		val, err := sdk.ValAddressFromBech32(ubd.ValidatorAddress)
-		require.NoError(t, err)
-		out.Unbondings = append(out.Unbondings, obj{
-			"delegator": sdk.MustAccAddressFromBech32(ubd.DelegatorAddress).Bytes(),
-			"validator": val.Bytes(), "entries": entries,
-		})
-		return false
-	})
-	k.IterateRedelegations(ctx, func(_ int64, red types.Redelegation) bool {
-		entries := []obj{}
-		for _, e := range red.Entries {
-			entries = append(entries, obj{"id": e.UnbondingId, "balance": e.InitialBalance.String()})
-		}
-		src, err := sdk.ValAddressFromBech32(red.ValidatorSrcAddress)
-		require.NoError(t, err)
-		dst, err := sdk.ValAddressFromBech32(red.ValidatorDstAddress)
-		require.NoError(t, err)
-		out.Redelegations = append(out.Redelegations, obj{
-			"delegator": sdk.MustAccAddressFromBech32(red.DelegatorAddress).Bytes(),
-			"src":       src.Bytes(), "dst": dst.Bytes(), "entries": entries,
-		})
-		return false
-	})
 	return out
 }
 
 func TestEndBlockVectors(t *testing.T) {
+	config := sdk.GetConfig()
+	config.SetBech32PrefixForAccount("nibi", "nibipub")
+	config.SetBech32PrefixForValidator("nibivaloper", "nibivaloperpub")
+	config.SetBech32PrefixForConsensusNode("nibivalcons", "nibivalconspub")
 	var buf bytes.Buffer
 	encoder := json.NewEncoder(&buf)
 	for seed, unbondingTime := range []time.Duration{

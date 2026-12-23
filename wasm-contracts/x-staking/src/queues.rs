@@ -1,369 +1,221 @@
-//! Stake on its way out: unbonding delegations, redelegations and validators,
-//! and the queues that finish them when their time comes.
+//! The queues that finish unbonding validators, unbonding delegations and
+//! redelegations when their time comes.
 //!
-//! The Go keeper keeps one list per completion time and drains every mature
-//! list in one block. Here each queue entry is its own record, so adding one
-//! costs the same however many share a timestamp, and a block finishes at most
-//! [`MAX_MATURE_PER_BLOCK`] entries of each kind. The rest stay queued in order.
+//! Go drains every mature list in one block. Here a block finishes at most
+//! [`MAX_MATURE_PER_BLOCK`] entries of each queue and leaves the rest, in
+//! order, for the next block.
 
-use nibiru_std::cw::{
-    Binary, Decimal256, Empty, Order, StdError, StdResult, Storage, Timestamp,
-    Uint128,
-};
-use nibiru_std::cw_schema::cw_serde;
-use nibiru_std::cw_state::{Item, Map, PrefixBound};
+use nibiru_std::cw::{Order, StdError, StdResult, Storage, Uint128};
+use nibiru_std::proto::cosmos::staking::v1beta1 as pb;
+use prost::Message;
 
-use crate::state::{BondStatus, Validator, VALIDATORS};
-use crate::valset::{self, Effect};
+use crate::ctx::Ctx;
+use crate::error::ContractResult;
+use crate::msg::Effect;
+use crate::state::{self, key};
+use crate::types::{BondStatus, ValAddr, Validator};
+use crate::valset;
 
 /// Entries of each queue finished per block.
 pub const MAX_MATURE_PER_BLOCK: usize = 100;
 
-#[cw_serde]
-pub struct UnbondingEntry {
-    pub id: u64,
-    pub creation_height: u64,
-    pub completion_time: Timestamp,
-    pub initial_balance: Uint128,
-    /// What is left to pay out after slashing.
-    pub balance: Uint128,
-}
-
-#[cw_serde]
-pub struct RedelegationEntry {
-    pub id: u64,
-    pub creation_height: u64,
-    pub completion_time: Timestamp,
-    pub initial_balance: Uint128,
-    pub shares_dst: Decimal256,
-}
-
-/// Counts unbonding operations. Holds the last id given out.
-const UNBONDING_ID: Item<u64> = Item::new("unbonding_id");
-
-/// (delegator, validator)
-pub const UNBONDINGS: Map<(&[u8], &[u8]), Vec<UnbondingEntry>> =
-    Map::new("unbondings");
-/// (validator, delegator)
-pub const UNBONDINGS_BY_VALIDATOR: Map<(&[u8], &[u8]), Empty> =
-    Map::new("unbondings_by_val");
-/// (delegator, source, destination)
-pub const REDELEGATIONS: Map<(&[u8], &[u8], &[u8]), Vec<RedelegationEntry>> =
-    Map::new("redelegations");
-/// (source, delegator, destination)
-pub const REDELEGATIONS_BY_SRC: Map<(&[u8], &[u8], &[u8]), Empty> =
-    Map::new("redelegations_by_src");
-/// (destination, delegator, source)
-pub const REDELEGATIONS_BY_DST: Map<(&[u8], &[u8], &[u8]), Empty> =
-    Map::new("redelegations_by_dst");
-
-/// (completion time, unbonding id) -> (delegator, validator)
-pub const UNBONDING_QUEUE: Map<(u64, u64), (Binary, Binary)> =
-    Map::new("unbonding_queue");
-/// (completion time, unbonding id) -> (delegator, source, destination)
-pub const REDELEGATION_QUEUE: Map<(u64, u64), (Binary, Binary, Binary)> =
-    Map::new("redelegation_queue");
-/// (completion time, height, operator). Validators that leave the set in one
-/// block do so in address order, which is the order of this key.
-pub const VALIDATOR_QUEUE: Map<(u64, u64, &[u8]), Empty> =
-    Map::new("validator_queue");
-
-pub fn next_unbonding_id(storage: &mut dyn Storage) -> StdResult<u64> {
-    let id = UNBONDING_ID.may_load(storage)?.unwrap_or_default() + 1;
-    UNBONDING_ID.save(storage, &id)?;
-    Ok(id)
-}
-
-pub fn unbonding_entries(
-    storage: &dyn Storage,
-    delegator: &[u8],
-    validator: &[u8],
-) -> StdResult<Vec<UnbondingEntry>> {
-    Ok(UNBONDINGS
-        .may_load(storage, (delegator, validator))?
-        .unwrap_or_default())
-}
-
-pub fn redelegation_entries(
-    storage: &dyn Storage,
-    delegator: &[u8],
-    src: &[u8],
-    dst: &[u8],
-) -> StdResult<Vec<RedelegationEntry>> {
-    Ok(REDELEGATIONS
-        .may_load(storage, (delegator, src, dst))?
-        .unwrap_or_default())
-}
-
-/// Whether the delegator has a redelegation into `dst` that has not finished.
-pub fn has_receiving_redelegation(
-    storage: &dyn Storage,
-    delegator: &[u8],
-    dst: &[u8],
-) -> bool {
-    !REDELEGATIONS_BY_DST
-        .prefix((dst, delegator))
-        .is_empty(storage)
-}
-
-/// Starts paying `balance` back to the delegator at `completion_time`. The
-/// caller has checked the entry limit.
-pub fn begin_unbonding(
+/// Queues an unbonding validator under its completion time and height.
+pub(crate) fn queue_validator(
     storage: &mut dyn Storage,
-    delegator: &[u8],
-    validator: &[u8],
-    height: u64,
-    completion_time: Timestamp,
-    balance: Uint128,
+    validator: &Validator,
 ) -> StdResult<()> {
-    let id = next_unbonding_id(storage)?;
-    let mut entries = unbonding_entries(storage, delegator, validator)?;
-    // Unbondings from the same block share an entry.
-    match entries.iter_mut().find(|entry| {
-        entry.creation_height == height
-            && entry.completion_time == completion_time
-    }) {
-        Some(entry) => {
-            entry.initial_balance = entry.initial_balance.checked_add(balance)?;
-            entry.balance = entry.balance.checked_add(balance)?;
-        }
-        None => entries.push(UnbondingEntry {
-            id,
-            creation_height: height,
-            completion_time,
-            initial_balance: balance,
-            balance,
-        }),
+    let key = validator_key(validator);
+    let mut slice: pb::ValAddresses = state::load_proto(storage, &key)?;
+    slice.addresses.push(validator.operator.to_string());
+    storage.set(&key, &slice.encode_to_vec());
+    Ok(())
+}
+
+pub(crate) fn unqueue_validator(
+    storage: &mut dyn Storage,
+    validator: &Validator,
+) -> StdResult<()> {
+    let key = validator_key(validator);
+    let mut slice: pb::ValAddresses = state::load_proto(storage, &key)?;
+    let operator = validator.operator.to_string();
+    slice.addresses.retain(|address| *address != operator);
+    save_slice(storage, &key, &slice);
+    Ok(())
+}
+
+fn validator_key(validator: &Validator) -> Vec<u8> {
+    key::validator_queue(validator.unbonding_time, validator.unbonding_height)
+}
+
+/// An empty message encodes to no bytes, and an empty list has no record.
+fn save_slice(storage: &mut dyn Storage, key: &[u8], slice: &impl Message) {
+    let bytes = slice.encode_to_vec();
+    if bytes.is_empty() {
+        storage.remove(key);
+    } else {
+        storage.set(key, &bytes);
     }
-    UNBONDINGS.save(storage, (delegator, validator), &entries)?;
-    UNBONDINGS_BY_VALIDATOR.save(storage, (validator, delegator), &Empty {})?;
-    UNBONDING_QUEUE.save(
-        storage,
-        (completion_time.nanos(), id),
-        &(delegator.into(), validator.into()),
-    )
 }
 
-/// Records stake moved between validators, which stays slashable for the source
-/// validator's faults until `completion_time`. The caller has checked the entry
-/// limit.
-#[allow(clippy::too_many_arguments)]
-pub fn begin_redelegation(
+/// Takes the first entries out of a queue, up to and including the list at
+/// `last`.
+fn take_mature<M: Message + Default, T>(
     storage: &mut dyn Storage,
-    delegator: &[u8],
-    src: &[u8],
-    dst: &[u8],
-    height: u64,
-    completion_time: Timestamp,
-    balance: Uint128,
-    shares_dst: Decimal256,
-) -> StdResult<()> {
-    let id = next_unbonding_id(storage)?;
-    let mut entries = redelegation_entries(storage, delegator, src, dst)?;
-    entries.push(RedelegationEntry {
-        id,
-        creation_height: height,
-        completion_time,
-        initial_balance: balance,
-        shares_dst,
-    });
-    REDELEGATIONS.save(storage, (delegator, src, dst), &entries)?;
-    REDELEGATIONS_BY_SRC.save(storage, (src, delegator, dst), &Empty {})?;
-    REDELEGATIONS_BY_DST.save(storage, (dst, delegator, src), &Empty {})?;
-    REDELEGATION_QUEUE.save(
-        storage,
-        (completion_time.nanos(), id),
-        &(delegator.into(), src.into(), dst.into()),
-    )
+    prefix: u8,
+    last: Vec<u8>,
+    entries: fn(&mut M) -> &mut Vec<T>,
+) -> StdResult<Vec<T>> {
+    let mut taken = vec![];
+    let mut touched = vec![];
+    let end = [last.as_slice(), &[0]].concat();
+    for (key, bytes) in
+        storage.range(Some(&[prefix]), Some(&end), Order::Ascending)
+    {
+        let mut slice = M::decode(bytes.as_slice())
+            .map_err(|e| StdError::generic_err(e.to_string()))?;
+        let list = entries(&mut slice);
+        let count = list.len().min(MAX_MATURE_PER_BLOCK - taken.len());
+        taken.extend(list.drain(..count));
+        touched.push((key, slice));
+        if taken.len() == MAX_MATURE_PER_BLOCK {
+            break;
+        }
+    }
+    for (key, slice) in touched {
+        save_slice(storage, &key, &slice);
+    }
+    Ok(taken)
 }
 
-pub(crate) fn enqueue_validator(
-    storage: &mut dyn Storage,
-    operator: &[u8],
-    validator: &Validator,
-) -> StdResult<()> {
-    VALIDATOR_QUEUE.save(
-        storage,
-        validator_queue_key(operator, validator),
-        &Empty {},
-    )
+/// Finishes what is due: validators, then delegations, then redelegations.
+pub(crate) fn finish_mature(ctx: &mut Ctx) -> ContractResult<()> {
+    finish_validators(ctx)?;
+    finish_unbondings(ctx)?;
+    finish_redelegations(ctx)
 }
 
-pub(crate) fn dequeue_validator(
-    storage: &mut dyn Storage,
-    operator: &[u8],
-    validator: &Validator,
-) {
-    VALIDATOR_QUEUE.remove(storage, validator_queue_key(operator, validator));
-}
-
-fn validator_queue_key<'a>(
-    operator: &'a [u8],
-    validator: &Validator,
-) -> (u64, u64, &'a [u8]) {
-    (
-        validator.unbonding_time.nanos(),
-        validator.unbonding_height,
-        operator,
-    )
-}
-
-/// Finishes unbondings whose time has come: validators, then delegations, then
-/// redelegations.
-pub(crate) fn process_mature(
-    storage: &mut dyn Storage,
-    now: Timestamp,
-    effects: &mut Vec<Effect>,
-) -> StdResult<()> {
-    finish_validators(storage, now, effects)?;
-    finish_unbondings(storage, now, effects)?;
-    finish_redelegations(storage, now, effects)
-}
-
-fn finish_validators(
-    storage: &mut dyn Storage,
-    now: Timestamp,
-    effects: &mut Vec<Effect>,
-) -> StdResult<()> {
-    let mature = VALIDATOR_QUEUE
-        .prefix_range(
-            storage,
-            None,
-            Some(PrefixBound::inclusive((now.nanos(), u64::MAX))),
-            Order::Ascending,
-        )
-        .take(MAX_MATURE_PER_BLOCK)
-        .collect::<StdResult<Vec<_>>>()?;
-    for ((time, height, operator), _) in mature {
-        let operator = operator.as_slice();
-        VALIDATOR_QUEUE.remove(storage, (time, height, operator));
-        let mut validator = VALIDATORS.load(storage, operator)?;
-        if validator.status != BondStatus::Unbonding {
-            return Err(StdError::generic_err(
-                "validator in the unbonding queue is not unbonding",
-            ));
+fn finish_validators(ctx: &mut Ctx) -> ContractResult<()> {
+    let last = key::validator_queue(ctx.time, ctx.height);
+    let mature = take_mature(
+        ctx.storage,
+        key::VALIDATOR_QUEUE,
+        last,
+        |slice: &mut pb::ValAddresses| &mut slice.addresses,
+    )?;
+    for operator in mature {
+        let operator: ValAddr = operator.parse()?;
+        let mut validator = state::must_validator(ctx.storage, &operator)?;
+        if !validator.is_unbonding() {
+            return Err(StdError::generic_err(format!(
+                "validator {operator} is queued but not unbonding"
+            ))
+            .into());
         }
         validator.status = BondStatus::Unbonded;
         if validator.delegator_shares.is_zero() {
-            remove_validator(storage, operator, &validator, effects)?;
+            valset::remove(ctx, &validator)?;
         } else {
-            VALIDATORS.save(storage, operator, &validator)?;
+            state::set_validator(ctx.storage, &validator);
         }
     }
     Ok(())
 }
 
-/// Deletes an unbonded validator that no one delegates to.
-pub fn remove_validator(
-    storage: &mut dyn Storage,
-    operator: &[u8],
-    validator: &Validator,
-    effects: &mut Vec<Effect>,
-) -> StdResult<()> {
-    if validator.status != BondStatus::Unbonded || !validator.tokens.is_zero() {
-        return Err(StdError::generic_err(
-            "only an unbonded validator without tokens can be removed",
-        ));
-    }
-    VALIDATORS.remove(storage, operator);
-    valset::unrank(storage, operator, validator)?;
-    effects.push(Effect::ValidatorRemoved {
-        operator: operator.into(),
-        consensus_pubkey: validator.consensus_pubkey.clone(),
-    });
-    Ok(())
-}
-
-fn finish_unbondings(
-    storage: &mut dyn Storage,
-    now: Timestamp,
-    effects: &mut Vec<Effect>,
-) -> StdResult<()> {
-    let mature = UNBONDING_QUEUE
-        .prefix_range(
-            storage,
-            None,
-            Some(PrefixBound::inclusive(now.nanos())),
-            Order::Ascending,
-        )
-        .take(MAX_MATURE_PER_BLOCK)
-        .collect::<StdResult<Vec<_>>>()?;
-    for (key, (delegator, validator)) in mature {
-        UNBONDING_QUEUE.remove(storage, key);
-        let pair = (delegator.as_slice(), validator.as_slice());
-        // An earlier queue entry for this pair may have finished it.
-        let Some(entries) = UNBONDINGS.may_load(storage, pair)? else {
-            continue;
-        };
-        let (done, waiting): (Vec<_>, Vec<_>) = entries
-            .into_iter()
-            .partition(|entry| entry.completion_time <= now);
-        if waiting.is_empty() {
-            UNBONDINGS.remove(storage, pair);
-            UNBONDINGS_BY_VALIDATOR.remove(storage, (pair.1, pair.0));
-        } else if !done.is_empty() {
-            UNBONDINGS.save(storage, pair, &waiting)?;
-        }
-        let mut total = Uint128::zero();
-        for entry in done.iter().filter(|entry| !entry.balance.is_zero()) {
-            total = total.checked_add(entry.balance)?;
-            effects.push(Effect::PayUnbonding {
-                delegator: delegator.clone(),
-                amount: entry.balance,
-            });
-        }
-        effects.push(Effect::UnbondingCompleted {
-            delegator,
-            validator,
-            amount: total,
-        });
-    }
-    Ok(())
-}
-
-fn finish_redelegations(
-    storage: &mut dyn Storage,
-    now: Timestamp,
-    effects: &mut Vec<Effect>,
-) -> StdResult<()> {
-    let mature = REDELEGATION_QUEUE
-        .prefix_range(
-            storage,
-            None,
-            Some(PrefixBound::inclusive(now.nanos())),
-            Order::Ascending,
-        )
-        .take(MAX_MATURE_PER_BLOCK)
-        .collect::<StdResult<Vec<_>>>()?;
-    for (key, (delegator, src, dst)) in mature {
-        REDELEGATION_QUEUE.remove(storage, key);
-        let (del, from, to) =
-            (delegator.as_slice(), src.as_slice(), dst.as_slice());
-        // An earlier queue entry for this triple may have finished it.
-        let Some(entries) = REDELEGATIONS.may_load(storage, (del, from, to))?
+fn finish_unbondings(ctx: &mut Ctx) -> ContractResult<()> {
+    let last = key::time(key::UNBONDING_QUEUE, ctx.time);
+    let mature = take_mature(
+        ctx.storage,
+        key::UNBONDING_QUEUE,
+        last,
+        |slice: &mut pb::DvPairs| &mut slice.pairs,
+    )?;
+    for pair in mature {
+        // An earlier queue entry for the same pair may have finished it.
+        let Some(mut ubd) = state::unbonding_delegation(
+            ctx.storage,
+            &pair.delegator_address.parse()?,
+            &pair.validator_address.parse()?,
+        )?
         else {
             continue;
         };
-        let (done, waiting): (Vec<_>, Vec<_>) = entries
+        let (done, waiting): (Vec<_>, Vec<_>) = ubd
+            .entries
             .into_iter()
-            .partition(|entry| entry.completion_time <= now);
-        if waiting.is_empty() {
-            REDELEGATIONS.remove(storage, (del, from, to));
-            REDELEGATIONS_BY_SRC.remove(storage, (from, del, to));
-            REDELEGATIONS_BY_DST.remove(storage, (to, del, from));
-        } else if !done.is_empty() {
-            REDELEGATIONS.save(storage, (del, from, to), &waiting)?;
-        }
+            .partition(|entry| entry.is_mature(ctx.time));
+        ubd.entries = waiting;
+        state::save_unbonding_delegation(ctx.storage, &ubd);
+
         let mut total = Uint128::zero();
-        for entry in &done {
-            total = total.checked_add(entry.initial_balance)?;
+        // Slashing can leave an entry with nothing to pay.
+        for entry in done.iter().filter(|entry| !entry.balance.is_zero()) {
+            total += entry.balance;
+            let amount = ctx.coin(entry.balance);
+            ctx.effects.push(Effect::UndelegateCoins {
+                delegator: ubd.delegator.clone(),
+                amount,
+            });
         }
-        effects.push(Effect::RedelegationCompleted {
-            delegator,
-            src_validator: src,
-            dst_validator: dst,
-            amount: total,
-        });
+        ctx.event(
+            "complete_unbonding",
+            &[
+                ("amount", coins_text(ctx, total)),
+                ("validator", pair.validator_address),
+                ("delegator", pair.delegator_address),
+            ],
+        );
     }
     Ok(())
+}
+
+fn finish_redelegations(ctx: &mut Ctx) -> ContractResult<()> {
+    let last = key::time(key::REDELEGATION_QUEUE, ctx.time);
+    let mature = take_mature(
+        ctx.storage,
+        key::REDELEGATION_QUEUE,
+        last,
+        |slice: &mut pb::DvvTriplets| &mut slice.triplets,
+    )?;
+    for triplet in mature {
+        // An earlier queue entry for the same triplet may have finished it.
+        let Some(mut red) = state::redelegation(
+            ctx.storage,
+            &triplet.delegator_address.parse()?,
+            &triplet.validator_src_address.parse()?,
+            &triplet.validator_dst_address.parse()?,
+        )?
+        else {
+            continue;
+        };
+        let (done, waiting): (Vec<_>, Vec<_>) = red
+            .entries
+            .into_iter()
+            .partition(|entry| entry.is_mature(ctx.time));
+        red.entries = waiting;
+        state::save_redelegation(ctx.storage, &red);
+
+        let mut total = Uint128::zero();
+        for entry in &done {
+            total += entry.initial_balance;
+        }
+        ctx.event(
+            "complete_redelegation",
+            &[
+                ("amount", coins_text(ctx, total)),
+                ("delegator", triplet.delegator_address),
+                ("source_validator", triplet.validator_src_address),
+                ("destination_validator", triplet.validator_dst_address),
+            ],
+        );
+    }
+    Ok(())
+}
+
+/// `sdk.Coins.String()`, which is empty for a zero amount.
+fn coins_text(ctx: &Ctx, amount: Uint128) -> String {
+    if amount.is_zero() {
+        String::new()
+    } else {
+        ctx.coin(amount).to_string()
+    }
 }
