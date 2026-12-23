@@ -1,10 +1,13 @@
 // Command localnet runs four Go validators in one process, and an ABCI socket
 // application for a fifth node that is not in this process.
 //
-//	go run ./node/crates/bft-node/testdata/localnet HOME [validator]
+//	go run ./node/crates/bft-node/testdata/localnet HOME [validator [POWER]]
 //
 // With "validator", only three of the four run here. HOME gets the key of the
-// other one, and that is all it needs to take part.
+// other one, and that is all it needs to take part. The three have a power of 10
+// at first, and so has the other one unless POWER is given.
+//
+// The homes of the Go nodes are HOME/go/0 and so on. They stay when it stops.
 //
 // It writes config.toml and genesis.json for the fifth node to HOME, then
 // prints "ready RPC_ADDRESS" with the address of a validator's RPC server. It
@@ -18,6 +21,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -41,21 +45,21 @@ const validators = 4
 
 func main() {
 	args := os.Args[1:]
-	if len(args) != 1 && (len(args) != 2 || args[1] != "validator") {
-		log.Fatal("usage: localnet HOME [validator]")
+	power := int64(10)
+	var err error
+	if len(args) == 3 {
+		power, err = strconv.ParseInt(args[2], 10, 64)
 	}
-	if err := run(args[0], len(args) == 2); err != nil {
+	if err != nil || len(args) < 1 || len(args) > 3 || (len(args) > 1 && args[1] != "validator") {
+		log.Fatal("usage: localnet HOME [validator [POWER]]")
+	}
+	if err := run(args[0], len(args) > 1, power); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(follower string, validator bool) error {
-	home, err := os.MkdirTemp("", "bft-localnet")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(home)
-
+func run(follower string, validator bool, lastPower int64) error {
+	var err error
 	genesis := &types.GenesisDoc{
 		ChainID:         "bft-localnet",
 		GenesisTime:     time.Now().UTC(),
@@ -77,6 +81,7 @@ func run(follower string, validator bool) error {
 			PubKey: keys[i].PubKey(), Power: 10, Name: fmt.Sprint(i),
 		})
 	}
+	genesis.Validators[validators-1].Power = lastPower
 	if err := genesis.ValidateAndComplete(); err != nil {
 		return err
 	}
@@ -93,7 +98,7 @@ func run(follower string, validator bool) error {
 	peers = peers[:running]
 	nodes := make([]*node.Node, running)
 	for i := range nodes {
-		config := nodeConfig(filepath.Join(home, fmt.Sprint(i)), addrs[i], peers)
+		config := nodeConfig(filepath.Join(follower, "go", fmt.Sprint(i)), addrs[i], peers)
 		if i == 0 {
 			config.RPC.ListenAddress = "tcp://" + rpc
 		}
