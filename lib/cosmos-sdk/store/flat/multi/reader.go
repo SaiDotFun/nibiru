@@ -63,6 +63,8 @@ func (r *readers) pin(db *pebble.DB, height int64) (*pinned, error) {
 	return p, nil
 }
 
+// release closes a reader now. Use it where the last read is known, so that
+// snapshots do not pile up until the next collection.
 func (r *readers) release(h *handle) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -93,6 +95,7 @@ func (p *pinned) Height() int64 { return p.height }
 func (p *pinned) Close() error { return nil }
 
 func (p *pinned) Get(store string, key []byte) (flat.Value, error) {
+	defer runtime.KeepAlive(p) // or the collector may close the reader first
 	p.handle.mu.RLock()
 	defer p.handle.mu.RUnlock()
 	if p.handle.reader == nil {
@@ -105,6 +108,7 @@ func (p *pinned) Get(store string, key []byte) (flat.Value, error) {
 // their own reference to the files they read. The caller must close it before
 // the database closes.
 func (p *pinned) Iterator(store string, start, end []byte, reverse bool) (flat.Iterator, error) {
+	defer runtime.KeepAlive(p)
 	p.handle.mu.RLock()
 	defer p.handle.mu.RUnlock()
 	if p.handle.reader == nil {

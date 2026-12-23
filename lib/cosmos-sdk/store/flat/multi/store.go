@@ -73,6 +73,8 @@ type Store struct {
 	mu             sync.RWMutex // guards the fields below
 	stores         map[types.StoreKey]types.CommitKVStore
 	lastCommitInfo *types.CommitInfo // nil until loaded
+	lastCommitID   types.CommitID    // the source's at an imported height
+	imported       int64             // height of the import, or 0
 
 	interBlockCache types.MultiStorePersistentCache
 	listeners       map[types.StoreKey][]types.WriteListener
@@ -347,7 +349,7 @@ func (s *Store) Commit() types.CommitID {
 	}
 	s.block.Store(delta.NewBlock(reader))
 	s.summaries, s.prepared, s.removed = p.summaries, nil, nil
-	s.lastCommitInfo = &info
+	s.lastCommitInfo, s.lastCommitID = &info, info.CommitID()
 	s.mu.Unlock()
 
 	if version == s.tip {
@@ -372,6 +374,11 @@ func (s *Store) write(p *prepared, info *types.CommitInfo) error {
 	}
 	if s.tip == 0 { // a new chain has no state below its first height
 		if err := batch.Set(flat.MetaKey("backfill/oldest"), encodeHeight(info.Version), nil); err != nil {
+			return err
+		}
+	}
+	if s.imported != 0 && info.Version == s.imported+1 {
+		if err := batch.Set(ActiveKey(), encodeHeight(info.Version), nil); err != nil {
 			return err
 		}
 	}
@@ -405,8 +412,8 @@ func putLive(batch *pebble.Batch, stores []flat.StoreDelta, summaries map[string
 func commitRecords(info types.CommitInfo) ([]snapshot.Record, error) {
 	value, err := info.Marshal()
 	return []snapshot.Record{
-		{Key: CommitInfoKey(info.Version), Value: value},
-		{Key: LatestKey(), Value: encodeHeight(info.Version)},
+		{Key: history.CommitInfoKey(info.Version), Value: value},
+		{Key: history.LatestKey(), Value: encodeHeight(info.Version)},
 	}, err
 }
 
@@ -429,13 +436,13 @@ func (s *Store) LastCommitID() types.CommitID {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.lastCommitInfo == nil {
-		latest, err := getHeight(s.db, LatestKey())
+		latest, err := getHeight(s.db, history.LatestKey())
 		if err != nil {
 			panic(err)
 		}
 		return types.CommitID{Version: latest}
 	}
-	return s.lastCommitInfo.CommitID()
+	return s.lastCommitID
 }
 
 func (s *Store) storeCommitID(name string) types.CommitID {
@@ -455,6 +462,34 @@ func (s *Store) LatestVersion() int64 { return s.LastCommitID().Version }
 // GetCommitInfo returns the stored commit info of a height.
 func (s *Store) GetCommitInfo(version int64) (*types.CommitInfo, error) {
 	return getCommitInfo(s.db, version)
+}
+
+// StoreKeysByName returns the keys of all mounted stores.
+func (s *Store) StoreKeysByName() map[string]types.StoreKey { return s.keysByName }
+
+// CheckStoreLayout fails unless the mounted persistent stores are exactly those
+// of the commit at height.
+func (s *Store) CheckStoreLayout(height int64) error {
+	info, err := s.GetCommitInfo(height)
+	if err != nil {
+		return err
+	}
+	extra := map[string]bool{}
+	for _, name := range s.persistentNames() {
+		extra[name] = true
+	}
+	for _, store := range info.StoreInfos {
+		if !extra[store.Name] {
+			return fmt.Errorf("store layout mismatch at height %d: missing persistent store %q",
+				height, store.Name)
+		}
+		delete(extra, store.Name)
+	}
+	if len(extra) != 0 {
+		return fmt.Errorf("store layout mismatch at height %d: %d extra persistent stores",
+			height, len(extra))
+	}
+	return nil
 }
 
 // SetCommitHeader sets the header whose time the next Commit records.
@@ -489,6 +524,7 @@ func (s *Store) Query(req abci.RequestQuery) abci.ResponseQuery {
 	if err != nil {
 		return fail(sdkerrors.ErrInvalidRequest, "%s", err)
 	}
+	defer s.readers.release(reader.handle)
 	store := &view{name: name, reader: func() flat.Reader { return reader }}
 	res := abci.ResponseQuery{Height: height, Key: req.Data}
 	if path == "key" {
@@ -607,7 +643,7 @@ func (s *Store) PruneStores(_ bool, heights []int64) error {
 	if len(heights) == 0 {
 		return nil
 	}
-	tip, err := getHeight(s.db, LatestKey())
+	tip, err := getHeight(s.db, history.LatestKey())
 	if err != nil {
 		return err
 	}
