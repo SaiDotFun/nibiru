@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	cmtproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
@@ -43,10 +45,32 @@ func TestImportedDatabaseContinuesTheChain(t *testing.T) {
 			}
 			iavlHash := iavl.LastCommitID().Hash
 			require.NoError(t, db.Close())
+			consensus := func(appHash []byte) {
+				state, err := dbm.NewDB("state", backend, dir)
+				require.NoError(t, err)
+				saveState(t, state, 3, appHash)
+				require.NoError(t, state.Close())
+				blocks, err := dbm.NewDB("blockstore", backend, dir)
+				require.NoError(t, err)
+				require.NoError(t, blocks.Close())
+			}
+			args := []string{"-source", dir, "-dest", dir, "-backend", string(backend), "-cache-mib", "8"}
+
+			// Without the node's agreement the import stays unadopted.
+			require.ErrorContains(t, run(args, io.Discard), "not adopted: open state.db")
+			consensus([]byte("another chain"))
+			require.ErrorContains(t, run(args, io.Discard), "not adopted: the imported IAVL app hash")
+			raw, err := dbm.NewPebbleDB("flat", dir)
+			require.NoError(t, err)
+			latest, err := raw.Get(history.LatestKey())
+			require.NoError(t, err)
+			require.Nil(t, latest)
+			require.NoError(t, raw.Close())
+			consensus(iavlHash)
 
 			command := func() string {
 				var out bytes.Buffer
-				require.NoError(t, run([]string{"-source", dir, "-dest", dir, "-backend", string(backend), "-cache-mib", "8"}, &out))
+				require.NoError(t, run(args, &out))
 				return out.String()
 			}
 			requireOutput := func(out string, flatHash []byte) {
