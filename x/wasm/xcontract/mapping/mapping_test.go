@@ -217,9 +217,9 @@ func TestMapAll(t *testing.T) {
 	got := nibiru.DistrKeeper.GetValidatorOutstandingRewards(ctx, val2).Rewards
 	require.Len(t, vr.Outstanding, len(got))
 	require.Equal(t, got[0].Amount.String(), vr.Outstanding[0].Amount)
-	var w []byte
+	var w string
 	get("distribution", mapping.MapKey("w", del), &w)
-	require.Equal(t, []byte(sdk.MustAccAddressFromBech32(testutilAddr(t, 2))), w)
+	require.Equal(t, testutilAddr(t, 2), w)
 
 	var admin string
 	gov := mapping.GovModuleAddr.String()

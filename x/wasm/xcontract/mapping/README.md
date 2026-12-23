@@ -66,7 +66,7 @@ Actions:
 - `0x01` previous proposer: drop.
 - `0x02`, `0x06` and `0x07` (outstanding, current, commission): move to
   `v`, one record per validator.
-- `0x03` withdraw address: move to `w`.
+- `0x03` withdraw address: move to `w`, as a bech32 string (`AccAddr`).
 - `0x04` starting info: move to `d`, keyed by (validator, delegator).
 - `0x05` historical rewards: move to `h`, keyed by (validator, period).
 - `0x08` slash events: move to `s`, keyed by (validator, height, period).
