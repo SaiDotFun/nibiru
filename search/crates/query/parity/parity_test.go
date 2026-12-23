@@ -25,7 +25,7 @@ import (
 	blockkv "github.com/NibiruChain/nibiru/v2/bft/state/indexer/block/kv"
 	"github.com/NibiruChain/nibiru/v2/bft/state/txindex"
 	txkv "github.com/NibiruChain/nibiru/v2/bft/state/txindex/kv"
-	"github.com/NibiruChain/nibiru/v2/bft/types"
+	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 )
 
 type event struct {
@@ -119,7 +119,7 @@ func TestEngineMatchesNode(t *testing.T) {
 			}))
 		}
 		require.NoError(t, txs.AddBatch(batch))
-		require.NoError(t, blocks.Index(types.EventDataNewBlockEvents{Height: b.Height, Events: abciEvents(b.BlockEvents)}))
+		require.NoError(t, blocks.Index(cmttypes.EventDataNewBlockEvents{Height: b.Height, Events: abciEvents(b.BlockEvents)}))
 	}
 
 	ctx := context.Background()
