@@ -78,13 +78,9 @@ type Keeper interface {
 // exports them from the store, as it did with the Cosmos SDK module, and the
 // app creates the contract after module genesis.
 //
-// It is not wired through depinject and does not call appmodule.Register, so
-// it never collides with the deprecated lib/cosmos-sdk/x/consensus depinject
-// module when both are linked into one test binary. The app mounts the store
-// and sets the Keeper as baseapp's param store itself.
-//
-// The EndBlocker is a module, not code in NibiruApp.EndBlocker, because the
-// runtime package installs its own EndBlocker over the app's.
+// It is separate from the deprecated lib/cosmos-sdk/x/consensus module, which
+// only the IBC simapps still use. The app mounts the store and sets the Keeper
+// as baseapp's param store itself.
 type AppModule struct {
 	keeper Keeper
 }
