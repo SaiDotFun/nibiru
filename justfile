@@ -364,8 +364,11 @@ test-ibc:
     #!/usr/bin/env bash
     set -euo pipefail
     echo "Running: just test-ibc"
-    echo "RUN: go test ./lib/ibc-go/... # includes cache, skips localnet"
-    go test ./lib/ibc-go/...
+    # The tag matches test-cover, so both use the same compiled packages. Each test
+    # builds new apps: collecting garbage less often saves about a quarter of the CPU.
+    test_cmd=(go test -tags=pebbledb -exec "env GOGC=400" ./lib/ibc-go/...)
+    echo "RUN: ${test_cmd[*]} # includes cache, skips localnet"
+    "${test_cmd[@]}"
 
 # Run Go tests without cached test results and generate coverage.out. Groups: all, live, app, evm, x-n-to-z, rest
 test-cover group="all":
