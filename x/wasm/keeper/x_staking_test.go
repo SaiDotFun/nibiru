@@ -23,8 +23,8 @@ import (
 	"github.com/NibiruChain/nibiru/v2/x/wasm/types"
 )
 
-// stakingWorld is one chain state with its own staking keeper, whose hooks
-// only emit an event.
+// stakingWorld is one chain state with its own staking keeper, whose hooks are
+// recorded.
 type stakingWorld struct {
 	ctx    sdk.Context
 	k      TestKeepers
@@ -33,69 +33,74 @@ type stakingWorld struct {
 	server stakingtypes.MsgServer
 	// slashing stands in for the x-slashing contract: only its address counts.
 	slashing sdk.AccAddress
+	hooks    *hookLog
 }
 
-func hookEvent(ctx sdk.Context, name, delegator, validator string) error {
-	ctx.EventManager().EmitEvent(sdk.NewEvent("hook", sdk.NewAttribute(name, delegator+"/"+validator)))
+// hookLog lists every hook. Like distribution, it emits an event only for the
+// hooks that pay rewards, so the events show whether those run in their place.
+type hookLog struct{ calls []string }
+
+func (l *hookLog) add(ctx sdk.Context, name, delegator, validator string) error {
+	call := name + " " + delegator + "/" + validator
+	l.calls = append(l.calls, call)
+	if name == "before_delegation_shares_modified" || name == "after_validator_removed" {
+		ctx.EventManager().EmitEvent(sdk.NewEvent("reward", sdk.NewAttribute("hook", call)))
+	}
 	return nil
 }
 
-// nativeHooks emits the hooks that the contract also sends. No module acts on
+// take returns the hooks since the last call.
+func (l *hookLog) take() []string {
+	calls := l.calls
+	l.calls = nil
+	return calls
+}
+
+// nativeHooks records the hooks that the contract also sends. No module acts on
 // the others.
-type nativeHooks struct{ stakingtypes.MultiStakingHooks }
-
-func (nativeHooks) AfterValidatorCreated(ctx sdk.Context, val sdk.ValAddress) error {
-	return hookEvent(ctx, "after_validator_created", "", val.String())
+type nativeHooks struct {
+	stakingtypes.MultiStakingHooks
+	log *hookLog
 }
 
-func (nativeHooks) AfterValidatorRemoved(ctx sdk.Context, _ sdk.ConsAddress, val sdk.ValAddress) error {
-	return hookEvent(ctx, "after_validator_removed", "", val.String())
+func (h nativeHooks) AfterValidatorCreated(ctx sdk.Context, val sdk.ValAddress) error {
+	return h.log.add(ctx, "after_validator_created", "", val.String())
 }
 
-func (nativeHooks) AfterValidatorBonded(ctx sdk.Context, _ sdk.ConsAddress, val sdk.ValAddress) error {
-	return hookEvent(ctx, "after_validator_bonded", "", val.String())
+func (h nativeHooks) AfterValidatorRemoved(ctx sdk.Context, _ sdk.ConsAddress, val sdk.ValAddress) error {
+	return h.log.add(ctx, "after_validator_removed", "", val.String())
 }
 
-func (nativeHooks) BeforeDelegationCreated(ctx sdk.Context, del sdk.AccAddress, val sdk.ValAddress) error {
-	return hookEvent(ctx, "before_delegation_created", del.String(), val.String())
+func (h nativeHooks) AfterValidatorBonded(ctx sdk.Context, _ sdk.ConsAddress, val sdk.ValAddress) error {
+	return h.log.add(ctx, "after_validator_bonded", "", val.String())
 }
 
-func (nativeHooks) BeforeDelegationSharesModified(ctx sdk.Context, del sdk.AccAddress, val sdk.ValAddress) error {
-	return hookEvent(ctx, "before_delegation_shares_modified", del.String(), val.String())
+func (h nativeHooks) BeforeDelegationCreated(ctx sdk.Context, del sdk.AccAddress, val sdk.ValAddress) error {
+	return h.log.add(ctx, "before_delegation_created", del.String(), val.String())
 }
 
-func (nativeHooks) AfterDelegationModified(ctx sdk.Context, del sdk.AccAddress, val sdk.ValAddress) error {
-	return hookEvent(ctx, "after_delegation_modified", del.String(), val.String())
+func (h nativeHooks) BeforeDelegationSharesModified(ctx sdk.Context, del sdk.AccAddress, val sdk.ValAddress) error {
+	return h.log.add(ctx, "before_delegation_shares_modified", del.String(), val.String())
 }
 
-func (nativeHooks) BeforeValidatorSlashed(ctx sdk.Context, val sdk.ValAddress, _ sdk.Dec) error {
-	return hookEvent(ctx, "before_validator_slashed", "", val.String())
+func (h nativeHooks) AfterDelegationModified(ctx sdk.Context, del sdk.AccAddress, val sdk.ValAddress) error {
+	return h.log.add(ctx, "after_delegation_modified", del.String(), val.String())
 }
 
-func contractHooks(ctx sdk.Context, hooks []json.RawMessage) error {
+func (h nativeHooks) BeforeValidatorSlashed(ctx sdk.Context, val sdk.ValAddress, _ sdk.Dec) error {
+	return h.log.add(ctx, "before_validator_slashed", "", val.String())
+}
+
+func (l *hookLog) contractHooks(ctx sdk.Context, hooks []json.RawMessage) error {
 	for _, hook := range hooks {
-		if err := contractHook(ctx, hook); err != nil {
+		if err := l.contractHook(ctx, hook); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// hooksFirst moves the hook events to the front. The module runs hooks between
-// its bank calls, and the contract's go first in one batch.
-func hooksFirst(events []sdk.Event) (out []sdk.Event) {
-	var rest []sdk.Event
-	for _, event := range events {
-		if event.Type == "hook" {
-			out = append(out, event)
-		} else {
-			rest = append(rest, event)
-		}
-	}
-	return append(out, rest...)
-}
-
-func contractHook(ctx sdk.Context, raw json.RawMessage) error {
+func (l *hookLog) contractHook(ctx sdk.Context, raw json.RawMessage) error {
 	var hook map[string]struct {
 		Delegator string          `json:"delegator"`
 		Validator json.RawMessage `json:"validator"`
@@ -115,7 +120,7 @@ func contractHook(ctx sdk.Context, raw json.RawMessage) error {
 			}
 			validator = stake.Operator
 		}
-		if err := hookEvent(ctx, name, body.Delegator, validator); err != nil {
+		if err := l.add(ctx, name, body.Delegator, validator); err != nil {
 			return err
 		}
 	}
@@ -123,7 +128,7 @@ func contractHook(ctx sdk.Context, raw json.RawMessage) error {
 }
 
 func newStakingWorld(t *testing.T) *stakingWorld {
-	w := &stakingWorld{}
+	w := &stakingWorld{hooks: &hookLog{}}
 	var host *XHost
 	router := &XQueryRouter{}
 	w.ctx, w.k = CreateTestInput(t, false, AvailableCapabilities,
@@ -149,8 +154,8 @@ func newStakingWorld(t *testing.T) *stakingWorld {
 		w.k.EncodingConfig.Codec, w.key, w.k.AccountKeeper, w.k.BankKeeper,
 		w.k.StakingKeeper.GetAuthority(),
 	)
-	w.keeper.SetHooks(nativeHooks{})
-	w.keeper.BindContract(w.k.WasmKeeper, w.k.WasmStoreKey, contractHooks)
+	w.keeper.SetHooks(nativeHooks{log: w.hooks})
+	w.keeper.BindContract(w.k.WasmKeeper, w.k.WasmStoreKey, w.hooks.contractHooks)
 	w.server = stakingkeeper.NewMsgServerImpl(w.keeper)
 	return w
 }
@@ -279,18 +284,17 @@ func comparePunish(t *testing.T, worlds []*stakingWorld, p punish, at string) st
 	for i, w := range worlds {
 		result := w.send(func(ctx sdk.Context) (any, error) { return p.run(ctx, w) })
 		results[i].response = result.response
+		// A jail on its own reaches the contract as a slash of nothing, which
+		// has one more hook.
+		if !p.throughGo {
+			results[i].hooks = result.hooks
+		}
 		if result.code != 0 {
 			results[i].code = 1
 		}
 		for _, event := range result.events {
 			switch event.Type {
 			case "message", "execute", "wasm":
-			case "hook":
-				// A jail on its own reaches the contract as a slash of nothing,
-				// which has one more hook.
-				if !p.throughGo {
-					results[i].events = append(results[i].events, event)
-				}
 			default:
 				results[i].events = append(results[i].events, event)
 			}
@@ -305,6 +309,7 @@ type stakingResult struct {
 	codespace string
 	code      uint32
 	log       string
+	hooks     []string
 	events    []sdk.Event
 }
 
@@ -313,6 +318,8 @@ func (w *stakingWorld) send(run func(ctx sdk.Context) (any, error)) (r stakingRe
 	cache, commit := w.ctx.WithEventManager(sdk.NewEventManager()).CacheContext()
 	response, err := run(cache)
 	if err != nil {
+		// A failed call may stop at another hook. It leaves no trace.
+		w.hooks.take()
 		r.codespace, r.code, r.log = sdkioerrors.ABCIInfo(err, false)
 		// Errors of an effect name the path through the Wasm module. The log
 		// is not part of the block results hash.
@@ -320,7 +327,7 @@ func (w *stakingWorld) send(run func(ctx sdk.Context) (any, error)) (r stakingRe
 		return r
 	}
 	commit()
-	return stakingResult{response: response, events: hooksFirst(cache.EventManager().Events())}
+	return stakingResult{response: response, hooks: w.hooks.take(), events: cache.EventManager().Events()}
 }
 
 // TestStakingContractMatchesModule sends random messages to two chains and
@@ -396,7 +403,7 @@ func compareStaking(t *testing.T, code []byte, seed int64) {
 		var updates [2]any
 		for i, w := range worlds {
 			ctx := w.ctx.WithEventManager(sdk.NewEventManager())
-			updates[i] = []any{w.keeper.BlockValidatorUpdates(ctx), hooksFirst(ctx.EventManager().Events())}
+			updates[i] = []any{w.keeper.BlockValidatorUpdates(ctx), ctx.EventManager().Events(), w.hooks.take()}
 		}
 		require.Equal(t, updates[0], updates[1], "%s end block", at)
 		require.Equal(t, native.records(), moved.records(), at)
