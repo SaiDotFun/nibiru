@@ -85,7 +85,7 @@ mod tests {
     fn a_bad_event_leaves_one_height_out() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open_fjall(dir.path().join("db"), 1 << 20).unwrap();
-        let index = EvmIndex::open(dir.path().join("evm"), 1).unwrap();
+        let index = EvmIndex::open(dir.path().join("evm"), "test-1", 1).unwrap();
         assert_eq!(advance(&index, &store).unwrap(), 0);
 
         store.append(&[block(1, Some("[{}]")), block(2, None)]).unwrap();

@@ -83,7 +83,7 @@ fn server(
 ) -> Arc<Server<Fjall>> {
     let store = Store::open_fjall(dir.join("index"), 1 << 20).unwrap();
     store.append(blocks).unwrap();
-    let evm = EvmIndex::open(dir.join("evm"), 1).unwrap();
+    let evm = EvmIndex::open(dir.join("evm"), "test-1", 1).unwrap();
     evm.append(evm_blocks).unwrap();
     let progress = Arc::new(Progress::default());
     progress.saw(blocks.last().map_or(0, |b| b.height));

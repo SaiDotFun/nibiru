@@ -91,8 +91,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
         path.push(".evm");
         path.into()
     });
-    let evm = Arc::new(EvmIndex::open(&evm_db, args.first_height)?);
-    evm::verify(&evm, &store).map_err(|e| format!("{}: {e}", evm_db.display()))?;
+    let named = |e: nibiru_search_types::Error| format!("{}: {e}", evm_db.display());
+    let evm = EvmIndex::open(&evm_db, &args.chain_id, args.first_height).map_err(named)?;
+    evm::verify(&evm, &store).map_err(named)?;
+    let evm = Arc::new(evm);
 
     let search_time = Duration::from_secs(args.search_seconds);
     let mut urls = vec![args.node.clone(), archive_url.clone()];

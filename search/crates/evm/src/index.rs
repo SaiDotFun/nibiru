@@ -18,6 +18,7 @@ use crate::tx::{Address, Hash};
 type At = (u64, u32);
 
 const COVERAGE: &str = "coverage";
+const CHAIN_ID: &str = "chain_id";
 /// Memory for new rows of one table before they go to disk.
 const WRITE_BUFFER: u64 = 16 << 20;
 
@@ -40,6 +41,14 @@ struct Tables {
     logs: Keyspace,
     /// [`term`] and [`At`] of every log, without a value.
     terms: Keyspace,
+}
+
+impl Tables {
+    /// Every table, with `meta` at the end.
+    fn all(&self) -> [&Keyspace; 7] {
+        let Self { meta, blocks, heights, receipts, tx_hashes, logs, terms } = self;
+        [blocks, heights, receipts, tx_hashes, logs, terms, meta]
+    }
 }
 
 /// Which logs to return. An empty list matches everything.
@@ -98,6 +107,7 @@ pub struct EvmIndex {
     tables: Tables,
     /// Held while appending: a batch builds on the rows before it.
     writer: Mutex<()>,
+    chain_id: String,
     /// Blocks [`EvmIndex::catch_up`] left out, with the hashes a client could
     /// ask for: that of the block and those of its receipts.
     skipped: Mutex<BTreeMap<u64, Vec<Hash>>>,
@@ -105,10 +115,14 @@ pub struct EvmIndex {
 }
 
 impl EvmIndex {
-    /// Opens or creates the index in a directory. `start` is the first height
-    /// it is meant to hold. Until every height from there on is indexed, a
-    /// hash that is not found gives `NotCovered` instead of `None`.
-    pub fn open(path: impl AsRef<Path>, start: u64) -> Result<Self> {
+    /// Opens or creates the index of a chain in a directory. An index of another
+    /// chain is refused. One that does not name its chain was made by an older
+    /// version: it is emptied, and [`EvmIndex::catch_up`] fills it again.
+    ///
+    /// `start` is the first height the index is meant to hold. Until every height
+    /// from there on is indexed, a hash that is not found gives `NotCovered`
+    /// instead of `None`.
+    pub fn open(path: impl AsRef<Path>, chain_id: &str, start: u64) -> Result<Self> {
         let db = Database::builder(path).open().map_err(storage)?;
         let options = || KeyspaceCreateOptions::default().max_memtable_size(WRITE_BUFFER);
         let table = |name| db.keyspace(name, options).map_err(storage);
@@ -121,7 +135,26 @@ impl EvmIndex {
             logs: table("logs")?,
             terms: table("terms")?,
         };
-        Ok(Self { db, tables, writer: Mutex::new(()), skipped: Mutex::default(), start })
+        match tables.meta.get(CHAIN_ID).map_err(storage)? {
+            Some(id) if &id[..] == chain_id.as_bytes() => {}
+            Some(id) => {
+                let id = String::from_utf8_lossy(&id);
+                return Err(Error::Storage(format!(
+                    "the Ethereum index is of chain {id}, not {chain_id}. Delete it, and it is \
+                     filled again"
+                )));
+            }
+            None => {
+                // Last, so that a stop on the way starts this again.
+                for table in tables.all() {
+                    table.clear().map_err(storage)?;
+                }
+                tables.meta.insert(CHAIN_ID, chain_id).map_err(storage)?;
+                db.persist(PersistMode::SyncAll).map_err(storage)?;
+            }
+        }
+        let (writer, skipped) = (Mutex::new(()), Mutex::default());
+        Ok(Self { db, tables, writer, chain_id: chain_id.into(), skipped, start })
     }
 
     /// Commits the blocks and the coverage together, and returns once they are
@@ -139,6 +172,10 @@ impl EvmIndex {
         let mut coverage = old.coverage()?;
         for block in blocks {
             let height = block.height;
+            if block.chain_id != self.chain_id {
+                let (id, own) = (&block.chain_id, &self.chain_id);
+                return Err(Error::Storage(format!("block {height} is of chain {id}, not {own}")));
+            }
             let new = coverage.insert(Link::from(block), |height| match new_blocks.get(&height) {
                 Some(hash) => Ok(*hash),
                 None => Ok(old.block(height)?.0),

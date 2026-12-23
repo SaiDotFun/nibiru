@@ -65,13 +65,15 @@ fn block(b: &Value) -> BlockRecord {
     }
 }
 
+const CHAIN: &str = "cataclysm-1";
+
 fn go_on() -> Result<()> {
     Ok(())
 }
 
 fn open(start: u64) -> (tempfile::TempDir, EvmIndex) {
     let dir = tempfile::tempdir().unwrap();
-    let index = EvmIndex::open(dir.path(), start).unwrap();
+    let index = EvmIndex::open(dir.path(), CHAIN, start).unwrap();
     (dir, index)
 }
 
@@ -264,7 +266,37 @@ fn many_addresses_do_not_delay_a_stop() {
 }
 
 #[test]
-fn an_index_of_another_chain_is_refused() {
+fn an_index_belongs_to_one_chain() {
+    let dir = tempfile::tempdir().unwrap();
+    let blocks: Vec<_> =
+        (1..=3).map(|h| synthetic(h, &[vec![(1, vec![2])]], false)).collect();
+    EvmIndex::open(dir.path(), CHAIN, 1).unwrap().append(&blocks).unwrap();
+    let refused = EvmIndex::open(dir.path(), "other-1", 1).err().unwrap().to_string();
+    assert!(refused.contains("is of chain cataclysm-1, not other-1. Delete it"), "{refused}");
+
+    let index = EvmIndex::open(dir.path(), CHAIN, 1).unwrap();
+    assert_eq!(index.coverage().unwrap(), [(1, 3)]);
+    let mut foreign = synthetic(4, &[], false);
+    foreign.chain_id = "other-1".into();
+    assert!(matches!(index.append(&[foreign]), Err(Error::Storage(_))));
+
+    // As an older version left it. The old rows must go, not only the coverage.
+    index.tables.meta.remove(CHAIN_ID).unwrap();
+    drop(index);
+    let index = EvmIndex::open(dir.path(), CHAIN, 1).unwrap();
+    assert_eq!(index.coverage().unwrap(), []);
+    for table in index.tables.all() {
+        let rows = usize::from(&**table.name() == "meta");
+        assert_eq!(index.db.snapshot().len(table).unwrap(), rows);
+    }
+    let load = |h: u64| Ok(blocks[h as usize - 1].clone());
+    assert_eq!(index.catch_up(&[(1, 3)], 5, load).unwrap(), 3);
+    let logs = index.logs(&Filter::default(), Some(1), Some(3), Limits::default(), &go_on);
+    assert_eq!(logs.unwrap().len(), 3);
+}
+
+#[test]
+fn an_index_the_main_store_does_not_match_is_refused() {
     let blocks: Vec<_> = (1..=9).map(|h| synthetic(h, &[], false)).collect();
     let (_dir, index) = open(1);
     index.verify(&[], |_| Ok(None)).unwrap(); // nothing indexed yet
@@ -393,8 +425,8 @@ fn survives_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("evm");
     let block = synthetic(3, &[vec![(1, vec![2])]], false);
-    EvmIndex::open(&path, 3).unwrap().append(&[block]).unwrap();
-    let index = EvmIndex::open(&path, 3).unwrap();
+    EvmIndex::open(&path, CHAIN, 3).unwrap().append(&[block]).unwrap();
+    let index = EvmIndex::open(&path, CHAIN, 3).unwrap();
     assert_eq!(index.coverage().unwrap(), [(3, 3)]);
     assert_eq!(index.logs(&Filter::default(), None, None, Limits::default(), &go_on).unwrap().len(), 1);
 }
@@ -501,7 +533,7 @@ const CHILD: &str = "NIBIRU_SEARCH_EVM_TEST_CHILD";
 fn append_until_killed() {
     use std::io::Write;
     let Ok(path) = std::env::var(CHILD) else { return };
-    let index = EvmIndex::open(path, 1).unwrap();
+    let index = EvmIndex::open(path, CHAIN, 1).unwrap();
     let from = index.coverage().unwrap().last().map_or(1, |r| r.1 + 1);
     for h in (from..).step_by(2) {
         let blocks = [h, h + 1].map(|h| synthetic(h, &[vec![(1, vec![2]); 3]], false));
@@ -535,7 +567,7 @@ fn survives_kill() {
         child.wait().unwrap();
         kept = committed.last().unwrap_or(kept);
 
-        let index = EvmIndex::open(&path, 1).unwrap();
+        let index = EvmIndex::open(&path, CHAIN, 1).unwrap();
         let coverage = index.coverage().unwrap();
         let top = coverage[0].1;
         // One more append may have reached the disk before it was reported.

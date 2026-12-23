@@ -14,7 +14,7 @@ async fn serve(
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open_fjall(dir.path().join("index"), 1 << 20).unwrap();
     store.append(blocks).unwrap();
-    let evm = EvmIndex::open(dir.path().join("evm"), 1).unwrap();
+    let evm = EvmIndex::open(dir.path().join("evm"), "test-1", 1).unwrap();
     evm.append(blocks).unwrap();
     let progress = Arc::new(Progress::default());
     if let Some(latest) = latest {
