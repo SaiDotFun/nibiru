@@ -220,6 +220,12 @@ func (s *Shadow) supervise(ctx context.Context) {
 	}
 	if stopped := ctx.Err() != nil; stopped {
 		err = errStopped
+		// The node has committed the queued blocks, so the next start needs them.
+		if s.guard.Err() == nil && !s.sink.idle(stopLimit) {
+			blocks, height := s.sink.behind()
+			s.logger.Error("the node stops before the journal of the flat copy has every block; "+
+				"the next start imports the state again", "missing", blocks, "node_height", height)
+		}
 	}
 	if err != nil {
 		s.guard.fail(err) // no block reaches the journal from now on
@@ -276,6 +282,9 @@ func (s *Shadow) Note() string {
 	switch {
 	case s.guard.Err() != nil:
 		return "there is no usable flat copy" + imports
+	case s.queued() > 0:
+		return fmt.Sprintf("%d blocks still wait for the journal of the flat copy: if the disk does not take them within %s",
+			s.queued(), stopLimit) + imports
 	case s.store.Load() == nil: // not Height, which can wait for the copy's commit
 		return "the flat copy is still being imported" + imports
 	case compared != "":
@@ -283,6 +292,11 @@ func (s *Shadow) Note() string {
 	default:
 		return ""
 	}
+}
+
+func (s *Shadow) queued() int {
+	blocks, _ := s.sink.behind()
+	return blocks
 }
 
 // Height is the last height the copy has committed, or 0 while it is imported.
@@ -305,7 +319,7 @@ func (s *Shadow) Stop() error {
 		case <-time.After(time.Second): // it can wait for a journal that hangs
 		}
 		return s.closeErr
-	case <-time.After(3 * stopLimit):
+	case <-time.After(4 * stopLimit): // supervise waits up to three times
 		return errors.New("the flat copy did not stop")
 	}
 }
@@ -543,8 +557,13 @@ func (s *Shadow) run(ctx context.Context) (err error) {
 func (s *Shadow) report(ctx context.Context) {
 	tick := time.NewTicker(reportEvery)
 	defer tick.Stop()
-	heights, asking := make(chan int64, 1), false
-	var height, seen, steps int64
+	type position struct {
+		height, base, node int64
+		ok                 bool
+	}
+	positions, asking := make(chan position, 1), false
+	var at position
+	var seen, steps int64
 	late, moved, warned := false, time.Now(), time.Now()
 	for {
 		select {
@@ -556,20 +575,29 @@ func (s *Shadow) report(ctx context.Context) {
 			s.guard.fail(err)
 			return
 		}
-		// Height waits for a commit of the copy, which can hang with its disk.
+		// These wait for a commit of the copy and for a write of the journal, which
+		// can hang with their disk.
 		if !asking {
 			asking = true
 			go func() {
 				defer s.guard.caught()
-				heights <- s.Height()
+				p := position{height: s.Height()}
+				p.base, p.node, p.ok = s.journal.Range()
+				positions <- p
 			}()
 		}
 		select {
-		case height = <-heights:
+		case at = <-positions:
 			asking = false
 		case <-time.After(time.Second):
 		}
-		base, node, ok := s.journal.Range()
+		if blocks, node := s.sink.behind(); blocks > 0 {
+			late = true
+			s.logger.Info("blocks wait in memory for the journal of the flat copy", "blocks", blocks,
+				"node_height", node, "copy_height", at.height)
+			continue
+		}
+		height, base, node, ok := at.height, at.base, at.node, at.ok
 		if now := s.imported.Load(); !ok || height >= node || height != seen || now != steps {
 			seen, steps = height, now
 			moved, warned = time.Now(), time.Now()
