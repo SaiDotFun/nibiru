@@ -14,23 +14,27 @@ use nibiru_node_ante::{
 use nibiru_node_evm::{
     end_block, execute_ethereum_tx, BlockConfig, BlockProgress, EthereumTx,
     EthereumTxError, FunToken, Instantiate, Message, MessageError,
-    OraclePrecompile, Precompile, PrecompileCall, PrecompileOutput,
-    WasmContracts, WasmError, WasmState,
+    OraclePrecompile, WasmContracts, WasmError, WasmPrecompile, WasmState,
 };
 use nibiru_node_fees::{
-    effective_gas_price, sdk, Coin, NativeBank, TxGas, BASE_FEE_WEI, U256,
+    bech32_address, effective_gas_price, sdk, Coin, NativeBank, TxGas,
+    BASE_FEE_WEI, U256,
 };
-use nibiru_node_store::{store_key, Overlay};
+use nibiru_node_store::{apply, store_key, Overlay};
 use nibiru_node_tx::{DecodedTx, EthTx, EthTxKind, GasKind};
 use nibiru_node_types::{
     self as types, AnyMsg, BlockCtx, Event, ExecResult, GasMeter, KvRead,
     KvWrite,
 };
-use nibiru_node_wasm_host::{self as wasm, Ctx, State, WasmHost};
+use nibiru_node_wasm_host::proto::{
+    MsgInstantiateContract, MsgInstantiateContractResponse,
+};
+use nibiru_node_wasm_host::{self as wasm, Ctx, State, ValidateBasic, WasmHost};
+use nibiru_std::proto::cosmos::base::v1beta1::Coin as ProtoCoin;
 use nibiru_std::proto::eth::evm::Params;
 use nibiru_std::proto::nibiru::sudo::ZeroGasActors;
 use prost::Message as _;
-use revm::primitives::{address, Address, B256};
+use revm::primitives::{Address, B256};
 
 use crate::block::{header, staking_records, Env};
 use crate::evm_query::hex_address;
@@ -40,12 +44,6 @@ use crate::{Error, Result};
 pub(crate) const MSG_ETHEREUM_TX: &str = "/eth.evm.v1.MsgEthereumTx";
 /// What a transaction pays when it fails before its own cost is known.
 const TX_GAS: u64 = 21_000;
-/// Precompiles of the Go node that this node does not have yet. A block that
-/// calls one gives another result here, so a comparison should name it.
-// shortcut: empty this once the Wasm adapter is in.
-pub const UNPORTED_PRECOMPILES: [Address; 1] =
-    [address!("0000000000000000000000000000000000000802")];
-
 /// The EVM's part of a block.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct EvmBlock {
@@ -66,27 +64,6 @@ impl EvmBlock {
         } else {
             self.progress.last_error = next.last_error;
         }
-    }
-}
-
-/// A precompile that this node does not have yet. A call to it fails, which is
-/// another result than the Go node gives.
-struct Unported(Address);
-
-impl Precompile for Unported {
-    fn address(&self) -> Address {
-        self.0
-    }
-
-    fn run(
-        &self,
-        _: &mut nibiru_node_evm::Evm<'_>,
-        _: &PrecompileCall,
-    ) -> types::Result<PrecompileOutput> {
-        Ok(PrecompileOutput {
-            error: Some(format!("no precompile {} in this node", self.0)),
-            ..Default::default()
-        })
     }
 }
 
@@ -173,64 +150,107 @@ fn coinbase(state: &dyn KvRead, ctx: &BlockCtx) -> types::Result<Address> {
     Ok(Address::left_padding_from(last))
 }
 
-/// The Wasm module for the oracle precompile, which only asks contracts.
-// shortcut: the rest is for the Wasm precompile. Fill it in when that leaves
-// `UNPORTED_PRECOMPILES`; until then nothing calls it.
-struct Contracts<'a>(&'a WasmHost);
+/// The Wasm module for the oracle and Wasm precompiles. A contract that runs the
+/// EVM must pass its own `Ctx` on, or the depth of its queries starts again.
+struct Contracts<'a> {
+    host: &'a WasmHost,
+    ctx: &'a Ctx<'a>,
+}
 
-const NOT_PORTED: &str = "this node cannot call Wasm from the EVM yet";
+/// Runs a call on a layer of its own, because the host has to undo writes.
+fn on_layer<T>(
+    state: WasmState<'_>,
+    run: impl FnOnce(&mut State) -> wasm::Result<T>,
+) -> std::result::Result<T, WasmError> {
+    let mut store = Overlay::new(&*state.store as &dyn KvRead);
+    let layer = &mut State {
+        store: &mut store,
+        gas: state.gas,
+        events: state.events,
+    };
+    let answer = run(layer).map_err(|e| match e {
+        wasm::Error::OutOfGas => WasmError::OutOfGas,
+        wasm::Error::Abci { .. } => WasmError::Failed(e.to_string()),
+        wasm::Error::Panic(text) => WasmError::Panicked(text),
+        wasm::Error::Store(e) => WasmError::Node(types::Error::Store(e)),
+    })?;
+    apply(store.into_batch(), state.store).map_err(WasmError::Node)?;
+    Ok(answer)
+}
+
+fn instantiate_message(msg: &Instantiate<'_>) -> MsgInstantiateContract {
+    let coin = |c: &Coin| ProtoCoin {
+        denom: c.denom.clone(),
+        amount: c.amount.to_string(),
+    };
+    MsgInstantiateContract {
+        sender: bech32_address(msg.creator).into(),
+        admin: msg.admin.into(),
+        code_id: msg.code_id,
+        label: msg.label.into(),
+        msg: msg.msg.into(),
+        funds: msg.funds.iter().map(coin).collect(),
+    }
+}
 
 impl WasmContracts for Contracts<'_> {
+    fn check_json(&self, msg: &[u8]) -> std::result::Result<(), String> {
+        wasm::validate_contract_json(msg).map_err(|e| e.to_string())
+    }
+
+    fn check_instantiate(
+        &self,
+        msg: &Instantiate<'_>,
+    ) -> std::result::Result<(), String> {
+        instantiate_message(msg)
+            .validate_basic()
+            .map_err(|e| e.to_string())
+    }
+
+    fn execute(
+        &self,
+        state: WasmState<'_>,
+        contract: &[u8],
+        caller: &[u8],
+        msg: &[u8],
+        funds: &[Coin],
+    ) -> std::result::Result<Vec<u8>, WasmError> {
+        let data = on_layer(state, |state| {
+            self.host
+                .execute(self.ctx, state, contract, caller, msg, funds)
+        })?;
+        Ok(data.unwrap_or_default())
+    }
+
     fn query(
         &self,
         state: WasmState<'_>,
         contract: &[u8],
         msg: &[u8],
     ) -> std::result::Result<Vec<u8>, WasmError> {
-        let mut store = Overlay::new(&*state.store as &dyn KvRead);
-        let run = &mut State {
-            store: &mut store,
-            gas: state.gas,
-            events: state.events,
-        };
-        self.0
-            .query_smart(&Ctx::new(state.block), run, contract, msg)
-            .map_err(|e| match e {
-                wasm::Error::OutOfGas => WasmError::OutOfGas,
-                wasm::Error::Abci { message, .. } => WasmError::Failed(message),
-                wasm::Error::Panic(text) => WasmError::Panicked(text),
-                wasm::Error::Store(e) => WasmError::Node(types::Error::Store(e)),
-            })
-    }
-
-    fn check_json(&self, _: &[u8]) -> std::result::Result<(), String> {
-        Err(NOT_PORTED.into())
-    }
-
-    fn check_instantiate(
-        &self,
-        _: &Instantiate<'_>,
-    ) -> std::result::Result<(), String> {
-        Err(NOT_PORTED.into())
-    }
-
-    fn execute(
-        &self,
-        _: WasmState<'_>,
-        _: &[u8],
-        _: &[u8],
-        _: &[u8],
-        _: &[Coin],
-    ) -> std::result::Result<Vec<u8>, WasmError> {
-        Err(WasmError::Failed(NOT_PORTED.into()))
+        on_layer(state, |state| {
+            self.host.query_smart(self.ctx, state, contract, msg)
+        })
     }
 
     fn instantiate(
         &self,
-        _: WasmState<'_>,
-        _: &Instantiate<'_>,
+        state: WasmState<'_>,
+        msg: &Instantiate<'_>,
     ) -> std::result::Result<(Vec<u8>, Vec<u8>), WasmError> {
-        Err(WasmError::Failed(NOT_PORTED.into()))
+        let call = AnyMsg {
+            type_url: "/cosmwasm.wasm.v1.MsgInstantiateContract".into(),
+            value: instantiate_message(msg).encode_to_vec(),
+        };
+        let answer = on_layer(state, |state| {
+            self.host
+                .run_message_as(self.ctx, state, msg.creator, &call)
+        })?;
+        let bad = |e: String| WasmError::Node(types::Error::Invalid(e));
+        let answer = MsgInstantiateContractResponse::decode(&answer[..])
+            .map_err(|e| bad(e.to_string()))?;
+        let address = wasm::decode_address(&answer.address).map_err(bad)?;
+        Ok((address, answer.data))
     }
 }
 
@@ -239,11 +259,12 @@ impl WasmContracts for Contracts<'_> {
 pub(crate) fn with_block<T>(
     host: &WasmHost,
     state: &dyn KvRead,
-    ctx: &BlockCtx,
+    wasm_ctx: &Ctx,
     running: Option<&Header>,
     gas_limit: u64,
     run: impl FnOnce(&BlockConfig<'_>) -> T,
 ) -> Result<T> {
+    let ctx = wasm_ctx.block;
     let stored;
     let current = match running {
         Some(header) => Some(header),
@@ -269,12 +290,12 @@ pub(crate) fn with_block<T>(
         found.map_or(B256::ZERO, |h| header_hash(&h))
     };
     let limits = new_limits_apply(state, ctx)?;
-    let oracle = OraclePrecompile {
-        contracts: &Contracts(host),
+    let contracts = &Contracts {
+        host,
+        ctx: wasm_ctx,
     };
-    let unported = UNPORTED_PRECOMPILES.map(Unported);
-    let mut precompiles: Vec<&dyn Precompile> = vec![&FunToken, &oracle];
-    precompiles.extend(unported.iter().map(|p| p as &dyn Precompile));
+    let oracle = OraclePrecompile { contracts };
+    let wasm = WasmPrecompile { contracts };
     let result = run(&BlockConfig {
         ctx: ctx.clone(),
         evm_chain_id: eth_chain_id(&ctx.chain_id),
@@ -283,7 +304,7 @@ pub(crate) fn with_block<T>(
         base_fee_wei: BASE_FEE_WEI.to::<u64>(),
         block_hash: &block_hash,
         bank: &NativeBank,
-        precompiles: &precompiles,
+        precompiles: &[&FunToken, &wasm, &oracle],
         limit_logs: limits,
         limit_abi: limits,
     });
@@ -395,10 +416,13 @@ impl Modules {
         let state: &dyn KvRead = &*store;
         let mut progress = env.evm.progress.clone();
         let running = env.evm.header.as_ref();
+        // Go counts only Cosmos transactions for `tx_index`.
+        let mut ctx = Ctx::new(&env.ctx);
+        ctx.block_gas = env.gas.used();
         let outcome = with_block(
             &self.wasm,
             state,
-            &env.ctx,
+            &ctx,
             running,
             env.gas.limit(),
             |block| {
@@ -422,7 +446,7 @@ impl Modules {
         let outcome = outcome?.map_err(|e| {
             failure(e).context("failed to execute message; message index: 0")
         })?;
-        nibiru_node_store::apply(outcome.writes, store)?;
+        apply(outcome.writes, store)?;
         // The EVM keeps within the limit, and Go ignores a failure here.
         let _ = gas.consume(outcome.gas_used);
         Ok(ExecResult {

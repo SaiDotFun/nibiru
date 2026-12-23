@@ -241,13 +241,16 @@ fn lane(
     let (Some(calls), Some(sender)) = (calls, sender) else {
         return Lane::Default;
     };
+    let is_listed = |contract: &[u8]| {
+        actors.contracts.iter().any(|a| a.as_bytes() == contract)
+    };
     if !actors.senders.contains(&bech32_address(&sender))
-        || !calls.iter().all(|c| actors.contracts.contains(&c.contract))
+        || !calls.iter().all(|c| is_listed(&c.contract))
     {
         return Lane::Default;
     }
     let is_oracle_call = |c: &MsgExecuteContract| match oracle {
-        Some(oracle) => c.contract == oracle,
+        Some(oracle) => c.contract == oracle.as_bytes(),
         None => is_price_write(&c.msg),
     };
     // With a second signer, that account's earlier transactions would be moved

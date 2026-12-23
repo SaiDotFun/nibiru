@@ -124,7 +124,8 @@ fn is_refusal(error: &wasm::Error) -> bool {
         "insufficient gas left",
     ];
     let failed = &wasm::wasm::EXECUTE_FAILED;
-    matches!(error, wasm::Error::Abci { codespace, code, message, .. }
+    let message = error.to_string();
+    matches!(error, wasm::Error::Abci { codespace, code, .. }
         if codespace == failed.codespace
             && *code == failed.code
             && !HOST_FAILURES.iter().any(|text| message.starts_with(text)))
@@ -738,7 +739,7 @@ pub(crate) mod tests {
             } } });
             let msg = MsgExecuteContract {
                 sender: sender.into(),
-                contract: encode_address(&self.contract),
+                contract: encode_address(&self.contract).into(),
                 msg: msg.to_string().into_bytes(),
                 funds: vec![],
             };

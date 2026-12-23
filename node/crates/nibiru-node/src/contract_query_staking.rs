@@ -98,7 +98,8 @@ pub(crate) fn staking(
     query: &StakingQuery,
 ) -> wasm::Result<Vec<u8>> {
     let invalid = |text: &str, prefix| {
-        parse(text, prefix).map_err(|_| sdk::INVALID_ADDRESS.wrap(text))
+        parse(text, prefix)
+            .map_err(|_| sdk::INVALID_ADDRESS.wrap(text.to_string()))
     };
     let prefix = q.records(STAKING)?;
     let kv = q.kv();
@@ -273,7 +274,7 @@ fn delegation_rewards(
     let kv = q.kv();
     let staking = Staking { view: &kv, prefix };
     if staking.find_validator(&to).map_err(plain)?.is_none() {
-        return Err(NO_VALIDATOR.wrap(validator));
+        return Err(NO_VALIDATOR.wrap(validator.to_string()));
     }
     let from = parse(delegator, ACCOUNT)?;
     if kv.get(&staking.key(DELEGATION, &[&from, &to]))?.is_none() {

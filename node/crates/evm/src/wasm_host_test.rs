@@ -220,6 +220,7 @@ impl Chain for BankOnly {
     fn role_effect(
         &self,
         _: &Ctx,
+        _: Option<&[u8]>,
         _: &mut dyn KvWrite,
         _: &mut dyn GasMeter,
         _: &mut Vec<Event>,

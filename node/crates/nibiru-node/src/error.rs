@@ -61,17 +61,15 @@ impl From<TxError> for Error {
 
 impl From<wasm::Error> for Error {
     fn from(e: wasm::Error) -> Self {
+        let text = e.to_string();
         match e {
             wasm::Error::OutOfGas => Error::OutOfGas,
             wasm::Error::Abci {
-                codespace,
-                code,
-                message,
-                ..
+                codespace, code, ..
             } => Error::Abci {
                 codespace,
                 code,
-                log: message,
+                log: text,
             },
             wasm::Error::Panic(log) => fees::sdk::panicked(log).into(),
             wasm::Error::Store(log) => Error::Node(log),

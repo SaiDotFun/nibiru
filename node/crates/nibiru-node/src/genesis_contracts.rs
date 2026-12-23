@@ -159,8 +159,8 @@ fn instantiate(
         &[],
     );
     let msg = MsgInstantiateContract2 {
-        sender: info.creator.clone(),
-        admin: encode_address(&address),
+        sender: info.creator.clone().into(),
+        admin: encode_address(&address).into(),
         code_id: id,
         label: name.into(),
         msg: msg.into_bytes(),

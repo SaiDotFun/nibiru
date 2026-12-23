@@ -76,14 +76,14 @@ impl Chain {
     fn register(&mut self, role: &str, module: &str, msg: Value) {
         let sender = encode_address(&[1; 20]);
         let store = MsgStoreCode {
-            sender: sender.clone(),
+            sender: sender.clone().into(),
             wasm_byte_code: code(module),
             ..Default::default()
         };
         let data = self.run("MsgStoreCode", store.encode_to_vec());
         let stored = MsgStoreCodeResponse::decode(&data[..]).unwrap();
         let msg = MsgInstantiateContract {
-            sender,
+            sender: sender.into(),
             code_id: stored.code_id,
             label: role.into(),
             msg: msg.to_string().into_bytes(),

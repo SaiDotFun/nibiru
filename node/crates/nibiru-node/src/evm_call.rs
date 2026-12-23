@@ -7,7 +7,7 @@ use nibiru_node_evm::{simulate, BlockConfig, Message, MessageError, Receipt};
 use nibiru_node_fees::{sdk, Accounts, BASE_FEE_WEI};
 use nibiru_node_store::Overlay;
 use nibiru_node_types::KvRead;
-use nibiru_node_wasm_host::WasmHost;
+use nibiru_node_wasm_host::{Ctx, WasmHost};
 use nibiru_std::proto::eth::evm::{
     EstimateGasResponse, EthCallRequest, Log, MsgEthereumTxResponse,
 };
@@ -173,7 +173,7 @@ fn in_block<T>(
     state: &QueryState,
     run: impl FnOnce(&BlockConfig<'_>) -> Result<T>,
 ) -> Result<T> {
-    with_block(wasm, &*state.view, &state.ctx, None, 0, run)?
+    with_block(wasm, &*state.view, &Ctx::new(&state.ctx), None, 0, run)?
 }
 
 /// The most gas a run may use. Clients may only lower it.

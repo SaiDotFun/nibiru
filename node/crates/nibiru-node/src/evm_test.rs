@@ -92,6 +92,7 @@ fn the_evm_does_not_run_with_extra_eips() {
     let ctx = BlockCtx::default();
     let dir = tempfile::tempdir().unwrap();
     let host = crate::steps::tests::modules(dir.path()).wasm;
+    let ctx = Ctx::new(&ctx);
     let run = |state: &MemStore| with_block(&host, state, &ctx, None, 0, |_| ());
     run(&state).unwrap();
     let mut params = Params::default();

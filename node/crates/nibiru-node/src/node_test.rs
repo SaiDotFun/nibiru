@@ -485,14 +485,14 @@ fn a_contract_runs_and_survives_a_restart() {
     let code =
         std::fs::read(repo.join("x/wasm/testdata/hackatom.wasm")).unwrap();
     let store = wasm::MsgStoreCode {
-        sender: a.address(),
+        sender: a.address().into(),
         wasm_byte_code: code,
         ..Default::default()
     };
     let store = a.sign(20_000_000, "/cosmwasm.wasm.v1.MsgStoreCode", store);
     let init = json!({ "verifier": a.address(), "beneficiary": b.address() });
     let create = wasm::MsgInstantiateContract {
-        sender: a.address(),
+        sender: a.address().into(),
         code_id: 3,
         label: "escrow".into(),
         msg: init.to_string().into_bytes(),
@@ -550,8 +550,8 @@ fn a_contract_runs_and_survives_a_restart() {
 
     // The contract pays its balance to the beneficiary.
     let release = wasm::MsgExecuteContract {
-        sender: a.address(),
-        contract: contract.clone(),
+        sender: a.address().into(),
+        contract: contract.clone().into(),
         msg: br#"{"release":{}}"#.to_vec(),
         ..Default::default()
     };

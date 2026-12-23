@@ -133,7 +133,7 @@ pub(crate) fn plain(error: Error) -> wasm::Error {
 /// `fmt.Errorf` hides the code of the error in it.
 fn without_code(error: wasm::Error) -> wasm::Error {
     match error {
-        wasm::Error::Abci { message, .. } => wasm::Error::undefined(message),
+        wasm::Error::Abci { .. } => wasm::Error::undefined(error.to_string()),
         error => error,
     }
 }
@@ -232,7 +232,7 @@ fn denom_metadata(q: &mut Query, denom: &str) -> wasm::Result<Vec<u8>> {
         return Err(wasm::Error::Panic("empty denom".into()));
     }
     let metadata = metadata(q, denom)?
-        .ok_or_else(|| sdk::NOT_FOUND.wrap(denom))?
+        .ok_or_else(|| sdk::NOT_FOUND.wrap(denom.to_string()))?
         .into();
     Ok(go_json(&Response { metadata }).into_bytes())
 }
@@ -258,7 +258,7 @@ fn all_denom_metadata(
             code,
             log,
         } if is_panic(&codespace, code) => wasm::Error::Panic(log),
-        error => sdk::INVALID_REQUEST.wrap(error),
+        error => sdk::INVALID_REQUEST.wrap(error.to_string()),
     })?;
     let next_key = page.map(|page| page.next_key).filter(|k| !k.is_empty());
     let next_key = next_key.map(|key| key.to_vec().into());

@@ -49,7 +49,6 @@ mod tx;
 pub use app::{Config, NodeApp, STORES};
 pub use block::header;
 pub use error::{Error, Result};
-pub use evm::UNPORTED_PRECOMPILES;
 pub use localnet::LocalChain;
 pub use query::QueryState;
 pub use tx::TxResult;

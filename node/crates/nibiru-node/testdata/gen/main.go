@@ -47,8 +47,6 @@ type file struct {
 	Changes map[string]*string `json:"changes"`           // before EndBlock
 	End     string             `json:"end"`               // protobuf ResponseFinalizeBlock: events, validator updates
 	Queries []query            `json:"queries,omitempty"` // of the committed state
-	// Valid after the block. They call the Wasm precompile.
-	WasmCalls []string `json:"wasm_calls,omitempty"`
 	// Queries of contracts, on the state before the block.
 	ContractQueries []contractQuery `json:"contract_queries,omitempty"`
 	// The Wasm section of a genesis file exported from the state before the

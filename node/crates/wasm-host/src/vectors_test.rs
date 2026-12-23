@@ -664,14 +664,14 @@ fn a_called_contract_does_not_inherit_the_signer() {
             .unwrap();
     };
     let code = MsgStoreCode {
-        sender: sender.clone(),
+        sender: sender.clone().into(),
         wasm_byte_code: repo_file("x/wasm/testdata/reflect.wasm"),
         instantiate_permission: None,
     };
     run("MsgStoreCode", code.encode_to_vec());
     for label in ["a", "b"] {
         let init = MsgInstantiateContract {
-            sender: sender.clone(),
+            sender: sender.clone().into(),
             code_id: 1,
             label: label.into(),
             msg: b"{}".to_vec(),

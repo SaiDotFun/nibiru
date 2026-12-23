@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/big"
 	"math/rand"
+	"os"
 	"strings"
 
 	gethcommon "github.com/ethereum/go-ethereum/common"
@@ -53,6 +54,16 @@ func evmBlock() {
 		AlwaysZeroGasContracts: []string{token.Hex()},
 	})
 	oracleAdapter(c)
+	contracts := wasmkeeper.NewDefaultPermissionKeeper(&c.App.WasmKeeper)
+	hackatomCode, _, err := contracts.Create(c.Ctx(), c.Addr(0), must(os.ReadFile("x/wasm/testdata/hackatom.wasm")), nil)
+	if err != nil {
+		panic(err)
+	}
+	hackatomInit := []byte(fmt.Sprintf(`{"verifier":"%s","beneficiary":"%s"}`, sdk.AccAddress(richAddr[:]), sdk.AccAddress(poorAddr[:])))
+	hackatom, _, err := contracts.Instantiate(c.Ctx(), hackatomCode, c.Addr(0), nil, hackatomInit, "first", coins(100))
+	if err != nil {
+		panic(err)
+	}
 	for _, err := range []error{
 		c.App.EvmKeeper.FunTokens.SafeInsert(c.Ctx(), token, "erc20/"+token.Hex(), false),
 		c.App.EvmKeeper.FunTokens.SafeInsert(c.Ctx(), richAddr, "ucoin", true),
@@ -128,9 +139,6 @@ func evmBlock() {
 	deliver("a sender that cannot pay", poor, legacy(1, 21_000, &fresh, one, nil))
 	deliver("less gas than a transaction costs", rich, legacy(9, 20_000, &fresh, one, nil))
 	deliver("a fee below the base fee", rich, &gethcore.LegacyTx{Nonce: 9, GasPrice: one, Gas: 21_000, To: &fresh, Value: one})
-	raw("an Ethereum message in a Cosmos transaction", must(txConfig.TxEncoder()(must(sims.GenSignedMockTx(
-		rand.New(rand.NewSource(3)), txConfig, []sdk.Msg{wrap(rich, legacy(9, 21_000, &fresh, one, nil))}, coins(5_000), 200_000,
-		testapp.HashChainID, []uint64{0}, []uint64{2}, c.Accounts[0])))))
 
 	prices := precompile.PrecompileAddr_Oracle
 	rate := func(method, pair string) []byte {
@@ -154,14 +162,37 @@ func evmBlock() {
 		deliver(a.name, rich, legacy(uint64(10+i), 1_000_000, &prices, big.NewInt(a.wei), a.data))
 	}
 	deliver("too little gas for a price", rich, legacy(15, 40_000, &prices, nil, asks[0].data))
-	wasmPrecompile := precompile.PrecompileAddr_Wasm
-	for _, inner := range []gethcore.TxData{
-		legacy(16, 1_000_000, &wasmPrecompile, nil, []byte{1, 2, 3, 4}),
-		// Init code that calls it and ignores the failure.
-		legacy(16, 1_000_000, nil, nil, gethcommon.FromHex("60006000600060006000610802620186a0f100")),
-	} {
-		out.WasmCalls = append(out.WasmCalls, b64(encode(wrap(rich, inner))))
+	wasm := precompile.PrecompileAddr_Wasm
+	ofWasm := func(method string, args ...any) []byte {
+		return must(embeds.SmartContract_Wasm.ABI.Pack(method, args...))
 	}
+	funds := func(n int64) []precompile.WasmBankCoin {
+		return []precompile.WasmBankCoin{{Denom: "unibi", Amount: big.NewInt(n)}}
+	}
+	verifier := ofWasm("query", hackatom.String(), []byte(`{"verifier":{}}`))
+	release := ofWasm("execute", hackatom.String(), []byte(`{"release":{}}`), funds(10))
+	for i, a := range []struct {
+		name string
+		to   *gethcommon.Address
+		data []byte
+	}{
+		{"a Wasm query", nil, relay(wasm, verifier)},
+		{"a Wasm record", nil, relay(wasm, ofWasm("queryRaw", hackatom.String(), []byte("config")))},
+		{"no Wasm contract", nil, ignore(wasm, ofWasm("query", sdk.AccAddress(fresh[:]).String(), []byte(`{}`)))},
+		{"no method of the Wasm precompile", nil, relay(wasm, []byte{1, 2, 3, 4})},
+		{"a Wasm contract refuses its caller", nil, ignore(wasm, ofWasm("execute", hackatom.String(), []byte(`{"release":{}}`), funds(0)[:0]))},
+		{"a Wasm contract without end", nil, relay(wasm, ofWasm("query", hackatom.String(), []byte(`{"recurse":{"depth":100000,"work":100000}}`)))},
+		{"a Wasm contract sends its coins", &wasm, release},
+		{"a new Wasm contract", &wasm, ofWasm("instantiate", "", hackatomCode, hackatomInit, "from the EVM", funds(3))},
+	} {
+		deliver(a.name, rich, legacy(uint64(16+i), 2_000_000, a.to, nil, a.data))
+	}
+
+	// Last, because it gets no gas meter. Go then counts what the block itself has
+	// used, this node counts nothing, and a new contract records the block's gas.
+	raw("an Ethereum message in a Cosmos transaction", must(txConfig.TxEncoder()(must(sims.GenSignedMockTx(
+		rand.New(rand.NewSource(3)), txConfig, []sdk.Msg{wrap(rich, legacy(9, 21_000, &fresh, one, nil))}, coins(5_000), 200_000,
+		testapp.HashChainID, []uint64{0}, []uint64{2}, c.Accounts[0])))))
 
 	out.exportEvm(c)
 	out.finish(c)
@@ -221,6 +252,8 @@ func evmBlock() {
 		{"a cap on gas", fmt.Sprintf(`{"from":"%s","to":"%s","data":"%s"}`, richAddr, token, hex(call("transfer", fresh, one))), 30_000},
 		{"a price", fmt.Sprintf(`{"to":"%s","data":"%s"}`, prices, hex(asks[0].data)), 0},
 		{"a pair without a price", fmt.Sprintf(`{"data":"%s"}`, hex(noPrice)), 0},
+		{"a Wasm query", fmt.Sprintf(`{"to":"%s","data":"%s"}`, wasm, hex(verifier)), 0},
+		{"a Wasm contract sends its coins", fmt.Sprintf(`{"from":"%s","to":"%s","data":"%s"}`, richAddr, wasm, hex(release)), 0},
 		{"no arguments", `{}`, 0},
 		{"no JSON", `nope`, 0},
 	} {
@@ -283,6 +316,13 @@ func relay(to gethcommon.Address, data []byte) []byte {
 		panic("the data does not follow the code")
 	}
 	return append(append(code, make([]byte, size-len(code))...), data...)
+}
+
+// ignore is relay without the answer: in an error that is Go's own source path.
+func ignore(to gethcommon.Address, data []byte) []byte {
+	code := relay(to, data)
+	code[41] = 0 // STOP after the call
+	return code
 }
 
 // environment is init code that puts what it sees of the block in slots 0 to 9,
