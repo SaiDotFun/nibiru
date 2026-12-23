@@ -6,6 +6,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/std"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/tx"
+	vestingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/vesting/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/feegrant"
 
@@ -44,12 +45,14 @@ func MakeEncodingConfig() EncodingConfig {
 }
 
 // RegisterRetiredTypes registers the messages of removed modules (authz,
-// feegrant and devgas) so transactions in old blocks still decode. No handler runs them.
+// feegrant, vesting and devgas) so transactions in old blocks still decode. No handler runs them.
 func RegisterRetiredTypes(amino *codec.LegacyAmino, registry types.InterfaceRegistry) {
 	authz.RegisterLegacyAminoCodec(amino)
 	authz.RegisterInterfaces(registry)
 	feegrant.RegisterLegacyAminoCodec(amino)
 	feegrant.RegisterInterfaces(registry)
+	vestingtypes.RegisterLegacyAminoCodec(amino)
+	vestingtypes.RegisterInterfaces(registry)
 	devgastypes.RegisterLegacyAminoCodec(amino)
 	devgastypes.RegisterInterfaces(registry)
 }

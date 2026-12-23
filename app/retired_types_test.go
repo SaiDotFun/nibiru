@@ -7,7 +7,10 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/app"
 	"github.com/NibiruChain/nibiru/v2/evm/evmtest"
+	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
+	vestingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/vesting/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/feegrant"
@@ -106,4 +109,32 @@ func TestRetiredFeegrantTxDecodes(t *testing.T) {
 		require.NotEqual(t, feegrant.StoreKey, key.Name())
 	}
 	require.NotContains(t, app.ModuleBasics, feegrant.ModuleName)
+}
+
+// TestRetiredVestingTypesDecode checks that vesting messages and accounts
+// decode with the app's codec although no vesting module runs, and that no
+// handler routes the message.
+func TestRetiredVestingTypesDecode(t *testing.T) {
+	nibiru, _ := testapp.NewNibiruTestAppAndContext()
+	from, to := testutil.NewAccAddress(), testutil.NewAccAddress()
+	coins := sdk.NewCoins(sdk.NewInt64Coin("unibi", 10))
+	create := vestingtypes.NewMsgCreateVestingAccount(from, to, coins, 2_000_000_000, false)
+
+	txCfg := nibiru.GetTxConfig()
+	builder := txCfg.NewTxBuilder()
+	require.NoError(t, builder.SetMsgs(create))
+	bz, err := txCfg.TxEncoder()(builder.GetTx())
+	require.NoError(t, err)
+	decoded, err := txCfg.TxDecoder()(bz)
+	require.NoError(t, err)
+	require.Equal(t, create, decoded.GetMsgs()[0])
+	require.Nil(t, nibiru.MsgServiceRouter().Handler(create))
+
+	account := vestingtypes.NewContinuousVestingAccount(
+		authtypes.NewBaseAccountWithAddress(to), coins, 1_000_000_000, 2_000_000_000)
+	packed, err := codectypes.NewAnyWithValue(account)
+	require.NoError(t, err)
+	var got authtypes.AccountI
+	require.NoError(t, nibiru.InterfaceRegistry().UnpackAny(packed, &got))
+	require.Equal(t, account, got)
 }
