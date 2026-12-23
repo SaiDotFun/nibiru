@@ -3,6 +3,7 @@
 
 use nibiru_node_fees::{bech32_address, check_recipient, module_address};
 use nibiru_node_fees::{validate_denom, Coin};
+use nibiru_node_tx::Int;
 use nibiru_node_types::AnyMsg;
 use nibiru_node_wasm_host::{self as wasm, encode_address, sdk};
 use nibiru_std::proto::cosmos::base::v1beta1::Coin as ProtoCoin;
@@ -14,8 +15,8 @@ use prost_types::Duration;
 use crate::block::STAKING;
 use crate::gov::GOV;
 use crate::messages::{
-    account, action, decode, json_coin, object, parse_address, valid_coins,
-    Call, DISTRIBUTION, INVALID_CONTENT, SLASHING,
+    account, action, decode, json_coin, nil_number, object, parse_address,
+    proto_int, valid_coins, Call, DISTRIBUTION, INVALID_CONTENT, SLASHING,
 };
 use crate::messages_gov::INVALID_SIGNER;
 use crate::tx::go_json;
@@ -28,15 +29,24 @@ pub(crate) const ONE: Decimal = 1_000_000_000_000_000_000;
 
 /// The protobuf form, an integer. `None` is Go's nil: the text is empty.
 pub(crate) fn proto_decimal(text: &str) -> wasm::Result<Option<Decimal>> {
-    if text.is_empty() {
-        return Ok(None);
+    // Go reads up to 316 bits, more than `proto_int` does.
+    let digits = text.strip_prefix(['-', '+']).unwrap_or(text);
+    if !digits.starts_with('0') && digits.len() > 60 {
+        if let Some(value) = integer(text) {
+            return Ok(Some(value));
+        }
     }
-    integer(text).map(Some).ok_or_else(|| {
-        nibiru_node_fees::sdk::tx_decode(format!("invalid decimal {text:?}"))
-            .into()
-    })
+    Ok(proto_int(text)?.map(|Int { negative, abs }| {
+        let value = Decimal::try_from(abs).unwrap_or(Decimal::MAX);
+        if negative {
+            -value
+        } else {
+            value
+        }
+    }))
 }
 
+/// An integer in base 10.
 fn integer(text: &str) -> Option<Decimal> {
     let digits = text.strip_prefix(['-', '+']).unwrap_or(text);
     if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
@@ -259,6 +269,10 @@ pub(crate) fn parse(msg: &AnyMsg) -> wasm::Result<Option<Call>> {
                 }
             }
             let signer = account(AUTHORITY, &m.authority)?;
+            // The other modules give an absent decimal an error of its own.
+            if p.community_tax.is_empty() {
+                return Err(nil_number());
+            }
             let params = object(&[
                 (
                     "community_tax",
@@ -272,7 +286,7 @@ pub(crate) fn parse(msg: &AnyMsg) -> wasm::Result<Option<Call>> {
         "/cosmos.distribution.v1beta1.MsgCommunityPoolSpend" => {
             let m: distribution::MsgCommunityPoolSpend = decode(msg)?;
             let signer = account(AUTHORITY, &m.authority)?;
-            let amount = valid_coins(&m.amount)
+            let amount = valid_coins(&m.amount)?
                 .ok_or_else(|| invalid("invalid coins to spend"))?;
             // Go reads the recipient only when it runs the message.
             let (to, refusal) = match parse_address(&m.recipient, "nibi") {
@@ -318,7 +332,7 @@ pub(crate) fn parse(msg: &AnyMsg) -> wasm::Result<Option<Call>> {
 }
 
 fn gov_params(p: gov::Params) -> wasm::Result<String> {
-    let deposit = valid_coins(&p.min_deposit)
+    let deposit = valid_coins(&p.min_deposit)?
         .filter(|coins| !coins.is_empty())
         .ok_or_else(|| invalid("invalid minimum deposit"))?;
     let ratio = |text: &str, name: &str, zero: bool| {
@@ -395,6 +409,7 @@ mod tests {
         assert_eq!(proto_decimal("500").unwrap(), Some(500));
         let huge = "9".repeat(60);
         assert_eq!(proto_decimal(&huge).unwrap(), Some(Decimal::MAX));
+        assert_eq!(proto_decimal("-010").unwrap(), Some(-8));
         assert!(proto_decimal("0.5").is_err());
     }
 

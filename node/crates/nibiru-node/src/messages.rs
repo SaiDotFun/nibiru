@@ -11,6 +11,7 @@ use nibiru_node_fees::{
     MSG_MULTI_SEND, MSG_SEND, U256,
 };
 use nibiru_node_store::{apply, Overlay};
+use nibiru_node_tx::Int;
 use nibiru_node_types::{AnyMsg, Event, ExecResult, GasMeter, KvRead, KvWrite};
 use nibiru_node_wasm_host::{
     self as wasm, encode_address, keys, sdk, wasm::EXECUTE_FAILED, Code, Ctx,
@@ -213,6 +214,13 @@ pub(crate) fn parse_address(
     if address.is_empty() || address.len() > 255 {
         return Err(format!("address length {}", address.len()));
     }
+    // The bech32 crate drops leftover bits without a check, and Go refuses them.
+    // shortcut: use `nibiru_node_tx`'s decoder once it takes a prefix.
+    if bech32::encode::<Bech32>(checked.hrp(), &address)
+        .map_or(true, |same| !same.eq_ignore_ascii_case(text))
+    {
+        return Err("decoding bech32 failed: invalid incomplete group".into());
+    }
     Ok(address)
 }
 
@@ -227,14 +235,25 @@ pub(crate) fn operator(what: &str, text: &str) -> wasm::Result<Vec<u8>> {
         .map_err(|e| sdk::INVALID_ADDRESS.wrap(format!("{what}: {e}")))
 }
 
-/// `None` for an amount that is absent, negative or not a number.
-pub(crate) fn parse_coin(coin: &ProtoCoin) -> Option<Coin> {
-    let digits = &coin.amount;
-    if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
-        return None;
+/// The error of Go's panic on a number whose field is empty.
+pub(crate) fn nil_number() -> wasm::Error {
+    fees::sdk::panicked("nil pointer dereference").into()
+}
+
+/// A protobuf `math.Int`. `None` is Go's nil: the text is empty.
+pub(crate) fn proto_int(text: &str) -> wasm::Result<Option<Int>> {
+    if text.is_empty() {
+        return Ok(None);
     }
-    let amount = U256::from_str_radix(digits, 10).ok()?;
-    Some(Coin::new(coin.denom.clone(), amount))
+    Int::parse(text.as_bytes()).map(Some).ok_or_else(|| {
+        fees::sdk::tx_decode(format!("invalid integer {text:?}")).into()
+    })
+}
+
+/// The number if it is above zero.
+pub(crate) fn positive(number: Option<Int>) -> wasm::Result<Option<U256>> {
+    let Int { negative, abs } = number.ok_or_else(nil_number)?;
+    Ok((!negative && !abs.is_zero()).then_some(abs))
 }
 
 pub(crate) fn json_coin(coin: &Coin) -> JsonCoin {
@@ -244,21 +263,36 @@ pub(crate) fn json_coin(coin: &Coin) -> JsonCoin {
     }
 }
 
-/// One valid coin above zero as JSON, or `invalid request` with `text`.
+/// One valid coin above zero, or `invalid request` with `text`.
 pub(crate) fn positive_coin(
     coin: &Option<ProtoCoin>,
     text: &str,
-) -> wasm::Result<String> {
-    coin.as_ref()
-        .and_then(parse_coin)
-        .filter(|c| validate_denom(&c.denom).is_ok() && !c.amount.is_zero())
-        .map(|c| go_json(&json_coin(&c)))
+) -> wasm::Result<Coin> {
+    let coins = coin.as_ref().map(std::slice::from_ref).unwrap_or_default();
+    valid_coins(coins)?
+        .and_then(|mut coins| coins.pop())
         .ok_or_else(|| sdk::INVALID_REQUEST.wrap(text))
 }
 
-pub(crate) fn valid_coins(coins: &[ProtoCoin]) -> Option<Vec<Coin>> {
-    let coins: Option<Vec<_>> = coins.iter().map(parse_coin).collect();
-    coins.filter(|coins| validate_coins(coins).is_ok())
+/// Go's `Coins.Validate`, where `None` is its error. An empty amount panics,
+/// but only if no check before it fails.
+pub(crate) fn valid_coins(
+    coins: &[ProtoCoin],
+) -> wasm::Result<Option<Vec<Coin>>> {
+    let amounts = coins.iter().map(|coin| proto_int(&coin.amount));
+    let amounts = amounts.collect::<wasm::Result<Vec<_>>>()?;
+    let mut valid: Vec<Coin> = vec![];
+    for (coin, amount) in coins.iter().zip(amounts) {
+        let sorted = valid.last().map_or(true, |last| last.denom < coin.denom);
+        if validate_denom(&coin.denom).is_err() || !sorted {
+            return Ok(None);
+        }
+        let Some(amount) = positive(amount)? else {
+            return Ok(None);
+        };
+        valid.push(Coin::new(coin.denom.clone(), amount));
+    }
+    Ok(Some(valid))
 }
 
 /// The JSON of a deposit. Go panics on coins that do not form a valid set, but
@@ -267,9 +301,14 @@ fn deposit_coins(coins: &[ProtoCoin]) -> wasm::Result<String> {
     let invalid = |e: String| wasm::Error::from(fees::sdk::panicked(e));
     let all = coins
         .iter()
-        .map(parse_coin)
-        .collect::<Option<Vec<_>>>()
-        .ok_or_else(|| invalid("invalid deposit amount".into()))?;
+        .map(|coin| match proto_int(&coin.amount)? {
+            None => Err(nil_number()),
+            Some(amount) if amount.negative => {
+                Err(invalid("negative deposit amount".into()))
+            }
+            Some(amount) => Ok(Coin::new(coin.denom.clone(), amount.abs)),
+        })
+        .collect::<wasm::Result<Vec<_>>>()?;
     let mut set = all.clone();
     set.retain(|coin| !coin.amount.is_zero());
     set.sort_by(|a, b| a.denom.cmp(&b.denom));
@@ -305,7 +344,7 @@ fn weighted_options(
     let mut named: Vec<(&str, String)> = vec![];
     for option in options {
         let weight = if old {
-            proto_decimal(&option.weight)?
+            Some(proto_decimal(&option.weight)?.ok_or_else(nil_number)?)
         } else {
             text_decimal(&option.weight)
         };
@@ -378,11 +417,9 @@ fn parse(msg: &AnyMsg) -> wasm::Result<Option<Call>> {
             let m: staking::MsgDelegate = decode(msg)?;
             let signer = account(DELEGATOR, &m.delegator_address)?;
             operator(VALIDATOR, &m.validator_address)?;
+            let amount = positive_coin(&m.amount, "invalid delegation amount")?;
             let fields = [
-                (
-                    "amount",
-                    positive_coin(&m.amount, "invalid delegation amount")?,
-                ),
+                ("amount", go_json(&json_coin(&amount))),
                 ("validator", go_json(&m.validator_address)),
             ];
             Call::new(STAKING, signer, action("delegate", &fields))
@@ -391,8 +428,9 @@ fn parse(msg: &AnyMsg) -> wasm::Result<Option<Call>> {
             let m: staking::MsgUndelegate = decode(msg)?;
             let signer = account(DELEGATOR, &m.delegator_address)?;
             operator(VALIDATOR, &m.validator_address)?;
+            let amount = positive_coin(&m.amount, "invalid shares amount")?;
             let fields = [
-                ("amount", positive_coin(&m.amount, "invalid shares amount")?),
+                ("amount", go_json(&json_coin(&amount))),
                 ("validator", go_json(&m.validator_address)),
             ];
             Call::new(STAKING, signer, action("undelegate", &fields))
@@ -405,8 +443,9 @@ fn parse(msg: &AnyMsg) -> wasm::Result<Option<Call>> {
             operator(source, &m.validator_src_address)?;
             let destination = "invalid destination validator address";
             operator(destination, &m.validator_dst_address)?;
+            let amount = positive_coin(&m.amount, "invalid shares amount")?;
             let fields = [
-                ("amount", positive_coin(&m.amount, "invalid shares amount")?),
+                ("amount", go_json(&json_coin(&amount))),
                 ("validator_dst", go_json(&m.validator_dst_address)),
                 ("validator_src", go_json(&m.validator_src_address)),
             ];
@@ -422,7 +461,7 @@ fn parse(msg: &AnyMsg) -> wasm::Result<Option<Call>> {
                 return Err(sdk::INVALID_REQUEST.wrap("invalid height"));
             }
             let fields = [
-                ("amount", amount),
+                ("amount", go_json(&json_coin(&amount))),
                 ("creation_height", m.creation_height.to_string()),
                 ("validator", go_json(&m.validator_address)),
             ];
@@ -455,7 +494,7 @@ fn parse(msg: &AnyMsg) -> wasm::Result<Option<Call>> {
         }
         "/cosmos.distribution.v1beta1.MsgFundCommunityPool" => {
             let m: distribution::MsgFundCommunityPool = decode(msg)?;
-            let funds = valid_coins(&m.amount)
+            let funds = valid_coins(&m.amount)?
                 .ok_or_else(|| sdk::INVALID_COINS.wrap("amount"))?;
             let signer = account("invalid depositor address", &m.depositor)?;
             let coins: Vec<_> = funds.iter().map(json_coin).collect();
@@ -514,7 +553,7 @@ fn parse(msg: &AnyMsg) -> wasm::Result<Option<Call>> {
             let m: gov::MsgDeposit = decode(msg)?;
             let signer = account("invalid depositor address", &m.depositor)?;
             if old {
-                valid_coins(&m.amount)
+                valid_coins(&m.amount)?
                     .ok_or_else(|| sdk::INVALID_COINS.wrap("amount"))?;
             }
             let fields = [
@@ -598,8 +637,10 @@ fn run_call(
         return run_gov(host, ctx, branch, gas, contract, call);
     }
     if call.role == STAKING {
-        // Go's Wasm keeper finds the contract again, for gas.
-        GasKv::new(branch, gas).get(&keys::x_contract(STAKING))?;
+        if !call.sudo {
+            // Go's Wasm keeper finds the contract again, for gas.
+            GasKv::new(branch, gas).get(&keys::x_contract(STAKING))?;
+        }
         let signer = (!call.sudo).then_some(&call.signer[..]);
         let mut wasm_events = vec![];
         let state = &mut State {
@@ -630,7 +671,10 @@ fn run_call(
         host.execute(ctx, state, contract, &call.signer, json, &[])
     };
     let (data, events) = if call.role == SLASHING {
-        let data = result.map_err(slashing_error)?;
+        // Go restores the errors of this message only.
+        let unjails = call.json == action("unjail", &[]);
+        let data =
+            result.map_err(|e| if unjails { slashing_error(e) } else { e })?;
         (data, slashing_events(&encode_address(contract), events))
     } else {
         let withdraws = call.answer == Answer::Withdrawn;
@@ -788,6 +832,7 @@ fn slashing_error(error: wasm::Error) -> wasm::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bech32::{ByteIterExt, Fe32, Fe32IterExt};
 
     const ALICE: [u8; 20] = [1; 20];
 
@@ -926,9 +971,36 @@ mod tests {
     }
 
     #[test]
+    fn an_amount_is_read_with_the_number_syntax_of_go() {
+        for (text, want) in [("010", "8"), ("0x10", "16"), ("1_000", "1000")] {
+            let json = call("staking.v1beta1.MsgDelegate", delegate(text)).json;
+            let want = format!(r#""amount":"{want}""#);
+            assert!(json.contains(&want), "{json}");
+        }
+    }
+
+    #[test]
+    fn an_address_has_no_leftover_bits() {
+        let text = alice();
+        let address = parse_address(&text, "nibi").unwrap();
+        assert_eq!(address, ALICE);
+        assert!(parse_address(&text.to_uppercase(), "nibi").is_ok());
+        // 20 bytes fill 32 symbols. One more symbol has a valid checksum too.
+        let hrp = Hrp::parse_unchecked("nibi");
+        let symbols = address.iter().copied().bytes_to_fes().chain([Fe32::Q]);
+        let long: String =
+            symbols.with_checksum::<Bech32>(&hrp).chars().collect();
+        assert!(parse_address(&long, "nibi").is_err());
+    }
+
+    #[test]
     fn an_invalid_message_is_refused_with_the_code_of_go() {
         let name = "staking.v1beta1.MsgDelegate";
-        for amount in ["0", "-1", "", "x"] {
+        for (amount, want) in [("", ("undefined", 111222)), ("x", ("sdk", 2))] {
+            let (space, code, _) = refusal(name, delegate(amount));
+            assert_eq!((&space[..], code), want, "{amount}");
+        }
+        for amount in ["0", "-1"] {
             let (space, code, text) = refusal(name, delegate(amount));
             assert_eq!((&space[..], code), ("sdk", 18), "{amount}");
             assert_eq!(text, "invalid delegation amount: invalid request");

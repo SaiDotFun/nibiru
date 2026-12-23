@@ -50,4 +50,7 @@ mod node_test;
 mod go_block_test;
 
 #[cfg(test)]
+mod messages_test;
+
+#[cfg(test)]
 mod queries_test;
