@@ -100,6 +100,9 @@ func (k Keeper) InitGenesis(ctx sdk.Context, data types.GenesisState) {
 
 // ExportGenesis returns a GenesisState for a given context and keeper.
 func (k Keeper) ExportGenesis(ctx sdk.Context) *types.GenesisState {
+	if addr, active := k.contractAddr(ctx); active {
+		return k.exportContract(ctx, addr)
+	}
 	feePool := k.GetFeePool(ctx)
 	params := k.GetParams(ctx)
 

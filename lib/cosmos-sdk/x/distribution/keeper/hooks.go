@@ -20,6 +20,9 @@ func (k Keeper) Hooks() Hooks {
 
 // initialize validator distribution record
 func (h Hooks) AfterValidatorCreated(ctx sdk.Context, valAddr sdk.ValAddress) error {
+	if err := h.k.ensureNative(ctx); err != nil {
+		return err
+	}
 	val := h.k.stakingKeeper.Validator(ctx, valAddr)
 	h.k.initializeValidator(ctx, val)
 	return nil
@@ -27,6 +30,9 @@ func (h Hooks) AfterValidatorCreated(ctx sdk.Context, valAddr sdk.ValAddress) er
 
 // AfterValidatorRemoved performs clean up after a validator is removed
 func (h Hooks) AfterValidatorRemoved(ctx sdk.Context, _ sdk.ConsAddress, valAddr sdk.ValAddress) error {
+	if err := h.k.ensureNative(ctx); err != nil {
+		return err
+	}
 	// fetch outstanding
 	outstanding := h.k.GetValidatorOutstandingRewardsCoins(ctx, valAddr)
 
@@ -82,6 +88,9 @@ func (h Hooks) AfterValidatorRemoved(ctx sdk.Context, _ sdk.ConsAddress, valAddr
 
 // increment period
 func (h Hooks) BeforeDelegationCreated(ctx sdk.Context, delAddr sdk.AccAddress, valAddr sdk.ValAddress) error {
+	if err := h.k.ensureNative(ctx); err != nil {
+		return err
+	}
 	val := h.k.stakingKeeper.Validator(ctx, valAddr)
 	_ = h.k.IncrementValidatorPeriod(ctx, val)
 	return nil
@@ -89,6 +98,9 @@ func (h Hooks) BeforeDelegationCreated(ctx sdk.Context, delAddr sdk.AccAddress, 
 
 // withdraw delegation rewards (which also increments period)
 func (h Hooks) BeforeDelegationSharesModified(ctx sdk.Context, delAddr sdk.AccAddress, valAddr sdk.ValAddress) error {
+	if err := h.k.ensureNative(ctx); err != nil {
+		return err
+	}
 	val := h.k.stakingKeeper.Validator(ctx, valAddr)
 	del := h.k.stakingKeeper.Delegation(ctx, delAddr, valAddr)
 
@@ -101,12 +113,18 @@ func (h Hooks) BeforeDelegationSharesModified(ctx sdk.Context, delAddr sdk.AccAd
 
 // create new delegation period record
 func (h Hooks) AfterDelegationModified(ctx sdk.Context, delAddr sdk.AccAddress, valAddr sdk.ValAddress) error {
+	if err := h.k.ensureNative(ctx); err != nil {
+		return err
+	}
 	h.k.initializeDelegation(ctx, valAddr, delAddr)
 	return nil
 }
 
 // record the slash event
 func (h Hooks) BeforeValidatorSlashed(ctx sdk.Context, valAddr sdk.ValAddress, fraction sdk.Dec) error {
+	if err := h.k.ensureNative(ctx); err != nil {
+		return err
+	}
 	h.k.updateValidatorSlashFraction(ctx, valAddr, fraction)
 	return nil
 }
