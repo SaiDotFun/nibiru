@@ -87,6 +87,17 @@ impl EvmBlock {
     }
 }
 
+/// Hashes of the transactions that have a receipt in this block. Unlike
+/// [`EvmBlock::derive`] it works if the log events do not parse. A transaction
+/// that Go cannot decode or did not index has no receipt there either.
+pub fn receipt_hashes(block: &BlockRecord) -> Vec<Hash> {
+    let mut receipts = Vec::new();
+    for tx in &block.txs {
+        tx_receipts(block, tx, eth_chain_id(&block.chain_id), 0, &[], &mut receipts);
+    }
+    receipts.iter().map(|r| r.tx_hash).collect()
+}
+
 /// Appends the receipts of one Cosmos transaction. It appends none when Go's
 /// indexer skips the transaction.
 fn tx_receipts(

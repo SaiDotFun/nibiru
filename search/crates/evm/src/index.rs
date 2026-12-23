@@ -1,16 +1,16 @@
 //! The EVM index on disk and its queries.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Display;
 use std::path::Path;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use fjall::{Database, Keyspace, KeyspaceCreateOptions, PersistMode, Readable, Snapshot};
 use nibiru_search_codec::{gaps, require, Coverage, Link};
 use nibiru_search_types::{BlockRecord, Error, Result};
 use prost::Message;
 
-use crate::block::{EvmBlock, Log, Receipt};
+use crate::block::{receipt_hashes, EvmBlock, Log, Receipt};
 use crate::bloom::Bloom;
 use crate::tx::{Address, Hash};
 
@@ -18,6 +18,8 @@ use crate::tx::{Address, Hash};
 type At = (u64, u32);
 
 const COVERAGE: &str = "coverage";
+/// Memory for new rows of one table before they go to disk.
+const WRITE_BUFFER: u64 = 16 << 20;
 
 fn storage(e: impl Display) -> Error {
     Error::Storage(e.to_string())
@@ -96,6 +98,9 @@ pub struct EvmIndex {
     tables: Tables,
     /// Held while appending: a batch builds on the rows before it.
     writer: Mutex<()>,
+    /// Blocks [`EvmIndex::catch_up`] left out, with the hashes a client could
+    /// ask for: that of the block and those of its receipts.
+    skipped: Mutex<BTreeMap<u64, Vec<Hash>>>,
     start: u64,
 }
 
@@ -105,7 +110,8 @@ impl EvmIndex {
     /// hash that is not found gives `NotCovered` instead of `None`.
     pub fn open(path: impl AsRef<Path>, start: u64) -> Result<Self> {
         let db = Database::builder(path).open().map_err(storage)?;
-        let table = |name| db.keyspace(name, KeyspaceCreateOptions::default).map_err(storage);
+        let options = || KeyspaceCreateOptions::default().max_memtable_size(WRITE_BUFFER);
+        let table = |name| db.keyspace(name, options).map_err(storage);
         let tables = Tables {
             meta: table("meta")?,
             blocks: table("blocks")?,
@@ -115,7 +121,7 @@ impl EvmIndex {
             logs: table("logs")?,
             terms: table("terms")?,
         };
-        Ok(Self { db, tables, writer: Mutex::new(()), start })
+        Ok(Self { db, tables, writer: Mutex::new(()), skipped: Mutex::default(), start })
     }
 
     /// Commits the blocks and the coverage together, and returns once they are
@@ -187,18 +193,15 @@ impl EvmIndex {
     /// blocks arrive. A new or deleted index fills this way without asking a
     /// node.
     ///
-    /// A block with events that do not parse is added to `skipped` and not
-    /// tried again. It stays out of the coverage, so queries over it fail.
+    /// A block with events that do not parse is left out until the index is
+    /// opened again. It stays out of the coverage, so queries over it fail.
     pub fn catch_up(
         &self,
         covered: &[(u64, u64)],
         max: u64,
-        skipped: &mut BTreeSet<u64>,
         load: impl Fn(u64) -> Result<BlockRecord>,
     ) -> Result<u64> {
-        let mut done = self.coverage()?;
-        done.extend(skipped.iter().map(|height| (*height, *height)));
-        done.sort_unstable();
+        let done = self.dealt_with(self.coverage()?);
         let missing = covered
             .iter()
             .rev()
@@ -211,7 +214,9 @@ impl EvmIndex {
                 blocks.retain(|block| {
                     let good = EvmBlock::derive(block).is_ok();
                     if !good {
-                        skipped.insert(block.height);
+                        let mut hashes = receipt_hashes(block);
+                        hashes.push(block.hash);
+                        self.skipping().insert(block.height, hashes);
                     }
                     good
                 });
@@ -220,6 +225,22 @@ impl EvmIndex {
             other => other?,
         }
         Ok(to - from + 1)
+    }
+
+    /// Heights of the blocks that [`EvmIndex::catch_up`] left out.
+    pub fn skipped(&self) -> Vec<u64> {
+        self.skipping().keys().copied().collect()
+    }
+
+    fn skipping(&self) -> MutexGuard<'_, BTreeMap<u64, Vec<Hash>>> {
+        self.skipped.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Adds the skipped heights to covered ranges.
+    fn dealt_with(&self, mut covered: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
+        covered.extend(self.skipping().keys().map(|height| (*height, *height)));
+        covered.sort_unstable();
+        covered
     }
 
     /// Inclusive ranges of indexed heights, ascending.
@@ -232,7 +253,7 @@ impl EvmIndex {
         let r = self.read();
         match r.tx(hash)? {
             Some(at) => Ok(r.receipts(at.0, at.1, at.1)?.pop()),
-            None => self.absent(&r),
+            None => self.absent(&r, hash),
         }
     }
 
@@ -245,7 +266,7 @@ impl EvmIndex {
             BlockId::Number(n) => n.max(1),
             BlockId::Hash(h) => match r.height(&h)? {
                 Some(height) => height,
-                None => return self.absent(&r),
+                None => return self.absent(&r, &h),
             },
         };
         require(&r.coverage()?.heights(), height, height)?;
@@ -264,7 +285,7 @@ impl EvmIndex {
         let height = match r.height(hash)? {
             Some(height) => height,
             None => {
-                self.absent::<()>(&r)?;
+                self.absent::<()>(&r, hash)?;
                 return Err(Error::Query(format!("block 0x{} not found", hex::encode(hash))));
             }
         };
@@ -308,11 +329,16 @@ impl EvmIndex {
         r.coverage()?.heights().last().map(|c| c.1).ok_or(nothing)
     }
 
-    /// The answer for a hash that is not in the index.
-    fn absent<T>(&self, r: &Reader) -> Result<Option<T>> {
+    /// The answer for a hash that is not in the index: an error if a height is
+    /// still to be indexed or if the hash belongs to a skipped block.
+    fn absent<T>(&self, r: &Reader, hash: &Hash) -> Result<Option<T>> {
         let head = self.head(r)?;
-        match gaps(&r.coverage()?.heights(), self.start, head).next() {
-            Some((from, to)) => Err(Error::NotCovered { from, to }),
+        let done = self.dealt_with(r.coverage()?.heights());
+        if let Some((from, to)) = gaps(&done, self.start, head).next() {
+            return Err(Error::NotCovered { from, to });
+        }
+        match self.skipping().iter().find(|(_, hashes)| hashes.contains(hash)) {
+            Some((height, _)) => Err(Error::NotCovered { from: *height, to: *height }),
             None => Ok(None),
         }
     }

@@ -369,17 +369,16 @@ fn catches_up_from_another_store_newest_first() {
     let load = |h: u64| Ok(blocks[h as usize - 1].clone());
     let (_dir, index) = open(3);
     let covered = [(1, 10), (14, 25)];
-    let none = &mut BTreeSet::new();
     let mut seen = vec![];
-    while index.catch_up(&covered, 5, none, load).unwrap() > 0 {
+    while index.catch_up(&covered, 5, load).unwrap() > 0 {
         seen.push(index.coverage().unwrap());
     }
     assert_eq!(seen[0], [(21, 25)]);
     assert_eq!(seen[1], [(16, 25)]);
     assert_eq!(seen.last().unwrap(), &[(3, 10), (14, 25)]);
     // New blocks come before old gaps.
-    assert_eq!(index.catch_up(&[(1, 27)], 5, none, load).unwrap(), 2);
-    assert_eq!(index.catch_up(&[(1, 27)], 5, none, load).unwrap(), 3);
+    assert_eq!(index.catch_up(&[(1, 27)], 5, load).unwrap(), 2);
+    assert_eq!(index.catch_up(&[(1, 27)], 5, load).unwrap(), 3);
     assert_eq!(index.coverage().unwrap(), [(3, 27)]);
 }
 
@@ -392,15 +391,71 @@ fn a_block_that_does_not_parse_hides_no_other() {
     }
     let load = |h: u64| Ok(blocks[h as usize - 1].clone());
     let (_dir, index) = open(1);
-    let mut skipped = BTreeSet::new();
-    while index.catch_up(&[(1, 30)], 7, &mut skipped, load).unwrap() > 0 {}
-    assert_eq!(skipped, BTreeSet::from([12, 30]));
+    while index.catch_up(&[(1, 30)], 7, load).unwrap() > 0 {}
+    assert_eq!(index.skipped(), [12, 30]);
     assert_eq!(index.coverage().unwrap(), [(1, 11), (13, 29)]);
     let logs = |from, to| {
         index.logs(&Filter::default(), Some(from), Some(to), Limits::default(), &go_on)
     };
     assert_eq!(logs(1, 11).unwrap().len(), 11);
     assert!(matches!(logs(1, 20), Err(Error::NotCovered { from: 12, to: 12 })));
+}
+
+/// A wallet polls for a hash until it is included, so a skipped block may not
+/// turn every unknown hash into an error, only those it holds.
+#[test]
+fn a_skipped_block_hides_only_its_own_hashes() {
+    let run: Vec<_> = mainnet()
+        .0
+        .into_iter()
+        .filter(|b| (42999639..42999651).contains(&b.height))
+        .collect();
+    let (first, last) = (run[0].height, run[11].height);
+    // This block has included transactions and ones refused for their nonce,
+    // of which some are in no later block of the run.
+    let bad = run.iter().find(|b| b.height == 42999640).unwrap();
+    let held = receipt_hashes(bad);
+    assert_eq!(held.len(), 2);
+    let refused: Vec<Hash> = bad
+        .txs
+        .iter()
+        .filter(|tx| tx.code != 0)
+        .flat_map(|tx| crate::tx::decode(&tx.bytes).unwrap())
+        .map(|tx| tx.hash)
+        .collect();
+    assert_eq!(refused.len(), 6);
+
+    let load = |h: u64| {
+        let mut block = run[(h - first) as usize].clone();
+        if h == bad.height {
+            let log = block.txs.iter_mut().flat_map(|tx| &mut tx.events);
+            log.filter(|e| e.kind.ends_with("EventTxLog"))
+                .for_each(|e| e.attributes[0].value = "not JSON".into());
+        }
+        Ok(block)
+    };
+    let (_dir, index) = open(first);
+    index.catch_up(&[(first, last)], 4, load).unwrap();
+    // Older heights are still to come, so any unknown hash is an error.
+    assert!(matches!(index.receipt(&[1; 32]), Err(Error::NotCovered { .. })));
+    while index.catch_up(&[(first, last)], 4, load).unwrap() > 0 {}
+    assert_eq!(index.skipped(), [bad.height]);
+
+    let hidden = |h: u64| move |e: Error| {
+        matches!(e, Error::NotCovered { from, to } if (from, to) == (h, h))
+    };
+    for hash in &held {
+        assert!(index.receipt(hash).is_err_and(hidden(bad.height)));
+    }
+    assert!(index.block_receipts(BlockId::Hash(bad.hash)).is_err_and(hidden(bad.height)));
+    assert_eq!(index.receipt(&[1; 32]).unwrap(), None);
+    assert_eq!(index.block_receipts(BlockId::Hash([1; 32])).unwrap(), None);
+    // Go has no receipt for a refused transaction, unless a later block
+    // includes it.
+    for hash in &refused {
+        let found = index.receipt(hash).unwrap();
+        assert!(found.is_none_or(|(r, _)| r.block_number > bad.height));
+    }
 }
 
 const CHILD: &str = "NIBIRU_SEARCH_EVM_TEST_CHILD";
