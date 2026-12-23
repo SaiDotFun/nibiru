@@ -3,11 +3,15 @@
 
 use crate::abi::{self, Type, Value};
 use crate::exec::Evm;
+use crate::journal::EVM_MODULE;
 use crate::layout;
 use crate::precompile::{PrecompileCall, PrecompileOutput};
 use crate::wasm::WasmState;
 use nibiru_node_fees::{self as fees, GasKv, TxGas};
-use nibiru_node_types::{Error, Event, GasMeter, Result};
+use nibiru_node_store::store_key;
+use nibiru_node_types::{
+    Error, Event, GasMeter, KvRead, KvWrite, RecordIter, Result,
+};
 use revm::context_interface::JournalTr;
 use revm::primitives::{hex, keccak256, Address, Log, LogData, B256};
 
@@ -82,6 +86,46 @@ pub(crate) struct Run<'r, 'e, P> {
     pub call: &'r PrecompileCall,
     pub gas: TxGas,
     pub with: &'r P,
+    /// The evm module's account record before the first contract call. In Go,
+    /// the bank steps after that call still read this one.
+    module_before: Option<Vec<u8>>,
+}
+
+/// The state, but with an earlier record at one key.
+struct Earlier<'a> {
+    store: &'a mut dyn KvWrite,
+    key: Vec<u8>,
+    record: Option<&'a Vec<u8>>,
+}
+
+impl KvRead for Earlier<'_> {
+    fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        match self.record {
+            Some(record) if self.key == key => Ok(Some(record.clone())),
+            _ => self.store.get(key),
+        }
+    }
+    fn range<'b>(
+        &'b self,
+        start: Option<&[u8]>,
+        end: Option<&[u8]>,
+        reverse: bool,
+    ) -> Result<RecordIter<'b>> {
+        self.store.range(start, end, reverse)
+    }
+}
+
+impl KvWrite for Earlier<'_> {
+    fn set(&mut self, key: &[u8], value: &[u8]) -> Result<()> {
+        self.store.set(key, value)
+    }
+    fn delete(&mut self, key: &[u8]) -> Result<()> {
+        self.store.delete(key)
+    }
+}
+
+fn module_key() -> Vec<u8> {
+    store_key("acc", &[&[1], &EVM_MODULE[..]].concat())
 }
 
 /// Whose errors name the method.
@@ -122,6 +166,7 @@ pub(crate) fn run<P>(
         call,
         gas: TxGas::finite(call.gas_limit),
         with,
+        module_before: None,
     };
     let result = run
         .guard(method.name(), method.mutates)
@@ -243,6 +288,25 @@ impl<P> Run<'_, '_, P> {
     /// The state, with every operation charged to this call.
     pub fn kv(&mut self) -> GasKv<'_> {
         GasKv::new(&mut self.evm.ctx.journaled_state.store, &mut self.gas)
+    }
+
+    /// Runs a bank step on the state that Go's bank would read.
+    pub fn bank_step<T>(&mut self, step: impl FnOnce(&mut GasKv<'_>) -> T) -> T {
+        let mut store = Earlier {
+            store: &mut self.evm.ctx.journaled_state.store,
+            key: module_key(),
+            record: self.module_before.as_ref(),
+        };
+        step(&mut GasKv::new(&mut store, &mut self.gas))
+    }
+
+    /// Call this before a contract call.
+    pub fn keep_module_account(&mut self) -> Result<()> {
+        if self.module_before.is_none() {
+            let store = &self.evm.ctx.journaled_state.store;
+            self.module_before = store.get(&module_key())?;
+        }
+        Ok(())
     }
 
     /// What a contract called from here may use.

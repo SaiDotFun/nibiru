@@ -268,6 +268,29 @@ func TestFunToken(t *testing.T) {
 	use("delegate", d, "bankMsgSend", bob.Hex(), "ucoin", n(5))
 	use("delegate", d, "sendToBankThroughCallback", at["callback"], token, n(5), bech(bob))
 
+	// The module's account record grows by a byte or more when its first call,
+	// or its 128th, raises the sequence.
+	for _, sequence := range []uint64{0, 126, 127, 16_383} {
+		for _, c := range []struct {
+			name string
+			args []any
+		}{
+			{"sendToEvm", []any{"ucoin", big.NewInt(3), bob.Hex()}},
+			{"sendToEvm", []any{"utoken", big.NewInt(3), bob.Hex()}},
+			{"sendToBank", []any{coinToken, big.NewInt(3), bob.Hex()}},
+			{"sendToBank", []any{token, big.NewInt(3), bob.Hex()}},
+		} {
+			acc := r.deps.EvmKeeper.GetAccount(r.ctx, module)
+			acc.Nonce = sequence
+			require.NoError(t, r.deps.EvmKeeper.SetAccount(r.ctx, module, *acc))
+			before := r.diff()
+			input, err := fun.ABI.Pack(c.name, c.args...)
+			require.NoError(t, err)
+			r.run(tx{name: fmt.Sprintf("module sequence %d: %s %v", sequence, c.name, c.args[0]),
+				from: alice, to: &self, data: input, gas: plenty})
+			r.out.Txs[len(r.out.Txs)-1].Before = before
+		}
+	}
 	r.run(tx{name: "refund taken back in a nested call", from: alice, to: &refunder, gas: plenty})
 	r.saveOrCompare("../testdata/funtoken.json")
 }

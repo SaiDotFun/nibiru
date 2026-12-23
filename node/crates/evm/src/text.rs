@@ -83,15 +83,13 @@ fn is_printable(c: char) -> bool {
     c == ' ' || !(c.is_whitespace() || c.is_control() || escaped())
 }
 
-/// `json.Marshal` of a string, which also escapes HTML.
+/// `json.Marshal` of a string, which also escapes HTML. Each byte that is not
+/// UTF-8 becomes U+FFFD.
 pub(crate) fn json_string(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
-    for chunk in to_bytes(s).utf8_chunks() {
-        for c in chunk.valid().chars() {
-            json_char(c, &mut out);
-        }
-        out.extend(chunk.invalid().iter().map(|_| "\\ufffd"));
+    for c in replace_invalid(&to_bytes(s)).chars() {
+        json_char(c, &mut out);
     }
     out.push('"');
     out
