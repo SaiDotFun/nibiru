@@ -7,7 +7,7 @@ Usage: faults.py --node-copy HOME --nibiru BINARY --service BINARY
 HOME is the home of a localnet node that is stopped. This command copies it and
 runs the copy on its own ports, so a node that still runs is not touched.
 
-1. kill the service twice while it fills its index for the first time
+1. kill the service four times while it fills its index for the first time
 2. kill it while it follows the chain and the node takes load
 3. stop the node, and start it again, under a running service
 4. delete the index of Ethereum logs and receipts, which the service rebuilds
@@ -108,6 +108,16 @@ def heights(ranges) -> list[tuple[int, int]]:
 def lost(before, after) -> list[tuple[int, int]]:
     """The ranges that no single later range contains."""
     return [(a, b) for a, b in before if not any(c <= a and b <= d for c, d in after)]
+
+
+def halfway(ranges: list[tuple[int, int]]) -> bool:
+    """Whether a batch of history is stored and the first blocks are missing.
+
+    Before the first batch, only a few of the newest blocks are indexed.
+    """
+    if ranges and ranges[0][0] == 1:
+        raise SystemExit(f"the fill is complete with {ranges}, lower --fill-rate")
+    return sum(b - a + 1 for a, b in ranges) > 100
 
 
 def admits_gaps(method: str, result, answer) -> bool:
@@ -251,7 +261,6 @@ class Faults(run.Run):
             ("block_search", {"query": f"block.height <= {last}", "per_page": "2", "order_by": "asc"}),
             ("event_search", {"filter": {"type": "message", "max_height": str(last)}, "limit": "20"}),
         ]
-        receipts = []
         for page in sorted({1, total // 4, total // 2, 3 * total // 4, total} - {0}):
             tx = self.node.rpc("tx_search", query=everything, page=str(page), per_page="1")["txs"][0]
             fixed += [
@@ -272,11 +281,14 @@ class Faults(run.Run):
         known.append(("eth_getLogs", [{"fromBlock": "0x1", "toBlock": hex(last)}], logs, False))
         known.append(("eth_getLogs", [{"fromBlock": "0x1"}], logs, True))
         for log in (logs[0], logs[len(logs) // 2], logs[-1]) if logs else ():
-            receipts.append(self.node.evm("eth_getTransactionReceipt", log["transactionHash"]))
             block = [{"blockHash": log["blockHash"]}]
             known.append(("eth_getLogs", block, self.node.evm("eth_getLogs", *block), False))
-        for receipt in receipts:
-            known.append(("eth_getTransactionReceipt", [receipt["transactionHash"]], receipt, False))
+            # Go has no eth_getBlockReceipts, so its answer is made of single receipts.
+            hashes = self.node.evm("eth_getBlockByHash", log["blockHash"], False)["transactions"]
+            receipts = [self.node.evm("eth_getTransactionReceipt", h) for h in hashes]
+            known.append(("eth_getTransactionReceipt", [hashes[0]], receipts[0], False))
+            known.append(("eth_getBlockReceipts", [log["blockNumber"]], receipts, False))
+            known.append(("eth_getBlockReceipts", [log["blockHash"]], receipts, False))
         for method, params, answer, _ in known:
             if not answer or (isinstance(answer, dict) and answer.get("total_count") == "0"):
                 raise RuntimeError(f"{method} {params} has no match, so it would show nothing")
@@ -308,19 +320,26 @@ class Faults(run.Run):
     def first_fill(self) -> str:
         """The service starts empty and slow enough to be caught halfway.
 
-        It commits history in batches of up to 1,024 blocks, so a short chain has
-        few states in between. The first kill can come before any block is stored.
+        The kills come in the first second, with only the newest blocks indexed, and
+        twice with a batch of history stored. Batches hold up to 1,024 blocks, so
+        the chain must be longer than that.
         """
         rate, seen = self.options.fill_rate, []
         self.start_service(rate)
         time.sleep(self.random.uniform(0, 1))
         seen.append(heights(self.kill(rate)["coverage"]))
+        run.wait_for("the first block", self.options.wait, lambda: self.coverage()["coverage"])
+        time.sleep(self.random.uniform(0, 1))
+        seen.append(heights(self.kill(rate)["coverage"]))
+        # Twice, so that a start from this state is interrupted as well.
         for _ in range(2):
-            run.wait_for("part of the first fill", self.options.wait, lambda: self.coverage()["coverage"])
+            run.wait_for(
+                "a batch of history", self.options.wait,
+                lambda: halfway(heights(self.coverage()["coverage"])),
+            )  # fmt: skip
             time.sleep(self.random.uniform(0, 1))
             found = heights(self.kill(rate)["coverage"])
-            if found[0][0] == 1 and len(found) == 1:
-                raise RuntimeError(f"{found} is complete, so nothing was interrupted: lower --fill-rate")
+            halfway(found)  # the fill may have ended while this slept
             seen.append(found)
         return f"killed with {seen} indexed"
 

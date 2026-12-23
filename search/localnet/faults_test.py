@@ -20,6 +20,13 @@ class Checks(unittest.TestCase):
         self.assertEqual(faults.lost([(5, 9)], [(5, 6), (8, 9)]), [(5, 9)])
         self.assertEqual(faults.lost([(5, 9)], []), [(5, 9)])
 
+    def test_halfway_needs_a_batch_and_a_missing_start(self):
+        self.assertFalse(faults.halfway([]))
+        self.assertFalse(faults.halfway([(1284, 1287)]))
+        self.assertTrue(faults.halfway([(1024, 1290)]))
+        with self.assertRaisesRegex(SystemExit, "complete"):
+            faults.halfway([(1, 1290)])
+
     def ask(self, reply) -> faults.Asker:
         class Service(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
