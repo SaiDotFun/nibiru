@@ -1,0 +1,13 @@
+[package]
+name = "nibiru-node-rpc"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "The consensus RPC of the node, over JSON-RPC, URIs and WebSocket"
+
+[dependencies]
+nibiru-bft-state = { path = "../bft-state" }
+nibiru-bft-types = { path = "../bft-types" }
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+tokio = { version = "1", features = ["sync"] }
