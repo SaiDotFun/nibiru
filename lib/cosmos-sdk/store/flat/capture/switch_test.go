@@ -24,7 +24,7 @@ import (
 var switchStores = []string{"a", "b"}
 
 // newFlatApp is newSmallApp with db as its flat main store.
-func newFlatApp(t *testing.T, db *pebble.DB) (smallApp, *multi.Store) {
+func newFlatApp(t testing.TB, db *pebble.DB) (smallApp, *multi.Store) {
 	t.Helper()
 	store := multi.NewStore(db, log.NewNopLogger())
 	a := smallApp{BaseApp: baseapp.NewBaseApp("small", log.NewNopLogger(), dbm.NewMemDB(), nil,
@@ -40,6 +40,15 @@ func newFlatApp(t *testing.T, db *pebble.DB) (smallApp, *multi.Store) {
 
 // linkedBlock runs a block whose header names its parent, as the journal checks.
 func linkedBlock(a smallApp) {
+	writeBlock(a, func(_ int, store types.KVStore, h int64) {
+		store.Set([]byte("last"), []byte{byte(h)})
+		store.Set([]byte{'h', byte(h)}, []byte{})
+		store.Delete([]byte{'h', byte(h - 2)})
+	})
+}
+
+// writeBlock is linkedBlock with the caller's writes to each store.
+func writeBlock(a smallApp, write func(i int, store types.KVStore, height int64)) {
 	h := a.LastBlockHeight() + 1
 	header := tmproto.Header{
 		Height: h, Time: time.Unix(h, 0).UTC(), AppHash: a.LastCommitID().Hash,
@@ -49,16 +58,14 @@ func linkedBlock(a smallApp) {
 	}
 	a.BeginBlock(sdk.RequestBeginBlock{Header: header, Hash: []byte{byte(h)}})
 	ctx := a.NewContext(false, header)
-	for _, key := range a.keys {
-		ctx.KVStore(key).Set([]byte("last"), []byte{byte(h)})
-		ctx.KVStore(key).Set([]byte{'h', byte(h)}, []byte{})
-		ctx.KVStore(key).Delete([]byte{'h', byte(h - 2)})
+	for i, key := range a.keys {
+		write(i, ctx.KVStore(key), h)
 	}
 	a.Commit()
 }
 
 // importInto writes the committed state of a to db, as flat/migrate/live does.
-func importInto(t *testing.T, a smallApp, db *pebble.DB) {
+func importInto(t testing.TB, a smallApp, db *pebble.DB) {
 	t.Helper()
 	batch := db.NewBatch()
 	defer batch.Close()
@@ -81,7 +88,7 @@ func importInto(t *testing.T, a smallApp, db *pebble.DB) {
 	require.NoError(t, err)
 }
 
-func setSource(t *testing.T, batch *pebble.Batch, a smallApp) {
+func setSource(t testing.TB, batch *pebble.Batch, a smallApp) {
 	t.Helper()
 	info, err := a.CommitMultiStore().(source).GetCommitInfo(a.LastBlockHeight())
 	require.NoError(t, err)
