@@ -50,7 +50,6 @@ import (
 	ibckeeper "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/keeper"
 	ibcwasmkeeper "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/light-clients/08-wasm/keeper"
 	ibcwasmtypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/light-clients/08-wasm/types"
-	ibcmock "github.com/NibiruChain/nibiru/v2/lib/ibc-go/testing/mock"
 
 	"github.com/NibiruChain/nibiru/v2/x/wasm"
 	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
@@ -137,9 +136,9 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 	app.ScopedICAHostKeeper = app.capabilityKeeper.ScopeToModule(icahosttypes.SubModuleName)
 	app.ScopedTransferKeeper = app.capabilityKeeper.ScopeToModule(ibctransfertypes.ModuleName)
 
-	// NOTE: the IBC mock keeper and application module is used only for testing core IBC. Do
-	// not replicate if you do not need to test core IBC or light clients.
-	_ = app.capabilityKeeper.ScopeToModule(ibcmock.ModuleName)
+	// The IBC mock module's scope ("mock", ibcmock.ModuleName) stays in
+	// capability state. A literal keeps lib/ibc-go/testing out of nibid.
+	_ = app.capabilityKeeper.ScopeToModule("mock")
 
 	app.ScopedWasmKeeper = app.capabilityKeeper.ScopeToModule(wasmtypes.ModuleName)
 
