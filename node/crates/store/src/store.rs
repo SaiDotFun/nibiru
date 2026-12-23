@@ -226,7 +226,7 @@ impl FlatStore {
                 return Err(invalid("records do not match the app hash"));
             }
             extensions(items)?;
-            if items.next()?.is_some() {
+            if items.next_item()?.is_some() {
                 return Err(invalid("items after the last extension"));
             }
             write_commit(&mut table, height, None, &next)?;

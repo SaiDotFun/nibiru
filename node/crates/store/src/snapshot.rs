@@ -65,7 +65,7 @@ impl<R: Read> ItemReader<R> {
     }
 
     /// The next item, or `None` at the end of a complete stream.
-    pub fn next(&mut self) -> Result<Option<Item>> {
+    pub fn next_item(&mut self) -> Result<Option<Item>> {
         if let Some(item) = self.peeked.take() {
             return Ok(Some(item));
         }
@@ -80,7 +80,7 @@ impl<R: Read> ItemReader<R> {
 
     /// Reads the payloads of the current extension until its end.
     pub fn next_payload(&mut self) -> Result<Option<Vec<u8>>> {
-        match self.next()? {
+        match self.next_item()? {
             Some(Item::ExtensionPayload(p)) => Ok(Some(p.payload.to_vec())),
             other => {
                 self.peeked = other;
@@ -119,7 +119,7 @@ impl<R: Read> ItemReader<R> {
     ) -> Result<Vec<Builder>> {
         let mut stores: Vec<Builder> = Vec::new();
         loop {
-            match self.next()? {
+            match self.next_item()? {
                 Some(Item::Store(s)) => {
                     let after = stores.last().map_or("", |b| b.store());
                     if &s.name[..] <= after {
