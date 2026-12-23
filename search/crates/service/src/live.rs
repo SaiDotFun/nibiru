@@ -500,7 +500,7 @@ impl<E: Engine> Shared<E> {
             self.store.set_unconfirmed(None)?;
             *open = None;
         } else {
-            if next % MARK_EVERY == 0 {
+            if next.is_multiple_of(MARK_EVERY) {
                 self.store.set_unconfirmed(Some(next))?;
             }
             *open = Some((next, high));
