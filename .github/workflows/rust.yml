@@ -87,6 +87,9 @@ jobs:
               - "lib/nibiru-std/**"
               - "lib/nibiru-std-derive/**"
               - "lib/wasmer/**"
+              - "Cargo.toml"
+              - "go.mod"
+              - "go.sum"
               - "rust-toolchain.toml"
               - ".github/workflows/rust.yml"
             # Drafts: only the Rust folders and this file count, not the lockfiles,
