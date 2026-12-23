@@ -12,9 +12,9 @@ nibiru-node-types.workspace = true
 nibiru-std.workspace = true
 prost.workspace = true
 revm = { version = "=43.0.3", default-features = false, features = ["std", "secp256k1"] }
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 thiserror.workspace = true
 
 [dev-dependencies]
 hex = "0.4"
-serde.workspace = true
-serde_json.workspace = true

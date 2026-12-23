@@ -83,6 +83,44 @@ fn is_printable(c: char) -> bool {
     c == ' ' || !(c.is_whitespace() || c.is_control() || escaped())
 }
 
+/// `json.Marshal` of a string, which also escapes HTML. Each byte that is not
+/// UTF-8 becomes U+FFFD.
+pub(crate) fn json_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in replace_invalid(&to_bytes(s)).chars() {
+        json_char(c, &mut out);
+    }
+    out.push('"');
+    out
+}
+
+fn json_char(c: char, out: &mut String) {
+    match c {
+        '"' => out.push_str("\\\""),
+        '\\' => out.push_str("\\\\"),
+        '\n' => out.push_str("\\n"),
+        '\r' => out.push_str("\\r"),
+        '\t' => out.push_str("\\t"),
+        '\u{8}' => out.push_str("\\b"),
+        '\u{c}' => out.push_str("\\f"),
+        '<' | '>' | '&' | '\u{2028}' | '\u{2029}' | '\0'..='\u{1f}' => {
+            out.push_str(&format!("\\u{:04x}", c as u32))
+        }
+        c => out.push(c),
+    }
+}
+
+/// Reads JSON as Go does: each byte that is not UTF-8 becomes U+FFFD.
+pub(crate) fn replace_invalid(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        out.push_str(chunk.valid());
+        out.extend(chunk.invalid().iter().map(|_| '\u{fffd}'));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
