@@ -8,7 +8,6 @@ use crate::abci::{
 use nibiru_node_store::snapshot::{ItemReader, ItemWriter};
 use nibiru_node_store::{
     ChunkReader, ChunkWriter, FlatStore, Metadata, Restore, Snapshot, Snapshots,
-    View,
 };
 use nibiru_node_types::{Error, Result, StateStore};
 use prost::Message;
@@ -39,41 +38,41 @@ impl SnapshotAdapter {
         })
     }
 
-    /// Writes a snapshot of the view on its own thread and then keeps only the
-    /// newest `keep`. Skips it when an earlier one is still being written.
-    /// `extensions` adds what the state refers to but does not hold, such as
-    /// contract code.
+    /// Writes a snapshot of the store's last block on a thread of its own and
+    /// then keeps only the newest `keep`. Skips it when an earlier one is still
+    /// being written. `extensions` adds what the state refers to but does not
+    /// hold, such as contract code.
     pub fn create_in_background(
         self: &Arc<Self>,
-        view: View,
+        store: &Arc<FlatStore>,
         keep: usize,
         extensions: impl FnOnce(&mut ItemWriter<ChunkWriter>) -> Result<()>
             + Send
             + 'static,
-    ) {
-        let this = self.clone();
-        let spawned =
-            thread::Builder::new()
-                .name("snapshot".into())
-                .spawn(move || {
-                    let _creating = match this.creating.try_lock() {
-                        Ok(guard) => guard,
-                        Err(TryLockError::Poisoned(err)) => err.into_inner(),
-                        Err(TryLockError::WouldBlock) => return,
-                    };
-                    let height = view.height();
-                    let created = this.snapshots.create(&view, extensions);
-                    if let Err(err) =
-                        created.and_then(|_| this.snapshots.prune(keep))
-                    {
-                        eprintln!(
-                            "abci: snapshot of height {height} failed: {err}"
-                        );
-                    }
-                });
-        if let Err(err) = spawned {
+    ) -> Result<()> {
+        let view = store.latest()?;
+        let (this, store) = (self.clone(), store.clone());
+        let write = move || {
+            let _creating = match this.creating.try_lock() {
+                Ok(guard) => guard,
+                Err(TryLockError::Poisoned(err)) => err.into_inner(),
+                Err(TryLockError::WouldBlock) => return,
+            };
+            let height = view.height();
+            // A crash must not leave a snapshot of a block that the store lost.
+            let written = store
+                .sync()
+                .and_then(|()| this.snapshots.create(&view, extensions))
+                .and_then(|_| this.snapshots.prune(keep));
+            if let Err(err) = written {
+                eprintln!("abci: snapshot of height {height} failed: {err}");
+            }
+        };
+        let thread = thread::Builder::new().name("snapshot".into());
+        if let Err(err) = thread.spawn(write) {
             eprintln!("abci: no thread for a snapshot: {err}");
         }
+        Ok(())
     }
 
     pub fn list(&self) -> ResponseListSnapshots {

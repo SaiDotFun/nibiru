@@ -1,5 +1,5 @@
 use std::io;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
 use redb::{BackendError, StorageBackend};
 
@@ -33,22 +33,33 @@ struct State {
     unsynced: Vec<Op>,
     /// Operations left before the disk stops working.
     budget: Option<usize>,
+    /// Whether syncs wait, as on a slow disk.
+    hold: bool,
 }
 
 /// A disk in memory that can lose power: only synced writes are sure to
 /// survive, and any of the others may.
 #[derive(Clone, Debug, Default)]
-pub struct Disk(Arc<Mutex<State>>);
+pub struct Disk {
+    state: Arc<Mutex<State>>,
+    released: Arc<Condvar>,
+}
 
 impl Disk {
     /// Makes every write and sync after the next `ops` fail.
     pub fn fail_after(&self, ops: usize) {
-        self.0.lock().unwrap().budget = Some(ops);
+        self.state.lock().unwrap().budget = Some(ops);
+    }
+
+    /// Makes every sync wait until this is called with `false`.
+    pub fn hold_syncs(&self, hold: bool) {
+        self.state.lock().unwrap().hold = hold;
+        self.released.notify_all();
     }
 
     /// The disk as it might be found after losing power now.
     pub fn after_power_loss(&self, rng: &mut Rng) -> Disk {
-        let state = self.0.lock().unwrap();
+        let state = self.state.lock().unwrap();
         let mut image = state.synced.clone();
         for op in &state.unsynced {
             match (rng.below(3), op) {
@@ -65,15 +76,19 @@ impl Disk {
                 (_, op) => op.apply(&mut image),
             }
         }
-        Disk(Arc::new(Mutex::new(State {
+        let state = State {
             current: image.clone(),
             synced: image,
             ..State::default()
-        })))
+        };
+        Disk {
+            state: Arc::new(Mutex::new(state)),
+            ..Disk::default()
+        }
     }
 
     fn change(&self, op: Op) -> Result<(), BackendError> {
-        let mut state = self.0.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
         state.spend()?;
         op.apply(&mut state.current);
         state.unsynced.push(op);
@@ -95,11 +110,11 @@ impl State {
 
 impl StorageBackend for Disk {
     fn len(&self) -> Result<u64, BackendError> {
-        Ok(self.0.lock().unwrap().current.len() as u64)
+        Ok(self.state.lock().unwrap().current.len() as u64)
     }
 
     fn read(&self, offset: u64, out: &mut [u8]) -> Result<(), BackendError> {
-        let state = self.0.lock().unwrap();
+        let state = self.state.lock().unwrap();
         let at = offset as usize;
         let data = state
             .current
@@ -114,7 +129,8 @@ impl StorageBackend for Disk {
     }
 
     fn sync_data(&self) -> Result<(), BackendError> {
-        let mut state = self.0.lock().unwrap();
+        let state = self.state.lock().unwrap();
+        let mut state = self.released.wait_while(state, |s| s.hold).unwrap();
         state.spend()?;
         let ops = std::mem::take(&mut state.unsynced);
         for op in ops {

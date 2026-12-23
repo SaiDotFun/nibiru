@@ -23,6 +23,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -53,13 +55,13 @@ var (
 
 // startApp runs the Rust kvstore on the state in dir until the test ends or
 // stop is called.
-func startApp(t testing.TB, addr, dir string) (stop func()) {
+func startApp(t testing.TB, addr, dir string, options ...string) (stop func()) {
 	t.Helper()
 	binary := os.Getenv("NIBIRU_ABCI_KVSTORE")
 	if binary == "" {
 		t.Skip("NIBIRU_ABCI_KVSTORE is not set")
 	}
-	cmd := exec.Command(binary, addr, dir)
+	cmd := exec.Command(binary, append([]string{addr, dir}, options...)...)
 	cmd.Stderr = os.Stderr
 	stdout, err := cmd.StdoutPipe()
 	require.NoError(t, err)
@@ -277,7 +279,9 @@ func runNode(encoded string) error {
 		proxy.NewRemoteClientCreator(spec.App, "socket", true),
 		node.DefaultGenesisDocProviderFunc(config), cfg.DefaultDBProvider,
 		node.DefaultMetricsProvider(config.Instrumentation),
-		log.NewFilter(log.NewTMLogger(os.Stderr), log.AllowError()))
+		// The consensus module logs what a restart has to replay.
+		log.NewFilter(log.NewTMLogger(os.Stderr), log.AllowError(),
+			log.AllowInfoWith("module", "consensus")))
 	if err != nil {
 		return err
 	}
@@ -290,10 +294,11 @@ func runNode(encoded string) error {
 
 type chainNode struct {
 	nodeSpec
-	rpc     *rpchttp.HTTP
-	stopApp func()
-	process *os.Process
-	exited  chan struct{}
+	appOptions []string
+	rpc        *rpchttp.HTTP
+	stopApp    func()
+	process    *os.Process
+	exited     chan struct{}
 }
 
 // newChain writes the files for n nodes, each with its own app. The first ones
@@ -343,7 +348,7 @@ func (c *chainNode) appDir() string { return filepath.Join(c.Dir, "app") }
 // start runs the app and the node, and waits until the node answers.
 func (c *chainNode) start(t *testing.T) {
 	t.Helper()
-	c.stopApp = startApp(t, c.App, c.appDir())
+	c.stopApp = startApp(t, c.App, c.appDir(), c.appOptions...)
 	spec, err := json.Marshal(c.nodeSpec)
 	require.NoError(t, err)
 	logFile, err := os.OpenFile(filepath.Join(c.Dir, "node.log"),
@@ -478,6 +483,60 @@ func TestConsensusNode(t *testing.T) {
 		n.requireValue(t, "key199", "value199")
 		n.waitFor(t, stopped+20)
 	}
+}
+
+// TestKilledApp kills an app that syncs its blocks in the background, over and
+// over, at random moments. It may then have lost its last block, which the node
+// must run again. In the end an empty app runs every block, and the node
+// compares its hashes with those that the killed app gave.
+func TestKilledApp(t *testing.T) {
+	const kills = 40
+	t.Logf("%d kills from seed %d", kills, *seed)
+	random := rand.New(rand.NewPCG(*seed, 1))
+	n := newChain(t, 1, 1, time.Second, 0)[0]
+	n.appOptions = []string{"background-sync"}
+	n.start(t)
+	n.waitFor(t, 1)
+	for i := 0; i < kills; i++ {
+		for j := 0; j < 5; j++ {
+			n.send(t, fmt.Sprintf("key%d=%s", random.IntN(500), strings.Repeat("v", 1+random.IntN(5000))))
+		}
+		n.waitFor(t, n.height(t)+1+random.Int64N(3))
+		time.Sleep(time.Duration(random.IntN(200)) * time.Millisecond)
+		n.loseApp(t)
+		n.start(t)
+	}
+	n.send(t, "last=value")
+	n.waitFor(t, n.height(t)+3)
+	n.requireValue(t, "last", "value")
+	n.loseApp(t)
+	n.forgetState(t)
+	n.start(t)
+	n.requireValue(t, "last", "value")
+	n.waitFor(t, n.height(t)+3)
+
+	text, err := os.ReadFile(filepath.Join(n.Dir, "node.log"))
+	require.NoError(t, err)
+	restarts := regexp.MustCompile(`ABCI Replay Blocks .*appHeight=(\d+) storeHeight=(\d+) stateHeight=(\d+)`).
+		FindAllStringSubmatch(string(text), -1)
+	require.Len(t, restarts, kills+2)
+	found := map[string]int{}
+	behindState := 0
+	for _, restart := range restarts[1 : kills+1] {
+		var heights [3]int64
+		for i := range heights {
+			heights[i], err = strconv.ParseInt(restart[i+1], 10, 64)
+			require.NoError(t, err)
+		}
+		app, blocks, state := heights[0], heights[1], heights[2]
+		require.GreaterOrEqual(t, app, state-1, "the app lost more than one block")
+		found[fmt.Sprintf("blocks H%+d, app H%+d", blocks-state, app-state)]++
+		if app < state {
+			behindState++
+		}
+	}
+	t.Logf("found after a kill, with the state after block H: %v", found)
+	require.Positive(t, behindState, "no kill lost a block")
 }
 
 // TestFourValidators gives each validator its own app, replaces one app with an

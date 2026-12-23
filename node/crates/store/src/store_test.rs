@@ -175,108 +175,191 @@ fn power_loss_at_any_operation_keeps_a_whole_height() {
     );
 }
 
-thread_local! {
-    /// Makes `commit` on this thread return before anything is synced.
-    pub static UNSYNCED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Makes every earlier unsynced commit durable, with an empty commit.
-fn sync(store: &FlatStore) -> Result<()> {
-    let mut txn = store.db.begin_write().map_err(db_err)?;
-    txn.set_two_phase_commit(true);
-    txn.commit().map_err(db_err)
-}
-
-/// Each block commits unsynced, prunes, and is synced by an empty commit after
-/// it. Power is cut at every disk operation in turn. The store must open whole
-/// at the last block or the one before, and running the lost blocks again must
-/// give the same hashes.
-#[test]
-fn an_unsynced_commit_is_kept_or_lost_whole() {
-    const FIRST: u64 = 4;
-    const LAST: u64 = 7;
-    UNSYNCED.set(true);
-    let mut kept = 0;
-    let mut lost = 0;
-    for seed in 0..6 {
-        let rng = &mut Rng(5000 + seed);
-        let base = Disk::default();
-        let mut model = Model::new();
-        let mut batches = BTreeMap::new();
-        let store = open_disk(&base);
-        for height in 1..=LAST {
-            let batch = random_batch(rng);
-            model.insert(height, next_state(&model, &batch));
-            if height < FIRST {
-                store.commit(height, batch).unwrap();
-                sync(&store).unwrap();
-            } else {
-                batches.insert(height, batch);
-            }
+/// A store with three synced blocks, and random blocks to follow them.
+fn blocks_to_lose(
+    rng: &mut Rng,
+    last: u64,
+) -> (Disk, Model, BTreeMap<u64, Batch>) {
+    let disk = Disk::default();
+    let mut model = Model::new();
+    let mut batches = BTreeMap::new();
+    let store = open_disk(&disk);
+    for height in 1..=last {
+        let batch = random_batch(rng);
+        model.insert(height, next_state(&model, &batch));
+        if height < 4 {
+            store.commit(height, batch).unwrap();
+        } else {
+            batches.insert(height, batch);
         }
-        drop(store);
+    }
+    drop(store);
+    (disk, model, batches)
+}
 
+/// The store must hold its height whole, with some history pruned, and running
+/// the lost blocks again must give the same hashes.
+fn assert_recovers(
+    disk: &Disk,
+    model: &Model,
+    batches: &BTreeMap<u64, Batch>,
+    rng: &mut Rng,
+) -> u64 {
+    let store = open_disk(disk);
+    let height = store.height();
+    let mut expected = model.clone();
+    expected.split_off(&(height + 1));
+    let oldest = store.oldest().unwrap();
+    assert!(oldest <= height, "pruned to {oldest} at height {height}");
+    assert_matches(&store, &expected.split_off(&oldest), rng);
+    for (height, batch) in batches.range(height + 1..) {
+        let hash = store.commit(*height, batch.clone()).unwrap();
+        assert_eq!(hash, hash_of(&model[height]));
+    }
+    store.verify().unwrap();
+    height
+}
+
+/// Cuts power at every disk operation in turn, so also at every sync, while
+/// blocks commit with a sync behind each.
+#[test]
+fn power_loss_with_background_sync_loses_one_block_at_most() {
+    let (mut kept, mut lost) = (0, 0);
+    for seed in 0..4 {
+        let rng = &mut Rng(5000 + seed);
+        let (base, model, batches) = blocks_to_lose(rng, 7);
         for cut in 0.. {
             // Everything on `base` is synced, so this is a plain copy.
             let disk = base.after_power_loss(rng);
-            let store = open_disk(&disk);
+            let store = open_disk(&disk).with_background_sync();
             disk.fail_after(cut);
-            let (mut applied, mut durable) = (FIRST - 1, FIRST - 1);
             let result = (|| {
                 for (height, batch) in &batches {
                     store.commit(*height, batch.clone())?;
-                    applied = *height;
-                    // Only as far as what is on disk.
-                    store.prune(durable - 1, usize::MAX)?;
-                    sync(&store)?;
-                    durable = applied;
+                    store.prune(store.synced_height() - 1, usize::MAX)?;
                 }
-                Ok::<_, Error>(())
+                store.sync()
             })();
-            assert_eq!(store.height(), applied);
-            assert!(applied - durable <= 1);
-
             for _ in 0..3 {
+                // The sync may still run, so read its height before the disk
+                // and the applied one after.
+                let synced = store.synced_height();
                 let after = disk.after_power_loss(rng);
-                let reopened = open_disk(&after);
-                let height = reopened.height();
+                let applied = store.height();
+                let height = assert_recovers(&after, &model, &batches, rng);
                 assert!(
-                    height == applied || height == durable,
-                    "seed {seed}, cut {cut}: opened at {height}, applied {applied}, \
-                     durable {durable}"
+                    synced <= height
+                        && height <= applied
+                        && applied <= synced + 1,
+                    "seed {seed}, cut {cut}: opened at {height}, applied \
+                     {applied}, synced {synced}"
                 );
-                if applied > durable {
+                if synced < applied {
                     *(if height == applied {
                         &mut kept
                     } else {
                         &mut lost
                     }) += 1;
                 }
-                // Pruning belongs to the block it followed: both or neither.
-                let mut expected = model.clone();
-                expected.split_off(&(height + 1));
-                if height >= FIRST {
-                    expected = expected.split_off(&(height - 2));
-                }
-                assert_matches(&reopened, &expected, rng);
-
-                for (height, batch) in batches.range(height + 1..) {
-                    let hash = reopened.commit(*height, batch.clone()).unwrap();
-                    assert_eq!(hash, hash_of(&model[height]));
-                }
-                reopened.verify().unwrap();
             }
             if result.is_ok() {
+                assert_eq!(store.synced_height(), 7);
                 assert!(cut > 20, "only {cut} disk operations");
                 break;
             }
         }
     }
-    UNSYNCED.set(false);
     assert!(
-        kept > 5 && lost > 100,
+        kept > 3 && lost > 50,
         "one-sided test: kept {kept}, lost {lost}"
     );
+}
+
+#[test]
+fn power_loss_at_any_moment_of_a_run_opens_at_a_whole_block() {
+    let rng = &mut Rng(6000);
+    let (disk, model, batches) = blocks_to_lose(rng, 60);
+    let store = open_disk(&disk).with_background_sync();
+    let mut images = Vec::new();
+    std::thread::scope(|scope| {
+        let run = scope.spawn(|| {
+            for (height, batch) in &batches {
+                store.commit(*height, batch.clone()).unwrap();
+            }
+        });
+        while !run.is_finished() {
+            let synced = store.synced_height();
+            let image = disk.after_power_loss(rng);
+            images.push((synced, image, store.height()));
+        }
+    });
+    assert!(images.len() > 20, "only {} images", images.len());
+    for (synced, image, applied) in images.iter().step_by(images.len() / 20) {
+        let height = open_disk(image).height();
+        assert!(*synced <= height && height <= *applied);
+        assert_recovers(image, &model, &batches, rng);
+    }
+}
+
+#[test]
+fn blocks_can_be_read_while_they_sync_and_the_next_one_waits() {
+    let rng = &mut Rng(6100);
+    let (disk, model, batches) = blocks_to_lose(rng, 5);
+    let store = open_disk(&disk).with_background_sync();
+    disk.hold_syncs(true);
+    store.commit(4, batches[&4].clone()).unwrap();
+    assert_eq!(store.head(), (4, hash_of(&model[&4])));
+    assert_eq!(store.synced_height(), 3);
+    for height in [3, 4] {
+        let view = store.at(height).unwrap();
+        assert_same(&view, &model[&height], rng, MAX_KEY);
+    }
+    let lost = disk.after_power_loss(rng);
+    assert_eq!(assert_recovers(&lost, &model, &batches, rng), 3);
+
+    std::thread::scope(|scope| {
+        let next = scope.spawn(|| store.commit(5, batches[&5].clone()));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!next.is_finished());
+        assert_eq!((store.height(), store.synced_height()), (4, 3));
+        disk.hold_syncs(false);
+        assert_eq!(next.join().unwrap().unwrap(), hash_of(&model[&5]));
+    });
+    assert!(store.synced_height() >= 4);
+    store.sync().unwrap();
+    assert_eq!(store.synced_height(), 5);
+}
+
+#[test]
+fn a_failed_sync_stops_every_later_commit() {
+    let rng = &mut Rng(6200);
+    let (disk, model, batches) = blocks_to_lose(rng, 5);
+    let store = open_disk(&disk).with_background_sync();
+    disk.hold_syncs(true);
+    store.commit(4, batches[&4].clone()).unwrap();
+    disk.fail_after(0);
+    disk.hold_syncs(false);
+    for _ in 0..2 {
+        assert!(matches!(store.sync(), Err(Error::Store(_))));
+        let next = store.commit(5, batches[&5].clone());
+        assert!(matches!(next, Err(Error::Store(_))));
+    }
+    assert_eq!((store.height(), store.synced_height()), (4, 3));
+    let after = disk.after_power_loss(rng);
+    assert_eq!(assert_recovers(&after, &model, &batches, rng), 3);
+}
+
+#[test]
+fn without_background_sync_every_commit_is_on_disk() {
+    let rng = &mut Rng(6300);
+    let (disk, model, batches) = blocks_to_lose(rng, 8);
+    let store = open_disk(&disk);
+    for (height, batch) in &batches {
+        store.commit(*height, batch.clone()).unwrap();
+        assert_eq!(store.synced_height(), *height);
+        let after = disk.after_power_loss(rng);
+        assert_eq!(assert_recovers(&after, &model, &batches, rng), *height);
+    }
 }
 
 /// The batch that both the killed process and its parent derive from a height.
@@ -291,6 +374,7 @@ fn numbered_batch(height: u64) -> Batch {
 }
 
 const CRASH_PATH: &str = "NIBIRU_STORE_CRASH_TEST_PATH";
+const CRASH_BACKGROUND: &str = "NIBIRU_STORE_CRASH_TEST_BACKGROUND";
 
 #[test]
 #[ignore = "started and killed by a_killed_process_keeps_every_acknowledged_height"]
@@ -298,7 +382,10 @@ fn crash_child() {
     let Some(path) = std::env::var_os(CRASH_PATH) else {
         return;
     };
-    let store = FlatStore::open(path, &STORES).unwrap();
+    let mut store = FlatStore::open(path, &STORES).unwrap();
+    if std::env::var_os(CRASH_BACKGROUND).is_some() {
+        store = store.with_background_sync();
+    }
     for height in store.height() + 1.. {
         store.commit(height, numbered_batch(height)).unwrap();
         println!("\ncommitted {height}");
@@ -312,8 +399,13 @@ fn a_killed_process_keeps_every_acknowledged_height() {
     let rng = &mut Rng(7);
     let mut model = MemStore::default();
     let mut height = 0;
-    for _ in 0..5 {
-        let mut child = Command::new(std::env::current_exe().unwrap())
+    for round in 0..6 {
+        let background = round % 2 == 1;
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        if background {
+            command.env(CRASH_BACKGROUND, "1");
+        }
+        let mut child = command
             .args([
                 "store::tests::crash_child",
                 "--exact",
@@ -339,7 +431,7 @@ fn a_killed_process_keeps_every_acknowledged_height() {
         child.wait().unwrap();
 
         let store = FlatStore::open(&path, &STORES).unwrap();
-        assert!(store.height() >= acked);
+        assert!(store.height() + u64::from(background) >= acked);
         for h in height + 1..=store.height() {
             crate::apply(numbered_batch(h), &mut model).unwrap();
         }

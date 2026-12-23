@@ -1,18 +1,23 @@
 //! Replays the random blocks of `testdata/blocks.go` and compares with the Go
-//! flat store: every app hash, reads at old heights before and after pruning,
-//! and at the end every record.
+//! flat store: every app hash, reads and snapshots of old heights before and
+//! after pruning, and at the end every record.
 
 use std::collections::BTreeSet;
+use std::io::{Read, Write};
+use std::path::Path;
 
-use nibiru_node_types::{Batch, Error, KvRead, StateStore};
+use flate2::read::ZlibDecoder;
+use nibiru_node_types::{Batch, Error, KvRead, Result, StateStore};
+use nibiru_std::proto::cosmos::base::snapshots::v1beta1 as pb;
 use redb::{Database, ReadableTable};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::key::{encode_prior, summary_key, LIVE};
+use crate::snapshot::{export, Item, ItemReader, ItemWriter};
 use crate::testdisk::Disk;
 use crate::testutil::Rng;
-use crate::{store_key, FlatStore, Scoped};
+use crate::{store_key, FlatStore, Scoped, View};
 
 const POOL: [&str; 7] = ["\u{1}", "a", "a\0", "acc", "bank", "bank2", "evm"];
 
@@ -22,6 +27,7 @@ struct Case {
     first: u64,
     hashes: Vec<String>,
     reads: Vec<String>,
+    streams: Vec<String>,
     records: String,
 }
 
@@ -82,6 +88,7 @@ fn replay(case: &Case) {
 
     let mut oldest = first;
     let mut reads = case.reads.iter();
+    let mut streams = case.streams.iter();
     for (i, want) in case.hashes.iter().enumerate() {
         if i > 0 {
             match rng.below(12) {
@@ -130,19 +137,27 @@ fn replay(case: &Case) {
         if rng.below(6) == 0 || i + 1 == case.hashes.len() {
             assert!(matches!(store.at(oldest - 1), Err(Error::Pruned(_))));
             assert!(matches!(store.at(tip + 1), Err(Error::Invalid(_))));
-            for _ in 0..3 {
+            for k in 0..3 {
                 let height =
                     oldest + rng.below((tip - oldest + 1) as usize) as u64;
                 let got = read_at(&store, height, rng);
                 let want = reads.next().expect("Go read as many heights");
-                assert_eq!(
-                    got, *want,
-                    "seed {seed}, tip {tip}, height {height}"
-                );
+                let at = format!("seed {seed}, tip {tip}, height {height}");
+                assert_eq!(got, *want, "{at}");
+                if k == 0 {
+                    let view = store.at(height).unwrap();
+                    let stream = unzip(&snapshot(&view, &[])).unwrap();
+                    let want = streams.next().expect("as many snapshots");
+                    assert_eq!(
+                        hex::encode(Sha256::digest(stream)),
+                        *want,
+                        "snapshot, {at}"
+                    );
+                }
             }
         }
     }
-    assert!(reads.next().is_none());
+    assert!(reads.next().is_none() && streams.next().is_none());
     store.verify().unwrap();
     assert_eq!(
         records(&store, &names),
@@ -227,4 +242,130 @@ fn many_random_blocks_match_the_go_store() {
     };
     let blocks = replay_all(&std::fs::read_to_string(path).unwrap());
     println!("{blocks} blocks match the Go store");
+}
+
+fn unzip(bytes: &[u8]) -> std::io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    ZlibDecoder::new(bytes).read_to_end(&mut out)?;
+    Ok(out)
+}
+
+/// A whole snapshot, with `codes` as an extension after the records.
+fn snapshot(view: &View, codes: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = ItemWriter::new(Vec::new());
+    export(view, &mut out).unwrap();
+    if !codes.is_empty() {
+        let meta = pb::SnapshotExtensionMeta {
+            name: "wasm".into(),
+            format: 1,
+        };
+        out.write(Item::Extension(meta)).unwrap();
+    }
+    for code in codes {
+        let payload = code.clone().into();
+        let item = pb::SnapshotExtensionPayload { payload };
+        out.write(Item::ExtensionPayload(item)).unwrap();
+    }
+    out.finish().unwrap()
+}
+
+/// `codesAt` in `blocks.go`.
+fn codes_at(height: u64) -> Vec<Vec<u8>> {
+    (0..height % 4)
+        .map(|i| vec![i as u8; 7 * height as usize])
+        .collect()
+}
+
+fn read_codes<R: Read>(items: &mut ItemReader<R>) -> Result<Vec<Vec<u8>>> {
+    let mut codes = Vec::new();
+    if items.next_item()?.is_some() {
+        while let Some(code) = items.next_payload()? {
+            codes.push(code);
+        }
+    }
+    Ok(codes)
+}
+
+/// Restores each snapshot that `blocks.go` wrote to a folder, commits one more
+/// block, and writes a snapshot of the restored state for Go to restore.
+#[test]
+#[ignore = "needs a folder from testdata/blocks.go in NIBIRU_GO_SNAPSHOTS"]
+fn snapshots_from_the_go_store_restore() {
+    let Some(dir) = std::env::var_os("NIBIRU_GO_SNAPSHOTS") else {
+        return;
+    };
+    let (mut restored, mut refused) = (0, 0);
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|e| e == "go") {
+            refused += usize::from(restore_go(&path));
+            restored += 1;
+        }
+    }
+    println!(
+        "{restored} Go snapshots restored in Rust, {refused} damaged refused"
+    );
+    assert!(restored > 0);
+}
+
+/// Returns whether a copy with one changed bit was refused.
+fn restore_go(path: &Path) -> bool {
+    let name = path.file_stem().unwrap().to_str().unwrap();
+    let parts: Vec<&str> = name.split('-').collect();
+    let height: u64 = parts[1].parse().unwrap();
+    let hash: [u8; 32] = hex::decode(parts[2]).unwrap().try_into().unwrap();
+    let mut bytes = std::fs::read(path).unwrap();
+
+    let mut names = Vec::new();
+    let mut items = ItemReader::new(&bytes[..]);
+    while let Some(item) = items.next_item().unwrap() {
+        if let Item::Store(store) = item {
+            names.push(store.name);
+        }
+    }
+    let names: Vec<&str> = names.iter().map(|n| &n[..]).collect();
+    let restore = |bytes: &[u8]| -> Result<FlatStore> {
+        let store = FlatStore::from_db(db(&Disk::default()), &names)?;
+        let mut items = ItemReader::new(bytes);
+        store.restore(height, hash, &mut items, |items| {
+            if read_codes(items)? != codes_at(height) {
+                return Err(Error::Invalid("other codes".into()));
+            }
+            Ok(())
+        })?;
+        Ok(store)
+    };
+
+    let store = restore(&bytes).unwrap();
+    assert_eq!((store.height(), store.app_hash()), (height, hash), "{name}");
+    store.verify().unwrap();
+    let ours = snapshot(&store.latest().unwrap(), &codes_at(height));
+    assert!(
+        unzip(&ours).unwrap() == unzip(&bytes).unwrap(),
+        "{name}: stream"
+    );
+
+    let mut batch = Batch::new();
+    for (i, name) in names.iter().enumerate() {
+        let i = i as u8;
+        batch
+            .insert(store_key(name, &[0x10, i]), Some(name.as_bytes().to_vec()));
+        batch.insert(store_key(name, &[0x10, i + 1]), None);
+    }
+    let next = hex::encode(store.commit(height + 1, batch).unwrap());
+    let answer = path.with_file_name(format!("{name}-{next}.rust"));
+    std::fs::File::create(answer)
+        .unwrap()
+        .write_all(&ours)
+        .unwrap();
+
+    // Some bits of a zlib stream mean nothing, so a changed one may pass. The
+    // app hash was then checked all the same.
+    let rng = &mut Rng(height);
+    let at = rng.below(bytes.len());
+    bytes[at] ^= 1 << rng.below(8);
+    let intact = unzip(&bytes).ok() == unzip(&ours).ok();
+    let refused = restore(&bytes).is_err();
+    assert_eq!(refused, !intact, "{name}: bit in byte {at}");
+    refused
 }

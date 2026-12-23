@@ -4,16 +4,16 @@ use nibiru_node_types::{Batch, KvRead};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-fn open(dir: &Path) -> (FlatStore, Arc<SnapshotAdapter>) {
+fn open(dir: &Path) -> (Arc<FlatStore>, Arc<SnapshotAdapter>) {
     let store = FlatStore::open(dir.join("state"), &["bank", "empty"]).unwrap();
     (
-        store,
+        Arc::new(store),
         Arc::new(SnapshotAdapter::open(dir.join("snapshots")).unwrap()),
     )
 }
 
 /// A store at height 3 and a snapshot of it.
-fn source(dir: &Path) -> (FlatStore, Arc<SnapshotAdapter>, AbciSnapshot) {
+fn source(dir: &Path) -> (Arc<FlatStore>, Arc<SnapshotAdapter>, AbciSnapshot) {
     let (store, adapter) = open(dir);
     for height in 1..=3u8 {
         let batch: Batch = (0..50)
@@ -21,7 +21,7 @@ fn source(dir: &Path) -> (FlatStore, Arc<SnapshotAdapter>, AbciSnapshot) {
             .collect();
         store.commit(height.into(), batch).unwrap();
     }
-    adapter.create_in_background(store.latest().unwrap(), 2, |_| Ok(()));
+    adapter.create_in_background(&store, 2, |_| Ok(())).unwrap();
     let start = Instant::now();
     while adapter.list().snapshots.is_empty() {
         assert!(start.elapsed() < Duration::from_secs(20), "no snapshot");
@@ -110,6 +110,42 @@ fn a_snapshot_with_another_app_hash_is_rejected_and_the_next_one_works() {
             receiver.apply_chunk(chunk(&served, &snapshot), &target, |_| Ok(()));
         assert_eq!((answer.result(), target.height()), (want, height));
     }
+}
+
+#[test]
+fn a_snapshot_waits_until_its_block_is_on_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FlatStore::open(dir.path().join("state"), &["bank"]).unwrap();
+    let store = Arc::new(store.with_background_sync());
+    let adapter = SnapshotAdapter::open(dir.path().join("snapshots")).unwrap();
+    let adapter = Arc::new(adapter);
+    for height in 1..=20u64 {
+        // Enough data that the sync takes longer than starting a thread.
+        let batch: Batch = (0..200u32)
+            .map(|i| {
+                let key = store_key("bank", &i.to_be_bytes());
+                (key, Some(vec![height as u8; 2000]))
+            })
+            .collect();
+        store.commit(height, batch).unwrap();
+        let (send, synced) = std::sync::mpsc::channel();
+        let seen = store.clone();
+        adapter
+            .create_in_background(&store, 2, move |_| {
+                send.send(seen.synced_height()).unwrap();
+                Ok(())
+            })
+            .unwrap();
+        // The extensions are written before the snapshot is listed.
+        assert_eq!(synced.recv().unwrap(), height);
+        while adapter.list().snapshots.first().map(|s| s.height) != Some(height)
+        {
+            thread::sleep(Duration::from_millis(1));
+        }
+        // The thread still prunes, and a busy adapter skips a snapshot.
+        drop(adapter.creating.lock().unwrap());
+    }
+    assert_eq!(adapter.list().snapshots.len(), 2);
 }
 
 #[test]
