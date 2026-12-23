@@ -531,6 +531,32 @@ func TestCatchingUpKeepsResting(t *testing.T) {
 	require.Greater(t, shortest, 3*time.Second)
 }
 
+// TestRestEndsWhenBacklogGrows gives a batch that took an hour a rest of four,
+// then commits many blocks during it.
+func TestRestEndsWhenBacklogGrows(t *testing.T) {
+	c := newChain(openDB(t, vfs.NewMem()), 1)
+	defer c.db.Close()
+	for range 50 {
+		c.commit(t)
+	}
+	tip := c.tip()
+	p := newPruner(t, c.db, custom(10, 1_000_000), 0)
+	p.batchBytes = defaultBatchBytes // one batch
+	require.NoError(t, p.Committed(tip))
+	pace := &pacer{p: p, seen: tip}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	calls := 0
+	_, err := p.prune(ctx, tip, func(heights int64, _ time.Duration) time.Duration {
+		if calls++; calls == 2 {
+			require.NoError(t, p.Committed(tip+2*p.fullSpeedLag))
+		}
+		return pace.rest(heights, time.Hour)
+	})
+	require.NoError(t, err)
+	require.Equal(t, 2, calls)
+}
+
 // TestBacklogBoundInSimulatedTime deletes a height per millisecond of work while
 // blocks commit at half that rate, which is 2.5 times faster than a fully
 // resting pass can follow.

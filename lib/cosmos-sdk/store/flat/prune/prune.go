@@ -38,6 +38,9 @@ const restFactor = 4
 // limit.
 const defaultFullSpeedLag = 1_000
 
+// maxSleep is how long a rest goes on before its length is worked out again.
+const maxSleep = 50 * time.Millisecond
+
 var cutoffKey = flat.MetaKey("prune/cutoff")
 
 // Cutoff returns the persisted cutoff: the oldest height pruning has left
@@ -201,8 +204,8 @@ type pacer struct {
 }
 
 // rest returns how long to wait after a batch that deleted the given number of
-// heights and took worked. A pass that catches up keeps its full rests, however
-// long it takes.
+// heights and took worked (see restFunc). A pass that catches up keeps its full
+// rests, however long it takes.
 func (c *pacer) rest(heights int64, worked time.Duration) time.Duration {
 	c.p.mu.Lock()
 	tip := c.p.tip
@@ -214,7 +217,8 @@ func (c *pacer) rest(heights int64, worked time.Duration) time.Duration {
 }
 
 // restFunc is called after each batch with the number of heights it finished
-// and the time it took.
+// and the time it took, and again during the rest with no new heights. It
+// returns how long the whole rest should be.
 type restFunc func(heights int64, worked time.Duration) time.Duration
 
 func noRest(int64, time.Duration) time.Duration { return 0 }
@@ -320,11 +324,20 @@ func (p *Pruner) deleteThrough(
 		heights := heightOf(next) - reached
 		reached += heights
 		start = next
-		if wait := rest(heights, time.Since(began)); wait > 0 {
+		worked := time.Since(began)
+		// Ask again while resting: after a batch that stalled, a whole rest can
+		// last long enough for hundreds of blocks to commit.
+		for waited := time.Duration(0); ; heights = 0 {
+			wait := min(rest(heights, worked)-waited, maxSleep)
+			if wait <= 0 {
+				break
+			}
 			select {
 			case <-ctx.Done():
+				return total, ctx.Err()
 			case <-time.After(wait):
 			}
+			waited += wait
 		}
 	}
 }
