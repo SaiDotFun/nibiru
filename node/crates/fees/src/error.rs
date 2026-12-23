@@ -5,7 +5,11 @@ use nibiru_node_types as types;
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("{log}")]
-    Abci { codespace: &'static str, code: u32, log: String },
+    Abci {
+        codespace: &'static str,
+        code: u32,
+        log: String,
+    },
     #[error(transparent)]
     Node(#[from] types::Error),
 }
@@ -15,15 +19,31 @@ impl Error {
     /// Wraps the message the way `errors.Wrap` does and keeps the code.
     pub fn context(self, message: impl std::fmt::Display) -> Self {
         match self {
-            Error::Abci { codespace, code, log } => {
-                Error::Abci { codespace, code, log: format!("{message}: {log}") }
-            }
+            Error::Abci {
+                codespace,
+                code,
+                log,
+            } => Error::Abci {
+                codespace,
+                code,
+                log: format!("{message}: {log}"),
+            },
             node => node,
         }
     }
 
     pub(crate) fn corrupt(what: impl std::fmt::Display) -> Self {
         Error::Node(types::Error::Store(format!("corrupt record: {what}")))
+    }
+}
+
+impl From<nibiru_node_tx::TxError> for Error {
+    fn from(e: nibiru_node_tx::TxError) -> Self {
+        Error::Abci {
+            codespace: e.codespace,
+            code: e.code,
+            log: e.msg,
+        }
     }
 }
 
@@ -68,6 +88,7 @@ pub mod sdk {
         too_many_signatures = 14, "maximum number of signatures exceeded";
         no_signatures = 15, "no signatures supplied";
         invalid_request = 18, "invalid request";
+        key_not_found = 22, "key not found";
         invalid_signer = 24, "tx intended signer does not match the given signer";
         invalid_type = 29, "invalid type";
         tx_timeout_height = 30, "tx timeout height";
@@ -77,8 +98,21 @@ pub mod sdk {
         invalid_gas_limit = 41, "invalid gas limit";
     }
 
+    /// A Go panic, which `runTx` turns into this code.
+    pub fn panicked(message: impl std::fmt::Display) -> Error {
+        Error::Abci {
+            codespace: "undefined",
+            code: 111222,
+            log: format!("{message}: panic"),
+        }
+    }
+
     /// An error Go creates without registering a code.
     pub fn internal(message: impl std::fmt::Display) -> Error {
-        Error::Abci { codespace: "undefined", code: 1, log: message.to_string() }
+        Error::Abci {
+            codespace: "undefined",
+            code: 1,
+            log: message.to_string(),
+        }
     }
 }
