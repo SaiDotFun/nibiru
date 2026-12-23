@@ -3,8 +3,10 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use nibiru_bft::TxPool;
+use nibiru_bft_mempool::{Config as PoolConfig, Pool, Rejected};
 use nibiru_bft_state::{CommittedBlock, Executor, Store};
-use nibiru_bft_types::proto::abci;
+use nibiru_bft_types::proto::{abci, p2p};
 use nibiru_bft_types::*;
 use nibiru_node_abci::Application;
 use serde::{Deserialize, Serialize};
@@ -25,25 +27,76 @@ pub struct Parts {
     pub store: Arc<Store>,
     pub executor: Arc<Executor>,
     pub app: Arc<dyn Application>,
+    /// The pool that the executor updates.
+    pub pool: Arc<Pool>,
+    pub pool_config: PoolConfig,
+    /// Called when the application fails on a transaction for the pool. The
+    /// node must stop then, and nothing else may notice.
+    pub app_failed: Box<dyn Fn(&nibiru_node_types::Error) + Send + Sync>,
     /// Whether the node is in block sync or state sync. The node sets it.
     pub catching_up: Arc<AtomicBool>,
 }
 
 /// This node, as the RPC servers see it.
 ///
-/// It has blocks, consensus state and the application so far. The methods that
-/// need peers, the consensus state machine, the mempool or an index fail.
+/// It has blocks, consensus state, the application and the pool so far, and only
+/// a part of its status. The methods that need peers, the consensus state machine
+/// or an index fail.
 pub struct NativeNode {
     parts: Parts,
     genesis: Arc<RawValue>,
+    chain_id: String,
 }
 
 impl NativeNode {
     /// `genesis` is the genesis file, which the node has checked already with
     /// `nibiru_bft_state::Genesis`.
     pub fn new(parts: Parts, genesis: &[u8]) -> Result<Self> {
-        let genesis = genesis_document(genesis)?;
-        Ok(Self { parts, genesis })
+        let (chain_id, genesis) = genesis_document(genesis)?;
+        Ok(Self {
+            parts,
+            genesis,
+            chain_id,
+        })
+    }
+
+    fn add(
+        &self,
+        tx: Bytes,
+    ) -> std::result::Result<abci::ResponseCheckTx, Rejected> {
+        self.parts.pool.check_tx(tx, None).inspect_err(|e| {
+            if let Rejected::App(e) = e {
+                (self.parts.app_failed)(e);
+            }
+        })
+    }
+
+    /// Go's text, which wallets and the gRPC server look for.
+    fn refusal(&self, e: Rejected, tx_bytes: usize) -> Error {
+        let config = &self.parts.pool_config;
+        Error(match e {
+            Rejected::Full { txs, bytes } => format!(
+                "mempool is full: number of txs {txs} (max: {}), total txs \
+                 bytes {bytes} (max: {})",
+                config.size, config.max_txs_bytes
+            ),
+            // The limit of the pool is on the bare transaction, the one of the
+            // chain on its size in a block, which is larger.
+            Rejected::TooLarge { size, max } if size == tx_bytes as i64 => {
+                format!("Tx too large. Max size is {max}, but got {size}")
+            }
+            Rejected::TooLarge { size, max } => format!(
+                "tx pre check: tx size is too big: {size}, max: {max}"
+            ),
+            Rejected::Seen => "tx already exists in cache".into(),
+            Rejected::Gas { wanted, .. } if wanted < 0 => {
+                format!("gas wanted {wanted} is negative")
+            }
+            Rejected::Gas { wanted, max } => {
+                format!("gas wanted {wanted} is greater than max gas {max}")
+            }
+            Rejected::App(e) => format!("appConn mempool: {e}"),
+        })
     }
 }
 
@@ -120,8 +173,33 @@ impl ChainBackend for NativeNode {
         self.parts.store.consensus_params(height).map_err(failed)
     }
 
+    /// The chain, the versions and whether the node is behind.
+    // shortcut: the node's ID, addresses, channels and moniker are empty and its
+    // key is all zeros, until b15's node passes its identity here.
     fn status(&self) -> Result<NodeStatus> {
-        missing("its status")
+        let state = self.parts.store.state().map_err(failed)?;
+        let version = state.map(|s| s.version).unwrap_or(Version {
+            block: BLOCK_PROTOCOL,
+            app: 0,
+        });
+        Ok(NodeStatus {
+            node_info: p2p::DefaultNodeInfo {
+                protocol_version: Some(p2p::ProtocolVersion {
+                    p2p: P2P_PROTOCOL,
+                    block: version.block,
+                    app: version.app,
+                }),
+                network: self.chain_id.clone(),
+                version: env!("CARGO_PKG_VERSION").into(),
+                other: Some(p2p::DefaultNodeInfoOther {
+                    tx_index: "off".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            public_key: PublicKey([0; 32]),
+            catching_up: self.catching_up()?,
+        })
     }
 
     fn catching_up(&self) -> Result<bool> {
@@ -179,16 +257,33 @@ impl ChainBackend for NativeNode {
         self.parts.app.check_tx(request).map_err(failed)
     }
 
-    fn broadcast_tx(&self, _: Bytes) -> Result<abci::ResponseCheckTx> {
-        missing("transactions")
+    /// Go only logs that a transaction wants more gas than a block has, or that
+    /// the pool filled up during the check, and answers as if it had taken it.
+    /// This returns an error.
+    fn broadcast_tx(&self, tx: Bytes) -> Result<abci::ResponseCheckTx> {
+        let size = tx.len();
+        self.add(tx).map_err(|e| self.refusal(e, size))
     }
 
-    fn broadcast_tx_async(&self, _: Bytes) -> Result<()> {
-        missing("transactions")
+    /// Waits for the application, like Go with an application in its process.
+    fn broadcast_tx_async(&self, tx: Bytes) -> Result<()> {
+        let size = tx.len();
+        match self.add(tx) {
+            Ok(_) | Err(Rejected::Gas { .. }) => Ok(()),
+            Err(e) => Err(self.refusal(e, size)),
+        }
     }
 
-    fn mempool(&self, _: usize) -> Result<Mempool> {
-        missing("its mempool")
+    fn mempool(&self, limit: usize) -> Result<Mempool> {
+        let pool = &self.parts.pool;
+        let mut txs = Vec::new();
+        if limit > 0 {
+            txs = pool.reap(-1, -1);
+            // One more than asked for, as in Go's `ReapMaxTxs`.
+            txs.truncate(limit.saturating_add(1));
+        }
+        let (count, bytes) = pool.size();
+        Ok(Mempool { count, bytes, txs })
     }
 
     fn tx(&self, _: &[u8]) -> Result<Option<abci::TxResult>> {
@@ -245,8 +340,9 @@ fn list<'de, D: serde::Deserializer<'de>>(
 }
 
 /// The genesis file as Go writes it after reading it: with its defaults, in its
-/// field order and without spaces. `genesis_chunked` sends these bytes.
-fn genesis_document(file: &[u8]) -> Result<Arc<RawValue>> {
+/// field order and without spaces. `genesis_chunked` sends these bytes. Also
+/// returns the chain ID.
+fn genesis_document(file: &[u8]) -> Result<(String, Arc<RawValue>)> {
     let bad = |e: serde_json::Error| Error(format!("genesis file: {e}"));
     let mut doc: GenesisDoc = serde_json::from_slice(file).map_err(bad)?;
     doc.initial_height = doc.initial_height.max(1);
@@ -256,8 +352,8 @@ fn genesis_document(file: &[u8]) -> Result<Arc<RawValue>> {
     }
     let compact = doc.app_state.map(|state| without_spaces(state.get()));
     doc.app_state = compact.map(RawValue::from_string).transpose().map_err(bad)?;
-    let doc = RawValue::from_string(encode(&doc)).map_err(bad)?;
-    Ok(doc.into())
+    let text = RawValue::from_string(encode(&doc)).map_err(bad)?;
+    Ok((doc.chain_id, text.into()))
 }
 
 /// Drops the white space between the tokens of valid JSON.
