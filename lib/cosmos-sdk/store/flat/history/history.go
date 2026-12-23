@@ -20,11 +20,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
 )
 
-const (
-	metaOldest = "history/oldest"
-	metaTip    = "history/tip"
-)
-
 // Coverage is the inclusive range of end-of-block heights that can be read.
 // Every change at heights in (Oldest, Tip] has a reverse record.
 type Coverage struct {
@@ -32,37 +27,26 @@ type Coverage struct {
 	Tip    int64
 }
 
-// SetTip records the last committed height. Write it in the batch that holds
-// the block's live records and reverse delta, including for empty blocks.
-func SetTip(batch *pebble.Batch, height int64) error {
-	return setHeight(batch, metaTip, height)
-}
-
-// SetOldest records the oldest readable height. Raise it durably before
-// deleting history. Lower it only with or after the records it promises.
-func SetOldest(batch *pebble.Batch, height int64) error {
-	return setHeight(batch, metaOldest, height)
-}
-
-func setHeight(batch *pebble.Batch, name string, height int64) error {
-	if height < 0 {
-		return fmt.Errorf("flat: negative height %d for %s", height, name)
-	}
-	value := binary.BigEndian.AppendUint64(nil, uint64(height))
-	return batch.Set(flat.MetaKey(name), value, nil)
-}
-
-// ReadCoverage returns the persisted coverage, or ErrPruned when none has been
-// published.
+// ReadCoverage combines the heights published by the commit, prune and
+// backfill packages. Pass a snapshot to read them consistently. An absent
+// cutoff or oldest height counts as 0; an absent tip is an error.
 func ReadCoverage(r pebble.Reader) (Coverage, error) {
-	oldest, err := readHeight(r, metaOldest)
+	tip, found, err := readHeight(r, "commit/latest")
 	if err != nil {
 		return Coverage{}, err
 	}
-	tip, err := readHeight(r, metaTip)
+	if !found {
+		return Coverage{}, errors.New("flat: no committed height")
+	}
+	cutoff, _, err := readHeight(r, "prune/cutoff")
 	if err != nil {
 		return Coverage{}, err
 	}
+	oldest, _, err := readHeight(r, "backfill/oldest")
+	if err != nil {
+		return Coverage{}, err
+	}
+	oldest = max(oldest, cutoff)
 	if oldest > tip {
 		return Coverage{}, fmt.Errorf(
 			"%w: oldest height %d is above tip %d", flat.ErrCorrupt, oldest, tip)
@@ -70,19 +54,19 @@ func ReadCoverage(r pebble.Reader) (Coverage, error) {
 	return Coverage{Oldest: oldest, Tip: tip}, nil
 }
 
-func readHeight(r pebble.Reader, name string) (int64, error) {
+func readHeight(r pebble.Reader, name string) (height int64, found bool, err error) {
 	value, closer, err := r.Get(flat.MetaKey(name))
 	if errors.Is(err, pebble.ErrNotFound) {
-		return 0, fmt.Errorf("%w: %s is not recorded", flat.ErrPruned, name)
+		return 0, false, nil
 	}
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	defer closer.Close()
 	if len(value) != 8 || binary.BigEndian.Uint64(value) > math.MaxInt64 {
-		return 0, fmt.Errorf("%w: %s", flat.ErrCorrupt, name)
+		return 0, false, fmt.Errorf("%w: %s", flat.ErrCorrupt, name)
 	}
-	return int64(binary.BigEndian.Uint64(value)), nil
+	return int64(binary.BigEndian.Uint64(value)), true, nil
 }
 
 // Append adds a block's reverse records and changed-key list to batch. It does
