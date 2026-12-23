@@ -218,7 +218,7 @@ func TestSearchFallsBackToNode(t *testing.T) {
 		cause   string
 	}{
 		{"behind", behind, "the search service has not indexed all heights from 1 to 5"},
-		{"down", down, "connection refused"},
+		{"down", down, "post failed"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			service := test.service
@@ -474,7 +474,7 @@ func TestTxFromSearchService(t *testing.T) {
 	// The node's own index answers when it is on. With both off, it says so.
 	server.Close()
 	require.Equal(t, postSearch(t, plain, "tx", params(newest, true)), postSearch(t, withService(plain, service), "tx", params(newest, true)))
-	require.Contains(t, postSearch(t, withoutIndexes(plain, service), "tx", params(old, false)), "connection refused")
+	require.Contains(t, postSearch(t, withoutIndexes(plain, service), "tx", params(old, false)), "post failed")
 	require.Contains(t, postSearch(t, withoutIndexes(plain, nil), "tx", params(old, false)), "transaction indexing is disabled")
 }
 
