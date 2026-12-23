@@ -113,6 +113,27 @@ func TestWasm(t *testing.T) {
 		r.run(tx{name: "undone, then done: " + name, from: alice, to: &catcher, data: inputs[name], gas: plenty})
 		r.run(tx{name: "static: " + name, from: alice, to: &static, data: inputs[name], gas: plenty})
 	}
+	// Refused texts and addresses. The caller gets the reason, byte for byte.
+	unknown := sdk.AccAddress(addr(0xabcd).Bytes()).String()
+	texts := []string{`{}`, `[]`, `null`, `5`, `"increment"`, `{"decrement": {}}`, `{"increment": 5}`,
+		`{"increment": {}, "reset": {}}`, `{"reset": {"count": "x"}}`, `{"reset": {}}`, `{"reset": {"count": 99999999999}}`}
+	for _, s := range texts {
+		r.run(tx{name: "execute text " + s, from: alice, to: &self, data: pack("execute", counter.String(), msg(s), none), gas: plenty})
+		r.run(tx{name: "query text " + s, from: alice, to: &self, data: pack("query", counter.String(), msg(s)), gas: plenty})
+		r.run(tx{name: "instantiate text " + s, from: alice, to: &self, data: pack("instantiate", "", codes[0], msg(s), "text", none), gas: plenty})
+		r.run(tx{name: "multi text " + s, from: alice, to: &self,
+			data: pack("executeMulti", []execute{{counter.String(), add, none}, {counter.String(), msg(s), none}}), gas: plenty})
+	}
+	for _, a := range append(malformedAddresses(r, alice), unknown) {
+		name := fmt.Sprintf("address %q", a)
+		r.run(tx{name: "execute " + name, from: alice, to: &self, data: pack("execute", a, add, none), gas: plenty})
+		r.run(tx{name: "query " + name, from: alice, to: &self, data: pack("query", a, msg(`{"count": {}}`)), gas: plenty})
+		r.run(tx{name: "query raw " + name, from: alice, to: &self, data: pack("queryRaw", a, msg("state")), gas: plenty})
+		r.run(tx{name: "admin " + name, from: alice, to: &self, data: pack("instantiate", a, codes[0], msg(`{"count": 1}`), "admin", none), gas: plenty})
+		r.run(tx{name: "multi " + name, from: alice, to: &self, data: pack("executeMulti", []execute{{a, add, none}}), gas: plenty})
+	}
+	r.run(tx{name: "unknown code", from: alice, to: &self, data: pack("instantiate", "", uint64(999), msg(`{"count": 1}`), "text", none), gas: plenty})
+	r.run(tx{name: "empty label", from: alice, to: &self, data: pack("instantiate", "", codes[0], msg(`{"count": 1}`), "", none), gas: plenty})
 	for gas := uint64(50_000); gas <= 300_000; gas += 25_000 {
 		r.run(tx{name: fmt.Sprintf("gas %d: execute", gas), from: alice, to: &self, data: inputs["execute with funds"], gas: gas})
 	}
