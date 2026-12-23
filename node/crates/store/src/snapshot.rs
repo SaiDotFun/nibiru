@@ -157,3 +157,7 @@ pub fn export<W: Write>(view: &View, out: &mut ItemWriter<W>) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "snapshot_test.rs"]
+mod tests;

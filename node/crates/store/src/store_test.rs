@@ -117,6 +117,8 @@ fn a_full_prune_leaves_only_live_records() {
     // A lower cutoff later does not reopen pruned heights.
     store.prune(5, 1).unwrap();
     assert_eq!(store.oldest().unwrap(), 29);
+    let infos = keys(&table, &commit_key(0), &commit_key(u64::MAX), usize::MAX);
+    assert_eq!(infos.unwrap(), [commit_key(29)]);
 }
 
 #[test]
@@ -322,4 +324,44 @@ fn commit_info_matches_the_go_encoding() {
         // Go also writes a timestamp, which comes last.
         assert!(bytes.len() > got.encoded_len());
     }
+}
+
+#[test]
+fn an_upgrade_adds_and_removes_stores_at_its_first_commit() {
+    let disk = Disk::default();
+    let db = || Database::builder().create_with_backend(disk.clone()).unwrap();
+    let set = |store: &str| (store_key(store, b"k"), Some(b"v".to_vec()));
+    let old = FlatStore::from_db(db(), &["bank", "ibc"]).unwrap();
+    old.commit(1, Batch::from([set("bank"), set("ibc")])).unwrap();
+    let hash = old.app_hash();
+    drop(old);
+
+    let new = ["bank", "sudo"];
+    assert!(FlatStore::from_db(db(), &new).is_err());
+    // A crash before the commit changes nothing, so it can be opened again.
+    for _ in 0..2 {
+        let store = FlatStore::upgrade_db(db(), &new).unwrap();
+        assert_eq!((store.height(), store.app_hash()), (1, hash));
+    }
+    let store = FlatStore::upgrade_db(db(), &new).unwrap();
+    assert!(store.commit(2, Batch::from([set("ibc")])).is_err());
+    let hash = store.commit(2, Batch::from([set("sudo")])).unwrap();
+
+    // The result is that of a store that never had the removed one.
+    let fresh = FlatStore::from_db(
+        Database::builder().create_with_backend(Disk::default()).unwrap(),
+        &new,
+    )
+    .unwrap();
+    assert_eq!(fresh.commit(2, Batch::from([set("bank"), set("sudo")])).unwrap(), hash);
+    store.verify().unwrap();
+    let ibc = store_key("ibc", b"k");
+    assert_eq!(store.latest().unwrap().get(&ibc).unwrap(), None);
+    assert_eq!(store.at(1).unwrap().get(&ibc).unwrap(), Some(b"v".to_vec()));
+    let table = store.latest().unwrap().table;
+    assert!(table.get(&summary_key("ibc")[..]).unwrap().is_none());
+
+    drop((table, store));
+    assert_eq!(FlatStore::from_db(db(), &new).unwrap().app_hash(), hash);
+    assert_eq!(FlatStore::upgrade_db(db(), &new).unwrap().app_hash(), hash);
 }

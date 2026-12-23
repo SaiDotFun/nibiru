@@ -5,10 +5,13 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+flate2 = "1"
 nibiru-node-types.workspace = true
 nibiru-node-commitment = { path = "../commitment" }
+nibiru-std.workspace = true
 prost.workspace = true
 redb = "5.0.1"
+sha2 = "0.10"
 
 [dev-dependencies]
 hex = "0.4"

@@ -1,16 +1,18 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
 use std::path::Path;
 use std::sync::{Mutex, RwLock};
 
-use nibiru_node_commitment::{app_hash, Change, Summary};
+use nibiru_node_commitment::{app_hash, Builder, Change, Summary};
 use nibiru_node_types::{Batch, Error, KvRead, Result, StateStore};
 use prost::Message;
 use redb::{Database, Durability, ReadableDatabase, ReadableTable, TableDefinition};
 
 use crate::key::{
     self, changed_key, commit_key, decode_height, encode_prior, history_prefix, live_key,
-    meta_key, split_store_key, summary_key,
+    meta_key, split_store_key, store_key, summary_key,
 };
+use crate::snapshot::{invalid, ItemReader};
 use crate::view::{db_err, Bytes, View};
 
 /// One table holds every record under the physical keys of the Go flat store.
@@ -36,6 +38,9 @@ pub struct FlatStore {
     head: RwLock<(u64, [u8; 32])>,
     /// Summaries at `head`. Held for the whole of a commit.
     summaries: Mutex<Summaries>,
+    /// The stores of the next commit. They differ from those in `summaries`
+    /// only between [`FlatStore::open_upgraded`] and that commit.
+    mounted: BTreeSet<String>,
 }
 
 impl FlatStore {
@@ -46,18 +51,31 @@ impl FlatStore {
         Self::from_db(Database::create(path).map_err(db_err)?, stores)
     }
 
+    /// Opens the store for a binary that adds or removes stores. The next
+    /// commit creates the added ones empty and deletes every record of the
+    /// removed ones, whose history stays readable. Until then a restart may
+    /// open it the same way, and after it either way.
+    pub fn open_upgraded(path: impl AsRef<Path>, stores: &[&str]) -> Result<Self> {
+        Self::upgrade_db(Database::create(path).map_err(db_err)?, stores)
+    }
+
+    pub(crate) fn upgrade_db(db: Database, stores: &[&str]) -> Result<Self> {
+        let txn = db.begin_read().map_err(db_err)?;
+        let table = txn.open_table(TABLE).map_err(db_err)?;
+        let height = read_height(&table, LATEST)?
+            .ok_or_else(|| Error::Invalid("an empty database has no stores to change".into()))?;
+        let committed = read_commit_info(&table, height)?.store_infos;
+        drop((table, txn));
+        let committed: Vec<&str> = committed.iter().map(|s| &s.name[..]).collect();
+        let mut store = Self::from_db(db, &committed)?;
+        store.mounted = store_names(stores)?;
+        Ok(store)
+    }
+
     pub(crate) fn from_db(db: Database, stores: &[&str]) -> Result<Self> {
-        if stores.is_empty() || stores.contains(&"") {
-            return Err(Error::Invalid("stores need non-empty names".into()));
-        }
-        if stores.iter().any(|s| s.starts_with(TRANSIENT)) {
-            return Err(Error::Invalid("transient stores are not mounted".into()));
-        }
+        let mounted = store_names(stores)?;
         let mut summaries: Summaries =
-            stores.iter().map(|s| (s.to_string(), Summary::default())).collect();
-        if summaries.len() != stores.len() {
-            return Err(Error::Invalid("a store is listed twice".into()));
-        }
+            mounted.iter().map(|s| (s.clone(), Summary::default())).collect();
 
         let txn = db.begin_write().map_err(db_err)?;
         let height = {
@@ -75,6 +93,7 @@ impl FlatStore {
             db,
             head: RwLock::new((height, hash)),
             summaries: Mutex::new(summaries),
+            mounted,
         })
     }
 
@@ -84,8 +103,9 @@ impl FlatStore {
     }
 
     /// Drops history that only heights below `cutoff` need, removing at most
-    /// `limit` changes so that it does not hold up a commit for long. Returns
-    /// whether it finished. Heights below `cutoff` are refused at once.
+    /// `limit` changes and as many commit infos, so that it does not hold up a
+    /// commit for long. Returns whether it finished. Heights below `cutoff` are
+    /// refused at once.
     ///
     /// It does not sync: the next commit makes it durable, and a crash before
     /// that only brings the history back.
@@ -99,26 +119,20 @@ impl FlatStore {
             let mut table = txn.open_table(TABLE).map_err(db_err)?;
             let cutoff = read_height(&table, CUTOFF)?.map_or(cutoff, |c| c.max(cutoff));
             put(&mut table, &meta_key(CUTOFF), &cutoff.to_be_bytes())?;
-            let (from, to) = (commit_key(0), commit_key(cutoff));
-            table
-                .retain_in(&from[..]..&to[..], |_, _| false)
-                .map_err(db_err)?;
-
+            let infos = keys(&table, &commit_key(0), &commit_key(cutoff), limit)?;
+            for info in &infos {
+                table.remove(&info[..]).map_err(db_err)?;
+            }
             // Changes at the cutoff itself serve only heights below it.
-            let (from, to) = ([key::CHANGED], changed_key(cutoff + 1, b""));
-            let expired = table
-                .range(&from[..]..&to[..])
-                .map_err(db_err)?
-                .take(limit)
-                .map(|r| Ok(r.map_err(db_err)?.0.value().to_vec()))
-                .collect::<Result<Vec<_>>>()?;
+            let end = changed_key(cutoff + 1, b"");
+            let expired = keys(&table, &[key::CHANGED], &end, limit)?;
             for changed in &expired {
                 let (height, state_key) = changed[1..].split_at(8);
                 let history = [&history_prefix(state_key)?[..], height].concat();
                 table.remove(&history[..]).map_err(db_err)?;
                 table.remove(&changed[..]).map_err(db_err)?;
             }
-            expired.len() < limit
+            expired.len() < limit && infos.len() < limit
         };
         txn.commit().map_err(db_err)?;
         Ok(done)
@@ -133,12 +147,23 @@ impl FlatStore {
             load_summaries(&view.table, view.height, &mut want)?;
         }
         let mut got = self.empty_summaries();
+        let mut current: Option<Builder> = None;
         for record in view.range(None, None, false)? {
             let (state_key, value) = record?;
             let (store, key) = split_store_key(&state_key)?;
-            got.get_mut(&store)
-                .ok_or_else(|| Error::Store(format!("record in unknown store {store:?}")))?
-                .add(&store, key, &value);
+            if !got.contains_key(&store) {
+                return Err(Error::Store(format!("record in unknown store {store:?}")));
+            }
+            if current.as_ref().is_none_or(|b| b.store() != store) {
+                if let Some(done) = current.replace(Builder::new(&store)) {
+                    got.insert(done.store().into(), done.finish());
+                }
+            }
+            let sum = current.as_mut().expect("set above");
+            sum.add(key.to_vec(), value).map_err(db_err)?;
+        }
+        if let Some(done) = current {
+            got.insert(done.store().into(), done.finish());
         }
         match got.iter().find(|(store, sum)| want[*store] != **sum) {
             Some((store, _)) => {
@@ -146,6 +171,54 @@ impl FlatStore {
             }
             None => Ok(()),
         }
+    }
+
+    /// Fills an empty store from a snapshot of `height`.
+    ///
+    /// The records must produce `app_hash`, which has to come from a trusted
+    /// source such as the light client. `extensions` then reads the items that
+    /// follow them, and must read them all. State, history coverage and height
+    /// are committed together at the end, so an error or a crash at any point
+    /// leaves the store empty.
+    pub fn restore<R: Read>(
+        &self,
+        height: u64,
+        app_hash: [u8; 32],
+        items: &mut ItemReader<R>,
+        extensions: impl FnOnce(&mut ItemReader<R>) -> Result<()>,
+    ) -> Result<()> {
+        let mut current = self.summaries.lock().unwrap();
+        if self.height() != 0 || height == 0 {
+            let tip = self.height();
+            return Err(Error::Store(format!("restore of height {height} at tip {tip}")));
+        }
+        let txn = self.db.begin_write().map_err(db_err)?;
+        let next: Summaries = {
+            let mut table = txn.open_table(TABLE).map_err(db_err)?;
+            let next: Summaries = items
+                .records(|store, key, value| {
+                    put(&mut table, &live_key(&store_key(store, key)), value)
+                })?
+                .into_iter()
+                .map(|b| (b.store().to_string(), b.finish()))
+                .collect();
+            if !next.keys().eq(current.keys()) {
+                return Err(invalid(format!("has stores {:?}", next.keys())));
+            }
+            if nibiru_node_commitment::app_hash(&checksums(&next)) != app_hash {
+                return Err(invalid("records do not match the app hash"));
+            }
+            extensions(items)?;
+            if items.next()?.is_some() {
+                return Err(invalid("items after the last extension"));
+            }
+            write_commit(&mut table, height, None, &next)?;
+            next
+        };
+        txn.commit().map_err(db_err)?;
+        *current = next;
+        *self.head.write().unwrap() = (height, app_hash);
+        Ok(())
     }
 
     fn empty_summaries(&self) -> Summaries {
@@ -178,6 +251,8 @@ impl StateStore for FlatStore {
         self.head.read().unwrap().0
     }
 
+    /// Before the first commit this is the hash of empty stores, where Go has
+    /// none. ABCI `Info` must then answer with an empty hash.
     fn app_hash(&self) -> [u8; 32] {
         self.head.read().unwrap().1
     }
@@ -192,7 +267,7 @@ impl StateStore for FlatStore {
 
     /// The first commit may have any height above zero. Later ones follow
     /// without a gap. Writes to `transient_*` stores are dropped.
-    fn commit(&self, height: u64, batch: Batch) -> Result<[u8; 32]> {
+    fn commit(&self, height: u64, mut batch: Batch) -> Result<[u8; 32]> {
         let mut current = self.summaries.lock().unwrap();
         let tip = self.height();
         let first = tip == 0;
@@ -200,17 +275,31 @@ impl StateStore for FlatStore {
             return Err(Error::Invalid(format!("commit of height {height} at tip {tip}")));
         }
 
-        let mut next = current.clone();
-        let txn = self.db.begin_write().map_err(db_err)?;
+        let mut next: Summaries = self
+            .mounted
+            .iter()
+            .map(|s| (s.clone(), current.get(s).cloned().unwrap_or_default()))
+            .collect();
+        let removed: Vec<&String> =
+            current.keys().filter(|s| !self.mounted.contains(*s)).collect();
+        let mut txn = self.db.begin_write().map_err(db_err)?;
         {
             let mut table = txn.open_table(TABLE).map_err(db_err)?;
             let mut changes: BTreeMap<String, Vec<Change>> = BTreeMap::new();
+            for (store, live) in removed.iter().map(|s| (s, live_key(&store_key(s, b"")))) {
+                let end = [&live[..live.len() - 1], &[0x02]].concat();
+                for record in keys(&table, &live, &end, usize::MAX)? {
+                    batch.entry(record[1..].to_vec()).or_insert(None);
+                }
+                table.remove(&summary_key(store)[..]).map_err(db_err)?;
+            }
             for (state_key, new) in batch {
                 let (store, key) = split_store_key(&state_key)?;
                 if store.starts_with(TRANSIENT) {
                     continue;
                 }
-                if !next.contains_key(&store) {
+                let dropped = new.is_none() && removed.contains(&&store);
+                if !dropped && !next.contains_key(&store) {
                     return Err(Error::Invalid(format!("store {store:?} is not mounted")));
                 }
                 let live = live_key(&state_key);
@@ -237,19 +326,11 @@ impl StateStore for FlatStore {
             }
 
             for (store, changes) in &changes {
-                next.get_mut(store).expect("checked above").apply(store, changes);
-            }
-            for (store, sum) in &next {
-                if first || changes.contains_key(store) {
-                    put(&mut table, &summary_key(store), &sum.to_bytes())?;
+                if let Some(sum) = next.get_mut(store) {
+                    sum.apply(store, changes);
                 }
             }
-            if first {
-                put(&mut table, &meta_key(OLDEST), &height.to_be_bytes())?;
-            }
-            let info = CommitInfo::new(height, &checksums(&next));
-            put(&mut table, &commit_key(height), &info.encode_to_vec())?;
-            put(&mut table, &meta_key(LATEST), &height.to_be_bytes())?;
+            write_commit(&mut table, height, (!first).then_some(&*current), &next)?;
         }
         txn.commit().map_err(db_err)?;
 
@@ -258,6 +339,52 @@ impl StateStore for FlatStore {
         *self.head.write().unwrap() = (height, hash);
         Ok(hash)
     }
+}
+
+/// Writes everything but the records of a height. `previous` is `None` for the
+/// first one.
+fn write_commit(
+    table: &mut redb::Table<Bytes, Bytes>,
+    height: u64,
+    previous: Option<&Summaries>,
+    next: &Summaries,
+) -> Result<()> {
+    for (store, sum) in next {
+        if previous.is_none_or(|p| p.get(store) != Some(sum)) {
+            put(table, &summary_key(store), &sum.to_bytes())?;
+        }
+    }
+    if previous.is_none() {
+        put(table, &meta_key(OLDEST), &height.to_be_bytes())?;
+    }
+    let info = CommitInfo::new(height, &checksums(next));
+    put(table, &commit_key(height), &info.encode_to_vec())?;
+    put(table, &meta_key(LATEST), &height.to_be_bytes())
+}
+
+/// The first `limit` keys in `[from, to)`.
+fn keys(
+    table: &impl ReadableTable<Bytes, Bytes>,
+    from: &[u8],
+    to: &[u8],
+    limit: usize,
+) -> Result<Vec<Vec<u8>>> {
+    let records = table.range(from..to).map_err(db_err)?;
+    records.take(limit).map(|r| Ok(r.map_err(db_err)?.0.value().to_vec())).collect()
+}
+
+fn store_names(stores: &[&str]) -> Result<BTreeSet<String>> {
+    if stores.is_empty() || stores.contains(&"") {
+        return Err(Error::Invalid("stores need non-empty names".into()));
+    }
+    if stores.iter().any(|s| s.starts_with(TRANSIENT)) {
+        return Err(Error::Invalid("transient stores are not mounted".into()));
+    }
+    let names: BTreeSet<String> = stores.iter().map(|s| s.to_string()).collect();
+    if names.len() != stores.len() {
+        return Err(Error::Invalid("a store is listed twice".into()));
+    }
+    Ok(names)
 }
 
 fn put(table: &mut redb::Table<Bytes, Bytes>, key: &[u8], value: &[u8]) -> Result<()> {
@@ -279,6 +406,20 @@ fn checksums(summaries: &Summaries) -> BTreeMap<String, [u8; 32]> {
     summaries.iter().map(|(s, sum)| (s.clone(), sum.checksum())).collect()
 }
 
+fn corrupt(what: &str, height: u64) -> Error {
+    Error::Store(format!("corrupt {what} at height {height}"))
+}
+
+pub(crate) fn read_commit_info(
+    table: &impl ReadableTable<Bytes, Bytes>,
+    height: u64,
+) -> Result<CommitInfo> {
+    let value = table.get(&commit_key(height)[..]).map_err(db_err)?;
+    value
+        .and_then(|v| CommitInfo::decode(v.value()).ok())
+        .ok_or_else(|| corrupt("commit info", height))
+}
+
 /// Fills `summaries` from the database, checking its stores and checksums
 /// against the commit info of `height`.
 fn load_summaries(
@@ -286,12 +427,7 @@ fn load_summaries(
     height: u64,
     summaries: &mut Summaries,
 ) -> Result<()> {
-    let corrupt = |what: &str| Error::Store(format!("corrupt {what} at height {height}"));
-    let info = table
-        .get(&commit_key(height)[..])
-        .map_err(db_err)?
-        .and_then(|v| CommitInfo::decode(v.value()).ok())
-        .ok_or_else(|| corrupt("commit info"))?;
+    let info = read_commit_info(table, height)?;
     if !info.store_infos.iter().map(|s| &s.name).eq(summaries.keys()) {
         let committed: Vec<_> = info.store_infos.iter().map(|s| &s.name).collect();
         return Err(Error::Invalid(format!(
@@ -304,37 +440,37 @@ fn load_summaries(
             .get(&summary_key(store)[..])
             .map_err(db_err)?
             .and_then(|v| Some(Summary::from_bytes(v.value().try_into().ok()?)))
-            .ok_or_else(|| corrupt("summary"))?;
+            .ok_or_else(|| corrupt("summary", height))?;
     }
     if info != CommitInfo::new(height, &checksums(summaries)) {
-        return Err(corrupt("summary checksum"));
+        return Err(corrupt("summary checksum", height));
     }
     Ok(())
 }
 
 /// `cosmos.base.store.v1beta1.CommitInfo`, without its timestamp.
 #[derive(Clone, PartialEq, prost::Message)]
-struct CommitInfo {
+pub(crate) struct CommitInfo {
     #[prost(int64, tag = "1")]
     version: i64,
     #[prost(message, repeated, tag = "2")]
-    store_infos: Vec<StoreInfo>,
+    pub(crate) store_infos: Vec<StoreInfo>,
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
-struct StoreInfo {
+pub(crate) struct StoreInfo {
     #[prost(string, tag = "1")]
-    name: String,
+    pub(crate) name: String,
     #[prost(message, required, tag = "2")]
-    commit_id: CommitId,
+    pub(crate) commit_id: CommitId,
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
-struct CommitId {
+pub(crate) struct CommitId {
     #[prost(int64, tag = "1")]
     version: i64,
     #[prost(bytes = "vec", tag = "2")]
-    hash: Vec<u8>,
+    pub(crate) hash: Vec<u8>,
 }
 
 impl CommitInfo {

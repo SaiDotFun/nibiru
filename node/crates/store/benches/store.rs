@@ -9,6 +9,8 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use nibiru_node_commitment::{Change, Summary};
+use nibiru_node_store::snapshot::{export, ItemReader, ItemWriter};
 use nibiru_node_store::{store_key, FlatStore};
 use nibiru_node_types::{Batch, KvRead, StateStore};
 
@@ -57,7 +59,7 @@ fn main() {
         return crash(Path::new(&args[1]), args[2].parse().unwrap());
     }
     let arg = |i: usize, default| args.get(i).map_or(default, |a| a.parse().unwrap());
-    let (records, blocks, changes) = (arg(0, 1_000_000), arg(1, 200), arg(2, 1_000));
+    let (records, blocks, changes) = (arg(0, 200_000), arg(1, 60), arg(2, 1_000));
     println!("{records} records of 40 + 128 bytes, {blocks} blocks of {changes} changes");
 
     let dir = tempfile::tempdir().unwrap();
@@ -75,6 +77,14 @@ fn main() {
         })
         .collect();
     report("commit", commits);
+
+    let changed: Vec<Change> = batch(rng, records, changes)
+        .into_iter()
+        .map(|(key, new)| Change { key, old: Some(vec![1; 128]), new })
+        .collect();
+    let mut sum = Summary::default();
+    let hashes = (0..50).map(|_| time(|| sum.apply("wasm", &changed)).0).collect();
+    report("hash the changes of one block", hashes);
 
     let latest = store.latest().unwrap();
     let old = store.at(2).unwrap();
@@ -99,7 +109,19 @@ fn main() {
             report(&format!("scan 100 {way}, {name}"), scans);
         }
     }
-    drop((latest, old));
+    let (took, snapshot) = time(|| {
+        let mut out = ItemWriter::new(Vec::new());
+        export(&latest, &mut out).unwrap();
+        out.finish().unwrap()
+    });
+    println!("{:<34} {took:?}, {} MiB", "export a snapshot", snapshot.len() >> 20);
+    let target = FlatStore::open(dir.path().join("restored.redb"), &STORES).unwrap();
+    let mut items = ItemReader::new(&snapshot[..]);
+    let (took, restored) =
+        time(|| target.restore(store.height(), store.app_hash(), &mut items, |_| Ok(())));
+    restored.unwrap();
+    println!("{:<34} {took:?}", "restore it");
+    drop((latest, old, target));
 
     println!("{:<34} {:?}", "verify", time(|| store.verify().unwrap()).0);
     let cutoff = store.height();
