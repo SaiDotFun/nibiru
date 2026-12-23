@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"errors"
+	"math"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -12,6 +14,9 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	cmtrpcclient "github.com/NibiruChain/nibiru/v2/bft/rpc/client"
 	coretypes "github.com/NibiruChain/nibiru/v2/bft/rpc/core/types"
+	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
+
+	"github.com/NibiruChain/nibiru/v2/evm/indexer"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	sdkserver "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server"
@@ -31,15 +36,22 @@ func (c indexerRPC) Subscribe(context.Context, string, string, ...int) (<-chan c
 	return make(chan coretypes.ResultEvent), c.subscribeErr
 }
 
-// closeDB reports when the indexer closes its database.
-type closeDB struct {
+// watchedDB records whether it is closed, and any batch opened after that.
+type watchedDB struct {
 	dbm.DB
-	closed chan struct{}
+	closed, usedAfterClose atomic.Bool
 }
 
-func (db closeDB) Close() error {
-	close(db.closed)
+func (db *watchedDB) Close() error {
+	db.closed.Store(true)
 	return db.DB.Close()
+}
+
+func (db *watchedDB) NewBatch() dbm.Batch {
+	if db.closed.Load() {
+		db.usedAfterClose.Store(true)
+	}
+	return db.DB.NewBatch()
 }
 
 // unreadableDB fails when the indexer looks up its last block.
@@ -59,20 +71,59 @@ func TestOpenEVMIndexer(t *testing.T) {
 	// An error during setup stops the node from starting.
 	wantErr := errors.New("setup failed")
 	for _, rpc := range []indexerRPC{{statusErr: wantErr}, {subscribeErr: wantErr}} {
-		_, _, err := OpenEVMIndexer(ctx, dbm.NewMemDB(), client.Context{}.WithClient(rpc))
+		db := &watchedDB{DB: dbm.NewMemDB()}
+		_, _, err := OpenEVMIndexer(ctx, db, client.Context{}.WithClient(rpc))
 		require.ErrorIs(t, err, wantErr)
+		require.True(t, db.closed.Load())
 	}
-	_, _, err := OpenEVMIndexer(ctx, unreadableDB{err: wantErr}, client.Context{}.WithClient(indexerRPC{}))
+	unreadable := unreadableDB{DB: dbm.NewMemDB(), err: wantErr}
+	_, _, err := OpenEVMIndexer(ctx, unreadable, client.Context{}.WithClient(indexerRPC{}))
 	require.ErrorIs(t, err, wantErr)
 
 	// Once it opens, stopping it at once closes the database.
-	db := closeDB{DB: dbm.NewMemDB(), closed: make(chan struct{})}
+	db := &watchedDB{DB: dbm.NewMemDB()}
 	_, indexerService, err := OpenEVMIndexer(ctx, db, client.Context{}.WithClient(indexerRPC{}))
 	require.NoError(t, err)
 	require.NoError(t, indexerService.Stop())
-	select {
-	case <-db.closed:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the indexer did not close its database")
-	}
+	require.True(t, db.closed.Load())
+}
+
+// longChainRPC serves a chain with far more blocks than a test can index.
+type longChainRPC struct {
+	indexerRPC
+	served *atomic.Int64
+}
+
+func (longChainRPC) Status(context.Context) (*coretypes.ResultStatus, error) {
+	status := new(coretypes.ResultStatus)
+	status.SyncInfo.LatestBlockHeight = math.MaxInt64 - 1
+	return status, nil
+}
+
+func (c longChainRPC) Block(_ context.Context, height *int64) (*coretypes.ResultBlock, error) {
+	c.served.Add(1)
+	return &coretypes.ResultBlock{Block: &cmttypes.Block{Header: cmttypes.Header{Height: *height}}}, nil
+}
+
+func (longChainRPC) BlockResults(_ context.Context, height *int64) (*coretypes.ResultBlockResults, error) {
+	return &coretypes.ResultBlockResults{Height: *height}, nil
+}
+
+func TestStopEVMIndexerDuringCatchUp(t *testing.T) {
+	ctx := sdkserver.NewDefaultContext()
+	ctx.Logger = log.NewNopLogger()
+	db := &watchedDB{DB: dbm.NewMemDB()}
+	require.NoError(t, db.Set(indexer.TxIndexKey(1, 0), []byte{1})) // resume after block 1
+	rpc := longChainRPC{served: new(atomic.Int64)}
+
+	_, indexerService, err := OpenEVMIndexer(ctx, db, client.Context{}.WithClient(rpc))
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return rpc.served.Load() > 10 }, 10*time.Second, time.Millisecond)
+	require.NoError(t, indexerService.Stop())
+
+	require.True(t, db.closed.Load(), "Stop returned before the database was closed")
+	served := rpc.served.Load()
+	time.Sleep(50 * time.Millisecond)
+	require.Equal(t, served, rpc.served.Load(), "still indexing after Stop")
+	require.False(t, db.usedAfterClose.Load(), "wrote to the closed database")
 }
