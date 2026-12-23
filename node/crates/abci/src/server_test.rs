@@ -15,6 +15,9 @@ impl Application for TestApp {
         Ok(ResponseInfo { data: r.version, ..Default::default() })
     }
     fn query(&self, r: RequestQuery) -> Result<ResponseQuery> {
+        if r.path == "pruned" {
+            return Err(Error::Pruned(7));
+        }
         Ok(ResponseQuery { value: r.data, ..Default::default() })
     }
     fn check_tx(&self, r: RequestCheckTx) -> Result<ResponseCheckTx> {
@@ -143,6 +146,29 @@ fn an_application_error_reaches_the_client() {
     // Unread input must not cost the client the exception.
     stream.write_all(&check_tx("x".repeat(100_000))).unwrap();
     assert_eq!(exception(&read(&mut stream, 1)), "store: disk is full");
+}
+
+#[test]
+fn a_bad_query_gets_an_error_code() {
+    let mut stream = TcpStream::connect(start().addr).unwrap();
+    // Go strings may hold any bytes. This path is the single byte 0xff.
+    stream.write_all(&[5, QUERY_TAG, 3, 0x12, 1, 0xff]).unwrap();
+    let query = |path: &str| {
+        frame(request::Value::Query(RequestQuery { path: path.into(), ..Default::default() }))
+    };
+    stream.write_all(&query("pruned")).unwrap();
+    stream.write_all(&query("good")).unwrap();
+    stream.write_all(&flush()).unwrap();
+    let got = read(&mut stream, 4);
+    for (value, code, log) in [
+        (&got[0], 1, "not UTF-8"),
+        (&got[1], 1, "height 7 is outside retained history"),
+        (&got[2], 0, ""),
+    ] {
+        let response::Value::Query(r) = value else { panic!("{value:?}") };
+        assert_eq!(r.code, code);
+        assert!(r.log.contains(log), "{}", r.log);
+    }
 }
 
 #[test]

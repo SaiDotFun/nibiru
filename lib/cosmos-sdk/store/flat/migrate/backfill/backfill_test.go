@@ -426,6 +426,31 @@ func TestRunStopsWhereSourceIsPruned(t *testing.T) {
 	require.InDelta(t, 101, oldest, 3)
 }
 
+// The source has no height below 101, but the cutoff rises to 150 while that
+// span runs, so all that queries can read is covered.
+func TestRunSucceedsIfCutoffPassesTheMissingHeight(t *testing.T) {
+	c := newChain(t, 4)
+	c.randomBlocks(200, "bank", "wasm")
+	require.NoError(t, c.rs.PruneStores(false, heights(1, 100)))
+	dst := newDest(t, c.tip())
+	missing := false
+	require.NoError(t, Run(context.Background(), Config{
+		Source: sourceFunc(func(key []byte) ([]byte, error) {
+			value, err := c.db.Get(key)
+			if value == nil && !missing {
+				missing = true
+				setMeta(t, dst, cutoffKey(), 150)
+			}
+			return value, err
+		}),
+		Dest: dst, Workers: 1,
+	}))
+	require.True(t, missing)
+	oldest, err := OldestReadable(dst)
+	require.NoError(t, err)
+	require.EqualValues(t, 150, oldest)
+}
+
 // The node keeps committing and pruning its IAVL store during the run.
 func TestRunBesideLiveNode(t *testing.T) {
 	c := newChain(t, 5)

@@ -29,10 +29,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bech32::{FromBase32, ToBase32, Variant};
 use nibiru_std::cw::{
-    from_json, to_json_vec, Int256, Order, Record, Storage, Uint256,
+    from_json, to_json_vec, DenomMetadata, DenomUnit, Int256, Order, Record, Storage, Uint256,
 };
 use nibiru_std::cw_schema::cw_serde;
 use nibiru_std::cw_state::Item;
+use nibiru_std::proto::cosmos::bank::v1beta1::{
+    DenomUnit as ProtoUnit, Metadata as ProtoMetadata,
+};
+use prost::Message;
 
 use crate::error::{ContractError, Result};
 use crate::msg::Coin;
@@ -287,7 +291,7 @@ pub fn set_wei(store: &mut dyn Storage, account: &Account, amount: Uint256) {
     }
 }
 
-pub fn metadata_key(denom: &str) -> Vec<u8> {
+fn metadata_key(denom: &str) -> Vec<u8> {
     key(METADATA, &[denom.as_bytes()])
 }
 
@@ -353,16 +357,75 @@ pub fn total_supply(
     coins(page(store, vec![SUPPLY], after, limit))
 }
 
-/// Encoded metadata records, ordered by base denom.
-pub fn metadata_records(
+/// Stores metadata as the Go keeper does. Whoever creates the metadata
+/// validates its text.
+pub fn set_metadata(
+    store: &mut dyn Storage,
+    metadata: DenomMetadata,
+) -> Result<()> {
+    check_denom(&metadata.base)?;
+    let record = ProtoMetadata {
+        description: metadata.description,
+        denom_units: metadata
+            .denom_units
+            .into_iter()
+            .map(|unit| ProtoUnit {
+                denom: unit.denom,
+                exponent: unit.exponent,
+                aliases: unit.aliases,
+            })
+            .collect(),
+        base: metadata.base,
+        display: metadata.display,
+        name: metadata.name,
+        symbol: metadata.symbol,
+        uri: metadata.uri,
+        uri_hash: metadata.uri_hash,
+    };
+    store.set(&metadata_key(&record.base), &record.encode_to_vec());
+    Ok(())
+}
+
+fn decode_metadata(record: &[u8]) -> Result<DenomMetadata> {
+    let record = ProtoMetadata::decode(record)
+        .map_err(|_| ContractError::Corrupt("metadata"))?;
+    Ok(DenomMetadata {
+        description: record.description,
+        denom_units: record
+            .denom_units
+            .into_iter()
+            .map(|unit| DenomUnit {
+                denom: unit.denom,
+                exponent: unit.exponent,
+                aliases: unit.aliases,
+            })
+            .collect(),
+        base: record.base,
+        display: record.display,
+        name: record.name,
+        symbol: record.symbol,
+        uri: record.uri,
+        uri_hash: record.uri_hash,
+    })
+}
+
+pub fn metadata(
+    store: &dyn Storage,
+    denom: &str,
+) -> Result<Option<DenomMetadata>> {
+    let record = store.get(&metadata_key(denom));
+    record.map(|record| decode_metadata(&record)).transpose()
+}
+
+pub fn all_metadata(
     store: &dyn Storage,
     after: Option<String>,
     limit: u32,
-) -> Vec<Vec<u8>> {
+) -> Result<Vec<DenomMetadata>> {
     let after = after.map(String::into_bytes);
     page(store, vec![METADATA], after, limit)
         .into_iter()
-        .map(|(_, value)| value)
+        .map(|(_, record)| decode_metadata(&record))
         .collect()
 }
 

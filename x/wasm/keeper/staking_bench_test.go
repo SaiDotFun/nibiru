@@ -21,7 +21,6 @@ package keeper
 //	go test ./x/wasm/keeper -run '^$' -bench BenchmarkStakingBlock -benchtime 500x
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -32,6 +31,7 @@ import (
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
+	wasmvm "github.com/NibiruChain/nibiru/v2/lib/wasmvm"
 	"github.com/NibiruChain/nibiru/v2/lib/wasmvm/wvm"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/ed25519"
@@ -42,6 +42,8 @@ import (
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution"
 	distributiontypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/types"
+	evidencekeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence/keeper"
+	evidencetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing"
 	slashingkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing/keeper"
 	slashingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing/types"
@@ -58,6 +60,7 @@ type benchValidator struct {
 	operator sdk.ValAddress
 	cons     sdk.ConsAddress
 	power    int64
+	pubkey   []byte // raw ed25519 key
 }
 
 // stakingBench is one chain with 21 bonded Go validators and the three
@@ -67,14 +70,23 @@ type stakingBench struct {
 	keepers  TestKeepers
 	n        *crossings
 	slashing slashingkeeper.Keeper
+	evidence *evidencekeeper.Keeper
 	vals     []benchValidator
 	funder   sdk.AccAddress
 
 	xStaking, xSlashing, xDistribution sdk.AccAddress
 	// roleFor answers a contract's x_contract query, by caller.
 	roleFor map[string]map[string]string
-	// effects counts host messages ({"staking": [...]}) the contracts emit.
+	// effects counts the staking effects the host applied.
 	effects int
+	// batchHooks sends all hooks of one staking message to x-distribution in
+	// one {"hooks":{"hooks":[...]}} call, before the bank effects
+	// (STAKING_BENCH_BATCH_HOOKS=1; needs m11's batched x-distribution).
+	batchHooks bool
+	// distrRecords marks an x-distribution build after m11 bb84bc4a5: empty
+	// instantiate, imported records, list-only hooks
+	// (STAKING_BENCH_DISTR_RECORDS=1).
+	distrRecords bool
 }
 
 // hostQuerier answers the system contract registry query.
@@ -121,19 +133,114 @@ func (q hostQuerier) HandleQuery(ctx sdk.Context, caller sdk.AccAddress, req wvm
 	return json.Marshal(addr)
 }
 
-// hostEffects accepts staking's host messages. Steady-state blocks emit none;
-// the test checks that.
+// hostEffects applies x-staking's effects as a contract-staking host would:
+// bank moves and burns on the pools, and hooks to slashing and distribution.
 type hostEffects struct {
 	Messenger
 	sb *stakingBench
 }
 
 func (m hostEffects) DispatchMsg(ctx sdk.Context, contract sdk.AccAddress, port string, msg wvm.CosmosMsg) ([]sdk.Event, [][]byte, error) {
-	if msg.Custom != nil && bytes.HasPrefix(bytes.TrimSpace(msg.Custom), []byte(`{"staking"`)) {
-		m.sb.effects++
-		return nil, nil, nil
+	var host struct {
+		Staking []map[string]json.RawMessage `json:"staking"`
 	}
-	return m.Messenger.DispatchMsg(ctx, contract, port, msg)
+	if msg.Custom == nil || json.Unmarshal(msg.Custom, &host) != nil || host.Staking == nil {
+		return m.Messenger.DispatchMsg(ctx, contract, port, msg)
+	}
+	if m.sb.batchHooks {
+		var hooks []json.RawMessage
+		for _, effect := range host.Staking {
+			if hook, ok := effect["hook"]; ok {
+				hooks = append(hooks, hook)
+			}
+		}
+		if len(hooks) > 0 {
+			if err := m.sb.distributionHooks(ctx, hooks...); err != nil {
+				return nil, nil, fmt.Errorf("distribution hooks: %w", err)
+			}
+		}
+	}
+	for _, effect := range host.Staking {
+		m.sb.effects++
+		if err := m.sb.applyEffect(ctx, effect); err != nil {
+			return nil, nil, err
+		}
+	}
+	return nil, nil, nil
+}
+
+var benchPools = map[string]string{
+	"bonded_tokens_pool":     stakingtypes.BondedPoolName,
+	"not_bonded_tokens_pool": stakingtypes.NotBondedPoolName,
+}
+
+func (sb *stakingBench) applyEffect(ctx sdk.Context, effect map[string]json.RawMessage) error {
+	bk := sb.keepers.BankKeeper
+	for kind, body := range effect {
+		var e struct {
+			Delegator string   `json:"delegator"`
+			Pool      string   `json:"pool"`
+			To        string   `json:"to"`
+			Amount    sdk.Coin `json:"amount"`
+		}
+		if kind != "hook" && kind != "event" {
+			if err := json.Unmarshal(body, &e); err != nil {
+				return fmt.Errorf("effect %s: %w", kind, err)
+			}
+		}
+		coins := sdk.Coins{e.Amount}
+		switch kind {
+		case "delegate_coins", "undelegate_coins":
+			addr, err := sdk.AccAddressFromBech32(e.Delegator)
+			if err != nil {
+				return err
+			}
+			if kind == "delegate_coins" {
+				return bk.DelegateCoinsFromAccountToModule(ctx, addr, benchPools[e.Pool], coins)
+			}
+			return bk.UndelegateCoinsFromModuleToAccount(ctx, stakingtypes.NotBondedPoolName, addr, coins)
+		case "move_pool":
+			from := stakingtypes.BondedPoolName
+			if benchPools[e.To] == from {
+				from = stakingtypes.NotBondedPoolName
+			}
+			return bk.SendCoinsFromModuleToModule(ctx, from, benchPools[e.To], coins)
+		case "burn":
+			return bk.BurnCoins(ctx, benchPools[e.Pool], coins)
+		case "hook":
+			var hook map[string]json.RawMessage
+			if err := json.Unmarshal(body, &hook); err != nil {
+				return err
+			}
+			msg := map[string]json.RawMessage{"hook": body}
+			if _, bonded := hook["after_validator_bonded"]; bonded {
+				if err := sb.sudo(ctx, sb.xSlashing, msg); err != nil {
+					return fmt.Errorf("slashing hook: %w", err)
+				}
+			}
+			if sb.batchHooks {
+				return nil // sent with the message's other hooks
+			}
+			if err := sb.distributionHooks(ctx, body); err != nil {
+				return fmt.Errorf("distribution hook %s: %w", body, err)
+			}
+			return nil
+		case "event":
+			return nil
+		}
+		return fmt.Errorf("unknown staking effect %s", kind)
+	}
+	return nil
+}
+
+// requireCranelift logs the libwasmvm in use and stops unless it is
+// Cranelift, the compiler mainnet moves to.
+func requireCranelift(tb testing.TB) {
+	tb.Helper()
+	info, err := wasmvm.LibwasmvmBuildInfo()
+	require.NoError(tb, err)
+	tb.Logf("libwasmvm %s compiler=%s %s", info.Version, info.Compiler, info.CompilerVersion)
+	require.Equal(tb, "cranelift", info.Compiler, "time only Cranelift")
 }
 
 func benchWasmEnv(tb testing.TB, name string) []byte {
@@ -147,13 +254,33 @@ func benchWasmEnv(tb testing.TB, name string) []byte {
 	return code
 }
 
-func newStakingBench(tb testing.TB) *stakingBench {
+// distributionHooks sends hooks to x-distribution in one call. Builds after
+// m11 bb84bc4a5 take only {"hooks":{"hooks":[...]}}, older ones one {"hook"}.
+func (sb *stakingBench) distributionHooks(ctx sdk.Context, hooks ...json.RawMessage) error {
+	if sb.distrRecords {
+		return sb.sudo(ctx, sb.xDistribution, map[string]any{"hooks": map[string]any{"hooks": hooks}})
+	}
+	if len(hooks) != 1 {
+		return fmt.Errorf("this x-distribution build takes one hook per call")
+	}
+	return sb.sudo(ctx, sb.xDistribution, map[string]json.RawMessage{"hook": hooks[0]})
+}
+
+// stakingSetup varies the starting state of one scenario.
+type stakingSetup struct {
+	slashParams func(*slashingtypes.Params)
+	// beforeCopy runs on the Go modules before x-staking gets their records.
+	beforeCopy func(tb testing.TB, sb *stakingBench)
+}
+
+func newStakingBench(tb testing.TB, setup stakingSetup) *stakingBench {
 	tb.Helper()
 	codes := map[string][]byte{}
 	for _, name := range []string{"STAKING_BENCH_X_STAKING", "STAKING_BENCH_X_SLASHING", "STAKING_BENCH_X_DISTRIBUTION"} {
 		codes[name] = benchWasmEnv(tb, name)
 	}
-	sb := &stakingBench{n: &crossings{}}
+	sb := &stakingBench{n: &crossings{}, batchHooks: os.Getenv("STAKING_BENCH_BATCH_HOOKS") == "1",
+		distrRecords: os.Getenv("STAKING_BENCH_DISTR_RECORDS") == "1"}
 	ctx, keepers := CreateTestInput(tb, false, AvailableCapabilities,
 		WithWasmEngineDecorator(func(old types.WasmEngine) types.WasmEngine { return countingEngine{old, sb.n} }),
 		WithQueryHandlerDecorator(func(old WasmVMQueryHandler) WasmVMQueryHandler { return hostQuerier{old, sb} }),
@@ -166,7 +293,12 @@ func newStakingBench(tb testing.TB) *stakingBench {
 
 	sb.slashing = slashingkeeper.NewKeeper(keepers.EncodingConfig.Codec, keepers.EncodingConfig.Amino,
 		storeKeys[slashingtypes.StoreKey], keepers.StakingKeeper, gov)
+	sb.evidence = evidencekeeper.NewKeeper(keepers.EncodingConfig.Codec, storeKeys[evidencetypes.StoreKey],
+		keepers.StakingKeeper, sb.slashing)
 	slashParams := slashingtypes.DefaultParams()
+	if setup.slashParams != nil {
+		setup.slashParams(&slashParams)
+	}
 	require.NoError(tb, sb.slashing.SetParams(ctx, slashParams))
 
 	sk := keepers.StakingKeeper
@@ -190,7 +322,8 @@ func newStakingBench(tb testing.TB) *stakingBench {
 		_, err = msgs.CreateValidator(ctx, msg)
 		require.NoError(tb, err)
 		cons := sdk.ConsAddress(key.PubKey().Address())
-		sb.vals = append(sb.vals, benchValidator{sdk.ValAddress(op), cons, sk.TokensToConsensusPower(ctx, self.Amount)})
+		sb.vals = append(sb.vals, benchValidator{sdk.ValAddress(op), cons, sk.TokensToConsensusPower(ctx, self.Amount), key.PubKey().Bytes()})
+		require.NoError(tb, sb.slashing.AddPubkey(ctx, key.PubKey()))
 		sb.slashing.SetValidatorSigningInfo(ctx, cons,
 			slashingtypes.NewValidatorSigningInfo(cons, ctx.BlockHeight(), 0, time.Unix(0, 0), false, 0))
 	}
@@ -223,6 +356,9 @@ func newStakingBench(tb testing.TB) *stakingBench {
 			dst.Set(it.Key(), it.Value())
 		}
 	}
+	if setup.beforeCopy != nil {
+		setup.beforeCopy(tb, sb)
+	}
 	sb.xStaking = instantiate(codes["STAKING_BENCH_X_STAKING"], stakingInit)
 	copyStaking(sb.xStaking)
 
@@ -250,18 +386,41 @@ func newStakingBench(tb testing.TB) *stakingBench {
 	})
 
 	distrParams := keepers.DistKeeper.GetParams(ctx)
-	sb.xDistribution = instantiate(codes["STAKING_BENCH_X_DISTRIBUTION"], map[string]any{
+	// Builds up to m11 bb84bc4a5 take these in the instantiate message; later
+	// ones instantiate empty and get them as imported records.
+	distrItems := map[string]any{
 		"config": map[string]any{
 			"authority": gov, "module_account": authtypes.NewModuleAddress(distributiontypes.ModuleName).String(),
 			"base_denom": "stake",
 		},
-		"params":         map[string]any{"community_tax": distrParams.CommunityTax.String(), "withdraw_addr_enabled": true},
-		"community_pool": []any{},
-	})
+		"params": map[string]any{"community_tax": distrParams.CommunityTax.String(), "withdraw_addr_enabled": true},
+		"pool":   []any{},
+	}
+	if sb.distrRecords {
+		sb.xDistribution = instantiate(codes["STAKING_BENCH_X_DISTRIBUTION"], map[string]any{})
+		store := prefix.NewStore(ctx.KVStore(keepers.WasmStoreKey), types.GetContractStorePrefix(sb.xDistribution))
+		for name, value := range distrItems {
+			bz, err := json.Marshal(value)
+			require.NoError(tb, err)
+			store.Set([]byte(name), bz)
+		}
+	} else {
+		distrItems["community_pool"] = distrItems["pool"]
+		delete(distrItems, "pool")
+		sb.xDistribution = instantiate(codes["STAKING_BENCH_X_DISTRIBUTION"], distrItems)
+	}
 	sb.roleFor = map[string]map[string]string{
 		sb.xSlashing.String():     {"x/staking": sb.xStaking.String()},
 		sb.xDistribution.String(): {"x/staking": sb.xStaking.String()},
 		sb.xStaking.String():      {"x/slashing": sb.xSlashing.String()},
+	}
+	// Distribution's records for each validator, as Go's hook made them.
+	for _, v := range sb.vals {
+		hook, err := json.Marshal(map[string]any{
+			"after_validator_created": map[string]any{"validator": v.operator.String(), "consensus_pubkey": v.pubkey},
+		})
+		require.NoError(tb, err)
+		require.NoError(tb, sb.distributionHooks(ctx, hook))
 	}
 	return sb
 }
@@ -433,7 +592,7 @@ func (sb *stakingBench) measure(op func(*stakingBench, sdk.Context) error) (opCo
 // contracts each do every piece of block work, checks that both sides agree
 // on what they track, then logs the cost of one more block per side.
 func TestStakingBench(t *testing.T) {
-	sb := newStakingBench(t)
+	sb := newStakingBench(t, stakingSetup{})
 	work := stakingBlockWork()
 	for range 4 {
 		_, err := sb.runBlock(func(sb *stakingBench, ctx sdk.Context) error {
@@ -496,7 +655,8 @@ func TestStakingBench(t *testing.T) {
 // BenchmarkStakingBlock times one block's staking-family work through the Go
 // modules and the contracts with pinned code and warm caches.
 func BenchmarkStakingBlock(bm *testing.B) {
-	sb := newStakingBench(bm)
+	requireCranelift(bm)
+	sb := newStakingBench(bm, stakingSetup{})
 	for _, w := range stakingBlockWork() {
 		for _, side := range w.sides() {
 			bm.Run(w.name+"/"+side.name, func(bm *testing.B) {

@@ -196,7 +196,7 @@ func (m *distrMapper) withdrawAddr(rest, value []byte) error {
 	if err := sdk.VerifyAddressFormat(value); err != nil {
 		return err
 	}
-	return emit(m.out, MapKey("w", del), value)
+	return emit(m.out, MapKey("w", del), sdk.AccAddress(value).String()) // AccAddr: bech32
 }
 
 func (m *distrMapper) startingInfo(rest, value []byte) error {

@@ -109,3 +109,19 @@ fn threads_do_not_change_the_result() {
     threaded.apply("bank", &changes);
     assert_eq!(serial, threaded);
 }
+
+#[test]
+fn a_builder_adds_every_record_once_and_in_order() {
+    let mut want = Summary::default();
+    let mut builder = Builder::new("bank");
+    // Enough for a full batch and a rest.
+    for i in 0..3000u32 {
+        let (key, value) = (i.to_be_bytes().to_vec(), vec![3; i as usize % 40]);
+        want.add("bank", &key, &value);
+        builder.add(key.clone(), value).unwrap();
+        // Also right after a batch was hashed.
+        assert!(builder.add(key, vec![]).is_err());
+    }
+    assert!(builder.add(vec![], vec![]).is_err());
+    assert_eq!(builder.finish(), want);
+}

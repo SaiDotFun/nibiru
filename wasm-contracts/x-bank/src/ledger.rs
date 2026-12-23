@@ -64,34 +64,17 @@ impl<'a> Ledger<'a> {
         );
     }
 
-    fn debit(
-        &mut self,
-        from: &Account,
-        coins: &[Coin],
-        locked: &[Coin],
-    ) -> Result<()> {
+    fn debit(&mut self, from: &Account, coins: &[Coin]) -> Result<()> {
         check_coins(coins)?;
         for Coin { denom, amount } in coins {
             let balance = state::balance(self.store, from, denom)?;
-            let locked = locked
-                .iter()
-                .find(|coin| coin.denom == *denom)
-                .map_or(Uint256::zero(), |coin| coin.amount);
-            let spendable = balance.checked_sub(locked).map_err(|_| {
-                ContractError::LockedExceedsBalance {
+            let left = balance.checked_sub(*amount).map_err(|_| {
+                ContractError::InsufficientFunds {
                     denom: denom.clone(),
-                    locked,
                     balance,
+                    needed: *amount,
                 }
             })?;
-            if spendable < *amount {
-                return Err(ContractError::InsufficientFunds {
-                    denom: denom.clone(),
-                    spendable,
-                    needed: *amount,
-                });
-            }
-            let left = balance - *amount;
             state::set_balance(self.store, from, denom, balance, left);
         }
         self.spent(from, coins);
@@ -129,9 +112,8 @@ impl<'a> Ledger<'a> {
         from: &Account,
         to: &Account,
         coins: &[Coin],
-        locked: &[Coin],
     ) -> Result<()> {
-        self.debit(from, coins, locked)?;
+        self.debit(from, coins)?;
         self.credit(to, coins)?;
         self.transferred(from, to, coins);
         Ok(())
@@ -159,7 +141,6 @@ impl<'a> Ledger<'a> {
         &mut self,
         from: &Account,
         outputs: &[(Account, Output)],
-        locked: &[Coin],
     ) -> Result<()> {
         let mut total: Vec<Coin> = vec![];
         for (_, Output { amount, .. }) in outputs {
@@ -174,7 +155,7 @@ impl<'a> Ledger<'a> {
                 }
             }
         }
-        self.debit(from, &total, locked)?;
+        self.debit(from, &total)?;
         self.event("message", &[("sender", from.as_str())]);
         for (to, Output { amount, .. }) in outputs {
             self.credit(to, amount)?;
@@ -198,7 +179,7 @@ impl<'a> Ledger<'a> {
         Ok(())
     }
 
-    /// Go `DelegateCoins`. Locked coins may be delegated.
+    /// Go `DelegateCoins`.
     ///
     /// Go prints the pool's whole account record in the wei event. This
     /// prints its address.
@@ -208,7 +189,7 @@ impl<'a> Ledger<'a> {
         pool: &Account,
         coins: &[Coin],
     ) -> Result<()> {
-        self.debit(delegator, coins, &[])?;
+        self.debit(delegator, coins)?;
         self.wei_change(
             "bank.DelegateCoins",
             &[pool.as_str(), delegator.as_str()],
@@ -223,7 +204,7 @@ impl<'a> Ledger<'a> {
         delegator: &Account,
         coins: &[Coin],
     ) -> Result<()> {
-        self.debit(pool, coins, &[])?;
+        self.debit(pool, coins)?;
         self.credit(delegator, coins)?;
         if has_nibi(coins) {
             self.wei_change(
@@ -278,16 +259,15 @@ impl<'a> Ledger<'a> {
         minter: &Minter,
         coins: &[Coin],
         from: Option<&Account>,
-        locked: &[Coin],
     ) -> Result<()> {
         let account = Account::parse(&minter.account)?;
         if let Some(from) = from {
-            self.debit(from, coins, locked)?;
+            self.debit(from, coins)?;
             self.received(&account, coins);
             self.transferred(from, &account, coins);
             self.spent(&account, coins);
         } else {
-            self.debit(&account, coins, &[])?;
+            self.debit(&account, coins)?;
         }
         for Coin { denom, amount } in coins {
             let supply = state::supply(self.store, denom)?;
@@ -376,7 +356,7 @@ impl<'a> Ledger<'a> {
     }
 }
 
-fn signed(amount: Uint256) -> Result<Int256> {
+pub fn signed(amount: Uint256) -> Result<Int256> {
     let bytes = amount.to_be_bytes();
     if bytes[0] >= 0x80 {
         return Err(ContractError::InvalidCoins(format!("{amount} wei")));
