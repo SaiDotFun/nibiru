@@ -22,7 +22,7 @@ const (
 // OnDemandBlocks is the consensus state of a node with on_demand_blocks.
 type OnDemandBlocks interface {
 	HoldProposals(submit func())
-	RequestBlock()
+	RequestBlock(height int64)
 }
 
 // AddOnDemandRoutes adds the test_submit_block route. The node calls it only
@@ -98,7 +98,7 @@ func (env *Environment) submitBlock(ctx context.Context, blocks OnDemandBlocks, 
 			return result, nil
 		}
 		if len(accepted) == 0 {
-			blocks.RequestBlock()
+			blocks.RequestBlock(start + 1)
 		}
 		select {
 		case <-ctx.Done():

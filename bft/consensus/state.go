@@ -98,7 +98,7 @@ type State struct {
 
 	// Used only with config.OnDemandBlocks. blockRequests is nil otherwise.
 	proposalMtx   sync.Mutex
-	blockRequests chan struct{}
+	blockRequests chan int64
 
 	// add evidence to the pool
 	// when it's detected
@@ -184,7 +184,7 @@ func NewState(
 		metrics:          NopMetrics(),
 	}
 	if config.OnDemandBlocks {
-		cs.blockRequests = make(chan struct{}, 1)
+		cs.blockRequests = make(chan int64, 1)
 	}
 	for _, option := range options {
 		option(cs)
@@ -845,8 +845,11 @@ func (cs *State) receiveRoutine(maxSteps int) {
 		case <-cs.txNotifier.TxsAvailable():
 			cs.handleTxsAvailable()
 
-		case <-cs.blockRequests:
-			cs.handleTxsAvailable()
+		case height := <-cs.blockRequests:
+			// A repeated request can arrive after its block was committed.
+			if height == rs.Height {
+				cs.handleTxsAvailable()
+			}
 
 		case mi = <-cs.peerMsgQueue:
 			if err := cs.wal.Write(mi); err != nil {

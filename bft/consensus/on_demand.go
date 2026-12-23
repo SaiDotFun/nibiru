@@ -10,12 +10,12 @@ func (cs *State) HoldProposals(submit func()) {
 	submit()
 }
 
-// RequestBlock asks for a block even if the mempool is empty. Consensus ignores
-// the request while it is already working on a block, so callers that need a
-// new height must repeat it. It needs config.OnDemandBlocks.
-func (cs *State) RequestBlock() {
+// RequestBlock asks for the block at height even if the mempool is empty. A
+// request made before consensus is ready for that height can be lost, so repeat
+// it until the block is committed. It needs config.OnDemandBlocks.
+func (cs *State) RequestBlock(height int64) {
 	select {
-	case cs.blockRequests <- struct{}{}:
+	case cs.blockRequests <- height:
 	default:
 	}
 }
