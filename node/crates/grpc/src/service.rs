@@ -61,10 +61,10 @@ pub(crate) struct NodeInfoResponse {
 }
 
 #[derive(Clone, PartialEq, Message)]
-struct GetTxResponse {
+pub(crate) struct GetTxResponse {
     /// `TxRaw` and `Tx` have the same encoding, so this is the transaction.
     #[prost(bytes = "bytes", tag = "1")]
-    tx: Bytes,
+    pub tx: Bytes,
     #[prost(message, optional, tag = "2")]
     tx_response: Option<TxResponse>,
 }

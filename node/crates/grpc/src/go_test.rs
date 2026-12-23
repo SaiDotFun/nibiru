@@ -40,10 +40,10 @@ use tonic::transport::Endpoint;
 use tonic::{Code, Request};
 
 use crate::grpc::Raw;
+use crate::from_json::from_json;
 use crate::json::to_json;
 use crate::methods::{METHODS, POOL};
-use crate::request::from_body;
-use crate::service::NodeInfoResponse;
+use crate::service::{GetTxResponse, NodeInfoResponse};
 use crate::{serve_grpc, serve_rest, Service, VersionInfo, HEIGHT_HEADER};
 
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/node.jsonl");
@@ -354,7 +354,7 @@ fn cases(net: &Value) -> Vec<Case> {
     let mut grpc = |method: &str, body: Value| {
         let path = format!("/{method}");
         let found = METHODS.iter().find(|m| m.path == path).unwrap();
-        let bytes = from_body(found.descriptor.input(), body.to_string().as_bytes()).unwrap();
+        let bytes = from_json(&found.descriptor.input(), &body.to_string()).unwrap();
         all.push(Case {
             path,
             request: Some(BASE64_STANDARD.encode(bytes)),
@@ -450,7 +450,7 @@ fn cases(net: &Value) -> Vec<Case> {
     for body in refused {
         all.push(post("/cosmos/tx/v1beta1/txs", body.clone()));
         let input = METHODS.iter().find(|m| m.path.ends_with("BroadcastTx")).unwrap();
-        let bytes = from_body(input.descriptor.input(), body.to_string().as_bytes()).unwrap();
+        let bytes = from_json(&input.descriptor.input(), &body.to_string()).unwrap();
         all.push(Case {
             path: input.path.clone(),
             request: Some(BASE64_STANDARD.encode(bytes)),
@@ -685,21 +685,55 @@ async fn replay() {
     fail(compare(&servers, &all).await, all.len());
 }
 
-/// Every message that a transaction can hold, each empty and filled, from
-/// `testdata/messages/main.go`.
+/// Every message that a transaction can hold, each empty and filled, and some
+/// JSON that people may write, from `testdata/messages/main.go`.
 #[test]
 fn messages_match_go() {
     let body = POOL.get_message_by_name("cosmos.tx.v1beta1.TxBody").unwrap();
-    let mut wrong = Vec::new();
-    let text = include_str!("../testdata/messages.jsonl");
-    for line in text.lines() {
+    let decode = |v: &Value| v.as_str().map(|v| BASE64_STANDARD.decode(v).unwrap());
+    let (mut wrong, mut total) = (Vec::new(), 0);
+    for line in include_str!("../testdata/messages.jsonl").lines() {
         let go: Value = serde_json::from_str(line).unwrap();
-        let bytes = BASE64_STANDARD.decode(go["body"].as_str().unwrap()).unwrap();
-        let ours = to_json(&body, &bytes);
-        let expected = go["json"].as_str().filter(|_| go["error"].is_null());
-        if ours.as_deref().ok() != expected {
-            wrong.push(format!("{}\n  go   {}\n  ours {ours:?}", go["type"], go["json"]));
+        total += 1;
+        if let Some(bytes) = decode(&go["body"]) {
+            let ours = to_json(&body, &bytes);
+            if ours.as_deref().ok() != go["json"].as_str() {
+                wrong.push(format!("{}\n  go   {}\n  ours {ours:?}", go["type"], go["json"]));
+            }
+        }
+        let Some(json) = go["json"].as_str() else { continue };
+        let (ours, go_read) = (from_json(&body, json), decode(&go["read"]));
+        if ours.as_ref().ok() != go_read.as_ref() {
+            let hex = |b: &Vec<u8>| hex::encode(b);
+            let (go_read, ours) = (go_read.as_ref().map(hex), ours.as_ref().map(hex));
+            let error = &go["read_error"];
+            wrong.push(format!("{} {json}\n  go   {go_read:?} {error}\n  ours {ours:?}", go["type"]));
         }
     }
-    fail(wrong, text.lines().count());
+    fail(wrong, total);
+}
+
+/// The recorded transactions, from the JSON of REST to the bytes on the chain.
+#[test]
+fn reads_whole_transactions() {
+    let (all, ..) = recorded();
+    let tx = POOL.get_message_by_name("cosmos.tx.v1beta1.Tx").unwrap();
+    let raw: Vec<Vec<u8>> = all
+        .iter()
+        .filter(|(c, a)| c.path.ends_with("Service/GetTx") && a.code == 0)
+        .map(|(_, a)| {
+            let reply = BASE64_STANDARD.decode(&a.body).unwrap();
+            GetTxResponse::decode(&reply[..]).unwrap().tx.to_vec()
+        })
+        .collect();
+    assert_eq!(raw.len(), 9);
+    let mut changed = 0;
+    for raw in raw {
+        let json = to_json(&tx, &raw).unwrap();
+        let read = from_json(&tx, &json).unwrap();
+        assert_eq!(to_json(&tx, &read).unwrap(), json);
+        // Go too removes the spaces that these contract messages had.
+        changed += usize::from(read != raw);
+    }
+    assert_eq!(changed, 2, "instantiate and execute");
 }
