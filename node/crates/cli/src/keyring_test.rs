@@ -11,8 +11,8 @@ fn with_io<T>(input: &str, test: impl FnOnce(&mut Io) -> T) -> T {
 
 #[test]
 fn reads_and_converts_records_of_old_versions() {
-    let vectors: Value =
-        serde_json::from_str(include_str!("../testdata/vectors.json")).expect("vectors");
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/vectors.json");
+    let vectors: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     for case in vectors["records"].as_array().expect("a list") {
         let kind = case["kind"].as_str().unwrap();
         let dir = tempfile::tempdir().unwrap();

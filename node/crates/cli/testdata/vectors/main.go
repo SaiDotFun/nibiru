@@ -18,12 +18,14 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	cryptocodec "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/codec"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/hd"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keyring"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/multisig"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/secp256k1"
 	cryptotypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/types"
 )
 
 // The fields and names of the unexported types in crypto/keyring.
+// LegacyMultiInfo is exported.
 type info interface{ isInfo() }
 
 type localInfo struct {
@@ -46,22 +48,9 @@ type offlineInfo struct {
 	Algo   hd.PubKeyType      `json:"algo"`
 }
 
-type multisigPubKeyInfo struct {
-	PubKey cryptotypes.PubKey `json:"pubkey"`
-	Weight uint               `json:"weight"`
-}
-
-type multiInfo struct {
-	Name      string               `json:"name"`
-	PubKey    cryptotypes.PubKey   `json:"pubkey"`
-	Threshold uint                 `json:"threshold"`
-	PubKeys   []multisigPubKeyInfo `json:"pubkeys"`
-}
-
 func (localInfo) isInfo()   {}
 func (ledgerInfo) isInfo()  {}
 func (offlineInfo) isInfo() {}
-func (multiInfo) isInfo()   {}
 
 type record struct {
 	Kind    string `json:"kind"`
@@ -84,7 +73,6 @@ func records() (out []record) {
 	cdc.RegisterConcrete(localInfo{}, "crypto/keys/localInfo", nil)
 	cdc.RegisterConcrete(ledgerInfo{}, "crypto/keys/ledgerInfo", nil)
 	cdc.RegisterConcrete(offlineInfo{}, "crypto/keys/offlineInfo", nil)
-	cdc.RegisterConcrete(multiInfo{}, "crypto/keys/multiInfo", nil)
 
 	add := func(kind string, i info, key cryptotypes.PubKey, private []byte) {
 		out = append(out, record{
@@ -104,8 +92,17 @@ func records() (out []record) {
 		ether.PubKey(), seed[:])
 	add("ledger", ledgerInfo{"old", key, *hd.NewFundraiserParams(1, 118, 2), algo}, key, nil)
 	add("offline", offlineInfo{"old", key, algo}, key, nil)
-	both := multisig.NewLegacyAminoPubKey(1, []cryptotypes.PubKey{key, ether.PubKey()})
-	add("multi", multiInfo{"old", both, 1, []multisigPubKeyInfo{{key, 1}, {ether.PubKey(), 1}}}, both, nil)
+	other := &secp256k1.PrivKey{Key: append([]byte{1}, seed[1:]...)}
+	both := multisig.NewLegacyAminoPubKey(1, []cryptotypes.PubKey{key, other.PubKey()})
+	multi, err := keyring.NewLegacyMultiInfo("old", both)
+	if err != nil {
+		panic(err)
+	}
+	out = append(out, record{
+		Kind:    "multi",
+		Bytes:   hex.EncodeToString(keyring.MarshalInfo(multi)),
+		Address: hex.EncodeToString(both.Address()),
+	})
 	return out
 }
 

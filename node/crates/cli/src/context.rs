@@ -105,10 +105,10 @@ impl Client {
         let account = self.account_json(address, 0)?;
         let mut account: Value = serde_json::from_str(&account)?;
         // Vesting, module and Ethereum accounts wrap the basic one.
-        while let Some(inner) =
-            ["base_vesting_account", "base_account"].iter().find_map(|k| account.get_mut(k))
+        while let Some(key) =
+            ["base_vesting_account", "base_account"].iter().find(|k| account.get(k).is_some())
         {
-            account = inner.take();
+            account = account[*key].take();
         }
         let number = |key: &str| {
             account[key]

@@ -5,7 +5,7 @@ use serde_json::{Number, Value};
 
 /// JSON as Go writes it, which also escapes `<`, `>`, `&` and two separators.
 /// Outside strings, JSON has none of these characters.
-pub fn go_json(value: &impl Serialize) -> String {
+pub fn go_json(value: &(impl Serialize + ?Sized)) -> String {
     let json = serde_json::to_string(value).expect("plain data");
     escape_html(&json)
 }
@@ -18,7 +18,7 @@ pub fn object(fields: &[(&str, String)]) -> String {
 }
 
 /// Go's `json.MarshalIndent` with this indent.
-pub fn go_json_indent(value: &impl Serialize, indent: &str) -> String {
+pub fn go_json_indent(value: &(impl Serialize + ?Sized), indent: &str) -> String {
     indented(&go_json(value), indent)
 }
 

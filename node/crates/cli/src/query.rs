@@ -8,7 +8,7 @@ use anyhow::{anyhow, bail, ensure, Context as _, Result};
 use base64::prelude::{Engine, BASE64_STANDARD};
 use clap::{Args, Subcommand};
 use nibiru_node_tx::{EthTx, EthTxKind};
-use prost_reflect::{DynamicMessage, Value as ProtoValue};
+use prost_reflect::{DynamicMessage, ReflectMessage, Value as ProtoValue};
 use serde_json::value::RawValue;
 use serde_json::{json, Value};
 

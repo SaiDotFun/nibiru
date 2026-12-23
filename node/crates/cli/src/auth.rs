@@ -1,7 +1,6 @@
 //! `tx sign` and the other commands for transactions in files.
 
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, ensure, Context as _, Result};

@@ -355,7 +355,7 @@ fn add(args: AddArgs, keyring: &mut Keyring, format: &str, io: &mut Io) -> Resul
     if replace {
         ensure!(io.confirm(&format!("override the existing name {name}"))?, "aborted");
     }
-    let mut print = |record: &Record, mnemonic: &str, io: &mut Io| -> Result<()> {
+    let print = |record: &Record, mnemonic: &str, io: &mut Io| -> Result<()> {
         let mut output = KeyOutput::new(record, "nibi")?;
         if format == "json" {
             output.mnemonic = mnemonic.into();

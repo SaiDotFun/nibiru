@@ -4,8 +4,8 @@ use super::*;
 
 #[test]
 fn yaml_is_that_of_go() {
-    let vectors: Value =
-        serde_json::from_str(include_str!("../testdata/vectors.json")).expect("vectors");
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/vectors.json");
+    let vectors: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let cases = vectors["yaml"].as_array().expect("a list");
     let mut failed = 0;
     for case in cases {
