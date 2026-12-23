@@ -15,6 +15,7 @@ nibiru-bft-evidence = { path = "../bft-evidence" }
 nibiru-bft-light = { path = "../bft-light" }
 nibiru-bft-mempool = { path = "../bft-mempool" }
 nibiru-bft-p2p = { path = "../bft-p2p" }
+nibiru-bft-pex = { path = "../bft-pex" }
 nibiru-bft-reactor = { path = "../bft-reactor" }
 nibiru-bft-state = { path = "../bft-state" }
 nibiru-bft-statesync = { path = "../bft-statesync" }

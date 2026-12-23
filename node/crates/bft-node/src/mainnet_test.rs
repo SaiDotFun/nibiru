@@ -14,7 +14,7 @@ const MAINNET: &str = "cataclysm-1";
 const OTHER: &str = "other-1";
 
 /// Names its chain, or says nothing about it if that is empty.
-struct App(&'static str);
+pub(crate) struct App(pub(crate) &'static str);
 
 impl Application for App {
     fn info(&self, _: RequestInfo) -> Result<ResponseInfo> {
@@ -64,7 +64,7 @@ fn genesis(chain_id: &str) -> String {
     )
 }
 
-fn home(chain_id: &str) -> (tempfile::TempDir, Config) {
+pub(crate) fn home(chain_id: &str) -> (tempfile::TempDir, Config) {
     let dir = tempfile::tempdir().unwrap();
     let mut config = Config {
         home: dir.path().into(),
