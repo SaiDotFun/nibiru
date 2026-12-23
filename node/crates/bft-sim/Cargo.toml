@@ -1,0 +1,10 @@
+[package]
+name = "nibiru-bft-sim"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+ed25519-consensus = "2.1"
+nibiru-bft-consensus = { path = "../bft-consensus" }
+nibiru-bft-types = { path = "../bft-types" }

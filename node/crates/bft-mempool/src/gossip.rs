@@ -1,0 +1,257 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use nibiru_bft::BoxError;
+use nibiru_bft_p2p::{ChannelDescriptor, Peer, PeerEvent};
+use nibiru_bft_types::proto::mempool::{message::Sum, Message, Txs};
+use nibiru_bft_types::Bytes;
+use prost::Message as _;
+use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
+use tokio::time::sleep;
+
+use crate::{Config, Pool, Rejected};
+
+const CHANNEL: u8 = 0x30;
+/// Memory for the messages of one peer that wait for `CheckTx`. While a block is
+/// applied, none is checked. A peer that needs more loses only its own.
+const ROOM: usize = 4 << 20;
+/// How long to wait for a peer that is behind, or did not take a message.
+const PAUSE: Duration = Duration::from_millis(100);
+
+/// Register this with the switch to get the events for [`gossip`].
+pub fn channel(config: &Config) -> ChannelDescriptor {
+    ChannelDescriptor {
+        id: CHANNEL,
+        priority: 5,
+        send_queue: 1,
+        max_message: max_message(config),
+    }
+}
+
+/// The size of a message with the largest transaction.
+fn max_message(config: &Config) -> usize {
+    let field = |len: usize| 1 + prost::length_delimiter_len(len) + len;
+    field(field(config.max_tx_bytes))
+}
+
+/// Exchanges transactions with peers. Returns when `events` closes. After an
+/// error the node must stop.
+pub async fn gossip(
+    mut events: mpsc::Receiver<PeerEvent>,
+    pool: Arc<Pool>,
+) -> Result<(), BoxError> {
+    // Bounded by the room of each connection.
+    let (batches, queue) = mpsc::unbounded_channel();
+    let checking = pool.clone();
+    let mut checks =
+        tokio::task::spawn_blocking(move || check_all(&checking, queue));
+    let largest = memory(max_message(pool.config()), 1);
+    let mut connections = HashMap::new();
+    let mut last = 0;
+
+    loop {
+        let event = tokio::select! {
+            event = events.recv() => event,
+            // Only a panic ends it before `batches` is gone.
+            done = &mut checks => return Ok(done?),
+        };
+        let Some(event) = event else { break };
+        match event {
+            PeerEvent::Up(peer) => {
+                last += 1;
+                let room = Arc::new(Semaphore::new(ROOM.max(largest)));
+                connections.insert(peer.id(), Connection { number: last, room });
+                if pool.config().broadcast {
+                    tokio::spawn(send_all(pool.clone(), peer, last));
+                }
+            }
+            PeerEvent::Down { peer, .. } => {
+                if let Some(connection) = connections.remove(&peer.id()) {
+                    pool.forget(connection.number);
+                }
+            }
+            PeerEvent::Message { peer, bytes, .. } => {
+                let Some(connection) = connections.get(&peer.id()) else {
+                    continue;
+                };
+                let size = bytes.len();
+                let txs = match decode(bytes, pool.config()) {
+                    Ok(txs) => txs,
+                    Err(err) => {
+                        peer.stop_for_error(err);
+                        continue;
+                    }
+                };
+                let size = memory(size, txs.len()) as u32;
+                // Waiting here would also hold up the peer's votes.
+                match connection.room.clone().try_acquire_many_owned(size) {
+                    Ok(room) => {
+                        let from = connection.number;
+                        // Fails only after a panic, which the loop sees next.
+                        let _ = batches.send(Batch {
+                            from,
+                            txs,
+                            _room: room,
+                        });
+                    }
+                    Err(_) => {
+                        let peer = peer.id();
+                        tracing::debug!(%peer, "too many unchecked txs, dropped some");
+                    }
+                }
+            }
+        }
+    }
+    drop(batches);
+    Ok(checks.await?)
+}
+
+/// What a decoded message of `size` bytes holds while it waits.
+fn memory(size: usize, txs: usize) -> usize {
+    size + size_of::<Batch>() + txs * size_of::<Bytes>()
+}
+
+struct Connection {
+    /// Not the peer's ID: transactions that still wait when it is gone must not
+    /// count as sent by its next connection.
+    number: u64,
+    room: Arc<Semaphore>,
+}
+
+struct Batch {
+    from: u64,
+    txs: Vec<Bytes>,
+    _room: OwnedSemaphorePermit,
+}
+
+/// One at a time, because a sender's transactions must stay in order.
+fn check_all(pool: &Pool, mut queue: mpsc::UnboundedReceiver<Batch>) {
+    while let Some(Batch { from, txs, _room }) = queue.blocking_recv() {
+        for tx in txs {
+            // The node stops, so the rest does not matter.
+            if queue.is_closed() {
+                return;
+            }
+            match pool.check_tx(tx, Some(from)) {
+                Ok(_) | Err(Rejected::Seen | Rejected::Full { .. }) => {}
+                Err(err) => {
+                    tracing::info!(connection = from, %err, "refused a transaction")
+                }
+            }
+        }
+    }
+}
+
+/// Sends the pool to one peer in order, and then each new transaction.
+async fn send_all(pool: Arc<Pool>, peer: Arc<Peer>, connection: u64) {
+    let mut newest = pool.subscribe();
+    let mut last = 0;
+    let work = async {
+        loop {
+            // Before the look at the pool, so that no change is missed.
+            newest.borrow_and_update();
+            let Some(next) = pool.after(last, connection) else {
+                if newest.changed().await.is_err() {
+                    return;
+                }
+                continue;
+            };
+            // One block behind is close enough to check it.
+            if peer.height() < next.height - 1 {
+                sleep(PAUSE).await;
+                continue;
+            }
+            if !next.peer_has_it && !peer.send(CHANNEL, encode(next.tx)).await {
+                sleep(PAUSE).await;
+                continue;
+            }
+            last = next.number;
+        }
+    };
+    tokio::select! {
+        _ = work => {}
+        _ = peer.closed() => {}
+    }
+}
+
+/// Go sends one transaction in each message, and so do we.
+pub(crate) fn encode(tx: Bytes) -> Bytes {
+    let txs = Txs { txs: vec![tx] };
+    let message = Message {
+        sum: Some(Sum::Txs(txs)),
+    };
+    message.encode_to_vec().into()
+}
+
+/// The transactions of a message. An error means that the peer broke a rule.
+fn decode(bytes: Bytes, config: &Config) -> Result<Vec<Bytes>, BoxError> {
+    let Some(Sum::Txs(Txs { txs })) = Message::decode(bytes)?.sum else {
+        return Err("mempool message without transactions".into());
+    };
+    let max = config.max_tx_bytes;
+    if txs.is_empty() || txs.iter().any(|tx| tx.is_empty()) {
+        return Err("empty transaction, or none".into());
+    }
+    if txs.iter().map(|tx| tx.len()).sum::<usize>() > max {
+        return Err(format!("transactions of more than {max} bytes").into());
+    }
+    Ok(txs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Go's `TestMempoolVectors`.
+    #[test]
+    fn encodes_like_go() {
+        for (tx, want) in [
+            (&[123][..], "0a030a017b"),
+            (
+                b"proto encoding in mempool",
+                "0a1b0a1970726f746f20656e636f64696e6720696e206d656d706f6f6c",
+            ),
+        ] {
+            let encoded = encode(Bytes::copy_from_slice(tx));
+            assert_eq!(hex::encode(&encoded), want);
+            assert_eq!(decode(encoded, &Config::default()).unwrap(), [tx]);
+        }
+    }
+
+    /// The cases of Go's `TestFilterMempoolMsgBytes`.
+    #[test]
+    fn refuses_bad_batches() {
+        let config = Config {
+            max_tx_bytes: 1024,
+            ..Config::default()
+        };
+        let ok = |txs: Vec<Vec<u8>>| {
+            let txs = txs.into_iter().map(Bytes::from).collect();
+            let sum = Some(Sum::Txs(Txs { txs }));
+            let bytes = Message { sum }.encode_to_vec().into();
+            decode(bytes, &config).is_ok()
+        };
+        assert!(ok(vec![b"one".to_vec(), b"two".to_vec()]));
+        assert!(ok(vec![vec![0; 1024]]));
+        assert!(!ok(vec![]));
+        assert!(!ok(vec![vec![]]));
+        assert!(!ok(vec![vec![]; 10_000]));
+        assert!(!ok(vec![vec![0; 1025]]));
+        assert!(!ok(vec![vec![1]; 1025]));
+        assert!(decode(Bytes::new(), &config).is_err());
+        assert!(decode(Bytes::from_static(&[0xff; 16]), &config).is_err());
+    }
+
+    #[test]
+    fn the_largest_transaction_fits_the_channel() {
+        for max_tx_bytes in [1, 125, 126, 127, 128, 16_384, 1 << 20] {
+            let config = Config {
+                max_tx_bytes,
+                ..Config::default()
+            };
+            let encoded = encode(vec![0; max_tx_bytes].into());
+            assert_eq!(encoded.len(), channel(&config).max_message);
+        }
+    }
+}
