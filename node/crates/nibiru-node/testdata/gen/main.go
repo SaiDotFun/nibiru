@@ -1,10 +1,12 @@
 // Command gen writes block.json: the Go node's state at the start of a block's
 // transactions, the transactions, their results, and the records they changed.
 // With the argument "evm" it writes evm_block.json, a block of Ethereum
-// transactions. Run from the repo root:
+// transactions, and with "alias" alias_block.json, a block of the EVM module's
+// other messages. Run from the repo root:
 //
 //	go run ./node/crates/nibiru-node/testdata/gen > node/crates/nibiru-node/testdata/block.json
 //	go run ./node/crates/nibiru-node/testdata/gen evm > node/crates/nibiru-node/testdata/evm_block.json
+//	go run ./node/crates/nibiru-node/testdata/gen alias > node/crates/nibiru-node/testdata/alias_block.json
 package main
 
 import (
@@ -83,6 +85,10 @@ func dump(c *testapp.HashChain) map[string]string {
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "evm" {
 		evmBlock()
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "alias" {
+		aliasBlock()
 		return
 	}
 	c := must(testapp.NewHashChain(3))
