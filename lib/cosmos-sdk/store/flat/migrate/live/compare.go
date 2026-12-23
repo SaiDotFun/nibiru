@@ -127,17 +127,19 @@ func compare(
 			if err != nil {
 				return err
 			}
-			trees[store], summaries[store] = t, new(lthash.Summary)
+			// The workers use sum and not the map, which still grows.
+			sum := new(lthash.Summary)
+			trees[store], summaries[store] = t, sum
 			shards, err := t.shards(opts.shardRecords)
 			if err != nil {
 				return err
 			}
 			for _, s := range shards {
 				group.Go(func() error {
-					var sum lthash.Summary
+					var part lthash.Summary
 					var count int64
 					if err := s.walk(groupCtx, func(key, value []byte) error {
-						sum.Add(s.store, key, value)
+						part.Add(s.store, key, value)
 						count++
 						return nil
 					}); err != nil {
@@ -145,7 +147,7 @@ func compare(
 					}
 					mu.Lock()
 					defer mu.Unlock()
-					summaries[s.store].Merge(&sum)
+					sum.Merge(&part)
 					records += count
 					return nil
 				})
@@ -294,6 +296,9 @@ type limitedSource struct {
 }
 
 func (s limitedSource) Get(key []byte) ([]byte, error) {
+	if err := s.ctx.Err(); err != nil {
+		return nil, err
+	}
 	if s.limiter != nil {
 		if err := s.limiter.Wait(s.ctx); err != nil {
 			return nil, err
