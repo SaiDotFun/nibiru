@@ -14,12 +14,12 @@ pub struct DenomRecord {
     pub admin: String,
 }
 
+/// The host imports the parameters and denoms as raw records right after
+/// instantiation, so they are not part of this message.
 #[cw_serde]
 pub struct InstantiateMsg {
     /// Account that may update the parameters: the gov module account.
     pub authority: String,
-    pub params: Params,
-    pub denoms: Vec<DenomRecord>,
 }
 
 /// Bank metadata as the SDK's JSON encodes it, which omits empty fields.

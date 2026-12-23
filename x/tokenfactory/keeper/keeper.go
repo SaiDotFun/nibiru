@@ -30,7 +30,8 @@ type Keeper struct {
 	communityPoolKeeper tftypes.CommunityPoolKeeper
 	sudoKeeper          sudokeeper.Keeper
 	// wasm is nil until BindWasm, which leaves the native module in charge.
-	wasm *wasmkeeper.Keeper
+	wasm         *wasmkeeper.Keeper
+	contractCode func() []byte
 
 	// the address capable of executing a MsgUpdateParams message. Typically,
 	// this should be the x/gov module account.

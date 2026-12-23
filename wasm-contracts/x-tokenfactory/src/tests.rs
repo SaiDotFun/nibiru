@@ -50,7 +50,8 @@ fn record(denom: &str, admin: &str) -> DenomRecord {
     }
 }
 
-fn setup(denoms: Vec<DenomRecord>) -> Result<TestDeps, ContractError> {
+/// Instantiates the contract, then writes the records the host imports.
+fn setup(denoms: Vec<DenomRecord>) -> TestDeps {
     let mut querier = MockQuerier::new(&[]);
     querier.update_ext_raw(|module, key| {
         assert_eq!(module, Module::Bank);
@@ -64,11 +65,14 @@ fn setup(denoms: Vec<DenomRecord>) -> Result<TestDeps, ContractError> {
     };
     let msg = InstantiateMsg {
         authority: GOV.into(),
-        params: params(4_000_000),
-        denoms,
     };
-    instantiate(deps.as_mut(), mock_env(), mock_info("creator", &[]), msg)?;
-    Ok(deps)
+    instantiate(deps.as_mut(), mock_env(), mock_info("creator", &[]), msg)
+        .unwrap();
+    PARAMS.save(&mut deps.storage, &params(4_000_000)).unwrap();
+    for DenomRecord { denom, admin } in denoms {
+        ADMINS.save(&mut deps.storage, &denom, &admin).unwrap();
+    }
+    deps
 }
 
 /// Runs a message and returns the host operations it emits.
@@ -124,7 +128,7 @@ fn change_admin(denom: &str, new_admin: &str) -> ExecuteMsg {
 
 #[test]
 fn create_denom_requires_gov_root_or_tf_oper() {
-    let mut deps = setup(vec![]).unwrap();
+    let mut deps = setup(vec![]);
     for sender in [GOV, ROOT, OPER] {
         let denom = format!("tf/{sender}/nusd");
         assert_eq!(
@@ -154,7 +158,7 @@ fn create_denom_requires_gov_root_or_tf_oper() {
 
 #[test]
 fn create_denom_rejects_bad_and_claimed_names() {
-    let mut deps = setup(vec![]).unwrap();
+    let mut deps = setup(vec![]);
     for subdenom in ["", "a/b"] {
         assert!(matches!(
             run(&mut deps, ROOT, create(subdenom)),
@@ -173,7 +177,7 @@ fn create_denom_rejects_bad_and_claimed_names() {
 
 #[test]
 fn change_admin_moves_every_admin_right() {
-    let mut deps = setup(vec![record(NUSD, ROOT)]).unwrap();
+    let mut deps = setup(vec![record(NUSD, ROOT)]);
     assert!(matches!(
         run(&mut deps, "stranger", change_admin(NUSD, "stranger")),
         Err(ContractError::CannotChangeAdmin { .. })
@@ -205,7 +209,7 @@ fn change_admin_moves_every_admin_right() {
 
 #[test]
 fn mint_and_burn_default_to_the_sender() {
-    let mut deps = setup(vec![record(NUSD, ROOT)]).unwrap();
+    let mut deps = setup(vec![record(NUSD, ROOT)]);
     for (address, want) in
         [(None, ROOT), (Some("other"), "other"), (Some("OTHER"), "other")]
     {
@@ -239,7 +243,7 @@ fn mint_and_burn_default_to_the_sender() {
 
 #[test]
 fn burn_native_only_spends_from_the_sender() {
-    let mut deps = setup(vec![]).unwrap();
+    let mut deps = setup(vec![]);
     let burn = |amount: u32| ExecuteMsg::BurnNative {
         denom: "unibi".into(),
         amount: amount.into(),
@@ -260,7 +264,7 @@ fn burn_native_only_spends_from_the_sender() {
 
 #[test]
 fn metadata_edits_check_the_admin_or_sudo() {
-    let mut deps = setup(vec![record(NUSD, "admin")]).unwrap();
+    let mut deps = setup(vec![record(NUSD, "admin")]);
     // The SDK omits empty fields from its JSON.
     let metadata: Metadata = from_json(
         br#"{"denom_units":[{"denom":"ibc/F0"},{"denom":"USDC","exponent":6}],
@@ -293,7 +297,7 @@ fn metadata_edits_check_the_admin_or_sudo() {
 
 #[test]
 fn only_governance_updates_params() {
-    let mut deps = setup(vec![]).unwrap();
+    let mut deps = setup(vec![]);
     let update = |gas| ExecuteMsg::UpdateParams {
         params: params(gas),
     };
@@ -316,8 +320,7 @@ fn denoms_lists_exactly_one_creator() {
         record("tf/a/alpha", ""),
         record("tf/ab/other", "x"),
         record("tf/a0/other", "x"),
-    ])
-    .unwrap();
+    ]);
     let denoms = |creator: &str| {
         ask::<Vec<String>>(
             &deps,
@@ -332,27 +335,33 @@ fn denoms_lists_exactly_one_creator() {
 }
 
 #[test]
-fn import_rejects_bad_state_and_keeps_abandoned_denoms() {
-    assert_eq!(
-        setup(vec![record(NUSD, ROOT), record(NUSD, ROOT)]).err(),
-        Some(ContractError::DuplicateDenom(NUSD.into()))
-    );
-    for denom in ["unibi", "tf//nusd", "tf/root/", "factory/root/nusd"] {
-        assert_eq!(
-            setup(vec![record(denom, ROOT)]).err(),
-            Some(ContractError::InvalidDenom(denom.into()))
-        );
-    }
-    let mut deps = setup(vec![record(NUSD, "")]).unwrap();
+fn nobody_controls_an_abandoned_denom() {
+    let mut deps = setup(vec![record(NUSD, "")]);
     assert!(matches!(
         run(&mut deps, ROOT, mint(NUSD, 1, None)),
         Err(ContractError::NotAdmin { .. })
     ));
 }
 
+/// The host writes and reads these exact bytes.
+#[test]
+fn storage_layout_is_stable() {
+    let deps = setup(vec![record(NUSD, ROOT)]);
+    for (key, value) in [
+        (b"authority".to_vec(), r#""gov""#),
+        (
+            b"params".to_vec(),
+            r#"{"denom_creation_gas_consume":"4000000"}"#,
+        ),
+        ([b"\x00\x06admins", NUSD.as_bytes()].concat(), r#""root""#),
+    ] {
+        assert_eq!(deps.storage.get(&key), Some(value.as_bytes().to_vec()));
+    }
+}
+
 #[test]
 fn attached_funds_are_rejected() {
-    let mut deps = setup(vec![]).unwrap();
+    let mut deps = setup(vec![]);
     let info = mock_info(ROOT, &coins(1, "unibi"));
     assert_eq!(
         execute(deps.as_mut(), mock_env(), info, create("nusd")),

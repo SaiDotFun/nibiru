@@ -49,6 +49,10 @@ Host code reads these keys directly:
   can mint, burn, or edit the denom.
 - `authority`: the account that may update the parameters.
 
+At activation the instantiate message sets `authority`, and the host imports
+`params` and `admins` as raw records. It then compares every record with the Go
+state and deletes the Go state.
+
 ## Differences From the Go Module
 
 - A subdenom that bank metadata validation rejects, such as one with a space,

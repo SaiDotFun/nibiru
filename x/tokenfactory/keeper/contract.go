@@ -10,10 +10,13 @@ import (
 	sdkmath "cosmossdk.io/math"
 
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
+	"github.com/NibiruChain/nibiru/v2/x/collections"
 	"github.com/NibiruChain/nibiru/v2/x/tokenfactory/types"
 	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
 	wasmtypes "github.com/NibiruChain/nibiru/v2/x/wasm/types"
+	"github.com/NibiruChain/nibiru/v2/x/wasm/xcontract"
 )
 
 // ContractRole is the Wasm registry role of the x-tokenfactory contract. Once
@@ -36,20 +39,11 @@ type contractParams struct {
 	DenomCreationGasConsume uint64 `json:"denom_creation_gas_consume,string"`
 }
 
-type contractDenom struct {
-	Denom string `json:"denom"`
-	Admin string `json:"admin"`
+// BindWasm lets the keeper find, call and activate the x-tokenfactory contract.
+// The code is the contract's optimized Wasm.
+func (k *Keeper) BindWasm(wasm *wasmkeeper.Keeper, code func() []byte) {
+	k.wasm, k.contractCode = wasm, code
 }
-
-// ContractInstantiateMsg carries the module's state into a new instance.
-type ContractInstantiateMsg struct {
-	Authority string          `json:"authority"`
-	Params    contractParams  `json:"params"`
-	Denoms    []contractDenom `json:"denoms"`
-}
-
-// BindWasm lets the keeper find and call the x-tokenfactory contract.
-func (k *Keeper) BindWasm(wasm *wasmkeeper.Keeper) { k.wasm = wasm }
 
 // ContractAddr returns the registered instance, if any. The lookup is free, so
 // binding Wasm does not change the gas used while the native module is active.
@@ -60,18 +54,68 @@ func (k Keeper) ContractAddr(ctx sdk.Context) (sdk.AccAddress, bool) {
 	return k.wasm.XContract(ctx.WithGasMeter(sdk.NewInfiniteGasMeter()), ContractRole)
 }
 
-// ContractSnapshot returns the message that moves this state to a contract.
-func (k Keeper) ContractSnapshot(ctx sdk.Context) ContractInstantiateMsg {
-	genesis := k.ExportGenesis(ctx)
-	msg := ContractInstantiateMsg{
-		Authority: k.authority,
-		Params:    contractParams(genesis.Params),
-		Denoms:    make([]contractDenom, len(genesis.FactoryDenoms)),
+// ContractSender uploads and instantiates the contract.
+func ContractSender() sdk.AccAddress {
+	return authtypes.NewModuleAddress("x-tokenfactory-adapter")
+}
+
+func (k Keeper) contract() xcontract.Contract[xcontract.None] {
+	return xcontract.Contract[xcontract.None]{
+		Wasm:    k.wasm,
+		Role:    ContractRole,
+		Label:   "x-tokenfactory",
+		Creator: ContractSender(),
+		Code:    k.contractCode(),
+		Fields:  []xcontract.Field{{Key: "authority", Value: k.authority}},
+		Store:   k.storeKey,
+		LegacyPrefixes: [][]byte{
+			types.KeyPrefixDenom.Prefix(),
+			types.KeyPrefixCreator.Prefix(),
+			types.KeyPrefixModuleParams.Prefix(),
+			types.KeyPrefixDenomAdmin.Prefix(),
+			types.KeyPrefixCreatorIndexer.Prefix(),
+		},
+		Records: k.contractRecords,
 	}
-	for i, denom := range genesis.FactoryDenoms {
-		msg.Denoms[i] = contractDenom{Denom: denom.Denom, Admin: denom.AuthorityMetadata.Admin}
+}
+
+// contractRecords streams the module's own state in the contract's layout.
+func (k Keeper) contractRecords(ctx sdk.Context, emit xcontract.Emit) error {
+	params, err := k.Store.ModuleParams.Get(ctx)
+	if err != nil {
+		return fmt.Errorf("read tokenfactory params: %w", err)
 	}
-	return msg
+	value, err := json.Marshal(contractParams(params))
+	if err != nil {
+		return err
+	}
+	if err := emit(contractParamsKey, value); err != nil {
+		return err
+	}
+	iter := k.Store.denomAdmins.Iterate(ctx, collections.Range[string]{})
+	defer iter.Close()
+	for ; iter.Valid(); iter.Next() {
+		value, err := json.Marshal(iter.Value().Admin)
+		if err != nil {
+			return err
+		}
+		if err := emit(contractAdminKey(iter.Key()), value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ActivateContract moves the module's state into the contract during the
+// enabling upgrade.
+func (k Keeper) ActivateContract(ctx sdk.Context) error {
+	return k.contract().Activate(ctx)
+}
+
+// InitContract checks an instance restored by Wasm genesis against the
+// module's genesis. It installs the contract only when create is true.
+func (k Keeper) InitContract(ctx sdk.Context, create bool) error {
+	return k.contract().Init(ctx, create)
 }
 
 // executeContract runs one action as the account that signed the protobuf
@@ -156,9 +200,12 @@ func (k Keeper) contractParamsAt(ctx sdk.Context, addr sdk.AccAddress) (types.Mo
 	return types.ModuleParams(params), nil
 }
 
+func contractAdminKey(denom string) []byte {
+	return append(bytes.Clone(contractAdminsPrefix), denom...)
+}
+
 func (k Keeper) contractAdmin(ctx sdk.Context, addr sdk.AccAddress, denom string) (admin string, err error) {
-	key := append(bytes.Clone(contractAdminsPrefix), denom...)
-	data := k.wasm.QueryRaw(ctx, addr, key)
+	data := k.wasm.QueryRaw(ctx, addr, contractAdminKey(denom))
 	if data == nil {
 		return "", types.ErrGetAdmin.Wrapf("denom not found: %s", denom)
 	}

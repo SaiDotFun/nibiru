@@ -33,8 +33,6 @@ pub enum ContractError {
     FundsNotAllowed,
     #[error("denom format error: expected \"tf/{{creator-bech32}}/{{subdenom}}\", got {0}")]
     InvalidDenom(String),
-    #[error("duplicate denom: {0}")]
-    DuplicateDenom(String),
     #[error("attempting to create denom that is already registered (has bank metadata): {0}")]
     AlreadyRegistered(String),
     #[error("denom not found: {0}")]
@@ -64,16 +62,7 @@ pub fn instantiate(
 ) -> Result<Response, ContractError> {
     reject_funds(&info)?;
     deps.api.addr_validate(&msg.authority)?;
-    validate_params(&msg.params)?;
     AUTHORITY.save(deps.storage, &msg.authority)?;
-    PARAMS.save(deps.storage, &msg.params)?;
-    for DenomRecord { denom, admin } in msg.denoms {
-        validate_denom(&denom)?;
-        if ADMINS.has(deps.storage, &denom) {
-            return Err(ContractError::DuplicateDenom(denom));
-        }
-        ADMINS.save(deps.storage, &denom, &admin)?;
-    }
     Ok(Response::new())
 }
 
@@ -128,7 +117,9 @@ pub fn execute(
             if sender != authority {
                 return Err(ContractError::NotAuthority { authority, sender });
             }
-            validate_params(&params)?;
+            if params.denom_creation_gas_consume.is_zero() {
+                return Err(ContractError::InvalidParams);
+            }
             PARAMS.save(deps.storage, &params)?;
             response.add_attribute("action", "update_params")
         }
@@ -243,13 +234,6 @@ fn reject_funds(info: &MessageInfo) -> Result<(), ContractError> {
 fn require_positive(amount: Uint256) -> Result<(), ContractError> {
     if amount.is_zero() {
         return Err(ContractError::ZeroAmount);
-    }
-    Ok(())
-}
-
-fn validate_params(params: &Params) -> Result<(), ContractError> {
-    if params.denom_creation_gas_consume.is_zero() {
-        return Err(ContractError::InvalidParams);
     }
     Ok(())
 }

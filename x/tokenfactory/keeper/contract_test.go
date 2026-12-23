@@ -1,7 +1,6 @@
 package keeper_test
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 
@@ -35,20 +34,10 @@ func (s *TestSuite) activateContract(ctx sdk.Context) (tfkeeper.Keeper, sdk.AccA
 	s.Require().NoError(err)
 
 	k := s.keeper
-	k.BindWasm(&s.app.WasmKeeper)
-	msg, err := json.Marshal(k.ContractSnapshot(ctx))
-	s.Require().NoError(err)
-
-	creator := authtypes.NewModuleAddress("x-tokenfactory-adapter")
-	wasm := wasmkeeper.NewGovPermissionKeeper(&s.app.WasmKeeper)
-	codeID, _, err := wasm.Create(ctx, creator, code, &wasmtypes.AccessConfig{
-		Permission: wasmtypes.AccessTypeNobody,
-	})
-	s.Require().NoError(err)
-	addr, _, err := wasm.Instantiate(ctx, codeID, creator, nil, msg, "x-tokenfactory", nil)
-	s.Require().NoError(err)
-	s.Require().NoError(s.app.WasmKeeper.RegisterXContract(ctx, tfkeeper.ContractRole, addr))
-	s.Require().NoError(wasm.PinCode(ctx, codeID))
+	k.BindWasm(&s.app.WasmKeeper, func() []byte { return code })
+	s.Require().NoError(k.ActivateContract(ctx))
+	addr, active := k.ContractAddr(ctx)
+	s.Require().True(active)
 	return k, addr
 }
 
@@ -131,6 +120,10 @@ func (s *TestSuite) TestContractMatchesModule() {
 	wasmCtx, _ := s.ctx.CacheContext()
 	contract, contractAddr := s.activateContract(wasmCtx)
 	s.Require().Equal(s.keeper.ExportGenesis(goCtx), contract.ExportGenesis(wasmCtx))
+	s.Require().NoError(contract.ActivateContract(wasmCtx), "activation is idempotent")
+	legacy := wasmCtx.KVStore(s.app.GetKey(types.StoreKey)).Iterator(nil, nil)
+	s.False(legacy.Valid(), "activation must delete the module's own state")
+	s.Require().NoError(legacy.Close())
 
 	for _, tc := range []struct {
 		name    string
@@ -265,7 +258,7 @@ func (s *TestSuite) TestBoundKeeperIsUnchangedBeforeActivation() {
 	sender := testutil.NewAccAddress().String()
 	s.GrantSudo(sender)
 	bound := s.keeper
-	bound.BindWasm(&s.app.WasmKeeper)
+	bound.BindWasm(&s.app.WasmKeeper, nil)
 	gas := func(k tfkeeper.Keeper) uint64 {
 		ctx, _ := s.ctx.CacheContext()
 		ctx = ctx.WithGasMeter(sdk.NewGasMeter(5_000_000))
