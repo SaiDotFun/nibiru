@@ -9,7 +9,6 @@ import (
 	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/eth/tracers"
 	"github.com/ethereum/go-ethereum/eth/tracers/logger"
-	tracersnative "github.com/ethereum/go-ethereum/eth/tracers/native"
 	"github.com/ethereum/go-ethereum/params"
 )
 
@@ -49,8 +48,7 @@ func NewTracer(
 	case TracerStruct:
 		return NewDefaultTracer().Hooks
 	default:
-		// The no-op tracer, `return NewNoOpTracer().Hooks` is meant for testing
-		// in geth, not production.
+		// geth's no-op tracer is meant for testing, not production.
 		return NewDefaultTracer().Hooks
 	}
 }
@@ -74,11 +72,4 @@ type TxTraceResult struct {
 	TxHash gethcommon.Hash `json:"txHash"`           // transaction hash
 	Result any             `json:"result,omitempty"` // Trace results produced by the tracer
 	Error  string          `json:"error,omitempty"`  // Trace failure produced by the tracer
-}
-
-// NewNoOpTracer creates a no-op vm.Tracer
-func NewNoOpTracer() (tracer *tracers.Tracer) {
-	// This function cannot error, so we ignore the second return value
-	tracer, _ = tracersnative.NewNoopTracer(nil, nil, nil)
-	return tracer
 }

@@ -6,7 +6,6 @@ import (
 	"math/big"
 
 	gethcommon "github.com/ethereum/go-ethereum/common"
-	gethcore "github.com/ethereum/go-ethereum/core"
 	gethvm "github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/holiman/uint256"
@@ -235,32 +234,6 @@ func WeiToNative(weiAmount *big.Int) (evmDenomAmount *big.Int) {
 	return new(big.Int).Quo(weiAmount, pow10)
 }
 
-// WeiToNativeMustU256 is identical to [WeiToNative], except it returns a
-// [uint256.Int] instead of a [big.Int].
-//
-// NOTE: It's okay to panic on overflow here because NIBI has a max supply of
-// 1.5 billion. That means the highest amount of NIBI is in wei units is
-// 1.5 * 10^{9} * 10^{18} == 1.5        * 10^{27},
-// whereas the maximum uint256 value is
-// 2^{256} - 1            == 1.15792089 * 10^{77}
-func WeiToNativeMustU256(wei *big.Int) (evmDenomAmount *uint256.Int) {
-	weiSign := wei.Sign()
-	if weiSign < 0 {
-		panic(fmt.Errorf(
-			"uint256 error: uint256 cannot be parsed from the negative big.Int %s", wei),
-		)
-	}
-
-	bigM := WeiToNative(wei) // <- The output value
-	evmDenomAmount, isOverflow := uint256.FromBig(new(big.Int).Abs(bigM))
-	if isOverflow {
-		panic(fmt.Errorf(
-			"uint256 error: uint256 overflow occurred for big.Int value %s", wei),
-		)
-	}
-	return evmDenomAmount
-}
-
 // NativeToWeiU256 is the uint256 equivalent of the [NativeToWei] function.
 func NativeToWeiU256(evmDenomAmount *uint256.Int) (weiAmount *uint256.Int) {
 	out := NativeToWei(evmDenomAmount.ToBig())
@@ -317,8 +290,3 @@ func ParseBlockTimeUnixU64(ctx sdk.Context) uint64 {
 }
 
 var Big0 = big.NewInt(0)
-
-func GasPool(gasLimit uint64) *gethcore.GasPool {
-	gasPool := (gethcore.GasPool)(gasLimit)
-	return &gasPool
-}

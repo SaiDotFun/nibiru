@@ -62,14 +62,3 @@ func (k Keeper) GetCoinbaseAddress(ctx sdk.Context) common.Address {
 
 	return common.BytesToAddress(validator.GetOperator())
 }
-
-// ParseProposerAddr returns current block proposer's address when provided
-// proposer address is empty.
-func ParseProposerAddr(
-	ctx sdk.Context, proposerAddress sdk.ConsAddress,
-) sdk.ConsAddress {
-	if len(proposerAddress) == 0 {
-		proposerAddress = ctx.BlockHeader().ProposerAddress
-	}
-	return proposerAddress
-}

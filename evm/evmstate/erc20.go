@@ -74,10 +74,6 @@ func (e erc20Calls) Mint(
 		nil)
 }
 
-func SDBFromEVM(evmObj *vm.EVM) *SDB {
-	return evmObj.StateDB.(*SDB)
-}
-
 /*
 Transfer implements "ERC20.transfer"
 

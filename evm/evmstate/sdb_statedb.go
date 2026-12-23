@@ -82,10 +82,6 @@ type SDB struct {
 	logLimitErr error // Sticky until the enclosing Ethereum transaction finishes.
 }
 
-func FromVM(evmObj *vm.EVM) *SDB {
-	return evmObj.StateDB.(*SDB)
-}
-
 // NewSDB creates a new state from a given trie.
 func NewSDB(ctx sdk.Context, k *Keeper, txConfig TxConfig) *SDB {
 	sdb := &SDB{
