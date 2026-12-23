@@ -303,6 +303,8 @@ fn answers_on_its_four_servers() {
         let status = node.rpc("status");
         let height = &status["sync_info"]["latest_block_height"];
         assert_eq!(status["node_info"]["network"], CHAIN);
+        assert_eq!(status["node_info"]["moniker"], "anonymous");
+        assert_eq!(status["validator_info"]["voting_power"], "10");
         height.as_str().unwrap().parse::<u64>().unwrap()
     };
     while latest(&node) == 0 {

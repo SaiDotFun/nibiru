@@ -27,7 +27,8 @@ async function step<T>(name: string, run: () => Promise<[T, unknown]>) {
     return value
   } catch (e) {
     failed = true
-    console.log(JSON.stringify({ name, error: String(e).slice(0, 600) }))
+    const error = e instanceof Error ? `${e}\n${e.stack}` : String(e)
+    console.log(JSON.stringify({ name, error: error.slice(0, 1500) }))
     return undefined
   }
 }

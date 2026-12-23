@@ -6,6 +6,7 @@ publish.workspace = true
 description = "The Rust node: application, block store and servers in one process"
 
 [dependencies]
+hex = "0.4"
 humantime = "2"
 nibiru-bft = { path = "../bft" }
 nibiru-bft-crypto = { path = "../bft-crypto" }
@@ -23,7 +24,6 @@ toml = "0.8"
 
 [dev-dependencies]
 base64 = "0.22"
-hex = "0.4"
 k256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 nibiru-node-ante = { path = "../ante" }
 nibiru-node-tx = { path = "../tx" }

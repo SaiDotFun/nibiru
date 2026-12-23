@@ -35,18 +35,24 @@ NODES = {"go": 48000, "rust": 49000}
 failures = 0
 Answers = dict[str, Any]
 
+
 def run(*args: Any, cwd: Path | None = None) -> str:
     done = subprocess.run(
         [str(a) for a in args], capture_output=True, text=True, cwd=cwd, timeout=60
     )
     if done.returncode:
-        raise RuntimeError((done.stderr or done.stdout).strip()[:900])
+        # Without the help that nibid adds to an error.
+        why = (done.stderr or done.stdout).split("\nUsage:")[0]
+        raise RuntimeError(why.strip()[:900])
     return done.stdout or done.stderr
+
 
 def url(node: str, server: int) -> str:
     return f"http://127.0.0.1:{NODES[node] + server}"
 
+
 RPC, ETH = 657, 545
+
 
 def report(name: str, answers: Answers) -> None:
     global failures
@@ -57,6 +63,7 @@ def report(name: str, answers: Answers) -> None:
     print(f"DIFFERENT  {name}")
     for node, answer in answers.items():
         print(f"    {node:5}{json.dumps(answer)[:900]}")
+
 
 def step(name: str, ask) -> Answers:
     """Asks both nodes at the same time."""
@@ -71,6 +78,7 @@ def step(name: str, ask) -> Answers:
         answers = dict(zip(NODES, pool.map(answer, NODES)))
     report(name, answers)
     return answers
+
 
 def make_homes() -> str:
     """Returns the address of the Go client's key."""
@@ -121,6 +129,7 @@ def make_homes() -> str:
     )
     return owner
 
+
 def start(node: str) -> subprocess.Popen:
     base = NODES[node]
     command = [NIBIRUD, HOME / "rust"]
@@ -140,6 +149,7 @@ def start(node: str) -> subprocess.Popen:
         [str(a) for a in command], stdout=log, stderr=subprocess.STDOUT
     )
 
+
 def wait_for_blocks(node: str) -> None:
     for _ in range(150):
         try:
@@ -152,8 +162,10 @@ def wait_for_blocks(node: str) -> None:
         time.sleep(0.2)
     raise SystemExit(f"the {node} node makes no blocks, see {HOME / node}.log")
 
+
 def cast(node: str, command: str, *args: str) -> str:
-    return run("cast", command, *args, "--rpc-url", url(node, ETH)).strip()
+    return run("cast", command, "--rpc-url", url(node, ETH), *args).strip()
+
 
 def receipt(text: str) -> Any:
     found = json.loads(text)
@@ -161,12 +173,19 @@ def receipt(text: str) -> Any:
     logs = [{k: log[k] for k in ("address", "topics", "data")} for log in found["logs"]]
     return {**{name: found.get(name) for name in names}, "logs": logs}
 
+
 def use_cast() -> None:
     key = ("--private-key", CAST_KEY, "--json")
     hashes = {}
 
     def send(node: str, *args: str) -> Any:
-        text = cast(node, "send", *key, *args)
+        try:
+            text = cast(node, "send", *key, *args)
+        except RuntimeError as e:
+            # It names the transaction if only the wait for it failed.
+            if sent := re.search(r"0x[0-9a-f]{64}", str(e)):
+                hashes[node] = sent[0]
+            raise
         hashes[node] = json.loads(text)["transactionHash"]
         return receipt(text)
 
@@ -180,23 +199,19 @@ def use_cast() -> None:
     step("cast code", lambda n: cast(n, "code", contract))
     step("cast call", lambda n: cast(n, "call", contract))
     step("cast send, a call", lambda n: send(n, contract))
-    step(
-        "cast receipt", lambda n: receipt(cast(n, "receipt", "--json", hashes[n]))
-    )
+    step("cast receipt", lambda n: receipt(cast(n, "receipt", "--json", hashes[n])))
 
     def logs(node: str) -> Any:
-        found = cast(
-            node, "logs", "--json", "--from-block", "1", "--address", contract
-        )
+        found = cast(node, "logs", "--json", "--from-block", "1", "--address", contract)
         return [[log["topics"], log["data"]] for log in json.loads(found)]
 
     step("cast logs", logs)
+
 
 def use_cosmjs(recipient: str) -> None:
     def ask(node: str) -> dict[str, Any]:
         done = subprocess.run(
             ["bun", "clients.ts", url(node, RPC), str(WASM), recipient],
-
             cwd=SDK,
             capture_output=True,
             text=True,
@@ -211,10 +226,12 @@ def use_cosmjs(recipient: str) -> None:
     for name in answers["go"] | answers["rust"]:
         report(f"CosmJS, {name}", {n: a.get(name) for n, a in answers.items()})
 
+
 def use_nibid(owner: str) -> None:
     def cli(node: str, *args: str) -> Any:
         where = ("--node", url(node, RPC), "--home", str(HOME / "go"))
-        text = run(NIBID, *args, *where, "--output", "json")
+        form = () if args == ("status",) else ("--output", "json")
+        text = run(NIBID, *args, *where, *form)
         return json.loads(text[text.index("{") :])
 
     hashes = {}
@@ -246,6 +263,7 @@ def use_nibid(owner: str) -> None:
     step("nibid q account", account)
     step("nibid q wasm list-code", lambda n: cli(n, "q", "wasm", "list-code"))
     step("nibid status", lambda n: cli(n, "status")["NodeInfo"]["network"])
+
 
 TO = "nibi1zaavvzxez0elundtn32qnk9lkm8kmcsz44g7xl"
 shutil.copy(HERE / "clients.ts", SDK)

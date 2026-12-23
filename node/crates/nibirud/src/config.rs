@@ -17,9 +17,12 @@ pub struct Config {
 }
 
 /// `config/config.toml`.
-#[derive(Debug, Default, Deserialize, PartialEq)]
+#[derive(Debug, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct BftConfig {
+    /// The node's name, which `status` shows.
+    #[serde(deserialize_with = "name")]
+    pub moniker: String,
     pub rpc: Rpc,
     pub consensus: Consensus,
 }
@@ -74,6 +77,16 @@ server!(Grpc, "0.0.0.0:9900");
 server!(Api, "localhost:1317");
 server!(JsonRpc, "127.0.0.1:8545");
 
+impl Default for BftConfig {
+    fn default() -> Self {
+        Self {
+            moniker: "anonymous".into(),
+            rpc: Rpc::default(),
+            consensus: Consensus::default(),
+        }
+    }
+}
+
 impl Default for Rpc {
     fn default() -> Self {
         Self {
@@ -107,6 +120,16 @@ fn read<T: DeserializeOwned + Default>(path: &Path) -> Result<T> {
         text => text.map_err(|e| format!("{}: {e}", path.display()))?,
     };
     Ok(toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?)
+}
+
+fn name<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<String, D::Error> {
+    let name = String::deserialize(deserializer)?;
+    match name.trim() {
+        "" => Err(D::Error::custom("the name is empty")),
+        _ => Ok(name),
+    }
 }
 
 /// `host:port`, also after `tcp://` as Go writes some of them.
@@ -177,7 +200,7 @@ mod tests {
     #[test]
     fn reads_the_settings_with_the_names_of_go() {
         let config = load(
-            "[rpc]\nladdr = 'tcp://0.0.0.0:1'\n\
+            "moniker = 'solo'\n[rpc]\nladdr = 'tcp://0.0.0.0:1'\n\
              [consensus]\ntimeout_commit = '1m5s'",
             "minimum-gas-prices = '0.025unibi,0other, 3ibc/A1'\n\
              [grpc]\naddress = 'localhost:2'\n\
@@ -185,6 +208,7 @@ mod tests {
              [json-rpc]\naddress = '[::1]:4'",
         )
         .unwrap();
+        assert_eq!(config.bft.moniker, "solo");
         assert_eq!(config.bft.rpc.laddr, "0.0.0.0:1");
         assert_eq!(config.bft.consensus.timeout_commit, Duration::from_secs(65));
         assert_eq!(config.app.grpc.address, "localhost:2");
@@ -209,6 +233,7 @@ mod tests {
     fn names_the_setting_that_it_cannot_use() {
         for (config, app, why) in [
             ("[p2p]\nladdr = 'tcp://0.0.0.0:26656'", "", "`p2p`"),
+            ("moniker = ' '", "", "moniker"),
             ("[rpc]\nladdr = 'unix:///a.sock'", "", "HOST:PORT"),
             ("[rpc]\nladdr = 'localhost'", "", "HOST:PORT"),
             ("[consensus]\ntimeout_commit = '1'", "", "timeout_commit"),

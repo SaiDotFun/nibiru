@@ -16,7 +16,8 @@ use nibiru_bft::TxLimits;
 use nibiru_bft_crypto::NodeKey;
 use nibiru_bft_mempool::{Config as PoolConfig, Pool};
 use nibiru_bft_state::{handshake, Executor, Genesis, Store};
-use nibiru_bft_types::{max_data_bytes, MAX_BLOCK_SIZE};
+use nibiru_bft_types::proto::p2p::{DefaultNodeInfo, DefaultNodeInfoOther};
+use nibiru_bft_types::{max_data_bytes, Bytes, MAX_BLOCK_SIZE};
 use nibiru_node::NodeApp;
 use nibiru_node_eth_rpc::EthApi;
 use nibiru_node_grpc::{serve_grpc, serve_rest, Service, VersionInfo};
@@ -69,7 +70,7 @@ struct Opened {
 }
 
 /// Opens the stores and brings them to the same height. It blocks.
-fn open(home: &Path, config: &Config) -> Result<Opened> {
+fn open(home: &Path, config: &Config, rpc: SocketAddr) -> Result<Opened> {
     let path = home.join("config/genesis.json");
     let file =
         std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -82,6 +83,24 @@ fn open(home: &Path, config: &Config) -> Result<Opened> {
     let key = NodeKey::load(&path)
         .map_err(|e| format!("{}: {e}", path.display()))?
         .0;
+
+    let node_key =
+        NodeKey::load_or_generate(&home.join("config/node_key.json"))?.0;
+    let node_info = DefaultNodeInfo {
+        default_node_id: hex::encode(node_key.public().address()),
+        // Port 0, because this node accepts no peers.
+        listen_addr: "tcp://127.0.0.1:0".into(),
+        // The channels of a Go node. CosmJS does not connect without any.
+        channels: Bytes::from_static(
+            b"\x40\x20\x21\x22\x23\x30\x38\x60\x61\x00",
+        ),
+        moniker: config.bft.moniker.clone(),
+        other: Some(DefaultNodeInfoOther {
+            rpc_address: format!("tcp://{rpc}"),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
 
     // Not `data`, where a Go node keeps its own.
     let data = home.join("rust-data");
@@ -132,6 +151,8 @@ fn open(home: &Path, config: &Config) -> Result<Opened> {
             let _ = report.try_send(format!("the application failed: {e}"));
         }),
         catching_up: Arc::default(),
+        node_info,
+        public_key: key.public(),
     };
     Ok(Opened {
         solo: Solo::new(executor, store.clone(), state, key)?,
@@ -176,7 +197,8 @@ impl Node {
 
         let wait = config.bft.consensus.timeout_commit;
         let home = home.to_path_buf();
-        let opened = spawn_blocking(move || open(&home, &config)).await??;
+        let opened =
+            spawn_blocking(move || open(&home, &config, rpc_address)).await??;
         let node = opened.node;
 
         let version = VersionInfo {

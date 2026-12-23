@@ -33,15 +33,18 @@ pub struct Parts {
     /// Called when the application fails on a transaction for the pool. The
     /// node must stop then, and nothing else may notice.
     pub app_failed: Box<dyn Fn(&nibiru_node_types::Error) + Send + Sync>,
+    /// The node's ID, addresses, channels and moniker. `status` adds the rest.
+    /// CosmJS connects only if none of them is empty.
+    pub node_info: p2p::DefaultNodeInfo,
+    /// The key that this node signs votes with.
+    pub public_key: PublicKey,
     /// Whether the node is in block sync or state sync. The node sets it.
     pub catching_up: Arc<AtomicBool>,
 }
 
 /// This node, as the RPC servers see it.
 ///
-/// It has blocks, consensus state, the application and the pool so far, and only
-/// a part of its status. The methods that need peers, the consensus state machine
-/// or an index fail.
+/// The methods that need peers, the consensus state machine or an index fail.
 pub struct NativeNode {
     parts: Parts,
     genesis: Arc<RawValue>,
@@ -85,9 +88,9 @@ impl NativeNode {
             Rejected::TooLarge { size, max } if size == tx_bytes as i64 => {
                 format!("Tx too large. Max size is {max}, but got {size}")
             }
-            Rejected::TooLarge { size, max } => format!(
-                "tx pre check: tx size is too big: {size}, max: {max}"
-            ),
+            Rejected::TooLarge { size, max } => {
+                format!("tx pre check: tx size is too big: {size}, max: {max}")
+            }
             Rejected::Seen => "tx already exists in cache".into(),
             Rejected::Gas { wanted, .. } if wanted < 0 => {
                 format!("gas wanted {wanted} is negative")
@@ -173,31 +176,24 @@ impl ChainBackend for NativeNode {
         self.parts.store.consensus_params(height).map_err(failed)
     }
 
-    /// The chain, the versions and whether the node is behind.
-    // shortcut: the node's ID, addresses, channels and moniker are empty and its
-    // key is all zeros, until b15's node passes its identity here.
     fn status(&self) -> Result<NodeStatus> {
         let state = self.parts.store.state().map_err(failed)?;
         let version = state.map(|s| s.version).unwrap_or(Version {
             block: BLOCK_PROTOCOL,
             app: 0,
         });
+        let mut node_info = self.parts.node_info.clone();
+        node_info.protocol_version = Some(p2p::ProtocolVersion {
+            p2p: P2P_PROTOCOL,
+            block: version.block,
+            app: version.app,
+        });
+        node_info.network = self.chain_id.clone();
+        node_info.version = env!("CARGO_PKG_VERSION").into();
+        node_info.other.get_or_insert_default().tx_index = "off".into();
         Ok(NodeStatus {
-            node_info: p2p::DefaultNodeInfo {
-                protocol_version: Some(p2p::ProtocolVersion {
-                    p2p: P2P_PROTOCOL,
-                    block: version.block,
-                    app: version.app,
-                }),
-                network: self.chain_id.clone(),
-                version: env!("CARGO_PKG_VERSION").into(),
-                other: Some(p2p::DefaultNodeInfoOther {
-                    tx_index: "off".into(),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            },
-            public_key: PublicKey([0; 32]),
+            node_info,
+            public_key: self.parts.public_key,
             catching_up: self.catching_up()?,
         })
     }
@@ -351,7 +347,10 @@ fn genesis_document(file: &[u8]) -> Result<(String, Arc<RawValue>)> {
         v.address = Bytes::copy_from_slice(&v.pub_key.address());
     }
     let compact = doc.app_state.map(|state| without_spaces(state.get()));
-    doc.app_state = compact.map(RawValue::from_string).transpose().map_err(bad)?;
+    doc.app_state = compact
+        .map(RawValue::from_string)
+        .transpose()
+        .map_err(bad)?;
     let text = RawValue::from_string(encode(&doc)).map_err(bad)?;
     Ok((doc.chain_id, text.into()))
 }

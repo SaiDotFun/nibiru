@@ -80,8 +80,7 @@ pub(crate) fn parts(
     pool_config: PoolConfig,
     limits: TxLimits,
 ) -> Parts {
-    let pool =
-        Arc::new(Pool::new(app.clone(), pool_config.clone(), 0, limits));
+    let pool = Arc::new(Pool::new(app.clone(), pool_config.clone(), 0, limits));
     let executor = Arc::new(Executor::new(
         app.clone(),
         store.clone(),
@@ -97,6 +96,8 @@ pub(crate) fn parts(
         pool_config,
         app_failed: Box::new(|e| panic!("{e}")),
         catching_up: Arc::default(),
+        node_info: Default::default(),
+        public_key: PublicKey([0; 32]),
     }
 }
 
@@ -112,8 +113,7 @@ fn follow(go: &GoNode, url: &str, dir: &std::path::Path) -> NativeNode {
     let mut committed = node.subscribe();
 
     let first = go.meta(1).unwrap().unwrap().header;
-    let mut state =
-        Genesis::from_json(genesis.get().as_bytes()).unwrap().state;
+    let mut state = Genesis::from_json(genesis.get().as_bytes()).unwrap().state;
     state.version = first.version;
     let answer = ResponseInitChain {
         app_hash: first.app_hash,
@@ -345,8 +345,7 @@ fn takes_and_refuses_transactions_as_go_does() {
     // That pool is full now.
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(Store::open(&dir.path().join("bft.redb")).unwrap());
-    let mut parts =
-        parts(store, Arc::new(Rules), PoolConfig::default(), limits);
+    let mut parts = parts(store, Arc::new(Rules), PoolConfig::default(), limits);
     let failed = Arc::new(Mutex::new(Vec::new()));
     let log = failed.clone();
     parts.app_failed =
