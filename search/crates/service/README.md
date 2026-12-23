@@ -66,6 +66,9 @@ node, and only for the returned page.
   upper bound, or with one above the newest block, can lack the newest block, and
   `/coverage` gives the last indexed height. `event_search` lists the ranges it
   searched in `coverage`, as Go does.
+- A transaction that is included again counts at its last inclusion, as in Go. Until
+  that block is indexed, a search can return the earlier inclusion without an
+  error.
 - A numeric or time comparison works on event types with a slash, such as
   `wasm-sai/perp/trade.leverage > 5`. Go returns no matches for these.
 - A search ends after `--search-seconds`, and waits as long for one of
