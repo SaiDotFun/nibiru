@@ -23,7 +23,7 @@ type smallApp struct {
 	keys []types.StoreKey
 }
 
-func newSmallApp(t *testing.T, db dbm.DB, upgrades *types.StoreUpgrades, stores ...string) smallApp {
+func newSmallApp(t testing.TB, db dbm.DB, upgrades *types.StoreUpgrades, stores ...string) smallApp {
 	t.Helper()
 	a := smallApp{BaseApp: baseapp.NewBaseApp("small", log.NewNopLogger(), db, nil)}
 	for _, name := range stores {
