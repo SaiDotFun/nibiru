@@ -148,6 +148,20 @@ cd nibiru
 just install
 ```
 
+On Linux, the build can print two linker warnings like these and still succeed:
+
+```text
+warning: Using 'getaddrinfo' in statically linked applications requires at runtime the shared libraries from the glibc version used for linking
+warning: Using 'getpwuid_r' in statically linked applications requires at runtime the shared libraries from the glibc version used for linking
+```
+
+They are expected when the C compiler uses glibc, as on Ubuntu. Both functions
+come from the Rust standard library inside the WasmVM archive, and `nibiru`
+doesn't call either one. Go code in `nibiru` looks up host names and users
+without the C library. Released Linux binaries are built with musl instead of
+glibc. A linker warning that names another function is not covered here, so
+please report it.
+
 ## Post-installation
 
 For Bun or npm installs, check the version and available commands:
