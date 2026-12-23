@@ -18,26 +18,9 @@ import (
 	"github.com/NibiruChain/nibiru/v2/x/wasm/types"
 )
 
-// xGrantPrefix keys each role's XGrant. It follows XRolePrefix (0x12).
-var xGrantPrefix = []byte{0x13}
-
 // XGrant lists the native operations a system contract role may perform in
 // ordinary transactions. The zero value grants nothing.
-type XGrant struct {
-	// Module is the role's own module account: the source of
-	// send_from_module and the account that mints and burns.
-	Module string `json:"module,omitempty"`
-	// Mint and Burn list denoms: an exact denom, or a prefix ending in "*".
-	Mint           []string `json:"mint,omitempty"`
-	Burn           []string `json:"burn,omitempty"`
-	SendFromModule bool     `json:"send_from_module,omitempty"`
-	SendFromCaller bool     `json:"send_from_caller,omitempty"`
-	// ActAsModule lets the contract send any standard CosmosMsg with its
-	// module account as sender, so authority checks keep today's address.
-	ActAsModule bool `json:"act_as_module,omitempty"`
-	// Metadata lists denom patterns whose bank metadata the contract sets.
-	Metadata []string `json:"metadata,omitempty"`
-}
+type XGrant = types.XGrant
 
 // SetXGrant replaces a registered role's grant, during genesis or a software
 // upgrade.
@@ -45,27 +28,32 @@ func (k Keeper) SetXGrant(ctx sdk.Context, role string, grant XGrant) error {
 	if _, ok := k.XContract(ctx, role); !ok {
 		return types.ErrNotFound.Wrapf("X contract role %q", role)
 	}
-	if grant.Module == "" && (len(grant.Mint) > 0 || len(grant.Burn) > 0 || grant.SendFromModule || grant.ActAsModule) {
-		return types.ErrInvalid.Wrap("X grant needs a module account")
+	if err := grant.Validate(); err != nil {
+		return err
 	}
-	for _, pattern := range append(append(append([]string{}, grant.Mint...), grant.Burn...), grant.Metadata...) {
-		if err := sdk.ValidateDenom(strings.TrimSuffix(pattern, "*")); err != nil {
-			return types.ErrInvalid.Wrapf("X grant denom %q: %s", pattern, err)
-		}
-	}
-	bz, err := json.Marshal(grant)
+	bz, err := grant.Marshal()
 	if err != nil {
 		return err
 	}
-	ctx.KVStore(k.storeKey).Set(append(xGrantPrefix, role...), bz)
+	ctx.KVStore(k.storeKey).Set(append(types.XGrantPrefix, role...), bz)
 	return nil
+}
+
+// xGrantExport returns the stored grant for genesis, or nil when there is
+// none, so exports of chains without grants do not change.
+func (k Keeper) xGrantExport(ctx sdk.Context, role string) *XGrant {
+	if role == "" || !ctx.KVStore(k.storeKey).Has(append(types.XGrantPrefix, role...)) {
+		return nil
+	}
+	grant := k.XGrantOf(ctx, role)
+	return &grant
 }
 
 // XGrantOf returns the role's grant, or the zero grant.
 func (k Keeper) XGrantOf(ctx sdk.Context, role string) XGrant {
 	var grant XGrant
-	if bz := ctx.KVStore(k.storeKey).Get(append(xGrantPrefix, role...)); bz != nil {
-		if err := json.Unmarshal(bz, &grant); err != nil {
+	if bz := ctx.KVStore(k.storeKey).Get(append(types.XGrantPrefix, role...)); bz != nil {
+		if err := grant.Unmarshal(bz); err != nil {
 			panic(fmt.Errorf("decode X grant for %q: %w", role, err))
 		}
 	}
@@ -155,7 +143,27 @@ type XAccountKeeper interface {
 // xSignerCheckGasPerByte prices decoding the transaction for send_from_caller.
 const xSignerCheckGasPerByte = 10
 
+// xNestedKey marks a context that a contract's message created: contracts
+// reached through it were not called directly by a signer.
 type xNestedKey struct{}
+
+// xSignerKey carries a signer a Go adapter verified, for one contract call.
+type xSignerKey struct{}
+
+type xSigner struct{ contract, caller sdk.AccAddress }
+
+// ExecuteXWithSigner runs a role's contract for a Go adapter that has already
+// checked caller's protobuf signature, with caller as the sender. For this
+// call, and its replies, the contract may use send_from_caller from caller.
+// Contracts it calls do not inherit that.
+func (k *Keeper) ExecuteXWithSigner(ctx sdk.Context, role string, caller sdk.AccAddress, msg []byte, funds sdk.Coins) ([]byte, error) {
+	addr, ok := k.XContract(ctx, role)
+	if !ok {
+		return nil, types.ErrNotFound.Wrapf("no registered instance for %s", role)
+	}
+	ctx = ctx.WithValue(xNestedKey{}, false).WithValue(xSignerKey{}, xSigner{addr, caller})
+	return NewDefaultPermissionKeeper(k).Execute(ctx, addr, caller, msg, funds)
+}
 
 // XHost routes custom messages: a lifecycle callback's own handler first,
 // then the emitting contract's role grant. Everything else is denied.
@@ -370,8 +378,14 @@ func (h *XHost) burn(ctx sdk.Context, actor sdk.AccAddress, role string, grant X
 // that the transaction holds a message from `from`, who signed it, executing
 // this contract. Contract-to-contract calls and EVM precompile calls fail.
 func (h *XHost) calledBySigner(ctx sdk.Context, actor, from sdk.AccAddress) error {
-	if ctx.Value(xNestedKey{}) != nil {
+	if nested, _ := ctx.Value(xNestedKey{}).(bool); nested {
 		return unauthorized("send_from_caller needs a direct call from the signer")
+	}
+	if signer, ok := ctx.Value(xSignerKey{}).(xSigner); ok && signer.contract.Equals(actor) {
+		if signer.caller.Equals(from) {
+			return nil
+		}
+		return unauthorized("%s is not the signer of this call", from)
 	}
 	txBytes := ctx.TxBytes()
 	if len(txBytes) == 0 || h.decodeTx == nil {

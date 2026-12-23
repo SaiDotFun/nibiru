@@ -36,6 +36,8 @@ type xFixture struct {
 	replies map[uint64][]wvm.SubMsg
 	got     []wvm.Reply
 	senders []string
+	engine  *wasmtesting.MockWasmEngine
+	codes   map[string]wasmvm.WasmCode
 }
 
 func newXFixture(t *testing.T) *xFixture { t.Helper(); return newXFixtureOn(t, false) }
@@ -46,6 +48,15 @@ func newXFixtureOn(t *testing.T, base bool) *xFixture {
 	f := &xFixture{replies: map[uint64][]wvm.SubMsg{}}
 	engine := &wasmtesting.MockWasmEngine{}
 	wasmtesting.MakeInstantiable(engine)
+	codes := map[string]wasmvm.WasmCode{}
+	engine.StoreCodeFn = func(code wasmvm.WasmCode) (wasmvm.Checksum, error) {
+		hash, err := wasmtesting.HashOnlyStoreCodeFn(code)
+		codes[string(hash)] = code
+		return hash, err
+	}
+	engine.StoreCodeUncheckedFn = engine.StoreCodeFn
+	engine.GetCodeFn = func(hash wasmvm.Checksum) (wasmvm.WasmCode, error) { return codes[string(hash)], nil }
+	f.engine, f.codes = engine, codes
 	engine.ExecuteFn = func(_ wasmvm.Checksum, _ wvm.Env, info wvm.MessageInfo, msg []byte, _ wasmvm.KVStore, _ wasmvm.GoAPI, _ wasmvm.Querier, _ wasmvm.GasMeter, _ uint64, _ wvm.UFraction) (*wvm.Response, uint64, error) {
 		f.senders = append(f.senders, info.Sender)
 		var msgs []wvm.SubMsg
@@ -409,4 +420,74 @@ func TestXGrantNoRoleMatchesBase(t *testing.T) {
 		require.Equal(t, run(true, inCallback), run(false, inCallback), "in callback: %v", inCallback)
 	}
 	require.EqualValues(t, types.ErrUnknownMsg.ABCICode(), run(true, false).code)
+}
+
+func TestXGrantGenesisRoundTrip(t *testing.T) {
+	f := newXFixture(t)
+	grant := XGrant{Module: xTestModule, Mint: []string{"tf/*"}, Metadata: []string{"tf/a"}, ActAsModule: true}
+	f.grant(t, grant)
+	exported := ExportGenesis(f.ctx, f.keepers.WasmKeeper)
+	require.NoError(t, exported.ValidateBasic())
+	byAddr := map[string]types.Contract{}
+	for _, c := range exported.Contracts {
+		byAddr[c.ContractAddress] = c
+	}
+	require.Equal(t, &grant, byAddr[f.system.String()].XGrant)
+	require.Nil(t, byAddr[f.plain.String()].XGrant)
+
+	bz, err := f.keepers.WasmKeeper.cdc.MarshalJSON(exported)
+	require.NoError(t, err)
+	var imported types.GenesisState
+	require.NoError(t, f.keepers.WasmKeeper.cdc.UnmarshalJSON(bz, &imported))
+	ctx, dst := CreateTestInput(t, false, AvailableCapabilities, WithWasmEngine(f.engine))
+	_, err = InitGenesis(ctx, dst.WasmKeeper, imported)
+	require.NoError(t, err)
+	require.Equal(t, grant, dst.WasmKeeper.XGrantOf(ctx, xTestRole))
+	require.Equal(t, exported.Contracts, ExportGenesis(ctx, dst.WasmKeeper).Contracts)
+
+	// A grant without a role is invalid genesis.
+	for i, c := range exported.Contracts {
+		if c.XRole != "" {
+			exported.Contracts[i].XRole = ""
+		}
+	}
+	require.ErrorIs(t, exported.ValidateBasic(), types.ErrInvalid)
+}
+
+func TestXGrantAdapterSigner(t *testing.T) {
+	f := newXFixture(t)
+	f.grant(t, XGrant{SendFromCaller: true})
+	other := sdk.AccAddress("x_grant_test_other__")
+	pull := func(from sdk.AccAddress) wvm.SubMsg {
+		return custom(t, XMsg{SendFromCaller: &XSendFromCaller{
+			From: from.String(), To: other.String(), Amount: sdk.NewCoins(sdk.NewInt64Coin("unibi", 5)),
+		}})
+	}
+	run := func(ctx sdk.Context, caller sdk.AccAddress, msgs ...wvm.SubMsg) error {
+		bz, err := json.Marshal(msgs)
+		require.NoError(t, err)
+		cache, commit := ctx.CacheContext()
+		if _, err = f.keepers.WasmKeeper.ExecuteXWithSigner(cache, xTestRole, caller, bz, nil); err == nil {
+			commit()
+		}
+		return err
+	}
+	// No transaction message names the system contract: the adapter's signer
+	// is enough, but only for that signer.
+	require.NoError(t, run(f.ctx, f.user, pull(f.user)))
+	require.EqualValues(t, 995, f.balance(f.user, "unibi"))
+	stranger := f.keepers.Faucet.NewFundedRandomAccount(f.ctx, sdk.NewInt64Coin("unibi", 100))
+	require.ErrorIs(t, run(f.ctx, f.user, pull(stranger)), sdkerrors.ErrUnauthorized)
+
+	// Not inherited: the system contract calls itself through another
+	// contract, which reaches it as a nested call.
+	require.ErrorIs(t, run(f.ctx, f.user, execMsg(t, f.plain, execMsg(t, f.system, pull(f.user)))), sdkerrors.ErrUnauthorized)
+
+	// A contract's message that reaches the adapter starts a fresh frame: the
+	// contract itself is the verified signer.
+	nested := f.ctx.WithValue(xNestedKey{}, true)
+	f.keepers.Faucet.Fund(f.ctx, f.plain, sdk.NewInt64Coin("unibi", 10))
+	require.NoError(t, run(nested, f.plain, pull(f.plain)))
+	require.EqualValues(t, 5, f.balance(f.plain, "unibi"))
+	require.EqualValues(t, 10, f.balance(other, "unibi"))
 }
