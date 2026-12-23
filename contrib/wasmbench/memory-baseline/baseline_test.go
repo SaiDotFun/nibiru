@@ -10,13 +10,17 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math/rand"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"runtime/pprof"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -52,7 +56,7 @@ const (
 	mbChainID = "nibiru-localnet-0"
 )
 
-var mbStores = []string{"iavl-pebble", "flat-pebble", "memory"}
+var mbStores = []string{"iavl-pebble", "iavl-memory", "flat-pebble", "memory"}
 
 // mbParts splits a block's time. Its fields add up to the block's wall time:
 // Outside is everything that is not a Wasm VM call.
@@ -177,12 +181,21 @@ type mbSeed struct {
 	records int
 }
 
-func mbPrepare(t *testing.T, workload saiSweepWorkload, artifacts map[string]sweepArtifact, padding int) mbSeed {
+// mbPrepare commits the state just before the measured block. With settled, the
+// sweep has already run, so the measured block finds no triggered orders.
+func mbPrepare(t *testing.T, workload saiSweepWorkload, artifacts map[string]sweepArtifact, padding int, settled bool) mbSeed {
 	t.Helper()
 	db, err := tmdb.NewPebbleDB("source", t.TempDir())
 	require.NoError(t, err)
 	chain, closeApp := mbOpen(t, db, nil, nil, nil)
 	fixture := setupSaiSweep(t, chain, testapp.NewContext(chain), artifacts, workload)
+
+	if settled {
+		events := chain.EndBlocker(fixture.ctx, sdk.RequestEndBlock{Height: fixture.ctx.BlockHeight()}).Events
+		require.Equal(t, fixture.want, outcomeStatuses(events))
+		fixture.ctx = fixture.ctx.WithBlockHeight(fixture.ctx.BlockHeight() + 1).
+			WithBlockTime(fixture.ctx.BlockTime().Add(time.Second))
+	}
 
 	accounts := make([]*secp256k1.PrivKey, mbSends)
 	coins := sdk.NewCoins(sdk.NewInt64Coin(appconst.DENOM_UNIBI, 1e12))
@@ -301,19 +314,64 @@ func mbOpen(t *testing.T, db tmdb.DB, cms storetypes.CommitMultiStore,
 }
 
 // mbTime times run and labels its CPU samples, so that a profile of the whole
-// test can be cut down with -tagfocus='store=memory' -tagfocus='phase=block'.
-func mbTime(storeName, phase string, run func()) (elapsed time.Duration) {
+// test can be cut down with -tagfocus='store=memory,phase=block'. CPU counts
+// every thread of the process, so it includes garbage collection.
+func mbTime(storeName, phase string, run func()) (elapsed mbElapsed) {
 	pprof.Do(context.Background(), pprof.Labels("store", storeName, "phase", phase), func(context.Context) {
-		start := time.Now()
+		cpu, start := mbCPU(), time.Now()
 		run()
-		elapsed = time.Since(start)
+		elapsed = mbElapsed{Wall: time.Since(start), CPU: mbCPU() - cpu}
 	})
 	return elapsed
 }
 
+func mbCPU() time.Duration {
+	var usage syscall.Rusage
+	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil {
+		panic(err)
+	}
+	return time.Duration(usage.Utime.Nano() + usage.Stime.Nano())
+}
+
+type mbElapsed struct{ Wall, CPU time.Duration }
+
 type mbSample struct {
-	Block, Commit time.Duration
-	Parts         mbParts
+	Block  mbElapsed
+	Commit *mbElapsed // nil for the Rust host, which commits nothing
+	Parts  mbParts
+}
+
+// mbRust is a running rust-host. It answers each request with one sample, so
+// that its runs alternate with the Go stores.
+type mbRust struct {
+	in  io.Writer
+	out *json.Decoder
+}
+
+const mbRustName = "rust-memory"
+
+func mbStartRust(t *testing.T, program, traceDir string) *mbRust {
+	t.Helper()
+	cmd := exec.Command(program, traceDir, t.TempDir())
+	cmd.Stderr = os.Stderr
+	in, err := cmd.StdinPipe()
+	require.NoError(t, err)
+	out, err := cmd.StdoutPipe()
+	require.NoError(t, err)
+	require.NoError(t, cmd.Start())
+	t.Cleanup(func() {
+		require.NoError(t, in.Close())
+		require.NoError(t, cmd.Wait())
+	})
+	return &mbRust{in, json.NewDecoder(out)}
+}
+
+func (r *mbRust) run(t *testing.T, timed bool) (sample mbSample) {
+	t.Helper()
+	_, err := fmt.Fprintln(r.in, timed)
+	require.NoError(t, err)
+	require.NoError(t, r.out.Decode(&sample), "the Rust host failed")
+	return sample
 }
 
 // mbOpenStore opens the app on a fresh copy of the seed.
@@ -331,6 +389,16 @@ func mbOpenStore(t *testing.T, seed mbSeed, name string, artifacts map[string]sw
 		require.NoError(t, err)
 		chain, closeApp := mbOpen(t, db, nil, decorate, artifacts)
 		return chain, func() { closeApp(); require.NoError(t, db.Close()); remove() }
+	case "iavl-memory": // the same tree and hashes, without a disk
+		db := tmdb.NewMemDB()
+		it, err := seed.iavl.Iterator(nil, nil)
+		require.NoError(t, err)
+		for ; it.Valid(); it.Next() {
+			require.NoError(t, db.Set(bytes.Clone(it.Key()), bytes.Clone(it.Value())))
+		}
+		require.NoError(t, it.Close())
+		chain, closeApp := mbOpen(t, db, nil, decorate, artifacts)
+		return chain, func() { closeApp(); remove() }
 	case "flat-pebble":
 		require.NoError(t, seed.flat.Checkpoint(filepath.Join(dir, "flat")))
 		db, err := pebble.Open(filepath.Join(dir, "flat"), &pebble.Options{})
@@ -378,9 +446,9 @@ func mbRun(t *testing.T, seed mbSeed, workload, storeName string, artifacts map[
 		events = chain.EndBlocker(ctx, sdk.RequestEndBlock{Height: header.Height}).Events
 	})
 	parts := timer.mbParts
-	parts.Outside = block - timer.top
+	parts.Outside = block.Wall - timer.top
 	commit := mbTime(storeName, "commit", func() { chain.Commit() })
-	sample := mbSample{Block: block, Commit: commit, Parts: parts}
+	sample := mbSample{Block: block, Commit: &commit, Parts: parts}
 
 	require.Equal(t, seed.fixture.want, outcomeStatuses(events))
 	fixture := seed.fixture
@@ -407,13 +475,14 @@ func mbRunSends(t *testing.T, chain *app.NibiruApp, storeName string, seed mbSee
 	})
 	require.NoError(t, err)
 	require.Len(t, res.TxResults, mbSends)
+	require.Empty(t, outcomeStatuses(res.Events), "an ordinary block fills no orders")
 	for _, result := range res.TxResults {
 		require.Zero(t, result.Code, result.Log)
 	}
 	res.AppHash = nil // differs by store on purpose
 	bz, err := res.Marshal()
 	require.NoError(t, err)
-	return mbSample{Block: block, Commit: commit, Parts: mbParts{Outside: block}}, sha256.Sum256(bz), e7Keys{}
+	return mbSample{Block: block, Commit: &commit, Parts: mbParts{Outside: block.Wall}}, sha256.Sum256(bz), e7Keys{}
 }
 
 // TestMemoryBaseline runs each workload on each store and requires the same
@@ -431,8 +500,6 @@ func TestMemoryBaseline(t *testing.T) {
 		require.NoError(t, err)
 		defer func() { require.NoError(t, output.Close()) }()
 	}
-	trace := os.Getenv("MB_TRACE")
-
 	workloads := []string{"w1", "w2", "w3", "sends"}
 	if only := os.Getenv("MB_WORKLOAD"); only != "" {
 		workloads = []string{only}
@@ -447,18 +514,28 @@ func TestMemoryBaseline(t *testing.T) {
 				}
 			}
 			variants := slices.Clone(mbStores)
+			rustHost := os.Getenv("MB_RUST_HOST")
 			if name != "sends" { // bank sends make no VM calls to split
-				for _, store := range mbStores {
+				if rustHost != "" {
+					variants = append(variants, mbRustName)
+				}
+				for _, store := range slices.Clone(variants) {
 					variants = append(variants, store+"+timer")
 				}
 			}
-			seed := mbPrepare(t, workload, artifacts, padding)
+			seed := mbPrepare(t, workload, artifacts, padding, name == "sends")
 			_, want, keys := mbRun(t, seed, name, "iavl-pebble", artifacts, false, nil)
-			if trace != "" && name != "sends" {
-				mbTrace(t, seed, filepath.Join(trace, name), artifacts)
+			var rust *mbRust
+			if rustHost != "" && name != "sends" {
+				dir := t.TempDir()
+				mbTrace(t, seed, dir, artifacts)
+				rust = mbStartRust(t, rustHost, dir)
 			}
 			results := wasmbench.RunSamples(variants, warmups, n, func(variant string) mbSample {
 				storeName, timed := strings.CutSuffix(variant, "+timer")
+				if storeName == mbRustName {
+					return rust.run(t, timed)
+				}
 				sample, got, _ := mbRun(t, seed, name, storeName, artifacts, timed, &keys)
 				require.Equal(t, want, got, "%s result differs from IAVL", variant)
 				return sample
@@ -467,10 +544,10 @@ func TestMemoryBaseline(t *testing.T) {
 				if output != nil {
 					require.NoError(t, json.NewEncoder(output).Encode(map[string]any{
 						"workload": name, "variant": variant, "padding": padding,
-						"records": seed.records, "lib_sha256": library, "samples": results[variant],
+						"records": seed.records, "lib_sha256": library, "gomaxprocs": runtime.GOMAXPROCS(0), "samples": results[variant],
 					}))
 				}
-				t.Logf("%s %s: first sample %+v", name, variant, results[variant][0])
+				t.Logf("%s %s: first sample %+v", name, variant, results[variant][0].Block)
 			}
 		})
 	}

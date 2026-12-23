@@ -2,7 +2,7 @@
 //! and state in ordered maps. Every response and gas number must equal the
 //! Go node's, or the replay fails.
 //!
-//! The trace comes from `TestMemoryBaseline` with MB_TRACE set. Each call
+//! The trace comes from `TestMemoryBaseline`, which also asks for each sample. Each call
 //! starts from its own snapshot of the contract's state, so there is no shared
 //! state and nothing to commit.
 
@@ -26,7 +26,8 @@ use cosmwasm_vm::{
     GasInfo, InstanceOptions, Querier, Size, Storage, VmError,
 };
 use nibiru_std::cw::{
-    Binary, ContractResult, Order, Record, Response, SystemResult,
+    Binary, ContractResult, Env, MessageInfo, Order, Record, Reply, Response,
+    SystemResult,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -61,19 +62,68 @@ struct Query {
     child: Option<usize>,
 }
 
+/// What a host holds before a call, decoded outside the timed section.
+struct Input {
+    env: Env,
+    info: Option<MessageInfo>,
+    reply: Option<Reply>,
+}
+
+impl Input {
+    fn decode(call: &Call) -> Result<Self> {
+        Ok(Self {
+            env: serde_json::from_slice(&call.env)?,
+            info: match &call.info {
+                Some(info) => serde_json::from_slice(info)?,
+                None => None,
+            },
+            reply: match call.entry.as_str() {
+                "reply" => Some(serde_json::from_slice(&call.msg)?),
+                _ => None,
+            },
+        })
+    }
+
+    fn encode(&self) -> Result<[Vec<u8>; 3]> {
+        Ok([
+            serde_json::to_vec(&self.env)?,
+            serde_json::to_vec(&self.info)?,
+            serde_json::to_vec(&self.reply)?,
+        ])
+    }
+}
+
 /// Time per part, in the Go benchmark's terms. Nested calls count in their own
-/// parts, so the fields add up to `wall_ns`.
+/// parts, so the times add up to the wall time.
 #[derive(Clone, Copy, Default, Serialize)]
+#[serde(rename_all = "PascalCase")]
 struct Parts {
-    wall_ns: u64,
-    contract_ns: u64,
-    json_ns: u64,
-    get_ns: u64,
-    write_ns: u64,
-    iterate_ns: u64,
-    query_ns: u64,
-    api_ns: u64,
+    contract: u64,
+    #[serde(rename = "JSON")]
+    json: u64,
+    get: u64,
+    write: u64,
+    iterate: u64,
+    query: u64,
+    #[serde(rename = "API")]
+    api: u64,
     crossings: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct Elapsed {
+    wall: u64,
+    #[serde(rename = "CPU")]
+    cpu: u64,
+}
+
+/// `mbSample` of the Go benchmark, in nanoseconds.
+#[derive(Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct Sample {
+    block: Elapsed,
+    parts: Parts,
 }
 
 #[derive(Default)]
@@ -117,14 +167,13 @@ struct TimedStorage(MapStorage, Rc<Clock>);
 
 impl Storage for TimedStorage {
     fn get(&self, key: &[u8]) -> BackendResult<Option<Vec<u8>>> {
-        self.1.callback(|p| &mut p.get_ns, || self.0.get(key))
+        self.1.callback(|p| &mut p.get, || self.0.get(key))
     }
     fn set(&mut self, key: &[u8], value: &[u8]) -> BackendResult<()> {
-        self.1
-            .callback(|p| &mut p.write_ns, || self.0.set(key, value))
+        self.1.callback(|p| &mut p.write, || self.0.set(key, value))
     }
     fn remove(&mut self, key: &[u8]) -> BackendResult<()> {
-        self.1.callback(|p| &mut p.write_ns, || self.0.remove(key))
+        self.1.callback(|p| &mut p.write, || self.0.remove(key))
     }
     fn scan(
         &mut self,
@@ -133,10 +182,10 @@ impl Storage for TimedStorage {
         order: Order,
     ) -> BackendResult<u32> {
         self.1
-            .callback(|p| &mut p.iterate_ns, || self.0.scan(start, end, order))
+            .callback(|p| &mut p.iterate, || self.0.scan(start, end, order))
     }
     fn next(&mut self, id: u32) -> BackendResult<Option<Record>> {
-        self.1.callback(|p| &mut p.iterate_ns, || self.0.next(id))
+        self.1.callback(|p| &mut p.iterate, || self.0.next(id))
     }
 }
 
@@ -153,12 +202,12 @@ impl BackendApi for TimedApi {
     fn canonical_address(&self, human: &str) -> BackendResult<Vec<u8>> {
         CLOCK
             .with_borrow(Rc::clone)
-            .callback(|p| &mut p.api_ns, || NibiApi.canonical_address(human))
+            .callback(|p| &mut p.api, || NibiApi.canonical_address(human))
     }
     fn human_address(&self, canonical: &[u8]) -> BackendResult<String> {
         CLOCK
             .with_borrow(Rc::clone)
-            .callback(|p| &mut p.api_ns, || NibiApi.human_address(canonical))
+            .callback(|p| &mut p.api, || NibiApi.human_address(canonical))
     }
 }
 
@@ -202,16 +251,10 @@ impl Run {
         let outer_callbacks = self.clock.callbacks.take();
         let outer_nested = self.clock.nested.take();
 
+        let input = Input::decode(call)?;
         let started = Instant::now();
         // Encoding cost of a typed host. The VM gets the trace's exact bytes.
-        let typed: (Value, Option<Value>) = (
-            serde_json::from_slice(&call.env)?,
-            call.info
-                .as_ref()
-                .map(|info| serde_json::from_slice(info))
-                .transpose()?,
-        );
-        std::hint::black_box(serde_json::to_vec(&typed)?);
+        std::hint::black_box(input.encode()?);
         let raw_started = Instant::now();
         let mut instance = self.cache.get_instance(
             &checksum,
@@ -254,8 +297,8 @@ impl Run {
         let callbacks = self.clock.callbacks.replace(outer_callbacks);
         self.clock.nested.set(outer_nested + host);
         self.clock.add(|p| {
-            p.contract_ns += (raw - callbacks).as_nanos() as u64;
-            p.json_ns += (host - raw).as_nanos() as u64;
+            p.contract += (raw - callbacks).as_nanos() as u64;
+            p.json += (host - raw).as_nanos() as u64;
         });
 
         ensure!(
@@ -328,12 +371,11 @@ impl Querier for ReplayQuerier {
     fn query_raw(&self, request: &[u8], _: u64) -> BackendResult<QueryResult> {
         let clock = &self.run.clock;
         let nested = clock.nested.get();
-        let answer =
-            clock.callback(|p| &mut p.query_ns, || self.answer(request));
+        let answer = clock.callback(|p| &mut p.query, || self.answer(request));
         let nested = clock.nested.get() - nested;
         if clock.enabled {
             // Nested VM calls have their own parts.
-            clock.add(|p| p.query_ns -= nested.as_nanos() as u64);
+            clock.add(|p| p.query -= nested.as_nanos() as u64);
         }
         match answer {
             Ok((response, gas)) => {
@@ -347,11 +389,17 @@ impl Querier for ReplayQuerier {
     }
 }
 
+/// CPU time of this thread, which runs the whole replay.
+fn cpu_ns() -> Result<u64> {
+    let stat = std::fs::read_to_string("/proc/thread-self/schedstat")?;
+    Ok(stat.split(' ').next().context("empty schedstat")?.parse()?)
+}
+
 fn sweep(
     cache: &Rc<HostCache>,
     calls: &Rc<Vec<Call>>,
     timed: bool,
-) -> Result<Parts> {
+) -> Result<Sample> {
     let stores = calls.iter().map(|call| {
         let rows: BTreeMap<_, _> = call
             .storage
@@ -371,6 +419,7 @@ fn sweep(
     });
     CLOCK.set(run.clock.clone());
     let mut wall = Duration::ZERO;
+    let cpu = cpu_ns()?;
     for id in 0..calls.len() {
         if calls[id].parent.is_none() {
             run.clock.nested.take();
@@ -378,22 +427,27 @@ fn sweep(
             wall += run.clock.nested.get();
         }
     }
+    let cpu = cpu_ns()? - cpu;
     ensure!(
         run.stores.borrow().iter().all(Option::is_none),
         "a recorded call never ran"
     );
     let mut parts = run.clock.parts.get();
-    parts.wall_ns = wall.as_nanos() as u64;
-    Ok(parts)
+    if !timed {
+        parts = Parts::default(); // without callback times the split is wrong
+    }
+    let wall = wall.as_nanos() as u64;
+    Ok(Sample {
+        block: Elapsed { wall, cpu },
+        parts,
+    })
 }
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
-    let [_, dir, cache_dir, warmups, samples] = args.as_slice() else {
-        bail!("usage: rust-host TRACE_DIR CACHE_DIR WARMUPS SAMPLES");
+    let [_, dir, cache_dir] = args.as_slice() else {
+        bail!("usage: rust-host TRACE_DIR CACHE_DIR");
     };
-    let (warmups, samples): (usize, usize) =
-        (warmups.parse()?, samples.parse()?);
     let dir = Path::new(dir);
     let calls = BufReader::new(File::open(dir.join("trace.jsonl"))?)
         .lines()
@@ -419,23 +473,10 @@ fn main() -> Result<()> {
             cache.store_code(&std::fs::read(entry?.path())?, true, true)?;
         cache.pin(&checksum)?;
     }
-    // Alternate the timed and untimed variants, as the Go benchmark does.
-    let mut results: [Vec<Parts>; 2] = Default::default();
-    for round in 0..warmups + samples {
-        for i in 0..2 {
-            let timed = (round + i) % 2 == 1;
-            let parts = sweep(&cache, &calls, timed)?;
-            if round >= warmups {
-                results[usize::from(timed)].push(parts);
-            }
-        }
+    // One sample for each line on stdin: "true" with part timers, or "false".
+    for line in std::io::stdin().lock().lines() {
+        let sample = sweep(&cache, &calls, line?.parse()?)?;
+        println!("{}", serde_json::to_string(&sample)?);
     }
-    let [untimed, timed] = results;
-    println!(
-        "{}",
-        serde_json::json!({
-            "calls": calls.len(), "rust-memory": untimed, "rust-memory+timer": timed,
-        })
-    );
     Ok(())
 }

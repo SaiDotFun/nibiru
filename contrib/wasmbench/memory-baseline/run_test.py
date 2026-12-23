@@ -1,26 +1,44 @@
 """Run with `python3 -m pytest run_test.py`, or `python3 run_test.py`."""
 
-from run import from_rust, spread, table
+from run import parts_table, spread, steps_table, table
 
 
-def test_spread_uses_percentiles_of_the_samples():
-    assert spread([5.0, 1.0, 2.0, 3.0, 100.0]) == "3.00 (1.00 to 100.00)"
-    assert spread([float(n) for n in range(11)]) == "5.00 (1.00 to 9.00)"
+def sample(block: float, commit: float | None = None, **parts: float) -> dict:
+    ms = lambda v: {"Wall": v * 1e6, "CPU": 2 * v * 1e6}
+    return {"Block": ms(block), "Commit": commit and ms(commit),
+            "Parts": {k: v * 1e6 for k, v in parts.items()} | {"Crossings": 7}}
 
 
-def test_table_takes_totals_from_untimed_and_parts_from_timed_runs():
-    parts = {"wall_ns": 9e6, "contract_ns": 5e6, "json_ns": 0, "get_ns": 1e6, "write_ns": 0,
-             "iterate_ns": 0, "query_ns": 0, "api_ns": 0, "crossings": 7}
-    text = table([
-        {"variant": "rust-memory", "samples": [from_rust(parts | {"wall_ns": 4e6, "contract_ns": 0})]},
-        {"variant": "rust-memory+timer", "samples": [from_rust(parts)]},
-    ])
-    row = text.splitlines()[-1].split(" | ")
-    assert row[:5] == ["| rust-memory", "4.00 (4.00 to 4.00)", "none", "5.00", "0.00"]
-    assert row[5] == "1.00" and row[-1] == "7 |"
+ROWS = [
+    {"variant": "memory", "samples": [sample(10, 1), sample(30, 1), sample(20, 1)]},
+    {"variant": "rust-memory", "samples": [sample(5), sample(22), sample(14)]},
+    {"variant": "memory+timer", "samples": [sample(99, 1, Contract=8, Get=1)] * 3},
+]
+
+
+def test_totals_use_the_untimed_runs():
+    assert spread([5.0, 1.0, 2.0]) == "2.0 (1.0 to 5.0)"
+    assert table(ROWS).splitlines()[2:] == [
+        "| memory | 20.0 (10.0 to 30.0) | 40.0 (20.0 to 60.0) | 1.0 (1.0 to 1.0) | 2.0 (2.0 to 2.0) |",
+        "| rust-memory | 14.0 (5.0 to 22.0) | 28.0 (10.0 to 44.0) | none | none |",
+    ]
+
+
+def test_steps_pair_the_runs_of_a_round():
+    assert steps_table(ROWS).splitlines()[2:] == [
+        "| Go around the Wasm calls | 7.0 (6.0 to 9.0) | 14.0 (12.0 to 18.0) |",
+    ]
+
+
+def test_parts_use_the_timed_runs():
+    assert parts_table(ROWS).splitlines()[2:] == [
+        "| memory | 8.0 | 0.0 | 1.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 7 |",
+    ]
+    assert parts_table(ROWS[:2]) == ""
 
 
 if __name__ == "__main__":
-    test_spread_uses_percentiles_of_the_samples()
-    test_table_takes_totals_from_untimed_and_parts_from_timed_runs()
+    test_totals_use_the_untimed_runs()
+    test_steps_pair_the_runs_of_a_round()
+    test_parts_use_the_timed_runs()
     print("ok")

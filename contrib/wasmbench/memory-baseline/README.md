@@ -4,6 +4,7 @@ How fast could a Sai block be if the store cost nothing? This benchmark runs
 the same blocks, from the same starting state, on:
 
 - **iavl-pebble:** the store a node runs today.
+- **iavl-memory:** the same tree and hashes on an in-memory database.
 - **flat-pebble:** `store/flat/multi`, one record per key and an LtHash.
 - **memory:** `memstore`, ordered maps with no tree, hash, history or disk.
 - **rust-memory:** the same Wasm calls from a Rust host, without cgo or Go.
@@ -15,7 +16,8 @@ All of them use Cranelift, with every contract pinned in memory.
 - **w1:** one EndBlock that fills 128 orders over 48 markets.
 - **w2:** one EndBlock with 128 closes.
 - **w3:** w2 with a late Vault rejection, so the batch reruns order by order.
-- **sends:** an ordinary block of 100 signed bank sends, through FinalizeBlock.
+- **sends:** an ordinary block of 100 signed bank sends, through FinalizeBlock. No
+  order triggers, but the EndBlock hooks still look for one.
 
 ## Parts
 
@@ -30,15 +32,33 @@ The parts of a sweep add up to its block time:
 - **Outside:** everything that is not a VM call, such as message dispatch.
 
 Block and Commit come from runs without part timers. Parts come from separate
-runs, because the timers add two clock reads to every crossing.
+runs, because the timers add two clock reads to every crossing. CPU counts every
+thread, so on Go it includes garbage collection. It is steadier than wall time
+on a busy machine.
+
+## Steps
+
+Each difference between two rows says what one change removes, for Block and
+Commit together:
+
+- **Disk:** iavl-pebble minus iavl-memory.
+- **Tree and hashing:** iavl-memory minus memory.
+- **Go around the Wasm calls:** memory minus rust-memory. This is cgo, JSON
+  handling, message dispatch, events, and the store layers above the maps.
+
+The differences are taken within a round, where the runs are seconds apart.
+Every round runs each store once, and the next round reverses the order.
 
 ## Limits
 
-- The Rust host replays recorded calls. Each starts from its own copy of the
-  contract's state, and bank answers are recorded. So it has no shared state,
-  no dispatch and no commit, and its total is a lower bound for a Rust node.
-- For sweeps, Commit includes the application hash. For `sends`, the hash is
-  computed in FinalizeBlock and is part of Block.
+- **The Rust host is a lower bound, not a Rust node.** It only replays recorded
+  VM calls. Each call starts from its own copy of the contract's state, and bank
+  answers are recorded. It does no message dispatch, keeps no shared state and
+  commits nothing. A real node adds all of that.
+- Contract time is not pure compute. It includes the VM runtime, and on Go the
+  cgo crossings.
+- For sweeps, Commit includes the application hash. For `sends`, FinalizeBlock
+  computes the hash, so it is part of Block.
 
 ## Run
 
