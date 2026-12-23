@@ -570,25 +570,15 @@ func TestSnapshotWithoutTheExtensionIsRejected(t *testing.T) {
 	require.Empty(t, target.dump(t))
 }
 
-func TestLocalRestore(t *testing.T) {
-	source := openNode(t, t.TempDir())
-	source.fill(t, 500)
-	dir := t.TempDir()
-	db := dbm.NewMemDB()
-	manager := func(n *node) *snapshots.Manager {
-		store, err := snapshots.NewStore(db, dir)
-		require.NoError(t, err)
-		return snapshots.NewManager(store, snapshottypes.NewSnapshotOptions(1, 2), n, nil, log.NewNopLogger())
-	}
-	_, err := manager(source).Create(testHeight)
+func TestLocalRestoreNeedsAnAppHash(t *testing.T) {
+	n := openNode(t, t.TempDir())
+	n.fill(t, 10)
+	m := newManager(t, t.TempDir(), n)
+	_, err := m.Create(testHeight)
 	require.NoError(t, err)
-
-	target := openNode(t, t.TempDir())
-	m := manager(target)
-	require.ErrorContains(t, m.RestoreLocalSnapshot(testHeight, Format, nil), "trusted app hash")
-	require.ErrorIs(t, m.RestoreLocalSnapshot(testHeight, 3, source.AppHash()), snapshottypes.ErrUnknownFormat)
-	require.NoError(t, m.RestoreLocalSnapshot(testHeight, Format, source.AppHash()))
-	requireSameState(t, source, target)
+	before := n.dump(t)
+	require.ErrorContains(t, m.RestoreLocalSnapshot(testHeight, Format), "trusted app hash")
+	require.Equal(t, before, n.dump(t))
 }
 
 const killEnv = "FLAT_SNAPSHOT_KILL_DIR"

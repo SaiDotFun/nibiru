@@ -520,13 +520,10 @@ func (m *Manager) RestoreChunk(chunk []byte) (bool, error) {
 	return false, nil
 }
 
-// RestoreLocalSnapshot restores app state from a local snapshot. appHash is the trusted app
-// hash for the height. Only a VerifiedSnapshotter checks it, and needs it.
-func (m *Manager) RestoreLocalSnapshot(height uint64, format uint32, appHash []byte) error {
-	if format != m.format() {
-		return sdkerrors.Wrapf(types.ErrUnknownFormat, "snapshot format %v", format)
-	}
-	if err := m.checkAppHash(appHash); err != nil {
+// RestoreLocalSnapshot restores app state from a local snapshot. It fails for a
+// VerifiedSnapshotter, because a local snapshot comes without a trusted app hash.
+func (m *Manager) RestoreLocalSnapshot(height uint64, format uint32) error {
+	if err := m.checkAppHash(nil); err != nil {
 		return err
 	}
 	snapshot, ch, err := m.store.Load(height, format)
@@ -547,7 +544,7 @@ func (m *Manager) RestoreLocalSnapshot(height uint64, format uint32, appHash []b
 	}
 	defer m.endLocked()
 
-	return m.doRestoreSnapshot(*snapshot, appHash, ch)
+	return m.doRestoreSnapshot(*snapshot, nil, ch)
 }
 
 // sortedExtensionNames sort extension names for deterministic iteration.
