@@ -3,7 +3,6 @@ package app
 import (
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 
-
 	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
 
 	authante "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/ante"

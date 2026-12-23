@@ -9,7 +9,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module"
 	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
 
-
 	"github.com/NibiruChain/nibiru/v2/app/appconst"
 	"github.com/NibiruChain/nibiru/v2/app/keepers"
 	"github.com/NibiruChain/nibiru/v2/evm"
@@ -132,7 +131,6 @@ func (h Handler_v2_16) Handler(
 		return mm.RunMigrations(ctx, cfg, fromVM)
 	}
 }
-
 
 var _ HandlerImpl = (*Handler_v2_5)(nil)
 

@@ -8,7 +8,6 @@ import (
 	sdkante "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/ante"
 	authkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/keeper"
 
-
 	wasmtypes "github.com/NibiruChain/nibiru/v2/x/wasm/types"
 
 	"github.com/NibiruChain/nibiru/v2/evm"

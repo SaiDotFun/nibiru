@@ -24,7 +24,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/genutil"
 
-
 	"github.com/NibiruChain/nibiru/v2/app/appconst"
 )
 

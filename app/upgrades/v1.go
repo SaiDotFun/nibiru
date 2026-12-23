@@ -3,7 +3,6 @@ package upgrades
 import (
 	store "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 
-
 	"github.com/NibiruChain/nibiru/v2/x/mint"
 )
 
@@ -39,4 +38,3 @@ var (
 
 	Upgrade1_5_0 = NewVanillaUpgrade("v1.5.0")
 )
-
