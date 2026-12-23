@@ -2,6 +2,7 @@ package prune_test
 
 import (
 	"encoding/binary"
+	"fmt"
 	"math/rand"
 	"slices"
 	"testing"
@@ -21,7 +22,10 @@ import (
 // through the flat CommitMultiStore: 55 changes per block, 21 of them among 410
 // slashing keys and the rest among 200,000 others. A pass runs every 1,000
 // blocks and keeps 1,000. Blocks follow each other without a pause, so passes
-// overlap far more commits than they would on a chain.
+// overlap far more commits than they would on a chain. It runs without pruning
+// before and after, to show how much the machine's load moves the timings. From
+// the first pass that deletes on, "due" covers the 500 blocks after a pass is
+// due and "later" the 500 after those.
 func BenchmarkMainnetLoad(b *testing.B) {
 	const (
 		blocks       = 6_000
@@ -31,17 +35,19 @@ func BenchmarkMainnetLoad(b *testing.B) {
 		otherWrites  = 34
 		passInterval = 1_000
 	)
-	for name, opts := range map[string]pruningtypes.PruningOptions{
-		"pruning=off": pruningtypes.NewPruningOptions(pruningtypes.PruningNothing),
-		"pruning=on":  pruningtypes.NewCustomPruningOptions(1_000, passInterval),
-	} {
-		b.Run(name, func(b *testing.B) {
+	off := pruningtypes.NewPruningOptions(pruningtypes.PruningNothing)
+	on := pruningtypes.NewCustomPruningOptions(1_000, passInterval)
+	for _, run := range []struct {
+		name string
+		opts pruningtypes.PruningOptions
+	}{{"pruning=off", off}, {"pruning=on", on}, {"pruning=off-again", off}} {
+		b.Run(run.name, func(b *testing.B) {
 			db, err := pebble.Open(b.TempDir(), &pebble.Options{Logger: quietLogger{}})
 			require.NoError(b, err)
 			defer db.Close()
 			s := multi.NewStore(db, log.NewNopLogger())
 			defer s.Close()
-			s.SetPruning(opts)
+			s.SetPruning(run.opts)
 			slashing, evm := types.NewKVStoreKey("slashing"), types.NewKVStoreKey("evm")
 			s.MountStoreWithDB(slashing, types.StoreTypeIAVL, nil)
 			s.MountStoreWithDB(evm, types.StoreTypeIAVL, nil)
@@ -82,9 +88,20 @@ func BenchmarkMainnetLoad(b *testing.B) {
 						b.Logf("block %d: %.1f MiB, cutoff %d", n, mib(), cutoff)
 					}
 				}
-				slices.Sort(commits)
-				b.ReportMetric(float64(commits[blocks/2].Microseconds()), "p50-µs")
-				b.ReportMetric(float64(commits[blocks*99/100].Microseconds()), "p99-µs")
+				report := func(name string, times []time.Duration) {
+					slices.Sort(times)
+					for _, q := range []int{50, 95, 99} {
+						b.ReportMetric(float64(times[len(times)*q/100].Microseconds()), fmt.Sprintf("%s-p%d-µs", name, q))
+					}
+				}
+				var due, later []time.Duration
+				for i := 2 * passInterval; i < blocks; i += passInterval {
+					due = append(due, commits[i:i+passInterval/2]...)
+					later = append(later, commits[i+passInterval/2:i+passInterval]...)
+				}
+				report("due", due)
+				report("later", later)
+				report("all", commits)
 				b.ReportMetric(float64(commits[blocks-1].Microseconds()), "max-µs")
 				b.ReportMetric(mib(), "MiB")
 			}
