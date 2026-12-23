@@ -34,6 +34,10 @@ struct File {
     /// The events and validator updates of Go's EndBlock.
     end: String,
     #[serde(default)]
+    evm_genesis: String,
+    #[serde(default)]
+    evm_records: BTreeMap<String, String>,
+    #[serde(default)]
     queries: Vec<Query>,
     /// Transactions for the next block that call the Wasm precompile.
     #[serde(default)]
@@ -509,6 +513,54 @@ fn contracts_get_the_answers_of_the_go_node() {
         queries.len(),
         wrong.join("\n")
     );
+}
+
+/// Also the contracts with their storage, and the mappings with their indexes.
+#[test]
+fn the_evm_section_of_a_go_genesis_restores_every_record() {
+    let file = recorded_evm();
+    let dir = tempfile::tempdir().unwrap();
+    let modules = crate::steps::tests::modules(dir.path());
+    let mut state = MemStore::default();
+    // The accounts of the contracts come with the auth section.
+    let changes = file.changes.iter();
+    let changes = changes.filter_map(|(k, v)| Some((k, v.as_ref()?)));
+    for (key, value) in file.state.iter().chain(changes) {
+        if key.starts_with("acc/") {
+            state.set(&state_key(key), &b64(value)).unwrap();
+        }
+    }
+    let accounts = state.range(None, None, false).unwrap().count();
+    let sections = format!("{{\"evm\":{}}}", file.evm_genesis);
+    genesis::init(&mut state, &modules.wasm, &sections).unwrap();
+
+    let records = state.range(None, None, false).unwrap().map(|r| r.unwrap());
+    let (evm, rest): (BTreeMap<_, _>, BTreeMap<_, _>) =
+        records.partition(|(key, _)| split_store_key(key).unwrap().0 == "evm");
+    assert_eq!(rest.len(), accounts, "no other record");
+    let slots = store_key("evm", &[2]);
+    let genesis = file.evm_genesis.to_lowercase();
+    let exported = |key: &[u8]| match key.strip_prefix(&slots[..]) {
+        // Go leaves out the storage of a contract without code.
+        Some(slot) => genesis.contains(&hex::encode(&slot[..20])),
+        // And the wei that the open block moved.
+        None => !key.starts_with(&store_key("evm", &[8])),
+    };
+    let want: BTreeMap<_, _> = file
+        .evm_records
+        .iter()
+        .map(|(k, v)| (state_key(k), b64(v)))
+        .filter(|(key, _)| exported(key))
+        .collect();
+    assert!(want.keys().any(|key| key.starts_with(&slots)));
+    assert!(evm == want, "{} records, Go has {}", evm.len(), want.len());
+
+    // A contract without its account is refused.
+    let error =
+        genesis::init(&mut MemStore::default(), &modules.wasm, &sections)
+            .unwrap_err()
+            .to_string();
+    assert!(error.contains("no account"), "{error}");
 }
 
 /// The import writes the records that the Go node had when it exported them.

@@ -54,6 +54,9 @@ type file struct {
 	// grant, whose records are in RoleRecords.
 	WasmGenesis string            `json:"wasm_genesis,omitempty"`
 	RoleRecords map[string]string `json:"role_records,omitempty"`
+	// The EVM section exported after the transactions, and the EVM records then.
+	EvmGenesis string            `json:"evm_genesis,omitempty"`
+	EvmRecords map[string]string `json:"evm_records,omitempty"`
 }
 
 func must[T any](v T, err error) T {

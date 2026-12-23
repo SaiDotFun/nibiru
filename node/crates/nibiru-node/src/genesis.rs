@@ -13,8 +13,8 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 
 use crate::block::set_staking_params;
-use crate::genesis_wasm;
 use crate::modules::sudo_key;
+use crate::{genesis_evm, genesis_wasm};
 use crate::{Error, Result};
 
 pub(crate) fn invalid(what: &str, why: impl std::fmt::Display) -> Error {
@@ -38,14 +38,18 @@ pub(crate) fn init(
         serde_json::from_str(app_state).map_err(|e| invalid("app_state", e))?;
     for (name, json) in &sections {
         match name.as_str() {
-            "auth" => init_auth(store, json.get())?,
+            "auth" => {
+                let json = genesis_evm::with_factory_account(json)?;
+                init_auth(store, &json)?
+            }
             "bank" => init_bank(store, json.get())?,
             "staking" => init_staking(store, parse(name, json)?)?,
             "genutil" => refuse_gen_txs(parse(name, json)?)?,
+            "evm" => genesis_evm::init(store, parse(name, json)?)?,
             "sudo" => init_sudo(store, parse(name, json)?)?,
             "wasm" => genesis_wasm::init(store, wasm, parse(name, json)?)?,
-            // shortcut: this node has no such module yet. Fail here instead
-            // once genesis files of the Go node must start it.
+            // Here a contract does the work of the module, and its state is in
+            // the `wasm` section, or no part of this node does it.
             _ => eprintln!(
                 "genesis: ignoring section {name}, which has no module yet"
             ),
@@ -191,5 +195,23 @@ mod tests {
         run("").unwrap();
         let error = run(r#"{"body":{}}"#).unwrap_err().to_string();
         assert!(error.contains("x-staking"), "{error}");
+    }
+
+    #[test]
+    fn the_factory_gets_the_next_account_number_once() {
+        let auth = |accounts: &str| {
+            let json = format!(r#"{{"accounts":[{accounts}]}}"#);
+            let json = RawValue::from_string(json).unwrap();
+            let json = genesis_evm::with_factory_account(&json).unwrap();
+            serde_json::from_str::<serde_json::Value>(&json).unwrap()["accounts"]
+                .take()
+        };
+        let module = r#"{"base_account":{"address":"b","account_number":"4"}}"#;
+        let accounts = auth(&format!(
+            r#"{{"address":"a","account_number":"0"}},{module}"#
+        ));
+        assert_eq!(accounts[2]["base_account"]["account_number"], "5");
+        let again = auth(&accounts[2].to_string());
+        assert_eq!(again.as_array().unwrap().len(), 1);
     }
 }

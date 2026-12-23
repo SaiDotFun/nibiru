@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/big"
 	"math/rand"
+	"strings"
 
 	gethcommon "github.com/ethereum/go-ethereum/common"
 	gethcore "github.com/ethereum/go-ethereum/core/types"
@@ -162,6 +163,7 @@ func evmBlock() {
 		out.WasmCalls = append(out.WasmCalls, b64(encode(wrap(rich, inner))))
 	}
 
+	out.exportEvm(c)
 	out.finish(c)
 	c.App.Commit()
 	ask := func(name, method string, req interface{ Marshal() ([]byte, error) }) {
@@ -231,6 +233,19 @@ func evmBlock() {
 		ask("estimate: "+a.name, "EstimateGas", req)
 	}
 	out.write()
+}
+
+// exportEvm records the EVM section of a genesis file with the records that it
+// must restore.
+func (out *file) exportEvm(c *testapp.HashChain) {
+	genesis := c.App.EvmKeeper.ExportGenesis(c.Ctx())
+	out.EvmGenesis = string(c.App.AppCodec().MustMarshalJSON(genesis))
+	out.EvmRecords = map[string]string{}
+	for key, value := range dump(c) {
+		if strings.HasPrefix(key, "evm/") {
+			out.EvmRecords[key] = value
+		}
+	}
 }
 
 // oracleAdapter makes the contract that the oracle precompile asks.
