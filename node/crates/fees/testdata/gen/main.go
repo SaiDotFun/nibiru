@@ -137,6 +137,7 @@ func unhex(s string) []byte {
 func main() {
 	chain, ctx := testapp.NewNibiruTestAppAndContext()
 	moduleCtx, _ := ctx.CacheContext()
+	genesisCtx, _ := ctx.CacheContext()
 	module := hex.EncodeToString(chain.AccountKeeper.GetModuleAccount(ctx, evm.ModuleName).GetAddress())
 	addr := func(b byte, n int) sdk.AccAddress {
 		out := make(sdk.AccAddress, n)
@@ -216,6 +217,7 @@ func main() {
 	enc := json.NewEncoder(os.Stdout)
 	if err := enc.Encode(map[string]any{
 		"initial": initial, "steps": steps, "module": moduleVectors(chain, moduleCtx),
+		"genesis": genesisVector(chain, genesisCtx),
 	}); err != nil {
 		panic(err)
 	}

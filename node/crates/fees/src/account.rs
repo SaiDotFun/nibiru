@@ -154,6 +154,11 @@ impl Accounts {
         Ok(addr)
     }
 
+    pub(crate) fn set_next_number(store: &mut dyn KvWrite, next: u64) -> Result<()> {
+        let value = UInt64Value { value: next }.encode_to_vec();
+        Ok(store.set(&key(STORE, &[NUMBER_COUNTER]), &value)?)
+    }
+
     fn numbered(store: &mut dyn KvWrite, addr: &[u8]) -> Result<BaseAccount> {
         let key = key(STORE, &[NUMBER_COUNTER]);
         let number = match store.get(&key)? {
@@ -161,7 +166,7 @@ impl Accounts {
             None => 0,
         };
         let next = number.checked_add(1).ok_or_else(|| Error::corrupt("account counter"))?;
-        store.set(&key, &UInt64Value { value: next }.encode_to_vec())?;
+        Self::set_next_number(store, next)?;
         Ok(BaseAccount {
             address: bech32_address(addr),
             account_number: number,

@@ -10,6 +10,7 @@ mod coin;
 mod error;
 mod fee;
 mod gas;
+mod genesis;
 mod keys;
 mod module;
 
@@ -20,6 +21,7 @@ pub use fee::*;
 pub use gas::{GasKv, TxGas};
 pub use error::{sdk, Error, Result};
 pub use module::{AuthModule, BankModule, MSG_MULTI_SEND, MSG_SEND};
+pub use genesis::{init_auth, init_bank};
 pub use keys::{bech32_address, parse_bech32_address};
 pub use ruint::aliases::U256;
 

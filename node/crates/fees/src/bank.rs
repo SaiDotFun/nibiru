@@ -248,7 +248,7 @@ fn balance_key(addr: &[u8], denom: &str) -> Result<Vec<u8>> {
     Ok(key(STORE, &[BALANCES, &length_prefixed(addr)?, denom.as_bytes()]))
 }
 
-fn supply_key(denom: &str) -> Vec<u8> {
+pub(crate) fn supply_key(denom: &str) -> Vec<u8> {
     key(STORE, &[SUPPLY, denom.as_bytes()])
 }
 
@@ -260,7 +260,7 @@ fn amount_at(store: &dyn KvRead, key: &[u8]) -> Result<U256> {
     store.get(key)?.map_or(Ok(U256::ZERO), |bytes| parse_amount(&bytes))
 }
 
-fn set_amount(store: &mut dyn KvWrite, key: &[u8], amount: U256) -> Result<()> {
+pub(crate) fn set_amount(store: &mut dyn KvWrite, key: &[u8], amount: U256) -> Result<()> {
     Ok(if amount.is_zero() {
         store.delete(key)?
     } else {
@@ -281,7 +281,12 @@ fn remainder(store: &dyn KvRead, addr: &[u8]) -> Result<U256> {
 }
 
 /// Writes the balance and the index of holders by denom.
-fn set_balance(store: &mut dyn KvWrite, addr: &[u8], denom: &str, amount: U256) -> Result<()> {
+pub(crate) fn set_balance(
+    store: &mut dyn KvWrite,
+    addr: &[u8],
+    denom: &str,
+    amount: U256,
+) -> Result<()> {
     let index = key(STORE, &[DENOM_ADDRESS, denom.as_bytes(), &[0], &length_prefixed(addr)?]);
     set_amount(store, &balance_key(addr, denom)?, amount)?;
     if amount.is_zero() {
@@ -298,14 +303,18 @@ fn set_wei_balance(store: &mut dyn KvWrite, addr: &[u8], wei: U256) -> Result<()
         set_balance(store, addr, DENOM_UNIBI, unibi)?;
     }
     if remainder(store, addr)? != rest {
-        let key = remainder_key(addr);
-        if rest.is_zero() {
-            store.delete(&key)?;
-        } else {
-            store.set(&key, &rest.to_be_bytes::<32>())?;
-        }
+        set_remainder(store, addr, rest)?;
     }
     Ok(())
+}
+
+pub(crate) fn set_remainder(store: &mut dyn KvWrite, addr: &[u8], wei: U256) -> Result<()> {
+    let key = remainder_key(addr);
+    Ok(if wei.is_zero() {
+        store.delete(&key)?
+    } else {
+        store.set(&key, &wei.to_be_bytes::<32>())?
+    })
 }
 
 fn has_unibi(coins: &[Coin]) -> bool {
