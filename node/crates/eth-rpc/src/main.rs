@@ -28,9 +28,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let api = EthApi::new(node, limits).await.map_err(|e| e.message)?;
     let listener = tokio::net::TcpListener::bind(listen).await?;
     println!("listening on {}", listener.local_addr()?);
-    tokio::select! {
-        _ = serve(listener, Arc::new(api), ServerLimits::default()) => {}
-        _ = tokio::signal::ctrl_c() => {}
-    }
+    let stop = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    serve(listener, Arc::new(api), ServerLimits::default(), stop).await;
     Ok(())
 }
