@@ -584,6 +584,56 @@ fn survives_kill() {
     }
 }
 
+/// Runs only as the child process of `a_refilled_index_survives_a_kill`.
+#[test]
+fn refill_until_killed() {
+    use std::io::Write;
+    let Ok(path) = std::env::var(REFILL) else { return };
+    let index = EvmIndex::open(path, CHAIN, 1).unwrap();
+    assert_eq!(index.coverage().unwrap(), []);
+    let load = |h| Ok(synthetic(h, &[vec![(2, vec![h as u8])]], false));
+    while index.catch_up(&[(1, 60)], 7, load).unwrap() > 0 {}
+    writeln!(std::io::stdout(), "\nfilled").unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(60));
+}
+
+const REFILL: &str = "NIBIRU_SEARCH_EVM_TEST_REFILL";
+
+/// Emptying a table stays in the journal, so a restart does it again. It may not
+/// take the rows with it that were written afterwards.
+#[test]
+fn a_refilled_index_survives_a_kill() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    let dir = tempfile::tempdir().unwrap();
+    let old = EvmIndex::open(dir.path(), CHAIN, 1).unwrap();
+    let blocks: Vec<_> = (1..=90).map(|h| synthetic(h, &[vec![(1, vec![1])]], false)).collect();
+    old.append(&blocks).unwrap();
+    old.tables.meta.remove(CHAIN_ID).unwrap();
+    drop(old);
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "index::tests::refill_until_killed"])
+        .env(REFILL, dir.path())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let filled = lines.map_while(|line| line.ok()).any(|line| line == "filled");
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(filled);
+
+    let index = EvmIndex::open(dir.path(), CHAIN, 1).unwrap();
+    assert_eq!(index.coverage().unwrap(), [(1, 60)]);
+    let logs = index.logs(&Filter::default(), Some(1), Some(60), Limits::default(), &go_on);
+    let want: Vec<_> = (1..=60u8).map(|h| ([2; 20], vec![[h; 32]])).collect();
+    let got: Vec<_> = logs.unwrap().into_iter().map(|l| (l.address, l.topics)).collect();
+    assert_eq!(got, want);
+    // One row for each log, its address and its topic: nothing old came back.
+    let view = index.db.snapshot();
+    assert_eq!((view.len(&index.tables.logs).unwrap(), view.len(&index.tables.terms).unwrap()), (60, 120));
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(48))]
 
