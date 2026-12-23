@@ -1,5 +1,6 @@
 use nibiru_std::cw::{Coin, Env, Storage, Timestamp, Uint128};
 
+use crate::error::{ContractError, ContractResult};
 use crate::msg::{Effect, Hook};
 use crate::types::Pool;
 
@@ -32,6 +33,16 @@ impl<'a> Ctx<'a> {
             denom: self.bond_denom.clone(),
             amount,
         }
+    }
+
+    pub fn require_bond_denom(&self, coin: &Coin) -> ContractResult<()> {
+        if coin.denom != self.bond_denom {
+            return Err(ContractError::InvalidRequest(format!(
+                "invalid coin denomination: got {}, expected {}",
+                coin.denom, self.bond_denom
+            )));
+        }
+        Ok(())
     }
 
     pub fn hook(&mut self, hook: Hook) {

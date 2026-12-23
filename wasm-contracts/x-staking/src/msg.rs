@@ -62,8 +62,6 @@ pub struct CompletionResponse {
 #[cw_serde]
 pub enum SudoMsg {
     UpdateParams(Params),
-    /// Returns the protobuf `cosmos.staking.v1beta1.ValidatorUpdates`.
-    EndBlock {},
     /// Returns [`SlashResponse`].
     Slash {
         cons_addr: ConsAddr,
