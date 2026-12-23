@@ -229,6 +229,8 @@ struct Proxy {
     file: PathBuf,
     client: crate::upstream::HttpClient,
     child: Option<Child>,
+    signal: Arc<tokio::sync::Notify>,
+    ended: Arc<AtomicBool>,
 }
 
 impl Drop for Proxy {
@@ -278,6 +280,8 @@ impl Proxy {
             file: folder.join("cosmoguard.yaml"),
             client: http_client(),
             child: None,
+            signal: Arc::default(),
+            ended: Arc::default(),
         };
         proxy.write(config, nodes);
         let mut proxy = proxy;
@@ -294,9 +298,14 @@ impl Proxy {
             None => {
                 let config = Config::read(&proxy.file).unwrap();
                 let app = App::new(config).unwrap();
-                let forever = std::future::pending();
-                let run = app.run(proxy.file.clone(), Config::read, forever);
-                tokio::spawn(async { run.await.unwrap() });
+                let (signal, ended) =
+                    (proxy.signal.clone(), proxy.ended.clone());
+                let signal = async move { signal.notified().await };
+                let run = app.run(proxy.file.clone(), Config::read, signal);
+                tokio::spawn(async move {
+                    run.await.unwrap();
+                    ended.store(true, SeqCst);
+                });
             }
         }
         let start = Instant::now();
@@ -310,6 +319,17 @@ impl Proxy {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         proxy
+    }
+
+    fn stop(&self) {
+        match &self.child {
+            None => self.signal.notify_one(),
+            Some(child) => {
+                let id = child.id().to_string();
+                let sent = Command::new("kill").args(["-TERM", &id]).status();
+                assert!(sent.unwrap().success());
+            }
+        }
     }
 
     fn write(&self, config: &str, nodes: &[Node]) {
@@ -344,7 +364,11 @@ impl Proxy {
             }
         }
         let new = self.file.with_extension("new");
-        std::fs::write(&new, text + config).unwrap();
+        let mut text = text + config;
+        for (i, node) in nodes.iter().enumerate() {
+            text = text.replace(&format!("PORT{i}"), &node.port.to_string());
+        }
+        std::fs::write(&new, text).unwrap();
         std::fs::rename(new, &self.file).unwrap();
     }
 
@@ -831,6 +855,32 @@ case!(
     }
 );
 
+case!(
+    escapes_what_the_client_did_not,
+    OPEN,
+    one(echo),
+    |proxy, nodes| {
+        if proxy.go {
+            // It sends the quotes as they are, and this node refuses them.
+            return;
+        }
+        let address = proxy.address(Port::Lcd);
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        let request = "GET /tx_search?query=\"tx.height>5\" HTTP/1.1\r\n\
+                   Host: a\r\nConnection: close\r\n\r\n";
+        // In pieces, as a network may deliver it.
+        for piece in request.as_bytes().chunks(7) {
+            stream.write_all(piece).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).await.unwrap();
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        let expected = "/tx_search?query=%22tx.height%3E5%22";
+        assert_eq!(nodes[0].last().uri, expected);
+    }
+);
+
 case!(request_ids, OPEN, one(echo), |proxy, nodes| {
     let answer = proxy.get(Port::Lcd, "/x").await;
     let id = answer.header("x-request-id");
@@ -1204,6 +1254,100 @@ case!(reloads_rules, OPEN, one(echo), |proxy, nodes| {
     assert_eq!(proxy.get(Port::Lcd, "/x").await.status, 401);
 });
 
+const WS_LIMITS: &str = "
+server: {wsAllowedOrigins: ['https://app.example.com'], \
+websocketLimits: {maxConnectionsPerIP: 1}}
+";
+
+case!(
+    limits_web_sockets,
+    OPEN.to_string() + WS_LIMITS,
+    one(echo),
+    |proxy, _nodes| {
+        let from = |origin| {
+            [
+                ("connection", "Upgrade"),
+                ("upgrade", "websocket"),
+                ("sec-websocket-version", "13"),
+                ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="),
+                ("origin", origin),
+            ]
+        };
+        let evil = from("https://evil.com");
+        let answer = proxy.send(Port::Rpc, "GET", "/websocket", &evil, "").await;
+        assert_eq!(answer.status, 403);
+        let answer = proxy.get(Port::Rpc, "/websocket").await;
+        assert_eq!(answer.status, 400);
+
+        let first = proxy.socket(Port::Rpc, "/websocket").await;
+        let good = from("https://app.example.com");
+        // Both ports count together.
+        for (port, path) in [(Port::Rpc, "/websocket"), (Port::EvmWs, "/")] {
+            let answer = proxy.send(port, "GET", path, &good, "").await;
+            assert_eq!(answer.status, 429);
+        }
+        drop(first);
+        let start = Instant::now();
+        while proxy
+            .send(Port::Rpc, "GET", "/websocket", &good, "")
+            .await
+            .status
+            != 101
+        {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+);
+
+const WEIGHTED: &str = "
+upstream: {strategy: weighted-round-robin}
+nodes:
+- {name: n0, host: 127.0.0.1, weight: 3, lcdPort: PORT0}
+- {name: n1, host: 127.0.0.1, weight: 1, lcdPort: PORT1}
+";
+
+case!(
+    weights_share_the_load,
+    OPEN.to_string() + WEIGHTED,
+    vec![count_by(healthy), count_by(healthy)],
+    |proxy, nodes| {
+        for _ in 0..8 {
+            assert_eq!(proxy.get(Port::Lcd, "/x").await.status, 200);
+        }
+        assert_eq!(nodes[0].count("GET", "/x"), 6);
+        assert_eq!(nodes[1].count("GET", "/x"), 2);
+    }
+);
+
+case!(stops_in_order, OPEN, one(echo), |proxy, _nodes| {
+    let mut socket = proxy.socket(Port::Rpc, "/websocket").await;
+    let start = Instant::now();
+    proxy.stop();
+    // Load balancers see it first, and requests are still answered.
+    while proxy.get(Port::Metrics, "/readyz").await.status != 503 {
+        assert!(start.elapsed() < Duration::from_secs(3));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(proxy.get(Port::Lcd, "/x").await.status, 200);
+    let end = tokio::time::timeout(Duration::from_secs(10), socket.0.next());
+    match end.await.expect("the socket stays open") {
+        Some(Ok(tungstenite::Message::Close(Some(frame)))) => {
+            assert_eq!(u16::from(frame.code), 1001);
+        }
+        other => assert!(proxy.go, "{other:?}"),
+    }
+    drop(socket);
+    while proxy.get(Port::Lcd, "/x").await.status != 0 {
+        assert!(start.elapsed() < Duration::from_secs(12));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    while !proxy.go && !proxy.ended.load(SeqCst) {
+        assert!(start.elapsed() < Duration::from_secs(15), "still open");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+});
+
 #[test]
 fn dates() {
     let text = |s| rfc3339(SystemTime::UNIX_EPOCH + Duration::from_secs(s));
@@ -1220,7 +1364,10 @@ async fn odd_requests_reach_the_node_unchanged() {
         "GET /status?bad=%zz&semi=a;b&ok=%2f+%20&dup=1 HTTP/1.1|Host: a",
         "GET /a%2Fb?q=%2f+%20&x=1 HTTP/1.1|Host: a",
         "GET /a//b/../c/./d HTTP/1.1|Host: a",
-        "GET /?q=\"x\" HTTP/1.1|Host: a",
+        "GET /x HTTP/1.1|Host: a|Host: b",
+        "GET http://b.example/x?y=1 HTTP/1.1|Host: a",
+        "GET /x HTTP/1.0",
+        "OPTIONS * HTTP/1.1|Host: a",
         "GET /x HTTP/1.0|Host: a",
         "HEAD /x HTTP/1.1|Host: a",
         "GET /x HTTP/1.1|Host: a|Te: gzip, trailers|Keep-Alive: 5|\
@@ -1261,11 +1408,14 @@ async fn odd_requests_reach_the_node_unchanged() {
                     seen.headers.remove("x-request-id");
                     seen.headers.remove("accept-encoding");
                 }
+                let port = nodes[0].port;
                 let seen: Vec<_> = seen
                     .into_iter()
                     .map(|s| {
                         let headers = s.headers.iter().map(|(n, v)| {
-                            (n.to_string(), v.to_str().unwrap().to_string())
+                            let own = format!("127.0.0.1:{port}");
+                            let v = v.to_str().unwrap().replace(&own, "node");
+                            (n.to_string(), v)
                         });
                         let mut headers: Vec<_> = headers.collect();
                         headers.sort();
@@ -1305,9 +1455,10 @@ fn usage(id: u32) -> (u64, u64, Duration) {
 #[ignore]
 async fn load() {
     const CLIENTS: usize = 64;
-    const LENGTH: Duration = Duration::from_secs(4);
+    const LENGTH: Duration = Duration::from_secs(3);
     let programs = std::env::var("COSMOGUARD_LOAD").expect("COSMOGUARD_LOAD");
     let config = "
+server: {websocketLimits: {maxConnectionsPerIP: 1000}}
 lcd: {default: allow, rules: [{paths: [/cached/*], methods: [GET], \
 action: allow, cache: {enable: true, ttl: 1h}}]}
 rpc: {default: allow, webSocketEnabled: true, webSocketConnections: 10, \

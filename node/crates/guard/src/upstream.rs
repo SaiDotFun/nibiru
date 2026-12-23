@@ -619,7 +619,7 @@ impl Forward {
         let mut request = Request::new(Full::new(self.body.clone()));
         *request.method_mut() = self.method.clone();
         *request.headers_mut() = self.headers.clone();
-        let host = match target.own_host {
+        let host = match target.own_host || self.host.is_empty() {
             true => {
                 let name = &target.authority;
                 HeaderValue::from_str(name.strip_suffix(":80").unwrap_or(name))
@@ -628,11 +628,7 @@ impl Forward {
             false => self.host.clone(),
         };
         request.headers_mut().insert(header::HOST, host);
-        // `*` is the target of an `OPTIONS` request about the whole server.
-        let path = match self.target.as_str() {
-            "*" => "/",
-            path => path,
-        };
+        let path = &self.target;
         // Both parts were read from valid URIs.
         *request.uri_mut() = format!("http://{}{path}", target.authority)
             .parse()

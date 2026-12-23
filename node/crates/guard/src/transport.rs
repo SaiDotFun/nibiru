@@ -11,10 +11,12 @@ use std::task::{ready, Context, Poll};
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
+use axum::response::Response;
 use axum::Router;
 use bytes::Bytes;
 use http_body_util::{BodyExt, LengthLimitError, Limited};
 use hyper::body::{Body as _, Incoming};
+use hyper::{header, Method, StatusCode, Version};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
@@ -200,6 +202,7 @@ async fn connection(
                 (!timeouts.write.is_zero()).then(|| since + timeouts.write);
             *phase.write_until.lock().unwrap() = until;
             let mut request = request.map(Body::new);
+            let special = without_router(&request);
             request.extensions_mut().insert(Client {
                 address,
                 timeouts,
@@ -208,6 +211,9 @@ async fn connection(
             });
             let answer = router.clone().oneshot(request);
             async move {
+                if let Some(answer) = special {
+                    return Ok(answer);
+                }
                 match answer.await {
                     Ok(answer) => Ok::<_, Infallible>(answer),
                     Err(never) => match never {},
@@ -227,6 +233,28 @@ async fn connection(
         _ = stop.wait() => connection.as_mut().graceful_shutdown(),
     }
     let _ = connection.await;
+}
+
+/// Answers what Go's server does not hand on, and hyper does.
+fn without_router(request: &hyper::Request<Body>) -> Option<Response> {
+    let (method, uri) = (request.method(), request.uri());
+    let hosts = request.headers().get_all(header::HOST).iter().count();
+    let why = if hosts == 0 && request.version() == Version::HTTP_11 {
+        "400 Bad Request: missing required Host header"
+    } else if hosts > 1 {
+        "400 Bad Request: too many Host headers"
+    } else if uri.scheme().is_none()
+        && uri.authority().is_some()
+        && method != Method::CONNECT
+    {
+        "400 Bad Request"
+    } else if method == Method::OPTIONS && uri.path() == "*" {
+        // About the server, and not about anything that the node has.
+        return Some(crate::http::empty(StatusCode::OK));
+    } else {
+        return None;
+    };
+    Some(crate::http::error(StatusCode::BAD_REQUEST, why))
 }
 
 /// Ends slow connections, and accepts request targets with characters that
