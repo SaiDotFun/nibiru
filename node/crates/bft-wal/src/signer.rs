@@ -84,10 +84,22 @@ impl FileSigner {
         Ok(Self::new(key, last, state_path))
     }
 
-    /// Creates a new key and an empty state if there is no key file.
+    /// Creates a new key and an empty state if there is no key file. Fails if
+    /// that is not certain, or if the state belongs to a key that has signed.
     pub fn load_or_generate(key_path: &Path, state_path: &Path) -> Result<Self> {
-        if key_path.exists() {
+        if key_path.try_exists()? {
             return Self::load(key_path, state_path);
+        }
+        if state_path.try_exists()? {
+            let height = read_state(state_path)?.height;
+            if height > 0 {
+                return Err(Error::BadFile {
+                    path: key_path.to_owned(),
+                    reason: format!(
+                        "missing, but its key has signed at height {height}"
+                    ),
+                });
+            }
         }
         let key = SigningKey::new(rand::rngs::OsRng);
         let signer = Self::new(key, LastSigned::default(), state_path);
