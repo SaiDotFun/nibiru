@@ -2,6 +2,7 @@ package baseapp_test
 
 import (
 	"fmt"
+	"math"
 	"math/rand"
 	"testing"
 	"time"
@@ -137,22 +138,31 @@ func NewBaseAppSuiteWithSnapshots(t *testing.T, cfg SnapshotsConfig, opts ...fun
 		suite.baseApp.EndBlock(sdk.RequestEndBlock{Height: height})
 		suite.baseApp.Commit()
 
-		// wait for snapshot to be taken, since it happens asynchronously
+		// The snapshot is taken and old ones are pruned asynchronously. Wait for
+		// both: a snapshot due while either is in progress is skipped.
 		if cfg.snapshotInterval > 0 && uint64(height)%cfg.snapshotInterval == 0 {
+			retain := cfg.snapshotKeepRecent
+			if retain == 0 {
+				retain = math.MaxUint32 // 0 keeps every snapshot
+			}
 			start := time.Now()
 			for {
-				if time.Since(start) > snapshotTimeout {
-					t.Errorf("timed out waiting for snapshot after %v", snapshotTimeout)
-				}
+				require.Less(t, time.Since(start), snapshotTimeout, "waiting for the snapshot at height %d", height)
 
 				snapshot, err := snapshotStore.Get(uint64(height), snapshottypes.CurrentFormat)
 				require.NoError(t, err)
 
 				if snapshot != nil {
-					break
+					// This conflicts while the manager is busy. Once it succeeds, the
+					// manager's own prune at this height has nothing left to delete.
+					_, err = suite.baseApp.SnapshotManager().Prune(retain)
+					if err == nil {
+						break
+					}
+					require.ErrorIs(t, err, sdkerrors.ErrConflict)
 				}
 
-				time.Sleep(100 * time.Millisecond)
+				time.Sleep(5 * time.Millisecond)
 			}
 		}
 	}
