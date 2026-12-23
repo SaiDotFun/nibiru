@@ -52,15 +52,6 @@ func NewSimpleMerkleCommitmentOp(key []byte, proof *ics23.CommitmentProof) Commi
 	}
 }
 
-func NewSmtCommitmentOp(key []byte, proof *ics23.CommitmentProof) CommitmentOp {
-	return CommitmentOp{
-		Type:  ProofOpSMTCommitment,
-		Spec:  ics23.SmtSpec,
-		Key:   key,
-		Proof: proof,
-	}
-}
-
 // CommitmentOpDecoder takes a merkle.ProofOp and attempts to decode it into a CommitmentOp ProofOperator
 // The proofOp.Data is just a marshalled CommitmentProof. The Key of the CommitmentOp is extracted
 // from the unmarshalled proof.
