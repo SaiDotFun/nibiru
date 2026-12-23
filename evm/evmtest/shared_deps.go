@@ -4,6 +4,7 @@ import (
 	"sync"
 
 	"github.com/NibiruChain/nibiru/v2/evm"
+	"github.com/NibiruChain/nibiru/v2/evm/precompile"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
 )
 
@@ -29,9 +30,12 @@ func SharedTestDeps() TestDeps {
 	return deps
 }
 
-// Branch returns deps on its own branch of the state.
+// Branch returns deps on its own branch of the state. It also points the EVM's
+// precompiles, which are global to the process, back at this app, since every
+// new app replaces them. Only the app used last can call them.
 func (deps TestDeps) Branch() TestDeps {
 	deps.RequireShareable()
+	precompile.InitPrecompiles(deps.App.PublicKeepers)
 	deps.SetCtx(testapp.BranchState(deps.Ctx()))
 	return deps
 }
