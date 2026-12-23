@@ -54,8 +54,8 @@ func newFlatApp(logger log.Logger, db dbm.DB, _ io.Writer, _ types.AppOptions) t
 }
 
 // flatNode is a stopped node: a flat store at height appTip, and consensus at
-// height tip. Both store the height of each block.
-func flatNode(t *testing.T, appTip, tip int64) *sdkserver.Context {
+// height tip. The block store is ahead by unfinished blocks.
+func flatNode(t *testing.T, appTip, tip, unfinished int64) *sdkserver.Context {
 	ctx := sdkserver.NewDefaultContext()
 	ctx.Config.SetRoot(t.TempDir())
 	ctx.Config.DBBackend = string(dbm.PebbleDBBackend)
@@ -90,8 +90,9 @@ func flatNode(t *testing.T, appTip, tip int64) *sdkserver.Context {
 	consensus(t, ctx.Config, func(blocks *store.BlockStore, states sm.Store) {
 		require.NoError(t, states.Save(state))
 		commit := &cmttypes.Commit{}
-		for h := int64(1); h <= tip; h++ {
-			block := state.MakeBlock(h, nil, commit, nil, pub.Address())
+		for h := int64(1); h <= tip+unfinished; h++ {
+			block, err := state.MakeBlock(h, nil, commit, nil, pub.Address())
+			require.NoError(t, err)
 			parts, err := block.MakePartSet(cmttypes.BlockPartSizeBytes)
 			require.NoError(t, err)
 			id := cmttypes.BlockID{Hash: block.Hash(), PartSetHeader: parts.Header()}
@@ -103,7 +104,9 @@ func flatNode(t *testing.T, appTip, tip int64) *sdkserver.Context {
 			state = state.Copy()
 			state.LastBlockHeight, state.LastBlockID, state.LastBlockTime = h, id, block.Time
 			state.LastValidators, state.AppHash = state.Validators.Copy(), hashes[h]
-			require.NoError(t, states.Save(state))
+			if h <= tip {
+				require.NoError(t, states.Save(state))
+			}
 		}
 	})
 	return ctx
@@ -148,19 +151,21 @@ func heights(t *testing.T, ctx *sdkserver.Context) (got [3]int64) {
 
 func TestRollbackOnTheFlatStore(t *testing.T) {
 	for name, tc := range map[string]struct {
-		appTip, tip int64
-		hard        bool
-		want        [3]int64
-		err         string
+		appTip, tip, unfinished int64
+		hard                    bool
+		want                    [3]int64
+		err                     string
 	}{
-		"soft":                      {appTip: 4, tip: 4, want: [3]int64{3, 3, 4}},
-		"hard":                      {appTip: 4, tip: 4, hard: true, want: [3]int64{3, 3, 3}},
-		"after an interrupted one":  {appTip: 3, tip: 4, want: [3]int64{3, 3, 4}},
-		"a height the store lacks":  {appTip: 2, tip: 4, want: [3]int64{2, 4, 4}, err: "nothing was rolled back in consensus"},
-		"the first block has no -1": {appTip: 1, tip: 1, want: [3]int64{1, 1, 1}, err: "invalid rollback height"},
+		"soft":                {appTip: 4, tip: 4, want: [3]int64{3, 3, 4}},
+		"hard":                {appTip: 4, tip: 4, hard: true, want: [3]int64{3, 3, 3}},
+		"an unfinished block": {appTip: 4, tip: 4, unfinished: 1, want: [3]int64{4, 4, 5}},
+		"an unfinished block, committed by the app": {appTip: 5, tip: 4, unfinished: 1, hard: true, want: [3]int64{4, 4, 4}},
+		"after an interrupted one":                  {appTip: 3, tip: 4, want: [3]int64{3, 3, 4}},
+		"a height the store lacks":                  {appTip: 2, tip: 4, want: [3]int64{2, 4, 4}, err: "nothing was rolled back in consensus"},
+		"the first block has no -1":                 {appTip: 1, tip: 1, want: [3]int64{1, 1, 1}, err: "invalid rollback height"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			ctx := flatNode(t, tc.appTip, tc.tip)
+			ctx := flatNode(t, tc.appTip, tc.tip, tc.unfinished)
 			data := filepath.Join(ctx.Config.RootDir, "data")
 			err := rollbackFlat(ctx, newFlatApp, data, tc.hard)
 			if tc.err == "" {

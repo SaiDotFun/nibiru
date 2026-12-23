@@ -1,4 +1,4 @@
-package main
+package main_test
 
 import (
 	"io"
@@ -11,6 +11,7 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/app"
 	svrcmd "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/cmd"
+	nibid "github.com/NibiruChain/nibiru/v2/x/cli"
 )
 
 // The real commands, under both of their names, refuse a node on the flat store.
@@ -25,7 +26,7 @@ func TestNodeCommandsRefuseTheFlatStore(t *testing.T) {
 			for _, name := range []string{"flat.db", "flat-store.used"} {
 				require.NoError(t, os.MkdirAll(filepath.Join(home, "data", name), 0o755))
 			}
-			root, _ := NewRootCmdNamed("nibid")
+			root, _ := nibid.NewRootCmdNamed("nibid")
 			root.SetOut(io.Discard)
 			root.SetErr(io.Discard)
 			root.SetArgs(append(strings.Fields(args), "--home", home))
