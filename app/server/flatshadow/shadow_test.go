@@ -284,7 +284,14 @@ func TestShadowRefusesAMainStore(t *testing.T) {
 	_, err = multi.Adopt(raw, n.height, n.time)
 	require.NoError(t, err)
 	require.NoError(t, db.Close())
+	ownsStore := func(want bool) {
+		got, err := OwnsStore(n.dir)
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	}
+	ownsStore(false) // imported, but the node still runs on IAVL
 	require.Equal(t, n.height, openMain(t, n.dir, false))
+	ownsStore(true)
 
 	// These blocks make the store unusable as a copy, which would discard it.
 	n.restart()
@@ -292,6 +299,10 @@ func TestShadowRefusesAMainStore(t *testing.T) {
 	_, err = Start(n.app, n.db, n.dir, log.NewNopLogger())
 	require.ErrorContains(t, err, "may be this node's state")
 	require.Equal(t, n.height-2, openMain(t, n.dir, false))
+
+	// Moving the flat store away goes back to application.db.
+	require.NoError(t, os.Rename(s.path(flatName), s.path("elsewhere")))
+	ownsStore(false)
 }
 
 func TestOnlyStateSyncStartsEmpty(t *testing.T) {
