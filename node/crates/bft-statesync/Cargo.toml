@@ -16,6 +16,7 @@ tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 tracing = "0.1"
 
 [dev-dependencies]
+hex = "0.4"
 nibiru-bft-crypto = { path = "../bft-crypto" }
 sha2 = "0.10"
 tokio = { version = "1", features = ["io-util", "process", "rt-multi-thread"] }
