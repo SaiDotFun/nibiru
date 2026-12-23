@@ -69,3 +69,16 @@ fn refuses_bad_replies() {
     assert!(read(&[5, 1, 2]).is_err(), "cut off");
     assert!(read(&[0]).is_err(), "no value");
 }
+
+#[test]
+fn says_what_to_do_when_the_application_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let app =
+        SocketClient::connect(&format!("unix://{}", path.display())).unwrap();
+    drop(listener);
+    let reason = app.info(Default::default()).unwrap_err().to_string();
+    assert!(reason.contains("lost the connection"), "{reason}");
+    assert!(reason.contains("Start both again"), "{reason}");
+}
