@@ -256,24 +256,6 @@ func (f Factory) WithSignMode(mode signing.SignMode) Factory {
 	return f
 }
 
-// WithTimeoutHeight returns a copy of the Factory with an updated timeout height.
-func (f Factory) WithTimeoutHeight(height uint64) Factory {
-	f.timeoutHeight = height
-	return f
-}
-
-// WithFeeGranter returns a copy of the Factory with an updated fee granter.
-func (f Factory) WithFeeGranter(fg sdk.AccAddress) Factory {
-	f.feeGranter = fg
-	return f
-}
-
-// WithFeePayer returns a copy of the Factory with an updated fee granter.
-func (f Factory) WithFeePayer(fp sdk.AccAddress) Factory {
-	f.feePayer = fp
-	return f
-}
-
 // WithPreprocessTxHook returns a copy of the Factory with an updated preprocess tx function,
 // allows for preprocessing of transaction data using the TxBuilder.
 func (f Factory) WithPreprocessTxHook(preprocessFn client.PreprocessTxFn) Factory {
