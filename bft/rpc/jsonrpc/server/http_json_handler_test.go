@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -275,4 +276,30 @@ func TestRPCResponseCache(t *testing.T) {
 
 	res.Body.Close()
 	require.Nil(t, err, "reading from the body should not give back an error")
+}
+
+// A method that fails now can succeed later, so its reply is not cacheable, and
+// neither is a batch that contains it.
+func TestRPCErrorIsNotCacheable(t *testing.T) {
+	mux := http.NewServeMux()
+	RegisterRPCFuncs(mux, map[string]*RPCFunc{
+		"good": NewRPCFunc(func(*types.Context) (string, error) { return "good", nil }, "", Cacheable()),
+		"bad":  NewRPCFunc(func(*types.Context) (string, error) { return "", errors.New("not yet") }, "", Cacheable()),
+	}, log.NewNopLogger())
+	const (
+		good = `{"jsonrpc":"2.0","method":"good","id":1}`
+		bad  = `{"jsonrpc":"2.0","method":"bad","id":2}`
+	)
+	for body, want := range map[string]string{
+		good:                          "public, max-age=86400",
+		"[" + good + "," + good + "]": "public, max-age=86400",
+		bad:                           "",
+		"[" + good + "," + bad + "]":  "",
+		"[" + bad + "," + good + "]":  "",
+	} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)))
+		require.Equal(t, http.StatusOK, rec.Code, body)
+		require.Equal(t, want, rec.Header().Get("Cache-control"), body)
+	}
 }

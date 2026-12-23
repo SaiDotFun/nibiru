@@ -120,6 +120,7 @@ func makeJSONRPCHandler(funcMap map[string]*RPCFunc, logger log.Logger, observe 
 			if err != nil {
 				observe(request.Method, rpcmetrics.ErrorOutcome(err), time.Since(start))
 				responses = append(responses, types.RPCInternalError(request.ID, err))
+				cache = false
 				continue
 			}
 			observe(request.Method, rpcmetrics.OK, time.Since(start))
