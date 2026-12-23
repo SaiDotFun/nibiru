@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cosmos/gogoproto/test"
-	example "github.com/cosmos/gogoproto/test/example"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/test"
+	example "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/test/example"
 
-	"github.com/cosmos/gogoproto/io"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/io"
 )
 
 func BenchmarkUint32DelimWriterMarshaller(b *testing.B) {

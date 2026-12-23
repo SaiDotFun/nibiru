@@ -3,7 +3,7 @@ package tx
 import (
 	"fmt"
 
-	"github.com/cosmos/gogoproto/proto"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"

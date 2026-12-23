@@ -42,7 +42,7 @@ import (
 	"fmt"
 	"io/ioutil"
 
-	"github.com/cosmos/gogoproto/proto"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
 )
 
 // extractFile extracts a FileDescriptorProto from a gzip'd buffer.

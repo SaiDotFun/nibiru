@@ -10,8 +10,8 @@ import (
 	"io"
 	"reflect"
 
-	"github.com/cosmos/gogoproto/jsonpb"
-	"github.com/cosmos/gogoproto/proto"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/jsonpb"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
 	"github.com/grpc-ecosystem/grpc-gateway/runtime"
 )
 

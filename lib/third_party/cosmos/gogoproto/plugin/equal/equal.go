@@ -156,11 +156,11 @@ and the following test code:
 package equal
 
 import (
-	"github.com/cosmos/gogoproto/gogoproto"
-	"github.com/cosmos/gogoproto/proto"
-	descriptor "github.com/cosmos/gogoproto/protoc-gen-gogo/descriptor"
-	"github.com/cosmos/gogoproto/protoc-gen-gogo/generator"
-	"github.com/cosmos/gogoproto/vanity"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/gogoproto"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
+	descriptor "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/protoc-gen-gogo/descriptor"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/protoc-gen-gogo/generator"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/vanity"
 )
 
 type plugin struct {
@@ -187,7 +187,7 @@ func (p *plugin) Generate(file *generator.FileDescriptor) {
 	p.PluginImports = generator.NewPluginImports(p.Generator)
 	p.fmtPkg = p.NewImport("fmt")
 	p.bytesPkg = p.NewImport("bytes")
-	p.protoPkg = p.NewImport("github.com/cosmos/gogoproto/proto")
+	p.protoPkg = p.NewImport("github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto")
 
 	for _, msg := range file.Messages() {
 		if msg.DescriptorProto.GetOptions().GetMapEntry() {

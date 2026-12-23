@@ -7,7 +7,7 @@ import (
 	"bytes"
 	"errors"
 
-	dbm "github.com/cometbft/cometbft-db"
+	dbm "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
 )
 
 type traversal struct {

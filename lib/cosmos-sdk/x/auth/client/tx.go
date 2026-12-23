@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/cosmos/gogoproto/jsonpb"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/jsonpb"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/tx"

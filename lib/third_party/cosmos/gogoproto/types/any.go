@@ -39,7 +39,7 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/cosmos/gogoproto/proto"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
 )
 
 const googleApis = "type.googleapis.com/"

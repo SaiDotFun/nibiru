@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"sort"
 
-	proto "github.com/cosmos/gogoproto/proto"
+	proto "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"

@@ -9,13 +9,13 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/cosmos/iavl/fastnode"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/iavl/fastnode"
 
-	iavlrand "github.com/cosmos/iavl/internal/rand"
+	iavlrand "github.com/NibiruChain/nibiru/v2/lib/third_party/iavl/internal/rand"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	db "github.com/cometbft/cometbft-db"
+	db "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
 )
 
 var (

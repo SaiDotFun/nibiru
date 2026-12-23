@@ -35,9 +35,9 @@ import (
 	"bytes"
 	"testing"
 
-	"github.com/cosmos/gogoproto/proto"
-	pb "github.com/cosmos/gogoproto/proto/proto3_proto"
-	tpb "github.com/cosmos/gogoproto/proto/test_proto"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
+	pb "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto/proto3_proto"
+	tpb "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto/test_proto"
 )
 
 func TestProto3ZeroValues(t *testing.T) {

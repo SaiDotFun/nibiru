@@ -4,8 +4,8 @@ import (
 	"errors"
 	"fmt"
 
-	protoio "github.com/cosmos/gogoproto/io"
-	"github.com/cosmos/gogoproto/proto"
+	protoio "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/io"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
 
 	snapshottypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/snapshots/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/snapshot"

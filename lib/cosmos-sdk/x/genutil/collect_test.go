@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/cosmos/gogoproto/proto"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
 
 	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 

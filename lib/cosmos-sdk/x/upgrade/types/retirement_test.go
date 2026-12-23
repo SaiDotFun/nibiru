@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	dbm "github.com/cometbft/cometbft-db"
-	protoio "github.com/cosmos/gogoproto/io"
+	dbm "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
+	protoio "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/io"
 	"github.com/stretchr/testify/require"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"

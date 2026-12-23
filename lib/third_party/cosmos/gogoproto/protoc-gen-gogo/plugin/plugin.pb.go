@@ -5,8 +5,8 @@ package plugin_go
 
 import (
 	fmt "fmt"
-	proto "github.com/cosmos/gogoproto/proto"
-	descriptor "github.com/cosmos/gogoproto/protoc-gen-gogo/descriptor"
+	proto "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
+	descriptor "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/protoc-gen-gogo/descriptor"
 	math "math"
 )
 

@@ -40,8 +40,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cosmos/gogoproto/proto"
-	pb "github.com/cosmos/gogoproto/proto/test_proto"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
+	pb "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto/test_proto"
 )
 
 func TestGetExtensionsWithMissingExtensions(t *testing.T) {

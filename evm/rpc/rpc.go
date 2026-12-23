@@ -10,7 +10,7 @@ import (
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 
-	sdkioerrors "cosmossdk.io/errors"
+	sdkioerrors "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/errors"
 
 	cmtrpcclient "github.com/NibiruChain/nibiru/v2/bft/rpc/client"
 

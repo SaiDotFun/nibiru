@@ -28,7 +28,7 @@
 
 package vanity
 
-import descriptor "github.com/cosmos/gogoproto/protoc-gen-gogo/descriptor"
+import descriptor "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/protoc-gen-gogo/descriptor"
 
 func ForEachFile(files []*descriptor.FileDescriptorProto, f func(file *descriptor.FileDescriptorProto)) {
 	for _, file := range files {

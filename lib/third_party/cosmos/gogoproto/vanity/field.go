@@ -29,9 +29,9 @@
 package vanity
 
 import (
-	"github.com/cosmos/gogoproto/gogoproto"
-	"github.com/cosmos/gogoproto/proto"
-	descriptor "github.com/cosmos/gogoproto/protoc-gen-gogo/descriptor"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/gogoproto"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
+	descriptor "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/protoc-gen-gogo/descriptor"
 )
 
 func FieldHasBoolExtension(field *descriptor.FieldDescriptorProto, extension *proto.ExtensionDesc) bool {

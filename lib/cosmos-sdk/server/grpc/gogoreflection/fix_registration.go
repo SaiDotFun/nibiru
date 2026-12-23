@@ -3,11 +3,11 @@ package gogoreflection
 import (
 	"reflect"
 
-	_ "github.com/cosmos/gogoproto/gogoproto" // required so it does register the gogoproto file descriptor
-	gogoproto "github.com/cosmos/gogoproto/proto"
+	_ "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/gogoproto" // required so it does register the gogoproto file descriptor
+	gogoproto "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
 
-	_ "github.com/cosmos/cosmos-proto" // look above
-	"github.com/golang/protobuf/proto" //nolint:staticcheck
+	_ "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/cosmos-proto" // look above
+	"github.com/golang/protobuf/proto"                                       //nolint:staticcheck
 )
 
 func getFileDescriptor(filePath string) []byte {

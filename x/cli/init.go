@@ -7,7 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/cosmos/go-bip39"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/go-bip39"
 	pkgerrors "github.com/pkg/errors"
 	"github.com/spf13/cobra"
 

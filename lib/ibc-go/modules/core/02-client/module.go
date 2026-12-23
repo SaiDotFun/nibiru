@@ -1,7 +1,7 @@
 package client
 
 import (
-	"github.com/cosmos/gogoproto/grpc"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/grpc"
 	"github.com/spf13/cobra"
 
 	"github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/02-client/client/cli"

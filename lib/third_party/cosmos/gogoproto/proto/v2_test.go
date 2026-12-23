@@ -5,8 +5,8 @@ import (
 
 	"github.com/golang/protobuf/jsonpb"
 
-	"github.com/cosmos/gogoproto/proto"
-	descriptorpb "github.com/cosmos/gogoproto/protoc-gen-gogo/descriptor"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
+	descriptorpb "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/protoc-gen-gogo/descriptor"
 )
 
 // This tests for compatibility with google.golang.org types.

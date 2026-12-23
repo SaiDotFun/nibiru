@@ -3,7 +3,7 @@ package blocksync
 import (
 	"fmt"
 
-	"github.com/cosmos/gogoproto/proto"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
 
 	"github.com/NibiruChain/nibiru/v2/bft/p2p"
 )

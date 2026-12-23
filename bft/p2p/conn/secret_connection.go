@@ -13,7 +13,7 @@ import (
 	"net"
 	"time"
 
-	gogotypes "github.com/cosmos/gogoproto/types"
+	gogotypes "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/types"
 	"github.com/oasisprotocol/curve25519-voi/primitives/merlin"
 	"golang.org/x/crypto/chacha20poly1305"
 	"golang.org/x/crypto/curve25519"

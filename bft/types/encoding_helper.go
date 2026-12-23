@@ -1,7 +1,7 @@
 package types
 
 import (
-	gogotypes "github.com/cosmos/gogoproto/types"
+	gogotypes "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/types"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/bytes"
 )

@@ -3,7 +3,7 @@ package secp256r1
 import (
 	"encoding/base64"
 
-	"github.com/cosmos/gogoproto/proto"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
 
 	tmcrypto "github.com/NibiruChain/nibiru/v2/bft/crypto"
 

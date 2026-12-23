@@ -6,8 +6,8 @@ import (
 	"strconv"
 	"testing"
 
-	sdkmath "cosmossdk.io/math"
-	gogoproto "github.com/cosmos/gogoproto/proto"
+	gogoproto "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
+	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
 	gethcommon "github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/suite"
 

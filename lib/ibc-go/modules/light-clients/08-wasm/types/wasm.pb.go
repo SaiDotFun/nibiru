@@ -5,9 +5,9 @@ package types
 
 import (
 	fmt "fmt"
-	_ "github.com/cosmos/gogoproto/gogoproto"
-	proto "github.com/cosmos/gogoproto/proto"
 	types "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/02-client/types"
+	_ "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/gogoproto"
+	proto "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
 	io "io"
 	math "math"
 	math_bits "math/bits"

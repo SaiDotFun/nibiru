@@ -6,7 +6,7 @@ import (
 	"errors"
 	"io"
 
-	sdkioerrors "cosmossdk.io/errors"
+	sdkioerrors "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/errors"
 )
 
 var errLimit = errors.New("exceeds limit")

@@ -4,7 +4,7 @@ package evmstate
 import (
 	"math/big"
 
-	sdkioerrors "cosmossdk.io/errors"
+	sdkioerrors "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/errors"
 	"github.com/holiman/uint256"
 
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"

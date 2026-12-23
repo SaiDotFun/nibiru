@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cosmos/gogoproto/proto"
-	gogotypes "github.com/cosmos/gogoproto/types"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
+	gogotypes "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/types"
 
 	"github.com/NibiruChain/nibiru/v2/bft/crypto"
 	"github.com/NibiruChain/nibiru/v2/bft/crypto/merkle"

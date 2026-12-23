@@ -3,7 +3,7 @@ package app_test
 import (
 	"testing"
 
-	tmdb "github.com/cometbft/cometbft-db"
+	tmdb "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
 	"github.com/stretchr/testify/require"
 
 	"github.com/NibiruChain/nibiru/v2/app"

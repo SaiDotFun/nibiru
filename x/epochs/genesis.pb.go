@@ -5,8 +5,8 @@ package epochs
 
 import (
 	fmt "fmt"
-	_ "github.com/cosmos/gogoproto/gogoproto"
-	proto "github.com/cosmos/gogoproto/proto"
+	_ "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/gogoproto"
+	proto "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
 	_ "google.golang.org/protobuf/types/known/durationpb"
 	_ "google.golang.org/protobuf/types/known/timestamppb"
 	io "io"

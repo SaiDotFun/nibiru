@@ -48,8 +48,8 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/cosmos/gogoproto/gogoproto"
-	"github.com/cosmos/gogoproto/protoc-gen-gogo/generator"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/gogoproto"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/protoc-gen-gogo/generator"
 )
 
 type plugin struct {

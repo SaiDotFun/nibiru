@@ -8,8 +8,8 @@ import (
 	"slices"
 	"strconv"
 
-	sdkmath "cosmossdk.io/math"
-	gogotypes "github.com/cosmos/gogoproto/types"
+	gogotypes "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/types"
+	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
 
 	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/ed25519"

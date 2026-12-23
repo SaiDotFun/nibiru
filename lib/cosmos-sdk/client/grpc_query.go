@@ -7,12 +7,12 @@ import (
 	"reflect"
 	"strconv"
 
-	proto "github.com/cosmos/gogoproto/proto"
+	proto "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
 	"google.golang.org/grpc/encoding"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 
-	gogogrpc "github.com/cosmos/gogoproto/grpc"
+	gogogrpc "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/grpc"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
 

@@ -6,9 +6,9 @@ package proposal
 import (
 	fmt "fmt"
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/tx/amino"
-	_ "github.com/cosmos/cosmos-proto"
-	_ "github.com/cosmos/gogoproto/gogoproto"
-	proto "github.com/cosmos/gogoproto/proto"
+	_ "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/cosmos-proto"
+	_ "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/gogoproto"
+	proto "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
 	io "io"
 	math "math"
 	math_bits "math/bits"

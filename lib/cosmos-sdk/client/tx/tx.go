@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"os"
 
-	gogogrpc "github.com/cosmos/gogoproto/grpc"
+	gogogrpc "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/grpc"
 	"github.com/spf13/pflag"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"

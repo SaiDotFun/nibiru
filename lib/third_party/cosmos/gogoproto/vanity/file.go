@@ -31,9 +31,9 @@ package vanity
 import (
 	"path/filepath"
 
-	"github.com/cosmos/gogoproto/gogoproto"
-	"github.com/cosmos/gogoproto/proto"
-	descriptor "github.com/cosmos/gogoproto/protoc-gen-gogo/descriptor"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/gogoproto"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
+	descriptor "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/protoc-gen-gogo/descriptor"
 )
 
 func NotGoogleProtobufDescriptorProto(file *descriptor.FileDescriptorProto) bool {

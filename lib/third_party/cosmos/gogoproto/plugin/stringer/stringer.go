@@ -92,8 +92,8 @@ not print their values, while the generated String method will always print all 
 package stringer
 
 import (
-	"github.com/cosmos/gogoproto/gogoproto"
-	"github.com/cosmos/gogoproto/protoc-gen-gogo/generator"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/gogoproto"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/protoc-gen-gogo/generator"
 	"strings"
 )
 
@@ -126,8 +126,8 @@ func (p *stringer) Generate(file *generator.FileDescriptor) {
 	fmtPkg := p.NewImport("fmt")
 	stringsPkg := p.NewImport("strings")
 	reflectPkg := p.NewImport("reflect")
-	sortKeysPkg := p.NewImport("github.com/cosmos/gogoproto/sortkeys")
-	protoPkg := p.NewImport("github.com/cosmos/gogoproto/proto")
+	sortKeysPkg := p.NewImport("github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/sortkeys")
+	protoPkg := p.NewImport("github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto")
 	for _, message := range file.Messages() {
 		if !gogoproto.IsStringer(file.FileDescriptorProto, message.DescriptorProto) {
 			continue

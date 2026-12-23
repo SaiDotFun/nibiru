@@ -5,8 +5,8 @@ import (
 	"sort"
 	"testing"
 
-	dbm "github.com/cometbft/cometbft-db"
-	"github.com/cosmos/iavl/fastnode"
+	dbm "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/iavl/fastnode"
 	"github.com/stretchr/testify/require"
 )
 

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	sdkmath "cosmossdk.io/math"
+	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
 	"github.com/holiman/uint256"
 	"github.com/stretchr/testify/require"
 

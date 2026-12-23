@@ -1,7 +1,7 @@
 package exported
 
 import (
-	"github.com/cosmos/gogoproto/proto"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
 
 	tmbytes "github.com/NibiruChain/nibiru/v2/bft/libs/bytes"
 

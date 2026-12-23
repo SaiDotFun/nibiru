@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
+	dbm "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
+	protoio "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/io"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
 	"github.com/cockroachdb/pebble"
-	dbm "github.com/cometbft/cometbft-db"
-	protoio "github.com/cosmos/gogoproto/io"
-	"github.com/cosmos/gogoproto/proto"
 	"github.com/stretchr/testify/require"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"

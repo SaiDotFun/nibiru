@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 
-	"github.com/cosmos/gogoproto/jsonpb"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/jsonpb"
 )
 
 const (

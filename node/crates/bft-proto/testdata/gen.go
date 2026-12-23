@@ -17,8 +17,8 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/cosmos/gogoproto/proto"
-	_ "github.com/cosmos/gogoproto/types"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
+	_ "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/types"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/reflect/protoreflect"
 

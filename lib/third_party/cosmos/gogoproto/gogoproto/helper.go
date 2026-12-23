@@ -28,8 +28,8 @@
 
 package gogoproto
 
-import google_protobuf "github.com/cosmos/gogoproto/protoc-gen-gogo/descriptor"
-import proto "github.com/cosmos/gogoproto/proto"
+import google_protobuf "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/protoc-gen-gogo/descriptor"
+import proto "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
 
 func IsEmbed(field *google_protobuf.FieldDescriptorProto) bool {
 	return proto.GetBoolExtension(field.Options, E_Embed, false)

@@ -4,10 +4,10 @@ import (
 	"io"
 	"testing"
 
+	dbm "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
+	protoio "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/io"
 	"github.com/cockroachdb/pebble"
 	"github.com/cockroachdb/pebble/vfs"
-	dbm "github.com/cometbft/cometbft-db"
-	protoio "github.com/cosmos/gogoproto/io"
 	"github.com/stretchr/testify/require"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"

@@ -4,7 +4,7 @@ import (
 	"encoding/hex"
 	"io"
 
-	sdkioerrors "cosmossdk.io/errors"
+	sdkioerrors "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/errors"
 
 	snapshot "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/snapshots/types"
 

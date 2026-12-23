@@ -3,7 +3,7 @@ package node
 import (
 	context "context"
 
-	gogogrpc "github.com/cosmos/gogoproto/grpc"
+	gogogrpc "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/grpc"
 	"github.com/grpc-ecosystem/grpc-gateway/runtime"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"

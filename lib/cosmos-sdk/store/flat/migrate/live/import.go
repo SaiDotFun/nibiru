@@ -31,8 +31,8 @@ import (
 	"sync"
 	"time"
 
-	dbm "github.com/cometbft/cometbft-db"
-	gogotypes "github.com/cosmos/gogoproto/types"
+	dbm "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
+	gogotypes "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/types"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"

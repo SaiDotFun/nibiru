@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	db "github.com/cometbft/cometbft-db"
+	db "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
 
 	"github.com/NibiruChain/nibiru/v2/bft/abci/example/kvstore"
 	cfg "github.com/NibiruChain/nibiru/v2/bft/config"

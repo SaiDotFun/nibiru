@@ -1,7 +1,7 @@
 package eth
 
 import (
-	sdkioerrors "cosmossdk.io/errors"
+	sdkioerrors "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/errors"
 )
 
 var moduleErrorCodeIdx uint32 = 1

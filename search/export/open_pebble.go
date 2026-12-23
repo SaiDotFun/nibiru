@@ -3,8 +3,8 @@
 package main
 
 import (
+	dbm "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
 	"github.com/cockroachdb/pebble"
-	dbm "github.com/cometbft/cometbft-db"
 )
 
 func init() {

@@ -34,7 +34,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cosmos/gogoproto/proto"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
 )
 
 //func SetRawExtension(base extendableProto, id int32, b []byte) {

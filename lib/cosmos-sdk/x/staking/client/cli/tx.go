@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	sdkmath "cosmossdk.io/math"
+	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
 
 	"github.com/spf13/cobra"
 	flag "github.com/spf13/pflag"

@@ -1,7 +1,7 @@
 package types
 
 import (
-	"github.com/cosmos/gogoproto/grpc"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/grpc"
 
 	client "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/02-client"
 	clienttypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/02-client/types"

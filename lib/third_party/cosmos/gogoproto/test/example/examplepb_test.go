@@ -5,10 +5,10 @@ package example
 
 import (
 	fmt "fmt"
-	_ "github.com/cosmos/gogoproto/gogoproto"
-	github_com_cosmos_gogoproto_jsonpb "github.com/cosmos/gogoproto/jsonpb"
-	github_com_cosmos_gogoproto_proto "github.com/cosmos/gogoproto/proto"
-	proto "github.com/cosmos/gogoproto/proto"
+	_ "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/gogoproto"
+	github_com_cosmos_gogoproto_jsonpb "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/jsonpb"
+	github_com_cosmos_gogoproto_proto "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
+	proto "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
 	go_parser "go/parser"
 	math "math"
 	math_rand "math/rand"

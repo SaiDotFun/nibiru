@@ -7,8 +7,8 @@ import (
 	"math/rand"
 	"time"
 
-	sdkmath "cosmossdk.io/math"
-	tmdb "github.com/cometbft/cometbft-db"
+	tmdb "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
+	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"

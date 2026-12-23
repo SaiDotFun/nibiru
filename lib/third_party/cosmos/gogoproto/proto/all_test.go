@@ -45,11 +45,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cosmos/gogoproto/jsonpb"
-	. "github.com/cosmos/gogoproto/proto"
-	pb3 "github.com/cosmos/gogoproto/proto/proto3_proto"
-	. "github.com/cosmos/gogoproto/proto/test_proto"
-	descriptorpb "github.com/cosmos/gogoproto/protoc-gen-gogo/descriptor"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/jsonpb"
+	. "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
+	pb3 "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto/proto3_proto"
+	. "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto/test_proto"
+	descriptorpb "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/protoc-gen-gogo/descriptor"
 )
 
 var globalO *Buffer

@@ -3,9 +3,9 @@ package iavl
 import (
 	"errors"
 
-	dbm "github.com/cometbft/cometbft-db"
+	dbm "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
 
-	"github.com/cosmos/iavl/fastnode"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/iavl/fastnode"
 )
 
 var errFastIteratorNilNdbGiven = errors.New("fast iterator must be created with a nodedb but it was nil")

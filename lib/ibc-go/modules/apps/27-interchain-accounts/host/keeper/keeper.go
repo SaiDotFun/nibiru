@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	sdkioerrors "cosmossdk.io/errors"
-	gogoproto "github.com/cosmos/gogoproto/proto"
+	gogoproto "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
+	sdkioerrors "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/errors"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"

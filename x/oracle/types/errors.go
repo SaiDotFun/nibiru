@@ -6,7 +6,7 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/bft/crypto/tmhash"
 
-	sdkioerrors "cosmossdk.io/errors"
+	sdkioerrors "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/errors"
 )
 
 var moduleErrorCodeIdx uint32 = 1

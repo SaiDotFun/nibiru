@@ -9,11 +9,11 @@ import (
 	"sort"
 	"testing"
 
-	db "github.com/cometbft/cometbft-db"
+	db "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
 	"github.com/stretchr/testify/require"
 
-	"github.com/cosmos/iavl/internal/encoding"
-	iavlrand "github.com/cosmos/iavl/internal/rand"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/iavl/internal/encoding"
+	iavlrand "github.com/NibiruChain/nibiru/v2/lib/third_party/iavl/internal/rand"
 )
 
 type iteratorTestConfig struct {

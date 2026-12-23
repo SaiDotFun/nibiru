@@ -127,11 +127,11 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cosmos/gogoproto/gogoproto"
-	"github.com/cosmos/gogoproto/proto"
-	descriptor "github.com/cosmos/gogoproto/protoc-gen-gogo/descriptor"
-	"github.com/cosmos/gogoproto/protoc-gen-gogo/generator"
-	"github.com/cosmos/gogoproto/vanity"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/gogoproto"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
+	descriptor "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/protoc-gen-gogo/descriptor"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/protoc-gen-gogo/generator"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/vanity"
 )
 
 type size struct {
@@ -594,8 +594,8 @@ func (p *size) Generate(file *generator.FileDescriptor) {
 	p.PluginImports = generator.NewPluginImports(p.Generator)
 	p.atleastOne = false
 	p.localName = generator.FileName(file)
-	p.typesPkg = p.NewImport("github.com/cosmos/gogoproto/types")
-	protoPkg := p.NewImport("github.com/cosmos/gogoproto/proto")
+	p.typesPkg = p.NewImport("github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/types")
+	protoPkg := p.NewImport("github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto")
 	p.bitsPkg = p.NewImport("math/bits")
 	if !gogoproto.ImportsGoGoProto(file.FileDescriptorProto) {
 		protoPkg = p.NewImport("github.com/golang/protobuf/proto")

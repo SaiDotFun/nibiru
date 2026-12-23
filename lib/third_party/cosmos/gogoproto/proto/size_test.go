@@ -36,9 +36,9 @@ import (
 	"strings"
 	"testing"
 
-	. "github.com/cosmos/gogoproto/proto"
-	proto3pb "github.com/cosmos/gogoproto/proto/proto3_proto"
-	pb "github.com/cosmos/gogoproto/proto/test_proto"
+	. "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
+	proto3pb "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto/proto3_proto"
+	pb "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto/test_proto"
 )
 
 var messageWithExtension1 = &pb.MyMessage{Count: Int32(7)}

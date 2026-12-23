@@ -7,7 +7,7 @@ import (
 	fmt "fmt"
 	types "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
 	hd "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/hd"
-	_ "github.com/cosmos/gogoproto/gogoproto"
+	_ "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/gogoproto"
 	proto "github.com/golang/protobuf/proto"
 	io "io"
 	math "math"

@@ -9,7 +9,7 @@ import (
 	"sort"
 	"strings"
 
-	sdkmath "cosmossdk.io/math"
+	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
 
 	cmtlog "github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	cmtrpcclient "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/client"

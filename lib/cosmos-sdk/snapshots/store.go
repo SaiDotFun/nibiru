@@ -11,8 +11,8 @@ import (
 	"strconv"
 	"sync"
 
-	db "github.com/cometbft/cometbft-db"
-	"github.com/cosmos/gogoproto/proto"
+	db "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/snapshots/types"
 	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"

@@ -130,8 +130,8 @@ just the like TestProto method which is used to test the NewAFromFace function.
 package face
 
 import (
-	"github.com/cosmos/gogoproto/gogoproto"
-	"github.com/cosmos/gogoproto/protoc-gen-gogo/generator"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/gogoproto"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/protoc-gen-gogo/generator"
 )
 
 type plugin struct {
@@ -153,7 +153,7 @@ func (p *plugin) Init(g *generator.Generator) {
 
 func (p *plugin) Generate(file *generator.FileDescriptor) {
 	p.PluginImports = generator.NewPluginImports(p.Generator)
-	protoPkg := p.NewImport("github.com/cosmos/gogoproto/proto")
+	protoPkg := p.NewImport("github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto")
 	if !gogoproto.ImportsGoGoProto(file.FileDescriptorProto) {
 		protoPkg = p.NewImport("github.com/golang/protobuf/proto")
 	}

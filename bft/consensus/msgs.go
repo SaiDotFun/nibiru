@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/cosmos/gogoproto/proto"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
 
 	cstypes "github.com/NibiruChain/nibiru/v2/bft/consensus/types"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/bits"

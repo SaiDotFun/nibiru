@@ -1,6 +1,6 @@
 package types
 
-import sdkioerrors "cosmossdk.io/errors"
+import sdkioerrors "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/errors"
 
 var (
 	ErrInvalid              = sdkioerrors.Register(ModuleName, 2, "invalid")

@@ -8,13 +8,13 @@ import (
 	context "context"
 	reflect "reflect"
 
-	math "cosmossdk.io/math"
 	types "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	query "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/query"
 	types0 "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	keeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/keeper"
 	types1 "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	types2 "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
+	math "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
 	gomock "github.com/golang/mock/gomock"
 )
 

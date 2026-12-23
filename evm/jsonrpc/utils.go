@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	sdkioerrors "cosmossdk.io/errors"
+	sdkioerrors "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/errors"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 

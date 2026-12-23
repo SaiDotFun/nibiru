@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 
-	db "github.com/cometbft/cometbft-db"
+	db "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
 	"google.golang.org/grpc"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"

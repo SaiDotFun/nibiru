@@ -10,13 +10,13 @@ import (
 	"strings"
 	"sync"
 
-	dbm "github.com/cometbft/cometbft-db"
+	dbm "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
 
-	"github.com/cosmos/iavl/cache"
-	"github.com/cosmos/iavl/fastnode"
-	ibytes "github.com/cosmos/iavl/internal/bytes"
-	"github.com/cosmos/iavl/internal/logger"
-	"github.com/cosmos/iavl/keyformat"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/iavl/cache"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/iavl/fastnode"
+	ibytes "github.com/NibiruChain/nibiru/v2/lib/third_party/iavl/internal/bytes"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/iavl/internal/logger"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/iavl/keyformat"
 )
 
 const (

@@ -1,7 +1,7 @@
 package iavl
 
 import (
-	dbm "github.com/cometbft/cometbft-db"
+	dbm "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
 )
 
 // ImmutableTree contains the immutable tree at a given version. It is typically created by calling

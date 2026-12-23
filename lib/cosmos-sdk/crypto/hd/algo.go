@@ -1,7 +1,7 @@
 package hd
 
 import (
-	"github.com/cosmos/go-bip39"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/go-bip39"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/secp256k1"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/types"

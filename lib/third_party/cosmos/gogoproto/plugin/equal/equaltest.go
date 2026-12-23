@@ -29,9 +29,9 @@
 package equal
 
 import (
-	"github.com/cosmos/gogoproto/gogoproto"
-	"github.com/cosmos/gogoproto/plugin/testgen"
-	"github.com/cosmos/gogoproto/protoc-gen-gogo/generator"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/gogoproto"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/plugin/testgen"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/protoc-gen-gogo/generator"
 )
 
 type test struct {
@@ -47,7 +47,7 @@ func (p *test) Generate(imports generator.PluginImports, file *generator.FileDes
 	randPkg := imports.NewImport("math/rand")
 	timePkg := imports.NewImport("time")
 	testingPkg := imports.NewImport("testing")
-	protoPkg := imports.NewImport("github.com/cosmos/gogoproto/proto")
+	protoPkg := imports.NewImport("github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto")
 	unsafePkg := imports.NewImport("unsafe")
 	if !gogoproto.ImportsGoGoProto(file.FileDescriptorProto) {
 		protoPkg = imports.NewImport("github.com/golang/protobuf/proto")

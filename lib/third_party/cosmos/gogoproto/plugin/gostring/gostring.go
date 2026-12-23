@@ -101,8 +101,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cosmos/gogoproto/gogoproto"
-	"github.com/cosmos/gogoproto/protoc-gen-gogo/generator"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/gogoproto"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/protoc-gen-gogo/generator"
 )
 
 type gostring struct {
@@ -138,14 +138,14 @@ func (p *gostring) Generate(file *generator.FileDescriptor) {
 
 	fmtPkg := p.NewImport("fmt")
 	stringsPkg := p.NewImport("strings")
-	protoPkg := p.NewImport("github.com/cosmos/gogoproto/proto")
+	protoPkg := p.NewImport("github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto")
 	if !gogoproto.ImportsGoGoProto(file.FileDescriptorProto) {
 		protoPkg = p.NewImport("github.com/golang/protobuf/proto")
 	}
 	sortPkg := p.NewImport("sort")
 	strconvPkg := p.NewImport("strconv")
 	reflectPkg := p.NewImport("reflect")
-	sortKeysPkg := p.NewImport("github.com/cosmos/gogoproto/sortkeys")
+	sortKeysPkg := p.NewImport("github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/sortkeys")
 
 	extensionToGoStringUsed := false
 	for _, message := range file.Messages() {

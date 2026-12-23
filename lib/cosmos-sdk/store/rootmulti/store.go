@@ -8,10 +8,10 @@ import (
 	"strings"
 	"sync"
 
-	dbm "github.com/cometbft/cometbft-db"
-	protoio "github.com/cosmos/gogoproto/io"
-	gogotypes "github.com/cosmos/gogoproto/types"
-	iavltree "github.com/cosmos/iavl"
+	dbm "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
+	protoio "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/io"
+	gogotypes "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/types"
+	iavltree "github.com/NibiruChain/nibiru/v2/lib/third_party/iavl"
 	pkgerrors "github.com/pkg/errors"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"

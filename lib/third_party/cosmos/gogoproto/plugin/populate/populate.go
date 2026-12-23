@@ -88,11 +88,11 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cosmos/gogoproto/gogoproto"
-	"github.com/cosmos/gogoproto/proto"
-	descriptor "github.com/cosmos/gogoproto/protoc-gen-gogo/descriptor"
-	"github.com/cosmos/gogoproto/protoc-gen-gogo/generator"
-	"github.com/cosmos/gogoproto/vanity"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/gogoproto"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
+	descriptor "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/protoc-gen-gogo/descriptor"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/protoc-gen-gogo/generator"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/vanity"
 )
 
 type VarGen interface {
@@ -522,9 +522,9 @@ func (p *plugin) Generate(file *generator.FileDescriptor) {
 	p.PluginImports = generator.NewPluginImports(p.Generator)
 	p.varGen = NewVarGen()
 	proto3 := gogoproto.IsProto3(file.FileDescriptorProto)
-	p.typesPkg = p.NewImport("github.com/cosmos/gogoproto/types")
+	p.typesPkg = p.NewImport("github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/types")
 	p.localName = generator.FileName(file)
-	protoPkg := p.NewImport("github.com/cosmos/gogoproto/proto")
+	protoPkg := p.NewImport("github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto")
 	if !gogoproto.ImportsGoGoProto(file.FileDescriptorProto) {
 		protoPkg = p.NewImport("github.com/golang/protobuf/proto")
 	}

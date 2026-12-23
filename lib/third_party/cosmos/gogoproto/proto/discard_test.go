@@ -34,9 +34,9 @@ package proto_test
 import (
 	"testing"
 
-	"github.com/cosmos/gogoproto/proto"
-	proto3pb "github.com/cosmos/gogoproto/proto/proto3_proto"
-	pb "github.com/cosmos/gogoproto/proto/test_proto"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
+	proto3pb "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto/proto3_proto"
+	pb "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto/test_proto"
 )
 
 func TestDiscardUnknown(t *testing.T) {

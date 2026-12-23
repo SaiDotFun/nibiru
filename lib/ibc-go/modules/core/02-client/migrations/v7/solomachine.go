@@ -1,7 +1,7 @@
 package v7
 
 import (
-	ics23 "github.com/cosmos/ics23/go"
+	ics23 "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/ics23/go"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"

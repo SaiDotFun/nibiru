@@ -56,8 +56,8 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	protov2 "google.golang.org/protobuf/proto"
 
-	"github.com/cosmos/gogoproto/proto"
-	"github.com/cosmos/gogoproto/types"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/types"
 )
 
 const secondInNanos = int64(time.Second / time.Nanosecond)

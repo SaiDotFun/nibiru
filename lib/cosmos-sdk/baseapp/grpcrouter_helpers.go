@@ -4,7 +4,7 @@ import (
 	gocontext "context"
 	"fmt"
 
-	gogogrpc "github.com/cosmos/gogoproto/grpc"
+	gogogrpc "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/grpc"
 	"google.golang.org/grpc"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"

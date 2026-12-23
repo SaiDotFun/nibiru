@@ -3,8 +3,8 @@ package types
 import (
 	"testing"
 
-	dbm "github.com/cometbft/cometbft-db"
-	iavl2 "github.com/cosmos/iavl"
+	dbm "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
+	iavl2 "github.com/NibiruChain/nibiru/v2/lib/third_party/iavl"
 	"github.com/stretchr/testify/require"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store"

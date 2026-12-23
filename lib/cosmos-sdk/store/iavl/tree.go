@@ -3,7 +3,7 @@ package iavl
 import (
 	"fmt"
 
-	"github.com/cosmos/iavl"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/iavl"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 )

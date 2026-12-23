@@ -18,9 +18,9 @@ import (
 	"syscall"
 	"testing"
 
+	dbm "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
 	"github.com/cockroachdb/pebble"
 	"github.com/cockroachdb/pebble/vfs"
-	dbm "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
 	"github.com/syndtr/goleveldb/leveldb/opt"
 

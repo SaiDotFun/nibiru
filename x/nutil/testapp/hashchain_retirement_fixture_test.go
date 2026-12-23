@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	tmdb "github.com/cometbft/cometbft-db"
+	tmdb "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
 	"github.com/stretchr/testify/require"
 
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"

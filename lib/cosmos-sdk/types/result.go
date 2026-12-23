@@ -6,7 +6,7 @@ import (
 	"math"
 	"strings"
 
-	"github.com/cosmos/gogoproto/proto"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	coretypes "github.com/NibiruChain/nibiru/v2/bft/rpc/core/types"

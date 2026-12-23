@@ -1,7 +1,7 @@
 package connection
 
 import (
-	"github.com/cosmos/gogoproto/grpc"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/grpc"
 	"github.com/spf13/cobra"
 
 	"github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/03-connection/client/cli"

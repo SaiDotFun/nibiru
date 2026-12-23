@@ -36,7 +36,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/cosmos/gogoproto/proto"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
 )
 
 // NewDelimitedReader reads varint-delimited Protobuf messages from a reader.

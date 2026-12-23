@@ -37,8 +37,8 @@ package proto_test
 import (
 	"testing"
 
-	"github.com/cosmos/gogoproto/proto"
-	tpb "github.com/cosmos/gogoproto/proto/proto3_proto"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
+	tpb "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto/proto3_proto"
 )
 
 var (

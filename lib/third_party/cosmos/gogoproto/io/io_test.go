@@ -31,8 +31,8 @@ package io_test
 import (
 	"bytes"
 	"encoding/binary"
-	"github.com/cosmos/gogoproto/io"
-	"github.com/cosmos/gogoproto/test"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/io"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/test"
 	goio "io"
 	"math/rand"
 	"testing"

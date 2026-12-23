@@ -7,8 +7,8 @@ import (
 	"slices"
 	"strings"
 
-	sdkioerrors "cosmossdk.io/errors"
-	sdkmath "cosmossdk.io/math"
+	sdkioerrors "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/errors"
+	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
 
 	"github.com/NibiruChain/nibiru/v2/lib/wasmvm/wvm"
 

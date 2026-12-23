@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	proto "github.com/cosmos/gogoproto/proto"
+	proto "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
 	"github.com/stretchr/testify/require"
 
 	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"

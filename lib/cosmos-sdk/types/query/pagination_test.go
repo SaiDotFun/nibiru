@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"testing"
 
-	sdkmath "cosmossdk.io/math"
+	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
 	"github.com/stretchr/testify/suite"
 
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
@@ -29,8 +29,8 @@ import (
 	bankkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/keeper"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/testutil"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
+	dbm "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
 	"github.com/NibiruChain/nibiru/v2/x/mint"
-	dbm "github.com/cometbft/cometbft-db"
 )
 
 const (

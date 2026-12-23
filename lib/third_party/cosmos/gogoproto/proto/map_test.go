@@ -5,8 +5,8 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/cosmos/gogoproto/proto"
-	ppb "github.com/cosmos/gogoproto/proto/proto3_proto"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
+	ppb "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto/proto3_proto"
 )
 
 func TestMap(t *testing.T) {

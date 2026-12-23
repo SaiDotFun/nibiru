@@ -1,7 +1,7 @@
 package p2p
 
 import (
-	"github.com/cosmos/gogoproto/proto"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
 
 	"github.com/NibiruChain/nibiru/v2/bft/p2p/conn"
 	tmp2p "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/p2p"

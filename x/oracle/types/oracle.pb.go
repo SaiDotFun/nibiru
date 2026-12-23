@@ -4,13 +4,13 @@
 package types
 
 import (
-	cosmossdk_io_math "cosmossdk.io/math"
 	fmt "fmt"
 	types "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
-	_ "github.com/cosmos/cosmos-proto"
-	_ "github.com/cosmos/gogoproto/gogoproto"
-	proto "github.com/cosmos/gogoproto/proto"
-	github_com_cosmos_gogoproto_types "github.com/cosmos/gogoproto/types"
+	_ "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/cosmos-proto"
+	_ "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/gogoproto"
+	proto "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
+	github_com_cosmos_gogoproto_types "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/types"
+	cosmossdk_io_math "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
 	_ "google.golang.org/protobuf/types/known/durationpb"
 	io "io"
 	math "math"

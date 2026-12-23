@@ -4,7 +4,7 @@ import (
 	"strings"
 	"time"
 
-	ics23 "github.com/cosmos/ics23/go"
+	ics23 "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/ics23/go"
 
 	"github.com/NibiruChain/nibiru/v2/bft/light"
 	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"

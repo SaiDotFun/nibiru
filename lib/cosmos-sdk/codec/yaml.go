@@ -1,7 +1,7 @@
 package codec
 
 import (
-	"github.com/cosmos/gogoproto/proto"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
 	"sigs.k8s.io/yaml"
 )
 

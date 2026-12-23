@@ -8,11 +8,11 @@ import (
 	"sort"
 	"sync"
 
-	dbm "github.com/cometbft/cometbft-db"
+	dbm "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
 
-	"github.com/cosmos/iavl/fastnode"
-	ibytes "github.com/cosmos/iavl/internal/bytes"
-	"github.com/cosmos/iavl/internal/logger"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/iavl/fastnode"
+	ibytes "github.com/NibiruChain/nibiru/v2/lib/third_party/iavl/internal/bytes"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/iavl/internal/logger"
 )
 
 // commitGap after upgrade/delete commitGap FastNodes when commit the batch

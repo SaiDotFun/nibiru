@@ -36,10 +36,10 @@ import (
 	"path"
 	"strings"
 
-	"github.com/cosmos/gogoproto/gogoproto"
-	"github.com/cosmos/gogoproto/proto"
-	descriptor "github.com/cosmos/gogoproto/protoc-gen-gogo/descriptor"
-	plugin "github.com/cosmos/gogoproto/protoc-gen-gogo/plugin"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/gogoproto"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
+	descriptor "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/protoc-gen-gogo/descriptor"
+	plugin "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/protoc-gen-gogo/plugin"
 )
 
 func (d *FileDescriptor) Messages() []*Descriptor {
@@ -464,8 +464,8 @@ func (d *Descriptor) Path() string {
 }
 
 func (g *Generator) useTypes() string {
-	pkg := strings.Map(badToUnderscore, "github.com/cosmos/gogoproto/types")
-	g.customImports = append(g.customImports, "github.com/cosmos/gogoproto/types")
+	pkg := strings.Map(badToUnderscore, "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/types")
+	g.customImports = append(g.customImports, "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/types")
 	return pkg
 }
 

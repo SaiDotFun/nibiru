@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	sdkmath "cosmossdk.io/math"
+	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
 	"sigs.k8s.io/yaml"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"

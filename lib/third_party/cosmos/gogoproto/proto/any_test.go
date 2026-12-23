@@ -35,11 +35,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cosmos/gogoproto/proto"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
 
-	pb "github.com/cosmos/gogoproto/proto/proto3_proto"
-	testpb "github.com/cosmos/gogoproto/proto/test_proto"
-	"github.com/cosmos/gogoproto/types"
+	pb "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto/proto3_proto"
+	testpb "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto/test_proto"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/types"
 )
 
 var (

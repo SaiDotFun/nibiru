@@ -1,8 +1,8 @@
 package main
 
 import (
-	"github.com/cosmos/gogoproto/vanity"
-	"github.com/cosmos/gogoproto/vanity/command"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/vanity"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/vanity/command"
 )
 
 func main() {

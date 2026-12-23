@@ -6,8 +6,8 @@ package types
 import (
 	fmt "fmt"
 	types "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/23-commitment/types"
-	_ "github.com/cosmos/gogoproto/gogoproto"
-	proto "github.com/cosmos/gogoproto/proto"
+	_ "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/gogoproto"
+	proto "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
 	io "io"
 	math "math"
 	math_bits "math/bits"

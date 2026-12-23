@@ -40,10 +40,10 @@ import (
 	"strings"
 	"testing"
 
-	pb "github.com/cosmos/gogoproto/jsonpb/jsonpb_test_proto"
-	"github.com/cosmos/gogoproto/proto"
-	proto3pb "github.com/cosmos/gogoproto/proto/proto3_proto"
-	"github.com/cosmos/gogoproto/types"
+	pb "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/jsonpb/jsonpb_test_proto"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
+	proto3pb "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto/proto3_proto"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/types"
 )
 
 var (

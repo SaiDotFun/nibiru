@@ -12,8 +12,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	db "github.com/cometbft/cometbft-db"
-	"github.com/cosmos/iavl/fastnode"
+	db "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/iavl/fastnode"
 )
 
 func TestRandomOperations(t *testing.T) {

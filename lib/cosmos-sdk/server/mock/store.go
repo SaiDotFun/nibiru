@@ -3,8 +3,8 @@ package mock
 import (
 	"io"
 
-	dbm "github.com/cometbft/cometbft-db"
-	protoio "github.com/cosmos/gogoproto/io"
+	dbm "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
+	protoio "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/io"
 
 	cmtproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 

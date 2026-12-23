@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"time"
 
-	"github.com/cosmos/gogoproto/proto"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/cmap"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"

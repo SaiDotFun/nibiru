@@ -5,7 +5,7 @@ package query
 
 import (
 	fmt "fmt"
-	proto "github.com/cosmos/gogoproto/proto"
+	proto "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
 	descriptorpb "google.golang.org/protobuf/types/descriptorpb"
 	math "math"
 )

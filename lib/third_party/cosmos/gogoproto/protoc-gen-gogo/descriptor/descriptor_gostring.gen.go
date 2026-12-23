@@ -5,8 +5,8 @@ package descriptor
 
 import (
 	fmt "fmt"
-	github_com_cosmos_gogoproto_proto "github.com/cosmos/gogoproto/proto"
-	proto "github.com/cosmos/gogoproto/proto"
+	github_com_cosmos_gogoproto_proto "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
+	proto "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
 	math "math"
 	reflect "reflect"
 	sort "sort"

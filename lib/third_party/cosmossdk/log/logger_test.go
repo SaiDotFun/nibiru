@@ -8,7 +8,7 @@ import (
 
 	"github.com/rs/zerolog"
 
-	"cosmossdk.io/log"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/log"
 )
 
 func inner() error {

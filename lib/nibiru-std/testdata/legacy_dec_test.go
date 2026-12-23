@@ -14,7 +14,7 @@ import (
 	"os"
 	"testing"
 
-	"cosmossdk.io/math"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
 	"github.com/stretchr/testify/require"
 )
 

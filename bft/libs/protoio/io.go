@@ -33,7 +33,7 @@ package protoio
 import (
 	"io"
 
-	"github.com/cosmos/gogoproto/proto"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
 )
 
 type Writer interface {

@@ -5,8 +5,8 @@ package jsonpb_test_proto
 
 import (
 	fmt "fmt"
-	proto "github.com/cosmos/gogoproto/proto"
-	types "github.com/cosmos/gogoproto/types"
+	proto "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
+	types "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/types"
 	math "math"
 )
 

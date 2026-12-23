@@ -22,7 +22,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/node"
 	cmtrpcclient "github.com/NibiruChain/nibiru/v2/bft/rpc/client"
 
-	sdkmath "cosmossdk.io/math"
+	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
 
 	tmlog "github.com/NibiruChain/nibiru/v2/bft/libs/log"
 

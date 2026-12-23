@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/cosmos/go-bip39"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/go-bip39"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 

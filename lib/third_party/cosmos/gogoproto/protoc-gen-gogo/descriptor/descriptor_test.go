@@ -3,7 +3,7 @@ package descriptor_test
 import (
 	"testing"
 
-	"github.com/cosmos/gogoproto/protoc-gen-gogo/descriptor"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/protoc-gen-gogo/descriptor"
 )
 
 func TestMessage(t *testing.T) {

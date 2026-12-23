@@ -3,7 +3,7 @@ package jsonrpc_test
 import (
 	"encoding/json"
 
-	sdkmath "cosmossdk.io/math"
+	sdkmath "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmossdk/math"
 	gethcore "github.com/ethereum/go-ethereum/core/types"
 
 	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"

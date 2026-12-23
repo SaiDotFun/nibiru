@@ -1,7 +1,7 @@
 package types
 
 import (
-	protoio "github.com/cosmos/gogoproto/io"
+	protoio "github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/io"
 )
 
 // Snapshotter is something that can create and restore snapshots, consisting of streamed binary

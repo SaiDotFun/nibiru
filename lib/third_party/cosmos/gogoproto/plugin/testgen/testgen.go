@@ -204,8 +204,8 @@ A good idea is to let each plugin generate its own tests.
 package testgen
 
 import (
-	"github.com/cosmos/gogoproto/gogoproto"
-	"github.com/cosmos/gogoproto/protoc-gen-gogo/generator"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/gogoproto"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/protoc-gen-gogo/generator"
 )
 
 type TestPlugin interface {
@@ -269,7 +269,7 @@ func (p *testProto) Generate(imports generator.PluginImports, file *generator.Fi
 	testingPkg := imports.NewImport("testing")
 	randPkg := imports.NewImport("math/rand")
 	timePkg := imports.NewImport("time")
-	protoPkg := imports.NewImport("github.com/cosmos/gogoproto/proto")
+	protoPkg := imports.NewImport("github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto")
 	if !gogoproto.ImportsGoGoProto(file.FileDescriptorProto) {
 		protoPkg = imports.NewImport("github.com/golang/protobuf/proto")
 	}
@@ -467,7 +467,7 @@ func (p *testJson) Generate(imports generator.PluginImports, file *generator.Fil
 	testingPkg := imports.NewImport("testing")
 	randPkg := imports.NewImport("math/rand")
 	timePkg := imports.NewImport("time")
-	jsonPkg := imports.NewImport("github.com/cosmos/gogoproto/jsonpb")
+	jsonPkg := imports.NewImport("github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/jsonpb")
 	for _, message := range file.Messages() {
 		ccTypeName := generator.CamelCaseSlice(message.TypeName())
 		if message.DescriptorProto.GetOptions().GetMapEntry() {
@@ -526,7 +526,7 @@ func (p *testText) Generate(imports generator.PluginImports, file *generator.Fil
 	testingPkg := imports.NewImport("testing")
 	randPkg := imports.NewImport("math/rand")
 	timePkg := imports.NewImport("time")
-	protoPkg := imports.NewImport("github.com/cosmos/gogoproto/proto")
+	protoPkg := imports.NewImport("github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto")
 	if !gogoproto.ImportsGoGoProto(file.FileDescriptorProto) {
 		protoPkg = imports.NewImport("github.com/golang/protobuf/proto")
 	}

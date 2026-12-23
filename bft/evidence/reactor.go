@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/cosmos/gogoproto/proto"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
 
 	clist "github.com/NibiruChain/nibiru/v2/bft/libs/clist"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"

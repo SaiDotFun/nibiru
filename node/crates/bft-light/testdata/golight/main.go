@@ -25,8 +25,8 @@ import (
 	"os"
 	"time"
 
-	dbm "github.com/cometbft/cometbft-db"
-	"github.com/cosmos/gogoproto/proto"
+	dbm "github.com/NibiruChain/nibiru/v2/lib/third_party/cometbft-db"
+	"github.com/NibiruChain/nibiru/v2/lib/third_party/cosmos/gogoproto/proto"
 
 	"github.com/NibiruChain/nibiru/v2/bft/crypto/ed25519"
 	"github.com/NibiruChain/nibiru/v2/bft/crypto/tmhash"
