@@ -82,6 +82,8 @@ python3 run.py --binary keeper.test --rust-host rust-host/target/release/rust-ho
 built from sai-perps `db69e8b36` with
 `x/wasm/keeper/wasmbench/e7-perp-48.patch` applied.
 
-The test fails unless every store gives the same events, contract state and
-balances as IAVL. The Rust host fails unless every response and gas number
-equals Go's.
+In a sweep, the test fails unless every store gives IAVL's events, Perp and Vault
+state, and trader balance. The first run of each store scans the whole state of
+both contracts, and later runs read the known keys. For `sends` it compares the
+FinalizeBlock response: results, gas, events and updates, but not the state. The
+Rust host fails unless every response and gas number equals Go's.
