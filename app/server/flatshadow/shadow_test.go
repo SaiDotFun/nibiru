@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -78,7 +79,7 @@ func (n *node) blocks(count int) {
 }
 
 func (n *node) start() *Shadow {
-	s, err := Start(n.app, n.db, n.dir, true, log.NewNopLogger())
+	s, err := Start(n.app, n.db, n.dir, switchAt, log.NewNopLogger())
 	require.NoError(n.t, err)
 	return s
 }
@@ -87,9 +88,14 @@ func (n *node) start() *Shadow {
 // compares every record of every store with IAVL.
 func (n *node) stopCaughtUp(s *Shadow) {
 	n.t.Helper()
-	require.Eventually(n.t, func() bool {
-		return s.Height() == n.height
-	}, time.Minute, 10*time.Millisecond)
+	for end := time.Now().Add(time.Minute); s.Height() != n.height; time.Sleep(10 * time.Millisecond) {
+		require.NoError(n.t, s.guard.Err(), "the copy stopped at height %d", s.Height())
+		if time.Now().After(end) {
+			stacks := make([]byte, 1<<20)
+			stacks = stacks[:runtime.Stack(stacks, true)]
+			require.FailNow(n.t, "the copy hangs", "at height %d, the node is at %d\n%s", s.Height(), n.height, stacks)
+		}
+	}
 	require.NoError(n.t, s.Stop())
 
 	db, raw, err := s.openFlat()
@@ -195,7 +201,7 @@ func TestShadowFailureLeavesTheNodeRunning(t *testing.T) {
 }
 
 func TestShadowNeedsPebble(t *testing.T) {
-	_, err := Start(&app.NibiruApp{}, dbm.NewMemDB(), t.TempDir(), false, log.NewNopLogger())
+	_, err := Start(&app.NibiruApp{}, dbm.NewMemDB(), t.TempDir(), 0, log.NewNopLogger())
 	require.ErrorContains(t, err, "--db-convert")
 }
 
@@ -296,7 +302,7 @@ func TestShadowRefusesAMainStore(t *testing.T) {
 	// These blocks make the store unusable as a copy, which would discard it.
 	n.restart()
 	n.blocks(2)
-	_, err = Start(n.app, n.db, n.dir, true, log.NewNopLogger())
+	_, err = Start(n.app, n.db, n.dir, switchAt, log.NewNopLogger())
 	require.ErrorContains(t, err, "may be this node's state")
 	require.Equal(t, n.height-2, openMain(t, n.dir, false))
 

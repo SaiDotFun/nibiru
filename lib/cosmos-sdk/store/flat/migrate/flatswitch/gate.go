@@ -2,7 +2,6 @@ package flatswitch
 
 import (
 	"context"
-	"fmt"
 	"sync"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
@@ -22,16 +21,18 @@ type Gate struct {
 }
 
 // AttachGate makes app refuse block height and everything above it, and calls
-// stop once height-1 has committed. stop must not wait for the app.
+// stop once, when height-1 has committed or at the latest when it refuses a
+// block. stop must not wait for the app.
 func AttachGate(app *baseapp.BaseApp, height int64, stop func()) {
-	app.SetStreamingService(&Gate{height: height, stop: stop})
+	app.SetStreamingService(&Gate{height: height, stop: sync.OnceFunc(stop)})
 }
 
-// ListenBeginBlock implements baseapp.ABCIListener. BaseApp panics on the error,
-// before the block can commit anything.
+// ListenBeginBlock implements baseapp.ABCIListener. FinalizeBlock returns the
+// error, before the block can commit anything.
 func (g *Gate) ListenBeginBlock(_ context.Context, req sdk.RequestBeginBlock, _ sdk.ResponseBeginBlock) error {
 	if g.block = req.Header.Height; g.block >= g.height {
-		return fmt.Errorf("block %d runs on the flat store: restart the node to switch", g.block)
+		g.stop()
+		return baseapp.RestartError{Height: g.height, Reason: "it switches to the flat store"}
 	}
 	return nil
 }
