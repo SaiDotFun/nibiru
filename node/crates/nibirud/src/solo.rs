@@ -14,13 +14,14 @@ use nibiru_bft_types::*;
 use crate::Result;
 
 /// Fails unless the chain is one of `nibiru-localnet-N`. This module signs
-/// blocks without what protects a validator from signing twice.
+/// blocks without what protects a validator from signing twice, and a follower
+/// has only been tried on localnets.
 pub fn check_localnet(chain_id: &str) -> Result<()> {
     let number = chain_id.strip_prefix("nibiru-localnet-").unwrap_or("");
     if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
         return Err(format!(
-            "chain ID {chain_id:?}: this program makes blocks alone, and does \
-             so only for a chain ID like nibiru-localnet-0"
+            "chain ID {chain_id:?}: this program runs only for a chain ID like \
+             nibiru-localnet-0"
         )
         .into());
     }

@@ -24,7 +24,24 @@ pub struct BftConfig {
     #[serde(deserialize_with = "name")]
     pub moniker: String,
     pub rpc: Rpc,
+    /// With this section the node follows its peers. Without it, the node makes
+    /// the blocks of a localnet alone.
+    pub p2p: Option<P2p>,
     pub consensus: Consensus,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct P2p {
+    #[serde(default = "p2p_laddr", deserialize_with = "address")]
+    pub laddr: String,
+    /// `ID@HOST:PORT`, separated by commas.
+    #[serde(deserialize_with = "peers")]
+    pub persistent_peers: String,
+}
+
+fn p2p_laddr() -> String {
+    "0.0.0.0:26656".into()
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -38,6 +55,7 @@ pub struct Rpc {
 #[serde(default, deny_unknown_fields)]
 pub struct Consensus {
     /// The time from one block to the next, unless the application sets it.
+    /// A follower does not use it.
     #[serde(deserialize_with = "duration")]
     pub timeout_commit: Duration,
 }
@@ -81,6 +99,7 @@ impl Default for BftConfig {
         Self {
             moniker: "anonymous".into(),
             rpc: Rpc::default(),
+            p2p: None,
             consensus: Consensus::default(),
         }
     }
@@ -129,6 +148,16 @@ fn name<'de, D: Deserializer<'de>>(
         "" => Err(D::Error::custom("the name is empty")),
         _ => Ok(name),
     }
+}
+
+fn peers<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<String, D::Error> {
+    let peers = String::deserialize(deserializer)?;
+    if peers.trim().is_empty() {
+        return Err(D::Error::custom("persistent_peers is empty"));
+    }
+    Ok(peers)
 }
 
 /// `host:port`, also after `tcp://` as Go writes some of them.
@@ -200,6 +229,7 @@ mod tests {
     fn reads_the_settings_with_the_names_of_go() {
         let config = load(
             "moniker = 'solo'\n[rpc]\nladdr = 'tcp://0.0.0.0:1'\n\
+             [p2p]\npersistent_peers = 'ab@localhost:6'\n\
              [consensus]\ntimeout_commit = '1m5s'",
             "minimum-gas-prices = '0.025unibi,0other, 3ibc/A1'\n\
              [grpc]\naddress = 'localhost:2'\n\
@@ -210,6 +240,11 @@ mod tests {
         .unwrap();
         assert_eq!(config.bft.moniker, "solo");
         assert_eq!(config.bft.rpc.laddr, "0.0.0.0:1");
+        let p2p = P2p {
+            laddr: "0.0.0.0:26656".into(),
+            persistent_peers: "ab@localhost:6".into(),
+        };
+        assert_eq!(config.bft.p2p, Some(p2p));
         assert_eq!(config.bft.consensus.timeout_commit, Duration::from_secs(65));
         assert_eq!(config.app.grpc.address, "localhost:2");
         assert_eq!(config.app.api.address, "localhost:3");
@@ -232,7 +267,9 @@ mod tests {
     #[test]
     fn names_the_setting_that_it_cannot_use() {
         for (config, app, why) in [
-            ("[p2p]\nladdr = 'tcp://0.0.0.0:26656'", "", "`p2p`"),
+            ("[p2p]\nladdr = '0.0.0.0:1'", "", "`persistent_peers`"),
+            ("[p2p]\npersistent_peers = ' '", "", "persistent_peers"),
+            ("[p2p]\npex = true", "", "`pex`"),
             ("moniker = ' '", "", "moniker"),
             ("[rpc]\nladdr = 'unix:///a.sock'", "", "HOST:PORT"),
             ("[rpc]\nladdr = 'localhost'", "", "HOST:PORT"),

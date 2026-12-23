@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use nibiru_bft::TxPool;
 use nibiru_bft_mempool::{Config as PoolConfig, Pool, Rejected};
+use nibiru_bft_p2p::Switch;
 use nibiru_bft_state::{CommittedBlock, Executor, Store};
 use nibiru_bft_types::proto::{abci, p2p};
 use nibiru_bft_types::*;
@@ -16,7 +17,8 @@ use tokio::sync::broadcast;
 use crate::json::{go, hex_upper};
 use crate::jsonrpc::encode;
 use crate::{
-    ChainBackend, Error, FoundCommit, Heights, Mempool, NodeStatus, Result,
+    peers, ChainBackend, Error, FoundCommit, Heights, Mempool, NodeStatus,
+    Result,
 };
 
 const P2P_PROTOCOL: u64 = 8;
@@ -37,8 +39,9 @@ pub struct Parts {
     pub store: Arc<Store>,
     pub executor: Arc<Executor>,
     pub app: Arc<dyn Application>,
-    /// The pool that the executor updates.
-    pub pool: Arc<Pool>,
+    /// The pool that the executor updates. A node that only follows the chain
+    /// has none, and then takes no transactions.
+    pub pool: Option<Arc<Pool>>,
     pub pool_config: PoolConfig,
     /// Called when the application fails on a transaction for the pool. The
     /// node must stop then, and nothing else may notice.
@@ -48,6 +51,8 @@ pub struct Parts {
     pub node_info: p2p::DefaultNodeInfo,
     /// Where the node accepts peers. Empty if it does not.
     pub peer_listeners: Vec<String>,
+    /// The connections to peers, if the node makes any.
+    pub switch: Option<Switch>,
     /// The key that this node signs votes with.
     pub public_key: PublicKey,
     /// Whether the node is in block sync or state sync. The node sets it.
@@ -82,15 +87,23 @@ impl NativeNode {
         self.parts.index.as_deref().ok_or_else(disabled)
     }
 
+    fn pool(&self) -> Result<&Pool> {
+        self.parts.pool.as_deref().ok_or_else(|| {
+            let why = "this node only follows the chain and takes no \
+                       transactions, so send them to another node";
+            Error(why.into())
+        })
+    }
+
     fn add(
         &self,
         tx: Bytes,
-    ) -> std::result::Result<abci::ResponseCheckTx, Rejected> {
-        self.parts.pool.check_tx(tx, None).inspect_err(|e| {
+    ) -> Result<std::result::Result<abci::ResponseCheckTx, Rejected>> {
+        Ok(self.pool()?.check_tx(tx, None).inspect_err(|e| {
             if let Rejected::App(e) = e {
                 (self.parts.app_failed)(e);
             }
-        })
+        }))
     }
 
     /// Go's text, which wallets and the gRPC server look for.
@@ -232,10 +245,9 @@ impl ChainBackend for NativeNode {
     }
 
     fn peer_count(&self) -> Result<usize> {
-        Ok(0)
+        Ok(self.parts.switch.as_ref().map_or(0, |s| s.peers().len()))
     }
 
-    // shortcut: no peers are listed, until the node can connect to any.
     fn net_info(&self) -> Result<Box<RawValue>> {
         #[derive(Serialize)]
         struct NetInfo<'a> {
@@ -243,14 +255,16 @@ impl ChainBackend for NativeNode {
             listeners: &'a [String],
             #[serde(with = "go")]
             n_peers: usize,
-            peers: [(); 0],
+            peers: Vec<peers::Peer>,
         }
+        let switch = self.parts.switch.as_ref();
+        let peers = switch.map_or(vec![], |switch| peers::list(switch));
         let listeners = &self.parts.peer_listeners;
         let info = encode(&NetInfo {
             listening: !listeners.is_empty(),
             listeners,
-            n_peers: self.peer_count()?,
-            peers: [],
+            n_peers: peers.len(),
+            peers,
         });
         RawValue::from_string(info).map_err(failed)
     }
@@ -299,20 +313,22 @@ impl ChainBackend for NativeNode {
     /// This returns an error.
     fn broadcast_tx(&self, tx: Bytes) -> Result<abci::ResponseCheckTx> {
         let size = tx.len();
-        self.add(tx).map_err(|e| self.refusal(e, size))
+        self.add(tx)?.map_err(|e| self.refusal(e, size))
     }
 
     /// Waits for the application, like Go with an application in its process.
     fn broadcast_tx_async(&self, tx: Bytes) -> Result<()> {
         let size = tx.len();
-        match self.add(tx) {
+        match self.add(tx)? {
             Ok(_) | Err(Rejected::Gas { .. }) => Ok(()),
             Err(e) => Err(self.refusal(e, size)),
         }
     }
 
     fn mempool(&self, limit: usize) -> Result<Mempool> {
-        let pool = &self.parts.pool;
+        let Some(pool) = &self.parts.pool else {
+            return Ok(Mempool::default());
+        };
         let mut txs = Vec::new();
         if limit > 0 {
             txs = pool.reap(-1, -1);

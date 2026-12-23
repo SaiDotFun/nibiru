@@ -16,6 +16,7 @@ mod methods;
 mod native;
 #[cfg(test)]
 mod node_test;
+mod peers;
 mod query;
 mod results;
 mod server;

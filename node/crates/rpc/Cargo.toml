@@ -8,6 +8,7 @@ description = "The consensus RPC of the node, over JSON-RPC, URIs and WebSocket"
 [dependencies]
 nibiru-bft = { path = "../bft" }
 nibiru-bft-mempool = { path = "../bft-mempool" }
+nibiru-bft-p2p = { path = "../bft-p2p" }
 nibiru-bft-state = { path = "../bft-state" }
 nibiru-bft-types = { path = "../bft-types" }
 nibiru-node-abci = { path = "../abci" }

@@ -1,47 +1,55 @@
 //! The Rust node in one process: the application, the block store, and the
 //! servers for consensus RPC, gRPC, REST and Ethereum RPC.
 //!
-//! It makes blocks alone, so it runs only on a localnet.
+//! It runs only on a localnet. There it makes the blocks alone, or follows the
+//! peers that `config.toml` names.
 
 mod config;
+mod follower;
 mod index;
 mod solo;
 
 use std::future::Future;
 use std::net::SocketAddr;
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 use std::sync::{mpsc as blocking, Arc};
 use std::time::Duration;
 
 use nibiru_bft::TxLimits;
-use nibiru_bft_crypto::NodeKey;
+use nibiru_bft_crypto::{NodeKey, PrivateKey};
 use nibiru_bft_mempool::{Config as PoolConfig, Pool};
-use nibiru_bft_state::{handshake, Executor, Genesis, Store};
+use nibiru_bft_p2p::Switch;
+use nibiru_bft_state::{handshake, CommittedBlock, Executor, Genesis, Store};
 use nibiru_bft_types::proto::p2p::{DefaultNodeInfo, DefaultNodeInfoOther};
 use nibiru_bft_types::{max_data_bytes, Bytes, MAX_BLOCK_SIZE};
 use nibiru_node::NodeApp;
 use nibiru_node_eth_rpc::{serve as serve_ethereum, EthApi};
 use nibiru_node_grpc::{serve_grpc, serve_rest, Service, VersionInfo};
-use nibiru_node_rpc::{ChainBackend, NativeNode, Parts, Server};
+use nibiru_node_rpc::{NativeNode, Parts, Server};
 use tokio::net::TcpListener;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::{spawn_blocking, JoinHandle, JoinSet};
 
 pub use config::Config;
+use follower::Follower;
 use index::Index;
 use solo::{NoEvidence, Solo};
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// This program's data, in the home directory.
+const DATA: &str = "rust-data";
+
 /// Requests of gRPC and REST that run at a time, and gRPC connections.
 const QUERIES: usize = 64;
 const GRPC_CONNECTIONS: usize = 900;
 const QUERY_TIME: Duration = Duration::from_secs(10);
 
-/// A node that makes blocks and answers requests.
+/// A node that has blocks and answers requests.
 pub struct Node {
-    /// The last block before the start.
+    /// The last block when the servers started.
     pub height: i64,
     pub addresses: Addresses,
     store: Arc<Store>,
@@ -49,7 +57,7 @@ pub struct Node {
     stop_servers: watch::Sender<bool>,
     blocks: JoinHandle<Result<()>>,
     /// Dropping it ends `blocks` after the block in progress.
-    stop_blocks: blocking::Sender<()>,
+    stop_blocks: Box<dyn Send + Sync>,
     /// Gets an error of the application that nothing else reports.
     failed: mpsc::Receiver<String>,
 }
@@ -64,52 +72,65 @@ pub struct Addresses {
     pub ethereum: Vec<SocketAddr>,
 }
 
+/// What gives the node its blocks.
+enum Blocks {
+    Solo(Solo),
+    Follower(Follower),
+}
+
 struct Opened {
-    solo: Solo,
+    blocks: Blocks,
     index: Arc<Index>,
+    /// The blocks since before the index was opened.
+    committed: broadcast::Receiver<Arc<CommittedBlock>>,
     node: Arc<NativeNode>,
     store: Arc<Store>,
     height: i64,
     failed: mpsc::Receiver<String>,
 }
 
-/// Opens the stores and brings them to the same height. It blocks.
-fn open(home: &Path, config: &Config, rpc: SocketAddr) -> Result<Opened> {
-    let path = home.join("config/genesis.json");
-    let file =
-        std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let genesis = Genesis::from_json(&file)?;
-    let chain_id = &genesis.state.chain_id;
-    // Before anything is created for a chain that this program must not sign.
-    solo::check_localnet(chain_id)?;
-    // It has the format of a node key, with two more fields.
-    let path = home.join("config/priv_validator_key.json");
-    let key = NodeKey::load(&path)
-        .map_err(|e| format!("{}: {e}", path.display()))?
-        .0;
+/// What this node serves, whatever makes its blocks.
+struct Source {
+    blocks: Blocks,
+    store: Arc<Store>,
+    executor: Arc<Executor>,
+    pool: Option<Arc<Pool>>,
+    pool_config: PoolConfig,
+    node_info: DefaultNodeInfo,
+    peer_listeners: Vec<String>,
+    switch: Option<Switch>,
+    catching_up: Arc<AtomicBool>,
+}
 
-    let node_key =
-        NodeKey::load_or_generate(&home.join("config/node_key.json"))?.0;
-    let node_info = DefaultNodeInfo {
-        default_node_id: hex::encode(node_key.public().address()),
-        // Port 0, because this node accepts no peers.
-        listen_addr: "tcp://127.0.0.1:0".into(),
+fn node_info(
+    home: &Path,
+    config: &Config,
+    listen: &str,
+) -> Result<DefaultNodeInfo> {
+    let key = NodeKey::load_or_generate(&home.join("config/node_key.json"))?.0;
+    Ok(DefaultNodeInfo {
+        default_node_id: hex::encode(key.public().address()),
+        listen_addr: listen.into(),
         // The channels of a Go node. CosmJS does not connect without any.
         channels: Bytes::from_static(
             b"\x40\x20\x21\x22\x23\x30\x38\x60\x61\x00",
         ),
         moniker: config.bft.moniker.clone(),
-        other: Some(DefaultNodeInfoOther {
-            rpc_address: format!("tcp://{rpc}"),
-            ..Default::default()
-        }),
         ..Default::default()
-    };
+    })
+}
 
-    // Not `data`, where a Go node keeps its own.
-    let data = home.join("rust-data");
-    std::fs::create_dir_all(&data)?;
-    let store = Arc::new(Store::open(&data.join("bft.redb"))?);
+/// Opens the stores of a node that makes its blocks alone, and brings them to
+/// the same height. It blocks.
+fn open_solo(
+    home: &Path,
+    config: &Config,
+    genesis: Genesis,
+    key: PrivateKey,
+    app: Arc<NodeApp>,
+) -> Result<Source> {
+    let chain_id = &genesis.state.chain_id;
+    let store = Arc::new(Store::open(&home.join(DATA).join("bft.redb"))?);
     if let Some(ours) = store.state()?.map(|state| state.chain_id) {
         if ours != *chain_id {
             return Err(format!(
@@ -118,10 +139,7 @@ fn open(home: &Path, config: &Config, rpc: SocketAddr) -> Result<Opened> {
             .into());
         }
     }
-    let prices = config.app.minimum_gas_prices.clone();
-    let app = Arc::new(NodeApp::open(&data.join("app"), prices)?);
     let state = handshake(&*app, &store, &genesis)?;
-    let height = state.last_block_height;
 
     // The same limits as the executor sets after each block.
     let block = &state.consensus_params.block;
@@ -134,42 +152,130 @@ fn open(home: &Path, config: &Config, rpc: SocketAddr) -> Result<Opened> {
         max_gas: block.max_gas,
     };
     let pool_config = PoolConfig::default();
-    let pool =
-        Arc::new(Pool::new(app.clone(), pool_config.clone(), height, limits));
-    let executor = Arc::new(Executor::new(
+    let pool = Arc::new(Pool::new(
         app.clone(),
+        pool_config.clone(),
+        state.last_block_height,
+        limits,
+    ));
+    let executor = Arc::new(Executor::new(
+        app,
         store.clone(),
         pool.clone(),
         Arc::new(NoEvidence),
         None,
     ));
-    let index = Arc::new(Index::open(&data.join("index"), store.clone(), rpc)?);
-    let (report, failed) = mpsc::channel(1);
-    let parts = Parts {
-        store: store.clone(),
-        executor: executor.clone(),
-        app,
-        pool,
-        pool_config,
-        // A full channel already stops the node.
-        app_failed: Box::new(move |e| {
-            let _ = report.try_send(format!("the application failed: {e}"));
-        }),
-        catching_up: Arc::default(),
-        index: Some(index.clone()),
-        node_info,
-        // shortcut: no peers, until b15's transport is connected.
-        peer_listeners: Vec::new(),
-        public_key: key.public(),
-    };
-    Ok(Opened {
-        solo: Solo::new(executor, store.clone(), state, key)?,
-        index,
-        node: Arc::new(NativeNode::new(parts, &file)?),
+    Ok(Source {
+        blocks: Blocks::Solo(Solo::new(
+            executor.clone(),
+            store.clone(),
+            state,
+            key,
+        )?),
         store,
-        height,
-        failed,
+        executor,
+        pool: Some(pool),
+        pool_config,
+        // Port 0, because this node accepts no peers.
+        node_info: node_info(home, config, "tcp://127.0.0.1:0")?,
+        peer_listeners: Vec::new(),
+        switch: None,
+        catching_up: Arc::default(),
     })
+}
+
+/// Starts following. Blocks can arrive at once.
+async fn follow(
+    home: &Path,
+    config: &Config,
+    laddr: &str,
+    app: Arc<NodeApp>,
+) -> Result<Source> {
+    let follower = Follower::start(home, &config.bft, app).await?;
+    let node = &follower.node;
+    Ok(Source {
+        store: node.store.clone(),
+        executor: node.executor.clone(),
+        pool: None,
+        pool_config: PoolConfig::default(),
+        node_info: node_info(home, config, &format!("tcp://{laddr}"))?,
+        // What Go says without an external address.
+        peer_listeners: vec!["Listener(@)".into()],
+        switch: Some(node.switch.clone()),
+        catching_up: follower.catching_up.clone(),
+        blocks: Blocks::Follower(follower),
+    })
+}
+
+async fn open(home: &Path, config: Config, rpc: SocketAddr) -> Result<Opened> {
+    let path = home.join("config/genesis.json");
+    let file =
+        std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let genesis = Genesis::from_json(&file)?;
+    // Before anything is created for a chain that this program must not touch.
+    solo::check_localnet(&genesis.state.chain_id)?;
+    // It has the format of a node key, with two more fields.
+    let path = home.join("config/priv_validator_key.json");
+    let key = NodeKey::load(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?
+        .0;
+    let public_key = key.public();
+
+    // Not `data`, where a Go node keeps its own.
+    let data = home.join(DATA);
+    std::fs::create_dir_all(&data)?;
+    let prices = config.app.minimum_gas_prices.clone();
+    let dir = data.join("app");
+    let app = spawn_blocking(move || NodeApp::open(&dir, prices)).await??;
+    let app = Arc::new(app);
+    let mut source = match &config.bft.p2p {
+        Some(p2p) => follow(home, &config, &p2p.laddr, app.clone()).await?,
+        None => {
+            let (home, app) = (home.to_path_buf(), app.clone());
+            spawn_blocking(move || open_solo(&home, &config, genesis, key, app))
+                .await??
+        }
+    };
+    source.node_info.other = Some(DefaultNodeInfoOther {
+        rpc_address: format!("tcp://{rpc}"),
+        ..Default::default()
+    });
+
+    let (report, failed) = mpsc::channel(1);
+    let committed = source.executor.subscribe();
+    spawn_blocking(move || {
+        let store = source.store;
+        let height = store.height()?;
+        let dir = data.join("index");
+        let index = Arc::new(Index::open(&dir, store.clone(), rpc)?);
+        let parts = Parts {
+            store: store.clone(),
+            executor: source.executor,
+            app,
+            pool: source.pool,
+            pool_config: source.pool_config,
+            // A full channel already stops the node.
+            app_failed: Box::new(move |e| {
+                let _ = report.try_send(format!("the application failed: {e}"));
+            }),
+            catching_up: source.catching_up,
+            index: Some(index.clone()),
+            node_info: source.node_info,
+            peer_listeners: source.peer_listeners,
+            switch: source.switch,
+            public_key,
+        };
+        Ok(Opened {
+            blocks: source.blocks,
+            index,
+            committed,
+            node: Arc::new(NativeNode::new(parts, &file)?),
+            store,
+            height,
+            failed,
+        })
+    })
+    .await?
 }
 
 async fn listen(
@@ -210,9 +316,7 @@ impl Node {
         };
 
         let wait = config.bft.consensus.timeout_commit;
-        let home = home.to_path_buf();
-        let opened =
-            spawn_blocking(move || open(&home, &config, rpc_address)).await??;
+        let opened = open(home, config, rpc_address).await?;
         let node = opened.node;
 
         let version = VersionInfo {
@@ -226,8 +330,6 @@ impl Node {
             .await
             .map_err(|e| e.message)?;
         let index = opened.index;
-        // Before the first new block.
-        let committed = node.subscribe();
         let consensus =
             Server::new(node, Some(index.clone()), Default::default());
 
@@ -268,16 +370,27 @@ impl Node {
 
         // It ends once the executor is gone. Nobody waits for it: what it did
         // not write by then, the next start catches up.
+        let committed = opened.committed;
         spawn_blocking(move || index.follow(committed));
-        let (stop_blocks, stop) = blocking::channel();
-        let solo = opened.solo;
+        let (blocks, stop_blocks): (_, Box<dyn Send + Sync>) =
+            match opened.blocks {
+                Blocks::Solo(solo) => {
+                    let (stop_blocks, stop) = blocking::channel::<()>();
+                    let blocks = spawn_blocking(move || solo.run(stop, wait));
+                    (blocks, Box::new(stop_blocks))
+                }
+                Blocks::Follower(follower) => {
+                    let (stop_blocks, stop) = oneshot::channel::<()>();
+                    (tokio::spawn(follower.run(stop)), Box::new(stop_blocks))
+                }
+            };
         Ok(Self {
             height: opened.height,
             addresses,
             store: opened.store,
             servers,
             stop_servers,
-            blocks: spawn_blocking(move || solo.run(stop, wait)),
+            blocks,
             stop_blocks,
             failed: opened.failed,
         })

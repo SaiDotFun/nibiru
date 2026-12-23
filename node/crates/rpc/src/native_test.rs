@@ -92,13 +92,14 @@ pub(crate) fn parts(
         store,
         executor,
         app,
-        pool,
+        pool: Some(pool),
         pool_config,
         app_failed: Box::new(|e| panic!("{e}")),
         catching_up: Arc::default(),
         index: None,
         node_info: Default::default(),
         peer_listeners: vec!["Listener(@1.2.3.4:26656)".into()],
+        switch: None,
         public_key: PublicKey([0; 32]),
     }
 }
