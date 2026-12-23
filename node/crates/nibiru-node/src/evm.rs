@@ -171,7 +171,10 @@ fn coinbase(state: &dyn KvRead, ctx: &BlockCtx) -> types::Result<Address> {
     Ok(Address::left_padding_from(last))
 }
 
-/// The Wasm module for the oracle precompile, which only asks contracts.
+/// The Wasm module for the oracle precompile, which only asks contracts. An
+/// Ethereum transaction or call starts at the top, so the query has a new
+/// `Ctx`. No message or query of a contract reaches the EVM; one that does must
+/// bring its `Ctx` here. Go gives these transactions no index in the block.
 // shortcut: the rest is for the Wasm precompile. Fill it in when that leaves
 // `UNPORTED_PRECOMPILES`; until then nothing calls it.
 struct Contracts<'a>(&'a WasmHost);

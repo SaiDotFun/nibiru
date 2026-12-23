@@ -1,21 +1,16 @@
-//! Native operations of contracts with a role, outside block callbacks.
+//! The native operations of the staking contract.
 
 use nibiru_node_fees::{
-    check_recipient, module_address, parse_bech32_address, validate_coins,
-    validate_denom, Account, Accounts, Bank, Coin, GasKv, NativeBank,
-    DENOM_UNIBI, U256,
+    module_address, parse_bech32_address, validate_denom, Account, Accounts,
+    Bank, Coin, GasKv, NativeBank, DENOM_UNIBI, U256,
 };
-use nibiru_node_store::store_key;
 use nibiru_node_types::{Event, GasMeter, KvRead, KvWrite};
 use nibiru_node_wasm_host::{
-    self as wasm, encode_address, keys, sdk, wasm::UNKNOWN_MSG, Code, Ctx,
-    WasmHost,
+    self as wasm, encode_address, keys, sdk, Code, Ctx, WasmHost,
 };
-use prost::Message;
 use serde::Deserialize;
 use serde_json::{json, value::RawValue, Value};
 
-use crate::block::STAKING;
 use crate::messages::read_module_account;
 use crate::mint::event;
 use crate::steps::{distribution_events, slashing_events, sudo_text};
@@ -28,25 +23,10 @@ const UNKNOWN_ADDRESS: Code = Code {
 const BONDED: &str = "bonded_tokens_pool";
 const NOT_BONDED: &str = "not_bonded_tokens_pool";
 
-/// The part of `cosmwasm.wasm.v1.XGrant` that this node applies.
-#[derive(Clone, PartialEq, Message)]
-struct Grant {
-    #[prost(string, tag = "1")]
-    module: String,
-    #[prost(bool, tag = "4")]
-    send_from_module: bool,
-}
-
 #[derive(Deserialize)]
-struct EffectCoin {
+pub(crate) struct EffectCoin {
     denom: String,
     amount: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum GrantMessage {
-    SendFromModule { to: String, amount: Vec<EffectCoin> },
 }
 
 #[derive(Deserialize)]
@@ -83,7 +63,7 @@ enum Effect {
 }
 
 impl EffectCoin {
-    fn parse(&self) -> wasm::Result<Coin> {
+    pub(crate) fn parse(&self) -> wasm::Result<Coin> {
         let Self { denom, amount } = self;
         let invalid = || sdk::INVALID_COINS.wrap(format!("{amount}{denom}"));
         let amount = U256::from_str_radix(amount, 10).map_err(|_| invalid())?;
@@ -102,22 +82,17 @@ impl EffectCoin {
     }
 }
 
-/// Applies one custom message of the contract registered for `role`.
-// The arguments of `Chain::role_effect`, which calls this.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn apply_role_effect(
+/// Applies one custom message of the staking contract. `signer` is an account
+/// whose signature the module checked.
+pub(crate) fn apply_staking(
     host: &WasmHost,
     ctx: &Ctx,
     signer: Option<&[u8]>,
     store: &mut dyn KvWrite,
     gas: &mut dyn GasMeter,
     events: &mut Vec<Event>,
-    role: &str,
     msg: &RawValue,
 ) -> wasm::Result<()> {
-    if role != STAKING {
-        return apply_grant(store, gas, events, role, msg);
-    }
     let msg: StakingMessage = serde_json::from_str(msg.get()).map_err(|e| {
         sdk::INVALID_REQUEST.wrap(format!("x-staking effects: {e}"))
     })?;
@@ -169,47 +144,6 @@ fn pays_rewards(hook: &RawValue) -> bool {
         !hook["before_delegation_shares_modified"].is_null()
             || !hook["after_validator_removed"].is_null()
     })
-}
-
-fn grant_key(role: &str) -> Vec<u8> {
-    store_key("wasm", &[&[0x13], role.as_bytes()].concat())
-}
-
-fn apply_grant(
-    store: &mut dyn KvWrite,
-    gas: &mut dyn GasMeter,
-    events: &mut Vec<Event>,
-    role: &str,
-    msg: &RawValue,
-) -> wasm::Result<()> {
-    // Go reads the grant without gas.
-    let grant = store.get(&grant_key(role))?.unwrap_or_default();
-    let grant = Grant::decode(&grant[..]).map_err(|e| {
-        wasm::Error::Store(format!("corrupt grant of {role}: {e}"))
-    })?;
-    let msg: GrantMessage = serde_json::from_str(msg.get())
-        .map_err(|e| UNKNOWN_MSG.wrap(e.to_string()))?;
-    let GrantMessage::SendFromModule { to, amount } = msg;
-    if !grant.send_from_module {
-        return Err(sdk::UNAUTHORIZED.wrap(format!(
-            "X contract: {role} may not spend its module account"
-        )));
-    }
-    let address = parse_bech32_address(&to)?;
-    let mut coins = amount
-        .iter()
-        .map(EffectCoin::parse)
-        .collect::<wasm::Result<Vec<_>>>()?;
-    coins.sort_by(|a, b| a.denom.cmp(&b.denom));
-    if coins.is_empty() {
-        return Err(sdk::INVALID_COINS.wrap("empty amount"));
-    }
-    validate_coins(&coins).map_err(|e| sdk::INVALID_COINS.wrap(e))?;
-    check_recipient(&address, &to)?;
-    let from = module_address(&grant.module);
-    let bank = &mut GasKv::new(store, gas);
-    events.extend(NativeBank.send(bank, &from, &address, &coins)?);
-    Ok(())
 }
 
 /// Passes the staking contract's hooks on: all of them to distribution, then
@@ -529,36 +463,5 @@ mod tests {
             encode_address(&ALICE)
         );
         assert_eq!(event.attributes[1].1, want);
-    }
-
-    #[test]
-    fn a_role_spends_its_module_account_only_with_a_grant() {
-        let mut state = state();
-        let own = module_address("distribution");
-        Accounts::create(&mut state, &own).unwrap();
-        let coins = [Coin::new(DENOM_UNIBI, U256::from(9))];
-        NativeBank.mint(&mut state, &own, &coins).unwrap();
-        let send = |state: &mut MemStore, to: &[u8]| {
-            let msg = json!({ "send_from_module": {
-                "to": encode_address(to),
-                "amount": [{ "denom": "unibi", "amount": "4" }],
-            } });
-            let msg = RawValue::from_string(msg.to_string()).unwrap();
-            let gas = &mut TxGas::unbounded(u64::MAX);
-            apply_grant(state, gas, &mut vec![], "x/distribution", &msg)
-        };
-        let error = send(&mut state, &ALICE).unwrap_err();
-        assert!(error.to_string().contains("unauthorized"), "{error}");
-
-        let grant = Grant {
-            module: "distribution".into(),
-            send_from_module: true,
-        };
-        state
-            .set(&grant_key("x/distribution"), &grant.encode_to_vec())
-            .unwrap();
-        send(&mut state, &ALICE).unwrap();
-        assert_eq!(balances(&state)[0], 104);
-        assert!(send(&mut state, &module_address("evm")).is_err());
     }
 }
