@@ -65,10 +65,9 @@ fn block(b: &Value) -> BlockRecord {
     }
 }
 
-fn open(start: u64) -> (tempfile::TempDir, EvmIndex) {
-    let dir = tempfile::tempdir().unwrap();
-    let index = EvmIndex::open(dir.path().join("evm.redb"), start).unwrap();
-    (dir, index)
+fn open(start: u64) -> EvmIndex {
+    let memory = redb::backends::InMemoryBackend::new();
+    EvmIndex::with(Database::builder().create_with_backend(memory).unwrap(), start).unwrap()
 }
 
 fn ask(index: &EvmIndex, method: &str, arg: Value) -> std::result::Result<Value, RpcError> {
@@ -78,7 +77,7 @@ fn ask(index: &EvmIndex, method: &str, arg: Value) -> std::result::Result<Value,
 #[test]
 fn answers_like_the_go_node() {
     let (blocks, go) = mainnet();
-    let (_dir, index) = open(1);
+    let index = open(1);
     // Newest first, as backfill delivers them.
     for block in blocks.iter().rev() {
         index.append(std::slice::from_ref(block)).unwrap();
@@ -117,9 +116,10 @@ fn answers_like_the_go_node() {
 #[test]
 fn unindexed_heights_are_an_error() {
     let (blocks, _) = mainnet();
-    let run = &blocks[..12];
+    let run: Vec<_> =
+        blocks.into_iter().filter(|b| (42999639..42999651).contains(&b.height)).collect();
     let (first, last) = (run[0].height, run[11].height);
-    let (_dir, index) = open(first);
+    let index = open(first);
     let any = Filter::default();
     let not_covered = |r: Result<Vec<Log>>, a, b| match r {
         Err(Error::NotCovered { from, to }) => assert_eq!((from, to), (a, b)),
@@ -151,7 +151,7 @@ fn unindexed_heights_are_an_error() {
 #[test]
 fn limits_and_parameters() {
     let (blocks, _) = mainnet();
-    let (_dir, index) = open(1);
+    let index = open(1);
     let block = blocks.iter().find(|b| b.height == 53049865).unwrap();
     index.append(std::slice::from_ref(block)).unwrap();
     let logs = |blocks, logs, params| {
@@ -252,6 +252,36 @@ fn synthetic(height: u64, groups: &[Vec<(u8, Vec<u8>)>], hide_bloom: bool) -> Bl
     }
 }
 
+#[test]
+fn survives_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("evm.redb");
+    let block = synthetic(3, &[vec![(1, vec![2])]], false);
+    EvmIndex::open(&path, 3).unwrap().append(&[block]).unwrap();
+    let index = EvmIndex::open(&path, 3).unwrap();
+    assert_eq!(index.coverage().unwrap(), [(3, 3)]);
+    assert_eq!(index.logs(&Filter::default(), None, None, Limits::default()).unwrap().len(), 1);
+}
+
+#[test]
+fn catches_up_from_another_store_newest_first() {
+    let blocks: Vec<_> = (1..=30).map(|h| synthetic(h, &[], false)).collect();
+    let load = |h: u64| Ok(blocks[h as usize - 1].clone());
+    let index = open(3);
+    let covered = [(1, 10), (14, 25)];
+    let mut seen = vec![];
+    while index.catch_up(&covered, 5, load).unwrap() > 0 {
+        seen.push(index.coverage().unwrap());
+    }
+    assert_eq!(seen[0], [(21, 25)]);
+    assert_eq!(seen[1], [(16, 25)]);
+    assert_eq!(seen.last().unwrap(), &[(3, 10), (14, 25)]);
+    // New blocks come before old gaps.
+    assert_eq!(index.catch_up(&[(1, 27)], 5, load).unwrap(), 2);
+    assert_eq!(index.catch_up(&[(1, 27)], 5, load).unwrap(), 3);
+    assert_eq!(index.coverage().unwrap(), [(3, 27)]);
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(48))]
 
@@ -281,7 +311,7 @@ proptest! {
         let blocks: Vec<_> =
             (1..).zip(&blocks).map(|(h, (groups, hide))| synthetic(h, groups, *hide)).collect();
         let head = blocks.len() as u64;
-        let (_dir, index) = open(1);
+        let index = open(1);
         index.append(&blocks).unwrap();
         for (addresses, topics, from, to) in queries {
             let filter = Filter {

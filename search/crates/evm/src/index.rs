@@ -93,7 +93,11 @@ impl EvmIndex {
     /// hold. Until every height from there on is indexed, a hash that is not
     /// found gives `NotCovered` instead of `None`.
     pub fn open(path: impl AsRef<Path>, start: u64) -> Result<Self> {
-        let index = Self { db: Database::create(path).map_err(db)?, start };
+        Self::with(Database::create(path).map_err(db)?, start)
+    }
+
+    fn with(database: Database, start: u64) -> Result<Self> {
+        let index = Self { db: database, start };
         let w = index.db.begin_write().map_err(db)?;
         w.open_table(META).map_err(db)?;
         w.open_table(BLOCKS).map_err(db)?;
@@ -160,6 +164,28 @@ impl EvmIndex {
             meta.insert(COVERAGE, coverage.encode().as_slice()).map_err(db)?;
         }
         w.commit().map_err(db)
+    }
+
+    /// Indexes up to `max` blocks that another store already holds, newest
+    /// first, and returns how many. `covered` is that store's coverage and
+    /// `load` reads one of its blocks. Zero means there is nothing left, so a
+    /// service calls this until then and again when new blocks arrive. A new or
+    /// deleted index fills this way without asking a node.
+    pub fn catch_up(
+        &self,
+        covered: &[(u64, u64)],
+        max: u64,
+        load: impl Fn(u64) -> Result<BlockRecord>,
+    ) -> Result<u64> {
+        let own = self.coverage()?;
+        let missing = covered
+            .iter()
+            .rev()
+            .find_map(|&(from, to)| gaps(&own, from.max(self.start), to).next_back());
+        let Some((from, to)) = missing else { return Ok(0) };
+        let from = from.max((to + 1).saturating_sub(max.max(1)));
+        self.append(&(from..=to).map(load).collect::<Result<Vec<_>>>()?)?;
+        Ok(to - from + 1)
     }
 
     /// Inclusive ranges of indexed heights, ascending.
@@ -346,6 +372,9 @@ impl Reader {
             };
             if !open {
                 // Go skips the whole block.
+                if at.0 == to {
+                    return Ok(out);
+                }
                 at = (at.0 + 1, 0);
                 continue;
             }
