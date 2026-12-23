@@ -158,10 +158,16 @@ impl TxFilter {
         })
     }
 
-    /// Groups without attributes are not in the index, so candidates need
-    /// their receipt checked.
+    /// Whether index matches have to be checked on the receipt. The index does
+    /// not list types alone, and it joins type and key: `a.b` with `c` looks
+    /// like `a` with `b.c`. One dot leaves only one way to split them.
     pub(crate) fn needs_receipts(&self) -> bool {
-        self.events.iter().any(|group| group.attributes.is_empty())
+        self.events.iter().any(|group| {
+            let dots = |s: &str| s.matches('.').count();
+            let mut keys = group.attributes.iter().map(|a| dots(&a.key));
+            group.attributes.is_empty()
+                || keys.any(|key| key + dots(&group.kind) > 0)
+        })
     }
 
     pub(crate) fn matches_events(&self, tx: &TxRecord) -> bool {

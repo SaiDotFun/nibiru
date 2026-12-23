@@ -26,6 +26,7 @@ use crate::args::Args;
 use crate::eth;
 use crate::json::encode;
 use crate::methods::{Api, Failure, Method, METHODS};
+use crate::target::{LenientTarget, NextRequest};
 
 /// Limits of the Go node.
 const MAX_BODY: usize = 1_000_000;
@@ -87,26 +88,30 @@ impl<E: Engine + 'static> Server<E> {
             tokio::spawn(async move {
                 let mut stream = tokio_io_timeout::TimeoutStream::new(stream);
                 stream.set_write_timeout(Some(CLIENT_TIMEOUT));
+                let (stream, next) = LenientTarget::new(Box::pin(stream));
                 let service = service_fn(|request| {
-                    let server = server.clone();
-                    async move { Ok::<_, Infallible>(server.answer(request).await) }
+                    let (server, next) = (server.clone(), next.clone());
+                    async move { Ok::<_, Infallible>(server.answer(request, &next).await) }
                 });
                 // A failed connection concerns only its client.
                 let _ = hyper::server::conn::http1::Builder::new()
                     .timer(TokioTimer::new())
                     .header_read_timeout(CLIENT_TIMEOUT)
-                    .serve_connection(TokioIo::new(Box::pin(stream)), service)
+                    .serve_connection(TokioIo::new(stream), service)
                     .await;
                 drop(place);
             });
         }
     }
 
-    async fn answer(self: Arc<Self>, request: Request<Incoming>) -> Reply {
+    async fn answer(self: Arc<Self>, request: Request<Incoming>, next: &NextRequest) -> Reply {
         let (head, body) = request.into_parts();
         let body = Limited::new(body, MAX_BODY).collect();
         let body = match tokio::time::timeout(CLIENT_TIMEOUT, body).await {
-            Ok(Ok(body)) => body.to_bytes(),
+            Ok(Ok(body)) => {
+                next.expect();
+                body.to_bytes()
+            }
             Ok(Err(e)) => {
                 let why = match e.is::<http_body_util::LengthLimitError>() {
                     true => "http: request body too large".to_string(),
@@ -271,14 +276,24 @@ fn parse_calls(body: &[u8]) -> Result<Vec<Call>, String> {
             // Go reads numbers as floats and drops the fraction.
             Some(Value::Number(n)) => Some(Value::from(n.as_f64().unwrap_or_default() as i64)),
             Some(Value::String(_)) | None => id,
-            Some(other) => return Err(format!("json-rpc ID ({other}) is of unknown type")),
+            Some(other) => {
+                let go_type = match other {
+                    Value::Bool(_) => "bool",
+                    Value::Array(_) => "[]interface {}",
+                    _ => "map[string]interface {}",
+                };
+                return Err(format!("json-rpc ID ({other}) is of unknown type ({go_type})"));
+            }
         };
         Ok(Call { id, method: method.unwrap_or_default(), params })
     };
     if let Ok(list) = serde_json::from_slice::<Option<Vec<Option<Raw>>>>(body) {
         return list.unwrap_or_default().into_iter().map(read).collect();
     }
-    let single = serde_json::from_slice(body).map_err(|e| e.to_string())?;
+    let single = serde_json::from_slice(body).map_err(|e| match e.is_eof() {
+        true => "unexpected end of JSON input".to_string(),
+        false => e.to_string(),
+    })?;
     Ok(vec![read(Some(single))?])
 }
 

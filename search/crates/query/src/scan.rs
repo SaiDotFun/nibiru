@@ -6,6 +6,17 @@ pub type PositionIter<'a> = Box<dyn Iterator<Item = Result<Position>> + 'a>;
 pub type ValueIter<'a> =
     Box<dyn Iterator<Item = Result<(Position, String)>> + 'a>;
 
+/// Most heights in one call to `ScanStore::scan`. The caller's check runs
+/// between calls, so this limits how late a deadline is noticed.
+pub const MAX_SCAN_HEIGHTS: u64 = 64;
+
+/// Which events a scan reads. They can live in different records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EventsOf {
+    Transactions,
+    Blocks,
+}
+
 /// Streams the query engine needs for EXISTS, CONTAINS, ranges and
 /// height-only queries.
 ///
@@ -17,15 +28,18 @@ pub type ValueIter<'a> =
 /// - Items come in `Position` order, or in exactly the opposite order when
 ///   `reverse` is set. A block event (`tx: None`) sorts before the
 ///   transactions of its block.
-/// - The iterator holds a bounded number of items and never loads receipts.
+/// - Memory stays bounded. `positions` and `tx_positions` never load receipts.
+///   `scan` may read values from the stored records, one record at a time.
 /// - Heights outside coverage yield nothing. The engine checks coverage.
 pub trait ScanStore: SearchStore {
-    /// Every indexed `kind.key` attribute with its value, for transaction and
-    /// block events. Only attributes with `index: true` appear. An event that
-    /// repeats the key yields its position once per value, in any order.
-    /// `event` is always `Some`.
+    /// Every indexed `kind.key` attribute of `events` with its value. The engine
+    /// asks for at most `MAX_SCAN_HEIGHTS` heights at a time, and for single
+    /// heights when an index can name the candidates. Only attributes with
+    /// `index: true` appear. An event that repeats the key yields its position
+    /// once per value, in any order. `event` is always `Some`.
     fn scan<'a>(
         &'a self,
+        events: EventsOf,
         kind: &str,
         key: &str,
         heights: (u64, u64),

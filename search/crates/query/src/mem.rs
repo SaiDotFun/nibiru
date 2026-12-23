@@ -9,7 +9,7 @@ use nibiru_search_types::{
     BlockRecord, Error, Position, Result, SearchStore, TxRecord,
 };
 
-use crate::scan::{PositionIter, ScanStore, ValueIter};
+use crate::scan::{EventsOf, PositionIter, ScanStore, ValueIter};
 
 #[derive(Default)]
 pub struct MemStore(RwLock<Inner>);
@@ -163,6 +163,7 @@ impl SearchStore for MemStore {
 impl ScanStore for MemStore {
     fn scan<'a>(
         &'a self,
+        events: EventsOf,
         kind: &str,
         key: &str,
         (from, to): (u64, u64),
@@ -172,7 +173,11 @@ impl ScanStore for MemStore {
         let items = inner
             .by_position
             .range((tag.clone(), first(from), String::new())..);
-        let items = items.take_while(|(t, p, _)| *t == tag && p.height <= to);
+        let items = items
+            .take_while(|(t, p, _)| *t == tag && p.height <= to)
+            .filter(|(_, p, _)| {
+                p.tx.is_some() == (events == EventsOf::Transactions)
+            });
         Ok(stream(
             items.map(|(_, p, v)| (*p, v.clone())).collect(),
             reverse,

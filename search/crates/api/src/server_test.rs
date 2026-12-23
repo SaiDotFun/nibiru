@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::atomic::AtomicUsize;
 
 use nibiru_search_evm::EvmIndex;
-use nibiru_search_store::{Redb, Store};
+use nibiru_search_store::Store;
 use nibiru_search_types::{Attribute, BlockRecord, Event, SearchStore, TxRecord};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -251,11 +251,38 @@ async fn json_rpc_follows_the_rules_of_the_node() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn quotes_in_a_url_need_no_escapes() {
+    let dir = tempfile::tempdir().unwrap();
+    let port = start(dir.path(), &blocks(), FAST, "http://127.0.0.1:1").await;
+    // Two requests on one connection, as `curl` sends them. The body holds the
+    // same characters and must arrive unchanged.
+    let body = r#"{"id":"<\"é>","method":"health"}"#;
+    let request = format!(
+        "GET /tx_search?query=\"tx.height>2\" HTTP/1.1\r\nhost: x\r\n\r\n\
+         POST / HTTP/1.1\r\nhost: x\r\ncontent-length: {}\r\n\r\n{body}\
+         GET /tx_search?query=\"tx.height<3\" HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n",
+        body.len()
+    );
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let mut replies = String::new();
+    for part in request.split_inclusive(&format!("\r\n\r\n{body}")) {
+        for byte in part.split_inclusive("\r\n\r\n") {
+            stream.write_all(byte.as_bytes()).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    stream.read_to_string(&mut replies).await.unwrap();
+    assert_eq!(replies.matches("HTTP/1.1 200").count(), 3, "{replies}");
+    assert_eq!(replies.matches(r#""total_count":"2""#).count(), 2, "{replies}");
+    assert!(replies.contains(r#""id":"\u003c\"é\u003e""#), "{replies}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn slow_and_surplus_searches_end_with_an_error() {
     let dir = tempfile::tempdir().unwrap();
     let limits = Limits { searches: 1, search_time: Duration::ZERO, ..FAST };
     let port = start(dir.path(), &blocks(), limits, "http://127.0.0.1:1").await;
-    let query = format!("/tx_search?query={}", encoded(r#""tx.height > 0""#));
+    let query = format!("/event_search?filter={}", encoded("{}"));
     let (status, body) = get(port, &query).await;
     assert_eq!((status, &body["error"]["data"]), (500, &"context deadline exceeded".into()));
 

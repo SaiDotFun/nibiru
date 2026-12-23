@@ -8,7 +8,7 @@ use nibiru_search_types::{Attribute, BlockRecord, Event, SearchStore};
 use super::*;
 use crate::filter::{AttributeFilter, EventGroup};
 use crate::mem::MemStore;
-use crate::{PositionIter, ValueIter};
+use crate::{EventsOf, PositionIter, ValueIter, MAX_SCAN_HEIGHTS};
 
 /// Small deterministic generator (xorshift).
 struct Rng(u64);
@@ -408,14 +408,14 @@ fn random_filters_match_brute_force() {
                 ..Default::default()
             };
             for _ in 0..rng.below(3) {
-                // Kinds without a dotted twin: the index joins kind and key.
+                // The index cannot tell ("a", "b.k") from ("a.b", "k").
                 let mut group = EventGroup {
-                    kind: "m".into(),
+                    kind: rng.pick(&["m", "a", "a.b"]).into(),
                     ..Default::default()
                 };
                 for _ in 0..rng.below(3) {
                     let mut a = AttributeFilter {
-                        key: rng.pick(&["k", "v"]).into(),
+                        key: rng.pick(&["k", "v", "b.k"]).into(),
                         ..Default::default()
                     };
                     match rng.below(3) {
@@ -704,16 +704,23 @@ impl SearchStore for Computed {
 }
 
 impl ScanStore for Computed {
+    /// Like a store that decodes a block per height to find the values.
     fn scan<'a>(
         &'a self,
+        events: EventsOf,
         _: &str,
-        _: &str,
+        key: &str,
         heights: (u64, u64),
         reverse: bool,
     ) -> Result<ValueIter<'a>> {
-        Ok(Box::new(
-            self.rows(1, heights, reverse).map(|p| Ok((p, "5".into()))),
-        ))
+        assert!(heights.1 - heights.0 < MAX_SCAN_HEIGHTS);
+        if key == "absent" || events == EventsOf::Blocks {
+            self.items
+                .fetch_add((heights.1 - heights.0 + 1) as usize, Relaxed);
+            return Ok(Box::new(std::iter::empty()));
+        }
+        let rows = self.rows(1, heights, reverse);
+        Ok(Box::new(rows.map(|p| Ok((p, "5".into())))))
     }
     fn tx_positions<'a>(
         &'a self,
@@ -794,6 +801,75 @@ fn a_rare_condition_skips_through_a_dense_one() {
 }
 
 #[test]
+fn a_scan_that_finds_nothing_can_be_stopped() {
+    let store = Computed {
+        heights: 1_000_000,
+        ..Default::default()
+    };
+    let calls = Cell::new(0);
+    let check = || {
+        calls.set(calls.get() + 1);
+        if calls.get() == 20 {
+            Err(Error::Query("deadline".into()))
+        } else {
+            Ok(())
+        }
+    };
+    let engine = Engine {
+        check: &check,
+        ..engine(&store, 1_000_000)
+    };
+    let page = PageRequest::default();
+    assert!(engine.tx_search("x.absent EXISTS", page).is_err());
+    calls.set(0);
+    assert!(engine.block_search("x.absent EXISTS", page).is_err());
+    assert!(store.items.load(Relaxed) < 2 * 20 * MAX_SCAN_HEIGHTS as usize);
+}
+
+#[test]
+fn an_index_limits_scans_to_its_candidates() {
+    let eq = |key: &str, v: &str| AttributeFilter {
+        key: key.into(),
+        eq: Some(v.into()),
+        ..Default::default()
+    };
+    let exists = |key: &str| AttributeFilter {
+        key: key.into(),
+        exists: true,
+        ..Default::default()
+    };
+    let group = |attributes| EventGroup {
+        kind: "x".into(),
+        attributes,
+    };
+    // The scan comes first in the query and is in a group of its own.
+    let filter = TxFilter {
+        events: vec![
+            group(vec![exists("absent")]),
+            group(vec![eq("rare", "1")]),
+        ],
+        ..Default::default()
+    };
+    for reverse in [false, true] {
+        let store = Computed {
+            heights: 100_000,
+            ..Default::default()
+        };
+        let engine = engine(&store, 100_000);
+        let request = PageRequest {
+            reverse,
+            ..Default::default()
+        };
+        let query = "x.absent EXISTS AND x.rare='1'";
+        assert_eq!(engine.tx_search(query, request).unwrap().total, 0);
+        assert_eq!(engine.tx_filter(&filter, request).unwrap().total, 0);
+        // 200 candidates in 100,000 heights, one block read for each.
+        let items = store.items.load(Relaxed);
+        assert!(items < 2_000, "{items}");
+    }
+}
+
+#[test]
 fn the_caller_can_stop_a_search() {
     let store = Computed {
         heights: 100_000,
@@ -818,3 +894,6 @@ fn the_caller_can_stop_a_search() {
     assert!(error.to_string().ends_with("deadline"));
     assert!(store.items.load(Relaxed) < 10_000);
 }
+
+#[path = "parity_test.rs"]
+mod parity;
