@@ -3,7 +3,7 @@
 use nibiru_node_fees::{AuthModule, BankModule, GasKv};
 use nibiru_node_grpc::{to_json, POOL};
 use nibiru_node_types::{GasMeter, KvRead, KvWrite};
-use nibiru_node_wasm_host as wasm;
+use nibiru_node_wasm_host::{self as wasm, keys};
 use nibiru_std::proto::nibiru::sudo::QuerySudoersResponse;
 use prost::Message;
 
@@ -44,10 +44,10 @@ pub(crate) fn sudoers(
     store: &mut dyn KvWrite,
     gas: &mut dyn GasMeter,
 ) -> wasm::Result<Vec<u8>> {
-    let key = sudo::sudoers_key(&*store)?;
-    GasKv::new(store, gas).get(&key)?;
-    let sudoers = sudo::sudoers(&*store)?;
-    let sudoers = sudoers.ok_or_else(|| wasm::Error::undefined("no sudoers"))?;
+    let contract = store.get(&keys::x_contract("x/sudo"))?;
+    let sudoers =
+        sudo::sudoers_of(&GasKv::new(store, gas), contract.as_deref())?
+            .ok_or_else(|| wasm::Error::undefined("no sudoers"))?;
     let answer = QuerySudoersResponse {
         sudoers: Some(sudoers),
     };
@@ -71,7 +71,6 @@ fn json(path: &str, answer: &[u8]) -> wasm::Result<Vec<u8>> {
 mod tests {
     use nibiru_node_fees::TxGas;
     use nibiru_node_types::MemStore;
-    use nibiru_node_wasm_host::keys;
 
     use super::*;
 
@@ -81,8 +80,7 @@ mod tests {
         let record = br#"{"root":"nibi1a","roles":[]}"#;
         let mut store = MemStore::default();
         store.set(&keys::x_contract("x/sudo"), &contract).unwrap();
-        let key = sudo::sudoers_key(&store).unwrap();
-        assert!(key.ends_with(b"sudoers"));
+        let key = [&keys::contract_store(&contract)[..], b"sudoers"].concat();
         store.set(&key, record).unwrap();
 
         let mut paid = TxGas::unbounded(u64::MAX);

@@ -22,15 +22,6 @@ pub(crate) fn sudoers(store: &dyn KvRead) -> wasm::Result<Option<Sudoers>> {
     }
 }
 
-/// Where the sudoers are.
-pub(crate) fn sudoers_key(store: &dyn KvRead) -> wasm::Result<Vec<u8>> {
-    let contract = store.get(&keys::x_contract("x/sudo"))?;
-    Ok(contract.map_or_else(
-        || sudo_key(1),
-        |c| [&keys::contract_store(&c)[..], b"sudoers"].concat(),
-    ))
-}
-
 /// The contract that lists calls for the start and end of each block. Go goes
 /// on without one if the record is bad.
 pub(crate) fn hooks_contract(
