@@ -6,12 +6,14 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
+	"sort"
 	"sync/atomic"
 
 	lru "github.com/hashicorp/golang-lru/v2"
 	"golang.org/x/time/rate"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/iavlnode"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 )
 
@@ -32,13 +34,6 @@ type hash [sha256.Size]byte
 // emptyTree is the root hash IAVL reports for a store without keys.
 var emptyTree = hash(sha256.Sum256(nil))
 
-// node is an IAVL v0.20 node. A leaf has height 0.
-type node struct {
-	height      int64
-	key, value  []byte // leaves only
-	left, right hash   // inner nodes only
-}
-
 // tree is one store's root at one height.
 type tree struct {
 	store  string
@@ -49,12 +44,12 @@ type tree struct {
 type reader struct {
 	src     Source
 	limiter *rate.Limiter
-	cache   *lru.Cache[hash, *node]
+	cache   *lru.Cache[hash, *iavlnode.Node]
 	lookups atomic.Int64
 }
 
 func newReader(src Source, limiter *rate.Limiter) (*reader, error) {
-	cache, err := lru.New[hash, *node](cachedNodes)
+	cache, err := lru.New[hash, *iavlnode.Node](cachedNodes)
 	return &reader{src: src, limiter: limiter, cache: cache}, err
 }
 
@@ -113,7 +108,7 @@ func (r *reader) commit(ctx context.Context, height int64) (*commit, error) {
 
 // node loads a node of t and checks it against its hash. Trees whose root is
 // the committed one are therefore verified as far as they are read.
-func (r *reader) node(ctx context.Context, t tree, h hash) (*node, error) {
+func (r *reader) node(ctx context.Context, t tree, h hash) (*iavlnode.Node, error) {
 	if n, ok := r.cache.Get(h); ok {
 		return n, nil
 	}
@@ -125,14 +120,14 @@ func (r *reader) node(ctx context.Context, t tree, h hash) (*node, error) {
 	if bz == nil {
 		return nil, r.missing(ctx, t, h)
 	}
-	n, err := decodeNode(bz, h)
+	n, err := iavlnode.Decode(bz, h[:])
 	if err != nil {
 		return nil, fmt.Errorf("store %q at height %d: %w", t.store, t.height, err)
 	}
-	if len(n.value) <= maxCachedValue {
-		r.cache.Add(h, n)
+	if len(n.Value) <= maxCachedValue {
+		r.cache.Add(h, &n)
 	}
-	return n, nil
+	return &n, nil
 }
 
 // missing explains an absent node. IAVL deletes a version's root record in the
@@ -149,61 +144,6 @@ func (r *reader) missing(ctx context.Context, t tree, h hash) error {
 	}
 	return fmt.Errorf(
 		"%w: store %q at height %d has no node %x", flat.ErrCorrupt, t.store, t.height, h)
-}
-
-// decodeNode parses a stored node and recomputes its hash. IAVL hashes the
-// three header varints, then either the length-prefixed key and value hash of
-// a leaf or the length-prefixed child hashes of an inner node.
-func decodeNode(bz []byte, want hash) (*node, error) {
-	corrupt := fmt.Errorf("%w: IAVL node %x", flat.ErrCorrupt, want)
-	n := &node{}
-	rest := bz
-	for i := 0; i < 3; i++ { // height, size, version
-		v, size := binary.Varint(rest)
-		if size <= 0 {
-			return nil, corrupt
-		}
-		if i == 0 {
-			n.height = v
-		}
-		rest = rest[size:]
-	}
-	preimage := append([]byte{}, bz[:len(bz)-len(rest)]...)
-	key, body, ok := cutBytes(rest)
-	if !ok {
-		return nil, corrupt
-	}
-	first, tail, ok := cutBytes(body)
-	if !ok {
-		return nil, corrupt
-	}
-	if n.height == 0 {
-		n.key, n.value = key, first
-		sum := sha256.Sum256(first)
-		preimage = append(preimage, rest[:len(rest)-len(body)]...)
-		preimage = append(preimage, byte(len(sum)))
-		preimage = append(preimage, sum[:]...)
-	} else {
-		second, _, ok := cutBytes(tail)
-		if !ok || len(first) != len(hash{}) || len(second) != len(hash{}) {
-			return nil, corrupt
-		}
-		n.left, n.right = hash(first), hash(second)
-		preimage = append(preimage, body...)
-	}
-	if sha256.Sum256(preimage) != want {
-		return nil, corrupt
-	}
-	return n, nil
-}
-
-func cutBytes(bz []byte) (field, rest []byte, ok bool) {
-	size, n := binary.Uvarint(bz)
-	if n <= 0 || size > uint64(len(bz)-n) {
-		return nil, nil, false
-	}
-	end := n + int(size)
-	return bz[n:end:end], bz[end:], true
 }
 
 // pending holds a tree's unvisited subtrees, smallest keys last. Nodes are
@@ -223,25 +163,25 @@ func newPending(t tree) *pending {
 
 func (p *pending) pop() { p.stack = p.stack[:len(p.stack)-1] }
 
-func (p *pending) split(n *node) {
+func (p *pending) split(n *iavlnode.Node) {
 	p.pop()
-	p.stack = append(p.stack, n.right, n.left)
+	p.stack = append(p.stack, hash(n.Right), hash(n.Left))
 }
 
-func (p *pending) front(ctx context.Context, r *reader) (*node, error) {
+func (p *pending) front(ctx context.Context, r *reader) (*iavlnode.Node, error) {
 	if len(p.stack) == 0 {
 		return nil, nil
 	}
 	return r.node(ctx, p.tree, p.stack[len(p.stack)-1])
 }
 
-// diff emits, in key order, the state in older of every key whose state
-// differs in newer. Equal hashes mean equal subtrees, which are skipped
+// diff emits, in key order, both states of every key whose state differs. Equal hashes mean equal subtrees, which are skipped
 // without being read. Rotations can hide a shared subtree, which costs extra
 // reads but never a change.
 func (r *reader) diff(
-	ctx context.Context, older, newer tree, emit func(key []byte, old flat.Value) error,
+	ctx context.Context, older, newer tree, emit func(key []byte, before, after flat.Value) error,
 ) error {
+	value := func(n *iavlnode.Node) flat.Value { return flat.Value{Present: true, Bytes: n.Value} }
 	a, b := newPending(older), newPending(newer)
 	for len(a.stack)+len(b.stack) > 0 {
 		if len(a.stack) > 0 && len(b.stack) > 0 &&
@@ -259,20 +199,20 @@ func (r *reader) diff(
 			return err
 		}
 		switch {
-		case x != nil && x.height > 0 && (y == nil || x.height >= y.height):
+		case x != nil && x.Height > 0 && (y == nil || x.Height >= y.Height):
 			a.split(x)
-		case y != nil && y.height > 0:
+		case y != nil && y.Height > 0:
 			b.split(y)
-		case y == nil || x != nil && bytes.Compare(x.key, y.key) < 0:
-			err = emit(x.key, flat.Value{Present: true, Bytes: x.value})
+		case y == nil || x != nil && bytes.Compare(x.Key, y.Key) < 0:
+			err = emit(x.Key, value(x), flat.Value{})
 			a.pop()
-		case x == nil || bytes.Compare(y.key, x.key) < 0:
-			err = emit(y.key, flat.Value{})
+		case x == nil || bytes.Compare(y.Key, x.Key) < 0:
+			err = emit(y.Key, flat.Value{}, value(y))
 			b.pop()
 		default:
 			// IAVL gives a rewritten leaf a new hash even for the same value.
-			if !bytes.Equal(x.value, y.value) {
-				err = emit(x.key, flat.Value{Present: true, Bytes: x.value})
+			if !bytes.Equal(x.Value, y.Value) {
+				err = emit(x.Key, value(x), value(y))
 			}
 			a.pop()
 			b.pop()
@@ -282,4 +222,66 @@ func (r *reader) diff(
 		}
 	}
 	return nil
+}
+
+// changes emits what block h changed in every store, ascending by store and key.
+func (r *reader) changes(ctx context.Context, h int64, older, newer map[string]hash, emit EmitChange) error {
+	var stores []string
+	for name := range older {
+		stores = append(stores, name)
+	}
+	for name := range newer {
+		if _, ok := older[name]; !ok {
+			stores = append(stores, name)
+		}
+	}
+	sort.Strings(stores)
+	for _, name := range stores {
+		// An upgrade adds and removes stores. Outside its life a store is empty.
+		a, ok := older[name]
+		if !ok {
+			a = emptyTree
+		}
+		b, ok := newer[name]
+		if !ok {
+			b = emptyTree
+		}
+		if err := r.diff(ctx, tree{name, h - 1, a}, tree{name, h, b},
+			func(key []byte, before, after flat.Value) error { return emit(name, key, before, after) },
+		); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// EmitChange receives a key with its state before and after a block. It must
+// not modify the slices.
+type EmitChange func(store string, key []byte, before, after flat.Value) error
+
+// Differ reads the changes of single blocks from an IAVL application database.
+// It keeps recently read nodes, so use one for consecutive heights. It is safe
+// for concurrent use.
+type Differ struct{ reader *reader }
+
+// NewDiffer returns a Differ. limiter, if set, is charged one token per read.
+func NewDiffer(src Source, limiter *rate.Limiter) (*Differ, error) {
+	r, err := newReader(src, limiter)
+	return &Differ{r}, err
+}
+
+// Changes emits the net changes of block height, ascending by store and key. A
+// key that was written with its old value is not one. It returns ErrSourcePruned
+// if the source lacks height or the height before it, maybe after some changes
+// have been emitted. Block 1 has no height before it, so it is refused too.
+func (d *Differ) Changes(ctx context.Context, height int64, emit EmitChange) error {
+	older, err := d.reader.commit(ctx, height-1)
+	if err != nil {
+		return err
+	}
+	newer, err := d.reader.commit(ctx, height)
+	if err != nil {
+		return err
+	}
+	return d.reader.changes(ctx, height, older.roots, newer.roots, emit)
 }

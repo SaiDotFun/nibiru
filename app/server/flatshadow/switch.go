@@ -1,0 +1,389 @@
+package flatshadow
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/cockroachdb/pebble"
+	"github.com/cockroachdb/pebble/sstable"
+	"github.com/cockroachdb/pebble/vfs"
+	dbm "github.com/cometbft/cometbft-db"
+
+	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/flatswitch"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/journal"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/live"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
+	pruningtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning/types"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
+	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
+)
+
+// SwitchFlag is the first height that runs on the flat store. The node stops
+// below it and switches at its next start.
+const SwitchFlag = "flat-switch-height"
+
+// atStep is a hook for tests that kill the process between two steps.
+var atStep = func(string) {}
+
+// ChooseStore decides which store the node starts on and finishes a switch that
+// is due. Call it at every start, before the application opens its database.
+// height is the configured switch height or 0. With compare, the copy is compared
+// with IAVL once more before the switch. openApp opens application.db.
+//
+// The record that flatswitch.Finish writes last is what decides. After a crash
+// anywhere before it the node belongs to IAVL, and the next call starts over.
+func ChooseStore(
+	ctx context.Context, dataDir string, height int64, compare bool,
+	openApp func() (dbm.DB, error), logger log.Logger,
+) (flat bool, err error) {
+	s := &Shadow{dataDir: dataDir, logger: logger.With("module", "flatswitch")}
+	if err := os.RemoveAll(s.path(discardedName)); err != nil {
+		return false, err
+	}
+	defer func() {
+		if flat && err == nil {
+			// Only the copy needed these. The checkpoints hold on to old tables.
+			for _, name := range []string{"flat-verify-checkpoint", checkpointName + ".db", compareName + ".db", journalDir} {
+				err = errors.Join(err, os.RemoveAll(filepath.Join(dataDir, name)))
+			}
+			err = errors.Join(err, s.keepDamaged())
+		}
+	}()
+	recorded, err := s.recorded()
+	if err != nil {
+		return false, err
+	}
+	recovering, err := s.recovering()
+	if err != nil || recorded == 0 && height == 0 && !recovering {
+		return false, err
+	}
+	if recovering {
+		s.logger.Info("replacing the damaged flat store; keep the renamed one until the log says that it has been replaced",
+			"renamed", s.path(damagedName))
+	} else if used, err := OwnsStore(dataDir); err != nil {
+		return false, err
+	} else if used && recorded == 0 {
+		return false, fmt.Errorf("--%s: this node already runs on %s", SwitchFlag, s.path(flatName))
+	}
+	appDB, err := openApp()
+	if err != nil {
+		return false, err
+	}
+	defer func() { err = errors.Join(err, appDB.Close()) }()
+	source, err := openSource(appDB, logger)
+	if err != nil {
+		return false, err
+	}
+	if recovering && height != source.last.Version+1 {
+		// Any other height would run blocks on application.db that this node has
+		// run on the flat store, and so spoil the state it recovers from.
+		return false, fmt.Errorf("%s exists, so the flat store is being replaced: start the node with --%s=%d, "+
+			"the height after the last one in application.db", s.path(damagedName), SwitchFlag, source.last.Version+1)
+	}
+	side, err := flatswitch.Choose(recorded, height, source.last.Version)
+	if err != nil || side != flatswitch.Pending {
+		return side == flatswitch.Flat, err
+	}
+
+	if err := errors.Join(s.refuseUpgrade(height), s.refuseDiffers()); err != nil {
+		return false, err
+	}
+	s.compareAtSwitch = compare
+	s.logger.Info("switching to the flat store", "height", height)
+	if err = s.finish(ctx, source, height); errors.Is(err, flatswitch.ErrNotReady) {
+		s.logger.Error("importing the stopped application again", "reason", err.Error())
+		if err = s.rebuild(ctx, appDB, source); err == nil {
+			err = s.finish(ctx, source, height)
+		}
+	}
+	if err != nil {
+		return false, fmt.Errorf("the switch to the flat store did not finish. Nothing is lost: the state is in "+
+			"application.db at height %d. Remove the cause and start the node again with the same flags: %w",
+			source.last.Version, err)
+	}
+	atStep("finished")
+	return true, nil
+}
+
+// refuseUpgrade fails if a chain upgrade is waiting at height. Its changes to the
+// set of stores are not tested together with a switch.
+func (s *Shadow) refuseUpgrade(height int64) error {
+	raw, err := os.ReadFile(filepath.Join(s.dataDir, upgradetypes.UpgradeInfoFilename))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	var plan struct {
+		Name   string
+		Height int64
+	}
+	if err := json.Unmarshal(raw, &plan); err != nil {
+		return fmt.Errorf("%s: %w", upgradetypes.UpgradeInfoFilename, err)
+	}
+	if plan.Height == height {
+		return fmt.Errorf("--%s: upgrade %q runs at height %d; choose a later height", SwitchFlag, plan.Name, height)
+	}
+	return nil
+}
+
+// recorded is the height of a finished switch, or 0.
+func (s *Shadow) recorded() (height int64, err error) {
+	if ok, err := exists(s.path(flatName)); err != nil || !ok {
+		return 0, err
+	}
+	defer func() {
+		if err != nil {
+			advice := "Move the directory away only if it never has"
+			if used, _ := exists(filepath.Join(s.dataDir, usedFile)); used {
+				advice = WayBack(s.dataDir)
+			}
+			err = fmt.Errorf("cannot read from %s whether this node has switched to the flat store: %w. %s",
+				s.path(flatName), err, advice)
+		}
+	}()
+	if openPebble == nil {
+		return 0, errors.New("this build cannot open Pebble databases (build tag pebbledb)")
+	}
+	// Read-only, because a node on IAVL must not depend on writes to the copy.
+	db, err := openPebble(flatName, s.dataDir, &pebble.Options{ReadOnly: true})
+	if errors.Is(err, pebble.ErrDBDoesNotExist) {
+		// Pebble makes the directory before the database, and a crash can come
+		// between them. No block has run on it then, unless the used file says
+		// so: that is the empty mount point of a disk that is not mounted.
+		used, usedErr := exists(filepath.Join(s.dataDir, usedFile))
+		asked, askedErr := s.replacementAsked()
+		if usedErr == nil && askedErr == nil && (!used || asked) {
+			return 0, nil
+		}
+	}
+	if err != nil {
+		return 0, err
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+	return flatswitch.Recorded(db.(pebbleBacked).DB())
+}
+
+// stoppedApp reads the commits of an IAVL store without loading its trees.
+type stoppedApp struct {
+	*rootmulti.Store
+	db   dbm.DB
+	last types.CommitID
+}
+
+func (a stoppedApp) LastCommitID() types.CommitID { return a.last }
+
+func openSource(db dbm.DB, logger log.Logger) (stoppedApp, error) {
+	a := stoppedApp{Store: rootmulti.NewStore(db, logger), db: db}
+	height := rootmulti.GetLatestVersion(db)
+	if height == 0 {
+		return a, nil
+	}
+	info, err := a.GetCommitInfo(height)
+	if err != nil {
+		return a, fmt.Errorf("height %d: %w", height, err)
+	}
+	a.last = info.CommitID()
+	return a, nil
+}
+
+func notReady(err error) error { return fmt.Errorf("%w: %w", flatswitch.ErrNotReady, err) }
+
+func (s *Shadow) finish(ctx context.Context, source stoppedApp, height int64) (err error) {
+	if err := s.claim(); err != nil {
+		return err
+	}
+	if ok, err := exists(s.path(flatName)); err != nil {
+		return err
+	} else if !ok {
+		return notReady(errors.New("there is no copy"))
+	}
+	if err := s.checkTables(ctx); pebble.IsCorruptionError(err) || errors.Is(err, pebble.ErrDBDoesNotExist) {
+		return notReady(err)
+	} else if err != nil {
+		return fmt.Errorf("%w. If the disk cannot read the copy, move %s away and the next start imports again",
+			err, s.path(flatName))
+	}
+	db, raw, err := s.openFlat()
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+	imported, err := live.Completed(db)
+	if err != nil {
+		return notReady(err)
+	}
+	if latest, err := latestHeight(db); err != nil {
+		return notReady(err)
+	} else if imported == nil || latest == 0 {
+		return notReady(errors.New("its import is not complete"))
+	}
+	for _, store := range imported.Stores {
+		s.keys = append(s.keys, types.NewKVStoreKey(store.Name))
+	}
+	defer func() { s.keys = nil }()
+	s.pruning = func(store *multi.Store) {
+		store.SetPruning(pruningtypes.NewPruningOptions(pruningtypes.PruningNothing))
+	}
+	store, err := s.load(raw)
+	if err != nil {
+		return notReady(err)
+	}
+	defer func() { err = errors.Join(err, store.Close()) }()
+	j, err := journal.Open(filepath.Join(s.dataDir, journalDir), nil)
+	if err != nil {
+		return notReady(err)
+	}
+	defer func() { err = errors.Join(err, j.Close()) }()
+	atStep("finishing")
+	err = flatswitch.Finish(ctx, flatswitch.Copy{
+		DB: raw, Store: store, Journal: j, Keys: s.keys,
+		Imported: types.CommitID{Version: imported.Height, Hash: imported.AppHash},
+		Check: func(ctx context.Context, height int64) error {
+			return s.compareStopped(ctx, source.db, raw, imported.Height, height)
+		},
+	}, source, height)
+	if pebble.IsCorruptionError(err) {
+		return notReady(err) // a damaged table of the copy
+	}
+	return err
+}
+
+// checkTables reads every block of the copy's tables and checks its checksum.
+// Finish reads only the records that changed since the last flatswitch.Check, so
+// it misses damage to older ones, and after the switch there is no way back.
+// shortcut: one table at a time, use several workers when a switch takes too long.
+func (s *Shadow) checkTables(ctx context.Context) (err error) {
+	begin := time.Now()
+	// Read-only, so that no compaction removes a table meanwhile.
+	db, err := openPebble(flatName, s.dataDir, &pebble.Options{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+	levels, err := db.(pebbleBacked).DB().SSTables()
+	if err != nil {
+		return err
+	}
+	tables := make(map[string]bool)
+	for _, level := range levels {
+		for _, table := range level {
+			tables[table.BackingSSTNum.String()+".sst"] = true
+		}
+	}
+	for name := range tables {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := checkTable(filepath.Join(s.path(flatName), name)); err != nil {
+			return fmt.Errorf("table %s of the copy: %w", name, err)
+		}
+	}
+	s.logger.Info("checked the tables of the flat copy", "tables", len(tables), "elapsed", time.Since(begin).String())
+	return nil
+}
+
+func checkTable(path string) error {
+	file, err := vfs.Default.Open(path)
+	if err != nil {
+		return err
+	}
+	readable, err := sstable.NewSimpleReadable(file)
+	if err != nil {
+		return errors.Join(err, file.Close())
+	}
+	reader, err := sstable.NewReader(readable, sstable.ReaderOptions{})
+	if err != nil {
+		return err // NewReader has closed the file
+	}
+	defer reader.Close()
+	return reader.ValidateBlockChecksums()
+}
+
+// rebuild replaces the copy by an import of the stopped application. An import
+// of the same height that a crash interrupted continues.
+func (s *Shadow) rebuild(ctx context.Context, appDB dbm.DB, source stoppedApp) (err error) {
+	resume, err := s.importing(source.last)
+	if err != nil {
+		return err
+	}
+	if err := s.checkFree(freeToImport); err != nil && !resume {
+		return err
+	}
+	if !resume {
+		if err := s.discard(); err != nil {
+			return err
+		}
+	}
+	if err := os.RemoveAll(filepath.Join(s.dataDir, journalDir)); err != nil {
+		return err
+	}
+	atStep("discarded")
+	info, err := source.GetCommitInfo(source.last.Version)
+	if err != nil {
+		return err
+	}
+	db, raw, err := s.openFlat()
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+	if _, err := live.Import(ctx, appDB, db, live.Options{Height: info.Version, Progress: func(p live.Progress) {
+		atStep("import " + p.Phase)
+	}}); err != nil {
+		return err
+	}
+	atStep("imported")
+	if _, err := multi.Adopt(raw, info.Version, info.Timestamp); err != nil {
+		return err
+	}
+	atStep("adopted")
+	return nil
+}
+
+// importing reports whether the copy is an unadopted import of commit.
+func (s *Shadow) importing(commit types.CommitID) (resume bool, err error) {
+	if ok, err := exists(s.path(flatName)); err != nil || !ok {
+		return false, err
+	}
+	db, _, err := s.openFlat()
+	if err != nil {
+		return false, err
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+	latest, err := db.Get(history.LatestKey())
+	if err != nil || latest != nil {
+		return false, err
+	}
+	raw, err := db.Get(multi.SourceKey())
+	if err != nil || raw == nil {
+		return false, err
+	}
+	var info types.CommitInfo
+	return info.Unmarshal(raw) == nil && info.Version == commit.Version && bytes.Equal(info.Hash(), commit.Hash), nil
+}
+
+// SwitchExitCode is the exit code of a node that stops for the switch. It is
+// EX_TEMPFAIL of sysexits.h, so that supervisors which restart only after a
+// failure, such as systemd with Restart=on-failure, start the node again.
+const SwitchExitCode = 75
+
+// AttachGate keeps app from running the switch height on IAVL and calls stop
+// when the block before it has committed. stop must not wait for the app.
+func AttachGate(app any, height int64, stop func()) error {
+	a, ok := app.(App)
+	if !ok {
+		return fmt.Errorf("--%s: unsupported application %T", SwitchFlag, app)
+	}
+	flatswitch.AttachGate(a.GetBaseApp(), height, stop)
+	return nil
+}

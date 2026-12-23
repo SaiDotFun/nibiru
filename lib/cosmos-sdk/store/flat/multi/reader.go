@@ -21,6 +21,24 @@ type readers struct {
 	mu     sync.Mutex
 	open   map[*handle]struct{}
 	closed bool
+	scans  sync.WaitGroup // calls that hold an iterator until they return
+}
+
+// startScan makes closeAll wait until the caller calls r.scans.Done.
+func (r *readers) startScan() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return errClosed
+	}
+	r.scans.Add(1)
+	return nil
+}
+
+func (r *readers) isClosed() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.closed
 }
 
 // handle is a history reader that can be closed while others read from it.
@@ -74,8 +92,11 @@ func (r *readers) release(h *handle) {
 
 func (r *readers) closeAll() (err error) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	r.closed = true
+	r.mu.Unlock()
+	r.scans.Wait()
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	for h := range r.open {
 		err = errors.Join(err, h.close())
 	}

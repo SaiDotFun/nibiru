@@ -359,6 +359,36 @@ func TestBeforeStart(t *testing.T) {
 	requireFile(t, home, "config/app.toml", strings.Replace(testApp, `app-db-backend = ""`, `app-db-backend = "pebbledb"`, 1))
 }
 
+func TestBeforeStartRefusesTheWrongEngine(t *testing.T) {
+	home, _ := newHome(t)
+	require.NoError(t, BeforeStart(serverContext(home, false), true))
+
+	ctx := serverContext(home, false)
+	ctx.Viper.Set(appBackendKey, "pebbledb")
+	err := BeforeStart(ctx, true)
+	require.ErrorContains(t, err, `data/application.db holds goleveldb data but the setting is "pebbledb": set app-db-backend in config/app.toml to "goleveldb"`)
+	require.NotContains(t, err.Error(), "blockstore")
+	require.NotContains(t, err.Error(), "evmindexer") // the indexer is off
+
+	require.NoError(t, Run(options(home)))
+	require.NoError(t, MarkCleanStop(home))
+	require.NoError(t, Run(options(home)))
+	err = BeforeStart(serverContext(home, false), true)
+	require.ErrorContains(t, err, `data/blockstore.db holds pebbledb data but the setting is "goleveldb": set db_backend in config/config.toml to "pebbledb"`)
+	requireFile(t, home, "config/config.toml", testConfig)
+
+	// A stale index that the settings leave closed does not count.
+	ctx = serverContext(home, false)
+	ctx.Viper.Set(appBackendKey, "pebbledb")
+	ctx.Config.DBBackend = "pebbledb"
+	index := filepath.Join(home, "data", "tx_index.db")
+	require.NoError(t, os.RemoveAll(index))
+	writeLevel(t, index, records{"a": "b"})
+	require.ErrorContains(t, BeforeStart(ctx, true), "tx_index.db")
+	ctx.Config.TxIndex.Indexer = "null"
+	require.NoError(t, BeforeStart(ctx, true))
+}
+
 // Without an embedded consensus engine, its databases belong to another process.
 func TestBeforeStartApplicationOnly(t *testing.T) {
 	home, want := newHome(t)
