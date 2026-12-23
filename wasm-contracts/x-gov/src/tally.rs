@@ -19,7 +19,7 @@ use nibiru_std::cw_state::{Bound, Map};
 use crate::{
     error::ContractError,
     msg::{Params, TallyResult, WeightedVoteOption},
-    state::{CONFIG, PARAMS, VOTES},
+    state::{PARAMS, STAKING, VOTES},
 };
 
 /// Voters counted, or votes deleted, by one step.
@@ -104,7 +104,7 @@ pub fn current(
     env: &Env,
     proposal_id: u64,
 ) -> StdResult<TallyResult> {
-    let staking = CONFIG.load(deps.storage)?.staking;
+    let staking = STAKING.load(deps.storage)?;
     let mut tally = Tally::start(&deps.querier, &staking, env.block.height)?;
     while !tally.count(deps, &staking, proposal_id, PAGE)? {}
     Ok(tally.finish(&PARAMS.load(deps.storage)?)?.result)
@@ -117,7 +117,7 @@ pub(crate) fn step_by(
     page: usize,
 ) -> StdResult<Option<TallyOutcome>> {
     let height = env.block.height;
-    let staking = CONFIG.load(deps.storage)?.staking;
+    let staking = STAKING.load(deps.storage)?;
     let mut tally = match TALLIES.may_load(deps.storage, proposal_id)? {
         Some(t) if t.outcome.is_some() || t.height == height => t,
         _ => Tally::start(&deps.querier, &staking, height)?,

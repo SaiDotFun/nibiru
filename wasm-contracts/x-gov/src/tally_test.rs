@@ -4,7 +4,7 @@ use nibiru_std::cw::{to_json_binary, ContractResult, SystemResult, WasmQuery};
 use super::*;
 use crate::{
     msg::VoteOption,
-    state::{Config, Vote},
+    state::Vote,
 };
 
 fn dec(text: &str) -> Decimal256 {
@@ -58,24 +58,16 @@ fn answer(query: &WasmQuery, tokens: u128) -> StdResult<nibiru_std::cw::Binary> 
 #[test]
 fn counting_restarts_at_a_new_height_and_deletion_does_not() {
     let mut deps = mock_dependencies();
-    CONFIG
-        .save(
-            &mut deps.storage,
-            &Config {
-                gov_account: Addr::unchecked("gov"),
-                staking: Addr::unchecked("staking"),
-                max_metadata_len: 255,
-                execution_gas_limit: 1,
-            },
-        )
+    STAKING
+        .save(&mut deps.storage, &Addr::unchecked("staking"))
         .unwrap();
     PARAMS
         .save(
             &mut deps.storage,
             &Params {
                 min_deposit: vec![],
-                max_deposit_period_ns: 1u64.into(),
-                voting_period_ns: 1u64.into(),
+                max_deposit_period_nanos: 1u64.into(),
+                voting_period_nanos: 1u64.into(),
                 quorum: "0.3".into(),
                 threshold: "0.5".into(),
                 veto_threshold: "0.334".into(),

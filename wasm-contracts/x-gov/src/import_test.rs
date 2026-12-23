@@ -14,7 +14,7 @@ use serde::Deserialize;
 
 use super::*;
 use crate::{
-    state::{load_messages, Config},
+    state::{load_messages, STAKING},
     tally::{
         current, step_by, StakingQuery, TallyDelegationsResponse, TallyOutcome,
         TallyValidator, TallyValidatorsResponse,
@@ -55,17 +55,10 @@ fn cases() -> Vec<Case> {
 fn setup(case: &Case) -> TestDeps {
     let mut deps = mock_dependencies();
     let gov_account = Addr::unchecked("gov");
-    CONFIG
-        .save(
-            &mut deps.storage,
-            &Config {
-                gov_account: gov_account.clone(),
-                staking: Addr::unchecked("staking"),
-                max_metadata_len: 255,
-                execution_gas_limit: 1,
-            },
-        )
+    STAKING
+        .save(&mut deps.storage, &Addr::unchecked("staking"))
         .unwrap();
+    GOV_ACCOUNT.save(&mut deps.storage, &gov_account).unwrap();
     deps.querier
         .update_balance(gov_account, coins(u128::MAX, "unibi"));
     let case = case.clone();

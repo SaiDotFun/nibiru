@@ -1,26 +1,24 @@
 use nibiru_std::cw::{
-    Binary, Coin, CosmosMsg, CustomMsg, Timestamp, Uint128, Uint256, Uint64,
+    Binary, Coin, CosmosMsg, CustomMsg, Timestamp, Uint256, Uint64,
 };
 use nibiru_std::cw_schema::{cw_serde, QueryResponses};
 
 use crate::import::ImportMsg;
 
+/// Activation writes parameters and proposals as storage records afterwards.
 #[cw_serde]
 pub struct InstantiateMsg {
+    pub adapter: String,
     pub gov_account: String,
     pub staking: String,
-    pub max_metadata_len: u32,
-    pub execution_gas_limit: u64,
-    pub next_proposal_id: u64,
-    pub params: Params,
 }
 
 /// Decimals are strings because they keep the SDK's 18 digits.
 #[cw_serde]
 pub struct Params {
     pub min_deposit: Vec<Coin>,
-    pub max_deposit_period_ns: Uint64,
-    pub voting_period_ns: Uint64,
+    pub max_deposit_period_nanos: Uint64,
+    pub voting_period_nanos: Uint64,
     pub quorum: String,
     pub threshold: String,
     pub veto_threshold: String,
@@ -32,16 +30,17 @@ pub struct Params {
 
 #[cw_serde]
 pub enum ExecuteMsg {
-    /// The attached funds are the proposer's initial deposit. Returns
-    /// `SubmitProposalResponse`.
     SubmitProposal {
         messages: Vec<AnyMsg>,
+        initial_deposit: Vec<Coin>,
         metadata: String,
         title: String,
         summary: String,
     },
-    /// Deposits the attached funds.
-    Deposit { proposal_id: u64 },
+    Deposit {
+        proposal_id: u64,
+        amount: Vec<Coin>,
+    },
     /// Replaces the sender's earlier vote. Weights must add up to one.
     Vote {
         proposal_id: u64,
@@ -49,15 +48,17 @@ pub enum ExecuteMsg {
         metadata: String,
     },
     /// Only the gov account may send this, through a passed proposal.
-    UpdateParams { params: Params },
+    UpdateParams {
+        params: Params,
+    },
+    /// Does one bounded step of closing expired proposals. Only the adapter
+    /// may send it. At the end of every block it repeats this until `closing`
+    /// is unset and neither queue starts with an expired proposal.
+    EndBlock {},
 }
 
 #[cw_serde]
 pub enum SudoMsg {
-    /// Does one bounded step of closing expired proposals and returns
-    /// `EndBlockResponse`. The host repeats it until `done` at the end of
-    /// every block.
-    EndBlock {},
     Import(ImportMsg),
 }
 
@@ -161,16 +162,6 @@ pub struct WeightedVoteOption {
 }
 
 #[cw_serde]
-pub struct SubmitProposalResponse {
-    pub proposal_id: u64,
-}
-
-#[cw_serde]
-pub struct EndBlockResponse {
-    pub done: bool,
-}
-
-#[cw_serde]
 pub struct ProposalResponse {
     pub proposal: Proposal,
     pub messages: Vec<AnyMsg>,
@@ -206,10 +197,17 @@ pub enum HostMsg {
     /// Pays from the gov account.
     SendFromModule { to: String, amount: Vec<Coin> },
     /// Burns from the gov account.
-    Burn {
-        denom: String,
-        amount: Uint128,
+    BurnFromModule { amount: Vec<Coin> },
+    /// Moves the caller's coins.
+    SendFromCaller {
         from: String,
+        to: String,
+        amount: Vec<Coin>,
+    },
+    /// Emits a native event, because the host drops Wasm events in callbacks.
+    EmitEvent {
+        kind: String,
+        attributes: Vec<(String, String)>,
     },
 }
 

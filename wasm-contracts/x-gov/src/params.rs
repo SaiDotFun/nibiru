@@ -1,6 +1,6 @@
 use std::str::FromStr;
 
-use nibiru_std::cw::{Coin, Coins, Decimal256, Uint128, Uint256};
+use nibiru_std::cw::{Coin, Decimal256, Uint128, Uint256};
 
 use crate::{error::ContractError, msg::Params};
 
@@ -9,19 +9,13 @@ impl Params {
     pub fn validate(&self) -> Result<(), ContractError> {
         let invalid = |what: &str| ContractError::InvalidParams(what.to_owned());
 
-        let sorted = Coins::try_from(self.min_deposit.as_slice())
-            .map_err(|_| invalid("min_deposit"))?
-            .into_vec();
-        if sorted.is_empty()
-            || sorted != self.min_deposit
-            || !sorted.iter().all(|coin| valid_denom(&coin.denom))
-        {
+        if self.min_deposit.is_empty() || !valid_coins(&self.min_deposit) {
             return Err(invalid("min_deposit"));
         }
 
         for (name, period) in [
-            ("max_deposit_period_ns", self.max_deposit_period_ns),
-            ("voting_period_ns", self.voting_period_ns),
+            ("max_deposit_period_nanos", self.max_deposit_period_nanos),
+            ("voting_period_nanos", self.voting_period_nanos),
         ] {
             if period.is_zero() || period.u64() > i64::MAX as u64 {
                 return Err(invalid(name));
@@ -125,6 +119,14 @@ fn mul_round(amount: Uint128, ratio: Decimal256) -> Uint256 {
     } else {
         quotient
     }
+}
+
+/// `sdk.Coins.IsValid`: sorted by denom, no duplicates, no zero amounts.
+pub fn valid_coins(coins: &[Coin]) -> bool {
+    coins
+        .iter()
+        .all(|coin| !coin.amount.is_zero() && valid_denom(&coin.denom))
+        && coins.windows(2).all(|pair| pair[0].denom < pair[1].denom)
 }
 
 fn valid_denom(denom: &str) -> bool {
