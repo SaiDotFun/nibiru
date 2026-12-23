@@ -78,6 +78,7 @@ jobs:
               - "contrib/scripts/wasmvm-reuse-library*.py"
               - "contrib/docker/Dockerfile.wasmvm-source"
               - ".github/actions/setup-go/action.yml"
+              - ".github/actions/cranelift-library/action.yml"
               - ".github/workflows/wasmvm.yml"
             # Drafts: only these folders and this file count, not go.mod, the
             # lockfiles, justfile or scripts.
@@ -88,6 +89,7 @@ jobs:
               - "lib/nibiru-std/**"
               - "lib/nibiru-std-derive/**"
               - ".github/actions/setup-go/action.yml"
+              - ".github/actions/cranelift-library/action.yml"
               - ".github/workflows/wasmvm.yml"
 
       # PR/main changes select tests. Scheduled/manual/tag events also package.
@@ -319,48 +321,79 @@ jobs:
         if: ${{ needs.changes-wasmvm.outputs['do-run'] == 'true' }}
         run: just wasmvm test-go
 
+  # cranelift-tests (job): Tests the VM with the Cranelift compiler, in parts that
+  # do not need each other. The parts run on both Linux platforms.
   cranelift-tests:
     needs: changes-wasmvm
     if: ${{ needs.changes-wasmvm.outputs['do-run'] == 'true' }}
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
-    runs-on: ${{ matrix.runner }}
+        runner: [blacksmith-8vcpu-ubuntu-2604, blacksmith-8vcpu-ubuntu-2604-arm]
+        part: [go, vm, rust-ffi]
+    # This part builds the library and compiles the most Go code, slowest on Arm.
+    runs-on: ${{ matrix.part == 'go' && endsWith(matrix.runner, '-arm') && 'blacksmith-16vcpu-ubuntu-2604-arm' || matrix.runner }}
     timeout-minutes: 60
+    env:
+      # The tests compile thousands of Wasm modules, and an unoptimized Cranelift
+      # takes about 10 times as long. Debug assertions and overflow checks stay on.
+      CARGO_PROFILE_DEV_OPT_LEVEL: "1"
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.95.0
-        id: rust-toolchain
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-      - uses: taiki-e/install-action@just
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: |
-            . -> target
-            lib/wasmvm/libwasmvm -> target
-          shared-key: nibiru-wasmvm-cranelift-tests
-          cache-bin: "false"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Build the Cranelift shared library
-        run: just wasmvm build-rust --features cranelift
-      - name: Test Go FFI and x/wasm against the rebuilt library
+      - uses: ./.github/actions/setup-go
+        if: matrix.part == 'go'
+      - uses: ./.github/actions/cranelift-library
+        if: matrix.part == 'go'
+      - name: Test Go FFI and x/wasm with Cranelift
+        if: matrix.part == 'go'
         run: go test -count=1 -tags wasmvm_cranelift ./lib/wasmvm/... ./x/wasm/...
+      - uses: taiki-e/install-action@just
+        if: matrix.part == 'go'
+      - name: Build Go packages with Cranelift
+        if: matrix.part == 'go'
+        run: just wasmvm build-go
       - name: Run Go FFI race and cgo checks with Cranelift
+        if: matrix.part == 'go'
         env:
           GOEXPERIMENT: cgocheck2
         run: go test -race -count=1 -tags wasmvm_cranelift ./lib/wasmvm/...
-      - name: Build Go packages with Cranelift
-        run: just wasmvm build-go
+
+      - uses: dtolnay/rust-toolchain@1.95.0
+        if: matrix.part != 'go'
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: matrix.part != 'go'
+        with:
+          workspaces: ${{ matrix.part == 'rust-ffi' && 'lib/wasmvm/libwasmvm' || '.' }} -> target
+          shared-key: nibiru-wasmvm-cranelift-${{ matrix.part }}
+          cache-bin: "false"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Test the Cranelift VM
-        if: ${{ !cancelled() && steps.rust-toolchain.outcome == 'success' }}
+        if: matrix.part == 'vm'
         run: cargo test --locked -p cosmwasm-vm --features cranelift
+      - name: Compare the results of Cranelift and Singlepass
+        if: matrix.part == 'vm' && (contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name) || startsWith(github.ref, 'refs/tags/'))
+        run: cargo test --locked -p cosmwasm-vm --features cranelift --test compiler_differential -- --ignored
       - name: Test the Cranelift Rust FFI
-        if: ${{ !cancelled() && steps.rust-toolchain.outcome == 'success' }}
+        if: matrix.part == 'rust-ffi'
         working-directory: lib/wasmvm/libwasmvm
         run: cargo test --locked --features cranelift
+
+  # cranelift (job): One check for every cranelift-tests part. It can be a required
+  # check: it is skipped, which GitHub accepts, only when no VM file changed.
+  cranelift:
+    needs: [changes-wasmvm, cranelift-tests]
+    # Not always(): a superseded run would wait for a runner and block the next one.
+    if: ${{ !cancelled() && needs.changes-wasmvm.result != 'skipped' && (needs.changes-wasmvm.result != 'success' || needs.changes-wasmvm.outputs['do-run'] == 'true') }}
+    runs-on: blacksmith-2vcpu-ubuntu-2604
+    timeout-minutes: 5
+    steps:
+      # Without this, a failed dependency skips this check, and GitHub accepts a
+      # skipped check.
+      - name: Require the jobs before this one
+        if: needs.changes-wasmvm.result != 'success' || needs.cranelift-tests.result != 'success'
+        run: |
+          echo "changes-wasmvm: ${{ needs.changes-wasmvm.result }}, cranelift-tests: ${{ needs.cranelift-tests.result }}"
+          exit 1
 
   # rust-cargo-audit (job): Audits Rust dependencies for crate `wasmvm` when
   # enabled by repository vars.
