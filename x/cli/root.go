@@ -119,7 +119,7 @@ func NewRootCmdNamed(name string) (*cobra.Command, app.EncodingConfig) {
 
 /*
 'initRootCmd' adds keybase, auxiliary RPC, query, and transaction (tx) child
-commands, then builds the rosetta root command given a protocol buffers
+commands given a protocol buffers
 serializer/deserializer.
 
 Args:
@@ -151,12 +151,6 @@ func initRootCmd(rootCmd *cobra.Command, encodingConfig app.EncodingConfig) {
 	})
 
 	setRootRowShorts(rootCmd)
-
-	// TODO add rosettaj
-	// add rosetta
-	// rootCmd.AddCommand(
-	//	server.RosettaCommand(
-	//		encodingConfig.InterfaceRegistry, encodingConfig.Codec))
 }
 
 // newNodeCommands builds a fresh copy of every command for operating a node.

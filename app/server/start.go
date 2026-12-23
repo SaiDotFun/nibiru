@@ -45,9 +45,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/rpc/client/local"
 	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/rosetta"
-	crgserver "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/rosetta/lib/server"
-
 	ethmetricsexp "github.com/ethereum/go-ethereum/metrics/exp"
 
 	sdkioerrors "cosmossdk.io/errors"
@@ -60,7 +57,6 @@ import (
 	servergrpc "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/grpc"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/types"
 	pruningtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning/types"
-	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"github.com/NibiruChain/nibiru/v2/lib/wasmvm"
 )
 
@@ -594,61 +590,12 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 	}
 
 	// At this point it is safe to block the process if we're in query only mode as
-	// we do not need to start Rosetta or handle any Tendermint related processes.
+	// we do not need to handle any Tendermint related processes.
 	if gRPCOnly {
 		// wait for signal capture and gracefully return
 		return sdkserver.WaitForQuitSignals()
 	}
 
-	var rosettaSrv crgserver.Server
-	if conf.Rosetta.Enable {
-		offlineMode := conf.Rosetta.Offline
-
-		// If GRPC is not enabled rosetta cannot work in online mode, so it works in
-		// offline mode.
-		if !conf.GRPC.Enable {
-			offlineMode = true
-		}
-
-		minGasPrices, err := sdk.ParseDecCoins(conf.MinGasPrices)
-		if err != nil {
-			ctx.Logger.Error("failed to parse minimum-gas-prices", "error", err.Error())
-			return err
-		}
-
-		conf := &rosetta.Config{
-			Blockchain:          conf.Rosetta.Blockchain,
-			Network:             conf.Rosetta.Network,
-			TendermintRPC:       ctx.Config.RPC.ListenAddress,
-			GRPCEndpoint:        conf.GRPC.Address,
-			Addr:                conf.Rosetta.Address,
-			Retries:             conf.Rosetta.Retries,
-			Offline:             offlineMode,
-			GasToSuggest:        conf.Rosetta.GasToSuggest,
-			EnableFeeSuggestion: conf.Rosetta.EnableFeeSuggestion,
-			GasPrices:           minGasPrices.Sort(),
-			Codec:               clientCtx.Codec.(*codec.ProtoCodec),
-			InterfaceRegistry:   clientCtx.InterfaceRegistry,
-		}
-
-		rosettaSrv, err = rosetta.ServerFromConfig(conf)
-		if err != nil {
-			return err
-		}
-
-		errCh := make(chan error)
-		go func() {
-			if err := rosettaSrv.Start(); err != nil {
-				errCh <- err
-			}
-		}()
-
-		select {
-		case err := <-errCh:
-			return err
-		case <-time.After(types.ServerStartTime): // assume server started successfully
-		}
-	}
 	// Wait for SIGINT or SIGTERM signal
 	return sdkserver.WaitForQuitSignals()
 }
