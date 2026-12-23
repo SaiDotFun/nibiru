@@ -17,7 +17,7 @@ import (
 // interrupted has to start over in an empty database.
 //
 // Until release is called, compaction keeps what the node overwrites or deletes.
-// Release it before db closes.
+// Call it after Import has returned and before db closes.
 func GoLevelDBSnapshot(db *leveldb.DB) (src Source, release func(), err error) {
 	snapshot, err := db.GetSnapshot()
 	if err != nil {

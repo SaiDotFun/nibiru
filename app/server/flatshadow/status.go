@@ -89,6 +89,9 @@ func (s *Shadow) status() Status {
 		out.Missing = "there is no usable flat copy, restart the node to import it again: " + err.Error()
 	} else if s.store.Load() == nil {
 		out.Missing = "the flat copy is still being imported"
+	} else if blocks, height := s.sink.behind(); blocks > 0 { // before Range, which waits for the write
+		out.NodeHeight = height
+		out.Missing = "blocks wait in memory for the journal of the flat copy, because the disk is slow"
 	} else if _, out.NodeHeight, _ = s.journal.Range(); out.NodeHeight > out.CopyHeight+tooFar {
 		out.Missing = "the flat copy or its comparison is more than 100 blocks behind the node"
 	} else if compared != "" {

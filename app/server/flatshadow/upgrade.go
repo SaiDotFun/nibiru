@@ -31,6 +31,9 @@ var (
 // every node the same answer. The file exists only on a node that has tried to
 // run the block.
 func (s *Shadow) refuseUpgrade(appDB dbm.DB, height int64) error {
+	if height == 0 { // no switch, and also the height of an empty plan
+		return nil
+	}
 	plan, err := committedPlan(appDB)
 	if err != nil {
 		return fmt.Errorf("read the upgrade plan: %w", err)
