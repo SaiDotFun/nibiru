@@ -193,7 +193,7 @@ Start `unibi = 2`, `wei = 500`. `SubWei(1e12 + 200)` → `unibi = 1`, `wei = 300
 
 * EVM modules use the wei APIs; other modules can continue with standard `SendCoins`.
 * Listeners can track `EventWeiChange` to compute full 18-decimal balances.
-* Heavy operations (`SumWeiStoreBals`) should be limited to invariants and crisis checks.
+* Heavy operations (`SumWeiStoreBals`) should be limited to invariant checks in tests and simulations.
 
 ---
 
@@ -234,7 +234,7 @@ Nibiru's implementation follows the Cosmos SDK model but adds additional safegua
 - The `TotalSupply` invariant ensures total balances equal declared supply for all coins other than NIBI.  
 - NIBI is treated specially due to its dual-balance model (`unibi + wei_store`).  
 - Use invariants to catch silent corruption or bypassed mint/burn paths early.  
-- Heavy supply audits using `SumWeiStoreBals` should be limited to the crisis module.
+- Heavy supply audits using `SumWeiStoreBals` should be limited to tests and simulations.
 
 ### 4. Governance and Authority
 
@@ -251,7 +251,7 @@ Nibiru's implementation follows the Cosmos SDK model but adds additional safegua
 
 - **Avoid custom mint/burn logic** in downstream modules—use `x/bank` keepers to preserve invariants.  
 - **Audit all send paths** to ensure module accounts cannot receive tokens unintentionally.  
-- **Enable crisis invariants** in production configurations to catch unexpected supply deltas.
+- **Run the bank invariants** in tests and simulations to catch unexpected supply deltas. The chain no longer runs them: `x/crisis` is removed.
 
 ## Keepers
 
