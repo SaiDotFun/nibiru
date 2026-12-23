@@ -284,12 +284,7 @@ func comparePunish(t *testing.T, worlds []*stakingWorld, p punish, at string) st
 	var results [2]stakingResult
 	for i, w := range worlds {
 		result := w.send(func(ctx sdk.Context) (any, error) { return p.run(ctx, w) })
-		results[i].response = result.response
-		// A jail on its own reaches the contract as a slash of nothing, which
-		// has one more hook.
-		if !p.throughGo {
-			results[i].hooks = result.hooks
-		}
+		results[i].response, results[i].hooks = result.response, result.hooks
 		if result.code != 0 {
 			results[i].code = 1
 		}

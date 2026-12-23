@@ -91,6 +91,9 @@ type obj = map[string]any
 
 type contractCallKey struct{}
 
+// jailOnlyKey marks a jail that the contract sees as a slash of nothing.
+type jailOnlyKey struct{}
+
 // contractCall is what the effects of a call need to know about it.
 type contractCall struct {
 	// signer is nil in a host call.
@@ -263,7 +266,11 @@ func (k Keeper) HandleContractMessage(ctx sdk.Context, raw json.RawMessage) ([]b
 			return nil, sdkerrors.ErrInvalidRequest.Wrap("an x-staking effect needs exactly one step")
 		}
 	}
+	jailOnly := ctx.Value(jailOnlyKey{}) != nil
 	for _, step := range batchHooks(msg.Staking) {
+		if jailOnly && step.hooks != nil {
+			continue // Its only hook reports the slash, and nothing was slashed.
+		}
 		if step.hooks == nil {
 			if err := k.applyEffect(ctx, call.signer, step.effect); err != nil {
 				return nil, err
