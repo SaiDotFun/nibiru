@@ -33,7 +33,7 @@ var (
 	}
 
 	// The following specify randomly chosen values for testnet nodes.
-	nodeDatabases = uniformChoice{"goleveldb", "cleveldb", "rocksdb", "boltdb", "badgerdb"}
+	nodeDatabases = uniformChoice{"goleveldb", "pebbledb"}
 	ipv6          = uniformChoice{false, true}
 	// FIXME: grpc disabled due to https://github.com/tendermint/tendermint/issues/5439
 	nodeABCIProtocols     = uniformChoice{"unix", "tcp", "builtin", "builtin_connsync"} // "grpc"
@@ -276,6 +276,14 @@ func generateTestnet(r *rand.Rand, opt map[string]interface{}, upgradeVersion st
 		)
 	}
 
+	// Upstream v0.37.18 has no Pebble support, including across upgrades.
+	for _, n := range manifest.Nodes {
+		if strings.HasSuffix(n.Version, "v0.37.18") || strings.HasSuffix(upgradeVersion, "v0.37.18") {
+			n.Database = "goleveldb"
+			manifest.VoteExtensionsEnableHeight = 0
+			manifest.VoteExtensionsUpdateHeight = 0
+		}
+	}
 	return manifest, nil
 }
 
