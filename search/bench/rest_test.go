@@ -35,8 +35,12 @@ func restServer(t *testing.T, rpc *Client, index string, last string, change fun
 				params[to] = value
 			}
 		}
-		if values.Get("order_by") == "ORDER_BY_DESC" {
+		switch values.Get("order_by") {
+		case "2":
 			params["order_by"] = "desc"
+		case "ORDER_BY_DESC": // a node expects the number
+			write(w, 400, map[string]any{"code": 3, "message": "invalid syntax"})
+			return
 		}
 		reply, err := rpc.Post("tx_search", params)
 		if err != nil || reply.isError() {
@@ -90,7 +94,7 @@ func TestRestComparison(t *testing.T) {
 	for name, change := range map[string]func(url.Values, []any) []any{
 		"a missing transaction": func(_ url.Values, txs []any) []any { return txs[:max(0, len(txs)-1)] },
 		"the order is ignored": func(values url.Values, txs []any) []any {
-			if values.Get("order_by") == "ORDER_BY_DESC" && len(txs) > 1 {
+			if values.Get("order_by") == "2" && len(txs) > 1 {
 				txs[0], txs[len(txs)-1] = txs[len(txs)-1], txs[0]
 			}
 			return txs

@@ -81,7 +81,8 @@ func (q *Queries) restSearch() Request {
 	if q.r.IntN(2) == 0 {
 		values.Set("page", strconv.Itoa(pick(q.r, []int{0, 1, 1, 2, 3, 10})))
 	}
-	if order := pick(q.r, []string{"", "ORDER_BY_UNSPECIFIED", "ORDER_BY_ASC", "ORDER_BY_DESC"}); order != "" {
+	// Unspecified, ascending and descending. The route rejects the names.
+	if order := pick(q.r, []string{"", "0", "1", "2"}); order != "" {
 		values.Set("order_by", order)
 	}
 	return restRequest(strings.Replace(class, "tx_search", "rest_txs", 1), restTxs, values)
@@ -125,7 +126,7 @@ func (q *Queries) restInvalid() []Request {
 		{"events": {valid}, "page": {"99999"}},
 		{"events": {valid}, "page": {"-1"}},
 		{"events": {valid}, "limit": {"text"}},
-		{"events": {valid}, "order_by": {"sideways"}},
+		{"events": {valid}, "order_by": {"ORDER_BY_DESC"}},
 		{"events": {valid}, "pagination.limit": {"1"}}, // accepted and without effect
 	} {
 		requests = append(requests, restRequest("rest_txs invalid", restTxs, values))
