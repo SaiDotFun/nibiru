@@ -23,6 +23,7 @@ import (
 	dbm "github.com/cometbft/cometbft-db"
 	"github.com/syndtr/goleveldb/leveldb/opt"
 
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/live"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
@@ -101,7 +102,7 @@ func run(args []string, out io.Writer) error {
 // adopt makes the imported height the flat store's first commit. On a rerun it
 // returns the commit made earlier.
 func adopt(db *pebble.DB, res *live.Result) (types.CommitID, error) {
-	raw, closer, err := db.Get(multi.CommitInfoKey(res.Height))
+	raw, closer, err := db.Get(history.CommitInfoKey(res.Height))
 	if errors.Is(err, pebble.ErrNotFound) {
 		// Refuses if a later commit exists, whose node pruned this one.
 		return multi.Adopt(db, res.Height, res.Timestamp)

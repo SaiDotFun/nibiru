@@ -195,8 +195,8 @@ def milestone(net, flat_import, kills):
     net.stop()
 
     print("== Import")
-    out = run(flat_import, "-source", f"{net.home}/data", "-dest", f"{net.home}/data",
-              timeout=300)
+    imports = [flat_import, "-source", f"{net.home}/data", "-dest", f"{net.home}/data"]
+    out = run(*imports, timeout=300)
     H = int(re.search(r"^height +(\d+)", out, re.M)[1])
     iavl_hash = re.search(r"^IAVL app hash +(\w+)", out, re.M)[1]
     flat_hash = re.search(r"^flat app hash +(\w+)", out, re.M)[1]
@@ -206,7 +206,13 @@ def milestone(net, flat_import, kills):
     net.start_flat()
     net.wait(H + 3)
     check(net.app_hash(H + 1) == iavl_hash, "header H+1 carries the IAVL hash of H")
-    check(net.app_hash(H + 2) != iavl_hash, "header H+2 carries another hash")
+    # Only the flat store is open, so the hash the app returned for H+1 is its.
+    results = net.rpc(f"block_results?height={H + 1}")
+    returned = base64.b64decode(results["app_hash"]).hex().upper()
+    carried = net.app_hash(H + 2)
+    print(f"header H+1 {net.app_hash(H + 1)}\nheader H+2 {carried}")
+    check(carried == returned, "header H+2 carries the hash the flat store returned for H+1")
+    check(carried not in (iavl_hash, flat_hash), "that hash is new")
     check((net.balance(), count(), wnibi()) == before, "state at the switch is unchanged")
     check(net.balance(H) == before[0], "bank query at H")
     check(wnibi(H) == before[2], "eth_call at H")
@@ -238,6 +244,10 @@ def milestone(net, flat_import, kills):
     net.wait(top + 1)
     check(True, f"clean stop and restart, height {net.height()}")
     net.stop()
+    # A finished import only compares itself with the latest IAVL commit.
+    out = run(*imports, timeout=300)
+    check(re.search(rf"^height +{H}$", out, re.M) and iavl_hash in out,
+          "application.db is still at H, so only the flat store committed blocks")
 
 
 if __name__ == "__main__":

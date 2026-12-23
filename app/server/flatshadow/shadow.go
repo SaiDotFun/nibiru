@@ -24,6 +24,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/capture"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/journal"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/live"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
@@ -173,7 +174,7 @@ func (s *Shadow) copiedHeight() (height int64, err error) {
 		return 0, err
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
-	latest, err := db.Get(multi.LatestKey())
+	latest, err := db.Get(history.LatestKey())
 	if err != nil || latest == nil {
 		return 0, err
 	}
@@ -274,7 +275,7 @@ func (s *Shadow) importLive(ctx context.Context, db dbm.DB, raw *pebble.DB) (typ
 			return types.CommitID{}, err
 		}
 	}
-	if latest, err := db.Get(multi.LatestKey()); err != nil {
+	if latest, err := db.Get(history.LatestKey()); err != nil {
 		return types.CommitID{}, err
 	} else if latest == nil {
 		var info types.CommitInfo
