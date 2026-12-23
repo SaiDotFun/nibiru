@@ -245,8 +245,6 @@ func digest(rs []record) [32]byte {
 func TestMapAllRejects(t *testing.T) {
 	nibiru, ctx := testapp.NewNibiruTestAppAndContext()
 	ctx, del, _ := populate(t, nibiru, ctx)
-	none := func(string) mapping.Sink { return func(_, _ []byte) error { return nil } }
-
 	cases := []struct {
 		name   string
 		break_ func(ctx sdk.Context)
@@ -278,6 +276,49 @@ func TestMapAllRejects(t *testing.T) {
 			require.NoError(t, testapp.FundModuleAccount(nibiru.BankKeeper, ctx,
 				"gov", sdk.NewCoins(sdk.NewInt64Coin("unibi", 1))))
 		}, "gov account holds"},
+		{"not-bonded pool differs from unbonding tokens", func(ctx sdk.Context) {
+			bond := nibiru.StakingKeeper.BondDenom(ctx)
+			require.NoError(t, testapp.FundModuleAccount(nibiru.BankKeeper, ctx,
+				stakingtypes.NotBondedPoolName, sdk.NewCoins(sdk.NewInt64Coin(bond, 1))))
+		}, "not-bonded pool holds"},
+		{"bonded pool holds another denom", func(ctx sdk.Context) {
+			require.NoError(t, testapp.FundModuleAccount(nibiru.BankKeeper, ctx,
+				stakingtypes.BondedPoolName, sdk.NewCoins(sdk.NewInt64Coin("uother", 1))))
+		}, "bonded pool holds"},
+		{"distribution account differs from rewards", func(ctx sdk.Context) {
+			require.NoError(t, testapp.FundModuleAccount(nibiru.BankKeeper, ctx,
+				distrtypes.ModuleName, sdk.NewCoins(sdk.NewInt64Coin("unibi", 1))))
+		}, "distribution account holds"},
+		{"last total power off", func(ctx sdk.Context) {
+			total := nibiru.StakingKeeper.GetLastTotalPower(ctx)
+			nibiru.StakingKeeper.SetLastTotalPower(ctx, total.AddRaw(1))
+		}, "last total power is"},
+		{"tokenfactory denom missing from the creator index", func(ctx sdk.Context) {
+			store := ctx.KVStore(nibiru.UnsafeFindStoreKey("tokenfactory"))
+			it := storetypes.KVStorePrefixIterator(store, tftypes.KeyPrefixCreatorIndexer.Prefix())
+			var keys [][]byte
+			for ; it.Valid(); it.Next() {
+				keys = append(keys, append([]byte{}, it.Key()...))
+			}
+			it.Close()
+			require.NotEmpty(t, keys)
+			for _, k := range keys {
+				store.Delete(k)
+			}
+		}, "creator index"},
+		{"open proposal lost its deposits", func(ctx sdk.Context) {
+			store := ctx.KVStore(nibiru.UnsafeFindStoreKey("gov"))
+			it := storetypes.KVStorePrefixIterator(store, []byte{0x10})
+			var keys [][]byte
+			for ; it.Valid(); it.Next() {
+				keys = append(keys, append([]byte{}, it.Key()...))
+			}
+			it.Close()
+			require.NotEmpty(t, keys)
+			for _, k := range keys {
+				store.Delete(k)
+			}
+		}, "deposits sum to"},
 		{"missed counter differs from slots", func(ctx sdk.Context) {
 			sk := slashing(nibiru)
 			for _, v := range nibiru.StakingKeeper.GetAllValidators(ctx) {
@@ -312,10 +353,10 @@ func TestMapAllRejects(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			cache, _ := ctx.CacheContext()
-			_, err := mapping.MapAll(stores(nibiru, cache), nil, none)
+			_, err := mapping.Verify(stores(nibiru, cache), nil)
 			require.NoError(t, err, "clean state must map")
 			tc.break_(cache)
-			_, err = mapping.MapAll(stores(nibiru, cache), nil, none)
+			_, err = mapping.Verify(stores(nibiru, cache), nil)
 			require.ErrorContains(t, err, tc.want)
 		})
 	}

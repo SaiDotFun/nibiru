@@ -23,7 +23,8 @@ type Report struct {
 }
 
 // MapAll maps every module in turn, sending each module's records to
-// sink(module). blocked lists the addresses x-bank must refuse to pay. Then reconciles the module totals against bank balances:
+// sink(module). blocked lists the addresses x-bank must refuse to pay. Then it
+// reconciles the module totals against bank balances:
 // staking pools, the distribution account and the gov deposit account.
 func MapAll(s Stores, blocked []string, sink func(module string) Sink) (Report, error) {
 	var r Report
@@ -49,32 +50,27 @@ func MapAll(s Stores, blocked []string, sink func(module string) Sink) (Report, 
 	return r, Reconcile(s.Bank, r)
 }
 
-// Reconcile checks module totals against the bank store: the bonded and
-// not-bonded pools hold exactly the staked tokens, the distribution account
-// holds the integer part of outstanding rewards plus the community pool, and
-// the gov account holds exactly the stored deposits.
+// Verify runs every mapper and Reconcile without emitting records. The
+// per-module Records functions check one module each and cannot see
+// cross-module totals, so an upgrade must call Verify before any Activate.
+func Verify(s Stores, blocked []string) (Report, error) {
+	discard := func(_, _ []byte) error { return nil }
+	return MapAll(s, blocked, func(string) Sink { return discard })
+}
+
+// Reconcile checks module totals against the bank store, in every denom: the
+// bonded and not-bonded pools hold exactly the staked tokens, the
+// distribution account holds the integer part of outstanding rewards plus the
+// community pool, and the gov account holds exactly the stored deposits.
 func Reconcile(bank storetypes.KVStore, r Report) error {
-	for _, pool := range []struct {
-		name string
-		addr sdk.AccAddress
-		want sdk.Int
-	}{
-		{"bonded pool", BondedPoolAddr, r.Staking.Bonded},
-		{"not-bonded pool", NotBondedPoolAddr, r.Staking.NotBonded},
-	} {
-		got, err := bankBalance(bank, pool.addr, r.Staking.BondDenom)
-		if err != nil {
-			return err
-		}
-		if !got.Equal(pool.want) {
-			return fmt.Errorf("reconcile: %s holds %s%s, staking says %s", pool.name, got, r.Staking.BondDenom, pool.want)
-		}
-	}
+	bond := r.Staking.BondDenom
 	for _, acct := range []struct {
 		name string
 		addr sdk.AccAddress
 		want sdk.Coins
 	}{
+		{"bonded pool", BondedPoolAddr, sdk.NewCoins(sdk.NewCoin(bond, r.Staking.Bonded))},
+		{"not-bonded pool", NotBondedPoolAddr, sdk.NewCoins(sdk.NewCoin(bond, r.Staking.NotBonded))},
 		{"distribution account", DistributionModuleAddr, r.Distribution.Expected},
 		{"gov account", GovModuleAddr, r.Gov.Deposits},
 	} {
