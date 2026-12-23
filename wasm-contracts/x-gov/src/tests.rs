@@ -6,20 +6,20 @@ use nibiru_std::cw::{
         mock_dependencies, mock_env, mock_info, MockApi, MockQuerier,
         MockStorage,
     },
-    BankMsg, Coin, CosmosMsg, DepsMut, Env, Event, Order, OwnedDeps, Reply,
-    Response, StdError, SubMsgResponse, SubMsgResult, Uint256,
+    CosmosMsg, DepsMut, Env, Order, OwnedDeps, Reply, Response, StdError,
+    SubMsgResponse, SubMsgResult, Uint256,
 };
 
 use crate::{
     contract::{
         end_block, execute, instantiate, query, reply, DEPOSITS_PER_STEP,
-        MAX_SCAN,
+        EXECUTION_GAS_LIMIT, MAX_SCAN,
     },
     error::ContractError,
     msg::*,
     state::{
-        load_messages, ACTIVE_QUEUE, CLOSING, DEPOSITS, INACTIVE_QUEUE,
-        MESSAGES, PROPOSALS, VOTES,
+        first_due, load_messages, ACTIVE_QUEUE, CLOSING, DEPOSITS,
+        INACTIVE_QUEUE, MESSAGES, NEXT_PROPOSAL_ID, PARAMS, PROPOSALS, VOTES,
     },
     tally::TallyOutcome,
 };
@@ -42,8 +42,8 @@ struct Chain {
 fn params() -> Params {
     Params {
         min_deposit: coins(100, "unibi"),
-        max_deposit_period_ns: (HOUR * 1_000_000_000).into(),
-        voting_period_ns: (2 * HOUR * 1_000_000_000).into(),
+        max_deposit_period_nanos: (HOUR * 1_000_000_000).into(),
+        voting_period_nanos: (2 * HOUR * 1_000_000_000).into(),
         quorum: "0.334000000000000000".into(),
         threshold: "0.5".into(),
         veto_threshold: "0.334".into(),
@@ -71,13 +71,15 @@ fn options(votes: &[(VoteOption, &str)]) -> Vec<WeightedVoteOption> {
         .collect()
 }
 
+type Event = (String, Vec<(String, String)>);
+
 fn attribute<'a>(events: &'a [Event], kind: &str, key: &str) -> Vec<&'a str> {
     events
         .iter()
-        .filter(|event| event.ty == kind)
-        .flat_map(|event| &event.attributes)
-        .filter(|attr| attr.key == key)
-        .map(|attr| attr.value.as_str())
+        .filter(|event| event.0 == kind)
+        .flat_map(|event| &event.1)
+        .filter(|attr| attr.0 == key)
+        .map(|attr| attr.1.as_str())
         .collect()
 }
 
@@ -89,15 +91,14 @@ impl Chain {
             mock_env(),
             mock_info("creator", &[]),
             InstantiateMsg {
+                adapter: "adapter".into(),
                 gov_account: GOV.into(),
                 staking: "staking".into(),
-                max_metadata_len: 255,
-                execution_gas_limit: 1_000,
-                next_proposal_id: 7,
-                params,
             },
         )
         .unwrap();
+        PARAMS.save(&mut deps.storage, &params).unwrap();
+        NEXT_PROPOSAL_ID.save(&mut deps.storage, &7).unwrap();
         Self {
             deps,
             env: mock_env(),
@@ -117,12 +118,23 @@ impl Chain {
         }
     }
 
-    fn apply(&mut self, response: Response<HostMsg>) -> Vec<Event> {
-        let mut events = response.events;
+    fn apply(
+        &mut self,
+        sender: &str,
+        response: Response<HostMsg>,
+    ) -> Vec<Event> {
+        let mut events = vec![];
         for sub in response.messages {
             match sub.msg {
-                CosmosMsg::Bank(BankMsg::Send { to_address, amount }) => {
-                    assert_eq!(to_address, GOV);
+                CosmosMsg::Custom(HostMsg::EmitEvent { kind, attributes }) => {
+                    events.push((kind, attributes));
+                }
+                CosmosMsg::Custom(HostMsg::SendFromCaller {
+                    from,
+                    to,
+                    amount,
+                }) => {
+                    assert_eq!((from.as_str(), to.as_str()), (sender, GOV));
                     self.gov_balance += amount[0].amount.u128();
                 }
                 CosmosMsg::Custom(HostMsg::CheckProposal { proposal_id }) => {
@@ -139,7 +151,7 @@ impl Chain {
                     self.burned += amount.u128();
                 }
                 CosmosMsg::Custom(HostMsg::ExecuteProposal { proposal_id }) => {
-                    assert_eq!(sub.gas_limit, Some(1_000));
+                    assert_eq!(sub.gas_limit, Some(EXECUTION_GAS_LIMIT));
                     self.executed.push(proposal_id);
                     let result = if self.execution_fails {
                         SubMsgResult::Err("failed".into())
@@ -155,7 +167,7 @@ impl Chain {
                         Reply { id: sub.id, result },
                     )
                     .unwrap();
-                    events.extend(self.apply(response));
+                    events.extend(self.apply(sender, response));
                 }
                 other => panic!("unexpected message {other:?}"),
             }
@@ -166,16 +178,15 @@ impl Chain {
     fn execute(
         &mut self,
         sender: &str,
-        funds: &[Coin],
         msg: ExecuteMsg,
     ) -> Result<Vec<Event>, ContractError> {
         let response = execute(
             self.deps.as_mut(),
             self.env.clone(),
-            mock_info(sender, funds),
+            mock_info(sender, &[]),
             msg,
         )?;
-        Ok(self.apply(response))
+        Ok(self.apply(sender, response))
     }
 
     fn submit(&mut self, deposit: u128) -> Result<Vec<Event>, ContractError> {
@@ -186,8 +197,8 @@ impl Chain {
         };
         self.execute(
             "proposer",
-            &funds,
             ExecuteMsg::SubmitProposal {
+                initial_deposit: funds,
                 messages: vec![msg("/a.Msg", 3), msg("/b.Msg", 4)],
                 metadata: "".into(),
                 title: "title".into(),
@@ -204,8 +215,10 @@ impl Chain {
     ) -> Result<Vec<Event>, ContractError> {
         self.execute(
             sender,
-            &coins(amount, "unibi"),
-            ExecuteMsg::Deposit { proposal_id },
+            ExecuteMsg::Deposit {
+                proposal_id,
+                amount: coins(amount, "unibi"),
+            },
         )
     }
 
@@ -216,7 +229,6 @@ impl Chain {
     ) -> Result<Vec<Event>, ContractError> {
         self.execute(
             "voter",
-            &[],
             ExecuteMsg::Vote {
                 proposal_id,
                 options: options(votes),
@@ -225,27 +237,29 @@ impl Chain {
         )
     }
 
-    fn step(&mut self) -> (bool, Vec<Event>) {
+    fn step(&mut self) -> Vec<Event> {
         let outcome = self.tally.clone();
         let tally = |_: DepsMut, _: &Env, _| Ok(Some(outcome.clone()));
-        let mut response =
+        let response =
             end_block(self.deps.as_mut(), self.env.clone(), tally).unwrap();
-        let data: EndBlockResponse =
-            from_json(response.data.take().unwrap()).unwrap();
-        (data.done, self.apply(response))
+        self.apply("adapter", response)
+    }
+
+    fn anything_due(&self) -> bool {
+        let (storage, now) = (&self.deps.storage, self.env.block.time.nanos());
+        CLOSING.exists(storage)
+            || first_due(storage, &INACTIVE_QUEUE, now).unwrap().is_some()
+            || first_due(storage, &ACTIVE_QUEUE, now).unwrap().is_some()
     }
 
     /// Ends a block `seconds` later.
     fn end_block_after(&mut self, seconds: u64) -> Vec<Event> {
         self.env.block.time = self.env.block.time.plus_seconds(seconds);
         let mut events = vec![];
-        loop {
-            let (done, more) = self.step();
-            events.extend(more);
-            if done {
-                return events;
-            }
+        while self.anything_due() {
+            events.extend(self.step());
         }
+        events
     }
 
     fn query<T: serde::de::DeserializeOwned>(&self, msg: QueryMsg) -> T {
@@ -418,7 +432,7 @@ fn expired_proposals_close_in_order_of_their_end_time() {
     let events = chain.end_block_after(2 * HOUR);
     assert_eq!(chain.executed, [8, 9, 7]);
     // The dropped proposal comes before every vote.
-    assert_eq!(events[0].ty, "inactive_proposal");
+    assert_eq!(events[0].0, "inactive_proposal");
     chain.assert_nothing_pending();
 }
 
@@ -450,10 +464,16 @@ fn deposits_accept_only_minimum_deposit_denoms() {
     assert_eq!(
         chain.execute(
             "friend",
-            &[coin(5, "unibi"), coin(5, "zzz")],
-            ExecuteMsg::Deposit { proposal_id: 7 },
+            ExecuteMsg::Deposit {
+                proposal_id: 7,
+                amount: vec![coin(5, "unibi"), coin(5, "zzz")],
+            },
         ),
         Err(ContractError::InvalidDepositDenom("zzz".into()))
+    );
+    assert_eq!(
+        chain.deposit("friend", 7, 0),
+        Err(ContractError::InvalidCoins("0unibi".into()))
     );
     assert_eq!(
         chain.deposit("friend", 99, 1),
@@ -504,8 +524,8 @@ fn submission_checks_text_and_messages() {
     let submit = |messages, metadata: &str, title: &str, summary: &str| {
         Chain::new(params()).execute(
             "proposer",
-            &[],
             ExecuteMsg::SubmitProposal {
+                initial_deposit: vec![],
                 messages,
                 metadata: metadata.into(),
                 title: title.into(),
@@ -538,8 +558,9 @@ fn submission_checks_text_and_messages() {
         );
     }
     let events = submit(vec![], &max, &max, &max).unwrap();
-    assert!(
-        attribute(&events, "submit_proposal", "proposal_messages").is_empty()
+    assert_eq!(
+        attribute(&events, "submit_proposal", "proposal_messages"),
+        [""]
     );
 }
 
@@ -550,8 +571,8 @@ fn large_messages_round_trip_through_chunks() {
     chain
         .execute(
             "proposer",
-            &[],
             ExecuteMsg::SubmitProposal {
+                initial_deposit: vec![],
                 messages: messages.clone(),
                 metadata: "".into(),
                 title: "t".into(),
@@ -573,10 +594,10 @@ fn only_the_gov_account_updates_valid_params() {
         params: params.clone(),
     };
     assert_eq!(
-        chain.execute("proposer", &[], update(&next)),
+        chain.execute("proposer", update(&next)),
         Err(ContractError::InvalidSigner("proposer".into()))
     );
-    chain.execute(GOV, &[], update(&next)).unwrap();
+    chain.execute(GOV, update(&next)).unwrap();
     assert_eq!(chain.query::<Params>(QueryMsg::Params {}), next);
 
     let edits: [fn(&mut Params); 13] = [
@@ -585,8 +606,8 @@ fn only_the_gov_account_updates_valid_params() {
         |p| p.min_deposit = vec![coin(1, "unibi"), coin(1, "aaa")],
         |p| p.min_deposit = vec![coin(1, "unibi"), coin(1, "unibi")],
         |p| p.min_deposit = vec![coin(1, "1x")],
-        |p| p.max_deposit_period_ns = 0u64.into(),
-        |p| p.voting_period_ns = u64::MAX.into(),
+        |p| p.max_deposit_period_nanos = 0u64.into(),
+        |p| p.voting_period_nanos = u64::MAX.into(),
         |p| p.quorum = "1.1".into(),
         |p| p.quorum = "-0.1".into(),
         |p| p.threshold = "0".into(),
@@ -599,7 +620,7 @@ fn only_the_gov_account_updates_valid_params() {
         edit(&mut bad);
         assert!(
             matches!(
-                chain.execute(GOV, &[], update(&bad)),
+                chain.execute(GOV, update(&bad)),
                 Err(ContractError::InvalidParams(_))
             ),
             "edit {index}"
@@ -651,4 +672,16 @@ fn tally_errors_leave_the_proposal_queued() {
     });
     assert!(err.is_err());
     assert!(!ACTIVE_QUEUE.is_empty(&chain.deps.storage));
+}
+
+#[test]
+fn only_the_adapter_ends_blocks() {
+    let mut chain = Chain::new(params());
+    for sender in ["proposer", GOV] {
+        assert_eq!(
+            chain.execute(sender, ExecuteMsg::EndBlock {}),
+            Err(ContractError::NotAdapter)
+        );
+    }
+    assert!(chain.execute("adapter", ExecuteMsg::EndBlock {}).is_ok());
 }

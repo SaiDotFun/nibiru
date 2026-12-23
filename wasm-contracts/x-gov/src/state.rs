@@ -8,7 +8,15 @@ use prost::Message;
 
 use crate::msg::{AnyMsg, Params, Proposal, WeightedVoteOption};
 
-pub const CONFIG: Item<Config> = Item::new("config");
+/// The chain's own caller, the only one that may end a block.
+pub const ADAPTER: Item<Addr> = Item::new("adapter");
+/// The gov module account. It holds all deposits, sends the messages of passed
+/// proposals, and may update the parameters.
+pub const GOV_ACCOUNT: Item<Addr> = Item::new("gov_account");
+/// The staking contract, which the tally queries.
+pub const STAKING: Item<Addr> = Item::new("staking");
+
+// Activation writes the parameters, the next ID and all later records.
 pub const PARAMS: Item<Params> = Item::new("params");
 pub const NEXT_PROPOSAL_ID: Item<u64> = Item::new("next_proposal_id");
 
@@ -34,18 +42,6 @@ pub const ACTIVE_QUEUE: Map<(u64, u64), Empty> = Map::new("active_queue");
 
 /// The proposal that the end blocker is part way through closing.
 pub const CLOSING: Item<Closing> = Item::new("closing");
-
-#[cw_serde]
-pub struct Config {
-    /// The gov module account. It holds all deposits, sends the messages of
-    /// passed proposals, and may update the parameters.
-    pub gov_account: Addr,
-    /// The staking contract, which the tally queries.
-    pub staking: Addr,
-    pub max_metadata_len: u32,
-    /// Gas that the messages of one passed proposal may use together.
-    pub execution_gas_limit: u64,
-}
 
 #[cw_serde]
 pub struct Vote {

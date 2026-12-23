@@ -1,9 +1,9 @@
 use std::str::FromStr;
 
 use nibiru_std::cw::{
-    to_json_binary, Addr, BankMsg, Binary, Coin, Coins, Decimal256, Deps,
-    DepsMut, Empty, Env, Event, MessageInfo, Order, Reply, Response, StdError,
-    StdResult, Storage, SubMsg, Timestamp,
+    to_json_binary, Addr, Binary, Coin, Coins, Decimal256, Deps, DepsMut, Empty,
+    Env, MessageInfo, Order, Reply, Response, StdError, StdResult, Storage,
+    SubMsg, Timestamp,
 };
 use nibiru_std::cw_state::Bound;
 
@@ -11,20 +11,26 @@ use crate::{
     error::ContractError,
     import,
     msg::{
-        AnyMsg, DepositResponse, EndBlockResponse, ExecuteMsg, HostMsg,
-        InstantiateMsg, Proposal, ProposalResponse, ProposalStatus,
-        ProposalsResponse, QueryMsg, SubmitProposalResponse, SudoMsg,
+        DepositResponse, ExecuteMsg, HostMsg, InstantiateMsg, Proposal,
+        ProposalResponse, ProposalStatus, ProposalsResponse, QueryMsg, SudoMsg,
         TallyResult, VoteOption, VoteResponse, WeightedVoteOption,
     },
-    params::format_coins,
+    params::{format_coins, valid_coins},
     state::{
         delete_messages, first_due, load_messages, save_messages, Closing,
-        Config, Outcome, Phase, Vote, ACTIVE_QUEUE, CLOSING, CONFIG, DEPOSITS,
-        INACTIVE_QUEUE, NEXT_PROPOSAL_ID, PARAMS, PROPOSALS, VOTES,
+        Outcome, Phase, Vote, ACTIVE_QUEUE, ADAPTER, CLOSING, DEPOSITS,
+        GOV_ACCOUNT, INACTIVE_QUEUE, NEXT_PROPOSAL_ID, PARAMS, PROPOSALS,
+        STAKING, VOTES,
     },
     tally::{self, TallyOutcome},
 };
 
+/// The SDK's default limit for metadata, title and summary, in bytes.
+const MAX_METADATA_LEN: usize = 255;
+/// Gas that the messages of one passed proposal may use together. Without its
+/// own limit a proposal could exhaust the whole end block call, and then it
+/// could never be marked as failed.
+pub(crate) const EXECUTION_GAS_LIMIT: u64 = 500_000_000;
 const EXECUTE_REPLY_ID: u64 = 1;
 /// Deposits returned or burned by one `EndBlock` call.
 pub(crate) const DEPOSITS_PER_STEP: usize = 50;
@@ -43,18 +49,13 @@ pub fn instantiate(
     msg: InstantiateMsg,
 ) -> ContractResult {
     reject_funds(&info)?;
-    msg.params.validate()?;
-    PARAMS.save(deps.storage, &msg.params)?;
-    NEXT_PROPOSAL_ID.save(deps.storage, &msg.next_proposal_id)?;
-    CONFIG.save(
-        deps.storage,
-        &Config {
-            gov_account: deps.api.addr_validate(&msg.gov_account)?,
-            staking: deps.api.addr_validate(&msg.staking)?,
-            max_metadata_len: msg.max_metadata_len,
-            execution_gas_limit: msg.execution_gas_limit,
-        },
-    )?;
+    for (item, address) in [
+        (ADAPTER, msg.adapter),
+        (GOV_ACCOUNT, msg.gov_account),
+        (STAKING, msg.staking),
+    ] {
+        item.save(deps.storage, &deps.api.addr_validate(&address)?)?;
+    }
     Ok(Response::new())
 }
 
@@ -65,131 +66,138 @@ pub fn execute(
     info: MessageInfo,
     msg: ExecuteMsg,
 ) -> ContractResult {
+    reject_funds(&info)?;
+    let sender = info.sender;
+    let now = env.block.time;
     match msg {
         ExecuteMsg::SubmitProposal {
             messages,
+            initial_deposit,
             metadata,
             title,
             summary,
         } => {
-            submit_proposal(deps, env, info, messages, metadata, title, summary)
-        }
-        ExecuteMsg::Deposit { proposal_id } => {
-            let (response, voting_started) = add_deposit(
+            if messages.is_empty() && metadata.is_empty() {
+                return Err(ContractError::NoProposalMsgs);
+            }
+            let id = create_proposal(
                 deps.storage,
-                env.block.time,
-                proposal_id,
-                info,
-                Response::new(),
+                now,
+                &sender,
+                &initial_deposit,
+                [metadata, title, summary],
             )?;
-            Ok(if voting_started {
-                response.add_event(voting_started_event(
-                    "proposal_deposit",
-                    proposal_id,
-                ))
-            } else {
-                response
-            })
+            let urls = messages
+                .iter()
+                .map(|msg| format!(",{}", msg.type_url))
+                .collect();
+            save_messages(deps.storage, id, messages);
+            let response = Response::new()
+                .add_message(HostMsg::CheckProposal { proposal_id: id })
+                .add_message(event(
+                    "submit_proposal",
+                    [
+                        ("proposal_id", id.to_string()),
+                        ("proposal_messages", urls),
+                    ],
+                ));
+            add_deposit(
+                deps.storage,
+                now,
+                id,
+                sender,
+                initial_deposit,
+                "submit_proposal",
+                response,
+            )
         }
+        ExecuteMsg::Deposit {
+            proposal_id,
+            amount,
+        } => add_deposit(
+            deps.storage,
+            now,
+            proposal_id,
+            sender,
+            amount,
+            "proposal_deposit",
+            Response::new(),
+        ),
         ExecuteMsg::Vote {
             proposal_id,
             options,
             metadata,
-        } => vote(deps.storage, info, proposal_id, options, metadata),
+        } => vote(deps.storage, sender, proposal_id, options, metadata),
         ExecuteMsg::UpdateParams { params } => {
-            reject_funds(&info)?;
-            if info.sender != CONFIG.load(deps.storage)?.gov_account {
-                return Err(ContractError::InvalidSigner(info.sender.into()));
+            if sender != GOV_ACCOUNT.load(deps.storage)? {
+                return Err(ContractError::InvalidSigner(sender.into()));
             }
             params.validate()?;
             PARAMS.save(deps.storage, &params)?;
             Ok(Response::new())
         }
+        ExecuteMsg::EndBlock {} => {
+            if sender != ADAPTER.load(deps.storage)? {
+                return Err(ContractError::NotAdapter);
+            }
+            end_block(deps, env, tally::step)
+        }
     }
 }
 
-fn submit_proposal(
-    deps: DepsMut,
-    env: Env,
-    info: MessageInfo,
-    messages: Vec<AnyMsg>,
-    metadata: String,
-    title: String,
-    summary: String,
-) -> ContractResult {
+/// Stores a proposal in its deposit period and returns its ID.
+fn create_proposal(
+    storage: &mut dyn Storage,
+    now: Timestamp,
+    proposer: &Addr,
+    initial_deposit: &[Coin],
+    [metadata, title, summary]: [String; 3],
+) -> Result<u64, ContractError> {
     if title.is_empty() {
         return Err(ContractError::EmptyField("title"));
     }
     if summary.is_empty() {
         return Err(ContractError::EmptyField("summary"));
     }
-    if messages.is_empty() && metadata.is_empty() {
-        return Err(ContractError::NoProposalMsgs);
-    }
-    let params = PARAMS.load(deps.storage)?;
-    params.check_initial_deposit(&info.funds)?;
-    let config = CONFIG.load(deps.storage)?;
+    let params = PARAMS.load(storage)?;
+    params.check_initial_deposit(initial_deposit)?;
     for text in [&metadata, &summary, &title] {
-        check_length(&config, text)?;
+        check_length(text)?;
     }
 
-    let id = NEXT_PROPOSAL_ID.load(deps.storage)?;
-    NEXT_PROPOSAL_ID.save(deps.storage, &(id + 1))?;
-    let now = env.block.time;
+    let id = NEXT_PROPOSAL_ID.load(storage)?;
+    NEXT_PROPOSAL_ID.save(storage, &(id + 1))?;
+    let deposit_end_time = now.plus_nanos(params.max_deposit_period_nanos.u64());
     let proposal = Proposal {
         id,
         status: ProposalStatus::DepositPeriod,
         final_tally_result: TallyResult::default(),
         submit_time: now,
-        deposit_end_time: now.plus_nanos(params.max_deposit_period_ns.u64()),
+        deposit_end_time,
         total_deposit: vec![],
         voting_start_time: None,
         voting_end_time: None,
         metadata,
         title,
         summary,
-        proposer: info.sender.to_string(),
+        proposer: proposer.to_string(),
     };
-    PROPOSALS.save(deps.storage, id, &proposal)?;
-    INACTIVE_QUEUE.save(
-        deps.storage,
-        (proposal.deposit_end_time.nanos(), id),
-        &Empty {},
-    )?;
-
-    let mut submitted = Event::new("submit_proposal")
-        .add_attribute("proposal_id", id.to_string());
-    if !messages.is_empty() {
-        let urls: String = messages
-            .iter()
-            .map(|msg| format!(",{}", msg.type_url))
-            .collect();
-        submitted = submitted.add_attribute("proposal_messages", urls);
-    }
-    save_messages(deps.storage, id, messages);
-
-    let response = Response::new()
-        .set_data(to_json_binary(&SubmitProposalResponse { proposal_id: id })?)
-        .add_message(HostMsg::CheckProposal { proposal_id: id })
-        .add_event(submitted);
-    let (response, voting_started) =
-        add_deposit(deps.storage, now, id, info, response)?;
-    Ok(if voting_started {
-        response.add_event(voting_started_event("submit_proposal", id))
-    } else {
-        response
-    })
+    PROPOSALS.save(storage, id, &proposal)?;
+    INACTIVE_QUEUE.save(storage, (deposit_end_time.nanos(), id), &Empty {})?;
+    Ok(id)
 }
 
-/// Records the attached funds as a deposit and forwards them to the gov
-/// account. Starts the voting period once the total reaches the minimum.
+/// Records a deposit and moves it to the gov account. Starts the voting period
+/// once the total reaches the minimum, and reports that with `start_event`.
 fn add_deposit(
     storage: &mut dyn Storage,
     now: Timestamp,
     proposal_id: u64,
-    info: MessageInfo,
+    depositor: Addr,
+    amount: Vec<Coin>,
+    start_event: &str,
     mut response: Response<HostMsg>,
-) -> Result<(Response<HostMsg>, bool), ContractError> {
+) -> ContractResult {
     let mut proposal = PROPOSALS
         .may_load(storage, proposal_id)?
         .ok_or(ContractError::UnknownProposal(proposal_id))?;
@@ -201,13 +209,16 @@ fn add_deposit(
         return Err(ContractError::InactiveProposal(proposal_id));
     }
     let params = PARAMS.load(storage)?;
-    params.check_deposit_denoms(&info.funds)?;
+    params.check_deposit_denoms(&amount)?;
+    if !valid_coins(&amount) {
+        return Err(ContractError::InvalidCoins(format_coins(&amount)));
+    }
 
-    proposal.total_deposit = add_coins(proposal.total_deposit, &info.funds)?;
+    proposal.total_deposit = add_coins(proposal.total_deposit, &amount)?;
     let voting_started = proposal.status == ProposalStatus::DepositPeriod
         && params.min_deposit_reached(&proposal.total_deposit);
     if voting_started {
-        let end = now.plus_nanos(params.voting_period_ns.u64());
+        let end = now.plus_nanos(params.voting_period_nanos.u64());
         proposal.status = ProposalStatus::VotingPeriod;
         proposal.voting_start_time = Some(now);
         proposal.voting_end_time = Some(end);
@@ -217,58 +228,62 @@ fn add_deposit(
     }
     PROPOSALS.save(storage, proposal_id, &proposal)?;
 
-    let key = (proposal_id, &info.sender);
+    let key = (proposal_id, &depositor);
     let earlier = DEPOSITS.may_load(storage, key)?.unwrap_or_default();
-    DEPOSITS.save(storage, key, &add_coins(earlier, &info.funds)?)?;
+    DEPOSITS.save(storage, key, &add_coins(earlier, &amount)?)?;
 
-    // Wasm events cannot carry an empty value.
-    let mut event = Event::new("proposal_deposit");
-    if !info.funds.is_empty() {
-        event = event.add_attribute("amount", format_coins(&info.funds));
-        response = response.add_message(BankMsg::Send {
-            to_address: CONFIG.load(storage)?.gov_account.into(),
-            amount: info.funds,
+    let amount_text = format_coins(&amount);
+    if !amount.is_empty() {
+        response = response.add_message(HostMsg::SendFromCaller {
+            from: depositor.into(),
+            to: GOV_ACCOUNT.load(storage)?.into(),
+            amount,
         });
     }
-    event = event.add_attribute("proposal_id", proposal_id.to_string());
-    Ok((response.add_event(event), voting_started))
+    let id = proposal_id.to_string();
+    response = response.add_message(event(
+        "proposal_deposit",
+        [("amount", amount_text), ("proposal_id", id.clone())],
+    ));
+    if voting_started {
+        response = response
+            .add_message(event(start_event, [("voting_period_start", id)]));
+    }
+    Ok(response)
 }
 
 fn vote(
     storage: &mut dyn Storage,
-    info: MessageInfo,
+    voter: Addr,
     proposal_id: u64,
     options: Vec<WeightedVoteOption>,
     metadata: String,
 ) -> ContractResult {
-    reject_funds(&info)?;
     let in_voting_period = PROPOSALS
         .may_load(storage, proposal_id)?
         .is_some_and(|p| p.status == ProposalStatus::VotingPeriod);
     if !in_voting_period || is_closing(storage, proposal_id)? {
         return Err(ContractError::InactiveProposal(proposal_id));
     }
-    check_length(&CONFIG.load(storage)?, &metadata)?;
+    check_length(&metadata)?;
     check_vote_options(&options)?;
 
-    let event = Event::new("proposal_vote")
-        .add_attribute("voter", &info.sender)
-        .add_attribute("option", format_vote_options(&options))
-        .add_attribute("proposal_id", proposal_id.to_string());
-    VOTES.save(
-        storage,
-        (proposal_id, &info.sender),
-        &Vote { options, metadata },
-    )?;
-    Ok(Response::new().add_event(event))
+    let voted = event(
+        "proposal_vote",
+        [
+            ("voter", voter.to_string()),
+            ("option", format_vote_options(&options)),
+            ("proposal_id", proposal_id.to_string()),
+        ],
+    );
+    VOTES.save(storage, (proposal_id, &voter), &Vote { options, metadata })?;
+    Ok(Response::new().add_message(voted))
 }
 
 #[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
-pub fn sudo(deps: DepsMut, env: Env, msg: SudoMsg) -> ContractResult {
-    match msg {
-        SudoMsg::EndBlock {} => end_block(deps, env, tally::step),
-        SudoMsg::Import(msg) => import::import(deps, msg),
-    }
+pub fn sudo(deps: DepsMut, _env: Env, msg: SudoMsg) -> ContractResult {
+    let SudoMsg::Import(msg) = msg;
+    import::import(deps, msg)
 }
 
 /// Moves the earliest expired proposal one phase forward: tally, then
@@ -279,12 +294,11 @@ pub(crate) fn end_block(
     tally: impl Fn(DepsMut, &Env, u64) -> Result<Option<TallyOutcome>, ContractError>,
 ) -> ContractResult {
     let now = env.block.time.nanos();
-    let closing = if let Some(closing) = CLOSING.may_load(deps.storage)? {
+    let storage = deps.storage;
+    let closing = if let Some(closing) = CLOSING.may_load(storage)? {
         closing
-    } else if let Some(proposal_id) =
-        first_due(deps.storage, &INACTIVE_QUEUE, now)?
-    {
-        let burn = PARAMS.load(deps.storage)?.burn_proposal_deposit_prevote;
+    } else if let Some(proposal_id) = first_due(storage, &INACTIVE_QUEUE, now)? {
+        let burn = PARAMS.load(storage)?.burn_proposal_deposit_prevote;
         Closing {
             proposal_id,
             phase: Phase::Deposits {
@@ -292,32 +306,28 @@ pub(crate) fn end_block(
                 outcome: Outcome::Dropped,
             },
         }
-    } else if let Some(proposal_id) =
-        first_due(deps.storage, &ACTIVE_QUEUE, now)?
-    {
+    } else if let Some(proposal_id) = first_due(storage, &ACTIVE_QUEUE, now)? {
         Closing {
             proposal_id,
             phase: Phase::Tally,
         }
     } else {
-        return Ok(Response::new()
-            .set_data(to_json_binary(&EndBlockResponse { done: true })?));
+        return Ok(Response::new());
     };
-    CLOSING.save(deps.storage, &closing)?;
+    CLOSING.save(storage, &closing)?;
 
-    let id = closing.proposal_id;
-    let response = match closing.phase {
+    let proposal_id = closing.proposal_id;
+    match closing.phase {
         Phase::Tally => {
-            let storage = deps.storage;
             let page = DepsMut {
                 storage,
                 api: deps.api,
                 querier: deps.querier,
             };
-            if let Some(outcome) = tally(page, &env, id)? {
-                let mut proposal = PROPOSALS.load(storage, id)?;
+            if let Some(outcome) = tally(page, &env, proposal_id)? {
+                let mut proposal = PROPOSALS.load(storage, proposal_id)?;
                 proposal.final_tally_result = outcome.result;
-                PROPOSALS.save(storage, id, &proposal)?;
+                PROPOSALS.save(storage, proposal_id, &proposal)?;
                 let phase = Phase::Deposits {
                     burn: outcome.burn_deposits,
                     outcome: if outcome.passes {
@@ -326,28 +336,21 @@ pub(crate) fn end_block(
                         Outcome::Rejected
                     },
                 };
-                CLOSING.save(
-                    storage,
-                    &Closing {
-                        proposal_id: id,
-                        phase,
-                    },
-                )?;
+                CLOSING.save(storage, &Closing { proposal_id, phase })?;
             }
-            Response::new()
+            Ok(Response::new())
         }
         Phase::Deposits { burn, outcome } => {
-            settle_deposits(deps.storage, id, burn, outcome)?
+            settle_deposits(storage, proposal_id, burn, outcome)
         }
-        Phase::Execute => Response::new().add_submessage(
+        Phase::Execute => Ok(Response::new().add_submessage(
             SubMsg::reply_always(
-                HostMsg::ExecuteProposal { proposal_id: id },
+                HostMsg::ExecuteProposal { proposal_id },
                 EXECUTE_REPLY_ID,
             )
-            .with_gas_limit(CONFIG.load(deps.storage)?.execution_gas_limit),
-        ),
-    };
-    Ok(response.set_data(to_json_binary(&EndBlockResponse { done: false })?))
+            .with_gas_limit(EXECUTION_GAS_LIMIT),
+        )),
+    }
 }
 
 /// Refunds or burns one page of deposits. The last page decides what follows.
@@ -366,7 +369,7 @@ fn settle_deposits(
     page.truncate(DEPOSITS_PER_STEP);
 
     let mut response = Response::new();
-    let gov_account = CONFIG.load(storage)?.gov_account;
+    let gov_account = GOV_ACCOUNT.load(storage)?;
     for (depositor, amount) in page {
         DEPOSITS.remove(storage, (proposal_id, &depositor));
         if burn {
@@ -388,22 +391,15 @@ fn settle_deposits(
         return Ok(response);
     }
 
-    Ok(match outcome {
+    let closed = match outcome {
         Outcome::Passed => {
-            CLOSING.save(
-                storage,
-                &Closing {
-                    proposal_id,
-                    phase: Phase::Execute,
-                },
-            )?;
-            response
+            let phase = Phase::Execute;
+            CLOSING.save(storage, &Closing { proposal_id, phase })?;
+            return Ok(response);
         }
-        Outcome::Rejected => response.add_event(finish_vote(
-            storage,
-            proposal_id,
-            ProposalStatus::Rejected,
-        )?),
+        Outcome::Rejected => {
+            finish_vote(storage, proposal_id, ProposalStatus::Rejected)?
+        }
         Outcome::Dropped => {
             let proposal = PROPOSALS.load(storage, proposal_id)?;
             INACTIVE_QUEUE.remove(
@@ -413,13 +409,10 @@ fn settle_deposits(
             PROPOSALS.remove(storage, proposal_id);
             delete_messages(storage, proposal_id);
             CLOSING.remove(storage);
-            response.add_event(result_event(
-                "inactive_proposal",
-                proposal_id,
-                "proposal_dropped",
-            ))
+            closed_event("inactive_proposal", proposal_id, "proposal_dropped")
         }
-    })
+    };
+    Ok(response.add_message(closed))
 }
 
 #[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
@@ -433,11 +426,8 @@ pub fn reply(deps: DepsMut, _env: Env, reply: Reply) -> ContractResult {
     } else {
         ProposalStatus::Failed
     };
-    Ok(Response::new().add_event(finish_vote(
-        deps.storage,
-        proposal_id,
-        status,
-    )?))
+    let closed = finish_vote(deps.storage, proposal_id, status)?;
+    Ok(Response::new().add_message(closed))
 }
 
 /// Records the final status of a proposal that reached its voting period.
@@ -445,7 +435,7 @@ fn finish_vote(
     storage: &mut dyn Storage,
     proposal_id: u64,
     status: ProposalStatus,
-) -> StdResult<Event> {
+) -> StdResult<HostMsg> {
     let mut proposal = PROPOSALS.load(storage, proposal_id)?;
     let end = proposal
         .voting_end_time
@@ -459,7 +449,7 @@ fn finish_vote(
         ProposalStatus::Failed => "proposal_failed",
         _ => "proposal_rejected",
     };
-    Ok(result_event("active_proposal", proposal_id, result))
+    Ok(closed_event("active_proposal", proposal_id, result))
 }
 
 #[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
@@ -632,8 +622,8 @@ fn is_closing(storage: &dyn Storage, proposal_id: u64) -> StdResult<bool> {
     Ok(closing.is_some_and(|closing| closing.proposal_id == proposal_id))
 }
 
-fn check_length(config: &Config, text: &str) -> Result<(), ContractError> {
-    if text.len() > config.max_metadata_len as usize {
+fn check_length(text: &str) -> Result<(), ContractError> {
+    if text.len() > MAX_METADATA_LEN {
         return Err(ContractError::MetadataTooLong(text.len()));
     }
     Ok(())
@@ -687,15 +677,26 @@ fn add_coins(coins: Vec<Coin>, more: &[Coin]) -> StdResult<Vec<Coin>> {
     Ok(sum.into_vec())
 }
 
-fn voting_started_event(kind: &str, proposal_id: u64) -> Event {
-    Event::new(kind)
-        .add_attribute("voting_period_start", proposal_id.to_string())
+fn event<const N: usize>(
+    kind: &str,
+    attributes: [(&str, String); N],
+) -> HostMsg {
+    HostMsg::EmitEvent {
+        kind: kind.to_owned(),
+        attributes: attributes
+            .map(|(key, value)| (key.to_owned(), value))
+            .to_vec(),
+    }
 }
 
-fn result_event(kind: &str, proposal_id: u64, result: &str) -> Event {
-    Event::new(kind)
-        .add_attribute("proposal_id", proposal_id.to_string())
-        .add_attribute("proposal_result", result)
+fn closed_event(kind: &str, proposal_id: u64, result: &str) -> HostMsg {
+    event(
+        kind,
+        [
+            ("proposal_id", proposal_id.to_string()),
+            ("proposal_result", result.to_owned()),
+        ],
+    )
 }
 
 fn reject_funds(info: &MessageInfo) -> Result<(), ContractError> {

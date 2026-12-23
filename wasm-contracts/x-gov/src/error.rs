@@ -34,6 +34,12 @@ pub enum ContractError {
     #[error("invalid gov deposit denom {0:?}: not a minimum deposit denom")]
     InvalidDepositDenom(String),
 
+    #[error("{0}: invalid coins")]
+    InvalidCoins(String),
+
+    #[error("only the chain may end a block")]
+    NotAdapter,
+
     #[error("invalid parameters: {0}")]
     InvalidParams(String),
 
