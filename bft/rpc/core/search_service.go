@@ -30,8 +30,9 @@ const (
 	// the chain would keep returning a transaction at an inclusion that a later
 	// block replaced.
 	maxSearchLag = 30
-	// The service receives a block just after the node commits it. Searches wait
-	// this long for a new height, counted from the first search that needs it.
+	// The service indexes a block after the node commits it, over RPC only once
+	// the node stores the next one. Searches wait this long for a new height,
+	// counted from the first search that needs it.
 	searchCatchUp     = 500 * time.Millisecond
 	searchCatchUpPoll = 20 * time.Millisecond
 )

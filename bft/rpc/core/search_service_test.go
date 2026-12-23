@@ -406,15 +406,17 @@ func TestSearchWaitsForNewBlock(t *testing.T) {
 	require.Equal(t, postSearch(t, plain, "event_search", params), postSearch(t, routed, "event_search", params))
 }
 
-// A service that stays behind delays only the searches right after a block.
+// The node answers if the service does not index the newest block in time. Later
+// searches at the same height do not wait again.
 func TestSearchStopsWaitingForService(t *testing.T) {
 	plain := searchChain(t, 5, "main")
 	behind, _ := serveSearch(t, searchChain(t, 4, "main"))
 	routed := withService(plain, behind)
 	params := `{"query":"tx.height > 0"}`
-	postSearch(t, routed, "tx_search", params)
+	want := postSearch(t, plain, "tx_search", params)
+	require.Equal(t, want, postSearch(t, routed, "tx_search", params))
 	start := time.Now()
-	require.Equal(t, postSearch(t, plain, "tx_search", params), postSearch(t, routed, "tx_search", params))
+	require.Equal(t, want, postSearch(t, routed, "tx_search", params))
 	require.Less(t, time.Since(start), searchCatchUp/2)
 }
 
