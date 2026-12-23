@@ -22,7 +22,7 @@ import (
 	cmtstate "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/state"
 	sm "github.com/NibiruChain/nibiru/v2/bft/state"
 	"github.com/NibiruChain/nibiru/v2/bft/store"
-	"github.com/NibiruChain/nibiru/v2/bft/types"
+	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 )
 
 var (
@@ -32,7 +32,7 @@ var (
 )
 
 type testBlock struct {
-	txs      []types.Tx
+	txs      []cmttypes.Tx
 	response *abci.ResponseFinalizeBlock
 	// legacy replaces response with the format of older releases.
 	legacy *cmtstate.LegacyABCIResponses
@@ -49,7 +49,7 @@ func vectorBlocks() []testBlock {
 	return []testBlock{
 		{response: &abci.ResponseFinalizeBlock{AppHash: []byte{1}}},
 		{
-			txs: []types.Tx{types.Tx("one"), types.Tx("two")},
+			txs: []cmttypes.Tx{cmttypes.Tx("one"), cmttypes.Tx("two")},
 			response: &abci.ResponseFinalizeBlock{
 				AppHash: []byte{2},
 				Events: []abci.Event{{Type: "mint", Attributes: []abci.EventAttribute{
@@ -69,7 +69,7 @@ func vectorBlocks() []testBlock {
 			},
 		},
 		{
-			txs: []types.Tx{types.Tx("three")},
+			txs: []cmttypes.Tx{cmttypes.Tx("three")},
 			legacy: &cmtstate.LegacyABCIResponses{
 				DeliverTxs: []*abci.ExecTxResult{{Log: "bad \xff\xfe byte", Events: []abci.Event{
 					{Type: "wasm", Attributes: []abci.EventAttribute{attr("action", "swap", true)}},
@@ -96,32 +96,32 @@ func writeStore(tb testing.TB, dir string, backend dbm.BackendType, count int64,
 	states := sm.NewStore(stateDB, sm.StoreOptions{})
 
 	const validators = 40
-	genesis := &types.GenesisDoc{ChainID: "test-1", GenesisTime: time.Unix(1_700_000_000, 7).UTC()}
-	sigs := []types.CommitSig{}
+	genesis := &cmttypes.GenesisDoc{ChainID: "test-1", GenesisTime: time.Unix(1_700_000_000, 7).UTC()}
+	sigs := []cmttypes.CommitSig{}
 	for i := range validators {
 		key := ed25519.GenPrivKeyFromSecret([]byte{byte(i)}).PubKey()
-		genesis.Validators = append(genesis.Validators, types.GenesisValidator{PubKey: key, Power: 1})
-		sigs = append(sigs, types.CommitSig{
-			BlockIDFlag: types.BlockIDFlagCommit, ValidatorAddress: key.Address(), Signature: bytes.Repeat([]byte{byte(i)}, 64),
+		genesis.Validators = append(genesis.Validators, cmttypes.GenesisValidator{PubKey: key, Power: 1})
+		sigs = append(sigs, cmttypes.CommitSig{
+			BlockIDFlag: cmttypes.BlockIDFlagCommit, ValidatorAddress: key.Address(), Signature: bytes.Repeat([]byte{byte(i)}, 64),
 		})
 	}
 	state, err := sm.MakeGenesisState(genesis)
 	require.NoError(tb, err)
-	commit := &types.Commit{}
+	commit := &cmttypes.Commit{}
 	for height := int64(1); height <= count; height++ {
 		b := make(height)
-		block := types.MakeBlock(height, b.txs, commit, nil)
+		block := cmttypes.MakeBlock(height, b.txs, commit, nil)
 		at := genesis.GenesisTime.Add(time.Duration(height) * 1500 * time.Millisecond)
 		block.Populate(state.Version.Consensus, state.ChainID, at, state.LastBlockID,
 			state.Validators.Hash(), state.NextValidators.Hash(), state.ConsensusParams.Hash(),
 			state.AppHash, state.LastResultsHash, state.Validators.Validators[0].Address)
-		parts, err := block.MakePartSet(types.BlockPartSizeBytes)
+		parts, err := block.MakePartSet(cmttypes.BlockPartSizeBytes)
 		require.NoError(tb, err)
-		id := types.BlockID{Hash: block.Hash(), PartSetHeader: parts.Header()}
+		id := cmttypes.BlockID{Hash: block.Hash(), PartSetHeader: parts.Header()}
 		for i := range sigs {
 			sigs[i].Timestamp = at
 		}
-		commit = &types.Commit{Height: height, BlockID: id, Signatures: slices.Clone(sigs)}
+		commit = &cmttypes.Commit{Height: height, BlockID: id, Signatures: slices.Clone(sigs)}
 		blocks.SaveBlock(block, parts, commit)
 
 		var results []*abci.ExecTxResult
