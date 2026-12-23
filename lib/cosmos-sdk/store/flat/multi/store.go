@@ -697,6 +697,7 @@ func (s *Store) withPruner(f func(*prune.Pruner) error) error {
 		if err != nil {
 			return err
 		}
+		pruner.SetLogger(s.logger)
 		s.pruner = pruner
 	}
 	return f(s.pruner)

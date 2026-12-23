@@ -27,7 +27,10 @@ import (
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
 )
 
-// node is a full application on Pebble that commits blocks through ABCI.
+// engine holds application.db in all tests that do not run in a child process.
+var engine = dbm.PebbleDBBackend
+
+// node is a full application that commits blocks through ABCI.
 type node struct {
 	t      *testing.T
 	dir    string
@@ -46,7 +49,7 @@ func newNode(t *testing.T) *node {
 }
 
 func (n *node) openDB() {
-	db, err := dbm.NewDB("application", dbm.PebbleDBBackend, n.dir)
+	db, err := dbm.NewDB("application", engine, n.dir)
 	require.NoError(n.t, err)
 	n.db = db
 }
@@ -88,7 +91,7 @@ func (n *node) start() *Shadow {
 // compares every record of every store with IAVL.
 func (n *node) stopCaughtUp(s *Shadow) {
 	n.t.Helper()
-	for end := time.Now().Add(time.Minute); s.Height() != n.height; time.Sleep(10 * time.Millisecond) {
+	for end := time.Now().Add(3 * time.Minute); s.Height() != n.height; time.Sleep(10 * time.Millisecond) { // -race is slow
 		require.NoError(n.t, s.guard.Err(), "the copy stopped at height %d", s.Height())
 		if time.Now().After(end) {
 			stacks := make([]byte, 1<<20)
@@ -200,9 +203,49 @@ func TestShadowFailureLeavesTheNodeRunning(t *testing.T) {
 	require.EqualValues(t, 8, n.app.LastBlockHeight())
 }
 
-func TestShadowNeedsPebble(t *testing.T) {
+func TestShadowRefusesOtherEngines(t *testing.T) {
 	_, err := Start(&app.NibiruApp{}, dbm.NewMemDB(), t.TempDir(), 0, log.NewNopLogger())
-	require.ErrorContains(t, err, "--db-convert")
+	require.ErrorContains(t, err, "on Pebble or GoLevelDB")
+}
+
+// A GoLevelDB node needs no conversion to copy its state, to compare the copy
+// and to switch.
+func TestOnGoLevelDB(t *testing.T) {
+	engine = dbm.GoLevelDBBackend
+	t.Cleanup(func() { engine = dbm.PebbleDBBackend })
+	t.Run("follow", TestShadowFollowsTheApp)
+	t.Run("stop during imports", TestShadowResumesAnInterruptedImport)
+	t.Run("unfinished import", testUnfinishedImport)
+	t.Run("compare once and switch", TestCompareOnce)
+	t.Run("find a wrong copy", TestCompareWhileFollowing)
+	t.Run("compare at the switch", TestCompareAtTheSwitch)
+	t.Run("fresh copy after a difference", TestFreshCopyAfterADifference)
+}
+
+// An import whose snapshot is gone starts again at the node's height.
+func testUnfinishedImport(t *testing.T) {
+	n := newNode(t)
+	n.blocks(3)
+	reached, release := holdAt(t, "importing")
+	defer release()
+	s := n.start()
+	n.blocks(1)
+	<-reached
+	n.blocks(2)
+	stopped := make(chan error, 1)
+	go func() { stopped <- s.Stop() }()
+	time.Sleep(50 * time.Millisecond)
+	release()
+	require.NoError(t, <-stopped)
+
+	n.restart()
+	restartedAt := n.height
+	s = n.start()
+	_, _, ok := s.journal.Range()
+	require.False(t, ok, "blocks before the new import must not pile up")
+	n.blocks(2)
+	n.stopCaughtUp(s)
+	require.GreaterOrEqual(t, n.importHeight(s), restartedAt)
 }
 
 // openMain opens dir as the application's own store and returns its height.

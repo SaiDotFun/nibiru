@@ -63,7 +63,7 @@ func choose(dir string, height int64) (bool, error) { return chooseWith(dir, hei
 
 func chooseWith(dir string, height int64, compare bool) (bool, error) {
 	return ChooseStore(context.Background(), dir, height, compare, func() (dbm.DB, error) {
-		return dbm.NewDB("application", dbm.PebbleDBBackend, dir)
+		return dbm.NewDB("application", engine, dir)
 	}, log.NewNopLogger())
 }
 
@@ -161,6 +161,8 @@ func TestSwitchWithAnImportOfTheLastBlock(t *testing.T) {
 			flat, err := choose(n.dir, switchAt)
 			require.NoError(t, err)
 			require.True(t, flat)
+			// "comparing" comes between them if the node stopped before it was done.
+			steps = slices.DeleteFunc(steps, func(step string) bool { return step == "comparing" })
 			require.Equal(t, []string{"finishing", "finished"}, steps)
 			require.Equal(t, want, n.runFlat())
 		})

@@ -11,11 +11,11 @@ import (
 
 	"github.com/cockroachdb/pebble"
 	dbm "github.com/cometbft/cometbft-db"
+	gogotypes "github.com/cosmos/gogoproto/types"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/capture"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/live"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
 )
 
 // CompareFlag compares the whole copy with IAVL while the node is stopped for the
@@ -124,8 +124,8 @@ func (s *Shadow) compareStopped(ctx context.Context, source dbm.DB, raw *pebble.
 		return err
 	}
 	if !s.compareAtSwitch {
-		if imported == height {
-			return nil // the import has read and checked the same state
+		if s.rebuilt && imported == height {
+			return nil // the import has just read and checked the same state
 		}
 		if err = check.Advance(ctx, height); err == nil {
 			err = check.Ready(height)
@@ -147,23 +147,28 @@ func (s *Shadow) compareStopped(ctx context.Context, source dbm.DB, raw *pebble.
 	return check.Whole(height)
 }
 
-// compareLive compares the copy with a checkpoint of the running node's
-// application.db and returns the height of the checkpoint.
+// compareLive compares the copy with a view of the running node's application.db
+// and returns the height of that view.
 func (s *Shadow) compareLive(ctx context.Context, raw *pebble.DB, store *multi.Store) (height int64, err error) {
 	dir := s.path(compareName)
 	if err := os.RemoveAll(dir); err != nil {
 		return 0, err
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
-	if err := s.source.Checkpoint(dir, pebble.WithFlushedWAL()); err != nil {
-		return 0, err
-	}
-	source, err := s.open(compareName)
+	source, release, err := s.openSource(compareName, func(db *pebble.DB) error {
+		return db.Checkpoint(dir, pebble.WithFlushedWAL())
+	})
 	if err != nil {
 		return 0, err
 	}
-	defer func() { err = errors.Join(err, source.Close()) }()
-	height = rootmulti.GetLatestVersion(source)
+	defer func() { err = errors.Join(err, release()) }()
+	latest, err := source.Get([]byte("s/latest"))
+	if err != nil {
+		return 0, err
+	}
+	if err := gogotypes.StdInt64Unmarshal(&height, latest); err != nil {
+		return 0, fmt.Errorf("source latest height: %w", err)
+	}
 	for store.LastCommitID().Version < height {
 		select {
 		case <-ctx.Done():
@@ -175,7 +180,7 @@ func (s *Shadow) compareLive(ctx context.Context, raw *pebble.DB, store *multi.S
 }
 
 // compare compares every record at height and marks a copy that differs.
-func (s *Shadow) compare(ctx context.Context, source dbm.DB, raw *pebble.DB, height int64, workers int) error {
+func (s *Shadow) compare(ctx context.Context, source live.Source, raw *pebble.DB, height int64, workers int) error {
 	atStep("comparing")
 	begin := time.Now()
 	s.logger.Info("comparing the whole flat copy with IAVL", "height", height, "workers", workers)
