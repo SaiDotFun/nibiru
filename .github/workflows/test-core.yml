@@ -421,10 +421,6 @@ jobs:
       - uses: actions/checkout@v7
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
 
-      - name: "Set up Go"
-        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
-        uses: ./.github/actions/setup-go
-
       - name: "Install just"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
         # casey/just: https://just.systems/man/en/chapter_6.html
@@ -447,9 +443,25 @@ jobs:
           sudo ln -sf nibiru /usr/local/bin/nibid
           nibiru version
 
+      # The node starts while the Go cache is restored.
       - name: "Launch localnet"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
-        run: just localnet-bg localnet-fast --no-build
+        run: |
+          mkdir -p logs
+          (rc=0; just localnet-bg localnet-fast --no-build || rc=$?; echo "$rc" >logs/start.rc) >logs/start.txt 2>&1 </dev/null &
+
+      - name: "Set up Go"
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+        uses: ./.github/actions/setup-go
+
+      # Live tests skip when the RPC is not up, so do not start them before it is.
+      - name: "Wait for localnet"
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+        timeout-minutes: 3
+        run: |
+          until [ -s logs/start.rc ]; do sleep 0.2; done
+          cat logs/start.txt
+          exit "$(cat logs/start.rc)"
 
       - name: "Run tests that need a localnet"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
