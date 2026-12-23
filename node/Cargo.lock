@@ -1776,6 +1776,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "nibiru-bft-reactor"
+version = "0.1.0"
+dependencies = [
+ "ed25519-consensus",
+ "nibiru-bft",
+ "nibiru-bft-consensus",
+ "nibiru-bft-crypto",
+ "nibiru-bft-p2p",
+ "nibiru-bft-state",
+ "nibiru-bft-types",
+ "nibiru-bft-wal",
+ "nibiru-node-abci",
+ "nibiru-node-types",
+ "prost",
+ "rand 0.8.8",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "nibiru-bft-state"
 version = "0.1.0"
 dependencies = [
