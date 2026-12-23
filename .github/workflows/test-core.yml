@@ -20,10 +20,31 @@ env:
   BLACKSMITH_GOCACHEPROG_DISABLE_TEST_SHARING: "1"
 
 jobs:
+  build-cranelift-test-library:
+    needs: changes-nibiru-go
+    if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+    runs-on: blacksmith-4vcpu-ubuntu-2604
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.95.0
+      - uses: taiki-e/install-action@just
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: lib/wasmvm/libwasmvm -> target
+          shared-key: nibiru-core-test-cranelift
+          cache-bin: "false"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: just wasmvm build-rust --features cranelift
+      - uses: actions/upload-artifact@v7
+        with:
+          name: core-test-libwasmvm-cranelift
+          path: lib/wasmvm/internal/api/libwasmvm.x86_64.so
+          if-no-files-found: error
+
   # Go packages whose tests need no localnet, in parallel groups.
   go-tests:
     name: go-tests (${{ matrix.group }})
-    needs: changes-nibiru-go
+    needs: [changes-nibiru-go, build-cranelift-test-library]
     if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
     runs-on: blacksmith-4vcpu-ubuntu-2604
     timeout-minutes: 30
@@ -69,6 +90,13 @@ jobs:
         run: |
           contrib/scripts/ci-go-log-test.sh
           bash contrib/scripts/merge-go-coverage_test.sh
+
+      - name: Load Cranelift for Go tests
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: core-test-libwasmvm-cranelift
+          path: lib/wasmvm/internal/api
 
       - name: Run Go tests
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
@@ -533,8 +561,22 @@ jobs:
       - name: Verify static PIE release candidate
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
         run: |
-          contrib/scripts/nibid-elf-test.sh --require-checksec --bin build/nibiru
+          contrib/scripts/nibid-elf-test.sh --require-checksec --compiler cranelift --bin build/nibiru
           build/nibiru version
+          test -s build/wasmvm/alpine-packages.txt
+
+      - name: Build Singlepass static PIE candidate
+        uses: useblacksmith/build-push-action@v2
+        with:
+          context: .
+          file: contrib/docker/Dockerfile.release-musl
+          build-args: |
+            VERSION=static-pie-candidate
+            NIBIRU_WASMVM_CRANELIFT=false
+          outputs: type=local,dest=build-singlepass
+
+      - name: Verify Singlepass static PIE candidate
+        run: contrib/scripts/nibid-elf-test.sh --require-checksec --compiler singlepass --bin build-singlepass/nibiru
 
   localnet-scripts:
     needs: [changes-nibiru-go, build-linux-amd64]
@@ -589,7 +631,7 @@ jobs:
   heavy-tests:
     # Runs the Go packages whose tests need a running localnet. The go-tests
     # job covers every other package.
-    needs: [changes-nibiru-go, build-linux-amd64]
+    needs: [changes-nibiru-go, build-linux-amd64, build-cranelift-test-library]
     if: ${{ !cancelled() && needs.changes-nibiru-go.result != 'skipped' && (needs.changes-nibiru-go.result != 'success' || needs.changes-nibiru-go.outputs.nibiru-go == 'true') }}
     runs-on: blacksmith-4vcpu-ubuntu-2604
     timeout-minutes: 30
@@ -597,7 +639,7 @@ jobs:
       # Without this, a failed dependency skips this required check, and GitHub
       # accepts a skipped check.
       - name: Require the jobs before this one
-        if: needs.changes-nibiru-go.result != 'success' || needs.build-linux-amd64.result != 'success'
+        if: needs.changes-nibiru-go.result != 'success' || needs.build-linux-amd64.result != 'success' || needs.build-cranelift-test-library.result != 'success'
         run: exit 1
 
       - name: skip-heavy-tests
@@ -650,6 +692,13 @@ jobs:
           cat logs/start.txt
           exit "$(cat logs/start.rc)"
 
+      - name: Load Cranelift for Go tests
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: core-test-libwasmvm-cranelift
+          path: lib/wasmvm/internal/api
+
       - name: "Run tests that need a localnet"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
         run: just test-cover live
@@ -657,6 +706,21 @@ jobs:
       - name: Show recent node errors
         if: failure() && hashFiles('log-localnet.txt') != ''
         run: tail -n 100 log-localnet.txt | jq -Rr 'fromjson? | objects | select(.level == "error") | {time,module,message,error,err}'
+
+      - name: Collect localnet node logs on failure
+        if: failure()
+        run: |
+          if [[ -f log-localnet.txt ]]; then
+            jq -Rc 'fromjson? | objects | select(has("level") and has("message"))' log-localnet.txt > localnet-node.jsonl
+          fi
+
+      - name: Upload localnet node logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: localnet-node-log
+          path: localnet-node.jsonl
+          if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v7
         with:
