@@ -4,8 +4,16 @@ on:
   pull_request:
     types: [opened, reopened, synchronize, edited]
 
+# A newer run replaces an older one on the same pull request.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   pr-lint:
+    # Do not skip this job on edits that leave the title alone. The newest run
+    # on a commit decides the required check, and a skipped job counts as passed,
+    # so that would accept a title that failed before.
     runs-on: ubuntu-latest
     steps:
       - uses: seferov/pr-lint-action@v2.0.0
