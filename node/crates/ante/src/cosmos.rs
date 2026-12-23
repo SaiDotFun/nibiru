@@ -32,9 +32,6 @@ const ETHEREUM_TX: &str = "/eth.evm.v1.MsgEthereumTx";
 const AUTHZ_EXEC: &str = "/cosmos.authz.v1beta1.MsgExec";
 const EXECUTE_CONTRACT: &str = "/cosmwasm.wasm.v1.MsgExecuteContract";
 const MAX_NESTED_EXECS: usize = 2;
-/// Above this many messages only the ordinary sign bytes are tried, because
-/// building typed data costs far more than checking a signature.
-const MAX_TYPED_DATA_MESSAGES: usize = 32;
 
 /// Checks a transaction, takes its fee, and raises the signers' sequences.
 pub fn check_cosmos_tx(
@@ -233,9 +230,7 @@ fn run(
             signatures.len()
         )));
     }
-    let typed_data = tx.messages.len() <= MAX_TYPED_DATA_MESSAGES;
-    // Many-message transactions are verified again after each block.
-    let verify = !simulate && (ctx.mode != Mode::Recheck || !typed_data);
+    let verify = !simulate && ctx.mode != Mode::Recheck;
     for (signature, signer) in signatures.iter().zip(&signers) {
         let account = signer_account(&kv, signer)?;
         let key = account_key(&account)?;
@@ -256,7 +251,7 @@ fn run(
             sequence: base.sequence,
         };
         let (Some(key), Some(data)) = (key.filter(|_| verify), &signature.data) else { continue };
-        if !verify_signature(tx, &signer_data, &key, data, typed_data) {
+        if !verify_signature(tx, &signer_data, &key, data) {
             let sequence = if only_amino(data) {
                 format!(", sequence ({})", signer_data.sequence)
             } else {
@@ -594,7 +589,6 @@ fn verify_signature(
     signer: &SignerData,
     key: &PubKey,
     data: &SignatureData,
-    typed_data: bool,
 ) -> bool {
     match (key, data) {
         (PubKey::Multisig { threshold, keys }, SignatureData::Multi { bit_array, signatures }) => {
@@ -606,18 +600,12 @@ fn verify_signature(
                 && set.len() >= threshold
                 && set.len() <= signatures.len()
                 && set.iter().zip(signatures).all(|(i, signature)| {
-                    verify_signature(tx, signer, &keys[*i], signature, typed_data)
+                    verify_signature(tx, signer, &keys[*i], signature)
                 })
         }
         (key, SignatureData::Single { mode, signature }) => {
-            let Ok(message) = tx.sign_bytes(*mode, signer) else { return false };
-            verify_single(key, &message, signature)
-                || typed_data
-                    && matches!(key, PubKey::EthSecp256k1(_))
-                    && tx
-                        .typed_data_bytes(*mode, signer)
-                        .iter()
-                        .any(|message| verify_single(key, message, signature))
+            tx.sign_bytes(*mode, signer)
+                .is_ok_and(|message| verify_single(key, &message, signature))
         }
         _ => false,
     }

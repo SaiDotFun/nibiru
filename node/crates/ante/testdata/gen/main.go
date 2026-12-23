@@ -580,7 +580,6 @@ func main() {
 		g.add(tc{name: "bad signature " + mode, mode: mode, signers: one(alice), accNum: 1, prices: price})
 		g.add(tc{name: "low fee " + mode, mode: mode, signers: one(alice), fee: unibi(4999), prices: price})
 		g.add(tc{name: "wrong sequence " + mode, mode: mode, signers: one(alice), seq: 1})
-		g.add(tc{name: "bad signature 33 messages " + mode, mode: mode, gas: 2_000_000, signers: one(alice), accNum: 1, msgs: sends(alice.addr(), 33)})
 	}
 	g.add(tc{name: "simulate without keys", mode: "simulate", signers: one(bob), noKeys: true, unsigned: true, noGas: true, noFee: true})
 	g.add(tc{name: "simulate unsigned stored key", mode: "simulate", signers: one(alice), unsigned: true, noGas: true, noFee: true})
@@ -711,7 +710,9 @@ func main() {
 		})
 		g.add(c("access list", withList))
 		g.add(c("create", plain(func(a *evm.EvmTxArgs) { a.To, a.Input, a.GasLimit = nil, []byte{0, 1, 2, 0}, 60_000 })))
-		g.add(c("create below intrinsic gas", plain(func(a *evm.EvmTxArgs) { a.To, a.Input, a.GasLimit = nil, make([]byte, 33), 53_131 })))
+		if !recheck { // the first check never lets it into the mempool
+			g.add(c("create below intrinsic gas", plain(func(a *evm.EvmTxArgs) { a.To, a.Input, a.GasLimit = nil, make([]byte, 33), 53_131 })))
+		}
 		g.add(c("create at intrinsic gas", plain(func(a *evm.EvmTxArgs) { a.To, a.Input, a.GasLimit = nil, make([]byte, 33), 53_132 })))
 		g.add(c("value above balance", plain(func(a *evm.EvmTxArgs) { a.Amount = nibi(2) })))
 		g.add(c("nonce too low", plain(func(a *evm.EvmTxArgs) { a.Nonce = 2 })))

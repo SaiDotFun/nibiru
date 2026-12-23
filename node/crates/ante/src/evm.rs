@@ -5,6 +5,7 @@ use nibiru_node_fees::{
     charge_gas, check_min_evm_gas_price, effective_gas_price, evm_priority, sdk, Accounts, Bank,
     Result, TxGas, BASE_FEE_WEI, U256,
 };
+use nibiru_node_store::Overlay;
 use nibiru_node_tx::{EthAddress, EthTx};
 use nibiru_node_types::{Event, KvRead, KvWrite};
 use sha2::{Digest, Sha256};
@@ -27,7 +28,12 @@ pub fn check_evm_tx(
     tx: &EthTx,
     block_tx_index: u64,
 ) -> Outcome {
-    match run(ctx, bank, store, mempool, tx, block_tx_index) {
+    let result = if ctx.mode == Mode::Deliver {
+        run(ctx, bank, store, mempool, tx, block_tx_index)
+    } else {
+        run(ctx, bank, &mut Overlay::new(&*store), mempool, tx, block_tx_index)
+    };
+    match result {
         Ok(admitted) => Outcome { gas: TxGas::finite(tx.gas_limit), result: Ok(admitted) },
         Err(e) => Outcome { gas: TxGas::spent(intrinsic_gas(tx)), result: Err(e) },
     }
@@ -50,7 +56,7 @@ fn run(
 
     let zero_gas = is_zero_gas(store, tx.to.as_ref())?;
     let intrinsic = intrinsic_gas(tx);
-    if ctx.mode != Mode::Recheck && tx.gas_limit < intrinsic {
+    if tx.gas_limit < intrinsic {
         return Err(sdk::internal(format!(
             "out of gas: provided msg.Gas ({}) for the tx gas limit is less than intrinsic gas \
              cost ({intrinsic}).",
@@ -99,16 +105,8 @@ fn run(
         let fee = price
             .checked_mul(gas)
             .ok_or_else(|| sdk::internal("transaction fee is over 256 bits"))?;
-        if balance < fee {
-            return Err(sdk::internal(format!(
-                "failed to deduct transaction costs from user balance: insufficient funds: failed \
-                 to deduct full gas cost {fee}: balance=\"{balance}\", user=\"{}\"",
-                eth_address_text(&sender)
-            )));
-        }
-        if ctx.mode == Mode::Deliver {
-            admitted.events = charge_gas(bank, store, &sender, fee)?;
-        }
+        admitted.events = charge_gas(bank, store, &sender, fee)
+            .map_err(|e| e.context("failed to deduct transaction costs from user balance"))?;
         admitted.events.push(event(
             "tx",
             [
