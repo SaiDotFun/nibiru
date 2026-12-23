@@ -757,3 +757,36 @@ func TestConcurrentQueries(t *testing.T) {
 	}
 	require.GreaterOrEqual(t, reads.Load(), int64(wantReads))
 }
+
+func TestRememberedReads(t *testing.T) {
+	db := openDB(t, vfs.NewMem())
+	s := load(t, db, "bank")
+	defer s.Close()
+	set(s, "bank", "a", "1")
+	commit(t, s)
+
+	reader, err := s.readers.pin(db, 1)
+	require.NoError(t, err)
+	reader.remember()
+	a := flat.Value{Present: true, Bytes: []byte("1")}
+	for range 3 { // the database, then twice what it remembers
+		value, err := reader.Get("bank", []byte("a"))
+		require.NoError(t, err)
+		require.Equal(t, a, value)
+		value.Bytes[0] = 'x' // the caller's own copy
+		value, err = reader.Get("bank", []byte("b"))
+		require.NoError(t, err)
+		require.Equal(t, flat.Value{}, value)
+	}
+	require.Len(t, reader.seen.stores["bank"], 2)
+
+	reader.seen.bytes = maxSeenBytes
+	value, err := reader.Get("bank", []byte("c"))
+	require.NoError(t, err)
+	require.False(t, value.Present)
+	require.Len(t, reader.seen.stores["bank"], 2, "a full cache takes no more")
+
+	require.NoError(t, reader.handle.close())
+	_, err = reader.Get("bank", []byte("a"))
+	require.ErrorIs(t, err, errClosed)
+}

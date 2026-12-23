@@ -352,7 +352,7 @@ func (s *Store) Commit() types.CommitID {
 			delete(s.keysByName, key.Name())
 		}
 	}
-	s.block.Store(delta.NewBlock(reader))
+	s.block.Store(delta.NewBlock(reader.remember()))
 	s.summaries, s.prepared, s.removed = p.summaries, nil, nil
 	s.lastCommitInfo = &info
 	s.mu.Unlock()
