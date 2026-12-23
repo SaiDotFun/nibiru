@@ -1,6 +1,7 @@
 package epochsmod_test
 
 import (
+	"crypto/sha256"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/x/epochs/keeper"
 	"github.com/NibiruChain/nibiru/v2/x/mint"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
+	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
 	wasmtypes "github.com/NibiruChain/nibiru/v2/x/wasm/types"
 )
 
@@ -193,4 +195,25 @@ func TestContractEpochReadErrorsInsteadOfPanicking(t *testing.T) {
 	require.ErrorContains(t, err, "decode x-epochs schedule")
 	_, err = k.GetEpochInfo(ctx, "missing")
 	require.ErrorContains(t, err, "not found")
+}
+
+// TestActivationOverFundedEmptyAccount: coins sent to x-epochs' predicted
+// address before activation leave a plain account there. Activation still
+// succeeds and keeps the account and its balance.
+func TestActivationOverFundedEmptyAccount(t *testing.T) {
+	chain, ctx := newEpochsChain(t, false)
+	c := chain.EpochsKeeper.Contract()
+	hash := sha256.Sum256(c.Code)
+	addr := wasmkeeper.BuildContractAddressPredictable(hash[:], c.Creator, []byte(c.Label), nil)
+	coins := sdk.NewCoins(sdk.NewInt64Coin(appconst.DENOM_UNIBI, 7_654_321))
+	require.NoError(t, testapp.FundAccount(chain.BankKeeper, ctx, addr, coins))
+	before := chain.AccountKeeper.GetAccount(ctx, addr)
+
+	require.NoError(t, chain.EpochsKeeper.ActivateContract(ctx))
+	active, ok := chain.EpochsKeeper.ContractAddr(ctx)
+	require.True(t, ok)
+	require.Equal(t, addr, active)
+	require.NotNil(t, chain.WasmKeeper.GetContractInfo(ctx, addr))
+	require.Equal(t, coins, chain.BankKeeper.GetAllBalances(ctx, addr))
+	require.Equal(t, before, chain.AccountKeeper.GetAccount(ctx, addr))
 }
