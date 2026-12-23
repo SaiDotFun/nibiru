@@ -99,8 +99,8 @@ type MsgHandlerArgs struct {
 	XKeeper   *wasmkeeper.Keeper
 	XBank     wasmkeeper.XBankKeeper
 	XAccounts wasmkeeper.XAccountKeeper
-	TxDecoder sdk.TxDecoder
 	XQueries  map[string]wasmkeeper.CustomQuerier
+	XHandlers map[string]wasmkeeper.XRoleHandler
 }
 
 // SDKMessageHandler can handles messages that can be encoded into sdk.Message types and routed.
@@ -131,7 +131,7 @@ func WasmMessageHandler(
 		wasmkeeper.NewIBCRawPacketHandler(args.Ics4Wrapper, args.ChannelKeeper, args.CapabilityKeeper),
 		wasmkeeper.NewBurnCoinMessageHandler(args.BankKeeper),
 	)
-	return wasmkeeper.NewXHost(chain, args.XKeeper, args.XBank, args.XAccounts, args.TxDecoder)
+	return wasmkeeper.NewXHost(chain, args.XKeeper, args.XBank, args.XAccounts, args.XHandlers)
 }
 
 func NewSDKMessageHandler(router MessageRouter, encoders msgEncoder) SDKMessageHandler {

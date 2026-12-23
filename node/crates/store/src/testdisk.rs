@@ -57,7 +57,8 @@ impl Disk {
                     // A torn write: some sectors arrived.
                     for (i, sector) in data.chunks(512).enumerate() {
                         if rng.below(2) == 0 {
-                            Op::Write(at + i * 512, sector.to_vec()).apply(&mut image);
+                            Op::Write(at + i * 512, sector.to_vec())
+                                .apply(&mut image);
                         }
                     }
                 }

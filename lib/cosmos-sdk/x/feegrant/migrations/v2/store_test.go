@@ -4,22 +4,20 @@ import (
 	"testing"
 	"time"
 
-	"cosmossdk.io/depinject"
+	moduletestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module/testutil"
+	feegrantmodule "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/feegrant/module"
+
 	"github.com/stretchr/testify/require"
 
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/ed25519"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/feegrant"
 	v2 "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/feegrant/migrations/v2"
-	feegranttestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/feegrant/testutil"
 )
 
 func TestMigration(t *testing.T) {
-	var cdc codec.Codec //nolint:errcheck
-	//nolint:errcheck
-	depinject.Inject(feegranttestutil.AppConfig, &cdc)
+	cdc := moduletestutil.MakeTestEncodingConfig(feegrantmodule.AppModuleBasic{}).Codec
 
 	feegrantKey := sdk.NewKVStoreKey(v2.ModuleName)
 	ctx := testutil.DefaultContext(feegrantKey, sdk.NewTransientStoreKey("transient_test"))

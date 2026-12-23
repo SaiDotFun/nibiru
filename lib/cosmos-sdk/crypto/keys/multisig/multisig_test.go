@@ -6,8 +6,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"cosmossdk.io/depinject"
-
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/legacy"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
@@ -17,9 +15,8 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/secp256k1"
 	cryptotypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/types/multisig"
-	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/runtime"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/configurator"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	moduletestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module/testutil"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/tx/signing"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/migrations/legacytx"
 )
@@ -356,9 +353,7 @@ func TestDisplay(t *testing.T) {
 	msig := kmultisig.NewLegacyAminoPubKey(2, pubKeys)
 
 	require.NotEmpty(msig.String())
-	var cdc codec.Codec
-	err := depinject.Inject(configurator.NewAppConfig(), &cdc)
-	require.NoError(err)
+	cdc := moduletestutil.MakeTestEncodingConfig().Codec
 	bz, err := cdc.MarshalInterfaceJSON(msig)
 	require.NoError(err)
 	expectedPrefix := `{"@type":"/cosmos.crypto.multisig.LegacyAminoPubKey","threshold":2,"public_keys":[{"@type":"/cosmos.crypto.secp256k1.PubKey"`

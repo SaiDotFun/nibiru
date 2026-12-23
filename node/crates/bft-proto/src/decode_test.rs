@@ -10,7 +10,8 @@ fn recode<M: Message + Name + Default>(data: &[u8]) -> Result<Vec<u8>> {
 }
 
 fn recode_by_name(name: &str, data: &[u8]) -> Result<Vec<u8>> {
-    match name.strip_prefix("tendermint.").unwrap() {
+    match name.strip_prefix("tendermint.").unwrap_or(name) {
+        "google.protobuf.BytesValue" => recode::<BytesValue>(data),
         "blocksync.Message" => recode::<blocksync::Message>(data),
         "consensus.Message" => recode::<consensus::Message>(data),
         "consensus.TimedWALMessage" => {

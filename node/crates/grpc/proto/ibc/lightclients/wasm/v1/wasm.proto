@@ -1,0 +1,38 @@
+// The messages of ibc-go's 08-wasm light client that a transaction can hold.
+// This repo has only their generated Go code, so they are written from that.
+syntax = "proto3";
+package ibc.lightclients.wasm.v1;
+
+import "gogoproto/gogo.proto";
+import "ibc/core/client/v1/client.proto";
+
+message ClientState {
+  bytes data = 1;
+  bytes checksum = 2;
+  ibc.core.client.v1.Height latest_height = 3 [(gogoproto.nullable) = false];
+}
+
+message ConsensusState {
+  bytes data = 1;
+}
+
+message ClientMessage {
+  bytes data = 1;
+}
+
+message MsgStoreCode {
+  string signer = 1;
+  bytes wasm_byte_code = 2;
+}
+
+message MsgRemoveChecksum {
+  string signer = 1;
+  bytes checksum = 2;
+}
+
+message MsgMigrateContract {
+  string signer = 1;
+  string client_id = 2;
+  bytes checksum = 3;
+  bytes msg = 4;
+}

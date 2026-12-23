@@ -17,6 +17,9 @@ import (
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
 )
 
+// NibiruApp must keep serving the IBC test harness.
+var _ ibctesting.TestingApp = (*app.NibiruApp)(nil)
+
 // init changes the value of 'DefaultTestingAppInit' to use custom initialization.
 func init() {
 	ibctesting.DefaultTestingAppInit = newNibiruTestApp

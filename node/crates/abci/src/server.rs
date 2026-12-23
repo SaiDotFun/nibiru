@@ -1,6 +1,6 @@
 use crate::abci::{
-    request, response, Request, Response, ResponseEcho, ResponseException, ResponseFlush,
-    ResponseQuery,
+    request, response, Request, Response, ResponseEcho, ResponseException,
+    ResponseFlush, ResponseQuery,
 };
 use crate::Application;
 use bytes::Bytes;
@@ -55,7 +55,9 @@ impl Server {
     /// The bound TCP port, or `None` for a Unix socket.
     pub fn port(&self) -> Option<u16> {
         match &self.listener {
-            Listener::Tcp(listener) => listener.local_addr().ok().map(|addr| addr.port()),
+            Listener::Tcp(listener) => {
+                listener.local_addr().ok().map(|addr| addr.port())
+            }
             Listener::Unix(_) => None,
         }
     }
@@ -65,14 +67,20 @@ impl Server {
         loop {
             let app = app.clone();
             let accepted = match &self.listener {
-                Listener::Tcp(listener) => listener.accept().and_then(|(stream, _)| {
-                    // Every reply is awaited, so never hold one back to batch it.
-                    stream.set_nodelay(true)?;
-                    spawn(move || run(&*app, &stream as &TcpStream, &stream))
-                }),
-                Listener::Unix(listener) => listener.accept().and_then(|(stream, _)| {
-                    spawn(move || run(&*app, &stream as &UnixStream, &stream))
-                }),
+                Listener::Tcp(listener) => {
+                    listener.accept().and_then(|(stream, _)| {
+                        // Every reply is awaited, so never hold one back to batch it.
+                        stream.set_nodelay(true)?;
+                        spawn(move || run(&*app, &stream as &TcpStream, &stream))
+                    })
+                }
+                Listener::Unix(listener) => {
+                    listener.accept().and_then(|(stream, _)| {
+                        spawn(move || {
+                            run(&*app, &stream as &UnixStream, &stream)
+                        })
+                    })
+                }
             };
             if let Err(err) = accepted {
                 eprintln!("abci: accept failed: {err}");
@@ -92,12 +100,15 @@ fn spawn(connection: impl FnOnce() + Send + 'static) -> io::Result<()> {
 /// A process that was killed leaves its socket file behind, and binding to an
 /// existing file fails. Remove it only when nothing is listening.
 fn remove_stale_socket(path: &str) -> io::Result<()> {
-    let is_socket = fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_socket());
+    let is_socket = fs::symlink_metadata(path)
+        .is_ok_and(|meta| meta.file_type().is_socket());
     if !is_socket {
         return Ok(());
     }
     match UnixStream::connect(path) {
-        Err(err) if err.kind() == ErrorKind::ConnectionRefused => fs::remove_file(path),
+        Err(err) if err.kind() == ErrorKind::ConnectionRefused => {
+            fs::remove_file(path)
+        }
         _ => Ok(()),
     }
 }
@@ -131,11 +142,16 @@ fn serve_connection(
             Ok(value) => (value, None),
             Err(err) => {
                 let error = err.to_string();
-                (response::Value::Exception(ResponseException { error }), Some(err))
+                (
+                    response::Value::Exception(ResponseException { error }),
+                    Some(err),
+                )
             }
         };
-        let flush = failure.is_some() || matches!(value, response::Value::Flush(_));
-        let frame = Response { value: Some(value) }.encode_length_delimited_to_vec();
+        let flush =
+            failure.is_some() || matches!(value, response::Value::Flush(_));
+        let frame =
+            Response { value: Some(value) }.encode_length_delimited_to_vec();
         writer.write_all(&frame).map_err(io_error)?;
         if flush {
             writer.flush().map_err(io_error)?;
@@ -208,16 +224,26 @@ fn handle(app: &dyn Application, request: Request) -> Result<response::Value> {
         Req::Query(r) => Res::Query(app.query(r)?),
         Req::CheckTx(r) => Res::CheckTx(app.check_tx(r)?),
         Req::InitChain(r) => Res::InitChain(app.init_chain(r)?),
-        Req::PrepareProposal(r) => Res::PrepareProposal(app.prepare_proposal(r)?),
-        Req::ProcessProposal(r) => Res::ProcessProposal(app.process_proposal(r)?),
+        Req::PrepareProposal(r) => {
+            Res::PrepareProposal(app.prepare_proposal(r)?)
+        }
+        Req::ProcessProposal(r) => {
+            Res::ProcessProposal(app.process_proposal(r)?)
+        }
         Req::ExtendVote(r) => Res::ExtendVote(app.extend_vote(r)?),
-        Req::VerifyVoteExtension(r) => Res::VerifyVoteExtension(app.verify_vote_extension(r)?),
+        Req::VerifyVoteExtension(r) => {
+            Res::VerifyVoteExtension(app.verify_vote_extension(r)?)
+        }
         Req::FinalizeBlock(r) => Res::FinalizeBlock(app.finalize_block(r)?),
         Req::Commit(r) => Res::Commit(app.commit(r)?),
         Req::ListSnapshots(r) => Res::ListSnapshots(app.list_snapshots(r)?),
         Req::OfferSnapshot(r) => Res::OfferSnapshot(app.offer_snapshot(r)?),
-        Req::LoadSnapshotChunk(r) => Res::LoadSnapshotChunk(app.load_snapshot_chunk(r)?),
-        Req::ApplySnapshotChunk(r) => Res::ApplySnapshotChunk(app.apply_snapshot_chunk(r)?),
+        Req::LoadSnapshotChunk(r) => {
+            Res::LoadSnapshotChunk(app.load_snapshot_chunk(r)?)
+        }
+        Req::ApplySnapshotChunk(r) => {
+            Res::ApplySnapshotChunk(app.apply_snapshot_chunk(r)?)
+        }
     })
 }
 
