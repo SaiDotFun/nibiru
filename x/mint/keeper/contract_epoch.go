@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"time"
 
 	sdkmath "cosmossdk.io/math"
 
@@ -109,11 +110,23 @@ func (k Keeper) applyMintMessage(ctx sdk.Context, raw json.RawMessage) error {
 }
 
 func (h Hooks) runContractEpoch(ctx sdk.Context, identifier string, number uint64) (uint64, error) {
-	msg, err := json.Marshal(map[string]map[string]string{
-		"after_epoch_end": {"epoch_identifier": identifier, "epoch_number": strconv.FormatUint(number, 10)},
+	return h.K.runMintCallback(ctx, "after_epoch_end", map[string]string{
+		"epoch_identifier": identifier, "epoch_number": strconv.FormatUint(number, 10),
 	})
+}
+
+func (k Keeper) Harvest(ctx sdk.Context, epoch uint64, elapsed, duration time.Duration) (uint64, error) {
+	return k.runMintCallback(ctx, "harvest", map[string]string{
+		"epoch_number":   strconv.FormatUint(epoch, 10),
+		"elapsed_nanos":  strconv.FormatInt(elapsed.Nanoseconds(), 10),
+		"duration_nanos": strconv.FormatInt(duration.Nanoseconds(), 10),
+	})
+}
+
+func (k Keeper) runMintCallback(ctx sdk.Context, operation string, fields map[string]string) (uint64, error) {
+	msg, err := json.Marshal(map[string]map[string]string{operation: fields})
 	if err != nil {
 		return 0, err
 	}
-	return h.K.wasm.ExecuteXCallback(ctx, contractRole, ContractSender(), msg, contractGasLimit, h.K.applyMintMessage)
+	return k.wasm.ExecuteXCallback(ctx, contractRole, ContractSender(), msg, contractGasLimit, k.applyMintMessage)
 }
