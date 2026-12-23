@@ -40,6 +40,7 @@ func MakeEncodingConfig() EncodingConfig {
 	ModuleBasics.RegisterLegacyAminoCodec(encodingConfig.Amino)
 	ModuleBasics.RegisterInterfaces(encodingConfig.InterfaceRegistry)
 	RegisterRetiredTypes(encodingConfig.Amino, encodingConfig.InterfaceRegistry)
+	registerRetiredIBCTypes(encodingConfig.InterfaceRegistry)
 	return encodingConfig
 }
 

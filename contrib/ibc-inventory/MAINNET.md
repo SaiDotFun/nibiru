@@ -23,9 +23,12 @@ can no longer be redeemed on Nibiru. Amounts are in base units.
 Governance decides one of these for each account, and the upgrade handler
 carries it out:
 
-1. Announce a deadline for holders on Osmosis, Axelar, Noble and Archway to
+1. Stop new outbound transfers with a governance parameter change on the
+   running chain: transfer `send_enabled` false, `receive_enabled` left true
+   (today both are true). Vouchers can still come home; no new NIBI leaves.
+2. Announce a deadline for holders on Osmosis, Axelar, Noble and Archway to
    send their vouchers back to Nibiru, while the channels still work.
-2. After the deadline, either leave the remaining escrow where it is (locked
+3. After the deadline, either leave the remaining escrow where it is (locked
    forever) or move it to a named account in the upgrade handler.
 
 ## Vouchers Held on Nibiru
