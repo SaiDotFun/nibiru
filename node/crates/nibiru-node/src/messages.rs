@@ -33,8 +33,8 @@ use crate::modules::upgrade_contract_key;
 use crate::steps::{distribution_events, slashing_events};
 use crate::tx::go_json;
 use crate::{
-    messages_native, messages_params, messages_tokenfactory, messages_upgrade,
-    messages_validator,
+    messages_native, messages_params, messages_sudo, messages_tokenfactory,
+    messages_upgrade, messages_validator,
 };
 
 pub(crate) const DISTRIBUTION: &str = "x/distribution";
@@ -418,6 +418,7 @@ pub(crate) fn validate_proposed(msg: &AnyMsg) -> wasm::Result<()> {
 /// the message.
 pub(crate) fn validate(msg: &AnyMsg) -> wasm::Result<bool> {
     Ok(parse(msg)?.is_some()
+        || messages_sudo::validate(msg)?
         || messages_tokenfactory::validate(msg)?
         || messages_native::validate(msg)?)
 }
@@ -621,6 +622,9 @@ pub(crate) fn run(
     msg: &AnyMsg,
 ) -> wasm::Result<Option<ExecResult>> {
     let Some(call) = parse(msg)? else {
+        if let Some(done) = messages_sudo::run(host, ctx, store, gas, msg)? {
+            return Ok(Some(done));
+        }
         if let Some(done) =
             messages_tokenfactory::run(host, ctx, store, gas, msg)?
         {
