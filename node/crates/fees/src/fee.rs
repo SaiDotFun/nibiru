@@ -97,6 +97,8 @@ pub fn deduct_fee(
         events =
             bank.send(store, payer, &collector, fee)
                 .map_err(|e| match e {
+                    // A Go panic, such as an overflow, is not caught here.
+                    Error::Abci { code: 111222, .. } => e,
                     Error::Abci { log, .. } => sdk::insufficient_funds(log),
                     node => node,
                 })?;

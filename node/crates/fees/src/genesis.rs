@@ -62,7 +62,10 @@ pub fn init_auth(store: &mut dyn KvWrite, json: &str) -> Result<()> {
         }
     }
     if let Some(last) = accounts.iter().map(|a| a.base().account_number).max() {
-        Accounts::set_next_number(store, last + 1)?;
+        let next = last
+            .checked_add(1)
+            .ok_or_else(|| invalid("auth", "account number is too large"))?;
+        Accounts::set_next_number(store, next)?;
     }
     Accounts::ensure_module(store, FEE_COLLECTOR, &[])?;
     Ok(())
@@ -459,6 +462,22 @@ mod tests {
             );
         }
         assert!(got.0 == want.0);
+    }
+
+    #[test]
+    fn rejects_an_account_number_with_no_next_one() {
+        let file: File =
+            serde_json::from_str(include_str!("../testdata/bank.json")).unwrap();
+        let mut auth = file.genesis.auth;
+        let number = auth["accounts"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find_map(|a| a.get_mut("account_number"))
+            .unwrap();
+        *number = u64::MAX.to_string().into();
+        let result = init_auth(&mut MemStore::default(), &auth.to_string());
+        assert!(result.unwrap_err().to_string().contains("too large"));
     }
 
     #[test]

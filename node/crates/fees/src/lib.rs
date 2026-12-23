@@ -27,8 +27,8 @@ pub use gas::{GasKv, TxGas};
 pub use genesis::{init_auth, init_bank};
 pub use keys::{bech32_address, parse_bech32_address};
 pub use module::{
-    check_recipient, check_send_enabled, AuthModule, BankModule, MSG_MULTI_SEND,
-    MSG_SEND,
+    check_recipient, check_send_enabled, paginate, AuthModule, BankModule,
+    PageRequest, MSG_MULTI_SEND, MSG_SEND,
 };
 pub use ruint::aliases::U256;
 

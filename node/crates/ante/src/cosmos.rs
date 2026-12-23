@@ -16,7 +16,7 @@ use nibiru_std::proto::cosmos::auth::v1beta1::Params;
 use prost::Message;
 
 use crate::keys::{address, amino_bytes, from_any, to_any, verify_single};
-use crate::sudo::zero_gas_actors;
+use crate::sudo::{sudo_contract, zero_gas_actors};
 use crate::{
     reject_quarantined, validate_contract_json, Admitted, AnteCtx, Mode, Outcome,
 };
@@ -100,6 +100,11 @@ pub fn check_cosmos_tx(
     let mut outer_gas = None;
     let result = run(ctx, bank, store, tx, &mut gas, &mut outer_gas).map_err(
         |e| match e {
+            // The count stops here when it overflows, and then Go panics.
+            Error::Node(nibiru_node_types::Error::OutOfGas {
+                used: u64::MAX,
+                ..
+            }) => sdk::panicked("gas overflow"),
             Error::Node(nibiru_node_types::Error::OutOfGas { used, limit }) => {
                 // Go reports the meter from before the simulation limit.
                 if let Some(outer) = outer_gas.take() {
@@ -157,7 +162,9 @@ fn run(
         )));
     }
 
-    let zero_gas = is_zero_gas(&GasKv::new(store, gas), &tx.messages)?;
+    let sudo = sudo_contract(store)?;
+    let zero_gas =
+        is_zero_gas(&GasKv::new(store, gas), sudo.as_deref(), &tx.messages)?;
     if simulate && ctx.block_max_gas > 0 {
         *outer_gas = Some(*gas);
     }
@@ -210,16 +217,16 @@ fn run(
     }
     tx.messages.iter().try_for_each(guard_commission)?;
 
-    let signers = tx.signers()?;
     let params = auth_params(&kv)?;
+    // Go's products wrap around.
     kv.consume(
         params
             .tx_size_cost_per_byte
-            .saturating_mul(ctx.tx_bytes.len() as u64),
+            .wrapping_mul(ctx.tx_bytes.len() as u64),
     )?;
     if simulate {
         let signatures = tx.signatures()?;
-        for (i, signer) in signers.iter().enumerate() {
+        for (i, signer) in tx.signers()?.iter().enumerate() {
             let signed = signatures
                 .get(i)
                 .and_then(|s| s.data.as_ref())
@@ -227,7 +234,7 @@ fn run(
             if !signed {
                 let size =
                     simulated_signature_size(&kv, signer, params.tx_sig_limit)?;
-                kv.consume(params.tx_size_cost_per_byte.saturating_mul(size))?;
+                kv.consume(params.tx_size_cost_per_byte.wrapping_mul(size))?;
             }
         }
     }
@@ -246,15 +253,17 @@ fn run(
             }
             admitted.priority = cosmos_priority(&coins, gas_limit);
         }
+        let payer = tx.fee_payer()?;
         if granter.is_some() {
             return Err(sdk::invalid_request("fee grants are not enabled"));
         }
-        let payer = tx.fee_payer()?;
         admitted.events = deduct_fee(bank, &mut kv, &payer, &coins)?;
     }
 
     // Keys: an account learns its key from its first transaction.
-    // Go panics when it reaches a key or signature that has no signer.
+    // Go panics when it reaches a key or signature that has no signer. A
+    // recheck reads the signers' addresses only here, after the fee.
+    let signers = tx.signers()?;
     let signer_at = |i: usize| {
         signers
             .get(i)
@@ -536,19 +545,33 @@ fn check_contract_json(messages: &[AnyMsg]) -> Result<()> {
 }
 
 /// Whether a listed sender only calls listed contracts.
-fn is_zero_gas(store: &dyn KvRead, messages: &[AnyMsg]) -> Result<bool> {
-    let actors = zero_gas_actors(store)?;
-    let lists =
-        |list: &[String], text: &[u8]| list.iter().any(|t| t.as_bytes() == text);
-    if messages.is_empty()
+fn is_zero_gas(
+    store: &dyn KvRead,
+    sudo: Option<&[u8]>,
+    messages: &[AnyMsg],
+) -> Result<bool> {
+    let actors = zero_gas_actors(store, sudo)?;
+    let Some(first) = messages.first() else {
+        return Ok(false);
+    };
+    if actors.senders.is_empty() || actors.contracts.is_empty() {
+        return Ok(false);
+    }
+    // Go compares the sender's address, which a message may write in capitals,
+    // but a contract as the message writes it.
+    let signers = message_signers(first)?;
+    let sender = signers.first().map(|s| bech32_address(s));
+    if !sender.is_some_and(|s| actors.senders.contains(&s))
         || messages.iter().any(|m| m.type_url != EXECUTE_CONTRACT)
     {
         return Ok(false);
     }
-    for (i, message) in messages.iter().enumerate() {
+    for message in messages {
         let call = parse::<wire::MsgExecuteContract>(&message.value)?;
-        if (i == 0 && !lists(&actors.senders, &call.sender))
-            || !lists(&actors.contracts, &call.contract)
+        if !actors
+            .contracts
+            .iter()
+            .any(|c| c.as_bytes() == call.contract)
         {
             return Ok(false);
         }
@@ -707,7 +730,7 @@ fn simulated_signature_size(
         |len: u64| 1 + prost::length_delimiter_len(len as usize) as u64 + len;
     let size = field(encoded) + field(64) + 6;
     Ok(if matches!(key, PubKey::Multisig { .. }) {
-        size * sig_limit
+        size.wrapping_mul(sig_limit)
     } else {
         size
     })
