@@ -246,7 +246,7 @@ fn a_view_is_not_affected_by_later_commits_or_pruning() {
 /// Every record in the database, including history and metadata.
 fn dump(store: &FlatStore) -> Vec<(Vec<u8>, Vec<u8>)> {
     let table = store.latest().unwrap().table;
-    let records = table.range::<Bytes>(..).unwrap();
+    let records = table.range(..).unwrap();
     records.map(|r| r.map(|(k, v)| (k.value().to_vec(), v.value().to_vec())).unwrap()).collect()
 }
 
