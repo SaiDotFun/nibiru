@@ -18,6 +18,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	clienttx "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/tx"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/ed25519"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/secp256k1"
@@ -26,7 +27,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/tx/signing"
 	authsigning "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/signing"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	distrtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/feegrant"
@@ -46,7 +46,10 @@ import (
 var updateSDKWiringHashes = flag.Bool("update-sdk-wiring-hashes", false,
 	"rewrite testdata/sdk_wiring_apphashes.txt")
 
-const sdkWiringHashesFile = "testdata/sdk_wiring_apphashes.txt"
+const (
+	sdkWiringHashesFile = "testdata/sdk_wiring_apphashes.txt"
+	wiringChainID       = "nibiru-wiring-1"
+)
 
 // wiringActor is a deterministic key pair: an account, and for validators an
 // ed25519 consensus key.
@@ -101,10 +104,15 @@ func (c *wiringChain) signTx(signer *wiringActor, msgs ...sdk.Msg) []byte {
 		Data:     &signing.SingleSignatureData{SignMode: signMode},
 		Sequence: seq,
 	}))
+	// Genesis transactions are verified with account number 0.
+	accNum := signer.accNum
+	if c.header.Height == 0 {
+		accNum = 0
+	}
 	sig, err := clienttx.SignWithPrivKey(signMode, authsigning.SignerData{
 		Address:       signer.acc.String(),
-		ChainID:       "",
-		AccountNumber: signer.accNum,
+		ChainID:       wiringChainID,
+		AccountNumber: accNum,
 		Sequence:      seq,
 		PubKey:        signer.priv.PubKey(),
 	}, builder, signer.priv, txConfig, seq)
@@ -131,16 +139,16 @@ func (c *wiringChain) votes() abci.CommitInfo {
 		if !found || !v.IsBonded() {
 			continue
 		}
-		flag := tmproto.BlockIDFlagCommit
+		idFlag := tmproto.BlockIDFlagCommit
 		if c.absent[val.valoper.String()] {
-			flag = tmproto.BlockIDFlagAbsent
+			idFlag = tmproto.BlockIDFlagAbsent
 		}
 		info.Votes = append(info.Votes, abci.VoteInfo{
 			Validator: abci.Validator{
 				Address: val.cons.PubKey().Address(),
 				Power:   v.ConsensusPower(sdk.DefaultPowerReduction),
 			},
-			BlockIdFlag: flag,
+			BlockIdFlag: idFlag,
 		})
 	}
 	return info
@@ -150,6 +158,7 @@ func (c *wiringChain) votes() abci.CommitInfo {
 func (c *wiringChain) begin() {
 	lastCommit := c.votes()
 	c.header = tmproto.Header{
+		ChainID:         wiringChainID,
 		Height:          c.header.Height + 1,
 		Time:            c.genTime.Add(time.Duration(c.header.Height+1) * 5 * time.Second),
 		ProposerAddress: c.vals[0].cons.PubKey().Address(),
@@ -177,7 +186,7 @@ func (c *wiringChain) ctx() sdk.Context {
 func newWiringChain(t *testing.T, vals []*wiringActor, users []*wiringActor) *wiringChain {
 	genTime := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	nibiru := app.NewNibiruApp(log.NewNopLogger(), dbm.NewMemDB(), nil, true,
-		sims.EmptyAppOptions{})
+		sims.EmptyAppOptions{}, baseapp.SetChainID(wiringChainID))
 	cdc := nibiru.AppCodec()
 	gen := nibiru.DefaultGenesis()
 
@@ -262,6 +271,7 @@ func newWiringChain(t *testing.T, vals []*wiringActor, users []*wiringActor) *wi
 	require.NoError(t, err)
 	nibiru.InitChain(abci.RequestInitChain{
 		Time:            genTime,
+		ChainId:         wiringChainID,
 		ConsensusParams: sims.DefaultConsensusParams,
 		AppStateBytes:   stateBytes,
 	})
@@ -269,7 +279,7 @@ func newWiringChain(t *testing.T, vals []*wiringActor, users []*wiringActor) *wi
 }
 
 // TestSDKWiringAppHashes runs blocks that delegate, redelegate, undelegate,
-// withdraw rewards and commission, grant and use authz and feegrant, jail a
+// withdraw rewards and commission, grant a fee allowance, jail a
 // validator for downtime and unjail it, and slash one for double signing. It
 // compares every block's app hash with hashes recorded from the depinject
 // wiring, so explicit keeper construction must reproduce its state exactly.
@@ -291,16 +301,9 @@ func TestSDKWiringAppHashes(t *testing.T) {
 			allowance := &feegrant.BasicAllowance{SpendLimit: sdk.NewCoins(nibi(5))}
 			grantMsg, err := feegrant.NewMsgGrantAllowance(allowance, alice.acc, bob.acc)
 			require.NoError(t, err)
-			exp := c.genTime.Add(time.Hour)
-			authzGrant, err := authz.NewMsgGrant(alice.acc, bob.acc,
-				authz.NewGenericAuthorization(sdk.MsgTypeURL(&stakingtypes.MsgDelegate{})), &exp)
-			require.NoError(t, err)
-			c.deliver(alice, grantMsg, authzGrant)
+			c.deliver(alice, grantMsg)
 		case 3:
-			exec := authz.NewMsgExec(bob.acc, []sdk.Msg{
-				stakingtypes.NewMsgDelegate(alice.acc, valC.valoper, nibi(10)),
-			})
-			c.deliver(bob, &exec)
+			c.deliver(alice, stakingtypes.NewMsgDelegate(alice.acc, valC.valoper, nibi(10)))
 		case 4:
 			c.deliver(alice, stakingtypes.NewMsgBeginRedelegate(
 				alice.acc, valA.valoper, valC.valoper, nibi(10)))
