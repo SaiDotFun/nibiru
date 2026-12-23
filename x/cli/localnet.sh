@@ -774,6 +774,7 @@ if run_node genesis gentx $val_key_name 900000000unibi --chain-id $CHAIN_ID; the
   echo_success "Successfully added gentx"
 else
   echo_error "Failed to add gentx"
+  exit 1
 fi
 
 echo_info "Collecting gentx..."
@@ -781,6 +782,7 @@ if run_node genesis collect-gentxs; then
   echo_success "Successfully collected genesis txs into genesis.json"
 else
   echo_error "Failed to collect genesis txs"
+  exit 1
 fi
 }
 

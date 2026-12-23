@@ -327,6 +327,46 @@ func TestLocalnetScriptFromPreparedHome(t *testing.T) {
 	require.Contains(t, string(recorded), "start --home "+home)
 }
 
+// A failed genesis step must fail the script. Otherwise --setup-only reports a
+// home that cannot start as prepared.
+func TestLocalnetScriptSetupOnlyFailsWithGenesis(t *testing.T) {
+	for _, tool := range []string{"bash", "jq"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s is not installed", tool)
+		}
+	}
+	const fakeNibiru = `#!/bin/bash
+case "$*" in
+  init*)
+    mkdir -p "$NIBIRU_LOCALNET_HOME/config"
+    cd "$NIBIRU_LOCALNET_HOME/config"
+    echo '{}' >genesis.json
+    touch app.toml client.toml
+    ;;
+  "genesis $FAIL_STEP "*) exit 1 ;;
+esac
+`
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "nibiru"), []byte(fakeNibiru), 0o700))
+	for _, step := range []string{"gentx", "collect-gentxs", "none"} {
+		t.Run(step, func(t *testing.T) {
+			cmd := exec.Command("bash", "localnet.sh", "--setup-only")
+			cmd.Env = append(cmd.Environ(), "PATH="+dir+":"+os.Getenv("PATH"),
+				"BINARY=nibiru", "NIBIRU_LOCALNET_HOME="+filepath.Join(t.TempDir(), "home"), "FAIL_STEP="+step)
+			output, err := cmd.CombinedOutput()
+			if step == "none" {
+				require.NoError(t, err, string(output))
+				require.Contains(t, string(output), "Prepared ")
+				return
+			}
+			var exitErr *exec.ExitError
+			require.ErrorAs(t, err, &exitErr, string(output))
+			require.Equal(t, 1, exitErr.ExitCode())
+			require.NotContains(t, string(output), "Prepared ")
+		})
+	}
+}
+
 func TestLocalnetScriptChecksTCPBindBeforeStoppingNodes(t *testing.T) {
 	requireSplitBash(t)
 	const fixture = `
