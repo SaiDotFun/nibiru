@@ -95,8 +95,8 @@ func (w world) common(r *rand.Rand, c *tc) {
 }
 
 // member returns a signer in a random mode, or a multisig of random members.
-// Go panics on the address of a multisig that holds an Ethereum or secp256r1
-// key, so those are included only when odd is set.
+// Go panics on the address of a multisig that holds a secp256r1 key, so those
+// are included only when odd is set.
 func (w world) member(r *rand.Rand, depth int, odd bool) signer {
 	if depth < 3 && r.Intn(3) == 0 {
 		all := make([]signer, 1+r.Intn(4))
@@ -110,7 +110,7 @@ func (w world) member(r *rand.Rand, depth int, odd bool) signer {
 		return w.multi(1+r.Intn(len(all)), all, signing...)
 	}
 	s := pick(r, w.singles...)
-	for depth > 0 && !odd && (s.pub().Type() == "eth_secp256k1" || s.pub().Type() == "secp256r1") {
+	for depth > 0 && !odd && s.pub().Type() == "secp256r1" {
 		s = pick(r, w.singles...)
 	}
 	s.mode = pick(r, signing.SignMode_SIGN_MODE_DIRECT, signing.SignMode_SIGN_MODE_LEGACY_AMINO_JSON)
@@ -120,7 +120,7 @@ func (w world) member(r *rand.Rand, depth int, odd bool) signer {
 func (w world) message(r *rand.Rand, from sdk.AccAddress, depth int) sdk.Msg {
 	switch r.Intn(9) {
 	case 0, 1:
-		if depth < 5 {
+		if depth < 2 || r.Intn(4) == 0 {
 			inner := make([]sdk.Msg, 1+r.Intn(3))
 			for i := range inner {
 				inner[i] = w.message(r, pick(r, w.singles...).addr(), depth+1)
@@ -132,15 +132,22 @@ func (w world) message(r *rand.Rand, from sdk.AccAddress, depth int) sdk.Msg {
 			return &exec
 		}
 	case 2, 3:
+		json := pick(r, `{}`, `{"a":{"b":[1,{"c":null}]}}`, `{"a":[{"b":1},{"b":1}]}`)
+		if r.Intn(25) == 0 {
+			json = pick(r, `{"a":1,"a":2}`, `{"a":1,"\u0061":2}`, `{"a":"\ud800"}`)
+		}
 		return &wasm.MsgExecuteContract{
 			Sender: from.String(), Contract: pick(r, w.contract, w.contract, sdk.AccAddress(strings.Repeat("d", 32)).String()),
-			Msg: []byte(pick(r, `{}`, `{"a":{"b":[1,{"c":null}]}}`, `{"a":1,"a":2}`, `{"a":1,"\u0061":2}`, `{"a":"\ud800"}`, `{"a":[{"b":1},{"b":1}]}`)),
+			Msg: []byte(json),
 		}
 	case 4:
-		if depth > 0 && r.Intn(3) == 0 {
+		if depth > 0 && r.Intn(10) == 0 {
 			return evm.NewTx(&evm.EvmTxArgs{ChainID: big.NewInt(6931), GasLimit: 21000, GasPrice: big.NewInt(1e12), To: &w.target, Amount: big.NewInt(1)})
 		}
-		url := pick(r, "/eth.evm.v1.MsgEthereumTx", "/cosmos.bank.v1beta1.MsgSend")
+		url := "/cosmos.bank.v1beta1.MsgSend"
+		if r.Intn(25) == 0 {
+			url = "/eth.evm.v1.MsgEthereumTx"
+		}
 		return must(authz.NewMsgGrant(from, sink, authz.NewGenericAuthorization(url), nil))
 	}
 	return send(from, 1+r.Int63n(9))
@@ -157,7 +164,7 @@ func (w world) randomCosmos(r *rand.Rand) tc {
 		}
 		seen[string(s.addr())] = true
 		c.signers = append(c.signers, s)
-		for range pick(r, 1, 1, 2, 35) {
+		for range pick(r, 1, 1, 1, 1, 2, 2, 3, 35) {
 			c.msgs = append(c.msgs, w.message(r, s.addr(), 0))
 			if len(c.msgs) > 40 {
 				break

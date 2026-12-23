@@ -56,7 +56,8 @@ fn run(
 
     let zero_gas = is_zero_gas(store, tx.to.as_ref())?;
     let intrinsic = intrinsic_gas(tx);
-    if tx.gas_limit < intrinsic {
+    // A recheck skips this and meets the limit again when it pays the fee.
+    if ctx.mode != Mode::Recheck && tx.gas_limit < intrinsic {
         return Err(sdk::internal(format!(
             "out of gas: provided msg.Gas ({}) for the tx gas limit is less than intrinsic gas \
              cost ({intrinsic}).",
@@ -101,6 +102,13 @@ fn run(
         admitted.priority = evm_priority(tx.gas_fee_cap, tx.gas_tip_cap);
     }
     if !zero_gas {
+        if tx.gas_limit < intrinsic {
+            return Err(sdk::out_of_gas(format!(
+                "failed to verify the fees: gas limit too low: {} (gas limit) < {intrinsic} \
+                 (intrinsic gas)",
+                tx.gas_limit
+            )));
+        }
         // Can exceed the cost checked above when the cap is below the base fee.
         let fee = price
             .checked_mul(gas)

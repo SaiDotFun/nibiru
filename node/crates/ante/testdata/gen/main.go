@@ -610,6 +610,32 @@ func main() {
 	g.add(tc{name: "wrong chain id", signers: one(alice), signID: "nibiru-testnet-1"})
 	g.add(tc{name: "unsigned", signers: one(alice), unsigned: true})
 	g.add(tc{name: "no mode info", signers: one(alice), edit: func(a *txtypes.AuthInfo, _ *txtypes.TxRaw) { a.SignerInfos[0].ModeInfo = nil }})
+	// Found by random cases.
+	withEth := []signer{amino(alice), amino(ethan)}
+	for _, s := range []signer{multi(1, withEth), multi(1, []signer{multi(1, withEth, 0), amino(bob)})} {
+		fund(s.addr(), 1_000_000)
+	}
+	g.initial = g.dump(ctx)
+	stored := func(s signer) func(sdk.Context) {
+		return func(ctx sdk.Context) {
+			acc := chain.AccountKeeper.GetAccount(ctx, s.addr())
+			_ = acc.SetPubKey(s.pub())
+			chain.AccountKeeper.SetAccount(ctx, acc)
+		}
+	}
+	g.add(tc{name: "multisig with eth member unused", signers: one(multi(1, withEth, 0))})
+	g.add(tc{name: "multisig with eth member signing", signers: one(multi(1, withEth, 1))})
+	g.add(tc{name: "multisig with nested eth member unused", signers: one(multi(1, []signer{multi(1, withEth, 0), amino(bob)}, 0))})
+	g.add(tc{name: "simulate unsigned multisig with eth member", mode: "simulate", signers: one(multi(1, withEth)), setup: stored(multi(1, withEth)), unsigned: true, noGas: true, noFee: true})
+	g.add(tc{name: "simulate unsigned secp256r1 key", mode: "simulate", signers: one(rita), setup: stored(rita), unsigned: true, noGas: true, noFee: true})
+	g.add(tc{name: "simulate extra bits after ed25519 member", mode: "simulate", signers: one(multi(1, []signer{amino(eddy), amino(alice)}, 0)), edit: func(a *txtypes.AuthInfo, _ *txtypes.TxRaw) {
+		a.SignerInfos[0].ModeInfo.GetMulti().Bitarray.ExtraBitsStored = 9
+	}})
+	extraInfo := func(a *txtypes.AuthInfo, _ *txtypes.TxRaw) { a.SignerInfos = append(a.SignerInfos, a.SignerInfos[0]) }
+	g.add(tc{name: "more keys than signers", mode: "recheck", signers: one(bob), edit: extraInfo})
+	g.add(tc{name: "more keys than signers, first is wrong", mode: "recheck", signers: one(bob), msgs: []sdk.Msg{send(alice.addr(), 1)}, edit: extraInfo})
+	g.add(tc{name: "bad fee denom recheck", mode: "recheck", signers: one(alice), fee: sdk.Coins{sdk.Coin{Denom: "x", Amount: sdk.OneInt()}},
+		prices: sdk.NewDecCoins(sdk.NewInt64DecCoin("unibi", 1))})
 	seven := []signer{alice, bob, carol, key("d"), key("e"), key("f"), key("g"), key("h")}
 	fund(multi(1, seven).addr(), 1_000_000)
 	g.initial = g.dump(ctx)
@@ -758,9 +784,11 @@ func main() {
 		})
 		g.add(c("access list", withList))
 		g.add(c("create", plain(func(a *evm.EvmTxArgs) { a.To, a.Input, a.GasLimit = nil, []byte{0, 1, 2, 0}, 60_000 })))
-		if !recheck { // the first check never lets it into the mempool
-			g.add(c("create below intrinsic gas", plain(func(a *evm.EvmTxArgs) { a.To, a.Input, a.GasLimit = nil, make([]byte, 33), 53_131 })))
-		}
+		low := plain(func(a *evm.EvmTxArgs) { a.To, a.Input, a.GasLimit = nil, make([]byte, 33), 53_131 })
+		g.add(c("create below intrinsic gas", low))
+		y := c("create below intrinsic gas, cannot pay", low)
+		y.setup = seeded(3, big.NewInt(1))
+		g.add(y)
 		g.add(c("create at intrinsic gas", plain(func(a *evm.EvmTxArgs) { a.To, a.Input, a.GasLimit = nil, make([]byte, 33), 53_132 })))
 		g.add(c("value above balance", plain(func(a *evm.EvmTxArgs) { a.Amount = nibi(2) })))
 		g.add(c("nonce too low", plain(func(a *evm.EvmTxArgs) { a.Nonce = 2 })))

@@ -93,16 +93,19 @@ pub fn address(key: &PubKey) -> Result<Vec<u8>> {
             _ => vec![],
         },
         PubKey::Other { .. } => vec![],
-        PubKey::Multisig { .. } => Sha256::digest(amino_bytes(key)?)[..20].to_vec(),
+        PubKey::Multisig { .. } => Sha256::digest(amino_bytes(key, &[])?)[..20].to_vec(),
     })
 }
 
-/// Amino binary, which multisig addresses hash. Go registers only these keys
-/// for it and panics on others.
-pub(crate) fn amino_bytes(key: &PubKey) -> Result<Vec<u8>> {
-    let (prefix, body) = match key {
-        PubKey::Secp256k1(k) => ([0xEB, 0x5A, 0xE9, 0x87], length_delimited(k)),
-        PubKey::Ed25519(k) => ([0x16, 0x24, 0xDE, 0x64], length_delimited(k)),
+/// Amino binary, which multisig addresses hash. Go does not register Ethereum
+/// keys in the codec for addresses and writes them without a prefix. Its
+/// general codec has one, so the caller passes `eth_prefix`. Go panics on
+/// secp256r1 keys in both.
+pub(crate) fn amino_bytes(key: &PubKey, eth_prefix: &[u8]) -> Result<Vec<u8>> {
+    let (prefix, body): (&[u8], _) = match key {
+        PubKey::Secp256k1(k) => (&[0xEB, 0x5A, 0xE9, 0x87], length_delimited(k)),
+        PubKey::Ed25519(k) => (&[0x16, 0x24, 0xDE, 0x64], length_delimited(k)),
+        PubKey::EthSecp256k1(k) => (eth_prefix, length_delimited(k)),
         PubKey::Multisig { threshold, keys } => {
             #[derive(Clone, PartialEq, Message)]
             struct AminoMultisig {
@@ -111,15 +114,16 @@ pub(crate) fn amino_bytes(key: &PubKey) -> Result<Vec<u8>> {
                 #[prost(bytes = "vec", repeated, tag = "2")]
                 keys: Vec<Vec<u8>>,
             }
-            let keys = keys.iter().map(amino_bytes).collect::<Result<_>>()?;
+            let keys =
+                keys.iter().map(|k| amino_bytes(k, eth_prefix)).collect::<Result<_>>()?;
             let body = AminoMultisig { threshold: *threshold, keys }.encode_to_vec();
-            ([0x22, 0xC1, 0xF7, 0xE2], body)
+            (&[0x22, 0xC1, 0xF7, 0xE2], body)
         }
-        PubKey::Secp256r1(_) | PubKey::EthSecp256k1(_) | PubKey::Other { .. } => {
+        PubKey::Secp256r1(_) | PubKey::Other { .. } => {
             return Err(sdk::panicked("public key type is not registered for amino"))
         }
     };
-    Ok([&prefix[..], &body].concat())
+    Ok([prefix, &body].concat())
 }
 
 fn length_delimited(bytes: &[u8]) -> Vec<u8> {

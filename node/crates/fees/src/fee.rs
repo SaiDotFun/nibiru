@@ -4,8 +4,8 @@ use nibiru_node_types::{Event, KvWrite};
 use ruint::aliases::U256;
 
 use crate::{
-    coins_to_string, module_address, sdk, validate_coins, Accounts, Bank, Coin, Error, Result,
-    DENOM_UNIBI, FEE_COLLECTOR, WEI_PER_UNIBI,
+    coins_to_string, module_address, sdk, validate_coins, validate_denom, Accounts, Bank, Coin,
+    Error, Result, DENOM_UNIBI, FEE_COLLECTOR, WEI_PER_UNIBI,
 };
 
 /// The constant EIP-1559 base fee: 1 micronibi per gas, in wei.
@@ -35,13 +35,15 @@ pub fn check_min_gas_prices(prices: &[MinGasPrice], fee: &[Coin], gas: u64) -> R
             Ok(Coin::new(p.denom.clone(), amount.div_ceil(E18)))
         })
         .collect::<Result<Vec<_>>>()?;
-    let enough = fee.iter().any(|paid| {
-        required
+    for paid in fee {
+        // Go panics here. Only a recheck can get this far with a bad denom.
+        validate_denom(&paid.denom).map_err(sdk::panicked)?;
+        if required
             .iter()
             .any(|r| r.denom == paid.denom && !r.amount.is_zero() && paid.amount >= r.amount)
-    });
-    if enough {
-        return Ok(());
+        {
+            return Ok(());
+        }
     }
     Err(sdk::insufficient_fee(format!(
         "insufficient fees; got: {} required: {}",

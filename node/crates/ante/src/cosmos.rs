@@ -220,31 +220,33 @@ fn run(
     }
 
     // Keys: an account learns its key from its first transaction.
-    if tx.signer_infos.len() > signers.len() {
-        return Err(sdk::panicked("index out of range"));
-    }
+    // Go panics when it reaches a key or signature that has no signer.
+    let signer_at = |i: usize| {
+        signers.get(i).ok_or_else(|| sdk::panicked("index out of range"))
+    };
     for (i, info) in tx.signer_infos.iter().enumerate() {
         let key = match &info.public_key {
             Some(key) => key.clone(),
             None if simulate => simulated_key(),
             None => continue,
         };
-        if !simulate && address(&key)? != signers[i] {
+        let signer = signer_at(i)?;
+        if !simulate && address(&key)? != *signer {
             return Err(sdk::invalid_pubkey(format!(
                 "pubKey does not match signer address {} with signer index: {i}",
-                bech32_address(&signers[i])
+                bech32_address(signer)
             )));
         }
-        let mut account = signer_account(&kv, &signers[i])?;
+        let mut account = signer_account(&kv, signer)?;
         if account.base().pub_key.is_none() {
             account.base_mut().pub_key = Some(to_any(&key));
-            Accounts::set(&mut kv, &signers[i], &account)?;
+            Accounts::set(&mut kv, signer, &account)?;
         }
     }
     // A malformed multisignature fails here, after the fee and the key writes.
     let signatures = tx.signatures()?;
-    for (signature, signer) in signatures.iter().zip(&signers) {
-        let sequence = format!("{}/{}", bech32_address(signer), signature.sequence);
+    for (i, signature) in signatures.iter().enumerate() {
+        let sequence = format!("{}/{}", bech32_address(signer_at(i)?), signature.sequence);
         admitted.events.push(tx_event("acc_seq", sequence));
         let data = signature
             .data
@@ -578,11 +580,8 @@ fn simulated_signature_size(store: &dyn KvRead, signer: &[u8], sig_limit: u64) -
         None => None,
     };
     let key = key.unwrap_or_else(simulated_key);
-    let encoded = match &key {
-        // Every single key of 33 bytes encodes to the same length.
-        PubKey::EthSecp256k1(k) | PubKey::Secp256r1(k) => 5 + k.len(),
-        key => amino_bytes(key)?.len(),
-    } as u64;
+    // Only the length counts, so any four bytes do for the prefix.
+    let encoded = amino_bytes(&key, &[0; 4])?.len() as u64;
     let field = |len: u64| 1 + prost::length_delimiter_len(len as usize) as u64 + len;
     let size = field(encoded) + field(64) + 6;
     Ok(if matches!(key, PubKey::Multisig { .. }) { size * sig_limit } else { size })
@@ -611,8 +610,8 @@ fn consume_signature_gas(
             let Some(SignatureData::Multi { bit_array, signatures }) = data else {
                 return Err(sdk::internal("expected a multisignature"));
             };
-            for (signature, i) in set_bits(bit_array)?.into_iter().enumerate() {
-                let (Some(key), Some(data)) = (keys.get(i), signatures.get(signature))
+            for (signature, i) in set_bits(bit_array).enumerate() {
+                let (Some(key), Some(data)) = (keys.get(i?), signatures.get(signature))
                 else {
                     return Err(sdk::panicked("index out of range"));
                 };
@@ -660,7 +659,7 @@ fn verify_signature(
     match (key, data) {
         (PubKey::Multisig { threshold, keys }, SignatureData::Multi { bit_array, signatures }) => {
             let threshold = *threshold as usize;
-            let set = set_bits(bit_array)?;
+            let set = set_bits(bit_array).collect::<Result<Vec<_>>>()?;
             // More signatures than set bits is fine: Go ignores the rest.
             if bit_count(bit_array) != keys.len() as i64
                 || !(threshold..=keys.len()).contains(&signatures.len())
@@ -694,13 +693,14 @@ fn bit_count(bits: &BitArray) -> i64 {
     }
 }
 
-/// Indexes of the set bits. Go panics when the count exceeds the bytes.
-fn set_bits(bits: &BitArray) -> Result<Vec<usize>> {
+/// Indexes of the set bits. When the count exceeds the bytes, an error follows
+/// the last byte, where Go panics. Callers must stop there.
+fn set_bits(bits: &BitArray) -> impl Iterator<Item = Result<usize>> + '_ {
     let count = usize::try_from(bit_count(bits)).unwrap_or(0);
-    if count > bits.elems.len() * 8 {
-        return Err(sdk::panicked("index out of range"));
-    }
-    Ok((0..count).filter(|i| bits.elems[i / 8] >> (7 - i % 8) & 1 == 1).collect())
+    (0..count).filter_map(|i| match bits.elems.get(i / 8) {
+        Some(byte) => (byte >> (7 - i % 8) & 1 == 1).then_some(Ok(i)),
+        None => Some(Err(sdk::panicked("index out of range"))),
+    })
 }
 
 #[cfg(test)]
