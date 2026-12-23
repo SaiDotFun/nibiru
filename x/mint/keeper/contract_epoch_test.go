@@ -200,6 +200,64 @@ func TestHarvestCatchesUpAfterFailedTransfer(t *testing.T) {
 	require.Equal(t, before.AddRaw(24000), supply())
 }
 
+func TestFailedCloseRemainderPaysOnNextDay(t *testing.T) {
+	app, ctx := testapp.NewNibiruTestAppAndContextPreXConsensus()
+	// The close of day 1 makes bank calls 5 to 8. The third of them fails.
+	bank := &allocationFailure{BankKeeper: app.BankKeeper, failAt: 7}
+	k := mintkeeper.NewKeeper(app.AppCodec(), app.GetKey(mint.StoreKey), app.AccountKeeper, bank, app.DistrKeeper, app.SudoKeeper, authtypes.FeeCollectorName, &app.WasmKeeper)
+	params := mint.DefaultParams()
+	params.InflationEnabled = true
+	// 24,000 unibi per day, split into three amounts divisible by 24.
+	params.PolynomialFactors = []sdkmath.LegacyDec{sdkmath.LegacyMustNewDecFromStr("0.72")}
+	params.InflationDistribution = mint.InflationDistribution{
+		StakingRewards:    sdkmath.LegacyMustNewDecFromStr("0.3"),
+		CommunityPool:     sdkmath.LegacyMustNewDecFromStr("0.3"),
+		StrategicReserves: sdkmath.LegacyMustNewDecFromStr("0.4"),
+	}
+	k.Params.Set(ctx, params)
+	require.NoError(t, k.ActivateContract(ctx))
+	supply := func() sdkmath.Int { return app.BankKeeper.GetSupply(ctx, appconst.DENOM_UNIBI).Amount }
+	before := supply()
+	_, err := k.Harvest(ctx, 1, time.Hour, 24*time.Hour)
+	require.NoError(t, err)
+	require.Equal(t, before.AddRaw(1000), supply())
+	_, err = mintkeeper.RunContractEpoch(k.Hooks(), ctx, epochs.DayEpochID, 1)
+	require.ErrorContains(t, err, "injected mint allocation failure")
+	require.Equal(t, before.AddRaw(1000), supply())
+	// The first call of day 2 closes day 1 and pays its own first hour.
+	_, err = k.Harvest(ctx, 2, time.Hour, 24*time.Hour)
+	require.NoError(t, err)
+	require.Equal(t, before.AddRaw(24000+1000), supply())
+	k.Hooks().AfterEpochEnd(ctx, epochs.DayEpochID, 2)
+	require.Equal(t, before.AddRaw(2*24000), supply())
+	require.True(t, app.BankKeeper.GetBalance(ctx, app.AccountKeeper.GetModuleAddress(mint.ModuleName), appconst.DENOM_UNIBI).IsZero())
+}
+
+func TestLateClosesResumeWithinGas(t *testing.T) {
+	app, ctx := testapp.NewNibiruTestAppAndContextPreXConsensus()
+	k := app.InflationKeeper
+	params := mint.DefaultParams()
+	params.InflationEnabled = true
+	// 24,000 unibi per day, split into three amounts divisible by 24.
+	params.PolynomialFactors = []sdkmath.LegacyDec{sdkmath.LegacyMustNewDecFromStr("0.72")}
+	k.Params.Set(ctx, params)
+	require.NoError(t, k.ActivateContract(ctx))
+	supply := func() sdkmath.Int { return app.BankKeeper.GetSupply(ctx, appconst.DENOM_UNIBI).Amount }
+	before := supply()
+	_, err := k.Harvest(ctx, 1, time.Hour, 24*time.Hour)
+	require.NoError(t, err)
+	// Days 1 to 19 never close. Each call closes at most seven of them.
+	for _, issued := range []int64{7 * 24000, 14 * 24000, 19*24000 + 1000} {
+		gas, err := k.Harvest(ctx, 20, time.Hour, 24*time.Hour)
+		require.NoError(t, err)
+		require.Less(t, gas, uint64(3000000))
+		require.Equal(t, before.AddRaw(issued), supply())
+	}
+	_, err = k.Harvest(ctx, 20, 2*time.Hour, 24*time.Hour)
+	require.NoError(t, err)
+	require.Equal(t, before.AddRaw(19*24000+2000), supply())
+}
+
 func BenchmarkDailyMint(b *testing.B) {
 	chain, base := testapp.NewNibiruTestAppAndContextPreXConsensus()
 	k := chain.InflationKeeper

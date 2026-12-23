@@ -362,3 +362,43 @@ func TestMintHarvestByElapsedTime(t *testing.T) {
 	require.EqualValues(t, 2, state.SkippedEpochs)
 	check(5*interval, 30*time.Hour, 127)
 }
+
+// TestMintSwitchKeepsDailyTotals pays one day natively, switches to the
+// contract mid-day, restarts from exported genesis, and checks that every
+// day still issues its full daily amount.
+func TestMintSwitchKeepsDailyTotals(t *testing.T) {
+	chain, ctx := testapp.NewNibiruTestAppAndContext()
+	start := ctx.BlockTime()
+	// Day 32 runs from start to start + 24h.
+	seedMintBoundary(t, chain, ctx.WithBlockTime(start.Add(24*time.Hour)))
+	params := chain.InflationKeeper.GetParams(ctx)
+	// 3,090 unibi per period. Each day pays 30, 30 and 43 unibi.
+	params.PolynomialFactors = []sdkmath.LegacyDec{sdkmath.LegacyMustNewDecFromStr("0.003090")}
+	params.InflationDistribution = mint.InflationDistribution{
+		StakingRewards:    sdkmath.LegacyMustNewDecFromStr("0.3"),
+		CommunityPool:     sdkmath.LegacyMustNewDecFromStr("0.3"),
+		StrategicReserves: sdkmath.LegacyMustNewDecFromStr("0.4"),
+	}
+	chain.InflationKeeper.Params.Set(ctx, params)
+	initial := chain.BankKeeper.GetSupply(ctx, appconst.DENOM_UNIBI).Amount
+	const interval = mintmod.HarvestInterval
+	check := func(height int64, elapsed time.Duration, issued int64) {
+		t.Helper()
+		ctx = ctx.WithBlockHeight(height).WithBlockTime(start.Add(elapsed))
+		chain.BeginBlocker(ctx, sdk.RequestBeginBlock{Header: ctx.BlockHeader()})
+		require.Equal(t, initial.AddRaw(issued), chain.BankKeeper.GetSupply(ctx, appconst.DENOM_UNIBI).Amount)
+	}
+	check(interval, 24*time.Hour, 103) // The native scheme closes day 32.
+	ctx = ctx.WithBlockHeight(interval + 1).WithBlockTime(start.Add(30 * time.Hour))
+	require.NoError(t, chain.InflationKeeper.ActivateContract(ctx))
+	check(2*interval, 36*time.Hour, 103+51) // Half of day 33 since its start.
+	check(3*interval, 48*time.Hour, 2*103)  // The contract closes day 33.
+	chain, ctx = restoreUpgradeTestGenesis(t, chain, ctx.WithBlockTime(start.Add(54*time.Hour)))
+	check(4*interval, 60*time.Hour, 2*103+51)
+	check(5*interval, 72*time.Hour, 3*103)
+	check(5*interval+1, 96*time.Hour, 4*103) // A close between harvests.
+	state, err := chain.InflationKeeper.ContractState(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, state.Period)
+	require.EqualValues(t, 2, state.SkippedEpochs)
+}
