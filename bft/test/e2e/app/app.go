@@ -53,6 +53,7 @@ type Application struct {
 // Config allows for the setting of high level parameters for running the e2e Application
 // KeyType and ValidatorUpdates must be the same for all nodes running the same application.
 type Config struct {
+	LegacyApp bool `toml:"legacy_app"`
 	// The directory with which state.json will be persisted in. Usually $HOME/.cometbft/data
 	Dir string `toml:"dir"`
 
@@ -120,7 +121,7 @@ func DefaultConfig(dir string) *Config {
 
 // NewApplication creates the application.
 func NewApplication(cfg *Config) (*Application, error) {
-	state, err := NewState(cfg.Dir, cfg.PersistInterval)
+	state, err := NewState(cfg.Dir, cfg.PersistInterval, cfg.LegacyApp)
 	if err != nil {
 		return nil, err
 	}
@@ -149,7 +150,7 @@ func (app *Application) Info(context.Context, *abci.RequestInfo) (*abci.Response
 
 func (app *Application) updateVoteExtensionEnableHeight(currentHeight int64) *cmtproto.ConsensusParams {
 	var params *cmtproto.ConsensusParams
-	if app.cfg.VoteExtensionsUpdateHeight == currentHeight {
+	if !app.cfg.LegacyApp && app.cfg.VoteExtensionsUpdateHeight == currentHeight {
 		app.logger.Info("enabling vote extensions on the fly",
 			"current_height", currentHeight,
 			"enable_height", app.cfg.VoteExtensionsEnableHeight)
@@ -173,6 +174,10 @@ func (app *Application) InitChain(_ context.Context, req *abci.RequestInitChain)
 		if err != nil {
 			return nil, err
 		}
+	}
+	if app.cfg.LegacyApp {
+		validators, err := app.validatorUpdates(0)
+		return &abci.ResponseInitChain{AppHash: app.state.GetHash(), Validators: validators}, err
 	}
 	app.logger.Info("setting ChainID in app_state", "chainId", req.ChainId)
 	app.state.Set(prefixReservedKey+suffixChainID, req.ChainId)
@@ -542,6 +547,13 @@ func (app *Application) Rollback() error {
 }
 
 func (app *Application) getAppHeight() int64 {
+	if app.cfg.LegacyApp {
+		last, _ := app.state.Info()
+		if last == 0 {
+			return int64(app.state.initialHeight)
+		}
+		return int64(last) + 1
+	}
 	initialHeightStr, height := app.state.Query(prefixReservedKey + suffixInitialHeight)
 	if len(initialHeightStr) == 0 {
 		panic("initial height not set in database")
@@ -567,6 +579,9 @@ func (app *Application) checkHeightAndExtensions(isPrepareProcessProposal bool, 
 		))
 	}
 
+	if app.cfg.LegacyApp {
+		return appHeight, false
+	}
 	voteExtHeightStr := app.state.Get(prefixReservedKey + suffixVoteExtHeight)
 	if len(voteExtHeightStr) == 0 {
 		panic("vote extension height not set in database")
@@ -584,6 +599,9 @@ func (app *Application) checkHeightAndExtensions(isPrepareProcessProposal bool, 
 }
 
 func (app *Application) storeValidator(valUpdate *abci.ValidatorUpdate) error {
+	if app.cfg.LegacyApp {
+		return nil
+	}
 	// Store validator data to verify extensions
 	pubKey, err := cryptoenc.PubKeyFromProto(valUpdate.PubKey)
 	if err != nil {

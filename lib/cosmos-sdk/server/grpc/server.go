@@ -2,7 +2,6 @@ package grpc
 
 import (
 	"context"
-	"fmt"
 	"net"
 	"time"
 
@@ -74,22 +73,9 @@ func StartGRPCServer(clientCtx client.Context, app types.Application, cfg config
 		return nil, err
 	}
 
-	errCh := make(chan error)
-	go func() {
-		err = grpcSrv.Serve(listener)
-		if err != nil {
-			errCh <- fmt.Errorf("failed to serve: %w", err)
-		}
-	}()
-
-	select {
-	case err := <-errCh:
-		return nil, err
-
-	case <-time.After(types.ServerStartTime):
-		// assume server started successfully
-		return grpcSrv, nil
-	}
+	// The listener is already bound, so clients can connect from here on.
+	go func() { _ = grpcSrv.Serve(listener) }()
+	return grpcSrv, nil
 }
 
 // The SDK query wrapper supplies its own interceptors to generated methods.
