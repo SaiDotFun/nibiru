@@ -6,6 +6,7 @@ mod json;
 mod methods;
 mod node;
 mod server;
+mod target;
 
 pub use json::TxProof;
 pub use methods::{Api, Progress};

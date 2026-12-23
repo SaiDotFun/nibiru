@@ -37,20 +37,17 @@ impl Args {
                 let kind = kind(&serde_json::from_str(raw).unwrap_or_default());
                 format!(
                     "unknown type for JSON params: json: cannot unmarshal {kind} into Go value \
-                     of type []json.RawMessage. Expected map or array"
+                     of type []jsontext.Value. Expected map or array"
                 )
             })?;
             if list.len() != positional.len() {
-                let bytes = |v: &Box<RawValue>| {
-                    let digits: Vec<_> = v.get().bytes().map(|b| b.to_string()).collect();
-                    format!("[{}]", digits.join(" "))
-                };
+                let given: Vec<_> = list.iter().map(|v| v.get()).collect();
                 return Err(format!(
                     "expected {} parameters ([{}]), got {} ([{}])",
                     positional.len(),
                     positional.join(" "),
                     list.len(),
-                    list.iter().map(bytes).collect::<Vec<_>>().join(" ")
+                    given.join(" ")
                 ));
             }
             positional.iter().map(|n| n.to_string()).zip(list.into_iter().map(owned)).collect()
@@ -61,7 +58,7 @@ impl Args {
     /// The value of an argument, or `None` if it is missing or null.
     fn json(&self, name: &str) -> Result<Option<Value>> {
         match self.values.get(name).filter(|text| !text.is_empty()) {
-            Some(text) => match serde_json::from_str(text).map_err(|e| e.to_string())? {
+            Some(text) => match serde_json::from_str(text).map_err(|e| syntax(text, &e))? {
                 Value::Null => Ok(None),
                 value => Ok(Some(value)),
             },
@@ -114,11 +111,14 @@ impl Args {
         if self.uri {
             return Ok(text.into_bytes());
         }
-        BASE64_STANDARD.decode(text).map_err(|e| match e {
-            base64::DecodeError::InvalidByte(at, _) => {
-                format!("illegal base64 data at input byte {at}")
-            }
-            other => other.to_string(),
+        BASE64_STANDARD.decode(text).map_err(|e| {
+            let why = match e {
+                base64::DecodeError::InvalidByte(at, _) => {
+                    format!("illegal base64 data at input byte {at}")
+                }
+                other => other.to_string(),
+            };
+            format!("json: cannot unmarshal string into Go value of type []uint8: {why}")
         })
     }
 
@@ -135,7 +135,13 @@ impl Args {
                 return parse_int(text, "int").map(Some);
             }
         }
-        self.json(name)?.map(|v| int(&v, "int")).transpose()
+        match self.values.get(name).map(String::as_str) {
+            // Go looks for the quotes before it parses.
+            Some(text) if !matches!(text, "" | "null") && !text.starts_with('"') => {
+                Err(not_a_string(text))
+            }
+            _ => self.json(name)?.map(|v| int(&v, "int")).transpose(),
+        }
     }
 
     pub fn tx_filter(&self, name: &str) -> Result<Option<TxFilter>> {
@@ -198,12 +204,12 @@ fn field<T: Default>(
 
 /// Null elements have the default value.
 fn list<T: Default>(value: &Value, decode: impl Fn(&Value) -> Result<T>) -> Result<Vec<T>> {
-    let Value::Array(items) = value else { return Err(mismatch(value, "[]json.RawMessage")) };
+    let Value::Array(items) = value else { return Err(mismatch(value, "[]jsontext.Value")) };
     items.iter().map(|v| if v.is_null() { Ok(T::default()) } else { decode(v) }).collect()
 }
 
 fn object(value: &Value) -> Result<&Map<String, Value>> {
-    value.as_object().ok_or_else(|| mismatch(value, "map[string]json.RawMessage"))
+    value.as_object().ok_or_else(|| mismatch(value, "map[string]jsontext.Value"))
 }
 
 fn string(value: &Value) -> Result<String> {
@@ -221,10 +227,7 @@ fn height(value: &Value) -> Result<i64> {
 fn int(value: &Value, go_type: &str) -> Result<i64> {
     match value {
         Value::String(text) => parse_int(text, go_type),
-        other => Err(format!(
-            "invalid 64-bit integer encoding {:?}, expected string",
-            other.to_string()
-        )),
+        other => Err(not_a_string(&other.to_string())),
     }
 }
 
@@ -237,7 +240,7 @@ fn parse_int(text: &str, go_type: &str) -> Result<i64> {
                 "json: cannot unmarshal number {text} into Go value of type {go_type}"
             )),
             Ok(value) => Err(mismatch(&value, go_type)),
-            Err(e) => Err(e.to_string()),
+            Err(e) => Err(syntax(text, &e)),
         };
     }
     if digits.len() > 1 && digits.starts_with('0') {
@@ -247,6 +250,21 @@ fn parse_int(text: &str, go_type: &str) -> Result<i64> {
     text.parse().map_err(|_| {
         format!("json: cannot unmarshal number {text} into Go value of type {go_type}")
     })
+}
+
+fn not_a_string(text: &str) -> String {
+    format!("invalid 64-bit integer encoding {text:?}, expected string")
+}
+
+/// Words the common syntax errors as Go does.
+fn syntax(text: &str, error: &serde_json::Error) -> String {
+    match text.trim_start().chars().next() {
+        _ if error.is_eof() => "unexpected end of JSON input".into(),
+        Some(c) if !matches!(c, '"' | '-' | '0'..='9' | '[' | '{' | 't' | 'f' | 'n') => {
+            format!("invalid character '{c}' looking for beginning of value")
+        }
+        _ => error.to_string(),
+    }
 }
 
 fn kind(value: &Value) -> &'static str {
