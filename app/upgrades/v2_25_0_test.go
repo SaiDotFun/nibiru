@@ -18,7 +18,7 @@ import (
 )
 
 func TestUpgrade2_25_0(t *testing.T) {
-	deps := evmtest.NewTestDeps() // ApplyUpgrade changes the app
+	deps := evmtest.NewTestDeps()
 	ctx := deps.Ctx()
 	k := deps.App.DevGasKeeper
 
@@ -78,7 +78,7 @@ func TestUpgrade2_25_0(t *testing.T) {
 // under the plan name governance will use and that the upgrade changes no
 // store keys.
 func TestUpgrade2_25_0Registered(t *testing.T) {
-	deps := newTestDeps()
+	deps := evmtest.NewTestDeps()
 	require.Equal(t, "v2.25.0", upgrades.Upgrade2_25_0.UpgradeName)
 	require.True(t, deps.App.UpgradeKeeper.HasHandler("v2.25.0"))
 	require.Empty(t, upgrades.Upgrade2_25_0.StoreUpgrades.Added)
@@ -87,7 +87,7 @@ func TestUpgrade2_25_0Registered(t *testing.T) {
 }
 
 func TestUpgrade2_25_0MigrationFailureFailsUpgrade(t *testing.T) {
-	deps := newTestDeps()
+	deps := evmtest.NewTestDeps()
 	ctx := deps.Ctx()
 	upgrade := upgrades.Handler_v2_25{
 		ClearDevgas: func(sdk.Context) (int, error) {
@@ -120,7 +120,7 @@ func TestUpgrade2_25_0CleanupFailureFailsUpgrade(t *testing.T) {
 	}
 
 	t.Run("a returned error fails the upgrade", func(t *testing.T) {
-		deps := newTestDeps()
+		deps := evmtest.NewTestDeps()
 		seed(&deps)
 		errCleanup := errors.New("store read failed")
 		upgrade := upgrades.Upgrade2_25_0
@@ -133,7 +133,7 @@ func TestUpgrade2_25_0CleanupFailureFailsUpgrade(t *testing.T) {
 	})
 
 	t.Run("a panic propagates", func(t *testing.T) {
-		deps := newTestDeps()
+		deps := evmtest.NewTestDeps()
 		seed(&deps)
 		upgrade := upgrades.Upgrade2_25_0
 		upgrade.Handler = upgrades.Handler_v2_25{
