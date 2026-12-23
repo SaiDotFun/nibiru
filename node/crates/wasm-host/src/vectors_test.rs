@@ -230,13 +230,14 @@ impl Chain for TestChain {
 
     fn role_message(
         &self,
-        _: &Ctx,
+        ctx: &Ctx,
         store: &mut dyn KvWrite,
         _: &mut dyn GasMeter,
         events: &mut Vec<Event>,
         role: &str,
         msg: &RawValue,
     ) -> Result<()> {
+        assert_eq!(ctx.callback_sender(), Some(&[1; 20][..]));
         store.set(&store_key("role", role.as_bytes()), msg.get().as_bytes())?;
         events.push(Event {
             kind: role.into(),

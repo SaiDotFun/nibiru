@@ -142,6 +142,7 @@ pub(crate) struct RoleCall<'a> {
 pub(crate) struct Callback<'a> {
     pub role: &'a str,
     pub contract: Vec<u8>,
+    pub sender: &'a [u8],
     pub events: RefCell<Vec<Event>>,
 }
 
@@ -156,6 +157,11 @@ impl<'a> Ctx<'a> {
             callback: None,
             role_call: None,
         }
+    }
+
+    /// The sender that [`WasmHost::execute_callback`] was given.
+    pub fn callback_sender(&self) -> Option<&'a [u8]> {
+        self.callback.map(|call| call.sender)
     }
 
     /// The signer that [`WasmHost::call_role`] was given.
@@ -1095,6 +1101,7 @@ impl WasmHost {
             let callback = Callback {
                 role,
                 contract,
+                sender,
                 events,
             };
             let ctx = Ctx {
