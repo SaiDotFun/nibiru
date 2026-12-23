@@ -13,6 +13,9 @@ import (
 	"github.com/NibiruChain/nibiru/v2/app/appconst"
 )
 
+// maxNestedMsgs bounds how deep MsgExec nesting is inspected.
+const maxNestedMsgs = 2
+
 // incidentQuarantinedAddresses contains the account identities quarantined by
 // the v2.18.1 mainnet incident response. Cosmos and EVM addresses share the
 // same 20 address bytes, so callers must normalize to sdk.AccAddress before

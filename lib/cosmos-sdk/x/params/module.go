@@ -4,27 +4,19 @@ import (
 	"context"
 	"encoding/json"
 
-	govv1beta1 "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1beta1"
-
 	gwruntime "github.com/grpc-ecosystem/grpc-gateway/runtime"
 	"github.com/spf13/cobra"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 
-	modulev1 "cosmossdk.io/api/cosmos/params/module/v1"
-	"cosmossdk.io/core/appmodule"
-	"cosmossdk.io/depinject"
-
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
-	store "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module"
 	simtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/simulation"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params/client/cli"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params/keeper"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params/types/proposal"
 )
 
@@ -90,14 +82,6 @@ func NewAppModule(k keeper.Keeper) AppModule {
 	}
 }
 
-var _ appmodule.AppModule = AppModule{}
-
-// IsOnePerModuleType implements the depinject.OnePerModuleType interface.
-func (am AppModule) IsOnePerModuleType() {}
-
-// IsAppModule implements the appmodule.AppModule interface.
-func (am AppModule) IsAppModule() {}
-
 func (am AppModule) RegisterInvariants(_ sdk.InvariantRegistry) {}
 
 // InitGenesis performs a no-op.
@@ -129,59 +113,3 @@ func (am AppModule) ExportGenesis(_ sdk.Context, _ codec.JSONCodec) json.RawMess
 
 // ConsensusVersion implements AppModule/ConsensusVersion.
 func (AppModule) ConsensusVersion() uint64 { return 1 }
-
-//
-// App Wiring Setup
-//
-
-func init() {
-	appmodule.Register(&modulev1.Module{},
-		appmodule.Provide(
-			ProvideModule,
-			ProvideSubspace,
-		))
-}
-
-type ParamsInputs struct {
-	depinject.In
-
-	KvStoreKey        *store.KVStoreKey
-	TransientStoreKey *store.TransientStoreKey
-	Cdc               codec.Codec
-	LegacyAmino       *codec.LegacyAmino
-}
-
-type ParamsOutputs struct {
-	depinject.Out
-
-	ParamsKeeper keeper.Keeper
-	Module       appmodule.AppModule
-	GovHandler   govv1beta1.HandlerRoute
-}
-
-func ProvideModule(in ParamsInputs) ParamsOutputs {
-	k := keeper.NewKeeper(in.Cdc, in.LegacyAmino, in.KvStoreKey, in.TransientStoreKey)
-
-	m := NewAppModule(k)
-	govHandler := govv1beta1.HandlerRoute{RouteKey: proposal.RouterKey, Handler: NewParamChangeProposalHandler(k)}
-
-	return ParamsOutputs{ParamsKeeper: k, Module: m, GovHandler: govHandler}
-}
-
-type SubspaceInputs struct {
-	depinject.In
-
-	Key       depinject.ModuleKey
-	Keeper    keeper.Keeper
-	KeyTables map[string]types.KeyTable
-}
-
-func ProvideSubspace(in SubspaceInputs) types.Subspace {
-	moduleName := in.Key.Name()
-	kt, exists := in.KeyTables[moduleName]
-	if !exists {
-		return in.Keeper.Subspace(moduleName)
-	} else {
-		return in.Keeper.Subspace(moduleName).WithKeyTable(kt)
-	}
-}

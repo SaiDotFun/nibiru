@@ -45,6 +45,30 @@ message Contract {
       [(gogoproto.nullable) = false, (amino.dont_omitempty) = true];
   // Only the chain may bind a protocol role to this instance. Empty for ordinary contracts.
   string x_role = 5;
+  // Native operations the role may perform. Only set when x_role is set.
+  XGrant x_grant = 6;
+}
+
+// XGrant lists the native operations a system contract role may perform in
+// ordinary transactions. The zero value grants nothing.
+message XGrant {
+  // The role's own module account: the source of send_from_module, the
+  // account that mints and burns, and the sender for act_as_module.
+  string module = 1;
+  // Denoms: an exact denom, or a prefix ending in "*". Mint goes to any
+  // non-module account. Burn takes from the contract's own balance.
+  repeated string mint             = 2;
+  repeated string burn             = 3;
+  bool            send_from_module = 4;
+  bool            send_from_caller = 5;
+  bool            act_as_module    = 6;
+  // Denom patterns whose bank metadata the contract may set. A bare "*"
+  // covers every denom, native and IBC ones included.
+  repeated string metadata = 7;
+  // Denoms the contract may burn from any non-module account without that
+  // account's signature, as token factory admins do. Keep this to denoms the
+  // contract administers.
+  repeated string burn_from_any = 8;
 }
 
 // Sequence key and value of an id generation counter

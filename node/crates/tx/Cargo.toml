@@ -1,0 +1,18 @@
+[package]
+name = "nibiru-node-tx"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+nibiru-node-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ruint = "1"
+sha3 = "0.10"
+k256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+p256 = { version = "0.13", default-features = false, features = ["arithmetic", "std"] }
+base64 = "0.22"
+
+[dev-dependencies]
+hex = "0.4"

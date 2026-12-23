@@ -57,6 +57,7 @@ WORKDIR /src/nibiru
 
 # Fetch dependencies separately (for layer caching).
 COPY go.mod go.sum ./
+# go.mod replaces some modules with these local copies.
 COPY lib/third_party ./lib/third_party
 RUN go mod download
 
