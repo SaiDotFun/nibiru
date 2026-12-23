@@ -10,6 +10,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/app/server/flatshadow"
 	tmcmd "github.com/NibiruChain/nibiru/v2/bft/cmd/nibiru-bft/commands"
 	cmtcfg "github.com/NibiruChain/nibiru/v2/bft/config"
+	cmtos "github.com/NibiruChain/nibiru/v2/bft/libs/os"
 	sm "github.com/NibiruChain/nibiru/v2/bft/state"
 	"github.com/NibiruChain/nibiru/v2/bft/store"
 	sdkserver "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server"
@@ -52,6 +53,10 @@ func RefuseFlatStore(cmd *cobra.Command) *cobra.Command {
 // rollbackCmd is the SDK's rollback, which also works on the flat store.
 func rollbackCmd(opts StartOptions) *cobra.Command {
 	cmd := sdkserver.NewRollbackCmd(opts.AppCreator, opts.DefaultNodeHome)
+	cmd.Long += `
+On the flat store the application rolls back before consensus. If the command is
+interrupted, run it again before you start the node.
+`
 	return onFlatStore(cmd, func(cmd *cobra.Command, dataDir string) error {
 		removeBlock, err := cmd.Flags().GetBool("hard")
 		if err != nil {
@@ -69,7 +74,7 @@ func rollbackFlat(
 ) (err error) {
 	target, err := rollbackTarget(ctx.Config)
 	if err != nil {
-		return err
+		return fmt.Errorf("nothing was rolled back: %w", err)
 	}
 	if err := rollbackFlatApp(ctx, newApp, dataDir, target); err != nil {
 		return fmt.Errorf("nothing was rolled back in consensus; application to height %d: %w", target, err)
@@ -101,9 +106,15 @@ func rollbackFlatApp(
 	return app.CommitMultiStore().RollbackToVersion(target)
 }
 
-// rollbackTarget is the height that tmcmd.RollbackState will return. A block
-// without a consensus state was never finished, so the state's height stays.
+// rollbackTarget is the height that tmcmd.RollbackState will return. It fails if
+// that function would, because by then the application has been rolled back. For
+// example, bootstrap-state leaves a height without its blocks.
 func rollbackTarget(cfg *cmtcfg.Config) (height int64, err error) {
+	for _, name := range []string{"blockstore", "state"} {
+		if !cmtos.FileExists(filepath.Join(cfg.DBDir(), name+".db")) {
+			return 0, fmt.Errorf("no %s found in %s", name, cfg.DBDir())
+		}
+	}
 	blockDB, err := cmtcfg.DefaultDBProvider(&cmtcfg.DBContext{ID: "blockstore", Config: cfg})
 	if err != nil {
 		return 0, err
@@ -114,15 +125,30 @@ func rollbackTarget(cfg *cmtcfg.Config) (height int64, err error) {
 		return 0, err
 	}
 	defer func() { err = errors.Join(err, stateDB.Close()) }()
-	state, err := sm.NewStore(stateDB, sm.StoreOptions{}).Load()
+	blocks, states := store.NewBlockStore(blockDB), sm.NewStore(stateDB, sm.StoreOptions{})
+	state, err := states.Load()
 	if err != nil {
 		return 0, err
 	}
-	if state.IsEmpty() {
+	last := state.LastBlockHeight
+	switch {
+	case state.IsEmpty():
 		return 0, errors.New("no consensus state found")
+	case blocks.Height() == last+1:
+		return last, nil // the last block was never finished
+	case blocks.Height() != last:
+		return 0, fmt.Errorf("consensus state is at height %d, the block store at %d", last, blocks.Height())
 	}
-	if store.NewBlockStore(blockDB).Height() == state.LastBlockHeight+1 {
-		return state.LastBlockHeight, nil
+	for _, height := range []int64{last - 1, last} {
+		if blocks.LoadBlockMeta(height) == nil {
+			return 0, fmt.Errorf("block at height %d not found", height)
+		}
 	}
-	return state.LastBlockHeight - 1, nil
+	if _, err := states.LoadValidators(last - 1); err != nil {
+		return 0, err
+	}
+	if _, err := states.LoadConsensusParams(last); err != nil {
+		return 0, err
+	}
+	return last - 1, nil
 }
