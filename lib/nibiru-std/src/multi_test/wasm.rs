@@ -40,6 +40,7 @@ const EXECUTE_FAILED: u32 = 5;
 pub(crate) const QUERY_FAILED: u32 = 9;
 const MIGRATE_FAILED: u32 = 11;
 const INVALID_EVENT: u32 = 21;
+const NO_SUCH_CONTRACT: u32 = 22;
 
 /// What a contract sees when a module other than wasm fails. The chain reports
 /// that module's own code here, which this library does not know.
@@ -415,7 +416,7 @@ impl<ExecC, QueryC> WasmKeeper<ExecC, QueryC> {
             .inspect_err(|_| self.failure_code.set(Some(INVALID_EVENT)))
     }
 
-    /// Records the code that the chain reports for a failed contract call.
+    /// Records the code that the chain reports for a failed step of a call.
     fn track_failure<T>(&self, code: u32, result: AnyResult<T>) -> AnyResult<T> {
         result.inspect_err(|_| self.failure_code.set(Some(code)))
     }
@@ -1201,7 +1202,8 @@ where
         F: FnOnce(&dyn Contract<ExecC, QueryC>, DepsMut<QueryC>, Env) -> AnyResult<T>,
         ExecC: DeserializeOwned,
     {
-        let contract = self.contract_data(storage, &address)?;
+        let contract =
+            self.track_failure(NO_SUCH_CONTRACT, self.contract_data(storage, &address))?;
         let handler = self.contract_code(contract.code_id)?;
 
         // We don't actually need a transaction here, as it is already embedded in a transactional.

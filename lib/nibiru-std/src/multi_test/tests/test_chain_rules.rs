@@ -251,6 +251,14 @@ fn contracts_see_the_error_codes_of_the_chain() {
                 .into(),
             ),
             "event" => Probe::Send(suite.execute_target(&Probe::EmitInvalidEvent {})),
+            "missing contract" => Probe::Send(
+                WasmMsg::Execute {
+                    contract_addr: suite.app.api().addr_make("nobody").to_string(),
+                    msg: fail.clone(),
+                    funds: vec![],
+                }
+                .into(),
+            ),
             "query" => Probe::Query { contract: target },
             other => panic!("unknown failure {other}"),
         };
@@ -260,6 +268,16 @@ fn contracts_see_the_error_codes_of_the_chain() {
         };
         assert_eq!(suite.seen_errors(&msg), [want], "{}", case.failure);
     }
+}
+
+// The chain passes this error to the contract as it is (function
+// `QueryHandler.Query` in `x/wasm/keeper/query_plugins.go`).
+#[test]
+fn a_query_names_a_missing_contract() {
+    let mut suite = ProbeSuite::new();
+    let contract = suite.app.api().addr_make("nobody").to_string();
+    let want = format!("Generic error: Querier system error: No such contract: {contract}");
+    assert_eq!(suite.seen_errors(&Probe::Query { contract }), [want]);
 }
 
 #[test]

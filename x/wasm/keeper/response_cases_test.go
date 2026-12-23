@@ -76,11 +76,12 @@ func TestResponseCases(t *testing.T) {
 	}
 
 	failures := map[string]error{
-		"instantiate": types.ErrInstantiateFailed,
-		"execute":     types.ErrExecuteFailed,
-		"query":       types.ErrQueryFailed,
-		"migrate":     types.ErrMigrationFailed,
-		"event":       types.ErrInvalidEvent,
+		"instantiate":      types.ErrInstantiateFailed,
+		"execute":          types.ErrExecuteFailed,
+		"query":            types.ErrQueryFailed,
+		"migrate":          types.ErrMigrationFailed,
+		"event":            types.ErrInvalidEvent,
+		"missing contract": types.ErrNoSuchContractFn(contract.String()),
 	}
 	for _, tc := range cases.RedactedErrors {
 		t.Run("redacted "+tc.Failure, func(t *testing.T) {

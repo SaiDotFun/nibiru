@@ -98,8 +98,9 @@ Wasm keeper does not:
 - Event attribute keys and values are trimmed and must not be empty. Event types
   need at least three characters. A repeated key keeps its last value.
 - A contract that handles a failed submessage or a failed smart query sees
-  `codespace: wasm, code: N`, as on chain, not the error text. Your test still
-  gets the full error from `App`.
+  `codespace: wasm, code: N`, as on chain, not the error text. A query to an
+  address without a contract still names the address. Your test gets the full
+  error from `App`.
 - When another module fails, such as bank, the contract sees
   `codespace: undefined, code: 1`. The chain reports that module's own code, so
   do not match on this text.
