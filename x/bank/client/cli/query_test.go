@@ -10,7 +10,7 @@ import (
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	tmbytes "github.com/NibiruChain/nibiru/v2/bft/libs/bytes"
-	rpcclient "github.com/NibiruChain/nibiru/v2/bft/rpc/client"
+	cmtrpcclient "github.com/NibiruChain/nibiru/v2/bft/rpc/client"
 	coretypes "github.com/NibiruChain/nibiru/v2/bft/rpc/core/types"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
@@ -302,7 +302,7 @@ func (r *queryRecorder) ABCIQueryWithOptions(
 	ctx context.Context,
 	path string,
 	data tmbytes.HexBytes,
-	opts rpcclient.ABCIQueryOptions,
+	opts cmtrpcclient.ABCIQueryOptions,
 ) (*coretypes.ResultABCIQuery, error) {
 	r.path, r.data = path, data
 	return r.MockTendermintRPC.ABCIQueryWithOptions(ctx, path, data, opts)
