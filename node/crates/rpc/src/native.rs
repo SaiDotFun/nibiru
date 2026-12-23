@@ -20,7 +20,17 @@ use crate::{
 };
 
 const P2P_PROTOCOL: u64 = 8;
+/// The CometBFT version that Go reports. CosmJS and the search feed choose their
+/// decoder by it.
+const BFT_VERSION: &str = "0.38.27";
 const ABCI_VERSION: &str = "2.0.0";
+
+/// Finds committed transactions. `None` means that no indexed block has it.
+pub trait TxIndex: Send + Sync {
+    /// By the SHA-256 hash of its bytes.
+    fn tx(&self, hash: &[u8]) -> Result<Option<abci::TxResult>>;
+    fn height_of_eth_tx(&self, eth_hash: &[u8; 32]) -> Result<Option<i64>>;
+}
 
 /// The parts of a running node that [`NativeNode`] reads.
 pub struct Parts {
@@ -40,11 +50,13 @@ pub struct Parts {
     pub public_key: PublicKey,
     /// Whether the node is in block sync or state sync. The node sets it.
     pub catching_up: Arc<AtomicBool>,
+    pub index: Option<Arc<dyn TxIndex>>,
 }
 
 /// This node, as the RPC servers see it.
 ///
-/// The methods that need peers, the consensus state machine or an index fail.
+/// The methods that need peers or the consensus state machine fail, and without
+/// an index those that look for a transaction.
 pub struct NativeNode {
     parts: Parts,
     genesis: Arc<RawValue>,
@@ -61,6 +73,11 @@ impl NativeNode {
             genesis,
             chain_id,
         })
+    }
+
+    fn index(&self) -> Result<&dyn TxIndex> {
+        let disabled = || Error("transaction indexing is disabled".into());
+        self.parts.index.as_deref().ok_or_else(disabled)
     }
 
     fn add(
@@ -189,8 +206,14 @@ impl ChainBackend for NativeNode {
             app: version.app,
         });
         node_info.network = self.chain_id.clone();
-        node_info.version = env!("CARGO_PKG_VERSION").into();
-        node_info.other.get_or_insert_default().tx_index = "off".into();
+        node_info.version = BFT_VERSION.into();
+        node_info.other.get_or_insert_default().tx_index =
+            if self.parts.index.is_some() {
+                "on"
+            } else {
+                "off"
+            }
+            .into();
         Ok(NodeStatus {
             node_info,
             public_key: self.parts.public_key,
@@ -282,12 +305,12 @@ impl ChainBackend for NativeNode {
         Ok(Mempool { count, bytes, txs })
     }
 
-    fn tx(&self, _: &[u8]) -> Result<Option<abci::TxResult>> {
-        Err(Error("transaction indexing is disabled".into()))
+    fn tx(&self, hash: &[u8]) -> Result<Option<abci::TxResult>> {
+        self.index()?.tx(hash)
     }
 
-    fn height_of_eth_tx(&self, _: &[u8; 32]) -> Result<Option<i64>> {
-        Err(Error("transaction indexing is disabled".into()))
+    fn height_of_eth_tx(&self, eth_hash: &[u8; 32]) -> Result<Option<i64>> {
+        self.index()?.height_of_eth_tx(eth_hash)
     }
 
     fn broadcast_evidence(&self, _: Evidence) -> Result<Hash> {

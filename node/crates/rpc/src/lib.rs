@@ -25,6 +25,6 @@ mod ws;
 pub use args::Args;
 pub use backend::*;
 pub use go_node::GoNode;
-pub use methods::{Failure, Search};
-pub use native::{NativeNode, Parts};
+pub use methods::{tx_hash, Failure, Search};
+pub use native::{NativeNode, Parts, TxIndex};
 pub use server::{Config, Server};

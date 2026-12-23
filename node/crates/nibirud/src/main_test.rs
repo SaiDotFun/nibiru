@@ -268,7 +268,9 @@ impl Running {
 }
 
 fn get(url: &str) -> Value {
-    let mut answer = ureq::get(url).call().unwrap();
+    // An RPC error has the status 500 too, and its reason is in the body.
+    let request = ureq::get(url).config().http_status_as_error(false).build();
+    let mut answer = request.call().unwrap();
     let text = answer.body_mut().read_to_string().unwrap();
     serde_json::from_str(&text).unwrap()
 }
@@ -290,6 +292,81 @@ fn goes_on_where_it_stopped() {
     assert_eq!(node.balance(&b), "5");
     node.send(&a.send(1, &b, 7), &b, "12");
     assert!(node.stop() > height);
+}
+
+/// Checks the ways to find a transaction whose effect is visible already.
+fn assert_found(node: &Running, tx: &[u8]) {
+    let hash = hex::encode_upper(nibiru_node_rpc::tx_hash(tx));
+    let found = node.rpc(&format!("tx?hash=0x{hash}&prove=true"));
+    assert_eq!(found["hash"], hash);
+    assert_eq!(found["tx"], BASE64_STANDARD.encode(tx));
+    assert_eq!(found["proof"]["data"], found["tx"]);
+    let height = found["height"].as_str().unwrap();
+
+    // CosmJS sends its arguments in the body.
+    let search = |method: &str, query: String| -> Value {
+        let params = json!({ "query": query, "page": "1", "per_page": "9" });
+        let call = json!({
+            "jsonrpc": "2.0", "id": 1, "method": method, "params": params,
+        });
+        let mut answer = ureq::post(format!("http://{}", node.rpc))
+            .header("Content-Type", "application/json")
+            .send(call.to_string())
+            .unwrap();
+        let text = answer.body_mut().read_to_string().unwrap();
+        let mut answer: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(answer["error"], Value::Null, "{query}: {answer}");
+        answer["result"].take()
+    };
+    let one = search("tx_search", format!("tx.hash='{hash}'"));
+    assert_eq!(one["total_count"], "1");
+    assert_eq!(one["txs"][0]["tx_result"], found["tx_result"]);
+    let blocks = search("block_search", format!("block.height={height}"));
+    assert_eq!(blocks["blocks"][0]["block"]["header"]["height"], height);
+
+    let rest = get(&format!(
+        "http://{}/cosmos/tx/v1beta1/txs/{hash}",
+        node.rest
+    ));
+    assert_eq!(rest["tx_response"]["height"], height);
+    assert_eq!(rest["tx_response"]["code"], 0);
+}
+
+#[test]
+fn an_index_that_lags_catches_up_at_the_start() {
+    let home = tempfile::tempdir().unwrap();
+    let (a, b) = (Wallet::new(1), Wallet::new(2).address());
+    write_home(home.path(), CHAIN, &[&a]);
+    let (first, second) = (a.send(0, &b, 5), a.send(1, &b, 7));
+    let index = home.path().join("rust-data/index");
+    let old = home.path().join("old");
+
+    let node = Running::start(home.path());
+    assert_eq!(node.rpc("status")["node_info"]["other"]["tx_index"], "on");
+    node.send(&first, &b, "5");
+    assert_found(&node, &first);
+    node.stop();
+    let copied = Command::new("cp").arg("-r").args([&index, &old]).status();
+    assert!(copied.unwrap().success());
+
+    let node = Running::start(home.path());
+    node.send(&second, &b, "12");
+    assert_found(&node, &second);
+    node.stop();
+
+    // As after a stop before the index was written.
+    std::fs::remove_dir_all(&index).unwrap();
+    std::fs::rename(&old, &index).unwrap();
+    let node = Running::start(home.path());
+    assert_found(&node, &first);
+    assert_found(&node, &second);
+    node.stop();
+
+    std::fs::remove_dir_all(&index).unwrap();
+    let node = Running::start(home.path());
+    assert_found(&node, &first);
+    assert_found(&node, &second);
+    node.stop();
 }
 
 #[test]
@@ -334,7 +411,6 @@ fn answers_on_its_four_servers() {
         answer["result"].take()
     };
     assert_eq!(ethereum("eth_chainId"), "0x1b12");
-    // Most other methods need the EVM, which the application does not have yet.
     assert_eq!(ethereum("eth_syncing"), false);
     node.stop();
 }

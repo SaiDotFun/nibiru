@@ -4,6 +4,7 @@
 //! It makes blocks alone, so it runs only on a localnet.
 
 mod config;
+mod index;
 mod solo;
 
 use std::future::Future;
@@ -21,12 +22,13 @@ use nibiru_bft_types::{max_data_bytes, Bytes, MAX_BLOCK_SIZE};
 use nibiru_node::NodeApp;
 use nibiru_node_eth_rpc::EthApi;
 use nibiru_node_grpc::{serve_grpc, serve_rest, Service, VersionInfo};
-use nibiru_node_rpc::{NativeNode, Parts, Server};
+use nibiru_node_rpc::{ChainBackend, NativeNode, Parts, Server};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, watch};
 use tokio::task::{spawn_blocking, JoinHandle, JoinSet};
 
 pub use config::Config;
+use index::Index;
 use solo::{NoEvidence, Solo};
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -48,6 +50,8 @@ pub struct Node {
     blocks: JoinHandle<Result<()>>,
     /// Dropping it ends `blocks` after the block in progress.
     stop_blocks: blocking::Sender<()>,
+    /// Follows the blocks until the executor is gone.
+    index: JoinHandle<Result<()>>,
     /// Gets an error of the application that nothing else reports.
     failed: mpsc::Receiver<String>,
 }
@@ -63,6 +67,7 @@ pub struct Addresses {
 
 struct Opened {
     solo: Solo,
+    index: Arc<Index>,
     node: Arc<NativeNode>,
     store: Arc<Store>,
     height: i64,
@@ -139,6 +144,7 @@ fn open(home: &Path, config: &Config, rpc: SocketAddr) -> Result<Opened> {
         Arc::new(NoEvidence),
         None,
     ));
+    let index = Arc::new(Index::open(&data.join("index"), store.clone(), rpc)?);
     let (report, failed) = mpsc::channel(1);
     let parts = Parts {
         store: store.clone(),
@@ -151,11 +157,13 @@ fn open(home: &Path, config: &Config, rpc: SocketAddr) -> Result<Opened> {
             let _ = report.try_send(format!("the application failed: {e}"));
         }),
         catching_up: Arc::default(),
+        index: Some(index.clone()),
         node_info,
         public_key: key.public(),
     };
     Ok(Opened {
         solo: Solo::new(executor, store.clone(), state, key)?,
+        index,
         node: Arc::new(NativeNode::new(parts, &file)?),
         store,
         height,
@@ -211,7 +219,11 @@ impl Node {
         let api = EthApi::new(node.clone(), Default::default())
             .await
             .map_err(|e| e.message)?;
-        let consensus = Server::new(node, None, Default::default());
+        let index = opened.index;
+        // Before the first new block.
+        let committed = node.subscribe();
+        let consensus =
+            Server::new(node, Some(index.clone()), Default::default());
 
         let stop_servers = watch::Sender::new(false);
         let stopped = || {
@@ -265,6 +277,7 @@ impl Node {
             stop_servers,
             blocks: spawn_blocking(move || solo.run(stop, wait)),
             stop_blocks,
+            index: spawn_blocking(move || index.follow(committed)),
             failed: opened.failed,
         })
     }
@@ -284,6 +297,11 @@ impl Node {
             ended = &mut self.blocks => {
                 blocks = Some(ended);
                 None
+            }
+            // It ends by itself only with an error. After a stop nobody waits
+            // for it: what it did not write, the next start catches up.
+            ended = &mut self.index => {
+                Some(format!("the transaction index ended: {ended:?}").into())
             }
         };
         // Blocks go on, for the requests that wait for one.

@@ -96,6 +96,7 @@ pub(crate) fn parts(
         pool_config,
         app_failed: Box::new(|e| panic!("{e}")),
         catching_up: Arc::default(),
+        index: None,
         node_info: Default::default(),
         public_key: PublicKey([0; 32]),
     }
@@ -218,6 +219,7 @@ fn answers_from_its_own_stores_as_the_go_node() {
     assert_eq!(ours["sync_info"], theirs["sync_info"]);
     let (info, go_info) = (&ours["node_info"], &theirs["node_info"]);
     assert_eq!(info["network"], go_info["network"]);
+    assert_eq!(info["version"], go_info["version"]);
     let (versions, go_versions) =
         (&info["protocol_version"], &go_info["protocol_version"]);
     assert_eq!(versions["p2p"], go_versions["p2p"]);
