@@ -3,10 +3,11 @@
 use std::{fmt, str::FromStr};
 
 use bnum::types::{I1024, I512};
-use bnum::{cast::As, BTryFrom};
-use nibiru_std::cw::{StdError, StdResult, Uint128};
+use bnum::{cast::As, types::U256, BTryFrom};
 use schemars::{gen::SchemaGenerator, schema::Schema, JsonSchema};
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::cw::{StdError, StdResult, Uint256};
 
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub struct LegacyDec(I512);
@@ -36,8 +37,8 @@ impl LegacyDec {
         self.0.to_string()
     }
 
-    pub fn from_int(value: Uint128) -> Self {
-        Self(I512::from(value.u128()) * PRECISION)
+    pub fn from_int(value: impl Into<Uint256>) -> Self {
+        Self(widen(value) * PRECISION)
     }
 
     pub fn is_zero(self) -> bool {
@@ -88,10 +89,10 @@ impl LegacyDec {
         Self::narrow(self.wide() * other.wide() / WIDE_PRECISION)
     }
 
-    pub fn mul_int(self, other: Uint128) -> StdResult<Self> {
+    pub fn mul_int(self, other: impl Into<Uint256>) -> StdResult<Self> {
         Self::checked(
             self.0
-                .checked_mul(I512::from(other.u128()))
+                .checked_mul(widen(other))
                 .ok_or_else(overflow)?,
         )
     }
@@ -128,27 +129,32 @@ impl LegacyDec {
         Self::checked(if up { quotient + I512::ONE } else { quotient })
     }
 
-    pub fn quo_int(self, other: Uint128) -> StdResult<Self> {
-        if other.is_zero() {
+    pub fn quo_int(self, other: impl Into<Uint256>) -> StdResult<Self> {
+        let other = widen(other);
+        if other == I512::ZERO {
             return Err(StdError::generic_err("division by zero"));
         }
-        Ok(Self(self.0 / I512::from(other.u128())))
+        Ok(Self(self.0 / other))
     }
 
-    /// The integer part. Errors when it is negative or over 128 bits.
-    pub fn truncate_int(self) -> StdResult<Uint128> {
+    /// The integer part. Errors when it is negative or over 256 bits.
+    pub fn truncate_int(self) -> StdResult<Uint256> {
         to_int(self.0 / PRECISION)
     }
 
     /// The nearest integer, half to even.
-    pub fn round_int(self) -> StdResult<Uint128> {
+    pub fn round_int(self) -> StdResult<Uint256> {
         to_int(chop_round_narrow(self.0))
     }
 }
 
-fn to_int(value: I512) -> StdResult<Uint128> {
-    u128::try_from(value)
-        .map(Uint128::new)
+fn widen(value: impl Into<Uint256>) -> I512 {
+    value.into().0.as_()
+}
+
+fn to_int(value: I512) -> StdResult<Uint256> {
+    <U256 as BTryFrom<I512>>::try_from(value)
+        .map(Uint256)
         .map_err(|_| overflow())
 }
 
@@ -229,5 +235,5 @@ impl JsonSchema for LegacyDec {
 }
 
 #[cfg(test)]
-#[path = "decimal_test.rs"]
+#[path = "legacy_dec_test.rs"]
 mod tests;
