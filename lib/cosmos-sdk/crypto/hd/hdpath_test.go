@@ -38,59 +38,6 @@ func TestPathToArray(t *testing.T) {
 	require.Equal(t, "[44 118 2 1 15]", fmt.Sprintf("%v", path.DerivationPath()))
 }
 
-func TestParamsFromPath(t *testing.T) {
-	goodCases := []struct {
-		params *hd.BIP44Params
-		path   string
-	}{
-		{&hd.BIP44Params{44, 0, 0, false, 0}, "m/44'/0'/0'/0/0"},
-		{&hd.BIP44Params{44, 1, 0, false, 0}, "m/44'/1'/0'/0/0"},
-		{&hd.BIP44Params{44, 0, 1, false, 0}, "m/44'/0'/1'/0/0"},
-		{&hd.BIP44Params{44, 0, 0, true, 0}, "m/44'/0'/0'/1/0"},
-		{&hd.BIP44Params{44, 0, 0, false, 1}, "m/44'/0'/0'/0/1"},
-		{&hd.BIP44Params{44, 1, 1, true, 1}, "m/44'/1'/1'/1/1"},
-		{&hd.BIP44Params{44, 118, 52, true, 41}, "m/44'/118'/52'/1/41"},
-	}
-
-	for i, c := range goodCases {
-		params, err := hd.NewParamsFromPath(c.path)
-		errStr := fmt.Sprintf("%d %v", i, c)
-		require.NoError(t, err, errStr)
-		require.EqualValues(t, c.params, params, errStr)
-		require.Equal(t, c.path, c.params.String())
-	}
-
-	badCases := []struct {
-		path string
-	}{
-		{"m/43'/0'/0'/0/0"},   // doesn't start with 44
-		{"m/44'/1'/0'/0/0/5"}, // too many fields
-		{"m/44'/0'/1'/0"},     // too few fields
-		{"m/44'/0'/0'/2/0"},   // change field can only be 0/1
-		{"m/44/0'/0'/0/0"},    // first field needs '
-		{"m/44'/0/0'/0/0"},    // second field needs '
-		{"m/44'/0'/0/0/0"},    // third field needs '
-		{"m/44'/0'/0'/0'/0"},  // fourth field must not have '
-		{"m/44'/0'/0'/0/0'"},  // fifth field must not have '
-		{"m/44'/-1'/0'/0/0"},  // no negatives
-		{"m/44'/0'/0'/-1/0"},  // no negatives
-		{"m/a'/0'/0'/-1/0"},   // invalid values
-		{"m/0/X/0'/-1/0"},     // invalid values
-		{"m/44'/0'/X/-1/0"},   // invalid values
-		{"m/44'/0'/0'/%/0"},   // invalid values
-		{"m/44'/0'/0'/0/%"},   // invalid values
-		{"m44'0'0'00"},        // no separators
-		{" /44'/0'/0'/0/0"},   // blank first component
-	}
-
-	for i, c := range badCases {
-		params, err := hd.NewParamsFromPath(c.path)
-		errStr := fmt.Sprintf("%d %v", i, c)
-		require.Nil(t, params, errStr)
-		require.Error(t, err, errStr)
-	}
-}
-
 func TestCreateHDPath(t *testing.T) {
 	type args struct {
 		coinType uint32

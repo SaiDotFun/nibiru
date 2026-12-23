@@ -1,7 +1,6 @@
 package crypto_test
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -136,32 +135,6 @@ func TestArmorUnarmorPubKey(t *testing.T) {
 	require.Empty(t, algo)
 	require.Error(t, err)
 	require.Equal(t, "unrecognized version: unknown", err.Error())
-}
-
-func TestArmorInfoBytes(t *testing.T) {
-	bs := []byte("test")
-	armoredString := crypto.ArmorInfoBytes(bs)
-	unarmoredBytes, err := crypto.UnarmorInfoBytes(armoredString)
-	require.NoError(t, err)
-	require.True(t, bytes.Equal(bs, unarmoredBytes))
-}
-
-func TestUnarmorInfoBytesErrors(t *testing.T) {
-	unarmoredBytes, err := crypto.UnarmorInfoBytes("")
-	require.Error(t, err) //nolint:staticcheck
-	//nolint:staticcheck
-	require.True(t, errors.Is(io.EOF, err))
-	require.Nil(t, unarmoredBytes)
-
-	header := map[string]string{
-		"type":    "Info",
-		"version": "0.0.1",
-	}
-	unarmoredBytes, err = crypto.UnarmorInfoBytes(crypto.EncodeArmor(
-		"TENDERMINT KEY INFO", header, []byte("plain-text")))
-	require.Error(t, err)
-	require.Equal(t, "unrecognized version: 0.0.1", err.Error())
-	require.Nil(t, unarmoredBytes)
 }
 
 func BenchmarkBcryptGenerateFromPassword(b *testing.B) {

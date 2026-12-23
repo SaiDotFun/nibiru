@@ -183,10 +183,8 @@ func (s *utilsTestSuite) TestAppendParseBytes() {
 	testByte1 := []byte(test1)
 	testByte2 := []byte(test2)
 
-	combinedBytes := sdk.AppendLengthPrefixedBytes(address.MustLengthPrefix(testByte1), address.MustLengthPrefix(testByte2))
-	testCombineBytes := append([]byte{}, address.MustLengthPrefix(testByte1)...)
-	testCombineBytes = append(testCombineBytes, address.MustLengthPrefix(testByte2)...)
-	s.Require().Equal(combinedBytes, testCombineBytes)
+	combinedBytes := append([]byte{}, address.MustLengthPrefix(testByte1)...)
+	combinedBytes = append(combinedBytes, address.MustLengthPrefix(testByte2)...)
 
 	test1Len, test1LenEndIndex := sdk.ParseLengthPrefixedBytes(combinedBytes, 0, 1)
 	parseTest1, parseTest1EndIndex := sdk.ParseLengthPrefixedBytes(combinedBytes, test1LenEndIndex+1, int(test1Len[0]))

@@ -46,16 +46,6 @@ var BcryptSecurityParameter = 12
 //-----------------------------------------------------------------
 // add armor
 
-// Armor the InfoBytes
-func ArmorInfoBytes(bz []byte) string {
-	header := map[string]string{
-		headerType:    "Info",
-		headerVersion: "0.0.0",
-	}
-
-	return EncodeArmor(blockTypeKeyInfo, header, bz)
-}
-
 // Armor the PubKeyBytes
 func ArmorPubKeyBytes(bz []byte, algo string) string {
 	header := map[string]string{
@@ -70,20 +60,6 @@ func ArmorPubKeyBytes(bz []byte, algo string) string {
 
 //-----------------------------------------------------------------
 // remove armor
-
-// Unarmor the InfoBytes
-func UnarmorInfoBytes(armorStr string) ([]byte, error) {
-	bz, header, err := unarmorBytes(armorStr, blockTypeKeyInfo)
-	if err != nil {
-		return nil, err
-	}
-
-	if header[headerVersion] != "0.0.0" {
-		return nil, fmt.Errorf("unrecognized version: %v", header[headerVersion])
-	}
-
-	return bz, nil
-}
 
 // UnarmorPubKeyBytes returns the pubkey byte slice, a string of the algo type, and an error
 func UnarmorPubKeyBytes(armorStr string) (bz []byte, algo string, err error) {
