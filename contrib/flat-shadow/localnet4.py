@@ -4,24 +4,36 @@
 Runs IAVL with bank, staking, Wasm and EVM transactions, halts every node at
 the same height H, imports H separately on each node, then starts all four with
 --flat-store. The nodes must agree on every hash from H+1 on and keep producing
-blocks with all four signatures. Then one node gets SIGKILL and must catch up.
+blocks with all four signatures. Then:
+
+1. One node gets SIGKILL and must catch up.
+2. All four get SIGKILL at once with transactions in flight, so no peer can hide a
+   block that a flat store lost.
+3. Governance passes a software upgrade without store changes. Every node halts at
+   that height and goes on with --next-nibid, which has the handler. Build it with
+   -tags "pebbledb nibiru_upgrade_e2e_next".
+
 A failed check is recorded and the run goes on; the exit code is nonzero if any
 failed.
 
 Node i listens on 127.0.0.(11+i), which needs Linux.
 
-  contrib/flat-shadow/localnet4.py --nibid BIN --flat-import BIN --home NEW_DIR
+  contrib/flat-shadow/localnet4.py --nibid BIN --next-nibid BIN --flat-import BIN \
+    --home NEW_DIR
 """
 import argparse
 import base64
 import concurrent.futures
+import hashlib
 import json
 import os
+import random
 import re
 import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 from localnet import (FAILED, OTHER, P2P_PORT, REPO, Evm, Failed, Localnet, attempt, check, edit,
@@ -29,6 +41,7 @@ from localnet import (FAILED, OTHER, P2P_PORT, REPO, Evm, Failed, Localnet, atte
 
 COUNT = 4
 CHAIN_ID = "nibiru-localnet-0"
+UPGRADE = "e2e-x-upgrade-next"  # app/upgrades/e2e_next.go
 # The bank account of the key that `cast` spends from.
 EVM_ACCOUNT = "nibi1ltez0kkshywzm675rkh8rj2eaf8et78cqjqrhc"
 
@@ -53,6 +66,8 @@ def create(nibid, out):
     with open(f"{first}/genesis.json") as f:
         genesis = json.load(f)
     genesis["app_state"]["sudo"]["sudoers"]["root"] = address(nets[0])  # Must not be empty.
+    genesis["app_state"]["gov"]["params"].update(
+        voting_period="20s", min_deposit=[{"denom": "unibi", "amount": "1000"}])
     with open(f"{first}/genesis.json", "w") as f:
         json.dump(genesis, f)
     for config in others:
@@ -160,7 +175,135 @@ def wait_all_sign(nets, limit=60):
     check(False, f"all {COUNT} validators sign a block within {limit} s")
 
 
-def milestone(nets, flat_import):
+def landed(net, low, high):
+    """Return {hash: (kind, code)} for each transaction in blocks low to high. This
+    reads blocks, because the index can miss the last block before a crash."""
+    found = {}
+    for height in range(low, high + 1):
+        txs = net.rpc(f"block?height={height}")["block"]["data"]["txs"] or []
+        if not txs:
+            continue
+        results = net.rpc(f"block_results?height={height}")["txs_results"]
+        for tx, result in zip(txs, results):
+            raw = base64.b64decode(tx)
+            kind = ("unibi" if b"MsgSend" in raw
+                    else "count" if b"MsgExecuteContract" in raw else "other")
+            found[hashlib.sha256(raw).hexdigest().upper()] = kind, result["code"]
+    return found
+
+
+def kill_all(nets, addrs, contract, sent):
+    """SIGKILL every node at once while each one takes transactions."""
+    accepted, stop = set(), threading.Event()
+
+    def flood(i):
+        net, turn = nets[i], 0
+        while not stop.is_set():
+            kind = ("unibi", "count")[turn % 2]
+            args = (("bank", "send", addrs[i], OTHER, "7unibi") if kind == "unibi"
+                    else ("wasm", "execute", contract, '{"increment":{}}'))
+            try:
+                out = json.loads(run(
+                    net.nibid, "tx", *args, "--from", net.signer, *net.client, "--gas",
+                    "3000000", "--fees", "3000000unibi", "-y", "--output", "json"))
+            except (Failed, ValueError, subprocess.TimeoutExpired):
+                continue  # The node is gone, or the last block changed the sequence.
+            if out["code"] == 0:
+                accepted.add(out["txhash"])
+                turn += 1
+            time.sleep(0.1)
+
+    low = min(net.height() for net in nets)
+    threads = [threading.Thread(target=flood, args=(i,)) for i in range(COUNT)]
+    for thread in threads:
+        thread.start()
+    time.sleep(6 + 2 * random.random())
+    tops = [net.height() - 1 for net in nets]
+    known = [(block_id(net, top), returned(net, top)) for net, top in zip(nets, tops)]
+    alive = [net.node.poll() is None for net in nets]
+    for net in nets:
+        net.node.send_signal(signal.SIGKILL)
+    stop.set()
+    for net in nets:
+        net.node.wait()
+    for thread in threads:
+        thread.join()
+    check(all(alive), f"all {COUNT} nodes ran until the kill, {len(accepted)} transactions accepted")
+
+    for net in nets:
+        net.start_flat()
+    wait_all(nets, max(tops) + 4)
+    heights = [attempt(net.recovered, f"{net.signer} after the kill of all") for net in nets]
+    print(f"heights at the kill, (app, store, state): {heights}")
+    for net, top, was in zip(nets, tops, known):
+        now = same([(block_id(n, top), returned(n, top)) for n in nets],
+                   f"block and app hash of {top} after the kill of all")
+        equal(list(now), list(was), f"{net.signer} kept block {top}")
+    # The mempools died with the nodes, so nothing else can arrive after this.
+    # Count what is in the blocks, not the replies: a node can die before it replies.
+    found = landed(nets[0], low + 1, max(net.height() for net in nets))
+    lost = len(accepted - found.keys())
+    print(f"{len(found)} transactions are in blocks, {lost} accepted ones died in a mempool")
+    check(found and all(kind in sent and code == 0 for kind, code in found.values()),
+          "transactions in flight landed with code 0")
+    for kind, code in found.values():
+        if kind in sent and code == 0:
+            sent[kind] += 7 if kind == "unibi" else 1
+
+
+def upgrade(nets, next_nibid):
+    """Pass a height-based upgrade, halt every node there, go on with next_nibid."""
+    first = nets[0]
+    account = first.query("auth", "module-account", "gov")
+    account = account.get("account", account)
+    authority = account.get("base_account", account)["address"]
+    U = first.height() + 40  # The vote takes 20 s, and a block at least 1 s.
+    path = f"{first.home}/upgrade.json"
+    with open(path, "w") as f:
+        json.dump({"messages": [{
+            "@type": "/cosmos.upgrade.v1beta1.MsgSoftwareUpgrade", "authority": authority,
+            "plan": {"name": UPGRADE, "height": str(U), "info": ""},
+        }], "metadata": "", "deposit": "1000unibi", "title": UPGRADE, "summary": UPGRADE}, f)
+    if not first.tx("gov", "submit-proposal", path):
+        raise Failed("the upgrade proposal was not submitted")
+    for net in nets:
+        attempt(net.tx, "gov", "vote", "1", "yes")
+
+    end = time.time() + 180
+    halted = f'UPGRADE "{UPGRADE}" NEEDED at'
+    waiting = list(nets)
+    while waiting and time.time() < end:
+        # The log may escape the quotes.
+        waiting = [n for n in waiting if halted not in n.output().replace("\\", "")]
+        time.sleep(0.5)
+    if not check(not waiting, f"every node halts for the upgrade at height {U}"):
+        raise Failed(f"no halt on {[n.signer for n in waiting]}: "
+                     f"{first.query('gov', 'proposal', '1')}")
+    for net in nets:
+        info = json.loads(read(f"{net.home}/data/upgrade-info.json"))
+        check((info["name"], int(info["height"])) == (UPGRADE, U), f"{net.signer} wrote {info}")
+        # Consensus has stopped after a panic, and the process may have too.
+        if net.node.poll() is None:
+            net.node.kill()
+        net.node.wait()
+
+    for net in nets:
+        net.nibid = next_nibid
+        net.start_flat()
+    wait_all(nets, U + 5)
+    for net in nets:
+        attempt(net.recovered, f"{net.signer} with the next binary")
+        applied = attempt(net.query, "upgrade", "applied", UPGRADE)
+        equal(applied and int(applied["header"]["height"]), U, f"{net.signer} applied the upgrade at")
+    last = same([returned(net, U - 1) for net in nets], f"app hash after {U - 1}, before the upgrade")
+    check(same([net.app_hash(U) for net in nets], "header U") == last,
+          "header U carries the hash from before the upgrade")
+    done = same([returned(net, U) for net in nets], "app hash of the upgrade block")
+    check(same([net.app_hash(U + 1) for net in nets], "header U+1") == done, "header U+1 carries it")
+    print(f"U = {U}")
+
+
+def milestone(nets, flat_import, next_nibid):
     with open(f"{REPO}/x/cli/localnet.sh") as f:
         mnemonic = re.search(r'^MNEMONIC="(.*)"', f.read(), re.M)[1]
     key = run("cast", "wallet", "private-key", mnemonic, "m/44'/118'/0'/0/0")
@@ -288,6 +431,26 @@ def milestone(nets, flat_import):
     wait_all_sign(nets)
     wait_all(nets, first.height() + 10)
     agree("ten blocks later")
+
+    for i in range(3):
+        print(f"== Kill All, Round {i + 1}")
+        was = evm_agree("before the kill of all")
+        kill_all(nets, addrs, contract, sent)
+        agree("after the kill of all")
+        evm.same(evm_agree("after the kill of all"), was, "EVM state after the kill of all")
+        wait_all_sign(nets)
+
+    print("== Upgrade on Flat")
+    was = evm_agree("before the upgrade")
+    upgrade(nets, next_nibid)
+    agree("after the upgrade")
+    evm.same(evm_agree("after the upgrade"), was, "EVM state after the upgrade")
+    attempt(evm.step, 3)
+    for i in range(COUNT):
+        traffic(i)
+    agree("traffic after the upgrade")
+    evm_agree("traffic after the upgrade")
+    wait_all_sign(nets)
     for net in nets:
         net.stop()
 
@@ -301,6 +464,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--nibid", required=True)
+    ap.add_argument("--next-nibid", required=True, help="binary with the upgrade handler")
     ap.add_argument("--flat-import", required=True)
     ap.add_argument("--home", required=True, help="new directory for the four nodes")
     a = ap.parse_args()
@@ -308,7 +472,7 @@ def main():
         sys.exit(f"{a.home} exists")
     nets = create(os.path.abspath(a.nibid), os.path.abspath(a.home))
     try:
-        attempt(milestone, nets, os.path.abspath(a.flat_import))
+        attempt(milestone, nets, os.path.abspath(a.flat_import), os.path.abspath(a.next_nibid))
     finally:
         for net in nets:
             if net.node is not None and net.node.poll() is None:

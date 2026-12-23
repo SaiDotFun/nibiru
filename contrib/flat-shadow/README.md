@@ -50,11 +50,13 @@ IDs only.
 
 ```sh
 go build -tags pebbledb -o /tmp/bin/nibid ./x/cli
+go build -tags "pebbledb nibiru_upgrade_e2e_next" -o /tmp/bin/nibid-next ./x/cli
 go build -tags pebbledb -o /tmp/bin/flat-import \
   ./lib/cosmos-sdk/store/flat/migrate/live/flat-import
 contrib/flat-shadow/localnet.py --nibid /tmp/bin/nibid \
   --flat-import /tmp/bin/flat-import --home /tmp/one
 contrib/flat-shadow/localnet4.py --nibid /tmp/bin/nibid \
+  --next-nibid /tmp/bin/nibid-next \
   --flat-import /tmp/bin/flat-import --home /tmp/four
 ```
 
@@ -65,11 +67,15 @@ contrib/flat-shadow/localnet4.py --nibid /tmp/bin/nibid \
   the app lost. A process kill keeps the page cache, so this does not test fsync.
 - `localnet4.py` halts four validators at the same H and imports each home
   separately. All four must return the same app hash from H+1 on. It then kills
-  one validator, which must catch up and sign again.
+  one validator, which must catch up and sign again. Three times it kills all four
+  at once while transactions are in flight, so no peer can supply a block that a
+  flat store lost. Last, governance passes a software upgrade that changes no
+  store: every node halts at that height and goes on with `--next-nibid`.
 
 Header H+1 still carries the IAVL hash of H. Header H+2 is the first with a
 flat hash. Both scripts need `cast` and a new `--home`. They also need Linux,
 because the nodes listen on `127.0.0.10` to `127.0.0.14`, with peers on port 27656.
 Each has its own gRPC port on `127.0.0.1`, from 19100 to 19104, because EVM RPC
-always dials gRPC there. That keeps them apart from a localnet on the default addresses. A failed check
-does not end the run, but the exit code is then 1.
+always dials gRPC there. That keeps them apart from a localnet on the default
+addresses. A failed check does not end the run, but the exit code is then 1. Only
+EVM calls that fail on IAVL stop it at once.
