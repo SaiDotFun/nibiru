@@ -153,10 +153,11 @@ crash: save the block and the commit we saw, sync an end-of-height record to the
 log, run `FinalizeBlock`, save its response, call the application's `Commit`,
 save the new state.
 
-One behavior differs from Go. If more than two thirds of prevotes arrive before
-the proposal, Go signs its prevote and then its precommit. In Rust the check of
-the proposal can finish after the precommit, and then the prevote is not
-sent. The round already has its majority of prevotes, so it still decides.
+If more than two thirds of prevotes arrive before the proposal, the node checks
+the proposal, signs its prevote and then its precommit, as Go does. The driver
+keeps this order: it answers `CheckProposal` before it takes the next input. In
+a driver that takes prevotes during the check, the precommit could come first,
+and then the prevote is not sent.
 
 Peer votes are checked inside the vote set, after the duplicate check, so a
 repeated vote costs no signature check.
