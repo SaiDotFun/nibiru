@@ -14,11 +14,6 @@ type QueryDelegatorTotalRewardsResponse struct {
 	Total   sdk.DecCoins                `json:"total" yaml:"total"`
 }
 
-// NewQueryDelegatorTotalRewardsResponse constructs a QueryDelegatorTotalRewardsResponse
-func NewQueryDelegatorTotalRewardsResponse(rewards []DelegationDelegatorReward, total sdk.DecCoins) QueryDelegatorTotalRewardsResponse {
-	return QueryDelegatorTotalRewardsResponse{Rewards: rewards, Total: total}
-}
-
 func (res QueryDelegatorTotalRewardsResponse) String() string {
 	out := "Delegator Total Rewards:\n"
 	out += "  Rewards:"
