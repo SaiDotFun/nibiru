@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """Uses nibirud with the clients of our apps, next to a Go node.
 
-  clients.py NIBID NIBIRUD SDK HOME
+  clients.py NIBID NIBIRUD SDK START HOME
 
 SDK is a folder where `bun add @nibiruchain/nibijs` ran. Needs `cast` and `bun`.
-Replaces HOME, which holds two throwaway localnets with the same genesis. Each
+START is a stopped localnet with one validator, whose staking, slashing,
+distribution and gov are contracts already: its home in node0/nibid, with the
+key node0, and in genesis.json what `nibid export` says. The Go node goes on
+from the home and nibirud from the export, so both have the same state at the
+same height. Replaces HOME, which holds the two throwaway nodes. Each
 step runs on both, and one line says whether the answers are equal: all but
 hashes, heights and times. The nodes stop at the end.
 """
@@ -21,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 NIBID, NIBIRUD = sys.argv[1:3]
-SDK, HOME = (Path(p).resolve() for p in sys.argv[3:5])
+SDK, START, HOME = (Path(p).resolve() for p in sys.argv[3:6])
 HERE = Path(__file__).resolve().parent
 WASM = HERE.parents[3] / "x/wasm/testdata/hackatom.wasm"
 CHAIN = "nibiru-localnet-0"
@@ -81,46 +85,17 @@ def step(name: str, ask) -> Answers:
 
 
 def make_homes() -> str:
-    """Returns the address of the Go client's key."""
+    """Returns the address of the validator's key."""
     shutil.rmtree(HOME, ignore_errors=True)
-    go = ("--home", HOME / "go")
-    run(NIBID, "init", "clients", "--chain-id", CHAIN, *go)
-    run(NIBID, "keys", "add", "validator", *KEYRING, *go)
-    owner = run(NIBID, "keys", "show", "validator", "-a", *KEYRING, *go).strip()
-    cast = run("cast", "wallet", "address", CAST_KEY).strip()
-    found = re.search(r"nibi1\w+", run(NIBID, "debug", "addr", cast[2:], *go))
-    assert found
-    cosmjs = run("bun", "clients.ts", "address", cwd=SDK).strip()
-    for address in (owner, found[0], cosmjs):
-        coins = "10000000000000unibi"
-        run(NIBID, "genesis", "add-genesis-account", address, coins, *go)
-    path = HOME / "go/config/genesis.json"
-    genesis = json.loads(path.read_text())
-    genesis["app_state"]["sudo"]["sudoers"]["root"] = owner
-    path.write_text(json.dumps(genesis))
-    stake = ("validator", "900000000unibi", "--chain-id", CHAIN)
-    run(NIBID, "genesis", "gentx", *stake, *KEYRING, *go)
-    run(NIBID, "genesis", "collect-gentxs", *go)
-    config = HOME / "go/config/config.toml"
-    text = re.sub(
-        r'timeout_commit = "\w+"', 'timeout_commit = "200ms"', config.read_text()
-    )
-    config.write_text(text)
-
-    # What nibirud needs changed in a home that `nibid init` made.
+    shutil.copytree(START / "node0/nibid", HOME / "go")
     rust = HOME / "rust/config"
     rust.mkdir(parents=True)
-    key = path.parent / "priv_validator_key.json"
-    shutil.copy(key, rust)
-    genesis = json.loads(path.read_text())
-    public = json.loads(key.read_text())["pub_key"]
-    # It does not run the genesis transactions that make the validator.
-    genesis["validators"] = [{"pub_key": public, "power": "900", "name": ""}]
-    (rust / "genesis.json").write_text(json.dumps(genesis))
+    shutil.copy(HOME / "go/config/priv_validator_key.json", rust)
+    shutil.copy(START / "genesis.json", rust)
     base = NODES["rust"]
     (rust / "config.toml").write_text(
         f"[rpc]\nladdr = 'tcp://127.0.0.1:{base + RPC}'\n"
-        "[consensus]\ntimeout_commit = '200ms'\n"
+        "[consensus]\ntimeout_commit = '300ms'\n"
     )
     (rust / "app.toml").write_text(
         f"[grpc]\naddress = '127.0.0.1:{base + 90}'\n"
@@ -128,7 +103,8 @@ def make_homes() -> str:
         f"[json-rpc]\nenable = true\naddress = '127.0.0.1:{base + ETH}'\n"
         f"ws-address = '127.0.0.1:{base + 546}'\n"
     )
-    return owner
+    home = ("--home", HOME / "go")
+    return run(NIBID, "keys", "show", "node0", "-a", *KEYRING, *home).strip()
 
 
 def start(node: str) -> subprocess.Popen:
@@ -156,7 +132,8 @@ def wait_for_blocks(node: str) -> None:
         try:
             with urllib.request.urlopen(url(node, RPC) + "/status", timeout=2) as r:
                 info = json.load(r)["result"]["sync_info"]
-            if int(info["latest_block_height"]) > 1:
+            # cast reads the fees of the last ten blocks.
+            if int(info["latest_block_height"]) > FIRST + 10:
                 return
         except OSError:
             pass
@@ -203,7 +180,9 @@ def use_cast() -> None:
     step("cast receipt", lambda n: receipt(cast(n, "receipt", "--json", hashes[n])))
 
     def logs(node: str) -> Any:
-        found = cast(node, "logs", "--json", "--from-block", "1", "--address", contract)
+        found = cast(
+            node, "logs", "--json", "--from-block", str(FIRST), "--address", contract
+        )
         return [[log["topics"], log["data"]] for log in json.loads(found)]
 
     step("cast logs", logs)
@@ -266,6 +245,7 @@ def use_nibid(owner: str) -> None:
     step("nibid status", lambda n: cli(n, "status")["NodeInfo"]["network"])
 
 
+FIRST = int(json.loads((START / "genesis.json").read_text())["initial_height"])
 TO = "nibi1zaavvzxez0elundtn32qnk9lkm8kmcsz44g7xl"
 shutil.copy(HERE / "clients.ts", SDK)
 address = run("cast", "wallet", "address", CAST_KEY).strip()
