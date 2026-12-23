@@ -1,17 +1,18 @@
-//! Replays the random blocks of `testdata/blocks.go` and compares every app
-//! hash, and at the end every record, with the Go flat store.
+//! Replays the random blocks of `testdata/blocks.go` and compares with the Go
+//! flat store: every app hash, reads at old heights before and after pruning,
+//! and at the end every record.
 
 use std::collections::BTreeSet;
 
-use nibiru_node_types::{Batch, StateStore};
+use nibiru_node_types::{Batch, Error, KvRead, StateStore};
 use redb::{Database, ReadableTable};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use crate::key::{summary_key, LIVE};
+use crate::key::{encode_prior, summary_key, LIVE};
 use crate::testdisk::Disk;
 use crate::testutil::Rng;
-use crate::{store_key, FlatStore};
+use crate::{store_key, FlatStore, Scoped};
 
 const POOL: [&str; 7] = ["\u{1}", "a", "a\0", "acc", "bank", "bank2", "evm"];
 
@@ -20,6 +21,7 @@ struct Case {
     seed: u64,
     first: u64,
     hashes: Vec<String>,
+    reads: Vec<String>,
     records: String,
 }
 
@@ -78,6 +80,8 @@ fn replay(case: &Case) {
         .collect();
     let mut store = FlatStore::from_db(db(&disk), &names).unwrap();
 
+    let mut oldest = first;
+    let mut reads = case.reads.iter();
     for (i, want) in case.hashes.iter().enumerate() {
         if i > 0 {
             match rng.below(12) {
@@ -110,12 +114,35 @@ fn replay(case: &Case) {
             };
             batch.insert(store_key(name, &key), new);
         }
-        let height = first + i as u64;
-        let next = store.next_app_hash(height, &batch).unwrap();
+        let tip = first + i as u64;
+        let next = store.next_app_hash(tip, &batch).unwrap();
         assert_eq!(hex::encode(next), *want, "seed {seed}, block {i}: next");
-        let hash = store.commit(height, batch).unwrap();
+        let hash = store.commit(tip, batch).unwrap();
         assert_eq!(hex::encode(hash), *want, "seed {seed}, block {i}");
+
+        if rng.below(10) == 0 {
+            let keep = rng.below(15) as u64;
+            if tip >= first + keep {
+                while !store.prune(tip - keep, 50).unwrap() {}
+                oldest = oldest.max(tip - keep);
+            }
+        }
+        if rng.below(6) == 0 || i + 1 == case.hashes.len() {
+            assert!(matches!(store.at(oldest - 1), Err(Error::Pruned(_))));
+            assert!(matches!(store.at(tip + 1), Err(Error::Invalid(_))));
+            for _ in 0..3 {
+                let height =
+                    oldest + rng.below((tip - oldest + 1) as usize) as u64;
+                let got = read_at(&store, height, rng);
+                let want = reads.next().expect("Go read as many heights");
+                assert_eq!(
+                    got, *want,
+                    "seed {seed}, tip {tip}, height {height}"
+                );
+            }
+        }
     }
+    assert!(reads.next().is_none());
     store.verify().unwrap();
     assert_eq!(
         records(&store, &names),
@@ -124,22 +151,56 @@ fn replay(case: &Case) {
     );
 }
 
+/// Scans every store of the pool, also those not mounted now, and reads single
+/// keys.
+fn read_at(store: &FlatStore, height: u64, rng: &mut Rng) -> String {
+    let view = store.at(height).unwrap();
+    let mut sum = Sha256::new();
+    for name in POOL {
+        let kv = Scoped::new(&view, name);
+        let mut scan = |start: Option<&[u8]>, end: Option<&[u8]>, reverse| {
+            let mut count = 0u32;
+            for record in kv.range(start, end, reverse).unwrap() {
+                let (key, value) = record.unwrap();
+                add(&mut sum, &key);
+                add(&mut sum, &value);
+                count += 1;
+            }
+            add(&mut sum, &count.to_be_bytes());
+        };
+        scan(None, None, false);
+        scan(None, None, true);
+        let (a, b) = (key(rng), key(rng));
+        scan(Some(&a), Some(&b), false);
+        scan(Some(&a), Some(&b), true);
+        scan(Some(&a), None, true);
+        scan(None, Some(&b), false);
+        for _ in 0..4 {
+            let value = kv.get(&key(rng)).unwrap();
+            add(&mut sum, &encode_prior(value.as_deref()));
+        }
+    }
+    hex::encode(sum.finalize())
+}
+
+fn add(sum: &mut Sha256, b: &[u8]) {
+    sum.update((b.len() as u32).to_be_bytes());
+    sum.update(b);
+}
+
 fn records(store: &FlatStore, names: &[&str]) -> String {
     let mut sum = Sha256::new();
-    let mut add = |b: &[u8]| {
-        sum.update((b.len() as u32).to_be_bytes());
-        sum.update(b);
-    };
     let table = store.latest().unwrap().table;
     let end = summary_key("");
     for record in table.range(&[LIVE][..]..&end[..]).unwrap() {
         let (key, value) = record.unwrap();
-        add(key.value());
-        add(value.value());
+        add(&mut sum, key.value());
+        add(&mut sum, value.value());
     }
     for name in names {
-        add(name.as_bytes());
-        add(table.get(&summary_key(name)[..]).unwrap().unwrap().value());
+        add(&mut sum, name.as_bytes());
+        let summary = table.get(&summary_key(name)[..]).unwrap().unwrap();
+        add(&mut sum, summary.value());
     }
     hex::encode(sum.finalize())
 }
