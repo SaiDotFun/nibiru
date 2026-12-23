@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use nibiru_bft::BoxError;
 use nibiru_bft_p2p::{ChannelDescriptor, Peer, PeerEvent};
+use nibiru_bft_types::proto;
 use nibiru_bft_types::proto::mempool::{message::Sum, Message, Txs};
 use nibiru_bft_types::Bytes;
 use prost::Message as _;
@@ -53,8 +54,8 @@ pub async fn gossip(
     loop {
         let event = tokio::select! {
             event = events.recv() => event,
-            // Only a panic ends it before `batches` is gone.
-            done = &mut checks => return Ok(done?),
+            // Only a failure ends it before `batches` is gone.
+            done = &mut checks => return done?,
         };
         let Some(event) = event else { break };
         match event {
@@ -76,7 +77,7 @@ pub async fn gossip(
                     continue;
                 };
                 let size = bytes.len();
-                let txs = match decode(bytes, pool.config()) {
+                let txs = match decode(&bytes, pool.config()) {
                     Ok(txs) => txs,
                     Err(err) => {
                         peer.stop_for_error(err);
@@ -88,7 +89,8 @@ pub async fn gossip(
                 match connection.room.clone().try_acquire_many_owned(size) {
                     Ok(room) => {
                         let from = connection.number;
-                        // Fails only after a panic, which the loop sees next.
+                        // Fails only if the checks failed, which the loop sees
+                        // next.
                         let _ = batches.send(Batch {
                             from,
                             txs,
@@ -104,7 +106,7 @@ pub async fn gossip(
         }
     }
     drop(batches);
-    Ok(checks.await?)
+    checks.await?
 }
 
 /// What a decoded message of `size` bytes holds while it waits.
@@ -125,22 +127,28 @@ struct Batch {
     _room: OwnedSemaphorePermit,
 }
 
-/// One at a time, because a sender's transactions must stay in order.
-fn check_all(pool: &Pool, mut queue: mpsc::UnboundedReceiver<Batch>) {
+/// One at a time, because a sender's transactions must stay in order. Fails if
+/// the application does, which is not how it refuses a transaction.
+fn check_all(
+    pool: &Pool,
+    mut queue: mpsc::UnboundedReceiver<Batch>,
+) -> Result<(), BoxError> {
     while let Some(Batch { from, txs, _room }) = queue.blocking_recv() {
         for tx in txs {
             // The node stops, so the rest does not matter.
             if queue.is_closed() {
-                return;
+                return Ok(());
             }
             match pool.check_tx(tx, Some(from)) {
                 Ok(_) | Err(Rejected::Seen | Rejected::Full { .. }) => {}
+                Err(err @ Rejected::App(_)) => return Err(err.into()),
                 Err(err) => {
                     tracing::info!(connection = from, %err, "refused a transaction")
                 }
             }
         }
     }
+    Ok(())
 }
 
 /// Sends the pool to one peer in order, and then each new transaction.
@@ -185,8 +193,9 @@ pub(crate) fn encode(tx: Bytes) -> Bytes {
 }
 
 /// The transactions of a message. An error means that the peer broke a rule.
-fn decode(bytes: Bytes, config: &Config) -> Result<Vec<Bytes>, BoxError> {
-    let Some(Sum::Txs(Txs { txs })) = Message::decode(bytes)?.sum else {
+fn decode(bytes: &[u8], config: &Config) -> Result<Vec<Bytes>, BoxError> {
+    let message = proto::decode::<Message>(bytes)?;
+    let Some(Sum::Txs(Txs { txs })) = message.sum else {
         return Err("mempool message without transactions".into());
     };
     let max = config.max_tx_bytes;
@@ -215,7 +224,7 @@ mod tests {
         ] {
             let encoded = encode(Bytes::copy_from_slice(tx));
             assert_eq!(hex::encode(&encoded), want);
-            assert_eq!(decode(encoded, &Config::default()).unwrap(), [tx]);
+            assert_eq!(decode(&encoded, &Config::default()).unwrap(), [tx]);
         }
     }
 
@@ -229,8 +238,7 @@ mod tests {
         let ok = |txs: Vec<Vec<u8>>| {
             let txs = txs.into_iter().map(Bytes::from).collect();
             let sum = Some(Sum::Txs(Txs { txs }));
-            let bytes = Message { sum }.encode_to_vec().into();
-            decode(bytes, &config).is_ok()
+            decode(&Message { sum }.encode_to_vec(), &config).is_ok()
         };
         assert!(ok(vec![b"one".to_vec(), b"two".to_vec()]));
         assert!(ok(vec![vec![0; 1024]]));
@@ -239,8 +247,8 @@ mod tests {
         assert!(!ok(vec![vec![]; 10_000]));
         assert!(!ok(vec![vec![0; 1025]]));
         assert!(!ok(vec![vec![1]; 1025]));
-        assert!(decode(Bytes::new(), &config).is_err());
-        assert!(decode(Bytes::from_static(&[0xff; 16]), &config).is_err());
+        assert!(decode(&[], &config).is_err());
+        assert!(decode(&[0xff; 16], &config).is_err());
     }
 
     #[test]

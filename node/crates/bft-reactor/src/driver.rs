@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nibiru_bft::{BoxError, EvidencePool, Signer};
 use nibiru_bft_consensus::{
-    Action, ChainState, Config, Event, Halt, Input, Machine, RoundState,
+    Action, ChainState, Config, Event, Halt, Input, Machine, RoundState, Step,
     Timeout, VoteSet,
 };
 use nibiru_bft_state::{Error as StateError, Executor, Store};
@@ -188,6 +188,14 @@ impl Driver {
             driver.step(input)?;
         }
         driver.replaying = false;
+        let rs = driver.machine.round_state();
+        info!(
+            height = rs.height,
+            round = rs.round,
+            step = ?rs.step,
+            locked_round = rs.locked_round,
+            "consensus goes on from its log"
+        );
         Ok((
             driver,
             Inbox {
@@ -270,6 +278,23 @@ impl Driver {
             Input::Proposal { peer, .. }
             | Input::BlockPart { peer, .. }
             | Input::Vote { peer, .. } => Some(peer.is_none()),
+            // A peer could fill the log with claims that change nothing.
+            Input::PeerMaj23 {
+                height,
+                round,
+                vote_type,
+                block_id,
+                peer,
+            } => {
+                let rs = self.machine.round_state();
+                let votes = match vote_type {
+                    VoteType::Prevote => rs.votes.prevotes(*round),
+                    VoteType::Precommit => rs.votes.precommits(*round),
+                };
+                let new = *height == rs.height
+                    && votes.is_some_and(|v| v.is_new_claim(peer, block_id));
+                new.then_some(false)
+            }
             Input::Timeout(_) => Some(false),
             _ => None,
         };
@@ -283,7 +308,9 @@ impl Driver {
                     // Nothing was written, and a peer must not be able to stop
                     // this node with a large message.
                     Err(e @ WalError::TooLarge(_)) => {
-                        warn!("a message is not in the consensus log: {e}")
+                        // Replay would not have it, so the machine must not.
+                        warn!("dropped a message that the log cannot take: {e}");
+                        return Ok(());
                     }
                     // Part of the record may be in the file, and our own
                     // messages must not follow it.
@@ -296,11 +323,33 @@ impl Driver {
         self.step(input)
     }
 
+    fn waits_for_round_0(&self) -> bool {
+        self.machine.round_state().step == Step::NewHeight
+    }
+
     /// One input, and the answers to all that the machine asks because of it.
     fn step(&mut self, input: Input) -> Result<(), Stopped> {
         let mut inputs = VecDeque::from([input]);
         while let Some(input) = inputs.pop_front() {
+            let by_timeout = matches!(&input,
+                Input::Timeout(t) if t.step == Step::NewHeight);
+            let before = self.waits_for_round_0();
+            let committed = matches!(input, Input::Committed(_));
             let actions = self.machine.step(now(), input)?;
+            let started = (before || committed) && !self.waits_for_round_0();
+            // With `skip_timeout_commit`, round 0 can start at once. Replay
+            // starts it at this place in the log.
+            if started && !by_timeout && !self.replaying {
+                let height = self.machine.round_state().height;
+                self.log
+                    .write(Record::Timeout {
+                        duration: Default::default(),
+                        height,
+                        round: 0,
+                        step: Step::NewHeight as u8,
+                    })
+                    .or_stop("write the start of round 0 to the log")?;
+            }
             self.round_state
                 .send_replace(Arc::new(self.machine.round_state().clone()));
             for action in actions {

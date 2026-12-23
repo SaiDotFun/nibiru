@@ -239,7 +239,7 @@ impl Sync<'_> {
         snapshot: &Snapshot,
         provider: &mut impl StateProvider,
     ) -> Result<(State, Commit), Failure> {
-        // `read` checked that it fits.
+        // `on_event` checked that it fits.
         let trusted = provider.state_at(snapshot.height as i64);
         let (mut state, commit) =
             match self.during(timeout(PROVIDER_TIME, trusted)).await? {
@@ -388,6 +388,9 @@ impl Sync<'_> {
         };
         match self.node.receive(&peer, bytes) {
             Err(()) => self.pool.reject_peer(peer.id()),
+            // No chain gets that high, but it is no reason to drop the peer.
+            Ok(Some(Sum::SnapshotsResponse(m)))
+                if i64::try_from(m.height).is_err() => {}
             Ok(Some(Sum::SnapshotsResponse(m))) => {
                 let snapshot = Snapshot {
                     height: m.height,

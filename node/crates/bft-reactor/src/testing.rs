@@ -56,6 +56,13 @@ impl Home {
             .unwrap()
     }
 
+    /// Signs even what contradicts an earlier vote.
+    pub fn sign_anything(&self, chain_id: &str, vote: &mut Vote) {
+        let empty = r#"{"height": "0", "round": 0, "step": 0}"#;
+        std::fs::write(self.dir.path().join("state.json"), empty).unwrap();
+        self.signer().sign_vote(chain_id, vote).unwrap();
+    }
+
     pub fn parts(&self, refuse: bool, listener: Listener) -> Parts {
         let executor = Executor::new(
             self.app.clone(),
@@ -145,6 +152,10 @@ fn last_logged(log: &Path) -> String {
                 message: Message::Vote(v),
                 ..
             } => format!("{:?}", v.vote_type),
+            Record::Message {
+                message: Message::VoteSetMaj23 { .. },
+                ..
+            } => "PeerMaj23".into(),
         };
     }
     last

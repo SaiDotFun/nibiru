@@ -1,12 +1,15 @@
 use std::fs;
 
 use nibiru_bft_types::proto::Duration;
+use nibiru_bft_types::{BlockId, PartSetHeader, VoteType};
 
 use super::*;
 use crate::{Error, Message};
 
 /// The consensus log of a Go validator, from genesis on.
 const GO_LOG: &[u8] = include_bytes!("../../bft/testdata/chain/wal");
+/// From `testdata/claims/main.go`.
+const GO_CLAIMS: &[u8] = include_bytes!("../testdata/claims.wal");
 
 fn read_all(mut reader: Reader) -> (Vec<Entry>, Option<Error>) {
     let mut entries = Vec::new();
@@ -76,6 +79,47 @@ fn reads_and_writes_the_go_format() {
         assert_eq!(read_all(rest).0, entries[i + 1..]);
     }
     assert!(wal.after_end_height(1000).unwrap().is_none());
+}
+
+#[test]
+fn keeps_claims_of_peers() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut wal = Wal::open(dir.path().join("wal")).unwrap();
+    let block = BlockId {
+        hash: vec![1; 32].into(),
+        parts: PartSetHeader {
+            total: 3,
+            hash: vec![2; 32].into(),
+        },
+    };
+    let claims = [
+        (VoteType::Prevote, block),
+        (VoteType::Precommit, BlockId::default()),
+    ]
+    .map(|(vote_type, block_id)| Record::Message {
+        message: Message::VoteSetMaj23 {
+            height: 1,
+            round: 2,
+            vote_type,
+            block_id,
+        },
+        peer: "peer".into(),
+    });
+    for claim in claims.clone() {
+        wal.write_sync(claim).unwrap();
+    }
+    let logged = records(wal.after_end_height(0).unwrap().unwrap());
+    assert_eq!(logged, claims);
+
+    let path = dir.path().join("go");
+    fs::write(&path, GO_CLAIMS).unwrap();
+    let (entries, error) = read_all(Reader::new(vec![path]));
+    assert!(error.is_none(), "{error:?}");
+    let again: Vec<u8> =
+        entries.iter().flat_map(|e| e.encode().unwrap()).collect();
+    assert!(again == GO_CLAIMS, "encodes to other bytes");
+    let from_go: Vec<_> = entries.into_iter().map(|e| e.record).collect();
+    assert_eq!(from_go, claims);
 }
 
 /// Cuts the log at every byte. Everything that was complete survives, and the

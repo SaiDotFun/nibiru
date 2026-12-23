@@ -42,9 +42,10 @@ pub struct Report {
 pub type Seen = BTreeMap<&'static str, u64>;
 
 /// Every key of [`Seen`].
-pub const SITUATIONS: [&str; 12] = [
+pub const SITUATIONS: [&str; 13] = [
     "app behind state",
     "conflicting votes",
+    "crashed twice after a precommit",
     "decided after round 0",
     "extension refused",
     "last block applied again",
@@ -60,6 +61,7 @@ pub const SITUATIONS: [&str; 12] = [
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Failure {
     pub seed: u64,
+    pub slow_answers: bool,
     pub at: Millis,
     pub kind: Kind,
     pub reason: String,
@@ -77,7 +79,12 @@ pub enum Kind {
 
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "seed {} at {} ms: {}", self.seed, self.at, self.reason)
+        let answers = if self.slow_answers { "slow" } else { "at once" };
+        write!(
+            f,
+            "seed {} at {} ms, answers {answers}: {}",
+            self.seed, self.at, self.reason
+        )
     }
 }
 
@@ -86,6 +93,7 @@ pub fn run(scenario: &Scenario, print: bool) -> Result<Report, Failure> {
     let mut sim = Sim::new(scenario, print);
     sim.run().map_err(|(kind, reason)| Failure {
         seed: scenario.seed,
+        slow_answers: scenario.slow_answers,
         at: sim.queue.now(),
         kind,
         reason,
@@ -184,6 +192,13 @@ struct Node {
     life: u32,
     crash_at: Option<CrashAt>,
     executing: bool,
+    /// The proposal under `CheckProposal` has no answer yet.
+    unchecked: bool,
+    /// The last precommit for a block that this node logged, and so may have
+    /// sent. For the checks only, so a crash keeps it.
+    precommitted: Option<(i64, i32, BlockId)>,
+    /// Crashes since then, at the same height.
+    crashes_since: u32,
     timer: Option<Timeout>,
     inbox: VecDeque<Input>,
     /// Votes the machine accepted at this height.
@@ -574,10 +589,18 @@ impl<'a> Sim<'a> {
         node.life += 1;
         node.crash_at = None;
         node.executing = false;
+        node.unchecked = false;
         node.timer = None;
         node.inbox.clear();
         node.votes.clear();
         node.forks.clear();
+        let height = node.height();
+        if node.precommitted.as_ref().is_some_and(|p| p.0 == height) {
+            node.crashes_since += 1;
+            if node.crashes_since == 2 {
+                self.saw("crashed twice after a precommit");
+            }
+        }
         self.crashes += 1;
         self.trace
             .line(format_args!("{} n{n} crashes", self.queue.now()));
@@ -652,7 +675,20 @@ impl<'a> Sim<'a> {
                 break;
             };
             self.crash_point(n)?;
-            self.nodes[n].disk.log(&input);
+            let node = &mut self.nodes[n];
+            node.disk.log(&input);
+            if let Input::Vote { vote, peer: None } = &input {
+                let last = node.precommitted.as_ref().map(|(h, r, _)| (*h, *r));
+                // After a restart, an older one can be logged again.
+                if vote.vote_type == VoteType::Precommit
+                    && vote.block_id != BlockId::default()
+                    && last < Some((vote.height, vote.round))
+                {
+                    let id = vote.block_id.clone();
+                    node.precommitted = Some((vote.height, vote.round, id));
+                    node.crashes_since = 0;
+                }
+            }
             self.crash_point(n)?;
             self.step(n, input)?;
         }
@@ -661,6 +697,9 @@ impl<'a> Sim<'a> {
 
     fn step(&mut self, n: usize, input: Input) -> Result<(), Stop> {
         let now = self.time(n);
+        if matches!(input, Input::ProposalChecked { .. }) {
+            self.nodes[n].unchecked = false;
+        }
         self.trace.line(format_args!(
             "{} n{n} {}",
             self.queue.now(),
@@ -710,6 +749,7 @@ impl<'a> Sim<'a> {
                 round,
                 block,
             } => {
+                self.nodes[n].unchecked = true;
                 let accepted = self.nodes[n].disk.chain.accepts(&block);
                 if !accepted {
                     self.saw("proposal refused");
@@ -898,6 +938,7 @@ impl<'a> Sim<'a> {
             }
         }
         if self.nodes[n].honest {
+            self.check_vote(n, &vote)?;
             let slot = (validator, vote.height, vote.round, vote.vote_type);
             let first = self
                 .honest_votes
@@ -911,6 +952,49 @@ impl<'a> Sim<'a> {
         self.nodes[n]
             .inbox
             .push_back(Input::Vote { vote, peer: None });
+        Ok(())
+    }
+
+    /// The voting rules that keep the chain from forking. To break one rarely
+    /// leads to a fork, so the votes themselves are checked.
+    fn check_vote(&self, n: usize, vote: &Vote) -> Result<(), Stop> {
+        let (height, round) = (vote.height, vote.round);
+        let node = &self.nodes[n];
+        // With slow answers the machine may leave out the prevote. The driver
+        // always answers first.
+        if node.unchecked && !self.scenario.slow_answers {
+            return broken(format!(
+                "voted at {height}/{round} before it checked the proposal"
+            ));
+        }
+        let polka = |round: i32| {
+            node.disk.chain.majority(node.votes.values().filter(|v| {
+                v.round == round && v.vote_type == VoteType::Prevote
+            }))
+        };
+        let id = &vote.block_id;
+        if vote.vote_type == VoteType::Prevote {
+            if let Some((h, locked, block)) = &node.precommitted {
+                let released = || {
+                    (locked + 1..=round)
+                        .any(|r| polka(r).is_some_and(|p| p != *block))
+                };
+                if *h == height && *locked < round && id != block && !released()
+                {
+                    return broken(format!(
+                        "prevoted another block at {height}/{round}, \
+                         locked since round {locked}"
+                    ));
+                }
+            }
+        } else if *id != BlockId::default() {
+            if polka(round).as_ref() != Some(id) {
+                return broken(format!(
+                    "precommitted a block at {height}/{round} \
+                     without +2/3 prevotes"
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -1185,6 +1269,9 @@ impl Node {
             life: 0,
             crash_at: None,
             executing: false,
+            unchecked: false,
+            precommitted: None,
+            crashes_since: 0,
             timer: None,
             inbox: VecDeque::new(),
             votes: BTreeMap::new(),

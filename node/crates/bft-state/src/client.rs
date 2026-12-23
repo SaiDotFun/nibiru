@@ -3,8 +3,7 @@ use std::net::TcpStream;
 use std::os::unix::net::UnixStream;
 use std::sync::{Mutex, PoisonError};
 
-use nibiru_bft_types::proto::{abci::*, Message};
-use nibiru_bft_types::Bytes;
+use nibiru_bft_types::proto::{abci::*, decode, Message};
 use nibiru_node_abci::Application;
 use nibiru_node_types::{Error, Result};
 
@@ -120,7 +119,7 @@ fn read_response(reader: &mut impl Read) -> Result<response::Value> {
     if body.len() as u64 != len {
         return Err(error("connection closed inside a message"));
     }
-    let response = Response::decode(Bytes::from(body)).map_err(error)?;
+    let response = decode::<Response>(body).map_err(error)?;
     response.value.ok_or_else(|| error("unknown response"))
 }
 
