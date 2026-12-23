@@ -1,0 +1,512 @@
+#!/usr/bin/env python3
+"""Move a four-validator localnet from IAVL to the flat store.
+
+Runs IAVL with bank, staking, Wasm and EVM transactions, halts every node at
+the same height H, imports H separately on each node, then starts all four with
+--flat-store. The nodes must agree on every hash from H+1 on and keep producing
+blocks with all four signatures. Then:
+
+1. One node gets SIGKILL and must catch up.
+2. All four get SIGKILL at once with transactions in flight, so no peer can hide a
+   block that a flat store lost.
+3. Governance passes a software upgrade without store changes. Every node halts at
+   that height and goes on with --next-nibid, which has the handler. Build it with
+   -tags "pebbledb nibiru_upgrade_e2e_next".
+
+A failed check is recorded and the run goes on; the exit code is nonzero if any
+failed.
+
+Node i listens on 127.0.0.(11+i), which needs Linux.
+
+  contrib/flat-shadow/localnet4.py --nibid BIN --next-nibid BIN --flat-import BIN \
+    --home NEW_DIR
+"""
+import argparse
+import base64
+import concurrent.futures
+import hashlib
+import json
+import os
+import random
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+from localnet import (FAILED, OTHER, P2P_PORT, REPO, Evm, Failed, Localnet, attempt, check, edit,
+                      equal, finish, missing, run)
+
+COUNT = 4
+CHAIN_ID = "nibiru-localnet-0"
+UPGRADE = "e2e-x-upgrade-next"  # app/upgrades/e2e_next.go
+# The bank account of the key that `cast` spends from.
+EVM_ACCOUNT = "nibi1ltez0kkshywzm675rkh8rj2eaf8et78cqjqrhc"
+
+
+def create(nibid, out):
+    """Write four homes with one genesis. `nibid testnet` panics on app.toml."""
+    nets = []
+    for i in range(COUNT):
+        net = Localnet(nibid, f"{out}/node{i}", f"127.0.0.{11 + i}", f"node{i}")
+        os.makedirs(net.home)
+        net.flags = ["--json-rpc.enable", "--json-rpc.enable-indexer", "--grpc.enable"]
+        cli = ["--home", net.home]
+        run(nibid, "init", net.signer, "--chain-id", CHAIN_ID, *cli)
+        run(nibid, "config", "keyring-backend", "test", *cli)
+        run(nibid, "config", "chain-id", CHAIN_ID, *cli)
+        run(nibid, "keys", "add", net.signer, "--keyring-backend", "test", *cli)
+        nets.append(net)
+    first, *others = [f"{net.home}/config" for net in nets]
+    home = ["--home", nets[0].home]
+    for account in [address(net) for net in nets] + [EVM_ACCOUNT]:
+        run(nibid, "genesis", "add-genesis-account", account, "1000000000unibi", *home)
+    with open(f"{first}/genesis.json") as f:
+        genesis = json.load(f)
+    genesis["app_state"]["sudo"]["sudoers"]["root"] = address(nets[0])  # Must not be empty.
+    genesis["app_state"]["gov"]["params"].update(
+        voting_period="20s", min_deposit=[{"denom": "unibi", "amount": "1000"}])
+    with open(f"{first}/genesis.json", "w") as f:
+        json.dump(genesis, f)
+    for config in others:
+        shutil.copy(f"{first}/genesis.json", config)
+    os.makedirs(f"{first}/gentx")
+    for net in nets:
+        run(nibid, "genesis", "gentx", net.signer, "100000000unibi", "--chain-id", CHAIN_ID,
+            "--keyring-backend", "test", "--home", net.home,
+            "--output-document", f"{first}/gentx/{net.signer}.json")
+    run(nibid, "genesis", "collect-gentxs", *home)
+    run(nibid, "genesis", "validate-genesis", *home)
+    for config in others:
+        shutil.copy(f"{first}/genesis.json", config)
+    peers = [run(nibid, "tendermint", "show-node-id", "--home", net.home) + f"@{net.host}:{P2P_PORT}"
+             for net in nets]
+    for i, net in enumerate(nets):
+        edit(f"{net.home}/config/config.toml", net.host, {
+            "persistent_peers": f'"{",".join(peers[:i] + peers[i + 1:])}"',
+            "allow_duplicate_ip": "true",  # Every connection comes from 127.0.0.1.
+            "addr_book_strict": "false",
+            "timeout_commit": '"1s"',
+        })
+        edit(f"{net.home}/config/app.toml", net.host, {})
+    return nets
+
+
+def address(net, *args):
+    return run(net.nibid, "keys", "show", net.signer, *args, "-a", "--keyring-backend", "test",
+               "--home", net.home)
+
+
+def halt_all(nets, H):
+    """Stop every node right after it commits H.
+
+    A node can miss the last votes for H when the others exit first. It then
+    gets H from one peer: two of four nodes cannot commit H+1.
+    """
+    halt = f"--halt-height={H}"
+    for net in nets:
+        net.start_node(halt)
+    end = time.time() + 90
+    while time.time() < end and sum(n.node.poll() is None for n in nets) > 1:
+        time.sleep(0.2)
+    time.sleep(5)
+    late = [n for n in nets if n.node.poll() is None]
+    done = [n for n in nets if n not in late]
+    if not check(done, f"a node halts at height {H}"):
+        raise Failed("no node halted")
+    for net in late:
+        net.stop()
+    for net in late:
+        print(f"{net.signer} missed height {H}, catching up from {done[0].signer}")
+        done[0].start_node()
+        net.start_node(halt)
+        try:
+            net.node.wait(60)
+        except subprocess.TimeoutExpired:
+            check(False, f"{net.signer} reaches height {H}")
+        done[0].stop()
+
+
+def imported(flat_import, net):
+    out = run(flat_import, "-source", f"{net.home}/data", "-dest", f"{net.home}/data",
+              timeout=300)
+    return (int(re.search(r"^height +(\d+)", out, re.M)[1]),
+            re.search(r"^IAVL app hash +(\w+)", out, re.M)[1],
+            re.search(r"^flat app hash +(\w+)", out, re.M)[1])
+
+
+def same(values, what):
+    agreed = len(set(values)) == 1
+    check(agreed and not missing(values), f"{what}: {values[0] if agreed else values}")
+    return values[0]
+
+
+def block_id(net, height):
+    return net.rpc(f"block?height={height}")["block_id"]["hash"]
+
+
+def returned(net, height):
+    """The app hash that this node's own app returned for height."""
+    result = net.rpc(f"block_results?height={height}")["app_hash"]
+    return base64.b64decode(result).hex().upper()
+
+
+def signatures(net, height):
+    commit = net.rpc(f"commit?height={height}")["signed_header"]["commit"]
+    return sum(s["block_id_flag"] == 2 for s in commit["signatures"])
+
+
+def wait_all(nets, height):
+    for net in nets:
+        net.wait(height)
+
+
+def wait_all_sign(nets, limit=60):
+    """All validators sign one block. A late vote may miss a single block."""
+    height, end = nets[0].height(), time.time() + limit
+    while time.time() < end:
+        net = nets[0]
+        net.wait(height + 1)
+        if signatures(net, height) == COUNT:
+            return check(True, f"all {COUNT} validators signed height {height}")
+        height += 1
+    check(False, f"all {COUNT} validators sign a block within {limit} s")
+
+
+def landed(net, low, high):
+    """Return {hash: (kind, code)} for each transaction in blocks low to high. This
+    reads blocks, because the index can miss the last block before a crash."""
+    found = {}
+    for height in range(low, high + 1):
+        txs = net.rpc(f"block?height={height}")["block"]["data"]["txs"] or []
+        if not txs:
+            continue
+        results = net.rpc(f"block_results?height={height}")["txs_results"]
+        for tx, result in zip(txs, results):
+            raw = base64.b64decode(tx)
+            kind = ("unibi" if b"MsgSend" in raw
+                    else "count" if b"MsgExecuteContract" in raw else "other")
+            found[hashlib.sha256(raw).hexdigest().upper()] = kind, result["code"]
+    return found
+
+
+def kill_all(nets, addrs, contract, sent):
+    """SIGKILL every node at once while each one takes transactions."""
+    accepted, stop = set(), threading.Event()
+
+    def flood(i):
+        net, turn = nets[i], 0
+        while not stop.is_set():
+            kind = ("unibi", "count")[turn % 2]
+            args = (("bank", "send", addrs[i], OTHER, "7unibi") if kind == "unibi"
+                    else ("wasm", "execute", contract, '{"increment":{}}'))
+            try:
+                out = json.loads(run(
+                    net.nibid, "tx", *args, "--from", net.signer, *net.client, "--gas",
+                    "3000000", "--fees", "3000000unibi", "-y", "--output", "json"))
+            except (Failed, ValueError, subprocess.TimeoutExpired):
+                continue  # The node is gone, or the last block changed the sequence.
+            if out["code"] == 0:
+                accepted.add(out["txhash"])
+                turn += 1
+            time.sleep(0.1)
+
+    low = min(net.height() for net in nets)
+    threads = [threading.Thread(target=flood, args=(i,)) for i in range(COUNT)]
+    for thread in threads:
+        thread.start()
+    time.sleep(6 + 2 * random.random())
+    tops = [net.height() - 1 for net in nets]
+    known = [(block_id(net, top), returned(net, top)) for net, top in zip(nets, tops)]
+    alive = [net.node.poll() is None for net in nets]
+    for net in nets:
+        net.node.send_signal(signal.SIGKILL)
+    stop.set()
+    for net in nets:
+        net.node.wait()
+    for thread in threads:
+        thread.join()
+    check(all(alive), f"all {COUNT} nodes ran until the kill, {len(accepted)} transactions accepted")
+
+    for net in nets:
+        net.start_flat()
+    wait_all(nets, max(tops) + 4)
+    heights = [attempt(net.recovered, f"{net.signer} after the kill of all") for net in nets]
+    print(f"heights at the kill, (app, store, state): {heights}")
+    for net, top, was in zip(nets, tops, known):
+        now = same([(block_id(n, top), returned(n, top)) for n in nets],
+                   f"block and app hash of {top} after the kill of all")
+        equal(list(now), list(was), f"{net.signer} kept block {top}")
+    # The mempools died with the nodes, so nothing else can arrive after this.
+    # Count what is in the blocks, not the replies: a node can die before it replies.
+    found = landed(nets[0], low + 1, max(net.height() for net in nets))
+    lost = len(accepted - found.keys())
+    print(f"{len(found)} transactions are in blocks, {lost} accepted ones died in a mempool")
+    check(found and all(kind in sent and code == 0 for kind, code in found.values()),
+          "transactions in flight landed with code 0")
+    for kind, code in found.values():
+        if kind in sent and code == 0:
+            sent[kind] += 7 if kind == "unibi" else 1
+
+
+def rollback(nets, *flags):
+    """Undo the last block of one stopped node, which must then get it again: from its
+    own block store, or with --hard from its peers."""
+    net, what = nets[-1], " ".join(("rollback", *flags))
+    net.stop()
+    try:
+        run(net.nibid, "prune", "--home", net.home)
+        check(False, "prune is refused on the flat store")
+    except Failed as e:
+        check("flat.db" in str(e), f"prune is refused on the flat store: {str(e)[-160:]}")
+    height, app_hash = net.rollback(*flags)
+    net.start_flat()
+    net.wait(nets[0].height() + 2)
+    equal(net.recovered(what), (height, height + (not flags), height), f"{what}: heights at the start")
+    equal(net.app_info(), (height, app_hash), f"{what}: height and hash the store starts with")
+    same([app_hash] + [n.app_hash(height + 1) for n in nets], f"{what}: app hash of {height}")
+    same([(block_id(n, height + 1), returned(n, height + 1)) for n in nets],
+         f"{what}: block {height + 1} and its app hash again")
+
+
+def upgrade(nets, next_nibid):
+    """Pass a height-based upgrade, halt every node there, go on with next_nibid."""
+    first = nets[0]
+    account = first.query("auth", "module-account", "gov")
+    account = account.get("account", account)
+    authority = account.get("base_account", account)["address"]
+    U = first.height() + 40  # The vote takes 20 s, and a block at least 1 s.
+    path = f"{first.home}/upgrade.json"
+    with open(path, "w") as f:
+        json.dump({"messages": [{
+            "@type": "/cosmos.upgrade.v1beta1.MsgSoftwareUpgrade", "authority": authority,
+            "plan": {"name": UPGRADE, "height": str(U), "info": ""},
+        }], "metadata": "", "deposit": "1000unibi", "title": UPGRADE, "summary": UPGRADE}, f)
+    if not first.tx("gov", "submit-proposal", path):
+        raise Failed("the upgrade proposal was not submitted")
+    for net in nets:
+        attempt(net.tx, "gov", "vote", "1", "yes")
+
+    end = time.time() + 180
+    halted = f'UPGRADE "{UPGRADE}" NEEDED at'
+    waiting = list(nets)
+    while waiting and time.time() < end:
+        # The log may escape the quotes.
+        waiting = [n for n in waiting if halted not in n.output().replace("\\", "")]
+        time.sleep(0.5)
+    if not check(not waiting, f"every node halts for the upgrade at height {U}"):
+        raise Failed(f"no halt on {[n.signer for n in waiting]}: "
+                     f"{first.query('gov', 'proposal', '1')}")
+    for net in nets:
+        info = json.loads(read(f"{net.home}/data/upgrade-info.json"))
+        check((info["name"], int(info["height"])) == (UPGRADE, U), f"{net.signer} wrote {info}")
+        # Consensus has stopped after a panic, and the process may have too.
+        if net.node.poll() is None:
+            net.node.kill()
+        net.node.wait()
+
+    for net in nets:
+        net.nibid = next_nibid
+        net.start_flat()
+    wait_all(nets, U + 5)
+    for net in nets:
+        attempt(net.recovered, f"{net.signer} with the next binary")
+        applied = attempt(net.query, "upgrade", "applied", UPGRADE)
+        equal(applied and int(applied["header"]["height"]), U, f"{net.signer} applied the upgrade at")
+    last = same([returned(net, U - 1) for net in nets], f"app hash after {U - 1}, before the upgrade")
+    check(same([net.app_hash(U) for net in nets], "header U") == last,
+          "header U carries the hash from before the upgrade")
+    done = same([returned(net, U) for net in nets], "app hash of the upgrade block")
+    check(same([net.app_hash(U + 1) for net in nets], "header U+1") == done, "header U+1 carries it")
+    print(f"U = {U}")
+
+
+def milestone(nets, flat_import, next_nibid):
+    with open(f"{REPO}/x/cli/localnet.sh") as f:
+        mnemonic = re.search(r'^MNEMONIC="(.*)"', f.read(), re.M)[1]
+    key = run("cast", "wallet", "private-key", mnemonic, "m/44'/118'/0'/0/0")
+    addrs = [address(net) for net in nets]
+    vals = [address(net, "--bech", "val") for net in nets]
+
+    print("== IAVL")
+    for net in nets:
+        net.start_node()
+    wait_all(nets, 2)
+    sent = {"unibi": 0, "count": 0, "staked": COUNT * 100000000}
+    first = nets[0]
+
+    evm = Evm(f"http://{first.host}:8545", key)
+
+    def evm_agree(label):
+        """Every node must return the same EVM state, not only the same hash."""
+        height = max(net.height() for net in nets)
+        wait_all(nets, height + 1)
+        states = [attempt(evm.read, height, f"http://{net.host}:8545") for net in nets]
+        for net, state in zip(nets, states):
+            evm.same(state, states[0], f"{label}: {net.signer} at {height}")
+            attempt(net.own_evm)
+        return states[0]
+
+    attempt(evm.prepare)
+    evm_before = evm_agree("IAVL")
+    if FAILED:
+        raise Failed("EVM calls fail on IAVL, so the rest would prove nothing")
+
+    def instantiate():
+        first.tx("wasm", "store", f"{REPO}/evm/precompile/test/hello_world_counter.wasm")
+        code = first.query("wasm", "list-code")["code_infos"][-1]["code_id"]
+        first.tx("wasm", "instantiate", code, '{"count":0}', "--label", "c", "--no-admin")
+        return first.query("wasm", "list-contract-by-code", code)["contracts"][-1]
+
+    contract = attempt(instantiate) or "none"
+    count_query = base64.b64encode(b'{"count":{}}').decode()
+
+    def traffic(i):
+        """One transaction of each kind, sent through node i."""
+        net = nets[i]
+        if attempt(net.tx, "bank", "send", addrs[i], OTHER, "7unibi"):
+            sent["unibi"] += 7
+        if attempt(net.tx, "wasm", "execute", contract, '{"increment":{}}'):
+            sent["count"] += 1
+        if attempt(net.tx, "staking", "delegate", vals[(i + 1) % COUNT], "1000000unibi"):
+            sent["staked"] += 1000000
+        transfer = attempt(
+            run, "cast", "send", "0x000000000000000000000000000000000000dEaD", "--value",
+            "0.01ether", "--private-key", key, "--legacy", "--json",
+            "--rpc-url", f"http://{net.host}:8545")
+        check(transfer and json.loads(transfer)["status"] == "0x1", f"EVM transfer through {net.signer}")
+
+    def state(net, height):
+        at = ("--height", str(height))
+        staked = sum(int(net.query("staking", "validator", v, *at)["tokens"]) for v in vals)
+        reply = attempt(net.query, "wasm", "contract-state", "smart", contract, count_query,
+                        "--b64", *at)
+        return (net.balance(height), reply and reply["data"]["count"], staked,
+                json.dumps(net.query("bank", "balances", EVM_ACCOUNT, *at)["balances"]))
+
+    def agree(label):
+        height = max(net.height() for net in nets)
+        wait_all(nets, height + 1)
+        same([block_id(net, height) for net in nets], f"{label}: block {height}")
+        same([returned(net, height) for net in nets], f"{label}: app hash after {height}")
+        agreed = same([state(net, height) for net in nets], f"{label}: state at {height}")
+        equal(list(agreed[:3]), list(sent.values()), f"{label}: what the transactions add up to")
+        return agreed
+
+    traffic(0)
+    traffic(1)
+    before = agree("IAVL")
+    for net in nets:
+        net.stop()
+
+    print("== Halt and Import")
+    # Far enough ahead for four restarts that may be a block apart.
+    H = int(re.search(r'"height": *"(\d+)"', read(f"{first.home}/data/priv_validator_state.json"))[1]) + 5
+    halt_all(nets, H)
+    with concurrent.futures.ThreadPoolExecutor(COUNT) as pool:
+        results = list(pool.map(lambda net: imported(flat_import, net), nets))
+    height, iavl_hash, flat_hash = same(results, "height, IAVL hash and flat hash of the import")
+    check(height == H, f"every node stopped at H = {H}")
+
+    print("== Flat")
+    for net in nets:
+        net.start_flat()
+    wait_all(nets, H + 3)
+    for net in nets:
+        attempt(net.recovered, f"first flat start of {net.signer}")
+    check(same([net.app_hash(H + 1) for net in nets], "header H+1") == iavl_hash,
+          "header H+1 carries the IAVL hash of H")
+    new = same([returned(net, H + 1) for net in nets], "hash each node returned for H+1")
+    check(same([net.app_hash(H + 2) for net in nets], "header H+2") == new,
+          "header H+2 carries that hash")
+    check(new not in (iavl_hash, flat_hash), "that hash is new")
+    equal(same([state(net, H + 1) for net in nets], "state at H+1"), before,
+          "the switch leaves the state unchanged")
+    for net in nets:
+        evm.same(attempt(evm.read, H + 1, f"http://{net.host}:8545"), evm_before,
+                 f"the switch leaves EVM state unchanged on {net.signer}")
+    attempt(evm.step, 1)
+    for i in range(COUNT):
+        traffic(i)
+    agree("flat")
+    evm_agree("flat")
+    wait_all_sign(nets)
+
+    print("== Kill One")
+    victim, rest = nets[-1], nets[:-1]
+    top = first.height()
+    victim.stop(signal.SIGKILL)
+    traffic(0)
+    attempt(evm.step, 2)  # The victim must get this from its peers.
+    wait_all(rest, top + 5)
+    same([block_id(net, top + 4) for net in rest], "three validators go on: block")
+    victim.start_flat()
+    victim.wait(first.height() + 2)
+    attempt(victim.recovered, "the killed node")
+    traffic(COUNT - 1)
+    agree("after the kill")
+    evm_agree("after the kill")
+    wait_all_sign(nets)
+    wait_all(nets, first.height() + 10)
+    agree("ten blocks later")
+
+    for i in range(3):
+        print(f"== Kill All, Round {i + 1}")
+        was = evm_agree("before the kill of all")
+        kill_all(nets, addrs, contract, sent)
+        agree("after the kill of all")
+        evm.same(evm_agree("after the kill of all"), was, "EVM state after the kill of all")
+        wait_all_sign(nets)
+
+    print("== Upgrade on Flat")
+    was = evm_agree("before the upgrade")
+    upgrade(nets, next_nibid)
+    agree("after the upgrade")
+    evm.same(evm_agree("after the upgrade"), was, "EVM state after the upgrade")
+    attempt(evm.step, 3)
+    for i in range(COUNT):
+        traffic(i)
+    agree("traffic after the upgrade")
+    evm_agree("traffic after the upgrade")
+    wait_all_sign(nets)
+
+    print("== Rollback on Flat")
+    for flags in ((), ("--hard",)):
+        attempt(rollback, nets, *flags)
+        attempt(agree, "after the rollback")
+        attempt(evm_agree, "after the rollback")
+        attempt(wait_all_sign, nets)
+    for net in nets:
+        net.stop()
+
+
+def read(path):
+    with open(path) as f:
+        return f.read()
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--nibid", required=True)
+    ap.add_argument("--next-nibid", required=True, help="binary with the upgrade handler")
+    ap.add_argument("--flat-import", required=True)
+    ap.add_argument("--home", required=True, help="new directory for the four nodes")
+    a = ap.parse_args()
+    if os.path.exists(a.home):
+        sys.exit(f"{a.home} exists")
+    nets = create(os.path.abspath(a.nibid), os.path.abspath(a.home))
+    try:
+        attempt(milestone, nets, os.path.abspath(a.flat_import), os.path.abspath(a.next_nibid))
+    finally:
+        for net in nets:
+            if net.node is not None and net.node.poll() is None:
+                net.node.kill()
+                net.node.wait()
+    finish()
+
+
+if __name__ == "__main__":
+    main()

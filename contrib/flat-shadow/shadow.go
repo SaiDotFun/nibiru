@@ -13,7 +13,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	sm "github.com/NibiruChain/nibiru/v2/bft/state"
 	"github.com/NibiruChain/nibiru/v2/bft/store"
-	"github.com/NibiruChain/nibiru/v2/bft/types"
+	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 
 	"github.com/NibiruChain/nibiru/v2/app"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
@@ -60,7 +60,7 @@ func (c Chain) Request(height int64) (*abci.RequestFinalizeBlock, error) {
 	if block == nil {
 		return nil, fmt.Errorf("block %d is not in the block store", height)
 	}
-	var lastVals *types.ValidatorSet
+	var lastVals *cmttypes.ValidatorSet
 	if height > c.Tip.InitialHeight {
 		if lastVals, err = c.States.LoadValidators(height - 1); err != nil {
 			return nil, fmt.Errorf("validators at height %d: %w", height-1, err)
@@ -171,12 +171,15 @@ func (s *Side) execute(req *abci.RequestFinalizeBlock) (res *abci.ResponseFinali
 // a *Divergence for the first difference. A side that is behind, for example
 // after an interrupted run, first catches up alone.
 //
-// IAVL must reproduce the chain's app hashes. Shadow has its own app hash
-// scheme unless sameHash is set.
+// IAVL must reproduce the chain's app hashes up to FlatFrom. Shadow has its own
+// app hash scheme unless SameHash is set.
 type Replay struct {
 	Chain        Chain
 	IAVL, Shadow *Side
 	SameHash     bool
+	// FlatFrom is the first height that the chain committed on the flat store,
+	// or 0. From there Shadow must reproduce the app hashes instead of IAVL.
+	FlatFrom int64
 	// ScanEvery compares every record each time this many blocks pass. The
 	// whole state is always compared at the start and at the end.
 	ScanEvery int64
@@ -223,11 +226,12 @@ func (r Replay) step(height int64, runA, runB bool) error {
 	if err != nil {
 		return err
 	}
+	onFlat := r.FlatFrom != 0 && height >= r.FlatFrom
 	var resA, resB *abci.ResponseFinalizeBlock
 	var errA, errB error
 	if runA {
 		if resA, errA = r.IAVL.execute(req); errA == nil {
-			errA = r.checkRecorded(r.IAVL, resA, height, true)
+			errA = r.checkRecorded(r.IAVL, resA, height, !onFlat)
 		}
 	}
 	if runB {
@@ -247,7 +251,7 @@ func (r Replay) step(height int64, runA, runB bool) error {
 		}
 	}
 	if runB {
-		return r.checkRecorded(r.Shadow, resB, height, r.SameHash)
+		return r.checkRecorded(r.Shadow, resB, height, onFlat != r.SameHash)
 	}
 	return nil
 }
@@ -387,10 +391,10 @@ func scanStore(height int64, name string, a, b storetypes.KVStore) (records int,
 }
 
 // InitChain starts an empty app from genesis as consensus does.
-func InitChain(s *Side, genesis *types.GenesisDoc) (*abci.ResponseInitChain, error) {
-	validators := make([]*types.Validator, len(genesis.Validators))
+func InitChain(s *Side, genesis *cmttypes.GenesisDoc) (*abci.ResponseInitChain, error) {
+	validators := make([]*cmttypes.Validator, len(genesis.Validators))
 	for i, v := range genesis.Validators {
-		validators[i] = types.NewValidator(v.PubKey, v.Power)
+		validators[i] = cmttypes.NewValidator(v.PubKey, v.Power)
 	}
 	params := genesis.ConsensusParams.ToProto()
 	return s.App.ABCIServer().InitChain(context.Background(), &abci.RequestInitChain{
@@ -398,7 +402,7 @@ func InitChain(s *Side, genesis *types.GenesisDoc) (*abci.ResponseInitChain, err
 		ChainId:         genesis.ChainID,
 		InitialHeight:   genesis.InitialHeight,
 		ConsensusParams: &params,
-		Validators:      types.TM2PB.ValidatorUpdates(types.NewValidatorSet(validators)),
+		Validators:      cmttypes.TM2PB.ValidatorUpdates(cmttypes.NewValidatorSet(validators)),
 		AppStateBytes:   genesis.AppState,
 	})
 }
