@@ -345,6 +345,13 @@ func parseCoin(denom string, amount sdkmath.Int) (sdk.Coins, error) {
 	return sdk.Coins{coin}, nil
 }
 
+// isModuleOrBlocked refuses module accounts as token factory does, including
+// ones the bank keeper does not block, such as gov.
+func (h *XHost) isModuleOrBlocked(ctx sdk.Context, addr sdk.AccAddress) bool {
+	_, isModule := h.accounts.GetAccount(ctx, addr).(authtypes.ModuleAccountI)
+	return isModule || h.bank.BlockedAddr(addr)
+}
+
 // moduleWith checks the permission up front because the bank keeper panics
 // on a module account without it.
 func (h *XHost) moduleWith(ctx sdk.Context, name, permission string) error {
@@ -366,6 +373,9 @@ func (h *XHost) mint(ctx sdk.Context, role string, grant XGrant, op XMint) error
 	to, err := sdk.AccAddressFromBech32(op.To)
 	if err != nil {
 		return err
+	}
+	if h.isModuleOrBlocked(ctx, to) {
+		return unauthorized("may not mint to %s", to)
 	}
 	if err := h.moduleWith(ctx, grant.Module, authtypes.Minter); err != nil {
 		return err
@@ -398,7 +408,7 @@ func (h *XHost) burn(ctx sdk.Context, actor sdk.AccAddress, role string, grant X
 			return err
 		}
 	}
-	if _, isModule := h.accounts.GetAccount(ctx, from).(authtypes.ModuleAccountI); isModule || h.bank.BlockedAddr(from) {
+	if h.isModuleOrBlocked(ctx, from) {
 		return unauthorized("may not burn from %s", from)
 	}
 	if err := h.moduleWith(ctx, grant.Module, authtypes.Burner); err != nil {

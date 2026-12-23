@@ -165,6 +165,7 @@ func TestXGrantMintBurn(t *testing.T) {
 
 	for name, msg := range map[string]XMsg{
 		"denom outside grant": mintOp("unibi", 5, f.user),
+		"mint to module":      mintOp("tf/a", 5, authtypes.NewModuleAddress(xTestModule)),
 		"burn outside grant":  {Burn: &XBurn{Denom: "tf/b", Amount: sdkmath.NewInt(1)}},
 		"burn from module": {Burn: &XBurn{
 			Denom: "tf/a", Amount: sdkmath.NewInt(1), From: authtypes.NewModuleAddress(xTestModule).String(),
