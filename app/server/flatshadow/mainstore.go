@@ -16,14 +16,15 @@ import (
 const StoreFlag = "flat-store"
 
 // OpenStore opens the flat database as the application's own. It must hold an
-// adopted import: an empty one would start a new chain.
-func OpenStore(dataDir string, logger log.Logger) (dbm.DB, error) {
+// adopted import, because an empty one would start a new chain, unless stateSync
+// says that a snapshot will fill it.
+func OpenStore(dataDir string, stateSync bool, logger log.Logger) (dbm.DB, error) {
 	s := &Shadow{dataDir: dataDir, logger: logger}
 	height, err := s.copiedHeight()
 	if err != nil {
 		return nil, err
 	}
-	if height == 0 {
+	if height == 0 && !stateSync {
 		return nil, fmt.Errorf("--%s: %s has no adopted state; import it first", StoreFlag, s.path(flatName))
 	}
 	db, _, err := s.openFlat()

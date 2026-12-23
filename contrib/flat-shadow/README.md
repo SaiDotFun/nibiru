@@ -38,3 +38,12 @@ This finds a record that changed without a reported write.
 
 An interrupted run can be repeated. An app that is behind catches up alone and
 is then compared again. The exit code is 0 without a difference and 1 otherwise.
+
+## Localnet Checks
+
+`localnet.py` moves a one-validator localnet from IAVL to the flat store and
+kills it several times. `localnet_history.py` checks what comes after the
+switch: heights below it before and after `flat-backfill`, pruning past it, and
+a second node that joins by state sync. Each script needs `cast`, the default
+localnet ports and a new `--home`; the second one also uses those ports plus
+10000. Build `nibid`, `flat-import` and `flat-backfill` with `-tags pebbledb`.

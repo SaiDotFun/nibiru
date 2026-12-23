@@ -198,8 +198,11 @@ func TestShadowNeedsPebble(t *testing.T) {
 // The copy that followed an IAVL node opens as the application's own store, at
 // the same height and with the same state.
 func TestOpenTheCopyAsTheMainStore(t *testing.T) {
-	_, err := OpenStore(t.TempDir(), log.NewNopLogger())
+	_, err := OpenStore(t.TempDir(), false, log.NewNopLogger())
 	require.ErrorContains(t, err, "import it first")
+	empty, err := OpenStore(t.TempDir(), true, log.NewNopLogger())
+	require.NoError(t, err, "a node that joins by state sync starts empty")
+	require.NoError(t, empty.Close())
 
 	n := newNode(t)
 	n.blocks(3)
@@ -209,7 +212,7 @@ func TestOpenTheCopyAsTheMainStore(t *testing.T) {
 	_, err = CloseStore(n.app)
 	require.ErrorContains(t, err, "did not select the flat store")
 
-	db, err := OpenStore(n.dir, log.NewNopLogger())
+	db, err := OpenStore(n.dir, false, log.NewNopLogger())
 	require.NoError(t, err)
 	option, err := StoreOption(db, log.NewNopLogger())
 	require.NoError(t, err)

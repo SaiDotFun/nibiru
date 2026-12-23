@@ -289,7 +289,7 @@ func openAppDB(ctx *sdkserver.Context, home string) (dbm.DB, error) {
 	if ctx.Viper.GetBool(flatshadow.Flag) {
 		return nil, fmt.Errorf("--%s and --%s cannot be used together", flatshadow.StoreFlag, flatshadow.Flag)
 	}
-	return flatshadow.OpenStore(dataDir, ctx.Logger)
+	return flatshadow.OpenStore(dataDir, ctx.Config.StateSync.Enable, ctx.Logger)
 }
 
 func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
