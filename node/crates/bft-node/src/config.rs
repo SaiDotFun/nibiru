@@ -6,6 +6,7 @@ use std::time::Duration;
 use nibiru_bft_p2p::{ConnConfig, NetAddress, NodeId, SwitchConfig};
 use serde::{Deserialize, Deserializer};
 
+use crate::validator::{Consensus, Mempool, GO_BACKEND};
 use crate::Result;
 
 /// The settings that this node reads from Go's `config.toml`. It ignores the
@@ -22,6 +23,8 @@ pub struct Config {
     pub p2p: P2p,
     /// Only a node without any state uses this.
     pub statesync: crate::statesync::Settings,
+    pub mempool: Mempool,
+    pub consensus: Consensus,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -31,7 +34,13 @@ pub struct Base {
     pub moniker: String,
     pub genesis_file: PathBuf,
     pub node_key_file: PathBuf,
+    pub priv_validator_key_file: PathBuf,
+    pub priv_validator_state_file: PathBuf,
+    /// Listen here for a signer in another process, instead of the files.
+    pub priv_validator_laddr: String,
     pub db_dir: PathBuf,
+    /// What a Go node in this home keeps its databases in.
+    pub db_backend: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -58,7 +67,11 @@ impl Default for Base {
             moniker: "anonymous".into(),
             genesis_file: "config/genesis.json".into(),
             node_key_file: "config/node_key.json".into(),
+            priv_validator_key_file: "config/priv_validator_key.json".into(),
+            priv_validator_state_file: "data/priv_validator_state.json".into(),
+            priv_validator_laddr: String::new(),
             db_dir: "data".into(),
+            db_backend: GO_BACKEND.into(),
         }
     }
 }

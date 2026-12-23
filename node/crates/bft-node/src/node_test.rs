@@ -4,13 +4,16 @@ use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use nibiru_bft::Signer;
 use nibiru_bft_state::SocketClient;
 use nibiru_bft_types::proto::abci::*;
+use nibiru_bft_types::Bytes;
+use nibiru_bft_wal::FileSigner;
 use nibiru_node_abci::Application;
 use nibiru_node_types::{Error as AppError, Result as AppResult};
 use serde_json::Value;
 
-use crate::{Config, Node};
+use crate::{Config, Node, Role};
 
 /// The Go validators of `testdata/localnet`. They stop when this is dropped,
 /// because their standard input closes.
@@ -21,10 +24,11 @@ pub(crate) struct Localnet {
 }
 
 impl Localnet {
-    pub(crate) fn start(home: &std::path::Path) -> Self {
+    pub(crate) fn start(home: &std::path::Path, args: &[&str]) -> Self {
         let mut process = Command::new("go")
             .args(["run", "./node/crates/bft-node/testdata/localnet"])
             .arg(home)
+            .args(args)
             .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -81,9 +85,9 @@ impl Drop for Localnet {
     }
 }
 
-pub(crate) async fn start(config: &Config) -> Node {
+pub(crate) async fn start(config: &Config, role: Role) -> Node {
     let app = SocketClient::connect(&config.base.proxy_app).unwrap();
-    Node::start(config, Arc::new(app)).await.unwrap()
+    Node::start(config, Arc::new(app), role).await.unwrap()
 }
 
 pub(crate) async fn reach(net: &Localnet, node: &Node, height: i64) {
@@ -111,7 +115,7 @@ async fn follows_a_go_localnet() {
         .try_init()
         .ok();
     let home = tempfile::tempdir().unwrap();
-    let net = Localnet::start(home.path());
+    let net = Localnet::start(home.path(), &[]);
     let config = Config::load(home.path()).unwrap();
 
     // Without this, a network that makes no blocks looks like our fault.
@@ -121,14 +125,14 @@ async fn follows_a_go_localnet() {
     let unknown = format!("{}@no-such-host.invalid:26656", "00".repeat(20));
     config.p2p.persistent_peers =
         format!("{unknown},{}", config.p2p.persistent_peers);
-    let node = start(&config).await;
+    let node = start(&config, Role::Follower).await;
     let first = net.height() + 5;
     reach(&net, &node, first).await;
     node.stop().await.unwrap();
 
     // The network moves on, so this start has blocks to catch up with.
     net.reach(first + 10).await;
-    let node = start(&config).await;
+    let node = start(&config, Role::Follower).await;
     let last = net.height() + 5;
     reach(&net, &node, last).await;
     let store = node.store.clone();
@@ -202,11 +206,11 @@ impl Application for Failing {
 #[tokio::test(flavor = "multi_thread")]
 async fn ends_when_the_application_fails() {
     let home = tempfile::tempdir().unwrap();
-    let net = Localnet::start(home.path());
+    let net = Localnet::start(home.path(), &[]);
     let config = Config::load(home.path()).unwrap();
     let app = SocketClient::connect(&config.base.proxy_app).unwrap();
     let app = Arc::new(Failing(app));
-    let mut node = Node::start(&config, app).await.unwrap();
+    let mut node = Node::start(&config, app, Role::Follower).await.unwrap();
     let addr = config.listen().unwrap().unwrap();
     assert!(TcpListener::bind(addr).is_err(), "the node listens");
     net.reach(6).await;
@@ -221,4 +225,47 @@ async fn ends_when_the_application_fails() {
     let stopped = tokio::time::timeout(Duration::from_secs(10), node.stop());
     stopped.await.expect("stops").unwrap();
     assert_eq!(store.state().unwrap().unwrap().last_block_height, 4);
+}
+
+/// A transaction given to this node gets into a block that a Go validator
+/// proposes, and one given to a Go validator gets into a block that this node
+/// proposes.
+#[tokio::test(flavor = "multi_thread")]
+async fn exchanges_transactions_with_go() {
+    let home = tempfile::tempdir().unwrap();
+    let net = Localnet::start(home.path(), &["validator"]);
+    let config = Config::load(home.path()).unwrap();
+    let node = start(&config, Role::Validator).await;
+    let pool = node.txs.clone().expect("a pool");
+    let me = FileSigner::load(
+        &home.path().join(&config.base.priv_validator_key_file),
+        &home.path().join(&config.base.priv_validator_state_file),
+    )
+    .unwrap()
+    .public_key()
+    .unwrap()
+    .address();
+
+    let (mut sent, mut received) = (false, false);
+    let mut height = 1;
+    let begin = Instant::now();
+    while !(sent && received) {
+        assert!(
+            begin.elapsed() < Duration::from_secs(60),
+            "at {height}: sent {sent}, received {received}"
+        );
+        reach(&net, &node, height).await;
+        let block = node.store.block(height).unwrap().unwrap();
+        let ours = block.header.proposer_address[..] == me[..];
+        let given_here = |tx: &Bytes| tx.starts_with(b"ours");
+        sent |= !ours && block.txs.iter().any(given_here);
+        received |= ours && !block.txs.iter().all(given_here);
+
+        let (pool, tx) = (pool.clone(), format!("ours{height}=1"));
+        let answer =
+            tokio::task::spawn_blocking(move || pool.check_tx(tx.into(), None));
+        assert_eq!(answer.await.unwrap().unwrap().code, 0);
+        height += 1;
+    }
+    node.stop().await.unwrap();
 }

@@ -1,7 +1,14 @@
 // Command localnet runs four Go validators in one process, and an ABCI socket
 // application for a fifth node that is not in this process.
 //
-//	go run ./node/crates/bft-node/testdata/localnet HOME
+//	go run ./node/crates/bft-node/testdata/localnet HOME [validator]
+//
+// With "validator", only three of the four run here. HOME gets the key of the
+// other one, and that is all it needs to take part. Each has power 10. The
+// second one here grows to 30.
+//
+// The homes of the Go validators are HOME/go/0 and up. They stay there, so that
+// a test can read their consensus logs.
 //
 // It writes config.toml and genesis.json for the fifth node to HOME, then
 // prints "ready RPC_ADDRESS" with the address of a validator's RPC server. It
@@ -38,21 +45,17 @@ import (
 const validators = 4
 
 func main() {
-	if len(os.Args) != 2 {
-		log.Fatal("usage: localnet HOME")
+	args := os.Args[1:]
+	validator := len(args) == 2 && args[1] == "validator"
+	if len(args) != 1 && !validator {
+		log.Fatal("usage: localnet HOME [validator]")
 	}
-	if err := run(os.Args[1]); err != nil {
+	if err := run(args[0], validator); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(follower string) error {
-	home, err := os.MkdirTemp("", "bft-localnet")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(home)
-
+func run(follower string, validator bool) error {
 	genesis := &types.GenesisDoc{
 		ChainID:         "bft-localnet",
 		GenesisTime:     time.Now().UTC(),
@@ -63,6 +66,7 @@ func run(follower string) error {
 	nodeKeys := make([]*p2p.NodeKey, validators)
 	addrs := make([]string, validators)
 	peers := make([]string, validators)
+	var err error
 	for i := range keys {
 		keys[i] = ed25519.GenPrivKey()
 		nodeKeys[i] = &p2p.NodeKey{PrivKey: ed25519.GenPrivKey()}
@@ -83,9 +87,14 @@ func run(follower string) error {
 	}
 
 	logger := cmtlog.NewFilter(cmtlog.NewTMLogger(os.Stderr), cmtlog.AllowError())
-	nodes := make([]*node.Node, validators)
+	running := validators
+	if validator {
+		running--
+	}
+	peers = peers[:running]
+	nodes := make([]*node.Node, running)
 	for i := range nodes {
-		config := nodeConfig(filepath.Join(home, fmt.Sprint(i)), addrs[i], peers)
+		config := nodeConfig(filepath.Join(follower, "go", fmt.Sprint(i)), addrs[i], peers)
 		if i == 0 {
 			config.RPC.ListenAddress = "tcp://" + rpc
 		}
@@ -116,6 +125,9 @@ func run(follower string) error {
 	cfg.WriteConfigFile(filepath.Join(follower, "config", "config.toml"), config)
 	if err := genesis.SaveAs(config.GenesisFile()); err != nil {
 		return err
+	}
+	if validator {
+		privval.NewFilePV(keys[running], config.PrivValidatorKeyFile(), config.PrivValidatorStateFile()).Save()
 	}
 	app := server.NewSocketServer(config.ProxyApp, newApp())
 	if err := app.Start(); err != nil {
