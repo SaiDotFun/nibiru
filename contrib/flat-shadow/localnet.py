@@ -2,8 +2,9 @@
 """Move a one-validator localnet from IAVL to the flat store and crash it.
 
 Runs IAVL to height H with bank, staking, Wasm and EVM transactions, stops,
-imports H, starts the same home with --flat-store, sends more transactions,
-then kills the node with SIGKILL and restarts it several times. A failed check
+imports H, and crashes copies of that home at each step of block H+1. Then it
+starts the home with --flat-store and, between transactions, kills the node with
+SIGKILL and restarts it. A failed check
 is recorded and the run goes on; the exit code is nonzero if any failed. Needs
 `cast` and the default localnet ports.
 
@@ -15,6 +16,7 @@ import json
 import os
 import random
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -96,23 +98,49 @@ class Localnet:
                     s.bind((self.host, port))
                 except OSError:
                     sys.exit(f"{self.host}:{port} is in use")
+        self.log_start = os.path.getsize(self.log) if os.path.exists(self.log) else 0
         with open(self.log, "a") as log:
             self.node = subprocess.Popen(args, env={**os.environ, **(env or {})},
                                          stdout=log, stderr=subprocess.STDOUT)
 
-    def start_node(self, *args):
+    def start_node(self, *args, env=None):
+        # The consensus log has the heights that BFT found at startup.
         self.start(self.nibid, "start", "--home", self.home, "--pruning", "nothing",
-                   "--log_level", "error", *self.flags, *args)
+                   "--log_level", "consensus:info,*:error", *self.flags, *args, env=env)
 
-    def start_flat(self):
-        self.start_node("--flat-store")
+    def start_flat(self, env=None):
+        self.start_node("--flat-store", env=env)
+
+    def output(self):
+        """The log since the last start, without colors."""
+        with open(self.log) as f:
+            f.seek(self.log_start)
+            return re.sub(r"\x1b\[[0-9;]*m", "", f.read())
+
+    def recovered(self, what):
+        """Check the heights at the last start and return (app, store, state).
+
+        BFT replays blocks that the app lost, which hides the loss. It saves its
+        state only after the app's Commit returned, so the app may not be behind it.
+        """
+        line = next((x for x in self.output().splitlines() if "ABCI Replay Blocks" in x), "")
+        found = [re.search(rf'{name}Height\W+(\d+)', line) for name in ("app", "store", "state")]
+        if not all(found):
+            raise Failed(f"{what}: no replay heights in {self.log}")
+        app, store, state = heights = tuple(int(m[1]) for m in found)
+        check(app >= state, f"{what}: no lost commit, app {app}, store {store}, state {state}")
+        return heights
 
     def stop(self, sig=signal.SIGINT):
-        if self.node is None or self.node.poll() is not None:
+        code = self.node.poll()
+        if code is not None:
+            check(False, f"{self.host} is still running before it is stopped, exit code {code}")
             return
         self.node.send_signal(sig)
         try:
-            self.node.wait(30)
+            code = self.node.wait(30)
+            want = -sig if sig == signal.SIGKILL else 0
+            check(code == want, f"{self.host} stops on {signal.Signals(sig).name}, exit code {code}")
         except subprocess.TimeoutExpired:
             self.node.kill()
             self.node.wait()
@@ -125,13 +153,14 @@ class Localnet:
     def height(self):
         return int(self.rpc("status")["sync_info"]["latest_block_height"])
 
-    def wait(self, height, limit=90):
+    def wait(self, height, limit=90, evm=True):
         """Wait for a block and for EVM JSON-RPC, which opens seconds later."""
         end = time.time() + limit
         while True:
             try:
                 if self.height() >= height:
-                    socket.create_connection((self.host, 8545), timeout=5).close()
+                    if evm:
+                        socket.create_connection((self.host, 8545), timeout=5).close()
                     return
             except (OSError, KeyError):
                 pass  # A server is not up yet.
@@ -173,6 +202,153 @@ class Localnet:
         return sum(int(c["amount"]) for c in coins if c["denom"] == "unibi")
 
 
+class Evm:
+    """One contract's storage and code, and the nonce and balance of a new account.
+
+    Reads use JSON-RPC directly; `cast` only signs. Receipts, logs and blocks come
+    from the consensus databases, so they do not show that the flat store works.
+    """
+
+    SPENDERS = ("0x" + "11" * 20, "0x" + "22" * 20)
+    ZERO = "0x" + "0" * 64
+    # Constructor: slot 0 = 42. Runtime: return slot 0.
+    TINY = "0x602a600055600b6011600039600b6000f360005460005260206000f3"
+
+    def __init__(self, url, funder, key="0x" + "5a" * 32):
+        self.url, self.funder, self.key = url, funder, key
+        self.addr = run("cast", "wallet", "address", "--private-key", key).lower()
+        self.contracts = []
+
+    def call(self, method, *params, url=None):
+        body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+        req = urllib.request.Request(url or self.url, body.encode(),
+                                     {"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            out = json.load(r)
+        if out.get("error"):
+            raise Failed(f"{method}: {out['error']}")
+        return out["result"]
+
+    def send(self, *args, key=None, value="0", fails=False):
+        """Send one transaction and return its receipt. The gas limit is fixed,
+        because an estimate would stop a transaction that is meant to fail."""
+        tx = run("cast", "send", "--async", "--legacy", "--gas-limit", "3000000", "--value", value,
+                 "--private-key", key or self.key, "--rpc-url", self.url, *args).split()[-1]
+        end = time.time() + 30
+        while time.time() < end:
+            receipt = self.call("eth_getTransactionReceipt", tx)
+            if receipt:
+                what = "EVM " + " ".join(a[:20] for a in args[:2])
+                check(receipt["status"] == ("0x0" if fails else "0x1"),
+                      f"{what} at height {int(receipt['blockNumber'], 16)}"
+                      + (" fails in its block" if fails else ""))
+                return receipt
+            time.sleep(0.2)
+        raise Failed(f"EVM transaction {tx} is not in a block within 30 s")
+
+    def create(self, code):
+        address = self.send("--create", code)["contractAddress"]
+        self.contracts.append(address)
+        return address
+
+    def prepare(self):
+        """Before H: a contract, set slots, a slot set and cleared, a failure."""
+        with open(f"{REPO}/evm/embeds/artifacts/contracts/WNIBI.sol/WNIBI.json") as f:
+            code = json.load(f)["bytecode"]
+        self.send(self.addr, key=self.funder, value="100ether")
+        self.token = self.create(code)
+        balance = run("cast", "index", "address", self.addr, "3")
+        owner = run("cast", "index", "address", self.addr, "4")
+        allowed = [run("cast", "index", "address", s, owner) for s in self.SPENDERS]
+        self.slots = dict(zip(("name", "symbol", "decimals", "balance", "allowed 0", "allowed 1"),
+                              ("0x0", "0x1", "0x2", balance, *allowed)))
+        self.send(self.token, "deposit()", value="5ether")
+        self.send(self.token, "approve(address,uint256)", self.SPENDERS[0], "7")
+        self.send(self.token, "approve(address,uint256)", self.SPENDERS[1], "7")
+        self.send(self.token, "approve(address,uint256)", self.SPENDERS[1], "0")
+        self.send(self.token, "withdraw(uint256)", "1000ether", fails=True)
+        now = self.read()
+        want = {"balance": 5 * 10**18, "allowed 0": 7, "allowed 1": 0}
+        for name, value in want.items():
+            check(int(now[name], 16) == value, f"EVM slot {name} is {value} on IAVL")
+
+    def read(self, height="latest", url=None):
+        at = height if isinstance(height, str) else hex(height)
+
+        def get(method, *params):
+            return self.call(method, *params, at, url=url)
+
+        state = {name: get("eth_getStorageAt", self.token, slot)
+                 for name, slot in self.slots.items()}
+        for i, address in enumerate(self.contracts):
+            state[f"code {i}"] = get("eth_getCode", address)
+        for i, address in enumerate(self.contracts[1:], 1):
+            state[f"slot 0 of {i}"] = get("eth_getStorageAt", address, "0x0")
+        state["nonce"] = get("eth_getTransactionCount", self.addr)
+        state["wei"] = get("eth_getBalance", self.addr)
+        state["token wei"] = get("eth_getBalance", self.token)
+        return state
+
+    def same(self, got, want, what):
+        """Compare two reads. An empty one or a contract without code fails."""
+        if not got or not want:
+            return check(False, f"{what}: EVM state is missing")
+        bad = [name for name in sorted(got.keys() | want.keys())
+               if got.get(name) != want.get(name)]
+        empty = [n for n in got if n.startswith("code") and len(got[n]) <= 2]
+        return check(not bad and not empty, f"{what}: {len(got)} EVM values" + "".join(
+            f"; {n}: {str(got.get(n))[:70]}, expected {str(want.get(n))[:70]}" for n in bad)
+            + (f"; no {', '.join(empty)}" if empty else ""))
+
+    def step(self, i):
+        """Change, clear and create state, fail once, and check each value.
+        Return the state, which must survive a crash."""
+        old = self.read()
+        first = self.send(self.token, "deposit()", value="1ether")
+        receipts = [
+            first,
+            # Odd rounds clear slot 0 and set slot 1; even rounds do the reverse.
+            self.send(self.token, "approve(address,uint256)", self.SPENDERS[0], str(7 * (i % 2 == 0))),
+            self.send(self.token, "approve(address,uint256)", self.SPENDERS[1], str(7 * (i % 2))),
+            self.send(self.token, "withdraw(uint256)", "1000ether", fails=True),
+            self.send("--create", self.TINY),
+        ]
+        self.contracts.append(receipts[-1]["contractAddress"])
+        n = len(self.contracts) - 1
+
+        def word(value):
+            return f"0x{value:064x}"
+
+        want = dict(old)
+        want["balance"] = word(int(old["balance"], 16) + 10**18)
+        want["allowed 0"], want["allowed 1"] = word(7 * (i % 2 == 0)), word(7 * (i % 2))
+        want["nonce"] = hex(int(old["nonce"], 16) + len(receipts))
+        want["token wei"] = hex(int(old["token wei"], 16) + 10**18)
+        want[f"code {n}"], want[f"slot 0 of {n}"] = "0x" + self.TINY[-22:], word(42)
+        now = self.read()
+        spent = int(old["wei"], 16) - int(now["wei"], 16) - 10**18
+        fees = sum(int(r["gasUsed"], 16) * int(r["effectiveGasPrice"], 16) for r in receipts)
+        # Fees are charged in unibi, so each may be up to 1e12 wei off.
+        check(abs(spent - fees) <= len(receipts) * 10**12, f"EVM fees: {spent} wei, receipts say {fees}")
+        want["wei"] = now["wei"]
+        self.same(now, want, f"EVM round {i}")
+        past = int(first["blockNumber"], 16) - 1
+        self.contracts.pop()  # It did not exist yet.
+        attempt(lambda: self.same(self.read(past), old, f"EVM state at height {past}"))
+        self.contracts.append(receipts[-1]["contractAddress"])
+        check(self.call("eth_getCode", self.contracts[-1], hex(past)) == "0x",
+              f"contract {n} has no code at height {past}")
+        return now
+
+    def refuses(self, what, method, *params):
+        """The store cannot answer this, so an answer would be made up."""
+        try:
+            answer = self.call(method, *params)
+        except Failed as e:
+            return check(True, f"{what} is refused: {str(e)[:120]}")
+        return check(False, f"{what} is answered: {str(answer)[:120]}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -180,12 +356,13 @@ def main():
     ap.add_argument("--flat-import", required=True)
     ap.add_argument("--home", required=True, help="new directory for the node")
     ap.add_argument("--kills", type=int, default=5)
+    ap.add_argument("--crashes", type=int, default=13, help="crash points to try after H")
     a = ap.parse_args()
     if os.path.exists(a.home):
         sys.exit(f"{a.home} exists")
     net = Localnet(os.path.abspath(a.nibid), os.path.abspath(a.home))
     try:
-        attempt(milestone, net, os.path.abspath(a.flat_import), a.kills)
+        attempt(milestone, net, os.path.abspath(a.flat_import), a.kills, a.crashes)
     finally:
         if net.node is not None and net.node.poll() is None:
             net.node.kill()
@@ -193,7 +370,45 @@ def main():
     finish()
 
 
-def milestone(net, flat_import, kills):
+def crash_sweep(net, H, iavl_hash, read, before, crashes):
+    """Crash copies of the imported home at each fail point from block H+1 on.
+
+    bft/libs/fail exits the process at the nth point it passes. The sweep must
+    hit both sides of the app's Commit, or it tested nothing.
+    """
+    seen = []
+    for n in range(crashes):
+        what = f"crash point {n}"
+        copy = Localnet(net.nibid, f"{net.home}-crash{n}")
+        shutil.copytree(net.home, copy.home)
+        try:
+            copy.start_flat(env={"FAIL_TEST_INDEX": str(n)})
+            try:
+                copy.node.wait(60)
+            except subprocess.TimeoutExpired:
+                check(False, f"{what} is reached within 60 s")
+                continue
+            if not check(f"*** fail-test {n} ***" in copy.output(), f"{what} ends the node"):
+                continue
+            copy.start_flat()
+            copy.wait(H + 3, evm=False)
+            seen.append(copy.recovered(what))
+            check(copy.app_hash(H + 1) == iavl_hash, f"{what}: header H+1 carries the IAVL hash")
+            equal(read(copy), before, f"{what}: state")
+            copy.stop()
+        except (Failed, OSError, LookupError, ValueError) as e:
+            check(False, f"{what}: {e}")
+        finally:
+            if copy.node is not None and copy.node.poll() is None:
+                copy.node.kill()
+                copy.node.wait()
+    check(any(app == H and store == H + 1 for app, store, _ in seen),
+          "a crash hit block H+1 before the app's commit")
+    check(any(app == H + 1 and state == H for app, _, state in seen),
+          "a crash hit block H+1 after the app's commit")
+
+
+def milestone(net, flat_import, kills, crashes):
     localnet_sh = f"{REPO}/x/cli/localnet.sh"
     with open(localnet_sh) as f:
         mnemonic = re.search(r'^MNEMONIC="(.*)"', f.read(), re.M)[1]
@@ -225,9 +440,9 @@ def milestone(net, flat_import, kills):
     def delegate():
         return net.tx("staking", "delegate", val, "1000000unibi")
 
-    def count():
+    def count(node=net):
         query = base64.b64encode(b'{"count":{}}').decode()
-        data = net.query("wasm", "contract-state", "smart", contract, query, "--b64")["data"]
+        data = node.query("wasm", "contract-state", "smart", contract, query, "--b64")["data"]
         return data["count"]
 
     def increment():
@@ -249,8 +464,11 @@ def milestone(net, flat_import, kills):
     attempt(increment)
     attempt(delegate)
     iavl_tx = attempt(deposit)
+    evm = Evm(eth[1], key)
+    attempt(evm.prepare)
     net.wait(net.height() + 2)
     before = state()
+    evm_before = attempt(evm.read)
     net.stop()
 
     print("== Import")
@@ -260,6 +478,9 @@ def milestone(net, flat_import, kills):
     iavl_hash = re.search(r"^IAVL app hash +(\w+)", out, re.M)[1]
     flat_hash = re.search(r"^flat app hash +(\w+)", out, re.M)[1]
     print(f"H = {H}, IAVL {iavl_hash}, flat {flat_hash}")
+
+    print("== Crash Block H+1")
+    crash_sweep(net, H, iavl_hash, lambda node: [node.balance(), count(node)], before[:2], crashes)
 
     print("== Flat")
     net.start_flat()
@@ -272,9 +493,17 @@ def milestone(net, flat_import, kills):
     print(f"header H+1 {net.app_hash(H + 1)}\nheader H+2 {carried}")
     check(carried == returned, "header H+2 carries the hash the flat store returned for H+1")
     check(carried not in (iavl_hash, flat_hash), "that hash is new")
+    attempt(net.recovered, "first flat start")
     equal(state(), before, "state at the switch is unchanged")
+    attempt(net.tx, "bank", "send", addr, OTHER, "9" * 30 + "unibi", fails=True)
     equal(attempt(net.balance, H), before[0], "bank query at H")
     equal(attempt(wnibi, H), before[2], "eth_call at H")
+    evm.same(attempt(evm.read), evm_before, "EVM state after the switch")
+    evm.same(attempt(evm.read, H), evm_before, "EVM state at H")
+    if evm_before:
+        attempt(evm.refuses, "storage at H-1", "eth_getStorageAt", evm.token,
+                evm.slots["balance"], hex(H - 1))
+        attempt(evm.refuses, "a storage proof", "eth_getProof", evm.token, ["0x0"], hex(H + 1))
     if iavl_tx:
         receipt = attempt(run, "cast", "receipt", iavl_tx, "--json", *eth)
         check(receipt and json.loads(receipt)["status"] == "0x1",
@@ -292,6 +521,7 @@ def milestone(net, flat_import, kills):
         if sent_at:
             equal(attempt(net.balance, sent_at - 1), had[0], f"bank query at height {sent_at - 1}")
             equal(attempt(wnibi, sent_at - 1), had[2], f"eth_call at height {sent_at - 1}")
+        evm_now = attempt(evm.step, i + 1) if evm_before else None
         if i == kills:
             break
         time.sleep(random.random() * 2)
@@ -299,14 +529,18 @@ def milestone(net, flat_import, kills):
         net.stop(signal.SIGKILL)
         net.start_flat()
         net.wait(top + 2)
+        attempt(net.recovered, f"kill {i + 1}")
         equal(state(), want, f"same state after kill {i + 1} at height {top}")
+        evm.same(attempt(evm.read), evm_now, f"after kill {i + 1}")
 
     net.stop()
     net.start_flat()
     net.wait(H + 1)
     top = net.height()
     net.wait(top + 1)
-    check(True, f"clean stop and restart, height {net.height()}")
+    attempt(net.recovered, "clean stop")
+    equal(state(), want, "same state after a clean stop")
+    evm.same(attempt(evm.read), evm_now, "after a clean stop")
     net.stop()
     # A new import takes the latest height in application.db.
     out = run(*source, f"{net.home}/second-import", timeout=300)

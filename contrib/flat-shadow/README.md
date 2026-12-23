@@ -16,6 +16,9 @@ go run -tags pebbledb ./contrib/flat-shadow \
   `data/application.db` and the flat store uses `data/flat.db`.
 - `--control` runs IAVL on both sides. Run it first: a difference there does
   not come from the flat store.
+- `--flat-from N` is for a chain that switched stores: N is the first height it
+  committed on flat, H+1 below. From there the flat app must reproduce the
+  recorded app hashes, and IAVL is compared by results and records only.
 - `--scan-every N` compares the whole state every N blocks.
 
 The replay commits blocks to both application databases. Use copies, never the
@@ -55,8 +58,11 @@ contrib/flat-shadow/localnet4.py --nibid /tmp/bin/nibid \
   --flat-import /tmp/bin/flat-import --home /tmp/four
 ```
 
-- `localnet.py` runs one validator to height H on IAVL, imports H, starts the
-  same home on flat, and kills the node with SIGKILL five times under traffic.
+- `localnet.py` runs one validator to height H on IAVL and imports H. It crashes
+  copies of that home at 13 points from block H+1 on (`FAIL_TEST_INDEX`), then
+  starts the home on flat and kills it with SIGKILL between transactions. After
+  each start it reads the heights that BFT found, because BFT replays blocks that
+  the app lost. A process kill keeps the page cache, so this does not test fsync.
 - `localnet4.py` halts four validators at the same H and imports each home
   separately. All four must return the same app hash from H+1 on. It then kills
   one validator, which must catch up and sign again. It needs Linux, because

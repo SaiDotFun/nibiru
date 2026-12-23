@@ -24,7 +24,7 @@ import subprocess
 import sys
 import time
 
-from localnet import (OTHER, REPO, Failed, Localnet, attempt, check, equal, finish,
+from localnet import (OTHER, Evm, REPO, Failed, Localnet, attempt, check, equal, finish,
                       missing, run)
 
 COUNT = 4
@@ -187,6 +187,7 @@ def milestone(nets, flat_import):
     for net in nets:
         net.start_node()
     wait_all(nets, 2)
+    sent = {"unibi": 0, "count": 0, "staked": COUNT * 100000000}
     first = nets[0]
 
     def instantiate():
@@ -201,14 +202,17 @@ def milestone(nets, flat_import):
     def traffic(i):
         """One transaction of each kind, sent through node i."""
         net = nets[i]
-        attempt(net.tx, "bank", "send", addrs[i], OTHER, "7unibi")
-        attempt(net.tx, "wasm", "execute", contract, '{"increment":{}}')
-        attempt(net.tx, "staking", "delegate", vals[(i + 1) % COUNT], "1000000unibi")
-        sent = attempt(
+        if attempt(net.tx, "bank", "send", addrs[i], OTHER, "7unibi"):
+            sent["unibi"] += 7
+        if attempt(net.tx, "wasm", "execute", contract, '{"increment":{}}'):
+            sent["count"] += 1
+        if attempt(net.tx, "staking", "delegate", vals[(i + 1) % COUNT], "1000000unibi"):
+            sent["staked"] += 1000000
+        transfer = attempt(
             run, "cast", "send", "0x000000000000000000000000000000000000dEaD", "--value",
             "0.01ether", "--private-key", key, "--legacy", "--json",
             "--rpc-url", f"http://{net.host}:8545")
-        check(sent and json.loads(sent)["status"] == "0x1", f"EVM transfer through {net.signer}")
+        check(transfer and json.loads(transfer)["status"] == "0x1", f"EVM transfer through {net.signer}")
 
     def state(net, height):
         at = ("--height", str(height))
@@ -218,16 +222,31 @@ def milestone(nets, flat_import):
         return (net.balance(height), reply and reply["data"]["count"], staked,
                 json.dumps(net.query("bank", "balances", EVM_ACCOUNT, *at)["balances"]))
 
+    evm = Evm(f"http://{first.host}:8545", key)
+
+    def evm_agree(label):
+        """Every node must return the same EVM state, not only the same hash."""
+        height = max(net.height() for net in nets)
+        wait_all(nets, height + 1)
+        states = [attempt(evm.read, height, f"http://{net.host}:8545") for net in nets]
+        for net, state in zip(nets, states):
+            evm.same(state, states[0], f"{label}: {net.signer} at {height}")
+        return states[0]
+
     def agree(label):
         height = max(net.height() for net in nets)
         wait_all(nets, height + 1)
         same([block_id(net, height) for net in nets], f"{label}: block {height}")
         same([returned(net, height) for net in nets], f"{label}: app hash after {height}")
-        return same([state(net, height) for net in nets], f"{label}: state at {height}")
+        agreed = same([state(net, height) for net in nets], f"{label}: state at {height}")
+        equal(list(agreed[:3]), list(sent.values()), f"{label}: what the transactions add up to")
+        return agreed
 
     traffic(0)
     traffic(1)
+    attempt(evm.prepare)
     before = agree("IAVL")
+    evm_before = evm_agree("IAVL")
     for net in nets:
         net.stop()
 
@@ -244,6 +263,8 @@ def milestone(nets, flat_import):
     for net in nets:
         net.start_flat()
     wait_all(nets, H + 3)
+    for net in nets:
+        attempt(net.recovered, f"first flat start of {net.signer}")
     check(same([net.app_hash(H + 1) for net in nets], "header H+1") == iavl_hash,
           "header H+1 carries the IAVL hash of H")
     new = same([returned(net, H + 1) for net in nets], "hash each node returned for H+1")
@@ -252,9 +273,14 @@ def milestone(nets, flat_import):
     check(new not in (iavl_hash, flat_hash), "that hash is new")
     equal(same([state(net, H + 1) for net in nets], "state at H+1"), before,
           "the switch leaves the state unchanged")
+    for net in nets:
+        evm.same(attempt(evm.read, H + 1, f"http://{net.host}:8545"), evm_before,
+                 f"the switch leaves EVM state unchanged on {net.signer}")
+    attempt(evm.step, 1)
     for i in range(COUNT):
         traffic(i)
     agree("flat")
+    evm_agree("flat")
     wait_all_sign(nets)
 
     print("== Kill One")
@@ -262,12 +288,15 @@ def milestone(nets, flat_import):
     top = first.height()
     victim.stop(signal.SIGKILL)
     traffic(0)
+    attempt(evm.step, 2)  # The victim must get this from its peers.
     wait_all(rest, top + 5)
-    check(True, "three validators keep producing blocks")
+    same([block_id(net, top + 4) for net in rest], "three validators go on: block")
     victim.start_flat()
     victim.wait(first.height() + 2)
+    attempt(victim.recovered, "the killed node")
     traffic(COUNT - 1)
     agree("after the kill")
+    evm_agree("after the kill")
     wait_all_sign(nets)
     wait_all(nets, first.height() + 10)
     agree("ten blocks later")

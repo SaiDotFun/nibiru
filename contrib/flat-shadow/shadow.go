@@ -171,12 +171,15 @@ func (s *Side) execute(req *abci.RequestFinalizeBlock) (res *abci.ResponseFinali
 // a *Divergence for the first difference. A side that is behind, for example
 // after an interrupted run, first catches up alone.
 //
-// IAVL must reproduce the chain's app hashes. Shadow has its own app hash
-// scheme unless sameHash is set.
+// IAVL must reproduce the chain's app hashes up to FlatFrom. Shadow has its own
+// app hash scheme unless SameHash is set.
 type Replay struct {
 	Chain        Chain
 	IAVL, Shadow *Side
 	SameHash     bool
+	// FlatFrom is the first height that the chain committed on the flat store,
+	// or 0. From there Shadow must reproduce the app hashes instead of IAVL.
+	FlatFrom int64
 	// ScanEvery compares every record each time this many blocks pass. The
 	// whole state is always compared at the start and at the end.
 	ScanEvery int64
@@ -223,11 +226,12 @@ func (r Replay) step(height int64, runA, runB bool) error {
 	if err != nil {
 		return err
 	}
+	onFlat := r.FlatFrom != 0 && height >= r.FlatFrom
 	var resA, resB *abci.ResponseFinalizeBlock
 	var errA, errB error
 	if runA {
 		if resA, errA = r.IAVL.execute(req); errA == nil {
-			errA = r.checkRecorded(r.IAVL, resA, height, true)
+			errA = r.checkRecorded(r.IAVL, resA, height, !onFlat)
 		}
 	}
 	if runB {
@@ -247,7 +251,7 @@ func (r Replay) step(height int64, runA, runB bool) error {
 		}
 	}
 	if runB {
-		return r.checkRecorded(r.Shadow, resB, height, r.SameHash)
+		return r.checkRecorded(r.Shadow, resB, height, onFlat != r.SameHash)
 	}
 	return nil
 }
