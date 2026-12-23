@@ -178,7 +178,8 @@ fn write_home(home: &Path, chain_id: &str, accounts: &[&Wallet]) {
             "minimum-gas-prices = '0.025unibi'\n\
              [grpc]\naddress = '127.0.0.1:0'\n\
              [api]\naddress = 'tcp://127.0.0.1:0'\n\
-             [json-rpc]\naddress = '127.0.0.1:0'"
+             [json-rpc]\nenable = true\naddress = '127.0.0.1:0'\n\
+             ws-address = '127.0.0.1:0'"
                 .into(),
         ),
     ] {

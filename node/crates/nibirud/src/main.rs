@@ -24,12 +24,14 @@ async fn main() -> Result<()> {
     };
 
     let node = Node::start(Path::new(home)).await?;
-    let addresses = node.addresses;
+    let addresses = &node.addresses;
     println!("started at height {}", node.height);
     println!("rpc {}", addresses.rpc);
     println!("grpc {}", addresses.grpc);
     println!("rest {}", addresses.rest);
-    println!("ethereum {}", addresses.ethereum);
+    for address in &addresses.ethereum {
+        println!("ethereum {address}");
+    }
 
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let running = node.run(async { drop(stopped.await) });

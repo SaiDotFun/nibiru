@@ -125,7 +125,8 @@ def make_homes() -> str:
     (rust / "app.toml").write_text(
         f"[grpc]\naddress = '127.0.0.1:{base + 90}'\n"
         f"[api]\naddress = 'tcp://127.0.0.1:{base + 17}'\n"
-        f"[json-rpc]\naddress = '127.0.0.1:{base + ETH}'\n"
+        f"[json-rpc]\nenable = true\naddress = '127.0.0.1:{base + ETH}'\n"
+        f"ws-address = '127.0.0.1:{base + 546}'\n"
     )
     return owner
 

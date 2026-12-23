@@ -55,12 +55,13 @@ pub struct Node {
 }
 
 /// Where the servers listen.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Addresses {
     pub rpc: SocketAddr,
     pub grpc: SocketAddr,
     pub rest: SocketAddr,
-    pub ethereum: SocketAddr,
+    /// None unless `json-rpc.enable` is set, as in Go.
+    pub ethereum: Vec<SocketAddr>,
 }
 
 struct Opened {
@@ -194,13 +195,18 @@ impl Node {
             listen("grpc.address", &app.grpc.address).await?;
         let (rest, rest_address) =
             listen("api.address", &app.api.address).await?;
-        let (ethereum, ethereum_address) =
-            listen("json-rpc.address", &app.json_rpc.address).await?;
+        let ethereum_settings = app.json_rpc.clone();
+        let (mut ethereum, mut ethereum_addresses) = (vec![], vec![]);
+        for address in &ethereum_settings.addresses {
+            let (listener, address) = listen("json-rpc", address).await?;
+            ethereum.push(listener);
+            ethereum_addresses.push(address);
+        }
         let addresses = Addresses {
             rpc: rpc_address,
             grpc: grpc_address,
             rest: rest_address,
-            ethereum: ethereum_address,
+            ethereum: ethereum_addresses,
         };
 
         let wait = config.bft.consensus.timeout_commit;
@@ -216,7 +222,7 @@ impl Node {
             ..Default::default()
         };
         let queries = Service::new(node.clone(), version, QUERIES, QUERY_TIME);
-        let api = EthApi::new(node.clone(), Default::default())
+        let api = EthApi::new(node.clone(), ethereum_settings.limits)
             .await
             .map_err(|e| e.message)?;
         let index = opened.index;
@@ -255,7 +261,8 @@ impl Node {
         let stop = stopped();
         servers.spawn(async {
             let api = Arc::new(api);
-            serve_ethereum(ethereum, api, Default::default(), stop).await;
+            let limits = ethereum_settings.server;
+            serve_ethereum(ethereum, api, limits, stop).await;
             "Ethereum RPC"
         });
 

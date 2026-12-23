@@ -50,7 +50,7 @@ pub struct AppConfig {
     pub minimum_gas_prices: Vec<MinGasPrice>,
     pub grpc: Grpc,
     pub api: Api,
-    pub json_rpc: JsonRpc,
+    pub json_rpc: nibiru_node_eth_rpc::Settings,
 }
 
 /// One struct for each server, because each has its own default address.
@@ -75,7 +75,6 @@ macro_rules! server {
 
 server!(Grpc, "0.0.0.0:9900");
 server!(Api, "localhost:1317");
-server!(JsonRpc, "127.0.0.1:8545");
 
 impl Default for BftConfig {
     fn default() -> Self {
@@ -205,7 +204,8 @@ mod tests {
             "minimum-gas-prices = '0.025unibi,0other, 3ibc/A1'\n\
              [grpc]\naddress = 'localhost:2'\n\
              [api]\naddress = 'tcp://localhost:3'\n\
-             [json-rpc]\naddress = '[::1]:4'",
+             [json-rpc]\nenable = true\naddress = '[::1]:4'\n\
+             ws-address = '[::1]:5'\napi = 'eth,debug'",
         )
         .unwrap();
         assert_eq!(config.bft.moniker, "solo");
@@ -213,7 +213,7 @@ mod tests {
         assert_eq!(config.bft.consensus.timeout_commit, Duration::from_secs(65));
         assert_eq!(config.app.grpc.address, "localhost:2");
         assert_eq!(config.app.api.address, "localhost:3");
-        assert_eq!(config.app.json_rpc.address, "[::1]:4");
+        assert_eq!(config.app.json_rpc.addresses, ["[::1]:4", "[::1]:5"]);
         let price = |denom: &str, e18: u64| MinGasPrice {
             denom: denom.into(),
             price_e18: U256::from(e18),
@@ -239,6 +239,7 @@ mod tests {
             ("[consensus]\ntimeout_commit = '1'", "", "timeout_commit"),
             ("", "pruning = 'nothing'", "`pruning`"),
             ("", "[api]\nenable = false", "`enable`"),
+            ("", "[json-rpc]\napi = 'eth,personal'", "personal"),
             ("", "minimum-gas-prices = '.5unibi'", "0.025unibi"),
             ("", "minimum-gas-prices = '5'", "0.025unibi"),
         ] {
