@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -25,6 +26,25 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 )
+
+// lockedStore lets the test commit without a request, while the server reads the
+// height.
+type lockedStore struct {
+	storetypes.CommitMultiStore
+	mu sync.Mutex
+}
+
+func (s *lockedStore) Commit() storetypes.CommitID {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.CommitMultiStore.Commit()
+}
+
+func (s *lockedStore) LastCommitID() storetypes.CommitID {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.CommitMultiStore.LastCommitID()
+}
 
 // storeApp is an application with one store and no modules.
 type storeApp struct {
@@ -55,7 +75,7 @@ func runStandAlone(t *testing.T, home string, blocks int) {
 		done <- startStandAlone(ctx, StartOptions{AppCreator: func(
 			logger log.Logger, db dbm.DB, _ io.Writer, _ types.AppOptions,
 		) types.Application {
-			app := storeApp{store: rootmulti.NewStore(db, logger)}
+			app := storeApp{store: &lockedStore{CommitMultiStore: rootmulti.NewStore(db, logger)}}
 			app.store.MountStoreWithDB(key, storetypes.StoreTypeIAVL, nil)
 			if err := app.store.LoadLatestVersion(); err != nil {
 				panic(err)
