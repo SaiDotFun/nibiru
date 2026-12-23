@@ -411,6 +411,14 @@ test-cover group="all":
     # Codecov reports the per-function figures in CI.
     if [[ -z "${CI:-}" ]]; then go tool cover -func=coverage.out; fi
 
+# Compile what CI builds and tests, without linking or running the tests, so that it can cache the result.
+[private]
+warm-go-cache:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    contrib/scripts/build-nibiru.sh --run --just-build
+    go list -export -deps -test -tags=pebbledb -f '{{{{.ImportPath}}' $(just _go-test-pkgs) >/dev/null
+
 # Alias for "test"
 [private]
 test-unit:

@@ -35,14 +35,7 @@ jobs:
 
       - name: "Set up Go"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          # cache: "The action has a built-in functionality for caching and
-          # restoring go modules and build outputs. It uses [actions/cache@v4]."
-          # - Handles go module cache (go env GOMODCACHE).
-          # - Handles go build cache (go env GOCACHE).
-          cache: true
+        uses: ./.github/actions/setup-go
 
       - name: "Install just"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
@@ -76,6 +69,34 @@ jobs:
         with:
           disable_search: true
           files: coverage.out
+
+  # Fills the cache that .github/actions/setup-go restores. Pull requests only
+  # restore it.
+  go-cache:
+    if: github.event_name != 'pull_request' && (github.event_name != 'schedule' || github.repository == 'SaiDotFun/nibiru')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: "Set up Go"
+        id: go
+        uses: ./.github/actions/setup-go
+
+      - name: "Install just"
+        if: steps.go.outputs.hit != 'true'
+        uses: taiki-e/install-action@just
+
+      - name: "Compile the nibiru binary and the Go tests"
+        if: steps.go.outputs.hit != 'true'
+        run: just warm-go-cache
+
+      - name: "Save the Go cache"
+        if: steps.go.outputs.hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ steps.go.outputs.paths }}
+          key: ${{ steps.go.outputs.key }}
 
   # The required check for every go-tests group.
   unit-tests:
@@ -149,7 +170,9 @@ jobs:
       cosmos-sdk: ${{ steps.check_nibiru_go.outputs.cosmos-sdk }}
       bft: ${{ steps.check_nibiru_go.outputs.bft }}
     steps:
+      # paths-filter lists a pull request's files over the API.
       - uses: actions/checkout@v7
+        if: github.event_name != 'pull_request'
 
       - name: "Check for Nibiru Go-related changes"
         id: check_nibiru_go
@@ -184,6 +207,7 @@ jobs:
               - "contrib/docker/Dockerfile.release-musl"
               - "Dockerfile"
               - "justfile"
+              - ".github/actions/setup-go/action.yml"
               - ".github/workflows/test-core.yml"
               - "evm/e2e/**"
             ibc-go:
@@ -241,9 +265,7 @@ jobs:
 
       - name: "Set up Go"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
+        uses: ./.github/actions/setup-go
 
       - name: "Build the nibiru binary"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
@@ -407,14 +429,7 @@ jobs:
 
       - name: "Set up Go"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          # cache: "The action has a built-in functionality for caching and
-          # restoring go modules and build outputs. It uses [actions/cache@v4]."
-          # - Handles go module cache (go env GOMODCACHE).
-          # - Handles go build cache (go env GOCACHE).
-          cache: true
+        uses: ./.github/actions/setup-go
 
       - name: "Install just"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
