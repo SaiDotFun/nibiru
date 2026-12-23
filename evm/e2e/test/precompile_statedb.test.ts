@@ -86,9 +86,13 @@ describe("StateDB corruption test", () => {
       )
 
       const SIMULATION_COUNT = 100
-      const TX_COUNT = 10
+      const TX_COUNT = 10 // per round
+      const MIN_SIMULATIONS = 2000 // of each kind
+      const DEADLINE_MS = TEST_TIMEOUT * 2
       const TX_AMOUNT = 1 // 1 unibi
       const SIMULATION_AMOUNT = 1000 // 1000 unibi
+
+      const succeeded = { estimateGas: 0, staticCall: 0 }
 
       // Run aggressive simulations
       const runSimulations = async (): Promise<void> => {
@@ -101,7 +105,12 @@ describe("StateDB corruption test", () => {
                 .estimateGas(recipient.address, "unibi", SIMULATION_AMOUNT, {
                   from,
                 })
-                .catch(() => {}),
+                .then(
+                  () => {
+                    succeeded.estimateGas++
+                  },
+                  () => {},
+                ),
             )
           } else {
             promises.push(
@@ -109,7 +118,12 @@ describe("StateDB corruption test", () => {
                 .staticCall(recipient.address, "unibi", SIMULATION_AMOUNT, {
                   from,
                 })
-                .catch(() => {}),
+                .then(
+                  () => {
+                    succeeded.staticCall++
+                  },
+                  () => {},
+                ),
             )
           }
         }
@@ -129,49 +143,66 @@ describe("StateDB corruption test", () => {
       // Wait for simulations to start
       await new Promise((resolve) => setTimeout(resolve, 50))
 
-      // Send real transactions
-      const currentNonce = await provider.getTransactionCount(
-        account.address,
-        "pending",
-      )
-      const txPromises = []
-
-      for (let i = 0; i < TX_COUNT; i++) {
-        const tx = sendWithSenderSlotRetry(
-          () =>
-            contract.bankMsgSend(recipient.address, "unibi", TX_AMOUNT, {
-              gasLimit: 1000000,
-              nonce: currentNonce + i,
-            }),
-          `bankMsgSend ${i}`,
-        )
-
-        txPromises.push(tx)
+      // Send rounds of real transactions until enough simulations have run
+      // beside them.
+      const startedAt = Date.now()
+      let rounds = 0
+      try {
+        while (
+          Math.min(succeeded.estimateGas, succeeded.staticCall) <
+          MIN_SIMULATIONS
+        ) {
+          if (Date.now() - startedAt > DEADLINE_MS) {
+            throw new Error(
+              `too few successful simulations after ${rounds} rounds: ${JSON.stringify(succeeded)}, want ${MIN_SIMULATIONS} of each`,
+            )
+          }
+          const currentNonce = await provider.getTransactionCount(
+            account.address,
+            "pending",
+          )
+          const transactions = await Promise.all(
+            Array.from({ length: TX_COUNT }, (_, i) =>
+              sendWithSenderSlotRetry(
+                () =>
+                  contract.bankMsgSend(recipient.address, "unibi", TX_AMOUNT, {
+                    gasLimit: 1000000,
+                    nonce: currentNonce + i,
+                  }),
+                `bankMsgSend ${rounds}.${i}`,
+              ),
+            ),
+          )
+          await Promise.all(
+            transactions.map((tx, i) =>
+              txWait(tx, {
+                label: `precompile_statedb bankMsgSend ${rounds}.${i}`,
+              }),
+            ),
+          )
+          rounds++
+        }
+      } finally {
+        simulationRunning = false
+        await simulationPromise
+        simulationProvider.destroy()
       }
-
-      const transactions = await Promise.all(txPromises)
-      const receipts = await Promise.all(
-        transactions.map((tx, idx) =>
-          txWait(tx, { label: `precompile_statedb bankMsgSend ${idx}` }),
-        ),
+      console.log(
+        `[statedb] ${rounds} rounds, ${JSON.stringify(succeeded)} simulations`,
       )
-
-      // Stop simulations
-      simulationRunning = false
-      await simulationPromise
-      simulationProvider.destroy()
 
       // Get final balances
       const senderBalanceAfter = await provider.getBalance(account.address)
       const recipientBalanceAfter = await provider.getBalance(recipient.address)
 
-      // Assert balances - expecting 10 unibi = 10 * 10^12 wei
-      const totalSentWei = BigInt(TX_AMOUNT * TX_COUNT) * BigInt(10 ** 12) // 10 unibi in wei
+      // Assert balances - 10 unibi per round, 1 unibi = 10^12 wei
+      const totalSentWei =
+        BigInt(TX_AMOUNT * TX_COUNT * rounds) * BigInt(10 ** 12)
       expect(recipientBalanceAfter - recipientBalanceBefore).toEqual(
         totalSentWei,
       )
 
-      // Sender balance should be reduced by 10 * 10^12 wei + gas fees
+      // Sender balance should be reduced by the amount sent + gas fees
       expect(senderBalanceBefore - senderBalanceAfter).toBeGreaterThan(
         totalSentWei,
       )
