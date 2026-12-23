@@ -232,8 +232,6 @@ require (
 
 // Replace block for Nibiru
 replace (
-	cosmossdk.io/api => cosmossdk.io/api v0.3.1
-
 	// In-tree copies of cosmossdk.io modules at the versions required above.
 	cosmossdk.io/errors => ./lib/third_party/cosmossdk/errors
 	cosmossdk.io/log => ./lib/third_party/cosmossdk/log

@@ -20,6 +20,7 @@ var bannedUpstream = []string{
 	"github.com/cosmos/ibc-go",
 	"github.com/cometbft/cometbft",
 	// The depinject runtime and its module config API were removed.
+	"cosmossdk.io/api",
 	"cosmossdk.io/core",
 	"cosmossdk.io/depinject",
 }
