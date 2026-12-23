@@ -506,12 +506,18 @@ impl Validator {
 
 fn file_signer(config: &Config) -> Result<FileSigner> {
     let base = &config.base;
-    // Never makes a new key. A lost state file is an error too, because it says
-    // what the key has signed.
-    Ok(FileSigner::load(
-        &config.home.join(&base.priv_validator_key_file),
-        &config.home.join(&base.priv_validator_state_file),
-    )?)
+    let state = config.home.join(&base.priv_validator_state_file);
+    if !state.try_exists()? {
+        return Err(format!(
+            "{} is missing. It records what this validator has signed, and \
+             without it the key could sign twice. Restore the file",
+            state.display()
+        )
+        .into());
+    }
+    // Never makes a new key.
+    let key = config.home.join(&base.priv_validator_key_file);
+    Ok(FileSigner::load(&key, &state)?)
 }
 
 fn signer(config: &Config, chain_id: &str) -> Result<Box<dyn Signer>> {
@@ -648,6 +654,18 @@ mod tests {
             let checked = check_recent_commits(&store, 7, depth, &me);
             assert_eq!(checked.is_ok(), good, "depth {depth}: {checked:?}");
         }
+    }
+
+    #[test]
+    fn does_not_sign_without_the_record_of_its_signatures() {
+        let home = tempfile::tempdir().unwrap();
+        let config = Config {
+            home: home.path().into(),
+            ..Default::default()
+        };
+        let reason = file_signer(&config).err().unwrap().to_string();
+        assert!(reason.contains("priv_validator_state.json"), "{reason}");
+        assert!(reason.contains("Restore"), "{reason}");
     }
 
     #[test]

@@ -161,13 +161,15 @@ impl Config {
                 Err(err @ nibiru_bft_p2p::Error::Lookup(..)) => {
                     tracing::warn!(addr, %err, "left out a persistent peer");
                 }
-                Err(err) => return Err(err.into()),
+                Err(err) => {
+                    return Err(format!("p2p.persistent_peers: {err}").into());
+                }
             }
         }
         let unconditional = list(&p2p.unconditional_peer_ids)
             .map(str::parse)
-            .collect::<std::result::Result<HashSet<NodeId>, _>>(
-        )?;
+            .collect::<std::result::Result<HashSet<NodeId>, _>>()
+            .map_err(|e| format!("p2p.unconditional_peer_ids: {e}"))?;
         Ok(SwitchConfig {
             conn: ConnConfig {
                 send_rate: p2p.send_rate,
@@ -224,6 +226,14 @@ mod tests {
         assert_eq!(config.listen().unwrap().unwrap().port(), 1234);
         assert_eq!(config.advertised(), "127.0.0.1:1234");
         assert_eq!(list(&config.p2p.persistent_peers).count(), 2);
+    }
+
+    #[tokio::test]
+    async fn names_the_setting_with_a_bad_peer() {
+        let mut config = Config::default();
+        config.p2p.persistent_peers = "wrong".into();
+        let reason = config.switch().await.err().unwrap().to_string();
+        assert!(reason.starts_with("p2p.persistent_peers: "), "{reason}");
     }
 
     #[test]
