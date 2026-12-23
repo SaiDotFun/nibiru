@@ -381,6 +381,11 @@ fn oracle_calls_match_go() {
 }
 
 #[test]
+fn read_only_frames_match_go() {
+    assert_replays(&vectors("read_only.json"));
+}
+
+#[test]
 fn limits_match_go() {
     assert_replays(&vectors("limits.json"));
 }

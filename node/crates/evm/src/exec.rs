@@ -6,7 +6,7 @@
 //! account a precompile may act for (`true_caller`), and contract calls made
 //! from inside a precompile, which continue the same transaction.
 
-use crate::failure::{describe, Step};
+use crate::failure::{describe, unpaid_write, Step};
 use crate::journal::{BlockHashes, Sdb, StateError, EVM_MODULE};
 use crate::precompile::{self, Precompile, PrecompileCall, PrecompileOutput};
 use nibiru_node_fees::{Bank, TxGas};
@@ -38,7 +38,7 @@ use revm::primitives::{
 };
 use std::collections::HashMap;
 
-const SPEC: SpecId = SpecId::SHANGHAI;
+pub(crate) const SPEC: SpecId = SpecId::SHANGHAI;
 
 pub(crate) type Ctx<'a> =
     Context<BlockEnv, TxEnv, CfgEnv, BlockHashes<'a>, Sdb<'a>, (), LocalContext>;
@@ -438,16 +438,19 @@ impl<'a> Evm<'a> {
             );
             let action = if bottom {
                 // Only this frame's failure reaches the receipt.
-                let halted = loop {
-                    step.record(&top.eth, &self.ctx.journaled_state);
+                let (halted, failure) = loop {
+                    let sdb = &self.ctx.journaled_state;
+                    step.record(&top.eth, sdb);
+                    let failure = unpaid_write(&top.eth, sdb)?;
                     if let Err(e) =
                         top.eth.interpreter.step(table, gas_table, &mut self.ctx)
                     {
-                        break e;
+                        break (e, failure);
                     }
                 };
                 if halted.is_halt() {
-                    self.halt = Some(step.explain(halted));
+                    self.halt =
+                        Some(failure.unwrap_or_else(|| step.explain(halted)));
                 }
                 if top.eth.interpreter.bytecode.action().is_none() {
                     top.eth.interpreter.halt(halted);

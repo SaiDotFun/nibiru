@@ -12,6 +12,9 @@ pub mod layout;
 mod method;
 mod oracle;
 pub mod precompile;
+// Nothing reads the cost and the refund yet.
+#[allow(dead_code)]
+mod step_cost;
 mod text;
 mod wasm;
 
