@@ -43,12 +43,13 @@ type contractBinding struct {
 // BindWasm connects the keeper, and every earlier copy of it, to x/wasm.
 func (k Keeper) BindWasm(wasm *wasmkeeper.Keeper) { k.contract.wasm = wasm }
 
-// ContractAddr returns the registered x-sudo instance, if activated.
+// ContractAddr returns the registered x-sudo instance, if activated. The
+// lookup is free, so binding Wasm does not change gas used before activation.
 func (k Keeper) ContractAddr(ctx sdk.Context) (sdk.AccAddress, bool) {
 	if k.contract.wasm == nil {
 		return nil, false
 	}
-	return k.contract.wasm.XContract(ctx, ContractRole)
+	return k.contract.wasm.XContract(ctx.WithGasMeter(sdk.NewInfiniteGasMeter()), ContractRole)
 }
 
 func (k Keeper) readRaw(ctx sdk.Context, addr sdk.AccAddress, key []byte, out any) error {
