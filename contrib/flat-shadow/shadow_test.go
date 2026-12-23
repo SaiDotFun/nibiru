@@ -33,6 +33,8 @@ import (
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
+	slashingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing/types"
+	stakingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
 )
 
@@ -68,13 +70,30 @@ func recordChain(t *testing.T) (Chain, *types.GenesisDoc, *abci.ResponseFinalize
 		bank.Supply = bank.Supply.Add(coins...)
 	}
 	gen[banktypes.ModuleName] = cdc.MustMarshalJSON(&bank)
+
+	// A validator that is bonded in genesis has no signing info unless the
+	// slashing genesis carries it.
+	var staking stakingtypes.GenesisState
+	cdc.MustUnmarshalJSON(gen[stakingtypes.ModuleName], &staking)
+	require.NoError(t, staking.UnpackInterfaces(template.InterfaceRegistry()))
+	slashing := slashingtypes.DefaultGenesisState()
+	for _, val := range staking.Validators {
+		cons, err := val.GetConsAddr()
+		require.NoError(t, err)
+		slashing.SigningInfos = append(slashing.SigningInfos, slashingtypes.SigningInfo{
+			Address: cons.String(),
+			ValidatorSigningInfo: slashingtypes.NewValidatorSigningInfo(
+				cons, 0, 0, time.Unix(0, 0).UTC(), false, 0),
+		})
+	}
+	gen[slashingtypes.ModuleName] = cdc.MustMarshalJSON(slashing)
+
 	appState, err := json.Marshal(gen)
 	require.NoError(t, err)
 
-	params := types.ConsensusParamsFromProto(*sims.DefaultConsensusParams)
 	genesis := &types.GenesisDoc{
 		ChainID: testChainID, GenesisTime: time.Now().UTC(),
-		ConsensusParams: &params, AppState: appState,
+		ConsensusParams: types.DefaultConsensusParams(), AppState: appState,
 	}
 	require.NoError(t, genesis.ValidateAndComplete())
 
