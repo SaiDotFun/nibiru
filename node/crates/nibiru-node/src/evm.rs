@@ -24,6 +24,7 @@ use nibiru_node_types::{
     self as types, AnyMsg, BlockCtx, Event, ExecResult, GasMeter, KvRead,
     KvWrite,
 };
+use nibiru_std::proto::eth::evm::Params;
 use nibiru_std::proto::nibiru::sudo::ZeroGasActors;
 use prost::Message as _;
 use revm::primitives::{address, Address, B256};
@@ -97,6 +98,26 @@ fn new_limits_apply(state: &dyn KvRead, ctx: &BlockCtx) -> types::Result<bool> {
     Ok(ctx.height > u64::from_be_bytes(height))
 }
 
+pub(crate) fn params_key() -> Vec<u8> {
+    store_key("evm", &[&[3][..], &[0; 8]].concat())
+}
+
+/// Go adds the operations of these EIPs to the interpreter, which this node
+/// cannot. The list is empty unless governance changes it.
+fn check_extra_eips(state: &dyn KvRead) -> types::Result<()> {
+    let bytes = state.get(&params_key())?.unwrap_or_default();
+    let params = Params::decode(&bytes[..]).map_err(|e| {
+        types::Error::Store(format!("corrupt EVM parameters: {e}"))
+    })?;
+    if params.extra_eips.is_empty() {
+        return Ok(());
+    }
+    Err(types::Error::Store(format!(
+        "this node cannot run the EVM with extra_eips {:?}",
+        params.extra_eips
+    )))
+}
+
 /// Whether calls to this contract cost nothing.
 pub(crate) fn is_zero_gas(
     state: &dyn KvRead,
@@ -150,6 +171,7 @@ pub(crate) fn with_block<T>(
             stored.as_ref()
         }
     };
+    check_extra_eips(state)?;
     let coinbase = validator_account(state, &ctx.proposer)?;
 
     // The EVM cannot report a failed read, so it is kept for after the run.

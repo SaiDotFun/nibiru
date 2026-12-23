@@ -16,7 +16,7 @@ use nibiru_std::proto::eth::evm::{
 use prost::Message;
 use revm::primitives::{hex, Address, B256, KECCAK_EMPTY, U256};
 
-use crate::evm::validator_account;
+use crate::evm::{params_key, validator_account};
 use crate::{evm_call, QueryState, Result};
 
 /// Newer than the types of `nibiru-std`.
@@ -135,8 +135,7 @@ fn run(state: &QueryState, method: &str, data: &[u8]) -> Result<Vec<u8>> {
     };
     Ok(match method {
         "Params" => {
-            let key = store_key("evm", &[&[3][..], &[0; 8]].concat());
-            let params = Some(view.get(&key)?.unwrap_or_default());
+            let params = Some(view.get(&params_key())?.unwrap_or_default());
             wire::ParamsResponse { params }.encode_to_vec()
         }
         "EthAccount" => {

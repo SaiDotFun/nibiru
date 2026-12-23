@@ -35,3 +35,18 @@ fn a_rejected_transaction_does_not_move_the_block() {
     block.finish(true);
     assert_eq!(block.progress.tx_index, 1);
 }
+
+#[test]
+fn the_evm_does_not_run_with_extra_eips() {
+    let mut state = MemStore::default();
+    let ctx = BlockCtx::default();
+    let run = |state: &MemStore| with_block(state, &ctx, None, 0, |_| ());
+    run(&state).unwrap();
+    let mut params = Params::default();
+    state.set(&params_key(), &params.encode_to_vec()).unwrap();
+    run(&state).unwrap();
+    params.extra_eips = vec![3855];
+    state.set(&params_key(), &params.encode_to_vec()).unwrap();
+    let error = run(&state).unwrap_err().to_string();
+    assert!(error.contains("extra_eips [3855]"), "{error}");
+}
