@@ -10,6 +10,7 @@ use nibiru_node_types::{Batch, Error, KvRead, Result, StateStore};
 use prost::Message;
 use redb::{
     Database, Durability, ReadableDatabase, ReadableTable, TableDefinition,
+    WriteTransaction,
 };
 
 use crate::key::{
@@ -123,23 +124,40 @@ impl FlatStore {
         Self::from_db(Database::create(path).map_err(db_err)?, stores)
     }
 
-    /// Opens the store for a binary that adds or removes stores. The next
-    /// commit creates the added ones empty and deletes every record of the
-    /// removed ones, whose history stays readable. Until then a restart may
-    /// open it the same way, and after it either way.
+    /// Opens the store for a binary that adds or removes stores at height
+    /// `upgrade`, and may do so at every later start. The commit of that height
+    /// creates the added stores empty and deletes every record of the removed
+    /// ones, whose history stays readable.
+    ///
+    /// Fails if the block before `upgrade` is missing. The new binary must not
+    /// run it, because the old one may give another result.
     pub fn open_upgraded(
         path: impl AsRef<Path>,
         stores: &[&str],
+        upgrade: u64,
     ) -> Result<Self> {
-        Self::upgrade_db(Database::create(path).map_err(db_err)?, stores)
+        let db = Database::create(path).map_err(db_err)?;
+        Self::upgrade_db(db, stores, upgrade)
     }
 
-    pub(crate) fn upgrade_db(db: Database, stores: &[&str]) -> Result<Self> {
+    pub(crate) fn upgrade_db(
+        db: Database,
+        stores: &[&str],
+        upgrade: u64,
+    ) -> Result<Self> {
         let txn = db.begin_read().map_err(db_err)?;
         let table = txn.open_table(TABLE).map_err(db_err)?;
-        let height = read_height(&table, LATEST)?.ok_or_else(|| {
-            Error::Invalid("an empty database has no stores to change".into())
-        })?;
+        let height = read_height(&table, LATEST)?.unwrap_or(0);
+        if height == 0 || height + 1 < upgrade {
+            return Err(Error::Invalid(format!(
+                "the upgrade at height {upgrade} needs the block before it, but \
+                 the store is at {height}: start the old version first"
+            )));
+        }
+        if height >= upgrade {
+            drop((table, txn));
+            return Self::from_db(db, stores);
+        }
         let committed = read_commit_info(&table, height)?.store_infos;
         drop((table, txn));
         let committed: Vec<&str> =
@@ -156,7 +174,7 @@ impl FlatStore {
             .map(|s| (s.clone(), Summary::default()))
             .collect();
 
-        let txn = db.begin_write().map_err(db_err)?;
+        let txn = begin_synced(&db)?;
         let height = {
             let table = txn.open_table(TABLE).map_err(db_err)?;
             let height = read_height(&table, LATEST)?;
@@ -282,7 +300,7 @@ impl FlatStore {
                 "restore of height {height} at tip {tip}"
             )));
         }
-        let txn = self.db.begin_write().map_err(db_err)?;
+        let txn = begin_synced(&self.db)?;
         let next: Summaries = {
             let mut table = txn.open_table(TABLE).map_err(db_err)?;
             let next: Summaries = items
@@ -389,10 +407,7 @@ impl StateStore for FlatStore {
             .keys()
             .filter(|s| !self.mounted.contains(*s))
             .collect();
-        let mut txn = self.db.begin_write().map_err(db_err)?;
-        // One more fsync, so that a crash cannot expose half a commit even when
-        // the values were chosen to forge redb's checksums.
-        txn.set_two_phase_commit(true);
+        let mut txn = begin_synced(&self.db)?;
         if self.background {
             txn.set_durability(Durability::None).map_err(db_err)?;
         }
@@ -469,11 +484,22 @@ impl StateStore for FlatStore {
         *self.head.write().unwrap() = (height, hash);
         if self.background {
             let (db, synced) = (self.db.clone(), self.synced.clone());
-            syncing.running = Some(thread::spawn(move || {
-                sync_to_disk(&db)?;
-                synced.store(height, Ordering::Release);
-                Ok(())
-            }));
+            let sync = thread::Builder::new().spawn(move || {
+                let result = sync_to_disk(&db);
+                match &result {
+                    Ok(()) => synced.store(height, Ordering::Release),
+                    // Nobody may ask before the next block, so say it now.
+                    Err(e) => eprintln!("block {height} is not on disk: {e}"),
+                }
+                result
+            });
+            match sync {
+                Ok(sync) => syncing.running = Some(sync),
+                Err(e) => {
+                    syncing.failed = Some(e.to_string());
+                    syncing.wait()?;
+                }
+            }
         } else {
             self.synced.store(height, Ordering::Release);
         }
@@ -483,9 +509,16 @@ impl StateStore for FlatStore {
 
 /// Puts every earlier commit on disk. An empty synced commit does that in redb.
 fn sync_to_disk(db: &Database) -> Result<()> {
+    begin_synced(db)?.commit().map_err(db_err)
+}
+
+/// A write that is on disk once its commit returns. It costs one more fsync, so
+/// that a crash cannot expose half a commit even when the values were chosen to
+/// forge redb's checksums.
+fn begin_synced(db: &Database) -> Result<WriteTransaction> {
     let mut txn = db.begin_write().map_err(db_err)?;
     txn.set_two_phase_commit(true);
-    txn.commit().map_err(db_err)
+    Ok(txn)
 }
 
 /// Writes everything but the records of a height. `previous` is `None` for the
