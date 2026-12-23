@@ -19,9 +19,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence"
 	evidencekeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence/keeper"
 	evidencetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/feegrant"
-	feegrantkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/feegrant/keeper"
-	feegrantmodule "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/feegrant/module"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/genutil"
 	govtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params"
@@ -37,7 +34,7 @@ import (
 
 // initSDKKeepers builds the Cosmos SDK keepers that depinject used to
 // provide, the way its providers built them: params, capability, staking,
-// distribution, slashing, evidence, crisis and feegrant. Their stores
+// distribution, slashing, evidence and crisis. Their stores
 // are mounted in [NewNibiruApp] under the names depinject gave them.
 //
 // It needs the codecs, the account and bank keepers and the BaseApp, and it
@@ -77,9 +74,6 @@ func (app *NibiruApp) initSDKKeepers(appOpts servertypes.AppOptions) {
 	}
 	app.crisisKeeper = crisiskeeper.NewKeeper(cdc, app.keys[crisistypes.StoreKey],
 		invCheckPeriod, app.BankKeeper, authtypes.FeeCollectorName, govAddr)
-
-	app.FeeGrantKeeper = feegrantkeeper.NewKeeper(cdc,
-		app.keys[feegrant.StoreKey], app.AccountKeeper)
 }
 
 // sdkModules returns the modules of the keepers [NibiruApp.initSDKKeepers]
@@ -102,8 +96,6 @@ func (app *NibiruApp) sdkModules(appOpts servertypes.AppOptions) []module.AppMod
 			app.AccountKeeper, app.BankKeeper, app.StakingKeeper, nil),
 		evidence.NewAppModule(app.evidenceKeeper),
 		crisis.NewAppModule(app.crisisKeeper, skipGenesisInvariants, nil),
-		feegrantmodule.NewAppModule(cdc, app.AccountKeeper,
-			app.BankKeeper, app.FeeGrantKeeper, app.interfaceRegistry),
 		genutil.NewAppModule(app.AccountKeeper, app.StakingKeeper,
 			app.DeliverTx, app.txConfig),
 	}
