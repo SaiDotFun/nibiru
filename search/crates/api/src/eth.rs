@@ -69,8 +69,9 @@ async fn transaction<E: Engine + 'static>(
     hash: Hash,
 ) -> std::result::Result<Held<Outcome>, Failure> {
     let owner = server.clone();
+    let known_size = |known: &Option<Outcome>| known.as_ref().map_or(0, size);
     let (known, share) = server
-        .limited(false, |_| 0, move |_, check| {
+        .limited(false, known_size, move |_, check| {
             check()?;
             match included(&owner.api, &hash) {
                 // The mempool can have a transaction that no block has yet.
