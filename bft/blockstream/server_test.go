@@ -279,9 +279,11 @@ func TestStalledReaderCostsNothing(t *testing.T) {
 	stalled := c.dial()
 	stalled.latest(1)
 	stalled.hello("test-1", 0, "-")
+	stalled.blocks(c, 1, 1)
 	other := c.dial()
 	other.latest(1)
-	other.hello("test-1", 1, c.hash(1))
+	other.hello("test-1", 0, "-")
+	other.blocks(c, 1, 1) // Both are served now, so the count below is steady.
 
 	const count = 300 // 30 MB of transactions, far above any socket buffer.
 	goroutines := runtime.NumGoroutine()
@@ -298,7 +300,7 @@ func TestStalledReaderCostsNothing(t *testing.T) {
 	require.Less(t, wakes[count/2], time.Millisecond)
 
 	other.blocks(c, 2, count+1)
-	stalled.blocks(c, 1, count+1)
+	stalled.blocks(c, 2, count+1)
 }
 
 func TestReportsPrunedHeights(t *testing.T) {
