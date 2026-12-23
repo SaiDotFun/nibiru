@@ -204,12 +204,18 @@ fn log(log: &EvmLog, index: usize, height: u64) -> Log {
     }
 }
 
+fn call_request(data: &[u8]) -> Result<EthCallRequest> {
+    let data = nibiru_node_tx::canonical("eth.evm.v1.EthCallRequest", data)
+        .map_err(|e| sdk::invalid_request(e.msg))?;
+    Ok(EthCallRequest::decode(&data[..]).map_err(sdk::invalid_request)?)
+}
+
 pub(crate) fn call(
     wasm: &WasmHost,
     state: &QueryState,
     data: &[u8],
 ) -> Result<Vec<u8>> {
-    let request = EthCallRequest::decode(data).map_err(sdk::invalid_request)?;
+    let request = call_request(data)?;
     let view: &dyn KvRead = &*state.view;
     let args = CallArgs::parse(&request.args)?;
     let zero_gas = is_zero_gas(view, args.to)?;
@@ -241,7 +247,7 @@ pub(crate) fn estimate(
     state: &QueryState,
     data: &[u8],
 ) -> Result<Vec<u8>> {
-    let request = EthCallRequest::decode(data).map_err(sdk::invalid_request)?;
+    let request = call_request(data)?;
     let cap = request.gas_cap;
     if cap < TX_GAS {
         return Err(status(

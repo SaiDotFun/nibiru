@@ -96,6 +96,7 @@ func main() {
 	mutations := flag.Int("mutations", 300, "changed copies of those transactions")
 	ethereum := flag.Int("eth", 200, "Ethereum messages")
 	addresses := flag.Int("addresses", 200, "random address texts")
+	reads := flag.Int("reads", 1, "single messages per type, most of them damaged")
 	seed := flag.Int64("seed", 1, "random seed")
 	text := flag.Bool("text", false, "keep sign bytes instead of their hash")
 	out := flag.String("out", filepath.Join(dir, "testdata/vectors.json"), "vector file")
@@ -114,6 +115,7 @@ func main() {
 	var txs []Vector
 	var eths []EthVector
 	texts := []addressText{}
+	single := []Read{}
 	if *in != "" {
 		g.chain = appconst.ETH_CHAIN_ID_MAINNET
 		bz, err := os.ReadFile(*in)
@@ -125,11 +127,13 @@ func main() {
 		g.chain = appconst.ETH_CHAIN_ID_DEFAULT
 		txs, eths = g.vectors(*perMessage, *mutations), g.ethVectors(*ethereum)
 		texts = g.addressTexts(*addresses)
+		single = g.reads(*reads)
 	}
 	writeLines(*out, "{", "}", []string{
 		`"eth_chain": ` + line(g.chain),
 		`"txs": ` + list(txs),
 		`"eth": ` + list(eths),
 		`"addresses": ` + list(texts),
+		`"reads": ` + list(single),
 	})
 }

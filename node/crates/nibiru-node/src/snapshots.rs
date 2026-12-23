@@ -10,7 +10,7 @@ use nibiru_node_abci::SnapshotAdapter;
 use nibiru_node_store::snapshot::{Item, ItemReader, ItemWriter};
 use nibiru_node_store::FlatStore;
 use nibiru_node_types::{Error, KvRead, Result, StateStore};
-use nibiru_node_wasm_host::{keys, proto::CodeInfo, WasmHost};
+use nibiru_node_wasm_host::{keys, proto::CodeInfo, WasmHost, MAX_WASM_SIZE};
 use nibiru_std::proto::cosmos::base::snapshots::v1beta1::{
     SnapshotExtensionMeta, SnapshotExtensionPayload,
 };
@@ -21,9 +21,6 @@ const FORMAT: u32 = 1;
 const CONTRACTS: &str = "wasm";
 /// Code of IBC light clients, which this node does not run.
 const LIGHT_CLIENTS: &str = "08-wasm";
-
-/// The largest code that a snapshot may hold, as large as its largest item.
-const MAX_CODE: u64 = 64_000_000;
 
 pub(crate) struct NodeSnapshots {
     pub adapter: Arc<SnapshotAdapter>,
@@ -126,10 +123,10 @@ pub(crate) fn read_codes<R: Read>(
     while let Some(payload) = items.next_payload()? {
         let mut code = vec![];
         GzDecoder::new(&payload[..])
-            .take(MAX_CODE + 1)
+            .take(MAX_WASM_SIZE as u64 + 1)
             .read_to_end(&mut code)
             .map_err(|e| invalid(e.to_string()))?;
-        if code.len() as u64 > MAX_CODE {
+        if code.len() > MAX_WASM_SIZE {
             return Err(invalid("too large".into()));
         }
         wasm.restore_code(&code).map_err(|e| match e {

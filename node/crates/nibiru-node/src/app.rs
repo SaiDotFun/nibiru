@@ -18,7 +18,7 @@ use crate::block::{
 };
 use crate::modules::Modules;
 use crate::snapshots::{self, NodeSnapshots};
-use crate::steps::{Block, Steps};
+use crate::steps::{check_modules, Block, Steps};
 use crate::{genesis, genesis_contracts, QueryState, TxResult};
 
 /// The stores that the Go node commits (`app/app.go`). All of them count for
@@ -125,6 +125,17 @@ impl NodeApp {
         config: Config,
         codes: &[Vec<u8>],
     ) -> crate::Result<Self> {
+        check_modules(&store.latest()?)?;
+        Self::from_any_store(store, config, codes)
+    }
+
+    /// Also takes a state that still has Go's own modules, for tests of single
+    /// recorded blocks.
+    pub(crate) fn from_any_store(
+        store: FlatStore,
+        config: Config,
+        codes: &[Vec<u8>],
+    ) -> crate::Result<Self> {
         let wasm = wasm::Config {
             dir: config.wasm_dir,
             memory_cache_mib: 100,
@@ -168,6 +179,7 @@ impl NodeApp {
     /// Goes on from the state that a snapshot just filled.
     fn start_restored(&self) -> crate::Result<()> {
         let state = QueryState::open(&self.store, None)?;
+        check_modules(&*state.view)?;
         snapshots::check_codes(&self.modules.wasm, &*state.view)?;
         self.modules.wasm.load_pinned(&*state.view)?;
         *lock(&self.check)? = Check::new(state, Batch::new())?;

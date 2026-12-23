@@ -204,7 +204,7 @@ fn replay(dir: &Path, file: &File) -> NodeApp {
         wasm_dir: dir.join("wasm"),
         min_gas_prices: vec![],
     };
-    let app = NodeApp::from_store(store, config, &codes).unwrap();
+    let app = NodeApp::from_any_store(store, config, &codes).unwrap();
 
     let request = RequestFinalizeBlock {
         txs: file.txs.iter().map(|tx| b64(&tx.tx).into()).collect(),
@@ -792,7 +792,7 @@ fn a_node_without_the_upgrade_stops_where_the_go_node_stops() {
                 wasm_dir: dir.path().join("wasm"),
                 min_gas_prices: vec![],
             };
-            NodeApp::from_store(store, config, codes).unwrap()
+            NodeApp::from_any_store(store, config, codes).unwrap()
         };
         let mut app = open(&[code("upgrade"), code("consensus")]);
         for (i, b) in chain.blocks.iter().enumerate() {

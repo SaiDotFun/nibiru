@@ -18,7 +18,10 @@ use prost::Message;
 use revm::primitives::{hex, Address, B256, KECCAK_EMPTY, U256};
 
 use crate::evm::{params_key, validator_account};
+use crate::queries::request;
 use crate::{evm_call, QueryState, Result};
+
+pub(crate) const QUERY: &str = "/eth.evm.v1.Query/";
 
 /// Newer than the types of `nibiru-std`.
 mod wire {
@@ -49,10 +52,6 @@ mod wire {
         #[prost(bytes = "vec", optional, tag = "1")]
         pub params: Option<Vec<u8>>,
     }
-}
-
-fn decode<T: Message + Default>(data: &[u8]) -> Result<T> {
-    Ok(T::decode(data).map_err(sdk::invalid_request)?)
 }
 
 fn corrupt(what: &str) -> types::Error {
@@ -157,17 +156,17 @@ fn resolve(
 pub(crate) fn answer(
     wasm: &WasmHost,
     state: &QueryState,
-    method: &str,
+    path: &str,
     data: &[u8],
 ) -> Result<Vec<u8>> {
-    catch_unwind(AssertUnwindSafe(|| run(wasm, state, method, data)))
+    catch_unwind(AssertUnwindSafe(|| run(wasm, state, path, data)))
         .unwrap_or_else(|_| Err(sdk::panicked("the query failed").into()))
 }
 
 fn run(
     wasm: &WasmHost,
     state: &QueryState,
-    method: &str,
+    path: &str,
     data: &[u8],
 ) -> Result<Vec<u8>> {
     let view: &dyn KvRead = &*state.view;
@@ -175,13 +174,14 @@ fn run(
         use nibiru_node_fees::Bank;
         Ok(NativeBank.wei_balance(view, address)?.to_string())
     };
+    let method = path.trim_start_matches(QUERY);
     Ok(match method {
         "Params" => {
             let params = Some(view.get(&params_key())?.unwrap_or_default());
             wire::ParamsResponse { params }.encode_to_vec()
         }
         "EthAccount" => {
-            let request: QueryEthAccountRequest = decode(data)?;
+            let request: QueryEthAccountRequest = request(path, data)?;
             let (address, bank) = resolve(view, &request.address)?;
             let account = match address {
                 Some(address) => Accounts::get(view, &address[..])?,
@@ -200,7 +200,7 @@ fn run(
             .encode_to_vec()
         }
         "Balance" => {
-            let request: wire::BalanceRequest = decode(data)?;
+            let request: wire::BalanceRequest = request(path, data)?;
             if !request.token.is_empty() {
                 return Err(sdk::not_supported(
                     "this node does not answer balances of tokens yet",
@@ -216,7 +216,7 @@ fn run(
             .encode_to_vec()
         }
         "Storage" => {
-            let request: QueryStorageRequest = decode(data)?;
+            let request: QueryStorageRequest = request(path, data)?;
             let address = contract_address(&request.address)?;
             let key = U256::from_be_bytes(lenient_hex::<32>(&request.key));
             let value = layout::load_slot(view, &address, key)?;
@@ -224,7 +224,7 @@ fn run(
             QueryStorageResponse { value }.encode_to_vec()
         }
         "Code" => {
-            let request: QueryCodeRequest = decode(data)?;
+            let request: QueryCodeRequest = request(path, data)?;
             let address = contract_address(&request.address)?;
             let mut sdb = Sdb::open(view, &NativeBank, &|_| B256::ZERO)?;
             let hash = sdb.account(address)?;
@@ -233,7 +233,7 @@ fn run(
             QueryCodeResponse { code }.encode_to_vec()
         }
         "FunTokenMapping" => {
-            let request: wire::FunTokenMappingRequest = decode(data)?;
+            let request: wire::FunTokenMappingRequest = request(path, data)?;
             let token = &request.token;
             let denom = [token.as_bytes(), &[0]].concat();
             let fun_token = match funtoken(view, 7, &denom)? {
@@ -252,7 +252,7 @@ fn run(
         "EthCall" => evm_call::call(wasm, state, data)?,
         "EstimateGas" => evm_call::estimate(wasm, state, data)?,
         "ValidatorAccount" => {
-            let request: QueryValidatorAccountRequest = decode(data)?;
+            let request: QueryValidatorAccountRequest = request(path, data)?;
             let text = &request.cons_address;
             let bad = |e: String| {
                 sdk::invalid_request(format!(

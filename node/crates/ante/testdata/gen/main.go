@@ -235,6 +235,14 @@ func (g *gen) dump(ctx sdk.Context) map[string]string {
 	if bz := ctx.KVStore(storeKey(g.chain, "wasm")).Get(wasm.TXCounterPrefix); bz != nil {
 		out["wasm/"+hex.EncodeToString(wasm.TXCounterPrefix)] = hex.EncodeToString(bz)
 	}
+	// Records of contracts, and the contracts that stand in for modules.
+	for _, prefix := range []byte{0x03, 0x11} {
+		it := ctx.KVStore(storeKey(g.chain, "wasm")).Iterator([]byte{prefix}, []byte{prefix + 1})
+		for ; it.Valid(); it.Next() {
+			out["wasm/"+hex.EncodeToString(it.Key())] = hex.EncodeToString(it.Value())
+		}
+		_ = it.Close()
+	}
 	return out
 }
 
@@ -519,6 +527,9 @@ func ethKey(name string) *ethsecp256k1.PrivKey {
 	return &ethsecp256k1.PrivKey{Key: seed[:]}
 }
 
+// contractCases replaces the fixed cases when sudo_contract.go is built in.
+var contractCases func(*gen, world)
+
 func main() {
 	count := flag.Int("random", 0, "write this many random cases instead of the fixed ones")
 	seed := flag.Int64("seed", 1, "seed of the random cases")
@@ -655,6 +666,20 @@ func main() {
 	}
 	g.add(tc{name: "multisig with eth member unused", signers: one(multi(1, withEth, 0))})
 	g.add(tc{name: "multisig with eth member signing", signers: one(multi(1, withEth, 1))})
+	// The account keeps the member's key as it was sent: here an empty key
+	// comes before the real one.
+	g.add(tc{name: "multisig stores its member as sent", signers: one(multi(1, []signer{amino(bob)}, 0)), setup: func(ctx sdk.Context) {
+		if err := testapp.FundAccount(chain.BankKeeper, ctx, multi(1, []signer{bob}).addr(), unibi(1_000_000)); err != nil {
+			panic(err)
+		}
+	}, edit: func(info *txtypes.AuthInfo, _ *txtypes.TxRaw) {
+		var key kmultisig.LegacyAminoPubKey
+		if err := key.Unmarshal(info.SignerInfos[0].PublicKey.Value); err != nil {
+			panic(err)
+		}
+		key.PubKeys[0].Value = append([]byte{0x0a, 0}, key.PubKeys[0].Value...)
+		info.SignerInfos[0].PublicKey.Value = must(key.Marshal())
+	}})
 	g.add(tc{name: "multisig with nested eth member unused", signers: one(multi(1, []signer{multi(1, withEth, 0), amino(bob)}, 0))})
 	g.add(tc{name: "simulate unsigned multisig with eth member", mode: "simulate", signers: one(multi(1, withEth)), setup: stored(multi(1, withEth)), unsigned: true, noGas: true, noFee: true})
 	g.add(tc{name: "simulate unsigned secp256r1 key", mode: "simulate", signers: one(rita), setup: stored(rita), unsigned: true, noGas: true, noFee: true})
@@ -927,27 +952,32 @@ func main() {
 	}
 	g.add(tc{name: "eth max gas limit", eth: plain(func(a *evm.EvmTxArgs) { a.GasLimit = math.MaxInt64 }), from: eve, setup: seeded(3, nibi(1))})
 
+	w := world{
+		singles: []signer{alice, bob, carol, ethan, rita, eddy, poor}, multi: multi, zero: zero,
+		contract: contract, target: target, eve: eve,
+		fund: func(ctx sdk.Context, a sdk.AccAddress, n int64) error {
+			return testapp.FundAccount(chain.BankKeeper, ctx, a, unibi(n))
+		},
+		account: func(ctx sdk.Context, a sdk.AccAddress, seq uint64, key cryptotypes.PubKey, known bool) {
+			acc := chain.AccountKeeper.GetAccount(ctx, a)
+			if acc == nil {
+				acc = chain.AccountKeeper.NewAccountWithAddress(ctx, a)
+			}
+			_ = acc.SetSequence(seq)
+			if known && acc.GetPubKey() == nil {
+				_ = acc.SetPubKey(key)
+			}
+			chain.AccountKeeper.SetAccount(ctx, acc)
+		},
+		addWei: func(ctx sdk.Context, a sdk.AccAddress, wei *uint256.Int) { chain.BankKeeper.AddWei(ctx, a, wei) },
+	}
+	if contractCases != nil {
+		g.out = nil
+		contractCases(g, w)
+	}
 	if *count > 0 {
 		g.strict = true
-		g.random(*count, *seed, world{
-			singles: []signer{alice, bob, carol, ethan, rita, eddy, poor}, multi: multi, zero: zero,
-			contract: contract, target: target, eve: eve,
-			fund: func(ctx sdk.Context, a sdk.AccAddress, n int64) error {
-				return testapp.FundAccount(chain.BankKeeper, ctx, a, unibi(n))
-			},
-			account: func(ctx sdk.Context, a sdk.AccAddress, seq uint64, key cryptotypes.PubKey, known bool) {
-				acc := chain.AccountKeeper.GetAccount(ctx, a)
-				if acc == nil {
-					acc = chain.AccountKeeper.NewAccountWithAddress(ctx, a)
-				}
-				_ = acc.SetSequence(seq)
-				if known && acc.GetPubKey() == nil {
-					_ = acc.SetPubKey(key)
-				}
-				chain.AccountKeeper.SetAccount(ctx, acc)
-			},
-			addWei: func(ctx sdk.Context, a sdk.AccAddress, wei *uint256.Int) { chain.BankKeeper.AddWei(ctx, a, wei) },
-		})
+		g.random(*count, *seed, w)
 	}
 	enc := json.NewEncoder(os.Stdout)
 	if err := enc.Encode(map[string]any{"initial": g.initial, "vectors": g.out}); err != nil {

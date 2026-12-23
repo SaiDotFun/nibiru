@@ -126,25 +126,23 @@ impl Message {
         let mut at = 0;
         while at < b.len() {
             let (tag, n) = lax_varint(&b[at..])?;
-            at += n;
+            // Go keeps 32 bits of a field number.
             let (num, wire) = ((tag >> 3) as u32, (tag & 7) as u8);
+            if num as i32 <= 0 || wire == END_GROUP {
+                return Err(format!("{}: bad tag {tag}", self.ty.name));
+            }
             let Some(f) = self.ty.field(num) else {
-                at += consume_value(num, wire, &b[at..])?;
+                at += lax_skip(&b[at..])?;
                 continue;
             };
+            at += n;
             at = match f.kind {
                 Kind::String | Kind::Bytes | Kind::Message if wire == BYTES => {
-                    let (value, n) = consume_bytes(&b[at..])?;
+                    let (value, n) = lax_bytes(&b[at..])?;
                     self.set_bytes(f, value, depth)?;
                     at + n
                 }
-                Kind::String | Kind::Bytes | Kind::Message | Kind::Group => {
-                    return Err(format!(
-                        "{}: wrong wire type for field {num}",
-                        self.ty.name
-                    ));
-                }
-                _ if wire == BYTES && f.repeated => {
+                _ if wire == BYTES && f.repeated && f.kind.wire() != BYTES => {
                     let (len, n) = lax_varint(&b[at..])?;
                     at += n;
                     let end = usize::try_from(len)
@@ -160,14 +158,14 @@ impl Message {
                     }
                     at
                 }
-                _ if wire != BYTES => {
+                _ if wire == f.kind.wire() && wire != BYTES => {
                     let (v, n) = scalar(f.kind, &b[at..])?;
                     self.set(f, Val::Num(v));
                     at + n
                 }
                 _ => {
                     return Err(format!(
-                        "{}: field {num} is not packed",
+                        "{}: field {num} has wire type {wire}",
                         self.ty.name
                     ))
                 }
@@ -237,6 +235,19 @@ impl Message {
         }
         self.set(f, Val::Bytes(value.to_vec()));
         Ok(())
+    }
+
+    /// Writes strict protobuf. Fields that were sent as zero or empty stay.
+    pub fn encode(&self) -> Res<Vec<u8>> {
+        let mut out = vec![];
+        for (num, v) in &self.fields {
+            let f = self.ty.field(*num).expect("decoded fields are known");
+            let one = std::slice::from_ref(v);
+            for v in if let Val::List(l) = v { l } else { one } {
+                put(&mut out, f, v)?;
+            }
+        }
+        Ok(out)
     }
 
     /// Decodes every `Any` that Go unpacks and checks that its type implements
@@ -329,6 +340,33 @@ impl Message {
             _ => None,
         })
     }
+}
+
+fn put(out: &mut Vec<u8>, f: &Field, v: &Val) -> Res<()> {
+    let wire = f.kind.wire();
+    match v {
+        Val::Num(n) => {
+            put_varint(out, u64::from(f.num) << 3 | u64::from(wire));
+            match wire {
+                FIXED64 => out.extend(n.to_le_bytes()),
+                FIXED32 => out.extend((*n as u32).to_le_bytes()),
+                _ if matches!(f.kind, Kind::Sint32 | Kind::Sint64) => {
+                    let n = *n as i64;
+                    put_varint(out, (n << 1 ^ n >> 63) as u64);
+                }
+                _ => put_varint(out, *n),
+            }
+        }
+        // A time or duration, still as sent.
+        Val::Bytes(b) if f.kind == Kind::Message => {
+            let m = Message::decode(schema().message(&f.message), b, 0)?;
+            put_bytes(out, f.num, &m.encode()?);
+        }
+        Val::Bytes(b) => put_bytes(out, f.num, b),
+        Val::Msg(m) => put_bytes(out, f.num, &m.encode()?),
+        Val::List(_) => unreachable!("lists do not nest"),
+    }
+    Ok(())
 }
 
 fn scalar(kind: Kind, b: &[u8]) -> Res<(u64, usize)> {
