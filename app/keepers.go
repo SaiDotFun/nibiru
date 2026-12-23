@@ -14,6 +14,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server"
 	servertypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	authkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/keeper"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	authzkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz/keeper"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
@@ -59,9 +60,11 @@ import (
 	"github.com/NibiruChain/nibiru/v2/app/appconst"
 	"github.com/NibiruChain/nibiru/v2/app/keepers"
 	"github.com/NibiruChain/nibiru/v2/app/wasmext"
+	"github.com/NibiruChain/nibiru/v2/eth"
 	"github.com/NibiruChain/nibiru/v2/evm"
 	evmstate "github.com/NibiruChain/nibiru/v2/evm/evmstate"
 	"github.com/NibiruChain/nibiru/v2/evm/precompile"
+	bankkeeper "github.com/NibiruChain/nibiru/v2/x/bank/keeper"
 	devgaskeeper "github.com/NibiruChain/nibiru/v2/x/devgas/v1/keeper"
 	devgastypes "github.com/NibiruChain/nibiru/v2/x/devgas/v1/types"
 	"github.com/NibiruChain/nibiru/v2/x/epochs"
@@ -97,6 +100,34 @@ type AppKeepers struct {
 	ibcTransferKeeper   ibctransferkeeper.Keeper
 	icaControllerKeeper icacontrollerkeeper.Keeper
 	icaHostKeeper       icahostkeeper.Keeper
+}
+
+// initAuthBankKeepers builds x/auth and x/bank. Auth stores accounts as
+// EthAccount under the "acc" store; bank refuses sends to blockAccAddrs.
+func (app *NibiruApp) initAuthBankKeepers() {
+	govModuleAddr := authtypes.NewModuleAddress(govtypes.ModuleName).String()
+	app.AccountKeeper = authkeeper.NewAccountKeeper(
+		app.appCodec,
+		app.keys[authtypes.StoreKey],
+		eth.ProtoBaseAccount,
+		maccPerms,
+		appconst.AccountAddressPrefix,
+		govModuleAddr,
+	)
+	blockedAddrs := make(map[string]bool)
+	for _, name := range blockAccAddrs {
+		blockedAddrs[authtypes.NewModuleAddress(name).String()] = true
+	}
+	app.BankKeeper = &evmstate.NibiruBankKeeper{
+		BaseKeeper: bankkeeper.NewBaseKeeper(
+			app.appCodec,
+			app.keys[banktypes.StoreKey],
+			app.tkeys[bankTransientKey],
+			app.AccountKeeper,
+			blockedAddrs,
+			govModuleAddr,
+		),
+	}
 }
 
 func (app *NibiruApp) initNonDepinjectKeepers(
@@ -281,6 +312,13 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 		BankKeeper:       app.BankKeeper,
 		Unpacker:         app.appCodec,
 		PortSource:       app.ibcTransferKeeper,
+		XKeeper:          &app.WasmKeeper,
+		XBank:            app.BankKeeper,
+		XAccounts:        app.AccountKeeper,
+		TxDecoder:        app.txConfig.TxDecoder(),
+		XQueries: map[string]wasmkeeper.CustomQuerier{
+			"x/mint": app.InflationKeeper.HostQuery,
+		},
 	}
 	app.WasmMsgHandlerArgs = wmha
 	app.WasmKeeper = wasmkeeper.NewKeeper(
