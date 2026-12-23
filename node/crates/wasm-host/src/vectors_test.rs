@@ -72,7 +72,7 @@ struct Step {
 }
 
 /// The bank messages and queries of the Go node, and nothing else.
-struct TestChain;
+pub(crate) struct TestChain;
 
 impl TestChain {
     fn check_send_enabled(
@@ -212,6 +212,14 @@ impl Chain for TestChain {
                 let kind =
                     format!("'{path}' path is not allowed from the contract");
                 Err(Error::undefined("")
+                    .with_system(SystemError::UnsupportedRequest { kind }))
+            }
+            ChainQuery::Custom { role, .. } => {
+                let kind = match role.as_str() {
+                    "" => "custom".into(),
+                    role => format!("custom query for {role}"),
+                };
+                Err(Error::undefined(kind.clone())
                     .with_system(SystemError::UnsupportedRequest { kind }))
             }
             _ => unimplemented!("no vector uses {query:?}"),

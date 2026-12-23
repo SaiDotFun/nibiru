@@ -21,7 +21,6 @@ use nibiru_std::cw::{BankQuery, SystemError};
 use serde::Serialize;
 use serde_json::{json, value::RawValue, Value};
 
-use crate::contract_query;
 use crate::effects::apply_role_effect;
 use crate::evm::{self, MSG_ETHEREUM_TX};
 use crate::gov::{apply_gov_message, GOV};
@@ -30,6 +29,7 @@ use crate::mint::{apply_mint_message, MINT};
 use crate::sudo::sudoers;
 use crate::tx::go_json;
 use crate::Result;
+use crate::{contract_query, custom_query};
 
 /// The chain on which only root and `wasm_deployer` members may store code.
 const GUARDED_CHAIN: &str = "cataclysm-1";
@@ -258,6 +258,9 @@ impl Chain for NodeChain {
                     },
                 )
             }
+            ChainQuery::Custom { role, data } => {
+                return custom_query::answer(&store, role, data)
+            }
             other => return Err(unsupported(format!("{other:?}"))),
         };
         Ok(answer.into_bytes())
@@ -369,7 +372,7 @@ pub(crate) fn all_balances(
 }
 
 /// The answer a contract gets for a query that this chain does not have.
-fn unsupported(kind: String) -> wasm::Error {
+pub(crate) fn unsupported(kind: String) -> wasm::Error {
     wasm::Error::Abci {
         codespace: "undefined".into(),
         code: 1,
