@@ -7,6 +7,7 @@
 //!
 //! REST paths and JSON come from the `.proto` files, like Go's.
 
+mod from_json;
 mod grpc;
 mod json;
 mod methods;
@@ -19,6 +20,7 @@ mod go_test;
 #[cfg(test)]
 mod limits_test;
 
+pub use from_json::from_json;
 pub use grpc::serve_grpc;
 pub use json::to_json;
 pub use methods::{Method, Native, METHODS, POOL};

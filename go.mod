@@ -18,7 +18,6 @@ require (
 	github.com/chzyer/readline v1.5.1
 	github.com/cloudflare/circl v1.6.3
 	github.com/cockroachdb/pebble v1.1.5
-	github.com/coinbase/rosetta-sdk-go/types v1.7.2
 	// Consenus Engine
 	github.com/cometbft/cometbft-db v0.11.0
 	github.com/confio/ics23/go v0.9.0
@@ -32,7 +31,6 @@ require (
 	github.com/cosmos/iavl v0.21.0-beta.1
 	github.com/cosmos/ics23/go v0.10.0
 	github.com/cosmos/ledger-cosmos-go v1.0.0
-	github.com/cosmos/rosetta-sdk-go v0.10.0
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc
 	github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.1
 	github.com/distribution/reference v0.6.0
@@ -179,7 +177,6 @@ require (
 	github.com/mattn/go-colorable v0.1.14 // indirect
 	github.com/mattn/go-isatty v0.0.20 // indirect
 	github.com/mattn/go-runewidth v0.0.13 // indirect
-	github.com/mitchellh/mapstructure v1.5.0 // indirect
 	github.com/moby/sys/user v0.4.1 // indirect
 	github.com/mtibben/percent v0.2.1 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect

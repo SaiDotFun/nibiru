@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	"github.com/NibiruChain/nibiru/v2/x/nutil/omap"
-	"github.com/NibiruChain/nibiru/v2/x/oracle/types"
 )
 
 type Suite struct {
@@ -124,36 +123,6 @@ func (s *Suite) TestGetSetDelete() {
 // DummyValue is a blank struct to use as a placeholder in the maps for the
 // generic value argument.
 type DummyValue struct{}
-
-// TestPair tests an SortedMap where the key is an types.Pair.
-func (s *Suite) TestPair() {
-	pairStrs := []string{
-		"abc:xyz", "abc:abc", "aaa:bbb", "xyz:xyz", "bbb:ccc", "xyz:abc",
-	}
-	sortedKeyStrs := []string{}
-	sortedKeyStrs = append(sortedKeyStrs, pairStrs...)
-	sort.Strings(sortedKeyStrs)
-
-	sortedKeys := types.MustNewPairs(sortedKeyStrs...)
-	pairs := types.MustNewPairs(pairStrs...)
-
-	unsortedMap := make(map[types.Pair]DummyValue)
-	for _, pair := range pairs {
-		unsortedMap[pair] = DummyValue{}
-	}
-
-	om := omap.SortedMap_Pair(unsortedMap)
-	s.Require().Equal(6, om.Len())
-	s.Require().EqualValues(sortedKeys, om.Keys())
-	s.Require().NotEqualValues(types.PairsToStrings(sortedKeys), pairStrs)
-
-	var pairsFromLoop []types.Pair
-	for pair := range om.Range() {
-		pairsFromLoop = append(pairsFromLoop, pair)
-	}
-	s.Require().EqualValues(sortedKeys, pairsFromLoop)
-	s.Require().NotEqualValues(pairsFromLoop, pairs)
-}
 
 func (s *Suite) TestEthAddress() {
 	s.Run("basic sorting", func() {

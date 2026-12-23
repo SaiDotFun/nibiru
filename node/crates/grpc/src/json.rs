@@ -17,7 +17,7 @@ use sha3::{Digest, Keccak256};
 use crate::methods::POOL;
 
 /// Deeper messages are refused. Go has no limit here, but its decoder does.
-const MAX_DEPTH: usize = 100;
+pub const MAX_DEPTH: usize = 100;
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -488,7 +488,7 @@ fn push_char(out: &mut String, c: char) {
 
 /// JSON made by a contract, without the space between its tokens. Go refuses
 /// the whole response when it is not valid.
-fn write_compact(out: &mut String, json: &[u8]) -> Result<()> {
+pub fn write_compact(out: &mut String, json: &[u8]) -> Result<()> {
     serde_json::from_slice::<IgnoredAny>(json)
         .map_err(|e| format!("json: error calling MarshalJSON: {e}"))?;
     let (mut quoted, mut escaped) = (false, false);
@@ -506,14 +506,14 @@ fn write_compact(out: &mut String, json: &[u8]) -> Result<()> {
 }
 
 /// What the gogoproto options of a field change in its JSON.
-struct Rule {
-    nullable: bool,
-    std_time: bool,
-    json_tag: bool,
+pub struct Rule {
+    pub nullable: bool,
+    pub std_time: bool,
+    pub json_tag: bool,
     /// `go_type` is a type with its own JSON, not only another name for bytes.
-    custom: bool,
+    pub custom: bool,
     /// Without its package.
-    go_type: String,
+    pub go_type: String,
 }
 
 const DEFAULT_RULE: &Rule = &Rule {
@@ -555,7 +555,7 @@ static RULES: LazyLock<HashMap<String, Rule>> = LazyLock::new(|| {
     rules
 });
 
-fn rule(field: &FieldDescriptor) -> &'static Rule {
+pub fn rule(field: &FieldDescriptor) -> &'static Rule {
     RULES.get(field.full_name()).unwrap_or(DEFAULT_RULE)
 }
 

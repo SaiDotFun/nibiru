@@ -4367,6 +4367,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "x-distribution"
+version = "0.1.0"
+dependencies = [
+ "nibiru-std",
+ "serde",
+ "serde_json",
+ "x-staking",
+]
+
+[[package]]
 name = "x-epochs"
 version = "0.1.0"
 dependencies = [
@@ -4393,6 +4403,21 @@ dependencies = [
  "bech32 0.9.1",
  "bnum",
  "nibiru-std",
+]
+
+[[package]]
+name = "x-slashing"
+version = "0.1.0"
+dependencies = [
+ "bech32 0.9.1",
+ "nibiru-std",
+ "prost 0.12.6",
+ "prost-types",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 1.0.69",
+ "x-staking",
 ]
 
 [[package]]

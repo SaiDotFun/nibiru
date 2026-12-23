@@ -1,5 +1,5 @@
-//! Builds an encoded request from a REST path, its query and its body, by the
-//! rules of Go's grpc-gateway.
+//! Builds an encoded request from a REST path and its query, by the rules of
+//! Go's grpc-gateway.
 
 use std::collections::BTreeMap;
 
@@ -33,17 +33,6 @@ pub fn from_query(
         set(&mut request, &key.split('.').collect::<Vec<_>>(), 0, values)?;
     }
     Ok(request.encode_to_vec())
-}
-
-pub fn from_body(message: MessageDescriptor, body: &[u8]) -> Result<Vec<u8>> {
-    // Go reads an empty body as an empty request.
-    if body.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut json = serde_json::Deserializer::from_slice(body);
-    DynamicMessage::deserialize(message, &mut json)
-        .map(|m| m.encode_to_vec())
-        .map_err(|e| e.to_string())
 }
 
 /// Sets the field at `path`, of which `message` holds the part from `at` on. Go
@@ -86,7 +75,7 @@ fn set(
 }
 
 /// The type's name in Go's error messages, such as `query.PageRequest`.
-fn go_name(file: &FileDescriptor, name: &str) -> String {
+pub fn go_name(file: &FileDescriptor, name: &str) -> String {
     let options = file.file_descriptor_proto().options.as_ref();
     let package = options.and_then(|o| o.go_package.as_deref()).unwrap_or_default();
     format!("{}.{name}", package.rsplit(['/', ';']).next().unwrap_or_default())

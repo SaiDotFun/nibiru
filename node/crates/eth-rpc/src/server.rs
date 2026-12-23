@@ -1,6 +1,7 @@
 //! JSON-RPC over HTTP POST and WebSocket, at the same address.
 
 use std::convert::Infallible;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -44,6 +45,8 @@ pub struct ServerLimits {
     /// Time to answer a request, and for a client to send one or to take more of
     /// a reply.
     pub time: Duration,
+    /// How long an open connection may wait for its next request.
+    pub idle_time: Duration,
     /// Requests at a time. More get status 503.
     pub requests: usize,
     /// Open connections of any kind. More wait to be accepted.
@@ -59,6 +62,7 @@ impl Default for ServerLimits {
             batch: 1000,
             batch_response: 25_000_000,
             time: Duration::from_secs(30),
+            idle_time: Duration::from_secs(120),
             requests: 1024,
             connections: 4096,
             sockets: 500,
@@ -74,23 +78,30 @@ pub(crate) struct Server {
     pub(crate) heads: Heads,
 }
 
-/// Serves `api` until this future is dropped.
+/// Serves `api` until `stop` resolves. Running requests then get `limits.time`
+/// to finish, and WebSockets close at once.
 pub async fn serve(
     listener: TcpListener,
     api: Arc<EthApi>,
     limits: ServerLimits,
+    stop: impl Future<Output = ()>,
 ) {
-    accept(listener, Arc::new(Server::new(api, limits))).await;
+    accept(listener, Arc::new(Server::new(api, limits)), stop).await;
 }
 
-async fn accept(listener: TcpListener, server: Arc<Server>) {
+async fn accept(
+    listener: TcpListener,
+    server: Arc<Server>,
+    stop: impl Future<Output = ()>,
+) {
     let limits = transport::Limits {
         connections: server.limits.connections,
         body_bytes: server.limits.body,
         client_time: server.limits.time,
+        idle_time: server.limits.idle_time,
         ..Default::default()
     };
-    transport::serve(listener, routes(server), limits).await;
+    transport::serve_until(listener, routes(server), limits, stop).await;
 }
 
 fn routes(server: Arc<Server>) -> Router {

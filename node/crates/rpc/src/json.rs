@@ -900,7 +900,8 @@ impl Json for Block {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 struct ParamsJson {
     block: BlockParamsJson,
     evidence: EvidenceParamsJson,
@@ -909,7 +910,8 @@ struct ParamsJson {
     abci: AbciParamsJson,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 struct BlockParamsJson {
     #[serde(with = "go")]
     max_bytes: i64,
@@ -917,7 +919,8 @@ struct BlockParamsJson {
     max_gas: i64,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 struct EvidenceParamsJson {
     #[serde(with = "go")]
     max_age_num_blocks: i64,
@@ -927,18 +930,21 @@ struct EvidenceParamsJson {
     max_bytes: i64,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 struct ValidatorParamsJson {
     pub_key_types: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 struct VersionParamsJson {
     #[serde(with = "go")]
     app: u64,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 struct AbciParamsJson {
     #[serde(with = "go")]
     vote_extensions_enable_height: i64,
