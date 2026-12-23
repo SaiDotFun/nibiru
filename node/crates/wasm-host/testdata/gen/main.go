@@ -13,6 +13,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -493,6 +494,53 @@ func chosen(r *recorder, alice, bob, carol, authority sdk.AccAddress) {
 		"path": "/cosmos.bank.v1beta1.Query/AllBalances",
 		"data": []byte(field(1, alice.String()) + field(2, "\x18"+overlong(5))),
 	}}))
+
+	// JSON of a contract that Go refuses, or accepts because it has no such field.
+	echo := r.instantiate("echo", r.store("node/crates/wasm-host/testdata/echo.wasm", alice, nil), alice, obj{})
+	if echo == "" {
+		panic("no echo contract")
+	}
+	hexed := func(text string) string { return hex.EncodeToString([]byte(text)) }
+	message := func(msg string) string { return `{"ok":{"messages":[{"id":1,"reply_on":"never","msg":` + msg + `}]}}` }
+	clearAdmin := fmt.Sprintf(`{"wasm":{"clear_admin":{"contract_addr":%q,"admin":5}}}`, hack)
+	instantiate := func(kind string) string {
+		return fmt.Sprintf(`{"wasm":{%q:{"code_id":%d,"msg":"e30=","label":"x","salt":{}}}}`, kind, hackatom)
+	}
+	for _, c := range []struct{ name, answer string }{
+		{"unused admin of another type", message(clearAdmin)},
+		{"unused salt of another type", message(instantiate("instantiate"))},
+		{"salt of another type", message(instantiate("instantiate2"))},
+		{"IBC message of another type", message(`{"ibc":{"transfer":{"timeout":{"block":[]}}}}`)},
+		{"IBC timestamp in a string", message(`{"ibc":{"transfer":{"timeout":{"timestamp":"7","block":5}}}}`)},
+		{"IBC timestamp as a number", message(`{"ibc":{"transfer":{"timeout":{"timestamp":7,"block":5}}}}`)},
+		{"no object", `[]`},
+		{"undelegate of another type", message(`{"staking":{"undelegate":5}}`)},
+		{"coins of another type", message(`{"bank":{"send":{"amount":[{"denom":[]}]}}}`)},
+		{"coins that are no list", message(`{"bank":{"send":{"amount":{}}}}`)},
+		{"two wrong types", `{"ok":{"data":true,"attributes":5}}`},
+		{"vote without a name", message(`{"gov":{"vote":{"vote":null}}}`)},
+		{"bytes out of range", `{"ok":{"data":[1,256]}}`},
+		{"short base64", `{"ok":{"data":"AAAAA"}}`},
+		{"base64 after the end", `{"ok":{"data":"AA==A"}}`},
+		{"base64 with half its padding", `{"ok":{"data":"AA=\n"}}`},
+	} {
+		r.execute("answer: "+c.name, echo, alice, hexed(c.answer))
+	}
+	for _, c := range []struct{ name, request string }{
+		{"no object", `5`},
+		{"bank", `{"bank":[]}`},
+		{"supply", `{"bank":{"supply":"x"}}`},
+		{"denom metadata", `{"bank":{"denom_metadata":"x"}}`},
+		{"page", `{"bank":{"all_denom_metadata":{"pagination":{"limit":-1,"reverse":0}}}}`},
+		{"IBC", `{"ibc":{"channel":{"port_id":1}}}`},
+		{"validators", `{"staking":{"all_validators":true}}`},
+		{"bonded denom", `{"staking":{"bonded_denom":true}}`},
+		{"rewards", `{"distribution":{"delegation_total_rewards":[]}}`},
+		{"smart", `{"wasm":{"smart":{"contract_addr":"x","msg":"*"}}}`},
+		{"code", `{"wasm":{"code_info":{"code_id":1.5}}}`},
+	} {
+		r.sudo("query of another type: "+c.name, echo, hexed(c.request))
+	}
 
 	// Queries through the chain.
 	wasmQuery := func(name string, body obj) obj { return chainQuery(obj{"wasm": obj{name: body}}) }

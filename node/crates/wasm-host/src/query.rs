@@ -29,65 +29,84 @@ pub enum ChainQuery {
 
 object! {
     XContract { role: String, }
-    Request {
+    Request = "wvm.QueryRequest" {
         bank: Option<Bank>,
         custom: Raw,
-        ibc: Option<Empty>,
+        ibc: Option<Ibc>,
         staking: Option<Staking>,
         stargate: Option<Stargate>,
         wasm: Option<Wasm>,
         distribution: Option<Distribution>,
     }
-    Empty {}
-    Bank {
-        supply: Option<Denom>,
+    Bank = "wvm.BankQuery" {
+        supply: Option<Supply>,
         balance: Option<Balance>,
-        all_balances: Option<Address>,
-        denom_metadata: Option<Denom>,
+        all_balances: Option<AllBalances>,
+        denom_metadata: Option<DenomMetadata>,
         all_denom_metadata: Option<AllDenomMetadata>,
     }
-    Denom { denom: String, }
-    Balance { address: String, denom: String, }
-    Address { address: String, }
-    AllDenomMetadata { pagination: Option<Page>, }
-    Page { key: Option<Bytes>, limit: u32, reverse: bool, }
-    Staking {
-        all_validators: Option<Empty>,
-        validator: Option<Address>,
-        all_delegations: Option<Delegation>,
+    Supply = "wvm.SupplyQuery" { denom: String, }
+    Balance = "wvm.BalanceQuery" { address: String, denom: String, }
+    AllBalances = "wvm.AllBalancesQuery" { address: String, }
+    DenomMetadata = "wvm.DenomMetadataQuery" { denom: String, }
+    AllDenomMetadata = "wvm.AllDenomMetadataQuery" { pagination: Option<Page>, }
+    Page = "wvm.PageRequest" { key: Option<Bytes>, limit: u32, reverse: bool, }
+    /// Not supported, but its types are checked as in Go.
+    Ibc = "wvm.IBCQuery" {
+        port_id: Option<PortIDQuery>,
+        list_channels: Option<ListChannelsQuery>,
+        channel: Option<ChannelQuery>,
+    }
+    PortIDQuery {}
+    ListChannelsQuery { port_id: String, }
+    ChannelQuery { port_id: String, channel_id: String, }
+    Staking = "wvm.StakingQuery" {
+        all_validators: Option<AllValidatorsQuery>,
+        validator: Option<Validator>,
+        all_delegations: Option<AllDelegations>,
         delegation: Option<Delegation>,
-        bonded_denom: Option<Empty>,
+        bonded_denom: Option<BondedDenom>,
     }
-    Delegation { delegator: String, validator: String, }
-    Distribution {
-        delegator_withdraw_address: Option<Rewards>,
-        delegation_rewards: Option<Rewards>,
-        delegation_total_rewards: Option<Rewards>,
-        delegator_validators: Option<Rewards>,
+    AllValidatorsQuery {}
+    Validator = "wvm.ValidatorQuery" { address: String, }
+    AllDelegations = "wvm.AllDelegationsQuery" { delegator: String, }
+    Delegation = "wvm.DelegationQuery" { delegator: String, validator: String, }
+    BondedDenom = "struct {}" {}
+    Distribution = "wvm.DistributionQuery" {
+        delegator_withdraw_address: Option<DelegatorWithdrawAddressQuery>,
+        delegation_rewards: Option<DelegationRewardsQuery>,
+        delegation_total_rewards: Option<DelegationTotalRewardsQuery>,
+        delegator_validators: Option<DelegatorValidatorsQuery>,
     }
-    Rewards { delegator_address: String, validator_address: String, }
-    Stargate { path: String, data: Bytes, }
-    Wasm {
+    DelegatorWithdrawAddressQuery { delegator_address: String, }
+    DelegationRewardsQuery {
+        delegator_address: String,
+        validator_address: String,
+    }
+    DelegationTotalRewardsQuery { delegator_address: String, }
+    DelegatorValidatorsQuery { delegator_address: String, }
+    Stargate = "wvm.StargateQuery" { path: String, data: Bytes, }
+    Wasm = "wvm.WasmQuery" {
         smart: Option<Smart>,
         raw: Option<RawKey>,
         contract_info: Option<Contract>,
         code_info: Option<Code>,
     }
-    Smart { contract_addr: String, msg: Bytes, }
-    RawKey { contract_addr: String, key: Option<Bytes>, }
-    Contract { contract_addr: String, }
-    Code { code_id: u64, }
+    Smart = "wvm.SmartQuery" { contract_addr: String, msg: Bytes, }
+    RawKey = "wvm.RawQuery" { contract_addr: String, key: Option<Bytes>, }
+    Contract = "wvm.ContractInfoQuery" { contract_addr: String, }
+    Code = "wvm.CodeInfoQuery" { code_id: u64, }
 }
 
 /// The first set field decides, in the Go node's order.
 fn bank_query(query: Bank) -> Option<BankQuery> {
-    Some(if let Some(Address { address }) = query.all_balances {
+    Some(if let Some(AllBalances { address }) = query.all_balances {
         BankQuery::AllBalances { address }
     } else if let Some(Balance { address, denom }) = query.balance {
         BankQuery::Balance { address, denom }
-    } else if let Some(Denom { denom }) = query.supply {
+    } else if let Some(Supply { denom }) = query.supply {
         BankQuery::Supply { denom }
-    } else if let Some(Denom { denom }) = query.denom_metadata {
+    } else if let Some(DenomMetadata { denom }) = query.denom_metadata {
         BankQuery::DenomMetadata { denom }
     } else {
         let pagination = query.all_denom_metadata?.pagination;
@@ -106,9 +125,9 @@ fn staking_query(query: Staking) -> Option<StakingQuery> {
         StakingQuery::BondedDenom {}
     } else if query.all_validators.is_some() {
         StakingQuery::AllValidators {}
-    } else if let Some(Address { address }) = query.validator {
+    } else if let Some(Validator { address }) = query.validator {
         StakingQuery::Validator { address }
-    } else if let Some(Delegation { delegator, .. }) = query.all_delegations {
+    } else if let Some(AllDelegations { delegator }) = query.all_delegations {
         StakingQuery::AllDelegations { delegator }
     } else {
         let Delegation {
