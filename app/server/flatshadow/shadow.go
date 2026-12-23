@@ -142,11 +142,11 @@ func (s *Shadow) path(name string) string { return filepath.Join(s.dataDir, name
 // recover keeps an earlier copy only if the journal covers every block from it
 // to the source's height. Otherwise it starts over.
 func (s *Shadow) recover(source types.CommitID) error {
-	height, err := s.copiedHeight()
+	imported, height, err := s.copied()
 	if err != nil {
 		return err
 	}
-	err = s.journal.Recover(source, height)
+	err = s.journal.Recover(source, imported, height)
 	if err == nil {
 		// Blocks may have run without the shadow before the first entry.
 		if _, _, ok := s.journal.Range(); ok || height > 0 && height == source.Version {
@@ -222,17 +222,23 @@ func (s *Shadow) discard() error {
 	return errors.Join(os.RemoveAll(s.path(discardedName)), os.RemoveAll(s.path(checkpointName)))
 }
 
-// copiedHeight is the committed height of the copy, or 0 without a usable one.
-func (s *Shadow) copiedHeight() (height int64, err error) {
+// copied returns the source commit that the copy was imported from and the
+// height it has reached. Both are zero without a finished import.
+func (s *Shadow) copied() (imported types.CommitID, height int64, err error) {
 	if _, err := os.Stat(s.path(flatName)); errors.Is(err, os.ErrNotExist) {
-		return 0, nil
+		return imported, 0, nil
 	}
 	db, _, err := s.openFlat()
 	if err != nil {
-		return 0, err
+		return imported, 0, err
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
-	return latestHeight(db)
+	res, err := live.Completed(db)
+	if err != nil || res == nil {
+		return imported, 0, err
+	}
+	height, err = latestHeight(db)
+	return types.CommitID{Version: res.Height, Hash: res.AppHash}, height, err
 }
 
 // latestHeight is 0 if db has no commit.

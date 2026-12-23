@@ -35,6 +35,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/delta"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/journal"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
+	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	signingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/tx/signing"
@@ -536,7 +537,7 @@ func TestCaptureOnReplayAfterPartialCommit(t *testing.T) {
 	require.NoError(t, c.db.Delete([]byte("s/3")))
 	c.open()
 	require.Equal(t, tip, c.LastCommitID())
-	require.NoError(t, c.journal.Recover(tip, 2)) // drops height 3
+	require.NoError(t, c.journal.Recover(tip, storetypes.CommitID{}, 2)) // drops height 3
 	c.copy = saved
 	require.Zero(t, c.finalize(c.last)[0].Code)
 	c.commit()

@@ -166,6 +166,11 @@ func TestSwitchSurvivesAKillAtEveryStep(t *testing.T) {
 			verifying := filepath.Join(n.dir, "flat-verify-checkpoint")
 			require.NoError(t, os.MkdirAll(verifying, 0o755))
 
+			// Commands such as rollback ask this before they open application.db.
+			owns, err := OwnsStore(n.dir)
+			require.NoError(t, err)
+			require.Equal(t, tc.flat, owns)
+
 			// Without the setting, the record alone decides.
 			flat, err := choose(n.dir, 0)
 			require.NoError(t, err)
@@ -209,6 +214,19 @@ func TestSwitchSurvivesAKillAtEveryStep(t *testing.T) {
 	t.Run("ran past the switch", func(t *testing.T) {
 		_, err := choose(stayed.dir, switchAt)
 		require.ErrorIs(t, err, flatswitch.ErrPassed)
+	})
+	t.Run("damaged copy", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.CopyFS(dir, os.DirFS(n.dir)))
+		manifests, err := filepath.Glob(filepath.Join(dir, "flat.db", "MANIFEST-*"))
+		require.NoError(t, err)
+		require.NotEmpty(t, manifests)
+		for _, file := range manifests {
+			require.NoError(t, os.Remove(file))
+		}
+		_, err = choose(dir, 0)
+		require.ErrorContains(t, err, filepath.Join(dir, "flat.db"))
+		require.ErrorContains(t, err, "only if it never has")
 	})
 	t.Run("ran on IAVL after the switch", func(t *testing.T) {
 		dir := t.TempDir()

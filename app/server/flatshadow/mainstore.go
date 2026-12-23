@@ -80,14 +80,19 @@ func RequireLocalnet(flag, genesisFile string) error {
 }
 
 // OwnsStore reports whether the node's state is in the flat database, so that
-// application.db is out of date. It opens no database. An import that no node
-// has started on does not count.
+// application.db is out of date. An import that no node has started on does not
+// count. A node killed between a switch and its first start on flat has no
+// used file yet, so without one the record in the database decides.
 func OwnsStore(dataDir string) (bool, error) {
-	used, err := exists(filepath.Join(dataDir, usedFile))
-	if err != nil || !used {
+	s := &Shadow{dataDir: dataDir}
+	if ok, err := exists(s.path(flatName)); err != nil || !ok {
 		return false, err
 	}
-	return exists((&Shadow{dataDir: dataDir}).path(flatName))
+	if used, err := exists(filepath.Join(dataDir, usedFile)); err != nil || used {
+		return used, err
+	}
+	recorded, err := s.recorded()
+	return recorded != 0, err
 }
 
 func (s *Shadow) checkStore(db dbm.DB, raw *pebble.DB, stateSync bool) error {
