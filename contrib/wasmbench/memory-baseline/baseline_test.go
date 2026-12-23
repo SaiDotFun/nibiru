@@ -219,15 +219,8 @@ func mbPrepare(t *testing.T, workload saiSweepWorkload, artifacts map[string]swe
 		require.NoError(t, err)
 		seed.txs = append(seed.txs, bz)
 	}
-	cms := chain.CommitMultiStore()
-	first := seed.height
-	if padding > 0 {
-		first--
-	}
-	require.NoError(t, cms.SetInitialVersion(first))
-	chain.Commit()
-	if padding > 0 {
-		wasm := cms.GetKVStore(chain.GetKey(wasmtypes.StoreKey))
+	if padding > 0 { // part of the same commit, so the height does not change
+		wasm := fixture.ctx.KVStore(chain.GetKey(wasmtypes.StoreKey))
 		var oracle string
 		raw := wasm.Get(append(wasmtypes.GetContractStorePrefix(fixture.perp), "oracle_address"...))
 		require.NoError(t, json.Unmarshal(raw, &oracle))
@@ -236,8 +229,10 @@ func mbPrepare(t *testing.T, workload saiSweepWorkload, artifacts map[string]swe
 		for _, i := range rand.New(rand.NewSource(7)).Perm(padding) {
 			mixed.Set(i)
 		}
-		cms.Commit()
 	}
+	cms := chain.CommitMultiStore()
+	require.NoError(t, cms.SetInitialVersion(seed.height))
+	chain.Commit()
 	require.Equal(t, seed.height, chain.LastBlockHeight())
 
 	seed.flat, err = pebble.Open(t.TempDir(), &pebble.Options{})
