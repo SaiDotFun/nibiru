@@ -36,11 +36,11 @@ application.
 			}
 			app := appCreator(ctx.Logger, db, nil, ctx.Viper)
 			store := app.CommitMultiStore()
-			var check func(int64) error
-			if checker, ok := store.(interface{ CheckStoreLayout(int64) error }); ok {
-				check = checker.CheckStoreLayout
+			checker, ok := store.(interface{ CheckStoreLayout(int64) error })
+			if !ok {
+				return fmt.Errorf("rollback: %T cannot check its store layout", store)
 			}
-			height, hash, err := tmcmd.RollbackStateWithPreflight(ctx.Config, removeBlock, check)
+			height, hash, err := tmcmd.RollbackStateWithPreflight(ctx.Config, removeBlock, checker.CheckStoreLayout)
 			if err != nil {
 				return fmt.Errorf("failed to rollback tendermint state: %w", err)
 			}

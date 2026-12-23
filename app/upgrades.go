@@ -8,7 +8,6 @@ import (
 
 	cmtproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/docs/statik"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
@@ -68,6 +67,14 @@ func (app *NibiruApp) setUpgradeHandlers() {
 	}
 }
 
+// layoutStore is the part of a commit multistore that the store retirement
+// check reads.
+type layoutStore interface {
+	StoreKeysByName() map[string]storetypes.StoreKey
+	LastCommitID() storetypes.CommitID
+	GetCommitInfo(ver int64) (*storetypes.CommitInfo, error)
+}
+
 func (app *NibiruApp) setUpgradeStoreLoaders() {
 	upgradeInfo, err := app.UpgradeKeeper.ReadUpgradeInfoFromDisk()
 	if err != nil {
@@ -90,7 +97,10 @@ func (app *NibiruApp) setUpgradeStoreLoaders() {
 	// Leave retired stores unmounted. The next commit excludes their roots
 	// without scanning historical keys. Only the test plan permits this
 	// transition. The old physical trees remain until a clean restore.
-	ms := app.CommitMultiStore().(*rootmulti.Store)
+	ms, ok := app.CommitMultiStore().(layoutStore)
+	if !ok {
+		panic(fmt.Sprintf("store retirement check: %T does not report its store layout", app.CommitMultiStore()))
+	}
 	// Keep the retired prefixes reserved on subsequent restarts, even
 	// when a different upgrade is scheduled.
 	retired := upgrades.InertStoreRetirement{}.RetiredStoreNames()
