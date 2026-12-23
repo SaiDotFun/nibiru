@@ -53,7 +53,7 @@ func NodeCommands(
 		sdkserver.VersionCmd(),
 		tmcmd.NewResetAllCmd(),
 		tmcmd.NewResetStateCmd(),
-		sdkserver.BootstrapStateCmd(opts.AppCreator),
+		RefuseFlatStore(sdkserver.BootstrapStateCmd(opts.AppCreator)),
 	)
 
 	startCmd := StartCmd(opts)
@@ -62,8 +62,8 @@ func NodeCommands(
 	return []*cobra.Command{
 		startCmd,
 		tendermintCmd,
-		sdkserver.ExportCmd(appExport, opts.DefaultNodeHome),
-		sdkserver.NewRollbackCmd(opts.AppCreator, opts.DefaultNodeHome),
+		RefuseFlatStore(sdkserver.ExportCmd(appExport, opts.DefaultNodeHome)),
+		rollbackCmd(opts),
 		dbconvert.Command(),
 		flatshadow.OldDataCommand(),
 	}
