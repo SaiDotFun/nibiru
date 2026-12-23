@@ -354,7 +354,7 @@ fn clients_simulate_through_abci_query() {
         app.query(request).unwrap().code
     };
     assert_eq!(failing("/no.such.Query/Method", 0), 6);
-    assert_eq!(failing(path, 99), 18);
+    assert_eq!(failing(path, 99), 26);
     assert_eq!(failing(path, -1), 18);
 }
 

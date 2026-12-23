@@ -41,6 +41,7 @@ import (
 	staking "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
 	"github.com/NibiruChain/nibiru/v2/x/mint"
 	"github.com/NibiruChain/nibiru/v2/x/sudo"
+	wasm "github.com/NibiruChain/nibiru/v2/x/wasm/types"
 )
 
 const chainID = "nibiru-stakingnet-0"
@@ -124,10 +125,8 @@ func extend(node *app.NibiruApp) {
 	coin := func(n int64) sdk.Coin { return sdk.NewInt64Coin("unibi", n) }
 	vals := validators(ctx, node)
 
-	// Accounts get their coins from the bonded validators' operators.
-	rich := sdk.AccAddress(vals[0])
-	for i := range 5 {
-		run(bank.NewMsgSend(rich, account(i), sdk.NewCoins(coin(50_000_000))))
+	for i := range 20 {
+		run(bank.NewMsgSend(sdk.AccAddress(vals[i%len(vals)]), account(i), sdk.NewCoins(coin(50_000_000))))
 		for j, val := range vals {
 			run(staking.NewMsgDelegate(account(i), val, coin(int64(1_000_003+7_919*i+104_729*j))))
 		}
@@ -153,6 +152,13 @@ func extend(node *app.NibiruApp) {
 		Senders: []string{account(1).String()}, Contracts: []string{account(2).String()},
 		AlwaysZeroGasContracts: []string{"0x000000000000000000000000000000000000dEaD"},
 	})
+
+	for _, denom := range []string{"unibi", "tf/a/b", "aaa"} {
+		node.BankKeeper.SetDenomMetaData(ctx, bank.Metadata{
+			Description: "About " + denom, Base: denom, Display: "big" + denom, Name: "Name", Symbol: "SYM",
+			DenomUnits: []*bank.DenomUnit{{Denom: denom}, {Denom: "big" + denom, Exponent: 6, Aliases: []string{"x", "y"}}},
+		})
+	}
 
 	deposit := func(n int64) sdk.Coins { return sdk.NewCoins(coin(n)) }
 	send := func(memo int) sdk.Msg {
@@ -198,10 +204,13 @@ func record(node *app.NibiruApp, height int64) block {
 	for _, pool := range []string{staking.BondedPoolName, staking.NotBondedPoolName} {
 		dump("bank", bank.CreateAccountBalancesPrefix(authtypes.NewModuleAddress(pool)))
 	}
+	dump("bank", bank.DenomMetadataPrefix)
 	for _, role := range []string{"x/staking", "x/gov", "x/mint", "x/sudo"} {
 		key := append([]byte{0x11}, role...)
 		dump("wasm", key)
+		dump("wasm", []byte{0x01})
 		if contract := cache.GetKVStore(node.UnsafeFindStoreKey("wasm")).Get(key); contract != nil {
+			dump("wasm", append([]byte{0x02}, contract...))
 			dump("wasm", append([]byte{0x03}, contract...))
 		}
 	}
@@ -246,6 +255,34 @@ func record(node *app.NibiruApp, height int64) block {
 	ask("/nibiru.sudo.v1.Query/QueryZeroGasActors", &sudo.QueryZeroGasActorsRequest{})
 	ask("/nibiru.inflation.v1.Query/Params", &mint.QueryParamsRequest{})
 	ask("/nibiru.inflation.v1.Query/Period", &mint.QueryPeriodRequest{})
+
+	const w = "/cosmwasm.wasm.v1.Query/"
+	pages(w+"Codes", func(p *query.PageRequest) proto.Message {
+		return &wasm.QueryCodesRequest{Pagination: p}
+	}, func(bz []byte) *query.PageResponse {
+		var r wasm.QueryCodesResponse
+		must(0, r.Unmarshal(bz))
+		return r.Pagination
+	})
+	if contract := cache.GetKVStore(node.UnsafeFindStoreKey("wasm")).Get([]byte("\x11x/staking")); contract != nil {
+		pages(w+"AllContractState", func(p *query.PageRequest) proto.Message {
+			return &wasm.QueryAllContractStateRequest{Address: sdk.AccAddress(contract).String(), Pagination: p}
+		}, func(bz []byte) *query.PageResponse {
+			var r wasm.QueryAllContractStateResponse
+			must(0, r.Unmarshal(bz))
+			return r.Pagination
+		})
+	}
+	for _, address := range []string{"nibi1nope", "", account(9).String()} {
+		ask(w+"AllContractState", &wasm.QueryAllContractStateRequest{Address: address})
+	}
+	pages("/cosmos.bank.v1beta1.Query/DenomsMetadata", func(p *query.PageRequest) proto.Message {
+		return &bank.QueryDenomsMetadataRequest{Pagination: p}
+	}, func(bz []byte) *query.PageResponse {
+		var r bank.QueryDenomsMetadataResponse
+		must(0, r.Unmarshal(bz))
+		return r.Pagination
+	})
 
 	const q = "/cosmos.staking.v1beta1.Query/"
 	ask(q+"Pool", &staking.QueryPoolRequest{})
