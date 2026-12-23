@@ -9,8 +9,8 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 )
 
-// pruneEvery is how many replayed blocks may wait before their entries are
-// dropped.
+// pruneEvery is how often replayed entries are dropped. The rest stay, so the
+// journal is not synced a second time for every block.
 const pruneEvery = 256
 
 // Target is the store being brought up to date. Commit must be durable and
@@ -70,7 +70,7 @@ func (r *Replayer) CatchUp(ctx context.Context) (int64, error) {
 	}
 	for {
 		if _, tip, _ := r.journal.Range(); height == tip {
-			return height, r.journal.Prune(height)
+			return height, nil
 		}
 		if err := ctx.Err(); err != nil {
 			return height, err
