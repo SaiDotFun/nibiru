@@ -11,6 +11,10 @@
 //! the same hash and rejects a different one, and then nothing in the batch is
 //! committed.
 
+mod export;
+
+pub use export::Export;
+
 use nibiru_search_codec::gaps;
 use nibiru_search_types::{
     BlockRecord, BlockSource, Error, Result, SearchStore,
@@ -29,8 +33,10 @@ pub struct Config {
     /// Heights committed together. A history batch is held in memory until it
     /// is complete.
     pub batch: usize,
-    /// Average limit for each source.
-    pub blocks_per_second: u32,
+    /// Average limits for each source. Raise the history limit for an
+    /// [`Export`], which does not touch a running node.
+    pub live_blocks_per_second: u32,
+    pub history_blocks_per_second: u32,
     /// Wait between checks for a new block, and the first retry delay.
     pub poll: Duration,
 }
@@ -41,7 +47,8 @@ impl Config {
             chain_id: chain_id.into(),
             first_height: 1,
             batch: 100,
-            blocks_per_second: 50,
+            live_blocks_per_second: 50,
+            history_blocks_per_second: 50,
             poll: Duration::from_millis(100),
         }
     }
@@ -69,8 +76,8 @@ pub fn run<S: SearchStore + ?Sized>(
         halt: &halt,
         report,
     };
-    let mut live = Job::new(live, ctx);
-    let mut archive = Job::new(archive, ctx);
+    let mut live = Job::new(live, ctx, config.live_blocks_per_second);
+    let mut archive = Job::new(archive, ctx, config.history_blocks_per_second);
 
     seed(store, &mut live)?;
     std::thread::scope(|scope| {
@@ -160,9 +167,12 @@ struct Job<'a> {
 }
 
 impl<'a> Job<'a> {
-    fn new(source: &'a mut (dyn BlockSource + Send), ctx: Ctx<'a>) -> Self {
-        let per_block =
-            Duration::from_secs(1) / ctx.config.blocks_per_second.max(1);
+    fn new(
+        source: &'a mut (dyn BlockSource + Send),
+        ctx: Ctx<'a>,
+        blocks_per_second: u32,
+    ) -> Self {
+        let per_block = Duration::from_secs(1) / blocks_per_second.max(1);
         Job {
             source,
             ctx,
@@ -367,3 +377,5 @@ fn fill<S: SearchStore + ?Sized>(store: &S, job: &mut Job) -> Result<()> {
 
 #[cfg(test)]
 mod backfill_test;
+#[cfg(test)]
+mod kill_test;

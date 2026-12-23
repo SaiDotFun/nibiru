@@ -7,3 +7,7 @@ publish.workspace = true
 [dependencies]
 nibiru-search-types.workspace = true
 nibiru-search-codec = { path = "../codec" }
+
+[dev-dependencies]
+nibiru-search-store = { path = "../store" }
+tempfile = "3"

@@ -7,10 +7,10 @@ use std::sync::Mutex;
 const CHAIN: &str = "test-1";
 
 /// xorshift64*
-struct Rng(u64);
+pub(crate) struct Rng(pub u64);
 
 impl Rng {
-    fn below(&mut self, n: u64) -> u64 {
+    pub fn below(&mut self, n: u64) -> u64 {
         self.0 ^= self.0 >> 12;
         self.0 ^= self.0 << 25;
         self.0 ^= self.0 >> 27;
@@ -24,7 +24,7 @@ fn block_hash(fork: u8, height: u64) -> [u8; 32] {
     hash
 }
 
-fn block(fork: u8, height: u64) -> BlockRecord {
+pub(crate) fn block(fork: u8, height: u64) -> BlockRecord {
     let event = |value: String| Event {
         kind: "transfer".into(),
         attributes: vec![Attribute {
@@ -144,7 +144,7 @@ impl SearchStore for Store {
 }
 
 /// Serves blocks up to a head that others may move.
-struct Source<'a> {
+pub(crate) struct Source<'a> {
     head: &'a AtomicU64,
     make: fn(u64) -> BlockRecord,
     /// Misbehaves on most calls when set.
@@ -162,7 +162,7 @@ impl<'a> Source<'a> {
         }
     }
 
-    fn faulty(head: &'a AtomicU64, seed: u64) -> Self {
+    pub fn faulty(head: &'a AtomicU64, seed: u64) -> Self {
         Source {
             faults: Some(Rng(seed)),
             ..Source::new(head)
@@ -203,10 +203,11 @@ impl BlockSource for Source<'_> {
     }
 }
 
-fn config() -> Config {
+pub(crate) fn config() -> Config {
     Config {
         batch: 7,
-        blocks_per_second: 1_000_000,
+        live_blocks_per_second: 1_000_000,
+        history_blocks_per_second: 1_000_000,
         poll: Duration::from_micros(10),
         ..Config::new(CHAIN)
     }
@@ -472,7 +473,7 @@ fn history_reads_stay_under_the_configured_rate() {
     let head = AtomicU64::new(200);
     let store = Store::default();
     let config = Config {
-        blocks_per_second: 500,
+        history_blocks_per_second: 500,
         batch: 20,
         ..config()
     };
