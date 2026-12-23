@@ -132,7 +132,7 @@ def measured(b, chunks, records):
         "saved_snapshot_mb": disk(f"{b.home}/data/snapshots") >> 20,
         "disk_before_mb": before >> 20, "disk_peak_mb": max(peak) >> 20,
         "memory_before_mb": idle >> 20, "memory_peak_mb": hwm >> 20,
-        "left_by_kills_mb": sum(disk(d) for d in glob.glob(f"{b.home}/data/tm-statesync*")) >> 20,
+        "downloads_mb": sum(disk(d) for d in glob.glob(f"{b.home}/data/tm-statesync*")) >> 20,
     }), flush=True)
 
 
