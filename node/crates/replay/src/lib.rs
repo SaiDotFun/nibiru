@@ -16,4 +16,6 @@ pub use replay::{read_all, replay, BlockPhases, Node, Options, Report};
 pub use trace::{Block, Genesis, Phases, Records, Start, Trace, Write};
 
 #[cfg(test)]
+mod nibiru_test;
+#[cfg(test)]
 mod replay_test;

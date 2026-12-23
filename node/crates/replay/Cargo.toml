@@ -15,4 +15,6 @@ nibiru-node-types.workspace = true
 prost.workspace = true
 
 [dev-dependencies]
+flate2 = "1"
+nibiru-node = { path = "../nibiru-node" }
 tempfile = "3"
