@@ -3,7 +3,8 @@ package proofs
 import (
 	"sort"
 
-	"golang.org/x/exp/maps"
+	"maps"
+	"slices"
 
 	cmtrand "github.com/NibiruChain/nibiru/v2/bft/libs/rand"
 	tmcrypto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/crypto"
@@ -48,7 +49,7 @@ const (
 )
 
 func SortedKeys(data map[string][]byte) []string {
-	keys := maps.Keys(data)
+	keys := slices.Collect(maps.Keys(data))
 	sort.Strings(keys)
 	return keys
 }
