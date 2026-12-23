@@ -1,0 +1,121 @@
+# State Mappings From Go Stores to Contracts
+
+This package reads the Go stores of bank, staking, slashing, distribution, gov
+and tokenfactory at one height. It writes the storage records of the contracts
+that replace them, in the layouts each contract publishes in `src/state.rs`.
+Each mapper walks its store once in key order and passes records to a `Sink`
+as it builds them. m2's activation helper writes them into the contract
+(strategist decision D9). Mapper memory grows with the number of validators, denoms
+and proposals, not with the number of accounts. A key that matches no prefix
+below is an error.
+
+Actions:
+
+- **copy**: same key, same bytes.
+- **move**: a new record at the named target.
+- **check**: verified against the primary record, not written.
+- **keep**: stays in the host store.
+- **drop**: not carried over.
+
+`Inventory()` returns the same tables from code.
+
+## Bank (x-bank, m14)
+
+- `0x00 denom` supply: copy.
+- `0x01 denom` metadata: copy.
+- `0x02 len|addr|denom` balance: copy. Legacy `Coin` values are rewritten as
+  decimal text.
+- `0x03 denom|0|len|addr` holder index: copy. Must match a balance.
+- `0x04 denom` send flag: move to `policy`.
+- `0x05` params: move to `policy`.
+- `0x0f bech32|0` wei below one unibi: copy.
+- `policy` also holds the gov authority and the blocked addresses that the
+  caller passes in.
+- `net_wei` is the sum of wei remainders.
+
+## Staking (x-staking, m8)
+
+- Copied unchanged: `0x11`, `0x12`, `0x21` to `0x23`, `0x31` to `0x37`,
+  `0x41` to `0x43` and `0x51`.
+- `0x38` unbonding id index: check. x-staking has no reader for it.
+- `0x39` unbonding id type: drop. Go deletes only the index when an
+  unbonding completes, so type records outlive it.
+- `0x50 height` historical info, height as decimal text: keep. The EVM's
+  BLOCKHASH reads it (D10).
+- `0x61` last validator updates: drop. They have already gone to consensus.
+- Records with an unbonding hold are rejected.
+
+## Slashing (x-slashing, m10)
+
+- `0x00` params: move to `params`. `authority` is the gov address.
+- `0x01 len|consaddr`: move to `info`, keyed by the raw 20-byte address.
+- `0x02 len|consaddr|index LE`: move to `chunks`, keyed by (address, u32
+  chunk). Each chunk is 32 raw bytes. Slot i is bit i%8 of byte (i%256)/8 in
+  chunk i/256. Chunks without misses are omitted.
+- `0x03` public keys: drop. x-staking's validators hold the consensus key.
+
+## Distribution (x-distribution, m11)
+
+- `0x00` fee pool: move to `pool`.
+- `0x01` previous proposer: drop.
+- `0x02`, `0x06` and `0x07` (outstanding, current, commission): move to
+  `v`, one record per validator.
+- `0x03` withdraw address: move to `w`.
+- `0x04` starting info: move to `d`, keyed by (validator, delegator).
+- `0x05` historical rewards: move to `h`, keyed by (validator, period).
+- `0x08` slash events: move to `s`, keyed by (validator, height, period).
+- `0x09` params: move to `params`. `config` holds the gov authority, the
+  module account and the bond denom.
+
+## Gov (x-gov, m12 and m13)
+
+Every record is copied unchanged. x-gov imports the raw Go records through
+`ImportMsg::Records`.
+
+## Tokenfactory (x-tokenfactory, m7)
+
+- `0x01` denom: check. The denom text holds its creator.
+- `0x02` creator set: check.
+- `0x03` params: move to `params`. `authority` is the gov address.
+- `0x04` admin: move to `admins`, keyed by full denom. An empty admin means
+  nobody.
+- `0x05` creator index: check.
+
+## Conservation Checks
+
+- For every denom, balances add up to supply.
+- Delegation shares add up to each validator's shares.
+- Last powers add up to the last total power.
+- The bonded pool holds the tokens of bonded validators, and no other denom.
+- The not-bonded pool holds the tokens of other validators plus unbonding
+  balances, and no other denom.
+- Set slots match each validator's missed counter.
+- Commission never exceeds outstanding rewards.
+- Historical reference counts match the records that hold them.
+- The distribution account holds the truncated outstanding rewards plus the
+  community pool.
+- The deposits of each open proposal add up to its total deposit. Go
+  deletes a finished proposal's deposits.
+- The gov account holds exactly the stored deposits.
+
+The pool and account checks span modules, so the per-module `Records`
+functions cannot run them. `Verify(stores, blocked)` runs every mapper and
+these checks without writing; call it before any `Activate`.
+
+## Before an Upgrade
+
+A failed check or an unknown key fails the upgrade, and the chain halts at
+that height. The strict rules include zero balances, wei remainders outside
+(0, 10^12), `send_enabled` still in bank params, historical reference counts
+above 2, unbonding holds, and jailed validators in the power index. Run
+`Verify` over a mainnet export before scheduling the upgrade.
+
+Activation holds every imported record in the cache store until commit and
+reads each one back. `TestBankActivationScale` with `M16_BANK_ACCOUNTS`
+measured x-bank activation on homebox:
+
+- 20,000 accounts: 40,007 records, 0.6 s, +39 MiB heap.
+- 200,000 accounts: 400,007 records, 3.9 s, +380 MiB heap.
+- 1,000,000 accounts: 2,000,007 records, 31 s, +2.4 GiB heap.
+
+Measure at mainnet's account count before scheduling.
