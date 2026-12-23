@@ -64,7 +64,7 @@ fn write_code(out: Out) -> Result<()> {
 }
 
 fn read_code<R: Read>(items: &mut ItemReader<R>) -> Result<()> {
-    let Some(Item::Extension(meta)) = items.next()? else {
+    let Some(Item::Extension(meta)) = items.next_item()? else {
         panic!("no extension")
     };
     assert_eq!((&meta.name[..], meta.format), ("wasm", 1));
@@ -107,7 +107,7 @@ fn a_snapshot_of_an_older_height_restores_and_both_nodes_continue_alike() {
     served.chunk_size = 1000;
     let snapshot = served.create(&source.at(4).unwrap(), write_code).unwrap();
     assert!(snapshot.chunks > 3);
-    assert_eq!(served.list().unwrap(), [snapshot.clone()]);
+    assert_eq!(served.list().unwrap(), std::slice::from_ref(&snapshot));
 
     let received = Snapshots::open(dir.path().join("b")).unwrap();
     let mut restore = received.restore(snapshot.clone()).unwrap();

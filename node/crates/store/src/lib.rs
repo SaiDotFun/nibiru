@@ -20,6 +20,8 @@ pub use store::FlatStore;
 pub use view::View;
 
 #[cfg(test)]
+mod go_blocks_test;
+#[cfg(test)]
 mod testdisk;
 #[cfg(test)]
 mod testutil;
