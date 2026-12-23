@@ -21,5 +21,6 @@ sha2 = "0.10.3"
 thiserror = { workspace = true }
 
 [dev-dependencies]
+x-staking = { path = "../x-staking", features = ["library"] }
 serde = { workspace = true }
 serde_json = { workspace = true }

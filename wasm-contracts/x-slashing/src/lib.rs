@@ -13,4 +13,6 @@ pub mod staking;
 pub mod state;
 
 #[cfg(test)]
+mod staking_test;
+#[cfg(test)]
 mod tests;
