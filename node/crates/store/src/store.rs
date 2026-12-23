@@ -1,13 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::Path;
-use std::sync::{Mutex, RwLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::thread::{self, JoinHandle};
 
 use nibiru_node_commitment::{app_hash, Builder, Change, Summary};
 use nibiru_node_types::{Batch, Error, KvRead, Result, StateStore};
 use prost::Message;
 use redb::{
     Database, Durability, ReadableDatabase, ReadableTable, TableDefinition,
+    WriteTransaction,
 };
 
 use crate::key::{
@@ -35,9 +38,15 @@ type Summaries = BTreeMap<String, Summary>;
 /// Durable state on redb: live records, one reverse delta per changed key and
 /// block, and one LtHash summary per store.
 pub struct FlatStore {
-    db: Database,
-    /// Height and app hash of the last durable commit.
+    db: Arc<Database>,
+    /// Height and app hash of the last block that `commit` returned for.
     head: RwLock<(u64, [u8; 32])>,
+    /// The last height on disk, which is `head` or the height before it.
+    synced: Arc<AtomicU64>,
+    /// Whether `commit` returns before its block is on disk.
+    background: bool,
+    /// Held by `commit` from the wait for the last sync to the start of its own.
+    syncing: Mutex<Syncing>,
     /// Summaries at `head`. Held for the whole of a commit.
     summaries: Mutex<Summaries>,
     /// The stores of the next commit. They differ from those in `summaries`
@@ -45,7 +54,69 @@ pub struct FlatStore {
     mounted: BTreeSet<String>,
 }
 
+/// The sync that runs behind the last commit.
+#[derive(Default)]
+struct Syncing {
+    running: Option<JoinHandle<Result<()>>>,
+    /// Why a sync failed. No block can be committed after that.
+    failed: Option<String>,
+}
+
+impl Syncing {
+    fn wait(&mut self) -> Result<()> {
+        if let Some(sync) = self.running.take() {
+            let panicked = |_| Err(Error::Store("the sync panicked".into()));
+            if let Err(e) = sync.join().unwrap_or_else(panicked) {
+                self.failed = Some(e.to_string());
+            }
+        }
+        match &self.failed {
+            Some(e) => Err(Error::Store(format!("a block is not on disk: {e}"))),
+            None => Ok(()),
+        }
+    }
+}
+
+/// A crash must not lose the block that a finished sync covered, so the store
+/// waits for one before the database closes.
+impl Drop for FlatStore {
+    fn drop(&mut self) {
+        if let Ok(syncing) = self.syncing.get_mut() {
+            let _ = syncing.wait();
+        }
+    }
+}
+
 impl FlatStore {
+    /// Makes `commit` return once its block can be read, and syncs the block on
+    /// a thread behind it. The next `commit` waits for that sync, so a crash
+    /// loses one block at most, which consensus must run again:
+    ///
+    /// - ABCI `Info` reports [`FlatStore::head`].
+    /// - `retain_height` is at most [`FlatStore::synced_height`].
+    /// - [`FlatStore::sync`] comes before an upgrade or halt stops the node, and
+    ///   before a snapshot.
+    pub fn with_background_sync(mut self) -> Self {
+        self.background = true;
+        self
+    }
+
+    /// Height and app hash of the last block that `commit` returned for.
+    pub fn head(&self) -> (u64, [u8; 32]) {
+        *self.head.read().unwrap()
+    }
+
+    /// The last height that a crash cannot lose.
+    pub fn synced_height(&self) -> u64 {
+        self.synced.load(Ordering::Acquire)
+    }
+
+    /// Returns once `head` is on disk. After a failed sync this and `commit`
+    /// return the error every time, and the node must stop.
+    pub fn sync(&self) -> Result<()> {
+        self.syncing.lock().unwrap().wait()
+    }
+
     /// Opens or creates the store. `stores` names every mounted store, because
     /// the app hash covers empty ones too. It must match what the database was
     /// last committed with.
@@ -53,23 +124,40 @@ impl FlatStore {
         Self::from_db(Database::create(path).map_err(db_err)?, stores)
     }
 
-    /// Opens the store for a binary that adds or removes stores. The next
-    /// commit creates the added ones empty and deletes every record of the
-    /// removed ones, whose history stays readable. Until then a restart may
-    /// open it the same way, and after it either way.
+    /// Opens the store for a binary that adds or removes stores at height
+    /// `upgrade`, and may do so at every later start. The commit of that height
+    /// creates the added stores empty and deletes every record of the removed
+    /// ones, whose history stays readable.
+    ///
+    /// Fails if the block before `upgrade` is missing. The new binary must not
+    /// run it, because the old one may give another result.
     pub fn open_upgraded(
         path: impl AsRef<Path>,
         stores: &[&str],
+        upgrade: u64,
     ) -> Result<Self> {
-        Self::upgrade_db(Database::create(path).map_err(db_err)?, stores)
+        let db = Database::create(path).map_err(db_err)?;
+        Self::upgrade_db(db, stores, upgrade)
     }
 
-    pub(crate) fn upgrade_db(db: Database, stores: &[&str]) -> Result<Self> {
+    pub(crate) fn upgrade_db(
+        db: Database,
+        stores: &[&str],
+        upgrade: u64,
+    ) -> Result<Self> {
         let txn = db.begin_read().map_err(db_err)?;
         let table = txn.open_table(TABLE).map_err(db_err)?;
-        let height = read_height(&table, LATEST)?.ok_or_else(|| {
-            Error::Invalid("an empty database has no stores to change".into())
-        })?;
+        let height = read_height(&table, LATEST)?.unwrap_or(0);
+        if height == 0 || height + 1 < upgrade {
+            return Err(Error::Invalid(format!(
+                "the upgrade at height {upgrade} needs the block before it, but \
+                 the store is at {height}: start the old version first"
+            )));
+        }
+        if height >= upgrade {
+            drop((table, txn));
+            return Self::from_db(db, stores);
+        }
         let committed = read_commit_info(&table, height)?.store_infos;
         drop((table, txn));
         let committed: Vec<&str> =
@@ -86,7 +174,7 @@ impl FlatStore {
             .map(|s| (s.clone(), Summary::default()))
             .collect();
 
-        let txn = db.begin_write().map_err(db_err)?;
+        let txn = begin_synced(&db)?;
         let height = {
             let table = txn.open_table(TABLE).map_err(db_err)?;
             let height = read_height(&table, LATEST)?;
@@ -99,8 +187,11 @@ impl FlatStore {
 
         let hash = app_hash(&checksums(&summaries));
         Ok(Self {
-            db,
+            db: Arc::new(db),
             head: RwLock::new((height, hash)),
+            synced: Arc::new(AtomicU64::new(height)),
+            background: false,
+            syncing: Mutex::default(),
             summaries: Mutex::new(summaries),
             mounted,
         })
@@ -209,7 +300,7 @@ impl FlatStore {
                 "restore of height {height} at tip {tip}"
             )));
         }
-        let txn = self.db.begin_write().map_err(db_err)?;
+        let txn = begin_synced(&self.db)?;
         let next: Summaries = {
             let mut table = txn.open_table(TABLE).map_err(db_err)?;
             let next: Summaries = items
@@ -235,6 +326,7 @@ impl FlatStore {
         txn.commit().map_err(db_err)?;
         *current = next;
         *self.head.write().unwrap() = (height, app_hash);
+        self.synced.store(height, Ordering::Release);
         Ok(())
     }
 
@@ -344,13 +436,13 @@ impl StateStore for FlatStore {
     type View = View;
 
     fn height(&self) -> u64 {
-        self.head.read().unwrap().0
+        self.head().0
     }
 
     /// Before the first commit this is the hash of empty stores, where Go has
     /// none. ABCI `Info` must then answer with an empty hash.
     fn app_hash(&self) -> [u8; 32] {
-        self.head.read().unwrap().1
+        self.head().1
     }
 
     fn latest(&self) -> Result<View> {
@@ -370,16 +462,15 @@ impl StateStore for FlatStore {
     }
 
     /// The first commit may have any height above zero. Later ones follow
-    /// without a gap. Writes to `transient_*` stores are dropped.
+    /// without a gap. Writes to `transient_*` stores are dropped. The block is
+    /// on disk on return, unless [`FlatStore::with_background_sync`] is on.
     fn commit(&self, height: u64, batch: Batch) -> Result<[u8; 32]> {
+        let mut syncing = self.syncing.lock().unwrap();
+        syncing.wait()?;
         let mut current = self.summaries.lock().unwrap();
         let first = self.height() == 0;
-        let mut txn = self.db.begin_write().map_err(db_err)?;
-        // One more fsync, so that a crash cannot expose half a commit even when
-        // the values were chosen to forge redb's checksums.
-        txn.set_two_phase_commit(true);
-        #[cfg(test)]
-        if tests::UNSYNCED.get() {
+        let mut txn = begin_synced(&self.db)?;
+        if self.background {
             txn.set_durability(Durability::None).map_err(db_err)?;
         }
         let next = {
@@ -428,6 +519,27 @@ impl StateStore for FlatStore {
         let hash = app_hash(&checksums(&next));
         *current = next;
         *self.head.write().unwrap() = (height, hash);
+        if self.background {
+            let (db, synced) = (self.db.clone(), self.synced.clone());
+            let sync = thread::Builder::new().spawn(move || {
+                let result = sync_to_disk(&db);
+                match &result {
+                    Ok(()) => synced.store(height, Ordering::Release),
+                    // Nobody may ask before the next block, so say it now.
+                    Err(e) => eprintln!("block {height} is not on disk: {e}"),
+                }
+                result
+            });
+            match sync {
+                Ok(sync) => syncing.running = Some(sync),
+                Err(e) => {
+                    syncing.failed = Some(e.to_string());
+                    syncing.wait()?;
+                }
+            }
+        } else {
+            self.synced.store(height, Ordering::Release);
+        }
         Ok(hash)
     }
 }
@@ -438,6 +550,20 @@ struct Block {
     changes: BTreeMap<String, Vec<Change>>,
     /// The mounted stores after the block.
     summaries: Summaries,
+}
+
+/// Puts every earlier commit on disk. An empty synced commit does that in redb.
+fn sync_to_disk(db: &Database) -> Result<()> {
+    begin_synced(db)?.commit().map_err(db_err)
+}
+
+/// A write that is on disk once its commit returns. It costs one more fsync, so
+/// that a crash cannot expose half a commit even when the values were chosen to
+/// forge redb's checksums.
+fn begin_synced(db: &Database) -> Result<WriteTransaction> {
+    let mut txn = db.begin_write().map_err(db_err)?;
+    txn.set_two_phase_commit(true);
+    Ok(txn)
 }
 
 /// Writes everything but the records of a height. `previous` is `None` for the

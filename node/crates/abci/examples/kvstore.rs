@@ -2,6 +2,9 @@
 //!
 //!     cargo run --example kvstore -- unix:///tmp/kvstore.sock /tmp/kvstore
 //!
+//! A third argument, `background-sync`, lets `commit` return before its block
+//! is on disk. The app stops when its stdin closes.
+//!
 //! It answers like the Go example in `bft/abci/example/kvstore`, except that its
 //! state is a `FlatStore`, which gives the app hash and snapshots for state
 //! sync, and that it asks for no commit wait. With vote extensions on, each
@@ -22,7 +25,7 @@ const SNAPSHOT_INTERVAL: u64 = 20;
 const KEEP_SNAPSHOTS: usize = 10;
 
 struct KvStore {
-    store: FlatStore,
+    store: Arc<FlatStore>,
     snapshots: Arc<SnapshotAdapter>,
     /// Set by `finalize_block`, written by `commit`.
     staged: Mutex<Option<Staged>>,
@@ -35,13 +38,16 @@ struct Staged {
 }
 
 impl KvStore {
-    fn open(dir: &Path) -> Result<Self> {
+    fn open(dir: &Path, background_sync: bool) -> Result<Self> {
         std::fs::create_dir_all(dir)
             .map_err(|err| Error::Store(err.to_string()))?;
-        let store = FlatStore::open(dir.join("state"), &[STORE])?;
+        let mut store = FlatStore::open(dir.join("state"), &[STORE])?;
+        if background_sync {
+            store = store.with_background_sync();
+        }
         let snapshots = Arc::new(SnapshotAdapter::open(dir.join("snapshots"))?);
         Ok(Self {
-            store,
+            store: Arc::new(store),
             snapshots,
             staged: Mutex::default(),
         })
@@ -243,9 +249,8 @@ impl Application for KvStore {
             )));
         }
         if staged.height % SNAPSHOT_INTERVAL == 0 {
-            let view = self.store.latest()?;
             self.snapshots.create_in_background(
-                view,
+                &self.store,
                 KEEP_SNAPSHOTS,
                 |_| Ok(()),
             );
@@ -285,10 +290,19 @@ impl Application for KvStore {
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let (Some(addr), Some(dir)) = (args.next(), args.next()) else {
-        return Err("usage: kvstore ADDRESS DIRECTORY".into());
+        return Err("usage: kvstore ADDRESS DIRECTORY [background-sync]".into());
     };
-    let app = KvStore::open(Path::new(&dir))?;
+    let background_sync = match args.next().as_deref() {
+        None => false,
+        Some("background-sync") => true,
+        Some(other) => return Err(format!("unknown argument {other}").into()),
+    };
+    let app = KvStore::open(Path::new(&dir), background_sync)?;
     let server = Server::bind(&addr)?;
     println!("listening on {addr}");
-    server.serve(Arc::new(app))
+    let store = app.store.clone();
+    std::thread::spawn(move || server.serve(Arc::new(app)));
+    std::io::copy(&mut std::io::stdin(), &mut std::io::sink())?;
+    // The last block must be on disk before the process ends.
+    Ok(store.sync()?)
 }
