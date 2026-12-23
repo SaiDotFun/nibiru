@@ -227,3 +227,43 @@ func TestNewFilterReportsMissingConfirmation(t *testing.T) {
 	node.publishTx(t, 0)
 	requireLogs(t, api, id, 1)
 }
+
+// While the node has not confirmed a new filter, the others stay usable. The
+// limit holds even if the last place is taken during the wait.
+func TestFiltersStayUsableDuringSubscription(t *testing.T) {
+	asked, reply := make(chan struct{}, 1), make(chan struct{})
+	calls := 0
+	api, _ := newFiltersAPIOnNode(t, func() error {
+		if calls++; calls == 2 {
+			asked <- struct{}{}
+			<-reply
+		}
+		return nil
+	})
+	api.backend.cfg.JSONRPC.FilterCap = 2
+	first, err := api.NewFilter(filters.FilterCriteria{})
+	require.NoError(t, err)
+
+	blockFilter := make(chan gethrpc.ID, 1)
+	go func() { blockFilter <- api.NewBlockFilter() }()
+	<-asked
+
+	polled := make(chan error, 1)
+	go func() {
+		_, err := api.GetFilterChanges(first)
+		polled <- err
+	}()
+	select {
+	case err := <-polled:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second): // less than subscribeTimeout
+		require.Fail(t, "a new filter blocks the others")
+	}
+	_, err = api.NewFilter(filters.FilterCriteria{}) // takes the last place
+	require.NoError(t, err)
+
+	close(reply)
+	require.Equal(t, gethrpc.ID("error creating block filter: max limit reached"), <-blockFilter)
+	_, err = api.NewFilter(filters.FilterCriteria{})
+	require.EqualError(t, err, "error creating filter: max limit reached")
+}
