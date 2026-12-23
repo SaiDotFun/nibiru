@@ -94,3 +94,33 @@ func TestRetireIBCStores(t *testing.T) {
 	}
 	require.ErrorContains(t, remount.LoadLatestVersion(), "new stores should be added using StoreUpgrades")
 }
+
+// TestRetireIBCStoresAfterEarlierDeletion runs an earlier upgrade that already
+// deleted feeibc, commits more blocks, then the IBC retirement. The loader
+// must skip feeibc, which the commit no longer holds, and delete the rest.
+func TestRetireIBCStoresAfterEarlierDeletion(t *testing.T) {
+	db := newChainWithIBCStores(t)
+	var rest []string
+	for _, name := range retiredIBCStoreKeys {
+		if name != "feeibc" {
+			rest = append(rest, name)
+		}
+	}
+	rs := openRetireStore(t, db, retiredIBCStoreKeys, 1,
+		&storetypes.StoreUpgrades{Deleted: []string{"feeibc"}})
+	writeAndCommit(rs, "bank", []byte("balance"), []byte("2"))
+	rs = openRetireStore(t, db, rest, 2, nil)
+	writeAndCommit(rs, "bank", []byte("balance"), []byte("3"))
+	rs = openRetireStore(t, db, rest, 3, nil)
+	writeAndCommit(rs, "bank", []byte("balance"), []byte("4"))
+
+	rs = rootmulti.NewStore(db, log.NewNopLogger())
+	rs.MountStoreWithDB(storetypes.NewKVStoreKey("bank"), storetypes.StoreTypeIAVL, nil)
+	deleted := &storetypes.StoreUpgrades{Deleted: retiredIBCStoreKeys}
+	require.NoError(t, deletingStoreLoader(5, deleted, map[string]*storetypes.KVStoreKey{"bank": nil})(rs))
+	writeAndCommit(rs, "bank", []byte("balance"), []byte("5"))
+	info, err := rs.GetCommitInfo(5)
+	require.NoError(t, err)
+	require.Len(t, info.StoreInfos, 1)
+	require.Equal(t, "bank", info.StoreInfos[0].Name)
+}

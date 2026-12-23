@@ -81,19 +81,36 @@ func (app *NibiruApp) setUpgradeStoreLoaders() {
 }
 
 // deletingStoreLoader is upgradetypes.UpgradeStoreLoader, except that at the
-// upgrade height it first mounts deleted stores this binary no longer mounts.
-// rootmulti deletes only mounted stores, and mounting them on any other
-// load would bring them back empty and change the app hash.
+// upgrade height it first mounts deleted stores this binary no longer mounts
+// and the last commit still holds. rootmulti deletes only mounted stores, and
+// mounting one on any other load, or one an earlier upgrade already deleted,
+// would bring it back empty and fail the load or change the app hash.
 func deletingStoreLoader(
 	height int64, upgrades *storetypes.StoreUpgrades, mounted map[string]*storetypes.KVStoreKey,
 ) baseapp.StoreLoader {
 	loader := upgradetypes.UpgradeStoreLoader(height, upgrades)
 	return func(ms storetypes.CommitMultiStore) error {
-		if height == ms.LastCommitID().Version+1 {
-			for _, name := range upgrades.Deleted {
-				if _, ok := mounted[name]; !ok {
-					ms.MountStoreWithDB(storetypes.NewKVStoreKey(name), storetypes.StoreTypeIAVL, nil)
-				}
+		last := ms.LastCommitID().Version
+		if height != last+1 || len(upgrades.Deleted) == 0 {
+			return loader(ms)
+		}
+		infos, ok := ms.(interface {
+			GetCommitInfo(int64) (*storetypes.CommitInfo, error)
+		})
+		if !ok {
+			return fmt.Errorf("store loader for deletions needs commit info, got %T", ms)
+		}
+		info, err := infos.GetCommitInfo(last)
+		if err != nil {
+			return fmt.Errorf("read commit info at %d: %w", last, err)
+		}
+		committed := map[string]bool{}
+		for _, si := range info.StoreInfos {
+			committed[si.Name] = true
+		}
+		for _, name := range upgrades.Deleted {
+			if _, ok := mounted[name]; !ok && committed[name] {
+				ms.MountStoreWithDB(storetypes.NewKVStoreKey(name), storetypes.StoreTypeIAVL, nil)
 			}
 		}
 		return loader(ms)
