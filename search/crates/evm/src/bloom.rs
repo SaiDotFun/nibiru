@@ -38,7 +38,9 @@ impl Bloom {
     }
 
     pub fn may_contain(&self, item: &[u8]) -> bool {
-        bits(item).iter().all(|(byte, mask)| self.0[*byte] & mask != 0)
+        bits(item)
+            .iter()
+            .all(|(byte, mask)| self.0[*byte] & mask != 0)
     }
 
     pub fn is_zero(&self) -> bool {

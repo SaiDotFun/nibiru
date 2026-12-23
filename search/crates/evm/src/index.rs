@@ -6,7 +6,9 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use fjall::config::PinningPolicy;
-use fjall::{Database, Keyspace, KeyspaceCreateOptions, PersistMode, Readable, Snapshot};
+use fjall::{
+    Database, Keyspace, KeyspaceCreateOptions, PersistMode, Readable, Snapshot,
+};
 use nibiru_search_codec::{gaps, require, Coverage, Link};
 use nibiru_search_types::{BlockRecord, Error, Result};
 use prost::Message;
@@ -47,7 +49,15 @@ struct Tables {
 impl Tables {
     /// Every table, with `meta` at the end.
     fn all(&self) -> [&Keyspace; 7] {
-        let Self { meta, blocks, heights, receipts, tx_hashes, logs, terms } = self;
+        let Self {
+            meta,
+            blocks,
+            heights,
+            receipts,
+            tx_hashes,
+            logs,
+            terms,
+        } = self;
         [blocks, heights, receipts, tx_hashes, logs, terms, meta]
     }
 }
@@ -65,18 +75,22 @@ impl Filter {
     fn matches(&self, log: &Log) -> bool {
         (self.addresses.is_empty() || self.addresses.contains(&log.address))
             && self.topics.len() <= log.topics.len()
-            && self.topics.iter().zip(&log.topics).all(|(any, t)| any.is_empty() || any.contains(t))
+            && self
+                .topics
+                .iter()
+                .zip(&log.topics)
+                .all(|(any, t)| any.is_empty() || any.contains(t))
     }
 
     /// Go looks inside a block only if its recorded bloom filter passes. That
     /// hides logs of messages that are not Ethereum transactions, because the
     /// chain leaves them out of the filter.
     fn may_match(&self, bloom: &Bloom) -> bool {
-        (self.addresses.is_empty() || self.addresses.iter().any(|a| bloom.may_contain(a)))
-            && self
-                .topics
-                .iter()
-                .all(|any| any.is_empty() || any.iter().any(|t| bloom.may_contain(t)))
+        (self.addresses.is_empty()
+            || self.addresses.iter().any(|a| bloom.may_contain(a)))
+            && self.topics.iter().all(|any| {
+                any.is_empty() || any.iter().any(|t| bloom.may_contain(t))
+            })
     }
 }
 
@@ -99,7 +113,10 @@ pub struct Limits {
 impl Default for Limits {
     /// The defaults of Go's `logs-cap` and `block-range-cap`.
     fn default() -> Self {
-        Self { logs: 10_000, blocks: 10_000 }
+        Self {
+            logs: 10_000,
+            blocks: 10_000,
+        }
     }
 }
 
@@ -123,9 +140,14 @@ impl EvmIndex {
     /// `start` is the first height the index is meant to hold. Until every height
     /// from there on is indexed, a hash that is not found gives `NotCovered`
     /// instead of `None`.
-    pub fn open(path: impl AsRef<Path>, chain_id: &str, start: u64) -> Result<Self> {
+    pub fn open(
+        path: impl AsRef<Path>,
+        chain_id: &str,
+        start: u64,
+    ) -> Result<Self> {
         let db = Database::builder(path).open().map_err(storage)?;
-        let options = || KeyspaceCreateOptions::default().max_memtable_size(WRITE_BUFFER);
+        let options =
+            || KeyspaceCreateOptions::default().max_memtable_size(WRITE_BUFFER);
         // Files that arrive in height order would keep the filter and index of
         // their first level in memory until a restart.
         let by_height = || {
@@ -161,7 +183,14 @@ impl EvmIndex {
             }
         }
         let (writer, skipped) = (Mutex::new(()), Mutex::default());
-        Ok(Self { db, tables, writer, chain_id: chain_id.into(), skipped, start })
+        Ok(Self {
+            db,
+            tables,
+            writer,
+            chain_id: chain_id.into(),
+            skipped,
+            start,
+        })
     }
 
     /// The Cosmos ID of the chain this index belongs to.
@@ -186,12 +215,17 @@ impl EvmIndex {
             let height = block.height;
             if block.chain_id != self.chain_id {
                 let (id, own) = (&block.chain_id, &self.chain_id);
-                return Err(Error::Storage(format!("block {height} is of chain {id}, not {own}")));
+                return Err(Error::Storage(format!(
+                    "block {height} is of chain {id}, not {own}"
+                )));
             }
-            let new = coverage.insert(Link::from(block), |height| match new_blocks.get(&height) {
-                Some(hash) => Ok(*hash),
-                None => Ok(old.block(height)?.0),
-            })?;
+            let new =
+                coverage.insert(Link::from(block), |height| match new_blocks
+                    .get(&height)
+                {
+                    Some(hash) => Ok(*hash),
+                    None => Ok(old.block(height)?.0),
+                })?;
             if !new {
                 continue;
             }
@@ -216,7 +250,11 @@ impl EvmIndex {
             }
             for r in &evm.receipts {
                 let at = (height, r.index);
-                batch.insert(&t.receipts, key(&[], at), ReceiptRow::new(r).encode_to_vec());
+                batch.insert(
+                    &t.receipts,
+                    key(&[], at),
+                    ReceiptRow::new(r).encode_to_vec(),
+                );
                 // A hash can appear twice; Go keeps the highest one.
                 let known = match new_txs.get(&r.tx_hash) {
                     Some(at) => Some(*at),
@@ -246,7 +284,9 @@ impl EvmIndex {
         hash: impl Fn(u64) -> Result<Option<Hash>>,
     ) -> Result<()> {
         for range in self.read().coverage()?.ranges() {
-            let inside = covered.iter().any(|(from, to)| *from <= range.from && range.to <= *to);
+            let inside = covered
+                .iter()
+                .any(|(from, to)| *from <= range.from && range.to <= *to);
             if !inside || hash(range.to)? != Some(range.hash) {
                 let (from, to) = (range.from, range.to);
                 return Err(Error::Storage(format!(
@@ -274,11 +314,12 @@ impl EvmIndex {
         load: impl Fn(u64) -> Result<BlockRecord>,
     ) -> Result<u64> {
         let done = self.dealt_with(self.coverage()?);
-        let missing = covered
-            .iter()
-            .rev()
-            .find_map(|&(from, to)| gaps(&done, from.max(self.start), to).next_back());
-        let Some((from, to)) = missing else { return Ok(0) };
+        let missing = covered.iter().rev().find_map(|&(from, to)| {
+            gaps(&done, from.max(self.start), to).next_back()
+        });
+        let Some((from, to)) = missing else {
+            return Ok(0);
+        };
         let from = from.max((to + 1).saturating_sub(max.max(1)));
         let mut blocks = (from..=to).map(load).collect::<Result<Vec<_>>>()?;
         match self.append(&blocks) {
@@ -376,7 +417,10 @@ impl EvmIndex {
             Some(height) => height,
             None => {
                 self.absent::<()>(&r, hash)?;
-                return Err(Error::Query(format!("block 0x{} not found", hex::encode(hash))));
+                return Err(Error::Query(format!(
+                    "block 0x{} not found",
+                    hex::encode(hash)
+                )));
             }
         };
         // Go applies no limit here: the block is one that fit in consensus.
@@ -396,7 +440,9 @@ impl EvmIndex {
         check: &dyn Fn() -> Result<()>,
     ) -> Result<Vec<Log>> {
         let mut logs = Vec::new();
-        self.each_log(filter, (from, to), limits, check, &mut |log| logs.push(log))?;
+        self.each_log(filter, (from, to), limits, check, &mut |log| {
+            logs.push(log)
+        })?;
         Ok(logs)
     }
 
@@ -416,7 +462,9 @@ impl EvmIndex {
         let to = to.unwrap_or(head).max(1);
         if to.saturating_sub(from) > limits.blocks {
             let max = limits.blocks;
-            return Err(Error::Query(format!("maximum [from, to] blocks distance: {max}")));
+            return Err(Error::Query(format!(
+                "maximum [from, to] blocks distance: {max}"
+            )));
         }
         if from > to {
             return Ok(());
@@ -426,11 +474,17 @@ impl EvmIndex {
     }
 
     fn read(&self) -> Reader<'_> {
-        Reader { view: self.db.snapshot(), tables: &self.tables }
+        Reader {
+            view: self.db.snapshot(),
+            tables: &self.tables,
+        }
     }
 
     fn head(&self, r: &Reader) -> Result<u64> {
-        let nothing = Error::NotCovered { from: self.start, to: self.start };
+        let nothing = Error::NotCovered {
+            from: self.start,
+            to: self.start,
+        };
         r.coverage()?.heights().last().map(|c| c.1).ok_or(nothing)
     }
 
@@ -442,8 +496,15 @@ impl EvmIndex {
         if let Some((from, to)) = gaps(&done, self.start, head).next() {
             return Err(Error::NotCovered { from, to });
         }
-        match self.skipping().iter().find(|(_, hashes)| hashes.contains(hash)) {
-            Some((height, _)) => Err(Error::NotCovered { from: *height, to: *height }),
+        match self
+            .skipping()
+            .iter()
+            .find(|(_, hashes)| hashes.contains(hash))
+        {
+            Some((height, _)) => Err(Error::NotCovered {
+                from: *height,
+                to: *height,
+            }),
             None => Ok(None),
         }
     }
@@ -456,7 +517,11 @@ struct Reader<'a> {
 }
 
 impl Reader<'_> {
-    fn get(&self, table: &Keyspace, key: &[u8]) -> Result<Option<fjall::UserValue>> {
+    fn get(
+        &self,
+        table: &Keyspace,
+        key: &[u8],
+    ) -> Result<Option<fjall::UserValue>> {
         self.view.get(table, key).map_err(storage)
     }
 
@@ -468,7 +533,9 @@ impl Reader<'_> {
         first: Vec<u8>,
         last: Vec<u8>,
     ) -> impl Iterator<Item = Result<(fjall::UserKey, fjall::UserValue)>> {
-        self.view.range(table, first..=last).map(|row| row.into_inner().map_err(storage))
+        self.view
+            .range(table, first..=last)
+            .map(|row| row.into_inner().map_err(storage))
     }
 
     fn coverage(&self) -> Result<Coverage> {
@@ -484,11 +551,15 @@ impl Reader<'_> {
     }
 
     fn tx(&self, hash: &Hash) -> Result<Option<At>> {
-        self.get(&self.tables.tx_hashes, hash)?.map(|v| split_key(&v)).transpose()
+        self.get(&self.tables.tx_hashes, hash)?
+            .map(|v| split_key(&v))
+            .transpose()
     }
 
     fn block(&self, height: u64) -> Result<(Hash, Bloom)> {
-        let row = self.get(&self.tables.blocks, &height.to_be_bytes())?.ok_or_else(corrupt)?;
+        let row = self
+            .get(&self.tables.blocks, &height.to_be_bytes())?
+            .ok_or_else(corrupt)?;
         split_block(&row)
     }
 
@@ -509,8 +580,12 @@ impl Reader<'_> {
             let row = ReceiptRow::decode(&row[..]).map_err(|_| corrupt())?;
             let mut own = Vec::new();
             if let Some(more) = row.log_count.checked_sub(1) {
-                let last = row.first_log.checked_add(more).ok_or_else(corrupt)?;
-                let (from, to) = (key(&[], (height, row.first_log)), key(&[], (height, last)));
+                let last =
+                    row.first_log.checked_add(more).ok_or_else(corrupt)?;
+                let (from, to) = (
+                    key(&[], (height, row.first_log)),
+                    key(&[], (height, last)),
+                );
                 for log in self.range(&self.tables.logs, from, to) {
                     own.push(read_log(&log?.1, height, &block_hash)?);
                 }
@@ -534,9 +609,17 @@ impl Reader<'_> {
     ) -> Result<()> {
         let mut clauses: Vec<Vec<Cursor>> = Vec::new();
         if !filter.addresses.is_empty() {
-            clauses.push(filter.addresses.iter().map(|a| Cursor::new(term(0, a))).collect());
+            clauses.push(
+                filter
+                    .addresses
+                    .iter()
+                    .map(|a| Cursor::new(term(0, a)))
+                    .collect(),
+            );
         }
-        for (n, any) in (1..).zip(&filter.topics).filter(|(_, any)| !any.is_empty()) {
+        for (n, any) in
+            (1..).zip(&filter.topics).filter(|(_, any)| !any.is_empty())
+        {
             clauses.push(any.iter().map(|t| Cursor::new(term(n, t))).collect());
         }
 
@@ -586,11 +669,15 @@ impl Reader<'_> {
                 at = (at.0 + 1, 0);
                 continue;
             }
-            let row = self.get(&self.tables.logs, &key(&[], at))?.ok_or_else(corrupt)?;
+            let row = self
+                .get(&self.tables.logs, &key(&[], at))?
+                .ok_or_else(corrupt)?;
             let log = read_log(&row, at.0, &hash)?;
             if filter.matches(&log) {
                 if count == max {
-                    return Err(Error::Query(format!("query returned more than {max} results")));
+                    return Err(Error::Query(format!(
+                        "query returned more than {max} results"
+                    )));
                 }
                 count += 1;
                 found(log);
@@ -608,18 +695,23 @@ struct Cursor {
 
 impl Cursor {
     fn new(term: Vec<u8>) -> Self {
-        Self { term, next: Some((0, 0)) }
+        Self {
+            term,
+            next: Some((0, 0)),
+        }
     }
 
     /// Moves to the first log at or after `at`. `None` means there is none up
     /// to height `to`.
     fn seek(&mut self, reader: &Reader, at: At, to: u64) -> Result<Option<At>> {
         if self.next.is_some_and(|n| n < at) {
-            let (first, last) = (key(&self.term, at), key(&self.term, (to, u32::MAX)));
-            self.next = match reader.range(&reader.tables.terms, first, last).next() {
-                Some(row) => Some(split_key(&row?.0)?),
-                None => None,
-            };
+            let (first, last) =
+                (key(&self.term, at), key(&self.term, (to, u32::MAX)));
+            self.next =
+                match reader.range(&reader.tables.terms, first, last).next() {
+                    Some(row) => Some(split_key(&row?.0)?),
+                    None => None,
+                };
         }
         Ok(self.next)
     }
@@ -693,7 +785,8 @@ impl LogRow {
             index: l.index,
             removed: l.removed,
             block_number: (l.block_number != height).then_some(l.block_number),
-            block_hash: (l.block_hash != *block_hash).then(|| l.block_hash.to_vec()),
+            block_hash: (l.block_hash != *block_hash)
+                .then(|| l.block_hash.to_vec()),
         }
     }
 }
@@ -760,7 +853,12 @@ impl ReceiptRow {
         }
     }
 
-    fn receipt(&self, height: u64, index: u32, block_hash: Hash) -> Result<Receipt> {
+    fn receipt(
+        &self,
+        height: u64,
+        index: u32,
+        block_hash: Hash,
+    ) -> Result<Receipt> {
         let address = |a: &Option<Vec<u8>>| a.as_deref().map(fixed).transpose();
         Ok(Receipt {
             tx_hash: fixed(&self.tx_hash)?,

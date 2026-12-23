@@ -73,17 +73,31 @@ impl EvmBlock {
         for tx in &block.txs {
             let mut log_runs = Vec::new();
             for event in tx.events.iter().filter(|e| e.kind == TX_LOG) {
-                let parsed: TxLogEvent = parse_typed(event).ok_or_else(|| {
-                    let at = (block.height, tx.index);
-                    Error::Source(format!("malformed {TX_LOG} at (height, tx) {at:?}"))
-                })?;
+                let parsed: TxLogEvent =
+                    parse_typed(event).ok_or_else(|| {
+                        let at = (block.height, tx.index);
+                        Error::Source(format!(
+                            "malformed {TX_LOG} at (height, tx) {at:?}"
+                        ))
+                    })?;
                 log_runs.push((logs.len() as u32, parsed.logs.len() as u32));
                 logs.extend(parsed.logs);
             }
-            tx_receipts(block, tx, chain_id, gas_before, &log_runs, &mut receipts);
+            tx_receipts(
+                block,
+                tx,
+                chain_id,
+                gas_before,
+                &log_runs,
+                &mut receipts,
+            );
             gas_before = gas_before.wrapping_add(tx.gas_used as u64);
         }
-        Ok(Self { bloom: block_bloom(&block.block_events), logs, receipts })
+        Ok(Self {
+            bloom: block_bloom(&block.block_events),
+            logs,
+            receipts,
+        })
     }
 }
 
@@ -93,7 +107,14 @@ impl EvmBlock {
 pub fn receipt_hashes(block: &BlockRecord) -> Vec<Hash> {
     let mut receipts = Vec::new();
     for tx in &block.txs {
-        tx_receipts(block, tx, eth_chain_id(&block.chain_id), 0, &[], &mut receipts);
+        tx_receipts(
+            block,
+            tx,
+            eth_chain_id(&block.chain_id),
+            0,
+            &[],
+            &mut receipts,
+        );
     }
     receipts.iter().map(|r| r.tx_hash).collect()
 }
@@ -110,13 +131,19 @@ fn tx_receipts(
 ) {
     // A failed transaction counts only if it failed after paying its fee.
     let included = tx.code == 0
-        || tx.log.contains("out of gas in location: block gas meter; gasWanted:")
+        || tx
+            .log
+            .contains("out of gas in location: block gas meter; gasWanted:")
         || tx.log.contains("failed to commit stateDB");
     if !included {
         return;
     }
-    let Some(msgs) = decode(&tx.bytes) else { return };
-    let Some(outcomes) = outcomes(&tx.events) else { return };
+    let Some(msgs) = decode(&tx.bytes) else {
+        return;
+    };
+    let Some(outcomes) = outcomes(&tx.events) else {
+        return;
+    };
     let mut gas_in_tx = 0u64;
     for (i, msg) in msgs.iter().enumerate() {
         let (gas_used, failed) = if tx.code != 0 {
@@ -130,7 +157,8 @@ fn tx_receipts(
         };
         gas_in_tx = gas_in_tx.wrapping_add(gas_used);
         let from = msg.sender(chain_id);
-        let (first_log, log_count) = log_runs.get(i).copied().unwrap_or_default();
+        let (first_log, log_count) =
+            log_runs.get(i).copied().unwrap_or_default();
         receipts.push(Receipt {
             tx_hash: msg.hash,
             block_number: block.height,
@@ -180,7 +208,10 @@ fn outcomes(events: &[Event]) -> Option<Vec<Outcome>> {
             }
             ETHEREUM_TX => {
                 let e: EthereumTxEvent = parse_typed(event)?;
-                e.index.parse::<u32>().ok().filter(|i| *i <= i32::MAX as u32)?;
+                e.index
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|i| *i <= i32::MAX as u32)?;
                 let at = *by_hash.get(&hex_to(&e.eth_hash))?;
                 out[at] = Outcome {
                     gas_used: e.gas_used.parse().ok()?,
@@ -197,11 +228,9 @@ fn block_bloom(events: &[Event]) -> Bloom {
     for event in events.iter().filter(|e| e.kind == BLOCK_BLOOM) {
         // Block events end with a plain-text phase marker, which is not JSON.
         let mut event = event.clone();
-        if event
-            .attributes
-            .last()
-            .is_some_and(|a| a.key == "mode" && !a.index && a.value == "EndBlock")
-        {
+        if event.attributes.last().is_some_and(|a| {
+            a.key == "mode" && !a.index && a.value == "EndBlock"
+        }) {
             event.attributes.pop();
         }
         if let Some(e) = parse_typed::<BlockBloomEvent>(&event) {
@@ -284,7 +313,9 @@ fn uint<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<u64, D::Error> {
     }
 }
 
-fn logs<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Vec<Log>, D::Error> {
+fn logs<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Vec<Log>, D::Error> {
     let raw: Vec<LogJson> = or_default(d)?;
     raw.into_iter()
         .map(|l| {

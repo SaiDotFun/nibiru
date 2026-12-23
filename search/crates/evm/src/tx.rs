@@ -15,8 +15,12 @@ pub fn keccak(bytes: &[u8]) -> Hash {
 /// optional, decoding stops at the first bad digit, and the value is
 /// right-aligned in `N` bytes.
 pub fn hex_to<const N: usize>(s: &str) -> [u8; N] {
-    let s = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")).unwrap_or(s);
-    let mut digits = s.bytes().map(|b| (b as char).to_digit(16).map(|d| d as u8));
+    let s = s
+        .strip_prefix("0x")
+        .or_else(|| s.strip_prefix("0X"))
+        .unwrap_or(s);
+    let mut digits =
+        s.bytes().map(|b| (b as char).to_digit(16).map(|d| d as u8));
     let mut bytes = Vec::with_capacity(s.len() / 2 + 1);
     if s.len() % 2 == 1 {
         match digits.next().flatten() {
@@ -172,7 +176,9 @@ fn decimal(s: &str) -> Option<U256> {
 
 fn low_u64(n: &U256) -> Option<u64> {
     let (high, low) = n.split_at(24);
-    high.iter().all(|b| *b == 0).then(|| u64::from_be_bytes(low.try_into().unwrap()))
+    high.iter()
+        .all(|b| *b == 0)
+        .then(|| u64::from_be_bytes(low.try_into().unwrap()))
 }
 
 /// Gas prices by transaction type.
@@ -227,7 +233,12 @@ fn decode_msg(any: &Any) -> Option<EthTx> {
     let to = |s: &str| (!s.is_empty()).then(|| hex_to(s));
     let accesses = |list: &[AccessTuple]| {
         list.iter()
-            .map(|a| (hex_to(&a.address), a.storage_keys.iter().map(|k| hex_to(k)).collect()))
+            .map(|a| {
+                (
+                    hex_to(&a.address),
+                    a.storage_keys.iter().map(|k| hex_to(k)).collect(),
+                )
+            })
             .collect()
     };
     Some(match data.type_url.as_str() {
@@ -235,7 +246,9 @@ fn decode_msg(any: &Any) -> Option<EthTx> {
             let t = LegacyTx::decode(bytes).ok()?;
             EthTx {
                 hash,
-                kind: Kind::Legacy { gas_price: decimal(&t.gas_price)? },
+                kind: Kind::Legacy {
+                    gas_price: decimal(&t.gas_price)?,
+                },
                 chain_id: [0; 32],
                 nonce: t.nonce,
                 gas: t.gas,
@@ -252,7 +265,9 @@ fn decode_msg(any: &Any) -> Option<EthTx> {
             let t = AccessListTx::decode(bytes).ok()?;
             EthTx {
                 hash,
-                kind: Kind::AccessList { gas_price: decimal(&t.gas_price)? },
+                kind: Kind::AccessList {
+                    gas_price: decimal(&t.gas_price)?,
+                },
                 chain_id: decimal(&t.chain_id)?,
                 nonce: t.nonce,
                 gas: t.gas,
@@ -386,7 +401,8 @@ impl EthTx {
             return None; // geth rejects the high half of s
         }
         let id = RecoveryId::from_byte(parity)?;
-        let key = VerifyingKey::recover_from_prehash(&digest, &signature, id).ok()?;
+        let key =
+            VerifyingKey::recover_from_prehash(&digest, &signature, id).ok()?;
         let point = key.to_encoded_point(false);
         Some(right_align(&keccak(&point.as_bytes()[1..])))
     }
