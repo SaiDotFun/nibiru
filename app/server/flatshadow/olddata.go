@@ -30,15 +30,26 @@ func OldDataCommand() *cobra.Command {
 		Short: "Say whether a node on the flat store still needs its old application.db",
 		Long: `Say whether a node on the flat store still needs its old application.db.
 
-Stop the node first, and pass the pruning flags and --min-retain-blocks if the
-node starts with them. The command compares the heights that these settings keep
-with those in both databases. It also says whether a damaged flat.db could still
-be rebuilt here: that takes application.db and every block since the switch.
+Stop the node first. If it starts with pruning flags or --min-retain-blocks,
+pass the same ones here. The answer is one of:
 
-Export reads application.db for heights before those of flat.db, and so does a
-node that is set to answer old heights from it. The command names these heights.
+  NEEDED                  only application.db has some heights that the pruning
+                          settings keep, or a new flat.db is being made from it
+  NEEDED FOR PROOFS ONLY  flat.db has the state of every height that is kept, but
+                          no IAVL proofs for some of them
+  NOT NEEDED FOR QUERIES  the settings keep none of its heights, but with the
+                          blocks since the switch it can replace a damaged flat.db
+  FREE TO REMOVE          none of these
 
-The command only reads: it never removes a file.`,
+A node with min-retain-blocks = 0 keeps all blocks and never gets the last
+answer. Its operator decides whether a replacement for flat.db is worth the disk
+space. Without application.db it takes a state sync or a copy from another node.
+
+The command also names the heights that nobody can read after the removal, by
+query or by export. A node that is set to answer old heights from application.db
+does not start without it.
+
+This command only reads. Removing application.db is up to the operator.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := sdkserver.GetServerContextFromCmd(cmd)
