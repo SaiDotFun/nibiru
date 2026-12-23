@@ -1,4 +1,5 @@
-use std::fs::File;
+use std::fs::{self, File};
+use std::io;
 use std::path::Path;
 
 use nibiru_bft_types::proto::{abci, state as state_pb, types as pb, Message};
@@ -47,18 +48,35 @@ pub struct Store {
     db: Database,
 }
 
-/// Opens a database, or creates it so that a power cut cannot take the new file
-/// away: its name is in the directory, which redb does not sync.
+/// Opens a database, or creates it and its directory so that a power cut cannot
+/// take the new file away: its name is in the directory, which redb does not
+/// sync.
 pub fn open_database(path: &Path) -> Result<Database> {
+    let dir = directory(path);
+    create_directory(dir).map_err(redb::Error::Io)?;
     let db = Database::create(path)?;
-    let dir = match path.parent() {
-        Some(dir) if dir != Path::new("") => dir,
-        _ => Path::new("."),
-    };
     File::open(dir)
         .and_then(|dir| dir.sync_all())
         .map_err(redb::Error::Io)?;
     Ok(db)
+}
+
+fn directory(path: &Path) -> &Path {
+    match path.parent() {
+        Some(dir) if dir != Path::new("") => dir,
+        _ => Path::new("."),
+    }
+}
+
+/// Creates what is missing of `dir`, and syncs the name of each new directory.
+fn create_directory(dir: &Path) -> io::Result<()> {
+    if dir.is_dir() {
+        return Ok(());
+    }
+    let above = directory(dir);
+    create_directory(above)?;
+    fs::create_dir(dir)?;
+    File::open(above)?.sync_all()
 }
 
 impl Store {

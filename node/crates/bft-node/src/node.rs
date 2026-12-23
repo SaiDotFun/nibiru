@@ -56,11 +56,7 @@ impl Node {
             refuse_mainnet(&genesis.state.chain_id)?;
             refuse_mainnet_application(&app).await?;
         }
-        let database = config.database();
-        if let Some(dir) = database.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let store = Arc::new(Store::open(&database)?);
+        let store = Arc::new(Store::open(&config.database())?);
         if role == Role::Validator {
             if let Some(state) = store.state()? {
                 refuse_mainnet(&state.chain_id)?;

@@ -1,13 +1,13 @@
 use std::collections::VecDeque;
-use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, BufWriter, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use nibiru_bft_types::Time;
 
-use crate::error::{directory, sync_directory, with_suffix};
+use crate::error::{create_directory, directory, sync_directory, with_suffix};
 use crate::record::{corrupted, crc32c, MAX_RECORD};
 use crate::{Entry, Record, Result};
 
@@ -49,12 +49,7 @@ impl Wal {
         max_file: u64,
         max_total: u64,
     ) -> Result<Self> {
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(directory(&path))?;
-        // Otherwise a power cut could take a new directory, and the log with it.
-        sync_directory(directory(&path))?;
+        create_directory(directory(&path))?;
         let file = open_current(&path)?;
         let size = file.get_ref().metadata()?.len();
         let mut wal = Self {
