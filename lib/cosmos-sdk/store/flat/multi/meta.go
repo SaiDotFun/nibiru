@@ -8,18 +8,16 @@ import (
 	"github.com/cockroachdb/pebble"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 )
 
-// LatestKey holds the last committed height as uint64 BE. Every block batch
-// writes it, also for blocks without changes.
-func LatestKey() []byte { return flat.MetaKey("commit/latest") }
+// ActiveKey holds the first height committed on top of an import, as uint64 BE.
+// That block's batch writes it: from then on the import source is out of date.
+func ActiveKey() []byte { return flat.MetaKey("active") }
 
-// CommitInfoKey holds the types.CommitInfo of one height. Its
-// height is 8 bytes and "latest" is 6, so the keys cannot collide.
-func CommitInfoKey(height int64) []byte {
-	return binary.BigEndian.AppendUint64(flat.MetaKey("commit/"), uint64(height))
-}
+// sourceKey holds the commit info that flat/migrate/live imported.
+func sourceKey() []byte { return flat.MetaKey("import/source") }
 
 func encodeHeight(height int64) []byte {
 	return binary.BigEndian.AppendUint64(nil, uint64(height))
@@ -51,16 +49,25 @@ func getHeight(db pebble.Reader, key []byte) (int64, error) {
 }
 
 func getCommitInfo(db pebble.Reader, height int64) (*types.CommitInfo, error) {
-	value, err := get(db, CommitInfoKey(height))
-	if err != nil {
-		return nil, err
+	info, err := readCommitInfo(db, history.CommitInfoKey(height))
+	if err == nil && info == nil {
+		err = errors.New("no commit info found")
 	}
-	if value == nil {
-		return nil, fmt.Errorf("no commit info found for height %d", height)
+	if err != nil {
+		return nil, fmt.Errorf("commit info for height %d: %w", height, err)
+	}
+	return info, nil
+}
+
+// readCommitInfo returns nil if the record does not exist.
+func readCommitInfo(db pebble.Reader, key []byte) (*types.CommitInfo, error) {
+	value, err := get(db, key)
+	if err != nil || value == nil {
+		return nil, err
 	}
 	info := &types.CommitInfo{}
 	if err := info.Unmarshal(value); err != nil {
-		return nil, fmt.Errorf("commit info for height %d: %w", height, err)
+		return nil, fmt.Errorf("%w: %w", flat.ErrCorrupt, err)
 	}
 	return info, nil
 }

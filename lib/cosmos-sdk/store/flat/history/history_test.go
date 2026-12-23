@@ -103,7 +103,7 @@ func commit(t testing.TB, db *pebble.DB, delta flat.Delta) {
 	batch := db.NewBatch()
 	defer batch.Close()
 	must(t, Append(batch, delta))
-	must(t, batch.Set(flat.MetaKey("commit/latest"), heightValue(delta.Height), nil))
+	must(t, batch.Set(LatestKey(), heightValue(delta.Height), nil))
 	for _, store := range delta.Stores {
 		for _, c := range store.Changes {
 			key := flat.LiveKey(store.Store, c.Key)
@@ -439,6 +439,57 @@ func TestIteratorOutlivesReader(t *testing.T) {
 	must(t, it.Close())
 	if fmt.Sprint(got) != "[k1 l1]" {
 		t.Fatalf("got %v", got)
+	}
+}
+
+func TestCommitKeys(t *testing.T) {
+	if got := string(LatestKey()); got != "\x05commit/latest" {
+		t.Fatalf("latest key %q", got)
+	}
+	if got := string(CommitInfoKey(258)); got != "\x05commit/\x00\x00\x00\x00\x00\x00\x01\x02" {
+		t.Fatalf("commit info key %q", got)
+	}
+}
+
+// A price key changes in every block. Scans must seek past its records: the
+// number of records visited cannot depend on how many there are.
+func TestScanSeeksPastFrequentChanges(t *testing.T) {
+	const tip = 5_000
+	db := openMem(t)
+	value := func(h int64) flat.Value {
+		return flat.Value{Present: h > 0, Bytes: heightValue(h)}
+	}
+	for h := int64(1); h <= tip; h++ {
+		delta := flat.StoreDelta{Store: "oracle"}
+		for _, key := range []string{"btc", "eth", "nibi"} {
+			delta.Changes = append(delta.Changes,
+				flat.Change{Key: []byte(key), Old: value(h - 1), New: value(h)})
+		}
+		commit(t, db, flat.Delta{Height: h, Stores: []flat.StoreDelta{delta}})
+	}
+	must(t, db.Flush())
+	for _, height := range []int64{1, tip / 2, tip - 1} {
+		for _, reverse := range []bool{false, true} {
+			r := reader(t, db, height)
+			it, err := r.Iterator("oracle", nil, nil, reverse)
+			must(t, err)
+			count := 0
+			for ; it.Valid(); it.Next() {
+				if !bytes.Equal(it.Value(), heightValue(height)) {
+					t.Fatalf("height %d: %s = %x", height, it.Key(), it.Value())
+				}
+				count++
+			}
+			stats := it.(*iterator).past.it.Stats()
+			steps := stats.ForwardStepCount[pebble.InternalIterCall] +
+				stats.ReverseStepCount[pebble.InternalIterCall]
+			if count != 3 || steps > 100 {
+				t.Errorf("height %d reverse %t: %d records, %d steps",
+					height, reverse, count, steps)
+			}
+			must(t, it.Close())
+			must(t, r.Close())
+		}
 	}
 }
 
