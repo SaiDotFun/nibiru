@@ -37,8 +37,8 @@ The contract returns custom messages for the bank operations it needs:
 ```
 
 The host accepts them only from the registered instance. It mints only `tf/`
-denoms, burns other coins only from the signer, refuses module and blocked
-accounts, and validates metadata with the bank rules.
+denoms, burns other coins only from the signer, and refuses module and blocked
+accounts.
 
 ## Storage
 
@@ -55,11 +55,19 @@ state and deletes the Go state.
 
 ## Differences From the Go Module
 
+Protobuf messages:
+
+- A creator that signs with uppercase bech32 gets the lowercase denom.
+
+Direct JSON calls:
+
 - A subdenom that bank metadata validation rejects, such as one with a space,
-  cannot be created. The Go module registered it, but nobody could mint it.
-- Admins are stored in lowercase. An address in uppercase bech32 names the same
-  account as its lowercase form.
-- An admin that is itself a module account can burn its own coins.
+  cannot be created.
+- An uppercase bech32 admin names the same account as its lowercase form. The
+  Go module compares the text exactly.
+
+Both:
+
 - Contract errors carry the `wasm` codespace instead of `tokenfactory`.
 
 ## Tests

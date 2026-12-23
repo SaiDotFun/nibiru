@@ -86,33 +86,28 @@ func (k Keeper) ChangeAdmin(
 	}
 
 	ctx := sdk.UnwrapSDKContext(goCtx)
+	admin, err := k.admin(ctx, txMsg.Denom)
+	if err != nil {
+		return resp, err
+	}
+	if txMsg.Sender != admin {
+		return resp, types.ErrInvalidSender.Wrapf(
+			"only the current admin can set a new admin: current admin (%s), sender (%s)",
+			admin, txMsg.Sender,
+		)
+	}
+
 	if _, active := k.ContractAddr(ctx); active {
 		if _, err := k.executeContract(ctx, txMsg.Sender, "change_admin", map[string]any{
 			"denom": txMsg.Denom, "new_admin": txMsg.NewAdmin,
 		}); err != nil {
 			return resp, err
 		}
-		return &types.MsgChangeAdminResponse{}, emitChangeAdmin(ctx, txMsg)
-	}
-	authData, err := k.Store.GetDenomAuthorityMetadata(ctx, txMsg.Denom)
-	if err != nil {
-		return resp, err
-	}
-	if txMsg.Sender != authData.Admin {
-		return resp, types.ErrInvalidSender.Wrapf(
-			"only the current admin can set a new admin: current admin (%s), sender (%s)",
-			authData.Admin, txMsg.Sender,
-		)
+	} else {
+		k.Store.denomAdmins.Insert(ctx, txMsg.Denom, types.DenomAuthorityMetadata{Admin: txMsg.NewAdmin})
 	}
 
-	authData.Admin = txMsg.NewAdmin
-	k.Store.denomAdmins.Insert(ctx, txMsg.Denom, authData)
-
-	return &types.MsgChangeAdminResponse{}, emitChangeAdmin(ctx, txMsg)
-}
-
-func emitChangeAdmin(ctx sdk.Context, txMsg *types.MsgChangeAdmin) error {
-	return ctx.EventManager().EmitTypedEvent(
+	return &types.MsgChangeAdminResponse{}, ctx.EventManager().EmitTypedEvent(
 		&types.EventChangeAdmin{
 			Denom:    txMsg.Denom,
 			OldAdmin: txMsg.Sender,
@@ -167,19 +162,17 @@ func (k Keeper) Mint(
 		txMsg.MintTo = txMsg.Sender
 	}
 
+	if err := k.requireAdmin(ctx, txMsg.Coin.Denom, txMsg.Sender); err != nil {
+		return resp, err
+	}
 	if _, active := k.ContractAddr(ctx); active {
 		if _, err := k.executeContract(ctx, txMsg.Sender, "mint", map[string]any{
 			"denom": txMsg.Coin.Denom, "amount": txMsg.Coin.Amount, "mint_to": txMsg.MintTo,
 		}); err != nil {
 			return resp, err
 		}
-	} else {
-		if err := k.requireAdmin(ctx, txMsg.Coin.Denom, txMsg.Sender); err != nil {
-			return resp, err
-		}
-		if err := k.mint(ctx, txMsg.Coin, txMsg.MintTo); err != nil {
-			return resp, err
-		}
+	} else if err := k.mint(ctx, txMsg.Coin, txMsg.MintTo); err != nil {
+		return resp, err
 	}
 
 	return &types.MsgMintResponse{
@@ -242,19 +235,21 @@ func (k Keeper) Burn(
 		txMsg.BurnFrom = txMsg.Sender
 	}
 
+	if err := k.requireAdmin(ctx, txMsg.Coin.Denom, txMsg.Sender); err != nil {
+		return resp, err
+	}
+	from, err := k.burnSource(txMsg.Coin.Denom, txMsg.BurnFrom)
+	if err != nil {
+		return resp, err
+	}
 	if _, active := k.ContractAddr(ctx); active {
 		if _, err := k.executeContract(ctx, txMsg.Sender, "burn", map[string]any{
 			"denom": txMsg.Coin.Denom, "amount": txMsg.Coin.Amount, "burn_from": txMsg.BurnFrom,
 		}); err != nil {
 			return resp, err
 		}
-	} else {
-		if err := k.requireAdmin(ctx, txMsg.Coin.Denom, txMsg.Sender); err != nil {
-			return resp, err
-		}
-		if err := k.burn(ctx, txMsg.Coin, txMsg.BurnFrom); err != nil {
-			return resp, err
-		}
+	} else if err := k.burnFrom(ctx, from, sdk.NewCoins(txMsg.Coin)); err != nil {
+		return resp, err
 	}
 
 	return &types.MsgBurnResponse{}, ctx.EventManager().EmitTypedEvent(
@@ -266,29 +261,29 @@ func (k Keeper) Burn(
 	)
 }
 
-func (k Keeper) burn(
-	ctx sdk.Context, coin sdk.Coin, burnFrom string,
-) error {
-	if err := types.DenomStr(coin.Denom).Validate(); err != nil {
-		return err
+// burnSource returns the account to burn a token factory denom from. Module
+// and blocked accounts are refused.
+func (k Keeper) burnSource(denom, burnFrom string) (sdk.AccAddress, error) {
+	if err := types.DenomStr(denom).Validate(); err != nil {
+		return nil, err
 	}
 
 	burnFromAddr, err := sdk.AccAddressFromBech32(burnFrom)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	if k.isConfiguredModuleAccount(burnFromAddr) {
-		return types.ErrBlockedAddress.Wrapf(
+		return nil, types.ErrBlockedAddress.Wrapf(
 			"failed to burn from module account %s", burnFromAddr)
 	}
 
 	if k.bankKeeper.BlockedAddr(burnFromAddr) {
-		return types.ErrBlockedAddress.Wrapf(
+		return nil, types.ErrBlockedAddress.Wrapf(
 			"failed to burn from %s", burnFromAddr)
 	}
 
-	return k.burnFrom(ctx, burnFromAddr, sdk.NewCoins(coin))
+	return burnFromAddr, nil
 }
 
 func (k Keeper) burnFrom(ctx sdk.Context, from sdk.AccAddress, coins sdk.Coins) error {
@@ -301,8 +296,16 @@ func (k Keeper) burnFrom(ctx sdk.Context, from sdk.AccAddress, coins sdk.Coins) 
 	return k.bankKeeper.BurnCoins(ctx, types.ModuleName, coins)
 }
 
+// admin returns the denom's admin exactly as it was stored.
+func (k Keeper) admin(ctx sdk.Context, denom string) (string, error) {
+	if addr, active := k.ContractAddr(ctx); active {
+		return k.contractAdmin(ctx, addr, denom)
+	}
+	return k.Store.GetAdmin(ctx, denom)
+}
+
 func (k Keeper) requireAdmin(ctx sdk.Context, denom, sender string) error {
-	admin, err := k.Store.GetAdmin(ctx, denom)
+	admin, err := k.admin(ctx, denom)
 	if err != nil {
 		return err
 	}
@@ -336,6 +339,9 @@ func (k Keeper) SetDenomMetadata(
 	ctx := sdk.UnwrapSDKContext(goCtx)
 
 	denom := txMsg.Metadata.Base
+	if err := k.requireAdmin(ctx, denom, txMsg.Sender); err != nil {
+		return resp, err
+	}
 	if _, active := k.ContractAddr(ctx); active {
 		if _, err := k.executeContract(ctx, txMsg.Sender, "set_denom_metadata", map[string]any{
 			"metadata": txMsg.Metadata,
@@ -343,9 +349,6 @@ func (k Keeper) SetDenomMetadata(
 			return resp, err
 		}
 	} else {
-		if err := k.requireAdmin(ctx, denom, txMsg.Sender); err != nil {
-			return resp, err
-		}
 		k.bankKeeper.SetDenomMetaData(ctx, txMsg.Metadata)
 	}
 

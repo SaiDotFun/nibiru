@@ -190,8 +190,9 @@ fn change_admin_moves_every_admin_right() {
         run(&mut deps, ROOT, change_admin(NUSD, "")),
         Err(ContractError::Std(_))
     ));
-    // Uppercase bech32 names the same account.
+    // Uppercase bech32 is stored as given and names the same account.
     assert_eq!(run(&mut deps, ROOT, change_admin(NUSD, "NEW")).unwrap(), []);
+    assert_eq!(load_admin(&deps.storage, NUSD).unwrap(), "NEW");
 
     let metadata = default_metadata(NUSD);
     for msg in [
