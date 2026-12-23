@@ -90,6 +90,11 @@ func ChooseStore(
 			"the height after the last one in application.db", s.path(damagedName), SwitchFlag, source.last.Version+1)
 	}
 	side, err := flatswitch.Choose(recorded, height, source.last.Version)
+	if errors.Is(err, flatswitch.ErrPassed) && recorded == 0 && source.last.Version == height {
+		return false, fmt.Errorf("%w. This node ran block %d on IAVL. If the other validators switched at %d, run "+
+			"`nibid rollback` once without --hard, then start the node with the same flags again. "+
+			"Do not change data/priv_validator_state.json", err, height, height)
+	}
 	if err != nil || side != flatswitch.Pending {
 		return side == flatswitch.Flat, err
 	}
