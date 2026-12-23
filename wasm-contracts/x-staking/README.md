@@ -19,4 +19,5 @@ enters through `sudo` for the end of a block, slashing, jailing and params.
 
 ```bash
 cargo test -p x-staking
+go test ./wasm-contracts/x-staking/parity  # the recording the Rust tests replay
 ```

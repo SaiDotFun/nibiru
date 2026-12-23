@@ -354,7 +354,8 @@ pub fn cancel_unbonding(
     let mut ubd =
         state::unbonding_delegation(ctx.storage, &delegator, &operator)?
             .ok_or_else(|| {
-                ContractError::NotFound(format!(
+                // Go returns a gRPC status here, which has no error code.
+                StdError::generic_err(format!(
                     "unbonding delegation with delegator {delegator} not found \
                      for validator {operator}"
                 ))
