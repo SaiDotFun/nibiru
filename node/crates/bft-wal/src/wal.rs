@@ -13,7 +13,8 @@ use crate::{Entry, Record, Result};
 
 /// The current file moves to `wal.000`, `wal.001` and so on at this size.
 const MAX_FILE: u64 = 10 * 1024 * 1024;
-/// The oldest files go when all together are larger than this.
+/// The oldest files go when all together are larger than this, but never the
+/// one with the last end of a height, nor what follows it.
 const MAX_TOTAL: u64 = 1024 * 1024 * 1024;
 
 /// The consensus log. To recover after a crash, the driver replays what
@@ -29,6 +30,10 @@ pub struct Wal {
     size: u64,
     max_file: u64,
     max_total: u64,
+    /// The current file has the end of a height.
+    has_end: bool,
+    /// The number of the last old file that has one, if known.
+    last_end: Option<u64>,
     /// The file may end inside a record, so nothing may follow.
     failed: bool,
 }
@@ -56,6 +61,8 @@ impl Wal {
             size,
             max_file,
             max_total,
+            has_end: false,
+            last_end: None,
             failed: false,
         };
         if size == 0 && old_files(&wal.path)?.is_empty() {
@@ -68,6 +75,7 @@ impl Wal {
     /// [`Self::sync`] at least every two seconds. After a failure to write or
     /// to sync, every later call fails too.
     pub fn write(&mut self, record: Record) -> Result<()> {
+        let ends = matches!(record, Record::EndHeight(_));
         let data = Entry {
             time: now(),
             record,
@@ -76,6 +84,7 @@ impl Wal {
         self.unless_failed(|wal| {
             wal.file.write_all(&data)?;
             wal.size += data.len() as u64;
+            wal.has_end |= ends;
             Ok(())
         })
     }
@@ -119,11 +128,16 @@ impl Wal {
         old.push((index, to));
         self.file = open_current(&self.path)?;
         self.size = 0;
+        if std::mem::take(&mut self.has_end) {
+            self.last_end = Some(index);
+        }
 
         let mut total = 0;
-        for (_, path) in old.iter().rev() {
+        for (index, path) in old.iter().rev() {
             total += fs::metadata(path)?.len();
-            if total > self.max_total {
+            // Replay needs everything since the last end of a height.
+            let needed = self.last_end.is_none_or(|end| *index >= end);
+            if total > self.max_total && !needed {
                 fs::remove_file(path)?;
             }
         }
