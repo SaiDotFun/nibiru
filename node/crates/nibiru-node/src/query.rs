@@ -23,7 +23,7 @@ use prost::Message;
 
 use crate::app::lock;
 use crate::queries::{self, status};
-use crate::{Error, NodeApp, Result, TxResult};
+use crate::{evm_query, Error, NodeApp, Result, TxResult};
 
 /// Gas limit of a contract query from outside the chain.
 const QUERY_GAS: u64 = 3_000_000;
@@ -100,13 +100,8 @@ impl NodeApp {
         if let Some(answer) = queries::answer(view, path, data)? {
             return Ok(answer);
         }
-        if let Some(method) = path.strip_prefix("/eth.evm.v1.Query/") {
-            return crate::evm_query::answer(
-                &self.modules.wasm,
-                state,
-                method,
-                data,
-            );
+        if path.starts_with(evm_query::QUERY) {
+            return evm_query::answer(&self.modules.wasm, state, path, data);
         }
         match path {
             "/cosmos.bank.v1beta1.Query/Balance"
@@ -124,8 +119,7 @@ impl NodeApp {
             "/cosmwasm.wasm.v1.Query/ContractInfo"
             | "/cosmwasm.wasm.v1.Query/RawContractState"
             | "/cosmwasm.wasm.v1.Query/SmartContractState" => {
-                let method = path.rsplit('/').next().unwrap_or_default();
-                self.contract_query(state, method, data)
+                self.contract_query(state, path, data)
             }
             "/cosmos.tx.v1beta1.Service/Simulate" => self.simulate_request(data),
             // Before the request is read, and without the path, as in Go.
@@ -135,6 +129,8 @@ impl NodeApp {
 
     #[allow(deprecated)] // Clients still use the old fields.
     fn simulate_request(&self, data: &[u8]) -> Result<Vec<u8>> {
+        // shortcut: crate tx's `canonical` does not know this request. Use it
+        // here once it does.
         let SimulateRequest { tx, tx_bytes } =
             SimulateRequest::decode(data).map_err(sdk::invalid_request)?;
         // Older clients send the decoded transaction.
@@ -193,11 +189,11 @@ impl NodeApp {
     fn contract_query(
         &self,
         state: &QueryState,
-        method: &str,
+        path: &str,
         data: &[u8],
     ) -> Result<Vec<u8>> {
-        let request =
-            wire::ContractRequest::decode(data).map_err(sdk::invalid_request)?;
+        let method = path.rsplit('/').next().unwrap_or_default();
+        let request: wire::ContractRequest = queries::request(path, data)?;
         let contract =
             decode_address(&request.address).map_err(sdk::invalid_request)?;
         let info = state.view.get(&keys::contract(&contract))?;
