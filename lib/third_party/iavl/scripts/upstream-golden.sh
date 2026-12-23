@@ -8,15 +8,15 @@ root=$(cd "$here/../../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cd "$root"
-GOFLAGS=-mod=mod go mod download github.com/cosmos/iavl@v0.20.0
-src=$(GOFLAGS=-mod=mod go mod download -json github.com/cosmos/iavl@v0.20.0 |
-  sed -n 's/.*"Dir": "\(.*\)".*/\1/p')
+# Work on copies so the root go.mod and go.sum never change.
+cp go.mod "$work/check.mod"
+cp go.sum "$work/check.sum"
+src=$(go mod download -modfile="$work/check.mod" -json \
+  github.com/cosmos/iavl@v0.20.0 | sed -n 's/.*"Dir": "\(.*\)".*/\1/p')
 mkdir "$work/iavl"
 (cd "$src" && tar --exclude='*_test.go' -cf - .) | tar -xf - -C "$work/iavl"
 chmod -R u+w "$work/iavl"
 cp "$here/upstream_test.go" "$work/iavl/"
-cp go.mod "$work/check.mod"
-cp go.sum "$work/check.sum"
 go mod edit -modfile="$work/check.mod" \
   -replace="github.com/cosmos/iavl=$work/iavl"
 rm -rf "$here/testdata/upstream.db"
