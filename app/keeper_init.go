@@ -18,7 +18,7 @@ import (
 )
 
 // initGovKeeper constructs governance explicitly after the SDK keepers and
-// stores are available. The legacy router is attached in
+// stores are available. The legacy router is attached with the IBC keepers in
 // [NibiruApp.initNonDepinjectKeepers]; [NibiruApp.setupUpgrades] installs the
 // legacy parameter key table.
 func (app *NibiruApp) initGovKeeper() {
@@ -36,7 +36,7 @@ func (app *NibiruApp) initGovKeeper() {
 	// supplies an empty hook chain without requiring explicit hook wiring.
 }
 
-// initUpgradeKeeper constructs the upgrade keeper before Wasm and EVM use it.
+// initUpgradeKeeper constructs the upgrade keeper before IBC consumes it.
 // [NibiruApp.InitChainer] supplies the complete module version map after all modules are
 // registered, so this keeper does not need the depinject-only init version map.
 func (app *NibiruApp) initUpgradeKeeper(appOpts servertypes.AppOptions) {

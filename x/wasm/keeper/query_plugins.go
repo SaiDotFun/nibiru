@@ -10,6 +10,8 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/lib/wasmvm/wvm"
 
+	channeltypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/04-channel/types"
+
 	sdkioerrors "cosmossdk.io/errors"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
@@ -86,6 +88,7 @@ type CustomQuerier func(ctx sdk.Context, request json.RawMessage) ([]byte, error
 type QueryPlugins struct {
 	Bank         func(ctx sdk.Context, request *wvm.BankQuery) ([]byte, error)
 	Custom       CustomQuerier
+	IBC          func(ctx sdk.Context, caller sdk.AccAddress, request *wvm.IBCQuery) ([]byte, error)
 	Staking      func(ctx sdk.Context, request *wvm.StakingQuery) ([]byte, error)
 	Stargate     func(ctx sdk.Context, request *wvm.StargateQuery) ([]byte, error)
 	Wasm         func(ctx sdk.Context, request *wvm.WasmQuery) ([]byte, error)
@@ -108,11 +111,13 @@ func DefaultQueryPlugins(
 	bank types.BankViewKeeper,
 	staking types.StakingKeeper,
 	distKeeper types.DistributionKeeper,
+	channelKeeper types.ChannelKeeper,
 	wasm wasmQueryKeeper,
 ) QueryPlugins {
 	return QueryPlugins{
 		Bank:         BankQuerier(bank),
 		Custom:       NoCustomQuerier,
+		IBC:          IBCQuerier(wasm, channelKeeper),
 		Staking:      StakingQuerier(staking, distKeeper),
 		Stargate:     RejectStargateQuerier(),
 		Wasm:         WasmQuerier(wasm),
@@ -130,6 +135,9 @@ func (e QueryPlugins) Merge(o *QueryPlugins) QueryPlugins {
 	}
 	if o.Custom != nil {
 		e.Custom = o.Custom
+	}
+	if o.IBC != nil {
+		e.IBC = o.IBC
 	}
 	if o.Staking != nil {
 		e.Staking = o.Staking
@@ -155,7 +163,7 @@ func (e QueryPlugins) HandleQuery(ctx sdk.Context, caller sdk.AccAddress, req wv
 	case req.Custom != nil:
 		return e.Custom(ctx, req.Custom)
 	case req.IBC != nil:
-		return nil, wvm.UnsupportedRequest{Kind: "ibc is retired"}
+		return e.IBC(ctx, caller, req.IBC)
 	case req.Staking != nil:
 		return e.Staking(ctx, req.Staking)
 	case req.Stargate != nil:
@@ -232,6 +240,82 @@ func BankQuerier(bankKeeper types.BankViewKeeper) func(ctx sdk.Context, request 
 
 func NoCustomQuerier(sdk.Context, json.RawMessage) ([]byte, error) {
 	return nil, wvm.UnsupportedRequest{Kind: "custom"}
+}
+
+func IBCQuerier(wasm contractMetaDataSource, channelKeeper types.ChannelKeeper) func(ctx sdk.Context, caller sdk.AccAddress, request *wvm.IBCQuery) ([]byte, error) {
+	return func(ctx sdk.Context, caller sdk.AccAddress, request *wvm.IBCQuery) ([]byte, error) {
+		if request.PortID != nil {
+			contractInfo := wasm.GetContractInfo(ctx, caller)
+			res := wvm.PortIDResponse{
+				PortID: contractInfo.IBCPortID,
+			}
+			return json.Marshal(res)
+		}
+		if request.ListChannels != nil {
+			portID := request.ListChannels.PortID
+			if portID == "" { // then fallback to contract port address
+				portID = wasm.GetContractInfo(ctx, caller).IBCPortID
+			}
+			var channels wvm.IBCChannels
+			if portID != "" { // then return empty list for non ibc contracts; no channels possible
+				gotChannels := channelKeeper.GetAllChannelsWithPortPrefix(ctx, portID)
+				channels = make(wvm.IBCChannels, 0, len(gotChannels))
+				for _, ch := range gotChannels {
+					if ch.State != channeltypes.OPEN {
+						continue
+					}
+					channels = append(channels, wvm.IBCChannel{
+						Endpoint: wvm.IBCEndpoint{
+							PortID:    ch.PortId,
+							ChannelID: ch.ChannelId,
+						},
+						CounterpartyEndpoint: wvm.IBCEndpoint{
+							PortID:    ch.Counterparty.PortId,
+							ChannelID: ch.Counterparty.ChannelId,
+						},
+						Order:        ch.Ordering.String(),
+						Version:      ch.Version,
+						ConnectionID: ch.ConnectionHops[0],
+					})
+				}
+			}
+			res := wvm.ListChannelsResponse{
+				Channels: channels,
+			}
+			return json.Marshal(res)
+		}
+		if request.Channel != nil {
+			channelID := request.Channel.ChannelID
+			portID := request.Channel.PortID
+			if portID == "" {
+				contractInfo := wasm.GetContractInfo(ctx, caller)
+				portID = contractInfo.IBCPortID
+			}
+			got, found := channelKeeper.GetChannel(ctx, portID, channelID)
+			var channel *wvm.IBCChannel
+			// it must be in open state
+			if found && got.State == channeltypes.OPEN {
+				channel = &wvm.IBCChannel{
+					Endpoint: wvm.IBCEndpoint{
+						PortID:    portID,
+						ChannelID: channelID,
+					},
+					CounterpartyEndpoint: wvm.IBCEndpoint{
+						PortID:    got.Counterparty.PortId,
+						ChannelID: got.Counterparty.ChannelId,
+					},
+					Order:        got.Ordering.String(),
+					Version:      got.Version,
+					ConnectionID: got.ConnectionHops[0],
+				}
+			}
+			res := wvm.ChannelResponse{
+				Channel: channel,
+			}
+			return json.Marshal(res)
+		}
+		return nil, wvm.UnsupportedRequest{Kind: "unknown IBCQuery variant"}
+	}
 }
 
 // RejectStargateQuerier rejects all stargate queries

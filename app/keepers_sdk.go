@@ -9,6 +9,9 @@ import (
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	authzkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz/keeper"
 	authzmodule "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz/module"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability"
+	capabilitykeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability/keeper"
+	capabilitytypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis"
 	crisiskeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis/keeper"
 	crisistypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis/types"
@@ -35,7 +38,7 @@ import (
 )
 
 // initSDKKeepers builds the Cosmos SDK keepers that depinject used to
-// provide, the way its providers built them: params, staking,
+// provide, the way its providers built them: params, capability, staking,
 // distribution, slashing, evidence, crisis, feegrant and authz. Their stores
 // are mounted in [NewNibiruApp] under the names depinject gave them.
 //
@@ -47,6 +50,8 @@ func (app *NibiruApp) initSDKKeepers(appOpts servertypes.AppOptions) {
 
 	app.paramsKeeper = paramskeeper.NewKeeper(cdc, app.legacyAmino,
 		app.keys[paramstypes.StoreKey], app.tkeys[paramsTransientKey])
+	app.capabilityKeeper = capabilitykeeper.NewKeeper(cdc,
+		app.keys[capabilitytypes.StoreKey], app.memKeys[capabilityMemKey])
 
 	app.StakingKeeper = stakingkeeper.NewKeeper(cdc,
 		app.keys[stakingtypes.StoreKey], app.AccountKeeper, app.BankKeeper,
@@ -92,6 +97,7 @@ func (app *NibiruApp) sdkModules(appOpts servertypes.AppOptions) []module.AppMod
 	}
 	return []module.AppModule{
 		params.NewAppModule(app.paramsKeeper),
+		capability.NewAppModule(cdc, *app.capabilityKeeper, true),
 		staking.NewAppModule(cdc, app.StakingKeeper,
 			app.AccountKeeper, app.BankKeeper, nil),
 		distr.NewAppModule(cdc, app.DistrKeeper,

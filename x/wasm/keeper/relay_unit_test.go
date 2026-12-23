@@ -1,0 +1,754 @@
+package keeper
+
+import (
+	"encoding/json"
+	"errors"
+	"math"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	wasmvm "github.com/NibiruChain/nibiru/v2/lib/wasmvm"
+	"github.com/NibiruChain/nibiru/v2/lib/wasmvm/wvm"
+
+	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
+	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+
+	"github.com/NibiruChain/nibiru/v2/x/wasm/keeper/wasmtesting"
+	"github.com/NibiruChain/nibiru/v2/x/wasm/types"
+)
+
+func TestOnOpenChannel(t *testing.T) {
+	var m wasmtesting.MockWasmEngine
+	wasmtesting.MakeIBCInstantiable(&m)
+	messenger := &wasmtesting.MockMessageHandler{}
+	parentCtx, keepers := CreateTestInput(t, false, AvailableCapabilities, WithMessageHandler(messenger))
+	example := SeedNewContractInstance(t, parentCtx, keepers, &m)
+	const myContractGas = 40
+
+	specs := map[string]struct {
+		contractAddr sdk.AccAddress
+		contractGas  sdk.Gas
+		contractErr  error
+		expGas       uint64
+		expErr       bool
+	}{
+		"consume contract gas": {
+			contractAddr: example.Contract,
+			contractGas:  myContractGas,
+			expGas:       myContractGas,
+		},
+		"consume max gas": {
+			contractAddr: example.Contract,
+			contractGas:  math.MaxUint64 / types.DefaultGasMultiplier,
+			expGas:       math.MaxUint64 / types.DefaultGasMultiplier,
+		},
+		"consume gas on error": {
+			contractAddr: example.Contract,
+			contractGas:  myContractGas,
+			contractErr:  errors.New("test, ignore"),
+			expErr:       true,
+		},
+		"unknown contract address": {
+			contractAddr: RandomAccountAddress(t),
+			expErr:       true,
+		},
+	}
+	for name, spec := range specs {
+		t.Run(name, func(t *testing.T) {
+			myChannel := wvm.IBCChannel{Version: "my test channel"}
+			myMsg := wvm.IBCChannelOpenMsg{OpenTry: &wvm.IBCOpenTry{Channel: myChannel, CounterpartyVersion: "foo"}}
+			m.IBCChannelOpenFn = func(codeID wasmvm.Checksum, env wvm.Env, msg wvm.IBCChannelOpenMsg, store wasmvm.KVStore, goapi wasmvm.GoAPI, querier wasmvm.Querier, gasMeter wasmvm.GasMeter, gasLimit uint64, deserCost wvm.UFraction) (*wvm.IBC3ChannelOpenResponse, uint64, error) {
+				assert.Equal(t, myMsg, msg)
+				return &wvm.IBC3ChannelOpenResponse{}, spec.contractGas * types.DefaultGasMultiplier, spec.contractErr
+			}
+
+			ctx, _ := parentCtx.CacheContext()
+			before := ctx.GasMeter().GasConsumed()
+
+			// when
+			msg := wvm.IBCChannelOpenMsg{
+				OpenTry: &wvm.IBCOpenTry{
+					Channel:             myChannel,
+					CounterpartyVersion: "foo",
+				},
+			}
+			_, err := keepers.WasmKeeper.OnOpenChannel(ctx, spec.contractAddr, msg)
+
+			// then
+			if spec.expErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			if types.EnableGasVerification {
+				const storageCosts = sdk.Gas(2903)
+				assert.Equal(t, spec.expGas, ctx.GasMeter().GasConsumed()-before-storageCosts)
+			}
+		})
+	}
+}
+
+func TestOnConnectChannel(t *testing.T) {
+	var m wasmtesting.MockWasmEngine
+	wasmtesting.MakeIBCInstantiable(&m)
+	messenger := &wasmtesting.MockMessageHandler{}
+	parentCtx, keepers := CreateTestInput(t, false, AvailableCapabilities, WithMessageHandler(messenger))
+	example := SeedNewContractInstance(t, parentCtx, keepers, &m)
+	const myContractGas = 40
+
+	specs := map[string]struct {
+		contractAddr       sdk.AccAddress
+		contractResp       *wvm.IBCBasicResponse
+		contractErr        error
+		overwriteMessenger *wasmtesting.MockMessageHandler
+		expContractGas     sdk.Gas
+		expErr             bool
+		expEventTypes      []string
+	}{
+		"consume contract gas": {
+			contractAddr:   example.Contract,
+			expContractGas: myContractGas,
+			contractResp:   &wvm.IBCBasicResponse{},
+		},
+		"consume gas on error, ignore events + messages": {
+			contractAddr:   example.Contract,
+			expContractGas: myContractGas,
+			contractResp: &wvm.IBCBasicResponse{
+				Messages:   []wvm.SubMsg{{ReplyOn: wvm.ReplyNever, Msg: wvm.CosmosMsg{Bank: &wvm.BankMsg{}}}},
+				Attributes: []wvm.EventAttribute{{Key: "Foo", Value: "Bar"}},
+			},
+			contractErr: errors.New("test, ignore"),
+			expErr:      true,
+		},
+		"dispatch contract messages on success": {
+			contractAddr:   example.Contract,
+			expContractGas: myContractGas,
+			contractResp: &wvm.IBCBasicResponse{
+				Messages: []wvm.SubMsg{{ReplyOn: wvm.ReplyNever, Msg: wvm.CosmosMsg{Bank: &wvm.BankMsg{}}}, {ReplyOn: wvm.ReplyNever, Msg: wvm.CosmosMsg{Custom: json.RawMessage(`{"foo":"bar"}`)}}},
+			},
+		},
+		"emit contract events on success": {
+			contractAddr:   example.Contract,
+			expContractGas: myContractGas + 10,
+			contractResp: &wvm.IBCBasicResponse{
+				Attributes: []wvm.EventAttribute{{Key: "Foo", Value: "Bar"}},
+			},
+			expEventTypes: []string{types.WasmModuleEventType},
+		},
+		"messenger errors returned, events stored": {
+			contractAddr:   example.Contract,
+			expContractGas: myContractGas + 10,
+			contractResp: &wvm.IBCBasicResponse{
+				Messages:   []wvm.SubMsg{{ReplyOn: wvm.ReplyNever, Msg: wvm.CosmosMsg{Bank: &wvm.BankMsg{}}}, {ReplyOn: wvm.ReplyNever, Msg: wvm.CosmosMsg{Custom: json.RawMessage(`{"foo":"bar"}`)}}},
+				Attributes: []wvm.EventAttribute{{Key: "Foo", Value: "Bar"}},
+			},
+			overwriteMessenger: wasmtesting.NewErroringMessageHandler(),
+			expErr:             true,
+			expEventTypes:      []string{types.WasmModuleEventType},
+		},
+		"unknown contract address": {
+			contractAddr: RandomAccountAddress(t),
+			expErr:       true,
+		},
+	}
+	for name, spec := range specs {
+		t.Run(name, func(t *testing.T) {
+			myChannel := wvm.IBCChannel{Version: "my test channel"}
+			myMsg := wvm.IBCChannelConnectMsg{OpenConfirm: &wvm.IBCOpenConfirm{Channel: myChannel}}
+			m.IBCChannelConnectFn = func(codeID wasmvm.Checksum, env wvm.Env, msg wvm.IBCChannelConnectMsg, store wasmvm.KVStore, goapi wasmvm.GoAPI, querier wasmvm.Querier, gasMeter wasmvm.GasMeter, gasLimit uint64, deserCost wvm.UFraction) (*wvm.IBCBasicResponse, uint64, error) {
+				assert.Equal(t, msg, myMsg)
+				return spec.contractResp, myContractGas * types.DefaultGasMultiplier, spec.contractErr
+			}
+
+			ctx, _ := parentCtx.CacheContext()
+			ctx = ctx.WithEventManager(sdk.NewEventManager())
+
+			before := ctx.GasMeter().GasConsumed()
+			msger, capturedMsgs := wasmtesting.NewCapturingMessageHandler()
+			*messenger = *msger
+			if spec.overwriteMessenger != nil {
+				*messenger = *spec.overwriteMessenger
+			}
+
+			// when
+			msg := wvm.IBCChannelConnectMsg{
+				OpenConfirm: &wvm.IBCOpenConfirm{
+					Channel: myChannel,
+				},
+			}
+
+			err := keepers.WasmKeeper.OnConnectChannel(ctx, spec.contractAddr, msg)
+
+			// then
+			if spec.expErr {
+				require.Error(t, err)
+				assert.Empty(t, capturedMsgs) // no messages captured on error
+				assert.Equal(t, spec.expEventTypes, stripTypes(ctx.EventManager().Events()))
+				return
+			}
+			require.NoError(t, err)
+			if types.EnableGasVerification {
+				const storageCosts = sdk.Gas(2903)
+				assert.Equal(t, spec.expContractGas, ctx.GasMeter().GasConsumed()-before-storageCosts)
+			}
+			// verify msgs dispatched
+			require.Len(t, *capturedMsgs, len(spec.contractResp.Messages))
+			for i, m := range spec.contractResp.Messages {
+				assert.Equal(t, (*capturedMsgs)[i], m.Msg)
+			}
+			assert.Equal(t, spec.expEventTypes, stripTypes(ctx.EventManager().Events()))
+		})
+	}
+}
+
+func TestOnCloseChannel(t *testing.T) {
+	var m wasmtesting.MockWasmEngine
+	wasmtesting.MakeIBCInstantiable(&m)
+	messenger := &wasmtesting.MockMessageHandler{}
+	parentCtx, keepers := CreateTestInput(t, false, AvailableCapabilities, WithMessageHandler(messenger))
+	example := SeedNewContractInstance(t, parentCtx, keepers, &m)
+	const myContractGas = 40
+
+	specs := map[string]struct {
+		contractAddr       sdk.AccAddress
+		contractResp       *wvm.IBCBasicResponse
+		contractErr        error
+		overwriteMessenger *wasmtesting.MockMessageHandler
+		expContractGas     sdk.Gas
+		expErr             bool
+		expEventTypes      []string
+	}{
+		"consume contract gas": {
+			contractAddr:   example.Contract,
+			expContractGas: myContractGas,
+			contractResp:   &wvm.IBCBasicResponse{},
+		},
+		"consume gas on error, ignore events + messages": {
+			contractAddr:   example.Contract,
+			expContractGas: myContractGas,
+			contractResp: &wvm.IBCBasicResponse{
+				Messages:   []wvm.SubMsg{{ReplyOn: wvm.ReplyNever, Msg: wvm.CosmosMsg{Bank: &wvm.BankMsg{}}}},
+				Attributes: []wvm.EventAttribute{{Key: "Foo", Value: "Bar"}},
+			},
+			contractErr: errors.New("test, ignore"),
+			expErr:      true,
+		},
+		"dispatch contract messages on success": {
+			contractAddr:   example.Contract,
+			expContractGas: myContractGas,
+			contractResp: &wvm.IBCBasicResponse{
+				Messages: []wvm.SubMsg{{ReplyOn: wvm.ReplyNever, Msg: wvm.CosmosMsg{Bank: &wvm.BankMsg{}}}, {ReplyOn: wvm.ReplyNever, Msg: wvm.CosmosMsg{Custom: json.RawMessage(`{"foo":"bar"}`)}}},
+			},
+		},
+		"emit contract events on success": {
+			contractAddr:   example.Contract,
+			expContractGas: myContractGas + 10,
+			contractResp: &wvm.IBCBasicResponse{
+				Attributes: []wvm.EventAttribute{{Key: "Foo", Value: "Bar"}},
+			},
+			expEventTypes: []string{types.WasmModuleEventType},
+		},
+		"messenger errors returned, events stored": {
+			contractAddr:   example.Contract,
+			expContractGas: myContractGas + 10,
+			contractResp: &wvm.IBCBasicResponse{
+				Messages:   []wvm.SubMsg{{ReplyOn: wvm.ReplyNever, Msg: wvm.CosmosMsg{Bank: &wvm.BankMsg{}}}, {ReplyOn: wvm.ReplyNever, Msg: wvm.CosmosMsg{Custom: json.RawMessage(`{"foo":"bar"}`)}}},
+				Attributes: []wvm.EventAttribute{{Key: "Foo", Value: "Bar"}},
+			},
+			overwriteMessenger: wasmtesting.NewErroringMessageHandler(),
+			expErr:             true,
+			expEventTypes:      []string{types.WasmModuleEventType},
+		},
+		"unknown contract address": {
+			contractAddr: RandomAccountAddress(t),
+			expErr:       true,
+		},
+	}
+	for name, spec := range specs {
+		t.Run(name, func(t *testing.T) {
+			myChannel := wvm.IBCChannel{Version: "my test channel"}
+			myMsg := wvm.IBCChannelCloseMsg{CloseInit: &wvm.IBCCloseInit{Channel: myChannel}}
+			m.IBCChannelCloseFn = func(codeID wasmvm.Checksum, env wvm.Env, msg wvm.IBCChannelCloseMsg, store wasmvm.KVStore, goapi wasmvm.GoAPI, querier wasmvm.Querier, gasMeter wasmvm.GasMeter, gasLimit uint64, deserCost wvm.UFraction) (*wvm.IBCBasicResponse, uint64, error) {
+				assert.Equal(t, msg, myMsg)
+				return spec.contractResp, myContractGas * types.DefaultGasMultiplier, spec.contractErr
+			}
+
+			ctx, _ := parentCtx.CacheContext()
+			before := ctx.GasMeter().GasConsumed()
+			msger, capturedMsgs := wasmtesting.NewCapturingMessageHandler()
+			*messenger = *msger
+
+			if spec.overwriteMessenger != nil {
+				*messenger = *spec.overwriteMessenger
+			}
+
+			// when
+			msg := wvm.IBCChannelCloseMsg{
+				CloseInit: &wvm.IBCCloseInit{
+					Channel: myChannel,
+				},
+			}
+			err := keepers.WasmKeeper.OnCloseChannel(ctx, spec.contractAddr, msg)
+
+			// then
+			if spec.expErr {
+				require.Error(t, err)
+				assert.Empty(t, capturedMsgs) // no messages captured on error
+				assert.Equal(t, spec.expEventTypes, stripTypes(ctx.EventManager().Events()))
+				return
+			}
+			require.NoError(t, err)
+			if types.EnableGasVerification {
+				const storageCosts = sdk.Gas(2903)
+				assert.Equal(t, spec.expContractGas, ctx.GasMeter().GasConsumed()-before-storageCosts)
+			}
+			// verify msgs dispatched
+			require.Len(t, *capturedMsgs, len(spec.contractResp.Messages))
+			for i, m := range spec.contractResp.Messages {
+				assert.Equal(t, (*capturedMsgs)[i], m.Msg)
+			}
+			assert.Equal(t, spec.expEventTypes, stripTypes(ctx.EventManager().Events()))
+		})
+	}
+}
+
+func TestOnRecvPacket(t *testing.T) {
+	var m wasmtesting.MockWasmEngine
+	wasmtesting.MakeIBCInstantiable(&m)
+	messenger := &wasmtesting.MockMessageHandler{}
+	parentCtx, keepers := CreateTestInput(t, false, AvailableCapabilities, WithMessageHandler(messenger))
+	example := SeedNewContractInstance(t, parentCtx, keepers, &m)
+	const myContractGas = 40
+	const storageCosts = sdk.Gas(2903)
+
+	specs := map[string]struct {
+		contractAddr       sdk.AccAddress
+		contractResp       *wvm.IBCReceiveResult
+		contractErr        error
+		overwriteMessenger *wasmtesting.MockMessageHandler
+		mockReplyFn        func(codeID wasmvm.Checksum, env wvm.Env, reply wvm.Reply, store wasmvm.KVStore, goapi wasmvm.GoAPI, querier wasmvm.Querier, gasMeter wasmvm.GasMeter, gasLimit uint64, deserCost wvm.UFraction) (*wvm.Response, uint64, error)
+		expContractGas     sdk.Gas
+		expAck             []byte
+		expErr             bool
+		expPanic           bool
+		expEventTypes      []string
+		expEvents          sdk.Events
+	}{
+		"contract returns success ack": {
+			contractAddr:   example.Contract,
+			expContractGas: myContractGas,
+			contractResp: &wvm.IBCReceiveResult{
+				Ok: &wvm.IBCReceiveResponse{Acknowledgement: []byte("myAck")},
+			},
+			expAck: []byte("myAck"),
+		},
+		"can return empty ack data": {
+			contractAddr:   example.Contract,
+			expContractGas: myContractGas,
+			contractResp: &wvm.IBCReceiveResult{
+				Ok: &wvm.IBCReceiveResponse{},
+			},
+		},
+		"contract Err result converted to error Ack": {
+			contractAddr:   example.Contract,
+			expContractGas: myContractGas,
+			contractResp: &wvm.IBCReceiveResult{
+				Err: "my-error",
+			},
+			expAck: []byte(`{"error":"my-error"}`), // without error msg redaction
+		},
+		"contract aborts tx with error": {
+			contractAddr:   example.Contract,
+			expContractGas: myContractGas,
+			contractErr:    errors.New("test, ignore"),
+			expPanic:       true,
+		},
+		"dispatch contract messages on success": {
+			contractAddr:   example.Contract,
+			expContractGas: myContractGas,
+			contractResp: &wvm.IBCReceiveResult{
+				Ok: &wvm.IBCReceiveResponse{
+					Acknowledgement: []byte("myAck"),
+					Messages:        []wvm.SubMsg{{ReplyOn: wvm.ReplyNever, Msg: wvm.CosmosMsg{Bank: &wvm.BankMsg{}}}, {ReplyOn: wvm.ReplyNever, Msg: wvm.CosmosMsg{Custom: json.RawMessage(`{"foo":"bar"}`)}}},
+				},
+			},
+			expAck: []byte("myAck"),
+		},
+		"emit contract attributes on success": {
+			contractAddr:   example.Contract,
+			expContractGas: myContractGas + 10,
+			contractResp: &wvm.IBCReceiveResult{
+				Ok: &wvm.IBCReceiveResponse{
+					Acknowledgement: []byte("myAck"),
+					Attributes:      []wvm.EventAttribute{{Key: "Foo", Value: "Bar"}},
+				},
+			},
+			expEventTypes: []string{types.WasmModuleEventType},
+			expAck:        []byte("myAck"),
+		},
+		"emit contract events on success": {
+			contractAddr:   example.Contract,
+			expContractGas: myContractGas + 56,
+			contractResp: &wvm.IBCReceiveResult{
+				Ok: &wvm.IBCReceiveResponse{
+					Acknowledgement: []byte("myAck"),
+					Attributes:      []wvm.EventAttribute{{Key: "Foo", Value: "Bar"}},
+					Events: []wvm.Event{{
+						Type: "custom",
+						Attributes: []wvm.EventAttribute{
+							{Key: "message", Value: "to rudi"},
+							{Key: "message", Value: "to sophia"},
+						},
+					}},
+				},
+			},
+			expEventTypes: []string{types.WasmModuleEventType, "wasm-custom"},
+			expEvents: sdk.Events{
+				sdk.NewEvent(types.WasmModuleEventType,
+					sdk.NewAttribute(types.AttributeKeyContractAddr, example.Contract.String()),
+					sdk.NewAttribute("Foo", "Bar")),
+				sdk.Event{Type: "wasm-custom", Attributes: []abci.EventAttribute{
+					{Key: types.AttributeKeyContractAddr, Value: example.Contract.String()},
+					{Key: "message", Value: "to sophia"},
+				}},
+			},
+			expAck: []byte("myAck"),
+		},
+		"messenger errors returned": {
+			contractAddr:   example.Contract,
+			expContractGas: myContractGas + 10,
+			contractResp: &wvm.IBCReceiveResult{
+				Ok: &wvm.IBCReceiveResponse{
+					Acknowledgement: []byte("myAck"),
+					Messages:        []wvm.SubMsg{{ReplyOn: wvm.ReplyNever, Msg: wvm.CosmosMsg{Bank: &wvm.BankMsg{}}}, {ReplyOn: wvm.ReplyNever, Msg: wvm.CosmosMsg{Custom: json.RawMessage(`{"foo":"bar"}`)}}},
+					Attributes:      []wvm.EventAttribute{{Key: "Foo", Value: "Bar"}},
+				},
+			},
+			overwriteMessenger: wasmtesting.NewErroringMessageHandler(),
+			expErr:             true,
+			expEventTypes:      []string{types.WasmModuleEventType},
+		},
+		"submessage reply can overwrite ack data": {
+			contractAddr:   example.Contract,
+			expContractGas: myContractGas + storageCosts,
+			contractResp: &wvm.IBCReceiveResult{
+				Ok: &wvm.IBCReceiveResponse{
+					Acknowledgement: []byte("myAck"),
+					Messages:        []wvm.SubMsg{{ReplyOn: wvm.ReplyAlways, Msg: wvm.CosmosMsg{Bank: &wvm.BankMsg{}}}},
+				},
+			},
+			mockReplyFn: func(codeID wasmvm.Checksum, env wvm.Env, reply wvm.Reply, store wasmvm.KVStore, goapi wasmvm.GoAPI, querier wasmvm.Querier, gasMeter wasmvm.GasMeter, gasLimit uint64, deserCost wvm.UFraction) (*wvm.Response, uint64, error) {
+				return &wvm.Response{Data: []byte("myBetterAck")}, 0, nil
+			},
+			expAck:        []byte("myBetterAck"),
+			expEventTypes: []string{types.EventTypeReply},
+		},
+		"unknown contract address": {
+			contractAddr: RandomAccountAddress(t),
+			expErr:       true,
+		},
+	}
+	for name, spec := range specs {
+		t.Run(name, func(t *testing.T) {
+			myPacket := wvm.IBCPacket{Data: []byte("my data")}
+
+			m.IBCPacketReceiveFn = func(codeID wasmvm.Checksum, env wvm.Env, msg wvm.IBCPacketReceiveMsg, store wasmvm.KVStore, goapi wasmvm.GoAPI, querier wasmvm.Querier, gasMeter wasmvm.GasMeter, gasLimit uint64, deserCost wvm.UFraction) (*wvm.IBCReceiveResult, uint64, error) {
+				assert.Equal(t, myPacket, msg.Packet)
+				return spec.contractResp, myContractGas * types.DefaultGasMultiplier, spec.contractErr
+			}
+			if spec.mockReplyFn != nil {
+				m.ReplyFn = spec.mockReplyFn
+				h, ok := keepers.WasmKeeper.wasmVMResponseHandler.(*DefaultWasmVMContractResponseHandler)
+				require.True(t, ok)
+				h.md = NewMessageDispatcher(messenger, keepers.WasmKeeper)
+			}
+
+			ctx, _ := parentCtx.CacheContext()
+			before := ctx.GasMeter().GasConsumed()
+
+			msger, capturedMsgs := wasmtesting.NewCapturingMessageHandler()
+			*messenger = *msger
+
+			if spec.overwriteMessenger != nil {
+				*messenger = *spec.overwriteMessenger
+			}
+
+			// when
+			msg := wvm.IBCPacketReceiveMsg{Packet: myPacket}
+			if spec.expPanic {
+				assert.Panics(t, func() {
+					_, _ = keepers.WasmKeeper.OnRecvPacket(ctx, spec.contractAddr, msg)
+				})
+				return
+			}
+			gotAck, err := keepers.WasmKeeper.OnRecvPacket(ctx, spec.contractAddr, msg)
+
+			// then
+			if spec.expErr {
+				require.Error(t, err)
+				assert.Empty(t, capturedMsgs) // no messages captured on error
+				assert.Equal(t, spec.expEventTypes, stripTypes(ctx.EventManager().Events()))
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, spec.expAck, gotAck.Acknowledgement())
+
+			if types.EnableGasVerification {
+				const storageCosts = sdk.Gas(2903)
+				assert.Equal(t, spec.expContractGas, ctx.GasMeter().GasConsumed()-before-storageCosts)
+			}
+
+			// verify msgs dispatched on success/ err response
+			if spec.contractResp.Err != "" {
+				assert.Empty(t, capturedMsgs) // no messages captured on err response
+				assert.Equal(t, spec.expEventTypes, stripTypes(ctx.EventManager().Events()))
+			} else {
+				require.Len(t, *capturedMsgs, len(spec.contractResp.Ok.Messages))
+				for i, m := range spec.contractResp.Ok.Messages {
+					assert.Equal(t, (*capturedMsgs)[i], m.Msg)
+				}
+				assert.Equal(t, spec.expEventTypes, stripTypes(ctx.EventManager().Events()))
+				if spec.expEvents != nil {
+					require.Equal(t, spec.expEvents, ctx.EventManager().Events())
+				}
+			}
+		})
+	}
+}
+
+func TestOnAckPacket(t *testing.T) {
+	var m wasmtesting.MockWasmEngine
+	wasmtesting.MakeIBCInstantiable(&m)
+	messenger := &wasmtesting.MockMessageHandler{}
+	parentCtx, keepers := CreateTestInput(t, false, AvailableCapabilities, WithMessageHandler(messenger))
+	example := SeedNewContractInstance(t, parentCtx, keepers, &m)
+	const myContractGas = 40
+
+	specs := map[string]struct {
+		contractAddr       sdk.AccAddress
+		contractResp       *wvm.IBCBasicResponse
+		contractErr        error
+		overwriteMessenger *wasmtesting.MockMessageHandler
+		expContractGas     sdk.Gas
+		expErr             bool
+		expEventTypes      []string
+	}{
+		"consume contract gas": {
+			contractAddr:   example.Contract,
+			expContractGas: myContractGas,
+			contractResp:   &wvm.IBCBasicResponse{},
+		},
+		"consume gas on error, ignore events + messages": {
+			contractAddr:   example.Contract,
+			expContractGas: myContractGas,
+			contractResp: &wvm.IBCBasicResponse{
+				Messages:   []wvm.SubMsg{{ReplyOn: wvm.ReplyNever, Msg: wvm.CosmosMsg{Bank: &wvm.BankMsg{}}}},
+				Attributes: []wvm.EventAttribute{{Key: "Foo", Value: "Bar"}},
+			},
+			contractErr: errors.New("test, ignore"),
+			expErr:      true,
+		},
+		"dispatch contract messages on success": {
+			contractAddr:   example.Contract,
+			expContractGas: myContractGas,
+			contractResp: &wvm.IBCBasicResponse{
+				Messages: []wvm.SubMsg{{ReplyOn: wvm.ReplyNever, Msg: wvm.CosmosMsg{Bank: &wvm.BankMsg{}}}, {ReplyOn: wvm.ReplyNever, Msg: wvm.CosmosMsg{Custom: json.RawMessage(`{"foo":"bar"}`)}}},
+			},
+		},
+		"emit contract events on success": {
+			contractAddr:   example.Contract,
+			expContractGas: myContractGas + 10,
+			contractResp: &wvm.IBCBasicResponse{
+				Attributes: []wvm.EventAttribute{{Key: "Foo", Value: "Bar"}},
+			},
+			expEventTypes: []string{types.WasmModuleEventType},
+		},
+		"messenger errors returned, events stored": {
+			contractAddr:   example.Contract,
+			expContractGas: myContractGas + 10,
+			contractResp: &wvm.IBCBasicResponse{
+				Messages:   []wvm.SubMsg{{ReplyOn: wvm.ReplyNever, Msg: wvm.CosmosMsg{Bank: &wvm.BankMsg{}}}, {ReplyOn: wvm.ReplyNever, Msg: wvm.CosmosMsg{Custom: json.RawMessage(`{"foo":"bar"}`)}}},
+				Attributes: []wvm.EventAttribute{{Key: "Foo", Value: "Bar"}},
+			},
+			overwriteMessenger: wasmtesting.NewErroringMessageHandler(),
+			expErr:             true,
+			expEventTypes:      []string{types.WasmModuleEventType},
+		},
+		"unknown contract address": {
+			contractAddr: RandomAccountAddress(t),
+			expErr:       true,
+		},
+	}
+	for name, spec := range specs {
+		t.Run(name, func(t *testing.T) {
+			myAck := wvm.IBCPacketAckMsg{Acknowledgement: wvm.IBCAcknowledgement{Data: []byte("myAck")}}
+			m.IBCPacketAckFn = func(codeID wasmvm.Checksum, env wvm.Env, msg wvm.IBCPacketAckMsg, store wasmvm.KVStore, goapi wasmvm.GoAPI, querier wasmvm.Querier, gasMeter wasmvm.GasMeter, gasLimit uint64, deserCost wvm.UFraction) (*wvm.IBCBasicResponse, uint64, error) {
+				assert.Equal(t, myAck, msg)
+				return spec.contractResp, myContractGas * types.DefaultGasMultiplier, spec.contractErr
+			}
+
+			ctx, _ := parentCtx.CacheContext()
+			before := ctx.GasMeter().GasConsumed()
+			msger, capturedMsgs := wasmtesting.NewCapturingMessageHandler()
+			*messenger = *msger
+
+			if spec.overwriteMessenger != nil {
+				*messenger = *spec.overwriteMessenger
+			}
+
+			// when
+			err := keepers.WasmKeeper.OnAckPacket(ctx, spec.contractAddr, myAck)
+
+			// then
+
+			if spec.expErr {
+				require.Error(t, err)
+				assert.Empty(t, capturedMsgs) // no messages captured on error
+				assert.Equal(t, spec.expEventTypes, stripTypes(ctx.EventManager().Events()))
+				return
+			}
+			require.NoError(t, err)
+			if types.EnableGasVerification {
+				const storageCosts = sdk.Gas(2903)
+				assert.Equal(t, spec.expContractGas, ctx.GasMeter().GasConsumed()-before-storageCosts)
+			}
+			// verify msgs dispatched
+			require.Len(t, *capturedMsgs, len(spec.contractResp.Messages))
+			for i, m := range spec.contractResp.Messages {
+				assert.Equal(t, (*capturedMsgs)[i], m.Msg)
+			}
+			assert.Equal(t, spec.expEventTypes, stripTypes(ctx.EventManager().Events()))
+		})
+	}
+}
+
+func TestOnTimeoutPacket(t *testing.T) {
+	var m wasmtesting.MockWasmEngine
+	wasmtesting.MakeIBCInstantiable(&m)
+	messenger := &wasmtesting.MockMessageHandler{}
+	parentCtx, keepers := CreateTestInput(t, false, AvailableCapabilities, WithMessageHandler(messenger))
+	example := SeedNewContractInstance(t, parentCtx, keepers, &m)
+	const myContractGas = 40
+
+	specs := map[string]struct {
+		contractAddr       sdk.AccAddress
+		contractResp       *wvm.IBCBasicResponse
+		contractErr        error
+		overwriteMessenger *wasmtesting.MockMessageHandler
+		expContractGas     sdk.Gas
+		expErr             bool
+		expEventTypes      []string
+	}{
+		"consume contract gas": {
+			contractAddr:   example.Contract,
+			expContractGas: myContractGas,
+			contractResp:   &wvm.IBCBasicResponse{},
+		},
+		"consume gas on error, ignore events + messages": {
+			contractAddr:   example.Contract,
+			expContractGas: myContractGas,
+			contractResp: &wvm.IBCBasicResponse{
+				Messages:   []wvm.SubMsg{{ReplyOn: wvm.ReplyNever, Msg: wvm.CosmosMsg{Bank: &wvm.BankMsg{}}}},
+				Attributes: []wvm.EventAttribute{{Key: "Foo", Value: "Bar"}},
+			},
+			contractErr: errors.New("test, ignore"),
+			expErr:      true,
+		},
+		"dispatch contract messages on success": {
+			contractAddr:   example.Contract,
+			expContractGas: myContractGas,
+			contractResp: &wvm.IBCBasicResponse{
+				Messages: []wvm.SubMsg{{ReplyOn: wvm.ReplyNever, Msg: wvm.CosmosMsg{Bank: &wvm.BankMsg{}}}, {ReplyOn: wvm.ReplyNever, Msg: wvm.CosmosMsg{Custom: json.RawMessage(`{"foo":"bar"}`)}}},
+			},
+		},
+		"emit contract attributes on success": {
+			contractAddr:   example.Contract,
+			expContractGas: myContractGas + 10,
+			contractResp: &wvm.IBCBasicResponse{
+				Attributes: []wvm.EventAttribute{{Key: "Foo", Value: "Bar"}},
+			},
+			expEventTypes: []string{types.WasmModuleEventType},
+		},
+		"emit contract events on success": {
+			contractAddr:   example.Contract,
+			expContractGas: myContractGas + 46, // cost for custom events
+			contractResp: &wvm.IBCBasicResponse{
+				Attributes: []wvm.EventAttribute{{Key: "Foo", Value: "Bar"}},
+				Events: []wvm.Event{{
+					Type: "custom",
+					Attributes: []wvm.EventAttribute{{
+						Key:   "message",
+						Value: "to rudi",
+					}},
+				}},
+			},
+			expEventTypes: []string{types.WasmModuleEventType, "wasm-custom"},
+		},
+		"messenger errors returned, events stored before": {
+			contractAddr:   example.Contract,
+			expContractGas: myContractGas + 10,
+			contractResp: &wvm.IBCBasicResponse{
+				Messages:   []wvm.SubMsg{{ReplyOn: wvm.ReplyNever, Msg: wvm.CosmosMsg{Bank: &wvm.BankMsg{}}}, {ReplyOn: wvm.ReplyNever, Msg: wvm.CosmosMsg{Custom: json.RawMessage(`{"foo":"bar"}`)}}},
+				Attributes: []wvm.EventAttribute{{Key: "Foo", Value: "Bar"}},
+			},
+			overwriteMessenger: wasmtesting.NewErroringMessageHandler(),
+			expErr:             true,
+			expEventTypes:      []string{types.WasmModuleEventType},
+		},
+		"unknown contract address": {
+			contractAddr: RandomAccountAddress(t),
+			expErr:       true,
+		},
+	}
+	for name, spec := range specs {
+		t.Run(name, func(t *testing.T) {
+			myPacket := wvm.IBCPacket{Data: []byte("my test packet")}
+			m.IBCPacketTimeoutFn = func(codeID wasmvm.Checksum, env wvm.Env, msg wvm.IBCPacketTimeoutMsg, store wasmvm.KVStore, goapi wasmvm.GoAPI, querier wasmvm.Querier, gasMeter wasmvm.GasMeter, gasLimit uint64, deserCost wvm.UFraction) (*wvm.IBCBasicResponse, uint64, error) {
+				assert.Equal(t, myPacket, msg.Packet)
+				return spec.contractResp, myContractGas * types.DefaultGasMultiplier, spec.contractErr
+			}
+
+			ctx, _ := parentCtx.CacheContext()
+			before := ctx.GasMeter().GasConsumed()
+			msger, capturedMsgs := wasmtesting.NewCapturingMessageHandler()
+			*messenger = *msger
+
+			if spec.overwriteMessenger != nil {
+				*messenger = *spec.overwriteMessenger
+			}
+
+			// when
+			msg := wvm.IBCPacketTimeoutMsg{Packet: myPacket}
+			err := keepers.WasmKeeper.OnTimeoutPacket(ctx, spec.contractAddr, msg)
+
+			// then
+			if spec.expErr {
+				require.Error(t, err)
+				assert.Empty(t, capturedMsgs) // no messages captured on error
+				assert.Equal(t, spec.expEventTypes, stripTypes(ctx.EventManager().Events()))
+				return
+			}
+			require.NoError(t, err)
+			if types.EnableGasVerification {
+				const storageCosts = sdk.Gas(2903)
+				assert.Equal(t, spec.expContractGas, ctx.GasMeter().GasConsumed()-before-storageCosts)
+			}
+			// verify msgs dispatched
+			require.Len(t, *capturedMsgs, len(spec.contractResp.Messages))
+			for i, m := range spec.contractResp.Messages {
+				assert.Equal(t, (*capturedMsgs)[i], m.Msg)
+			}
+			assert.Equal(t, spec.expEventTypes, stripTypes(ctx.EventManager().Events()))
+		})
+	}
+}
+
+func stripTypes(events sdk.Events) []string {
+	var r []string
+	for _, e := range events {
+		r = append(r, e.Type)
+	}
+	return r
+}

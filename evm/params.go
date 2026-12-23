@@ -3,11 +3,14 @@ package evm
 
 import (
 	"fmt"
-	"regexp"
 
+	sdkioerrors "cosmossdk.io/errors"
 	sdkmath "cosmossdk.io/math"
 
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+
+	channeltypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/04-channel/types"
+	host "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/24-host"
 
 	gethcommon "github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/vm"
@@ -46,8 +49,6 @@ func DefaultParams() Params {
 	}
 }
 
-var isValidIBCID = regexp.MustCompile(`^[a-zA-Z0-9\.\_\+\-\#\[\]\<\>]+$`).MatchString
-
 // validateChannels checks if channels ids are valid
 func validateChannels(i any) error {
 	channels, ok := i.([]string)
@@ -56,9 +57,10 @@ func validateChannels(i any) error {
 	}
 
 	for _, channel := range channels {
-		// ICS-24 channel identifier rule, kept after IBC removal.
-		if len(channel) < 8 || len(channel) > 64 || !isValidIBCID(channel) {
-			return fmt.Errorf("invalid channel identifier %q", channel)
+		if err := host.ChannelIdentifierValidator(channel); err != nil {
+			return sdkioerrors.Wrap(
+				channeltypes.ErrInvalidChannelIdentifier, err.Error(),
+			)
 		}
 	}
 

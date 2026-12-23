@@ -9,6 +9,7 @@ on:
       - "proto/**"
       - "bft/proto/**"
       - "lib/cosmos-sdk/proto/**"
+      - "lib/ibc-go/proto/**"
       - "buf.work.yaml"
       - "contrib/scripts/proto.sh"
       - "contrib/scripts/protocgen.sh"
@@ -49,6 +50,7 @@ jobs:
           - proto
           - bft/proto
           - lib/cosmos-sdk/proto
+          - lib/ibc-go/proto
     env:
       ROOT: ${{ matrix.root }}
       BASE_REF: ${{ github.event.pull_request.base.ref }}
@@ -102,6 +104,7 @@ jobs:
           - proto
           - bft/proto
           - lib/cosmos-sdk/proto
+          - lib/ibc-go/proto
     env:
       ROOT: ${{ matrix.root }}
       # bft/proto has no Nibiru release yet, so its baseline is the upstream
