@@ -65,13 +65,15 @@ fn block(b: &Value) -> BlockRecord {
     }
 }
 
+const CHAIN: &str = "cataclysm-1";
+
 fn go_on() -> Result<()> {
     Ok(())
 }
 
 fn open(start: u64) -> (tempfile::TempDir, EvmIndex) {
     let dir = tempfile::tempdir().unwrap();
-    let index = EvmIndex::open(dir.path(), start).unwrap();
+    let index = EvmIndex::open(dir.path(), CHAIN, start).unwrap();
     (dir, index)
 }
 
@@ -220,7 +222,7 @@ fn unindexed_heights_are_an_error() {
 
     index.append(&run[3..5]).unwrap();
     assert_eq!(index.receipt(&[1; 32]).unwrap(), None);
-    assert_eq!(index.block_receipts(BlockId::Hash([1; 32])).unwrap(), None);
+    assert_eq!(index.block_receipts(BlockId::Hash([1; 32]), &go_on).unwrap(), None);
     assert!(matches!(index.block_logs(&[1; 32], &any, &go_on), Err(Error::Query(_))));
     // Polling for logs after the newest block finds none yet.
     assert_eq!(index.logs(&any, Some(last + 1), None, Limits::default(), &go_on).unwrap(), []);
@@ -245,6 +247,72 @@ fn a_search_stops_when_told() {
         let result = index.logs(&filter, None, None, Limits::default(), &check);
         assert!(matches!(result, Err(Error::Query(m)) if m == "late"));
         assert_eq!(steps.get(), 11);
+    }
+}
+
+#[test]
+fn many_addresses_do_not_delay_a_stop() {
+    let (_dir, index) = open(1);
+    index.append(&[synthetic(1, &[vec![(1, vec![])]], false)]).unwrap();
+    let steps = std::cell::Cell::new(0);
+    let check = || {
+        steps.set(steps.get() + 1);
+        if steps.get() > 3 { Err(Error::Query("late".into())) } else { Ok(()) }
+    };
+    let addresses = (0..20_000u32).map(|n| hex_to(&format!("{n:x}"))).collect();
+    let filter = Filter { addresses, topics: vec![] };
+    assert!(index.logs(&filter, None, None, Limits::default(), &check).is_err());
+    assert_eq!(steps.get(), 4);
+}
+
+#[test]
+fn an_index_belongs_to_one_chain() {
+    let dir = tempfile::tempdir().unwrap();
+    let blocks: Vec<_> =
+        (1..=3).map(|h| synthetic(h, &[vec![(1, vec![2])]], false)).collect();
+    EvmIndex::open(dir.path(), CHAIN, 1).unwrap().append(&blocks).unwrap();
+    let refused = EvmIndex::open(dir.path(), "other-1", 1).err().unwrap().to_string();
+    assert!(refused.contains("is of chain cataclysm-1, not other-1. Delete it"), "{refused}");
+
+    let index = EvmIndex::open(dir.path(), CHAIN, 1).unwrap();
+    assert_eq!(index.coverage().unwrap(), [(1, 3)]);
+    let mut foreign = synthetic(4, &[], false);
+    foreign.chain_id = "other-1".into();
+    assert!(matches!(index.append(&[foreign]), Err(Error::Storage(_))));
+
+    // As an older version left it. The old rows must go, not only the coverage.
+    index.tables.meta.remove(CHAIN_ID).unwrap();
+    drop(index);
+    let index = EvmIndex::open(dir.path(), CHAIN, 1).unwrap();
+    assert_eq!(index.coverage().unwrap(), []);
+    for table in index.tables.all() {
+        let rows = usize::from(&**table.name() == "meta");
+        assert_eq!(index.db.snapshot().len(table).unwrap(), rows);
+    }
+    let load = |h: u64| Ok(blocks[h as usize - 1].clone());
+    assert_eq!(index.catch_up(&[(1, 3)], 5, load).unwrap(), 3);
+    let logs = index.logs(&Filter::default(), Some(1), Some(3), Limits::default(), &go_on);
+    assert_eq!(logs.unwrap().len(), 3);
+}
+
+#[test]
+fn an_index_the_main_store_does_not_match_is_refused() {
+    let blocks: Vec<_> = (1..=9).map(|h| synthetic(h, &[], false)).collect();
+    let (_dir, index) = open(1);
+    index.verify(&[], |_| Ok(None)).unwrap(); // nothing indexed yet
+    index.append(&blocks[..3]).unwrap();
+    index.append(&blocks[5..8]).unwrap();
+    let same = |h: u64| Ok(blocks.get(h as usize - 1).map(|b| b.hash));
+    index.verify(&[(1, 9)], same).unwrap();
+    index.verify(&[(1, 4), (6, 8)], same).unwrap();
+    // The main store is new, or shorter, or lacks a part.
+    for covered in [vec![], vec![(1, 7)], vec![(2, 9)], vec![(1, 3)]] {
+        assert!(index.verify(&covered, same).is_err(), "{covered:?}");
+    }
+    // Same heights, other blocks, in either range.
+    for other in [3, 8] {
+        let hash = |h| if h == other { Ok(Some([9; 32])) } else { same(h) };
+        assert!(index.verify(&[(1, 9)], hash).is_err());
     }
 }
 
@@ -357,8 +425,8 @@ fn survives_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("evm");
     let block = synthetic(3, &[vec![(1, vec![2])]], false);
-    EvmIndex::open(&path, 3).unwrap().append(&[block]).unwrap();
-    let index = EvmIndex::open(&path, 3).unwrap();
+    EvmIndex::open(&path, CHAIN, 3).unwrap().append(&[block]).unwrap();
+    let index = EvmIndex::open(&path, CHAIN, 3).unwrap();
     assert_eq!(index.coverage().unwrap(), [(3, 3)]);
     assert_eq!(index.logs(&Filter::default(), None, None, Limits::default(), &go_on).unwrap().len(), 1);
 }
@@ -447,9 +515,9 @@ fn a_skipped_block_hides_only_its_own_hashes() {
     for hash in &held {
         assert!(index.receipt(hash).is_err_and(hidden(bad.height)));
     }
-    assert!(index.block_receipts(BlockId::Hash(bad.hash)).is_err_and(hidden(bad.height)));
+    assert!(index.block_receipts(BlockId::Hash(bad.hash), &go_on).is_err_and(hidden(bad.height)));
     assert_eq!(index.receipt(&[1; 32]).unwrap(), None);
-    assert_eq!(index.block_receipts(BlockId::Hash([1; 32])).unwrap(), None);
+    assert_eq!(index.block_receipts(BlockId::Hash([1; 32]), &go_on).unwrap(), None);
     // Go has no receipt for a refused transaction, unless a later block
     // includes it.
     for hash in &refused {
@@ -465,7 +533,7 @@ const CHILD: &str = "NIBIRU_SEARCH_EVM_TEST_CHILD";
 fn append_until_killed() {
     use std::io::Write;
     let Ok(path) = std::env::var(CHILD) else { return };
-    let index = EvmIndex::open(path, 1).unwrap();
+    let index = EvmIndex::open(path, CHAIN, 1).unwrap();
     let from = index.coverage().unwrap().last().map_or(1, |r| r.1 + 1);
     for h in (from..).step_by(2) {
         let blocks = [h, h + 1].map(|h| synthetic(h, &[vec![(1, vec![2]); 3]], false));
@@ -499,7 +567,7 @@ fn survives_kill() {
         child.wait().unwrap();
         kept = committed.last().unwrap_or(kept);
 
-        let index = EvmIndex::open(&path, 1).unwrap();
+        let index = EvmIndex::open(&path, CHAIN, 1).unwrap();
         let coverage = index.coverage().unwrap();
         let top = coverage[0].1;
         // One more append may have reached the disk before it was reported.
