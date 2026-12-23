@@ -1,4 +1,3 @@
-use nibiru_std::proto::cosmos::base::v1beta1::Coin as ProtoCoin;
 use ruint::aliases::U256;
 
 use crate::{Error, Result};
@@ -63,12 +62,4 @@ pub(crate) fn parse_amount(bytes: &[u8]) -> Result<U256> {
         .filter(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
         .and_then(|s| U256::from_str_radix(s, 10).ok())
         .ok_or_else(|| Error::corrupt(format!("amount {bytes:02x?}")))
-}
-
-/// The amount of `denom` in coins read from an account record.
-pub(crate) fn proto_amount_of(coins: &[ProtoCoin], denom: &str) -> Result<U256> {
-    coins
-        .iter()
-        .find(|c| c.denom == denom)
-        .map_or(Ok(U256::ZERO), |c| parse_amount(c.amount.as_bytes()))
 }

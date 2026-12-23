@@ -8,11 +8,15 @@ mod account;
 mod bank;
 mod coin;
 mod error;
+mod fee;
+mod gas;
 mod keys;
 
 pub use account::{module_address, Account, Accounts, EthAccount, FEE_COLLECTOR};
 pub use bank::{take_wei_block_delta, Bank, NativeBank, WEI_PER_UNIBI};
 pub use coin::{coins_to_string, validate_coins, validate_denom, Coin, DENOM_UNIBI};
+pub use fee::*;
+pub use gas::{GasKv, TxGas};
 pub use error::{sdk, Error, Result};
-pub use keys::{bech32_address, parse_bech32_address, store_key};
+pub use keys::{bech32_address, parse_bech32_address};
 pub use ruint::aliases::U256;

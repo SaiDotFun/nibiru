@@ -1,7 +1,4 @@
-use nibiru_node_types::{BlockCtx, KvRead, MemStore};
-use nibiru_std::proto::cosmos::auth::v1beta1::BaseAccount;
-use nibiru_std::proto::cosmos::base::v1beta1::Coin as ProtoCoin;
-use nibiru_std::proto::cosmos::vesting::v1beta1::{BaseVestingAccount, ContinuousVestingAccount};
+use nibiru_node_types::{KvRead, MemStore};
 
 use super::*;
 use crate::{module_address, Account, FEE_COLLECTOR};
@@ -54,9 +51,9 @@ fn records_use_the_go_layout() {
 
 #[test]
 fn send_moves_coins_and_creates_the_recipient() {
-    let (bank, ctx, mut s) = (NativeBank, BlockCtx::default(), MemStore::default());
+    let (bank, mut s) = (NativeBank, MemStore::default());
     bank.mint(&mut s, &A, &unibi(10)).unwrap();
-    let events = bank.send(&ctx, &mut s, &A, &B, &unibi(4)).unwrap();
+    let events = bank.send(&mut s, &A, &B, &unibi(4)).unwrap();
     let kinds: Vec<_> = events.iter().map(|e| e.kind.as_str()).collect();
     assert_eq!(kinds, ["coin_spent", "coin_received", "transfer", "wei_change", "message"]);
     assert_eq!(bank.balance(&s, &A, DENOM_UNIBI).unwrap(), wei(6));
@@ -64,18 +61,18 @@ fn send_moves_coins_and_creates_the_recipient() {
     assert_eq!(bank.supply(&s, DENOM_UNIBI).unwrap(), wei(10));
     assert!(matches!(Accounts::get(&s, &B).unwrap(), Some(Account::Eth(_))));
 
-    let err = bank.send(&ctx, &mut s, &A, &B, &unibi(7)).unwrap_err();
+    let err = bank.send(&mut s, &A, &B, &unibi(7)).unwrap_err();
     assert!(matches!(err, Error::Abci { codespace: "sdk", code: 5, .. }), "{err}");
     // Self-sends must not create coins.
-    bank.send(&ctx, &mut s, &A, &A, &unibi(6)).unwrap();
+    bank.send(&mut s, &A, &A, &unibi(6)).unwrap();
     assert_eq!(bank.balance(&s, &A, DENOM_UNIBI).unwrap(), wei(6));
-    bank.burn(&ctx, &mut s, &A, &unibi(6)).unwrap();
+    bank.burn(&mut s, &A, &unibi(6)).unwrap();
     assert_eq!(bank.supply(&s, DENOM_UNIBI).unwrap(), wei(4));
 }
 
 #[test]
 fn unsorted_duplicate_and_zero_coins_are_rejected() {
-    let (bank, ctx, mut s) = (NativeBank, BlockCtx::default(), MemStore::default());
+    let (bank, mut s) = (NativeBank, MemStore::default());
     let c = |d: &str, n: u64| Coin::new(d, wei(n));
     for bad in [
         vec![c("bbb", 1), c("aaa", 1)],
@@ -84,30 +81,9 @@ fn unsorted_duplicate_and_zero_coins_are_rejected() {
         vec![c("a", 1)],
         vec![c("1aa", 1)],
     ] {
-        let err = bank.send(&ctx, &mut s, &A, &B, &bad).unwrap_err();
+        let err = bank.send(&mut s, &A, &B, &bad).unwrap_err();
         assert!(matches!(err, Error::Abci { code: 10, .. }), "{bad:?}: {err}");
     }
-}
-
-#[test]
-fn vesting_coins_stay_locked_until_they_vest() {
-    let (bank, mut s) = (NativeBank, MemStore::default());
-    bank.mint(&mut s, &A, &unibi(100)).unwrap();
-    let account = Account::Continuous(ContinuousVestingAccount {
-        base_vesting_account: Some(BaseVestingAccount {
-            base_account: Some(BaseAccount::default()),
-            original_vesting: vec![ProtoCoin { denom: "unibi".into(), amount: "100".into() }],
-            end_time: 200,
-            ..Default::default()
-        }),
-        start_time: 100,
-    });
-    Accounts::set(&mut s, &A, &account).unwrap();
-    let at = |secs: i64| BlockCtx { time_unix_nanos: secs * 1_000_000_000, ..Default::default() };
-    assert!(bank.send(&at(100), &mut s.clone(), &A, &B, &unibi(1)).is_err());
-    assert!(bank.send(&at(150), &mut s.clone(), &A, &B, &unibi(51)).is_err());
-    bank.send(&at(150), &mut s.clone(), &A, &B, &unibi(50)).unwrap();
-    bank.send(&at(200), &mut s, &A, &B, &unibi(100)).unwrap();
 }
 
 #[test]
@@ -120,4 +96,119 @@ fn module_accounts_are_created_once() {
     Accounts::ensure_module(&mut s, FEE_COLLECTOR, &[]).unwrap();
     assert_eq!(s.0, before);
     assert_eq!(Accounts::get(&s, &addr).unwrap().unwrap().base().account_number, 1);
+}
+
+/// Replays `testdata/bank.json`, which the Go bank keeper produced.
+mod go_vectors {
+    use std::collections::BTreeMap;
+
+    use nibiru_node_store::store_key;
+    use serde::Deserialize;
+
+    use super::*;
+
+    #[derive(Deserialize)]
+    struct File {
+        initial: BTreeMap<String, String>,
+        steps: Vec<Step>,
+    }
+
+    #[derive(Deserialize)]
+    struct JsonCoin {
+        denom: String,
+        amount: String,
+    }
+
+    #[derive(Deserialize)]
+    struct JsonEvent {
+        kind: String,
+        attributes: Vec<(String, String)>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(default)]
+    #[derive(Default)]
+    struct Step {
+        op: String,
+        from: String,
+        to: String,
+        wei: String,
+        coins: Vec<JsonCoin>,
+        codespace: String,
+        code: u32,
+        log: String,
+        events: Vec<JsonEvent>,
+        changes: BTreeMap<String, Option<String>>,
+        delta: String,
+    }
+
+    fn state_key(text: &str) -> Vec<u8> {
+        let (store, key) = text.split_once('/').unwrap();
+        store_key(store, &hex::decode(key).unwrap())
+    }
+
+    fn delta(s: &MemStore) -> String {
+        let (negative, size) = take_wei_block_delta(&mut s.clone()).unwrap();
+        format!("{}{size}", if negative { "-" } else { "" })
+    }
+
+    fn persistent(s: &MemStore) -> BTreeMap<Vec<u8>, Vec<u8>> {
+        let transient = store_key(TRANSIENT_STORE, b"");
+        s.0.clone().into_iter().filter(|(k, _)| !k.starts_with(&transient)).collect()
+    }
+
+    #[test]
+    fn matches_the_go_bank_keeper() {
+        let file: File = serde_json::from_str(include_str!("../testdata/bank.json")).unwrap();
+        let mut state = MemStore(
+            file.initial.iter().map(|(k, v)| (state_key(k), hex::decode(v).unwrap())).collect(),
+        );
+        let bank = NativeBank;
+        for (i, step) in file.steps.iter().enumerate() {
+            let (from, to) = (hex::decode(&step.from).unwrap(), hex::decode(&step.to).unwrap());
+            let coins: Vec<Coin> = step
+                .coins
+                .iter()
+                .map(|c| Coin::new(c.denom.clone(), c.amount.parse::<U256>().unwrap()))
+                .collect();
+            let wei = || step.wei.parse::<U256>().unwrap();
+            let mut s = state.clone();
+            let result = match step.op.as_str() {
+                "add_wei" => bank.add_wei(&mut s, &from, wei()),
+                "sub_wei" => bank.sub_wei(&mut s, &from, wei()),
+                "send" => bank.send(&mut s, &from, &to, &coins),
+                "mint" => bank.mint(&mut s, &from, &coins),
+                "burn" => bank.burn(&mut s, &from, &coins),
+                op => panic!("{op}"),
+            };
+            let label = format!("step {i} {} {}", step.op, step.from);
+            match result {
+                Err(Error::Abci { codespace, code, log }) => {
+                    let want = (step.codespace.as_str(), step.code, step.log.as_str());
+                    assert_eq!((codespace, code, log.as_str()), want, "{label}");
+                    s = state.clone();
+                }
+                Err(e) => panic!("{label}: {e}"),
+                Ok(events) => {
+                    assert_eq!(step.code, 0, "{label}: Go failed with {}", step.log);
+                    let want: Vec<Event> = step
+                        .events
+                        .iter()
+                        .map(|e| Event { kind: e.kind.clone(), attributes: e.attributes.clone() })
+                        .collect();
+                    assert_eq!(events, want, "{label}");
+                }
+            }
+            let mut want = persistent(&state);
+            for (k, v) in &step.changes {
+                match v {
+                    Some(v) => want.insert(state_key(k), hex::decode(v).unwrap()),
+                    None => want.remove(&state_key(k)),
+                };
+            }
+            assert!(persistent(&s) == want, "{label}: state differs");
+            assert_eq!(delta(&s), step.delta, "{label}");
+            state = s;
+        }
+    }
 }

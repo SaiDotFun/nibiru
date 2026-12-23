@@ -1,0 +1,23 @@
+[package]
+name = "nibiru-node-ante"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+nibiru-node-fees = { path = "../fees" }
+nibiru-node-store = { path = "../store" }
+nibiru-node-tx = { path = "../tx" }
+nibiru-node-types.workspace = true
+nibiru-std.workspace = true
+prost.workspace = true
+prost-types = "0.12.3"
+serde.workspace = true
+serde_json.workspace = true
+base64 = "0.22"
+hex = "0.4"
+k256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+ripemd = "0.1"
+sha2 = "0.10"
+sha3 = "0.10"

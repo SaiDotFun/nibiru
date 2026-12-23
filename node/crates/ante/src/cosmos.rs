@@ -1,0 +1,639 @@
+//! Checks for Cosmos transactions, in the order of `app.NewAnteHandlerNonEVM`.
+
+use base64::prelude::{Engine, BASE64_STANDARD};
+use nibiru_node_fees::{
+    bech32_address, check_min_gas_prices, cosmos_priority, deduct_fee, parse_bech32_address, sdk,
+    Account, Accounts, Bank, Coin, Error, GasKv, Result, TxGas, U256,
+};
+use nibiru_node_store::store_key;
+use nibiru_node_tx::{
+    message_signers, BitArray, DecodedTx, PubKey, SignMode, SignatureData, SignerData,
+};
+use nibiru_node_types::{AnyMsg, Event, GasMeter, KvRead, KvWrite};
+use nibiru_std::proto::cosmos::auth::v1beta1::Params;
+use nibiru_std::proto::cosmos::authz::v1beta1::{GenericAuthorization, MsgExec, MsgGrant};
+use nibiru_std::proto::cosmos::gov::v1::MsgSubmitProposal;
+use nibiru_std::proto::cosmos::staking::v1beta1::{MsgCreateValidator, MsgEditValidator};
+use prost::Message;
+
+use crate::keys::{address, amino_bytes, from_any, panicked, to_any, verify_single};
+use crate::sudo::zero_gas_actors;
+use crate::{reject_quarantined, validate_contract_json, Admitted, AnteCtx, Mode, Outcome};
+
+#[derive(Clone, PartialEq, Message)]
+struct MsgExecuteContract {
+    #[prost(string, tag = "1")]
+    sender: String,
+    #[prost(string, tag = "2")]
+    contract: String,
+}
+
+const ETHEREUM_TX: &str = "/eth.evm.v1.MsgEthereumTx";
+const AUTHZ_EXEC: &str = "/cosmos.authz.v1beta1.MsgExec";
+const EXECUTE_CONTRACT: &str = "/cosmwasm.wasm.v1.MsgExecuteContract";
+const MAX_NESTED_EXECS: usize = 2;
+/// Above this many messages only the ordinary sign bytes are tried, because
+/// building typed data costs far more than checking a signature.
+const MAX_TYPED_DATA_MESSAGES: usize = 32;
+
+/// Checks a transaction, takes its fee, and raises the signers' sequences.
+pub fn check_cosmos_tx(
+    ctx: &AnteCtx,
+    bank: &dyn Bank,
+    store: &mut dyn KvWrite,
+    tx: &DecodedTx,
+) -> Outcome {
+    // Until the transaction's own meter exists, Go reports the block's.
+    let mut gas = TxGas::unbounded(u64::MAX);
+    let result = run(ctx, bank, store, tx, &mut gas).map_err(|e| match e {
+        Error::Node(nibiru_node_types::Error::OutOfGas { used, limit }) => {
+            sdk::out_of_gas(format!("out of gas; gasWanted: {limit}, gasUsed: {used}"))
+        }
+        e => e,
+    });
+    if matches!(result, Err(Error::Abci { code: 111222, .. })) {
+        gas = TxGas::unbounded(0); // Go loses the meter when it recovers a panic.
+    }
+    Outcome { gas, result }
+}
+
+fn run(
+    ctx: &AnteCtx,
+    bank: &dyn Bank,
+    store: &mut dyn KvWrite,
+    tx: &DecodedTx,
+    gas: &mut TxGas,
+) -> Result<Admitted> {
+    let simulate = ctx.mode == Mode::Simulate;
+    let height = ctx.block.height;
+    let gas_limit = tx.fee.as_ref().map_or(0, |f| f.gas_limit);
+    let mut admitted = Admitted::default();
+
+    if tx.messages.iter().any(|m| m.type_url == ETHEREUM_TX) {
+        return Err(sdk::invalid_type(
+            "MsgEthereumTx needs to be contained within a tx with 'ExtensionOptionsEthereumTx' \
+             option",
+        ));
+    }
+    tx.messages.iter().try_for_each(guard_authz)?;
+
+    let unmetered = simulate || height == 0;
+    *gas = if unmetered { TxGas::unbounded(u64::MAX) } else { TxGas::finite(gas_limit) };
+    if ctx.block_max_gas > 0 && gas_limit > ctx.block_max_gas as u64 {
+        return Err(sdk::invalid_gas_limit(format!(
+            "tx gas limit {gas_limit} exceeds block max gas {}",
+            ctx.block_max_gas
+        )));
+    }
+
+    let zero_gas = is_zero_gas(&GasKv::new(store, gas), &tx.messages)?;
+    if zero_gas {
+        *gas = TxGas::fixed(0);
+    }
+    if simulate && ctx.block_max_gas > 0 {
+        *gas = TxGas::finite(ctx.block_max_gas as u64);
+    }
+    // Simulation replaces the zero-gas meter above, and then charges the fee.
+    admitted.zero_gas = *gas == TxGas::fixed(0);
+
+    let mut kv = GasKv::new(store, gas);
+    if !simulate {
+        admitted.tx_counter = next_tx_counter(&mut kv, height)?;
+    }
+    if ctx.mode != Mode::Recheck {
+        tx.validate_basic()?;
+    }
+    check_contract_json(&tx.messages)?;
+    let fee = tx.fee.as_ref().ok_or_else(|| panicked("missing fee"))?;
+    let granter = match fee.granter.as_str() {
+        "" => None,
+        text => Some(parse_bech32_address(text).map_err(|e| panicked(&e.to_string()))?),
+    };
+    if let Some(granter) = &granter {
+        reject_quarantined(ctx.block, granter)?;
+    }
+    tx.messages.iter().try_for_each(|m| guard_quarantine(ctx, m))?;
+
+    let mut height_to_enter = height;
+    if ctx.mode == Mode::Check || ctx.mode == Mode::Recheck {
+        height_to_enter = height.max(ctx.last_committed_height + 1);
+    }
+    if tx.timeout_height > 0 && height_to_enter > tx.timeout_height {
+        return Err(sdk::tx_timeout_height(format!(
+            "block height: {height_to_enter}, timeout height: {}",
+            tx.timeout_height
+        )));
+    }
+    if !tx.memo.is_empty() {
+        let max = auth_params(&kv)?.max_memo_characters;
+        if tx.memo.len() as u64 > max {
+            return Err(sdk::memo_too_large(format!(
+                "maximum number of characters is {max} but received {} characters",
+                tx.memo.len()
+            )));
+        }
+    }
+    tx.messages.iter().try_for_each(guard_commission)?;
+
+    let signers = tx.signers()?;
+    let signatures = tx.signatures()?;
+    let params = auth_params(&kv)?;
+    kv.consume(params.tx_size_cost_per_byte.saturating_mul(ctx.tx_bytes.len() as u64))?;
+    if simulate {
+        for (i, signer) in signers.iter().enumerate() {
+            let signed = signatures.get(i).and_then(|s| s.data.as_ref()).is_some_and(is_complete);
+            if !signed {
+                let size = simulated_signature_size(&kv, signer, params.tx_sig_limit)?;
+                kv.consume(params.tx_size_cost_per_byte.saturating_mul(size))?;
+            }
+        }
+    }
+
+    if !admitted.zero_gas {
+        if !simulate && height > 0 && gas_limit == 0 {
+            return Err(sdk::invalid_gas_limit("must provide positive gas"));
+        }
+        let coins = fee_coins(fee)?;
+        if !simulate {
+            if ctx.mode != Mode::Deliver {
+                check_min_gas_prices(ctx.min_gas_prices, &coins, gas_limit)?;
+            }
+            if gas_limit == 0 && !coins.is_empty() {
+                return Err(panicked("division by zero"));
+            }
+            admitted.priority = cosmos_priority(&coins, gas_limit);
+        }
+        if granter.is_some() {
+            return Err(sdk::invalid_request("fee grants are not enabled"));
+        }
+        let payer = tx.fee_payer()?;
+        admitted.events = deduct_fee(bank, &mut kv, &payer, &coins)?;
+    }
+
+    // Keys: an account learns its key from its first transaction.
+    if tx.signer_infos.len() > signers.len() {
+        return Err(panicked("index out of range"));
+    }
+    for (i, info) in tx.signer_infos.iter().enumerate() {
+        let key = match &info.public_key {
+            Some(key) => key.clone(),
+            None if simulate => simulated_key(),
+            None => continue,
+        };
+        if !simulate && address(&key)? != signers[i] {
+            return Err(sdk::invalid_pubkey(format!(
+                "pubKey does not match signer address {} with signer index: {i}",
+                bech32_address(&signers[i])
+            )));
+        }
+        let mut account = signer_account(&kv, &signers[i])?;
+        if account.base().pub_key.is_none() {
+            account.base_mut().pub_key = Some(to_any(&key));
+            Accounts::set(&mut kv, &signers[i], &account)?;
+        }
+    }
+    for (signature, signer) in signatures.iter().zip(&signers) {
+        let sequence = format!("{}/{}", bech32_address(signer), signature.sequence);
+        admitted.events.push(tx_event("acc_seq", sequence));
+        let data = signature
+            .data
+            .as_ref()
+            .ok_or_else(|| sdk::internal("got empty SignatureData"))?;
+        for bytes in signature_bytes(data) {
+            admitted.events.push(tx_event("signature", BASE64_STANDARD.encode(bytes)));
+        }
+    }
+
+    let limit = auth_params(&kv)?.tx_sig_limit;
+    let mut count = 0;
+    for info in &tx.signer_infos {
+        count += info.public_key.as_ref().map_or(1, count_keys);
+        if count > limit {
+            return Err(sdk::too_many_signatures(format!("signatures: {count}, limit: {limit}")));
+        }
+    }
+
+    let params = auth_params(&kv)?;
+    for (signature, signer) in signatures.iter().zip(&signers) {
+        let key = match account_key(&signer_account(&kv, signer)?)? {
+            None if simulate => Some(simulated_key()),
+            key => key,
+        };
+        let data = signature.data.as_ref();
+        consume_signature_gas(&kv, key.as_ref(), data, &params, true)?;
+    }
+
+    if signatures.len() != signers.len() {
+        return Err(sdk::unauthorized(format!(
+            "invalid number of signer;  expected: {}, got {}",
+            signers.len(),
+            signatures.len()
+        )));
+    }
+    let typed_data = tx.messages.len() <= MAX_TYPED_DATA_MESSAGES;
+    // Many-message transactions are verified again after each block.
+    let verify = !simulate && (ctx.mode != Mode::Recheck || !typed_data);
+    for (signature, signer) in signatures.iter().zip(&signers) {
+        let account = signer_account(&kv, signer)?;
+        let key = account_key(&account)?;
+        if !simulate && key.is_none() {
+            return Err(sdk::invalid_pubkey("pubkey on account is not set"));
+        }
+        let base = account.base();
+        if signature.sequence != base.sequence {
+            return Err(sdk::wrong_sequence(format!(
+                "account sequence mismatch, expected {}, got {}",
+                base.sequence, signature.sequence
+            )));
+        }
+        let signer_data = SignerData {
+            address: base.address.clone(),
+            chain_id: ctx.block.chain_id.clone(),
+            account_number: if height == 0 { 0 } else { base.account_number },
+            sequence: base.sequence,
+        };
+        let (Some(key), Some(data)) = (key.filter(|_| verify), &signature.data) else { continue };
+        if !verify_signature(tx, &signer_data, &key, data, typed_data) {
+            let sequence = if only_amino(data) {
+                format!(", sequence ({})", signer_data.sequence)
+            } else {
+                String::new()
+            };
+            return Err(sdk::unauthorized(format!(
+                "signature verification failed; please verify account number ({}){sequence} and \
+                 chain-id ({})",
+                signer_data.account_number, signer_data.chain_id
+            )));
+        }
+    }
+
+    for signer in &signers {
+        let mut account = signer_account(&kv, signer)?;
+        account.base_mut().sequence += 1;
+        Accounts::set(&mut kv, signer, &account)?;
+    }
+
+    let block_limit = ctx.block_gas_limit();
+    if gas_limit > block_limit {
+        return Err(sdk::out_of_gas(format!(
+            "tx gas ({gas_limit}) exceeds block gas limit ({block_limit})"
+        )));
+    }
+    Ok(admitted)
+}
+
+/// Parses a message whose bytes the transaction decoder already accepted.
+fn parse<M: Message + Default>(bytes: &[u8]) -> Result<M> {
+    M::decode(bytes).map_err(|e| sdk::tx_decode(e.to_string()))
+}
+
+fn nested(messages: Vec<prost_types::Any>) -> Vec<AnyMsg> {
+    messages
+        .into_iter()
+        .map(|m| AnyMsg { type_url: m.type_url, value: m.value.to_vec() })
+        .collect()
+}
+
+/// Ethereum transactions authenticate themselves, so no grant may cover them
+/// and none may hide inside an exec.
+fn guard_authz(message: &AnyMsg) -> Result<()> {
+    if message.type_url == "/cosmos.authz.v1beta1.MsgGrant" {
+        let authorization = parse::<MsgGrant>(&message.value)?
+            .grant
+            .and_then(|g| g.authorization)
+            .ok_or_else(|| sdk::invalid_type("grant authorization is missing"))?;
+        if authorization.type_url == "/cosmos.authz.v1beta1.GenericAuthorization"
+            && parse::<GenericAuthorization>(&authorization.value)?.msg == ETHEREUM_TX
+        {
+            return Err(sdk::not_supported(format!(
+                "authz grant generic for msg type {ETHEREUM_TX} is not allowed"
+            )));
+        }
+    }
+    guard_exec(message, 0)
+}
+
+fn guard_exec(message: &AnyMsg, depth: usize) -> Result<()> {
+    if message.type_url != AUTHZ_EXEC {
+        return Ok(());
+    }
+    if depth >= MAX_NESTED_EXECS {
+        return Err(sdk::invalid_type(format!(
+            "exceeded max nested message depth: {MAX_NESTED_EXECS}"
+        )));
+    }
+    for inner in nested(parse::<MsgExec>(&message.value)?.msgs) {
+        if inner.type_url == ETHEREUM_TX {
+            return Err(sdk::invalid_type(
+                "MsgEthereumTx needs to be contained within a tx with \
+                 'ExtensionOptionsEthereumTx' option",
+            ));
+        }
+        guard_exec(&inner, depth + 1)?;
+    }
+    Ok(())
+}
+
+/// Also checks the granters inside an exec. `guard_authz` ran first and bounds
+/// the depth.
+fn guard_quarantine(ctx: &AnteCtx, message: &AnyMsg) -> Result<()> {
+    for signer in message_signers(message)? {
+        reject_quarantined(ctx.block, &signer)?;
+    }
+    if message.type_url == AUTHZ_EXEC {
+        let inner = nested(parse::<MsgExec>(&message.value)?.msgs);
+        inner.iter().try_for_each(|m| guard_quarantine(ctx, m))?;
+    }
+    Ok(())
+}
+
+/// Validators may charge at most 25%.
+fn guard_commission(message: &AnyMsg) -> Result<()> {
+    const MAX_E18: u64 = 250_000_000_000_000_000;
+    let rate = match message.type_url.as_str() {
+        "/cosmos.staking.v1beta1.MsgCreateValidator" => {
+            parse::<MsgCreateValidator>(&message.value)?.commission.unwrap_or_default().rate
+        }
+        "/cosmos.staking.v1beta1.MsgEditValidator" => {
+            parse::<MsgEditValidator>(&message.value)?.commission_rate
+        }
+        _ => return Ok(()),
+    };
+    if rate.is_empty() || rate.starts_with('-') {
+        return Ok(());
+    }
+    // The field holds the rate times 10^18.
+    if rate.parse::<U256>().is_ok_and(|rate| rate <= U256::from(MAX_E18)) {
+        return Ok(());
+    }
+    Err(Error::Abci {
+        codespace: "ante-nibiru",
+        code: 3,
+        log: format!("got ({rate} / 10^18), max rate is (0.25): validator commission rate is above max"),
+    })
+}
+
+/// The last occurrence of a length-delimited field, empty when absent.
+fn bytes_field(mut message: &[u8], field: u32) -> Result<Vec<u8>> {
+    use prost::encoding::{bytes, decode_key, skip_field, DecodeContext};
+    let mut value = vec![];
+    let bad = |e: prost::DecodeError| sdk::tx_decode(e.to_string());
+    while !message.is_empty() {
+        let (tag, wire) = decode_key(&mut message).map_err(bad)?;
+        if tag == field {
+            bytes::merge(wire, &mut value, &mut message, DecodeContext::default()).map_err(bad)?;
+        } else {
+            skip_field(wire, tag, &mut message, DecodeContext::default()).map_err(bad)?;
+        }
+    }
+    Ok(value)
+}
+
+/// Checks every contract message, also inside execs and proposals. Uses a list
+/// because proposals can nest as deep as the sender likes.
+fn check_contract_json(messages: &[AnyMsg]) -> Result<()> {
+    let mut pending: Vec<AnyMsg> = messages.iter().rev().cloned().collect();
+    while let Some(message) = pending.pop() {
+        let bytes = &message.value;
+        let json_field = match message.type_url.as_str() {
+            EXECUTE_CONTRACT | "/cosmwasm.wasm.v1.MsgSudoContract" => 3,
+            "/cosmwasm.wasm.v1.MsgMigrateContract" => 4,
+            "/cosmwasm.wasm.v1.MsgInstantiateContract"
+            | "/cosmwasm.wasm.v1.MsgInstantiateContract2"
+            | "/cosmwasm.wasm.v1.MsgStoreAndMigrateContract" => 5,
+            "/cosmwasm.wasm.v1.MsgStoreAndInstantiateContract" => 8,
+            AUTHZ_EXEC => {
+                pending.extend(nested(parse::<MsgExec>(bytes)?.msgs).into_iter().rev());
+                continue;
+            }
+            "/cosmos.gov.v1.MsgSubmitProposal" => {
+                let inner = nested(parse::<MsgSubmitProposal>(bytes)?.messages);
+                pending.extend(inner.into_iter().rev());
+                continue;
+            }
+            _ => continue,
+        };
+        validate_contract_json(&bytes_field(bytes, json_field)?)?;
+    }
+    Ok(())
+}
+
+/// Whether a listed sender only calls listed contracts.
+fn is_zero_gas(store: &dyn KvRead, messages: &[AnyMsg]) -> Result<bool> {
+    let actors = zero_gas_actors(store)?;
+    if messages.is_empty() || messages.iter().any(|m| m.type_url != EXECUTE_CONTRACT) {
+        return Ok(false);
+    }
+    for (i, message) in messages.iter().enumerate() {
+        let call = parse::<MsgExecuteContract>(&message.value)?;
+        if (i == 0 && !actors.senders.contains(&call.sender))
+            || !actors.contracts.contains(&call.contract)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Counts this block's transactions in the Wasm store and returns the number
+/// before this one.
+fn next_tx_counter(store: &mut dyn KvWrite, height: u64) -> Result<u32> {
+    let key = store_key("wasm", &[0x08]);
+    let count = match store.get(&key)?.as_deref() {
+        Some([at @ .., a, b, c, d]) if at == height.to_be_bytes() => {
+            u32::from_be_bytes([*a, *b, *c, *d])
+        }
+        _ => 0,
+    };
+    store.set(&key, &[&height.to_be_bytes()[..], &(count + 1).to_be_bytes()].concat())?;
+    Ok(count)
+}
+
+fn auth_params(store: &dyn KvRead) -> Result<Params> {
+    let bytes = store.get(&store_key("acc", &[0x00]))?.unwrap_or_default();
+    Params::decode(bytes.as_slice())
+        .map_err(|e| Error::Node(nibiru_node_types::Error::Store(format!("auth params: {e}"))))
+}
+
+fn signer_account(store: &dyn KvRead, address: &[u8]) -> Result<Account> {
+    Accounts::get(store, address)?.ok_or_else(|| {
+        sdk::unknown_address(format!("account {} does not exist", bech32_address(address)))
+    })
+}
+
+fn account_key(account: &Account) -> Result<Option<PubKey>> {
+    account.base().pub_key.as_ref().map(from_any).transpose()
+}
+
+fn fee_coins(fee: &nibiru_node_tx::Fee) -> Result<Vec<Coin>> {
+    fee.amount
+        .iter()
+        .map(|c| match c.amount {
+            Some(amount) if !amount.negative => Ok(Coin::new(c.denom.clone(), amount.abs)),
+            _ => Err(sdk::insufficient_fee("invalid fee provided")),
+        })
+        .collect()
+}
+
+fn tx_event(key: &str, value: String) -> Event {
+    Event { kind: "tx".into(), attributes: vec![(key.into(), value)] }
+}
+
+/// Every signature inside `data`, and after each multisig its signatures
+/// joined into one message, for clients that search by signature.
+fn signature_bytes(data: &SignatureData) -> Vec<Vec<u8>> {
+    match data {
+        SignatureData::Single { signature, .. } => vec![signature.clone()],
+        SignatureData::Multi { signatures, .. } => {
+            #[derive(Clone, PartialEq, Message)]
+            struct MultiSignature {
+                #[prost(bytes = "vec", repeated, tag = "1")]
+                signatures: Vec<Vec<u8>>,
+            }
+            let mut all: Vec<_> = signatures.iter().flat_map(signature_bytes).collect();
+            all.push(MultiSignature { signatures: all.clone() }.encode_to_vec());
+            all
+        }
+    }
+}
+
+fn is_complete(data: &SignatureData) -> bool {
+    match data {
+        SignatureData::Single { signature, .. } => !signature.is_empty(),
+        SignatureData::Multi { signatures, .. } => {
+            !signatures.is_empty() && signatures.iter().all(is_complete)
+        }
+    }
+}
+
+fn only_amino(data: &SignatureData) -> bool {
+    match data {
+        SignatureData::Single { mode, .. } => *mode == SignMode::LegacyAminoJson,
+        SignatureData::Multi { signatures, .. } => signatures.iter().all(only_amino),
+    }
+}
+
+fn count_keys(key: &PubKey) -> u64 {
+    match key {
+        PubKey::Multisig { keys, .. } => keys.iter().map(count_keys).sum(),
+        _ => 1,
+    }
+}
+
+/// Stands in for a signer whose key is unknown during gas estimation.
+fn simulated_key() -> PubKey {
+    const KEY: [u8; 33] = [
+        0x03, 0x5A, 0xD6, 0x81, 0x0A, 0x47, 0xF0, 0x73, 0x55, 0x3F, 0xF3, 0x0D, 0x2F, 0xCC, 0x7E,
+        0x0D, 0x3B, 0x1C, 0x0B, 0x74, 0xB6, 0x1A, 0x1A, 0xAA, 0x25, 0x82, 0x34, 0x40, 0x37, 0x15,
+        0x1E, 0x14, 0x3A,
+    ];
+    PubKey::Secp256k1(KEY.to_vec())
+}
+
+/// The bytes a missing signature will add to the transaction, by the size of
+/// the old amino `StdSignature`.
+fn simulated_signature_size(store: &dyn KvRead, signer: &[u8], sig_limit: u64) -> Result<u64> {
+    let key = match Accounts::get(store, signer)? {
+        Some(account) => account_key(&account)?,
+        None => None,
+    };
+    let key = key.unwrap_or_else(simulated_key);
+    let encoded = match &key {
+        // Every single key of 33 bytes encodes to the same length.
+        PubKey::EthSecp256k1(k) | PubKey::Secp256r1(k) => 5 + k.len(),
+        key => amino_bytes(key)?.len(),
+    } as u64;
+    let field = |len: u64| 1 + prost::length_delimiter_len(len as usize) as u64 + len;
+    let size = field(encoded) + field(64) + 6;
+    Ok(if matches!(key, PubKey::Multisig { .. }) { size * sig_limit } else { size })
+}
+
+/// Charges for verification by key type. `outer` keys may be Ethereum keys;
+/// keys inside a multisig may not.
+fn consume_signature_gas(
+    kv: &GasKv,
+    key: Option<&PubKey>,
+    data: Option<&SignatureData>,
+    params: &Params,
+    outer: bool,
+) -> Result<()> {
+    match key {
+        Some(PubKey::Ed25519(_)) => {
+            kv.consume(params.sig_verify_cost_ed25519)?;
+            Err(sdk::invalid_pubkey("ED25519 public keys are unsupported"))
+        }
+        Some(PubKey::Secp256k1(_)) => Ok(kv.consume(params.sig_verify_cost_secp256k1)?),
+        Some(PubKey::EthSecp256k1(_)) if outer => {
+            Ok(kv.consume(params.sig_verify_cost_secp256k1)?)
+        }
+        Some(PubKey::Secp256r1(_)) => Ok(kv.consume(params.sig_verify_cost_secp256k1 / 2)?),
+        Some(PubKey::Multisig { keys, .. }) => {
+            let Some(SignatureData::Multi { bit_array, signatures }) = data else {
+                return Err(sdk::internal("expected a multisignature"));
+            };
+            for (signature, i) in set_bits(bit_array)?.into_iter().enumerate() {
+                let (Some(key), Some(data)) = (keys.get(i), signatures.get(signature))
+                else {
+                    return Err(panicked("index out of range"));
+                };
+                consume_signature_gas(kv, Some(key), Some(data), params, false)?;
+            }
+            Ok(())
+        }
+        Some(PubKey::EthSecp256k1(_)) | None => {
+            Err(sdk::invalid_pubkey("unrecognized public key type"))
+        }
+    }
+}
+
+fn verify_signature(
+    tx: &DecodedTx,
+    signer: &SignerData,
+    key: &PubKey,
+    data: &SignatureData,
+    typed_data: bool,
+) -> bool {
+    match (key, data) {
+        (PubKey::Multisig { threshold, keys }, SignatureData::Multi { bit_array, signatures }) => {
+            let threshold = *threshold as usize;
+            let Ok(set) = set_bits(bit_array) else { return false };
+            // More signatures than set bits is fine: Go ignores the rest.
+            bit_count(bit_array) == keys.len() as i64
+                && (threshold..=keys.len()).contains(&signatures.len())
+                && set.len() >= threshold
+                && set.len() <= signatures.len()
+                && set.iter().zip(signatures).all(|(i, signature)| {
+                    verify_signature(tx, signer, &keys[*i], signature, typed_data)
+                })
+        }
+        (key, SignatureData::Single { mode, signature }) => {
+            let Ok(message) = tx.sign_bytes(*mode, signer) else { return false };
+            verify_single(key, &message, signature)
+                || typed_data
+                    && matches!(key, PubKey::EthSecp256k1(_))
+                    && tx
+                        .typed_data_bytes(*mode, signer)
+                        .iter()
+                        .any(|message| verify_single(key, message, signature))
+        }
+        _ => false,
+    }
+}
+
+/// `CompactBitArray.Count`, negative when Go's is.
+fn bit_count(bits: &BitArray) -> i64 {
+    let len = bits.elems.len() as i64;
+    match bits.extra_bits_stored {
+        0 => len * 8,
+        extra => (len - 1) * 8 + i64::from(extra),
+    }
+}
+
+/// Indexes of the set bits. Go panics when the count exceeds the bytes.
+fn set_bits(bits: &BitArray) -> Result<Vec<usize>> {
+    let count = usize::try_from(bit_count(bits)).unwrap_or(0);
+    if count > bits.elems.len() * 8 {
+        return Err(panicked("index out of range"));
+    }
+    Ok((0..count).filter(|i| bits.elems[i / 8] >> (7 - i % 8) & 1 == 1).collect())
+}

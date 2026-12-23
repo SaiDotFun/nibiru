@@ -2,13 +2,13 @@
 //! remainder below 10^12 wei beside it. Rules are those of
 //! `x/bank/keeper/nibiru_ext.go` and `send.go`.
 
-use nibiru_node_types::{BlockCtx, Event, KvRead, KvWrite};
+use nibiru_node_types::{Event, KvRead, KvWrite};
 use ruint::aliases::U256;
 
 use crate::coin::parse_amount;
-use crate::keys::has;
+use crate::keys::{has, key};
 use crate::{
-    bech32_address, coins_to_string, sdk, store_key, validate_coins, Accounts, Coin, Error, Result,
+    bech32_address, coins_to_string, sdk, validate_coins, Accounts, Coin, Error, Result,
     DENOM_UNIBI,
 };
 
@@ -41,14 +41,12 @@ pub trait Bank {
     /// Adds wei without creating an account or changing the supply.
     fn add_wei(&self, store: &mut dyn KvWrite, addr: &[u8], wei: U256) -> Result<Vec<Event>>;
 
-    /// Takes wei, borrowing from micronibi. Ignores vesting locks, as Go does.
+    /// Takes wei, borrowing from micronibi.
     fn sub_wei(&self, store: &mut dyn KvWrite, addr: &[u8], wei: U256) -> Result<Vec<Event>>;
 
-    /// Moves coins, respects vesting locks at the block time, and creates the
-    /// recipient's account when it has none.
+    /// Moves coins and creates the recipient's account when it has none.
     fn send(
         &self,
-        ctx: &BlockCtx,
         store: &mut dyn KvWrite,
         from: &[u8],
         to: &[u8],
@@ -58,10 +56,9 @@ pub trait Bank {
     /// Creates coins at `addr` and raises the supply.
     fn mint(&self, store: &mut dyn KvWrite, addr: &[u8], coins: &[Coin]) -> Result<Vec<Event>>;
 
-    /// Destroys spendable coins of `addr` and lowers the supply.
+    /// Destroys coins of `addr` and lowers the supply.
     fn burn(
         &self,
-        ctx: &BlockCtx,
         store: &mut dyn KvWrite,
         addr: &[u8],
         coins: &[Coin],
@@ -119,13 +116,12 @@ impl Bank for NativeBank {
 
     fn send(
         &self,
-        ctx: &BlockCtx,
         store: &mut dyn KvWrite,
         from: &[u8],
         to: &[u8],
         coins: &[Coin],
     ) -> Result<Vec<Event>> {
-        let spent = self.sub_coins(ctx, store, from, coins)?;
+        let spent = self.sub_coins(store, from, coins)?;
         let received = self.add_coins(store, to, coins)?;
         if !Accounts::has(store, to)? {
             Accounts::create(store, to)?;
@@ -164,12 +160,11 @@ impl Bank for NativeBank {
 
     fn burn(
         &self,
-        ctx: &BlockCtx,
         store: &mut dyn KvWrite,
         addr: &[u8],
         coins: &[Coin],
     ) -> Result<Vec<Event>> {
-        let spent = self.sub_coins(ctx, store, addr, coins)?;
+        let spent = self.sub_coins(store, addr, coins)?;
         for coin in coins {
             let supply = self
                 .supply(store, &coin.denom)?
@@ -184,31 +179,22 @@ impl Bank for NativeBank {
 impl NativeBank {
     fn sub_coins(
         &self,
-        ctx: &BlockCtx,
         store: &mut dyn KvWrite,
         addr: &[u8],
         coins: &[Coin],
     ) -> Result<Event> {
         validate_coins(coins).map_err(|_| sdk::invalid_coins(coins_to_string(coins)))?;
-        let account = Accounts::get(store, addr)?;
-        let now = ctx.time_unix_nanos.div_euclid(1_000_000_000);
+        // Go looks for vesting locks here. No Nibiru account type has them, but
+        // the read costs gas.
+        Accounts::get(store, addr)?;
         for coin in coins {
             let balance = self.balance(store, addr, &coin.denom)?;
-            let locked = match &account {
-                Some(account) => account.locked(&coin.denom, now)?,
-                None => U256::ZERO,
-            };
-            let show = |amount: U256| Coin::new(coin.denom.clone(), amount).to_string();
-            let spendable = balance.checked_sub(locked).ok_or_else(|| {
-                sdk::insufficient_funds(format!(
-                    "locked amount exceeds account balance funds: {} > {}",
-                    show(locked),
-                    show(balance)
-                ))
-            })?;
-            if spendable < coin.amount {
+            if balance < coin.amount {
                 // Go prints a coin set here, and a set never holds a zero.
-                let text = if spendable.is_zero() { String::new() } else { show(spendable) };
+                let text = match balance {
+                    U256::ZERO => String::new(),
+                    _ => Coin::new(coin.denom.clone(), balance).to_string(),
+                };
                 return Err(sdk::insufficient_funds(format!(
                     "spendable balance {text} is smaller than {coin}"
                 )));
@@ -249,7 +235,7 @@ fn shift_wei_block_delta(store: &mut dyn KvWrite, f: impl Fn(U256) -> U256) -> R
 }
 
 fn wei_block_delta_key() -> Vec<u8> {
-    store_key(TRANSIENT_STORE, &[WEI_BLOCK_DELTA, &0u64.to_be_bytes()])
+    key(TRANSIENT_STORE, &[WEI_BLOCK_DELTA, &0u64.to_be_bytes()])
 }
 
 fn length_prefixed(addr: &[u8]) -> Result<Vec<u8>> {
@@ -259,15 +245,15 @@ fn length_prefixed(addr: &[u8]) -> Result<Vec<u8>> {
 }
 
 fn balance_key(addr: &[u8], denom: &str) -> Result<Vec<u8>> {
-    Ok(store_key(STORE, &[BALANCES, &length_prefixed(addr)?, denom.as_bytes()]))
+    Ok(key(STORE, &[BALANCES, &length_prefixed(addr)?, denom.as_bytes()]))
 }
 
 fn supply_key(denom: &str) -> Vec<u8> {
-    store_key(STORE, &[SUPPLY, denom.as_bytes()])
+    key(STORE, &[SUPPLY, denom.as_bytes()])
 }
 
 fn remainder_key(addr: &[u8]) -> Vec<u8> {
-    store_key(STORE, &[WEI_REMAINDER, bech32_address(addr).as_bytes(), &[0]])
+    key(STORE, &[WEI_REMAINDER, bech32_address(addr).as_bytes(), &[0]])
 }
 
 fn amount_at(store: &dyn KvRead, key: &[u8]) -> Result<U256> {
@@ -296,7 +282,7 @@ fn remainder(store: &dyn KvRead, addr: &[u8]) -> Result<U256> {
 
 /// Writes the balance and the index of holders by denom.
 fn set_balance(store: &mut dyn KvWrite, addr: &[u8], denom: &str, amount: U256) -> Result<()> {
-    let index = store_key(STORE, &[DENOM_ADDRESS, denom.as_bytes(), &[0], &length_prefixed(addr)?]);
+    let index = key(STORE, &[DENOM_ADDRESS, denom.as_bytes(), &[0], &length_prefixed(addr)?]);
     set_amount(store, &balance_key(addr, denom)?, amount)?;
     if amount.is_zero() {
         store.delete(&index)?;

@@ -3,22 +3,15 @@ use nibiru_node_types::{KvRead, Result as KvResult};
 
 use crate::{sdk, Error, Result};
 
-/// `escaped(store) | key`: `flat.LiveKey` without its namespace byte.
-pub fn store_key(store: &str, key: &[&[u8]]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(store.len() + 2 + key.iter().map(|k| k.len()).sum::<usize>());
-    for &b in store.as_bytes() {
-        out.push(b);
-        if b == 0 {
-            out.push(0xFF);
-        }
-    }
-    out.extend([0x00, 0x01]);
-    key.iter().for_each(|part| out.extend_from_slice(part));
-    out
+/// A state key whose key part is the concatenation of `parts`.
+pub(crate) fn key(store: &str, parts: &[&[u8]]) -> Vec<u8> {
+    nibiru_node_store::store_key(store, &parts.concat())
 }
 
+/// Reads a range that holds one key, which `GasKv` charges as Go's `Has`.
 pub(crate) fn has(store: &dyn KvRead, key: &[u8]) -> KvResult<bool> {
-    Ok(store.get(key)?.is_some())
+    let end = [key, &[0]].concat();
+    Ok(store.range(Some(key), Some(&end), false)?.next().transpose()?.is_some())
 }
 
 const HRP: &str = "nibi";

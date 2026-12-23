@@ -1,0 +1,207 @@
+// Command gen writes bank.json: operations applied to the Go bank keeper, with
+// the events, error and store changes of each one. Run from the repo root:
+//
+//	go run ./node/crates/fees/testdata/gen > node/crates/fees/testdata/bank.json
+package main
+
+import (
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/rand"
+	"os"
+
+	sdkioerrors "cosmossdk.io/errors"
+	sdkmath "cosmossdk.io/math"
+	"github.com/holiman/uint256"
+
+	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+
+	"github.com/NibiruChain/nibiru/v2/app"
+	"github.com/NibiruChain/nibiru/v2/evm"
+	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
+)
+
+type coin struct {
+	Denom  string `json:"denom"`
+	Amount string `json:"amount"`
+}
+
+type op struct {
+	Op    string `json:"op"`
+	From  string `json:"from,omitempty"`
+	To    string `json:"to,omitempty"`
+	Wei   string `json:"wei,omitempty"`
+	Coins []coin `json:"coins,omitempty"`
+}
+
+type event struct {
+	Kind       string      `json:"kind"`
+	Attributes [][2]string `json:"attributes"`
+}
+
+type step struct {
+	op
+	Codespace string             `json:"codespace,omitempty"`
+	Code      uint32             `json:"code,omitempty"`
+	Log       string             `json:"log,omitempty"`
+	Events    []event            `json:"events,omitempty"`
+	Changes   map[string]*string `json:"changes,omitempty"`
+	// Delta is the wei block delta after the step.
+	Delta string `json:"delta"`
+}
+
+var stores = []string{"acc", "bank"}
+
+// dump returns every record as "store/hex key" to hex value.
+func dump(chain *app.NibiruApp, ctx sdk.Context) map[string]string {
+	out := map[string]string{}
+	for _, name := range stores {
+		it := ctx.KVStore(chain.GetKey(name)).Iterator(nil, nil)
+		for ; it.Valid(); it.Next() {
+			out[name+"/"+hex.EncodeToString(it.Key())] = hex.EncodeToString(it.Value())
+		}
+		_ = it.Close()
+	}
+	return out
+}
+
+func diff(before, after map[string]string) map[string]*string {
+	out := map[string]*string{}
+	for k := range before {
+		if _, ok := after[k]; !ok {
+			out[k] = nil
+		}
+	}
+	for k, v := range after {
+		if old, ok := before[k]; !ok || old != v {
+			out[k] = &v
+		}
+	}
+	return out
+}
+
+func (o op) apply(chain *app.NibiruApp, ctx sdk.Context) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic: %v", r)
+		}
+	}()
+	from, to := sdk.AccAddress(unhex(o.From)), sdk.AccAddress(unhex(o.To))
+	coins := sdk.Coins{}
+	for _, c := range o.Coins {
+		amount, ok := sdkmath.NewIntFromString(c.Amount)
+		if !ok {
+			return errors.New("bad amount")
+		}
+		coins = append(coins, sdk.Coin{Denom: c.Denom, Amount: amount})
+	}
+	switch o.Op {
+	case "add_wei":
+		chain.BankKeeper.AddWei(ctx, from, uint256.MustFromDecimal(o.Wei))
+	case "sub_wei":
+		return chain.BankKeeper.SubWei(ctx, from, uint256.MustFromDecimal(o.Wei))
+	case "send":
+		return chain.BankKeeper.SendCoins(ctx, from, to, coins)
+	case "mint":
+		return chain.BankKeeper.MintCoins(ctx, evm.ModuleName, coins)
+	case "burn":
+		return chain.BankKeeper.BurnCoins(ctx, evm.ModuleName, coins)
+	default:
+		panic(o.Op)
+	}
+	return nil
+}
+
+func unhex(s string) []byte {
+	b, err := hex.DecodeString(s)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func main() {
+	chain, ctx := testapp.NewNibiruTestAppAndContext()
+	module := hex.EncodeToString(chain.AccountKeeper.GetModuleAccount(ctx, evm.ModuleName).GetAddress())
+	addr := func(b byte, n int) sdk.AccAddress {
+		out := make(sdk.AccAddress, n)
+		for i := range out {
+			out[i] = b
+		}
+		return out
+	}
+	hx := func(a sdk.AccAddress) string { return hex.EncodeToString(a) }
+
+	users := []sdk.AccAddress{addr(1, 20), addr(2, 20), addr(3, 32)}
+	const unibi = "1000000000000"
+	one := func(d, a string) []coin { return []coin{{d, a}} }
+	ops := []op{
+		{Op: "mint", From: module, Coins: []coin{{"unibi", "5000000"}, {"utest", "900"}}},
+		{Op: "send", From: module, To: hx(users[0]), Coins: []coin{{"unibi", "1000"}, {"utest", "30"}}},
+		{Op: "send", From: module, To: hx(users[2]), Coins: one("unibi", "17")},
+		{Op: "add_wei", From: hx(users[1]), Wei: "999999999999"},
+		{Op: "add_wei", From: hx(users[1]), Wei: "1"},
+		{Op: "add_wei", From: hx(users[1]), Wei: "0"},
+		{Op: "sub_wei", From: hx(users[1]), Wei: "1"},
+		{Op: "sub_wei", From: hx(users[1]), Wei: unibi},
+		{Op: "sub_wei", From: hx(users[1]), Wei: "999999999999"},
+		{Op: "sub_wei", From: hx(users[1]), Wei: "1"},
+		{Op: "add_wei", From: hx(users[2]), Wei: "2500000000000"},
+		{Op: "send", From: hx(users[0]), To: hx(users[0]), Coins: one("unibi", "1000")},
+		{Op: "send", From: hx(users[0]), To: hx(users[1]), Coins: one("unibi", "1001")},
+		{Op: "send", From: hx(users[1]), To: hx(users[0]), Coins: one("utest", "1")},
+		{Op: "send", From: hx(users[0]), To: hx(users[1])},
+		{Op: "send", From: hx(users[0]), To: hx(users[1]), Coins: []coin{{"utest", "1"}, {"unibi", "1"}}},
+		{Op: "send", From: hx(users[0]), To: hx(users[1]), Coins: []coin{{"unibi", "1"}, {"unibi", "1"}}},
+		{Op: "send", From: hx(users[0]), To: hx(users[1]), Coins: one("unibi", "0")},
+		{Op: "send", From: hx(users[0]), To: hx(users[1]), Coins: one("x", "1")},
+		{Op: "send", From: hx(users[0]), To: hx(users[1]), Coins: []coin{{"unibi", "1"}, {"utest", "31"}}},
+		{Op: "burn", From: module, Coins: one("unibi", "1")},
+		{Op: "burn", From: module, Coins: one("unibi", "99999999")},
+	}
+	rng := rand.New(rand.NewSource(4))
+	for range 300 {
+		a, b := hx(users[rng.Intn(3)]), hx(users[rng.Intn(3)])
+		wei := fmt.Sprint(rng.Int63n([]int64{3, 1e12, 5e12, 4e14}[rng.Intn(4)]))
+		n := fmt.Sprint(1 + rng.Int63n(400))
+		ops = append(ops, []op{
+			{Op: "add_wei", From: a, Wei: wei},
+			{Op: "sub_wei", From: a, Wei: wei},
+			{Op: "send", From: a, To: b, Coins: one("unibi", n)},
+		}[rng.Intn(3)])
+	}
+
+	initial := dump(chain, ctx)
+	before := initial
+	steps := make([]step, 0, len(ops))
+	for _, o := range ops {
+		s := step{op: o}
+		branch, write := ctx.WithEventManager(sdk.NewEventManager()).CacheContext()
+		if err := o.apply(chain, branch); err != nil {
+			s.Codespace, s.Code, s.Log = sdkioerrors.ABCIInfo(err, false)
+			s.Delta = chain.BankKeeper.WeiBlockDelta(ctx).String()
+			steps = append(steps, s)
+			continue
+		}
+		for _, e := range branch.EventManager().Events() {
+			out := event{Kind: e.Type, Attributes: [][2]string{}}
+			for _, a := range e.Attributes {
+				out.Attributes = append(out.Attributes, [2]string{a.Key, a.Value})
+			}
+			s.Events = append(s.Events, out)
+		}
+		after := dump(chain, branch)
+		s.Changes = diff(before, after)
+		s.Delta = chain.BankKeeper.WeiBlockDelta(branch).String()
+		write()
+		before = after
+		steps = append(steps, s)
+	}
+
+	enc := json.NewEncoder(os.Stdout)
+	if err := enc.Encode(map[string]any{"initial": initial, "steps": steps}); err != nil {
+		panic(err)
+	}
+}

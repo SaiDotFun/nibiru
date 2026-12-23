@@ -2,17 +2,11 @@
 
 use nibiru_node_types::{KvRead, KvWrite};
 use nibiru_std::proto::cosmos::auth::v1beta1::{BaseAccount, ModuleAccount};
-use nibiru_std::proto::cosmos::vesting::v1beta1::{
-    BaseVestingAccount, ContinuousVestingAccount, DelayedVestingAccount, PeriodicVestingAccount,
-    PermanentLockedAccount,
-};
 use prost::Message;
-use ruint::aliases::{U256, U512};
 use sha2::{Digest, Sha256};
 
-use crate::coin::proto_amount_of;
-use crate::keys::has;
-use crate::{bech32_address, store_key, Error, Result};
+use crate::keys::{has, key};
+use crate::{bech32_address, Error, Result};
 
 const STORE: &str = "acc";
 const NUMBER_COUNTER: &[u8] = b"globalAccountNumber";
@@ -89,16 +83,11 @@ macro_rules! accounts {
             }
         }
     };
-    (@mut $self:ident Base Module Eth $($vesting:ident)*) => {
+    (@mut $self:ident Base Module Eth) => {
         match $self {
             Account::Base(a) => a,
             Account::Module(a) => a.base_account.get_or_insert_with(Default::default),
             Account::Eth(a) => a.base_account.get_or_insert_with(Default::default),
-            $(Account::$vesting(a) => a
-                .base_vesting_account
-                .get_or_insert_with(Default::default)
-                .base_account
-                .get_or_insert_with(Default::default),)*
         }
     };
 }
@@ -107,83 +96,16 @@ accounts! {
     Base(BaseAccount) = "/cosmos.auth.v1beta1.BaseAccount", |a| Some(a);
     Module(ModuleAccount) = "/cosmos.auth.v1beta1.ModuleAccount", |a| a.base_account.as_ref();
     Eth(EthAccount) = "/eth.types.v1.EthAccount", |a| a.base_account.as_ref();
-    Continuous(ContinuousVestingAccount) = "/cosmos.vesting.v1beta1.ContinuousVestingAccount",
-        |a| a.base_vesting_account.as_ref()?.base_account.as_ref();
-    Delayed(DelayedVestingAccount) = "/cosmos.vesting.v1beta1.DelayedVestingAccount",
-        |a| a.base_vesting_account.as_ref()?.base_account.as_ref();
-    Periodic(PeriodicVestingAccount) = "/cosmos.vesting.v1beta1.PeriodicVestingAccount",
-        |a| a.base_vesting_account.as_ref()?.base_account.as_ref();
-    PermanentLocked(PermanentLockedAccount) = "/cosmos.vesting.v1beta1.PermanentLockedAccount",
-        |a| a.base_vesting_account.as_ref()?.base_account.as_ref();
 }
 
 impl Account {
     pub fn base(&self) -> &BaseAccount {
         self.base_ref().expect("decode and the constructors set the base account")
     }
-
-    fn vesting(&self) -> Option<&BaseVestingAccount> {
-        match self {
-            Account::Base(_) | Account::Module(_) | Account::Eth(_) => None,
-            Account::Continuous(a) => a.base_vesting_account.as_ref(),
-            Account::Delayed(a) => a.base_vesting_account.as_ref(),
-            Account::Periodic(a) => a.base_vesting_account.as_ref(),
-            Account::PermanentLocked(a) => a.base_vesting_account.as_ref(),
-        }
-    }
-
-    /// The amount of `denom` this account may not send at `unix_time`.
-    pub fn locked(&self, denom: &str, unix_time: i64) -> Result<U256> {
-        let Some(base) = self.vesting() else { return Ok(U256::ZERO) };
-        let original = proto_amount_of(&base.original_vesting, denom)?;
-        let vested = match self {
-            Account::PermanentLocked(_) => U256::ZERO,
-            _ if unix_time >= base.end_time => original,
-            Account::Continuous(a) if unix_time > a.start_time => {
-                vested_linear(original, unix_time - a.start_time, base.end_time - a.start_time)?
-            }
-            Account::Periodic(a) if unix_time > a.start_time => {
-                let (mut start, mut sum) = (a.start_time, U256::ZERO);
-                for period in &a.vesting_periods {
-                    if unix_time - start < period.length {
-                        break;
-                    }
-                    sum = sum
-                        .checked_add(proto_amount_of(&period.amount, denom)?)
-                        .ok_or_else(|| Error::corrupt("vesting periods overflow"))?;
-                    start += period.length;
-                }
-                sum
-            }
-            _ => U256::ZERO,
-        };
-        let vesting = original
-            .checked_sub(vested)
-            .ok_or_else(|| Error::corrupt("vested more than the original amount"))?;
-        Ok(vesting.saturating_sub(proto_amount_of(&base.delegated_vesting, denom)?))
-    }
-}
-
-/// `amount * (elapsed / duration)` in `LegacyDec` arithmetic: 18 decimals, and
-/// every step rounds half to even.
-fn vested_linear(amount: U256, elapsed: i64, duration: i64) -> Result<U256> {
-    const E18: u64 = 1_000_000_000_000_000_000;
-    let one = U512::from(E18);
-    let round = |x: U512| {
-        let (q, r) = x.div_rem(one);
-        let half = U512::from(E18 / 2);
-        let up = r > half || (r == half && q.bit(0));
-        q + U512::from(up as u8)
-    };
-    let share = round(U512::from(elapsed) * one * one / U512::from(duration));
-    // `amount` has 18 decimals after the first product and none after rounding.
-    let vested = round(round(U512::from(amount) * one * share));
-    U256::checked_from_limbs_slice(vested.as_limbs())
-        .ok_or_else(|| Error::corrupt("vested amount overflows"))
 }
 
 fn address_key(addr: &[u8]) -> Vec<u8> {
-    store_key(STORE, &[&[0x01], addr])
+    key(STORE, &[&[0x01], addr])
 }
 
 /// Reads and writes the `acc` store.
@@ -201,7 +123,7 @@ impl Accounts {
     pub fn set(store: &mut dyn KvWrite, addr: &[u8], account: &Account) -> Result<()> {
         store.set(&address_key(addr), &account.encode())?;
         let number = account.base().account_number.to_be_bytes();
-        store.set(&store_key(STORE, &[b"accountNumber", &number]), addr)?;
+        store.set(&key(STORE, &[b"accountNumber", &number]), addr)?;
         Ok(())
     }
 
@@ -238,7 +160,7 @@ impl Accounts {
     }
 
     fn numbered(store: &mut dyn KvWrite, addr: &[u8]) -> Result<BaseAccount> {
-        let key = store_key(STORE, &[NUMBER_COUNTER]);
+        let key = key(STORE, &[NUMBER_COUNTER]);
         let number = match store.get(&key)? {
             Some(b) => UInt64Value::decode(b.as_slice()).map_err(Error::corrupt)?.value,
             None => 0,
