@@ -110,6 +110,11 @@ func (s *sink) Append(e journal.Entry) error {
 	go func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		defer func() {
+			if p := recover(); p != nil {
+				done <- fmt.Errorf("panic: %v", p)
+			}
+		}()
 		if err := s.Err(); err != nil {
 			done <- err
 			return

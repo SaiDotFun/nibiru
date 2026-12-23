@@ -106,7 +106,14 @@ func Start(app any, appDB dbm.DB, dataDir string, check bool, logger log.Logger)
 	// From here on a failure costs the copy, not the node.
 	s.guard = newGuard()
 	prepared := make(chan error, 1)
-	go func() { prepared <- s.prepare(cms.LastCommitID()) }()
+	go func() {
+		defer func() {
+			if p := recover(); p != nil {
+				prepared <- fmt.Errorf("panic: %v", p)
+			}
+		}()
+		prepared <- s.prepare(cms.LastCommitID())
+	}()
 	var err error
 	select {
 	case err = <-prepared:

@@ -193,7 +193,7 @@ func (s *Shadow) finish(ctx context.Context, source stoppedApp, height int64) (e
 	defer func() { err = errors.Join(err, store.Close()) }()
 	j, err := journal.Open(filepath.Join(s.dataDir, journalDir), nil)
 	if err != nil {
-		return err
+		return notReady(err)
 	}
 	defer func() { err = errors.Join(err, j.Close()) }()
 	atStep("finishing")

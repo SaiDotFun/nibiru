@@ -102,6 +102,9 @@ func TestAFailingCopyIsGivenUp(t *testing.T) {
 		{"the journal returns an error", func(s *Shadow, _ *disk) {
 			s.sink.append = func(journal.Entry) error { return errors.New("planted") }
 		}, "planted", false},
+		{"the journal panics", func(s *Shadow, _ *disk) {
+			s.sink.append = func(journal.Entry) error { panic("planted") }
+		}, "panic: planted", false},
 		{"the journal hangs", func(s *Shadow, _ *disk) {
 			s.sink.append = func(journal.Entry) error { <-release; return nil }
 		}, "took more than", false},
@@ -170,6 +173,14 @@ func TestSwitchAfterTheCopyWasGivenUp(t *testing.T) {
 	flat, err := choose(n.dir, 0)
 	require.NoError(t, err)
 	require.False(t, flat)
+
+	// A journal that does not open costs the copy, not the switch.
+	manifests, err := filepath.Glob(filepath.Join(n.dir, journalDir, "MANIFEST-*"))
+	require.NoError(t, err)
+	require.NotEmpty(t, manifests)
+	for _, file := range manifests {
+		require.NoError(t, os.Remove(file))
+	}
 
 	d.free.Store(freeToImport)
 	flat, err = choose(n.dir, n.height+1)
