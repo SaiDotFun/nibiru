@@ -6,3 +6,11 @@ publish.workspace = true
 
 [dependencies]
 nibiru-node-types.workspace = true
+nibiru-node-commitment = { path = "../commitment" }
+prost.workspace = true
+redb = "5.0.1"
+
+[dev-dependencies]
+hex = "0.4"
+serde_json.workspace = true
+tempfile = "3"
