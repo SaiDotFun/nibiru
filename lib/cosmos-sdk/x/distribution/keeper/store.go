@@ -10,9 +10,9 @@ import (
 // get the delegator withdraw address, defaulting to the delegator address
 func (k Keeper) GetDelegatorWithdrawAddr(ctx sdk.Context, delAddr sdk.AccAddress) sdk.AccAddress {
 	if addr, active := k.contractAddr(ctx); active {
-		var to string
+		var to []byte
 		if k.readContract(ctx, addr, mapKey('w', delAddr), &to) {
-			return sdk.MustAccAddressFromBech32(to)
+			return to
 		}
 		return delAddr
 	}
@@ -209,6 +209,10 @@ func (k Keeper) GetValidatorHistoricalReferenceCount(ctx sdk.Context) (count uin
 
 // get current rewards for a validator
 func (k Keeper) GetValidatorCurrentRewards(ctx sdk.Context, val sdk.ValAddress) (rewards types.ValidatorCurrentRewards) {
+	if addr, active := k.contractAddr(ctx); active {
+		v := k.contractValidator(ctx, addr, val)
+		return types.NewValidatorCurrentRewards(v.Current, v.Period)
+	}
 	store := ctx.KVStore(k.storeKey)
 	b := store.Get(types.GetValidatorCurrentRewardsKey(val))
 	k.cdc.MustUnmarshal(b, &rewards)

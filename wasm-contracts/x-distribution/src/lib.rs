@@ -9,8 +9,9 @@ use nibiru_std::cw::{
     Order, QuerierWrapper, QueryRequest, Response, StdError, StdResult, Storage,
 };
 use nibiru_std::cw_state::Bound;
-use serde::de::DeserializeOwned;
 use nibiru_std::legacy_dec::LegacyDec as Dec;
+use nibiru_std::xcontract::STAKING_ROLE;
+use serde::de::DeserializeOwned;
 use x_staking::msg::{Hook, QueryMsg as StakingQuery, ValidatorStake};
 use x_staking::types::{AccAddr, Delegation, ValAddr, Validator};
 
@@ -24,7 +25,6 @@ use state::{
     WITHDRAW_ADDRS,
 };
 
-const STAKING_ROLE: &str = "x/staking";
 const MAX_SLASHES: u32 = 100;
 
 impl Params {
@@ -96,16 +96,12 @@ impl<'a> Staking<'a> {
 
 #[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
 pub fn instantiate(
-    deps: DepsMut<HostQuery>,
+    _: DepsMut<HostQuery>,
     _: Env,
     info: MessageInfo,
-    msg: InstantiateMsg,
+    _: InstantiateMsg,
 ) -> StdResult<Response> {
     reject_funds(&info)?;
-    msg.params.validate()?;
-    CONFIG.save(deps.storage, &msg.config)?;
-    PARAMS.save(deps.storage, &msg.params)?;
-    COMMUNITY_POOL.save(deps.storage, &msg.community_pool)?;
     Ok(Response::new())
 }
 
@@ -136,7 +132,11 @@ pub fn execute(
                 PARAMS.load(storage)?.withdraw_addr_enabled,
                 StdError::generic_err("set withdraw address disabled")
             );
-            WITHDRAW_ADDRS.save(storage, &sender.0, &withdraw_address)?;
+            WITHDRAW_ADDRS.save(
+                storage,
+                &sender.0,
+                &Binary(withdraw_address.0.clone()),
+            )?;
             Ok(Response::new().add_event(
                 Event::new("set_withdraw_address").add_attribute(
                     "withdraw_address",
@@ -202,8 +202,13 @@ pub fn sudo(
             let shares = voting_shares(deps.querier, votes)?;
             rewards::allocate(deps.storage, &fees, shares)
         }
-        SudoMsg::Hook(hook) => {
-            run_hook(deps.storage, env.block.height, hook)
+        SudoMsg::Hooks { hooks } => {
+            let mut all = Response::new();
+            for hook in hooks {
+                let one = run_hook(deps.storage, env.block.height, hook)?;
+                all = all.add_submessages(one.messages).add_events(one.events);
+            }
+            Ok(all)
         }
         SudoMsg::CommunityPoolFunded { amount } => {
             add_to_pool(deps.storage, &DecCoins::from_coins(&amount)?)?;
@@ -261,22 +266,28 @@ fn voting_shares(
     if votes.iter().all(|vote| vote.power == 0) {
         return Ok(vec![]);
     }
-    let staking = Staking::find(querier)?;
-    let query = StakingQuery::ValidatorsByConsAddr {
-        cons_addrs: votes.iter().map(|vote| vote.validator.clone()).collect(),
-    };
-    let found: Vec<Option<Validator>> = staking.query(&query)?;
-    votes
+    let (cons_addrs, powers): (Vec<_>, Vec<_>) = votes
         .into_iter()
-        .zip(found)
-        .map(|(vote, validator)| {
+        .map(|vote| (vote.validator, vote.power))
+        .unzip();
+    let query = StakingQuery::ValidatorsByConsAddr { cons_addrs };
+    let validators: Vec<Option<Validator>> =
+        Staking::find(querier)?.query(&query)?;
+    ensure!(
+        validators.len() == powers.len(),
+        StdError::generic_err("staking returned the wrong number of voters")
+    );
+    validators
+        .into_iter()
+        .zip(powers)
+        .map(|(validator, power)| {
             let validator = validator.ok_or_else(|| {
                 StdError::generic_err("voting validator does not exist")
             })?;
             Ok(rewards::Share {
                 validator: validator.operator,
                 commission_rate: validator.commission.commission_rates.rate,
-                power: vote.power,
+                power,
             })
         })
         .collect()

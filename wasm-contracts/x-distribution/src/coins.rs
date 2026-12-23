@@ -35,16 +35,6 @@ pub struct DecCoin {
 #[derive(Default, Eq)]
 pub struct DecCoins(pub Vec<DecCoin>);
 
-/// Go `TruncateInt`, for the 256 bits that `LegacyDec::truncate_int` lacks.
-fn whole_part(amount: Dec) -> StdResult<Uint256> {
-    let text = amount.to_string();
-    text.split('.')
-        .next()
-        .unwrap_or_default()
-        .parse()
-        .map_err(|_| StdError::generic_err("decimal is not a coin amount"))
-}
-
 impl DecCoins {
     /// Requires sorted, unique and positive coins, as `sdk.Coins.Validate`.
     pub fn from_coins(coins: &[Coin]) -> StdResult<Self> {
@@ -61,7 +51,7 @@ impl DecCoins {
             .map(|coin| {
                 Ok(DecCoin {
                     denom: coin.denom.clone(),
-                    amount: coin.amount.to_string().parse()?,
+                    amount: Dec::from_int(coin.amount),
                 })
             })
             .collect::<StdResult<_>>()
@@ -152,7 +142,7 @@ impl DecCoins {
     pub fn truncate(&self) -> StdResult<(Vec<Coin>, Self)> {
         let mut whole = Vec::new();
         for coin in &self.0 {
-            let amount = whole_part(coin.amount)?;
+            let amount = coin.amount.truncate_int()?;
             if !amount.is_zero() {
                 whole.push(Coin {
                     denom: coin.denom.clone(),

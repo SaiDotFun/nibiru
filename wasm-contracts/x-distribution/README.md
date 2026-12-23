@@ -9,7 +9,7 @@ rounding and payout order.
 | Entry | Caller | Purpose |
 | --- | --- | --- |
 | `sudo begin_block` | Host | Split the last block's fees among its voters |
-| `sudo hook` | Host, for each hook staking emits | End periods, pay rewards, record slashes |
+| `sudo hooks` | Host, with the hooks of one staking call | End periods, pay rewards, record slashes |
 | `sudo community_pool_funded` | Host | Record coins a native module moved to the pool |
 | `execute` | Delegators, operators, governance | Withdraw, set a withdraw address, fund or spend the pool |
 

@@ -2,7 +2,7 @@
 //! change here is a change to the import format.
 //!
 //! Validators and delegators are raw address bytes. Values are JSON.
-use nibiru_std::cw::{StdResult, Storage};
+use nibiru_std::cw::{Binary, StdResult, Storage};
 use nibiru_std::cw_schema::cw_serde;
 use nibiru_std::cw_state::{Item, Map};
 
@@ -16,7 +16,7 @@ pub const PARAMS: Item<Params> = Item::new("params");
 /// Go `FeePool.CommunityPool`.
 pub const COMMUNITY_POOL: Item<DecCoins> = Item::new("pool");
 /// Withdraw address by delegator. Absent means the delegator itself.
-pub const WITHDRAW_ADDRS: Map<&[u8], AccAddr> = Map::new("w");
+pub const WITHDRAW_ADDRS: Map<&[u8], Binary> = Map::new("w");
 pub const VALIDATORS: Map<&[u8], ValidatorRewards> = Map::new("v");
 /// Key: validator, period.
 pub const HISTORICAL: Map<(&[u8], u64), HistoricalRewards> = Map::new("h");

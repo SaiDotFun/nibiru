@@ -7,7 +7,7 @@ use nibiru_std::cw::{
 };
 use x_staking::types::ConsAddr;
 
-use super::trace_test::{deps, serve_staking, validator, Deps};
+use super::trace_test::{deps, init_state, serve_staking, validator, Deps};
 use super::*;
 use crate::coins::Coin;
 use crate::state::{Config, HISTORICAL, STARTING_INFOS};
@@ -58,20 +58,16 @@ struct Chain {
 impl Chain {
     fn new() -> Self {
         let mut deps = deps(addr(200));
-        let msg = InstantiateMsg {
-            config: Config {
-                authority: addr(201),
-                module_account: addr(200),
-                base_denom: DENOM.into(),
-            },
-            params: Params {
-                community_tax: dec("0.02"),
-                withdraw_addr_enabled: true,
-            },
-            community_pool: DecCoins::default(),
+        let config = Config {
+            authority: addr(201),
+            module_account: addr(200),
+            base_denom: DENOM.into(),
         };
-        let info = mock_info("creator", &[]);
-        instantiate(deps.as_mut(), mock_env(), info, msg).unwrap();
+        let params = Params {
+            community_tax: dec("0.02"),
+            withdraw_addr_enabled: true,
+        };
+        init_state(&mut deps.storage, config, params);
         Self {
             deps,
             height: 1,
@@ -119,7 +115,7 @@ impl Chain {
 
     fn hook(&mut self, hook: Hook) {
         let env = self.env();
-        let msg = SudoMsg::Hook(hook);
+        let msg = SudoMsg::Hooks { hooks: vec![hook] };
         let response = sudo(self.deps.as_mut(), env, msg).unwrap();
         self.settle(response);
     }
@@ -220,7 +216,8 @@ impl Chain {
             validator,
             fraction,
         });
-        self.vals.get_mut(&v).unwrap().tokens -= Uint128::try_from(burn).unwrap();
+        self.vals.get_mut(&v).unwrap().tokens -=
+            Uint128::try_from(burn).unwrap();
     }
 
     fn begin_block(

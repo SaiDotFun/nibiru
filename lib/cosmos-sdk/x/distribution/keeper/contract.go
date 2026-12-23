@@ -166,14 +166,20 @@ func (k Keeper) contractAllocate(ctx sdk.Context, addr sdk.AccAddress, fees sdk.
 	return err
 }
 
-// RunContractHook passes one hook of the x-staking contract on unchanged. Its
-// host handler calls this in the order the contract lists its effects.
+// RunContractHook passes one hook of the x-staking contract on unchanged.
 func (k Keeper) RunContractHook(ctx sdk.Context, hook json.RawMessage) error {
+	return k.RunContractHooks(ctx, []json.RawMessage{hook})
+}
+
+// RunContractHooks passes several hooks on in one contract call. Give it all
+// hooks of one staking call in their order, before staking's own bank effects,
+// because the rewards that a hook pays may fund the delegation.
+func (k Keeper) RunContractHooks(ctx sdk.Context, hooks []json.RawMessage) error {
 	addr, active := k.contractAddr(ctx)
 	if !active {
 		return fmt.Errorf("no contract registered for %s", ContractRole)
 	}
-	_, err := k.callContract(ctx, addr, nil, obj{"hook": hook})
+	_, err := k.callContract(ctx, addr, nil, obj{"hooks": obj{"hooks": hooks}})
 	return err
 }
 
@@ -330,10 +336,10 @@ func (k Keeper) exportContract(ctx sdk.Context, addr sdk.AccAddress) *types.Gene
 		}
 		switch name {
 		case 'w':
-			var to string
+			var to []byte
 			mustDecode(key, value, &to)
 			gs.DelegatorWithdrawInfos = append(gs.DelegatorWithdrawInfos, types.DelegatorWithdrawInfo{
-				DelegatorAddress: sdk.AccAddress(rest).String(), WithdrawAddress: to,
+				DelegatorAddress: sdk.AccAddress(rest).String(), WithdrawAddress: sdk.AccAddress(to).String(),
 			})
 		case 'v':
 			var v contractValidator
