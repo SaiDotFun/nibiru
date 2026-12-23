@@ -120,6 +120,8 @@ impl Default for Limits {
     }
 }
 
+pub type ReceiptAndLogs = (Receipt, Vec<Log>);
+
 pub struct EvmIndex {
     db: Database,
     tables: Tables,
@@ -362,7 +364,7 @@ impl EvmIndex {
     }
 
     /// The receipt of an Ethereum transaction hash.
-    pub fn receipt(&self, hash: &Hash) -> Result<Option<(Receipt, Vec<Log>)>> {
+    pub fn receipt(&self, hash: &Hash) -> Result<Option<ReceiptAndLogs>> {
         let r = self.read();
         match r.tx(hash)? {
             Some(at) => Ok(r.receipts(at.0, at.1, at.1, &|| Ok(()))?.pop()),
@@ -376,7 +378,7 @@ impl EvmIndex {
         &self,
         id: BlockId,
         check: &dyn Fn() -> Result<()>,
-    ) -> Result<Option<Vec<(Receipt, Vec<Log>)>>> {
+    ) -> Result<Option<Vec<ReceiptAndLogs>>> {
         let r = self.read();
         let height = match id {
             BlockId::Latest => self.head(&r)?,
@@ -570,7 +572,7 @@ impl Reader<'_> {
         first: u32,
         last: u32,
         check: &dyn Fn() -> Result<()>,
-    ) -> Result<Vec<(Receipt, Vec<Log>)>> {
+    ) -> Result<Vec<ReceiptAndLogs>> {
         let block_hash = self.block(height)?.0;
         let mut out = Vec::new();
         let (from, to) = (key(&[], (height, first)), key(&[], (height, last)));

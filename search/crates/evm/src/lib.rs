@@ -15,5 +15,5 @@ mod tx;
 
 pub use block::{EvmBlock, Log, Receipt};
 pub use bloom::Bloom;
-pub use index::{BlockId, EvmIndex, Filter, Limits};
+pub use index::{BlockId, EvmIndex, Filter, Limits, ReceiptAndLogs};
 pub use tx::{decode, eth_chain_id, Address, EthTx, Hash, Kind};
