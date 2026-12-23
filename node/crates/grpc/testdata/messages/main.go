@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"reflect"
 	"sort"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	gateway "github.com/cosmos/gogogateway"
+	"github.com/cosmos/gogoproto/jsonpb"
 	"github.com/cosmos/gogoproto/proto"
 	"github.com/grpc-ecosystem/grpc-gateway/runtime"
 
@@ -140,10 +142,104 @@ func check(err error) {
 	}
 }
 
+// inputs are bodies that people may write, or that must be refused.
+var inputs = []string{
+	`{}`, `null`, `[]`, `{"memo":"a"} `, `{"memo":null}`, `{"memo":1}`, `{"memo":"\u00e9\n"}`,
+	`{"timeoutHeight":5}`, `{"timeout_height":"5"}`, `{"timeout_height":null}`,
+	`{"timeout_height":"5","timeoutHeight":"6"}`, `{"timeout_height":""}`,
+	`{"timeout_height":-1}`, `{"timeout_height":1.0}`, `{"timeout_height":"x"}`,
+	`{"unknown":1}`, `{"messages":null}`, `{"messages":{}}`, `{"messages":[{}]}`,
+	`{"messages":[{"@type":"/no.such.Type"}]}`,
+	`{"messages":[{"@type":"/cosmos.bank.v1beta1.MsgSend","other":1}]}`,
+	`{"messages":[{"@type":"/cosmos.bank.v1beta1.MsgSend","fromAddress":"a","amount":[{"denom":"u","amount":"7"}]}]}`,
+	`{"messages":[{"@type":"/cosmos.bank.v1beta1.MsgSend","amount":[{"denom":"u","amount":"-0"}]}]}`,
+	`{"messages":[{"@type":"/cosmos.bank.v1beta1.MsgSend","amount":[{"denom":"u","amount":"-12"}]}]}`,
+	`{"messages":[{"@type":"/cosmos.bank.v1beta1.MsgSend","amount":[{"denom":"u","amount":"+12"}]}]}`,
+	`{"messages":[{"@type":"/cosmos.bank.v1beta1.MsgSend","amount":[{"denom":"u","amount":""}]}]}`,
+	`{"messages":[{"@type":"/cosmos.bank.v1beta1.MsgSend","amount":[{"denom":"u","amount":"1.5"}]}]}`,
+	`{"messages":[{"@type":"/cosmos.bank.v1beta1.MsgSend","amount":[{"denom":"u","amount":5}]}]}`,
+	`{"messages":[{"@type":"/cosmos.bank.v1beta1.MsgSend","amount":[{"denom":"u","amount":null}]}]}`,
+	`{"messages":[{"@type":"/cosmos.bank.v1beta1.MsgSend","amount":[{"denom":"u","amount":"115792089237316195423570985008687907853269984665640564039457584007913129639935"}]}]}`,
+	`{"messages":[{"@type":"/cosmos.bank.v1beta1.MsgSend","amount":[{"denom":"u","amount":"115792089237316195423570985008687907853269984665640564039457584007913129639936"}]}]}`,
+	`{"messages":[{"@type":"/cosmwasm.wasm.v1.MsgExecuteContract","msg":{ "b" : "<&>\u003c", "a": [ 1.50, null ] }}]}`,
+	`{"messages":[{"@type":"/cosmwasm.wasm.v1.MsgExecuteContract","msg":null}]}`,
+	`{"messages":[{"@type":"/cosmwasm.wasm.v1.MsgExecuteContract","msg":"eyJhIjoxfQ=="}]}`,
+	`{"messages":[{"@type":"/cosmwasm.wasm.v1.MsgStoreCode","wasm_byte_code":"AAE="}]}`,
+	`{"messages":[{"@type":"/cosmwasm.wasm.v1.MsgStoreCode","wasm_byte_code":"AAE"}]}`,
+	`{"messages":[{"@type":"/cosmwasm.wasm.v1.MsgStoreCode","wasm_byte_code":"__8="}]}`,
+	`{"messages":[{"@type":"/cosmwasm.wasm.v1.MsgStoreCode","instantiate_permission":{"permission":"Everybody"}}]}`,
+	`{"messages":[{"@type":"/cosmwasm.wasm.v1.MsgStoreCode","instantiate_permission":{"permission":"Other"}}]}`,
+	`{"messages":[{"@type":"/cosmwasm.wasm.v1.MsgStoreCode","instantiate_permission":{"permission":3}}]}`,
+	`{"messages":[{"@type":"/cosmos.gov.v1.MsgVote","proposal_id":"1","option":"VOTE_OPTION_YES"}]}`,
+	`{"messages":[{"@type":"/cosmos.gov.v1.MsgVote","proposal_id":1,"option":3}]}`,
+	`{"messages":[{"@type":"/cosmos.gov.v1.MsgVote","option":"3"}]}`,
+	`{"messages":[{"@type":"/cosmos.gov.v1.MsgVote","option":"YES"}]}`,
+	`{"messages":[{"@type":"/cosmos.gov.v1.MsgVote","option":-1}]}`,
+	`{"messages":[{"@type":"/google.protobuf.Duration"}]}`,
+}
+
+// The largest integer of 256 bits, and one more.
+var limits = strings.NewReplacer(
+	"MAX", "115792089237316195423570985008687907853269984665640564039457584007913129639935",
+	"OVER", "115792089237316195423570985008687907853269984665640564039457584007913129639936",
+)
+
+func init() {
+	for _, text := range []string{
+		`"1h30.5s"`, `"-1.5s"`, `"+2m"`, `"300ms"`, `"1us2ns"`, `"0"`, `"0s"`, `"5"`, `""`, `"s"`, `".5s"`,
+		`"5.s"`, `".s"`, `"-"`, `"1d"`, `"9999999h"`, `5`, `null`, `"1s "`, `"0.1234567891s"`,
+	} {
+		inputs = append(inputs, `{"messages":[{"@type":"/cosmos.gov.v1.MsgUpdateParams","params":{"voting_period":`+text+`}}]}`)
+	}
+	for _, text := range []string{
+		`"2024-02-29T12:34:56Z"`, `"2023-02-29T12:34:56Z"`, `"2024-01-01T00:00:00.123456789Z"`,
+		`"2024-01-01T00:00:00.1Z"`, `"2024-01-01T00:00:00.1234567899Z"`, `"2024-01-01T00:00:00+07:00"`,
+		`"2024-01-01T00:00:00-01:30"`, `"2024-01-01T00:00:00"`, `"2024-01-01 00:00:00Z"`, `"1969-12-31T23:59:59.5Z"`,
+		`"0001-01-01T00:00:00Z"`, `"2024-13-01T00:00:00Z"`, `"2024-01-01T24:00:00Z"`, `"2024-01-01T00:00:60Z"`,
+		`"2024-01-01T00:00:00.Z"`, `"2024-01-01T00:00:00+0700"`, `"2024-01-01T00:00:00+25:00"`, `""`, `null`, `1`,
+	} {
+		inputs = append(inputs, `{"messages":[{"@type":"/cosmos.authz.v1beta1.MsgGrant","grant":{"expiration":`+text+`}}]}`)
+	}
+	for _, text := range []string{
+		`"1"`, `"1.5"`, `"-0.000000000000000001"`, `"0.0000000000000000001"`, `".5"`, `"5."`, `"1.2.3"`, `"-0.0"`,
+		`"+1.5"`, `""`, `null`, `1`, `"1e3"`, `"00.10"`,
+		`"MAX"`, `"MAX.000000000000000001"`, `"MAX.999999999999999999"`, `"OVER"`, `"66749594872528440074844428317798503581334516323645399060845050244444366430645.017188217565216767"`,
+		`"66749594872528440074844428317798503581334516323645399060845050244444366430645.017188217565216768"`,
+	} {
+		inputs = append(inputs, `{"messages":[{"@type":"/cosmos.staking.v1beta1.MsgCreateValidator","commission":{"rate":`+limits.Replace(text)+`}}]}`)
+	}
+	for _, text := range []string{
+		`"0x7D4B7B8CA7E1a24928Bb96D59249c7a5bd1DfBe6"`, `"7d4b7b8ca7e1a24928bb96d59249c7a5bd1dfbe6"`,
+		`"0X7D4B7B8CA7E1a24928Bb96D59249c7a5bd1DfBe6"`, `"0x7D"`, `""`, `null`,
+	} {
+		inputs = append(inputs, `{"messages":[{"@type":"/eth.evm.v1.MsgConvertCoinToEvm","to_eth_addr":`+text+`}]}`)
+	}
+}
+
 func main() {
 	registry := app.MakeEncodingConfig().InterfaceRegistry
 	var marshaler runtime.Marshaler = &gateway.JSONPb{
 		EmitDefaults: true, OrigName: true, AnyResolver: registry,
+	}
+	// read adds what Go encodes after reading the line's JSON.
+	read := func(line map[string]string) {
+		defer func() {
+			if r := recover(); r != nil {
+				line["read_error"] = fmt.Sprint(r)
+			}
+		}()
+		var body tx.TxBody
+		reader := jsonpb.Unmarshaler{AnyResolver: registry}
+		err := reader.Unmarshal(strings.NewReader(line["json"]), &body)
+		if err == nil {
+			var bytes []byte
+			if bytes, err = proto.Marshal(&body); err == nil {
+				line["read"] = base64.StdEncoding.EncodeToString(bytes)
+			}
+		}
+		if err != nil {
+			line["read_error"] = err.Error()
+		}
 	}
 	urls := map[string]bool{}
 	for _, iface := range registry.ListAllInterfaces() {
@@ -179,8 +275,10 @@ func main() {
 				var decoded tx.TxBody
 				if err = decoded.Unmarshal(body); err == nil {
 					var text []byte
-					text, err = marshaler.Marshal(&decoded)
-					line["json"] = string(text)
+					if text, err = marshaler.Marshal(&decoded); err == nil {
+						line["json"] = string(text)
+						read(line)
+					}
 				}
 			}
 			if err != nil {
@@ -188,5 +286,10 @@ func main() {
 			}
 			check(out.Encode(line))
 		}
+	}
+	for _, input := range inputs {
+		line := map[string]string{"type": "input", "json": input}
+		read(line)
+		check(out.Encode(line))
 	}
 }
