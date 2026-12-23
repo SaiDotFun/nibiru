@@ -286,6 +286,10 @@ impl StateStore for FlatStore {
         // One more fsync, so that a crash cannot expose half a commit even when
         // the values were chosen to forge redb's checksums.
         txn.set_two_phase_commit(true);
+        #[cfg(test)]
+        if tests::UNSYNCED.get() {
+            txn.set_durability(Durability::None).map_err(db_err)?;
+        }
         {
             let mut table = txn.open_table(TABLE).map_err(db_err)?;
             let mut changes: BTreeMap<String, Vec<Change>> = BTreeMap::new();
