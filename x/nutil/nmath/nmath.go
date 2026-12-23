@@ -9,11 +9,3 @@ func BigMin(x, y *big.Int) *big.Int {
 	}
 	return x
 }
-
-// BigMax returns the larger of x or y
-func BigMax(x, y *big.Int) *big.Int {
-	if x == nil || x.Cmp(y) < 0 {
-		return y
-	}
-	return x
-}

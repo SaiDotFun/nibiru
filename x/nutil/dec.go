@@ -121,28 +121,6 @@ func calcPrecisionMultiplier(prec int64) *big.Int {
 // |_____:  /   | $$$    |
 //              |________|
 
-// ChopPrecisionAndRound: Remove a Precision amount of rightmost digits and
-// perform bankers rounding on the remainder (gaussian rounding) on the digits
-// which have been removed.
-//
-// Mutates the input. Use the non-mutative version if that is undesired
-func ChopPrecisionAndRound(d *big.Int) *big.Int {
-	// remove the negative and add it back when returning
-	if d.Sign() == -1 {
-		// make d positive, compute chopped value, and then un-mutate d
-		d = d.Neg(d)
-		d = ChopPrecisionAndRound(d)
-		d = d.Neg(d)
-		return d
-	}
-
-	// Divide out the 'precisionInt', which truncates to a quotient and remainder.
-	quo, rem := d, big.NewInt(0)
-	quo, rem = quo.QuoRem(d, precisionInt, rem)
-
-	return BankersRound(quo, rem, halfPrecisionInt)
-}
-
 // BankersRound: Banker's rounding is a method commonly used in banking and
 // accounting to reduce roudning bias when processing large volumes of rounded
 // numbers.

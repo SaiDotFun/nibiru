@@ -72,9 +72,3 @@ func U256SafeFromBig(x *big.Int) (*uint256.Int, error) {
 	}
 	return num, nil
 }
-
-// U256SafeFromSdkInt converts [sdkmath.Int] to [*uint256.Int] safely.
-// Returns for non-positive value or overflow.
-func U256SafeFromSdkInt(x sdkmath.Int) (*uint256.Int, error) {
-	return U256SafeFromBig(x.BigInt())
-}

@@ -175,13 +175,4 @@ func CombineErrorsGeneric(errAnySlice any) (out error, ok bool) {
 	}
 }
 
-func CombineErrorsFromStrings(strs ...string) (err error) {
-	var errs []error
-	for _, s := range strs {
-		err, _ := ToError(s)
-		errs = append(errs, err)
-	}
-	return CombineErrors(errs...)
-}
-
 var ErrNilGrpcMsg = grpcstatus.Errorf(grpccodes.InvalidArgument, "nil msg")
