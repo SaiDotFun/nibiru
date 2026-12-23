@@ -141,6 +141,9 @@ type storeOps struct{ Reads, Writes, Deletes, IterSteps int }
 
 func (o *storeOps) Write(p []byte) (int, error) {
 	for _, line := range bytes.Split(bytes.TrimSpace(p), []byte("\n")) {
+		if len(line) == 0 {
+			continue // the tracer writes each newline on its own
+		}
 		var op struct{ Operation string }
 		if err := json.Unmarshal(line, &op); err != nil {
 			return 0, err
@@ -217,7 +220,7 @@ func newBankBench(tb testing.TB) *bankBench {
 	}
 	b.bank = instantiate(`{}`)
 	b.perpNative, b.vaultNative = instantiate(`{}`), instantiate(`{}`)
-	b.perpContract = instantiate(fmt.Sprintf(`{"bank":%q}`, b.bank))
+	b.perpContract = instantiate(fmt.Sprintf(`{"bank":%q}`, b.bank.String()))
 	b.vaultContract = instantiate(`{}`)
 
 	// The same starting balances in both banks.
@@ -241,19 +244,19 @@ func coinsJSON(coins sdk.Coins) string {
 }
 
 func sudoMint(to sdk.AccAddress, coins sdk.Coins) []byte {
-	return []byte(fmt.Sprintf(`{"mint":{"to_address":%q,"amount":%s}}`, to, coinsJSON(coins)))
+	return []byte(fmt.Sprintf(`{"mint":{"to_address":%q,"amount":%s}}`, to.String(), coinsJSON(coins)))
 }
 
 func sudoSend(from, to sdk.AccAddress, coins sdk.Coins) []byte {
-	return []byte(fmt.Sprintf(`{"send":{"from_address":%q,"to_address":%q,"amount":%s}}`, from, to, coinsJSON(coins)))
+	return []byte(fmt.Sprintf(`{"send":{"from_address":%q,"to_address":%q,"amount":%s}}`, from.String(), to.String(), coinsJSON(coins)))
 }
 
 func executeSend(to sdk.AccAddress, coins sdk.Coins) []byte {
-	return []byte(fmt.Sprintf(`{"send":{"to_address":%q,"amount":%s}}`, to, coinsJSON(coins)))
+	return []byte(fmt.Sprintf(`{"send":{"to_address":%q,"amount":%s}}`, to.String(), coinsJSON(coins)))
 }
 
 func queryBalance(addr sdk.AccAddress, denom string) []byte {
-	return []byte(fmt.Sprintf(`{"balance":{"address":%q,"denom":%q}}`, addr, denom))
+	return []byte(fmt.Sprintf(`{"balance":{"address":%q,"denom":%q}}`, addr.String(), denom))
 }
 
 // rawBalanceKey matches balance_key in wasm-contracts/bench-bank.
@@ -273,7 +276,7 @@ func tradeMsg(trader, vault sdk.AccAddress) []byte {
 	payout, _ := json.Marshal(benchPayout)
 	settle, _ := json.Marshal(benchSettle)
 	return []byte(fmt.Sprintf(`{"trade":{"payout_to":%q,"payout":%s,"vault":%q,"settle":%s}}`,
-		trader, payout, vault, settle))
+		trader.String(), payout, vault.String(), settle))
 }
 
 // workload is one operation done through each bank. Contract-only variants
