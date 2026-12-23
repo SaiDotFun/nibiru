@@ -40,6 +40,8 @@ pub struct Config {
     /// The gov module account. It holds all deposits, sends the messages of
     /// passed proposals, and may update the parameters.
     pub gov_account: Addr,
+    /// The staking contract, which the tally queries.
+    pub staking: Addr,
     pub max_metadata_len: u32,
     /// Gas that the messages of one passed proposal may use together.
     pub execution_gas_limit: u64,

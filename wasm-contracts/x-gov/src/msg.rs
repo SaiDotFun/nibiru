@@ -8,6 +8,7 @@ use crate::import::ImportMsg;
 #[cw_serde]
 pub struct InstantiateMsg {
     pub gov_account: String,
+    pub staking: String,
     pub max_metadata_len: u32,
     pub execution_gas_limit: u64,
     pub next_proposal_id: u64,

@@ -50,6 +50,7 @@ pub fn instantiate(
         deps.storage,
         &Config {
             gov_account: deps.api.addr_validate(&msg.gov_account)?,
+            staking: deps.api.addr_validate(&msg.staking)?,
             max_metadata_len: msg.max_metadata_len,
             execution_gas_limit: msg.execution_gas_limit,
         },

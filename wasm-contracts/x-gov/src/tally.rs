@@ -1,9 +1,11 @@
 use nibiru_std::cw::{Deps, DepsMut, Env, StdError, StdResult};
 
+use nibiru_std::cw_schema::cw_serde;
+
 use crate::{error::ContractError, msg::TallyResult};
 
 /// The final result of a proposal's vote.
-#[derive(Clone, Debug, PartialEq)]
+#[cw_serde]
 pub struct TallyOutcome {
     pub passes: bool,
     pub burn_deposits: bool,
