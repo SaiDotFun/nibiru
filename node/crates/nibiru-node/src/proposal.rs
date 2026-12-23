@@ -2,10 +2,8 @@
 //! and `app/proposal_lanes.go`.
 //!
 //! A block starts with calls to the Sai oracle, then has the other zero-gas
-//! transactions, then the rest in mempool order. The first two lanes together
+//! transactions, then Ethereum transactions, then the rest in mempool order. The first two lanes together
 //! get a quarter of the block's bytes, so they cannot crowd out the rest.
-// shortcut: Ethereum transactions are dropped until this node runs the EVM.
-// Then their lane goes between the zero-gas lane and the rest.
 
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -75,6 +73,10 @@ impl Modules {
         let actors = state.get(&sudo_key(2))?.unwrap_or_default();
         let actors = ZeroGasActors::decode(&actors[..]).unwrap_or_default();
         let oracle = self.sai_oracle(&env.ctx, &*state);
+        let (ethereum, txs): (Vec<_>, Vec<_>) =
+            txs.into_iter().partition(|bytes| {
+                nibiru_node_tx::decode(bytes).is_ok_and(|tx| tx.is_eth())
+            });
         let mut candidates: Vec<_> = txs
             .into_iter()
             .filter_map(|bytes| candidate(bytes, &actors, oracle.as_deref()))
@@ -89,22 +91,32 @@ impl Modules {
             left: bytes.left / 4,
         };
         let mut chosen = vec![];
-        for c in candidates {
-            let size = tx_size(&c.bytes);
-            let is_priority = c.lane != Lane::Default;
+        let mut take = |state: &mut dyn KvWrite, tx: &Bytes, wanted, first| {
+            let size = tx_size(tx);
             if !bytes.fits(size)
-                || !gas.fits(c.gas)
-                || (is_priority && !priority.fits(size))
-                || !self.admits(env, state, &c.bytes)?
+                || !gas.fits(wanted)
+                || (first && !priority.fits(size))
+                || !self.admits(env, state, tx)?
             {
-                continue;
+                return Ok(false);
             }
             bytes.left -= size;
-            gas.left -= c.gas;
-            if is_priority {
+            gas.left -= wanted;
+            if first {
                 priority.left -= size;
             }
-            chosen.push(c.bytes);
+            chosen.push(tx.clone());
+            Ok(true)
+        };
+        let rest = candidates.partition_point(|c| c.lane != Lane::Default);
+        for c in &candidates[..rest] {
+            take(state, &c.bytes, c.gas, true)?;
+        }
+        let chain_id = &env.ctx.chain_id;
+        let order = crate::evm_proposal::order(&*state, chain_id, &ethereum)?;
+        order.offer(|tx, gas| take(state, tx, gas, false))?;
+        for c in &candidates[rest..] {
+            take(state, &c.bytes, c.gas, false)?;
         }
         Ok(chosen)
     }
@@ -193,9 +205,6 @@ fn candidate(
     oracle: Option<&str>,
 ) -> Option<Candidate> {
     let tx = nibiru_node_tx::decode(&bytes).ok()?;
-    if tx.is_eth() {
-        return None;
-    }
     let signers = tx.signers().ok()?;
     let lane = lane(&tx, &signers, actors, oracle);
     Some(Candidate {

@@ -108,6 +108,9 @@ impl NodeApp {
         if let Some(answer) = queries::answer(view, path, data)? {
             return Ok(answer);
         }
+        if let Some(method) = path.strip_prefix("/eth.evm.v1.Query/") {
+            return crate::evm_query::answer(state, method, data);
+        }
         match path {
             "/cosmos.tx.v1beta1.Service/Simulate" => self.simulate_request(data),
             _ => {
