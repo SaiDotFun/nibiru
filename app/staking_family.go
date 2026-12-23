@@ -186,7 +186,7 @@ func (app *NibiruApp) ActivateStakingFamily(ctx sdk.Context) error {
 	kv := func(name string) storetypes.KVStore { return ctx.KVStore(key(name)) }
 	if _, err := mapping.Verify(mapping.Stores{
 		Bank: kv("bank"), Staking: kv("staking"), Slashing: kv("slashing"),
-		Distribution: kv("distribution"), Gov: kv("gov"), TokenFactory: kv("tokenfactory"),
+		Distribution: kv("distribution"), Gov: kv("gov"), TokenFactory: kv("tokenfactory"), EVM: kv("evm"),
 	}, blockedList()); err != nil {
 		return fmt.Errorf("verify Go stores: %w", err)
 	}
