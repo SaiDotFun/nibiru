@@ -46,6 +46,8 @@ func ExportCmd(appExporter types.AppExporter, defaultNodeHome string) *cobra.Com
 				return err
 			}
 
+			defer db.Close()
+
 			return Export(cmd, db, appExporter)
 		},
 	}
