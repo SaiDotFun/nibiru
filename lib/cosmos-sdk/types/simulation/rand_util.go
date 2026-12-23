@@ -52,40 +52,6 @@ func RandPositiveInt(r *rand.Rand, max sdkmath.Int) (sdkmath.Int, error) {
 	return sdk.NewIntFromBigInt(new(big.Int).Rand(r, max.BigInt())).Add(sdkmath.OneInt()), nil
 }
 
-// RandomAmount generates a random amount
-// Note: The range of RandomAmount includes max, and is, in fact, biased to return max as well as 0.
-func RandomAmount(r *rand.Rand, max sdkmath.Int) sdkmath.Int {
-	randInt := big.NewInt(0)
-
-	switch r.Intn(10) {
-	case 0:
-		// randInt = big.NewInt(0)
-	case 1:
-		randInt = max.BigInt()
-	default: // NOTE: there are 10 total cases.
-		randInt = big.NewInt(0).Rand(r, max.BigInt()) // up to max - 1
-	}
-
-	return sdk.NewIntFromBigInt(randInt)
-}
-
-// RandomDecAmount generates a random decimal amount
-// Note: The range of RandomDecAmount includes max, and is, in fact, biased to return max as well as 0.
-func RandomDecAmount(r *rand.Rand, max sdk.Dec) sdkmath.LegacyDec {
-	randInt := big.NewInt(0)
-
-	switch r.Intn(10) {
-	case 0:
-		// randInt = big.NewInt(0)
-	case 1:
-		randInt = max.BigInt() // the underlying big int with all precision bits.
-	default: // NOTE: there are 10 total cases.
-		randInt = big.NewInt(0).Rand(r, max.BigInt())
-	}
-
-	return sdk.NewDecFromBigIntWithPrec(randInt, sdk.Precision)
-}
-
 // RandTimestamp generates a random timestamp
 func RandTimestamp(r *rand.Rand) time.Time {
 	// json.Marshal breaks for timestamps with year greater than 9999
