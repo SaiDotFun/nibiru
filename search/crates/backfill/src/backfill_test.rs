@@ -7,10 +7,10 @@ use std::sync::Mutex;
 const CHAIN: &str = "test-1";
 
 /// xorshift64*
-struct Rng(u64);
+pub(crate) struct Rng(pub u64);
 
 impl Rng {
-    fn below(&mut self, n: u64) -> u64 {
+    pub fn below(&mut self, n: u64) -> u64 {
         self.0 ^= self.0 >> 12;
         self.0 ^= self.0 << 25;
         self.0 ^= self.0 >> 27;
@@ -24,7 +24,7 @@ fn block_hash(fork: u8, height: u64) -> [u8; 32] {
     hash
 }
 
-fn block(fork: u8, height: u64) -> BlockRecord {
+pub(crate) fn block(fork: u8, height: u64) -> BlockRecord {
     let event = |value: String| Event {
         kind: "transfer".into(),
         attributes: vec![Attribute {
@@ -62,14 +62,14 @@ fn block(fork: u8, height: u64) -> BlockRecord {
 /// Keeps blocks as the durable part of the store. It can fail one append,
 /// before or after the commit, as a kill at that moment would.
 #[derive(Default)]
-struct Store {
+pub(crate) struct Store {
     blocks: Mutex<BTreeMap<u64, BlockRecord>>,
     appends: AtomicUsize,
     kill_at: Option<(usize, bool)>,
 }
 
 impl Store {
-    fn with(blocks: impl IntoIterator<Item = BlockRecord>) -> Self {
+    pub(crate) fn with(blocks: impl IntoIterator<Item = BlockRecord>) -> Self {
         let blocks = blocks.into_iter().map(|b| (b.height, b)).collect();
         Store {
             blocks: Mutex::new(blocks),
@@ -85,7 +85,7 @@ impl Store {
         }
     }
 
-    fn assert_holds(&self, low: u64, high: u64) {
+    pub(crate) fn assert_holds(&self, low: u64, high: u64) {
         let blocks = self.blocks.lock().unwrap();
         assert!(blocks
             .values()
@@ -144,16 +144,16 @@ impl SearchStore for Store {
 }
 
 /// Serves blocks up to a head that others may move.
-struct Source<'a> {
+pub(crate) struct Source<'a> {
     head: &'a AtomicU64,
     make: fn(u64) -> BlockRecord,
     /// Misbehaves on most calls when set.
     faults: Option<Rng>,
-    served: Vec<u64>,
+    pub(crate) served: Vec<u64>,
 }
 
 impl<'a> Source<'a> {
-    fn new(head: &'a AtomicU64) -> Self {
+    pub(crate) fn new(head: &'a AtomicU64) -> Self {
         Source {
             head,
             make: |h| block(0, h),
@@ -162,7 +162,7 @@ impl<'a> Source<'a> {
         }
     }
 
-    fn faulty(head: &'a AtomicU64, seed: u64) -> Self {
+    pub fn faulty(head: &'a AtomicU64, seed: u64) -> Self {
         Source {
             faults: Some(Rng(seed)),
             ..Source::new(head)
@@ -203,20 +203,21 @@ impl BlockSource for Source<'_> {
     }
 }
 
-fn config() -> Config {
+pub(crate) fn config() -> Config {
     Config {
         batch: 7,
-        blocks_per_second: 1_000_000,
+        live_blocks_per_second: 1_000_000,
+        history_blocks_per_second: 1_000_000,
         poll: Duration::from_micros(10),
         ..Config::new(CHAIN)
     }
 }
 
 /// Runs until the store covers `1..=target`, a job fails, or 20 seconds pass.
-fn run_until(
+pub(crate) fn run_until(
     store: &Store,
     live: &mut Source,
-    archive: &mut Source,
+    archive: &mut (dyn BlockSource + Send),
     target: u64,
     config: &Config,
 ) -> Result<()> {
@@ -315,6 +316,17 @@ fn fills_gaps_left_between_ranges() {
 }
 
 #[test]
+fn history_batches_start_at_multiples_of_the_batch() {
+    let head = AtomicU64::new(30);
+    let store = Store::with([block(0, 30)]);
+    let (mut live, mut archive) = (Source::new(&head), Source::new(&head));
+    run_until(&store, &mut live, &mut archive, 30, &config()).unwrap();
+    // Each batch ends with the indexed block above it.
+    let want = [28..=30, 21..=28, 14..=21, 7..=14, 1..=7];
+    assert_eq!(archive.served, want.into_iter().flatten().collect::<Vec<_>>());
+}
+
+#[test]
 fn a_long_stop_is_filled_from_the_archive() {
     fn pruned(height: u64) -> BlockRecord {
         assert!(height >= 45, "the live source has pruned {height}");
@@ -363,8 +375,8 @@ fn stops_at_a_broken_link_without_committing_the_batch() {
     };
     let result = run_until(&store, &mut live, &mut archive, 50, &config());
     assert!(matches!(result, Err(Error::Conflict(20))), "{result:?}");
-    // Batches end at 43, 36, 29 and 22. The next one holds the bad link.
-    store.assert_holds(22, 50);
+    // Batches start at 49, 42, 35, 28 and 21. The next one holds the bad link.
+    store.assert_holds(21, 50);
 }
 
 #[test]
@@ -374,7 +386,7 @@ fn stops_when_the_filled_range_does_not_join_the_one_below() {
     let (mut live, mut archive) = (Source::new(&head), Source::new(&head));
     let result = run_until(&store, &mut live, &mut archive, 30, &config());
     assert!(matches!(result, Err(Error::Conflict(10))), "{result:?}");
-    assert_eq!(store.coverage().unwrap(), [(1, 10), (16, 30)]);
+    assert_eq!(store.coverage().unwrap(), [(1, 10), (14, 30)]);
 }
 
 #[test]
@@ -472,7 +484,7 @@ fn history_reads_stay_under_the_configured_rate() {
     let head = AtomicU64::new(200);
     let store = Store::default();
     let config = Config {
-        blocks_per_second: 500,
+        history_blocks_per_second: 500,
         batch: 20,
         ..config()
     };

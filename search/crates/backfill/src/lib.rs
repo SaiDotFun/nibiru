@@ -1,8 +1,9 @@
 //! Fills a search store with the whole chain while following new blocks.
 //!
 //! The first start indexes the latest block as the boundary, and so does a start
-//! after a long stop. From then on one job follows the live source upward from the highest indexed block, and
-//! another fills history downward from the lowest block joined to it.
+//! after a long stop. From then on one job follows the live source upward from
+//! the highest indexed block, and another fills history downward from the lowest
+//! block joined to it.
 //!
 //! The store's coverage is the only checkpoint, so a process killed at any
 //! point resumes by reading it. No block is written until its hash chain
@@ -10,6 +11,10 @@
 //! neighbor is fetched again and appended in the same batch: the store accepts
 //! the same hash and rejects a different one, and then nothing in the batch is
 //! committed.
+
+mod export;
+
+pub use export::{Export, ExportAndNode};
 
 use nibiru_search_codec::gaps;
 use nibiru_search_types::{
@@ -26,11 +31,14 @@ pub struct Config {
     pub chain_id: String,
     /// Lowest height to index.
     pub first_height: u64,
-    /// Heights committed together. A history batch is held in memory until it
-    /// is complete.
+    /// Heights committed together. History batches start at multiples of it, and
+    /// each is held in memory until it is complete. The store writes one row per
+    /// value for 1,024 heights, so other sizes make it rewrite rows later.
     pub batch: usize,
-    /// Average limit for each source.
-    pub blocks_per_second: u32,
+    /// Average limits for each source. Raise the history limit for an
+    /// [`ExportAndNode`], which reads little from a running node.
+    pub live_blocks_per_second: u32,
+    pub history_blocks_per_second: u32,
     /// Wait between checks for a new block, and the first retry delay.
     pub poll: Duration,
 }
@@ -40,8 +48,9 @@ impl Config {
         Config {
             chain_id: chain_id.into(),
             first_height: 1,
-            batch: 100,
-            blocks_per_second: 50,
+            batch: 1024,
+            live_blocks_per_second: 50,
+            history_blocks_per_second: 50,
             poll: Duration::from_millis(100),
         }
     }
@@ -69,8 +78,8 @@ pub fn run<S: SearchStore + ?Sized>(
         halt: &halt,
         report,
     };
-    let mut live = Job::new(live, ctx);
-    let mut archive = Job::new(archive, ctx);
+    let mut live = Job::new(live, ctx, config.live_blocks_per_second);
+    let mut archive = Job::new(archive, ctx, config.history_blocks_per_second);
 
     seed(store, &mut live)?;
     std::thread::scope(|scope| {
@@ -160,9 +169,12 @@ struct Job<'a> {
 }
 
 impl<'a> Job<'a> {
-    fn new(source: &'a mut (dyn BlockSource + Send), ctx: Ctx<'a>) -> Self {
-        let per_block =
-            Duration::from_secs(1) / ctx.config.blocks_per_second.max(1);
+    fn new(
+        source: &'a mut (dyn BlockSource + Send),
+        ctx: Ctx<'a>,
+        blocks_per_second: u32,
+    ) -> Self {
+        let per_block = Duration::from_secs(1) / blocks_per_second.max(1);
         Job {
             source,
             ctx,
@@ -344,7 +356,7 @@ fn fill<S: SearchStore + ?Sized>(store: &S, job: &mut Job) -> Result<()> {
         let Some((low, high)) = gaps(&coverage, first, top).next_back() else {
             return Ok(());
         };
-        let mut from = low.max((high + 1).saturating_sub(batch));
+        let mut from = low.max(high - high % batch);
         // Overlap the indexed block below the gap too.
         if from == low && low > first {
             from -= 1;
@@ -367,3 +379,5 @@ fn fill<S: SearchStore + ?Sized>(store: &S, job: &mut Job) -> Result<()> {
 
 #[cfg(test)]
 mod backfill_test;
+#[cfg(test)]
+mod kill_test;
