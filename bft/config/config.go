@@ -376,8 +376,9 @@ type RPCConfig struct {
 	WebSocketCompression bool `mapstructure:"websocket_compression"`
 
 	// URL of a service that answers tx_search, block_search and event_search in
-	// place of the node's own indexes. The node answers when the service fails
-	// or has not indexed all of the node's blocks. Empty turns this off.
+	// place of the node's own indexes. It must lead to one service, not to a load
+	// balancer over several. The node answers when the service fails or has not
+	// indexed the heights of the search. Empty turns this off.
 	SearchServiceURL string `mapstructure:"search_service_url"`
 
 	// The number of events that can be buffered per subscription before

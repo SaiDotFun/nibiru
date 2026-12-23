@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -39,6 +41,7 @@ func searchChain(t *testing.T, height int64, seed string) *Environment {
 		block := types.MakeBlock(h, []types.Tx{
 			types.Tx(fmt.Sprintf("%s-%d-0", seed, h)), types.Tx(fmt.Sprintf("%s-%d-1", seed, h)),
 		}, &types.Commit{}, nil)
+		block.ChainID = "search-test"
 		block.ProposerAddress, block.ValidatorsHash = make([]byte, 20), make([]byte, 32)
 		parts, err := block.MakePartSet(types.BlockPartSizeBytes)
 		require.NoError(t, err)
@@ -61,7 +64,7 @@ func searchChain(t *testing.T, height int64, seed string) *Environment {
 	}
 	validators, _ := types.RandValidatorSet(1, 10)
 	require.NoError(t, stateStore.Save(sm.State{
-		InitialHeight: 1, LastBlockHeight: height,
+		ChainID: "search-test", InitialHeight: 1, LastBlockHeight: height,
 		Validators: validators, NextValidators: validators, LastValidators: validators,
 		ConsensusParams: *types.DefaultConsensusParams(),
 	}))
@@ -77,11 +80,17 @@ func searchHandler(env *Environment) http.Handler {
 		routes[name] = env.GetRoutes()[name]
 	}
 	type coverage struct {
-		Coverage []eventsearch.HeightRange `json:"coverage"`
+		ChainID     string                    `json:"chain_id"`
+		HighestHash string                    `json:"highest_hash"`
+		Coverage    []eventsearch.HeightRange `json:"coverage"`
 	}
 	routes["coverage"] = rpc.NewRPCFunc(func(*rpctypes.Context) (*coverage, error) {
 		ranges, err := env.EventIndex.Coverage()
-		return &coverage{ranges}, err
+		if err != nil || len(ranges) == 0 {
+			return &coverage{}, err
+		}
+		top := env.BlockStore.LoadBlockMeta(ranges[len(ranges)-1].MaxHeight)
+		return &coverage{top.Header.ChainID, top.BlockID.Hash.String(), ranges}, nil
 	}, "")
 	mux := http.NewServeMux()
 	rpc.RegisterRPCFuncs(mux, routes, log.NewNopLogger())
@@ -98,6 +107,29 @@ func serveSearch(t *testing.T, env *Environment) (*SearchService, *httptest.Serv
 	return service, server
 }
 
+// serveSplit starts a service that reports the coverage of one index and
+// answers searches from another, as if it changed between the two calls.
+func serveSplit(t *testing.T, coverage, searches *Environment) *SearchService {
+	t.Helper()
+	first, second := searchHandler(coverage), searchHandler(searches)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if bytes.Contains(body, []byte(`"method":"coverage"`)) {
+			first.ServeHTTP(w, r)
+		} else {
+			second.ServeHTTP(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	service, err := NewSearchService(server.URL)
+	require.NoError(t, err)
+	return service
+}
+
 func postSearch(t *testing.T, env *Environment, method, params string) string {
 	t.Helper()
 	body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":%q,"params":%s}`, method, params)
@@ -112,10 +144,16 @@ var searchRequests = []struct{ method, params string }{
 	{"tx_search", `{"query":"message.action = 'absent'"}`},
 	{"tx_search", `{"filter":{"min_height":"2","max_height":"4","events":[{"type":"message","attributes":[{"key":"action","eq":"<send>"}]}]}}`},
 	{"tx_search", `{"query":"tx.height > 2","page":"9"}`},
+	{"tx_search", `{"query":"tx.height > 5"}`},
+	{"tx_search", `{"query":"tx.height >= 4 AND tx.height <= 900"}`},
+	{"tx_search", `{"filter":{"min_height":"2"}}`},
+	{"tx_search", `{"filter":{"min_height":"2","max_height":"900"}}`},
 	{"tx_search", `{"query":"tx.height >"}`},
 	{"tx_search", `{}`},
 	{"block_search", `{"query":"epoch.number >= 2","page":"1","per_page":"2","order_by":"asc"}`},
 	{"block_search", `{"query":"epoch.number = 99"}`},
+	{"block_search", `{"query":"epoch.number >"}`},
+	{"block_search", `{"query":""}`},
 	{"event_search", `{"filter":{"type":"message"},"limit":"3"}`},
 	{"event_search", `{"filter":{"type":"absent"}}`},
 	{"event_search", `{"filter":{},"limit":"999"}`},
@@ -145,6 +183,12 @@ func TestSearchServiceAnswers(t *testing.T) {
 			postSearch(t, plain, request.method, request.params),
 			postSearch(t, routed, request.method, request.params), request.params)
 	}
+
+	// Too long once the node adds its height, so its own index answers.
+	long := fmt.Sprintf(`{"query":"message.action = '<send>' AND note.text = '%s'"}`, strings.Repeat("x", maxQueryLength-50))
+	want := postSearch(t, plain, "tx_search", long)
+	require.Contains(t, want, `"total_count":"0"`)
+	require.Equal(t, want, postSearch(t, withService(plain, service), "tx_search", long))
 
 	// A cursor of the service continues on the node and the other way around.
 	params := `{"filter":{"type":"message"},"limit":"3"%s}`
@@ -201,15 +245,100 @@ func TestSearchFallsBackToNode(t *testing.T) {
 		}
 	})
 
-	t.Run("another chain", func(t *testing.T) {
-		service, _ := serveSearch(t, searchChain(t, 5, "other"))
-		routed := withService(plain, service)
-		params := `{"query":"tx.height > 0","prove":true}`
-		require.Equal(t, postSearch(t, plain, "tx_search", params), postSearch(t, routed, "tx_search", params))
-		require.Contains(t, postSearch(t, withoutIndexes(plain, service), "tx_search", params), "is not at index 0 of block 1")
-		reply := postSearch(t, withoutIndexes(plain, service), "block_search", `{"query":"block.height = 3"}`)
-		require.Contains(t, reply, "another block at height 3")
+	// The node's blocks no longer match, although the chain ID is the same.
+	t.Run("reset chain", func(t *testing.T) {
+		requireNodeAnswers(t, plain, searchChain(t, 5, "other"), "does not have the search service's block at height 5")
 	})
+	t.Run("another chain ID", func(t *testing.T) {
+		other := searchChain(t, 5, "main")
+		service, _ := serveSearch(t, other)
+		renamed := withoutIndexes(plain, service)
+		state, err := plain.StateStore.Load()
+		require.NoError(t, err)
+		state.ChainID = "renamed"
+		renamed.StateStore = sm.NewStore(dbm.NewMemDB(), sm.StoreOptions{})
+		require.NoError(t, renamed.StateStore.Save(state))
+		require.Contains(t, postSearch(t, renamed, "tx_search", `{"query":"tx.height = 3"}`), `follows chain \"search-test\", not \"renamed\"`)
+	})
+	t.Run("ahead of the node", func(t *testing.T) {
+		requireNodeAnswers(t, plain, searchChain(t, 8, "main"), "does not have the search service's block at height 8")
+	})
+}
+
+// requireNodeAnswers checks that a node does not use the indexes of served, not
+// even for a search of heights that both have.
+func requireNodeAnswers(t *testing.T, plain, served *Environment, cause string) {
+	t.Helper()
+	service, _ := serveSearch(t, served)
+	for _, request := range append(searchRequests, []struct{ method, params string }{
+		{"tx_search", `{"query":"tx.height = 3"}`},
+		{"block_search", `{"query":"block.height = 3"}`},
+		{"event_search", `{"filter":{"type":"message","min_height":"3","max_height":"3"}}`},
+	}...) {
+		require.Equal(t,
+			postSearch(t, plain, request.method, request.params),
+			postSearch(t, withService(plain, service), request.method, request.params), request.params)
+	}
+	require.Contains(t, postSearch(t, withoutIndexes(plain, service), "tx_search", `{"query":"tx.height = 3"}`), cause)
+}
+
+// The service can index more blocks, or change, after it reported its coverage.
+func TestSearchServiceChangesAfterCoverage(t *testing.T) {
+	plain := searchChain(t, 5, "main")
+	grown := serveSplit(t, plain, searchChain(t, 8, "main"))
+	for _, request := range searchRequests {
+		if request.method != "event_search" {
+			require.Equal(t,
+				postSearch(t, plain, request.method, request.params),
+				postSearch(t, withoutIndexes(plain, grown), request.method, request.params), request.params)
+		}
+		require.Equal(t,
+			postSearch(t, plain, request.method, request.params),
+			postSearch(t, withService(plain, grown), request.method, request.params), request.params)
+	}
+
+	other := withService(plain, serveSplit(t, plain, searchChain(t, 5, "other")))
+	for method, params := range map[string]string{
+		"tx_search":    `{"query":"tx.height > 0","prove":true}`,
+		"block_search": `{"query":"block.height = 3"}`,
+	} {
+		require.Equal(t, postSearch(t, plain, method, params), postSearch(t, other, method, params), params)
+	}
+}
+
+// A node can keep index entries below its lowest block.
+func TestSearchBelowLowestBlock(t *testing.T) {
+	plain, served := searchChain(t, 5, "main"), searchChain(t, 5, "main")
+	txs, events := kv.NewTxIndex(dbm.NewMemDB()), eventsearch.New(dbm.NewMemDB())
+	for h := int64(4); h <= 5; h++ {
+		block := served.BlockStore.LoadBlock(h)
+		response, err := served.StateStore.LoadFinalizeBlockResponse(h)
+		require.NoError(t, err)
+		require.NoError(t, events.IndexBlock(h, block, response))
+		batch := txindex.NewBatch(2)
+		for i, tx := range block.Txs {
+			require.NoError(t, batch.Add(&abci.TxResult{Height: h, Index: uint32(i), Tx: tx, Result: *response.TxResults[i]}))
+		}
+		require.NoError(t, txs.AddBatch(batch))
+	}
+	served.TxIndexer, served.EventIndex = txs, events
+	service, _ := serveSearch(t, served)
+	state, err := plain.StateStore.Load()
+	require.NoError(t, err)
+	_, _, err = plain.BlockStore.(*store.BlockStore).PruneBlocks(4, state)
+	require.NoError(t, err)
+	require.EqualValues(t, 4, plain.BlockStore.Base())
+
+	for query, cause := range map[string]string{
+		"tx.height <= 2": "has not indexed all heights from 1 to 2",
+		"tx.height > 0":  "has not indexed all heights from 1 to 5",
+	} {
+		params := fmt.Sprintf(`{"query":%q}`, query)
+		require.Equal(t, postSearch(t, plain, "tx_search", params), postSearch(t, withService(plain, service), "tx_search", params))
+		require.Contains(t, postSearch(t, withoutIndexes(plain, service), "tx_search", params), cause)
+	}
+	params := `{"query":"tx.height >= 4"}`
+	require.Equal(t, postSearch(t, plain, "tx_search", params), postSearch(t, withoutIndexes(plain, service), "tx_search", params))
 }
 
 func TestSearchFallbackLimit(t *testing.T) {
@@ -269,4 +398,34 @@ func TestSearchStopsWaitingForService(t *testing.T) {
 	start := time.Now()
 	require.Equal(t, postSearch(t, plain, "tx_search", params), postSearch(t, routed, "tx_search", params))
 	require.Less(t, time.Since(start), searchCatchUp/2)
+}
+
+// A service that accepts requests and never replies must leave the node time to
+// answer within the limits of its RPC server.
+func TestSearchServiceHangs(t *testing.T) {
+	plain := searchChain(t, 2, "main")
+	done := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-done }))
+	t.Cleanup(server.Close)
+	t.Cleanup(func() { close(done) })
+	service, err := NewSearchService(server.URL)
+	require.NoError(t, err)
+	params := `{"query":"tx.height > 0"}`
+	start := time.Now()
+	require.Equal(t, postSearch(t, plain, "tx_search", params), postSearch(t, withService(plain, service), "tx_search", params))
+	require.Less(t, time.Since(start), 2*searchCoverageTimeout)
+}
+
+// Bounded searches do not need the newest blocks, but a service that stopped
+// following the chain must not answer them either.
+func TestSearchServiceStoppedFollowing(t *testing.T) {
+	service, _ := serveSearch(t, searchChain(t, 5, "main"))
+	params := `{"query":"tx.height = 2"}`
+
+	near := searchChain(t, 5+maxSearchLag, "main")
+	require.Equal(t, postSearch(t, near, "tx_search", params), postSearch(t, withoutIndexes(near, service), "tx_search", params))
+
+	far := searchChain(t, 6+maxSearchLag, "main")
+	require.Equal(t, postSearch(t, far, "tx_search", params), postSearch(t, withService(far, service), "tx_search", params))
+	require.Contains(t, postSearch(t, withoutIndexes(far, service), "tx_search", params), "too far behind 36")
 }

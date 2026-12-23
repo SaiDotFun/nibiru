@@ -11,16 +11,24 @@ import (
 )
 
 func (env *Environment) eventSearchRPC(ctx *rpctypes.Context, filter *eventsearch.Filter, cursor string, limit int) (*eventsearch.ObjectPage, error) {
-	params := map[string]any{"filter": filter, "cursor": cursor, "limit": limit}
+	// The cursor belongs to the exact filter, so the filter is sent unchanged.
+	params := func(int64) map[string]any {
+		return map[string]any{"filter": filter, "cursor": cursor, "limit": limit}
+	}
 	finish := func(page *eventsearch.ObjectPage) error {
 		page.Events, page.Coverage = orEmpty(page.Events), orEmpty(page.Coverage)
+		for _, r := range page.Coverage {
+			if r.MaxHeight > env.BlockStore.Height() {
+				return fmt.Errorf("the search service searched up to height %d, above the node", r.MaxHeight)
+			}
+		}
 		return nil
 	}
-	var maxHeight int64
+	var heights heightRange
 	if filter != nil {
-		maxHeight = filter.MaxHeight
+		heights = heightRange{filter.MinHeight, filter.MaxHeight}
 	}
-	return search(ctx.Context(), env, "event_search", params, maxHeight, finish, func() (*eventsearch.ObjectPage, error) {
+	return search(ctx.Context(), env, "event_search", heights, params, finish, func() (*eventsearch.ObjectPage, error) {
 		page, err := env.EventSearch(ctx, filter, cursor, limit)
 		if err != nil {
 			return nil, err

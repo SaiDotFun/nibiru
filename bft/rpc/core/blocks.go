@@ -212,7 +212,6 @@ func (env *Environment) BlockSearch(
 	pagePtr, perPagePtr *int,
 	orderBy string,
 ) (*ctypes.ResultBlockSearch, error) {
-	params := map[string]any{"query": query, "page": pagePtr, "per_page": perPagePtr, "order_by": orderBy}
 	finish := func(result *ctypes.ResultBlockSearch) error {
 		// The service chooses the page, and the node returns its own blocks.
 		heights := make([]int64, len(result.Blocks))
@@ -226,8 +225,20 @@ func (env *Environment) BlockSearch(
 		result.Blocks = env.loadBlocks(heights)
 		return nil
 	}
-	maxHeight := queryMaxHeight(query, types.BlockHeightKey)
-	return search(ctx.Context(), env, "block_search", params, maxHeight, finish, func() (*ctypes.ResultBlockSearch, error) {
+	var heights heightRange
+	if env.SearchService != nil {
+		var err error
+		if heights, err = queryHeights(query, types.BlockHeightKey); err != nil {
+			return nil, err
+		}
+	}
+	params := func(height int64) map[string]any {
+		return map[string]any{
+			"query": limitQuery(query, types.BlockHeightKey, heights, height),
+			"page":  pagePtr, "per_page": perPagePtr, "order_by": orderBy,
+		}
+	}
+	return search(ctx.Context(), env, "block_search", heights, params, finish, func() (*ctypes.ResultBlockSearch, error) {
 		return env.localBlockSearch(ctx.Context(), query, pagePtr, perPagePtr, orderBy)
 	})
 }

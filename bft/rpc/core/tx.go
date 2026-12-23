@@ -81,14 +81,31 @@ func (env *Environment) txSearchRPC(
 		return nil, errors.New("provide exactly one of query or filter")
 	}
 	// The node builds the proofs, so it never asks the service for them.
-	params := map[string]any{
-		"query": query, "filter": filter, "page": pagePtr, "per_page": perPagePtr, "order_by": orderBy,
-	}
-	var maxHeight int64
+	var heights heightRange
 	if filter != nil {
-		maxHeight = filter.MaxHeight
-	} else {
-		maxHeight = queryMaxHeight(*query, types.TxHeightKey)
+		heights = heightRange{filter.MinHeight, filter.MaxHeight}
+		// Limiting an invalid filter to the node's height could make it valid.
+		if err := filter.Validate(); err != nil && env.SearchService != nil {
+			return nil, err
+		}
+	} else if env.SearchService != nil {
+		var err error
+		if heights, err = queryHeights(*query, types.TxHeightKey); err != nil {
+			return nil, err
+		}
+	}
+	params := func(height int64) map[string]any {
+		args := map[string]any{"page": pagePtr, "per_page": perPagePtr, "order_by": orderBy}
+		if filter == nil {
+			args["query"] = limitQuery(*query, types.TxHeightKey, heights, height)
+			return args
+		}
+		limited := *filter
+		if limited.MaxHeight == 0 || limited.MaxHeight > height {
+			limited.MaxHeight = height
+		}
+		args["filter"] = limited
+		return args
 	}
 	finish := func(result *ctypes.ResultTxSearch) error {
 		result.Txs = orEmpty(result.Txs)
@@ -97,7 +114,7 @@ func (env *Environment) txSearchRPC(
 		}
 		return env.addProofs(result, true)
 	}
-	return search(ctx.Context(), env, "tx_search", params, maxHeight, finish, func() (*ctypes.ResultTxSearch, error) {
+	return search(ctx.Context(), env, "tx_search", heights, params, finish, func() (*ctypes.ResultTxSearch, error) {
 		result, err := env.localTxSearch(ctx.Context(), query, pagePtr, perPagePtr, orderBy, filter)
 		if err != nil || !prove {
 			return result, err

@@ -8,19 +8,28 @@ import (
 	"sync"
 	"time"
 
+	"github.com/NibiruChain/nibiru/v2/bft/libs/bytes"
 	cmtquery "github.com/NibiruChain/nibiru/v2/bft/libs/pubsub/query"
 	jsonrpc "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/client"
 	rpctypes "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/types"
+	sm "github.com/NibiruChain/nibiru/v2/bft/state"
 	"github.com/NibiruChain/nibiru/v2/bft/state/eventsearch"
 	"github.com/NibiruChain/nibiru/v2/bft/state/indexer"
 )
 
 const (
 	searchServiceTimeout = 5 * time.Second
+	// The coverage check reads no blocks. A service that hangs fails it early, so
+	// the node has time left to answer.
+	searchCoverageTimeout = time.Second
 	// Searches that the node answers at the same time in place of the service,
 	// and how long a request waits for one of these places.
 	maxSearchFallbacks = 4
 	searchFallbackWait = time.Second
+	// Blocks that the service may be behind the node. One that stopped following
+	// the chain would keep returning a transaction at an inclusion that a later
+	// block replaced.
+	maxSearchLag = 30
 	// The service receives a block just after the node commits it. Searches wait
 	// this long for a new height, counted from the first search that needs it.
 	searchCatchUp     = 500 * time.Millisecond
@@ -29,10 +38,11 @@ const (
 
 var errSearchDisabled = errors.New("indexing is disabled")
 
-// SearchService answers searches from an index outside the node. The node's own
-// indexes answer when the service fails or does not cover the chain. All RPC
-// environments of a node share one SearchService, and with it the limit on
-// these fallbacks.
+// SearchService answers searches from one index outside the node. The URL must
+// not spread requests over several services, whose coverage can differ. The
+// node's own indexes answer when the service fails or does not cover the chain.
+// All RPC environments of a node share one SearchService, and with it the limit
+// on these fallbacks.
 type SearchService struct {
 	client    *jsonrpc.Client
 	fallbacks chan struct{}
@@ -71,21 +81,37 @@ func (s *SearchService) catchUpDeadline(height int64) time.Time {
 	return s.deadline
 }
 
-// requireCoverage fails unless the service has indexed every height from lowest
-// to highest. A search without an upper bound ends at the last height that
-// the service indexed, and its result does not show that the chain is ahead.
-// A service that lacks only the newest heights has until the deadline.
-func (s *SearchService) requireCoverage(ctx context.Context, lowest, highest int64, deadline time.Time) error {
+// heightRange holds the inclusive height bounds of a search. Zero means no bound.
+type heightRange struct{ min, max int64 }
+
+// requireCoverage fails unless the service follows the same chain as the node and
+// has indexed every height from lowest to highest. Below that, a search would
+// miss matches, and its result would not show it. A service that lacks only the
+// newest heights has until the deadline.
+func (env *Environment) requireCoverage(ctx context.Context, state sm.State, lowest, highest int64, deadline time.Time) error {
 	for {
 		var indexed struct {
-			Coverage []eventsearch.HeightRange `json:"coverage"`
+			ChainID     string                    `json:"chain_id"`
+			HighestHash bytes.HexBytes            `json:"highest_hash"`
+			Coverage    []eventsearch.HeightRange `json:"coverage"`
 		}
-		if err := s.call(ctx, "coverage", nil, &indexed); err != nil {
+		if err := env.SearchService.call(ctx, "coverage", nil, &indexed); err != nil {
 			return err
+		}
+		if indexed.ChainID != state.ChainID {
+			return fmt.Errorf("the search service follows chain %q, not %q", indexed.ChainID, state.ChainID)
 		}
 		behind := false
 		for _, r := range indexed.Coverage {
 			if r.MinHeight <= lowest && r.MaxHeight >= highest {
+				top := indexed.Coverage[len(indexed.Coverage)-1].MaxHeight
+				meta := env.BlockStore.LoadBlockMeta(top)
+				if meta == nil || meta.BlockID.Hash.String() != indexed.HighestHash.String() {
+					return fmt.Errorf("the node does not have the search service's block at height %d", top)
+				}
+				if top < state.LastBlockHeight-maxSearchLag {
+					return fmt.Errorf("the search service is at height %d, too far behind %d", top, state.LastBlockHeight)
+				}
 				return nil
 			}
 			behind = behind || r.MinHeight <= lowest
@@ -103,15 +129,20 @@ func (s *SearchService) requireCoverage(ctx context.Context, lowest, highest int
 }
 
 // search asks the search service first, if there is one, and otherwise runs
-// local. The service must have indexed the chain up to maxHeight, or up to the
-// last committed block if maxHeight is zero. The finish step completes a result of the service, and its error also
-// leads to local.
+// local. The service must cover the heights of the search. params returns the
+// arguments for a search that ends at the node's height. The finish step
+// completes a result of the service, and its error also leads to local.
+//
+// A transaction included twice counts only at its last inclusion. If that one is
+// above the heights of the search and the service has not indexed it yet, the
+// service still returns the older one, as the node did at that height. If the
+// service passes the node during a search, it can leave the older one out early.
 func search[T any](
 	ctx context.Context,
 	env *Environment,
 	method string,
-	params map[string]any,
-	maxHeight int64,
+	heights heightRange,
+	params func(height int64) map[string]any,
 	finish func(*T) error,
 	local func() (*T, error),
 ) (*T, error) {
@@ -119,7 +150,7 @@ func search[T any](
 	if service == nil {
 		return local()
 	}
-	result, serviceErr := askService(ctx, env, method, params, maxHeight, finish)
+	result, serviceErr := askService(ctx, env, method, heights, params, finish)
 	if serviceErr == nil {
 		return result, nil
 	}
@@ -146,7 +177,14 @@ func search[T any](
 	return result, err
 }
 
-func askService[T any](ctx context.Context, env *Environment, method string, params map[string]any, maxHeight int64, finish func(*T) error) (*T, error) {
+func askService[T any](
+	ctx context.Context,
+	env *Environment,
+	method string,
+	heights heightRange,
+	params func(height int64) map[string]any,
+	finish func(*T) error,
+) (*T, error) {
 	ctx, cancel := context.WithTimeout(ctx, searchServiceTimeout)
 	defer cancel()
 	state, err := env.StateStore.Load()
@@ -155,44 +193,62 @@ func askService[T any](ctx context.Context, env *Environment, method string, par
 	}
 	highest := state.LastBlockHeight
 	var deadline time.Time
-	if maxHeight > 0 && maxHeight < highest {
-		highest = maxHeight
+	if heights.max > 0 && heights.max < highest {
+		highest = heights.max
 	} else {
 		deadline = env.SearchService.catchUpDeadline(highest)
 	}
-	if err := env.SearchService.requireCoverage(ctx, env.BlockStore.Base(), highest, deadline); err != nil {
+	// The node's index can hold heights below its lowest block, so only the search
+	// itself or the start of the chain limits the range.
+	lowest := min(max(heights.min, state.InitialHeight, 1), highest)
+	coverageCtx, cancelCoverage := context.WithTimeout(ctx, searchCoverageTimeout)
+	defer cancelCoverage()
+	if err := env.requireCoverage(coverageCtx, state, lowest, highest, deadline); err != nil {
 		return nil, err
 	}
 	result := new(T)
-	if err := env.SearchService.call(ctx, method, params, result); err != nil {
+	if err := env.SearchService.call(ctx, method, params(state.LastBlockHeight), result); err != nil {
 		return nil, err
 	}
 	return result, finish(result)
 }
 
-// queryMaxHeight returns the upper bound that a query sets on the height key, or
-// zero without one. A query that does not parse has none, and fails later.
-func queryMaxHeight(text, heightKey string) int64 {
+// queryHeights returns the bounds that a query sets on the height key. The node
+// parses the query itself, since the service receives a longer text and would
+// describe a syntax error differently.
+func queryHeights(text, heightKey string) (heightRange, error) {
 	if len(text) > maxQueryLength {
-		return 0
+		return heightRange{}, errors.New("maximum query length exceeded")
 	}
 	q, err := cmtquery.New(text)
 	if err != nil {
-		return 0
+		return heightRange{}, err
 	}
 	conditions, err := q.ConditionsWithExactDecimals()
 	if err != nil {
-		return 0
+		return heightRange{}, nil // the search reports it
 	}
-	_, heights, err := indexer.ExtractHeightFilter(conditions, heightKey)
+	_, found, err := indexer.ExtractHeightFilter(conditions, heightKey)
 	if err != nil {
-		return 0
+		return heightRange{}, nil // the search reports it
 	}
-	upper, ok := heights.UpperBound.(*big.Int)
-	if !ok || !upper.IsInt64() {
-		return 0
+	bound := func(value any) int64 {
+		height, ok := value.(*big.Int)
+		if !ok || !height.IsInt64() {
+			return 0
+		}
+		return max(0, height.Int64())
 	}
-	return max(0, upper.Int64())
+	return heightRange{bound(found.LowerBound), bound(found.UpperBound)}, nil
+}
+
+// limitQuery ends a search at the height, so that every page, total and block
+// belongs to the part of the chain that the node has.
+func limitQuery(text, heightKey string, heights heightRange, height int64) string {
+	if heights.max > 0 && heights.max <= height {
+		return text
+	}
+	return fmt.Sprintf("%s AND %s <= %d", text, heightKey, height)
 }
 
 // orEmpty undoes the JSON decoder's change of an empty list to nil, which the

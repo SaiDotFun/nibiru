@@ -212,9 +212,9 @@ max_subscriptions_per_client = {{ .RPC.MaxSubscriptionsPerClient }}
 websocket_compression = {{ .RPC.WebSocketCompression }}
 
 # URL of a service that answers tx_search, block_search and event_search in
-# place of the node's own indexes, such as "http://127.0.0.1:26659". The node
-# answers when the service fails or has not indexed all of the node's blocks.
-# Empty turns this off.
+# place of the node's own indexes, such as "http://127.0.0.1:26659". It must lead
+# to one service, not to a load balancer over several. The node answers when the
+# service fails or has not indexed the heights of the search. Empty turns this off.
 search_service_url = "{{ .RPC.SearchServiceURL }}"
 
 # Experimental parameter to specify the maximum number of events a node will

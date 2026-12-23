@@ -122,6 +122,12 @@ func (f SearchFilter) matches(tx *abci.TxResult) bool {
 		f.matchesEvents(tx.Result.Events)
 }
 
+// Validate reports why SearchFilter would refuse the filter.
+func (f SearchFilter) Validate() error {
+	_, err := f.candidatePrefix()
+	return err
+}
+
 func (f SearchFilter) candidatePrefix() ([]byte, error) {
 	if f.MinHeight < 0 || f.MaxHeight < 0 || (f.MaxHeight > 0 && f.MinHeight > f.MaxHeight) {
 		return nil, errors.New("invalid transaction height range")
