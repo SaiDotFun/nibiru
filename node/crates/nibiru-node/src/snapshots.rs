@@ -3,7 +3,6 @@
 
 use std::collections::HashSet;
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use flate2::{read::GzDecoder, write::GzEncoder, Compression};
@@ -16,7 +15,6 @@ use nibiru_std::proto::cosmos::base::snapshots::v1beta1::{
     SnapshotExtensionMeta, SnapshotExtensionPayload,
 };
 use prost::Message;
-use sha2::{Digest, Sha256};
 
 /// The format of both extensions of the Go node.
 const FORMAT: u32 = 1;
@@ -36,16 +34,20 @@ pub(crate) struct NodeSnapshots {
 
 impl NodeSnapshots {
     /// Starts a snapshot if one is due after the block of this height.
-    pub fn after_block(&self, store: &FlatStore, code_dir: &Path) -> Result<()> {
+    pub fn after_block(
+        &self,
+        store: &FlatStore,
+        wasm: &Arc<WasmHost>,
+    ) -> Result<()> {
         let view = store.latest()?;
         if self.interval == 0 || view.height() % self.interval != 0 {
             return Ok(());
         }
         let hashes = code_hashes(&view)?;
-        let dir = code_dir.to_path_buf();
+        let wasm = wasm.clone();
         self.adapter
             .create_in_background(view, self.keep, move |out| {
-                write_codes(&dir, &hashes, out)
+                write_codes(&wasm, &hashes, out)
             });
         Ok(())
     }
@@ -66,29 +68,22 @@ fn code_hashes(state: &dyn KvRead) -> Result<Vec<Vec<u8>>> {
     Ok(hashes)
 }
 
-/// shortcut: this is where the Wasm host keeps the code. Use its `code(hash)`
-/// once it has that.
-pub(crate) fn code_dir(wasm_dir: &Path) -> PathBuf {
-    wasm_dir.join("state/wasm")
-}
-
-fn code_file(dir: &Path, hash: &[u8]) -> PathBuf {
-    dir.join(format!("{}.wasm", hex::encode(hash)))
-}
-
 /// Fails if a contract could not run because its code is not here.
-pub(crate) fn check_codes(dir: &Path, state: &dyn KvRead) -> Result<()> {
+pub(crate) fn check_codes(wasm: &WasmHost, state: &dyn KvRead) -> Result<()> {
     for hash in code_hashes(state)? {
-        if !code_file(dir, &hash).is_file() {
-            let hash = hex::encode(hash);
-            return Err(Error::Store(format!("no Wasm code {hash}")));
-        }
+        read_code(wasm, &hash)?;
     }
     Ok(())
 }
 
+fn read_code(wasm: &WasmHost, hash: &[u8]) -> Result<Vec<u8>> {
+    wasm.code(hash).map_err(|e| {
+        Error::Store(format!("Wasm code {}: {e}", hex::encode(hash)))
+    })
+}
+
 fn write_codes<W: Write>(
-    dir: &Path,
+    wasm: &WasmHost,
     hashes: &[Vec<u8>],
     out: &mut ItemWriter<W>,
 ) -> Result<()> {
@@ -98,11 +93,7 @@ fn write_codes<W: Write>(
         format: FORMAT,
     }))?;
     for hash in hashes {
-        let code = std::fs::read(code_file(dir, hash)).map_err(failed)?;
-        if Sha256::digest(&code)[..] != hash[..] {
-            let hash = hex::encode(hash);
-            return Err(Error::Store(format!("corrupt Wasm code {hash}")));
-        }
+        let code = read_code(wasm, hash)?;
         let mut zip = GzEncoder::new(vec![], Compression::default());
         zip.write_all(&code).map_err(failed)?;
         let payload = zip.finish().map_err(failed)?.into();

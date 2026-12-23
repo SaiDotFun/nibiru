@@ -112,11 +112,11 @@ pub(crate) fn sudo_text(
     Ok((data, events))
 }
 
-/// Whether the contract itself returned this error. Any other failure of a
-/// call can be a fault of this node.
+/// Whether the contract itself returned this error. Go stops at any other
+/// failure of the call.
 fn is_refusal(error: &wasm::Error) -> bool {
-    // shortcut: the Wasm host gives its own failures the same code, so this
-    // compares their texts. Use an error kind once the host has one.
+    // shortcut: the VM's failures have the same code, so this compares their
+    // texts. Use an error kind once the host has one for them.
     const HOST_FAILURES: [&str; 4] = [
         "Error calling the VM",
         "Caught panic",
