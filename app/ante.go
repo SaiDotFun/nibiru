@@ -52,14 +52,10 @@ func NewAnteHandlerNonEVM(
 	}
 	return sdk.ChainAnteDecorators(
 		ante.AnteDecPreventEthereumTxMsgs{}, // reject MsgEthereumTxs
-		ante.AnteDecAuthzGuard{},            // disable certain messages in authz grant "generic"
 		authante.NewSetUpContextDecorator(),
 		ante.AnteDecZeroGasActors{PublicKeepers: pk},
 		wasmkeeper.NewLimitSimulationGasDecorator(opts.WasmConfig.SimulationGasLimit),
 		wasmkeeper.NewCountTXDecorator(opts.TxCounterStoreKey),
-		// TODO: bug(security): Authz is unsafe. Let's include a guard to make
-		// things safer.
-		// ticket: https://github.com/NibiruChain/nibiru/issues/1915
 		authante.NewExtensionOptionsDecorator(opts.ExtensionOptionChecker),
 		authante.NewValidateBasicDecorator(),
 		contractJSON,

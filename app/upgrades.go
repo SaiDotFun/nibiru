@@ -1,9 +1,15 @@
 package app
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"fmt"
+	"slices"
 
+	cmtproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 	_ "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/docs/statik"
+	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
+	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	crisistypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis/types"
@@ -61,19 +67,92 @@ func (app *NibiruApp) setUpgradeHandlers() {
 	}
 }
 
+// layoutStore is the part of a commit multistore that the store retirement
+// check reads.
+type layoutStore interface {
+	StoreKeysByName() map[string]storetypes.StoreKey
+	LastCommitID() storetypes.CommitID
+	GetCommitInfo(ver int64) (*storetypes.CommitInfo, error)
+}
+
 func (app *NibiruApp) setUpgradeStoreLoaders() {
 	upgradeInfo, err := app.UpgradeKeeper.ReadUpgradeInfoFromDisk()
 	if err != nil {
 		panic(fmt.Sprintf("failed to read upgrade info from disk: %s", err.Error()))
 	}
 
-	if app.UpgradeKeeper.IsSkipHeight(upgradeInfo.Height) {
-		return
+	var changes storetypes.StoreUpgrades
+	var retiringInertStores bool
+	if !app.UpgradeKeeper.IsSkipHeight(upgradeInfo.Height) {
+		for _, u := range Upgrades {
+			if upgradeInfo.Name == u.UpgradeName {
+				changes = u.StoreUpgrades
+				_, retiringInertStores = u.Handler.(upgrades.InertStoreRetirement)
+				app.SetStoreLoader(upgradetypes.UpgradeStoreLoader(upgradeInfo.Height, &changes))
+				break
+			}
+		}
 	}
 
-	for _, u := range Upgrades {
-		if upgradeInfo.Name == u.UpgradeName {
-			app.SetStoreLoader(upgradetypes.UpgradeStoreLoader(upgradeInfo.Height, &u.StoreUpgrades))
+	// Leave retired stores unmounted. The next commit excludes their roots
+	// without scanning historical keys. Only the test plan permits this
+	// transition. The old physical trees remain until a clean restore.
+	ms, ok := app.CommitMultiStore().(layoutStore)
+	if !ok {
+		panic(fmt.Sprintf("store retirement check: %T does not report its store layout", app.CommitMultiStore()))
+	}
+	// Keep the retired prefixes reserved on subsequent restarts, even
+	// when a different upgrade is scheduled.
+	retired := upgrades.InertStoreRetirement{}.RetiredStoreNames()
+	for _, name := range retired {
+		if ms.StoreKeysByName()[name] != nil {
+			panic(fmt.Sprintf("retired store %s is still mounted", name))
 		}
+	}
+	last := ms.LastCommitID().Version
+	if last == 0 {
+		return
+	}
+	info, err := ms.GetCommitInfo(last)
+	if err != nil {
+		panic(err)
+	}
+	detached := 0
+	for _, store := range info.StoreInfos {
+		if ms.StoreKeysByName()[store.Name] != nil {
+			continue
+		}
+		if !retiringInertStores || upgradeInfo.Height != last+1 || !changes.IsDeleted(store.Name) || !slices.Contains(retired, store.Name) {
+			panic(fmt.Sprintf("cannot drop %s without a scheduled store deletion at height %d", store.Name, last+1))
+		}
+		if store.Name == deprecatedIBCFeeStoreKey {
+			// The IAVL empty-tree hash is the only one possible here: this
+			// binary refuses to start while a retired store is still in the
+			// last commit unless the retirement runs at the next height, so
+			// the retirement precedes any flat-store cutover.
+			empty := sha256.Sum256(nil)
+			if !bytes.Equal(store.CommitId.Hash, empty[:]) {
+				panic("feeibc must be empty before retirement")
+			}
+		}
+		detached++
+	}
+	if retiringInertStores && upgradeInfo.Height == last+1 {
+		if detached != len(retired) || len(changes.Deleted) != detached {
+			panic("incomplete store retirement layout")
+		}
+		// A stale local upgrade-info.json cannot authorize a layout change.
+		load := upgradetypes.UpgradeStoreLoader(upgradeInfo.Height, &changes)
+		app.SetStoreLoader(func(ms sdk.CommitMultiStore) error {
+			if err := load(ms); err != nil {
+				return err
+			}
+			ctx := app.NewUncachedContext(true, cmtproto.Header{Height: last, Time: info.Timestamp})
+			plan, found := app.UpgradeKeeper.GetUpgradePlan(ctx)
+			if !found || plan.Name != upgradeInfo.Name || plan.Height != upgradeInfo.Height {
+				return fmt.Errorf("store retirement requires committed upgrade %q at height %d", upgradeInfo.Name, upgradeInfo.Height)
+			}
+			return nil
+		})
 	}
 }

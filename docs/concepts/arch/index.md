@@ -71,7 +71,7 @@ Production-grade modules imported from the Cosmos-SDK:
 | Module | Active?   | Description |
 | --- | --- | --- |
 |  [auth][cosmos-x-auth]    |  ✔️ | Authentication of accounts and transactions for Cosmos SDK application. |
-|  [authz][cosmos-x-authz]    |  ✔️ | Authorization for accounts to perform actions on behalf of other accounts. |
+|  [authz][cosmos-x-authz]    |  ✖️ | Removed. Authorization for accounts to act on behalf of other accounts. |
 |  [bank][cosmos-x-bank]    |  ✔️ | Token transfer functionalities. |
 |  [base][cosmos-x-base]    |  ✔️ |
 |  [capability][cosmos-x-capability]  |  ✔️ | Object capability implementation. |

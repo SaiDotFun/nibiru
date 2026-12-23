@@ -3,7 +3,7 @@
 | Module       | Description                                                                                                                  |
 | --- | --- |
 | [x/auth](./auth.md)         | Manages accounts and their authentication, enabling secure user interactions with the Nibiru blockchain.                     |
-| [x/authz](./authz.md)        | Allows accounts to grant and manage permissions for other accounts to perform actions on their behalf.                       |
+| [x/authz](./authz.md)        | Removed. Its messages fail; the types stay so old transactions decode.                                                       |
 | [x/bank](./bank.md)         | Facilitates token transfers between accounts and tracks account balances for various denominations.                          |
 | [x/capability](./capability.md)   | Provides a framework for managing capabilities and secure access to resources within the Nibiru ecosystem.                   |
 | [x/consensus](./consensus.md)    | Functionality to modify CometBFT's ABCI consensus params.         |
