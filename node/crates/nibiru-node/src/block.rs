@@ -5,11 +5,15 @@ use nibiru_bft_types::{merkle::sha256, Time};
 use nibiru_node_fees::TxGas;
 use nibiru_node_store::store_key;
 use nibiru_node_types::{BlockCtx, Error, KvRead, KvWrite, Result};
+use nibiru_node_wasm_host::keys;
 use nibiru_std::proto::cosmos::crypto::ed25519::PubKey;
 use nibiru_std::proto::cosmos::staking::v1beta1::{
     BondStatus, Params, Validator,
 };
 use prost::Message;
+
+/// The role of the staking contract.
+pub(crate) const STAKING: &str = "x/staking";
 
 const LAST_VALIDATOR_POWER: u8 = 0x11;
 const VALIDATORS: u8 = 0x21;
@@ -30,6 +34,15 @@ fn staking_key(prefix: u8, rest: &[u8]) -> Vec<u8> {
     store_key("staking", &[&[prefix], rest].concat())
 }
 
+/// Where the parameters and validators are. The staking contract keeps the
+/// module's keys and values in its own store. Headers stay in the module's.
+fn staking_records(state: &dyn KvRead) -> Result<Vec<u8>> {
+    Ok(match state.get(&keys::x_contract(STAKING))? {
+        Some(contract) => keys::contract_store(&contract),
+        None => store_key("staking", &[]),
+    })
+}
+
 fn header_key(height: u64) -> Vec<u8> {
     staking_key(HISTORICAL_INFO, height.to_string().as_bytes())
 }
@@ -39,7 +52,8 @@ fn corrupt(what: &str) -> impl FnOnce(prost::DecodeError) -> Error + '_ {
 }
 
 pub(crate) fn staking_params(state: &dyn KvRead) -> Result<Params> {
-    let bytes = state.get(&staking_key(PARAMS, &[]))?.unwrap_or_default();
+    let key = [staking_records(state)?, vec![PARAMS]].concat();
+    let bytes = state.get(&key)?.unwrap_or_default();
     Params::decode(&bytes[..]).map_err(corrupt("staking parameters"))
 }
 
@@ -97,13 +111,15 @@ pub(crate) fn track_header(
 
 /// The bonded validators in the order of consensus: by power, then by address.
 fn last_validators(state: &dyn KvRead) -> Result<Vec<Vec<u8>>> {
-    let start = staking_key(LAST_VALIDATOR_POWER, &[]);
-    let end = staking_key(LAST_VALIDATOR_POWER + 1, &[]);
+    let records = staking_records(state)?;
+    let key = |prefix, rest: &[u8]| [&records, &[prefix][..], rest].concat();
+    let start = key(LAST_VALIDATOR_POWER, &[]);
+    let end = key(LAST_VALIDATOR_POWER + 1, &[]);
     let mut validators = vec![];
     for record in state.range(Some(&start), Some(&end), false)? {
-        let (key, _) = record?;
+        let (power_key, _) = record?;
         let bytes = state
-            .get(&staking_key(VALIDATORS, &key[start.len()..]))?
+            .get(&key(VALIDATORS, &power_key[start.len()..]))?
             .ok_or_else(|| {
                 Error::Store("a bonded validator has no record".into())
             })?;
@@ -135,6 +151,7 @@ pub(crate) fn block_ctx(header: &Header) -> Result<BlockCtx> {
         time_unix_nanos: i64::try_from(time.unix_nanos())
             .map_err(|_| Error::Invalid("block time is out of range".into()))?,
         proposer: header.proposer_address.to_vec(),
+        last_commit_hash: header.last_commit_hash.to_vec(),
     })
 }
 
@@ -192,5 +209,41 @@ impl Env {
             last_committed,
             gas,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use nibiru_node_types::MemStore;
+
+    use super::*;
+    use crate::go_block_test::recorded_state;
+
+    #[test]
+    fn headers_are_the_same_with_the_staking_contract() {
+        let mut native = MemStore::default();
+        let mut contract = MemStore::default();
+        let address = [7; 32];
+        let role = keys::x_contract(STAKING);
+        contract.set(&role, &address).unwrap();
+        let store = store_key("staking", &[]);
+        for (key, value) in recorded_state() {
+            native.set(&key, &value).unwrap();
+            // The contract has the module's records under the same keys.
+            let moved = key.strip_prefix(&store[..]).map(|rest| {
+                [&keys::contract_store(&address)[..], rest].concat()
+            });
+            contract.set(&moved.unwrap_or(key), &value).unwrap();
+        }
+        assert!(!last_validators(&native).unwrap().is_empty());
+        let header = Header {
+            height: 1_000,
+            ..Default::default()
+        };
+        track_header(&mut native, &header).unwrap();
+        track_header(&mut contract, &header).unwrap();
+        let info = |state: &MemStore| state.get(&header_key(1_000)).unwrap();
+        assert!(info(&native).is_some());
+        assert_eq!(info(&contract), info(&native));
     }
 }

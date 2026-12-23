@@ -76,8 +76,10 @@ fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
 }
 
-pub(crate) fn upgrade_code() -> Vec<u8> {
-    let file = std::fs::File::open(repo().join("x/upgrade/x_upgrade.wasm.gz"));
+/// The committed contract of a Go module.
+pub(crate) fn code(module: &str) -> Vec<u8> {
+    let path = format!("x/{module}/x_{module}.wasm.gz");
+    let file = std::fs::File::open(repo().join(path));
     let mut code = vec![];
     flate2::read::GzDecoder::new(file.unwrap())
         .read_to_end(&mut code)
@@ -109,15 +111,15 @@ fn a_block_gives_the_results_and_records_of_the_go_node() {
     let dir = tempfile::tempdir().unwrap();
     let store = FlatStore::open(dir.path().join("state"), &STORES).unwrap();
     store.commit(1, start).unwrap();
-    let code =
+    let hackatom =
         std::fs::read(repo().join("x/wasm/testdata/hackatom.wasm")).unwrap();
     // The first step of every block asks this contract for a due upgrade.
-    let upgrade = upgrade_code();
+    let upgrade = code("upgrade");
     let config = Config {
         wasm_dir: dir.path().join("wasm"),
         min_gas_prices: vec![],
     };
-    let app = NodeApp::from_store(store, config, &[code, upgrade]).unwrap();
+    let app = NodeApp::from_store(store, config, &[hackatom, upgrade]).unwrap();
 
     let without_meter: Vec<_> = file
         .txs
