@@ -83,7 +83,9 @@ func ChooseStore(
 		}
 	}
 	if err != nil {
-		return false, fmt.Errorf("the node is still on IAVL at height %d: %w", source.last.Version, err)
+		return false, fmt.Errorf("the switch to the flat store did not finish. Nothing is lost: the state is in "+
+			"application.db at height %d. Remove the cause and start the node again with the same flags: %w",
+			source.last.Version, err)
 	}
 	atStep("finished")
 	return true, nil
@@ -206,6 +208,9 @@ func (s *Shadow) finish(ctx context.Context, source stoppedApp, height int64) (e
 func (s *Shadow) rebuild(ctx context.Context, appDB dbm.DB, source stoppedApp) (err error) {
 	resume, err := s.importing(source.last.Version)
 	if err != nil {
+		return err
+	}
+	if err := s.checkFree(freeToImport); err != nil && !resume {
 		return err
 	}
 	if !resume {

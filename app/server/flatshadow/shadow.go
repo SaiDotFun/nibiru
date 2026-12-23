@@ -20,6 +20,7 @@ import (
 	"github.com/cockroachdb/pebble"
 	dbm "github.com/cometbft/cometbft-db"
 
+	cmtcfg "github.com/NibiruChain/nibiru/v2/bft/config"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
@@ -52,16 +53,19 @@ type pebbleBacked interface{ DB() *pebble.DB }
 
 // Shadow is a running copy.
 type Shadow struct {
-	dataDir string
-	source  *pebble.DB
-	logger  log.Logger
-	keys    []types.StoreKey
-	pruning func(*multi.Store)
-	journal *journal.Journal
-	cancel  context.CancelFunc
-	check   bool
-	done    chan struct{}
-	store   atomic.Pointer[multi.Store] // set while following
+	dataDir  string
+	source   *pebble.DB
+	logger   log.Logger
+	keys     []types.StoreKey
+	pruning  func(*multi.Store)
+	journal  *journal.Journal
+	guard    *guard // nil outside a running copy
+	sink     *sink
+	closeErr error // read it after done has closed
+	cancel   context.CancelFunc
+	check    bool
+	done     chan struct{}
+	store    atomic.Pointer[multi.Store] // set while following
 }
 
 // Start records every block from now on and builds the copy in the background.
@@ -98,28 +102,110 @@ func Start(app any, appDB dbm.DB, dataDir string, check bool, logger log.Logger)
 	if err := s.claim(); err != nil {
 		return nil, err
 	}
+
+	// From here on a failure costs the copy, not the node.
+	s.guard = newGuard()
+	prepared := make(chan error, 1)
+	go func() { prepared <- s.prepare(cms.LastCommitID()) }()
 	var err error
-	if s.journal, err = journal.Open(filepath.Join(dataDir, journalDir), nil); err != nil {
-		return nil, err
+	select {
+	case err = <-prepared:
+	case <-s.guard.failed:
+		err = s.guard.err // prepare may never return
 	}
-	if err := s.recover(cms.LastCommitID()); err != nil {
-		return nil, errors.Join(err, s.journal.Close())
+	if err == nil {
+		s.sink = &sink{guard: s.guard, append: s.journal.Append}
+		// A chain upgrade that changes the stores fails here once.
+		err = capture.Attach(a.GetBaseApp(), s.sink)
+		if err != nil {
+			err = errors.Join(err, s.journal.Close(), s.free())
+		}
+	} else if outOfSpace(err) {
+		err = errors.Join(err, s.free())
 	}
-	if err = capture.Attach(a.GetBaseApp(), s.journal); err != nil {
-		// A chain upgrade that changes the stores ends up here once.
-		s.logger.Error("not building the flat copy in this run", "error", err.Error())
-		return nil, errors.Join(s.discard(), s.journal.Reset(), s.journal.Close())
+	if err != nil {
+		s.guard.fail(err)
+		s.logger.Error("no flat copy in this run; the node is not affected", "error", err.Error())
+		return nil, nil
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
-	go func() {
-		defer close(s.done)
-		if err := s.run(ctx); err != nil && ctx.Err() == nil {
-			s.logger.Error("the flat copy stopped; the node is not affected", "error", err.Error())
-		}
-	}()
+	go s.supervise(ctx)
 	return s, nil
+}
+
+// prepare opens the journal and decides whether an earlier copy can go on.
+func (s *Shadow) prepare(last types.CommitID) (err error) {
+	if s.journal, err = journal.Open(filepath.Join(s.dataDir, journalDir), s.guard.options()); err != nil {
+		return err
+	}
+	if err = s.recover(last); err == nil {
+		need := uint64(freeToKeep)
+		if _, height, copiedErr := s.copied(); copiedErr != nil {
+			err = copiedErr
+		} else if height == 0 {
+			need = freeToImport
+		}
+		err = errors.Join(err, s.checkFree(need))
+	}
+	if err != nil {
+		return errors.Join(err, s.journal.Close())
+	}
+	return nil
+}
+
+// supervise runs the copy, and cleans up after it unless a database hangs.
+func (s *Shadow) supervise(ctx context.Context) {
+	defer close(s.done)
+	ran := make(chan error, 1)
+	go func() { ran <- s.run(ctx) }()
+	var err error
+	finished := false
+	select {
+	case err = <-ran:
+		finished = true
+	case <-s.guard.failed:
+	case <-ctx.Done():
+	}
+	if stopped := ctx.Err() != nil; stopped {
+		err = errStopped
+	}
+	if err != nil {
+		s.guard.fail(err) // no block reaches the journal from now on
+	}
+	err = s.guard.err
+	if !errors.Is(err, errStopped) {
+		s.logger.Error("the flat copy stopped; the node is not affected", "error", err.Error())
+	}
+	s.cancel()
+	if !finished {
+		select {
+		case <-ran:
+			finished = true
+		case <-time.After(stopLimit):
+		}
+	}
+	if finished && s.sink.idle(stopLimit) {
+		s.closeErr = s.journal.Close()
+	}
+	if outOfSpace(err) {
+		if err := s.free(); err != nil {
+			s.logger.Error("failed to delete the flat copy", "error", err.Error())
+		}
+	}
+}
+
+// Note says, for the operator, what the next start has to do for the switch.
+func (s *Shadow) Note() string {
+	switch {
+	case s == nil || s.guard.Err() != nil:
+		return "there is no usable flat copy"
+	case s.Height() == 0:
+		return "the flat copy is still being imported"
+	default:
+		return ""
+	}
 }
 
 // Height is the last height the copy has committed, or 0 while it is imported.
@@ -130,11 +216,16 @@ func (s *Shadow) Height() int64 {
 	return 0
 }
 
-// Stop waits for the current block or import step and closes the copy.
+// Stop waits for the current block or import step and closes the copy. It gives
+// up waiting for a database that hangs.
 func (s *Shadow) Stop() error {
 	s.cancel()
-	<-s.done
-	return s.journal.Close()
+	select {
+	case <-s.done:
+		return s.closeErr
+	case <-time.After(3 * stopLimit):
+		return errors.New("the flat copy did not stop")
+	}
 }
 
 func (s *Shadow) path(name string) string { return filepath.Join(s.dataDir, name+".db") }
@@ -209,6 +300,15 @@ func syncDir(dir string) error {
 // discard deletes the copy. It renames the copy first, because every start reads
 // flat.db and a half-deleted one would stop a node that is on IAVL.
 func (s *Shadow) discard() error {
+	// claim has seen that no switch is recorded, and none can be while the
+	// application runs. Look at the marks again, because this cannot be undone.
+	if owned, err := s.owned(); err != nil {
+		return err
+	} else if used, err := exists(filepath.Join(s.dataDir, usedFile)); err != nil {
+		return err
+	} else if !owned || used {
+		return fmt.Errorf("%s is not a copy that may be deleted", s.path(flatName))
+	}
 	if err := os.RemoveAll(s.path(discardedName)); err != nil {
 		return err
 	}
@@ -254,11 +354,20 @@ func latestHeight(db dbm.DB) (int64, error) {
 }
 
 func (s *Shadow) openFlat() (dbm.DB, *pebble.DB, error) {
-	db, err := dbm.NewDB(flatName, dbm.PebbleDBBackend, s.dataDir)
+	db, err := s.open(flatName)
 	if err != nil {
 		return nil, nil, err
 	}
 	return db, db.(pebbleBacked).DB(), nil
+}
+
+// open opens a database of the copy. Without a guard, as in a node's own store,
+// a failed write ends the process.
+func (s *Shadow) open(name string) (dbm.DB, error) {
+	if s.guard == nil {
+		return cmtcfg.OpenDBWithLogger(name, dbm.PebbleDBBackend, s.dataDir, s.logger)
+	}
+	return openPebble(name, s.dataDir, s.guard.options())
 }
 
 func (s *Shadow) load(db *pebble.DB) (*multi.Store, error) {
@@ -330,15 +439,19 @@ func (s *Shadow) run(ctx context.Context) (err error) {
 }
 
 // report logs how far the copy is behind the node, until it has caught up and
-// again whenever it falls behind.
+// again whenever it falls behind. It gives the copy up before the disk is full.
 func (s *Shadow) report(ctx context.Context) {
-	tick := time.NewTicker(5 * time.Second)
+	tick := time.NewTicker(reportEvery)
 	defer tick.Stop()
 	for late := false; ; {
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
+		}
+		if err := s.checkFree(freeToKeep); err != nil {
+			s.guard.fail(err)
+			return
 		}
 		base, node, ok := s.journal.Range()
 		if !ok {
@@ -370,10 +483,11 @@ func (s *Shadow) importLive(ctx context.Context, db dbm.DB, raw *pebble.DB) (typ
 		if err := s.checkpoint(); err != nil {
 			return types.CommitID{}, err
 		}
-		src, err := dbm.NewDB(checkpointName, dbm.PebbleDBBackend, s.dataDir)
+		src, err := s.open(checkpointName)
 		if err != nil {
 			return types.CommitID{}, err
 		}
+		atStep("importing")
 		res, err = live.Import(ctx, src, db, live.Options{Progress: func(p live.Progress) {
 			s.logger.Debug("importing live state", "phase", p.Phase, "done", p.Done, "total", p.Total)
 		}})

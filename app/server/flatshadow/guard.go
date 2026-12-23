@@ -1,0 +1,175 @@
+package flatshadow
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/cockroachdb/pebble"
+	"github.com/cockroachdb/pebble/vfs"
+	dbm "github.com/cometbft/cometbft-db"
+
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/journal"
+)
+
+// The copy shares a disk with the node, so it must never be what fills it.
+// shortcut: fixed sizes that fit a live state of about 1 GB, measure the need
+// from the source once live states are several times larger.
+const (
+	freeToImport = 10 << 30
+	freeToKeep   = 5 << 30
+)
+
+var (
+	// A block waits this long for the journal, once. Then the copy is given up.
+	commitLimit = 500 * time.Millisecond
+	// A copy that does not stop within this time is left behind.
+	stopLimit = 10 * time.Second
+
+	reportEvery = 5 * time.Second
+)
+
+var (
+	errLowDisk = errors.New("not enough free disk space for the flat copy")
+	errStopped = errors.New("the flat copy was stopped")
+)
+
+// openPebble is set in builds that support Pebble.
+var openPebble func(name, dir string, opts *pebble.Options) (dbm.DB, error)
+
+// guard keeps the databases of a failing copy from stopping the node or making
+// it wait. Pebble reports a failed write through Logger.Fatalf and expects the
+// process to end there, which its default logger does. Only the copy and its
+// journal may use a guard. A node's own store has to stop at a failed write.
+type guard struct {
+	once   sync.Once
+	failed chan struct{}
+	err    error // read it after failed has closed
+}
+
+func newGuard() *guard { return &guard{failed: make(chan struct{})} }
+
+// fail gives the copy up. The first reason stays.
+func (g *guard) fail(err error) {
+	g.once.Do(func() {
+		g.err = err
+		close(g.failed)
+	})
+}
+
+// Err returns why the copy was given up, or nil.
+func (g *guard) Err() error {
+	select {
+	case <-g.failed:
+		return g.err
+	default:
+		return nil
+	}
+}
+
+// Infof implements pebble.Logger.
+func (g *guard) Infof(string, ...any) {}
+
+// Fatalf implements pebble.Logger. It never returns: if it did, Pebble would
+// report the lost write as a success. Pebble may hold its locks here, so the
+// database is unusable from now on and nobody may wait for it.
+func (g *guard) Fatalf(format string, args ...any) {
+	g.fail(fmt.Errorf(strings.ReplaceAll(format, ": %v", ": %w"), args...))
+	select {}
+}
+
+func (g *guard) options() *pebble.Options {
+	return &pebble.Options{Logger: g, EventListener: &pebble.EventListener{
+		// Pebble retries a failed flush for ever, and later writes wait for it.
+		BackgroundError: func(err error) {
+			if !errors.Is(err, pebble.ErrCancelledCompaction) {
+				g.fail(err)
+			}
+		},
+	}}
+}
+
+// sink hands the node's blocks to the journal, inside the node's commit.
+type sink struct {
+	*guard
+	mu     sync.Mutex // held during append
+	append func(journal.Entry) error
+}
+
+// Append implements capture.Sink.
+func (s *sink) Append(e journal.Entry) error {
+	if err := s.Err(); err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	go func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if err := s.Err(); err != nil {
+			done <- err
+			return
+		}
+		done <- s.append(e)
+	}()
+	limit := time.NewTimer(commitLimit)
+	defer limit.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-s.failed:
+	case <-limit.C:
+		s.fail(fmt.Errorf("writing block %d to the journal took more than %s", e.Height(), commitLimit))
+	}
+	return s.err
+}
+
+// Fail implements capture.Sink.
+func (s *sink) Fail(err error) { s.fail(err) }
+
+// idle waits until no append is running. After it returns true, none starts
+// again if the guard has failed.
+func (s *sink) idle(limit time.Duration) bool {
+	for end := time.Now().Add(limit); ; time.Sleep(time.Millisecond) {
+		if s.mu.TryLock() {
+			s.mu.Unlock()
+			return true
+		} else if time.Now().After(end) {
+			return false
+		}
+	}
+}
+
+// outOfSpace reports whether deleting the copy helps the node.
+func outOfSpace(err error) bool {
+	return errors.Is(err, syscall.ENOSPC) || errors.Is(err, errLowDisk) || errors.Is(err, journal.ErrFull)
+}
+
+// checkFree fails if a disk that the copy writes to has less than need left.
+func (s *Shadow) checkFree(need uint64) error {
+	for _, dir := range []string{s.dataDir, s.path(flatName)} {
+		usage, err := vfs.Default.GetDiskUsage(dir)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		if usage.AvailBytes < need {
+			return fmt.Errorf("%w: %d MiB is free in %s and it needs %d MiB",
+				errLowDisk, usage.AvailBytes>>20, dir, need>>20)
+		}
+	}
+	return nil
+}
+
+// free deletes the files of a copy that was given up.
+func (s *Shadow) free() error {
+	if err := s.discard(); err != nil {
+		return err
+	}
+	return os.RemoveAll(filepath.Join(s.dataDir, journalDir))
+}

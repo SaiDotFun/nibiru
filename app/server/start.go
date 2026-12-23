@@ -219,7 +219,7 @@ which accepts a path for the resulting pprof file.
 	cmd.Flags().String(AppDBBackend, "", "The type of database for application and snapshots databases")
 
 	cmd.Flags().Bool(dbconvert.FlagConvert, false, "Convert GoLevelDB databases to Pebble before starting")
-	cmd.Flags().Bool(flatshadow.Flag, false, "Build and follow a flat copy of the application state; the node keeps using IAVL")
+	cmd.Flags().Bool(flatshadow.Flag, false, "Build and follow a flat copy of the application state; the node keeps using IAVL. The copy needs 10 GiB of free disk space to start and deletes itself below 5 GiB")
 	cmd.Flags().Int64(flatshadow.SwitchFlag, 0, "With --"+flatshadow.Flag+": first height that runs on the flat store. The node exits with code 0 before it and switches when it is started again, which Restart=on-failure does not do. A node that is still catching up exits once with a failure instead; start it again as well (localnet only)")
 	cmd.Flags().Bool(flatshadow.StoreFlag, false, "Run the application on the flat store, which changes the app hash (localnet only)")
 
@@ -534,6 +534,10 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 				// After the capture, so that the copy has the last block.
 				if err := flatshadow.AttachGate(app, switchAt, func() {
 					logger.Info("stopping to switch to the flat store; the exit code is 0, so start the node again if nothing else does", "height", switchAt)
+					if note := shadow.Note(); note != "" {
+						logger.Error(note+": the next start imports the stopped application first, "+
+							"which takes longer and needs 10 GiB of free disk space", "height", switchAt)
+					}
 					close(switchDue)
 				}); err != nil {
 					return err

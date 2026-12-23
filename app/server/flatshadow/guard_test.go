@@ -1,0 +1,258 @@
+//go:build pebbledb
+
+package flatshadow
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/cockroachdb/pebble/vfs"
+	"github.com/stretchr/testify/require"
+
+	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
+
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/journal"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
+)
+
+// errorLog keeps the errors that a shadow logs.
+type errorLog struct {
+	log.Logger
+	mu     sync.Mutex
+	errors []string
+}
+
+func (l *errorLog) With(...any) log.Logger { return l }
+
+func (l *errorLog) Error(msg string, kv ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.errors = append(l.errors, fmt.Sprint(append([]any{msg}, kv...)...))
+}
+
+func (l *errorLog) requireOne(t *testing.T, reason string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	require.Len(t, l.errors, 1)
+	require.Contains(t, l.errors[0], "the node is not affected")
+	require.Contains(t, l.errors[0], reason)
+}
+
+// disk reports a chosen amount of free space.
+type disk struct {
+	vfs.FS
+	free atomic.Uint64
+}
+
+func (d *disk) GetDiskUsage(string) (vfs.DiskUsage, error) {
+	return vfs.DiskUsage{AvailBytes: d.free.Load()}, nil
+}
+
+func newDisk(t *testing.T, free uint64) *disk {
+	d := &disk{FS: vfs.Default}
+	d.free.Store(free)
+	vfs.Default = d
+	t.Cleanup(func() { vfs.Default = d.FS })
+	return d
+}
+
+func setTime(t *testing.T, limit *time.Duration, value time.Duration) {
+	old := *limit
+	*limit = value
+	t.Cleanup(func() { *limit = old })
+}
+
+func (n *node) startLogged() (*Shadow, *errorLog) {
+	l := &errorLog{Logger: log.NewNopLogger()}
+	s, err := Start(n.app, n.db, n.dir, false, l)
+	require.NoError(n.t, err)
+	return s, l
+}
+
+func (n *node) requireNoCopy() {
+	for _, name := range []string{"flat.db", "flat-source.db", "flat-discarded.db", journalDir} {
+		require.NoDirExists(n.t, filepath.Join(n.dir, name))
+	}
+}
+
+// Whatever fails, the node commits its blocks in time, the log has one error,
+// and a later start builds a new copy.
+func TestAFailingCopyIsGivenUp(t *testing.T) {
+	setTime(t, &stopLimit, time.Second)
+	setTime(t, &commitLimit, 200*time.Millisecond)
+	setTime(t, &reportEvery, 10*time.Millisecond)
+	release := make(chan struct{})
+	defer close(release)
+	for _, tc := range []struct {
+		name    string
+		fail    func(*Shadow, *disk)
+		reason  string
+		deleted bool
+	}{
+		{"the journal is full", func(s *Shadow, _ *disk) {
+			s.sink.append = func(journal.Entry) error { return fmt.Errorf("%w: planted", journal.ErrFull) }
+		}, "size limit", true},
+		{"the journal returns an error", func(s *Shadow, _ *disk) {
+			s.sink.append = func(journal.Entry) error { return errors.New("planted") }
+		}, "planted", false},
+		{"the journal hangs", func(s *Shadow, _ *disk) {
+			s.sink.append = func(journal.Entry) error { <-release; return nil }
+		}, "took more than", false},
+		{"the disk is nearly full", func(_ *Shadow, d *disk) { d.free.Store(freeToKeep - 1) }, "not enough free disk space", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newDisk(t, freeToImport)
+			n := newNode(t)
+			n.blocks(2)
+			s, l := n.startLogged()
+			n.blocks(1)
+			require.Eventually(t, func() bool { return s.Height() == n.height }, time.Minute, time.Millisecond)
+
+			tc.fail(s, d)
+			begun := time.Now()
+			n.blocks(1)
+			require.Less(t, time.Since(begun), 2*time.Second)
+			<-s.guard.failed
+			begun = time.Now()
+			n.blocks(5)
+			require.Less(t, time.Since(begun), 2*time.Second, "the limit applies once")
+			require.EqualValues(t, 9, n.app.LastBlockHeight())
+			require.NotEmpty(t, s.Note())
+			begun = time.Now()
+			require.NoError(t, s.Stop())
+			require.Less(t, time.Since(begun), 3*time.Second)
+			l.requireOne(t, tc.reason)
+			if tc.deleted {
+				n.requireNoCopy()
+			}
+
+			if tc.name == "the journal hangs" {
+				return // this process still holds the journal's lock
+			}
+			d.free.Store(freeToImport)
+			n.restart()
+			s, l = n.startLogged()
+			n.blocks(2)
+			n.stopCaughtUp(s)
+			for _, line := range l.errors {
+				require.Contains(t, line, "rebuilding the flat copy", "it must notice the missing blocks")
+			}
+		})
+	}
+}
+
+// At the switch height a copy that was given up is imported again, and a disk
+// that is too full for that stops the start with advice.
+func TestSwitchAfterTheCopyWasGivenUp(t *testing.T) {
+	d := newDisk(t, freeToImport)
+	n := newNode(t)
+	n.blocks(2)
+	s, _ := n.startLogged()
+	n.blocks(1)
+	require.Eventually(t, func() bool { return s.Height() == n.height }, time.Minute, time.Millisecond)
+	s.sink.append = func(journal.Entry) error { return errors.New("planted") }
+	n.blocks(1)
+	require.NoError(t, s.Stop())
+	require.NoError(t, n.db.Close())
+
+	d.free.Store(freeToImport - 1)
+	_, err := choose(n.dir, n.height+1)
+	require.ErrorContains(t, err, "Nothing is lost")
+	require.ErrorContains(t, err, "start the node again")
+	require.ErrorIs(t, err, errLowDisk)
+	flat, err := choose(n.dir, 0)
+	require.NoError(t, err)
+	require.False(t, flat)
+
+	d.free.Store(freeToImport)
+	flat, err = choose(n.dir, n.height+1)
+	require.NoError(t, err)
+	require.True(t, flat)
+}
+
+func TestNoCopyWithoutFreeSpace(t *testing.T) {
+	newDisk(t, freeToImport-1)
+	n := newNode(t)
+	n.blocks(2)
+	s, l := n.startLogged()
+	require.Nil(t, s)
+	l.requireOne(t, "not enough free disk space")
+	n.requireNoCopy()
+	n.blocks(2)
+}
+
+func TestTheDiskFillsDuringTheImport(t *testing.T) {
+	setTime(t, &stopLimit, time.Second)
+	armed := failWrites(t, "flat.db", syscall.ENOSPC)
+	atStep = func(step string) { armed.Store(step == "importing" || armed.Load()) }
+	t.Cleanup(func() { atStep = func(string) {} })
+	n := newNode(t)
+	n.blocks(2)
+	s, l := n.startLogged()
+	n.blocks(1)
+	<-s.guard.failed
+	n.blocks(3)
+	require.NoError(t, s.Stop())
+	l.requireOne(t, "no space left")
+	n.requireNoCopy()
+}
+
+// SIGTERM ends in Stop. It must not wait for the import, which goes on later.
+func TestStopDuringTheImport(t *testing.T) {
+	n := newNode(t)
+	for _, key := range n.app.GetStoreKeys() {
+		if key.Name() == "upgrade" {
+			store := n.app.CommitMultiStore().GetCommitKVStore(key).(types.KVStore)
+			for i := range 200_000 {
+				store.Set(fmt.Appendf([]byte{0xEE}, "%08d", i), make([]byte, 100))
+			}
+		}
+	}
+	n.blocks(2)
+	importing := make(chan struct{}, 1)
+	atStep = func(step string) {
+		if step == "importing" {
+			importing <- struct{}{}
+		}
+	}
+	t.Cleanup(func() { atStep = func(string) {} })
+	s, l := n.startLogged()
+	n.blocks(1)
+	<-importing
+	time.Sleep(20 * time.Millisecond)
+	begun := time.Now()
+	require.NoError(t, s.Stop())
+	took := time.Since(begun)
+	t.Logf("stopped after %s", took)
+	require.Zero(t, s.Height(), "the import had not finished")
+	require.Less(t, took, 2*time.Second)
+	require.Empty(t, l.errors)
+
+	n.restart()
+	s, _ = n.startLogged()
+	n.blocks(1)
+	n.stopCaughtUp(s)
+	<-importing
+}
+
+func TestDiscardRefusesANodesState(t *testing.T) {
+	for _, mark := range []string{"", usedFile} {
+		dir := t.TempDir()
+		s := &Shadow{dataDir: dir}
+		require.NoError(t, os.Mkdir(s.path(flatName), 0o755))
+		if mark != "" {
+			require.NoError(t, os.WriteFile(filepath.Join(dir, ownedFile), nil, 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, mark), nil, 0o600))
+		}
+		require.ErrorContains(t, s.discard(), "not a copy that may be deleted")
+		require.ErrorContains(t, s.free(), "not a copy that may be deleted")
+		require.DirExists(t, s.path(flatName))
+	}
+}
