@@ -61,17 +61,18 @@ impl Snapshots {
     pub fn list(&self) -> Result<Vec<Snapshot>> {
         let mut out = Vec::new();
         for height in self.heights()? {
-            let path = self.dir.join(height.to_string()).join(INFO);
-            match fs::read(path) {
-                Ok(info) => {
-                    out.push(Snapshot::decode(&info[..]).map_err(db_err)?);
-                }
-                // Pruned since the folder was read.
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(db_err(e)),
-            }
+            out.extend(self.info(height)?);
         }
         Ok(out)
+    }
+
+    /// `None` if a prune removed the snapshot after its height was listed.
+    pub(crate) fn info(&self, height: u64) -> Result<Option<Snapshot>> {
+        match fs::read(self.dir.join(height.to_string()).join(INFO)) {
+            Ok(bytes) => Snapshot::decode(&bytes[..]).map(Some).map_err(db_err),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(db_err(e)),
+        }
     }
 
     /// One chunk, or `None` if this node does not have it.
