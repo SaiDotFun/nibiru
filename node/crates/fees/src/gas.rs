@@ -75,7 +75,10 @@ const ITER_NEXT: u64 = 30;
 /// with `KVGasConfig` prices. Keys are state keys, and the store name in front
 /// is free.
 ///
-/// `KvRead` has no `has`, so a range over exactly one key counts as one.
+/// `KvRead` has no `has`, and code that only holds a `dyn KvRead` needs one. So
+/// in `acc` and `bank`, a range over exactly one key counts as `Has`. The Go
+/// node never iterates like that there, and contracts, which might, keep their
+/// records in `wasm`. Remove this once the trait has the method.
 pub struct GasKv<'a> {
     store: &'a mut dyn KvWrite,
     meter: RefCell<&'a mut dyn GasMeter>,
@@ -89,6 +92,19 @@ impl<'a> GasKv<'a> {
     /// Charges for work other than store operations.
     pub fn consume(&self, amount: u64) -> Result<()> {
         self.meter.borrow_mut().consume(amount)
+    }
+
+    pub fn has(&self, key: &[u8]) -> Result<bool> {
+        self.consume(HAS)?;
+        Ok(self.store.get(key)?.is_some())
+    }
+
+    /// The price of opening an iterator on `row`, and of moving on from it.
+    fn seek(&self, row: Option<&(Vec<u8>, Vec<u8>)>) -> Result<()> {
+        if let Some((key, value)) = row {
+            self.per_byte(READ_BYTE, key, value)?;
+        }
+        self.consume(ITER_NEXT)
     }
 
     fn per_byte(&self, price: u64, state_key: &[u8], value: &[u8]) -> Result<()> {
@@ -106,24 +122,34 @@ impl KvRead for GasKv<'_> {
         Ok(value)
     }
 
+    /// The first row is paid for when the iterator opens, and every row again
+    /// when the iterator leaves it.
     fn range<'a>(
         &'a self,
         start: Option<&[u8]>,
         end: Option<&[u8]>,
         reverse: bool,
     ) -> Result<RecordIter<'a>> {
-        let records = self.store.range(start, end, reverse)?;
+        let mut rows = self.store.range(start, end, reverse)?;
         if let (Some(start), Some([head @ .., 0])) = (start, end) {
-            if head == start {
+            let (store, _) = nibiru_node_store::split_store_key(start)?;
+            if head == start && (store == "acc" || store == "bank") {
                 self.consume(HAS)?;
-                return Ok(records);
+                return Ok(rows);
             }
         }
-        Ok(Box::new(records.map(move |record| {
-            let (key, value) = record?;
-            self.per_byte(READ_BYTE, &key, &value)?;
-            self.consume(ITER_NEXT)?;
-            Ok((key, value))
+        let mut row = rows.next().transpose()?;
+        self.seek(row.as_ref())?;
+        let mut opened = false;
+        Ok(Box::new(std::iter::from_fn(move || {
+            if std::mem::replace(&mut opened, true) {
+                let left = row.take()?;
+                row = match self.seek(Some(&left)).and_then(|()| rows.next().transpose()) {
+                    Ok(row) => row,
+                    Err(e) => return Some(Err(e)),
+                };
+            }
+            row.clone().map(Ok)
         })))
     }
 }
@@ -148,24 +174,50 @@ mod tests {
 
     use super::*;
 
+    /// Replays `testdata/gas.json`, which the Go `gaskv` store produced.
     #[test]
-    fn store_operations_cost_what_gaskv_charges() {
-        let (mut store, mut gas) = (MemStore::default(), TxGas::finite(100_000));
+    fn matches_the_go_gaskv_store() {
+        #[derive(serde::Deserialize)]
+        struct Op {
+            op: String,
+            key: String,
+            value: String,
+            end: Option<String>,
+            reverse: bool,
+            take: i64,
+            rows: usize,
+            gas: u64,
+        }
+        let ops: Vec<Op> = serde_json::from_str(include_str!("../testdata/gas.json")).unwrap();
+        let (mut store, mut gas) = (MemStore::default(), TxGas::unbounded(0));
+        for (i, op) in ops.iter().enumerate() {
+            let state_key = |text: &str| store_key("wasm", &hex::decode(text).unwrap());
+            let key = state_key(&op.key);
+            let mut kv = GasKv::new(&mut store, &mut gas);
+            match op.op.as_str() {
+                "set" => kv.set(&key, &hex::decode(&op.value).unwrap()).unwrap(),
+                "get" => drop(kv.get(&key).unwrap()),
+                "has" => drop(kv.has(&key).unwrap()),
+                "delete" => kv.delete(&key).unwrap(),
+                "scan" => {
+                    let end = op.end.as_deref().map(state_key);
+                    let rows = kv.range(Some(&key), end.as_deref(), op.reverse).unwrap();
+                    let take = usize::try_from(op.take).unwrap_or(usize::MAX);
+                    assert_eq!(rows.take(take).map(|r| r.unwrap()).count(), op.rows, "op {i}");
+                }
+                op => panic!("{op}"),
+            }
+            assert_eq!(gas.used(), op.gas, "op {i} {}", op.op);
+        }
+    }
+
+    #[test]
+    fn existence_checks_through_the_trait_cost_the_same() {
+        let (mut store, mut gas) = (MemStore::default(), TxGas::finite(10_000));
         let key = store_key("bank", b"key");
-        let mut expect = 0;
-        let mut step = |cost: u64, op: &dyn Fn(&mut GasKv)| {
-            op(&mut GasKv::new(&mut store, &mut gas));
-            expect += cost;
-            assert_eq!(gas.used(), expect);
-        };
-        step(1000 + 3 * 3, &|kv| assert_eq!(kv.get(&key).unwrap(), None));
-        step(2000 + 30 * (3 + 5), &|kv| kv.set(&key, b"value").unwrap());
-        step(1000 + 3 * (3 + 5), &|kv| assert!(kv.get(&key).unwrap().is_some()));
-        step(1000, &|kv| assert!(crate::keys::has(kv, &key).unwrap()));
-        step(30 + 3 * (3 + 5), &|kv| {
-            assert_eq!(kv.range(Some(&store_key("bank", b"")), None, false).unwrap().count(), 1)
-        });
-        step(1000, &|kv| kv.delete(&key).unwrap());
+        store.set(&key, b"value").unwrap();
+        assert!(crate::keys::has(&GasKv::new(&mut store, &mut gas), &key).unwrap());
+        assert_eq!(gas.used(), 1000);
     }
 
     #[test]

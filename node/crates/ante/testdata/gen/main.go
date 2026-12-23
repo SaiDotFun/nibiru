@@ -46,6 +46,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/eth"
 	"github.com/NibiruChain/nibiru/v2/eth/crypto/ethsecp256k1"
 	"github.com/NibiruChain/nibiru/v2/eth/eip712"
+	"github.com/NibiruChain/nibiru/v2/eth/encoding"
 	"github.com/NibiruChain/nibiru/v2/evm"
 	"github.com/NibiruChain/nibiru/v2/evm/evmtest"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
@@ -507,7 +508,17 @@ func main() {
 	g.initial = g.dump(ctx)
 
 	amino := func(s signer) signer { s.mode = signing.SignMode_SIGN_MODE_LEGACY_AMINO_JSON; return s }
-	typed := func(s signer, f func([]byte) ([]byte, error)) signer { s.typed = f; return s }
+	// The node binary runs without the typed data codecs, so they are set only
+	// while signing.
+	codecs := encoding.MakeConfig()
+	typed := func(s signer, f func([]byte) ([]byte, error)) signer {
+		s.typed = func(doc []byte) ([]byte, error) {
+			eip712.SetEncodingConfig(codecs)
+			defer eip712.SetEncodingConfig(eip712.EncodingConfig{})
+			return f(doc)
+		}
+		return s
+	}
 	one := func(s signer) []signer { return []signer{s} }
 	sends := func(from sdk.AccAddress, n int) []sdk.Msg {
 		out := make([]sdk.Msg, n)
