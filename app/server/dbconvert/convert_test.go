@@ -173,18 +173,18 @@ func TestConvertAndCleanup(t *testing.T) {
 	requireConverted(t, home, want)
 	requireOriginals(t, home, want)
 
-	// A start that never reached a running node keeps the originals.
+	// Starts that follow a crash keep the originals.
 	require.NoError(t, Run(options(home)))
 	requireOriginals(t, home, want)
 
-	require.NoError(t, MarkStarted(home))
+	require.NoError(t, MarkCleanStop(home))
 	require.NoError(t, Run(options(home)))
 	requireConverted(t, home, want)
 	for name := range want {
 		require.NoDirExists(t, filepath.Join(home, "data", name)+originalSuffix)
 	}
 	require.NoFileExists(t, statePath(home))
-	require.NoError(t, MarkStarted(home))
+	require.NoError(t, MarkCleanStop(home))
 	require.NoFileExists(t, statePath(home))
 }
 
@@ -210,7 +210,7 @@ func TestKillAndResume(t *testing.T) {
 	t.Run("removed:3", func(t *testing.T) {
 		home, want := newHome(t)
 		require.NoError(t, Run(options(home)))
-		require.NoError(t, MarkStarted(home))
+		require.NoError(t, MarkCleanStop(home))
 		killAt(t, home, "removed:3", false)
 		require.NoError(t, Run(options(home)))
 		requireConverted(t, home, want)

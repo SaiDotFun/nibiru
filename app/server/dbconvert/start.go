@@ -103,7 +103,7 @@ func Command() *cobra.Command {
 Each database is copied, compared with its source record by record, and then
 exchanged. The command can be interrupted and run again. The originals are kept
 beside the new directories with the suffix ` + originalSuffix + ` until the node
-has started on Pebble and is started once more.`,
+has run on Pebble, stopped cleanly, and started once more.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := sdkserver.GetServerContextFromCmd(cmd)

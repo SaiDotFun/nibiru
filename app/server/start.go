@@ -308,9 +308,6 @@ func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
 	if err != nil {
 		tmos.Exit(err.Error())
 	}
-	if err := dbconvert.MarkStarted(home); err != nil {
-		return err
-	}
 
 	defer func() {
 		if err = svr.Stop(); err != nil {
@@ -327,6 +324,16 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 	cfg := ctx.Config
 	home := cfg.RootDir
 	logger := ctx.Logger
+
+	// Registered first, so it runs after every database has closed.
+	committedBlock := false
+	defer func() {
+		if _, stopped := err.(sdkserver.ErrorCode); stopped && committedBlock {
+			if err := dbconvert.MarkCleanStop(home); err != nil {
+				logger.Error("failed to record the clean stop", "error", err.Error())
+			}
+		}
+	}()
 
 	db, err := cmtcfg.OpenDBWithLogger("application", sdkserver.GetAppDBBackend(ctx.Viper), filepath.Join(home, "data"), ctx.Logger)
 	if err != nil {
@@ -409,6 +416,9 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 			return err
 		}
 
+		startHeight := tmNode.BlockStore().Height()
+		defer func() { committedBlock = tmNode.BlockStore().Height() > startHeight }()
+
 		if err := tmNode.Start(); err != nil {
 			logger.Error("failed start tendermint server", "error", err.Error())
 			return err
@@ -419,9 +429,6 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 				_ = tmNode.Stop()
 			}
 		}()
-		if err := dbconvert.MarkStarted(home); err != nil {
-			return err
-		}
 	}
 
 	// Add the tx service to the gRPC router. We only need to register this
