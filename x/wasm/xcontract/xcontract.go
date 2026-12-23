@@ -21,8 +21,10 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/NibiruChain/nibiru/v2/eth"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
 	wasmtypes "github.com/NibiruChain/nibiru/v2/x/wasm/types"
 )
@@ -232,10 +234,15 @@ func (c Contract[S]) stage(cache sdk.Context, create bool) (func() error, error)
 		if err != nil {
 			return nil, fmt.Errorf("encode %s instantiate message: %w", c.Label, err)
 		}
+		restore, err := c.takeEmptyAccount(cache, addr)
+		if err != nil {
+			return nil, err
+		}
 		created, _, err := bootstrap.Instantiate2(cache, codeID, c.Creator, nil, msg, c.Label, nil, salt, false)
 		if err != nil {
 			return nil, fmt.Errorf("instantiate %s: %w", c.Label, err)
 		}
+		restore()
 		if !created.Equals(addr) {
 			return nil, fmt.Errorf("%s address differs from prediction", c.Label)
 		}
@@ -332,6 +339,23 @@ func (c Contract[S]) checkSnapshot(ctx sdk.Context, addr sdk.AccAddress, snapsho
 		return fmt.Errorf("%s contract state differs from legacy state", c.Label)
 	}
 	return nil
+}
+
+// takeEmptyAccount lets the contract take over an existing account at addr
+// that has sequence 0, no public key and no code, keeping its account and
+// balance. The returned function puts the original account back.
+func (c Contract[S]) takeEmptyAccount(ctx sdk.Context, addr sdk.AccAddress) (func(), error) {
+	accounts := c.Wasm.AccountKeeper()
+	acc := accounts.GetAccount(ctx, addr)
+	if acc == nil {
+		return func() {}, nil
+	}
+	ethAcc, isEth := acc.(eth.EthAccountI)
+	if acc.GetSequence() != 0 || acc.GetPubKey() != nil || (isEth && ethAcc.Type() != eth.EthAccType_EOA) {
+		return nil, fmt.Errorf("account in use at %s address %s", c.Label, addr)
+	}
+	accounts.SetAccount(ctx, authtypes.NewBaseAccount(addr, nil, acc.GetAccountNumber(), 0))
+	return func() { accounts.SetAccount(ctx, acc) }, nil
 }
 
 // StateAt decodes the state stored by the instance at addr for role. It is
