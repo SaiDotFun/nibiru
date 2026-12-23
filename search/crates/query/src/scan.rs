@@ -54,6 +54,21 @@ pub trait ScanStore: SearchStore {
         reverse: bool,
     ) -> Result<PositionIter<'a>>;
 
+    /// How many canonical transactions at these heights have an event with
+    /// `kind.key == value`. `None` means that the store has to read every
+    /// position to know, and the engine then does that. Run `check` now and
+    /// then, and stop with its error.
+    fn count_txs(
+        &self,
+        _kind: &str,
+        _key: &str,
+        _value: &str,
+        _heights: (u64, u64),
+        _check: &dyn Fn() -> Result<()>,
+    ) -> Result<Option<u64>> {
+        Ok(None)
+    }
+
     /// Whether the transaction at this position is the one its hash resolves
     /// to in `tx_by_hash`. A hash can be included more than once. The highest
     /// (height, index) wins, whether that transaction succeeded or failed.

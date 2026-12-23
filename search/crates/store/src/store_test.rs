@@ -273,6 +273,121 @@ fn open(path: &Path) -> Store<Fjall> {
     Store::open_fjall(path, 64 << 20).unwrap()
 }
 
+/// Every total and page of a search for one value, against the blocks.
+fn check_totals(store: &Store<Fjall>, blocks: &[BlockRecord], ranges: &[(u64, u64)]) {
+    let mut last = BTreeMap::new();
+    for (b, tx) in blocks.iter().flat_map(|b| b.txs.iter().map(move |tx| (b, tx))) {
+        last.insert(tx.hash, (b.height, tx.index));
+    }
+    let canonical: HashSet<_> = last.into_values().collect();
+    let latest = blocks.last().unwrap().height;
+    let engine = nibiru_search_query::Engine { store, first: 1, latest, check: &|| Ok(()) };
+    for (kind, key) in [("wasm", "sender"), ("a", "b.c"), ("tx", "c"), ("tx", "hash")] {
+        for value in ["x", "1", "no such value"] {
+            let joined = format!("{kind}.{key}");
+            let has = |p: &Position, e: &Event| {
+                let mut same = e.attributes.iter().filter(|a| go_indexes(p, &e.kind, a));
+                same.any(|a| format!("{}.{}", e.kind, a.key) == joined && a.value == value)
+            };
+            let mut all: Vec<(u64, u32)> = all_events(blocks)
+                .into_iter()
+                .filter(|(p, e)| has(p, e))
+                .filter_map(|(p, _)| Some((p.height, p.tx?)))
+                .filter(|tx| canonical.contains(tx))
+                .collect();
+            all.dedup();
+            for &(from, to) in ranges {
+                let want: Vec<_> =
+                    all.iter().copied().filter(|tx| from <= tx.0 && tx.0 <= to).collect();
+                let label = format!("{joined}={value} in {from}..={to}");
+                let total = store.count_txs(kind, key, value, (from, to), &|| Ok(())).unwrap();
+                // Both `a` + `b.c` and `a.b` + `c` have this name.
+                let known = joined != "a.b.c";
+                assert_eq!(total, known.then_some(want.len() as u64), "{label}");
+
+                if joined == "tx.hash" || store.coverage().unwrap().len() > 1 {
+                    continue;
+                }
+                let query = format!("{joined}='{value}' AND tx.height>={from} AND tx.height<={to}");
+                for reverse in [false, true] {
+                    for page in [1, (want.len() as i64 + 6) / 7] {
+                        let request = nibiru_search_query::PageRequest {
+                            page: Some(page.max(1)),
+                            per_page: Some(7),
+                            reverse,
+                        };
+                        let got = engine.tx_search(&query, request).unwrap();
+                        let mut want = want.clone();
+                        if reverse {
+                            want.reverse();
+                        }
+                        let skip = (page.max(1) as usize - 1) * 7;
+                        let want_page: Vec<_> = want.iter().copied().skip(skip).take(7).collect();
+                        let items: Vec<_> = got.items.iter().map(|(h, tx)| (*h, tx.index)).collect();
+                        assert_eq!((got.total, items), (want.len() as u64, want_page), "{label}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Totals come from stored counts, except in windows that hold a transaction
+/// which a later block includes again.
+#[test]
+fn totals_match_the_blocks() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir.path().join("index"));
+    let mut blocks: Vec<_> = (1..=4500).map(block).collect();
+    for b in &mut blocks {
+        for tx in &mut b.txs {
+            tx.hash = [0; 32];
+            tx.hash[..8].copy_from_slice(&b.height.to_be_bytes());
+            tx.hash[8] = 1 + tx.index as u8;
+        }
+    }
+    // Repeats across windows and within a block. Windows 2 and 4 have none.
+    let with_txs = |from: usize, count: usize| {
+        (from..).find(|i| blocks[*i].txs.len() > count).unwrap()
+    };
+    let (a, b, c, twice) =
+        (with_txs(100, 0), with_txs(1500, 0), with_txs(3100, 0), with_txs(3200, 1));
+    let repeated = blocks[a].txs[0].hash;
+    blocks[b].txs[0].hash = repeated;
+    blocks[c].txs[0].hash = repeated;
+    blocks[twice].txs[1].hash = blocks[twice].txs[0].hash;
+
+    let ranges = [
+        (1, 4500),
+        (1, u64::MAX),
+        (1024, 4095),
+        (2048, 3071),
+        (2049, 3070),
+        (900, 1100),
+        (2500, 2500),
+        (blocks[b].height, blocks[b].height),
+        (blocks[a].height, blocks[c].height),
+        (9, 8),
+    ];
+    // The later inclusions arrive first, and heights are missing for a while.
+    let mut held_back = Vec::new();
+    for (i, chunk) in blocks.chunks(170).enumerate().rev() {
+        match i % 5 {
+            2 => held_back.push(chunk),
+            _ => store.append(chunk).unwrap(),
+        }
+    }
+    let present: Vec<_> =
+        blocks.iter().filter(|b| ((b.height - 1) / 170) % 5 != 2).cloned().collect();
+    check_totals(&store, &present, &ranges);
+    for chunk in held_back {
+        store.append(chunk).unwrap();
+    }
+    check_totals(&store, &blocks, &ranges);
+    while store.tidy().unwrap() {}
+    check_totals(&store, &blocks, &ranges);
+}
+
 #[test]
 fn compaction_keeps_every_answer() {
     let dir = tempfile::tempdir().unwrap();
