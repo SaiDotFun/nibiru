@@ -25,6 +25,12 @@ func BenchmarkBeginBlock(b *testing.B) {
 		k := *chain.EpochsKeeper
 		addr, _ := k.ContractAddr(base)
 		require.Equal(b, mode != "native", addr != nil)
+		if addr != nil {
+			// The first block after activation writes the deadline key.
+			_, err := k.RunContractEpochs(base, addr)
+			require.NoError(b, err)
+			require.False(b, k.ContractDue(base, addr))
+		}
 		for _, block := range []string{"ordinary", "rollover"} {
 			b.Run(mode+"/"+block, func(b *testing.B) {
 				var gas uint64
