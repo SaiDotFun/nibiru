@@ -16,7 +16,8 @@ mod store_test;
 use std::collections::BTreeMap;
 use std::hash::{BuildHasher, RandomState};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use nibiru_search_codec::{decode_head, decode_tx, require, BlockHead, Coverage};
 use nibiru_search_query::{PositionIter, ScanStore, ValueIter};
@@ -43,6 +44,7 @@ pub struct Store<E> {
     tidying: Mutex<()>,
     /// Keys the hash in `keys::Term`.
     secret: Vec<u8>,
+    scanned: Arc<AtomicU64>,
 }
 
 impl Store<Redb> {
@@ -90,11 +92,17 @@ impl<E: Engine> Store<E> {
                 secret
             }
         };
-        Ok(Self { engine, writer: Mutex::new(()), tidying: Mutex::new(()), secret })
+        Ok(Self { engine, writer: Mutex::new(()), tidying: Mutex::new(()), secret, scanned: Arc::default() })
     }
 
     pub fn engine(&self) -> &E {
         &self.engine
+    }
+
+    /// How many posting rows, block heads and transactions searches have read
+    /// since the store was opened.
+    pub fn scanned(&self) -> u64 {
+        self.scanned.load(Ordering::Relaxed)
     }
 
     pub fn engine_mut(&mut self) -> &mut E {
@@ -104,6 +112,7 @@ impl<E: Engine> Store<E> {
     /// The block without its transactions, or `None` if the height is not
     /// indexed.
     pub fn block_head(&self, height: u64) -> Result<Option<BlockHead>> {
+        self.scanned.fetch_add(1, Ordering::Relaxed);
         let bytes = self.engine.snapshot()?.get(Table::Block, &height.to_be_bytes())?;
         Ok(bytes.map(|b| decode_head(&b)).transpose()?)
     }
@@ -122,7 +131,7 @@ impl<E: Engine> Store<E> {
         reverse: bool,
     ) -> Result<PositionIter<'a>> {
         let snapshot = self.engine.snapshot()?;
-        let list = |term: Term| postings(&snapshot, term.key(&self.secret), heights, reverse);
+        let list = |term: Term| self.postings(&snapshot, term, heights, reverse);
         let mut lists = Vec::new();
         match by {
             EventKey::Kind(kind) => {
@@ -156,6 +165,43 @@ impl<E: Engine> Store<E> {
             }
         }
         Ok(Box::new(once(merge(lists, reverse))))
+    }
+
+    /// Positions of a term with their `index` flags. Holds one row, which covers
+    /// at most one window.
+    fn postings(
+        &self,
+        snapshot: &impl Snapshot,
+        term: Term<'_>,
+        heights: (u64, u64),
+        reverse: bool,
+    ) -> Result<Stream<bool>> {
+        let term = term.key(&self.secret);
+        let scanned = self.scanned.clone();
+        let (from, to) = (heights.0, heights.1.min(keys::MAX_HEIGHT));
+        if from > to {
+            return Ok(Box::new(std::iter::empty()));
+        }
+        // A row that starts earlier in the same window may reach into the range.
+        let first = keys::posting(&term, from - from % keys::WINDOW);
+        let rows = snapshot.range(Table::Posting, &first, &keys::posting(&term, to), reverse)?;
+        Ok(Box::new(rows.flat_map(move |item| {
+            scanned.fetch_add(1, Ordering::Relaxed);
+            let row = item.and_then(|(key, value)| {
+                let mut height = [0; 8];
+                height[2..].copy_from_slice(key.get(10..16).ok_or_else(|| storage("bad posting key"))?);
+                let mut row = posting::decode(u64::from_be_bytes(height), &value)?;
+                row.retain(|(p, _)| from <= p.height && p.height <= to);
+                if reverse {
+                    row.reverse();
+                }
+                Ok(row)
+            });
+            match row {
+                Ok(row) => row.into_iter().map(Ok).collect(),
+                Err(e) => vec![Err(e)],
+            }
+        })))
     }
 
     /// Reads each listed block or transaction and yields its events that pass
@@ -274,6 +320,7 @@ impl<E: Engine> SearchStore for Store<E> {
 
     /// Fails with `NotCovered` if the height is not indexed.
     fn tx(&self, height: u64, index: u32) -> Result<Option<TxRecord>> {
+        self.scanned.fetch_add(1, Ordering::Relaxed);
         let snapshot = self.engine.snapshot()?;
         match snapshot.get(Table::Tx, &keys::tx(height, index))? {
             Some(bytes) => Ok(Some(decode_tx(&bytes)?)),
@@ -306,8 +353,7 @@ impl<E: Engine> SearchStore for Store<E> {
         let lists = splits(&snapshot, kind, key)?
             .iter()
             .map(|(kind, key)| {
-                let term = Term::Value(kind, key, value).key(&self.secret);
-                postings(&snapshot, term, heights, reverse)
+                self.postings(&snapshot, Term::Value(kind, key, value), heights, reverse)
             })
             .collect::<Result<_>>()?;
         Ok(Box::new(merge(lists, reverse).filter_map(|item| match item {
@@ -330,8 +376,7 @@ impl<E: Engine> ScanStore for Store<E> {
         let lists = splits
             .iter()
             .map(|(kind, key)| {
-                let term = Term::Field(kind, key).key(&self.secret);
-                postings(&snapshot, term, heights, reverse)
+                self.postings(&snapshot, Term::Field(kind, key), heights, reverse)
             })
             .collect::<Result<_>>()?;
         let values = self.with_events(merge(lists, reverse), reverse).flat_map(move |item| {
@@ -376,39 +421,6 @@ impl<E: Engine> ScanStore for Store<E> {
         let key = keys::tx(height, index);
         Ok(self.engine.snapshot()?.get(Table::Superseded, &key)?.is_none())
     }
-}
-
-/// Positions of a term with their `index` flags. Holds one row, which covers
-/// at most one window.
-fn postings(
-    snapshot: &impl Snapshot,
-    term: keys::TermKey,
-    heights: (u64, u64),
-    reverse: bool,
-) -> Result<Stream<bool>> {
-    let (from, to) = (heights.0, heights.1.min(keys::MAX_HEIGHT));
-    if from > to {
-        return Ok(Box::new(std::iter::empty()));
-    }
-    // A row that starts earlier in the same window may reach into the range.
-    let first = keys::posting(&term, from - from % keys::WINDOW);
-    let rows = snapshot.range(Table::Posting, &first, &keys::posting(&term, to), reverse)?;
-    Ok(Box::new(rows.flat_map(move |item| {
-        let row = item.and_then(|(key, value)| {
-            let mut height = [0; 8];
-            height[2..].copy_from_slice(key.get(10..16).ok_or_else(|| storage("bad posting key"))?);
-            let mut row = posting::decode(u64::from_be_bytes(height), &value)?;
-            row.retain(|(p, _)| from <= p.height && p.height <= to);
-            if reverse {
-                row.reverse();
-            }
-            Ok(row)
-        });
-        match row {
-            Ok(row) => row.into_iter().map(Ok).collect(),
-            Err(e) => vec![Err(e)],
-        }
-    })))
 }
 
 /// Positions without their flags or repeats.

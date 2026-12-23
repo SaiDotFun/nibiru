@@ -254,6 +254,12 @@ fn tidy_keeps_every_answer<E: Engine>(open: impl Fn(&Path) -> Store<E>) {
     // The runs of the unfinished second window stay.
     assert_eq!((runs, count(Table::Run)), (14, 2));
     assert!(count(Table::Posting) * 3 < rows);
+
+    // One window, whatever the number of matches in it.
+    let before = store.scanned();
+    let found = store.positions("wasm", "sender", "x", (1, 1023), false).unwrap();
+    assert!(found.count() > 10);
+    assert_eq!(store.scanned() - before, 1);
     check(&store, &blocks);
 }
 
