@@ -66,8 +66,10 @@ pub fn load(path: &str) -> Result<Vec<BlockRecord>, Box<dyn Error>> {
         let block: Value = serde_json::from_str(line)?;
         let height = block["height"].as_u64().ok_or("block without a height")?;
         let results = &block["results"];
-        let (bodies, outcomes) = (list(&block["txs"]), list(&results["txs_results"]));
-        if results["height"].as_str().is_none() || bodies.len() != outcomes.len() {
+        let (bodies, outcomes) =
+            (list(&block["txs"]), list(&results["txs_results"]));
+        if results["height"].as_str().is_none() || bodies.len() != outcomes.len()
+        {
             return Err(format!("incomplete sample at height {height}").into());
         }
         let tx = |(i, (body, t)): (usize, (&Value, &Value))| {
@@ -87,14 +89,19 @@ pub fn load(path: &str) -> Result<Vec<BlockRecord>, Box<dyn Error>> {
             }
         };
         // Older heights list block events by phase.
-        let block_events = ["begin_block_events", "finalize_block_events", "end_block_events"]
-            .iter()
-            .flat_map(|phase| events(&results[phase]))
-            .collect();
+        let block_events = [
+            "begin_block_events",
+            "finalize_block_events",
+            "end_block_events",
+        ]
+        .iter()
+        .flat_map(|phase| events(&results[phase]))
+        .collect();
         blocks.push(BlockRecord {
             chain_id: "cataclysm-1".into(),
             height,
-            time_unix_nanos: 1_700_000_000_000_000_000 + height as i64 * 1_500_000_000,
+            time_unix_nanos: 1_700_000_000_000_000_000
+                + height as i64 * 1_500_000_000,
             hash: block_hash(height),
             parent_hash: block_hash(height - 1),
             txs: bodies.iter().zip(outcomes).enumerate().map(tx).collect(),

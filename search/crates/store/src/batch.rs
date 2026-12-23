@@ -35,7 +35,10 @@ impl<'a, S: Snapshot> Batch<'a, S> {
             fields: HashSet::new(),
             hashes: BTreeMap::new(),
             coverage: read_coverage(&snapshot)?,
-            chain_id: chain_id.map(String::from_utf8).transpose().map_err(storage)?,
+            chain_id: chain_id
+                .map(String::from_utf8)
+                .transpose()
+                .map_err(storage)?,
             rows: Rows::default(),
             run: None,
             snapshot,
@@ -51,44 +54,74 @@ impl<'a, S: Snapshot> Batch<'a, S> {
         match &self.chain_id {
             Some(id) if *id != block.chain_id => {
                 let got = &block.chain_id;
-                return Err(Error::Source(format!("block of chain {got}, index of chain {id}")));
+                return Err(Error::Source(format!(
+                    "block of chain {got}, index of chain {id}"
+                )));
             }
             Some(_) => {}
             None => {
                 self.chain_id = Some(block.chain_id.clone());
-                self.entries.push(Entry::put(Table::Meta, META_CHAIN, block.chain_id.as_bytes()));
+                self.entries.push(Entry::put(
+                    Table::Meta,
+                    META_CHAIN,
+                    block.chain_id.as_bytes(),
+                ));
             }
         }
-        if let Some((i, tx)) = block.txs.iter().enumerate().find(|(i, t)| t.index as usize != *i) {
+        if let Some((i, tx)) = block
+            .txs
+            .iter()
+            .enumerate()
+            .find(|(i, t)| t.index as usize != *i)
+        {
             let got = tx.index;
-            return Err(Error::Source(format!("height {height}: transaction {i} has index {got}")));
+            return Err(Error::Source(format!(
+                "height {height}: transaction {i} has index {got}"
+            )));
         }
         let stored_hash = |height: u64| match self.blocks.get(&height) {
             Some(hash) => Ok(*hash),
-            None => match self.snapshot.get(Table::Block, &height.to_be_bytes())? {
-                Some(bytes) => Ok(decode_head(&bytes)?.hash),
-                None => Err(storage(format!("covered height {height} has no block"))),
-            },
+            None => {
+                match self.snapshot.get(Table::Block, &height.to_be_bytes())? {
+                    Some(bytes) => Ok(decode_head(&bytes)?.hash),
+                    None => Err(storage(format!(
+                        "covered height {height} has no block"
+                    ))),
+                }
+            }
         };
         if !self.coverage.insert(Link::from(block), stored_hash)? {
             return Ok(());
         }
         self.blocks.insert(height, block.hash);
 
-        self.entries.push(Entry::put(Table::Block, height.to_be_bytes(), encode_head(block)));
+        self.entries.push(Entry::put(
+            Table::Block,
+            height.to_be_bytes(),
+            encode_head(block),
+        ));
         if !block.txs.is_empty() {
             let count = (block.txs.len() as u32).to_be_bytes();
-            self.entries.push(Entry::put(Table::TxCount, height.to_be_bytes(), count));
+            self.entries.push(Entry::put(
+                Table::TxCount,
+                height.to_be_bytes(),
+                count,
+            ));
         }
         for tx in &block.txs {
             let key = keys::tx(height, tx.index);
-            self.entries.push(Entry::put(Table::Tx, key.clone(), encode_tx(tx)));
+            self.entries
+                .push(Entry::put(Table::Tx, key.clone(), encode_tx(tx)));
             self.include(tx.hash, key)?;
         }
         self.name_fields(block)?;
 
         match &mut self.run {
-            Some((_, last)) if *last + 1 == height && height % keys::WINDOW != 0 => *last = height,
+            Some((_, last))
+                if *last + 1 == height && height % keys::WINDOW != 0 =>
+            {
+                *last = height
+            }
             _ => {
                 self.end_run();
                 self.run = Some((height, height));
@@ -107,8 +140,11 @@ impl<'a, S: Snapshot> Batch<'a, S> {
         };
         let highest = match known {
             Some(known) => {
-                let (lower, higher) =
-                    if known < position { (known, position) } else { (position, known) };
+                let (lower, higher) = if known < position {
+                    (known, position)
+                } else {
+                    (position, known)
+                };
                 self.entries.push(Entry::put(Table::Superseded, lower, []));
                 higher
             }
@@ -121,7 +157,12 @@ impl<'a, S: Snapshot> Batch<'a, S> {
     /// Records which event types use each attribute key.
     fn name_fields(&mut self, block: &BlockRecord) -> Result<()> {
         let mut seen = HashSet::new();
-        for event in block.txs.iter().flat_map(|t| &t.events).chain(&block.block_events) {
+        for event in block
+            .txs
+            .iter()
+            .flat_map(|t| &t.events)
+            .chain(&block.block_events)
+        {
             for a in event.attributes.iter().filter(|a| !a.key.is_empty()) {
                 if !seen.insert((&event.kind, &a.key)) {
                     continue;
@@ -130,7 +171,11 @@ impl<'a, S: Snapshot> Batch<'a, S> {
                 if !self.fields.contains(&key) {
                     if self.snapshot.get(Table::Field, &key)?.is_none() {
                         let kind = event.kind.as_bytes();
-                        self.entries.push(Entry::put(Table::Field, key.clone(), kind));
+                        self.entries.push(Entry::put(
+                            Table::Field,
+                            key.clone(),
+                            kind,
+                        ));
                     }
                     self.fields.insert(key);
                 }
@@ -140,13 +185,17 @@ impl<'a, S: Snapshot> Batch<'a, S> {
     }
 
     fn end_run(&mut self) {
-        let Some((first, last)) = self.run.take() else { return };
+        let Some((first, last)) = self.run.take() else {
+            return;
+        };
         if last - first + 1 < keys::WINDOW {
-            self.entries.push(Entry::put(Table::Run, first.to_be_bytes(), []));
+            self.entries
+                .push(Entry::put(Table::Run, first.to_be_bytes(), []));
         }
         for (term, row) in self.rows.0.drain() {
             let key = keys::posting(&term, row.first);
-            self.entries.push(Entry::put(Table::Posting, key, row.encode()));
+            self.entries
+                .push(Entry::put(Table::Posting, key, row.encode()));
         }
     }
 
@@ -159,8 +208,13 @@ impl<'a, S: Snapshot> Batch<'a, S> {
         for (hash, position) in std::mem::take(&mut self.hashes) {
             self.entries.push(Entry::put(Table::Hash, hash, position));
         }
-        self.entries.push(Entry::put(Table::Meta, META_COVERAGE, self.coverage.encode()));
-        self.entries.sort_unstable_by(|a, b| (a.table, &a.key).cmp(&(b.table, &b.key)));
+        self.entries.push(Entry::put(
+            Table::Meta,
+            META_COVERAGE,
+            self.coverage.encode(),
+        ));
+        self.entries
+            .sort_unstable_by(|a, b| (a.table, &a.key).cmp(&(b.table, &b.key)));
         Some(self.entries)
     }
 }
