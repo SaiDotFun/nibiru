@@ -31,13 +31,19 @@ Actions:
 - `0x0f bech32|0` wei below one unibi: copy.
 - `policy` also holds the gov authority and the blocked addresses that the
   caller passes in.
-- `net_wei` is the sum of wei remainders.
+- `net_wei` = unibi balances × 10^12 + wei remainders − unibi supply ×
+  10^12. Supply counts the unibi behind the remainders, so this is the
+  EVM's `NetWeiBlockDelta`: zero while the EVM balances (0 on mainnet).
 
 ## Staking (x-staking, m8)
 
 - Copied unchanged: `0x11`, `0x12`, `0x21` to `0x23`, `0x31` to `0x37`,
   `0x41` to `0x43` and `0x51`.
 - `0x38` unbonding id index: check. x-staking has no reader for it.
+  `CancelUnbondingDelegation` removes an entry but not its index, so an
+  index entry may point at a missing record (counted, 3,013 on mainnet).
+- `0x41` unbonding queue: the same cancel leaves its pair; Go's EndBlocker
+  skips it at maturity. Counted and copied as is.
 - `0x39` unbonding id type: drop. Go deletes only the index when an
   unbonding completes, so type records outlive it.
 - `0x50 height` historical info, height as decimal text: keep. The EVM's
@@ -60,7 +66,7 @@ Actions:
 - `0x01` previous proposer: drop.
 - `0x02`, `0x06` and `0x07` (outstanding, current, commission): move to
   `v`, one record per validator.
-- `0x03` withdraw address: move to `w`.
+- `0x03` withdraw address: move to `w`, as a bech32 string (`AccAddr`).
 - `0x04` starting info: move to `d`, keyed by (validator, delegator).
 - `0x05` historical rewards: move to `h`, keyed by (validator, period).
 - `0x08` slash events: move to `s`, keyed by (validator, height, period).
@@ -83,24 +89,30 @@ Every record is copied unchanged. x-gov imports the raw Go records through
 
 ## Conservation Checks
 
-- For every denom, balances add up to supply.
+- For every denom but unibi, balances add up to supply; unibi gives
+  `net_wei`.
 - Delegation shares add up to each validator's shares.
 - Last powers add up to the last total power.
-- The bonded pool holds the tokens of bonded validators, and no other denom.
-- The not-bonded pool holds the tokens of other validators plus unbonding
-  balances, and no other denom.
+- The bonded pool holds at least the tokens of bonded validators.
+- The not-bonded pool holds at least the tokens of other validators plus
+  unbonding balances.
 - Set slots match each validator's missed counter.
 - Commission never exceeds outstanding rewards.
 - Historical reference counts match the records that hold them.
-- The distribution account holds the truncated outstanding rewards plus the
-  community pool.
+- The distribution account holds at least the truncated outstanding rewards
+  plus the community pool.
 - The deposits of each open proposal add up to its total deposit. Go
   deletes a finished proposal's deposits.
-- The gov account holds exactly the stored deposits.
+- The gov account holds at least the stored deposits.
+- A module account holding more is reported in `Report.Surplus`, not an
+  error: gov accepts bank sends, and EVM transfers skip the blocked list.
 
 The pool and account checks span modules, so the per-module `Records`
 functions cannot run them. `Verify(stores, blocked)` runs every mapper and
-these checks without writing; call it before any `Activate`.
+these checks without writing; call it before any `Activate`. It also
+fails when bank's `net_wei` differs from the EVM's `NetWeiBlockDelta`
+(evm namespace 8, absent means 0), which catches a wrong unibi balance.
+Activation stores `net_wei` as computed and does not halt.
 
 ## Before an Upgrade
 
@@ -119,3 +131,9 @@ measured x-bank activation on homebox:
 - 1,000,000 accounts: 2,000,007 records, 31 s, +2.4 GiB heap.
 
 Measure at mainnet's account count before scheduling.
+
+`TestMappingOverAppDB` maps a stopped node's data directory, opened
+read-only (`M16_MAINNET_APPDB=<home>/data`). On a mainnet copy at height
+52,536,008 every module mapped and reconciled in about 4 minutes:
+1,637,257 bank records (66 MB), 81,513 staking, 3,913 slashing, 163,253
+distribution, 42 gov and 13 tokenfactory.

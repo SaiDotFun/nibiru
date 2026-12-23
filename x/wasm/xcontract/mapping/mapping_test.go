@@ -55,6 +55,7 @@ func stores(nibiru *app.NibiruApp, ctx sdk.Context) mapping.Stores {
 	return mapping.Stores{
 		Bank: kv("bank"), Staking: kv("staking"), Slashing: kv("slashing"),
 		Distribution: kv("distribution"), Gov: kv("gov"), TokenFactory: kv("tokenfactory"),
+		EVM: kv("evm"),
 	}
 }
 
@@ -129,8 +130,16 @@ func populate(t *testing.T, nibiru *app.NibiruApp, ctx sdk.Context) (sdk.Context
 
 	// A wei remainder on the delegator.
 	nibiru.BankKeeper.AddWei(ctx, del, uint256.NewInt(123))
+	// The EVM's EndBlock commits the block's wei delta to NetWeiBlockDelta.
+	// Inside a real block (stakingHistory), the app's EndBlock does it.
+	if !populateInBlock {
+		nibiru.EvmKeeper.EndBlock(ctx, sdk.RequestEndBlock{})
+	}
 	return ctx, del, val2
 }
+
+// populateInBlock is set by callers that end the block through the app.
+var populateInBlock bool
 
 func TestMapAll(t *testing.T) {
 	nibiru, ctx := testapp.NewNibiruTestAppAndContext()
@@ -173,6 +182,7 @@ func TestMapAll(t *testing.T) {
 	weiKey := append([]byte{15}, append([]byte(del.String()), 0)...)
 	require.Equal(t, bankStore.Get(weiKey), byKey["bank/"+string(weiKey)])
 	require.Equal(t, "123", report.Bank.NetWei.String())
+	require.Equal(t, "123", report.EVMNetWei.String())
 	var policy mapping.BankPolicy
 	get("bank", mapping.ItemKey("policy"), &policy)
 	require.Equal(t, mapping.GovModuleAddr.String(), policy.Authority)
@@ -213,9 +223,9 @@ func TestMapAll(t *testing.T) {
 	got := nibiru.DistrKeeper.GetValidatorOutstandingRewards(ctx, val2).Rewards
 	require.Len(t, vr.Outstanding, len(got))
 	require.Equal(t, got[0].Amount.String(), vr.Outstanding[0].Amount)
-	var w []byte
+	var w string
 	get("distribution", mapping.MapKey("w", del), &w)
-	require.Equal(t, []byte(sdk.MustAccAddressFromBech32(testutilAddr(t, 2))), w)
+	require.Equal(t, testutilAddr(t, 2), w)
 
 	var admin string
 	gov := mapping.GovModuleAddr.String()
@@ -260,34 +270,26 @@ func TestMapAllRejects(t *testing.T) {
 			store := ctx.KVStore(nibiru.UnsafeFindStoreKey("bank"))
 			bz, err := sdkmath.NewInt(5).Marshal()
 			require.NoError(t, err)
-			store.Set(append(append([]byte{}, banktypes.SupplyKey...), "unibi"...), bz)
+			store.Set(append(append([]byte{}, banktypes.SupplyKey...), "uother"...), bz)
 		}, "balances sum to"},
 		{"shares differ from delegations", func(ctx sdk.Context) {
 			v := nibiru.StakingKeeper.GetAllValidators(ctx)[0]
 			v.DelegatorShares = v.DelegatorShares.Add(sdkmath.LegacyOneDec())
 			nibiru.StakingKeeper.SetValidator(ctx, v)
 		}, "delegations hold"},
-		{"pool differs from bonded tokens", func(ctx sdk.Context) {
-			bond := nibiru.StakingKeeper.BondDenom(ctx)
-			require.NoError(t, testapp.FundModuleAccount(nibiru.BankKeeper, ctx,
-				stakingtypes.BondedPoolName, sdk.NewCoins(sdk.NewInt64Coin(bond, 1))))
+		{"bonded pool short of bonded tokens", func(ctx sdk.Context) {
+			for _, v := range nibiru.StakingKeeper.GetAllValidators(ctx) {
+				if v.IsBonded() {
+					v.Tokens = v.Tokens.AddRaw(1)
+					nibiru.StakingKeeper.SetValidator(ctx, v)
+					return
+				}
+			}
 		}, "bonded pool holds"},
-		{"gov account differs from deposits", func(ctx sdk.Context) {
-			require.NoError(t, testapp.FundModuleAccount(nibiru.BankKeeper, ctx,
-				"gov", sdk.NewCoins(sdk.NewInt64Coin("unibi", 1))))
-		}, "gov account holds"},
-		{"not-bonded pool differs from unbonding tokens", func(ctx sdk.Context) {
-			bond := nibiru.StakingKeeper.BondDenom(ctx)
-			require.NoError(t, testapp.FundModuleAccount(nibiru.BankKeeper, ctx,
-				stakingtypes.NotBondedPoolName, sdk.NewCoins(sdk.NewInt64Coin(bond, 1))))
-		}, "not-bonded pool holds"},
-		{"bonded pool holds another denom", func(ctx sdk.Context) {
-			require.NoError(t, testapp.FundModuleAccount(nibiru.BankKeeper, ctx,
-				stakingtypes.BondedPoolName, sdk.NewCoins(sdk.NewInt64Coin("uother", 1))))
-		}, "bonded pool holds"},
-		{"distribution account differs from rewards", func(ctx sdk.Context) {
-			require.NoError(t, testapp.FundModuleAccount(nibiru.BankKeeper, ctx,
-				distrtypes.ModuleName, sdk.NewCoins(sdk.NewInt64Coin("unibi", 1))))
+		{"distribution account short of the community pool", func(ctx sdk.Context) {
+			pool := nibiru.DistrKeeper.GetFeePool(ctx)
+			pool.CommunityPool = pool.CommunityPool.Add(sdk.NewInt64DecCoin("unibi", 1))
+			nibiru.DistrKeeper.SetFeePool(ctx, pool)
 		}, "distribution account holds"},
 		{"last total power off", func(ctx sdk.Context) {
 			total := nibiru.StakingKeeper.GetLastTotalPower(ctx)
@@ -342,6 +344,15 @@ func TestMapAllRejects(t *testing.T) {
 			require.NoError(t, err)
 			store.Set(key, bz)
 		}, "reference count"},
+		{"unibi balance off by one", func(ctx sdk.Context) {
+			store := ctx.KVStore(nibiru.UnsafeFindStoreKey("bank"))
+			key := banktypes.CreatePrefixedAccountStoreKey(del, []byte("unibi"))
+			var amt sdkmath.Int
+			require.NoError(t, amt.Unmarshal(store.Get(key)))
+			bz, err := amt.AddRaw(1).Marshal()
+			require.NoError(t, err)
+			store.Set(key, bz)
+		}, "EVM NetWeiBlockDelta"},
 		{"wei remainder too large", func(ctx sdk.Context) {
 			store := ctx.KVStore(nibiru.UnsafeFindStoreKey("bank"))
 			key := append([]byte{15}, append([]byte(del.String()), 0)...)
@@ -359,6 +370,23 @@ func TestMapAllRejects(t *testing.T) {
 			_, err = mapping.Verify(stores(nibiru, cache), nil)
 			require.ErrorContains(t, err, tc.want)
 		})
+	}
+}
+
+// TestReconcileSurplus: anyone can pay gov by bank send, and EVM transfers
+// skip the blocked list, so coins beyond the records are reported, not fatal.
+func TestReconcileSurplus(t *testing.T) {
+	nibiru, ctx := testapp.NewNibiruTestAppAndContext()
+	ctx, _, _ = populate(t, nibiru, ctx)
+	stray := sdk.NewCoins(sdk.NewInt64Coin("unibi", 1), sdk.NewInt64Coin("ustray", 5))
+	for _, name := range []string{stakingtypes.BondedPoolName, stakingtypes.NotBondedPoolName, distrtypes.ModuleName, "gov"} {
+		require.NoError(t, testapp.FundModuleAccount(nibiru.BankKeeper, ctx, name, stray))
+	}
+	r, err := mapping.Verify(stores(nibiru, ctx), nil)
+	require.NoError(t, err)
+	require.Len(t, r.Surplus, 4)
+	for name, extra := range r.Surplus {
+		require.Equal(t, stray.String(), extra.String(), name)
 	}
 }
 
