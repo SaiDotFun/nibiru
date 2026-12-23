@@ -22,10 +22,11 @@ use prost::Message;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::block::{consensus_params, track_header, STAKING};
+use crate::block::{consensus_params, track_header, STAKING, VALIDATORS};
 use crate::consensus::refresh_consensus;
 use crate::gov::{end_gov, GOV};
 use crate::hooks::{begin_hooks, end_hooks};
+use crate::messages::{DISTRIBUTION, SLASHING};
 use crate::mint::{begin_epochs, begin_mint, module_account, EPOCHS, MINT};
 use crate::modules::{all_balances, coins_json, upgrade_contract_key, Modules};
 use crate::sudo::hooks_contract;
@@ -48,13 +49,13 @@ enum Step {
 
 const BEGIN_BLOCK: [Step; 7] = [
     Step::Native(upgrade),
-    Step::Contract("x/distribution", Some(begin_distribution)),
+    Step::Contract(DISTRIBUTION, Some(begin_distribution)),
     Step::Native(|_, state, block| {
         track_header(state, block.header)?;
         Ok(vec![])
     }),
     // Its contract also handles x/evidence.
-    Step::Contract("x/slashing", Some(begin_slashing)),
+    Step::Contract(SLASHING, Some(begin_slashing)),
     // Its transitions call the x/mint contract.
     Step::Contract(EPOCHS, Some(begin_epochs)),
     Step::Contract(MINT, Some(begin_mint)),
@@ -524,6 +525,36 @@ fn end_staking(
     let updates = ValidatorUpdates::decode(&data.unwrap_or_default()[..])
         .map_err(|e| Error::Node(format!("validator updates: {e}")))?;
     Ok((events, updates.updates))
+}
+
+/// Fails if a module that only a contract runs here still has the state of
+/// Go's own module: its block steps would do nothing.
+pub(crate) fn check_modules(state: &dyn KvRead) -> Result<()> {
+    for (role, store, prefix) in [
+        // A chain without the contract has parameters and headers there, and
+        // its genesis file names the validators.
+        (STAKING, "staking", &[VALIDATORS][..]),
+        (SLASHING, "slashing", &[]),
+        (DISTRIBUTION, "distribution", &[]),
+        (EPOCHS, "epochs", &[]),
+        (MINT, "inflation", &[]),
+        (GOV, "gov", &[]),
+    ] {
+        if state.get(&keys::x_contract(role))?.is_some() {
+            continue;
+        }
+        let first = store_key(store, prefix);
+        let mut rows = state.range(Some(&first), None, false)?;
+        if let Some(row) = rows.next() {
+            if row?.0.starts_with(&first) {
+                return Err(Error::Node(format!(
+                    "the state has records of {store} but no {role} contract, \
+                     and this node runs {role} only as a contract"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 impl Steps {

@@ -9,9 +9,10 @@ use nibiru_bft_proto::types::{
 };
 use nibiru_node_abci::{abci::*, Application};
 use nibiru_node_fees::bech32_address;
+use nibiru_node_store::{store_key, FlatStore};
 use nibiru_node_tx::PubKey;
-use nibiru_node_types::{KvRead, StateStore};
-use nibiru_node_wasm_host::proto as wasm;
+use nibiru_node_types::{KvRead, KvWrite, MemStore, StateStore};
+use nibiru_node_wasm_host::{keys, proto as wasm};
 use nibiru_std::proto::cosmos::auth::v1beta1::{
     QueryAccountRequest, QueryAccountResponse,
 };
@@ -28,7 +29,8 @@ use prost::Message;
 use prost_types::Any;
 use serde_json::json;
 
-use crate::{header, LocalChain, NodeApp};
+use crate::steps::check_modules;
+use crate::{header, Config, LocalChain, NodeApp, STORES};
 
 const CHAIN: &str = "nibiru-localnet-0";
 const START: i64 = 1_700_000_000_000_000_000;
@@ -331,7 +333,7 @@ fn headers_are_kept_for_the_configured_number_of_blocks() {
         .collect();
     assert_eq!(kept, [3, 4, 5]);
     // Go's key for height 5: 0x50 and the decimal height.
-    let key = nibiru_node_store::store_key("staking", b"\x505");
+    let key = store_key("staking", b"\x505");
     let bytes = state.view.get(&key).unwrap().unwrap();
     // A header (field 1) that starts with its version (field 1), block 11.
     assert_eq!((bytes[0], &bytes[3..7]), (0x0a, &[0x0a, 2, 8, 11][..]));
@@ -568,6 +570,50 @@ fn a_contract_runs_and_survives_a_restart() {
     assert_eq!(block.tx_results[0].code, 0, "{}", block.tx_results[0].log);
     assert_eq!(balance(&app, 0, &contract), "0");
     assert_eq!(balance(&app, 0, &b.address()), "1000000100");
+}
+
+/// Go's own x/epochs would go on where this node does nothing.
+#[test]
+fn a_state_whose_modules_need_go_is_refused() {
+    let start = |records: &[(&str, &[u8])], role: Option<&str>| {
+        let mut state = MemStore::default();
+        for (name, key) in records {
+            state.set(&store_key(name, key), b"x").unwrap();
+        }
+        if let Some(role) = role {
+            state.set(&keys::x_contract(role), &[7; 32]).unwrap();
+        }
+        check_modules(&state).map_err(|e| e.to_string())
+    };
+    for (name, role) in [
+        ("epochs", "x/epochs"),
+        ("inflation", "x/mint"),
+        ("slashing", "x/slashing"),
+        ("distribution", "x/distribution"),
+        ("gov", "x/gov"),
+    ] {
+        let error = start(&[(name, b"1")], None).unwrap_err();
+        assert!(error.contains(role), "{error}");
+        start(&[(name, b"1")], Some(role)).unwrap();
+    }
+    // A validator, and then what a chain without x-staking has.
+    let validator: &[_] = &[("staking", &b"\x21v"[..])];
+    assert!(start(validator, None).is_err());
+    start(validator, Some("x/staking")).unwrap();
+    start(&[("staking", b"\x505"), ("staking", b"\x51")], None).unwrap();
+    // Stores that sort next to them, and a chain without a hooks contract.
+    start(&[("evidence", b"1"), ("sudo", b"1")], None).unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = FlatStore::open(dir.path().join("state"), &STORES).unwrap();
+    let epoch = (store_key("epochs", b"1"), Some(b"x".to_vec()));
+    store.commit(1, [epoch].into()).unwrap();
+    let config = Config {
+        wasm_dir: dir.path().join("wasm"),
+        min_gas_prices: vec![],
+    };
+    let error = NodeApp::from_store(store, config, &[]).err().unwrap();
+    assert!(error.to_string().contains("x/epochs"), "{error}");
 }
 
 #[test]

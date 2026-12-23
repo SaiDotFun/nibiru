@@ -207,8 +207,7 @@ pub(crate) fn decode<M: Message + Default>(msg: &AnyMsg) -> wasm::Result<M> {
         .map_err(fees::Error::from)?;
     // This refuses text that is not UTF-8, as every transaction does from the
     // v3 height on.
-    M::decode(&value[..])
-        .map_err(|e| fees::sdk::tx_decode(e.to_string()).into())
+    M::decode(&value[..]).map_err(|e| fees::sdk::tx_decode(e.to_string()).into())
 }
 
 /// An address with this prefix, or why Go refuses it.
