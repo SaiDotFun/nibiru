@@ -123,8 +123,8 @@ pub(crate) struct Schema {
 pub(crate) fn schema() -> &'static Schema {
     static SCHEMA: OnceLock<Schema> = OnceLock::new();
     SCHEMA.get_or_init(|| {
-        let mut s: Schema =
-            serde_json::from_str(include_str!("schema.json")).expect("schema.json is valid");
+        let mut s: Schema = serde_json::from_str(include_str!("schema.json"))
+            .expect("schema.json is valid");
         for (name, ty) in &mut s.messages {
             ty.name.clone_from(name);
         }
@@ -135,7 +135,9 @@ pub(crate) fn schema() -> &'static Schema {
 impl Schema {
     /// Panics on a name missing from the schema, which only code can cause.
     pub fn message(&self, name: &str) -> &MessageType {
-        self.messages.get(name).unwrap_or_else(|| panic!("no schema for {name}"))
+        self.messages
+            .get(name)
+            .unwrap_or_else(|| panic!("no schema for {name}"))
     }
 
     /// Finds the type behind an `Any` URL, whatever interface it implements.

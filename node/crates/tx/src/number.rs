@@ -33,7 +33,9 @@ fn parse(b: &[u8]) -> Option<(bool, Wide)> {
             continue;
         }
         let d = (c as char).to_digit(16).filter(|d| *d < base)?;
-        value = value.checked_mul(Wide::from(base))?.checked_add(Wide::from(d))?;
+        value = value
+            .checked_mul(Wide::from(base))?
+            .checked_add(Wide::from(d))?;
         after_digit = true;
         any = true;
     }
@@ -43,7 +45,10 @@ fn parse(b: &[u8]) -> Option<(bool, Wide)> {
 /// Parses a nonempty `math.Int`, at most 256 bits.
 pub(crate) fn parse_int(b: &[u8]) -> Option<Int> {
     let (negative, v) = parse(b)?;
-    (v.bit_len() <= 256).then(|| Int { negative, abs: U256::from(v) })
+    (v.bit_len() <= 256).then(|| Int {
+        negative,
+        abs: U256::from(v),
+    })
 }
 
 /// Parses a nonempty `math.LegacyDec` into the text Go's JSON uses, with 18
@@ -57,5 +62,8 @@ pub(crate) fn parse_dec(b: &[u8]) -> Option<String> {
     }
     let digits = format!("{v:0>19}");
     let (whole, fraction) = digits.split_at(digits.len() - 18);
-    Some(format!("{}{whole}.{fraction}", if negative { "-" } else { "" }))
+    Some(format!(
+        "{}{whole}.{fraction}",
+        if negative { "-" } else { "" }
+    ))
 }
