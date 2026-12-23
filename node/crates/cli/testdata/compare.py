@@ -254,8 +254,13 @@ def compare(address):
     same(f"tx bank send {safe} {bob} 5unibi --gas auto --generate-only", stderr=True)
     same(f"tx wasm execute {contract} --from alice --gas auto --generate-only", '{"increment": {}}', stderr=True)
     same(f"tx wasm execute {contract} --from alice --gas auto", '{"wrong": {}}', stderr=True)
-    same(f"tx bank send alice {bob} 99999999999999999unibi --output json -y")
-    same(f"tx bank send alice {bob} 5unibi --fees 1unibi --output json -y")
+    # Refused: a wrong sequence, and a transaction that the node already has.
+    same(f"tx bank send alice {bob} 5unibi --sequence 99999 --output json -y")
+    sequence = json.loads(go("q", "account", alice, "--output", "json"))["base_account"]["sequence"]
+    again = f"tx bank send alice {bob} 5unibi --sequence {sequence} --output json -y"
+    sent = json.loads(go(*again.split()))["txhash"]
+    wait("a transaction", lambda: rpc(f"/tx?hash=0x{sent}"))
+    same(again)
     same(f"tx bank send alice {bob} 5unibi", stdin="n\n", stderr=True)
     (WORK / "send.json").write_text(go("tx", "bank", "send", "alice", bob, "5unibi", "--generate-only"))
     same(f"tx sign {WORK}/send.json --from alice")

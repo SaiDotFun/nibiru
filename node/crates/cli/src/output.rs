@@ -83,7 +83,9 @@ fn escape_html(json: &str) -> String {
 /// `JSONToYAML`: block style with sorted keys and lines folded after column 80.
 pub fn json_to_yaml(json: &str) -> serde_json::Result<String> {
     let mut yaml = Yaml::default();
-    match serde_json::from_str(json)? {
+    // Go reads the JSON as YAML, in which this character is a line break, and a
+    // line break inside quotes is a space.
+    match serde_json::from_str(&json.replace('\u{85}', " "))? {
         value @ (Value::Object(_) | Value::Array(_)) => yaml.node(&value, 0, true),
         value => yaml.scalar(&value, 2, true),
     }

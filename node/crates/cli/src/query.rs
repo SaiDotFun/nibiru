@@ -270,7 +270,15 @@ pub fn run(command: QueryCommand, home: &Path, io: &mut Io) -> Result<()> {
             let format = query.format(home)?;
             let address = parse_address(&address)?;
             let (client, height) = query.connect(home)?;
-            print_json(&client.account_json(&address, height)?, &format, io)
+            let account = client.account_json(&address, height).or_else(|error| {
+                let status: Value = serde_json::from_str(client.rpc("status", json!({}))?.get())?;
+                ensure!(
+                    status["sync_info"]["catching_up"] == true,
+                    "your node may be syncing, please check node status using `/status`: {error}"
+                );
+                Err(error)
+            })?;
+            print_json(&account, &format, io)
         }
         QueryCommand::Block { height, node } => {
             let params = match height {
@@ -278,7 +286,8 @@ pub fn run(command: QueryCommand, home: &Path, io: &mut Io) -> Result<()> {
                 None => json!({}),
             };
             let block = connect(node, home)?.rpc("block", params)?;
-            Ok(writeln!(io.out, "{}", block.get())?)
+            // Go's client writes empty lists as null.
+            Ok(writeln!(io.out, "{}", block.get().replace(":[]", ":null"))?)
         }
         QueryCommand::TendermintValidatorSet { height, page, limit, query } => {
             let format = query.format(home)?;

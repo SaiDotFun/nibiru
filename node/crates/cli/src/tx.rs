@@ -439,7 +439,7 @@ impl TxContext {
     fn estimate_gas(&mut self, messages: &[Any], io: &mut Io) -> Result<()> {
         let adjustment = self.flags.gas_adjustment;
         adjusted_gas(0, adjustment)?;
-        let signer = if self.simulate && !self.flags.dry_run && !self.from_name.is_empty() {
+        let signer = if self.simulate && !self.flags.dry_run {
             let name = self.from_name.clone();
             Some(self.keyring.key(&name, io)?)
         } else {
