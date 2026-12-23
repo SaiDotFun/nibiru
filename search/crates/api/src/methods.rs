@@ -131,7 +131,7 @@ impl<E: Engine> Api<E> {
             "tx" => {
                 let hash = args.bytes("hash").map_err(Failure::Params)?;
                 let prove = args.bool("prove").map_err(Failure::Params)?;
-                self.tx(&hash, prove)
+                self.tx(&hash, prove, check)
             }
             "tx_search" => self.tx_search(args, check),
             "block_search" => self.block_search(args, check),
@@ -164,7 +164,12 @@ impl<E: Engine> Api<E> {
         nibiru_search_query::Engine { store: &*self.store, first, latest, check }
     }
 
-    fn tx(&self, wanted: &[u8], prove: bool) -> std::result::Result<String, Failure> {
+    fn tx(
+        &self,
+        wanted: &[u8],
+        prove: bool,
+        check: &dyn Fn() -> Result<()>,
+    ) -> std::result::Result<String, Failure> {
         if wanted.is_empty() {
             return call_error("transaction hash cannot be empty");
         }
@@ -181,7 +186,12 @@ impl<E: Engine> Api<E> {
             nibiru_search_codec::require(&covered, self.first_height, head)?;
             return call_error(&format!("tx ({}) not found", hash(wanted)));
         };
-        let proof = if prove { self.proof(height, &tx)? } else { None };
+        let proof = if prove {
+            check()?;
+            self.proof(height, &tx)?
+        } else {
+            None
+        };
         Ok(encode(&Tx::new(height, &tx, proof)))
     }
 
