@@ -44,6 +44,8 @@ pub struct ServerLimits {
     /// Time to answer a request, and for a client to send one or to take more of
     /// a reply.
     pub time: Duration,
+    /// How long an open connection may wait for its next request.
+    pub idle_time: Duration,
     /// Requests at a time. More get status 503.
     pub requests: usize,
     /// Open connections of any kind. More wait to be accepted.
@@ -59,6 +61,7 @@ impl Default for ServerLimits {
             batch: 1000,
             batch_response: 25_000_000,
             time: Duration::from_secs(30),
+            idle_time: Duration::from_secs(120),
             requests: 1024,
             connections: 4096,
             sockets: 500,
@@ -88,6 +91,7 @@ async fn accept(listener: TcpListener, server: Arc<Server>) {
         connections: server.limits.connections,
         body_bytes: server.limits.body,
         client_time: server.limits.time,
+        idle_time: server.limits.idle_time,
         ..Default::default()
     };
     transport::serve(listener, routes(server), limits).await;
