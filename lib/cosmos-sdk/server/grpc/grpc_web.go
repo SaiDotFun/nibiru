@@ -2,6 +2,7 @@ package grpc
 
 import (
 	"fmt"
+	"net"
 	"net/http"
 	"time"
 
@@ -9,7 +10,6 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/config"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/types"
 )
 
 // StartGRPCWeb starts a gRPC-Web server on the given address.
@@ -23,24 +23,19 @@ func StartGRPCWeb(grpcSrv *grpc.Server, config config.Config) (*http.Server, err
 		)
 	}
 
+	// Bind before returning, so a port in use fails the start and clients can
+	// connect from here on.
+	listener, err := net.Listen("tcp", config.GRPCWeb.Address)
+	if err != nil {
+		return nil, fmt.Errorf("[grpc] failed to serve: %w", err)
+	}
+
 	wrappedServer := grpcweb.WrapServer(grpcSrv, options...)
 	grpcWebSrv := &http.Server{
-		Addr:              config.GRPCWeb.Address,
+		Addr:              listener.Addr().String(),
 		Handler:           wrappedServer,
 		ReadHeaderTimeout: 500 * time.Millisecond,
 	}
-
-	errCh := make(chan error)
-	go func() {
-		if err := grpcWebSrv.ListenAndServe(); err != nil {
-			errCh <- fmt.Errorf("[grpc] failed to serve: %w", err)
-		}
-	}()
-
-	select {
-	case err := <-errCh:
-		return nil, err
-	case <-time.After(types.ServerStartTime): // assume server started successfully
-		return grpcWebSrv, nil
-	}
+	go func() { _ = grpcWebSrv.Serve(listener) }()
+	return grpcWebSrv, nil
 }
