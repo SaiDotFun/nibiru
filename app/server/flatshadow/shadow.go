@@ -67,8 +67,10 @@ type Shadow struct {
 	sink            *sink
 	closeErr        error // read it after done has closed
 	cancel          context.CancelFunc
-	check           bool
+	switchAt        int64 // 0 without a planned switch
 	compareAtSwitch bool
+	progress        progress      // for the status
+	told            chan struct{} // closed when no status is written any more
 	done            chan struct{}
 	store           atomic.Pointer[multi.Store] // set while following
 	imported        atomic.Int64                // progress reports of the running import
@@ -80,9 +82,9 @@ type Shadow struct {
 // Call it after the application has loaded and before it runs a block. Stop it
 // after the last block and before appDB closes. An error means that the flag
 // cannot be used here. If only the copy fails, the log says why and the node goes
-// on without one. With check, the copy is also verified while it follows, which
-// shortens a later switch.
-func Start(app any, appDB dbm.DB, dataDir string, check bool, logger log.Logger) (*Shadow, error) {
+// on without one. With switchAt, the height of a planned switch, the copy is also
+// verified while it follows, so that the switch itself is short.
+func Start(app any, appDB dbm.DB, dataDir string, switchAt int64, logger log.Logger) (*Shadow, error) {
 	a, ok := app.(App)
 	if !ok {
 		return nil, fmt.Errorf("--%s: %T has no commit store to copy", Flag, app)
@@ -93,10 +95,11 @@ func Start(app any, appDB dbm.DB, dataDir string, check bool, logger log.Logger)
 	}
 	cms := a.GetBaseApp().CommitMultiStore()
 	s := &Shadow{
-		dataDir: dataDir, source: source.DB(), appDB: appDB, check: check, logger: logger.With("module", "flatshadow"),
+		dataDir: dataDir, source: source.DB(), appDB: appDB, switchAt: switchAt, logger: logger.With("module", "flatshadow"),
 		pruning: func(store *multi.Store) { store.SetPruning(cms.GetPruning()) },
 		done:    make(chan struct{}),
 		quit:    make(chan struct{}),
+		told:    make(chan struct{}),
 	}
 	named, ok := cms.(interface {
 		StoreKeysByName() map[string]types.StoreKey
@@ -115,6 +118,10 @@ func Start(app any, appDB dbm.DB, dataDir string, check bool, logger log.Logger)
 
 	// From here on a failure costs the copy, not the node.
 	s.guard = newGuard()
+	if switchAt != 0 {
+		s.progress.compared = "the flat copy has not been compared with IAVL yet"
+		s.progress.tables = "the flat copy has not been checked against its own hashes yet"
+	}
 	prepared := make(chan error, 1)
 	go func() {
 		defer func() {
@@ -147,9 +154,14 @@ func Start(app any, appDB dbm.DB, dataDir string, check bool, logger log.Logger)
 		s.logger.Error("no flat copy in this run; the node is not affected", "error", err.Error())
 		close(s.done)
 		go s.remind()
-		return s, nil
+	} else {
+		go s.supervise(ctx)
 	}
-	go s.supervise(ctx)
+	if switchAt != 0 {
+		go s.tellStatus()
+	} else {
+		close(s.told)
+	}
 	return s, nil
 }
 
@@ -276,6 +288,10 @@ func (s *Shadow) Stop() error {
 	s.cancel()
 	select {
 	case <-s.done:
+		select {
+		case <-s.told:
+		case <-time.After(time.Second): // it can wait for a journal that hangs
+		}
 		return s.closeErr
 	case <-time.After(3 * stopLimit):
 		return errors.New("the flat copy did not stop")
@@ -466,7 +482,7 @@ func (s *Shadow) run(ctx context.Context) (err error) {
 	defer func() { err = errors.Join(err, store.Close()) }()
 	s.store.Store(store)
 	s.logger.Info("following the node", "from_height", store.LastCommitID().Version)
-	if s.check {
+	if s.switchAt != 0 {
 		// The comparison ends before the database closes.
 		compareCtx, stopCompare := context.WithCancel(ctx)
 		compared := make(chan struct{})
@@ -491,9 +507,11 @@ func (s *Shadow) run(ctx context.Context) (err error) {
 					return
 				}
 				if err != nil {
+					s.progress.setChecked("the check of the flat copy failed, restart the node to try again: " + err.Error())
 					s.logger.Error("the check of the flat copy failed", "error", err.Error())
 					return
 				}
+				s.progress.setChecked("")
 				s.logger.Info("checked the flat copy", "height", height)
 				// Later checks read only new blocks, until pruning passes them.
 				select {

@@ -527,7 +527,7 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 
 		if ctx.Viper.GetBool(flatshadow.Flag) {
 			switchAt := ctx.Viper.GetInt64(flatshadow.SwitchFlag)
-			shadow, err := flatshadow.Start(app, db, filepath.Join(home, "data"), switchAt != 0, logger)
+			shadow, err := flatshadow.Start(app, db, filepath.Join(home, "data"), switchAt, logger)
 			if err != nil {
 				return err
 			}

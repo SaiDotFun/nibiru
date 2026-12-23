@@ -31,7 +31,7 @@ func (n *node) requireFollowing(s *Shadow) {
 }
 
 func (n *node) startUnchecked() *Shadow {
-	s, err := Start(n.app, n.db, n.dir, false, log.NewNopLogger())
+	s, err := Start(n.app, n.db, n.dir, 0, log.NewNopLogger())
 	require.NoError(n.t, err)
 	return s
 }
@@ -229,16 +229,16 @@ func TestReviewRebuildContinuesOnAnotherCommit(t *testing.T) {
 
 // A table of the copy is damaged after its records were written.
 func TestReviewDamagedTable(t *testing.T) {
-	for _, check := range []bool{false, true} {
-		t.Run(fmt.Sprintf("checked while following %v", check), func(t *testing.T) {
+	for _, planned := range []int64{0, switchAt} {
+		t.Run(fmt.Sprintf("switch planned at %d", planned), func(t *testing.T) {
 			n := newNode(t)
 			n.blocks(2)
-			s, err := Start(n.app, n.db, n.dir, check, log.NewNopLogger())
+			s, err := Start(n.app, n.db, n.dir, planned, log.NewNopLogger())
 			require.NoError(t, err)
 			n.blocks(3)
 			n.stopCaughtUp(s)
 			require.NoError(t, n.db.Close())
-			if check { // the check may not have ended before Stop
+			if planned != 0 { // the check may not have ended before Stop
 				n.editFlat(func(db *pebble.DB) {
 					mark, err := verify.Check(t.Context(), db, 1)
 					require.NoError(t, err)
@@ -325,7 +325,7 @@ func TestReviewStartDoesNotWaitForTheJournal(t *testing.T) {
 	base.SetCMS(upgraded{n.app.CommitMultiStore().(*rootmulti.Store), func() { armed.Store(true) }})
 	started := make(chan error, 1)
 	go func() {
-		_, err := Start(upgradedApp{base}, n.db, n.dir, false, log.NewNopLogger())
+		_, err := Start(upgradedApp{base}, n.db, n.dir, 0, log.NewNopLogger())
 		started <- err
 	}()
 	select {

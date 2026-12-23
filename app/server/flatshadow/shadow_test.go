@@ -79,7 +79,7 @@ func (n *node) blocks(count int) {
 }
 
 func (n *node) start() *Shadow {
-	s, err := Start(n.app, n.db, n.dir, true, log.NewNopLogger())
+	s, err := Start(n.app, n.db, n.dir, switchAt, log.NewNopLogger())
 	require.NoError(n.t, err)
 	return s
 }
@@ -201,7 +201,7 @@ func TestShadowFailureLeavesTheNodeRunning(t *testing.T) {
 }
 
 func TestShadowNeedsPebble(t *testing.T) {
-	_, err := Start(&app.NibiruApp{}, dbm.NewMemDB(), t.TempDir(), false, log.NewNopLogger())
+	_, err := Start(&app.NibiruApp{}, dbm.NewMemDB(), t.TempDir(), 0, log.NewNopLogger())
 	require.ErrorContains(t, err, "--db-convert")
 }
 
@@ -302,7 +302,7 @@ func TestShadowRefusesAMainStore(t *testing.T) {
 	// These blocks make the store unusable as a copy, which would discard it.
 	n.restart()
 	n.blocks(2)
-	_, err = Start(n.app, n.db, n.dir, true, log.NewNopLogger())
+	_, err = Start(n.app, n.db, n.dir, switchAt, log.NewNopLogger())
 	require.ErrorContains(t, err, "may be this node's state")
 	require.Equal(t, n.height-2, openMain(t, n.dir, false))
 

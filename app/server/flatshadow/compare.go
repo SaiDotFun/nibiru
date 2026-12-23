@@ -70,9 +70,20 @@ func (s *Shadow) follow(ctx context.Context, raw *pebble.DB, store *multi.Store)
 			}
 			done = 0
 		}
-		if err == nil && !running && done == 0 && time.Now().After(pause) {
-			if err = check.Ready(height); errors.Is(err, capture.ErrGap) {
-				running, err = true, nil
+		missing := ""
+		if err == nil {
+			err = check.Ready(height)
+		}
+		if errors.Is(err, capture.ErrGap) { // fixed texts, because each change is logged
+			missing = "the whole flat copy has not been compared with IAVL yet"
+		} else if err != nil {
+			missing = "a block of the flat copy could not be compared with IAVL, see the errors in the log"
+		}
+		s.progress.setCompared(height, missing)
+		if errors.Is(err, capture.ErrGap) {
+			err = nil
+			if !running && done == 0 && time.Now().After(pause) {
+				running = true
 				go func() {
 					defer s.guard.caught()
 					r := result{err: errors.New("panic")}
@@ -129,7 +140,8 @@ func (s *Shadow) compareStopped(ctx context.Context, source dbm.DB, raw *pebble.
 	if err := s.compare(ctx, source, raw, height, runtime.GOMAXPROCS(0)); err != nil {
 		return err
 	}
-	if err := check.Start(height); err != nil { // so that a repeated start need not compare again
+	// Recorded only now: after a kill the next start compares everything again.
+	if err := check.Start(height); err != nil {
 		return err
 	}
 	return check.Whole(height)
@@ -210,6 +222,8 @@ func (s *Shadow) refuseDiffers() error {
 	} else if err != nil {
 		return err
 	}
-	return fmt.Errorf("this node cannot switch, because a comparison found a wrong flat copy. Start it without --%s "+
-		"to stay on IAVL, and remove %s only when the cause is known: %s", SwitchFlag, path, reason)
+	return fmt.Errorf("this node cannot switch, because a comparison found a wrong flat copy. To run on with IAVL, "+
+		"start it without --%s. To switch, keep a copy of %s for the developers, then remove it and %s, and start the "+
+		"node again with the same flags: it makes a fresh copy. The difference: %s",
+		SwitchFlag, path, s.path(flatName), reason)
 }

@@ -84,7 +84,7 @@ func setTime(t *testing.T, limit *time.Duration, value time.Duration) {
 
 func (n *node) startLogged() (*Shadow, *errorLog) {
 	l := &errorLog{Logger: log.NewNopLogger()}
-	s, err := Start(n.app, n.db, n.dir, false, l)
+	s, err := Start(n.app, n.db, n.dir, 0, l)
 	require.NoError(n.t, err)
 	return s, l
 }

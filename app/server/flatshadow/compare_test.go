@@ -3,6 +3,7 @@
 package flatshadow
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	dbm "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
@@ -147,7 +149,7 @@ func TestCompareAtTheSwitch(t *testing.T) {
 		t.Run(fmt.Sprintf("missed write %v, flag %v", tc.miss, tc.flag), func(t *testing.T) {
 			n := newNode(t)
 			n.blocks(2)
-			s, err := Start(n.app, n.db, n.dir, false, log.NewNopLogger())
+			s, err := Start(n.app, n.db, n.dir, 0, log.NewNopLogger())
 			require.NoError(t, err)
 			n.blocks(1)
 			n.waitFor(s)
@@ -169,4 +171,65 @@ func TestCompareAtTheSwitch(t *testing.T) {
 			n.requireRefusal()
 		})
 	}
+}
+
+// A comparison at the stop counts only when it has finished.
+func TestStopDuringTheComparisonAtTheSwitch(t *testing.T) {
+	n := newNode(t)
+	n.blocks(2)
+	s, err := Start(n.app, n.db, n.dir, 0, log.NewNopLogger())
+	require.NoError(t, err)
+	n.blocks(1)
+	n.waitFor(s)
+	n.blocks(2)
+	n.waitFor(s)
+	require.NoError(t, s.Stop())
+	require.NoError(t, n.db.Close())
+
+	ctx, stop := context.WithCancel(context.Background())
+	compared := 0
+	atStep = func(step string) {
+		if step == "comparing" {
+			compared++
+			stop()
+		}
+	}
+	t.Cleanup(func() { atStep = func(string) {} })
+	flat, err := ChooseStore(ctx, n.dir, n.height+1, false, func() (dbm.DB, error) {
+		return dbm.NewDB("application", dbm.PebbleDBBackend, n.dir)
+	}, log.NewNopLogger())
+	require.ErrorIs(t, err, context.Canceled)
+	require.False(t, flat)
+	n.requireSwitch()
+	require.Equal(t, 2, compared, "the next start compares the whole state")
+}
+
+// The operator follows the text of the refusal.
+func TestFreshCopyAfterADifference(t *testing.T) {
+	n := newNode(t)
+	n.blocks(2)
+	s, err := Start(n.app, n.db, n.dir, 0, log.NewNopLogger())
+	require.NoError(t, err)
+	n.blocks(1)
+	n.waitFor(s)
+	n.missWrite()
+	n.blocks(2)
+	n.waitFor(s)
+	require.NoError(t, s.Stop())
+	require.NoError(t, n.db.Close())
+	_, err = choose(n.dir, n.height+1)
+	require.ErrorContains(t, err, `store "upgrade"`)
+	_, err = choose(n.dir, n.height+1)
+	require.ErrorContains(t, err, "it makes a fresh copy")
+	require.ErrorContains(t, err, s.path(flatName))
+
+	// Without a fresh copy the difference is found again.
+	mark := filepath.Join(n.dir, differsFile)
+	require.NoError(t, os.Remove(mark))
+	_, err = choose(n.dir, n.height+1)
+	require.ErrorContains(t, err, `store "upgrade"`)
+
+	require.NoError(t, os.Remove(mark))
+	require.NoError(t, os.RemoveAll(s.path(flatName)))
+	n.requireSwitch()
 }
