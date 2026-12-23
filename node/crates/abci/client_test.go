@@ -184,7 +184,9 @@ func TestBlocks(t *testing.T) {
 
 			snapshots, err := app.Snapshot().ListSnapshots(ctx, &abci.RequestListSnapshots{})
 			require.NoError(t, err)
-			require.Empty(t, snapshots.Snapshots)
+			require.NotEmpty(t, snapshots.Snapshots)
+			require.Zero(t, snapshots.Snapshots[0].Height%20)
+			// An app with state does not restore over it.
 			offer, err := app.Snapshot().OfferSnapshot(ctx, &abci.RequestOfferSnapshot{})
 			require.NoError(t, err)
 			require.Equal(t, abci.ResponseOfferSnapshot_ABORT, offer.Result)
@@ -239,7 +241,12 @@ func (s nodeSpec) config() *cfg.Config {
 	config.P2P.PersistentPeers = s.Peers
 	config.P2P.PexReactor = false
 	config.P2P.AddrBookStrict = false
+	// Large blocks need time to reach the other nodes, so later rounds wait
+	// longer, and the send limit of 5 MB/s is raised.
 	config.Consensus.TimeoutPropose = 500 * time.Millisecond
+	config.Consensus.TimeoutProposeDelta = 500 * time.Millisecond
+	config.P2P.SendRate = 200_000_000
+	config.P2P.RecvRate = 200_000_000
 	config.Consensus.TimeoutCommit = s.CommitTimeout
 	config.Consensus.SkipTimeoutCommit = false
 	config.StateSync.Enable = len(s.SyncFrom) > 0
@@ -547,10 +554,18 @@ func TestStateSync(t *testing.T) {
 		big[fmt.Sprintf("big%d", i)] = value
 		validators[i%2].send(t, fmt.Sprintf("big%d=%s", i, value))
 	}
-	require.Eventually(t, func() bool {
-		found, err := filepath.Glob(filepath.Join(validators[0].appDir(), "snapshots", "[0-9]*", "1"))
-		return err == nil && len(found) > 0
-	}, 2*time.Minute, 50*time.Millisecond, "no snapshot with two chunks")
+	// Each snapshot is a folder with its chunks, numbered from 0.
+	secondChunks := filepath.Join(validators[0].appDir(), "snapshots", "[0-9]*", "1")
+	for deadline := time.Now().Add(2 * time.Minute); ; time.Sleep(50 * time.Millisecond) {
+		found, err := filepath.Glob(secondChunks)
+		require.NoError(t, err)
+		if len(found) > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no snapshot with two chunks at height %d", validators[0].height(t))
+		}
+	}
 
 	trusted := int64(1)
 	block, err := validators[0].rpc.Block(ctx, &trusted)
