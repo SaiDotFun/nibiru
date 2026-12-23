@@ -137,7 +137,7 @@ impl Node {
         let pool = validator.as_ref().map(Validator::txs);
         metrics.read_from(&switch, pool.clone());
         if settings.prometheus {
-            let blocks = executor.subscribe();
+            let blocks = executor.subscribe_runs();
             switch.spawn(metrics.clone().watch_blocks(blocks, store.clone()));
         }
         let work = match validator {

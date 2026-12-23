@@ -16,7 +16,7 @@ use nibiru_bft_reactor::{
 };
 use nibiru_bft_state::{tx_limits, Executor, Store};
 use nibiru_bft_types::proto::abci::{RequestQuery, ResponseQuery};
-use nibiru_bft_types::{Address, BlockIdFlag, State};
+use nibiru_bft_types::{Address, BlockIdFlag, Proposal, PublicKey, State, Vote};
 use nibiru_bft_wal::{FileSigner, RemoteSigner};
 use nibiru_node_abci::Application;
 use rustix::fs::{fcntl_lock, FlockOperation};
@@ -468,18 +468,18 @@ impl Validator {
         let listener = reactor.listener();
         // Replaying the log blocks.
         let go_lock = self.go_lock.clone();
-        let of_validator = metrics.clone();
+        let known = metrics.clone();
         let opened = spawn_blocking(move || -> Result<_> {
             let _go_lock = go_lock;
-            let mut signer = signer(&config, &state.chain_id)?;
-            // Without it the node runs on and does not vote.
-            let me = signer.public_key().map(|key| key.address());
-            if let Ok(me) = &me {
-                of_validator.set_validator(me);
-            }
+            let signer = signer(&config, &state.chain_id)?;
+            let mut signer = Box::new(KnownSigner {
+                signer,
+                metrics: known,
+            });
             let depth = config.consensus.double_sign_check_height;
             if depth != 0 {
-                check_recent_commits(&store, height, depth, &me?)?;
+                let me = signer.public_key()?.address();
+                check_recent_commits(&store, height, depth, &me)?;
             }
             let parts = Parts {
                 log: config.home.join(&config.consensus.wal_file),
@@ -534,6 +534,38 @@ fn signer(config: &Config, chain_id: &str) -> Result<Box<dyn Signer>> {
         return Ok(Box::new(file_signer(config)?));
     }
     Ok(Box::new(RemoteSigner::listen(addr, chain_id)?))
+}
+
+/// Tells the metrics whose key it is, each time the driver asks: at the start
+/// and after each block. A remote signer can come later than that, or come back
+/// with another key.
+struct KnownSigner {
+    signer: Box<dyn Signer>,
+    metrics: Arc<Metrics>,
+}
+
+impl Signer for KnownSigner {
+    fn public_key(&mut self) -> nibiru_bft::Result<PublicKey> {
+        let key = self.signer.public_key()?;
+        self.metrics.set_validator(&key.address());
+        Ok(key)
+    }
+
+    fn sign_vote(
+        &mut self,
+        chain_id: &str,
+        vote: &mut Vote,
+    ) -> nibiru_bft::Result<()> {
+        self.signer.sign_vote(chain_id, vote)
+    }
+
+    fn sign_proposal(
+        &mut self,
+        chain_id: &str,
+        proposal: &mut Proposal,
+    ) -> nibiru_bft::Result<()> {
+        self.signer.sign_proposal(chain_id, proposal)
+    }
 }
 
 /// Tells consensus once per height that there are transactions. Returns when

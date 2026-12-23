@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
+use std::process::{Command, Stdio};
 use std::time::Instant;
 
-use nibiru_bft_state::Genesis;
+use nibiru_bft_state::{CommittedBlock, Genesis};
 use nibiru_bft_types::proto::abci::ResponseFinalizeBlock;
 use nibiru_bft_types::{Block, BlockId, Commit, CommitSig, Header};
 
@@ -116,7 +117,8 @@ async fn serves_what_a_go_node_serves() {
         tokio::task::spawn_blocking(move || pool.check_tx(bad.into(), None));
     assert_ne!(refused.await.unwrap().unwrap().code, 0);
 
-    // Until this validator has signed, and both have the same last block.
+    // Until this validator has signed and has all its peers, which it dials
+    // one after the other, and both have the same last block.
     let begin = Instant::now();
     let signed = "cometbft_consensus_validator_last_signed_height";
     let same = [
@@ -139,6 +141,7 @@ async fn serves_what_a_go_node_serves() {
         let height = |a: &Answer| a.value("consensus_latest_block_height");
         // Go may answer in the middle of an update, so it is asked twice.
         if ours.values.contains_key(signed)
+            && ours.value("p2p_peers") == 3.0
             && height(&go) == height(&ours)
             && values(&go) == values(&after)
         {
@@ -156,7 +159,6 @@ async fn serves_what_a_go_node_serves() {
     assert_eq!(ours.value("mempool_failed_txs"), 1.0);
     assert_eq!(go.value("mempool_failed_txs"), 1.0);
     assert_eq!(ours.value("blocksync_syncing"), 0.0);
-    assert_eq!(ours.value("p2p_peers"), 3.0);
     let last = ours.value("consensus_latest_block_height");
     // The commit of a block is in the next one.
     assert!(ours.value("consensus_validator_last_signed_height") <= last);
@@ -184,8 +186,58 @@ async fn a_follower_shows_when_it_has_caught_up() {
     node.stop().await.unwrap();
 }
 
+/// The node runs without its key at first, and does not vote.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_signer_that_connects_late_is_in_the_metrics() {
+    let home = tempfile::tempdir().unwrap();
+    let net = Localnet::start(home.path(), &["validator"]);
+    let mut config = Config::load(home.path()).unwrap();
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listen = format!("tcp://{}", free.local_addr().unwrap());
+    drop(free);
+    config.base.priv_validator_laddr = listen.clone();
+    let node = start(&config, Role::Validator).await;
+    let addr = &config.instrumentation.prometheus_listen_addr;
+    let signed = "cometbft_consensus_validator_last_signed_height";
+    let begin = Instant::now();
+    let wait = Duration::from_millis(100);
+
+    let height = || Answer::of(addr).value("consensus_latest_block_height");
+    while Answer::of(addr).value("blocksync_syncing") != 0.0 {
+        assert!(begin.elapsed() < Duration::from_secs(60), "still syncing");
+        sleep(wait).await;
+    }
+    let first = height();
+    while height() < first + 2.0 {
+        assert!(begin.elapsed() < Duration::from_secs(60), "no blocks");
+        sleep(wait).await;
+    }
+    assert!(!Answer::of(addr).values.contains_key(signed));
+
+    let mut signer = Command::new("go")
+        .args(["run", "./node/crates/bft-node/testdata/localnet"])
+        .arg(home.path())
+        .args(["signer", &listen])
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."))
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let begin = Instant::now();
+    while !Answer::of(addr).values.contains_key(signed) {
+        assert!(begin.elapsed() < Duration::from_secs(60), "no vote of ours");
+        sleep(wait).await;
+    }
+    assert_eq!(Answer::of(addr).value("consensus_validator_power"), 10.0);
+
+    node.stop().await.unwrap();
+    // This closes its standard input, which ends it.
+    drop(signer.stdin.take());
+    assert!(signer.wait().unwrap().success());
+    drop(net);
+}
+
 /// A block at `height`, whose last commit has one signature with `flag`.
-fn block(height: i64, flag: BlockIdFlag) -> CommittedBlock {
+fn block(height: i64, flag: BlockIdFlag) -> BlockRun {
     let genesis = Genesis::from_json(genesis("metrics-1").as_bytes()).unwrap();
     let mut before = genesis.state;
     before.last_block_height = height - 1;
@@ -206,10 +258,13 @@ fn block(height: i64, flag: BlockIdFlag) -> CommittedBlock {
             ..Default::default()
         },
     };
-    CommittedBlock {
+    let block = CommittedBlock {
         block: Arc::new(block),
         id: BlockId::default(),
         results: Arc::new(ResponseFinalizeBlock::default()),
+    };
+    BlockRun {
+        block: Arc::new(block),
         before,
         finalize_time: Duration::from_millis(7),
     }

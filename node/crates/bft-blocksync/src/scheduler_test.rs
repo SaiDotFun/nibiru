@@ -150,8 +150,6 @@ fn follows_adjacent_ranges() {
     assert!(s.caught_up(now), "block 11 has no successor");
 }
 
-/// Go's `TestBlockPoolWaitsForFallbackWithOnlyPrunedPeers`,
-/// `...HandsOffAtGenesisWithHeightZeroPeer` and `...BaseGreaterThanHeight`.
 #[test]
 fn a_node_that_gets_no_blocks_hands_over_but_is_not_synced() {
     let mut s = new(1);
@@ -161,6 +159,8 @@ fn a_node_that_gets_no_blocks_hands_over_but_is_not_synced() {
     assert!(!s.synced());
 }
 
+/// Go's `TestBlockPoolWaitsForFallbackWithOnlyPrunedPeers`,
+/// `...HandsOffAtGenesisWithHeightZeroPeer` and `...BaseGreaterThanHeight`.
 #[test]
 fn hands_over_without_useful_peers() {
     let mut s = new(10);

@@ -9,7 +9,8 @@ use tokio::sync::broadcast;
 
 use crate::error::ensure;
 use crate::update::next_height;
-use crate::{next_state, validate_block, CommittedBlock, Error, Result, Store};
+use crate::{next_state, validate_block};
+use crate::{BlockRun, CommittedBlock, Error, Result, Store};
 
 /// Committed blocks that a slow subscriber may fall behind before it misses
 /// some. It then reads them from the store.
@@ -23,6 +24,7 @@ pub struct Executor {
     pool: Arc<dyn TxPool>,
     evidence: Arc<dyn EvidencePool>,
     blocks: broadcast::Sender<Arc<CommittedBlock>>,
+    runs: broadcast::Sender<Arc<BlockRun>>,
     /// Refuse blocks whose time is this far ahead of our clock.
     time_tolerance: Option<Duration>,
 }
@@ -42,6 +44,7 @@ impl Executor {
             pool,
             evidence,
             blocks,
+            runs: broadcast::Sender::new(BLOCK_QUEUE),
             time_tolerance,
         }
     }
@@ -49,6 +52,11 @@ impl Executor {
     /// Every block from now on, after its state is saved.
     pub fn subscribe(&self) -> broadcast::Receiver<Arc<CommittedBlock>> {
         self.blocks.subscribe()
+    }
+
+    /// Like [`Self::subscribe`], with how each block ran.
+    pub fn subscribe_runs(&self) -> broadcast::Receiver<Arc<BlockRun>> {
+        self.runs.subscribe()
     }
 
     /// A new block for the next height. `last_commit` is `None` only for the
@@ -239,14 +247,20 @@ impl Executor {
         self.evidence.update(&ran.state, &block.evidence);
         self.store.save_state(&ran.state)?;
 
-        // An error only means that nobody listens.
-        let _ = self.blocks.send(Arc::new(CommittedBlock {
+        let block = Arc::new(CommittedBlock {
             block,
             id,
             results: Arc::new(ran.results),
-            before: state.clone(),
-            finalize_time: ran.finalize_time,
-        }));
+        });
+        // An error only means that nobody listens.
+        let _ = self.blocks.send(block.clone());
+        if self.runs.receiver_count() > 0 {
+            let _ = self.runs.send(Arc::new(BlockRun {
+                block,
+                before: state.clone(),
+                finalize_time: ran.finalize_time,
+            }));
+        }
         if ran.retain_height > 0 {
             if let Err(err) = self.store.prune(ran.retain_height, &ran.state) {
                 tracing::error!(%err, retain = ran.retain_height, "could not prune blocks");

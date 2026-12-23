@@ -3,7 +3,7 @@
 
 use std::convert::Infallible;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use http_body_util::Full;
@@ -16,7 +16,7 @@ use hyper_util::rt::TokioIo;
 use nibiru_bft_consensus::{RoundState, Step};
 use nibiru_bft_mempool::Pool;
 use nibiru_bft_p2p::Switch;
-use nibiru_bft_state::{CommittedBlock, Store};
+use nibiru_bft_state::{BlockRun, Store};
 use nibiru_bft_types::{BlockIdFlag, Evidence, State};
 use prometheus::{
     linear_buckets, Encoder, Histogram, HistogramOpts, IntCounter, IntGauge,
@@ -64,7 +64,7 @@ pub struct Metrics {
     live: Mutex<Live>,
     syncing: Arc<AtomicBool>,
     /// This validator, once it takes part in consensus.
-    me: OnceLock<String>,
+    me: Mutex<Option<String>>,
 
     height: IntGauge,
     latest_block_height: IntGauge,
@@ -233,7 +233,7 @@ impl Metrics {
             )?,
             live: Mutex::default(),
             syncing: Arc::new(true.into()),
-            me: OnceLock::new(),
+            me: Mutex::default(),
             registry,
         })
     }
@@ -248,7 +248,8 @@ impl Metrics {
 
     /// From now on, blocks show whether the validator `address` signed.
     pub fn set_validator(&self, address: &[u8]) {
-        let _ = self.me.set(hex::encode_upper(address));
+        let address = hex::encode_upper(address);
+        *self.me.lock().unwrap_or_else(PoisonError::into_inner) = Some(address);
     }
 
     /// Whether the node still catches up. Starts as true.
@@ -266,14 +267,14 @@ impl Metrics {
     /// Records every block until the feed or the node ends.
     pub async fn watch_blocks(
         self: Arc<Self>,
-        mut blocks: broadcast::Receiver<Arc<CommittedBlock>>,
+        mut blocks: broadcast::Receiver<Arc<BlockRun>>,
         store: Arc<Store>,
     ) {
         loop {
             match blocks.recv().await {
-                Ok(done) => match store.meta(done.block.header.height) {
+                Ok(run) => match store.meta(run.block.block.header.height) {
                     Ok(meta) => {
-                        self.record(&done, meta.map_or(0, |m| m.block_size));
+                        self.record(&run, meta.map_or(0, |m| m.block_size));
                     }
                     Err(err) => tracing::error!(%err, "no metrics of a block"),
                 },
@@ -288,9 +289,9 @@ impl Metrics {
         }
     }
 
-    fn record(&self, done: &CommittedBlock, size: i64) {
+    fn record(&self, run: &BlockRun, size: i64) {
         let _live = self.live();
-        let (block, before) = (&done.block, &done.before);
+        let (block, before) = (&run.block.block, &run.before);
         let height = block.header.height;
         self.height.set(height + 1);
         self.latest_block_height.set(height);
@@ -299,6 +300,8 @@ impl Metrics {
         self.validators_power
             .set(before.validators.total_voting_power());
 
+        let me = self.me.lock().unwrap_or_else(PoisonError::into_inner);
+        let me = me.clone();
         let (mut missing, mut missing_power) = (0, 0);
         // The first block has no commit of a block before it.
         if height > before.initial_height {
@@ -311,7 +314,7 @@ impl Metrics {
                     missing_power += validator.voting_power;
                 }
                 let address = hex::encode_upper(&validator.address);
-                if self.me.get() != Some(&address) {
+                if me.as_ref() != Some(&address) {
                     continue;
                 }
                 let me = &[address.as_str()];
@@ -355,7 +358,7 @@ impl Metrics {
         self.total_txs.add(block.txs.len() as i64);
         self.block_size_bytes.set(size);
         self.block_processing_time
-            .observe(done.finalize_time.as_secs_f64() * 1e3);
+            .observe(run.finalize_time.as_secs_f64() * 1e3);
     }
 
     /// Follows the rounds of consensus until it ends. Like Go, shows the round

@@ -2,6 +2,7 @@
 // application for a fifth node that is not in this process.
 //
 //	go run ./node/crates/bft-node/testdata/localnet HOME [validator]
+//	go run ./node/crates/bft-node/testdata/localnet HOME signer ADDRESS
 //
 // With "validator", only three of the four run here. HOME gets the key of the
 // other one, and that is all it needs to take part. Each has power 10. The
@@ -13,6 +14,9 @@
 // It writes config.toml and genesis.json for the fifth node to HOME, then
 // prints "ready RPC_ADDRESS" with the address of a validator's RPC server. It
 // sends a few transactions each second and stops when standard input closes.
+//
+// With "signer", it is only a remote signer with the key in HOME, for the node
+// that listens on ADDRESS.
 package main
 
 import (
@@ -46,13 +50,22 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/types"
 )
 
-const validators = 4
+const (
+	validators = 4
+	chainID    = "bft-localnet"
+)
 
 func main() {
 	args := os.Args[1:]
+	if len(args) == 3 && args[1] == "signer" {
+		if err := sign(args[0], args[2]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	validator := len(args) == 2 && args[1] == "validator"
 	if len(args) != 1 && !validator {
-		log.Fatal("usage: localnet HOME [validator]")
+		log.Fatal("usage: localnet HOME [validator | signer ADDRESS]")
 	}
 	if err := run(args[0], validator); err != nil {
 		log.Fatal(err)
@@ -61,7 +74,7 @@ func main() {
 
 func run(follower string, validator bool) error {
 	genesis := &types.GenesisDoc{
-		ChainID:         "bft-localnet",
+		ChainID:         chainID,
 		GenesisTime:     time.Now().UTC(),
 		InitialHeight:   1,
 		ConsensusParams: types.DefaultConsensusParams(),
@@ -185,6 +198,19 @@ func run(follower string, validator bool) error {
 		}
 		i++
 	}
+}
+
+func sign(home, address string) error {
+	config := cfg.DefaultConfig().SetRoot(home)
+	key := privval.LoadFilePV(config.PrivValidatorKeyFile(), config.PrivValidatorStateFile())
+	dial := privval.DialTCPFn(address, 3*time.Second, ed25519.GenPrivKey())
+	endpoint := privval.NewSignerDialerEndpoint(cmtlog.NewNopLogger(), dial)
+	server := privval.NewSignerServer(endpoint, chainID, key)
+	if err := server.Start(); err != nil {
+		return err
+	}
+	_, _ = io.Copy(io.Discard, os.Stdin)
+	return server.Stop()
 }
 
 // showUnused makes the node serve two metrics that it leaves out until they have

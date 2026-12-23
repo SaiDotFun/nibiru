@@ -40,6 +40,12 @@ pub struct CommittedBlock {
     pub block: Arc<Block>,
     pub id: BlockId,
     pub results: Arc<ResponseFinalizeBlock>,
+}
+
+/// How a [`CommittedBlock`] ran on this node.
+#[derive(Clone, Debug)]
+pub struct BlockRun {
+    pub block: Arc<CommittedBlock>,
     /// The state that the block ran on, with its validators and the signers of
     /// its last commit.
     pub before: State,
