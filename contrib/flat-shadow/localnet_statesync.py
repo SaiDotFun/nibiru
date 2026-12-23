@@ -36,14 +36,19 @@ GRPC_PORTS = {A_HOST: 19130, B_HOST: 19131}
 TRIES = 5  # per kill: a small state restores in milliseconds
 
 
-def log(net):
-    with open(net.log) as f:
-        return re.sub(r"\x1b\[[0-9;]*m", "", f.read())
-
-
 def logged(net, message):
-    """Heights of every log line with message, oldest first."""
-    return [int(h) for h in re.findall(rf"{message}\b.*?\bheight=(\d+)", log(net))]
+    """Heights of every log line with message, oldest first. The log is JSON."""
+    heights = []
+    with open(net.log) as f:
+        for line in f:
+            if message in line:
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue  # The node is still writing it, or a library printed it.
+                if message in (entry.get("message"), entry.get("msg")):
+                    heights.append(entry.get("height"))
+    return heights
 
 
 def wait_for(ready, what, limit=90):
@@ -241,7 +246,7 @@ def milestone(nodes, flat_import, out):
     restored = logged(b, "Snapshot restored")
     if not check(len(restored) == 1 and restored[0] > H, f"b restored one snapshot: {restored}"):
         raise Failed(f"b did not join, see {b.log}")
-    check("discarded an unfinished snapshot restore" in log(b), "b discarded the half-restored state")
+    check(logged(b, "discarded an unfinished snapshot restore"), "b discarded the half-restored state")
     S = restored[0]
     check(codes(b) == codes(a), f"b has all {codes(a)} Wasm codes")
     b.wait(S + 1)
