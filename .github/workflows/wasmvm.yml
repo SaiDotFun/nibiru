@@ -9,15 +9,24 @@ on:
     tags:
       - "lib/wasmvm/v*.*.*"
   pull_request:
+    # ready_for_review runs the complete set that a draft leaves out.
+    types: [opened, synchronize, reopened, ready_for_review]
   schedule:
     - cron: "50 4 * * *" # Daily at 04:50 UTC, after the Rust maintenance run.
   workflow_dispatch:
+
+# A newer run replaces an older one on a pull request or branch. Runs on main,
+# release branches and tags each get their own group, so all of them finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/tags/')) && github.run_id || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
   pull-requests: read
 
 env:
+  BLACKSMITH_GOCACHEPROG_DISABLE_TEST_SHARING: "1"
   # Incremental state only grows the cached dependency builds in CI.
   CARGO_INCREMENTAL: "0"
 
@@ -25,7 +34,7 @@ jobs:
   # changes-wasmvm (job): Detects changes that should run Wasm VM FFI jobs.
   changes-wasmvm:
     if: github.event_name != 'schedule' || github.repository == 'SaiDotFun/nibiru'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     outputs:
       has-changes-for-wasmvm: ${{ steps.filter.outputs.wasmvm }}
       do-run: ${{ steps.decision.outputs['do-run'] }}
@@ -63,6 +72,17 @@ jobs:
               - "contrib/scripts/build-nibiru.sh"
               - "contrib/scripts/wasmvm-ci-policy*.sh"
               - "contrib/docker/Dockerfile.wasmvm-source"
+              - ".github/actions/setup-go/action.yml"
+              - ".github/workflows/wasmvm.yml"
+            # Drafts: only these folders and this file count, not go.mod, the
+            # lockfiles, justfile or scripts.
+            wasmvm-draft:
+              - "lib/wasmvm/**"
+              - "lib/wasmer/**"
+              - "lib/cosmwasm-vm/**"
+              - "lib/nibiru-std/**"
+              - "lib/nibiru-std-derive/**"
+              - ".github/actions/setup-go/action.yml"
               - ".github/workflows/wasmvm.yml"
 
       # PR/main changes select tests. Scheduled/manual/tag events also package.
@@ -72,6 +92,8 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref }}
           HAS_CHANGES_FOR_WASMVM: ${{ steps.filter.outputs.wasmvm || 'false' }}
+          DRAFT: ${{ github.event.pull_request.draft || 'false' }}
+          HAS_DRAFT_CHANGES: ${{ steps.filter.outputs.wasmvm-draft || 'false' }}
         run: |
           set -euo pipefail
           jq -cn \
@@ -82,7 +104,8 @@ jobs:
               "has-changes-for-wasmvm": $wasmvm}'
 
           decision="$(bash contrib/scripts/wasmvm-ci-policy.sh \
-            "$EVENT_NAME" "$REF_NAME" "$HAS_CHANGES_FOR_WASMVM")"
+            "$EVENT_NAME" "$REF_NAME" "$HAS_CHANGES_FOR_WASMVM" \
+            "$DRAFT" "$HAS_DRAFT_CHANGES")"
           printf '%s\n' "$decision" >> "$GITHUB_OUTPUT"
           printf '%s\n' "$decision" | jq -Rnc '
             [inputs | split("=") | {key: .[0], value: (.[1:] | join("="))}]
@@ -92,7 +115,8 @@ jobs:
   # and Rust docs.
   rust-base-tests:
     needs: changes-wasmvm
-    runs-on: ubuntu-latest
+    if: ${{ needs.changes-wasmvm.outputs['do-run'] == 'true' }}
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     timeout-minutes: 45
     steps:
       - name: skip-rust-base-tests
@@ -129,7 +153,8 @@ jobs:
   # rust-lint (job): Runs Rust linting for crate `wasmvm` with Clippy.
   rust-lint:
     needs: changes-wasmvm
-    runs-on: ubuntu-latest
+    if: ${{ needs.changes-wasmvm.outputs['do-run'] == 'true' }}
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     timeout-minutes: 45
     steps:
       - name: skip-rust-lint
@@ -167,7 +192,8 @@ jobs:
   # and no-CGO builds.
   go-base-tests:
     needs: changes-wasmvm
-    runs-on: ubuntu-latest
+    if: ${{ needs.changes-wasmvm.outputs['do-run'] == 'true' }}
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     timeout-minutes: 30
     steps:
       - name: skip-go-base-tests
@@ -180,10 +206,7 @@ jobs:
 
       - name: Install Go
         if: ${{ needs.changes-wasmvm.outputs['do-run'] == 'true' }}
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
+        uses: ./.github/actions/setup-go
 
       - name: Install just
         if: ${{ needs.changes-wasmvm.outputs['do-run'] == 'true' }}
@@ -209,7 +232,8 @@ jobs:
   # go-lint (job): Runs Go linting for module `github.com/CosmWasm/wasmvm`.
   go-lint:
     needs: changes-wasmvm
-    runs-on: ubuntu-latest
+    if: ${{ needs.changes-wasmvm.outputs['do-run'] == 'true' }}
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     timeout-minutes: 30
     steps:
       - name: skip-go-lint
@@ -232,7 +256,8 @@ jobs:
   # library `libwasmvm`.
   go-ffi-tests:
     needs: changes-wasmvm
-    runs-on: ubuntu-latest
+    if: ${{ needs.changes-wasmvm.outputs['do-run'] == 'true' }}
+    runs-on: blacksmith-8vcpu-ubuntu-2604
     timeout-minutes: 30
     steps:
       - name: skip-go-ffi-tests
@@ -249,10 +274,7 @@ jobs:
 
       - name: Install Go
         if: ${{ needs.changes-wasmvm.outputs['do-run'] == 'true' }}
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
+        uses: ./.github/actions/setup-go
 
       - name: Install just
         if: ${{ needs.changes-wasmvm.outputs['do-run'] == 'true' }}
@@ -324,6 +346,7 @@ jobs:
   # vulnerability visibility becomes useful for this fork.
   rust-cargo-audit:
     needs: changes-wasmvm
+    if: ${{ vars.ENABLE_CARGO_AUDIT == 'true' && needs.changes-wasmvm.outputs['do-run'] == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -381,9 +404,16 @@ jobs:
       - rust-base-tests
       - go-base-tests
       - go-ffi-tests
+    if: ${{ !cancelled() && (needs.changes-wasmvm.outputs['do-package'] == 'true' || contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
+      # Without this, a failed dependency skips this required check, and GitHub
+      # accepts a skipped check.
+      - name: Require the jobs before this one
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1
+
       - name: skip-build-libwasmvm-static-musl
         if: ${{ needs.changes-wasmvm.outputs['do-package'] != 'true' }}
         run: |
@@ -427,6 +457,7 @@ jobs:
   # packages with tag `muslc` inside Alpine.
   test-go-alpine-musl:
     needs: changes-wasmvm
+    if: ${{ vars.ENABLE_ALPINE_MUSLC_GO_TESTS == 'true' && needs.changes-wasmvm.outputs['do-run'] == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -450,9 +481,16 @@ jobs:
       - rust-base-tests
       - go-base-tests
       - go-ffi-tests
+    if: ${{ !cancelled() && (needs.changes-wasmvm.outputs['do-package'] == 'true' || contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
+      # Without this, a failed dependency skips this required check, and GitHub
+      # accepts a skipped check.
+      - name: Require the jobs before this one
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1
+
       - name: skip-build-libwasmvm-shared-linux
         if: ${{ needs.changes-wasmvm.outputs['do-package'] != 'true' }}
         run: |
@@ -521,9 +559,16 @@ jobs:
       - rust-base-tests
       - go-base-tests
       - go-ffi-tests
+    if: ${{ !cancelled() && (needs.changes-wasmvm.outputs['do-package'] == 'true' || contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
+      # Without this, a failed dependency skips this required check, and GitHub
+      # accepts a skipped check.
+      - name: Require the jobs before this one
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1
+
       - name: skip-build-libwasmvm-darwin
         if: ${{ needs.changes-wasmvm.outputs['do-package'] != 'true' }}
         run: |
