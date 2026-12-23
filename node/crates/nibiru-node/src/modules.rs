@@ -26,6 +26,7 @@ use crate::evm::{self, MSG_ETHEREUM_TX};
 use crate::evm_messages::{self, register_alias};
 use crate::gov::{apply_gov_message, GOV};
 use crate::messages::{self, json_coin};
+use crate::messages_tokenfactory::{apply_bank_message, TOKENFACTORY};
 use crate::mint::{apply_mint_message, MINT};
 use crate::sudo::sudoers;
 use crate::tx::go_json;
@@ -234,6 +235,10 @@ impl Chain for NodeChain {
         gas: &mut dyn GasMeter,
         query: &ChainQuery,
     ) -> wasm::Result<Vec<u8>> {
+        if matches!(query, ChainQuery::Stargate { path, .. } if path == contract_query::SUDOERS)
+        {
+            return contract_query::sudoers(store, gas);
+        }
         let store = GasKv::new(store, gas);
         let answer = match query {
             ChainQuery::Bank(BankQuery::Balance { address, denom }) => {
@@ -315,6 +320,10 @@ impl Chain for NodeChain {
         role: &str,
         msg: &RawValue,
     ) -> wasm::Result<()> {
+        // Without a signer the contract was called directly, on its grant.
+        if let (TOKENFACTORY, Some(signer)) = (role, signer) {
+            return apply_bank_message(signer, store, gas, events, msg);
+        }
         let host = self.wasm_host()?;
         apply_role_effect(&host, ctx, signer, store, gas, events, role, msg)
     }
