@@ -238,6 +238,76 @@ impl FlatStore {
         Ok(())
     }
 
+    /// Checks a block and works out its effect on `table`, which holds the state
+    /// that `current` summarizes.
+    fn block(
+        &self,
+        table: &impl ReadableTable<Bytes, Bytes>,
+        current: &Summaries,
+        height: u64,
+        batch: &Batch,
+    ) -> Result<Block> {
+        let tip = self.height();
+        if height == 0 || (tip != 0 && height != tip + 1) {
+            return Err(Error::Invalid(format!(
+                "commit of height {height} at tip {tip}"
+            )));
+        }
+        let old_value = |live: &[u8]| -> Result<Option<Vec<u8>>> {
+            Ok(table.get(live).map_err(db_err)?.map(|v| v.value().to_vec()))
+        };
+        let removed = |store: &String| {
+            current.contains_key(store) && !self.mounted.contains(store)
+        };
+
+        let mut changes: BTreeMap<String, Vec<Change>> = BTreeMap::new();
+        for store in current.keys().filter(|s| removed(s)) {
+            let live = live_key(&store_key(store, b""));
+            let end = [&live[..live.len() - 1], &[0x02]].concat();
+            for record in keys(table, &live, &end, usize::MAX)? {
+                let key = split_store_key(&record[1..])?.1.to_vec();
+                let old = old_value(&record)?;
+                changes.entry(store.clone()).or_default().push(Change {
+                    key,
+                    old,
+                    new: None,
+                });
+            }
+        }
+        for (state_key, new) in batch {
+            let (store, key) = split_store_key(state_key)?;
+            // Every record of a removed store is deleted above.
+            if store.starts_with(TRANSIENT) || (new.is_none() && removed(&store))
+            {
+                continue;
+            }
+            if !self.mounted.contains(&store) {
+                return Err(Error::Invalid(format!(
+                    "store {store:?} is not mounted"
+                )));
+            }
+            let old = old_value(&live_key(state_key))?;
+            if old != *new {
+                let change = Change {
+                    key: key.to_vec(),
+                    old,
+                    new: new.clone(),
+                };
+                changes.entry(store).or_default().push(change);
+            }
+        }
+
+        let mut summaries = Summaries::new();
+        for store in &self.mounted {
+            let mut sum = current.get(store).cloned().unwrap_or_default();
+            if let Some(changes) = changes.get(store) {
+                sum.apply(store, changes);
+            }
+            summaries.insert(store.clone(), sum);
+        }
+        Ok(Block { changes, summaries })
+    }
+
     fn empty_summaries(&self) -> Summaries {
         let current = self.summaries.lock().unwrap();
         current
@@ -291,27 +361,19 @@ impl StateStore for FlatStore {
         self.view(Some(height))
     }
 
+    fn next_app_hash(&self, height: u64, batch: &Batch) -> Result<[u8; 32]> {
+        let current = self.summaries.lock().unwrap();
+        let txn = self.db.begin_read().map_err(db_err)?;
+        let table = txn.open_table(TABLE).map_err(db_err)?;
+        let block = self.block(&table, &current, height, batch)?;
+        Ok(app_hash(&checksums(&block.summaries)))
+    }
+
     /// The first commit may have any height above zero. Later ones follow
     /// without a gap. Writes to `transient_*` stores are dropped.
-    fn commit(&self, height: u64, mut batch: Batch) -> Result<[u8; 32]> {
+    fn commit(&self, height: u64, batch: Batch) -> Result<[u8; 32]> {
         let mut current = self.summaries.lock().unwrap();
-        let tip = self.height();
-        let first = tip == 0;
-        if height == 0 || (!first && height != tip + 1) {
-            return Err(Error::Invalid(format!(
-                "commit of height {height} at tip {tip}"
-            )));
-        }
-
-        let mut next: Summaries = self
-            .mounted
-            .iter()
-            .map(|s| (s.clone(), current.get(s).cloned().unwrap_or_default()))
-            .collect();
-        let removed: Vec<&String> = current
-            .keys()
-            .filter(|s| !self.mounted.contains(*s))
-            .collect();
+        let first = self.height() == 0;
         let mut txn = self.db.begin_write().map_err(db_err)?;
         // One more fsync, so that a crash cannot expose half a commit even when
         // the values were chosen to forge redb's checksums.
@@ -320,72 +382,47 @@ impl StateStore for FlatStore {
         if tests::UNSYNCED.get() {
             txn.set_durability(Durability::None).map_err(db_err)?;
         }
-        {
+        let next = {
             let mut table = txn.open_table(TABLE).map_err(db_err)?;
-            let mut changes: BTreeMap<String, Vec<Change>> = BTreeMap::new();
-            for (store, live) in
-                removed.iter().map(|s| (s, live_key(&store_key(s, b""))))
-            {
-                let end = [&live[..live.len() - 1], &[0x02]].concat();
-                for record in keys(&table, &live, &end, usize::MAX)? {
-                    batch.entry(record[1..].to_vec()).or_insert(None);
-                }
+            let block = self.block(&table, &current, height, &batch)?;
+            for store in current.keys().filter(|s| !self.mounted.contains(*s)) {
                 table.remove(&summary_key(store)[..]).map_err(db_err)?;
             }
-            for (state_key, new) in batch {
-                let (store, key) = split_store_key(&state_key)?;
-                if store.starts_with(TRANSIENT) {
-                    continue;
-                }
-                let dropped = new.is_none() && removed.contains(&&store);
-                if !dropped && !next.contains_key(&store) {
-                    return Err(Error::Invalid(format!(
-                        "store {store:?} is not mounted"
-                    )));
-                }
-                let live = live_key(&state_key);
-                let old = table
-                    .get(&live[..])
-                    .map_err(db_err)?
-                    .map(|v| v.value().to_vec());
-                if old == new {
-                    continue;
-                }
-                match &new {
-                    Some(value) => put(&mut table, &live, value)?,
-                    None => {
-                        table.remove(&live[..]).map_err(db_err)?;
+            for (store, changes) in &block.changes {
+                for Change { key, old, new } in changes {
+                    let state_key = store_key(store, key);
+                    let live = live_key(&state_key);
+                    match new {
+                        Some(value) => put(&mut table, &live, value)?,
+                        None => {
+                            table.remove(&live[..]).map_err(db_err)?;
+                        }
+                    }
+                    // Nothing can read below the first height.
+                    if !first {
+                        let history = [
+                            &history_prefix(&state_key)?[..],
+                            &height.to_be_bytes(),
+                        ]
+                        .concat();
+                        put(
+                            &mut table,
+                            &history,
+                            &encode_prior(old.as_deref()),
+                        )?;
+                        put(&mut table, &changed_key(height, &state_key), b"")?;
                     }
                 }
-                // Nothing can read below the first height.
-                if !first {
-                    let history = [
-                        &history_prefix(&state_key)?[..],
-                        &height.to_be_bytes(),
-                    ]
-                    .concat();
-                    put(&mut table, &history, &encode_prior(old.as_deref()))?;
-                    put(&mut table, &changed_key(height, &state_key), b"")?;
-                }
-                let key = key.to_vec();
-                changes
-                    .entry(store)
-                    .or_default()
-                    .push(Change { key, old, new });
             }
-
-            for (store, changes) in &changes {
-                if let Some(sum) = next.get_mut(store) {
-                    sum.apply(store, changes);
-                }
-            }
+            let next = block.summaries;
             write_commit(
                 &mut table,
                 height,
                 (!first).then_some(&*current),
                 &next,
             )?;
-        }
+            next
+        };
         txn.commit().map_err(db_err)?;
 
         let hash = app_hash(&checksums(&next));
@@ -393,6 +430,14 @@ impl StateStore for FlatStore {
         *self.head.write().unwrap() = (height, hash);
         Ok(hash)
     }
+}
+
+/// What one block does to the committed state.
+struct Block {
+    /// The records that differ, by store. Includes those of removed stores.
+    changes: BTreeMap<String, Vec<Change>>,
+    /// The mounted stores after the block.
+    summaries: Summaries,
 }
 
 /// Writes everything but the records of a height. `previous` is `None` for the

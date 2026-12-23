@@ -110,7 +110,10 @@ fn replay(case: &Case) {
             };
             batch.insert(store_key(name, &key), new);
         }
-        let hash = store.commit(first + i as u64, batch).unwrap();
+        let height = first + i as u64;
+        let next = store.next_app_hash(height, &batch).unwrap();
+        assert_eq!(hex::encode(next), *want, "seed {seed}, block {i}: next");
+        let hash = store.commit(height, batch).unwrap();
         assert_eq!(hex::encode(hash), *want, "seed {seed}, block {i}");
     }
     store.verify().unwrap();
