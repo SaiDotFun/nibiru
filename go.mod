@@ -324,7 +324,7 @@ replace (
 	// In-tree copy with only the Pebble, GoLevelDB, MemDB and PrefixDB backends.
 	github.com/cometbft/cometbft-db => ./lib/third_party/cometbft-db
 
-	github.com/cosmos/iavl => github.com/cosmos/iavl v0.20.0
+	github.com/cosmos/iavl => ./lib/third_party/iavl
 
 	github.com/ethereum/go-ethereum => github.com/NibiruChain/go-ethereum v1.14.14-0.20261210053317-452fd11f165a
 
