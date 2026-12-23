@@ -26,7 +26,6 @@ func checkOldAppDB(t *testing.T, home string, settings map[string]any) (string, 
 	ctx := sdkserver.NewDefaultContext()
 	ctx.Viper.Set(flags.FlagHome, home)
 	ctx.Config.SetRoot(home)
-	ctx.Config.DBBackend = string(dbm.PebbleDBBackend)
 	for key, value := range settings {
 		ctx.Viper.Set(key, value)
 	}
@@ -180,13 +179,25 @@ func TestCheckOldAppDBDuringARebuild(t *testing.T) {
 	require.NotContains(t, out, "NEEDED", "an earlier replacement is finished")
 }
 
-func TestReadingAnotherEngineNamesIt(t *testing.T) {
-	dir := t.TempDir()
-	db, err := dbm.NewDB("application", dbm.GoLevelDBBackend, dir)
-	require.NoError(t, err)
-	require.NoError(t, db.SetSync([]byte("key"), []byte("value")))
-	require.NoError(t, db.Close())
-	_, err = openToRead("application", dir)
-	require.ErrorContains(t, err, "goleveldb database")
-	require.NotContains(t, err.Error(), "is the node stopped")
+func TestOpenToReadBothEngines(t *testing.T) {
+	for _, backend := range []dbm.BackendType{dbm.GoLevelDBBackend, dbm.PebbleDBBackend} {
+		t.Run(string(backend), func(t *testing.T) {
+			dir := t.TempDir()
+			db, err := dbm.NewDB("application", backend, dir)
+			require.NoError(t, err)
+			require.NoError(t, db.SetSync([]byte("key"), []byte("value")))
+			require.NoError(t, db.Close())
+			before := files(t, dir)
+
+			db, err = openToRead("application", dir)
+			require.NoError(t, err)
+			value, err := db.Get([]byte("key"))
+			require.NoError(t, err)
+			require.Equal(t, "value", string(value))
+			require.NoError(t, db.Close())
+			require.Equal(t, before, files(t, dir), "the command only reads")
+		})
+	}
+	_, err := openToRead("application", t.TempDir())
+	require.ErrorContains(t, err, "Keep application.db")
 }
