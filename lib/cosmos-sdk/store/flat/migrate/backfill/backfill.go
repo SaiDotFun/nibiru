@@ -2,11 +2,11 @@
 // versions of an IAVL application.db.
 //
 // Run compares the committed trees of heights H-1 and H and records the prior
-// state of each changed key at height H, and the commit info of H-1. It lowers the oldest covered height
-// in the same synced batch as the last records that height needs, so a killed
-// run resumes from the last published height. Records written ahead of that
-// batch are at or below the oldest covered height, where no reader looks, and
-// the next run writes the same bytes again.
+// state of each changed key at height H, and the commit info of H-1. It lowers
+// the oldest covered height in the same synced batch as the last records that
+// height needs, so a killed run resumes from the last published height. Records
+// written ahead of that batch are at or below the oldest covered height, where
+// no reader looks, and the next run writes the same bytes again.
 package backfill
 
 import (
@@ -15,13 +15,13 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"sort"
 	"sync"
 
 	"github.com/cockroachdb/pebble"
 	"golang.org/x/time/rate"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
 )
 
 const (
@@ -64,21 +64,25 @@ type Progress struct {
 // verified live records. After that only Run writes it, and only lowers it.
 func OldestKey() []byte { return flat.MetaKey("backfill/oldest") }
 
-// Oldest returns the oldest height backfill has covered. History is readable
-// from the larger of this height and the prune cutoff.
+// Oldest returns the oldest height backfill has covered. Pruning may have
+// raised the oldest readable height above it, see OldestReadable.
 func Oldest(r pebble.Reader) (height int64, found bool, err error) {
 	return metaHeight(r, OldestKey())
 }
 
+// OldestReadable returns the oldest height that queries can read: the larger
+// of the backfilled height and the prune cutoff.
+func OldestReadable(r pebble.Reader) (int64, error) {
+	oldest, _, err := Oldest(r)
+	if err != nil {
+		return 0, err
+	}
+	cutoff, _, err := metaHeight(r, cutoffKey())
+	return max(oldest, cutoff), err
+}
+
 // cutoffKey is written by the pruner, which only raises it.
 func cutoffKey() []byte { return flat.MetaKey("prune/cutoff") }
-
-// commitInfoKey holds a height's CommitInfo. The bytes are copied from the
-// source, so the block time and the IAVL hashes behind that height's app hash
-// stay available.
-func commitInfoKey(height int64) []byte {
-	return binary.BigEndian.AppendUint64(flat.MetaKey("commit/"), uint64(height))
-}
 
 func metaHeight(r pebble.Reader, key []byte) (height int64, found bool, err error) {
 	bz, closer, err := r.Get(key)
@@ -137,6 +141,7 @@ func Run(ctx context.Context, cfg Config) error {
 	var queue []*span // newest first
 	next := oldest
 	var records int64
+	var failed error
 	for {
 		cutoff, _, err := metaHeight(cfg.Dest, cutoffKey())
 		if err != nil {
@@ -145,6 +150,9 @@ func Run(ctx context.Context, cfg Config) error {
 		stop := max(cutoff, 1)
 		if oldest <= stop {
 			return nil
+		}
+		if failed != nil {
+			return failed
 		}
 		for len(queue) < max(cfg.Workers, 1) && next > stop {
 			s := &span{from: next, to: max(next-spanHeights, stop), done: make(chan struct{})}
@@ -172,9 +180,9 @@ func Run(ctx context.Context, cfg Config) error {
 				})
 			}
 		}
-		if s.err != nil {
-			return s.err
-		}
+		// The cutoff may have passed the failed height during the span. Then
+		// nothing is left to do.
+		failed = s.err
 	}
 }
 
@@ -203,7 +211,9 @@ func (r *runner) convert(ctx context.Context, s *span) error {
 		batch := r.Dest.NewBatch()
 		records, err := r.transition(ctx, batch, h, older.roots, newer.roots)
 		if err == nil {
-			err = batch.Set(commitInfoKey(h-1), older.raw, nil)
+			// Copied unchanged, so the block time and the IAVL hashes behind
+			// that height's app hash stay available.
+			err = batch.Set(history.CommitInfoKey(h-1), older.raw, nil)
 		}
 		if err != nil {
 			return errors.Join(err, batch.Close())
@@ -225,44 +235,21 @@ func (r *runner) convert(ctx context.Context, s *span) error {
 func (r *runner) transition(
 	ctx context.Context, batch *pebble.Batch, h int64, older, newer map[string]hash,
 ) (records int64, err error) {
-	var stores []string
-	for name := range older {
-		stores = append(stores, name)
-	}
-	for name := range newer {
-		if _, ok := older[name]; !ok {
-			stores = append(stores, name)
+	err = r.iavl.changes(ctx, h, older, newer, func(name string, key []byte, old, _ flat.Value) error {
+		if err := r.iavl.wait(ctx); err != nil {
+			return err
 		}
-	}
-	sort.Strings(stores)
-	for _, name := range stores {
-		// An upgrade adds and removes stores. Outside its life a store is empty.
-		a, ok := older[name]
-		if !ok {
-			a = emptyTree
+		records++
+		if err := batch.Set(flat.HistoryKey(name, key, h), flat.EncodeValue(old), nil); err != nil {
+			return err
 		}
-		b, ok := newer[name]
-		if !ok {
-			b = emptyTree
+		if err := batch.Set(flat.ChangedKey(h, name, key), nil, nil); err != nil {
+			return err
 		}
-		err := r.iavl.diff(ctx, tree{name, h - 1, a}, tree{name, h, b},
-			func(key []byte, old flat.Value) error {
-				if err := r.iavl.wait(ctx); err != nil {
-					return err
-				}
-				records++
-				err := batch.Set(flat.HistoryKey(name, key, h), flat.EncodeValue(old), nil)
-				if err != nil {
-					return err
-				}
-				if err := batch.Set(flat.ChangedKey(h, name, key), nil, nil); err != nil {
-					return err
-				}
-				return writeAhead(batch)
-			})
-		if err != nil {
-			return 0, err
-		}
+		return writeAhead(batch)
+	})
+	if err != nil {
+		return 0, err
 	}
 	return records, nil
 }

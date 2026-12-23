@@ -23,7 +23,7 @@ type smallApp struct {
 	keys []types.StoreKey
 }
 
-func newSmallApp(t *testing.T, db dbm.DB, upgrades *types.StoreUpgrades, stores ...string) smallApp {
+func newSmallApp(t testing.TB, db dbm.DB, upgrades *types.StoreUpgrades, stores ...string) smallApp {
 	t.Helper()
 	a := smallApp{BaseApp: baseapp.NewBaseApp("small", log.NewNopLogger(), db, nil)}
 	for _, name := range stores {
@@ -142,6 +142,27 @@ func TestStoreUpgradesAreRefused(t *testing.T) {
 	newSmallApp(t, db, nil, "a", "b").runBlock()
 	err := Attach(newSmallApp(t, db, nil, "a", "b").BaseApp, &recorder{})
 	require.NoError(t, err, "a plain restart is fine")
+}
+
+// Older binaries listed memory stores in the commit info, without a version.
+func TestAttachAfterABlockOfAnOlderBinary(t *testing.T) {
+	db := dbm.NewMemDB()
+	newSmallApp(t, db, nil, "a", "b").runBlock()
+	raw, err := db.Get([]byte("s/1"))
+	require.NoError(t, err)
+	var info types.CommitInfo
+	require.NoError(t, info.Unmarshal(raw))
+	info.StoreInfos = append(info.StoreInfos, types.StoreInfo{Name: "mem_capability"})
+	raw, err = info.Marshal()
+	require.NoError(t, err)
+	require.NoError(t, db.Set([]byte("s/1"), raw))
+
+	a := newSmallApp(t, db, nil, "a", "b")
+	var r recorder
+	require.NoError(t, Attach(a.BaseApp, &r))
+	a.runBlock()
+	require.NoError(t, r.stopped)
+	require.Len(t, r.entries, 1)
 }
 
 func TestSinkFailureStopsCaptureNotTheApp(t *testing.T) {

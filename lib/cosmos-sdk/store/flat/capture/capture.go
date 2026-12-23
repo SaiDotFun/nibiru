@@ -76,7 +76,10 @@ func Attach(app *baseapp.BaseApp, sink Sink) error {
 		}
 		committed := make([]string, 0, len(info.StoreInfos))
 		for _, store := range info.StoreInfos {
-			committed = append(committed, store.Name)
+			// Older binaries also listed memory stores, which have no state.
+			if store.CommitId.Version != 0 || len(store.CommitId.Hash) != 0 {
+				committed = append(committed, store.Name)
+			}
 		}
 		slices.Sort(committed)
 		if !slices.Equal(committed, c.stores) {

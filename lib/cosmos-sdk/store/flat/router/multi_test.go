@@ -104,15 +104,15 @@ func TestRouterAcrossTheSwitch(t *testing.T) {
 
 	first := int64(last + 1)
 	served := map[int64]string{}
-	source := func(name string, s committer, coverage func() Coverage) Source[view] {
+	source := func(name string, s committer, coverage func() (Coverage, error)) Source[view] {
 		return Source[view]{Coverage: coverage, At: func(h int64) (view, error) {
 			served[h] = name
 			return viewAt(s)(h)
 		}}
 	}
 	r := Router[view]{
-		Flat:   source("flat", live, func() Coverage { return Coverage{first, live.LastCommitID().Version} }),
-		Frozen: source("frozen", frozen, func() Coverage { return Coverage{1, last} }),
+		Flat:   source("flat", live, func() (Coverage, error) { return Coverage{first, live.LastCommitID().Version}, nil }),
+		Frozen: source("frozen", frozen, func() (Coverage, error) { return Coverage{1, last}, nil }),
 	}
 	// The boundary starts at the switch and moves back as backfill publishes.
 	for _, first = range []int64{last + 1, 6, 1} {
