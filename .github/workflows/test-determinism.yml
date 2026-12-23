@@ -1,7 +1,7 @@
 # App hash agreement across 4 validators on one chain. See
 # spec/02-chaosnet.md.
 #
-# Runs `just chaos determinism-all`:
+# Runs the three checks of `just chaos determinism-all`, each in its own job:
 #   1. determinism-selftest builds nibid with the test-only
 #      nibiru_fault_injection tag and passes only if the check reports the
 #      first height where app hashes differ. This is a regression test for
@@ -9,15 +9,15 @@
 #   2. determinism-selftest-one runs only nibiru-val-2 on that image and
 #      passes only if the check names val-2 alone.
 #   3. determinism runs the real check under EVM, Wasm, and bank load while
-#      validators get killed and restarted. It only runs if steps 1 and 2
-#      passed.
+#      validators get killed and restarted. Its result means nothing
+#      unless 1 and 2 pass too.
 #
 # Runs nightly, on demand, and on pull requests that change the check. A
 # failed nightly run opens or comments on one tracking issue.
 #
-# Compose builds both images with the runner's local BuildKit, with no
-# Actions cache. The second build reuses the Go module layer and the Go
-# build cache mount from the first, so it only relinks nibid.
+# Compose builds the images in a Docker builder that keeps the layers and the Go
+# build cache between runs. The WasmVM library comes from main if its inputs are
+# the same.
 
 name: "Determinism"
 
@@ -48,12 +48,18 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
+  actions: read # Reuse a library that an earlier run uploaded.
   contents: read
 
 jobs:
   determinism-all:
     if: github.event_name != 'schedule' || github.repository == 'SaiDotFun/nibiru'
-    runs-on: ubuntu-latest
+    name: ${{ matrix.check }}
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [determinism-selftest, determinism-selftest-one, determinism]
+    runs-on: blacksmith-8vcpu-ubuntu-2604
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
@@ -68,8 +74,20 @@ jobs:
       - name: "Install just"
         uses: taiki-e/install-action@just
 
+      - uses: useblacksmith/setup-docker-builder@v2
+        with:
+          cache-key: nibiru-multival-${{ runner.arch }}
+
+      - name: Download the WasmVM library that main built from the same inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIBIRU_WASMVM_CRANELIFT: "true"
+        run: >-
+          contrib/scripts/build-wasmvm-source.sh --download linux amd64
+          temp/wasmvm/source-cranelift/lib/linux_amd64
+
       # A step timeout, so the log steps below still run if a node hangs.
-      - name: "Run just chaos determinism-all"
+      - name: "Run just chaos ${{ matrix.check }}"
         timeout-minutes: 45
         shell: bash
         # Logs go outside the repo, so they stay out of the Docker build
@@ -77,7 +95,7 @@ jobs:
         run: |
           LOG_DIR="$RUNNER_TEMP/determinism"
           mkdir -p "$LOG_DIR"
-          just chaos determinism-all 2>&1 | tee "$LOG_DIR/determinism.log"
+          just chaos ${{ matrix.check }} 2>&1 | tee "$LOG_DIR/determinism.log"
 
       # determinism.sh prints the logs of stopped nodes and removes the
       # network on exit. This step covers a timeout or cancel, where the
@@ -99,7 +117,7 @@ jobs:
         if: failure() || cancelled()
         uses: actions/upload-artifact@v7
         with:
-          name: determinism-logs
+          name: ${{ matrix.check }}-logs
           path: ${{ runner.temp }}/determinism/
           if-no-files-found: ignore
           retention-days: 14

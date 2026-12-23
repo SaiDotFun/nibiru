@@ -9,6 +9,10 @@ cp "$script_dir/build-wasmvm-source.sh" "$script_dir/wasmvm-reuse-library.py" "$
 printf 'fixture source\n' >"$fixture_dir/repo/Cargo.toml"
 mkdir -p "$fixture_dir/repo/lib/nibiru-std/src"
 printf 'fixture library\n' >"$fixture_dir/repo/lib/nibiru-std/src/lib.rs"
+# Without .git the script lists its inputs with `find`, so each one must exist.
+mkdir -p "$fixture_dir/repo/"{contrib/docker,lib/wasmer,lib/cosmwasm-vm,lib/nibiru-std-derive,lib/wasmvm/builders,lib/wasmvm/libwasmvm/artifacts}
+touch "$fixture_dir/repo/"{Cargo.lock,rust-toolchain.toml,Dockerfile,contrib/docker/Dockerfile.wasmvm-source,contrib/docker/Dockerfile.release-musl}
+touch "$fixture_dir/repo/lib/wasmvm/libwasmvm/artifacts/.gitkeep"
 git -C "$fixture_dir/repo" init -q
 git -C "$fixture_dir/repo" add .
 fixture_tree="$(git -C "$fixture_dir/repo" write-tree)"
@@ -104,6 +108,12 @@ rejects
 cp "$output/provenance.txt" "$STUB_LIBRARY/"
 printf 'damaged\n' >>"$STUB_LIBRARY/libwasmvm_muslc.a"
 rejects
+[[ "$(wc -l <"$BUILD_CALLS")" == 6 ]]
+# A tree without .git gives the library the same name.
+cp -r "$fixture_dir/repo" "$fixture_dir/export"
+rm -rf -- "$fixture_dir/export/.git"
+cp -r "$output" "$fixture_dir/exported"
+"$fixture_dir/export/contrib/scripts/build-wasmvm-source.sh" linux arm64 "$fixture_dir/exported"
 [[ "$(wc -l <"$BUILD_CALLS")" == 6 ]]
 # Without a copy, the next normal call compiles.
 "$builder" linux arm64 "$download"
