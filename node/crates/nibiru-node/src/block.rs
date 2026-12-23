@@ -36,7 +36,7 @@ fn staking_key(prefix: u8, rest: &[u8]) -> Vec<u8> {
 
 /// Where the parameters and validators are. The staking contract keeps the
 /// module's keys and values in its own store. Headers stay in the module's.
-fn staking_records(state: &dyn KvRead) -> Result<Vec<u8>> {
+pub(crate) fn staking_records(state: &dyn KvRead) -> Result<Vec<u8>> {
     Ok(match state.get(&keys::x_contract(STAKING))? {
         Some(contract) => keys::contract_store(&contract),
         None => store_key("staking", &[]),

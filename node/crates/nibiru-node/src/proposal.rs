@@ -22,7 +22,7 @@ use prost::Message;
 use serde::{de::IgnoredAny, Deserialize};
 
 use crate::block::Env;
-use crate::modules::{sudo_key, Modules};
+use crate::modules::Modules;
 use crate::tx::Progress;
 use crate::{Error, Result};
 
@@ -70,8 +70,7 @@ impl Modules {
         txs: Vec<Bytes>,
         max_tx_bytes: i64,
     ) -> Result<Vec<Bytes>> {
-        let actors = state.get(&sudo_key(2))?.unwrap_or_default();
-        let actors = ZeroGasActors::decode(&actors[..]).unwrap_or_default();
+        let actors = crate::evm::zero_gas_actors(&*state)?;
         let oracle = self.sai_oracle(&env.ctx, &*state);
         let (ethereum, txs): (Vec<_>, Vec<_>) =
             txs.into_iter().partition(|bytes| {
