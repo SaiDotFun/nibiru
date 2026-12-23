@@ -13,6 +13,7 @@ use nibiru_node_abci::Application;
 use tokio::sync::oneshot;
 use tokio::task::{spawn_blocking, JoinHandle};
 
+use crate::metrics::Metrics;
 use crate::validator::{
     check_mainnet, refuse_mainnet, refuse_mainnet_application, Validator,
 };
@@ -68,9 +69,18 @@ impl Node {
             check_mainnet(&genesis.state.chain_id, &app).await?;
         }
         let key = NodeKey::load_or_generate(&config.node_key_file())?.0;
+        let settings = &config.instrumentation;
+        let metrics = Arc::new(Metrics::new(
+            &settings.namespace,
+            &genesis.state.chain_id,
+        )?);
+        // Early, because a restore or a replay can take long. Every return
+        // drops it, and that ends it.
+        let mut server = metrics.clone().serve(settings).await;
 
         if config.statesync.enable && store.state()?.is_none() {
-            statesync::restore(config, &genesis, &key, &app, &store).await?;
+            statesync::restore(config, &genesis, &key, &app, &store, &metrics)
+                .await?;
         }
 
         // Replaying blocks can take a while, and all of it blocks.
@@ -99,6 +109,7 @@ impl Node {
             })
         };
         let (state, mut validator) = opened.await??;
+        metrics.start_at(&state);
 
         let (txs, evidence): (Arc<dyn TxPool>, Arc<dyn EvidencePool>) =
             match &validator {
@@ -124,6 +135,11 @@ impl Node {
         let pex = tokio::spawn(find_peers(pex, switch.clone()));
 
         let pool = validator.as_ref().map(Validator::txs);
+        metrics.read_from(&switch, pool.clone());
+        if settings.prometheus {
+            let blocks = executor.subscribe_runs();
+            switch.spawn(metrics.clone().watch_blocks(blocks, store.clone()));
+        }
         let work = match validator {
             None => {
                 let sync = tokio::spawn(nibiru_bft_blocksync::follow(
@@ -132,6 +148,7 @@ impl Node {
                     store.clone(),
                     executor.clone(),
                     state,
+                    metrics.block_syncing(),
                 ));
                 let switch = switch.clone();
                 tokio::spawn(async move {
@@ -154,6 +171,7 @@ impl Node {
                     store.clone(),
                     executor.clone(),
                     synced,
+                    metrics,
                 );
                 tokio::spawn(run_both(switch.clone(), sync, consensus))
             }
@@ -162,6 +180,7 @@ impl Node {
         let work = tokio::spawn(async move {
             let pex = or_stop(&stop, async { Ok(pex.await?) });
             let (work, pex) = tokio::join!(work, pex);
+            server.shutdown().await;
             work?.and(pex)
         });
         Ok(Self {

@@ -338,16 +338,21 @@ impl<P: Ord + Clone, B> Scheduler<P, B> {
         self.height >= self.ceiling()
     }
 
-    /// Whether to hand over to consensus.
+    /// Whether the next block is the last one that peers have. The last block
+    /// has no successor to prove it.
+    pub fn synced(&self) -> bool {
+        // A ceiling of zero is a new network, or only peers that lack our next block.
+        let ceiling = self.ceiling();
+        let new_network = || self.peers.values().any(|p| p.base <= self.height);
+        self.height >= ceiling && (ceiling > 0 || new_network())
+    }
+
+    /// Whether to hand over to consensus, which fetches the last block.
     pub fn caught_up(&self, now: Duration) -> bool {
         if self.peers.is_empty() {
             return false;
         }
-        // The last block has no successor to prove it, so consensus fetches it.
-        // A ceiling of zero is a new network, or only peers that lack our next block.
-        let ceiling = self.ceiling();
-        let new_network = || self.peers.values().any(|p| p.base <= self.height);
-        if self.height >= ceiling && (ceiling > 0 || new_network()) {
+        if self.synced() {
             return true;
         }
         // Peers can claim any height. Do not wait for blocks that never come.

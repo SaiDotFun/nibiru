@@ -44,7 +44,7 @@ impl Application for App {
 }
 
 /// The only validator has another key than this node.
-fn genesis(chain_id: &str) -> String {
+pub(crate) fn genesis(chain_id: &str) -> String {
     let key = format!("{}=", "A".repeat(43));
     format!(
         r#"{{

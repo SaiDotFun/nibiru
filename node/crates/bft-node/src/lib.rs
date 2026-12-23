@@ -4,6 +4,7 @@
 //! transactions or gossip consensus messages. See [`Role`].
 
 mod config;
+mod metrics;
 mod node;
 mod statesync;
 mod validator;
