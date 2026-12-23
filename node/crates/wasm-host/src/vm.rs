@@ -51,6 +51,7 @@ pub(crate) enum Entry<'a> {
 struct Frame<'a> {
     host: &'a WasmHost,
     ctx: Ctx<'a>,
+    contract: Vec<u8>,
     prefix: Vec<u8>,
     store: &'a mut dyn Branch,
     gas: &'a mut dyn GasMeter,
@@ -352,6 +353,7 @@ impl Querier for HostQuerier {
             let mut state = Overlay::new(&*frame.store as &dyn KvRead);
             frame.host.query_from_contract(
                 &frame.ctx,
+                &frame.contract,
                 &mut state,
                 frame.gas,
                 request,
@@ -393,6 +395,7 @@ impl WasmHost {
         let mut frame = Frame {
             host: self,
             ctx: ctx.clone(),
+            contract: contract.to_vec(),
             prefix: keys::contract_store(contract),
             store: &mut *state.store,
             gas: &mut *state.gas,
