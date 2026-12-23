@@ -245,10 +245,10 @@ fn run(
             }
             admitted.priority = cosmos_priority(&coins, gas_limit);
         }
+        let payer = tx.fee_payer()?;
         if granter.is_some() {
             return Err(sdk::invalid_request("fee grants are not enabled"));
         }
-        let payer = tx.fee_payer()?;
         admitted.events = deduct_fee(bank, &mut kv, &payer, &coins)?;
     }
 

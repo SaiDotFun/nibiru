@@ -667,6 +667,7 @@ func main() {
 	g.add(tc{name: "recheck bad payer", mode: "recheck", signers: one(bob), edit: badPayer})
 	g.add(tc{name: "recheck bad payer, low fee", mode: "recheck", signers: one(bob), edit: badPayer, prices: sdk.DecCoins{sdk.NewDecCoinFromDec("unibi", sdk.NewDec(1))}})
 	g.add(tc{name: "recheck bad payer, low gas", mode: "recheck", signers: one(bob), edit: badPayer, gas: 3000})
+	g.add(tc{name: "recheck bad payer, granter", mode: "recheck", signers: one(bob), edit: badPayer, granter: alice.addr()})
 	g.add(tc{name: "bad payer", signers: one(bob), edit: badPayer})
 	g.add(tc{name: "bad granter", signers: one(bob), edit: func(a *txtypes.AuthInfo, _ *txtypes.TxRaw) { a.Fee.Granter = "nibi1" }})
 	g.add(tc{name: "more keys than signers, first is wrong", mode: "recheck", signers: one(bob), msgs: []sdk.Msg{send(alice.addr(), 1)}, edit: extraInfo})
