@@ -37,6 +37,7 @@ type xFixture struct {
 	got     []wvm.Reply
 	senders []string
 	engine  *wasmtesting.MockWasmEngine
+	codes   map[string]wasmvm.WasmCode
 }
 
 func newXFixture(t *testing.T) *xFixture { t.Helper(); return newXFixtureOn(t, false) }
@@ -55,7 +56,7 @@ func newXFixtureOn(t *testing.T, base bool) *xFixture {
 	}
 	engine.StoreCodeUncheckedFn = engine.StoreCodeFn
 	engine.GetCodeFn = func(hash wasmvm.Checksum) (wasmvm.WasmCode, error) { return codes[string(hash)], nil }
-	f.engine = engine
+	f.engine, f.codes = engine, codes
 	engine.ExecuteFn = func(_ wasmvm.Checksum, _ wvm.Env, info wvm.MessageInfo, msg []byte, _ wasmvm.KVStore, _ wasmvm.GoAPI, _ wasmvm.Querier, _ wasmvm.GasMeter, _ uint64, _ wvm.UFraction) (*wvm.Response, uint64, error) {
 		f.senders = append(f.senders, info.Sender)
 		var msgs []wvm.SubMsg
