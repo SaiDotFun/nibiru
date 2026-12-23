@@ -399,7 +399,8 @@ test-cover group="all":
     echo "Running: just test-cover {{ group }}"
     case "{{ group }}" in all | live) just localnet-check ;; esac
     GO_TEST_PKGS="$(just _go-test-pkgs {{ group }})"
-    test_cmd=(go test -tags=pebbledb -coverprofile=coverage.out -count=1)
+    # -w leaves out debugger data, which halves the link time. Stack traces do not use it.
+    test_cmd=(go test -tags=pebbledb -ldflags=-w -coverprofile=coverage.out -count=1)
     if [[ "{{ group }}" == live ]]; then
       # Live tests skip when the node does not answer. Here that is a failure.
       mkdir -p logs
