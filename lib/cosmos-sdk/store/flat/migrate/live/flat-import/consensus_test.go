@@ -14,19 +14,19 @@ import (
 	cmtversion "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/version"
 	sm "github.com/NibiruChain/nibiru/v2/bft/state"
 	"github.com/NibiruChain/nibiru/v2/bft/store"
-	"github.com/NibiruChain/nibiru/v2/bft/types"
+	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 	"github.com/NibiruChain/nibiru/v2/bft/version"
 )
 
 // saveState writes a consensus state whose last block is height.
 func saveState(t *testing.T, db dbm.DB, height int64, appHash []byte) {
 	t.Helper()
-	vals, _ := types.RandValidatorSet(1, 10)
+	vals, _ := cmttypes.RandValidatorSet(1, 10)
 	require.NoError(t, sm.NewStore(db, sm.StoreOptions{}).Bootstrap(sm.State{
 		ChainID: "test", InitialHeight: 1,
 		LastBlockHeight: height, LastBlockTime: time.Unix(1_700_000_000, 0).UTC(), AppHash: appHash,
 		LastValidators: vals, Validators: vals, NextValidators: vals,
-		ConsensusParams:                  *types.DefaultConsensusParams(),
+		ConsensusParams:                  *cmttypes.DefaultConsensusParams(),
 		LastHeightConsensusParamsChanged: height + 1, LastHeightValidatorsChanged: height + 1,
 	}))
 }
@@ -35,18 +35,18 @@ func saveState(t *testing.T, db dbm.DB, height int64, appHash []byte) {
 func saveBlock(t *testing.T, db dbm.DB, height int64, appHash []byte) {
 	t.Helper()
 	hash := bytes.Repeat([]byte{1}, 32)
-	block := &types.Block{
-		Header: types.Header{
+	block := &cmttypes.Block{
+		Header: cmttypes.Header{
 			Version: cmtversion.Consensus{Block: version.BlockProtocol},
 			ChainID: "test", Height: height, Time: time.Unix(1_700_000_000, 0).UTC(), AppHash: appHash,
 			LastCommitHash: hash, DataHash: hash, ValidatorsHash: hash, NextValidatorsHash: hash,
 			ConsensusHash: hash, LastResultsHash: hash, EvidenceHash: hash, ProposerAddress: hash[:20],
 		},
-		LastCommit: &types.Commit{Height: height - 1},
+		LastCommit: &cmttypes.Commit{Height: height - 1},
 	}
-	parts, err := block.MakePartSet(types.BlockPartSizeBytes)
+	parts, err := block.MakePartSet(cmttypes.BlockPartSizeBytes)
 	require.NoError(t, err)
-	store.NewBlockStore(db).SaveBlock(block, parts, &types.Commit{Height: height})
+	store.NewBlockStore(db).SaveBlock(block, parts, &cmttypes.Commit{Height: height})
 }
 
 func TestCheckConsensus(t *testing.T) {
