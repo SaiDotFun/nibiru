@@ -3,7 +3,7 @@ use nibiru_bft_types::proto::{types as pb, Message};
 use nibiru_bft_types::{BlockId, PartSetHeader, Proposal, Time, Vote, VoteType};
 use serde_json::Value;
 
-use crate::FileSigner;
+use crate::{Error, FileSigner};
 
 fn vote(height: i64, block: u8, seconds: i64) -> Vote {
     let hash = vec![block; 32];
@@ -111,6 +111,44 @@ fn a_new_signer_survives_a_restart() {
 
     std::fs::remove_file(&state).unwrap();
     assert!(FileSigner::load_or_generate(&key, &state).is_err());
+}
+
+/// The state is the only record of what the missing key signed.
+#[test]
+fn keeps_the_state_of_a_missing_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let (key, state) = (dir.path().join("key"), dir.path().join("state"));
+    let mut signer = FileSigner::load_or_generate(&key, &state).unwrap();
+    signer.sign_vote("c", &mut vote(5, 1, 10)).unwrap();
+    let signed = std::fs::read(&state).unwrap();
+
+    // A path through a file, so nothing can tell whether the key exists.
+    let hidden = state.join("key");
+    let result = FileSigner::load_or_generate(&hidden, &state);
+    assert!(matches!(result, Err(Error::Io(_))));
+    assert_eq!(std::fs::read(&state).unwrap(), signed);
+
+    let moved = dir.path().join("moved");
+    std::fs::rename(&key, &moved).unwrap();
+    let result = FileSigner::load_or_generate(&key, &state);
+    assert!(matches!(result, Err(Error::BadFile { .. })));
+    assert_eq!(std::fs::read(&state).unwrap(), signed);
+    assert!(!key.exists());
+
+    std::fs::rename(&moved, &key).unwrap();
+    let mut signer = FileSigner::load_or_generate(&key, &state).unwrap();
+    signer.sign_vote("c", &mut vote(5, 2, 10)).unwrap_err();
+}
+
+/// As after a crash between the first state and the key.
+#[test]
+fn generates_a_key_for_an_unused_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let (key, state) = (dir.path().join("key"), dir.path().join("state"));
+    drop(FileSigner::load_or_generate(&key, &state).unwrap());
+    std::fs::remove_file(&key).unwrap();
+    let mut signer = FileSigner::load_or_generate(&key, &state).unwrap();
+    signer.sign_vote("c", &mut vote(1, 1, 10)).unwrap();
 }
 
 #[test]
