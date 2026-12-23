@@ -209,7 +209,6 @@ require (
 	github.com/go-viper/mapstructure/v2 v2.4.0 // indirect
 	github.com/godbus/dbus v0.0.0-20190726142602-4481cbc300e2 // indirect
 	github.com/gofrs/flock v0.8.1 // indirect
-	github.com/gogo/googleapis v1.4.1 // indirect
 	github.com/golang-jwt/jwt/v4 v4.5.2 // indirect
 	github.com/golang/glog v1.2.5 // indirect
 	github.com/golang/groupcache v0.0.0-20241129210726-2c02b8208cf8 // indirect
@@ -327,8 +326,6 @@ replace (
 	github.com/cosmos/go-bip39 => ./lib/third_party/cosmos/go-bip39
 	github.com/cosmos/gogogateway => ./lib/third_party/cosmos/gogogateway
 	github.com/cosmos/gogoproto => ./lib/third_party/cosmos/gogoproto
-	github.com/cosmos/ics23/go => ./lib/third_party/cosmos/ics23/go
-	github.com/cosmos/ledger-cosmos-go => ./lib/third_party/cosmos/ledger-cosmos-go
 
 	// NOTE: Use Nibiru's wasmvm fork for patched Wasmer runtime artifacts that fix
 	// ARM64 Singlepass relocation panics.
@@ -340,6 +337,8 @@ replace (
 	// github.com/cosmos/cosmos-sdk => github.com/NibiruChain/nibiru-cosmos v0.47.11-nibiru.6
 
 	github.com/cosmos/iavl => github.com/cosmos/iavl v0.20.0
+	github.com/cosmos/ics23/go => ./lib/third_party/cosmos/ics23/go
+	github.com/cosmos/ledger-cosmos-go => ./lib/third_party/cosmos/ledger-cosmos-go
 
 	github.com/ethereum/go-ethereum => github.com/NibiruChain/go-ethereum v1.14.14-0.20261210053317-452fd11f165a
 
