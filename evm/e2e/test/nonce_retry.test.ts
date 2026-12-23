@@ -71,6 +71,48 @@ describe("nonce retry", () => {
     expect(attempted).toEqual([3, 4, 5])
   })
 
+  it("keeps a sender-slot retry ahead of the next queued nonce", async () => {
+    const blocked = Promise.withResolvers<void>()
+    const nextBlock = Promise.withResolvers<void>()
+    const manager = new NonceRetryManager(async () => 12, {
+      waitForSenderSlot: () => {
+        blocked.resolve()
+        return nextBlock.promise
+      },
+    })
+    const attempts: number[] = []
+    const send = () =>
+      manager.send({}, async ({ nonce }) => {
+        attempts.push(nonce)
+        if (attempts.length === 1)
+          throw new Error("EVM mempool sender slot limit reached")
+        return nonce
+      })
+    const first = send()
+    const second = send()
+    await blocked.promise
+    expect(attempts).toEqual([12])
+    nextBlock.resolve()
+    expect(await Promise.all([first, second])).toEqual([12, 13])
+    expect(attempts).toEqual([12, 12, 13])
+  })
+
+  it("releases the queue and refreshes pending state when a slot wait fails", async () => {
+    let pending = 12
+    const manager = new NonceRetryManager(async () => pending, {
+      waitForSenderSlot: async () => {
+        throw new Error("block timeout")
+      },
+    })
+    await expect(
+      manager.send({}, async () => {
+        throw new Error("EVM mempool sender slot limit reached")
+      }),
+    ).rejects.toThrow("block timeout")
+    pending = 14
+    expect(await manager.send({}, async ({ nonce }) => nonce)).toBe(14)
+  })
+
   it("assigns distinct nonces to concurrent broadcasts", async () => {
     let pendingReads = 0
     const manager = new NonceRetryManager(async () => {
