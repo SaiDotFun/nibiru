@@ -63,6 +63,10 @@ fn reports_the_messages_of_the_node() {
             format!("{hash}encoding/hex: odd length hex string"),
         ),
         (
+            "tx.hash='a\t'",
+            format!("{hash}encoding/hex: invalid byte: U+0009"),
+        ),
+        (
             "tx.hash='zz'",
             format!("{hash}encoding/hex: invalid byte: U+007A 'z'"),
         ),

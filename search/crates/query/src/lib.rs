@@ -17,6 +17,6 @@ pub use filter::{
     matches_attributes, validate_attributes, AttributeFilter, EventGroup,
     TxFilter,
 };
-pub use scan::{PositionIter, ScanStore, ValueIter};
+pub use scan::{EventsOf, PositionIter, ScanStore, ValueIter, MAX_SCAN_HEIGHTS};
 pub use syntax::{parse, Arg, Condition, Op, MAX_QUERY_LENGTH};
 pub use value::Timestamp;
