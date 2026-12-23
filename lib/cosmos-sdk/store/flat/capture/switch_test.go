@@ -14,6 +14,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/lthash"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/flatswitch"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/journal"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
@@ -91,17 +92,6 @@ func setSource(t *testing.T, batch *pebble.Batch, a smallApp) {
 
 func encodeHeight(h int64) []byte { return sdk.Uint64ToBigEndian(uint64(h)) }
 
-// handOff makes a caught-up copy report the source's last commit ID, which the
-// next header carries. Call it after Replayer.Ready, with the source stopped.
-func handOff(t *testing.T, a smallApp, db *pebble.DB) {
-	t.Helper()
-	batch := db.NewBatch()
-	defer batch.Close()
-	setSource(t, batch, a)
-	require.NoError(t, batch.Delete(multi.ActiveKey(), nil))
-	require.NoError(t, batch.Commit(pebble.Sync))
-}
-
 // TestLiveSwitch imports at height 3, follows the node to height 6 and then
 // starts the app on the flat store. The header at height 7 carries the IAVL
 // hash of height 6, so Info must report that hash until height 7 commits.
@@ -132,7 +122,6 @@ func TestLiveSwitch(t *testing.T) {
 	_, err = replayer.CatchUp(t.Context())
 	require.NoError(t, err)
 	last := a.LastCommitID()
-	require.NoError(t, replayer.Ready(last))
 	require.NoError(t, copied.Close())
 
 	info := func() (int64, []byte) {
@@ -146,7 +135,18 @@ func TestLiveSwitch(t *testing.T) {
 	require.Equal(t, last.Version, height)
 	require.NotEqual(t, last.Hash, hash, "without a handoff the copy reports its own hash")
 
-	handOff(t, a, db)
+	finish := func(height int64) error {
+		_, store := newFlatApp(t, db)
+		defer func() { require.NoError(t, store.Close()) }()
+		return flatswitch.Finish(t.Context(), flatswitch.Copy{
+			DB: db, Store: store, Journal: j, Keys: keys, Imported: imported,
+		}, a.CommitMultiStore().(flatswitch.Source), height)
+	}
+	require.ErrorIs(t, finish(6), flatswitch.ErrPassed)
+	require.ErrorContains(t, finish(8), "the switch needs 7")
+	height, hash = info()
+	require.NotEqual(t, last.Hash, hash, "a refused switch changes nothing")
+	require.NoError(t, finish(7))
 	for range 2 { // a restart before the first flat block changes nothing
 		height, hash = info()
 		require.Equal(t, last.Version, height)
