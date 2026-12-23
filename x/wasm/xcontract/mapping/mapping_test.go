@@ -60,7 +60,7 @@ func stores(nibiru *app.NibiruApp, ctx sdk.Context) mapping.Stores {
 
 // populate drives the real keepers through the state shapes the mapping
 // must handle and returns the delegator used.
-func populate(t *testing.T, nibiru *app.NibiruApp, ctx sdk.Context) (sdk.Context, sdk.AccAddress) {
+func populate(t *testing.T, nibiru *app.NibiruApp, ctx sdk.Context) (sdk.Context, sdk.AccAddress, sdk.ValAddress) {
 	_, addrs := testutil.PrivKeyAddressPairs(3)
 	del, op2, voter := addrs[0], addrs[1], addrs[2]
 	bond := nibiru.StakingKeeper.BondDenom(ctx)
@@ -129,12 +129,12 @@ func populate(t *testing.T, nibiru *app.NibiruApp, ctx sdk.Context) (sdk.Context
 
 	// A wei remainder on the delegator.
 	nibiru.BankKeeper.AddWei(ctx, del, uint256.NewInt(123))
-	return ctx, del
+	return ctx, del, val2
 }
 
 func TestMapAll(t *testing.T) {
 	nibiru, ctx := testapp.NewNibiruTestAppAndContext()
-	ctx, del := populate(t, nibiru, ctx)
+	ctx, del, val2 := populate(t, nibiru, ctx)
 
 	var first []record
 	report, err := mapping.MapAll(stores(nibiru, ctx), nil, collect(&first))
@@ -190,12 +190,10 @@ func TestMapAll(t *testing.T) {
 	}
 
 	// Slashing: two misses of the second validator in chunk 0.
-	cons, err := vals[1].GetConsAddr()
+	v2, found := nibiru.StakingKeeper.GetValidator(ctx, val2)
+	require.True(t, found)
+	cons, err := v2.GetConsAddr()
 	require.NoError(t, err)
-	if _, ok := byKey["slashing/"+string(mapping.MapKey("chunks", cons, mapping.U32Key(0)))]; !ok {
-		cons, err = vals[0].GetConsAddr()
-		require.NoError(t, err)
-	}
 	chunk := byKey["slashing/"+string(mapping.MapKey("chunks", cons, mapping.U32Key(0)))]
 	require.Len(t, chunk, 32)
 	ones := 0
@@ -211,8 +209,8 @@ func TestMapAll(t *testing.T) {
 
 	// Distribution: one record per validator joins its three Go records.
 	var vr mapping.ValidatorRewards
-	get("distribution", mapping.MapKey("v", vals[1].GetOperator()), &vr)
-	got := nibiru.DistrKeeper.GetValidatorOutstandingRewards(ctx, vals[1].GetOperator()).Rewards
+	get("distribution", mapping.MapKey("v", val2), &vr)
+	got := nibiru.DistrKeeper.GetValidatorOutstandingRewards(ctx, val2).Rewards
 	require.Len(t, vr.Outstanding, len(got))
 	require.Equal(t, got[0].Amount.String(), vr.Outstanding[0].Amount)
 	var w []byte
@@ -246,7 +244,7 @@ func digest(rs []record) [32]byte {
 // thing in a cache branch.
 func TestMapAllRejects(t *testing.T) {
 	nibiru, ctx := testapp.NewNibiruTestAppAndContext()
-	ctx, del := populate(t, nibiru, ctx)
+	ctx, del, _ := populate(t, nibiru, ctx)
 	none := func(string) mapping.Sink { return func(_, _ []byte) error { return nil } }
 
 	cases := []struct {
@@ -357,7 +355,7 @@ func TestMapScale(t *testing.T) {
 		t.Skip("scale test")
 	}
 	nibiru, ctx := testapp.NewNibiruTestAppAndContext()
-	ctx, _ = populate(t, nibiru, ctx)
+	ctx, _, _ = populate(t, nibiru, ctx)
 	staking := stakingkeeper.NewMsgServerImpl(nibiru.StakingKeeper)
 	bond := nibiru.StakingKeeper.BondDenom(ctx)
 	vals := nibiru.StakingKeeper.GetAllValidators(ctx)

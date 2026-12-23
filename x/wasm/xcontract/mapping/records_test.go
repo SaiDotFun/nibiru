@@ -23,7 +23,7 @@ import (
 // running. Run with -v for records and time per module.
 func TestRecordsThroughXContract(t *testing.T) {
 	nibiru, ctx := testapp.NewNibiruTestAppAndContextPreXConsensus()
-	ctx, _ = populate(t, nibiru, ctx)
+	ctx, _, _ = populate(t, nibiru, ctx)
 
 	// Several blocks of history: delegations, unbondings and missed votes.
 	staking := stakingkeeper.NewMsgServerImpl(nibiru.StakingKeeper)
