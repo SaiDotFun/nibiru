@@ -3,6 +3,7 @@
 import http.server
 import json
 import pathlib
+import socket
 import tempfile
 import threading
 import types
@@ -46,6 +47,13 @@ class Checks(unittest.TestCase):
             self.ask({"result": {"total_count": "1"}}).finish()
         with self.assertRaisesRegex(RuntimeError, "answered no search"):
             self.ask({"error": {"code": -32603}}).finish()
+
+    def test_a_taken_port_ends_the_run(self):
+        with socket.create_server(("127.0.0.1", 0)) as other:
+            port = other.getsockname()[1]
+            with self.assertRaisesRegex(SystemExit, f"port {port} is taken"):
+                faults.require_free([port])
+        faults.require_free([port])
 
     def test_the_copy_gets_its_own_ports(self):
         with tempfile.TemporaryDirectory() as directory:

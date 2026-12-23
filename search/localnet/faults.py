@@ -24,6 +24,7 @@ import random
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -85,6 +86,17 @@ def stop(process: subprocess.Popen, name: str, log: pathlib.Path) -> None:
     process.send_signal(signal.SIGTERM)
     if code := process.wait(60):
         raise RuntimeError(f"{name} ended with {code}, see {log}")
+
+
+def require_free(ports) -> None:
+    """Another node on one of the ports would get the load and the searches."""
+    for port in ports:
+        with socket.socket() as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                probe.bind(("127.0.0.1", port))
+            except OSError as e:
+                raise SystemExit(f"port {port} is taken, choose other --ports: {e}") from e
 
 
 def heights(ranges) -> list[tuple[int, int]]:
@@ -182,20 +194,28 @@ class Faults(run.Run):
         return height
 
     def questions(self):
-        """Searches that end at the current height, with the answers of the node."""
+        """Searches with a fixed upper height, and the answers of the node.
+
+        Later blocks do not change them. They cover the oldest, middle and newest
+        transactions, since a height that is still missing must not look empty.
+        """
         last = self.node.height() - 1
+        everything = f"tx.height <= {last}"
+        total = int(self.node.rpc("tx_search", query=everything, per_page="1")["total_count"])
         searches = [
-            ("tx_search", {"query": f"tx.height <= {last}", "order_by": "desc"}),
-            ("tx_search", {"query": f"tx.height <= {last}", "page": "2", "per_page": "20"}),
-            ("tx_search", {"query": f"message.action EXISTS AND tx.height <= {last}"}),
+            ("tx_search", {"query": everything, "order_by": "desc"}),
+            ("tx_search", {"query": f"message.action EXISTS AND {everything}", "page": "2", "per_page": "20"}),
             ("event_search", {"filter": {"type": "message", "max_height": str(last)}, "limit": "20"}),
         ]
+        for page in (1, total // 4, total // 2, 3 * total // 4, total):
+            found = self.node.rpc("tx_search", query=everything, page=str(max(1, page)), per_page="1")
+            height = found["txs"][0]["height"]
+            searches.append(("tx_search", {"query": f"tx.height = {height}"}))
         known = [(method, params, self.node.rpc(method, **params)) for method, params in searches]
         logs = [{"fromBlock": "0x1", "toBlock": hex(last)}]
         known.append(("eth_getLogs", logs, self.node.evm("eth_getLogs", *logs)))
         for method, params, answer in known:
-            content = answer if isinstance(answer, list) else answer.get("txs") or answer.get("events")
-            if not content:
+            if not (answer if isinstance(answer, list) else answer.get("txs") or answer.get("events")):
                 raise RuntimeError(f"{method} {params} has no match, so it would show nothing")
         return known
 
@@ -233,6 +253,7 @@ class Faults(run.Run):
             found = run.wait_for("part of the first fill", self.options.wait, partly)
             if found >= total:
                 raise RuntimeError("the fill ended before the kill, lower --fill-rate")
+            time.sleep(self.random.uniform(0, 1))
             seen.append(found)
             self.kill(self.options.fill_rate)
         return f"killed with {seen} of {total} blocks indexed"
@@ -268,22 +289,26 @@ class Faults(run.Run):
         return f"node stopped at {before}, the same service process follows it"
 
     def without_evm_index(self) -> str:
-        index = self.options.work / "index.evm"
+        index, before = self.options.work / "index.evm", self.coverage()
         stop(self.service, "the service", self.service_log)
         if not index.is_dir():
             raise RuntimeError(f"{index} does not exist, so nothing was deleted")
         shutil.rmtree(index)
         self.start_service()
-        start = heights(self.coverage()["evm_coverage"])
+        after = self.coverage()
+        if gone := lost(heights(before["coverage"]), heights(after["coverage"])):
+            raise RuntimeError(f"the main index lost {gone}")
         self.catch_up()
-        return f"deleted, first seen again at {start}"
+        return f"deleted at {heights(before['evm_coverage'])}, first seen again at {heights(after['evm_coverage'])}"
 
     def all(self) -> None:
         options = self.options
         for program in (options.nibiru, options.service, options.searchbench):
             if not program.is_file():
                 raise SystemExit(f"{program} does not exist")
+        require_free(range(options.ports, options.ports + 9))
         options.work.mkdir(parents=True)
+        print(f"seed {options.seed}", flush=True)
         self.home = Node(options)
         options.node, options.node_evm = self.home.rpc, self.home.evm
         try:
@@ -308,7 +333,7 @@ def main() -> None:
     parser.add_argument("--service", type=pathlib.Path, required=True)
     parser.add_argument("--searchbench", type=pathlib.Path, required=True)
     parser.add_argument("--work", type=pathlib.Path, required=True, help="a new directory")
-    parser.add_argument("--ports", type=int, default=29657, help="uses this port and the next eight")
+    parser.add_argument("--ports", type=int, default=30657, help="uses this port and the next eight")
     parser.add_argument("--fill-rate", type=int, default=150, help="blocks per second in the first fill")
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--seed", type=int, default=1, help="moments of the kills")
