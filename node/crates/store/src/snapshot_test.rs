@@ -353,6 +353,11 @@ fn pruning_keeps_the_newest_snapshots() {
     let heights: Vec<u64> =
         snapshots.list().unwrap().iter().map(|s| s.height).collect();
     assert_eq!(heights, [5, 3]);
+    // What `list` sees when it read the heights just before the prune.
+    assert_eq!(snapshots.info(2).unwrap(), None);
+    // A damaged snapshot is still an error.
+    fs::write(dir.path().join("3/snapshot"), [0xff]).unwrap();
+    assert!(snapshots.list().is_err());
 }
 
 /// Writes a snapshot for `testdata/snapshot.go read` when asked to.
