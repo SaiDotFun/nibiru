@@ -8,3 +8,12 @@ publish.workspace = true
 ed25519-consensus = "2.1"
 nibiru-bft-consensus = { path = "../bft-consensus" }
 nibiru-bft-types = { path = "../bft-types" }
+
+[dev-dependencies]
+hex = "0.4"
+nibiru-bft-node = { path = "../bft-node" }
+nibiru-bft-state = { path = "../bft-state" }
+nibiru-bft-wal = { path = "../bft-wal" }
+serde_json.workspace = true
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tracing-subscriber = "0.3"

@@ -61,6 +61,15 @@ impl Scenario {
         Self::new(seed, powers, faulty)
     }
 
+    /// The seed with answers at once and with slow answers. Each hides faults
+    /// that the other finds.
+    pub fn both(seed: u64) -> [Self; 2] {
+        [false, true].map(|slow_answers| Self {
+            slow_answers,
+            ..Self::random(seed)
+        })
+    }
+
     /// Chosen validators and faults, and the rest from the seed.
     pub fn new(
         seed: u64,
