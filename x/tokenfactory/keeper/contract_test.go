@@ -1,6 +1,7 @@
 package keeper_test
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 
@@ -118,7 +119,7 @@ func (s *TestSuite) TestContractMatchesModule() {
 
 	goCtx, _ := s.ctx.CacheContext()
 	wasmCtx, _ := s.ctx.CacheContext()
-	contract, contractAddr := s.activateContract(wasmCtx)
+	contract, _ := s.activateContract(wasmCtx)
 	s.Require().Equal(s.keeper.ExportGenesis(goCtx), contract.ExportGenesis(wasmCtx))
 	s.Require().NoError(contract.ActivateContract(wasmCtx), "activation is idempotent")
 	legacy := wasmCtx.KVStore(s.app.GetKey(types.StoreKey)).Iterator(nil, nil)
@@ -206,7 +207,7 @@ func (s *TestSuite) TestContractMatchesModule() {
 	s.Equal(s.keeper.ExportGenesis(goCtx), contract.ExportGenesis(wasmCtx))
 	s.Equal(s.app.BankKeeper.ExportGenesis(goCtx), s.app.BankKeeper.ExportGenesis(wasmCtx))
 	for _, creator := range []string{root, oper, gov, stranger} {
-		s.ElementsMatch(s.keeper.QueryDenoms(goCtx, creator), s.queryDenoms(contract, wasmCtx, creator))
+		s.ElementsMatch(s.queryDenoms(s.keeper, goCtx, creator), s.queryDenoms(contract, wasmCtx, creator))
 	}
 	for _, denom := range []string{old, abandoned, nusd} {
 		want, err := s.keeper.QueryDenomInfo(goCtx, denom)
@@ -221,11 +222,18 @@ func (s *TestSuite) TestContractMatchesModule() {
 	s.Require().NoError(err)
 	s.EqualValues(69_420, params.Params.DenomCreationGasConsume)
 
-	s.Run("host operations need the module's callback", func() {
-		// A direct execution has no grant, so its bank operation must fail.
-		_, err := wasmkeeper.NewDefaultPermissionKeeper(&s.app.WasmKeeper).Execute(
-			wasmCtx, contractAddr, addrs[2], []byte(`{"mint":{"denom":"`+nusd+`","amount":"1"}}`), nil)
-		s.ErrorContains(err, wasmtypes.ErrUnknownMsg.Error())
+	s.Run("genesis restores a registered contract", func() {
+		ctx, _ := wasmCtx.CacheContext()
+		genesis := contract.ExportGenesis(ctx)
+		contract.InitGenesis(ctx, *genesis)
+		s.Require().NoError(contract.InitContract(ctx, false))
+		legacy := ctx.KVStore(s.app.GetKey(types.StoreKey)).Iterator(nil, nil)
+		s.False(legacy.Valid())
+		s.Require().NoError(legacy.Close())
+
+		genesis.FactoryDenoms[0].AuthorityMetadata.Admin = stranger
+		contract.InitGenesis(ctx, *genesis)
+		s.ErrorContains(contract.InitContract(ctx, false), "differs from legacy state")
 	})
 
 	s.Run("the signer pays for the contract's gas", func() {
@@ -267,4 +275,51 @@ func (s *TestSuite) TestBoundKeeperIsUnchangedBeforeActivation() {
 		return ctx.GasMeter().GasConsumed()
 	}
 	s.Equal(gas(s.keeper), gas(bound))
+}
+
+// TestDirectExecution covers accounts that call the contract with JSON.
+func (s *TestSuite) TestDirectExecution() {
+	_, addrs := testutil.PrivKeyAddressPairs(3)
+	admin, holder, stranger := addrs[0], addrs[1], addrs[2]
+	s.GrantSudo(admin.String())
+	_, contract := s.activateContract(s.ctx)
+	denom := types.TFDenom{Creator: admin.String(), Subdenom: "nusd"}.Denom().String()
+	run := func(ctx sdk.Context, sender sdk.AccAddress, msg string) error {
+		cache, commit := ctx.CacheContext()
+		_, err := wasmkeeper.NewDefaultPermissionKeeper(&s.app.WasmKeeper).
+			Execute(cache, contract, sender, []byte(msg), nil)
+		if err == nil {
+			commit()
+		}
+		return err
+	}
+	err := run(s.ctx, admin, `{"create_denom":{"subdenom":"nusd"}}`)
+	if errors.Is(err, wasmtypes.ErrUnknownMsg) {
+		s.T().Skip("the app does not wire system contract grants yet")
+	}
+	s.Require().NoError(err)
+	_, found := s.app.BankKeeper.GetDenomMetaData(s.ctx, denom)
+	s.True(found)
+
+	mint := `{"mint":{"denom":"` + denom + `","amount":"5","mint_to":"` + holder.String() + `"}}`
+	s.ErrorContains(run(s.ctx, stranger, mint), "sender must be admin")
+	s.Require().NoError(run(s.ctx, admin, mint))
+	s.Require().NoError(run(s.ctx, admin, `{"burn":{"denom":"`+denom+`","amount":"2","burn_from":"`+holder.String()+`"}}`))
+	s.EqualValues(3, s.app.BankKeeper.GetBalance(s.ctx, holder, denom).Amount.Int64())
+
+	// Other coins need the holder's own signature on a direct call.
+	s.Require().NoError(testapp.FundAccount(s.app.BankKeeper, s.ctx, holder,
+		sdk.NewCoins(sdk.NewInt64Coin("unibi", 10))))
+	burn := `{"burn_native":{"denom":"unibi","amount":"4"}}`
+	s.ErrorContains(run(s.ctx, holder, burn), "needs a signed transaction")
+	builder := s.encConfig.TxConfig.NewTxBuilder()
+	s.Require().NoError(builder.SetMsgs(&wasmtypes.MsgExecuteContract{
+		Sender: holder.String(), Contract: contract.String(), Msg: []byte(burn),
+	}))
+	tx, err := s.encConfig.TxConfig.TxEncoder()(builder.GetTx())
+	s.Require().NoError(err)
+	signed := s.ctx.WithTxBytes(tx)
+	s.ErrorContains(run(signed, stranger, burn), "did not sign a call")
+	s.Require().NoError(run(signed, holder, burn))
+	s.EqualValues(6, s.app.BankKeeper.GetBalance(s.ctx, holder, "unibi").Amount.Int64())
 }

@@ -39,9 +39,12 @@ func (q Querier) Params(
 }
 
 // QueryDenoms: Returns all registered denoms for a given creator.
-func (k Keeper) QueryDenoms(ctx sdk.Context, creator string) []string {
+func (k Keeper) QueryDenoms(ctx sdk.Context, creator string) ([]string, error) {
+	if addr, active := k.ContractAddr(ctx); active {
+		return k.contractDenoms(ctx, addr, creator)
+	}
 	iter := k.Store.Denoms.Indexes.Creator.ExactMatch(ctx, creator)
-	return iter.PrimaryKeys()
+	return iter.PrimaryKeys(), nil
 }
 
 // Denoms: Returns all registered denoms for a given creator.
@@ -57,13 +60,8 @@ func (q Querier) Denoms(
 	}
 
 	ctx := sdk.UnwrapSDKContext(goCtx)
-	if addr, active := q.ContractAddr(ctx); active {
-		denoms, err := q.contractDenoms(ctx, addr, req.Creator)
-		return &types.QueryDenomsResponse{Denoms: denoms}, err
-	}
-	return &types.QueryDenomsResponse{
-		Denoms: q.QueryDenoms(ctx, req.Creator),
-	}, err
+	denoms, err := q.QueryDenoms(ctx, req.Creator)
+	return &types.QueryDenomsResponse{Denoms: denoms}, err
 }
 
 // QueryDenomInfo: Returns bank and tokenfactory metadata for a registered denom.

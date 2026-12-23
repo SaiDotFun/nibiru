@@ -27,6 +27,17 @@ const ContractRole = "x/tokenfactory"
 // transaction can pay for this much gas.
 const contractGasCap uint64 = 1_000_000_000
 
+// contractGrant covers accounts that execute the contract directly. Protobuf
+// messages use applyContractMessage instead. Sudo may edit any denom's
+// metadata, and a signer may burn any of its own coins.
+var contractGrant = wasmkeeper.XGrant{
+	Module:         types.ModuleName,
+	Mint:           []string{"tf/*"},
+	Burn:           []string{"tf/*"},
+	Metadata:       []string{"*"},
+	SendFromCaller: true,
+}
+
 // Raw storage keys of the x-tokenfactory contract. Reading them directly saves
 // a VM call and works without a block timestamp.
 var (
@@ -109,7 +120,15 @@ func (k Keeper) contractRecords(ctx sdk.Context, emit xcontract.Emit) error {
 // ActivateContract moves the module's state into the contract during the
 // enabling upgrade.
 func (k Keeper) ActivateContract(ctx sdk.Context) error {
-	return k.contract().Activate(ctx)
+	cache, commit := ctx.CacheContext()
+	if err := k.contract().Activate(cache); err != nil {
+		return err
+	}
+	if err := k.wasm.SetXGrant(cache, ContractRole, contractGrant); err != nil {
+		return err
+	}
+	commit()
+	return nil
 }
 
 // InitContract checks an instance restored by Wasm genesis against the

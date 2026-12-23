@@ -173,9 +173,10 @@ func (s *TestSuite) runStargate() {
 		s.NoError(err)
 
 		// NOTE that the smart contract is the sender.
-		denoms := s.app.TokenFactoryKeeper.QueryDenoms(s.ctx,
+		denoms, err := s.app.TokenFactoryKeeper.QueryDenoms(s.ctx,
 			contract.Addr.String(),
 		)
+		s.NoError(err)
 		s.ElementsMatch(denoms, []string{tfdenom.Denom().String()})
 	})
 
