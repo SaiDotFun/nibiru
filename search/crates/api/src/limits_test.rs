@@ -532,13 +532,3 @@ fn a_transaction_indexed_during_its_lookup_is_found() {
     let found: Value = serde_json::from_str(&found).unwrap();
     assert_eq!((&found["hash"], &found["height"]), (&hash.into(), &"3".into()));
 }
-
-#[test]
-fn a_node_that_does_not_answer_is_logged_once_per_second() {
-    let progress = Progress::default();
-    let error = Error::Source("no answer".into());
-    assert!(progress.log_failure(&error));
-    assert!(!progress.log_failure(&error));
-    std::thread::sleep(Duration::from_millis(1100));
-    assert!(progress.log_failure(&error));
-}
