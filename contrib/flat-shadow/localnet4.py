@@ -24,7 +24,8 @@ import subprocess
 import sys
 import time
 
-from localnet import OTHER, REPO, Failed, Localnet, attempt, check, finish, run
+from localnet import (OTHER, REPO, Failed, Localnet, attempt, check, equal, finish,
+                      missing, run)
 
 COUNT = 4
 CHAIN_ID = "nibiru-localnet-0"
@@ -138,8 +139,8 @@ def imported(flat_import, net):
 
 
 def same(values, what):
-    check(len(set(values)) == 1, f"{what}: {values[0]}" if len(set(values)) == 1
-          else f"{what} differs: {values}")
+    agreed = len(set(values)) == 1
+    check(agreed and not missing(values), f"{what}: {values[0] if agreed else values}")
     return values[0]
 
 
@@ -212,9 +213,9 @@ def milestone(nets, flat_import):
     def state(net, height):
         at = ("--height", str(height))
         staked = sum(int(net.query("staking", "validator", v, *at)["tokens"]) for v in vals)
-        count = attempt(net.query, "wasm", "contract-state", "smart", contract, count_query,
+        reply = attempt(net.query, "wasm", "contract-state", "smart", contract, count_query,
                         "--b64", *at)
-        return (net.balance(height), json.dumps(count, sort_keys=True), staked,
+        return (net.balance(height), reply and reply["data"]["count"], staked,
                 json.dumps(net.query("bank", "balances", EVM_ACCOUNT, *at)["balances"]))
 
     def agree(label):
@@ -249,7 +250,7 @@ def milestone(nets, flat_import):
     check(same([net.app_hash(H + 2) for net in nets], "header H+2") == new,
           "header H+2 carries that hash")
     check(new not in (iavl_hash, flat_hash), "that hash is new")
-    check(same([state(net, H + 1) for net in nets], "state at H+1") == before,
+    equal(same([state(net, H + 1) for net in nets], "state at H+1"), before,
           "the switch leaves the state unchanged")
     for i in range(COUNT):
         traffic(i)

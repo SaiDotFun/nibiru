@@ -43,6 +43,18 @@ def check(ok, what):
     return bool(ok)
 
 
+def equal(got, want, what):
+    """Compare values that were read. A missing one is a failure, not a match."""
+    return check(got == want and not missing(got), f"{what}: {got}"
+                 + ("" if got == want else f", expected {want}"))
+
+
+def missing(value):
+    if isinstance(value, (list, tuple)):
+        return any(missing(v) for v in value)
+    return value is None
+
+
 def attempt(step, *args, **kwargs):
     """Run one step. If it breaks, record that and return None."""
     try:
@@ -114,15 +126,17 @@ class Localnet:
         return int(self.rpc("status")["sync_info"]["latest_block_height"])
 
     def wait(self, height, limit=90):
+        """Wait for a block and for EVM JSON-RPC, which opens seconds later."""
         end = time.time() + limit
         while True:
             try:
                 if self.height() >= height:
+                    socket.create_connection((self.host, 8545), timeout=5).close()
                     return
             except (OSError, KeyError):
-                pass  # The RPC server is not up yet.
+                pass  # A server is not up yet.
             if self.node.poll() is not None or time.time() > end:
-                raise Failed(f"{self.host} did not reach height {height}, see {self.log}")
+                raise Failed(f"{self.host} did not reach height {height} with EVM RPC, see {self.log}")
             time.sleep(0.2)
 
     def app_hash(self, height):
@@ -258,9 +272,9 @@ def milestone(net, flat_import, kills):
     print(f"header H+1 {net.app_hash(H + 1)}\nheader H+2 {carried}")
     check(carried == returned, "header H+2 carries the hash the flat store returned for H+1")
     check(carried not in (iavl_hash, flat_hash), "that hash is new")
-    check(state() == before, f"state at the switch is unchanged: {before}")
-    check(attempt(net.balance, H) == before[0], "bank query at H")
-    check(attempt(wnibi, H) == before[2], "eth_call at H")
+    equal(state(), before, "state at the switch is unchanged")
+    equal(attempt(net.balance, H), before[0], "bank query at H")
+    equal(attempt(wnibi, H), before[2], "eth_call at H")
     if iavl_tx:
         receipt = attempt(run, "cast", "receipt", iavl_tx, "--json", *eth)
         check(receipt and json.loads(receipt)["status"] == "0x1",
@@ -274,10 +288,10 @@ def milestone(net, flat_import, kills):
         # Only a transaction that succeeded changes its value.
         want = [value + step if value is not None and ok else value
                 for value, step, ok in zip(had, (7, 1, 10**18), done)]
-        now = state()
-        check(now == want, f"bank, Wasm and EVM state {now}, expected {want}")
+        equal(state(), want, "bank, Wasm and EVM state")
         if sent_at:
-            check(attempt(net.balance, sent_at - 1) == had[0], f"bank query at height {sent_at - 1}")
+            equal(attempt(net.balance, sent_at - 1), had[0], f"bank query at height {sent_at - 1}")
+            equal(attempt(wnibi, sent_at - 1), had[2], f"eth_call at height {sent_at - 1}")
         if i == kills:
             break
         time.sleep(random.random() * 2)
@@ -285,7 +299,7 @@ def milestone(net, flat_import, kills):
         net.stop(signal.SIGKILL)
         net.start_flat()
         net.wait(top + 2)
-        check(state() == want, f"same state after kill {i + 1} at height {top}")
+        equal(state(), want, f"same state after kill {i + 1} at height {top}")
 
     net.stop()
     net.start_flat()
