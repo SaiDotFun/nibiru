@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"math/rand"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
@@ -24,15 +25,12 @@ import (
 	"github.com/NibiruChain/nibiru/v2/evm"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
-	vesting "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/vesting/types"
 	bank "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	stakingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
 	bankkeeper "github.com/NibiruChain/nibiru/v2/x/bank/keeper"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
 	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
 )
-
-const vectorFile = "vectors.json"
 
 type obj = map[string]any
 
@@ -68,6 +66,9 @@ type generator struct {
 }
 
 func TestVectors(t *testing.T) {
+	vectorFile, err := filepath.Abs("vectors.json")
+	require.NoError(t, err)
+	t.Chdir(t.TempDir()) // the app writes a data directory
 	nibiru, ctx := testapp.NewNibiruTestAppAndContext()
 	g := &generator{
 		T: t, Rand: rand.New(rand.NewSource(14)), app: nibiru, ctx: ctx,
@@ -120,12 +121,6 @@ func (g *generator) setup() {
 		}
 		require.NoError(g, testapp.FundAccount(g.app.BankKeeper, g.ctx, addr, coins))
 	}
-	// The first account has coins that never unlock.
-	base := g.app.AccountKeeper.GetAccount(g.ctx, g.accounts[0])
-	g.app.AccountKeeper.SetAccount(g.ctx, vesting.NewPermanentLockedAccount(
-		authtypes.NewBaseAccount(g.accounts[0], nil, base.GetAccountNumber(), 0),
-		sdk.NewCoins(sdk.NewInt64Coin("unibi", 2_000), sdk.NewInt64Coin("uusd", 100)),
-	))
 	g.app.BankKeeper.SetSendEnabled(g.ctx, "uusd", false)
 	for i, addr := range g.accounts {
 		g.app.BankKeeper.AddWei(g.ctx, addr, uint256.NewInt(uint64(i)*250_000_000_000))
@@ -191,10 +186,6 @@ func coinsJSON(coins sdk.Coins) []obj {
 	return out
 }
 
-func (g *generator) locked(addr sdk.AccAddress) []obj {
-	return coinsJSON(g.app.BankKeeper.LockedCoins(g.ctx, addr))
-}
-
 // apply runs one operation on the Go keeper and records what it did.
 func (g *generator) apply(sender string, msg obj, run func(sdk.Context) error) {
 	ctx, commit := g.ctx.CacheContext()
@@ -226,7 +217,7 @@ func (g *generator) randomStep() {
 
 	switch g.Intn(14) {
 	case 0, 1:
-		msg := obj{"from": from.String(), "to": to.String(), "amount": amount, "locked": g.locked(from)}
+		msg := obj{"from": from.String(), "to": to.String(), "amount": amount}
 		g.apply("", obj{"send": msg}, func(ctx sdk.Context) error {
 			_, err := server.Send(sdk.WrapSDKContext(ctx), bank.NewMsgSend(from, to, coins))
 			return err
@@ -234,7 +225,7 @@ func (g *generator) randomStep() {
 	case 2:
 		second, more := g.account(), g.coins()
 		msg := obj{
-			"from": from.String(), "locked": g.locked(from),
+			"from": from.String(),
 			"outputs": []obj{
 				{"to": to.String(), "amount": amount},
 				{"to": second.String(), "amount": coinsJSON(more)},
@@ -248,17 +239,17 @@ func (g *generator) randomStep() {
 			return err
 		})
 	case 3:
-		msg := obj{"from": from.String(), "contract": to.String(), "amount": amount, "locked": g.locked(from)}
+		msg := obj{"from": from.String(), "contract": to.String(), "amount": amount}
 		g.apply("", obj{"attach_funds": msg}, func(ctx sdk.Context) error {
 			return wasmkeeper.NewBankCoinTransferrer(k).TransferCoins(ctx, from, to, coins)
 		})
 	case 4, 5:
-		msg := obj{"payer": from.String(), "amount": amount, "locked": g.locked(from)}
+		msg := obj{"payer": from.String(), "amount": amount}
 		g.apply("", obj{"pay_fee": msg}, func(ctx sdk.Context) error {
 			return k.SendCoinsFromAccountToModule(ctx, from, authtypes.FeeCollectorName, coins)
 		})
 	case 6:
-		msg := obj{"from": from.String(), "to": evmModule.String(), "amount": amount, "locked": g.locked(from)}
+		msg := obj{"from": from.String(), "to": evmModule.String(), "amount": amount}
 		g.apply("", obj{"transfer": msg}, func(ctx sdk.Context) error {
 			return k.SendCoinsFromAccountToModule(ctx, from, evm.ModuleName, coins)
 		})
@@ -282,10 +273,10 @@ func (g *generator) randomStep() {
 			return k.SendCoinsFromModuleToAccount(ctx, evm.ModuleName, to, coins)
 		})
 	case 10:
-		msg := obj{"minter": evm.ModuleName, "amount": amount, "from": nil, "locked": []obj{}}
+		msg := obj{"minter": evm.ModuleName, "amount": amount, "from": nil}
 		collect := g.Intn(3) > 0
 		if collect {
-			msg["from"], msg["locked"] = from.String(), g.locked(from)
+			msg["from"] = from.String()
 		}
 		g.apply("", obj{"burn": msg}, func(ctx sdk.Context) error {
 			if collect {

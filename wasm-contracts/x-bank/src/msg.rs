@@ -32,7 +32,8 @@ pub struct NamedMinter {
 #[derive(Default)]
 pub struct Genesis {
     pub balances: Vec<Balance>,
-    /// Checked against the sum of balances unless empty.
+    /// The sum of balances if empty. Otherwise it must equal that sum, except
+    /// for `unibi`, where `net_wei` records the difference.
     pub supply: Vec<Coin>,
     pub metadata: Vec<DenomMetadata>,
     pub wei: Vec<WeiRemainder>,
@@ -54,10 +55,7 @@ pub struct WeiRemainder {
 #[cw_serde]
 pub struct MigrateMsg {}
 
-/// Host-only operations.
-///
-/// `locked` is what the host's account record keeps from being spent: the
-/// unvested coins of a vesting account, and nothing for every other account.
+/// Host-only operations. The host has already checked signatures.
 #[cw_serde]
 pub enum SudoMsg {
     /// A signed `MsgSend`, or `BankMsg::Send` from a contract.
@@ -65,39 +63,30 @@ pub enum SudoMsg {
         from: String,
         to: String,
         amount: Vec<Coin>,
-        #[serde(default)]
-        locked: Vec<Coin>,
     },
     /// A signed `MsgMultiSend`. `from` pays the sum of the outputs.
     MultiSend {
         from: String,
         outputs: Vec<Output>,
-        #[serde(default)]
-        locked: Vec<Coin>,
     },
     /// Funds attached to a contract call. Has the rules of `Send`, without
-    /// its `message` event.
+    /// its `message` event. Does nothing if `amount` is empty.
     AttachFunds {
         from: String,
         contract: String,
         amount: Vec<Coin>,
-        #[serde(default)]
-        locked: Vec<Coin>,
     },
-    /// Withholds a transaction fee into the fee collector.
+    /// Withholds a transaction fee into the fee collector. Does nothing if
+    /// `amount` is empty.
     PayFee {
         payer: String,
         amount: Vec<Coin>,
-        #[serde(default)]
-        locked: Vec<Coin>,
     },
     /// Protocol transfer without send restrictions, into a module account.
     Transfer {
         from: String,
         to: String,
         amount: Vec<Coin>,
-        #[serde(default)]
-        locked: Vec<Coin>,
     },
     /// Protocol payment out of a module account. The recipient must not be
     /// blocked.
@@ -106,8 +95,7 @@ pub enum SudoMsg {
         to: String,
         amount: Vec<Coin>,
     },
-    /// Moves a delegation into a staking pool. Locked coins may be
-    /// delegated; the host updates the vesting account.
+    /// Moves a delegation into a staking pool.
     Delegate {
         delegator: String,
         pool: String,
@@ -130,8 +118,6 @@ pub enum SudoMsg {
         minter: String,
         amount: Vec<Coin>,
         from: Option<String>,
-        #[serde(default)]
-        locked: Vec<Coin>,
     },
     /// Changes 18-decimal NIBI balances, in order. Used by the EVM.
     ChangeWei { changes: Vec<WeiChange> },
@@ -157,7 +143,7 @@ pub enum WeiChange {
 }
 
 /// Operations open to other contracts. Ordinary accounts spend through the
-/// host instead, because only the host can tell which coins are locked.
+/// host, which turns `MsgSend` and `BankMsg` into [`SudoMsg`].
 #[cw_serde]
 pub enum ExecuteMsg {
     /// Named minters only: mints, then pays out to `to` if given.
@@ -210,7 +196,8 @@ pub enum QueryMsg {
         start_after: Option<String>,
         limit: Option<u32>,
     },
-    /// Wei added minus wei removed by `ChangeWei` since genesis.
+    /// Wei added minus wei removed by `ChangeWei`, over all blocks. The
+    /// change within one block is the difference between two answers.
     #[returns(Int256)]
     NetWei {},
     #[returns(Coin)]
