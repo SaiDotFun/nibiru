@@ -404,9 +404,9 @@ func NewNibiruApp(
 		panic(err)
 	}
 
-	// Keep legacy authz messages decodable and disabled without mounting a store.
-	authz.RegisterInterfaces(app.interfaceRegistry)
-	authz.RegisterLegacyAminoCodec(app.legacyAmino)
+	// Keep messages of removed modules decodable. Authz routes stay disabled
+	// without a store.
+	RegisterRetiredTypes(app.legacyAmino, app.interfaceRegistry)
 	authz.RegisterMsgServer(app.MsgServiceRouter(), authz.DisabledServer{})
 	authz.RegisterQueryServer(app.GRPCQueryRouter(), authz.DisabledServer{})
 
