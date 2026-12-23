@@ -263,6 +263,7 @@ func live(args []string) error {
 	rustEVM := flags.String("rust-evm", "", "address of its Ethereum methods, if it differs")
 	restNode := flags.String("rest-node", "", "REST address of a node with its own index")
 	restForwarding := flags.String("rest-forwarding", "", "REST address of a node without index that forwards searches to the service")
+	restOnly := flags.Bool("rest-only", false, "compare only the REST routes")
 	calls := flags.Int("n", 700, "searches for each seed, and eth_getLogs calls")
 	seeds := flags.Int("seeds", 4, "query seeds, compared at the same time")
 	least := flags.Int("min", 20, "replies with matches that each method must have")
@@ -274,6 +275,9 @@ func live(args []string) error {
 	}
 	if (*restNode == "") != (*restForwarding == "") {
 		return errors.New("-rest-node and -rest-forwarding belong together")
+	}
+	if *restOnly && *restNode == "" {
+		return errors.New("-rest-only needs -rest-node and -rest-forwarding")
 	}
 	if *rustEVM == "" {
 		*rustEVM = *rust
@@ -294,20 +298,24 @@ func live(args []string) error {
 	if err != nil {
 		return err
 	}
-	eth, err := loadEth(context.Background(), ethNode, last)
-	if err != nil {
-		return err
-	}
-	fmt.Printf("heights 1 to %d: %s, %d types of block events\n", last, eth.summary(), len(chain.blockTypes))
-
 	var report Report
-	if err := compareLive(node, service, chain, *calls, *seeds, &report); err != nil {
-		return err
+	var methods []string
+	if *restOnly {
+		fmt.Printf("heights 1 to %d, only the REST routes\n", last)
+	} else {
+		eth, err := loadEth(context.Background(), ethNode, last)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("heights 1 to %d: %s, %d types of block events\n", last, eth.summary(), len(chain.blockTypes))
+		if err := compareLive(node, service, chain, *calls, *seeds, &report); err != nil {
+			return err
+		}
+		if err := eth.compare(ethNode, ethService, *calls, &report); err != nil {
+			return err
+		}
+		methods = slices.Concat(cosmosMethods, ethMethods)
 	}
-	if err := eth.compare(ethNode, ethService, *calls, &report); err != nil {
-		return err
-	}
-	methods := slices.Concat(cosmosMethods, ethMethods)
 	if *restNode != "" {
 		own, forwarding := NewClient(*restNode), NewClient(*restForwarding)
 		restCtx, cancelRest := context.WithTimeout(context.Background(), *wait)
@@ -327,7 +335,7 @@ func live(args []string) error {
 	}
 	fmt.Printf("other differences: %d, and %d refused polls that must be empty pages\n", len(report.Mismatches)-report.pollsLast(), report.pollsLast())
 	compared := errors.Join(report.print(10), report.requireMatches(methods, *least))
-	if *tip == 0 {
+	if *tip == 0 || *restOnly {
 		return compared
 	}
 	return errors.Join(compared, compareTip(server{node, ethNode}, server{service, ethService}, *tip, *wait))

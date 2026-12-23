@@ -56,12 +56,13 @@ if it gets both REST addresses:
 ./searchbench live ... -rest-node http://127.0.0.1:1317 -rest-forwarding http://127.0.0.1:2317
 ```
 
-Both nodes must follow the same chain. The forwarding node must run with
-`indexer = "null"`, and the run stops if its index is on. With an index it would
-answer by itself whenever the service fails, and the comparison would show nothing
-about the service. The searches cover `events`, `page`, `limit` and `order_by`. A
-forwarding node may answer that an unknown hash could be in a block that is not
-indexed yet. That counts as `known` only if the first node does not find it either.
+`-rest-only` leaves out everything else. Both nodes must follow the same chain. The
+forwarding node must run with `indexer = "null"`, and the run stops if its index is
+on. With an index it would answer by itself whenever the service fails, and the
+comparison would show nothing about the service. The searches cover `events`,
+`page`, `limit` and `order_by`. A forwarding node may answer that an unknown hash
+could be in a block that is not indexed yet. That counts as `known` only if the
+first node does not find it either.
 
 ## The Newest Block
 
