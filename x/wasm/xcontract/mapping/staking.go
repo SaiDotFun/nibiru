@@ -51,6 +51,12 @@ type StakingTotals struct {
 	Validators     uint64
 	Delegations    uint64
 	LastTotalPower sdkmath.Int
+	// StaleUnbondingIndex counts 0x38 entries whose record is gone:
+	// CancelUnbondingDelegation removes an entry but not its index.
+	StaleUnbondingIndex uint64
+	// StaleUnbondingQueue counts queued pairs whose unbonding is gone, for
+	// the same reason. They are copied; Go skips them at maturity.
+	StaleUnbondingQueue uint64
 }
 
 type valSums struct {
@@ -389,8 +395,11 @@ func (m *stakingMapper) unbondingIndex(rest, value []byte) error {
 	if _, tail, err := be64(rest); err != nil || len(tail) != 0 {
 		return fmt.Errorf("bad unbonding id key")
 	}
-	if len(value) == 0 || !m.store.Has(value) {
-		return fmt.Errorf("unbonding index points at missing record %x", value)
+	if len(value) == 0 {
+		return fmt.Errorf("empty unbonding index value")
+	}
+	if !m.store.Has(value) {
+		m.totals.StaleUnbondingIndex++
 	}
 	return nil
 }
@@ -420,8 +429,12 @@ func (m *stakingMapper) unbondingQueue(rest, value []byte) error {
 	for _, p := range pairs.Pairs {
 		del, err1 := sdk.AccAddressFromBech32(p.DelegatorAddress)
 		val, err2 := sdk.ValAddressFromBech32(p.ValidatorAddress)
-		if err1 != nil || err2 != nil || !m.store.Has(stakingtypes.GetUBDKey(del, val)) {
-			return fmt.Errorf("queued unbonding %s/%s does not exist", p.DelegatorAddress, p.ValidatorAddress)
+		if err1 != nil || err2 != nil {
+			return fmt.Errorf("bad queued unbonding %s/%s", p.DelegatorAddress, p.ValidatorAddress)
+		}
+		// A cancelled unbonding leaves its pair; Go's EndBlocker skips it.
+		if !m.store.Has(stakingtypes.GetUBDKey(del, val)) {
+			m.totals.StaleUnbondingQueue++
 		}
 	}
 	return m.copyOf(stakingtypes.UnbondingQueueKey, rest, value)
