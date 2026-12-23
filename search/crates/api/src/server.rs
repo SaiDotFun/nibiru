@@ -1,0 +1,339 @@
+//! HTTP transport: URI calls, JSON-RPC calls and the limits on both.
+
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
+
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::body::Incoming;
+use hyper::header::{CACHE_CONTROL, CONTENT_TYPE};
+use hyper::service::service_fn;
+use hyper::{Request, Response, StatusCode};
+use hyper_util::rt::{TokioIo, TokioTimer};
+use nibiru_search_store::Engine;
+use nibiru_search_types::Error;
+use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
+use serde_json::Value;
+use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
+
+use crate::args::Args;
+use crate::json::encode;
+use crate::methods::{Api, Failure, Method, METHODS};
+
+/// Limits of the Go node.
+const MAX_BODY: usize = 1_000_000;
+const MAX_BATCH: usize = 10;
+const CLIENT_TIMEOUT: Duration = Duration::from_secs(10);
+
+const PARSE: (i64, &str) = (-32700, "Parse error. Invalid JSON");
+const INVALID_REQUEST: (i64, &str) = (-32600, "Invalid Request");
+const NOT_FOUND: (i64, &str) = (-32601, "Method not found");
+const INVALID_PARAMS: (i64, &str) = (-32602, "Invalid params");
+const INTERNAL: (i64, &str) = (-32603, "Internal error");
+
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    pub connections: usize,
+    /// Searches that run at the same time.
+    pub searches: usize,
+    /// Longest search, and longest wait for a free place.
+    pub search_time: Duration,
+}
+
+pub struct Server<E> {
+    api: Api<E>,
+    limits: Limits,
+    searches: Arc<Semaphore>,
+}
+
+type Reply = Response<Full<Bytes>>;
+
+/// Stops the search of a client that went away.
+struct Cancel(Arc<AtomicBool>);
+
+impl Drop for Cancel {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+impl<E: Engine + 'static> Server<E> {
+    pub fn new(api: Api<E>, limits: Limits) -> Arc<Self> {
+        Arc::new(Server { api, limits, searches: Arc::new(Semaphore::new(limits.searches)) })
+    }
+
+    /// Answers requests until the listener fails.
+    pub async fn serve(self: Arc<Self>, listener: TcpListener) -> io::Result<()> {
+        let connections = Arc::new(Semaphore::new(self.limits.connections));
+        loop {
+            let place = connections.clone().acquire_owned().await.expect("never closed");
+            let stream = match listener.accept().await {
+                Ok((stream, _)) => stream,
+                Err(e) => {
+                    // Out of file descriptors, or the client left already.
+                    eprintln!("accept: {e}");
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                }
+            };
+            let server = self.clone();
+            tokio::spawn(async move {
+                let mut stream = tokio_io_timeout::TimeoutStream::new(stream);
+                stream.set_write_timeout(Some(CLIENT_TIMEOUT));
+                let service = service_fn(|request| {
+                    let server = server.clone();
+                    async move { Ok::<_, Infallible>(server.answer(request).await) }
+                });
+                // A failed connection concerns only its client.
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .timer(TokioTimer::new())
+                    .header_read_timeout(CLIENT_TIMEOUT)
+                    .serve_connection(TokioIo::new(Box::pin(stream)), service)
+                    .await;
+                drop(place);
+            });
+        }
+    }
+
+    async fn answer(self: Arc<Self>, request: Request<Incoming>) -> Reply {
+        let (head, body) = request.into_parts();
+        let body = Limited::new(body, MAX_BODY).collect();
+        let body = match tokio::time::timeout(CLIENT_TIMEOUT, body).await {
+            Ok(Ok(body)) => body.to_bytes(),
+            Ok(Err(e)) => {
+                let why = match e.is::<http_body_util::LengthLimitError>() {
+                    true => "http: request body too large".to_string(),
+                    false => e.to_string(),
+                };
+                return bad_body(&why);
+            }
+            Err(_) => return bad_body("i/o timeout"),
+        };
+        let path = head.uri.path();
+        if path == "/" {
+            return self.json_rpc(&body).await;
+        }
+        let Some(method) = METHODS.iter().find(|m| path.strip_prefix('/') == Some(m.name)) else {
+            let page = "404 page not found\n";
+            return respond(StatusCode::NOT_FOUND, "text/plain; charset=utf-8", page.into());
+        };
+        let form = head.headers.get(CONTENT_TYPE).is_some_and(|v| {
+            v.as_bytes().starts_with(b"application/x-www-form-urlencoded")
+        });
+        let query = head.uri.query().unwrap_or_default().as_bytes();
+        // The first value counts, and the query before the form.
+        let mut values = HashMap::new();
+        for source in [query, if form { &body[..] } else { &[] }] {
+            for (name, value) in form_urlencoded::parse(source) {
+                if !value.is_empty() {
+                    values.entry(name.into_owned()).or_insert(value.into_owned());
+                }
+            }
+        }
+        let id = Value::from(-1);
+        match self.call(method, Args::from_uri(values)).await {
+            Ok(result) => {
+                let mut reply = json(StatusCode::OK, success(&id, &result));
+                if method.cacheable {
+                    cache(&mut reply);
+                }
+                reply
+            }
+            Err(failure) => {
+                let body = failed(&id, failure, "http params");
+                json(StatusCode::INTERNAL_SERVER_ERROR, body)
+            }
+        }
+    }
+
+    async fn json_rpc(self: Arc<Self>, body: &[u8]) -> Reply {
+        if body.is_empty() {
+            return respond(StatusCode::OK, "text/html", endpoints());
+        }
+        let calls = match parse_calls(body) {
+            Ok(calls) => calls,
+            Err(e) => {
+                let why = format!("error unmarshaling request: {e}");
+                return json(StatusCode::INTERNAL_SERVER_ERROR, error(None, PARSE, &why));
+            }
+        };
+        if calls.len() > MAX_BATCH {
+            let why = format!(
+                "batch request exceeds maximum ({MAX_BATCH}) allowed number of requests"
+            );
+            return json(StatusCode::OK, error(None, INVALID_REQUEST, &why));
+        }
+        let mut cacheable = true;
+        let mut replies = Vec::new();
+        // A call without an ID is a notification and gets no reply.
+        for call in &calls {
+            let Some(id) = &call.id else { continue };
+            let Some(method) = METHODS.iter().find(|m| m.name == call.method) else {
+                cacheable = false;
+                replies.push(error(Some(id), NOT_FOUND, ""));
+                continue;
+            };
+            let positional = &method.args[..method.positional];
+            let result = match Args::from_json(call.params.as_deref(), positional) {
+                Ok(args) => self.clone().call(method, args).await,
+                Err(e) => Err(Failure::Params(e)),
+            };
+            cacheable &= method.cacheable && result.is_ok();
+            replies.push(match result {
+                Ok(result) => success(id, &result),
+                Err(failure) => failed(id, failure, "json params"),
+            });
+        }
+        let body = match &replies[..] {
+            [] => return Response::default(),
+            [_] => replies.remove(0),
+            _ => format!("[{}]", replies.join(",")),
+        };
+        let mut reply = json(StatusCode::OK, body);
+        if cacheable {
+            cache(&mut reply);
+        }
+        reply
+    }
+
+    /// Runs one method on a blocking thread. A search holds its place until it
+    /// really ends, even if the client leaves.
+    async fn call(self: Arc<Self>, method: &'static Method, args: Args) -> Result<String, Failure> {
+        let limit = self.limits.search_time;
+        let place = if method.search {
+            let wait = self.searches.clone().acquire_owned();
+            match tokio::time::timeout(limit, wait).await {
+                Ok(place) => Some(place.expect("never closed")),
+                Err(_) => {
+                    return Err(Failure::Call("too many searches are running, try again".into()))
+                }
+            }
+        } else {
+            None
+        };
+        let cancel = Cancel(Arc::new(AtomicBool::new(false)));
+        let cancelled = cancel.0.clone();
+        let deadline = Instant::now() + limit;
+        let work = tokio::task::spawn_blocking(move || {
+            let _place = place;
+            self.api.call(method.name, &args, &|| {
+                if cancelled.load(Ordering::Relaxed) || Instant::now() >= deadline {
+                    return Err(Error::Query("context deadline exceeded".into()));
+                }
+                Ok(())
+            })
+        });
+        let result = work.await;
+        drop(cancel);
+        result.unwrap_or_else(|_| Err(Failure::Call("the search stopped unexpectedly".into())))
+    }
+}
+
+struct Call {
+    id: Option<Value>,
+    method: String,
+    params: Option<Box<RawValue>>,
+}
+
+/// A body is a list of calls or a single call.
+fn parse_calls(body: &[u8]) -> Result<Vec<Call>, String> {
+    #[derive(Deserialize)]
+    struct Raw {
+        #[serde(rename = "jsonrpc")]
+        _version: Option<String>,
+        id: Option<Value>,
+        method: Option<String>,
+        params: Option<Box<RawValue>>,
+    }
+    let read = |raw: Option<Raw>| {
+        let Some(Raw { id, method, params, .. }) = raw else {
+            return Ok(Call { id: None, method: String::new(), params: None });
+        };
+        let id = match id {
+            // Go reads numbers as floats and drops the fraction.
+            Some(Value::Number(n)) => Some(Value::from(n.as_f64().unwrap_or_default() as i64)),
+            Some(Value::String(_)) | None => id,
+            Some(other) => return Err(format!("json-rpc ID ({other}) is of unknown type")),
+        };
+        Ok(Call { id, method: method.unwrap_or_default(), params })
+    };
+    if let Ok(list) = serde_json::from_slice::<Option<Vec<Option<Raw>>>>(body) {
+        return list.unwrap_or_default().into_iter().map(read).collect();
+    }
+    let single = serde_json::from_slice(body).map_err(|e| e.to_string())?;
+    Ok(vec![read(Some(single))?])
+}
+
+fn success(id: &Value, result: &str) -> String {
+    format!("{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{result}}}", encode(id))
+}
+
+fn failed(id: &Value, failure: Failure, source: &str) -> String {
+    match failure {
+        Failure::Params(e) => {
+            let why = format!("error converting {source} to arguments: {e}");
+            error(Some(id), INVALID_PARAMS, &why)
+        }
+        Failure::Call(e) => error(Some(id), INTERNAL, &e),
+    }
+}
+
+fn error(id: Option<&Value>, (code, message): (i64, &str), data: &str) -> String {
+    #[derive(Serialize)]
+    struct Body<'a> {
+        jsonrpc: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<&'a Value>,
+        error: Details<'a>,
+    }
+    #[derive(Serialize)]
+    struct Details<'a> {
+        code: i64,
+        message: &'a str,
+        #[serde(skip_serializing_if = "str::is_empty")]
+        data: &'a str,
+    }
+    encode(&Body { jsonrpc: "2.0", id, error: Details { code, message, data } })
+}
+
+fn bad_body(why: &str) -> Reply {
+    let why = format!("error reading request body: {why}");
+    json(StatusCode::BAD_REQUEST, error(None, INVALID_REQUEST, &why))
+}
+
+fn json(status: StatusCode, body: String) -> Reply {
+    respond(status, "application/json", body)
+}
+
+fn respond(status: StatusCode, content_type: &'static str, body: String) -> Reply {
+    let now = SystemTime::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs());
+    Response::builder()
+        .status(status)
+        .header(CONTENT_TYPE, content_type)
+        .header("X-Server-Time", now)
+        .body(Full::new(body.into()))
+        .expect("the headers are valid")
+}
+
+fn cache(reply: &mut Reply) {
+    let day = hyper::header::HeaderValue::from_static("public, max-age=86400");
+    reply.headers_mut().insert(CACHE_CONTROL, day);
+}
+
+/// What a browser gets at the root.
+fn endpoints() -> String {
+    let mut page = String::from("<html><body><br>Available endpoints:<br>");
+    for method in METHODS {
+        let args: Vec<_> = method.args.iter().map(|a| format!("{a}=_")).collect();
+        let link = format!("/{}?{}", method.name, args.join("&"));
+        let link = link.trim_end_matches('?');
+        page += &format!("<a href=\"{link}\">{link}</a><br>");
+    }
+    page + "</body></html>"
+}

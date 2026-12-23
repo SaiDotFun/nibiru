@@ -1,0 +1,109 @@
+//! Block bodies from the node. The store has no headers or commits.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use base64::prelude::{Engine as _, BASE64_STANDARD};
+use nibiru_search_types::{Error, Result};
+use serde::Deserialize;
+use serde_json::value::RawValue;
+
+const MAX_BODY: u64 = 256 << 20;
+
+/// Reads blocks from the first server that has them.
+pub struct Node {
+    agent: ureq::Agent,
+    urls: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct Reply {
+    result: Option<Box<RawValue>>,
+    error: Option<ReplyError>,
+}
+
+#[derive(Deserialize)]
+struct ReplyError {
+    #[serde(default)]
+    message: String,
+    #[serde(default)]
+    data: String,
+}
+
+impl Node {
+    pub fn new(urls: Vec<String>, timeout: Duration) -> Self {
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let tls = ureq::tls::TlsConfig::builder().unversioned_rustls_crypto_provider(provider);
+        let config = ureq::Agent::config_builder()
+            .timeout_global(Some(timeout))
+            .http_status_as_error(false)
+            .tls_config(tls.build())
+            .build();
+        let urls = urls.iter().map(|url| url.trim_end_matches('/').to_string()).collect();
+        Node { agent: config.into(), urls }
+    }
+
+    /// The result of `/block`, unchanged. `None` means that every server has
+    /// pruned the block, or lacks it for another permanent reason.
+    pub fn block(&self, height: u64) -> Result<Option<Box<RawValue>>> {
+        let mut failure = None;
+        for url in &self.urls {
+            match self.get(url, height) {
+                Ok(Some(block)) => return Ok(Some(block)),
+                Ok(None) => {}
+                Err(e) => failure = Some(e),
+            }
+        }
+        failure.map_or(Ok(None), Err)
+    }
+
+    fn get(&self, url: &str, height: u64) -> Result<Option<Box<RawValue>>> {
+        let fail = |e: String| Error::Source(format!("block {height}: {e}"));
+        let mut response = self
+            .agent
+            .get(format!("{url}/block?height={height}"))
+            .call()
+            .map_err(|e| fail(e.to_string()))?;
+        let body = response.body_mut().with_config().limit(MAX_BODY).read_to_vec();
+        let body = body.map_err(|e| fail(e.to_string()))?;
+        let reply: Reply = serde_json::from_slice(&body)
+            .map_err(|e| fail(format!("HTTP {}: {e}", response.status())))?;
+        match (reply.result, reply.error) {
+            (_, Some(e)) if e.data.contains("lowest height is") => Ok(None),
+            (_, Some(e)) => Err(fail(format!("{} {}", e.message, e.data))),
+            (Some(result), None) => Ok(has_block(&result).then_some(result)),
+            (None, None) => Err(fail("no result".into())),
+        }
+    }
+
+    /// The transactions of a block, for an inclusion proof.
+    pub fn txs(&self, height: u64) -> Result<Option<Vec<Vec<u8>>>> {
+        #[derive(Deserialize)]
+        struct Body {
+            block: Block,
+        }
+        #[derive(Deserialize)]
+        struct Block {
+            data: Data,
+        }
+        #[derive(Deserialize)]
+        struct Data {
+            txs: Option<Vec<String>>,
+        }
+        let Some(raw) = self.block(height)? else { return Ok(None) };
+        let fail = |e: String| Error::Source(format!("block {height}: {e}"));
+        let body: Body = serde_json::from_str(raw.get()).map_err(|e| fail(e.to_string()))?;
+        let txs = body.block.data.txs.unwrap_or_default();
+        let decode = |tx| BASE64_STANDARD.decode(tx).map_err(|e| fail(e.to_string()));
+        txs.iter().map(decode).collect::<Result<_>>().map(Some)
+    }
+}
+
+/// A node answers with a null block if it knows the height but not the body.
+fn has_block(result: &RawValue) -> bool {
+    #[derive(Deserialize)]
+    struct Found {
+        block: Option<serde::de::IgnoredAny>,
+    }
+    serde_json::from_str::<Found>(result.get()).is_ok_and(|found| found.block.is_some())
+}
