@@ -344,4 +344,59 @@ mod integration_test {
         );
         Ok(())
     }
+
+    #[test]
+    fn withdrawn_lock_earns_no_rewards() -> TestResult {
+        let TestDeps { mut app, contracts } = app()?;
+        let alice = Addr::unchecked(addr!("alice"));
+        let bob = Addr::unchecked(addr!("bob"));
+        let atoms = [Coin::new(1_000u128, "ATOM")];
+        mint(&mut app, &Addr::unchecked(ADDR_ROOT), &atoms);
+
+        for (user, blocks) in [(&alice, 10), (&bob, 100)] {
+            mint_and_lock(
+                &mut app,
+                contracts.clone(),
+                user,
+                &[Coin::new(100u128, "NIBI_LP")],
+                blocks,
+            );
+        }
+        create_program(
+            &mut app,
+            contracts.clone(),
+            "NIBI_LP".to_string(),
+            5,
+            20,
+            5,
+        );
+        fund_program(&mut app, contracts.clone(), 1, &atoms);
+
+        // Alice unlocks and withdraws before the first epoch ends.
+        for (blocks, msg) in [
+            (0, lockup::msgs::ExecuteMsg::InitiateUnlock { id: 1 }),
+            (10, lockup::msgs::ExecuteMsg::WithdrawFunds { id: 1 }),
+        ] {
+            app.update_block(|block| block.height += blocks);
+            app.execute_contract(
+                alice.clone(),
+                contracts.contract_lockup_addr.clone(),
+                &msg,
+                &[],
+            )?;
+        }
+        app.update_block(|block| block.height += 11);
+
+        let epoch = process_epoch(&mut app, contracts.clone(), 1);
+        assert_eq!(epoch.total_locked.u128(), 100);
+        assert_eq!(
+            withdraw_rewards(&mut app, contracts.clone(), &alice, 1),
+            vec![Coin::new(100u128, "NIBI_LP")],
+        );
+        assert_eq!(
+            withdraw_rewards(&mut app, contracts, &bob, 1),
+            vec![Coin::new(200u128, "ATOM")],
+        );
+        Ok(())
+    }
 }

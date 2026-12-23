@@ -275,7 +275,10 @@ pub fn query(deps: Deps, env: Env, msg: QueryMsg) -> StdResult<Binary> {
 #[cfg(test)]
 mod tests {
 
-    use crate::contract::{execute_lock, instantiate, query};
+    use crate::contract::{
+        execute_initiate_unlock, execute_lock, execute_withdraw_funds,
+        instantiate, query,
+    };
     use crate::msgs::{InstantiateMsg, QueryMsg};
     use crate::state::Lock;
     use nibiru_std::cw::testing::{mock_dependencies, mock_env, mock_info};
@@ -425,5 +428,81 @@ mod tests {
                 env.clone(),
             )
         }
+    }
+
+    /// Every query, for alice's ATOM locks that end after `unlocking_after`.
+    fn eligible_locks(
+        deps: nibiru_std::cw::Deps,
+        env: &Env,
+        unlocking_after: u64,
+    ) -> [Vec<u64>; 4] {
+        let denom = "ATOM".to_string();
+        let address = "alice".to_string();
+        let locked_before = env.block.height + 1;
+        [
+            QueryMsg::LocksByDenomBetween {
+                denom: denom.clone(),
+                locked_before,
+                unlocking_after,
+            },
+            QueryMsg::LocksByDenomAndAddressBetween {
+                denom: denom.clone(),
+                address: address.clone(),
+                locked_before,
+                unlocking_after,
+            },
+            QueryMsg::LocksByDenomUnlockingAfter {
+                denom: denom.clone(),
+                unlocking_after,
+            },
+            QueryMsg::LocksByDenomAndAddressUnlockingAfter {
+                denom,
+                unlocking_after,
+                address,
+            },
+        ]
+        .map(|msg| {
+            from_json::<Vec<Lock>>(&query(deps, env.clone(), msg).unwrap())
+                .unwrap()
+                .iter()
+                .map(|lock| lock.id)
+                .collect()
+        })
+    }
+
+    #[test]
+    fn queries_follow_lock_lifecycle() {
+        let mut deps = mock_dependencies();
+        let mut env = mock_env();
+        init(deps.as_mut());
+        create_lock(
+            deps.as_mut(),
+            &env,
+            &TestLock {
+                owner: "alice".to_string(),
+                duration: 100,
+                coins: vec![Coin::new(100u128, "ATOM")],
+            },
+        );
+        let none: [Vec<u64>; 4] = Default::default();
+        let found = [(); 4].map(|_| vec![1u64]);
+        let start = env.block.height;
+
+        // Before unlocking starts, the earliest end is one duration from now.
+        assert_eq!(eligible_locks(deps.as_ref(), &env, start + 99), found);
+        assert_eq!(eligible_locks(deps.as_ref(), &env, start + 100), none);
+
+        // Once unlocking starts, the end is fixed as blocks pass.
+        let info = mock_info("alice", &[]);
+        execute_initiate_unlock(deps.as_mut(), env.clone(), info.clone(), 1)
+            .unwrap();
+        env.block.height = start + 50;
+        assert_eq!(eligible_locks(deps.as_ref(), &env, start + 99), found);
+        assert_eq!(eligible_locks(deps.as_ref(), &env, start + 101), none);
+
+        // A withdrawn lock is never returned.
+        env.block.height = start + 100;
+        execute_withdraw_funds(deps.as_mut(), env.clone(), info, 1).unwrap();
+        assert_eq!(eligible_locks(deps.as_ref(), &env, 0), none);
     }
 }
