@@ -124,7 +124,11 @@ async fn cors_and_stop() {
     let answer = answer.await.unwrap().to_lowercase();
     assert!(answer.contains("access-control-allow-origin: *"), "{answer}");
 
+    let mut idle = TcpStream::connect(address).unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
     stop.send(()).unwrap();
     tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap();
     assert!(TcpStream::connect(address).is_err());
+    let closed = tokio::task::spawn_blocking(move || idle.read(&mut [0; 1]));
+    assert!(matches!(closed.await.unwrap(), Ok(0) | Err(_)), "still open");
 }

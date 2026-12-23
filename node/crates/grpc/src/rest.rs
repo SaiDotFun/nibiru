@@ -16,7 +16,8 @@ use crate::request::from_query;
 use crate::service::Service;
 use crate::HEIGHT_HEADER;
 
-/// Serves REST until `stop` resolves. Requests that are running then finish.
+/// Serves REST until `stop` resolves, then gives the running requests
+/// `client_time` to finish, and returns once every connection is closed.
 /// `cors` is Go's `enabled-unsafe-cors`: every website can read the responses.
 pub async fn serve_rest(
     service: Service,
@@ -33,10 +34,7 @@ pub async fn serve_rest(
             .allow_headers([header::CONTENT_TYPE]);
         router = router.layer(cors);
     }
-    tokio::select! {
-        () = transport::serve(listener, router, limits) => {}
-        () = stop => {}
-    }
+    transport::serve_until(listener, router, limits, stop).await
 }
 
 async fn answer(State(service): State<Service>, request: Request) -> Response {
