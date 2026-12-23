@@ -116,11 +116,16 @@ impl Node {
 
     /// The first transactions in the mempool of the followed node, as many as it
     /// lists by default. Go looks for pending Ethereum transactions among these.
-    pub fn pending(&self, deadline: Instant) -> Result<Vec<Vec<u8>>> {
+    pub fn pending(
+        &self,
+        deadline: Instant,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<Vec<Vec<u8>>> {
         #[derive(Deserialize)]
         struct Mempool {
             txs: Option<Vec<String>>,
         }
+        check()?;
         let read = || {
             let left = deadline.saturating_duration_since(Instant::now()).min(self.timeout);
             let url = self.urls.first().ok_or("no node")?;
@@ -133,7 +138,8 @@ impl Node {
             let decode = |tx| BASE64_STANDARD.decode(tx).map_err(|e| e.to_string());
             mempool.txs.unwrap_or_default().iter().map(decode).collect()
         };
-        read().map_err(|e: String| Error::Source(format!("mempool: {e}")))
+        // A request cut off by the deadline is reported as that.
+        read().or_else(|e: String| check().and(Err(Error::Source(format!("mempool: {e}")))))
     }
 
     /// The transactions of a block, for an inclusion proof.

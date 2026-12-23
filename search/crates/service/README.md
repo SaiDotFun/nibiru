@@ -31,11 +31,14 @@ JSON. Two more methods report on the service:
 `eth_getLogs`, `eth_getTransactionReceipt`, `eth_getBlockReceipts`,
 `eth_getTransactionByHash` and `eth_getTransactionLogs` are answered as JSON-RPC
 at `/`, like the node's Ethereum server on its own port. For a hash that is in no
-block, `eth_getTransactionByHash` asks the node for the start of its mempool.
-Their index is a second directory, `--db` with `.evm` added unless `--evm-db`
-names another. The service fills it from the first index, so it can be deleted.
-Delete it whenever you delete `--db`: the service does not start with an Ethereum
-index of another chain, or one that has blocks the first index lacks.
+indexed block, `eth_getTransactionByHash` asks the node for the start of its
+mempool.
+
+Receipts and logs have an index of their own, in a second directory: `--db` with
+`.evm` added, unless `--evm-db` names another. The service fills it from the first
+index, so it can be deleted. Delete it whenever you delete `--db`: the service does
+not start with an Ethereum index of another chain, or one that has blocks the
+first index lacks.
 `/coverage` lists its heights in `evm_coverage`, and `/health` also fails when it
 is more than `--max-lag` blocks behind the first index.
 
@@ -75,6 +78,9 @@ node, and only for the returned page.
   `--max-searches` places.
 - `eth_getLogs` returns an error for heights that are not indexed, also above the
   newest block. Go returns an empty list there. `eth_getBlockReceipts` is new.
+- `eth_getTransactionByHash` can answer `null` for about one block after a
+  transaction leaves the mempool, because the service indexes a block once its
+  successor arrives. Go has the same moment, only shorter.
 - `latest` in `eth_getLogs` is the last height of the Ethereum index, which can be
   a few blocks behind the node. A client that polls by block number should name
   the number in `toBlock`: it then gets an error instead of missing logs.

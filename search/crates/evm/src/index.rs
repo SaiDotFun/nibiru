@@ -164,6 +164,11 @@ impl EvmIndex {
         Ok(Self { db, tables, writer, chain_id: chain_id.into(), skipped, start })
     }
 
+    /// The Cosmos ID of the chain this index belongs to.
+    pub fn chain_id(&self) -> &str {
+        &self.chain_id
+    }
+
     /// Commits the blocks and the coverage together, and returns once they are
     /// on disk. Blocks may arrive in any order, and one that is already
     /// indexed is skipped.

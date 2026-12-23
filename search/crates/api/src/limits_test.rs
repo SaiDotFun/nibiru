@@ -584,7 +584,7 @@ async fn a_transaction_comes_from_a_block_or_from_the_mempool() {
         waiting["txs"].as_array().unwrap().iter().map(|tx| tx["bytes"].clone()).collect();
     let mempool = serde_json::json!({ "result": { "n_txs": "5", "txs": txs } }).to_string();
     let (url, _) = node(Duration::ZERO, move |_| mempool.clone());
-    let (_dir, port) = serve(std::slice::from_ref(&block), FAST, &[url], Some(1)).await;
+    let (_dir, port) = serve(std::slice::from_ref(&block), FAST, std::slice::from_ref(&url), Some(1)).await;
     let ask = |port, method: &str, hash: &str| {
         let body = format!(r#"{{"id":1,"method":"{method}","params":["{hash}"]}}"#);
         async move { post(port, &body).await.1 }
@@ -622,10 +622,22 @@ async fn a_transaction_comes_from_a_block_or_from_the_mempool() {
     let (hash, _) = known.iter().next().unwrap();
     assert!(ask(port, "eth_getTransactionByHash", hash).await["result"].is_object());
 
-    // The hash may be in a block that is still missing.
-    let (_dir, port) = serve(&blocks()[1..], FAST, &["http://127.0.0.1:1".into()], Some(4)).await;
+    // The hash may be in a block that is still missing. A waiting transaction is
+    // found all the same.
+    let (_dir, port) = serve(&blocks()[1..], FAST, std::slice::from_ref(&url), Some(4)).await;
     for method in ["eth_getTransactionByHash", "eth_getTransactionLogs"] {
         let message = ask(port, method, &unknown).await["error"]["message"].clone();
         assert_eq!(message, "heights 1..=1 are not indexed", "{method}");
     }
+    let (hash, _) = waiting["go"]["transactions"].as_object().unwrap().iter().next().unwrap();
+    let reply = ask(port, "eth_getTransactionByHash", hash).await;
+    assert_eq!(reply["result"]["hash"], **hash);
+    assert_eq!(reply["result"]["blockHash"], Value::Null);
+
+    // A node that answers too late is reported as the time limit.
+    let (late, _) = node(Duration::from_secs(2), |_| r#"{"result":{"txs":[]}}"#.into());
+    let limits = Limits { search_time: Duration::from_millis(300), ..FAST };
+    let (_dir, port) = serve(std::slice::from_ref(&block), limits, &[late], Some(1)).await;
+    let reply = ask(port, "eth_getTransactionByHash", &unknown).await;
+    assert_eq!(reply["error"]["message"], "context deadline exceeded");
 }
