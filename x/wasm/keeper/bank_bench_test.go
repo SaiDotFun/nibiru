@@ -188,6 +188,9 @@ type contractBank struct {
 	// rawKey and rawAmount read a balance straight from contract storage.
 	rawKey    func(addr sdk.AccAddress, denom string) []byte
 	rawAmount func(value []byte) (sdkmath.Int, error)
+	// weiKey is the record of NIBI below one unibi; nil when the contract
+	// keeps none.
+	weiKey func(addr sdk.AccAddress) []byte
 }
 
 var (
@@ -231,6 +234,9 @@ var (
 				return sdkmath.Int{}, fmt.Errorf("balance record %q", value)
 			}
 			return amount, nil
+		},
+		weiKey: func(addr sdk.AccAddress) []byte {
+			return append(append([]byte{0x0f}, addr.String()...), 0)
 		},
 	}
 )
@@ -308,6 +314,12 @@ func newBankBench(tb testing.TB, cb contractBank) *bankBench {
 	empty := standInBank.init(gov, []map[string]any{})
 	b.perpNative, b.vaultNative = instantiate(standIn, empty), instantiate(standIn, empty)
 	b.perpContract, b.vaultContract = instantiate(standIn, empty), instantiate(standIn, empty)
+	if cb.weiKey != nil { // half a unibi of wei, so the EVM read finds a record
+		_, err := keepers.WasmKeeper.Sudo(ctx, b.bank, bankMsg("change_wei", map[string]any{
+			"changes": []any{map[string]any{"add": map[string]any{"address": b.trader.String(), "wei": "500000000000"}}},
+		}))
+		require.NoError(tb, err)
+	}
 	return b
 }
 
@@ -413,6 +425,7 @@ func tradeMsg(trader, vault sdk.AccAddress) []byte {
 type workload struct {
 	name             string
 	native, contract func(b *bankBench, ctx sdk.Context) error
+	needsWei         bool // contract side runs only on a bank with wei records
 }
 
 func bankWorkloads() []workload {
@@ -480,6 +493,21 @@ func bankWorkloads() []workload {
 			contract: func(b *bankBench, ctx sdk.Context) error {
 				_, err := b.rawBalance(ctx, b.trader, benchQuoteDenom)
 				return err
+			},
+		},
+		{
+			// The EVM's 18-decimal NIBI balance: the unibi record and the wei
+			// record (decision D19). Compare with balance_host, one read.
+			name:     "evm_balance",
+			needsWei: true,
+			contract: func(b *bankBench, ctx sdk.Context) error {
+				if _, err := b.rawBalance(ctx, b.trader, benchFeeDenom); err != nil {
+					return err
+				}
+				if b.keepers.WasmKeeper.QueryRaw(ctx, b.bank, b.cb.weiKey(b.trader)) == nil {
+					return fmt.Errorf("missing wei record")
+				}
+				return nil
 			},
 		},
 		{
@@ -559,7 +587,7 @@ func (w workload) sides(cb contractBank) []benchSide {
 	if w.native != nil {
 		out = append(out, benchSide{"xbank", w.native, false})
 	}
-	if w.contract != nil {
+	if w.contract != nil && (!w.needsWei || cb.weiKey != nil) {
 		out = append(out, benchSide{cb.name, w.contract, true})
 	}
 	return out
