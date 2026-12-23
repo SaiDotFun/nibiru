@@ -48,6 +48,22 @@ pub(crate) fn hooks_contract(
     Ok(wasm::decode_address(&text).ok())
 }
 
+/// The same from where Go looks once it knows whether there is a contract, so
+/// that a store with a meter charges what Go charges.
+pub(crate) fn sudoers_of(
+    store: &dyn KvRead,
+    contract: Option<&[u8]>,
+) -> wasm::Result<Option<Sudoers>> {
+    match contract {
+        Some(contract) => item_of(store, contract, "sudoers"),
+        None => store
+            .get(&sudo_key(1))?
+            .map(|bytes| Sudoers::decode(&bytes[..]))
+            .transpose()
+            .map_err(|e| corrupt("sudoers", e)),
+    }
+}
+
 fn item<T: DeserializeOwned>(
     store: &dyn KvRead,
     name: &str,
@@ -55,7 +71,15 @@ fn item<T: DeserializeOwned>(
     let Some(contract) = store.get(&keys::x_contract("x/sudo"))? else {
         return Ok(None);
     };
-    let key = [&keys::contract_store(&contract)[..], name.as_bytes()].concat();
+    item_of(store, &contract, name)
+}
+
+fn item_of<T: DeserializeOwned>(
+    store: &dyn KvRead,
+    contract: &[u8],
+    name: &str,
+) -> wasm::Result<Option<T>> {
+    let key = [&keys::contract_store(contract)[..], name.as_bytes()].concat();
     store
         .get(&key)?
         .map(|bytes| serde_json::from_slice(&bytes))
@@ -69,7 +93,8 @@ fn corrupt(name: &str, error: impl std::fmt::Display) -> wasm::Error {
 
 #[cfg(test)]
 mod tests {
-    use nibiru_node_types::{KvWrite, MemStore};
+    use nibiru_node_fees::{GasKv, TxGas};
+    use nibiru_node_types::{GasMeter, KvWrite, MemStore};
     use nibiru_node_wasm_host::encode_address;
     use nibiru_std::proto::nibiru::sudo::RoleMembers;
 
@@ -103,6 +128,18 @@ mod tests {
             r#"{"root":"nibi1root","roles":[{"role":"wasm_deployer","members":["nibi1a"]}]}"#,
         );
         assert_eq!(sudoers(&contract).unwrap().unwrap(), want);
+    }
+
+    /// Go looks for the contract without gas, then reads one record.
+    #[test]
+    fn a_meter_sees_one_read_of_the_sudoers() {
+        let json = r#"{"root":"nibi1root","roles":[]}"#;
+        let mut state = with_contract("sudoers", json);
+        let mut gas = TxGas::finite(100_000);
+        let kv = GasKv::new(&mut state, &mut gas);
+        let got = sudoers_of(&kv, Some(&CONTRACT)).unwrap().unwrap();
+        assert_eq!(got.root, "nibi1root");
+        assert_eq!(gas.used(), 1000 + 3 * (1 + 32 + 7 + json.len() as u64));
     }
 
     #[test]

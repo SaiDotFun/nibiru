@@ -1,10 +1,12 @@
 // Command gen writes block.json: the Go node's state at the start of a block's
 // transactions, the transactions, their results, and the records they changed.
 // With the argument "evm" it writes evm_block.json, a block of Ethereum
-// transactions. Run from the repo root:
+// transactions, and with "alias" alias_block.json, a block of the EVM module's
+// other messages. Run from the repo root:
 //
 //	go run ./node/crates/nibiru-node/testdata/gen > node/crates/nibiru-node/testdata/block.json
 //	go run ./node/crates/nibiru-node/testdata/gen evm > node/crates/nibiru-node/testdata/evm_block.json
+//	go run ./node/crates/nibiru-node/testdata/gen alias > node/crates/nibiru-node/testdata/alias_block.json
 package main
 
 import (
@@ -54,6 +56,9 @@ type file struct {
 	// grant, whose records are in RoleRecords.
 	WasmGenesis string            `json:"wasm_genesis,omitempty"`
 	RoleRecords map[string]string `json:"role_records,omitempty"`
+	// Messages that governance sends to x-upgrade one after the other, on the
+	// state before the block.
+	Upgrades []upgradeMessage `json:"upgrades,omitempty"`
 	// The EVM section exported after the transactions, and the EVM records then.
 	EvmGenesis string            `json:"evm_genesis,omitempty"`
 	EvmRecords map[string]string `json:"evm_records,omitempty"`
@@ -85,6 +90,10 @@ func main() {
 		evmBlock()
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "alias" {
+		aliasBlock()
+		return
+	}
 	c := must(testapp.NewHashChain(3))
 	coins := func(n int64) sdk.Coins { return sdk.NewCoins(sdk.NewInt64Coin("unibi", n)) }
 	code := must(os.ReadFile("x/wasm/testdata/hackatom.wasm"))
@@ -103,6 +112,7 @@ func main() {
 
 	header := c.Ctx().BlockHeader()
 	out := file{Header: b64(must(header.Marshal())), State: dump(c), ContractQueries: contractQueries(c)}
+	out.upgradeMessages(c)
 	out.exportWasm(c, sdk.MustAccAddressFromBech32(contract))
 	txConfig := c.App.GetTxConfig()
 	rng := rand.New(rand.NewSource(2))

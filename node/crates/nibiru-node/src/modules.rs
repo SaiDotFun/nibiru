@@ -23,6 +23,7 @@ use serde_json::{json, value::RawValue, Value};
 
 use crate::effects::apply_role_effect;
 use crate::evm::{self, MSG_ETHEREUM_TX};
+use crate::evm_messages::{self, register_alias};
 use crate::gov::{apply_gov_message, GOV};
 use crate::messages::{self, json_coin};
 use crate::messages_tokenfactory::{apply_bank_message, TOKENFACTORY};
@@ -65,6 +66,7 @@ impl Modules {
             // taken. Call the Wasm host's check once it has one.
             url if url.starts_with(WASM_PREFIX) => Ok(()),
             _ if messages::validate(msg)? => Ok(()),
+            _ if evm_messages::validate(msg)? => Ok(()),
             _ => Err(unknown_message(msg).into()),
         }
     }
@@ -109,6 +111,7 @@ fn validate_basic(msg: &AnyMsg) -> wasm::Result<()> {
         }
         _ => {
             messages::validate(msg)?;
+            evm_messages::validate(msg)?;
         }
     }
     Ok(())
@@ -127,7 +130,10 @@ pub(crate) fn run_module(
     signer: &[u8],
     msg: &AnyMsg,
 ) -> wasm::Result<ExecResult> {
-    match messages::run(host, ctx, store, gas, msg)? {
+    if let Some(result) = messages::run(host, ctx, store, gas, msg)? {
+        return Ok(result);
+    }
+    match evm_messages::run(host, ctx, store, gas, msg)? {
         Some(result) => Ok(result),
         None => Ok(run_native(store, gas, signer, msg)?),
     }
@@ -273,18 +279,14 @@ impl Chain for NodeChain {
 
     fn on_instantiate(
         &self,
-        _: &Ctx,
+        ctx: &Ctx,
         store: &mut dyn KvWrite,
-        _: &mut dyn GasMeter,
-        _: &[u8],
+        gas: &mut dyn GasMeter,
+        contract: &[u8],
     ) -> wasm::Result<Vec<Event>> {
-        // Go gives each new contract an EVM alias once a registry is set.
-        if store.get(&alias_registry_key())?.is_some() {
-            return Err(sdk::UNKNOWN_REQUEST.wrap(
-                "register Wasm alias: this node has no alias registration yet",
-            ));
-        }
-        Ok(vec![])
+        let host = self.wasm_host()?;
+        let (_, events) = register_alias(&host, ctx, store, gas, contract)?;
+        Ok(events)
     }
 
     fn role_message(
@@ -393,11 +395,6 @@ pub(crate) fn unsupported(kind: String) -> wasm::Error {
         message: format!("unsupported request: {kind}"),
         system: Some(Box::new(SystemError::UnsupportedRequest { kind })),
     }
-}
-
-/// Where x/evm keeps the address of the Wasm alias registry.
-fn alias_registry_key() -> Vec<u8> {
-    store_key("evm", b"\x09wasm-20-registry\0")
 }
 
 #[cfg(test)]
