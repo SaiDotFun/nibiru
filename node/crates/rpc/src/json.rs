@@ -323,8 +323,10 @@ json! {
         #[serde(with = "go")] parts: PartSetHeader,
     }
     VersionDef for "Version" Version {
-        #[serde(with = "go")] block: u64,
-        #[serde(with = "go", default)] app: u64,
+        #[serde(with = "go", default, skip_serializing_if = "zero")]
+        block: u64,
+        #[serde(with = "go", default, skip_serializing_if = "zero")]
+        app: u64,
     }
     HeaderDef for "Header" Header {
         #[serde(with = "go")] version: Version,

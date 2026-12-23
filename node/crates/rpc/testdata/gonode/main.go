@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"time"
 
 	"github.com/NibiruChain/nibiru/v2/bft/abci/example/kvstore"
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
@@ -83,6 +84,10 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
+	}
+	// The last transaction changed the state, so one more block follows.
+	for last := int64(0); last != node.BlockStore().Height(); time.Sleep(time.Second) {
+		last = node.BlockStore().Height()
 	}
 	fmt.Println("http" + config.RPC.ListenAddress[len("tcp"):])
 	_, _ = io.Copy(io.Discard, os.Stdin)

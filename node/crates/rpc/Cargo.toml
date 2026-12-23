@@ -10,7 +10,17 @@ nibiru-bft-state = { path = "../bft-state" }
 nibiru-bft-types = { path = "../bft-types" }
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 base64 = "0.22"
+form_urlencoded = "1"
 hex = "0.4"
-tokio = { version = "1", features = ["sync"] }
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["service", "tokio"] }
+tokio = { version = "1", features = ["net", "rt-multi-thread", "sync", "time"] }
+tokio-io-timeout = "1"
+tower = { version = "0.5", features = ["util"] }
 ureq = { version = "3", default-features = false }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["io-util", "macros"] }
