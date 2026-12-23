@@ -18,7 +18,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/prefix"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
-	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
 	stakingkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/keeper"
 	stakingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
 	"github.com/NibiruChain/nibiru/v2/x/wasm/types"
@@ -32,6 +31,8 @@ type stakingWorld struct {
 	key    storetypes.StoreKey
 	keeper *stakingkeeper.Keeper
 	server stakingtypes.MsgServer
+	// slashing stands in for the x-slashing contract: only its address counts.
+	slashing sdk.AccAddress
 }
 
 func hookEvent(ctx sdk.Context, name, delegator, validator string) error {
@@ -67,6 +68,33 @@ func (nativeHooks) AfterDelegationModified(ctx sdk.Context, del sdk.AccAddress, 
 	return hookEvent(ctx, "after_delegation_modified", del.String(), val.String())
 }
 
+func (nativeHooks) BeforeValidatorSlashed(ctx sdk.Context, val sdk.ValAddress, _ sdk.Dec) error {
+	return hookEvent(ctx, "before_validator_slashed", "", val.String())
+}
+
+func contractHooks(ctx sdk.Context, hooks []json.RawMessage) error {
+	for _, hook := range hooks {
+		if err := contractHook(ctx, hook); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// hooksFirst moves the hook events to the front. The module runs hooks between
+// its bank calls, and the contract's go first in one batch.
+func hooksFirst(events []sdk.Event) (out []sdk.Event) {
+	var rest []sdk.Event
+	for _, event := range events {
+		if event.Type == "hook" {
+			out = append(out, event)
+		} else {
+			rest = append(rest, event)
+		}
+	}
+	return append(out, rest...)
+}
+
 func contractHook(ctx sdk.Context, raw json.RawMessage) error {
 	var hook map[string]struct {
 		Delegator string          `json:"delegator"`
@@ -97,6 +125,7 @@ func contractHook(ctx sdk.Context, raw json.RawMessage) error {
 func newStakingWorld(t *testing.T) *stakingWorld {
 	w := &stakingWorld{}
 	var host *XHost
+	router := &XQueryRouter{}
 	w.ctx, w.k = CreateTestInput(t, false, AvailableCapabilities,
 		WithMessageHandlerDecorator(func(old Messenger) Messenger {
 			host = NewXHost(old, nil, nil, nil, map[string]XRoleHandler{
@@ -106,7 +135,12 @@ func newStakingWorld(t *testing.T) *stakingWorld {
 			})
 			return host
 		}),
+		WithQueryHandlerDecorator(func(old WasmVMQueryHandler) WasmVMQueryHandler {
+			router.next = old
+			return router
+		}),
 	)
+	router.keeper = w.k.WasmKeeper
 	host.keeper, host.bank, host.accounts = w.k.WasmKeeper, w.k.BankKeeper, w.k.AccountKeeper
 	w.key = w.k.MultiStore.(interface {
 		StoreKeysByName() map[string]storetypes.StoreKey
@@ -116,7 +150,7 @@ func newStakingWorld(t *testing.T) *stakingWorld {
 		w.k.StakingKeeper.GetAuthority(),
 	)
 	w.keeper.SetHooks(nativeHooks{})
-	w.keeper.BindContract(w.k.WasmKeeper, w.k.WasmStoreKey, contractHook)
+	w.keeper.BindContract(w.k.WasmKeeper, w.k.WasmStoreKey, contractHooks)
 	w.server = stakingkeeper.NewMsgServerImpl(w.keeper)
 	return w
 }
@@ -156,6 +190,9 @@ func (w *stakingWorld) activate(t *testing.T, code []byte) {
 		}
 	}
 	require.NoError(t, w.k.WasmKeeper.RegisterXContract(w.ctx, stakingkeeper.ContractRole, addr))
+	w.slashing, _, err = w.k.ContractKeeper.Instantiate(w.ctx, codeID, creator, nil, init, "x-slashing", nil)
+	require.NoError(t, err)
+	require.NoError(t, w.k.WasmKeeper.RegisterXContract(w.ctx, "x/slashing", w.slashing))
 }
 
 // records returns the staking state, with the empty index values of Go read as
@@ -181,6 +218,88 @@ func (w *stakingWorld) records() map[string]string {
 	return out
 }
 
+// punish slashes and jails a validator, or unjails it if it is jailed, the way
+// the slashing module or its contract does.
+type punish struct {
+	val              stakingtypes.Validator
+	infractionHeight int64
+	power            int64
+	fraction         sdk.Dec
+	// throughGo uses the Go staking keeper on both chains, as a Go slashing
+	// module would.
+	throughGo bool
+}
+
+func (p punish) run(ctx sdk.Context, w *stakingWorld) (burned any, err error) {
+	cons, err := p.val.GetConsAddr()
+	if err != nil {
+		return nil, err
+	}
+	if w.slashing == nil || p.throughGo {
+		// The module panics when a slash cannot continue.
+		defer func() {
+			if failure := recover(); failure != nil {
+				err = fmt.Errorf("%v", failure)
+			}
+		}()
+		if p.val.Jailed {
+			w.keeper.Unjail(ctx, cons)
+			return "", nil
+		}
+		amount := w.keeper.Slash(ctx, cons, p.infractionHeight, p.power, p.fraction)
+		if !w.keeper.Validator(ctx, p.val.GetOperator()).IsJailed() {
+			w.keeper.Jail(ctx, cons)
+		}
+		return amount.String(), nil
+	}
+	msg := map[string]any{"unjail": map[string]any{"consensus_address": cons.Bytes()}}
+	if !p.val.Jailed {
+		msg = map[string]any{"slash": map[string]any{
+			"consensus_address": cons.Bytes(), "infraction_height": fmt.Sprint(p.infractionHeight),
+			"power": fmt.Sprint(p.power), "fraction": p.fraction.String(), "jail": true,
+		}}
+	}
+	raw, err := json.Marshal(msg)
+	if err != nil {
+		return nil, err
+	}
+	addr, _ := w.k.WasmKeeper.XContract(ctx, stakingkeeper.ContractRole)
+	data, err := w.k.ContractKeeper.Execute(ctx, addr, w.slashing, raw, nil)
+	if err != nil {
+		return nil, err
+	}
+	return strings.Trim(string(data), `"`), nil
+}
+
+// comparePunish checks one punishment. Failures only need to agree that they
+// are failures, since either one stops the block. The Wasm module adds events
+// of its own and drops "message" events.
+func comparePunish(t *testing.T, worlds []*stakingWorld, p punish, at string) string {
+	var results [2]stakingResult
+	for i, w := range worlds {
+		result := w.send(func(ctx sdk.Context) (any, error) { return p.run(ctx, w) })
+		results[i].response = result.response
+		if result.code != 0 {
+			results[i].code = 1
+		}
+		for _, event := range result.events {
+			switch event.Type {
+			case "message", "execute", "wasm":
+			case "hook":
+				// A jail on its own reaches the contract as a slash of nothing,
+				// which has one more hook.
+				if !p.throughGo {
+					results[i].events = append(results[i].events, event)
+				}
+			default:
+				results[i].events = append(results[i].events, event)
+			}
+		}
+	}
+	require.Equal(t, results[0], results[1], "%s punish %+v", at, p)
+	return fmt.Sprintf("punish jailed=%t throughGo=%t code %d", p.val.Jailed, p.throughGo, results[0].code)
+}
+
 type stakingResult struct {
 	response  any
 	codespace string
@@ -195,18 +314,13 @@ func (w *stakingWorld) send(run func(ctx sdk.Context) (any, error)) (r stakingRe
 	response, err := run(cache)
 	if err != nil {
 		r.codespace, r.code, r.log = sdkioerrors.ABCIInfo(err, false)
-		// The module reports a missing unbonding delegation as a gRPC status,
-		// which has no registered code. The contract uses "not found".
-		if text, ok := strings.CutPrefix(r.log, "rpc error: code = NotFound desc = "); ok {
-			r.codespace, r.code, r.log = sdkioerrors.ABCIInfo(sdkerrors.ErrNotFound.Wrap(text), false)
-		}
 		// Errors of an effect name the path through the Wasm module. The log
 		// is not part of the block results hash.
 		r.log = strings.TrimPrefix(r.log, "dispatch: submessages: ")
 		return r
 	}
 	commit()
-	return stakingResult{response: response, events: cache.EventManager().Events()}
+	return stakingResult{response: response, events: hooksFirst(cache.EventManager().Events())}
 }
 
 // TestStakingContractMatchesModule sends random messages to two chains and
@@ -260,19 +374,29 @@ func compareStaking(t *testing.T, code []byte, seed int64) {
 			w.ctx = w.ctx.WithBlockHeight(w.ctx.BlockHeight() + 1).WithBlockTime(now)
 		}
 
-		msg := randomStakingMsg(r, native, accounts, pubkeys)
-		var results [2]stakingResult
-		for i, w := range worlds {
-			results[i] = w.send(func(ctx sdk.Context) (any, error) { return deliverStaking(ctx, w.server, msg) })
+		if validators := native.keeper.GetAllValidators(native.ctx); len(validators) > 0 && r.Intn(6) == 0 {
+			val := validators[r.Intn(len(validators))]
+			// The slashing module never slashes an unbonded validator.
+			if val.Jailed || !val.IsUnbonded() {
+				kinds[comparePunish(t, worlds, punish{
+					val, native.ctx.BlockHeight() - r.Int63n(8), 1 + r.Int63n(20), sdk.NewDecWithPrec(1+r.Int63n(40), 2), r.Intn(2) == 0,
+				}, at)]++
+			}
+		} else {
+			msg := randomStakingMsg(r, native, accounts, pubkeys)
+			var results [2]stakingResult
+			for i, w := range worlds {
+				results[i] = w.send(func(ctx sdk.Context) (any, error) { return deliverStaking(ctx, w.server, msg) })
+			}
+			name := fmt.Sprintf("%T code %d", msg, results[0].code)
+			kinds[name]++
+			require.Equal(t, results[0], results[1], "%s %s", at, name)
 		}
-		name := fmt.Sprintf("%T code %d", msg, results[0].code)
-		kinds[name]++
-		require.Equal(t, results[0], results[1], "%s %s", at, name)
 
 		var updates [2]any
 		for i, w := range worlds {
 			ctx := w.ctx.WithEventManager(sdk.NewEventManager())
-			updates[i] = []any{w.keeper.BlockValidatorUpdates(ctx), ctx.EventManager().Events()}
+			updates[i] = []any{w.keeper.BlockValidatorUpdates(ctx), hooksFirst(ctx.EventManager().Events())}
 		}
 		require.Equal(t, updates[0], updates[1], "%s end block", at)
 		require.Equal(t, native.records(), moved.records(), at)
