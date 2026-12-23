@@ -1,0 +1,163 @@
+//! JSON-RPC over HTTP POST.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::body::{to_bytes, Body};
+use axum::extract::State;
+use axum::http::header::CONTENT_TYPE;
+use axum::http::{Request as HttpRequest, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use axum::Router;
+use futures::{stream, StreamExt};
+use nibiru_node_rpc::jsonrpc::{
+    encode, reply, BadRequest, Call, Request, RpcError,
+};
+use serde_json::value::RawValue;
+use serde_json::Value;
+use tokio::sync::Semaphore;
+
+use crate::api::EthApi;
+
+/// Calls of one batch that run at the same time.
+const BATCH_AHEAD: usize = 8;
+
+/// The defaults are those of the Go node, except `requests`, which has no
+/// limit there.
+#[derive(Clone, Debug)]
+pub struct ServerLimits {
+    /// Bytes in a request.
+    pub body: usize,
+    /// Calls in a batch.
+    pub batch: usize,
+    /// Bytes in the replies to a batch.
+    pub batch_response: usize,
+    /// Time to read and answer a request.
+    pub time: Duration,
+    /// Requests at a time. More get status 503.
+    pub requests: usize,
+}
+
+impl Default for ServerLimits {
+    fn default() -> Self {
+        Self {
+            body: 5 << 20,
+            batch: 1000,
+            batch_response: 25_000_000,
+            time: Duration::from_secs(30),
+            requests: 1024,
+        }
+    }
+}
+
+struct Server {
+    api: Arc<EthApi>,
+    limits: ServerLimits,
+    requests: Semaphore,
+}
+
+pub fn router(api: Arc<EthApi>, limits: ServerLimits) -> Router {
+    let requests = Semaphore::new(limits.requests);
+    let server = Server {
+        api,
+        limits,
+        requests,
+    };
+    Router::new()
+        .route("/", post(handle))
+        .with_state(Arc::new(server))
+}
+
+async fn handle(
+    State(server): State<Arc<Server>>,
+    request: HttpRequest<Body>,
+) -> Response {
+    // Taken before the body is read, so waiting bodies use no memory.
+    let Ok(_permit) = server.requests.try_acquire() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let answer = async {
+        let body = to_bytes(request.into_body(), server.limits.body)
+            .await
+            .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
+        Ok(server.answer(&body).await)
+    };
+    match tokio::time::timeout(server.limits.time, answer).await {
+        Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
+        Ok(Err(status)) => status.into_response(),
+        Ok(Ok(reply)) => {
+            ([(CONTENT_TYPE, "application/json")], reply).into_response()
+        }
+    }
+}
+
+impl Server {
+    /// The response body. Empty when every call was a notification.
+    async fn answer(&self, body: &[u8]) -> String {
+        match Request::parse(body, self.limits.batch) {
+            Err(BadRequest::Json(e)) => {
+                fail(None, &RpcError::new(-32700, "parse error", e))
+            }
+            Err(BadRequest::BatchTooLong) => {
+                fail(None, &RpcError::new(-32600, "batch too large", ""))
+            }
+            Ok(Request::Single(call)) => {
+                self.call(&call).await.unwrap_or_default()
+            }
+            Ok(Request::Batch(calls)) if calls.is_empty() => {
+                fail(None, &RpcError::new(-32600, "empty batch", ""))
+            }
+            Ok(Request::Batch(calls)) => self.batch(&calls).await,
+        }
+    }
+
+    async fn batch(&self, calls: &[Call]) -> String {
+        let mut replies =
+            stream::iter(calls).map(|c| self.call(c)).buffered(BATCH_AHEAD);
+        let mut out = String::new();
+        let mut done = 0;
+        while let Some(reply) = replies.next().await {
+            done += 1;
+            let Some(reply) = reply else { continue };
+            out.push(if out.is_empty() { '[' } else { ',' });
+            out.push_str(&reply);
+            if out.len() > self.limits.batch_response {
+                break;
+            }
+        }
+        drop(replies);
+        // As in geth, the calls that are left get an error and do not run.
+        for call in calls[done..].iter().filter(|c| c.id.is_some()) {
+            let e = RpcError::new(-32003, "response too large", "");
+            out.push(',');
+            out.push_str(&fail(call.id.as_deref(), &e));
+        }
+        if !out.is_empty() {
+            out.push(']');
+        }
+        out
+    }
+
+    /// `None` for a notification, which gets no reply.
+    async fn call(&self, call: &Call) -> Option<String> {
+        let id = call.id.as_deref()?;
+        let result = match &call.params {
+            None => Ok(Value::Null),
+            Some(p) => serde_json::from_str(p.get())
+                .map_err(|e| crate::error::invalid_params(e)),
+        };
+        let result = match result {
+            Ok(params) => self.api.call(&call.method, &params).await,
+            Err(e) => Err(e),
+        };
+        let result = result.and_then(|value| {
+            RawValue::from_string(encode(&value)).map_err(crate::error::failed)
+        });
+        Some(reply(Some(id), result.as_deref()))
+    }
+}
+
+fn fail(id: Option<&RawValue>, error: &RpcError) -> String {
+    reply(id, Err(error))
+}
