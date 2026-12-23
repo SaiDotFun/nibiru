@@ -261,7 +261,7 @@ func (db withFrozen) Close() error { return errors.Join(db.database.Close(), db.
 // use it with a guard: these files are the node's own.
 func WithOldHeights(db dbm.DB, dataDir string) (dbm.DB, error) {
 	backed, ok := db.(pebbleBacked)
-	if !ok || openPebble == nil {
+	if !ok {
 		return nil, fmt.Errorf("--%s needs Pebble, not %T", OldHeightsFlag, db)
 	}
 	path := filepath.Join(dataDir, "application.db")
@@ -270,7 +270,7 @@ func WithOldHeights(db dbm.DB, dataDir string) (dbm.DB, error) {
 	} else if engine == dbdetect.GoLevelDB {
 		return nil, fmt.Errorf("--%s: %s uses GoLevelDB; start once with --db-convert", OldHeightsFlag, path)
 	}
-	frozen, err := openPebble("application", dataDir, &pebble.Options{ReadOnly: true, ErrorIfNotExists: true})
+	frozen, err := OpenFrozen(dataDir)
 	if err != nil {
 		return nil, fmt.Errorf("--%s: the node's old application.db: %w", OldHeightsFlag, err)
 	}
