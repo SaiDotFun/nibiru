@@ -2,10 +2,11 @@ use std::env::consts::{ARCH, OS};
 use std::fs::{File, TryLockError};
 use std::future::pending;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
-use nibiru_bft::{EvidencePool, Signer, TxPool};
+use nibiru_bft::Signer;
 use nibiru_bft_blocksync::Synced;
 use nibiru_bft_consensus::{Input, RoundState};
 use nibiru_bft_mempool as mempool;
@@ -13,9 +14,9 @@ use nibiru_bft_p2p::{PeerEvent, Switch, SwitchBuilder};
 use nibiru_bft_reactor::{
     Driver, GossipConfig, Inbox, Parts, Reactor, CHANNELS, EVENT_QUEUE,
 };
-use nibiru_bft_state::{tx_limits, Executor, Store};
+use nibiru_bft_state::{Executor, Store};
 use nibiru_bft_types::proto::abci::{RequestQuery, ResponseQuery};
-use nibiru_bft_types::{Address, BlockIdFlag, State};
+use nibiru_bft_types::{Address, BlockIdFlag, Proposal, PublicKey, State, Vote};
 use nibiru_bft_wal::{FileSigner, RemoteSigner};
 use nibiru_node_abci::Application;
 use rustix::fs::{fcntl_lock, FlockOperation};
@@ -27,6 +28,7 @@ use tokio::task::{spawn_blocking, JoinHandle};
 use tokio::time::timeout;
 
 use crate::config::duration;
+use crate::metrics::Metrics;
 use crate::node::or_stop;
 use crate::{Config, Result};
 
@@ -163,7 +165,7 @@ impl Default for Mempool {
 }
 
 impl Mempool {
-    fn pool(&self) -> mempool::Config {
+    pub fn pool(&self) -> mempool::Config {
         mempool::Config {
             recheck: self.recheck,
             recheck_timeout: self.recheck_timeout,
@@ -324,11 +326,10 @@ fn check_recent_commits(
 
 struct Queues {
     consensus: mpsc::Receiver<PeerEvent>,
-    txs: mpsc::Receiver<PeerEvent>,
     evidence: mpsc::Receiver<PeerEvent>,
 }
 
-/// What a node has beyond a follower: both pools, the signer, and consensus.
+/// What a node has beyond a follower: evidence, the signer, and consensus.
 /// The methods are called once each, in this order.
 pub(crate) struct Validator {
     config: Config,
@@ -341,13 +342,11 @@ pub(crate) struct Validator {
 }
 
 impl Validator {
-    /// Opens the files. `state` is the one after the last block in `store`.
-    /// May block.
+    /// Opens the files. `store` must hold a state. May block.
     pub fn open(
         config: &Config,
-        app: &Arc<dyn Application>,
         store: &Arc<Store>,
-        state: &State,
+        txs: Arc<mempool::Pool>,
     ) -> Result<Self> {
         let database = config.database();
         let dir = database.parent().unwrap_or(&config.home);
@@ -365,15 +364,9 @@ impl Validator {
             &database.with_file_name("evidence.redb"),
             store.clone(),
         )?;
-        let txs = mempool::Pool::new(
-            app.clone(),
-            config.mempool.pool(),
-            state.last_block_height,
-            tx_limits(state)?,
-        );
         Ok(Self {
             config: config.clone(),
-            txs: Arc::new(txs),
+            txs,
             evidence: Arc::new(evidence),
             address,
             queues: None,
@@ -381,14 +374,9 @@ impl Validator {
         })
     }
 
-    /// The pools for the block executor.
-    pub fn pools(&self) -> (Arc<dyn TxPool>, Arc<dyn EvidencePool>) {
-        (self.txs.clone(), self.evidence.clone())
-    }
-
-    /// The transactions that wait for a block.
-    pub fn txs(&self) -> Arc<mempool::Pool> {
-        self.txs.clone()
+    /// For the block executor.
+    pub fn evidence(&self) -> Arc<nibiru_bft_evidence::Pool> {
+        self.evidence.clone()
     }
 
     /// Who this validator is, if its key is in a file.
@@ -396,13 +384,11 @@ impl Validator {
         self.address.clone()
     }
 
-    /// Registers every channel except the one of block sync. The switch starts
-    /// right after this.
+    /// Registers the channels of consensus and evidence. The switch starts right
+    /// after this.
     pub fn register(&mut self, builder: &mut SwitchBuilder) -> Result<()> {
-        let txs = mempool::channel(&self.config.mempool.pool());
         self.queues = Some(Queues {
             consensus: builder.register(&CHANNELS, EVENT_QUEUE)?,
-            txs: builder.register(&[txs], QUEUE)?,
             evidence: builder
                 .register(&[nibiru_bft_evidence::CHANNEL], QUEUE)?,
         });
@@ -419,6 +405,7 @@ impl Validator {
         store: Arc<Store>,
         executor: Arc<Executor>,
         synced: oneshot::Receiver<Synced>,
+        metrics: Arc<Metrics>,
     ) -> Result<()> {
         let queues = self.queues.take().ok_or("no channels registered")?;
         let settings = &self.config.consensus;
@@ -434,7 +421,6 @@ impl Validator {
             Reactor::new(gossip, initial_height, switch.clone(), store.clone());
         let (begin, start) = oneshot::channel();
         let peers = tokio::spawn(reactor.clone().run(queues.consensus, start));
-        let txs = tokio::spawn(mempool::gossip(queues.txs, self.txs.clone()));
         let evidence = tokio::spawn(nibiru_bft_evidence::gossip(
             queues.evidence,
             self.evidence.clone(),
@@ -443,17 +429,18 @@ impl Validator {
             let Ok(Synced { state, .. }) = synced.await else {
                 return Ok(());
             };
-            self.decide(state, store, executor, &reactor, begin).await
+            metrics.block_syncing().store(false, Ordering::Relaxed);
+            self.decide(state, store, executor, &reactor, begin, metrics)
+                .await
         };
         // Waits for all of them even if one fails, so that nothing signs any
         // more once this returns. The others end when their queues close.
         let ended = tokio::join!(
             or_stop(&switch, consensus),
             or_stop(&switch, async { Ok(peers.await?) }),
-            or_stop(&switch, async { txs.await? }),
             or_stop(&switch, async { Ok(evidence.await?) }),
         );
-        ended.0.and(ended.1).and(ended.2).and(ended.3)
+        ended.0.and(ended.1).and(ended.2)
     }
 
     /// Runs consensus after the last block of `state`. The signer is loaded
@@ -465,6 +452,7 @@ impl Validator {
         executor: Arc<Executor>,
         reactor: &Reactor,
         begin: oneshot::Sender<Inbox>,
+        metrics: Arc<Metrics>,
     ) -> Result<()> {
         let height = state.last_block_height;
         tracing::info!(height, "block sync is done, consensus starts");
@@ -473,9 +461,14 @@ impl Validator {
         let listener = reactor.listener();
         // Replaying the log blocks.
         let go_lock = self.go_lock.clone();
+        let known = metrics.clone();
         let opened = spawn_blocking(move || -> Result<_> {
             let _go_lock = go_lock;
-            let mut signer = signer(&config, &state.chain_id)?;
+            let signer = signer(&config, &state.chain_id)?;
+            let mut signer = Box::new(KnownSigner {
+                signer,
+                metrics: known,
+            });
             let depth = config.consensus.double_sign_check_height;
             if depth != 0 {
                 let me = signer.public_key()?.address();
@@ -502,6 +495,7 @@ impl Validator {
             let _go_lock = go_lock;
             driver.run(&runtime)
         });
+        let counting = metrics.watch_rounds(round_state.clone());
         let announcing = async {
             if self.config.consensus.waits_for_txs() {
                 announce_txs(&self.txs, control, round_state).await;
@@ -510,7 +504,9 @@ impl Validator {
         };
         tokio::select! {
             ended = &mut thread => Ok(ended??),
-            () = announcing => unreachable!("it never ends"),
+            _ = async { tokio::join!(announcing, counting) } => {
+                unreachable!("announcing never ends")
+            }
         }
     }
 }
@@ -531,6 +527,38 @@ fn signer(config: &Config, chain_id: &str) -> Result<Box<dyn Signer>> {
         return Ok(Box::new(file_signer(config)?));
     }
     Ok(Box::new(RemoteSigner::listen(addr, chain_id)?))
+}
+
+/// Tells the metrics whose key it is, each time the driver asks: at the start
+/// and after each block. A remote signer can come later than that, or come back
+/// with another key.
+struct KnownSigner {
+    signer: Box<dyn Signer>,
+    metrics: Arc<Metrics>,
+}
+
+impl Signer for KnownSigner {
+    fn public_key(&mut self) -> nibiru_bft::Result<PublicKey> {
+        let key = self.signer.public_key()?;
+        self.metrics.set_validator(&key.address());
+        Ok(key)
+    }
+
+    fn sign_vote(
+        &mut self,
+        chain_id: &str,
+        vote: &mut Vote,
+    ) -> nibiru_bft::Result<()> {
+        self.signer.sign_vote(chain_id, vote)
+    }
+
+    fn sign_proposal(
+        &mut self,
+        chain_id: &str,
+        proposal: &mut Proposal,
+    ) -> nibiru_bft::Result<()> {
+        self.signer.sign_proposal(chain_id, proposal)
+    }
 }
 
 /// Tells consensus once per height that there are transactions. Returns when

@@ -1,18 +1,18 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use nibiru_bft::{EvidencePool, TxLimits, TxPool, TxPoolGuard};
+use nibiru_bft::EvidencePool;
 use nibiru_bft_crypto::{NodeKey, PrivateKey};
-use nibiru_bft_mempool::Pool;
+use nibiru_bft_mempool::{self as mempool, Pool};
 use nibiru_bft_p2p::{NodeId, NodeInfo, Switch, SwitchBuilder};
 use nibiru_bft_pex::Pex;
-use nibiru_bft_state::{handshake, Executor, Genesis, Store};
-use nibiru_bft_types::proto::abci::ExecTxResult;
-use nibiru_bft_types::{Bytes, Evidence, State, Vote};
+use nibiru_bft_state::{handshake, tx_limits, Executor, Genesis, Store};
+use nibiru_bft_types::{Evidence, State, Vote};
 use nibiru_node_abci::Application;
 use tokio::sync::oneshot;
 use tokio::task::{spawn_blocking, JoinHandle};
 
+use crate::metrics::Metrics;
 use crate::validator::{
     check_mainnet, refuse_mainnet, refuse_mainnet_application, Validator,
 };
@@ -33,10 +33,10 @@ pub struct Node {
     pub store: Arc<Store>,
     pub executor: Arc<Executor>,
     pub switch: Switch,
-    /// Takes transactions and passes them on. `None` for a follower.
+    /// Takes transactions and passes them on to peers.
     /// Whoever calls `check_tx` must stop the node on `Rejected::App`: the
     /// application has failed, and the pool cannot stop the node itself.
-    pub txs: Option<Arc<Pool>>,
+    pub txs: Arc<Pool>,
     /// `None` once `wait` has returned its result.
     work: Option<JoinHandle<Result<()>>>,
 }
@@ -68,9 +68,18 @@ impl Node {
             check_mainnet(&genesis.state.chain_id, &app).await?;
         }
         let key = NodeKey::load_or_generate(&config.node_key_file())?.0;
+        let settings = &config.instrumentation;
+        let metrics = Arc::new(Metrics::new(
+            &settings.namespace,
+            &genesis.state.chain_id,
+        )?);
+        // Early, because a restore or a replay can take long. Every return
+        // drops it, and that ends it.
+        let mut server = metrics.clone().serve(settings).await;
 
         if config.statesync.enable && store.state()?.is_none() {
-            statesync::restore(config, &genesis, &key, &app, &store).await?;
+            statesync::restore(config, &genesis, &key, &app, &store, &metrics)
+                .await?;
         }
 
         // Replaying blocks can take a while, and all of it blocks.
@@ -89,27 +98,33 @@ impl Node {
                     }
                 }
                 let state = handshake(&*app, &store, &genesis)?;
+                let txs = Arc::new(Pool::new(
+                    app,
+                    config.mempool.pool(),
+                    state.last_block_height,
+                    tx_limits(&state)?,
+                ));
                 let validator = match role {
                     Role::Follower => None,
                     Role::Validator => {
-                        Some(Validator::open(&config, &app, &store, &state)?)
+                        Some(Validator::open(&config, &store, txs.clone())?)
                     }
                 };
-                crate::Result::Ok((state, validator))
+                crate::Result::Ok((state, txs, validator))
             })
         };
-        let (state, mut validator) = opened.await??;
+        let (state, txs, mut validator) = opened.await??;
+        metrics.start_at(&state);
 
-        let (txs, evidence): (Arc<dyn TxPool>, Arc<dyn EvidencePool>) =
-            match &validator {
-                Some(validator) => validator.pools(),
-                None => (Arc::new(NoTxs), Arc::new(NoEvidence)),
-            };
+        let evidence: Arc<dyn EvidencePool> = match &validator {
+            Some(validator) => validator.evidence(),
+            None => Arc::new(NoEvidence),
+        };
         let tolerance = Some(config.consensus.block_time_tolerance);
         let executor = Arc::new(Executor::new(
             app.clone(),
             store.clone(),
-            txs,
+            txs.clone(),
             evidence,
             tolerance,
         ));
@@ -117,13 +132,20 @@ impl Node {
         let (mut builder, pex) = switch_builder(config, key, &state).await?;
         statesync::serve(config, &mut builder, app)?;
         let events = builder.register(&[nibiru_bft_blocksync::CHANNEL], 100)?;
+        let channel = mempool::channel(&config.mempool.pool());
+        let tx_events = builder.register(&[channel], 100)?;
         if let Some(validator) = &mut validator {
             validator.register(&mut builder)?;
         }
         let (switch, _) = builder.start(config.listen()?).await?;
         let pex = tokio::spawn(find_peers(pex, switch.clone()));
 
-        let pool = validator.as_ref().map(Validator::txs);
+        metrics.read_from(&switch, Some(txs.clone()));
+        if settings.prometheus {
+            let blocks = executor.subscribe_runs();
+            switch.spawn(metrics.clone().watch_blocks(blocks, store.clone()));
+        }
+        let passing = tokio::spawn(mempool::gossip(tx_events, txs.clone()));
         let work = match validator {
             None => {
                 let sync = tokio::spawn(nibiru_bft_blocksync::follow(
@@ -132,6 +154,7 @@ impl Node {
                     store.clone(),
                     executor.clone(),
                     state,
+                    metrics.block_syncing(),
                 ));
                 let switch = switch.clone();
                 tokio::spawn(async move {
@@ -154,6 +177,7 @@ impl Node {
                     store.clone(),
                     executor.clone(),
                     synced,
+                    metrics,
                 );
                 tokio::spawn(run_both(switch.clone(), sync, consensus))
             }
@@ -161,14 +185,16 @@ impl Node {
         let stop = switch.clone();
         let work = tokio::spawn(async move {
             let pex = or_stop(&stop, async { Ok(pex.await?) });
-            let (work, pex) = tokio::join!(work, pex);
-            work?.and(pex)
+            let passing = or_stop(&stop, async { passing.await? });
+            let (work, pex, passing) = tokio::join!(work, pex, passing);
+            server.shutdown().await;
+            work?.and(pex).and(passing)
         });
         Ok(Self {
             store,
             executor,
             switch,
-            txs: pool,
+            txs,
             work: Some(work),
         })
     }
@@ -255,31 +281,6 @@ pub(crate) async fn switch_builder(
         None => None,
     };
     Ok((builder, pex))
-}
-
-/// This node takes no transactions and proposes no blocks.
-struct NoTxs;
-
-impl TxPool for NoTxs {
-    fn lock(&self) -> Box<dyn TxPoolGuard + '_> {
-        Box::new(NoTxs)
-    }
-
-    fn reap(&self, _: i64, _: i64) -> Vec<Bytes> {
-        vec![]
-    }
-}
-
-impl TxPoolGuard for NoTxs {
-    fn update(
-        &mut self,
-        _: i64,
-        _: &[Bytes],
-        _: &[ExecTxResult],
-        _: TxLimits,
-    ) -> nibiru_bft::Result<()> {
-        Ok(())
-    }
 }
 
 /// Accepts all evidence. That is safe only for blocks that validators have
