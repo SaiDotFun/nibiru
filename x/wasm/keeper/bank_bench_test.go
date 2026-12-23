@@ -4,7 +4,13 @@ package keeper
 // bank contract on the Go node, with time, gas, cgo crossings and store
 // access per operation.
 //
-// Build the contract first (see wasm-contracts/bench-bank), then:
+// Build the contract first. Rust 1.87+ emits bulk memory, which the VM
+// refuses, so target the MVP:
+//
+//	RUSTFLAGS='-C link-arg=-s -C target-cpu=mvp' cargo build --release --lib \
+//	  --target wasm32-unknown-unknown -p bench-bank
+//
+// then:
 //
 //	go test ./x/wasm/keeper -run TestBankBench -v
 //	go test ./x/wasm/keeper -run '^$' -bench BenchmarkBank -benchtime 2000x
@@ -181,7 +187,7 @@ func benchBankWasm(tb testing.TB) []byte {
 	}
 	code, err := os.ReadFile(path)
 	if err != nil {
-		tb.Skipf("bank contract not built (%v); run cargo build --release --lib --target wasm32-unknown-unknown -p bench-bank", err)
+		tb.Skipf("bank contract not built (%v); see the build command at the top of this file", err)
 	}
 	return code
 }
