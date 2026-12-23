@@ -12,14 +12,17 @@ const EPOCHS: Map<&str, EpochInfo> = Map::new("epochs");
 /// Raw storage key the host reads before each block. The value is the
 /// earliest block time, as 8-byte big-endian signed Unix nanoseconds, at
 /// which `begin_block` changes state. The host calls `sudo` only when the
-/// block time has reached it. Deadlines outside the `i64` range saturate,
-/// and a contract with no schedules stores `i64::MAX`. A new encoding gets
-/// a new key name.
+/// block time has reached it, or when the key is missing. Only `begin_block`
+/// writes it, because the host may import schedules after instantiation.
+/// Deadlines outside the `i64` range saturate, and a contract with no
+/// schedules stores `i64::MAX`. A new encoding gets a new key name.
 pub const NEXT_DUE_KEY: &[u8] = b"next_due_v1";
 
-/// The host imports initialized Go records, including their start times and heights.
+/// The host imports initialized Go records, including their start times and
+/// heights, either here or as raw `epochs` Map records after instantiation.
 #[cw_serde]
 pub struct InstantiateMsg {
+    #[serde(default)]
     pub epochs: Vec<EpochInfo>,
 }
 
@@ -102,8 +105,6 @@ pub fn instantiate(
         }
         EPOCHS.save(deps.storage, identifier, &epoch)?;
     }
-    let epochs = all_epochs(deps.storage)?;
-    save_next_due(deps.storage, &epochs)?;
     nibiru_std::cw2::set_contract_version(
         deps.storage,
         "x-epochs",

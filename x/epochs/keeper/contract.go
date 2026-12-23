@@ -2,7 +2,6 @@ package keeper
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -13,13 +12,11 @@ import (
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	"github.com/NibiruChain/nibiru/v2/x/epochs"
-	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
-	wasmtypes "github.com/NibiruChain/nibiru/v2/x/wasm/types"
+	"github.com/NibiruChain/nibiru/v2/x/wasm/xcontract"
 )
 
 const (
 	contractRole = "x/epochs"
-	contractSalt = "x-epochs"
 	// The contract walks a handful of schedules and writes only due ones.
 	contractGasLimit uint64 = 3_000_000
 )
@@ -38,11 +35,13 @@ var (
 func ContractSender() sdk.AccAddress { return authtypes.NewModuleAddress("x-epochs-adapter") }
 
 // ContractAddr returns the x-epochs instance once the enabling upgrade ran.
+// The lookup is free, so callers pay the same gas before activation.
 func (k Keeper) ContractAddr(ctx sdk.Context) (sdk.AccAddress, bool) {
 	if k.wasm == nil {
 		return nil, false
 	}
-	return k.wasm.XContract(ctx, contractRole)
+	// A separate meter keeps reads costing what they did before activation.
+	return k.wasm.XContract(ctx.WithGasMeter(sdk.NewInfiniteGasMeter()), contractRole)
 }
 
 // ContractDue reads the contract's deadline without entering the VM. A
@@ -59,10 +58,11 @@ func (k Keeper) ContractDue(ctx sdk.Context, addr sdk.AccAddress) bool {
 // legacy events and runs the hooks in the order of the native loop: for each
 // schedule in identifier order, the end event, AfterEpochEnd, the start
 // event and BeforeEpochStart. A failed call leaves every schedule unchanged.
-func (k Keeper) RunContractEpochs(ctx sdk.Context, addr sdk.AccAddress) error {
-	data, err := k.sudoContract(ctx, addr)
+// It returns the gas the contract call used, which the block meter omits.
+func (k Keeper) RunContractEpochs(ctx sdk.Context, addr sdk.AccAddress) (uint64, error) {
+	data, gas, err := k.sudoContract(ctx, addr)
 	if err != nil {
-		return err
+		return gas, err
 	}
 	var res struct {
 		Transitions []struct {
@@ -72,13 +72,13 @@ func (k Keeper) RunContractEpochs(ctx sdk.Context, addr sdk.AccAddress) error {
 		} `json:"transitions"`
 	}
 	if err := json.Unmarshal(data, &res); err != nil {
-		return fmt.Errorf("decode x-epochs response: %w", err)
+		return gas, fmt.Errorf("decode x-epochs response: %w", err)
 	}
 	for _, t := range res.Transitions {
 		if t.EndedEpoch != nil {
 			ended, err := strconv.ParseUint(*t.EndedEpoch, 10, 64)
 			if err != nil {
-				return fmt.Errorf("decode x-epochs ended epoch: %w", err)
+				return gas, fmt.Errorf("decode x-epochs ended epoch: %w", err)
 			}
 			_ = ctx.EventManager().EmitTypedEvent(&epochs.EventEpochEnd{EpochNumber: ended})
 			k.AfterEpochEnd(ctx, t.Identifier, ended)
@@ -89,14 +89,15 @@ func (k Keeper) RunContractEpochs(ctx sdk.Context, addr sdk.AccAddress) error {
 		})
 		k.BeforeEpochStart(ctx, t.Identifier, t.StartedEpoch)
 	}
-	return nil
+	return gas, nil
 }
 
 // sudoContract runs begin_block with its own gas budget, because the block
 // meter is infinite, and drops the Wasm events so only legacy events remain.
-func (k Keeper) sudoContract(ctx sdk.Context, addr sdk.AccAddress) (data []byte, err error) {
+func (k Keeper) sudoContract(ctx sdk.Context, addr sdk.AccAddress) (data []byte, gas uint64, err error) {
 	meter := sdk.NewGasMeter(contractGasLimit)
 	defer func() {
+		gas = meter.GasConsumedToLimit()
 		if recovered := recover(); recovered != nil {
 			if _, ok := recovered.(sdk.ErrorOutOfGas); !ok {
 				panic(recovered)
@@ -107,115 +108,53 @@ func (k Keeper) sudoContract(ctx sdk.Context, addr sdk.AccAddress) (data []byte,
 	cache, commit := ctx.WithGasMeter(meter).CacheContext()
 	data, err = k.wasm.Sudo(cache.WithEventManager(sdk.NewEventManager()), addr, beginBlockMsg)
 	if err != nil {
-		return nil, fmt.Errorf("x-epochs begin_block: %w", err)
+		return nil, 0, fmt.Errorf("x-epochs begin_block: %w", err)
 	}
 	commit()
-	return data, nil
+	return data, 0, nil
+}
+
+// Contract describes the embedded x-epochs contract. It instantiates empty
+// and takes the schedules as raw Map records, so the Go loop's records move
+// byte for byte; the first block after activation writes the deadline key.
+func (k Keeper) Contract() xcontract.Contract[xcontract.None] {
+	return xcontract.Contract[xcontract.None]{
+		Wasm:           k.wasm,
+		Role:           contractRole,
+		Label:          "x-epochs",
+		Creator:        ContractSender(),
+		Code:           epochs.ContractWasm(),
+		Store:          k.storeKey,
+		LegacyPrefixes: [][]byte{epochs.KeyPrefixEpoch},
+		Records: func(ctx sdk.Context, emit xcontract.Emit) (err error) {
+			k.IterateEpochInfo(ctx, func(_ int64, epoch epochs.EpochInfo) bool {
+				var value []byte
+				if err = epoch.Validate(); err == nil {
+					value, err = json.Marshal(toContract(epoch))
+				}
+				if err == nil {
+					err = emit(append(bytes.Clone(epochsPrefix), epoch.Identifier...), value)
+				}
+				return err != nil
+			})
+			return err
+		},
+	}
 }
 
 // ActivateContract moves the schedules into the embedded contract during the
 // enabling upgrade.
 func (k Keeper) ActivateContract(ctx sdk.Context) error {
-	if addr, active := k.ContractAddr(ctx); active {
-		return k.validateContract(ctx, addr, sha256.Sum256(epochs.ContractWasm()))
-	}
-	return k.InitContract(ctx, true)
+	return k.Contract().Activate(ctx)
 }
 
-// InitContract runs after Wasm genesis. With a registered instance the
-// contract's schedules win and module genesis records are dropped. Without
-// one it installs the contract only when create is set.
+// InitContract restores the binding after Wasm genesis, or installs the
+// contract when create is set and it does not exist yet.
 func (k Keeper) InitContract(ctx sdk.Context, create bool) error {
 	if k.wasm == nil {
 		return nil
 	}
-	wasm := k.wasm
-	code := epochs.ContractWasm()
-	hash := sha256.Sum256(code)
-	if addr, active := k.ContractAddr(ctx); active {
-		if err := k.validateContract(ctx, addr, hash); err != nil {
-			return err
-		}
-		k.clearRecords(ctx)
-		return nil
-	}
-	if !create {
-		return nil
-	}
-
-	cache, commit := ctx.CacheContext()
-	creator := ContractSender()
-	legacy := k.AllEpochInfos(cache)
-	records := make([]contractEpoch, len(legacy))
-	for i, epoch := range legacy {
-		records[i] = toContract(epoch)
-	}
-	msg, err := json.Marshal(map[string]any{"epochs": records})
-	if err != nil {
-		return fmt.Errorf("encode x-epochs instantiate message: %w", err)
-	}
-	bootstrap := wasmkeeper.NewGovPermissionKeeper(wasm)
-	codeID, _, err := bootstrap.Create(cache, creator, code, &wasmtypes.AccessConfig{
-		Permission: wasmtypes.AccessTypeNobody,
-	})
-	if err != nil {
-		return fmt.Errorf("store x-epochs code: %w", err)
-	}
-	addr, _, err := bootstrap.Instantiate2(cache, codeID, creator, nil, msg, "x-epochs", nil, []byte(contractSalt), false)
-	if err != nil {
-		return fmt.Errorf("instantiate x-epochs: %w", err)
-	}
-	if err := k.validateContract(cache, addr, hash); err != nil {
-		return err
-	}
-	imported, err := k.contractEpochs(cache, addr)
-	if err != nil {
-		return err
-	}
-	if len(imported) != len(legacy) {
-		return fmt.Errorf("x-epochs imported %d schedules, want %d", len(imported), len(legacy))
-	}
-	for i := range legacy {
-		want, _ := legacy[i].Marshal()
-		got, _ := imported[i].Marshal()
-		if !bytes.Equal(want, got) {
-			return fmt.Errorf("x-epochs schedule %q differs from legacy state", legacy[i].Identifier)
-		}
-	}
-	k.clearRecords(cache)
-	if err := wasm.RegisterXContract(cache, contractRole, addr); err != nil {
-		return err
-	}
-	if err := bootstrap.PinCode(cache, codeID); err != nil {
-		return fmt.Errorf("pin x-epochs: %w", err)
-	}
-	commit()
-	return nil
-}
-
-func (k Keeper) clearRecords(ctx sdk.Context) {
-	var ids []string
-	k.IterateEpochInfo(ctx, func(_ int64, epoch epochs.EpochInfo) bool {
-		ids = append(ids, epoch.Identifier)
-		return false
-	})
-	for _, id := range ids {
-		_ = k.Epochs.Delete(ctx, id)
-	}
-}
-
-// A different code hash needs a migration that this adapter cannot verify.
-func (k Keeper) validateContract(ctx sdk.Context, addr sdk.AccAddress, hash [32]byte) error {
-	info := k.wasm.GetContractInfo(ctx, addr)
-	if info == nil {
-		return fmt.Errorf("missing registered x/epochs instance")
-	}
-	code := k.wasm.GetCodeInfo(ctx, info.CodeID)
-	if info.Creator != ContractSender().String() || info.Admin != "" ||
-		code == nil || !bytes.Equal(code.CodeHash, hash[:]) {
-		return fmt.Errorf("incompatible x-epochs contract metadata, migration required")
-	}
-	return nil
+	return k.Contract().Init(ctx, create)
 }
 
 // contractEpochs reads the schedules from contract storage in identifier

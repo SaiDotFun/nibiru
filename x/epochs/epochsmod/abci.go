@@ -17,7 +17,7 @@ func BeginBlocker(ctx sdk.Context, k keeper.Keeper) {
 		if !k.ContractDue(ctx, addr) {
 			return
 		}
-		if err := k.RunContractEpochs(ctx, addr); err != nil {
+		if _, err := k.RunContractEpochs(ctx, addr); err != nil {
 			ctx.Logger().Error("x-epochs begin block failed", "module", "x/"+epochs.ModuleName, "error", err)
 		}
 		return

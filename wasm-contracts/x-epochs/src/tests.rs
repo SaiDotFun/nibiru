@@ -158,14 +158,23 @@ fn next_due(deps: Deps) -> i64 {
 }
 
 #[test]
+fn instantiate_leaves_the_deadline_to_begin_block() {
+    let mut deps = mock_dependencies();
+    let msg: InstantiateMsg = from_json(b"{}").unwrap();
+    assert!(msg.epochs.is_empty());
+    initialize(deps.as_mut(), vec![epoch("day")]);
+    assert!(deps.storage.get(NEXT_DUE_KEY).is_none());
+    assert!(tick(deps.as_mut(), 1, 2).is_empty());
+    assert_eq!(next_due(deps.as_ref()), 100);
+}
+
+#[test]
 fn next_due_tracks_the_earliest_schedule_change() {
     let mut deps = mock_dependencies();
     let mut week = epoch("week");
     week.duration_ns = Int64::new(2_000);
     initialize(deps.as_mut(), vec![epoch("day"), week]);
     // Neither schedule has started: both are due at their start time.
-    assert_eq!(next_due(deps.as_ref()), 100);
-
     assert!(tick(deps.as_mut(), 99, 2).is_empty());
     assert_eq!(next_due(deps.as_ref()), 100);
     assert_eq!(tick(deps.as_mut(), 100, 3).len(), 2);
@@ -186,15 +195,20 @@ fn next_due_respects_a_future_start_time_and_saturates() {
     late.current_epoch_start_time_ns = Int128::new(0);
     late.start_time_ns = Int128::new(i128::from(i64::MAX) + 1);
     initialize(deps.as_mut(), vec![late]);
+    assert!(tick(deps.as_mut(), 1, 2).is_empty());
     assert_eq!(next_due(deps.as_ref()), i64::MAX);
 
     let mut deps = mock_dependencies();
     initialize(deps.as_mut(), vec![]);
+    assert!(tick(deps.as_mut(), 1, 2).is_empty());
     assert_eq!(next_due(deps.as_ref()), i64::MAX);
 
+    // A pre-1970 start rolls at once; the deadline saturates until then.
     let mut deps = mock_dependencies();
     let mut old = epoch("old");
     old.start_time_ns = Int128::new(i128::from(i64::MIN) - 1);
+    old.duration_ns = Int64::new(i64::MAX);
     initialize(deps.as_mut(), vec![old]);
-    assert_eq!(next_due(deps.as_ref()), i64::MIN);
+    assert_eq!(tick(deps.as_mut(), 1, 2).len(), 1);
+    assert_eq!(next_due(deps.as_ref()), i64::MAX);
 }

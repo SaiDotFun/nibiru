@@ -118,20 +118,22 @@ func TestContractMatchesNativeLoop(t *testing.T) {
 
 func TestContractActivationAndGenesisRestore(t *testing.T) {
 	chain, ctx := newEpochsChain(t, false)
-	want := epochsmod.ExportGenesis(ctx, *chain.EpochsKeeper)
+	want := chain.EpochsKeeper.AllEpochInfos(ctx)
 	require.NoError(t, chain.EpochsKeeper.ActivateContract(ctx))
 	addr, _ := chain.EpochsKeeper.ContractAddr(ctx)
 	// Repeating the activation keeps the instance.
 	require.NoError(t, chain.EpochsKeeper.ActivateContract(ctx))
 	again, _ := chain.EpochsKeeper.ContractAddr(ctx)
 	require.Equal(t, addr, again)
-	require.Equal(t, want, epochsmod.ExportGenesis(ctx, *chain.EpochsKeeper))
-
-	// Module genesis writes records before InitContract; the contract wins.
-	chain.EpochsKeeper.Epochs.Insert(ctx, "stale", epochs.EpochInfo{Identifier: "stale", Duration: time.Hour})
+	require.Equal(t, want, chain.EpochsKeeper.AllEpochInfos(ctx))
+	// The schedules travel in the Wasm genesis once the contract owns them.
+	require.Empty(t, epochsmod.ExportGenesis(ctx, *chain.EpochsKeeper).Epochs)
 	require.NoError(t, chain.EpochsKeeper.InitContract(ctx, false))
-	require.Empty(t, chain.EpochsKeeper.Epochs.Iterate(ctx, &collections.Range[string]{}).Keys())
-	require.Equal(t, want, epochsmod.ExportGenesis(ctx, *chain.EpochsKeeper))
+
+	// Module records next to an active contract cannot both be authoritative.
+	cache, _ := ctx.CacheContext()
+	chain.EpochsKeeper.Epochs.Insert(cache, "stale", epochs.EpochInfo{Identifier: "stale", Duration: time.Hour})
+	require.ErrorContains(t, chain.EpochsKeeper.InitContract(cache, false), "differs from legacy state")
 
 	// Without a registered instance, restart leaves the Go loop in charge.
 	fresh, freshCtx := testapp.NewNibiruTestAppAndContext()
@@ -139,6 +141,21 @@ func TestContractActivationAndGenesisRestore(t *testing.T) {
 	require.NoError(t, fresh.EpochsKeeper.InitContract(freshCtx, false))
 	_, active := fresh.EpochsKeeper.ContractAddr(freshCtx)
 	require.False(t, active)
+}
+
+// Before activation, reads cost the same gas as without the adapter (D15).
+func TestInactiveAdapterKeepsReadGas(t *testing.T) {
+	chain, ctx := testapp.NewNibiruTestAppAndContext()
+	gas := func(read func(sdk.Context)) uint64 {
+		metered := ctx.WithGasMeter(sdk.NewGasMeter(1_000_000))
+		read(metered)
+		return metered.GasMeter().GasConsumed()
+	}
+	k := chain.EpochsKeeper
+	base := gas(func(c sdk.Context) { _, _ = k.Epochs.Get(c, epochs.DayEpochID) })
+	k.SetWasmKeeper(&chain.WasmKeeper)
+	require.Equal(t, base, gas(func(c sdk.Context) { _, _ = k.GetEpochInfo(c, epochs.DayEpochID) }))
+	require.Positive(t, base)
 }
 
 func TestContractDueFallsBackWhenKeyIsMissing(t *testing.T) {
@@ -149,7 +166,9 @@ func TestContractDueFallsBackWhenKeyIsMissing(t *testing.T) {
 	store.Delete(append(wasmtypes.GetContractStorePrefix(addr), "next_due_v1"...))
 	require.True(t, chain.EpochsKeeper.ContractDue(ctx, addr))
 	// A call with nothing due rewrites the deadline and changes nothing else.
-	require.NoError(t, chain.EpochsKeeper.RunContractEpochs(ctx, addr))
+	gas, err := chain.EpochsKeeper.RunContractEpochs(ctx, addr)
+	require.NoError(t, err)
+	require.Positive(t, gas)
 	require.Empty(t, ctx.EventManager().Events())
 	require.False(t, chain.EpochsKeeper.ContractDue(ctx, addr))
 }
