@@ -205,9 +205,8 @@ fn value(
     Ok(())
 }
 
-/// Skips one unknown field. A group ends at the matching depth, whatever its
-/// number.
-/// Reads past one field, its key included, by the same rules as [`decode`].
+/// Reads past one field, its key included, by the rules of [`decode`]. A group
+/// ends at the matching depth, whatever its number.
 pub fn skip(data: &mut &[u8]) -> Result<()> {
     let mut depth = 0u32;
     loop {
@@ -229,9 +228,8 @@ pub fn skip(data: &mut &[u8]) -> Result<()> {
     }
 }
 
-/// At most ten bytes. Bits above 64 are dropped.
-/// Reads a varint by the same rules as [`decode`]: bits that do not fit are
-/// dropped.
+/// Reads a number of at most ten bytes by the rules of [`decode`]. Bits above 64
+/// are dropped.
 pub fn varint(data: &mut &[u8]) -> Result<u64> {
     let mut value = 0;
     for shift in (0..64).step_by(7) {
