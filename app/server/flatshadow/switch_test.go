@@ -57,8 +57,10 @@ func TestMain(m *testing.M) {
 	os.Exit(3)
 }
 
-func choose(dir string, height int64) (bool, error) {
-	return ChooseStore(context.Background(), dir, height, func() (dbm.DB, error) {
+func choose(dir string, height int64) (bool, error) { return chooseWith(dir, height, false) }
+
+func chooseWith(dir string, height int64, compare bool) (bool, error) {
+	return ChooseStore(context.Background(), dir, height, compare, func() (dbm.DB, error) {
 		return dbm.NewDB("application", dbm.PebbleDBBackend, dir)
 	}, log.NewNopLogger())
 }

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"github.com/cockroachdb/pebble"
@@ -36,12 +37,13 @@ var atStep = func(string) {}
 
 // ChooseStore decides which store the node starts on and finishes a switch that
 // is due. Call it at every start, before the application opens its database.
-// height is the configured switch height or 0. openApp opens application.db.
+// height is the configured switch height or 0. With compare, the copy is compared
+// with IAVL once more before the switch. openApp opens application.db.
 //
 // The record that flatswitch.Finish writes last is what decides. After a crash
 // anywhere before it the node belongs to IAVL, and the next call starts over.
 func ChooseStore(
-	ctx context.Context, dataDir string, height int64,
+	ctx context.Context, dataDir string, height int64, compare bool,
 	openApp func() (dbm.DB, error), logger log.Logger,
 ) (flat bool, err error) {
 	s := &Shadow{dataDir: dataDir, logger: logger.With("module", "flatswitch")}
@@ -51,7 +53,7 @@ func ChooseStore(
 	defer func() {
 		if flat && err == nil {
 			// Only the copy needed these. The checkpoints hold on to old tables.
-			for _, name := range []string{"flat-verify-checkpoint", checkpointName + ".db", journalDir} {
+			for _, name := range []string{"flat-verify-checkpoint", checkpointName + ".db", compareName + ".db", journalDir} {
 				err = errors.Join(err, os.RemoveAll(filepath.Join(dataDir, name)))
 			}
 			err = errors.Join(err, s.keepDamaged())
@@ -93,9 +95,10 @@ func ChooseStore(
 		return side == flatswitch.Flat, err
 	}
 
-	if err := s.refuseUpgrade(height); err != nil {
+	if err := errors.Join(s.refuseUpgrade(height), s.refuseDiffers()); err != nil {
 		return false, err
 	}
+	s.compareAtSwitch = compare
 	s.logger.Info("switching to the flat store", "height", height)
 	if err = s.finish(ctx, source, height); errors.Is(err, flatswitch.ErrNotReady) {
 		s.logger.Error("importing the stopped application again", "reason", err.Error())
@@ -174,13 +177,14 @@ func (s *Shadow) recorded() (height int64, err error) {
 // stoppedApp reads the commits of an IAVL store without loading its trees.
 type stoppedApp struct {
 	*rootmulti.Store
+	db   dbm.DB
 	last types.CommitID
 }
 
 func (a stoppedApp) LastCommitID() types.CommitID { return a.last }
 
 func openSource(db dbm.DB, logger log.Logger) (stoppedApp, error) {
-	a := stoppedApp{Store: rootmulti.NewStore(db, logger)}
+	a := stoppedApp{Store: rootmulti.NewStore(db, logger), db: db}
 	height := rootmulti.GetLatestVersion(db)
 	if height == 0 {
 		return a, nil
@@ -245,6 +249,12 @@ func (s *Shadow) finish(ctx context.Context, source stoppedApp, height int64) (e
 	err = flatswitch.Finish(ctx, flatswitch.Copy{
 		DB: raw, Store: store, Journal: j, Keys: s.keys,
 		Imported: types.CommitID{Version: imported.Height, Hash: imported.AppHash},
+		Check: func(ctx context.Context, height int64) error {
+			if !s.compareAtSwitch {
+				return nil
+			}
+			return s.compare(ctx, source.db, raw, height, runtime.GOMAXPROCS(0))
+		},
 	}, source, height)
 	if pebble.IsCorruptionError(err) {
 		return notReady(err) // a damaged table of the copy

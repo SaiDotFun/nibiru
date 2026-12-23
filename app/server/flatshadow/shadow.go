@@ -41,6 +41,7 @@ const Flag = "flat-shadow"
 const (
 	flatName       = "flat"
 	checkpointName = "flat-source"
+	compareName    = "flat-compare"
 	discardedName  = "flat-discarded"
 	damagedName    = "flat-damaged" // the operator renames a damaged store to it
 	journalDir     = "flat-journal.db"
@@ -55,22 +56,23 @@ type pebbleBacked interface{ DB() *pebble.DB }
 
 // Shadow is a running copy.
 type Shadow struct {
-	dataDir  string
-	source   *pebble.DB
-	logger   log.Logger
-	keys     []types.StoreKey
-	pruning  func(*multi.Store)
-	journal  *journal.Journal
-	guard    *guard // nil outside a running copy
-	sink     *sink
-	closeErr error // read it after done has closed
-	cancel   context.CancelFunc
-	check    bool
-	done     chan struct{}
-	store    atomic.Pointer[multi.Store] // set while following
-	imported atomic.Int64                // progress reports of the running import
-	quit     chan struct{}               // closed by Stop
-	stopOnce sync.Once
+	dataDir         string
+	source          *pebble.DB
+	logger          log.Logger
+	keys            []types.StoreKey
+	pruning         func(*multi.Store)
+	journal         *journal.Journal
+	guard           *guard // nil outside a running copy
+	sink            *sink
+	closeErr        error // read it after done has closed
+	cancel          context.CancelFunc
+	check           bool
+	compareAtSwitch bool
+	done            chan struct{}
+	store           atomic.Pointer[multi.Store] // set while following
+	imported        atomic.Int64                // progress reports of the running import
+	quit            chan struct{}               // closed by Stop
+	stopOnce        sync.Once
 }
 
 // Start records every block from now on and builds the copy in the background.
@@ -166,6 +168,9 @@ func (s *Shadow) closeJournal() error {
 
 // prepare opens the journal and decides whether an earlier copy can go on.
 func (s *Shadow) prepare(last types.CommitID) (err error) {
+	if err := os.RemoveAll(s.path(compareName)); err != nil { // after a kill
+		return err
+	}
 	if s.journal, err = journal.Open(filepath.Join(s.dataDir, journalDir), s.guard.options()); err != nil {
 		return err
 	}
@@ -219,7 +224,8 @@ func (s *Shadow) supervise(ctx context.Context) {
 	if finished && s.sink.idle(stopLimit) {
 		s.closeErr = s.journal.Close()
 	}
-	if outOfSpace(err) {
+	// Without its mark a wrong copy could be used at the next start.
+	if outOfSpace(err) || errors.Is(err, errNotMarked) {
 		if err := s.free(); err != nil {
 			s.logger.Error("failed to delete the flat copy", "error", err.Error())
 		}
@@ -467,7 +473,7 @@ func (s *Shadow) run(ctx context.Context) (err error) {
 		go func() {
 			defer close(done)
 			defer s.guard.caught()
-			for {
+			for compared := false; ; {
 				height, err := flatswitch.Check(checkCtx, raw, s.dataDir, 1)
 				if checkCtx.Err() != nil {
 					return
@@ -477,6 +483,20 @@ func (s *Shadow) run(ctx context.Context) (err error) {
 					return
 				}
 				s.logger.Info("checked the flat copy", "height", height)
+				// shortcut: once per run, because it reads every record. A write
+				// that is missed later needs a check of each block.
+				if !compared {
+					err := s.compareLive(checkCtx, raw, store)
+					if differs(err) {
+						s.guard.fail(fmt.Errorf("the node will refuse to switch: %w", err))
+						return
+					} else if checkCtx.Err() != nil || s.guard.Err() != nil {
+						return
+					} else if err != nil {
+						s.logger.Error("cannot compare the flat copy with IAVL; trying again later", "error", err.Error())
+					}
+					compared = err == nil
+				}
 				// Later checks read only new blocks, until pruning passes them.
 				select {
 				case <-checkCtx.Done():

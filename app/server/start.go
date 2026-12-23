@@ -220,6 +220,7 @@ which accepts a path for the resulting pprof file.
 	cmd.Flags().Bool(dbconvert.FlagConvert, false, "Convert GoLevelDB databases to Pebble before starting")
 	cmd.Flags().Bool(flatshadow.Flag, false, "Build and follow a flat copy of the application state; the node keeps using IAVL. The copy needs 10 GiB of free disk space to start and deletes itself below 5 GiB. It is given up when the journal holds up one block for 500 ms, or the last 100 blocks for 5 s in all")
 	cmd.Flags().Int64(flatshadow.SwitchFlag, 0, "With --"+flatshadow.Flag+": first height that runs on the flat store. The node exits with code 75 before it and switches when it is started again. A supervisor must restart it after a failure, as systemd does with Restart=on-failure or Restart=always. A node that is still catching up can exit with another failure instead; start it again as well. Keep application.db after the switch: with it and the blocks since, the node can rebuild a damaged flat store. Blocks are never pruned with min-retain-blocks = 0, so when to remove application.db is then your decision (localnet only)")
+	cmd.Flags().Bool(flatshadow.CompareFlag, false, "With --"+flatshadow.SwitchFlag+": before the switch, compare the whole copy with application.db once more. The node is down meanwhile, for minutes with millions of records")
 	cmd.Flags().Bool(flatshadow.OldHeightsFlag, false, "On the flat store: answer queries for heights before the switch from the node's old application.db, which must stay in place. No effect before the switch")
 	cmd.Flags().Bool(flatshadow.StoreFlag, false, "Run the application on the flat store, which changes the app hash (localnet only)")
 
@@ -306,7 +307,7 @@ func chooseStore(ctx *sdkserver.Context, embedded bool) error {
 	dataDir := filepath.Join(ctx.Viper.GetString(flags.FlagHome), "data")
 	stopCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	flat, err := flatshadow.ChooseStore(stopCtx, dataDir, height, func() (dbm.DB, error) {
+	flat, err := flatshadow.ChooseStore(stopCtx, dataDir, height, ctx.Viper.GetBool(flatshadow.CompareFlag), func() (dbm.DB, error) {
 		return cmtcfg.OpenDBWithLogger("application", sdkserver.GetAppDBBackend(ctx.Viper), dataDir, ctx.Logger)
 	}, ctx.Logger)
 	if err != nil {
