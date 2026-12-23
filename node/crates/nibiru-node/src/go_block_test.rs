@@ -20,9 +20,10 @@ use nibiru_std::proto::eth::evm::{EthCallRequest, MsgEthereumTxResponse};
 use prost::Message;
 use serde::Deserialize;
 use serde_json::value::RawValue;
+use sha2::{Digest, Sha256};
 
-use crate::modules::NodeChain;
-use crate::{Config, NodeApp, STORES};
+use crate::modules::{Modules, NodeChain};
+use crate::{genesis, Config, NodeApp, STORES};
 
 #[derive(Deserialize)]
 struct File {
@@ -40,6 +41,13 @@ struct File {
     /// Queries of contracts, on the state before the block.
     #[serde(default)]
     contract_queries: Vec<ContractQuery>,
+    /// The Wasm section that Go exports from the state before the block, with
+    /// a role for one contract. The test adds the codes' bytes.
+    #[serde(default)]
+    wasm_genesis: String,
+    /// The records of that role.
+    #[serde(default)]
+    role_records: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -501,4 +509,62 @@ fn contracts_get_the_answers_of_the_go_node() {
         queries.len(),
         wrong.join("\n")
     );
+}
+
+/// The import writes the records that the Go node had when it exported them.
+#[test]
+fn the_wasm_section_of_a_go_genesis_restores_every_record() {
+    let file = recorded();
+    let read = |path| std::fs::read(repo().join(path)).unwrap();
+    let codes = [
+        read("x/wasm/testdata/hackatom.wasm"),
+        code("upgrade"),
+        code("consensus"),
+    ];
+    let mut genesis = file.wasm_genesis;
+    // The codes have no bytes in the file. Their hashes say which is which.
+    for code in &codes {
+        let hash = STANDARD.encode(Sha256::digest(code));
+        let at = genesis.find(&hash).expect("a code of this chain");
+        let bytes = format!("\"code_bytes\":\"{}\"", STANDARD.encode(code));
+        let rest = genesis.split_off(at);
+        genesis += &rest.replacen("\"code_bytes\":null", &bytes, 1);
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let config = wasm::Config {
+        dir: dir.path().into(),
+        memory_cache_mib: 100,
+        authority: "".into(),
+    };
+    let modules = Modules::new(config, vec![]).unwrap();
+    let mut state = MemStore::default();
+    let sections = format!("{{\"wasm\":{genesis}}}");
+    genesis::init(&mut state, &modules.wasm, &sections).unwrap();
+
+    let mut want: BTreeMap<_, _> = recorded_state()
+        .into_iter()
+        .filter(|(key, _)| split_store_key(key).unwrap().0 == "wasm")
+        .collect();
+    for (key, value) in &file.role_records {
+        want.insert(state_key(key), b64(value));
+    }
+    // An export leaves out the block's transaction counter.
+    want.remove(&wasm::keys::tx_counter());
+    let got: BTreeMap<_, _> = state
+        .range(None, None, false)
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let names = |m: &BTreeMap<Vec<u8>, Vec<u8>>,
+                 other: &BTreeMap<Vec<u8>, Vec<u8>>| {
+        let differ = m.iter().filter(|(k, v)| other.get(*k) != Some(v));
+        differ.map(|(k, _)| name(k)).collect::<Vec<_>>()
+    };
+    assert_eq!(names(&want, &got), Vec::<String>::new(), "of Go");
+    assert_eq!(names(&got, &want), Vec::<String>::new(), "of Rust");
+
+    // A second import must not write over the first.
+    let again = genesis::init(&mut state, &modules.wasm, &sections).unwrap_err();
+    assert!(again.to_string().contains("duplicate record"), "{again}");
 }

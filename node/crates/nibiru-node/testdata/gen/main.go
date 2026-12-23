@@ -49,6 +49,11 @@ type file struct {
 	WasmCalls []string `json:"wasm_calls,omitempty"`
 	// Queries of contracts, on the state before the block.
 	ContractQueries []contractQuery `json:"contract_queries,omitempty"`
+	// The Wasm section of a genesis file exported from the state before the
+	// block, without the codes' bytes. One contract also gets a role and a
+	// grant, whose records are in RoleRecords.
+	WasmGenesis string            `json:"wasm_genesis,omitempty"`
+	RoleRecords map[string]string `json:"role_records,omitempty"`
 }
 
 func must[T any](v T, err error) T {
@@ -95,6 +100,7 @@ func main() {
 
 	header := c.Ctx().BlockHeader()
 	out := file{Header: b64(must(header.Marshal())), State: dump(c), ContractQueries: contractQueries(c)}
+	out.exportWasm(c, sdk.MustAccAddressFromBech32(contract))
 	txConfig := c.App.GetTxConfig()
 	rng := rand.New(rand.NewSource(2))
 	raw := func(name string, bz []byte) {

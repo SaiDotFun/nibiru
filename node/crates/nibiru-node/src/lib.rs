@@ -19,6 +19,7 @@ mod evm_call;
 mod evm_proposal;
 mod evm_query;
 mod genesis;
+mod genesis_wasm;
 mod gov;
 mod hooks;
 mod localnet;

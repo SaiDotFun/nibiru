@@ -2,10 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use base64::{engine::general_purpose::STANDARD, Engine};
 use nibiru_node_fees::{init_auth, init_bank};
 use nibiru_node_types::KvWrite;
-use nibiru_node_wasm_host::{keys, proto, WasmHost};
+use nibiru_node_wasm_host::WasmHost;
 use nibiru_std::proto::cosmos::staking::v1beta1::Params as StakingParams;
 use nibiru_std::proto::nibiru::sudo::{RoleMembers, Sudoers, ZeroGasActors};
 use prost::Message;
@@ -13,10 +12,11 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 
 use crate::block::set_staking_params;
+use crate::genesis_wasm;
 use crate::modules::sudo_key;
 use crate::{Error, Result};
 
-fn invalid(what: &str, why: impl std::fmt::Display) -> Error {
+pub(crate) fn invalid(what: &str, why: impl std::fmt::Display) -> Error {
     Error::Node(format!("{what}: {why}"))
 }
 
@@ -41,7 +41,7 @@ pub(crate) fn init(
             "bank" => init_bank(store, json.get())?,
             "staking" => init_staking(store, parse(name, json)?)?,
             "sudo" => init_sudo(store, parse(name, json)?)?,
-            "wasm" => init_wasm(store, wasm, parse(name, json)?)?,
+            "wasm" => genesis_wasm::init(store, wasm, parse(name, json)?)?,
             // shortcut: this node has no such module yet. Fail here instead
             // once genesis files of the Go node must start it.
             _ => eprintln!(
@@ -128,15 +128,16 @@ struct SudoersJson {
 }
 
 fn init_sudo(store: &mut dyn KvWrite, genesis: SudoGenesis) -> Result<()> {
-    if !genesis.wasm_block_hooks_contract.is_empty() {
-        return Err(invalid("sudo", "this node does not run block hooks yet"));
-    }
     let check = |address: &String| {
         nibiru_node_fees::parse_bech32_address(address)
             .map_err(|e| invalid("sudo", e))
     };
     let SudoersJson { root, mut roles } = genesis.sudoers;
     check(&root)?;
+    let hooks = genesis.wasm_block_hooks_contract;
+    if !hooks.is_empty() {
+        check(&hooks)?;
+    }
     for role in &mut roles {
         role.members.iter().try_for_each(|m| check(m).map(drop))?;
         role.members.sort();
@@ -147,81 +148,5 @@ fn init_sudo(store: &mut dyn KvWrite, genesis: SudoGenesis) -> Result<()> {
     if let Some(actors) = genesis.zero_gas_actors {
         store.set(&sudo_key(2), &actors.encode_to_vec())?;
     }
-    Ok(store.set(&sudo_key(3), b"")?)
-}
-
-#[derive(Deserialize)]
-struct WasmGenesis {
-    params: WasmParamsJson,
-    #[serde(default)]
-    codes: Vec<serde::de::IgnoredAny>,
-    #[serde(default)]
-    contracts: Vec<serde::de::IgnoredAny>,
-    #[serde(default)]
-    sequences: Vec<SequenceJson>,
-}
-
-#[derive(Deserialize)]
-struct WasmParamsJson {
-    code_upload_access: AccessJson,
-    instantiate_default_permission: String,
-}
-
-#[derive(Deserialize)]
-struct AccessJson {
-    permission: String,
-    #[serde(default)]
-    addresses: Vec<String>,
-}
-
-#[derive(Deserialize)]
-struct SequenceJson {
-    id_key: String,
-    value: String,
-}
-
-fn access_type(name: &str) -> Result<i32> {
-    let kind = match name {
-        "Nobody" => proto::AccessType::Nobody,
-        "Everybody" => proto::AccessType::Everybody,
-        "AnyOfAddresses" => proto::AccessType::AnyOfAddresses,
-        _ => return Err(invalid("wasm", format!("access type {name}"))),
-    };
-    Ok(kind as i32)
-}
-
-fn init_wasm(
-    store: &mut dyn KvWrite,
-    _: &WasmHost,
-    genesis: WasmGenesis,
-) -> Result<()> {
-    if !genesis.codes.is_empty() || !genesis.contracts.is_empty() {
-        return Err(invalid(
-            "wasm",
-            "contracts in the genesis file are not supported yet",
-        ));
-    }
-    let access = genesis.params.code_upload_access;
-    let params = proto::Params {
-        code_upload_access: proto::AccessConfig {
-            permission: access_type(&access.permission)?,
-            addresses: access.addresses,
-        },
-        instantiate_default_permission: access_type(
-            &genesis.params.instantiate_default_permission,
-        )?,
-    };
-    store.set(&keys::params(), &params.encode_to_vec())?;
-    for sequence in genesis.sequences {
-        let key = STANDARD
-            .decode(&sequence.id_key)
-            .map_err(|e| invalid("wasm", e))?;
-        let value: u64 =
-            sequence.value.parse().map_err(|e| invalid("wasm", e))?;
-        store.set(
-            &nibiru_node_store::store_key(keys::STORE, &key),
-            &value.to_be_bytes(),
-        )?;
-    }
-    Ok(())
+    Ok(store.set(&sudo_key(3), hooks.as_bytes())?)
 }
