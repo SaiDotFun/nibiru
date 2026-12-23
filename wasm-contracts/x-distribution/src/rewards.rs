@@ -2,22 +2,25 @@
 //! period ends whenever a validator's stake changes. A delegation earns its
 //! stake times the difference between two periods' accumulated ratios.
 use nibiru_std::cw::{
-    ensure, Event, Order, Response, StdError, StdResult, Storage,
+    ensure, Event, Order, Response, StdError, StdResult, Storage, Uint128,
 };
 use nibiru_std::cw_state::Bound;
 
-use crate::decimal::{coins_to_string, Coin, Dec, DecCoins};
-use crate::msg::{HostMsg, Stake};
+use x_staking::decimal::LegacyDec as Dec;
+use x_staking::msg::ValidatorStake;
+use x_staking::types::{AccAddr, ValAddr};
+
+use crate::coins::{coins_to_string, Coin, DecCoins};
+use crate::msg::HostMsg;
 use crate::state::{
     add_to_pool, HistoricalRewards, StartingInfo, ValidatorRewards,
     COMMUNITY_POOL, CONFIG, HISTORICAL, PARAMS, SLASHES, STARTING_INFOS,
     VALIDATORS, WITHDRAW_ADDRS,
 };
-use crate::{account_string, operator_string};
 
 /// One validator's part of a block's fees.
 pub struct Share {
-    pub validator: Vec<u8>,
+    pub validator: ValAddr,
     pub commission_rate: Dec,
     pub power: u64,
 }
@@ -31,13 +34,16 @@ fn load_validator(
         .ok_or_else(|| StdError::generic_err("no validator distribution info"))
 }
 
-impl Stake {
-    fn price(&self, divide: fn(Dec, Dec) -> StdResult<Dec>) -> StdResult<Dec> {
-        divide(
-            self.shares.mul_int(self.validator_tokens)?,
-            self.validator_shares,
-        )
-    }
+/// What `shares` are worth in tokens, rounded by `divide`.
+fn price(
+    validator: &ValidatorStake,
+    shares: Dec,
+    divide: fn(Dec, Dec) -> StdResult<Dec>,
+) -> StdResult<Dec> {
+    divide(
+        shares.mul_int(validator.tokens)?,
+        validator.delegator_shares,
+    )
 }
 
 /// Splits fees among last block's voters by power. The community pool gets
@@ -46,17 +52,16 @@ pub fn allocate(
     storage: &mut dyn Storage,
     fees: &DecCoins,
     shares: Vec<Share>,
-    mut response: Response<HostMsg>,
 ) -> StdResult<Response<HostMsg>> {
     let total: u128 = shares.iter().map(|s| u128::from(s.power)).sum();
+    let mut response = Response::new();
     let mut remaining = fees.clone();
     if total > 0 {
-        let total = Dec::try_from(nibiru_std::cw::Uint256::from(total))?;
-        let kept = Dec::one().sub(PARAMS.load(storage)?.community_tax)?;
+        let total = Dec::from_int(Uint128::from(total));
+        let kept = Dec::ONE.sub(PARAMS.load(storage)?.community_tax)?;
         let distributed = fees.map(|amount| amount.mul_truncate(kept))?;
         for share in shares {
-            let power =
-                Dec::try_from(nibiru_std::cw::Uint256::from(share.power))?;
+            let power = Dec::from_int(Uint128::from(share.power));
             let fraction = power.quo_truncate(total)?;
             let reward =
                 distributed.map(|amount| amount.mul_truncate(fraction))?;
@@ -76,17 +81,20 @@ fn allocate_to_validator(
     response: Response<HostMsg>,
 ) -> StdResult<Response<HostMsg>> {
     let commission = reward.map(|amount| amount.mul(share.commission_rate))?;
-    VALIDATORS.update(storage, &share.validator, |record| -> StdResult<_> {
-        let mut record = record.unwrap_or_default();
-        record.commission = record.commission.add(&commission)?;
-        record.current = record.current.add(&reward.sub(&commission)?)?;
-        record.outstanding = record.outstanding.add(reward)?;
-        Ok(record)
-    })?;
-    let operator = operator_string(&share.validator)?;
+    VALIDATORS.update(
+        storage,
+        &share.validator.0,
+        |record| -> StdResult<_> {
+            let mut record = record.unwrap_or_default();
+            record.commission = record.commission.add(&commission)?;
+            record.current = record.current.add(&reward.sub(&commission)?)?;
+            record.outstanding = record.outstanding.add(reward)?;
+            Ok(record)
+        },
+    )?;
     let event = |name: &str, amount: &DecCoins| {
         amount_event(name, amount.to_string())
-            .add_attribute("validator", &operator)
+            .add_attribute("validator", share.validator.to_string())
     };
     Ok(response
         .add_event(event("commission", &commission))
@@ -124,14 +132,14 @@ pub fn create_validator(
 /// record of the validator.
 pub fn remove_validator(
     storage: &mut dyn Storage,
-    validator: &[u8],
-    response: Response<HostMsg>,
+    operator: &ValAddr,
 ) -> StdResult<Response<HostMsg>> {
+    let validator = operator.0.as_slice();
     let record = VALIDATORS.may_load(storage, validator)?.unwrap_or_default();
     let (coins, change) = record.commission.truncate()?;
     let unclaimed = record.outstanding.sub(&record.commission)?;
     add_to_pool(storage, &change.add(&unclaimed)?)?;
-    let response = pay(storage, validator, &coins, response)?;
+    let response = pay(storage, &operator.account(), &coins)?;
 
     VALIDATORS.remove(storage, validator);
     SLASHES.sub_prefix(validator).clear(storage, None);
@@ -144,7 +152,7 @@ fn ending_ratio(
     storage: &dyn Storage,
     validator: &[u8],
     record: &ValidatorRewards,
-    tokens: Dec,
+    tokens: Uint128,
 ) -> StdResult<DecCoins> {
     let last = record.period.checked_sub(1).ok_or_else(|| {
         StdError::generic_err("validator rewards have no period")
@@ -153,6 +161,7 @@ fn ending_ratio(
     if tokens.is_zero() {
         return Ok(ratio);
     }
+    let tokens = Dec::from_int(tokens);
     ratio.add(&record.current.map(|amount| amount.quo_truncate(tokens))?)
 }
 
@@ -162,7 +171,7 @@ fn end_period(
     storage: &mut dyn Storage,
     validator: &[u8],
     record: &mut ValidatorRewards,
-    tokens: Dec,
+    tokens: Uint128,
 ) -> StdResult<(u64, DecCoins)> {
     let ratio = ending_ratio(storage, validator, record, tokens)?;
     let current = std::mem::take(&mut record.current);
@@ -186,7 +195,7 @@ fn end_period(
 pub fn advance_period(
     storage: &mut dyn Storage,
     validator: &[u8],
-    tokens: Dec,
+    tokens: Uint128,
 ) -> StdResult<u64> {
     let mut record = load_validator(storage, validator)?;
     let (ended, _) = end_period(storage, validator, &mut record, tokens)?;
@@ -233,40 +242,42 @@ fn drop_reference(
 pub fn start_delegation(
     storage: &mut dyn Storage,
     height: u64,
-    delegator: &[u8],
-    validator: &[u8],
-    stake: &Stake,
+    delegator: &AccAddr,
+    validator: &ValidatorStake,
+    shares: Dec,
 ) -> StdResult<()> {
-    let period = load_validator(storage, validator)?.period;
+    let key = validator.operator.0.as_slice();
+    let period = load_validator(storage, key)?.period;
     let previous_period = period.checked_sub(1).ok_or_else(|| {
         StdError::generic_err("validator rewards have no period")
     })?;
-    add_reference(storage, validator, previous_period)?;
+    add_reference(storage, key, previous_period)?;
     let info = StartingInfo {
         previous_period,
         // Truncate so a delegation cannot earn more than it is owed.
-        stake: stake.price(Dec::quo_truncate)?,
+        stake: price(validator, shares, Dec::quo_truncate)?,
         height,
     };
-    STARTING_INFOS.save(storage, (validator, delegator), &info)
+    STARTING_INFOS.save(storage, (key, &delegator.0), &info)
 }
 
 /// Rewards from the delegation's start through a period with ratio `ending`.
 fn earned(
     storage: &dyn Storage,
     height: u64,
-    validator: &[u8],
+    validator: &ValidatorStake,
+    shares: Dec,
     start: StartingInfo,
-    stake: &Stake,
     ending: &DecCoins,
 ) -> StdResult<DecCoins> {
+    let key = validator.operator.0.as_slice();
     let mut rewards = DecCoins::default();
     if start.height == height {
         return Ok(rewards);
     }
     let mut period = start.previous_period;
     let mut tokens = start.stake;
-    let mut starting = HISTORICAL.load(storage, (validator, period))?.ratio;
+    let mut starting = HISTORICAL.load(storage, (key, period))?.ratio;
     let mut add = |tokens: Dec, from: &DecCoins, to: &DecCoins| {
         let part = to.sub(from)?.map(|ratio| ratio.mul_truncate(tokens))?;
         rewards = rewards.add(&part)?;
@@ -275,7 +286,7 @@ fn earned(
 
     if height > start.height {
         // Each slash ended a period. The stake shrinks from there on.
-        let slashes = SLASHES.sub_prefix(validator).range(
+        let slashes = SLASHES.sub_prefix(key).range(
             storage,
             Some(Bound::inclusive((start.height, 0))),
             Some(Bound::inclusive((height, u64::MAX))),
@@ -286,10 +297,9 @@ fn earned(
             if slash_period <= period {
                 continue;
             }
-            let ratio =
-                HISTORICAL.load(storage, (validator, slash_period))?.ratio;
+            let ratio = HISTORICAL.load(storage, (key, slash_period))?.ratio;
             add(tokens, &starting, &ratio)?;
-            tokens = tokens.mul_truncate(Dec::one().sub(fraction)?)?;
+            tokens = tokens.mul_truncate(Dec::ONE.sub(fraction)?)?;
             starting = ratio;
             period = slash_period;
         }
@@ -297,10 +307,10 @@ fn earned(
 
     // Slashing step by step can round to slightly more than staking's single
     // computation. Go tolerates three atomics and treats more as corruption.
-    let current = stake.price(Dec::quo)?;
+    let current = price(validator, shares, Dec::quo)?;
     if tokens > current {
         ensure!(
-            tokens <= current.add(Dec::atomics(3))?,
+            tokens <= current.add(Dec::from_atomics("3")?)?,
             StdError::generic_err(format!(
                 "calculated final stake {tokens} greater than current stake \
                  {current}"
@@ -316,15 +326,15 @@ fn earned(
 pub fn pending(
     storage: &dyn Storage,
     height: u64,
-    delegator: &[u8],
-    validator: &[u8],
-    stake: &Stake,
+    delegator: &AccAddr,
+    validator: &ValidatorStake,
+    shares: Dec,
 ) -> StdResult<DecCoins> {
-    let record = load_validator(storage, validator)?;
-    let start = load_start(storage, delegator, validator)?;
-    let tokens = stake.validator_tokens.try_into()?;
-    let ending = ending_ratio(storage, validator, &record, tokens)?;
-    earned(storage, height, validator, start, stake, &ending)
+    let key = validator.operator.0.as_slice();
+    let record = load_validator(storage, key)?;
+    let start = load_start(storage, &delegator.0, key)?;
+    let ending = ending_ratio(storage, key, &record, validator.tokens)?;
+    earned(storage, height, validator, shares, start, &ending)
 }
 
 fn load_start(
@@ -342,28 +352,27 @@ fn load_start(
 pub fn withdraw(
     storage: &mut dyn Storage,
     height: u64,
-    delegator: &[u8],
-    validator: &[u8],
-    stake: &Stake,
-    response: Response<HostMsg>,
+    delegator: &AccAddr,
+    validator: &ValidatorStake,
+    shares: Dec,
 ) -> StdResult<(Vec<Coin>, Response<HostMsg>)> {
-    let start = load_start(storage, delegator, validator)?;
+    let key = validator.operator.0.as_slice();
+    let start = load_start(storage, &delegator.0, key)?;
     let start_period = start.previous_period;
-    let mut record = load_validator(storage, validator)?;
-    let tokens = stake.validator_tokens.try_into()?;
-    let (_, ending) = end_period(storage, validator, &mut record, tokens)?;
+    let mut record = load_validator(storage, key)?;
+    let (_, ending) = end_period(storage, key, &mut record, validator.tokens)?;
     // Rounding can exceed what is left by the final digits.
-    let rewards = earned(storage, height, validator, start, stake, &ending)?
+    let rewards = earned(storage, height, validator, shares, start, &ending)?
         .intersect(&record.outstanding);
     let (mut coins, change) = rewards.truncate()?;
 
     record.outstanding = record.outstanding.sub(&rewards)?;
-    VALIDATORS.save(storage, validator, &record)?;
+    VALIDATORS.save(storage, key, &record)?;
     add_to_pool(storage, &change)?;
-    drop_reference(storage, validator, start_period)?;
-    STARTING_INFOS.remove(storage, (validator, delegator));
+    drop_reference(storage, key, start_period)?;
+    STARTING_INFOS.remove(storage, (key, &delegator.0));
 
-    let response = pay(storage, delegator, &coins, response)?;
+    let response = pay(storage, delegator, &coins)?;
     if coins.is_empty() {
         coins.push(Coin {
             denom: CONFIG.load(storage)?.base_denom,
@@ -372,16 +381,17 @@ pub fn withdraw(
     }
     let event = Event::new("withdraw_rewards")
         .add_attribute("amount", coins_to_string(&coins))
-        .add_attribute("validator", operator_string(validator)?)
-        .add_attribute("delegator", account_string(delegator)?);
+        .add_attribute("validator", validator.operator.to_string())
+        .add_attribute("delegator", delegator.to_string());
     Ok((coins, response.add_event(event)))
 }
 
 /// Pays whole commission coins. The fraction stays as commission.
 pub fn withdraw_commission(
     storage: &mut dyn Storage,
-    validator: &[u8],
+    operator: &AccAddr,
 ) -> StdResult<(Vec<Coin>, Response<HostMsg>)> {
+    let validator = operator.0.as_slice();
     let mut record =
         VALIDATORS.may_load(storage, validator)?.unwrap_or_default();
     ensure!(
@@ -394,8 +404,7 @@ pub fn withdraw_commission(
         record.outstanding.sub(&DecCoins::from_coins(&coins)?)?;
     VALIDATORS.save(storage, validator, &record)?;
     let event = amount_event("withdraw_commission", coins_to_string(&coins));
-    let response =
-        pay(storage, validator, &coins, Response::new())?.add_event(event);
+    let response = pay(storage, operator, &coins)?.add_event(event);
     Ok((coins, response))
 }
 
@@ -403,17 +412,17 @@ pub fn withdraw_commission(
 pub fn slash(
     storage: &mut dyn Storage,
     height: u64,
-    validator: &[u8],
-    tokens: Dec,
+    validator: &ValidatorStake,
     fraction: Dec,
 ) -> StdResult<()> {
     ensure!(
-        !fraction.is_negative() && fraction <= Dec::one(),
+        !fraction.is_negative() && fraction <= Dec::ONE,
         StdError::generic_err("slash fraction must be from 0 to 1")
     );
-    let ended = advance_period(storage, validator, tokens)?;
-    add_reference(storage, validator, ended)?;
-    SLASHES.save(storage, (validator, height, ended), &fraction)
+    let key = validator.operator.0.as_slice();
+    let ended = advance_period(storage, key, validator.tokens)?;
+    add_reference(storage, key, ended)?;
+    SLASHES.save(storage, (key, height, ended), &fraction)
 }
 
 pub fn spend_pool(
@@ -431,14 +440,13 @@ pub fn spend_pool(
 /// Sends whole coins to the account's withdraw address.
 fn pay(
     storage: &dyn Storage,
-    account: &[u8],
+    account: &AccAddr,
     coins: &[Coin],
-    response: Response<HostMsg>,
 ) -> StdResult<Response<HostMsg>> {
     if coins.is_empty() {
-        return Ok(response);
+        return Ok(Response::new());
     }
-    Ok(response.add_message(HostMsg::SendFromModule {
+    Ok(Response::new().add_message(HostMsg::SendFromModule {
         to: withdraw_address(storage, account)?,
         amount: coins.to_vec(),
     }))
@@ -446,10 +454,8 @@ fn pay(
 
 pub fn withdraw_address(
     storage: &dyn Storage,
-    account: &[u8],
-) -> StdResult<String> {
-    match WITHDRAW_ADDRS.may_load(storage, account)? {
-        Some(address) => account_string(&address),
-        None => account_string(account),
-    }
+    account: &AccAddr,
+) -> StdResult<AccAddr> {
+    let address = WITHDRAW_ADDRS.may_load(storage, &account.0)?;
+    Ok(address.unwrap_or_else(|| account.clone()))
 }

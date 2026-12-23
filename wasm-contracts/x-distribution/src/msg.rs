@@ -1,7 +1,11 @@
-use nibiru_std::cw::{CosmosMsg, CustomMsg, CustomQuery, Uint256};
+use nibiru_std::cw::{CosmosMsg, CustomMsg, CustomQuery};
 use nibiru_std::cw_schema::{cw_serde, QueryResponses};
 
-use crate::decimal::{Coin, Dec, DecCoins};
+use x_staking::decimal::LegacyDec as Dec;
+use x_staking::msg::Hook;
+use x_staking::types::{AccAddr, ConsAddr, ValAddr};
+
+use crate::coins::{Coin, DecCoins};
 use crate::state::{Config, Params, ValidatorRewards};
 
 /// Validators, delegations and slashes are imported as storage records.
@@ -15,9 +19,9 @@ pub struct InstantiateMsg {
 #[cw_serde]
 pub enum ExecuteMsg {
     /// The sender is the delegator.
-    SetWithdrawAddress { withdraw_address: String },
+    SetWithdrawAddress { withdraw_address: AccAddr },
     /// The sender is the delegator. Response data: `Vec<Coin>`.
-    WithdrawDelegatorReward { validator: String },
+    WithdrawDelegatorReward { validator: ValAddr },
     /// The sender is the validator's operator account. Response data:
     /// `Vec<Coin>`.
     WithdrawValidatorCommission {},
@@ -27,55 +31,9 @@ pub enum ExecuteMsg {
     UpdateParams { params: Params },
     /// Authority only.
     CommunityPoolSpend {
-        recipient: String,
+        recipient: AccAddr,
         amount: Vec<Coin>,
     },
-    /// Staking contract only. Hooks run in order and succeed or fail
-    /// together.
-    StakingHooks { hooks: Vec<StakingHook> },
-}
-
-/// Staking's hooks. Each carries the staking values at the moment the Go
-/// keeper would call the hook, because staking has already written its later
-/// state when this message runs.
-#[cw_serde]
-pub enum StakingHook {
-    AfterValidatorCreated {
-        validator: String,
-    },
-    AfterValidatorRemoved {
-        validator: String,
-    },
-    BeforeDelegationCreated {
-        validator: String,
-        /// Validator tokens before the delegation is added.
-        tokens: Uint256,
-    },
-    /// Pays the delegator's rewards and ends the old delegation record.
-    BeforeDelegationSharesModified {
-        delegator: String,
-        validator: String,
-        stake: Stake,
-    },
-    AfterDelegationModified {
-        delegator: String,
-        validator: String,
-        stake: Stake,
-    },
-    BeforeValidatorSlashed {
-        validator: String,
-        /// Validator tokens before the slash.
-        tokens: Uint256,
-        fraction: Dec,
-    },
-}
-
-/// One delegation's shares and the validator totals that price them.
-#[cw_serde]
-pub struct Stake {
-    pub shares: Dec,
-    pub validator_tokens: Uint256,
-    pub validator_shares: Dec,
 }
 
 /// Called by the host only.
@@ -84,6 +42,9 @@ pub enum SudoMsg {
     /// The host first moves all of the fee collector's coins to the
     /// distribution account, and passes them as `fees`.
     BeginBlock { fees: Vec<Coin>, votes: Vec<Vote> },
+    /// Staking's calls, in the order the Go keeper makes them. Rewards that a
+    /// hook pays must reach the delegator before staking takes its coins.
+    StakingHook(Hook),
     /// Records coins that a native module already moved to the
     /// distribution account for the pool.
     CommunityPoolFunded { amount: Vec<Coin> },
@@ -91,8 +52,7 @@ pub enum SudoMsg {
 
 #[cw_serde]
 pub struct Vote {
-    /// Hex consensus address, as in the last commit.
-    pub address: String,
+    pub validator: ConsAddr,
     pub power: u64,
 }
 
@@ -108,20 +68,20 @@ pub enum QueryMsg {
     /// Period, current rewards, commission and outstanding rewards. Zero
     /// values if the validator has no record.
     #[returns(ValidatorRewards)]
-    ValidatorRewards { validator: String },
-    #[returns(String)]
-    WithdrawAddress { delegator: String },
+    ValidatorRewards { validator: ValAddr },
+    #[returns(AccAddr)]
+    WithdrawAddress { delegator: AccAddr },
     #[returns(DecCoins)]
     DelegationRewards {
-        delegator: String,
-        validator: String,
+        delegator: AccAddr,
+        validator: ValAddr,
     },
     #[returns(DelegationTotalRewardsResponse)]
-    DelegationTotalRewards { delegator: String },
+    DelegationTotalRewards { delegator: AccAddr },
     /// Slashes in height order, at most 100 per page.
     #[returns(Vec<Slash>)]
     ValidatorSlashes {
-        validator: String,
+        validator: ValAddr,
         start_after: Option<(u64, u64)>,
         limit: Option<u32>,
     },
@@ -139,7 +99,7 @@ pub struct DelegationTotalRewardsResponse {
 
 #[cw_serde]
 pub struct DelegationReward {
-    pub validator: String,
+    pub validator: ValAddr,
     pub reward: DecCoins,
 }
 
@@ -154,12 +114,12 @@ pub struct Slash {
 #[cw_serde]
 pub enum HostMsg {
     SendFromModule {
-        to: String,
+        to: AccAddr,
         amount: Vec<Coin>,
     },
     SendFromCaller {
-        from: String,
-        to: String,
+        from: AccAddr,
+        to: AccAddr,
         amount: Vec<Coin>,
     },
 }
@@ -176,33 +136,6 @@ pub enum HostQuery {
     /// Address of the contract registered for a role, or null.
     XContract { role: String },
     /// Whether bank refuses to send coins to this address.
-    BlockedAddr { address: String },
+    BlockedAddr { address: AccAddr },
 }
 impl CustomQuery for HostQuery {}
-
-/// What distribution asks the staking contract. The names match the staking
-/// contract's own `QueryMsg`.
-#[cw_serde]
-pub enum StakingQuery {
-    /// `Vec<Option<Commission>>`, in request order.
-    CommissionsByConsAddr { addresses: Vec<String> },
-    /// `Option<Stake>`. Null if either the validator or delegation is absent.
-    DelegationStake {
-        delegator: String,
-        validator: String,
-    },
-    /// `Vec<ValidatorStake>` in validator address order.
-    DelegatorStakes { delegator: String },
-}
-
-#[cw_serde]
-pub struct Commission {
-    pub validator: String,
-    pub rate: Dec,
-}
-
-#[cw_serde]
-pub struct ValidatorStake {
-    pub validator: String,
-    pub stake: Stake,
-}

@@ -1,74 +1,36 @@
-pub mod decimal;
+#![doc = include_str!("../README.md")]
+pub mod coins;
 pub mod msg;
 pub mod rewards;
 pub mod state;
 
-use bech32::{FromBase32, ToBase32, Variant};
 use nibiru_std::cw::{
     ensure, to_json_binary, Binary, Deps, DepsMut, Env, Event, MessageInfo,
-    Order, QuerierWrapper, QueryRequest, Response, StdError, StdResult,
+    Order, QuerierWrapper, QueryRequest, Response, StdError, StdResult, Storage,
 };
 use nibiru_std::cw_state::Bound;
 use serde::de::DeserializeOwned;
+use x_staking::decimal::LegacyDec as Dec;
+use x_staking::msg::{Hook, QueryMsg as StakingQuery, ValidatorStake};
+use x_staking::types::{AccAddr, Delegation, ValAddr, Validator};
 
-use decimal::{Dec, DecCoins};
+use coins::DecCoins;
 use msg::{
-    Commission, DelegationReward, DelegationTotalRewardsResponse, ExecuteMsg,
-    HostMsg, HostQuery, InstantiateMsg, QueryMsg, Slash, Stake, StakingHook,
-    StakingQuery, SudoMsg, ValidatorStake, Vote,
+    DelegationReward, DelegationTotalRewardsResponse, ExecuteMsg, HostMsg,
+    HostQuery, InstantiateMsg, QueryMsg, Slash, SudoMsg, Vote,
 };
 use state::{
     add_to_pool, Params, COMMUNITY_POOL, CONFIG, PARAMS, SLASHES, VALIDATORS,
     WITHDRAW_ADDRS,
 };
 
-const ACCOUNT_PREFIX: &str = "nibi";
-const OPERATOR_PREFIX: &str = "nibivaloper";
 const STAKING_ROLE: &str = "x/staking";
 const MAX_SLASHES: u32 = 100;
-
-fn decode(prefix: &str, address: &str) -> StdResult<Vec<u8>> {
-    let invalid =
-        || StdError::generic_err(format!("invalid {prefix} address {address}"));
-    let (hrp, words, variant) =
-        bech32::decode(address).map_err(|_| invalid())?;
-    let bytes = Vec::<u8>::from_base32(&words).map_err(|_| invalid())?;
-    ensure!(
-        hrp == prefix
-            && variant == Variant::Bech32
-            && matches!(bytes.len(), 20 | 32)
-            && address.bytes().all(|b| !b.is_ascii_uppercase()),
-        invalid()
-    );
-    Ok(bytes)
-}
-
-fn encode(prefix: &str, bytes: &[u8]) -> StdResult<String> {
-    bech32::encode(prefix, bytes.to_base32(), Variant::Bech32)
-        .map_err(|err| StdError::generic_err(err.to_string()))
-}
-
-fn account(address: &str) -> StdResult<Vec<u8>> {
-    decode(ACCOUNT_PREFIX, address)
-}
-
-fn operator(address: &str) -> StdResult<Vec<u8>> {
-    decode(OPERATOR_PREFIX, address)
-}
-
-pub(crate) fn account_string(bytes: &[u8]) -> StdResult<String> {
-    encode(ACCOUNT_PREFIX, bytes)
-}
-
-pub(crate) fn operator_string(bytes: &[u8]) -> StdResult<String> {
-    encode(OPERATOR_PREFIX, bytes)
-}
 
 impl Params {
     fn validate(&self) -> StdResult<()> {
         ensure!(
-            !self.community_tax.is_negative()
-                && self.community_tax <= Dec::one(),
+            !self.community_tax.is_negative() && self.community_tax <= Dec::ONE,
             StdError::generic_err(
                 "community tax should be non-negative and less than one"
             )
@@ -77,34 +39,59 @@ impl Params {
     }
 }
 
-/// The address registered for the staking role at this height.
-fn staking_contract(querier: &QuerierWrapper<HostQuery>) -> StdResult<String> {
-    let role = STAKING_ROLE.to_string();
-    querier
-        .query::<Option<String>>(&QueryRequest::Custom(HostQuery::XContract {
-            role,
-        }))?
-        .ok_or_else(|| StdError::generic_err("no staking contract"))
+/// The staking contract registered at this height.
+struct Staking<'a> {
+    querier: QuerierWrapper<'a, HostQuery>,
+    address: String,
 }
 
-fn query_staking<T: DeserializeOwned>(
-    querier: &QuerierWrapper<HostQuery>,
-    query: &StakingQuery,
-) -> StdResult<T> {
-    querier.query_wasm_smart(staking_contract(querier)?, query)
-}
+impl<'a> Staking<'a> {
+    fn find(querier: QuerierWrapper<'a, HostQuery>) -> StdResult<Self> {
+        let role = STAKING_ROLE.to_string();
+        let address = querier
+            .query::<Option<String>>(&QueryRequest::Custom(
+                HostQuery::XContract { role },
+            ))?
+            .ok_or_else(|| StdError::generic_err("no staking contract"))?;
+        Ok(Self { querier, address })
+    }
 
-fn delegation_stake(
-    querier: &QuerierWrapper<HostQuery>,
-    delegator: String,
-    validator: String,
-) -> StdResult<Stake> {
-    let query = StakingQuery::DelegationStake {
-        delegator,
-        validator,
-    };
-    query_staking::<Option<Stake>>(querier, &query)?
-        .ok_or_else(|| StdError::generic_err("delegation does not exist"))
+    fn query<T: DeserializeOwned>(&self, msg: &StakingQuery) -> StdResult<T> {
+        self.querier.query_wasm_smart(&self.address, msg)
+    }
+
+    fn stake(&self, operator: ValAddr) -> StdResult<ValidatorStake> {
+        let query = StakingQuery::Validator { operator };
+        self.query::<Option<Validator>>(&query)?
+            .map(|validator| ValidatorStake::from(&validator))
+            .ok_or_else(|| StdError::generic_err("validator does not exist"))
+    }
+
+    fn shares(&self, delegator: AccAddr, validator: ValAddr) -> StdResult<Dec> {
+        let query = StakingQuery::Delegation {
+            delegator,
+            validator,
+        };
+        self.query::<Option<Delegation>>(&query)?
+            .map(|delegation| delegation.shares)
+            .ok_or_else(|| StdError::generic_err("delegation does not exist"))
+    }
+
+    fn delegations(&self, delegator: &AccAddr) -> StdResult<Vec<Delegation>> {
+        let mut all: Vec<Delegation> = vec![];
+        loop {
+            let page: Vec<Delegation> =
+                self.query(&StakingQuery::DelegatorDelegations {
+                    delegator: delegator.clone(),
+                    start_after: all.last().map(|d| d.validator.clone()),
+                    limit: None,
+                })?;
+            if page.is_empty() {
+                return Ok(all);
+            }
+            all.extend(page);
+        }
+    }
 }
 
 #[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
@@ -115,8 +102,6 @@ pub fn instantiate(
     msg: InstantiateMsg,
 ) -> StdResult<Response> {
     reject_funds(&info)?;
-    account(&msg.config.authority)?;
-    account(&msg.config.module_account)?;
     msg.params.validate()?;
     CONFIG.save(deps.storage, &msg.config)?;
     PARAMS.save(deps.storage, &msg.params)?;
@@ -132,12 +117,11 @@ pub fn execute(
     msg: ExecuteMsg,
 ) -> StdResult<Response<HostMsg>> {
     reject_funds(&info)?;
-    let sender = info.sender.into_string();
+    let sender: AccAddr = info.sender.as_str().parse()?;
     let height = env.block.height;
     let storage = deps.storage;
     match msg {
         ExecuteMsg::SetWithdrawAddress { withdraw_address } => {
-            let address = account(&withdraw_address)?;
             let blocked = HostQuery::BlockedAddr {
                 address: withdraw_address.clone(),
             };
@@ -152,30 +136,26 @@ pub fn execute(
                 PARAMS.load(storage)?.withdraw_addr_enabled,
                 StdError::generic_err("set withdraw address disabled")
             );
-            let delegator = account(&sender)?;
-            WITHDRAW_ADDRS.save(storage, &delegator, &Binary(address))?;
+            WITHDRAW_ADDRS.save(storage, &sender.0, &withdraw_address)?;
             Ok(Response::new().add_event(
-                Event::new("set_withdraw_address")
-                    .add_attribute("withdraw_address", withdraw_address),
+                Event::new("set_withdraw_address").add_attribute(
+                    "withdraw_address",
+                    withdraw_address.to_string(),
+                ),
             ))
         }
         ExecuteMsg::WithdrawDelegatorReward { validator } => {
-            let (del, val) = (account(&sender)?, operator(&validator)?);
-            let stake = delegation_stake(&deps.querier, sender, validator)?;
-            let (coins, response) = rewards::withdraw(
-                storage,
-                height,
-                &del,
-                &val,
-                &stake,
-                Response::new(),
-            )?;
-            rewards::start_delegation(storage, height, &del, &val, &stake)?;
+            let staking = Staking::find(deps.querier)?;
+            let stake = staking.stake(validator.clone())?;
+            let shares = staking.shares(sender.clone(), validator)?;
+            let (coins, response) =
+                rewards::withdraw(storage, height, &sender, &stake, shares)?;
+            rewards::start_delegation(storage, height, &sender, &stake, shares)?;
             Ok(response.set_data(to_json_binary(&coins)?))
         }
         ExecuteMsg::WithdrawValidatorCommission {} => {
             let (coins, response) =
-                rewards::withdraw_commission(storage, &account(&sender)?)?;
+                rewards::withdraw_commission(storage, &sender)?;
             Ok(response.set_data(to_json_binary(&coins)?))
         }
         ExecuteMsg::FundCommunityPool { amount } => {
@@ -197,7 +177,6 @@ pub fn execute(
         }
         ExecuteMsg::CommunityPoolSpend { recipient, amount } => {
             ensure_authority(storage, &sender)?;
-            account(&recipient)?;
             rewards::spend_pool(storage, &DecCoins::from_coins(&amount)?)?;
             if amount.is_empty() {
                 return Ok(Response::new());
@@ -208,93 +187,23 @@ pub fn execute(
                 amount,
             }))
         }
-        ExecuteMsg::StakingHooks { hooks } => {
-            ensure!(
-                sender == staking_contract(&deps.querier)?,
-                StdError::generic_err("only staking can call staking hooks")
-            );
-            hooks
-                .into_iter()
-                .try_fold(Response::new(), |response, hook| {
-                    run_hook(storage, height, hook, response)
-                })
-        }
     }
-}
-
-fn run_hook(
-    storage: &mut dyn nibiru_std::cw::Storage,
-    height: u64,
-    hook: StakingHook,
-    response: Response<HostMsg>,
-) -> StdResult<Response<HostMsg>> {
-    match hook {
-        StakingHook::AfterValidatorCreated { validator } => {
-            rewards::create_validator(storage, &operator(&validator)?)?;
-        }
-        StakingHook::AfterValidatorRemoved { validator } => {
-            return rewards::remove_validator(
-                storage,
-                &operator(&validator)?,
-                response,
-            );
-        }
-        StakingHook::BeforeDelegationCreated { validator, tokens } => {
-            let validator = operator(&validator)?;
-            rewards::advance_period(storage, &validator, tokens.try_into()?)?;
-        }
-        StakingHook::BeforeDelegationSharesModified {
-            delegator,
-            validator,
-            stake,
-        } => {
-            let (_, response) = rewards::withdraw(
-                storage,
-                height,
-                &account(&delegator)?,
-                &operator(&validator)?,
-                &stake,
-                response,
-            )?;
-            return Ok(response);
-        }
-        StakingHook::AfterDelegationModified {
-            delegator,
-            validator,
-            stake,
-        } => rewards::start_delegation(
-            storage,
-            height,
-            &account(&delegator)?,
-            &operator(&validator)?,
-            &stake,
-        )?,
-        StakingHook::BeforeValidatorSlashed {
-            validator,
-            tokens,
-            fraction,
-        } => rewards::slash(
-            storage,
-            height,
-            &operator(&validator)?,
-            tokens.try_into()?,
-            fraction,
-        )?,
-    }
-    Ok(response)
 }
 
 #[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
 pub fn sudo(
     deps: DepsMut<HostQuery>,
-    _: Env,
+    env: Env,
     msg: SudoMsg,
 ) -> StdResult<Response<HostMsg>> {
     match msg {
         SudoMsg::BeginBlock { fees, votes } => {
             let fees = DecCoins::from_coins(&fees)?;
-            let shares = voting_shares(&deps.querier, votes)?;
-            rewards::allocate(deps.storage, &fees, shares, Response::new())
+            let shares = voting_shares(deps.querier, votes)?;
+            rewards::allocate(deps.storage, &fees, shares)
+        }
+        SudoMsg::StakingHook(hook) => {
+            run_hook(deps.storage, env.block.height, hook)
         }
         SudoMsg::CommunityPoolFunded { amount } => {
             add_to_pool(deps.storage, &DecCoins::from_coins(&amount)?)?;
@@ -303,34 +212,71 @@ pub fn sudo(
     }
 }
 
+fn run_hook(
+    storage: &mut dyn Storage,
+    height: u64,
+    hook: Hook,
+) -> StdResult<Response<HostMsg>> {
+    match hook {
+        Hook::AfterValidatorCreated { validator, .. } => {
+            rewards::create_validator(storage, &validator.0)?;
+        }
+        Hook::AfterValidatorRemoved { validator, .. } => {
+            return rewards::remove_validator(storage, &validator);
+        }
+        Hook::AfterValidatorBonded { .. } => {}
+        Hook::BeforeDelegationCreated { validator, .. } => {
+            let operator = &validator.operator.0;
+            rewards::advance_period(storage, operator, validator.tokens)?;
+        }
+        Hook::BeforeDelegationSharesModified {
+            delegator,
+            validator,
+            shares,
+        } => {
+            let (_, response) = rewards::withdraw(
+                storage, height, &delegator, &validator, shares,
+            )?;
+            return Ok(response);
+        }
+        Hook::AfterDelegationModified {
+            delegator,
+            validator,
+            shares,
+        } => rewards::start_delegation(
+            storage, height, &delegator, &validator, shares,
+        )?,
+        Hook::BeforeValidatorSlashed {
+            validator,
+            fraction,
+        } => rewards::slash(storage, height, &validator, fraction)?,
+    }
+    Ok(Response::new())
+}
+
 fn voting_shares(
-    querier: &QuerierWrapper<HostQuery>,
+    querier: QuerierWrapper<HostQuery>,
     votes: Vec<Vote>,
 ) -> StdResult<Vec<rewards::Share>> {
     if votes.iter().all(|vote| vote.power == 0) {
         return Ok(vec![]);
     }
-    let (addresses, powers): (Vec<_>, Vec<_>) = votes
+    let staking = Staking::find(querier)?;
+    votes
         .into_iter()
-        .map(|vote| (vote.address, vote.power))
-        .unzip();
-    let query = StakingQuery::CommissionsByConsAddr { addresses };
-    let commissions: Vec<Option<Commission>> = query_staking(querier, &query)?;
-    ensure!(
-        commissions.len() == powers.len(),
-        StdError::generic_err("staking returned the wrong number of voters")
-    );
-    commissions
-        .into_iter()
-        .zip(powers)
-        .map(|(commission, power)| {
-            let commission = commission.ok_or_else(|| {
-                StdError::generic_err("voting validator does not exist")
-            })?;
+        .map(|vote| {
+            // shortcut: one query per voter, until staking has a batch query
+            let query = StakingQuery::ValidatorByConsAddr {
+                cons_addr: vote.validator,
+            };
+            let validator: Validator =
+                staking.query::<Option<_>>(&query)?.ok_or_else(|| {
+                    StdError::generic_err("voting validator does not exist")
+                })?;
             Ok(rewards::Share {
-                validator: operator(&commission.validator)?,
-                commission_rate: commission.rate,
-                power,
+                validator: validator.operator,
+                commission_rate: validator.commission.commission_rates.rate,
+                power: vote.power,
             })
         })
         .collect()
@@ -352,39 +298,43 @@ pub fn query(
         }
         QueryMsg::ValidatorRewards { validator } => to_json_binary(
             &VALIDATORS
-                .may_load(storage, &operator(&validator)?)?
+                .may_load(storage, &validator.0)?
                 .unwrap_or_default(),
         ),
-        QueryMsg::WithdrawAddress { delegator } => to_json_binary(
-            &rewards::withdraw_address(storage, &account(&delegator)?)?,
-        ),
+        QueryMsg::WithdrawAddress { delegator } => {
+            to_json_binary(&rewards::withdraw_address(storage, &delegator)?)
+        }
         QueryMsg::DelegationRewards {
             delegator,
             validator,
         } => {
-            let (del, val) = (account(&delegator)?, operator(&validator)?);
-            let stake = delegation_stake(&deps.querier, delegator, validator)?;
+            let staking = Staking::find(deps.querier)?;
+            let stake = staking.stake(validator.clone())?;
+            let shares = staking.shares(delegator.clone(), validator)?;
             to_json_binary(&rewards::pending(
-                storage, height, &del, &val, &stake,
+                storage, height, &delegator, &stake, shares,
             )?)
         }
         QueryMsg::DelegationTotalRewards { delegator } => {
-            let del = account(&delegator)?;
-            let query = StakingQuery::DelegatorStakes { delegator };
-            let stakes: Vec<ValidatorStake> =
-                query_staking(&deps.querier, &query)?;
+            let staking = Staking::find(deps.querier)?;
             let mut response = DelegationTotalRewardsResponse {
-                rewards: Vec::with_capacity(stakes.len()),
+                rewards: vec![],
                 total: DecCoins::default(),
             };
-            for ValidatorStake { validator, stake } in stakes {
-                let val = operator(&validator)?;
-                let reward =
-                    rewards::pending(storage, height, &del, &val, &stake)?;
+            for delegation in staking.delegations(&delegator)? {
+                let stake = staking.stake(delegation.validator.clone())?;
+                let reward = rewards::pending(
+                    storage,
+                    height,
+                    &delegator,
+                    &stake,
+                    delegation.shares,
+                )?;
                 response.total = response.total.add(&reward)?;
-                response
-                    .rewards
-                    .push(DelegationReward { validator, reward });
+                response.rewards.push(DelegationReward {
+                    validator: delegation.validator,
+                    reward,
+                });
             }
             to_json_binary(&response)
         }
@@ -395,7 +345,7 @@ pub fn query(
         } => {
             let limit = limit.unwrap_or(MAX_SLASHES).min(MAX_SLASHES);
             let slashes: Vec<Slash> = SLASHES
-                .sub_prefix(&operator(&validator)?)
+                .sub_prefix(&validator.0)
                 .range(
                     storage,
                     start_after.map(Bound::exclusive),
@@ -425,13 +375,10 @@ pub fn query(
     }
 }
 
-fn ensure_authority(
-    storage: &dyn nibiru_std::cw::Storage,
-    sender: &str,
-) -> StdResult<()> {
+fn ensure_authority(storage: &dyn Storage, sender: &AccAddr) -> StdResult<()> {
     let authority = CONFIG.load(storage)?.authority;
     ensure!(
-        sender == authority,
+        *sender == authority,
         StdError::generic_err(format!(
             "invalid authority; expected {authority}, got {sender}"
         ))

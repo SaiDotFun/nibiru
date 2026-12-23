@@ -3,12 +3,13 @@ use std::collections::BTreeMap;
 use nibiru_std::cw::{
     from_json,
     testing::{mock_env, mock_info},
-    CosmosMsg, Uint256,
+    CosmosMsg, Uint128, Uint256,
 };
+use x_staking::types::ConsAddr;
 
-use super::trace_test::{answer, deps, Deps};
+use super::trace_test::{deps, serve_staking, validator, Deps};
 use super::*;
-use crate::decimal::Coin;
+use crate::coins::Coin;
 use crate::state::{Config, HISTORICAL, STARTING_INFOS};
 
 const DENOM: &str = "unibi";
@@ -17,38 +18,30 @@ fn dec(text: &str) -> Dec {
     text.parse().unwrap()
 }
 
-fn int(amount: u128) -> Uint256 {
-    Uint256::from(amount)
+fn atomics(value: u64) -> Dec {
+    Dec::from_atomics(&value.to_string()).unwrap()
 }
 
 fn coins(amount: u128) -> Vec<Coin> {
     vec![Coin {
         denom: DENOM.into(),
-        amount: int(amount),
+        amount: amount.into(),
     }]
 }
 
 fn dec_coins(amount: &str) -> DecCoins {
-    DecCoins(vec![decimal::DecCoin {
+    DecCoins(vec![coins::DecCoin {
         denom: DENOM.into(),
         amount: dec(amount),
     }])
 }
 
-fn addr(tag: u8) -> String {
-    account_string(&[tag; 20]).unwrap()
+fn addr(tag: u8) -> AccAddr {
+    AccAddr(vec![tag; 20])
 }
 
-fn val(tag: u8) -> String {
-    operator_string(&[tag; 20]).unwrap()
-}
-
-/// Validator totals as staking keeps them.
-#[derive(Clone)]
-struct Totals {
-    tokens: Uint256,
-    shares: Dec,
-    rate: Dec,
+fn val(tag: u8) -> ValAddr {
+    ValAddr(vec![tag; 20])
 }
 
 /// A chain with this contract and a small staking model. Validators and
@@ -56,7 +49,7 @@ struct Totals {
 struct Chain {
     deps: Deps,
     height: u64,
-    vals: BTreeMap<u8, Totals>,
+    vals: BTreeMap<u8, Validator>,
     dels: BTreeMap<(u8, u8), Dec>,
     received: DecCoins,
     paid: DecCoins,
@@ -115,90 +108,89 @@ impl Chain {
 
     fn execute(
         &mut self,
-        sender: &str,
+        sender: &AccAddr,
         msg: ExecuteMsg,
     ) -> StdResult<Response<HostMsg>> {
         let env = self.env();
-        let info = mock_info(sender, &[]);
+        let info = mock_info(&sender.to_string(), &[]);
         let response = execute(self.deps.as_mut(), env, info, msg)?;
         Ok(self.settle(response))
     }
 
-    fn hooks(&mut self, hooks: Vec<StakingHook>) {
-        self.execute("staking", ExecuteMsg::StakingHooks { hooks })
-            .unwrap();
+    fn hook(&mut self, hook: Hook) {
+        let env = self.env();
+        let msg = SudoMsg::StakingHook(hook);
+        let response = sudo(self.deps.as_mut(), env, msg).unwrap();
+        self.settle(response);
+    }
+
+    fn sync_staking(&mut self) {
+        let delegations = self
+            .dels
+            .iter()
+            .map(|((d, v), shares)| Delegation {
+                delegator: addr(*d),
+                validator: val(*v),
+                shares: *shares,
+            })
+            .collect();
+        let validators = self.vals.values().cloned().collect();
+        serve_staking(&mut self.deps, validators, delegations);
     }
 
     fn query<T: DeserializeOwned>(&self, msg: QueryMsg) -> T {
         from_json(query(self.deps.as_ref(), self.env(), msg).unwrap()).unwrap()
     }
 
-    fn stake(&self, d: u8, v: u8) -> Stake {
-        let totals = &self.vals[&v];
-        Stake {
-            shares: self.dels[&(d, v)],
-            validator_tokens: totals.tokens,
-            validator_shares: totals.shares,
-        }
+    fn stake(&self, v: u8) -> ValidatorStake {
+        ValidatorStake::from(&self.vals[&v])
     }
 
     fn create(&mut self, v: u8, tokens: u128, rate: &str) {
-        let totals = Totals {
-            tokens: int(0),
-            shares: Dec::ZERO,
-            rate: dec(rate),
-        };
-        self.vals.insert(v, totals);
-        self.hooks(vec![StakingHook::AfterValidatorCreated {
+        let new = validator(val(v), Uint128::zero(), Dec::ZERO, dec(rate));
+        self.vals.insert(v, new);
+        self.hook(Hook::AfterValidatorCreated {
             validator: val(v),
-        }]);
+            consensus_pubkey: Binary::default(),
+        });
         self.delegate(v, v, tokens);
     }
 
-    fn delegate(&mut self, d: u8, v: u8, tokens: u128) {
-        let before = if self.dels.contains_key(&(d, v)) {
-            StakingHook::BeforeDelegationSharesModified {
-                delegator: addr(d),
-                validator: val(v),
-                stake: self.stake(d, v),
-            }
-        } else {
-            StakingHook::BeforeDelegationCreated {
-                validator: val(v),
-                tokens: self.vals[&v].tokens,
-            }
-        };
-        let totals = self.vals.get_mut(&v).unwrap();
-        let shares = if totals.shares.is_zero() {
-            int(tokens).try_into().unwrap()
-        } else {
-            let tokens_before = totals.tokens.try_into().unwrap();
-            let product = totals.shares.mul_int(int(tokens)).unwrap();
-            product.quo_truncate(tokens_before).unwrap()
-        };
-        totals.tokens += int(tokens);
-        totals.shares = totals.shares.add(shares).unwrap();
-        let held = self.dels.entry((d, v)).or_insert(Dec::ZERO);
-        *held = held.add(shares).unwrap();
-        let after = self.after_modified(d, v);
-        self.hooks(vec![before, after]);
+    fn before_modified(&mut self, d: u8, v: u8) {
+        self.hook(Hook::BeforeDelegationSharesModified {
+            delegator: addr(d),
+            validator: self.stake(v),
+            shares: self.dels[&(d, v)],
+        });
     }
 
-    fn after_modified(&self, d: u8, v: u8) -> StakingHook {
-        StakingHook::AfterDelegationModified {
+    fn after_modified(&mut self, d: u8, v: u8) {
+        self.hook(Hook::AfterDelegationModified {
             delegator: addr(d),
-            validator: val(v),
-            stake: self.stake(d, v),
+            validator: self.stake(v),
+            shares: self.dels[&(d, v)],
+        });
+    }
+
+    fn delegate(&mut self, d: u8, v: u8, tokens: u128) {
+        if self.dels.contains_key(&(d, v)) {
+            self.before_modified(d, v);
+        } else {
+            self.hook(Hook::BeforeDelegationCreated {
+                delegator: addr(d),
+                validator: self.stake(v),
+            });
         }
+        let totals = self.vals.get_mut(&v).unwrap();
+        let shares = totals.add_tokens(tokens.into()).unwrap();
+        let held = self.dels.entry((d, v)).or_insert(Dec::ZERO);
+        *held = held.add(shares).unwrap();
+        self.after_modified(d, v);
     }
 
     /// Removes a part of a delegation. The last one removes the validator.
     fn undelegate(&mut self, d: u8, v: u8, part: Dec) {
-        let mut hooks = vec![StakingHook::BeforeDelegationSharesModified {
-            delegator: addr(d),
-            validator: val(v),
-            stake: self.stake(d, v),
-        }];
+        self.before_modified(d, v);
         let held = self.dels[&(d, v)];
         let shares = held.mul(part).unwrap();
         let left = held.sub(shares).unwrap();
@@ -206,39 +198,29 @@ impl Chain {
             self.dels.remove(&(d, v));
         } else {
             self.dels.insert((d, v), left);
-            hooks.push(self.after_modified(d, v));
+            self.after_modified(d, v);
         }
         let totals = self.vals.get_mut(&v).unwrap();
-        let remaining = totals.shares.sub(shares).unwrap();
-        if remaining.is_zero() {
+        totals.remove_shares(shares).unwrap();
+        if totals.delegator_shares.is_zero() {
             self.vals.remove(&v);
-            hooks.push(StakingHook::AfterValidatorRemoved { validator: val(v) });
-        } else {
-            let worth = shares.mul_int(totals.tokens).unwrap();
-            let worth = worth.quo(totals.shares).unwrap();
-            totals.tokens -= worth.truncate_int().unwrap();
-            totals.shares = remaining;
+            self.hook(Hook::AfterValidatorRemoved {
+                validator: val(v),
+                cons_addr: ConsAddr(vec![v; 20]),
+            });
         }
-        self.hooks(hooks);
     }
 
     fn slash(&mut self, v: u8, fraction: &str) {
-        let totals = self.vals.get_mut(&v).unwrap();
-        let tokens = totals.tokens;
-        let whole = Dec::try_from(tokens).unwrap();
-        let burn = whole.mul(dec(fraction)).unwrap().truncate_int().unwrap();
-        totals.tokens = tokens - burn;
-        // Staking rounds the effective fraction up.
-        let burned = Dec::try_from(burn).unwrap();
-        let mut fraction = burned.quo_truncate(whole).unwrap();
-        if fraction.mul_int(tokens).unwrap() < burned {
-            fraction = fraction.add(Dec::atomics(1)).unwrap();
-        }
-        self.hooks(vec![StakingHook::BeforeValidatorSlashed {
-            validator: val(v),
-            tokens,
+        let validator = self.stake(v);
+        let tokens = Dec::from_int(validator.tokens);
+        let burn = tokens.mul(dec(fraction)).unwrap().truncate_int().unwrap();
+        let fraction = Dec::from_int(burn).quo_round_up(tokens).unwrap();
+        self.hook(Hook::BeforeValidatorSlashed {
+            validator,
             fraction,
-        }]);
+        });
+        self.vals.get_mut(&v).unwrap().tokens -= burn;
     }
 
     fn begin_block(
@@ -247,14 +229,7 @@ impl Chain {
         powers: &[(u8, u64)],
     ) -> Response<HostMsg> {
         self.height += 1;
-        let commissions: Vec<_> = powers
-            .iter()
-            .map(|(v, _)| Commission {
-                validator: val(*v),
-                rate: self.vals[v].rate,
-            })
-            .collect();
-        answer(&mut self.deps, commissions);
+        self.sync_staking();
         self.received = self
             .received
             .add(&DecCoins::from_coins(&fees).unwrap())
@@ -262,7 +237,7 @@ impl Chain {
         let votes = powers
             .iter()
             .map(|(v, power)| Vote {
-                address: format!("{v:02X}").repeat(20),
+                validator: ConsAddr(vec![*v; 20]),
                 power: *power,
             })
             .collect();
@@ -274,8 +249,8 @@ impl Chain {
     /// Gives a validator exact rewards, without the community tax.
     fn reward(&mut self, v: u8, amount: u128) {
         let share = rewards::Share {
-            validator: vec![v; 20],
-            commission_rate: self.vals[&v].rate,
+            validator: val(v),
+            commission_rate: self.vals[&v].commission.commission_rates.rate,
             power: 1,
         };
         let fees = DecCoins::from_coins(&coins(amount)).unwrap();
@@ -287,12 +262,11 @@ impl Chain {
             })
             .unwrap();
         let storage = &mut self.deps.storage;
-        rewards::allocate(storage, &fees, vec![share], Response::new()).unwrap();
+        rewards::allocate(storage, &fees, vec![share]).unwrap();
     }
 
     fn withdraw(&mut self, d: u8, v: u8) -> StdResult<Vec<Coin>> {
-        let stake = self.dels.contains_key(&(d, v)).then(|| self.stake(d, v));
-        answer(&mut self.deps, stake);
+        self.sync_staking();
         let msg = ExecuteMsg::WithdrawDelegatorReward { validator: val(v) };
         let response = self.execute(&addr(d), msg)?;
         from_json(response.data.unwrap())
@@ -304,8 +278,7 @@ impl Chain {
     }
 
     fn pending(&mut self, d: u8, v: u8) -> DecCoins {
-        let stake = self.stake(d, v);
-        answer(&mut self.deps, stake);
+        self.sync_staking();
         self.query(QueryMsg::DelegationRewards {
             delegator: addr(d),
             validator: val(v),
@@ -335,37 +308,22 @@ impl Chain {
 }
 
 #[test]
-fn decimal_rounding_matches_go() {
-    // Half to even on both signs, and truncation toward zero.
-    for (value, rounded, truncated) in [
-        ("0.000000000000000001", "0.000000000000000000", "0"),
-        ("0.000000000000000003", "0.000000000000000002", "1"),
-        ("-0.000000000000000003", "-0.000000000000000002", "-1"),
-        ("0.000000000000000005", "0.000000000000000002", "2"),
-    ] {
-        let (value, half) = (dec(value), dec("0.5"));
-        assert_eq!(value.mul(half).unwrap().to_string(), rounded);
-        assert_eq!(value.quo(dec("2")).unwrap().to_string(), rounded);
-        let truncated = Dec::atomics(1).mul(dec(truncated)).unwrap();
-        assert_eq!(value.mul_truncate(half).unwrap(), truncated);
-        assert_eq!(value.quo_truncate(dec("2")).unwrap(), truncated);
-    }
-    assert!(dec("1").quo(Dec::ZERO).is_err());
-    let max = Dec::try_from(Uint256::MAX).unwrap();
-    assert_eq!(max.truncate_int().unwrap(), Uint256::MAX);
-    assert!(max.add(max).is_err());
-    assert!(max.mul(max).is_err());
-    assert!(dec("-1").truncate_int().is_err());
-    for bad in ["", "-", ".5", "1.", "+1", "1e3", "0.1234567890123456789"] {
-        assert!(bad.parse::<Dec>().is_err(), "{bad}");
-    }
+fn coins_use_all_256_bits() {
+    let max = vec![Coin {
+        denom: DENOM.into(),
+        amount: Uint256::MAX,
+    }];
+    let decimal = DecCoins::from_coins(&max).unwrap();
+    assert_eq!(decimal.truncate().unwrap(), (max, DecCoins::default()));
+    assert!(decimal.add(&decimal).is_err());
+    assert!(DecCoins::default().sub(&decimal).is_err());
 }
 
 #[test]
 fn rejects_unsorted_duplicate_and_zero_coins() {
-    let coin = |denom: &str, amount| Coin {
+    let coin = |denom: &str, amount: u128| Coin {
         denom: denom.into(),
-        amount: int(amount),
+        amount: amount.into(),
     };
     for bad in [
         vec![coin("b", 1), coin("a", 1)],
@@ -569,8 +527,7 @@ fn full_commission_pays_delegators_a_zero_coin() {
         chain.height += 1;
         chain.reward(1, 20);
     }
-    let stake = chain.stake(1, 1);
-    answer(&mut chain.deps, stake);
+    chain.sync_staking();
     let msg = ExecuteMsg::WithdrawDelegatorReward { validator: val(1) };
     let response = chain.execute(&addr(1), msg).unwrap();
     assert!(response.messages.is_empty());
@@ -597,7 +554,7 @@ fn withdraw_address_needs_permission_and_an_open_recipient() {
     chain.execute(&addr(201), params(true)).unwrap();
     chain.execute(&addr(1), set(9)).unwrap();
     assert!(chain.execute(&addr(1), set(200)).is_err());
-    let to: String =
+    let to: AccAddr =
         chain.query(QueryMsg::WithdrawAddress { delegator: addr(1) });
     assert_eq!(to, addr(9));
     // The validator's commission follows its operator account's address.
@@ -684,18 +641,35 @@ fn params_need_authority_and_a_valid_tax() {
 }
 
 #[test]
-fn only_staking_runs_hooks_and_calls_carry_no_funds() {
+fn calls_carry_no_funds() {
     let mut chain = Chain::new();
-    for sender in [addr(1), addr(200), addr(201)] {
-        let hooks =
-            vec![StakingHook::AfterValidatorCreated { validator: val(1) }];
-        let msg = ExecuteMsg::StakingHooks { hooks };
-        assert!(chain.execute(&sender, msg).is_err());
-    }
-    let info = mock_info(&addr(1), &nibiru_std::cw::coins(1, DENOM));
+    let funds = nibiru_std::cw::coins(1, DENOM);
+    let info = mock_info(&addr(1).to_string(), &funds);
     let msg = ExecuteMsg::FundCommunityPool { amount: coins(1) };
     assert!(execute(chain.deps.as_mut(), mock_env(), info, msg).is_err());
-    assert!(chain.withdraw(1, 1).is_err());
+}
+
+#[test]
+fn total_rewards_cover_every_delegation() {
+    let mut chain = Chain::new();
+    for v in 1..=5 {
+        chain.create(v, 100, "0");
+        chain.delegate(9, v, 100);
+    }
+    chain.height += 1;
+    for v in 1..=5 {
+        chain.reward(v, 20);
+    }
+    chain.sync_staking();
+    let query = QueryMsg::DelegationTotalRewards { delegator: addr(9) };
+    let response: DelegationTotalRewardsResponse = chain.query(query);
+    let validators: Vec<_> =
+        response.rewards.into_iter().map(|r| r.validator).collect();
+    assert_eq!(validators, (1..=5).map(val).collect::<Vec<_>>());
+    assert_eq!(response.total, dec_coins("50"));
+    // Validators and delegations that staking does not know are errors.
+    assert!(chain.withdraw(9, 6).is_err());
+    assert!(chain.withdraw(8, 1).is_err());
 }
 
 #[test]
@@ -711,7 +685,7 @@ fn random_sequences_conserve_every_coin() {
         };
         let mut chain = Chain::new();
         for v in 1..=3 {
-            let rate = Dec::atomics(random(1_000_000_000_000_000_000));
+            let rate = atomics(random(1_000_000_000_000_000_000));
             let rate = rate.to_string();
             chain.create(v, 1 + u128::from(random(1 << 40)), &rate);
         }
@@ -736,11 +710,11 @@ fn random_sequences_conserve_every_coin() {
                     chain.delegate(d, v, 1 + u128::from(random(1 << 42)));
                 }
                 6 if delegated => {
-                    let part = Dec::atomics(random(1_000_000_000_000_000_001));
+                    let part = atomics(random(1_000_000_000_000_000_001));
                     chain.undelegate(d, v, part);
                 }
                 7 if !chain.vals[&v].tokens.is_zero() => {
-                    let part = Dec::atomics(random(300_000_000_000_000_000));
+                    let part = atomics(random(300_000_000_000_000_000));
                     chain.slash(v, &part.to_string());
                 }
                 8 if delegated => {
@@ -764,7 +738,7 @@ fn random_sequences_conserve_every_coin() {
         // When everyone leaves, only the community pool holds coins.
         chain.height += 1;
         for (d, v) in chain.dels.clone().into_keys() {
-            chain.undelegate(d, v, Dec::one());
+            chain.undelegate(d, v, Dec::ONE);
         }
         chain.assert_conserved();
         let holdings: DecCoins = chain.query(QueryMsg::Holdings {});

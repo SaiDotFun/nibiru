@@ -7,7 +7,6 @@ package parity
 import (
 	"bufio"
 	"bytes"
-	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -44,10 +43,10 @@ var (
 // step is one contract call and its expected outcome.
 type step struct {
 	Height uint64 `json:"height"`
-	Entry  string `json:"entry"` // init, execute, sudo or query
+	Entry  string `json:"entry"` // init, execute, sudo, hooks or query
 	Sender string `json:"sender,omitempty"`
-	Msg    any    `json:"msg"`
-	// Staking is the staking contract's answer to the call's one query.
+	Msg    any    `json:"msg"` // for "hooks", a list of sudo messages
+	// Staking is the staking state that the call may query.
 	Staking any     `json:"staking,omitempty"`
 	OK      bool    `json:"ok"`
 	Data    any     `json:"data,omitempty"`
@@ -167,20 +166,32 @@ type recorder struct {
 	hooks   []any // hooks of the running staking operation
 }
 
-func (r *recorder) stake(d sdk.AccAddress, v sdk.ValAddress) any {
-	val, ok := r.staking.vals[string(v)]
-	del, found := r.staking.dels[string(v)+string(d)]
-	if !ok || !found {
-		return nil
+func (r *recorder) stake(v sdk.ValAddress) obj {
+	val := r.staking.vals[string(v)]
+	return obj{"operator": v.String(), "tokens": val.Tokens, "delegator_shares": val.DelegatorShares}
+}
+
+// stakingState is what x-staking's queries return for a delegator's
+// delegations, or for every validator if d is nil.
+func (r *recorder) stakingState(d sdk.AccAddress) any {
+	vals, dels := []any{}, []any{}
+	for _, key := range sortedKeys(r.staking.vals) {
+		v := sdk.ValAddress(key)
+		val := r.stake(v)
+		val["rate"] = r.staking.vals[key].Commission.Rate
+		vals = append(vals, val)
+		if del, ok := r.staking.dels[key+string(d)]; ok {
+			dels = append(dels, obj{"delegator": d.String(), "validator": v.String(), "shares": del.Shares})
+		}
 	}
-	return obj{"shares": del.Shares, "validator_tokens": val.Tokens, "validator_shares": val.DelegatorShares}
+	return obj{"validators": vals, "delegations": dels}
 }
 
 func (r *recorder) hook(name string, fields obj, err error) {
 	if err != nil {
 		panic(err)
 	}
-	r.hooks = append(r.hooks, obj{name: fields})
+	r.hooks = append(r.hooks, obj{"staking_hook": obj{name: fields}})
 }
 
 // run applies one operation atomically and records it.
@@ -198,7 +209,7 @@ func (r *recorder) run(s step, op func(ctx sdk.Context) (any, error)) bool {
 		s.OK, s.Data = err == nil, data
 	}()
 	if s.Msg == nil {
-		s.Msg = obj{"staking_hooks": obj{"hooks": r.hooks}}
+		s.Msg = r.hooks
 	}
 	if s.OK && s.Entry != "query" {
 		write()
@@ -317,25 +328,24 @@ func (r *recorder) delegate(ctx sdk.Context, d sdk.AccAddress, v sdk.ValAddress,
 	val := r.staking.vals[string(v)]
 	del, found := r.staking.dels[key]
 	if found {
-		stake := r.stake(d, v)
-		r.hook("before_delegation_shares_modified", obj{"delegator": d.String(), "validator": v.String(), "stake": stake},
+		r.hook("before_delegation_shares_modified", obj{"delegator": d.String(), "validator": r.stake(v), "shares": del.Shares},
 			r.k.Hooks().BeforeDelegationSharesModified(ctx, d, v))
 	} else {
 		del = stakingtypes.NewDelegation(d, v, sdk.ZeroDec())
-		r.hook("before_delegation_created", obj{"validator": v.String(), "tokens": val.Tokens},
+		r.hook("before_delegation_created", obj{"delegator": d.String(), "validator": r.stake(v)},
 			r.k.Hooks().BeforeDelegationCreated(ctx, d, v))
 	}
 	val, shares := val.AddTokensFromDel(amt)
 	del.Shares = del.Shares.Add(shares)
 	r.staking.vals[string(v)], r.staking.dels[key] = val, del
-	r.hook("after_delegation_modified", obj{"delegator": d.String(), "validator": v.String(), "stake": r.stake(d, v)},
+	r.hook("after_delegation_modified", obj{"delegator": d.String(), "validator": r.stake(v), "shares": del.Shares},
 		r.k.Hooks().AfterDelegationModified(ctx, d, v))
 	return nil
 }
 
 func (r *recorder) unbond(ctx sdk.Context, d sdk.AccAddress, v sdk.ValAddress, all bool) error {
 	key := string(v) + string(d)
-	r.hook("before_delegation_shares_modified", obj{"delegator": d.String(), "validator": v.String(), "stake": r.stake(d, v)},
+	r.hook("before_delegation_shares_modified", obj{"delegator": d.String(), "validator": r.stake(v), "shares": r.staking.dels[key].Shares},
 		r.k.Hooks().BeforeDelegationSharesModified(ctx, d, v))
 	del := r.staking.dels[key]
 	shares := del.Shares
@@ -347,13 +357,13 @@ func (r *recorder) unbond(ctx sdk.Context, d sdk.AccAddress, v sdk.ValAddress, a
 		delete(r.staking.dels, key)
 	} else {
 		r.staking.dels[key] = del
-		r.hook("after_delegation_modified", obj{"delegator": d.String(), "validator": v.String(), "stake": r.stake(d, v)},
+		r.hook("after_delegation_modified", obj{"delegator": d.String(), "validator": r.stake(v), "shares": del.Shares},
 			r.k.Hooks().AfterDelegationModified(ctx, d, v))
 	}
 	val, _ := r.staking.vals[string(v)].RemoveDelShares(shares)
 	r.staking.vals[string(v)] = val
 	if val.DelegatorShares.IsZero() {
-		r.hook("after_validator_removed", obj{"validator": v.String()},
+		r.hook("after_validator_removed", obj{"validator": v.String(), "cons_addr": sdk.ConsAddress(v).String()},
 			r.k.Hooks().AfterValidatorRemoved(ctx, sdk.ConsAddress(v), v))
 		delete(r.staking.vals, string(v))
 	}
@@ -370,7 +380,7 @@ func (r *recorder) createValidator(ctx sdk.Context) error {
 		OperatorAddress: v.String(), Tokens: sdk.ZeroInt(), DelegatorShares: sdk.ZeroDec(),
 		Commission: stakingtypes.NewCommission(r.fraction(), sdk.OneDec(), sdk.OneDec()),
 	}
-	r.hook("after_validator_created", obj{"validator": v.String()}, r.k.Hooks().AfterValidatorCreated(ctx, v))
+	r.hook("after_validator_created", obj{"validator": v.String(), "consensus_pubkey": make([]byte, 32)}, r.k.Hooks().AfterValidatorCreated(ctx, v))
 	return r.delegate(ctx, sdk.AccAddress(v), v, r.amount(15))
 }
 
@@ -378,7 +388,7 @@ func (r *recorder) slash(ctx sdk.Context, v sdk.ValAddress) error {
 	val := r.staking.vals[string(v)]
 	burn := sdk.MinInt(sdk.NewDecFromInt(val.Tokens).Mul(r.fraction()).TruncateInt(), val.Tokens)
 	fraction := sdk.NewDecFromInt(burn).QuoRoundUp(sdk.NewDecFromInt(val.Tokens))
-	r.hook("before_validator_slashed", obj{"validator": v.String(), "tokens": val.Tokens, "fraction": fraction},
+	r.hook("before_validator_slashed", obj{"validator": r.stake(v), "fraction": fraction},
 		r.k.Hooks().BeforeValidatorSlashed(ctx, v, fraction))
 	r.staking.vals[string(v)] = val.RemoveTokens(burn)
 	return nil
@@ -388,19 +398,18 @@ func (r *recorder) beginBlock() {
 	r.ctx = r.ctx.WithBlockHeight(r.ctx.BlockHeight() + int64(1+r.r.Intn(3)))
 	r.bank.fees = r.coins()
 	var votes []abci.VoteInfo
-	msgVotes, commissions, total := []any{}, []any{}, int64(0)
+	msgVotes, total := []any{}, int64(0)
 	for _, key := range sortedKeys(r.staking.vals) {
 		if r.r.Intn(5) == 0 {
 			continue
 		}
-		val, power := r.staking.vals[key], r.r.Int63n(1_000_000)
+		power := r.r.Int63n(1_000_000)
 		total += power
 		votes = append(votes, abci.VoteInfo{Validator: abci.Validator{Address: []byte(key), Power: power}})
-		msgVotes = append(msgVotes, obj{"address": strings.ToUpper(hex.EncodeToString([]byte(key))), "power": power})
-		commissions = append(commissions, obj{"validator": val.OperatorAddress, "rate": val.Commission.Rate})
+		msgVotes = append(msgVotes, obj{"validator": sdk.ConsAddress(key).String(), "power": power})
 	}
 	ok := r.run(step{
-		Entry: "sudo", Msg: obj{"begin_block": obj{"fees": r.bank.fees, "votes": msgVotes}}, Staking: commissions,
+		Entry: "sudo", Msg: obj{"begin_block": obj{"fees": r.bank.fees, "votes": msgVotes}}, Staking: r.stakingState(nil),
 	}, func(ctx sdk.Context) (any, error) {
 		r.k.AllocateTokens(ctx, total, votes)
 		return nil, nil
@@ -409,7 +418,7 @@ func (r *recorder) beginBlock() {
 }
 
 func (r *recorder) stakingOp(op func(ctx sdk.Context) error) {
-	ok := r.run(step{Entry: "execute", Sender: "staking"}, func(ctx sdk.Context) (any, error) { return nil, op(ctx) })
+	ok := r.run(step{Entry: "hooks"}, func(ctx sdk.Context) (any, error) { return nil, op(ctx) })
 	require.True(r.t, ok)
 }
 
@@ -450,7 +459,7 @@ func (r *recorder) next() {
 			d = sdk.AccAddress(v)
 		}
 		r.run(step{
-			Entry: "execute", Sender: d.String(), Staking: r.stake(d, v),
+			Entry: "execute", Sender: d.String(), Staking: r.stakingState(d),
 			Msg: obj{"withdraw_delegator_reward": obj{"validator": v.String()}},
 		}, func(ctx sdk.Context) (any, error) { return r.k.WithdrawDelegationRewards(ctx, d, v) })
 	case n < 80:
@@ -519,13 +528,8 @@ func (r *recorder) next() {
 		if r.r.Intn(2) == 0 {
 			d = sdk.AccAddress(v)
 		}
-		stakes := []any{}
-		r.staking.IterateDelegations(r.ctx, d, func(_ int64, del stakingtypes.DelegationI) bool {
-			stakes = append(stakes, obj{"validator": del.GetValidatorAddr().String(), "stake": r.stake(d, del.GetValidatorAddr())})
-			return false
-		})
 		r.run(step{
-			Entry: "query", Staking: stakes,
+			Entry: "query", Staking: r.stakingState(d),
 			Msg: obj{"delegation_total_rewards": obj{"delegator": d.String()}},
 		}, func(ctx sdk.Context) (any, error) {
 			res, err := keeper.NewQuerier(r.k).DelegationTotalRewards(ctx, &types.QueryDelegationTotalRewardsRequest{
@@ -583,6 +587,7 @@ func TestTrace(t *testing.T) {
 	config := sdk.GetConfig()
 	config.SetBech32PrefixForAccount("nibi", "nibipub")
 	config.SetBech32PrefixForValidator("nibivaloper", "nibivaloperpub")
+	config.SetBech32PrefixForConsensusNode("nibivalcons", "nibivalconspub")
 	sdk.DefaultBondDenom = "unibi"
 
 	var buf bytes.Buffer

@@ -6,14 +6,17 @@ use nibiru_std::cw::{StdResult, Storage};
 use nibiru_std::cw_schema::cw_serde;
 use nibiru_std::cw_state::{Item, Map};
 
-use crate::decimal::{Dec, DecCoins};
+use x_staking::decimal::LegacyDec as Dec;
+use x_staking::types::AccAddr;
+
+use crate::coins::DecCoins;
 
 pub const CONFIG: Item<Config> = Item::new("config");
 pub const PARAMS: Item<Params> = Item::new("params");
 /// Go `FeePool.CommunityPool`.
 pub const COMMUNITY_POOL: Item<DecCoins> = Item::new("pool");
-/// Withdraw address bytes by delegator. Absent means the delegator itself.
-pub const WITHDRAW_ADDRS: Map<&[u8], nibiru_std::cw::Binary> = Map::new("w");
+/// Withdraw address by delegator. Absent means the delegator itself.
+pub const WITHDRAW_ADDRS: Map<&[u8], AccAddr> = Map::new("w");
 pub const VALIDATORS: Map<&[u8], ValidatorRewards> = Map::new("v");
 /// Key: validator, period.
 pub const HISTORICAL: Map<(&[u8], u64), HistoricalRewards> = Map::new("h");
@@ -25,9 +28,9 @@ pub const SLASHES: Map<(&[u8], u64, u64), Dec> = Map::new("s");
 #[cw_serde]
 pub struct Config {
     /// May change params and spend from the community pool (gov module).
-    pub authority: String,
+    pub authority: AccAddr,
     /// The distribution module account, which holds every coin.
-    pub module_account: String,
+    pub module_account: AccAddr,
     /// Names the zero coin reported when a withdrawal pays nothing.
     pub base_denom: String,
 }

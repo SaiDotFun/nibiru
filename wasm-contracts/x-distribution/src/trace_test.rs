@@ -2,21 +2,23 @@
 use nibiru_std::cw::{
     from_json,
     testing::{mock_env, mock_info, MockApi, MockQuerier, MockStorage},
-    to_json_vec, Attribute, ContractResult, CosmosMsg, Order, OwnedDeps,
-    Storage, SystemResult,
+    Attribute, ContractResult, CosmosMsg, Order, OwnedDeps, Storage,
+    SystemResult, Timestamp, Uint128, WasmQuery,
 };
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
 
+use x_staking::types::{Commission, CommissionRates};
+
 use super::*;
-use crate::decimal::Coin;
+use crate::coins::Coin;
 use crate::state::{HISTORICAL, STARTING_INFOS};
 
 pub type Deps =
     OwnedDeps<MockStorage, MockApi, MockQuerier<HostQuery>, HostQuery>;
 
 /// Deps whose host registers "staking" and blocks one address.
-pub fn deps(blocked: String) -> Deps {
+pub fn deps(blocked: AccAddr) -> Deps {
     OwnedDeps {
         storage: MockStorage::default(),
         api: MockApi::default(),
@@ -38,12 +40,94 @@ pub fn deps(blocked: String) -> Deps {
     }
 }
 
-/// Answers the next staking queries with one JSON value.
-pub fn answer(deps: &mut Deps, value: impl serde::Serialize) {
-    let binary = to_json_binary(&value).unwrap();
-    deps.querier.update_wasm(move |_| {
-        SystemResult::Ok(ContractResult::Ok(binary.clone()))
+/// A validator in the staking contract. Its consensus address has the same
+/// bytes as its operator address.
+pub fn validator(
+    operator: ValAddr,
+    tokens: Uint128,
+    delegator_shares: Dec,
+    rate: Dec,
+) -> Validator {
+    let commission = Commission {
+        commission_rates: CommissionRates {
+            rate,
+            max_rate: Dec::ONE,
+            max_change_rate: Dec::ONE,
+        },
+        update_time: Timestamp::from_nanos(0),
+    };
+    Validator {
+        tokens,
+        delegator_shares,
+        ..Validator::new(
+            operator,
+            [0; 32],
+            Default::default(),
+            commission,
+            Uint128::one(),
+        )
+    }
+}
+
+/// Answers x-staking's queries from this state. Pages hold two delegations.
+pub fn serve_staking(
+    deps: &mut Deps,
+    validators: Vec<Validator>,
+    delegations: Vec<Delegation>,
+) {
+    deps.querier.update_wasm(move |query| {
+        let WasmQuery::Smart { contract_addr, msg } = query else {
+            panic!("unexpected query {query:?}")
+        };
+        assert_eq!(contract_addr, "staking");
+        let find =
+            |bytes: &[u8]| validators.iter().find(|v| v.operator.0 == bytes);
+        let answer =
+            match from_json(msg).unwrap() {
+                StakingQuery::Validator { operator } => {
+                    to_json_binary(&find(&operator.0))
+                }
+                StakingQuery::ValidatorByConsAddr { cons_addr } => {
+                    to_json_binary(&find(&cons_addr.0))
+                }
+                StakingQuery::Delegation {
+                    delegator,
+                    validator,
+                } => to_json_binary(&delegations.iter().find(|d| {
+                    d.delegator == delegator && d.validator == validator
+                })),
+                StakingQuery::DelegatorDelegations {
+                    delegator,
+                    start_after,
+                    ..
+                } => to_json_binary(
+                    &delegations
+                        .iter()
+                        .filter(|d| {
+                            d.delegator == delegator
+                                && Some(&d.validator) > start_after.as_ref()
+                        })
+                        .take(2)
+                        .collect::<Vec<_>>(),
+                ),
+                other => panic!("unexpected query {other:?}"),
+            };
+        SystemResult::Ok(ContractResult::Ok(answer.unwrap()))
     });
+}
+
+#[derive(Deserialize, Default)]
+struct StakingState {
+    validators: Vec<TraceValidator>,
+    delegations: Vec<Delegation>,
+}
+
+#[derive(Deserialize)]
+struct TraceValidator {
+    operator: ValAddr,
+    tokens: Uint128,
+    delegator_shares: Dec,
+    rate: Dec,
 }
 
 #[derive(Deserialize)]
@@ -54,7 +138,7 @@ struct Step {
     sender: String,
     msg: Value,
     #[serde(default)]
-    staking: Value,
+    staking: StakingState,
     ok: bool,
     #[serde(default)]
     data: Value,
@@ -68,7 +152,7 @@ struct Step {
 
 #[derive(Deserialize, Debug, PartialEq)]
 struct Send {
-    to: String,
+    to: AccAddr,
     amount: Vec<Coin>,
 }
 
@@ -93,8 +177,8 @@ fn copy(storage: &MockStorage) -> MockStorage {
 /// The same text and FNV-1a hash as the recorder's `hash`.
 fn state_hash(storage: &MockStorage) -> String {
     let all = Order::Ascending;
-    let account = |bytes: &[u8]| account_string(bytes).unwrap();
-    let operator = |bytes: &[u8]| operator_string(bytes).unwrap();
+    let account = |bytes: &[u8]| AccAddr(bytes.to_vec());
+    let operator = |bytes: &[u8]| ValAddr(bytes.to_vec());
     let mut lines = vec![format!("p {}", COMMUNITY_POOL.load(storage).unwrap())];
     lines.extend(VALIDATORS.range(storage, None, None, all).map(|entry| {
         let (v, r) = entry.unwrap();
@@ -128,7 +212,7 @@ fn state_hash(storage: &MockStorage) -> String {
     }));
     lines.extend(WITHDRAW_ADDRS.range(storage, None, None, all).map(|entry| {
         let (d, a) = entry.unwrap();
-        format!("w {} {}", account(&d), account(&a))
+        format!("w {} {a}", account(&d))
     }));
     lines.sort();
     let hash = lines
@@ -140,8 +224,12 @@ fn state_hash(storage: &MockStorage) -> String {
     format!("{hash:016x}")
 }
 
-fn replay(deps: &mut Deps, step: &Step) {
-    answer(deps, &step.staking);
+fn replay(deps: &mut Deps, step: Step) {
+    let validators = step.staking.validators.into_iter();
+    let validators = validators
+        .map(|v| validator(v.operator, v.tokens, v.delegator_shares, v.rate))
+        .collect();
+    serve_staking(deps, validators, step.staking.delegations);
     let mut env = mock_env();
     env.block.height = step.height;
     let info = mock_info(&step.sender, &[]);
@@ -150,6 +238,16 @@ fn replay(deps: &mut Deps, step: &Step) {
             .map(|_| Response::new()),
         "execute" => execute(deps.as_mut(), env, info, msg(&step.msg)),
         "sudo" => sudo(deps.as_mut(), env, msg(&step.msg)),
+        "hooks" => {
+            let mut all = Response::new();
+            for hook in step.msg.as_array().unwrap() {
+                let response =
+                    sudo(deps.as_mut(), env.clone(), msg(hook)).unwrap();
+                all.messages.extend(response.messages);
+                all.events.extend(response.events);
+            }
+            Ok(all)
+        }
         "query" => query(deps.as_ref(), env, msg(&step.msg))
             .map(|data| Response::new().set_data(data)),
         entry => panic!("unknown entry {entry}"),
@@ -172,7 +270,7 @@ fn replay(deps: &mut Deps, step: &Step) {
             CosmosMsg::Custom(HostMsg::SendFromCaller {
                 from, amount, ..
             }) => {
-                assert_eq!(from, step.sender);
+                assert_eq!(from.to_string(), step.sender);
                 assert_eq!(
                     json!(amount),
                     step.msg["fund_community_pool"]["amount"]
@@ -202,33 +300,28 @@ fn matches_go_module() {
         Ok(path) => std::fs::read_to_string(path).unwrap(),
         Err(_) => include_str!("../testdata/trace.jsonl").to_string(),
     };
-    let mut state = deps(String::new());
+    let mut state = deps(AccAddr(vec![]));
     for (i, line) in trace.lines().enumerate() {
         let step: Step = serde_json::from_str(line).unwrap();
         if step.entry == "init" {
             let account = &step.msg["config"]["module_account"];
-            state = deps(account.as_str().unwrap().to_string());
+            state = deps(msg(account));
         }
         let before = (!step.ok).then(|| copy(&state.storage));
         let label = format!("line {}: {}", i + 1, step.msg);
-        let check = std::panic::AssertUnwindSafe(|| replay(&mut state, &step));
+        let (hash, balance) = (step.state.clone(), step.balance.clone());
+        let check = std::panic::AssertUnwindSafe(|| replay(&mut state, step));
         std::panic::catch_unwind(check).unwrap_or_else(|_| panic!("{label}"));
         if let Some(before) = before {
             state.storage = before;
         }
-        assert_eq!(state_hash(&state.storage), step.state, "{label}");
+        assert_eq!(state_hash(&state.storage), hash, "{label}");
         let holdings: DecCoins = from_json(
             query(state.as_ref(), mock_env(), QueryMsg::Holdings {}).unwrap(),
         )
         .unwrap();
         let (whole, _) = holdings.truncate().unwrap();
-        assert_eq!(
-            crate::decimal::coins_to_string(&whole),
-            step.balance,
-            "{label}"
-        );
+        assert_eq!(crate::coins::coins_to_string(&whole), balance, "{label}");
     }
-    // Hashes only prove something if the recording is not empty.
     assert!(trace.lines().count() > 500);
-    assert!(!to_json_vec(&state_hash(&state.storage)).unwrap().is_empty());
 }

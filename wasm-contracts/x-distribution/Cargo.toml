@@ -13,11 +13,9 @@ crate-type = ["cdylib", "rlib"]
 library = []
 
 [dependencies]
-bech32 = "0.9.1"
-bnum = "0.10"
 nibiru-std = { workspace = true, features = ["schema"] }
-schemars = { workspace = true }
 serde = { workspace = true }
+x-staking = { path = "../x-staking", features = ["library"] }
 
 [dev-dependencies]
 serde_json = { workspace = true }
