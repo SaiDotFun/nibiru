@@ -34,6 +34,7 @@ import shutil
 import statistics
 import struct
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -216,44 +217,50 @@ def sample(args: argparse.Namespace) -> None:
 
 
 def restart(args: argparse.Namespace) -> None:
-    disk, names, results = args.disk.resolve(), [s[0] for s in STORES], []
-    copies = disk.parent / "restart"
-    keys, rng = record_keys(), random.Random(time.time_ns())
+    results = []
     for size in SIZES:
-        rows, first_read = {}, {}
-        shutil.rmtree(copies, ignore_errors=True)
-        for row, name in (("rust", "rust.redb"), ("go", "go")):
-            for start in ("plain", "read first"):
-                folder = copies / f"{row} {start}"
-                folder.mkdir(parents=True)
-                source = disk / name
-                (shutil.copytree if source.is_dir() else shutil.copy)(source, folder / name)
-                evict(folder)
-        for folder in random.sample(sorted(copies.iterdir()), 4):
-            row, start = folder.name.split(" ", 1)
-            begin = time.perf_counter_ns()
-            if start == "read first":
-                warm(folder)
-            first_read[folder.name] = time.perf_counter_ns() - begin
-            command = [args.rust, folder / "rust.redb", "sync"] if row == "rust" else [args.go, folder / "go"]
-            rows[folder.name] = Worker([*command, *names])
-        times, order = {row: [] for row in rows}, list(rows)
-        for _ in range(20):
-            block, start = encode(rng.sample(keys, size), rng, True), time.monotonic()
-            answers = {}
-            for row in order:
-                took, _, answers[row] = rows[row].commit(block)
-                times[row].append(took)
-            assert len(set(answers.values())) == 1, "the stores disagree on an app hash"
-            order.append(order.pop(0))
-            time.sleep(max(0, start + PAUSE - time.monotonic()))
-        for row, worker in rows.items():
-            results.append({"row": row, "changes": size, "commit_ns": times[row], "first_read_ns": first_read[row],
-                            "read_bytes": worker.disk_bytes()[0], "load1": os.getloadavg()[0], "io_full60": pressure()})
-            worker.close()
-    shutil.rmtree(copies)
+        # On the same disk as the stores, and removed even after an error.
+        with tempfile.TemporaryDirectory(dir=args.disk.resolve().parent, prefix="restart-") as copies:
+            results += restart_blocks(args, size, Path(copies))
     with args.out.open("a") as out:
         out.writelines(json.dumps(r) + "\n" for r in results)
+
+
+def restart_blocks(args: argparse.Namespace, size: int, copies: Path) -> list[dict]:
+    """Commit 20 blocks to copies of the stores that start with nothing in memory."""
+    disk, names, results = args.disk.resolve(), [s[0] for s in STORES], []
+    keys, rng = record_keys(), random.Random(time.time_ns())
+    rows, first_read = {}, {}
+    for row, name in (("rust", "rust.redb"), ("go", "go")):
+        for start in ("plain", "read first"):
+            folder = copies / f"{row} {start}"
+            folder.mkdir(parents=True)
+            source = disk / name
+            (shutil.copytree if source.is_dir() else shutil.copy)(source, folder / name)
+            evict(folder)
+    for folder in random.sample(sorted(copies.iterdir()), 4):
+        row, start = folder.name.split(" ", 1)
+        begin = time.perf_counter_ns()
+        if start == "read first":
+            warm(folder)
+        first_read[folder.name] = time.perf_counter_ns() - begin
+        command = [args.rust, folder / "rust.redb", "sync"] if row == "rust" else [args.go, folder / "go"]
+        rows[folder.name] = Worker([*command, *names])
+    times, order = {row: [] for row in rows}, list(rows)
+    for _ in range(20):
+        block, start = encode(rng.sample(keys, size), rng, True), time.monotonic()
+        answers = {}
+        for row in order:
+            took, _, answers[row] = rows[row].commit(block)
+            times[row].append(took)
+        assert len(set(answers.values())) == 1, "the stores disagree on an app hash"
+        order.append(order.pop(0))
+        time.sleep(max(0, start + PAUSE - time.monotonic()))
+    for row, worker in rows.items():
+        results.append({"row": row, "changes": size, "commit_ns": times[row], "first_read_ns": first_read[row],
+                        "read_bytes": worker.disk_bytes()[0], "load1": os.getloadavg()[0], "io_full60": pressure()})
+        worker.close()
+    return results
 
 
 def report_restart(path: Path) -> str:
