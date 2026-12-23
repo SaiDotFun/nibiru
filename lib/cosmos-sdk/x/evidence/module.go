@@ -20,7 +20,6 @@ import (
 	store "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module"
-	eviclient "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence/client"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence/client/cli"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence/keeper"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence/types"
@@ -36,16 +35,7 @@ var (
 // ----------------------------------------------------------------------------
 
 // AppModuleBasic implements the AppModuleBasic interface for the evidence module.
-type AppModuleBasic struct {
-	evidenceHandlers []eviclient.EvidenceHandler // eviclient evidence submission handlers
-}
-
-// NewAppModuleBasic creates a AppModuleBasic without the codec.
-func NewAppModuleBasic(evidenceHandlers ...eviclient.EvidenceHandler) AppModuleBasic {
-	return AppModuleBasic{
-		evidenceHandlers: evidenceHandlers,
-	}
-}
+type AppModuleBasic struct{}
 
 // Name returns the evidence module's name.
 func (AppModuleBasic) Name() string {
@@ -80,14 +70,8 @@ func (a AppModuleBasic) RegisterGRPCGatewayRoutes(clientCtx client.Context, mux 
 }
 
 // GetTxCmd returns the evidence module's root tx command.
-func (a AppModuleBasic) GetTxCmd() *cobra.Command {
-	evidenceCLIHandlers := make([]*cobra.Command, len(a.evidenceHandlers))
-
-	for i, evidenceHandler := range a.evidenceHandlers {
-		evidenceCLIHandlers[i] = evidenceHandler.CLIHandler()
-	}
-
-	return cli.GetTxCmd(evidenceCLIHandlers)
+func (AppModuleBasic) GetTxCmd() *cobra.Command {
+	return cli.GetTxCmd(nil)
 }
 
 // GetQueryCmd returns the evidence module's root query command.

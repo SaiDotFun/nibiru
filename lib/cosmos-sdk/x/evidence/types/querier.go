@@ -13,4 +13,3 @@ func NewQueryEvidenceRequest(hash string) *QueryEvidenceRequest {
 func NewQueryAllEvidenceRequest(pageReq *query.PageRequest) *QueryAllEvidenceRequest {
 	return &QueryAllEvidenceRequest{Pagination: pageReq}
 }
-
