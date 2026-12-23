@@ -307,6 +307,7 @@ func createTestInput(
 		stakingtypes.NotBondedPoolName: {authtypes.Burner, authtypes.Staking},
 		govtypes.ModuleName:            {authtypes.Burner},
 		types.ModuleName:               {authtypes.Burner},
+		xTestModule:                    {authtypes.Minter, authtypes.Burner},
 	}
 	accountKeeper := authkeeper.NewAccountKeeper(
 		appCodec,

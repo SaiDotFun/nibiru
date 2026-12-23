@@ -21,7 +21,7 @@ import (
 
 const (
 	xTestRole   = "x/test"
-	xTestModule = "transfer" // Minter and Burner in the test app
+	xTestModule = "xtest" // Minter and Burner in the test app
 )
 
 // xFixture runs contracts whose execute message is the JSON list of
