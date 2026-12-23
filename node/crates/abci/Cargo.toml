@@ -1,0 +1,11 @@
+[package]
+name = "nibiru-node-abci"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytes = "1"
+nibiru-bft-proto = { path = "../bft-proto" }
+nibiru-node-types.workspace = true
+prost.workspace = true
