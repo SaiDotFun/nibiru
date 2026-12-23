@@ -455,6 +455,14 @@ async fn ethereum_calls_share_the_server_and_its_limits() {
     assert_eq!(both[0]["result"]["total_count"], "4");
     assert_eq!(both[1].get("result"), Some(&Value::Null));
 
+    // A refused search leaves nothing of its reply beside the one that works.
+    let refused = call("eth_getLogs", r#"[{"toBlock":"0x9"}]"#);
+    let (_, _, good) = send(port, "POST", "/", &all).await;
+    let (_, _, bad) = send(port, "POST", "/", &refused).await;
+    assert!(bad.contains(r#""error":"#) && !bad.contains(r#""result":"#), "{bad}");
+    let (_, _, batch) = send(port, "POST", "/", &format!("[{all},{refused},{all}]")).await;
+    assert_eq!(batch, format!("[{good},{bad},{good}]"));
+
     for (method, params, code) in [
         ("eth_getLogs", "[]", -32602),
         ("eth_getLogs", r#"[{"toBlock":"0x9"}]"#, -32000),

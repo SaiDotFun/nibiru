@@ -424,6 +424,14 @@ fn limits_and_parameters() {
     let error = |code, message: &str| Err(RpcError { code, message: message.into() });
     assert_eq!(logs(10, 23, json!([{}])).unwrap().as_array().unwrap().len(), 23);
     assert_eq!(logs(10, 22, json!([{}])), error(-32000, "query returned more than 22 results"));
+    // The first log is already written when the second one is too many.
+    let mut out = String::new();
+    let limits = Limits { blocks: 10, logs: 1 };
+    let params = json!([{}]);
+    let refused = crate::rpc::write(&index, limits, "eth_getLogs", &params, &go_on, &mut out);
+    let message = "query returned more than 1 results".into();
+    assert_eq!(refused.unwrap(), Err(RpcError { code: -32000, message }));
+    assert!(out.starts_with("[{"), "{out}");
     assert_eq!(
         logs(10, 9, json!([{"fromBlock": "earliest"}])),
         error(-32000, "maximum [from, to] blocks distance: 10")
