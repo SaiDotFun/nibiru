@@ -39,6 +39,17 @@ func (l *errorLog) Error(msg string, kv ...any) {
 	l.errors = append(l.errors, fmt.Sprint(append([]any{msg}, kv...)...))
 }
 
+// showOnFailure prints why a copy stopped when the test waits for it in vain.
+func (l *errorLog) showOnFailure(t *testing.T) {
+	t.Cleanup(func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if t.Failed() {
+			t.Logf("errors of the copy: %q", l.errors)
+		}
+	})
+}
+
 func (l *errorLog) requireOne(t *testing.T, reason string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -140,6 +151,9 @@ func TestAFailingCopyIsGivenUp(t *testing.T) {
 			n.blocks(1)
 			require.Eventually(t, func() bool { return s.Height() == n.height }, time.Minute, time.Millisecond)
 
+			if tc.name == "the journal is always slow" {
+				setTime(t, &commitLimit, time.Minute) // a busy machine must not reach this limit first
+			}
 			tc.fail(s, d)
 			begun := time.Now()
 			n.blocks(1)
@@ -161,9 +175,11 @@ func TestAFailingCopyIsGivenUp(t *testing.T) {
 			if tc.name == "the journal hangs" {
 				return // this process still holds the journal's lock
 			}
+			setTime(t, &commitLimit, time.Minute)
 			d.free.Store(freeToImport)
 			n.restart()
 			s, l = n.startLogged()
+			l.showOnFailure(t)
 			n.blocks(2)
 			n.stopCaughtUp(s)
 			for _, line := range l.errors {
@@ -196,8 +212,10 @@ func TestALateJournalWrite(t *testing.T) {
 			require.True(t, ok)
 			require.Equal(t, late, tip, "the write did finish")
 
+			setTime(t, &commitLimit, time.Minute) // only the write above is meant to be late
 			n.restart()
 			s, l := n.startLogged()
+			l.showOnFailure(t)
 			n.blocks(1)
 			n.stopCaughtUp(s) // compares every record with IAVL
 			if more == 0 {
