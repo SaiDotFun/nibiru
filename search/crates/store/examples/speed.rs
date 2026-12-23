@@ -278,7 +278,7 @@ fn run(
         spent += start.elapsed();
         part += start.elapsed();
         let done = from + batch.len() as u64 - 1;
-        if done % (blocks / 5).next_multiple_of(BACKFILL_BATCH) == 0 {
+        if done.is_multiple_of((blocks / 5).next_multiple_of(BACKFILL_BATCH)) {
             let rate = (blocks / 5).next_multiple_of(BACKFILL_BATCH) as f64
                 / part.as_secs_f64();
             println!("  at {done} blocks: {rate:.0} blocks/s");

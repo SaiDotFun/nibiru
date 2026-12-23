@@ -118,7 +118,8 @@ impl<'a, S: Snapshot> Batch<'a, S> {
 
         match &mut self.run {
             Some((_, last))
-                if *last + 1 == height && height % keys::WINDOW != 0 =>
+                if *last + 1 == height
+                    && !height.is_multiple_of(keys::WINDOW) =>
             {
                 *last = height
             }
