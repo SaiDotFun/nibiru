@@ -10,6 +10,7 @@ import (
 
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
+	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/types"
 	stakingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
 )
@@ -127,7 +128,7 @@ func moduleError(err error) error {
 // the module's events without the Wasm prefix and contract address.
 func moduleEvents(events sdk.Events) (out sdk.Events) {
 	var own sdk.Events
-	for _, e := range events {
+	for i, e := range events {
 		name, custom := strings.CutPrefix(e.Type, "wasm-")
 		switch {
 		case custom:
@@ -150,9 +151,32 @@ func moduleEvents(events sdk.Events) (out sdk.Events) {
 		case e.Type == "wasm", e.Type == "execute", e.Type == "sudo", e.Type == "reply":
 		default:
 			out = append(out, e)
+			if sender, ok := sendEnd(events, i); ok {
+				out = append(out, sdk.NewEvent(sdk.EventTypeMessage, sdk.NewAttribute(banktypes.AttributeKeySender, sender)))
+			}
 		}
 	}
 	return append(out, own...)
+}
+
+// sendEnd reports whether events[i] ends a bank send, and its sender. Bank
+// emits transfer, then wei_change when unibi moves, then a message event
+// naming the sender; Wasm drops that message event from a contract's sends.
+func sendEnd(events sdk.Events, i int) (string, bool) {
+	if events[i].Type == banktypes.EventTypeWeiChange && i > 0 {
+		i--
+	} else if i+1 < len(events) && events[i+1].Type == banktypes.EventTypeWeiChange {
+		return "", false
+	}
+	if events[i].Type != banktypes.EventTypeTransfer {
+		return "", false
+	}
+	for _, a := range events[i].Attributes {
+		if a.Key == banktypes.AttributeKeySender {
+			return a.Value, true
+		}
+	}
+	return "", false
 }
 
 // contractAllocate hands the block's fees, already moved to the distribution
@@ -336,10 +360,10 @@ func (k Keeper) exportContract(ctx sdk.Context, addr sdk.AccAddress) *types.Gene
 		}
 		switch name {
 		case 'w':
-			var to []byte
+			var to sdk.AccAddress // bech32
 			mustDecode(key, value, &to)
 			gs.DelegatorWithdrawInfos = append(gs.DelegatorWithdrawInfos, types.DelegatorWithdrawInfo{
-				DelegatorAddress: sdk.AccAddress(rest).String(), WithdrawAddress: sdk.AccAddress(to).String(),
+				DelegatorAddress: sdk.AccAddress(rest).String(), WithdrawAddress: to.String(),
 			})
 		case 'v':
 			var v contractValidator

@@ -63,12 +63,13 @@ func (k Keeper) Logger(ctx sdk.Context) log.Logger {
 
 // SetWithdrawAddr sets a new address that will receive the rewards upon withdrawal
 func (k Keeper) SetWithdrawAddr(ctx sdk.Context, delegatorAddr sdk.AccAddress, withdrawAddr sdk.AccAddress) error {
+	// Checked here as well as in the contract, so both paths return this error.
+	if k.bankKeeper.BlockedAddr(withdrawAddr) {
+		return sdkerrors.Wrapf(sdkerrors.ErrUnauthorized, "%s is not allowed to receive external funds", withdrawAddr)
+	}
 	if addr, active := k.contractAddr(ctx); active {
 		_, err := k.callContract(ctx, addr, delegatorAddr, obj{"set_withdraw_address": obj{"withdraw_address": withdrawAddr.String()}})
 		return err
-	}
-	if k.bankKeeper.BlockedAddr(withdrawAddr) {
-		return sdkerrors.Wrapf(sdkerrors.ErrUnauthorized, "%s is not allowed to receive external funds", withdrawAddr)
 	}
 
 	if !k.GetWithdrawAddrEnabled(ctx) {

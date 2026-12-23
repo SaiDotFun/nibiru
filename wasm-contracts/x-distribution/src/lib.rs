@@ -132,11 +132,7 @@ pub fn execute(
                 PARAMS.load(storage)?.withdraw_addr_enabled,
                 StdError::generic_err("set withdraw address disabled")
             );
-            WITHDRAW_ADDRS.save(
-                storage,
-                &sender.0,
-                &Binary(withdraw_address.0.clone()),
-            )?;
+            WITHDRAW_ADDRS.save(storage, &sender.0, &withdraw_address)?;
             Ok(Response::new().add_event(
                 Event::new("set_withdraw_address").add_attribute(
                     "withdraw_address",

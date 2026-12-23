@@ -163,10 +163,8 @@ func TestXDistributionReadsMappedRecords(t *testing.T) {
 		return nil
 	})
 	require.NoError(t, err)
-	addr := loadContract(t, nibiru, ctx, "M16_XDISTRIBUTION_WASM",
-		map[string]json.RawMessage{
-			"config": records["config"], "params": records["params"], "community_pool": records["pool"],
-		},
+	// x-distribution instantiates empty; the records carry all of its state.
+	addr := loadContract(t, nibiru, ctx, "M16_XDISTRIBUTION_WASM", map[string]any{},
 		func(out mapping.Sink) error { _, err := mapping.MapDistribution(store, bond, out); return err })
 
 	for _, item := range []struct{ query, key string }{

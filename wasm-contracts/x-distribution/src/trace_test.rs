@@ -227,7 +227,7 @@ fn state_hash(storage: &MockStorage) -> String {
     }));
     lines.extend(WITHDRAW_ADDRS.range(storage, None, None, all).map(|entry| {
         let (d, a) = entry.unwrap();
-        format!("w {} {}", account(&d), account(&a))
+        format!("w {} {}", account(&d), account(&a.0))
     }));
     lines.sort();
     let hash = lines

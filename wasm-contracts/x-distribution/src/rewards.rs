@@ -457,5 +457,5 @@ pub fn withdraw_address(
     account: &AccAddr,
 ) -> StdResult<AccAddr> {
     let address = WITHDRAW_ADDRS.may_load(storage, &account.0)?;
-    Ok(address.map_or_else(|| account.clone(), |to| AccAddr(to.0)))
+    Ok(address.unwrap_or_else(|| account.clone()))
 }
