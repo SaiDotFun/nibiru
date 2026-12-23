@@ -232,3 +232,33 @@ fn starts_from_a_snapshot() {
         chain.state.next_validators
     );
 }
+
+#[test]
+fn keeps_only_the_last_results_if_told_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bft.redb");
+    let results = abci::ResponseFinalizeBlock::default();
+    let kept = |store: &Store| {
+        let has = |h: &i64| store.results(*h).unwrap().is_some();
+        (1..=1_203).filter(has).collect::<Vec<_>>()
+    };
+
+    let store = Store::open(&path).unwrap();
+    let old = 1..=1_200;
+    store
+        .write(|txn| {
+            old.clone().try_for_each(|h| put(txn, RESULTS, h, &results))
+        })
+        .unwrap();
+    assert_eq!(kept(&store).len(), 1_200);
+    drop(store);
+
+    let store = Store::open(&path).unwrap().discard_results();
+    store.save_results(1_201, &results).unwrap();
+    assert_eq!(kept(&store), (1_001..=1_201).collect::<Vec<_>>());
+    store.save_results(1_202, &results).unwrap();
+    assert_eq!(kept(&store), [1_202]);
+    // Again, as when the node stopped before the state was saved.
+    store.save_results(1_202, &results).unwrap();
+    assert_eq!(kept(&store), [1_202]);
+}

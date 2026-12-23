@@ -45,6 +45,7 @@ const PRUNE_AT_ONCE: i64 = 1_000;
 /// it returns. Readers see the last completed save and never wait for a writer.
 pub struct Store {
     db: Database,
+    discard_results: bool,
 }
 
 /// Opens a database, or creates it so that a power cut cannot take the new file
@@ -65,6 +66,7 @@ impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         let store = Self {
             db: open_database(path)?,
+            discard_results: false,
         };
         // Creates the tables, so that reads need not handle missing ones.
         store.write(|txn| {
@@ -85,6 +87,13 @@ impl Store {
             Ok(())
         })?;
         Ok(store)
+    }
+
+    /// From now on, keeps the results of the last block only. A restart needs
+    /// those.
+    pub fn discard_results(mut self) -> Self {
+        self.discard_results = true;
+        self
     }
 
     // Blocks
@@ -233,7 +242,19 @@ impl Store {
         height: i64,
         results: &abci::ResponseFinalizeBlock,
     ) -> Result<()> {
-        self.write(|txn| put(txn, RESULTS, height, results))
+        self.write(|txn| {
+            if self.discard_results {
+                let first = {
+                    let table = txn.open_table(RESULTS)?;
+                    let first = table.first()?;
+                    first.map_or(height, |(first, _)| first.value())
+                };
+                // The setting may be new, with many old results.
+                let below = height.min(first + PRUNE_AT_ONCE);
+                delete_below(txn, RESULTS, below)?;
+            }
+            put(txn, RESULTS, height, results)
+        })
     }
 
     pub fn results(

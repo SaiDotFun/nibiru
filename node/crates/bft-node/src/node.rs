@@ -59,7 +59,11 @@ impl Node {
         if let Some(dir) = database.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let store = Arc::new(Store::open(&database)?);
+        let mut store = Store::open(&database)?;
+        if config.storage.discard_abci_responses {
+            store = store.discard_results();
+        }
+        let store = Arc::new(store);
         if role == Role::Validator {
             if let Some(state) = store.state()? {
                 refuse_mainnet(&state.chain_id)?;

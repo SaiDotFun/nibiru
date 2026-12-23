@@ -27,6 +27,15 @@ pub struct Config {
     pub mempool: Mempool,
     pub consensus: Consensus,
     pub instrumentation: crate::metrics::Settings,
+    pub storage: Storage,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Storage {
+    /// Keep the results of the last block only, which saves disk space. RPC
+    /// methods like `block_results` need the others.
+    pub discard_abci_responses: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -277,6 +286,8 @@ mod tests {
             prometheus_listen_addr = "127.0.0.1:4"
             max_open_connections = 5
             namespace = "nibiru"
+            [storage]
+            discard_abci_responses = true
             "#,
         )
         .unwrap();
@@ -293,6 +304,7 @@ mod tests {
         assert_eq!(config.p2p.addr_book_file, Path::new("book.json"));
         assert!(!config.p2p.addr_book_strict);
         assert_eq!(config.p2p.max_num_outbound_peers, 7);
+        assert!(config.storage.discard_abci_responses);
         let metrics = config.instrumentation;
         assert!(metrics.prometheus);
         assert_eq!(metrics.prometheus_listen_addr, "127.0.0.1:4");
