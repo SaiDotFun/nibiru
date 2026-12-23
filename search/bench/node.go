@@ -47,6 +47,7 @@ type Node struct {
 
 	lastCommit *types.Commit
 	pending    *committed // newest block, stored but not yet indexed
+	silent     bool       // commit without telling subscribers
 }
 
 type committed struct {
@@ -169,7 +170,20 @@ func (n *Node) Commit() error {
 		}
 	}
 	n.pending = &committed{block, id, response}
+	if n.silent {
+		return nil
+	}
 	return n.bus.PublishEventNewBlock(types.EventDataNewBlock{Block: block, BlockID: id, ResultFinalizeBlock: *response})
+}
+
+// Publish sends subscribers a stored block again.
+func (n *Node) Publish(height int64) error {
+	block, meta := n.blocks.LoadBlock(height), n.blocks.LoadBlockMeta(height)
+	response, err := n.states.LoadFinalizeBlockResponse(height)
+	if err != nil {
+		return err
+	}
+	return n.bus.PublishEventNewBlock(types.EventDataNewBlock{Block: block, BlockID: meta.BlockID, ResultFinalizeBlock: *response})
 }
 
 // index writes a block the way txindex.IndexerService and the event search

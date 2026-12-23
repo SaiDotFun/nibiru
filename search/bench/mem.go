@@ -75,12 +75,14 @@ func readCounts(address string) (counts ReadCounts, scannedOnly, ok bool) {
 		return counts, false, true
 	}
 	var coverage struct {
-		KeysRead string `json:"keys_read"`
+		Result struct {
+			KeysRead string `json:"keys_read"`
+		} `json:"result"`
 	}
 	if !fetch("/coverage", &coverage) {
 		return counts, false, false
 	}
-	keys, err := strconv.ParseInt(coverage.KeysRead, 10, 64)
+	keys, err := strconv.ParseInt(coverage.Result.KeysRead, 10, 64)
 	return ReadCounts{Scanned: keys}, true, err == nil
 }
 

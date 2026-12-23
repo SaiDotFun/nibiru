@@ -15,8 +15,8 @@ go build -tags pebbledb -o searchbench ./search/bench
 ./searchbench diff -blocks 12000 http://127.0.0.1:26957 http://127.0.0.1:8080
 
 # Run a search service against a reference server that keeps committing blocks,
-# kill it three times, then compare once it has indexed everything.
-./searchbench check -blocks 600 -- \
+# let things go wrong, then compare once it has indexed everything.
+./searchbench check -blocks 600 -live 200 -faults kill,node,repeat,kill,quiet -- \
   nibiru-search --db /path/to/index --node http://127.0.0.1:26957 \
   --chain-id search-bench-1 --listen 127.0.0.1:26659
 
@@ -48,6 +48,33 @@ valid hashes, commits and links, so a feed can check them. They contain:
 The server stores one block above the last one it indexes, because the Rust
 service publishes a block only after it sees the next. `-interval 1s` commits
 new blocks while serving and publishes them to WebSocket subscribers.
+
+## Faults
+
+`check -faults` takes a list. Each fault happens at a random moment between two
+blocks, which `-fault-seed` decides.
+
+- `kill`: SIGKILL the service and start it again.
+- `node`: break every connection to the node and refuse new ones for a second.
+- `repeat`: send subscribers the newest block twice more, then older ones.
+- `disk`: leave no free space for 20 blocks. Restart the service if it stops.
+- `quiet`: leave the last three blocks unannounced on an open connection, with
+  no block after them. Then kill the service once more. Always comes last.
+
+After each fault the service must reach the newest block and still cover every
+height it covered before. The time this took is printed. Searches run all the
+while. The service may refuse one, but an answer must equal the node's.
+
+`disk` needs the index on a small file system. This makes one without root:
+
+```sh
+mkdir -p /tmp/small
+unshare --user --map-root-user --mount sh -c '
+  mount -t tmpfs -o size=64M tmpfs /tmp/small
+  exec ./searchbench check -faults disk,kill -disk /tmp/small -- \
+    nibiru-search --db /tmp/small/index --node http://127.0.0.1:26957 \
+    --chain-id search-bench-1 --listen 127.0.0.1:26659'
+```
 
 ## Known Differences
 
