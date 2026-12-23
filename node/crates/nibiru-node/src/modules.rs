@@ -21,6 +21,7 @@ use serde_json::{json, value::RawValue, Value};
 
 use crate::effects::apply_role_effect;
 use crate::gov::{apply_gov_message, GOV};
+use crate::messages;
 use crate::mint::{apply_mint_message, MINT};
 use crate::sudo::sudoers;
 use crate::Result;
@@ -57,6 +58,7 @@ impl Modules {
             // shortcut: Go also validates Wasm messages here, before the fee is
             // taken. Call the Wasm host's check once it has one.
             url if url.starts_with(WASM_PREFIX) => Ok(()),
+            _ if messages::validate(msg)? => Ok(()),
             _ => Err(unknown_message(msg).into()),
         }
     }
@@ -71,7 +73,7 @@ impl Modules {
         msg: &AnyMsg,
     ) -> Result<ExecResult> {
         if !msg.type_url.starts_with(WASM_PREFIX) {
-            return Ok(run_native(store, gas, signer, msg)?);
+            return Ok(run_module(&self.wasm, ctx, store, gas, signer, msg)?);
         }
         let before = gas.used();
         let mut events = vec![];
@@ -95,7 +97,22 @@ pub(crate) fn unknown_message(msg: &AnyMsg) -> fees::Error {
     fees::sdk::unknown_request(format!("can't route message {}", msg.type_url))
 }
 
-pub(crate) fn run_native(
+/// Runs a message of a native module or of a module that is a contract now.
+pub(crate) fn run_module(
+    host: &WasmHost,
+    ctx: &Ctx,
+    store: &mut dyn KvWrite,
+    gas: &mut dyn GasMeter,
+    signer: &[u8],
+    msg: &AnyMsg,
+) -> wasm::Result<ExecResult> {
+    match messages::run(host, ctx, store, gas, msg)? {
+        Some(result) => Ok(result),
+        None => Ok(run_native(store, gas, signer, msg)?),
+    }
+}
+
+fn run_native(
     store: &mut dyn KvWrite,
     gas: &mut dyn GasMeter,
     signer: &[u8],
@@ -167,7 +184,7 @@ impl Chain for NodeChain {
 
     fn execute(
         &self,
-        _: &Ctx,
+        ctx: &Ctx,
         store: &mut dyn KvWrite,
         gas: &mut dyn GasMeter,
         sender: &[u8],
@@ -179,7 +196,8 @@ impl Chain for NodeChain {
                 sdk::UNAUTHORIZED.wrap("contract doesn't have permission")
             );
         }
-        Ok(run_native(store, gas, sender, msg)?)
+        let host = self.wasm_host()?;
+        run_module(&host, ctx, store, gas, sender, msg)
     }
 
     fn query(
