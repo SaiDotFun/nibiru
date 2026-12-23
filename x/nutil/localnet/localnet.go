@@ -38,7 +38,7 @@ import (
 )
 
 const (
-	ChainID        = "nibiru-localnet-0"
+	ChainID        = nutil.LocalnetChainID
 	KeyName        = "validator"
 	NodeURI        = "http://localhost:26657"
 	NodeWSURI      = "tcp://localhost:26657"
