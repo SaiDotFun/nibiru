@@ -152,7 +152,10 @@ def halted(nets, H, *halt):
         raise Failed("no node halted")
     code = SWITCH_EXIT if "--flat-shadow" in halt else 0  # --halt-height exits with 0.
     equal([n.node.poll() for n in done], [code] * len(done), f"exit codes after height {H}")
+    for net in done:
+        not_forced(net)
     for net in late:
+        check("stopping to switch" not in net.output(), f"{net.signer} does not hang in its stop")
         net.stop()
     for net in late:
         print(f"{net.signer} missed height {H}, catching up from {done[0].signer}")
@@ -163,6 +166,12 @@ def halted(nets, H, *halt):
         except subprocess.TimeoutExpired:
             check(False, f"{net.signer} reaches height {H}")
         done[0].stop()
+
+
+def not_forced(net):
+    """A node that hangs in its stop exits after 2 minutes, with the usual code."""
+    if "did not stop for the switch in time" in net.output():
+        check(False, f"{net.signer} stops for the switch without force")
 
 
 def switch_live(nets, H):
@@ -241,6 +250,9 @@ def switched(nets, H, already=None):
         # Allowed, but it should not be needed when the node had a complete copy.
         again = [x for x in log.splitlines() if "importing the stopped application again" in x]
         print(f"{net.signer}: " + (again[0][:300] if again else "used the copy it made while it ran"))
+        for line in log.splitlines():
+            if "checked the tables of the flat copy" in line:
+                print(f"{net.signer}: {line[:300]}")
     # BFT recorded this when the block ran, which was on IAVL.
     iavl_hash = same([returned(net, H) for net in nets], "IAVL hash of H")
     for net in nets:
@@ -264,49 +276,74 @@ def switch_late(nets, H, flat_import):
     late.stop()
     halted(rest, H, *late.flat)
     iavl_hash = switched(rest, H)
-    wait_all(rest, H + 6)
+    wait_all(rest, H + 30)  # Far ahead, so that block sync has H+1 as soon as H is done.
 
-    empty = Localnet(late.nibid, f"{late.home}-empty", late.host, late.signer)
-    empty.flat = late.flat
-    shutil.copytree(late.home, empty.home)
-    for name in ("flat.db", "flat-source.db", "flat-journal.db", "flat-discarded.db",
-                 "flat-verify-checkpoint"):
-        shutil.rmtree(f"{empty.home}/data/{name}", ignore_errors=True)
-    os.remove(f"{empty.home}/data/flat-shadow.owned")
-    try:
-        # One after the other: both have the same validator key.
-        attempt(catch_up, rest, empty, H, iavl_hash, flat_import, "without a copy")
-    finally:
-        if empty.node is not None and empty.node.poll() is None:
-            empty.node.kill()
-            empty.node.wait()
+    # The stop after H races with block sync, which may try H+1 first. Repeat it until
+    # that has happened twice. Binaries that exit with 0 fail there, so once is enough.
+    hits = 0
+    for i in range(10 if SWITCH_EXIT else 1):
+        empty = Localnet(late.nibid, f"{late.home}-empty{i}", late.host, late.signer)
+        empty.flat, empty.flags = late.flat, late.flags
+        shutil.copytree(late.home, empty.home)
+        for name in ("flat.db", "flat-source.db", "flat-journal.db", "flat-discarded.db",
+                     "flat-verify-checkpoint"):
+            shutil.rmtree(f"{empty.home}/data/{name}", ignore_errors=True)
+        os.remove(f"{empty.home}/data/flat-shadow.owned")
+        try:
+            # One after the other: all have the same validator key.
+            hits += bool(attempt(catch_up, rest, empty, H, iavl_hash, flat_import,
+                                 f"without a copy, round {i + 1}"))
+            if empty.node.poll() is None:
+                empty.stop()
+        finally:
+            if empty.node is not None and empty.node.poll() is None:
+                empty.node.kill()
+                empty.node.wait()
+        if hits == 2:
+            break
+    if SWITCH_EXIT:
+        check(hits == 2, f"block sync tried H+1 in {hits} rounds")
     catch_up(rest, late, H, iavl_hash, flat_import, "with its copy")
     return iavl_hash
 
 
+def late_stop(code, log, what):
+    """Whether a node may stop like this in block sync, and what it did."""
+    panics = "panic:" in log
+    if SWITCH_EXIT:
+        return code == SWITCH_EXIT and not panics, f"{what} stops, exit code {code}, panic: {panics}"
+    if code == 0:
+        return "stopping to switch" in log and not panics, f"{what} stops cleanly after H, exit code 0"
+    # Block sync panics when it tries H+1 before the node has stopped.
+    return (panics and "runs on the flat store: restart the node to switch" in log,
+            f"{what} panics at H+1, exit code {code}")
+
+
 def catch_up(rest, net, H, iavl_hash, flat_import, what):
-    """Block-sync net through H+1. Only its exit code and log may be wrong, not its state."""
+    """Block-sync net to its stop at H and switch it. Returns whether it tried H+1."""
     what = f"late node {what}"
     net.start_flat()
-    code = net.node.wait(120)
+    code = net.node.wait(150)
     log = net.output()
-    check(code not in (0, SWITCH_EXIT) and "Failed to process committed block" in log
-          and "runs on the flat store: restart the node to switch" in log,
-          f"{what} stops at H+1, exit code {code}")
+    not_forced(net)
+    check(*late_stop(code, log, what))
     # From a copy: opening the database can write to it, and the next start must find
-    # the home as the failure left it.
+    # the home as the stop left it.
     shutil.copytree(f"{net.home}/data/application.db", f"{net.home}-check/application.db")
     out = run(flat_import, "-source", f"{net.home}-check", "-dest", f"{net.home}-check/flat",
               timeout=300)
     check(re.search(rf"^height +{H}$", out, re.M) and iavl_hash in out,
           f"{what}: application.db is at H and did not run H+1")
     equal(switched([net], H), iavl_hash, f"{what}: IAVL hash of H")
+    # A block is saved before it runs, so the store shows whether H+1 was tried.
+    app, store, state = net.recovered(what)
+    check((app, state) == (H, H) and store in (H, H + 1),
+          f"{what}: {'tried' if store > H else 'did not try'} H+1, heights {(app, store, state)}")
     net.wait(rest[0].height() + 2)
     for height in range(H, H + 6):
         same([(block_id(n, height), returned(n, height)) for n in (*rest, net)],
              f"{what}: block and app hash of {height}")
-    if net.home.endswith("-empty"):
-        net.stop()
+    return store > H
 
 
 def imported(flat_import, net):
