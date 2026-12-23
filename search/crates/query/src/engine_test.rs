@@ -555,9 +555,21 @@ fn heights_outside_coverage_are_errors() {
     // Without an upper bound inside the chain, the last indexed height is it.
     assert_eq!(txs("tx.height>8").unwrap(), 1);
     assert_eq!(txs("tx.height>8 AND tx.height<99999999").unwrap(), 1);
+    // Clients poll above the newest height they have seen.
+    for poll in [
+        "tx.height>9",
+        "tx.height>=10",
+        "tx.height>500",
+        "tx.height>9 AND transfer.to='ann'",
+    ] {
+        assert_eq!(txs(poll).unwrap(), 0, "{poll}");
+    }
+    assert_eq!(blocks("block.height>9").unwrap(), 0);
+    // An upper bound names heights that the answer has to include.
+    assert_eq!(missing(txs("tx.height=10")), (10, 10));
+    assert_eq!(missing(txs("tx.height>9 AND tx.height<=11")), (10, 11));
     // The chain can have grown since `latest` was read.
-    assert_eq!(missing(txs("tx.height>12")), (13, 13));
-    assert_eq!(missing(txs("tx.height>=10")), (10, 12));
+    assert_eq!(missing(txs("tx.height=13")), (13, 13));
     assert_eq!(blocks("block.height<3 AND block.height>5").unwrap(), 0);
     assert_eq!(txs("tx.height<1").unwrap(), 0);
 
@@ -570,6 +582,14 @@ fn heights_outside_coverage_are_errors() {
     assert_eq!(txs("tx.height<=5").unwrap(), 3);
     assert_eq!(missing(txs("tx.height<=2")), (1, 2));
     assert_eq!(missing(txs("tx.height>=2 AND tx.height<=4")), (2, 2));
+
+    // Nothing that is meant to be indexed is there yet.
+    let ahead = Engine {
+        first: 11,
+        ..engine
+    };
+    let result = ahead.tx_search("transfer.to='ann'", PageRequest::default());
+    assert_eq!(missing(result.map(|page| page.total)), (11, 12));
 
     // While the chain's height is unknown, no upper bound can be cut short.
     let unknown = Engine {

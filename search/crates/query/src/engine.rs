@@ -32,7 +32,7 @@ pub struct Page<T> {
     pub total: u64,
     /// Heights that were searched, all of them indexed. A query without an
     /// upper bound stops at the last indexed height, which can be behind the
-    /// chain. `None` means that no height could match.
+    /// chain. `None` means that no indexed height fits the bounds.
     pub heights: Option<(u64, u64)>,
 }
 
@@ -288,10 +288,12 @@ impl<'a> Engine<'a> {
     }
 
     /// Turns the bounds into a range and requires all of it to be indexed.
-    /// Without a lower bound the range starts at `first`. A bound that names a
-    /// height outside the index is an error, even above `latest`, because the
-    /// chain may have grown since the caller asked. Returns `None` when no
-    /// height satisfies the bounds.
+    /// Without a lower bound the range starts at `first`, and without an upper
+    /// bound it ends at the last indexed height. Clients poll for new
+    /// transactions above that height, so such a search is empty. An upper
+    /// bound that names a height outside the index is an error, even above
+    /// `latest`, because the chain may have grown since the caller asked.
+    /// Returns `None` when there is nothing to search.
     fn resolve(&self, bounds: &Heights) -> Result<Option<(u64, u64)>> {
         let covered = self.store.coverage()?;
         let head = covered.last().map(|range| range.1);
@@ -305,6 +307,9 @@ impl<'a> Engine<'a> {
             return Ok(None);
         }
         if head.is_none_or(|head| from > head) {
+            if head.is_some() && bounds.lower > 0 && bounds.upper.is_none() {
+                return Ok(None);
+            }
             let to = bounds.upper.unwrap_or(latest).min(latest).max(from);
             return Err(Error::NotCovered { from, to });
         }
