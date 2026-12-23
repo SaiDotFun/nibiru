@@ -6,7 +6,6 @@ use crate::cw::{
     Event, MessageInfo, Reply, Response, StdError, StdResult, SubMsg, SubMsgResult, WasmMsg,
 };
 use crate::multi_test::error::Error;
-use crate::multi_test::test_helpers::echo;
 use crate::multi_test::{App, ContractWrapper, Executor};
 use serde::{Deserialize, Serialize};
 
@@ -54,28 +53,25 @@ fn raw_attributes(pairs: &[(String, String)]) -> Vec<Attribute> {
 
 #[test]
 fn events_match_the_chain() {
-    let mut app = App::default();
-    let owner = app.api().addr_make("owner");
-    let code_id = app.store_code(echo::contract());
-    let contract = app
-        .instantiate_contract(code_id, owner.clone(), &Empty {}, &[], "Echo", None)
-        .unwrap();
+    let mut suite = ProbeSuite::new();
+    let contract = suite.target.clone();
 
     for case in cases().events {
         let name = &case.name;
-        let mut msg = echo::Message::<Empty>::default();
         let attributes = raw_attributes(&case.attributes);
-        let want_type = if case.path == "root" {
-            msg.attributes = attributes;
-            "wasm".to_string()
+        let (want_type, msg) = if case.path == "root" {
+            let events = vec![];
+            ("wasm".to_string(), Probe::Emit { attributes, events })
         } else {
             let mut event = Event::new(case.ty.clone());
             event.attributes = attributes;
-            msg.events = vec![event];
-            format!("wasm-{}", case.want_type)
+            let (attributes, events) = (vec![], vec![event]);
+            let ty = format!("wasm-{}", case.want_type);
+            (ty, Probe::Emit { attributes, events })
         };
 
-        let result = app.execute_contract(owner.clone(), contract.clone(), &msg, &[]);
+        let owner = suite.owner.clone();
+        let result = suite.app.execute_contract(owner, contract.clone(), &msg, &[]);
         if !case.error.is_empty() {
             let error: Error = result.expect_err(name).downcast().unwrap();
             assert_eq!(error.to_string(), case.error, "{name}");
@@ -97,6 +93,12 @@ enum Probe {
     Nothing {},
     Fail {},
     EmitInvalidEvent {},
+    /// Responds with exactly these values. The methods of `Response` would merge
+    /// repeated keys first, which contracts built with other libraries do not do.
+    Emit {
+        attributes: Vec<Attribute>,
+        events: Vec<Event>,
+    },
     /// Sends a message and records the error that the reply receives.
     Send(CosmosMsg),
     /// Sends messages in order and fails when one of them fails.
@@ -106,11 +108,16 @@ enum Probe {
 }
 
 fn run_probe(deps: Deps, msg: Probe) -> StdResult<Response> {
-    let res = Response::new();
+    let mut res = Response::new();
     match msg {
         Probe::Nothing {} => Ok(res),
         Probe::Fail {} => Err(StdError::generic_err("secret detail")),
         Probe::EmitInvalidEvent {} => Ok(res.add_event(Event::new("ab"))),
+        Probe::Emit { attributes, events } => {
+            res.attributes = attributes;
+            res.events = events;
+            Ok(res)
+        }
         Probe::Send(msg) => Ok(res.add_submessage(SubMsg::reply_always(msg, 0))),
         Probe::SendOrFail(msg) => Ok(res.add_message(msg)),
         Probe::Query { contract } => {
