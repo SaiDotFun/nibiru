@@ -54,24 +54,3 @@ func TestSnapshotRestore(t *testing.T) {
 	require.Equal(t, source.LastCommitID(), commit(t, target))
 	require.Error(t, target.Snapshot(0, protoio.NewDelimitedWriter(&bytes.Buffer{})))
 }
-
-// TestNoSnapshotAtTheImport checks that an imported store serves no snapshot
-// from the import height, before and after its first commit.
-func TestNoSnapshotAtTheImport(t *testing.T) {
-	db := newDB(t)
-	importIAVL(t, db)
-	_, err := Adopt(db, 3, blockTime(3))
-	require.NoError(t, err)
-	s := load(t, db, "bank", "empty")
-	refused := func() {
-		t.Helper()
-		var stream bytes.Buffer
-		require.ErrorContains(t, s.Snapshot(3, protoio.NewDelimitedWriter(&stream)), "imported at 3")
-		require.Zero(t, stream.Len())
-	}
-	refused()
-	set(s, "bank", "a", "4")
-	commit(t, s)
-	refused()
-	require.NoError(t, s.Snapshot(4, protoio.NewDelimitedWriter(&bytes.Buffer{})))
-}

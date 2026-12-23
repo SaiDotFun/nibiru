@@ -16,17 +16,15 @@ var _ snapshottypes.VerifiedSnapshotter = (*Store)(nil)
 func (s *Store) SnapshotFormat() uint32 { return snapshot.Format }
 
 // Snapshot writes the stores that were committed at height. It fails if their
-// records do not produce the app hash of that height.
-//
-// An imported store has no snapshot at its import height. The next block's
-// header carries the source's hash, so no joining node could verify it.
+// records do not produce the app hash of that height, or if the next header
+// carries an IAVL hash, because then nobody could verify the snapshot.
 func (s *Store) Snapshot(height uint64, w protoio.Writer) error {
-	source, err := readCommitInfo(s.db, sourceKey())
+	source, err := readCommitInfo(s.db, SourceKey())
 	if err != nil {
 		return fmt.Errorf("import source: %w", err)
 	}
-	if source != nil && height <= uint64(source.Version) {
-		return fmt.Errorf("no snapshot at height %d: the store was imported at %d",
+	if source != nil && int64(height) <= source.Version {
+		return fmt.Errorf("no flat snapshot of height %d: blocks up to %d were committed on IAVL",
 			height, source.Version)
 	}
 	reader, err := s.readers.pin(s.db, int64(height))

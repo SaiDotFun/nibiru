@@ -12,12 +12,14 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 )
 
-// ActiveKey holds the first height committed on top of an import, as uint64 BE.
-// That block's batch writes it: from then on the import source is out of date.
+// ActiveKey holds the first height committed on top of the source's last one, as
+// uint64 BE. That block's batch writes it. A copy that follows a running IAVL
+// store has it too, until HandOff removes it.
 func ActiveKey() []byte { return flat.MetaKey("active") }
 
-// sourceKey holds the commit info that flat/migrate/live imported.
-func sourceKey() []byte { return flat.MetaKey("import/source") }
+// SourceKey holds the IAVL commit info of the last height whose app hash came
+// from IAVL. The import writes it, and HandOff moves it forward.
+func SourceKey() []byte { return flat.MetaKey("import/source") }
 
 func encodeHeight(height int64) []byte {
 	return binary.BigEndian.AppendUint64(nil, uint64(height))

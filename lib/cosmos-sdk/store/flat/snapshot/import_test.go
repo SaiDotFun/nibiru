@@ -95,7 +95,7 @@ func TestImportedAppRestoresInAnEmptyNode(t *testing.T) {
 	// height a joining node can check is the next one.
 	refuseImported := func() {
 		_, err := serving.Create(uint64(imported))
-		require.ErrorContains(t, err, "the store was imported at")
+		require.ErrorContains(t, err, "were committed on IAVL")
 		list, err := serving.List()
 		require.NoError(t, err)
 		require.Empty(t, list)
