@@ -324,4 +324,4 @@ fn wanted(
 
 #[cfg(test)]
 #[path = "ws_test.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -213,6 +213,13 @@ fn each_kind_of_fault_is_found_where_it_happened() {
         assert_eq!(first, Some((at, phase, what)), "{found:?}");
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(report.equal, report.blocks - 1, "{what}");
+        let block = report.phases.last().unwrap();
+        assert_eq!(block.different, [phase].into(), "{what}");
+        let equal = match what {
+            "failure" => 0,
+            _ => block.txs + 2 - usize::from(phase != Phase::Unknown),
+        };
+        assert_eq!(block.equal().len(), equal, "{what}: {block}");
     }
 }
 
@@ -233,6 +240,48 @@ fn keep_going_restarts_from_the_state_of_go() {
     assert_eq!(report.different["store bank"], [5]);
     assert_eq!(report.different["failure"], [7]);
     assert_eq!(found[1].rust, "panic: planted");
+    assert_eq!(report.phases.len() as u64, last);
+    let shown = |height: usize| report.phases[height - 1].to_string();
+    assert_eq!(shown(6), "height 6: equal: begin block, end block; different: none");
+    assert_eq!(shown(7), "height 7: equal: none; different: unknown phase");
+}
+
+#[test]
+fn native_epochs_cannot_be_intended_with_the_contract() {
+    let run = |with_contract| {
+        let mut trace = Trace::open(fixture().with_file_name("late")).unwrap();
+        let Start::State(_, records) = &mut trace.start else { panic!("no state") };
+        if with_contract {
+            records.insert(store_key("wasm", b"\x11x/epochs"), vec![1; 32]);
+        }
+        let mut node = PlayerNode {
+            fault: Some(Box::new(|_, _, _| Ok(()))),
+            app: None,
+            dir: tempfile::tempdir().unwrap(),
+            starts: vec![],
+        };
+        let options = Options { intended: &[EPOCHS], ..Default::default() };
+        replay(trace, &mut node, &options, |_| ())
+    };
+    assert!(run(false).is_ok());
+    let error = run(true).unwrap_err().to_string();
+    assert!(error.contains("x/epochs is a contract"), "{error}");
+}
+
+#[test]
+fn own_state_keeps_a_wrong_record() {
+    let last = read(&fixture()).1.len() as u64;
+    let options = Options { keep_going: true, own_state: true, ..Default::default() };
+    let (report, _, starts) = run(&options, |height, _, writes| {
+        if height == 5 {
+            writes.insert(store_key("bank", b"x"), Some(vec![1]));
+        }
+        assert!(height != 7, "planted");
+        Ok(())
+    });
+    assert_eq!(starts, [0, 7]);
+    assert_eq!(report.different["store bank"], [5, 6]);
+    assert_eq!((report.blocks, report.equal), (last, last - 3));
 }
 
 /// A transaction with this gas limit in its fee.
@@ -310,4 +359,89 @@ fn a_state_export_is_the_state_that_the_blocks_reached() {
     }
     let want: Records = want.into_iter().filter_map(|(k, v)| Some((k, v?))).collect();
     assert_eq!(records, want);
+}
+
+#[test]
+fn only_the_ibc_client_write_of_go_is_intended() {
+    let client = store_key("ibc", b"clients/09-localhost/clientState");
+    let other = store_key("ibc", b"clients/09-localhost/other");
+    let last = read(&fixture()).1.len() as u64;
+    let on = Options { intended: &[IBC_LOCALHOST_CLIENT], ..Default::default() };
+    // The genesis write arrives with the first block.
+    let (key, genesis) = (client.clone(), batch(&read(&fixture()).0.unwrap().writes));
+    let start = genesis[&client].clone();
+    let without_ibc = move |height: u64, w: &mut Batch| {
+        w.remove(&key);
+        if height == 1 {
+            w.insert(key.clone(), start.clone());
+        }
+    };
+
+    let (plain, rest) = (without_ibc.clone(), without_ibc.clone());
+    let (report, found, starts) = run(&on, move |h, _, w| Ok(plain(h, w)));
+    assert_eq!(found, []);
+    assert_eq!((report.equal, starts), (last, vec![0]));
+    assert_eq!(report.intended[IBC_LOCALHOST_CLIENT], (1..=last).collect::<Vec<_>>());
+    let (_, found, _) = run(&Options::default(), move |h, _, w| Ok(rest(h, w)));
+    assert_eq!(found[0].what, "store ibc");
+
+    // Another record, a write of this record, and its deletion still count.
+    for (key, value) in [(other, Some(vec![1])), (client.clone(), Some(vec![1])), (client, None)] {
+        let plain = without_ibc.clone();
+        let (_, found, _) = run(&on, move |h, _, w| {
+            plain(h, w);
+            if h == 5 {
+                w.insert(key.clone(), value.clone());
+            }
+            Ok(())
+        });
+        let found: Vec<_> = found.iter().map(|d| (d.height, &d.what[..])).collect();
+        assert_eq!(found, [(5, "store ibc")]);
+    }
+}
+
+#[test]
+fn an_out_of_gas_log_may_lack_only_the_location() {
+    let what = |rust: &str| {
+        let of = |log: &str| ResponseFinalizeBlock {
+            tx_results: vec![ExecTxResult { log: log.into(), ..Default::default() }],
+            ..Default::default()
+        };
+        let go = "out of gas in location: ReadFlat; gasWanted: 5, gasUsed: 6: out of gas";
+        let mut c = Comparison { height: 3, found: vec![] };
+        c.responses(&[Bytes::new()], &of(go), &of(rust));
+        c.found.into_iter().map(|d| d.what).collect::<Vec<_>>()
+    };
+    assert_eq!(what("out of gas; gasWanted: 5, gasUsed: 6: out of gas"), [OUT_OF_GAS_LOCATION]);
+    assert_eq!(what("out of gas; gasWanted: 5, gasUsed: 7: out of gas"), ["log"]);
+}
+
+#[test]
+fn only_what_go_does_for_epochs_is_intended() {
+    // Epochs start in the first block, so its genesis records stay.
+    let epoch = store_key("epochs", &[1]);
+    let genesis = batch(&read(&fixture()).0.unwrap().writes);
+    let on = Options { intended: &[EPOCHS], ..Default::default() };
+    let without = move |h: u64, r: &mut ResponseFinalizeBlock, w: &mut Batch| {
+        if h == 1 {
+            r.events.retain(|e| !e.r#type.starts_with("nibiru.epochs.v1."));
+            w.retain(|key, _| !key.starts_with(&epoch));
+            w.extend(genesis.iter().filter(|(k, _)| k.starts_with(&epoch)).map(|(k, v)| (k.clone(), v.clone())));
+        }
+    };
+    let plain = without.clone();
+    let (report, found, _) = run(&on, move |h, r, w| Ok(plain(h, r, w)));
+    assert_eq!(found, []);
+    // Four records and four events.
+    assert_eq!(report.intended[EPOCHS], [1; 8]);
+
+    let (_, found, _) = run(&on, move |h, r, w| {
+        without(h, r, w);
+        if h == 1 {
+            w.insert(store_key("epochs", &[2]), Some(vec![1]));
+        }
+        Ok(())
+    });
+    let found: Vec<_> = found.iter().map(|d| (d.height, &d.what[..])).collect();
+    assert_eq!(found, [(1, "store epochs")]);
 }

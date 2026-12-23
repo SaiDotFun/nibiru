@@ -17,7 +17,7 @@ use serde::{Deserialize, Deserializer};
 use tokio::task::spawn_blocking;
 
 use crate::config::{duration, list};
-use crate::node::switch_builder;
+use crate::node::{find_peers, switch_builder};
 use crate::{Config, Result};
 
 const CHANNELS: [ChannelDescriptor; 2] = [SNAPSHOT_CHANNEL, CHUNK_CHANNEL];
@@ -161,13 +161,16 @@ pub(crate) async fn restore(
 ) -> Result<()> {
     let settings = &config.statesync;
     let mut provider = settings.trusted_states(&genesis.state).await?;
-    let mut builder =
+    let (mut builder, pex) =
         switch_builder(config, key.clone(), &genesis.state).await?;
     let events = builder.register(&CHANNELS, QUEUE)?;
     let (switch, _) = builder.start(config.listen()?).await?;
+    let pex = tokio::spawn(find_peers(pex, switch.clone()));
     let mut sync = StateSync::new(events, app.clone(), settings.limits());
     let restored = sync.sync(&switch, &mut provider).await;
     switch.stop().await;
+    // The running node opens the address book that this saves.
+    pex.await?;
     let (state, commit) = restored?;
 
     let height = state.last_block_height;

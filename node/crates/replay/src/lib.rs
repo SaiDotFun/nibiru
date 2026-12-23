@@ -10,8 +10,9 @@ mod trace;
 
 pub use compare::{
     Difference, Phase, GAS_WITHOUT_METER, GAS_WITHOUT_METER_THEN_CONTRACT,
+    EPOCHS, IBC_LOCALHOST_CLIENT, OUT_OF_GAS_LOCATION,
 };
-pub use replay::{read_all, replay, Node, Options, Report};
+pub use replay::{read_all, replay, BlockPhases, Node, Options, Report};
 pub use trace::{Block, Genesis, Phases, Records, Start, Trace, Write};
 
 #[cfg(test)]

@@ -12,10 +12,10 @@ use crate::go_node::tests::GoProcess;
 use crate::server::tests::start;
 use crate::server::Config;
 
-struct Client(WebSocket<TcpStream>);
+pub(crate) struct Client(WebSocket<TcpStream>);
 
 impl Client {
-    fn connect(address: &str) -> Self {
+    pub(crate) fn connect(address: &str) -> Self {
         let stream = TcpStream::connect(address).unwrap();
         let limit = Some(Duration::from_secs(20));
         stream.set_read_timeout(limit).unwrap();
@@ -23,11 +23,11 @@ impl Client {
         Self(tungstenite::client(url, stream).unwrap().0)
     }
 
-    fn send(&mut self, text: &str) {
+    pub(crate) fn send(&mut self, text: &str) {
         self.0.send(Message::text(text)).unwrap();
     }
 
-    fn receive(&mut self) -> String {
+    pub(crate) fn receive(&mut self) -> String {
         loop {
             match self.0.read().unwrap() {
                 Message::Text(text) => return text.to_string(),
@@ -37,13 +37,13 @@ impl Client {
         }
     }
 
-    fn ask(&mut self, text: &str) -> String {
+    pub(crate) fn ask(&mut self, text: &str) -> String {
         self.send(text);
         self.receive()
     }
 }
 
-fn call(id: Value, method: &str, params: Value) -> String {
+pub(crate) fn call(id: Value, method: &str, params: Value) -> String {
     let call = json!({
         "jsonrpc": "2.0", "id": id, "method": method, "params": params,
     });

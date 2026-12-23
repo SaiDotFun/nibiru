@@ -48,11 +48,16 @@ pub fn call(
             };
             Ok(logs.iter().map(log_json).collect())
         }),
-        "eth_getTransactionReceipt" => argument(params, |p| fixed(p, "hash"))
-            .and_then(|hash| Ok(index.receipt(&hash)?.map_or(Value::Null, |(r, logs)| receipt_json(&r, &logs)))),
+        "eth_getTransactionReceipt" => argument(params, |p| fixed(p, "hash")).and_then(|hash| {
+            check()?;
+            Ok(index.receipt(&hash)?.map_or(Value::Null, |(r, logs)| receipt_json(&r, &logs)))
+        }),
         "eth_getBlockReceipts" => argument(params, block_id).and_then(|id| {
-            let receipts = index.block_receipts(id)?;
-            Ok(receipts.map_or(Value::Null, |all| all.iter().map(|(r, logs)| receipt_json(r, logs)).collect()))
+            let receipts = index.block_receipts(id, check)?;
+            let json = |all: Vec<(Receipt, Vec<Log>)>| {
+                all.iter().map(|(r, logs)| receipt_json(r, logs)).collect()
+            };
+            Ok(receipts.map_or(Value::Null, json))
         }),
         _ => return None,
     })

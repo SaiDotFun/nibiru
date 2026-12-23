@@ -1,6 +1,7 @@
 //! The HTTP side: URI calls, JSON-RPC calls, and the limits on work.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -96,6 +97,17 @@ impl Server {
     /// Answers requests until the future is dropped.
     pub async fn serve(self: Arc<Self>, listener: TcpListener) {
         transport::serve(listener, self.router(), self.config.http).await
+    }
+
+    /// Answers requests until `stop` resolves, then ends as
+    /// [`transport::serve_until`] does.
+    pub async fn serve_until(
+        self: Arc<Self>,
+        listener: TcpListener,
+        stop: impl Future<Output = ()>,
+    ) {
+        let http = self.config.http;
+        transport::serve_until(listener, self.router(), http, stop).await
     }
 
     /// Runs a method that one reply answers.
