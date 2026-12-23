@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"math/rand"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +20,7 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning"
 	pruningtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning/types"
 )
@@ -97,8 +100,8 @@ func (c *chain) commit(t testing.TB) int64 {
 		}
 	}
 	require.NoError(t, batch.Set(flat.SummaryKey("bank"), fmt.Appendf(nil, "summary %d", height), nil))
-	require.NoError(t, batch.Set(commitInfoKey(height), []byte("info"), nil))
-	require.NoError(t, batch.Set(flat.MetaKey("commit/latest"), []byte("latest"), nil))
+	require.NoError(t, batch.Set(history.CommitInfoKey(height), []byte("info"), nil))
+	require.NoError(t, batch.Set(history.LatestKey(), []byte("latest"), nil))
 	require.NoError(t, batch.Commit(pebble.Sync))
 	c.states = append(c.states, next)
 	return height
@@ -365,11 +368,11 @@ func requireCommitInfo(t testing.TB, r pebble.Reader, oldest, tip int64) {
 	t.Helper()
 	want := map[string]string{}
 	for height := oldest; height <= tip; height++ {
-		want[string(commitInfoKey(height))] = "info"
+		want[string(history.CommitInfoKey(height))] = "info"
 	}
 	got := dump(t, r, flat.NSMeta)
 	delete(got, string(cutoffKey))
-	delete(got, string(flat.MetaKey("commit/latest")))
+	delete(got, string(history.LatestKey()))
 	require.Equal(t, want, got)
 }
 
@@ -474,7 +477,7 @@ func TestCommitInfoIsDeletedWithItsHeight(t *testing.T) {
 	_, err := p.Prune(context.Background(), c.tip())
 	require.NoError(t, err)
 	requireCommitInfo(t, db, 297, 300)
-	latest, closer, err := db.Get(flat.MetaKey("commit/latest"))
+	latest, closer, err := db.Get(history.LatestKey())
 	require.NoError(t, err)
 	require.Equal(t, "latest", string(latest))
 	require.NoError(t, closer.Close())
@@ -498,4 +501,110 @@ func TestCorruptRecordsStopPruning(t *testing.T) {
 	require.NoError(t, db.Set(cutoffKey, bytes.Repeat([]byte{0xff}, 8), pebble.Sync))
 	_, err = New(db, custom(2, 10), 0)
 	require.ErrorIs(t, err, flat.ErrCorrupt)
+}
+
+// TestCatchingUpKeepsResting prunes a long old backlog while few blocks commit,
+// as after a history backfill. Its rests must stay whole however many blocks
+// commit before it ends.
+func TestCatchingUpKeepsResting(t *testing.T) {
+	c := newChain(openDB(t, vfs.NewMem()), 1)
+	for range 500 {
+		c.commit(t)
+	}
+	tip := c.tip()
+	p := newPruner(t, c.db, custom(10, 1_000_000), 0)
+	p.fullSpeedLag = 20
+	require.NoError(t, p.Committed(tip))
+	pace := &pacer{p: p, seen: tip, warnAt: math.MaxInt64}
+	var batches, deleted, committed int64
+	shortest := time.Hour
+	_, err := p.prune(context.Background(), tip, func(heights int64, _ time.Duration) time.Duration {
+		deleted += heights
+		if batches++; batches%10 == 0 {
+			committed++
+			require.NoError(t, p.Committed(tip+committed))
+		}
+		shortest = min(shortest, pace.rest(heights, time.Second))
+		return 0
+	})
+	require.NoError(t, err)
+	require.Greater(t, committed, p.fullSpeedLag, "the pass was too short")
+	require.InDelta(t, tip-10, deleted, 5, "heights reported by the pass")
+	require.Greater(t, shortest, 3*time.Second)
+}
+
+// TestRestEndsWhenBacklogGrows gives a batch that took an hour a rest of four,
+// then commits many blocks during it.
+func TestRestEndsWhenBacklogGrows(t *testing.T) {
+	c := newChain(openDB(t, vfs.NewMem()), 1)
+	defer c.db.Close()
+	for range 50 {
+		c.commit(t)
+	}
+	tip := c.tip()
+	p := newPruner(t, c.db, custom(10, 1_000_000), 0)
+	p.batchBytes = defaultBatchBytes // one batch
+	require.NoError(t, p.Committed(tip))
+	pace := &pacer{p: p, seen: tip, warnAt: math.MaxInt64}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	calls := 0
+	_, err := p.prune(ctx, tip, func(heights int64, _ time.Duration) time.Duration {
+		if calls++; calls == 2 {
+			require.NoError(t, p.Committed(tip+2*p.fullSpeedLag))
+		}
+		return pace.rest(heights, time.Hour)
+	})
+	require.NoError(t, err)
+	require.Equal(t, 2, calls)
+}
+
+// TestBacklogBoundInSimulatedTime deletes a height per millisecond of work while
+// blocks commit at half that rate, which is 2.5 times faster than a fully
+// resting pass can follow.
+func TestBacklogBoundInSimulatedTime(t *testing.T) {
+	const backlog, blockTime = 5_000, 2 * time.Millisecond
+	p := newPruner(t, openDB(t, vfs.NewMem()), custom(10, 1_000_000), 0)
+	pace := &pacer{p: p, seen: backlog, warnAt: math.MaxInt64}
+	var now time.Duration
+	for deleted := int64(1); deleted <= 200_000; deleted++ {
+		now += time.Millisecond
+		tip := backlog + int64(now/blockTime)
+		require.NoError(t, p.Committed(tip))
+		now += pace.rest(1, time.Millisecond)
+		require.LessOrEqual(t, tip-deleted, int64(backlog+defaultFullSpeedLag))
+	}
+}
+
+// TestReportsFallingBehind keeps a background pass busy while blocks commit. It
+// must report the backlog at twice the full-speed lag, then each time that
+// doubles, and Committed must never wait for it.
+func TestReportsFallingBehind(t *testing.T) {
+	c := newChain(openDB(t, vfs.NewMem()), 1)
+	defer c.db.Close()
+	for range 40 {
+		c.commit(t)
+	}
+	p := newPruner(t, c.db, custom(5, 10), 0)
+	p.fullSpeedLag = 10
+	var out bytes.Buffer // the pass writes to it; read it after Close
+	p.SetLogger(log.NewTMLogger(log.NewSyncWriter(&out)))
+	tip := c.tip()
+	next := make(chan struct{})
+	p.beforeBatchCommit = func() { <-next }
+	require.NoError(t, p.Committed(tip))
+	// Each batch deletes at most a few heights while 30 commit.
+	for range 5 {
+		for range 30 {
+			tip++
+			require.NoError(t, p.Committed(tip))
+		}
+		next <- struct{}{}
+	}
+	close(next)
+	p.Close()
+	require.Contains(t, out.String(), "heights_behind")
+	reports := strings.Count(out.String(), "heights_behind")
+	require.GreaterOrEqual(t, reports, 2)
+	require.LessOrEqual(t, reports, 3, "reports must get rarer:\n%s", out.String())
 }
