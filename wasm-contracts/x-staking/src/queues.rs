@@ -14,7 +14,7 @@ use crate::error::ContractResult;
 use crate::msg::Effect;
 use crate::state::{self, key};
 use crate::types::{BondStatus, ValAddr, Validator};
-use crate::valset;
+use crate::validator;
 
 /// Entries of each queue finished per block.
 pub const MAX_MATURE_PER_BLOCK: usize = 100;
@@ -104,18 +104,18 @@ fn finish_validators(ctx: &mut Ctx) -> ContractResult<()> {
     )?;
     for operator in mature {
         let operator: ValAddr = operator.parse()?;
-        let mut validator = state::must_validator(ctx.storage, &operator)?;
-        if !validator.is_unbonding() {
+        let mut record = state::must_validator(ctx.storage, &operator)?;
+        if !record.is_unbonding() {
             return Err(StdError::generic_err(format!(
                 "validator {operator} is queued but not unbonding"
             ))
             .into());
         }
-        validator.status = BondStatus::Unbonded;
-        if validator.delegator_shares.is_zero() {
-            valset::remove(ctx, &validator)?;
+        record.status = BondStatus::Unbonded;
+        if record.delegator_shares.is_zero() {
+            validator::remove(ctx, &record)?;
         } else {
-            state::set_validator(ctx.storage, &validator);
+            state::set_validator(ctx.storage, &record);
         }
     }
     Ok(())

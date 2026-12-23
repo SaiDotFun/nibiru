@@ -30,22 +30,6 @@ pub fn end_block(ctx: &mut Ctx) -> ContractResult<ValidatorUpdates> {
     Ok(ValidatorUpdates { updates })
 }
 
-/// Deletes an unbonded validator that nobody delegates to.
-pub fn remove(ctx: &mut Ctx, validator: &Validator) -> ContractResult<()> {
-    if !validator.is_unbonded() || !validator.tokens.is_zero() {
-        return Err(StdError::generic_err(
-            "only an unbonded validator without tokens can be removed",
-        )
-        .into());
-    }
-    state::remove_validator_records(ctx.storage, validator)?;
-    ctx.hook(Hook::AfterValidatorRemoved {
-        validator: validator.operator.clone(),
-        cons_addr: validator.cons_addr(),
-    });
-    Ok(())
-}
-
 /// The set that consensus holds after the last block, by operator.
 fn last_set(storage: &dyn Storage) -> StdResult<BTreeMap<ValAddr, i64>> {
     state::scan(storage, &[key::LAST_VALIDATOR_POWER])

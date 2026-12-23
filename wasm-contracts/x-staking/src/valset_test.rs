@@ -357,15 +357,3 @@ fn a_power_index_that_disagrees_with_the_record_is_an_error() {
     state::set_validator(&mut storage, &validator);
     end_block(&mut ctx(&mut storage, 1, 1)).unwrap_err();
 }
-
-#[test]
-fn only_an_unbonded_validator_without_tokens_can_be_removed() {
-    let mut storage = five_validators();
-    let operator = ValAddr(vec![1; 20]);
-    let mut validator = state::must_validator(&storage, &operator).unwrap();
-    remove(&mut ctx(&mut storage, 1, 1), &validator).unwrap_err();
-
-    validator.tokens = Uint128::zero();
-    validator.status = BondStatus::Unbonding;
-    remove(&mut ctx(&mut storage, 1, 1), &validator).unwrap_err();
-}
