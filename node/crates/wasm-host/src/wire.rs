@@ -2,10 +2,10 @@
 //! output must match Go's `encoding/json`. Module `gojson` reads the input.
 
 use nibiru_std::cw::Binary;
-use serde::{Deserialize, Serialize};
+use serde::{Serialize, Serializer};
 
-use crate::error::{wasm, Result};
-use crate::gojson::{self, Bytes};
+use crate::error::{self, wasm};
+use crate::gojson::{self, names, object, Bytes, Decode, Fresh, Raw};
 
 /// Serializes like Go, which also escapes HTML and two line separators.
 /// These characters only occur inside JSON strings.
@@ -54,13 +54,6 @@ pub struct MessageInfo {
     pub funds: Vec<Coin>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Coin {
-    pub denom: String,
-    pub amount: String,
-}
-
 #[derive(Serialize)]
 pub struct Reply {
     pub id: u64,
@@ -89,8 +82,6 @@ fn no_data(data: &Binary) -> bool {
 // Results
 
 /// `{"ok": T}` or `{"error": "text"}`.
-#[derive(Deserialize)]
-#[serde(default, bound = "T: Deserialize<'de>")]
 pub struct Outcome<T> {
     pub ok: Option<T>,
     pub error: String,
@@ -105,70 +96,56 @@ impl<T> Default for Outcome<T> {
     }
 }
 
-#[derive(Default, Deserialize)]
-#[serde(default)]
-pub struct Response {
-    pub messages: Vec<SubMsg>,
-    /// Empty data replaces a parent's data, and absent data does not.
-    pub data: Option<Bytes>,
-    pub attributes: Vec<Attribute>,
-    pub events: Vec<Event>,
+impl<T: Decode> Decode for Outcome<T> {
+    fn decode(&mut self, json: &str) -> Result<(), String> {
+        gojson::decode_fields(json, &["ok", "error"], |field, value| match field
+        {
+            0 => self.ok.decode(value),
+            _ => self.error.decode(value),
+        })
+    }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Event {
-    #[serde(rename = "type")]
-    pub kind: String,
-    #[serde(deserialize_with = "gojson::last")]
-    pub attributes: Vec<Attribute>,
+names! { ReplyOn {
+    "always" => Always = 1,
+    "success" => Success = 2,
+    "error" => Error = 3,
+    "never" => Never = 4,
+} }
+
+names! {
+    /// Values are those of `cosmos.gov.v1.VoteOption`.
+    Vote {
+        "yes" => Yes = 1,
+        "abstain" => Abstain = 2,
+        "no" => No = 3,
+        "no_with_veto" => NoWithVeto = 4,
+    }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Attribute {
-    pub key: String,
-    pub value: String,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ReplyOn {
-    #[default]
-    #[serde(skip)]
-    Unset,
-    Always,
-    Success,
-    Error,
-    Never,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-pub struct SubMsg {
-    pub id: u64,
-    pub msg: CosmosMsg,
-    pub gas_limit: Option<u64>,
-    pub reply_on: ReplyOn,
-}
-
-/// Declares message structs whose missing fields are zero.
-macro_rules! messages {
-    ($($name:ident { $($(#[$how:meta])* $field:ident: $type:ty,)* })*) => {$(
-        #[derive(Default, serde::Deserialize)]
-        #[serde(default)]
-        pub struct $name {
-            $($(#[$how])* pub $field: $type,)*
-        }
-    )*};
-}
-pub(crate) use messages;
-
-messages! {
+object! {
+    Response {
+        messages: Vec<SubMsg>,
+        /// Empty data replaces a parent's data, and absent data does not.
+        data: Option<Bytes>,
+        attributes: Vec<Attribute>,
+        events: Vec<Event>,
+    }
+    #[derive(Clone, Debug, Serialize)]
+    Event {
+        #[serde(rename = "type")]
+        kind as "type": String,
+        #[serde(serialize_with = "list")]
+        attributes: Fresh<Attribute>,
+    }
+    #[derive(Clone, Debug, Serialize)]
+    Attribute { key: String, value: String, }
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+    Coin { denom: String, amount: String, }
+    SubMsg { id: u64, msg: CosmosMsg, gas_limit: Option<u64>, reply_on: ReplyOn, }
     CosmosMsg {
         bank: Option<BankMsg>,
-        #[serde(deserialize_with = "gojson::raw")]
-        custom: Option<String>,
+        custom: Raw,
         distribution: Option<DistributionMsg>,
         gov: Option<GovMsg>,
         staking: Option<StakingMsg>,
@@ -176,8 +153,8 @@ messages! {
         wasm: Option<WasmMsg>,
     }
     BankMsg { send: Option<SendMsg>, burn: Option<BurnMsg>, }
-    SendMsg { to_address: String, #[serde(deserialize_with = "gojson::last")] amount: Vec<Coin>, }
-    BurnMsg { #[serde(deserialize_with = "gojson::last")] amount: Vec<Coin>, }
+    SendMsg { to_address: String, amount: Fresh<Coin>, }
+    BurnMsg { amount: Fresh<Coin>, }
     DistributionMsg {
         set_withdraw_address: Option<SetWithdrawAddressMsg>,
         withdraw_delegator_reward: Option<WithdrawDelegatorRewardMsg>,
@@ -185,7 +162,7 @@ messages! {
     }
     SetWithdrawAddressMsg { address: String, }
     WithdrawDelegatorRewardMsg { validator: String, }
-    FundCommunityPoolMsg { #[serde(deserialize_with = "gojson::last")] amount: Vec<Coin>, }
+    FundCommunityPoolMsg { amount: Fresh<Coin>, }
     GovMsg { vote: Option<VoteMsg>, vote_weighted: Option<VoteWeightedMsg>, }
     VoteMsg { proposal_id: u64, vote: Vote, }
     VoteWeightedMsg { proposal_id: u64, options: Vec<WeightedVote>, }
@@ -206,11 +183,11 @@ messages! {
         update_admin: Option<AdminMsg>,
         clear_admin: Option<AdminMsg>,
     }
-    ExecuteMsg { contract_addr: String, msg: Bytes, #[serde(deserialize_with = "gojson::last")] funds: Vec<Coin>, }
+    ExecuteMsg { contract_addr: String, msg: Bytes, funds: Fresh<Coin>, }
     InstantiateMsg {
         code_id: u64,
         msg: Bytes,
-        #[serde(deserialize_with = "gojson::last")] funds: Vec<Coin>,
+        funds: Fresh<Coin>,
         label: String,
         admin: String,
         salt: Bytes,
@@ -219,22 +196,16 @@ messages! {
     AdminMsg { contract_addr: String, admin: String, }
 }
 
-/// Values are those of `cosmos.gov.v1.VoteOption`.
-#[derive(Clone, Copy, Default, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Vote {
-    #[default]
-    #[serde(skip)]
-    Unset = 0,
-    Yes = 1,
-    Abstain = 2,
-    No = 3,
-    NoWithVeto = 4,
+fn list<S: Serializer>(
+    attributes: &Fresh<Attribute>,
+    s: S,
+) -> Result<S::Ok, S::Error> {
+    attributes.0.serialize(s)
 }
 
 /// Rejects a contract message that JSON parsers could read in different ways:
 /// invalid UTF-8, unpaired surrogates, or duplicate keys in one object.
-pub fn validate_contract_json(bytes: &[u8]) -> Result<()> {
+pub fn validate_contract_json(bytes: &[u8]) -> error::Result<()> {
     if !gojson::is_valid(bytes) {
         return Err(wasm::INVALID.error());
     }

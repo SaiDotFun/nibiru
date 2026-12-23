@@ -171,7 +171,7 @@ func (f *fuzzer) chainQuery() obj {
 		wasmQuery("contract_info", obj{"contract_addr": f.address()}),
 		obj{"bank": obj{"balance": obj{"address": f.address(), "denom": pick(f, "unibi", "uusd", "none")}}},
 		obj{"bank": obj{"all_balances": obj{"address": f.address()}}},
-		obj{"stargate": obj{"path": "/nope", "data": ""}},
+		obj{"stargate": obj{"path": "/nope", "data": []byte{}}},
 	)
 }
 

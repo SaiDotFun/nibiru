@@ -10,9 +10,8 @@ use nibiru_std::cw::{
 use serde::Serialize;
 
 use crate::error::{no_such_code, no_such_contract, sdk, wasm, Error, Result};
-use crate::gojson::{self, Bytes};
+use crate::gojson::{self, object, Bytes, Raw};
 use crate::host::{Branch, Ctx, State, WasmHost};
-use crate::wire::messages;
 use crate::{address, keys, wire};
 
 /// A query that the rest of the node answers.
@@ -24,10 +23,10 @@ pub enum ChainQuery {
     Stargate { path: String, data: Vec<u8> },
 }
 
-messages! {
+object! {
     Request {
         bank: Option<Bank>,
-        #[serde(deserialize_with = "gojson::raw")] custom: Option<String>,
+        custom: Raw,
         ibc: Option<Empty>,
         staking: Option<Staking>,
         stargate: Option<Stargate>,
@@ -65,12 +64,12 @@ messages! {
     Stargate { path: String, data: Bytes, }
     Wasm {
         smart: Option<Smart>,
-        raw: Option<Raw>,
+        raw: Option<RawKey>,
         contract_info: Option<Contract>,
         code_info: Option<Code>,
     }
     Smart { contract_addr: String, msg: Bytes, }
-    Raw { contract_addr: String, key: Option<Bytes>, }
+    RawKey { contract_addr: String, key: Option<Bytes>, }
     Contract { contract_addr: String, }
     Code { code_id: u64, }
 }
@@ -162,7 +161,8 @@ fn unsupported(kind: &str) -> Error {
 }
 
 fn parse_address(text: &str) -> Result<Vec<u8>> {
-    address::decode(text).map_err(|_| sdk::INVALID_ADDRESS.wrap(text))
+    address::decode(text)
+        .map_err(|_| sdk::INVALID_ADDRESS.wrap(text.to_string()))
 }
 
 impl WasmHost {
@@ -222,7 +222,7 @@ impl WasmHost {
             bank_query(query)
                 .map(ChainQuery::Bank)
                 .ok_or_else(|| unsupported("unknown BankQuery variant"))?
-        } else if query.custom.is_some() {
+        } else if query.custom.0.is_some() {
             return Err(unsupported("custom"));
         } else if query.ibc.is_some() {
             return Err(unsupported("unknown IBCQuery variant"));
@@ -257,7 +257,7 @@ impl WasmHost {
                 return Err(wasm::INVALID.wrap("json msg"));
             }
             self.query_smart(ctx, state, &contract, &msg.0)
-        } else if let Some(Raw { contract_addr, key }) = query.raw {
+        } else if let Some(RawKey { contract_addr, key }) = query.raw {
             let contract = parse_address(&contract_addr)?;
             let Some(key) = key else { return Ok(vec![]) };
             let key =

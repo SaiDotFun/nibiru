@@ -8,7 +8,7 @@ use std::sync::Arc;
 use nibiru_node_fees::{
     validate_coins, Bank, Coin, GasKv, NativeBank, TxGas, U256,
 };
-use nibiru_node_store::{apply, store_key, Checkpoint, Overlay};
+use nibiru_node_store::{apply, store_key, Overlay};
 use nibiru_node_types::{
     AnyMsg, Batch, BlockCtx, Event, ExecResult, GasMeter, KvRead, KvWrite,
     MemStore, Module,
@@ -21,7 +21,7 @@ use serde_json::value::RawValue;
 
 use crate::error::{sdk, wasm, Error, Result};
 use crate::proto::{
-    AccessConfig, AccessType, MsgInstantiateContract, MsgPinCodes, MsgStoreCode,
+    AccessConfig, AccessType, MsgInstantiateContract, MsgStoreCode,
 };
 use crate::{
     decode_address, encode_address, gojson, wire, Branch, Chain, ChainQuery,
@@ -185,7 +185,7 @@ impl Chain for TestChain {
         match query {
             ChainQuery::Bank(BankQuery::Balance { address, denom }) => {
                 let address = decode_address(address)
-                    .map_err(|_| sdk::INVALID_ADDRESS.wrap(address))?;
+                    .map_err(|_| sdk::INVALID_ADDRESS.wrap(address.clone()))?;
                 let amount =
                     NativeBank.balance(&store, &address, denom)?.to_string();
                 let amount = BTreeMap::from([("amount", coin(denom, amount))]);
@@ -193,7 +193,7 @@ impl Chain for TestChain {
             }
             ChainQuery::Bank(BankQuery::AllBalances { address }) => {
                 let address = decode_address(address)
-                    .map_err(|_| sdk::INVALID_ADDRESS.wrap(address))?;
+                    .map_err(|_| sdk::INVALID_ADDRESS.wrap(address.clone()))?;
                 let prefix =
                     [&[2, address.len() as u8], address.as_slice()].concat();
                 let start = store_key("bank", &prefix);
@@ -296,6 +296,7 @@ fn repeats_recordings() {
     let mut paths: Vec<_> = std::fs::read_dir(dir)
         .unwrap()
         .map(|f| f.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|e| e == "jsonl"))
         .collect();
     paths.sort();
     assert!(!paths.is_empty());

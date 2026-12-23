@@ -16,6 +16,7 @@ use serde_json::value::RawValue;
 
 use crate::error::{sdk, wasm, Error, Result};
 use crate::gas;
+use crate::gojson::Fresh;
 use crate::host::{Ctx, State, WasmHost};
 use crate::proto::{
     self, MsgClearAdmin, MsgExecuteContract, MsgFundCommunityPool,
@@ -196,7 +197,7 @@ impl WasmHost {
         mut msg: CosmosMsg,
     ) -> Result<Vec<u8>> {
         let burn = msg.bank.as_mut().and_then(|bank| bank.burn.take());
-        let result = match msg.custom.take() {
+        let result = match msg.custom.0.take() {
             Some(custom) => self
                 .role_message(ctx, state, contract, custom)
                 .map(|()| vec![]),
@@ -336,7 +337,7 @@ fn reply_events(events: Vec<Event>) -> Vec<wire::Event> {
     events
         .into_iter()
         .map(|event| wire::Event {
-            attributes: attributes(&event),
+            attributes: Fresh(attributes(&event)),
             kind: event.kind,
         })
         .collect()
