@@ -101,7 +101,14 @@ const (
 	testSequence = 9
 )
 
-func testKey() *secp256k1.PubKey {
+// signerKey is the first signer's key, or a fixed one when it has none.
+func signerKey(tx sdk.Tx) cryptotypes.PubKey {
+	infos := tx.(interface{ GetProtoTx() *txtypes.Tx }).GetProtoTx().AuthInfo.SignerInfos
+	if len(infos) > 0 && infos[0].PublicKey != nil {
+		if key, ok := infos[0].PublicKey.GetCachedValue().(cryptotypes.PubKey); ok {
+			return key
+		}
+	}
 	return &secp256k1.PubKey{Key: append([]byte{2}, make([]byte, 32)...)}
 }
 
@@ -134,11 +141,15 @@ func (g *gen) run(name string, bz []byte) Vector {
 		}
 		return g.digest([]byte(strings.Join(out, "\n"))), err
 	})
+	account, sequence := uint64(testAccount), uint64(testSequence)
+	if len(bz)%4 == 0 { // the sign document leaves out zeros
+		account, sequence = 0, 0
+	}
 	sign := func(mode signing.SignMode) string {
 		return attempt(func() (string, error) {
 			bz, err := g.cfg.TxConfig.SignModeHandler().GetSignBytes(mode, authsigning.SignerData{
-				Address: address, ChainID: testChain, AccountNumber: testAccount,
-				Sequence: testSequence, PubKey: testKey(),
+				Address: address, ChainID: testChain, AccountNumber: account,
+				Sequence: sequence, PubKey: signerKey(tx),
 			}, tx)
 			if err != nil {
 				return "", err
@@ -537,6 +548,37 @@ func (g *gen) handmade() []Vector {
 	add("malformed part before a missing one", signed(multi(multi(single), single), []byte("junk")))
 	add("missing part", signed(multi(single, single), []byte("a")))
 	add("missing part before a malformed one", signed(multi(single, multi(single)), []byte("a")))
+	// Keys sent in an unusual encoding. A payer lets the signer use direct-aux.
+	payer := sized(2, join(field(2, 0, 100), sized(3, []byte(sdk.AccAddress(make([]byte, 32)).String()))))
+	aux := func(name string, key []byte) {
+		add("aux "+name, tx(body, join(sized(1, sized(1, key)), payer)))
+	}
+	point := append([]byte{2}, make([]byte, 32)...)
+	const secpURL = "/cosmos.crypto.secp256k1.PubKey"
+	unusual := wrap(secpURL, join(sized(1, nil), sized(1, point)))
+	aux("key", wrap(secpURL, sized(1, point)))
+	aux("key set twice", unusual)
+	for _, member := range [][]byte{unusual, wrap(secpURL, sized(1, point))} {
+		group := wrap("/cosmos.crypto.multisig.LegacyAminoPubKey", join(sized(2, member), field(1, 0, 1)))
+		aux("multisig", group)
+		aux("nested multisig", wrap("/cosmos.crypto.multisig.LegacyAminoPubKey", join(field(1, 0, 1), sized(2, group))))
+	}
+	aux("ed25519 key", wrap("/cosmos.crypto.ed25519.PubKey", sized(1, make([]byte, 32))))
+	aux("ethereum key", wrap("/ethermint.crypto.v1.ethsecp256k1.PubKey", sized(1, point)))
+	aux("module credential", wrap("/cosmos.auth.v1beta1.ModuleCredential",
+		join(sized(2, []byte("b")), sized(1, []byte("a")), sized(2, nil))))
+	// Go drops the bits of a varint above 64 in this message.
+	long := func(b byte) []byte {
+		return append([]byte{b | 0x80}, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x7e)
+	}
+	sigs := map[string][]byte{
+		"long tag": join(long(0x0a), []byte{1, 'a'}), "long length": join([]byte{0x0a}, long(1), []byte("a")),
+		"unknown field": join(sized(1, []byte("a")), sized(2, nil)), "cut short": {0x0a, 2, 'a'},
+	}
+	for _, name := range sortedKeys(sigs) {
+		info := &txtypes.AuthInfo{SignerInfos: []*txtypes.SignerInfo{{PublicKey: key, ModeInfo: multi(single)}}}
+		add("multisignature "+name, join(sized(1, body), sized(2, marshal(info)), sized(3, sigs[name])))
+	}
 	x, y := elliptic.P256().ScalarBaseMult([]byte{1})
 	for prefix := range byte(7) {
 		point := elliptic.MarshalCompressed(elliptic.P256(), x, y)
