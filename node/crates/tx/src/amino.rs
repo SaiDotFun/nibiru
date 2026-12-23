@@ -230,6 +230,7 @@ impl Encoder {
                 },
             ),
             Some(Custom::P256) => put_base64(out, v),
+            Some(Custom::Other) => return Err(format!("no JSON encoder for {}", f.name)),
             Some(Custom::Pair | Custom::Coins) | None => match f.kind {
                 Kind::String => json::put_str(out, &json::lossy(bytes)),
                 Kind::Bytes => put_base64(out, v),

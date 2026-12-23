@@ -152,6 +152,21 @@ fn transactions_match_go() {
 }
 
 #[test]
+fn invalid_utf8_keeps_its_bytes() {
+    let bad = b"a\xff\xc3b\xe2\x82";
+    let file: File = serde_json::from_str(include_str!("../testdata/vectors.json")).unwrap();
+    let tx = |name: &str| {
+        let v = file.txs.iter().find(|v| v.name == name).unwrap();
+        decode(&hex::decode(&v.tx).unwrap()).unwrap()
+    };
+    assert_eq!(tx("invalid UTF-8 memo").memo, bad);
+    for name in ["invalid UTF-8 recipient", "invalid UTF-8 label"] {
+        let value = &tx(name).messages[0].value;
+        assert!(value.windows(bad.len()).any(|w| w == bad), "{name}");
+    }
+}
+
+#[test]
 fn ethereum_messages_match_go() {
     let file = load();
     let mut wrong = vec![];

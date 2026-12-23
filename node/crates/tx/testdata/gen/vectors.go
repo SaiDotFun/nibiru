@@ -31,6 +31,9 @@ import (
 	txtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/tx"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/tx/signing"
 	authsigning "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/signing"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz"
+	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
+	stakingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
 	oracletypes "github.com/NibiruChain/nibiru/v2/x/oracle/types"
 	wasmtypes "github.com/NibiruChain/nibiru/v2/x/wasm/types"
 )
@@ -483,6 +486,15 @@ func (g *gen) handmade() []Vector {
 	add("not a message", tx(sized(1, wrap("/cosmos.crypto.secp256k1.PubKey", nil)), auth))
 	add("empty type URL", tx(sized(1, sized(2, nil)), auth))
 	add("fee merged", tx(body, join(auth, sized(2, sized(3, []byte("payer"))))))
+	bad := []byte("a\xff\xc3b\xe2\x82")
+	add("invalid UTF-8 memo", tx(join(body, sized(2, bad)), auth))
+	add("invalid UTF-8 recipient", tx(sized(1, wrap(sendURL, join(
+		sized(1, []byte(sdk.AccAddress(make([]byte, 20)).String())), sized(2, bad)))), auth))
+	add("invalid UTF-8 signer", tx(sized(1, wrap(sendURL, sized(1, bad))), auth))
+	add("invalid UTF-8 label", tx(sized(1, wrap("/cosmwasm.wasm.v1.MsgInstantiateContract", join(
+		sized(1, []byte(sdk.AccAddress(make([]byte, 20)).String())),
+		field(3, 0, 1), sized(4, bad), sized(5, []byte("{}"))))), auth))
+	add("invalid UTF-8 fee denom", tx(body, sized(2, sized(1, join(sized(1, bad), five)))))
 	add("memo repeated", tx(join(body, sized(2, []byte("a")), sized(2, []byte("b"))), auth))
 	add("gas limit overflows", tx(body, sized(2, field(2, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 2))))
 	add("gas limit packed", tx(body, sized(2, field(2, 2, 1, 5))))
@@ -504,6 +516,41 @@ func (g *gen) handmade() []Vector {
 	add("packed id overflows", pin(sized(2, []byte{255, 255, 255, 255, 255, 255, 255, 255, 255, 126})))
 	add("packed id cut short", pin(sized(2, []byte{1, 128})))
 	add("packed id runs into the next field", pin(sized(2, []byte{1, 128}), field(2, 0, 9)))
+	sign := func(name string, msg proto.Message) {
+		wrapped, err := codectypes.NewAnyWithValue(msg)
+		must(err)
+		add("amino "+name, tx(join(sized(1, marshal(wrapped)), sized(2, []byte("memo"))), auth))
+	}
+	from, to := sdk.AccAddress(make([]byte, 20)), sdk.AccAddress(make([]byte, 32))
+	coins := sdk.NewCoins(sdk.NewInt64Coin("unibi", 5))
+	bankSend := banktypes.NewMsgSend(from, to, coins)
+	exec := authz.NewMsgExec(from, []sdk.Msg{bankSend, bankSend})
+	nested := authz.NewMsgExec(from, []sdk.Msg{&exec})
+	sign("exec of sends", &exec)
+	sign("exec of an exec", &nested)
+	expires := time.Date(2030, 1, 2, 3, 4, 5, 60, time.UTC)
+	grants := map[string]authz.Authorization{
+		"grant generic": authz.NewGenericAuthorization(sendURL),
+		"grant send":    banktypes.NewSendAuthorization(coins, []sdk.AccAddress{to}),
+	}
+	for _, name := range sortedKeys(grants) {
+		msg, err := authz.NewMsgGrant(from, to, grants[name], &expires)
+		must(err)
+		sign(name, msg)
+	}
+	member := &secp256k1.PubKey{Key: append([]byte{3}, make([]byte, 32)...)}
+	keys := map[string]cryptotypes.PubKey{
+		"validator with ed25519 key":  &ed25519.PubKey{Key: make([]byte, 32)},
+		"validator with multisig key": multisig.NewLegacyAminoPubKey(1, []cryptotypes.PubKey{member, member}),
+	}
+	for _, name := range sortedKeys(keys) {
+		msg, err := stakingtypes.NewMsgCreateValidator(sdk.ValAddress(from), keys[name],
+			sdk.NewInt64Coin("unibi", 5), stakingtypes.Description{Moniker: "m"},
+			stakingtypes.NewCommissionRates(sdkmath.LegacyZeroDec(), sdkmath.LegacyOneDec(), sdkmath.LegacyZeroDec()),
+			sdkmath.OneInt())
+		must(err)
+		sign(name, msg)
+	}
 	return out
 }
 
@@ -639,10 +686,20 @@ func (g *gen) vectors(perMessage, mutations int) (out []Vector) {
 			continue
 		}
 		name := strings.TrimPrefix(url, "/")
-		for i := range perMessage {
+		signed := g.schema.Messages[name].Codec == ""
+		for i := 0; i < perMessage || !signed; i++ {
+			if i == 2000 {
+				panic("no " + name + " that signs with amino JSON")
+			}
 			bz := g.tx(g.message(name, 0))
-			corpus = append(corpus, bz)
-			out = append(out, g.run(fmt.Sprintf("%s %d", name, i), bz))
+			v := g.run(fmt.Sprintf("%s %d", name, i), bz)
+			// Past perMessage, look only for one that amino JSON can sign.
+			amino := !strings.Contains(v.Amino, "/") && v.Amino != ""
+			if i < perMessage || amino {
+				corpus = append(corpus, bz)
+				out = append(out, v)
+			}
+			signed = signed || amino
 		}
 	}
 	for i := range mutations {

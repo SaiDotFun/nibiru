@@ -169,7 +169,7 @@ func customName(t reflect.Type) string {
 		return ""
 	}
 	if reflect.PointerTo(t).Implements(jsonMarshaler) || t.Implements(textMarshaler) {
-		return "unsupported " + t.String()
+		return "other" // amino JSON refuses it, and no message that signs has one
 	}
 	return ""
 }
