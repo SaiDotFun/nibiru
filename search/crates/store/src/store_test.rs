@@ -634,3 +634,19 @@ fn survives_kill() {
         0
     );
 }
+
+#[test]
+fn the_unconfirmed_height_survives_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("index");
+    let store = open(&path);
+    assert_eq!(store.unconfirmed().unwrap(), None);
+    store.set_unconfirmed(Some(7)).unwrap();
+    store.append(&[block(7)]).unwrap();
+    drop(store);
+    let store = open(&path);
+    assert_eq!(store.unconfirmed().unwrap(), Some(7));
+    assert_eq!(store.coverage().unwrap(), [(7, 7)]);
+    store.set_unconfirmed(None).unwrap();
+    assert_eq!(store.unconfirmed().unwrap(), None);
+}

@@ -39,6 +39,7 @@ const META_VERSION: &[u8] = b"version";
 const META_SECRET: &[u8] = b"term_secret";
 const META_CHAIN: &[u8] = b"chain_id";
 const META_COVERAGE: &[u8] = b"coverage";
+const META_UNCONFIRMED: &[u8] = b"unconfirmed";
 
 pub struct Store<E> {
     engine: E,
@@ -112,6 +113,24 @@ impl<E: Engine> Store<E> {
     /// since the store was opened.
     pub fn scanned(&self) -> u64 {
         self.scanned.load(Ordering::Relaxed)
+    }
+
+    /// The lowest height that may hold a block no later header has confirmed.
+    /// `None` when there is none, as in an index that never used a stream.
+    pub fn unconfirmed(&self) -> Result<Option<u64>> {
+        let snapshot = self.engine.snapshot()?;
+        let mark = snapshot.get(Table::Meta, META_UNCONFIRMED)?;
+        mark.map(|bytes| keys::be64(&bytes)).transpose()
+    }
+
+    /// Returns once the mark is on disk.
+    pub fn set_unconfirmed(&self, height: Option<u64>) -> Result<()> {
+        self.engine.commit(vec![match height {
+            Some(h) => {
+                Entry::put(Table::Meta, META_UNCONFIRMED, h.to_be_bytes())
+            }
+            None => Entry::delete(Table::Meta, META_UNCONFIRMED),
+        }])
     }
 
     pub fn engine_mut(&mut self) -> &mut E {

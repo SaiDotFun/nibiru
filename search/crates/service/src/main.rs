@@ -16,11 +16,11 @@ use nibiru_search_api::{Api, Limits, Node, Progress, Server};
 use nibiru_search_backfill::Config;
 use nibiru_search_feed::{Options, RpcSource};
 use nibiru_search_store::{Engine, Fjall, Store};
-use nibiru_search_types::{BlockSource, SearchStore};
+use nibiru_search_types::BlockSource;
 use tokio::signal::unix::{signal, SignalKind};
 
 use counted::Counted;
-use live::{Confirm, LiveSource, Patience, MAX_UNCONFIRMED};
+use live::{Confirm, Confirming, Connect, LiveSource, Patience};
 
 #[derive(Parser)]
 #[command(name = "nibiru-search", about, version)]
@@ -138,7 +138,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let node = args.node.clone();
     let seen = progress.clone();
     // Detached: it holds nothing that needs a clean end.
-    std::thread::spawn(move || watch_height(&node, &seen));
+    // A stream does not report the height of the node, so ask more often.
+    let every = match args.stream {
+        Some(_) => Duration::from_millis(250),
+        None => Duration::from_secs(2),
+    };
+    std::thread::spawn(move || watch_height(&node, &seen, every));
     let indexed = store.clone();
     std::thread::spawn(move || evm::follow(&evm, &indexed));
     let tidied = store.clone();
@@ -149,20 +154,32 @@ async fn main() -> Result<(), Box<dyn Error>> {
             let mut rpc = connect(&args.node, &stop)?;
             rpc.follow()?;
             let rpc = Reporting(rpc, progress.clone());
-            let mut live: Box<dyn BlockSource + Send> = match args.stream {
-                None => Box::new(rpc),
-                Some(socket) => {
-                    let url = args.node;
-                    let open =
-                        move || RpcSource::connect(&url, Options::default());
-                    let confirm = Confirm::start(open, stop.clone());
-                    recheck(&store, &confirm)?;
-                    let chain_id = args.chain_id.clone();
-                    let patience = Patience::default();
-                    let stop = stop.clone();
-                    Box::new(LiveSource::new(
-                        rpc, socket, chain_id, patience, progress, confirm, stop,
-                    ))
+            let rpc_only =
+                args.stream.is_none() && store.unconfirmed()?.is_none();
+            let mut live: Box<dyn BlockSource + Send> = if rpc_only {
+                Box::new(rpc)
+            } else {
+                let mut urls = vec![args.node, archive_url.clone()];
+                urls.dedup();
+                let open = |url: String| -> Connect<RpcSource> {
+                    Box::new(move || {
+                        RpcSource::connect(&url, Options::default())
+                    })
+                };
+                let sources = urls.into_iter().map(open).collect();
+                let confirm =
+                    Confirm::start(store.clone(), sources, stop.clone())?;
+                match args.stream {
+                    None => Box::new(Confirming(rpc, confirm)),
+                    Some(socket) => Box::new(LiveSource::new(
+                        rpc,
+                        socket,
+                        args.chain_id.clone(),
+                        Patience::default(),
+                        progress,
+                        confirm,
+                        stop.clone(),
+                    )),
                 }
             };
             let mut archive = connect(&archive_url, &stop)?;
@@ -198,26 +215,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
         Err(_) => std::process::exit(i32::from(served.is_err())),
     }
     Ok(served?)
-}
-
-/// Confirms the newest stored blocks again. The process may have ended before
-/// all of them were confirmed.
-fn recheck<E: Engine>(
-    store: &Store<E>,
-    confirm: &Confirm,
-) -> nibiru_search_types::Result<()> {
-    let Some(&(first, last)) = store.coverage()?.last() else {
-        return Ok(());
-    };
-    for height in first.max((last + 1).saturating_sub(MAX_UNCONFIRMED))..=last {
-        confirm.add(&store.block(height)?.ok_or(
-            nibiru_search_types::Error::NotCovered {
-                from: height,
-                to: height,
-            },
-        )?);
-    }
-    Ok(())
 }
 
 /// Waits for a node that is not up yet.
@@ -258,7 +255,7 @@ impl<S: BlockSource> BlockSource for Reporting<S> {
 
 /// Keeps the chain's height for searches and `/health` while the live source
 /// is busy with old blocks.
-fn watch_height(url: &str, progress: &Progress) {
+fn watch_height(url: &str, progress: &Progress, every: Duration) {
     let mut source = None;
     loop {
         if source.is_none() {
@@ -267,7 +264,7 @@ fn watch_height(url: &str, progress: &Progress) {
         if let Some(Ok(latest)) = source.as_mut().map(|s| s.latest()) {
             progress.saw(latest);
         }
-        std::thread::sleep(Duration::from_secs(2));
+        std::thread::sleep(every);
     }
 }
 

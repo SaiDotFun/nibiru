@@ -8,7 +8,6 @@ description = "Indexes a chain from its nodes and answers searches"
 [dependencies]
 nibiru-search-api = { path = "../api" }
 nibiru-search-backfill = { path = "../backfill" }
-nibiru-search-codec = { path = "../codec" }
 nibiru-search-evm = { path = "../evm" }
 nibiru-search-feed = { path = "../feed" }
 nibiru-search-store = { path = "../store" }

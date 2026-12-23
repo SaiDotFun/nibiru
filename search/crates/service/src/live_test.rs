@@ -1,6 +1,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
+use std::sync::atomic::AtomicU64;
 use std::sync::Mutex;
 
 use nibiru_search_backfill::{run, Config};
@@ -52,6 +53,8 @@ fn block(height: u64) -> BlockRecord {
 #[derive(Clone)]
 struct Rpc {
     tip: Arc<AtomicU64>,
+    /// The node has pruned the blocks below this height.
+    lowest: u64,
     progress: Arc<Progress>,
     fetched: Arc<Mutex<Vec<u64>>>,
 }
@@ -60,6 +63,7 @@ impl Rpc {
     fn new(tip: u64) -> Self {
         let rpc = Rpc {
             tip: Arc::default(),
+            lowest: 1,
             progress: Arc::default(),
             fetched: Arc::default(),
         };
@@ -79,6 +83,12 @@ impl BlockSource for Rpc {
     }
 
     fn fetch(&mut self, from: u64, max: usize) -> Result<Vec<BlockRecord>> {
+        if from < self.lowest {
+            return Err(Error::Source(format!(
+                "height {from} is not available, lowest height is {}",
+                self.lowest
+            )));
+        }
         let to = (from + max as u64).min(self.tip.load(Relaxed));
         self.fetched.lock().unwrap().extend(from..to);
         Ok((from..to).map(block).collect())
@@ -122,25 +132,35 @@ struct Service {
 
 impl Service {
     /// `confirming` is the RPC node that blocks are compared with.
-    fn start(
+    fn start(dir: &Path, rpc: Rpc, confirming: Rpc) -> Self {
+        Self::start_with(dir, rpc, vec![confirming], true)
+    }
+
+    fn start_with(
         dir: &Path,
         rpc: Rpc,
-        confirming: impl BlockSource + Clone + Send + 'static,
+        confirming: Vec<Rpc>,
+        stream: bool,
     ) -> Self {
-        let store =
-            Arc::new(Store::open_fjall(dir.join("db"), 1 << 20).unwrap());
+        let store = Arc::new(open(dir));
         let stop = Arc::new(AtomicBool::new(false));
+        let connect =
+            |rpc: Rpc| -> Connect<Rpc> { Box::new(move || Ok(rpc.clone())) };
+        let sources = confirming.into_iter().map(connect).collect();
         let confirm =
-            Confirm::start(move || Ok(confirming.clone()), stop.clone());
-        let mut live = LiveSource::new(
-            rpc.clone(),
-            dir.join("socket"),
-            "test-1".into(),
-            QUICK,
-            rpc.progress.clone(),
-            confirm.clone(),
-            stop.clone(),
-        );
+            Confirm::start(store.clone(), sources, stop.clone()).unwrap();
+        let mut live: Box<dyn BlockSource + Send> = match stream {
+            false => Box::new(Confirming(rpc.clone(), confirm.clone())),
+            true => Box::new(LiveSource::new(
+                rpc.clone(),
+                dir.join("socket"),
+                "test-1".into(),
+                QUICK,
+                rpc.progress.clone(),
+                confirm.clone(),
+                stop.clone(),
+            )),
+        };
         let (kept, flag, mut archive) =
             (store.clone(), stop.clone(), rpc.clone());
         let ended = std::thread::spawn(move || {
@@ -148,7 +168,7 @@ impl Service {
                 poll: Duration::from_millis(5),
                 ..Config::new("test-1")
             };
-            run(&*kept, &mut live, &mut archive, &config, &flag, &|e| {
+            run(&*kept, &mut *live, &mut archive, &config, &flag, &|e| {
                 eprintln!("{e}")
             })
         });
@@ -159,6 +179,24 @@ impl Service {
             confirm,
             ended,
         }
+    }
+
+    /// Waits until every block is confirmed, in memory and on disk.
+    fn confirms_all(&self) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while self.confirm.waiting() > 0 {
+            self.confirm.failed().unwrap();
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(self.store.unconfirmed().unwrap(), None);
+    }
+
+    /// Waits for the error that ends the indexing.
+    fn fails(self) -> Error {
+        let failed = self.ended.join().unwrap().unwrap_err();
+        self.stop.store(true, Relaxed);
+        failed
     }
 
     /// Waits until every height up to `height` is indexed.
@@ -185,6 +223,18 @@ impl Service {
         for height in 1..=height {
             assert_eq!(self.store.block(height).unwrap(), Some(block(height)));
         }
+    }
+}
+
+/// Threads of a service before this one can hold the index for a moment.
+fn open(dir: &Path) -> Store<Fjall> {
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        match Store::open_fjall(dir.join("db"), 1 << 20) {
+            Ok(store) => return store,
+            Err(e) => assert!(Instant::now() < end, "{e}"),
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -218,12 +268,9 @@ fn confirmed_blocks_are_no_longer_waiting() {
     let mut client = Client::accept(&listener, 5);
     client.send(block(5));
     service.reaches(5);
+    assert_eq!(service.store.unconfirmed().unwrap(), Some(5));
     rpc.grow(6);
-    let end = Instant::now() + Duration::from_secs(10);
-    while service.confirm.waiting() > 0 {
-        assert!(Instant::now() < end);
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    service.confirms_all();
     service.finish(5);
 }
 
@@ -338,6 +385,8 @@ fn works_without_a_socket() {
     let service = Service::start(dir.path(), rpc.clone(), rpc.clone());
     service.reaches(4);
     rpc.grow(9);
+    // An index that never saw a stream has no mark, like those of build 8.
+    assert_eq!(service.store.unconfirmed().unwrap(), None);
     service.finish(8);
 }
 
@@ -369,15 +418,13 @@ fn the_stream_waits_when_rpc_confirms_nothing() {
     for height in 5..=last + 20 {
         client.send(block(height));
     }
-    // One run can end above the limit, but no further run is taken.
     let end = Instant::now() + Duration::from_secs(20);
     while service.confirm.waiting() < MAX_UNCONFIRMED {
         assert!(Instant::now() < end);
         std::thread::sleep(Duration::from_millis(5));
     }
     std::thread::sleep(QUICK.retry * 3);
-    let held = service.confirm.waiting();
-    assert!(held < MAX_UNCONFIRMED + RUN as u64, "{held}");
+    assert_eq!(service.confirm.waiting(), MAX_UNCONFIRMED);
     service.stop.store(true, Relaxed);
     service.ended.join().unwrap().unwrap();
 }
@@ -453,4 +500,79 @@ fn the_index_is_the_same_as_over_rpc() {
     service.reaches(8);
     assert_eq!(answers(&service.store, 8), over_rpc);
     service.finish(8);
+}
+
+/// Leaves an index whose block 5 came from the stream and was never compared.
+/// RPC has added more than `MAX_UNCONFIRMED` blocks above it since.
+fn unconfirmed_index(dir: &Path, fifth: BlockRecord) {
+    let listener = listen(dir);
+    let rpc = Rpc::new(5);
+    // The node that should confirm the blocks stays behind.
+    let service = Service::start(dir, rpc.clone(), Rpc::new(5));
+    let mut client = Client::accept(&listener, 5);
+    client.send(fifth);
+    service.reaches(5);
+    drop((client, listener));
+    std::fs::remove_file(dir.join("socket")).unwrap();
+    rpc.grow(200);
+    service.reaches(199);
+    assert_eq!(service.store.unconfirmed().unwrap(), Some(5));
+    service.stop.store(true, Relaxed);
+    service.ended.join().unwrap().unwrap();
+}
+
+#[test]
+fn a_restart_confirms_every_waiting_block() {
+    for stream in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        unconfirmed_index(dir.path(), block(5));
+        let rpc = Rpc::new(200);
+        let service =
+            Service::start_with(dir.path(), rpc.clone(), vec![rpc], stream);
+        service.confirms_all();
+        service.finish(199);
+    }
+}
+
+/// The index is refused until it is deleted, however often the service starts
+/// and with or without the stream.
+#[test]
+fn a_wrong_block_is_found_again_after_every_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut wrong = block(5);
+    wrong.txs[0].log = "changed".into();
+    unconfirmed_index(dir.path(), wrong);
+    for stream in [true, false, true] {
+        let rpc = Rpc::new(230);
+        let service =
+            Service::start_with(dir.path(), rpc.clone(), vec![rpc], stream);
+        let store = service.store.clone();
+        let failed = service.fails();
+        assert!(matches!(failed, Error::Conflict(5)), "{failed:?}");
+        assert_eq!(store.unconfirmed().unwrap(), Some(5));
+    }
+}
+
+#[test]
+fn a_block_that_no_node_has_any_more_is_not_confirmed() {
+    let dir = tempfile::tempdir().unwrap();
+    unconfirmed_index(dir.path(), block(5));
+    let pruned = Rpc {
+        lowest: 50,
+        ..Rpc::new(200)
+    };
+    let service = Service::start(dir.path(), Rpc::new(200), pruned.clone());
+    let store = service.store.clone();
+    let failed = service.fails().to_string();
+    assert!(
+        failed.contains("block 5 ") && failed.contains("--archive"),
+        "{failed}"
+    );
+    assert_eq!(store.unconfirmed().unwrap(), Some(5));
+    drop(store);
+    // The archive has it.
+    let sources = vec![pruned, Rpc::new(200)];
+    let service = Service::start_with(dir.path(), Rpc::new(200), sources, true);
+    service.confirms_all();
+    service.finish(199);
 }

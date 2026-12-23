@@ -44,12 +44,16 @@ one exists, and compares everything, events and logs included. Until then a sear
 can return a block that only the node's own stores vouch for. No header commits to
 events and logs, so over RPC and over the stream they are what the node says.
 
-If a block differs, the service stops with `conflicting block at height N`. The
-index then holds a wrong block, so delete `--db` and the Ethereum index beside it,
-and start again.
+The index keeps the lowest height that is not confirmed yet. Every start continues
+the comparison from there, also without `--stream` and however many blocks were
+added since. If a block differs, the service stops with `conflicting block at
+height N`, and stops again at every start: the index holds a wrong block, so delete
+`--db` and the Ethereum index beside it. A block that `--node` has pruned is read
+from `--archive`. If that lacks it too, the service stops and names the height.
 
 At most 100 blocks can wait for this comparison. After that the service uses RPC
-until they are confirmed. After a start it compares the newest 100 blocks again.
+until they are confirmed. Clients may already have cached a `/tx` reply for a day
+from a block that is found to be wrong later.
 
 ## Methods
 

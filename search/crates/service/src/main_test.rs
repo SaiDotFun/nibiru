@@ -23,7 +23,9 @@ fn the_reported_height_is_the_highest_one_the_node_can_serve() {
     });
     let progress = Arc::new(Progress::default());
     let seen = progress.clone();
-    std::thread::spawn(move || watch_height(&url, &seen));
+    std::thread::spawn(move || {
+        watch_height(&url, &seen, Duration::from_secs(2))
+    });
 
     let deadline = Instant::now() + Duration::from_secs(5);
     while progress.latest.load(Ordering::Relaxed) != 6
