@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -629,6 +630,9 @@ func (n *Node) startBlockStream() error {
 	}
 	if n.config.Storage.DiscardABCIResponses {
 		return fmt.Errorf("block_stream_socket needs discard_abci_responses = false")
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(n.config.RootDir, path)
 	}
 	server, err := blockstream.Start(path, n.stateStore, n.blockStore, record.EncodeBlock, n.Logger.With("module", "blockstream"))
 	if err != nil {
