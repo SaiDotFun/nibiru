@@ -57,6 +57,10 @@ pub trait ChainBackend: Send + Sync + 'static {
     fn validators(&self, height: i64) -> Result<Option<Vec<Validator>>>;
     fn consensus_params(&self, height: i64) -> Result<Option<ConsensusParams>>;
     fn status(&self) -> Result<NodeStatus>;
+    /// [`NodeStatus::catching_up`] alone.
+    fn catching_up(&self) -> Result<bool> {
+        Ok(self.status()?.catching_up)
+    }
     /// The genesis document in the JSON form that Go writes.
     fn genesis(&self) -> Result<Arc<RawValue>>;
     /// Connected peers.
