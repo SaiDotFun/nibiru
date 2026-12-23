@@ -13,7 +13,7 @@ import (
 )
 
 // laneRulesUpgradeName is the software upgrade that activates lane rules.
-const laneRulesUpgradeName = "v2.26.0"
+const laneRulesUpgradeName = "v2.27.0"
 
 // commitBlock runs write on the state of the next height and commits it.
 func (f *laneE2EFixture) commitBlock(write func(ctx sdk.Context)) {

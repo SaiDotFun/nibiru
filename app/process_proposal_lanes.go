@@ -17,7 +17,7 @@ import (
 // laneRulesUpgradeName is the software upgrade that activates lane rules in
 // PrepareProposal and ProcessProposal. No handler is registered for it until
 // that release is assembled, so the rules are inactive on every chain.
-const laneRulesUpgradeName = "v2.26.0"
+const laneRulesUpgradeName = "v2.27.0"
 
 // laneRulesActive reports whether the block at height must follow
 // [checkProposalLanes]. The rules start one block after the upgrade block,
