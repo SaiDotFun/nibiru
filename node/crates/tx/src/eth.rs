@@ -161,6 +161,13 @@ impl MsgEthereumTx {
         match kind {
             GasKind::Default => {
                 if !is_set(at.fee_cap) || !is_set(at.tip_cap) {
+                    let present = |num| d.fields.contains_key(&num);
+                    if at.kind == EthTxKind::DynamicFee
+                        && present(at.fee_cap)
+                        && present(at.tip_cap)
+                    {
+                        return Err(panicked("fee cap is empty"));
+                    }
                     return fail("gas price cannot be nil");
                 }
                 if tx.gas_fee_cap < tx.gas_tip_cap {
@@ -180,7 +187,12 @@ impl MsgEthereumTx {
         }
         let has_chain_id = match at.chain_id {
             Some(num) => is_set(num),
-            None => matches!(tx.v[..], [27 | 28]) || protected_chain_id(&tx.v).is_some(),
+            // `sender` rejects a v that is too long.
+            None => {
+                matches!(tx.v[..], [27 | 28])
+                    || tx.v.len() > 32
+                    || protected_chain_id(&tx.v).is_some()
+            }
         };
         if !has_chain_id {
             return fail("chain ID must be set");

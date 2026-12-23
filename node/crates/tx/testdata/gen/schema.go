@@ -83,25 +83,26 @@ type Schema struct {
 }
 
 // aminoCodecs maps a proto package prefix to the codec its messages sign with.
+// The final dot keeps cosmos.auth apart from cosmos.authz.
 var aminoCodecs = map[string]*codec.LegacyAmino{
-	"cosmos.auth":            authtypes.ModuleCdc.LegacyAmino,
-	"cosmos.authz":           authzcodec.ModuleCdc.LegacyAmino,
-	"cosmos.bank":            banktypes.ModuleCdc.LegacyAmino,
-	"cosmos.consensus":       consensustypes.ModuleCdc.LegacyAmino,
-	"cosmos.crisis":          crisistypes.ModuleCdc.LegacyAmino,
-	"cosmos.distribution":    distrtypes.ModuleCdc.LegacyAmino,
-	"cosmos.evidence":        evidencetypes.ModuleCdc.LegacyAmino,
-	"cosmos.feegrant":        feegrant.ModuleCdc.LegacyAmino,
-	"cosmos.gov":             govcodec.ModuleCdc.LegacyAmino,
-	"cosmos.slashing":        slashingtypes.ModuleCdc.LegacyAmino,
-	"cosmos.staking":         stakingtypes.ModuleCdc.LegacyAmino,
-	"cosmos.upgrade":         upgradetypes.ModuleCdc.LegacyAmino,
-	"cosmwasm.wasm":          wasmtypes.ModuleCdc.LegacyAmino,
-	"eth.evm":                evm.AminoCdc.LegacyAmino,
-	"ibc.applications.trans": transfertypes.AminoCdc.LegacyAmino,
-	"nibiru.devgas":          devgastypes.AminoCdc.LegacyAmino,
-	"nibiru.inflation":       mint.ModuleCdc.LegacyAmino,
-	"nibiru.oracle":          oracletypes.ModuleCdc.LegacyAmino,
+	"cosmos.auth.":               authtypes.ModuleCdc.LegacyAmino,
+	"cosmos.authz.":              authzcodec.ModuleCdc.LegacyAmino,
+	"cosmos.bank.":               banktypes.ModuleCdc.LegacyAmino,
+	"cosmos.consensus.":          consensustypes.ModuleCdc.LegacyAmino,
+	"cosmos.crisis.":             crisistypes.ModuleCdc.LegacyAmino,
+	"cosmos.distribution.":       distrtypes.ModuleCdc.LegacyAmino,
+	"cosmos.evidence.":           evidencetypes.ModuleCdc.LegacyAmino,
+	"cosmos.feegrant.":           feegrant.ModuleCdc.LegacyAmino,
+	"cosmos.gov.":                govcodec.ModuleCdc.LegacyAmino,
+	"cosmos.slashing.":           slashingtypes.ModuleCdc.LegacyAmino,
+	"cosmos.staking.":            stakingtypes.ModuleCdc.LegacyAmino,
+	"cosmos.upgrade.":            upgradetypes.ModuleCdc.LegacyAmino,
+	"cosmwasm.wasm.":             wasmtypes.ModuleCdc.LegacyAmino,
+	"eth.evm.":                   evm.AminoCdc.LegacyAmino,
+	"ibc.applications.transfer.": transfertypes.AminoCdc.LegacyAmino,
+	"nibiru.devgas.":             devgastypes.AminoCdc.LegacyAmino,
+	"nibiru.inflation.":          mint.ModuleCdc.LegacyAmino,
+	"nibiru.oracle.":             oracletypes.ModuleCdc.LegacyAmino,
 }
 
 func codecOf(name string) string {

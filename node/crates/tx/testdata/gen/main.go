@@ -2,10 +2,17 @@
 // transaction crate from the running Go code. From the repo root:
 //
 //	go run ./node/crates/tx/testdata/gen
+//
+// For a longer comparison, write more vectors elsewhere and point the Rust
+// test at them with TX_VECTORS:
+//
+//	go run ./node/crates/tx/testdata/gen -n 50 -mutations 20000 -out /tmp/v.json
 package main
 
 import (
 	"encoding/json"
+	"flag"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"sort"
@@ -45,7 +52,7 @@ func sortedKeys[V any](m map[string]V) []string {
 // writeLines writes JSON with one entry per line, so diffs stay readable.
 func writeLines(path, open, end string, lines []string) {
 	out := open + "\n" + strings.Join(lines, ",\n") + "\n" + end + "\n"
-	must(os.WriteFile(filepath.Join(dir, path), []byte(out), 0o644))
+	must(os.WriteFile(path, []byte(out), 0o644))
 }
 
 func entries[V any](m map[string]V) string {
@@ -73,12 +80,34 @@ func encodingConfig() nibiruapp.EncodingConfig {
 	return cfg
 }
 
+func list[V any](items []V) string {
+	lines := []string{}
+	for _, item := range items {
+		lines = append(lines, line(item))
+	}
+	return "[\n" + strings.Join(lines, ",\n") + "\n]"
+}
+
 func main() {
+	perMessage := flag.Int("n", 3, "transactions per message type")
+	mutations := flag.Int("mutations", 300, "changed copies of those transactions")
+	ethereum := flag.Int("eth", 200, "Ethereum messages")
+	seed := flag.Int64("seed", 1, "random seed")
+	text := flag.Bool("text", false, "keep sign bytes instead of their hash")
+	out := flag.String("out", filepath.Join(dir, "testdata/vectors.json"), "vector file")
+	flag.Parse()
+
 	cfg := encodingConfig()
 	s := buildSchema(cfg.InterfaceRegistry)
-	writeLines("src/schema.json", "{", "}", []string{
+	writeLines(filepath.Join(dir, "src/schema.json"), "{", "}", []string{
 		`"interfaces": ` + entries(s.Interfaces),
 		`"codecs": ` + entries(s.Codecs),
 		`"messages": ` + entries(s.Messages),
+	})
+
+	g := &gen{rng: rand.New(rand.NewSource(*seed)), cfg: cfg, schema: s, text: *text}
+	writeLines(*out, "{", "}", []string{
+		`"txs": ` + list(g.vectors(*perMessage, *mutations)),
+		`"eth": ` + list(g.ethVectors(*ethereum)),
 	})
 }
