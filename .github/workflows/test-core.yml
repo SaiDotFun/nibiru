@@ -153,8 +153,6 @@ jobs:
           [[ "$CHANGES" == success && "$GO_TESTS" == success && "$LIVE" == success ]]
 
       - uses: actions/checkout@v7
-        with:
-          sparse-checkout: contrib/scripts
 
       - uses: actions/download-artifact@v8
         with:
