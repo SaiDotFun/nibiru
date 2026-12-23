@@ -41,8 +41,9 @@ node, and only for the returned page.
 
 - A search that names a height outside the index, with `=` or as an upper bound
   at the newest block, returns the error `heights A..=B are not indexed`. So does
-  a search over a gap. Go returns the matches it has. Without an upper bound a
-  search ends at the last indexed height. `event_search` lists the ranges it
+  a search over a gap. Go returns the matches it has. A search without an
+  upper bound, or with one above the newest block, can lack the newest block, and
+  `/coverage` gives the last indexed height. `event_search` lists the ranges it
   searched in `coverage`, as Go does.
 - A numeric or time comparison works on event types with a slash, such as
   `wasm-sai/perp/trade.leverage > 5`. Go returns no matches for these.
