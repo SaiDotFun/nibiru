@@ -66,7 +66,7 @@ fn json(path: &str, answer: &[u8]) -> wasm::Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use nibiru_node_fees::TxGas;
+    use nibiru_node_fees::{GasKv, TxGas};
     use nibiru_node_types::MemStore;
     use nibiru_node_wasm_host::keys;
 
