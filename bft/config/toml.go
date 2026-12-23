@@ -211,6 +211,12 @@ max_subscriptions_per_client = {{ .RPC.MaxSubscriptionsPerClient }}
 # Negotiate per-message deflate for RPC WebSocket clients that request it.
 websocket_compression = {{ .RPC.WebSocketCompression }}
 
+# URL of a service that answers tx_search, block_search and event_search in
+# place of the node's own indexes, such as "http://127.0.0.1:26659". The node
+# answers when the service fails or has not indexed all of the node's blocks.
+# Empty turns this off.
+search_service_url = "{{ .RPC.SearchServiceURL }}"
+
 # Experimental parameter to specify the maximum number of events a node will
 # buffer, per subscription, before returning an error and closing the
 # subscription. Must be set to at least 100, but higher values will accommodate

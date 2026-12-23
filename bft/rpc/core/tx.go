@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -76,19 +77,51 @@ func (env *Environment) txSearchRPC(
 	orderBy string,
 	filter *kv.SearchFilter,
 ) (*ctypes.ResultTxSearch, error) {
-	// if index is disabled, return error
-	if _, ok := env.TxIndexer.(*null.TxIndex); ok {
-		return nil, errors.New("transaction indexing is disabled")
-	}
-
 	if (query == nil) == (filter == nil) {
 		return nil, errors.New("provide exactly one of query or filter")
+	}
+	// The node builds the proofs, so it never asks the service for them.
+	params := map[string]any{
+		"query": query, "filter": filter, "page": pagePtr, "per_page": perPagePtr, "order_by": orderBy,
+	}
+	var maxHeight int64
+	if filter != nil {
+		maxHeight = filter.MaxHeight
+	} else {
+		maxHeight = queryMaxHeight(*query, types.TxHeightKey)
+	}
+	finish := func(result *ctypes.ResultTxSearch) error {
+		result.Txs = orEmpty(result.Txs)
+		if !prove {
+			return nil
+		}
+		return env.addProofs(result, true)
+	}
+	return search(ctx.Context(), env, "tx_search", params, maxHeight, finish, func() (*ctypes.ResultTxSearch, error) {
+		result, err := env.localTxSearch(ctx.Context(), query, pagePtr, perPagePtr, orderBy, filter)
+		if err != nil || !prove {
+			return result, err
+		}
+		return result, env.addProofs(result, false)
+	})
+}
+
+func (env *Environment) localTxSearch(
+	ctx context.Context,
+	query *string,
+	pagePtr, perPagePtr *int,
+	orderBy string,
+	filter *kv.SearchFilter,
+) (*ctypes.ResultTxSearch, error) {
+	// if index is disabled, return error
+	if _, ok := env.TxIndexer.(*null.TxIndex); ok {
+		return nil, fmt.Errorf("transaction %w", errSearchDisabled)
 	}
 	page := kv.Page{Number: 1, Size: env.validatePerPage(perPagePtr), Descending: orderBy == "desc"}
 	if pagePtr != nil {
 		page.Number = *pagePtr
 	}
-	results, totalCount, err := env.matchingTransactions(ctx.Context(), query, filter, page)
+	results, totalCount, err := env.matchingTransactions(ctx, query, filter, page)
 	if err != nil {
 		return nil, err
 	}
@@ -103,25 +136,32 @@ func (env *Environment) txSearchRPC(
 
 	apiResults := make([]*ctypes.ResultTx, 0, len(results))
 	for _, r := range results {
-		var proof types.TxProof
-		if prove {
-			block := env.BlockStore.LoadBlock(r.Height)
-			if block != nil {
-				proof = block.Txs.Proof(int(r.Index))
-			}
-		}
-
 		apiResults = append(apiResults, &ctypes.ResultTx{
 			Hash:     types.Tx(r.Tx).Hash(),
 			Height:   r.Height,
 			Index:    r.Index,
 			TxResult: r.Result,
 			Tx:       r.Tx,
-			Proof:    proof,
 		})
 	}
-
 	return &ctypes.ResultTxSearch{Txs: apiResults, TotalCount: totalCount}, nil
+}
+
+// addProofs proves each transaction against the node's own block. A transaction
+// of a pruned block keeps an empty proof. With check, a transaction that the
+// block does not hold at its index is an error.
+func (env *Environment) addProofs(result *ctypes.ResultTxSearch, check bool) error {
+	for _, r := range result.Txs {
+		block := env.BlockStore.LoadBlock(r.Height)
+		if block == nil {
+			continue
+		}
+		if check && (int(r.Index) >= len(block.Txs) || !bytes.Equal(block.Txs[r.Index], r.Tx)) {
+			return fmt.Errorf("transaction %X is not at index %d of block %d", r.Hash, r.Index, r.Height)
+		}
+		r.Proof = block.Txs.Proof(int(r.Index))
+	}
+	return nil
 }
 
 func (env *Environment) matchingTransactions(ctx context.Context, query *string, filter *kv.SearchFilter, page kv.Page) ([]*abci.TxResult, int, error) {

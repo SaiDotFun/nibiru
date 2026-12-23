@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sort"
@@ -211,9 +212,26 @@ func (env *Environment) BlockSearch(
 	pagePtr, perPagePtr *int,
 	orderBy string,
 ) (*ctypes.ResultBlockSearch, error) {
+	params := map[string]any{"query": query, "page": pagePtr, "per_page": perPagePtr, "order_by": orderBy}
+	finish := func(result *ctypes.ResultBlockSearch) error {
+		result.Blocks = orEmpty(result.Blocks)
+		return nil
+	}
+	maxHeight := queryMaxHeight(query, types.BlockHeightKey)
+	return search(ctx.Context(), env, "block_search", params, maxHeight, finish, func() (*ctypes.ResultBlockSearch, error) {
+		return env.localBlockSearch(ctx.Context(), query, pagePtr, perPagePtr, orderBy)
+	})
+}
+
+func (env *Environment) localBlockSearch(
+	ctx context.Context,
+	query string,
+	pagePtr, perPagePtr *int,
+	orderBy string,
+) (*ctypes.ResultBlockSearch, error) {
 	// skip if block indexing is disabled
 	if _, ok := env.BlockIndexer.(*blockidxnull.BlockerIndexer); ok {
-		return nil, errors.New("block indexing is disabled")
+		return nil, fmt.Errorf("block %w", errSearchDisabled)
 	}
 
 	if len(query) > maxQueryLength {
@@ -225,7 +243,7 @@ func (env *Environment) BlockSearch(
 		return nil, err
 	}
 
-	results, err := env.BlockIndexer.Search(ctx.Context(), q)
+	results, err := env.BlockIndexer.Search(ctx, q)
 	if err != nil {
 		return nil, err
 	}

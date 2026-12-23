@@ -76,6 +76,26 @@ func TestRPCWebSocketCompressionConfig(t *testing.T) {
 	require.True(t, loaded.RPC.WebSocketCompression)
 }
 
+func TestRPCSearchServiceURLConfig(t *testing.T) {
+	cfg := config.DefaultConfig()
+	require.Empty(t, cfg.RPC.SearchServiceURL)
+	for _, invalid := range []string{"127.0.0.1:26659", "tcp://127.0.0.1:26659", "http://"} {
+		cfg.RPC.SearchServiceURL = invalid
+		require.Error(t, cfg.RPC.ValidateBasic(), invalid)
+	}
+	cfg.RPC.SearchServiceURL = "http://127.0.0.1:26659"
+	require.NoError(t, cfg.RPC.ValidateBasic())
+
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	config.WriteConfigFile(configPath, cfg)
+	v := viper.New()
+	v.SetConfigFile(configPath)
+	require.NoError(t, v.ReadInConfig())
+	loaded := config.DefaultConfig()
+	require.NoError(t, v.Unmarshal(loaded))
+	require.Equal(t, cfg.RPC.SearchServiceURL, loaded.RPC.SearchServiceURL)
+}
+
 func TestEnsureTestRoot(t *testing.T) {
 	require := require.New(t)
 

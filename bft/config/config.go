@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -374,6 +375,11 @@ type RPCConfig struct {
 	// Negotiate per-message deflate with WebSocket clients that request it.
 	WebSocketCompression bool `mapstructure:"websocket_compression"`
 
+	// URL of a service that answers tx_search, block_search and event_search in
+	// place of the node's own indexes. The node answers when the service fails
+	// or has not indexed all of the node's blocks. Empty turns this off.
+	SearchServiceURL string `mapstructure:"search_service_url"`
+
 	// The number of events that can be buffered per subscription before
 	// returning `ErrOutOfCapacity`.
 	SubscriptionBufferSize int `mapstructure:"experimental_subscription_buffer_size"`
@@ -511,6 +517,12 @@ func (cfg *RPCConfig) ValidateBasic() error {
 	}
 	if cfg.MaxHeaderBytes < 0 {
 		return errors.New("max_header_bytes can't be negative")
+	}
+	if cfg.SearchServiceURL != "" {
+		parsed, err := url.Parse(cfg.SearchServiceURL)
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+			return errors.New("search_service_url must be an http or https URL")
+		}
 	}
 	return nil
 }

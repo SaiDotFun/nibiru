@@ -83,6 +83,7 @@ type Node struct {
 	blockIndexer          indexer.BlockIndexer
 	indexerService        *txindex.IndexerService
 	eventSearch           *eventsearch.Store
+	searchService         *rpccore.SearchService
 	stopEventSearch       func()
 	eventSearchDBProvider cfg.DBProvider
 	prometheusSrv         *http.Server
@@ -522,6 +523,12 @@ func NewNodeWithContext(ctx context.Context,
 		eventBus:              eventBus,
 	}
 	node.BaseService = *service.NewBaseService(logger, "Node", node)
+	if url := config.RPC.SearchServiceURL; url != "" {
+		node.searchService, err = rpccore.NewSearchService(url)
+		if err != nil {
+			return nil, fmt.Errorf("could not set up the search service: %w", err)
+		}
+	}
 
 	for _, option := range options {
 		option(node)
@@ -717,6 +724,7 @@ func (n *Node) ConfigureRPC() (*rpccore.Environment, error) {
 		TxIndexer:        n.txIndexer,
 		EventIndex:       n.eventSearch,
 		BlockIndexer:     n.blockIndexer,
+		SearchService:    n.searchService,
 		ConsensusReactor: n.consensusReactor,
 		EventBus:         n.eventBus,
 		Mempool:          n.mempool,

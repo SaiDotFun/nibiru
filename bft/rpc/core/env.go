@@ -85,8 +85,10 @@ type Environment struct {
 	TxIndexer    txindex.TxIndexer
 	EventIndex   *eventsearch.Store
 	BlockIndexer indexer.BlockIndexer
-	EventBus     *types.EventBus // thread safe
-	Mempool      mempl.Mempool
+	// SearchService is nil when only the node's own indexes answer searches.
+	SearchService *SearchService
+	EventBus      *types.EventBus // thread safe
+	Mempool       mempl.Mempool
 
 	Logger log.Logger
 
