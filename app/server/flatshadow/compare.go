@@ -135,7 +135,7 @@ func (s *Shadow) compareStopped(ctx context.Context, source dbm.DB, raw *pebble.
 		} else if !errors.Is(err, capture.ErrGap) {
 			return err
 		}
-		s.logger.Info("comparing the whole flat copy with IAVL before the switch, which can take minutes", "reason", err.Error())
+		s.logger.Info("the comparison while following is not complete, so the whole flat copy is compared before the switch, which can take minutes", "reason", err.Error())
 	}
 	if err := s.compare(ctx, source, raw, height, runtime.GOMAXPROCS(0)); err != nil {
 		return err
@@ -178,7 +178,18 @@ func (s *Shadow) compareLive(ctx context.Context, raw *pebble.DB, store *multi.S
 func (s *Shadow) compare(ctx context.Context, source dbm.DB, raw *pebble.DB, height int64, workers int) error {
 	atStep("comparing")
 	begin := time.Now()
-	records, err := live.Compare(ctx, source, raw, height, live.CompareOptions{Workers: workers})
+	s.logger.Info("comparing the whole flat copy with IAVL", "height", height, "workers", workers)
+	logged := begin
+	records, err := live.Compare(ctx, source, raw, height, live.CompareOptions{
+		Workers: workers,
+		Progress: func(p live.Progress) {
+			if time.Since(logged) >= 10*time.Second {
+				logged = time.Now()
+				s.logger.Info("comparing the whole flat copy with IAVL", "records", p.Done, "of", p.Total,
+					"elapsed", time.Since(begin).Round(time.Second).String())
+			}
+		},
+	})
 	if differs(err) {
 		return errors.Join(err, s.markDiffers(err))
 	} else if err != nil {
