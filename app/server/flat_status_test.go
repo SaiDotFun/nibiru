@@ -1,3 +1,5 @@
+//go:build pebbledb
+
 package server
 
 import (
@@ -6,15 +8,30 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
-	"github.com/cockroachdb/pebble"
+	dbm "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
 
 	"github.com/NibiruChain/nibiru/v2/app/server/flatshadow"
+	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
+	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 	sdkserver "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server"
+	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 )
+
+func askStatus(t *testing.T, ctx *sdkserver.Context) (out, info string, err error) {
+	t.Helper()
+	cmd := nodeCommand(t, "flat-status", nil, nil)
+	cmd.SetContext(context.WithValue(t.Context(), sdkserver.ServerContextKey, ctx))
+	var stdout, stderr bytes.Buffer
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stderr)
+	err = cmd.RunE(cmd, nil)
+	return stdout.String(), stderr.String(), err
+}
 
 func TestFlatStatus(t *testing.T) {
 	now := time.Now().UTC()
@@ -48,31 +65,61 @@ func TestFlatStatus(t *testing.T) {
 				require.NoError(t, err)
 				require.NoError(t, os.WriteFile(filepath.Join(data, "flat-copy.status"), raw, 0o600))
 			}
-			if tc.prints { // a running node holds the lock of its copy
-				db, err := pebble.Open(filepath.Join(data, "flat.db"), &pebble.Options{})
-				require.NoError(t, err)
-				defer db.Close()
-			}
-			cmd := nodeCommand(t, "flat-status", nil, nil)
-			cmd.SetContext(context.WithValue(t.Context(), sdkserver.ServerContextKey, ctx))
-			var out, info bytes.Buffer
-			cmd.SetOut(&out)
-			cmd.SetErr(&info)
-
-			err := cmd.RunE(cmd, nil)
+			out, info, err := askStatus(t, ctx)
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 			} else {
 				require.NoError(t, err)
-				require.Equal(t, "ready to switch at height 100\n", info.String())
+				require.Equal(t, "ready to switch at height 100\n", info)
 			}
 			if !tc.prints {
-				require.Empty(t, out.String())
+				require.Empty(t, out)
 				return
 			}
 			var got flatshadow.Status
-			require.NoError(t, json.Unmarshal(out.Bytes(), &got))
+			require.NoError(t, json.Unmarshal([]byte(out), &got))
 			require.Equal(t, *tc.status, got)
 		})
 	}
+}
+
+// The application commits and its copy follows, so application.db and flat.db are
+// open and locked, as on a running node.
+func TestFlatStatusOfARunningNode(t *testing.T) {
+	ctx := sdkserver.NewDefaultContext()
+	ctx.Logger = log.NewNopLogger()
+	ctx.Config.SetRoot(t.TempDir())
+	data := filepath.Join(ctx.Config.RootDir, "data")
+	require.NoError(t, os.MkdirAll(data, 0o755))
+	db, err := dbm.NewDB("application", dbm.PebbleDBBackend, data)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, db.Close()) }()
+	a := newAnyApp(ctx.Logger, db, nil, ctx.Viper).(flatApp)
+	block := func() {
+		h := a.base.LastBlockHeight() + 1
+		header := tmproto.Header{Height: h, Time: time.Unix(h, 0).UTC(), AppHash: a.base.LastCommitID().Hash}
+		if h > 1 {
+			header.LastBlockId.Hash = []byte{byte(h - 1)}
+		}
+		a.base.BeginBlock(sdk.RequestBeginBlock{Header: header, Hash: []byte{byte(h)}})
+		a.base.NewContext(false, header).KVStore(a.key).Set([]byte("height"), []byte{byte(h)})
+		a.base.Commit()
+	}
+	block()
+	node, err := flatshadow.Start(a, db, data, 100, ctx.Logger)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, node.Stop()) }()
+
+	require.Eventually(t, func() bool {
+		_, _, err = askStatus(t, ctx)
+		return err != nil && strings.HasPrefix(err.Error(), "not ready to switch: ")
+	}, 20*time.Second, 50*time.Millisecond, "the copy is imported after the next block")
+	block()
+	block()
+	// The node writes its status every 5 seconds.
+	require.Eventually(t, func() bool {
+		var info string
+		_, info, err = askStatus(t, ctx)
+		return err == nil && info == "ready to switch at height 100\n"
+	}, time.Minute, 50*time.Millisecond)
 }
