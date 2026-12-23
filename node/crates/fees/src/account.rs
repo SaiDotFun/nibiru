@@ -45,62 +45,65 @@ struct UInt64Value {
     value: u64,
 }
 
-macro_rules! accounts {
-    ($($variant:ident($ty:ty) = $url:literal, |$a:ident| $base:expr;)*) => {
-        /// An account as the Go node stores it.
-        #[derive(Clone, Debug, PartialEq)]
-        pub enum Account { $($variant($ty),)* }
+const BASE: &str = "/cosmos.auth.v1beta1.BaseAccount";
+const MODULE: &str = "/cosmos.auth.v1beta1.ModuleAccount";
+const ETH: &str = "/eth.types.v1.EthAccount";
 
-        impl Account {
-            fn decode(bytes: &[u8]) -> Result<Self> {
-                let any = StoredAny::decode(bytes).map_err(Error::corrupt)?;
-                let account = match any.type_url.as_str() {
-                    $($url => Account::$variant(
-                        <$ty>::decode(any.value.as_slice()).map_err(Error::corrupt)?,
-                    ),)*
-                    url => return Err(Error::corrupt(format!("account type {url}"))),
-                };
-                if account.base_ref().is_none() {
-                    return Err(Error::corrupt("account without a base account"));
-                }
-                Ok(account)
-            }
-
-            fn encode(&self) -> Vec<u8> {
-                let (url, value) = match self {
-                    $(Account::$variant(a) => ($url, a.encode_to_vec()),)*
-                };
-                StoredAny { type_url: url.to_string(), value }.encode_to_vec()
-            }
-
-            fn base_ref(&self) -> Option<&BaseAccount> {
-                match self { $(Account::$variant($a) => $base,)* }
-            }
-
-            /// The base account, for changes to the sequence or public key.
-            pub fn base_mut(&mut self) -> &mut BaseAccount {
-                accounts!(@mut self $($variant)*)
-            }
-        }
-    };
-    (@mut $self:ident Base Module Eth) => {
-        match $self {
-            Account::Base(a) => a,
-            Account::Module(a) => a.base_account.get_or_insert_with(Default::default),
-            Account::Eth(a) => a.base_account.get_or_insert_with(Default::default),
-        }
-    };
-}
-
-accounts! {
-    Base(BaseAccount) = "/cosmos.auth.v1beta1.BaseAccount", |a| Some(a);
-    Module(ModuleAccount) = "/cosmos.auth.v1beta1.ModuleAccount", |a| a.base_account.as_ref();
-    Eth(EthAccount) = "/eth.types.v1.EthAccount", |a| a.base_account.as_ref();
+/// An account as the Go node stores it. Its codec knows no other kinds.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Account {
+    Base(BaseAccount),
+    Module(ModuleAccount),
+    Eth(EthAccount),
 }
 
 impl Account {
+    fn decode(bytes: &[u8]) -> Result<Self> {
+        let any = StoredAny::decode(bytes).map_err(Error::corrupt)?;
+        let value = any.value.as_slice();
+        let account = match any.type_url.as_str() {
+            BASE => Account::Base(BaseAccount::decode(value).map_err(Error::corrupt)?),
+            MODULE => Account::Module(ModuleAccount::decode(value).map_err(Error::corrupt)?),
+            ETH => Account::Eth(EthAccount::decode(value).map_err(Error::corrupt)?),
+            url => return Err(Error::corrupt(format!("account type {url}"))),
+        };
+        match &account {
+            Account::Module(ModuleAccount { base_account: None, .. })
+            | Account::Eth(EthAccount { base_account: None, .. }) => {
+                Err(Error::corrupt("account without a base account"))
+            }
+            _ => Ok(account),
+        }
+    }
+
+    fn encode(&self) -> Vec<u8> {
+        let (url, value) = match self {
+            Account::Base(a) => (BASE, a.encode_to_vec()),
+            Account::Module(a) => (MODULE, a.encode_to_vec()),
+            Account::Eth(a) => (ETH, a.encode_to_vec()),
+        };
+        StoredAny { type_url: url.into(), value }.encode_to_vec()
+    }
+
     pub fn base(&self) -> &BaseAccount {
-        self.base_ref().expect("decode and the constructors set the base account")
+        match self {
+            Account::Base(a) => a,
+            Account::Module(ModuleAccount { base_account, .. })
+            | Account::Eth(EthAccount { base_account, .. }) => {
+                base_account.as_ref().expect("decode and create set the base account")
+            }
+        }
+    }
+
+    /// The base account, for changes to the sequence or public key.
+    pub fn base_mut(&mut self) -> &mut BaseAccount {
+        match self {
+            Account::Base(a) => a,
+            Account::Module(ModuleAccount { base_account, .. })
+            | Account::Eth(EthAccount { base_account, .. }) => {
+                base_account.get_or_insert_with(Default::default)
+            }
+        }
     }
 }
 

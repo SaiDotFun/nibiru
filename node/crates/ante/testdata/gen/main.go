@@ -197,16 +197,26 @@ type tc struct {
 	setup   func(sdk.Context)
 }
 
+// storeKey finds a store by name, whichever way the app wired it.
+func storeKey(chain *app.NibiruApp, name string) storetypes.StoreKey {
+	for _, key := range chain.GetStoreKeys() {
+		if key.Name() == name {
+			return key
+		}
+	}
+	panic("no store " + name)
+}
+
 func (g *gen) dump(ctx sdk.Context) map[string]string {
 	out := map[string]string{}
 	for _, name := range []string{"acc", "bank", "sudo"} {
-		it := ctx.KVStore(g.chain.GetKey(name)).Iterator(nil, nil)
+		it := ctx.KVStore(storeKey(g.chain, name)).Iterator(nil, nil)
 		for ; it.Valid(); it.Next() {
 			out[name+"/"+hex.EncodeToString(it.Key())] = hex.EncodeToString(it.Value())
 		}
 		_ = it.Close()
 	}
-	if bz := ctx.KVStore(g.chain.GetKey("wasm")).Get(wasm.TXCounterPrefix); bz != nil {
+	if bz := ctx.KVStore(storeKey(g.chain, "wasm")).Get(wasm.TXCounterPrefix); bz != nil {
 		out["wasm/"+hex.EncodeToString(wasm.TXCounterPrefix)] = hex.EncodeToString(bz)
 	}
 	return out
@@ -400,7 +410,7 @@ func (g *gen) add(c tc) {
 			ExtensionOptionChecker: func(*codectypes.Any) bool { return true },
 		},
 		IBCKeeper:         g.chain.IbcKeeper,
-		TxCounterStoreKey: g.chain.GetKey(wasm.StoreKey),
+		TxCounterStoreKey: storeKey(g.chain, "wasm"),
 		WasmConfig:        &wasm.WasmConfig{},
 		EvmKeeper:         g.chain.EvmKeeper,
 		EvmMempool:        pool,
@@ -641,7 +651,7 @@ func main() {
 	g.add(tc{name: "zero gas contract, other sender", setup: zero, signers: one(bob), msgs: []sdk.Msg{call(bob, contract, `{}`)}})
 	g.add(tc{name: "zero gas call and a send", setup: zero, signers: one(alice), msgs: []sdk.Msg{call(alice, contract, `{}`), send(alice.addr(), 1)}})
 	g.add(tc{name: "second transaction of the block", signers: one(alice), setup: func(ctx sdk.Context) {
-		ctx.KVStore(chain.GetKey("wasm")).Set(wasm.TXCounterPrefix, append(sdk.Uint64ToBigEndian(height), 0, 0, 0, 7))
+		ctx.KVStore(storeKey(chain, "wasm")).Set(wasm.TXCounterPrefix, append(sdk.Uint64ToBigEndian(height), 0, 0, 0, 7))
 	}})
 
 	// Ethereum transactions.

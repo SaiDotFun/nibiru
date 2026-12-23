@@ -9,7 +9,7 @@ use nibiru_node_store::store_key;
 use nibiru_node_tx::{
     message_signers, BitArray, DecodedTx, PubKey, SignMode, SignatureData, SignerData,
 };
-use nibiru_node_types::{AnyMsg, Event, GasMeter, KvRead, KvWrite};
+use nibiru_node_types::{AnyMsg, Event, KvRead, KvWrite};
 use nibiru_std::proto::cosmos::auth::v1beta1::Params;
 use nibiru_std::proto::cosmos::authz::v1beta1::{GenericAuthorization, MsgExec, MsgGrant};
 use nibiru_std::proto::cosmos::gov::v1::MsgSubmitProposal;

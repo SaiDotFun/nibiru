@@ -27,6 +27,12 @@ impl Error {
     }
 }
 
+impl From<nibiru_node_tx::TxError> for Error {
+    fn from(e: nibiru_node_tx::TxError) -> Self {
+        Error::Abci { codespace: e.codespace, code: e.code, log: e.msg }
+    }
+}
+
 /// For callers whose own interface only has `nibiru_node_types::Error`.
 impl From<Error> for types::Error {
     fn from(e: Error) -> Self {

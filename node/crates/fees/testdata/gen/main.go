@@ -16,6 +16,7 @@ import (
 	sdkmath "cosmossdk.io/math"
 	"github.com/holiman/uint256"
 
+	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 
 	"github.com/NibiruChain/nibiru/v2/app"
@@ -54,11 +55,21 @@ type step struct {
 
 var stores = []string{"acc", "bank"}
 
+// storeKey finds a store by name, whichever way the app wired it.
+func storeKey(chain *app.NibiruApp, name string) storetypes.StoreKey {
+	for _, key := range chain.GetStoreKeys() {
+		if key.Name() == name {
+			return key
+		}
+	}
+	panic("no store " + name)
+}
+
 // dump returns every record as "store/hex key" to hex value.
 func dump(chain *app.NibiruApp, ctx sdk.Context) map[string]string {
 	out := map[string]string{}
 	for _, name := range stores {
-		it := ctx.KVStore(chain.GetKey(name)).Iterator(nil, nil)
+		it := ctx.KVStore(storeKey(chain, name)).Iterator(nil, nil)
 		for ; it.Valid(); it.Next() {
 			out[name+"/"+hex.EncodeToString(it.Key())] = hex.EncodeToString(it.Value())
 		}
