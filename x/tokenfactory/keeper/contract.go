@@ -28,13 +28,13 @@ const ContractRole = "x/tokenfactory"
 const contractGasCap uint64 = 1_000_000_000
 
 // contractGrant covers accounts that execute the contract directly. Protobuf
-// messages use applyContractMessage instead. Sudo may edit any denom's
-// metadata, and a signer may burn any of its own coins.
+// messages use applyContractMessage instead, which also lets sudo edit the
+// metadata of any other denom. A signer may burn any of its own coins.
 var contractGrant = wasmkeeper.XGrant{
 	Module:         types.ModuleName,
 	Mint:           []string{"tf/*"},
 	Burn:           []string{"tf/*"},
-	Metadata:       []string{"*"},
+	Metadata:       []string{"tf/*", "ibc/*"},
 	SendFromCaller: true,
 }
 
