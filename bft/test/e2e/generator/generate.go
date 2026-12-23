@@ -280,6 +280,8 @@ func generateTestnet(r *rand.Rand, opt map[string]interface{}, upgradeVersion st
 	for _, n := range manifest.Nodes {
 		if strings.HasSuffix(n.Version, "v0.37.18") || strings.HasSuffix(upgradeVersion, "v0.37.18") {
 			n.Database = "goleveldb"
+			manifest.VoteExtensionsEnableHeight = 0
+			manifest.VoteExtensionsUpdateHeight = 0
 		}
 	}
 	return manifest, nil
