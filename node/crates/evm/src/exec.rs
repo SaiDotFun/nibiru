@@ -625,7 +625,9 @@ impl<'a> Evm<'a> {
                     let outer = std::mem::replace(&mut self.outer, inner);
                     let out = p.run(self, &call);
                     let inner = std::mem::replace(&mut self.outer, outer);
-                    gas.record_refund((inner.refunds - refunds) as i64);
+                    // A call from the precompile can also lower the counter.
+                    let refunded = inner.refunds.wrapping_sub(refunds) as i64;
+                    gas.record_refund(refunded);
                     out?
                 }
             };
