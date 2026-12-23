@@ -12,6 +12,7 @@ alloy-rlp = "0.3"
 axum = { version = "0.8", features = ["ws"] }
 bech32 = "0.11"
 futures = "0.3"
+humantime = "2"
 nibiru-bft-state = { path = "../bft-state" }
 nibiru-bft-types = { path = "../bft-types" }
 nibiru-node-rpc = { path = "../rpc" }
@@ -28,6 +29,7 @@ tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal
 
 [dev-dependencies]
 base64 = "0.22"
+toml = "0.8"
 ureq = "3"
 tokio-tungstenite = "0.29"
 k256 = { version = "0.13", features = ["ecdsa"] }
