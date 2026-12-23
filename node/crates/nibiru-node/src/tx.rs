@@ -278,7 +278,7 @@ impl Modules {
             message_logs.push(events);
             msg_responses.push(Any {
                 type_url: format!("{}Response", msg.type_url),
-                value: result.data.into(),
+                value: result.data,
             });
         }
         let data = TxMsgData {

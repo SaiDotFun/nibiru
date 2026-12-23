@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math/rand/v2"
 	"net"
 	"os"
 	"path/filepath"
@@ -92,7 +93,7 @@ func run(follower string) error {
 		signer := privval.NewFilePV(keys[i], config.PrivValidatorKeyFile(), config.PrivValidatorStateFile())
 		signer.Save()
 		nodes[i], err = node.NewNode(config, signer, nodeKeys[i],
-			proxy.NewLocalClientCreator(kvstore.NewInMemoryApplication()),
+			proxy.NewLocalClientCreator(newApp()),
 			func() (*types.GenesisDoc, error) { return genesis, nil },
 			func(*cfg.DBContext) (dbm.DB, error) { return dbm.NewMemDB(), nil },
 			node.DefaultMetricsProvider(config.Instrumentation), logger.With("validator", i))
@@ -116,7 +117,7 @@ func run(follower string) error {
 	if err := genesis.SaveAs(config.GenesisFile()); err != nil {
 		return err
 	}
-	app := server.NewSocketServer(config.ProxyApp, kvstore.NewInMemoryApplication())
+	app := server.NewSocketServer(config.ProxyApp, newApp())
 	if err := app.Start(); err != nil {
 		return err
 	}
@@ -179,12 +180,17 @@ func nodeConfig(root, addr string, peers []string) *cfg.Config {
 	return config
 }
 
-// freeAddr returns a loopback address that nothing listens on right now.
+// freeAddr returns a loopback address that nothing listens on right now. Its port
+// is below those that systems give to outgoing connections, so that none of them
+// takes it before a node listens there.
 func freeAddr() (string, error) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return "", err
+	var err error
+	for range 100 {
+		var l net.Listener
+		l, err = net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", 10_000+rand.IntN(20_000)))
+		if err == nil {
+			return l.Addr().String(), l.Close()
+		}
 	}
-	defer l.Close()
-	return l.Addr().String(), nil
+	return "", err
 }

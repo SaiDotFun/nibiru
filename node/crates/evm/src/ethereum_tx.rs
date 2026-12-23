@@ -313,7 +313,7 @@ fn typed(name: &str, fields: Vec<(&str, String)>) -> Event {
 }
 
 /// `json.Marshal` of a string, which also escapes HTML.
-fn json_string(s: &str) -> String {
+pub(crate) fn json_string(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
     for chunk in text::to_bytes(s).utf8_chunks() {

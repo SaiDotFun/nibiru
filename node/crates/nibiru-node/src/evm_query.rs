@@ -8,6 +8,7 @@ use nibiru_node_fees::{
 };
 use nibiru_node_store::store_key;
 use nibiru_node_types::{self as types, KvRead};
+use nibiru_node_wasm_host::WasmHost;
 use nibiru_std::proto::eth::evm::{
     QueryCodeRequest, QueryCodeResponse, QueryEthAccountRequest,
     QueryEthAccountResponse, QueryStorageRequest, QueryStorageResponse,
@@ -16,7 +17,7 @@ use nibiru_std::proto::eth::evm::{
 use prost::Message;
 use revm::primitives::{hex, Address, B256, KECCAK_EMPTY, U256};
 
-use crate::evm::validator_account;
+use crate::evm::{params_key, validator_account};
 use crate::{evm_call, QueryState, Result};
 
 /// Newer than the types of `nibiru-std`.
@@ -119,15 +120,21 @@ fn resolve(
 /// Answers a method of `eth.evm.v1.Query`. No request may stop the node, so a
 /// panic is an answer as well.
 pub(crate) fn answer(
+    wasm: &WasmHost,
     state: &QueryState,
     method: &str,
     data: &[u8],
 ) -> Result<Vec<u8>> {
-    catch_unwind(AssertUnwindSafe(|| run(state, method, data)))
+    catch_unwind(AssertUnwindSafe(|| run(wasm, state, method, data)))
         .unwrap_or_else(|_| Err(sdk::panicked("the query failed").into()))
 }
 
-fn run(state: &QueryState, method: &str, data: &[u8]) -> Result<Vec<u8>> {
+fn run(
+    wasm: &WasmHost,
+    state: &QueryState,
+    method: &str,
+    data: &[u8],
+) -> Result<Vec<u8>> {
     let view: &dyn KvRead = &*state.view;
     let balance = |address: &[u8]| -> Result<String> {
         use nibiru_node_fees::Bank;
@@ -135,8 +142,7 @@ fn run(state: &QueryState, method: &str, data: &[u8]) -> Result<Vec<u8>> {
     };
     Ok(match method {
         "Params" => {
-            let key = store_key("evm", &[&[3][..], &[0; 8]].concat());
-            let params = Some(view.get(&key)?.unwrap_or_default());
+            let params = Some(view.get(&params_key())?.unwrap_or_default());
             wire::ParamsResponse { params }.encode_to_vec()
         }
         "EthAccount" => {
@@ -190,8 +196,8 @@ fn run(state: &QueryState, method: &str, data: &[u8]) -> Result<Vec<u8>> {
             let code = sdb.code(hash)?.original_bytes().0;
             QueryCodeResponse { code }.encode_to_vec()
         }
-        "EthCall" => evm_call::call(state, data)?,
-        "EstimateGas" => evm_call::estimate(state, data)?,
+        "EthCall" => evm_call::call(wasm, state, data)?,
+        "EstimateGas" => evm_call::estimate(wasm, state, data)?,
         "ValidatorAccount" => {
             let request: QueryValidatorAccountRequest = decode(data)?;
             let text = &request.cons_address;

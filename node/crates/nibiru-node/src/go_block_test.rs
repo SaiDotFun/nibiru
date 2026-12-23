@@ -10,6 +10,8 @@ use nibiru_bft_proto::types::Header;
 use nibiru_node_abci::{abci::*, Application};
 use nibiru_node_store::{split_store_key, store_key, FlatStore};
 use nibiru_node_types::{Batch, KvRead, StateStore};
+use nibiru_std::proto::cosmos::base::abci::v1beta1::TxMsgData;
+use nibiru_std::proto::eth::evm::{EthCallRequest, MsgEthereumTxResponse};
 use prost::Message;
 use serde::Deserialize;
 
@@ -25,6 +27,9 @@ struct File {
     end: String,
     #[serde(default)]
     queries: Vec<Query>,
+    /// Transactions for the next block that call the Wasm precompile.
+    #[serde(default)]
+    wasm_calls: Vec<String>,
 }
 
 /// A query of the state after the block.
@@ -139,9 +144,10 @@ fn replay(dir: &Path, file: &File) -> NodeApp {
     store.commit(1, start).unwrap();
     let hackatom =
         std::fs::read(repo().join("x/wasm/testdata/hackatom.wasm")).unwrap();
-    // Every block asks the first for a due upgrade and the second for the
+    let oracle = std::fs::read(repo().join("x/oracle/x_oracle.wasm")).unwrap();
+    // Every block asks the second for a due upgrade and the third for the
     // consensus parameters.
-    let codes = [hackatom, code("upgrade"), code("consensus")];
+    let codes = [hackatom, code("upgrade"), code("consensus"), oracle];
     let config = Config {
         wasm_dir: dir.join("wasm"),
         min_gas_prices: vec![],
@@ -344,4 +350,60 @@ fn invalid_ethereum_transactions_and_queries_get_a_code() {
         };
         assert_ne!(app.query(request).unwrap().code, 0, "{method}");
     }
+}
+
+/// No call of a client may stop the node, not even one that it cannot run. The
+/// second transaction ignores that its call failed.
+#[test]
+fn a_call_of_a_missing_precompile_fails_with_a_result() {
+    let file = recorded_evm();
+    let dir = tempfile::tempdir().unwrap();
+    let app = replay(dir.path(), &file);
+    let header = Header {
+        height: 3,
+        ..Header::decode(&b64(&file.header)[..]).unwrap()
+    };
+    let [missing] = crate::UNPORTED_PRECOMPILES;
+    let text = format!("no precompile {missing} in this node");
+    let vm_error = |tx: &str| {
+        let block = app
+            .finalize_block(RequestFinalizeBlock {
+                txs: vec![b64(tx).into()],
+                height: 3,
+                time: header.time.clone(),
+                header: Some(header.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        let [result] = &block.tx_results[..] else {
+            panic!("{} results", block.tx_results.len())
+        };
+        assert_eq!(result.code, 0, "{}", result.log);
+        let data = TxMsgData::decode(&result.data[..]).unwrap();
+        let answer = &data.msg_responses[0].value[..];
+        MsgEthereumTxResponse::decode(answer).unwrap().vm_error
+    };
+    let [direct, hidden] = &file.wasm_calls[..] else {
+        panic!("{} calls", file.wasm_calls.len())
+    };
+    // Neither block is committed, so both run on the same state.
+    assert_eq!(vm_error(hidden), "");
+    assert!(vm_error(direct).contains(&text));
+    app.commit(RequestCommit {}).unwrap();
+    assert_eq!(app.store().height(), 3);
+
+    let request = EthCallRequest {
+        args: format!(r#"{{"to":"{missing}"}}"#).into(),
+        gas_cap: 1_000_000,
+        ..Default::default()
+    };
+    let answer = app
+        .query(RequestQuery {
+            path: "/eth.evm.v1.Query/EthCall".into(),
+            data: request.encode_to_vec().into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let answer = MsgEthereumTxResponse::decode(&answer.value[..]).unwrap();
+    assert!(answer.vm_error.contains(&text), "{}", answer.vm_error);
 }

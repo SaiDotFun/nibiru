@@ -1,6 +1,6 @@
 use nibiru_bft_types::proto::consensus::{self as pb, message, wal_message};
 use nibiru_bft_types::proto::{decode, types as pbt, Duration, Message as _};
-use nibiru_bft_types::{Part, Proposal, Time, Vote};
+use nibiru_bft_types::{BlockId, Part, Proposal, Time, Vote, VoteType};
 
 use crate::{Error, Result};
 
@@ -39,8 +39,19 @@ pub enum Record {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Message {
     Proposal(Proposal),
-    BlockPart { height: i64, round: i32, part: Part },
+    BlockPart {
+        height: i64,
+        round: i32,
+        part: Part,
+    },
     Vote(Vote),
+    /// A peer says that it saw +2/3 votes for this block, or for nil.
+    VoteSetMaj23 {
+        height: i64,
+        round: i32,
+        vote_type: VoteType,
+        block_id: BlockId,
+    },
 }
 
 impl Entry {
@@ -76,6 +87,17 @@ impl Entry {
                     }),
                     Message::Vote(v) => message::Sum::Vote(pb::Vote {
                         vote: Some((&v).into()),
+                    }),
+                    Message::VoteSetMaj23 {
+                        height,
+                        round,
+                        vote_type,
+                        block_id,
+                    } => message::Sum::VoteSetMaj23(pb::VoteSetMaj23 {
+                        height,
+                        round,
+                        r#type: vote_type as i32,
+                        block_id: Some((&block_id).into()),
                     }),
                 };
                 wal_message::Sum::MsgInfo(pb::MsgInfo {
@@ -147,6 +169,12 @@ impl Entry {
                             .try_into()
                             .map_err(corrupted)?,
                     ),
+                    message::Sum::VoteSetMaj23(m) => Message::VoteSetMaj23 {
+                        height: m.height,
+                        round: m.round,
+                        vote_type: m.r#type.try_into().map_err(corrupted)?,
+                        block_id: m.block_id.try_into().map_err(corrupted)?,
+                    },
                     _ => return Err(corrupted("not a logged message")),
                 };
                 Record::Message {

@@ -130,7 +130,7 @@ pub(crate) fn begin_mint(
     block: &Block,
     _: &[u8],
 ) -> Result<Vec<Event>> {
-    if block.ctx.height % HARVEST_INTERVAL != 0 {
+    if !block.ctx.height.is_multiple_of(HARVEST_INTERVAL) {
         return Ok(vec![]);
     }
     let Some(epochs) = state.get(&keys::x_contract(EPOCHS))? else {

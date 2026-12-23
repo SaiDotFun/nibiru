@@ -5,12 +5,15 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+hex = "0.4"
 humantime = "2"
 nibiru-bft = { path = "../bft" }
 nibiru-bft-blocksync = { path = "../bft-blocksync" }
 nibiru-bft-crypto = { path = "../bft-crypto" }
+nibiru-bft-light = { path = "../bft-light" }
 nibiru-bft-p2p = { path = "../bft-p2p" }
 nibiru-bft-state = { path = "../bft-state" }
+nibiru-bft-statesync = { path = "../bft-statesync" }
 nibiru-bft-types = { path = "../bft-types" }
 nibiru-node-abci = { path = "../abci" }
 serde.workspace = true
@@ -20,7 +23,6 @@ tracing = "0.1"
 tracing-subscriber = "0.3"
 
 [dev-dependencies]
-hex = "0.4"
 nibiru-node-types.workspace = true
 serde_json.workspace = true
 tempfile = "3"

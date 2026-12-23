@@ -27,7 +27,7 @@ use crate::consensus::refresh_consensus;
 use crate::gov::{end_gov, GOV};
 use crate::hooks::{begin_hooks, end_hooks};
 use crate::mint::{begin_epochs, begin_mint, module_account, EPOCHS, MINT};
-use crate::modules::{all_balances, coins_json, sudo_key, Modules};
+use crate::modules::{all_balances, coins_json, Modules};
 use crate::sudo::hooks_contract;
 use crate::tx::go_json;
 use crate::{Error, Result};
@@ -596,6 +596,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::go_block_test::{code, recorded_state};
+    use crate::modules::sudo_key;
 
     const SECOND: i64 = 1_000_000_000;
 

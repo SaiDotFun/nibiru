@@ -109,7 +109,12 @@ impl NodeApp {
             return Ok(answer);
         }
         if let Some(method) = path.strip_prefix("/eth.evm.v1.Query/") {
-            return crate::evm_query::answer(state, method, data);
+            return crate::evm_query::answer(
+                &self.modules.wasm,
+                state,
+                method,
+                data,
+            );
         }
         match path {
             "/cosmos.tx.v1beta1.Service/Simulate" => self.simulate_request(data),

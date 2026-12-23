@@ -1,0 +1,28 @@
+[package]
+name = "nibiru-node-rpc"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "The consensus RPC of the node, over JSON-RPC, URIs and WebSocket"
+
+[dependencies]
+nibiru-bft-state = { path = "../bft-state" }
+nibiru-bft-types = { path = "../bft-types" }
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
+base64 = "0.22"
+form_urlencoded = "1"
+futures-util = "0.3"
+hex = "0.4"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["service", "tokio"] }
+tokio = { version = "1", features = ["net", "rt-multi-thread", "sync", "time"] }
+tokio-io-timeout = "1"
+tower = { version = "0.5", features = ["util"] }
+ureq = { version = "3", default-features = false }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["io-util", "macros"] }
+tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
