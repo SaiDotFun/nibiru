@@ -1,0 +1,384 @@
+package journal
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"math/rand"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/cockroachdb/pebble"
+	"github.com/cockroachdb/pebble/vfs"
+	dbm "github.com/cometbft/cometbft-db"
+	"github.com/stretchr/testify/require"
+
+	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
+	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
+	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+)
+
+var testKeys = []types.StoreKey{types.NewKVStoreKey("bank"), types.NewKVStoreKey("wasm")}
+
+func openMem(t *testing.T, fs vfs.FS) *Journal {
+	t.Helper()
+	j, err := Open("/journal", &pebble.Options{FS: fs})
+	require.NoError(t, err)
+	return j
+}
+
+func newRoot(t *testing.T, db dbm.DB) *rootmulti.Store {
+	t.Helper()
+	rs := rootmulti.NewStore(db, log.NewNopLogger())
+	for _, k := range testKeys {
+		rs.MountStoreWithDB(k, types.StoreTypeIAVL, nil)
+	}
+	require.NoError(t, rs.LoadLatestVersion())
+	return rs
+}
+
+func blockHash(height int64) []byte {
+	if height == 0 {
+		return nil
+	}
+	return binary.BigEndian.AppendUint64(make([]byte, 24), uint64(height))
+}
+
+// chain drives an IAVL store and its Capture the way BaseApp does.
+type chain struct {
+	root    *rootmulti.Store
+	capture *Capture
+}
+
+func newChain(t *testing.T, db dbm.DB, j *Journal) *chain {
+	c := &chain{root: newRoot(t, db), capture: NewCapture(j, log.NewNopLogger(), testKeys)}
+	for key, l := range c.capture.Listeners() {
+		c.root.AddListeners(key, l)
+	}
+	return c
+}
+
+// execute commits the next block to IAVL without telling the capture, which is
+// the state a crash before the journal sync leaves behind.
+func (c *chain) execute(t *testing.T) types.CommitID {
+	last := c.root.LastCommitID()
+	h := last.Version + 1
+	header := tmproto.Header{
+		Height: h, Time: time.Unix(h, 0).UTC(), AppHash: last.Hash,
+		LastBlockId: tmproto.BlockID{Hash: blockHash(h - 1)},
+	}
+	require.NoError(t, c.capture.ListenBeginBlock(context.Background(),
+		sdk.RequestBeginBlock{Hash: blockHash(h), Header: header}, sdk.ResponseBeginBlock{}))
+	rng := rand.New(rand.NewSource(h))
+	block := c.root.CacheMultiStore()
+	for _, key := range testKeys {
+		s := block.GetKVStore(key)
+		for range 20 {
+			k := []byte{byte(rng.Intn(40) + 1)}
+			switch rng.Intn(4) {
+			case 0:
+				s.Delete(k)
+			case 1:
+				s.Set(k, []byte{})
+			default:
+				s.Set(k, []byte(fmt.Sprint(h, rng.Int())))
+			}
+		}
+		discarded := block.CacheMultiStore()
+		discarded.GetKVStore(key).Set([]byte("discarded"), []byte("x"))
+	}
+	c.root.SetCommitHeader(header)
+	block.Write()
+	return c.root.Commit()
+}
+
+func (c *chain) commit(t *testing.T) types.CommitID {
+	id := c.execute(t)
+	require.NoError(t, c.capture.ListenCommit(context.Background(), sdk.ResponseCommit{Data: id.Hash}))
+	return id
+}
+
+func dump(s types.MultiStore) map[string]string {
+	out := map[string]string{}
+	for _, key := range testKeys {
+		it := s.GetKVStore(key).Iterator(nil, nil)
+		for ; it.Valid(); it.Next() {
+			out[key.Name()+"/"+string(it.Key())] = string(it.Value())
+		}
+		it.Close()
+	}
+	return out
+}
+
+func TestEntryKeepsEmptyValuesAndDeletes(t *testing.T) {
+	want := Entry{
+		Header: tmproto.Header{Height: 3, Time: time.Unix(5, 6).UTC()}, BlockHash: []byte("b"), Root: []byte("r"),
+		Stores: []StoreWrites{{Store: "bank"}, {Store: "wasm", Writes: []Write{
+			{Key: []byte{0}, New: flat.Value{Present: true, Bytes: []byte{}}},
+			{Key: []byte{0, 0}},
+			{Key: []byte{1}, New: flat.Value{Present: true, Bytes: []byte{0}}},
+		}}},
+	}
+	b, err := want.encode()
+	require.NoError(t, err)
+	got, err := decodeEntry(b)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+	for i := range b {
+		_, err := decodeEntry(b[:i])
+		require.Error(t, err, "truncated at %d", i)
+	}
+}
+
+func FuzzDecodeEntry(f *testing.F) {
+	b, _ := Entry{Header: tmproto.Header{Height: 1}, Stores: []StoreWrites{{Store: "a", Writes: []Write{{Key: []byte("k")}}}}}.encode()
+	f.Add(b)
+	f.Fuzz(func(t *testing.T, b []byte) {
+		e, err := decodeEntry(b)
+		if err != nil {
+			return
+		}
+		again, err := e.encode()
+		require.NoError(t, err)
+		e2, err := decodeEntry(again)
+		require.NoError(t, err)
+		require.True(t, reflect.DeepEqual(e, e2))
+	})
+}
+
+// The journal must reproduce the source exactly, including the IAVL hash,
+// which also covers writes that leave a value unchanged.
+func TestReplayMatchesSourceWhileBlocksArrive(t *testing.T) {
+	const blocks = 600 // crosses two prunes
+	j := openMem(t, vfs.NewMem())
+	defer j.Close()
+	src := newChain(t, dbm.NewMemDB(), j)
+	targetDB := dbm.NewMemDB()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- NewReplayer(j, newRoot(t, targetDB), testKeys, types.CommitID{}).Follow(ctx)
+	}()
+	for range blocks / 2 {
+		src.commit(t)
+	}
+	cancel()
+	require.ErrorIs(t, <-done, context.Canceled)
+
+	// A restarted replayer resumes from the target's own height.
+	for range blocks / 2 {
+		src.commit(t)
+	}
+	target := newRoot(t, targetDB)
+	got, err := NewReplayer(j, target, testKeys, types.CommitID{}).CatchUp(context.Background())
+	require.NoError(t, err)
+	require.EqualValues(t, blocks, got)
+	require.Equal(t, src.root.LastCommitID(), target.LastCommitID())
+	require.Equal(t, dump(src.root), dump(target))
+
+	info, err := target.GetCommitInfo(blocks)
+	require.NoError(t, err)
+	require.Equal(t, time.Unix(blocks, 0).UTC(), info.Timestamp, "historical block time must survive replay")
+	base, tip, ok := j.Range()
+	require.True(t, ok)
+	require.EqualValues(t, blocks, base)
+	require.EqualValues(t, blocks, tip)
+	require.Zero(t, j.Bytes())
+}
+
+// The copy is taken at height 5 while the journal already holds blocks from
+// before the checkpoint.
+func TestReplayStartsAtTheImport(t *testing.T) {
+	j := openMem(t, vfs.NewMem())
+	defer j.Close()
+	src := newChain(t, dbm.NewMemDB(), j)
+	var at5 types.CommitID
+	target := newRoot(t, dbm.NewMemDB())
+	for h := range 5 {
+		if h == 4 {
+			at5 = src.commit(t)
+			b := target.CacheMultiStore()
+			for _, key := range testKeys {
+				it := src.root.GetKVStore(key).Iterator(nil, nil)
+				for ; it.Valid(); it.Next() {
+					b.GetKVStore(key).Set(it.Key(), it.Value())
+				}
+				it.Close()
+			}
+			b.Write()
+			target.Commit()
+			break
+		}
+		src.commit(t)
+		target.Commit()
+	}
+	for range 7 {
+		src.commit(t)
+	}
+	wrong := types.CommitID{Version: 5, Hash: []byte("another chain")}
+	_, err := NewReplayer(j, target, testKeys, wrong).CatchUp(context.Background())
+	require.ErrorIs(t, err, ErrConflict)
+	_, err = NewReplayer(j, target, testKeys, types.CommitID{Version: 6}).CatchUp(context.Background())
+	require.ErrorIs(t, err, ErrConflict)
+
+	got, err := NewReplayer(j, target, testKeys, at5).CatchUp(context.Background())
+	require.NoError(t, err)
+	require.EqualValues(t, 12, got)
+	require.Equal(t, dump(src.root), dump(target))
+}
+
+// Every synced entry survives a power loss. The block that IAVL committed and
+// the journal missed is reported, and recording cannot continue past it.
+func TestCrashBetweenCommitAndJournal(t *testing.T) {
+	fs := vfs.NewStrictMem()
+	j := openMem(t, fs)
+	db := dbm.NewMemDB()
+	src := newChain(t, db, j)
+	for range 9 {
+		src.commit(t)
+	}
+	src.execute(t)
+	fs.SetIgnoreSyncs(true)
+	require.NoError(t, j.Close())
+	fs.ResetToSyncedState()
+	fs.SetIgnoreSyncs(false)
+
+	j = openMem(t, fs)
+	defer j.Close()
+	base, tip, ok := j.Range()
+	require.True(t, ok)
+	require.EqualValues(t, 0, base)
+	require.EqualValues(t, 9, tip)
+	src = newChain(t, db, j)
+	require.ErrorIs(t, j.Recover(src.root.LastCommitID(), 4), ErrGap)
+
+	src.commitExpectingFailure(t)
+	require.ErrorIs(t, j.Wait(context.Background(), 9), ErrGap, "the replayer must learn that recording stopped")
+	require.NoError(t, j.Wait(context.Background(), 8), "entries before the gap stay readable")
+	_, tip, _ = j.Range()
+	require.EqualValues(t, 9, tip)
+}
+
+func (c *chain) commitExpectingFailure(t *testing.T) {
+	c.commit(t)
+	require.True(t, c.capture.stopped)
+	c.commit(t) // the app keeps running
+}
+
+func TestRecover(t *testing.T) {
+	j := openMem(t, vfs.NewMem())
+	defer j.Close()
+	require.NoError(t, j.Recover(types.CommitID{Version: 7}, 0), "nothing recorded and no copy yet")
+	require.ErrorIs(t, j.Recover(types.CommitID{Version: 7}, 5), ErrGap, "a copy without its journal")
+
+	src := newChain(t, dbm.NewMemDB(), j)
+	var ids []types.CommitID
+	for range 10 {
+		ids = append(ids, src.commit(t))
+	}
+	require.NoError(t, j.Recover(ids[9], 10))
+	require.ErrorIs(t, j.Recover(types.CommitID{Version: 10, Hash: ids[8].Hash}, 0), ErrConflict)
+	require.ErrorIs(t, j.Recover(ids[6], 8), ErrConflict, "flat store kept abandoned blocks")
+
+	require.NoError(t, src.root.RollbackToVersion(7))
+	require.NoError(t, j.Recover(src.root.LastCommitID(), 7))
+	_, tip, _ := j.Range()
+	require.EqualValues(t, 7, tip)
+	src.commit(t)
+	require.False(t, src.capture.stopped)
+
+	require.NoError(t, j.Prune(8))
+	require.ErrorIs(t, j.Recover(ids[6], 0), ErrConflict, "the rollback target was already pruned")
+	require.NoError(t, j.Reset())
+	_, _, ok := j.Range()
+	require.False(t, ok)
+}
+
+func TestAppendRejectsWrongParents(t *testing.T) {
+	good := func(h int64) Entry {
+		return Entry{
+			Header:    tmproto.Header{Height: h, AppHash: blockHash(h - 1), LastBlockId: tmproto.BlockID{Hash: blockHash(h - 1)}},
+			BlockHash: blockHash(h), Root: blockHash(h), Stores: []StoreWrites{{Store: "bank"}},
+		}
+	}
+	for name, tc := range map[string]struct {
+		edit func(*Entry)
+		want error
+	}{
+		"skipped height": {func(e *Entry) { *e = good(9) }, ErrGap},
+		"repeat":         {func(e *Entry) { *e = good(7) }, ErrGap},
+		"block hash":     {func(e *Entry) { e.Header.LastBlockId.Hash = []byte("x") }, ErrConflict},
+		"app hash":       {func(e *Entry) { e.Header.AppHash = []byte("x") }, ErrConflict},
+		"new store":      {func(e *Entry) { e.Stores = append(e.Stores, StoreWrites{Store: "new"}) }, ErrConflict},
+		"no block hash":  {func(e *Entry) { e.BlockHash = nil }, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fs := vfs.NewMem()
+			j := openMem(t, fs)
+			require.NoError(t, j.Append(good(7)))
+			bad := good(8)
+			tc.edit(&bad)
+			err := j.Append(bad)
+			require.Error(t, err)
+			if tc.want != nil {
+				require.ErrorIs(t, err, tc.want)
+			}
+			require.Equal(t, err, j.Append(good(8)), "a failure must stick")
+			require.NoError(t, j.Close())
+			j = openMem(t, fs)
+			defer j.Close()
+			require.NoError(t, j.Append(good(8)))
+		})
+	}
+}
+
+func TestOpenFindsMissingEntry(t *testing.T) {
+	fs := vfs.NewMem()
+	j := openMem(t, fs)
+	src := newChain(t, dbm.NewMemDB(), j)
+	for range 5 {
+		src.commit(t)
+	}
+	require.NoError(t, j.db.Delete(entryKey(3), pebble.Sync))
+	require.NoError(t, j.Close())
+	_, err := Open("/journal", &pebble.Options{FS: fs})
+	require.ErrorIs(t, err, ErrGap)
+}
+
+func TestSizeLimitStopsRecordingButNotTheApp(t *testing.T) {
+	j := openMem(t, vfs.NewMem())
+	defer j.Close()
+	j.maxBytes = 2000
+	src := newChain(t, dbm.NewMemDB(), j)
+	for !src.capture.stopped {
+		src.commit(t)
+	}
+	require.LessOrEqual(t, j.Bytes(), j.maxBytes)
+	src.commit(t)
+	target := newRoot(t, dbm.NewMemDB())
+	err := NewReplayer(j, target, testKeys, types.CommitID{}).Follow(context.Background())
+	require.ErrorIs(t, err, ErrFull)
+	_, tip, _ := j.Range()
+	require.Equal(t, tip, target.LastCommitID().Version, "recorded blocks are applied before the error")
+}
+
+type brokenTarget struct{ *rootmulti.Store }
+
+func (brokenTarget) Commit() types.CommitID { panic(errors.New("disk failed")) }
+
+func TestReplayReportsTargetPanic(t *testing.T) {
+	j := openMem(t, vfs.NewMem())
+	defer j.Close()
+	newChain(t, dbm.NewMemDB(), j).commit(t)
+	target := brokenTarget{newRoot(t, dbm.NewMemDB())}
+	_, err := NewReplayer(j, target, testKeys, types.CommitID{}).CatchUp(context.Background())
+	require.ErrorContains(t, err, "disk failed")
+	_, err = NewReplayer(j, target, testKeys[:1], types.CommitID{}).CatchUp(context.Background())
+	require.ErrorIs(t, err, ErrConflict)
+}
