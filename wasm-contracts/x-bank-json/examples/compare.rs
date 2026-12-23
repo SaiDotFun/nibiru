@@ -17,8 +17,8 @@ use std::time::Instant;
 
 use cosmwasm_vm::testing::{mock_env, mock_info, MockApi, MockQuerier};
 use cosmwasm_vm::{
-    call_instantiate_raw, call_query_raw, call_sudo_raw, Backend,
-    BackendResult, GasInfo, Instance, InstanceOptions, Size, Storage,
+    call_instantiate_raw, call_query_raw, call_sudo_raw, Backend, BackendResult,
+    GasInfo, Instance, InstanceOptions, Size, Storage,
 };
 use nibiru_std::cw::{Order, Record};
 use serde_json::{json, Value};
@@ -158,8 +158,7 @@ fn load(path: &str) -> Vm {
         },
     });
     let env = serde_json::to_vec(&mock_env()).unwrap();
-    let info =
-        serde_json::to_vec(&mock_info(&address(0), &[])).unwrap();
+    let info = serde_json::to_vec(&mock_info(&address(0), &[])).unwrap();
     let answer =
         call_instantiate_raw(&mut vm, &env, &info, msg.to_string().as_bytes());
     accept(&answer.expect("instantiate"));
@@ -239,33 +238,121 @@ fn main() {
     let coins = |denom: &str| json!([{"denom": denom, "amount": "1000"}]);
     type Op<'a> = (&'a str, Box<dyn Fn(u32) -> (bool, Value) + 'a>);
     let ops: Vec<Op> = vec![
-        ("send unibi", Box::new(|n| (false, json!({"send": {
-            "from": from(n), "to": to(n), "amount": coins("unibi")}})))),
-        ("send USDC", Box::new(|n| (false, json!({"send": {
-            "from": from(n), "to": to(n), "amount": coins(USDC)}})))),
-        ("send USDC to a new holder", Box::new(|n| (false, json!({"send": {
+        (
+            "send unibi",
+            Box::new(|n| {
+                (
+                    false,
+                    json!({"send": {
+            "from": from(n), "to": to(n), "amount": coins("unibi")}}),
+                )
+            }),
+        ),
+        (
+            "send USDC",
+            Box::new(|n| {
+                (
+                    false,
+                    json!({"send": {
+            "from": from(n), "to": to(n), "amount": coins(USDC)}}),
+                )
+            }),
+        ),
+        (
+            "send USDC to a new holder",
+            Box::new(|n| {
+                (
+                    false,
+                    json!({"send": {
             "from": from(n), "to": address(10_000 + n),
-            "amount": coins(USDC)}})))),
-        ("pay fee", Box::new(|n| (false, json!({"pay_fee": {
-            "payer": from(n), "amount": coins("unibi")}})))),
-        ("EVM transfer below one unibi", Box::new(|n| (false, json!({
+            "amount": coins(USDC)}}),
+                )
+            }),
+        ),
+        (
+            "pay fee",
+            Box::new(|n| {
+                (
+                    false,
+                    json!({"pay_fee": {
+            "payer": from(n), "amount": coins("unibi")}}),
+                )
+            }),
+        ),
+        (
+            "EVM transfer below one unibi",
+            Box::new(|n| {
+                (
+                    false,
+                    json!({
             "change_wei": {"changes": [
                 {"sub": {"address": from(n), "wei": "1000"}},
-                {"add": {"address": to(n), "wei": "1000"}}]}})))),
-        ("EVM transfer of 1.5 unibi", Box::new(|n| (false, json!({
+                {"add": {"address": to(n), "wei": "1000"}}]}}),
+                )
+            }),
+        ),
+        (
+            "EVM transfer of 1.5 unibi",
+            Box::new(|n| {
+                (
+                    false,
+                    json!({
             "change_wei": {"changes": [
                 {"sub": {"address": from(n), "wei": "1500000000000"}},
-                {"add": {"address": to(n), "wei": "1500000000000"}}]}})))),
-        ("mint to an account", Box::new(|n| (false, json!({"mint": {
-            "minter": "evm", "amount": coins(USDC), "to": to(n)}})))),
-        ("query balance", Box::new(|n| (true, json!({"balance": {
-            "address": from(n), "denom": USDC}})))),
-        ("query wei balance", Box::new(|n| (true, json!({"wei_balance": {
-            "address": from(n)}})))),
-        ("query metadata", Box::new(|_| (true, json!({"metadata": {
-            "denom": USDC}})))),
-        ("query 100 holders", Box::new(|_| (true, json!({"holders": {
-            "denom": USDC}})))),
+                {"add": {"address": to(n), "wei": "1500000000000"}}]}}),
+                )
+            }),
+        ),
+        (
+            "mint to an account",
+            Box::new(|n| {
+                (
+                    false,
+                    json!({"mint": {
+            "minter": "evm", "amount": coins(USDC), "to": to(n)}}),
+                )
+            }),
+        ),
+        (
+            "query balance",
+            Box::new(|n| {
+                (
+                    true,
+                    json!({"balance": {
+            "address": from(n), "denom": USDC}}),
+                )
+            }),
+        ),
+        (
+            "query wei balance",
+            Box::new(|n| {
+                (
+                    true,
+                    json!({"wei_balance": {
+            "address": from(n)}}),
+                )
+            }),
+        ),
+        (
+            "query metadata",
+            Box::new(|_| {
+                (
+                    true,
+                    json!({"metadata": {
+            "denom": USDC}}),
+                )
+            }),
+        ),
+        (
+            "query 100 holders",
+            Box::new(|_| {
+                (
+                    true,
+                    json!({"holders": {
+            "denom": USDC}}),
+                )
+            }),
+        ),
     ];
     let mut vms = [load(&paths[0]), load(&paths[1])];
     println!("| Operation | Design | Gas | VM gas | Reads | Writes | Bytes | Median us |");

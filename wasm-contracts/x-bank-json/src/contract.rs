@@ -1,8 +1,7 @@
 use std::collections::BTreeMap;
 
 use nibiru_std::cw::{
-    DenomMetadata, DepsMut, Env, Int256, MessageInfo, Response, Storage,
-    Uint256,
+    DenomMetadata, DepsMut, Env, Int256, MessageInfo, Response, Storage, Uint256,
 };
 
 use crate::error::{ContractError, Result};
@@ -11,8 +10,7 @@ use crate::msg::{
     Coin, ExecuteMsg, Genesis, InstantiateMsg, MigrateMsg, NamedMinter, SudoMsg,
 };
 use crate::state::{
-    self, Account, Minter, Policy, FEE_COLLECTOR, NET_WEI, POLICY,
-    WEI_PER_UNIBI,
+    self, Account, Minter, Policy, FEE_COLLECTOR, NET_WEI, POLICY, WEI_PER_UNIBI,
 };
 
 #[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
@@ -205,8 +203,7 @@ pub fn sudo(deps: DepsMut, _: Env, msg: SudoMsg) -> Result<Response> {
             locked,
         } => {
             let from = from.map(|from| Account::parse(&from)).transpose()?;
-            let minter =
-                authorize(&ledger, None, &minter, &amount, |m| m.burn)?;
+            let minter = authorize(&ledger, None, &minter, &amount, |m| m.burn)?;
             ledger.burn(&minter, &amount, from.as_ref(), &locked)?;
         }
         SudoMsg::ChangeWei { changes } => ledger.change_wei(&changes)?,
@@ -347,10 +344,7 @@ fn mint(
 
 /// Stores metadata as the Go keeper does. Whoever creates the metadata
 /// validates its text.
-fn set_metadata(
-    store: &mut dyn Storage,
-    metadata: DenomMetadata,
-) -> Result<()> {
+fn set_metadata(store: &mut dyn Storage, metadata: DenomMetadata) -> Result<()> {
     state::check_denom(&metadata.base)?;
     state::set_metadata(store, &metadata)?;
     Ok(())

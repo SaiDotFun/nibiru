@@ -14,8 +14,9 @@
 //! | `policy`                       | [`Policy`]                          |
 //! | `net_wei`                      | signed integer                      |
 //!
-//! Addresses in keys are raw bytes, which keeps the Go store's order inside
-//! each map and costs half of the bech32 text.
+//! Addresses in keys are raw bytes, about half the size of the bech32 text.
+//! Balances and supply keep the Go store's order. Holders do not: Go sorts
+//! them by address length first, so accounts come before contracts there.
 //!
 //! Zero amounts are never stored. A balance and its index record exist
 //! together, so a write touches the index only when a balance starts or
@@ -98,12 +99,12 @@ pub struct Minter {
 
 impl Minter {
     pub fn covers(&self, denom: &str) -> bool {
-        self.denoms.iter().any(|pattern| {
-            match pattern.strip_suffix('*') {
+        self.denoms
+            .iter()
+            .any(|pattern| match pattern.strip_suffix('*') {
                 Some(prefix) => denom.starts_with(prefix),
                 None => denom == pattern,
-            }
-        })
+            })
     }
 }
 

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -55,7 +56,16 @@ func TestConvertedStateEqualsNativeState(t *testing.T) {
 		}
 	}
 	require.NotEmpty(t, want)
-	require.Equal(t, want, got)
+	require.Len(t, got, len(want))
+	for i := range want {
+		require.Equal(t, want[i][0], got[i][0])
+		if strings.HasPrefix(want[i][0], "\x00\x08metadata") {
+			// Go always escapes U+2028, and Rust never does.
+			require.JSONEq(t, want[i][1], got[i][1])
+		} else {
+			require.Equal(t, want[i][1], got[i][1])
+		}
+	}
 }
 
 func TestConvertRejects(t *testing.T) {

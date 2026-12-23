@@ -84,22 +84,54 @@ impl Bank {
         new
     }
 
-    fn query(&self, msg: Value) -> Value {
+    /// Asks both contracts and returns both answers.
+    fn ask(&self, msg: &Value) -> [Value; 2] {
         let text = msg.to_string();
         let old = x_bank::query::query(
             self.old.as_ref(),
             mock_env(),
             serde_json::from_str(&text).unwrap(),
-        )
-        .unwrap();
+        );
         let new = crate::query::query(
             self.new.as_ref(),
             mock_env(),
             serde_json::from_str(&text).unwrap(),
-        )
-        .unwrap();
+        );
+        [old.unwrap(), new.unwrap()]
+            .map(|answer| serde_json::from_slice(&answer).unwrap())
+    }
+
+    fn query(&self, msg: Value) -> Value {
+        let [old, new] = self.ask(&msg);
         assert_eq!(old, new, "{msg}");
-        serde_json::from_slice(&new).unwrap()
+        new
+    }
+
+    /// Reads a list in pages of three from each contract, and requires the
+    /// pages to add up to the whole list and both lists to hold the same.
+    fn same_entries(&self, name: &str, args: Value) {
+        let whole = self.ask(&json!({ name: args }));
+        let sorted = [0, 1].map(|design| {
+            let mut paged: Vec<Value> = vec![];
+            loop {
+                let mut args = args.clone();
+                args["limit"] = json!(3);
+                if let Some(last) = paged.last() {
+                    args["start_after"] = last["address"].clone();
+                }
+                let answers = self.ask(&json!({ name: args }));
+                let page = answers[design].as_array().unwrap();
+                if page.is_empty() {
+                    break;
+                }
+                paged.extend(page.iter().cloned());
+            }
+            assert!(paged.len() > 3);
+            assert_eq!(whole[design], json!(paged), "{name}");
+            paged.sort_by_key(|entry| entry["address"].to_string());
+            paged
+        });
+        assert_eq!(sorted[0], sorted[1], "{name}");
     }
 }
 
@@ -141,7 +173,9 @@ fn used_bank() -> Bank {
     }));
     let mut seed = 7u64;
     let mut pick = |below: u64| {
-        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         (seed >> 33) % below
     };
     let (mut passed, mut failed) = (0, 0);
@@ -200,13 +234,12 @@ fn both_designs_agree_and_conserve() {
             assert!(!held.is_zero());
             sum += held;
         }
-        assert_eq!(sum, state::supply(store, denom).unwrap() + if denom == NIBI {
-            // The EVM moved this much into or out of whole unibi.
+        if denom == NIBI {
+            // The EVM moves whole unibi too, so supply is checked below.
             nibi = sum;
-            sum - state::supply(store, denom).unwrap()
         } else {
-            Uint256::zero()
-        });
+            assert_eq!(sum, state::supply(store, denom).unwrap());
+        }
     }
     for (_, part) in state::wei_remainders(store, None, 100).unwrap() {
         assert!(!part.is_zero() && part < one);
@@ -218,26 +251,23 @@ fn both_designs_agree_and_conserve() {
     let supply = state::supply(store, NIBI).unwrap();
     assert_eq!(nibi * one + wei, supply * one + net);
 
-    // Every query, whole and in pages, answers the same bytes.
+    // Queries with the same order in both designs answer the same bytes.
     for n in 0..10 {
         let address = address(n);
         bank.query(json!({"wei_balance": {"address": address}}));
-        bank.query(json!({"wei_remainders": {
-            "start_after": address, "limit": 2,
-        }}));
         let all = bank.query(json!({"balances": {"address": address}}));
         for coin in all.as_array().unwrap() {
             bank.query(json!({"balances": {
                 "address": address, "start_after": coin["denom"], "limit": 1,
             }}));
         }
-        for denom in DENOMS {
-            bank.query(json!({"holders": {
-                "denom": denom, "start_after": address, "limit": 3,
-            }}));
-        }
     }
-    for msg in ["policy", "wei_remainders", "total_supply", "all_metadata"] {
+    // Holders and remainders have the same entries in another order.
+    for denom in DENOMS {
+        bank.same_entries("holders", json!({"denom": denom}));
+    }
+    bank.same_entries("wei_remainders", json!({}));
+    for msg in ["policy", "total_supply", "all_metadata"] {
         bank.query(json!({ msg: {} }));
     }
     assert_eq!(bank.query(json!({"metadata": {"denom": NIBI}})), metadata());
@@ -257,7 +287,10 @@ fn layout() {
     let raw = [37u8; 20];
     let expected: Records = vec![
         ([b"\0\x03wei".as_slice(), &raw].concat(), b"\"5\"".to_vec()),
-        ([b"\0\x06holder\0\x05unibi".as_slice(), &raw].concat(), b"{}".to_vec()),
+        (
+            [b"\0\x06holder\0\x05unibi".as_slice(), &raw].concat(),
+            b"{}".to_vec(),
+        ),
         (b"\0\x06supplyunibi".to_vec(), b"\"5\"".to_vec()),
         (
             [b"\0\x07balance\0\x14".as_slice(), &raw, b"unibi"].concat(),
@@ -273,6 +306,17 @@ fn layout() {
     assert!(records(&deps).is_empty());
 }
 
+/// The Go converter escapes U+2028, unlike this contract's own writes.
+#[test]
+fn reads_metadata_written_by_go() {
+    let mut deps = mock_dependencies();
+    let go = metadata().to_string().replace('\u{2028}', "\\u2028");
+    assert!(go.contains("\\u2028"));
+    deps.storage.set(&state::METADATA.key(NIBI), go.as_bytes());
+    let read = state::metadata(&deps.storage, NIBI).unwrap().unwrap();
+    assert_eq!(json!(read), metadata());
+}
+
 /// The records of both contracts after the same operations. `convert_test.go`
 /// turns the first list into the second, so activation gives the state this
 /// contract would have built itself. Rewrite with `UPDATE_TESTDATA=1`.
@@ -285,10 +329,12 @@ fn conversion_vectors() {
     };
     let vectors = json!({"old": list(&bank.old), "new": list(&bank.new)});
     let text = serde_json::to_string_pretty(&vectors).unwrap() + "\n";
-    let path =
-        concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/conversion.json");
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/conversion.json");
     if std::env::var_os("UPDATE_TESTDATA").is_some() {
         std::fs::write(path, &text).unwrap();
     }
-    assert!(std::fs::read_to_string(path).unwrap() == text, "stale {path}");
+    assert!(
+        std::fs::read_to_string(path).unwrap() == text,
+        "stale {path}"
+    );
 }
