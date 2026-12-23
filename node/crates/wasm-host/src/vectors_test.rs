@@ -244,6 +244,26 @@ impl Chain for TestChain {
         });
         Ok(())
     }
+
+    fn role_effect(
+        &self,
+        ctx: &Ctx,
+        _: &mut dyn KvWrite,
+        _: &mut dyn GasMeter,
+        events: &mut Vec<Event>,
+        role: &str,
+        _: &RawValue,
+    ) -> Result<()> {
+        events.push(Event {
+            kind: format!("{role} effect"),
+            attributes: ctx
+                .signer()
+                .map(|signer| ("signer".into(), encode_address(signer)))
+                .into_iter()
+                .collect(),
+        });
+        Ok(())
+    }
 }
 
 fn new_host(authority: &str) -> (WasmHost, tempfile::TempDir) {
@@ -548,4 +568,26 @@ fn role_callbacks_commit_or_leave_no_trace() {
         .execute(&ctx, state, &contract, &alice, native, &[])
         .unwrap_err();
     assert_eq!(error.redacted().unwrap(), "codespace: wasm, code: 20");
+
+    // With a role it is an effect, whose events a role call keeps apart.
+    store.set(&crate::keys::x_role(&contract), b"mint").unwrap();
+    let mut events = vec![];
+    let state = &mut State {
+        store: &mut Overlay::new(&store as &dyn KvRead),
+        gas: &mut gas,
+        events: &mut events,
+    };
+    host.execute(&ctx, state, &contract, &alice, native, &[])
+        .unwrap();
+    let is_effect = |event: &Event| event.kind == "mint effect";
+    let own = state.events.iter().find(|event| is_effect(event)).unwrap();
+    assert!(own.attributes.is_empty(), "no signer was checked");
+    state.events.clear();
+    let (_, native_events) = host
+        .call_role(&ctx, state, &contract, Some(&alice), native)
+        .unwrap();
+    assert!(!state.events.iter().any(is_effect));
+    assert!(native_events.len() == 1 && is_effect(&native_events[0]));
+    let signer = ("signer".to_string(), encode_address(&alice));
+    assert_eq!(native_events[0].attributes, [signer]);
 }
