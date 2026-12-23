@@ -77,8 +77,9 @@ func (k Keeper) getZeroGasActors(ctx sdk.Context) sudo.ZeroGasActors {
 	}
 	var actors sudo.ZeroGasActors
 	if err := k.readRaw(ctx, addr, rawZeroGasActors, &actors); err != nil {
-		// The contract writes this Item at instantiation and on every edit.
-		panic(err)
+		// BeginBlock and the ante handler read this; never halt on bad state.
+		ctx.Logger().Error("x/sudo: read zero-gas actors", "err", err)
+		return sudo.DefaultZeroGasActors()
 	}
 	return actors
 }
@@ -90,7 +91,9 @@ func (k Keeper) getWasmBlockHooksContract(ctx sdk.Context) string {
 	}
 	var contract string
 	if err := k.readRaw(ctx, addr, rawHooksContract, &contract); err != nil {
-		panic(err)
+		// x/wasm reads this in BeginBlock: no registry is safer than a halt.
+		ctx.Logger().Error("x/sudo: read wasm block hooks contract", "err", err)
+		return ""
 	}
 	return contract
 }
