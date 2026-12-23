@@ -215,6 +215,18 @@ func TestQueries(t *testing.T) {
 	require.Len(t, list.Evidence, 1)
 	require.Equal(t, encoded, list.Evidence[0].Value)
 
+	v.answers["missed_slots"] = json.RawMessage(`["2","5","300"]`)
+	exported, err := server.ExportGenesis(sdk.UnwrapSDKContext(ctx))
+	require.NoError(t, err)
+	require.Equal(t, slashingtypes.NewGenesisState(mainnetParams(),
+		[]slashingtypes.SigningInfo{{Address: info.Address, ValidatorSigningInfo: info}},
+		[]slashingtypes.ValidatorMissedBlocks{{Address: info.Address, MissedBlocks: []slashingtypes.MissedBlock{
+			{Index: 2, Missed: true}, {Index: 5, Missed: true}, {Index: 300, Missed: true},
+		}}}), exported)
+	exportedEvidence, err := evidence.ExportGenesis(sdk.UnwrapSDKContext(ctx))
+	require.NoError(t, err)
+	require.Equal(t, list.Evidence, exportedEvidence.Evidence)
+
 	v.answers["evidence"] = json.RawMessage("null")
 	_, err = evidence.Evidence(ctx, &evidencetypes.QueryEvidenceRequest{Hash: "00ff"})
 	require.ErrorContains(t, err, "not found")

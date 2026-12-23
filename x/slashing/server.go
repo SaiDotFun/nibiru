@@ -157,11 +157,7 @@ func (s Server) SigningInfos(goCtx context.Context, req *slashingtypes.QuerySign
 	if req == nil || !s.contract.Active(ctx) {
 		return s.queries.SigningInfos(goCtx, req)
 	}
-	records, err := readAll(func(after any) ([]signingInfo, error) {
-		var page []signingInfo
-		err := s.contract.query(ctx, "signing_infos", map[string]any{"start_after": after, "limit": pageSize}, &page)
-		return page, err
-	}, func(info signingInfo) any { return info.Address })
+	records, err := s.contract.signingInfos(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -219,11 +215,7 @@ func (s EvidenceServer) AllEvidence(goCtx context.Context, req *evidencetypes.Qu
 	if req == nil || !s.contract.Active(ctx) {
 		return s.queries.AllEvidence(goCtx, req)
 	}
-	records, err := readAll(func(after any) ([]evidenceRecord, error) {
-		var page []evidenceRecord
-		err := s.contract.query(ctx, "all_evidence", map[string]any{"start_after": after, "limit": pageSize}, &page)
-		return page, err
-	}, func(record evidenceRecord) any { return record.Hash })
+	records, err := s.contract.allEvidence(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -236,6 +228,64 @@ func (s EvidenceServer) AllEvidence(goCtx context.Context, req *evidencetypes.Qu
 		return nil, err
 	}
 	return &evidencetypes.QueryAllEvidenceResponse{Evidence: items, Pagination: page}, nil
+}
+
+func (c Contract) signingInfos(ctx sdk.Context) ([]signingInfo, error) {
+	return readAll(func(after any) (page []signingInfo, err error) {
+		err = c.query(ctx, "signing_infos", map[string]any{"start_after": after, "limit": pageSize}, &page)
+		return page, err
+	}, func(info signingInfo) any { return info.Address })
+}
+
+func (c Contract) allEvidence(ctx sdk.Context) ([]evidenceRecord, error) {
+	return readAll(func(after any) (page []evidenceRecord, err error) {
+		err = c.query(ctx, "all_evidence", map[string]any{"start_after": after, "limit": pageSize}, &page)
+		return page, err
+	}, func(record evidenceRecord) any { return record.Hash })
+}
+
+// ExportGenesis returns the contract's state as native genesis. The contract
+// must be active.
+func (s Server) ExportGenesis(ctx sdk.Context) (*slashingtypes.GenesisState, error) {
+	params, err := s.Params(sdk.WrapSDKContext(ctx), &slashingtypes.QueryParamsRequest{})
+	if err != nil {
+		return nil, err
+	}
+	records, err := s.contract.signingInfos(ctx)
+	if err != nil {
+		return nil, err
+	}
+	infos := []slashingtypes.SigningInfo{}
+	missed := []slashingtypes.ValidatorMissedBlocks{}
+	for _, record := range records {
+		var slots []sdkmath.Int
+		err := s.contract.query(ctx, "missed_slots", map[string]string{"address": record.Address}, &slots)
+		if err != nil {
+			return nil, err
+		}
+		blocks := []slashingtypes.MissedBlock{}
+		for _, slot := range slots {
+			blocks = append(blocks, slashingtypes.NewMissedBlock(slot.Int64(), true))
+		}
+		infos = append(infos, slashingtypes.SigningInfo{Address: record.Address, ValidatorSigningInfo: record.native()})
+		missed = append(missed, slashingtypes.ValidatorMissedBlocks{Address: record.Address, MissedBlocks: blocks})
+	}
+	return slashingtypes.NewGenesisState(params.Params, infos, missed), nil
+}
+
+// ExportGenesis returns the contract's evidence as native genesis.
+func (s EvidenceServer) ExportGenesis(ctx sdk.Context) (*evidencetypes.GenesisState, error) {
+	records, err := s.contract.allEvidence(ctx)
+	if err != nil {
+		return nil, err
+	}
+	packed := make([]*codectypes.Any, len(records))
+	for i, record := range records {
+		if packed[i], err = codectypes.NewAnyWithValue(record.Evidence.native()); err != nil {
+			return nil, err
+		}
+	}
+	return &evidencetypes.GenesisState{Evidence: packed}, nil
 }
 
 // readAll follows the contract's pages. start_after is null on the first one.
