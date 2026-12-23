@@ -48,15 +48,25 @@ impl<'a> Params<'a> {
         parse: impl Fn(&Value) -> Parsed<T>,
     ) -> Result<T> {
         self.optional(i, parse)?.ok_or_else(|| {
-            invalid_params(format!(
-                "missing value for required argument {i}"
-            ))
+            invalid_params(format!("missing value for required argument {i}"))
         })
     }
 }
 
-/// Any type with a serde form.
+/// Any type with a serde form. As in Go, a member that is null is not there.
 pub fn json<T: serde::de::DeserializeOwned>(v: &Value) -> Parsed<T> {
+    fn strip(v: &mut Value) {
+        match v {
+            Value::Object(members) => {
+                members.retain(|_, m| !m.is_null());
+                members.values_mut().for_each(strip);
+            }
+            Value::Array(items) => items.iter_mut().for_each(strip),
+            _ => {}
+        }
+    }
+    let mut v = v.clone();
+    strip(&mut v);
     T::deserialize(v).map_err(|e| e.to_string())
 }
 
@@ -72,7 +82,8 @@ fn digits(v: &Value) -> Parsed<&str> {
 }
 
 pub fn bytes(v: &Value) -> Parsed<Bytes> {
-    let bytes = alloy_primitives::hex::decode(digits(v)?).map_err(|e| e.to_string())?;
+    let bytes =
+        alloy_primitives::hex::decode(digits(v)?).map_err(|e| e.to_string())?;
     Ok(bytes.into())
 }
 
@@ -159,9 +170,7 @@ pub fn block_tag(v: &Value) -> Parsed<BlockTag> {
 /// A height. The node counts them in `i64`.
 pub fn block_number(v: &Value) -> Parsed<u64> {
     match lenient_uint64(v)? {
-        n if n > i64::MAX as u64 => {
-            Err("block number larger than int64".into())
-        }
+        n if n > i64::MAX as u64 => Err("block number larger than int64".into()),
         n => Ok(n),
     }
 }
@@ -272,7 +281,10 @@ mod tests {
         for newest in ["latest", "pending", "safe", "finalized"] {
             assert_eq!(height(json!(newest)), Ok(None));
         }
-        assert_eq!(height(json!("0x7fffffffffffffff")), Ok(Some(i64::MAX as u64)));
+        assert_eq!(
+            height(json!("0x7fffffffffffffff")),
+            Ok(Some(i64::MAX as u64))
+        );
         for bad in [
             json!("0x8000000000000000"),
             json!(u64::MAX),
@@ -301,6 +313,17 @@ mod tests {
         let both = json!({"blockNumber": "0x5", "blockHash": hash});
         assert!(block_ref(&both).is_err());
         assert!(block_ref(&json!({})).is_err());
+    }
+
+    #[test]
+    fn null_members_are_missing() {
+        let to = Address::repeat_byte(1);
+        let args = json!({"to": to, "gas": null, "accessList": null});
+        let args: crate::tx::CallArgs = json(&args).unwrap();
+        assert_eq!((args.to, args.gas), (Some(to), None));
+        // Go requires this one.
+        let keys = json!({"accessList": [{"address": to, "storageKeys": null}]});
+        assert!(json::<crate::tx::CallArgs>(&keys).is_err());
     }
 
     #[test]

@@ -13,7 +13,7 @@ use futures::{stream, StreamExt, TryStreamExt};
 use nibiru_search_evm::Filter;
 use serde_json::{json, Value};
 
-use crate::api::{logs_array, EthApi};
+use crate::api::{logs_array, EthApi, READ_AHEAD};
 use crate::error::{failed, Result};
 use crate::params::{BlockRef, BlockTag, Blocks};
 
@@ -21,7 +21,6 @@ use crate::params::{BlockRef, BlockTag, Blocks};
 const IDLE: Duration = Duration::from_secs(5 * 60);
 /// Most blocks one poll reads. The next poll continues after them.
 const MAX_BLOCKS: u64 = 1000;
-const READ_AHEAD: usize = 16;
 
 #[derive(Clone, Debug)]
 enum Kind {
@@ -65,9 +64,7 @@ impl Filters {
     fn add(&self, kind: Kind, next: u64) -> Result<String> {
         let mut entries = self.live();
         if entries.len() >= self.cap {
-            return Err(failed(
-                "error creating filter: max limit reached",
-            ));
+            return Err(failed("error creating filter: max limit reached"));
         }
         let id = new_id();
         let entry = Entry {
@@ -80,9 +77,11 @@ impl Filters {
     }
 
     fn get(&self, id: &str) -> Result<Arc<Entry>> {
-        let entry = self.live().get(id).cloned().ok_or_else(|| {
-            failed(format!("filter {id} not found"))
-        })?;
+        let entry = self
+            .live()
+            .get(id)
+            .cloned()
+            .ok_or_else(|| failed(format!("filter {id} not found")))?;
         *lock(&entry.used) = Instant::now();
         Ok(entry)
     }
@@ -127,9 +126,7 @@ impl EthApi {
             Kind::Logs(blocks, filter) => {
                 Ok(logs_array(&self.logs(*blocks, filter).await?))
             }
-            _ => Err(failed(format!(
-                "filter {id} is not a log filter"
-            ))),
+            _ => Err(failed(format!("filter {id} is not a log filter"))),
         }
     }
 
@@ -156,7 +153,10 @@ impl EthApi {
                     .each_block(from, to, |height| async move {
                         let at = BlockRef::Tag(BlockTag::Number(height));
                         let receipts = self.view(at).await?.evm.receipts;
-                        Ok(receipts.iter().map(|r| B256::new(r.tx_hash)).collect())
+                        Ok(receipts
+                            .iter()
+                            .map(|r| B256::new(r.tx_hash))
+                            .collect())
                     })
                     .await?;
                 (json!(hashes.concat()), to + 1)

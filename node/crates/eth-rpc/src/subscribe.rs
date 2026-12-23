@@ -6,39 +6,47 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use alloy_primitives::B256;
 use axum::extract::ws::{Message, WebSocket};
 use futures::stream::{FuturesUnordered, SplitSink};
 use futures::{SinkExt, StreamExt};
-use nibiru_node_rpc::jsonrpc::{encode, reply, Call, Request, RpcError};
-use nibiru_search_evm::{rpc::log_json, Filter, Log};
+use nibiru_node_rpc::jsonrpc::{reply, RpcError};
+use nibiru_search_evm::{rpc::log_json, Bloom, Filter, Log};
 use serde_json::value::RawValue;
 use serde_json::{json, Value};
 use tokio::sync::broadcast::{self, error::RecvError};
+use tokio::sync::Semaphore;
 use tokio::time::timeout;
 
-use crate::api::{matches, EthApi, EvmView};
+use crate::api::{matches, may_match, raw, EthApi, EvmView};
 use crate::error::{failed, Result};
 use crate::filters::new_id;
 use crate::params::{self as p, BlockRef, BlockTag, Params};
-use crate::server::Server;
+use crate::server::{Call, Server};
 
 /// Blocks that a connection may be behind.
 const HEADS: usize = 64;
+/// Calls to the node for a new block at a time, apart from those of requests.
+const READS: usize = 4;
 /// Calls of one connection that run at the same time.
 const CALLS: usize = 16;
 const SUBSCRIPTIONS: usize = 100;
+/// Addresses and topics in all log subscriptions of a connection.
+const FILTER_ITEMS: usize = 10_000;
 /// A client that does not take a message for this long is gone.
 const WRITE_TIME: Duration = Duration::from_secs(10);
 const PING: Duration = Duration::from_secs(30);
+/// A client that sends nothing for this long, not even a pong, is gone.
+const SILENCE: Duration = Duration::from_secs(90);
 
 /// What subscribers may want of a block, as JSON that all of them share.
 pub(crate) struct Head {
     pub header: Box<RawValue>,
     pub txs: Vec<Box<RawValue>>,
     pub logs: Vec<(Log, Box<RawValue>)>,
+    pub bloom: Bloom,
 }
 
 /// `None` stands for a block that could not be read.
@@ -52,6 +60,7 @@ pub(crate) fn follow(api: &Arc<EthApi>) -> Heads {
 }
 
 async fn run(api: Weak<EthApi>, heads: Heads) {
+    let reads = Arc::new(Semaphore::new(READS));
     let Some(mut blocks) = api.upgrade().map(|a| a.subscribe()) else {
         return;
     };
@@ -64,6 +73,7 @@ async fn run(api: Weak<EthApi>, heads: Heads) {
             Err(RecvError::Closed) => return,
         };
         let Some(api) = api.upgrade() else { return };
+        let api = api.with_reads(reads.clone());
         let height = block.block.header.height as u64;
         let first = next.unwrap_or(height);
         next = Some(height + 1);
@@ -74,7 +84,7 @@ async fn run(api: Weak<EthApi>, heads: Heads) {
             let at = BlockRef::Tag(BlockTag::Number(missed));
             send(&api, &heads, api.view(at).await).await;
         }
-        send(&api, &heads, api.committed(&block)).await;
+        send(&api, &heads, api.committed(&block).await).await;
     }
 }
 
@@ -97,14 +107,11 @@ async fn head(api: &EthApi, view: EvmView) -> Result<Head> {
         Ok((log, json))
     });
     Ok(Head {
+        bloom: view.evm.bloom,
         header,
         txs,
         logs: logs.collect::<Result<_>>()?,
     })
-}
-
-fn raw(value: &Value) -> Result<Box<RawValue>> {
-    RawValue::from_string(encode(value)).map_err(failed)
 }
 
 enum Topic {
@@ -130,6 +137,15 @@ impl Topic {
         }
     }
 
+    fn items(&self) -> usize {
+        match self {
+            Self::Logs(f) => {
+                f.addresses.len() + f.topics.iter().map(Vec::len).sum::<usize>()
+            }
+            _ => 0,
+        }
+    }
+
     /// The results for one block, which are read one at a time.
     fn results<'a>(
         &'a self,
@@ -138,6 +154,10 @@ impl Topic {
         match self {
             Self::Heads => Box::new(std::iter::once(&*head.header)),
             Self::Txs => Box::new(head.txs.iter().map(|t| &**t)),
+            // The logs that `eth_getLogs` finds in this block.
+            Self::Logs(filter) if !may_match(filter, &head.bloom) => {
+                Box::new(std::iter::empty())
+            }
             Self::Logs(filter) => {
                 let logs = head.logs.iter();
                 let logs = logs.filter(|(log, _)| matches(filter, log));
@@ -156,10 +176,12 @@ pub(crate) async fn serve(server: Arc<Server>, socket: WebSocket) {
     let mut topics = Topics::new();
     let mut calls = FuturesUnordered::new();
     let mut ping = tokio::time::interval(PING);
+    let mut heard = Instant::now();
     loop {
         let out: Message = tokio::select! {
             // Stops reading while enough calls run, so the client waits.
             message = stream.next(), if calls.len() < CALLS => {
+                heard = Instant::now();
                 let body = match message {
                     Some(Ok(Message::Text(text))) => text.into(),
                     Some(Ok(Message::Binary(bytes))) => bytes,
@@ -201,7 +223,13 @@ pub(crate) async fn serve(server: Arc<Server>, socket: WebSocket) {
                 _ if topics.is_empty() => continue,
                 _ => return,
             },
-            _ = ping.tick() => Message::Ping(Default::default()),
+            _ = ping.tick() => {
+                // While it does not read, silence says nothing.
+                if calls.len() < CALLS && heard.elapsed() > SILENCE {
+                    return;
+                }
+                Message::Ping(Default::default())
+            }
         };
         if !write(&mut sink, out).await {
             return;
@@ -230,15 +258,9 @@ fn notification(id: &str, result: &RawValue) -> Message {
 
 /// The call, if it is about subscriptions, which belong to the connection.
 fn own_call(body: &[u8]) -> Option<Call> {
-    match Request::parse(body, 0) {
-        Ok(Request::Single(c))
-            if c.method == "eth_subscribe"
-                || c.method == "eth_unsubscribe" =>
-        {
-            Some(c)
-        }
-        _ => None,
-    }
+    let call: Call = serde_json::from_slice(body).ok()?;
+    let own = ["eth_subscribe", "eth_unsubscribe"].contains(&&*call.method);
+    (own && call.is_valid() && call.id.is_some()).then_some(call)
 }
 
 fn answer(call: &Call, topics: &mut Topics) -> Message {
@@ -261,7 +283,8 @@ fn change(call: &Call, topics: &mut Topics) -> Result<Value> {
         return Ok(json!(topics.remove(&id).is_some()));
     }
     let topic = Topic::parse(&Params::new(&params, 2)?)?;
-    if topics.len() >= SUBSCRIPTIONS {
+    let items: usize = topics.values().map(Topic::items).sum();
+    if topics.len() >= SUBSCRIPTIONS || items + topic.items() > FILTER_ITEMS {
         return Err(failed("too many subscriptions on this connection"));
     }
     let id = new_id();

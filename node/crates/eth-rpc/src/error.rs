@@ -2,6 +2,8 @@
 
 use std::fmt::Display;
 
+use serde_json::json;
+
 pub use nibiru_node_rpc::jsonrpc::RpcError;
 
 pub type Result<T> = std::result::Result<T, RpcError>;
@@ -22,7 +24,10 @@ pub fn method_not_found(method: &str) -> RpcError {
 
 /// The node has no room for another simulation. Clients may retry.
 pub fn overloaded() -> RpcError {
-    RpcError::new(-32005, "query capacity exhausted", "rpc_overloaded")
+    RpcError {
+        data: json!({"reason": "rpc_overloaded"}),
+        ..RpcError::new(-32005, "query capacity exhausted", "")
+    }
 }
 
 /// Says what was being done when `e` happened.

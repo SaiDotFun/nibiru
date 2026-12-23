@@ -33,7 +33,7 @@ TRANSFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
 
 # Differences on purpose, by method and the start of the parameters.
 KNOWN = {
-    ("txpool_", ""): "the Go node of the comparison does not serve txpool",
+    ("eth_call", f'[{{"to": "{ZERO}"}}, "0x32'): "Go ignores state overrides",
     ("eth_getBlockByNumber", '["12x"'): "Go reads a bad number as block 0",
     ("eth_feeHistory", '[1, "earliest"'): "Go names block 0, which is not one",
     ("eth_feeHistory", '[1, "0x0"'): "Go names block 0, which is not one",
@@ -207,6 +207,19 @@ def requests(
         ("eth_getBalance", [ZERO, {"blockHash": MISSING}]),
         ("eth_getLogs", [{"blockHash": MISSING}]),
         ("eth_call", [REVERTS, at]),
+        ("eth_call", [{"to": ZERO}, at, {ZERO: {"balance": "0x1"}}]),
+        (
+            "eth_call",
+            [
+                {
+                    "to": ZERO,
+                    "gas": None,
+                    "accessList": [{"address": ZERO, "storageKeys": None}],
+                },
+                at,
+            ],
+        ),
+        ("debug_traceBlockByNumber", [at, {"tracer": None}]),
         ("eth_estimateGas", [REVERTS, at]),
     ]
     for tag in ("earliest", "0x0", ABOVE_TIP, "0x8000000000000000"):
@@ -244,6 +257,7 @@ def main() -> None:
             args.binary,
             f"http://127.0.0.1:{proxy.server_address[1]}",
             "127.0.0.1:0",
+            "eth,net,web3,debug",
         ],
         stdout=subprocess.PIPE,
         text=True,
@@ -275,7 +289,13 @@ def main() -> None:
 
     for c in cases:
         c["differs"] = reason(c)
-    different = [c for c in cases if c["go"] != c["rust"]]
+    # As text, because Python takes 0, 0.0 and False for equal.
+    different = [
+        c
+        for c in cases
+        if json.dumps(c["go"], sort_keys=True)
+        != json.dumps(c["rust"], sort_keys=True)
+    ]
     unexplained = [c for c in different if not c["differs"]]
     for c in different:
         print(c["method"], json.dumps(c["params"])[:150])
@@ -297,7 +317,7 @@ def main() -> None:
     )
     if args.write:
         # The service also reads new blocks, which no request asked for.
-        newest = max([args.first + args.count, *args.also])
+        newest = max([args.first + args.count - 1, *args.also])
         for key in list(proxy.seen):
             method, params = json.loads(key)
             height = int(params.get("height", 0))
@@ -311,6 +331,7 @@ def main() -> None:
             recorded = {
                 "first": args.first,
                 "count": args.count,
+                "tip": newest,
                 "cases": cases,
                 "bft": proxy.seen,
             }

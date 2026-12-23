@@ -32,7 +32,7 @@ CODE = "0x600b600c600039600b6000f3" + "36600557005b60006000fd"
 def run(*args: str) -> str:
     done = subprocess.run(args, capture_output=True, text=True)
     if done.returncode:
-        raise SystemExit(f"{' '.join(args)[:200]}\n{done.stderr[-2000:]}")
+        raise SystemExit(f"{' '.join(args)[:200]}\n{done.stderr[:2000]}")
     return done.stdout or done.stderr
 
 
@@ -68,6 +68,19 @@ def same(method: str, params: list) -> dict:
     return rust
 
 
+def refused(tx: str) -> None:
+    """Go adds source lines to its texts, so look for our reason in Go's."""
+    params = [tx]
+    go = call(GO, "eth_sendRawTransaction", params)["error"]
+    rust = call(RUST, "eth_sendRawTransaction", params)["error"]
+    reason = rust["message"].split(": ", 2)[2]
+    fine = go["code"] == rust["code"] and reason in go["message"]
+    print("same" if fine else "DIFFERENT", "refusal:", reason)
+    if not fine:
+        print("  go  ", go)
+        failures.append(reason)
+
+
 failures: list[str] = []
 shutil.rmtree(HOME, ignore_errors=True)
 HOME.mkdir(parents=True)
@@ -80,6 +93,10 @@ assert found
 coins = "10000000000000unibi"
 cli("genesis", "add-genesis-account", "validator", coins, *keyring)
 cli("genesis", "add-genesis-account", found[0], coins)
+genesis = HOME / "config/genesis.json"
+state = json.loads(genesis.read_text())
+state["app_state"]["sudo"]["sudoers"]["root"] = found[0]
+genesis.write_text(json.dumps(state))
 stake = "900000000unibi"
 cli("genesis", "gentx", "validator", stake, "--chain-id", CHAIN, *keyring)
 cli("genesis", "collect-gentxs")
@@ -105,7 +122,9 @@ node = subprocess.Popen(
 service = None
 try:
     wait("the Go node", lambda: int(call(GO, "eth_blockNumber", [])["result"], 16) > 1)
-    service = subprocess.Popen([SERVICE, BFT, "127.0.0.1:48600"])
+    service = subprocess.Popen(
+        [SERVICE, BFT, "127.0.0.1:48600", "eth,net,web3,debug,txpool"]
+    )
     wait("the service", lambda: call(RUST, "eth_chainId", []))
     print("chain", same("eth_chainId", [])["result"], "sender", sender)
 
@@ -162,12 +181,9 @@ try:
     same("eth_getBalance", [sender, "latest"])
 
     # Refusals, whose texts come from the application.
-    same("eth_sendRawTransaction", [sends["legacy"]])
-    same("eth_sendRawTransaction", [raw(POOR, 0, *price, "--value", "1", to)])
-    same(
-        "eth_sendRawTransaction",
-        [raw(KEY, 5, "--gas-price", "1", "--gas-limit", "20000", to)],
-    )
+    refused(sends["legacy"])
+    refused(raw(POOR, 0, *price, "--value", "1", to))
+    refused(raw(KEY, 5, "--gas-price", "1", "--gas-limit", "20000", to))
     batch = [
         {"jsonrpc": "2.0", "id": i, "method": "eth_chainId", "params": []}
         for i in range(1001)

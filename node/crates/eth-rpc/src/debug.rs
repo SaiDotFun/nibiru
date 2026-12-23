@@ -7,10 +7,11 @@ use alloy_rlp::Encodable;
 use nibiru_std::proto::eth::evm as pb;
 use prost::Message as _;
 use serde::Deserialize;
+use serde_json::value::RawValue;
 use serde_json::{json, Value};
 
-use crate::api::{tx_not_found, EthApi, EvmView, FoundBlock};
-use crate::error::{failed, method_not_found, Result};
+use crate::api::{raw, tx_not_found, EthApi, EvmView, FoundBlock};
+use crate::error::{failed, method_not_found, within, Result};
 use crate::params::{self as p, BlockRef, BlockTag, Params};
 use crate::rlp;
 use crate::tx::{self, CallArgs};
@@ -75,7 +76,7 @@ impl EthApi {
         &self,
         method: &str,
         params: &Value,
-    ) -> Result<Value> {
+    ) -> Result<Box<RawValue>> {
         let args = |max| Params::new(params, max);
         let config = |a: &Params, i| -> Result<Option<pb::TraceConfig>> {
             let config = a.optional(i, p::json::<TraceConfig>)?;
@@ -109,27 +110,26 @@ impl EthApi {
             "debug_getHeaderRlp" => {
                 let height = args(1)?.required(0, p::block_number)?;
                 let view = self.view_at(height).await?;
-                Ok(json!(Bytes::from(alloy_rlp::encode(header(&view)))))
+                raw(&json!(Bytes::from(alloy_rlp::encode(header(&view)))))
             }
             "debug_getBlockRlp" => {
                 let height = args(1)?.required(0, p::block_number)?;
                 let view = self.view_at(height).await?;
-                Ok(json!(Bytes::from(block_rlp(&view)?)))
+                let rlp = self.work(move || block_rlp(&view)).await??;
+                raw(&json!(Bytes::from(rlp)))
             }
             "debug_getBadBlocks" => {
                 args(0)?;
-                Ok(json!([]))
+                raw(&json!([]))
             }
             "debug_intermediateRoots" => {
                 args(2)?;
-                Ok(Value::Null)
+                raw(&Value::Null)
             }
-            _ if DISABLED.contains(&method) => {
-                Err(failed(format!(
-                    "method {method:?} is intentionally disabled or not \
+            _ if DISABLED.contains(&method) => Err(failed(format!(
+                "method {method:?} is intentionally disabled or not \
                      implemented"
-                )))
-            }
+            ))),
             _ => Err(method_not_found(method)),
         }
     }
@@ -142,7 +142,7 @@ impl EthApi {
         &self,
         hash: B256,
         trace_config: Option<pb::TraceConfig>,
-    ) -> Result<Value> {
+    ) -> Result<Box<RawValue>> {
         let (view, index) = self
             .find(hash)
             .await?
@@ -168,7 +168,7 @@ impl EthApi {
         let height = view.height().saturating_sub(1).max(1);
         let r: pb::QueryTraceTxResponse =
             self.evm("TraceTx", &request, Some(height)).await?;
-        trace_json(&r.data)
+        self.work(move || trace_json(r.data)).await?
     }
 
     async fn trace_call(
@@ -176,7 +176,7 @@ impl EthApi {
         args: &CallArgs,
         at: BlockRef,
         trace_config: Option<pb::TraceConfig>,
-    ) -> Result<Value> {
+    ) -> Result<Box<RawValue>> {
         let block = self.block(at).await?;
         let from = args.from.map_or_else(String::new, |a| a.to_string());
         let request = pb::QueryTraceTxRequest {
@@ -192,17 +192,17 @@ impl EthApi {
         };
         let r: pb::QueryTraceTxResponse =
             self.evm("TraceCall", &request, height).await?;
-        trace_json(&r.data)
+        self.work(move || trace_json(r.data)).await?
     }
 
     async fn trace_block(
         &self,
         at: BlockRef,
         trace_config: Option<pb::TraceConfig>,
-    ) -> Result<Value> {
+    ) -> Result<Box<RawValue>> {
         let block = self.block(at).await?;
         if block.txs.is_empty() {
-            return Ok(json!([]));
+            return raw(&json!([]));
         }
         let t = self.trace_request(&block, trace_config).await?;
         let request = pb::QueryTraceBlockRequest {
@@ -218,7 +218,7 @@ impl EthApi {
         let height = (block.header.height as u64).saturating_sub(1).max(1);
         let r: pb::QueryTraceBlockResponse =
             self.evm("TraceBlock", &request, Some(height)).await?;
-        trace_json(&r.data)
+        self.work(move || trace_json(r.data)).await?
     }
 
     /// The part of a trace request that describes the block.
@@ -259,11 +259,12 @@ fn eth_messages(
     })
 }
 
-/// shortcut: serde_json refuses traces nested over 128 deep, about 60 calls
-/// inside each other. Pass the bytes through if a trace ever needs more.
-fn trace_json(data: &[u8]) -> Result<Value> {
-    serde_json::from_slice(data)
-        .map_err(|e| failed(format!("cannot read the trace: {e}")))
+/// Passes the trace on as the node wrote it. It may be large and nested deep.
+fn trace_json(data: impl Into<Vec<u8>>) -> Result<Box<RawValue>> {
+    String::from_utf8(data.into())
+        .map_err(failed)
+        .and_then(|text| RawValue::from_string(text).map_err(failed))
+        .map_err(|e| within(e, "cannot read the trace"))
 }
 
 /// The Ethereum header that Go builds from a consensus header.

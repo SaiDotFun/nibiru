@@ -20,9 +20,7 @@ fn signed(mut tx: EthTx) -> EthTx {
     }
     let (signature, id) =
         key.sign_prehash_recoverable(&keccak256(bytes)[..]).unwrap();
-    let trim = |b: &[u8]| {
-        U256::from_be_slice(b).to_be_bytes_trimmed_vec()
-    };
+    let trim = |b: &[u8]| U256::from_be_slice(b).to_be_bytes_trimmed_vec();
     tx.r = trim(&signature.r().to_bytes());
     tx.s = trim(&signature.s().to_bytes());
     let parity = U256::from(id.to_byte());
@@ -68,9 +66,11 @@ fn sample(kind: EthTxKind) -> EthTx {
 fn raw_transactions_survive_the_way_through_a_cosmos_transaction() {
     let key = SigningKey::from_bytes(&[7; 32].into()).unwrap();
     let from = Address::from_private_key(&key);
-    for kind in
-        [EthTxKind::Legacy, EthTxKind::AccessList, EthTxKind::DynamicFee]
-    {
+    for kind in [
+        EthTxKind::Legacy,
+        EthTxKind::AccessList,
+        EthTxKind::DynamicFee,
+    ] {
         let tx = sample(kind);
         let decoded = decode_raw(&rlp::encode(&tx)).unwrap();
         assert_eq!(format!("{decoded:?}"), format!("{tx:?}"));
@@ -88,7 +88,9 @@ fn the_fee_is_the_effective_price_and_at_least_the_base_fee() {
     let fee = |tx: &EthTx| {
         let raw = TxRaw::decode(&cosmos_tx(tx)[..]).unwrap();
         let auth = AuthInfo::decode(&raw.auth_info_bytes[..]).unwrap();
-        auth.fee.unwrap().amount
+        auth.fee
+            .unwrap()
+            .amount
             .first()
             .map_or(String::new(), |c| c.amount.clone())
     };
@@ -119,8 +121,7 @@ fn bad_raw_transactions_are_errors() {
 fn wraps_transactions_like_go() {
     use base64::prelude::{Engine, BASE64_STANDARD};
     let all: Value =
-        serde_json::from_str(include_str!("../testdata/recorded.json"))
-            .unwrap();
+        serde_json::from_str(include_str!("../testdata/recorded.json")).unwrap();
     let mut checked = 0;
     for (key, reply) in all["bft"].as_object().unwrap() {
         if !key.starts_with("[\"block\"") {
@@ -129,7 +130,9 @@ fn wraps_transactions_like_go() {
         let txs = reply["result"]["block"]["data"]["txs"].as_array();
         for tx in txs.into_iter().flatten() {
             let bytes = BASE64_STANDARD.decode(tx.as_str().unwrap()).unwrap();
-            let Ok(cosmos) = nibiru_node_tx::decode(&bytes) else { continue };
+            let Ok(cosmos) = nibiru_node_tx::decode(&bytes) else {
+                continue;
+            };
             if !cosmos.is_eth() {
                 continue;
             }

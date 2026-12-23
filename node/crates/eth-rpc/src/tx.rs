@@ -128,14 +128,13 @@ pub fn unsigned_json(tx: &EthTx) -> Value {
 
 /// Reads a signed transaction as `eth_sendRawTransaction` gets it.
 pub fn decode_raw(raw: &[u8]) -> Result<EthTx> {
-    let fail =
-        |e: &str| failed(format!("transaction decoding failed: {e}"));
+    let fail = |e: &str| failed(format!("transaction decoding failed: {e}"));
     if raw.first().is_some_and(|b| (3..0xc0).contains(b)) {
         return Err(fail("transaction type not supported"));
     }
     let mut rest = raw;
-    let tx = TxEnvelope::decode_2718(&mut rest)
-        .map_err(|e| fail(&e.to_string()))?;
+    let tx =
+        TxEnvelope::decode_2718(&mut rest).map_err(|e| fail(&e.to_string()))?;
     if !rest.is_empty() {
         return Err(fail("trailing bytes"));
     }
@@ -170,7 +169,9 @@ pub fn decode_raw(raw: &[u8]) -> Result<EthTx> {
         data: tx.input().to_vec(),
         access_list: accesses
             .iter()
-            .map(|t| (t.address.0 .0, t.storage_keys.iter().map(|k| k.0).collect()))
+            .map(|t| {
+                (t.address.0 .0, t.storage_keys.iter().map(|k| k.0).collect())
+            })
             .collect(),
         v: v.to_be_bytes_trimmed_vec(),
         r: signature.r().to_be_bytes_trimmed_vec(),
@@ -182,13 +183,18 @@ pub fn decode_raw(raw: &[u8]) -> Result<EthTx> {
 
 /// The Cosmos message for `tx`.
 pub fn message(tx: &EthTx) -> pb::MsgEthereumTx {
-    let to = tx.to.map_or_else(String::new, |a| Address::new(a).to_string());
+    let to = tx
+        .to
+        .map_or_else(String::new, |a| Address::new(a).to_string());
     let accesses = tx
         .access_list
         .iter()
         .map(|(address, keys)| pb::AccessTuple {
             address: Address::new(*address).to_string(),
-            storage_keys: keys.iter().map(|k| B256::new(*k).to_string()).collect(),
+            storage_keys: keys
+                .iter()
+                .map(|k| B256::new(*k).to_string())
+                .collect(),
         })
         .collect();
     let data = tx.data.clone().into();
@@ -338,7 +344,6 @@ pub struct CallArgs {
 #[serde(rename_all = "camelCase")]
 pub struct AccessTuple {
     pub address: Address,
-    #[serde(default)]
     pub storage_keys: Vec<B256>,
 }
 

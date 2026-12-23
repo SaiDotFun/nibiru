@@ -9,21 +9,26 @@ use std::time::Duration;
 
 use alloy_primitives::{keccak256, Address, Bytes, B256, U256};
 use futures::{stream, StreamExt, TryStreamExt};
-use nibiru_node_tx::EthTx;
-use nibiru_search_evm::{eth_chain_id, rpc as logs_json, EvmBlock, Filter, Log};
-use nibiru_search_types::{Attribute, BlockRecord, Event, TxRecord};
 use nibiru_bft_state::CommittedBlock;
 use nibiru_bft_types::proto::abci;
 use nibiru_bft_types::Header;
+use nibiru_node_rpc::jsonrpc::encode;
 use nibiru_node_rpc::ChainBackend;
+use nibiru_node_tx::EthTx;
+use nibiru_search_evm::{
+    eth_chain_id, rpc as logs_json, Bloom, EvmBlock, Filter, Log,
+};
+use nibiru_search_types::{Attribute, BlockRecord, Event, TxRecord};
 use nibiru_std::proto::eth::evm as pb;
 use nibiru_std::proto::nibiru::sudo;
 use prost::Message;
+use serde_json::value::RawValue;
 use serde_json::{json, Value};
 use tokio::sync::{broadcast, Semaphore};
 
 use crate::error::{
-    failed, invalid_params, method_not_found, overloaded, within, Result, RpcError,
+    failed, invalid_params, method_not_found, overloaded, within, Result,
+    RpcError,
 };
 use crate::filters::Filters;
 use crate::params::{self as p, BlockRef, BlockTag, Blocks, Params};
@@ -32,11 +37,12 @@ use crate::rlp;
 use crate::tx::{self, hex_u64, CallArgs, Place};
 
 /// Requests one call makes at a time when it reads many blocks.
-const READ_AHEAD: usize = 16;
+pub(crate) const READ_AHEAD: usize = 8;
 /// Reported when consensus sets no block gas limit. Larger numbers break
 /// JavaScript tools.
 const NO_GAS_LIMIT: u64 = u32::MAX as u64;
-/// Waiting transactions that a call looks at. The Go node returns no more.
+/// Waiting transactions that a call looks at. Go looks at 30, so its pending
+/// nonce is too low for a sender with more. A Go node returns no more than 100.
 const MEMPOOL: usize = 100;
 const EMPTY_TRIE: B256 = alloy_consensus::constants::EMPTY_ROOT_HASH;
 const EMPTY_UNCLES: B256 = alloy_consensus::constants::EMPTY_OMMER_ROOT_HASH;
@@ -44,6 +50,8 @@ const EMPTY_UNCLES: B256 = alloy_consensus::constants::EMPTY_OMMER_ROOT_HASH;
 /// Limits on single calls. The defaults are those of the Go node.
 #[derive(Clone, Debug)]
 pub struct Limits {
+    /// The groups of methods to serve: eth, net, web3, txpool, debug.
+    pub namespaces: Vec<String>,
     /// Most gas for `eth_call` and `eth_estimateGas`.
     pub gas: u64,
     pub call_time: Duration,
@@ -62,6 +70,7 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
+            namespaces: ["eth", "net", "web3"].map(String::from).to_vec(),
             gas: 25_000_000,
             call_time: Duration::from_secs(5),
             reads: 64,
@@ -77,9 +86,11 @@ impl Default for Limits {
 pub struct EthApi {
     node: Arc<dyn ChainBackend>,
     reads: Arc<Semaphore>,
+    /// Decoding and signature recovery at a time, one for each CPU.
+    work: Arc<Semaphore>,
     pub(crate) limits: Limits,
     pub(crate) chain_id: u64,
-    cosmos_chain_id: String,
+    cosmos_chain_id: Arc<str>,
     pub(crate) filters: Filters,
 }
 
@@ -141,17 +152,29 @@ async fn read<T: Send + 'static>(
         + Send
         + 'static,
 ) -> Result<T> {
-    let permit = reads.clone().acquire_owned().await.map_err(failed)?;
     let node = node.clone();
+    blocking(reads, move || call(&*node)).await?.map_err(failed)
+}
+
+/// Runs `call` on a thread that may block, once `limit` has room.
+async fn blocking<T: Send + 'static>(
+    limit: &Arc<Semaphore>,
+    call: impl FnOnce() -> T + Send + 'static,
+) -> Result<T> {
+    let permit = limit.clone().acquire_owned().await.map_err(failed)?;
     // The permit goes along, because a call goes on after its request is gone.
     let run = move || {
         let _permit = permit;
-        call(&*node)
+        call()
     };
     tokio::task::spawn_blocking(run)
         .await
-        .map_err(|_| failed("internal error"))?
-        .map_err(failed)
+        .map_err(|_| failed("internal error"))
+}
+
+/// JSON as Go writes it.
+pub(crate) fn raw(value: &Value) -> Result<Box<RawValue>> {
+    RawValue::from_string(encode(value)).map_err(failed)
 }
 
 impl EthApi {
@@ -162,10 +185,12 @@ impl EthApi {
     ) -> Result<Self> {
         let reads = Arc::new(Semaphore::new(limits.reads));
         let status = read(&node, &reads, |n| n.status()).await?;
-        let cosmos_chain_id = status.node_info.network;
+        let cosmos_chain_id: Arc<str> = status.node_info.network.into();
+        let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
         Ok(Self {
             node,
             reads,
+            work: Arc::new(Semaphore::new(cpus)),
             chain_id: eth_chain_id(&cosmos_chain_id),
             cosmos_chain_id,
             filters: Filters::new(limits.filters),
@@ -183,8 +208,45 @@ impl EthApi {
         read(&self.node, &self.reads, call).await
     }
 
+    /// The same node with a limit of its own on reads, so that requests do
+    /// not hold up new blocks.
+    pub(crate) fn with_reads(&self, reads: Arc<Semaphore>) -> Self {
+        Self {
+            node: self.node.clone(),
+            reads,
+            work: self.work.clone(),
+            limits: self.limits.clone(),
+            chain_id: self.chain_id,
+            cosmos_chain_id: self.cosmos_chain_id.clone(),
+            filters: Filters::new(0),
+        }
+    }
+
+    /// For work that keeps a CPU busy.
+    pub(crate) async fn work<T: Send + 'static>(
+        &self,
+        call: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T> {
+        blocking(&self.work, call).await
+    }
+
     /// Answers one call. `params` is that member of the request, or null.
-    pub async fn call(&self, method: &str, params: &Value) -> Result<Value> {
+    pub async fn call(
+        &self,
+        method: &str,
+        params: &Value,
+    ) -> Result<Box<RawValue>> {
+        let namespace = method.split('_').next().unwrap_or_default();
+        if !self.limits.namespaces.iter().any(|n| n == namespace) {
+            return Err(method_not_found(method));
+        }
+        match namespace {
+            "debug" => self.debug(method, params).await,
+            _ => raw(&self.value(method, params).await?),
+        }
+    }
+
+    async fn value(&self, method: &str, params: &Value) -> Result<Value> {
         let args = |max| Params::new(params, max);
         match method {
             "web3_clientVersion" => {
@@ -374,10 +436,9 @@ impl EthApi {
             }
             "eth_getTransactionLogs" => {
                 let hash = args(1)?.required(0, p::hash)?;
-                let (view, i) =
-                    self.find(hash).await?.ok_or_else(|| {
-                        failed(format!("tx not found: {}", tx_not_found(hash)))
-                    })?;
+                let (view, i) = self.find(hash).await?.ok_or_else(|| {
+                    failed(format!("tx not found: {}", tx_not_found(hash)))
+                })?;
                 if view.evm.receipts[i].failed {
                     return Err(failed(format!(
                         "eth tx did not succeed: txHash {hash}"
@@ -405,8 +466,7 @@ impl EthApi {
                 Ok(json!("0x0"))
             }
             "eth_getLogs" => {
-                let (blocks, filter) =
-                    args(1)?.required(0, p::log_query)?;
+                let (blocks, filter) = args(1)?.required(0, p::log_query)?;
                 Ok(logs_array(&self.logs(blocks, &filter).await?))
             }
             "eth_newFilter" => {
@@ -432,9 +492,6 @@ impl EthApi {
             "eth_uninstallFilter" => {
                 let id = args(1)?.required(0, p::text_owned)?;
                 Ok(json!(self.filters.remove(&id)))
-            }
-            _ if method.starts_with("debug_") => {
-                self.debug(method, params).await
             }
             _ => Err(method_not_found(method)),
         }
@@ -558,79 +615,30 @@ impl EthApi {
     pub(crate) async fn view(&self, at: BlockRef) -> Result<EvmView> {
         let block = self.block(at).await?;
         let results = self.results(block.header.height as u64).await?;
-        self.derive(block, results)
+        self.derive(block, results).await
     }
 
-    fn derive(
+    async fn derive(
         &self,
         block: FoundBlock,
         results: Arc<abci::ResponseFinalizeBlock>,
     ) -> Result<EvmView> {
-        let (txs, found) = (block.txs.len(), results.tx_results.len());
-        if txs != found {
-            return Err(failed(format!(
-                "block {} has {txs} transactions but {found} results",
-                block.header.height
-            )));
-        }
-        let mut record = self.record(block.header.height as u64, &results);
-        for (tx, bytes) in record.txs.iter_mut().zip(&block.txs) {
-            tx.bytes = bytes.to_vec();
-        }
-        record.time_unix_nanos = block.header.time.unix_nanos() as i64;
-        record.hash = block.hash.0;
-        record.parent_hash =
-            B256::left_padding_from(&block.header.last_block_id.hash).0;
-        Ok(EvmView {
-            evm: EvmBlock::derive(&record).map_err(failed)?,
-            gas_used: gas_used(&results.tx_results),
-            block,
-        })
+        let chain_id = self.cosmos_chain_id.clone();
+        self.work(move || derive(&chain_id, block, &results))
+            .await?
     }
 
-    /// The results of a block, without what only the block itself has.
-    fn record(
-        &self,
-        height: u64,
-        results: &abci::ResponseFinalizeBlock,
-    ) -> BlockRecord {
-        let txs = (0u32..).zip(&results.tx_results).map(|(index, r)| TxRecord {
-            index,
-            hash: [0; 32],
-            bytes: vec![],
-            code: r.code,
-            codespace: r.codespace.clone(),
-            data: r.data.to_vec(),
-            log: r.log.clone(),
-            info: r.info.clone(),
-            gas_wanted: r.gas_wanted,
-            gas_used: r.gas_used,
-            events: events(&r.events),
-        });
-        BlockRecord {
-            chain_id: self.cosmos_chain_id.clone(),
-            height,
-            time_unix_nanos: 0,
-            hash: [0; 32],
-            parent_hash: [0; 32],
-            txs: txs.collect(),
-            block_events: events(&results.events),
-        }
-    }
-
-    pub(crate) fn subscribe(
-        &self,
-    ) -> broadcast::Receiver<Arc<CommittedBlock>> {
+    pub(crate) fn subscribe(&self) -> broadcast::Receiver<Arc<CommittedBlock>> {
         self.node.subscribe()
     }
 
-    pub(crate) fn committed(&self, b: &CommittedBlock) -> Result<EvmView> {
+    pub(crate) async fn committed(&self, b: &CommittedBlock) -> Result<EvmView> {
         let block = FoundBlock {
             hash: B256::try_from(&b.id.hash[..]).map_err(failed)?,
             header: b.block.header.clone(),
             txs: b.block.txs.clone(),
         };
-        self.derive(block, b.results.clone())
+        self.derive(block, b.results.clone()).await
     }
 
     async fn block_json(&self, view: EvmView, full: bool) -> Result<Value> {
@@ -640,14 +648,17 @@ impl EthApi {
             self.read(move |n| n.meta(height))
         );
         let size = meta?.map_or(0, |m| m.block_size) as u64;
-        let txs: Vec<Value> = if full {
-            (0..view.evm.receipts.len())
-                .map(|i| view.tx_json(i, self.chain_id))
-                .collect::<Result<_>>()?
-        } else {
-            let receipts = view.evm.receipts.iter();
-            receipts.map(|r| json!(B256::new(r.tx_hash))).collect()
+        let chain_id = self.chain_id;
+        let txs = move || -> Result<Vec<Value>> {
+            let receipts = view.evm.receipts.iter().enumerate();
+            receipts
+                .map(|(i, r)| match full {
+                    true => view.tx_json(i, chain_id),
+                    false => Ok(json!(B256::new(r.tx_hash))),
+                })
+                .collect()
         };
+        let txs = self.work(txs).await??;
         out["size"] = json!(hex_u64(size));
         out["totalDifficulty"] = json!("0x0");
         out["uncles"] = json!([]);
@@ -718,7 +729,6 @@ impl EthApi {
         let height = self.height(at).await?;
         let request = pb::QueryBalanceRequest {
             address: address.to_string(),
-            ..Default::default()
         };
         let r: pb::QueryBalanceResponse =
             self.evm("Balance", &request, height).await?;
@@ -762,29 +772,34 @@ impl EthApi {
         }
         let chain_id = U256::from(self.chain_id);
         let waiting = self.pending().await?;
-        let own = waiting
-            .iter()
-            .filter(|t| t.sender(chain_id).is_ok_and(|s| s == address.0 .0));
-        Ok(account.nonce + own.count() as u64)
+        let own = move || {
+            let from =
+                |t: &&EthTx| t.sender(chain_id).ok() == Some(address.0 .0);
+            waiting.iter().filter(from).count()
+        };
+        Ok(account.nonce + self.work(own).await? as u64)
     }
 
     /// Ethereum transactions among the first of the mempool.
     async fn pending(&self) -> Result<Vec<EthTx>> {
         let mempool = self.read(|n| n.mempool(MEMPOOL)).await?;
-        Ok(mempool
-            .txs
-            .iter()
-            .filter_map(|bytes| nibiru_node_tx::decode(bytes).ok())
-            .filter(|t| t.is_eth())
-            .flat_map(|t| {
-                (0..t.messages.len())
+        let eth_txs = |bytes: &nibiru_bft_types::Bytes| -> Vec<EthTx> {
+            match nibiru_node_tx::decode(bytes) {
+                Ok(t) if t.is_eth() => (0..t.messages.len())
                     .filter_map(|i| tx::eth_tx(&t, i))
-                    .collect::<Vec<_>>()
-            })
-            .collect())
+                    .collect(),
+                _ => vec![],
+            }
+        };
+        self.work(move || mempool.txs.iter().flat_map(eth_txs).collect())
+            .await
     }
 
-    fn call_request(&self, args: &CallArgs, block: &FoundBlock) -> pb::EthCallRequest {
+    fn call_request(
+        &self,
+        args: &CallArgs,
+        block: &FoundBlock,
+    ) -> pb::EthCallRequest {
         pb::EthCallRequest {
             args: serde_json::to_vec(args).unwrap_or_default().into(),
             gas_cap: self.limits.gas,
@@ -811,12 +826,10 @@ impl EthApi {
                 .map_err(|_| failed("context deadline exceeded"))??;
         match r.vm_error.as_str() {
             "" => Ok(json!(Bytes::from(r.ret))),
-            "execution reverted" => {
-                Err(failed(revert_message(&r.ret)))
+            "execution reverted" => Err(failed(revert_message(&r.ret))),
+            other => {
+                Err(failed(format!("rpc error: code = Internal desc = {other}")))
             }
-            other => Err(failed(format!(
-                "rpc error: code = Internal desc = {other}"
-            ))),
         }
     }
 
@@ -837,15 +850,16 @@ impl EthApi {
             ));
         }
         let fail = |e: &str| {
-            failed(format!(
-                "error broadcasting tx: ethTxHash {hash}: {e}"
-            ))
+            failed(format!("error broadcasting tx: ethTxHash {hash}: {e}"))
         };
         let bytes = tx::cosmos_tx(&tx).into();
-        let r = self
-            .read(move |n| n.broadcast_tx(bytes))
-            .await
-            .map_err(|e| fail(&e.message))?;
+        let r = self.read(move |n| n.broadcast_tx(bytes)).await.map_err(
+            |e| match e.message.as_str() {
+                // Go's words, which senders look for when they retry.
+                "tx already exists in cache" => fail("tx already in mempool"),
+                other => fail(other),
+            },
+        )?;
         match r.code {
             0 => Ok(json!(hash)),
             _ => Err(fail(&r.log)),
@@ -950,18 +964,21 @@ impl EthApi {
         };
         let count = count.min(newest);
         let oldest = newest - count + 1;
-        let ratios: Vec<f64> = stream::iter(oldest..=newest)
+        let ratios: Vec<Value> = stream::iter(oldest..=newest)
             .map(|height| async move {
-                let (results, limit) = futures::join!(
-                    self.results(height),
-                    self.gas_limit(height)
-                );
+                let (results, limit) =
+                    futures::join!(self.results(height), self.gas_limit(height));
                 if limit == 0 {
                     return Err(failed(format!(
                         "block {height} has a gas limit of zero"
                     )));
                 }
-                Ok(gas_used(&results?.tx_results) as f64 / limit as f64)
+                let used = gas_used(&results?.tx_results);
+                // Go writes a zero without a fraction.
+                Ok(match used {
+                    0 => json!(0),
+                    _ => json!(used as f64 / limit as f64),
+                })
             })
             .buffered(READ_AHEAD)
             .try_collect()
@@ -992,11 +1009,14 @@ impl EthApi {
         &self,
         hash: B256,
     ) -> Result<Option<(EvmView, usize)>> {
-        let Some(height) = self.read(move |n| n.height_of_eth_tx(&hash.0)).await? else {
+        let Some(height) =
+            self.read(move |n| n.height_of_eth_tx(&hash.0)).await?
+        else {
             return Ok(None);
         };
-        let view =
-            self.view(BlockRef::Tag(BlockTag::Number(height as u64))).await?;
+        let view = self
+            .view(BlockRef::Tag(BlockTag::Number(height as u64)))
+            .await?;
         let index = view.evm.receipts.iter().position(|r| r.tx_hash == hash.0);
         Ok(index.map(|i| (view, i)))
     }
@@ -1014,7 +1034,11 @@ impl EthApi {
             .map_or(Value::Null, |t| tx::tx_json(t, self.chain_id, None)))
     }
 
-    pub(crate) async fn logs(&self, blocks: Blocks, filter: &Filter) -> Result<Vec<Log>> {
+    pub(crate) async fn logs(
+        &self,
+        blocks: Blocks,
+        filter: &Filter,
+    ) -> Result<Vec<Log>> {
         let (from, to) = match blocks {
             Blocks::Hash(hash) => {
                 let block = self.block_by_hash(hash).await?;
@@ -1035,7 +1059,8 @@ impl EthApi {
             }
         };
         let (logs, next) = self.scan_logs(from, to, filter).await?;
-        if next <= to {
+        // The first block always goes in whole, so it may exceed the limit too.
+        if next <= to || logs.len() > self.limits.logs {
             return Err(failed(format!(
                 "query returned more than {} results",
                 self.limits.logs
@@ -1055,7 +1080,10 @@ impl EthApi {
     ) -> Result<(Vec<Log>, u64)> {
         let mut blocks = stream::iter(from..=to)
             .map(|height| async move {
-                Ok::<_, RpcError>((height, self.block_logs(height, filter).await?))
+                Ok::<_, RpcError>((
+                    height,
+                    self.block_logs(height, filter).await?,
+                ))
             })
             .buffered(READ_AHEAD);
         let mut logs = Vec::new();
@@ -1070,17 +1098,84 @@ impl EthApi {
         Ok((logs, to + 1))
     }
 
-    async fn block_logs(&self, height: u64, filter: &Filter) -> Result<Vec<Log>> {
+    async fn block_logs(
+        &self,
+        height: u64,
+        filter: &Filter,
+    ) -> Result<Vec<Log>> {
         let results = self.results(height).await?;
-        // Logs come from events alone, so the block itself is not needed.
-        let evm = EvmBlock::derive(&self.record(height, &results))
-            .map_err(failed)?;
-        if !may_match(filter, &evm) {
-            return Ok(vec![]);
-        }
-        let mut logs = evm.logs;
-        logs.retain(|log| matches(filter, log));
-        Ok(logs)
+        let (chain_id, filter) = (self.cosmos_chain_id.clone(), filter.clone());
+        let find = move || {
+            // Logs come from events alone, so the block is not needed.
+            let evm = EvmBlock::derive(&record(&chain_id, height, &results))
+                .map_err(failed)?;
+            if !may_match(&filter, &evm.bloom) {
+                return Ok(vec![]);
+            }
+            let mut logs = evm.logs;
+            logs.retain(|log| matches(&filter, log));
+            Ok(logs)
+        };
+        self.work(find).await?
+    }
+}
+
+fn derive(
+    chain_id: &str,
+    block: FoundBlock,
+    results: &abci::ResponseFinalizeBlock,
+) -> Result<EvmView> {
+    let (txs, found) = (block.txs.len(), results.tx_results.len());
+    if txs != found {
+        return Err(failed(format!(
+            "block {} has {txs} transactions but {found} results",
+            block.header.height
+        )));
+    }
+    let mut record = record(chain_id, block.header.height as u64, results);
+    for (tx, bytes) in record.txs.iter_mut().zip(&block.txs) {
+        tx.bytes = bytes.to_vec();
+    }
+    record.time_unix_nanos = block.header.time.unix_nanos() as i64;
+    record.hash = block.hash.0;
+    record.parent_hash =
+        B256::left_padding_from(&block.header.last_block_id.hash).0;
+    Ok(EvmView {
+        evm: EvmBlock::derive(&record).map_err(failed)?,
+        gas_used: gas_used(&results.tx_results),
+        block,
+    })
+}
+
+/// The results of a block, without what only the block itself has.
+fn record(
+    chain_id: &str,
+    height: u64,
+    results: &abci::ResponseFinalizeBlock,
+) -> BlockRecord {
+    let txs = (0u32..)
+        .zip(&results.tx_results)
+        .map(|(index, r)| TxRecord {
+            index,
+            hash: [0; 32],
+            bytes: vec![],
+            code: r.code,
+            codespace: r.codespace.clone(),
+            data: r.data.to_vec(),
+            log: r.log.clone(),
+            info: r.info.clone(),
+            gas_wanted: r.gas_wanted,
+            gas_used: r.gas_used,
+            events: events(&r.events),
+        });
+    BlockRecord {
+        chain_id: chain_id.into(),
+        height,
+        time_unix_nanos: 0,
+        hash: [0; 32],
+        parent_hash: [0; 32],
+        txs: txs.collect(),
+        block_events: events(&results.events),
     }
 }
 
@@ -1134,7 +1229,9 @@ pub(crate) fn tx_not_found(hash: B256) -> String {
 fn logs_of(evm: &EvmBlock, receipt: usize) -> &[Log] {
     let r = &evm.receipts[receipt];
     let from = r.first_log as usize;
-    evm.logs.get(from..from + r.log_count as usize).unwrap_or(&[])
+    evm.logs
+        .get(from..from + r.log_count as usize)
+        .unwrap_or(&[])
 }
 
 pub(crate) fn logs_array(logs: &[Log]) -> Value {
@@ -1154,8 +1251,8 @@ pub(crate) fn matches(filter: &Filter, log: &Log) -> bool {
 /// Whether the bloom filter that the chain recorded lets a log through. It
 /// omits logs of messages other than Ethereum transactions, so only a query
 /// without conditions finds those, as in Go.
-fn may_match(filter: &Filter, evm: &EvmBlock) -> bool {
-    let hit = |item: &[u8]| evm.bloom.may_contain(item);
+pub(crate) fn may_match(filter: &Filter, bloom: &Bloom) -> bool {
+    let hit = |item: &[u8]| bloom.may_contain(item);
     (filter.addresses.is_empty() || filter.addresses.iter().any(|a| hit(a)))
         && filter
             .topics

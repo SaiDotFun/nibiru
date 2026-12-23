@@ -17,4 +17,4 @@ mod tx;
 
 pub use api::{EthApi, Limits};
 pub use error::Result;
-pub use server::{router, ServerLimits};
+pub use server::{serve, ServerLimits};
