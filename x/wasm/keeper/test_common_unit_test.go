@@ -244,6 +244,7 @@ func createTestInput(
 		stakingtypes.NotBondedPoolName: {authtypes.Burner, authtypes.Staking},
 		govtypes.ModuleName:            {authtypes.Burner},
 		types.ModuleName:               {authtypes.Burner},
+		xTestModule:                    {authtypes.Minter, authtypes.Burner},
 	}
 	accountKeeper := authkeeper.NewAccountKeeper(
 		appCodec,
@@ -342,10 +343,10 @@ func createTestInput(
 	govKeeper.SetProposalID(ctx, 1)
 
 	am := module.NewManager( // minimal module set that we use for message/ query tests
-		bank.NewAppModule(appCodec, bankKeeper, accountKeeper,  nil),
-		staking.NewAppModule(appCodec, stakingKeeper, accountKeeper, bankKeeper,  nil),
-		distribution.NewAppModule(appCodec, distKeeper, accountKeeper, bankKeeper, stakingKeeper,  nil),
-		gov.NewAppModule(appCodec, govKeeper, accountKeeper, bankKeeper,  nil),
+		bank.NewAppModule(appCodec, bankKeeper, accountKeeper, nil),
+		staking.NewAppModule(appCodec, stakingKeeper, accountKeeper, bankKeeper, nil),
+		distribution.NewAppModule(appCodec, distKeeper, accountKeeper, bankKeeper, stakingKeeper, nil),
+		gov.NewAppModule(appCodec, govKeeper, accountKeeper, bankKeeper, nil),
 	)
 	am.RegisterServices(module.NewConfigurator(appCodec, msgRouter, querier))
 	types.RegisterMsgServer(msgRouter, NewMsgServerImpl(&keeper))
