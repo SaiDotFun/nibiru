@@ -57,21 +57,32 @@ fn refuses_the_settings_that_go_refuses() {
     assert_eq!(valid().trust().unwrap().height, 5);
     let zero = Duration::ZERO;
     let short = Duration::from_secs(4);
-    let bad: [(&str, fn(&mut Settings, Duration), Duration); 9] = [
-        ("one server", |s, _| s.rpc_servers = "a:1".into(), zero),
-        ("no height", |s, _| s.trust_height = 0, zero),
-        ("short hash", |s, _| s.trust_hash = "AB".into(), zero),
-        ("not hex", |s, _| s.trust_hash = "x".repeat(64), zero),
-        ("no period", |s, time| s.trust_period = time, zero),
-        ("discovery", |s, time| s.discovery_time = time, short),
-        ("timeout", |s, time| s.chunk_request_timeout = time, short),
-        ("no fetchers", |s, _| s.chunk_fetchers = 0, zero),
-        ("no chunks", |s, _| s.max_snapshot_chunks = 0, zero),
+    let bad: [(&str, fn(&mut Settings, Duration), Duration); 11] = [
+        ("rpc_servers", |s, _| s.rpc_servers = String::new(), zero),
+        ("rpc_servers", |s, _| s.rpc_servers = "a:1".into(), zero),
+        ("trust_height", |s, _| s.trust_height = 0, zero),
+        ("trust_hash", |s, _| s.trust_hash = String::new(), zero),
+        ("trust_hash", |s, _| s.trust_hash = "AB".into(), zero),
+        ("trust_hash", |s, _| s.trust_hash = "x".repeat(64), zero),
+        ("trust_period", |s, time| s.trust_period = time, zero),
+        ("discovery_time", |s, time| s.discovery_time = time, short),
+        (
+            "chunk_request_timeout",
+            |s, time| s.chunk_request_timeout = time,
+            short,
+        ),
+        ("chunk_fetchers", |s, _| s.chunk_fetchers = 0, zero),
+        (
+            "max_snapshot_chunks",
+            |s, _| s.max_snapshot_chunks = 0,
+            zero,
+        ),
     ];
     for (name, change, time) in bad {
         let mut settings = valid();
         change(&mut settings, time);
-        assert!(settings.trust().is_err(), "{name}");
+        let reason = settings.trust().unwrap_err().to_string();
+        assert!(reason.contains(name), "{name}: {reason}");
     }
     let no_wait = Settings {
         discovery_time: zero,
@@ -98,6 +109,22 @@ async fn restores_from_a_go_localnet_and_follows_it() {
         discovery_time: Duration::from_secs(5),
         ..valid()
     };
+
+    let genesis = std::fs::read(config.genesis_file()).unwrap();
+    let genesis = Genesis::from_json(&genesis).unwrap().state;
+    let wrong = Settings {
+        trust_hash: "AB".repeat(32),
+        ..config.statesync.clone()
+    };
+    let nobody = Settings {
+        rpc_servers: valid().rpc_servers,
+        ..config.statesync.clone()
+    };
+    for settings in [wrong, nobody] {
+        let refused = settings.trusted_states(&genesis).await.err();
+        let reason = refused.expect("no trusted header").to_string();
+        assert!(reason.contains("statesync.trust_hash"), "{reason}");
+    }
 
     let node = start_node(&config, Role::Follower).await;
     reach(&net, &node, SNAPSHOT_INTERVAL + 1).await;
