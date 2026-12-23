@@ -171,7 +171,21 @@ class Localnet:
         check(app >= state, f"{what}: no lost commit, app {app}, store {store}, state {state}")
         return heights
 
+    def handles_signals(self, limit=60):
+        """Wait until SIGINT stops the node cleanly. It installs its handler last, right
+        after the WebSocket port opens, which is 5 s after 8545 opens."""
+        end = time.time() + limit
+        while self.node.poll() is None and time.time() < end:
+            try:
+                socket.create_connection((self.host, 8546), timeout=5).close()
+                time.sleep(0.5)
+                return
+            except OSError:
+                time.sleep(0.2)
+
     def stop(self, sig=signal.SIGINT):
+        if sig != signal.SIGKILL:
+            self.handles_signals()
         code = self.node.poll()
         if code is not None:
             check(False, f"{self.host} is still running before it is stopped, exit code {code}")
@@ -459,7 +473,7 @@ def crash_sweep(net, H, iavl_hash, read, before, crashes):
             seen.append(copy.recovered(what))
             check(copy.app_hash(H + 1) == iavl_hash, f"{what}: header H+1 carries the IAVL hash")
             equal(read(copy), before, f"{what}: state")
-            copy.stop()
+            copy.stop(signal.SIGKILL)  # Thrown away, so no clean stop is needed.
         except (Failed, OSError, LookupError, ValueError) as e:
             check(False, f"{what}: {e}")
         finally:
