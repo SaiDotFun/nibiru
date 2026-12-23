@@ -1,8 +1,9 @@
 //! Routes messages and queries to the modules, and gives contracts their view
 //! of the rest of the chain.
 
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
+use nibiru_node_ante::EvmMempool;
 use nibiru_node_fees::{
     self as fees, check_recipient, check_send_enabled, Bank, BankModule, Coin,
     GasKv, MinGasPrice, NativeBank, MSG_MULTI_SEND, MSG_SEND, U256,
@@ -16,20 +17,22 @@ use nibiru_node_wasm_host::{
     self as wasm, encode_address, sdk, Chain, ChainQuery, Ctx, State, WasmHost,
 };
 use nibiru_std::cw::{BankQuery, SystemError};
-use nibiru_std::proto::nibiru::sudo::Sudoers;
-use prost::Message;
 use serde_json::{json, value::RawValue, Value};
 
+use crate::effects::apply_role_effect;
+use crate::gov::{apply_gov_message, GOV};
 use crate::mint::{apply_mint_message, MINT};
+use crate::sudo::sudoers;
 use crate::Result;
 
 /// The chain on which only root and `wasm_deployer` members may store code.
 const GUARDED_CHAIN: &str = "cataclysm-1";
-const WASM_PREFIX: &str = "/cosmwasm.wasm.v1.";
+pub(crate) const WASM_PREFIX: &str = "/cosmwasm.wasm.v1.";
 
 pub(crate) struct Modules {
     pub wasm: Arc<WasmHost>,
     pub min_gas_prices: Vec<MinGasPrice>,
+    pub evm_mempool: Mutex<EvmMempool>,
 }
 
 impl Modules {
@@ -43,6 +46,7 @@ impl Modules {
         Ok(Self {
             wasm,
             min_gas_prices,
+            evm_mempool: Mutex::default(),
         })
     }
 
@@ -87,11 +91,11 @@ impl Modules {
     }
 }
 
-fn unknown_message(msg: &AnyMsg) -> fees::Error {
+pub(crate) fn unknown_message(msg: &AnyMsg) -> fees::Error {
     fees::sdk::unknown_request(format!("can't route message {}", msg.type_url))
 }
 
-fn run_native(
+pub(crate) fn run_native(
     store: &mut dyn KvWrite,
     gas: &mut dyn GasMeter,
     signer: &[u8],
@@ -110,6 +114,15 @@ fn run_native(
 struct NodeChain {
     /// The host that calls this, for messages that call another contract.
     host: OnceLock<Weak<WasmHost>>,
+}
+
+impl NodeChain {
+    fn wasm_host(&self) -> wasm::Result<Arc<WasmHost>> {
+        self.host
+            .get()
+            .and_then(Weak::upgrade)
+            .ok_or_else(|| wasm::Error::Store("no Wasm host is set".into()))
+    }
 }
 
 impl Chain for NodeChain {
@@ -137,11 +150,9 @@ impl Chain for NodeChain {
             return Ok(());
         }
         let actor = encode_address(actor);
-        let sudoers = store.get(&sudo_key(1))?.ok_or_else(|| {
+        let sudoers = sudoers(&*store)?.ok_or_else(|| {
             sdk::UNAUTHORIZED.wrap("Wasm deployment: no sudoers")
         })?;
-        let sudoers = Sudoers::decode(&sudoers[..])
-            .map_err(|e| wasm::Error::Store(format!("corrupt sudoers: {e}")))?;
         let is_member = sudoers
             .roles
             .iter()
@@ -229,14 +240,29 @@ impl Chain for NodeChain {
         role: &str,
         msg: &RawValue,
     ) -> wasm::Result<()> {
+        if role == GOV {
+            let host = self.wasm_host()?;
+            return apply_gov_message(&host, ctx, store, gas, events, msg);
+        }
         if role != MINT {
             return Err(sdk::UNKNOWN_REQUEST
                 .wrap(format!("no native operations for role {role}")));
         }
-        let host = self.host.get().and_then(Weak::upgrade);
-        let host = host
-            .ok_or_else(|| wasm::Error::Store("no Wasm host is set".into()))?;
-        apply_mint_message(&host, ctx.block, store, gas, events, msg)
+        let host = self.wasm_host()?;
+        apply_mint_message(&host, ctx, store, gas, events, msg)
+    }
+
+    fn role_effect(
+        &self,
+        ctx: &Ctx,
+        store: &mut dyn KvWrite,
+        gas: &mut dyn GasMeter,
+        events: &mut Vec<Event>,
+        role: &str,
+        msg: &RawValue,
+    ) -> wasm::Result<()> {
+        let host = self.wasm_host()?;
+        apply_role_effect(&host, ctx, store, gas, events, role, msg)
     }
 }
 

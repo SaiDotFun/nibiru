@@ -11,13 +11,12 @@ use nibiru_node_types::{BlockCtx, Event, GasMeter, KvRead, KvWrite};
 use nibiru_node_wasm_host::{
     self as wasm, encode_address, keys, sdk, Ctx, WasmHost,
 };
-use nibiru_std::proto::nibiru::sudo::Sudoers;
-use prost::Message;
 use serde::Deserialize;
 use serde_json::{json, value::RawValue, Value};
 
-use crate::modules::{coins_json, sudo_key, Modules};
+use crate::modules::{coins_json, Modules};
 use crate::steps::{distribution_events, sudo, Block};
+use crate::sudo::sudoers;
 use crate::{Error, Result};
 
 pub(crate) const MINT: &str = "x/mint";
@@ -77,7 +76,14 @@ pub(crate) fn begin_epochs(
     }
     let gas = &mut nibiru_node_fees::TxGas::finite(CALL_GAS);
     let msg = json!({ "begin_block": {} });
-    let data = match sudo(&modules.wasm, state, block.ctx, contract, gas, &msg) {
+    let data = match sudo(
+        &modules.wasm,
+        state,
+        &Ctx::new(block.ctx),
+        contract,
+        gas,
+        &msg,
+    ) {
         Ok((data, _)) => data.unwrap_or_default(),
         Err(error) => {
             eprintln!("epochs begin block failed: {}", tolerate(error)?);
@@ -221,7 +227,7 @@ enum MintMessage {
 
 pub(crate) fn apply_mint_message(
     host: &WasmHost,
-    ctx: &BlockCtx,
+    ctx: &Ctx,
     store: &mut dyn KvWrite,
     gas: &mut dyn GasMeter,
     events: &mut Vec<Event>,
@@ -245,10 +251,7 @@ pub(crate) fn apply_mint_message(
             )?);
         }
         MintMessage::FundReserve { amount } => {
-            let sudoers = bank.get(&sudo_key(1))?.unwrap_or_default();
-            let sudoers = Sudoers::decode(&sudoers[..]).map_err(|e| {
-                wasm::Error::Store(format!("corrupt sudoers: {e}"))
-            })?;
+            let sudoers = sudoers(bank)?.unwrap_or_default();
             let root = parse_bech32_address(&sudoers.root)?;
             check_recipient(&root, &sudoers.root)?;
             events.extend(NativeBank.send(
@@ -355,7 +358,7 @@ fn record_key(contract: &[u8], key: &[u8]) -> Vec<u8> {
     [&keys::contract_store(contract), key].concat()
 }
 
-fn event(kind: &str, attributes: &[(&str, String)]) -> Event {
+pub(crate) fn event(kind: &str, attributes: &[(&str, String)]) -> Event {
     let attributes = attributes.iter();
     Event {
         kind: kind.into(),

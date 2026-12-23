@@ -1,8 +1,10 @@
 // Command gen writes block.json: the Go node's state at the start of a block's
 // transactions, the transactions, their results, and the records they changed.
-// Run from the repo root:
+// With the argument "evm" it writes evm_block.json, a block of Ethereum
+// transactions. Run from the repo root:
 //
 //	go run ./node/crates/nibiru-node/testdata/gen > node/crates/nibiru-node/testdata/block.json
+//	go run ./node/crates/nibiru-node/testdata/gen evm > node/crates/nibiru-node/testdata/evm_block.json
 package main
 
 import (
@@ -40,8 +42,9 @@ type file struct {
 	Header  string             `json:"header"`
 	State   map[string]string  `json:"state"`
 	Txs     []tx               `json:"txs"`
-	Changes map[string]*string `json:"changes"` // before EndBlock
-	End     string             `json:"end"`     // protobuf ResponseFinalizeBlock: events, validator updates
+	Changes map[string]*string `json:"changes"`           // before EndBlock
+	End     string             `json:"end"`               // protobuf ResponseFinalizeBlock: events, validator updates
+	Queries []query            `json:"queries,omitempty"` // of the committed state
 }
 
 func must[T any](v T, err error) T {
@@ -66,6 +69,10 @@ func dump(c *testapp.HashChain) map[string]string {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "evm" {
+		evmBlock()
+		return
+	}
 	c := must(testapp.NewHashChain(3))
 	coins := func(n int64) sdk.Coins { return sdk.NewCoins(sdk.NewInt64Coin("unibi", n)) }
 	code := must(os.ReadFile("x/wasm/testdata/hackatom.wasm"))
@@ -139,6 +146,12 @@ func main() {
 		Sender: a.String(), Contract: "nibi1nope", Msg: []byte("{}"),
 	})
 
+	out.finish(c)
+	out.write()
+}
+
+// finish records what the transactions changed and ends the block.
+func (out *file) finish(c *testapp.HashChain) {
 	after := dump(c)
 	out.Changes = map[string]*string{}
 	for k := range out.State {
@@ -151,10 +164,13 @@ func main() {
 			out.Changes[k] = &v
 		}
 	}
-	end := c.App.EndBlock(sdk.RequestEndBlock{Height: header.Height})
+	end := c.App.EndBlock(sdk.RequestEndBlock{Height: c.Ctx().BlockHeight()})
 	out.End = b64(must((&abci.ResponseFinalizeBlock{
 		Events: end.Events, ValidatorUpdates: end.ValidatorUpdates,
 	}).Marshal()))
+}
+
+func (out *file) write() {
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", " ")
 	if err := enc.Encode(out); err != nil {

@@ -23,8 +23,12 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::block::{consensus_params, track_header, STAKING};
+use crate::consensus::refresh_consensus;
+use crate::gov::{end_gov, GOV};
+use crate::hooks::{begin_hooks, end_hooks};
 use crate::mint::{begin_epochs, begin_mint, module_account, EPOCHS, MINT};
 use crate::modules::{all_balances, coins_json, sudo_key, Modules};
+use crate::sudo::hooks_contract;
 use crate::tx::go_json;
 use crate::{Error, Result};
 
@@ -39,7 +43,7 @@ enum Step {
     /// Belongs to the staking contract, which returns the validator updates.
     Staking,
     /// Belongs to the contract that x/sudo names.
-    HooksContract,
+    HooksContract(ContractStep),
 }
 
 const BEGIN_BLOCK: [Step; 7] = [
@@ -54,13 +58,15 @@ const BEGIN_BLOCK: [Step; 7] = [
     // Its transitions call the x/mint contract.
     Step::Contract(EPOCHS, Some(begin_epochs)),
     Step::Contract(MINT, Some(begin_mint)),
-    Step::HooksContract,
+    Step::HooksContract(begin_hooks),
 ];
 
-const END_BLOCK: [Step; 3] = [
-    Step::Staking,
-    Step::Contract("x/gov", Some(end_gov)),
-    Step::HooksContract,
+const END_BLOCK: [Step; 2] = [Step::Staking, Step::Contract(GOV, Some(end_gov))];
+
+/// What follows the end of the EVM's block.
+const LAST: [Step; 2] = [
+    Step::HooksContract(end_hooks),
+    Step::Native(refresh_consensus),
 ];
 
 /// The block that the steps belong to.
@@ -77,10 +83,22 @@ pub(crate) struct Block<'a> {
 pub(crate) fn sudo(
     host: &WasmHost,
     state: &mut dyn KvWrite,
-    ctx: &BlockCtx,
+    ctx: &Ctx,
     contract: &[u8],
     gas: &mut dyn GasMeter,
     msg: &Value,
+) -> wasm::Result<(Option<Vec<u8>>, Vec<Event>)> {
+    sudo_text(host, state, ctx, contract, gas, &msg.to_string())
+}
+
+/// [`sudo`] with a message that must keep its text.
+pub(crate) fn sudo_text(
+    host: &WasmHost,
+    state: &mut dyn KvWrite,
+    ctx: &Ctx,
+    contract: &[u8],
+    gas: &mut dyn GasMeter,
+    msg: &str,
 ) -> wasm::Result<(Option<Vec<u8>>, Vec<Event>)> {
     let mut events = vec![];
     let mut branch = Overlay::new(&*state);
@@ -89,8 +107,7 @@ pub(crate) fn sudo(
         gas,
         events: &mut events,
     };
-    let msg = msg.to_string();
-    let data = host.sudo(&Ctx::new(ctx), run, contract, msg.as_bytes())?;
+    let data = host.sudo(ctx, run, contract, msg.as_bytes())?;
     apply(branch.into_batch(), state)?;
     Ok((data, events))
 }
@@ -194,7 +211,7 @@ fn select_upgrade_height(
 
     let gas = &mut TxGas::finite(SELECTION_GAS);
     let msg = json!({ "select_execution_height": {} });
-    let result = sudo(&modules.wasm, state, ctx, contract, gas, &msg);
+    let result = sudo(&modules.wasm, state, &Ctx::new(ctx), contract, gas, &msg);
     let (category, error) = match result {
         Ok((_, events)) => return Ok(events),
         Err(e @ wasm::Error::OutOfGas) => ("out_of_gas", e),
@@ -274,7 +291,14 @@ fn begin_distribution(
     let (fees, mut events) = move_fees(state)?;
     let msg = distribution_message(&fees, block.votes)?;
     let gas = &mut TxGas::unbounded(u64::MAX);
-    let (_, own) = sudo(&modules.wasm, state, block.ctx, contract, gas, &msg)?;
+    let (_, own) = sudo(
+        &modules.wasm,
+        state,
+        &Ctx::new(block.ctx),
+        contract,
+        gas,
+        &msg,
+    )?;
     events.extend(distribution_events(own));
     Ok(events)
 }
@@ -343,8 +367,14 @@ fn begin_slashing(
     let evidence = consensus_params(&*state)?.and_then(|p| p.evidence);
     let msg = slashing_message(block, evidence)?;
     let gas = &mut TxGas::unbounded(u64::MAX);
-    let (_, events) =
-        sudo(&modules.wasm, state, block.ctx, contract, gas, &msg)?;
+    let (_, events) = sudo(
+        &modules.wasm,
+        state,
+        &Ctx::new(block.ctx),
+        contract,
+        gas,
+        &msg,
+    )?;
     Ok(slashing_events(&encode_address(contract), events))
 }
 
@@ -402,7 +432,10 @@ fn slashing_message(
 
 /// Gives the contract's own slash and liveness events the names and attributes
 /// of the module it replaces.
-fn slashing_events(contract: &str, mut events: Vec<Event>) -> Vec<Event> {
+pub(crate) fn slashing_events(
+    contract: &str,
+    mut events: Vec<Event>,
+) -> Vec<Event> {
     for event in &mut events {
         let name = match event.kind.as_str() {
             "wasm-slash" => "slash",
@@ -428,65 +461,36 @@ pub(crate) struct Steps {
 }
 
 /// Closes the staking block. The block gets only the events of the contract's
-/// effects, which the Wasm host does not run in `sudo` yet: a contract that
-/// has any fails here.
+/// effects.
 fn end_staking(
     modules: &Modules,
     state: &mut dyn KvWrite,
     block: &Block,
     contract: &[u8],
-) -> Result<Vec<ValidatorUpdate>> {
+) -> Result<(Vec<Event>, Vec<ValidatorUpdate>)> {
     /// `cosmos.staking.v1beta1.ValidatorUpdates`.
     #[derive(Clone, PartialEq, prost::Message)]
     struct ValidatorUpdates {
         #[prost(message, repeated, tag = "1")]
         updates: Vec<ValidatorUpdate>,
     }
-    let gas = &mut TxGas::unbounded(u64::MAX);
-    let msg = json!({ "end_block": {} });
-    let (data, _) = sudo(&modules.wasm, state, block.ctx, contract, gas, &msg)?;
+    let mut branch = Overlay::new(&*state);
+    let run = &mut State {
+        store: &mut branch,
+        gas: &mut TxGas::unbounded(u64::MAX),
+        events: &mut vec![],
+    };
+    let (data, events) = modules.wasm.call_role(
+        &Ctx::new(block.ctx),
+        run,
+        contract,
+        None,
+        br#"{"end_block":{}}"#,
+    )?;
+    apply(branch.into_batch(), state)?;
     let updates = ValidatorUpdates::decode(&data.unwrap_or_default()[..])
         .map_err(|e| Error::Node(format!("validator updates: {e}")))?;
-    Ok(updates.updates)
-}
-
-/// Does nothing while no proposal is due, which Go also reads from the
-/// contract's queues without a call.
-fn end_gov(
-    _: &Modules,
-    state: &mut dyn KvWrite,
-    block: &Block,
-    contract: &[u8],
-) -> Result<Vec<Event>> {
-    if proposal_due(&*state, contract, block.ctx.time_unix_nanos)? {
-        return Err(Error::Node(
-            "a proposal is due, and this node cannot close it yet".into(),
-        ));
-    }
-    Ok(vec![])
-}
-
-/// Whether the contract is closing a proposal, or has one whose time is over.
-fn proposal_due(state: &dyn KvRead, contract: &[u8], now: i64) -> Result<bool> {
-    let store = keys::contract_store(contract);
-    if state.get(&[&store[..], b"closing"].concat())?.is_some() {
-        return Ok(true);
-    }
-    // A queue key holds the time in nanoseconds, then the proposal's id.
-    let after = (now as u64).saturating_add(1).to_be_bytes();
-    for queue in [
-        &b"\0\x0einactive_queue\0\x08"[..],
-        b"\0\x0cactive_queue\0\x08",
-    ] {
-        let start = [&store[..], queue].concat();
-        let end = [&start[..], &after].concat();
-        if let Some(first) = state.range(Some(&start), Some(&end), false)?.next()
-        {
-            first?;
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    Ok((events, updates.updates))
 }
 
 impl Steps {
@@ -507,6 +511,17 @@ impl Steps {
         block: &Block,
     ) -> Result<(Vec<Event>, Vec<ValidatorUpdate>)> {
         self.run(&END_BLOCK, modules, state, block)
+    }
+
+    /// Runs the steps that come after the EVM's.
+    pub fn finish_block(
+        &self,
+        modules: &Modules,
+        state: &mut dyn KvWrite,
+        block: &Block,
+    ) -> Result<Vec<Event>> {
+        let (events, _) = self.run(&LAST, modules, state, block)?;
+        Ok(events)
     }
 
     /// An error means that the block cannot go on, as a panic does in Go.
@@ -531,19 +546,20 @@ impl Steps {
                 Step::Staking => {
                     (STAKING, state.get(&keys::x_contract(STAKING))?, None)
                 }
-                Step::HooksContract => (
-                    "x/sudo hooks",
-                    state.get(&sudo_key(3))?.filter(|a| !a.is_empty()),
-                    None,
-                ),
+                Step::HooksContract(run) => {
+                    ("x/sudo hooks", hooks_contract(&*state)?, Some(*run))
+                }
             };
             let Some(contract) = contract else {
                 self.report(name);
                 continue;
             };
             if matches!(step, Step::Staking) {
-                updates = end_staking(modules, state, block, &contract)
-                    .map_err(|e| e.context(format!("block step {name}")))?;
+                let own;
+                (own, updates) =
+                    end_staking(modules, state, block, &contract)
+                        .map_err(|e| e.context(format!("block step {name}")))?;
+                events.extend(own);
                 continue;
             }
             // Going on without the contract would give another state than the
@@ -634,9 +650,11 @@ pub(crate) mod tests {
             votes: &[],
             misbehavior: &[],
         };
-        let (events, updates) =
-            Steps::default().end_block(&modules, &mut state, &block)?;
+        let steps = Steps::default();
+        let (mut events, updates) =
+            steps.end_block(&modules, &mut state, &block)?;
         assert!(updates.is_empty());
+        events.extend(steps.finish_block(&modules, &mut state, &block)?);
         Ok(events)
     }
 
@@ -648,28 +666,10 @@ pub(crate) mod tests {
             let error = run(Some(record)).unwrap_err();
             assert!(error.to_string().contains(role), "{error}");
         }
-        assert!(run(Some((sudo_key(3), vec![1; 32]))).is_err());
-    }
-
-    #[test]
-    fn a_proposal_is_due_when_its_time_is_over() {
-        let due = |key: &[u8], now| {
-            let mut state = MemStore::default();
-            let key = [&keys::contract_store(&[1; 32]), key].concat();
-            state.set(&key, b"{}").unwrap();
-            proposal_due(&state, &[1; 32], now).unwrap()
-        };
-        assert!(due(b"closing", 0));
-        assert!(!due(b"params", i64::MAX));
-        for name in ["inactive_queue", "active_queue"] {
-            let length = [0, name.len() as u8];
-            let (time, id) = (100u64.to_be_bytes(), 7u64.to_be_bytes());
-            let key = [&length, name.as_bytes(), &[0, 8], &time, &id].concat();
-            assert!(!due(&key, 99));
-            assert!(due(&key, 100) && due(&key, 101));
-        }
-        let idle = (keys::x_contract("x/gov"), vec![1; 32]);
-        assert!(run(Some(idle)).unwrap().is_empty());
+        // The registry's own failure is only an event.
+        let registry = encode_address(&[1; 32]);
+        let events = run(Some((sudo_key(3), registry.into()))).unwrap();
+        assert_eq!(events[0].kind, "wasm_block_hook/end_block_failed");
     }
 
     #[test]
@@ -847,7 +847,7 @@ pub(crate) mod tests {
         let error = sudo(
             &chain.modules.wasm,
             &mut chain.state,
-            &ctx,
+            &Ctx::new(&ctx),
             &chain.contract,
             gas,
             &msg,

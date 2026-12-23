@@ -188,6 +188,7 @@ pub(crate) struct Env {
     pub last_committed: u64,
     /// Gas used by the block's transactions so far.
     pub gas: TxGas,
+    pub evm: crate::evm::EvmBlock,
 }
 
 impl Env {
@@ -208,6 +209,7 @@ impl Env {
             max_gas,
             last_committed,
             gas,
+            evm: Default::default(),
         })
     }
 }

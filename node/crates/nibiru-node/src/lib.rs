@@ -9,8 +9,16 @@
 
 mod app;
 mod block;
+mod consensus;
+mod effects;
 mod error;
+mod evm;
+mod evm_call;
+mod evm_proposal;
+mod evm_query;
 mod genesis;
+mod gov;
+mod hooks;
 mod localnet;
 mod mint;
 mod modules;
@@ -20,6 +28,7 @@ mod queries_gov;
 mod queries_staking;
 mod query;
 mod steps;
+mod sudo;
 mod tx;
 
 pub use app::{Config, NodeApp, STORES};

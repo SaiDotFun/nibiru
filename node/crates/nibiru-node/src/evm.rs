@@ -1,0 +1,350 @@
+//! Ethereum transactions in blocks and in the mempool: the parts of
+//! `evm/evmante`, `MsgServer.EthereumTx` and the EVM's end block that connect
+//! the checks, the EVM and the block.
+
+use std::cell::RefCell;
+use std::sync::{MutexGuard, PoisonError};
+
+use nibiru_bft_proto::types::Header;
+use nibiru_bft_types::{self as bft, merkle::sha256};
+use nibiru_node_ante::{
+    check_evm_tx, eth_chain_id, Admitted, AnteCtx, EvmMempool, Mode, Outcome,
+};
+use nibiru_node_evm::{
+    end_block, execute_ethereum_tx, BlockConfig, BlockProgress, EthereumTx,
+    EthereumTxError, FunToken, Message, MessageError, Precompile,
+    PrecompileCall, PrecompileOutput,
+};
+use nibiru_node_fees::{
+    effective_gas_price, sdk, NativeBank, TxGas, BASE_FEE_WEI, U256,
+};
+use nibiru_node_store::store_key;
+use nibiru_node_tx::{DecodedTx, EthTx, EthTxKind, GasKind};
+use nibiru_node_types::{
+    self as types, AnyMsg, BlockCtx, Event, ExecResult, GasMeter, KvRead,
+    KvWrite,
+};
+use nibiru_std::proto::nibiru::sudo::ZeroGasActors;
+use prost::Message as _;
+use revm::primitives::{address, keccak256, Address, B256};
+
+use crate::block::{header, Env};
+use crate::evm_query::hex_address;
+use crate::modules::{sudo_key, Modules};
+use crate::{Error, Result};
+
+pub(crate) const MSG_ETHEREUM_TX: &str = "/eth.evm.v1.MsgEthereumTx";
+/// What a transaction pays when it fails before its own cost is known.
+const TX_GAS: u64 = 21_000;
+const ORACLE: Address = address!("0000000000000000000000000000000000000801");
+const WASM: Address = address!("0000000000000000000000000000000000000802");
+
+/// The EVM's part of a block.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct EvmBlock {
+    /// The running block. Without it, the header that the state remembers.
+    pub header: Option<Header>,
+    pub progress: BlockProgress,
+    /// Where the block stands if the running transaction is accepted.
+    next: Option<BlockProgress>,
+}
+
+impl EvmBlock {
+    /// Ends the running transaction. A rejected one leaves only its error text,
+    /// which is not state.
+    pub fn finish(&mut self, accepted: bool) {
+        let Some(next) = self.next.take() else { return };
+        if accepted {
+            self.progress = next;
+        } else {
+            self.progress.last_error = next.last_error;
+        }
+    }
+}
+
+/// A precompile that this node does not have yet. A call to it fails, which is
+/// another result than the Go node gives.
+// shortcut: remove once the oracle precompile and the Wasm adapter are in.
+struct Unported(Address);
+
+impl Precompile for Unported {
+    fn address(&self) -> Address {
+        self.0
+    }
+
+    fn run(
+        &self,
+        _: &mut nibiru_node_evm::Evm<'_>,
+        _: &PrecompileCall,
+    ) -> types::Result<PrecompileOutput> {
+        Ok(PrecompileOutput {
+            error: Some(format!("no precompile {} in this node", self.0)),
+            ..Default::default()
+        })
+    }
+}
+
+/// Whether the rules that an upgrade turned on apply in this block
+/// (`MessageValidationActive` in x/upgrade).
+fn new_limits_apply(state: &dyn KvRead, ctx: &BlockCtx) -> types::Result<bool> {
+    let key = store_key("upgrade", b"messageValidationUpgradeHeight");
+    let Some(bytes) = state.get(&key)? else {
+        return Ok(false);
+    };
+    let height = bytes.try_into().map_err(|_| {
+        types::Error::Store("corrupt height of an upgrade".into())
+    })?;
+    Ok(ctx.height > u64::from_be_bytes(height))
+}
+
+/// Whether calls to this contract cost nothing.
+pub(crate) fn is_zero_gas(
+    state: &dyn KvRead,
+    to: Option<Address>,
+) -> types::Result<bool> {
+    let (Some(to), Some(bytes)) = (to, state.get(&sudo_key(2))?) else {
+        return Ok(false);
+    };
+    let actors = ZeroGasActors::decode(&bytes[..]).map_err(|e| {
+        types::Error::Store(format!("corrupt zero-gas actors: {e}"))
+    })?;
+    let mut contracts = actors.always_zero_gas_contracts.iter();
+    Ok(contracts.any(|text| hex_address(text) == Some(to)))
+}
+
+/// Zero for a header that consensus would refuse, as in Go.
+fn header_hash(header: &Header) -> B256 {
+    bft::Header::try_from(header.clone())
+        .map_or(B256::ZERO, |h| B256::left_padding_from(&h.hash()))
+}
+
+/// The account of the validator with a consensus address, or none.
+pub(crate) fn validator_account(
+    state: &dyn KvRead,
+    consensus_address: &[u8],
+) -> types::Result<Option<Vec<u8>>> {
+    let record = |prefix: u8, address: &[u8]| {
+        let key = [&[prefix, address.len() as u8], address].concat();
+        state.get(&store_key("staking", &key))
+    };
+    let Some(operator) = record(0x22, consensus_address)? else {
+        return Ok(None);
+    };
+    Ok(record(0x21, &operator)?.map(|_| operator))
+}
+
+/// Calls `run` with what a block fixes for its Ethereum transactions
+/// (`Keeper.NewEVM`). `gas_limit` is the block's.
+pub(crate) fn with_block<T>(
+    state: &dyn KvRead,
+    ctx: &BlockCtx,
+    running: Option<&Header>,
+    gas_limit: u64,
+    run: impl FnOnce(&BlockConfig<'_>) -> T,
+) -> Result<T> {
+    let stored;
+    let current = match running {
+        Some(header) => Some(header),
+        None => {
+            stored = header(state, ctx.height)?;
+            stored.as_ref()
+        }
+    };
+    let time = ctx.time_unix_nanos.to_be_bytes();
+    let coinbase = validator_account(state, &ctx.proposer)?;
+
+    // The EVM cannot report a failed read, so it is kept for after the run.
+    let fault = RefCell::new(None);
+    let block_hash = |height: u64| {
+        let found = match current {
+            Some(current) if height == ctx.height => Some(current.clone()),
+            _ if height >= ctx.height => None,
+            _ => header(state, height).unwrap_or_else(|e| {
+                fault.replace(Some(e));
+                None
+            }),
+        };
+        found.map_or(B256::ZERO, |h| header_hash(&h))
+    };
+    let limits = new_limits_apply(state, ctx)?;
+    let precompiles: [&dyn Precompile; 3] =
+        [&FunToken, &Unported(ORACLE), &Unported(WASM)];
+    let result = run(&BlockConfig {
+        ctx: ctx.clone(),
+        evm_chain_id: eth_chain_id(&ctx.chain_id),
+        // Like geth's BytesToAddress: the last 20 bytes, padded on the left.
+        coinbase: coinbase.map_or(Address::ZERO, |a| {
+            let last = &a[a.len().saturating_sub(20)..];
+            Address::left_padding_from(last)
+        }),
+        gas_limit,
+        base_fee_wei: BASE_FEE_WEI.to::<u64>(),
+        prevrandao: keccak256([&time[..], &ctx.last_commit_hash].concat()),
+        block_hash: &block_hash,
+        bank: &NativeBank,
+        precompiles: &precompiles,
+        limit_logs: limits,
+        limit_abi: limits,
+    });
+    match fault.take() {
+        Some(e) => Err(e.into()),
+        None => Ok(result),
+    }
+}
+
+/// The message without a gas price, which depends on who pays.
+fn message(tx: &EthTx, from: [u8; 20]) -> Message {
+    let slots = |keys: &[[u8; 32]]| {
+        keys.iter().map(|k| U256::from_be_bytes(*k)).collect()
+    };
+    Message {
+        from: from.into(),
+        to: tx.to.map(Address::from),
+        nonce: tx.nonce,
+        value: tx.value,
+        gas_limit: tx.gas_limit,
+        gas_price: 0,
+        data: tx.data.clone().into(),
+        access_list: tx
+            .access_list
+            .iter()
+            .map(|(address, keys)| (Address::from(*address), slots(keys)))
+            .collect(),
+    }
+}
+
+/// `MsgEthereumTx.ValidateBasic`, for a message of any transaction.
+pub(crate) fn validate(tx: &DecodedTx, msg: &AnyMsg) -> Result<()> {
+    let alone = DecodedTx {
+        messages: vec![msg.clone()],
+        ..tx.clone()
+    };
+    alone.eth_msg()?.validate(GasKind::Default)?;
+    Ok(())
+}
+
+impl Modules {
+    /// The checks before an Ethereum transaction runs. In `Check` mode an
+    /// accepted one takes its nonce slot in the mempool.
+    pub(crate) fn check_ethereum(
+        &self,
+        ante: &AnteCtx,
+        store: &mut dyn KvWrite,
+        tx: &DecodedTx,
+        tx_index: u64,
+    ) -> Outcome {
+        let failed = |e| Outcome {
+            gas: TxGas::spent(TX_GAS),
+            result: Err(e),
+        };
+        let eth = match tx.eth_msg().and_then(|m| m.tx()) {
+            Ok(eth) => eth,
+            Err(e) => return failed(e.into()),
+        };
+        let mut pool = self.pool();
+        let mut outcome =
+            check_evm_tx(ante, &NativeBank, store, &pool, &eth, tx_index);
+        if ante.mode == Mode::Check && outcome.result.is_ok() {
+            let chain_id = U256::from(eth_chain_id(&ante.block.chain_id));
+            let key = sha256(ante.tx_bytes);
+            let taken = eth
+                .sender(chain_id)
+                .map_err(Into::into)
+                .and_then(|sender| pool.insert(key, sender, eth.nonce));
+            if let Err(e) = taken {
+                outcome.result = Err(e);
+            }
+        }
+        outcome
+    }
+
+    /// Frees the nonce slot of a transaction that left the mempool.
+    pub(crate) fn forget_ethereum(&self, bytes: &[u8]) {
+        self.pool().remove(&sha256(bytes));
+    }
+
+    /// A transaction whose checks panicked did not change the pool, so the lock
+    /// stays usable after it.
+    fn pool(&self) -> MutexGuard<'_, EvmMempool> {
+        self.evm_mempool
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Runs the message of an accepted Ethereum transaction.
+    pub(crate) fn run_ethereum(
+        &self,
+        env: &mut Env,
+        store: &mut dyn KvWrite,
+        gas: &mut TxGas,
+        tx: &DecodedTx,
+        admitted: &Admitted,
+        bytes: &[u8],
+    ) -> Result<ExecResult> {
+        let eth = tx.eth_msg()?.tx()?;
+        let chain_id = U256::from(eth_chain_id(&env.ctx.chain_id));
+        let mut msg = message(&eth, eth.sender(chain_id)?);
+        let price =
+            effective_gas_price(eth.gas_fee_cap, eth.gas_tip_cap, BASE_FEE_WEI);
+        let paid_per_gas = (!admitted.zero_gas).then_some(price);
+        if paid_per_gas.is_some() {
+            msg.gas_price = u128::try_from(price)
+                .map_err(|_| sdk::internal("gas price is over 128 bits"))?;
+        }
+
+        let state: &dyn KvRead = &*store;
+        let mut progress = env.evm.progress.clone();
+        let running = env.evm.header.as_ref();
+        let outcome =
+            with_block(state, &env.ctx, running, env.gas.limit(), |block| {
+                let tx = EthereumTx {
+                    msg,
+                    hash: eth.hash.into(),
+                    tx_type: match eth.kind {
+                        EthTxKind::Legacy => 0,
+                        EthTxKind::AccessList => 1,
+                        EthTxKind::DynamicFee => 2,
+                    },
+                    paid_per_gas,
+                    cosmos_hash: sha256(bytes),
+                    block_hash: (block.block_hash)(block.ctx.height),
+                    ante_events: admitted.events.len(),
+                };
+                execute_ethereum_tx(state, block, &mut progress, &tx)
+            });
+        env.evm.next = Some(progress);
+        let outcome = outcome?.map_err(|e| {
+            failure(e).context("failed to execute message; message index: 0")
+        })?;
+        nibiru_node_store::apply(outcome.writes, store)?;
+        // The EVM keeps within the limit, and Go ignores a failure here.
+        let _ = gas.consume(outcome.gas_used);
+        Ok(ExecResult {
+            data: outcome.response,
+            events: outcome.events,
+            gas_used: outcome.gas_used,
+        })
+    }
+}
+
+fn failure(e: EthereumTxError) -> Error {
+    match e {
+        EthereumTxError::Message(MessageError::Node(e)) => e.into(),
+        EthereumTxError::Refund(sender, e) => Error::from(e).context(format!(
+            "EthereumTx error: error refunding leftover gas to sender {sender}"
+        )),
+        e => sdk::internal(e).into(),
+    }
+}
+
+/// The bloom filter of the block and the wei that it created or destroyed.
+pub(crate) fn end(
+    store: &mut dyn KvWrite,
+    block: &EvmBlock,
+) -> Result<Vec<Event>> {
+    Ok(end_block(store, &block.progress.bloom)?)
+}
+
+#[cfg(test)]
+#[path = "evm_test.rs"]
+mod tests;
