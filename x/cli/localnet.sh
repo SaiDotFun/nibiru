@@ -575,11 +575,14 @@ fi
 
 # nibid config
 echo_info "Updating nibid config..."
-run_node config keyring-backend test
-run_node config chain-id $CHAIN_ID
-run_node config broadcast-mode sync
-run_node config output json
-run_node config node "http://localhost:26657"
+# One edit instead of one node command per value. "init" wrote the file.
+sed -i $SEDOPTION \
+  -e 's|^keyring-backend = .*|keyring-backend = "test"|' \
+  -e "s|^chain-id = .*|chain-id = \"$CHAIN_ID\"|" \
+  -e 's|^broadcast-mode = .*|broadcast-mode = "sync"|' \
+  -e 's|^output = .*|output = "json"|' \
+  -e 's|^node = .*|node = "http://localhost:26657"|' \
+  "$CHAIN_DIR/config/client.toml"
 run_node config # Prints config.
 
 # Enable API Server
