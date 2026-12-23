@@ -34,7 +34,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/std"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/streaming"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/testdata"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/version"
@@ -425,9 +424,6 @@ func NewNibiruApp(
 	app.ModuleManager.RegisterInvariants(app.crisisKeeper)
 
 	app.setupUpgrades()
-
-	// add test gRPC service for testing gRPC queries in isolation
-	testdata.RegisterQueryServer(app.GRPCQueryRouter(), testdata.QueryImpl{})
 
 	// create the simulation manager and define the order of the modules for deterministic simulations
 	//
