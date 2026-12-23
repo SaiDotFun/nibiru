@@ -26,6 +26,22 @@ pub(crate) fn from_input(input: &Input) -> Option<Record> {
             peer,
         ),
         Input::Vote { vote, peer } => (Message::Vote(vote.clone()), peer),
+        Input::PeerMaj23 {
+            height,
+            round,
+            vote_type,
+            block_id,
+            peer,
+        } => {
+            let message = Message::VoteSetMaj23 {
+                height: *height,
+                round: *round,
+                vote_type: *vote_type,
+                block_id: block_id.clone(),
+            };
+            let peer = peer.clone();
+            return Some(Record::Message { message, peer });
+        }
         Input::Timeout(t) => {
             return Some(Record::Timeout {
                 duration: proto::Duration {
@@ -52,6 +68,18 @@ pub(crate) fn to_input(record: Record) -> Option<Input> {
         Record::Message { message, peer } => {
             let peer = Some(peer).filter(|peer| !peer.is_empty());
             Some(match message {
+                Message::VoteSetMaj23 {
+                    height,
+                    round,
+                    vote_type,
+                    block_id,
+                } => Input::PeerMaj23 {
+                    height,
+                    round,
+                    vote_type,
+                    block_id,
+                    peer: peer?,
+                },
                 Message::Proposal(proposal) => {
                     Input::Proposal { proposal, peer }
                 }

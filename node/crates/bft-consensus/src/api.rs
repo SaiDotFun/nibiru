@@ -100,8 +100,8 @@ impl Timeout {
 /// One event for the machine. `peer` is `None` for this node's own messages. The caller has already checked peer messages
 /// with `validate_basic`.
 ///
-/// The driver writes `Proposal`, `BlockPart`, `Vote` and `Timeout` to the
-/// write-ahead log before passing them in, and syncs the log first when
+/// The driver writes `Proposal`, `BlockPart`, `Vote`, `PeerMaj23` and `Timeout`
+/// to the write-ahead log before passing them in, and syncs the log first when
 /// `peer` is `None`.
 #[derive(Clone, Debug)]
 pub enum Input {

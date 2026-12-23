@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use nibiru_bft::{EvidencePool, Signer, TxLimits, TxPool};
+use nibiru_bft::{EvidencePool, Signer, TxPool};
 use nibiru_bft_blocksync::Synced;
 use nibiru_bft_consensus::{Input, RoundState};
 use nibiru_bft_mempool as mempool;
@@ -13,7 +13,7 @@ use nibiru_bft_p2p::{PeerEvent, Switch, SwitchBuilder};
 use nibiru_bft_reactor::{
     Driver, GossipConfig, Inbox, Parts, Reactor, CHANNELS, EVENT_QUEUE,
 };
-use nibiru_bft_state::{Executor, Store};
+use nibiru_bft_state::{tx_limits, Executor, Store};
 use nibiru_bft_types::proto::abci::{RequestQuery, ResponseQuery};
 use nibiru_bft_types::{Address, BlockIdFlag, State};
 use nibiru_bft_wal::{FileSigner, RemoteSigner};
@@ -354,17 +354,11 @@ impl Validator {
             &database.with_file_name("evidence.redb"),
             store.clone(),
         )?;
-        // The executor sets the exact limits after the first block.
-        let block = &state.consensus_params.block;
-        let limits = TxLimits {
-            max_bytes: block.max_bytes,
-            max_gas: block.max_gas,
-        };
         let txs = mempool::Pool::new(
             app.clone(),
             config.mempool.pool(),
             state.last_block_height,
-            limits,
+            tx_limits(state)?,
         );
         Ok(Self {
             config: config.clone(),
@@ -379,6 +373,11 @@ impl Validator {
     /// The pools for the block executor.
     pub fn pools(&self) -> (Arc<dyn TxPool>, Arc<dyn EvidencePool>) {
         (self.txs.clone(), self.evidence.clone())
+    }
+
+    /// The transactions that wait for a block.
+    pub fn txs(&self) -> Arc<mempool::Pool> {
+        self.txs.clone()
     }
 
     /// Who this validator is, if its key is in a file.
