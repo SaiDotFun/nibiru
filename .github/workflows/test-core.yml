@@ -14,14 +14,21 @@ concurrency:
   cancel-in-progress: ${{ ! (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')) }}
 
 jobs:
-  unit-tests:
+  # Go packages whose tests need no localnet, in parallel groups.
+  go-tests:
+    name: go-tests (${{ matrix.group }})
     needs: changes-nibiru-go
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [app, evm, rest]
     steps:
       - name: skip-tests
         if: needs.changes-nibiru-go.outputs.nibiru-go != 'true'
         run: |
-          echo "job: unit-tests was skipped since Nibiru Golang files were not changed."
+          echo "job: go-tests was skipped since Nibiru Golang files were not changed."
 
       - uses: actions/checkout@v7
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
@@ -44,22 +51,45 @@ jobs:
         uses: taiki-e/install-action@just
 
       - name: "Setup Bun"
-        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true' && matrix.group == 'rest'
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
 
       - name: Check release library cache behavior
-        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true' && matrix.group == 'rest'
         run: bun test ./contrib/scripts/build-wasmvm-release.test.ts
 
       - name: Check source library cache behavior
-        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true' && matrix.group == 'rest'
         run: contrib/scripts/build-wasmvm-source-test.sh
 
-      - name: Run all unit tests.
+      - name: Run Go tests
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
-        run: just test-unit
+        run: just test-cover ${{ matrix.group }}
+
+      - name: "Upload coverage reports to Codecov"
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+        uses: codecov/codecov-action@v7
+        env:
+          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+        with:
+          disable_search: true
+          files: coverage.out
+
+  # The required check for every go-tests group.
+  unit-tests:
+    needs: [changes-nibiru-go, go-tests]
+    if: always() && needs.changes-nibiru-go.result != 'skipped'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every go-tests group to pass
+        env:
+          CHANGES: ${{ needs.changes-nibiru-go.result }}
+          GO_TESTS: ${{ needs.go-tests.result }}
+        run: |
+          echo "changes-nibiru-go: $CHANGES, go-tests: $GO_TESTS"
+          [[ "$CHANGES" == success && "$GO_TESTS" == success ]]
 
   golangci:
     name: lint
@@ -195,13 +225,56 @@ jobs:
         run: |
           echo "Nibiru Golang files were not changed."
 
+  # Apart from the build matrix, so jobs that need this binary do not wait for
+  # the macOS and ARM builds.
+  build-linux-amd64:
+    needs: changes-nibiru-go
+    runs-on: ubuntu-latest
+    steps:
+      - name: skip-build
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'false'
+        run: |
+          echo "job: build-linux-amd64 was skipped since Nibiru Golang files were not changed."
+
+      - uses: actions/checkout@v7
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+
+      - name: "Set up Go"
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: "Build the nibiru binary"
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+        run: |
+          install_dir="$RUNNER_TEMP/nibiru-bin"
+          mkdir -p "$install_dir"
+          PATH="$install_dir:$PATH" GOBIN="$install_dir" \
+            contrib/scripts/build-nibiru.sh --run
+          cp "$install_dir/nibiru" build/nibiru
+          chmod 0755 build/nibiru
+
+      - name: "Verify nibiru binary"
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+        run: |
+          contrib/scripts/nibid-version-test.sh --bin build/nibiru
+
+      - name: "Upload nibiru artifact"
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: nibiru-linux-amd64
+          path: build/nibiru
+          if-no-files-found: error
+
   build:
     needs: changes-nibiru-go
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+        runner: [ubuntu-24.04-arm, macos-latest]
     steps:
       - name: skip-build
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'false'
@@ -231,14 +304,6 @@ jobs:
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
         run: |
           contrib/scripts/nibid-version-test.sh --bin build/nibiru
-
-      - name: "Upload nibiru artifact"
-        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true' && matrix.runner == 'ubuntu-latest'
-        uses: actions/upload-artifact@v7
-        with:
-          name: nibiru-linux-amd64
-          path: build/nibiru
-          if-no-files-found: error
 
   build-linux-static-pie:
     name: Build Linux static PIE (${{ matrix.runner }})
@@ -277,7 +342,7 @@ jobs:
           build/nibiru version
 
   localnet-scripts:
-    needs: [changes-nibiru-go, build]
+    needs: [changes-nibiru-go, build-linux-amd64]
     runs-on: ubuntu-latest
     steps:
       - name: skip-localnet-scripts
@@ -326,8 +391,9 @@ jobs:
           wait "$pid_localnet" || true
 
   heavy-tests:
-    # Job that runs all tests and publishes code coverage reports.
-    needs: [changes-nibiru-go, build]
+    # Runs the Go packages whose tests need a running localnet. The go-tests
+    # job covers every other package.
+    needs: [changes-nibiru-go, build-linux-amd64]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -338,14 +404,6 @@ jobs:
 
       - uses: actions/checkout@v7
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
-
-      - name: "Reclaim runner disk"
-        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
-        run: |
-          df -h
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
-          sudo docker image prune --all --force
-          df -h
 
       - name: "Set up Go"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
@@ -382,26 +440,11 @@ jobs:
 
       - name: "Launch localnet"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
-        run: |
-          (set -o pipefail; just localnet-fast --no-build 2>&1 | tee log-localnet.txt) &
-          pid_localnet=$!
-          # EVM JSON-RPC (:8545) benchmarked at 20s to become ready in CI;
-          # sleep 22s to keep a small stability buffer and reduce startup races.
-          # check after 10s so startup failures fail this step instead of surfacing
-          # later as test connection errors.
-          sleep 10
-          if ! kill -0 "$pid_localnet" 2>/dev/null || ! pgrep -x 'nibid|nibiru' >/dev/null; then
-            echo "localnet failed to stay running during startup"
-            cat log-localnet.txt
-            exit 1
-          fi
+        run: just localnet-bg localnet-fast --no-build
 
-          echo "Localnet is running in the background { pid=$pid_localnet }"
-          sleep 12
-
-      - name: "Run all tests."
+      - name: "Run tests that need a localnet"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
-        run: just test-cover
+        run: just test-cover live
 
       - name: "Upload coverage reports to Codecov"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
@@ -444,7 +487,7 @@ jobs:
 
   e2e-evm:
     name: EVM E2E tests
-    needs: [changes-nibiru-go, build]
+    needs: [changes-nibiru-go, build-linux-amd64]
     runs-on: ubuntu-latest
     steps:
       - name: skip-e2e-evm
@@ -489,22 +532,7 @@ jobs:
 
       - name: "Launch localnet"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
-        run: |
-          (set -o pipefail; just localnet --no-build 2>&1 | tee log-localnet.txt) &
-          pid_localnet=$!
-          # EVM JSON-RPC (:8545) benchmarked at 20s to become ready in CI;
-          # sleep 22s to keep a small stability buffer and reduce startup races.
-          # check after 10s so startup failures fail this step instead of surfacing
-          # later as test connection errors.
-          sleep 10
-          if ! kill -0 "$pid_localnet" 2>/dev/null || ! pgrep -x 'nibid|nibiru' >/dev/null; then
-            echo "localnet failed to stay running during startup"
-            cat log-localnet.txt
-            exit 1
-          fi
-
-          echo "Localnet is running in the background { pid=$pid_localnet }"
-          sleep 12
+        run: just localnet-bg localnet --no-build
 
       - name: "Run E2E tests"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'

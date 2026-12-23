@@ -150,6 +150,31 @@ log-clear:
       echo "Logs directory is already empty."
     fi
 
+# Start a localnet recipe in the background and return once its EVM RPC serves blocks. Ex: "just localnet-bg localnet-fast --no-build"
+localnet-bg recipe *PASS_FLAGS:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p logs
+    nohup just {{ recipe }} {{ PASS_FLAGS }} >logs/localnet.txt 2>&1 </dev/null &
+    pid=$!
+    for _ in $(seq 300); do
+      if ! kill -0 "$pid" 2>/dev/null; then
+        echo "localnet exited during startup" >&2
+        cat logs/localnet.txt >&2
+        exit 1
+      fi
+      if curl -s --max-time 2 -H 'Content-Type: application/json' \
+        -d '{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}' \
+        http://127.0.0.1:8545 | grep -qE '"result":"0x[1-9a-f]'; then
+        echo "localnet is ready { pid=$pid }"
+        exit 0
+      fi
+      sleep 0.2
+    done
+    echo "localnet did not serve blocks in time" >&2
+    cat logs/localnet.txt >&2
+    exit 1
+
 # Run localnet with separate app and consensus processes over a Unix or TCP socket.
 localnet-split transport="unix" *PASS_FLAGS:
     just bft build-nibiru-bft
@@ -252,11 +277,25 @@ release-image-smoke release_tag version:
 release-image-publish release_tag version:
     contrib/scripts/publish-release-image.sh --release-tag '{{release_tag}}' --version '{{version}}' --push
 
+# List Go test packages. "live" is every package with a test that needs a running
+# localnet. "app", "evm" and "rest" split the others.
 [private]
-_go-test-pkgs:
+_go-test-pkgs group="all":
     #!/usr/bin/env bash
     set -euo pipefail
-    go list ./... | grep -Ev '^github.com/NibiruChain/nibiru/v2/(api|lib|bft)/'
+    module=github.com/NibiruChain/nibiru/v2
+    pkgs="$(go list ./... | grep -Ev "^$module/(api|lib|bft)/")"
+    live="$(grep -rlE --include='*_test.go' 'EnsureLocalBlockchain|localnet\.NewCLI' app evm eth x \
+      | xargs -n1 dirname | sort -u | sed "s#^#$module/#")"
+    offline="$(grep -vxF "$live" <<<"$pkgs")"
+    case "{{ group }}" in
+      all) echo "$pkgs" ;;
+      live) grep -xF "$live" <<<"$pkgs" ;;
+      app) grep -E "^$module/app(/|$)" <<<"$offline" ;;
+      evm) grep -E "^$module/(evm|eth)(/|$)" <<<"$offline" ;;
+      rest) grep -vE "^$module/(app|evm|eth)(/|$)" <<<"$offline" ;;
+      *) echo "unknown package group: {{ group }}" >&2; exit 1 ;;
+    esac
 
 [private]
 test-sim-nondeterminism:
@@ -352,20 +391,25 @@ test-ibc:
     echo "RUN: go test ./lib/ibc-go/... # includes cache, skips localnet"
     go test ./lib/ibc-go/...
 
-# Run Go tests without cached test results and generate coverage.out
-test-cover:
+# Run Go tests without cached test results and generate coverage.out. Groups: all, live, app, evm, rest
+test-cover group="all":
     #!/usr/bin/env bash
     set -euo pipefail
-    echo "Running: just test-cover"
-    just localnet-check
-    GO_TEST_PKGS="$(just _go-test-pkgs)"
+    echo "Running: just test-cover {{ group }}"
+    needs_localnet=false
+    case "{{ group }}" in all | live) needs_localnet=true ;; esac
+    if $needs_localnet; then just localnet-check; fi
+    GO_TEST_PKGS="$(just _go-test-pkgs {{ group }})"
     printf '%s\n' 'RUN: go test -tags=pebbledb -coverprofile=coverage.out -count=1 $GO_TEST_PKGS'
     go test \
       -tags=pebbledb \
       -coverprofile=coverage.out \
       -count=1 \
       $GO_TEST_PKGS
-    go tool cover -func=coverage.out
+    # Live tests skip when the node is down, so a node that died is a failure.
+    if $needs_localnet; then just localnet-check; fi
+    # Codecov reports the per-function figures in CI.
+    if [[ -z "${CI:-}" ]]; then go tool cover -func=coverage.out; fi
 
 # Alias for "test"
 [private]
