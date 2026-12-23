@@ -213,13 +213,14 @@ fn signature_data(mode: &ModeInfo, signature: &[u8]) -> Result<SignatureData> {
                 signature,
             );
             let parts = byte_list(&multi.map_err(internal)?, 1);
-            if modes.len() > parts.len() {
-                return Err(panicked("fewer signatures than sign modes"));
+            // In order, because an earlier malformed part decides the code.
+            let mut signatures = vec![];
+            for (i, mode) in modes.iter().enumerate() {
+                let part = parts.get(i).ok_or_else(|| {
+                    panicked("fewer signatures than sign modes")
+                })?;
+                signatures.push(signature_data(mode, part)?);
             }
-            let pairs = modes.iter().zip(&parts);
-            let mut signatures = pairs
-                .map(|(m, s)| signature_data(m, s))
-                .collect::<Result<Vec<_>>>()?;
             // Go leaves a signature without a mode empty, and it never verifies.
             let empty = SignatureData::Single {
                 mode: SignMode::Other(0),
@@ -288,7 +289,7 @@ impl DecodedTx {
         if fee
             .amount
             .iter()
-            .any(|c| c.amount.map_or(true, |a| a.negative))
+            .any(|c| c.amount.is_none_or(|a| a.negative))
         {
             return Err(insufficient_fee("invalid fee provided"));
         }
