@@ -18,3 +18,5 @@ thiserror.workspace = true
 
 [dev-dependencies]
 hex = "0.4"
+nibiru-node-wasm-host = { path = "../wasm-host" }
+tempfile = "3"

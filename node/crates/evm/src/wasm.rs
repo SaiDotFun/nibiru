@@ -39,8 +39,8 @@ pub enum WasmError {
 
 pub struct Instantiate<'a> {
     pub creator: &'a [u8],
-    /// Bech32, or empty for no admin.
-    pub admin: &'a str,
+    /// Bech32, or empty for no admin. Any bytes, as for `label`.
+    pub admin: &'a [u8],
     pub code_id: u64,
     pub msg: &'a [u8],
     /// Any bytes: the check must refuse a label that is not UTF-8.
@@ -234,7 +234,7 @@ impl Run<'_, '_, WasmPrecompile<'_>> {
         let caller = self.call.true_caller;
         let msg = Instantiate {
             creator: &caller[..],
-            admin: &admin.string(),
+            admin: &text::to_bytes(&admin.string()),
             code_id: code_id.uint().saturating_to(),
             msg: &msg.bytes(),
             label: &text::to_bytes(&label.string()),
