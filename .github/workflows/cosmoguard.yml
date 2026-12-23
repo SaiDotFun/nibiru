@@ -97,6 +97,8 @@ jobs:
     name: short fuzz pass
     if: github.event_name != 'schedule' || github.repository == 'SaiDotFun/nibiru'
     runs-on: ubuntu-latest
+    # The 8 targets take about 3 minutes on PRs and 42 on the daily run.
+    timeout-minutes: ${{ github.event_name == 'schedule' && 60 || 10 }}
     steps:
       - uses: actions/checkout@v7
 
@@ -110,6 +112,15 @@ jobs:
         env:
           FUZZTIME: ${{ github.event_name == 'schedule' && '5m' || '10s' }}
         run: make fuzz FUZZTIME="$FUZZTIME"
+
+      # Commit a failing input with its fix. Every `go test` then replays it.
+      - name: Upload failing inputs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: cosmoguard-fuzz
+          path: lib/cosmoguard/**/testdata/fuzz/**
+          if-no-files-found: ignore
 
   govulncheck:
     name: govulncheck
