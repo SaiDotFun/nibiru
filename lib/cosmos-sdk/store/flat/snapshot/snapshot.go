@@ -12,6 +12,7 @@ package snapshot
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -42,6 +43,10 @@ var tableSize uint64 = 64 << 20
 // Finish, so state whose extensions were never restored is recognizable.
 var unfinishedKey = flat.MetaKey("restore/unfinished")
 
+// oldestKey holds the oldest height with history as a big-endian uint64. A
+// restored database has none before the snapshot. The backfill lowers it later.
+var oldestKey = flat.MetaKey("backfill/oldest")
+
 var (
 	// ErrAppHash means the records do not produce the trusted app hash.
 	ErrAppHash = errors.New("app hash mismatch")
@@ -55,8 +60,9 @@ type Record struct {
 	Value []byte
 }
 
-// MetaFunc returns the NSMeta records that make restored state loadable, such
-// as commit info and history coverage. They are installed with the records.
+// MetaFunc returns the NSMeta records that make restored state loadable, which
+// are the commit info and latest height. Restore adds the history coverage. All
+// of them are installed with the live records.
 type MetaFunc func(info storetypes.CommitInfo) ([]Record, error)
 
 // commitInfo combines store summaries as a commit at height does.
@@ -194,7 +200,7 @@ func Restore(
 	if err != nil {
 		return next, err
 	}
-	if err := tables.setMeta(records); err != nil {
+	if err := tables.setMeta(height, records); err != nil {
 		return next, err
 	}
 	if err := tables.finishTable(); err != nil {
@@ -326,8 +332,11 @@ func (t *tableWriter) set(key, value []byte) error {
 	return nil
 }
 
-func (t *tableWriter) setMeta(records []Record) error {
-	records = append([]Record{{Key: unfinishedKey}}, records...)
+func (t *tableWriter) setMeta(height int64, records []Record) error {
+	records = append([]Record{
+		{Key: unfinishedKey},
+		{Key: oldestKey, Value: binary.BigEndian.AppendUint64(nil, uint64(height))},
+	}, records...)
 	slices.SortFunc(records, func(a, b Record) int { return bytes.Compare(a.Key, b.Key) })
 	for i, rec := range records {
 		if len(rec.Key) < 2 || rec.Key[0] != flat.NSMeta {

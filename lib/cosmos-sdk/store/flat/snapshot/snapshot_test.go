@@ -152,7 +152,9 @@ func requireSameState(t *testing.T, want, got *node) {
 	t.Helper()
 	records := got.dump(t)
 	require.Contains(t, records, string(commitKey))
+	require.Equal(t, "\x00\x00\x00\x00\x00\x00\x00\x07", records[string(oldestKey)])
 	delete(records, string(commitKey))
+	delete(records, string(oldestKey))
 	require.Equal(t, want.dump(t), records)
 }
 
@@ -397,7 +399,6 @@ func TestManagerRoundTrip(t *testing.T) {
 	list, err := m.List()
 	require.NoError(t, err)
 	require.Len(t, list, 1)
-	require.NoError(t, target.db.Delete(commitKey, pebble.Sync))
 	again, err := newManager(t, t.TempDir(), target, ext).Create(testHeight)
 	require.NoError(t, err)
 	joined := sha256.Sum256(bytes.Join(chunks, nil))
