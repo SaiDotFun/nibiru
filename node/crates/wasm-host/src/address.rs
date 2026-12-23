@@ -30,9 +30,13 @@ pub fn encode(address: &[u8]) -> String {
 
 /// Decodes text that may not be UTF-8.
 pub(crate) fn decode_bytes(text: &[u8]) -> Result<Vec<u8>, String> {
-    let text = std::str::from_utf8(text)
-        .map_err(|_| bech32_error("invalid character in string"))?;
-    decode(text)
+    match std::str::from_utf8(text) {
+        Ok(text) => decode(text),
+        Err(_) => {
+            let error = decode_cosmos(text).err().unwrap_or_default();
+            Err(bech32_error(error))
+        }
+    }
 }
 
 pub fn decode(human: &str) -> Result<Vec<u8>, String> {
@@ -43,7 +47,7 @@ pub fn decode(human: &str) -> Result<Vec<u8>, String> {
         Ok((prefix, words, Variant::Bech32)) if human.len() <= 1023 => {
             (prefix, words)
         }
-        _ => decode_cosmos(human).map_err(bech32_error)?,
+        _ => decode_cosmos(human.as_bytes()).map_err(bech32_error)?,
     };
     let bytes = Vec::from_base32(&words)
         .map_err(|_| bech32_error("invalid incomplete group"))?;
@@ -61,12 +65,12 @@ fn bech32_error(error: impl std::fmt::Display) -> String {
 }
 
 // Match the Cosmos decoder's error strings and its longer allowed HRP.
-fn decode_cosmos(human: &str) -> Result<(String, Vec<u5>), String> {
-    if !(8..=1023).contains(&human.len()) {
-        return Err(format!("invalid bech32 string length {}", human.len()));
+fn decode_cosmos(text: &[u8]) -> Result<(String, Vec<u5>), String> {
+    if !(8..=1023).contains(&text.len()) {
+        return Err(format!("invalid bech32 string length {}", text.len()));
     }
     let (mut upper, mut lower) = (false, false);
-    for byte in human.bytes() {
+    for &byte in text {
         if !(33..=126).contains(&byte) {
             return Err(format!(
                 "invalid character in string: '{}'",
@@ -79,7 +83,8 @@ fn decode_cosmos(human: &str) -> Result<(String, Vec<u5>), String> {
             return Err("string not all lowercase or all uppercase".into());
         }
     }
-    let human = human.to_ascii_lowercase();
+    // Every byte is ASCII here.
+    let human = String::from_utf8_lossy(text).to_ascii_lowercase();
     let separator = human.rfind('1').unwrap_or(0);
     if separator == 0 || separator + 7 > human.len() {
         let index = human.rfind('1').map_or(-1, |index| index as isize);
@@ -130,6 +135,16 @@ fn verify_length(address: &[u8]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_text_fails_with_the_words_of_go() {
+        let error = |text: &[u8]| decode_bytes(text).unwrap_err();
+        let failed = "decoding bech32 failed: ";
+        let short = format!("{failed}invalid bech32 string length 1");
+        assert_eq!(error(b"\xff"), short);
+        let long = format!("{failed}invalid character in string: 'ÿ'");
+        assert_eq!(error(b"nibi1aaaa\xff"), long);
+    }
 
     #[test]
     fn nibi_addresses_preserve_bytes_and_charge_vm_gas() {

@@ -286,8 +286,9 @@ pub struct MsgStoreAndInstantiateContract {
     pub source: Vec<u8>,
     #[prost(bytes = "vec", tag = "11")]
     pub builder: Vec<u8>,
-    #[prost(bytes = "vec", tag = "12")]
-    pub code_hash: Vec<u8>,
+    /// Go tells an empty hash from an absent one.
+    #[prost(bytes = "vec", optional, tag = "12")]
+    pub code_hash: Option<Vec<u8>>,
 }
 
 #[derive(Clone, PartialEq, Message)]

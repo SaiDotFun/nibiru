@@ -37,7 +37,10 @@ fn parse_admin(text: &[u8]) -> Result<String> {
 
 /// Reads amounts as Go does when it decodes the message, so a bad one fails
 /// before any other check.
-fn read_funds(funds: &[proto::Coin]) -> Result<Vec<(&str, Int)>> {
+fn read_funds<'a>(
+    name: &str,
+    funds: &'a [proto::Coin],
+) -> Result<Vec<(&'a str, Int)>> {
     funds
         .iter()
         .map(|coin| {
@@ -46,7 +49,7 @@ fn read_funds(funds: &[proto::Coin]) -> Result<Vec<(&str, Int)>> {
             }
             Int::parse(coin.amount.as_bytes())
                 .map(|amount| (coin.denom.as_str(), amount))
-                .ok_or_else(|| cannot_unpack("invalid coin amount"))
+                .ok_or_else(|| cannot_unpack(name))
         })
         .collect()
 }
@@ -79,8 +82,11 @@ fn check_funds(funds: Vec<(&str, Int)>) -> Result<Vec<Coin>> {
     Ok(coins)
 }
 
-fn cannot_unpack(e: impl std::fmt::Display) -> Error {
-    wasm::INVALID_MSG.wrap(format!("Cannot unpack proto message: {e}"))
+/// Go's error for a message it cannot decode. It has no further detail.
+fn cannot_unpack(name: &str) -> Error {
+    wasm::INVALID_MSG.wrap(format!(
+        "Cannot unpack proto message with type URL: {TYPE_PREFIX}{name}"
+    ))
 }
 
 fn check_payload(msg: &[u8]) -> Result<()> {
@@ -158,15 +164,24 @@ fn check_salt(salt: &[u8]) -> Result<()> {
 }
 
 /// Either none of the three is set, or all are valid.
-fn check_source(source: &[u8], builder: &[u8], code_hash: &[u8]) -> Result<()> {
-    if source.is_empty() && builder.is_empty() && code_hash.is_empty() {
+fn check_source(
+    source: &[u8],
+    builder: &[u8],
+    code_hash: Option<&[u8]>,
+) -> Result<()> {
+    let no_hash = code_hash.is_none_or(<[u8]>::is_empty);
+    if source.is_empty() && builder.is_empty() && no_hash {
         return Ok(());
     }
-    let problem = if !is_request_uri(source) {
+    let problem = if source.is_empty() {
+        "source is required"
+    } else if !is_request_uri(source) {
         "source"
+    } else if builder.is_empty() {
+        "builder is required"
     } else if !is_docker_ref(builder) {
         "builder"
-    } else if code_hash.is_empty() {
+    } else if code_hash.is_none() {
         "code hash is required"
     } else {
         return Ok(());
@@ -204,6 +219,8 @@ pub trait ValidateBasic: Message + Default {
     fn validate_basic(&self) -> Result<()>;
     /// The one account that must sign.
     fn signer(&self) -> &[u8];
+    /// The type's name within `cosmwasm.wasm.v1`.
+    fn name(&self) -> &'static str;
 }
 
 macro_rules! validate {
@@ -217,6 +234,9 @@ macro_rules! validate {
             fn signer(&self) -> &[u8] {
                 &self.$signer
             }
+            fn name(&self) -> &'static str {
+                stringify!($name)
+            }
         }
     )*};
 }
@@ -228,29 +248,29 @@ validate! {
         check_permission(&m.instantiate_permission);
     }
     MsgInstantiateContract(m) signed by sender {
-        read_funds(&m.funds);
+        read_funds(m.name(), &m.funds);
         parse_address(&m.sender, "sender");
         check_code_id(m.code_id);
         check_label(&m.label);
-        check_funds(read_funds(&m.funds)?);
+        check_funds(read_funds(m.name(), &m.funds)?);
         parse_admin(&m.admin);
         check_payload(&m.msg);
     }
     MsgInstantiateContract2(m) signed by sender {
-        read_funds(&m.funds);
+        read_funds(m.name(), &m.funds);
         parse_address(&m.sender, "sender");
         check_code_id(m.code_id);
         check_label(&m.label);
-        check_funds(read_funds(&m.funds)?);
+        check_funds(read_funds(m.name(), &m.funds)?);
         parse_admin(&m.admin);
         check_payload(&m.msg);
         check_salt(&m.salt);
     }
     MsgExecuteContract(m) signed by sender {
-        read_funds(&m.funds);
+        read_funds(m.name(), &m.funds);
         parse_address(&m.sender, "sender");
         parse_address(&m.contract, "contract");
-        check_funds(read_funds(&m.funds)?);
+        check_funds(read_funds(m.name(), &m.funds)?);
         check_payload(&m.msg);
     }
     MsgMigrateContract(m) signed by sender {
@@ -304,12 +324,12 @@ validate! {
         check_payload(&m.msg);
     }
     MsgStoreAndInstantiateContract(m) signed by authority {
-        read_funds(&m.funds);
+        read_funds(m.name(), &m.funds);
         parse_address(&m.authority, "authority");
         check_label(&m.label);
-        check_funds(read_funds(&m.funds)?);
+        check_funds(read_funds(m.name(), &m.funds)?);
         parse_admin(&m.admin);
-        check_source(&m.source, &m.builder, &m.code_hash);
+        check_source(&m.source, &m.builder, m.code_hash.as_deref());
         check_payload(&m.msg);
         check_code(&m.wasm_byte_code);
         check_permission(&m.instantiate_permission);
@@ -332,8 +352,8 @@ validate! {
 }
 
 /// Decodes and checks one message.
-fn read<M: ValidateBasic>(bytes: &[u8]) -> Result<M> {
-    let msg = M::decode(bytes).map_err(cannot_unpack)?;
+fn read<M: ValidateBasic>(name: &str, bytes: &[u8]) -> Result<M> {
+    let msg = M::decode(bytes).map_err(|_| cannot_unpack(name))?;
     msg.validate_basic()?;
     Ok(msg)
 }
@@ -370,21 +390,17 @@ macro_rules! with_message_type {
     };
 }
 
-fn unknown_type(type_url: &str) -> Error {
-    cannot_unpack(format!("unknown type URL {type_url}"))
-}
-
 /// Checks a message of this module without running it, as Go does when a
 /// transaction arrives. Returns the address that must sign.
 pub fn validate_message(msg: &AnyMsg) -> Result<Vec<u8>> {
+    let name = msg.type_url.strip_prefix(TYPE_PREFIX).unwrap_or_default();
     macro_rules! check {
         ($type:ty) => {
-            address::decode_bytes(read::<$type>(&msg.value)?.signer())
+            address::decode_bytes(read::<$type>(name, &msg.value)?.signer())
                 .map_err(Error::undefined)
         };
     }
-    let name = msg.type_url.strip_prefix(TYPE_PREFIX).unwrap_or_default();
-    with_message_type!(name, check, Err(unknown_type(&msg.type_url)))
+    with_message_type!(name, check, Err(cannot_unpack(name)))
 }
 
 /// A checked message with its parsed sender, on its way to the host.
@@ -436,7 +452,7 @@ impl Run for MsgInstantiateContract {
             admin: &parse_admin(&self.admin)?,
             msg: &self.msg,
             label: &text(&self.label)?,
-            funds: &check_funds(read_funds(&self.funds)?)?,
+            funds: &check_funds(read_funds(self.name(), &self.funds)?)?,
             address: AddressKind::Classic,
         };
         let (contract, data) = host.instantiate(ctx, state, new, policy)?;
@@ -460,7 +476,7 @@ impl Run for MsgInstantiateContract2 {
             admin: &parse_admin(&self.admin)?,
             msg: &self.msg,
             label: &text(&self.label)?,
-            funds: &check_funds(read_funds(&self.funds)?)?,
+            funds: &check_funds(read_funds(self.name(), &self.funds)?)?,
             address: AddressKind::Predictable {
                 salt: &self.salt,
                 fix_msg: self.fix_msg,
@@ -476,7 +492,7 @@ impl Run for MsgInstantiateContract2 {
 impl Run for MsgExecuteContract {
     fn run(self, host: &WasmHost, call: Call) -> Result<Vec<u8>> {
         let contract = parse_address(&self.contract, "contract")?;
-        let funds = check_funds(read_funds(&self.funds)?)?;
+        let funds = check_funds(read_funds(self.name(), &self.funds)?)?;
         let Call {
             ctx, state, sender, ..
         } = call;
@@ -604,7 +620,7 @@ impl Run for MsgStoreAndInstantiateContract {
             sender,
             policy,
         } = call;
-        let access = self.instantiate_permission;
+        let access = self.instantiate_permission.clone();
         let (code_id, _) = host.store_code(
             ctx,
             state,
@@ -619,7 +635,7 @@ impl Run for MsgStoreAndInstantiateContract {
             admin: &parse_admin(&self.admin)?,
             msg: &self.msg,
             label: &text(&self.label)?,
-            funds: &check_funds(read_funds(&self.funds)?)?,
+            funds: &check_funds(read_funds(self.name(), &self.funds)?)?,
             address: AddressKind::Classic,
         };
         let (contract, data) = host.instantiate(ctx, state, new, policy)?;
@@ -740,7 +756,7 @@ impl WasmHost {
     ) -> Result<Vec<u8>> {
         macro_rules! run {
             ($type:ty) => {{
-                let msg: $type = read(bytes)?;
+                let msg: $type = read(name, bytes)?;
                 let sender = address::decode_bytes(msg.signer())
                     .map_err(Error::undefined)?;
                 if sender != signer {
@@ -759,7 +775,7 @@ impl WasmHost {
                 )
             }};
         }
-        with_message_type!(name, run, Err(unknown_type(name)))
+        with_message_type!(name, run, Err(cannot_unpack(name)))
     }
 
     /// Runs a message of this module in a transaction. The caller branches the
@@ -890,7 +906,7 @@ mod tests {
                 denom: "unibi".into(),
                 amount: amount.into(),
             };
-            read_funds(&[coin])
+            read_funds("Msg", &[coin])
                 .and_then(check_funds)
                 .map(|c| c[0].amount)
         };
@@ -903,6 +919,23 @@ mod tests {
         assert_eq!(failed("-1"), "codespace: sdk, code: 10");
         assert_eq!(failed("0"), "codespace: sdk, code: 10");
         assert_eq!(failed(""), "panic");
+    }
+
+    #[test]
+    fn a_source_reference_is_whole_or_absent() {
+        let (uri, image) = (&b"https://a.b/c"[..], &b"a.b/c:1"[..]);
+        for (source, builder, hash, good) in [
+            (&b""[..], &b""[..], None, true),
+            (b"", b"", Some(&b""[..]), true),
+            (uri, image, Some(b"hash"), true),
+            (uri, image, Some(b""), true),
+            (uri, image, None, false),
+            (uri, b"", Some(b"hash"), false),
+            (b"", image, Some(b"hash"), false),
+            (b"", b"", Some(b"hash"), false),
+        ] {
+            assert_eq!(check_source(source, builder, hash).is_ok(), good);
+        }
     }
 
     #[test]

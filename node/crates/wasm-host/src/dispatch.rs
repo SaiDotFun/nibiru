@@ -187,25 +187,24 @@ impl WasmHost {
         Ok((events, data))
     }
 
-    /// Tries the Go node's handlers in order. An unknown message goes on to
-    /// the next, so a burn runs even behind an unknown message.
-    fn dispatch(
+    /// Runs one message. The result of a custom part is final. Any other
+    /// message that is unknown leaves its burn, if it has one.
+    pub(crate) fn dispatch(
         &self,
         ctx: &Ctx,
         state: &mut State,
         contract: &[u8],
         mut msg: CosmosMsg,
     ) -> Result<Vec<u8>> {
+        if let Some(custom) = msg.custom.0.take() {
+            self.role_message(ctx, state, contract, custom)?;
+            return Ok(vec![]);
+        }
         let burn = msg.bank.as_mut().and_then(|bank| bank.burn.take());
-        let result = match msg.custom.0.take() {
-            Some(custom) => self
-                .role_message(ctx, state, contract, custom)
-                .map(|()| vec![]),
-            None => match encode(contract, msg) {
-                Ok(None) => Ok(vec![]),
-                Ok(Some(msg)) => self.run_any(ctx, state, contract, &msg),
-                Err(error) => Err(error),
-            },
+        let result = match encode(contract, msg) {
+            Ok(None) => Ok(vec![]),
+            Ok(Some(msg)) => self.run_any(ctx, state, contract, &msg),
+            Err(error) => Err(error),
         };
         match (result, burn) {
             (Err(error), Some(burn)) if error.is(&wasm::UNKNOWN_MSG) => {
@@ -270,6 +269,10 @@ impl WasmHost {
 
 fn unknown_message() -> Error {
     wasm::UNKNOWN_MSG.wrap("no handler found")
+}
+
+fn unknown_variant(kind: &str) -> Error {
+    wasm::UNKNOWN_MSG.wrap(format!("unknown variant of {kind}"))
 }
 
 fn contract_event(
@@ -406,7 +409,7 @@ fn any(type_url: &str, msg: impl Message) -> AnyMsg {
 pub(crate) fn encode(contract: &[u8], msg: CosmosMsg) -> Result<Option<AnyMsg>> {
     let sender = address::encode(contract);
     let any = if let Some(bank) = msg.bank {
-        let send = bank.send.ok_or_else(unknown_message)?;
+        let send = bank.send.ok_or_else(|| unknown_variant("Bank"))?;
         if send.amount.is_empty() {
             return Ok(None);
         }
@@ -436,7 +439,9 @@ pub(crate) fn encode(contract: &[u8], msg: CosmosMsg) -> Result<Option<AnyMsg>> 
                 },
             )
         } else {
-            let fund = msg.fund_community_pool.ok_or_else(unknown_message)?;
+            let fund = msg
+                .fund_community_pool
+                .ok_or_else(|| unknown_variant("Distribution"))?;
             any(
                 "/cosmos.distribution.v1beta1.MsgFundCommunityPool",
                 MsgFundCommunityPool {
@@ -466,7 +471,8 @@ pub(crate) fn encode(contract: &[u8], msg: CosmosMsg) -> Result<Option<AnyMsg>> 
                 },
             )
         } else {
-            let undelegate = msg.undelegate.ok_or_else(unknown_message)?;
+            let undelegate =
+                msg.undelegate.ok_or_else(|| unknown_variant("Staking"))?;
             any(
                 "/cosmos.staking.v1beta1.MsgUndelegate",
                 MsgUndelegate {
@@ -499,12 +505,13 @@ pub(crate) fn encode(contract: &[u8], msg: CosmosMsg) -> Result<Option<AnyMsg>> 
                 },
             )
         } else {
-            let vote = msg.vote_weighted.ok_or_else(unknown_message)?;
+            let vote =
+                msg.vote_weighted.ok_or_else(|| unknown_variant("gov"))?;
             let mut options = vec![];
             for (i, weighted) in vote.options.iter().enumerate() {
                 options.push(WeightedVoteOption {
-                    weight: decimal(&weighted.weight).ok_or_else(|| {
-                        Error::undefined("invalid decimal string")
+                    weight: decimal(&weighted.weight).map_err(|e| {
+                        Error::undefined(e)
                             .wrap(format!("weight for vote {}", i + 1))
                     })?,
                     option: option(weighted.option)?,
@@ -521,7 +528,7 @@ pub(crate) fn encode(contract: &[u8], msg: CosmosMsg) -> Result<Option<AnyMsg>> 
             )
         }
     } else {
-        return Err(unknown_message());
+        return Err(unknown_variant("Wasm"));
     };
     Ok(Some(any))
 }
@@ -583,7 +590,7 @@ fn encode_wasm(sender: String, msg: WasmMsg) -> Result<AnyMsg> {
             },
         )
     } else {
-        let msg = msg.update_admin.ok_or_else(unknown_message)?;
+        let msg = msg.update_admin.ok_or_else(|| unknown_variant("Wasm"))?;
         any(
             "/cosmwasm.wasm.v1.MsgUpdateAdmin",
             MsgUpdateAdmin {
@@ -596,44 +603,56 @@ fn encode_wasm(sender: String, msg: WasmMsg) -> Result<AnyMsg> {
 }
 
 /// Go's `LegacyNewDecFromStr`, written out with all 18 decimals.
-fn decimal(text: &str) -> Option<String> {
+fn decimal(text: &str) -> Result<String, String> {
     const PRECISION: usize = 18;
     let (negative, text) = match text.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, text),
     };
-    let (whole, fraction) = match text.split_once('.') {
-        Some((whole, fraction)) if whole.is_empty() || fraction.is_empty() => {
-            return None
+    if text.is_empty() {
+        return Err("decimal string cannot be empty".into());
+    }
+    let parts: Vec<&str> = text.split('.').collect();
+    let (whole, fraction) = match parts[..] {
+        [whole] => (whole, ""),
+        [whole, fraction] if whole.is_empty() || fraction.is_empty() => {
+            return Err("invalid decimal length".into())
         }
-        Some(parts) => parts,
-        None => (text, ""),
+        [whole, fraction] => (whole, fraction),
+        _ => return Err("invalid decimal string".into()),
     };
-    if text.is_empty() || fraction.len() > PRECISION {
-        return None;
+    if fraction.len() > PRECISION {
+        let over = PRECISION as i64 - fraction.len() as i64;
+        return Err(format!(
+            "value '{text}' exceeds max precision by {over} decimal places: \
+             max precision {PRECISION}"
+        ));
     }
     // Go joins the parts and parses an integer, which may have its own sign.
-    let joined = format!("{whole}{fraction:0<PRECISION$}");
+    let zeros = "0".repeat(PRECISION - fraction.len());
+    let joined = [whole, fraction, &zeros].concat();
     let (inner_negative, digits) = match joined.as_bytes()[0] {
         b'-' => (true, &joined[1..]),
         b'+' => (false, &joined[1..]),
         _ => (false, joined.as_str()),
     };
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
+        return Err(format!(
+            "failed to set decimal string with base 10: {joined}"
+        ));
     }
-    let value = U512::from_str_radix(digits, 10).ok()?;
     let one = U512::from(10u64.pow(PRECISION as u32));
-    if value >= one << 256 {
-        return None;
-    }
+    let value = U512::from_str_radix(digits, 10)
+        .ok()
+        .filter(|value| *value < one << 256)
+        .ok_or("out of range: invalid decimal string")?;
     let sign = if negative != inner_negative && !value.is_zero() {
         "-"
     } else {
         ""
     };
     let (whole, fraction) = value.div_rem(one);
-    Some(format!("{sign}{whole}.{fraction:0>PRECISION$}"))
+    Ok(format!("{sign}{whole}.{fraction:0>PRECISION$}"))
 }
 
 #[cfg(test)]
@@ -707,7 +726,7 @@ mod tests {
             "1.-2",
             "---1",
         ] {
-            assert!(decimal(bad).is_none(), "{bad}");
+            assert!(decimal(bad).is_err(), "{bad}");
         }
     }
 }
