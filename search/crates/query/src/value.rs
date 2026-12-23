@@ -40,8 +40,8 @@ impl Timestamp {
             if digits == 0 {
                 return None;
             }
-            for i in 0..9 {
-                let digit = if i < digits { fraction[i] - b'0' } else { 0 };
+            let digit_values = fraction[..digits].iter().map(|b| b - b'0');
+            for digit in digit_values.chain(std::iter::repeat(0)).take(9) {
                 nanos = nanos * 10 + u32::from(digit);
             }
             rest = &fraction[digits..];
