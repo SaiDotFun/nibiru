@@ -38,6 +38,10 @@ func TestOutOfOrder(t *testing.T) {
 			{priority: 8, nonce: 3, address: sa},
 			{priority: 6, nonce: 2, address: sa},
 		},
+		{ // each sender's nonces are in order, the priorities are not
+			{priority: 10, nonce: 1, address: sa},
+			{priority: 20, nonce: 1, address: sb},
+		},
 	}
 
 	for _, outOfOrder := range outOfOrders {
