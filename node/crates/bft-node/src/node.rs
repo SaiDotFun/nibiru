@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use nibiru_bft::{EvidencePool, TxLimits, TxPool, TxPoolGuard};
 use nibiru_bft_crypto::{NodeKey, PrivateKey};
+use nibiru_bft_mempool::Pool;
 use nibiru_bft_p2p::{NodeInfo, Switch, SwitchBuilder};
 use nibiru_bft_state::{handshake, Executor, Genesis, Store};
 use nibiru_bft_types::proto::abci::ExecTxResult;
@@ -12,8 +13,7 @@ use tokio::sync::oneshot;
 use tokio::task::{spawn_blocking, JoinHandle};
 
 use crate::validator::{
-    check_mainnet, or_stop, refuse_mainnet, refuse_mainnet_application,
-    Validator,
+    check_mainnet, refuse_mainnet, refuse_mainnet_application, Validator,
 };
 use crate::{statesync, Config, Result};
 
@@ -32,7 +32,12 @@ pub struct Node {
     pub store: Arc<Store>,
     pub executor: Arc<Executor>,
     pub switch: Switch,
-    work: JoinHandle<Result<()>>,
+    /// Takes transactions and passes them on. `None` for a follower.
+    /// Whoever calls `check_tx` must stop the node on `Rejected::App`: the
+    /// application has failed, and the pool cannot stop the node itself.
+    pub txs: Option<Arc<Pool>>,
+    /// `None` once `wait` has returned its result.
+    work: Option<JoinHandle<Result<()>>>,
 }
 
 impl Node {
@@ -116,14 +121,21 @@ impl Node {
         }
         let (switch, _) = builder.start(config.listen()?).await?;
 
+        let pool = validator.as_ref().map(Validator::txs);
         let work = match validator {
-            None => tokio::spawn(nibiru_bft_blocksync::follow(
-                events,
-                switch.clone(),
-                store.clone(),
-                executor.clone(),
-                state,
-            )),
+            None => {
+                let sync = tokio::spawn(nibiru_bft_blocksync::follow(
+                    events,
+                    switch.clone(),
+                    store.clone(),
+                    executor.clone(),
+                    state,
+                ));
+                let switch = switch.clone();
+                tokio::spawn(async move {
+                    or_stop(&switch, async { sync.await? }).await
+                })
+            }
             Some(validator) => {
                 let (hand_over, synced) = oneshot::channel();
                 let sync = nibiru_bft_blocksync::catch_up(
@@ -148,21 +160,44 @@ impl Node {
             store,
             executor,
             switch,
-            work,
+            txs: pool,
+            work: Some(work),
         })
     }
 
-    /// Runs until a part fails, which means that the node must stop.
+    /// Runs until a part fails, and returns why. By then every part has ended
+    /// and every connection is closed.
     pub async fn wait(&mut self) -> Result<()> {
-        (&mut self.work).await?
+        let Some(work) = &mut self.work else {
+            return Ok(());
+        };
+        let ended = work.await;
+        self.work = None;
+        ended?
     }
 
-    /// Finishes the block in progress and closes every connection.
+    /// Finishes the block in progress and closes every connection. Returns an
+    /// error that `wait` has not returned.
     pub async fn stop(self) -> Result<()> {
         // Everything ends when the switch closes the queues.
         self.switch.stop().await;
-        self.work.await?
+        match self.work {
+            Some(work) => work.await?,
+            None => Ok(()),
+        }
     }
+}
+
+/// Stops the switch if `part` fails.
+pub(crate) async fn or_stop(
+    switch: &Switch,
+    part: impl Future<Output = Result<()>>,
+) -> Result<()> {
+    let ended = part.await;
+    if ended.is_err() {
+        switch.stop().await;
+    }
+    ended
 }
 
 /// Returns only when both have ended, because consensus can sign until then. If
