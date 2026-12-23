@@ -87,6 +87,20 @@ func (b Backend) Open(db dbm.DB, model *Model) (*Node, error) {
 	return n, err
 }
 
+// Close stops the store's background work, if it has any. It does not close
+// the database.
+func (n *Node) Close() error { return closeStore(n.MS) }
+
+func closeStore(ms types.CommitMultiStore) error {
+	switch c := ms.(type) {
+	case interface{ Close() error }:
+		return c.Close()
+	case interface{ Close() }:
+		c.Close()
+	}
+	return nil
+}
+
 // Next is the height of the next block to run.
 func (n *Node) Next() int64 {
 	if last := n.MS.LastCommitID().Version; last > 0 {

@@ -43,6 +43,9 @@ func (r crashRun) advance(fs *CrashFS, committed func(int64), hash func([]byte))
 	opened := node.Next()
 	for h := opened; h <= r.model.Tip(); h++ {
 		if block := r.model.Block(h); h > opened && (block.Restart || block.Upgrades != nil) {
+			if err := node.Close(); err != nil {
+				return err
+			}
 			if err := db.Close(); err != nil {
 				return err
 			}
@@ -59,6 +62,9 @@ func (r crashRun) advance(fs *CrashFS, committed func(int64), hash func([]byte))
 		}
 		committed(h)
 		hash(appHash)
+	}
+	if err := node.Close(); err != nil {
+		return err
 	}
 	return db.Close()
 }
@@ -89,6 +95,9 @@ func (r crashRun) crashOnce(fs *CrashFS, n int, durable int64, rng, tear *rand.R
 	defer db.Close()
 	ms := r.backend.New(db)
 	height := ms.LastCommitID().Version
+	if err := closeStore(ms); err != nil {
+		return 0, crashed, err
+	}
 	first := r.model.Script.InitialHeight
 	next := max(acked.Load()+1, first)
 	if height != acked.Load() && height != next {
@@ -98,6 +107,7 @@ func (r crashRun) crashOnce(fs *CrashFS, n int, durable int64, rng, tear *rand.R
 	if err != nil {
 		return height, crashed, fmt.Errorf("load height %d: %w", height, err)
 	}
+	defer node.Close()
 	if height == 0 {
 		return 0, crashed, nil
 	}
@@ -140,6 +150,7 @@ func (r crashRun) finish(fs *CrashFS, height int64, rng *rand.Rand) error {
 	if err != nil {
 		return err
 	}
+	defer node.Close()
 	if err := node.CheckTip(rng); err != nil {
 		return err
 	}
@@ -166,6 +177,7 @@ func (r crashRun) prepare(t *testing.T) (*CrashFS, int64) {
 	require.NoError(t, err)
 	_, err = node.RunBlock(nil)
 	require.NoError(t, err)
+	require.NoError(t, node.Close())
 	require.NoError(t, db.Close())
 	return fs, r.model.Script.InitialHeight
 }

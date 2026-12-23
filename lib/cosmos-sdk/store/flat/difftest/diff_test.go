@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
+	pruningtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 )
@@ -75,6 +76,7 @@ func runScript(t *testing.T, b Backend, model *Model, rng *rand.Rand) ([][]byte,
 		if block.Restart || block.Upgrades != nil {
 			collect()
 			last := node.MS.LastCommitID()
+			require.NoError(t, node.Close())
 			require.NoError(t, db.Close())
 			db, err = openPebble(fs)
 			require.NoError(t, err)
@@ -94,6 +96,7 @@ func runScript(t *testing.T, b Backend, model *Model, rng *rand.Rand) ([][]byte,
 	}
 	require.NoError(t, node.CheckHistory(first, rng))
 	collect()
+	require.NoError(t, node.Close())
 	require.NoError(t, db.Close())
 	return hashes, writes
 }
@@ -115,4 +118,97 @@ func TestDifferential(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestRollback drops the newest blocks, then follows a different chain.
+func TestRollback(t *testing.T) {
+	forEachBackend(t, func(t *testing.T, b Backend) {
+		for seed := int64(0); seed < 6; seed++ {
+			t.Run(fmt.Sprintf("seed%d", seed), func(t *testing.T) {
+				t.Parallel()
+				rng := rand.New(rand.NewSource(seed))
+				cfg := Config{Blocks: 16, Stores: 3}
+				old, other := Generate(seed, cfg), Generate(seed+1000, cfg)
+				keep := 1 + rng.Intn(14)
+				fork := old
+				fork.Blocks = append(append([]Block{}, old.Blocks[:keep]...), other.Blocks[keep:]...)
+				oldModel, forkModel := NewModel(old), NewModel(fork)
+				want, _ := runScript(t, b, forkModel, rng)
+
+				fs := newFS(t)
+				db, err := openPebble(fs)
+				require.NoError(t, err)
+				node, err := b.Open(db, oldModel)
+				require.NoError(t, err)
+				for range old.Blocks {
+					_, err := node.RunBlock(nil)
+					require.NoError(t, err)
+				}
+				require.NoError(t, node.MS.RollbackToVersion(int64(keep)))
+				require.Equal(t, want[keep-1], node.MS.LastCommitID().Hash)
+				require.NoError(t, node.CheckTip(rng))
+				require.NoError(t, node.CheckHistory(1, rng))
+				require.NoError(t, node.Close())
+				require.NoError(t, db.Close())
+
+				db, err = openPebble(fs)
+				require.NoError(t, err)
+				node, err = b.Open(db, forkModel)
+				require.NoError(t, err)
+				for h := keep; h < len(fork.Blocks); h++ {
+					hash, err := node.RunBlock(rng)
+					require.NoError(t, err)
+					require.Equal(t, want[h], hash, "height %d", h+1)
+				}
+				require.NoError(t, node.CheckHistory(1, rng))
+				require.NoError(t, node.Close())
+				require.NoError(t, db.Close())
+			})
+		}
+	})
+}
+
+// TestPruning checks that pruning changes no app hash, keeps the recent
+// heights, and never serves a wrong older one.
+func TestPruning(t *testing.T) {
+	const keepRecent = 6
+	forEachBackend(t, func(t *testing.T, b Backend) {
+		pruned := b
+		pruned.New = func(db dbm.DB) types.CommitMultiStore {
+			ms := b.New(db)
+			ms.SetPruning(pruningtypes.NewCustomPruningOptions(keepRecent, 5))
+			return ms
+		}
+		for seed := int64(0); seed < 4; seed++ {
+			t.Run(fmt.Sprintf("seed%d", seed), func(t *testing.T) {
+				t.Parallel()
+				rng := rand.New(rand.NewSource(seed))
+				model := NewModel(Generate(seed, Config{Blocks: 40, Stores: 3}))
+				full, _ := newCrashRun(t, b, model)
+
+				db, err := openPebble(newFS(t))
+				require.NoError(t, err)
+				node, err := pruned.Open(db, model)
+				require.NoError(t, err)
+				for h := int64(1); h <= model.Tip(); h++ {
+					hash, err := node.RunBlock(nil)
+					require.NoError(t, err)
+					require.Equal(t, full.hashes[h-1], hash, "height %d", h)
+					require.NoError(t, node.CheckHistory(max(1, h-keepRecent), rng))
+				}
+				gone := 0
+				for h := int64(1); h < model.Tip()-keepRecent; h++ {
+					if _, err := node.MS.CacheMultiStoreWithVersion(h); err != nil {
+						gone++
+						continue
+					}
+					require.NoError(t, node.CheckHeight(h, rng))
+				}
+				t.Logf("%d old heights pruned", gone)
+				require.NotZero(t, gone)
+				require.NoError(t, node.Close())
+				require.NoError(t, db.Close())
+			})
+		}
+	})
 }
