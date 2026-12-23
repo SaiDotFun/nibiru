@@ -346,6 +346,12 @@ async fn a_lookup_behind_the_chain_names_the_missing_heights() {
     let (_dir, port) = serve(&blocks(), FAST, &node, Some(4)).await;
     let (_, body) = get(port, missing).await;
     assert_eq!(body["error"]["data"], "tx (00) not found");
+    // Nobody knows how far the chain goes.
+    let (_dir, port) = serve(&blocks(), FAST, &node, None).await;
+    let (status, body) = get(port, missing).await;
+    let why = body["error"]["data"].as_str().unwrap();
+    assert_eq!(status, 500);
+    assert!(why.contains("asking for the height of the chain"), "{why}");
 }
 
 /// The missing block can hold a later inclusion of the transaction.
@@ -439,6 +445,16 @@ async fn finished_replies_share_a_limit() {
     let (_, body) = post(free, &format!("[{call},{call}]")).await;
     assert!(body[0]["result"].is_object());
     assert_eq!(body[1]["error"]["data"], busy);
+    // So do small ones, once their sum is large.
+    let mut small = blocks();
+    small[0].txs[1].log = "x".repeat(60 << 10);
+    let limits = Limits { reply_bytes: 130 << 10, ..FAST };
+    let (_dir, free) = serve(&small, limits, &node, Some(4)).await;
+    let calls = vec![call; 6].join(",");
+    let (_, body) = post(free, &format!("[{calls}]")).await;
+    let sent = body.as_array().unwrap().iter().filter(|r| r["result"].is_object()).count();
+    // Two of them fill the limit, and one more is still too small to count.
+    assert_eq!(sent, 3, "{sent} of 6 replies were sent");
     // Small replies and the only search place are free meanwhile.
     assert_eq!(get(port, "/health").await.0, 200);
     assert_eq!(get(port, &block_search("block.height = 9")).await.0, 500);

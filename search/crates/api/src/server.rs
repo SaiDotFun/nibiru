@@ -62,7 +62,7 @@ pub struct Server<E> {
 
 type Reply = Response<Full<Bytes>>;
 
-/// Smaller replies are not counted. The connection limit is enough for them.
+/// Smaller bodies are not counted. The connection limit is enough for them.
 const SMALL_REPLY: usize = 64 << 10;
 
 /// A result with its share of the memory for replies.
@@ -200,35 +200,42 @@ impl<E: Engine + 'static> Server<E> {
         let mut cacheable = true;
         let mut replies = Vec::new();
         let mut shares = Vec::new();
+        // Bytes of small replies in this batch that have no share yet.
+        let mut uncounted = 0;
         // A call without an ID is a notification and gets no reply.
         for call in &calls {
             let Some(id) = &call.id else { continue };
-            let Some(method) = METHODS.iter().find(|m| m.name == call.method) else {
+            let method = METHODS.iter().find(|m| m.name == call.method);
+            let (mut reply, mut share) = if let Some(method) = method {
+                let positional = &method.args[..method.positional];
+                let result = match Args::from_json(call.params.as_deref(), positional) {
+                    Ok(args) => self.clone().call(method, args).await,
+                    Err(e) => Err(Failure::Params(e)),
+                };
+                cacheable &= matches!(result, Ok(((_, true), _)));
+                match result {
+                    Ok(((result, _), share)) => (success(id, &result), share),
+                    Err(failure) => (failed(id, failure, "json params"), None),
+                }
+            } else {
                 cacheable = false;
-                let params = call.params.as_deref();
-                let reply = eth::reply(self.clone(), id, &call.method, params).await;
-                let (reply, share) =
-                    reply.unwrap_or_else(|| (error(Some(id), NOT_FOUND, ""), None));
-                replies.push(reply);
-                shares.extend(share);
-                continue;
+                let reply = eth::reply(self.clone(), id, &call.method, call.params.as_deref());
+                reply.await.unwrap_or_else(|| (error(Some(id), NOT_FOUND, ""), None))
             };
-            let positional = &method.args[..method.positional];
-            let result = match Args::from_json(call.params.as_deref(), positional) {
-                Ok(args) => self.clone().call(method, args).await,
-                Err(e) => Err(Failure::Params(e)),
-            };
-            replies.push(match result {
-                Ok(((result, may_cache), share)) => {
-                    cacheable &= may_cache;
-                    shares.extend(share);
-                    success(id, &result)
+            if share.is_none() {
+                uncounted += reply.len();
+                match self.share(uncounted) {
+                    Ok(None) => {}
+                    Ok(held) => (share, uncounted) = (held, 0),
+                    Err(failure) => {
+                        cacheable = false;
+                        uncounted -= reply.len();
+                        reply = failed(id, failure, "json params");
+                    }
                 }
-                Err(failure) => {
-                    cacheable = false;
-                    failed(id, failure, "json params")
-                }
-            });
+            }
+            replies.push(reply);
+            shares.extend(share);
         }
         let body = match &replies[..] {
             [] => return Response::default(),
@@ -296,14 +303,19 @@ impl<E: Engine + 'static> Server<E> {
         drop(cancel);
         let result = ended
             .unwrap_or_else(|_| Err(Failure::Call("the search stopped unexpectedly".into())))?;
-        let bytes = size(&result);
+        let share = self.share(size(&result))?;
+        Ok((result, share))
+    }
+
+    /// Reserves memory for a reply, unless it is small.
+    fn share(&self, bytes: usize) -> Result<Option<OwnedSemaphorePermit>, Failure> {
         if bytes <= SMALL_REPLY {
-            return Ok((result, None));
+            return Ok(None);
         }
         // A reply above the whole limit is sent alone.
         let share = bytes.min(self.limits.reply_bytes) >> 10;
         match self.replies.clone().try_acquire_many_owned(share as u32) {
-            Ok(share) => Ok((result, Some(share))),
+            Ok(share) => Ok(Some(share)),
             Err(_) => Err(Failure::Call("too many replies are being sent, try again".into())),
         }
     }

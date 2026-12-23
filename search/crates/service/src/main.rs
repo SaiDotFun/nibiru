@@ -116,8 +116,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let stop = Arc::new(AtomicBool::new(false));
     let node = args.node.clone();
+    let seen = progress.clone();
     // Detached: it holds nothing that needs a clean end.
-    std::thread::spawn(move || watch_height(&node, &progress));
+    std::thread::spawn(move || watch_height(&node, &seen));
     let indexed = store.clone();
     std::thread::spawn(move || evm::follow(&evm, &indexed));
     let tidied = store.clone();
@@ -127,6 +128,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         tokio::task::spawn_blocking(move || {
             let mut live = connect(&args.node, &stop)?;
             live.follow()?;
+            let mut live = Reporting(live, progress);
             let mut archive = connect(&archive_url, &stop)?;
             let mut config = Config::new(args.chain_id);
             config.first_height = args.first_height;
@@ -166,26 +168,38 @@ fn connect(url: &str, stop: &AtomicBool) -> nibiru_search_types::Result<RpcSourc
     }
 }
 
-/// Keeps the chain's height for searches and `/health`.
+/// A source that also reports the heights it hears of. While the index follows
+/// the chain, that is about every 100 ms.
+struct Reporting<S>(S, Arc<Progress>);
+
+impl<S: BlockSource> BlockSource for Reporting<S> {
+    fn latest(&mut self) -> nibiru_search_types::Result<u64> {
+        let latest = self.0.latest()?;
+        self.1.saw(latest);
+        Ok(latest)
+    }
+
+    fn fetch(
+        &mut self,
+        from: u64,
+        max: usize,
+    ) -> nibiru_search_types::Result<Vec<nibiru_search_types::BlockRecord>> {
+        self.0.fetch(from, max)
+    }
+}
+
+/// Keeps the chain's height for searches and `/health` while the live source
+/// is busy with old blocks.
 fn watch_height(url: &str, progress: &Progress) {
-    let step = Duration::from_secs(2);
+    let mut source = None;
     loop {
-        // Its subscription reports a block as soon as it is committed.
-        let Ok(mut source) = RpcSource::connect(url, Options::default()) else {
-            std::thread::sleep(step);
-            continue;
-        };
-        let _ = source.follow();
-        let mut next = 0;
-        loop {
-            match source.wait(next, step) {
-                Ok(latest) => {
-                    progress.saw(latest);
-                    next = latest + 1;
-                }
-                Err(_) => std::thread::sleep(step),
-            }
+        if source.is_none() {
+            source = RpcSource::connect(url, Options::default()).ok();
         }
+        if let Some(Ok(latest)) = source.as_mut().map(|s| s.latest()) {
+            progress.saw(latest);
+        }
+        std::thread::sleep(Duration::from_secs(2));
     }
 }
 

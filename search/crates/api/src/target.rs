@@ -41,7 +41,9 @@ pub struct LenientTarget<S> {
     next: NextRequest,
     /// Time for one whole reply, however steadily the client reads.
     reply_time: Duration,
-    /// Ends the reply that is being sent.
+    /// Ends the reply that is being sent. A client that sends its next request
+    /// meanwhile gets this time once more, but not again: hyper reads no
+    /// further until the reply is sent.
     deadline: Option<Pin<Box<Sleep>>>,
     /// Escaped bytes that did not fit into the reader's buffer.
     pending: Vec<u8>,

@@ -237,7 +237,10 @@ impl<E: Engine> Api<E> {
         let Some((height, tx)) = found else {
             // The transaction can be in a block that is not indexed yet.
             let covered = self.store.coverage()?;
-            let latest = self.progress.latest.load(Ordering::Relaxed);
+            let latest = match self.progress.latest.load(Ordering::Relaxed) {
+                0 => self.node.height(deadline, check)?.saturating_sub(1),
+                latest => latest,
+            };
             let head = covered.last().map_or(0, |range| range.1);
             let head = head.max(latest).max(self.first_height);
             self.explain(nibiru_search_codec::require(&covered, self.first_height, head))?;
