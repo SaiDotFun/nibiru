@@ -110,7 +110,7 @@ pub fn current(
     Ok(tally.finish(&PARAMS.load(deps.storage)?)?.result)
 }
 
-fn step_by(
+pub(crate) fn step_by(
     deps: DepsMut,
     env: &Env,
     proposal_id: u64,
@@ -323,14 +323,14 @@ fn operator_account(operator: &str) -> StdResult<Addr> {
     account(&Vec::<u8>::from_base32(&data).map_err(invalid)?)
 }
 
-fn account(bytes: &[u8]) -> StdResult<Addr> {
+pub(crate) fn account(bytes: &[u8]) -> StdResult<Addr> {
     bech32::encode("nibi", bytes.to_base32(), Variant::Bech32)
         .map(Addr::unchecked)
         .map_err(|_| StdError::generic_err("invalid account"))
 }
 
 /// The SDK also accepts a leading plus sign.
-fn parse_dec(text: &str) -> StdResult<Decimal256> {
+pub(crate) fn parse_dec(text: &str) -> StdResult<Decimal256> {
     text.strip_prefix('+').unwrap_or(text).parse()
 }
 

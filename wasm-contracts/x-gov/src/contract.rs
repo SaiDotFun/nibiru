@@ -9,9 +9,10 @@ use nibiru_std::cw_state::Bound;
 
 use crate::{
     error::ContractError,
+    import,
     msg::{
         DepositResponse, ExecuteMsg, HostMsg, InstantiateMsg, Proposal,
-        ProposalResponse, ProposalStatus, ProposalsResponse, QueryMsg,
+        ProposalResponse, ProposalStatus, ProposalsResponse, QueryMsg, SudoMsg,
         TallyResult, VoteOption, VoteResponse, WeightedVoteOption,
     },
     params::{format_coins, valid_coins},
@@ -276,6 +277,12 @@ fn vote(
     );
     VOTES.save(storage, (proposal_id, &voter), &Vote { options, metadata })?;
     Ok(Response::new().add_message(voted))
+}
+
+#[cfg_attr(not(feature = "library"), nibiru_std::cw::entry_point)]
+pub fn sudo(deps: DepsMut, _env: Env, msg: SudoMsg) -> ContractResult {
+    let SudoMsg::Import(msg) = msg;
+    import::import(deps, msg)
 }
 
 /// Moves the earliest expired proposal one phase forward: tally, then
