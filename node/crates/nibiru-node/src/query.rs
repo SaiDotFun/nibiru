@@ -22,7 +22,8 @@ use nibiru_std::proto::tendermint::abci as std_abci;
 use prost::Message;
 
 use crate::app::lock;
-use crate::{queries, Error, NodeApp, Result, TxResult};
+use crate::queries::{self, status};
+use crate::{Error, NodeApp, Result, TxResult};
 
 /// Gas limit of a contract query from outside the chain.
 const QUERY_GAS: u64 = 3_000_000;
@@ -96,6 +97,9 @@ impl NodeApp {
         data: &[u8],
     ) -> Result<Vec<u8>> {
         let view: &dyn KvRead = &*state.view;
+        if let Some(answer) = queries::answer(view, path, data)? {
+            return Ok(answer);
+        }
         if path.starts_with("/cosmos.bank.v1beta1.Query/") {
             return Ok(BankModule::answer(view, path, data)?);
         }
@@ -104,9 +108,6 @@ impl NodeApp {
         }
         if let Some(method) = path.strip_prefix("/cosmwasm.wasm.v1.Query/") {
             return self.contract_query(state, method, data);
-        }
-        if let Some(answer) = queries::answer(view, path, data)? {
-            return Ok(answer);
         }
         if let Some(method) = path.strip_prefix("/eth.evm.v1.Query/") {
             return crate::evm_query::answer(state, method, data);
@@ -130,30 +131,27 @@ impl NodeApp {
             _ => tx_bytes.to_vec(),
         };
         if tx_bytes.is_empty() {
-            return Err(
-                sdk::invalid_request("empty txBytes is not allowed").into()
-            );
+            return Err(status(
+                "InvalidArgument",
+                "empty txBytes is not allowed",
+            ));
         }
         let r = self.simulate(&tx_bytes)?;
         if r.code != 0 {
-            let TxResult {
-                codespace,
-                code,
-                log,
-                ..
-            } = r;
-            return Err(Error::Abci {
-                codespace,
-                code,
-                log,
-            });
+            return Err(status(
+                "Unknown",
+                format!(
+                    "{} With gas wanted: '{}' and gas used: '{}' ",
+                    r.log, r.gas_wanted, r.gas_used
+                ),
+            ));
         }
         let responses = TxMsgData::decode(&r.data[..])
             .map_err(|e| Error::Node(format!("simulated response: {e}")))?;
         let attribute = |(key, value)| std_abci::EventAttribute {
             key,
             value,
-            index: true,
+            index: false, // As in Go: only blocks mark events for the index.
         };
         let events = r
             .events
@@ -219,8 +217,9 @@ impl NodeApp {
                 Ok(wire::DataResponse { data }.encode_to_vec())
             }
             "SmartContractState" => {
-                validate_contract_json(&request.data)
-                    .map_err(|_| sdk::invalid_request("invalid query data"))?;
+                validate_contract_json(&request.data).map_err(|_| {
+                    status("InvalidArgument", "invalid query data")
+                })?;
                 let mut gas = TxGas::finite(QUERY_GAS);
                 let mut store = Overlay::new(&*state.view as &dyn KvRead);
                 let run = &mut State {
@@ -267,14 +266,17 @@ impl NodeApp {
             let state = match height {
                 0 => tip,
                 h if h > tip.view.height() => {
-                    return Err(sdk::invalid_request(
-                        "cannot query with height in the future; please provide a valid height",
-                    )
-                    .into())
+                    return Err(Error::Abci {
+                        codespace: "sdk".into(),
+                        code: 26,
+                        log: "cannot query with height in the future; please provide a valid height: invalid height".into(),
+                    })
                 }
                 h => self.state_at(Some(h))?,
             };
-            let value = self.grpc(&state, &request.path, &request.data)?;
+            let value = self
+                .grpc(&state, &request.path, &request.data)
+                .map_err(queries::as_go_reports)?;
             Ok((state.view.height(), value))
         };
         let result = catch_unwind(AssertUnwindSafe(run))

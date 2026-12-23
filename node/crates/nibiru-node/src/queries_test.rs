@@ -10,7 +10,7 @@ use nibiru_node_wasm_host::keys;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use crate::queries::answer;
+use crate::queries::{address, answer, as_go_reports};
 use crate::{Error, STORES};
 
 #[derive(Deserialize)]
@@ -54,7 +54,7 @@ fn comparable(log: &str) -> &str {
 
 /// What differs from Go, or nothing.
 fn difference(view: &dyn KvRead, go: &Answer) -> Option<String> {
-    let ours = answer(view, &go.path, &b64(&go.data));
+    let ours = answer(view, &go.path, &b64(&go.data)).map_err(as_go_reports);
     match ours {
         Ok(Some(value)) if go.code == 0 => {
             let same = if go.sha256.is_empty() {
@@ -136,4 +136,25 @@ fn zero_gas_actors_come_from_the_sudo_contract() {
     assert_eq!(hex::encode(ask(RECORD.as_bytes())), ANSWER);
     // As in Go, a corrupt record means no actors.
     assert_eq!(ask(b"{"), [0x0a, 0]);
+}
+
+/// The texts and results of node/crates/tx/testdata/gen/address.go, which asks
+/// Go's `AccAddressFromBech32`.
+#[test]
+fn addresses_are_read_as_go_reads_them() {
+    #[derive(Deserialize)]
+    struct Text {
+        text: String,
+        hex: Option<String>,
+    }
+    let file = include_str!("../testdata/addresses.json");
+    let texts: Vec<Text> = serde_json::from_str(file).unwrap();
+    assert!(texts.iter().any(|t| t.hex.is_some()));
+    for Text { text, hex } in texts {
+        // A request with a text that is not UTF-8 is refused before this.
+        if let Ok(text) = String::from_utf8(b64(&text)) {
+            let ours = address(&text, "nibi").ok().map(hex::encode);
+            assert_eq!(ours, hex, "{text}");
+        }
+    }
 }

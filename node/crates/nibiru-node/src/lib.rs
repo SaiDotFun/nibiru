@@ -26,6 +26,7 @@ mod proposal;
 mod queries;
 mod queries_gov;
 mod queries_staking;
+mod queries_wasm;
 mod query;
 mod steps;
 mod sudo;
