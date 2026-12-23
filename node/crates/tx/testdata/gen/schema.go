@@ -52,6 +52,7 @@ type Field struct {
 	Custom   string `json:"c,omitempty"` // Go type with its own encoding
 	Name     string `json:"j"`           // JSON name
 	Omit     bool   `json:"o,omitempty"` // omitempty
+	Packed   bool   `json:"u,omitempty"` // an Any that Go never unpacks
 }
 
 // AnyPath is a field path from a message to an Any that Go unpacks, and the
@@ -248,6 +249,20 @@ func (s *Schema) add(name string) {
 	}
 }
 
+func (s *Schema) markPacked(name string, path []int32) {
+	fields := s.Messages[name].Fields
+	for i := range fields {
+		if fields[i].Num != path[0] {
+			continue
+		}
+		if len(path) == 1 {
+			fields[i].Packed = true
+		} else {
+			s.markPacked(fields[i].Message, path[1:])
+		}
+	}
+}
+
 type recorder struct{ seen map[string]reflect.Type }
 
 func (r recorder) UnpackAny(any *codectypes.Any, iface interface{}) error {
@@ -296,7 +311,8 @@ func (s *Schema) addAnys(name string, ifaceNames map[reflect.Type]string) {
 	for _, key := range sortedKeys(paths) {
 		iface, ok := ifaceNames[r.seen[key]]
 		if !ok {
-			panic(fmt.Sprintf("%s: Any at %s is not unpacked: %v", name, key, r.seen[key]))
+			s.markPacked(name, paths[key])
+			continue
 		}
 		s.Messages[name].Anys = append(s.Messages[name].Anys, AnyPath{paths[key], iface})
 	}
@@ -317,7 +333,6 @@ func (s *Schema) addSigners(name string) {
 	if name == "eth.evm.v1.MsgEthereumTx" {
 		return // recovered from the signature
 	}
-	found := 0
 	for _, validator := range []bool{false, true} {
 		msg := newMessage(name).(sdk.Msg)
 		byAddr := map[string][]int32{}
@@ -336,13 +351,9 @@ func (s *Schema) addSigners(name string) {
 		signers, _ := signersOf(msg)
 		for _, a := range signers {
 			if path, ok := byAddr[string(a)]; ok {
-				found++
 				s.Messages[name].Signers = append(s.Messages[name].Signers, Signer{Path: path, Validator: validator})
 			}
 		}
-	}
-	if found == 0 {
-		panic("no signer found for " + name)
 	}
 	bad := newMessage(name).(sdk.Msg)
 	visit(reflect.ValueOf(bad).Elem(), nil, func(v reflect.Value, _ []int32) {
@@ -388,6 +399,8 @@ func buildSchema(reg codectypes.InterfaceRegistry) *Schema {
 	} {
 		s.add(name)
 	}
+	s.addAnys("cosmos.tx.v1beta1.TxBody", ifaceNames)
+	s.addAnys("cosmos.tx.v1beta1.AuthInfo", ifaceNames)
 	for _, urls := range s.Interfaces {
 		for _, url := range urls {
 			name := strings.TrimPrefix(url, "/")

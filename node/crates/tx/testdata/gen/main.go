@@ -11,9 +11,11 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
-
+	nibiruapp "github.com/NibiruChain/nibiru/v2/app"
+	"github.com/NibiruChain/nibiru/v2/eth"
+	cryptocodec "github.com/NibiruChain/nibiru/v2/eth/crypto/codec"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	ibctm "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/light-clients/07-tendermint"
 )
 
 const dir = "node/crates/tx"
@@ -60,9 +62,20 @@ func line(v any) string {
 	return string(bz)
 }
 
+// encodingConfig makes the registrations NewNibiruApp makes.
+func encodingConfig() nibiruapp.EncodingConfig {
+	cfg := nibiruapp.MakeEncodingConfig()
+	ibctm.AppModuleBasic{}.RegisterInterfaces(cfg.InterfaceRegistry)
+	ibctm.AppModuleBasic{}.RegisterLegacyAminoCodec(cfg.Amino)
+	cryptocodec.RegisterInterfaces(cfg.InterfaceRegistry)
+	cryptocodec.RegisterCrypto(cfg.Amino)
+	eth.RegisterInterfaces(cfg.InterfaceRegistry)
+	return cfg
+}
+
 func main() {
-	app, _ := testapp.NewNibiruTestAppAndContext()
-	s := buildSchema(app.InterfaceRegistry())
+	cfg := encodingConfig()
+	s := buildSchema(cfg.InterfaceRegistry)
 	writeLines("src/schema.json", "{", "}", []string{
 		`"interfaces": ` + entries(s.Interfaces),
 		`"codecs": ` + entries(s.Codecs),
