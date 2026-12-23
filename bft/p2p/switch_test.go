@@ -564,8 +564,10 @@ func TestSwitchDialPeersAsync(t *testing.T) {
 
 	err = sw.DialPeersAsync([]string{rp.Addr().String()})
 	require.NoError(t, err)
-	time.Sleep(dialRandomizerIntervalMilliseconds * time.Millisecond)
-	require.NotNil(t, sw.Peers().Get(rp.ID()))
+	// The switch waits a random time, up to the dial randomizer interval, first.
+	require.Eventually(t, func() bool {
+		return sw.Peers().Get(rp.ID()) != nil
+	}, (dialRandomizerIntervalMilliseconds+2000)*time.Millisecond, 10*time.Millisecond)
 }
 
 func waitUntilSwitchHasAtLeastNPeers(sw *Switch, n int) {
