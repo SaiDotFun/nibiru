@@ -5,8 +5,9 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use nibiru_node_ante::EvmMempool;
 use nibiru_node_fees::{
-    self as fees, check_recipient, check_send_enabled, Bank, BankModule, Coin,
-    GasKv, MinGasPrice, NativeBank, MSG_MULTI_SEND, MSG_SEND, U256,
+    self as fees, check_recipient, check_send_enabled, validate_denom, Bank,
+    BankModule, Coin, GasKv, MinGasPrice, NativeBank, MSG_MULTI_SEND, MSG_SEND,
+    U256,
 };
 use nibiru_node_store::{apply, store_key, Overlay};
 use nibiru_node_tx::message_signers;
@@ -20,6 +21,7 @@ use nibiru_std::cw::{BankQuery, SystemError};
 use serde_json::{json, value::RawValue, Value};
 
 use crate::effects::apply_role_effect;
+use crate::evm::{self, MSG_ETHEREUM_TX};
 use crate::gov::{apply_gov_message, GOV};
 use crate::messages;
 use crate::mint::{apply_mint_message, MINT};
@@ -91,6 +93,21 @@ impl Modules {
             gas_used: gas.used() - before,
         })
     }
+}
+
+/// `ValidateBasic` of a message that a contract sends. A message without a
+/// handler passes, because Go looks for the handler last.
+fn validate_basic(msg: &AnyMsg) -> wasm::Result<()> {
+    match msg.type_url.as_str() {
+        MSG_SEND | MSG_MULTI_SEND => BankModule::validate(msg)?,
+        MSG_ETHEREUM_TX => {
+            evm::validate(msg).map_err(fees::Error::from)?;
+        }
+        _ => {
+            messages::validate(msg)?;
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn unknown_message(msg: &AnyMsg) -> fees::Error {
@@ -190,6 +207,7 @@ impl Chain for NodeChain {
         sender: &[u8],
         msg: &AnyMsg,
     ) -> wasm::Result<ExecResult> {
+        validate_basic(msg)?;
         let signers = message_signers(msg).map_err(fees::Error::from)?;
         if signers.len() != 1 || signers[0] != sender {
             return Err(
@@ -213,6 +231,8 @@ impl Chain for NodeChain {
                 let address = query_address(address)?;
                 let amount =
                     NativeBank.balance(&store, &address, denom)?.to_string();
+                // Go panics here, after it paid for the read.
+                validate_denom(denom).map_err(wasm::Error::Panic)?;
                 json!({ "amount": { "denom": denom, "amount": amount } })
             }
             ChainQuery::Bank(BankQuery::Supply { denom }) => {
@@ -273,6 +293,7 @@ impl Chain for NodeChain {
     fn role_effect(
         &self,
         ctx: &Ctx,
+        signer: Option<&[u8]>,
         store: &mut dyn KvWrite,
         gas: &mut dyn GasMeter,
         events: &mut Vec<Event>,
@@ -280,7 +301,7 @@ impl Chain for NodeChain {
         msg: &RawValue,
     ) -> wasm::Result<()> {
         let host = self.wasm_host()?;
-        apply_role_effect(&host, ctx, store, gas, events, role, msg)
+        apply_role_effect(&host, ctx, signer, store, gas, events, role, msg)
     }
 }
 
@@ -342,4 +363,83 @@ fn unsupported(kind: String) -> wasm::Error {
 /// Where x/evm keeps the address of the Wasm alias registry.
 fn alias_registry_key() -> Vec<u8> {
     store_key("evm", b"\x09wasm-20-registry\0")
+}
+
+#[cfg(test)]
+mod tests {
+    use nibiru_node_fees::TxGas;
+    use nibiru_node_types::MemStore;
+    use nibiru_std::proto::cosmos::bank::v1beta1::{MsgMultiSend, MsgSend};
+    use prost::Message;
+
+    use super::*;
+
+    const CONTRACT: [u8; 32] = [7; 32];
+
+    /// The refusal of a message that a contract sends.
+    fn refused(type_url: &str, value: Vec<u8>) -> String {
+        let ctx = BlockCtx::default();
+        let msg = AnyMsg {
+            type_url: type_url.into(),
+            value,
+        };
+        let state = &mut MemStore::default();
+        let gas = &mut TxGas::finite(1_000_000);
+        NodeChain::default()
+            .execute(&Ctx::new(&ctx), state, gas, &CONTRACT, &msg)
+            .unwrap_err()
+            .to_string()
+    }
+
+    /// Go validates a contract's message before it looks at the signer.
+    #[test]
+    fn messages_of_contracts_are_validated_first() {
+        let send = |from: &[u8]| MsgSend {
+            from_address: encode_address(from),
+            to_address: encode_address(&[1; 20]),
+            amount: vec![],
+        };
+        // The Wasm host drops zero coins, so nothing is left to send.
+        let error = refused(MSG_SEND, send(&CONTRACT).encode_to_vec());
+        assert!(error.contains("invalid coins"), "{error}");
+        let error = refused(MSG_SEND, send(&[2; 20]).encode_to_vec());
+        assert!(error.contains("invalid coins"), "{error}");
+        let nobody = MsgMultiSend::default().encode_to_vec();
+        let error = refused(MSG_MULTI_SEND, nobody);
+        assert!(error.contains("no inputs to send transaction"), "{error}");
+        let error = refused(MSG_ETHEREUM_TX, vec![]);
+        assert!(!error.contains("permission"), "{error}");
+        // A valid message of someone else.
+        let coin = nibiru_std::proto::cosmos::base::v1beta1::Coin {
+            denom: "unibi".into(),
+            amount: "1".into(),
+        };
+        let mut other = send(&[2; 20]);
+        other.amount = vec![coin];
+        let error = refused(MSG_SEND, other.encode_to_vec());
+        assert!(error.contains("doesn't have permission"), "{error}");
+    }
+
+    #[test]
+    fn a_balance_of_an_invalid_denom_panics_like_go() {
+        let ctx = BlockCtx::default();
+        let query = |denom: &str| {
+            let query = ChainQuery::Bank(BankQuery::Balance {
+                address: encode_address(&CONTRACT),
+                denom: denom.into(),
+            });
+            let state = &mut MemStore::default();
+            let gas = &mut TxGas::finite(1_000_000);
+            let answer =
+                NodeChain::default().query(&Ctx::new(&ctx), state, gas, &query);
+            assert!(gas.used() > 0, "the read is paid for");
+            answer
+        };
+        let answer = query("unibi").unwrap();
+        assert_eq!(answer, br#"{"amount":{"amount":"0","denom":"unibi"}}"#);
+        for denom in ["", "x", "1abc"] {
+            let error = query(denom).unwrap_err();
+            assert!(matches!(error, wasm::Error::Panic(_)), "{error}");
+        }
+    }
 }

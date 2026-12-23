@@ -284,14 +284,13 @@ fn message(tx: &EthTx, from: [u8; 20]) -> Message {
     }
 }
 
-/// `MsgEthereumTx.ValidateBasic`, for a message of any transaction.
-pub(crate) fn validate(tx: &DecodedTx, msg: &AnyMsg) -> Result<()> {
-    let alone = DecodedTx {
-        messages: vec![msg.clone()],
-        ..tx.clone()
-    };
-    alone.eth_msg()?.validate(GasKind::Default)?;
-    Ok(())
+/// `MsgEthereumTx.ValidateBasic`, wherever the message comes from.
+pub(crate) fn validate(msg: &AnyMsg) -> nibiru_node_tx::Result<()> {
+    // shortcut: the tx crate decodes this message only in a transaction. Call
+    // `MsgEthereumTx::decode` once it is public.
+    let mut alone = nibiru_node_tx::decode(&[])?;
+    alone.messages = vec![msg.clone()];
+    alone.eth_msg()?.validate(GasKind::Default).map(drop)
 }
 
 impl Modules {
