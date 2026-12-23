@@ -36,10 +36,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
             parent = Some(record.hash);
             from += 1;
-            if http.fetch(record.height, 1)?.first() != Some(&record) {
-                return Err(
-                    format!("{} differs over HTTP", record.height).into()
-                );
+            // The HTTP reader may reach a node that is a block behind.
+            if http.wait(record.height, Duration::from_secs(30))? < record.height
+            {
+                return Err(format!(
+                    "{} never appeared over HTTP",
+                    record.height
+                )
+                .into());
+            }
+            let other = http.fetch(record.height, 1)?;
+            if other.first() != Some(&record) {
+                return Err(format!(
+                    "differs over HTTP:\n{record:?}\n{other:?}"
+                )
+                .into());
             }
         }
     }
