@@ -172,9 +172,7 @@ jobs:
       - name: Install clang-format
         run: sudo apt-get install -y clang-format
       - name: Set up Go
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
+        uses: ./.github/actions/setup-go
       - name: Set up Buf
         uses: bufbuild/buf-setup-action@v1.50.0
         with:
