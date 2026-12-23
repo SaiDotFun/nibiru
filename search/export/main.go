@@ -34,6 +34,7 @@ import (
 
 	sm "github.com/NibiruChain/nibiru/v2/bft/state"
 	"github.com/NibiruChain/nibiru/v2/bft/store"
+	"github.com/NibiruChain/nibiru/v2/search/record"
 )
 
 // openers opens a database read-only, by the node's db_backend name.
@@ -204,5 +205,5 @@ func (h *history) encode(height int64) ([]byte, error) {
 	if got := sm.TxResultsHash(response.TxResults); !bytes.Equal(got, want) {
 		return nil, fmt.Errorf("results at height %d hash to %X, but the chain committed %X", height, got, want)
 	}
-	return encodeBlock(block, response), nil
+	return record.EncodeBlock(block, response), nil
 }

@@ -1,4 +1,5 @@
-package main
+// Package record writes the block encoding of search/crates/codec.
+package record
 
 import (
 	"encoding/binary"
@@ -8,8 +9,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/types"
 )
 
-// This is the Go side of search/crates/codec. The vectors in testdata hold both
-// sides to the same bytes.
+// The vectors in search/export/testdata hold Go and Rust to the same bytes.
 
 const (
 	recordVersion = 1
@@ -81,7 +81,9 @@ func (w *writer) events(events []abci.Event) {
 	}
 }
 
-func encodeBlock(block *types.Block, response *abci.ResponseFinalizeBlock) []byte {
+// EncodeBlock returns the bytes that decode_block reads. The response must have
+// one result for each transaction.
+func EncodeBlock(block *types.Block, response *abci.ResponseFinalizeBlock) []byte {
 	head := newWriter()
 	head.hash(block.Hash())
 	head.hash(block.LastBlockID.Hash)
