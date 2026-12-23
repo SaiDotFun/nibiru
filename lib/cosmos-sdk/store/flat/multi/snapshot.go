@@ -17,7 +17,18 @@ func (s *Store) SnapshotFormat() uint32 { return snapshot.Format }
 
 // Snapshot writes the stores that were committed at height. It fails if their
 // records do not produce the app hash of that height.
+//
+// An imported store has no snapshot at its import height. The next block's
+// header carries the source's hash, so no joining node could verify it.
 func (s *Store) Snapshot(height uint64, w protoio.Writer) error {
+	source, err := readCommitInfo(s.db, sourceKey())
+	if err != nil {
+		return fmt.Errorf("import source: %w", err)
+	}
+	if source != nil && height <= uint64(source.Version) {
+		return fmt.Errorf("no snapshot at height %d: the store was imported at %d",
+			height, source.Version)
+	}
 	reader, err := s.readers.pin(s.db, int64(height))
 	if err != nil {
 		return err
