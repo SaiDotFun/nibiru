@@ -82,7 +82,7 @@ func checkOldData(out io.Writer, ctx *sdkserver.Context) error {
 	} else if err != nil {
 		return err
 	}
-	base, err := oldestBlock(ctx.Config.DBDir(), dbm.BackendType(ctx.Config.DBBackend))
+	base, err := oldestBlock(ctx.Config.DBDir())
 	if err != nil {
 		return fmt.Errorf("find the oldest block: %w", err)
 	}
@@ -134,20 +134,25 @@ func checkOldData(out io.Writer, ctx *sdkserver.Context) error {
 	return err
 }
 
-// openToRead opens a Pebble database of a stopped node without changing it.
-func openToRead(name, dir string) (dbm.DB, error) {
-	if openPebble == nil {
-		return nil, errors.New("this build does not support Pebble")
-	}
-	// Pebble opens some GoLevelDB directories without an error.
+// openToRead opens a database of a stopped node without changing it. The files
+// decide the engine, because Pebble opens some GoLevelDB directories without an
+// error.
+func openToRead(name, dir string) (db dbm.DB, err error) {
 	engine, err := dbdetect.DetectEngine(filepath.Join(dir, name+".db"))
 	if err != nil {
 		return nil, err
 	}
-	if engine != dbdetect.PebbleDB && engine != dbdetect.None {
-		return nil, fmt.Errorf("%s.db in %s is a %s database, and this command reads only Pebble here", name, dir, engine)
+	switch engine {
+	case dbdetect.GoLevelDB:
+		db, err = dbm.NewGoLevelDBWithOpts(name, dir, &opt.Options{ReadOnly: true, ErrorIfMissing: true})
+	case dbdetect.PebbleDB, dbdetect.None:
+		if openPebble == nil {
+			return nil, errors.New("this build does not support Pebble")
+		}
+		db, err = openPebble(name, dir, &pebble.Options{ReadOnly: true, ErrorIfNotExists: true})
+	default:
+		return nil, fmt.Errorf("%s.db in %s is a %s database, which this command cannot read", name, dir, engine)
 	}
-	db, err := openPebble(name, dir, &pebble.Options{ReadOnly: true, ErrorIfNotExists: true})
 	if err != nil {
 		return nil, fmt.Errorf("open %s.db in %s, is the node stopped? Keep application.db until this command can read it: %w", name, dir, err)
 	}
@@ -155,19 +160,10 @@ func openToRead(name, dir string) (dbm.DB, error) {
 }
 
 // oldestBlock reads the first height in the block store without changing it.
-func oldestBlock(dir string, backend dbm.BackendType) (int64, error) {
-	var db dbm.DB
-	var err error
-	switch backend {
-	case dbm.PebbleDBBackend:
-		db, err = openToRead("blockstore", dir)
-	case dbm.GoLevelDBBackend:
-		db, err = dbm.NewGoLevelDBWithOpts("blockstore", dir, &opt.Options{ReadOnly: true, ErrorIfMissing: true})
-	default:
-		return 0, fmt.Errorf("cannot read a block store on %q", backend)
-	}
+func oldestBlock(dir string) (int64, error) {
+	db, err := openToRead("blockstore", dir)
 	if err != nil {
-		return 0, fmt.Errorf("open the block store in %s: %w", dir, err)
+		return 0, fmt.Errorf("open the block store: %w", err)
 	}
 	base := store.LoadBlockStoreState(db).Base
 	if err := db.Close(); err != nil {
