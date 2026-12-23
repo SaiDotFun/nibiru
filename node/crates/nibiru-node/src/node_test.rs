@@ -354,7 +354,21 @@ fn clients_simulate_through_abci_query() {
         app.query(request).unwrap().code
     };
     assert_eq!(failing("/no.such.Query/Method", 0), 6);
-    assert_eq!(failing(path, 99), 18);
+    for path in [
+        "/no.such.Query/Method",
+        "/cosmos.bank.v1beta1.Query/NoSuchMethod",
+        "/cosmos.staking.v1beta1.Query/NoSuchMethod",
+        "/cosmwasm.wasm.v1.Query/NoSuchMethod",
+    ] {
+        let request = RequestQuery {
+            path: path.into(),
+            data: Bytes::from_static(b"\x0a\x02ab"),
+            ..Default::default()
+        };
+        let log = app.query(request).unwrap().log;
+        assert_eq!(log, "unknown query path: unknown request", "{path}");
+    }
+    assert_eq!(failing(path, 99), 26);
     assert_eq!(failing(path, -1), 18);
 }
 

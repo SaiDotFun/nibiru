@@ -1,11 +1,14 @@
-//! Queries about modules that live in contracts. The answers come from the
-//! contracts' records, as Go's adapters give them, and never run a contract.
+//! Queries that read records and never run a contract. Most are about modules
+//! that live in contracts, whose records Go's adapters read in the same way.
 
 use bech32::{primitives::decode::CheckedHrpstring, Bech32};
-use nibiru_node_fees::sdk;
+use nibiru_node_fees::{sdk, validate_denom};
 use nibiru_node_store::store_key;
 use nibiru_node_types::{KvRead, Record};
 use nibiru_node_wasm_host::keys;
+use nibiru_std::proto::cosmos::bank::v1beta1::{
+    QueryBalanceRequest, QueryDenomsMetadataResponse,
+};
 use nibiru_std::proto::cosmos::base::query::v1beta1::PageResponse;
 use nibiru_std::proto::nibiru::{inflation, sudo};
 use prost::Message;
@@ -13,6 +16,7 @@ use serde::{de::DeserializeOwned, Deserialize, Deserializer};
 
 use crate::queries_gov::proposals;
 use crate::queries_staking as staking;
+use crate::queries_wasm as wasm;
 use crate::{Error, Result};
 
 /// Answers `path`, or returns `None` if it is not one of these queries.
@@ -25,10 +29,15 @@ pub(crate) fn answer(
         return staking::answer(view, method, data);
     }
     Ok(Some(match path {
+        "/cosmos.bank.v1beta1.Query/DenomsMetadata" => metadata(view, data)?,
         "/cosmos.gov.v1.Query/Proposals" => proposals(view, data)?,
         "/nibiru.sudo.v1.Query/QueryZeroGasActors" => zero_gas_actors(view)?,
         "/nibiru.inflation.v1.Query/Params" => inflation_params(view)?,
         "/nibiru.inflation.v1.Query/Period" => inflation_period(view)?,
+        "/cosmwasm.wasm.v1.Query/AllContractState" => {
+            wasm::all_contract_state(view, data)?
+        }
+        "/cosmwasm.wasm.v1.Query/Codes" => wasm::codes(view, data)?,
         _ => return Ok(None),
     }))
 }
@@ -46,6 +55,13 @@ pub(crate) struct PageRequest {
     pub count_total: bool,
     #[prost(bool, tag = "5")]
     pub reverse: bool,
+}
+
+/// Every request with nothing but a page.
+#[derive(Clone, PartialEq, prost::Message)]
+pub(crate) struct ListRequest {
+    #[prost(message, optional, tag = "1")]
+    pub pagination: Option<PageRequest>,
 }
 
 /// `query.FilteredPaginate`: a page of the records under `prefix` that `read`
@@ -150,6 +166,49 @@ pub(crate) fn status(code: &str, message: impl std::fmt::Display) -> Error {
     .into()
 }
 
+/// Refuses what Go's handlers refuse before they read the state, with the
+/// status that tells a client its request is wrong.
+pub(crate) fn check_account_request(path: &str, data: &[u8]) -> Result<()> {
+    #[derive(Clone, PartialEq, prost::Message)]
+    struct AccountRequest {
+        #[prost(string, tag = "1")]
+        address: String,
+    }
+    let invalid = |text: String| status("InvalidArgument", text);
+    if path == "/cosmos.bank.v1beta1.Query/Balance" {
+        let QueryBalanceRequest { denom, .. } = request(data)?;
+        validate_denom(&denom).map_err(invalid)?;
+    }
+    let text = request::<AccountRequest>(data)?.address;
+    let checked = address(&text, "nibi");
+    match path {
+        "/cosmos.auth.v1beta1.Query/Account" if text.is_empty() => {
+            Err(invalid("Address cannot be empty".into()))
+        }
+        "/cosmos.auth.v1beta1.Query/Account" => checked
+            .map_err(|e| sdk::invalid_request(e).into())
+            .map(drop),
+        "/cosmos.bank.v1beta1.Query/Balance"
+        | "/cosmos.bank.v1beta1.Query/AllBalances" => checked
+            .map_err(|e| invalid(format!("invalid address: {e}")))
+            .map(drop),
+        _ => Ok(()),
+    }
+}
+
+/// Go's ABCI query keeps the codes of `sdk` errors and of a recovered panic
+/// ("undefined"). A module's own error becomes an unknown request.
+pub(crate) fn as_go_reports(error: Error) -> Error {
+    match error {
+        Error::Abci { codespace, log, .. }
+            if codespace != "sdk" && codespace != "undefined" =>
+        {
+            sdk::unknown_request(log).into()
+        }
+        error => error,
+    }
+}
+
 /// The prefix of the records of the contract that has `role`.
 pub(crate) fn contract_store(
     view: &dyn KvRead,
@@ -176,6 +235,20 @@ where
 {
     let text = String::deserialize(d)?;
     text.parse().map_err(serde::de::Error::custom)
+}
+
+fn metadata(view: &dyn KvRead, data: &[u8]) -> Result<Vec<u8>> {
+    let ListRequest { pagination } = request(data)?;
+    let prefix = store_key("bank", &[1]);
+    let (metadatas, pagination) =
+        paginate(view, &prefix, pagination, |_, value| {
+            from_proto(value).map(Some)
+        })?;
+    Ok(QueryDenomsMetadataResponse {
+        metadatas,
+        pagination,
+    }
+    .encode_to_vec())
 }
 
 fn zero_gas_actors(view: &dyn KvRead) -> Result<Vec<u8>> {
@@ -321,6 +394,13 @@ pub(crate) fn address(
     if address.is_empty() || address.len() > 255 {
         let length = address.len();
         return Err(format!("address length {length} is outside 1 to 255"));
+    }
+    // The bech32 crate drops leftover bits without a check, and Go refuses them.
+    // shortcut: use `nibiru_node_tx`'s decoder once it takes a prefix.
+    if bech32::encode::<Bech32>(checked.hrp(), &address)
+        .map_or(true, |same| !same.eq_ignore_ascii_case(text))
+    {
+        return Err("decoding bech32 failed: invalid incomplete group".into());
     }
     Ok(address)
 }
