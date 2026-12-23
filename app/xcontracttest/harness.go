@@ -106,8 +106,16 @@ func (m *Mismatch) Error() string {
 		where = "activation"
 	}
 	fmt.Fprintf(&b, "first difference after %s, in %s\n", where, m.Field)
-	goLine, contractLine := firstDiffLine(m.Go, m.Contract)
-	fmt.Fprintf(&b, "  go:       %s\n  contract: %s\n", goLine, contractLine)
+	if m.Field == "error" {
+		fmt.Fprintf(&b, "  go:       %s\n  contract: %s\n", m.Go, m.Contract)
+		return b.String()
+	}
+	for _, line := range onlyIn(m.Go, m.Contract) {
+		fmt.Fprintf(&b, "  go only:       %s\n", line)
+	}
+	for _, line := range onlyIn(m.Contract, m.Go) {
+		fmt.Fprintf(&b, "  contract only: %s\n", line)
+	}
 	return b.String()
 }
 
@@ -354,29 +362,54 @@ func renderEvents(events []abci.Event) string {
 	return b.String()
 }
 
+// render writes v as sorted "path = value" lines, so a difference names the
+// field that differs.
 func render(v any) string {
-	data, err := json.MarshalIndent(v, "", " ")
+	data, err := json.Marshal(v)
 	if err != nil {
 		return fmt.Sprintf("%+v", v)
 	}
-	return string(data)
-}
-
-func firstDiffLine(a, b string) (string, string) {
-	al, bl := strings.Split(a, "\n"), strings.Split(b, "\n")
-	for i := 0; i < len(al) || i < len(bl); i++ {
-		var x, y string
-		if i < len(al) {
-			x = al[i]
-		}
-		if i < len(bl) {
-			y = bl[i]
-		}
-		if x != y {
-			return strings.TrimSpace(x), strings.TrimSpace(y)
+	var tree any
+	if err := json.Unmarshal(data, &tree); err != nil {
+		return string(data)
+	}
+	var lines []string
+	var walk func(path string, node any)
+	walk = func(path string, node any) {
+		switch node := node.(type) {
+		case map[string]any:
+			for k, child := range node {
+				walk(path+"."+k, child)
+			}
+		case []any:
+			for i, child := range node {
+				walk(fmt.Sprintf("%s[%d]", path, i), child)
+			}
+		default:
+			value, _ := json.Marshal(node)
+			lines = append(lines, strings.TrimPrefix(path, ".")+" = "+string(value))
 		}
 	}
-	return a, b
+	walk("", tree)
+	sort.Strings(lines)
+	return strings.Join(lines, "\n")
+}
+
+// onlyIn returns up to five lines of a that b lacks.
+func onlyIn(a, b string) []string {
+	seen := map[string]int{}
+	for _, line := range strings.Split(b, "\n") {
+		seen[line]++
+	}
+	var out []string
+	for _, line := range strings.Split(a, "\n") {
+		if seen[line] > 0 {
+			seen[line]--
+		} else if len(out) < 5 {
+			out = append(out, line)
+		}
+	}
+	return out
 }
 
 // newGenesis builds the shared genesis once: a single validator, the test
