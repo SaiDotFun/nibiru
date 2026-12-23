@@ -560,3 +560,6 @@ fn a_restart_starts_a_round_that_had_no_timeout() {
     let driver = start_with(home, &state, config);
     assert!(has_claim(&driver));
 }
+
+#[path = "stop_test.rs"]
+mod stop;
