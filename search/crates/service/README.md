@@ -61,6 +61,18 @@ node, and only for the returned page.
 - Keep `storage.discard_abci_responses = false`. This service reads
   `/block_results`, which stops without the stored responses.
 
+## Metrics
+
+`--metrics 127.0.0.1:26661` serves `/metrics` for Prometheus on a port of its own.
+It is off by default, as in the Go node. All names start with `nibiru_search_`:
+
+- `indexed_height`, `node_height`, `missing_heights`, `evm_indexed_height` and
+  `evm_missing_heights`. Alert when `node_height - indexed_height` stays large, and
+  when `node_height` stops rising, because a silent node keeps its last value.
+- For each `method`: `requests_total`, `not_indexed_total` (refused for a missing
+  height), `time_limit_total` (reached `--search-seconds`), `busy_total` (no free
+  search place) and `replies_full_total` (no memory left for the reply).
+
 ## Differences From the Go Node
 
 - A search that names a height outside the index, with `=` or as an upper bound

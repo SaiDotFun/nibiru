@@ -61,6 +61,9 @@ struct Args {
     /// Blocks the index may be behind before /health fails.
     #[arg(long, default_value_t = 30)]
     max_lag: u64,
+    /// Address for Prometheus to read /metrics. Off by default.
+    #[arg(long)]
+    metrics: Option<SocketAddr>,
 }
 
 /// How long a stop waits for the batch that is being written.
@@ -113,6 +116,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let listener = tokio::net::TcpListener::bind(args.listen).await?;
     eprintln!("listening on {}", listener.local_addr()?);
 
+    let server = Server::new(api, limits);
+    if let Some(address) = args.metrics {
+        let listener = tokio::net::TcpListener::bind(address).await?;
+        tokio::spawn(server.clone().serve_metrics(listener));
+    }
+
     let stop = Arc::new(AtomicBool::new(false));
     let node = args.node.clone();
     let seen = progress.clone();
@@ -140,7 +149,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let mut terminate = signal(SignalKind::terminate())?;
     let served = tokio::select! {
-        served = Server::new(api, limits).serve(listener) => served,
+        served = server.serve(listener) => served,
         // Stale answers would look current, so the whole service stops.
         ended = &mut ingest => return Ok(ended??),
         _ = tokio::signal::ctrl_c() => Ok(()),

@@ -288,6 +288,54 @@ async fn quotes_in_a_url_need_no_escapes() {
     assert!(replies.contains(r#""id":"\u003c\"é\u003e""#), "{replies}");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn metrics_show_heights_and_count_calls() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut gap = blocks();
+    gap.remove(1);
+    let server = server(dir.path(), &gap, &blocks(), FAST, "http://127.0.0.1:1");
+    let port = listen(server.clone()).await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let metrics = listener.local_addr().unwrap().port();
+    tokio::spawn(server.serve_metrics(listener));
+
+    let search = |query: &str| format!("/tx_search?query={}", encoded(&format!("{query:?}")));
+    assert_eq!(get(port, &search("tx.height = 1")).await.0, 200);
+    assert_eq!(get(port, &search("tx.height = 2")).await.0, 500);
+    let logs = r#"{"id":1,"method":"eth_getLogs","params":[{"fromBlock":"0x9","toBlock":"0x9"}]}"#;
+    assert!(post(port, logs).await.1["error"].is_object());
+    // A name from a client does not become a series.
+    post(port, r#"{"id":1,"method":"made_up"}"#).await;
+
+    let (status, head, text) = send(metrics, "GET", "/metrics", "").await;
+    assert_eq!(status, 200);
+    assert!(head.contains("content-type: text/plain; version=0.0.4"), "{head}");
+    for line in [
+        "# HELP nibiru_search_indexed_height Highest indexed height.",
+        "# TYPE nibiru_search_indexed_height gauge",
+        "nibiru_search_indexed_height 4",
+        "nibiru_search_missing_heights 1",
+        "nibiru_search_evm_indexed_height 4",
+        "nibiru_search_evm_missing_heights 0",
+        "nibiru_search_node_height 4",
+        "# TYPE nibiru_search_requests_total counter",
+        "nibiru_search_requests_total{method=\"tx_search\"} 2",
+        "nibiru_search_requests_total{method=\"block_search\"} 0",
+        "nibiru_search_not_indexed_total{method=\"tx_search\"} 1",
+        "nibiru_search_not_indexed_total{method=\"eth_getLogs\"} 1",
+        "nibiru_search_time_limit_total{method=\"tx_search\"} 0",
+        "nibiru_search_busy_total{method=\"tx_search\"} 0",
+        "nibiru_search_replies_full_total{method=\"tx_search\"} 0",
+    ] {
+        assert!(text.lines().any(|l| l == line), "{line} is not in\n{text}");
+    }
+    let series = text.lines().filter(|l| l.contains("{method=")).count();
+    assert_eq!(series, 5 * (METHODS.len() + eth::names().count()));
+    // The public port does not have them, and this port has nothing else.
+    assert_eq!(send(port, "GET", "/metrics", "").await.0, 404);
+    assert_eq!(send(metrics, "GET", "/health", "").await.0, 404);
+}
+
 /// Every value holds the word "secret", also where an answer would hide it.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_log_of_slow_searches_has_no_values() {

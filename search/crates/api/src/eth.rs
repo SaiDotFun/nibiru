@@ -21,6 +21,10 @@ const BY_HASH: &str = "eth_getTransactionByHash";
 /// What a method gives: its result as JSON, or why there is none.
 type Outcome = std::result::Result<String, RpcError>;
 
+pub(crate) fn names() -> impl Iterator<Item = &'static str> {
+    METHODS.into_iter().chain([BY_HASH])
+}
+
 /// Answers one call under the limits every search has. `None` means that the
 /// service does not have the method.
 pub(crate) async fn reply<E: Engine + 'static>(
@@ -29,9 +33,10 @@ pub(crate) async fn reply<E: Engine + 'static>(
     method: &str,
     params: Option<&RawValue>,
 ) -> Option<Held<String>> {
-    let method = METHODS.into_iter().chain([BY_HASH]).find(|m| *m == method)?;
+    let method = names().find(|m| *m == method)?;
     // The request parsed, so its parameters do.
     let params = params.map_or(Value::Null, |p| serde_json::from_str(p.get()).unwrap_or_default());
+    let counting = server.clone();
     let result = if method == BY_HASH {
         match hash_argument(&params) {
             Ok(hash) => transaction(server, hash)
@@ -62,11 +67,15 @@ pub(crate) async fn reply<E: Engine + 'static>(
         server.limited(search, size, work).await
     };
     let failure = match result {
-        Ok((Ok(reply), share)) => return Some((reply, share)),
+        Ok((Ok(reply), share)) => {
+            counting.calls.count(method, None);
+            return Some((reply, share));
+        }
         Ok((Err(e), _)) => e,
         // The code Go's Ethereum server gives any failed call.
         Err(Failure::Call(message) | Failure::Params(message)) => RpcError { code: -32000, message },
     };
+    counting.calls.count(method, Some(&failure.message));
     Some((error(Some(id), (failure.code, &failure.message), ""), None))
 }
 

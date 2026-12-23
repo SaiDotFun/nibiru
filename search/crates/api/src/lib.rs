@@ -8,6 +8,7 @@ mod eth;
 mod events;
 mod json;
 mod methods;
+mod metrics;
 mod node;
 mod pause;
 mod server;
