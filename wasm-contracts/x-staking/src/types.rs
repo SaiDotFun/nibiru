@@ -400,12 +400,17 @@ impl Validator {
         let issued = if remaining.is_zero() {
             self.tokens
         } else {
-            self.tokens_from_shares(shares)?.truncate_int()?.try_into().map_err(StdError::from)?
+            whole_tokens(self.tokens_from_shares(shares)?)?
         };
         self.tokens = self.tokens.checked_sub(issued).map_err(StdError::from)?;
         self.delegator_shares = remaining;
         Ok(issued)
     }
+}
+
+/// Drops the fraction of a token amount.
+pub fn whole_tokens(amount: LegacyDec) -> StdResult<Uint128> {
+    Ok(amount.truncate_int()?.try_into()?)
 }
 
 /// CometBFT address of an ed25519 key.
