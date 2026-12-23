@@ -82,14 +82,26 @@ func RequireLocalnet(flag, genesisFile string) error {
 // OwnsStore reports whether the node's state is in the flat database, so that
 // application.db is out of date. An import that no node has started on does not
 // count. A node killed between a switch and its first start on flat has no
-// used file yet, so without one the record in the database decides.
+// used file yet, so without one the record in the database decides. A used file
+// without the database is an error, because application.db is out of date then
+// too, for example while the disk with the flat database is not mounted.
 func OwnsStore(dataDir string) (bool, error) {
 	s := &Shadow{dataDir: dataDir}
-	if ok, err := exists(s.path(flatName)); err != nil || !ok {
+	marker := filepath.Join(dataDir, usedFile)
+	used, err := exists(marker)
+	if err != nil {
 		return false, err
 	}
-	if used, err := exists(filepath.Join(dataDir, usedFile)); err != nil || used {
-		return used, err
+	found, err := exists(s.path(flatName))
+	if err != nil {
+		return false, err
+	}
+	if used && !found {
+		return false, fmt.Errorf("%s says that this node's state is in %s, which is missing: "+
+			"restore or mount it, and delete the first file only to give that state up", marker, s.path(flatName))
+	}
+	if used || !found {
+		return used, nil
 	}
 	recorded, err := s.recorded()
 	return recorded != 0, err

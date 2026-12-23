@@ -30,21 +30,13 @@ func TestCommandsRefuseTheFlatStore(t *testing.T) {
 	) (types.ExportedApp, error) {
 		return types.ExportedApp{}, errors.New(opened)
 	}
-	find := func(name string) *cobra.Command {
-		root := &cobra.Command{Use: "nibid"}
-		root.AddCommand(NodeCommands(StartOptions{AppCreator: newApp}, export, func(*cobra.Command) {})...)
-		root.AddCommand(RefuseFlatStore(pruning.Cmd(newApp, "")))
-		cmd, _, err := root.Find(strings.Fields(name))
-		require.NoError(t, err)
-		return cmd
-	}
-
 	for _, name := range []string{"export", "rollback", "prune", "tendermint bootstrap-state"} {
 		for state, files := range map[string][]string{
 			"iavl":   nil,
 			"shadow": {"flat.db", "flat-shadow.owned"},
 			"import": {"flat.db"}, // not started on yet, so IAVL is current
 			"flat":   {"flat.db", "flat-store.used"},
+			"lost":   {"flat-store.used"}, // for example, its disk is not mounted
 		} {
 			t.Run(name+"/"+state, func(t *testing.T) {
 				ctx := sdkserver.NewDefaultContext()
@@ -55,7 +47,7 @@ func TestCommandsRefuseTheFlatStore(t *testing.T) {
 				}
 				require.NoError(t, (&cmttypes.GenesisDoc{ChainID: "nibiru-localnet-0"}).SaveAs(ctx.Config.GenesisFile()))
 
-				cmd := find(name)
+				cmd := nodeCommand(t, name, newApp, export)
 				if cmd.Flags().Lookup("home") != nil {
 					require.NoError(t, cmd.Flags().Set("home", ctx.Config.RootDir))
 				}
@@ -70,11 +62,14 @@ func TestCommandsRefuseTheFlatStore(t *testing.T) {
 					}()
 					return cmd.RunE(cmd, nil)
 				}
-				if err := run(); state != "flat" {
+				if err := run(); state == "lost" {
+					require.ErrorContains(t, err, filepath.Join(data, "flat.db"))
+				} else if state != "flat" {
 					require.ErrorContains(t, err, opened)
 					return
 				} else if name == "rollback" {
-					require.ErrorContains(t, err, "no consensus state found") // it took the flat path
+					require.ErrorContains(t, err, "no blockstore found") // it took the flat path
+					require.NoDirExists(t, filepath.Join(data, "blockstore.db"))
 				} else {
 					require.ErrorContains(t, err, cmd.Name()+" does not support the flat store yet")
 				}
@@ -83,4 +78,13 @@ func TestCommandsRefuseTheFlatStore(t *testing.T) {
 			})
 		}
 	}
+}
+
+func nodeCommand(t *testing.T, name string, newApp types.AppCreator, export types.AppExporter) *cobra.Command {
+	root := &cobra.Command{Use: "nibid"}
+	root.AddCommand(NodeCommands(StartOptions{AppCreator: newApp}, export, func(*cobra.Command) {})...)
+	root.AddCommand(RefuseFlatStore(pruning.Cmd(newApp, "")))
+	cmd, _, err := root.Find(strings.Fields(name))
+	require.NoError(t, err)
+	return cmd
 }
