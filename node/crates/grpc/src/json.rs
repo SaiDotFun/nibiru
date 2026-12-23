@@ -558,3 +558,29 @@ static RULES: LazyLock<HashMap<String, Rule>> = LazyLock::new(|| {
 fn rule(field: &FieldDescriptor) -> &'static Rule {
     RULES.get(field.full_name()).unwrap_or(DEFAULT_RULE)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use prost::Message;
+    use prost_types::Any;
+
+    #[test]
+    fn refuses_deep_nesting() {
+        let body = POOL.get_message_by_name("cosmos.tx.v1beta1.TxBody").unwrap();
+        let nested = |depth: usize| {
+            (0..depth).fold(Vec::new(), |value, _| {
+                let type_url = "/cosmos.tx.v1beta1.TxBody".into();
+                let any = Any { type_url, value }.encode_to_vec();
+                // Field 1, `messages`.
+                let mut body = vec![0x0a];
+                prost::encoding::encode_varint(any.len() as u64, &mut body);
+                body.extend(any);
+                body
+            })
+        };
+        assert!(to_json(&body, &nested(10)).is_ok());
+        let error = to_json(&body, &nested(5000)).unwrap_err();
+        assert_eq!(error, "message is nested too deeply");
+    }
+}

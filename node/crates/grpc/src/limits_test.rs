@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use nibiru_node_rpc::transport::Limits;
 
+use crate::{serve_rest, Service};
 use crate::go_test::{ask, recorded, start, Case, Servers, Tape};
 
 const POOL: &str = "/cosmos/staking/v1beta1/pool";
@@ -100,4 +101,30 @@ async fn grpc_connections_wait_for_a_place() {
     drop(idle);
     let answer = tokio::time::timeout(wait * 10, ask(&servers, &case)).await;
     assert_eq!(answer.unwrap().code, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cors_and_stop() {
+    let (_, tape, version) = recorded();
+    let service = Service::new(tape, version, 9, Duration::from_secs(5));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let stopped = async { drop(stopped.await) };
+    let server = tokio::spawn(serve_rest(service, listener, Limits::default(), true, stopped));
+
+    let answer = tokio::task::spawn_blocking(move || {
+        let mut stream = TcpStream::connect(address).unwrap();
+        let request = format!("GET {POOL} HTTP/1.0\r\nOrigin: https://a.example\r\n\r\n");
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        answer
+    });
+    let answer = answer.await.unwrap().to_lowercase();
+    assert!(answer.contains("access-control-allow-origin: *"), "{answer}");
+
+    stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap();
+    assert!(TcpStream::connect(address).is_err());
 }
