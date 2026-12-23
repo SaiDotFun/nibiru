@@ -20,6 +20,8 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.request
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -31,12 +33,16 @@ SDK = Path(sys.argv[8]).resolve()
 RICH = "9" * 24 + "unibi"  # more than anybody has
 
 
+# A chain without Sai has none of sai-keeper's types, so its filter takes these too.
+FILTERED = ("transfer", "wasm")
+
+
 class Listener:
-    def __init__(self, node: str) -> None:
+    def __init__(self, node: str, types: tuple[str, ...] = FILTERED) -> None:
         self.node = node
         self.file = HOME / f"{node}.jsonl"
         host = f"127.0.0.1:{NODES[node] + RPC}"
-        command = ["bun", "feeds.ts", host, RECIPIENT, str(self.file)]
+        command = ["bun", "feeds.ts", host, RECIPIENT, str(self.file), *types]
         pipe = subprocess.PIPE
         self.process = subprocess.Popen(
             command, cwd=SDK, stdin=pipe, stdout=pipe, text=True
@@ -56,7 +62,6 @@ OWN = {"height", "hash", "time", "timestamp", "txhash"} | {
     f"{name}_hash"
     for name in ("last_commit", "app", "last_results", "tx", "data", "evidence")
 }
-FILTERED = ("transfer", "wasm")  # the types in feeds.ts that this chain has
 
 
 class Received:
@@ -70,6 +75,7 @@ class Received:
         self.results: dict[int, Any] = {}
         self.search: dict[str, Any] = {}
         self.wrong: list[str] = []
+        self.filtered: set[str] = set()  # the types that the filter takes
         for line in (HOME / f"{node}.jsonl").read_text().splitlines():
             line = json.loads(line)
             source, value = line["from"], line["value"]
@@ -84,6 +90,9 @@ class Received:
             self.events.append((connection, answer["id"], result))
         elif source == "socket":
             self.replies.append(answer)
+            if result.get("query", "").startswith("filter:"):
+                query = json.loads(result["query"].removeprefix("filter:"))
+                self.filtered = {entry["type"] for entry in query["any"]}
         elif source == "block":
             self.blocks[int(result["block"]["header"]["height"])] = result
         elif source == "block_results":
@@ -112,7 +121,7 @@ def height_of(result: dict[str, Any]) -> int:
     return int(value.get("header", value)["height"])
 
 
-def rows(events: list[Any], index: int | None = None) -> list[Any]:
+def rows(types: set[str], events: list[Any], index: int | None = None) -> list[Any]:
     """What sai-keeper's filter takes from the events of a block or of one
     transaction."""
     found, places = [], {"begin_block": 0, "end_block": 0, "tx": 0}
@@ -127,7 +136,7 @@ def rows(events: list[Any], index: int | None = None) -> list[Any]:
         row = {"phase": phase} | ({} if index is None else {"tx_index": index})
         row |= {"event_index": places[phase], "event": {event["type"]: values}}
         places[phase] += 1
-        if event["type"] in FILTERED:
+        if event["type"] in types:
             found.append(row)
     return sorted(found, key=lambda row: row["phase"] == "end_block")
 
@@ -164,26 +173,33 @@ def check(node: Received) -> None:
         elif "tx_hash" in result:
             index = result["events"][0]["tx_index"]
             events = results["txs_results"][index]["events"]
-            node.same(at, result["events"], rows(events, index))
+            node.same(at, result["events"], rows(node.filtered, events, index))
         else:
-            events = rows(results["finalize_block_events"])
+            events = rows(node.filtered, results["finalize_block_events"])
             node.same(at, result.get("events", []), events)
     for (connection, name), heights in seen.items():
         whole = list(range(heights[0], heights[-1] + 1))
         if name in ("live-state", "block") and heights != whole:
             node.wrong.append(f"{name}, connection {connection}: {heights}")
 
-    # The gap: the search has every transaction, the events lack one.
+    # The search has every transaction.
     found = node.search["tx_search asc"]["txs"]
     node.same("tx_search desc", node.search["tx_search desc"]["txs"], found[::-1])
     hashes = [tx["hash"] for tx in found]
     count = sum(len(b["block"]["data"]["txs"]) for b in node.blocks.values())
     node.same("transactions in the blocks", len(hashes), count)
-    missed = [h for h in hashes if h not in node.transactions()]
-    node.same("transactions while the connection was closed", len(missed), 1)
     for tx in found:
         results = node.results[int(tx["height"])]["txs_results"]
         node.same("tx_search", tx["tx_result"], results[tx["index"]])
+
+
+def check_steps(node: Received) -> None:
+    """What `use` did: a gap with one transaction, and a block with five."""
+    found = node.search["tx_search asc"]["txs"]
+    missed = [tx for tx in found if tx["hash"] not in node.transactions()]
+    node.same("transactions while the connection was closed", len(missed), 1)
+    most = max(Counter(tx["height"] for tx in found).values())
+    node.same("transactions in one block", most, 5)
 
 
 def shown(value: Any) -> Any:
@@ -209,6 +225,7 @@ def comparisons(node: Received) -> dict[str, Any]:
     searched = node.cosmjs["CosmJS tx_search"][0]["txs"]
     events = [(name, r) for _, name, r in node.events if height_of(r) in heights]
     named = {
+        "transactions in each block": list(Counter(heights).values()),
         "replies and errors of the subscriptions": sorted(map(json.dumps, node.replies)),
         "CosmJS, transactions": decoded,
         "CosmJS, transactions to one address": node.cosmjs["CosmJS tx to recipient"],
@@ -239,10 +256,61 @@ def send(node: str, coins: str) -> None:
     clients.wait_for_blocks(node, clients.height(node) + 3)
 
 
+def signed(node: str, sequence: int, account: str, *message: str) -> str:
+    """The bytes of a transaction from node0, in base64."""
+    where = [
+        *("--chain-id", "nibiru-localnet-0", "--keyring-backend", "test"),
+        *("--home", HOME / "go", "--from", "node0", "--output", "json"),
+    ]
+    fee = ("--fees", "60000unibi", "--gas", "600000")
+    file = HOME / f"{node}-tx.json"
+    file.write_text(clients.run(NIBID, "tx", *message, *where, *fee, "--generate-only"))
+    number = ("--offline", "--account-number", account, "--sequence", sequence)
+    file.write_text(clients.run(NIBID, "tx", "sign", file, *where, *number))
+    return clients.run(NIBID, "tx", "encode", file).strip()
+
+
+def fill_a_block(node: str) -> None:
+    """Five transactions in one block. The second fails, the third is a call."""
+    owner = clients.key()
+    account = clients.rest(node, f"/cosmos/auth/v1beta1/accounts/{owner}")["account"]
+    account = account.get("base_account", account)
+    made = (r["events"].get("instantiate._contract_address") for *_, r in
+            Received(node).events if "events" in r and "data" in r)
+    contract = next(address[0] for address in made if address)
+
+    def transfer(coins: str) -> list[str]:
+        return ["bank", "send", owner, RECIPIENT, coins]
+
+    messages = [
+        *(transfer("1unibi"), transfer(RICH)),
+        ["wasm", "execute", contract, '{"increment": {}}'],
+        *(transfer("2unibi"), transfer("3unibi")),
+    ]
+    first = int(account["sequence"])
+    calls = [
+        {
+            **{"jsonrpc": "2.0", "id": i, "method": "broadcast_tx_sync"},
+            "params": {"tx": signed(node, first + i, account["account_number"], *m)},
+        }
+        for i, m in enumerate(messages)
+    ]
+    # Right after a block, so that the next one takes them all.
+    clients.wait_for_blocks(node, clients.height(node) + 1)
+    url = f"http://127.0.0.1:{NODES[node] + RPC}"
+    headers = {"Content-Type": "application/json"}
+    request = urllib.request.Request(url, json.dumps(calls).encode(), headers)
+    with urllib.request.urlopen(request, timeout=10) as response:
+        answers = json.load(response)
+    assert [a["result"]["code"] for a in answers] == [0] * len(calls), answers
+    clients.wait_for_blocks(node, clients.height(node) + 3)
+
+
 def use(node: str, listener: Listener, validator: str, owner: str) -> None:
     clients.wait_for_blocks(node, clients.height(node) + 3)
     clients.use(node, validator, owner)
     send(node, RICH)
+    fill_a_block(node)
     listener.tell("drop")
     send(node, "7unibi")
     listener.tell("back")
@@ -287,16 +355,23 @@ def main() -> None:
     sys.exit(compare() > 0)
 
 
-def compare() -> int:
+def compare(steps: bool = True) -> int:
     received = {node: Received(node) for node in NODES}
+    for node in received.values():
+        check(node)
+        if steps:
+            check_steps(node)
+    return report(received, {n: comparisons(r) for n, r in received.items()})
+
+
+def report(received: dict[str, Received], compared: dict[str, Any]) -> int:
     failures = 0
     for name, node in received.items():
-        check(node)
         failures += len(node.wrong)
         print(f"{name}: {len(node.events)} events, {len(node.wrong)} wrong")
         for line in node.wrong[:6]:
             print(f"    {line}")
-    go, rust = map(comparisons, received.values())
+    go, rust = compared.values()
     for name in go:
         places = different(go[name], rust[name])
         failures += bool(places)

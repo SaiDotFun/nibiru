@@ -1,7 +1,9 @@
 // Listens to a node as our apps do, and writes one JSON line for each thing that
 // it gets. `feeds.py` runs it on two nodes and compares.
 //
-//   bun feeds.ts HOST:PORT RECIPIENT FILE
+//   bun feeds.ts HOST:PORT RECIPIENT FILE [TYPE...]
+//
+// Each TYPE goes into sai-keeper's filter, next to its own types of events.
 //
 // "drop" on its input closes the connections, "back" opens them again, and "end"
 // asks for the same heights over HTTP and stops.
@@ -9,10 +11,9 @@ import { appendFileSync } from "node:fs"
 import { createInterface } from "node:readline"
 import { Tendermint37Client, WebsocketClient } from "@cosmjs/tendermint-rpc"
 
-const [host, recipient, file] = process.argv.slice(2)
+const [host, recipient, file, ...types] = process.argv.slice(2)
 
-// sai-keeper's event types (services/intent_live.go). A localnet has no Sai, so
-// the last two are events that its transactions do have.
+// sai-keeper's event types (services/intent_live.go).
 const sai = [
   ...["intent_trade", "market_order_requested", "market_order_filled"],
   ...["market_order_cancelled", "market_order_refunded", "update_tpsl"],
@@ -20,7 +21,7 @@ const sai = [
   ...["trigger_trade/register_trade", "store_trade", "user_close_order"],
   ...["adjust_trade_after_resize", "process_opening_fees"],
 ].map((name) => `wasm-sai/perp/${name}`)
-const any = [...sai, "transfer", "wasm"].map((type) => ({ type }))
+const any = [...sai, ...types].map((type) => ({ type }))
 const toRecipient = `transfer.recipient='${recipient}'`
 const subscriptions = {
   "live-state": { query: "tm.event='NewBlockHeader'" },
