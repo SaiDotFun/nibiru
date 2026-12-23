@@ -395,6 +395,23 @@ jobs:
           echo "changes-wasmvm: ${{ needs.changes-wasmvm.result }}, cranelift-tests: ${{ needs.cranelift-tests.result }}"
           exit 1
 
+  # cranelift-notify (job): The comparison of the two compilers runs on no pull
+  # request, so a failed daily run opens or updates a tracking issue. A job that
+  # reaches its time limit counts as cancelled, and failure() leaves that out.
+  cranelift-notify:
+    needs: [changes-wasmvm, cranelift-tests]
+    if: always() && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/report-daily-failure
+        with:
+          title: "ci(wasmvm): Daily Cranelift tests failed"
+          what: "`cranelift-tests`, which also compares Cranelift with Singlepass,"
+
   # rust-cargo-audit (job): Audits Rust dependencies for crate `wasmvm` when
   # enabled by repository vars.
   # TODO: Enable this as a scheduled or advisory security workflow if dependency
