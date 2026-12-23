@@ -337,3 +337,7 @@ fn endpoints() -> String {
     }
     page + "</body></html>"
 }
+
+#[cfg(test)]
+#[path = "server_test.rs"]
+mod tests;

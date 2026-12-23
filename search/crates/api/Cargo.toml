@@ -28,3 +28,4 @@ ureq = { version = "3", default-features = false, features = ["gzip", "rustls-no
 
 [dev-dependencies]
 tempfile = "3"
+tokio = { version = "1", features = ["io-util", "macros"] }
