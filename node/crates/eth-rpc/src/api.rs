@@ -16,7 +16,7 @@ use nibiru_node_rpc::jsonrpc::encode;
 use nibiru_node_rpc::ChainBackend;
 use nibiru_node_tx::EthTx;
 use nibiru_search_evm::{
-    eth_chain_id, rpc as logs_json, Bloom, EvmBlock, Filter, Log,
+    eth_chain_id, rpc as eth_json, Bloom, EvmBlock, Filter, Log, Receipt,
 };
 use nibiru_search_types::{Attribute, BlockRecord, Event, TxRecord};
 use nibiru_std::proto::eth::evm as pb;
@@ -34,7 +34,7 @@ use crate::filters::Filters;
 use crate::params::{self as p, BlockRef, BlockTag, Blocks, Params};
 use crate::revert::revert_message;
 use crate::rlp;
-use crate::tx::{self, hex_u64, CallArgs, Place};
+use crate::tx::{self, hex_u64, CallArgs};
 
 /// Requests one call makes at a time when it reads many blocks.
 pub(crate) const READ_AHEAD: usize = 8;
@@ -130,19 +130,23 @@ impl EvmView {
             .get(r.tx_index as usize)
             .and_then(|bytes| nibiru_node_tx::decode(bytes).ok())
             .and_then(|tx| tx::eth_tx(&tx, r.msg_index as usize))
-            .ok_or_else(|| {
-                failed(format!("failed to decode tx {}", B256::new(r.tx_hash)))
-            })
+            .ok_or_else(|| undecodable(r))
     }
 
     fn tx_json(&self, index: usize, chain_id: u64) -> Result<Value> {
-        let place = Place {
-            block_hash: self.hash(),
-            height: self.height(),
-            index: index as u32,
-        };
-        Ok(tx::tx_json(&self.tx(index)?, chain_id, Some(place)))
+        let r = &self.evm.receipts[index];
+        self.block
+            .txs
+            .get(r.tx_index as usize)
+            .and_then(|bytes| nibiru_search_evm::decode(bytes))
+            .and_then(|txs| txs.into_iter().nth(r.msg_index as usize))
+            .map(|tx| eth_json::transaction_json(&tx, chain_id, Some(r)))
+            .ok_or_else(|| undecodable(r))
     }
+}
+
+fn undecodable(r: &Receipt) -> RpcError {
+    failed(format!("failed to decode tx {}", B256::new(r.tx_hash)))
 }
 
 async fn read<T: Send + 'static>(
@@ -429,7 +433,7 @@ impl EthApi {
                     None => Value::Null,
                     Some((view, i)) => {
                         let r = &view.evm.receipts[i];
-                        logs_json::receipt_json(r, logs_of(&view.evm, i))
+                        eth_json::receipt_json(r, logs_of(&view.evm, i))
                     }
                 })
             }
@@ -450,7 +454,7 @@ impl EthApi {
                 let txs = self.pending().await?;
                 Ok(txs
                     .iter()
-                    .map(|t| tx::tx_json(t, self.chain_id, None))
+                    .map(|t| eth_json::transaction_json(t, self.chain_id, None))
                     .collect())
             }
             // Blocks are final, so none has an uncle.
@@ -769,28 +773,24 @@ impl EthApi {
         if !pending {
             return Ok(account.nonce);
         }
-        let chain_id = U256::from(self.chain_id);
+        let chain_id = self.chain_id;
         let waiting = self.pending().await?;
         let own = move || {
-            let from =
-                |t: &&EthTx| t.sender(chain_id).ok() == Some(address.0 .0);
-            waiting.iter().filter(from).count()
+            let own = waiting
+                .iter()
+                .filter(|t| t.sender(chain_id) == Some(address.0 .0));
+            own.count()
         };
         Ok(account.nonce + self.work(own).await? as u64)
     }
 
     /// Ethereum transactions among the first of the mempool.
-    async fn pending(&self) -> Result<Vec<EthTx>> {
+    async fn pending(&self) -> Result<Vec<nibiru_search_evm::EthTx>> {
         let mempool = self.read(|n| n.mempool(MEMPOOL)).await?;
-        let eth_txs = |bytes: &nibiru_bft_types::Bytes| -> Vec<EthTx> {
-            match nibiru_node_tx::decode(bytes) {
-                Ok(t) if t.is_eth() => (0..t.messages.len())
-                    .filter_map(|i| tx::eth_tx(&t, i))
-                    .collect(),
-                _ => vec![],
-            }
+        let decode = |bytes: &nibiru_bft_types::Bytes| {
+            nibiru_search_evm::decode(bytes).unwrap_or_default()
         };
-        self.work(move || mempool.txs.iter().flat_map(eth_txs).collect())
+        self.work(move || mempool.txs.iter().flat_map(decode).collect())
             .await
     }
 
@@ -1030,7 +1030,9 @@ impl EthApi {
         Ok(pending
             .iter()
             .find(|t| t.hash == hash.0)
-            .map_or(Value::Null, |t| tx::tx_json(t, self.chain_id, None)))
+            .map_or(Value::Null, |t| {
+                eth_json::transaction_json(t, self.chain_id, None)
+            }))
     }
 
     pub(crate) async fn logs(
@@ -1234,7 +1236,7 @@ fn logs_of(evm: &EvmBlock, receipt: usize) -> &[Log] {
 }
 
 pub(crate) fn logs_array(logs: &[Log]) -> Value {
-    logs.iter().map(logs_json::log_json).collect()
+    logs.iter().map(eth_json::log_json).collect()
 }
 
 /// A log with fewer topics than the filter has positions never matches.

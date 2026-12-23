@@ -26,24 +26,12 @@ pub fn hex_u64(n: u64) -> String {
     format!("{n:#x}")
 }
 
-/// Where a committed transaction is.
-#[derive(Clone, Copy, Debug)]
-pub struct Place {
-    pub block_hash: B256,
-    pub height: u64,
-    pub index: u32,
-}
-
 pub fn type_id(tx: &EthTx) -> u8 {
     match tx.kind {
         EthTxKind::Legacy => 0,
         EthTxKind::AccessList => 1,
         EthTxKind::DynamicFee => 2,
     }
-}
-
-fn integer(be: &[u8]) -> String {
-    format!("{:#x}", U256::try_from_be_slice(be).unwrap_or_default())
 }
 
 fn access_list(tx: &EthTx) -> Value {
@@ -56,44 +44,6 @@ fn access_list(tx: &EthTx) -> Value {
             })
         })
         .collect()
-}
-
-/// The transaction object of `eth_getTransactionByHash`. A committed one
-/// reports a gas price of zero, whatever it offered, because wallets add that
-/// price to the balance they think the user needs.
-pub fn tx_json(tx: &EthTx, chain_id: u64, place: Option<Place>) -> Value {
-    let from = tx.sender(tx.chain_id).unwrap_or_default();
-    let price = match place {
-        Some(_) => U256::ZERO,
-        None => tx.gas_fee_cap,
-    };
-    let mut out = json!({
-        "blockHash": place.map(|p| p.block_hash),
-        "blockNumber": place.map(|p| hex_u64(p.height)),
-        "transactionIndex": place.map(|p| hex_u64(p.index.into())),
-        "from": Address::new(from),
-        "gas": hex_u64(tx.gas_limit),
-        "gasPrice": price,
-        "hash": B256::new(tx.hash),
-        "input": Bytes::copy_from_slice(&tx.data),
-        "nonce": hex_u64(tx.nonce),
-        "to": tx.to.map(Address::new),
-        "value": tx.value,
-        "type": hex_u64(type_id(tx).into()),
-        "chainId": hex_u64(chain_id),
-        "v": integer(&tx.v),
-        "r": integer(&tx.r),
-        "s": integer(&tx.s),
-    });
-    if tx.kind != EthTxKind::Legacy {
-        out["chainId"] = json!(tx.chain_id);
-        out["accessList"] = access_list(tx);
-    }
-    if tx.kind == EthTxKind::DynamicFee {
-        out["maxFeePerGas"] = json!(tx.gas_fee_cap);
-        out["maxPriorityFeePerGas"] = json!(tx.gas_tip_cap);
-    }
-    out
 }
 
 /// geth's JSON for a transaction that is not signed yet.
