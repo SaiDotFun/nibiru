@@ -1,13 +1,16 @@
 # Switch a Node from IAVL to the Flat Store
 
+**For localnets only.** The switch stays limited to localnet chains until the
+maintainers decide otherwise. Mainnet and testnet nodes refuse the flags that make
+the copy or switch to it, and all flags in this guide are off by default.
+
 A node can copy its application state into the flat store while it runs, and
 then change over to that copy at a chosen height. This guide is for the
 operator of such a node.
 
-The switch works on localnet chains only. Flag `--flat-switch-height` needs a
-chain ID that starts with `nibiru-localnet-`. Flag `--flat-shadow`, which only
-makes the copy, also refuses mainnet and chain IDs that start with
-`nibiru-testnet-`. All flags in this guide are off by default.
+Flag `--flat-switch-height` needs a chain ID that starts with `nibiru-localnet-`.
+Flag `--flat-shadow`, which only makes the copy, refuses mainnet and chain IDs that
+start with `nibiru-testnet-`.
 
 In this guide, `U` is the switch height, the first block that runs on the flat
 store. Block `U-1` is the last one on IAVL. **Unverified** marks a statement
