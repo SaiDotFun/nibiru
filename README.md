@@ -114,6 +114,30 @@ The benchmark runs six Go test packages concurrently and prints elapsed
 milliseconds and completed blocks. Each interval starts from a separate
 copy of the stopped test chain. Node startup and compilation are excluded.
 
+#### Blocks on Demand
+
+`just localnet --on-demand` proposes a block as soon as a transaction arrives,
+and one every 100 ms while the chain is idle. A node refuses this mode unless
+the chain ID starts with `nibiru-localnet-`. Pass `demand` as an interval to
+the benchmark to measure it.
+
+The mode adds the `test_submit_block` JSON-RPC method on port 26657. It takes
+base64 transactions, commits those that pass `CheckTx` in one block, and returns
+after the commit. Without transactions it commits an empty block.
+
+```bash
+curl -s localhost:26657 \
+  -d '{"jsonrpc":"2.0","id":1,"method":"test_submit_block","params":{"txs":[]}}'
+```
+
+To start several test chains from the same accounts and contracts, prepare one
+home and start copies of it:
+
+```bash
+NIBIRU_LOCALNET_HOME=/tmp/prepared just localnet --setup-only --wasm contract.wasm
+NIBIRU_LOCALNET_HOME=/tmp/chain-1 just localnet --from /tmp/prepared --on-demand
+```
+
 Ref: [github.com/casey/just](https://github.com/casey/just)
 
 ### Docker Development Environment
