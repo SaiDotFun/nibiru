@@ -17,6 +17,7 @@ use tokio::task::spawn_blocking;
 use tokio::time::timeout;
 
 use crate::reactor::tests::{connect, Net, MINUTE};
+use crate::test_locks::spawn;
 use crate::testing::{config, NoEvidence, Pool};
 use crate::{Driver, GossipConfig, Parts, Reactor};
 
@@ -28,14 +29,13 @@ struct GoValidators {
 
 impl GoValidators {
     fn start(home: &Path) -> Self {
-        let mut process = Command::new("go")
-            .args(["run", "./node/crates/bft-reactor/testdata/govalidators"])
+        let mut go = Command::new("go");
+        go.args(["run", "./node/crates/bft-reactor/testdata/govalidators"])
             .arg(home)
             .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."))
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("this test needs `go`");
+            .stdout(Stdio::piped());
+        let mut process = spawn(&mut go).expect("this test needs `go`");
         let lines = BufReader::new(process.stdout.take().unwrap()).lines();
         Self {
             stdin: process.stdin.take(),
