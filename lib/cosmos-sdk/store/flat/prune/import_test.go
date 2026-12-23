@@ -4,6 +4,7 @@ package prune_test
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"maps"
 	"math/rand"
@@ -17,6 +18,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/backfill"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/live"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/prune"
@@ -144,4 +146,113 @@ func TestPruningAcrossImportHeight(t *testing.T) {
 	require.Error(t, err)
 	require.ErrorIs(t, pruned.store.RollbackToVersion(importHeight), flat.ErrPruned)
 	require.NoError(t, pruned.store.Close())
+}
+
+// Backfill walks down from the import height while blocks commit and the cutoff
+// rises to meet it. Every height that both leave covered must be readable, and
+// the next pass must remove whatever backfill wrote below the cutoff.
+func TestPruningDuringBackfill(t *testing.T) {
+	const importHeight, keep, interval = 300, 150, 10
+	source := dbm.NewMemDB()
+	iavl := rootmulti.NewStore(source, log.NewNopLogger())
+	iavlKey := types.NewKVStoreKey("bank")
+	iavl.MountStoreWithDB(iavlKey, types.StoreTypeIAVL, nil)
+	require.NoError(t, iavl.LoadLatestVersion())
+	states := []map[string]string{{}} // by height
+	commit := func(store types.KVStore) {
+		next := maps.Clone(states[len(states)-1])
+		writeBlock(int64(len(states)), store, next)
+		states = append(states, next)
+	}
+	for range importHeight {
+		commit(iavl.GetKVStore(iavlKey))
+		iavl.Commit()
+	}
+
+	db, err := dbm.NewPebbleDB("application", t.TempDir())
+	require.NoError(t, err)
+	defer func() { require.NoError(t, db.Close()) }()
+	_, err = live.Import(context.Background(), source, db, live.Options{})
+	require.NoError(t, err)
+	_, err = multi.Adopt(db.DB(), importHeight, time.Unix(1, 0))
+	require.NoError(t, err)
+	n := &importedNode{db: db.DB()}
+	n.open(t, pruningtypes.NewCustomPruningOptions(keep, interval))
+
+	// Every published span lets one more block through, so commits, passes and
+	// backfill interleave whatever the machine's speed.
+	published := make(chan struct{}, importHeight)
+	done := make(chan error, 1)
+	go func() {
+		done <- backfill.Run(context.Background(), backfill.Config{
+			Source: source, Dest: n.db, Workers: 3,
+			OnPublish: func(backfill.Progress) { published <- struct{}{} },
+		})
+	}()
+	running := true
+	for running {
+		select {
+		case err := <-done:
+			require.NoError(t, err)
+			running = false
+		case <-published:
+		case <-time.After(time.Millisecond):
+		}
+		commit(n.store.GetCommitKVStore(n.key))
+		n.store.Commit()
+	}
+	// One more pass after backfill has ended.
+	tip := int64(len(states) - 1)
+	for last := tip + interval; tip < last || tip%interval != 0; tip++ {
+		commit(n.store.GetCommitKVStore(n.key))
+		n.store.Commit()
+	}
+	require.Eventually(t, func() bool {
+		cutoff, err := prune.Cutoff(n.db)
+		return err == nil && cutoff == tip-keep
+	}, 30*time.Second, time.Millisecond)
+	require.NoError(t, n.store.Close())
+	// Close may stop the last pass early, so finish it here.
+	pruner, err := prune.New(n.db, pruningtypes.NewCustomPruningOptions(keep, interval), 0)
+	require.NoError(t, err)
+	defer pruner.Close()
+	_, err = pruner.Prune(context.Background(), tip)
+	require.NoError(t, err)
+
+	coverage, err := history.ReadCoverage(n.db)
+	require.NoError(t, err)
+	require.Equal(t, tip-keep, coverage.Oldest)
+	for height := coverage.Oldest; height <= tip; height++ {
+		reader, err := history.NewReader(n.db, height)
+		require.NoError(t, err)
+		for id := range 60 {
+			key := fmt.Sprintf("key-%d", id)
+			want, present := states[height][key]
+			got, err := reader.Get("bank", []byte(key))
+			require.NoError(t, err)
+			require.Equal(t, present, got.Present, "height %d, %s", height, key)
+			require.Equal(t, want, string(got.Bytes), "height %d, %s", height, key)
+		}
+		require.NoError(t, reader.Close())
+	}
+
+	// No list entry at or below the cutoff, no reverse record without its list
+	// entry, and no commit info below the cutoff.
+	count := func(lower, upper []byte) (total int) {
+		t.Helper()
+		iter, err := n.db.NewIter(&pebble.IterOptions{LowerBound: lower, UpperBound: upper})
+		require.NoError(t, err)
+		defer iter.Close()
+		for iter.First(); iter.Valid(); iter.Next() {
+			total++
+		}
+		require.NoError(t, iter.Error())
+		return total
+	}
+	firstKept := binary.BigEndian.AppendUint64([]byte{flat.NSChanged}, uint64(coverage.Oldest+1))
+	require.Zero(t, count([]byte{flat.NSChanged}, firstKept))
+	require.Equal(t,
+		count([]byte{flat.NSChanged}, []byte{flat.NSChanged + 1}),
+		count([]byte{flat.NSHistory}, []byte{flat.NSHistory + 1}))
+	require.Zero(t, count(history.CommitInfoKey(0), history.CommitInfoKey(coverage.Oldest)))
 }
