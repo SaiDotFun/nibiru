@@ -201,9 +201,9 @@ compute_commit() {
 build_tags_for_os() {
   local os_name="$1"
   if [[ "$os_name" == "darwin" ]]; then
-    printf '%s' "netgo osusergo ledger static pebbledb static_wasm grocksdb_no_link"
+    printf '%s' "netgo osusergo ledger static static_wasm grocksdb_no_link"
   else
-    printf '%s' "netgo osusergo ledger static pebbledb muslc"
+    printf '%s' "netgo osusergo ledger static muslc"
   fi
 }
 

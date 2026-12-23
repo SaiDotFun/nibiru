@@ -368,9 +368,8 @@ test-cover:
     echo "Running: just test-cover"
     just localnet-check
     GO_TEST_PKGS="$(just _go-test-pkgs)"
-    printf '%s\n' 'RUN: go test -tags=pebbledb -coverprofile=coverage.out -count=1 $GO_TEST_PKGS'
+    printf '%s\n' 'RUN: go test -coverprofile=coverage.out -count=1 $GO_TEST_PKGS'
     go test \
-      -tags=pebbledb \
       -coverprofile=coverage.out \
       -count=1 \
       $GO_TEST_PKGS

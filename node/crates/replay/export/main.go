@@ -2,7 +2,7 @@
 // and records every request, response and state change, for another
 // implementation to repeat. ../FORMAT.md describes the output.
 //
-//	go run -tags pebbledb ./node/crates/replay/export -home /copy/home -out /tmp/trace
+//	go run ./node/crates/replay/export -home /copy/home -out /tmp/trace
 //
 // It reads the block and state databases and genesis.json from -home, and runs
 // the application in memory from genesis. It fails if the application does not
@@ -28,7 +28,7 @@ import (
 func main() {
 	home := flag.String("home", "", "home of a stopped node")
 	out := flag.String("out", "", "directory to create for the trace")
-	backend := flag.String("backend", "pebbledb", "db_backend of that node; pebbledb needs -tags pebbledb")
+	backend := flag.String("backend", "pebbledb", "db_backend of that node")
 	from := flag.Int64("from", 0, "first block to record; the default is genesis and every block")
 	to := flag.Int64("to", 0, "last block to record; the default is the last one committed")
 	flag.Parse()

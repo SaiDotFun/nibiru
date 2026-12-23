@@ -74,7 +74,7 @@ type history struct {
 func openHistory(data, backend string) (*history, error) {
 	open, ok := openers[backend]
 	if !ok {
-		return nil, fmt.Errorf("backend %q is not in this build; pebbledb needs -tags pebbledb", backend)
+		return nil, fmt.Errorf("backend %q is not supported", backend)
 	}
 	h := new(history)
 	for _, name := range []string{"blockstore", "state"} {

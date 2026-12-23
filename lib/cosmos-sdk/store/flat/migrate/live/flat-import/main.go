@@ -1,5 +1,3 @@
-//go:build pebbledb
-
 // Command flat-import turns a stopped node's IAVL application database into a
 // flat database, DEST/flat.db, whose first commit is the imported height. It
 // opens the source read-only. Run it again after an interruption to continue.
@@ -7,7 +5,7 @@
 // Before that first commit, it requires the source's app hash to be the one the
 // node's own state.db or blockstore.db expects.
 //
-//	go run -tags pebbledb ./lib/cosmos-sdk/store/flat/migrate/live/flat-import \
+//	go run ./lib/cosmos-sdk/store/flat/migrate/live/flat-import \
 //	  -source ~/.nibid/data -dest /data/flat
 package main
 

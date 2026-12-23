@@ -24,7 +24,7 @@ without it.
 From the repository root, with the node's data directory as source:
 
 ```sh
-go build -tags pebbledb -o build/ \
+go build -o build/ \
   ./lib/cosmos-sdk/store/flat/migrate/live/flat-import \
   ./lib/cosmos-sdk/store/flat/migrate/backfill/flat-backfill
 

@@ -1,5 +1,3 @@
-//go:build pebbledb
-
 package config
 
 import (

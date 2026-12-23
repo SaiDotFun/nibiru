@@ -1,10 +1,8 @@
-//go:build pebbledb
-
 // Command flat-backfill extends the history of a flat database backward from
 // the application database it was imported from, which it opens read-only. Stop
 // the node first. Run it again after an interruption to continue.
 //
-//	go run -tags pebbledb ./lib/cosmos-sdk/store/flat/migrate/backfill/flat-backfill \
+//	go run ./lib/cosmos-sdk/store/flat/migrate/backfill/flat-backfill \
 //	  -source ~/.nibid/data -dest /data/flat
 package main
 
