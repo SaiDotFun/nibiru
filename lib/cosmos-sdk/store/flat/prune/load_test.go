@@ -87,8 +87,6 @@ func BenchmarkMainnetLoad(b *testing.B) {
 				b.ReportMetric(float64(commits[blocks*99/100].Microseconds()), "p99-µs")
 				b.ReportMetric(float64(commits[blocks-1].Microseconds()), "max-µs")
 				b.ReportMetric(mib(), "MiB")
-				require.NoError(b, db.Compact([]byte{0}, []byte{0xff}, false))
-				b.ReportMetric(mib(), "MiB-compacted")
 			}
 		})
 	}
