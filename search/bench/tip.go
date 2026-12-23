@@ -40,6 +40,27 @@ func (s server) height() (int64, error) {
 	return height, nil
 }
 
+// covered returns the highest height of the service's index and of its EVM
+// index.
+func (s server) covered() (cosmos, eth int64, err error) {
+	reply, err := s.cosmos.Get("coverage", nil)
+	if err != nil {
+		return 0, 0, err
+	}
+	if reply.isError() {
+		return 0, 0, fmt.Errorf("coverage: %v", reply.Body)
+	}
+	top := func(name string) (height int64) {
+		ranges, _ := reply.result(name).([]any)
+		if len(ranges) > 0 {
+			last, _ := ranges[len(ranges)-1].(map[string]any)
+			height, _ = strconv.ParseInt(fmt.Sprint(last["max_height"]), 10, 64)
+		}
+		return height
+	}
+	return top("coverage"), top("evm_coverage"), nil
+}
+
 // upTo asks for everything from low to upper.
 func (s server) upTo(method string, low, upper int64) (Response, error) {
 	switch method {
@@ -60,32 +81,46 @@ type tipAnswer struct {
 	method string
 	// newest is the node's height before the request.
 	newest, bound int64
-	reply         Response
+	// covered is the highest height the service had indexed just before a
+	// request with a bound above newest.
+	covered int64
+	reply   Response
 }
 
 func (a tipAnswer) low() int64 { return max(1, a.bound-tipSpan) }
 
-// need is the height up to which the answer must be complete.
+// need is the height up to which a complete answer reaches.
 func (a tipAnswer) need() int64 { return min(a.bound, a.newest) }
 
-// askAtTip sends every method at once, with the node's height and the next one
-// as upper bound.
+// askAtTip sends every method at once with the node's height as upper bound,
+// and then with the next height.
 func askAtTip(service server, newest int64) ([]tipAnswer, error) {
-	answers := make([]tipAnswer, 0, 2*len(tipMethods))
+	answers := make([]tipAnswer, 2*len(tipMethods))
 	for _, bound := range []int64{newest, newest + 1} {
-		for _, method := range tipMethods {
-			answers = append(answers, tipAnswer{method: method, newest: newest, bound: bound})
+		var cosmos, eth int64
+		if bound > newest {
+			var err error
+			if cosmos, eth, err = service.covered(); err != nil {
+				return nil, err
+			}
+		}
+		var group errgroup.Group
+		for i, method := range tipMethods {
+			a := &answers[int(bound-newest)*len(tipMethods)+i]
+			*a = tipAnswer{method: method, newest: newest, bound: bound, covered: cosmos}
+			if method == "eth_getLogs" {
+				a.covered = eth
+			}
+			group.Go(func() (err error) {
+				a.reply, err = service.upTo(a.method, a.low(), a.bound)
+				return err
+			})
+		}
+		if err := group.Wait(); err != nil {
+			return nil, err
 		}
 	}
-	var group errgroup.Group
-	for i := range answers {
-		group.Go(func() (err error) {
-			a := &answers[i]
-			a.reply, err = service.upTo(a.method, a.low(), a.bound)
-			return err
-		})
-	}
-	return answers, group.Wait()
+	return answers, nil
 }
 
 // The kinds of answers, in the order they are printed.
@@ -93,6 +128,7 @@ const (
 	complete = "complete" // every match that the node had when asked
 	refused  = "refused"  // an error that says which heights are not indexed
 	declared = "declared" // event_search lists the shorter range it searched
+	behind   = "behind"   // every match up to what was indexed, for H+1 only
 	short    = "short"    // matches are missing and nothing says so
 	wrong    = "wrong"    // anything else
 )
@@ -135,60 +171,80 @@ func sameAnswer(a, b Response) bool {
 	return a.Status == b.Status && !differs
 }
 
-// judge returns the kind of an answer, and whether the block at need has
-// matches, so that leaving it out would show.
-func (j *tipJudge) judge(a tipAnswer) (kind string, telling bool, err error) {
-	equal := func(upper int64) (bool, error) {
-		want, err := j.truth(a.method, a.low(), upper)
-		return err == nil && sameAnswer(want, a.reply), err
-	}
+// verdict is the kind of an answer, and the height it is complete to. telling
+// means that the block at need has matches, so that leaving it out would show.
+type verdict struct {
+	kind    string
+	upTo    int64
+	telling bool
+}
+
+func (j *tipJudge) judge(a tipAnswer) (v verdict, err error) {
 	full, err := j.truth(a.method, a.low(), a.need())
 	if err != nil {
-		return "", false, err
+		return v, err
 	}
-	telling = true
+	v.telling = true
 	if a.need() > a.low() {
 		before, err := j.truth(a.method, a.low(), a.need()-1)
 		if err != nil {
-			return "", false, err
+			return v, err
 		}
-		telling = !sameAnswer(full, before)
+		v.telling = !sameAnswer(full, before)
 	}
 
 	if a.reply.isError() {
+		v.kind = wrong
 		if strings.Contains(fmt.Sprint(a.reply.Body), "not indexed") {
-			return refused, telling, nil
+			v.kind = refused
 		}
-		return wrong, telling, nil
+		return v, nil
 	}
-	// A block made after the height was read may be in the answer or not.
-	for upper := a.bound; upper >= a.need(); upper-- {
-		if same, err := equal(upper); same || err != nil {
-			return complete, telling, err
+	// A block without matches does not show, so take the highest height that
+	// explains the answer. A block made after the height was read may be in it.
+	v.upTo = a.low() - 1
+	for upper := a.bound; upper >= a.low(); upper-- {
+		want, err := j.truth(a.method, a.low(), upper)
+		if err != nil {
+			return v, err
 		}
-	}
-	for upper := a.need() - 1; upper >= a.low(); upper-- {
-		if same, err := equal(upper); err != nil {
-			return "", telling, err
-		} else if same && a.method == "event_search" {
-			return declared, telling, nil // its coverage was compared too
-		} else if same {
-			return short, telling, nil
+		if sameAnswer(want, a.reply) {
+			v.upTo = upper
+			break
 		}
 	}
-	list, isList := a.reply.Body.(map[string]any)["result"].([]any)
+	explained := v.upTo >= a.low() || isEmpty(a)
 	switch {
-	case a.method == "event_search" && a.reply.matches() == 0 && isEmpty(a.reply.result("coverage")):
-		return declared, telling, nil
-	case a.method != "event_search" && (isList && len(list) == 0 || a.reply.result("total_count") == "0"):
-		return short, telling, nil
+	case !explained:
+		v.kind = wrong
+	case v.upTo >= a.need():
+		v.kind = complete
+	case a.bound > a.newest && v.upTo >= a.covered:
+		v.kind = behind
+	case a.bound == a.newest && a.method == "event_search":
+		v.kind = declared // its coverage was compared too
+	default:
+		v.kind = short
 	}
-	return wrong, telling, nil
+	return v, nil
 }
 
-func isEmpty(v any) bool {
-	list, ok := v.([]any)
-	return ok && len(list) == 0
+// isEmpty reports an answer without matches, and for event_search without any
+// height that was searched.
+func isEmpty(a tipAnswer) bool {
+	body, _ := a.reply.Body.(map[string]any)
+	none := func(v any) bool {
+		list, ok := v.([]any)
+		return ok && len(list) == 0
+	}
+	switch a.method {
+	case "event_search":
+		return none(a.reply.result("events")) && none(a.reply.result("coverage"))
+	case "eth_getLogs":
+		return none(body["result"])
+	default:
+		return a.reply.result("total_count") == "0"
+	}
 }
 
 // tipCount counts the answers of one method and bound.
@@ -208,7 +264,7 @@ func tipReport(counts map[string]*tipCount) error {
 				c = &tipCount{}
 			}
 			fmt.Printf("tip %-12s up to %-3s", method, bound)
-			for _, kind := range []string{complete, refused, declared, short, wrong} {
+			for _, kind := range []string{complete, refused, declared, behind, short, wrong} {
 				fmt.Printf(" %4d %s", c.kinds[kind], kind)
 			}
 			fmt.Printf(", %d with matches in the newest block\n", c.telling)
@@ -277,8 +333,9 @@ func compareTip(node, service server, rounds int, wait time.Duration) error {
 
 	judge, counts := &tipJudge{node, make(map[string]Response)}, make(map[string]*tipCount)
 	examples := 0
+	var gaps []int64
 	for _, a := range answers {
-		kind, telling, err := judge.judge(a)
+		v, err := judge.judge(a)
 		if err != nil {
 			return err
 		}
@@ -289,14 +346,22 @@ func compareTip(node, service server, rounds int, wait time.Duration) error {
 		if counts[key] == nil {
 			counts[key] = &tipCount{kinds: make(map[string]int)}
 		}
-		counts[key].kinds[kind]++
-		if telling {
+		counts[key].kinds[v.kind]++
+		if v.telling {
 			counts[key].telling++
 		}
-		if (kind == short || kind == wrong) && examples < 5 {
-			examples++
-			fmt.Printf("%s: %s from %d to %d, the node was at %d: %.300s\n", kind, a.method, a.low(), a.bound, a.newest, fmt.Sprint(a.reply.Body))
+		// Every block shows in block_search, also one without transactions.
+		if a.method == "block_search" && a.bound > a.newest && (v.kind == complete || v.kind == behind) {
+			gaps = append(gaps, max(0, a.newest-v.upTo))
 		}
+		if (v.kind == short || v.kind == wrong) && examples < 5 {
+			examples++
+			fmt.Printf("%s: %s from %d to %d, node at %d, index at %d: %.300s\n", v.kind, a.method, a.low(), a.bound, a.newest, a.covered, fmt.Sprint(a.reply.Body))
+		}
+	}
+	if len(gaps) > 0 {
+		slices.Sort(gaps)
+		fmt.Printf("tip answers up to H+1 end behind H by %d, %d, %d blocks (minimum, median, maximum of %d block_search answers)\n", gaps[0], gaps[len(gaps)/2], gaps[len(gaps)-1], len(gaps))
 	}
 	return tipReport(counts)
 }

@@ -43,10 +43,12 @@ receipts.
 
 Then `live` acts as a client that pages by height. Whenever the node has a new
 block H, it asks at once for everything up to H and up to H+1. Later it checks
-those answers. Each must have every match up to H, or say that heights are not
-indexed, with an error or in the `coverage` of `event_search`. An answer that is
-silently short fails the run. Send transactions meanwhile, since a missing block
-without any does not show. `-tip 0` leaves this part out.
+those answers. For H, each must have every match, or say that heights are not
+indexed, with an error or in the `coverage` of `event_search`. For H+1, which is
+above the newest block, an answer may end at the last indexed height, as in Go.
+It must be complete up to there. Any other short answer fails the run. Send
+transactions meanwhile, since a missing block without any does not show.
+`-tip 0` leaves this part out.
 
 ## Generated Blocks
 
