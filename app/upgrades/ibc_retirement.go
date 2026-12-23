@@ -5,13 +5,15 @@ import (
 )
 
 // UpgradeIBCRetirement removes IBC, interchain accounts, 08-wasm and
-// capability. The binary that drops them must only run from this plan's
-// height. The name is a placeholder until governance schedules the upgrade.
+// capability, plus params, crisis and the native oracle. The binary that
+// drops them must only run from this plan's height. crisis and oracle are
+// also in InertStoreRetirement (step 2a); a store an earlier upgrade already
+// deleted is skipped. The name is a placeholder until governance schedules the upgrade.
 var UpgradeIBCRetirement = Upgrade{
 	UpgradeName: "ibc-retirement",
 	Handler:     DefaultUpgradeHandler{},
 	StoreUpgrades: store.StoreUpgrades{Deleted: []string{
 		"transfer", "feeibc", "ibc", "icahost", "icacontroller", "08-wasm",
-		"capability", "params",
+		"capability", "params", "crisis", "oracle",
 	}},
 }
