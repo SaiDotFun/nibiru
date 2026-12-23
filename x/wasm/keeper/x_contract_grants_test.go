@@ -5,16 +5,14 @@ import (
 	"testing"
 
 	sdkioerrors "cosmossdk.io/errors"
-	wasmvm "github.com/NibiruChain/nibiru/v2/lib/wasmvm"
-	"github.com/stretchr/testify/require"
-
-	"github.com/NibiruChain/nibiru/v2/lib/wasmvm/wvm"
-
 	sdkmath "cosmossdk.io/math"
+	"github.com/stretchr/testify/require"
 
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
+	wasmvm "github.com/NibiruChain/nibiru/v2/lib/wasmvm"
+	"github.com/NibiruChain/nibiru/v2/lib/wasmvm/wvm"
 	"github.com/NibiruChain/nibiru/v2/x/wasm/keeper/wasmtesting"
 	"github.com/NibiruChain/nibiru/v2/x/wasm/types"
 )
