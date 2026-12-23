@@ -58,6 +58,8 @@ type step struct {
 	Changes   map[string]*string `json:"changes,omitempty"`
 	// Delta is the wei block delta after the step.
 	Delta string `json:"delta"`
+	// Gas is what the store operations of the step cost, also if it failed.
+	Gas uint64 `json:"gas"`
 }
 
 var stores = []string{"acc", "bank"}
@@ -217,8 +219,11 @@ func main() {
 	steps := make([]step, 0, len(ops))
 	for _, o := range ops {
 		s := step{op: o}
-		branch, write := ctx.WithEventManager(sdk.NewEventManager()).CacheContext()
-		if err := o.apply(chain, branch); err != nil {
+		meter := sdk.NewInfiniteGasMeter()
+		branch, write := ctx.WithEventManager(sdk.NewEventManager()).WithGasMeter(meter).CacheContext()
+		err := o.apply(chain, branch)
+		s.Gas = meter.GasConsumed()
+		if err != nil {
 			s.Codespace, s.Code, s.Log = sdkioerrors.ABCIInfo(err, false)
 			s.Delta = chain.BankKeeper.WeiBlockDelta(ctx).String()
 			steps = append(steps, s)

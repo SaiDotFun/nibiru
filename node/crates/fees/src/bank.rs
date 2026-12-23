@@ -121,12 +121,20 @@ impl Bank for NativeBank {
         if wei.is_zero() {
             return Ok(vec![]);
         }
-        let total = self
-            .wei_balance(store, addr)?
+        let overflow = || sdk::internal("AddWeiError: balance overflow");
+        let rest = remainder(store, addr)?
             .checked_add(wei)
-            .ok_or_else(|| sdk::internal("AddWeiError: balance overflow"))?;
-        set_wei_balance(store, addr, total)?;
-        shift_wei_block_delta(store, |delta| delta.wrapping_add(wei))?;
+            .ok_or_else(overflow)?;
+        if rest < WEI_PER_UNIBI {
+            change_remainder(store, addr, rest)?;
+        } else {
+            let total = self
+                .wei_balance(store, addr)?
+                .checked_add(wei)
+                .ok_or_else(overflow)?;
+            set_wei_balance(store, addr, total)?;
+        }
+        shift_wei_block_delta(store, false, wei)?;
         Ok(vec![wei_change("evm.AddWei", &[addr])])
     }
 
@@ -139,14 +147,18 @@ impl Bank for NativeBank {
         if wei.is_zero() {
             return Ok(vec![]);
         }
-        let balance = self.wei_balance(store, addr)?;
-        let total = balance.checked_sub(wei).ok_or_else(|| {
-            sdk::internal(format!(
-                "SubWeiError: insufficient funds {{ balance: {balance}, amtWei: {wei} }}"
-            ))
-        })?;
-        set_wei_balance(store, addr, total)?;
-        shift_wei_block_delta(store, |delta| delta.wrapping_sub(wei))?;
+        if let Some(rest) = remainder(store, addr)?.checked_sub(wei) {
+            change_remainder(store, addr, rest)?;
+        } else {
+            let balance = self.wei_balance(store, addr)?;
+            let total = balance.checked_sub(wei).ok_or_else(|| {
+                sdk::internal(format!(
+                    "SubWeiError: insufficient funds {{ balance: {balance}, amtWei: {wei} }}"
+                ))
+            })?;
+            set_wei_balance(store, addr, total)?;
+        }
+        shift_wei_block_delta(store, true, wei)?;
         Ok(vec![wei_change("evm.SubWei", &[addr])])
     }
 
@@ -283,27 +295,42 @@ impl NativeBank {
 /// magnitude)`. The EVM reads it once at the end of each block.
 pub fn take_wei_block_delta(store: &mut dyn KvWrite) -> Result<(bool, U256)> {
     let key = wei_block_delta_key();
-    let delta = word_at(store, &key)?;
+    let delta = wei_block_delta(store, &key)?;
     store.delete(&key)?;
-    let negative = delta.bit(255);
-    Ok((
-        negative,
-        if negative {
-            delta.wrapping_neg()
-        } else {
-            delta
-        },
-    ))
+    Ok(delta)
 }
 
-/// Keeps the delta as a two's complement word.
+/// Go keeps the delta as signed decimal text, and its length costs gas.
+fn wei_block_delta(store: &dyn KvRead, key: &[u8]) -> Result<(bool, U256)> {
+    let Some(text) = store.get(key)? else {
+        return Ok((false, U256::ZERO));
+    };
+    Ok(match text.strip_prefix(b"-") {
+        Some(size) => (true, parse_amount(size)?),
+        None => (false, parse_amount(&text)?),
+    })
+}
+
 fn shift_wei_block_delta(
     store: &mut dyn KvWrite,
-    f: impl Fn(U256) -> U256,
+    negative: bool,
+    wei: U256,
 ) -> Result<()> {
     let key = wei_block_delta_key();
-    let delta = f(word_at(store, &key)?);
-    Ok(store.set(&key, &delta.to_be_bytes::<32>())?)
+    let (was_negative, size) = wei_block_delta(store, &key)?;
+    let (negative, size) = if was_negative == negative {
+        let sum = size.checked_add(wei);
+        (
+            negative,
+            sum.ok_or_else(|| sdk::panicked("integer overflow"))?,
+        )
+    } else if size > wei {
+        (was_negative, size - wei)
+    } else {
+        (negative && size != wei, wei - size)
+    };
+    let sign = if negative { "-" } else { "" };
+    Ok(store.set(&key, format!("{sign}{size}").as_bytes())?)
 }
 
 fn wei_block_delta_key() -> Vec<u8> {
@@ -394,15 +421,22 @@ pub(crate) fn set_balance(
     Ok(())
 }
 
+/// Writes both parts. Like Go, it does not look whether the first one changed.
 fn set_wei_balance(
     store: &mut dyn KvWrite,
     addr: &[u8],
     wei: U256,
 ) -> Result<()> {
     let (unibi, rest) = wei.div_rem(WEI_PER_UNIBI);
-    if amount_at(store, &balance_key(addr, DENOM_UNIBI)?)? != unibi {
-        set_balance(store, addr, DENOM_UNIBI, unibi)?;
-    }
+    set_balance(store, addr, DENOM_UNIBI, unibi)?;
+    change_remainder(store, addr, rest)
+}
+
+fn change_remainder(
+    store: &mut dyn KvWrite,
+    addr: &[u8],
+    rest: U256,
+) -> Result<()> {
     if remainder(store, addr)? != rest {
         set_remainder(store, addr, rest)?;
     }
@@ -416,7 +450,10 @@ pub(crate) fn set_remainder(
 ) -> Result<()> {
     let key = remainder_key(addr);
     if wei.is_zero() {
-        store.delete(&key)?;
+        // The look before the delete costs gas in Go's collections.
+        if has(store, &key)? {
+            store.delete(&key)?;
+        }
     } else {
         store.set(&key, &wei.to_be_bytes::<32>())?;
     }
