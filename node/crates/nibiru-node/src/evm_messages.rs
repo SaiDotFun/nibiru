@@ -39,27 +39,27 @@ const EIPS: [i64; 12] = [
 const NOT_REGISTERED: &str = "Wasm address has no registered EVM alias";
 const INVALID_REGISTRY: &str = "invalid Wasm alias registry";
 
-/// The generated type lacks the last two fields.
+/// The stored parameters. The generated type lacks the last two fields.
 #[derive(Clone, PartialEq, Message)]
-struct Params {
+pub(crate) struct Params {
     #[prost(int64, repeated, tag = "4")]
-    extra_eips: Vec<i64>,
+    pub extra_eips: Vec<i64>,
     #[prost(string, repeated, tag = "8")]
-    evm_channels: Vec<String>,
+    pub evm_channels: Vec<String>,
     #[prost(string, tag = "9")]
-    create_funtoken_fee: String,
+    pub create_funtoken_fee: String,
     #[prost(bytes = "vec", tag = "10")]
-    canonical_wnibi: Vec<u8>,
+    pub canonical_wnibi: Vec<u8>,
     #[prost(message, repeated, tag = "11")]
-    wasm_plugins: Vec<WasmPlugin>,
+    pub wasm_plugins: Vec<WasmPlugin>,
 }
 
 #[derive(Clone, PartialEq, Message)]
-struct WasmPlugin {
+pub(crate) struct WasmPlugin {
     #[prost(string, tag = "1")]
-    name: String,
+    pub name: String,
     #[prost(string, tag = "2")]
-    addr: String,
+    pub addr: String,
 }
 
 #[derive(Clone, PartialEq, Message)]
