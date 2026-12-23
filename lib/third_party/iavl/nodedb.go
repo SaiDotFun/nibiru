@@ -778,16 +778,7 @@ func (ndb *nodeDB) deleteRoot(version int64, checkLatestVersion bool) error {
 	return nil
 }
 
-// Traverse orphans and return error if any, nil otherwise
-func (ndb *nodeDB) traverseOrphans(fn func(keyWithPrefix, v []byte) error) error {
-	return ndb.traversePrefix(orphanKeyFormat.Key(), fn)
-}
-
 // Traverse fast nodes and return error if any, nil otherwise
-
-func (ndb *nodeDB) traverseFastNodes(fn func(k, v []byte) error) error {
-	return ndb.traversePrefix(fastKeyFormat.Key(), fn)
-}
 
 // Traverse orphans ending at a certain version. return error if any, nil otherwise
 func (ndb *nodeDB) traverseOrphansVersion(version int64, fn func(k, v []byte) error) error {
@@ -795,10 +786,6 @@ func (ndb *nodeDB) traverseOrphansVersion(version int64, fn func(k, v []byte) er
 }
 
 // Traverse all keys and return error if any, nil otherwise
-
-func (ndb *nodeDB) traverse(fn func(key, value []byte) error) error {
-	return ndb.traverseRange(nil, nil, fn)
-}
 
 // Traverse all keys between a given range (excluding end) and return error if any, nil otherwise
 func (ndb *nodeDB) traverseRange(start []byte, end []byte, fn func(k, v []byte) error) error {

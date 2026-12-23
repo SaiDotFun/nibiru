@@ -132,10 +132,6 @@ func (r *Rand) Uint() uint {
 	return uint(i)
 }
 
-func (r *Rand) Int16() int16 {
-	return int16(r.Uint32() & (1<<16 - 1))
-}
-
 func (r *Rand) Int32() int32 {
 	return int32(r.Uint32())
 }
