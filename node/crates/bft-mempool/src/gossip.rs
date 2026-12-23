@@ -48,6 +48,12 @@ pub async fn gossip(
     let mut checks =
         tokio::task::spawn_blocking(move || check_all(&checking, queue));
     let largest = memory(max_message(pool.config()), 1);
+    let limit = |peers: usize| {
+        let peers = peers.min(Semaphore::MAX_PERMITS);
+        (peers > 0).then(|| Arc::new(Semaphore::new(peers)))
+    };
+    let persistent = limit(pool.config().max_gossip_persistent);
+    let others = limit(pool.config().max_gossip_others);
     let mut connections = HashMap::new();
     let mut last = 0;
 
@@ -64,7 +70,14 @@ pub async fn gossip(
                 let room = Arc::new(Semaphore::new(ROOM.max(largest)));
                 connections.insert(peer.id(), Connection { number: last, room });
                 if pool.config().broadcast {
-                    tokio::spawn(send_all(pool.clone(), peer, last));
+                    let turns = if peer.is_unconditional() {
+                        None
+                    } else if peer.is_persistent() {
+                        persistent.clone()
+                    } else {
+                        others.clone()
+                    };
+                    tokio::spawn(send_all(pool.clone(), peer, last, turns));
                 }
             }
             PeerEvent::Down { peer, .. } => {
@@ -152,10 +165,22 @@ fn check_all(
 }
 
 /// Sends the pool to one peer in order, and then each new transaction.
-async fn send_all(pool: Arc<Pool>, peer: Arc<Peer>, connection: u64) {
+///
+/// With a limit on peers it first waits for its turn, which lasts until the peer
+/// is gone.
+async fn send_all(
+    pool: Arc<Pool>,
+    peer: Arc<Peer>,
+    connection: u64,
+    turns: Option<Arc<Semaphore>>,
+) {
     let mut newest = pool.subscribe();
     let mut last = 0;
     let work = async {
+        let _turn = match &turns {
+            Some(turns) => Some(turns.acquire().await),
+            None => None,
+        };
         loop {
             // Before the look at the pool, so that no change is missed.
             newest.borrow_and_update();
