@@ -161,12 +161,11 @@ func (s *Suite) TestAccounts() {
 		return localnet.NewMsgTxCmd(&msg)
 	}
 
-	// Hold the validator lock to show that accounts do not need it.
-	lock, err := s.localnetCLI.LockValidator()
-	s.Require().NoError(err)
-	defer func() { s.Require().NoError(lock.Unlock()) }()
-
 	s.Run("concurrent pending transactions from each account", func() {
+		// Hold the validator lock to show that accounts do not need it.
+		lock, err := s.localnetCLI.LockValidator()
+		s.Require().NoError(err)
+		defer func() { s.Require().NoError(lock.Unlock()) }()
 		var (
 			wg     sync.WaitGroup
 			mu     sync.Mutex
@@ -178,7 +177,9 @@ func (s *Suite) TestAccounts() {
 				defer wg.Done()
 				for i := 0; i < 5; i++ {
 					hash, err := account.Broadcast(sendFrom(account), nil)
-					s.NoError(err)
+					if !s.NoError(err) {
+						return
+					}
 					mu.Lock()
 					hashes = append(hashes, hash)
 					mu.Unlock()
@@ -186,6 +187,7 @@ func (s *Suite) TestAccounts() {
 			}()
 		}
 		wg.Wait()
+		s.Require().Len(hashes, 20)
 		results, err := s.localnetCLI.WaitForTxs(hashes...)
 		s.Require().NoError(err)
 		s.Require().Len(results, 20)
