@@ -4,8 +4,11 @@ use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use nibiru_bft::Signer;
 use nibiru_bft_state::SocketClient;
 use nibiru_bft_types::proto::abci::*;
+use nibiru_bft_types::Bytes;
+use nibiru_bft_wal::FileSigner;
 use nibiru_node_abci::Application;
 use nibiru_node_types::{Error as AppError, Result as AppResult};
 use serde_json::Value;
@@ -222,4 +225,47 @@ async fn ends_when_the_application_fails() {
     let stopped = tokio::time::timeout(Duration::from_secs(10), node.stop());
     stopped.await.expect("stops").unwrap();
     assert_eq!(store.state().unwrap().unwrap().last_block_height, 4);
+}
+
+/// A transaction given to this node gets into a block that a Go validator
+/// proposes, and one given to a Go validator gets into a block that this node
+/// proposes.
+#[tokio::test(flavor = "multi_thread")]
+async fn exchanges_transactions_with_go() {
+    let home = tempfile::tempdir().unwrap();
+    let net = Localnet::start(home.path(), &["validator"]);
+    let config = Config::load(home.path()).unwrap();
+    let node = start(&config, Role::Validator).await;
+    let pool = node.txs.clone().expect("a pool");
+    let me = FileSigner::load(
+        &home.path().join(&config.base.priv_validator_key_file),
+        &home.path().join(&config.base.priv_validator_state_file),
+    )
+    .unwrap()
+    .public_key()
+    .unwrap()
+    .address();
+
+    let (mut sent, mut received) = (false, false);
+    let mut height = 1;
+    let begin = Instant::now();
+    while !(sent && received) {
+        assert!(
+            begin.elapsed() < Duration::from_secs(60),
+            "at {height}: sent {sent}, received {received}"
+        );
+        reach(&net, &node, height).await;
+        let block = node.store.block(height).unwrap().unwrap();
+        let ours = block.header.proposer_address[..] == me[..];
+        let given_here = |tx: &Bytes| tx.starts_with(b"ours");
+        sent |= !ours && block.txs.iter().any(given_here);
+        received |= ours && !block.txs.iter().all(given_here);
+
+        let (pool, tx) = (pool.clone(), format!("ours{height}=1"));
+        let answer =
+            tokio::task::spawn_blocking(move || pool.check_tx(tx.into(), None));
+        assert_eq!(answer.await.unwrap().unwrap().code, 0);
+        height += 1;
+    }
+    node.stop().await.unwrap();
 }

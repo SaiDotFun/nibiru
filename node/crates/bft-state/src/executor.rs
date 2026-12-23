@@ -226,15 +226,7 @@ impl Executor {
         // FinalizeBlock changes the state that CheckTx reads.
         let mut pool = self.pool.lock();
         let ran = run_block(&*self.app, &self.store, state, id.clone(), &block)?;
-        let params = &ran.state.consensus_params;
-        let limits = TxLimits {
-            max_bytes: max_data_bytes(
-                max_bytes(params),
-                0,
-                ran.state.validators.len(),
-            )?,
-            max_gas: params.block.max_gas,
-        };
+        let limits = tx_limits(&ran.state)?;
         pool.update(
             block.header.height,
             &block.txs,
@@ -324,6 +316,15 @@ pub(crate) fn finalize(
         block.txs.len()
     );
     Ok(results)
+}
+
+/// The limits for a transaction in the block after `state`.
+pub fn tx_limits(state: &State) -> Result<TxLimits> {
+    let params = &state.consensus_params;
+    Ok(TxLimits {
+        max_bytes: max_data_bytes(max_bytes(params), 0, state.validators.len())?,
+        max_gas: params.block.max_gas,
+    })
 }
 
 fn max_bytes(params: &ConsensusParams) -> i64 {

@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use nibiru_bft::{EvidencePool, TxLimits, TxPool, TxPoolGuard};
 use nibiru_bft_crypto::{NodeKey, PrivateKey};
+use nibiru_bft_mempool::Pool;
 use nibiru_bft_p2p::{NodeInfo, Switch, SwitchBuilder};
 use nibiru_bft_state::{handshake, Executor, Genesis, Store};
 use nibiru_bft_types::proto::abci::ExecTxResult;
@@ -31,6 +32,8 @@ pub struct Node {
     pub store: Arc<Store>,
     pub executor: Arc<Executor>,
     pub switch: Switch,
+    /// Takes transactions and passes them on. `None` for a follower.
+    pub txs: Option<Arc<Pool>>,
     /// `None` once `wait` has returned its result.
     work: Option<JoinHandle<Result<()>>>,
 }
@@ -116,6 +119,7 @@ impl Node {
         }
         let (switch, _) = builder.start(config.listen()?).await?;
 
+        let pool = validator.as_ref().map(Validator::txs);
         let work = match validator {
             None => {
                 let sync = tokio::spawn(nibiru_bft_blocksync::follow(
@@ -154,6 +158,7 @@ impl Node {
             store,
             executor,
             switch,
+            txs: pool,
             work: Some(work),
         })
     }
