@@ -1575,6 +1575,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "nibiru-bft-pex"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "nibiru-bft-crypto",
+ "nibiru-bft-p2p",
+ "nibiru-bft-proto",
+ "prost",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "time",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "nibiru-bft-proto"
 version = "0.1.0"
 dependencies = [
