@@ -1,0 +1,20 @@
+{"method":"num_unconfirmed_txs","result":"{\"n_txs\":\"0\",\"total\":\"0\",\"total_bytes\":\"0\",\"txs\":null}"}
+{"method":"unconfirmed_txs","result":"{\"n_txs\":\"0\",\"total\":\"0\",\"total_bytes\":\"0\",\"txs\":[]}"}
+{"method":"broadcast_tx_sync","tx":"a=1","result":"{\"code\":0,\"data\":\"\",\"log\":\"\",\"codespace\":\"\",\"hash\":\"C22FEA5D7428E5CF47EF6354C97C9223C95D6DCDC3E0D2300FF79056B1FF3D85\"}"}
+{"method":"broadcast_tx_sync","tx":"a=1","error":"tx already exists in cache"}
+{"method":"broadcast_tx_async","tx":"b=2","result":"{\"code\":0,\"data\":\"\",\"log\":\"\",\"codespace\":\"\",\"hash\":\"EFA2EBA7FFF4B83927EEF4039BF4FAC909C35BC75CC60A6963D6E581431F55F1\"}"}
+{"method":"broadcast_tx_async","tx":"b=2","error":"tx already exists in cache"}
+{"method":"broadcast_tx_sync","tx":"bad","result":"{\"code\":5,\"data\":\"64\",\"log\":\"\\u003cbad\\u003e\",\"codespace\":\"rules\",\"hash\":\"2F05D4B689D270CAFB02285F35F44866F7DC8A2D368A3F9D1124373EEAB31FB1\"}"}
+{"method":"broadcast_tx_async","tx":"bad","result":"{\"code\":0,\"data\":\"\",\"log\":\"\",\"codespace\":\"\",\"hash\":\"2F05D4B689D270CAFB02285F35F44866F7DC8A2D368A3F9D1124373EEAB31FB1\"}"}
+{"method":"broadcast_tx_async","tx":"gas","result":"{\"code\":0,\"data\":\"\",\"log\":\"\",\"codespace\":\"\",\"hash\":\"2FE840E13244A9D748883574C1F1B7B1D7020EB39D0735B8F91EF5CF6F35173E\"}"}
+{"method":"broadcast_tx_sync","tx":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","error":"Tx too large. Max size is 30, but got 31"}
+{"method":"broadcast_tx_async","tx":"xxxxxxxxxxxxxxxxxxxxxxxx","error":"tx pre check: tx size is too big: 26, max: 25"}
+{"method":"broadcast_tx_sync","tx":"c=3","result":"{\"code\":0,\"data\":\"\",\"log\":\"\",\"codespace\":\"\",\"hash\":\"8464BA09E23D3139CA523B13990941F5619F5B3038C4107E8AA2AC03A63684FA\"}"}
+{"method":"unconfirmed_txs","limit":1,"result":"{\"n_txs\":\"2\",\"total\":\"3\",\"total_bytes\":\"9\",\"txs\":[\"YT0x\",\"Yj0y\"]}"}
+{"method":"unconfirmed_txs","limit":2,"result":"{\"n_txs\":\"3\",\"total\":\"3\",\"total_bytes\":\"9\",\"txs\":[\"YT0x\",\"Yj0y\",\"Yz0z\"]}"}
+{"method":"unconfirmed_txs","limit":0,"result":"{\"n_txs\":\"3\",\"total\":\"3\",\"total_bytes\":\"9\",\"txs\":[\"YT0x\",\"Yj0y\",\"Yz0z\"]}"}
+{"method":"num_unconfirmed_txs","result":"{\"n_txs\":\"3\",\"total\":\"3\",\"total_bytes\":\"9\",\"txs\":null}"}
+{"method":"broadcast_tx_sync","tx":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","error":"mempool is full: number of txs 3 (max: 4), total txs bytes 9 (max: 40)"}
+{"method":"broadcast_tx_sync","tx":"xxxxxxxxxxxxxxxxxxxxxxx","result":"{\"code\":0,\"data\":\"\",\"log\":\"\",\"codespace\":\"\",\"hash\":\"564B146B27C9DED7E5110F6C53A78B2DA3CCC295FE418E2534FEAABB1DD0C720\"}"}
+{"method":"broadcast_tx_async","tx":"d=4","error":"mempool is full: number of txs 4 (max: 4), total txs bytes 32 (max: 40)"}
+{"method":"unconfirmed_txs","result":"{\"n_txs\":\"4\",\"total\":\"4\",\"total_bytes\":\"32\",\"txs\":[\"YT0x\",\"Yj0y\",\"Yz0z\",\"eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHg=\"]}"}

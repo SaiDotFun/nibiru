@@ -87,9 +87,11 @@ pub trait ChainBackend: Send + Sync + 'static {
     /// take it, for example because it is full or has it already. A transaction
     /// that the application rejects is an `Ok` with a code.
     fn broadcast_tx(&self, tx: Bytes) -> Result<abci::ResponseCheckTx>;
-    /// Like [`Self::broadcast_tx`], without waiting for the application.
+    /// Like [`Self::broadcast_tx`], but does not tell what the application
+    /// answered. It may return before that.
     fn broadcast_tx_async(&self, tx: Bytes) -> Result<()>;
-    /// The first `limit` waiting transactions, and the totals.
+    /// The first `limit` waiting transactions, and the totals. As in Go, there
+    /// may be one more than `limit`, unless it is 0.
     fn mempool(&self, limit: usize) -> Result<Mempool>;
     /// A committed transaction by its SHA-256 hash. Fails on a node without an
     /// index.

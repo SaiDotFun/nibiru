@@ -1,7 +1,9 @@
 //! Follows the chain of a live Go node with this node's own stores, and then
 //! sends the same requests to both. They need `go`.
 
-use nibiru_bft::{EvidencePool, TxLimits, TxPool, TxPoolGuard};
+use std::sync::Mutex;
+
+use nibiru_bft::{EvidencePool, TxLimits};
 use nibiru_bft_state::{init_chain_state, Genesis};
 use nibiru_bft_types::proto::abci::*;
 use nibiru_node_types::Error as AppError;
@@ -56,27 +58,6 @@ impl Application for GoApp {
 
 struct Empty;
 
-impl TxPool for Empty {
-    fn lock(&self) -> Box<dyn TxPoolGuard + '_> {
-        Box::new(Empty)
-    }
-    fn reap(&self, _: i64, _: i64) -> Vec<Bytes> {
-        vec![]
-    }
-}
-
-impl TxPoolGuard for Empty {
-    fn update(
-        &mut self,
-        _: i64,
-        _: &[Bytes],
-        _: &[ExecTxResult],
-        _: TxLimits,
-    ) -> nibiru_bft::Result<()> {
-        Ok(())
-    }
-}
-
 impl EvidencePool for Empty {
     fn pending(&self, _: i64) -> (Vec<Evidence>, i64) {
         (vec![], 0)
@@ -88,24 +69,44 @@ impl EvidencePool for Empty {
     fn report_conflicting_votes(&self, _: Vote, _: Vote) {}
 }
 
+const NO_LIMITS: TxLimits = TxLimits {
+    max_bytes: i64::MAX,
+    max_gas: -1,
+};
+
+fn parts(
+    store: Arc<Store>,
+    app: Arc<dyn Application>,
+    pool_config: PoolConfig,
+    limits: TxLimits,
+) -> Parts {
+    let pool =
+        Arc::new(Pool::new(app.clone(), pool_config.clone(), 0, limits));
+    let executor = Arc::new(Executor::new(
+        app.clone(),
+        store.clone(),
+        pool.clone(),
+        Arc::new(Empty),
+        None,
+    ));
+    Parts {
+        store,
+        executor,
+        app,
+        pool,
+        pool_config,
+        app_failed: Box::new(|e| panic!("{e}")),
+        catching_up: Arc::default(),
+    }
+}
+
 /// Runs every block of the Go node and stores it.
 fn follow(go: &GoNode, url: &str, dir: &std::path::Path) -> NativeNode {
     let genesis = go.genesis().unwrap();
     let store = Arc::new(Store::open(&dir.join("bft.redb")).unwrap());
     let app = Arc::new(GoApp(GoNode::connect(url).unwrap()));
-    let executor = Arc::new(Executor::new(
-        app.clone(),
-        store.clone(),
-        Arc::new(Empty),
-        Arc::new(Empty),
-        None,
-    ));
-    let parts = Parts {
-        store: store.clone(),
-        executor: executor.clone(),
-        app,
-        catching_up: Arc::default(),
-    };
+    let parts = parts(store.clone(), app, PoolConfig::default(), NO_LIMITS);
+    let executor = parts.executor.clone();
     let node = NativeNode::new(parts, genesis.get().as_bytes()).unwrap();
     assert_eq!(node.heights().unwrap(), Heights::default());
     let mut committed = node.subscribe();
@@ -207,8 +208,24 @@ fn answers_from_its_own_stores_as_the_go_node() {
         ..Default::default()
     });
     assert_eq!(refused.unwrap().code, 1, "an error is an answer");
-    let status = node.status().unwrap_err();
-    assert_eq!(status.0, "this node does not serve its status yet");
+    // The same chain and blocks, but not the identity of the Go node.
+    let status = |node: &dyn ChainBackend| -> serde_json::Value {
+        let args = Args::from_uri(Default::default());
+        let status = crate::methods::call(node, "status", &args);
+        serde_json::from_str(&status.unwrap().unwrap()).unwrap()
+    };
+    let (ours, theirs) = (status(&*node), status(&go));
+    assert_eq!(ours["sync_info"], theirs["sync_info"]);
+    let (info, go_info) = (&ours["node_info"], &theirs["node_info"]);
+    assert_eq!(info["network"], go_info["network"]);
+    let (versions, go_versions) =
+        (&info["protocol_version"], &go_info["protocol_version"]);
+    assert_eq!(versions["p2p"], go_versions["p2p"]);
+    assert_eq!(versions["block"], go_versions["block"]);
+    // Go keeps the version from its start, and block 2 changed it.
+    let last = go.meta(latest).unwrap().unwrap().header;
+    assert_eq!(versions["app"], last.version.app.to_string());
+    assert_eq!(ours["validator_info"]["voting_power"], "0");
 
     // The next height is known only to a node that is not behind.
     node.parts.catching_up.store(true, Ordering::Relaxed);
@@ -223,11 +240,126 @@ fn writes_the_genesis_document_as_go_does() {
     for line in vectors.lines() {
         let (file, served): (String, String) =
             serde_json::from_str(line).unwrap();
-        let ours = genesis_document(file.as_bytes()).unwrap();
+        let (chain_id, ours) = genesis_document(file.as_bytes()).unwrap();
+        assert_eq!(chain_id, "a<b");
         assert_eq!(ours.get(), served, "{file}");
-        let again = genesis_document(served.as_bytes()).unwrap();
+        let (_, again) = genesis_document(served.as_bytes()).unwrap();
         assert_eq!(again.get(), served);
     }
     assert!(vectors.lines().count() > 5);
     assert!(genesis_document(b"{}").is_err());
+}
+
+/// The application of `testdata/mempool/main.go`, which fails on "broken".
+struct Rules;
+
+impl Application for Rules {
+    fn info(&self, _: RequestInfo) -> AppResult<ResponseInfo> {
+        unreachable!()
+    }
+    fn query(&self, _: RequestQuery) -> AppResult<ResponseQuery> {
+        unreachable!()
+    }
+    fn check_tx(&self, request: RequestCheckTx) -> AppResult<ResponseCheckTx> {
+        let mut answer = ResponseCheckTx {
+            gas_wanted: 1,
+            ..Default::default()
+        };
+        if request.tx.starts_with(b"broken") {
+            return Err(AppError::Store("disk".into()));
+        } else if request.tx.starts_with(b"gas") {
+            answer.gas_wanted = 99;
+        } else if request.tx.starts_with(b"bad") {
+            answer = ResponseCheckTx {
+                code: 5,
+                codespace: "rules".into(),
+                log: "<bad>".into(),
+                data: Bytes::from_static(b"d"),
+                ..Default::default()
+            };
+        }
+        Ok(answer)
+    }
+    fn init_chain(&self, _: RequestInitChain) -> AppResult<ResponseInitChain> {
+        unreachable!()
+    }
+    fn finalize_block(
+        &self,
+        _: RequestFinalizeBlock,
+    ) -> AppResult<ResponseFinalizeBlock> {
+        unreachable!()
+    }
+    fn commit(&self, _: RequestCommit) -> AppResult<ResponseCommit> {
+        unreachable!()
+    }
+}
+
+#[test]
+fn takes_and_refuses_transactions_as_go_does() {
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
+    struct Line {
+        method: String,
+        tx: String,
+        limit: Option<i64>,
+        result: String,
+        error: String,
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(&dir.path().join("bft.redb")).unwrap());
+    let config = PoolConfig {
+        size: 4,
+        max_txs_bytes: 40,
+        max_tx_bytes: 30,
+        ..Default::default()
+    };
+    let limits = TxLimits {
+        max_bytes: 25,
+        max_gas: 10,
+    };
+    let small = parts(store, Arc::new(Rules), config, limits);
+    let genesis =
+        br#"{"genesis_time": "2024-01-02T03:04:05Z", "chain_id": "a"}"#;
+    let node = NativeNode::new(small, genesis).unwrap();
+
+    let recorded = include_str!("../testdata/mempool/recorded.jsonl");
+    for line in recorded.lines() {
+        let line: Line = serde_json::from_str(line).unwrap();
+        let mut values = std::collections::HashMap::new();
+        if !line.tx.is_empty() {
+            values.insert("tx".into(), format!("\"{}\"", line.tx));
+        }
+        if let Some(limit) = line.limit {
+            values.insert("limit".into(), limit.to_string());
+        }
+        let args = Args::from_uri(values);
+        let answer = crate::methods::call(&node, &line.method, &args);
+        let expected = match line.error.is_empty() {
+            true => Ok(Some(line.result)),
+            false => Err(Failure::Call(line.error)),
+        };
+        assert_eq!(answer, expected, "{} {}", line.method, line.tx);
+    }
+    assert_eq!(recorded.lines().count(), 20);
+
+    // That pool is full now.
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(&dir.path().join("bft.redb")).unwrap());
+    let mut parts =
+        parts(store, Arc::new(Rules), PoolConfig::default(), limits);
+    let failed = Arc::new(Mutex::new(Vec::new()));
+    let log = failed.clone();
+    parts.app_failed =
+        Box::new(move |e| log.lock().unwrap().push(e.to_string()));
+    let node = NativeNode::new(parts, genesis).unwrap();
+    // Go says that it took this one.
+    let refused = node.broadcast_tx(Bytes::from_static(b"gas")).unwrap_err();
+    assert_eq!(refused.0, "gas wanted 99 is greater than max gas 10");
+    assert!(failed.lock().unwrap().is_empty());
+
+    // The node hears about a broken application both times.
+    let broken = Bytes::from_static(b"broken");
+    assert!(node.broadcast_tx(broken.clone()).is_err());
+    assert!(node.broadcast_tx_async(broken).is_err());
+    assert_eq!(failed.lock().unwrap().len(), 2);
 }
