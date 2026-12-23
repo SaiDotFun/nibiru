@@ -3,6 +3,8 @@ sync saves.
 
     python3 run.py sample --changes 55 --rust commit_worker --go goflat --disk DIR --out FILE
     python3 run.py report FILE
+    python3 run.py restart --rust commit_worker --go goflat --disk DIR --out FILE
+    python3 run.py report-restart FILE
 
 One `sample` commits 50 blocks to every row with a pause between blocks, then 50
 without one. Run it ten times for each size, 55 and 1,000 changed keys. The first
@@ -14,6 +16,10 @@ load on the machine reaches all of them, and each row rests for at least
 PAUSE seconds between its blocks. Without the pause, each row commits TURN blocks
 in a row before the next one's turn. Every row must return the same app hash.
 
+`restart` measures the first 20 blocks after a node starts with nothing of its
+database in memory: started plainly, and after reading the database files once.
+It works on copies of the stores that `sample` made.
+
 A block on a worker's stdin is: one byte, 1 to wait for the disk; two big-endian
 uint32, the number of changes and the size of what follows; then for each change
 the store's index and key length (one byte each), value length (uint16), key and
@@ -24,6 +30,7 @@ import argparse
 import json
 import os
 import random
+import shutil
 import statistics
 import struct
 import subprocess
@@ -121,6 +128,15 @@ def warm(folder: Path) -> None:
                     pass
 
 
+def evict(folder: Path) -> None:
+    """Drop a folder's files, and nothing else, from the page cache."""
+    for path in folder.rglob("*"):
+        if path.is_file():
+            with path.open("rb") as file:
+                os.fsync(file.fileno())  # only clean pages can be dropped
+                os.posix_fadvise(file.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+
+
 def pressure() -> float:
     """Share of the last minute in which every task waited for a disk."""
     line = Path("/proc/pressure/io").read_text().splitlines()[1]
@@ -199,6 +215,70 @@ def sample(args: argparse.Namespace) -> None:
         out.writelines(json.dumps(r) + "\n" for r in results)
 
 
+def restart(args: argparse.Namespace) -> None:
+    disk, names, results = args.disk.resolve(), [s[0] for s in STORES], []
+    copies = disk.parent / "restart"
+    keys, rng = record_keys(), random.Random(time.time_ns())
+    for size in SIZES:
+        rows, first_read = {}, {}
+        shutil.rmtree(copies, ignore_errors=True)
+        for row, name in (("rust", "rust.redb"), ("go", "go")):
+            for start in ("plain", "read first"):
+                folder = copies / f"{row} {start}"
+                folder.mkdir(parents=True)
+                source = disk / name
+                (shutil.copytree if source.is_dir() else shutil.copy)(source, folder / name)
+                evict(folder)
+        for folder in random.sample(sorted(copies.iterdir()), 4):
+            row, start = folder.name.split(" ", 1)
+            begin = time.perf_counter_ns()
+            if start == "read first":
+                warm(folder)
+            first_read[folder.name] = time.perf_counter_ns() - begin
+            command = [args.rust, folder / "rust.redb", "sync"] if row == "rust" else [args.go, folder / "go"]
+            rows[folder.name] = Worker([*command, *names])
+        times, order = {row: [] for row in rows}, list(rows)
+        for _ in range(20):
+            block, start = encode(rng.sample(keys, size), rng, True), time.monotonic()
+            answers = {}
+            for row in order:
+                took, _, answers[row] = rows[row].commit(block)
+                times[row].append(took)
+            assert len(set(answers.values())) == 1, "the stores disagree on an app hash"
+            order.append(order.pop(0))
+            time.sleep(max(0, start + PAUSE - time.monotonic()))
+        for row, worker in rows.items():
+            results.append({"row": row, "changes": size, "commit_ns": times[row], "first_read_ns": first_read[row],
+                            "read_bytes": worker.disk_bytes()[0], "load1": os.getloadavg()[0], "io_full60": pressure()})
+            worker.close()
+    shutil.rmtree(copies)
+    with args.out.open("a") as out:
+        out.writelines(json.dumps(r) + "\n" for r in results)
+
+
+def report_restart(path: Path) -> str:
+    """Tables in milliseconds: the median of the samples with their range."""
+    rows, lines = [json.loads(line) for line in path.read_text().splitlines()], []
+    for size in SIZES:
+        chosen = [r for r in rows if r["changes"] == size]
+        names = sorted({r["row"] for r in chosen})
+        lines += [
+            f"\n### {size:,} changed keys, the first 20 blocks after a restart\n",
+            f"{len(chosen) // len(names)} samples, load {min(r['load1'] for r in chosen):.0f} to "
+            f"{max(r['load1'] for r in chosen):.0f}.\n",
+            "| Start | Reading first | Block 1 | Blocks 2 to 10 | Blocks 11 to 20 | All 20 and the reading |",
+            "| --- | ---: | ---: | ---: | ---: | ---: |",
+        ]
+        for name in names:
+            samples = [r for r in chosen if r["row"] == name]
+            ms = [[t / 1e6 for t in r["commit_ns"]] for r in samples]
+            read = [r["first_read_ns"] / 1e6 for r in samples]
+            cells = [read, [m[0] for m in ms], [statistics.median(m[1:10]) for m in ms],
+                     [statistics.median(m[10:]) for m in ms], [a + sum(m) for a, m in zip(read, ms)]]
+            lines.append(f"| {name} | " + " | ".join(spread(c) for c in cells) + " |")
+    return "\n".join(lines)
+
+
 def spread(values: list[float]) -> str:
     """Median of the samples with their range."""
     return f"{statistics.median(values):.1f} ({min(values):.1f} to {max(values):.1f})"
@@ -260,8 +340,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(required=True)
     run = commands.add_parser("sample")
+    again = commands.add_parser("restart")
+    again.set_defaults(call=restart)
     for name in ("rust", "go", "disk", "out"):
-        run.add_argument(f"--{name}", type=Path, required=True)
+        for command in (run, again):
+            command.add_argument(f"--{name}", type=Path, required=True)
     run.add_argument("--changes", type=int, choices=SIZES, required=True)
     run.add_argument("--blocks", type=int, default=50)
     run.set_defaults(call=sample)
@@ -269,6 +352,9 @@ def main() -> None:
     show.add_argument("file", type=Path)
     show.add_argument("--cold", action="store_true", help="samples taken without loading the files first")
     show.set_defaults(call=lambda args: print(report(args.file, args.cold)))
+    show = commands.add_parser("report-restart")
+    show.add_argument("file", type=Path)
+    show.set_defaults(call=lambda args: print(report_restart(args.file)))
     args = parser.parse_args()
     args.call(args)
 

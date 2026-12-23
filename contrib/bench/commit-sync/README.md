@@ -15,6 +15,10 @@ Each sample starts new processes, so it first loads the database files into the
 page cache. Without that, commits wait for reads of old values: with 1,000
 changed keys the first ones took seconds. `report --cold` shows such samples.
 
+`run.py restart` measures that case on copies of the stores: the first 20 blocks
+after a start with nothing of the database in memory, once started plainly and
+once after reading the database files from start to end.
+
 ## Run
 
 ```sh
