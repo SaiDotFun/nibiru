@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync/atomic"
+	"time"
 
 	"github.com/cockroachdb/pebble"
 	dbm "github.com/cometbft/cometbft-db"
@@ -22,6 +23,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/capture"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/journal"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/live"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
@@ -39,10 +41,7 @@ const (
 )
 
 // App is what the shadow needs from the running application.
-type App interface {
-	CommitMultiStore() types.CommitMultiStore
-	SetStreamingService(baseapp.StreamingService)
-}
+type App interface{ GetBaseApp() *baseapp.BaseApp }
 
 // pebbleBacked is a cometbft-db database that exposes its Pebble instance.
 type pebbleBacked interface{ DB() *pebble.DB }
@@ -55,6 +54,7 @@ type Shadow struct {
 	keys    []types.StoreKey
 	pruning func(*multi.Store)
 	journal *journal.Journal
+	capture *capture.Capture
 	cancel  context.CancelFunc
 	done    chan struct{}
 	store   atomic.Pointer[multi.Store] // set while following
@@ -62,7 +62,8 @@ type Shadow struct {
 
 // Start records every block from now on and builds the copy in the background.
 // Call it after the application has loaded and before it runs a block. Stop it
-// after the last block and before appDB closes.
+// after the last block and before appDB closes. A nil Shadow without an error
+// means that this run cannot be recorded, and the log says why.
 func Start(app any, appDB dbm.DB, dataDir string, logger log.Logger) (*Shadow, error) {
 	a, ok := app.(App)
 	if !ok {
@@ -72,7 +73,7 @@ func Start(app any, appDB dbm.DB, dataDir string, logger log.Logger) (*Shadow, e
 	if !ok {
 		return nil, fmt.Errorf("--%s needs application.db on Pebble; convert it with --db-convert", Flag)
 	}
-	cms := a.CommitMultiStore()
+	cms := a.GetBaseApp().CommitMultiStore()
 	s := &Shadow{
 		dataDir: dataDir, source: source.DB(), logger: logger.With("module", "flatshadow"),
 		pruning: func(store *multi.Store) { store.SetPruning(cms.GetPruning()) },
@@ -96,13 +97,24 @@ func Start(app any, appDB dbm.DB, dataDir string, logger log.Logger) (*Shadow, e
 	if err := s.recover(cms.LastCommitID()); err != nil {
 		return nil, errors.Join(err, s.journal.Close())
 	}
-	a.SetStreamingService(journal.NewCapture(s.journal, s.logger, s.keys))
+	if s.capture, err = capture.Attach(a.GetBaseApp(), s.journal.Append); err != nil {
+		// A chain upgrade that changes the stores ends up here once.
+		s.logger.Error("not building the flat copy in this run", "error", err.Error())
+		return nil, errors.Join(s.discard(), s.journal.Reset(), s.journal.Close())
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
 	go func() {
 		defer close(s.done)
-		if err := s.run(ctx); err != nil && ctx.Err() == nil {
+		watched, stop := context.WithCancelCause(ctx)
+		defer stop(nil)
+		go s.watchCapture(watched, stop)
+		err := s.run(watched)
+		if captureErr := s.capture.Err(); captureErr != nil {
+			err = captureErr
+		}
+		if err != nil && ctx.Err() == nil {
 			s.logger.Error("the flat copy stopped; the node is not affected", "error", err.Error())
 		}
 	}()
@@ -192,6 +204,11 @@ func (s *Shadow) load(db *pebble.DB) (*multi.Store, error) {
 }
 
 func (s *Shadow) run(ctx context.Context) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("panic: %v", p)
+		}
+	}()
 	db, raw, err := s.openFlat()
 	if err != nil {
 		return err
@@ -210,6 +227,24 @@ func (s *Shadow) run(ctx context.Context) (err error) {
 	s.store.Store(store)
 	s.logger.Info("following the node", "from_height", store.LastCommitID().Version)
 	return journal.NewReplayer(s.journal, store, s.keys, imported).Follow(ctx)
+}
+
+// watchCapture cancels ctx when the capture stops by itself, which the journal
+// does not hear about.
+func (s *Shadow) watchCapture(ctx context.Context, cancel context.CancelCauseFunc) {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			if err := s.capture.Err(); err != nil {
+				cancel(err)
+				return
+			}
+		}
+	}
 }
 
 // importLive copies one height and publishes it as the copy's first commit. It

@@ -194,3 +194,29 @@ func TestShadowNeedsPebble(t *testing.T) {
 	_, err := Start(&app.NibiruApp{}, dbm.NewMemDB(), t.TempDir(), log.NewNopLogger())
 	require.ErrorContains(t, err, "--db-convert")
 }
+
+// The copy that followed an IAVL node opens as the application's own store, at
+// the same height and with the same state.
+func TestOpenTheCopyAsTheMainStore(t *testing.T) {
+	_, err := OpenStore(t.TempDir(), log.NewNopLogger())
+	require.ErrorContains(t, err, "import it first")
+
+	n := newNode(t)
+	n.blocks(3)
+	s := n.start()
+	n.blocks(3)
+	n.stopCaughtUp(s)
+	_, err = CloseStore(n.app)
+	require.ErrorContains(t, err, "did not select the flat store")
+
+	db, err := OpenStore(n.dir, log.NewNopLogger())
+	require.NoError(t, err)
+	option, err := StoreOption(db, log.NewNopLogger())
+	require.NoError(t, err)
+	flatApp := app.NewNibiruApp(log.NewNopLogger(), db, nil, true, sims.EmptyAppOptions{}, option)
+	closeStore, err := CloseStore(flatApp)
+	require.NoError(t, err)
+	require.Equal(t, n.height, flatApp.LastBlockHeight())
+	require.NoError(t, closeStore())
+	require.NoError(t, db.Close())
+}

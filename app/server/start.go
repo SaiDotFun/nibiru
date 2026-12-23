@@ -212,6 +212,7 @@ which accepts a path for the resulting pprof file.
 
 	cmd.Flags().Bool(dbconvert.FlagConvert, false, "Convert GoLevelDB databases to Pebble before starting")
 	cmd.Flags().Bool(flatshadow.Flag, false, "Build and follow a flat copy of the application state; the node keeps using IAVL")
+	cmd.Flags().Bool(flatshadow.StoreFlag, false, "Run the application on the flat store, which changes the app hash (localnet only)")
 
 	cmd.Flags().Bool(GRPCOnly, false, "Start the node in gRPC query only mode without Tendermint process")
 	cmd.Flags().Bool(GRPCEnable, config.DefaultGRPCEnable, "Define if the gRPC server should be enabled")
@@ -254,12 +255,24 @@ which accepts a path for the resulting pprof file.
 	return cmd
 }
 
+// openAppDB opens the database that holds the application state.
+func openAppDB(ctx *sdkserver.Context, home string) (dbm.DB, error) {
+	dataDir := filepath.Join(home, "data")
+	if !ctx.Viper.GetBool(flatshadow.StoreFlag) {
+		return cmtcfg.OpenDBWithLogger("application", sdkserver.GetAppDBBackend(ctx.Viper), dataDir, ctx.Logger)
+	}
+	if ctx.Viper.GetBool(flatshadow.Flag) {
+		return nil, fmt.Errorf("--%s and --%s cannot be used together", flatshadow.StoreFlag, flatshadow.Flag)
+	}
+	return flatshadow.OpenStore(dataDir, ctx.Logger)
+}
+
 func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
 	addr := ctx.Viper.GetString(Address)
 	transport := ctx.Viper.GetString(Transport)
 	home := ctx.Viper.GetString(flags.FlagHome)
 
-	db, err := cmtcfg.OpenDBWithLogger("application", sdkserver.GetAppDBBackend(ctx.Viper), filepath.Join(home, "data"), ctx.Logger)
+	db, err := openAppDB(ctx, home)
 	if err != nil {
 		return err
 	}
@@ -277,6 +290,13 @@ func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
 	}
 
 	app := opts.AppCreator(ctx.Logger, db, traceWriter, ctx.Viper)
+	if ctx.Viper.GetBool(flatshadow.StoreFlag) {
+		closeStore, err := flatshadow.CloseStore(app)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = closeStore() }()
+	}
 
 	conf, err := config.GetConfig(ctx.Viper)
 	if err != nil {
@@ -337,7 +357,7 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 		}
 	}()
 
-	db, err := cmtcfg.OpenDBWithLogger("application", sdkserver.GetAppDBBackend(ctx.Viper), filepath.Join(home, "data"), ctx.Logger)
+	db, err := openAppDB(ctx, home)
 	if err != nil {
 		logger.Error("failed to open DB", "error", err.Error())
 		return err
@@ -368,6 +388,13 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 	}
 
 	app := opts.AppCreator(ctx.Logger, db, traceWriter, ctx.Viper)
+	if ctx.Viper.GetBool(flatshadow.StoreFlag) {
+		closeStore, err := flatshadow.CloseStore(app)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = closeStore() }()
+	}
 	if err := warmWasmCache(app, home); err != nil {
 		return err
 	}
@@ -405,6 +432,9 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 				return err
 			}
 			defer func() {
+				if shadow == nil {
+					return
+				}
 				if err := shadow.Stop(); err != nil {
 					logger.Error("failed to close the flat copy", "error", err.Error())
 				}
