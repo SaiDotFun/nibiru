@@ -21,7 +21,7 @@ jobs:
     name: go-tests (${{ matrix.group }})
     needs: changes-nibiru-go
     if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -78,7 +78,7 @@ jobs:
   # branch's copy, and the repository has 10 GB for all caches.
   go-cache:
     if: github.ref == 'refs/heads/main' && (github.event_name != 'schedule' || github.repository == 'SaiDotFun/nibiru')
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -140,7 +140,7 @@ jobs:
     name: lint
     needs: changes-nibiru-go
     if: ${{ !cancelled() && needs.changes-nibiru-go.result != 'skipped' && (needs.changes-nibiru-go.result != 'success' || needs.changes-nibiru-go.outputs.nibiru-go == 'true') }}
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
       # Without this, a failed dependency skips this required check, and GitHub
       # accepts a skipped check.
@@ -377,7 +377,7 @@ jobs:
   build-linux-amd64:
     needs: changes-nibiru-go
     if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
       - name: skip-build
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'false'
@@ -545,7 +545,7 @@ jobs:
     # job covers every other package.
     needs: [changes-nibiru-go, build-linux-amd64]
     if: ${{ !cancelled() && needs.changes-nibiru-go.result != 'skipped' && (needs.changes-nibiru-go.result != 'success' || needs.changes-nibiru-go.outputs.nibiru-go == 'true') }}
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     timeout-minutes: 30
     steps:
       # Without this, a failed dependency skips this required check, and GitHub
@@ -622,7 +622,7 @@ jobs:
   test-ibc:
     needs: changes-nibiru-go
     if: needs.changes-nibiru-go.outputs.ibc-go == 'true'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     timeout-minutes: 30
     steps:
       - name: skip-test-ibc
@@ -762,7 +762,7 @@ jobs:
   cosmos-sdk:
     needs: changes-nibiru-go
     if: needs.changes-nibiru-go.outputs.cosmos-sdk == 'true'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
       - name: skip-tests
         if: needs.changes-nibiru-go.outputs.cosmos-sdk != 'true'
@@ -790,7 +790,7 @@ jobs:
   bft:
     needs: changes-nibiru-go
     if: needs.changes-nibiru-go.outputs.bft == 'true'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
       - name: skip-tests
         if: needs.changes-nibiru-go.outputs.bft != 'true'
