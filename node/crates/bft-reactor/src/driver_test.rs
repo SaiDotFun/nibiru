@@ -1,5 +1,3 @@
-use nibiru_bft_consensus::Step;
-
 use super::*;
 use crate::testing::{config, genesis, Home};
 
@@ -291,4 +289,274 @@ fn a_failed_write_to_the_log_stops_the_node() {
         ),
         "{stopped}"
     );
+}
+
+/// Does what `run` does with the driver's own messages and its timer.
+fn send_own(driver: &mut Driver) {
+    while let Some(input) = driver.own.pop_front() {
+        driver.handle(input).unwrap();
+    }
+}
+
+fn fire(driver: &mut Driver) {
+    let (_, timeout) = driver.timer.take().expect("a timer");
+    driver.handle(Input::Timeout(timeout)).unwrap();
+    send_own(driver);
+}
+
+/// Four validators. The test runs the driver of the first one.
+struct Four {
+    /// The last one proposes in round 0.
+    homes: Vec<Home>,
+    state: State,
+}
+
+fn address(home: &Home) -> Vec<u8> {
+    home.signer().public_key().unwrap().address().to_vec()
+}
+
+fn start(home: &Home, state: &State) -> Driver {
+    start_with(home, state, config(Duration::ZERO))
+}
+
+fn start_with(home: &Home, state: &State, config: Config) -> Driver {
+    let parts = home.parts(false, Box::new(|_, _| {}));
+    let (mut driver, _) = Driver::new(config, state.clone(), parts).unwrap();
+    driver.handle(Input::Start).unwrap();
+    driver
+}
+
+fn lock(driver: &Driver) -> (i32, Option<BlockId>) {
+    let rs = driver.machine.round_state();
+    (
+        rs.locked_round,
+        rs.locked_block.as_ref().map(|b| b.id.clone()),
+    )
+}
+
+impl Four {
+    fn new() -> Self {
+        let mut homes: Vec<_> = (0..4).map(|_| Home::new()).collect();
+        let state = genesis(&homes.iter().collect::<Vec<_>>(), 0);
+        let first = state.validators.proposer().unwrap().address.clone();
+        homes.sort_by_key(|home| address(home)[..] == first[..]);
+        Self { homes, state }
+    }
+
+    fn index(&self, by: usize) -> usize {
+        let address = address(&self.homes[by]);
+        self.state.validators.get_by_address(&address).unwrap().0
+    }
+
+    fn vote(
+        &self,
+        by: usize,
+        kind: VoteType,
+        round: i32,
+        block_id: &BlockId,
+    ) -> Input {
+        let mut vote = vote(round, kind, 9);
+        vote.block_id = block_id.clone();
+        vote.timestamp = Time::from_unix_nanos(1_700_000_001_000_000_000);
+        vote.validator_address = address(&self.homes[by]).into();
+        vote.validator_index = self.index(by) as i32;
+        self.homes[by].sign_anything(&self.state.chain_id, &mut vote);
+        // As in `sign_vote` of the driver: extensions are off here.
+        vote.extension_signature.clear();
+        let peer = Some("peer".into());
+        Input::Vote { vote, peer }
+    }
+
+    /// The proposal for round 0, its parts, and the ID of its block.
+    fn proposal(&self) -> (Input, Vec<Input>, BlockId) {
+        let mut driver = start(&self.homes[3], &self.state);
+        let (_, timeout) = driver.timer.take().unwrap();
+        driver.handle(Input::Timeout(timeout)).unwrap();
+        let (mut proposed, mut parts) = (None, vec![]);
+        for mut input in std::mem::take(&mut driver.own) {
+            match &mut input {
+                Input::Proposal { proposal, peer } => {
+                    *peer = Some("peer".into());
+                    let id = proposal.block_id.clone();
+                    proposed = Some((input, id));
+                }
+                Input::BlockPart { peer, .. } => {
+                    *peer = Some("peer".into());
+                    parts.push(input);
+                }
+                _ => {}
+            }
+        }
+        let (proposal, id) = proposed.expect("a proposal");
+        (proposal, parts, id)
+    }
+}
+
+/// One validator votes twice. Its second vote is refused, and counts when it
+/// comes again after a peer's claim. The block arrives after our own prevote.
+#[test]
+fn a_restart_keeps_the_lock() {
+    use VoteType::Prevote;
+    let net = Four::new();
+    let me = net.index(0);
+    let (proposal, parts, block) = net.proposal();
+    let other = vote(0, Prevote, 9).block_id;
+
+    let mut driver = start(&net.homes[0], &net.state);
+    fire(&mut driver);
+    for input in [
+        proposal,
+        net.vote(1, Prevote, 0, &other),
+        net.vote(1, Prevote, 0, &block),
+        net.vote(2, Prevote, 0, &block),
+        net.vote(3, Prevote, 0, &block),
+    ] {
+        driver.handle(input).unwrap();
+    }
+    fire(&mut driver);
+    let claim = Input::PeerMaj23 {
+        height: 1,
+        round: 0,
+        vote_type: Prevote,
+        block_id: block.clone(),
+        peer: "peer".into(),
+    };
+    for input in parts.into_iter().chain([claim.clone(), claim]) {
+        driver.handle(input).unwrap();
+    }
+    assert_eq!(lock(&driver), (-1, None));
+    driver.handle(net.vote(1, Prevote, 0, &block)).unwrap();
+    send_own(&mut driver);
+    assert_eq!(lock(&driver), (0, Some(block.clone())));
+    drop(driver);
+
+    let mut driver = start(&net.homes[0], &net.state);
+    assert_eq!(lock(&driver), (0, Some(block.clone())));
+    send_own(&mut driver);
+    // The others are in round 1 and have not agreed on anything.
+    for input in [
+        net.vote(1, Prevote, 1, &other),
+        net.vote(2, Prevote, 1, &BlockId::default()),
+        net.vote(3, Prevote, 1, &BlockId::default()),
+    ] {
+        driver.handle(input).unwrap();
+    }
+    send_own(&mut driver);
+    assert_eq!(driver.machine.round_state().round, 1);
+    if driver.machine.round_state().step == Step::Propose {
+        fire(&mut driver);
+    }
+    let rs = driver.machine.round_state();
+    let ours = rs.votes.prevotes(1).unwrap().votes()[me].clone();
+    assert_eq!(ours.expect("our prevote").block_id, block);
+
+    let logged = driver.read_log().unwrap().unwrap();
+    let claims = logged
+        .iter()
+        .filter(|input| matches!(input, Input::PeerMaj23 { .. }));
+    assert_eq!(claims.count(), 1, "the second one changes nothing");
+}
+
+/// One step can sign our precommit and commit the block. The precommit is then
+/// logged after the end of its height, and must not count for the next one.
+#[test]
+fn restarts_after_a_precommit_logged_behind_its_height() {
+    use VoteType::{Precommit, Prevote};
+    let net = Four::new();
+    let (proposal, parts, block) = net.proposal();
+    let home = &net.homes[0];
+    let mut driver = start(home, &net.state);
+    fire(&mut driver);
+    for input in [proposal].into_iter().chain(parts) {
+        driver.handle(input).unwrap();
+    }
+    send_own(&mut driver);
+    for by in 1..4 {
+        driver.handle(net.vote(by, Prevote, 0, &block)).unwrap();
+    }
+    send_own(&mut driver);
+    assert_eq!(lock(&driver), (0, Some(block.clone())));
+    for by in 1..4 {
+        driver.handle(net.vote(by, Prevote, 1, &block)).unwrap();
+    }
+    let rs = driver.machine.round_state();
+    assert_eq!((rs.round, rs.step), (1, Step::Propose));
+    for by in 1..4 {
+        driver.handle(net.vote(by, Precommit, 1, &block)).unwrap();
+    }
+    assert_eq!(home.store.height().unwrap(), 1);
+    send_own(&mut driver);
+    drop(driver);
+
+    // The case that this test is about.
+    let mut log = Wal::open(home.parts(false, Box::new(|_, _| {})).log)
+        .unwrap()
+        .after_end_height(1)
+        .unwrap()
+        .unwrap();
+    let mut late = false;
+    while let Some(entry) = log.next_entry().unwrap() {
+        if let Some(Input::Vote { vote, peer: None }) =
+            record::to_input(entry.record)
+        {
+            late |= vote.height == 1 && vote.block_id == block;
+        }
+    }
+    assert!(late, "our precommit is not behind the end of its height");
+
+    let state = home.store.state().unwrap().unwrap();
+    let driver = start(home, &state);
+    assert_eq!(driver.machine.round_state().height, 2);
+    assert_eq!(lock(&driver), (-1, None));
+}
+
+/// With `skip_timeout_commit`, a commit with the votes of all validators starts
+/// the next round 0 at once, without a timeout. A restart starts it too, so it
+/// takes what the log has for round 1.
+#[test]
+fn a_restart_starts_a_round_that_had_no_timeout() {
+    use VoteType::{Precommit, Prevote};
+    let config = Config {
+        skip_timeout_commit: true,
+        ..config(Duration::from_secs(1000))
+    };
+    let net = Four::new();
+    let (proposal, parts, block) = net.proposal();
+    let home = &net.homes[0];
+    let mut driver = start_with(home, &net.state, config.clone());
+    fire(&mut driver);
+    for input in [proposal].into_iter().chain(parts) {
+        driver.handle(input).unwrap();
+    }
+    send_own(&mut driver);
+    for by in 1..4 {
+        driver.handle(net.vote(by, Prevote, 0, &block)).unwrap();
+    }
+    send_own(&mut driver);
+    // Only the last vote makes +2/3.
+    for (by, id) in [(1, &block), (2, &BlockId::default()), (3, &block)] {
+        driver.handle(net.vote(by, Precommit, 0, id)).unwrap();
+    }
+    let peer = "peer".to_string();
+    let claim = Input::PeerMaj23 {
+        height: 2,
+        round: 1,
+        vote_type: Prevote,
+        block_id: block.clone(),
+        peer: peer.clone(),
+    };
+    driver.handle(claim).unwrap();
+    let has_claim = |driver: &Driver| {
+        let rs = driver.machine.round_state();
+        assert_eq!((rs.height, rs.round), (2, 0));
+        assert_ne!(rs.step, Step::NewHeight);
+        let votes = rs.votes.prevotes(1).expect("round 1 is tracked");
+        !votes.is_new_claim(&peer, &block)
+    };
+    assert!(has_claim(&driver));
+    drop(driver);
+
+    let state = home.store.state().unwrap().unwrap();
+    let driver = start_with(home, &state, config);
+    assert!(has_claim(&driver));
 }

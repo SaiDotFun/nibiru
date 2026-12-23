@@ -1,6 +1,7 @@
 use std::fs;
 
 use nibiru_bft_types::proto::Duration;
+use nibiru_bft_types::{BlockId, PartSetHeader, VoteType};
 
 use super::*;
 use crate::{Error, Message};
@@ -76,6 +77,37 @@ fn reads_and_writes_the_go_format() {
         assert_eq!(read_all(rest).0, entries[i + 1..]);
     }
     assert!(wal.after_end_height(1000).unwrap().is_none());
+}
+
+#[test]
+fn keeps_claims_of_peers() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut wal = Wal::open(dir.path().join("wal")).unwrap();
+    let block = BlockId {
+        hash: vec![1; 32].into(),
+        parts: PartSetHeader {
+            total: 3,
+            hash: vec![2; 32].into(),
+        },
+    };
+    let claims = [
+        (VoteType::Prevote, block),
+        (VoteType::Precommit, BlockId::default()),
+    ]
+    .map(|(vote_type, block_id)| Record::Message {
+        message: Message::VoteSetMaj23 {
+            height: 1,
+            round: 2,
+            vote_type,
+            block_id,
+        },
+        peer: "peer".into(),
+    });
+    for claim in claims.clone() {
+        wal.write_sync(claim).unwrap();
+    }
+    let logged = records(wal.after_end_height(0).unwrap().unwrap());
+    assert_eq!(logged, claims);
 }
 
 /// Cuts the log at every byte. Everything that was complete survives, and the

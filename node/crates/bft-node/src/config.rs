@@ -149,12 +149,20 @@ impl Config {
         }
     }
 
-    /// Looks up the host names of the persistent peers.
+    /// Looks up the host names of the persistent peers, and leaves out those
+    /// that it does not find.
     pub async fn switch(&self) -> Result<SwitchConfig> {
         let p2p = &self.p2p;
         let mut persistent = Vec::new();
         for addr in list(&p2p.persistent_peers) {
-            persistent.push(NetAddress::resolve(addr).await?);
+            match NetAddress::resolve(addr).await {
+                Ok(addr) => persistent.push(addr),
+                // The other peers may be enough.
+                Err(err @ nibiru_bft_p2p::Error::Lookup(..)) => {
+                    tracing::warn!(addr, %err, "left out a persistent peer");
+                }
+                Err(err) => return Err(err.into()),
+            }
         }
         let unconditional = list(&p2p.unconditional_peer_ids)
             .map(str::parse)

@@ -70,7 +70,9 @@ fn home(chain_id: &str) -> (tempfile::TempDir, Config) {
         home: dir.path().into(),
         ..Default::default()
     };
+    // Announces an address, as every node must, but does not listen.
     config.p2p.laddr = String::new();
+    config.p2p.external_address = "127.0.0.1:26656".into();
     std::fs::create_dir_all(dir.path().join("config")).unwrap();
     std::fs::create_dir_all(dir.path().join("data")).unwrap();
     std::fs::write(config.genesis_file(), genesis(chain_id)).unwrap();

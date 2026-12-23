@@ -1,11 +1,11 @@
 use std::env::consts::{ARCH, OS};
 use std::fs::{File, TryLockError};
-use std::future::{pending, Future};
+use std::future::pending;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use nibiru_bft::{EvidencePool, Signer, TxLimits, TxPool};
+use nibiru_bft::{EvidencePool, Signer, TxPool};
 use nibiru_bft_blocksync::Synced;
 use nibiru_bft_consensus::{Input, RoundState};
 use nibiru_bft_mempool as mempool;
@@ -13,7 +13,7 @@ use nibiru_bft_p2p::{PeerEvent, Switch, SwitchBuilder};
 use nibiru_bft_reactor::{
     Driver, GossipConfig, Inbox, Parts, Reactor, CHANNELS, EVENT_QUEUE,
 };
-use nibiru_bft_state::{Executor, Store};
+use nibiru_bft_state::{tx_limits, Executor, Store};
 use nibiru_bft_types::proto::abci::{RequestQuery, ResponseQuery};
 use nibiru_bft_types::{Address, BlockIdFlag, State};
 use nibiru_bft_wal::{FileSigner, RemoteSigner};
@@ -27,6 +27,7 @@ use tokio::task::{spawn_blocking, JoinHandle};
 use tokio::time::timeout;
 
 use crate::config::duration;
+use crate::node::or_stop;
 use crate::{Config, Result};
 
 const MAINNET: &str = "cataclysm-1";
@@ -353,17 +354,11 @@ impl Validator {
             &database.with_file_name("evidence.redb"),
             store.clone(),
         )?;
-        // The executor sets the exact limits after the first block.
-        let block = &state.consensus_params.block;
-        let limits = TxLimits {
-            max_bytes: block.max_bytes,
-            max_gas: block.max_gas,
-        };
         let txs = mempool::Pool::new(
             app.clone(),
             config.mempool.pool(),
             state.last_block_height,
-            limits,
+            tx_limits(state)?,
         );
         Ok(Self {
             config: config.clone(),
@@ -378,6 +373,11 @@ impl Validator {
     /// The pools for the block executor.
     pub fn pools(&self) -> (Arc<dyn TxPool>, Arc<dyn EvidencePool>) {
         (self.txs.clone(), self.evidence.clone())
+    }
+
+    /// The transactions that wait for a block.
+    pub fn txs(&self) -> Arc<mempool::Pool> {
+        self.txs.clone()
     }
 
     /// Who this validator is, if its key is in a file.
@@ -504,18 +504,6 @@ impl Validator {
     }
 }
 
-/// Stops the switch if `part` fails.
-pub(crate) async fn or_stop(
-    switch: &Switch,
-    part: impl Future<Output = Result<()>>,
-) -> Result<()> {
-    let ended = part.await;
-    if ended.is_err() {
-        switch.stop().await;
-    }
-    ended
-}
-
 fn file_signer(config: &Config) -> Result<FileSigner> {
     let base = &config.base;
     // Never makes a new key. A lost state file is an error too, because it says
@@ -562,7 +550,7 @@ mod tests {
     use std::io::{BufRead, BufReader};
     use std::process::{Child, Command, Stdio};
 
-    use nibiru_bft_types::{Commit, CommitSig, Time};
+    use nibiru_bft_types::{BlockId, Commit, CommitSig, PartSetHeader, Time};
 
     use super::*;
 
@@ -627,6 +615,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("db")).unwrap();
         let me = [7; 20];
+        let block_id = BlockId {
+            hash: vec![1; 32].into(),
+            parts: PartSetHeader {
+                total: 1,
+                hash: vec![2; 32].into(),
+            },
+        };
         for (height, flag, signer) in [
             (4, BlockIdFlag::Commit, me),
             (5, BlockIdFlag::Commit, [8; 20]),
@@ -641,7 +636,7 @@ mod tests {
             let commit = Commit {
                 height,
                 round: 0,
-                block_id: Default::default(),
+                block_id: block_id.clone(),
                 signatures: vec![sig],
             };
             store.save_seen_commit(&commit).unwrap();

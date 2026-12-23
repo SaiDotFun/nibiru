@@ -52,7 +52,7 @@ impl Disk {
             Input::Proposal { peer, .. }
             | Input::BlockPart { peer, .. }
             | Input::Vote { peer, .. } => peer.is_none(),
-            Input::Timeout(_) => false,
+            Input::PeerMaj23 { .. } | Input::Timeout(_) => false,
             _ => return,
         };
         self.log.push(input.clone());
