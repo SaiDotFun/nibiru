@@ -36,6 +36,14 @@ pub const EPOCHS: &str = "native epochs";
 /// and Rust leaves it out. Everything else in the log is equal.
 pub const OUT_OF_GAS_LOCATION: &str = "log without the out-of-gas location";
 
+/// An error text in which Go names a line of its source, ` [path/file.go:12]`, and
+/// Rust does not. The rest of the text is equal. In events, so are all others of
+/// that phase.
+pub const GO_SOURCE: &str = "text without the place in Go's source";
+
+/// The log of a transaction that panics in Go. It holds a stack trace.
+pub const GO_PANIC: &str = "log of a panic in Go";
+
 /// Where in a block something happened. The order is that of execution.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Phase {
@@ -135,11 +143,18 @@ impl Comparison {
         if same == go.len() && same == rust.len() {
             return;
         }
+        // Compared without the places, so that one cannot hide a later difference.
+        let bare: Vec<Event> = go.iter().map(|e| without_source(e)).collect();
+        let bare_same = bare.iter().zip(rust).take_while(|(a, b)| a == *b).count();
+        let (what, same) = match bare_same == go.len() && bare_same == rust.len() {
+            true => (GO_SOURCE, same),
+            false => ("event", bare_same),
+        };
         let show = |events: &[&Event]| {
             let event = events.get(same).map_or("absent".into(), |e| show_event(e));
             format!("{event} ({} events)", events.len())
         };
-        self.add(phase, "event", same.to_string(), show(go), show(rust));
+        self.add(phase, what, same.to_string(), show(go), show(rust));
     }
 
     /// Everything in a response except the app hash.
@@ -180,6 +195,8 @@ impl Comparison {
             );
             let log = match without_location(&a.log) {
                 Some(log) if log == b.log => OUT_OF_GAS_LOCATION,
+                _ if a.log.starts_with("recovered: ") && a.log.contains("\nstack:\n") => GO_PANIC,
+                _ if strip_source(&a.log) == b.log => GO_SOURCE,
                 _ => "log",
             };
             self.value(tx, log, &a.log, &b.log);
@@ -228,6 +245,34 @@ impl Comparison {
 fn without_location(log: &str) -> Option<String> {
     let rest = log.strip_prefix("out of gas in location: ")?;
     Some(format!("out of gas{}", &rest[rest.find("; gasWanted: ")?..]))
+}
+
+fn without_source(event: &Event) -> Event {
+    let mut event = event.clone();
+    for attribute in &mut event.attributes {
+        attribute.value = strip_source(&attribute.value);
+    }
+    event
+}
+
+/// Leaves out each ` [path/file.go:12]`.
+fn strip_source(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find(" [") {
+        let (before, from) = rest.split_at(start);
+        out.push_str(before);
+        let place = from.find(']').filter(|&end| {
+            let line = from[2..end].rsplit_once(".go:");
+            line.is_some_and(|(path, line)| {
+                !path.contains([' ', '[']) && !line.is_empty() && line.bytes().all(|b| b.is_ascii_digit())
+            })
+        });
+        let keep = if place.is_some() { 0 } else { 2 };
+        out.push_str(&from[..keep]);
+        rest = &from[place.map_or(2, |end| end + 1)..];
+    }
+    out + rest
 }
 
 /// Whether Go gave the transaction no meter. Its result then has neither a gas
@@ -291,5 +336,41 @@ fn show(value: Option<&[u8]>, first: usize) -> String {
             let to = (from + WHOLE).min(v.len());
             format!("{} bytes, from {from}: 0x{}", v.len(), hex::encode(&v[from..to]))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nibiru_node_abci::abci::EventAttribute;
+
+    fn event(error: &str) -> Event {
+        let value = error.to_string();
+        let attribute = EventAttribute { key: "error".into(), value, index: true };
+        Event { r#type: "x".into(), attributes: vec![attribute] }
+    }
+
+    fn found(go: &[Event], rust: &[Event]) -> Vec<(String, String)> {
+        let mut c = Comparison { height: 1, found: vec![] };
+        c.events(Phase::Begin, &go.iter().collect::<Vec<_>>(), &rust.iter().collect::<Vec<_>>());
+        c.found.into_iter().map(|d| (d.what, d.at)).collect()
+    }
+
+    #[test]
+    fn only_the_place_in_gos_source_is_left_out() {
+        assert_eq!(strip_source("a [x/y-z/k.go:12]: b [c.go:3]"), "a: b");
+        for same in ["a [x.go:]", "a [1 2.go:3]", "a [x.rs:3]", "a [b", "[x.go:3]", ""] {
+            assert_eq!(strip_source(same), same);
+        }
+    }
+
+    #[test]
+    fn a_place_does_not_hide_a_later_event() {
+        let (go, rust) = (event("no [k.go:1]"), event("no"));
+        let named = |what: &str, at: &str| vec![(what.to_string(), at.to_string())];
+        assert_eq!(found(&[go.clone(), event("a")], &[rust.clone(), event("a")]), named(GO_SOURCE, "0"));
+        assert_eq!(found(&[go.clone(), event("a")], &[rust.clone(), event("b")]), named("event", "1"));
+        assert_eq!(found(&[go.clone()], &[rust, event("b")]), named("event", "1"));
+        assert_eq!(found(&[go], &[event("yes")]), named("event", "0"));
     }
 }
