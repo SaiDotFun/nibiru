@@ -41,7 +41,8 @@ const MODULE_ACCOUNT: &str = "wasm";
 ///
 /// `store` is the caller's branch. Methods that also take `gas` get a store
 /// that does not charge. The others get one that charges the SDK's store
-/// prices. Returned events are recorded in order.
+/// prices. Returned events are recorded in order. A call back into the host
+/// starts from this ctx, which holds the query depth.
 pub trait Chain: Send + Sync {
     fn bank(&self) -> &dyn Bank;
 

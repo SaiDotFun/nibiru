@@ -5,7 +5,9 @@ use nibiru_std::cw::Binary;
 use serde::{Serialize, Serializer};
 
 use crate::error::{self, wasm};
-use crate::gojson::{self, names, object, Bytes, Decode, Fresh, Raw};
+use crate::gojson::{
+    self, names, object, Bytes, Decode, DecodeError, Fresh, QuotedU64, Raw,
+};
 
 /// Serializes like Go, which also escapes HTML and two line separators.
 /// These characters only occur inside JSON strings.
@@ -97,16 +99,25 @@ impl<T> Default for Outcome<T> {
 }
 
 impl<T: Decode> Decode for Outcome<T> {
-    fn decode(&mut self, json: &str) -> Result<(), String> {
-        gojson::decode_fields(json, &["ok", "error"], |field, value| match field
-        {
-            0 => self.ok.decode(value),
-            _ => self.error.decode(value),
+    fn decode(&mut self, json: &str) -> Result<(), DecodeError> {
+        gojson::decode_fields::<Self>(json, &["ok", "error"], |field, value| {
+            match field {
+                0 => self.ok.decode(value),
+                _ => self.error.decode(value),
+            }
         })
+    }
+
+    fn go_type() -> String {
+        if T::go_type() == Bytes::go_type() {
+            "wvm.QueryResponse".into()
+        } else {
+            "wvm.ContractResult".into()
+        }
     }
 }
 
-names! { ReplyOn {
+names! { ReplyOn, "invalid reply_on value" {
     "always" => Always = 1,
     "success" => Success = 2,
     "error" => Error = 3,
@@ -115,7 +126,7 @@ names! { ReplyOn {
 
 names! {
     /// Values are those of `cosmos.gov.v1.VoteOption`.
-    Vote {
+    Vote, "invalid vote option" {
         "yes" => Yes = 1,
         "abstain" => Abstain = 2,
         "no" => No = 3,
@@ -139,7 +150,7 @@ object! {
         attributes: Fresh<Attribute>,
     }
     #[derive(Clone, Debug, Serialize)]
-    Attribute { key: String, value: String, }
+    Attribute = "wvm.EventAttribute" { key: String, value: String, }
     #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
     Coin { denom: String, amount: String, }
     SubMsg { id: u64, msg: CosmosMsg, gas_limit: Option<u64>, reply_on: ReplyOn, }
@@ -148,6 +159,7 @@ object! {
         custom: Raw,
         distribution: Option<DistributionMsg>,
         gov: Option<GovMsg>,
+        ibc: Option<IBCMsg>,
         staking: Option<StakingMsg>,
         stargate: Option<StargateMsg>,
         wasm: Option<WasmMsg>,
@@ -166,22 +178,39 @@ object! {
     GovMsg { vote: Option<VoteMsg>, vote_weighted: Option<VoteWeightedMsg>, }
     VoteMsg { proposal_id: u64, vote: Vote, }
     VoteWeightedMsg { proposal_id: u64, options: Vec<WeightedVote>, }
-    WeightedVote { option: Vote, weight: String, }
+    WeightedVote = "wvm.WeightedVoteOption" { option: Vote, weight: String, }
     StakingMsg {
         delegate: Option<DelegateMsg>,
-        undelegate: Option<DelegateMsg>,
+        undelegate: Option<UndelegateMsg>,
         redelegate: Option<RedelegateMsg>,
     }
     DelegateMsg { validator: String, amount: Coin, }
+    UndelegateMsg { validator: String, amount: Coin, }
     RedelegateMsg { src_validator: String, dst_validator: String, amount: Coin, }
+    /// Not supported, but its types are checked as in Go.
+    IBCMsg {
+        transfer: Option<TransferMsg>,
+        send_packet: Option<SendPacketMsg>,
+        close_channel: Option<CloseChannelMsg>,
+    }
+    TransferMsg {
+        channel_id: String,
+        to_address: String,
+        amount: Coin,
+        timeout: IBCTimeout,
+    }
+    SendPacketMsg { channel_id: String, data: Bytes, timeout: IBCTimeout, }
+    CloseChannelMsg { channel_id: String, }
+    IBCTimeout { block: Option<IBCTimeoutBlock>, timestamp: QuotedU64, }
+    IBCTimeoutBlock { revision: u64, height: u64, }
     StargateMsg { type_url: String, value: Bytes, }
     WasmMsg {
         execute: Option<ExecuteMsg>,
         instantiate: Option<InstantiateMsg>,
-        instantiate2: Option<InstantiateMsg>,
+        instantiate2: Option<Instantiate2Msg>,
         migrate: Option<MigrateMsg>,
-        update_admin: Option<AdminMsg>,
-        clear_admin: Option<AdminMsg>,
+        update_admin: Option<UpdateAdminMsg>,
+        clear_admin: Option<ClearAdminMsg>,
     }
     ExecuteMsg { contract_addr: String, msg: Bytes, funds: Fresh<Coin>, }
     InstantiateMsg {
@@ -190,10 +219,18 @@ object! {
         funds: Fresh<Coin>,
         label: String,
         admin: String,
+    }
+    Instantiate2Msg {
+        code_id: u64,
+        msg: Bytes,
+        funds: Fresh<Coin>,
+        label: String,
+        admin: String,
         salt: Bytes,
     }
     MigrateMsg { contract_addr: String, new_code_id: u64, msg: Bytes, }
-    AdminMsg { contract_addr: String, admin: String, }
+    UpdateAdminMsg { contract_addr: String, admin: String, }
+    ClearAdminMsg { contract_addr: String, }
 }
 
 fn list<S: Serializer>(
