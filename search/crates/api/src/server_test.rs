@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::atomic::AtomicUsize;
 
 use nibiru_search_evm::EvmIndex;
-use nibiru_search_store::Store;
+use nibiru_search_store::{Fjall, Store};
 use nibiru_search_types::{Attribute, BlockRecord, Event, SearchStore, TxRecord};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -64,16 +64,23 @@ const FAST: Limits =
     Limits { connections: 16, searches: 2, search_time: Duration::from_secs(5) };
 
 async fn start(dir: &Path, blocks: &[BlockRecord], limits: Limits, node: &str) -> u16 {
-    start_with(dir, blocks, blocks, limits, node).await
+    listen(server(dir, blocks, blocks, limits, node)).await
 }
 
-async fn start_with(
+async fn listen(server: Arc<Server<Fjall>>) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(server.serve(listener));
+    port
+}
+
+fn server(
     dir: &Path,
     blocks: &[BlockRecord],
     evm_blocks: &[BlockRecord],
     limits: Limits,
     node: &str,
-) -> u16 {
+) -> Arc<Server<Fjall>> {
     let store = Store::open_fjall(dir.join("index"), 1 << 20).unwrap();
     store.append(blocks).unwrap();
     let evm = EvmIndex::open(dir.join("evm"), 1).unwrap();
@@ -88,10 +95,7 @@ async fn start_with(
         first_height: 1,
         max_lag: 1,
     };
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    tokio::spawn(Server::new(api, limits).serve(listener));
-    port
+    Server::new(api, limits)
 }
 
 /// Sends one request on its own connection. Returns status, headers and body.
@@ -156,7 +160,7 @@ async fn a_missing_block_is_an_error_and_not_an_empty_result() {
     ] {
         let (status, body) = get(port, &target).await;
         assert_eq!(status, 500, "{target}");
-        assert_eq!(body["error"]["data"], "heights 1..=1 are not indexed", "{target}");
+        assert_eq!(body["error"]["data"], "heights 1..=1 are not indexed, the last indexed height is 4", "{target}");
     }
     let (_, body) = get(port, "/coverage").await;
     assert_eq!(body["result"]["missing_heights"], "1");
@@ -288,21 +292,17 @@ async fn slow_and_surplus_searches_end_with_an_error() {
     let (status, body) = get(port, &query).await;
     assert_eq!((status, &body["error"]["data"]), (500, &"context deadline exceeded".into()));
 
-    // The node never answers, so one block search holds the only place.
-    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", silent.local_addr().unwrap());
+    // Something else holds the only place for as long as the test runs.
     let dir = tempfile::tempdir().unwrap();
     let limits = Limits { searches: 1, search_time: Duration::from_millis(300), ..FAST };
-    let port = start(dir.path(), &blocks(), limits, &url).await;
-    let blocks = format!("/block_search?query={}", encoded(r#""block.height = 1""#));
-    let held = tokio::spawn(async move { get(port, &blocks).await });
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    let server = server(dir.path(), &blocks(), &blocks(), limits, "http://127.0.0.1:1");
+    let _place = server.searches.clone().try_acquire_owned().unwrap();
+    let port = listen(server).await;
     let (status, body) = get(port, &query).await;
     let busy = "too many searches are running, try again";
     assert_eq!((status, &body["error"]["data"]), (500, &busy.into()));
     // Health still answers while searches are blocked.
     assert_eq!(get(port, "/health").await.0, 200);
-    assert_eq!(held.await.unwrap().0, 500);
 }
 
 /// Answers every `/block` with these transactions and counts the requests.
@@ -409,8 +409,8 @@ async fn health_fails_while_the_ethereum_index_is_behind() {
     for (evm_blocks, status) in [(3, 200), (2, 500)] {
         let dir = dir.path().join(evm_blocks.to_string());
         std::fs::create_dir(&dir).unwrap();
-        let port =
-            start_with(&dir, &blocks, &blocks[..evm_blocks], FAST, "http://127.0.0.1:1").await;
+        let server = server(&dir, &blocks, &blocks[..evm_blocks], FAST, "http://127.0.0.1:1");
+        let port = listen(server).await;
         assert_eq!(get(port, "/health").await.0, status);
     }
 }

@@ -160,6 +160,21 @@ impl<E: Engine> Api<E> {
         }
     }
 
+    /// Adds the last indexed height to a coverage error, so that a client can
+    /// ask for less or try again.
+    fn explain<T>(&self, result: Result<T>) -> Result<T> {
+        result.or_else(|e| {
+            if !matches!(e, Error::NotCovered { .. }) {
+                return Err(e);
+            }
+            let head = self.store.coverage()?.last().map(|range| range.1);
+            Err(Error::Query(match head {
+                Some(head) => format!("{e}, the last indexed height is {head}"),
+                None => format!("{e}, nothing is indexed yet"),
+            }))
+        })
+    }
+
     fn engine<'a>(
         &'a self,
         check: &'a dyn Fn() -> Result<()>,
@@ -195,7 +210,7 @@ impl<E: Engine> Api<E> {
             let covered = self.store.coverage()?;
             let latest = self.progress.latest.load(Ordering::Relaxed);
             let head = covered.last().map_or(latest, |range| range.1).max(self.first_height);
-            nibiru_search_codec::require(&covered, self.first_height, head)?;
+            self.explain(nibiru_search_codec::require(&covered, self.first_height, head))?;
             return call_error(&format!("tx ({}) not found", hash(wanted)));
         };
         let proof = if prove {
@@ -239,11 +254,11 @@ impl<E: Engine> Api<E> {
         let search = |page: PageRequest| match (&query, &filter) {
             (Some(query), None) => {
                 limit_query(query)?;
-                engine.tx_search(query, page)
+                self.explain(engine.tx_search(query, page))
             }
             (None, Some(filter)) => {
                 limit_filter(filter)?;
-                engine.tx_filter(filter, page)
+                self.explain(engine.tx_filter(filter, page))
             }
             _ => Err(Error::Query("provide exactly one of query or filter".into())),
         };
@@ -288,11 +303,11 @@ impl<E: Engine> Api<E> {
         match parse_order(&order, true) {
             Ok(reverse) => page.reverse = reverse,
             Err(e) => {
-                engine.block_search(&query, PageRequest::default())?;
+                self.explain(engine.block_search(&query, PageRequest::default()))?;
                 return Err(e.into());
             }
         }
-        let found = engine.block_search(&query, page)?;
+        let found = self.explain(engine.block_search(&query, page))?;
         let mut blocks = Vec::with_capacity(found.items.len());
         for height in found.items {
             // Go also leaves out blocks that the node has pruned.
