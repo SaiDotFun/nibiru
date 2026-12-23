@@ -17,7 +17,7 @@ use rand::seq::SliceRandom;
 use rand::Rng;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
-use tokio::time::{interval_at, Instant, MissedTickBehavior};
+use tokio::time::{interval_at, sleep, Instant};
 
 use crate::AddrBook;
 
@@ -45,8 +45,8 @@ pub struct PexConfig {
     pub seed_disconnect_after: Duration,
     /// Outbound peers to keep, not counting unconditional ones.
     pub max_outbound: usize,
-    /// Time between checks for missing peers. Peers may ask for addresses at
-    /// most three times in this period.
+    /// Average time between checks for missing peers. Peers may ask for
+    /// addresses at most three times in this period.
     pub period: Duration,
 }
 
@@ -80,6 +80,14 @@ pub struct Pex {
 enum Dialed {
     Peer(NetAddress, Result<(), Error>),
     Seeds,
+}
+
+/// The wait before a round, chosen anew each time. If two nodes that know only
+/// each other dial at the same moment, each can drop the connection that the
+/// other keeps, and with equal waits they would do so in every round. More than
+/// a third of the period, or peers would ban us for asking too often.
+fn until_round(period: Duration) -> Duration {
+    period.mul_f64(rand::thread_rng().gen_range(0.75..1.25))
 }
 
 /// What a peer has asked of us.
@@ -118,20 +126,9 @@ impl Pex {
 
     /// Runs until the switch stops, then saves the book.
     pub async fn run(mut self, switch: Switch) {
-        // Nodes restarted together should not all ask at once, but a node
-        // without peers should find some right away.
-        let counts = switch.counts();
-        let alone = counts.inbound + counts.outbound + counts.dialing == 0;
-        let wait = match alone {
-            true => Duration::ZERO,
-            false => {
-                rand::thread_rng().gen_range(Duration::ZERO..=self.config.period)
-            }
-        };
-        let mut check = interval_at(Instant::now() + wait, self.config.period);
-        // Catching up on missed rounds would ask a peer twice in a row, and it
-        // may ban us for that.
-        check.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let period = self.config.period;
+        let round = sleep(until_round(period));
+        tokio::pin!(round);
         let mut save =
             interval_at(Instant::now() + SAVE_INTERVAL, SAVE_INTERVAL);
         loop {
@@ -144,10 +141,13 @@ impl Pex {
                     Ok(Dialed::Peer(addr, result)) => self.dialed(addr, result),
                     Ok(Dialed::Seeds) | Err(_) => self.dialing_seeds = false,
                 },
-                _ = check.tick() => match self.config.seed_mode {
-                    true => self.crawl(&switch),
-                    false => self.find_peers(&switch, true),
-                },
+                () = &mut round => {
+                    match self.config.seed_mode {
+                        true => self.crawl(&switch),
+                        false => self.find_peers(&switch, true),
+                    }
+                    round.as_mut().reset(Instant::now() + until_round(period));
+                }
                 _ = save.tick() => {
                     let book = self.book.clone();
                     tokio::task::spawn_blocking(move || save_book(&book));
