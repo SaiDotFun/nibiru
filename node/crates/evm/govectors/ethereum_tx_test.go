@@ -212,6 +212,7 @@ func TestEthereumTx(t *testing.T) {
 func TestRandomEthereumTx(t *testing.T) {
 	rng, count, path, large := seeded("random_ethereum_tx", 1, 60)
 	e := newEthRecorder(t)
+	e.randomHeader(rng)
 	g := randomPool(e.runner, rng)
 	e.begin()
 	for i := range count {

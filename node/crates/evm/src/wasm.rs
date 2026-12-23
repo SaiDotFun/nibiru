@@ -4,12 +4,13 @@
 //! depend on the VM.
 
 use crate::abi::{self, Type, Value};
-use crate::address::bech32_error;
+use crate::address::parse_bech32;
 use crate::exec::Evm;
 use crate::layout::WASM as STORE;
 use crate::method::{self, take, Context, Fail, Method, Outcome, Run};
 use crate::precompile::{Precompile, PrecompileCall, PrecompileOutput, WASM};
-use nibiru_node_fees::{bech32_address, parse_bech32_address, Coin};
+use crate::text;
+use nibiru_node_fees::{bech32_address, Coin};
 use nibiru_node_store::store_key;
 use nibiru_node_types::{
     BlockCtx, Error, Event, GasMeter, KvRead, KvWrite, Result,
@@ -42,7 +43,8 @@ pub struct Instantiate<'a> {
     pub admin: &'a str,
     pub code_id: u64,
     pub msg: &'a [u8],
-    pub label: &'a str,
+    /// Any bytes: the check must refuse a label that is not UTF-8.
+    pub label: &'a [u8],
     pub funds: &'a [Coin],
 }
 
@@ -160,9 +162,10 @@ fn invalid() -> String {
 
 /// `parseArgContractAddr`.
 fn contract_address(text: &str) -> Outcome<Vec<u8>> {
-    parse_bech32_address(text).map_err(|_| {
-        let e = bech32_error(text);
-        format!("type validation failed for (string contractAddr) argument: {text}: {e}").into()
+    parse_bech32(text).context(|| {
+        format!(
+            "type validation failed for (string contractAddr) argument: {text}"
+        )
     })
 }
 
@@ -189,7 +192,7 @@ impl Run<'_, '_, WasmPrecompile<'_>> {
         let contracts = self.with.contracts;
         let contract = contract_address(&contract.string()).context(invalid)?;
         contracts.check_json(&msg).map_err(|e| {
-            let msg = String::from_utf8_lossy(&msg);
+            let msg = text::from_bytes(&msg);
             format!(
                 "{}: type validation failed for ({e}) argument: {msg}",
                 invalid()
@@ -214,9 +217,7 @@ impl Run<'_, '_, WasmPrecompile<'_>> {
             let at = || format!("execute failed at index {i}");
             let [contract, msg, funds] = take(call.list());
             let (msg, funds) = (msg.bytes(), coins(funds));
-            let contract = contract.string();
-            let contract = parse_bech32_address(&contract)
-                .map_err(|_| format!("{}: {}", at(), bech32_error(&contract)))?;
+            let contract = parse_bech32(&contract.string()).context(at)?;
             contracts
                 .check_json(&msg)
                 .context(|| format!("{}: error parsing msg args", at()))?;
@@ -239,7 +240,7 @@ impl Run<'_, '_, WasmPrecompile<'_>> {
             admin: &admin.string(),
             code_id: code_id.uint().saturating_to(),
             msg: &msg.bytes(),
-            label: &label.string(),
+            label: &text::to_bytes(&label.string()),
             funds: &coins(funds),
         };
         contracts.check_instantiate(&msg).context(invalid)?;

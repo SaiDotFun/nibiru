@@ -3,10 +3,11 @@
 // from the repo root:
 //
 //	go run ./node/crates/ante/testdata/gen > node/crates/ante/testdata/ante.json
+//	go run ./node/crates/ante/testdata/gen -json > node/crates/ante/testdata/contract_json.json
 //
 // With -random 3000 -seed 7 it writes random cases instead. Replay those by
-// setting ANTE_VECTORS to the file. When one differs, add it to main as a named
-// case.
+// setting ANTE_VECTORS to the file, or CONTRACT_JSON with -json. When one
+// differs, add it to main as a named case. mainnet.py uses -mainnet.
 package main
 
 import (
@@ -437,6 +438,12 @@ func (g *gen) add(c tc) {
 			hold(tx, c.eth.Nonce)
 		}
 	}
+	g.run(base, tx, v, pool, before, nil)
+}
+
+// run gives the transaction to the ante handler and keeps the outcome in v.
+// It resets reads, if given, to the keys read by the handler.
+func (g *gen) run(base sdk.Context, tx []byte, v vector, pool *evm.Mempool, before map[string]string, reads *[]string) {
 	handler := app.NewAnteHandler(g.chain.AppKeepers, ante.AnteHandlerOptions{
 		HandlerOptions: authante.HandlerOptions{
 			AccountKeeper:          g.chain.AccountKeeper,
@@ -454,12 +461,12 @@ func (g *gen) add(c tc) {
 
 	decoded, err := g.chain.GetTxConfig().TxDecoder()(tx)
 	if err != nil {
-		panic(fmt.Errorf("%s: decoder: %w", c.name, err))
+		panic(fmt.Errorf("%s: decoder: %w", v.Name, err))
 	}
 	// The node runs these before the ante handler.
 	for _, msg := range decoded.GetMsgs() {
 		if err := msg.ValidateBasic(); g.strict && err != nil {
-			panic(fmt.Errorf("%s: message: %w", c.name, err))
+			panic(fmt.Errorf("%s: message: %w", v.Name, err))
 		}
 	}
 	branch, _ := base.WithTxBytes(tx).WithEventManager(sdk.NewEventManager()).
@@ -471,8 +478,12 @@ func (g *gen) add(c tc) {
 				err = sdkioerrors.Wrap(sdkioerrors.ErrPanic, fmt.Sprint(r))
 			}
 		}()
-		return handler(branch, decoded, c.mode == "simulate")
+		return handler(branch, decoded, v.Mode == "simulate")
 	}()
+	var unknown []string
+	if reads != nil {
+		unknown, *reads = *reads, nil // the dump below reads everything
+	}
 	v.Codespace, v.Code, v.Log = sdkioerrors.ABCIInfo(err, false)
 	v.GasWanted, v.GasUsed = newCtx.GasMeter().Limit(), newCtx.GasMeter().GasConsumed()
 	if err == nil {
@@ -490,6 +501,9 @@ func (g *gen) add(c tc) {
 		v.Changes = diff(before, g.dump(branch))
 	}
 	fmt.Fprintf(os.Stderr, "%-44s %s/%d gas %d/%d %.110s\n", v.Name, v.Codespace, v.Code, v.GasUsed, v.GasWanted, v.Log)
+	if reads != nil {
+		*reads = unknown
+	}
 	g.out = append(g.out, v)
 }
 
@@ -507,11 +521,26 @@ func ethKey(name string) *ethsecp256k1.PrivKey {
 func main() {
 	count := flag.Int("random", 0, "write this many random cases instead of the fixed ones")
 	seed := flag.Int64("seed", 1, "seed of the random cases")
+	jsonOnly := flag.Bool("json", false, "write contract messages for contract_json.json instead")
+	real := flag.String("mainnet", "", "replay the transactions of this file on their own records")
 	flag.Parse()
+	if *jsonOnly {
+		if err := json.NewEncoder(os.Stdout).Encode(documents(*count, *seed)); err != nil {
+			panic(err)
+		}
+		return
+	}
 	chain, ctx := testapp.NewNibiruTestAppAndContext()
 	ctx = ctx.WithBlockTime(time.Unix(1_700_000_000, 0))
 	chain.UpgradeKeeper.EnableMessageValidation(ctx.WithBlockHeight(1))
 	g := &gen{chain: chain, ctx: ctx}
+	if *real != "" {
+		missing := g.replay(*real)
+		if err := json.NewEncoder(os.Stdout).Encode(map[string]any{"initial": g.initial, "vectors": g.out, "missing": missing}); err != nil {
+			panic(err)
+		}
+		return
+	}
 
 	key := func(name string) signer { return signer{priv: secp256k1.GenPrivKeyFromSecret([]byte(name))} }
 	alice, bob, carol, poor, nobody := key("alice"), key("bob"), key("carol"), key("poor"), key("nobody")

@@ -26,7 +26,7 @@ use nibiru_node_types::{
 };
 use nibiru_std::proto::nibiru::sudo::ZeroGasActors;
 use prost::Message as _;
-use revm::primitives::{address, keccak256, Address, B256};
+use revm::primitives::{address, Address, B256};
 
 use crate::block::{header, Env};
 use crate::evm_query::hex_address;
@@ -150,7 +150,6 @@ pub(crate) fn with_block<T>(
             stored.as_ref()
         }
     };
-    let time = ctx.time_unix_nanos.to_be_bytes();
     let coinbase = validator_account(state, &ctx.proposer)?;
 
     // The EVM cannot report a failed read, so it is kept for after the run.
@@ -179,7 +178,6 @@ pub(crate) fn with_block<T>(
         }),
         gas_limit,
         base_fee_wei: BASE_FEE_WEI.to::<u64>(),
-        prevrandao: keccak256([&time[..], &ctx.last_commit_hash].concat()),
         block_hash: &block_hash,
         bank: &NativeBank,
         precompiles: &precompiles,
