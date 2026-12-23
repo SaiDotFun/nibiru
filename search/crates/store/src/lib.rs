@@ -499,7 +499,7 @@ impl<E: Engine> ScanStore for Store<E> {
                 item.and_then(|(k, v)| Ok((keys::be64(&k)?, keys::be32(&v)?)));
             let (count, failed) = match &block {
                 Ok((_, count)) => (*count, None),
-                Err(_) => (0, block.as_ref().err().map(|e| storage(e))),
+                Err(_) => (0, block.as_ref().err().map(storage)),
             };
             let height = block.map_or(0, |(height, _)| height);
             (0..count)
