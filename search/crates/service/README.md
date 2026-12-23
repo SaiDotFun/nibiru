@@ -85,7 +85,7 @@ It is off by default, as in the Go node. All names start with `nibiru_search_`:
   searched in `coverage`, as Go does.
 - A transaction that is included again counts at its last inclusion, as in Go. Until
   that block is indexed, a search can return the earlier inclusion without an
-  error. After a stop of more than 100 blocks this can last longer, because the
+  error. After a stop of more than 1,024 blocks this can last longer, because the
   missing blocks are filled in later.
 - A numeric or time comparison works on event types with a slash, such as
   `wasm-sai/perp/trade.leverage > 5`. Go returns no matches for these.
