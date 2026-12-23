@@ -10,6 +10,7 @@ package parity
 import (
 	"context"
 	"encoding/json"
+	"math/big"
 	"os"
 	"regexp"
 	"slices"
@@ -97,6 +98,17 @@ func rangeOnSlash(t *testing.T, q *query.Query) bool {
 	return false
 }
 
+func namesHeightAbove(q *query.Query, key string, top int64) bool {
+	conditions, err := q.ConditionsWithExactDecimals()
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(conditions, func(c query.Condition) bool {
+		height, ok := c.Operand.(*big.Int)
+		return c.CompositeKey == key && ok && height.Cmp(big.NewInt(top)) > 0
+	})
+}
+
 func TestEngineMatchesNode(t *testing.T) {
 	path := os.Getenv("PARITY_CASES")
 	if path == "" {
@@ -126,10 +138,12 @@ func TestEngineMatchesNode(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	compared, matched, known := 0, 0, 0
-	check := func(label any, rust answer, results []*abci.TxResult, heights []int64, err error) {
-		if rust.NotCovered && err == nil {
-			known++
+	top := in.Blocks[len(in.Blocks)-1].Height
+	compared, matched, slashes, refused := 0, 0, 0, 0
+	// above says whether the search names a height above the last indexed one.
+	check := func(label any, above bool, rust answer, results []*abci.TxResult, heights []int64, err error) {
+		if rust.NotCovered && above && err == nil {
+			refused++
 			return
 		}
 		var node answer
@@ -148,17 +162,17 @@ func TestEngineMatchesNode(t *testing.T) {
 		if len(node.Found) > 0 {
 			matched++
 		}
-		if node.Error != rust.Error || !slices.Equal(node.Found, rust.Found) {
+		if rust.NotCovered || node.Error != rust.Error || !slices.Equal(node.Found, rust.Found) {
 			t.Errorf("%+v\nnode: %+v\nrust: %+v", label, node, rust)
 		}
 	}
 	for _, c := range in.Cases {
 		results, err := txs.SearchFilter(ctx, c.Filter)
-		check(c.Filter, c.TxFilter, results, nil, err)
+		check(c.Filter, max(c.Filter.MinHeight, c.Filter.MaxHeight) > top, c.TxFilter, results, nil, err)
 		q, err := query.New(c.Query)
 		if err != nil {
-			check(c.Query, c.Tx, nil, nil, err)
-			check(c.Query, c.Block, nil, nil, err)
+			check(c.Query, false, c.Tx, nil, nil, err)
+			check(c.Query, false, c.Block, nil, nil, err)
 			continue
 		}
 		results, err = txs.SearchByTransaction(ctx, q)
@@ -167,13 +181,15 @@ func TestEngineMatchesNode(t *testing.T) {
 			// value, so it finds nothing here. The Rust index can.
 			require.Empty(t, results)
 			require.Empty(t, c.Tx.Error)
-			known++
+			require.True(t, !c.Tx.NotCovered || namesHeightAbove(q, types.TxHeightKey, top), c.Query)
+			slashes++
 		} else {
-			check(c.Query, c.Tx, results, nil, err)
+			check(c.Query, namesHeightAbove(q, types.TxHeightKey, top), c.Tx, results, nil, err)
 		}
 		heights, err := blocks.Search(ctx, q)
-		check(c.Query, c.Block, nil, heights, err)
+		check(c.Query, namesHeightAbove(q, types.BlockHeightKey, top), c.Block, nil, heights, err)
 	}
-	t.Logf("%d searches compared, %d of them with results; %d known differences skipped", compared, matched, known)
+	t.Logf("%d searches compared, %d of them with results", compared, matched)
+	t.Logf("skipped: %d ranges on names with a slash, %d heights above the index", slashes, refused)
 	require.Greater(t, matched, compared/10, "too few searches find anything")
 }
