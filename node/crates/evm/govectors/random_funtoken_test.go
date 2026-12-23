@@ -34,7 +34,7 @@ func randomFunToken(r *runner, rng *rand.Rand, count int) {
 	}
 	g := randomPool(r, rng)
 	module := evm.EVM_MODULE_ADDRESS
-	coinToken := crypto.CreateAddress(module, r.deps.EvmKeeper.GetAccNonce(r.ctx, module))
+	coinToken := crypto.CreateAddress(module, 1_000)
 	aliceNonce := r.deps.EvmKeeper.GetAccNonce(r.ctx, alice)
 	token, feeToken := crypto.CreateAddress(alice, aliceNonce), crypto.CreateAddress(alice, aliceNonce+1)
 	require.NoError(t, r.deps.EvmKeeper.FunTokens.SafeInsert(r.ctx, coinToken, "ucoin", true))
@@ -96,6 +96,10 @@ func randomFunToken(r *runner, rng *rand.Rand, count int) {
 	deployed := func(c embeds.CompiledEvmContract, args ...any) []byte {
 		return append(slices.Clone(c.Bytecode), pack(c, "", args...)...)
 	}
+	// The module has made many calls before.
+	acc := r.deps.EvmKeeper.GetAccount(r.ctx, module)
+	acc.Nonce = 1_000
+	require.NoError(t, r.deps.EvmKeeper.SetAccount(r.ctx, module, *acc))
 	setup(module, nil, deployed(embeds.SmartContract_ERC20MinterWithMetadataUpdates, "Coin", "COIN", uint8(6)))
 	setup(alice, nil, deployed(erc20))
 	setup(alice, nil, deployed(embeds.SmartContract_TestERC20TransferWithFee, "Fee", "FEE"))

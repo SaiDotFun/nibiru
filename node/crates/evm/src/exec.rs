@@ -276,7 +276,9 @@ impl<'a> Evm<'a> {
         if self.inner_gas.consume(receipt.gas_used).is_err() {
             return Err(MessageError::InnerGas(self.inner_gas.used()));
         }
-        if let (false, Some(last)) = (receipt.vm_error.is_empty(), &self.last_error) {
+        if let (false, Some(last)) =
+            (receipt.vm_error.is_empty(), &self.last_error)
+        {
             receipt.vm_error = format!("{}: {last}", receipt.vm_error);
         }
         Ok(receipt)
@@ -289,7 +291,10 @@ impl<'a> Evm<'a> {
     ) -> std::result::Result<Receipt, MessageError> {
         let cost = intrinsic_gas(msg);
         let Some(gas) = msg.gas_limit.checked_sub(cost) else {
-            let e = MessageError::IntrinsicGas { limit: msg.gas_limit, cost };
+            let e = MessageError::IntrinsicGas {
+                limit: msg.gas_limit,
+                cost,
+            };
             self.last_error = Some(e.to_string());
             return Err(e);
         };

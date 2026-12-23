@@ -238,7 +238,7 @@ impl<'e> Run<'_, 'e, FunToken> {
     }
 
     fn unpack(t: Type, output: &[u8]) -> Outcome<Value> {
-        if output.len() % 32 != 0 {
+        if !output.len().is_multiple_of(32) {
             return Err(Fail::Reason(format!(
                 "abi: improperly formatted output: \"{}\" - Bytes: {}",
                 output.escape_ascii(),
@@ -501,7 +501,7 @@ impl<'e> Run<'_, 'e, FunToken> {
 fn check_factory_denom(denom: &str) -> std::result::Result<(), String> {
     let parts: Vec<&str> = denom.split('/').collect();
     let problem = match parts[..] {
-        ["tf", creator, _] if creator.is_empty() => "empty creator address",
+        ["tf", "", _] => "empty creator address",
         ["tf", _, ""] => "empty subdenom",
         ["tf", _, _] => return Ok(()),
         [_, _, _] => "missing denom prefix \"tf\"",
