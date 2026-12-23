@@ -14,7 +14,6 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	gethcore "github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/trie"
-	"github.com/status-im/keycard-go/hexutils"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
 
@@ -396,7 +395,10 @@ func (b *Backend) BlockBloom(blockRes *tmrpctypes.ResultBlockResults) (bloom get
 		if err != nil {
 			continue
 		}
-		return gethcore.BytesToBloom(hexutils.HexToBytes(blockBloomEvent.Bloom))
+		if bloom, err = eth.BloomFromHex(blockBloomEvent.Bloom); err != nil {
+			continue
+		}
+		return bloom
 	}
 
 	// Suppressing error as it is expected to be missing for pruned node or for blocks before evm

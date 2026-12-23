@@ -8,8 +8,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/bgentry/speakeasy"
-	isatty "github.com/mattn/go-isatty"
+	"golang.org/x/term"
 )
 
 // MinPassLength is the minimum acceptable password length
@@ -19,7 +18,7 @@ const MinPassLength = 8
 // It enforces the password length
 func GetPassword(prompt string, buf *bufio.Reader) (pass string, err error) {
 	if inputIsTty() {
-		pass, err = speakeasy.FAsk(os.Stderr, prompt)
+		pass, err = readPassword(prompt)
 	} else {
 		pass, err = readLineFromBuf(buf)
 	}
@@ -81,7 +80,16 @@ func GetString(prompt string, buf *bufio.Reader) (string, error) {
 // where we can disable echo and request to repeat the password.
 // If false, we can optimize for piped input from another command
 func inputIsTty() bool {
-	return isatty.IsTerminal(os.Stdin.Fd()) || isatty.IsCygwinTerminal(os.Stdin.Fd())
+	return term.IsTerminal(int(os.Stdin.Fd()))
+}
+
+// readPassword prompts on stderr and reads a line from the terminal without
+// echo.
+func readPassword(prompt string) (string, error) {
+	fmt.Fprint(os.Stderr, prompt)
+	pass, err := term.ReadPassword(int(os.Stdin.Fd()))
+	fmt.Fprintln(os.Stderr)
+	return string(pass), err
 }
 
 // readLineFromBuf reads one line from reader.
