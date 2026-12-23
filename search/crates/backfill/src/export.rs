@@ -55,9 +55,9 @@ impl Export {
     pub fn spawn(mut command: Command) -> Result<Self> {
         command.stdin(Stdio::piped()).stdout(Stdio::piped());
         Self::new(move || {
-            let mut child = command
-                .spawn()
-                .map_err(|e| Error::Source(format!("start the exporter: {e}")))?;
+            let mut child = command.spawn().map_err(|e| {
+                Error::Source(format!("start the exporter: {e}"))
+            })?;
             let pipes = (child.stdin.take(), child.stdout.take());
             let process = Process(child);
             let (Some(requests), Some(frames)) = pipes else {
@@ -133,9 +133,7 @@ impl Export {
                     let reason = String::from_utf8_lossy(&payload);
                     return Ok(Err(Error::Source(reason.into_owned())));
                 }
-                _ => {
-                    return Err(Error::Source(format!("unknown frame {kind}")))
-                }
+                _ => return Err(Error::Source(format!("unknown frame {kind}"))),
             }
         }
     }
