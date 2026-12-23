@@ -16,3 +16,4 @@ base64 = "0.22"
 
 [dev-dependencies]
 hex = "0.4"
+sha2 = "0.10"

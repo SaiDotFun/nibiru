@@ -2,7 +2,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use nibiru_bft::{EvidencePool, TxLimits, TxPool, TxPoolGuard};
-use nibiru_bft_crypto::NodeKey;
+use nibiru_bft_crypto::{NodeKey, PrivateKey};
 use nibiru_bft_p2p::{NodeInfo, Switch, SwitchBuilder};
 use nibiru_bft_state::{handshake, Executor, Genesis, Store};
 use nibiru_bft_types::proto::abci::ExecTxResult;
@@ -10,7 +10,7 @@ use nibiru_bft_types::{Bytes, Evidence, State, Vote};
 use nibiru_node_abci::Application;
 use tokio::task::{spawn_blocking, JoinHandle};
 
-use crate::{Config, Result};
+use crate::{statesync, Config, Result};
 
 /// A running node. It follows the chain by block sync, one block behind the
 /// newest, because a block is proven by the commit in the next one.
@@ -38,9 +38,14 @@ impl Node {
             std::fs::create_dir_all(dir)?;
         }
 
+        let store = Arc::new(Store::open(&database)?);
+        if config.statesync.enable && store.state()?.is_none() {
+            statesync::restore(config, &genesis, &key, &app, &store).await?;
+        }
+
         // Replaying blocks can take a while, and all of it blocks.
+        let for_peers = app.clone();
         let (store, executor, state) = spawn_blocking(move || {
-            let store = Arc::new(Store::open(&database)?);
             // First, because the handshake runs blocks on the application.
             let file = &genesis.state.chain_id;
             if let Some(ours) = store.state()?.map(|state| state.chain_id) {
@@ -63,14 +68,8 @@ impl Node {
         })
         .await??;
 
-        let mut info = NodeInfo::new(
-            key.public().into(),
-            &state.chain_id,
-            &config.base.moniker,
-            config.advertised(),
-        );
-        info.app_version = state.version.app;
-        let mut builder = SwitchBuilder::new(config.switch().await?, key, info);
+        let mut builder = switch_builder(config, key, &state).await?;
+        statesync::serve(config, &mut builder, for_peers)?;
         let events = builder.register(&[nibiru_bft_blocksync::CHANNEL], 100)?;
         let (switch, _) = builder.start(config.listen()?).await?;
         let sync = tokio::spawn(nibiru_bft_blocksync::follow(
@@ -127,6 +126,22 @@ async fn or_stop(
         switch.stop().await;
     }
     ended
+}
+
+/// A switch with this node's settings and identity, and no channels yet.
+pub(crate) async fn switch_builder(
+    config: &Config,
+    key: PrivateKey,
+    state: &State,
+) -> Result<SwitchBuilder> {
+    let mut info = NodeInfo::new(
+        key.public().into(),
+        &state.chain_id,
+        &config.base.moniker,
+        config.advertised(),
+    );
+    info.app_version = state.version.app;
+    Ok(SwitchBuilder::new(config.switch().await?, key, info))
 }
 
 /// This node takes no transactions and proposes no blocks.

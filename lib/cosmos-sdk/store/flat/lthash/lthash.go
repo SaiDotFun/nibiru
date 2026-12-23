@@ -114,7 +114,7 @@ func (s *Summary) Checksum() (sum [32]byte) {
 	w := getWorker()
 	defer workers.Put(w)
 	w.hash.Reset()
-	w.hash.Write(s[:])
+	_, _ = w.hash.Write(s[:]) // never fails
 	w.hash.Sum(sum[:0])
 	return sum
 }
@@ -162,9 +162,10 @@ func (w *worker) expand(store string, key, value []byte) {
 	b = binary.BigEndian.AppendUint64(b, uint64(len(value)))
 	w.head = b
 	w.hash.Reset()
-	w.hash.Write(b)
-	w.hash.Write(value)
-	w.hash.XOF().Read(w.lanes[:])
+	// Writes never fail, and a read fails only at the end of the 2^64-byte output.
+	_, _ = w.hash.Write(b)
+	_, _ = w.hash.Write(value)
+	_, _ = w.hash.XOF().Read(w.lanes[:])
 }
 
 // Builder computes a summary from a store's records in ascending key order,

@@ -22,6 +22,7 @@ import (
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
@@ -72,6 +73,9 @@ type Module struct {
 	// Events drops events that only one implementation emits, applied to
 	// both chains. Optional.
 	Events func([]abci.Event) []abci.Event
+	// Router returns the message router to use in place of the app's, for a
+	// module whose wiring is not in the app yet. Optional.
+	Router func(chain *app.NibiruApp) *baseapp.MsgServiceRouter
 }
 
 // Config sets how many random sequences to try and how long they are.
@@ -205,6 +209,10 @@ func replay(t testing.TB, m Module, genesis []byte, steps []Step) *Mismatch {
 				t.Fatalf("%s setup: %v", m.Name, err)
 			}
 		}
+		c.router = c.app.MsgServiceRouter()
+		if m.Router != nil {
+			c.router = m.Router(c.app)
+		}
 	}
 	if err := m.Activate(contract.app, contract.ctx); err != nil {
 		t.Fatalf("%s activation: %v", m.Name, err)
@@ -271,8 +279,9 @@ func compare(m Module, native, contract *chain, want, got outcome) *Mismatch {
 }
 
 type chain struct {
-	app *app.NibiruApp
-	ctx sdk.Context
+	app    *app.NibiruApp
+	ctx    sdk.Context
+	router *baseapp.MsgServiceRouter
 }
 
 func newChain(t testing.TB, genesis []byte) *chain {
@@ -298,7 +307,7 @@ func (c *chain) run(step Step) (out outcome) {
 			return outcome{err: err}
 		}
 	}
-	handler := c.app.MsgServiceRouter().Handler(step.Msg)
+	handler := c.router.Handler(step.Msg)
 	if handler == nil {
 		return outcome{err: fmt.Errorf("no route for %s", sdk.MsgTypeURL(step.Msg))}
 	}

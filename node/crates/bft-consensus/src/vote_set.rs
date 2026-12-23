@@ -282,6 +282,13 @@ impl VoteSet {
         true
     }
 
+    /// Whether [`Self::set_peer_maj23`] would change anything.
+    pub fn is_new_claim(&self, peer: &PeerId, id: &BlockId) -> bool {
+        !self.peer_maj23s.contains_key(peer)
+            && (self.peer_maj23s.len() < MAX_PEER_CLAIMS
+                || self.by_block.get(id).is_some_and(|b| !b.peer_maj23))
+    }
+
     /// The precommits for the block with +2/3 and for nil. `None` without a
     /// +2/3 majority.
     pub fn make_extended_commit(&self) -> Option<ExtendedCommit> {
@@ -558,8 +565,14 @@ mod tests {
         // A claim for a block with votes still counts.
         let b = id(2, 1, 1);
         votes.add(vote(&keys, 0, Prevote, &b)).unwrap();
-        votes.set_peer_maj23("late".into(), b.clone());
+        let late = "late".to_string();
+        assert!(votes.is_new_claim(&late, &b));
+        votes.set_peer_maj23(late.clone(), b.clone());
         assert!(votes.by_block[&b].peer_maj23);
+        // There is no room to remember who claimed it, and it changes nothing.
+        assert!(!votes.is_new_claim(&late, &b));
+        assert!(!votes.is_new_claim(&late, &id(3, 1, 1)));
+        assert!(!votes.is_new_claim(&"peer0".into(), &b));
     }
 
     /// TestVoteSet_MakeCommit, and back.
