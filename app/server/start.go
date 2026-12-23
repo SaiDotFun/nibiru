@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"runtime/pprof"
 	"syscall"
 	"time"
@@ -42,7 +43,6 @@ import (
 	pvm "github.com/NibiruChain/nibiru/v2/bft/privval"
 	"github.com/NibiruChain/nibiru/v2/bft/proxy"
 	"github.com/NibiruChain/nibiru/v2/bft/rpc/client/local"
-	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/rosetta"
 	crgserver "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/rosetta/lib/server"
@@ -60,6 +60,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/types"
 	pruningtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	"github.com/NibiruChain/nibiru/v2/lib/wasmvm"
 )
 
 // StartOptions defines options that can be customized in `StartCmd`
@@ -119,12 +120,30 @@ which accepts a path for the resulting pprof file.
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			serverCtx := sdkserver.GetServerContextFromCmd(cmd)
+			withTM, _ := cmd.Flags().GetBool(WithTendermint)
+			chainID, err := startupChainID(serverCtx, withTM)
+			if err != nil {
+				return err
+			}
+			serverCtx.Viper.Set(flags.FlagChainID, chainID)
+			vm, vmErr := wasmvm.LibwasmvmBuildInfo()
+			serverCtx.Logger.Info("libwasmvm build", "chain_id", chainID, "platform", runtime.GOOS+"/"+runtime.GOARCH, "version", vm.Version, "compiler", vm.Compiler,
+				"compiler_version", vm.CompilerVersion, "target", vm.Target, "metadata_error", vmErr)
+
+			buildErr := node.MainnetPlatformError(runtime.GOOS, runtime.GOARCH)
+			if buildErr == nil {
+				buildErr = wasmCompilerError(mainnetWasmCompiler, vm, vmErr)
+			}
+			if !withTM {
+				if err := node.CheckChainBuild(chainID, buildErr); err != nil {
+					return err
+				}
+			}
+
 			clientCtx, err := client.GetClientQueryContext(cmd)
 			if err != nil {
 				return err
 			}
-
-			withTM, _ := cmd.Flags().GetBool(WithTendermint)
 			if !withTM {
 				serverCtx.Logger.Info("starting ABCI without Tendermint")
 				return wrapCPUProfile(serverCtx, func() error {
@@ -146,7 +165,7 @@ which accepts a path for the resulting pprof file.
 			serverCtx.Logger.Info("starting ABCI with Tendermint")
 
 			// amino is needed here for backwards compatibility of REST routes
-			err = startInProcess(serverCtx, clientCtx, opts)
+			err = startInProcess(serverCtx, clientCtx, opts, buildErr)
 			errCode, ok := err.(sdkserver.ErrorCode)
 			if !ok {
 				return err
@@ -222,15 +241,6 @@ func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
 	transport := ctx.Viper.GetString(Transport)
 	home := ctx.Viper.GetString(flags.FlagHome)
 
-	// The separate consensus process may already have the block store open.
-	if ctx.Viper.GetString(flags.FlagChainID) == "" {
-		genesis, err := cmttypes.GenesisDocFromFile(ctx.Config.GenesisFile())
-		if err != nil {
-			return fmt.Errorf("read chain ID from genesis: %w", err)
-		}
-		ctx.Viper.Set(flags.FlagChainID, genesis.ChainID)
-	}
-
 	db, err := cmtcfg.OpenDBWithLogger("application", sdkserver.GetAppDBBackend(ctx.Viper), filepath.Join(home, "data"), ctx.Logger)
 	if err != nil {
 		return err
@@ -260,6 +270,9 @@ func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
 		ctx.Logger.Error("invalid server config", "error", err.Error())
 		return err
 	}
+	if err := warmWasmCache(app, home); err != nil {
+		return err
+	}
 
 	_, err = startTelemetry(conf)
 	if err != nil {
@@ -268,7 +281,7 @@ func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
 
 	ctx.Logger.Info("standalone ABCI app: gRPC, REST, and EVM JSON-RPC servers are not started")
 
-	svr, err := abciserver.NewServer(addr, transport, app.ABCIServer())
+	svr, err := abciserver.NewServer(addr, transport, standaloneApp{app.ABCIServer(), ctx.Viper.GetString(flags.FlagChainID)})
 	if err != nil {
 		return fmt.Errorf("error creating listener: %v", err)
 	}
@@ -291,7 +304,7 @@ func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
 }
 
 // legacyAminoCdc is used for the legacy REST API
-func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts StartOptions) (err error) {
+func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts StartOptions, buildErr error) (err error) {
 	cfg := ctx.Config
 	home := cfg.RootDir
 	logger := ctx.Logger
@@ -327,6 +340,9 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 	}
 
 	app := opts.AppCreator(ctx.Logger, db, traceWriter, ctx.Viper)
+	if err := warmWasmCache(app, home); err != nil {
+		return err
+	}
 
 	recorder := rpcmetrics.New(prometheus.DefaultRegisterer)
 	observeCtx, stopObserving := context.WithCancel(context.Background())
@@ -355,7 +371,8 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 	} else {
 		logger.Info("starting node with ABCI Tendermint in-process")
 
-		tmNode, err = node.NewNode(
+		tmNode, err = node.NewNodeWithBuildCheck(
+			ctx.Viper.GetString(flags.FlagChainID), buildErr,
 			cfg,
 			pvm.LoadOrGenFilePV(cfg.PrivValidatorKeyFile(), cfg.PrivValidatorStateFile()),
 			nodeKey,
@@ -668,6 +685,18 @@ func openTraceWriter(traceWriterFile string) (w io.Writer, err error) {
 		os.O_WRONLY|os.O_APPEND|os.O_CREATE,
 		0o600,
 	)
+}
+
+func warmWasmCache(app types.Application, home string) error {
+	warmer, ok := app.(interface {
+		WarmWasmCache(context.Context, string) error
+	})
+	if !ok {
+		return nil
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return warmer.WarmWasmCache(ctx, home)
 }
 
 func startTelemetry(cfg config.Config) (*telemetry.Metrics, error) {
