@@ -40,7 +40,7 @@ type recorder struct {
 }
 
 func (r recorder) note(key []byte) {
-	if strings.HasPrefix(r.name, "transient_") {
+	if strings.HasPrefix(r.name, "transient") {
 		return // empty at the start of each block, and not part of the state
 	}
 	id := r.name + "/" + hex.EncodeToString(key)
