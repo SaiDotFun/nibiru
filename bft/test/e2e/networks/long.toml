@@ -75,7 +75,7 @@ load_tx_connections = 0
     state_sync = false
     persist_interval = 5
     snapshot_interval = 3
-    retain_blocks = 10
+    retain_blocks = 14
     perturb = ["upgrade"]
     send_no_load = false
   [node.seed01]
@@ -89,7 +89,7 @@ load_tx_connections = 0
     state_sync = false
     persist_interval = 5
     snapshot_interval = 0
-    retain_blocks = 7
+    retain_blocks = 14
     perturb = ["upgrade"]
     send_no_load = false
   [node.validator01]
@@ -136,7 +136,7 @@ load_tx_connections = 0
     state_sync = false
     persist_interval = 1
     snapshot_interval = 0
-    retain_blocks = 12
+    retain_blocks = 14
     perturb = []
     send_no_load = false
     [node.validator03.misbehaviors]
