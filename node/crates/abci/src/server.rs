@@ -55,7 +55,7 @@ impl Server {
     }
 
     /// Accepts connections until the process ends, one thread for each.
-    pub fn serve<A: Application>(self, app: Arc<A>) -> ! {
+    pub fn serve(self, app: Arc<dyn Application>) -> ! {
         loop {
             let app = app.clone();
             let accepted = match &self.listener {
@@ -96,7 +96,7 @@ fn remove_stale_socket(path: &str) -> io::Result<()> {
     }
 }
 
-fn run(app: &impl Application, reader: impl Read, writer: impl Write) {
+fn run(app: &dyn Application, reader: impl Read, writer: impl Write) {
     let mut reader = BufReader::new(reader);
     let Err(err) = serve_connection(app, &mut reader, writer) else {
         return;
@@ -110,7 +110,7 @@ fn run(app: &impl Application, reader: impl Read, writer: impl Write) {
 /// Answers requests in order until the client closes the connection. An error
 /// is sent to the client as an exception, which makes consensus stop.
 fn serve_connection(
-    app: &impl Application,
+    app: &dyn Application,
     reader: &mut impl BufRead,
     writer: impl Write,
 ) -> Result<()> {
@@ -173,7 +173,7 @@ fn read_request(reader: &mut impl BufRead) -> Result<Option<Request>> {
         .map_err(|err| Error::Invalid(format!("ABCI request: {err}")))
 }
 
-fn handle(app: &impl Application, request: Request) -> Result<response::Value> {
+fn handle(app: &dyn Application, request: Request) -> Result<response::Value> {
     use request::Value as Req;
     use response::Value as Res;
     let Some(value) = request.value else {

@@ -201,15 +201,17 @@ func TestApplicationErrorStopsTheClient(t *testing.T) {
 }
 
 // startNode runs a one-validator chain in dir against the app at addr. Its
-// local commit timeout is a minute, so blocks come quickly only when the node
-// uses the wait that the app returns.
+// local commit timeout is 5 seconds, which delays block 1. Later blocks come
+// quickly only when the node uses the wait that the app returns.
 func startNode(t *testing.T, dir, addr string) *node.Node {
 	t.Helper()
 	config := cfg.TestConfig().SetRoot(dir)
 	config.DBBackend = "goleveldb"
 	config.RPC.ListenAddress = ""
 	config.P2P.ListenAddress = "tcp://127.0.0.1:0"
-	config.Consensus.TimeoutCommit = time.Minute
+	// A stopped node leaves this index open, so it could not start again here.
+	config.TxIndex.Indexer = "null"
+	config.Consensus.TimeoutCommit = 5 * time.Second
 	config.Consensus.SkipTimeoutCommit = false
 	cfg.EnsureRoot(dir)
 

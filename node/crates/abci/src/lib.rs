@@ -4,13 +4,8 @@
 mod app;
 mod server;
 
-#[allow(clippy::all)]
-pub mod proto {
-    include!(concat!(env!("OUT_DIR"), "/proto.rs"));
-}
-
 pub use app::Application;
-pub use proto::tendermint::{abci, crypto, types, version};
+pub use nibiru_bft_proto::{abci, crypto, types, version};
 pub use server::Server;
 
 #[cfg(test)]
