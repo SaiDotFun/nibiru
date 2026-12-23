@@ -85,6 +85,7 @@ func (k Keeper) EditWasmBlockHooksContract(
 
 	ctx := sdk.UnwrapSDKContext(goCtx)
 	var contractAddr string
+	var pbSudoers sudo.Sudoers
 	if addr, active := k.ContractAddr(ctx); active {
 		if contractAddr, err = sudo.WasmBlockHooksContractFromMsgContracts(msg.Contracts); err != nil {
 			return nil, err
@@ -95,9 +96,11 @@ func (k Keeper) EditWasmBlockHooksContract(
 		if err != nil {
 			return nil, err
 		}
+		if pbSudoers, err = k.getSudoers(ctx); err != nil {
+			return nil, err
+		}
 	} else {
-		pbSudoers, err := k.Sudoers.Get(ctx)
-		if err != nil {
+		if pbSudoers, err = k.Sudoers.Get(ctx); err != nil {
 			return nil, err
 		}
 		if err = k.senderHasPermission(msg.Sender, pbSudoers.Root); err != nil {
@@ -107,10 +110,6 @@ func (k Keeper) EditWasmBlockHooksContract(
 			return nil, err
 		}
 		k.WasmBlockHooksContract.Set(ctx, contractAddr)
-	}
-	pbSudoers, err := k.getSudoers(ctx)
-	if err != nil {
-		return nil, err
 	}
 	ctx.EventManager().EmitEvent(sdk.NewEvent(
 		sudo.EventTypeWasmBlockHooksContractUpdate,
