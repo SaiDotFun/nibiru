@@ -180,7 +180,7 @@ func (s *Suite) TestDeductFees() {
 	)
 	s.Require().NoError(err)
 
-	dfd := ante.NewDeductFeeDecorator(deps.App.AccountKeeper, deps.App.BankKeeper, nil, nil)
+	dfd := ante.NewDeductFeeDecorator(deps.App.AccountKeeper, deps.App.BankKeeper, nil)
 	antehandler := sdk.ChainAnteDecorators(dfd)
 
 	// Without funds, should error
