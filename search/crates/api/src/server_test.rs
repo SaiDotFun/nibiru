@@ -336,3 +336,6 @@ async fn blocks_and_proofs_come_from_the_node_for_one_page() {
     let (status, _) = get(port, &format!("/tx?hash=0x{hash}&prove=true")).await;
     assert_eq!(status, 500);
 }
+
+#[path = "limits_test.rs"]
+mod limits;

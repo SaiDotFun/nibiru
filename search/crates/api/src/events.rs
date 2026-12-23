@@ -436,3 +436,7 @@ impl Cursor {
         Ok(cursor)
     }
 }
+
+#[cfg(test)]
+#[path = "events_test.rs"]
+mod tests;
