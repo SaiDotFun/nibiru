@@ -77,15 +77,12 @@ func TestImportedAppRestoresInAnEmptyNode(t *testing.T) {
 	require.NoError(t, err)
 	from := flatFor(t, source, sourceDB.DB())
 
-	// The header after the import height still has the IAVL hash, so the first
-	// height a joining node can check is the next one.
 	commitBlock := func(s *multi.Store, a *app.NibiruApp) storetypes.CommitID {
 		height := s.LastCommitID().Version + 1
 		s.SetCommitHeader(tmproto.Header{Height: height, Time: time.Unix(height, 0)})
 		s.GetKVStore(storeKeys(a)["bank"]).Set([]byte("test/height"), sdk.Uint64ToBigEndian(uint64(height)))
 		return s.Commit()
 	}
-	want := commitBlock(from, source)
 	manager := func(s *multi.Store, a *app.NibiruApp) *snapshots.Manager {
 		store, err := snapshots.NewStore(dbm.NewMemDB(), t.TempDir())
 		require.NoError(t, err)
@@ -94,6 +91,18 @@ func TestImportedAppRestoresInAnEmptyNode(t *testing.T) {
 		return m
 	}
 	serving := manager(from, source)
+	// The header after the import height still has the IAVL hash, so the first
+	// height a joining node can check is the next one.
+	refuseImported := func() {
+		_, err := serving.Create(uint64(imported))
+		require.ErrorContains(t, err, "the store was imported at")
+		list, err := serving.List()
+		require.NoError(t, err)
+		require.Empty(t, list)
+	}
+	refuseImported()
+	want := commitBlock(from, source)
+	refuseImported()
 	snap, err := serving.Create(uint64(want.Version))
 	require.NoError(t, err)
 
