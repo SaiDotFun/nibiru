@@ -68,7 +68,7 @@ func (s *BackendSuite) TestWasm20AliasHappyPath() {
 	s.Require().Equal(contract, reverse.Bech32Address)
 	alias := common.HexToAddress(forward.EthAddress)
 
-	hash := s.SendNibiViaEthTransfer(alias, native, false)
+	hash := s.SendNibiViaEthTransfer(alias, native)
 	_, _, receipt, _ := WaitForReceipt(s, hash)
 	s.Require().NotNil(receipt)
 	s.Require().Equal(gethtypes.ReceiptStatusSuccessful, receipt.Status)

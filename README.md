@@ -97,8 +97,22 @@ self-documenting.
 just            # list all available commands
 just build      # build the nibiru binary
 just localnet   # run a local network
+just localnet-fast  # reset the local network and run Go tests with a 25 ms commit interval
 just test-e2e   # run EVM end-to-end tests
 ```
+
+Both localnet recipes reset the selected node home. Set `NIBIRU_LOCALNET_HOME`
+to a disposable directory before starting one. To compare commit intervals,
+stop the test node and run the following from the repository root with the
+same binary on your PATH and the default localnet ports free.
+
+```bash
+RUNS=5 bash contrib/scripts/bench-localnet.sh "$NIBIRU_LOCALNET_HOME" 250 100 50 25 10 0
+```
+
+The benchmark runs six Go test packages concurrently and prints elapsed
+milliseconds and completed blocks. Each interval starts from a separate
+copy of the stopped test chain. Node startup and compilation are excluded.
 
 Ref: [github.com/casey/just](https://github.com/casey/just)
 

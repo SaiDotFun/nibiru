@@ -5,59 +5,43 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/network"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	authcli "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/client/cli"
 )
 
-// CheckTxCode verifies that the transaction result returns a specific code
-// Takes a network, wait for two blocks and fetch the transaction from its hash
-func CheckTxCode(network *network.Network, clientCtx client.Context, txHash string, expectedCode uint32) error {
-	// wait for 2 blocks
-	for i := 0; i < 2; i++ {
-		if err := network.WaitForNextBlock(); err != nil {
-			return fmt.Errorf("failed to wait for next block: %w", err)
-		}
-	}
+// BlockWaiter is implemented by both the SDK fixture and the localnet CLI.
+type BlockWaiter interface {
+	WaitForNextBlock() error
+}
 
-	cmd := authcli.QueryTxCmd()
-	out, err := ExecTestCLICmd(clientCtx, cmd, []string{txHash, fmt.Sprintf("--%s=json", flags.FlagOutput)})
+// CheckTxCode verifies the delivered transaction's result code.
+func CheckTxCode(network BlockWaiter, clientCtx client.Context, txHash string, expectedCode uint32) error {
+	response, err := GetTxResponse(network, clientCtx, txHash)
 	if err != nil {
 		return err
 	}
-
-	var response sdk.TxResponse
-	if err := clientCtx.Codec.UnmarshalJSON(out.Bytes(), &response); err != nil {
-		return err
-	}
-
 	if response.Code != expectedCode {
 		return fmt.Errorf("expected code %d, got %d", expectedCode, response.Code)
 	}
-
 	return nil
 }
 
-// GetTxResponse returns queries the transaction response of a transaction from its hash
-// Takes a network, wait for two blocks and fetch the transaction from its hash
-func GetTxResponse(network *network.Network, clientCtx client.Context, txHash string) (sdk.TxResponse, error) {
-	// wait for 2 blocks
-	for i := 0; i < 2; i++ {
+// GetTxResponse checks for an indexed transaction before waiting up to two blocks.
+func GetTxResponse(network BlockWaiter, clientCtx client.Context, txHash string) (sdk.TxResponse, error) {
+	for attempt := 0; ; attempt++ {
+		out, err := ExecTestCLICmd(clientCtx, authcli.QueryTxCmd(), []string{txHash, fmt.Sprintf("--%s=json", flags.FlagOutput)})
+		if err == nil {
+			var response sdk.TxResponse
+			if err := clientCtx.Codec.UnmarshalJSON(out.Bytes(), &response); err != nil {
+				return sdk.TxResponse{}, err
+			}
+			return response, nil
+		}
+		if attempt == 2 {
+			return sdk.TxResponse{}, err
+		}
 		if err := network.WaitForNextBlock(); err != nil {
 			return sdk.TxResponse{}, fmt.Errorf("failed to wait for next block: %w", err)
 		}
 	}
-
-	cmd := authcli.QueryTxCmd()
-	out, err := ExecTestCLICmd(clientCtx, cmd, []string{txHash, fmt.Sprintf("--%s=json", flags.FlagOutput)})
-	if err != nil {
-		return sdk.TxResponse{}, err
-	}
-
-	var response sdk.TxResponse
-	if err := clientCtx.Codec.UnmarshalJSON(out.Bytes(), &response); err != nil {
-		return sdk.TxResponse{}, err
-	}
-
-	return response, nil
 }

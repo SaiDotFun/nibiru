@@ -47,17 +47,20 @@ func (s *BackendSuite) TestGasUsedTransfers() {
 	testMutex.Lock()
 	defer testMutex.Unlock()
 
-	// Start with new block
-	s.Require().NoError(s.cli.WaitForNextBlock())
-
-	// Send 2 similar transfers
+	// Prepare both transfers before the next height so queries and signing
+	// do not consume the inclusion window on a fast localnet.
 	randomEthAddr := evmtest.NewEthPrivAcc().EthAddr
 	recipientBalanceBefore := s.getUnibiBalance(randomEthAddr)
-	txHash1 := s.SendNibiViaEthTransfer(randomEthAddr, amountToSend, false)
-	txHash2 := s.SendNibiViaEthTransfer(randomEthAddr, amountToSend, false)
-
-	blockNumber1, _, receipt1, _ := WaitForReceipt(s, txHash1)
-	blockNumber2, _, receipt2, _ := WaitForReceipt(s, txHash2)
+	nonce := s.getCurrentNonce(s.evmSenderEthAddr)
+	first := s.signTx(transferTx(randomEthAddr, amountToSend, nonce))
+	second := s.signTx(transferTx(randomEthAddr, amountToSend, nonce+1))
+	s.Require().NoError(s.cli.WaitForNextBlock())
+	txHash1 := s.broadcastRaw(first)
+	txHash2 := s.broadcastRaw(second)
+	blockNumber1, _, receipt1, err := WaitForReceipt(s, txHash1)
+	s.Require().NoError(err)
+	blockNumber2, _, receipt2, err := WaitForReceipt(s, txHash2)
+	s.Require().NoError(err)
 
 	s.Require().NotNil(receipt1)
 	s.Require().NotNil(receipt2)
@@ -138,7 +141,6 @@ func (s *BackendSuite) TestGasUsedFunTokens() {
 			Gas:      1_500_000,
 			GasPrice: big.NewInt(1),
 		},
-		false,
 	)
 
 	packedArgsFail, err := embeds.SmartContract_FunToken.ABI.Pack(
@@ -157,7 +159,6 @@ func (s *BackendSuite) TestGasUsedFunTokens() {
 			Gas:      1_500_000,
 			GasPrice: big.NewInt(1),
 		},
-		false,
 	)
 	txHash3 := SendTransaction(
 		s,
@@ -168,7 +169,6 @@ func (s *BackendSuite) TestGasUsedFunTokens() {
 			Gas:      1_500_000,
 			GasPrice: big.NewInt(1),
 		},
-		false,
 	)
 	blockNumber1, _, receipt1, err1 := WaitForReceipt(s, txHash1)
 	blockNumber2, _, receipt2, err2 := WaitForReceipt(s, txHash2)
