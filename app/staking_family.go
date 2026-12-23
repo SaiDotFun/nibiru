@@ -288,7 +288,7 @@ func (app *NibiruApp) setupStakingFamilyUpgrade() {
 		})
 }
 
-var _ stakingkeeper.ContractHook = (*NibiruApp)(nil).slashingHook
+var _ stakingkeeper.ContractHooks = (*NibiruApp)(nil).slashingHook
 
 // M4SlashingKeeper is for tests of the routed slashing servers.
 func (app *NibiruApp) M4SlashingKeeper() slashingkeeper.Keeper { return app.slashingKeeper }

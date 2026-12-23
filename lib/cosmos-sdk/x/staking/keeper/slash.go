@@ -31,6 +31,9 @@ import (
 //	Infraction was committed at the current height or at a past height,
 //	not at a height in the future
 func (k Keeper) Slash(ctx sdk.Context, consAddr sdk.ConsAddress, infractionHeight int64, power int64, slashFactor sdk.Dec) sdkmath.Int {
+	if addr, active := k.contractAddr(ctx); active {
+		return k.contractSlash(ctx, addr, consAddr, infractionHeight, power, slashFactor, false)
+	}
 	logger := k.Logger(ctx)
 
 	if slashFactor.IsNegative() {
@@ -163,6 +166,11 @@ func (k Keeper) SlashWithInfractionReason(ctx sdk.Context, consAddr sdk.ConsAddr
 
 // jail a validator
 func (k Keeper) Jail(ctx sdk.Context, consAddr sdk.ConsAddress) {
+	if addr, active := k.contractAddr(ctx); active {
+		// The contract only jails together with a slash, so this one takes nothing.
+		k.contractSlash(ctx, addr, consAddr, ctx.BlockHeight(), 0, sdk.ZeroDec(), true)
+		return
+	}
 	validator := k.mustGetValidatorByConsAddr(ctx, consAddr)
 	k.jailValidator(ctx, validator)
 	logger := k.Logger(ctx)
@@ -171,6 +179,10 @@ func (k Keeper) Jail(ctx sdk.Context, consAddr sdk.ConsAddress) {
 
 // unjail a validator
 func (k Keeper) Unjail(ctx sdk.Context, consAddr sdk.ConsAddress) {
+	if addr, active := k.contractAddr(ctx); active {
+		k.executeSlashing(ctx, addr, obj{"unjail": obj{"consensus_address": consAddr.Bytes()}})
+		return
+	}
 	validator := k.mustGetValidatorByConsAddr(ctx, consAddr)
 	k.unjailValidator(ctx, validator)
 	logger := k.Logger(ctx)

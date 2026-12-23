@@ -2,9 +2,15 @@ package keeper
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	tmtypes "github.com/NibiruChain/nibiru/v2/bft/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/ed25519"
 	cryptotypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
@@ -72,7 +78,7 @@ func consensusKey(ctx sdk.Context, msg *types.MsgCreateValidator) ([]byte, error
 	if !ok {
 		return nil, sdkerrors.ErrInvalidType.Wrapf("Expecting cryptotypes.PubKey, got %T", key)
 	}
-	allowed := []string{ed25519.PubKeyName}
+	allowed := []string{tmtypes.ABCIPubKeyTypeEd25519}
 	if params := ctx.ConsensusParams(); params != nil && params.Validator != nil {
 		allowed = params.Validator.PubKeyTypes
 	}
@@ -175,6 +181,12 @@ func (s contractMsgServer) CancelUnbondingDelegation(goCtx context.Context, msg 
 		"validator": msg.ValidatorAddress, "amount": newContractCoin(msg.Amount),
 		"creation_height": msg.CreationHeight,
 	}}); err != nil {
+		// The module reports this one failure as a gRPC status.
+		missing := fmt.Sprintf("unbonding delegation with delegator %s not found for validator %s",
+			msg.DelegatorAddress, msg.ValidatorAddress)
+		if strings.Contains(err.Error(), missing) {
+			return nil, status.Error(codes.NotFound, missing)
+		}
 		return nil, err
 	}
 	return &types.MsgCancelUnbondingDelegationResponse{}, nil
