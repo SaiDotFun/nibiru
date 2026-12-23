@@ -193,18 +193,6 @@ func (tp TextProposal) String() string {
 	return string(out)
 }
 
-// ValidProposalStatus checks if the proposal status is valid
-func ValidProposalStatus(status ProposalStatus) bool {
-	if status == StatusDepositPeriod ||
-		status == StatusVotingPeriod ||
-		status == StatusPassed ||
-		status == StatusRejected ||
-		status == StatusFailed {
-		return true
-	}
-	return false
-}
-
 // ValidateAbstract validates a proposal's abstract contents returning an error
 // if invalid.
 func ValidateAbstract(c Content) error {

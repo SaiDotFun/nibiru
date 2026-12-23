@@ -87,38 +87,6 @@ func ValidWeightedVoteOption(option WeightedVoteOption) bool {
 	return ValidVoteOption(option.Option)
 }
 
-// VoteOptionFromString returns a VoteOption from a string. It returns an error
-// if the string is invalid.
-func VoteOptionFromString(str string) (VoteOption, error) {
-	option, ok := VoteOption_value[str]
-	if !ok {
-		return OptionEmpty, fmt.Errorf("'%s' is not a valid vote option, available options: yes/no/no_with_veto/abstain", str)
-	}
-	return VoteOption(option), nil
-}
-
-// WeightedVoteOptionsFromString returns weighted vote options from string. It returns an error
-// if the string is invalid.
-func WeightedVoteOptionsFromString(str string) (WeightedVoteOptions, error) {
-	options := WeightedVoteOptions{}
-	for _, option := range strings.Split(str, ",") {
-		fields := strings.Split(option, "=")
-		option, err := VoteOptionFromString(fields[0])
-		if err != nil {
-			return options, err
-		}
-		if len(fields) < 2 {
-			return options, fmt.Errorf("weight field does not exist for %s option", fields[0])
-		}
-		weight, err := sdk.NewDecFromStr(fields[1])
-		if err != nil {
-			return options, err
-		}
-		options = append(options, WeightedVoteOption{option, weight})
-	}
-	return options, nil
-}
-
 // ValidVoteOption returns true if the vote option is valid and false otherwise.
 func ValidVoteOption(option VoteOption) bool {
 	if option == OptionYes ||
