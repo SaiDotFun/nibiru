@@ -444,6 +444,9 @@ jobs:
   # the macOS and ARM builds.
   build-linux-amd64:
     needs: changes-nibiru-go
+    permissions:
+      actions: read # Reuse a library that an earlier run uploaded.
+      contents: read
     if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
     runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
@@ -459,10 +462,18 @@ jobs:
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
         uses: ./.github/actions/setup-go
 
-      # Keeps the image layers and Cargo's target folder of the runtime build.
-      # Unchanged sources then take seconds instead of a full Rust build.
+      # Without a finished library, the build below compiles it from this checkout.
+      - name: Download the WasmVM library that main built from the same inputs
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true' && github.event_name != 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIBIRU_WASMVM_CRANELIFT: "true"
+        run: |
+          contrib/scripts/build-wasmvm-source.sh --download linux amd64 temp/wasmvm/source-cranelift/lib/linux_amd64
+
+      # Only for a build from source: keeps the image layers and Cargo's target folder.
       - uses: useblacksmith/setup-docker-builder@v2
-        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true' && hashFiles('temp/wasmvm/source-cranelift/lib/*/source-id') == ''
         with:
           cache-key: nibiru-wasmvm-source-${{ runner.arch }}
 
@@ -491,6 +502,9 @@ jobs:
 
   build:
     needs: changes-nibiru-go
+    permissions:
+      actions: read # Reuse a library that an earlier run uploaded.
+      contents: read
     if: needs.changes-nibiru-go.outputs.nibiru-go == 'true' && needs.changes-nibiru-go.outputs.all-builds == 'true'
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -513,10 +527,18 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      # Keeps the image layers and Cargo's target folder of the runtime build.
-      # Unchanged sources then take seconds instead of a full Rust build.
+      # Without a finished library, the build below compiles it from this checkout.
+      - name: Download the WasmVM library that main built from the same inputs
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true' && github.event_name != 'schedule' && runner.os == 'Linux'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIBIRU_WASMVM_CRANELIFT: "true"
+        run: |
+          contrib/scripts/build-wasmvm-source.sh --download linux arm64 temp/wasmvm/source-cranelift/lib/linux_arm64
+
+      # Only for a build from source: keeps the image layers and Cargo's target folder.
       - uses: useblacksmith/setup-docker-builder@v2
-        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true' && runner.os == 'Linux'
+        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true' && runner.os == 'Linux' && hashFiles('temp/wasmvm/source-cranelift/lib/*/source-id') == ''
         with:
           cache-key: nibiru-wasmvm-source-${{ runner.arch }}
 
@@ -535,9 +557,56 @@ jobs:
         run: |
           contrib/scripts/nibid-version-test.sh --bin build/nibiru
 
+  # Main compiles the static WasmVM libraries when their inputs changed, and saves
+  # them for the jobs that link one. No job waits for this one. The daily run
+  # always compiles, so a saved library is at most a day old.
+  save-wasmvm-library:
+    needs: changes-nibiru-go
+    if: github.ref == 'refs/heads/main' && needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+    permissions:
+      actions: read
+      contents: read
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [blacksmith-4vcpu-ubuntu-2604, blacksmith-4vcpu-ubuntu-2604-arm]
+        cranelift: [true, false]
+    env:
+      NIBIRU_WASMVM_CRANELIFT: ${{ matrix.cranelift }}
+      ARCH: ${{ endsWith(matrix.runner, '-arm') && 'arm64' || 'amd64' }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Look for a library built from the same inputs
+        id: library
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: contrib/scripts/build-wasmvm-source.sh --download linux "$ARCH" temp/library
+      - uses: useblacksmith/setup-docker-builder@v2
+        if: github.event_name == 'schedule' || hashFiles('temp/library/source-id') == ''
+        with:
+          cache-key: nibiru-wasmvm-source-${{ runner.arch }}
+      - name: Build the library
+        id: build
+        if: github.event_name == 'schedule' || hashFiles('temp/library/source-id') == ''
+        run: |
+          rm -rf temp/library
+          contrib/scripts/build-wasmvm-source.sh linux "$ARCH" temp/library
+      - uses: actions/upload-artifact@v7
+        if: steps.build.outcome == 'success'
+        with:
+          name: ${{ steps.library.outputs.artifact }}
+          path: temp/library
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
   build-linux-static-pie:
     name: Build Linux static PIE (${{ matrix.runner }})
     needs: changes-nibiru-go
+    permissions:
+      actions: read # Reuse a library that an earlier run uploaded.
+      contents: read
     if: needs.changes-nibiru-go.outputs.nibiru-go == 'true' && needs.changes-nibiru-go.outputs.all-builds == 'true'
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -557,12 +626,27 @@ jobs:
         with:
           cache-key: nibiru-static-pie-${{ runner.arch }}
 
+      # The image build uses these, or compiles the library itself if a folder is
+      # empty. Daily runs always compile, as a release does.
+      - name: Download the WasmVM libraries that main built from the same inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p temp/cranelift temp/singlepass
+          [[ "$GITHUB_EVENT_NAME" != schedule ]] || exit 0
+          arch="${{ runner.arch == 'ARM64' && 'arm64' || 'amd64' }}"
+          NIBIRU_WASMVM_CRANELIFT=true contrib/scripts/build-wasmvm-source.sh \
+            --download linux "$arch" "temp/cranelift/wasmvm/source-cranelift/lib/linux_$arch"
+          NIBIRU_WASMVM_CRANELIFT=false contrib/scripts/build-wasmvm-source.sh \
+            --download linux "$arch" "temp/singlepass/wasmvm/source/lib/linux_$arch"
+
       - name: Build static PIE release candidate in musl
         uses: useblacksmith/build-push-action@v2
         with:
           context: .
           file: contrib/docker/Dockerfile.release-musl
           build-args: VERSION=static-pie-candidate
+          build-contexts: wasmvm-library=temp/cranelift
           outputs: type=local,dest=build
 
       - name: Install checksec
@@ -584,6 +668,7 @@ jobs:
           build-args: |
             VERSION=static-pie-candidate
             NIBIRU_WASMVM_CRANELIFT=false
+          build-contexts: wasmvm-library=temp/singlepass
           outputs: type=local,dest=build-singlepass
 
       - name: Verify Singlepass static PIE candidate
