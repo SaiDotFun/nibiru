@@ -334,6 +334,9 @@ struct Queues {
 pub(crate) struct Validator {
     config: Config,
     address: Option<Address>,
+    /// Holds the lock of the key from the start on, so that no other process can
+    /// take it while this node syncs. `None` if another process has the key.
+    signer: Option<FileSigner>,
     txs: Arc<mempool::Pool>,
     evidence: Arc<nibiru_bft_evidence::Pool>,
     queues: Option<Queues>,
@@ -351,14 +354,14 @@ impl Validator {
         let database = config.database();
         let dir = database.parent().unwrap_or(&config.home);
         let go_lock = lock_out_go(dir, &config.base.db_backend)?;
-        // Fails now and not after hours of block sync if a file is missing.
-        // Consensus loads its own signer when it starts. The key in another
-        // process is not known yet.
-        let address = if config.base.priv_validator_laddr.is_empty() {
-            let key = file_signer(config)?.public_key()?;
-            Some(Address::copy_from_slice(&key.address()))
+        // Fails now and not after hours of block sync if a file is missing. The
+        // key in another process is not known yet.
+        let (address, signer) = if config.base.priv_validator_laddr.is_empty() {
+            let mut signer = file_signer(config)?;
+            let address = signer.public_key()?.address();
+            (Some(Address::copy_from_slice(&address)), Some(signer))
         } else {
-            None
+            (None, None)
         };
         let evidence = nibiru_bft_evidence::Pool::open(
             &database.with_file_name("evidence.redb"),
@@ -369,6 +372,7 @@ impl Validator {
             txs,
             evidence: Arc::new(evidence),
             address,
+            signer,
             queues: None,
             go_lock: Arc::new(go_lock),
         })
@@ -443,10 +447,10 @@ impl Validator {
         ended.0.and(ended.1).and(ended.2)
     }
 
-    /// Runs consensus after the last block of `state`. The signer is loaded
-    /// here, so nothing can sign while the node still syncs.
+    /// Runs consensus after the last block of `state`. Nothing else uses the
+    /// signer, so nothing can sign while the node still syncs.
     async fn decide(
-        &self,
+        &mut self,
         state: State,
         store: Arc<Store>,
         executor: Arc<Executor>,
@@ -462,9 +466,16 @@ impl Validator {
         // Replaying the log blocks.
         let go_lock = self.go_lock.clone();
         let known = metrics.clone();
+        let signer = self.signer.take();
         let opened = spawn_blocking(move || -> Result<_> {
             let _go_lock = go_lock;
-            let signer = signer(&config, &state.chain_id)?;
+            let signer: Box<dyn Signer> = match signer {
+                Some(signer) => Box::new(signer),
+                None => {
+                    let addr = &config.base.priv_validator_laddr;
+                    Box::new(RemoteSigner::listen(addr, &state.chain_id)?)
+                }
+            };
             let mut signer = Box::new(KnownSigner {
                 signer,
                 metrics: known,
@@ -511,7 +522,7 @@ impl Validator {
     }
 }
 
-fn file_signer(config: &Config) -> Result<FileSigner> {
+pub(crate) fn file_signer(config: &Config) -> Result<FileSigner> {
     let base = &config.base;
     // Never makes a new key. A lost state file is an error too, because it says
     // what the key has signed.
@@ -519,14 +530,6 @@ fn file_signer(config: &Config) -> Result<FileSigner> {
         &config.home.join(&base.priv_validator_key_file),
         &config.home.join(&base.priv_validator_state_file),
     )?)
-}
-
-fn signer(config: &Config, chain_id: &str) -> Result<Box<dyn Signer>> {
-    let addr = &config.base.priv_validator_laddr;
-    if addr.is_empty() {
-        return Ok(Box::new(file_signer(config)?));
-    }
-    Ok(Box::new(RemoteSigner::listen(addr, chain_id)?))
 }
 
 /// Tells the metrics whose key it is, each time the driver asks: at the start

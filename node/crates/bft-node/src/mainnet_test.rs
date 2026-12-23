@@ -9,6 +9,7 @@ use nibiru_node_abci::Application;
 use nibiru_node_types::Result;
 
 use crate::test_locks::released;
+use crate::validator::file_signer;
 use crate::{Config, Node, Role};
 
 const MAINNET: &str = "cataclysm-1";
@@ -164,4 +165,22 @@ async fn a_validator_starts_on_other_chains() {
             .unwrap();
         node.stop().await.unwrap();
     }
+}
+
+/// Without peers the node does not get past block sync.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_syncing_validator_lets_no_other_signer_have_its_key() {
+    let (_dir, config) = home(OTHER);
+    make_signer(&config);
+    let app = Arc::new(App(OTHER));
+    let node = Node::start(&config, app, Role::Validator).await.unwrap();
+    let error = file_signer(&config).err().expect("a second signer");
+    let error = error.to_string();
+    assert!(error.contains("another signer is using it"), "{error}");
+    let log = config.home.join(&config.consensus.wal_file);
+    assert!(!log.exists(), "consensus has not started");
+
+    node.stop().await.unwrap();
+    released();
+    file_signer(&config).expect("the key is free again");
 }
