@@ -61,7 +61,7 @@ func NodeCommands(
 		startCmd,
 		tendermintCmd,
 		RefuseFlatStore(sdkserver.ExportCmd(appExport, opts.DefaultNodeHome)),
-		RefuseFlatStore(sdkserver.NewRollbackCmd(opts.AppCreator, opts.DefaultNodeHome)),
+		rollbackCmd(opts),
 		dbconvert.Command(),
 	}
 }

@@ -14,10 +14,11 @@ import (
 )
 
 // The real commands, under both of their names, refuse a node on the flat store.
+// rollback works there, see app/server.
 func TestNodeCommandsRefuseTheFlatStore(t *testing.T) {
 	for _, args := range []string{
-		"export", "rollback", "prune", "tendermint bootstrap-state",
-		"node export", "node rollback", "node prune", "node tendermint bootstrap-state",
+		"export", "prune", "tendermint bootstrap-state",
+		"node export", "node prune", "node tendermint bootstrap-state",
 	} {
 		t.Run(args, func(t *testing.T) {
 			home := t.TempDir()

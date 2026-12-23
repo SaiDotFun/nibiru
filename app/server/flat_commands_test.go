@@ -73,6 +73,8 @@ func TestCommandsRefuseTheFlatStore(t *testing.T) {
 				if err := run(); state != "flat" {
 					require.ErrorContains(t, err, opened)
 					return
+				} else if name == "rollback" {
+					require.ErrorContains(t, err, "no consensus state found") // it took the flat path
 				} else {
 					require.ErrorContains(t, err, cmd.Name()+" does not support the flat store yet")
 				}
