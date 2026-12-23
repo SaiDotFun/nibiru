@@ -25,7 +25,7 @@ func (s *Store) LoadLatestVersionAndUpgrade(upgrades *types.StoreUpgrades) error
 	if err := s.discardUnfinishedRestore(); err != nil {
 		return err
 	}
-	latest, err := getHeight(s.db, LatestKey())
+	latest, err := getHeight(s.db, history.LatestKey())
 	if err != nil {
 		return err
 	}
@@ -56,7 +56,7 @@ func (s *Store) discardUnfinishedRestore() error {
 }
 
 func (s *Store) load(version int64, upgrades *types.StoreUpgrades) error {
-	tip, err := getHeight(s.db, LatestKey())
+	tip, err := getHeight(s.db, history.LatestKey())
 	if err != nil {
 		return err
 	}
@@ -68,6 +68,10 @@ func (s *Store) load(version int64, upgrades *types.StoreUpgrades) error {
 	}
 	if err != nil {
 		return fmt.Errorf("load height %d: %w", version, err)
+	}
+	source, err := readCommitInfo(s.db, sourceKey())
+	if err != nil {
+		return fmt.Errorf("import source: %w", err)
 	}
 	info := &types.CommitInfo{}
 	if version != 0 {
@@ -116,7 +120,14 @@ func (s *Store) load(version int64, upgrades *types.StoreUpgrades) error {
 	}
 	s.block.Store(block)
 	s.summaries, s.prepared, s.removed = summaries, nil, removed
-	s.tip, s.lastCommitInfo = tip, info
+	s.tip, s.lastCommitInfo, s.lastCommitID = tip, info, info.CommitID()
+	s.imported = 0
+	if source != nil {
+		s.imported = source.Version
+		if version == source.Version {
+			s.lastCommitID = source.CommitID()
+		}
+	}
 	return nil
 }
 
@@ -262,7 +273,7 @@ func (s *Store) RollbackToVersion(target int64) error {
 	if target <= 0 {
 		return fmt.Errorf("invalid rollback height target: %d", target)
 	}
-	tip, err := getHeight(s.db, LatestKey())
+	tip, err := getHeight(s.db, history.LatestKey())
 	if err != nil {
 		return err
 	}
@@ -296,6 +307,9 @@ func (s *Store) RollbackToVersion(target int64) error {
 	}
 	if _, err := s.summariesAt(info, tip); err != nil {
 		return fmt.Errorf("roll back to height %d: %w", target, err)
+	}
+	if err := s.CheckStoreLayout(target); err != nil {
+		return err
 	}
 
 	summaries, err := storedSummaries(s.db)
@@ -339,10 +353,19 @@ func (s *Store) rollBackBlock(height int64, summaries map[string]lthash.Summary)
 			}
 		}
 	}
-	if err := batch.Delete(CommitInfoKey(height), nil); err != nil {
+	if err := batch.Delete(history.CommitInfoKey(height), nil); err != nil {
 		return err
 	}
-	if err := batch.Set(LatestKey(), encodeHeight(height-1), nil); err != nil {
+	active, err := getHeight(s.db, ActiveKey())
+	if err != nil {
+		return err
+	}
+	if active == height {
+		if err := batch.Delete(ActiveKey(), nil); err != nil {
+			return err
+		}
+	}
+	if err := batch.Set(history.LatestKey(), encodeHeight(height-1), nil); err != nil {
 		return err
 	}
 	return batch.Commit(pebble.Sync)

@@ -379,8 +379,9 @@ func TestDeletedStoreCanBeAddedAgain(t *testing.T) {
 
 	require.Error(t, s.RollbackToVersion(2), "height 2 has no store b")
 	s = load(t, db, "a")
-	require.NoError(t, s.RollbackToVersion(1), "a committed store may stay unmounted")
+	require.ErrorContains(t, s.RollbackToVersion(1), `missing persistent store "b"`)
 	s = load(t, db, "a", "b")
+	require.NoError(t, s.RollbackToVersion(1))
 	require.Equal(t, first, s.LastCommitID())
 	requireState(t, state{"a": {}, "b": {"old": "1"}}, s.kv)
 }
@@ -405,6 +406,36 @@ func TestCloseReleasesReaders(t *testing.T) {
 	}
 	_, err = s.CacheMultiStoreWithVersion(1)
 	require.ErrorIs(t, err, errClosed)
+}
+
+// The app's upgrade check and the rollback command find these methods with the
+// same type assertions on types.CommitMultiStore.
+func TestStoreLayout(t *testing.T) {
+	db := newDB(t)
+	commit(t, load(t, db, "a", "b"))
+	open := func(names ...string) types.CommitMultiStore {
+		s := mount(t, db, names...)
+		s.MountStoreWithDB(types.NewTransientStoreKey("transient"), types.StoreTypeTransient, nil)
+		s.MountStoreWithDB(types.NewMemoryStoreKey("memory"), types.StoreTypeMemory, nil)
+		return s
+	}
+	check := func(s types.CommitMultiStore, height int64) error {
+		return s.(interface{ CheckStoreLayout(int64) error }).CheckStoreLayout(height)
+	}
+
+	s := open("a", "b")
+	keys := s.(interface {
+		StoreKeysByName() map[string]types.StoreKey
+	}).StoreKeysByName()
+	require.Len(t, keys, 4)
+	require.Equal(t, "a", keys["a"].Name())
+	require.Nil(t, keys["c"])
+	require.NoError(t, check(s, 1), "before loading, without transient and memory stores")
+	require.NoError(t, s.LoadLatestVersion())
+	require.NoError(t, check(s, 1))
+	require.ErrorContains(t, check(s, 2), "no commit info found")
+	require.ErrorContains(t, check(open("a"), 1), `missing persistent store "b"`)
+	require.ErrorContains(t, check(open("a", "b", "c"), 1), "1 extra persistent stores")
 }
 
 func TestTransientAndMemoryStores(t *testing.T) {
@@ -497,7 +528,7 @@ func TestAdopt(t *testing.T) {
 	}}
 	value, err := old.Marshal()
 	require.NoError(t, err)
-	require.NoError(t, db.Set(CommitInfoKey(99), value, nil))
+	require.NoError(t, db.Set(history.CommitInfoKey(99), value, nil))
 	require.NoError(t, db.Set(flat.MetaKey("backfill/oldest"), encodeHeight(99), nil))
 	requireVersion(t, s, 99, want)
 	require.ErrorIs(t, s.RollbackToVersion(99), flat.ErrCorrupt)
