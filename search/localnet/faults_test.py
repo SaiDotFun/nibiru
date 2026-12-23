@@ -35,18 +35,37 @@ class Checks(unittest.TestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         url = f"http://127.0.0.1:{server.server_port}"
-        asker = faults.Asker(url, [("tx_search", {}, {"total_count": "2"})])
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.replies = pathlib.Path(directory.name) / "replies.jsonl"
+        asker = faults.Asker(url, [("tx_search", {}, {"total_count": "2"}, False)], self.replies)
         asker.start()
-        while asker.right + asker.refused + len(asker.wrong) < 2:
+        while asker.counts.total() < 2:
             pass
         return asker
 
     def test_a_refusal_is_fine_and_a_wrong_answer_is_not(self):
-        self.assertIn("0 refused", self.ask({"result": {"total_count": "2"}}).finish())
-        with self.assertRaisesRegex(RuntimeError, "wrong answers"):
+        self.assertIn("tx_search right", self.ask({"result": {"total_count": "2"}}).finish())
+        with self.assertRaisesRegex(RuntimeError, "wrong answers.*tx_search wrong"):
             self.ask({"result": {"total_count": "1"}}).finish()
+        kept = json.loads(self.replies.read_text().splitlines()[0])
+        self.assertEqual(kept[1:], ["wrong", "tx_search", {}, {"result": {"total_count": "1"}}])
         with self.assertRaisesRegex(RuntimeError, "answered no search"):
-            self.ask({"error": {"code": -32603}}).finish()
+            self.ask({"error": {"data": "heights 1..=5 are not indexed"}}).finish()
+
+    def test_replies_are_judged(self):
+        def judge(reply, method="tx_search", answer=None, growing=False):
+            return faults.judge((method, {}, answer or {"total_count": "2"}, growing), reply)
+
+        self.assertEqual(judge({"error": {"message": "heights 1..=5 are not indexed"}}), "refused")
+        # The transaction exists, so this is a wrong answer in the form of an error.
+        self.assertEqual(judge({"error": {"data": "tx (AB) not found"}}, "tx", {"hash": "AB"}), "wrong")
+        self.assertEqual(judge({"result": None}, "eth_getTransactionReceipt", {"status": "0x1"}), "wrong")
+        self.assertEqual(judge({"result": []}, "eth_getLogs", [1]), "wrong")
+        self.assertEqual(judge({"result": {"total_count": "3"}}), "wrong")
+        self.assertEqual(judge({"result": {"total_count": "3"}}, growing=True), "right")
+        self.assertEqual(judge({"result": {"total_count": "1"}}, growing=True), "wrong")
+        self.assertEqual(judge({"result": [1]}, "eth_getLogs", [1, 2], growing=True), "wrong")
 
     def test_only_an_event_page_may_name_a_gap(self):
         def page(*pairs):

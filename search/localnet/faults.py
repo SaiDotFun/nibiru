@@ -18,6 +18,7 @@ not answer wrongly, and a kill must not lose a height that was indexed.
 """
 
 import argparse
+import base64
 import collections
 import json
 import pathlib
@@ -118,43 +119,66 @@ def admits_gaps(method: str, result, answer) -> bool:
     return method == "event_search" and lost(heights(answer["coverage"]), heights(result["coverage"])) != []
 
 
-class Asker(threading.Thread):
-    """Repeats searches with a known answer and keeps every wrong reply."""
+def count(result) -> int:
+    return len(result) if isinstance(result, list) else int(result["total_count"])
 
-    def __init__(self, url: str, questions):
+
+def judge(question, reply: dict) -> str:
+    """Sorts a reply: right, refused, partial or wrong.
+
+    Refused means that the service says which heights it lacks. Any other error,
+    such as "not found" for a transaction that exists, is a wrong answer.
+    """
+    method, _, answer, growing = question
+    if "result" not in reply:
+        return "refused" if "not indexed" in json.dumps(reply.get("error")) else "wrong"
+    result = reply["result"]
+    if result == answer or (growing and result is not None and count(result) >= count(answer)):
+        return "right"
+    return "partial" if admits_gaps(method, result, answer) else "wrong"
+
+
+class Asker(threading.Thread):
+    """Repeats searches with a known answer and keeps every reply that is not right."""
+
+    def __init__(self, url: str, questions, replies: pathlib.Path):
         super().__init__(daemon=True)
-        self.url, self.questions = url, questions
-        self.right, self.refused, self.partial, self.wrong = 0, 0, 0, []
+        self.url, self.questions, self.replies = url, questions, replies
+        self.right = 0
+        self.counts = collections.Counter()
         self.done = threading.Event()
 
     def run(self):
-        while not self.done.wait(0.05):
-            for method, params, answer in self.questions:
-                try:
-                    reply = chain.call(self.url, method, params, timeout=10)
-                except (OSError, ValueError):  # it is down, or was killed in mid-reply
-                    self.refused += 1
-                    continue
-                if "result" not in reply:
-                    self.refused += 1
-                elif reply["result"] == answer:
-                    self.right += 1
-                elif admits_gaps(method, reply["result"], answer):
-                    self.partial += 1
-                else:
-                    self.wrong.append((method, params, str(reply["result"])[:300]))
+        with self.replies.open("w") as out:
+            while not self.done.wait(0.02):
+                for question in self.questions:
+                    method, params, _, _ = question
+                    try:
+                        reply = chain.call(self.url, method, params, timeout=10)
+                    except (OSError, ValueError):  # it is down, or was killed in mid-reply
+                        self.counts[method, "no reply"] += 1
+                        continue
+                    kind = judge(question, reply)
+                    self.counts[method, kind] += 1
+                    if kind == "right":
+                        self.right += 1
+                    else:
+                        out.write(json.dumps([time.time(), kind, method, params, reply]) + "\n")
+
+    def wrong(self) -> int:
+        return sum(n for (_, kind), n in self.counts.items() if kind == "wrong")
 
     def finish(self) -> str:
         self.done.set()
         self.join(60)
         if self.is_alive():
             raise RuntimeError("a search has not returned for 60 s")
-        if self.wrong:
-            counts = collections.Counter(method for method, _, _ in self.wrong)
-            raise RuntimeError(f"wrong answers {dict(counts)}, first: {self.wrong[0]}")
+        table = ", ".join(f"{method} {kind} {n}" for (method, kind), n in sorted(self.counts.items()))
+        if self.wrong():
+            raise RuntimeError(f"wrong answers, see {self.replies}: {table}")
         if not self.right:
-            raise RuntimeError("the service answered no search")
-        return f"{self.right} searches right, {self.refused} refused, {self.partial} event pages that name a gap"
+            raise RuntimeError(f"the service answered no search: {table}")
+        return table
 
 
 class Faults(run.Run):
@@ -211,28 +235,50 @@ class Faults(run.Run):
         return height
 
     def questions(self):
-        """Searches with a fixed upper height, and the answers of the node.
+        """Calls of every method, with the answers of the node.
 
-        Later blocks do not change them. They cover the oldest, middle and newest
-        transactions, since a height that is still missing must not look empty.
+        They name the oldest, middle and newest transactions, since a height that
+        is still missing must not look empty. Most have a fixed upper height. The
+        others may only find more later, and compare their counts.
         """
         last = self.node.height() - 1
         everything = f"tx.height <= {last}"
         total = int(self.node.rpc("tx_search", query=everything, per_page="1")["total_count"])
-        searches = [
+        fixed = [
             ("tx_search", {"query": everything, "order_by": "desc"}),
             ("tx_search", {"query": f"message.action EXISTS AND {everything}", "page": "2", "per_page": "20"}),
+            ("tx_search", {"filter": {"max_height": str(last), "events": [{"type": "message", "attributes": [{"key": "action", "exists": True}]}]}}),
+            ("block_search", {"query": f"block.height <= {last}", "per_page": "2", "order_by": "asc"}),
             ("event_search", {"filter": {"type": "message", "max_height": str(last)}, "limit": "20"}),
         ]
-        for page in (1, total // 4, total // 2, 3 * total // 4, total):
-            found = self.node.rpc("tx_search", query=everything, page=str(max(1, page)), per_page="1")
-            height = found["txs"][0]["height"]
-            searches.append(("tx_search", {"query": f"tx.height = {height}"}))
-        known = [(method, params, self.node.rpc(method, **params)) for method, params in searches]
-        logs = [{"fromBlock": "0x1", "toBlock": hex(last)}]
-        known.append(("eth_getLogs", logs, self.node.evm("eth_getLogs", *logs)))
-        for method, params, answer in known:
-            if not (answer if isinstance(answer, list) else answer.get("txs") or answer.get("events")):
+        receipts = []
+        for page in sorted({1, total // 4, total // 2, 3 * total // 4, total} - {0}):
+            tx = self.node.rpc("tx_search", query=everything, page=str(page), per_page="1")["txs"][0]
+            fixed += [
+                ("tx", {"hash": base64.b64encode(bytes.fromhex(tx["hash"])).decode()}),
+                ("tx_search", {"query": f"tx.hash = '{tx['hash']}'"}),
+                ("tx_search", {"query": f"tx.hash = '{tx['hash']}' AND {everything}"}),
+                ("tx_search", {"filter": {"hash": tx["hash"]}}),
+                ("tx_search", {"query": f"tx.height = {tx['height']}"}),
+            ]
+        growing = [
+            ("tx_search", {"query": "tx.height > 0", "per_page": "1"}),
+            ("tx_search", {"query": "message.action EXISTS", "per_page": "1"}),
+            ("block_search", {"query": "block.height > 0", "per_page": "1"}),
+        ]
+        known = [(m, p, self.node.rpc(m, **p), False) for m, p in fixed]
+        known += [(m, p, self.node.rpc(m, **p), True) for m, p in growing]
+        logs = self.node.evm("eth_getLogs", {"fromBlock": "0x1", "toBlock": hex(last)})
+        known.append(("eth_getLogs", [{"fromBlock": "0x1", "toBlock": hex(last)}], logs, False))
+        known.append(("eth_getLogs", [{"fromBlock": "0x1"}], logs, True))
+        for log in (logs[0], logs[len(logs) // 2], logs[-1]) if logs else ():
+            receipts.append(self.node.evm("eth_getTransactionReceipt", log["transactionHash"]))
+            block = [{"blockHash": log["blockHash"]}]
+            known.append(("eth_getLogs", block, self.node.evm("eth_getLogs", *block), False))
+        for receipt in receipts:
+            known.append(("eth_getTransactionReceipt", [receipt["transactionHash"]], receipt, False))
+        for method, params, answer, _ in known:
+            if not answer or (isinstance(answer, dict) and answer.get("total_count") == "0"):
                 raise RuntimeError(f"{method} {params} has no match, so it would show nothing")
         return known
 
@@ -240,18 +286,20 @@ class Faults(run.Run):
         """Runs one step under constant searches, then the whole comparison."""
 
         def checked():
-            asker = Asker(self.service_url, self.questions())
+            asker = Asker(self.service_url, self.questions(), self.options.work / f"replies-{name.replace(' ', '-')}.jsonl")
             asker.start()
             try:
                 detail = action()
                 height = self.catch_up()
                 right = asker.right
-                run.wait_for("a right answer after the fault", 60, lambda: asker.wrong or asker.right > right)
+                run.wait_for("a right answer after the fault", 60, lambda: asker.wrong() or asker.right > right)
             finally:
                 asker.done.set()
             return f"{detail}, height {height} again, {asker.finish()}"
 
         self.step(name, checked)
+        if self.options.only_first_fill:
+            return
         self.step(f"comparison after: {name}", self.random_comparison)
         report = self.options.work / "compare.txt"
         if report.exists():
@@ -334,6 +382,8 @@ class Faults(run.Run):
             before = self.node.height()
             run.wait_for("new blocks", 120, lambda: self.node.height() > before)
             self.fault("first fill", self.first_fill)
+            if options.only_first_fill:
+                return
             self.fault("following", self.following)
             self.fault("node restart", self.node_restart)
             self.fault("evm index deleted", self.without_evm_index)
@@ -356,6 +406,7 @@ def main() -> None:
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--seed", type=int, default=1, help="moments of the kills")
     parser.add_argument("--wait", type=float, default=120)
+    parser.add_argument("--only-first-fill", action="store_true", help="skip the other faults and the comparison")
     options = parser.parse_args()
     options.listen = options.ports + 8
     faults = Faults(options)
