@@ -62,7 +62,7 @@ fn serve(latest: u64, dies_at: usize) -> Result<Pipes> {
             let len = (payload.len() as u32).to_be_bytes();
             out.write_all(&[&[kind], &len[..], payload].concat())
         };
-        send(b'L', &latest.to_be_bytes()).unwrap();
+        send(b'L', &[1u64.to_be_bytes(), latest.to_be_bytes()].concat()).unwrap();
         for (i, line) in BufReader::new(requests_out).lines().enumerate() {
             let line = line.unwrap();
             let (from, to) = line.split_once(' ').unwrap();
@@ -122,7 +122,7 @@ fn an_exporter_that_never_answers_ends_the_backfill() {
 #[test]
 fn a_process_that_exits_is_started_again() {
     let mut command = Command::new("sh");
-    command.args(["-c", "printf 'L\\0\\0\\0\\10\\0\\0\\0\\0\\0\\0\\0\\3'"]);
+    command.args(["-c", "printf 'L\\0\\0\\0\\20\\0\\0\\0\\0\\0\\0\\0\\1\\0\\0\\0\\0\\0\\0\\0\\3'"]);
     let mut export = Export::spawn(command).unwrap();
     assert_eq!(export.latest().unwrap(), 3);
     for _ in 1..MAX_FAILURES {
@@ -134,7 +134,7 @@ fn a_process_that_exits_is_started_again() {
 #[test]
 fn reads_what_the_go_exporter_wrote() {
     let mut export = replay(VECTORS).unwrap();
-    assert_eq!(export.latest().unwrap(), 3);
+    assert_eq!((export.base(), export.latest().unwrap()), (1, 3));
     let blocks = export.fetch(1, 100).unwrap();
     assert_eq!(export.fetch(2, 1).unwrap(), blocks[1..2]);
 
@@ -228,7 +228,8 @@ fn reads_what_the_go_exporter_wrote() {
 #[test]
 fn rust_encodes_the_same_bytes_as_go() {
     let mut export = replay(VECTORS).unwrap();
-    let mut out = [&b"L"[..], &8u32.to_be_bytes(), &3u64.to_be_bytes()].concat();
+    let mut out = [&b"L"[..], &16u32.to_be_bytes(), &[0; 7], &[1], &[0; 7], &[3]]
+        .concat();
     for (from, max) in [(1, 3), (2, 1)] {
         for block in export.fetch(from, max).unwrap() {
             let bytes = encode_block(&block);
@@ -252,7 +253,7 @@ fn a_stopped_exporter_is_an_error_at_every_byte() {
 
 #[test]
 fn a_failed_answer_leaves_the_next_one_readable() {
-    let start = 13;
+    let start = 21;
     let answers = [
         &VECTORS[..start],
         b"B\0\0\0\x02\x01\x01",

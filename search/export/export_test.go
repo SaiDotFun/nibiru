@@ -206,6 +206,28 @@ func TestExportMatchesTheVectorsAndLeavesTheStoreAlone(t *testing.T) {
 	})
 }
 
+func TestExportNamesTheLowestHeightOfAPrunedStore(t *testing.T) {
+	dir := t.TempDir()
+	writeVectors(t, dir, dbm.GoLevelDBBackend)
+	db, err := dbm.NewDB("blockstore", dbm.GoLevelDBBackend, dir)
+	require.NoError(t, err)
+	// Pruning also asks for the state, to keep the evidence it still needs.
+	stateDB, err := dbm.NewDB("state", dbm.GoLevelDBBackend, dir)
+	require.NoError(t, err)
+	state, err := sm.NewStore(stateDB, sm.StoreOptions{}).Load()
+	require.NoError(t, err)
+	_, _, err = store.NewBlockStore(db).PruneBlocks(3, state)
+	require.NoError(t, err)
+	require.NoError(t, stateDB.Close())
+	require.NoError(t, db.Close())
+
+	var out bytes.Buffer
+	require.NoError(t, run(dir, "goleveldb", strings.NewReader("3 3\n"), &out))
+	frames := readFrames(t, out.Bytes())
+	require.Equal(t, "LB.", kinds(frames))
+	require.Equal(t, uint64(3), binary.BigEndian.Uint64([]byte(frames[0].payload[:8])))
+}
+
 func TestExportRefusesAStoreInUse(t *testing.T) {
 	eachBackend(t, func(t *testing.T, dir, backend string) {
 		writeVectors(t, dir, dbm.BackendType(backend))

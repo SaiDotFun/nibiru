@@ -106,7 +106,9 @@ func (h *history) Close() {
 
 func (h *history) serve(in io.Reader, out io.Writer) error {
 	w := bufio.NewWriterSize(out, 1<<20)
-	if err := writeFrame(w, 'L', binary.BigEndian.AppendUint64(nil, uint64(h.latest))); err != nil {
+	heights := binary.BigEndian.AppendUint64(nil, uint64(h.blocks.Base()))
+	heights = binary.BigEndian.AppendUint64(heights, uint64(h.latest))
+	if err := writeFrame(w, 'L', heights); err != nil {
 		return err
 	}
 	if err := w.Flush(); err != nil {

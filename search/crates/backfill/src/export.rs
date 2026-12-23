@@ -12,6 +12,7 @@ const MAX_FAILURES: u32 = 5;
 pub struct Export {
     start: Box<dyn FnMut() -> Result<Pipes> + Send>,
     running: Option<Pipes>,
+    base: u64,
     latest: u64,
     failures: u32,
 }
@@ -76,6 +77,7 @@ impl Export {
         let mut export = Export {
             start: Box::new(start),
             running: None,
+            base: 0,
             latest: 0,
             failures: 0,
         };
@@ -83,15 +85,20 @@ impl Export {
         Ok(export)
     }
 
+    /// The lowest height in the export. The node may have pruned older blocks.
+    pub fn base(&self) -> u64 {
+        self.base
+    }
+
     fn restart(&mut self) -> Result<()> {
         let mut pipes = (self.start)()?;
-        let (b'L', height) = pipes.frame().map_err(stopped)? else {
+        let (kind, heights) = pipes.frame().map_err(stopped)?;
+        let (b'L', Ok(heights)) = (kind, <[u8; 16]>::try_from(heights)) else {
             return Err(Error::Source("not an exporter".into()));
         };
-        self.latest = height
-            .try_into()
-            .map(u64::from_be_bytes)
-            .map_err(|_| Error::Source("not an exporter".into()))?;
+        let heights = u128::from_be_bytes(heights);
+        self.base = (heights >> 64) as u64;
+        self.latest = heights as u64;
         self.running = Some(pipes);
         Ok(())
     }
