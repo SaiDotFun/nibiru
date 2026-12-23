@@ -584,10 +584,7 @@ func record(t *testing.T, seed int64, enc *json.Encoder) {
 }
 
 func TestTrace(t *testing.T) {
-	config := sdk.GetConfig()
-	config.SetBech32PrefixForAccount("nibi", "nibipub")
-	config.SetBech32PrefixForValidator("nibivaloper", "nibivaloperpub")
-	config.SetBech32PrefixForConsensusNode("nibivalcons", "nibivalconspub")
+	// Package app, which the adapter test imports, sets the address prefixes.
 	sdk.DefaultBondDenom = "unibi"
 
 	var buf bytes.Buffer
