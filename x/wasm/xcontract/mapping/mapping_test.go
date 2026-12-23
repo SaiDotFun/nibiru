@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"testing"
+	"time"
 
 	sdkmath "cosmossdk.io/math"
 	"github.com/holiman/uint256"
@@ -347,4 +348,47 @@ func TestInventory(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestMapScale maps a state with many delegators and reports records and
+// time per module. Run with -v to see the numbers.
+func TestMapScale(t *testing.T) {
+	if testing.Short() {
+		t.Skip("scale test")
+	}
+	nibiru, ctx := testapp.NewNibiruTestAppAndContext()
+	ctx, _ = populate(t, nibiru, ctx)
+	staking := stakingkeeper.NewMsgServerImpl(nibiru.StakingKeeper)
+	bond := nibiru.StakingKeeper.BondDenom(ctx)
+	vals := nibiru.StakingKeeper.GetAllValidators(ctx)
+	const n = 2000
+	_, addrs := testutil.PrivKeyAddressPairs(n)
+	for i, a := range addrs {
+		require.NoError(t, testapp.FundAccount(nibiru.BankKeeper, ctx, a, sdk.NewCoins(sdk.NewInt64Coin(bond, 10_000_000))))
+		_, err := staking.Delegate(ctx, stakingtypes.NewMsgDelegate(a, vals[i%len(vals)].GetOperator(), sdk.NewInt64Coin(bond, 1_000_000)))
+		require.NoError(t, err)
+		if i%10 == 0 {
+			_, err = staking.Undelegate(ctx, stakingtypes.NewMsgUndelegate(a, vals[i%len(vals)].GetOperator(), sdk.NewInt64Coin(bond, 100_000)))
+			require.NoError(t, err)
+		}
+	}
+	s := stores(nibiru, ctx)
+	for _, mod := range []struct {
+		name string
+		run  func(mapping.Sink) error
+	}{
+		{"bank", func(o mapping.Sink) error { _, err := mapping.MapBank(s.Bank, nil, o); return err }},
+		{"staking", func(o mapping.Sink) error { _, err := mapping.MapStaking(s.Staking, o); return err }},
+		{"slashing", func(o mapping.Sink) error { _, err := mapping.MapSlashing(s.Slashing, o); return err }},
+		{"distribution", func(o mapping.Sink) error { _, err := mapping.MapDistribution(s.Distribution, bond, o); return err }},
+		{"gov", func(o mapping.Sink) error { _, err := mapping.MapGov(s.Gov, o); return err }},
+		{"tokenfactory", func(o mapping.Sink) error { _, err := mapping.MapTokenFactory(s.TokenFactory, s.Bank, o); return err }},
+	} {
+		count, bytes := 0, 0
+		start := time.Now()
+		require.NoError(t, mod.run(func(k, v []byte) error { count++; bytes += len(k) + len(v); return nil }))
+		t.Logf("%-12s %6d records %8d bytes %v", mod.name, count, bytes, time.Since(start))
+	}
+	_, err := mapping.MapAll(s, nil, func(string) mapping.Sink { return func(_, _ []byte) error { return nil } })
+	require.NoError(t, err)
 }
