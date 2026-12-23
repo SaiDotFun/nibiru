@@ -29,7 +29,6 @@ import (
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	distrtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/feegrant"
 	genutiltypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/genutil/types"
 	slashingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing/types"
 	stakingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
@@ -279,8 +278,8 @@ func newWiringChain(t *testing.T, vals []*wiringActor, users []*wiringActor) *wi
 }
 
 // TestSDKWiringAppHashes runs blocks that delegate, redelegate, undelegate,
-// withdraw rewards and commission, grant a fee allowance, jail a
-// validator for downtime and unjail it, and slash one for double signing. It
+// withdraw rewards and commission, jail a validator for downtime and
+// unjail it, and slash one for double signing. It
 // compares every block's app hash with hashes recorded from the depinject
 // wiring, so explicit keeper construction must reproduce its state exactly.
 func TestSDKWiringAppHashes(t *testing.T) {
@@ -297,11 +296,6 @@ func TestSDKWiringAppHashes(t *testing.T) {
 			c.deliver(alice,
 				stakingtypes.NewMsgDelegate(alice.acc, valA.valoper, nibi(50)),
 				stakingtypes.NewMsgDelegate(alice.acc, valB.valoper, nibi(20)))
-		case 2:
-			allowance := &feegrant.BasicAllowance{SpendLimit: sdk.NewCoins(nibi(5))}
-			grantMsg, err := feegrant.NewMsgGrantAllowance(allowance, alice.acc, bob.acc)
-			require.NoError(t, err)
-			c.deliver(alice, grantMsg)
 		case 3:
 			c.deliver(alice, stakingtypes.NewMsgDelegate(alice.acc, valC.valoper, nibi(10)))
 		case 4:

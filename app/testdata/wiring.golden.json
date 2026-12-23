@@ -10,7 +10,6 @@
     "epochs",
     "evidence",
     "evm",
-    "feegrant",
     "genmsg",
     "genutil",
     "gov",
@@ -38,7 +37,6 @@
     "gov",
     "genutil",
     "evidence",
-    "feegrant",
     "params",
     "epochs",
     "oracle",
@@ -66,7 +64,6 @@
     "gov",
     "genutil",
     "evidence",
-    "feegrant",
     "params",
     "epochs",
     "oracle",
@@ -94,7 +91,6 @@
     "gov",
     "genutil",
     "evidence",
-    "feegrant",
     "params",
     "epochs",
     "oracle",
@@ -122,7 +118,6 @@
     "gov",
     "genutil",
     "evidence",
-    "feegrant",
     "params",
     "epochs",
     "oracle",
@@ -149,7 +144,6 @@
     "epochs",
     "evidence",
     "evm",
-    "feegrant",
     "genmsg",
     "genutil",
     "gov",
@@ -178,7 +172,6 @@
     "*types.KVStoreKey epochs",
     "*types.KVStoreKey evidence",
     "*types.KVStoreKey evm",
-    "*types.KVStoreKey feegrant",
     "*types.KVStoreKey gov",
     "*types.KVStoreKey ibc",
     "*types.KVStoreKey icacontroller",
@@ -627,11 +620,11 @@
     ]
   },
   "app_hashes": [
-    "6653f9cb38d875765c7dc541488557395d9fe049e745099bcf0d54bfffffdef0",
-    "7f75e0ae4f870c8aed6e6362f15274463c8aedee925aba4ff8fdaa27fb7bfe03",
-    "2aa8d5edaad7e5ef8b59befc16a1f8f919808d15c784b1d0dd0ec1de03fe3f36",
-    "57cf59953b1b0f23ee735cf7b4e1ba71b20265134642b80538d8cffc30e9664a",
-    "058cb38abc83427c776c8889805819dbdce693362c777509219d3d76b2ae3c03"
+    "b91d954d7186d35a68a98679fd21fc1c3665676da254a286952749df06095e3d",
+    "3cb6a5fd4abb8e42b996bc79b5aa30c96b2f8bbab000d97ea57b009d7f0b32af",
+    "a4e3217eda608e86323eef7a4cdf8d35bcca4a3a00eabc5149364705882aefd5",
+    "59ce639388533dab02a230259bdddb2696355ed6597e58b4c0929241540f31e1",
+    "76af0c83ee835fa740823ffb26e88bb1e80e524422d847420e938e2a4e11496b"
   ],
-  "export_sha256": "74d6a22902d313e7fb7b01410111908c69dbd706b404e3d129e342459ac7b82c"
+  "export_sha256": "da8d4c28fb2c402a324f8b26ad76ced5905dc5bb30e3f35435d02c06da3608bb"
 }
