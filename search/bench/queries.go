@@ -178,9 +178,18 @@ func (q *Queries) paging(params map[string]any) map[string]any {
 }
 
 func (q *Queries) txSearch() Request {
+	class, conditions := q.txConditions()
+	params := q.paging(map[string]any{"query": q.join(conditions)})
+	if q.r.IntN(4) == 0 {
+		params["prove"] = true
+	}
+	return Request{Class: class, Method: "tx_search", Params: params}
+}
+
+// txConditions draws the conditions of a transaction search and names its class.
+func (q *Queries) txConditions() (class string, conditions []string) {
 	hash, height, result := q.sampleTx()
-	var conditions []string
-	class := "tx_search"
+	class = "tx_search"
 	if q.r.IntN(5) > 0 {
 		for range 1 + q.r.IntN(3) {
 			if e, ok := q.sampleEvent(result.Events); ok {
@@ -198,11 +207,7 @@ func (q *Queries) txSearch() Request {
 		}
 		conditions = append(conditions, q.heightBounds("tx.height", height)...)
 	}
-	params := q.paging(map[string]any{"query": q.join(conditions)})
-	if q.r.IntN(4) == 0 {
-		params["prove"] = true
-	}
-	return Request{Class: class, Method: "tx_search", Params: params}
+	return class, conditions
 }
 
 // polling asks for blocks after the newest one, as a client waiting for new

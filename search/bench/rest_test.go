@@ -1,0 +1,92 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+// restServer serves the REST routes from the RPC of a reference node. It has the
+// shape of a node's replies and not every field.
+func restServer(t *testing.T, rpc *Client, index string, last string, change func(url.Values, []any) []any) *Client {
+	mux := http.NewServeMux()
+	write := func(w http.ResponseWriter, status int, body any) {
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(body)
+	}
+	mux.HandleFunc("/cosmos/base/tendermint/v1beta1/node_info", func(w http.ResponseWriter, _ *http.Request) {
+		write(w, 200, map[string]any{"default_node_info": map[string]any{"other": map[string]any{"tx_index": index}}})
+	})
+	mux.HandleFunc("/cosmos/base/tendermint/v1beta1/blocks/latest", func(w http.ResponseWriter, _ *http.Request) {
+		write(w, 200, map[string]any{"block": map[string]any{"header": map[string]any{"height": last}}})
+	})
+	mux.HandleFunc(restTxs, func(w http.ResponseWriter, r *http.Request) {
+		values := r.URL.Query()
+		params := map[string]any{"query": strings.Join(values["events"], " AND ")}
+		for from, to := range map[string]string{"page": "page", "limit": "per_page"} {
+			if value := values.Get(from); value != "" && value != "0" {
+				params[to] = value
+			}
+		}
+		if values.Get("order_by") == "ORDER_BY_DESC" {
+			params["order_by"] = "desc"
+		}
+		reply, err := rpc.Post("tx_search", params)
+		if err != nil || reply.isError() {
+			write(w, 400, map[string]any{"code": 3, "message": reply.field("error", "data")})
+			return
+		}
+		txs, _ := reply.result("txs").([]any)
+		if change != nil {
+			txs = change(values, txs)
+		}
+		write(w, 200, map[string]any{"tx_responses": txs, "total": reply.result("total_count")})
+	})
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	return NewClient(server.URL)
+}
+
+func TestRestComparison(t *testing.T) {
+	rpc := testServer(t, testNode(t, "", 50), nil)
+	chain, err := loadChain(context.Background(), rpc.URL, 50)
+	require.NoError(t, err)
+	node := restServer(t, rpc, "on", "50", nil)
+
+	var equal Report
+	require.NoError(t, compareRest(node, restServer(t, rpc, "off", "50", nil), chain, 100, 2, &equal))
+	require.NoError(t, equal.print(5))
+	require.NoError(t, equal.requireMatches([]string{"rest_txs"}, 20))
+	require.Greater(t, equal.byMethod()["rest_txs"].Errors, 10)
+
+	for name, change := range map[string]func(url.Values, []any) []any{
+		"a missing transaction": func(_ url.Values, txs []any) []any { return txs[:max(0, len(txs)-1)] },
+		"the order is ignored": func(values url.Values, txs []any) []any {
+			if values.Get("order_by") == "ORDER_BY_DESC" && len(txs) > 1 {
+				txs[0], txs[len(txs)-1] = txs[len(txs)-1], txs[0]
+			}
+			return txs
+		},
+	} {
+		var changed Report
+		require.NoError(t, compareRest(node, restServer(t, rpc, "off", "50", change), chain, 100, 2, &changed), name)
+		require.NotEmpty(t, changed.Mismatches, name)
+	}
+}
+
+func TestRestComparisonNeedsAForwardingNodeWithoutIndex(t *testing.T) {
+	rpc := testServer(t, testNode(t, "", 5), nil)
+	on, off := restServer(t, rpc, "on", "5", nil), restServer(t, rpc, "off", "5", nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // do not wait for a node that is behind
+	require.NoError(t, requireRest(ctx, on, off, 5))
+	require.ErrorContains(t, requireRest(ctx, on, on, 5), "-rest-forwarding node must be off, it is on")
+	require.ErrorContains(t, requireRest(ctx, off, off, 5), "-rest-node node must be on, it is off")
+	require.ErrorContains(t, requireRest(ctx, on, off, 6), `at height "5" and not at 6`)
+}

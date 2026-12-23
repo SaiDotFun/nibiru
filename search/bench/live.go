@@ -261,6 +261,8 @@ func live(args []string) error {
 	nodeEVM := flags.String("node-evm", "http://127.0.0.1:8545", "Ethereum RPC of the node")
 	rust := flags.String("rust", "http://127.0.0.1:26659", "address of the search service")
 	rustEVM := flags.String("rust-evm", "", "address of its Ethereum methods, if it differs")
+	restNode := flags.String("rest-node", "", "REST address of a node with its own index")
+	restForwarding := flags.String("rest-forwarding", "", "REST address of a node without index that forwards searches to the service")
 	calls := flags.Int("n", 700, "searches for each seed, and eth_getLogs calls")
 	seeds := flags.Int("seeds", 4, "query seeds, compared at the same time")
 	least := flags.Int("min", 20, "replies with matches that each method must have")
@@ -269,6 +271,9 @@ func live(args []string) error {
 	_ = flags.Parse(args)
 	if flags.NArg() != 0 {
 		return errors.New("usage: searchbench live [flags]")
+	}
+	if (*restNode == "") != (*restForwarding == "") {
+		return errors.New("-rest-node and -rest-forwarding belong together")
 	}
 	if *rustEVM == "" {
 		*rustEVM = *rust
@@ -302,13 +307,26 @@ func live(args []string) error {
 	if err := eth.compare(ethNode, ethService, *calls, &report); err != nil {
 		return err
 	}
+	methods := slices.Concat(cosmosMethods, ethMethods)
+	if *restNode != "" {
+		own, forwarding := NewClient(*restNode), NewClient(*restForwarding)
+		restCtx, cancelRest := context.WithTimeout(context.Background(), *wait)
+		defer cancelRest()
+		if err := requireRest(restCtx, own, forwarding, last); err != nil {
+			return err
+		}
+		if err := compareRest(own, forwarding, chain, *calls, *seeds, &report); err != nil {
+			return err
+		}
+		methods = append(methods, "rest_txs")
+	}
 	fmt.Printf("known differences: %d refused because a height is not indexed\n", report.Refused)
 	fmt.Printf("eth_ errors with the same code and another text: %d\n", len(report.Reworded))
 	for _, m := range report.Reworded {
 		fmt.Printf("  %s %v\n    node: %v\n    rust: %v\n", m.Request.Method, m.Request.Params["params"], m.A, m.B)
 	}
 	fmt.Printf("other differences: %d, and %d refused polls that must be empty pages\n", len(report.Mismatches)-report.pollsLast(), report.pollsLast())
-	compared := errors.Join(report.print(10), report.requireMatches(slices.Concat(cosmosMethods, ethMethods), *least))
+	compared := errors.Join(report.print(10), report.requireMatches(methods, *least))
 	if *tip == 0 {
 		return compared
 	}
