@@ -45,11 +45,12 @@ The Ethereum methods are `eth_getLogs`, `eth_getTransactionReceipt`,
 `eth_getTransactionByHash` and `eth_getTransactionLogs`, the last three for every
 transaction of the chain, and `eth_getBlockReceipts`.
 
-## The REST Route of a Node
+## The REST Routes of a Node
 
 A node can forward its transaction searches to the service (`rpc.search_service_url`
-in `config.toml`). `live` compares `GET /cosmos/tx/v1beta1/txs` on such a node with a
-node that uses its own index, if it gets both REST addresses:
+in `config.toml`). `live` compares `GET /cosmos/tx/v1beta1/txs` and
+`/cosmos/tx/v1beta1/txs/{hash}` on such a node with a node that uses its own index,
+if it gets both REST addresses:
 
 ```sh
 ./searchbench live ... -rest-node http://127.0.0.1:1317 -rest-forwarding http://127.0.0.1:2317
@@ -58,7 +59,9 @@ node that uses its own index, if it gets both REST addresses:
 Both nodes must follow the same chain. The forwarding node must run with
 `indexer = "null"`, and the run stops if its index is on. With an index it would
 answer by itself whenever the service fails, and the comparison would show nothing
-about the service. The requests cover `events`, `page`, `limit` and `order_by`.
+about the service. The searches cover `events`, `page`, `limit` and `order_by`. A
+forwarding node may answer that an unknown hash could be in a block that is not
+indexed yet. That counts as `known` only if the first node does not find it either.
 
 ## The Newest Block
 

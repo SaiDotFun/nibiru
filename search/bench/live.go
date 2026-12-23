@@ -318,7 +318,7 @@ func live(args []string) error {
 		if err := compareRest(own, forwarding, chain, *calls, *seeds, &report); err != nil {
 			return err
 		}
-		methods = append(methods, "rest_txs")
+		methods = append(methods, "rest_txs", "rest_tx")
 	}
 	fmt.Printf("known differences: %d refused because a height is not indexed\n", report.Refused)
 	fmt.Printf("eth_ errors with the same code and another text: %d\n", len(report.Reworded))

@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -82,17 +84,33 @@ func (q *Queries) restSearch() Request {
 	if order := pick(q.r, []string{"", "ORDER_BY_UNSPECIFIED", "ORDER_BY_ASC", "ORDER_BY_DESC"}); order != "" {
 		values.Set("order_by", order)
 	}
-	return restRequest(strings.Replace(class, "tx_search", "rest_txs", 1), values)
+	return restRequest(strings.Replace(class, "tx_search", "rest_txs", 1), restTxs, values)
 }
 
-func restRequest(class string, values url.Values) Request {
-	return Request{Class: class, Method: "GET " + restTxs, Params: map[string]any{"values": values}}
+// restTx looks up a transaction by its hash, or a hash that nobody has.
+func (q *Queries) restTx() Request {
+	hash, _, _ := q.sampleTx()
+	if q.r.IntN(8) == 0 {
+		hash[0]++
+	}
+	text := hex.EncodeToString(hash)
+	if q.r.IntN(2) == 0 {
+		text = strings.ToUpper(text)
+	}
+	return restRequest("rest_tx", restTxs+"/"+text, nil)
+}
+
+func restRequest(class, path string, values url.Values) Request {
+	return Request{Class: class, Method: "GET " + path, Params: map[string]any{"values": values}}
 }
 
 func (q *Queries) restInvalid() []Request {
 	_, height, _ := q.sampleTx()
 	valid := fmt.Sprintf("tx.height = %d", height)
-	var requests []Request
+	requests := []Request{
+		restRequest("rest_tx invalid", restTxs+"/zz", nil),
+		restRequest("rest_tx invalid", restTxs+"/0102", nil),
+	}
 	for _, values := range []url.Values{
 		{},
 		{"events": {""}},
@@ -110,42 +128,62 @@ func (q *Queries) restInvalid() []Request {
 		{"events": {valid}, "order_by": {"sideways"}},
 		{"events": {valid}, "pagination.limit": {"1"}}, // accepted and without effect
 	} {
-		requests = append(requests, restRequest("rest_txs invalid", values))
+		requests = append(requests, restRequest("rest_txs invalid", restTxs, values))
 	}
 	return requests
 }
 
-// compareRestReply compares one search through both nodes.
+var unknownYet = regexp.MustCompile(`is unknown, and heights (\d+) to \d+ are not indexed yet`)
+
+// knownRestDifference accepts what knownDifference accepts for the RPC: a range
+// on a name with a slash, and a hash that the first node does not have either,
+// if only blocks above last could hold it.
+func knownRestDifference(m *Mismatch, last int64) bool {
+	events := strings.Join(m.Request.Params["values"].(url.Values)["events"], " AND ")
+	if slashRange.MatchString(quotedText.ReplaceAllString(events, "''")) {
+		return true
+	}
+	reply, _ := m.B.(string)
+	heights := unknownYet.FindStringSubmatch(reply)
+	if m.A != http.StatusNotFound || heights == nil {
+		return false
+	}
+	from, err := strconv.ParseInt(heights[1], 10, 64)
+	m.refused = err == nil && from > last
+	return m.refused
+}
+
+// compareRestReply compares one request to both nodes.
 func compareRestReply(node, forwarding *Client, request Request) (*Mismatch, Tally, error) {
 	tally := Tally{Calls: 1}
-	values := request.Params["values"].(url.Values)
-	want, err := node.rest(restTxs, values)
+	path, values := strings.TrimPrefix(request.Method, "GET "), request.Params["values"].(url.Values)
+	want, err := node.rest(path, values)
 	if err != nil {
 		return nil, tally, fmt.Errorf("node: %w", err)
 	}
-	got, err := forwarding.rest(restTxs, values)
+	got, err := forwarding.rest(path, values)
 	if err != nil {
 		return nil, tally, fmt.Errorf("forwarding node: %w", err)
 	}
 	if want.Status != http.StatusOK {
 		tally.Errors++
-	} else if txs, _ := want.field("tx_responses").([]any); len(txs) > 0 {
+	} else if txs, _ := want.field("tx_responses").([]any); len(txs) > 0 || want.field("tx_response") != nil {
 		tally.Matched++
 	}
-	path, a, b, differs := firstDifference("", want.Body, got.Body)
+	where, a, b, differs := firstDifference("", want.Body, got.Body)
 	if want.Status != got.Status {
 		// The reply of the forwarding node says why, the node's own is a page.
 		text, _ := json.Marshal(got.Body)
-		path, a, b, differs = "HTTP status", want.Status, fmt.Sprintf("%d %.300s", got.Status, text), true
+		where, a, b, differs = "HTTP status", want.Status, fmt.Sprintf("%d %.300s", got.Status, text), true
 	}
 	if !differs {
 		return nil, tally, nil
 	}
 	tally.Different++
-	return &Mismatch{Request: request, Via: "GET", Page: 1, Path: path, A: a, B: b}, tally, nil
+	return &Mismatch{Request: request, Via: "GET", Page: 1, Path: where, A: a, B: b}, tally, nil
 }
 
-// compareRest sends random searches to the REST servers of a node with its own
+// compareRest sends random searches and lookups to the REST servers of a node with its own
 // index and of a node that forwards searches to the service.
 func compareRest(node, forwarding *Client, chain *recorded, calls, seeds int, report *Report) error {
 	var mu sync.Mutex
@@ -156,18 +194,19 @@ func compareRest(node, forwarding *Client, chain *recorded, calls, seeds int, re
 			queries := NewQueries(Chain{}, last, uint64(seed+1))
 			queries.chain, queries.live = chain, true
 			requests := queries.restInvalid()
-			for range calls {
+			for i := range calls {
 				requests = append(requests, queries.restSearch())
+				if i%4 == 0 {
+					requests = append(requests, queries.restTx())
+				}
 			}
 			for _, request := range requests {
 				mismatch, tally, err := compareRestReply(node, forwarding, request)
 				if err != nil {
 					return fmt.Errorf("%+v: %w", request, err)
 				}
-				events := strings.Join(request.Params["values"].(url.Values)["events"], " AND ")
-				known := mismatch != nil && slashRange.MatchString(quotedText.ReplaceAllString(events, "''"))
 				mu.Lock()
-				report.add(request.Class, mismatch, tally, known)
+				report.add(request.Class, mismatch, tally, mismatch != nil && knownRestDifference(mismatch, last))
 				mu.Unlock()
 			}
 			return nil
