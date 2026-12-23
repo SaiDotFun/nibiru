@@ -88,6 +88,11 @@ func (s *Store) load(version int64, upgrades *types.StoreUpgrades) error {
 		return fmt.Errorf("load height %d: %w", version, err)
 	}
 
+	if version < sourceID.Version {
+		s.logger.Info("WARNING: this height was committed on IAVL, so its flat records are not checked",
+			"height", version, "last_iavl_height", sourceID.Version)
+	}
+
 	committed := map[string]bool{}
 	for _, store := range info.StoreInfos {
 		committed[store.Name] = true

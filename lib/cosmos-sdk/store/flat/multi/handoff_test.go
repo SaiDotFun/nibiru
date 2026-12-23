@@ -253,6 +253,10 @@ func TestExportBelowImport(t *testing.T) {
 	require.NoError(t, n.LoadVersion(2))
 	requireState(t, state{"bank": {"a": "2"}, "empty": {}}, n.kv)
 	require.Equal(t, info.CommitID(), n.LastCommitID())
+	require.NoError(t, n.LoadVersion(1))
+	set(n.Store, "bank", "a", "2")
+	require.PanicsWithError(t, "replay height 2: blocks up to 3 were committed on IAVL "+
+		"and may have no flat hash to compare with", func() { n.Commit() })
 
 	// Damage is still found, at the last height with flat hashes.
 	var sum lthash.Summary

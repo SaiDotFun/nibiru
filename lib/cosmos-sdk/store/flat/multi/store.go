@@ -326,7 +326,12 @@ func (s *Store) Commit() types.CommitID {
 		if err != nil {
 			panic(fmt.Errorf("replay height %d: %w", version, err))
 		}
-		if !bytes.Equal(stored.Hash(), info.Hash()) {
+		switch {
+		case bytes.Equal(stored.Hash(), info.Hash()):
+		case version < s.source.Version:
+			panic(fmt.Errorf("replay height %d: blocks up to %d were committed on IAVL "+
+				"and may have no flat hash to compare with", version, s.source.Version))
+		default:
 			panic(fmt.Errorf("replay height %d: hash %X differs from the committed %X",
 				version, info.Hash(), stored.Hash()))
 		}
