@@ -41,7 +41,9 @@ jobs:
     name: go-tests (${{ matrix.group }})
     needs: [changes-nibiru-go, build-cranelift-test-library]
     if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    # Tests in these two groups start whole apps, and each app compiles its
+    # contracts with Cranelift, which uses every core.
+    runs-on: ${{ contains(fromJSON('["app", "evm"]'), matrix.group) && 'blacksmith-8vcpu-ubuntu-2604' || 'blacksmith-4vcpu-ubuntu-2604' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
