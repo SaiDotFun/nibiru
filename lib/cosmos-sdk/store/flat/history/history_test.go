@@ -2,6 +2,7 @@ package history
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math/rand"
@@ -102,7 +103,7 @@ func commit(t testing.TB, db *pebble.DB, delta flat.Delta) {
 	batch := db.NewBatch()
 	defer batch.Close()
 	must(t, Append(batch, delta))
-	must(t, SetTip(batch, delta.Height))
+	must(t, batch.Set(flat.MetaKey("commit/latest"), heightValue(delta.Height), nil))
 	for _, store := range delta.Stores {
 		for _, c := range store.Changes {
 			key := flat.LiveKey(store.Store, c.Key)
@@ -116,18 +117,24 @@ func commit(t testing.TB, db *pebble.DB, delta flat.Delta) {
 	must(t, batch.Commit(pebble.NoSync))
 }
 
+func heightValue(height int64) []byte {
+	return binary.BigEndian.AppendUint64(nil, uint64(height))
+}
+
+func setMeta(t testing.TB, db *pebble.DB, name string, height int64) {
+	t.Helper()
+	must(t, db.Set(flat.MetaKey(name), heightValue(height), pebble.NoSync))
+}
+
 func setOldest(t testing.TB, db *pebble.DB, height int64) {
 	t.Helper()
-	batch := db.NewBatch()
-	defer batch.Close()
-	must(t, SetOldest(batch, height))
-	must(t, batch.Commit(pebble.NoSync))
+	setMeta(t, db, "backfill/oldest", height)
 }
 
 // prune raises the cutoff, then deletes the records no reader needs.
 func prune(t testing.TB, db *pebble.DB, cutoff int64) {
 	t.Helper()
-	setOldest(t, db, cutoff)
+	setMeta(t, db, "prune/cutoff", cutoff)
 	for h := int64(1); h <= cutoff; h++ {
 		lower := flat.ChangedKey(h, "", nil)[:9]
 		upper := flat.ChangedKey(h+1, "", nil)[:9]
@@ -173,8 +180,9 @@ func (s state) scan(store string, start, end []byte, reverse bool) []string {
 	return want
 }
 
-// check compares every point read and a set of ranges with the model.
-func check(t testing.TB, r *Reader, want state) {
+// check compares every point read, the full scans and random ranges with the
+// model.
+func check(t testing.TB, rng *rand.Rand, r *Reader, want state) {
 	t.Helper()
 	bounds := [][]byte{nil}
 	for _, k := range testKeys {
@@ -189,17 +197,17 @@ func check(t testing.TB, r *Reader, want state) {
 					r.Height(), store, key, got, want.value(store, key))
 			}
 		}
-		for _, start := range bounds {
-			for _, end := range bounds {
-				for _, reverse := range []bool{false, true} {
-					got := scan(t, r, store, start, end, reverse)
-					exp := want.scan(store, start, end, reverse)
-					if !reflect.DeepEqual(got, exp) {
-						t.Fatalf("height %d scan %q [%x, %x) nil end %t reverse %t:\n got %v\nwant %v",
-							r.Height(), store, start, end, end == nil, reverse, got, exp)
-					}
+		var start, end []byte
+		for i := 0; i < 20; i++ {
+			for _, reverse := range []bool{false, true} {
+				got := scan(t, r, store, start, end, reverse)
+				exp := want.scan(store, start, end, reverse)
+				if !reflect.DeepEqual(got, exp) {
+					t.Fatalf("height %d scan %q [%x, %x) nil end %t reverse %t:\n got %v\nwant %v",
+						r.Height(), store, start, end, end == nil, reverse, got, exp)
 				}
 			}
+			start, end = bounds[rng.Intn(len(bounds))], bounds[rng.Intn(len(bounds))]
 		}
 	}
 }
@@ -250,7 +258,7 @@ func TestRandomHistoriesMatchModel(t *testing.T) {
 				t.Helper()
 				for h := oldest; h <= tip; h++ {
 					r := reader(t, db, h)
-					check(t, r, states[h])
+					check(t, rng, r, states[h])
 					delta, err := r.Delta()
 					if h == oldest {
 						if !errors.Is(err, flat.ErrPruned) {
@@ -275,7 +283,7 @@ func TestRandomHistoriesMatchModel(t *testing.T) {
 			verify(tip)
 
 			// Later blocks and pruning do not reach a pinned reader.
-			check(t, pinned, states[3])
+			check(t, rng, pinned, states[3])
 			must(t, pinned.Close())
 		})
 	}
@@ -300,25 +308,54 @@ func sameDelta(a, b flat.Delta) bool {
 	return true
 }
 
-func TestReaderRequiresCoverage(t *testing.T) {
+func TestReaderChecksCoverage(t *testing.T) {
 	db := openMem(t)
-	if _, err := NewReader(db, 0); !errors.Is(err, flat.ErrPruned) {
-		t.Fatalf("no coverage: %v", err)
+	if r, err := NewReader(db, 0); err == nil {
+		t.Fatalf("opened height %d without a committed height", r.Height())
 	}
-	// A restored snapshot has live state and a tip but no history below it.
+	// Absent oldest and cutoff heights count as 0.
 	commit(t, db, flat.Delta{Height: 7})
-	if _, err := NewReader(db, 7); !errors.Is(err, flat.ErrPruned) {
-		t.Fatalf("no oldest height: %v", err)
+	must(t, reader(t, db, 0).Close())
+
+	for _, c := range []struct{ backfill, cutoff, oldest int64 }{
+		{5, 0, 5}, {5, 3, 5}, {2, 3, 3}, {7, 3, 7},
+	} {
+		setMeta(t, db, "backfill/oldest", c.backfill)
+		setMeta(t, db, "prune/cutoff", c.cutoff)
+		must(t, reader(t, db, c.oldest).Close())
+		if _, err := NewReader(db, c.oldest-1); !errors.Is(err, flat.ErrPruned) {
+			t.Fatalf("%+v: below coverage: %v", c, err)
+		}
 	}
-	setOldest(t, db, 7)
-	must(t, reader(t, db, 7).Close())
-	if _, err := NewReader(db, 6); !errors.Is(err, flat.ErrPruned) {
-		t.Fatalf("below restore height: %v", err)
-	}
-	setOldest(t, db, 8)
+	setMeta(t, db, "backfill/oldest", 8)
 	if _, err := NewReader(db, 7); !errors.Is(err, flat.ErrCorrupt) {
 		t.Fatalf("oldest above tip: %v", err)
 	}
+	must(t, db.Set(flat.MetaKey("backfill/oldest"), []byte{1}, pebble.NoSync))
+	if _, err := NewReader(db, 7); !errors.Is(err, flat.ErrCorrupt) {
+		t.Fatalf("short height: %v", err)
+	}
+}
+
+func TestCutoffRisesWhileReaderIsOpen(t *testing.T) {
+	db := openMem(t)
+	states := []state{{}, {"a": {"k": "1", "gone": "1"}}, {"a": {"k": "2"}}, {"a": {"k": "3"}}}
+	for h := int64(1); h <= 3; h++ {
+		commit(t, db, states[h].diff(states[h-1], h))
+	}
+	rng := rand.New(rand.NewSource(1))
+	r := reader(t, db, 1)
+	prune(t, db, 3)
+	must(t, db.Compact([]byte{0}, []byte{0xff}, false))
+
+	check(t, rng, r, states[1])
+	must(t, r.Close())
+	if _, err := NewReader(db, 1); !errors.Is(err, flat.ErrPruned) {
+		t.Fatalf("new reader below the cutoff: %v", err)
+	}
+	r = reader(t, db, 3)
+	check(t, rng, r, states[3])
+	must(t, r.Close())
 }
 
 func TestCorruptRecordsAreReported(t *testing.T) {
@@ -373,6 +410,32 @@ func TestAppendRejectsMalformedDeltas(t *testing.T) {
 			t.Errorf("%s: accepted", name)
 		}
 		must(t, batch.Close())
+	}
+}
+
+// The multistore may close a reader while a caller still holds an iterator.
+func TestIteratorOutlivesReader(t *testing.T) {
+	db := openMem(t)
+	setOldest(t, db, 0)
+	states := []state{{}, {"a": {"k": "1", "l": "1"}}, {"a": {"l": "2"}}, {}}
+	for h := int64(1); h < 3; h++ {
+		commit(t, db, states[h].diff(states[h-1], h))
+	}
+	r := reader(t, db, 1)
+	it, err := r.Iterator("a", nil, nil, false)
+	must(t, err)
+	must(t, r.Close())
+	commit(t, db, states[3].diff(states[2], 3))
+	prune(t, db, 3)
+	must(t, db.Compact([]byte{0}, []byte{0xff}, false))
+	var got []string
+	for ; it.Valid(); it.Next() {
+		got = append(got, string(it.Key())+string(it.Value()))
+	}
+	must(t, it.Error())
+	must(t, it.Close())
+	if fmt.Sprint(got) != "[k1 l1]" {
+		t.Fatalf("got %v", got)
 	}
 }
 

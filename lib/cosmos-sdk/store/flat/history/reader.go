@@ -1,6 +1,7 @@
 package history
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -147,6 +148,9 @@ func (r *Reader) recordAt(store string, key []byte) (flat.Value, error) {
 func (r *Reader) Iterator(
 	store string, start, end []byte, reverse bool,
 ) (flat.Iterator, error) {
+	if end != nil && bytes.Compare(start, end) > 0 {
+		end = start // Pebble does not accept inverted bounds.
+	}
 	livePrefix := flat.LiveKey(store, nil)
 	liveEnd := prefixEnd(livePrefix)
 	if end != nil {
@@ -209,10 +213,12 @@ type pastIterator struct {
 	height  int64
 	reverse bool
 
-	valid bool
-	key   []byte
-	value flat.Value
-	err   error
+	valid   bool
+	key     []byte
+	value   flat.Value
+	err     error
+	records []byte // physical prefix of the current key's records
+	seek    []byte // reused seek key
 }
 
 // keyPrefix is the prefix shared by all history records of key.
@@ -226,48 +232,77 @@ func (p *pastIterator) keyPrefix(key []byte) []byte {
 func (p *pastIterator) settle() {
 	p.valid = false
 	for p.it.Valid() {
-		key, height, err := p.parse()
-		if err != nil {
+		record := p.it.Key()
+		if len(record) < len(p.prefix)+8 {
+			p.err = fmt.Errorf("%w: history key %x", flat.ErrCorrupt, record)
+			return
+		}
+		p.records = append(p.records[:0], record[:len(record)-8]...)
+		if p.recordHeight() <= p.height {
+			if p.reverse {
+				p.skipKey()
+			} else {
+				// This can land on the next key's first record.
+				p.seekFirstAfter()
+			}
+			continue
+		}
+		value, err := flat.DecodeValue(p.it.Value())
+		// The last record is usually the only one above height. If it is not,
+		// seek, because a hot key can have a record for every block.
+		if p.reverse && p.it.Prev() && p.onKey() && p.recordHeight() > p.height {
+			if p.seekFirstAfter() {
+				value, err = flat.DecodeValue(p.it.Value())
+			}
+		}
+		if err = errors.Join(err, p.it.Error()); err != nil {
 			p.err = err
 			return
 		}
-		if p.reverse && height <= p.height {
-			p.it.SeekLT(p.keyPrefix(key))
-			continue
+		key, rest, err := flat.CutEscaped(p.records[len(p.prefix):])
+		if err != nil || len(rest) != 0 {
+			p.err = fmt.Errorf("%w: history key %x", flat.ErrCorrupt, p.records)
+			return
 		}
-		if p.reverse || height <= p.height {
-			seek := binary.BigEndian.AppendUint64(
-				p.keyPrefix(key), uint64(p.height)+1)
-			// Forward, this can land on the next key's first record.
-			if p.it.SeekGE(seek); !p.reverse {
-				continue
-			}
-			if !p.it.Valid() {
-				// Only a read error can hide the record we came from.
-				break
-			}
-		}
-		p.key = key
-		p.value, p.err = flat.DecodeValue(p.it.Value())
-		p.valid = p.err == nil
+		p.key, p.value, p.valid = key, value, true
 		return
 	}
 	p.err = p.it.Error()
 }
 
-func (p *pastIterator) parse() (key []byte, height int64, err error) {
-	key, rest, err := flat.CutEscaped(p.it.Key()[len(p.prefix):])
-	if err != nil || len(rest) != 8 {
-		return nil, 0, fmt.Errorf("%w: history key %x", flat.ErrCorrupt, p.it.Key())
+// recordHeight is the height in the record under the database iterator.
+func (p *pastIterator) recordHeight() int64 {
+	record := p.it.Key()
+	return int64(binary.BigEndian.Uint64(record[len(record)-8:]))
+}
+
+// onKey reports whether the database iterator is on the current key's records.
+func (p *pastIterator) onKey() bool {
+	return p.it.Valid() && bytes.HasPrefix(p.it.Key(), p.records)
+}
+
+func (p *pastIterator) seekFirstAfter() bool {
+	p.seek = binary.BigEndian.AppendUint64(
+		append(p.seek[:0], p.records...), uint64(p.height)+1)
+	return p.it.SeekGE(p.seek)
+}
+
+// skipKey moves past the current key's records in the walking direction.
+func (p *pastIterator) skipKey() {
+	if !p.reverse {
+		p.it.SeekGE(prefixEnd(p.records))
+		return
 	}
-	return key, int64(binary.BigEndian.Uint64(rest)), nil
+	// Stepping is cheaper than SeekLT unless the key has many records.
+	for i := 0; i < 8 && p.onKey(); i++ {
+		p.it.Prev()
+	}
+	if p.onKey() {
+		p.it.SeekLT(p.records)
+	}
 }
 
 func (p *pastIterator) next() {
-	if p.reverse {
-		p.it.SeekLT(p.keyPrefix(p.key))
-	} else {
-		p.it.SeekGE(prefixEnd(p.keyPrefix(p.key)))
-	}
+	p.skipKey()
 	p.settle()
 }
