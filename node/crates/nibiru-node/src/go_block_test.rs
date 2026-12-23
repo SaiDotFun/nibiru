@@ -130,7 +130,10 @@ fn repo() -> PathBuf {
 
 /// The committed contract of a Go module.
 pub(crate) fn code(module: &str) -> Vec<u8> {
-    let path = format!("x/{module}/x_{module}.wasm.gz");
+    unzipped(&format!("x/{module}/x_{module}.wasm.gz"))
+}
+
+fn unzipped(path: &str) -> Vec<u8> {
     let file = std::fs::File::open(repo().join(path));
     let mut code = vec![];
     flate2::read::GzDecoder::new(file.unwrap())
@@ -181,9 +184,16 @@ fn replay(dir: &Path, file: &File) -> NodeApp {
     let hackatom =
         std::fs::read(repo().join("x/wasm/testdata/hackatom.wasm")).unwrap();
     let oracle = std::fs::read(repo().join("x/oracle/x_oracle.wasm")).unwrap();
+    let registry = unzipped("evm/evmtest/testdata/wasm_20_registry.wasm.gz");
     // Every block asks the second for a due upgrade and the third for the
     // consensus parameters.
-    let codes = [hackatom, code("upgrade"), code("consensus"), oracle];
+    let codes = [
+        hackatom,
+        code("upgrade"),
+        code("consensus"),
+        oracle,
+        registry,
+    ];
     let config = Config {
         wasm_dir: dir.join("wasm"),
         min_gas_prices: vec![],
@@ -333,6 +343,13 @@ fn a_block_of_ethereum_transactions_gives_what_the_go_node_gives() {
         "{count} differences\n{}",
         wrong.join("\n")
     );
+}
+
+#[test]
+fn aliases_and_evm_parameters_are_what_the_go_node_gives() {
+    let file =
+        serde_json::from_str(include_str!("../testdata/alias_block.json"));
+    replay(tempfile::tempdir().unwrap().path(), &file.unwrap());
 }
 
 /// Whatever a client sends is an answer with a code. An `Err` would stop the

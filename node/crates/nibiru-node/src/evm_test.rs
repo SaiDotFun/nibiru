@@ -1,4 +1,5 @@
 use nibiru_node_types::MemStore;
+use nibiru_node_wasm_host::keys;
 
 use super::*;
 use crate::modules::sudo_key;
