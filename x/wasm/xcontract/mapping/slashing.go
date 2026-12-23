@@ -14,28 +14,28 @@ import (
 	slashingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing/types"
 )
 
-// MissedChunkBits is the number of window slots in one "missed_chunks"
-// record. Slot i is chunk i/1024, bit i%1024: byte (i%1024)/8, mask
-// 1<<(i%8). All-zero chunks are not stored.
-const MissedChunkBits = 1024
+// MissedChunkBits is the number of window slots in one x-slashing
+// "chunks" record (m10). Slot i is chunk i/256, bit i%8 of byte (i%256)/8.
+// The value is the raw 32 bytes; chunks without a miss are not stored.
+const MissedChunkBits = 256
 
 // SlashingParams is x-slashing's "params" item.
 type SlashingParams struct {
-	SignedBlocksWindow        int64  `json:"signed_blocks_window"`
-	MinSignedPerWindow        string `json:"min_signed_per_window"`
-	DowntimeJailDurationNanos string `json:"downtime_jail_duration_nanos"`
-	SlashFractionDoubleSign   string `json:"slash_fraction_double_sign"`
-	SlashFractionDowntime     string `json:"slash_fraction_downtime"`
+	SignedBlocksWindow      string `json:"signed_blocks_window"`
+	MinSignedPerWindow      string `json:"min_signed_per_window"`
+	DowntimeJailDurationNs  string `json:"downtime_jail_duration_ns"`
+	SlashFractionDoubleSign string `json:"slash_fraction_double_sign"`
+	SlashFractionDowntime   string `json:"slash_fraction_downtime"`
 }
 
-// SigningInfo is an x-slashing "signing_infos" entry, keyed by consensus
-// address.
+// SigningInfo is an x-slashing "info" entry, keyed by the raw consensus
+// address. Integers are strings, as cosmwasm Int64 and Int128 write them.
 type SigningInfo struct {
-	StartHeight         int64  `json:"start_height"`
-	IndexOffset         int64  `json:"index_offset"`
-	JailedUntil         string `json:"jailed_until"`
+	StartHeight         string `json:"start_height"`
+	IndexOffset         string `json:"index_offset"`
+	JailedUntilNs       string `json:"jailed_until_ns"`
 	Tombstoned          bool   `json:"tombstoned"`
-	MissedBlocksCounter int64  `json:"missed_blocks_counter"`
+	MissedBlocksCounter string `json:"missed_blocks_counter"`
 }
 
 // SlashingTotals holds what the slashing walk proves.
@@ -65,6 +65,9 @@ func MapSlashing(store storetypes.KVStore, out Sink) (SlashingTotals, error) {
 	if err := m.flush(); err != nil {
 		return SlashingTotals{}, err
 	}
+	if err := emit(out, ItemKey("authority"), GovModuleAddr.String()); err != nil {
+		return SlashingTotals{}, err
+	}
 	for cons, n := range m.counters {
 		if n != 0 {
 			return SlashingTotals{}, fmt.Errorf("slashing: %s counts %d misses, no slots set", sdk.ConsAddress(cons), n)
@@ -77,12 +80,12 @@ func (m *slashingMapper) prefixes() []Prefix {
 	return []Prefix{
 		{Key: slashingtypes.ParamsKey, Exact: true, Action: Move, Target: "params",
 			Meaning: "slashing.Params", handle: m.params},
-		{Key: slashingtypes.ValidatorSigningInfoKeyPrefix, Name: "len|consaddr", Action: Move, Target: "signing_infos",
+		{Key: slashingtypes.ValidatorSigningInfoKeyPrefix, Name: "len|consaddr", Action: Move, Target: "info",
 			Meaning: "liveness record per validator (ValidatorSigningInfo)", handle: m.signingInfo},
-		{Key: slashingtypes.ValidatorMissedBlockBitArrayKeyPrefix, Name: "len|consaddr|index(u64 LE)", Action: Move, Target: "missed_chunks",
-			Meaning: "one window slot, true if missed (BoolValue); packed into 1024-bit chunks", handle: m.missed},
-		{Key: slashingtypes.AddrPubkeyRelationKeyPrefix, Name: "len|consaddr", Action: Move, Target: "pubkeys",
-			Meaning: "consensus public key by address (Any)", handle: m.pubkey},
+		{Key: slashingtypes.ValidatorMissedBlockBitArrayKeyPrefix, Name: "len|consaddr|index(u64 LE)", Action: Move, Target: "chunks",
+			Meaning: "one window slot, true if missed (BoolValue); packed into 256-slot chunks", handle: m.missed},
+		{Key: slashingtypes.AddrPubkeyRelationKeyPrefix, Name: "len|consaddr", Action: Drop,
+			Meaning: "consensus public key by address (Any); x-staking's validators hold it", handle: m.pubkey},
 	}
 }
 
@@ -96,11 +99,11 @@ func (m *slashingMapper) params(_, value []byte) error {
 	}
 	m.window = p.SignedBlocksWindow
 	return emit(m.out, ItemKey("params"), SlashingParams{
-		SignedBlocksWindow:        p.SignedBlocksWindow,
-		MinSignedPerWindow:        decString(p.MinSignedPerWindow),
-		DowntimeJailDurationNanos: fmt.Sprint(p.DowntimeJailDuration.Nanoseconds()),
-		SlashFractionDoubleSign:   decString(p.SlashFractionDoubleSign),
-		SlashFractionDowntime:     decString(p.SlashFractionDowntime),
+		SignedBlocksWindow:      fmt.Sprint(p.SignedBlocksWindow),
+		MinSignedPerWindow:      decString(p.MinSignedPerWindow),
+		DowntimeJailDurationNs:  fmt.Sprint(p.DowntimeJailDuration.Nanoseconds()),
+		SlashFractionDoubleSign: decString(p.SlashFractionDoubleSign),
+		SlashFractionDowntime:   decString(p.SlashFractionDowntime),
 	})
 }
 
@@ -116,21 +119,21 @@ func (m *slashingMapper) signingInfo(rest, value []byte) error {
 	if err := s.Unmarshal(value); err != nil {
 		return err
 	}
+	if len(cons) != 20 {
+		return fmt.Errorf("consensus address of %d bytes", len(cons))
+	}
 	if s.Address != sdk.ConsAddress(cons).String() {
 		return fmt.Errorf("signing info for %s stored under %s", s.Address, sdk.ConsAddress(cons))
 	}
 	if s.MissedBlocksCounter < 0 || s.IndexOffset < 0 {
 		return fmt.Errorf("negative counter or offset")
 	}
-	jailed, err := nanos(s.JailedUntil)
-	if err != nil {
-		return err
-	}
 	m.counters[string(cons)] = s.MissedBlocksCounter
 	m.totals.SigningInfos++
-	return emit(m.out, MapKey("signing_infos", []byte(s.Address)), SigningInfo{
-		StartHeight: s.StartHeight, IndexOffset: s.IndexOffset, JailedUntil: jailed,
-		Tombstoned: s.Tombstoned, MissedBlocksCounter: s.MissedBlocksCounter,
+	return emit(m.out, MapKey("info", cons), SigningInfo{
+		StartHeight: fmt.Sprint(s.StartHeight), IndexOffset: fmt.Sprint(s.IndexOffset),
+		JailedUntilNs: unixNanos(s.JailedUntil), Tombstoned: s.Tombstoned,
+		MissedBlocksCounter: fmt.Sprint(s.MissedBlocksCounter),
 	})
 }
 
@@ -196,8 +199,8 @@ func (m *slashingMapper) flush() error {
 		if bytes.Count(chunk, []byte{0}) == chunkBytes {
 			continue
 		}
-		key := MapKey("missed_chunks", []byte(cons.String()), U64Key(uint64(i/chunkBytes)))
-		if err := emit(m.out, key, chunk); err != nil {
+		key := MapKey("chunks", m.cur, U32Key(uint32(i/chunkBytes)))
+		if err := m.out(key, chunk); err != nil {
 			return err
 		}
 	}
@@ -217,12 +220,12 @@ func (m *slashingMapper) pubkey(rest, value []byte) error {
 	if err := a.Unmarshal(value); err != nil {
 		return err
 	}
-	pk, cpk, err := pubKeyFromAny(&a)
+	pk, err := pubKeyFromAny(&a)
 	if err != nil {
 		return err
 	}
-	if !bytes.Equal(cpk.Address(), cons) {
+	if !bytes.Equal(pk.Address(), cons) {
 		return fmt.Errorf("public key address differs from its key")
 	}
-	return emit(m.out, MapKey("pubkeys", []byte(sdk.ConsAddress(cons).String())), pk)
+	return nil
 }

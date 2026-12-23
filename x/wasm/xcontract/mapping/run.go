@@ -23,12 +23,12 @@ type Report struct {
 }
 
 // MapAll maps every module in turn, sending each module's records to
-// sink(module), then reconciles the module totals against bank balances:
+// sink(module). blocked lists the addresses x-bank must refuse to pay. Then reconciles the module totals against bank balances:
 // staking pools, the distribution account and the gov deposit account.
-func MapAll(s Stores, sink func(module string) Sink) (Report, error) {
+func MapAll(s Stores, blocked []string, sink func(module string) Sink) (Report, error) {
 	var r Report
 	var err error
-	if r.Bank, err = MapBank(s.Bank, sink("bank")); err != nil {
+	if r.Bank, err = MapBank(s.Bank, blocked, sink("bank")); err != nil {
 		return r, err
 	}
 	if r.Staking, err = MapStaking(s.Staking, sink("staking")); err != nil {
@@ -37,7 +37,7 @@ func MapAll(s Stores, sink func(module string) Sink) (Report, error) {
 	if r.Slashing, err = MapSlashing(s.Slashing, sink("slashing")); err != nil {
 		return r, err
 	}
-	if r.Distribution, err = MapDistribution(s.Distribution, sink("distribution")); err != nil {
+	if r.Distribution, err = MapDistribution(s.Distribution, r.Staking.BondDenom, sink("distribution")); err != nil {
 		return r, err
 	}
 	if r.Gov, err = MapGov(s.Gov, sink("gov")); err != nil {

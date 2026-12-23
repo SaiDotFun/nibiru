@@ -1,6 +1,7 @@
 // Package mapping converts the state of the Go staking, slashing,
 // distribution, gov, tokenfactory and bank stores into the storage records of
-// the contracts that replace them.
+// the contracts that replace them, in the layouts those contracts publish in
+// their src/state.rs. Bank, staking and gov keep the Go keys and bytes.
 //
 // Each module mapper walks its store once in key order and hands each
 // contract record to a Sink as soon as it is built, so memory stays bounded
@@ -21,8 +22,12 @@ import (
 type Action string
 
 const (
-	// Move: each record becomes one or more contract records.
+	// Copy: the record keeps its Go key and value bytes in the contract.
+	Copy Action = "copy"
+	// Move: the record becomes a contract record in another form, at Target.
 	Move Action = "move"
+	// Keep: the record stays in the host's store; the contract never owns it.
+	Keep Action = "keep"
 	// Check: a derived index. Each entry is checked against its primary
 	// record; the contract keeps its own index.
 	Check Action = "check"
@@ -87,4 +92,9 @@ func match(table []Prefix, key []byte) *Prefix {
 		}
 	}
 	return best
+}
+
+// joinKey rebuilds a full key from its prefix and the rest, in new memory.
+func joinKey(prefix, rest []byte) []byte {
+	return append(append(make([]byte, 0, len(prefix)+len(rest)), prefix...), rest...)
 }

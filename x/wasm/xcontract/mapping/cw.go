@@ -1,9 +1,11 @@
 package mapping
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"time"
 
 	sdkmath "cosmossdk.io/math"
@@ -12,7 +14,7 @@ import (
 )
 
 // Sink receives each contract storage record as soon as it is produced. The
-// key is local to the contract, as cw-storage-plus writes it.
+// key is local to the contract. Key and value are valid only during the call.
 type Sink func(key, value []byte) error
 
 // ItemKey is the storage key of a cw-storage-plus Item.
@@ -39,47 +41,39 @@ func lengthPrefixed(out, part []byte) []byte {
 	return append(out, part...)
 }
 
+// U32Key encodes a u32 key part: big-endian.
+func U32Key(v uint32) []byte { return binary.BigEndian.AppendUint32(nil, v) }
+
 // U64Key encodes a u64 key part the way cw-storage-plus does: big-endian.
 func U64Key(v uint64) []byte { return binary.BigEndian.AppendUint64(nil, v) }
 
-// emit encodes value as JSON and passes it to the sink.
+// emit encodes value as JSON the way serde_json does (no HTML escaping)
+// and passes it to the sink.
 func emit(out Sink, key []byte, value any) error {
-	bz, err := json.Marshal(value)
-	if err != nil {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(value); err != nil {
 		return fmt.Errorf("encode %q: %w", key, err)
 	}
-	return out(key, bz)
+	return out(key, bytes.TrimSuffix(buf.Bytes(), []byte("\n")))
 }
 
-// Coin is a cosmwasm Coin: the amount is a decimal string.
-type Coin struct {
-	Denom  string `json:"denom"`
-	Amount string `json:"amount"`
-}
-
-// DecCoin is a coin with an 18-decimal amount, written as a decimal string.
+// DecCoin is a coin with a Go LegacyDec amount ("1.500000000000000000").
 type DecCoin struct {
 	Denom  string `json:"denom"`
 	Amount string `json:"amount"`
 }
 
-func coinsJSON(coins sdk.Coins) []Coin {
-	out := make([]Coin, 0, len(coins))
-	for _, c := range coins {
-		out = append(out, Coin{Denom: c.Denom, Amount: c.Amount.String()})
-	}
-	return out
-}
-
 func decCoinsJSON(coins sdk.DecCoins) []DecCoin {
 	out := make([]DecCoin, 0, len(coins))
 	for _, c := range coins {
-		out = append(out, DecCoin{Denom: c.Denom, Amount: decString(c.Amount)})
+		out = append(out, DecCoin{Denom: c.Denom, Amount: c.Amount.String()})
 	}
 	return out
 }
 
-// decString writes a Dec without trailing zeros, as cosmwasm Decimal256
+// decString writes a Dec without trailing zeros, as cosmwasm Decimal
 // serializes: "1.5", "2", "0".
 func decString(d sdkmath.LegacyDec) string {
 	s := d.String()
@@ -95,22 +89,11 @@ func decString(d sdkmath.LegacyDec) string {
 	return s
 }
 
-// nanos writes a time as cosmwasm Timestamp does: nanoseconds since the Unix
-// epoch as a decimal string. Times before the epoch are rejected.
-func nanos(t time.Time) (string, error) {
-	n := t.UnixNano()
-	if n < 0 || t.Year() > 2262 {
-		return "", fmt.Errorf("time %s outside the Timestamp range", t)
-	}
-	return fmt.Sprint(n), nil
-}
-
-func mustNanos(t time.Time) string {
-	s, err := nanos(t)
-	if err != nil {
-		panic(err)
-	}
-	return s
+// unixNanos is a time as signed nanoseconds since the Unix epoch, exact for
+// any time, including Go's zero time.
+func unixNanos(t time.Time) string {
+	n := new(big.Int).Mul(big.NewInt(t.Unix()), big.NewInt(1_000_000_000))
+	return n.Add(n, big.NewInt(int64(t.Nanosecond()))).String()
 }
 
 // lpSplit reads one address with a one-byte length prefix from the front of

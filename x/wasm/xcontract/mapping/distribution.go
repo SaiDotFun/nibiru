@@ -15,37 +15,38 @@ import (
 // DistributionModuleAddr holds outstanding rewards and the community pool.
 var DistributionModuleAddr = authtypes.NewModuleAddress(distrtypes.ModuleName)
 
-// DistrParams is x-distribution's "params" item.
+// x-distribution's layout (m11): raw address bytes in keys, JSON values,
+// decimals as Go LegacyDec strings.
+
+type DistrConfig struct {
+	Authority     string `json:"authority"`
+	ModuleAccount string `json:"module_account"`
+	BaseDenom     string `json:"base_denom"`
+}
+
 type DistrParams struct {
 	CommunityTax        string `json:"community_tax"`
-	BaseProposerReward  string `json:"base_proposer_reward"`
-	BonusProposerReward string `json:"bonus_proposer_reward"`
 	WithdrawAddrEnabled bool   `json:"withdraw_addr_enabled"`
 }
 
-type FeePool struct {
-	CommunityPool []DecCoin `json:"community_pool"`
+// ValidatorRewards joins Go's current rewards, commission and outstanding
+// rewards of one validator.
+type ValidatorRewards struct {
+	Period      uint64    `json:"period"`
+	Current     []DecCoin `json:"current"`
+	Commission  []DecCoin `json:"commission"`
+	Outstanding []DecCoin `json:"outstanding"`
+}
+
+type HistoricalRewards struct {
+	Ratio      []DecCoin `json:"ratio"`
+	References uint32    `json:"references"`
 }
 
 type StartingInfo struct {
 	PreviousPeriod uint64 `json:"previous_period"`
 	Stake          string `json:"stake"`
 	Height         uint64 `json:"height"`
-}
-
-type HistoricalRewards struct {
-	CumulativeRewardRatio []DecCoin `json:"cumulative_reward_ratio"`
-	ReferenceCount        uint32    `json:"reference_count"`
-}
-
-type CurrentRewards struct {
-	Rewards []DecCoin `json:"rewards"`
-	Period  uint64    `json:"period"`
-}
-
-type SlashEvent struct {
-	ValidatorPeriod uint64 `json:"validator_period"`
-	Fraction        string `json:"fraction"`
 }
 
 // DistrTotals holds what the distribution walk proves.
@@ -63,15 +64,15 @@ type distrMapper struct {
 	outstanding sdk.DecCoins
 	pool        sdk.DecCoins
 	refs        uint64 // sum of historical reference counts
-	holders     uint64 // validators, delegators and slash events holding a reference
-	totals      DistrTotals
+	holders     uint64 // current periods, delegations and slash events holding one
 }
 
 // MapDistribution streams the x/distribution store into x-distribution
-// records. It checks commission against outstanding rewards and historical
-// reference counts against their holders, and returns the balance the
-// module account must hold.
-func MapDistribution(store storetypes.KVStore, out Sink) (DistrTotals, error) {
+// records. bondDenom is the staking bond denom, which x-distribution names
+// in its config. It checks commission against outstanding rewards and
+// historical reference counts against their holders, and returns the
+// balance the module account must hold.
+func MapDistribution(store storetypes.KVStore, bondDenom string, out Sink) (DistrTotals, error) {
 	m := &distrMapper{store: store, out: out, outstanding: sdk.DecCoins{}, pool: sdk.DecCoins{}}
 	if err := walk("distribution", store, m.prefixes()); err != nil {
 		return DistrTotals{}, err
@@ -79,33 +80,37 @@ func MapDistribution(store storetypes.KVStore, out Sink) (DistrTotals, error) {
 	if m.refs != m.holders {
 		return DistrTotals{}, fmt.Errorf("distribution: reference counts sum to %d, %d holders", m.refs, m.holders)
 	}
+	if err := emit(out, ItemKey("config"), DistrConfig{
+		Authority: GovModuleAddr.String(), ModuleAccount: DistributionModuleAddr.String(), BaseDenom: bondDenom,
+	}); err != nil {
+		return DistrTotals{}, err
+	}
 	expected, _ := m.outstanding.Add(m.pool...).TruncateDecimal()
-	m.totals = DistrTotals{Outstanding: m.outstanding, CommunityPool: m.pool, Expected: expected}
-	return m.totals, nil
+	return DistrTotals{Outstanding: m.outstanding, CommunityPool: m.pool, Expected: expected}, nil
 }
 
 func (m *distrMapper) prefixes() []Prefix {
 	return []Prefix{
-		{Key: distrtypes.FeePoolKey, Exact: true, Action: Move, Target: "fee_pool",
+		{Key: distrtypes.FeePoolKey, Exact: true, Action: Move, Target: "pool",
 			Meaning: "community pool (FeePool)", handle: m.feePool},
-		{Key: distrtypes.ProposerKey, Exact: true, Action: Move, Target: "previous_proposer",
-			Meaning: "consensus address of the last block's proposer (BytesValue)", handle: m.proposer},
-		{Key: distrtypes.ValidatorOutstandingRewardsPrefix, Name: "len|valoper", Action: Move, Target: "outstanding",
-			Meaning: "rewards not yet withdrawn, commission included (ValidatorOutstandingRewards)", handle: m.outstandingEntry},
-		{Key: distrtypes.DelegatorWithdrawAddrPrefix, Name: "len|delegator", Action: Move, Target: "withdraw_addrs",
+		{Key: distrtypes.ProposerKey, Exact: true, Action: Drop,
+			Meaning: "last block's proposer (BytesValue); only genesis export read it", handle: m.proposer},
+		{Key: distrtypes.ValidatorOutstandingRewardsPrefix, Name: "len|valoper", Action: Move, Target: "v",
+			Meaning: "rewards not yet withdrawn, commission included; joined into v", handle: m.outstandingEntry},
+		{Key: distrtypes.DelegatorWithdrawAddrPrefix, Name: "len|delegator", Action: Move, Target: "w",
 			Meaning: "reward recipient address (raw bytes)", handle: m.withdrawAddr},
-		{Key: distrtypes.DelegatorStartingInfoPrefix, Name: "len|valoper|len|delegator", Action: Move, Target: "starting_infos",
+		{Key: distrtypes.DelegatorStartingInfoPrefix, Name: "len|valoper|len|delegator", Action: Move, Target: "d",
 			Meaning: "period and stake when the delegation last claimed (DelegatorStartingInfo)", handle: m.startingInfo},
-		{Key: distrtypes.ValidatorHistoricalRewardsPrefix, Name: "len|valoper|period(u64 LE)", Action: Move, Target: "historical_rewards",
+		{Key: distrtypes.ValidatorHistoricalRewardsPrefix, Name: "len|valoper|period(u64 LE)", Action: Move, Target: "h",
 			Meaning: "cumulative reward ratio per period (ValidatorHistoricalRewards)", handle: m.historical},
-		{Key: distrtypes.ValidatorCurrentRewardsPrefix, Name: "len|valoper", Action: Move, Target: "current_rewards",
-			Meaning: "rewards of the open period (ValidatorCurrentRewards)", handle: m.current},
-		{Key: distrtypes.ValidatorAccumulatedCommissionPrefix, Name: "len|valoper", Action: Move, Target: "commission",
-			Meaning: "commission not yet withdrawn (ValidatorAccumulatedCommission)", handle: m.commission},
-		{Key: distrtypes.ValidatorSlashEventPrefix, Name: "len|valoper|height(u64 BE)|period(u64 BE)", Action: Move, Target: "slash_events",
+		{Key: distrtypes.ValidatorCurrentRewardsPrefix, Name: "len|valoper", Action: Move, Target: "v",
+			Meaning: "rewards of the open period; written to v with commission and outstanding", handle: m.current},
+		{Key: distrtypes.ValidatorAccumulatedCommissionPrefix, Name: "len|valoper", Action: Move, Target: "v",
+			Meaning: "commission not yet withdrawn; joined into v", handle: m.commission},
+		{Key: distrtypes.ValidatorSlashEventPrefix, Name: "len|valoper|height(u64 BE)|period(u64 BE)", Action: Move, Target: "s",
 			Meaning: "slash fraction applied at a height (ValidatorSlashEvent)", handle: m.slashEvent},
 		{Key: distrtypes.ParamsKey, Exact: true, Action: Move, Target: "params",
-			Meaning: "distribution.Params", handle: m.params},
+			Meaning: "distribution.Params; the deprecated proposer rewards are dropped", handle: m.params},
 	}
 }
 
@@ -114,6 +119,14 @@ func validDecCoins(c sdk.DecCoins) error {
 		return fmt.Errorf("invalid dec coins %s", c)
 	}
 	return nil
+}
+
+func oneAddr(rest []byte) ([]byte, error) {
+	a, tail, err := lpSplit(rest)
+	if err != nil {
+		return nil, err
+	}
+	return a, noRest(tail)
 }
 
 func (m *distrMapper) feePool(_, value []byte) error {
@@ -125,26 +138,35 @@ func (m *distrMapper) feePool(_, value []byte) error {
 		return err
 	}
 	m.pool = p.CommunityPool
-	return emit(m.out, ItemKey("fee_pool"), FeePool{CommunityPool: decCoinsJSON(p.CommunityPool)})
+	return emit(m.out, ItemKey("pool"), decCoinsJSON(p.CommunityPool))
 }
 
 func (m *distrMapper) proposer(_, value []byte) error {
 	var b gogotypes.BytesValue
-	if err := b.Unmarshal(value); err != nil {
-		return err
-	}
-	if len(b.Value) == 0 {
-		return emit(m.out, ItemKey("previous_proposer"), "")
-	}
-	return emit(m.out, ItemKey("previous_proposer"), sdk.ConsAddress(b.Value).String())
+	return b.Unmarshal(value)
 }
 
-func oneAddr(rest []byte) ([]byte, error) {
-	a, tail, err := lpSplit(rest)
+// decCoinsAt reads one per-validator DecCoins record; absent is empty.
+func (m *distrMapper) decCoinsAt(key []byte, field func([]byte) (sdk.DecCoins, error)) (sdk.DecCoins, error) {
+	bz := m.store.Get(key)
+	if bz == nil {
+		return sdk.DecCoins{}, nil
+	}
+	c, err := field(bz)
 	if err != nil {
 		return nil, err
 	}
-	return a, noRest(tail)
+	return c, validDecCoins(c)
+}
+
+func outstandingOf(bz []byte) (sdk.DecCoins, error) {
+	var r distrtypes.ValidatorOutstandingRewards
+	return r.Rewards, r.Unmarshal(bz)
+}
+
+func commissionOf(bz []byte) (sdk.DecCoins, error) {
+	var c distrtypes.ValidatorAccumulatedCommission
+	return c.Commission, c.Unmarshal(bz)
 }
 
 func (m *distrMapper) outstandingEntry(rest, value []byte) error {
@@ -152,15 +174,18 @@ func (m *distrMapper) outstandingEntry(rest, value []byte) error {
 	if err != nil {
 		return err
 	}
-	var r distrtypes.ValidatorOutstandingRewards
-	if err := r.Unmarshal(value); err != nil {
+	r, err := outstandingOf(value)
+	if err != nil {
 		return err
 	}
-	if err := validDecCoins(r.Rewards); err != nil {
+	if err := validDecCoins(r); err != nil {
 		return err
 	}
-	m.outstanding = m.outstanding.Add(r.Rewards...)
-	return emit(m.out, MapKey("outstanding", valoper(op)), decCoinsJSON(r.Rewards))
+	if !m.store.Has(distrtypes.GetValidatorCurrentRewardsKey(op)) {
+		return fmt.Errorf("outstanding rewards without current rewards")
+	}
+	m.outstanding = m.outstanding.Add(r...)
+	return nil
 }
 
 func (m *distrMapper) withdrawAddr(rest, value []byte) error {
@@ -171,7 +196,7 @@ func (m *distrMapper) withdrawAddr(rest, value []byte) error {
 	if err := sdk.VerifyAddressFormat(value); err != nil {
 		return err
 	}
-	return emit(m.out, MapKey("withdraw_addrs", accaddr(del)), sdk.AccAddress(value).String())
+	return emit(m.out, MapKey("w", del), value)
 }
 
 func (m *distrMapper) startingInfo(rest, value []byte) error {
@@ -184,8 +209,8 @@ func (m *distrMapper) startingInfo(rest, value []byte) error {
 		return err
 	}
 	m.holders++
-	return emit(m.out, MapKey("starting_infos", valoper(op), accaddr(del)), StartingInfo{
-		PreviousPeriod: s.PreviousPeriod, Stake: decString(s.Stake), Height: s.Height,
+	return emit(m.out, MapKey("d", op, del), StartingInfo{
+		PreviousPeriod: s.PreviousPeriod, Stake: s.Stake.String(), Height: s.Height,
 	})
 }
 
@@ -206,8 +231,8 @@ func (m *distrMapper) historical(rest, value []byte) error {
 		return fmt.Errorf("reference count %d", h.ReferenceCount)
 	}
 	m.refs += uint64(h.ReferenceCount)
-	return emit(m.out, MapKey("historical_rewards", valoper(op), U64Key(period)), HistoricalRewards{
-		CumulativeRewardRatio: decCoinsJSON(h.CumulativeRewardRatio), ReferenceCount: h.ReferenceCount,
+	return emit(m.out, MapKey("h", op, U64Key(period)), HistoricalRewards{
+		Ratio: decCoinsJSON(h.CumulativeRewardRatio), References: h.ReferenceCount,
 	})
 }
 
@@ -220,9 +245,24 @@ func (m *distrMapper) current(rest, value []byte) error {
 	if err := c.Unmarshal(value); err != nil {
 		return err
 	}
+	if err := validDecCoins(c.Rewards); err != nil {
+		return err
+	}
+	out, err := m.decCoinsAt(distrtypes.GetValidatorOutstandingRewardsKey(op), outstandingOf)
+	if err != nil {
+		return err
+	}
+	com, err := m.decCoinsAt(distrtypes.GetValidatorAccumulatedCommissionKey(op), commissionOf)
+	if err != nil {
+		return err
+	}
+	if _, neg := out.SafeSub(com); neg {
+		return fmt.Errorf("commission %s exceeds outstanding %s", com, out)
+	}
 	m.holders++ // the open period holds one reference to the previous one
-	return emit(m.out, MapKey("current_rewards", valoper(op)), CurrentRewards{
-		Rewards: decCoinsJSON(c.Rewards), Period: c.Period,
+	return emit(m.out, MapKey("v", op), ValidatorRewards{
+		Period: c.Period, Current: decCoinsJSON(c.Rewards),
+		Commission: decCoinsJSON(com), Outstanding: decCoinsJSON(out),
 	})
 }
 
@@ -231,23 +271,13 @@ func (m *distrMapper) commission(rest, value []byte) error {
 	if err != nil {
 		return err
 	}
-	var c distrtypes.ValidatorAccumulatedCommission
-	if err := c.Unmarshal(value); err != nil {
+	if _, err := commissionOf(value); err != nil {
 		return err
 	}
-	if err := validDecCoins(c.Commission); err != nil {
-		return err
+	if !m.store.Has(distrtypes.GetValidatorCurrentRewardsKey(op)) {
+		return fmt.Errorf("commission without current rewards")
 	}
-	var o distrtypes.ValidatorOutstandingRewards
-	if bz := m.store.Get(distrtypes.GetValidatorOutstandingRewardsKey(op)); bz != nil {
-		if err := o.Unmarshal(bz); err != nil {
-			return err
-		}
-	}
-	if _, neg := o.Rewards.SafeSub(c.Commission); neg {
-		return fmt.Errorf("commission %s exceeds outstanding %s", c.Commission, o.Rewards)
-	}
-	return emit(m.out, MapKey("commission", valoper(op)), decCoinsJSON(c.Commission))
+	return nil
 }
 
 func (m *distrMapper) slashEvent(rest, value []byte) error {
@@ -274,9 +304,7 @@ func (m *distrMapper) slashEvent(rest, value []byte) error {
 		return fmt.Errorf("slash event period %d stored under %d", e.ValidatorPeriod, period)
 	}
 	m.holders++
-	return emit(m.out, MapKey("slash_events", valoper(op), U64Key(height), U64Key(period)), SlashEvent{
-		ValidatorPeriod: e.ValidatorPeriod, Fraction: decString(e.Fraction),
-	})
+	return emit(m.out, MapKey("s", op, U64Key(height), U64Key(period)), e.Fraction.String())
 }
 
 func (m *distrMapper) params(_, value []byte) error {
@@ -285,9 +313,6 @@ func (m *distrMapper) params(_, value []byte) error {
 		return err
 	}
 	return emit(m.out, ItemKey("params"), DistrParams{
-		CommunityTax:        decString(p.CommunityTax),
-		BaseProposerReward:  decString(p.BaseProposerReward),
-		BonusProposerReward: decString(p.BonusProposerReward),
-		WithdrawAddrEnabled: p.WithdrawAddrEnabled,
+		CommunityTax: p.CommunityTax.String(), WithdrawAddrEnabled: p.WithdrawAddrEnabled,
 	})
 }

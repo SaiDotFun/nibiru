@@ -12,63 +12,9 @@ import (
 	govv1 "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1"
 )
 
-// GovModuleAddr holds every deposit until it is refunded or burned.
+// GovModuleAddr holds every deposit until it is refunded or burned. It is
+// also the authority of every moved module (D7).
 var GovModuleAddr = authtypes.NewModuleAddress(govtypes.ModuleName)
-
-// GovParams is x-gov's "params" item.
-type GovParams struct {
-	MinDeposit                 []Coin `json:"min_deposit"`
-	MaxDepositPeriodNanos      string `json:"max_deposit_period_nanos"`
-	VotingPeriodNanos          string `json:"voting_period_nanos"`
-	Quorum                     string `json:"quorum"`
-	Threshold                  string `json:"threshold"`
-	VetoThreshold              string `json:"veto_threshold"`
-	MinInitialDepositRatio     string `json:"min_initial_deposit_ratio"`
-	BurnVoteQuorum             bool   `json:"burn_vote_quorum"`
-	BurnProposalDepositPrevote bool   `json:"burn_proposal_deposit_prevote"`
-	BurnVoteVeto               bool   `json:"burn_vote_veto"`
-}
-
-// AnyMsg is a proposal message kept in its protobuf form.
-type AnyMsg struct {
-	TypeURL string `json:"type_url"`
-	Value   []byte `json:"value"`
-}
-
-type TallyResult struct {
-	Yes        string `json:"yes"`
-	Abstain    string `json:"abstain"`
-	No         string `json:"no"`
-	NoWithVeto string `json:"no_with_veto"`
-}
-
-// Proposal is an x-gov "proposals" entry. Times are nanosecond strings,
-// empty when unset.
-type Proposal struct {
-	ID               uint64       `json:"id"`
-	Messages         []AnyMsg     `json:"messages"`
-	Status           string       `json:"status"`
-	FinalTallyResult *TallyResult `json:"final_tally_result"`
-	SubmitTime       string       `json:"submit_time"`
-	DepositEndTime   string       `json:"deposit_end_time"`
-	TotalDeposit     []Coin       `json:"total_deposit"`
-	VotingStartTime  string       `json:"voting_start_time"`
-	VotingEndTime    string       `json:"voting_end_time"`
-	Metadata         string       `json:"metadata"`
-	Title            string       `json:"title"`
-	Summary          string       `json:"summary"`
-	Proposer         string       `json:"proposer"`
-}
-
-type VoteOption struct {
-	Option string `json:"option"`
-	Weight string `json:"weight"`
-}
-
-type Vote struct {
-	Options  []VoteOption `json:"options"`
-	Metadata string       `json:"metadata"`
-}
 
 // GovTotals holds what the gov walk proves.
 type GovTotals struct {
@@ -87,8 +33,9 @@ type govMapper struct {
 	totals   GovTotals
 }
 
-// MapGov streams the x/gov store into x-gov records. It checks the queues
-// against proposal status and times, and each proposal's stored deposits
+// MapGov streams the x/gov store unchanged: x-gov imports the raw Go records
+// (m13's ImportMsg::Records). It checks every record, the queues against
+// proposal status and end times, and each proposal's stored deposits
 // against its total deposit.
 func MapGov(store storetypes.KVStore, out Sink) (GovTotals, error) {
 	m := &govMapper{store: store, out: out, totalDep: map[uint64]sdk.Coins{}, summed: map[uint64]sdk.Coins{}}
@@ -109,38 +56,27 @@ func MapGov(store storetypes.KVStore, out Sink) (GovTotals, error) {
 
 func (m *govMapper) prefixes() []Prefix {
 	return []Prefix{
-		{Key: govtypes.ProposalsKeyPrefix, Name: "id", Action: Move, Target: "proposals",
+		{Key: govtypes.ProposalsKeyPrefix, Name: "id", Action: Copy,
 			Meaning: "proposal (gov v1 Proposal)", handle: m.proposal},
-		{Key: govtypes.ActiveProposalQueuePrefix, Name: "time|id", Action: Move, Target: "active_queue",
+		{Key: govtypes.ActiveProposalQueuePrefix, Name: "time|id", Action: Copy,
 			Meaning: "proposals in voting, by voting end time; value is the id", handle: m.activeQueue},
-		{Key: govtypes.InactiveProposalQueuePrefix, Name: "time|id", Action: Move, Target: "inactive_queue",
+		{Key: govtypes.InactiveProposalQueuePrefix, Name: "time|id", Action: Copy,
 			Meaning: "proposals collecting deposits, by deposit end time; value is the id", handle: m.inactiveQueue},
-		{Key: govtypes.ProposalIDKey, Exact: true, Action: Move, Target: "next_proposal_id",
+		{Key: govtypes.ProposalIDKey, Exact: true, Action: Copy,
 			Meaning: "next proposal id (u64 big-endian)", handle: m.proposalID},
-		{Key: govtypes.VotingPeriodProposalKeyPrefix, Name: "id", Action: Check,
+		{Key: govtypes.VotingPeriodProposalKeyPrefix, Name: "id", Action: Copy,
 			Meaning: "marker for proposals in voting; must match the status", handle: m.votingMarker},
-		{Key: govtypes.DepositsKeyPrefix, Name: "id|len|depositor", Action: Move, Target: "deposits",
+		{Key: govtypes.DepositsKeyPrefix, Name: "id|len|depositor", Action: Copy,
 			Meaning: "deposit of one depositor (gov v1 Deposit)", handle: m.deposit},
-		{Key: govtypes.VotesKeyPrefix, Name: "id|len|voter", Action: Move, Target: "votes",
+		{Key: govtypes.VotesKeyPrefix, Name: "id|len|voter", Action: Copy,
 			Meaning: "vote of one voter (gov v1 Vote)", handle: m.vote},
-		{Key: govtypes.ParamsKey, Exact: true, Action: Move, Target: "params",
+		{Key: govtypes.ParamsKey, Exact: true, Action: Copy,
 			Meaning: "gov v1 Params", handle: m.params},
 	}
 }
 
-func optNanos(t *time.Time) (string, error) {
-	if t == nil {
-		return "", nil
-	}
-	return nanos(*t)
-}
-
-var statusNames = map[govv1.ProposalStatus]string{
-	govv1.StatusDepositPeriod: "deposit_period",
-	govv1.StatusVotingPeriod:  "voting_period",
-	govv1.StatusPassed:        "passed",
-	govv1.StatusRejected:      "rejected",
-	govv1.StatusFailed:        "failed",
+func (m *govMapper) copyOf(prefix, rest, value []byte) error {
+	return m.out(joinKey(prefix, rest), value)
 }
 
 func (m *govMapper) getProposal(id uint64) (*govv1.Proposal, error) {
@@ -167,31 +103,8 @@ func (m *govMapper) proposal(rest, value []byte) error {
 	if p.Id != id {
 		return fmt.Errorf("proposal %d stored under %d", p.Id, id)
 	}
-	status, ok := statusNames[p.Status]
-	if !ok {
+	if p.Status < govv1.StatusDepositPeriod || p.Status > govv1.StatusFailed {
 		return fmt.Errorf("unknown proposal status %d", p.Status)
-	}
-	rec := Proposal{
-		ID: id, Status: status, Messages: []AnyMsg{},
-		TotalDeposit: coinsJSON(p.TotalDeposit),
-		Metadata:     p.Metadata, Title: p.Title, Summary: p.Summary, Proposer: p.Proposer,
-	}
-	for _, msg := range p.Messages {
-		rec.Messages = append(rec.Messages, AnyMsg{TypeURL: msg.TypeUrl, Value: msg.Value})
-	}
-	if t := p.FinalTallyResult; t != nil {
-		rec.FinalTallyResult = &TallyResult{Yes: t.YesCount, Abstain: t.AbstainCount, No: t.NoCount, NoWithVeto: t.NoWithVetoCount}
-	}
-	for _, f := range []struct {
-		dst *string
-		t   *time.Time
-	}{
-		{&rec.SubmitTime, p.SubmitTime}, {&rec.DepositEndTime, p.DepositEndTime},
-		{&rec.VotingStartTime, p.VotingStartTime}, {&rec.VotingEndTime, p.VotingEndTime},
-	} {
-		if *f.dst, err = optNanos(f.t); err != nil {
-			return err
-		}
 	}
 	total := sdk.Coins(p.TotalDeposit)
 	if !total.IsValid() && !total.Empty() {
@@ -200,12 +113,11 @@ func (m *govMapper) proposal(rest, value []byte) error {
 	m.totalDep[id] = total
 	m.maxID = max(m.maxID, id)
 	m.totals.Proposals++
-	return emit(m.out, MapKey("proposals", U64Key(id)), rec)
+	return m.copyOf(govtypes.ProposalsKeyPrefix, rest, value)
 }
 
-// queue checks one queue entry against its proposal and writes it as
-// (end time in nanoseconds, id) -> empty object.
-func (m *govMapper) queue(name string, rest, value []byte, want govv1.ProposalStatus, end func(*govv1.Proposal) *time.Time) error {
+// queue checks one queue entry against its proposal.
+func (m *govMapper) queue(prefix, rest, value []byte, want govv1.ProposalStatus, end func(*govv1.Proposal) *time.Time) error {
 	if len(rest) < 9 {
 		return fmt.Errorf("short queue key")
 	}
@@ -223,30 +135,27 @@ func (m *govMapper) queue(name string, rest, value []byte, want govv1.ProposalSt
 		return err
 	}
 	if p.Status != want || end(p) == nil || !end(p).Equal(t) {
-		return fmt.Errorf("proposal %d in %s does not match its status or end time", id, name)
+		return fmt.Errorf("queued proposal %d does not match its status or end time", id)
 	}
-	if _, err := nanos(t); err != nil {
-		return err
-	}
-	return emit(m.out, MapKey(name, U64Key(uint64(t.UnixNano())), idbz), struct{}{})
+	return m.copyOf(prefix, rest, value)
 }
 
 func (m *govMapper) activeQueue(rest, value []byte) error {
-	return m.queue("active_queue", rest, value, govv1.StatusVotingPeriod,
+	return m.queue(govtypes.ActiveProposalQueuePrefix, rest, value, govv1.StatusVotingPeriod,
 		func(p *govv1.Proposal) *time.Time { return p.VotingEndTime })
 }
 
 func (m *govMapper) inactiveQueue(rest, value []byte) error {
-	return m.queue("inactive_queue", rest, value, govv1.StatusDepositPeriod,
+	return m.queue(govtypes.InactiveProposalQueuePrefix, rest, value, govv1.StatusDepositPeriod,
 		func(p *govv1.Proposal) *time.Time { return p.DepositEndTime })
 }
 
-func (m *govMapper) proposalID(_, value []byte) error {
+func (m *govMapper) proposalID(rest, value []byte) error {
 	if len(value) != 8 {
 		return fmt.Errorf("proposal id length %d", len(value))
 	}
 	m.nextID = sdk.BigEndianToUint64(value)
-	return emit(m.out, ItemKey("next_proposal_id"), m.nextID)
+	return m.copyOf(govtypes.ProposalIDKey, rest, value)
 }
 
 func (m *govMapper) votingMarker(rest, value []byte) error {
@@ -267,7 +176,7 @@ func (m *govMapper) votingMarker(rest, value []byte) error {
 	if p.Status != govv1.StatusVotingPeriod {
 		return fmt.Errorf("voting marker on proposal %d in status %s", id, p.Status)
 	}
-	return nil
+	return m.copyOf(govtypes.VotingPeriodProposalKeyPrefix, rest, value)
 }
 
 func idAndAddr(rest []byte) (uint64, []byte, error) {
@@ -300,14 +209,7 @@ func (m *govMapper) deposit(rest, value []byte) error {
 	}
 	m.summed[id] = m.summed[id].Add(coins...)
 	m.totals.Deposits = m.totals.Deposits.Add(coins...)
-	return emit(m.out, MapKey("deposits", U64Key(id), accaddr(addr)), coinsJSON(coins))
-}
-
-var optionNames = map[govv1.VoteOption]string{
-	govv1.OptionYes:        "yes",
-	govv1.OptionAbstain:    "abstain",
-	govv1.OptionNo:         "no",
-	govv1.OptionNoWithVeto: "no_with_veto",
+	return m.copyOf(govtypes.DepositsKeyPrefix, rest, value)
 }
 
 func (m *govMapper) vote(rest, value []byte) error {
@@ -325,52 +227,22 @@ func (m *govMapper) vote(rest, value []byte) error {
 	if _, ok := m.totalDep[id]; !ok {
 		return fmt.Errorf("vote on missing proposal %d", id)
 	}
-	rec := Vote{Metadata: v.Metadata, Options: []VoteOption{}}
+	if len(v.Options) == 0 {
+		return fmt.Errorf("vote without options")
+	}
 	for _, o := range v.Options {
-		name, ok := optionNames[o.Option]
-		if !ok {
-			return fmt.Errorf("unknown vote option %d", o.Option)
+		if !govv1.ValidWeightedVoteOption(*o) {
+			return fmt.Errorf("invalid vote option %s", o)
 		}
-		w, err := sdk.NewDecFromStr(o.Weight)
-		if err != nil {
-			return err
-		}
-		rec.Options = append(rec.Options, VoteOption{Option: name, Weight: decString(w)})
 	}
 	m.totals.Votes++
-	return emit(m.out, MapKey("votes", U64Key(id), accaddr(addr)), rec)
+	return m.copyOf(govtypes.VotesKeyPrefix, rest, value)
 }
 
-func durNanos(d *time.Duration) string {
-	if d == nil {
-		return "0"
-	}
-	return fmt.Sprint(d.Nanoseconds())
-}
-
-func (m *govMapper) params(_, value []byte) error {
+func (m *govMapper) params(rest, value []byte) error {
 	var p govv1.Params
 	if err := p.Unmarshal(value); err != nil {
 		return err
 	}
-	var decs [4]string
-	for i, raw := range []string{p.Quorum, p.Threshold, p.VetoThreshold, p.MinInitialDepositRatio} {
-		d, err := sdk.NewDecFromStr(raw)
-		if err != nil {
-			return err
-		}
-		decs[i] = decString(d)
-	}
-	return emit(m.out, ItemKey("params"), GovParams{
-		MinDeposit:                 coinsJSON(p.MinDeposit),
-		MaxDepositPeriodNanos:      durNanos(p.MaxDepositPeriod),
-		VotingPeriodNanos:          durNanos(p.VotingPeriod),
-		Quorum:                     decs[0],
-		Threshold:                  decs[1],
-		VetoThreshold:              decs[2],
-		MinInitialDepositRatio:     decs[3],
-		BurnVoteQuorum:             p.BurnVoteQuorum,
-		BurnProposalDepositPrevote: p.BurnProposalDepositPrevote,
-		BurnVoteVeto:               p.BurnVoteVeto,
-	})
+	return m.copyOf(govtypes.ParamsKey, rest, value)
 }

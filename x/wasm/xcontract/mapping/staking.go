@@ -18,113 +18,26 @@ import (
 	stakingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
 )
 
-// PubKey is a consensus or account public key: type "ed25519" or
-// "secp256k1" and the raw key bytes, base64 in JSON.
-type PubKey struct {
-	Type string `json:"type"`
-	Key  []byte `json:"key"`
-}
+// Pool addresses whose bank balances must match the staking totals.
+var (
+	BondedPoolAddr    = authtypes.NewModuleAddress(stakingtypes.BondedPoolName)
+	NotBondedPoolAddr = authtypes.NewModuleAddress(stakingtypes.NotBondedPoolName)
+)
 
-func pubKeyFromAny(a *codectypes.Any) (PubKey, cryptotypes.PubKey, error) {
+// pubKeyFromAny decodes the two consensus key types Nibiru validators use.
+func pubKeyFromAny(a *codectypes.Any) (cryptotypes.PubKey, error) {
 	if a == nil {
-		return PubKey{}, nil, fmt.Errorf("missing public key")
+		return nil, fmt.Errorf("missing public key")
 	}
 	switch a.TypeUrl {
 	case "/cosmos.crypto.ed25519.PubKey":
 		var pk ed25519.PubKey
-		if err := pk.Unmarshal(a.Value); err != nil {
-			return PubKey{}, nil, err
-		}
-		return PubKey{Type: "ed25519", Key: pk.Key}, &pk, nil
+		return &pk, pk.Unmarshal(a.Value)
 	case "/cosmos.crypto.secp256k1.PubKey":
 		var pk secp256k1.PubKey
-		if err := pk.Unmarshal(a.Value); err != nil {
-			return PubKey{}, nil, err
-		}
-		return PubKey{Type: "secp256k1", Key: pk.Key}, &pk, nil
+		return &pk, pk.Unmarshal(a.Value)
 	}
-	return PubKey{}, nil, fmt.Errorf("unsupported public key type %s", a.TypeUrl)
-}
-
-// StakingParams is x-staking's "params" item.
-type StakingParams struct {
-	UnbondingTimeNanos string `json:"unbonding_time_nanos"`
-	MaxValidators      uint32 `json:"max_validators"`
-	MaxEntries         uint32 `json:"max_entries"`
-	HistoricalEntries  uint32 `json:"historical_entries"`
-	BondDenom          string `json:"bond_denom"`
-	MinCommissionRate  string `json:"min_commission_rate"`
-}
-
-type Description struct {
-	Moniker         string `json:"moniker"`
-	Identity        string `json:"identity"`
-	Website         string `json:"website"`
-	SecurityContact string `json:"security_contact"`
-	Details         string `json:"details"`
-}
-
-type Commission struct {
-	Rate          string `json:"rate"`
-	MaxRate       string `json:"max_rate"`
-	MaxChangeRate string `json:"max_change_rate"`
-	UpdateTime    string `json:"update_time"`
-}
-
-// Validator is an x-staking "validators" entry, keyed by operator address.
-type Validator struct {
-	Operator                string      `json:"operator"`
-	ConsensusPubkey         PubKey      `json:"consensus_pubkey"`
-	ConsensusAddress        string      `json:"consensus_address"`
-	Jailed                  bool        `json:"jailed"`
-	Status                  string      `json:"status"`
-	Tokens                  string      `json:"tokens"`
-	DelegatorShares         string      `json:"delegator_shares"`
-	Description             Description `json:"description"`
-	UnbondingHeight         int64       `json:"unbonding_height"`
-	UnbondingTime           string      `json:"unbonding_time"`
-	Commission              Commission  `json:"commission"`
-	MinSelfDelegation       string      `json:"min_self_delegation"`
-	UnbondingOnHoldRefCount int64       `json:"unbonding_on_hold_ref_count"`
-	UnbondingIDs            []uint64    `json:"unbonding_ids"`
-}
-
-type Delegation struct {
-	Shares string `json:"shares"`
-}
-
-type UnbondingEntry struct {
-	CreationHeight          int64  `json:"creation_height"`
-	CompletionTime          string `json:"completion_time"`
-	InitialBalance          string `json:"initial_balance"`
-	Balance                 string `json:"balance"`
-	UnbondingID             uint64 `json:"unbonding_id"`
-	UnbondingOnHoldRefCount int64  `json:"unbonding_on_hold_ref_count"`
-}
-
-type RedelegationEntry struct {
-	CreationHeight          int64  `json:"creation_height"`
-	CompletionTime          string `json:"completion_time"`
-	InitialBalance          string `json:"initial_balance"`
-	SharesDst               string `json:"shares_dst"`
-	UnbondingID             uint64 `json:"unbonding_id"`
-	UnbondingOnHoldRefCount int64  `json:"unbonding_on_hold_ref_count"`
-}
-
-type DVPair struct {
-	Delegator string `json:"delegator"`
-	Validator string `json:"validator"`
-}
-
-type DVVTriplet struct {
-	Delegator    string `json:"delegator"`
-	ValidatorSrc string `json:"validator_src"`
-	ValidatorDst string `json:"validator_dst"`
-}
-
-type ValidatorUpdate struct {
-	PubKey PubKey `json:"pub_key"`
-	Power  int64  `json:"power"`
+	return nil, fmt.Errorf("unsupported public key type %s", a.TypeUrl)
 }
 
 // StakingTotals holds what the staking walk proves.
@@ -138,26 +51,26 @@ type StakingTotals struct {
 }
 
 type valSums struct {
-	shares   sdk.Dec // from the validator record
-	summed   sdk.Dec // sum of delegation shares
-	seenVal  bool
-	lastPow  int64
-	hasPower bool
+	shares  sdk.Dec // from the validator record
+	summed  sdk.Dec // sum of delegation shares
+	seenVal bool
 }
 
 type stakingMapper struct {
 	store     storetypes.KVStore
 	out       Sink
 	vals      map[string]*valSums
-	params    *stakingtypes.Params
+	bondDenom string
 	lastTotal *sdkmath.Int
 	powerSum  int64
 	totals    StakingTotals
 }
 
-// MapStaking streams the x/staking store into x-staking records. It checks
-// that delegation shares add up to each validator's shares, that last powers
-// add up to the last total power, and returns pool totals for Reconcile.
+// MapStaking streams the x/staking store into x-staking, whose store is the
+// Go store byte for byte (m8). It checks every record, that delegation
+// shares add up to each validator's shares and last powers to the last
+// total power, and returns pool totals for Reconcile. Records with an
+// unbonding hold are rejected: x-staking cannot decode them.
 func MapStaking(store storetypes.KVStore, out Sink) (StakingTotals, error) {
 	m := &stakingMapper{store: store, out: out, vals: map[string]*valSums{}}
 	m.totals.Bonded, m.totals.NotBonded = sdkmath.ZeroInt(), sdkmath.ZeroInt()
@@ -169,47 +82,51 @@ func MapStaking(store storetypes.KVStore, out Sink) (StakingTotals, error) {
 
 func (m *stakingMapper) prefixes() []Prefix {
 	return []Prefix{
-		{Key: stakingtypes.LastValidatorPowerKey, Name: "len|valoper", Action: Move, Target: "last_powers",
+		{Key: stakingtypes.LastValidatorPowerKey, Name: "len|valoper", Action: Copy,
 			Meaning: "power of each bonded validator at the last end block (Int64Value)", handle: m.lastPower},
-		{Key: stakingtypes.LastTotalPowerKey, Exact: true, Action: Move, Target: "last_total_power",
+		{Key: stakingtypes.LastTotalPowerKey, Exact: true, Action: Copy,
 			Meaning: "sum of last powers (IntProto)", handle: m.lastTotalPower},
-		{Key: stakingtypes.ValidatorsKey, Name: "len|valoper", Action: Move, Target: "validators",
+		{Key: stakingtypes.ValidatorsKey, Name: "len|valoper", Action: Copy,
 			Meaning: "validator record (staking.Validator)", handle: m.validator},
-		{Key: stakingtypes.ValidatorsByConsAddrKey, Name: "len|consaddr", Action: Check,
+		{Key: stakingtypes.ValidatorsByConsAddrKey, Name: "len|consaddr", Action: Copy,
 			Meaning: "consensus address to operator; must match the validator's key", handle: m.byConsAddr},
-		{Key: stakingtypes.ValidatorsByPowerIndexKey, Name: "power|len|^valoper", Action: Check,
+		{Key: stakingtypes.ValidatorsByPowerIndexKey, Name: "power|len|^valoper", Action: Copy,
 			Meaning: "validators sorted by power; must name an unjailed validator", handle: m.byPower},
-		{Key: stakingtypes.DelegationKey, Name: "len|delegator|len|valoper", Action: Move, Target: "delegations",
+		{Key: stakingtypes.DelegationKey, Name: "len|delegator|len|valoper", Action: Copy,
 			Meaning: "delegation shares (staking.Delegation)", handle: m.delegation},
-		{Key: stakingtypes.UnbondingDelegationKey, Name: "len|delegator|len|valoper", Action: Move, Target: "unbondings",
+		{Key: stakingtypes.UnbondingDelegationKey, Name: "len|delegator|len|valoper", Action: Copy,
 			Meaning: "unbonding delegation entries (staking.UnbondingDelegation)", handle: m.unbonding},
-		{Key: stakingtypes.UnbondingDelegationByValIndexKey, Name: "len|valoper|len|delegator", Action: Check,
+		{Key: stakingtypes.UnbondingDelegationByValIndexKey, Name: "len|valoper|len|delegator", Action: Copy,
 			Meaning: "unbondings by validator; must match an unbonding", handle: m.ubdByVal},
-		{Key: stakingtypes.RedelegationKey, Name: "len|delegator|len|src|len|dst", Action: Move, Target: "redelegations",
+		{Key: stakingtypes.RedelegationKey, Name: "len|delegator|len|src|len|dst", Action: Copy,
 			Meaning: "redelegation entries (staking.Redelegation)", handle: m.redelegation},
-		{Key: stakingtypes.RedelegationByValSrcIndexKey, Name: "len|src|len|delegator|len|dst", Action: Check,
+		{Key: stakingtypes.RedelegationByValSrcIndexKey, Name: "len|src|len|delegator|len|dst", Action: Copy,
 			Meaning: "redelegations by source; must match a redelegation", handle: m.redBySrc},
-		{Key: stakingtypes.RedelegationByValDstIndexKey, Name: "len|dst|len|delegator|len|src", Action: Check,
+		{Key: stakingtypes.RedelegationByValDstIndexKey, Name: "len|dst|len|delegator|len|src", Action: Copy,
 			Meaning: "redelegations by destination; must match a redelegation", handle: m.redByDst},
-		{Key: stakingtypes.UnbondingIDKey, Exact: true, Action: Move, Target: "last_unbonding_id",
+		{Key: stakingtypes.UnbondingIDKey, Exact: true, Action: Copy,
 			Meaning: "last unbonding operation id (uint64 big-endian)", handle: m.unbondingID},
 		{Key: stakingtypes.UnbondingIndexKey, Name: "id", Action: Check,
-			Meaning: "unbonding id to the key of its record; the record must exist", handle: m.unbondingIndex},
+			Meaning: "unbonding id to the key of its record; x-staking has no reader", handle: m.unbondingIndex},
 		{Key: stakingtypes.UnbondingTypeKey, Name: "id", Action: Check,
-			Meaning: "unbonding id to its operation type; must have an index entry", handle: m.unbondingType},
-		{Key: stakingtypes.UnbondingQueueKey, Name: "time", Action: Move, Target: "unbonding_queue",
+			Meaning: "unbonding id to its operation type; x-staking has no reader", handle: m.unbondingType},
+		{Key: stakingtypes.UnbondingQueueKey, Name: "time", Action: Copy,
 			Meaning: "unbondings maturing at a time (DVPairs)", handle: m.unbondingQueue},
-		{Key: stakingtypes.RedelegationQueueKey, Name: "time", Action: Move, Target: "redelegation_queue",
+		{Key: stakingtypes.RedelegationQueueKey, Name: "time", Action: Copy,
 			Meaning: "redelegations maturing at a time (DVVTriplets)", handle: m.redelegationQueue},
-		{Key: stakingtypes.ValidatorQueueKey, Name: "len(time)|time|height", Action: Move, Target: "validator_queue",
+		{Key: stakingtypes.ValidatorQueueKey, Name: "len(time)|time|height", Action: Copy,
 			Meaning: "validators finishing unbonding at a time and height (ValAddresses)", handle: m.validatorQueue},
-		{Key: stakingtypes.HistoricalInfoKey, Name: "height", Action: Drop,
-			Meaning: "recent headers and validator sets for IBC light clients; IBC is retired", handle: m.historical},
-		{Key: stakingtypes.ParamsKey, Exact: true, Action: Move, Target: "params",
+		{Key: stakingtypes.HistoricalInfoKey, Name: "height", Action: Keep,
+			Meaning: "recent headers; the host keeps them for the EVM's BLOCKHASH (D10)", handle: m.historical},
+		{Key: stakingtypes.ParamsKey, Exact: true, Action: Copy,
 			Meaning: "staking.Params", handle: m.paramsEntry},
-		{Key: stakingtypes.ValidatorUpdatesKey, Exact: true, Action: Move, Target: "validator_updates",
-			Meaning: "validator updates returned by the last end block (ValidatorUpdates)", handle: m.validatorUpdates},
+		{Key: stakingtypes.ValidatorUpdatesKey, Exact: true, Action: Drop,
+			Meaning: "updates of the last end block, already returned to consensus", handle: m.validatorUpdates},
 	}
+}
+
+func (m *stakingMapper) copyOf(prefix, rest, value []byte) error {
+	return m.out(joinKey(prefix, rest), value)
 }
 
 func (m *stakingMapper) val(op []byte) *valSums {
@@ -221,15 +138,9 @@ func (m *stakingMapper) val(op []byte) *valSums {
 	return v
 }
 
-func valoper(b []byte) []byte { return []byte(sdk.ValAddress(b).String()) }
-func accaddr(b []byte) []byte { return []byte(sdk.AccAddress(b).String()) }
-
 func (m *stakingMapper) lastPower(rest, value []byte) error {
-	op, tail, err := lpSplit(rest)
+	op, err := oneAddr(rest)
 	if err != nil {
-		return err
-	}
-	if err := noRest(tail); err != nil {
 		return err
 	}
 	var p gogotypes.Int64Value
@@ -239,39 +150,23 @@ func (m *stakingMapper) lastPower(rest, value []byte) error {
 	if p.Value <= 0 {
 		return fmt.Errorf("last power %d not positive", p.Value)
 	}
-	v := m.val(op)
-	v.lastPow, v.hasPower = p.Value, true
+	m.val(op)
 	m.powerSum += p.Value
-	return emit(m.out, MapKey("last_powers", valoper(op)), p.Value)
+	return m.copyOf(stakingtypes.LastValidatorPowerKey, rest, value)
 }
 
-func (m *stakingMapper) lastTotalPower(_, value []byte) error {
+func (m *stakingMapper) lastTotalPower(rest, value []byte) error {
 	var ip sdk.IntProto
 	if err := ip.Unmarshal(value); err != nil {
 		return err
 	}
 	m.lastTotal = &ip.Int
-	return emit(m.out, ItemKey("last_total_power"), ip.Int.String())
-}
-
-func statusName(s stakingtypes.BondStatus) (string, error) {
-	switch s {
-	case stakingtypes.Bonded:
-		return "bonded", nil
-	case stakingtypes.Unbonding:
-		return "unbonding", nil
-	case stakingtypes.Unbonded:
-		return "unbonded", nil
-	}
-	return "", fmt.Errorf("unknown bond status %d", s)
+	return m.copyOf(stakingtypes.LastTotalPowerKey, rest, value)
 }
 
 func (m *stakingMapper) validator(rest, value []byte) error {
-	op, tail, err := lpSplit(rest)
+	op, err := oneAddr(rest)
 	if err != nil {
-		return err
-	}
-	if err := noRest(tail); err != nil {
 		return err
 	}
 	var v stakingtypes.Validator
@@ -281,16 +176,17 @@ func (m *stakingMapper) validator(rest, value []byte) error {
 	if v.OperatorAddress != sdk.ValAddress(op).String() {
 		return fmt.Errorf("validator %s stored under %s", v.OperatorAddress, sdk.ValAddress(op))
 	}
-	pk, cpk, err := pubKeyFromAny(v.ConsensusPubkey)
-	if err != nil {
+	if _, err := pubKeyFromAny(v.ConsensusPubkey); err != nil {
 		return err
 	}
-	status, err := statusName(v.Status)
-	if err != nil {
-		return err
+	if v.Status < stakingtypes.Unbonded || v.Status > stakingtypes.Bonded {
+		return fmt.Errorf("unknown bond status %d", v.Status)
 	}
 	if v.Tokens.IsNegative() || v.DelegatorShares.IsNegative() {
 		return fmt.Errorf("negative tokens or shares")
+	}
+	if v.UnbondingOnHoldRefCount != 0 {
+		return fmt.Errorf("validator with an unbonding hold")
 	}
 	sums := m.val(op)
 	sums.shares, sums.seenVal = v.DelegatorShares, true
@@ -300,44 +196,7 @@ func (m *stakingMapper) validator(rest, value []byte) error {
 		m.totals.NotBonded = m.totals.NotBonded.Add(v.Tokens)
 	}
 	m.totals.Validators++
-	ids := v.UnbondingIds
-	if ids == nil {
-		ids = []uint64{}
-	}
-	ut, err := nanos(v.UnbondingTime)
-	if err != nil {
-		return err
-	}
-	ct, err := nanos(v.Commission.UpdateTime)
-	if err != nil {
-		return err
-	}
-	rec := Validator{
-		Operator:         v.OperatorAddress,
-		ConsensusPubkey:  pk,
-		ConsensusAddress: sdk.ConsAddress(cpk.Address()).String(),
-		Jailed:           v.Jailed,
-		Status:           status,
-		Tokens:           v.Tokens.String(),
-		DelegatorShares:  decString(v.DelegatorShares),
-		Description: Description{
-			Moniker: v.Description.Moniker, Identity: v.Description.Identity,
-			Website: v.Description.Website, SecurityContact: v.Description.SecurityContact,
-			Details: v.Description.Details,
-		},
-		UnbondingHeight: v.UnbondingHeight,
-		UnbondingTime:   ut,
-		Commission: Commission{
-			Rate:          decString(v.Commission.Rate),
-			MaxRate:       decString(v.Commission.MaxRate),
-			MaxChangeRate: decString(v.Commission.MaxChangeRate),
-			UpdateTime:    ct,
-		},
-		MinSelfDelegation:       v.MinSelfDelegation.String(),
-		UnbondingOnHoldRefCount: v.UnbondingOnHoldRefCount,
-		UnbondingIDs:            ids,
-	}
-	return emit(m.out, MapKey("validators", valoper(op)), rec)
+	return m.copyOf(stakingtypes.ValidatorsKey, rest, value)
 }
 
 func (m *stakingMapper) getValidator(op []byte) (*stakingtypes.Validator, error) {
@@ -353,32 +212,32 @@ func (m *stakingMapper) getValidator(op []byte) (*stakingtypes.Validator, error)
 }
 
 func (m *stakingMapper) byConsAddr(rest, value []byte) error {
-	cons, tail, err := lpSplit(rest)
+	cons, err := oneAddr(rest)
 	if err != nil {
-		return err
-	}
-	if err := noRest(tail); err != nil {
 		return err
 	}
 	v, err := m.getValidator(value)
 	if err != nil {
 		return err
 	}
-	_, cpk, err := pubKeyFromAny(v.ConsensusPubkey)
+	pk, err := pubKeyFromAny(v.ConsensusPubkey)
 	if err != nil {
 		return err
 	}
-	if !bytes.Equal(cpk.Address(), cons) {
-		return fmt.Errorf("index names %s, validator key is %s", sdk.ConsAddress(cons), sdk.ConsAddress(cpk.Address()))
+	if !bytes.Equal(pk.Address(), cons) {
+		return fmt.Errorf("index names %s, validator key is %s", sdk.ConsAddress(cons), sdk.ConsAddress(pk.Address()))
 	}
-	return nil
+	return m.copyOf(stakingtypes.ValidatorsByConsAddrKey, rest, value)
 }
 
-func (m *stakingMapper) byPower(rest, _ []byte) error {
+func (m *stakingMapper) byPower(rest, value []byte) error {
 	if len(rest) < 10 || int(rest[8]) != len(rest)-9 {
 		return fmt.Errorf("bad power index key")
 	}
-	op := stakingtypes.ParseValidatorPowerRankKey(append(stakingtypes.ValidatorsByPowerIndexKey, rest...))
+	op := stakingtypes.ParseValidatorPowerRankKey(joinKey(stakingtypes.ValidatorsByPowerIndexKey, rest))
+	if !bytes.Equal(value, op) {
+		return fmt.Errorf("power index value differs from its key")
+	}
 	v, err := m.getValidator(op)
 	if err != nil {
 		return err
@@ -386,7 +245,7 @@ func (m *stakingMapper) byPower(rest, _ []byte) error {
 	if v.Jailed {
 		return fmt.Errorf("jailed validator %s in the power index", v.OperatorAddress)
 	}
-	return nil
+	return m.copyOf(stakingtypes.ValidatorsByPowerIndexKey, rest, value)
 }
 
 func splitTwo(rest []byte) (a, b []byte, err error) {
@@ -428,7 +287,7 @@ func (m *stakingMapper) delegation(rest, value []byte) error {
 	v := m.val(op)
 	v.summed = v.summed.Add(d.Shares)
 	m.totals.Delegations++
-	return emit(m.out, MapKey("delegations", accaddr(del), valoper(op)), Delegation{Shares: decString(d.Shares)})
+	return m.copyOf(stakingtypes.DelegationKey, rest, value)
 }
 
 func (m *stakingMapper) unbonding(rest, value []byte) error {
@@ -446,26 +305,19 @@ func (m *stakingMapper) unbonding(rest, value []byte) error {
 	if len(u.Entries) == 0 {
 		return fmt.Errorf("unbonding without entries")
 	}
-	entries := make([]UnbondingEntry, 0, len(u.Entries))
 	for _, e := range u.Entries {
 		if e.Balance.IsNegative() {
 			return fmt.Errorf("negative unbonding balance")
 		}
-		m.totals.NotBonded = m.totals.NotBonded.Add(e.Balance)
-		ct, err := nanos(e.CompletionTime)
-		if err != nil {
-			return err
+		if e.UnbondingOnHoldRefCount != 0 {
+			return fmt.Errorf("unbonding entry with a hold")
 		}
-		entries = append(entries, UnbondingEntry{
-			CreationHeight: e.CreationHeight, CompletionTime: ct,
-			InitialBalance: e.InitialBalance.String(), Balance: e.Balance.String(),
-			UnbondingID: e.UnbondingId, UnbondingOnHoldRefCount: e.UnbondingOnHoldRefCount,
-		})
+		m.totals.NotBonded = m.totals.NotBonded.Add(e.Balance)
 	}
-	return emit(m.out, MapKey("unbondings", accaddr(del), valoper(op)), entries)
+	return m.copyOf(stakingtypes.UnbondingDelegationKey, rest, value)
 }
 
-func (m *stakingMapper) ubdByVal(rest, _ []byte) error {
+func (m *stakingMapper) ubdByVal(rest, value []byte) error {
 	op, del, err := splitTwo(rest)
 	if err != nil {
 		return err
@@ -473,7 +325,7 @@ func (m *stakingMapper) ubdByVal(rest, _ []byte) error {
 	if !m.store.Has(stakingtypes.GetUBDKey(del, op)) {
 		return fmt.Errorf("index entry without an unbonding")
 	}
-	return nil
+	return m.copyOf(stakingtypes.UnbondingDelegationByValIndexKey, rest, value)
 }
 
 func (m *stakingMapper) redelegation(rest, value []byte) error {
@@ -493,22 +345,15 @@ func (m *stakingMapper) redelegation(rest, value []byte) error {
 	if len(r.Entries) == 0 {
 		return fmt.Errorf("redelegation without entries")
 	}
-	entries := make([]RedelegationEntry, 0, len(r.Entries))
 	for _, e := range r.Entries {
-		ct, err := nanos(e.CompletionTime)
-		if err != nil {
-			return err
+		if e.UnbondingOnHoldRefCount != 0 {
+			return fmt.Errorf("redelegation entry with a hold")
 		}
-		entries = append(entries, RedelegationEntry{
-			CreationHeight: e.CreationHeight, CompletionTime: ct,
-			InitialBalance: e.InitialBalance.String(), SharesDst: decString(e.SharesDst),
-			UnbondingID: e.UnbondingId, UnbondingOnHoldRefCount: e.UnbondingOnHoldRefCount,
-		})
 	}
-	return emit(m.out, MapKey("redelegations", accaddr(del), valoper(src), valoper(dst)), entries)
+	return m.copyOf(stakingtypes.RedelegationKey, rest, value)
 }
 
-func (m *stakingMapper) redBySrc(rest, _ []byte) error {
+func (m *stakingMapper) redBySrc(rest, value []byte) error {
 	src, del, dst, err := splitThree(rest)
 	if err != nil {
 		return err
@@ -516,10 +361,10 @@ func (m *stakingMapper) redBySrc(rest, _ []byte) error {
 	if !m.store.Has(stakingtypes.GetREDKey(del, src, dst)) {
 		return fmt.Errorf("index entry without a redelegation")
 	}
-	return nil
+	return m.copyOf(stakingtypes.RedelegationByValSrcIndexKey, rest, value)
 }
 
-func (m *stakingMapper) redByDst(rest, _ []byte) error {
+func (m *stakingMapper) redByDst(rest, value []byte) error {
 	dst, del, src, err := splitThree(rest)
 	if err != nil {
 		return err
@@ -527,14 +372,14 @@ func (m *stakingMapper) redByDst(rest, _ []byte) error {
 	if !m.store.Has(stakingtypes.GetREDKey(del, src, dst)) {
 		return fmt.Errorf("index entry without a redelegation")
 	}
-	return nil
+	return m.copyOf(stakingtypes.RedelegationByValDstIndexKey, rest, value)
 }
 
-func (m *stakingMapper) unbondingID(_, value []byte) error {
+func (m *stakingMapper) unbondingID(rest, value []byte) error {
 	if len(value) != 8 {
 		return fmt.Errorf("unbonding id length %d", len(value))
 	}
-	return emit(m.out, ItemKey("last_unbonding_id"), binary.BigEndian.Uint64(value))
+	return m.copyOf(stakingtypes.UnbondingIDKey, rest, value)
 }
 
 func (m *stakingMapper) unbondingIndex(rest, value []byte) error {
@@ -558,76 +403,70 @@ func (m *stakingMapper) unbondingType(rest, value []byte) error {
 	if t < stakingtypes.UnbondingType_UnbondingDelegation || t > stakingtypes.UnbondingType_ValidatorUnbonding {
 		return fmt.Errorf("unknown unbonding type %d", t)
 	}
-	if !m.store.Has(append(append([]byte{}, stakingtypes.UnbondingIndexKey...), rest...)) {
+	if !m.store.Has(joinKey(stakingtypes.UnbondingIndexKey, rest)) {
 		return fmt.Errorf("unbonding type without an index entry")
 	}
 	return nil
 }
 
-// queueTime turns an SDK time key into a big-endian nanosecond key part.
-func queueTime(rest []byte) ([]byte, error) {
-	t, err := sdk.ParseTimeBytes(rest)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := nanos(t); err != nil {
-		return nil, err
-	}
-	return U64Key(uint64(t.UnixNano())), nil
-}
-
 func (m *stakingMapper) unbondingQueue(rest, value []byte) error {
-	key, err := queueTime(rest)
-	if err != nil {
+	if _, err := sdk.ParseTimeBytes(rest); err != nil {
 		return err
 	}
 	var pairs stakingtypes.DVPairs
 	if err := pairs.Unmarshal(value); err != nil {
 		return err
 	}
-	out := make([]DVPair, 0, len(pairs.Pairs))
 	for _, p := range pairs.Pairs {
-		out = append(out, DVPair{Delegator: p.DelegatorAddress, Validator: p.ValidatorAddress})
+		del, err1 := sdk.AccAddressFromBech32(p.DelegatorAddress)
+		val, err2 := sdk.ValAddressFromBech32(p.ValidatorAddress)
+		if err1 != nil || err2 != nil || !m.store.Has(stakingtypes.GetUBDKey(del, val)) {
+			return fmt.Errorf("queued unbonding %s/%s does not exist", p.DelegatorAddress, p.ValidatorAddress)
+		}
 	}
-	return emit(m.out, MapKey("unbonding_queue", key), out)
+	return m.copyOf(stakingtypes.UnbondingQueueKey, rest, value)
 }
 
 func (m *stakingMapper) redelegationQueue(rest, value []byte) error {
-	key, err := queueTime(rest)
-	if err != nil {
+	if _, err := sdk.ParseTimeBytes(rest); err != nil {
 		return err
 	}
 	var ts stakingtypes.DVVTriplets
 	if err := ts.Unmarshal(value); err != nil {
 		return err
 	}
-	out := make([]DVVTriplet, 0, len(ts.Triplets))
 	for _, t := range ts.Triplets {
-		out = append(out, DVVTriplet{Delegator: t.DelegatorAddress, ValidatorSrc: t.ValidatorSrcAddress, ValidatorDst: t.ValidatorDstAddress})
+		del, err1 := sdk.AccAddressFromBech32(t.DelegatorAddress)
+		src, err2 := sdk.ValAddressFromBech32(t.ValidatorSrcAddress)
+		dst, err3 := sdk.ValAddressFromBech32(t.ValidatorDstAddress)
+		if err1 != nil || err2 != nil || err3 != nil || !m.store.Has(stakingtypes.GetREDKey(del, src, dst)) {
+			return fmt.Errorf("queued redelegation of %s does not exist", t.DelegatorAddress)
+		}
 	}
-	return emit(m.out, MapKey("redelegation_queue", key), out)
+	return m.copyOf(stakingtypes.RedelegationQueueKey, rest, value)
 }
 
 func (m *stakingMapper) validatorQueue(rest, value []byte) error {
-	t, height, err := stakingtypes.ParseValidatorQueueKey(append(append([]byte{}, stakingtypes.ValidatorQueueKey...), rest...))
-	if err != nil {
-		return err
+	if len(rest) < 16 {
+		return fmt.Errorf("short validator queue key")
 	}
-	if height < 0 {
-		return fmt.Errorf("negative queue height")
-	}
-	if _, err := nanos(t); err != nil {
-		return err
+	if _, height, err := stakingtypes.ParseValidatorQueueKey(joinKey(stakingtypes.ValidatorQueueKey, rest)); err != nil || height < 0 {
+		return fmt.Errorf("bad validator queue key")
 	}
 	var addrs stakingtypes.ValAddresses
 	if err := addrs.Unmarshal(value); err != nil {
 		return err
 	}
-	list := addrs.Addresses
-	if list == nil {
-		list = []string{}
+	for _, a := range addrs.Addresses {
+		op, err := sdk.ValAddressFromBech32(a)
+		if err != nil {
+			return err
+		}
+		if _, err := m.getValidator(op); err != nil {
+			return fmt.Errorf("queued validator: %w", err)
+		}
 	}
-	return emit(m.out, MapKey("validator_queue", U64Key(uint64(t.UnixNano())), U64Key(uint64(height))), list)
+	return m.copyOf(stakingtypes.ValidatorQueueKey, rest, value)
 }
 
 func (m *stakingMapper) historical(rest, value []byte) error {
@@ -638,49 +477,28 @@ func (m *stakingMapper) historical(rest, value []byte) error {
 	return h.Unmarshal(value)
 }
 
-func (m *stakingMapper) paramsEntry(_, value []byte) error {
+func (m *stakingMapper) paramsEntry(rest, value []byte) error {
 	var p stakingtypes.Params
 	if err := p.Unmarshal(value); err != nil {
 		return err
 	}
-	if p.UnbondingTime < 0 {
-		return fmt.Errorf("negative unbonding time")
+	if err := p.Validate(); err != nil {
+		return err
 	}
-	m.params = &p
-	return emit(m.out, ItemKey("params"), StakingParams{
-		UnbondingTimeNanos: fmt.Sprint(p.UnbondingTime.Nanoseconds()),
-		MaxValidators:      p.MaxValidators, MaxEntries: p.MaxEntries,
-		HistoricalEntries: p.HistoricalEntries, BondDenom: p.BondDenom,
-		MinCommissionRate: decString(p.MinCommissionRate),
-	})
+	m.bondDenom = p.BondDenom
+	return m.copyOf(stakingtypes.ParamsKey, rest, value)
 }
 
 func (m *stakingMapper) validatorUpdates(_, value []byte) error {
 	var u stakingtypes.ValidatorUpdates
-	if err := u.Unmarshal(value); err != nil {
-		return err
-	}
-	out := make([]ValidatorUpdate, 0, len(u.Updates))
-	for _, up := range u.Updates {
-		var pk PubKey
-		switch {
-		case up.PubKey.GetEd25519() != nil:
-			pk = PubKey{Type: "ed25519", Key: up.PubKey.GetEd25519()}
-		case up.PubKey.GetSecp256K1() != nil:
-			pk = PubKey{Type: "secp256k1", Key: up.PubKey.GetSecp256K1()}
-		default:
-			return fmt.Errorf("validator update without a key")
-		}
-		out = append(out, ValidatorUpdate{PubKey: pk, Power: up.Power})
-	}
-	return emit(m.out, ItemKey("validator_updates"), out)
+	return u.Unmarshal(value)
 }
 
 func (m *stakingMapper) finish() (StakingTotals, error) {
-	if m.params == nil {
+	if m.bondDenom == "" {
 		return StakingTotals{}, fmt.Errorf("staking: no params")
 	}
-	m.totals.BondDenom = m.params.BondDenom
+	m.totals.BondDenom = m.bondDenom
 	for op, v := range m.vals {
 		name := sdk.ValAddress(op).String()
 		if !v.seenVal {
@@ -700,9 +518,3 @@ func (m *stakingMapper) finish() (StakingTotals, error) {
 	m.totals.LastTotalPower = total
 	return m.totals, nil
 }
-
-// Pool addresses whose bank balances must match the staking totals.
-var (
-	BondedPoolAddr    = authtypes.NewModuleAddress(stakingtypes.BondedPoolName)
-	NotBondedPoolAddr = authtypes.NewModuleAddress(stakingtypes.NotBondedPoolName)
-)

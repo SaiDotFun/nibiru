@@ -3,9 +3,11 @@ package mapping
 import (
 	"fmt"
 	"math/big"
+	"sort"
 
 	sdkmath "cosmossdk.io/math"
 
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/address"
@@ -13,7 +15,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/x/collections"
 )
 
-// NIBI moves to x-bank in wei: unibi balance * 10^12 + the wei remainder.
 const nibiDenom = "unibi"
 
 var (
@@ -22,52 +23,47 @@ var (
 	intValueLength = len(collections.IntValueEncoder.Encode(sdkmath.ZeroInt()))
 )
 
-// BankParams is x-bank's "params" item.
-type BankParams struct {
-	DefaultSendEnabled bool `json:"default_send_enabled"`
-}
-
-// DenomUnit and Metadata mirror the bank metadata fields.
-type DenomUnit struct {
-	Denom    string   `json:"denom"`
-	Exponent uint32   `json:"exponent"`
-	Aliases  []string `json:"aliases"`
-}
-
-type Metadata struct {
-	Description string      `json:"description"`
-	DenomUnits  []DenomUnit `json:"denom_units"`
-	Base        string      `json:"base"`
-	Display     string      `json:"display"`
-	Name        string      `json:"name"`
-	Symbol      string      `json:"symbol"`
-	URI         string      `json:"uri"`
-	URIHash     string      `json:"uri_hash"`
+// BankPolicy is x-bank's "policy" item. It replaces the Go params (0x05) and
+// send-enabled flags (0x04) and holds what Go keeps in memory.
+type BankPolicy struct {
+	Authority          string          `json:"authority"`
+	DefaultSendEnabled bool            `json:"default_send_enabled"`
+	SendEnabled        map[string]bool `json:"send_enabled"`
+	Blocked            []string        `json:"blocked"`
 }
 
 // BankTotals is what the bank walk proves and what other modules reconcile
 // against.
 type BankTotals struct {
-	Supply     sdk.Coins // Go supply, unibi in unibi
-	WeiSupply  sdkmath.Int
-	Accounts   uint64 // balance records written
-	WeiRemains uint64 // nonzero wei remainders seen
+	Supply   sdk.Coins
+	NetWei   sdkmath.Int // sum of wei remainders: x-bank's "net_wei"
+	Balances uint64
 }
 
 type bankMapper struct {
-	store  storetypes.KVStore
-	out    Sink
-	supply map[string]sdkmath.Int
-	sums   map[string]sdkmath.Int
-	weiSum sdkmath.Int
-	totals BankTotals
+	store   storetypes.KVStore
+	out     Sink
+	policy  BankPolicy
+	params  bool
+	supply  map[string]sdkmath.Int
+	sums    map[string]sdkmath.Int
+	weiSum  sdkmath.Int
+	balance uint64
 }
 
-// MapBank streams the x/bank store into x-bank records and checks that every
-// denom's balances add up to its supply.
-func MapBank(store storetypes.KVStore, out Sink) (BankTotals, error) {
+// MapBank streams the x/bank store into x-bank records. Supply, metadata,
+// balances, the holder index and wei remainders keep their Go keys and
+// bytes; legacy protobuf balances become decimal text. The send flags and
+// params fold into "policy" with the gov authority and the blocked
+// addresses, which Go keeps in memory. Balances must add up to supply.
+func MapBank(store storetypes.KVStore, blocked []string, out Sink) (BankTotals, error) {
+	list := append([]string{}, blocked...)
+	sort.Strings(list)
 	m := &bankMapper{
 		store: store, out: out,
+		policy: BankPolicy{
+			Authority: GovModuleAddr.String(), SendEnabled: map[string]bool{}, Blocked: list,
+		},
 		supply: map[string]sdkmath.Int{}, sums: map[string]sdkmath.Int{},
 		weiSum: sdkmath.ZeroInt(),
 	}
@@ -79,20 +75,20 @@ func MapBank(store storetypes.KVStore, out Sink) (BankTotals, error) {
 
 func (m *bankMapper) prefixes() []Prefix {
 	return []Prefix{
-		{Key: banktypes.SupplyKey, Name: "denom", Action: Move, Target: "supply",
-			Meaning: "total supply per denom (math.Int)", handle: m.supplyEntry},
-		{Key: banktypes.DenomMetadataPrefix, Name: "denom", Action: Move, Target: "metadata",
+		{Key: banktypes.SupplyKey, Name: "denom", Action: Copy,
+			Meaning: "total supply per denom (decimal text)", handle: m.supplyEntry},
+		{Key: banktypes.DenomMetadataPrefix, Name: "denom", Action: Copy,
 			Meaning: "denom metadata (bank.Metadata)", handle: m.metadata},
-		{Key: banktypes.BalancesPrefix, Name: "len|addr|denom", Action: Move, Target: "balances",
-			Meaning: "account balance per denom (math.Int); unibi joins the wei remainder", handle: m.balance},
-		{Key: banktypes.DenomAddressPrefix, Name: "denom|0x00|len|addr", Action: Check,
-			Meaning: "reverse index of holders per denom; must match a balance", handle: m.denomAddr},
-		{Key: banktypes.SendEnabledPrefix, Name: "denom", Action: Move, Target: "send_enabled",
+		{Key: banktypes.BalancesPrefix, Name: "len|addr|denom", Action: Copy,
+			Meaning: "account balance per denom (decimal text; legacy Coin rewritten)", handle: m.balanceEntry},
+		{Key: banktypes.DenomAddressPrefix, Name: "denom|0x00|len|addr", Action: Copy,
+			Meaning: "holders per denom; must match a balance", handle: m.denomAddr},
+		{Key: banktypes.SendEnabledPrefix, Name: "denom", Action: Move, Target: "policy",
 			Meaning: "per-denom send flag (bool byte)", handle: m.sendEnabled},
-		{Key: banktypes.ParamsKey, Exact: true, Action: Move, Target: "params",
-			Meaning: "bank.Params", handle: m.params},
-		{Key: bankWeiPrefix, Name: "bech32|0x00", Action: Move, Target: "balances",
-			Meaning: "NIBI wei remainder below 10^12 per account (Nibiru)", handle: m.wei},
+		{Key: banktypes.ParamsKey, Exact: true, Action: Move, Target: "policy",
+			Meaning: "bank.Params", handle: m.paramsEntry},
+		{Key: bankWeiPrefix, Name: "bech32|0x00", Action: Copy,
+			Meaning: "NIBI wei below one unibi per account, 32-byte big endian", handle: m.wei},
 	}
 }
 
@@ -107,6 +103,13 @@ func decodeInt(bz []byte) (sdkmath.Int, error) {
 	return v, nil
 }
 
+func addTo(sums map[string]sdkmath.Int, denom string, amt sdkmath.Int) {
+	if s, ok := sums[denom]; ok {
+		amt = s.Add(amt)
+	}
+	sums[denom] = amt
+}
+
 func (m *bankMapper) supplyEntry(rest, value []byte) error {
 	denom := string(rest)
 	if err := sdk.ValidateDenom(denom); err != nil {
@@ -116,11 +119,11 @@ func (m *bankMapper) supplyEntry(rest, value []byte) error {
 	if err != nil {
 		return err
 	}
-	m.supply[denom] = amt
-	if denom == nibiDenom {
-		return nil // written in finish, once the wei remainders are summed
+	if amt.IsZero() {
+		return fmt.Errorf("zero supply stored")
 	}
-	return emit(m.out, MapKey("supply", []byte(denom)), amt.String())
+	m.supply[denom] = amt
+	return m.out(joinKey(banktypes.SupplyKey, rest), value)
 }
 
 func (m *bankMapper) metadata(rest, value []byte) error {
@@ -131,22 +134,25 @@ func (m *bankMapper) metadata(rest, value []byte) error {
 	if md.Base != string(rest) {
 		return fmt.Errorf("metadata base %q stored under %q", md.Base, rest)
 	}
-	out := Metadata{
-		Description: md.Description, Base: md.Base, Display: md.Display,
-		Name: md.Name, Symbol: md.Symbol, URI: md.URI, URIHash: md.URIHash,
-		DenomUnits: []DenomUnit{},
-	}
-	for _, u := range md.DenomUnits {
-		aliases := u.Aliases
-		if aliases == nil {
-			aliases = []string{}
-		}
-		out.DenomUnits = append(out.DenomUnits, DenomUnit{Denom: u.Denom, Exponent: u.Exponent, Aliases: aliases})
-	}
-	return emit(m.out, MapKey("metadata", rest), out)
+	return m.out(joinKey(banktypes.DenomMetadataPrefix, rest), value)
 }
 
-func (m *bankMapper) balance(rest, value []byte) error {
+// balanceAmount decodes a balance, accepting the pre-0.46 Coin encoding.
+func balanceAmount(bz []byte, denom string) (sdkmath.Int, error) {
+	if amt, err := decodeInt(bz); err == nil {
+		return amt, nil
+	}
+	var coin sdk.Coin
+	if err := codec.NewProtoCodec(nil).Unmarshal(bz, &coin); err != nil || coin.Denom != denom || coin.Amount.IsNil() {
+		return sdkmath.Int{}, fmt.Errorf("balance is neither decimal text nor a %s coin", denom)
+	}
+	if coin.Amount.IsNegative() {
+		return sdkmath.Int{}, fmt.Errorf("negative amount %s", coin.Amount)
+	}
+	return coin.Amount, nil
+}
+
+func (m *bankMapper) balanceEntry(rest, value []byte) error {
 	addr, denomBz, err := lpSplit(rest)
 	if err != nil {
 		return err
@@ -155,7 +161,7 @@ func (m *bankMapper) balance(rest, value []byte) error {
 	if err := sdk.ValidateDenom(denom); err != nil {
 		return err
 	}
-	amt, err := decodeInt(value)
+	amt, err := balanceAmount(value, denom)
 	if err != nil {
 		return err
 	}
@@ -163,27 +169,19 @@ func (m *bankMapper) balance(rest, value []byte) error {
 		return fmt.Errorf("zero balance stored")
 	}
 	if !m.store.Has(denomAddrKey(denom, addr)) {
-		return fmt.Errorf("balance has no denom-address index entry")
+		return fmt.Errorf("balance has no holder index entry")
 	}
-	sum, ok := m.sums[denom]
-	if !ok {
-		sum = sdkmath.ZeroInt()
+	addTo(m.sums, denom, amt)
+	m.balance++
+	text, err := amt.Marshal()
+	if err != nil {
+		return err
 	}
-	m.sums[denom] = sum.Add(amt)
-	if denom == nibiDenom {
-		wei, err := m.weiAt(addr)
-		if err != nil {
-			return err
-		}
-		amt = amt.Mul(weiPerUnibi).Add(wei)
-	}
-	m.totals.Accounts++
-	return emit(m.out, MapKey("balances", []byte(sdk.AccAddress(addr).String()), denomBz), amt.String())
+	return m.out(joinKey(banktypes.BalancesPrefix, rest), text)
 }
 
 func denomAddrKey(denom string, addr []byte) []byte {
-	key := append(banktypes.CreateDenomAddressPrefix(denom), address.MustLengthPrefix(addr)...)
-	return key
+	return append(banktypes.CreateDenomAddressPrefix(denom), address.MustLengthPrefix(addr)...)
 }
 
 func (m *bankMapper) denomAddr(rest, value []byte) error {
@@ -201,20 +199,27 @@ func (m *bankMapper) denomAddr(rest, value []byte) error {
 	if err := noRest(tail); err != nil {
 		return err
 	}
-	if !m.store.Has(banktypes.CreatePrefixedAccountStoreKey(addr, rest[:i])) {
-		return fmt.Errorf("index entry without a balance")
+	if len(value) != 1 || value[0] != 0 {
+		return fmt.Errorf("holder index value %x", value)
 	}
-	return nil
+	if !m.store.Has(banktypes.CreatePrefixedAccountStoreKey(addr, rest[:i])) {
+		return fmt.Errorf("holder index entry without a balance")
+	}
+	return m.out(joinKey(banktypes.DenomAddressPrefix, rest), value)
 }
 
 func (m *bankMapper) sendEnabled(rest, value []byte) error {
 	if len(value) != 1 || value[0] > 1 {
 		return fmt.Errorf("send-enabled value %x is not a bool", value)
 	}
-	return emit(m.out, MapKey("send_enabled", rest), value[0] == 1)
+	if err := sdk.ValidateDenom(string(rest)); err != nil {
+		return err
+	}
+	m.policy.SendEnabled[string(rest)] = value[0] == 1
+	return nil
 }
 
-func (m *bankMapper) params(_, value []byte) error {
+func (m *bankMapper) paramsEntry(_, value []byte) error {
 	var p banktypes.Params
 	if err := p.Unmarshal(value); err != nil {
 		return err
@@ -222,15 +227,8 @@ func (m *bankMapper) params(_, value []byte) error {
 	if len(p.SendEnabled) != 0 {
 		return fmt.Errorf("deprecated send_enabled list in params")
 	}
-	return emit(m.out, ItemKey("params"), BankParams{DefaultSendEnabled: p.DefaultSendEnabled})
-}
-
-func (m *bankMapper) weiAt(addr sdk.AccAddress) (sdkmath.Int, error) {
-	bz := m.store.Get(append(append([]byte{}, bankWeiPrefix...), collections.AccAddressKeyEncoder.Encode(addr)...))
-	if bz == nil {
-		return sdkmath.ZeroInt(), nil
-	}
-	return decodeWei(bz)
+	m.policy.DefaultSendEnabled, m.params = p.DefaultSendEnabled, true
+	return nil
 }
 
 func decodeWei(bz []byte) (sdkmath.Int, error) {
@@ -238,14 +236,12 @@ func decodeWei(bz []byte) (sdkmath.Int, error) {
 		return sdkmath.Int{}, fmt.Errorf("wei value length %d", len(bz))
 	}
 	v := sdkmath.NewIntFromBigInt(new(big.Int).SetBytes(bz))
-	if v.GTE(weiPerUnibi) {
-		return v, fmt.Errorf("wei remainder %s not below 10^12", v)
+	if v.IsZero() || v.GTE(weiPerUnibi) {
+		return v, fmt.Errorf("wei remainder %s not in (0, 10^12)", v)
 	}
 	return v, nil
 }
 
-// wei handles the remainder store. Accounts that also hold unibi were
-// written by balance; the rest get a NIBI balance of the remainder alone.
 func (m *bankMapper) wei(rest, value []byte) error {
 	bech, tail, err := cstrSplit(rest)
 	if err != nil {
@@ -254,8 +250,7 @@ func (m *bankMapper) wei(rest, value []byte) error {
 	if err := noRest(tail); err != nil {
 		return err
 	}
-	addr, err := sdk.AccAddressFromBech32(bech)
-	if err != nil {
+	if _, err := sdk.AccAddressFromBech32(bech); err != nil {
 		return err
 	}
 	wei, err := decodeWei(value)
@@ -263,42 +258,34 @@ func (m *bankMapper) wei(rest, value []byte) error {
 		return err
 	}
 	m.weiSum = m.weiSum.Add(wei)
-	if wei.IsZero() {
-		return nil
-	}
-	m.totals.WeiRemains++
-	if m.store.Has(banktypes.CreatePrefixedAccountStoreKey(addr, []byte(nibiDenom))) {
-		return nil
-	}
-	m.totals.Accounts++
-	return emit(m.out, MapKey("balances", []byte(bech), []byte(nibiDenom)), wei.String())
+	return m.out(joinKey(bankWeiPrefix, rest), value)
 }
 
 func (m *bankMapper) finish() (BankTotals, error) {
-	for denom, sum := range m.sums {
-		if s, ok := m.supply[denom]; !ok || !s.Equal(sum) {
-			return BankTotals{}, fmt.Errorf("bank: %s balances sum to %s, supply is %v", denom, sum, m.supply[denom])
-		}
+	if !m.params {
+		return BankTotals{}, fmt.Errorf("bank: no params")
 	}
 	coins := sdk.Coins{}
 	for denom, s := range m.supply {
-		if _, ok := m.sums[denom]; !ok && !s.IsZero() {
-			return BankTotals{}, fmt.Errorf("bank: %s has supply %s and no balances", denom, s)
+		if sum, ok := m.sums[denom]; !ok || !sum.Equal(s) {
+			return BankTotals{}, fmt.Errorf("bank: %s balances sum to %v, supply is %s", denom, m.sums[denom], s)
 		}
 		coins = append(coins, sdk.NewCoin(denom, s))
 	}
-	m.totals.Supply = coins.Sort()
-	unibi, ok := m.supply[nibiDenom]
-	if !ok {
-		unibi = sdkmath.ZeroInt()
-	}
-	m.totals.WeiSupply = unibi.Mul(weiPerUnibi).Add(m.weiSum)
-	if ok || !m.weiSum.IsZero() {
-		if err := emit(m.out, MapKey("supply", []byte(nibiDenom)), m.totals.WeiSupply.String()); err != nil {
-			return BankTotals{}, err
+	for denom, sum := range m.sums {
+		if _, ok := m.supply[denom]; !ok {
+			return BankTotals{}, fmt.Errorf("bank: %s balances sum to %s, no supply", denom, sum)
 		}
 	}
-	return m.totals, nil
+	if err := emit(m.out, ItemKey("policy"), m.policy); err != nil {
+		return BankTotals{}, err
+	}
+	// net_wei = sum(unibi)*10^12 + sum(wei) - supply*10^12, and the unibi
+	// balances were just shown to equal supply.
+	if err := emit(m.out, ItemKey("net_wei"), m.weiSum.String()); err != nil {
+		return BankTotals{}, err
+	}
+	return BankTotals{Supply: coins.Sort(), NetWei: m.weiSum, Balances: m.balance}, nil
 }
 
 // bankBalance reads one balance from the x/bank store by point lookup.
@@ -307,7 +294,7 @@ func bankBalance(store storetypes.KVStore, addr sdk.AccAddress, denom string) (s
 	if bz == nil {
 		return sdkmath.ZeroInt(), nil
 	}
-	return decodeInt(bz)
+	return balanceAmount(bz, denom)
 }
 
 // bankCoins reads all balances of one account by a bounded prefix scan.
@@ -317,11 +304,12 @@ func bankCoins(store storetypes.KVStore, addr sdk.AccAddress) (sdk.Coins, error)
 	defer it.Close()
 	coins := sdk.Coins{}
 	for ; it.Valid(); it.Next() {
-		amt, err := decodeInt(it.Value())
+		denom := string(it.Key()[len(prefix):])
+		amt, err := balanceAmount(it.Value(), denom)
 		if err != nil {
 			return nil, err
 		}
-		coins = append(coins, sdk.NewCoin(string(it.Key()[len(prefix):]), amt))
+		coins = append(coins, sdk.NewCoin(denom, amt))
 	}
 	return coins, nil
 }

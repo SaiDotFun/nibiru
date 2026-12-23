@@ -4,22 +4,15 @@ import (
 	"fmt"
 
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
+	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	"github.com/NibiruChain/nibiru/v2/x/collections"
 	tftypes "github.com/NibiruChain/nibiru/v2/x/tokenfactory/types"
 )
 
-// TFParams is x-tokenfactory's "params" item.
+// TFParams is x-tokenfactory's "params" item (m7).
 type TFParams struct {
-	DenomCreationGasConsume uint64 `json:"denom_creation_gas_consume"`
-}
-
-// TFDenom is an x-tokenfactory "denoms" entry, keyed by the full denom
-// "tf/{creator}/{subdenom}". An empty admin means nobody can mint.
-type TFDenom struct {
-	Creator  string `json:"creator"`
-	Subdenom string `json:"subdenom"`
-	Admin    string `json:"admin"`
+	DenomCreationGasConsume string `json:"denom_creation_gas_consume"`
 }
 
 // TFTotals holds what the tokenfactory walk proves.
@@ -34,28 +27,30 @@ type tfMapper struct {
 }
 
 // MapTokenFactory streams the x/tokenfactory store into x-tokenfactory
-// records. Every denom must have an admin record and bank metadata, and the
-// creator set and index must match the denoms.
+// records (m7): "params", "authority" and "admins" by full denom, where ""
+// means nobody. The denom itself names its creator, so x-tokenfactory keeps
+// no denom record. Every denom must have an admin record and bank metadata,
+// and the creator set and index must match the denoms.
 func MapTokenFactory(store, bank storetypes.KVStore, out Sink) (TFTotals, error) {
 	m := &tfMapper{store: store, bank: bank, out: out}
 	if err := walk("tokenfactory", store, m.prefixes()); err != nil {
 		return TFTotals{}, err
 	}
-	return m.totals, nil
+	return m.totals, emit(out, ItemKey("authority"), GovModuleAddr.String())
 }
 
 func ns(n collections.Namespace) []byte { return n.Prefix() }
 
 func (m *tfMapper) prefixes() []Prefix {
 	return []Prefix{
-		{Key: ns(tftypes.KeyPrefixDenom), Name: "denom|0x00", Action: Move, Target: "denoms",
-			Meaning: "creator and subdenom of each denom (TFDenom)", handle: m.denom},
+		{Key: ns(tftypes.KeyPrefixDenom), Name: "denom|0x00", Action: Check,
+			Meaning: "creator and subdenom of each denom (TFDenom); the denom text holds both", handle: m.denom},
 		{Key: ns(tftypes.KeyPrefixCreator), Name: "creator|0x00", Action: Check,
 			Meaning: "set of creators; each must own a denom", handle: m.creator},
 		{Key: ns(tftypes.KeyPrefixModuleParams), Exact: true, Action: Move, Target: "params",
 			Meaning: "tokenfactory ModuleParams", handle: m.params},
-		{Key: ns(tftypes.KeyPrefixDenomAdmin), Name: "denom|0x00", Action: Move, Target: "denoms",
-			Meaning: "admin of each denom (DenomAuthorityMetadata); joined into denoms", handle: m.admin},
+		{Key: ns(tftypes.KeyPrefixDenomAdmin), Name: "denom|0x00", Action: Move, Target: "admins",
+			Meaning: "admin of each denom (DenomAuthorityMetadata)", handle: m.admin},
 		{Key: ns(tftypes.KeyPrefixCreatorIndexer), Name: "creator|0x00|denom|0x00", Action: Check,
 			Meaning: "denoms by creator; must match the denom's creator", handle: m.index},
 	}
@@ -70,7 +65,7 @@ func cstrOnly(rest []byte) (string, error) {
 }
 
 func (m *tfMapper) getDenom(denom string) (*tftypes.TFDenom, error) {
-	bz := m.store.Get(append(ns(tftypes.KeyPrefixDenom), collections.StringKeyEncoder.Encode(denom)...))
+	bz := m.store.Get(joinKey(ns(tftypes.KeyPrefixDenom), collections.StringKeyEncoder.Encode(denom)))
 	if bz == nil {
 		return nil, fmt.Errorf("no denom %s", denom)
 	}
@@ -93,13 +88,8 @@ func (m *tfMapper) denom(rest, value []byte) error {
 	if d.Denom().String() != denom {
 		return fmt.Errorf("denom %s stored under %s", d.Denom(), denom)
 	}
-	bz := m.store.Get(append(ns(tftypes.KeyPrefixDenomAdmin), rest...))
-	if bz == nil {
+	if !m.store.Has(joinKey(ns(tftypes.KeyPrefixDenomAdmin), rest)) {
 		return fmt.Errorf("denom without an admin record")
-	}
-	var admin tftypes.DenomAuthorityMetadata
-	if err := admin.Unmarshal(bz); err != nil {
-		return err
 	}
 	if m.bank != nil && !m.bank.Has(append(append([]byte{}, banktypes.DenomMetadataPrefix...), denom...)) {
 		return fmt.Errorf("denom without bank metadata")
@@ -109,7 +99,7 @@ func (m *tfMapper) denom(rest, value []byte) error {
 		return fmt.Errorf("denom missing from the creator index")
 	}
 	m.totals.Denoms++
-	return emit(m.out, MapKey("denoms", []byte(denom)), TFDenom{Creator: d.Creator, Subdenom: d.Subdenom, Admin: admin.Admin})
+	return nil
 }
 
 func (m *tfMapper) creator(rest, value []byte) error {
@@ -134,7 +124,7 @@ func (m *tfMapper) params(_, value []byte) error {
 	if err := p.Unmarshal(value); err != nil {
 		return err
 	}
-	return emit(m.out, ItemKey("params"), TFParams{DenomCreationGasConsume: p.DenomCreationGasConsume})
+	return emit(m.out, ItemKey("params"), TFParams{DenomCreationGasConsume: fmt.Sprint(p.DenomCreationGasConsume)})
 }
 
 func (m *tfMapper) admin(rest, value []byte) error {
@@ -149,7 +139,12 @@ func (m *tfMapper) admin(rest, value []byte) error {
 	if _, err := m.getDenom(denom); err != nil {
 		return fmt.Errorf("admin record without a denom: %w", err)
 	}
-	return nil
+	if a.Admin != "" {
+		if _, err := sdk.AccAddressFromBech32(a.Admin); err != nil {
+			return err
+		}
+	}
+	return emit(m.out, MapKey("admins", []byte(denom)), a.Admin)
 }
 
 func (m *tfMapper) index(rest, value []byte) error {

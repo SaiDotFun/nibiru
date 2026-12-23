@@ -13,9 +13,10 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/ed25519"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
-	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
-	govv1 "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
+	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
+	distrtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/types"
+	govv1 "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1"
 	slashingkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing/keeper"
 	stakingkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/keeper"
 	stakingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
@@ -135,7 +136,7 @@ func TestMapAll(t *testing.T) {
 	ctx, del := populate(t, nibiru, ctx)
 
 	var first []record
-	report, err := mapping.MapAll(stores(nibiru, ctx), collect(&first))
+	report, err := mapping.MapAll(stores(nibiru, ctx), nil, collect(&first))
 	require.NoError(t, err)
 	require.EqualValues(t, 2, report.Staking.Validators)
 	require.GreaterOrEqual(t, report.Staking.Delegations, uint64(4))
@@ -147,7 +148,7 @@ func TestMapAll(t *testing.T) {
 
 	// Same input, same records in the same order.
 	var second []record
-	_, err = mapping.MapAll(stores(nibiru, ctx), collect(&second))
+	_, err = mapping.MapAll(stores(nibiru, ctx), nil, collect(&second))
 	require.NoError(t, err)
 	require.Equal(t, digest(first), digest(second))
 
@@ -164,37 +165,62 @@ func TestMapAll(t *testing.T) {
 		require.NoError(t, json.Unmarshal(bz, v))
 	}
 
-	// NIBI balance is in wei: unibi * 10^12 plus the remainder.
-	var bal string
-	get("bank", mapping.MapKey("balances", []byte(del.String()), []byte("unibi")), &bal)
-	unibi := nibiru.BankKeeper.GetBalance(ctx, del, "unibi").Amount
-	require.Equal(t, unibi.MulRaw(1_000_000_000_000).AddRaw(123).String(), bal)
+	// Bank, staking and gov records keep their Go keys and bytes.
+	bankStore := ctx.KVStore(nibiru.GetKey("bank"))
+	balKey := banktypes.CreatePrefixedAccountStoreKey(del, []byte("unibi"))
+	require.Equal(t, bankStore.Get(balKey), byKey["bank/"+string(balKey)])
+	weiKey := append([]byte{15}, append([]byte(del.String()), 0)...)
+	require.Equal(t, bankStore.Get(weiKey), byKey["bank/"+string(weiKey)])
+	require.Equal(t, "123", report.Bank.NetWei.String())
+	var policy mapping.BankPolicy
+	get("bank", mapping.ItemKey("policy"), &policy)
+	require.Equal(t, mapping.GovModuleAddr.String(), policy.Authority)
 
+	stakingStore := ctx.KVStore(nibiru.GetKey("staking"))
 	vals := nibiru.StakingKeeper.GetAllValidators(ctx)
 	for _, v := range vals {
-		var rec mapping.Validator
-		get("staking", mapping.MapKey("validators", []byte(v.OperatorAddress)), &rec)
-		require.Equal(t, v.Tokens.String(), rec.Tokens)
-		cons, err := v.GetConsAddr()
-		require.NoError(t, err)
-		require.Equal(t, sdk.ConsAddress(cons).String(), rec.ConsensusAddress)
+		key := stakingtypes.GetValidatorKey(v.GetOperator())
+		require.Equal(t, stakingStore.Get(key), byKey["staking/"+string(key)])
+	}
+	for _, r := range first {
+		if r.module == "staking" || r.module == "gov" {
+			require.NotEqual(t, byte(0x50), r.key[0], "historical info stays with the host")
+		}
 	}
 
-	var entries []mapping.UnbondingEntry
-	get("staking", mapping.MapKey("unbondings", []byte(del.String()), []byte(vals[0].OperatorAddress)), &entries)
-	require.Len(t, entries, 1)
-	require.Equal(t, "5000000", entries[0].Balance)
+	// Slashing: two misses of the second validator in chunk 0.
+	cons, err := vals[1].GetConsAddr()
+	require.NoError(t, err)
+	if _, ok := byKey["slashing/"+string(mapping.MapKey("chunks", cons, mapping.U32Key(0)))]; !ok {
+		cons, err = vals[0].GetConsAddr()
+		require.NoError(t, err)
+	}
+	chunk := byKey["slashing/"+string(mapping.MapKey("chunks", cons, mapping.U32Key(0)))]
+	require.Len(t, chunk, 32)
+	ones := 0
+	for _, b := range chunk {
+		for ; b != 0; b &= b - 1 {
+			ones++
+		}
+	}
+	require.Equal(t, 2, ones)
+	var info mapping.SigningInfo
+	get("slashing", mapping.MapKey("info", cons), &info)
+	require.Equal(t, "2", info.MissedBlocksCounter)
 
-	var p mapping.Proposal
-	get("gov", mapping.MapKey("proposals", mapping.U64Key(1)), &p)
-	require.Equal(t, "voting_period", p.Status)
-	var vote mapping.Vote
-	get("gov", mapping.MapKey("votes", mapping.U64Key(1), []byte(testutilAddr(t, 2))), &vote)
-	require.Equal(t, []mapping.VoteOption{{Option: "yes", Weight: "1"}}, vote.Options)
+	// Distribution: one record per validator joins its three Go records.
+	var vr mapping.ValidatorRewards
+	get("distribution", mapping.MapKey("v", vals[1].GetOperator()), &vr)
+	got := nibiru.DistrKeeper.GetValidatorOutstandingRewards(ctx, vals[1].GetOperator()).Rewards
+	require.Len(t, vr.Outstanding, len(got))
+	require.Equal(t, got[0].Amount.String(), vr.Outstanding[0].Amount)
+	var w []byte
+	get("distribution", mapping.MapKey("w", del), &w)
+	require.Equal(t, []byte(sdk.MustAccAddressFromBech32(testutilAddr(t, 2))), w)
 
-	var denom mapping.TFDenom
-	get("tokenfactory", mapping.MapKey("denoms", []byte("tf/"+del.String()+"/apple")), &denom)
-	require.Equal(t, del.String(), denom.Admin)
+	var admin string
+	get("tokenfactory", mapping.MapKey("admins", []byte("tf/"+del.String()+"/apple")), &admin)
+	require.Equal(t, del.String(), admin)
 }
 
 func testutilAddr(t *testing.T, i int) string {
@@ -222,9 +248,9 @@ func TestMapAllRejects(t *testing.T) {
 	none := func(string) mapping.Sink { return func(_, _ []byte) error { return nil } }
 
 	cases := []struct {
-		name  string
+		name   string
 		break_ func(ctx sdk.Context)
-		want  string
+		want   string
 	}{
 		{"unknown bank key", func(ctx sdk.Context) {
 			ctx.KVStore(nibiru.GetKey("bank")).Set([]byte{0x7f, 1}, []byte{1})
@@ -263,27 +289,39 @@ func TestMapAllRejects(t *testing.T) {
 				}
 			}
 		}, "missed slots, counter says"},
+		{"historical reference count off", func(ctx sdk.Context) {
+			store := ctx.KVStore(nibiru.GetKey("distribution"))
+			it := storetypes.KVStorePrefixIterator(store, []byte{0x05})
+			key, val := append([]byte{}, it.Key()...), it.Value()
+			it.Close()
+			var h distrtypes.ValidatorHistoricalRewards
+			require.NoError(t, h.Unmarshal(val))
+			h.ReferenceCount = 3 - h.ReferenceCount
+			bz, err := h.Marshal()
+			require.NoError(t, err)
+			store.Set(key, bz)
+		}, "reference count"},
 		{"wei remainder too large", func(ctx sdk.Context) {
 			store := ctx.KVStore(nibiru.GetKey("bank"))
 			key := append([]byte{15}, append([]byte(del.String()), 0)...)
 			bz := make([]byte, len(store.Get(key)))
 			bz[len(bz)-6] = 0xff // well above 10^12
 			store.Set(key, bz)
-		}, "not below 10^12"},
+		}, "not in (0, 10^12)"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			cache, _ := ctx.CacheContext()
-			_, err := mapping.MapAll(stores(nibiru, cache), none)
+			_, err := mapping.MapAll(stores(nibiru, cache), nil, none)
 			require.NoError(t, err, "clean state must map")
 			tc.break_(cache)
-			_, err = mapping.MapAll(stores(nibiru, cache), none)
+			_, err = mapping.MapAll(stores(nibiru, cache), nil, none)
 			require.ErrorContains(t, err, tc.want)
 		})
 	}
 }
 
-// Vectors from cw-storage-plus: Map<&str, _> and Map<(&str, u64), _>.
+// Vectors from cw-storage-plus: Map<&[u8], _> and Map<(&[u8], u64), _>.
 func TestMapKey(t *testing.T) {
 	require.Equal(t, []byte("\x00\x08balancesaddr"), mapping.MapKey("balances", []byte("addr")))
 	require.Equal(t,
@@ -302,7 +340,7 @@ func TestInventory(t *testing.T) {
 			require.False(t, seen[string(p.Key)], "%s: prefix %x twice", module, p.Key)
 			seen[string(p.Key)] = true
 			require.NotEmpty(t, p.Meaning)
-			require.Contains(t, []mapping.Action{mapping.Move, mapping.Check, mapping.Drop}, p.Action)
+			require.Contains(t, []mapping.Action{mapping.Copy, mapping.Move, mapping.Check, mapping.Keep, mapping.Drop}, p.Action)
 			if p.Action == mapping.Move {
 				require.NotEmpty(t, p.Target, "%s: %x", module, p.Key)
 			}
