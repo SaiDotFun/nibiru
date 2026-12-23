@@ -1,11 +1,6 @@
 package proofs
 
 import (
-	"sort"
-
-	"maps"
-	"slices"
-
 	cmtrand "github.com/NibiruChain/nibiru/v2/bft/libs/rand"
 	tmcrypto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/crypto"
 
@@ -48,17 +43,6 @@ const (
 	Middle
 )
 
-func SortedKeys(data map[string][]byte) []string {
-	keys := slices.Collect(maps.Keys(data))
-	sort.Strings(keys)
-	return keys
-}
-
-func CalcRoot(data map[string][]byte) []byte {
-	root, _, _ := sdkmaps.ProofsFromMap(data)
-	return root
-}
-
 // GetKey this returns a key, on Left/Right/Middle
 func GetKey(allkeys []string, loc Where) string {
 	if loc == Left {
@@ -70,20 +54,6 @@ func GetKey(allkeys []string, loc Where) string {
 	// select a random index between 1 and allkeys-2
 	idx := cmtrand.NewRand().Int()%(len(allkeys)-2) + 1
 	return allkeys[idx]
-}
-
-// GetNonKey returns a missing key - Left of all, Right of all, or in the Middle
-func GetNonKey(allkeys []string, loc Where) string {
-	if loc == Left {
-		return string([]byte{1, 1, 1, 1})
-	}
-	if loc == Right {
-		return string([]byte{0xff, 0xff, 0xff, 0xff})
-	}
-	// otherwise, next to an existing key (copy before mod)
-	key := GetKey(allkeys, loc)
-	key = key[:len(key)-2] + string([]byte{255, 255})
-	return key
 }
 
 func toValue(key string) []byte {
