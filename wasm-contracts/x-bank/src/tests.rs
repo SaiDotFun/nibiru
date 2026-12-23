@@ -174,15 +174,17 @@ fn setup() -> Deps {
             send_enabled: BTreeMap::new(),
             blocked: [address(FACTORY), FEE_COLLECTOR.to_string()].into(),
         },
-        minters: vec![NamedMinter {
-            name: "tokenfactory".to_string(),
-            minter: Minter {
-                account: address(FACTORY),
-                denoms: vec!["tf/*".to_string()],
-                mint: true,
-                burn: true,
-            },
-        }],
+        minters: [("tokenfactory", "tf/*"), ("mint", NIBI)]
+            .map(|(name, denoms)| NamedMinter {
+                name: name.to_string(),
+                minter: Minter {
+                    account: address(FACTORY),
+                    denoms: vec![denoms.to_string()],
+                    mint: true,
+                    burn: true,
+                },
+            })
+            .into(),
         genesis: Genesis {
             balances: vec![
                 account(ALICE, vec![coin(1000, NIBI), coin(50, "uusd")]),
@@ -233,12 +235,11 @@ fn balance_of(deps: &Deps, seed: u8, denom: &str) -> Uint256 {
     state::balance(&deps.storage, &account, denom).unwrap()
 }
 
-fn send(from: u8, to: u8, amount: Vec<Coin>, locked: Vec<Coin>) -> SudoMsg {
+fn send(from: u8, to: u8, amount: Vec<Coin>) -> SudoMsg {
     SudoMsg::Send {
         from: address(from),
         to: address(to),
         amount,
-        locked,
     }
 }
 
@@ -288,18 +289,16 @@ fn transfers_stay_within_their_read_budget() {
     };
     let nibi = || vec![coin(5, NIBI)];
     // Two balances, plus the policy when send restrictions apply.
-    assert_eq!(cost(send(ALICE, BOB, nibi(), vec![])), (3, 2));
+    assert_eq!(cost(send(ALICE, BOB, nibi())), (3, 2));
     let attach = SudoMsg::AttachFunds {
         from: address(ALICE),
         contract: address(BOB),
         amount: nibi(),
-        locked: vec![],
     };
     assert_eq!(cost(attach), (3, 2));
     let fee = SudoMsg::PayFee {
         payer: address(ALICE),
         amount: nibi(),
-        locked: vec![],
     };
     // The collector's first coin also adds its holder record.
     assert_eq!(cost(fee), (2, 3));
@@ -315,7 +314,7 @@ fn transfers_stay_within_their_read_budget() {
 fn send_restrictions() {
     let mut deps = setup();
     let usd = || vec![coin(1, "uusd")];
-    let blocked = host(&mut deps, send(ALICE, FACTORY, usd(), vec![]));
+    let blocked = host(&mut deps, send(ALICE, FACTORY, usd()));
     assert_eq!(blocked, Err(ContractError::Blocked(address(FACTORY))));
 
     let disable = |enabled| ExecuteMsg::SetSendEnabled {
@@ -328,13 +327,12 @@ fn send_restrictions() {
     let denied = call(&mut deps, ALICE, disable(false));
     assert!(matches!(denied, Err(ContractError::Unauthorized(_))));
     call(&mut deps, GOV, disable(false)).unwrap();
-    let disabled = host(&mut deps, send(ALICE, BOB, usd(), vec![]));
+    let disabled = host(&mut deps, send(ALICE, BOB, usd()));
     assert_eq!(disabled, Err(ContractError::SendDisabled("uusd".into())));
     // Fees and protocol transfers ignore the restriction, as in Go.
     let fee = SudoMsg::PayFee {
         payer: address(ALICE),
         amount: usd(),
-        locked: vec![],
     };
     host(&mut deps, fee).unwrap();
 
@@ -342,8 +340,8 @@ fn send_restrictions() {
     call(&mut deps, GOV, disable(true)).unwrap();
     let off = ExecuteMsg::SetDefaultSendEnabled { enabled: false };
     call(&mut deps, GOV, off).unwrap();
-    host(&mut deps, send(ALICE, BOB, usd(), vec![])).unwrap();
-    let nibi = host(&mut deps, send(ALICE, BOB, vec![coin(1, NIBI)], vec![]));
+    host(&mut deps, send(ALICE, BOB, usd())).unwrap();
+    let nibi = host(&mut deps, send(ALICE, BOB, vec![coin(1, NIBI)]));
     assert_eq!(nibi, Err(ContractError::SendDisabled(NIBI.into())));
 
     let set_blocked = |blocked| SudoMsg::SetBlocked {
@@ -351,41 +349,41 @@ fn send_restrictions() {
         blocked,
     };
     host(&mut deps, set_blocked(true)).unwrap();
-    assert!(host(&mut deps, send(ALICE, BOB, usd(), vec![])).is_err());
+    assert!(host(&mut deps, send(ALICE, BOB, usd())).is_err());
     host(&mut deps, set_blocked(false)).unwrap();
-    host(&mut deps, send(ALICE, BOB, usd(), vec![])).unwrap();
+    host(&mut deps, send(ALICE, BOB, usd())).unwrap();
 }
 
 #[test]
-fn locked_coins_are_not_spendable() {
+fn spending_more_than_the_balance() {
     let mut deps = setup();
-    let locked = || vec![coin(995, NIBI)];
-    let too_much = send(ALICE, BOB, vec![coin(6, NIBI)], locked());
+    let msg = send(BOB, ALICE, vec![coin(11, NIBI)]);
     assert_eq!(
-        host(&mut deps, too_much),
+        host(&mut deps, msg),
         Err(ContractError::InsufficientFunds {
             denom: NIBI.to_string(),
-            spendable: 5u64.into(),
-            needed: 6u64.into(),
+            balance: big(10),
+            needed: big(11),
         })
     );
-    host(&mut deps, send(ALICE, BOB, vec![coin(5, NIBI)], locked())).unwrap();
-    // The balance is now exactly the locked amount. Losing more, which a
-    // slash can do, stops every spend.
-    let nibi = vec![coin(1, NIBI)];
-    let more = vec![coin(996, NIBI)];
-    assert!(matches!(
-        host(&mut deps, send(ALICE, BOB, nibi.clone(), more)),
-        Err(ContractError::LockedExceedsBalance { .. })
-    ));
-    // Locked coins may be delegated.
-    let delegate = SudoMsg::Delegate {
-        delegator: address(ALICE),
-        pool: address(POOL),
-        amount: nibi,
+}
+
+#[test]
+fn empty_fees_and_funds_do_nothing() {
+    let mut deps = setup();
+    let fee = SudoMsg::PayFee {
+        payer: address(ALICE),
+        amount: vec![],
     };
-    host(&mut deps, delegate).unwrap();
-    assert_eq!(balance_of(&deps, POOL, NIBI), big(1));
+    // Even to a blocked contract, as Go skips the transfer.
+    let funds = SudoMsg::AttachFunds {
+        from: address(ALICE),
+        contract: address(FACTORY),
+        amount: vec![],
+    };
+    for msg in [fee, funds] {
+        assert_eq!(host(&mut deps, msg).unwrap(), Response::new());
+    }
 }
 
 #[test]
@@ -399,7 +397,7 @@ fn malformed_input_is_rejected() {
         vec![coin(1, "1x")],
         vec![coin(1, "uu sd")],
     ] {
-        let result = host(&mut deps, send(ALICE, BOB, amount, vec![]));
+        let result = host(&mut deps, send(ALICE, BOB, amount));
         assert!(result.is_err());
     }
     for bad in [
@@ -451,7 +449,6 @@ fn minters_are_limited_to_their_grant() {
         minter: "tokenfactory".to_string(),
         amount: vec![coin(40, "tf/a/gold")],
         from: Some(address(BOB)),
-        locked: vec![],
     };
     host(&mut deps, take).unwrap();
     let supply: Coin = ask(
@@ -485,7 +482,7 @@ fn amounts_above_128_bits() {
         to: Some(address(ALICE)),
     };
     host(&mut deps, mint(Uint256::MAX)).unwrap();
-    host(&mut deps, send(ALICE, BOB, huge(Uint256::MAX), vec![])).unwrap();
+    host(&mut deps, send(ALICE, BOB, huge(Uint256::MAX))).unwrap();
     assert_eq!(balance_of(&deps, BOB, "tf/a/gold"), Uint256::MAX);
     assert!(matches!(
         host(&mut deps, mint(1u64.into())),
@@ -526,7 +523,7 @@ fn wei_carries_and_borrows() {
         Err(ContractError::InsufficientWei { .. })
     ));
     // Coins sent as unibi leave the remainder alone.
-    host(&mut deps, send(ALICE, CAROL, vec![coin(3, NIBI)], vec![])).unwrap();
+    host(&mut deps, send(ALICE, CAROL, vec![coin(3, NIBI)])).unwrap();
     assert_eq!(total(&deps, CAROL), big(4 * WEI_PER_UNIBI - 1));
     let net: Int256 = ask(&deps, QueryMsg::NetWei {});
     assert_eq!(net, Int256::from(WEI_PER_UNIBI - 1));
@@ -540,7 +537,7 @@ fn wei_carries_and_borrows() {
 
 #[test]
 fn genesis_is_checked() {
-    let start = |genesis| {
+    let start = |deps: &mut Deps, genesis| {
         let msg = InstantiateMsg {
             policy: Policy {
                 authority: address(GOV),
@@ -552,7 +549,7 @@ fn genesis_is_checked() {
             genesis,
         };
         let info = mock_info(MOCK_CONTRACT_ADDR, &[]);
-        instantiate(mock().as_mut(), mock_env(), info, msg)
+        instantiate(deps.as_mut(), mock_env(), info, msg)
     };
     let alice = || Balance {
         address: address(ALICE),
@@ -564,7 +561,7 @@ fn genesis_is_checked() {
     };
     let wrong_supply = Genesis {
         balances: vec![alice()],
-        supply: vec![coin(6, NIBI)],
+        supply: vec![coin(5, NIBI), coin(1, "uusd")],
         ..Default::default()
     };
     let whole_unibi = Genesis {
@@ -575,10 +572,32 @@ fn genesis_is_checked() {
         ..Default::default()
     };
     for genesis in [twice, wrong_supply, whole_unibi] {
-        let result = start(genesis);
+        let result = start(&mut mock(), genesis);
         assert!(matches!(result, Err(ContractError::InvalidGenesis(_))));
     }
-    start(Genesis::default()).unwrap();
+    start(&mut mock(), Genesis::default()).unwrap();
+
+    // Two halves of a unibi: supply is 6, but only 5 are whole.
+    let half = |seed, wei: u64| WeiRemainder {
+        address: address(seed),
+        wei: wei.into(),
+    };
+    for (extra, net) in [(0, 0), (3, 3)] {
+        let mut deps = mock();
+        let live = Genesis {
+            balances: vec![alice()],
+            supply: vec![coin(6, NIBI)],
+            wei: vec![
+                half(ALICE, WEI_PER_UNIBI / 2),
+                half(BOB, WEI_PER_UNIBI / 2 + extra),
+            ],
+            ..Default::default()
+        };
+        start(&mut deps, live).unwrap();
+        check_supply(&deps.storage);
+        let found: Int256 = ask(&deps, QueryMsg::NetWei {});
+        assert_eq!(found, Int256::from(net));
+    }
 }
 
 #[test]
@@ -659,75 +678,165 @@ impl Random {
     }
 }
 
+/// Amounts by account and denom, with NIBI in wei.
+type Model = BTreeMap<(String, String), u128>;
+
+fn unit(denom: &str) -> u128 {
+    if denom == NIBI {
+        WEI_PER_UNIBI.into()
+    } else {
+        1
+    }
+}
+
+fn give(model: &mut Model, to: &str, coins: &[Coin]) {
+    for Coin { denom, amount } in coins {
+        let amount: u128 = amount.to_string().parse().unwrap();
+        *model.entry((to.into(), denom.clone())).or_default() +=
+            amount * unit(denom);
+    }
+}
+
+/// Returns false if the account is short. Whole coins cannot come out of the
+/// wei remainder.
+fn take(model: &mut Model, from: &str, coins: &[Coin]) -> bool {
+    coins.iter().all(|Coin { denom, amount }| {
+        let amount: u128 = amount.to_string().parse().unwrap();
+        let held = model.entry((from.into(), denom.clone())).or_default();
+        let enough = *held / unit(denom) >= amount;
+        *held = held.saturating_sub(amount * unit(denom));
+        enough
+    })
+}
+
 /// Compares the contract with a model that keeps NIBI in wei, so a wrong
 /// carry or borrow shows up as a different balance, not only a broken sum.
+/// [`host`] checks supply against the sum of balances after every operation.
 #[test]
 fn random_operations_conserve_supply() {
-    let one = u128::from(WEI_PER_UNIBI);
     let denoms = [NIBI, "tf/a/gold", "uusd"];
+    let people = [ALICE, BOB, CAROL].map(address);
+    let pool = address(POOL);
+    let one = u128::from(WEI_PER_UNIBI);
     for seed in 0..8 {
         let mut random = Random(seed);
         let mut deps = setup();
-        // (account, denom) to amount, with NIBI in wei.
-        let mut model = BTreeMap::<(u8, &str), u128>::from([
-            ((ALICE, NIBI), 1000 * one),
-            ((ALICE, "uusd"), 50),
-            ((BOB, NIBI), 10 * one),
-            ((CAROL, NIBI), 7),
-        ]);
+        let mut model = Model::new();
+        give(&mut model, &people[0], &[coin(1000, NIBI), coin(50, "uusd")]);
+        give(&mut model, &people[1], &[coin(10, NIBI)]);
+        model.insert((people[2].clone(), NIBI.into()), 7);
         let mut failed = 0;
         for _ in 0..500 {
-            let from = 1 + random.below(3) as u8;
-            let to = 1 + random.below(3) as u8;
-            let denom = denoms[random.below(3) as usize];
-            let amount = 1 + u128::from(random.below(300));
-            let coins = vec![coin(amount, denom)];
-            let unit = if denom == NIBI { one } else { 1 };
-            let mut next = model.clone();
-            let mut take = |account, denom, amount: u128, unit: u128| {
-                let held = next.entry((account, denom)).or_default();
-                // Coins cannot spend the wei remainder.
-                let enough = *held / unit * unit >= amount;
-                *held = held.saturating_sub(amount);
-                enough
+            let from = people[random.below(3) as usize].clone();
+            let to = people[random.below(3) as usize].clone();
+            let size = 1 + u128::from(random.below(300));
+            let mut amount = vec![coin(size, denoms[random.below(3) as usize])];
+            if random.below(4) == 0 && amount[0].denom != "uusd" {
+                amount.push(coin(1 + size / 9, "uusd"));
+            }
+            // Each minter covers one denom.
+            let (minter, denom) = match random.below(2) {
+                0 => ("tokenfactory".to_string(), "tf/a/gold"),
+                _ => ("mint".to_string(), NIBI),
             };
-            let (msg, valid) = match random.below(6) {
+            let mut next = model.clone();
+            let m = &mut next;
+            let (msg, valid) = match random.below(12) {
                 0 | 1 => {
-                    let valid = take(from, denom, amount * unit, unit);
-                    *next.entry((to, denom)).or_default() += amount * unit;
-                    (send(from, to, coins, vec![]), valid)
+                    let valid = take(m, &from, &amount);
+                    give(m, &to, &amount);
+                    (SudoMsg::Send { from, to, amount }, valid)
                 }
                 2 => {
-                    let msg = SudoMsg::Mint {
-                        minter: "tokenfactory".to_string(),
-                        amount: vec![coin(amount, "tf/a/gold")],
-                        to: Some(address(to)),
-                    };
-                    *next.entry((to, "tf/a/gold")).or_default() += amount;
-                    (msg, true)
+                    let outputs = [&to, &people[0]].map(|to| Output {
+                        to: to.clone(),
+                        amount: amount.clone(),
+                    });
+                    let valid =
+                        take(m, &from, &amount) && take(m, &from, &amount);
+                    give(m, &to, &amount);
+                    give(m, &people[0], &amount);
+                    let outputs = outputs.into();
+                    (SudoMsg::MultiSend { from, outputs }, valid)
                 }
                 3 => {
-                    let msg = SudoMsg::Burn {
-                        minter: "tokenfactory".to_string(),
-                        amount: vec![coin(amount, "tf/a/gold")],
-                        from: Some(address(from)),
-                        locked: vec![],
+                    let valid = take(m, &from, &amount);
+                    give(m, &to, &amount);
+                    let contract = to;
+                    (
+                        SudoMsg::AttachFunds {
+                            from,
+                            contract,
+                            amount,
+                        },
+                        valid,
+                    )
+                }
+                4 => {
+                    let valid = take(m, &from, &amount);
+                    give(m, FEE_COLLECTOR, &amount);
+                    let payer = from;
+                    (SudoMsg::PayFee { payer, amount }, valid)
+                }
+                5 => {
+                    let valid = take(m, &from, &amount);
+                    give(m, &pool, &amount);
+                    let msg = SudoMsg::Delegate {
+                        delegator: from,
+                        pool: pool.clone(),
+                        amount,
                     };
-                    (msg, take(from, "tf/a/gold", amount, 1))
+                    (msg, valid)
+                }
+                6 => {
+                    let valid = take(m, &pool, &amount);
+                    give(m, &from, &amount);
+                    let msg = SudoMsg::Undelegate {
+                        pool: pool.clone(),
+                        delegator: from,
+                        amount,
+                    };
+                    (msg, valid)
+                }
+                7 => {
+                    let amount = vec![coin(size, denom)];
+                    give(m, &to, &amount);
+                    let to = Some(to);
+                    (SudoMsg::Mint { minter, amount, to }, true)
+                }
+                8 => {
+                    let amount = vec![coin(size, denom)];
+                    let valid = take(m, &from, &amount);
+                    let from = Some(from);
+                    let msg = SudoMsg::Burn {
+                        minter,
+                        amount,
+                        from,
+                    };
+                    (msg, valid)
                 }
                 _ => {
                     let amount = match random.below(3) {
                         0 => u128::from(random.below(WEI_PER_UNIBI)),
-                        1 => amount * one,
-                        _ => amount * one - 1,
+                        1 => size * one,
+                        _ => size * one - 1,
                     };
-                    let back = u128::from(random.below(2)) * (amount / 3);
-                    let valid = take(from, NIBI, amount, 1);
-                    let credit = next.entry((to, NIBI)).or_default();
-                    *credit += amount - back;
+                    // Sometimes the two sides differ, which net_wei records.
+                    let credit = amount - u128::from(random.below(2)) * (amount / 3);
+                    let nibi = |who: &str| (who.to_string(), NIBI.to_string());
+                    let held = m.entry(nibi(&from)).or_default();
+                    let valid = *held >= amount;
+                    *held = held.saturating_sub(amount);
+                    *m.entry(nibi(&to)).or_default() += credit;
                     let changes = vec![
-                        wei(from, amount, false),
-                        wei(to, amount - back, true),
+                        WeiChange::Sub {
+                            address: from,
+                            wei: amount.into(),
+                        },
+                        WeiChange::Add {
+                            address: to,
+                            wei: credit.into(),
+                        },
                     ];
                     (SudoMsg::ChangeWei { changes }, valid)
                 }
@@ -739,17 +848,16 @@ fn random_operations_conserve_supply() {
             } else {
                 failed += 1;
             }
-            for account in [ALICE, BOB, CAROL] {
-                for denom in denoms {
-                    let want = model.get(&(account, denom)).copied();
-                    let got = if denom == NIBI {
-                        let address = address(account);
-                        ask(&deps, QueryMsg::WeiBalance { address })
-                    } else {
-                        balance_of(&deps, account, denom)
-                    };
-                    assert_eq!(got, Uint256::from(want.unwrap_or_default()));
-                }
+            for ((address, denom), want) in &model {
+                let address = address.clone();
+                let got: Uint256 = if denom == NIBI {
+                    ask(&deps, QueryMsg::WeiBalance { address })
+                } else {
+                    let denom = denom.clone();
+                    let msg = QueryMsg::Balance { address, denom };
+                    ask::<Coin>(&deps, msg).amount
+                };
+                assert_eq!(got, Uint256::from(*want));
             }
         }
         assert!((20..400).contains(&failed), "{failed} operations failed");

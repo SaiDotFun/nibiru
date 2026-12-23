@@ -5,7 +5,7 @@ use std::task::{ready, Context, Poll};
 use chacha20poly1305::{AeadInPlace, ChaCha20Poly1305, KeyInit, Tag};
 use hkdf::Hkdf;
 use merlin::Transcript;
-use nibiru_bft_proto::p2p::AuthSigMessage;
+use nibiru_bft_proto::{p2p::AuthSigMessage, BytesValue, Message, Name};
 use sha2::Sha256;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use x25519_dalek::{EphemeralSecret, PublicKey as EphemeralKey};
@@ -72,9 +72,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> SecretConnection<S> {
     pub async fn handshake(mut inner: S, key: &PrivateKey) -> Result<Self> {
         let secret = EphemeralSecret::random_from_rng(rand::rngs::OsRng);
         let local = EphemeralKey::from(&secret).to_bytes();
-        // `Vec<u8>` encodes as google.protobuf.BytesValue.
-        let remote: Vec<u8> = exchange(&mut inner, &local.to_vec()).await?;
+        let ours = BytesValue {
+            value: local.to_vec(),
+        };
+        let remote = exchange(&mut inner, &ours).await?;
         let remote: [u8; 32] = remote
+            .value
             .try_into()
             .map_err(|_| invalid("ephemeral key must be 32 bytes"))?;
 
@@ -141,7 +144,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> SecretConnection<S> {
 async fn exchange<S, M>(stream: &mut S, ours: &M) -> Result<M>
 where
     S: AsyncRead + AsyncWrite + Unpin,
-    M: prost::Message + Default,
+    M: Message + Name + Default,
 {
     let (mut r, mut w) = tokio::io::split(stream);
     let write = framing::write(&mut w, ours);

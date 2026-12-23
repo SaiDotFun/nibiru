@@ -86,7 +86,7 @@ func run(args []string, out io.Writer) (err error) {
 			}
 		},
 	})
-	oldest, _, readErr := backfill.Oldest(dst.DB())
+	oldest, readErr := backfill.OldestReadable(dst.DB())
 	if readErr != nil {
 		return errors.Join(err, readErr)
 	}
