@@ -246,6 +246,44 @@ fn keep_going_restarts_from_the_state_of_go() {
     assert_eq!(shown(7), "height 7: equal: none; different: unknown phase");
 }
 
+#[test]
+fn native_epochs_cannot_be_intended_with_the_contract() {
+    let run = |with_contract| {
+        let mut trace = Trace::open(fixture().with_file_name("late")).unwrap();
+        let Start::State(_, records) = &mut trace.start else { panic!("no state") };
+        if with_contract {
+            records.insert(store_key("wasm", b"\x11x/epochs"), vec![1; 32]);
+        }
+        let mut node = PlayerNode {
+            fault: Some(Box::new(|_, _, _| Ok(()))),
+            app: None,
+            dir: tempfile::tempdir().unwrap(),
+            starts: vec![],
+        };
+        let options = Options { intended: &[EPOCHS], ..Default::default() };
+        replay(trace, &mut node, &options, |_| ())
+    };
+    assert!(run(false).is_ok());
+    let error = run(true).unwrap_err().to_string();
+    assert!(error.contains("x/epochs is a contract"), "{error}");
+}
+
+#[test]
+fn own_state_keeps_a_wrong_record() {
+    let last = read(&fixture()).1.len() as u64;
+    let options = Options { keep_going: true, own_state: true, ..Default::default() };
+    let (report, _, starts) = run(&options, |height, _, writes| {
+        if height == 5 {
+            writes.insert(store_key("bank", b"x"), Some(vec![1]));
+        }
+        assert!(height != 7, "planted");
+        Ok(())
+    });
+    assert_eq!(starts, [0, 7]);
+    assert_eq!(report.different["store bank"], [5, 6]);
+    assert_eq!((report.blocks, report.equal), (last, last - 3));
+}
+
 /// A transaction with this gas limit in its fee.
 fn tx(gas_limit: u8) -> Bytes {
     // TxRaw { auth_info_bytes: AuthInfo { fee: Fee { gas_limit } } }

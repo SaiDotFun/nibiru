@@ -27,7 +27,8 @@ pub const IBC_LOCALHOST_CLIENT: &str = "ibc localhost client";
 /// What Go's native x/epochs does at the start of a block in which an epoch
 /// ends: its records and its `EventEpochEnd` and `EventEpochStart`. The node
 /// calls the contract only. With this name in [`crate::Options::intended`], both
-/// are left out as for [`IBC_LOCALHOST_CLIENT`]. What x/mint does at the end of a
+/// are left out as for [`IBC_LOCALHOST_CLIENT`]. It is an error to name this once
+/// the state has an x/epochs contract, which must be equal like all else. What x/mint does at the end of a
 /// day still differs, since it writes ordinary bank records.
 pub const EPOCHS: &str = "native epochs";
 

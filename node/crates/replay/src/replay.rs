@@ -41,6 +41,10 @@ pub struct Options<'a> {
     /// After a block that differs, start again on Go's records instead of
     /// stopping. Each block is then tested alone.
     pub keep_going: bool,
+    /// With `keep_going`: go on from the node's own state after a difference.
+    /// Only a failure starts it on Go's records again. A wrong record is then
+    /// reported in every block until it is right.
+    pub own_state: bool,
     /// Kinds of difference ([`Difference::what`]) that are intended. The report
     /// lists their heights by name, and they do not stop a run.
     pub intended: &'a [&'a str],
@@ -187,6 +191,11 @@ pub fn replay(
             }
         }
         go.apply(&writes);
+        ensure!(
+            !options.intended.contains(&EPOCHS)
+                || !go.records.contains_key(&store_key("wasm", b"\x11x/epochs")),
+            "height {height}: x/epochs is a contract, so {EPOCHS:?} cannot be intended",
+        );
 
         let sent = block.request.txs.clone();
         let mut failed = false;
@@ -211,6 +220,7 @@ pub fn replay(
                 failed = true;
             }
         }
+        ready |= options.own_state && !failed;
         writers.clear();
         report.blocks += 1;
         report.txs += txs as u64;
