@@ -215,8 +215,21 @@ def stages(net, iavl, flat_import, flat_backfill):
 
     print("== Backfill")
     net.stop()
-    print(run(flat_backfill, "-source", f"{net.home}/data", "-dest", f"{net.home}/data",
-              timeout=300).splitlines()[-1])
+    backfill = [flat_backfill, "-source", f"{net.home}/data", "-dest", f"{net.home}/data"]
+
+    def nothing_left(when):
+        last = run(*backfill, timeout=300).splitlines()[-1]
+        check(": 0 records from 0 source reads" in last, f"backfill has nothing to do {when}")
+
+    slow = subprocess.Popen([*backfill, "-max-io", "200"], stdout=subprocess.DEVNULL)
+    time.sleep(1)
+    check(slow.poll() is None, "backfill is still running when it gets SIGKILL")
+    slow.kill()
+    slow.wait()
+    last = run(*backfill, timeout=300).splitlines()[-1]
+    print(last)
+    check(": 0 records" not in last, "backfill had work left after SIGKILL")
+    nothing_left("the second time")
     net.start_node("--flat-store", "--pruning", "nothing")
     net.wait(H + 1)
     same(net, range(H - BELOW, H + 1))
@@ -250,6 +263,11 @@ def stages(net, iavl, flat_import, flat_backfill):
         same(net, kept if oldest > H else (oldest, H, *kept))
         check(net.height() < due + PRUNE_EVERY, "the checks ended before the next pass")
         change()
+    net.stop()
+    nothing_left("after pruning")
+    net.start_node(*net.flags)
+    net.wait(due + 1)
+    check(net.refused(kept[0] - 1), f"height {kept[0] - 1} is still refused after backfill")
     net.stop()
 
 
