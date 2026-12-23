@@ -11,7 +11,7 @@ use crate::multi_test::{
 use crate::multi_test::{AppBuilder, IntoAddr};
 use crate::cw::testing::{mock_env, MockQuerier};
 use crate::cw::{
-    coin, coins, from_json, to_json_binary, Addr, AllBalanceResponse, Api, Attribute, BankMsg,
+    coin, coins, from_json, to_json_binary, Addr, AllBalanceResponse, Api, BankMsg,
     BankQuery, Binary, BlockInfo, Coin, CosmosMsg, CustomMsg, CustomQuery, Empty, Event,
     OverflowError, OverflowOperation, Querier, Reply, StdError, StdResult, Storage, SubMsg,
     WasmMsg,
