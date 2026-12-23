@@ -318,6 +318,13 @@ class Evm:
         self.contracts.append(address)
         return address
 
+    def fees(self, before, after, value, receipts):
+        """Receipts show a gas price of 0 on either store (WalletZeroBaseFeeWei in
+        evm/jsonrpc/tx_info.go), but gas costs 1 unibi."""
+        equal({r["effectiveGasPrice"] for r in receipts}, {"0x0"}, "gas price in the receipts")
+        gas = sum(int(r["gasUsed"], 16) for r in receipts)
+        equal(int(before, 16) - int(after, 16) - value, gas * 10**12, f"EVM fees for {gas} gas")
+
     def prepare(self):
         """Before H: a contract, set slots, a slot set and cleared, a failure."""
         with open(f"{REPO}/evm/embeds/artifacts/contracts/WNIBI.sol/WNIBI.json") as f:
@@ -329,12 +336,16 @@ class Evm:
         allowed = [run("cast", "index", "address", s, owner) for s in self.SPENDERS]
         self.slots = dict(zip(("name", "symbol", "decimals", "balance", "allowed 0", "allowed 1"),
                               ("0x0", "0x1", "0x2", balance, *allowed)))
-        self.send(self.token, "deposit()", value="5ether")
-        self.send(self.token, "approve(address,uint256)", self.SPENDERS[0], "7")
-        self.send(self.token, "approve(address,uint256)", self.SPENDERS[1], "7")
-        self.send(self.token, "approve(address,uint256)", self.SPENDERS[1], "0")
-        self.send(self.token, "withdraw(uint256)", "1000ether", fails=True)
+        old = self.read()
+        receipts = [
+            self.send(self.token, "deposit()", value="5ether"),
+            self.send(self.token, "approve(address,uint256)", self.SPENDERS[0], "7"),
+            self.send(self.token, "approve(address,uint256)", self.SPENDERS[1], "7"),
+            self.send(self.token, "approve(address,uint256)", self.SPENDERS[1], "0"),
+            self.send(self.token, "withdraw(uint256)", "1000ether", fails=True),
+        ]
         now = self.read()
+        self.fees(old["wei"], now["wei"], 5 * 10**18, receipts)
         want = {"balance": 5 * 10**18, "allowed 0": 7, "allowed 1": 0}
         for name, value in want.items():
             check(int(now[name], 16) == value, f"EVM slot {name} is {value} on IAVL")
@@ -393,10 +404,7 @@ class Evm:
         want["token wei"] = hex(int(old["token wei"], 16) + 10**18)
         want[f"code {n}"], want[f"slot 0 of {n}"] = "0x" + self.TINY[-22:], word(42)
         now = self.read()
-        spent = int(old["wei"], 16) - int(now["wei"], 16) - 10**18
-        # RPC shows a gas price of 0 (WalletZeroBaseFeeWei), but gas costs 1 unibi.
-        fees = sum(int(r["gasUsed"], 16) for r in receipts) * 10**12
-        check(spent == fees, f"EVM fees: {spent} wei, the gas used costs {fees}")
+        self.fees(old["wei"], now["wei"], 10**18, receipts)
         want["wei"] = now["wei"]
         self.same(now, want, f"EVM round {i}")
         past = int(first["blockNumber"], 16) - 1
