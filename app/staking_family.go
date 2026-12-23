@@ -1,0 +1,234 @@
+package app
+
+// Stakingnet integration (local side branch, not for a PR): staking, slashing,
+// distribution and gov as contracts, activated by one upgrade.
+
+import (
+	"bytes"
+	"compress/gzip"
+	_ "embed"
+	"encoding/json"
+	"fmt"
+	"io"
+	"sort"
+
+	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
+	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module"
+	distrkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/keeper"
+	distrtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/types"
+	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence"
+	nativeslashing "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing"
+	stakingkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/keeper"
+	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
+	"github.com/NibiruChain/nibiru/v2/x/slashing"
+	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
+	"github.com/NibiruChain/nibiru/v2/x/wasm/xcontract"
+	"github.com/NibiruChain/nibiru/v2/x/wasm/xcontract/mapping"
+)
+
+// UpgradeStakingFamily is the plan name of the upgrade that activates the
+// four contracts.
+const UpgradeStakingFamily = "x-staking-family"
+
+var (
+	//go:embed stakingnet/x_staking.wasm.gz
+	xStakingWasmGz []byte
+	//go:embed stakingnet/x_slashing.wasm.gz
+	xSlashingWasmGz []byte
+	//go:embed stakingnet/x_gov.wasm.gz
+	xGovWasmGz []byte
+)
+
+func gunzip(bz []byte) []byte {
+	r, err := gzip.NewReader(bytes.NewReader(bz))
+	if err != nil {
+		panic(err)
+	}
+	out, err := io.ReadAll(r)
+	if err != nil {
+		panic(err)
+	}
+	return out
+}
+
+func blockedList() (out []string) {
+	for addr := range BlockedAddresses() {
+		out = append(out, addr)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func xGovWasm() []byte { return gunzip(xGovWasmGz) }
+
+func (app *NibiruApp) slashingContract() slashing.Contract {
+	return slashing.NewContract(&app.WasmKeeper, wasmkeeper.NewDefaultPermissionKeeper(&app.WasmKeeper))
+}
+
+// slashingModule runs x/slashing's BeginBlock on the contract once it is
+// registered. The contract also handles evidence, see evidenceModule.
+type slashingModule struct {
+	nativeslashing.AppModule
+	contract slashing.Contract
+}
+
+func (m slashingModule) BeginBlock(ctx sdk.Context, req sdk.RequestBeginBlock) {
+	if m.contract.Active(ctx) {
+		m.contract.BeginBlock(ctx, req)
+		return
+	}
+	m.AppModule.BeginBlock(ctx, req)
+}
+
+type evidenceModule struct {
+	evidence.AppModule
+	contract slashing.Contract
+}
+
+func (m evidenceModule) BeginBlock(ctx sdk.Context, req sdk.RequestBeginBlock) {
+	if m.contract.Active(ctx) {
+		return
+	}
+	m.AppModule.BeginBlock(ctx, req)
+}
+
+// wrapStakingFamilyModules swaps the BeginBlock of the depinject modules.
+// Their services are already registered at this point, so slashing's Unjail
+// and queries still go to the native keeper (stakingnet missing piece).
+func (app *NibiruApp) wrapStakingFamilyModules() {
+	c := app.slashingContract()
+	mods := app.ModuleManager.Modules
+	mods["slashing"] = slashingModule{mods["slashing"].(nativeslashing.AppModule), c}
+	mods["evidence"] = evidenceModule{mods["evidence"].(evidence.AppModule), c}
+}
+
+// slashingHook passes x-staking's after_validator_bonded to x-slashing, which
+// creates the signing info, as the native hook does.
+func (app *NibiruApp) slashingHook(ctx sdk.Context, raw json.RawMessage) error {
+	var hook struct {
+		Bonded *struct {
+			Validator string `json:"validator"`
+			ConsAddr  string `json:"cons_addr"`
+		} `json:"after_validator_bonded"`
+	}
+	if err := json.Unmarshal(raw, &hook); err != nil || hook.Bonded == nil {
+		return err
+	}
+	cons, err := sdk.ConsAddressFromBech32(hook.Bonded.ConsAddr)
+	if err != nil {
+		return err
+	}
+	val, err := sdk.ValAddressFromBech32(hook.Bonded.Validator)
+	if err != nil {
+		return err
+	}
+	return app.slashingContract().AfterValidatorBonded(ctx, cons, val)
+}
+
+// recordValues reads named records out of a mapping, for instantiate messages.
+func recordValues(ctx sdk.Context, records mapping.RecordsFunc, keys ...string) (map[string]json.RawMessage, error) {
+	want := map[string]bool{}
+	for _, k := range keys {
+		want[k] = true
+	}
+	out := map[string]json.RawMessage{}
+	err := records(ctx, func(key, value []byte) error {
+		if want[string(key)] {
+			out[string(key)] = append(json.RawMessage{}, value...)
+		}
+		return nil
+	})
+	return out, err
+}
+
+// legacyStore lists every Go record the contract takes over, from m16's
+// inventory. Keep records (staking's historical info, D10) stay.
+func legacyStore(module string) (keys, prefixes [][]byte) {
+	for _, p := range mapping.Inventory()[module] {
+		switch {
+		case p.Action == mapping.Keep:
+		case p.Exact:
+			keys = append(keys, p.Key)
+		default:
+			prefixes = append(prefixes, p.Key)
+		}
+	}
+	return keys, prefixes
+}
+
+func (app *NibiruApp) familyContract(name string, code []byte, records mapping.RecordsFunc,
+	instantiate func(sdk.Context) (map[string]any, error),
+) xcontract.Contract[xcontract.None] {
+	keys, prefixes := legacyStore(name)
+	return xcontract.Contract[xcontract.None]{
+		Wasm: &app.WasmKeeper, Role: "x/" + name, Label: "x-" + name,
+		Creator: authtypes.NewModuleAddress("x-" + name),
+		Code:    code, Store: app.UnsafeFindStoreKey(name), Records: records,
+		LegacyKeys: keys, LegacyPrefixes: prefixes, Instantiate: instantiate,
+	}
+}
+
+// ActivateStakingFamily checks every Go store with m16's Verify, then
+// activates staking, slashing and distribution together and gov after them
+// (gov's description needs the staking address). Nothing is written unless
+// all four succeed.
+func (app *NibiruApp) ActivateStakingFamily(ctx sdk.Context) error {
+	key := app.UnsafeFindStoreKey
+	kv := func(name string) storetypes.KVStore { return ctx.KVStore(key(name)) }
+	if _, err := mapping.Verify(mapping.Stores{
+		Bank: kv("bank"), Staking: kv("staking"), Slashing: kv("slashing"),
+		Distribution: kv("distribution"), Gov: kv("gov"), TokenFactory: kv("tokenfactory"),
+	}, blockedList()); err != nil {
+		return fmt.Errorf("verify Go stores: %w", err)
+	}
+
+	sp := app.StakingKeeper.GetParams(ctx)
+	staking := app.familyContract("staking", gunzip(xStakingWasmGz), mapping.StakingRecords(key("staking")),
+		func(sdk.Context) (map[string]any, error) {
+			return map[string]any{"params": map[string]any{
+				"unbonding_time": fmt.Sprint(sp.UnbondingTime.Nanoseconds()), "max_validators": sp.MaxValidators,
+				"max_entries": sp.MaxEntries, "historical_entries": sp.HistoricalEntries,
+				"bond_denom": sp.BondDenom, "min_commission_rate": sp.MinCommissionRate.String(),
+			}}, nil
+		})
+	slashRecords := mapping.SlashingRecords(key("slashing"))
+	slash := app.familyContract("slashing", gunzip(xSlashingWasmGz), slashRecords,
+		func(ctx sdk.Context) (map[string]any, error) {
+			rec, err := recordValues(ctx, slashRecords, "authority", "params")
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"authority": rec["authority"], "params": rec["params"],
+				"signing_infos": []any{}, "evidence": []any{}}, nil
+		})
+	distr := app.DistributionContract()
+
+	cache, commit := ctx.CacheContext()
+	if err := xcontract.ActivateAll(cache, staking, slash, distr); err != nil {
+		return err
+	}
+	grant := wasmkeeper.XGrant{Module: distrtypes.ModuleName, SendFromModule: true, SendFromCaller: true}
+	if err := app.WasmKeeper.SetXGrant(cache, distrkeeper.ContractRole, grant); err != nil {
+		return fmt.Errorf("grant x-distribution: %w", err)
+	}
+	if err := app.xGovKeeper.ActivateContract(cache); err != nil {
+		return fmt.Errorf("activate x-gov: %w", err)
+	}
+	commit()
+	return nil
+}
+
+func (app *NibiruApp) setupStakingFamilyUpgrade() {
+	app.UpgradeKeeper.SetUpgradeHandler(UpgradeStakingFamily,
+		func(ctx sdk.Context, _ upgradetypes.Plan, fromVM module.VersionMap) (module.VersionMap, error) {
+			versions, err := app.ModuleManager.RunMigrations(ctx, app.Configurator(), fromVM)
+			if err != nil {
+				return nil, err
+			}
+			return versions, app.ActivateStakingFamily(ctx)
+		})
+}
+
+var _ stakingkeeper.ContractHook = (*NibiruApp)(nil).slashingHook

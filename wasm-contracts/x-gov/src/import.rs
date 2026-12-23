@@ -25,7 +25,7 @@ use crate::{
         VoteOption, WeightedVoteOption,
     },
     state::{
-        save_messages, Vote, ACTIVE_QUEUE, CONFIG, DEPOSITS, INACTIVE_QUEUE,
+        save_messages, Vote, ACTIVE_QUEUE, DEPOSITS, GOV_ACCOUNT, INACTIVE_QUEUE,
         NEXT_PROPOSAL_ID, PARAMS, PROPOSALS, VOTES,
     },
     tally::account,
@@ -289,7 +289,7 @@ impl Progress {
                 }
             }
         }
-        let account = CONFIG.load(deps.storage)?.gov_account;
+        let account = GOV_ACCOUNT.load(deps.storage)?;
         for coin in held {
             let balance = deps.querier.query_balance(&account, &coin.denom)?;
             if balance.amount < coin.amount {
@@ -380,8 +380,8 @@ fn params(record: proto::Params) -> StdResult<Params> {
     };
     Ok(Params {
         min_deposit: coins(record.min_deposit)?,
-        max_deposit_period_ns: nanos(record.max_deposit_period)?,
-        voting_period_ns: nanos(record.voting_period)?,
+        max_deposit_period_nanos: nanos(record.max_deposit_period)?,
+        voting_period_nanos: nanos(record.voting_period)?,
         quorum: record.quorum,
         threshold: record.threshold,
         veto_threshold: record.veto_threshold,

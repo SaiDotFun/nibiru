@@ -83,6 +83,7 @@ import (
 	ibctesting "github.com/NibiruChain/nibiru/v2/lib/ibc-go/testing"
 	"github.com/NibiruChain/nibiru/v2/lib/wasmvm"
 
+	xgov "github.com/NibiruChain/nibiru/v2/x/gov"
 	"github.com/NibiruChain/nibiru/v2/x/wasm"
 	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
 	wasmtypes "github.com/NibiruChain/nibiru/v2/x/wasm/types"
@@ -384,9 +385,14 @@ func NewNibiruApp(
 	app.SetParamStore(app.ConsensusKeeper)
 	app.SetCommitWaitSource(app.ConsensusKeeper.CommitWait, app.warmXConsensusCommitWait)
 
+	app.xGovKeeper = xgov.NewKeeper(app.appCodec, app.GovKeeper, app.BankKeeper, &app.WasmKeeper,
+		app.keys[govtypes.StoreKey], app.keys[wasmtypes.StoreKey], xGovWasm)
+
 	// register non-depinject modules
 	if err := app.RegisterModules(
-		gov.NewAppModule(app.appCodec, app.GovKeeper, app.AccountKeeper, app.BankKeeper, app.getSubspace(govtypes.ModuleName)),
+		xgov.NewAppModule(
+			gov.NewAppModule(app.appCodec, app.GovKeeper, app.AccountKeeper, app.BankKeeper, app.getSubspace(govtypes.ModuleName)),
+			app.xGovKeeper, app.getSubspace(govtypes.ModuleName)),
 		upgrade.NewAppModule(app.UpgradeKeeper),
 
 		// Nibiru modules
@@ -497,6 +503,8 @@ func NewNibiruApp(
 		}
 	}
 
+	app.wrapStakingFamilyModules()
+	app.setupStakingFamilyUpgrade()
 	if err := app.Load(loadLatest); err != nil {
 		panic(err)
 	}

@@ -220,7 +220,7 @@ impl Chain {
             validator,
             fraction,
         });
-        self.vals.get_mut(&v).unwrap().tokens -= burn;
+        self.vals.get_mut(&v).unwrap().tokens -= Uint128::try_from(burn).unwrap();
     }
 
     fn begin_block(

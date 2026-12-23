@@ -53,6 +53,8 @@ import (
 	ibcmock "github.com/NibiruChain/nibiru/v2/lib/ibc-go/testing/mock"
 
 	"github.com/NibiruChain/nibiru/v2/x/wasm"
+	stakingkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/keeper"
+	xgov "github.com/NibiruChain/nibiru/v2/x/gov"
 	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
 	wasmtypes "github.com/NibiruChain/nibiru/v2/x/wasm/types"
 
@@ -81,6 +83,7 @@ type AppKeepers struct {
 
 	capabilityKeeper *capabilitykeeper.Keeper
 	slashingKeeper   slashingkeeper.Keeper
+	xGovKeeper       xgov.Keeper
 	crisisKeeper     *crisiskeeper.Keeper
 	paramsKeeper     paramskeeper.Keeper
 	authzKeeper      authzkeeper.Keeper
@@ -281,6 +284,16 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 		BankKeeper:       app.BankKeeper,
 		Unpacker:         app.appCodec,
 		PortSource:       app.ibcTransferKeeper,
+		XKeeper:          &app.WasmKeeper,
+		XBank:            app.BankKeeper,
+		XAccounts:        app.AccountKeeper,
+		XQueries: map[string]wasmkeeper.CustomQuerier{
+			"x/mint":                 app.InflationKeeper.HostQuery,
+			distrkeeper.ContractRole: app.DistrKeeper.HostQuery,
+		},
+		XHandlers: map[string]wasmkeeper.XRoleHandler{
+			stakingkeeper.ContractRole: app.StakingKeeper.HandleContractMessage,
+		},
 	}
 	app.WasmMsgHandlerArgs = wmha
 	app.WasmKeeper = wasmkeeper.NewKeeper(
@@ -317,6 +330,11 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 	)
 
 	app.EvmKeeper.SetWasm20AliasStorage(&app.WasmKeeper)
+	// Every copy of the distribution keeper shares this binding.
+	app.DistrKeeper.BindWasm(&app.WasmKeeper, wasmkeeper.NewDefaultPermissionKeeper(&app.WasmKeeper))
+	// x-staking's hook effects go to the distribution and slashing contracts.
+	app.StakingKeeper.BindContract(&app.WasmKeeper, app.keys[wasmtypes.StoreKey],
+		app.DistrKeeper.RunContractHook, app.slashingHook)
 	app.EvmKeeper.SetPrecompileABILimit(app.UpgradeKeeper.MessageValidationActive)
 	app.EvmKeeper.SetLogLimit(app.UpgradeKeeper.MessageValidationActive)
 

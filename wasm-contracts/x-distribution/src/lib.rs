@@ -10,7 +10,7 @@ use nibiru_std::cw::{
 };
 use nibiru_std::cw_state::Bound;
 use serde::de::DeserializeOwned;
-use x_staking::decimal::LegacyDec as Dec;
+use nibiru_std::legacy_dec::LegacyDec as Dec;
 use x_staking::msg::{Hook, QueryMsg as StakingQuery, ValidatorStake};
 use x_staking::types::{AccAddr, Delegation, ValAddr, Validator};
 
@@ -262,17 +262,17 @@ fn voting_shares(
         return Ok(vec![]);
     }
     let staking = Staking::find(querier)?;
+    let query = StakingQuery::ValidatorsByConsAddr {
+        cons_addrs: votes.iter().map(|vote| vote.validator.clone()).collect(),
+    };
+    let found: Vec<Option<Validator>> = staking.query(&query)?;
     votes
         .into_iter()
-        .map(|vote| {
-            // shortcut: one query per voter, until staking has a batch query
-            let query = StakingQuery::ValidatorByConsAddr {
-                cons_addr: vote.validator,
-            };
-            let validator: Validator =
-                staking.query::<Option<_>>(&query)?.ok_or_else(|| {
-                    StdError::generic_err("voting validator does not exist")
-                })?;
+        .zip(found)
+        .map(|(vote, validator)| {
+            let validator = validator.ok_or_else(|| {
+                StdError::generic_err("voting validator does not exist")
+            })?;
             Ok(rewards::Share {
                 validator: validator.operator,
                 commission_rate: validator.commission.commission_rates.rate,
