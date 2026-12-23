@@ -527,12 +527,13 @@ pub(crate) fn encode(contract: &[u8], msg: CosmosMsg) -> Result<Option<AnyMsg>> 
 }
 
 fn encode_wasm(sender: String, msg: WasmMsg) -> Result<AnyMsg> {
+    let sender = sender.into_bytes();
     Ok(if let Some(msg) = msg.execute {
         any(
             "/cosmwasm.wasm.v1.MsgExecuteContract",
             MsgExecuteContract {
                 sender,
-                contract: msg.contract_addr,
+                contract: msg.contract_addr.into(),
                 msg: msg.msg.0,
                 funds: proto_coins(&msg.funds)?,
             },
@@ -542,9 +543,9 @@ fn encode_wasm(sender: String, msg: WasmMsg) -> Result<AnyMsg> {
             "/cosmwasm.wasm.v1.MsgInstantiateContract",
             MsgInstantiateContract {
                 sender,
-                admin: msg.admin,
+                admin: msg.admin.into(),
                 code_id: msg.code_id,
-                label: msg.label,
+                label: msg.label.into(),
                 msg: msg.msg.0,
                 funds: proto_coins(&msg.funds)?,
             },
@@ -554,9 +555,9 @@ fn encode_wasm(sender: String, msg: WasmMsg) -> Result<AnyMsg> {
             "/cosmwasm.wasm.v1.MsgInstantiateContract2",
             MsgInstantiateContract2 {
                 sender,
-                admin: msg.admin,
+                admin: msg.admin.into(),
                 code_id: msg.code_id,
-                label: msg.label,
+                label: msg.label.into(),
                 msg: msg.msg.0,
                 funds: proto_coins(&msg.funds)?,
                 salt: msg.salt.0,
@@ -568,7 +569,7 @@ fn encode_wasm(sender: String, msg: WasmMsg) -> Result<AnyMsg> {
             "/cosmwasm.wasm.v1.MsgMigrateContract",
             MsgMigrateContract {
                 sender,
-                contract: msg.contract_addr,
+                contract: msg.contract_addr.into(),
                 code_id: msg.new_code_id,
                 msg: msg.msg.0,
             },
@@ -578,7 +579,7 @@ fn encode_wasm(sender: String, msg: WasmMsg) -> Result<AnyMsg> {
             "/cosmwasm.wasm.v1.MsgClearAdmin",
             MsgClearAdmin {
                 sender,
-                contract: msg.contract_addr,
+                contract: msg.contract_addr.into(),
             },
         )
     } else {
@@ -587,8 +588,8 @@ fn encode_wasm(sender: String, msg: WasmMsg) -> Result<AnyMsg> {
             "/cosmwasm.wasm.v1.MsgUpdateAdmin",
             MsgUpdateAdmin {
                 sender,
-                new_admin: msg.admin,
-                contract: msg.contract_addr,
+                new_admin: msg.admin.into(),
+                contract: msg.contract_addr.into(),
             },
         )
     })

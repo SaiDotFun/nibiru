@@ -28,6 +28,13 @@ pub fn encode(address: &[u8]) -> String {
         .expect("fixed valid HRP and base32 data")
 }
 
+/// Decodes text that may not be UTF-8.
+pub(crate) fn decode_bytes(text: &[u8]) -> Result<Vec<u8>, String> {
+    let text = std::str::from_utf8(text)
+        .map_err(|_| bech32_error("invalid character in string"))?;
+    decode(text)
+}
+
 pub fn decode(human: &str) -> Result<Vec<u8>, String> {
     if human.trim().is_empty() {
         return Err("empty address string is not allowed".into());

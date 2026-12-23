@@ -20,7 +20,7 @@ pub enum Error {
         code: u32,
         message: String,
         /// What the failure passed through, innermost first. Joined only when
-        /// shown, because sub-messages can nest thousands deep.
+        /// shown, because every calling contract adds to them.
         contexts: Vec<Cow<'static, str>>,
         /// Set when a contract may see the unredacted query error.
         system: Option<Box<SystemError>>,
