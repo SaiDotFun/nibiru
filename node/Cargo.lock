@@ -1291,6 +1291,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "cutover-reader"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.21.7",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "darling"
 version = "0.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2956,6 +2967,21 @@ dependencies = [
  "tokio-io-timeout",
  "tonic",
  "tower-http",
+]
+
+[[package]]
+name = "nibiru-node-replay"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cutover-reader",
+ "hex",
+ "nibiru-node-abci",
+ "nibiru-node-commitment",
+ "nibiru-node-store",
+ "nibiru-node-types",
+ "prost 0.12.6",
+ "tempfile",
 ]
 
 [[package]]
