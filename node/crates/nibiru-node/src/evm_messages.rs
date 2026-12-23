@@ -26,7 +26,7 @@ use revm::primitives::{b256, hex, keccak256, Address, B256};
 use crate::evm::params_key;
 use crate::messages::{decode, nil_number, parse_address, proto_int};
 use crate::modules::all_balances;
-use crate::sudo::sudoers_of;
+use crate::sudo::{has_role, paid_sudoers};
 
 const REGISTRY: &str = "wasm-20-registry";
 /// The only registry contract that the parameters may name.
@@ -243,19 +243,13 @@ impl Update {
         store: &mut dyn KvWrite,
         gas: &mut dyn GasMeter,
     ) -> wasm::Result<()> {
-        // Go looks for the contract without gas.
-        let sudo = store.get(&keys::x_contract("x/sudo"))?;
+        let sudoers = paid_sudoers(store, gas)?;
         let mut kv = GasKv::new(store, gas);
         let (text, authority) = &self.authority;
         let gov = bech32_address(&module_address("gov"));
-        let sudoers = sudoers_of(&kv, sudo.as_deref())?;
         let actor = bech32_address(authority);
-        let allowed = sudoers.is_some_and(|s| {
-            s.root == actor
-                || s.roles.iter().any(|r| {
-                    r.role == "chain_params" && r.members.contains(&actor)
-                })
-        });
+        let allowed =
+            sudoers.is_some_and(|s| has_role(&s, &actor, "chain_params"));
         if !allowed && *text != gov {
             return Err(undefined(format!(
                 "invalid signing authority, expected governance account {gov} or x/sudo root/chain_params member. Sender was {text}"

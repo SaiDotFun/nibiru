@@ -38,15 +38,12 @@ pub(crate) fn answer(
 
 pub(crate) const SUDOERS: &str = "/nibiru.sudo.v1.Query/QuerySudoers";
 
-/// The root and role members, for the gas of one read. Go looks for the
-/// contract x-sudo without gas.
+/// The root and role members, for the gas of one read.
 pub(crate) fn sudoers(
     store: &mut dyn KvWrite,
     gas: &mut dyn GasMeter,
 ) -> wasm::Result<Vec<u8>> {
-    let key = sudo::sudoers_key(&*store)?;
-    GasKv::new(store, gas).get(&key)?;
-    let sudoers = sudo::sudoers(&*store)?;
+    let sudoers = sudo::paid_sudoers(store, gas)?;
     let sudoers = sudoers.ok_or_else(|| wasm::Error::undefined("no sudoers"))?;
     let answer = QuerySudoersResponse {
         sudoers: Some(sudoers),
