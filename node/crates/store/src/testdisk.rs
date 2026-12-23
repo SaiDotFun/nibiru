@@ -1,10 +1,13 @@
 use std::io;
 use std::sync::{Arc, Condvar, Mutex};
 
-use redb::{BackendError, StorageBackend};
+use redb::{BackendError, Database, StorageBackend};
 
 use crate::testutil::Rng;
+use crate::view::db_err;
+use crate::FlatStore;
 
+/// Syncs wait while this exists.
 pub struct Held(Disk);
 
 impl Drop for Held {
@@ -55,6 +58,16 @@ pub struct Disk {
 }
 
 impl Disk {
+    /// Opens or creates a store on this disk, as `FlatStore::open` does on a
+    /// file.
+    pub fn open(&self, stores: &[&str]) -> nibiru_node_types::Result<FlatStore> {
+        let db = Database::builder()
+            .set_cache_size(1 << 20)
+            .create_with_backend(self.clone())
+            .map_err(db_err)?;
+        FlatStore::from_db(db, stores)
+    }
+
     /// Makes every write and sync after the next `ops` fail.
     pub fn fail_after(&self, ops: usize) {
         self.state.lock().unwrap().budget = Some(ops);
