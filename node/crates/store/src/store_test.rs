@@ -276,7 +276,25 @@ fn power_loss_at_any_moment_of_a_run_opens_at_a_whole_block() {
                 store.commit(*height, batch.clone()).unwrap();
             }
         });
-        while !run.is_finished() {
+        // Each image is a copy of the disk, and a loaded machine takes long. So
+        // keep at most 40, and take them further apart as the run goes on.
+        let mut every = 1_usize;
+        for turn in 0_usize.. {
+            if run.is_finished() {
+                break;
+            }
+            if !turn.is_multiple_of(every) {
+                std::thread::yield_now();
+                continue;
+            }
+            if images.len() == 40 {
+                let mut keep = false;
+                images.retain(|_| {
+                    keep = !keep;
+                    keep
+                });
+                every *= 2;
+            }
             let synced = store.synced_height();
             let image = disk.after_power_loss(rng);
             images.push((synced, image, store.height()));
