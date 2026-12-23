@@ -103,6 +103,8 @@ jobs:
       - name: "Fill the lint cache"
         if: steps.go.outputs.hit != 'true'
         uses: golangci/golangci-lint-action@v9
+        env:
+          GOGC: "300"
         with:
           version: v2.13.2
           args: --fix=false --issues-exit-code=0
@@ -158,6 +160,10 @@ jobs:
       - name: golangci-lint
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
         uses: golangci/golangci-lint-action@v9
+        env:
+          # Fewer garbage collections: 67 s instead of 90 s without a lint cache,
+          # with a peak of 8.5 GB of memory.
+          GOGC: "300"
         with:
           version: v2.13.2
           args: --fix=false
