@@ -1,7 +1,7 @@
 //! The consensus node: settings, start-up, and the parts that run together.
 //!
-//! By default it follows a chain by block sync, and does not vote, take
-//! transactions or gossip consensus messages. See [`Role`].
+//! By default it follows a chain by block sync, and passes transactions on. It
+//! does not vote or gossip consensus messages. See [`Role`].
 
 mod config;
 mod metrics;

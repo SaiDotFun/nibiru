@@ -112,7 +112,7 @@ async fn serves_what_a_go_node_serves() {
     // The application of the localnet refuses it.
     let bad = "bad";
     net.get(&format!("broadcast_tx_sync?tx=\"{bad}\""));
-    let pool = node.txs.clone().unwrap();
+    let pool = node.txs.clone();
     let refused =
         tokio::task::spawn_blocking(move || pool.check_tx(bad.into(), None));
     assert_ne!(refused.await.unwrap().unwrap().code, 0);

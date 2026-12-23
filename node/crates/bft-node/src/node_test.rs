@@ -240,7 +240,7 @@ async fn exchanges_transactions_with_go() {
     let net = Localnet::start(home.path(), &["validator"]);
     let config = Config::load(home.path()).unwrap();
     let node = start(&config, Role::Validator).await;
-    let pool = node.txs.clone().expect("a pool");
+    let pool = node.txs.clone();
     let me = FileSigner::load(
         &home.path().join(&config.base.priv_validator_key_file),
         &home.path().join(&config.base.priv_validator_state_file),
@@ -270,6 +270,37 @@ async fn exchanges_transactions_with_go() {
             tokio::task::spawn_blocking(move || pool.check_tx(tx.into(), None));
         assert_eq!(answer.await.unwrap().unwrap().code, 0);
         height += 1;
+    }
+    node.stop().await.unwrap();
+}
+
+/// A transaction given to a follower reaches the validators, and leaves the
+/// follower's pool with the block that has it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_follower_passes_transactions_to_validators() {
+    let home = tempfile::tempdir().unwrap();
+    let net = Localnet::start(home.path(), &[]);
+    let config = Config::load(home.path()).unwrap();
+    let node = start(&config, Role::Follower).await;
+    reach(&net, &node, 2).await;
+
+    let pool = node.txs.clone();
+    let answer = tokio::task::spawn_blocking(move || {
+        pool.check_tx("follower=1".into(), None)
+    });
+    assert_eq!(answer.await.unwrap().unwrap().code, 0);
+
+    let query = format!("abci_query?data=0x{}", hex::encode("follower"));
+    let begin = Instant::now();
+    while net.get(&query)["response"]["value"].is_null() || node.txs.size().0 > 0
+    {
+        assert!(
+            begin.elapsed() < Duration::from_secs(60),
+            "Go says {}, {} transactions wait here",
+            net.get(&query),
+            node.txs.size().0
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
     node.stop().await.unwrap();
 }

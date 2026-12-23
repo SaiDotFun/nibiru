@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
-use nibiru_bft::{EvidencePool, Signer, TxPool};
+use nibiru_bft::Signer;
 use nibiru_bft_blocksync::Synced;
 use nibiru_bft_consensus::{Input, RoundState};
 use nibiru_bft_mempool as mempool;
@@ -14,7 +14,7 @@ use nibiru_bft_p2p::{PeerEvent, Switch, SwitchBuilder};
 use nibiru_bft_reactor::{
     Driver, GossipConfig, Inbox, Parts, Reactor, CHANNELS, EVENT_QUEUE,
 };
-use nibiru_bft_state::{tx_limits, Executor, Store};
+use nibiru_bft_state::{Executor, Store};
 use nibiru_bft_types::proto::abci::{RequestQuery, ResponseQuery};
 use nibiru_bft_types::{Address, BlockIdFlag, Proposal, PublicKey, State, Vote};
 use nibiru_bft_wal::{FileSigner, RemoteSigner};
@@ -165,7 +165,7 @@ impl Default for Mempool {
 }
 
 impl Mempool {
-    fn pool(&self) -> mempool::Config {
+    pub fn pool(&self) -> mempool::Config {
         mempool::Config {
             recheck: self.recheck,
             recheck_timeout: self.recheck_timeout,
@@ -326,11 +326,10 @@ fn check_recent_commits(
 
 struct Queues {
     consensus: mpsc::Receiver<PeerEvent>,
-    txs: mpsc::Receiver<PeerEvent>,
     evidence: mpsc::Receiver<PeerEvent>,
 }
 
-/// What a node has beyond a follower: both pools, the signer, and consensus.
+/// What a node has beyond a follower: evidence, the signer, and consensus.
 /// The methods are called once each, in this order.
 pub(crate) struct Validator {
     config: Config,
@@ -343,13 +342,11 @@ pub(crate) struct Validator {
 }
 
 impl Validator {
-    /// Opens the files. `state` is the one after the last block in `store`.
-    /// May block.
+    /// Opens the files. `store` must hold a state. May block.
     pub fn open(
         config: &Config,
-        app: &Arc<dyn Application>,
         store: &Arc<Store>,
-        state: &State,
+        txs: Arc<mempool::Pool>,
     ) -> Result<Self> {
         let database = config.database();
         let dir = database.parent().unwrap_or(&config.home);
@@ -367,15 +364,9 @@ impl Validator {
             &database.with_file_name("evidence.redb"),
             store.clone(),
         )?;
-        let txs = mempool::Pool::new(
-            app.clone(),
-            config.mempool.pool(),
-            state.last_block_height,
-            tx_limits(state)?,
-        );
         Ok(Self {
             config: config.clone(),
-            txs: Arc::new(txs),
+            txs,
             evidence: Arc::new(evidence),
             address,
             queues: None,
@@ -383,14 +374,9 @@ impl Validator {
         })
     }
 
-    /// The pools for the block executor.
-    pub fn pools(&self) -> (Arc<dyn TxPool>, Arc<dyn EvidencePool>) {
-        (self.txs.clone(), self.evidence.clone())
-    }
-
-    /// The transactions that wait for a block.
-    pub fn txs(&self) -> Arc<mempool::Pool> {
-        self.txs.clone()
+    /// For the block executor.
+    pub fn evidence(&self) -> Arc<nibiru_bft_evidence::Pool> {
+        self.evidence.clone()
     }
 
     /// Who this validator is, if its key is in a file.
@@ -398,13 +384,11 @@ impl Validator {
         self.address.clone()
     }
 
-    /// Registers every channel except the one of block sync. The switch starts
-    /// right after this.
+    /// Registers the channels of consensus and evidence. The switch starts right
+    /// after this.
     pub fn register(&mut self, builder: &mut SwitchBuilder) -> Result<()> {
-        let txs = mempool::channel(&self.config.mempool.pool());
         self.queues = Some(Queues {
             consensus: builder.register(&CHANNELS, EVENT_QUEUE)?,
-            txs: builder.register(&[txs], QUEUE)?,
             evidence: builder
                 .register(&[nibiru_bft_evidence::CHANNEL], QUEUE)?,
         });
@@ -437,7 +421,6 @@ impl Validator {
             Reactor::new(gossip, initial_height, switch.clone(), store.clone());
         let (begin, start) = oneshot::channel();
         let peers = tokio::spawn(reactor.clone().run(queues.consensus, start));
-        let txs = tokio::spawn(mempool::gossip(queues.txs, self.txs.clone()));
         let evidence = tokio::spawn(nibiru_bft_evidence::gossip(
             queues.evidence,
             self.evidence.clone(),
@@ -455,10 +438,9 @@ impl Validator {
         let ended = tokio::join!(
             or_stop(&switch, consensus),
             or_stop(&switch, async { Ok(peers.await?) }),
-            or_stop(&switch, async { txs.await? }),
             or_stop(&switch, async { Ok(evidence.await?) }),
         );
-        ended.0.and(ended.1).and(ended.2).and(ended.3)
+        ended.0.and(ended.1).and(ended.2)
     }
 
     /// Runs consensus after the last block of `state`. The signer is loaded
