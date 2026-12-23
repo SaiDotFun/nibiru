@@ -276,14 +276,16 @@ impl Side {
             instance,
             env: vec![],
         };
-        side.set_block(1);
+        side.set_block(1, 0);
         side
     }
 
-    fn set_block(&mut self, height: u64) {
+    fn set_block(&mut self, height: u64, second: u32) {
         let mut env = mock_env();
         env.block.height = height;
-        env.block.time = Timestamp::from_seconds(1_800_000_000 + height);
+        env.block.time = Timestamp::from_seconds(
+            1_800_000_000 + height * 1000 + u64::from(second),
+        );
         self.env = to_vec(&env).unwrap();
     }
 
@@ -382,6 +384,19 @@ fn main() {
             Box::new(|i| {
                 (
                     user(i),
+                    json!({"undelegate": {
+                        "validator": operator(i), "amount": amount(3_000_000),
+                    }}),
+                )
+            }),
+        ),
+        (
+            "undelegate, 300 in the same block",
+            3,
+            CALLS,
+            Box::new(|i| {
+                (
+                    user(i + 2000),
                     json!({"undelegate": {
                         "validator": operator(i), "amount": amount(3_000_000),
                     }}),
@@ -527,12 +542,18 @@ fn main() {
     );
     println!("|---|---|---|---|---|---|---|---|---|---|---|");
     for (name, height, count, make) in calls {
-        for side in &mut sides {
-            side.set_block(height);
-        }
         let mut samples = [vec![], vec![]];
         for index in 0..count {
             let (entry, msg) = make(index);
+            // Unbondings that end at the same time share one queue record.
+            let second = if name.ends_with("same block") {
+                0
+            } else {
+                index
+            };
+            for side in &mut sides {
+                side.set_block(height, second);
+            }
             // Take turns at going first.
             for turn in 0..2 {
                 let which = (turn + index as usize) % 2;

@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/ed25519"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/secp256k1"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
 )
@@ -79,8 +80,15 @@ func TestRejectsWhatTheContractCannotKeep(t *testing.T) {
 	require.ErrorContains(t, try(func(v *types.Validator) { v.Tokens = sdkmath.NewIntWithDecimal(1, 40) }), "out of range")
 	require.ErrorContains(t, try(func(v *types.Validator) { v.OperatorAddress = sdk.ValAddress("other").String() }), "key")
 
+	other, err := types.NewValidator(operator, secp256k1.GenPrivKeyFromSecret([]byte("x")).PubKey(), types.Description{Moniker: "ok"})
+	require.NoError(t, err)
+	bz, err := other.Marshal()
+	require.NoError(t, err)
+	_, _, err = ToJSON(key, bz)
+	require.ErrorContains(t, err, "ed25519")
+
 	d := types.NewDelegation(sdk.AccAddress("delegator"), operator, sdk.OneDec())
-	bz, err := d.Marshal()
+	bz, err = d.Marshal()
 	require.NoError(t, err)
 	_, _, err = ToJSON(types.GetDelegationKey(sdk.AccAddress("another"), operator), bz)
 	require.ErrorContains(t, err, "the key has")

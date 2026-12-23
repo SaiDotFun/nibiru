@@ -19,3 +19,5 @@ that reach into storage are here.
 cargo test -p x-staking-json
 go test -tags pebbledb ./wasm-contracts/x-staking-json/convert
 ```
+
+COMPARISON.md also has the commands for the benchmark and the activation test.
