@@ -46,6 +46,13 @@ impl Node {
 
     /// The newest height of the first server, which is the one that is indexed.
     pub fn height(&self, deadline: Instant, check: &dyn Fn() -> Result<()>) -> Result<u64> {
+        check()?;
+        let left = deadline.saturating_duration_since(Instant::now()).min(self.timeout);
+        // A request cut off by the deadline is reported as that.
+        self.status(left).or_else(|e| check().and(Err(e)))
+    }
+
+    fn status(&self, timeout: Duration) -> Result<u64> {
         #[derive(Deserialize)]
         struct Status {
             sync_info: SyncInfo,
@@ -54,11 +61,9 @@ impl Node {
         struct SyncInfo {
             latest_block_height: String,
         }
-        check()?;
         let fail = |e: String| Error::Source(format!("asking for the height of the chain: {e}"));
         let url = self.urls.first().ok_or_else(|| fail("no node".into()))?;
-        let left = deadline.saturating_duration_since(Instant::now()).min(self.timeout);
-        let request = self.agent.get(format!("{url}/status")).config().timeout_global(Some(left));
+        let request = self.agent.get(format!("{url}/status")).config().timeout_global(Some(timeout));
         let mut response = request.build().call().map_err(|e| fail(e.to_string()))?;
         let body = response.body_mut().read_to_vec().map_err(|e| fail(e.to_string()))?;
         let reply: Reply = serde_json::from_slice(&body).map_err(|e| fail(e.to_string()))?;

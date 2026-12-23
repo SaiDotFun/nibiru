@@ -149,6 +149,16 @@ async fn waiting_for_the_node_ends_with_the_search_time() {
     }
 }
 
+/// Before the chain's height is known, a lookup asks the node for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lookup_names_the_time_limit_when_the_node_is_slow() {
+    let (url, _) = node(Duration::from_secs(2), |_| "{}".into());
+    let limits = Limits { search_time: Duration::from_millis(300), ..FAST };
+    let (_dir, port) = serve(&blocks(), limits, &[url], None).await;
+    let (status, body) = get(port, &format!("/tx?hash=0x{}", "00".repeat(32))).await;
+    assert_eq!((status, &body["error"]["data"]), (500, &"context deadline exceeded".into()));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_proof_is_not_fetched_after_the_deadline() {
     let (url, calls) = fake_node(&["again", "t3"]);

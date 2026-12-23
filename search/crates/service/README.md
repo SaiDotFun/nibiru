@@ -52,7 +52,8 @@ node, and only for the returned page.
   `CONTAINS`, number and time comparisons, `tx.height` on its own, several `=`
   conditions that each match many transactions, and pages far into a long result.
   A height range, such as `tx.height >= A AND tx.height <= B`, avoids it, because
-  only those heights are read.
+  only those heights are read. The service logs such a search as `time limit
+  reached: METHOD: KEYS AND OPERATORS`, without values and at most once a second.
 - `eth_getLogs` returns an error for heights that are not indexed, also above the
   newest block. Go returns an empty list there. `eth_getBlockReceipts` is new.
 - `latest` in `eth_getLogs` is the last height of the Ethereum index, which can be
