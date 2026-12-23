@@ -1,5 +1,4 @@
 use super::*;
-use nibiru_search_codec::encode_block;
 use nibiru_search_types::{Event, TxRecord};
 use std::io::{BufRead, BufReader};
 use std::os::unix::net::UnixListener;
@@ -39,19 +38,18 @@ fn block(height: u64) -> BlockRecord {
     }
 }
 
-fn frame(kind: u8, payload: &[u8]) -> Vec<u8> {
-    let size = (payload.len() as u32).to_be_bytes();
-    [&[kind], &size[..], payload].concat()
-}
-
 fn latest(height: u64) -> Vec<u8> {
-    frame(b'L', &height.to_be_bytes())
+    Frame::Latest(height).encode()
 }
 
 fn blocks(from: u64, to: u64) -> Vec<u8> {
     (from..=to)
-        .flat_map(|h| frame(b'B', &encode_block(&block(h))))
+        .flat_map(|h| Frame::Block(Box::new(block(h))).encode())
         .collect()
+}
+
+fn raw(kind: u8, payload: &[u8]) -> Vec<u8> {
+    [&[kind], &(payload.len() as u32).to_be_bytes()[..], payload].concat()
 }
 
 fn expected(from: u64, to: u64) -> Vec<BlockRecord> {
@@ -154,22 +152,21 @@ fn reconnects_from_the_last_block_it_returned() {
 
 #[test]
 fn reports_why_the_node_refused() {
-    let refuse =
-        |kind: u8, payload: Vec<u8>| -> Box<dyn FnOnce(UnixStream) + Send> {
-            Box::new(move |s| {
-                send(&s, &latest(50));
-                hello(&s);
-                send(&s, &frame(kind, &payload));
-            })
-        };
+    let refuse = |frame: Vec<u8>| -> Box<dyn FnOnce(UnixStream) + Send> {
+        Box::new(move |s| {
+            send(&s, &latest(50));
+            hello(&s);
+            send(&s, &frame);
+        })
+    };
     let (mut source, server) = node(vec![
-        refuse(b'P', 20u64.to_be_bytes().into()),
-        refuse(b'C', 4u64.to_be_bytes().into()),
-        refuse(b'E', b"wrong chain".to_vec()),
-        refuse(b'B', b"\x01garbage".to_vec()),
-        refuse(b'B', encode_block(&block(6))),
-        refuse(b'L', b"short".to_vec()),
-        refuse(b'?', vec![]),
+        refuse(Frame::Pruned(20).encode()),
+        refuse(Frame::Conflict(4).encode()),
+        refuse(Frame::Failed("wrong chain".into()).encode()),
+        refuse(raw(b'B', b"\x01garbage")),
+        refuse(blocks(6, 6)),
+        refuse(raw(b'L', b"short")),
+        refuse(raw(b'?', b"")),
     ]);
     assert!(matches!(
         source.fetch(5, 1),
@@ -178,7 +175,7 @@ fn reports_why_the_node_refused() {
     assert!(matches!(source.fetch(5, 1), Err(Error::Conflict(4))));
     for expected in [
         "wrong chain",
-        "block 5: ",
+        "unreadable block",
         "sent block 6",
         "not 8 bytes",
         "unknown frame",
@@ -204,12 +201,46 @@ fn rejects_a_block_that_does_not_follow_the_last_one() {
         fork.parent_hash = [1; 32];
         send(
             &s,
-            &[blocks(5, 5), frame(b'B', &encode_block(&fork))].concat(),
+            &[blocks(5, 5), Frame::Block(Box::new(fork)).encode()].concat(),
         );
         let _ = hello(&s);
     })]);
     assert_eq!(source.fetch(5, 1).unwrap(), expected(5, 5));
     assert!(matches!(source.fetch(6, 1), Err(Error::Conflict(6))));
+    drop(source);
+    server.join().unwrap();
+}
+
+/// The bytes `bft/blockstream/session_test.go` recorded from the Go server.
+#[test]
+fn reads_what_the_go_server_sends() {
+    const SESSION: &[u8] =
+        include_bytes!("../../../../bft/blockstream/testdata/session.bin");
+    let (mut source, server) = node(vec![Box::new(|s| {
+        send(&s, SESSION);
+        assert_eq!(hello(&s), "test-1 1 -\n");
+        assert_eq!(hello(&s), "");
+    })]);
+    assert_eq!(source.latest().unwrap(), 3);
+    let mut run = source.fetch(2, 2).unwrap();
+    while source.latest().unwrap() < 4 {}
+    run.extend(source.fetch(4, 1).unwrap());
+    assert_eq!(run.iter().map(|b| b.height).collect::<Vec<_>>(), [2, 3, 4]);
+    for block in &run {
+        let text = format!("tx{}", block.height);
+        assert_eq!(block.chain_id, "test-1");
+        assert_eq!(block.txs.len(), 1);
+        assert!(block.txs[0].bytes.starts_with(text.as_bytes()));
+        assert_eq!(block.txs[0].hash, crate::hash::sha256(&block.txs[0].bytes));
+        assert_eq!(block.txs[0].gas_used, block.height as i64);
+    }
+    // A Rust node sends the same bytes.
+    let mut frames = run.into_iter().map(|b| Frame::Block(Box::new(b)).encode());
+    let mut sent = latest(3);
+    sent.extend(frames.by_ref().take(2).flatten());
+    sent.extend(latest(4));
+    sent.extend(frames.flatten());
+    assert!(sent == SESSION);
     drop(source);
     server.join().unwrap();
 }

@@ -1,8 +1,7 @@
 //! Blocks from the node's own Unix socket. `bft/blockstream/server.go`
 //! documents the protocol.
 
-use crate::MAX_RUN;
-use nibiru_search_codec::decode_block;
+use crate::{Frame, MAX_RUN};
 use nibiru_search_types::{BlockRecord, BlockSource, Error, Result};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -43,11 +42,6 @@ struct Connection {
     pending: Option<(BlockRecord, usize)>,
 }
 
-enum Frame {
-    Latest(u64),
-    Block(Box<BlockRecord>, usize),
-}
-
 impl StreamSource {
     pub fn new(
         path: impl Into<PathBuf>,
@@ -77,8 +71,8 @@ impl StreamSource {
             next: None,
             pending: None,
         };
-        match connection.frame(1, TIMEOUT)? {
-            Some(Frame::Latest(height)) => connection.latest = height,
+        match connection.frame(TIMEOUT)? {
+            Some((Frame::Latest(height), _)) => connection.latest = height,
             _ => return Err(Error::Source("the node sent no height".into())),
         }
         Ok(connection)
@@ -130,8 +124,8 @@ impl BlockSource for StreamSource {
         };
         if let Some(next) = connection.next {
             if connection.latest < next {
-                if let Some(frame) = connection.frame(next, self.patience)? {
-                    connection.keep(frame);
+                if let Some(frame) = connection.frame(self.patience)? {
+                    connection.keep(frame, next)?;
                 }
             }
         }
@@ -186,11 +180,19 @@ impl BlockSource for StreamSource {
 }
 
 impl Connection {
-    fn keep(&mut self, frame: Frame) {
+    /// Notes what a frame says. `next` is the height a refusal is about.
+    fn keep(&mut self, (frame, size): (Frame, usize), next: u64) -> Result<()> {
         match frame {
             Frame::Latest(height) => self.latest = self.latest.max(height),
-            Frame::Block(block, size) => self.pending = Some((*block, size)),
+            Frame::Block(block) => self.pending = Some((*block, size)),
+            Frame::Pruned(first) => {
+                let to = first.saturating_sub(1).max(next);
+                return Err(Error::NotCovered { from: next, to });
+            }
+            Frame::Conflict(height) => return Err(Error::Conflict(height)),
+            Frame::Failed(why) => return Err(Error::Source(why)),
         }
+        Ok(())
     }
 
     /// The block at `height`, or `None` if the node does not announce it within
@@ -208,8 +210,8 @@ impl Connection {
             } else {
                 deadline.saturating_duration_since(Instant::now())
             };
-            match self.frame(height, wait)? {
-                Some(frame) => self.keep(frame),
+            match self.frame(wait)? {
+                Some(frame) => self.keep(frame, height)?,
                 None if announced => {
                     return Err(Error::Source(format!(
                         "no block {height} after {TIMEOUT:?}"
@@ -224,8 +226,8 @@ impl Connection {
     }
 
     /// The next frame, or `None` if it is not complete within `wait`. Bytes
-    /// that did arrive are kept. `next` is the height a refusal is about.
-    fn frame(&mut self, next: u64, wait: Duration) -> Result<Option<Frame>> {
+    /// that did arrive are kept. Also returns the size of its payload.
+    fn frame(&mut self, wait: Duration) -> Result<Option<(Frame, usize)>> {
         let deadline = Instant::now() + wait;
         loop {
             let ready = &self.buffer[self.used..];
@@ -240,9 +242,12 @@ impl Connection {
                     )));
                 }
                 if let Some(payload) = ready[5..].get(..size) {
-                    let frame = parse(ready[0], payload, next);
+                    let frame = Frame::decode(ready[0], payload);
                     self.used += 5 + size;
-                    return frame.map(Some);
+                    return match frame {
+                        Ok(frame) => Ok(Some((frame, size))),
+                        Err(why) => Err(Error::Source(why)),
+                    };
                 }
                 missing = size + 5 - ready.len();
             }
@@ -283,31 +288,6 @@ impl Connection {
             }
             Err(e) => Err(io(e)),
         }
-    }
-}
-
-fn parse(kind: u8, payload: &[u8], next: u64) -> Result<Frame> {
-    let height = || -> Result<u64> {
-        let bytes = payload.try_into();
-        bytes
-            .map(u64::from_be_bytes)
-            .map_err(|_| Error::Source("a height is not 8 bytes".into()))
-    };
-    match kind {
-        b'L' => Ok(Frame::Latest(height()?)),
-        b'B' => match decode_block(payload) {
-            Ok(block) => Ok(Frame::Block(Box::new(block), payload.len())),
-            Err(e) => Err(Error::Source(format!("block {next}: {e}"))),
-        },
-        b'P' => Err(Error::NotCovered {
-            from: next,
-            to: height()?.saturating_sub(1).max(next),
-        }),
-        b'C' => Err(Error::Conflict(height()?)),
-        b'E' => {
-            Err(Error::Source(String::from_utf8_lossy(payload).into_owned()))
-        }
-        _ => Err(Error::Source(format!("unknown frame type {kind}"))),
     }
 }
 

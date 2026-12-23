@@ -10,11 +10,13 @@
 mod decode;
 #[cfg(test)]
 mod feed_test;
+mod frame;
 mod hash;
 mod live;
 mod rpc;
 mod stream;
 
+pub use frame::Frame;
 pub use live::LiveStatus;
 pub use stream::StreamSource;
 
