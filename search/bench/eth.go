@@ -11,7 +11,10 @@ import (
 	"strings"
 )
 
-var ethMethods = []string{"eth_getLogs", "eth_getTransactionReceipt", "eth_getBlockReceipts"}
+var ethMethods = append([]string{"eth_getLogs", "eth_getBlockReceipts"}, ethTxMethods...)
+
+// ethTxMethods take the hash of a transaction.
+var ethTxMethods = []string{"eth_getTransactionReceipt", "eth_getTransactionByHash", "eth_getTransactionLogs"}
 
 // maxLogRange stays below the node's limit for one eth_getLogs call.
 const maxLogRange = 5000
@@ -262,8 +265,8 @@ func compareReply(want Response, service *Client, request Request, report *Repor
 	return nil
 }
 
-// compare checks every receipt, alone and by block, and calls random log
-// filters. The receipts of a block are compared with the single receipts of the
+// compare checks every transaction and its receipt, every block of receipts, and
+// random log filters. The receipts of a block are compared with the single receipts of the
 // node, because the node has no method for a whole block.
 func (c *ethChain) compare(node, service *Client, calls int, report *Report) error {
 	reply := func(result any) Response {
@@ -292,8 +295,17 @@ func (c *ethChain) compare(node, service *Client, calls int, report *Report) err
 	}
 
 	var requests []Request
-	for _, hash := range []any{"0x" + strings.Repeat("12", 32), "0x12", nil} {
-		requests = append(requests, ethRequest("eth_getTransactionReceipt invalid", "eth_getTransactionReceipt", hash))
+	for _, method := range ethTxMethods {
+		for _, hash := range []any{"0x" + strings.Repeat("12", 32), "0x12", nil} {
+			requests = append(requests, ethRequest(method+" invalid", method, hash))
+		}
+		if method == "eth_getTransactionReceipt" {
+			continue // compared above
+		}
+		// The node refuses to give the logs of a failed transaction.
+		for _, hash := range c.hashes {
+			requests = append(requests, ethRequest(method, method, hash))
+		}
 	}
 	for _, filter := range c.invalidFilters() {
 		requests = append(requests, ethRequest("eth_getLogs invalid", "eth_getLogs", filter))

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
@@ -55,6 +56,16 @@ func fakeEth(t *testing.T, change func(method, body string) string) *Client {
 		_, _ = fmt.Sscanf(fmt.Sprint(v), "0x%x", &n)
 		return n
 	}
+	find := func(hash any) map[string]any {
+		for _, block := range blocks {
+			for _, r := range block {
+				if r := r.(map[string]any); r["transactionHash"] == hash {
+					return r
+				}
+			}
+		}
+		return nil
+	}
 	answer := func(method string, params []any) any {
 		switch method {
 		case "eth_getBlockByNumber":
@@ -64,14 +75,21 @@ func fakeEth(t *testing.T, change func(method, body string) string) *Client {
 			}
 			return map[string]any{"hash": word(number(params[0])), "transactions": hashes}
 		case "eth_getTransactionReceipt":
-			for _, block := range blocks {
-				for _, r := range block {
-					if r.(map[string]any)["transactionHash"] == params[0] {
-						return r
-					}
-				}
+			if r := find(params[0]); r != nil {
+				return r
 			}
 			return nil
+		case "eth_getTransactionByHash":
+			if r := find(params[0]); r != nil {
+				return map[string]any{"hash": params[0], "to": r["to"], "gasPrice": "0x0"}
+			}
+			return nil
+		case "eth_getTransactionLogs":
+			r := find(params[0])
+			if r == nil || r["status"] == "0x0" {
+				return errors.New("no logs")
+			}
+			return r["logs"]
 		case "eth_getBlockReceipts":
 			return append([]any{}, blocks[number(params[0])]...)
 		}
@@ -104,7 +122,15 @@ func fakeEth(t *testing.T, change func(method, body string) string) *Client {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "result": answer(call.Method, call.Params)})
+		reply := map[string]any{"jsonrpc": "2.0", "id": 1}
+		if result := answer(call.Method, call.Params); result == nil {
+			reply["result"] = nil
+		} else if err, failed := result.(error); failed {
+			reply["error"] = map[string]any{"code": -32000, "message": err.Error()}
+		} else {
+			reply["result"] = result
+		}
+		body, _ := json.Marshal(reply)
 		text := string(body)
 		if change != nil {
 			text = change(call.Method, text)
@@ -125,6 +151,9 @@ func TestEthComparisonCoversEveryMethod(t *testing.T) {
 	require.Empty(t, report.Mismatches)
 	methods := report.byMethod()
 	require.Equal(t, 3, methods["eth_getTransactionReceipt"].Matched)
+	require.Equal(t, 3, methods["eth_getTransactionByHash"].Matched)
+	require.Equal(t, 2, methods["eth_getTransactionLogs"].Matched)
+	require.Equal(t, 4, methods["eth_getTransactionLogs"].Errors, "the failed transaction and three unknown hashes")
 	require.Equal(t, 4, methods["eth_getBlockReceipts"].Matched, "two blocks by number and by hash")
 	require.Greater(t, methods["eth_getLogs"].Matched, 100)
 	require.Greater(t, methods["eth_getLogs"].Calls, methods["eth_getLogs"].Matched, "some filters match nothing")
@@ -138,6 +167,8 @@ func TestEthComparisonFindsChanges(t *testing.T) {
 		"eth_getLogs":               {`"data":"0x"`, `"data":"0x00"`},
 		"eth_getTransactionReceipt": {`"status":"0x0"`, `"status":"0x1"`},
 		"eth_getBlockReceipts":      {`"to":null`, `"to":"0x"`},
+		"eth_getTransactionByHash":  {`"gasPrice":"0x0"`, `"gasPrice":"0x1"`},
+		"eth_getTransactionLogs":    {`"error":{"code":-32000,"message":"no logs"}`, `"result":[]`},
 	} {
 		service := fakeEth(t, func(called, body string) string {
 			if called == method {

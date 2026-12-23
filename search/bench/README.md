@@ -41,6 +41,10 @@ the height the node had at the start, so new blocks change no answer. Go has no
 `eth_getBlockReceipts`, so those replies are compared with the node's single
 receipts.
 
+The Ethereum methods are `eth_getLogs`, `eth_getTransactionReceipt`,
+`eth_getTransactionByHash` and `eth_getTransactionLogs`, the last three for every
+transaction of the chain, and `eth_getBlockReceipts`.
+
 ## The Newest Block
 
 A search service indexes a block shortly after the node makes it. A client that
