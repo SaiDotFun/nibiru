@@ -189,3 +189,94 @@ func TestFailureLeavesNoState(t *testing.T) {
 		})
 	}
 }
+
+func reflectContract(chain *app.NibiruApp, name string) xcontract.Contract[xcontract.None] {
+	return xcontract.Contract[xcontract.None]{
+		Wasm:    &chain.WasmKeeper,
+		Role:    "x/rome_" + name,
+		Label:   "x-rome-" + name,
+		Creator: authtypes.NewModuleAddress("x-rome-" + name),
+		Code:    wasmtestdata.ReflectContractWasm,
+		Store:   chain.GetKey(mint.StoreKey),
+	}
+}
+
+func TestActivateAll(t *testing.T) {
+	chain, ctx := testapp.NewNibiruTestAppAndContextPreXConsensus()
+	seedLegacy(chain, ctx)
+	a, b, c := reflectContract(chain, "a"), reflectContract(chain, "b"), reflectContract(chain, "c")
+	a.Records, a.LegacyPrefixes = legacyRecords(chain), [][]byte{legacyPrefix}
+
+	require.NoError(t, xcontract.ActivateAll(ctx, a, b, c))
+	for _, contract := range []xcontract.Contract[xcontract.None]{a, b, c} {
+		addr, active := contract.Addr(ctx)
+		require.True(t, active, contract.Role)
+		require.True(t, chain.WasmKeeper.IsPinnedCode(ctx, chain.WasmKeeper.GetContractInfo(ctx, addr).CodeID))
+	}
+	addr, _ := a.Addr(ctx)
+	require.Equal(t, []byte("1"), chain.WasmKeeper.QueryRaw(ctx, addr, []byte("rome/a")))
+	require.Zero(t, legacyCount(chain, ctx))
+	require.NoError(t, xcontract.ActivateAll(ctx, a, b, c), "a second activation only validates")
+}
+
+func TestActivateAllThirdFails(t *testing.T) {
+	for name, edit := range map[string]func(*xcontract.Contract[xcontract.None]){
+		"instantiate": func(c *xcontract.Contract[xcontract.None]) {
+			c.Fields = []xcontract.Field{{Key: "unknown", Value: "x"}}
+		},
+		// The first two contracts are staged before the third fails its check.
+		"record check": func(c *xcontract.Contract[xcontract.None]) {
+			calls := 0
+			c.Records = func(_ sdk.Context, emit xcontract.Emit) error {
+				calls++
+				return emit([]byte("rome/n"), []byte(fmt.Sprint(calls)))
+			}
+		},
+		// Two contracts claiming one role pass their checks; registration fails.
+		"registration": func(c *xcontract.Contract[xcontract.None]) { c.Role = "x/rome_a" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			chain, ctx := testapp.NewNibiruTestAppAndContextPreXConsensus()
+			seedLegacy(chain, ctx)
+			a, b, c := reflectContract(chain, "a"), reflectContract(chain, "b"), reflectContract(chain, "c")
+			a.Records, a.LegacyPrefixes = legacyRecords(chain), [][]byte{legacyPrefix}
+			edit(&c)
+			codes := codeCount(chain, ctx)
+
+			require.Error(t, xcontract.ActivateAll(ctx, a, b, c))
+			for _, contract := range []xcontract.Contract[xcontract.None]{a, b, c} {
+				_, active := contract.Addr(ctx)
+				require.False(t, active, contract.Role)
+				require.Zero(t, contractCount(chain, ctx, contract.Creator))
+			}
+			require.Equal(t, codes, codeCount(chain, ctx))
+			require.Equal(t, 2, legacyCount(chain, ctx))
+		})
+	}
+}
+
+func TestInstantiateFields(t *testing.T) {
+	chain, ctx := testapp.NewNibiruTestAppAndContextPreXConsensus()
+	k := chain.InflationKeeper
+	want := k.GetParams(ctx)
+	c := k.Contract()
+	snapshot := c.Snapshot
+	c.Snapshot = nil
+	c.Instantiate = func(ctx sdk.Context) (map[string]any, error) {
+		return nil, fmt.Errorf("instantiate fields failed")
+	}
+	require.ErrorContains(t, c.Activate(ctx), "instantiate fields failed")
+	_, active := c.Addr(ctx)
+	require.False(t, active)
+	require.Zero(t, contractCount(chain, ctx, c.Creator))
+
+	// x-mint takes its state as the top-level field "state".
+	c.Instantiate = func(ctx sdk.Context) (map[string]any, error) {
+		state, err := snapshot(ctx)
+		return map[string]any{"state": state}, err
+	}
+	require.NoError(t, c.Activate(ctx))
+	_, active = c.Addr(ctx)
+	require.True(t, active)
+	require.Equal(t, want, k.GetParams(ctx))
+}
