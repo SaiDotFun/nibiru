@@ -221,7 +221,9 @@ func (h *XHost) DispatchMsg(ctx sdk.Context, actor sdk.AccAddress, port string, 
 		}
 		return events.Events(), [][]byte{data}, nil
 	}
-	grant := h.keeper.XGrantOf(ctx, role)
+	// Gas-free like the role lookup, so a role contract's message that no
+	// grant covers costs what it did before grants existed.
+	grant := h.keeper.XGrantOf(ctx.WithGasMeter(sdk.NewInfiniteGasMeter()), role)
 	dec := json.NewDecoder(bytes.NewReader(msg.Custom))
 	dec.DisallowUnknownFields()
 	var op XMsg

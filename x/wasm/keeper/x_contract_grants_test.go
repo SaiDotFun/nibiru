@@ -422,6 +422,19 @@ func TestXGrantNoRoleMatchesBase(t *testing.T) {
 	for _, inCallback := range []bool{false, true} {
 		require.Equal(t, run(true, inCallback), run(false, inCallback), "in callback: %v", inCallback)
 	}
+
+	// The same holds for a role contract whose message no grant covers, like
+	// x-mint's lifecycle messages sent outside a callback.
+	roleRun := func(base bool) result {
+		f := newXFixtureOn(t, base)
+		ctx := f.ctx.WithGasMeter(sdk.NewGasMeter(10_000_000))
+		msg := wvm.SubMsg{Msg: wvm.CosmosMsg{Custom: json.RawMessage(`{"mint_module":{"amount":"1"}}`)}, ReplyOn: wvm.ReplyNever}
+		err := f.exec(t, ctx, f.user, f.system, msg)
+		require.Error(t, err)
+		codespace, code, _ := sdkioerrors.ABCIInfo(err, false)
+		return result{code, codespace, ctx.GasMeter().GasConsumed()}
+	}
+	require.Equal(t, roleRun(true), roleRun(false))
 	require.EqualValues(t, types.ErrUnknownMsg.ABCICode(), run(true, false).code)
 }
 
