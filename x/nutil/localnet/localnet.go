@@ -309,11 +309,20 @@ func (c CLI) ExecTxCmd(
 	renderedCmd := c.RenderTxCmd(cmd, args, opts...)
 	txArgs := c.txArgs(args, opts...)
 
+	clientCtx := c.ClientCtx
 	for attempt := 0; attempt < 3; attempt++ {
 		resetCmdContexts(cmd)
-		out, err := clitestutil.ExecTestCLICmd(c.ClientCtx, cmd, txArgs)
+		out, err := clitestutil.ExecTestCLICmd(clientCtx, cmd, txArgs)
 		if err != nil {
-			return nil, fmt.Errorf("failed to execute tx %s: %w: %s", renderedCmd, err, out.String())
+			// Gas simulation fails with a sequence mismatch while another
+			// localnet client has a tx pending. Sequence flags work only
+			// offline, which cannot simulate, so pin the sequence online.
+			expectedSeq, _, ok := nutil.ParseAccountSequenceMismatch(err.Error())
+			if !ok || attempt == 2 {
+				return nil, fmt.Errorf("failed to execute tx %s: %w: %s", renderedCmd, err, out.String())
+			}
+			clientCtx = c.ClientCtx.WithAccountRetriever(pinnedSequence{c.ClientCtx.AccountRetriever, expectedSeq})
+			continue
 		}
 
 		txResp := new(sdk.TxResponse)
@@ -358,6 +367,18 @@ func (c CLI) ExecTxCmd(
 	}
 
 	return nil, fmt.Errorf("exhausted sequence retries for %s", renderedCmd)
+}
+
+// pinnedSequence reports a fixed sequence, so an online tx command signs the
+// sequence the node expects instead of the last committed one.
+type pinnedSequence struct {
+	client.AccountRetriever
+	seq uint64
+}
+
+func (p pinnedSequence) GetAccountNumberSequence(clientCtx client.Context, addr sdk.AccAddress) (uint64, uint64, error) {
+	num, _, err := p.AccountRetriever.GetAccountNumberSequence(clientCtx, addr)
+	return num, p.seq, err
 }
 
 func setTxRetryFlags(args []string, accountNumber string, sequence string) []string {
