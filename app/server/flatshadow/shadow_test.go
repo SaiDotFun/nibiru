@@ -4,6 +4,7 @@ package flatshadow
 
 import (
 	"encoding/binary"
+	"os"
 	"testing"
 	"time"
 
@@ -156,6 +157,37 @@ func TestShadowFromGenesis(t *testing.T) {
 	s := n.start()
 	n.blocks(5)
 	n.stopCaughtUp(s)
+}
+
+// A stop at any point of the import must leave files that the next start can
+// finish, although the node has moved on and pruned nothing for it.
+func TestShadowResumesAnInterruptedImport(t *testing.T) {
+	n := newNode(t)
+	n.blocks(2)
+	for _, wait := range []time.Duration{0, time.Millisecond, 5 * time.Millisecond, 20 * time.Millisecond} {
+		s := n.start()
+		n.blocks(2)
+		time.Sleep(wait)
+		require.NoError(t, s.Stop())
+		n.restart()
+	}
+	s := n.start()
+	n.blocks(2)
+	n.stopCaughtUp(s)
+}
+
+// A copy that cannot be built must not disturb the node.
+func TestShadowFailureLeavesTheNodeRunning(t *testing.T) {
+	n := newNode(t)
+	n.blocks(2)
+	s := n.start()
+	// A file where the copy belongs makes the import fail.
+	require.NoError(t, os.WriteFile(s.path(checkpointName), []byte("x"), 0o600))
+	n.blocks(3)
+	<-s.done
+	n.blocks(3)
+	require.NoError(t, s.Stop())
+	require.EqualValues(t, 8, n.app.LastBlockHeight())
 }
 
 func TestShadowNeedsPebble(t *testing.T) {
