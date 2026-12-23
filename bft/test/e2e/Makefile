@@ -1,5 +1,3 @@
-COMETBFT_BUILD_OPTIONS += badgerdb,boltdb,cleveldb,rocksdb
-
 include ../../common.mk
 
 all: docker generator runner

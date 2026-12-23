@@ -8,9 +8,8 @@
 #   v0.37.18 to Nibiru BFT.
 #
 # Both jobs build cometbft/e2e-node:local-version with buildx and the GitHub
-# Actions cache. RocksDB has its own layer in bft/test/e2e/docker/Dockerfile,
-# so a cache hit skips the RocksDB build and the Go module download, and only
-# the two binaries rebuild when bft/ changes.
+# Actions cache. A cache hit skips the Go module download, and only the two
+# binaries rebuild when bft/ changes.
 
 name: "Nibiru BFT e2e"
 
@@ -87,7 +86,7 @@ jobs:
           build-args: |
             GIT_COMMIT=${{ github.sha }}
           cache-from: type=gha,scope=${{ env.E2E_CACHE_SCOPE }}
-          # mode=max also caches the build stage (RocksDB, Go modules).
+          # mode=max also caches the build stage (Go modules).
           cache-to: type=gha,mode=max,scope=${{ env.E2E_CACHE_SCOPE }}
 
       # A step timeout, so the log steps below still run if the testnet
