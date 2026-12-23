@@ -561,11 +561,12 @@ jobs:
 
   # Main compiles the static WasmVM libraries when their inputs changed, and saves
   # them for the jobs that link one. No job waits for this one. The daily run
-  # compiles again even if there is a copy. It uses a fresh builder: pull requests
-  # can write to the kept ones, and other jobs trust what this one saves.
+  # always compiles again, also when no Go or VM file changed. The builder is new
+  # and empty: pull requests can write to the kept ones, and other jobs trust what
+  # this one saves.
   save-wasmvm-library:
     needs: changes-nibiru-go
-    if: github.ref == 'refs/heads/main' && needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || needs.changes-nibiru-go.outputs.nibiru-go == 'true')
     permissions:
       actions: read
       contents: read
@@ -573,7 +574,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [blacksmith-4vcpu-ubuntu-2604, blacksmith-4vcpu-ubuntu-2604-arm]
+        runner: [blacksmith-4vcpu-ubuntu-2604, blacksmith-16vcpu-ubuntu-2604-arm]
         cranelift: [true, false]
     env:
       NIBIRU_WASMVM_CRANELIFT: ${{ matrix.cranelift }}
@@ -585,6 +586,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: contrib/scripts/build-wasmvm-source.sh --download linux "$ARCH" temp/library
+      - uses: docker/setup-buildx-action@v4 # Creates the empty builder.
       - name: Build the library
         id: build
         if: github.event_name == 'schedule' || hashFiles('temp/library/source-id') == ''
