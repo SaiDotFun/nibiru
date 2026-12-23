@@ -48,5 +48,40 @@ pub fn parse_bech32_address(text: &str) -> Result<Vec<u8>> {
             addr.len()
         )));
     }
+    // `byte_iter` drops leftover bits. Go refuses a spare symbol and padding
+    // that is not zero, so only the encoding of these bytes is valid.
+    if bech32_address(&addr) != text.to_ascii_lowercase() {
+        return Err(invalid("invalid incomplete group".into()));
+    }
     Ok(addr)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(serde::Deserialize)]
+    struct Text {
+        text: String,
+        hex: Option<String>,
+    }
+
+    /// `ADDRESSES` names another file to compare, such as random texts.
+    #[test]
+    fn reads_the_addresses_go_reads() {
+        let json = match std::env::var("ADDRESSES") {
+            Ok(path) => std::fs::read_to_string(path).unwrap(),
+            Err(_) => include_str!("../testdata/addresses.json").into(),
+        };
+        let all: Vec<Text> = serde_json::from_str(&json).unwrap();
+        let wrong: Vec<String> = all
+            .iter()
+            .filter(|t| {
+                parse_bech32_address(&t.text).ok().map(hex::encode) != t.hex
+            })
+            .map(|t| format!("{:?}, Go {:?}", t.text, t.hex))
+            .collect();
+        let list = wrong.join("\n");
+        assert!(wrong.is_empty(), "{} differences\n{list}", wrong.len());
+    }
 }

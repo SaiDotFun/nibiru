@@ -143,9 +143,16 @@ func unhex(s string) []byte {
 func main() {
 	count := flag.Int("random", 0, "write this many random messages and queries instead")
 	seed := flag.Int64("seed", 1, "seed of the random cases")
+	addresses := flag.Bool("addresses", false, "write address texts for addresses.json instead")
 	flag.Parse()
 	enc := json.NewEncoder(os.Stdout)
 	chain, ctx := testapp.NewNibiruTestAppAndContext()
+	if *addresses {
+		if err := enc.Encode(addressTexts(*count, *seed)); err != nil {
+			panic(err)
+		}
+		return
+	}
 	// Branches read through to ctx, so use them before the steps change it.
 	moduleCtx, _ := ctx.CacheContext()
 	messages := moduleVectors(chain, moduleCtx, *count, *seed)
