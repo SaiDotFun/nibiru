@@ -103,6 +103,8 @@ type runner struct {
 	last map[string][]byte
 	// stores are the Cosmos stores to record.
 	stores []string
+	// before, if set, sees each message before it runs.
+	before func(core.Message)
 }
 
 func (r *runner) store(name string) sdk.KVStore {
@@ -228,6 +230,9 @@ func (r *runner) run(in tx) txRecord {
 		From: in.from, To: in.to, Value: in.value, GasLimit: in.gas, Data: in.data,
 		Nonce: r.deps.EvmKeeper.GetAccNonce(r.ctx, in.from), AccessList: in.accessList,
 		GasPrice: big.NewInt(1_000_000_000_007), GasFeeCap: big.NewInt(0), GasTipCap: big.NewInt(0),
+	}
+	if r.before != nil {
+		r.before(msg)
 	}
 	manager := sdk.NewEventManager()
 	r.ctx = r.ctx.WithEventManager(manager)

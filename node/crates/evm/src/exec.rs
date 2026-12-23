@@ -7,6 +7,7 @@
 //! from inside a precompile, which continue the same transaction.
 
 use crate::failure::{describe, unpaid_write, Step};
+use crate::hook::{Enter, Exit, Hook};
 use crate::journal::{BlockHashes, Sdb, StateError, EVM_MODULE};
 use crate::precompile::{self, Precompile, PrecompileCall, PrecompileOutput};
 use nibiru_node_fees::{Bank, TxGas};
@@ -14,7 +15,7 @@ use nibiru_node_store::Overlay;
 use nibiru_node_types::{
     Batch, BlockCtx, Error, Event, GasMeter, KvRead, Result,
 };
-use revm::bytecode::Bytecode;
+use revm::bytecode::{opcode as op, Bytecode};
 use revm::context::{BlockEnv, CfgEnv, Context, LocalContext, TxEnv};
 use revm::context_interface::context::ContextError;
 use revm::context_interface::{
@@ -37,8 +38,11 @@ use revm::primitives::{
     Log, B256, KECCAK_EMPTY, U256,
 };
 use std::collections::HashMap;
+use std::time::Instant;
 
 pub(crate) const SPEC: SpecId = SpecId::SHANGHAI;
+/// Steps between two looks at the clock, when there is a deadline.
+const STEPS_PER_CHECK: u32 = 1_024;
 
 pub(crate) type Ctx<'a> =
     Context<BlockEnv, TxEnv, CfgEnv, BlockHashes<'a>, Sdb<'a>, (), LocalContext>;
@@ -98,6 +102,9 @@ pub enum MessageError {
     IntrinsicGas { limit: u64, cost: u64 },
     #[error("gas consumption failed: gasConsumed={0}, gasRemaining=0, {{CallContract}}")]
     InnerGas(u64),
+    /// Only with a deadline, so never while a block runs.
+    #[error("execution timeout")]
+    Deadline,
     #[error(transparent)]
     Node(#[from] Error),
 }
@@ -122,10 +129,38 @@ pub fn transact(
     msg: &Message,
     last_error: &mut Option<String>,
 ) -> std::result::Result<TxOutcome, MessageError> {
+    transact_with(state, block, msg, last_error, None, None)
+}
+
+/// [`transact`] for queries: gives up with [`MessageError::Deadline`] soon
+/// after `deadline`. A block must not use it, as nodes would disagree.
+pub fn transact_until(
+    state: &dyn KvRead,
+    block: &BlockConfig<'_>,
+    msg: &Message,
+    last_error: &mut Option<String>,
+    deadline: Instant,
+) -> std::result::Result<TxOutcome, MessageError> {
+    transact_with(state, block, msg, last_error, None, Some(deadline))
+}
+
+pub(crate) fn transact_with<'a>(
+    state: &'a dyn KvRead,
+    block: &'a BlockConfig<'_>,
+    msg: &Message,
+    last_error: &mut Option<String>,
+    hook: Option<&'a mut (dyn Hook + 'a)>,
+    deadline: Option<Instant>,
+) -> std::result::Result<TxOutcome, MessageError> {
     let mut evm = Evm::new(state, block, msg)?;
+    evm.hook = hook;
+    evm.deadline = deadline;
     evm.last_error = last_error.take();
     let result = evm.finish(msg);
     *last_error = evm.last_error.take();
+    if evm.late {
+        return Err(MessageError::Deadline);
+    }
     let (receipt, logs, events) = result?;
     Ok(TxOutcome {
         receipt,
@@ -171,8 +206,13 @@ pub struct Evm<'a> {
     instructions: EthInstructions<EthInterpreter, Ctx<'a>>,
     custom: HashMap<Address, &'a dyn Precompile>,
     outer: Outer,
-    /// Why the outermost frame halted, when only the frame can tell.
+    /// Why the outermost frame halted, when only the frame can tell. With a
+    /// hook, also why an inner one did, until `exit` reports it.
     halt: Option<String>,
+    pub(crate) hook: Option<&'a mut (dyn Hook + 'a)>,
+    deadline: Option<Instant>,
+    /// Whether the deadline ended the run.
+    late: bool,
 }
 
 impl<'a> Evm<'a> {
@@ -232,6 +272,9 @@ impl<'a> Evm<'a> {
                 refunds: 0,
             },
             halt: None,
+            hook: None,
+            deadline: None,
+            late: false,
         })
     }
 
@@ -289,8 +332,22 @@ impl<'a> Evm<'a> {
         Ok(receipt)
     }
 
-    /// `ApplyEvmMsg` without the commit.
     fn apply(
+        &mut self,
+        msg: &Message,
+    ) -> std::result::Result<Receipt, MessageError> {
+        if let Some(hook) = &mut self.hook {
+            hook.tx_start(msg.gas_limit);
+        }
+        let receipt = self.apply_message(msg);
+        if let Some(hook) = &mut self.hook {
+            hook.tx_end(receipt.as_ref().ok().map(|r| r.gas_used));
+        }
+        receipt
+    }
+
+    /// `ApplyEvmMsg` without the commit.
+    fn apply_message(
         &mut self,
         msg: &Message,
     ) -> std::result::Result<Receipt, MessageError> {
@@ -429,6 +486,12 @@ impl<'a> Evm<'a> {
         };
         loop {
             let bottom = stack.len() == 1;
+            let hooked = self.hook.is_some();
+            let refunds = if hooked {
+                refunds_of(&stack[..stack.len() - 1])
+            } else {
+                0
+            };
             let top = stack
                 .last_mut()
                 .expect("the loop returns with the last frame");
@@ -436,7 +499,9 @@ impl<'a> Evm<'a> {
                 self.instructions.instruction_table(),
                 self.instructions.gas_table(),
             );
-            let action = if bottom {
+            let action = if hooked || self.deadline.is_some() {
+                self.run_watched(&mut top.eth, bottom, refunds)?
+            } else if bottom {
                 // Only this frame's failure reaches the receipt.
                 let (halted, failure) = loop {
                     let sdb = &self.ctx.journaled_state;
@@ -462,6 +527,7 @@ impl<'a> Evm<'a> {
                     .run_plain(table, gas_table, &mut self.ctx)
             };
             self.check()?;
+            let depth = top.eth.depth;
             let returned = matches!(&action, InterpreterAction::Return(r) if r.result.is_ok());
             let next =
                 top.eth.process_next_action::<_, ContextError<StateError>>(
@@ -479,7 +545,7 @@ impl<'a> Evm<'a> {
                     }
                 }
                 ItemOrResult::Result(result) => {
-                    if bottom
+                    if (bottom || hooked)
                         && returned
                         && result.interpreter_result().result
                             == InstructionResult::OutOfGas
@@ -489,6 +555,7 @@ impl<'a> Evm<'a> {
                         );
                     }
                     stack.pop();
+                    self.exit(depth, &result);
                     result
                 }
             };
@@ -506,6 +573,87 @@ impl<'a> Evm<'a> {
         }
     }
 
+    /// Runs a frame step by step, for the hook and the deadline.
+    fn run_watched(
+        &mut self,
+        frame: &mut EthFrame<EthInterpreter>,
+        bottom: bool,
+        refunds: i64,
+    ) -> Result<InterpreterAction> {
+        let mut step = Step::default();
+        let mut steps = 0u32;
+        let (halted, failure) = loop {
+            steps = steps.wrapping_add(1);
+            if steps.is_multiple_of(STEPS_PER_CHECK) {
+                self.check_time()?;
+            }
+            let sdb = &mut self.ctx.journaled_state;
+            step.record(frame, sdb);
+            let mut failure = unpaid_write(frame, sdb)?;
+            if let Some(hook) = &mut self.hook {
+                let refunds = self.outer.refunds.saturating_add_signed(
+                    refunds + frame.interpreter.gas.refunded(),
+                );
+                failure = hook.before(frame, sdb, refunds)?.or(failure);
+            }
+            let result = frame.interpreter.step(
+                self.instructions.instruction_table(),
+                self.instructions.gas_table(),
+                &mut self.ctx,
+            );
+            if let Some(hook) = &mut self.hook {
+                hook.after(frame, &mut self.ctx.journaled_state, result)?;
+            }
+            if let Err(e) = result {
+                break (e, failure);
+            }
+        };
+        if halted.is_halt() && (bottom || self.hook.is_some()) {
+            self.halt = Some(failure.unwrap_or_else(|| step.explain(halted)));
+        }
+        if frame.interpreter.bytecode.action().is_none() {
+            frame.interpreter.halt(halted);
+        }
+        Ok(frame.interpreter.take_next_action())
+    }
+
+    fn check_time(&mut self) -> Result<()> {
+        if self.deadline.is_some_and(|d| Instant::now() >= d) {
+            self.late = true;
+            return Err(Error::Invalid("execution timeout".into()));
+        }
+        Ok(())
+    }
+
+    /// Tells the hook that a call or creation ended.
+    fn exit(&mut self, depth: usize, result: &FrameResult) {
+        let Some(hook) = &mut self.hook else {
+            return;
+        };
+        let (gas, result) = (result.gas(), result.interpreter_result());
+        let error = (!result.result.is_ok()).then(|| {
+            self.halt
+                .clone()
+                .unwrap_or_else(|| describe(result.result).into())
+        });
+        let left = if result.result.is_ok_or_revert() {
+            gas.remaining()
+        } else {
+            0
+        };
+        hook.exit(Exit {
+            depth,
+            output: &result.output,
+            gas_used: gas.limit() - left,
+            error: error.as_deref(),
+            reverted: result.result == InstructionResult::Revert,
+        });
+        // The receipt still needs the reason of the outermost frame.
+        if depth != self.outer.depth {
+            self.halt = None;
+        }
+    }
+
     /// Surfaces a store failure instead of letting the transaction see it.
     fn check(&mut self) -> Result<()> {
         std::mem::replace(self.ctx.error(), Ok(())).map_err(node_error)?;
@@ -513,6 +661,77 @@ impl<'a> Evm<'a> {
     }
 
     fn init_frame(
+        &mut self,
+        init: FrameInit,
+        callers: Option<&[Frame]>,
+    ) -> Result<ItemOrResult<Frame, FrameResult>> {
+        self.check_time()?;
+        if self.hook.is_none() {
+            return self.start_frame(init, callers);
+        }
+        let depth = init.depth;
+        let created = match &init.frame_input {
+            FrameInput::Call(inputs) => {
+                self.enter_call(depth, inputs);
+                None
+            }
+            FrameInput::Create(inputs) => Some(inputs.clone()),
+            FrameInput::Empty => None,
+        };
+        let started = self.start_frame(init, callers)?;
+        // Only now is the address known. A creation that failed has none.
+        if let (Some(inputs), Some(hook)) = (created, &mut self.hook) {
+            hook.enter(Enter {
+                depth,
+                kind: match inputs.scheme() {
+                    CreateScheme::Create2 { .. } => op::CREATE2,
+                    _ => op::CREATE,
+                },
+                from: inputs.caller(),
+                to: match &started {
+                    ItemOrResult::Item(frame) => frame.true_caller,
+                    ItemOrResult::Result(_) => Address::ZERO,
+                },
+                input: inputs.init_code(),
+                gas: inputs.gas_limit(),
+                value: Some(inputs.value()),
+            });
+        }
+        if let ItemOrResult::Result(result) = &started {
+            self.exit(depth, result);
+        }
+        Ok(started)
+    }
+
+    fn enter_call(&mut self, depth: usize, inputs: &CallInputs) {
+        let Some(hook) = &mut self.hook else {
+            return;
+        };
+        let (kind, value) = match inputs.scheme {
+            CallScheme::Call => (op::CALL, Some(inputs.value.get())),
+            CallScheme::CallCode => (op::CALLCODE, Some(inputs.value.get())),
+            CallScheme::DelegateCall => {
+                (op::DELEGATECALL, Some(inputs.value.get()))
+            }
+            CallScheme::StaticCall => (op::STATICCALL, None),
+        };
+        hook.enter(Enter {
+            depth,
+            kind,
+            // geth names the contract that runs the DELEGATECALL.
+            from: if inputs.scheme == CallScheme::DelegateCall {
+                inputs.target_address
+            } else {
+                inputs.caller
+            },
+            to: inputs.bytecode_address,
+            input: &inputs.input.bytes_local(&self.ctx.local),
+            gas: inputs.gas_limit,
+            value,
+        });
+    }
+
+    fn start_frame(
         &mut self,
         init: FrameInit,
         callers: Option<&[Frame]>,
@@ -610,12 +829,10 @@ impl<'a> Evm<'a> {
                         read_only: inputs.scheme == CallScheme::StaticCall,
                     };
                     let waiting = callers.unwrap_or_default();
-                    let refunds: i64 = waiting
-                        .iter()
-                        .map(|f| f.eth.interpreter.gas.refunded())
-                        .sum();
-                    let refunds =
-                        self.outer.refunds.saturating_add_signed(refunds);
+                    let refunds = self
+                        .outer
+                        .refunds
+                        .saturating_add_signed(refunds_of(waiting));
                     let inner = Outer {
                         depth,
                         memory,
@@ -645,7 +862,7 @@ impl<'a> Evm<'a> {
                 return done(InstructionResult::Return, gas, output);
             }
             sdb.checkpoint_revert(checkpoint);
-            if callers.is_none() {
+            if callers.is_none() || self.hook.is_some() {
                 self.halt = Some(error.unwrap_or_else(|| "out of gas".into()));
             }
             // Every failure takes all the gas, yet its output stays readable
@@ -763,6 +980,14 @@ impl<'a> Evm<'a> {
             true_caller: address,
         }))
     }
+}
+
+/// What these frames add to the transaction's refund counter.
+fn refunds_of(frames: &[Frame]) -> i64 {
+    frames
+        .iter()
+        .map(|f| f.eth.interpreter.gas.refunded())
+        .sum()
 }
 
 fn node_error(e: ContextError<StateError>) -> Error {
