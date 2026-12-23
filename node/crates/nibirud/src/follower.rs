@@ -35,8 +35,10 @@ impl Follower {
             settings.p2p.laddr = p2p.laddr.clone();
             settings.p2p.persistent_peers = p2p.persistent_peers.clone();
         }
-        // On a localnet the persistent peers are all there is.
+        // On a localnet the persistent peers are all there is, and they share an
+        // address.
         settings.p2p.pex = false;
+        settings.p2p.allow_duplicate_ip = true;
         Ok(Self {
             node: Node::start(&settings, app, Role::Follower).await?,
             catching_up: Arc::new(AtomicBool::new(true)),
