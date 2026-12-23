@@ -30,9 +30,11 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/types"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
+	wasmtypes "github.com/NibiruChain/nibiru/v2/x/wasm/types"
 )
 
-// flatApp is a BaseApp with one store. The embedded interface is nil.
+// flatApp is a BaseApp with one store of its own. The embedded interface is nil.
 type flatApp struct {
 	types.Application
 	base *baseapp.BaseApp
@@ -41,6 +43,13 @@ type flatApp struct {
 
 func (a flatApp) GetBaseApp() *baseapp.BaseApp                  { return a.base }
 func (a flatApp) CommitMultiStore() storetypes.CommitMultiStore { return a.base.CommitMultiStore() }
+
+// planStores are the stores in which a live switch looks for a planned upgrade.
+func planStores() []storetypes.StoreKey {
+	return []storetypes.StoreKey{
+		storetypes.NewKVStoreKey(upgradetypes.StoreKey), storetypes.NewKVStoreKey(wasmtypes.StoreKey),
+	}
+}
 
 func newFlatApp(logger log.Logger, db dbm.DB, _ io.Writer, _ types.AppOptions) types.Application {
 	option, err := flatshadow.StoreOption(db, logger)
@@ -51,7 +60,7 @@ func newFlatApp(logger log.Logger, db dbm.DB, _ io.Writer, _ types.AppOptions) t
 		base: baseapp.NewBaseApp("flat", logger, dbm.NewMemDB(), nil, option),
 		key:  storetypes.NewKVStoreKey("a"),
 	}
-	a.base.MountStores(a.key)
+	a.base.MountStores(append(planStores(), a.key)...)
 	if err := a.base.LoadLatestVersion(); err != nil {
 		panic(err)
 	}
@@ -199,7 +208,7 @@ func newAnyApp(logger log.Logger, db dbm.DB, w io.Writer, opts types.AppOptions)
 		return newFlatApp(logger, db, w, opts)
 	}
 	a := flatApp{base: baseapp.NewBaseApp("iavl", logger, db, nil), key: storetypes.NewKVStoreKey("a")}
-	a.base.MountStores(a.key)
+	a.base.MountStores(append(planStores(), a.key)...)
 	if err := a.base.LoadLatestVersion(); err != nil {
 		panic(err)
 	}
