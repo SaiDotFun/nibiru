@@ -369,17 +369,96 @@ fn catches_up_from_another_store_newest_first() {
     let load = |h: u64| Ok(blocks[h as usize - 1].clone());
     let (_dir, index) = open(3);
     let covered = [(1, 10), (14, 25)];
+    let none = &mut BTreeSet::new();
     let mut seen = vec![];
-    while index.catch_up(&covered, 5, load).unwrap() > 0 {
+    while index.catch_up(&covered, 5, none, load).unwrap() > 0 {
         seen.push(index.coverage().unwrap());
     }
     assert_eq!(seen[0], [(21, 25)]);
     assert_eq!(seen[1], [(16, 25)]);
     assert_eq!(seen.last().unwrap(), &[(3, 10), (14, 25)]);
     // New blocks come before old gaps.
-    assert_eq!(index.catch_up(&[(1, 27)], 5, load).unwrap(), 2);
-    assert_eq!(index.catch_up(&[(1, 27)], 5, load).unwrap(), 3);
+    assert_eq!(index.catch_up(&[(1, 27)], 5, none, load).unwrap(), 2);
+    assert_eq!(index.catch_up(&[(1, 27)], 5, none, load).unwrap(), 3);
     assert_eq!(index.coverage().unwrap(), [(3, 27)]);
+}
+
+#[test]
+fn a_block_that_does_not_parse_hides_no_other() {
+    let mut blocks: Vec<_> =
+        (1..=30).map(|h| synthetic(h, &[vec![(1, vec![])]], false)).collect();
+    for height in [12, 30] {
+        blocks[height - 1].txs[0].events[0].attributes[0].value = "not JSON".into();
+    }
+    let load = |h: u64| Ok(blocks[h as usize - 1].clone());
+    let (_dir, index) = open(1);
+    let mut skipped = BTreeSet::new();
+    while index.catch_up(&[(1, 30)], 7, &mut skipped, load).unwrap() > 0 {}
+    assert_eq!(skipped, BTreeSet::from([12, 30]));
+    assert_eq!(index.coverage().unwrap(), [(1, 11), (13, 29)]);
+    let logs = |from, to| {
+        index.logs(&Filter::default(), Some(from), Some(to), Limits::default(), &go_on)
+    };
+    assert_eq!(logs(1, 11).unwrap().len(), 11);
+    assert!(matches!(logs(1, 20), Err(Error::NotCovered { from: 12, to: 12 })));
+}
+
+const CHILD: &str = "NIBIRU_SEARCH_EVM_TEST_CHILD";
+
+/// Runs only as the child process of `survives_kill`.
+#[test]
+fn append_until_killed() {
+    use std::io::Write;
+    let Ok(path) = std::env::var(CHILD) else { return };
+    let index = EvmIndex::open(path, 1).unwrap();
+    let from = index.coverage().unwrap().last().map_or(1, |r| r.1 + 1);
+    for h in (from..).step_by(2) {
+        let blocks = [h, h + 1].map(|h| synthetic(h, &[vec![(1, vec![2]); 3]], false));
+        index.append(&blocks).unwrap();
+        // Written directly, because the test harness captures `println!`.
+        writeln!(std::io::stdout(), "\ncommitted {}", h + 1).unwrap();
+    }
+}
+
+#[test]
+fn survives_kill() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("evm");
+    for round in 0..4 {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "index::tests::append_until_killed"])
+            .env(CHILD, &path)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // The kill lands somewhere inside a later append.
+        let mut committed = BufReader::new(child.stdout.take().unwrap())
+            .lines()
+            .map_while(|line| line.ok())
+            .filter_map(|line| line.strip_prefix("committed ")?.parse::<u64>().ok());
+        let mut kept = committed.nth(10 + 5 * round).unwrap();
+        std::thread::sleep(std::time::Duration::from_micros(700 * round as u64));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        kept = committed.last().unwrap_or(kept);
+
+        let index = EvmIndex::open(&path, 1).unwrap();
+        let coverage = index.coverage().unwrap();
+        let top = coverage[0].1;
+        // One more append may have reached the disk before it was reported.
+        assert!(coverage == [(1, top)] && (kept..=kept + 2).contains(&top), "{coverage:?} {kept}");
+        assert_eq!(top % 2, 0, "half of an append is visible");
+        let filter = Filter { addresses: vec![[1; 20]], topics: vec![vec![[2; 32]]] };
+        let logs = index.logs(&filter, Some(1), Some(top), Limits::default(), &go_on).unwrap();
+        assert_eq!(logs.len() as u64, 3 * top);
+        // Nothing of a lost append is left behind either.
+        let reader = index.read();
+        assert!(reader.get(&index.tables.blocks, &(top + 1).to_be_bytes()).unwrap().is_none());
+        let after = key(&[], (top + 1, 0));
+        assert!(reader.range(&index.tables.logs, after, vec![0xff; 12]).next().is_none());
+    }
 }
 
 proptest! {

@@ -1,5 +1,6 @@
 //! Fills the EVM index from the blocks that the search store holds.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use nibiru_search_evm::EvmIndex;
@@ -12,8 +13,9 @@ const BATCH: u64 = 200;
 /// Runs until the process ends. A failure does not concern the other searches:
 /// `eth_` calls report heights that are not indexed, and `/health` fails.
 pub fn follow<E: Engine>(index: &EvmIndex, store: &Store<E>) {
+    let mut skipped = BTreeSet::new();
     loop {
-        let pause = match advance(index, store) {
+        let pause = match advance(index, store, &mut skipped) {
             Ok(0) => Duration::from_millis(100),
             Ok(_) => continue,
             Err(e) => {
@@ -25,11 +27,20 @@ pub fn follow<E: Engine>(index: &EvmIndex, store: &Store<E>) {
     }
 }
 
-fn advance<E: Engine>(index: &EvmIndex, store: &Store<E>) -> Result<u64> {
-    index.catch_up(&store.coverage()?, BATCH, |height| {
+fn advance<E: Engine>(
+    index: &EvmIndex,
+    store: &Store<E>,
+    skipped: &mut BTreeSet<u64>,
+) -> Result<u64> {
+    let known = skipped.len();
+    let done = index.catch_up(&store.coverage()?, BATCH, skipped, |height| {
         let lost = || Error::Storage(format!("covered block {height} is missing"));
         store.block(height)?.ok_or_else(lost)
-    })
+    });
+    if skipped.len() > known {
+        eprintln!("EVM index: skipped blocks with malformed events: {skipped:?}");
+    }
+    done
 }
 
 #[cfg(test)]
@@ -68,19 +79,20 @@ mod tests {
     }
 
     #[test]
-    fn a_bad_event_stops_only_the_evm_index() {
+    fn a_bad_event_leaves_one_height_out() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open_fjall(dir.path().join("db"), 1 << 20).unwrap();
         let index = EvmIndex::open(dir.path().join("evm"), 1).unwrap();
-        assert_eq!(advance(&index, &store).unwrap(), 0);
+        let mut skipped = BTreeSet::new();
+        assert_eq!(advance(&index, &store, &mut skipped).unwrap(), 0);
 
         store.append(&[block(1, Some("[{}]")), block(2, None)]).unwrap();
-        assert_eq!(advance(&index, &store).unwrap(), 2);
-        assert_eq!(advance(&index, &store).unwrap(), 0);
+        assert_eq!(advance(&index, &store, &mut skipped).unwrap(), 2);
+        assert_eq!(advance(&index, &store, &mut skipped).unwrap(), 0);
 
-        store.append(&[block(3, Some("not JSON"))]).unwrap();
-        assert!(advance(&index, &store).is_err());
-        assert_eq!(index.coverage().unwrap(), [(1, 2)]);
-        assert_eq!(store.coverage().unwrap(), [(1, 3)]);
+        store.append(&[block(3, Some("not JSON")), block(4, None)]).unwrap();
+        while advance(&index, &store, &mut skipped).unwrap() > 0 {}
+        assert_eq!(index.coverage().unwrap(), [(1, 2), (4, 4)]);
+        assert_eq!(store.coverage().unwrap(), [(1, 4)]);
     }
 }

@@ -1,6 +1,6 @@
 //! The EVM index on disk and its queries.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Display;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
@@ -181,24 +181,44 @@ impl EvmIndex {
     }
 
     /// Indexes up to `max` blocks that another store already holds, newest
-    /// first, and returns how many. `covered` is that store's coverage and
-    /// `load` reads one of its blocks. Zero means there is nothing left, so a
-    /// service calls this until then and again when new blocks arrive. A new or
-    /// deleted index fills this way without asking a node.
+    /// first, and returns how many heights it dealt with. `covered` is that
+    /// store's coverage and `load` reads one of its blocks. Zero means there is
+    /// nothing left, so a service calls this until then and again when new
+    /// blocks arrive. A new or deleted index fills this way without asking a
+    /// node.
+    ///
+    /// A block with events that do not parse is added to `skipped` and not
+    /// tried again. It stays out of the coverage, so queries over it fail.
     pub fn catch_up(
         &self,
         covered: &[(u64, u64)],
         max: u64,
+        skipped: &mut BTreeSet<u64>,
         load: impl Fn(u64) -> Result<BlockRecord>,
     ) -> Result<u64> {
-        let own = self.coverage()?;
+        let mut done = self.coverage()?;
+        done.extend(skipped.iter().map(|height| (*height, *height)));
+        done.sort_unstable();
         let missing = covered
             .iter()
             .rev()
-            .find_map(|&(from, to)| gaps(&own, from.max(self.start), to).next_back());
+            .find_map(|&(from, to)| gaps(&done, from.max(self.start), to).next_back());
         let Some((from, to)) = missing else { return Ok(0) };
         let from = from.max((to + 1).saturating_sub(max.max(1)));
-        self.append(&(from..=to).map(load).collect::<Result<Vec<_>>>()?)?;
+        let mut blocks = (from..=to).map(load).collect::<Result<Vec<_>>>()?;
+        match self.append(&blocks) {
+            Err(Error::Source(_)) => {
+                blocks.retain(|block| {
+                    let good = EvmBlock::derive(block).is_ok();
+                    if !good {
+                        skipped.insert(block.height);
+                    }
+                    good
+                });
+                self.append(&blocks)?;
+            }
+            other => other?,
+        }
         Ok(to - from + 1)
     }
 

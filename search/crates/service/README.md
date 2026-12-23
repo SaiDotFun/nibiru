@@ -47,6 +47,9 @@ node, and only for the returned page.
   `--max-searches` places.
 - `eth_getLogs` returns an error for heights that are not indexed, also above the
   newest block. Go returns an empty list there. `eth_getBlockReceipts` is new.
+- `latest` in `eth_getLogs` is the last height of the Ethereum index, which can be
+  a few blocks behind the node. A client that polls by block number should name
+  the number in `toBlock`: it then gets an error instead of missing logs.
 - Clients may cache a found transaction for a day, but not a failed lookup.
 - The `data` text of errors for malformed JSON is worded differently. Codes,
   messages and HTTP status are the same.
