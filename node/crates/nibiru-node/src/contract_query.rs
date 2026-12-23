@@ -1,9 +1,13 @@
 //! The gRPC queries that a contract may send. It gets the response as JSON.
 
-use nibiru_node_fees::{AuthModule, BankModule};
+use nibiru_node_fees::{AuthModule, BankModule, GasKv};
 use nibiru_node_grpc::{to_json, POOL};
-use nibiru_node_types::KvRead;
+use nibiru_node_types::{GasMeter, KvRead, KvWrite};
 use nibiru_node_wasm_host as wasm;
+use nibiru_std::proto::nibiru::sudo::QuerySudoersResponse;
+use prost::Message;
+
+use crate::sudo;
 
 /// Answers a query that Go accepts from contracts. `None` is any other path.
 /// shortcut: Go accepts more paths, see `WasmAcceptedStargateQueries`. Add
@@ -32,6 +36,24 @@ pub(crate) fn answer(
     json(path, &answer).map(Some)
 }
 
+pub(crate) const SUDOERS: &str = "/nibiru.sudo.v1.Query/QuerySudoers";
+
+/// The root and role members, for the gas of one read. Go looks for the
+/// contract x-sudo without gas.
+pub(crate) fn sudoers(
+    store: &mut dyn KvWrite,
+    gas: &mut dyn GasMeter,
+) -> wasm::Result<Vec<u8>> {
+    let key = sudo::sudoers_key(&*store)?;
+    GasKv::new(store, gas).get(&key)?;
+    let sudoers = sudo::sudoers(&*store)?;
+    let sudoers = sudoers.ok_or_else(|| wasm::Error::undefined("no sudoers"))?;
+    let answer = QuerySudoersResponse {
+        sudoers: Some(sudoers),
+    };
+    json(SUDOERS, &answer.encode_to_vec())
+}
+
 fn json(path: &str, answer: &[u8]) -> wasm::Result<Vec<u8>> {
     let (service, name) = path[1..].split_once('/').unwrap_or_default();
     let method = POOL
@@ -43,4 +65,32 @@ fn json(path: &str, answer: &[u8]) -> wasm::Result<Vec<u8>> {
     to_json(&method.output(), answer)
         .map(String::into_bytes)
         .map_err(wasm::Error::undefined)
+}
+
+#[cfg(test)]
+mod tests {
+    use nibiru_node_fees::TxGas;
+    use nibiru_node_types::MemStore;
+    use nibiru_node_wasm_host::keys;
+
+    use super::*;
+
+    #[test]
+    fn a_contract_pays_for_one_read_of_the_sudoers() {
+        let contract = [7; 32];
+        let record = br#"{"root":"nibi1a","roles":[]}"#;
+        let mut store = MemStore::default();
+        store.set(&keys::x_contract("x/sudo"), &contract).unwrap();
+        let key = sudo::sudoers_key(&store).unwrap();
+        assert!(key.ends_with(b"sudoers"));
+        store.set(&key, record).unwrap();
+
+        let mut paid = TxGas::unbounded(u64::MAX);
+        GasKv::new(&mut store, &mut paid).get(&key).unwrap();
+        let mut gas = TxGas::unbounded(u64::MAX);
+        let answer = sudoers(&mut store, &mut gas).unwrap();
+        assert_eq!(gas.used(), paid.used());
+        let json = r#"{"sudoers":{"root":"nibi1a","roles":[]}}"#;
+        assert_eq!(String::from_utf8(answer).unwrap(), json);
+    }
 }

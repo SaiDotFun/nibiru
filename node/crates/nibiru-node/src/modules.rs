@@ -229,6 +229,10 @@ impl Chain for NodeChain {
         gas: &mut dyn GasMeter,
         query: &ChainQuery,
     ) -> wasm::Result<Vec<u8>> {
+        if matches!(query, ChainQuery::Stargate { path, .. } if path == contract_query::SUDOERS)
+        {
+            return contract_query::sudoers(store, gas);
+        }
         let store = GasKv::new(store, gas);
         let answer = match query {
             ChainQuery::Bank(BankQuery::Balance { address, denom }) => {

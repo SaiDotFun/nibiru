@@ -112,14 +112,9 @@ fn metadata_has_its_empty_fields_only_in_the_event() {
 
 fn state() -> MemStore {
     let mut state = MemStore::default();
-    let module = module_address(MODULE);
-    for address in [&module, &ALICE, &BOB] {
+    for address in [&ALICE, &BOB] {
         Accounts::create(&mut state, address).unwrap();
     }
-    assert!(matches!(
-        Accounts::get(&state, &module).unwrap(),
-        Some(Account::Base(_) | Account::Eth(_))
-    ));
     state
 }
 
@@ -161,6 +156,14 @@ fn the_contract_mints_and_burns_only_what_go_allows() {
             "message"
         ]
     );
+    // The first token of a chain creates the module's account, as in Go.
+    let account = Accounts::get(&state, &module_address(MODULE)).unwrap();
+    let Some(Account::Module(module)) = account else {
+        panic!("{account:?}");
+    };
+    assert_eq!(module.name, MODULE);
+    assert_eq!(module.permissions, ["minter", "burner"]);
+    assert_eq!(module.base_account.unwrap().account_number, 2);
     apply_as(&ALICE, &mut state, burn(&tf, &BOB)).unwrap();
     let amount = |state: &MemStore, denom: &str| {
         NativeBank.balance(state, &BOB, denom).unwrap()
