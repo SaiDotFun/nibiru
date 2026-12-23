@@ -2,6 +2,7 @@
 # Run from the repo root with a stopped nibiru-localnet-0 home and free
 # default ports. Each interval starts from its own copy of the same state.
 # Example: RUNS=5 bash contrib/scripts/bench-localnet.sh /tmp/test-home 250 100 50
+# Pass "demand" as an interval for blocks on demand, with a 100 ms idle interval.
 set -euo pipefail
 home=${1:?pass a stopped localnet home}
 shift
@@ -31,7 +32,14 @@ ready() {
 failed=0
 echo 'interval_ms,run,elapsed_ms,blocks,status'
 for ms in "$@"; do
-  [[ $ms =~ ^[0-9]+$ ]] || exit 1
+  mode_args=()
+  if [[ $ms == demand ]]; then
+    mode_args=(--consensus.on_demand_blocks --consensus.create_empty_blocks_interval=100ms)
+  elif [[ $ms =~ ^[0-9]+$ ]]; then
+    export NIBIRU_CONSENSUS_TIMEOUT_COMMIT=${ms}ms NIBID_CONSENSUS_TIMEOUT_COMMIT=${ms}ms
+  else
+    exit 1
+  fi
   for port in 26657 8545 9090; do
     if (echo >/dev/tcp/localhost/"$port") 2>/dev/null; then
       echo "Localnet port $port already in use" >&2
@@ -40,8 +48,8 @@ for ms in "$@"; do
   done
   export NIBIRU_LOCALNET_HOME="$work/home"
   cp -a "$home" "$NIBIRU_LOCALNET_HOME"
-  NIBIRU_CONSENSUS_TIMEOUT_COMMIT=${ms}ms NIBID_CONSENSUS_TIMEOUT_COMMIT=${ms}ms \
-    "${BINARY:-nibiru}" start --home "$NIBIRU_LOCALNET_HOME" --pruning nothing --log_level error >"$work/node.log" 2>&1 &
+  "${BINARY:-nibiru}" start --home "$NIBIRU_LOCALNET_HOME" --pruning nothing --log_level error \
+    ${mode_args[@]+"${mode_args[@]}"} >"$work/node.log" 2>&1 &
   node=$!
   for ((n=0; n<120; n++)); do
     if ! kill -0 "$node" || ((n == 119)); then cat "$work/node.log" >&2; exit 1; fi
