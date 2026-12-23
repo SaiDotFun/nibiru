@@ -36,6 +36,8 @@ const (
 
 // TestMain also serves as the child process that killAt kills.
 func TestMain(m *testing.M) {
+	// A busy machine must not give a copy up. Tests of the limit lower it.
+	commitLimit = time.Minute
 	dir := os.Getenv(killDirEnv)
 	if dir == "" {
 		os.Exit(m.Run())

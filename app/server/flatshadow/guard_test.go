@@ -109,7 +109,6 @@ func (n *node) requireStateSurvives() {
 // and a later start builds a new copy.
 func TestAFailingCopyIsGivenUp(t *testing.T) {
 	setTime(t, &stopLimit, time.Second)
-	setTime(t, &commitLimit, 200*time.Millisecond)
 	setTime(t, &reportEvery, 10*time.Millisecond)
 	release := make(chan struct{})
 	defer close(release)
@@ -151,8 +150,8 @@ func TestAFailingCopyIsGivenUp(t *testing.T) {
 			n.blocks(1)
 			require.Eventually(t, func() bool { return s.Height() == n.height }, time.Minute, time.Millisecond)
 
-			if tc.name == "the journal is always slow" {
-				setTime(t, &commitLimit, time.Minute) // a busy machine must not reach this limit first
+			if tc.name != "the journal is always slow" { // a busy machine must not reach this limit first
+				setTime(t, &commitLimit, 200*time.Millisecond)
 			}
 			tc.fail(s, d)
 			begun := time.Now()
@@ -191,7 +190,6 @@ func TestAFailingCopyIsGivenUp(t *testing.T) {
 
 // The write of block N can finish after the node has stopped waiting for it.
 func TestALateJournalWrite(t *testing.T) {
-	setTime(t, &commitLimit, 50*time.Millisecond)
 	for _, more := range []int{0, 1} {
 		t.Run(fmt.Sprintf("%d blocks later", more), func(t *testing.T) {
 			n := newNode(t)
@@ -203,6 +201,7 @@ func TestALateJournalWrite(t *testing.T) {
 				time.Sleep(200 * time.Millisecond)
 				return s.journal.Append(e)
 			}
+			setTime(t, &commitLimit, 50*time.Millisecond)
 			late := n.height + 1
 			n.blocks(1)
 			require.ErrorContains(t, s.guard.Err(), "took more than")
@@ -392,7 +391,7 @@ func TestStopDuringTheImport(t *testing.T) {
 	took := time.Since(begun)
 	t.Logf("stopped after %s", took)
 	require.Zero(t, s.Height(), "the import had not finished")
-	require.Less(t, took, 2*time.Second)
+	require.Less(t, took, stopLimit)
 	require.Empty(t, l.errors)
 
 	n.restart()

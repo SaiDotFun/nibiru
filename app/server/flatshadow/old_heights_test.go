@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	dbm "github.com/cometbft/cometbft-db"
@@ -32,6 +33,7 @@ func (n *node) stateAt(height int64) (out []string) {
 		}
 		require.NoError(n.t, it.Close())
 	}
+	slices.Sort(out) // the keys come from a map
 	return out
 }
 
