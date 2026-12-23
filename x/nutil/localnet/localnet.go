@@ -34,6 +34,7 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/app"
 	"github.com/NibiruChain/nibiru/v2/app/appconst"
+	"github.com/NibiruChain/nibiru/v2/evm/evmtest"
 	"github.com/NibiruChain/nibiru/v2/evm/jsonrpc"
 	"github.com/NibiruChain/nibiru/v2/x/nutil"
 )
@@ -62,6 +63,11 @@ type CLI struct {
 
 	EvmRpcClient *ethclient.Client
 	EvmRpc       EvmRpcAPI
+
+	// Account holds the key of a CLI from [CLI.NewAccounts]. It is zero when
+	// the shared validator signs.
+	Account evmtest.EthPrivKeyAcc
+	signer  *signer
 
 	tmWSClient *rpcclient.WSClient
 	closeState *cliCloseState
@@ -336,6 +342,18 @@ func (c CLI) ExecTxCmd(
 	args []string,
 	opts ...TxOption,
 ) (response *sdk.TxResponse, err error) {
+	if c.signer != nil {
+		hash, err := c.Broadcast(cmd, args, opts...)
+		if err != nil {
+			return nil, err
+		}
+		results, err := c.WaitForTxs(hash)
+		if err != nil {
+			return nil, fmt.Errorf("tx failed for %s: %w", c.RenderTxCmd(cmd, args, opts...), err)
+		}
+		return results[0], nil
+	}
+
 	lock, err := c.LockValidator()
 	if err != nil {
 		return nil, err
@@ -462,7 +480,12 @@ func (c CLI) txArgs(args []string, opts ...TxOption) []string {
 		fmt.Sprintf("--%s=true", flags.FlagSkipConfirmation),
 		fmt.Sprintf("--%s=%s", flags.FlagBroadcastMode, flags.BroadcastSync),
 		fmt.Sprintf("--%s=%s", flags.FlagChainID, ChainID),
-		fmt.Sprintf("--%s=%s", flags.FlagKeyringBackend, keyring.BackendTest),
+	)
+	if c.signer == nil {
+		// Naming a backend would replace the in-memory keyring of an account.
+		txArgs = append(txArgs, fmt.Sprintf("--%s=%s", flags.FlagKeyringBackend, keyring.BackendTest))
+	}
+	txArgs = append(txArgs,
 		fmt.Sprintf("--%s=%s", flags.FlagNode, c.NodeURI),
 		fmt.Sprintf("--%s=%s", cmtcli.OutputFlag, "json"),
 	)
