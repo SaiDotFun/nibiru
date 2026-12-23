@@ -144,7 +144,7 @@ func TestReviewHeightsAroundTheSwitch(t *testing.T) {
 	}
 }
 
-// FAULT 1: a height that IAVL pruned must not look like a missing key.
+// A height that IAVL pruned must not look like a missing key.
 func TestReviewPrunedIAVLHeight(t *testing.T) {
 	dir := t.TempDir()
 	switchNode(t, dir, last, 4)
@@ -156,7 +156,7 @@ func TestReviewPrunedIAVLHeight(t *testing.T) {
 	require.NotZero(t, res.Code, "store query: value %X, log %q", res.Value, res.Log)
 }
 
-// FAULT 2: IAVL can prove every height up to last, also those that flat covers.
+// IAVL can prove every height up to last, also those that flat covers.
 func TestReviewProofsUpToTheSwitch(t *testing.T) {
 	for _, imported := range []int64{last, 6} {
 		t.Run(fmt.Sprintf("imported=%d", imported), func(t *testing.T) {
@@ -174,7 +174,7 @@ func TestReviewProofsUpToTheSwitch(t *testing.T) {
 	}
 }
 
-// FAULT 3: a store that an upgrade added while the node ran on IAVL is empty
+// A store that an upgrade added while the node ran on IAVL is empty
 // below that height, as it is for one added after the switch.
 func TestReviewStoreAddedBeforeTheSwitch(t *testing.T) {
 	midKey := types.NewKVStoreKey("mid")
@@ -223,9 +223,12 @@ func TestReviewStoreAddedBeforeTheSwitch(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, dump(ctx, bankKey))
 	require.NotPanics(t, func() { require.Empty(t, dump(ctx, midKey)) })
+	res := app.Query(abci.RequestQuery{Path: "/store/mid/key", Data: []byte{1}, Height: 3})
+	require.Zero(t, res.Code, res.Log)
+	require.Empty(t, res.Value)
 }
 
-// FAULT 4: a damaged coverage record is not a height in the future.
+// A damaged coverage record is not a height in the future.
 func TestReviewDamagedCoverage(t *testing.T) {
 	dir := t.TempDir()
 	switchNode(t, dir, last)

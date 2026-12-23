@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 
 	"github.com/cockroachdb/pebble"
@@ -12,8 +14,10 @@ import (
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/cachemulti"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/iavl"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/mem"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
@@ -28,8 +32,11 @@ type Store struct {
 	router Router[reads]
 
 	frozenDB dbm.DB
+	last     int64 // the height at which frozenDB ends
 	logger   log.Logger
-	load     func() (*rootmulti.Store, error) // once, at the first old height
+
+	mu     sync.Mutex
+	loaded *rootmulti.Store // nil until an old height is first read
 }
 
 // reads is what a request asks of a store at a height.
@@ -63,29 +70,19 @@ func NewStore(live *multi.Store, db *pebble.DB, frozenDB dbm.DB, logger log.Logg
 			last, info.Hash(), source.Version, source.Hash)
 	}
 
-	s := &Store{Store: live, frozenDB: frozenDB, logger: logger}
-	s.load = sync.OnceValues(s.loadFrozen)
+	s := &Store{Store: live, frozenDB: frozenDB, last: last, logger: logger}
 	s.router = Router[reads]{
 		Flat: Source[reads]{
-			Coverage: func() Coverage {
+			Coverage: func() (Coverage, error) {
 				covered, err := history.ReadCoverage(db)
-				if err != nil {
-					return Coverage{First: 1} // no height; At below reports the error
-				}
-				return Coverage{First: covered.Oldest, Last: covered.Tip}
+				return Coverage{First: covered.Oldest, Last: covered.Tip}, err
 			},
 			At: func(int64) (reads, error) { return live, nil },
 		},
 		Frozen: Source[reads]{
 			// A height that IAVL pruned fails when it is read.
-			Coverage: func() Coverage { return Coverage{First: 1, Last: last} },
-			At: func(int64) (reads, error) {
-				store, err := s.load()
-				if err != nil {
-					return nil, err
-				}
-				return frozen{store, live}, nil
-			},
+			Coverage: func() (Coverage, error) { return Coverage{First: 1, Last: last}, nil },
+			At:       func(int64) (reads, error) { return s.frozen() },
 		},
 	}
 	return s, nil
@@ -107,13 +104,27 @@ func readSource(db pebble.Reader) (types.CommitID, error) {
 	return info.CommitID(), nil
 }
 
-// loadFrozen mounts the stores that the app has now and IAVL had at its end. It
-// waits for the first request because the app mounts its stores after NewStore.
+// frozen loads the IAVL store at the first request, because the app mounts its
+// stores after NewStore. After an error the next request tries again.
+func (s *Store) frozen() (reads, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.loaded == nil {
+		store, err := s.loadFrozen()
+		if err != nil {
+			return nil, err
+		}
+		s.loaded = store
+	}
+	return frozen{s.loaded, s.Store}, nil
+}
+
+// loadFrozen mounts the stores that the app has now and IAVL had at its end.
 func (s *Store) loadFrozen() (*rootmulti.Store, error) {
 	store := rootmulti.NewStore(s.frozenDB, s.logger)
 	store.SetIAVLDisableFastNode(true) // building the fast index would write
 	store.SetLazyLoading(true)
-	info, err := store.GetCommitInfo(rootmulti.GetLatestVersion(s.frozenDB))
+	info, err := store.GetCommitInfo(s.last)
 	if err != nil {
 		return nil, err
 	}
@@ -140,7 +151,23 @@ type frozen struct {
 	live *multi.Store
 }
 
+// existed reports whether the height's commit has the named store. A store that
+// an upgrade added later is empty at that height.
+func (f frozen) existed(height int64) (func(name string) bool, error) {
+	info, err := f.GetCommitInfo(height)
+	if err != nil {
+		return nil, err
+	}
+	return func(name string) bool {
+		return slices.ContainsFunc(info.StoreInfos, func(s types.StoreInfo) bool { return s.Name == name })
+	}, nil
+}
+
 func (f frozen) CacheMultiStoreWithVersion(height int64) (types.CacheMultiStore, error) {
+	existed, err := f.existed(height)
+	if err != nil {
+		return nil, err
+	}
 	old, err := f.Store.CacheMultiStoreWithVersion(height)
 	if err != nil {
 		return nil, err
@@ -150,15 +177,38 @@ func (f frozen) CacheMultiStoreWithVersion(height int64) (types.CacheMultiStore,
 	stores := make(map[types.StoreKey]types.CacheWrapper, len(keys))
 	for name, key := range keys {
 		switch {
-		case had[name] != nil:
-			stores[key] = old.GetKVStore(key)
-		case f.live.GetCommitKVStore(key).GetStoreType() == types.StoreTypeIAVL:
-			stores[key] = mem.NewStore() // added after the switch
-		default:
+		case f.live.GetCommitKVStore(key).GetStoreType() != types.StoreTypeIAVL:
 			stores[key] = now.GetKVStore(key)
+		case !existed(name):
+			stores[key] = mem.NewStore()
+		case had[name] == nil:
+			return nil, fmt.Errorf("router: store %q was removed and added again after height %d", name, height)
+		default:
+			stores[key] = old.GetKVStore(key)
 		}
 	}
 	return cachemulti.NewFromKVStore(mem.NewStore(), stores, keys, nil, nil), nil
+}
+
+// Query fails for a height that IAVL pruned. The IAVL store itself answers as if
+// the key did not exist.
+func (f frozen) Query(req abci.RequestQuery) abci.ResponseQuery {
+	name, _, _ := strings.Cut(strings.TrimPrefix(req.Path, "/"), "/")
+	if key := f.StoreKeysByName()[name]; key != nil {
+		existed, err := f.existed(req.Height)
+		if err != nil {
+			return invalid(err)
+		}
+		store := f.GetCommitKVStore(key).(*iavl.Store)
+		if existed(name) && !store.VersionExists(req.Height) {
+			return invalid(fmt.Errorf("%w: %d", flat.ErrPruned, req.Height))
+		}
+	}
+	return f.Store.Query(req)
+}
+
+func invalid(err error) abci.ResponseQuery {
+	return sdkerrors.QueryResult(sdkerrors.Wrap(sdkerrors.ErrInvalidRequest, err.Error()), false)
 }
 
 // CacheMultiStoreWithVersion implements types.MultiStore.
@@ -180,14 +230,19 @@ func (s *Store) GetCommitInfo(height int64) (*types.CommitInfo, error) {
 	return store.GetCommitInfo(height)
 }
 
-// Query implements types.Queryable. Old heights still have IAVL proofs.
+// Query implements types.Queryable. Heights through the end of the IAVL store
+// have proofs, also those that the flat store covers.
 func (s *Store) Query(req abci.RequestQuery) abci.ResponseQuery {
 	if req.Height == 0 {
 		return s.Store.Query(req)
 	}
-	store, err := s.router.At(req.Height)
+	at := s.router.At
+	if req.Prove && strings.HasSuffix(req.Path, "/key") && 0 < req.Height && req.Height <= s.last {
+		at = s.router.Frozen.At
+	}
+	store, err := at(req.Height)
 	if err != nil {
-		return sdkerrors.QueryResult(sdkerrors.Wrap(sdkerrors.ErrInvalidRequest, err.Error()), false)
+		return invalid(err)
 	}
 	return store.Query(req)
 }

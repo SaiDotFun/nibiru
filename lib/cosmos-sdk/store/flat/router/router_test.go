@@ -41,8 +41,8 @@ func TestRouterPinsOneStorePerRequest(t *testing.T) {
 	frozen, live := store(t, "iavl", 10), store(t, "flat", 15)
 	flatCov, frozenCov := Coverage{First: 11, Last: 15}, Coverage{First: 3, Last: 10}
 	r := Router[types.CacheMultiStore]{
-		Flat:   Source[types.CacheMultiStore]{func() Coverage { return flatCov }, live.CacheMultiStoreWithVersion},
-		Frozen: Source[types.CacheMultiStore]{func() Coverage { return frozenCov }, frozen.CacheMultiStoreWithVersion},
+		Flat:   Source[types.CacheMultiStore]{func() (Coverage, error) { return flatCov, nil }, live.CacheMultiStoreWithVersion},
+		Frozen: Source[types.CacheMultiStore]{func() (Coverage, error) { return frozenCov, nil }, frozen.CacheMultiStoreWithVersion},
 	}
 	serves := func(height int64, want string) types.CacheMultiStore {
 		t.Helper()
