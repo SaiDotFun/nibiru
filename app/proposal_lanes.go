@@ -134,8 +134,9 @@ func proposalTxSigners(tx sdk.Tx) (signers []sdk.AccAddress) {
 // oraclePriceWriteMsgKeys are the externally tagged (snake_case serde)
 // execute variants with which the Sai oracle contract records prices.
 var oraclePriceWriteMsgKeys = map[string]struct{}{
-	"set_prices": {},
-	"set_price":  {},
+	"set_prices":                  {},
+	"set_prices_with_source_time": {},
+	"set_price":                   {},
 }
 
 // isOraclePriceWriteMsg reports whether a Wasm execute message is a JSON

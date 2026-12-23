@@ -133,7 +133,8 @@ under its own gas limit, so it charges no block gas and writes nothing.
 
 If the adapter is missing, is in fixture mode, or the query fails, the Sai
 Oracle Fast Lane falls back to matching messages by key. A Wasm message whose
-JSON has exactly one top-level key, `set_prices` or `set_price`, counts as an
+JSON has exactly one top-level key, `set_prices`,
+`set_prices_with_source_time`, or `set_price`, counts as an
 oracle call. Localnets and test apps without the adapter keep an oracle lane
 this way.
 
