@@ -147,7 +147,7 @@ class Localnet:
     def start_node(self, *args, env=None):
         # The consensus log has the heights that BFT found at startup.
         self.start(self.nibid, "start", "--home", self.home, "--pruning", "nothing",
-                   "--log_level", "consensus:info,flatswitch:info,server:info,*:error", *self.flags, *args, env=env)
+                   "--log_level", "consensus:info,flatshadow:info,flatswitch:info,server:info,*:error", *self.flags, *args, env=env)
 
     def start_flat(self, env=None):
         self.start_node(*self.flat, env=env)

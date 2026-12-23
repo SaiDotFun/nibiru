@@ -30,6 +30,7 @@ import os
 import random
 import re
 import shutil
+import shutil
 import signal
 import subprocess
 import sys
@@ -68,6 +69,8 @@ def create(nibid, out):
     genesis["app_state"]["sudo"]["sudoers"]["root"] = address(nets[0])  # Must not be empty.
     genesis["app_state"]["gov"]["params"].update(
         voting_period="20s", min_deposit=[{"denom": "unibi", "amount": "1000"}])
+    # A stopped validator is not jailed, which would change the staked amounts.
+    genesis["app_state"]["slashing"]["params"]["signed_blocks_window"] = "10000"
     with open(f"{first}/genesis.json", "w") as f:
         json.dump(genesis, f)
     for config in others:
@@ -107,6 +110,11 @@ def halt_all(nets, H, *halt):
     """
     for net in nets:
         net.start_node(*halt)
+    halted(nets, H, *halt)
+
+
+def halted(nets, H, *halt):
+    """Wait until every node has stopped after H."""
     end = time.time() + 90
     while time.time() < end and sum(n.node.poll() is None for n in nets) > 1:
         time.sleep(0.2)
@@ -138,6 +146,11 @@ def switch_live(nets, H):
     for net in nets:
         net.flat = ["--flat-shadow", f"--flat-switch-height={H + 1}"]
     halt_all(nets, H, *nets[0].flat)
+    return switched(nets, H)
+
+
+def switched(nets, H):
+    """Start stopped nodes at H, which must switch now. Returns the IAVL hash of H."""
     for net in nets:
         net.start_flat()
     wait_all(nets, H + 3)
@@ -145,13 +158,70 @@ def switch_live(nets, H):
         log = net.output()
         check("switching to the flat store" in log and "has switched to the flat store" in log,
               f"{net.signer} switches at its start")
-        check("importing the stopped application again" not in log,
-              f"{net.signer} uses the copy it made while it ran")
+        # Allowed, but it should not be needed when the node had a complete copy.
+        again = [x for x in log.splitlines() if "importing the stopped application again" in x]
+        print(f"{net.signer}: " + (again[0][:300] if again else "used the copy it made while it ran"))
     # BFT recorded this when the block ran, which was on IAVL.
     iavl_hash = same([returned(net, H) for net in nets], "IAVL hash of H")
     for net in nets:
         equal(net.app_info(), (H, iavl_hash), f"{net.signer}: the flat store starts at H")
     return iavl_hash
+
+
+def switch_late(nets, H, flat_import):
+    """Like switch_live, but the last node is down when the others switch, and
+    block-syncs through the switch height: once without its copy, once with it."""
+    rest, late = nets[:-1], nets[-1]
+    for net in nets:
+        net.flat = ["--flat-shadow", f"--flat-switch-height={H + 1}"]
+        net.start_flat()
+    end = time.time() + 60
+    while "following the node" not in late.output():
+        if time.time() > end:
+            raise Failed(f"{late.signer} has no copy within 60 s, see {late.log}")
+        time.sleep(0.2)
+    late.wait(late.height() + 3)
+    late.stop()
+    halted(rest, H, *late.flat)
+    iavl_hash = switched(rest, H)
+    wait_all(rest, H + 6)
+
+    empty = Localnet(late.nibid, f"{late.home}-empty", late.host, late.signer)
+    empty.flat = late.flat
+    shutil.copytree(late.home, empty.home)
+    for name in ("flat.db", "flat-source.db", "flat-journal.db"):
+        shutil.rmtree(f"{empty.home}/data/{name}", ignore_errors=True)
+    os.remove(f"{empty.home}/data/flat-shadow.owned")
+    try:
+        # One after the other: both have the same validator key.
+        attempt(catch_up, rest, empty, H, iavl_hash, flat_import, "without a copy")
+    finally:
+        if empty.node is not None and empty.node.poll() is None:
+            empty.node.kill()
+            empty.node.wait()
+    catch_up(rest, late, H, iavl_hash, flat_import, "with its copy")
+    return iavl_hash
+
+
+def catch_up(rest, net, H, iavl_hash, flat_import, what):
+    """Block-sync net through H+1. Only its exit code and log may be wrong, not its state."""
+    what = f"late node {what}"
+    net.start_flat()
+    code = net.node.wait(120)
+    log = net.output()
+    check(code != 0 and "Failed to process committed block" in log
+          and "runs on the flat store: restart the node to switch" in log,
+          f"{what} stops at H+1, exit code {code}")
+    out = run(flat_import, "-source", f"{net.home}/data", "-dest", f"{net.home}-check", timeout=300)
+    check(re.search(rf"^height +{H}$", out, re.M) and iavl_hash in out,
+          f"{what}: application.db is at H and did not run H+1")
+    equal(switched([net], H), iavl_hash, f"{what}: IAVL hash of H")
+    net.wait(rest[0].height() + 2)
+    for height in range(H, H + 6):
+        same([(block_id(n, height), returned(n, height)) for n in (*rest, net)],
+             f"{what}: block and app hash of {height}")
+    if net.home.endswith("-empty"):
+        net.stop()
 
 
 def imported(flat_import, net):
@@ -348,7 +418,7 @@ def upgrade(nets, next_nibid):
     print(f"U = {U}")
 
 
-def milestone(nets, flat_import, next_nibid, live):
+def milestone(nets, flat_import, next_nibid, live, late):
     with open(f"{REPO}/x/cli/localnet.sh") as f:
         mnemonic = re.search(r'^MNEMONIC="(.*)"', f.read(), re.M)[1]
     key = run("cast", "wallet", "private-key", mnemonic, "m/44'/118'/0'/0/0")
@@ -424,10 +494,13 @@ def milestone(nets, flat_import, next_nibid, live):
     for net in nets:
         net.stop()
 
-    print("== Live Switch" if live else "== Halt and Import")
+    print("== Live Switch" if live or late else "== Halt and Import")
     # Far enough ahead for four restarts that may be a block apart.
-    H = int(re.search(r'"height": *"(\d+)"', read(f"{first.home}/data/priv_validator_state.json"))[1]) + (20 if live else 5)
-    if live:
+    H = int(re.search(r'"height": *"(\d+)"', read(f"{first.home}/data/priv_validator_state.json"))[1]) + (
+        45 if late else 20 if live else 5)
+    if late:
+        iavl_hash, flat_hash = switch_late(nets, H, flat_import), None
+    elif live:
         iavl_hash, flat_hash = switch_live(nets, H), None
     else:
         halt_all(nets, H, f"--halt-height={H}")
@@ -521,6 +594,8 @@ def main():
     ap.add_argument("--flat-import", required=True)
     ap.add_argument("--live-switch", action="store_true",
                     help="use --flat-shadow and --flat-switch-height, not halt and import")
+    ap.add_argument("--late-node", action="store_true",
+                    help="like --live-switch, but one node block-syncs through that height")
     ap.add_argument("--home", required=True, help="new directory for the four nodes")
     a = ap.parse_args()
     if os.path.exists(a.home):
@@ -528,7 +603,7 @@ def main():
     nets = create(os.path.abspath(a.nibid), os.path.abspath(a.home))
     try:
         attempt(milestone, nets, os.path.abspath(a.flat_import), os.path.abspath(a.next_nibid),
-                a.live_switch)
+                a.live_switch, a.late_node)
     finally:
         for net in nets:
             if net.node is not None and net.node.poll() is None:
