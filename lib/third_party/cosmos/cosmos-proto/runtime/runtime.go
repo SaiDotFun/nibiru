@@ -11,9 +11,6 @@ import (
 func Sov(x uint64) (n int) {
 	return (bits.Len64(x|1) + 6) / 7
 }
-func Soz(x uint64) (n int) {
-	return Sov((x << 1) ^ uint64(int64(x)>>63))
-}
 
 func EncodeVarint(dAtA []byte, offset int, v uint64) int {
 	offset -= Sov(v)
