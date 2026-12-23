@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	sdkmath "cosmossdk.io/math"
-	"github.com/stretchr/testify/require"
 
 	"github.com/NibiruChain/nibiru/v2/app"
 	"github.com/NibiruChain/nibiru/v2/app/appconst"
@@ -43,9 +42,7 @@ var (
 )
 
 // tfModule compares x/tokenfactory with the x-tokenfactory contract.
-// tfModule draws creates from subdenoms, and upper-case new admins when
-// upperAdmins is set.
-func tfModule(t *testing.T, subdenoms []string, upperAdmins bool) xcontracttest.Module {
+func tfModule(t *testing.T) xcontracttest.Module {
 	code, err := os.ReadFile(tfArtifact)
 	if os.IsNotExist(err) {
 		t.Skipf("missing %s", tfArtifact)
@@ -76,7 +73,7 @@ func tfModule(t *testing.T, subdenoms []string, upperAdmins bool) xcontracttest.
 			return router
 		},
 		Project:  projectTF,
-		Draw:     func(r *rand.Rand) xcontracttest.Step { return drawTFStep(r, subdenoms, upperAdmins) },
+		Draw:     func(r *rand.Rand) xcontracttest.Step { return drawTFStep(r) },
 		Simplify: simplifyTFStep,
 	}
 }
@@ -154,7 +151,7 @@ func tfMetadata(r *rand.Rand, sender string) banktypes.Metadata {
 	return md
 }
 
-func drawTFStep(r *rand.Rand, subdenoms []string, upperAdmins bool) xcontracttest.Step {
+func drawTFStep(r *rand.Rand) xcontracttest.Step {
 	sender := tfPick(r, tfPool)
 	target := func() string {
 		if r.Intn(2) == 0 {
@@ -167,7 +164,11 @@ func drawTFStep(r *rand.Rand, subdenoms []string, upperAdmins bool) xcontracttes
 	case n < 2:
 		return xcontracttest.Step{Advance: 5_000_000_000}
 	case n < 6:
-		msg = &tftypes.MsgCreateDenom{Sender: sender, Subdenom: tfPick(r, subdenoms)}
+		sub := tfPick(r, tfSubdenoms)
+		if r.Intn(4) == 0 {
+			sub = tfPick(r, tfOddSubdenoms)
+		}
+		msg = &tftypes.MsgCreateDenom{Sender: sender, Subdenom: sub}
 	case n < 10:
 		msg = &tftypes.MsgMint{Sender: sender, Coin: tfCoin(r, sender), MintTo: target()}
 	case n < 13:
@@ -182,7 +183,7 @@ func drawTFStep(r *rand.Rand, subdenoms []string, upperAdmins bool) xcontracttes
 		msg = burn
 	case n < 15:
 		admin := tfPick(r, tfTargets)
-		if upperAdmins && r.Intn(3) == 0 {
+		if r.Intn(3) == 0 {
 			admin = strings.ToUpper(admin) // a valid bech32 spelling of the same account
 		}
 		msg = &tftypes.MsgChangeAdmin{Sender: sender, Denom: tfCoin(r, sender).Denom, NewAdmin: admin}
@@ -232,25 +233,5 @@ func simplifyTFStep(step xcontracttest.Step) []xcontracttest.Step {
 }
 
 func TestTokenFactoryParity(t *testing.T) {
-	xcontracttest.Check(t, tfModule(t, tfSubdenoms, false), xcontracttest.Config{Seed: 1, Runs: 4, Steps: 40})
-}
-
-// TestTokenFactoryKnownDifferences pins two differences the contract adapter
-// still has. When one is fixed, its case fails: move it into the parity test.
-func TestTokenFactoryKnownDifferences(t *testing.T) {
-	cfg := xcontracttest.Config{Seed: 1, Runs: 4, Steps: 40}
-	// Native creates a denom that fails sdk.ValidateDenom; the adapter
-	// rejects it when it validates the default metadata.
-	odd := xcontracttest.Run(t, tfModule(t, tfOddSubdenoms, false), cfg)
-	require.NotNil(t, odd)
-	t.Log(odd)
-	require.Len(t, odd.Steps, 1)
-	require.IsType(t, &tftypes.MsgCreateDenom{}, odd.Steps[0].Msg)
-	require.Equal(t, "error", odd.Field)
-	// Native stores an upper-case new admin as given; the contract lowercases it.
-	upper := xcontracttest.Run(t, tfModule(t, tfSubdenoms, true), xcontracttest.Config{Seed: 1, Runs: 5, Steps: 60})
-	require.NotNil(t, upper)
-	t.Log(upper)
-	require.Len(t, upper.Steps, 2)
-	require.IsType(t, &tftypes.MsgChangeAdmin{}, upper.Steps[1].Msg)
+	xcontracttest.Check(t, tfModule(t), xcontracttest.Config{Seed: 1, Runs: 5, Steps: 60})
 }
