@@ -331,10 +331,13 @@ func TestUpgrade2_23_0USDCFullHolderPagination(t *testing.T) {
 		address := eth.EthAddrToNibiruAddr(gethcommon.BigToAddress(big.NewInt(int64(0x10000 + i))))
 		require.NoError(t, testapp.FundAccount(f.deps.App.BankKeeper, f.deps.Ctx(), address, sdk.NewCoins(sdk.NewInt64Coin(f.cfg.BankDenom, 1))))
 	}
-	obj, sdb := f.deps.NewEVM()
+	// One StateDB per mint, like separate transactions. A shared one parses an
+	// access list that grows with every holder.
 	mint := func(to gethcommon.Address, amount int64) {
+		obj, sdb := f.deps.NewEVM()
 		_, err := f.deps.EvmKeeper.ERC20().Mint(f.cfg.Token, f.deps.Sender.EthAddr, to, big.NewInt(amount), sdb.Ctx(), obj)
 		require.NoError(t, err)
+		sdb.Commit()
 	}
 	mint(evm.EVM_MODULE_ADDRESS, bankHolders)
 	addresses := make([]string, 0, erc20Holders)
@@ -343,7 +346,6 @@ func TestUpgrade2_23_0USDCFullHolderPagination(t *testing.T) {
 		mint(address, 1)
 		addresses = append(addresses, address.Hex())
 	}
-	sdb.Commit()
 	creator := sdk.AccAddress(bytes.Repeat([]byte{17}, 20))
 	for offset := 0; offset < len(addresses); offset += 500 {
 		end := offset + 500
