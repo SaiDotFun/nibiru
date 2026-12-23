@@ -1,0 +1,128 @@
+package server
+
+import (
+	"errors"
+	"fmt"
+	"path/filepath"
+
+	"github.com/spf13/cobra"
+
+	"github.com/NibiruChain/nibiru/v2/app/server/flatshadow"
+	tmcmd "github.com/NibiruChain/nibiru/v2/bft/cmd/nibiru-bft/commands"
+	cmtcfg "github.com/NibiruChain/nibiru/v2/bft/config"
+	sm "github.com/NibiruChain/nibiru/v2/bft/state"
+	"github.com/NibiruChain/nibiru/v2/bft/store"
+	sdkserver "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/types"
+)
+
+// onFlatStore runs flat instead of cmd on a node whose state is in
+// data/flat.db. There application.db, which cmd opens, is out of date.
+func onFlatStore(cmd *cobra.Command, flat func(cmd *cobra.Command, dataDir string) error) *cobra.Command {
+	run := cmd.RunE
+	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		dataDir := filepath.Join(sdkserver.GetServerContextFromCmd(cmd).Config.RootDir, "data")
+		if owns, err := flatshadow.OwnsStore(dataDir); err != nil {
+			return err
+		} else if owns {
+			return flat(cmd, dataDir)
+		}
+		return run(cmd, args)
+	}
+	return cmd
+}
+
+// RefuseFlatStore makes a command that opens data/application.db fail on a node
+// that runs on the flat store, before it opens anything.
+func RefuseFlatStore(cmd *cobra.Command) *cobra.Command {
+	run := cmd.RunE
+	return onFlatStore(cmd, func(cmd *cobra.Command, dataDir string) error {
+		if cmd.Name() == "bootstrap-state" {
+			// It reads the application's height only if none is given.
+			if height, err := cmd.Flags().GetInt64("height"); err == nil && height != 0 {
+				return run(cmd, nil)
+			}
+		}
+		return fmt.Errorf("%s does not support the flat store yet: this node's state is in %s, "+
+			"and application.db stops at the last IAVL block",
+			cmd.Name(), filepath.Join(dataDir, "flat.db"))
+	})
+}
+
+// rollbackCmd is the SDK's rollback, which also works on the flat store.
+func rollbackCmd(opts StartOptions) *cobra.Command {
+	cmd := sdkserver.NewRollbackCmd(opts.AppCreator, opts.DefaultNodeHome)
+	return onFlatStore(cmd, func(cmd *cobra.Command, dataDir string) error {
+		removeBlock, err := cmd.Flags().GetBool("hard")
+		if err != nil {
+			return err
+		}
+		return rollbackFlat(sdkserver.GetServerContextFromCmd(cmd), opts.AppCreator, dataDir, removeBlock)
+	})
+}
+
+// rollbackFlat undoes the last block in the application and then in consensus.
+// In this order a height that the store refuses, such as one below the last
+// IAVL block, changes nothing, and an interrupted rollback can be run again.
+func rollbackFlat(
+	ctx *sdkserver.Context, newApp types.AppCreator, dataDir string, removeBlock bool,
+) (err error) {
+	target, err := rollbackTarget(ctx.Config)
+	if err != nil {
+		return err
+	}
+	if err := rollbackFlatApp(ctx, newApp, dataDir, target); err != nil {
+		return fmt.Errorf("nothing was rolled back in consensus; application to height %d: %w", target, err)
+	}
+	height, hash, err := tmcmd.RollbackState(ctx.Config, removeBlock)
+	if err != nil {
+		return fmt.Errorf("the application is at height %d, but consensus failed to roll back; "+
+			"run the command again: %w", target, err)
+	}
+	fmt.Printf("Rolled back state to height %d and hash %X\n", height, hash)
+	return nil
+}
+
+func rollbackFlatApp(
+	ctx *sdkserver.Context, newApp types.AppCreator, dataDir string, target int64,
+) (err error) {
+	db, err := flatshadow.OpenStore(dataDir, false, ctx.Logger)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+	ctx.Viper.Set(flatshadow.StoreFlag, true) // newApp chooses the store by it
+	app := newApp(ctx.Logger, db, nil, ctx.Viper)
+	closeStore, err := flatshadow.CloseStore(app)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, closeStore()) }()
+	return app.CommitMultiStore().RollbackToVersion(target)
+}
+
+// rollbackTarget is the height that tmcmd.RollbackState will return. A block
+// without a consensus state was never finished, so the state's height stays.
+func rollbackTarget(cfg *cmtcfg.Config) (height int64, err error) {
+	blockDB, err := cmtcfg.DefaultDBProvider(&cmtcfg.DBContext{ID: "blockstore", Config: cfg})
+	if err != nil {
+		return 0, err
+	}
+	defer func() { err = errors.Join(err, blockDB.Close()) }()
+	stateDB, err := cmtcfg.DefaultDBProvider(&cmtcfg.DBContext{ID: "state", Config: cfg})
+	if err != nil {
+		return 0, err
+	}
+	defer func() { err = errors.Join(err, stateDB.Close()) }()
+	state, err := sm.NewStore(stateDB, sm.StoreOptions{}).Load()
+	if err != nil {
+		return 0, err
+	}
+	if state.IsEmpty() {
+		return 0, errors.New("no consensus state found")
+	}
+	if store.NewBlockStore(blockDB).Height() == state.LastBlockHeight+1 {
+		return state.LastBlockHeight, nil
+	}
+	return state.LastBlockHeight - 1, nil
+}
