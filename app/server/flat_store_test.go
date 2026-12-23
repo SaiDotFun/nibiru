@@ -13,7 +13,7 @@ import (
 	sdkserver "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server"
 )
 
-func TestFlatStoreIsRefusedOnLiveChains(t *testing.T) {
+func TestFlatFlagsAreRefusedOnLiveChains(t *testing.T) {
 	for chainID, refused := range map[string]bool{
 		cmttypes.NibiruMainnetChainID: true,
 		"nibiru-testnet-1":            true,
@@ -32,14 +32,16 @@ func TestFlatStoreIsRefusedOnLiveChains(t *testing.T) {
 			} else {
 				ctx.Viper.Set(flags.FlagChainID, chainID)
 			}
-			require.NoError(t, checkFlatStoreChain(ctx, embedded), "the flag is off")
+			require.NoError(t, checkFlatChain(ctx, embedded), "the flag is off")
 
-			ctx.Viper.Set(flatshadow.StoreFlag, true)
-			err := checkFlatStoreChain(ctx, embedded)
-			if refused {
-				require.ErrorContains(t, err, "--flat-store cannot be used on "+chainID)
-			} else {
-				require.NoError(t, err)
+			for _, flag := range []string{flatshadow.Flag, flatshadow.StoreFlag} {
+				ctx.Viper.Set(flag, true)
+				err := checkFlatChain(ctx, embedded)
+				if refused {
+					require.ErrorContains(t, err, "--"+flag+" cannot be used on "+chainID)
+				} else {
+					require.NoError(t, err)
+				}
 			}
 		}
 	}
@@ -49,5 +51,5 @@ func TestFlatStoreNeedsAReadableGenesis(t *testing.T) {
 	ctx := sdkserver.NewDefaultContext()
 	ctx.Config.SetRoot(t.TempDir())
 	ctx.Viper.Set(flatshadow.StoreFlag, true)
-	require.ErrorContains(t, checkFlatStoreChain(ctx, true), "read chain ID from genesis")
+	require.ErrorContains(t, checkFlatChain(ctx, true), "read chain ID from genesis")
 }

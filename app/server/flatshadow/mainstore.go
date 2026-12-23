@@ -3,12 +3,17 @@ package flatshadow
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 
+	"github.com/cockroachdb/pebble"
 	dbm "github.com/cometbft/cometbft-db"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/live"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/snapshot"
 )
 
 // StoreFlag runs the application on the flat store instead of IAVL. It changes
@@ -16,18 +21,61 @@ import (
 const StoreFlag = "flat-store"
 
 // OpenStore opens the flat database as the application's own. It must hold an
-// adopted import: an empty one would start a new chain.
-func OpenStore(dataDir string, logger log.Logger) (dbm.DB, error) {
+// adopted import, because an empty one would start a new chain. Only a node
+// that joins by state sync may start empty; if it already has blocks, the
+// handshake with consensus fails.
+func OpenStore(dataDir string, stateSync bool, logger log.Logger) (dbm.DB, error) {
 	s := &Shadow{dataDir: dataDir, logger: logger}
-	height, err := s.copiedHeight()
+	if _, err := os.Stat(s.path(flatName)); err != nil && !(stateSync && errors.Is(err, os.ErrNotExist)) {
+		return nil, fmt.Errorf("--%s: no imported state: %w", StoreFlag, err)
+	}
+	db, raw, err := s.openFlat()
 	if err != nil {
 		return nil, err
 	}
-	if height == 0 {
-		return nil, fmt.Errorf("--%s: %s has no adopted state; import it first", StoreFlag, s.path(flatName))
+	if err := s.checkStore(db, raw, stateSync); err != nil {
+		return nil, errors.Join(fmt.Errorf("--%s: %s: %w", StoreFlag, s.path(flatName), err), db.Close())
 	}
-	db, _, err := s.openFlat()
-	return db, err
+	// From here on this is the node's state, which the shadow must not touch.
+	if err := os.Remove(filepath.Join(dataDir, ownedFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, errors.Join(err, db.Close())
+	}
+	if err := syncDir(dataDir); err != nil {
+		return nil, errors.Join(err, db.Close())
+	}
+	return db, nil
+}
+
+func (s *Shadow) checkStore(db dbm.DB, raw *pebble.DB, stateSync bool) error {
+	if discarded, err := snapshot.DiscardUnfinished(raw); err != nil {
+		return err
+	} else if discarded {
+		s.logger.Info("discarded an unfinished snapshot restore", "path", s.path(flatName))
+	}
+	height, err := latestHeight(db)
+	if err != nil {
+		return err
+	}
+	if height == 0 {
+		if stateSync {
+			return nil // loading the store refuses an unfinished import
+		}
+		return errors.New("no adopted state; import it first")
+	}
+	owned, err := s.owned()
+	if err != nil || !owned {
+		return err
+	}
+	// A copy that followed the node reports a flat hash for its last height,
+	// where the next header carries the IAVL hash.
+	res, err := live.Completed(db)
+	if err != nil {
+		return err
+	}
+	if res == nil || height > res.Height {
+		return fmt.Errorf("the copy made by --%s is at height %d, past its import; move it away and import again", Flag, height)
+	}
+	return nil
 }
 
 // StoreOption makes a BaseApp use the flat store on a database from OpenStore.

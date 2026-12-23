@@ -24,6 +24,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/capture"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/journal"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/live"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
@@ -38,6 +39,7 @@ const (
 	flatName       = "flat"
 	checkpointName = "flat-source"
 	journalDir     = "flat-journal.db"
+	ownedFile      = "flat-shadow.owned"
 )
 
 // App is what the shadow needs from the running application.
@@ -89,6 +91,9 @@ func Start(app any, appDB dbm.DB, dataDir string, logger log.Logger) (*Shadow, e
 		if cms.GetCommitKVStore(key).GetStoreType() == types.StoreTypeIAVL {
 			s.keys = append(s.keys, key)
 		}
+	}
+	if err := s.claim(); err != nil {
+		return nil, err
 	}
 	var err error
 	if s.journal, err = journal.Open(filepath.Join(dataDir, journalDir), nil); err != nil {
@@ -159,6 +164,43 @@ func (s *Shadow) recover(source types.CommitID) error {
 	return errors.Join(s.discard(), s.journal.Reset())
 }
 
+// claim marks the flat database as a copy that may be discarded, before it is
+// created. Without the mark it can be a node's only state. OpenStore removes
+// the mark, and nothing else does.
+func (s *Shadow) claim() error {
+	owned, err := s.owned()
+	if err != nil || owned {
+		return err
+	}
+	if exists, err := exists(s.path(flatName)); err != nil {
+		return err
+	} else if exists {
+		return fmt.Errorf("--%s did not create %s, which may be this node's state; move it away first", Flag, s.path(flatName))
+	}
+	if err := os.WriteFile(filepath.Join(s.dataDir, ownedFile), nil, 0o600); err != nil {
+		return err
+	}
+	return syncDir(s.dataDir)
+}
+
+func (s *Shadow) owned() (bool, error) { return exists(filepath.Join(s.dataDir, ownedFile)) }
+
+func exists(path string) (bool, error) {
+	_, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	return errors.Join(d.Sync(), d.Close())
+}
+
 func (s *Shadow) discard() error {
 	return errors.Join(os.RemoveAll(s.path(flatName)), os.RemoveAll(s.path(checkpointName)))
 }
@@ -173,7 +215,12 @@ func (s *Shadow) copiedHeight() (height int64, err error) {
 		return 0, err
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
-	latest, err := db.Get(multi.LatestKey())
+	return latestHeight(db)
+}
+
+// latestHeight is 0 if db has no commit.
+func latestHeight(db dbm.DB) (int64, error) {
+	latest, err := db.Get(history.LatestKey())
 	if err != nil || latest == nil {
 		return 0, err
 	}
@@ -274,7 +321,7 @@ func (s *Shadow) importLive(ctx context.Context, db dbm.DB, raw *pebble.DB) (typ
 			return types.CommitID{}, err
 		}
 	}
-	if latest, err := db.Get(multi.LatestKey()); err != nil {
+	if latest, err := db.Get(history.LatestKey()); err != nil {
 		return types.CommitID{}, err
 	} else if latest == nil {
 		var info types.CommitInfo

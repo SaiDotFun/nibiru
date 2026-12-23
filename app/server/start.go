@@ -152,7 +152,7 @@ which accepts a path for the resulting pprof file.
 				}
 			}
 
-			if err := checkFlatStoreChain(serverCtx, withTM); err != nil {
+			if err := checkFlatChain(serverCtx, withTM); err != nil {
 				return err
 			}
 			if err := dbconvert.BeforeStart(serverCtx, withTM); err != nil {
@@ -259,23 +259,27 @@ which accepts a path for the resulting pprof file.
 	return cmd
 }
 
-// checkFlatStoreChain refuses the flat store on mainnet and testnet, where its
-// different app hash would halt the node. Remove it with the upgrade that
-// activates the flat store.
-func checkFlatStoreChain(ctx *sdkserver.Context, embedded bool) error {
-	if !ctx.Viper.GetBool(flatshadow.StoreFlag) {
-		return nil
+// checkFlatChain refuses the flat store and the flat copy on mainnet and
+// testnet. The store has another app hash, which would halt the node, and the
+// copy is untested at their size. Remove it with the upgrade that activates
+// the flat store.
+func checkFlatChain(ctx *sdkserver.Context, embedded bool) error {
+	flag := flatshadow.StoreFlag
+	if !ctx.Viper.GetBool(flag) {
+		if flag = flatshadow.Flag; !ctx.Viper.GetBool(flag) {
+			return nil
+		}
 	}
 	chainID := ctx.Viper.GetString(flags.FlagChainID)
 	if embedded {
 		genesis, err := cmttypes.GenesisDocFromFile(ctx.Config.GenesisFile())
 		if err != nil {
-			return fmt.Errorf("--%s: read chain ID from genesis: %w", flatshadow.StoreFlag, err)
+			return fmt.Errorf("--%s: read chain ID from genesis: %w", flag, err)
 		}
 		chainID = genesis.ChainID
 	}
 	if chainID == cmttypes.NibiruMainnetChainID || strings.HasPrefix(chainID, "nibiru-testnet-") {
-		return fmt.Errorf("--%s cannot be used on %s: it changes the app hash, so the node would halt", flatshadow.StoreFlag, chainID)
+		return fmt.Errorf("--%s cannot be used on %s yet", flag, chainID)
 	}
 	return nil
 }
@@ -289,7 +293,7 @@ func openAppDB(ctx *sdkserver.Context, home string) (dbm.DB, error) {
 	if ctx.Viper.GetBool(flatshadow.Flag) {
 		return nil, fmt.Errorf("--%s and --%s cannot be used together", flatshadow.StoreFlag, flatshadow.Flag)
 	}
-	return flatshadow.OpenStore(dataDir, ctx.Logger)
+	return flatshadow.OpenStore(dataDir, ctx.Config.StateSync.Enable, ctx.Logger)
 }
 
 func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
