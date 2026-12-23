@@ -12,6 +12,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
@@ -402,6 +403,71 @@ func TestScanReportsIteratorErrors(t *testing.T) {
 	}
 }
 
+func TestScanRejectsRepeatedAndUnorderedKeys(t *testing.T) {
+	values := map[string][]byte{}
+	for _, keys := range [][]string{{"a", "a"}, {"", ""}, {"b", "a"}} {
+		it := memIterator{keys: keys, values: values}
+		if _, err := Scan(failingReader{it: it}, "bank"); !errors.Is(err, flat.ErrCorrupt) {
+			t.Errorf("keys %q: %v", keys, err)
+		}
+	}
+	// The repeated key is in a later batch than the first one.
+	var keys []string
+	for i := range scanBatchRecords {
+		keys = append(keys, fmt.Sprintf("%04d", i))
+	}
+	it := memIterator{keys: append(keys, keys[len(keys)-1]), values: values}
+	if _, err := Scan(failingReader{it: it}, "bank"); !errors.Is(err, flat.ErrCorrupt) {
+		t.Errorf("repeated key across batches: %v", err)
+	}
+}
+
+func TestVerifyFindsOneAlteredRecordPerStore(t *testing.T) {
+	r := rand.New(rand.NewPCG(3, 4))
+	live := memReader{"empty": {}}
+	want := map[string]Summary{"empty": {}}
+	for _, store := range []string{"bank", "evm", "wasm"} {
+		live[store] = map[string][]byte{}
+		var s Summary
+		for i := range 700 {
+			key, value := binary.BigEndian.AppendUint32(nil, uint32(i)), randomBytes(r, 400)
+			live[store][string(key)] = value
+			s.Add(store, key, value)
+		}
+		want[store] = s
+	}
+	if err := Verify(live, want); err != nil {
+		t.Fatal(err)
+	}
+	key := string(binary.BigEndian.AppendUint32(nil, 300))
+	expect := func(what, store string) {
+		t.Helper()
+		err := Verify(live, want)
+		if !errors.Is(err, flat.ErrCorrupt) || !strings.Contains(err.Error(), fmt.Sprintf("store %q", store)) {
+			t.Errorf("%s in %s: %v", what, store, err)
+		}
+	}
+	for store, records := range live {
+		if store == "empty" {
+			continue
+		}
+		original := records[key]
+		records[key] = append(bytes.Clone(original), 0)
+		expect("altered value", store)
+		delete(records, key)
+		expect("missing record", store)
+		records[key] = original
+	}
+	live["empty"]["k"] = nil
+	expect("extra record", "empty")
+	delete(live["empty"], "k")
+
+	// With several damaged stores, the first in name order is named.
+	delete(live["wasm"], key)
+	delete(live["bank"], key)
+	expect("missing record", "bank")
+}
+
 func TestDecode(t *testing.T) {
 	var s Summary
 	s.Add("bank", []byte("a"), []byte("1"))
@@ -446,6 +512,32 @@ func BenchmarkApply(b *testing.B) {
 		run("serial", func(s *Summary) { s.apply(d.Store, d.Changes) })
 		run("apply", func(s *Summary) { s.Apply(d) })
 	}
+}
+
+func BenchmarkScan(b *testing.B) {
+	const n = 100_000
+	live := memReader{}
+	live.apply(overwrites(n))
+	b.Run("one goroutine", func(b *testing.B) {
+		for b.Loop() {
+			it, _ := live.Iterator("wasm", nil, nil, false)
+			builder := NewBuilder("wasm")
+			for ; it.Valid(); it.Next() {
+				if err := builder.Add(it.Key(), it.Value()); err != nil {
+					b.Fatal(err)
+				}
+			}
+		}
+		b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*n), "ns/record")
+	})
+	b.Run("scan", func(b *testing.B) {
+		for b.Loop() {
+			if _, err := Scan(live, "wasm"); err != nil {
+				b.Fatal(err)
+			}
+		}
+		b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*n), "ns/record")
+	})
 }
 
 func BenchmarkParts(b *testing.B) {

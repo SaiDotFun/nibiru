@@ -22,6 +22,7 @@ func (s *Store) Snapshot(height uint64, w protoio.Writer) error {
 	if err != nil {
 		return err
 	}
+	defer s.readers.release(reader.handle)
 	info, err := s.GetCommitInfo(int64(height))
 	if err != nil {
 		return err
