@@ -7,13 +7,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
-	"errors"
+	"fmt"
 	"io/fs"
 	"math/rand"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"syscall"
 	"testing"
 
@@ -207,7 +208,7 @@ func TestImportFromEachEngine(t *testing.T) {
 			src, err := engine.readOnly(dir)
 			require.NoError(t, err)
 			for _, height := range []int64{0, 12, 5, 1} {
-				t.Run(name, func(t *testing.T) {
+				t.Run(fmt.Sprintf("%s/fast=%t/height=%d", name, fast, height), func(t *testing.T) {
 					dst := openPebble(t, t.TempDir(), &pebble.Options{})
 					defer dst.Close()
 					_, err := Import(context.Background(), src, dst, Options{Height: height, Workers: 3, shardRecords: testShard})
@@ -244,41 +245,64 @@ func TestImportWhileSourceAdvances(t *testing.T) {
 	requireImported(t, c, dst, 10)
 }
 
-// A power cut loses everything after the last sync. Cut after each progress
-// report, reopen what survived, and continue.
+// cutSource cuts the power to disk at a chosen source read.
+type cutSource struct {
+	Source
+	reads atomic.Int64
+	at    int64
+	cut   func()
+}
+
+func (s *cutSource) Get(key []byte) ([]byte, error) {
+	if s.reads.Add(1) == s.at {
+		s.cut()
+	}
+	return s.Source.Get(key)
+}
+
+// A power cut loses everything after the last sync. Cut at later and later
+// points of the import, each time reopening what survived.
 func TestResumeAfterPowerLoss(t *testing.T) {
 	c := newChain(t, dbm.NewMemDB(), true)
 	c.commitTo(10)
 	disk := vfs.NewStrictMem()
+	// Make the database directory itself durable, or every cut removes it.
+	require.NoError(t, disk.MkdirAll("/test.db", 0o755))
+	root, err := disk.OpenDir("/")
+	require.NoError(t, err)
+	require.NoError(t, root.Sync())
+	require.NoError(t, root.Close())
 	open := func() dbm.DB {
 		// A small memtable makes flushes and log rotation happen mid-import.
 		return openPebble(t, "/", &pebble.Options{FS: disk, MemTableSize: 16 << 10})
 	}
-	cut := errors.New("power cut")
-	var cuts int
-	for ; ; cuts++ {
-		require.Less(t, cuts, 200)
+	resumed := false                        // some run found finished subtrees
+	for at := int64(1); ; at += 1 + at/50 { // every read of the copy phase
 		dst := open()
-		reports := 0
-		ctx, cancel := context.WithCancelCause(context.Background())
-		_, err := Import(ctx, c.db, dst, Options{
-			Workers: 2, shardRecords: testShard,
-			Progress: func(Progress) {
-				if reports++; reports > cuts {
-					disk.SetIgnoreSyncs(true)
-					cancel(cut)
-				}
-			},
+		keys, _ := dump(t, dst)
+		resumed = resumed || slices.ContainsFunc(keys, func(k []byte) bool {
+			return bytes.HasPrefix(k, flat.MetaKey(metaShard))
 		})
-		cancel(nil)
+		ctx, cancel := context.WithCancel(context.Background())
+		src := &cutSource{Source: c.db, at: at, cut: func() {
+			disk.SetIgnoreSyncs(true)
+			cancel()
+		}}
+		_, err := Import(ctx, src, dst, Options{Workers: 2, shardRecords: testShard})
+		cancel()
 		_ = dst.Close()
-		if err == nil && reports <= cuts {
+		if src.reads.Load() < at {
+			require.NoError(t, err)
+			require.Greater(t, at, int64(100))
 			break
+		}
+		if err != nil {
+			require.ErrorIs(t, err, context.Canceled)
 		}
 		disk.ResetToSyncedState()
 		disk.SetIgnoreSyncs(false)
 	}
-	require.Greater(t, cuts, 5)
+	require.True(t, resumed)
 	dst := open()
 	defer dst.Close()
 	requireImported(t, c, dst, 10)
@@ -353,7 +377,7 @@ func TestImportDetectsDamage(t *testing.T) {
 	}
 	for name, damage := range map[string]func(t *testing.T, db dbm.DB){
 		"fast index value": func(t *testing.T, db dbm.DB) {
-			flipLast(t, db, []byte("s/k:bank2/f"+string(firstKey(t, db, "s/k:bank2/f")[len("s/k:bank2/f"):])))
+			flipLast(t, db, firstKey(t, db, "s/k:bank2/f"))
 		},
 		"fast index entry missing": func(t *testing.T, db dbm.DB) {
 			require.NoError(t, db.Delete(firstKey(t, db, "s/k:wasm/f")))
