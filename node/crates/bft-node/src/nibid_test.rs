@@ -344,11 +344,23 @@ impl Validators {
         let create = ["--create", "0x6001600055"];
         let value = ["--value", "1ether"];
         for what in [[&value[..], &transfer].concat(), create.into()] {
-            let receipt = run(Command::new("cast")
-                .args(["send", "--json", "--legacy", "--private-key", EVM_KEY])
-                .args(["--rpc-url", &format!("http://{}", self.evm_rpc)])
+            let url = format!("http://{}", self.evm_rpc);
+            let hash = run(Command::new("cast")
+                .args(["send", "--async", "--legacy", "--private-key", EVM_KEY])
+                .args(["--rpc-url", &url])
                 .args(what));
-            let receipt: Value = serde_json::from_str(&receipt).unwrap();
+            // `cast send` can wait for the receipt too, but takes "not yet" for
+            // an error.
+            let mut receipt = Value::Null;
+            wait(&format!("the receipt of {hash}"), || {
+                let args = ["rpc", "eth_getTransactionReceipt", &hash];
+                let answer = run(Command::new("cast")
+                    .args(args)
+                    .args(["--rpc-url", &url]));
+                receipt = serde_json::from_str(&answer).unwrap();
+                !receipt.is_null()
+            })
+            .await;
             assert_eq!(receipt["status"], "0x1", "{receipt}");
         }
     }
@@ -648,6 +660,8 @@ async fn validates_with_go_validators_that_run_nibid() {
             }
         }
         net.send_transactions().await;
+        // The Go nodes can be a block ahead of this one.
+        follow(&net, &node, 1).await;
         // The chain needs this node, so compare while it runs.
         let transactions = net.compare(&node.store, 1).await;
         assert!(transactions >= 6, "{transactions} transactions");
