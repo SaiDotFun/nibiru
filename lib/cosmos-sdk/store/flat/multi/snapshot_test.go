@@ -2,11 +2,17 @@ package multi
 
 import (
 	"bytes"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/cockroachdb/pebble"
+	"github.com/cockroachdb/pebble/vfs"
 	protoio "github.com/cosmos/gogoproto/io"
+	"github.com/cosmos/gogoproto/proto"
 	"github.com/stretchr/testify/require"
+
+	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/snapshot"
 )
@@ -53,4 +59,48 @@ func TestSnapshotRestore(t *testing.T) {
 	set(target, "bank", "a", "later")
 	require.Equal(t, source.LastCommitID(), commit(t, target))
 	require.Error(t, target.Snapshot(0, protoio.NewDelimitedWriter(&bytes.Buffer{})))
+}
+
+// blockingWriter stops an export at its first record until release is closed.
+type blockingWriter struct {
+	started, release chan struct{}
+	records          int
+}
+
+func (w *blockingWriter) WriteMsg(proto.Message) error {
+	if w.records++; w.records == 1 {
+		close(w.started)
+		<-w.release
+	}
+	return nil
+}
+
+// A node may stop while a snapshot is being written.
+func TestCloseStopsSnapshot(t *testing.T) {
+	db := openDB(t, vfs.NewMem())
+	s := load(t, db, "bank")
+	for i := range 100 {
+		set(s, "bank", fmt.Sprint(i), "1")
+	}
+	commit(t, s)
+
+	w := &blockingWriter{started: make(chan struct{}), release: make(chan struct{})}
+	exported := make(chan error, 1)
+	go func() { exported <- s.Snapshot(1, w) }()
+	<-w.started
+	closed := make(chan error, 1)
+	go func() { closed <- s.Close() }()
+	require.Eventually(t, s.readers.isClosed, 10*time.Second, time.Millisecond)
+	select {
+	case <-closed:
+		t.Fatal("Close returned while the snapshot still reads")
+	case <-time.After(20 * time.Millisecond):
+	}
+	close(w.release)
+	require.NoError(t, <-closed)
+	require.ErrorIs(t, <-exported, errClosed)
+	require.Less(t, w.records, 5, "the export stops early")
+	require.NoError(t, db.Close(), "no iterator is left open")
+	require.ErrorIs(t, s.Snapshot(1, w), errClosed)
+	require.Contains(t, s.Query(abci.RequestQuery{Path: "/bank/key", Data: []byte("1")}).Log, "closed")
 }

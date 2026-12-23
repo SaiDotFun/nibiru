@@ -1,7 +1,9 @@
 package dbconvert
 
 import (
+	"fmt"
 	"path/filepath"
+	"strings"
 
 	dbm "github.com/cometbft/cometbft-db"
 	"github.com/spf13/cobra"
@@ -21,8 +23,8 @@ const (
 
 // BeforeStart runs before the node opens any database. With --db-convert it
 // converts GoLevelDB databases and points this run and the configuration files
-// at Pebble. Without it, it only logs settings that disagree with the files,
-// unless an earlier conversion already exchanged a database.
+// at Pebble. Without it, it changes nothing and refuses settings that disagree
+// with the files, unless an earlier conversion already exchanged a database.
 func BeforeStart(ctx *sdkserver.Context, withBFT bool) error {
 	o := Options{Home: ctx.Viper.GetString(flags.FlagHome), Logger: ctx.Logger.With("module", "dbconvert")}
 	if withBFT {
@@ -41,8 +43,7 @@ func BeforeStart(ctx *sdkserver.Context, withBFT bool) error {
 		return err
 	}
 	if !ctx.Viper.GetBool(FlagConvert) && !unfinished {
-		logMismatches(ctx, o, dbs)
-		return nil
+		return checkEngines(ctx, dbs)
 	}
 	if err := Run(o); err != nil {
 		return err
@@ -71,25 +72,42 @@ func usePebble(ctx *sdkserver.Context, o Options) {
 	}
 }
 
-func logMismatches(ctx *sdkserver.Context, o Options, dbs []database) {
+// checkEngines refuses a database that this run would open with another engine
+// than the one that wrote it. Databases that the settings leave closed do not
+// count.
+func checkEngines(ctx *sdkserver.Context, dbs []database) error {
+	closed := map[string]bool{
+		"evmindexer.db":      !ctx.Viper.GetBool("json-rpc.enable-indexer"),
+		"tx_index.db":        ctx.Config.TxIndex.Indexer != "kv",
+		"event_search_v1.db": ctx.Config.Storage.DiscardABCIResponses,
+	}
+	var wrong []string
 	for _, db := range dbs {
-		engine, err := dbdetect.DetectEngine(db.path)
-		if err != nil {
-			o.Logger.Error("cannot identify a database", "database", db.name, "error", err.Error())
+		if closed[filepath.Base(db.name)] {
 			continue
 		}
-		configured := sdkserver.GetAppDBBackend(ctx.Viper)
-		if db.bft {
-			configured = dbm.BackendType(ctx.Config.DBBackend)
+		engine, err := dbdetect.DetectEngine(db.path)
+		if err != nil {
+			return fmt.Errorf("%s: %w", db.name, err)
 		}
-		if configured == dbm.CLevelDBBackend {
+		configured, setting := sdkserver.GetAppDBBackend(ctx.Viper), appBackendKey+" in config/app.toml"
+		if db.bft {
+			configured, setting = dbm.BackendType(ctx.Config.DBBackend), bftBackendKey+" in config/config.toml"
+		}
+		if configured == "cleveldb" { // cometbft-db may no longer name it
 			configured = dbm.GoLevelDBBackend
 		}
 		if engine != dbdetect.None && string(engine) != string(configured) {
-			o.Logger.Error("the configured database engine does not match the files",
-				"database", db.name, "configured", configured, "found", engine)
+			wrong = append(wrong, fmt.Sprintf("%s holds %s data but the setting is %q: set %s to %q",
+				db.name, engine, configured, setting, engine))
 		}
 	}
+	if len(wrong) == 0 {
+		return nil
+	}
+	return fmt.Errorf("the database settings do not match the files, and opening them could lose data:\n  %s\n"+
+		"Flags and environment variables override these files. To move every GoLevelDB database to Pebble instead, start with --%s",
+		strings.Join(wrong, "\n  "), FlagConvert)
 }
 
 // Command converts a stopped node's databases without starting it, so that a

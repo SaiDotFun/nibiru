@@ -333,6 +333,19 @@ func TestUpgradeEdgeCases(t *testing.T) {
 	})
 	require.ErrorContains(t, err, "typo")
 
+	// A rename must not lose or hide records.
+	for want, renames := range map[string][]types.StoreRename{
+		"cannot rename store a to b: that store has records": {{OldKey: "a", NewKey: "b"}},
+		"cannot rename store b to c: that store has records": {
+			{OldKey: "a", NewKey: "c"}, {OldKey: "b", NewKey: "c"},
+		},
+		"cannot rename store b to d: that store is not mounted": {{OldKey: "b", NewKey: "d"}},
+	} {
+		s = mount(t, db, "a", "b", "c")
+		err = s.LoadLatestVersionAndUpgrade(&types.StoreUpgrades{Added: []string{"c"}, Renamed: renames})
+		require.EqualError(t, err, "upgrade stores at height 1: "+want)
+	}
+
 	// b is dropped without being deleted, then added again: it starts empty.
 	s = load(t, db, "a")
 	commit(t, s)

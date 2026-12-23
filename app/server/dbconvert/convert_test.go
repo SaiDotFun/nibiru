@@ -359,6 +359,36 @@ func TestBeforeStart(t *testing.T) {
 	requireFile(t, home, "config/app.toml", strings.Replace(testApp, `app-db-backend = ""`, `app-db-backend = "pebbledb"`, 1))
 }
 
+func TestBeforeStartRefusesTheWrongEngine(t *testing.T) {
+	home, _ := newHome(t)
+	require.NoError(t, BeforeStart(serverContext(home, false), true))
+
+	ctx := serverContext(home, false)
+	ctx.Viper.Set(appBackendKey, "pebbledb")
+	err := BeforeStart(ctx, true)
+	require.ErrorContains(t, err, `data/application.db holds goleveldb data but the setting is "pebbledb": set app-db-backend in config/app.toml to "goleveldb"`)
+	require.NotContains(t, err.Error(), "blockstore")
+	require.NotContains(t, err.Error(), "evmindexer") // the indexer is off
+
+	require.NoError(t, Run(options(home)))
+	require.NoError(t, MarkCleanStop(home))
+	require.NoError(t, Run(options(home)))
+	err = BeforeStart(serverContext(home, false), true)
+	require.ErrorContains(t, err, `data/blockstore.db holds pebbledb data but the setting is "goleveldb": set db_backend in config/config.toml to "pebbledb"`)
+	requireFile(t, home, "config/config.toml", testConfig)
+
+	// A stale index that the settings leave closed does not count.
+	ctx = serverContext(home, false)
+	ctx.Viper.Set(appBackendKey, "pebbledb")
+	ctx.Config.DBBackend = "pebbledb"
+	index := filepath.Join(home, "data", "tx_index.db")
+	require.NoError(t, os.RemoveAll(index))
+	writeLevel(t, index, records{"a": "b"})
+	require.ErrorContains(t, BeforeStart(ctx, true), "tx_index.db")
+	ctx.Config.TxIndex.Indexer = "null"
+	require.NoError(t, BeforeStart(ctx, true))
+}
+
 // Without an embedded consensus engine, its databases belong to another process.
 func TestBeforeStartApplicationOnly(t *testing.T) {
 	home, want := newHome(t)
@@ -388,4 +418,30 @@ func TestSetTopLevelString(t *testing.T) {
 	require.EqualValues(t, 0o640, info.Mode().Perm())
 	require.NoError(t, setTopLevelString(path+".missing", "key", "new"))
 	require.NoFileExists(t, path+".missing")
+}
+
+// On the flat store application.db is out of date, so it is neither copied nor
+// allowed to stop the conversion of the other databases.
+func TestFlatNodeKeepsItsOldApplicationDatabase(t *testing.T) {
+	for _, damaged := range []bool{false, true} {
+		home, want := newHome(t)
+		data := filepath.Join(home, "data")
+		require.NoError(t, os.Mkdir(filepath.Join(data, "flat.db"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(data, "flat-store.used"), nil, 0o600))
+		old := filepath.Join(data, "application.db")
+		if damaged {
+			require.NoError(t, os.RemoveAll(old))
+			require.NoError(t, os.MkdirAll(old, 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(old, "unknown"), []byte("x"), 0o600))
+		}
+		before, err := os.ReadDir(old)
+		require.NoError(t, err)
+
+		require.NoError(t, Run(options(home)))
+		after, err := os.ReadDir(old)
+		require.NoError(t, err)
+		require.Equal(t, len(before), len(after))
+		require.NoDirExists(t, old+originalSuffix)
+		require.Equal(t, want["blockstore.db"], readPebble(t, filepath.Join(data, "blockstore.db")))
+	}
 }
