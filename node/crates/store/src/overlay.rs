@@ -4,6 +4,10 @@ use std::ops::{Bound, Deref};
 
 use nibiru_node_types::{Batch, KvRead, KvWrite, Record, RecordIter, Result};
 
+/// A key and the pending write it had before a change. The outer `None` means
+/// that it had none.
+type Undo = (Vec<u8>, Option<Option<Vec<u8>>>);
+
 /// Uncommitted writes over a parent view.
 ///
 /// Branch in one of two ways:
@@ -19,9 +23,8 @@ use nibiru_node_types::{Batch, KvRead, KvWrite, Record, RecordIter, Result};
 pub struct Overlay<P> {
     parent: P,
     writes: Batch,
-    /// What `writes` held before each change made under a checkpoint. The
-    /// outer `None` means the key had no pending write.
-    undo: Vec<(Vec<u8>, Option<Option<Vec<u8>>>)>,
+    /// Every change made under a checkpoint, in order.
+    undo: Vec<Undo>,
     /// Open checkpoints, outermost first: id and `undo` length when opened.
     open: Vec<(u64, usize)>,
     next_id: u64,

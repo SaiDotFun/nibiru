@@ -107,7 +107,9 @@ pub(crate) fn commit_key(height: u64) -> Vec<u8> {
 }
 
 pub(crate) fn decode_height(b: &[u8]) -> Result<u64> {
-    let b = b.try_into().map_err(|_| Error::Store("corrupt height".into()))?;
+    let b = b
+        .try_into()
+        .map_err(|_| Error::Store("corrupt height".into()))?;
     Ok(u64::from_be_bytes(b))
 }
 
@@ -131,7 +133,8 @@ mod tests {
     #[test]
     fn store_keys_round_trip_and_keep_order() {
         let parts: [&[u8]; 9] = [
-            b"", b"\0", b"\0\0", b"\0\x01", b"\0\xff", b"\x01", b"a", b"a\0", b"b",
+            b"", b"\0", b"\0\0", b"\0\x01", b"\0\xff", b"\x01", b"a", b"a\0",
+            b"b",
         ];
         for a in parts {
             for b in parts {

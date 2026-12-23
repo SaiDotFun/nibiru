@@ -41,7 +41,9 @@ impl<W: Write> ItemWriter<W> {
 
     pub fn write(&mut self, item: Item) -> Result<()> {
         let item = pb::SnapshotItem { item: Some(item) };
-        self.0.write_all(&item.encode_length_delimited_to_vec()).map_err(db_err)
+        self.0
+            .write_all(&item.encode_length_delimited_to_vec())
+            .map_err(db_err)
     }
 
     pub fn finish(self) -> Result<W> {
@@ -56,15 +58,20 @@ pub struct ItemReader<R: Read> {
 
 impl<R: Read> ItemReader<R> {
     pub fn new(input: R) -> Self {
-        Self { input: BufReader::new(ZlibDecoder::new(input)), peeked: None }
+        Self {
+            input: BufReader::new(ZlibDecoder::new(input)),
+            peeked: None,
+        }
     }
 
     /// The next item, or `None` at the end of a complete stream.
-    pub fn next(&mut self) -> Result<Option<Item>> {
+    pub fn next_item(&mut self) -> Result<Option<Item>> {
         if let Some(item) = self.peeked.take() {
             return Ok(Some(item));
         }
-        let Some(len) = self.item_len()? else { return Ok(None) };
+        let Some(len) = self.item_len()? else {
+            return Ok(None);
+        };
         let mut body = vec![0; len];
         self.input.read_exact(&mut body).map_err(invalid)?;
         let item = pb::SnapshotItem::decode(&body[..]).map_err(invalid)?.item;
@@ -73,7 +80,7 @@ impl<R: Read> ItemReader<R> {
 
     /// Reads the payloads of the current extension until its end.
     pub fn next_payload(&mut self) -> Result<Option<Vec<u8>>> {
-        match self.next()? {
+        match self.next_item()? {
             Some(Item::ExtensionPayload(p)) => Ok(Some(p.payload.to_vec())),
             other => {
                 self.peeked = other;
@@ -87,7 +94,11 @@ impl<R: Read> ItemReader<R> {
         for i in 0..5 {
             let mut byte = [0];
             if self.input.read(&mut byte).map_err(invalid)? == 0 {
-                return if i == 0 { Ok(None) } else { Err(invalid("truncated item")) };
+                return if i == 0 {
+                    Ok(None)
+                } else {
+                    Err(invalid("truncated item"))
+                };
             }
             len |= u64::from(byte[0] & 0x7F) << (7 * i);
             if byte[0] < 0x80 {
@@ -108,19 +119,25 @@ impl<R: Read> ItemReader<R> {
     ) -> Result<Vec<Builder>> {
         let mut stores: Vec<Builder> = Vec::new();
         loop {
-            match self.next()? {
+            match self.next_item()? {
                 Some(Item::Store(s)) => {
                     let after = stores.last().map_or("", |b| b.store());
                     if &s.name[..] <= after {
-                        return Err(invalid(format!("store {:?} after {after:?}", s.name)));
+                        return Err(invalid(format!(
+                            "store {:?} after {after:?}",
+                            s.name
+                        )));
                     }
                     stores.push(Builder::new(&s.name));
                 }
                 Some(Item::Kv(kv)) => {
-                    let store =
-                        stores.last_mut().ok_or_else(|| invalid("record before a store"))?;
+                    let store = stores
+                        .last_mut()
+                        .ok_or_else(|| invalid("record before a store"))?;
                     record(store.store(), &kv.key, &kv.value)?;
-                    store.add(kv.key.into(), kv.value.into()).map_err(invalid)?;
+                    store
+                        .add(kv.key.into(), kv.value.into())
+                        .map_err(invalid)?;
                 }
                 Some(item @ Item::Extension(_)) => {
                     self.peeked = Some(item);
@@ -138,7 +155,9 @@ impl<R: Read> ItemReader<R> {
 /// match the committed checksums.
 pub fn export<W: Write>(view: &View, out: &mut ItemWriter<W>) -> Result<()> {
     for info in read_commit_info(&view.table, view.height)?.store_infos {
-        out.write(Item::Store(pb::SnapshotStoreItem { name: info.name.clone() }))?;
+        out.write(Item::Store(pb::SnapshotStoreItem {
+            name: info.name.clone(),
+        }))?;
         let mut sum = Builder::new(&info.name);
         for record in Scoped::new(view, &info.name).range(None, None, false)? {
             let (key, value) = record?;
