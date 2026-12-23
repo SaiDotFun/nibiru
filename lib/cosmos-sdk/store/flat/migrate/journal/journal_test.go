@@ -403,3 +403,45 @@ func TestReplayReportsTargetPanic(t *testing.T) {
 	_, err = NewReplayer(j, target, testKeys[:1], types.CommitID{}).CatchUp(context.Background())
 	require.ErrorIs(t, err, ErrConflict)
 }
+
+func TestFailWakesTheReplayer(t *testing.T) {
+	j := openMem(t, vfs.NewMem())
+	defer j.Close()
+	src := newChain(t, dbm.NewMemDB(), j)
+	src.commit(t)
+	target := newRoot(t, dbm.NewMemDB())
+	replayer := NewReplayer(j, target, testKeys, types.CommitID{})
+	done := make(chan error, 1)
+	go func() { done <- replayer.Follow(context.Background()) }()
+
+	stopped := errors.New("capture stopped")
+	j.Fail(stopped)
+	j.Fail(errors.New("later"))
+	require.ErrorIs(t, <-done, stopped)
+	require.EqualValues(t, 1, target.LastCommitID().Version, "recorded blocks are applied first")
+	_, err := src.try(t)
+	require.ErrorIs(t, err, stopped)
+	require.ErrorIs(t, replayer.Ready(src.root.LastCommitID()), stopped)
+}
+
+func TestReady(t *testing.T) {
+	j := openMem(t, vfs.NewMem())
+	defer j.Close()
+	src, target := newChain(t, dbm.NewMemDB(), j), newRoot(t, dbm.NewMemDB())
+	src.commit(t)
+	second := src.commit(t)
+	replayer := NewReplayer(j, target, testKeys, types.CommitID{})
+	require.ErrorIs(t, replayer.Ready(second), ErrGap, "behind")
+	_, err := replayer.CatchUp(context.Background())
+	require.NoError(t, err)
+	require.NoError(t, replayer.Ready(second))
+	require.ErrorIs(t, replayer.Ready(types.CommitID{Version: 2, Hash: []byte("other")}), ErrConflict)
+	require.ErrorIs(t, replayer.Ready(src.execute(t)), ErrGap, "the source committed a block the journal lacks")
+
+	// A node that stopped for the import has no journal at all.
+	empty := openMem(t, vfs.NewMem())
+	defer empty.Close()
+	require.NoError(t, NewReplayer(empty, target, testKeys, second).Ready(second))
+	require.ErrorIs(t, NewReplayer(empty, target, testKeys, types.CommitID{Version: 1, Hash: second.Hash}).Ready(second), ErrGap)
+	require.ErrorIs(t, NewReplayer(empty, target, testKeys, types.CommitID{Version: 2}).Ready(second), ErrConflict)
+}
