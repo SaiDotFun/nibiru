@@ -228,8 +228,9 @@ func TestALateJournalWrite(t *testing.T) {
 	}
 }
 
-// The node asks for the note inside its last commit before the switch.
-func TestNoteDoesNotWaitForTheCopy(t *testing.T) {
+// A copy that hangs without an error is reported, again and again. The note, which
+// the node asks for inside its last commit before the switch, does not wait for it.
+func TestACopyThatHangs(t *testing.T) {
 	setTime(t, &stopLimit, time.Second)
 	reached, release := make(chan struct{}), make(chan struct{})
 	real := vfs.Default
@@ -243,14 +244,27 @@ func TestNoteDoesNotWaitForTheCopy(t *testing.T) {
 		}
 		return nil
 	}))
+	setTime(t, &reportEvery, 10*time.Millisecond)
+	setTime(t, &remindEvery, 200*time.Millisecond)
 	n := newNode(t)
 	n.blocks(2)
-	s, _ := n.startLogged()
+	s, l := n.startLogged()
 	n.blocks(1)
 	require.Eventually(t, func() bool { return s.Height() == n.height }, time.Minute, time.Millisecond)
+	time.Sleep(50 * time.Millisecond) // for the next report
+	said := func() int {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		return strings.Count(strings.Join(l.errors, "\n"), "stands still")
+	}
+	before := said() // a busy machine can take long to import
+	time.Sleep(500 * time.Millisecond)
+	require.Equal(t, before, said(), "it waits for the node")
 	armed.Store(true)
 	n.blocks(1)
 	<-reached
+	require.Eventually(t, func() bool { return said() > before+1 }, time.Minute, time.Millisecond,
+		"nothing says that the copy hangs")
 	noted := make(chan string, 1)
 	go func() { noted <- s.Note() }()
 	select {

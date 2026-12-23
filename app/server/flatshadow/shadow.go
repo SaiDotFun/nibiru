@@ -68,6 +68,7 @@ type Shadow struct {
 	check    bool
 	done     chan struct{}
 	store    atomic.Pointer[multi.Store] // set while following
+	imported atomic.Int64                // progress reports of the running import
 	quit     chan struct{}               // closed by Stop
 	stopOnce sync.Once
 }
@@ -494,7 +495,10 @@ func (s *Shadow) run(ctx context.Context) (err error) {
 func (s *Shadow) report(ctx context.Context) {
 	tick := time.NewTicker(reportEvery)
 	defer tick.Stop()
-	for late := false; ; {
+	heights, asking := make(chan int64, 1), false
+	var height, seen, steps int64
+	late, moved, warned := false, time.Now(), time.Now()
+	for {
 		select {
 		case <-ctx.Done():
 			return
@@ -504,11 +508,31 @@ func (s *Shadow) report(ctx context.Context) {
 			s.guard.fail(err)
 			return
 		}
+		// Height waits for a commit of the copy, which can hang with its disk.
+		if !asking {
+			asking = true
+			go func() {
+				defer s.guard.caught()
+				heights <- s.Height()
+			}()
+		}
+		select {
+		case height = <-heights:
+			asking = false
+		case <-time.After(time.Second):
+		}
 		base, node, ok := s.journal.Range()
+		if now := s.imported.Load(); !ok || height >= node || height != seen || now != steps {
+			seen, steps = height, now
+			moved, warned = time.Now(), time.Now()
+		} else if time.Since(warned) >= remindEvery {
+			warned = time.Now()
+			s.logger.Error("the flat copy stands still; the node is not affected. Restart the node if this goes on",
+				"node_height", node, "copy_height", height, "for", time.Since(moved).Round(time.Second).String())
+		}
 		if !ok {
 			continue
 		}
-		height := s.Height()
 		behind := node - max(height, base) // the import starts at or after base
 		if late || behind > 1 {
 			s.logger.Info("flat copy progress", "node_height", node, "copy_height", height,
@@ -540,6 +564,7 @@ func (s *Shadow) importLive(ctx context.Context, db dbm.DB, raw *pebble.DB) (typ
 		}
 		atStep("importing")
 		res, err = live.Import(ctx, src, db, live.Options{Progress: func(p live.Progress) {
+			s.imported.Add(1)
 			s.logger.Debug("importing live state", "phase", p.Phase, "done", p.Done, "total", p.Total)
 		}})
 		if err := errors.Join(err, src.Close()); err != nil {
