@@ -231,6 +231,27 @@ func TestKnownDifferencesInAFilter(t *testing.T) {
 	}
 }
 
+func TestARefusedLookupIsKnownOnlyIfTheNodeHasNoSuchTransaction(t *testing.T) {
+	const notFound, above = "tx (AB12) not found", "heights 105..=105 are not indexed, the last indexed height is 104"
+	for _, test := range []struct {
+		name          string
+		node, service any
+		known         bool
+	}{
+		{"unknown to both", notFound, above, true},
+		{"the node has it", "(absent)", above, false},
+		{"the node has it, error compared as a whole", "(absent)", map[string]any{"data": above}, false},
+		{"another error of the node", "disk", above, false},
+		{"a gap below the index", notFound, "heights 40..=45 are not indexed, the last indexed height is 104", false},
+		{"a height the comparison waited for", notFound, "heights 100..=100 are not indexed, the last indexed height is 99", false},
+		{"no height named", notFound, "not indexed", false},
+	} {
+		mismatch := &Mismatch{Request: Request{Method: "tx"}, A: test.node, B: test.service, refused: true}
+		require.Equal(t, test.known, knownDifference(mismatch, 100), test.name)
+	}
+	require.False(t, knownDifference(&Mismatch{Request: Request{Method: "tx"}, A: notFound, B: "other text"}, 100))
+}
+
 func TestPollingIsAnEmptyPage(t *testing.T) {
 	client := testServer(t, testNode(t, "", 20), nil)
 	queries := NewQueries(testChain, 20, 1)

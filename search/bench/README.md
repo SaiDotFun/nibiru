@@ -127,7 +127,8 @@ fail on them. Both follow from how the Rust service is meant to behave.
   `tx.height < 1002` and `tx.height = 5000` are errors in Rust. Go answers from the
   blocks it has. A client that pages by height would otherwise skip block 1001. The
   error can be retried. `diff` accepts it only if Rust says that the heights are not
-  indexed.
+  indexed. The same holds for `tx` with an unknown hash while a block above the
+  index could hold it, but only if the node does not find the transaction either.
 
 An upper bound above the newest block returns every indexed match on both servers.
 `tx.height > N` above the last block is an empty page on both. Those must agree.

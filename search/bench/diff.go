@@ -258,7 +258,28 @@ func knownDifference(m *Mismatch, last int64) bool {
 	if m.Request.Method == "tx_search" && slashRange.MatchString(query) {
 		return true
 	}
+	if m.Request.Method == "tx" {
+		return m.refused && refusedLookup(m, last)
+	}
 	return m.refused && namesUnindexedHeight(m.Request, query, last)
+}
+
+var unindexedHeights = regexp.MustCompile(`heights (\d+)\.\.=\d+ are not indexed, the last indexed height is (\d+)`)
+
+// refusedLookup accepts that the service does not call a transaction unknown
+// while a block above its index could hold it. The node must not have it
+// either: every block up to last is indexed, so the service has to find a
+// transaction that the node finds.
+func refusedLookup(m *Mismatch, last int64) bool {
+	node, _ := m.A.(string)
+	service, _ := m.B.(string)
+	heights := unindexedHeights.FindStringSubmatch(service)
+	if heights == nil || !strings.HasPrefix(node, "tx (") || !strings.HasSuffix(node, ") not found") {
+		return false
+	}
+	from, errFrom := strconv.ParseInt(heights[1], 10, 64)
+	indexed, errIndexed := strconv.ParseInt(heights[2], 10, 64)
+	return errFrom == nil && errIndexed == nil && from > indexed && from > last
 }
 
 // namesUnindexedHeight reports a search for exactly one height above the last
