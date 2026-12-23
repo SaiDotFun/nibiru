@@ -9,6 +9,8 @@ Two services follow the same node at the same time, so both see the same blocks
 and the same load. A block counts once the node shows it in /status, which is
 shortly before its commit ends. It is searchable once /coverage names it.
 
+Then it restarts the service with the stream once.
+
 It exits 1 if a service ends, misses a height, or does not use the stream, or if
 too few blocks with transactions arrive. It does not judge the times.
 """
@@ -79,6 +81,18 @@ def compare(node: dict, service: dict, heights: list[int]) -> dict:
     }
 
 
+def start(options, node: chain.Localnet, name: str, port: int, log: str) -> subprocess.Popen:
+    """Starts one of the two services on its own index."""
+    command = [
+        options.service, "--db", options.work / f"index-{name}", "--node", options.node,
+        "--chain-id", node.chain_id, "--listen", f"127.0.0.1:{port}",
+        "--blocks-per-second", "100000",
+        *(["--stream", options.stream] if name == "stream" else []),
+    ]  # fmt: skip
+    with (options.work / log).open("w") as out:
+        return subprocess.Popen([str(c) for c in command], stdout=out, stderr=out)
+
+
 def full(node: chain.Localnet, url: str) -> bool:
     """Whether the service has every height the node can serve."""
     ranges = chain.Localnet._result(chain.call(url, "coverage", {}), "coverage")["coverage"]
@@ -109,14 +123,7 @@ def measure(options) -> None:
         for offset, name in enumerate(("stream", "rpc")):
             port = options.listen + offset
             urls[name] = f"http://127.0.0.1:{port}"
-            command = [
-                options.service, "--db", options.work / f"index-{name}", "--node", options.node,
-                "--chain-id", node.chain_id, "--listen", f"127.0.0.1:{port}",
-                "--blocks-per-second", "100000",
-                *(["--stream", options.stream] if name == "stream" else []),
-            ]  # fmt: skip
-            log = (options.work / f"{name}.log").open("w")
-            processes.append(subprocess.Popen([str(c) for c in command], stdout=log, stderr=log))
+            processes.append(start(options, node, name, port, f"{name}.log"))
         for name, url in urls.items():
             run.wait_for(f"the {name} service", 120, lambda url=url: full(node, url))
 
@@ -162,6 +169,20 @@ def measure(options) -> None:
         for name in urls:
             print(f"{name:6} {json.dumps(compare(times['node'], times[name], heights))}")
         print(f"stream: {run.stream_use(options.work / 'stream.log')}")
+
+        # An ordinary restart. The index must go on without a gap, on the stream.
+        processes[0].terminate()
+        if code := processes[0].wait(60):
+            raise RuntimeError(f"the service stopped with {code}")
+        processes[0] = start(options, node, "stream", options.listen, "restart.log")
+        run.wait_for("the restarted service", 60, lambda: full(node, urls["stream"]))
+        again = options.work / "restart.log"
+        run.wait_for("the stream after the restart", 60, lambda: "in use from" in again.read_text())
+        time.sleep(5)
+        if not full(node, urls["stream"]):
+            raise RuntimeError("the restarted service fell behind or has a gap")
+        print(f"restart: {run.stream_use(again)}")
+        print("".join(f"  {line}\n" for line in again.read_text().splitlines()[1:]), end="")
     finally:
         if load and load.poll() is None:
             load.terminate()
