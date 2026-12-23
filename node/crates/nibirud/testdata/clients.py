@@ -141,6 +141,20 @@ def wait_for_blocks(node: str) -> None:
     raise SystemExit(f"the {node} node makes no blocks, see {HOME / node}.log")
 
 
+def send_first(owner: str) -> None:
+    """An export lacks the counter of transactions in `wasm`, so the first Cosmos
+    transaction after an import costs less gas than on the node that went on.
+    """
+    pay = ("--gas", "300000", "--fees", "30000unibi", "--chain-id", CHAIN)
+    for node in NODES:
+        where = ("--node", url(node, RPC), "--home", HOME / "go")
+        send = ("tx", "bank", "send", owner, owner, "1unibi", "-y")
+        sent = run(NIBID, *send, *pay, *KEYRING, *where, "--output", "json")
+        code = json.loads(sent[sent.index("{") :])["code"]
+        if code:
+            raise SystemExit(f"the {node} node refused the first transaction: {sent}")
+
+
 def cast(node: str, command: str, *args: str) -> str:
     return run("cast", command, "--rpc-url", url(node, ETH), *args).strip()
 
@@ -255,6 +269,7 @@ nodes = [start(node) for node in NODES]
 try:
     for node in NODES:
         wait_for_blocks(node)
+    send_first(owner)
     use_cast()
     use_cosmjs(TO)
     use_nibid(owner)
