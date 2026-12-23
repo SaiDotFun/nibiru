@@ -2,25 +2,20 @@ package server
 
 import (
 	"fmt"
-	"net"
+	"strconv"
 
-	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
+	cmtnet "github.com/NibiruChain/nibiru/v2/bft/libs/net"
 )
 
 // Get a free address for a test tendermint server
 // protocol is either tcp, http, etc
 func FreeTCPAddr() (addr, port string, err error) {
-	l, err := net.Listen("tcp", "localhost:0")
+	portI, err := cmtnet.GetFreePort()
 	if err != nil {
 		return "", "", err
 	}
 
-	if err := l.Close(); err != nil {
-		return "", "", sdkerrors.Wrap(err, "couldn't close the listener")
-	}
-
-	portI := l.Addr().(*net.TCPAddr).Port
-	port = fmt.Sprintf("%d", portI)
+	port = strconv.Itoa(portI)
 	addr = fmt.Sprintf("tcp://0.0.0.0:%s", port)
 	return
 }

@@ -8,6 +8,7 @@ import {
   Wallet,
 } from "ethers"
 
+import { localnetOptions } from "./localnet-options"
 import { getUserOpHash, RpcUserOperation, rpcUserOpToStruct } from "./userop"
 
 const RPC_URL = process.env.JSON_RPC_ENDPOINT ?? "http://127.0.0.1:8545"
@@ -51,7 +52,11 @@ console.error = (...args: unknown[]) => {
   originalError(...args)
 }
 
-const provider = new JsonRpcProvider(RPC_URL)
+const provider = new JsonRpcProvider(
+  RPC_URL,
+  undefined,
+  localnetOptions(RPC_URL),
+)
 const wallet = new Wallet(PRIVATE_KEY, provider)
 const ENTRY_POINT_ABI = [
   "function handleOps((address sender,uint256 nonce,bytes initCode,bytes callData,uint256 callGasLimit,uint256 verificationGasLimit,uint256 preVerificationGas,uint256 maxFeePerGas,uint256 maxPriorityFeePerGas,bytes paymasterAndData,bytes signature)[] ops, address payable beneficiary)",

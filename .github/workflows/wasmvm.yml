@@ -27,6 +27,7 @@ permissions:
   pull-requests: read
 
 env:
+  BLACKSMITH_GOCACHEPROG_DISABLE_TEST_SHARING: "1"
   # Incremental state only grows the cached dependency builds in CI.
   CARGO_INCREMENTAL: "0"
 
@@ -34,7 +35,7 @@ jobs:
   # changes-wasmvm (job): Detects changes that should run Wasm VM FFI jobs.
   changes-wasmvm:
     if: github.event_name != 'schedule' || github.repository == 'SaiDotFun/nibiru'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     outputs:
       has-changes-for-wasmvm: ${{ steps.filter.outputs.wasmvm }}
       do-run: ${{ steps.decision.outputs['do-run'] }}
@@ -74,6 +75,7 @@ jobs:
               - "contrib/scripts/wasmvm-ci-policy*.sh"
               - "contrib/scripts/wasmvm-reuse-library*.py"
               - "contrib/docker/Dockerfile.wasmvm-source"
+              - ".github/actions/setup-go/action.yml"
               - ".github/workflows/wasmvm.yml"
             # Drafts: only these folders and this file count, not go.mod, the
             # lockfiles, justfile or scripts.
@@ -83,6 +85,7 @@ jobs:
               - "lib/cosmwasm-vm/**"
               - "lib/nibiru-std/**"
               - "lib/nibiru-std-derive/**"
+              - ".github/actions/setup-go/action.yml"
               - ".github/workflows/wasmvm.yml"
 
       # PR/main changes select tests. Scheduled/manual/tag events also package.
@@ -133,7 +136,7 @@ jobs:
   rust-base-tests:
     needs: changes-wasmvm
     if: ${{ needs.changes-wasmvm.outputs['do-run'] == 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     timeout-minutes: 45
     steps:
       - name: skip-rust-base-tests
@@ -171,7 +174,7 @@ jobs:
   rust-lint:
     needs: changes-wasmvm
     if: ${{ needs.changes-wasmvm.outputs['do-run'] == 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     timeout-minutes: 45
     steps:
       - name: skip-rust-lint
@@ -210,7 +213,7 @@ jobs:
   go-base-tests:
     needs: changes-wasmvm
     if: ${{ needs.changes-wasmvm.outputs['do-run'] == 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     timeout-minutes: 30
     steps:
       - name: skip-go-base-tests
@@ -223,10 +226,7 @@ jobs:
 
       - name: Install Go
         if: ${{ needs.changes-wasmvm.outputs['do-run'] == 'true' }}
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
+        uses: ./.github/actions/setup-go
 
       - name: Install just
         if: ${{ needs.changes-wasmvm.outputs['do-run'] == 'true' }}
@@ -253,7 +253,7 @@ jobs:
   go-lint:
     needs: changes-wasmvm
     if: ${{ needs.changes-wasmvm.outputs['do-run'] == 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     timeout-minutes: 30
     steps:
       - name: skip-go-lint
@@ -277,7 +277,7 @@ jobs:
   go-ffi-tests:
     needs: changes-wasmvm
     if: ${{ needs.changes-wasmvm.outputs['do-run'] == 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-8vcpu-ubuntu-2604
     timeout-minutes: 30
     steps:
       - name: skip-go-ffi-tests
@@ -294,10 +294,7 @@ jobs:
 
       - name: Install Go
         if: ${{ needs.changes-wasmvm.outputs['do-run'] == 'true' }}
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
+        uses: ./.github/actions/setup-go
 
       - name: Install just
         if: ${{ needs.changes-wasmvm.outputs['do-run'] == 'true' }}
