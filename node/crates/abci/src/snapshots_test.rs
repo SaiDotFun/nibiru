@@ -1,19 +1,20 @@
 use super::*;
-use nibiru_node_store::store_key;
+use nibiru_node_store::{store_key, testdisk::Disk};
 use nibiru_node_types::{Batch, KvRead};
 use std::path::Path;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-fn open(dir: &Path) -> (FlatStore, Arc<SnapshotAdapter>) {
+fn open(dir: &Path) -> (Arc<FlatStore>, Arc<SnapshotAdapter>) {
     let store = FlatStore::open(dir.join("state"), &["bank", "empty"]).unwrap();
     (
-        store,
+        Arc::new(store),
         Arc::new(SnapshotAdapter::open(dir.join("snapshots")).unwrap()),
     )
 }
 
 /// A store at height 3 and a snapshot of it.
-fn source(dir: &Path) -> (FlatStore, Arc<SnapshotAdapter>, AbciSnapshot) {
+fn source(dir: &Path) -> (Arc<FlatStore>, Arc<SnapshotAdapter>, AbciSnapshot) {
     let (store, adapter) = open(dir);
     for height in 1..=3u8 {
         let batch: Batch = (0..50)
@@ -21,7 +22,7 @@ fn source(dir: &Path) -> (FlatStore, Arc<SnapshotAdapter>, AbciSnapshot) {
             .collect();
         store.commit(height.into(), batch).unwrap();
     }
-    adapter.create_in_background(store.latest().unwrap(), 2, |_| Ok(()));
+    adapter.create_in_background(&store, 2, |_| Ok(()));
     let start = Instant::now();
     while adapter.list().snapshots.is_empty() {
         assert!(start.elapsed() < Duration::from_secs(20), "no snapshot");
@@ -110,6 +111,36 @@ fn a_snapshot_with_another_app_hash_is_rejected_and_the_next_one_works() {
             receiver.apply_chunk(chunk(&served, &snapshot), &target, |_| Ok(()));
         assert_eq!((answer.result(), target.height()), (want, height));
     }
+}
+
+#[test]
+fn a_snapshot_waits_until_its_block_is_on_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let disk = Disk::default();
+    let store = disk.open(&["bank"]).unwrap().with_background_sync();
+    let store = Arc::new(store);
+    let adapter = SnapshotAdapter::open(dir.path().join("snapshots")).unwrap();
+    let adapter = Arc::new(adapter);
+    let batch = Batch::from([(store_key("bank", b"k"), Some(b"v".to_vec()))]);
+
+    let held = disk.hold_syncs();
+    store.commit(1, batch).unwrap();
+    let (send, written) = mpsc::channel();
+    let seen = store.clone();
+    // The extensions come after the records and before the snapshot is listed.
+    adapter.create_in_background(&store, 2, move |_| {
+        send.send(seen.synced_height()).unwrap();
+        Ok(())
+    });
+    let early = written.recv_timeout(Duration::from_millis(300));
+    assert_eq!(early, Err(mpsc::RecvTimeoutError::Timeout));
+    assert!(adapter.list().snapshots.is_empty());
+
+    drop(held);
+    assert_eq!(written.recv().unwrap(), 1);
+    // The adapter's thread holds this until it has listed the snapshot.
+    drop(adapter.creating.lock().unwrap());
+    assert_eq!(adapter.list().snapshots[0].height, 1);
 }
 
 #[test]

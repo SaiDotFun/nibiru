@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use nibiru_bft::{EvidencePool, TxLimits, TxPool};
 use nibiru_bft_types::proto::abci;
@@ -9,7 +9,8 @@ use tokio::sync::broadcast;
 
 use crate::error::ensure;
 use crate::update::next_height;
-use crate::{next_state, validate_block, CommittedBlock, Error, Result, Store};
+use crate::{next_state, validate_block};
+use crate::{BlockRun, CommittedBlock, Error, Result, Store};
 
 /// Committed blocks that a slow subscriber may fall behind before it misses
 /// some. It then reads them from the store.
@@ -23,6 +24,7 @@ pub struct Executor {
     pool: Arc<dyn TxPool>,
     evidence: Arc<dyn EvidencePool>,
     blocks: broadcast::Sender<Arc<CommittedBlock>>,
+    runs: broadcast::Sender<Arc<BlockRun>>,
     /// Refuse blocks whose time is this far ahead of our clock.
     time_tolerance: Option<Duration>,
 }
@@ -42,6 +44,7 @@ impl Executor {
             pool,
             evidence,
             blocks,
+            runs: broadcast::Sender::new(BLOCK_QUEUE),
             time_tolerance,
         }
     }
@@ -49,6 +52,11 @@ impl Executor {
     /// Every block from now on, after its state is saved.
     pub fn subscribe(&self) -> broadcast::Receiver<Arc<CommittedBlock>> {
         self.blocks.subscribe()
+    }
+
+    /// Like [`Self::subscribe`], with how each block ran.
+    pub fn subscribe_runs(&self) -> broadcast::Receiver<Arc<BlockRun>> {
+        self.runs.subscribe()
     }
 
     /// A new block for the next height. `last_commit` is `None` only for the
@@ -239,12 +247,20 @@ impl Executor {
         self.evidence.update(&ran.state, &block.evidence);
         self.store.save_state(&ran.state)?;
 
-        // An error only means that nobody listens.
-        let _ = self.blocks.send(Arc::new(CommittedBlock {
+        let block = Arc::new(CommittedBlock {
             block,
             id,
             results: Arc::new(ran.results),
-        }));
+        });
+        // An error only means that nobody listens.
+        let _ = self.blocks.send(block.clone());
+        if self.runs.receiver_count() > 0 {
+            let _ = self.runs.send(Arc::new(BlockRun {
+                block,
+                before: state.clone(),
+                finalize_time: ran.finalize_time,
+            }));
+        }
         if ran.retain_height > 0 {
             if let Err(err) = self.store.prune(ran.retain_height, &ran.state) {
                 tracing::error!(%err, retain = ran.retain_height, "could not prune blocks");
@@ -266,6 +282,7 @@ pub(crate) struct Ran {
     /// Not saved yet.
     pub state: State,
     pub results: abci::ResponseFinalizeBlock,
+    pub finalize_time: Duration,
     pub retain_height: i64,
 }
 
@@ -278,21 +295,32 @@ pub(crate) fn run_block(
     id: BlockId,
     block: &Block,
 ) -> Result<Ran> {
-    let results =
-        finalize(app, block, state.initial_height, &state.last_validators)?;
+    let begin = Instant::now();
+    let results = finalize(
+        app,
+        store,
+        block,
+        state.initial_height,
+        &state.last_validators,
+    )?;
+    let finalize_time = begin.elapsed();
     let next = next_state(state, id, &block.header, block.txs.len(), &results)?;
     store.save_results(block.header.height, &results)?;
     let retain_height = app.commit(abci::RequestCommit {})?.retain_height;
     Ok(Ran {
         state: next,
         results,
+        finalize_time,
         retain_height,
     })
 }
 
-/// Calls `FinalizeBlock`. `signers` are the validators of the last commit.
+/// Calls `FinalizeBlock`. `signers` are the validators of the last commit. Fails
+/// if the block ran before with other results, so the application does not
+/// commit them.
 pub(crate) fn finalize(
     app: &dyn Application,
+    store: &Store,
     block: &Block,
     initial_height: i64,
     signers: &ValidatorSet,
@@ -315,6 +343,15 @@ pub(crate) fn finalize(
         results.tx_results.len(),
         block.txs.len()
     );
+    if let Some(before) = store.results(header.height)? {
+        ensure!(
+            agree(&before, &results),
+            "block {} ran again with other results: application hash {}, before {}",
+            header.height,
+            hex::encode_upper(&results.app_hash),
+            hex::encode_upper(&before.app_hash)
+        );
+    }
     Ok(results)
 }
 
@@ -325,6 +362,17 @@ pub fn tx_limits(state: &State) -> Result<TxLimits> {
         max_bytes: max_data_bytes(max_bytes(params), 0, state.validators.len())?,
         max_gas: params.block.max_gas,
     })
+}
+
+/// Compares what all nodes must agree on. Logs and events may differ.
+fn agree(
+    a: &abci::ResponseFinalizeBlock,
+    b: &abci::ResponseFinalizeBlock,
+) -> bool {
+    a.app_hash == b.app_hash
+        && results_hash(&a.tx_results) == results_hash(&b.tx_results)
+        && a.validator_updates == b.validator_updates
+        && a.consensus_param_updates == b.consensus_param_updates
 }
 
 fn max_bytes(params: &ConsensusParams) -> i64 {

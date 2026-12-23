@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -44,6 +45,8 @@ pub(crate) enum Question {
 /// has to wait. Blocks are checked in parallel and applied in order. `state` is
 /// the one after the last block in `store`.
 ///
+/// Keeps `syncing` true while peers have more blocks to apply or there are none.
+///
 /// Returns when `events` closes, after the block at hand. After an error the
 /// node must stop. Nothing uses `store` after the return.
 pub async fn follow(
@@ -52,8 +55,9 @@ pub async fn follow(
     store: Arc<Store>,
     executor: Arc<Executor>,
     state: State,
+    syncing: Arc<AtomicBool>,
 ) -> Result<(), BoxError> {
-    run(events, switch, store, executor, state, None).await
+    run(events, switch, store, executor, state, syncing, None).await
 }
 
 /// Where consensus starts.
@@ -83,7 +87,8 @@ pub async fn catch_up(
     synced: oneshot::Sender<Synced>,
 ) -> Result<(), BoxError> {
     let hand_over = Some(HandOver { me, synced });
-    run(events, switch, store, executor, state, hand_over).await
+    let syncing = Arc::default();
+    run(events, switch, store, executor, state, syncing, hand_over).await
 }
 
 struct HandOver {
@@ -97,6 +102,7 @@ async fn run(
     store: Arc<Store>,
     executor: Arc<Executor>,
     state: State,
+    syncing: Arc<AtomicBool>,
     hand_over: Option<HandOver>,
 ) -> Result<(), BoxError> {
     let (questions, queue) = mpsc::channel(QUESTIONS);
@@ -113,6 +119,7 @@ async fn run(
             executor,
             state,
             asked,
+            &syncing,
             hand_over,
         )
         .await?;
@@ -137,6 +144,7 @@ async fn apply_all(
     executor: Arc<Executor>,
     state: State,
     questions: Questions,
+    syncing: &AtomicBool,
     mut hand_over: Option<HandOver>,
 ) -> Result<(), BoxError> {
     let started = Instant::now();
@@ -190,6 +198,7 @@ async fn apply_all(
             _ = ticks.tick() => follower.scheduler.tick(started.elapsed()),
         };
         follower.carry_out(actions);
+        syncing.store(!follower.scheduler.synced(), Ordering::Relaxed);
 
         let now = started.elapsed();
         if let (Some(to), Some(tip)) = (&hand_over, &idle) {

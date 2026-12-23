@@ -26,6 +26,7 @@ use prost_types::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::block::STAKING;
+use crate::error::execute_failed;
 use crate::gov::GOV;
 use crate::messages_params::{proto_decimal, show, text_decimal, Decimal, ONE};
 use crate::messages_upgrade::UPGRADE;
@@ -283,7 +284,7 @@ pub(crate) fn positive_coin(
     let coins = coin.as_ref().map(std::slice::from_ref).unwrap_or_default();
     valid_coins(coins)?
         .and_then(|mut coins| coins.pop())
-        .ok_or_else(|| sdk::INVALID_REQUEST.wrap(text))
+        .ok_or_else(|| sdk::INVALID_REQUEST.wrap(text.to_string()))
 }
 
 /// Go's `Coins.Validate`, where `None` is its error. An empty amount panics,
@@ -339,7 +340,7 @@ fn vote_option(option: i32) -> wasm::Result<&'static str> {
         Ok(Unspecified) => {
             return Err(INVALID_VOTE.wrap("VOTE_OPTION_UNSPECIFIED"))
         }
-        Err(_) => return Err(INVALID_VOTE.wrap(option)),
+        Err(_) => return Err(INVALID_VOTE.wrap(option.to_string())),
     })
 }
 
@@ -813,19 +814,10 @@ fn response(answer: Answer, data: &[u8]) -> wasm::Result<Vec<u8>> {
 /// Restores the error that x-staking reports as `codespace/code: text`.
 fn staking_error(error: wasm::Error) -> wasm::Error {
     let restored = || {
-        let wasm::Error::Abci {
-            codespace,
-            code,
-            message,
-            ..
-        } = &error
-        else {
-            return None;
-        };
-        if codespace != EXECUTE_FAILED.codespace || *code != EXECUTE_FAILED.code
-        {
+        if !execute_failed(&error) {
             return None;
         }
+        let message = error.to_string();
         let suffix = format!(": {}", EXECUTE_FAILED.text);
         let (id, text) = message.strip_suffix(&suffix)?.split_once(": ")?;
         let (space, code) = id.split_once('/')?;
@@ -840,8 +832,9 @@ fn staking_error(error: wasm::Error) -> wasm::Error {
 }
 
 fn repeated<'a>(error: &wasm::Error, known: &'a [Code]) -> Option<&'a Code> {
-    let wasm::Error::Abci { message, .. } = error else {
-        return None;
+    let message = match error {
+        wasm::Error::Abci { .. } => error.to_string(),
+        _ => return None,
     };
     known.iter().find(|code| message.contains(code.text))
 }
@@ -903,13 +896,11 @@ mod tests {
     }
 
     fn parts(error: wasm::Error) -> (String, u32, String) {
+        let text = error.to_string();
         match error {
             wasm::Error::Abci {
-                codespace,
-                code,
-                message,
-                ..
-            } => (codespace, code, message),
+                codespace, code, ..
+            } => (codespace, code, text),
             other => panic!("{other}"),
         }
     }
@@ -1099,7 +1090,7 @@ mod tests {
 
     #[test]
     fn a_contract_error_gets_the_code_of_the_module_back() {
-        let failed = |text: &str| EXECUTE_FAILED.wrap(text);
+        let failed = |text: &str| EXECUTE_FAILED.wrap(text.to_string());
         let text = "too low: not enough delegation shares";
         let error = staking_error(failed(&format!("staking/24: {text}")));
         assert_eq!(parts(error), ("staking".into(), 24, text.into()));

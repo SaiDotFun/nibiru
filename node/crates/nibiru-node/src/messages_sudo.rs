@@ -94,9 +94,7 @@ fn account(text: &str) -> wasm::Result<Vec<u8>> {
 /// Go's `fmt.Errorf("prefix: %w", err)`, which loses the registered code.
 fn plain(prefix: &str, error: wasm::Error) -> wasm::Error {
     match error {
-        wasm::Error::Abci { message, .. } => {
-            invalid(format!("{prefix}: {message}"))
-        }
+        wasm::Error::Abci { .. } => invalid(format!("{prefix}: {error}")),
         other => other,
     }
 }

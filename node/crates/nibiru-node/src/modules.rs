@@ -345,7 +345,8 @@ pub(crate) fn upgrade_contract_key() -> Vec<u8> {
 }
 
 fn query_address(text: &str) -> wasm::Result<Vec<u8>> {
-    wasm::decode_address(text).map_err(|_| sdk::INVALID_ADDRESS.wrap(text))
+    wasm::decode_address(text)
+        .map_err(|_| sdk::INVALID_ADDRESS.wrap(text.to_string()))
 }
 
 /// The answer to a bank query. A contract sees the bytes, so they are Go's.
@@ -398,6 +399,7 @@ pub(crate) fn unsupported(kind: String) -> wasm::Error {
         codespace: "undefined".into(),
         code: 1,
         message: format!("unsupported request: {kind}"),
+        contexts: vec![],
         system: Some(Box::new(SystemError::UnsupportedRequest { kind })),
     }
 }

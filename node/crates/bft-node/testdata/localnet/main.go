@@ -2,6 +2,7 @@
 // application for a fifth node that is not in this process.
 //
 //	go run ./node/crates/bft-node/testdata/localnet HOME [validator]
+//	go run ./node/crates/bft-node/testdata/localnet HOME signer ADDRESS
 //
 // With "validator", only three of the four run here. HOME gets the key of the
 // other one, and that is all it needs to take part. Each has power 10. The
@@ -13,6 +14,9 @@
 // It writes config.toml and genesis.json for the fifth node to HOME, then
 // prints "ready RPC_ADDRESS" with the address of a validator's RPC server. It
 // sends a few transactions each second and stops when standard input closes.
+//
+// With "signer", it is only a remote signer with the key in HOME, for the node
+// that listens on ADDRESS.
 package main
 
 import (
@@ -30,7 +34,9 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/bft/abci/example/kvstore"
 	"github.com/NibiruChain/nibiru/v2/bft/abci/server"
+	"github.com/NibiruChain/nibiru/v2/bft/blocksync"
 	cfg "github.com/NibiruChain/nibiru/v2/bft/config"
+	"github.com/NibiruChain/nibiru/v2/bft/consensus"
 	"github.com/NibiruChain/nibiru/v2/bft/crypto/ed25519"
 	cryptoenc "github.com/NibiruChain/nibiru/v2/bft/crypto/encoding"
 	cmtlog "github.com/NibiruChain/nibiru/v2/bft/libs/log"
@@ -39,16 +45,27 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/p2p"
 	"github.com/NibiruChain/nibiru/v2/bft/privval"
 	"github.com/NibiruChain/nibiru/v2/bft/proxy"
+	"github.com/NibiruChain/nibiru/v2/bft/state"
+	"github.com/NibiruChain/nibiru/v2/bft/statesync"
 	"github.com/NibiruChain/nibiru/v2/bft/types"
 )
 
-const validators = 4
+const (
+	validators = 4
+	chainID    = "bft-localnet"
+)
 
 func main() {
 	args := os.Args[1:]
+	if len(args) == 3 && args[1] == "signer" {
+		if err := sign(args[0], args[2]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	validator := len(args) == 2 && args[1] == "validator"
 	if len(args) != 1 && !validator {
-		log.Fatal("usage: localnet HOME [validator]")
+		log.Fatal("usage: localnet HOME [validator | signer ADDRESS]")
 	}
 	if err := run(args[0], validator); err != nil {
 		log.Fatal(err)
@@ -57,7 +74,7 @@ func main() {
 
 func run(follower string, validator bool) error {
 	genesis := &types.GenesisDoc{
-		ChainID:         "bft-localnet",
+		ChainID:         chainID,
 		GenesisTime:     time.Now().UTC(),
 		InitialHeight:   1,
 		ConsensusParams: types.DefaultConsensusParams(),
@@ -85,6 +102,10 @@ func run(follower string, validator bool) error {
 	if err != nil {
 		return err
 	}
+	metrics, err := freeAddr()
+	if err != nil {
+		return err
+	}
 
 	logger := cmtlog.NewFilter(cmtlog.NewTMLogger(os.Stderr), cmtlog.AllowError())
 	running := validators
@@ -97,6 +118,9 @@ func run(follower string, validator bool) error {
 		config := nodeConfig(filepath.Join(follower, "go", fmt.Sprint(i)), addrs[i], peers)
 		if i == 0 {
 			config.RPC.ListenAddress = "tcp://" + rpc
+			// Only one, because all nodes here share a registry.
+			config.Instrumentation.Prometheus = true
+			config.Instrumentation.PrometheusListenAddr = metrics
 		}
 		cfg.EnsureRoot(config.RootDir)
 		signer := privval.NewFilePV(keys[i], config.PrivValidatorKeyFile(), config.PrivValidatorStateFile())
@@ -105,7 +129,7 @@ func run(follower string, validator bool) error {
 			proxy.NewLocalClientCreator(newApp()),
 			func() (*types.GenesisDoc, error) { return genesis, nil },
 			func(*cfg.DBContext) (dbm.DB, error) { return dbm.NewMemDB(), nil },
-			node.DefaultMetricsProvider(config.Instrumentation), logger.With("validator", i))
+			showUnused(node.DefaultMetricsProvider(config.Instrumentation)), logger.With("validator", i))
 		if err != nil {
 			return fmt.Errorf("validator %d: %w", i, err)
 		}
@@ -120,6 +144,10 @@ func run(follower string, validator bool) error {
 		return err
 	}
 	config := nodeConfig(follower, addr, peers)
+	config.Instrumentation.Prometheus = true
+	if config.Instrumentation.PrometheusListenAddr, err = freeAddr(); err != nil {
+		return err
+	}
 	config.ProxyApp = "unix://" + filepath.Join(follower, "app.sock")
 	cfg.EnsureRoot(follower)
 	cfg.WriteConfigFile(filepath.Join(follower, "config", "config.toml"), config)
@@ -135,7 +163,7 @@ func run(follower string, validator bool) error {
 	}
 	defer func() { _ = app.Stop() }()
 
-	fmt.Println("ready", rpc)
+	fmt.Println("ready", rpc, metrics)
 	stdin := make(chan struct{})
 	go func() {
 		_, _ = io.Copy(io.Discard, os.Stdin)
@@ -169,6 +197,30 @@ func run(follower string, validator bool) error {
 			}
 		}
 		i++
+	}
+}
+
+func sign(home, address string) error {
+	config := cfg.DefaultConfig().SetRoot(home)
+	key := privval.LoadFilePV(config.PrivValidatorKeyFile(), config.PrivValidatorStateFile())
+	dial := privval.DialTCPFn(address, 3*time.Second, ed25519.GenPrivKey())
+	endpoint := privval.NewSignerDialerEndpoint(cmtlog.NewNopLogger(), dial)
+	server := privval.NewSignerServer(endpoint, chainID, key)
+	if err := server.Start(); err != nil {
+		return err
+	}
+	_, _ = io.Copy(io.Discard, os.Stdin)
+	return server.Stop()
+}
+
+// showUnused makes the node serve two metrics that it leaves out until they have
+// a value, which does not happen here.
+func showUnused(provider node.MetricsProvider) node.MetricsProvider {
+	return func(chainID string) (*consensus.Metrics, *p2p.Metrics, *mempool.Metrics, *state.Metrics, *proxy.Metrics, *blocksync.Metrics, *statesync.Metrics) {
+		cs, peers, txs, st, app, blocks, snapshots := provider(chainID)
+		cs.ValidatorMissedBlocks.With("validator_address", "none").Set(0)
+		snapshots.Syncing.Set(0)
+		return cs, peers, txs, st, app, blocks, snapshots
 	}
 }
 

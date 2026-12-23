@@ -19,6 +19,7 @@ pub mod keys;
 mod msg;
 pub mod proto;
 mod query;
+mod verification;
 mod vm;
 mod wire;
 
@@ -31,5 +32,6 @@ pub use gas::MULTIPLIER;
 pub use host::{
     Branch, Chain, Config, Ctx, RoleCaller, State, WasmHost, MAX_WASM_SIZE,
 };
+pub use msg::{validate_message, ValidateBasic};
 pub use query::ChainQuery;
 pub use wire::validate_contract_json;

@@ -226,13 +226,13 @@ mod tests {
             "/../../../x/wasm/testdata/wasm_block_hooks_tester.wasm"
         );
         let store = MsgStoreCode {
-            sender: sender.clone(),
+            sender: sender.clone().into(),
             wasm_byte_code: std::fs::read(wasm).unwrap(),
             ..Default::default()
         };
         send(&mut state, "MsgStoreCode", store.encode_to_vec());
         let new = MsgInstantiateContract {
-            sender,
+            sender: sender.into(),
             code_id: 1,
             label: "tester".into(),
             msg: b"{}".to_vec(),

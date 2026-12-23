@@ -52,7 +52,7 @@ struct OptionalNumbers {
 }
 
 fn invalid(text: &str) -> wasm::Error {
-    sdk::INVALID_REQUEST.wrap(text)
+    sdk::INVALID_REQUEST.wrap(text.to_string())
 }
 
 fn description(d: &Option<staking::Description>) -> wasm::Result<String> {

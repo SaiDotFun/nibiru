@@ -1,9 +1,10 @@
 //! The consensus node: settings, start-up, and the parts that run together.
 //!
-//! By default it follows a chain by block sync, and does not vote, take
-//! transactions or gossip consensus messages. See [`Role`].
+//! By default it follows a chain by block sync, and passes transactions on. It
+//! does not vote or gossip consensus messages. See [`Role`].
 
 mod config;
+mod metrics;
 mod node;
 mod statesync;
 mod validator;
@@ -16,6 +17,8 @@ pub type Result<T> = std::result::Result<T, BoxError>;
 
 #[cfg(test)]
 mod mainnet_test;
+#[cfg(test)]
+mod nibid_test;
 #[cfg(test)]
 mod node_test;
 #[cfg(test)]

@@ -409,7 +409,7 @@ fn a_client_uses_a_node_without_go() {
         "/../../../x/wasm/testdata/hackatom.wasm"
     );
     let msg = wasm::MsgStoreCode {
-        sender: a.address(),
+        sender: a.address().into(),
         wasm_byte_code: std::fs::read(code).unwrap(),
         ..Default::default()
     };
@@ -417,7 +417,7 @@ fn a_client_uses_a_node_without_go() {
     let stored: wasm::MsgStoreCodeResponse = response(&user.run(&tx));
     let init = json!({ "verifier": a.address(), "beneficiary": b.address() });
     let msg = wasm::MsgInstantiateContract {
-        sender: a.address(),
+        sender: a.address().into(),
         code_id: stored.code_id,
         label: "escrow".into(),
         msg: init.to_string().into_bytes(),
@@ -429,8 +429,8 @@ fn a_client_uses_a_node_without_go() {
     let created: wasm::MsgInstantiateContractResponse = response(&user.run(&tx));
     assert_eq!(user.balance(&created.address), "100");
     let msg = wasm::MsgExecuteContract {
-        sender: a.address(),
-        contract: created.address.clone(),
+        sender: a.address().into(),
+        contract: created.address.clone().into(),
         msg: br#"{"release":{}}"#.to_vec(),
         ..Default::default()
     };

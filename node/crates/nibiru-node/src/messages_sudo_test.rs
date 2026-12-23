@@ -133,12 +133,13 @@ fn messages_run_like_go() {
             Err(wasm::Error::OutOfGas) => {
                 ("sdk".into(), 11, "out of gas".into(), vec![])
             }
-            Err(wasm::Error::Abci {
-                codespace,
-                code,
-                message,
-                ..
-            }) => (codespace, code, message, vec![]),
+            Err(
+                ref e @ wasm::Error::Abci {
+                    ref codespace,
+                    code,
+                    ..
+                },
+            ) => (codespace.clone(), code, e.to_string(), vec![]),
             Err(e) => panic!("run {i}: {e}"),
         };
         let events: Vec<_> = events

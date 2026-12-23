@@ -1,7 +1,8 @@
 //! The module's messages: x/wasm/keeper/msg_server.go and types/tx.go.
 
-use nibiru_node_fees::{validate_coins, Coin, TxGas, U256};
+use nibiru_node_fees::{validate_coins, validate_denom, Coin, TxGas, U256};
 use nibiru_node_store::{apply, Overlay};
+use nibiru_node_tx::Int;
 use nibiru_node_types::{
     self as types, AnyMsg, BlockCtx, ExecResult, GasMeter, KvRead, KvWrite,
     Module,
@@ -13,7 +14,8 @@ use crate::error::{sdk, wasm, Error, Result};
 use crate::host::{
     AddressKind, Ctx, Instantiate, State, WasmHost, MAX_WASM_SIZE,
 };
-use crate::proto::*;
+use crate::proto::{self, *};
+use crate::verification::{is_docker_ref, is_request_uri};
 use crate::{address, gojson, keys};
 
 pub(crate) const TYPE_PREFIX: &str = "/cosmwasm.wasm.v1.";
@@ -21,40 +23,70 @@ const MAX_LABEL: usize = 128;
 const MAX_SALT: usize = 64;
 const MAX_CODE_IDS: usize = 50;
 
-fn parse_address(text: &str, field: &str) -> Result<Vec<u8>> {
-    address::decode(text).map_err(|e| Error::undefined(e).wrap(field))
+fn parse_address(text: &[u8], field: &'static str) -> Result<Vec<u8>> {
+    address::decode_bytes(text).map_err(|e| Error::undefined(e).wrap(field))
 }
 
 /// The admin in canonical text, or empty for none.
-fn parse_admin(text: &str) -> Result<String> {
+fn parse_admin(text: &[u8]) -> Result<String> {
     if text.is_empty() {
         return Ok(String::new());
     }
     Ok(address::encode(&parse_address(text, "admin")?))
 }
 
-fn parse_funds(
-    funds: &[nibiru_std::proto::cosmos::base::v1beta1::Coin],
-) -> Result<Vec<Coin>> {
-    let invalid = |e: &dyn std::fmt::Display| {
-        sdk::INVALID_COINS.wrap(format!("funds: {e}"))
-    };
-    let mut coins = vec![];
-    for coin in funds {
-        // An amount this rejects fails to decode in Go, or is not positive.
-        let amount = Some(coin.amount.as_str())
-            .filter(|a| !a.is_empty() && a.bytes().all(|b| b.is_ascii_digit()))
-            .and_then(|a| U256::from_str_radix(a, 10).ok())
-            .ok_or_else(|| {
-                invalid(&format!("coin {} amount is not positive", coin.denom))
-            })?;
-        coins.push(Coin {
-            denom: coin.denom.clone(),
-            amount,
-        });
+/// Reads amounts as Go does when it decodes the message, so a bad one fails
+/// before any other check.
+fn read_funds<'a>(
+    name: &str,
+    funds: &'a [proto::Coin],
+) -> Result<Vec<(&'a str, Int)>> {
+    funds
+        .iter()
+        .map(|coin| {
+            if coin.amount.is_empty() {
+                return Err(Error::Panic("coin without an amount".into()));
+            }
+            Int::parse(coin.amount.as_bytes())
+                .map(|amount| (coin.denom.as_str(), amount))
+                .ok_or_else(|| cannot_unpack(name))
+        })
+        .collect()
+}
+
+fn check_funds(funds: Vec<(&str, Int)>) -> Result<Vec<Coin>> {
+    let invalid = |e: String| sdk::INVALID_COINS.wrap(format!("funds: {e}"));
+    // Go words the check of a list's first coin differently.
+    if let Some((denom, amount)) = funds.first() {
+        if validate_denom(denom).is_ok()
+            && (amount.negative || amount.abs.is_zero())
+        {
+            return Err(invalid(format!(
+                "coin {amount}{denom} amount is not positive"
+            )));
+        }
     }
-    validate_coins(&coins).map_err(|e| invalid(&e))?;
+    let coins: Vec<Coin> = funds
+        .into_iter()
+        .map(|(denom, amount)| Coin {
+            denom: denom.into(),
+            // Zero fails the check below, as a negative amount must.
+            amount: if amount.negative {
+                U256::ZERO
+            } else {
+                amount.abs
+            },
+        })
+        .collect();
+    validate_coins(&coins).map_err(invalid)?;
     Ok(coins)
+}
+
+/// Go's error for a message it cannot decode. It has no further detail.
+fn cannot_unpack(name: &str) -> Error {
+    wasm::INVALID_MSG.wrap(format!(
+        "Cannot unpack proto message with type URL: {TYPE_PREFIX}{name}"
+    ))
 }
 
 fn check_payload(msg: &[u8]) -> Result<()> {
@@ -92,27 +124,69 @@ fn check_permission(config: &Option<AccessConfig>) -> Result<()> {
     }
 }
 
-fn check_label(label: &str) -> Result<()> {
-    let result = if label.is_empty() {
-        Err(wasm::EMPTY.wrap("is required"))
-    } else if label.len() > MAX_LABEL {
-        Err(wasm::LIMIT
-            .wrap(format!("cannot be longer than {MAX_LABEL} characters")))
-    } else if label != label.trim() {
-        Err(wasm::INVALID.wrap("label must not start/end with whitespaces"))
-    } else if !label.chars().all(is_printable) {
-        Err(wasm::INVALID.wrap("label must have printable characters only"))
-    } else {
-        Ok(())
-    };
+fn check_label(label: &[u8]) -> Result<()> {
+    let result =
+        if label.is_empty() {
+            Err(wasm::EMPTY.wrap("is required"))
+        } else if label.len() > MAX_LABEL {
+            Err(wasm::LIMIT
+                .wrap(format!("cannot be longer than {MAX_LABEL} characters")))
+        } else {
+            match std::str::from_utf8(label) {
+                Ok(text) if text != text.trim() => Err(wasm::INVALID
+                    .wrap("label must not start/end with whitespaces")),
+                Ok(text) if text.chars().all(is_printable) => Ok(()),
+                _ => Err(wasm::INVALID
+                    .wrap("label must have printable characters only")),
+            }
+        };
     result.map_err(|e| e.wrap("label"))
 }
 
 /// Go's `unicode.IsPrint`: Rust escapes the same characters in debug text,
-/// other than spaces. After the `a`, a combining mark is not escaped.
+/// other than spaces. After the `a`, a combining mark is not escaped. A test
+/// compares every character, because a new compiler could change this.
 fn is_printable(c: char) -> bool {
     let escaped = || format!("a{c}").escape_debug().to_string().contains("\\u{");
     c == ' ' || !(c.is_whitespace() || c.is_control() || escaped())
+}
+
+fn check_salt(salt: &[u8]) -> Result<()> {
+    if salt.is_empty() {
+        return Err(wasm::EMPTY.wrap("is required").wrap("salt"));
+    }
+    if salt.len() > MAX_SALT {
+        return Err(wasm::LIMIT
+            .wrap(format!("cannot be longer than {MAX_SALT} characters"))
+            .wrap("salt"));
+    }
+    Ok(())
+}
+
+/// Either none of the three is set, or all are valid.
+fn check_source(
+    source: &[u8],
+    builder: &[u8],
+    code_hash: Option<&[u8]>,
+) -> Result<()> {
+    let no_hash = code_hash.is_none_or(<[u8]>::is_empty);
+    if source.is_empty() && builder.is_empty() && no_hash {
+        return Ok(());
+    }
+    let problem = if source.is_empty() {
+        "source is required"
+    } else if !is_request_uri(source) {
+        "source"
+    } else if builder.is_empty() {
+        "builder is required"
+    } else if !is_docker_ref(builder) {
+        "builder"
+    } else if code_hash.is_none() {
+        "code hash is required"
+    } else {
+        return Ok(());
+    };
+    Err(Error::undefined(problem).wrap("code verification info"))
 }
 
 fn check_code_ids(ids: &[u64]) -> Result<()> {
@@ -140,20 +214,515 @@ impl Params {
     }
 }
 
+/// Go's `ValidateBasic`: the checks that need no state, in Go's order.
+pub trait ValidateBasic: Message + Default {
+    fn validate_basic(&self) -> Result<()>;
+    /// The one account that must sign.
+    fn signer(&self) -> &[u8];
+    /// The type's name within `cosmwasm.wasm.v1`.
+    fn name(&self) -> &'static str;
+}
+
+macro_rules! validate {
+    ($($name:ident($msg:ident) signed by $signer:ident { $($check:expr;)* })*) => {$(
+        impl ValidateBasic for $name {
+            fn validate_basic(&self) -> Result<()> {
+                let $msg = self;
+                $($check?;)*
+                Ok(())
+            }
+            fn signer(&self) -> &[u8] {
+                &self.$signer
+            }
+            fn name(&self) -> &'static str {
+                stringify!($name)
+            }
+        }
+    )*};
+}
+
+validate! {
+    MsgStoreCode(m) signed by sender {
+        parse_address(&m.sender, "sender");
+        check_code(&m.wasm_byte_code);
+        check_permission(&m.instantiate_permission);
+    }
+    MsgInstantiateContract(m) signed by sender {
+        read_funds(m.name(), &m.funds);
+        parse_address(&m.sender, "sender");
+        check_code_id(m.code_id);
+        check_label(&m.label);
+        check_funds(read_funds(m.name(), &m.funds)?);
+        parse_admin(&m.admin);
+        check_payload(&m.msg);
+    }
+    MsgInstantiateContract2(m) signed by sender {
+        read_funds(m.name(), &m.funds);
+        parse_address(&m.sender, "sender");
+        check_code_id(m.code_id);
+        check_label(&m.label);
+        check_funds(read_funds(m.name(), &m.funds)?);
+        parse_admin(&m.admin);
+        check_payload(&m.msg);
+        check_salt(&m.salt);
+    }
+    MsgExecuteContract(m) signed by sender {
+        read_funds(m.name(), &m.funds);
+        parse_address(&m.sender, "sender");
+        parse_address(&m.contract, "contract");
+        check_funds(read_funds(m.name(), &m.funds)?);
+        check_payload(&m.msg);
+    }
+    MsgMigrateContract(m) signed by sender {
+        check_code_id(m.code_id);
+        parse_address(&m.sender, "sender");
+        parse_address(&m.contract, "contract");
+        check_payload(&m.msg);
+    }
+    MsgUpdateAdmin(m) signed by sender {
+        parse_address(&m.sender, "sender");
+        parse_address(&m.contract, "contract");
+        parse_address(&m.new_admin, "new admin");
+        if m.sender.eq_ignore_ascii_case(&m.new_admin) {
+            Err(wasm::INVALID.wrap("new admin is the same as the old"))
+        } else {
+            Ok(())
+        };
+    }
+    MsgClearAdmin(m) signed by sender {
+        parse_address(&m.sender, "sender");
+        parse_address(&m.contract, "contract");
+    }
+    MsgUpdateContractLabel(m) signed by sender {
+        parse_address(&m.sender, "sender");
+        check_label(&m.new_label);
+        parse_address(&m.contract, "contract");
+    }
+    MsgUpdateInstantiateConfig(m) signed by sender {
+        parse_address(&m.sender, "sender");
+        check_code_id(m.code_id);
+        m.new_instantiate_permission.as_ref().ok_or_else(|| {
+            sdk::INVALID_REQUEST.wrap("instantiate permission is required")
+        });
+        check_permission(&m.new_instantiate_permission);
+    }
+    MsgUpdateParams(m) signed by authority {
+        parse_address(&m.authority, "authority");
+        m.params.validate();
+    }
+    MsgPinCodes(m) signed by authority {
+        parse_address(&m.authority, "authority");
+        check_code_ids(&m.code_ids);
+    }
+    MsgUnpinCodes(m) signed by authority {
+        parse_address(&m.authority, "authority");
+        check_code_ids(&m.code_ids);
+    }
+    MsgSudoContract(m) signed by authority {
+        parse_address(&m.authority, "authority");
+        parse_address(&m.contract, "contract");
+        check_payload(&m.msg);
+    }
+    MsgStoreAndInstantiateContract(m) signed by authority {
+        read_funds(m.name(), &m.funds);
+        parse_address(&m.authority, "authority");
+        check_label(&m.label);
+        check_funds(read_funds(m.name(), &m.funds)?);
+        parse_admin(&m.admin);
+        check_source(&m.source, &m.builder, m.code_hash.as_deref());
+        check_payload(&m.msg);
+        check_code(&m.wasm_byte_code);
+        check_permission(&m.instantiate_permission);
+    }
+    MsgStoreAndMigrateContract(m) signed by authority {
+        parse_address(&m.authority, "authority");
+        parse_address(&m.contract, "contract");
+        check_payload(&m.msg);
+        check_code(&m.wasm_byte_code);
+        check_permission(&m.instantiate_permission);
+    }
+    MsgAddCodeUploadParamsAddresses(m) signed by authority {
+        parse_address(&m.authority, "authority");
+        validate_addresses(&m.addresses);
+    }
+    MsgRemoveCodeUploadParamsAddresses(m) signed by authority {
+        parse_address(&m.authority, "authority");
+        validate_addresses(&m.addresses);
+    }
+}
+
+/// Decodes and checks one message.
+fn read<M: ValidateBasic>(name: &str, bytes: &[u8]) -> Result<M> {
+    let msg = M::decode(bytes).map_err(|_| cannot_unpack(name))?;
+    msg.validate_basic()?;
+    Ok(msg)
+}
+
+/// Calls `$run` with the type of the message `$name`.
+macro_rules! with_message_type {
+    ($name:expr, $run:ident, $unknown:expr) => {
+        match $name {
+            "MsgStoreCode" => $run!(MsgStoreCode),
+            "MsgInstantiateContract" => $run!(MsgInstantiateContract),
+            "MsgInstantiateContract2" => $run!(MsgInstantiateContract2),
+            "MsgExecuteContract" => $run!(MsgExecuteContract),
+            "MsgMigrateContract" => $run!(MsgMigrateContract),
+            "MsgUpdateAdmin" => $run!(MsgUpdateAdmin),
+            "MsgClearAdmin" => $run!(MsgClearAdmin),
+            "MsgUpdateContractLabel" => $run!(MsgUpdateContractLabel),
+            "MsgUpdateInstantiateConfig" => $run!(MsgUpdateInstantiateConfig),
+            "MsgUpdateParams" => $run!(MsgUpdateParams),
+            "MsgPinCodes" => $run!(MsgPinCodes),
+            "MsgUnpinCodes" => $run!(MsgUnpinCodes),
+            "MsgSudoContract" => $run!(MsgSudoContract),
+            "MsgStoreAndInstantiateContract" => {
+                $run!(MsgStoreAndInstantiateContract)
+            }
+            "MsgStoreAndMigrateContract" => $run!(MsgStoreAndMigrateContract),
+            "MsgAddCodeUploadParamsAddresses" => {
+                $run!(MsgAddCodeUploadParamsAddresses)
+            }
+            "MsgRemoveCodeUploadParamsAddresses" => {
+                $run!(MsgRemoveCodeUploadParamsAddresses)
+            }
+            _ => $unknown,
+        }
+    };
+}
+
+/// Checks a message of this module without running it, as Go does when a
+/// transaction arrives. Returns the address that must sign.
+pub fn validate_message(msg: &AnyMsg) -> Result<Vec<u8>> {
+    let name = msg.type_url.strip_prefix(TYPE_PREFIX).unwrap_or_default();
+    macro_rules! check {
+        ($type:ty) => {
+            address::decode_bytes(read::<$type>(name, &msg.value)?.signer())
+                .map_err(Error::undefined)
+        };
+    }
+    with_message_type!(name, check, Err(cannot_unpack(name)))
+}
+
+/// A checked message with its parsed sender, on its way to the host.
+struct Call<'a, 'b> {
+    ctx: &'a Ctx<'a>,
+    state: &'a mut State<'b>,
+    sender: Vec<u8>,
+    policy: Policy,
+}
+
+/// What a message does once it is checked and signed.
+trait Run: ValidateBasic {
+    /// Returns the encoded response.
+    fn run(self, host: &WasmHost, call: Call) -> Result<Vec<u8>>;
+}
+
+impl Run for MsgStoreCode {
+    fn run(self, host: &WasmHost, call: Call) -> Result<Vec<u8>> {
+        let Call {
+            ctx,
+            state,
+            sender,
+            policy,
+        } = call;
+        let access = self.instantiate_permission;
+        let (code_id, checksum) = host.store_code(
+            ctx,
+            state,
+            &sender,
+            &self.wasm_byte_code,
+            access,
+            policy,
+        )?;
+        Ok(MsgStoreCodeResponse { code_id, checksum }.encode_to_vec())
+    }
+}
+
+impl Run for MsgInstantiateContract {
+    fn run(self, host: &WasmHost, call: Call) -> Result<Vec<u8>> {
+        let Call {
+            ctx,
+            state,
+            sender,
+            policy,
+        } = call;
+        let new = Instantiate {
+            code_id: self.code_id,
+            creator: &sender,
+            admin: &parse_admin(&self.admin)?,
+            msg: &self.msg,
+            label: &text(&self.label)?,
+            funds: &check_funds(read_funds(self.name(), &self.funds)?)?,
+            address: AddressKind::Classic,
+        };
+        let (contract, data) = host.instantiate(ctx, state, new, policy)?;
+        let address = address::encode(&contract);
+        let data = data.unwrap_or_default();
+        Ok(MsgInstantiateContractResponse { address, data }.encode_to_vec())
+    }
+}
+
+impl Run for MsgInstantiateContract2 {
+    fn run(self, host: &WasmHost, call: Call) -> Result<Vec<u8>> {
+        let Call {
+            ctx,
+            state,
+            sender,
+            policy,
+        } = call;
+        let new = Instantiate {
+            code_id: self.code_id,
+            creator: &sender,
+            admin: &parse_admin(&self.admin)?,
+            msg: &self.msg,
+            label: &text(&self.label)?,
+            funds: &check_funds(read_funds(self.name(), &self.funds)?)?,
+            address: AddressKind::Predictable {
+                salt: &self.salt,
+                fix_msg: self.fix_msg,
+            },
+        };
+        let (contract, data) = host.instantiate(ctx, state, new, policy)?;
+        let address = address::encode(&contract);
+        let data = data.unwrap_or_default();
+        Ok(MsgInstantiateContract2Response { address, data }.encode_to_vec())
+    }
+}
+
+impl Run for MsgExecuteContract {
+    fn run(self, host: &WasmHost, call: Call) -> Result<Vec<u8>> {
+        let contract = parse_address(&self.contract, "contract")?;
+        let funds = check_funds(read_funds(self.name(), &self.funds)?)?;
+        let Call {
+            ctx, state, sender, ..
+        } = call;
+        let ctx = &ctx.signed_by(&sender);
+        let data =
+            host.execute(ctx, state, &contract, &sender, &self.msg, &funds)?;
+        let data = data.unwrap_or_default();
+        Ok(MsgExecuteContractResponse { data }.encode_to_vec())
+    }
+}
+
+impl Run for MsgMigrateContract {
+    fn run(self, host: &WasmHost, call: Call) -> Result<Vec<u8>> {
+        let contract = parse_address(&self.contract, "contract")?;
+        let Call {
+            ctx,
+            state,
+            sender,
+            policy,
+        } = call;
+        let (id, msg) = (self.code_id, &self.msg);
+        let data =
+            host.migrate(ctx, state, &contract, &sender, id, msg, policy)?;
+        let data = data.unwrap_or_default();
+        Ok(MsgMigrateContractResponse { data }.encode_to_vec())
+    }
+}
+
+impl Run for MsgUpdateAdmin {
+    fn run(self, host: &WasmHost, call: Call) -> Result<Vec<u8>> {
+        let contract = parse_address(&self.contract, "contract")?;
+        let admin =
+            address::encode(&parse_address(&self.new_admin, "new admin")?);
+        host.set_admin(
+            call.state,
+            &contract,
+            &call.sender,
+            &admin,
+            call.policy,
+        )?;
+        Ok(vec![])
+    }
+}
+
+impl Run for MsgClearAdmin {
+    fn run(self, host: &WasmHost, call: Call) -> Result<Vec<u8>> {
+        let contract = parse_address(&self.contract, "contract")?;
+        host.set_admin(call.state, &contract, &call.sender, "", call.policy)?;
+        Ok(vec![])
+    }
+}
+
+impl Run for MsgUpdateContractLabel {
+    fn run(self, host: &WasmHost, call: Call) -> Result<Vec<u8>> {
+        let contract = parse_address(&self.contract, "contract")?;
+        let label = text(&self.new_label)?;
+        host.set_label(
+            call.state,
+            &contract,
+            &call.sender,
+            &label,
+            call.policy,
+        )?;
+        Ok(vec![])
+    }
+}
+
+impl Run for MsgUpdateInstantiateConfig {
+    fn run(self, host: &WasmHost, call: Call) -> Result<Vec<u8>> {
+        let config = self.new_instantiate_permission.unwrap_or_default();
+        let id = self.code_id;
+        host.set_access_config(
+            call.state,
+            id,
+            &call.sender,
+            config,
+            call.policy,
+        )?;
+        Ok(vec![])
+    }
+}
+
+impl Run for MsgUpdateParams {
+    fn run(self, host: &WasmHost, call: Call) -> Result<Vec<u8>> {
+        host.check_authority(&self.authority)?;
+        host.set_params(call.state, &self.params)?;
+        Ok(vec![])
+    }
+}
+
+impl Run for MsgPinCodes {
+    fn run(self, host: &WasmHost, call: Call) -> Result<Vec<u8>> {
+        host.check_authority(&self.authority)?;
+        self.code_ids
+            .iter()
+            .try_for_each(|id| host.pin_code(call.state, *id))?;
+        Ok(vec![])
+    }
+}
+
+impl Run for MsgUnpinCodes {
+    fn run(self, host: &WasmHost, call: Call) -> Result<Vec<u8>> {
+        host.check_authority(&self.authority)?;
+        self.code_ids
+            .iter()
+            .try_for_each(|id| host.unpin_code(call.state, *id))?;
+        Ok(vec![])
+    }
+}
+
+impl Run for MsgSudoContract {
+    fn run(self, host: &WasmHost, call: Call) -> Result<Vec<u8>> {
+        host.check_authority(&self.authority)?;
+        let contract = parse_address(&self.contract, "contract")?;
+        let data = host.sudo(call.ctx, call.state, &contract, &self.msg)?;
+        let data = data.unwrap_or_default();
+        Ok(MsgSudoContractResponse { data }.encode_to_vec())
+    }
+}
+
+impl Run for MsgStoreAndInstantiateContract {
+    fn run(self, host: &WasmHost, call: Call) -> Result<Vec<u8>> {
+        let Call {
+            ctx,
+            state,
+            sender,
+            policy,
+        } = call;
+        let access = self.instantiate_permission.clone();
+        let (code_id, _) = host.store_code(
+            ctx,
+            state,
+            &sender,
+            &self.wasm_byte_code,
+            access,
+            policy,
+        )?;
+        let new = Instantiate {
+            code_id,
+            creator: &sender,
+            admin: &parse_admin(&self.admin)?,
+            msg: &self.msg,
+            label: &text(&self.label)?,
+            funds: &check_funds(read_funds(self.name(), &self.funds)?)?,
+            address: AddressKind::Classic,
+        };
+        let (contract, data) = host.instantiate(ctx, state, new, policy)?;
+        let address = address::encode(&contract);
+        let data = data.unwrap_or_default();
+        Ok(MsgStoreAndInstantiateContractResponse { address, data }
+            .encode_to_vec())
+    }
+}
+
+impl Run for MsgStoreAndMigrateContract {
+    fn run(self, host: &WasmHost, call: Call) -> Result<Vec<u8>> {
+        let contract = parse_address(&self.contract, "contract")?;
+        let Call {
+            ctx,
+            state,
+            sender,
+            policy,
+        } = call;
+        let access = self.instantiate_permission;
+        let (code_id, checksum) = host.store_code(
+            ctx,
+            state,
+            &sender,
+            &self.wasm_byte_code,
+            access,
+            policy,
+        )?;
+        let msg = &self.msg;
+        let data =
+            host.migrate(ctx, state, &contract, &sender, code_id, msg, policy)?;
+        let data = data.unwrap_or_default();
+        Ok(MsgStoreAndMigrateContractResponse {
+            code_id,
+            checksum,
+            data,
+        }
+        .encode_to_vec())
+    }
+}
+
+impl Run for MsgAddCodeUploadParamsAddresses {
+    fn run(self, host: &WasmHost, call: Call) -> Result<Vec<u8>> {
+        host.check_authority(&self.authority)?;
+        host.change_upload_addresses(call.state, |addresses| {
+            for new in self.addresses {
+                if !addresses.contains(&new) {
+                    addresses.push(new);
+                }
+            }
+        })?;
+        Ok(vec![])
+    }
+}
+
+impl Run for MsgRemoveCodeUploadParamsAddresses {
+    fn run(self, host: &WasmHost, call: Call) -> Result<Vec<u8>> {
+        host.check_authority(&self.authority)?;
+        host.change_upload_addresses(call.state, |addresses| {
+            addresses.retain(|a| !self.addresses.contains(a))
+        })?;
+        Ok(vec![])
+    }
+}
+
+/// Text that a check has already found to be UTF-8.
+fn text(bytes: &[u8]) -> Result<String> {
+    String::from_utf8(bytes.to_vec())
+        .map_err(|e| Error::undefined(e.to_string()))
+}
+
 impl WasmHost {
-    fn policy(&self, ctx: &Ctx, sender: &str) -> Policy {
-        if sender == self.authority {
+    fn policy(&self, ctx: &Ctx, sender: &[u8]) -> Policy {
+        if sender == self.authority.as_bytes() {
             Policy::Gov
         } else {
             ctx.policy
         }
     }
 
-    fn check_authority(&self, authority: &str) -> Result<()> {
-        if authority != self.authority {
+    fn check_authority(&self, authority: &[u8]) -> Result<()> {
+        if authority != self.authority.as_bytes() {
             return Err(wasm::INVALID.wrap(format!(
-                "invalid authority; expected {}, got {authority}",
-                self.authority
+                "invalid authority; expected {}, got {}",
+                self.authority,
+                String::from_utf8_lossy(authority)
             )));
         }
         Ok(())
@@ -186,360 +755,28 @@ impl WasmHost {
         name: &str,
         bytes: &[u8],
     ) -> Result<Vec<u8>> {
-        fn read<M: Message + Default>(bytes: &[u8]) -> Result<M> {
-            M::decode(bytes).map_err(|e| {
-                wasm::INVALID_MSG
-                    .wrap(format!("Cannot unpack proto message: {e}"))
-            })
+        macro_rules! run {
+            ($type:ty) => {{
+                let msg: $type = read(name, bytes)?;
+                let sender = address::decode_bytes(msg.signer())
+                    .map_err(Error::undefined)?;
+                if sender != signer {
+                    return Err(sdk::UNAUTHORIZED
+                        .wrap("contract doesn't have permission"));
+                }
+                let policy = self.policy(ctx, msg.signer());
+                msg.run(
+                    self,
+                    Call {
+                        ctx,
+                        state,
+                        sender,
+                        policy,
+                    },
+                )
+            }};
         }
-        // The sender must sign. `field` names the address in errors.
-        let sign = |text: &str, field: &str| -> Result<Vec<u8>> {
-            let sender = parse_address(text, field)?;
-            if sender != signer {
-                return Err(
-                    sdk::UNAUTHORIZED.wrap("contract doesn't have permission")
-                );
-            }
-            Ok(sender)
-        };
-        let done = Ok(vec![]);
-        match name {
-            "MsgStoreCode" => {
-                let msg: MsgStoreCode = read(bytes)?;
-                let sender = parse_address(&msg.sender, "sender")?;
-                check_code(&msg.wasm_byte_code)?;
-                check_permission(&msg.instantiate_permission)?;
-                sign(&msg.sender, "sender")?;
-                let (code_id, checksum) = self.store_code(
-                    ctx,
-                    state,
-                    &sender,
-                    &msg.wasm_byte_code,
-                    msg.instantiate_permission,
-                    self.policy(ctx, &msg.sender),
-                )?;
-                Ok(MsgStoreCodeResponse { code_id, checksum }.encode_to_vec())
-            }
-            "MsgInstantiateContract" => {
-                let msg: MsgInstantiateContract = read(bytes)?;
-                parse_address(&msg.sender, "sender")?;
-                check_code_id(msg.code_id)?;
-                check_label(&msg.label)?;
-                let funds = parse_funds(&msg.funds)?;
-                let admin = parse_admin(&msg.admin)?;
-                check_payload(&msg.msg)?;
-                let creator = sign(&msg.sender, "sender")?;
-                let (contract, data) = self.instantiate(
-                    ctx,
-                    state,
-                    Instantiate {
-                        code_id: msg.code_id,
-                        creator: &creator,
-                        admin: &admin,
-                        msg: &msg.msg,
-                        label: &msg.label,
-                        funds: &funds,
-                        address: AddressKind::Classic,
-                    },
-                    self.policy(ctx, &msg.sender),
-                )?;
-                Ok(MsgInstantiateContractResponse {
-                    address: address::encode(&contract),
-                    data: data.unwrap_or_default(),
-                }
-                .encode_to_vec())
-            }
-            "MsgInstantiateContract2" => {
-                let msg: MsgInstantiateContract2 = read(bytes)?;
-                parse_address(&msg.sender, "sender")?;
-                check_code_id(msg.code_id)?;
-                check_label(&msg.label)?;
-                let funds = parse_funds(&msg.funds)?;
-                let admin = parse_admin(&msg.admin)?;
-                check_payload(&msg.msg)?;
-                if msg.salt.is_empty() {
-                    return Err(wasm::EMPTY.wrap("is required").wrap("salt"));
-                }
-                if msg.salt.len() > MAX_SALT {
-                    return Err(wasm::LIMIT
-                        .wrap(format!(
-                            "cannot be longer than {MAX_SALT} characters"
-                        ))
-                        .wrap("salt"));
-                }
-                let creator = sign(&msg.sender, "sender")?;
-                let (contract, data) = self.instantiate(
-                    ctx,
-                    state,
-                    Instantiate {
-                        code_id: msg.code_id,
-                        creator: &creator,
-                        admin: &admin,
-                        msg: &msg.msg,
-                        label: &msg.label,
-                        funds: &funds,
-                        address: AddressKind::Predictable {
-                            salt: &msg.salt,
-                            fix_msg: msg.fix_msg,
-                        },
-                    },
-                    self.policy(ctx, &msg.sender),
-                )?;
-                Ok(MsgInstantiateContract2Response {
-                    address: address::encode(&contract),
-                    data: data.unwrap_or_default(),
-                }
-                .encode_to_vec())
-            }
-            "MsgExecuteContract" => {
-                let msg: MsgExecuteContract = read(bytes)?;
-                parse_address(&msg.sender, "sender")?;
-                let contract = parse_address(&msg.contract, "contract")?;
-                let funds = parse_funds(&msg.funds)?;
-                check_payload(&msg.msg)?;
-                let sender = sign(&msg.sender, "sender")?;
-                let ctx = &ctx.signed_by(&sender);
-                let data = self
-                    .execute(ctx, state, &contract, &sender, &msg.msg, &funds)?;
-                Ok(MsgExecuteContractResponse {
-                    data: data.unwrap_or_default(),
-                }
-                .encode_to_vec())
-            }
-            "MsgMigrateContract" => {
-                let msg: MsgMigrateContract = read(bytes)?;
-                check_code_id(msg.code_id)?;
-                parse_address(&msg.sender, "sender")?;
-                let contract = parse_address(&msg.contract, "contract")?;
-                check_payload(&msg.msg)?;
-                let sender = sign(&msg.sender, "sender")?;
-                let data = self.migrate(
-                    ctx,
-                    state,
-                    &contract,
-                    &sender,
-                    msg.code_id,
-                    &msg.msg,
-                    self.policy(ctx, &msg.sender),
-                )?;
-                Ok(MsgMigrateContractResponse {
-                    data: data.unwrap_or_default(),
-                }
-                .encode_to_vec())
-            }
-            "MsgUpdateAdmin" => {
-                let msg: MsgUpdateAdmin = read(bytes)?;
-                parse_address(&msg.sender, "sender")?;
-                let contract = parse_address(&msg.contract, "contract")?;
-                let admin = address::encode(&parse_address(
-                    &msg.new_admin,
-                    "new admin",
-                )?);
-                if msg.sender.eq_ignore_ascii_case(&msg.new_admin) {
-                    return Err(
-                        wasm::INVALID.wrap("new admin is the same as the old")
-                    );
-                }
-                let sender = sign(&msg.sender, "sender")?;
-                let policy = self.policy(ctx, &msg.sender);
-                self.set_admin(state, &contract, &sender, &admin, policy)?;
-                done
-            }
-            "MsgClearAdmin" => {
-                let msg: MsgClearAdmin = read(bytes)?;
-                parse_address(&msg.sender, "sender")?;
-                let contract = parse_address(&msg.contract, "contract")?;
-                let sender = sign(&msg.sender, "sender")?;
-                let policy = self.policy(ctx, &msg.sender);
-                self.set_admin(state, &contract, &sender, "", policy)?;
-                done
-            }
-            "MsgUpdateContractLabel" => {
-                let msg: MsgUpdateContractLabel = read(bytes)?;
-                parse_address(&msg.sender, "sender")?;
-                check_label(&msg.new_label)?;
-                let contract = parse_address(&msg.contract, "contract")?;
-                let sender = sign(&msg.sender, "sender")?;
-                let policy = self.policy(ctx, &msg.sender);
-                self.set_label(
-                    state,
-                    &contract,
-                    &sender,
-                    &msg.new_label,
-                    policy,
-                )?;
-                done
-            }
-            "MsgUpdateInstantiateConfig" => {
-                let msg: MsgUpdateInstantiateConfig = read(bytes)?;
-                parse_address(&msg.sender, "sender")?;
-                check_code_id(msg.code_id)?;
-                check_permission(&msg.new_instantiate_permission)?;
-                let config =
-                    msg.new_instantiate_permission.ok_or_else(|| {
-                        sdk::INVALID_REQUEST
-                            .wrap("instantiate permission is required")
-                    })?;
-                let sender = sign(&msg.sender, "sender")?;
-                let policy = self.policy(ctx, &msg.sender);
-                self.set_access_config(
-                    state,
-                    msg.code_id,
-                    &sender,
-                    config,
-                    policy,
-                )?;
-                done
-            }
-            "MsgUpdateParams" => {
-                let msg: MsgUpdateParams = read(bytes)?;
-                parse_address(&msg.authority, "authority")?;
-                msg.params.validate()?;
-                sign(&msg.authority, "authority")?;
-                self.check_authority(&msg.authority)?;
-                self.set_params(state, &msg.params)?;
-                done
-            }
-            "MsgPinCodes" => {
-                let msg: MsgPinCodes = read(bytes)?;
-                parse_address(&msg.authority, "authority")?;
-                check_code_ids(&msg.code_ids)?;
-                sign(&msg.authority, "authority")?;
-                self.check_authority(&msg.authority)?;
-                msg.code_ids
-                    .iter()
-                    .try_for_each(|id| self.pin_code(state, *id))?;
-                done
-            }
-            "MsgUnpinCodes" => {
-                let msg: MsgUnpinCodes = read(bytes)?;
-                parse_address(&msg.authority, "authority")?;
-                check_code_ids(&msg.code_ids)?;
-                sign(&msg.authority, "authority")?;
-                self.check_authority(&msg.authority)?;
-                msg.code_ids
-                    .iter()
-                    .try_for_each(|id| self.unpin_code(state, *id))?;
-                done
-            }
-            "MsgSudoContract" => {
-                let msg: MsgSudoContract = read(bytes)?;
-                parse_address(&msg.authority, "authority")?;
-                let contract = parse_address(&msg.contract, "contract")?;
-                check_payload(&msg.msg)?;
-                sign(&msg.authority, "authority")?;
-                self.check_authority(&msg.authority)?;
-                let data = self.sudo(ctx, state, &contract, &msg.msg)?;
-                Ok(MsgSudoContractResponse {
-                    data: data.unwrap_or_default(),
-                }
-                .encode_to_vec())
-            }
-            "MsgStoreAndInstantiateContract" => {
-                let msg: MsgStoreAndInstantiateContract = read(bytes)?;
-                parse_address(&msg.authority, "authority")?;
-                check_label(&msg.label)?;
-                let funds = parse_funds(&msg.funds)?;
-                let admin = parse_admin(&msg.admin)?;
-                let proof = [&msg.source, &msg.builder].map(|s| s.is_empty());
-                if proof.contains(&true)
-                    && (proof != [true; 2] || !msg.code_hash.is_empty())
-                {
-                    return Err(Error::undefined(
-                        "source and builder are required",
-                    )
-                    .wrap("code verification info"));
-                }
-                check_payload(&msg.msg)?;
-                check_code(&msg.wasm_byte_code)?;
-                check_permission(&msg.instantiate_permission)?;
-                let creator = sign(&msg.authority, "authority")?;
-                let policy = self.policy(ctx, &msg.authority);
-                let (code_id, _) = self.store_code(
-                    ctx,
-                    state,
-                    &creator,
-                    &msg.wasm_byte_code,
-                    msg.instantiate_permission,
-                    policy,
-                )?;
-                let (contract, data) = self.instantiate(
-                    ctx,
-                    state,
-                    Instantiate {
-                        code_id,
-                        creator: &creator,
-                        admin: &admin,
-                        msg: &msg.msg,
-                        label: &msg.label,
-                        funds: &funds,
-                        address: AddressKind::Classic,
-                    },
-                    policy,
-                )?;
-                Ok(MsgStoreAndInstantiateContractResponse {
-                    address: address::encode(&contract),
-                    data: data.unwrap_or_default(),
-                }
-                .encode_to_vec())
-            }
-            "MsgStoreAndMigrateContract" => {
-                let msg: MsgStoreAndMigrateContract = read(bytes)?;
-                parse_address(&msg.authority, "authority")?;
-                let contract = parse_address(&msg.contract, "contract")?;
-                check_payload(&msg.msg)?;
-                check_code(&msg.wasm_byte_code)?;
-                check_permission(&msg.instantiate_permission)?;
-                let caller = sign(&msg.authority, "authority")?;
-                let policy = self.policy(ctx, &msg.authority);
-                let (code_id, checksum) = self.store_code(
-                    ctx,
-                    state,
-                    &caller,
-                    &msg.wasm_byte_code,
-                    msg.instantiate_permission,
-                    policy,
-                )?;
-                let data = self.migrate(
-                    ctx, state, &contract, &caller, code_id, &msg.msg, policy,
-                )?;
-                Ok(MsgStoreAndMigrateContractResponse {
-                    code_id,
-                    checksum,
-                    data: data.unwrap_or_default(),
-                }
-                .encode_to_vec())
-            }
-            "MsgAddCodeUploadParamsAddresses" => {
-                let msg: MsgAddCodeUploadParamsAddresses = read(bytes)?;
-                parse_address(&msg.authority, "authority")?;
-                validate_addresses(&msg.addresses)?;
-                sign(&msg.authority, "authority")?;
-                self.check_authority(&msg.authority)?;
-                self.change_upload_addresses(state, |addresses| {
-                    for new in msg.addresses {
-                        if !addresses.contains(&new) {
-                            addresses.push(new);
-                        }
-                    }
-                })?;
-                done
-            }
-            "MsgRemoveCodeUploadParamsAddresses" => {
-                let msg: MsgRemoveCodeUploadParamsAddresses = read(bytes)?;
-                parse_address(&msg.authority, "authority")?;
-                validate_addresses(&msg.addresses)?;
-                sign(&msg.authority, "authority")?;
-                self.check_authority(&msg.authority)?;
-                self.change_upload_addresses(state, |addresses| {
-                    addresses.retain(|a| !msg.addresses.contains(a))
-                })?;
-                done
-            }
-            _ => Err(wasm::INVALID_MSG.wrap(format!(
-                "Cannot unpack proto message with type URL: {TYPE_PREFIX}{name}"
-            ))),
-        }
+        with_message_type!(name, run, Err(cannot_unpack(name)))
     }
 
     /// Runs a message of this module in a transaction. The caller branches the
@@ -577,7 +814,7 @@ impl Module for WasmHost {
             tx_index: tx_index(store, block)?,
             ..Ctx::new(block)
         };
-        let signer = parse_address(sender, "sender")?;
+        let signer = parse_address(sender.as_bytes(), "sender")?;
         let mut events = vec![];
         let mut branch = Overlay::new(&*store as &dyn KvRead);
         let state = &mut State {
@@ -607,7 +844,7 @@ impl Module for WasmHost {
         let contract = path.strip_prefix("smart/").ok_or_else(|| {
             types::Error::Unsupported(format!("wasm query {path}"))
         })?;
-        let contract = parse_address(contract, "contract")?;
+        let contract = parse_address(contract.as_bytes(), "contract")?;
         let state = &mut State {
             store: &mut Overlay::new(store),
             gas: &mut TxGas::finite(GAS_LIMIT),
@@ -627,4 +864,105 @@ fn tx_index(store: &dyn KvRead, block: &BlockCtx) -> types::Result<Option<u32>> 
     let height = u64::from_be_bytes(height.try_into().map_err(|_| corrupt())?);
     let next = u32::from_be_bytes(next.try_into().map_err(|_| corrupt())?);
     Ok((height == block.height).then(|| next.saturating_sub(1)))
+}
+
+#[cfg(test)]
+mod tests {
+    use sha2::{Digest, Sha256};
+
+    use super::*;
+
+    /// Go's `unicode.IsPrint` over every character gives this hash.
+    #[test]
+    fn printable_characters_are_those_of_go() {
+        let printable: Vec<u8> =
+            ('\0'..=char::MAX).map(|c| is_printable(c) as u8).collect();
+        assert_eq!(printable.iter().filter(|p| **p == 1).count(), 159_613);
+        assert_eq!(
+            hex::encode(Sha256::digest(&printable)),
+            "e7ffd6a8217a5c864cd75d7e6ff0a52f972812dc7691421114fa50394ed874d7"
+        );
+    }
+
+    fn code(result: Result<()>) -> String {
+        match result {
+            Ok(()) => "ok".into(),
+            Err(Error::Panic(_)) => "panic".into(),
+            Err(e) => e.redacted().unwrap(),
+        }
+    }
+
+    #[test]
+    fn labels_are_checked_as_bytes() {
+        assert_eq!(code(check_label("a\u{300}".as_bytes())), "ok");
+        assert_eq!(code(check_label(b"a\xff")), "codespace: wasm, code: 14");
+        assert_eq!(code(check_label(b"")), "codespace: wasm, code: 12");
+        assert_eq!(code(check_label(&[b'a'; 129])), "codespace: wasm, code: 13");
+    }
+
+    #[test]
+    fn amounts_follow_go_text_rules() {
+        let check = |amount: &str| {
+            let coin = proto::Coin {
+                denom: "unibi".into(),
+                amount: amount.into(),
+            };
+            read_funds("Msg", &[coin])
+                .and_then(check_funds)
+                .map(|c| c[0].amount)
+        };
+        for (text, want) in [("010", 8u64), ("0x10", 16), ("1_0", 10), ("+3", 3)]
+        {
+            assert_eq!(check(text).unwrap(), U256::from(want), "{text}");
+        }
+        let failed = |text: &str| code(check(text).map(|_| ()));
+        assert_eq!(failed("09"), "codespace: wasm, code: 10");
+        assert_eq!(failed("-1"), "codespace: sdk, code: 10");
+        assert_eq!(failed("0"), "codespace: sdk, code: 10");
+        assert_eq!(failed(""), "panic");
+    }
+
+    #[test]
+    fn a_source_reference_is_whole_or_absent() {
+        let (uri, image) = (&b"https://a.b/c"[..], &b"a.b/c:1"[..]);
+        for (source, builder, hash, good) in [
+            (&b""[..], &b""[..], None, true),
+            (b"", b"", Some(&b""[..]), true),
+            (uri, image, Some(b"hash"), true),
+            (uri, image, Some(b""), true),
+            (uri, image, None, false),
+            (uri, b"", Some(b"hash"), false),
+            (b"", image, Some(b"hash"), false),
+            (b"", b"", Some(b"hash"), false),
+        ] {
+            assert_eq!(check_source(source, builder, hash).is_ok(), good);
+        }
+    }
+
+    #[test]
+    fn messages_are_checked_without_a_host() {
+        let sender = address::encode(&[1; 20]);
+        let mut msg = MsgExecuteContract {
+            sender: sender.clone().into(),
+            contract: sender.into(),
+            msg: b"{}".to_vec(),
+            funds: vec![],
+        };
+        let check = |msg: &MsgExecuteContract| {
+            let type_url = format!("{TYPE_PREFIX}MsgExecuteContract");
+            validate_message(&AnyMsg {
+                type_url,
+                value: msg.encode_to_vec(),
+            })
+        };
+        assert_eq!(check(&msg).unwrap(), [1; 20]);
+        msg.msg = b"{".to_vec();
+        assert!(check(&msg).is_err());
+        let type_url = format!("{TYPE_PREFIX}MsgNope");
+        assert!(validate_message(&AnyMsg {
+            type_url,
+            value: vec![]
+        })
+        .is_err());
+    }
 }

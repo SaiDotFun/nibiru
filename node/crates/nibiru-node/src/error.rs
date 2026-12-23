@@ -61,20 +61,25 @@ impl From<TxError> for Error {
 
 impl From<wasm::Error> for Error {
     fn from(e: wasm::Error) -> Self {
+        let log = e.to_string();
         match e {
             wasm::Error::OutOfGas => Error::OutOfGas,
             wasm::Error::Abci {
-                codespace,
-                code,
-                message,
-                ..
+                codespace, code, ..
             } => Error::Abci {
                 codespace,
                 code,
-                log: message,
+                log,
             },
             wasm::Error::Panic(log) => fees::sdk::panicked(log).into(),
             wasm::Error::Store(log) => Error::Node(log),
         }
     }
+}
+
+/// Whether a contract call failed with an error of the contract or its VM.
+pub(crate) fn execute_failed(error: &wasm::Error) -> bool {
+    let failed = &wasm::wasm::EXECUTE_FAILED;
+    matches!(error, wasm::Error::Abci { codespace, code, .. }
+        if codespace == failed.codespace && *code == failed.code)
 }

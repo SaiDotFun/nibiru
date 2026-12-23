@@ -14,9 +14,8 @@ use serde::Serialize;
 use serde_json::value::RawValue;
 
 use crate::error::{no_such_code, no_such_contract, sdk, wasm, Error, Result};
-use crate::gojson::{self, Bytes};
+use crate::gojson::{self, object, Bytes, Raw};
 use crate::host::{Branch, Chain, Ctx, State, WasmHost};
-use crate::wire::messages;
 use crate::{address, keys, wire};
 
 /// A query that the rest of the node answers.
@@ -36,11 +35,11 @@ pub enum ChainQuery {
     },
 }
 
-messages! {
+object! {
     XContract { role: String, }
     Request {
         bank: Option<Bank>,
-        #[serde(deserialize_with = "gojson::raw")] custom: Option<String>,
+        custom: Raw,
         ibc: Option<Empty>,
         staking: Option<Staking>,
         stargate: Option<Stargate>,
@@ -78,12 +77,12 @@ messages! {
     Stargate { path: String, data: Bytes, }
     Wasm {
         smart: Option<Smart>,
-        raw: Option<Raw>,
+        raw: Option<RawKey>,
         contract_info: Option<Contract>,
         code_info: Option<Code>,
     }
     Smart { contract_addr: String, msg: Bytes, }
-    Raw { contract_addr: String, key: Option<Bytes>, }
+    RawKey { contract_addr: String, key: Option<Bytes>, }
     Contract { contract_addr: String, }
     Code { code_id: u64, }
 }
@@ -175,7 +174,8 @@ fn unsupported(kind: &str) -> Error {
 }
 
 fn parse_address(text: &str) -> Result<Vec<u8>> {
-    address::decode(text).map_err(|_| sdk::INVALID_ADDRESS.wrap(text))
+    address::decode(text)
+        .map_err(|_| sdk::INVALID_ADDRESS.wrap(text.to_string()))
 }
 
 /// Answers a custom query of a contract that has a role: the address of the
@@ -188,7 +188,7 @@ fn role_query(
     caller: &[u8],
     query: &Request,
 ) -> Result<Option<Vec<u8>>> {
-    let Some(query) = &query.custom else {
+    let Some(query) = &query.custom.0 else {
         return Ok(None);
     };
     // Go looks up the caller's role without gas. An empty role is none.
@@ -218,6 +218,7 @@ fn role_query(
 impl WasmHost {
     /// Answers one query with its own gas limit. A failure becomes the
     /// redacted answer, unless it must stop the calling contract too.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn query_from_contract(
         &self,
         ctx: &Ctx,
@@ -277,7 +278,7 @@ impl WasmHost {
             bank_query(query)
                 .map(ChainQuery::Bank)
                 .ok_or_else(|| unsupported("unknown BankQuery variant"))?
-        } else if let Some(data) = query.custom {
+        } else if let Some(data) = query.custom.0 {
             let role = String::new();
             ChainQuery::Custom { role, data }
         } else if query.ibc.is_some() {
@@ -313,7 +314,7 @@ impl WasmHost {
                 return Err(wasm::INVALID.wrap("json msg"));
             }
             self.query_smart(ctx, state, &contract, &msg.0)
-        } else if let Some(Raw { contract_addr, key }) = query.raw {
+        } else if let Some(RawKey { contract_addr, key }) = query.raw {
             let contract = parse_address(&contract_addr)?;
             let Some(key) = key else { return Ok(vec![]) };
             let key =

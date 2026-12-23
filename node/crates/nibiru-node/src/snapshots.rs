@@ -33,7 +33,7 @@ impl NodeSnapshots {
     /// Starts a snapshot if one is due after the block of this height.
     pub fn after_block(
         &self,
-        store: &FlatStore,
+        store: &Arc<FlatStore>,
         wasm: &Arc<WasmHost>,
     ) -> Result<()> {
         let view = store.latest()?;
@@ -43,7 +43,7 @@ impl NodeSnapshots {
         let hashes = code_hashes(&view)?;
         let wasm = wasm.clone();
         self.adapter
-            .create_in_background(view, self.keep, move |out| {
+            .create_in_background(store, self.keep, move |out| {
                 write_codes(&wasm, &hashes, out)
             });
         Ok(())

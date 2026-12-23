@@ -187,15 +187,19 @@ impl Chain for TestChain {
         match query {
             ChainQuery::Bank(BankQuery::Balance { address, denom }) => {
                 let address = decode_address(address)
-                    .map_err(|_| sdk::INVALID_ADDRESS.wrap(address))?;
+                    .map_err(|_| sdk::INVALID_ADDRESS.wrap(address.clone()))?;
                 let amount =
                     NativeBank.balance(&store, &address, denom)?.to_string();
+                // Go fails after the read, so its gas counts.
+                if nibiru_node_fees::validate_denom(denom).is_err() {
+                    return Err(Error::Panic("invalid denom".into()));
+                }
                 let amount = BTreeMap::from([("amount", coin(denom, amount))]);
                 Ok(wire::to_json(&amount))
             }
             ChainQuery::Bank(BankQuery::AllBalances { address }) => {
                 let address = decode_address(address)
-                    .map_err(|_| sdk::INVALID_ADDRESS.wrap(address))?;
+                    .map_err(|_| sdk::INVALID_ADDRESS.wrap(address.clone()))?;
                 let prefix =
                     [&[2, address.len() as u8], address.as_slice()].concat();
                 let start = store_key("bank", &prefix);
@@ -328,6 +332,7 @@ fn repeats_recordings() {
     let mut paths: Vec<_> = std::fs::read_dir(dir)
         .unwrap()
         .map(|f| f.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|e| e == "jsonl"))
         .collect();
     paths.sort();
     assert!(!paths.is_empty());
@@ -336,6 +341,21 @@ fn repeats_recordings() {
         .filter(|path| std::panic::catch_unwind(|| replay(path)).is_err())
         .collect();
     assert!(failed.is_empty(), "{failed:?}");
+}
+
+/// The errors whose text is not Go's yet. A contract can read such text through
+/// the EVM's Wasm precompile.
+fn known_text_difference(go: &str) -> Option<&'static str> {
+    [
+        ("code verification info", "source reference"),
+        ("json: ", "contract JSON"),
+        ("illegal base64", "contract JSON"),
+        ("invalid reply_on", "contract JSON"),
+        ("invalid vote option", "contract JSON"),
+    ]
+    .iter()
+    .find(|(text, _)| go.contains(text))
+    .map(|(_, kind)| *kind)
 }
 
 fn replay(path: &Path) {
@@ -354,6 +374,7 @@ fn replay(path: &Path) {
     let (host, _dir) = new_host(&header.authority);
 
     let mut problems = vec![];
+    let mut texts = BTreeMap::<&str, usize>::new();
     let mut count = 0;
     for line in lines {
         let step: Step = serde_json::from_str(line).unwrap();
@@ -410,6 +431,7 @@ fn replay(path: &Path) {
         };
         let mut batch = branch.into_batch();
 
+        let before = problems.len();
         let mut differ = |what: &str, got: String, want: String| {
             if got != want {
                 problems.push(format!(
@@ -437,9 +459,11 @@ fn replay(path: &Path) {
             format!("{codespace}/{code}"),
             format!("{}/{}", step.codespace, step.code),
         );
-        // The text of JSON errors is not Go's. It is not part of consensus.
-        if step.kind != "encode" && !step.name.ends_with("echo") {
-            differ("log", failure, step.log.clone());
+        if failure != step.log {
+            match known_text_difference(&step.log) {
+                Some(kind) => *texts.entry(kind).or_default() += 1,
+                None => differ("log", failure, step.log.clone()),
+            }
         }
         differ("gas", gas.used().to_string(), step.gas_used.to_string());
         if let Ok(data) = &result {
@@ -474,9 +498,19 @@ fn replay(path: &Path) {
             format!("{:#?}", text(&batch)),
             format!("{:#?}", text(&want)),
         );
+        // Such a call must differ, so that it is not forgotten when it no
+        // longer does. It leaves no other trace here.
+        if step.name.starts_with("expected difference: ") {
+            assert!(problems.len() > before, "{} is equal now", step.name);
+            problems.truncate(before);
+        }
         // Go's records keep one difference from hiding in later calls.
         apply(want, &mut store).unwrap();
     }
+    println!(
+        "{}: {count} calls, error text differs: {texts:?}",
+        path.display()
+    );
     assert!(count > 100, "only {count} calls recorded");
     assert!(
         problems.is_empty(),
@@ -526,13 +560,13 @@ fn role_callbacks_commit_or_leave_no_trace() {
             .unwrap()
     };
     let code = MsgStoreCode {
-        sender: sender.clone(),
+        sender: sender.clone().into(),
         wasm_byte_code: repo_file("x/wasm/testdata/reflect.wasm"),
         instantiate_permission: None,
     };
     run("MsgStoreCode", code.encode_to_vec());
     let init = MsgInstantiateContract {
-        sender,
+        sender: sender.into(),
         code_id: 1,
         label: "x".into(),
         msg: b"{}".to_vec(),
@@ -631,14 +665,14 @@ fn a_called_contract_does_not_inherit_the_signer() {
             .unwrap();
     };
     let code = MsgStoreCode {
-        sender: sender.clone(),
+        sender: sender.clone().into(),
         wasm_byte_code: repo_file("x/wasm/testdata/reflect.wasm"),
         instantiate_permission: None,
     };
     run("MsgStoreCode", code.encode_to_vec());
     for label in ["a", "b"] {
         let init = MsgInstantiateContract {
-            sender: sender.clone(),
+            sender: sender.clone().into(),
             code_id: 1,
             label: label.into(),
             msg: b"{}".to_vec(),
@@ -689,8 +723,8 @@ fn a_called_contract_does_not_inherit_the_signer() {
     // What A starts has none, also when A sends such a message.
     state.events.clear();
     let execute = MsgExecuteContract {
-        sender: sender.clone(),
-        contract: encode_address(&a),
+        sender: sender.clone().into(),
+        contract: encode_address(&a).into(),
         msg: msg.into_bytes(),
         ..Default::default()
     };
@@ -737,7 +771,7 @@ fn code_of_up_to_3_mib_is_stored() {
     let mut upload = |size: usize| {
         let sender = encode_address(&[1; 20]);
         let code = MsgStoreCode {
-            sender: sender.clone(),
+            sender: sender.clone().into(),
             wasm_byte_code: padded(size),
             instantiate_permission: None,
         };
@@ -850,4 +884,36 @@ fn faults_of_the_node_are_not_contract_failures() {
             "{error:?}"
         );
     }
+}
+
+/// A refused custom part refuses the whole message, so its burn does not run.
+/// This follows `XHost` in x/wasm/keeper/x_contract_grants.go. In a node without
+/// it the burn still runs, so the recorded calls leave this case out.
+#[test]
+fn a_custom_part_decides_the_whole_message() {
+    let (host, _dir) = new_host("");
+    let block = BlockCtx::default();
+    let contract = [3; 32];
+    let mut store = MemStore::default();
+    let coin = |amount: u64| Coin::new("uusd", U256::from(amount));
+    NativeBank.mint(&mut store, &contract, &[coin(5)]).unwrap();
+    let left = |json: &str| {
+        let mut branch = Overlay::new(&store as &dyn KvRead);
+        let state = &mut State {
+            store: &mut branch,
+            gas: &mut TxGas::finite(1_000_000),
+            events: &mut vec![],
+        };
+        let msg = gojson::from_slice(json.as_bytes()).unwrap();
+        let result = host.dispatch(&Ctx::new(&block), state, &contract, msg);
+        let left = NativeBank.balance(&branch, &contract, "uusd").unwrap();
+        (result.map_err(|e| e.redacted().unwrap()), left)
+    };
+    let burn = r#""bank":{"burn":{"amount":[{"denom":"uusd","amount":"2"}]}}"#;
+    let unknown = Err("codespace: wasm, code: 20".to_string());
+    for custom in ["{}", "null"] {
+        let both = left(&format!(r#"{{"custom":{custom},{burn}}}"#));
+        assert_eq!(both, (unknown.clone(), U256::from(5)));
+    }
+    assert_eq!(left(&format!("{{{burn}}}")), (Ok(vec![]), U256::from(3)));
 }

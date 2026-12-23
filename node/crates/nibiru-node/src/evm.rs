@@ -198,7 +198,7 @@ impl WasmContracts for Contracts<'_> {
             .query_smart(&Ctx::new(state.block), run, contract, msg)
             .map_err(|e| match e {
                 wasm::Error::OutOfGas => WasmError::OutOfGas,
-                wasm::Error::Abci { message, .. } => WasmError::Failed(message),
+                e @ wasm::Error::Abci { .. } => WasmError::Failed(e.to_string()),
                 wasm::Error::Panic(text) => WasmError::Panicked(text),
                 wasm::Error::Store(e) => WasmError::Node(types::Error::Store(e)),
             })

@@ -11,7 +11,7 @@ use nibiru_bft_p2p::{
     SwitchConfig,
 };
 use nibiru_bft_types::Bytes;
-use tokio::task::JoinHandle;
+use tokio::task::{spawn_blocking, JoinHandle};
 use tokio::time::{sleep, timeout};
 
 use crate::gossip::encode;
@@ -27,18 +27,26 @@ struct Node {
 }
 
 async fn start(height: i64) -> Node {
+    start_with(height, Config::default(), &[]).await
+}
+
+async fn start_with(
+    height: i64,
+    config: Config,
+    unconditional: &[NodeId],
+) -> Node {
     let app = Arc::new(App::default());
     let limits = TxLimits {
         max_bytes: i64::MAX,
         max_gas: -1,
     };
-    let config = Config::default();
     let pool = Arc::new(Pool::new(app.clone(), config.clone(), height, limits));
     let key = PrivateKey::generate();
     let id = NodeId::from(key.public());
     let info = NodeInfo::new(id, "chain", "test", "tcp://127.0.0.1:26656");
     let settings = SwitchConfig {
         allow_duplicate_ip: true,
+        unconditional: unconditional.iter().copied().collect(),
         conn: ConnConfig {
             send_rate: 0,
             recv_rate: 0,
@@ -115,6 +123,27 @@ async fn waits_for_a_peer_that_is_behind() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn sends_to_the_next_peer_when_one_leaves() {
+    let config = Config {
+        max_gossip_others: 1,
+        ..Config::default()
+    };
+    let (b, c, d) = (start(0).await, start(0).await, start(0).await);
+    let a = start_with(0, config, &[d.addr.id]).await;
+    a.pool.check_tx(tx(0), None).unwrap();
+    a.switch.dial(b.addr).await.unwrap();
+    reaches(&b.pool, 1).await;
+    a.switch.dial(c.addr).await.unwrap();
+    // It gets all of them, whatever the limit.
+    a.switch.dial(d.addr).await.unwrap();
+    reaches(&d.pool, 1).await;
+    sleep(Duration::from_millis(300)).await;
+    assert_eq!(c.pool.size().0, 0);
+    a.switch.peer(&b.addr.id).unwrap().stop();
+    reaches(&c.pool, 1).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn drops_a_peer_that_sends_nonsense() {
     let (a, b) = (start(0).await, start(0).await);
     a.switch.dial(b.addr).await.unwrap();
@@ -171,6 +200,27 @@ async fn ends_with_an_error_if_the_application_fails() {
     let ended = timeout(Duration::from_secs(20), b.running).await;
     let error = ended.expect("ends").unwrap().unwrap_err();
     assert!(error.to_string().contains("the disk is full"), "{error}");
+}
+
+/// The transaction comes from this node's own user, and there are no peers.
+#[tokio::test(flavor = "multi_thread")]
+async fn ends_if_the_application_fails_for_a_local_transaction() {
+    let node = start(0).await;
+    node.app.fails.store(true, SeqCst);
+    node.pool.check_tx(tx(0), None).unwrap_err();
+    let ended = timeout(Duration::from_secs(20), node.running).await;
+    let error = ended.expect("ends").unwrap().unwrap_err();
+    assert!(error.to_string().contains("the disk is full"), "{error}");
+
+    let node = start(0).await;
+    // The application panics if it is asked now.
+    node.app.in_block.store(true, SeqCst);
+    let pool = node.pool.clone();
+    let checked = spawn_blocking(move || pool.check_tx(tx(0), None)).await;
+    assert!(checked.unwrap_err().is_panic());
+    let ended = timeout(Duration::from_secs(20), node.running).await;
+    let error = ended.expect("ends").unwrap().unwrap_err();
+    assert!(error.to_string().contains("panicked"), "{error}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

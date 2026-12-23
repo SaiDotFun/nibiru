@@ -50,8 +50,20 @@ impl Validator {
 }
 
 fn public_key(key: Option<crypto::PublicKey>) -> Result<PublicKey> {
-    PublicKey::try_from(key.unwrap_or_default())
-        .map_err(|e| Error::Invalid(e.to_string()))
+    use crypto::public_key::Sum;
+    let key = key.unwrap_or_default();
+    // Nibiru's consensus parameters allow only ed25519.
+    let other = match &key.sum {
+        Some(Sum::Secp256k1(_)) => Some("secp256k1"),
+        Some(Sum::Mldsa65(_)) => Some("ml_dsa_65"),
+        Some(Sum::Ed25519(_)) | None => None,
+    };
+    if let Some(kind) = other {
+        return Err(Error::Invalid(format!(
+            "validator key type {kind} is not supported"
+        )));
+    }
+    PublicKey::try_from(key).map_err(|e| Error::Invalid(e.to_string()))
 }
 
 impl TryFrom<pb::Validator> for Validator {
@@ -423,6 +435,41 @@ impl From<&ValidatorSet> for pb::ValidatorSet {
             proposer: set.proposer().map(Into::into),
             // Not sent. The receiver adds it up.
             total_voting_power: 0,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ConsensusParams;
+    use crypto::public_key::Sum;
+    use nibiru_bft_proto::types::{ConsensusParams as Update, ValidatorParams};
+
+    #[test]
+    fn names_the_key_type_it_does_not_support() {
+        for (kind, sum) in [
+            ("secp256k1", Sum::Secp256k1(vec![2; 33].into())),
+            ("ml_dsa_65", Sum::Mldsa65(vec![1; 1952].into())),
+        ] {
+            let want = format!("validator key type {kind} is not supported");
+            let validator = pb::Validator {
+                pub_key: Some(crypto::PublicKey { sum: Some(sum) }),
+                ..Default::default()
+            };
+            let err = Validator::try_from(validator).unwrap_err();
+            assert!(err.to_string().contains(&want), "{err}");
+
+            // A change of the parameters that allows this type.
+            let update = Update {
+                validator: Some(ValidatorParams {
+                    pub_key_types: vec!["ed25519".into(), kind.into()],
+                }),
+                ..Default::default()
+            };
+            let params = ConsensusParams::default().updated(&update).unwrap();
+            let err = params.validate().unwrap_err();
+            assert!(err.to_string().contains(&want), "{err}");
         }
     }
 }

@@ -30,7 +30,9 @@ pub(crate) fn answer(
     };
     let answer = answer.map_err(|error| match error.into() {
         // Go's gRPC errors have no code that a contract could see.
-        wasm::Error::Abci { message, .. } => wasm::Error::undefined(message),
+        error @ wasm::Error::Abci { .. } => {
+            wasm::Error::undefined(error.to_string())
+        }
         error => error,
     })?;
     json(path, &answer).map(Some)

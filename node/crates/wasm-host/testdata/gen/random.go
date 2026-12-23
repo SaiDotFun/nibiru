@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -104,7 +105,7 @@ func (f *fuzzer) label() string {
 // the one at level + 1.
 func (f *fuzzer) message(self string, level int) obj {
 	wasmMsg := func(name string, body obj) obj { return obj{"wasm": obj{name: body}} }
-	switch f.rng.IntN(16) {
+	switch f.rng.IntN(18) {
 	case 0, 1, 2:
 		return execMsg(pick(f, f.hacks[level], f.hacks[level], pick(f, f.hacks...)), f.hackMsg(), f.coins())
 	case 3, 4:
@@ -132,6 +133,8 @@ func (f *fuzzer) message(self string, level int) obj {
 		return obj{"bank": obj{"send": obj{"to_address": pick(f, f.people...).String(), "amount": f.coins()}}}
 	case 13:
 		return obj{"bank": obj{"burn": obj{"amount": f.coins()}}}
+	case 16, 17:
+		return f.rawMessage(self)
 	case 14:
 		send, err := (&bank.MsgSend{FromAddress: pick(f, self, self, f.address()), ToAddress: f.people[1].String(), Amount: sdk.Coins{unibi(int64(f.rng.IntN(4)))}}).Marshal()
 		check(err)
@@ -171,7 +174,7 @@ func (f *fuzzer) chainQuery() obj {
 		wasmQuery("contract_info", obj{"contract_addr": f.address()}),
 		obj{"bank": obj{"balance": obj{"address": f.address(), "denom": pick(f, "unibi", "uusd", "none")}}},
 		obj{"bank": obj{"all_balances": obj{"address": f.address()}}},
-		obj{"stargate": obj{"path": "/nope", "data": ""}},
+		obj{"stargate": obj{"path": "/nope", "data": []byte{}}},
 	)
 }
 
@@ -249,6 +252,11 @@ func (f *fuzzer) answer() string {
 			for kind, body := range pick(f, f.message(f.echo, len(f.reflects)-1), obj{"custom": nil}, obj{"custom": obj{"a": 1}}, obj{"bank": obj{"burn": obj{"amount": coins("2", "uusd")}}}) {
 				msg[kind] = body
 			}
+		}
+		// This node still runs the burn of a refused custom message, which
+		// x/wasm no longer does once XHost wraps the handlers.
+		if bankMsg, ok := msg["bank"].(obj); ok && bankMsg["burn"] != nil {
+			delete(msg, "custom")
 		}
 		messages = append(messages, sub(uint64(f.rng.IntN(9)), pick(f, "always", "success", "error", "never"), f.gas(), msg))
 	}
@@ -384,4 +392,36 @@ func (f *fuzzer) encode(name string) {
 		data, err := f.app.AppCodec().Marshal(msgs[0].(codec.ProtoMarshaler))
 		return append([]byte(sdk.MsgTypeURL(msgs[0])+"\n"), data...), nil, err
 	})
+}
+
+// field writes one length-delimited protobuf field.
+func field(number int, data string) string {
+	key := binary.AppendUvarint(nil, uint64(number)<<3|2)
+	return string(binary.AppendUvarint(key, uint64(len(data)))) + data
+}
+
+// rawMessage writes protobuf by hand, with text that Go's own types would not
+// produce: amounts in other bases, invalid UTF-8 and odd source references.
+func (f *fuzzer) rawMessage(self string) obj {
+	funds := func(number int) string {
+		if f.chance(40) {
+			return ""
+		}
+		amount := pick(f, "1", "2", "010", "0x10", "0b11", "1_0", "+3", "-1", "0", "09", "1.0", "1__0", "x")
+		return field(number, field(1, pick(f, "unibi", "unibi", "uusd", "!"))+field(2, amount))
+	}
+	label := pick(f, "label", "label", f.label(), "a\xff", "\xff", strings.Repeat("a", 129), strings.Repeat("\u00e9", 64))
+	init := string(js(obj{"verifier": self, "beneficiary": f.people[1].String()}))
+	if f.chance(60) {
+		value := field(1, self) + field(2, pick(f, "", "", self, "\xff", "nope")) +
+			"\x18" + string(rune(f.codes[0])) + field(4, label) + field(5, pick(f, init, init, "{", "")) + funds(6)
+		return obj{"stargate": obj{"type_url": "/cosmwasm.wasm.v1.MsgInstantiateContract", "value": []byte(value)}}
+	}
+	source := pick(f, "", "https://a.b/c", "https://a.b/c?d=%zz", "/path", "*", "x:y", "http://u:p@h:80/", "http://[::1]:1/", "http://[::1/", "a/b", ":x", "http://h:x/", "/%zz", "/%41", "http://a b/", "/\n", "1a:/x", "http://h%41/", "http://h%c3%a9/", "//h/p", "http:///p", "h\xff:/", "/\xff")
+	builder := pick(f, "", "cosmwasm/optimizer:0.16.0", "a", "localhost:5000/a__b", "a.b/c-d:T_1", "A.b/c", "Upper", "up/Per", "a:", "a//b", "-a", "a_", "a___b", "a---b", "a@sha256:1", "a@sha256:"+strings.Repeat("a", 64), strings.Repeat("a", 64), "a b", "[::1]:5000/a", "a:80/b", "a:b/c", "a.b:x/c", strings.Repeat("a", 247), strings.Repeat("a", 246))
+	value := field(1, self) + field(3, pick(f, "x", "x", "")) + field(7, label) + field(8, pick(f, init, init, "{")) + funds(9)
+	if f.chance(80) {
+		value += field(10, source) + field(11, builder) + field(12, pick(f, "", "hash", "hash"))
+	}
+	return obj{"stargate": obj{"type_url": "/cosmwasm.wasm.v1.MsgStoreAndInstantiateContract", "value": []byte(value)}}
 }

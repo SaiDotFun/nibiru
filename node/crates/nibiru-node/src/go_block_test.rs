@@ -586,13 +586,14 @@ fn governance_schedules_and_cancels_upgrades_like_the_go_node() {
                 assert_eq!(want.error, "", "{i}");
                 assert_eq!(gas.used(), want.gas, "{i}");
             }
-            Err(wasm::Error::Abci {
-                codespace,
-                code,
-                message,
-                ..
-            }) => {
-                let error = format!("{codespace}/{code}: {message}");
+            Err(
+                ref e @ wasm::Error::Abci {
+                    ref codespace,
+                    code,
+                    ..
+                },
+            ) => {
+                let error = format!("{codespace}/{code}: {e}");
                 assert_eq!(error, want.error, "{i}");
             }
             Err(error) => panic!("{i}: {error}, Go: {}", want.error),

@@ -2,8 +2,9 @@
 //! contract's answer means:
 //!
 //! - Object keys match a field in any letter case, and unknown keys are skipped.
-//! - A repeated key adds to what the earlier one set. Objects merge, and other
-//!   values are replaced.
+//! - A repeated key decodes into the value that the earlier one left, so
+//!   objects and list elements merge. A wrong type anywhere is an error, even if
+//!   a later key would replace the value.
 //! - `null` leaves strings and numbers alone and clears lists and options.
 //! - Bytes are padded base64 or a list of numbers.
 //! - Invalid UTF-8 and unpaired surrogates in strings become U+FFFD.
@@ -13,9 +14,7 @@ use std::borrow::Cow;
 use base64::alphabet::STANDARD;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use base64::Engine;
-use serde::de::value::{Error, StrDeserializer};
-use serde::de::{self, DeserializeOwned, DeserializeSeed, IgnoredAny, Visitor};
-use serde::{forward_to_deserialize_any, Deserialize, Deserializer};
+use serde::de::IgnoredAny;
 
 const MAX_DEPTH: usize = 10_000;
 /// Go ignores the bits after the last whole byte.
@@ -25,11 +24,6 @@ const BASE64: GeneralPurpose = GeneralPurpose::new(
         .with_decode_allow_trailing_bits(true)
         .with_decode_padding_mode(DecodePaddingMode::RequireCanonical),
 );
-
-/// Name under which [`Last`] asks for a value that Go decodes afresh.
-const LAST: &str = "Last";
-/// Name under which [`raw`] asks for a value's text.
-const RAW: &str = "Raw";
 
 /// Go's `json.Valid`.
 pub(crate) fn is_valid(json: &[u8]) -> bool {
@@ -44,7 +38,10 @@ pub(crate) fn is_valid(json: &[u8]) -> bool {
                 depth += 1;
                 deepest = deepest.max(depth);
             }
-            b']' | b'}' if !in_string => depth -= 1,
+            b']' | b'}' if !in_string => match depth {
+                0 => return false,
+                _ => depth -= 1,
+            },
             _ => {}
         }
     }
@@ -53,12 +50,13 @@ pub(crate) fn is_valid(json: &[u8]) -> bool {
         && serde_json::from_str::<IgnoredAny>(&replace_invalid(json)).is_ok()
 }
 
-pub(crate) fn from_slice<T: DeserializeOwned>(json: &[u8]) -> Result<T, String> {
+pub(crate) fn from_slice<T: Decode>(json: &[u8]) -> Result<T, String> {
     if !is_valid(json) {
         return Err("invalid JSON".into());
     }
-    let text = replace_invalid(json);
-    T::deserialize(Json(vec![text.trim()])).map_err(|error| error.to_string())
+    let mut value = T::default();
+    value.decode(replace_invalid(json).trim())?;
+    Ok(value)
 }
 
 /// Replaces each byte that is not UTF-8. Such a byte is only valid in a string.
@@ -77,13 +75,15 @@ fn replace_invalid(mut bytes: &[u8]) -> Cow<'_, str> {
     out.into()
 }
 
-/// The value or values given for one field, in order. All text is valid JSON
-/// without surrounding space.
-struct Json<'a>(Vec<&'a str>);
+/// A type that reads JSON into the value it already has.
+pub(crate) trait Decode: Default {
+    /// `json` is one valid value without surrounding space.
+    fn decode(&mut self, json: &str) -> Result<(), String>;
+}
 
-fn mismatch(value: &str, want: &str) -> Error {
-    let start: String = value.chars().take(20).collect();
-    de::Error::custom(format!("cannot read {start} as {want}"))
+fn mismatch(json: &str, want: &str) -> String {
+    let start: String = json.chars().take(20).collect();
+    format!("cannot read {start} as {want}")
 }
 
 /// Length of the string at the start of `text`, with its quotes.
@@ -182,267 +182,135 @@ fn fold(key: &str) -> String {
         .collect()
 }
 
-impl<'a> Json<'a> {
-    /// The values after the last `null`.
-    fn after_null(self) -> Vec<&'a str> {
-        let start = self
-            .0
+/// The fields of an object, for the `Decode` impls that [`object`] writes.
+/// `null` has none.
+pub(crate) fn decode_fields(
+    json: &str,
+    names: &[&str],
+    mut decode: impl FnMut(usize, &str) -> Result<(), String>,
+) -> Result<(), String> {
+    if json == "null" {
+        return Ok(());
+    }
+    if !json.starts_with('{') {
+        return Err(mismatch(json, "an object"));
+    }
+    let mut parts = parts(json);
+    while let (Some(key), Some(value)) = (parts.next(), parts.next()) {
+        let key = unquote(key);
+        let folded = fold(&key);
+        let field = names
             .iter()
-            .rposition(|v| *v == "null")
-            .map_or(0, |i| i + 1);
-        self.0[start..].to_vec()
-    }
-
-    /// The last value that is not `null`. Every value must pass `is`.
-    fn last(
-        &self,
-        want: &str,
-        is: impl Fn(&str) -> bool,
-    ) -> Result<Option<&'a str>, Error> {
-        let mut last = None;
-        for value in self.0.iter().filter(|v| **v != "null") {
-            if !is(value) {
-                return Err(mismatch(value, want));
-            }
-            last = Some(*value);
+            .position(|name| *name == key)
+            .or_else(|| names.iter().position(|name| *name == folded));
+        if let Some(field) = field {
+            decode(field, value)?;
         }
-        Ok(last)
     }
+    Ok(())
+}
 
-    fn string(&self) -> Result<String, Error> {
-        let last = self.last("a string", |v| v.starts_with('"'))?;
-        Ok(last.map(unquote).unwrap_or_default())
-    }
+/// Declares structs that decode from objects. A field's JSON name is its own
+/// unless `as` gives another.
+macro_rules! object {
+    ($(
+        $(#[$meta:meta])*
+        $name:ident {
+            $($(#[$note:meta])* $field:ident $(as $json:literal)?: $type:ty,)*
+        }
+    )*) => {$(
+        $(#[$meta])*
+        #[derive(Default)]
+        pub struct $name {
+            $($(#[$note])* pub $field: $type,)*
+        }
 
-    fn number<T: std::str::FromStr + Default>(&self) -> Result<T, Error> {
-        let last = self.last("a whole number", |v| v.parse::<T>().is_ok())?;
-        Ok(last.and_then(|v| v.parse().ok()).unwrap_or_default())
+        impl crate::gojson::Decode for $name {
+            #[allow(unused_assignments, unused_mut, unused_variables)]
+            fn decode(&mut self, json: &str) -> Result<(), String> {
+                let names: &[&str] = &[
+                    $(crate::gojson::object!(@name $field $($json)?),)*
+                ];
+                crate::gojson::decode_fields(json, names, |field, value| {
+                    let mut index = 0;
+                    $(
+                        if field == index {
+                            return crate::gojson::Decode::decode(
+                                &mut self.$field,
+                                value,
+                            );
+                        }
+                        index += 1;
+                    )*
+                    Ok(())
+                })
+            }
+        }
+    )*};
+    (@name $field:ident) => { stringify!($field) };
+    (@name $field:ident $json:literal) => { $json };
+}
+pub(crate) use object;
+
+impl Decode for String {
+    fn decode(&mut self, json: &str) -> Result<(), String> {
+        match json.as_bytes()[0] {
+            b'"' => *self = unquote(json),
+            _ if json == "null" => {}
+            _ => return Err(mismatch(json, "a string")),
+        }
+        Ok(())
     }
 }
 
-fn read_bytes(value: &str) -> Result<Vec<u8>, Error> {
-    if value.starts_with('[') {
-        return parts(value)
-            .map(|item| Json(vec![item]).number::<u8>())
-            .collect();
-    }
-    if !value.starts_with('"') {
-        return Err(mismatch(value, "bytes"));
-    }
-    let text = unquote(value).replace(['\r', '\n'], "");
-    BASE64.decode(text).map_err(de::Error::custom)
-}
-
-impl<'de> Deserializer<'de> for Json<'de> {
-    type Error = Error;
-
-    fn deserialize_any<V: Visitor<'de>>(self, _: V) -> Result<V::Value, Error> {
-        Err(de::Error::custom("unsupported type"))
-    }
-
-    fn deserialize_option<V: Visitor<'de>>(
-        self,
-        visitor: V,
-    ) -> Result<V::Value, Error> {
-        let values = self.after_null();
-        if values.is_empty() {
-            visitor.visit_none()
-        } else {
-            visitor.visit_some(Json(values))
-        }
-    }
-
-    fn deserialize_struct<V: Visitor<'de>>(
-        self,
-        _: &'static str,
-        fields: &'static [&'static str],
-        visitor: V,
-    ) -> Result<V::Value, Error> {
-        let mut found: Vec<(&'static str, Json)> = vec![];
-        for object in self.0.into_iter().filter(|v| *v != "null") {
-            if !object.starts_with('{') {
-                return Err(mismatch(object, "an object"));
-            }
-            let mut parts = parts(object);
-            while let (Some(key), Some(value)) = (parts.next(), parts.next()) {
-                let key = unquote(key);
-                let folded = fold(&key);
-                let field = fields
-                    .iter()
-                    .find(|f| **f == key)
-                    .or_else(|| fields.iter().find(|f| **f == folded));
-                let Some(field) = field else { continue };
-                match found.iter_mut().find(|(name, _)| name == field) {
-                    Some((_, values)) => values.0.push(value),
-                    None => found.push((field, Json(vec![value]))),
+macro_rules! literal {
+    ($($type:ty, $want:literal;)*) => {$(
+        impl Decode for $type {
+            fn decode(&mut self, json: &str) -> Result<(), String> {
+                if json != "null" {
+                    *self = json.parse().map_err(|_| mismatch(json, $want))?;
                 }
+                Ok(())
             }
         }
-        visitor.visit_map(Fields {
-            left: found.into_iter(),
-            value: None,
-        })
-    }
+    )*};
+}
+literal! {
+    u8, "a byte";
+    u32, "a whole number";
+    u64, "a whole number";
+    bool, "true or false";
+}
 
-    /// Go decodes into the elements an earlier list left behind, so elements
-    /// at the same position merge. The last list decides the length.
-    fn deserialize_seq<V: Visitor<'de>>(
-        self,
-        visitor: V,
-    ) -> Result<V::Value, Error> {
-        let mut elements: Vec<Vec<&str>> = vec![];
+impl<T: Decode> Decode for Option<T> {
+    fn decode(&mut self, json: &str) -> Result<(), String> {
+        if json == "null" {
+            *self = None;
+            return Ok(());
+        }
+        self.get_or_insert_default().decode(json)
+    }
+}
+
+impl<T: Decode> Decode for Vec<T> {
+    fn decode(&mut self, json: &str) -> Result<(), String> {
+        if json == "null" {
+            self.clear();
+            return Ok(());
+        }
+        if !json.starts_with('[') {
+            return Err(mismatch(json, "a list"));
+        }
         let mut len = 0;
-        for list in self.after_null() {
-            if !list.starts_with('[') {
-                return Err(mismatch(list, "a list"));
+        for item in parts(json) {
+            if len == self.len() {
+                self.push(T::default());
             }
-            len = 0;
-            for item in parts(list) {
-                match elements.get_mut(len) {
-                    Some(earlier) => earlier.push(item),
-                    None => elements.push(vec![item]),
-                }
-                len += 1;
-            }
-            if len == 0 {
-                elements.clear();
-            }
+            self[len].decode(item)?;
+            len += 1;
         }
-        elements.truncate(len);
-        visitor.visit_seq(Elements(elements.into_iter()))
-    }
-
-    fn deserialize_str<V: Visitor<'de>>(
-        self,
-        visitor: V,
-    ) -> Result<V::Value, Error> {
-        visitor.visit_string(self.string()?)
-    }
-
-    fn deserialize_string<V: Visitor<'de>>(
-        self,
-        visitor: V,
-    ) -> Result<V::Value, Error> {
-        self.deserialize_str(visitor)
-    }
-
-    fn deserialize_byte_buf<V: Visitor<'de>>(
-        self,
-        visitor: V,
-    ) -> Result<V::Value, Error> {
-        let mut bytes = vec![];
-        for value in self.after_null() {
-            bytes = read_bytes(value)?;
-        }
-        visitor.visit_byte_buf(bytes)
-    }
-
-    fn deserialize_u64<V: Visitor<'de>>(
-        self,
-        visitor: V,
-    ) -> Result<V::Value, Error> {
-        visitor.visit_u64(self.number()?)
-    }
-
-    fn deserialize_u32<V: Visitor<'de>>(
-        self,
-        visitor: V,
-    ) -> Result<V::Value, Error> {
-        visitor.visit_u32(self.number()?)
-    }
-
-    fn deserialize_bool<V: Visitor<'de>>(
-        self,
-        visitor: V,
-    ) -> Result<V::Value, Error> {
-        let last =
-            self.last("true or false", |v| v == "true" || v == "false")?;
-        visitor.visit_bool(last == Some("true"))
-    }
-
-    /// Go's enums are strings with a decoder of their own, which runs for
-    /// every value and refuses `null`.
-    fn deserialize_enum<V: Visitor<'de>>(
-        self,
-        _: &'static str,
-        names: &'static [&'static str],
-        visitor: V,
-    ) -> Result<V::Value, Error> {
-        let mut last = String::new();
-        for value in self.0 {
-            last = Json(vec![value]).string()?;
-            if !names.contains(&last.as_str()) {
-                return Err(mismatch(value, "one of the names"));
-            }
-        }
-        visitor.visit_enum(StrDeserializer::new(&last))
-    }
-
-    fn deserialize_newtype_struct<V: Visitor<'de>>(
-        self,
-        name: &'static str,
-        visitor: V,
-    ) -> Result<V::Value, Error> {
-        match name {
-            RAW => visitor.visit_str(self.0.last().unwrap_or(&"")),
-            LAST => {
-                // These decoders return early on exactly `[]` and `null`, and
-                // leave the earlier value.
-                let kept = self.0.iter().rfind(|v| !["[]", "null"].contains(v));
-                visitor.visit_newtype_struct(Json(
-                    kept.copied().into_iter().collect(),
-                ))
-            }
-            _ => visitor.visit_newtype_struct(self),
-        }
-    }
-
-    forward_to_deserialize_any! {
-        i8 i16 i32 i64 i128 u8 u16 u128 f32 f64 char bytes unit unit_struct
-        tuple tuple_struct map identifier ignored_any
-    }
-}
-
-struct Fields<'a> {
-    left: std::vec::IntoIter<(&'static str, Json<'a>)>,
-    value: Option<Json<'a>>,
-}
-
-impl<'de> de::MapAccess<'de> for Fields<'de> {
-    type Error = Error;
-
-    fn next_key_seed<K: DeserializeSeed<'de>>(
-        &mut self,
-        seed: K,
-    ) -> Result<Option<K::Value>, Error> {
-        let Some((name, value)) = self.left.next() else {
-            return Ok(None);
-        };
-        self.value = Some(value);
-        seed.deserialize(StrDeserializer::new(name)).map(Some)
-    }
-
-    fn next_value_seed<V: DeserializeSeed<'de>>(
-        &mut self,
-        seed: V,
-    ) -> Result<V::Value, Error> {
-        seed.deserialize(self.value.take().unwrap_or(Json(vec![])))
-    }
-}
-
-struct Elements<'a>(std::vec::IntoIter<Vec<&'a str>>);
-
-impl<'de> de::SeqAccess<'de> for Elements<'de> {
-    type Error = Error;
-
-    fn next_element_seed<T: DeserializeSeed<'de>>(
-        &mut self,
-        seed: T,
-    ) -> Result<Option<T::Value>, Error> {
-        self.0
-            .next()
-            .map(|values| seed.deserialize(Json(values)))
-            .transpose()
+        self.truncate(len);
+        Ok(())
     }
 }
 
@@ -450,58 +318,134 @@ impl<'de> de::SeqAccess<'de> for Elements<'de> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Bytes(pub Vec<u8>);
 
-impl<'de> Deserialize<'de> for Bytes {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct Visit;
-        impl Visitor<'_> for Visit {
-            type Value = Bytes;
-            fn expecting(
-                &self,
-                f: &mut std::fmt::Formatter,
-            ) -> std::fmt::Result {
-                f.write_str("bytes")
-            }
-            fn visit_byte_buf<E>(self, bytes: Vec<u8>) -> Result<Bytes, E> {
-                Ok(Bytes(bytes))
-            }
+impl Decode for Bytes {
+    fn decode(&mut self, json: &str) -> Result<(), String> {
+        if !json.starts_with('"') {
+            return self.0.decode(json);
         }
-        d.deserialize_byte_buf(Visit)
+        let text = unquote(json).replace(['\r', '\n'], "");
+        self.0 = BASE64.decode(text).map_err(|e| e.to_string())?;
+        Ok(())
     }
 }
 
-/// A list whose Go type has its own decoder, so repeated keys do not merge.
-pub(crate) fn last<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
-    d: D,
-) -> Result<Vec<T>, D::Error> {
-    struct Visit<T>(std::marker::PhantomData<T>);
-    impl<'de, T: Deserialize<'de>> Visitor<'de> for Visit<T> {
-        type Value = Vec<T>;
-        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("a list")
-        }
-        fn visit_newtype_struct<D: Deserializer<'de>>(
-            self,
-            d: D,
-        ) -> Result<Vec<T>, D::Error> {
-            Vec::deserialize(d)
-        }
+/// A list whose Go type has a decoder of its own: a repeated key replaces the
+/// list, except that exactly `[]` or `null` leaves it alone.
+#[derive(Clone, Debug, Default)]
+pub struct Fresh<T>(pub Vec<T>);
+
+impl<T> std::ops::Deref for Fresh<T> {
+    type Target = Vec<T>;
+    fn deref(&self) -> &Vec<T> {
+        &self.0
     }
-    d.deserialize_newtype_struct(LAST, Visit(std::marker::PhantomData))
+}
+
+impl<T: Decode> Decode for Fresh<T> {
+    fn decode(&mut self, json: &str) -> Result<(), String> {
+        if json == "[]" || json == "null" {
+            return Ok(());
+        }
+        let mut list = vec![];
+        list.decode(json)?;
+        self.0 = list;
+        Ok(())
+    }
 }
 
 /// Go's `json.RawMessage`: the text of a value, where even `null` counts.
-pub(crate) fn raw<'de, D: Deserializer<'de>>(
-    d: D,
-) -> Result<Option<String>, D::Error> {
-    struct Visit;
-    impl Visitor<'_> for Visit {
-        type Value = Option<String>;
-        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("a value")
+#[derive(Default)]
+pub struct Raw(pub Option<String>);
+
+impl Decode for Raw {
+    fn decode(&mut self, json: &str) -> Result<(), String> {
+        self.0 = Some(json.into());
+        Ok(())
+    }
+}
+
+/// Declares an enum that decodes from its names. Unlike other strings, `null`
+/// is an error.
+macro_rules! names {
+    ($(#[$meta:meta])* $name:ident { $($json:literal => $variant:ident = $value:literal,)* }) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        pub enum $name {
+            #[default]
+            Unset = 0,
+            $($variant = $value,)*
         }
-        fn visit_str<E>(self, text: &str) -> Result<Option<String>, E> {
-            Ok(Some(text.into()))
+
+        impl crate::gojson::Decode for $name {
+            fn decode(&mut self, json: &str) -> Result<(), String> {
+                let mut name = String::new();
+                crate::gojson::Decode::decode(&mut name, json)?;
+                *self = match name.as_str() {
+                    $($json => Self::$variant,)*
+                    _ => return Err(format!("invalid name {name}")),
+                };
+                Ok(())
+            }
+        }
+    };
+}
+pub(crate) use names;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    object! {
+        #[derive(Debug, PartialEq)]
+        Item { a: String, n as "num": u64, list: Vec<Item>, inner: Option<Bytes>, }
+    }
+
+    #[test]
+    fn repeated_keys_decode_into_the_earlier_value() {
+        let read = |json: &str| from_slice::<Item>(json.as_bytes());
+        let item = read(
+            r#"{"A":"x","num":1,"LIST":[{"a":"1","num":2},{}],
+            "list":[{"a":"3"}],"a":null,"other":[{"]":"}"}]}"#,
+        )
+        .unwrap();
+        assert_eq!((item.a.as_str(), item.n), ("x", 1));
+        assert_eq!(item.list.len(), 1);
+        assert_eq!((item.list[0].a.as_str(), item.list[0].n), ("3", 2));
+
+        assert_eq!(
+            read(r#"{"inner":"AQ==","inner":null}"#).unwrap().inner,
+            None
+        );
+        assert!(
+            read(r#"{"inner":5,"inner":null}"#).is_err(),
+            "checked anyway"
+        );
+        for bad in [
+            r#"{"num":1.0}"#,
+            r#"{"num":-1}"#,
+            r#"{"a":1}"#,
+            r#"{"inner":"AQ"}"#,
+            "[]",
+        ] {
+            assert!(read(bad).is_err(), "{bad}");
         }
     }
-    d.deserialize_newtype_struct(RAW, Visit)
+
+    #[test]
+    fn strings_and_bytes_read_like_go() {
+        let text = |json: &[u8]| from_slice::<String>(json).unwrap();
+        assert_eq!(
+            text(br#""\ud83d\ude00 \ud800\u0041 \/""#),
+            "\u{1F600} \u{FFFD}A /"
+        );
+        assert_eq!(text(b"\"\xe2\x82\""), "\u{FFFD}\u{FFFD}");
+        let bytes = |json: &str| from_slice::<Bytes>(json.as_bytes()).unwrap().0;
+        assert_eq!(bytes(r#""AB==""#), [0]);
+        assert_eq!(bytes(r#""A\nQ==""#), [1]);
+        assert_eq!(bytes("[1, 2]"), [1, 2]);
+        let mut kept = Bytes(vec![88]);
+        kept.decode("[null]").unwrap();
+        assert_eq!(kept.0, [88]);
+        assert!(!is_valid(b"]"));
+    }
 }

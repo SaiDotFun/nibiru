@@ -14,14 +14,14 @@ use nibiru_node_fees::GasKv;
 use nibiru_node_store::Overlay;
 use nibiru_node_types::{GasMeter, KvRead, KvWrite};
 use nibiru_std::cw::{Binary, ContractResult, Order, Record, SystemResult};
-use serde::de::DeserializeOwned;
 
-use crate::address::NibiApi;
+use crate::address::{self, NibiApi};
 use crate::error::{Code, Error, Result};
 use crate::gas;
+use crate::gojson::{self, Decode};
 use crate::host::{Branch, Ctx, State, WasmHost};
+use crate::keys;
 use crate::wire::{self, Outcome};
-use crate::{address, gojson, keys};
 
 pub(crate) type VmCache = Cache<NibiApi, HostStorage, HostQuerier>;
 
@@ -45,6 +45,20 @@ pub(crate) enum Entry<'a> {
     Query {
         local: bool,
     },
+}
+
+impl Entry<'_> {
+    /// Type of the event that records a call without its own handling.
+    pub fn event(&self) -> &'static str {
+        match self {
+            Self::Instantiate { .. } => "instantiate",
+            Self::Execute { .. } => "execute",
+            Self::Migrate => "migrate",
+            Self::Sudo => "sudo",
+            Self::Reply => "reply",
+            Self::Query { .. } => "query",
+        }
+    }
 }
 
 /// The state one running contract may reach.
@@ -105,7 +119,8 @@ impl FramePtr {
             Err(Error::Panic(_)) => {
                 (Err(BackendError::foreign_panic()), GasInfo::free())
             }
-            Err(Error::Abci { message, .. }) => {
+            Err(error @ Error::Abci { .. }) => {
+                let message = error.to_string();
                 (Err(BackendError::user_err(message)), GasInfo::free())
             }
             Err(error @ Error::Store(_)) => {
@@ -249,10 +264,11 @@ impl Frame<'_> {
         let key = self.key(key);
         keep(&mut self.undo, &*self.store, self.iterators.len(), &key)?;
         let mut kv = GasKv::new(self.store, self.gas);
-        Ok(match value {
+        match value {
             Some(value) => kv.set(&key, value)?,
             None => kv.delete(&key)?,
-        })
+        }
+        Ok(())
     }
 
     fn scan(
@@ -382,7 +398,7 @@ impl Querier for HostQuerier {
 impl WasmHost {
     /// Calls a contract and charges its gas. The inner result is the
     /// contract's answer or the text of its failure.
-    pub(crate) fn call<T: DeserializeOwned>(
+    pub(crate) fn call<T: Decode>(
         &self,
         ctx: &Ctx,
         state: &mut State,
@@ -461,11 +477,9 @@ impl WasmHost {
             gas_limit,
             print_debug: false,
         };
-        let instance = Checksum::try_from(checksum)
-            .map_err(VmError::from)
-            .and_then(|checksum| {
-                self.cache.get_instance(&checksum, backend, options)
-            });
+        let instance = Checksum::try_from(checksum).and_then(|checksum| {
+            self.cache.get_instance(&checksum, backend, options)
+        });
         let mut instance = match instance {
             Ok(instance) => instance,
             Err(error) => return Ok((Err(vm_error(error)?), 0)),

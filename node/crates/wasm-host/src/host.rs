@@ -237,8 +237,8 @@ impl<'a> Ctx<'a> {
     }
 }
 
-/// A store that can undo writes. Sub-messages nest thousands deep, so they mark
-/// a place in one overlay. An overlay per level would slow every read.
+/// A store that can undo writes. Nested sub-messages mark a place in one overlay.
+/// An overlay per level would slow every read.
 pub trait Branch: KvWrite {
     fn checkpoint(&mut self) -> Checkpoint;
     fn commit(&mut self, at: Checkpoint);
@@ -375,7 +375,6 @@ impl WasmHost {
     /// checks them against `code_hash`.
     pub fn code(&self, code_hash: &[u8]) -> Result<Vec<u8>> {
         Checksum::try_from(code_hash)
-            .map_err(Into::into)
             .and_then(|checksum| self.cache.load_wasm(&checksum))
             .map_err(|e| Error::Store(e.to_string()))
     }
@@ -398,14 +397,12 @@ impl WasmHost {
 
     fn pin(&self, code_hash: &[u8]) -> Result<()> {
         Checksum::try_from(code_hash)
-            .map_err(Into::into)
             .and_then(|checksum| self.cache.pin(&checksum))
             .map_err(|e| wrap_vm_error(&wasm::PIN_FAILED, e))
     }
 
     fn has_ibc_entry_points(&self, code_hash: &[u8]) -> Result<bool> {
         Checksum::try_from(code_hash)
-            .map_err(Into::into)
             .and_then(|checksum| self.cache.analyze(&checksum))
             .map(|report| report.has_ibc_entry_points)
             .map_err(|e| wrap_vm_error(&wasm::MIGRATION_FAILED, e))
@@ -623,7 +620,6 @@ impl WasmHost {
     pub(crate) fn unpin_code(&self, state: &mut State, id: u64) -> Result<()> {
         let info = self.code_info(state, id)?.ok_or_else(|| no_such_code(id))?;
         Checksum::try_from(info.code_hash.as_slice())
-            .map_err(Into::into)
             .and_then(|checksum| self.cache.unpin(&checksum))
             .map_err(|e| wrap_vm_error(&wasm::UNPIN_FAILED, e))?;
         state.kv().delete(&keys::pinned(id))?;
@@ -699,10 +695,14 @@ impl WasmHost {
         let mut kv = state.kv();
         let module =
             Accounts::ensure_module(&mut kv, MODULE_ACCOUNT, &["burner"])?;
-        let sent = bank.send(&mut kv, from, &module, coins)?;
+        let sent = bank
+            .send(&mut kv, from, &module, coins)
+            .map_err(|e| Error::from(e).wrap("transfer to module"))?;
         // Go looks the account up again, which costs gas.
         Accounts::ensure_module(&mut kv, MODULE_ACCOUNT, &["burner"])?;
-        let burned = bank.burn(&mut kv, &module, coins)?;
+        let burned = bank
+            .burn(&mut kv, &module, coins)
+            .map_err(|e| Error::from(e).wrap("burn coins"))?;
         state.events.extend(sent);
         state.events.extend(burned);
         Ok(())
@@ -838,7 +838,7 @@ impl WasmHost {
         self.transfer(state, caller, contract, funds)?;
         let info = message_info(caller, funds);
         let entry = Entry::Execute { info: &info };
-        self.enter(ctx, state, contract, &code, entry, "execute", msg)
+        self.enter(ctx, state, contract, &code, entry, msg)
     }
 
     /// Runs the contract's privileged entry point. The caller decides who may.
@@ -852,7 +852,7 @@ impl WasmHost {
         wire::validate_contract_json(msg)?;
         let (info, code) = self.contract_and_code(state, contract)?;
         self.charge_instance(state, info.code_id)?;
-        self.enter(ctx, state, contract, &code, Entry::Sudo, "sudo", msg)
+        self.enter(ctx, state, contract, &code, Entry::Sudo, msg)
     }
 
     /// Runs `sudo`, or `execute` for a `signer` the caller has checked, of a
@@ -895,7 +895,7 @@ impl WasmHost {
         let (_, code) = self.contract_and_code(state, contract)?;
         state.gas.consume(gas::reply(reply))?;
         let msg = wire::to_json(reply);
-        self.enter(ctx, state, contract, &code, Entry::Reply, "reply", &msg)
+        self.enter(ctx, state, contract, &code, Entry::Reply, &msg)
     }
 
     fn enter(
@@ -905,9 +905,9 @@ impl WasmHost {
         contract: &[u8],
         code: &CodeInfo,
         entry: Entry,
-        event: &str,
         msg: &[u8],
     ) -> Result<Option<Vec<u8>>> {
+        let event = entry.event();
         let response = self
             .call::<Response>(ctx, state, contract, &code.code_hash, entry, msg)?
             .map_err(|e| wasm::EXECUTE_FAILED.wrap(e))?;
@@ -915,6 +915,7 @@ impl WasmHost {
         self.handle_response(ctx, state, contract, response)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn migrate(
         &self,
         ctx: &Ctx,

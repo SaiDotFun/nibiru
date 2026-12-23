@@ -24,6 +24,7 @@ use serde_json::{json, Value};
 
 use crate::block::{consensus_params, track_header, STAKING, VALIDATORS};
 use crate::consensus::refresh_consensus;
+use crate::error::execute_failed;
 use crate::gov::{end_gov, GOV};
 use crate::hooks::{begin_hooks, end_hooks};
 use crate::messages::{DISTRIBUTION, SLASHING};
@@ -124,11 +125,9 @@ fn is_refusal(error: &wasm::Error) -> bool {
         "Out of gas",
         "insufficient gas left",
     ];
-    let failed = &wasm::wasm::EXECUTE_FAILED;
-    matches!(error, wasm::Error::Abci { codespace, code, message, .. }
-        if codespace == failed.codespace
-            && *code == failed.code
-            && !HOST_FAILURES.iter().any(|text| message.starts_with(text)))
+    let text = error.to_string();
+    execute_failed(error)
+        && !HOST_FAILURES.iter().any(|host| text.starts_with(host))
 }
 
 /// The attribute that the Wasm host adds to every event of a contract.
@@ -826,7 +825,7 @@ pub(crate) mod tests {
             } } });
             let msg = MsgExecuteContract {
                 sender: sender.into(),
-                contract: encode_address(&self.contract),
+                contract: encode_address(&self.contract).into(),
                 msg: msg.to_string().into_bytes(),
                 funds: vec![],
             };

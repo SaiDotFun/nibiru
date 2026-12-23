@@ -482,6 +482,7 @@ impl Switch {
             address,
             outbound,
             self.is_persistent(&id),
+            self.is_unconditional(&id),
             conn,
         ));
         {
@@ -492,9 +493,8 @@ impl Switch {
             if peers.contains_key(&id) {
                 return Err(Error::AlreadyConnected(id));
             }
-            let counted = |p: &Arc<Peer>| {
-                !p.is_outbound() && !self.is_unconditional(&p.id())
-            };
+            let counted =
+                |p: &Arc<Peer>| !p.is_outbound() && !p.is_unconditional();
             if counted(&peer)
                 && peers.values().filter(|p| counted(p)).count()
                     >= inner.config.max_inbound
