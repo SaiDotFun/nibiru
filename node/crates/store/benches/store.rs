@@ -96,7 +96,11 @@ fn main() {
         let path = Path::new(path);
         match &phase[..] {
             "load" => load(path, &shape),
-            "run" => run(path, &shape, blocks.parse().unwrap()),
+            "commit55" => commits(path, &shape, blocks.parse().unwrap(), 55),
+            "commit1000" => commits(path, &shape, blocks.parse().unwrap(), 1_000),
+            "read" => read(path, &shape),
+            "export" => export_snapshot(path),
+            "prune" => prune(path),
             "crash" => crash(path, &shape),
             "open" => drop(open(path)),
             "verify" => verify(path),
@@ -119,9 +123,9 @@ fn main() {
             .unwrap();
         assert_eq!(status.success(), name != "crash", "{name}");
     };
-    phase("load");
-    phase("run");
-    phase("crash");
+    for name in ["load", "commit55", "commit1000", "read", "export", "prune", "crash"] {
+        phase(name);
+    }
     phase("open");
     phase("crash");
     drop_page_cache(&path);
@@ -168,23 +172,22 @@ fn load(path: &Path, shape: &Shape) {
     println!("{:<38} {} MiB", "file", fs::metadata(path).unwrap().len() >> 20);
 }
 
-fn run(path: &Path, shape: &Shape, blocks: u64) {
+/// Mainnet changes about 55 keys in a block. 1,000 is a stress case.
+fn commits(path: &Path, shape: &Shape, blocks: u64, changes: usize) {
+    let store = open(path);
+    let rng = &mut Rng(42 + store.height());
+    let before = written();
+    let times = (0..blocks).map(|_| {
+        let batch = shape.batch(rng, changes);
+        time(|| store.commit(store.height() + 1, batch).unwrap()).0
+    });
+    report(&format!("commit {changes} changes"), times.collect());
+    println!("{:<38} {} B", "  written per block", (written() - before) / blocks);
+}
+
+fn read(path: &Path, shape: &Shape) {
     let store = open(path);
     let rng = &mut Rng(42);
-    // Mainnet changes about 55 keys in a block.
-    for changes in [55, 1_000] {
-        let before = written();
-        let times: Vec<Duration> = (0..blocks)
-            .map(|_| {
-                let batch = shape.batch(rng, changes);
-                time(|| store.commit(store.height() + 1, batch).unwrap()).0
-            })
-            .collect();
-        report(&format!("commit {changes} changes"), times);
-        let bytes = (written() - before) / (blocks * changes as u64);
-        println!("{:<38} {bytes} B", "  written per change");
-    }
-
     let latest = store.latest().unwrap();
     let old = store.at(HEIGHT).unwrap();
     for (name, view) in [("latest", &latest), ("oldest height", &old)] {
@@ -203,11 +206,16 @@ fn run(path: &Path, shape: &Shape, blocks: u64) {
             report(&format!("scan 100 {way}, {name}"), scans.collect());
         }
     }
-    drop(old);
-    let mut out = ItemWriter::new(std::io::sink());
-    line("export a snapshot", time(|| export(&latest, &mut out).unwrap()).0);
-    drop(latest);
+}
 
+fn export_snapshot(path: &Path) {
+    let view = open(path).latest().unwrap();
+    let mut out = ItemWriter::new(std::io::sink());
+    line("export a snapshot", time(|| export(&view, &mut out).unwrap()).0);
+}
+
+fn prune(path: &Path) {
+    let store = open(path);
     let tip = store.height();
     line("prune all history", time(|| while !store.prune(tip, 10_000).unwrap() {}).0);
 }
