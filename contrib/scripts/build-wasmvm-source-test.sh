@@ -5,7 +5,7 @@ script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 fixture_dir="$(mktemp -d)"
 trap 'rm -rf -- "$fixture_dir"' EXIT
 mkdir -p "$fixture_dir/repo/contrib/scripts" "$fixture_dir/bin" "$fixture_dir/output"
-cp "$script_dir/build-wasmvm-source.sh" "$fixture_dir/repo/contrib/scripts/"
+cp "$script_dir/build-wasmvm-source.sh" "$script_dir/wasmvm-reuse-library.py" "$fixture_dir/repo/contrib/scripts/"
 printf 'fixture source\n' >"$fixture_dir/repo/Cargo.toml"
 mkdir -p "$fixture_dir/repo/lib/nibiru-std/src"
 printf 'fixture library\n' >"$fixture_dir/repo/lib/nibiru-std/src/lib.rs"
@@ -43,6 +43,12 @@ printf 'old downloaded archive\n' >"$output/libwasmvm_muslc.a"
 [[ "$(wc -l <"$BUILD_CALLS")" == 1 ]]
 "$builder" linux arm64 "$output"
 [[ "$(wc -l <"$BUILD_CALLS")" == 1 ]]
+# A new commit with the same inputs keeps the library.
+next_commit="$(printf 'next\n' | git -C "$fixture_dir/repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit-tree -p "$fixture_commit" "$fixture_tree")"
+git -C "$fixture_dir/repo" update-ref HEAD "$next_commit"
+"$builder" linux arm64 "$output"
+[[ "$(wc -l <"$BUILD_CALLS")" == 1 ]]
+grep -qx "commit=$fixture_commit" "$output/provenance.txt"
 # Corruption forces a rebuild even with a matching source stamp.
 printf 'damaged archive\n' >"$output/libwasmvm_muslc.a"
 "$builder" linux arm64 "$output"
@@ -65,4 +71,38 @@ printf 'edited library\n' >>"$fixture_dir/repo/lib/nibiru-std/src/lib.rs"
 "$builder" linux arm64 "$output"
 [[ "$(wc -l <"$BUILD_CALLS")" == 6 ]]
 (cd "$output" && sha256sum -c checksums.txt)
+# --download takes the library of a run on main and never compiles.
+cat >"$fixture_dir/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+set -Eeuo pipefail
+if [[ "$1" == api ]]; then
+  printf '{"artifacts":[{"expired":false,"workflow_run":{"id":7,"head_branch":"%s","head_repository_id":1,"repository_id":1}}]}' "$STUB_BRANCH"
+else
+  cp -r "$STUB_LIBRARY" "${!#}"
+fi
+STUB
+chmod +x "$fixture_dir/bin/gh"
+export GITHUB_REPOSITORY=fixture/fixture STUB_BRANCH=main STUB_LIBRARY="$fixture_dir/saved"
+cp -r "$output" "$STUB_LIBRARY"
+download="$fixture_dir/download"
+"$builder" --download linux arm64 "$download"
+"$builder" linux arm64 "$download"
+cmp "$STUB_LIBRARY/libwasmvm_muslc.a" "$download/libwasmvm_muslc.a"
+[[ "$(wc -l <"$BUILD_CALLS")" == 6 ]]
+# A copy from another branch, a damaged one, and one with other inputs do not count.
+rejects() {
+  rm -rf -- "$download"
+  "$builder" --download linux arm64 "$download"
+  [[ ! -e "$download/source-id" && ! -e "$download/libwasmvm_muslc.a" ]]
+}
+STUB_BRANCH=feature rejects
+printf 'other inputs\n' >"$STUB_LIBRARY/source-id"
+rejects
+cp "$output/source-id" "$STUB_LIBRARY/source-id"
+printf 'damaged\n' >>"$STUB_LIBRARY/libwasmvm_muslc.a"
+rejects
+[[ "$(wc -l <"$BUILD_CALLS")" == 6 ]]
+# Without a copy, the next normal call compiles.
+"$builder" linux arm64 "$download"
+[[ "$(wc -l <"$BUILD_CALLS")" == 7 ]]
 printf 'source library cache checks passed\n'
