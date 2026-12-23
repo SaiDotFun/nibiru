@@ -20,6 +20,8 @@ pub struct Config {
     #[serde(flatten)]
     pub base: Base,
     pub p2p: P2p,
+    /// Only a node without any state uses this.
+    pub statesync: crate::statesync::Settings,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -80,7 +82,7 @@ impl Default for P2p {
 }
 
 /// Go writes durations like `1m30s`.
-fn duration<'de, D: Deserializer<'de>>(
+pub(crate) fn duration<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> std::result::Result<Duration, D::Error> {
     let text = String::deserialize(deserializer)?;
@@ -174,7 +176,7 @@ fn without_protocol(addr: &str) -> &str {
     addr.split_once("://").map_or(addr, |(_, addr)| addr)
 }
 
-fn list(text: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn list(text: &str) -> impl Iterator<Item = &str> {
     text.split(',')
         .map(str::trim)
         .filter(|item| !item.is_empty())

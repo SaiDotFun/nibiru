@@ -93,7 +93,7 @@ func run(follower string) error {
 		signer := privval.NewFilePV(keys[i], config.PrivValidatorKeyFile(), config.PrivValidatorStateFile())
 		signer.Save()
 		nodes[i], err = node.NewNode(config, signer, nodeKeys[i],
-			proxy.NewLocalClientCreator(kvstore.NewInMemoryApplication()),
+			proxy.NewLocalClientCreator(newApp()),
 			func() (*types.GenesisDoc, error) { return genesis, nil },
 			func(*cfg.DBContext) (dbm.DB, error) { return dbm.NewMemDB(), nil },
 			node.DefaultMetricsProvider(config.Instrumentation), logger.With("validator", i))
@@ -117,7 +117,7 @@ func run(follower string) error {
 	if err := genesis.SaveAs(config.GenesisFile()); err != nil {
 		return err
 	}
-	app := server.NewSocketServer(config.ProxyApp, kvstore.NewInMemoryApplication())
+	app := server.NewSocketServer(config.ProxyApp, newApp())
 	if err := app.Start(); err != nil {
 		return err
 	}
