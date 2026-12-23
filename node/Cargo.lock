@@ -1496,6 +1496,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1d87ecb2933e8aeadb3e3a02b828fed80a7528047e68b4f424523a0981a3a084"
 
 [[package]]
+name = "nibiru-bft"
+version = "0.1.0"
+dependencies = [
+ "nibiru-bft-types",
+]
+
+[[package]]
 name = "nibiru-bft-crypto"
 version = "0.1.0"
 dependencies = [
@@ -1539,6 +1546,40 @@ dependencies = [
  "prost-build",
  "prost-types",
  "protox",
+]
+
+[[package]]
+name = "nibiru-bft-types"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "ed25519-consensus",
+ "hex",
+ "nibiru-bft-crypto",
+ "nibiru-bft-proto",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror",
+]
+
+[[package]]
+name = "nibiru-bft-wal"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "ed25519-consensus",
+ "hex",
+ "nibiru-bft",
+ "nibiru-bft-crypto",
+ "nibiru-bft-types",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]
