@@ -2,9 +2,9 @@
 //
 // The switch height U is the first block that runs on the flat store. The node
 // runs through U-1 on IAVL while a flat copy follows it. A Gate stops it there.
-// At the next start Finish brings the copy to U-1, checks it, and writes one
-// synced batch, the switch record. Until that batch is durable the node belongs
-// to IAVL, and from then on to the flat store:
+// At the next start Finish brings the copy to U-1, checks it, and last of all
+// writes the switch record. Until the record is durable the node belongs to
+// IAVL, and from then on to the flat store:
 //
 //	IAVL at        record   Choose
 //	below U-1      no       IAVL
@@ -180,7 +180,13 @@ func Finish(ctx context.Context, c Copy, source Source, height int64) error {
 		}
 		return err
 	}
-	return handOff(c.DB, info, height)
+	// The app reports the source's hash until block height commits, because that
+	// block's header carries it. HandOff alone decides nothing: after a crash here
+	// the node still belongs to IAVL, and Finish does both steps again.
+	if err := multi.HandOff(c.DB, info); err != nil {
+		return err
+	}
+	return c.DB.Set(recordKey(), binary.BigEndian.AppendUint64(nil, uint64(height)), pebble.Sync)
 }
 
 // prepare brings the copy to the source's last commit and checks it.
@@ -198,27 +204,4 @@ func prepare(ctx context.Context, c Copy, last types.CommitID) error {
 		return err
 	}
 	return checkStopped(ctx, c.DB, last.Version)
-}
-
-// handOff writes the switch record. In the same batch the source's last commit
-// replaces the import's, because multi.Store reports the app hash stored there
-// until it commits a block of its own, and header U carries that hash.
-//
-// shortcut: multi owns these two keys, replace this with its function once
-// ud/rome-f4 has one.
-func handOff(db *pebble.DB, last *types.CommitInfo, height int64) error {
-	value, err := last.Marshal()
-	if err != nil {
-		return err
-	}
-	batch := db.NewBatch()
-	defer batch.Close()
-	if err := errors.Join(
-		batch.Set(flat.MetaKey("import/source"), value, nil),
-		batch.Delete(multi.ActiveKey(), nil),
-		batch.Set(recordKey(), binary.BigEndian.AppendUint64(nil, uint64(height)), nil),
-	); err != nil {
-		return err
-	}
-	return batch.Commit(pebble.Sync)
 }
