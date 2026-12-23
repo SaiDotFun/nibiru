@@ -26,7 +26,7 @@ use nibiru_node_types::{
     self as types, AnyMsg, BlockCtx, Event, ExecResult, GasMeter, KvRead,
     KvWrite,
 };
-use nibiru_node_wasm_host::{self as wasm, keys, Ctx, State, WasmHost};
+use nibiru_node_wasm_host::{self as wasm, Ctx, State, WasmHost};
 use nibiru_std::proto::eth::evm::Params;
 use nibiru_std::proto::nibiru::sudo::ZeroGasActors;
 use prost::Message as _;
