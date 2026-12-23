@@ -94,6 +94,9 @@ def create(nibid, out, bulk=0):
     run(nibid, "genesis", "collect-gentxs", *home)
     run(nibid, "genesis", "validate-genesis", *home)
     if bulk:
+        for net in nets:
+            # At genesis the bank invariant takes time quadratic in the number of coins.
+            net.flags.append("--x-crisis-skip-assert-invariants")
         with open(f"{first}/genesis.json") as f:
             genesis = json.load(f)
         bank = genesis["app_state"]["bank"]
@@ -508,7 +511,8 @@ def milestone(nets, flat_import, next_nibid, live, late):
     print("== IAVL")
     for net in nets:
         net.start_node()
-    wait_all(nets, 2)
+    for net in nets:
+        net.wait(2, limit=300)  # A large genesis state takes a while to load.
     sent = {"unibi": 0, "count": 0, "staked": COUNT * 100000000}
     first = nets[0]
 
