@@ -1,10 +1,8 @@
 use nibiru_std::cw::{
-    to_json_binary, Binary, DenomMetadata, DenomUnit, Deps, Env, Uint256,
+    to_json_binary, Binary, Deps, Env, Uint256,
 };
-use nibiru_std::proto::cosmos::bank::v1beta1::Metadata as ProtoMetadata;
-use prost::Message;
 
-use crate::error::{ContractError, Result};
+use crate::error::Result;
 use crate::msg::{Coin, Holder, QueryMsg, WeiRemainder};
 use crate::state::{self, Account, NET_WEI, NIBI, POLICY, WEI_PER_UNIBI};
 
@@ -62,15 +60,11 @@ pub fn query(deps: Deps, _: Env, msg: QueryMsg) -> Result<Binary> {
             &state::total_supply(store, start_after, size(limit))?,
         ),
         QueryMsg::Metadata { denom } => {
-            let record = store.get(&state::metadata_key(&denom));
-            to_json_binary(&record.map(|r| metadata(&r)).transpose()?)
+            to_json_binary(&state::metadata(store, &denom)?)
         }
         QueryMsg::AllMetadata { start_after, limit } => {
             let records =
-                state::metadata_records(store, start_after, size(limit))
-                    .iter()
-                    .map(|record| metadata(record))
-                    .collect::<Result<Vec<_>>>()?;
+                state::all_metadata(store, start_after, size(limit))?;
             to_json_binary(&records)
         }
         QueryMsg::Holders {
@@ -101,27 +95,4 @@ pub fn query(deps: Deps, _: Env, msg: QueryMsg) -> Result<Binary> {
         }
     };
     Ok(answer?)
-}
-
-fn metadata(record: &[u8]) -> Result<DenomMetadata> {
-    let record = ProtoMetadata::decode(record)
-        .map_err(|_| ContractError::Corrupt("metadata"))?;
-    Ok(DenomMetadata {
-        description: record.description,
-        denom_units: record
-            .denom_units
-            .into_iter()
-            .map(|unit| DenomUnit {
-                denom: unit.denom,
-                exponent: unit.exponent,
-                aliases: unit.aliases,
-            })
-            .collect(),
-        base: record.base,
-        display: record.display,
-        name: record.name,
-        symbol: record.symbol,
-        uri: record.uri,
-        uri_hash: record.uri_hash,
-    })
 }

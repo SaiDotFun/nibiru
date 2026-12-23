@@ -1,4 +1,4 @@
-use nibiru_std::cw::{DenomMetadata, Int256, Uint256};
+use nibiru_std::cw::{DenomMetadata, Uint256};
 use nibiru_std::cw_schema::{cw_serde, QueryResponses};
 
 use crate::state::{Minter, Policy};
@@ -198,7 +198,7 @@ pub enum QueryMsg {
     },
     /// Wei added minus wei removed by `ChangeWei`, over all blocks. The
     /// change within one block is the difference between two answers.
-    #[returns(Int256)]
+    #[returns(nibiru_std::cw::Int256)]
     NetWei {},
     #[returns(Coin)]
     Supply { denom: String },
