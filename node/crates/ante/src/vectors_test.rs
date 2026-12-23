@@ -121,15 +121,25 @@ fn run(v: &Vector, store: &mut MemStore) -> Outcome {
     }
 }
 
-/// Every difference is listed before the test fails. `ANTE_VECTORS` names
-/// another file to replay, such as random cases.
+/// `ANTE_VECTORS` names another file to replay, such as random cases.
 #[test]
 fn matches_the_go_ante_handler() {
-    let text = match std::env::var("ANTE_VECTORS") {
+    replay(&match std::env::var("ANTE_VECTORS") {
         Ok(path) => std::fs::read_to_string(path).unwrap(),
         Err(_) => include_str!("../testdata/ante.json").into(),
-    };
-    let file: File = serde_json::from_str(&text).unwrap();
+    });
+}
+
+/// Go's answers come from the branch ud/rome-m4 at 8c0ca1bde, which has the
+/// x/sudo contract. See testdata/gen/sudo_contract.go.
+#[test]
+fn matches_go_with_the_sudo_contract() {
+    replay(include_str!("../testdata/sudo_contract.json"));
+}
+
+/// Every difference is listed before the test fails.
+fn replay(text: &str) {
+    let file: File = serde_json::from_str(text).unwrap();
     let mut initial = MemStore::default();
     let all = file
         .initial

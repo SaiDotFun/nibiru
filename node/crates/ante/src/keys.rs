@@ -1,103 +1,16 @@
-//! Public keys: addresses, the form accounts store, and signature checks.
+//! Public keys: addresses and signature checks.
 
 use k256::ecdsa::signature::hazmat::PrehashVerifier;
 use k256::elliptic_curve::ops::Reduce;
 use k256::elliptic_curve::sec1::ToEncodedPoint;
-use nibiru_node_fees::{sdk, Error, Result};
+use nibiru_node_fees::{sdk, Result};
 use nibiru_node_tx::PubKey;
 use prost::Message;
-use prost_types::Any;
 use ripemd::Ripemd160;
 use sha2::{Digest, Sha256};
 use sha3::Keccak256;
 
-const SECP256K1: &str = "/cosmos.crypto.secp256k1.PubKey";
-const SECP256R1: &str = "/cosmos.crypto.secp256r1.PubKey";
-const ED25519: &str = "/cosmos.crypto.ed25519.PubKey";
-const ETH_SECP256K1: &str = "/ethermint.crypto.v1.ethsecp256k1.PubKey";
-const MULTISIG: &str = "/cosmos.crypto.multisig.LegacyAminoPubKey";
-
-#[derive(Clone, PartialEq, Message)]
-struct KeyBytes {
-    #[prost(bytes = "vec", tag = "1")]
-    key: Vec<u8>,
-}
-
-#[derive(Clone, PartialEq, Message)]
-struct MultisigKey {
-    #[prost(uint32, tag = "1")]
-    threshold: u32,
-    #[prost(message, repeated, tag = "2")]
-    public_keys: Vec<Any>,
-}
-
-/// The form an account stores its key in.
-pub(crate) fn to_any(key: &PubKey) -> Any {
-    let (url, value) = match key {
-        PubKey::Secp256k1(k) => {
-            (SECP256K1, KeyBytes { key: k.clone() }.encode_to_vec())
-        }
-        PubKey::Secp256r1(k) => {
-            (SECP256R1, KeyBytes { key: k.clone() }.encode_to_vec())
-        }
-        PubKey::Ed25519(k) => {
-            (ED25519, KeyBytes { key: k.clone() }.encode_to_vec())
-        }
-        PubKey::EthSecp256k1(k) => {
-            (ETH_SECP256K1, KeyBytes { key: k.clone() }.encode_to_vec())
-        }
-        PubKey::Multisig { threshold, keys } => {
-            let public_keys = keys.iter().map(to_any).collect();
-            (
-                MULTISIG,
-                MultisigKey {
-                    threshold: *threshold,
-                    public_keys,
-                }
-                .encode_to_vec(),
-            )
-        }
-        PubKey::Other { type_url } => (type_url.as_str(), vec![]),
-    };
-    Any {
-        type_url: url.into(),
-        value,
-    }
-}
-
-/// Reads a key from an account. Recursion ends because each level is shorter.
-pub(crate) fn from_any(any: &Any) -> Result<PubKey> {
-    let corrupt = |why: String| {
-        Error::Node(nibiru_node_types::Error::Store(format!(
-            "account public key: {why}"
-        )))
-    };
-    if any.type_url == MULTISIG {
-        let key = MultisigKey::decode(any.value.as_slice())
-            .map_err(|e| corrupt(e.to_string()))?;
-        let keys = key
-            .public_keys
-            .iter()
-            .map(from_any)
-            .collect::<Result<_>>()?;
-        return Ok(PubKey::Multisig {
-            threshold: key.threshold,
-            keys,
-        });
-    }
-    let key = KeyBytes::decode(any.value.as_slice())
-        .map_err(|e| corrupt(e.to_string()))?
-        .key;
-    Ok(match any.type_url.as_str() {
-        SECP256K1 => PubKey::Secp256k1(key),
-        SECP256R1 => PubKey::Secp256r1(key),
-        ED25519 => PubKey::Ed25519(key),
-        ETH_SECP256K1 => PubKey::EthSecp256k1(key),
-        url => PubKey::Other {
-            type_url: url.into(),
-        },
-    })
-}
+const SECP256R1: &str = "cosmos.crypto.secp256r1.PubKey";
 
 /// The account address that a key controls. Empty for an Ethereum key that is
 /// not on the curve, as in Go, and for types that no account signs with.
@@ -115,7 +28,7 @@ pub fn address(key: &PubKey) -> Result<Vec<u8>> {
             return Err(sdk::panicked("nil pointer dereference"))
         }
         PubKey::Secp256r1(k) => {
-            let kind = Sha256::digest(&SECP256R1[1..]);
+            let kind = Sha256::digest(SECP256R1);
             Sha256::new()
                 .chain_update(kind)
                 .chain_update(k)
@@ -146,7 +59,9 @@ pub(crate) fn amino_bytes(key: &PubKey, eth_prefix: &[u8]) -> Result<Vec<u8>> {
         PubKey::Secp256k1(k) => (&[0xEB, 0x5A, 0xE9, 0x87], length_delimited(k)),
         PubKey::Ed25519(k) => (&[0x16, 0x24, 0xDE, 0x64], length_delimited(k)),
         PubKey::EthSecp256k1(k) => (eth_prefix, length_delimited(k)),
-        PubKey::Multisig { threshold, keys } => {
+        PubKey::Multisig {
+            threshold, keys, ..
+        } => {
             #[derive(Clone, PartialEq, Message)]
             struct AminoMultisig {
                 #[prost(uint32, tag = "1")]
@@ -185,11 +100,7 @@ fn length_delimited(bytes: &[u8]) -> Vec<u8> {
 /// allow a 65th byte, which is ignored. High `s` values never pass.
 ///
 /// Ed25519 is always false: the gas step rejects those keys before this one.
-pub(crate) fn verify_single(
-    key: &PubKey,
-    message: &[u8],
-    signature: &[u8],
-) -> bool {
+pub fn verify_single(key: &PubKey, message: &[u8], signature: &[u8]) -> bool {
     match key {
         PubKey::Secp256k1(k) => {
             let Ok(rs) = <&[u8; 64]>::try_from(signature) else {

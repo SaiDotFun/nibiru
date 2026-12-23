@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 
 use crate::keys::eth_address_text;
 use crate::mempool::MAX_PENDING_TXS_PER_SENDER;
-use crate::sudo::zero_gas_actors;
+use crate::sudo::{sudo_contract, zero_gas_actors};
 use crate::{Admitted, AnteCtx, EvmMempool, Mode, Outcome};
 
 /// Checks a transaction that already passed `MsgEthereumTx::validate`, and in
@@ -204,7 +204,7 @@ fn event<const N: usize>(kind: &str, attributes: [(&str, String); N]) -> Event {
 
 fn is_zero_gas(store: &dyn KvRead, to: Option<&EthAddress>) -> Result<bool> {
     let Some(to) = to else { return Ok(false) };
-    Ok(zero_gas_actors(store)?
+    Ok(zero_gas_actors(store, sudo_contract(store)?.as_deref())?
         .always_zero_gas_contracts
         .iter()
         .any(|text| {

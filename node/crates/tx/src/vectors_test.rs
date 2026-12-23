@@ -1,7 +1,11 @@
 //! Replays what Go did with each transaction. `testdata/gen` writes the file.
 
+use base64::prelude::{Engine, BASE64_STANDARD};
+use k256::ecdsa::signature::hazmat::PrehashVerifier;
+use k256::ecdsa::{Signature as EcdsaSignature, VerifyingKey};
 use nibiru_node_types::AnyMsg;
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 
 use crate::eth::{keccak, MSG_ETHEREUM_TX};
 use crate::*;
@@ -11,6 +15,16 @@ struct File {
     eth_chain: u64,
     txs: Vec<Vector>,
     eth: Vec<EthVector>,
+    #[serde(default)]
+    addresses: Vec<AddressText>,
+}
+
+/// What Go's `AccAddressFromBech32` reads from a text, or `None`.
+#[derive(Deserialize)]
+struct AddressText {
+    /// Base64, because some texts are not UTF-8.
+    text: String,
+    hex: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -52,11 +66,13 @@ fn key_text(key: &PubKey) -> String {
         PubKey::Secp256r1(k) => named("cosmos.crypto.secp256r1", k),
         PubKey::Ed25519(k) => named("cosmos.crypto.ed25519", k),
         PubKey::EthSecp256k1(k) => named("ethermint.crypto.v1.ethsecp256k1", k),
-        PubKey::Multisig { threshold, keys } => {
+        PubKey::Multisig {
+            threshold, keys, ..
+        } => {
             let keys: Vec<_> = keys.iter().map(key_text).collect();
             format!("multi{threshold}({})", keys.join(","))
         }
-        PubKey::Other { type_url } => type_url[1..].into(),
+        PubKey::Other(any) => any.type_url[1..].into(),
     }
 }
 
@@ -143,7 +159,8 @@ fn transactions_match_go() {
     let mut wrong = vec![];
     let txs = files.iter().flat_map(|f| &f.txs);
     for v in txs.clone() {
-        let tx = match decode(&hex::decode(&v.tx).unwrap()) {
+        let bytes = hex::decode(&v.tx).unwrap();
+        let tx = match decode(&bytes) {
             Ok(tx) if v.decode.is_empty() => tx,
             r => {
                 let got = r.map(|_| "ok".into());
@@ -169,12 +186,20 @@ fn transactions_match_go() {
             .ok()
             .and_then(|s| s.first())
             .filter(|s| !s.is_empty());
+        // The generator makes the same choices from the same bytes.
+        let zero = bytes.len() % 4 == 0;
+        let key = tx.signer_infos.first().and_then(|i| i.public_key.clone());
+        // `from_any` reads back what `to_any` writes.
+        if let Some(key) = &key {
+            assert_eq!(&PubKey::from_any(&key.to_any()).unwrap(), key);
+        }
+        let other = || PubKey::Secp256k1([&[2][..], &[0; 32]].concat());
         let signer = SignerData {
             address: to_bech32(first.map_or(&[0; 20], |s| s)),
             chain_id: "nibiru-<test>-1".into(),
-            account_number: 7,
-            sequence: 9,
-            public_key: Some(PubKey::Secp256k1([&[2][..], &[0; 32]].concat())),
+            account_number: if zero { 0 } else { 7 },
+            sequence: if zero { 0 } else { 9 },
+            public_key: Some(key.unwrap_or_else(other)),
         };
         let sign = |mode| tx.sign_bytes(mode, &signer);
         let mut check = |what: &str, got: Result<Vec<u8>>, want: &str| {
@@ -207,6 +232,22 @@ fn transactions_match_go() {
         check("amino", sign(SignMode::LegacyAminoJson), &v.amino);
     }
     finish(txs.count(), &wrong);
+}
+
+#[test]
+fn addresses_match_go() {
+    let files = load();
+    let texts: Vec<_> = files.iter().flat_map(|f| &f.addresses).collect();
+    let mut wrong = vec![];
+    for v in &texts {
+        let raw = BASE64_STANDARD.decode(&v.text).unwrap();
+        let text = String::from_utf8_lossy(&raw);
+        let got = from_bech32(&text).ok().map(hex::encode);
+        if got != v.hex {
+            wrong.push(format!("{text:?}: got {got:?}, want {:?}", v.hex));
+        }
+    }
+    finish(texts.len(), &wrong);
 }
 
 #[test]
@@ -267,4 +308,133 @@ fn ethereum_messages_match_go() {
         );
     }
     finish(pairs.count(), &wrong);
+}
+
+#[derive(Deserialize)]
+struct Signed {
+    chain_id: String,
+    eth_chain: u64,
+    cosmos: Vec<SignedTx>,
+    eth: Vec<RecordedEth>,
+}
+
+#[derive(Deserialize)]
+struct SignedTx {
+    name: String,
+    tx: String,
+    /// Account number of each signer, from the chain.
+    accounts: Vec<u64>,
+}
+
+/// Hash and sender from the events of the block.
+#[derive(Deserialize)]
+struct RecordedEth {
+    name: String,
+    msg: String,
+    hash: String,
+    sender: String,
+}
+
+/// Mainnet transactions with chain records, or the file in TX_SIGNED.
+fn load_signed() -> Signed {
+    let text = match std::env::var("TX_SIGNED") {
+        Ok(path) => std::fs::read_to_string(path).unwrap(),
+        Err(_) => include_str!("../testdata/mainnet_signed.json").into(),
+    };
+    serde_json::from_str(&text).unwrap()
+}
+
+fn verifies(
+    tx: &DecodedTx,
+    signer: &SignerData,
+    key: &PubKey,
+    data: &SignatureData,
+) -> bool {
+    match (key, data) {
+        (
+            PubKey::Multisig {
+                threshold, keys, ..
+            },
+            SignatureData::Multi {
+                bit_array,
+                signatures,
+            },
+        ) => {
+            let set = |i: &usize| bit_array.elems[i / 8] >> (7 - i % 8) & 1 == 1;
+            let signed: Vec<_> = (0..keys.len()).filter(set).collect();
+            signed.len() >= *threshold as usize
+                && signed.len() == signatures.len()
+                && signed
+                    .iter()
+                    .zip(signatures)
+                    .all(|(i, s)| verifies(tx, signer, &keys[*i], s))
+        }
+        (_, SignatureData::Single { mode, signature }) => {
+            let message = tx.sign_bytes(*mode, signer).unwrap();
+            let (key, hash): (_, [u8; 32]) = match key {
+                PubKey::Secp256k1(k) => (k, Sha256::digest(&message).into()),
+                PubKey::EthSecp256k1(k) => (k, keccak(&message)),
+                _ => panic!("no check for {key:?}"),
+            };
+            let key = VerifyingKey::from_sec1_bytes(key).unwrap();
+            let signature = EcdsaSignature::from_slice(&signature[..64]);
+            key.verify_prehash(&hash, &signature.unwrap()).is_ok()
+        }
+        _ => false,
+    }
+}
+
+#[test]
+fn mainnet_signatures_verify() {
+    let file = load_signed();
+    let mut wrong = vec![];
+    for v in &file.cosmos {
+        let tx = decode(&BASE64_STANDARD.decode(&v.tx).unwrap()).unwrap();
+        let (signers, signatures) = (tx.signers().unwrap(), tx.signatures());
+        let signatures = signatures.unwrap();
+        assert_eq!(signers.len(), signatures.len(), "{}", v.name);
+        assert_eq!(signers.len(), v.accounts.len(), "{}", v.name);
+        for ((address, s), number) in
+            signers.iter().zip(signatures).zip(&v.accounts)
+        {
+            let key = s.public_key.unwrap();
+            let data = s.data.unwrap();
+            let mut signer = SignerData {
+                address: to_bech32(address),
+                chain_id: file.chain_id.clone(),
+                account_number: *number,
+                sequence: s.sequence,
+                public_key: Some(key.clone()),
+            };
+            if !verifies(&tx, &signer, &key, &data) {
+                wrong.push(format!("{}: signature does not verify", v.name));
+            }
+            signer.account_number += 1;
+            if verifies(&tx, &signer, &key, &data) {
+                wrong.push(format!("{}: any account verifies", v.name));
+            }
+        }
+    }
+    finish(file.cosmos.len(), &wrong);
+}
+
+#[test]
+fn mainnet_records_the_same_ethereum_senders() {
+    let file = load_signed();
+    let mut wrong = vec![];
+    for v in &file.eth {
+        let msg = AnyMsg {
+            type_url: MSG_ETHEREUM_TX.into(),
+            value: hex::decode(&v.msg).unwrap(),
+        };
+        let tx = MsgEthereumTx::decode(&msg).unwrap().tx().unwrap();
+        let sender = tx.sender(U256::from(file.eth_chain)).unwrap();
+        let got = (hex::encode(tx.hash), hex::encode(sender));
+        if (format!("0x{}", got.0), format!("0x{}", got.1))
+            != (v.hash.clone(), v.sender.clone())
+        {
+            wrong.push(format!("{}: {got:?}", v.name));
+        }
+    }
+    finish(file.eth.len(), &wrong);
 }
