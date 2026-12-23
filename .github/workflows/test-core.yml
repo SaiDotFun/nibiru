@@ -561,7 +561,8 @@ jobs:
 
   # Main compiles the static WasmVM libraries when their inputs changed, and saves
   # them for the jobs that link one. No job waits for this one. The daily run
-  # always compiles, so a saved library is at most a day old.
+  # compiles again even if there is a copy. It uses a fresh builder: pull requests
+  # can write to the kept ones, and other jobs trust what this one saves.
   save-wasmvm-library:
     needs: changes-nibiru-go
     if: github.ref == 'refs/heads/main' && needs.changes-nibiru-go.outputs.nibiru-go == 'true'
@@ -584,10 +585,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: contrib/scripts/build-wasmvm-source.sh --download linux "$ARCH" temp/library
-      - uses: useblacksmith/setup-docker-builder@v2
-        if: github.event_name == 'schedule' || hashFiles('temp/library/source-id') == ''
-        with:
-          cache-key: nibiru-wasmvm-source-${{ runner.arch }}
       - name: Build the library
         id: build
         if: github.event_name == 'schedule' || hashFiles('temp/library/source-id') == ''
@@ -629,7 +626,7 @@ jobs:
           cache-key: nibiru-static-pie-${{ runner.arch }}
 
       # The image build uses these, or compiles the library itself if a folder is
-      # empty. Daily runs always compile, as a release does.
+      # empty. Daily runs compile without cached layers, as a release does.
       - name: Download the WasmVM libraries that main built from the same inputs
         env:
           GH_TOKEN: ${{ github.token }}
@@ -649,6 +646,7 @@ jobs:
           file: contrib/docker/Dockerfile.release-musl
           build-args: VERSION=static-pie-candidate
           build-contexts: wasmvm-library=temp/cranelift
+          no-cache: ${{ github.event_name == 'schedule' }}
           outputs: type=local,dest=build
 
       - name: Install checksec
@@ -671,6 +669,7 @@ jobs:
             VERSION=static-pie-candidate
             NIBIRU_WASMVM_CRANELIFT=false
           build-contexts: wasmvm-library=temp/singlepass
+          no-cache: ${{ github.event_name == 'schedule' }}
           outputs: type=local,dest=build-singlepass
 
       - name: Verify Singlepass static PIE candidate

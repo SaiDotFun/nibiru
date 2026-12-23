@@ -64,6 +64,10 @@ class ReuseTest(unittest.TestCase):
     def test_builds_when_github_does_not_answer(self):
         self.assertEqual(self.reuse(None), ("reused=false", None, False))
 
+    def test_builds_when_an_artifact_has_no_run(self):
+        found = [{"expired": False, "workflow_run": None}]
+        self.assertEqual(self.reuse(found), ("reused=false", None, False))
+
 
 if __name__ == "__main__":
     unittest.main()

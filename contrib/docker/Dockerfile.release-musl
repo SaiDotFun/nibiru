@@ -33,11 +33,15 @@ COPY . .
 # The build script checks the inputs and the checksum of what this copies.
 COPY --from=wasmvm-library / /tmp/nibiru-temp/
 
+# Cargo trusts file times. A cached COPY layer can be older than the target cache
+# of another branch, so without `touch` Cargo could keep that branch's library.
 RUN --mount=type=cache,id=go-modules,target=/go/pkg/mod \
     --mount=type=cache,id=go-build-${TARGETARCH},target=/root/.cache/go-build \
     --mount=type=cache,id=wasmvm-registry,sharing=locked,target=/usr/local/cargo/registry \
     --mount=type=cache,id=nibid-wasmvm-${TARGETARCH},sharing=locked,target=/nibiru/lib/wasmvm/libwasmvm/target \
-    NIBIRU_WASMVM_NATIVE=true \
+    find lib/wasmer lib/cosmwasm-vm lib/nibiru-std lib/nibiru-std-derive lib/wasmvm/libwasmvm \
+      -path lib/wasmvm/libwasmvm/target -prune -o -type f -exec touch {} + \
+    && NIBIRU_WASMVM_NATIVE=true \
     NIBIRU_WASMVM_CRANELIFT="$NIBIRU_WASMVM_CRANELIFT" \
     BUILDDIR=/out \
     TEMPDIR=/tmp/nibiru-temp \
