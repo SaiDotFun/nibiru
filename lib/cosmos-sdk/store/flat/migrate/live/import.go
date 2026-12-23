@@ -6,7 +6,8 @@
 // verifies every node hash up to the store root in the commit info, and
 // compares each record with the one read back from the flat database. The
 // store summaries come from that second read. An import that completes is
-// therefore equal to the state behind the source's app hash.
+// therefore equal to the state behind the source's app hash. A subtree that
+// differs is dropped and copied again through the source tree.
 //
 // Each subtree's records and its progress marker are written so that the marker
 // is never durable without the records. After a kill, calling Import again
@@ -35,6 +36,7 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/lthash"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/backfill"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 )
 
@@ -43,10 +45,6 @@ const (
 	metaSource   = "import/source"   // CommitInfo of the source height, set first
 	metaShard    = "import/shard/"   // progress of one subtree, removed at the end
 	metaComplete = "import/complete" // Result as JSON, set last
-
-	// metaOldest is the oldest height the flat database can serve. The import
-	// starts it at its own height and the history backfill lowers it.
-	metaOldest = "backfill/oldest" // uint64 BE
 )
 
 const (
@@ -79,6 +77,9 @@ type StoreResult struct {
 	Name    string `json:"name"`
 	Records int64  `json:"records"`
 	Bytes   int64  `json:"bytes"` // keys and values
+	// Recopied counts subtrees whose first copy did not match the source tree.
+	// Above zero, the source's fast index is probably damaged.
+	Recopied int64 `json:"recopied,omitempty"`
 }
 
 // Result describes a completed import. AppHash is the source's app hash at
@@ -104,18 +105,15 @@ func Completed(dst dbm.DB) (*Result, error) {
 }
 
 // Import copies and verifies one height of src into dst, which must be empty or
-// hold an earlier import of the same height. It returns at once if that import
+// hold an earlier import of the same commit. It returns at once if that import
 // is complete.
 func Import(ctx context.Context, src Source, dst dbm.DB, opts Options) (*Result, error) {
-	if done, err := Completed(dst); err != nil || done != nil {
-		if err == nil && opts.Height != 0 && opts.Height != done.Height {
-			err = fmt.Errorf("flat database already holds height %d, not %d", done.Height, opts.Height)
-		}
-		return done, err
-	}
 	info, err := begin(src, dst, opts.Height)
 	if err != nil {
 		return nil, err
+	}
+	if done, err := Completed(dst); err != nil || done != nil {
+		return done, err
 	}
 	im := &importer{dst: dst, opts: opts}
 	if im.opts.Workers <= 0 {
@@ -170,7 +168,7 @@ func begin(src Source, dst dbm.DB, height int64) (*storetypes.CommitInfo, error)
 			return nil, fmt.Errorf("%w: import source: %w", flat.ErrCorrupt, err)
 		}
 		if height != 0 && height != info.Version {
-			return nil, fmt.Errorf("flat database holds an unfinished import of height %d, not %d", info.Version, height)
+			return nil, fmt.Errorf("flat database holds an import of height %d, not %d", info.Version, height)
 		}
 		height = info.Version
 	} else {
@@ -235,9 +233,10 @@ const (
 // job is one subtree and its persisted progress.
 type job struct {
 	shard
-	state   byte
-	bytes   int64
-	summary lthash.Summary
+	state    byte
+	recopied bool
+	bytes    int64
+	summary  lthash.Summary
 }
 
 // markerKey is the subtree's store and first key. The leftmost one has no
@@ -246,22 +245,39 @@ func (j *job) markerKey() []byte {
 	return append(flat.AppendEscaped(flat.MetaKey(metaShard), []byte(j.store)), j.start...)
 }
 
+// load reads the marker. One left by a different subtree with the same first
+// key, from a binary that cuts stores differently, does not count.
 func (j *job) load(dst dbm.DB) error {
 	raw, err := dst.Get(j.markerKey())
-	if err != nil || raw == nil {
+	if err != nil || !bytes.HasPrefix(raw, j.hash) {
 		return err
 	}
-	if len(raw) != 9+lthash.Size {
+	raw = raw[len(j.hash):]
+	if len(raw) != 10+lthash.Size {
 		return fmt.Errorf("%w: import progress of store %q", flat.ErrCorrupt, j.store)
 	}
-	j.state = raw[0]
-	j.bytes = int64(binary.BigEndian.Uint64(raw[1:]))
-	copy(j.summary[:], raw[9:])
+	j.state, j.recopied = raw[0], raw[1] == 1
+	j.bytes = int64(binary.BigEndian.Uint64(raw[2:]))
+	copy(j.summary[:], raw[10:])
 	return nil
 }
 
-func (j *job) marker(state byte, size int64, summary *lthash.Summary) []byte {
-	return append(binary.BigEndian.AppendUint64([]byte{state}, uint64(size)), summary[:]...)
+func (j *job) marker() []byte {
+	out := append(bytes.Clone(j.hash), j.state, 0)
+	if j.recopied {
+		out[len(out)-1] = 1
+	}
+	return append(binary.BigEndian.AppendUint64(out, uint64(j.bytes)), j.summary[:]...)
+}
+
+// liveRange returns the bounds of the subtree's records in the flat database.
+func (j *job) liveRange() (start, end []byte) {
+	if j.end != nil {
+		return flat.LiveKey(j.store, j.start), flat.LiveKey(j.store, j.end)
+	}
+	end = flat.LiveKey(j.store, nil)
+	end[len(end)-1]++ // the escaped name ends in 0x01
+	return flat.LiveKey(j.store, j.start), end
 }
 
 type importer struct {
@@ -304,14 +320,60 @@ func (im *importer) run(ctx context.Context, phase string, want byte, do func(co
 	return group.Wait()
 }
 
-// copy writes a subtree's records. Redoing a partly written one is harmless,
-// because the source height does not change.
+// errMismatch means that copied records are not the source tree's.
+var errMismatch = fmt.Errorf("%w: records differ from the source tree", flat.ErrCorrupt)
+
+// copy writes a subtree's records by the quickest route. Redoing a partly
+// written one is harmless, because the source height does not change.
 func (im *importer) copy(ctx context.Context, j *job) error {
+	err := im.copyFrom(ctx, j, j.scan)
+	if errors.Is(err, flat.ErrCorrupt) {
+		return im.recopy(ctx, j)
+	}
+	return err
+}
+
+// recopy drops a subtree's flat records and copies them through the tree. The
+// marker goes first, so a kill in between restarts the subtree.
+func (im *importer) recopy(ctx context.Context, j *job) error {
+	if err := im.dst.Delete(j.markerKey()); err != nil {
+		return err
+	}
+	start, end := j.liveRange()
+	if err := deleteRange(im.dst, start, end); err != nil {
+		return err
+	}
+	j.recopied = true
+	return im.copyFrom(ctx, j, j.walk)
+}
+
+func deleteRange(db dbm.DB, start, end []byte) error {
+	it, err := db.Iterator(start, end)
+	if err != nil {
+		return err
+	}
+	defer it.Close()
+	batch := db.NewBatch()
+	defer func() { _ = batch.Close() }()
+	for ; it.Valid(); it.Next() {
+		if err := batch.Delete(it.Key()); err != nil {
+			return err
+		}
+	}
+	if err := it.Error(); err != nil {
+		return err
+	}
+	return batch.Write()
+}
+
+func (im *importer) copyFrom(
+	ctx context.Context, j *job, read func(ctx context.Context, visit func(key, value []byte) error) error,
+) error {
 	batch := im.dst.NewBatch()
 	defer func() { _ = batch.Close() }()
 	var summary lthash.Summary
 	var count, size, pending int64
-	err := j.scan(ctx, func(key, value []byte) error {
+	err := read(ctx, func(key, value []byte) error {
 		count++
 		summary.Add(j.store, key, value)
 		if err := batch.Set(flat.LiveKey(j.store, key), value); err != nil {
@@ -334,41 +396,52 @@ func (im *importer) copy(ctx context.Context, j *job) error {
 	}
 	if count != j.size {
 		return fmt.Errorf("%w: store %q has %d records from %X, its tree has %d",
-			flat.ErrCorrupt, j.store, count, j.start, j.size)
+			errMismatch, j.store, count, j.start, j.size)
 	}
 	// The marker is in the last batch. Batches reach the log in order, so a
 	// marker that survives a crash implies that its records did.
-	if err := batch.Set(j.markerKey(), j.marker(stateCopied, size, &summary)); err != nil {
-		return err
-	}
-	if err := batch.Write(); err != nil {
-		return err
-	}
 	j.state, j.bytes, j.summary = stateCopied, size, summary
-	return nil
+	if err := batch.Set(j.markerKey(), j.marker()); err != nil {
+		return err
+	}
+	return batch.Write()
 }
 
-// verify compares the flat records with the source tree and recomputes the
-// summary from what the flat database returns.
+// verify checks a copied subtree and gives one that differs a second chance.
 func (im *importer) verify(ctx context.Context, j *job) error {
-	prefix := flat.LiveKey(j.store, nil)
-	end := bytes.Clone(prefix)
-	end[len(end)-1]++ // the escaped name ends in 0x01
-	if j.end != nil {
-		end = flat.LiveKey(j.store, j.end)
+	err := im.check(ctx, j)
+	if errors.Is(err, errMismatch) {
+		if err := im.recopy(ctx, j); err != nil {
+			return err
+		}
+		err = im.check(ctx, j)
 	}
-	it, err := im.dst.Iterator(flat.LiveKey(j.store, j.start), end)
+	if err != nil {
+		return err
+	}
+	j.state = stateVerified
+	return im.dst.Set(j.markerKey(), j.marker())
+}
+
+// check compares the flat records with the source tree and recomputes the
+// summary from what the flat database returns.
+func (im *importer) check(ctx context.Context, j *job) error {
+	it, err := im.dst.Iterator(j.liveRange())
 	if err != nil {
 		return err
 	}
 	defer it.Close()
+	prefix := flat.LiveKey(j.store, nil)
 	mismatch := func(key []byte) error {
-		return fmt.Errorf("%w: store %q differs from the source tree at key %X", flat.ErrCorrupt, j.store, key)
+		return fmt.Errorf("%w: store %q at key %X", errMismatch, j.store, key)
 	}
 	var summary lthash.Summary
 	err = j.walk(ctx, func(key, value []byte) error {
 		if !it.Valid() {
-			return errors.Join(mismatch(key), it.Error())
+			if err := it.Error(); err != nil {
+				return err
+			}
+			return mismatch(key)
 		}
 		gotKey, gotValue := it.Key()[len(prefix):], it.Value()
 		if !bytes.Equal(gotKey, key) || !bytes.Equal(gotValue, value) {
@@ -388,12 +461,8 @@ func (im *importer) verify(ctx context.Context, j *job) error {
 		return err
 	}
 	if summary != j.summary {
-		return fmt.Errorf("%w: store %q summary changed on readback", flat.ErrCorrupt, j.store)
+		return fmt.Errorf("%w: store %q summary changed on readback", errMismatch, j.store)
 	}
-	if err := im.dst.Set(j.markerKey(), j.marker(stateVerified, j.bytes, &summary)); err != nil {
-		return err
-	}
-	j.state = stateVerified
 	return nil
 }
 
@@ -412,8 +481,8 @@ func (im *importer) publish(info *storetypes.CommitInfo, appHash []byte) (*Resul
 			summary.Merge(&j.summary)
 			out.Records += j.size
 			out.Bytes += j.bytes
-			if err := batch.Delete(j.markerKey()); err != nil {
-				return nil, err
+			if j.recopied {
+				out.Recopied++
 			}
 		}
 		res.Stores = append(res.Stores, out)
@@ -421,8 +490,21 @@ func (im *importer) publish(info *storetypes.CommitInfo, appHash []byte) (*Resul
 			return nil, err
 		}
 	}
+	markers, err := dbm.IteratePrefix(im.dst, flat.MetaKey(metaShard))
+	if err != nil {
+		return nil, err
+	}
+	defer markers.Close()
+	for ; markers.Valid(); markers.Next() {
+		if err := batch.Delete(markers.Key()); err != nil {
+			return nil, err
+		}
+	}
+	if err := markers.Error(); err != nil {
+		return nil, err
+	}
 	oldest := binary.BigEndian.AppendUint64(nil, uint64(info.Version))
-	if err := batch.Set(flat.MetaKey(metaOldest), oldest); err != nil {
+	if err := batch.Set(backfill.OldestKey(), oldest); err != nil {
 		return nil, err
 	}
 	raw, err := json.Marshal(res)
