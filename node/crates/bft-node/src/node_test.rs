@@ -14,14 +14,14 @@ use crate::{Config, Node};
 
 /// The Go validators of `testdata/localnet`. They stop when this is dropped,
 /// because their standard input closes.
-struct Localnet {
+pub(crate) struct Localnet {
     process: Child,
-    rpc: String,
+    pub(crate) rpc: String,
     _stdout: BufReader<ChildStdout>,
 }
 
 impl Localnet {
-    fn start(home: &std::path::Path) -> Self {
+    pub(crate) fn start(home: &std::path::Path) -> Self {
         let mut process = Command::new("go")
             .args(["run", "./node/crates/bft-node/testdata/localnet"])
             .arg(home)
@@ -45,7 +45,7 @@ impl Localnet {
         }
     }
 
-    fn get(&self, path: &str) -> Value {
+    pub(crate) fn get(&self, path: &str) -> Value {
         let mut stream = TcpStream::connect(&self.rpc).unwrap();
         write!(stream, "GET /{path} HTTP/1.0\r\nHost: localnet\r\n\r\n")
             .unwrap();
@@ -55,7 +55,7 @@ impl Localnet {
         serde_json::from_str::<Value>(body).unwrap()["result"].take()
     }
 
-    async fn reach(&self, height: i64) {
+    pub(crate) async fn reach(&self, height: i64) {
         let start = Instant::now();
         while self.height() < height {
             assert!(
@@ -67,7 +67,7 @@ impl Localnet {
         }
     }
 
-    fn height(&self) -> i64 {
+    pub(crate) fn height(&self) -> i64 {
         let status = self.get("status");
         let height = &status["sync_info"]["latest_block_height"];
         height.as_str().unwrap().parse().unwrap()
@@ -81,12 +81,12 @@ impl Drop for Localnet {
     }
 }
 
-async fn start(config: &Config) -> Node {
+pub(crate) async fn start(config: &Config) -> Node {
     let app = SocketClient::connect(&config.base.proxy_app).unwrap();
     Node::start(config, Arc::new(app)).await.unwrap()
 }
 
-async fn reach(net: &Localnet, node: &Node, height: i64) {
+pub(crate) async fn reach(net: &Localnet, node: &Node, height: i64) {
     let start = Instant::now();
     while node.store.state().unwrap().unwrap().last_block_height < height {
         assert!(

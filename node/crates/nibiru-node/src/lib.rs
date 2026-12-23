@@ -9,9 +9,22 @@
 
 mod app;
 mod block;
+mod consensus;
+mod effects;
 mod error;
+mod evm;
+mod evm_call;
+mod evm_proposal;
+mod evm_query;
 mod genesis;
+mod gov;
+mod hooks;
 mod localnet;
+mod messages;
+mod messages_gov;
+mod messages_params;
+mod messages_validator;
+mod mint;
 mod modules;
 mod proposal;
 mod queries;
@@ -20,11 +33,13 @@ mod queries_staking;
 mod queries_wasm;
 mod query;
 mod steps;
+mod sudo;
 mod tx;
 
 pub use app::{Config, NodeApp, STORES};
 pub use block::header;
 pub use error::{Error, Result};
+pub use evm::UNPORTED_PRECOMPILES;
 pub use localnet::LocalChain;
 pub use query::QueryState;
 pub use tx::TxResult;

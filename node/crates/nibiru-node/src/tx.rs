@@ -97,6 +97,7 @@ impl Modules {
                 Ok(executed)
             })
         };
+        env.evm.finish(deliver && result.is_ok());
         // A failed transaction uses block gas as well.
         if deliver && result.is_err() && env.gas.used() < env.gas.limit() {
             if let Err(over) = self.use_block_gas(env, &progress.gas) {
@@ -159,7 +160,7 @@ impl Modules {
 
     fn check_and_run(
         &self,
-        env: &Env,
+        env: &mut Env,
         store: &mut dyn KvWrite,
         mode: Mode,
         bytes: &[u8],
@@ -184,6 +185,7 @@ impl Modules {
             mode,
             &tx,
             &admitted,
+            bytes,
         )?;
         Ok((executed, branch.into_batch()))
     }
@@ -205,7 +207,10 @@ impl Modules {
             )
             .into());
         }
-        tx.messages.iter().try_for_each(|m| self.validate(m))?;
+        tx.messages.iter().try_for_each(|m| match &*m.type_url {
+            crate::evm::MSG_ETHEREUM_TX => crate::evm::validate(&tx, m),
+            _ => self.validate(m),
+        })?;
 
         let mut branch = Overlay::new(&*store as &dyn KvRead);
         let ante = AnteCtx {
@@ -216,7 +221,12 @@ impl Modules {
             last_committed_height: env.last_committed,
             min_gas_prices: &self.min_gas_prices,
         };
-        let outcome = check_cosmos_tx(&ante, &NativeBank, &mut branch, &tx);
+        let outcome = if tx.is_eth() {
+            let index = env.evm.progress.tx_index;
+            self.check_ethereum(&ante, &mut branch, &tx, index)
+        } else {
+            check_cosmos_tx(&ante, &NativeBank, &mut branch, &tx)
+        };
         let batch = branch.into_batch();
         progress.gas = outcome.gas;
         let admitted = outcome.result?;
@@ -226,15 +236,24 @@ impl Modules {
         Ok((tx, admitted))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run_messages(
         &self,
-        env: &Env,
+        env: &mut Env,
         store: &mut dyn KvWrite,
         gas: &mut TxGas,
         mode: Mode,
         tx: &DecodedTx,
         admitted: &Admitted,
+        bytes: &[u8],
     ) -> Result<Executed> {
+        // Such a transaction has one message.
+        let mut ethereum = match tx.is_eth() {
+            true => {
+                Some(self.run_ethereum(env, store, gas, tx, admitted, bytes)?)
+            }
+            false => None,
+        };
         let mut ctx = Ctx::new(&env.ctx);
         ctx.block_gas = env.gas.used();
         ctx.tx_index = (mode == Mode::Deliver).then_some(admitted.tx_counter);
@@ -245,17 +264,21 @@ impl Modules {
                 .into_iter()
                 .next()
                 .ok_or_else(|| sdk::panicked("message without a signer"))?;
-            let result =
-                self.execute(&ctx, store, gas, &signer, msg).map_err(|e| {
-                    e.context(format!(
-                        "failed to execute message; message index: {i}"
-                    ))
-                })?;
+            let result = match ethereum.take() {
+                Some(result) => result,
+                None => self.execute(&ctx, store, gas, &signer, msg).map_err(
+                    |e| {
+                        e.context(format!(
+                            "failed to execute message; message index: {i}"
+                        ))
+                    },
+                )?,
+            };
             let events = message_events(msg, &signer, result.events);
             message_logs.push(events);
             msg_responses.push(Any {
                 type_url: format!("{}Response", msg.type_url),
-                value: result.data.into(),
+                value: result.data,
             });
         }
         let data = TxMsgData {

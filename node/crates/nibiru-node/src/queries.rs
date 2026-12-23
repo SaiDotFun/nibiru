@@ -220,16 +220,7 @@ fn metadata(view: &dyn KvRead, data: &[u8]) -> Result<Vec<u8>> {
 }
 
 fn zero_gas_actors(view: &dyn KvRead) -> Result<Vec<u8>> {
-    let actors = match contract_store(view, "x/sudo")? {
-        // Go logs a corrupt record and goes on without actors.
-        Some(store) => view
-            .get(&[&store[..], b"zero_gas_actors"].concat())?
-            .and_then(|json| from_json(&json).ok()),
-        None => native_item(view, "sudo", 2)?
-            .map(|record| from_proto(&record))
-            .transpose()?,
-    };
-    let actors = Some(actors.unwrap_or_default());
+    let actors = Some(crate::evm::zero_gas_actors(view)?);
     Ok(sudo::QueryZeroGasActorsResponse { actors }.encode_to_vec())
 }
 

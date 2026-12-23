@@ -61,7 +61,8 @@ pub struct Config {
 }
 
 pub struct NodeApp {
-    store: FlatStore,
+    /// Shared with the snapshot adapter.
+    store: Arc<FlatStore>,
     pub(crate) modules: Modules,
     steps: Steps,
     /// State from `init_chain` until the first block, which commits it.
@@ -135,7 +136,7 @@ impl NodeApp {
         modules.wasm.load_pinned(&*state.view)?;
         let check = Mutex::new(Check::new(state, Batch::new())?);
         Ok(Self {
-            store,
+            store: Arc::new(store),
             modules,
             steps: Steps::default(),
             genesis: Mutex::default(),
@@ -183,7 +184,7 @@ impl NodeApp {
     }
 
     /// The committed state, with its height and app hash.
-    pub fn store(&self) -> &FlatStore {
+    pub fn store(&self) -> &Arc<FlatStore> {
         &self.store
     }
 }
@@ -246,6 +247,9 @@ impl Application for NodeApp {
         let mode = if recheck { Mode::Recheck } else { Mode::Check };
         let Check { env, state, .. } = &mut *lock(&self.check)?;
         let r = self.modules.run_tx(env, state, mode, &request.tx)?;
+        if recheck && r.code != 0 {
+            self.modules.forget_ethereum(&request.tx);
+        }
         Ok(ResponseCheckTx {
             code: r.code,
             data: r.data.into(),
@@ -380,18 +384,26 @@ impl Application for NodeApp {
             .begin_block(&self.modules, &mut state, &block)
             .map_err(failed)?;
         let mut env = Env::new(&state, ctx.clone(), last_committed)?;
+        env.evm.header = Some(header.clone());
         let mut tx_results = Vec::with_capacity(request.txs.len());
         for tx in &request.txs {
             let r =
                 self.modules
                     .run_tx(&mut env, &mut state, Mode::Deliver, tx)?;
+            self.modules.forget_ethereum(tx);
             tx_results.push(exec_result(r));
         }
 
-        let end = self
+        let (mut end, validator_updates) = self
             .steps
             .end_block(&self.modules, &mut state, &block)
             .map_err(failed)?;
+        end.extend(crate::evm::end(&mut state, &env.evm).map_err(failed)?);
+        end.extend(
+            self.steps
+                .finish_block(&self.modules, &mut state, &block)
+                .map_err(failed)?,
+        );
         let mut events = phase_events(begin, "BeginBlock");
         events.extend(phase_events(end, "EndBlock"));
 
@@ -408,6 +420,7 @@ impl Application for NodeApp {
         Ok(ResponseFinalizeBlock {
             events,
             tx_results,
+            validator_updates,
             consensus_param_updates,
             app_hash: app_hash.to_vec().into(),
             ..Default::default()

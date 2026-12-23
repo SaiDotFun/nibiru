@@ -537,6 +537,13 @@ func (g *gen) handmade() []Vector {
 	add("malformed part before a missing one", signed(multi(multi(single), single), []byte("junk")))
 	add("missing part", signed(multi(single, single), []byte("a")))
 	add("missing part before a malformed one", signed(multi(single, multi(single)), []byte("a")))
+	x, y := elliptic.P256().ScalarBaseMult([]byte{1})
+	for prefix := range byte(7) {
+		point := elliptic.MarshalCompressed(elliptic.P256(), x, y)
+		point[0] = prefix
+		info := sized(1, sized(1, wrap("/cosmos.crypto.secp256r1.PubKey", sized(1, point))))
+		add(fmt.Sprintf("secp256r1 key prefix %d", prefix), tx(body, join(info, auth)))
+	}
 	bad := []byte("a\xff\xc3b\xe2\x82")
 	add("invalid UTF-8 memo", tx(join(body, sized(2, bad)), auth))
 	add("invalid UTF-8 recipient", tx(sized(1, wrap(sendURL, join(

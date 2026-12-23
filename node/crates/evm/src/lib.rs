@@ -10,7 +10,9 @@ mod funtoken;
 mod journal;
 pub mod layout;
 mod method;
+mod oracle;
 pub mod precompile;
+mod text;
 mod wasm;
 
 pub use ethereum_tx::*;
@@ -20,7 +22,9 @@ pub use exec::{
 };
 pub use funtoken::FunToken;
 pub use journal::{Sdb, EVM_MODULE, EVM_READONLY};
+pub use oracle::{ContractQuery, OraclePrecompile};
 pub use precompile::{Precompile, PrecompileCall, PrecompileOutput};
+pub use text::to_bytes as text_bytes;
 pub use wasm::{
     Instantiate, WasmContracts, WasmError, WasmPrecompile, WasmState,
 };

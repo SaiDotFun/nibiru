@@ -10,6 +10,8 @@ use nibiru_bft_proto::types::Header;
 use nibiru_node_abci::{abci::*, Application};
 use nibiru_node_store::{split_store_key, store_key, FlatStore};
 use nibiru_node_types::{Batch, KvRead, StateStore};
+use nibiru_std::proto::cosmos::base::abci::v1beta1::TxMsgData;
+use nibiru_std::proto::eth::evm::{EthCallRequest, MsgEthereumTxResponse};
 use prost::Message;
 use serde::Deserialize;
 
@@ -23,6 +25,20 @@ struct File {
     changes: BTreeMap<String, Option<String>>,
     /// The events and validator updates of Go's EndBlock.
     end: String,
+    #[serde(default)]
+    queries: Vec<Query>,
+    /// Transactions for the next block that call the Wasm precompile.
+    #[serde(default)]
+    wasm_calls: Vec<String>,
+}
+
+/// A query of the state after the block.
+#[derive(Deserialize)]
+struct Query {
+    name: String,
+    path: String,
+    data: String,
+    result: String,
 }
 
 #[derive(Deserialize)]
@@ -76,8 +92,10 @@ fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
 }
 
-pub(crate) fn upgrade_code() -> Vec<u8> {
-    let file = std::fs::File::open(repo().join("x/upgrade/x_upgrade.wasm.gz"));
+/// The committed contract of a Go module.
+pub(crate) fn code(module: &str) -> Vec<u8> {
+    let path = format!("x/{module}/x_{module}.wasm.gz");
+    let file = std::fs::File::open(repo().join(path));
     let mut code = vec![];
     flate2::read::GzDecoder::new(file.unwrap())
         .read_to_end(&mut code)
@@ -85,15 +103,31 @@ pub(crate) fn upgrade_code() -> Vec<u8> {
     code
 }
 
-#[test]
-fn a_block_gives_the_results_and_records_of_the_go_node() {
-    let mut file = recorded();
+/// What consensus adds in Go to the events that the app's EndBlock returned.
+fn with_mode(mut events: Vec<Event>) -> Vec<Event> {
+    for event in &mut events {
+        event.attributes.push(EventAttribute {
+            key: "mode".into(),
+            value: "EndBlock".into(),
+            index: false,
+        });
+    }
+    events
+}
+
+/// Runs the recorded block on a node with the recorded state, and compares the
+/// end events, every result and every record.
+fn replay(dir: &Path, file: &File) -> NodeApp {
     let header = Header::decode(&b64(&file.header)[..]).unwrap();
     let header_record = store_key("staking", b"\x502");
 
     // Go wrote the header record before the transactions. This node must write
     // the same one itself.
-    let mut expected = recorded_state();
+    let mut expected: BTreeMap<_, _> = file
+        .state
+        .iter()
+        .map(|(k, v)| (state_key(k), b64(v)))
+        .collect();
     let mut start: Batch = expected
         .iter()
         .map(|(k, v)| (k.clone(), Some(v.clone())))
@@ -106,35 +140,19 @@ fn a_block_gives_the_results_and_records_of_the_go_node() {
         };
     }
 
-    let dir = tempfile::tempdir().unwrap();
-    let store = FlatStore::open(dir.path().join("state"), &STORES).unwrap();
+    let store = FlatStore::open(dir.join("state"), &STORES).unwrap();
     store.commit(1, start).unwrap();
-    let code =
+    let hackatom =
         std::fs::read(repo().join("x/wasm/testdata/hackatom.wasm")).unwrap();
-    // The first step of every block asks this contract for a due upgrade.
-    let upgrade = upgrade_code();
+    let oracle = std::fs::read(repo().join("x/oracle/x_oracle.wasm")).unwrap();
+    // Every block asks the second for a due upgrade and the third for the
+    // consensus parameters.
+    let codes = [hackatom, code("upgrade"), code("consensus"), oracle];
     let config = Config {
-        wasm_dir: dir.path().join("wasm"),
+        wasm_dir: dir.join("wasm"),
         min_gas_prices: vec![],
     };
-    let app = NodeApp::from_store(store, config, &[code, upgrade]).unwrap();
-
-    let without_meter: Vec<_> = file
-        .txs
-        .iter()
-        .filter(|tx| {
-            // Go sets the wanted gas together with the transaction's meter.
-            let want = result(tx);
-            assert!(want.gas_wanted > 0 || want.code != 0, "{}", tx.name);
-            want.gas_wanted == 0
-        })
-        .map(|tx| tx.name.as_str())
-        .collect();
-    assert_eq!(without_meter, WITHOUT_METER);
-    // Go refuses this one without writing anything, so its other results and
-    // records are the same without it. This node takes the fee first.
-    let unchecked = file.txs.pop().unwrap();
-    assert_eq!(unchecked.name, WITHOUT_METER[2]);
+    let app = NodeApp::from_store(store, config, &codes).unwrap();
 
     let request = RequestFinalizeBlock {
         txs: file.txs.iter().map(|tx| b64(&tx.tx).into()).collect(),
@@ -148,10 +166,12 @@ fn a_block_gives_the_results_and_records_of_the_go_node() {
 
     let mut wrong = vec![];
     let end = ResponseFinalizeBlock::decode(&b64(&file.end)[..]).unwrap();
-    // The EVM writes this event, and this node does not have it yet.
-    let kinds: Vec<_> = end.events.iter().map(|e| e.r#type.as_str()).collect();
-    assert_eq!(kinds, ["eth.evm.v1.EventBlockBloom"]);
-    assert_eq!(block.events, []);
+    if block.events != with_mode(end.events.clone()) {
+        wrong.push(format!(
+            "end events:\n  got  {:?}\n  want {:?}",
+            block.events, end.events
+        ));
+    }
     assert_eq!(block.validator_updates, end.validator_updates);
     assert!(!file.txs.is_empty());
     assert_eq!(block.tx_results.len(), file.txs.len());
@@ -162,8 +182,11 @@ fn a_block_gives_the_results_and_records_of_the_go_node() {
             // The text of a failure is not part of consensus.
             got.log.clone_from(&want.log);
         }
-        // Go sets the wanted gas together with the transaction's meter.
-        if want.gas_wanted == 0 {
+        // Go sets the wanted gas together with the transaction's meter. Without
+        // one it reports what the block's own meter counted so far, and as
+        // wanted gas either 0 or, from the ante handler, that meter's missing
+        // limit, which reads as -1.
+        if want.gas_wanted <= 0 {
             want.gas_used = 0;
         }
         if got != want {
@@ -200,6 +223,30 @@ fn a_block_gives_the_results_and_records_of_the_go_node() {
         wrong.len(),
         wrong.join("\n")
     );
+    app
+}
+
+#[test]
+fn a_block_gives_the_results_and_records_of_the_go_node() {
+    let mut file = recorded();
+    let without_meter: Vec<_> = file
+        .txs
+        .iter()
+        .filter(|tx| {
+            // Go sets the wanted gas together with the transaction's meter.
+            let want = result(tx);
+            assert!(want.gas_wanted > 0 || want.code != 0, "{}", tx.name);
+            want.gas_wanted == 0
+        })
+        .map(|tx| tx.name.as_str())
+        .collect();
+    assert_eq!(without_meter, WITHOUT_METER);
+    // Go refuses this one without writing anything, so its other results and
+    // records are the same without it. This node takes the fee first.
+    let unchecked = file.txs.pop().unwrap();
+    assert_eq!(unchecked.name, WITHOUT_METER[2]);
+    let dir = tempfile::tempdir().unwrap();
+    let app = replay(dir.path(), &file);
 
     let check = RequestCheckTx {
         tx: b64(&unchecked.tx).into(),
@@ -210,4 +257,153 @@ fn a_block_gives_the_results_and_records_of_the_go_node() {
         0,
         "invalid Wasm messages are refused now: compare this one as well"
     );
+}
+
+fn recorded_evm() -> File {
+    serde_json::from_str(include_str!("../testdata/evm_block.json")).unwrap()
+}
+
+#[test]
+fn a_block_of_ethereum_transactions_gives_what_the_go_node_gives() {
+    let file = recorded_evm();
+    let dir = tempfile::tempdir().unwrap();
+    let app = replay(dir.path(), &file);
+
+    let mut wrong = vec![];
+    for query in &file.queries {
+        let want = ResponseQuery::decode(&b64(&query.result)[..]).unwrap();
+        let got = app
+            .query(RequestQuery {
+                path: query.path.clone(),
+                data: b64(&query.data).into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let same = (got.code, &got.codespace, &got.value)
+            == (want.code, &want.codespace, &want.value);
+        if !same {
+            wrong.push(format!(
+                "{}:\n  got  {got:?}\n  want {want:?}",
+                query.name
+            ));
+        } else if got.log != want.log {
+            // The text is for people, so it may differ.
+            println!("{}:\n  {}\n  {}", query.name, got.log, want.log);
+        }
+    }
+    let count = wrong.len();
+    assert!(
+        wrong.is_empty(),
+        "{count} differences\n{}",
+        wrong.join("\n")
+    );
+}
+
+/// Whatever a client sends is an answer with a code. An `Err` would stop the
+/// node.
+#[test]
+fn invalid_ethereum_transactions_and_queries_get_a_code() {
+    let file = recorded_evm();
+    let dir = tempfile::tempdir().unwrap();
+    let app = replay(dir.path(), &file);
+    let good = b64(&file.txs[0].tx);
+    let mut signature = good.clone();
+    let hash = signature.windows(2).position(|w| w == b"0x").unwrap();
+    signature[hash + 2] ^= 1;
+    let invalid: Vec<bytes::Bytes> = vec![
+        vec![].into(),
+        vec![0xff; 40].into(),
+        good[..good.len() / 2].to_vec().into(),
+        signature.into(), // The hash is not the transaction's.
+        good.into(),      // Its nonce is used.
+    ];
+    for tx in &invalid {
+        for r#type in [CheckTxType::New, CheckTxType::Recheck] {
+            let request = RequestCheckTx {
+                tx: tx.clone(),
+                r#type: r#type as i32,
+            };
+            assert_ne!(app.check_tx(request).unwrap().code, 0);
+        }
+        assert_ne!(app.simulate(tx).unwrap().code, 0);
+    }
+    let header = Header {
+        height: 3,
+        ..Header::decode(&b64(&file.header)[..]).unwrap()
+    };
+    let block = app
+        .finalize_block(RequestFinalizeBlock {
+            txs: invalid,
+            height: 3,
+            time: header.time.clone(),
+            header: Some(header),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(block.tx_results.iter().all(|r| r.code != 0));
+
+    for method in ["EthCall", "EstimateGas", "EthAccount", "Storage", "None"] {
+        let request = RequestQuery {
+            path: format!("/eth.evm.v1.Query/{method}"),
+            data: vec![0xff; 3].into(),
+            ..Default::default()
+        };
+        assert_ne!(app.query(request).unwrap().code, 0, "{method}");
+    }
+}
+
+/// No call of a client may stop the node, not even one that it cannot run. The
+/// second transaction ignores that its call failed.
+#[test]
+fn a_call_of_a_missing_precompile_fails_with_a_result() {
+    let file = recorded_evm();
+    let dir = tempfile::tempdir().unwrap();
+    let app = replay(dir.path(), &file);
+    let header = Header {
+        height: 3,
+        ..Header::decode(&b64(&file.header)[..]).unwrap()
+    };
+    let [missing] = crate::UNPORTED_PRECOMPILES;
+    let text = format!("no precompile {missing} in this node");
+    let vm_error = |tx: &str| {
+        let block = app
+            .finalize_block(RequestFinalizeBlock {
+                txs: vec![b64(tx).into()],
+                height: 3,
+                time: header.time.clone(),
+                header: Some(header.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        let [result] = &block.tx_results[..] else {
+            panic!("{} results", block.tx_results.len())
+        };
+        assert_eq!(result.code, 0, "{}", result.log);
+        let data = TxMsgData::decode(&result.data[..]).unwrap();
+        let answer = &data.msg_responses[0].value[..];
+        MsgEthereumTxResponse::decode(answer).unwrap().vm_error
+    };
+    let [direct, hidden] = &file.wasm_calls[..] else {
+        panic!("{} calls", file.wasm_calls.len())
+    };
+    // Neither block is committed, so both run on the same state.
+    assert_eq!(vm_error(hidden), "");
+    assert!(vm_error(direct).contains(&text));
+    app.commit(RequestCommit {}).unwrap();
+    assert_eq!(app.store().height(), 3);
+
+    let request = EthCallRequest {
+        args: format!(r#"{{"to":"{missing}"}}"#).into(),
+        gas_cap: 1_000_000,
+        ..Default::default()
+    };
+    let answer = app
+        .query(RequestQuery {
+            path: "/eth.evm.v1.Query/EthCall".into(),
+            data: request.encode_to_vec().into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let answer = MsgEthereumTxResponse::decode(&answer.value[..]).unwrap();
+    assert!(answer.vm_error.contains(&text), "{}", answer.vm_error);
 }
