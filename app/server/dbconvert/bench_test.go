@@ -1,3 +1,5 @@
+//go:build pebbledb
+
 package dbconvert
 
 import (
