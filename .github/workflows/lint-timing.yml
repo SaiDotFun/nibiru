@@ -1,0 +1,57 @@
+# Temporary: measures where the lint job spends its time. Remove before review.
+name: "Lint Timing"
+
+on:
+  push:
+    branches: ["ud/rome-c9c"]
+
+permissions:
+  contents: read
+
+jobs:
+  lint-timing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GOLANGCI_LINT_CACHE: ${{ github.workspace }}/../lint-cache
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/setup-go
+
+      - uses: taiki-e/install-action@just
+
+      # The same state that the shared Go cache restores on a pull request.
+      - name: "Warm the Go cache like the go-cache job"
+        run: just warm-go-cache
+
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.13.2
+          install-only: true
+
+      # Lint loads packages without the pebbledb tag. This shows what that recompiles.
+      - name: "Compile for lint"
+        run: time go list -export -deps -test ./... >/dev/null
+
+      - name: "Lint without a lint cache"
+        run: golangci-lint run -v --fix=false
+
+      - name: "Lint again, nothing changed"
+        run: golangci-lint run -v --fix=false
+
+      - name: "Lint after a change in evm/evmstate"
+        run: |
+          echo "// timing" >>evm/evmstate/msg_server.go
+          golangci-lint run -v --fix=false
+
+      - name: "Lint after a change in lib/cosmos-sdk/types"
+        run: |
+          echo "// timing" >>lib/cosmos-sdk/types/coin.go
+          golangci-lint run -v --fix=false
+
+      - name: "Lint without a lint cache, less garbage collection"
+        run: |
+          git checkout -q -- evm lib
+          golangci-lint cache clean
+          GOGC=300 golangci-lint run -v --fix=false
