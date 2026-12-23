@@ -1,7 +1,6 @@
 //! Queries that read records and never run a contract. Most are about modules
 //! that live in contracts, whose records Go's adapters read in the same way.
 
-use bech32::{primitives::decode::CheckedHrpstring, Bech32};
 use nibiru_node_fees::{sdk, validate_denom};
 use nibiru_node_store::store_key;
 use nibiru_node_types::{KvRead, Record};
@@ -14,6 +13,7 @@ use nibiru_std::proto::nibiru::{inflation, sudo};
 use prost::Message;
 use serde::{de::DeserializeOwned, Deserialize, Deserializer};
 
+use crate::messages::parse_address;
 use crate::queries_gov::proposals;
 use crate::queries_staking as staking;
 use crate::queries_wasm as wasm;
@@ -180,7 +180,7 @@ pub(crate) fn check_account_request(path: &str, data: &[u8]) -> Result<()> {
         validate_denom(&denom).map_err(invalid)?;
     }
     let text = request::<AccountRequest>(data)?.address;
-    let checked = address(&text, "nibi");
+    let checked = parse_address(&text, "nibi");
     match path {
         "/cosmos.auth.v1beta1.Query/Account" if text.is_empty() => {
             Err(invalid("Address cannot be empty".into()))
@@ -372,35 +372,4 @@ fn proto_decimal(text: &str) -> Result<String> {
 /// Decodes a request.
 pub(crate) fn request<M: Message + Default>(data: &[u8]) -> Result<M> {
     Ok(M::decode(data).map_err(sdk::invalid_request)?)
-}
-
-/// An address from a request, or why Go refuses it.
-pub(crate) fn address(
-    text: &str,
-    prefix: &str,
-) -> std::result::Result<Vec<u8>, String> {
-    if text.trim().is_empty() {
-        return Err("empty address string is not allowed".into());
-    }
-    let checked = CheckedHrpstring::new::<Bech32>(text)
-        .map_err(|e| format!("decoding bech32 failed: {e}"))?;
-    let found = checked.hrp().to_lowercase();
-    if found != prefix {
-        return Err(format!(
-            "invalid Bech32 prefix; expected {prefix}, got {found}"
-        ));
-    }
-    let address: Vec<u8> = checked.byte_iter().collect();
-    if address.is_empty() || address.len() > 255 {
-        let length = address.len();
-        return Err(format!("address length {length} is outside 1 to 255"));
-    }
-    // The bech32 crate drops leftover bits without a check, and Go refuses them.
-    // shortcut: use `nibiru_node_tx`'s decoder once it takes a prefix.
-    if bech32::encode::<Bech32>(checked.hrp(), &address)
-        .map_or(true, |same| !same.eq_ignore_ascii_case(text))
-    {
-        return Err("decoding bech32 failed: invalid incomplete group".into());
-    }
-    Ok(address)
 }
