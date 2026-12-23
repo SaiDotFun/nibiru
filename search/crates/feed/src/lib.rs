@@ -1,4 +1,5 @@
-//! Committed blocks from a CometBFT node, over its public RPC.
+//! Committed blocks from a CometBFT node: [`RpcSource`] over its public RPC,
+//! [`StreamSource`] over a Unix socket on the same host.
 //!
 //! `RpcSource` publishes height H only once block H+1 is known and commits to
 //! H's hash, transactions' results and app hash. New blocks come from the
@@ -9,11 +10,15 @@
 mod decode;
 #[cfg(test)]
 mod feed_test;
+mod frame;
 mod hash;
 mod live;
 mod rpc;
+mod stream;
 
+pub use frame::Frame;
 pub use live::LiveStatus;
+pub use stream::StreamSource;
 
 use decode::{Block, Header};
 use live::Live;
