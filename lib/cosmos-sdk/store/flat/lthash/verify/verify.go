@@ -5,7 +5,9 @@
 // summaries and the commit info, and returns a Mark for its height. Advance
 // moves the mark forward one block at a time, reading only the records that the
 // blocks changed. Before the switch, the caller advances the mark to the last
-// block and compares its height with the one it switches at.
+// block and compares its height with the one it switches at. It must not compare
+// Hash with the store's last commit ID, which is the IAVL one until the first
+// flat commit.
 //
 // Advance does not read records that no block changed after the checkpoint.
 package verify
@@ -36,15 +38,15 @@ var ErrNoMark = errors.New("flat: no verified height to continue from")
 // Mark records that the state at Height matches its commit info.
 type Mark struct {
 	Height    int64                     `json:"height"`
-	Hash      []byte                    `json:"hash"` // flat commit hash at Height
+	Hash      []byte                    `json:"hash"` // hash of the commit info stored for Height
 	Summaries map[string]lthash.Summary `json:"summaries"`
 }
 
 // Checkpoint checks the whole state at the last commit, hashing on workers
-// goroutines. It works on a Pebble checkpoint inside dir, which should be on the
-// database's file system to link files instead of copying them, so commits and pruning continue meanwhile and the
-// node's block cache is left alone. The checkpoint is removed at the end; one
-// left by a killed process is replaced.
+// goroutines. It works on a Pebble checkpoint inside dir, so commits and pruning
+// continue meanwhile and the node's block cache is left alone. dir should be on
+// the database's file system, or files are copied instead of linked. The
+// checkpoint is removed at the end; one left by a killed process is replaced.
 func Checkpoint(ctx context.Context, db *pebble.DB, dir string, workers int) (mark *Mark, err error) {
 	path := filepath.Join(dir, "flat-verify-checkpoint")
 	if err := os.RemoveAll(path); err != nil {
@@ -60,18 +62,25 @@ func Checkpoint(ctx context.Context, db *pebble.DB, dir string, workers int) (ma
 	}
 	defer func() { err = errors.Join(err, copied.Close()) }()
 
-	height, err := latest(copied)
+	return Check(ctx, copied, workers)
+}
+
+// Check is Checkpoint for a reader that no longer changes, such as a snapshot.
+// A snapshot held for a whole scan keeps Pebble from dropping replaced records,
+// so prefer Checkpoint on a running node.
+func Check(ctx context.Context, db pebble.Reader, workers int) (*Mark, error) {
+	height, err := latest(db)
 	if err != nil {
 		return nil, err
 	}
-	info, err := commitInfo(copied, height)
+	info, err := commitInfo(db, height)
 	if err != nil {
 		return nil, err
 	}
 	if info == nil {
 		return nil, fmt.Errorf("%w: no commit info for height %d", flat.ErrCorrupt, height)
 	}
-	summaries, err := lthash.CheckLive(ctx, copied, workers)
+	summaries, err := lthash.CheckLive(ctx, db, workers)
 	if err != nil {
 		return nil, fmt.Errorf("height %d: %w", height, err)
 	}

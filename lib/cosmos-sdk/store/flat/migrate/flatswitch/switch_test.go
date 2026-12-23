@@ -23,6 +23,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/capture"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/journal"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/live"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
@@ -345,9 +346,23 @@ func TestGateRefusesTheSwitchHeight(t *testing.T) {
 }
 
 // A copy that lacks a block is refused, and an import of the stopped store
-// takes its place.
+// takes its place, whatever is left in the journal.
 func TestUnusableCopyIsRebuilt(t *testing.T) {
 	for name, damage := range map[string]func(*node){
+		"journal stopped early": func(n *node) {
+			// As after a failed capture: the last entry is missing for good.
+			require.NoError(n.t, n.journal.Close())
+			db, err := pebble.Open("/journal", &pebble.Options{FS: n.disk})
+			require.NoError(n.t, err)
+			it, err := db.NewIter(nil)
+			require.NoError(n.t, err)
+			require.True(n.t, it.Last())
+			require.NoError(n.t, db.Delete(it.Key(), pebble.Sync))
+			require.NoError(n.t, it.Close())
+			require.NoError(n.t, db.Close())
+			n.journal, err = journal.Open("/journal", &pebble.Options{FS: n.disk})
+			require.NoError(n.t, err)
+		},
 		"no journal": func(n *node) { require.NoError(n.t, n.journal.Reset()) },
 		"altered record": func(n *node) {
 			require.NoError(n.t, n.flat.SetSync(flat.LiveKey("wasm", []byte("extra")), []byte("x")))
@@ -361,7 +376,6 @@ func TestUnusableCopyIsRebuilt(t *testing.T) {
 
 			n.close()
 			require.NoError(t, n.disk.RemoveAll("/flat.db"))
-			require.NoError(t, n.disk.RemoveAll("/journal"))
 			require.NoError(t, n.disk.MkdirAll("/flat.db", 0o755))
 			n.open()
 			n.importAndAdopt(iavl.CommitMultiStore(), switchAt-1)
@@ -383,6 +397,31 @@ func TestFinishIsDurable(t *testing.T) {
 	n.powerCut()
 	defer n.close()
 	require.Equal(t, Flat, n.side(iavl))
+}
+
+// Without a mark, Finish compares the records with the last commit info too. A
+// store that loaded before the damage does not notice it.
+func TestDamagedCommitInfo(t *testing.T) {
+	n, iavl := newStoppedNode(t)
+	defer n.close()
+	store := n.store()
+	_, err := journal.NewReplayer(n.journal, store, keys, n.imported()).CatchUp(context.Background())
+	require.NoError(t, err)
+	require.NoError(t, store.Close())
+
+	store = n.store()
+	defer store.Close()
+	info, err := store.GetCommitInfo(switchAt - 1)
+	require.NoError(t, err)
+	info.StoreInfos[0].CommitId.Hash[0] ^= 1
+	raw, err := info.Marshal()
+	require.NoError(t, err)
+	require.NoError(t, n.flat.SetSync(history.CommitInfoKey(switchAt-1), raw))
+
+	require.ErrorIs(t, Finish(context.Background(), Copy{
+		DB: n.flat.DB(), Store: store, Journal: n.journal, Keys: keys, Imported: n.imported(),
+	}, iavl.CommitMultiStore(), switchAt), ErrNotReady)
+	require.Equal(t, Pending, n.side(iavl))
 }
 
 // Check while following leaves Finish only the blocks after it, and Finish

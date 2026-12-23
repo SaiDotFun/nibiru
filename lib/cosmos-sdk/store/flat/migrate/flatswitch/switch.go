@@ -21,11 +21,11 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"runtime"
 
 	"github.com/cockroachdb/pebble"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/lthash"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/lthash/verify"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/journal"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
@@ -33,8 +33,8 @@ import (
 )
 
 var (
-	// ErrNotReady means the copy cannot be used. Delete it, import the stopped
-	// IAVL store at U-1, and call Finish again.
+	// ErrNotReady means the copy cannot be used. Delete it, import
+	// the stopped IAVL store at U-1, and call Finish again.
 	ErrNotReady = errors.New("flatswitch: the flat copy cannot take over")
 	// ErrPassed means IAVL has committed a block that belongs to the flat store.
 	ErrPassed = errors.New("flatswitch: the IAVL store is past the switch height")
@@ -120,12 +120,12 @@ func checkStopped(ctx context.Context, db *pebble.DB, height int64) error {
 		err = mark.Advance(ctx, db)
 	}
 	if errors.Is(err, verify.ErrNoMark) {
-		return lthash.VerifyLive(db)
+		mark, err = verify.Check(ctx, db, runtime.GOMAXPROCS(0))
 	}
 	if err != nil {
 		return err
 	}
-	// Advance compares the hashes. The store's own LastCommitID may still be
+	// The check compares the hashes. The store's own LastCommitID may still be
 	// the IAVL one, so only the height can be compared here.
 	if mark.Height != height {
 		return fmt.Errorf("%w: checked height %d, the copy is at %d", flat.ErrCorrupt, mark.Height, height)
@@ -191,8 +191,12 @@ func Finish(ctx context.Context, c Copy, source Source, height int64) error {
 
 // prepare brings the copy to the source's last commit and checks it.
 func prepare(ctx context.Context, c Copy, last types.CommitID) error {
-	if err := c.Journal.Recover(last, c.Store.LastCommitID().Version); err != nil {
-		return err
+	// A copy imported from the stopped source needs no journal, and an old one may
+	// have a gap. Ready compares the app hashes.
+	if c.Imported.Version != last.Version {
+		if err := c.Journal.Recover(last, c.Imported, c.Store.LastCommitID().Version); err != nil {
+			return err
+		}
 	}
 	replayer := journal.NewReplayer(c.Journal, c.Store, c.Keys, c.Imported)
 	if c.Store.LastCommitID().Version < last.Version {

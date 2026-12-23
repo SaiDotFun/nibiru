@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"math/rand"
+	"os"
 	"slices"
 	"testing"
 	"time"
@@ -21,10 +22,13 @@ import (
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 
 	"github.com/NibiruChain/nibiru/v2/app"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/capture"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/lthash"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/lthash/verify"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/flatswitch"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/journal"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/live"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
@@ -42,6 +46,7 @@ type node struct {
 	db   dbm.DB // the IAVL application database, durable at every commit
 	home string
 	app  *app.NibiruApp
+	peer *app.NibiruApp // after the switch, the same app on the flat copy
 	rng  *rand.Rand
 
 	disk    *vfs.MemFS
@@ -101,7 +106,13 @@ func (n *node) powerCut() {
 	n.disk.ResetToSyncedState()
 	n.disk.SetIgnoreSyncs(false)
 	n.open()
-	require.NoError(n.t, n.journal.Recover(n.source().LastCommitID(), n.flatHeight()))
+	done, err := live.Completed(n.flat)
+	require.NoError(n.t, err)
+	var imported types.CommitID
+	if done != nil {
+		imported = types.CommitID{Version: done.Height, Hash: done.AppHash}
+	}
+	require.NoError(n.t, n.journal.Recover(n.source().LastCommitID(), imported, n.flatHeight()))
 	n.attach()
 }
 
@@ -134,8 +145,9 @@ func (n *node) keys() []types.StoreKey {
 	return keys
 }
 
-// block runs one block of the app. Every store also gets random writes,
-// deletes and empty values under a prefix that no module uses.
+// block runs one block of the app, and the same block on the peer. Every store
+// also gets random writes, deletes and empty values under a prefix that no
+// module uses.
 func (n *node) block() {
 	n.t.Helper()
 	h := n.app.LastBlockHeight() + 1
@@ -145,27 +157,51 @@ func (n *node) block() {
 		Height: h, Time: n.now, AppHash: n.app.LastCommitID().Hash,
 		LastBlockId: tmproto.BlockID{Hash: n.parent},
 	}
-	_, err := n.app.ABCIServer().FinalizeBlock(context.Background(), &abci.RequestFinalizeBlock{
-		Height: h, Time: n.now, Hash: hash, Header: &header,
-	})
-	require.NoError(n.t, err)
-	ctx := n.app.NewContext(false, header)
+	type write struct{ key, value []byte } // a nil value deletes
+	writes := map[string][]write{}
 	for _, key := range n.keys() {
-		store := ctx.KVStore(key)
 		for range 6 {
-			k := []byte{0xff, 0xfe, 0x00, byte(n.rng.Intn(12))}
+			w := write{key: []byte{0xff, 0xfe, 0x00, byte(n.rng.Intn(12))}}
 			switch n.rng.Intn(3) {
 			case 0:
-				store.Delete(k)
 			case 1:
-				store.Set(k, []byte{})
+				w.value = []byte{}
 			default:
-				store.Set(k, binary.BigEndian.AppendUint64(nil, n.rng.Uint64()))
+				w.value = binary.BigEndian.AppendUint64(nil, n.rng.Uint64())
 			}
+			writes[key.Name()] = append(writes[key.Name()], w)
 		}
 	}
-	_, err = n.app.ABCIServer().Commit(context.Background(), &abci.RequestCommit{})
-	require.NoError(n.t, err)
+	run := func(a *app.NibiruApp) *abci.ResponseFinalizeBlock {
+		res, err := a.ABCIServer().FinalizeBlock(context.Background(), &abci.RequestFinalizeBlock{
+			Height: h, Time: n.now, Hash: hash, Header: &header,
+		})
+		require.NoError(n.t, err)
+		ctx := a.NewContext(false, header)
+		byName := a.CommitMultiStore().(interface {
+			StoreKeysByName() map[string]types.StoreKey
+		}).StoreKeysByName()
+		for _, key := range n.keys() {
+			store := ctx.KVStore(byName[key.Name()])
+			for _, w := range writes[key.Name()] {
+				if w.value == nil {
+					store.Delete(w.key)
+				} else {
+					store.Set(w.key, w.value)
+				}
+			}
+		}
+		_, err = a.ABCIServer().Commit(context.Background(), &abci.RequestCommit{})
+		require.NoError(n.t, err)
+		return res
+	}
+	want := run(n.app)
+	if n.peer != nil {
+		got := run(n.peer)
+		require.Equal(n.t, want.Events, got.Events, "height %d", h)
+		require.Equal(n.t, want.ValidatorUpdates, got.ValidatorUpdates, "height %d", h)
+		require.Equal(n.t, want.ConsensusParamUpdates, got.ConsensusParamUpdates, "height %d", h)
+	}
 	require.NoError(n.t, n.journal.Err())
 	n.parent = hash
 }
@@ -259,7 +295,7 @@ func (n *node) requireSame(store *multi.Store, first int64) {
 		require.Len(n.t, hashes, len(n.keys()))
 		for _, key := range n.keys() {
 			var sum lthash.Summary
-			a, b := want.GetKVStore(key).Iterator(nil, nil), got.GetKVStore(key).Iterator(nil, nil)
+			a, b := want.GetKVStore(key).Iterator(nil, nil), got.GetKVStore(store.StoreKeysByName()[key.Name()]).Iterator(nil, nil)
 			for ; a.Valid(); a.Next() {
 				require.True(n.t, b.Valid(), "height %d: flat %s lacks %X", h, key.Name(), a.Key())
 				require.Equal(n.t, a.Key(), b.Key(), "height %d, store %s", h, key.Name())
@@ -309,6 +345,13 @@ func TestFlatCopyOfRunningApp(t *testing.T) {
 	_, err = multi.Adopt(n.flat.DB(), height, info.Timestamp)
 	require.NoError(t, err)
 	n.powerCut() // between Adopt and the replay
+	_, err = verify.Load(n.flat.DB())
+	require.ErrorIs(t, err, verify.ErrNoMark)
+	mark, err := verify.Check(context.Background(), n.flat.DB(), 2)
+	require.NoError(t, err)
+	require.EqualValues(t, height, mark.Height)
+	require.NoError(t, mark.Save(n.flat.DB()))
+	n.powerCut() // after the mark is saved
 	require.EqualValues(t, height, n.flatHeight())
 	imported := types.CommitID{Version: done.Height, Hash: done.AppHash}
 
@@ -337,6 +380,14 @@ func TestFlatCopyOfRunningApp(t *testing.T) {
 		require.Equal(t, n.app.LastBlockHeight(), got)
 		require.NoError(t, replayer.Ready(n.source().LastCommitID()))
 		n.requireSame(store, height)
+		mark, err := verify.Load(n.flat.DB())
+		require.NoError(t, err)
+		require.NoError(t, mark.Advance(context.Background(), n.flat.DB()))
+		require.Equal(t, got, mark.Height)
+		require.NoError(t, mark.Save(n.flat.DB()))
+		full, err := verify.Check(context.Background(), n.flat.DB(), 2)
+		require.NoError(t, err)
+		require.Equal(t, full, mark)
 		require.NoError(t, store.Close())
 	}
 	catchUp()
@@ -345,4 +396,47 @@ func TestFlatCopyOfRunningApp(t *testing.T) {
 	n.powerCut() // caught up, with an empty journal
 	n.blocks(3)
 	catchUp()
+
+	// The switch. The IAVL app goes on afterwards only as the reference.
+	n.blocks(2)
+	last := n.source().LastCommitID()
+	finish := func() error {
+		store := n.openFlat()
+		defer store.Close()
+		return flatswitch.Finish(context.Background(), flatswitch.Copy{
+			DB: n.flat.DB(), Store: store, Journal: n.journal, Keys: n.keys(), Imported: imported,
+		}, n.source(), last.Version+1)
+	}
+	require.NoError(t, finish())
+	n.powerCut() // between the switch and the first flat block
+	recorded, err := flatswitch.Recorded(n.flat.DB())
+	require.NoError(t, err)
+	require.Equal(t, last.Version+1, recorded)
+
+	startOnFlat := func() *multi.Store {
+		// The peer needs the Wasm code files, which only one app may have open.
+		home := t.TempDir() + "/home"
+		require.NoError(t, os.CopyFS(home, os.DirFS(n.home)))
+		store := multi.NewStore(n.flat.DB(), log.NewNopLogger())
+		n.peer = app.NewNibiruApp(log.NewNopLogger(), n.flat, nil, true,
+			sims.AppOptionsMap{flags.FlagHome: home},
+			func(a *baseapp.BaseApp) { a.SetCMS(store) })
+		return store
+	}
+	store := startOnFlat()
+	info0 := n.peer.Info(abci.RequestInfo{})
+	require.Equal(t, last.Version, info0.LastBlockHeight)
+	require.Equal(t, last.Hash, info0.LastBlockAppHash)
+	n.blocks(3)
+	flatHash := n.peer.LastCommitID()
+	require.NotEqual(t, n.app.LastCommitID().Hash, flatHash.Hash)
+	n.requireSame(store, height)
+	require.NoError(t, store.Close())
+
+	n.powerCut() // after three flat blocks
+	store = startOnFlat()
+	require.Equal(t, flatHash, n.peer.LastCommitID())
+	n.blocks(2)
+	n.requireSame(store, height)
+	require.NoError(t, store.Close())
 }
