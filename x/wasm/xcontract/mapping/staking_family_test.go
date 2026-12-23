@@ -147,15 +147,18 @@ func TestStakingFamilyActivateAll(t *testing.T) {
 		check.expect(c.Label, err == nil, "activate alone: %v", err)
 		t.Logf("%s alone: %v in %v", c.Label, err, time.Since(start))
 	}
+	// Go values come from a branch that never activates: once the app binds
+	// the contracts, the Go keepers read the contract store after activation.
+	goCtx, _ := ctx.CacheContext()
 	start := time.Now()
 	errAll := xcontract.ActivateAll(ctx, staking, slash, distr)
 	t.Logf("ActivateAll: %v in %v", errAll, time.Since(start))
 
 	if errAll == nil {
 		addr := func(c xcontract.Contract[xcontract.None]) sdk.AccAddress { a, _ := c.Addr(ctx); return a }
-		compareStaking(t, &check, nibiru, ctx, ctx, addr(staking))
-		compareSlashing(&check, nibiru, ctx, ctx, addr(slash))
-		compareDistribution(&check, nibiru, ctx, ctx, addr(distr))
+		compareStaking(t, &check, nibiru, goCtx, ctx, addr(staking))
+		compareSlashing(&check, nibiru, goCtx, ctx, addr(slash))
+		compareDistribution(&check, nibiru, goCtx, ctx, addr(distr))
 	}
 
 	results := map[string]any{"activate_all": fmt.Sprint(errAll), "failures": check.failures, "checked": check.checked,
@@ -171,13 +174,13 @@ func TestStakingFamilyActivateAll(t *testing.T) {
 	require.Positive(t, check.nonzero, "rewards must be nonzero for the comparison to mean anything")
 
 	// Negative control: a Go value changed after activation must be caught.
-	vals := nibiru.StakingKeeper.GetAllValidators(ctx)
+	vals := nibiru.StakingKeeper.GetAllValidators(goCtx)
 	v := vals[len(vals)-1]
 	v.Tokens = v.Tokens.AddRaw(1)
-	nibiru.StakingKeeper.SetValidator(ctx, v)
+	nibiru.StakingKeeper.SetValidator(goCtx, v)
 	control := familyCheck{failures: map[string]string{}, checked: map[string]int{}}
 	stakingAddr, _ := staking.Addr(ctx)
-	compareStaking(t, &control, nibiru, ctx, ctx, stakingAddr)
+	compareStaking(t, &control, nibiru, goCtx, ctx, stakingAddr)
 	require.Contains(t, control.failures["x-staking"], "tokens")
 }
 

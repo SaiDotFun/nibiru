@@ -36,6 +36,20 @@ const postActivationBlocks = 60
 // the contracts' state must equal the native branch. The first divergence
 // ends the run. M2_BLOCKS_RESULTS names a JSON file for the results.
 func TestStakingFamilyBlocksAfterActivation(t *testing.T) {
+	all := map[string]any{}
+	for _, unjail := range []bool{true, false} {
+		name := map[bool]string{true: "with_unjail", false: "without_unjail"}[unjail]
+		t.Run(name, func(t *testing.T) { all[name] = runFamilyBlocks(t, unjail) })
+	}
+	if path := os.Getenv("M2_BLOCKS_RESULTS"); path != "" {
+		bz, err := json.MarshalIndent(all, "", "  ")
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(path, bz, 0o644))
+	}
+}
+
+// runFamilyBlocks runs the scenario; without unjail, val2 stays jailed.
+func runFamilyBlocks(t *testing.T, unjail bool) map[string]any {
 	nibiru, _ := testapp.NewNibiruTestAppPreXConsensus()
 	ctx := stakingHistory(t, nibiru)
 
@@ -106,7 +120,7 @@ func TestStakingFamilyBlocksAfterActivation(t *testing.T) {
 		height++
 		blockTime = blockTime.Add(5 * time.Second)
 		votes, proposer := blockVotes(t, nibiru, goCtx, cons2, unjailed == 0)
-		if jailedAt != 0 && unjailed == 0 && blockTime.After(jailedUntil(nibiru, goCtx, cons2)) {
+		if unjail && jailedAt != 0 && unjailed == 0 && blockTime.After(jailedUntil(nibiru, goCtx, cons2)) {
 			msgs[i] = append(msgs[i], slashingtypes.NewMsgUnjail(val2))
 		}
 		var ends [2]sdk.ResponseEndBlock
@@ -117,12 +131,7 @@ func TestStakingFamilyBlocksAfterActivation(t *testing.T) {
 			require.NoError(t, testapp.FundModuleAccount(nibiru.BankKeeper, c, authtypes.FeeCollectorName, sdk.NewCoins(bond(1_000_003))))
 			nibiru.BeginBlocker(c, sdk.RequestBeginBlock{Header: header, LastCommitInfo: abci.CommitInfo{Votes: votes}})
 			for _, msg := range msgs[i] {
-				cache, commit := c.CacheContext()
-				_, err := nibiru.MsgServiceRouter().Handler(msg)(cache, msg)
-				if err == nil {
-					commit()
-				}
-				errs[b] = append(errs[b], err)
+				errs[b] = append(errs[b], deliver(nibiru, c, msg))
 			}
 			ends[b] = nibiru.EndBlocker(c, sdk.RequestEndBlock{Height: height})
 			*branch = c
@@ -170,18 +179,16 @@ func TestStakingFamilyBlocksAfterActivation(t *testing.T) {
 		"val2_jailed_at": jailedAt, "val2_unjailed_at": unjailed,
 		"validator_updates": updates, "start_height": ctx.BlockHeight(),
 	}
-	if path := os.Getenv("M2_BLOCKS_RESULTS"); path != "" {
-		bz, err := json.MarshalIndent(results, "", "  ")
-		require.NoError(t, err)
-		require.NoError(t, os.WriteFile(path, bz, 0o644))
-	}
 	t.Logf("results: %+v", results)
 	if first != nil {
-		t.Fatalf("first divergence at block %d (%s): %s", first.Block, first.Area, first.Detail)
+		t.Errorf("first divergence at block %d (%s): %s", first.Block, first.Area, first.Detail)
+		return results
 	}
 	require.Equal(t, postActivationBlocks, run)
 	require.NotZero(t, jailedAt, "val2 must be jailed for downtime during the run")
-	require.NotZero(t, unjailed, "val2 must be unjailed during the run")
+	if unjail {
+		require.NotZero(t, unjailed, "val2 must be unjailed during the run")
+	}
 	require.Positive(t, updates)
 
 	// Negative control: a delegation on the native branch only is caught.
@@ -190,6 +197,7 @@ func TestStakingFamilyBlocksAfterActivation(t *testing.T) {
 	control := familyCheck{failures: map[string]string{}, checked: map[string]int{}}
 	compareStaking(t, &control, nibiru, goCtx, wasmCtx, stakingAddr)
 	require.NotEmpty(t, control.failures["x-staking"])
+	return results
 }
 
 // absentValidator is the validator the history let miss blocks: the one
@@ -236,4 +244,19 @@ func blockVotes(t *testing.T, nibiru *app.NibiruApp, ctx sdk.Context, absent sdk
 func jailedUntil(nibiru *app.NibiruApp, ctx sdk.Context, cons sdk.ConsAddress) time.Time {
 	info, _ := slashing(nibiru).GetValidatorSigningInfo(ctx, cons)
 	return info.JailedUntil
+}
+
+// deliver runs one message in its own cache, as baseapp does: a panic
+// becomes an error and nothing is written.
+func deliver(nibiru *app.NibiruApp, ctx sdk.Context, msg sdk.Msg) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic: %v", r)
+		}
+	}()
+	cache, commit := ctx.CacheContext()
+	if _, err = nibiru.MsgServiceRouter().Handler(msg)(cache, msg); err == nil {
+		commit()
+	}
+	return err
 }
