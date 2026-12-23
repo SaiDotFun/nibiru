@@ -181,6 +181,7 @@ func TestHistoryAfterSwitch(t *testing.T) {
 	iavl = openNode(t, rootmulti.NewStore(source, log.NewNopLogger()))
 	requireServed(t, iavl, flat, switched, switched)
 	require.Equal(t, iavl.blockTime(switched), flat.blockTime(switched))
+	require.Equal(t, iavl.app.LastCommitID(), flat.app.LastCommitID())
 
 	iavl.runTo(tip)
 	flat.runTo(tip - 5)
@@ -276,12 +277,21 @@ func TestHistoryAfterPowerLoss(t *testing.T) {
 	cut(func() {})
 	requireServed(t, iavl, flat, switched, switched)
 
+	// Consensus compares this with the header of the next block, which was
+	// made from the IAVL state.
+	imported, err := iavl.app.CommitMultiStore().GetCommitInfo(switched)
+	require.NoError(t, err)
+	require.Equal(t, imported.CommitID(), flat.app.LastCommitID())
+
 	for height := int64(switched + 1); height <= tip; height++ {
 		var finalized, lost []byte
 		cut(func() { finalized = finalize(height) })
 		requireServed(t, iavl, flat, switched, height-1)
 		cut(func() { lost = finalize(height); commit() })
 		requireServed(t, iavl, flat, switched, height-1)
+		if height == switched+1 {
+			require.Equal(t, imported.CommitID(), flat.app.LastCommitID())
+		}
 
 		require.Equal(t, finalized, lost)
 		require.Equal(t, finalized, finalize(height), "the replayed block has the same hash")
