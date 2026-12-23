@@ -22,6 +22,9 @@ var _ types.QueryServer = Keeper{}
 
 // Evidence implements the Query/Evidence gRPC method
 func (k Keeper) Evidence(c context.Context, req *types.QueryEvidenceRequest) (*types.QueryEvidenceResponse, error) {
+	if queries, ok := k.routed(sdk.UnwrapSDKContext(c)); ok {
+		return queries.Evidence(c, req)
+	}
 	if req == nil {
 		return nil, status.Errorf(codes.InvalidArgument, "empty request")
 	}
@@ -57,6 +60,9 @@ func (k Keeper) Evidence(c context.Context, req *types.QueryEvidenceRequest) (*t
 
 // AllEvidence implements the Query/AllEvidence gRPC method
 func (k Keeper) AllEvidence(c context.Context, req *types.QueryAllEvidenceRequest) (*types.QueryAllEvidenceResponse, error) {
+	if queries, ok := k.routed(sdk.UnwrapSDKContext(c)); ok {
+		return queries.AllEvidence(c, req)
+	}
 	if req == nil {
 		return nil, status.Errorf(codes.InvalidArgument, "empty request")
 	}
