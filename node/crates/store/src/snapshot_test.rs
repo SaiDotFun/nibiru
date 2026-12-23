@@ -148,7 +148,7 @@ fn app_hash_at(store: &FlatStore, height: u64) -> [u8; 32] {
 #[test]
 fn a_bad_snapshot_leaves_the_store_empty() {
     let store = empty(&GO_STORES);
-    let mut restore = |bytes: &[u8], hash| {
+    let restore = |bytes: &[u8], hash| {
         store.restore(GO_HEIGHT, hash, &mut ItemReader::new(bytes), read_code)
     };
     let hash = go_app_hash();
@@ -184,7 +184,9 @@ fn a_bad_snapshot_leaves_the_store_empty() {
     assert_empty(&store);
 
     // Extensions that fail, or leave items unread, stop the restore too.
-    for extensions in [|_: &mut ItemReader<&[u8]>| Err(db_err("disk full")), |_| Ok(())] {
+    type Extensions = fn(&mut ItemReader<&[u8]>) -> Result<()>;
+    let failing: [Extensions; 2] = [|_| Err(db_err("disk full")), |_| Ok(())];
+    for extensions in failing {
         assert!(store.restore(GO_HEIGHT, hash, &mut ItemReader::new(GO), extensions).is_err());
     }
     assert_empty(&store);

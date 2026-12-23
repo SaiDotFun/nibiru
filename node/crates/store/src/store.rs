@@ -283,6 +283,9 @@ impl StateStore for FlatStore {
         let removed: Vec<&String> =
             current.keys().filter(|s| !self.mounted.contains(*s)).collect();
         let mut txn = self.db.begin_write().map_err(db_err)?;
+        // One more fsync, so that a crash cannot expose half a commit even when
+        // the values were chosen to forge redb's checksums.
+        txn.set_two_phase_commit(true);
         {
             let mut table = txn.open_table(TABLE).map_err(db_err)?;
             let mut changes: BTreeMap<String, Vec<Change>> = BTreeMap::new();

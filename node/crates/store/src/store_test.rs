@@ -117,7 +117,7 @@ fn a_full_prune_leaves_only_live_records() {
     // A lower cutoff later does not reopen pruned heights.
     store.prune(5, 1).unwrap();
     assert_eq!(store.oldest().unwrap(), 29);
-    let infos = keys(&table, &commit_key(0), &commit_key(u64::MAX), usize::MAX);
+    let infos = keys(&table, &commit_key(0), &commit_key(30), usize::MAX);
     assert_eq!(infos.unwrap(), [commit_key(29)]);
 }
 

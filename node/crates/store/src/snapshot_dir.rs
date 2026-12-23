@@ -20,7 +20,7 @@ const INFO: &str = "snapshot";
 /// Snapshots on disk, one folder per height, for state sync to list and serve.
 pub struct Snapshots {
     dir: PathBuf,
-    chunk_size: usize,
+    pub(crate) chunk_size: usize,
 }
 
 impl Snapshots {
