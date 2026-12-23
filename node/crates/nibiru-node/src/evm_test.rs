@@ -88,7 +88,9 @@ fn a_rejected_transaction_does_not_move_the_block() {
 fn the_evm_does_not_run_with_extra_eips() {
     let mut state = MemStore::default();
     let ctx = BlockCtx::default();
-    let run = |state: &MemStore| with_block(state, &ctx, None, 0, |_| ());
+    let dir = tempfile::tempdir().unwrap();
+    let host = crate::steps::tests::modules(dir.path()).wasm;
+    let run = |state: &MemStore| with_block(&host, state, &ctx, None, 0, |_| ());
     run(&state).unwrap();
     let mut params = Params::default();
     state.set(&params_key(), &params.encode_to_vec()).unwrap();
