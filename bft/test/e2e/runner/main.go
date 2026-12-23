@@ -161,8 +161,10 @@ func NewCLI() *CLI {
 			if err := Wait(cmd.Context(), cli.testnet, 5); err != nil { // wait for network to settle before tests
 				return err
 			}
-			if err := checkValidatorDatabases(cli.testnet); err != nil {
-				return err
+			if _, local := cli.infp.(*docker.Provider); local {
+				if err := checkValidatorDatabases(cli.testnet); err != nil {
+					return err
+				}
 			}
 			if err := Test(cli.testnet, cli.infp.GetInfrastructureData()); err != nil {
 				return err
