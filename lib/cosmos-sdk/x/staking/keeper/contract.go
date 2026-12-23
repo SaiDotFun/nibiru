@@ -32,8 +32,9 @@ type ContractHost interface {
 	ExecuteXWithSigner(ctx sdk.Context, role string, signer sdk.AccAddress, msg []byte, funds sdk.Coins) ([]byte, error)
 }
 
-// ContractHook receives one staking hook as the contract wrote it.
-type ContractHook func(ctx sdk.Context, hook json.RawMessage) error
+// ContractHook receives consecutive staking hooks as the contract wrote them,
+// in order, so a module can handle a run of hooks in one contract call.
+type ContractHook func(ctx sdk.Context, hooks []json.RawMessage) error
 
 // contractBinding is shared by every copy of the keeper, because the Wasm
 // keeper is built after the copies are handed out.
@@ -203,12 +204,34 @@ func (k Keeper) HandleContractMessage(ctx sdk.Context, raw json.RawMessage) ([]b
 	if events, ok := ctx.Value(nativeEventsKey{}).(*sdk.EventManager); ok {
 		ctx = ctx.WithEventManager(events)
 	}
+	var hooks []json.RawMessage
 	for _, effect := range msg.Staking {
+		if effect.Hook != nil {
+			hooks = append(hooks, effect.Hook)
+			continue
+		}
+		if err := k.runHooks(ctx, hooks); err != nil {
+			return nil, err
+		}
+		hooks = nil
 		if err := k.applyEffect(ctx, effect); err != nil {
 			return nil, err
 		}
 	}
-	return nil, nil
+	return nil, k.runHooks(ctx, hooks)
+}
+
+// runHooks passes a run of consecutive hook effects to each hook module.
+func (k Keeper) runHooks(ctx sdk.Context, hooks []json.RawMessage) error {
+	if len(hooks) == 0 {
+		return nil
+	}
+	for _, run := range k.contract.hooks {
+		if err := run(ctx, hooks); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (k Keeper) applyEffect(ctx sdk.Context, effect contractEffect) error {
@@ -248,13 +271,6 @@ func (k Keeper) applyEffect(ctx sdk.Context, effect contractEffect) error {
 			return err
 		}
 		return k.bankKeeper.BurnCoins(ctx, effect.Burn.Pool, coins)
-	case effect.Hook != nil:
-		for _, run := range k.contract.hooks {
-			if err := run(ctx, effect.Hook); err != nil {
-				return err
-			}
-		}
-		return nil
 	case effect.Event != nil:
 		event := sdk.NewEvent(effect.Event.Type)
 		for _, attribute := range effect.Event.Attributes {

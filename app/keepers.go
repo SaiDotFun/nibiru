@@ -166,6 +166,7 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 			app.InflationKeeper.Hooks(),
 		),
 	)
+	app.EpochsKeeper.SetWasmKeeper(&app.WasmKeeper)
 	evmKeeper := evmstate.NewKeeper(
 		app.appCodec,
 		app.keys[evm.StoreKey],
@@ -334,7 +335,7 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 	app.DistrKeeper.BindWasm(&app.WasmKeeper, wasmkeeper.NewDefaultPermissionKeeper(&app.WasmKeeper))
 	// x-staking's hook effects go to the distribution and slashing contracts.
 	app.StakingKeeper.BindContract(&app.WasmKeeper, app.keys[wasmtypes.StoreKey],
-		app.DistrKeeper.RunContractHook, app.slashingHook)
+		app.DistrKeeper.RunContractHooks, app.slashingHook)
 	app.EvmKeeper.SetPrecompileABILimit(app.UpgradeKeeper.MessageValidationActive)
 	app.EvmKeeper.SetLogLimit(app.UpgradeKeeper.MessageValidationActive)
 
@@ -366,6 +367,7 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 		app.SudoKeeper,
 		govModuleAddr,
 	)
+	app.TokenFactoryKeeper.BindWasm(&app.WasmKeeper, tokenfactorytypes.ContractWasm)
 
 	// register the proposal types
 

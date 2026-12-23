@@ -23,6 +23,7 @@ import (
 	slashingkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing/keeper"
 	nativeslashing "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing"
 	stakingkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/keeper"
+	"github.com/NibiruChain/nibiru/v2/app/upgrades"
 	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
 	"github.com/NibiruChain/nibiru/v2/x/slashing"
 	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
@@ -113,7 +114,16 @@ func (app *NibiruApp) wrapStakingFamilyModules() {
 
 // slashingHook passes x-staking's after_validator_bonded to x-slashing, which
 // creates the signing info, as the native hook does.
-func (app *NibiruApp) slashingHook(ctx sdk.Context, raw json.RawMessage) error {
+func (app *NibiruApp) slashingHook(ctx sdk.Context, hooks []json.RawMessage) error {
+	for _, raw := range hooks {
+		if err := app.slashingHookOne(ctx, raw); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (app *NibiruApp) slashingHookOne(ctx sdk.Context, raw json.RawMessage) error {
 	var hook struct {
 		Bonded *struct {
 			Validator string `json:"validator"`
@@ -210,10 +220,27 @@ func (app *NibiruApp) ActivateStakingFamily(ctx sdk.Context) error {
 			return map[string]any{"authority": rec["authority"], "params": rec["params"],
 				"signing_infos": []any{}, "evidence": []any{}}, nil
 		})
-	distr := app.DistributionContract()
+	return app.activateStakingFamily(ctx, staking, slash, app.DistributionContract())
+}
 
+// stakingTrio must switch together: x-staking jails through x-slashing and
+// pays hooks into x-distribution, so one without the others halts the chain.
+var stakingTrio = []string{"x/staking", "x/slashing", "x/distribution"}
+
+func (app *NibiruApp) activateStakingFamily(ctx sdk.Context, contracts ...xcontract.Contract[xcontract.None]) error {
+	roles := map[string]bool{}
+	activations := make([]xcontract.Activation, len(contracts))
+	for i, c := range contracts {
+		roles[c.Role] = true
+		activations[i] = c
+	}
+	for _, role := range stakingTrio {
+		if !roles[role] {
+			return fmt.Errorf("refuse to activate the staking family without %s", role)
+		}
+	}
 	cache, commit := ctx.CacheContext()
-	if err := xcontract.ActivateAll(cache, staking, slash, distr); err != nil {
+	if err := xcontract.ActivateAll(cache, activations...); err != nil {
 		return err
 	}
 	grant := wasmkeeper.XGrant{Module: distrtypes.ModuleName, SendFromModule: true, SendFromCaller: true}
@@ -227,12 +254,30 @@ func (app *NibiruApp) ActivateStakingFamily(ctx sdk.Context) error {
 	return nil
 }
 
+// UpgradeAllEight activates the leaf contracts (sudo, epochs, mint,
+// tokenfactory) and the staking family in one upgrade, all or nothing.
+const UpgradeAllEight = "x-all-eight"
+
 func (app *NibiruApp) setupStakingFamilyUpgrade() {
 	// shortcut: one build plays both binaries of the upgrade. With this set,
 	// the node runs as the old binary and halts at the plan height.
 	if os.Getenv("NIBIRU_STAKINGNET_PRE") != "" {
 		return
 	}
+	leaf := upgrades.UpgradeLeafContracts.Handler.Handler(app.ModuleManager, app.Configurator(), &app.PublicKeepers)
+	app.UpgradeKeeper.SetUpgradeHandler(UpgradeAllEight,
+		func(ctx sdk.Context, plan upgradetypes.Plan, fromVM module.VersionMap) (module.VersionMap, error) {
+			cache, commit := ctx.CacheContext()
+			versions, err := leaf(cache, plan, fromVM) // migrations + leaf contracts
+			if err != nil {
+				return nil, err
+			}
+			if err := app.ActivateStakingFamily(cache); err != nil {
+				return nil, err
+			}
+			commit()
+			return versions, nil
+		})
 	app.UpgradeKeeper.SetUpgradeHandler(UpgradeStakingFamily,
 		func(ctx sdk.Context, _ upgradetypes.Plan, fromVM module.VersionMap) (module.VersionMap, error) {
 			versions, err := app.ModuleManager.RunMigrations(ctx, app.Configurator(), fromVM)
@@ -247,3 +292,19 @@ var _ stakingkeeper.ContractHook = (*NibiruApp)(nil).slashingHook
 
 // M4SlashingKeeper is for tests of the routed slashing servers.
 func (app *NibiruApp) M4SlashingKeeper() slashingkeeper.Keeper { return app.slashingKeeper }
+
+// M4ActivateStakingFamilyWithout runs the activation with one role left out,
+// for the test that the handler refuses.
+func (app *NibiruApp) M4ActivateStakingFamilyWithout(ctx sdk.Context, role string) error {
+	var cs []xcontract.Contract[xcontract.None]
+	for _, c := range []xcontract.Contract[xcontract.None]{
+		app.familyContract("staking", gunzip(xStakingWasmGz), mapping.StakingRecords(app.UnsafeFindStoreKey("staking")), nil),
+		app.familyContract("slashing", gunzip(xSlashingWasmGz), mapping.SlashingRecords(app.UnsafeFindStoreKey("slashing")), nil),
+		app.DistributionContract(),
+	} {
+		if c.Role != role {
+			cs = append(cs, c)
+		}
+	}
+	return app.activateStakingFamily(ctx, cs...)
+}
