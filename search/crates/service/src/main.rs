@@ -13,7 +13,7 @@ use clap::Parser;
 use nibiru_search_api::{Api, Limits, Node, Progress, Server};
 use nibiru_search_backfill::Config;
 use nibiru_search_feed::{Options, RpcSource};
-use nibiru_search_store::{Engine, Redb, Store};
+use nibiru_search_store::{Engine, Fjall, Store};
 use nibiru_search_types::BlockSource;
 use tokio::signal::unix::{signal, SignalKind};
 
@@ -22,7 +22,7 @@ use counted::Counted;
 #[derive(Parser)]
 #[command(name = "nibiru-search", about, version)]
 struct Args {
-    /// Index file, created if it does not exist.
+    /// Index directory, created if it does not exist.
     #[arg(long)]
     db: PathBuf,
     /// RPC of the node to follow, such as http://127.0.0.1:26657.
@@ -44,7 +44,7 @@ struct Args {
     listen: SocketAddr,
     /// Memory for the index cache, in MiB.
     #[arg(long, default_value_t = 256)]
-    cache_mib: usize,
+    cache_mib: u64,
     #[arg(long, default_value_t = 1000, value_parser = at_least_one)]
     max_connections: usize,
     /// Searches that run at the same time.
@@ -72,7 +72,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let archive_url = args.archive.clone().unwrap_or_else(|| args.node.clone());
     let progress = Arc::new(Progress::default());
     let engine = Counted {
-        engine: Redb::open(&args.db, args.cache_mib << 20)?,
+        engine: Fjall::open(&args.db, args.cache_mib << 20)?,
         reads: progress.keys_read.clone(),
     };
     let store = Arc::new(Store::new(engine)?);
