@@ -187,8 +187,9 @@ func TestReplayMatchesSourceWhileBlocksArrive(t *testing.T) {
 	require.Equal(t, time.Unix(blocks, 0).UTC(), info.Timestamp, "historical block time must survive replay")
 	base, tip, ok := j.Range()
 	require.True(t, ok)
-	require.EqualValues(t, blocks, base)
+	require.EqualValues(t, 2*pruneEvery, base)
 	require.EqualValues(t, blocks, tip)
+	require.NoError(t, j.Prune(blocks))
 	require.Zero(t, j.Bytes())
 }
 
