@@ -2712,7 +2712,10 @@ name = "nibiru-bft-node"
 version = "0.1.0"
 dependencies = [
  "hex",
+ "http-body-util",
  "humantime",
+ "hyper",
+ "hyper-util",
  "nibiru-bft",
  "nibiru-bft-blocksync",
  "nibiru-bft-consensus",
@@ -2729,6 +2732,7 @@ dependencies = [
  "nibiru-bft-wal",
  "nibiru-node-abci",
  "nibiru-node-types",
+ "prometheus",
  "rustix",
  "serde",
  "serde_json",
@@ -3266,6 +3270,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "parking_lot"
+version = "0.12.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "93857453250e3077bd71ff98b6a65ea6621a19bb0f559a85248955ac12c45a1a"
+dependencies = [
+ "lock_api",
+ "parking_lot_core",
+]
+
+[[package]]
 name = "parking_lot_core"
 version = "0.9.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3472,6 +3486,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "prometheus"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3ca5326d8d0b950a9acd87e6a3f94745394f62e4dae1b1ee22b2bc0c394af43a"
+dependencies = [
+ "cfg-if",
+ "fnv",
+ "lazy_static",
+ "memchr",
+ "parking_lot",
+ "thiserror 2.0.23",
 ]
 
 [[package]]
