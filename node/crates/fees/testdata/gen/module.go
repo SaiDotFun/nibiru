@@ -227,6 +227,10 @@ func moduleVectors(chain *app.NibiruApp, ctx sdk.Context, count int, seed int64)
 	run("multi two inputs", false, bank.NewMsgMultiSend([]bank.Input{in(c("unibi", 1)), in(c("unibi", 1))}, []bank.Output{out(bob, c("unibi", 2))}))
 	run("multi no outputs", false, multi(in(c("unibi", 1))))
 	run("multi empty output", false, multi(in(c("unibi", 1)), out(bob, c("unibi", 1)), out(fresh)))
+	// The first problem decides the error: a sum over 256 bits, or an output without coins.
+	most := sdk.Coin{Denom: "unibi", Amount: sdkmath.NewIntFromBigInt(maxUint256)}
+	run("multi sum over 256 bits, then an empty output", false, multi(in(c("unibi", 1)), out(bob, most), out(bob, c("unibi", 1)), out(fresh)))
+	run("multi empty output, then a sum over 256 bits", false, multi(in(c("unibi", 1)), out(bob, most), out(fresh), out(bob, c("unibi", 1))))
 	run("multi disabled denom", false, multi(in(c("uoff", 1)), out(bob, c("uoff", 1))))
 	run("multi to blocked module", false, multi(in(c("unibi", 2)), out(bob, c("unibi", 1)), out(auth.NewModuleAddress("evm"), c("unibi", 1))))
 	run("multi too much", false, multi(in(c("unibi", 2_000_000)), out(bob, c("unibi", 2_000_000))))
