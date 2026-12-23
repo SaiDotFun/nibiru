@@ -14,6 +14,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/ed25519"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/secp256k1"
@@ -60,7 +61,8 @@ type HashChain struct {
 // funded accounts and begins block 1.
 func NewHashChain(numAccounts int) (*HashChain, error) {
 	nibiru := app.NewNibiruApp(
-		log.NewNopLogger(), tmdb.NewMemDB(), nil, true, sims.EmptyAppOptions{})
+		log.NewNopLogger(), tmdb.NewMemDB(), nil, true, sims.EmptyAppOptions{},
+		baseapp.SetChainID(HashChainID))
 	c := &HashChain{
 		App:       nibiru,
 		Validator: ed25519.GenPrivKeyFromSecret([]byte("hashchain validator")),
