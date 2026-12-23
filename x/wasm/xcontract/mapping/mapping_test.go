@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"testing"
+	"time"
 
 	sdkmath "cosmossdk.io/math"
 	"github.com/holiman/uint256"
@@ -45,12 +46,12 @@ func collect(out *[]record) func(string) mapping.Sink {
 // own keeper unexported.
 func slashing(nibiru *app.NibiruApp) slashingkeeper.Keeper {
 	return slashingkeeper.NewKeeper(nibiru.AppCodec(), nibiru.LegacyAmino(),
-		nibiru.GetKey("slashing"), nibiru.StakingKeeper,
+		nibiru.UnsafeFindStoreKey("slashing"), nibiru.StakingKeeper,
 		authtypes.NewModuleAddress("gov").String())
 }
 
 func stores(nibiru *app.NibiruApp, ctx sdk.Context) mapping.Stores {
-	kv := func(name string) storetypes.KVStore { return ctx.KVStore(nibiru.GetKey(name)) }
+	kv := func(name string) storetypes.KVStore { return ctx.KVStore(nibiru.UnsafeFindStoreKey(name)) }
 	return mapping.Stores{
 		Bank: kv("bank"), Staking: kv("staking"), Slashing: kv("slashing"),
 		Distribution: kv("distribution"), Gov: kv("gov"), TokenFactory: kv("tokenfactory"),
@@ -59,7 +60,7 @@ func stores(nibiru *app.NibiruApp, ctx sdk.Context) mapping.Stores {
 
 // populate drives the real keepers through the state shapes the mapping
 // must handle and returns the delegator used.
-func populate(t *testing.T, nibiru *app.NibiruApp, ctx sdk.Context) (sdk.Context, sdk.AccAddress) {
+func populate(t *testing.T, nibiru *app.NibiruApp, ctx sdk.Context) (sdk.Context, sdk.AccAddress, sdk.ValAddress) {
 	_, addrs := testutil.PrivKeyAddressPairs(3)
 	del, op2, voter := addrs[0], addrs[1], addrs[2]
 	bond := nibiru.StakingKeeper.BondDenom(ctx)
@@ -123,17 +124,17 @@ func populate(t *testing.T, nibiru *app.NibiruApp, ctx sdk.Context) (sdk.Context
 	require.NoError(t, err)
 
 	// Tokenfactory denom, minted so it has a supply.
-	_, err = nibiru.TokenFactoryKeeper.CreateDenom(ctx, &tftypes.MsgCreateDenom{Sender: del.String(), Subdenom: "apple"})
+	_, err = nibiru.TokenFactoryKeeper.CreateDenom(ctx, &tftypes.MsgCreateDenom{Sender: mapping.GovModuleAddr.String(), Subdenom: "apple"})
 	require.NoError(t, err)
 
 	// A wei remainder on the delegator.
 	nibiru.BankKeeper.AddWei(ctx, del, uint256.NewInt(123))
-	return ctx, del
+	return ctx, del, val2
 }
 
 func TestMapAll(t *testing.T) {
 	nibiru, ctx := testapp.NewNibiruTestAppAndContext()
-	ctx, del := populate(t, nibiru, ctx)
+	ctx, del, val2 := populate(t, nibiru, ctx)
 
 	var first []record
 	report, err := mapping.MapAll(stores(nibiru, ctx), nil, collect(&first))
@@ -166,7 +167,7 @@ func TestMapAll(t *testing.T) {
 	}
 
 	// Bank, staking and gov records keep their Go keys and bytes.
-	bankStore := ctx.KVStore(nibiru.GetKey("bank"))
+	bankStore := ctx.KVStore(nibiru.UnsafeFindStoreKey("bank"))
 	balKey := banktypes.CreatePrefixedAccountStoreKey(del, []byte("unibi"))
 	require.Equal(t, bankStore.Get(balKey), byKey["bank/"+string(balKey)])
 	weiKey := append([]byte{15}, append([]byte(del.String()), 0)...)
@@ -176,7 +177,7 @@ func TestMapAll(t *testing.T) {
 	get("bank", mapping.ItemKey("policy"), &policy)
 	require.Equal(t, mapping.GovModuleAddr.String(), policy.Authority)
 
-	stakingStore := ctx.KVStore(nibiru.GetKey("staking"))
+	stakingStore := ctx.KVStore(nibiru.UnsafeFindStoreKey("staking"))
 	vals := nibiru.StakingKeeper.GetAllValidators(ctx)
 	for _, v := range vals {
 		key := stakingtypes.GetValidatorKey(v.GetOperator())
@@ -189,12 +190,10 @@ func TestMapAll(t *testing.T) {
 	}
 
 	// Slashing: two misses of the second validator in chunk 0.
-	cons, err := vals[1].GetConsAddr()
+	v2, found := nibiru.StakingKeeper.GetValidator(ctx, val2)
+	require.True(t, found)
+	cons, err := v2.GetConsAddr()
 	require.NoError(t, err)
-	if _, ok := byKey["slashing/"+string(mapping.MapKey("chunks", cons, mapping.U32Key(0)))]; !ok {
-		cons, err = vals[0].GetConsAddr()
-		require.NoError(t, err)
-	}
 	chunk := byKey["slashing/"+string(mapping.MapKey("chunks", cons, mapping.U32Key(0)))]
 	require.Len(t, chunk, 32)
 	ones := 0
@@ -210,8 +209,8 @@ func TestMapAll(t *testing.T) {
 
 	// Distribution: one record per validator joins its three Go records.
 	var vr mapping.ValidatorRewards
-	get("distribution", mapping.MapKey("v", vals[1].GetOperator()), &vr)
-	got := nibiru.DistrKeeper.GetValidatorOutstandingRewards(ctx, vals[1].GetOperator()).Rewards
+	get("distribution", mapping.MapKey("v", val2), &vr)
+	got := nibiru.DistrKeeper.GetValidatorOutstandingRewards(ctx, val2).Rewards
 	require.Len(t, vr.Outstanding, len(got))
 	require.Equal(t, got[0].Amount.String(), vr.Outstanding[0].Amount)
 	var w []byte
@@ -219,8 +218,9 @@ func TestMapAll(t *testing.T) {
 	require.Equal(t, []byte(sdk.MustAccAddressFromBech32(testutilAddr(t, 2))), w)
 
 	var admin string
-	get("tokenfactory", mapping.MapKey("admins", []byte("tf/"+del.String()+"/apple")), &admin)
-	require.Equal(t, del.String(), admin)
+	gov := mapping.GovModuleAddr.String()
+	get("tokenfactory", mapping.MapKey("admins", []byte("tf/"+gov+"/apple")), &admin)
+	require.Equal(t, gov, admin)
 }
 
 func testutilAddr(t *testing.T, i int) string {
@@ -244,22 +244,20 @@ func digest(rs []record) [32]byte {
 // thing in a cache branch.
 func TestMapAllRejects(t *testing.T) {
 	nibiru, ctx := testapp.NewNibiruTestAppAndContext()
-	ctx, del := populate(t, nibiru, ctx)
-	none := func(string) mapping.Sink { return func(_, _ []byte) error { return nil } }
-
+	ctx, del, _ := populate(t, nibiru, ctx)
 	cases := []struct {
 		name   string
 		break_ func(ctx sdk.Context)
 		want   string
 	}{
 		{"unknown bank key", func(ctx sdk.Context) {
-			ctx.KVStore(nibiru.GetKey("bank")).Set([]byte{0x7f, 1}, []byte{1})
+			ctx.KVStore(nibiru.UnsafeFindStoreKey("bank")).Set([]byte{0x7f, 1}, []byte{1})
 		}, "bank: unknown key 7f01"},
 		{"unknown staking key", func(ctx sdk.Context) {
-			ctx.KVStore(nibiru.GetKey("staking")).Set([]byte{0x99}, []byte{1})
+			ctx.KVStore(nibiru.UnsafeFindStoreKey("staking")).Set([]byte{0x99}, []byte{1})
 		}, "staking: unknown key 99"},
 		{"supply differs from balances", func(ctx sdk.Context) {
-			store := ctx.KVStore(nibiru.GetKey("bank"))
+			store := ctx.KVStore(nibiru.UnsafeFindStoreKey("bank"))
 			bz, err := sdkmath.NewInt(5).Marshal()
 			require.NoError(t, err)
 			store.Set(append(append([]byte{}, banktypes.SupplyKey...), "unibi"...), bz)
@@ -269,15 +267,50 @@ func TestMapAllRejects(t *testing.T) {
 			v.DelegatorShares = v.DelegatorShares.Add(sdkmath.LegacyOneDec())
 			nibiru.StakingKeeper.SetValidator(ctx, v)
 		}, "delegations hold"},
-		{"pool differs from bonded tokens", func(ctx sdk.Context) {
-			bond := nibiru.StakingKeeper.BondDenom(ctx)
-			require.NoError(t, testapp.FundModuleAccount(nibiru.BankKeeper, ctx,
-				stakingtypes.BondedPoolName, sdk.NewCoins(sdk.NewInt64Coin(bond, 1))))
+		{"bonded pool short of bonded tokens", func(ctx sdk.Context) {
+			for _, v := range nibiru.StakingKeeper.GetAllValidators(ctx) {
+				if v.IsBonded() {
+					v.Tokens = v.Tokens.AddRaw(1)
+					nibiru.StakingKeeper.SetValidator(ctx, v)
+					return
+				}
+			}
 		}, "bonded pool holds"},
-		{"gov account differs from deposits", func(ctx sdk.Context) {
-			require.NoError(t, testapp.FundModuleAccount(nibiru.BankKeeper, ctx,
-				"gov", sdk.NewCoins(sdk.NewInt64Coin("unibi", 1))))
-		}, "gov account holds"},
+		{"distribution account short of the community pool", func(ctx sdk.Context) {
+			pool := nibiru.DistrKeeper.GetFeePool(ctx)
+			pool.CommunityPool = pool.CommunityPool.Add(sdk.NewInt64DecCoin("unibi", 1))
+			nibiru.DistrKeeper.SetFeePool(ctx, pool)
+		}, "distribution account holds"},
+		{"last total power off", func(ctx sdk.Context) {
+			total := nibiru.StakingKeeper.GetLastTotalPower(ctx)
+			nibiru.StakingKeeper.SetLastTotalPower(ctx, total.AddRaw(1))
+		}, "last total power is"},
+		{"tokenfactory denom missing from the creator index", func(ctx sdk.Context) {
+			store := ctx.KVStore(nibiru.UnsafeFindStoreKey("tokenfactory"))
+			it := storetypes.KVStorePrefixIterator(store, tftypes.KeyPrefixCreatorIndexer.Prefix())
+			var keys [][]byte
+			for ; it.Valid(); it.Next() {
+				keys = append(keys, append([]byte{}, it.Key()...))
+			}
+			it.Close()
+			require.NotEmpty(t, keys)
+			for _, k := range keys {
+				store.Delete(k)
+			}
+		}, "creator index"},
+		{"open proposal lost its deposits", func(ctx sdk.Context) {
+			store := ctx.KVStore(nibiru.UnsafeFindStoreKey("gov"))
+			it := storetypes.KVStorePrefixIterator(store, []byte{0x10})
+			var keys [][]byte
+			for ; it.Valid(); it.Next() {
+				keys = append(keys, append([]byte{}, it.Key()...))
+			}
+			it.Close()
+			require.NotEmpty(t, keys)
+			for _, k := range keys {
+				store.Delete(k)
+			}
+		}, "deposits sum to"},
 		{"missed counter differs from slots", func(ctx sdk.Context) {
 			sk := slashing(nibiru)
 			for _, v := range nibiru.StakingKeeper.GetAllValidators(ctx) {
@@ -290,7 +323,7 @@ func TestMapAllRejects(t *testing.T) {
 			}
 		}, "missed slots, counter says"},
 		{"historical reference count off", func(ctx sdk.Context) {
-			store := ctx.KVStore(nibiru.GetKey("distribution"))
+			store := ctx.KVStore(nibiru.UnsafeFindStoreKey("distribution"))
 			it := storetypes.KVStorePrefixIterator(store, []byte{0x05})
 			key, val := append([]byte{}, it.Key()...), it.Value()
 			it.Close()
@@ -302,7 +335,7 @@ func TestMapAllRejects(t *testing.T) {
 			store.Set(key, bz)
 		}, "reference count"},
 		{"wei remainder too large", func(ctx sdk.Context) {
-			store := ctx.KVStore(nibiru.GetKey("bank"))
+			store := ctx.KVStore(nibiru.UnsafeFindStoreKey("bank"))
 			key := append([]byte{15}, append([]byte(del.String()), 0)...)
 			bz := make([]byte, len(store.Get(key)))
 			bz[len(bz)-6] = 0xff // well above 10^12
@@ -312,12 +345,29 @@ func TestMapAllRejects(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			cache, _ := ctx.CacheContext()
-			_, err := mapping.MapAll(stores(nibiru, cache), nil, none)
+			_, err := mapping.Verify(stores(nibiru, cache), nil)
 			require.NoError(t, err, "clean state must map")
 			tc.break_(cache)
-			_, err = mapping.MapAll(stores(nibiru, cache), nil, none)
+			_, err = mapping.Verify(stores(nibiru, cache), nil)
 			require.ErrorContains(t, err, tc.want)
 		})
+	}
+}
+
+// TestReconcileSurplus: anyone can pay gov by bank send, and EVM transfers
+// skip the blocked list, so coins beyond the records are reported, not fatal.
+func TestReconcileSurplus(t *testing.T) {
+	nibiru, ctx := testapp.NewNibiruTestAppAndContext()
+	ctx, _, _ = populate(t, nibiru, ctx)
+	stray := sdk.NewCoins(sdk.NewInt64Coin("unibi", 1), sdk.NewInt64Coin("ustray", 5))
+	for _, name := range []string{stakingtypes.BondedPoolName, stakingtypes.NotBondedPoolName, distrtypes.ModuleName, "gov"} {
+		require.NoError(t, testapp.FundModuleAccount(nibiru.BankKeeper, ctx, name, stray))
+	}
+	r, err := mapping.Verify(stores(nibiru, ctx), nil)
+	require.NoError(t, err)
+	require.Len(t, r.Surplus, 4)
+	for name, extra := range r.Surplus {
+		require.Equal(t, stray.String(), extra.String(), name)
 	}
 }
 
@@ -346,4 +396,47 @@ func TestInventory(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestMapScale maps a state with many delegators and reports records and
+// time per module. Run with -v to see the numbers.
+func TestMapScale(t *testing.T) {
+	if testing.Short() {
+		t.Skip("scale test")
+	}
+	nibiru, ctx := testapp.NewNibiruTestAppAndContext()
+	ctx, _, _ = populate(t, nibiru, ctx)
+	staking := stakingkeeper.NewMsgServerImpl(nibiru.StakingKeeper)
+	bond := nibiru.StakingKeeper.BondDenom(ctx)
+	vals := nibiru.StakingKeeper.GetAllValidators(ctx)
+	const n = 2000
+	_, addrs := testutil.PrivKeyAddressPairs(n)
+	for i, a := range addrs {
+		require.NoError(t, testapp.FundAccount(nibiru.BankKeeper, ctx, a, sdk.NewCoins(sdk.NewInt64Coin(bond, 10_000_000))))
+		_, err := staking.Delegate(ctx, stakingtypes.NewMsgDelegate(a, vals[i%len(vals)].GetOperator(), sdk.NewInt64Coin(bond, 1_000_000)))
+		require.NoError(t, err)
+		if i%10 == 0 {
+			_, err = staking.Undelegate(ctx, stakingtypes.NewMsgUndelegate(a, vals[i%len(vals)].GetOperator(), sdk.NewInt64Coin(bond, 100_000)))
+			require.NoError(t, err)
+		}
+	}
+	s := stores(nibiru, ctx)
+	for _, mod := range []struct {
+		name string
+		run  func(mapping.Sink) error
+	}{
+		{"bank", func(o mapping.Sink) error { _, err := mapping.MapBank(s.Bank, nil, o); return err }},
+		{"staking", func(o mapping.Sink) error { _, err := mapping.MapStaking(s.Staking, o); return err }},
+		{"slashing", func(o mapping.Sink) error { _, err := mapping.MapSlashing(s.Slashing, o); return err }},
+		{"distribution", func(o mapping.Sink) error { _, err := mapping.MapDistribution(s.Distribution, bond, o); return err }},
+		{"gov", func(o mapping.Sink) error { _, err := mapping.MapGov(s.Gov, o); return err }},
+		{"tokenfactory", func(o mapping.Sink) error { _, err := mapping.MapTokenFactory(s.TokenFactory, s.Bank, o); return err }},
+	} {
+		count, bytes := 0, 0
+		start := time.Now()
+		require.NoError(t, mod.run(func(k, v []byte) error { count++; bytes += len(k) + len(v); return nil }))
+		t.Logf("%-12s %6d records %8d bytes %v", mod.name, count, bytes, time.Since(start))
+	}
+	_, err := mapping.MapAll(s, nil, func(string) mapping.Sink { return func(_, _ []byte) error { return nil } })
+	require.NoError(t, err)
 }

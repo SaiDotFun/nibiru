@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"maps"
+	"slices"
+	"strconv"
 
 	sdkmath "cosmossdk.io/math"
 	gogotypes "github.com/cosmos/gogoproto/types"
@@ -108,15 +111,15 @@ func (m *stakingMapper) prefixes() []Prefix {
 			Meaning: "last unbonding operation id (uint64 big-endian)", handle: m.unbondingID},
 		{Key: stakingtypes.UnbondingIndexKey, Name: "id", Action: Check,
 			Meaning: "unbonding id to the key of its record; x-staking has no reader", handle: m.unbondingIndex},
-		{Key: stakingtypes.UnbondingTypeKey, Name: "id", Action: Check,
-			Meaning: "unbonding id to its operation type; x-staking has no reader", handle: m.unbondingType},
+		{Key: stakingtypes.UnbondingTypeKey, Name: "id", Action: Drop,
+			Meaning: "unbonding id to its operation type; outlives the index, x-staking has no reader", handle: m.unbondingType},
 		{Key: stakingtypes.UnbondingQueueKey, Name: "time", Action: Copy,
 			Meaning: "unbondings maturing at a time (DVPairs)", handle: m.unbondingQueue},
 		{Key: stakingtypes.RedelegationQueueKey, Name: "time", Action: Copy,
 			Meaning: "redelegations maturing at a time (DVVTriplets)", handle: m.redelegationQueue},
 		{Key: stakingtypes.ValidatorQueueKey, Name: "len(time)|time|height", Action: Copy,
 			Meaning: "validators finishing unbonding at a time and height (ValAddresses)", handle: m.validatorQueue},
-		{Key: stakingtypes.HistoricalInfoKey, Name: "height", Action: Keep,
+		{Key: stakingtypes.HistoricalInfoKey, Name: "height (decimal text)", Action: Keep,
 			Meaning: "recent headers; the host keeps them for the EVM's BLOCKHASH (D10)", handle: m.historical},
 		{Key: stakingtypes.ParamsKey, Exact: true, Action: Copy,
 			Meaning: "staking.Params", handle: m.paramsEntry},
@@ -403,10 +406,7 @@ func (m *stakingMapper) unbondingType(rest, value []byte) error {
 	if t < stakingtypes.UnbondingType_UnbondingDelegation || t > stakingtypes.UnbondingType_ValidatorUnbonding {
 		return fmt.Errorf("unknown unbonding type %d", t)
 	}
-	if !m.store.Has(joinKey(stakingtypes.UnbondingIndexKey, rest)) {
-		return fmt.Errorf("unbonding type without an index entry")
-	}
-	return nil
+	return nil // Go deletes only the index when an unbonding completes
 }
 
 func (m *stakingMapper) unbondingQueue(rest, value []byte) error {
@@ -470,7 +470,7 @@ func (m *stakingMapper) validatorQueue(rest, value []byte) error {
 }
 
 func (m *stakingMapper) historical(rest, value []byte) error {
-	if _, tail, err := be64(rest); err != nil || len(tail) != 0 {
+	if h, err := strconv.ParseInt(string(rest), 10, 64); err != nil || h < 0 || strconv.FormatInt(h, 10) != string(rest) {
 		return fmt.Errorf("bad historical info key")
 	}
 	var h stakingtypes.HistoricalInfo
@@ -499,7 +499,8 @@ func (m *stakingMapper) finish() (StakingTotals, error) {
 		return StakingTotals{}, fmt.Errorf("staking: no params")
 	}
 	m.totals.BondDenom = m.bondDenom
-	for op, v := range m.vals {
+	for _, op := range slices.Sorted(maps.Keys(m.vals)) {
+		v := m.vals[op]
 		name := sdk.ValAddress(op).String()
 		if !v.seenVal {
 			return StakingTotals{}, fmt.Errorf("staking: delegations or power for missing validator %s", name)
