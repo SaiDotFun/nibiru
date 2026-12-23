@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"runtime/pprof"
 	"syscall"
 	"time"
@@ -151,6 +152,9 @@ which accepts a path for the resulting pprof file.
 				}
 			}
 
+			if err := checkFlatStoreChain(serverCtx, withTM); err != nil {
+				return err
+			}
 			if err := dbconvert.BeforeStart(serverCtx, withTM); err != nil {
 				return err
 			}
@@ -253,6 +257,27 @@ which accepts a path for the resulting pprof file.
 	// add support for all Tendermint-specific command line options
 	tcmd.AddNodeFlags(cmd)
 	return cmd
+}
+
+// checkFlatStoreChain refuses the flat store on mainnet and testnet, where its
+// different app hash would halt the node. Remove it with the upgrade that
+// activates the flat store.
+func checkFlatStoreChain(ctx *sdkserver.Context, embedded bool) error {
+	if !ctx.Viper.GetBool(flatshadow.StoreFlag) {
+		return nil
+	}
+	chainID := ctx.Viper.GetString(flags.FlagChainID)
+	if embedded {
+		genesis, err := cmttypes.GenesisDocFromFile(ctx.Config.GenesisFile())
+		if err != nil {
+			return fmt.Errorf("--%s: read chain ID from genesis: %w", flatshadow.StoreFlag, err)
+		}
+		chainID = genesis.ChainID
+	}
+	if chainID == cmttypes.NibiruMainnetChainID || strings.HasPrefix(chainID, "nibiru-testnet-") {
+		return fmt.Errorf("--%s cannot be used on %s: it changes the app hash, so the node would halt", flatshadow.StoreFlag, chainID)
+	}
+	return nil
 }
 
 // openAppDB opens the database that holds the application state.
