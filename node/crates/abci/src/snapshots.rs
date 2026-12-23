@@ -22,21 +22,18 @@ use std::thread;
 /// Peers trigger these calls, so a failure is logged and answered. It never
 /// becomes an error, which would stop consensus.
 pub struct SnapshotAdapter {
-    snapshots: &'static Snapshots,
+    snapshots: Snapshots,
     /// The restore in progress and the trusted app hash that it must reach.
-    restore: Mutex<Option<(Restore<'static>, [u8; 32])>>,
+    restore: Mutex<Option<(Restore, [u8; 32])>>,
     /// Held while a snapshot is written.
     creating: Mutex<()>,
 }
 
 impl SnapshotAdapter {
-    /// Opens the folder that holds the snapshots. Open it once per process.
+    /// Opens the folder that holds the snapshots.
     pub fn open(dir: impl Into<PathBuf>) -> Result<Self> {
-        // shortcut: leaked, because `Restore` borrows it across calls. Store it
-        // directly once `Restore` owns its folder.
-        let snapshots = Box::leak(Box::new(Snapshots::open(dir)?));
         Ok(Self {
-            snapshots,
+            snapshots: Snapshots::open(dir)?,
             restore: Mutex::default(),
             creating: Mutex::default(),
         })

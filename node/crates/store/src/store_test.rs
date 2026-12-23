@@ -163,6 +163,103 @@ fn power_loss_at_any_operation_keeps_a_whole_height() {
     assert!(outcomes.iter().all(|n| *n > 20), "one-sided test: {outcomes:?}");
 }
 
+thread_local! {
+    /// Makes `commit` on this thread return before anything is synced.
+    pub static UNSYNCED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Makes every earlier unsynced commit durable, with an empty commit.
+fn sync(store: &FlatStore) -> Result<()> {
+    let mut txn = store.db.begin_write().map_err(db_err)?;
+    txn.set_two_phase_commit(true);
+    txn.commit().map_err(db_err)
+}
+
+/// Each block commits unsynced, prunes, and is synced by an empty commit after
+/// it. Power is cut at every disk operation in turn. The store must open whole
+/// at the last block or the one before, and running the lost blocks again must
+/// give the same hashes.
+#[test]
+fn an_unsynced_commit_is_kept_or_lost_whole() {
+    const FIRST: u64 = 4;
+    const LAST: u64 = 7;
+    UNSYNCED.set(true);
+    let mut kept = 0;
+    let mut lost = 0;
+    for seed in 0..6 {
+        let rng = &mut Rng(5000 + seed);
+        let base = Disk::default();
+        let mut model = Model::new();
+        let mut batches = BTreeMap::new();
+        let store = open_disk(&base);
+        for height in 1..=LAST {
+            let batch = random_batch(rng);
+            model.insert(height, next_state(&model, &batch));
+            if height < FIRST {
+                store.commit(height, batch).unwrap();
+                sync(&store).unwrap();
+            } else {
+                batches.insert(height, batch);
+            }
+        }
+        drop(store);
+
+        for cut in 0.. {
+            // Everything on `base` is synced, so this is a plain copy.
+            let disk = base.after_power_loss(rng);
+            let store = open_disk(&disk);
+            disk.fail_after(cut);
+            let (mut applied, mut durable) = (FIRST - 1, FIRST - 1);
+            let result = (|| {
+                for (height, batch) in &batches {
+                    store.commit(*height, batch.clone())?;
+                    applied = *height;
+                    // Only as far as what is on disk.
+                    store.prune(durable - 1, usize::MAX)?;
+                    sync(&store)?;
+                    durable = applied;
+                }
+                Ok::<_, Error>(())
+            })();
+            assert_eq!(store.height(), applied);
+            assert!(applied - durable <= 1);
+
+            for _ in 0..3 {
+                let after = disk.after_power_loss(rng);
+                let reopened = open_disk(&after);
+                let height = reopened.height();
+                assert!(
+                    height == applied || height == durable,
+                    "seed {seed}, cut {cut}: opened at {height}, applied {applied}, \
+                     durable {durable}"
+                );
+                if applied > durable {
+                    *(if height == applied { &mut kept } else { &mut lost }) += 1;
+                }
+                // Pruning belongs to the block it followed: both or neither.
+                let mut expected = model.clone();
+                expected.split_off(&(height + 1));
+                if height >= FIRST {
+                    expected = expected.split_off(&(height - 2));
+                }
+                assert_matches(&reopened, &expected, rng);
+
+                for (height, batch) in batches.range(height + 1..) {
+                    let hash = reopened.commit(*height, batch.clone()).unwrap();
+                    assert_eq!(hash, hash_of(&model[height]));
+                }
+                reopened.verify().unwrap();
+            }
+            if result.is_ok() {
+                assert!(cut > 20, "only {cut} disk operations");
+                break;
+            }
+        }
+    }
+    UNSYNCED.set(false);
+    assert!(kept > 5 && lost > 100, "one-sided test: kept {kept}, lost {lost}");
+}
+
 /// The batch that both the killed process and its parent derive from a height.
 fn numbered_batch(height: u64) -> Batch {
     let rng = &mut Rng(height);
