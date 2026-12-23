@@ -28,7 +28,17 @@ impl Rng {
 const KINDS: &[&str] = &["a", "a.b", "wasm", "tx", "block", ""];
 const KEYS: &[&str] = &["b.c", "c", "sender", "hash", "height", ""];
 const LONG: &str = "\"nibi1cr6tg4cjvux00pj6zjqkh6d0jzg7mksaywxyl3\"";
-const VALUES: &[&str] = &["", "1", "12", "x", "\"x\"", " \"x\" ", r#""\u0078""#, "\"", LONG];
+const VALUES: &[&str] = &[
+    "",
+    "1",
+    "12",
+    "x",
+    "\"x\"",
+    " \"x\" ",
+    r#""\u0078""#,
+    "\"",
+    LONG,
+];
 
 fn hash(height: u64) -> [u8; 32] {
     let mut out = [7; 32];
@@ -83,10 +93,19 @@ fn all_events(blocks: &[BlockRecord]) -> Vec<(Position, &Event)> {
     let mut out = Vec::new();
     for b in blocks {
         let block_events = b.block_events.iter().map(|e| (None, e)).enumerate();
-        let at = |tx, i| Position { height: b.height, tx, event: Some(i as u32) };
+        let at = |tx, i| Position {
+            height: b.height,
+            tx,
+            event: Some(i as u32),
+        };
         out.extend(block_events.map(|(i, (tx, e))| (at(tx, i), e)));
         for tx in &b.txs {
-            out.extend(tx.events.iter().enumerate().map(|(i, e)| (at(Some(tx.index), i), e)));
+            out.extend(
+                tx.events
+                    .iter()
+                    .enumerate()
+                    .map(|(i, e)| (at(Some(tx.index), i), e)),
+            );
         }
     }
     out
@@ -95,16 +114,23 @@ fn all_events(blocks: &[BlockRecord]) -> Vec<(Position, &Event)> {
 /// What Go puts in the transaction and block indexes.
 fn go_indexes(position: &Position, kind: &str, a: &Attribute) -> bool {
     let joined = format!("{kind}.{}", a.key);
-    let reserved: &[&str] =
-        if position.tx.is_some() { &["tx.hash", "tx.height"] } else { &["block.height"] };
-    a.index && !kind.is_empty() && !a.key.is_empty() && !reserved.contains(&joined.as_str())
+    let reserved: &[&str] = if position.tx.is_some() {
+        &["tx.hash", "tx.height"]
+    } else {
+        &["block.height"]
+    };
+    a.index
+        && !kind.is_empty()
+        && !a.key.is_empty()
+        && !reserved.contains(&joined.as_str())
 }
 
 fn check(store: &Store<Fjall>, blocks: &[BlockRecord]) {
     let model = all_events(blocks);
     let top = blocks.last().unwrap().height;
     for heights in [(0, u64::MAX), (top / 3, top / 2), (5, 5), (6, 5)] {
-        let within = |p: &Position| heights.0 <= p.height && p.height <= heights.1;
+        let within =
+            |p: &Position| heights.0 <= p.height && p.height <= heights.1;
         for reverse in [false, true] {
             let ordered = |mut v: Vec<Position>| {
                 v.dedup();
@@ -119,15 +145,23 @@ fn check(store: &Store<Fjall>, blocks: &[BlockRecord]) {
                 ordered(hits.map(|(p, _)| *p).collect())
             };
             let got = |by| -> Vec<Position> {
-                store.events(by, heights, reverse).unwrap().map(Result::unwrap).collect()
+                store
+                    .events(by, heights, reverse)
+                    .unwrap()
+                    .map(Result::unwrap)
+                    .collect()
             };
 
             for kind in KINDS {
-                assert_eq!(got(EventKey::Kind(kind)), select(&|_, e| e.kind == *kind));
+                assert_eq!(
+                    got(EventKey::Kind(kind)),
+                    select(&|_, e| e.kind == *kind)
+                );
                 for key in KEYS {
                     let joined = format!("{kind}.{key}");
                     let same = |p: &Position, e: &Event, a: &Attribute| {
-                        go_indexes(p, &e.kind, a) && format!("{}.{}", e.kind, a.key) == joined
+                        go_indexes(p, &e.kind, a)
+                            && format!("{}.{}", e.kind, a.key) == joined
                     };
                     for value in VALUES {
                         let found: Vec<_> = store
@@ -136,9 +170,14 @@ fn check(store: &Store<Fjall>, blocks: &[BlockRecord]) {
                             .map(Result::unwrap)
                             .collect();
                         let want = select(&|p, e| {
-                            e.attributes.iter().any(|a| same(p, e, a) && a.value == *value)
+                            e.attributes
+                                .iter()
+                                .any(|a| same(p, e, a) && a.value == *value)
                         });
-                        assert_eq!(found, want, "{joined}={value} {heights:?} {reverse}");
+                        assert_eq!(
+                            found, want,
+                            "{joined}={value} {heights:?} {reverse}"
+                        );
                     }
 
                     for of in [EventsOf::Transactions, EventsOf::Blocks] {
@@ -147,21 +186,33 @@ fn check(store: &Store<Fjall>, blocks: &[BlockRecord]) {
                             .unwrap()
                             .map(Result::unwrap)
                             .collect();
-                        let order: Vec<_> = found.iter().map(|(p, _)| *p).collect();
-                        assert!(order.is_sorted_by(|a, b| if reverse { a >= b } else { a <= b }));
+                        let order: Vec<_> =
+                            found.iter().map(|(p, _)| *p).collect();
+                        assert!(order.is_sorted_by(|a, b| if reverse {
+                            a >= b
+                        } else {
+                            a <= b
+                        }));
                         let mut want: Vec<_> = model
                             .iter()
                             .filter(|(p, _)| {
-                                within(p) && p.tx.is_some() == (of == EventsOf::Transactions)
+                                within(p)
+                                    && p.tx.is_some()
+                                        == (of == EventsOf::Transactions)
                             })
-                            .flat_map(|(p, e)| e.attributes.iter().map(move |a| (p, e, a)))
+                            .flat_map(|(p, e)| {
+                                e.attributes.iter().map(move |a| (p, e, a))
+                            })
                             .filter(|(p, e, a)| same(p, e, a))
                             .map(|(p, _, a)| (*p, a.value.clone()))
                             .collect();
                         let mut found = found;
                         found.sort();
                         want.sort();
-                        assert_eq!(found, want, "{joined} {heights:?} {reverse}");
+                        assert_eq!(
+                            found, want,
+                            "{joined} {heights:?} {reverse}"
+                        );
                     }
                 }
             }
@@ -170,47 +221,68 @@ fn check(store: &Store<Fjall>, blocks: &[BlockRecord]) {
                 let has = |e: &Event, test: &dyn Fn(&str) -> bool| {
                     e.attributes.iter().any(|a| a.key == *key && test(&a.value))
                 };
-                assert_eq!(got(EventKey::Key(key)), select(&|_, e| has(e, &|_| true)));
+                assert_eq!(
+                    got(EventKey::Key(key)),
+                    select(&|_, e| has(e, &|_| true))
+                );
                 for value in VALUES {
                     let raw = got(EventKey::Value { key, value });
                     assert_eq!(raw, select(&|_, e| has(e, &|v| v == *value)));
                     let json = got(EventKey::Json { key, value });
-                    let want = select(&|_, e| has(e, &|v| json_string(v).as_deref() == Some(value)));
+                    let want = select(&|_, e| {
+                        has(e, &|v| json_string(v).as_deref() == Some(value))
+                    });
                     assert_eq!(json, want, "{key} json {value}");
                 }
             }
 
-            let found: Vec<_> =
-                store.tx_positions(heights, reverse).unwrap().map(Result::unwrap).collect();
+            let found: Vec<_> = store
+                .tx_positions(heights, reverse)
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
             let txs = blocks.iter().flat_map(|b| {
-                b.txs.iter().map(|t| Position { height: b.height, tx: Some(t.index), event: None })
+                b.txs.iter().map(|t| Position {
+                    height: b.height,
+                    tx: Some(t.index),
+                    event: None,
+                })
             });
             assert_eq!(found, ordered(txs.filter(within).collect()));
         }
     }
 
     for hash in 0..=40u8 {
-        let included = blocks.iter().flat_map(|b| b.txs.iter().map(|t| (b.height, t)));
-        let included: Vec<_> = included.filter(|(_, t)| t.hash == [hash; 32]).collect();
+        let included = blocks
+            .iter()
+            .flat_map(|b| b.txs.iter().map(|t| (b.height, t)));
+        let included: Vec<_> =
+            included.filter(|(_, t)| t.hash == [hash; 32]).collect();
         let best = included.last();
         let found = store.tx_by_hash(&[hash; 32]).unwrap();
         assert_eq!(found, best.map(|(h, t)| (*h, (*t).clone())));
         for (h, t) in &included {
-            let chosen = best.is_some_and(|(bh, bt)| bh == h && bt.index == t.index);
+            let chosen =
+                best.is_some_and(|(bh, bt)| bh == h && bt.index == t.index);
             assert_eq!(store.is_canonical(*h, t.index).unwrap(), chosen);
         }
     }
     for b in blocks {
         assert_eq!(store.block(b.height).unwrap().as_ref(), Some(b));
         let head = store.block_head(b.height).unwrap().unwrap();
-        assert_eq!((head.tx_count as usize, &head.block_events), (b.txs.len(), &b.block_events));
+        assert_eq!(
+            (head.tx_count as usize, &head.block_events),
+            (b.txs.len(), &b.block_events)
+        );
         for t in &b.txs {
             assert_eq!(store.tx(b.height, t.index).unwrap().as_ref(), Some(t));
         }
         assert_eq!(store.tx(b.height, b.txs.len() as u32).unwrap(), None);
     }
     let missing = store.tx(top + 1, 0);
-    assert!(matches!(missing, Err(Error::NotCovered { from, to }) if from == top + 1 && to == from));
+    assert!(
+        matches!(missing, Err(Error::NotCovered { from, to }) if from == top + 1 && to == from)
+    );
 }
 
 /// Appends in the order a backfill below a live tail would, with repeats.
@@ -247,12 +319,18 @@ fn tidy_keeps_every_answer() {
     let store = open(&dir.path().join("index"));
     let blocks: Vec<_> = (1..=1100).map(block).collect();
     for chunk in blocks.chunks(90).rev() {
-        assert!(!store.tidy().unwrap(), "tidied a window that is not complete");
+        assert!(
+            !store.tidy().unwrap(),
+            "tidied a window that is not complete"
+        );
         store.append(chunk).unwrap();
     }
     let count = |table| {
         let snapshot = store.engine().snapshot().unwrap();
-        snapshot.range(table, &[], &[0xff; 40], false).unwrap().count()
+        snapshot
+            .range(table, &[], &[0xff; 40], false)
+            .unwrap()
+            .count()
     };
     let (runs, rows) = (count(Table::Run), count(Table::Posting));
     assert!(store.tidy().unwrap());
@@ -263,7 +341,9 @@ fn tidy_keeps_every_answer() {
 
     // One window, whatever the number of matches in it.
     let before = store.scanned();
-    let found = store.positions("wasm", "sender", "x", (1, 1023), false).unwrap();
+    let found = store
+        .positions("wasm", "sender", "x", (1, 1023), false)
+        .unwrap();
     assert!(found.count() > 10);
     assert_eq!(store.scanned() - before, 1);
     check(&store, &blocks);
@@ -271,6 +351,162 @@ fn tidy_keeps_every_answer() {
 
 fn open(path: &Path) -> Store<Fjall> {
     Store::open_fjall(path, 64 << 20).unwrap()
+}
+
+/// Every total and page of a search for one value, against the blocks.
+fn check_totals(
+    store: &Store<Fjall>,
+    blocks: &[BlockRecord],
+    ranges: &[(u64, u64)],
+) {
+    let mut last = BTreeMap::new();
+    for (b, tx) in blocks
+        .iter()
+        .flat_map(|b| b.txs.iter().map(move |tx| (b, tx)))
+    {
+        last.insert(tx.hash, (b.height, tx.index));
+    }
+    let canonical: HashSet<_> = last.into_values().collect();
+    let latest = blocks.last().unwrap().height;
+    let engine = nibiru_search_query::Engine {
+        store,
+        first: 1,
+        latest,
+        check: &|| Ok(()),
+    };
+    for (kind, key) in [
+        ("wasm", "sender"),
+        ("a", "b.c"),
+        ("tx", "c"),
+        ("tx", "hash"),
+    ] {
+        for value in ["x", "1", "no such value"] {
+            let joined = format!("{kind}.{key}");
+            let has = |p: &Position, e: &Event| {
+                let mut same =
+                    e.attributes.iter().filter(|a| go_indexes(p, &e.kind, a));
+                same.any(|a| {
+                    format!("{}.{}", e.kind, a.key) == joined && a.value == value
+                })
+            };
+            let mut all: Vec<(u64, u32)> = all_events(blocks)
+                .into_iter()
+                .filter(|(p, e)| has(p, e))
+                .filter_map(|(p, _)| Some((p.height, p.tx?)))
+                .filter(|tx| canonical.contains(tx))
+                .collect();
+            all.dedup();
+            for &(from, to) in ranges {
+                let want: Vec<_> = all
+                    .iter()
+                    .copied()
+                    .filter(|tx| from <= tx.0 && tx.0 <= to)
+                    .collect();
+                let label = format!("{joined}={value} in {from}..={to}");
+                let total = store
+                    .count_txs(kind, key, value, (from, to), &|| Ok(()))
+                    .unwrap();
+                // Both `a` + `b.c` and `a.b` + `c` have this name.
+                let known = joined != "a.b.c";
+                assert_eq!(total, known.then_some(want.len() as u64), "{label}");
+
+                if joined == "tx.hash" || store.coverage().unwrap().len() > 1 {
+                    continue;
+                }
+                let query = format!("{joined}='{value}' AND tx.height>={from} AND tx.height<={to}");
+                for reverse in [false, true] {
+                    for page in [1, (want.len() as i64 + 6) / 7] {
+                        let request = nibiru_search_query::PageRequest {
+                            page: Some(page.max(1)),
+                            per_page: Some(7),
+                            reverse,
+                        };
+                        let got = engine.tx_search(&query, request).unwrap();
+                        let mut want = want.clone();
+                        if reverse {
+                            want.reverse();
+                        }
+                        let skip = (page.max(1) as usize - 1) * 7;
+                        let want_page: Vec<_> =
+                            want.iter().copied().skip(skip).take(7).collect();
+                        let items: Vec<_> = got
+                            .items
+                            .iter()
+                            .map(|(h, tx)| (*h, tx.index))
+                            .collect();
+                        assert_eq!(
+                            (got.total, items),
+                            (want.len() as u64, want_page),
+                            "{label}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Totals come from stored counts, except in windows that hold a transaction
+/// which a later block includes again.
+#[test]
+fn totals_match_the_blocks() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir.path().join("index"));
+    let mut blocks: Vec<_> = (1..=4500).map(block).collect();
+    for b in &mut blocks {
+        for tx in &mut b.txs {
+            tx.hash = [0; 32];
+            tx.hash[..8].copy_from_slice(&b.height.to_be_bytes());
+            tx.hash[8] = 1 + tx.index as u8;
+        }
+    }
+    // Repeats across windows and within a block. Windows 2 and 4 have none.
+    let with_txs = |from: usize, count: usize| {
+        (from..).find(|i| blocks[*i].txs.len() > count).unwrap()
+    };
+    let (a, b, c, twice) = (
+        with_txs(100, 0),
+        with_txs(1500, 0),
+        with_txs(3100, 0),
+        with_txs(3200, 1),
+    );
+    let repeated = blocks[a].txs[0].hash;
+    blocks[b].txs[0].hash = repeated;
+    blocks[c].txs[0].hash = repeated;
+    blocks[twice].txs[1].hash = blocks[twice].txs[0].hash;
+
+    let ranges = [
+        (1, 4500),
+        (1, u64::MAX),
+        (1024, 4095),
+        (2048, 3071),
+        (2049, 3070),
+        (900, 1100),
+        (2500, 2500),
+        (blocks[b].height, blocks[b].height),
+        (blocks[a].height, blocks[c].height),
+        (9, 8),
+    ];
+    // The later inclusions arrive first, and heights are missing for a while.
+    let mut held_back = Vec::new();
+    for (i, chunk) in blocks.chunks(170).enumerate().rev() {
+        match i % 5 {
+            2 => held_back.push(chunk),
+            _ => store.append(chunk).unwrap(),
+        }
+    }
+    let present: Vec<_> = blocks
+        .iter()
+        .filter(|b| ((b.height - 1) / 170) % 5 != 2)
+        .cloned()
+        .collect();
+    check_totals(&store, &present, &ranges);
+    for chunk in held_back {
+        store.append(chunk).unwrap();
+    }
+    check_totals(&store, &blocks, &ranges);
+    while store.tidy().unwrap() {}
+    check_totals(&store, &blocks, &ranges);
 }
 
 #[test]
@@ -319,7 +555,9 @@ const CHILD: &str = "NIBIRU_SEARCH_STORE_TEST_CHILD";
 /// Runs only as the child process of `survives_kill`.
 #[test]
 fn append_until_killed() {
-    let Ok(path) = std::env::var(CHILD) else { return };
+    let Ok(path) = std::env::var(CHILD) else {
+        return;
+    };
     let store = open(Path::new(&path));
     let from = store.coverage().unwrap().last().map_or(1, |r| r.1 + 1);
     for height in (from..).step_by(2) {
@@ -345,7 +583,9 @@ fn survives_kill() {
         let mut acknowledged = BufReader::new(child.stdout.take().unwrap())
             .lines()
             .map_while(|line| line.ok())
-            .filter_map(|line| line.strip_prefix("committed ")?.parse::<u64>().ok());
+            .filter_map(|line| {
+                line.strip_prefix("committed ")?.parse::<u64>().ok()
+            });
         let mut kept = acknowledged.nth(20 + 7 * round).unwrap();
         std::thread::sleep(Duration::from_micros(700 * round as u64));
         child.kill().unwrap();
@@ -358,7 +598,10 @@ fn survives_kill() {
         assert!(kept > top);
         top = coverage[0].1;
         // One more append may have reached the disk before its acknowledgement.
-        assert!(coverage[0].0 == 1 && (kept..=kept + 2).contains(&top), "{top} after {kept}");
+        assert!(
+            coverage[0].0 == 1 && (kept..=kept + 2).contains(&top),
+            "{top} after {kept}"
+        );
         assert_eq!(top % 2, 0, "half of an append is visible");
         assert_eq!(store.block(top + 1).unwrap(), None);
     }
@@ -371,10 +614,23 @@ fn survives_kill() {
     // Every indexed event of the last blocks is there, and nothing above them.
     for (p, e) in all_events(last) {
         for a in e.attributes.iter().filter(|a| go_indexes(&p, &e.kind, a)) {
-            let mut found =
-                store.positions(&e.kind, &a.key, &a.value, (p.height, u64::MAX), false).unwrap();
+            let mut found = store
+                .positions(
+                    &e.kind,
+                    &a.key,
+                    &a.value,
+                    (p.height, u64::MAX),
+                    false,
+                )
+                .unwrap();
             assert!(found.any(|f| f.unwrap() == p));
         }
     }
-    assert_eq!(store.tx_positions((top + 1, u64::MAX), false).unwrap().count(), 0);
+    assert_eq!(
+        store
+            .tx_positions((top + 1, u64::MAX), false)
+            .unwrap()
+            .count(),
+        0
+    );
 }

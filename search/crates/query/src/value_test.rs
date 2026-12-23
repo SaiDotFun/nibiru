@@ -40,6 +40,16 @@ fn times_parse_like_go() {
     assert_eq!(time("2024-02-29T12:00:00Z"), at(1_709_208_000, 0));
     assert_eq!(time("2024-02-29T19:00:00+07:00"), at(1_709_208_000, 0));
     assert_eq!(time("1969-12-31T23:59:59.5Z"), at(-1, 500_000_000));
+    // Short fractions are filled up to nine digits, longer ones are cut.
+    for (fraction, nanos) in [
+        ("123", 123_000_000),
+        ("123000000", 123_000_000),
+        ("000000001", 1),
+        ("999999999999", 999_999_999),
+    ] {
+        let text = format!("1970-01-01T00:00:00.{fraction}Z");
+        assert_eq!(Timestamp::parse_time(&text), at(0, nanos), "{text}");
+    }
     assert_eq!(
         time("1970-01-01T5:00:00,1234567899Z"),
         at(18_000, 123_456_789)

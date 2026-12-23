@@ -39,6 +39,8 @@ pub(crate) struct Heights {
     pub lower: u64,
     /// `None` means up to the last indexed height.
     pub upper: Option<u64>,
+    /// The query named one height with `=`.
+    pub exact: bool,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -185,7 +187,12 @@ impl Plan {
                 )))
             }
         };
-        let Heights { lower, upper } = &mut self.heights;
+        let Heights {
+            lower,
+            upper,
+            exact,
+        } = &mut self.heights;
+        *exact |= c.op == Op::Eq;
         if matches!(c.op, Op::Eq | Op::Gt | Op::Ge) {
             *lower =
                 (*lower).max(height.saturating_add(u64::from(c.op == Op::Gt)));

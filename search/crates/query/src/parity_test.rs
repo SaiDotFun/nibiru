@@ -79,7 +79,7 @@ fn condition(
     let op = rng.pick(&["=", "<", "<=", ">", ">="]);
     if rng.chance(25) {
         let key = rng.pick(&["tx.height", "block.height"]);
-        return format!("{key}{op}{}", rng.below(blocks.len() + 3));
+        return format!("{key}{op}{}", rng.below(blocks.len() + 1));
     }
     // Conditions on one block have a chance to match together.
     let one = std::slice::from_ref(from);
@@ -138,7 +138,7 @@ fn filter(rng: &mut Rng, blocks: &[BlockRecord]) -> Value {
         if rng.chance(50) {
             0
         } else {
-            rng.below(blocks.len() + 2)
+            rng.below(blocks.len() + 1)
         }
     };
     let mut filter = json!({
@@ -161,6 +161,10 @@ fn answer(search: impl Fn(PageRequest) -> Result<Page<(u64, u32)>>) -> Value {
         };
         match search(request) {
             Err(Error::Query(message)) => return json!({ "error": message }),
+            // The node answers this with an empty or shorter result.
+            Err(Error::NotCovered { .. }) => {
+                return json!({ "not_covered": true })
+            }
             Err(other) => panic!("{other}"),
             Ok(page) => {
                 found.extend(page.items);

@@ -1,6 +1,6 @@
 use super::*;
-use nibiru_search_codec::encode_block;
 use crate::backfill_test::{block, config, run_until, Source, Store};
+use nibiru_search_codec::encode_block;
 use nibiru_search_types::{Attribute, Event, TxRecord};
 use std::io::BufRead;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -62,7 +62,8 @@ fn serve(latest: u64, dies_at: usize) -> Result<Pipes> {
             let len = (payload.len() as u32).to_be_bytes();
             out.write_all(&[&[kind], &len[..], payload].concat())
         };
-        send(b'L', &[1u64.to_be_bytes(), latest.to_be_bytes()].concat()).unwrap();
+        send(b'L', &[1u64.to_be_bytes(), latest.to_be_bytes()].concat())
+            .unwrap();
         for (i, line) in BufReader::new(requests_out).lines().enumerate() {
             let line = line.unwrap();
             let (from, to) = line.split_once(' ').unwrap();
@@ -256,8 +257,15 @@ fn reads_what_the_go_exporter_wrote() {
 #[test]
 fn rust_encodes_the_same_bytes_as_go() {
     let mut export = replay(VECTORS).unwrap();
-    let mut out = [&b"L"[..], &16u32.to_be_bytes(), &[0; 7], &[1], &[0; 7], &[3]]
-        .concat();
+    let mut out = [
+        &b"L"[..],
+        &16u32.to_be_bytes(),
+        &[0; 7],
+        &[1],
+        &[0; 7],
+        &[3],
+    ]
+    .concat();
     for (from, max) in [(1, 3), (2, 1)] {
         for block in export.fetch(from, max).unwrap() {
             let bytes = encode_block(&block);

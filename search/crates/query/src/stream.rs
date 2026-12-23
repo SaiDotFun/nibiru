@@ -70,7 +70,7 @@ impl Meter<'_> {
     fn tick(&self) -> Result<()> {
         let reads = self.reads.get().wrapping_add(1);
         self.reads.set(reads);
-        if reads % CHECK_EVERY == 0 {
+        if reads.is_multiple_of(CHECK_EVERY) {
             (self.check)()
         } else {
             Ok(())

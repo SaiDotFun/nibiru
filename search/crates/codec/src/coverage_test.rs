@@ -7,7 +7,11 @@ fn hash(height: u64) -> [u8; 32] {
 }
 
 fn link(height: u64) -> Link {
-    Link { height, hash: hash(height), parent_hash: hash(height.wrapping_sub(1)) }
+    Link {
+        height,
+        hash: hash(height),
+        parent_hash: hash(height.wrapping_sub(1)),
+    }
 }
 
 fn covering(heights: impl IntoIterator<Item = u64>) -> Coverage {
@@ -21,7 +25,10 @@ fn covering(heights: impl IntoIterator<Item = u64>) -> Coverage {
 fn conflict(c: &mut Coverage, block: Link) {
     let before = c.clone();
     let got = c.insert(block, |h| Ok(hash(h)));
-    assert!(matches!(got, Err(Error::Conflict(h)) if h == block.height), "{got:?}");
+    assert!(
+        matches!(got, Err(Error::Conflict(h)) if h == block.height),
+        "{got:?}"
+    );
     assert_eq!(*c, before);
 }
 
@@ -69,13 +76,49 @@ proptest! {
 fn rejects_blocks_that_do_not_link() {
     let mut c = covering([5, 6, 8]);
     // Same height, other hash: at an edge and inside.
-    conflict(&mut c, Link { hash: hash(99), ..link(5) });
-    conflict(&mut c, Link { hash: hash(99), ..link(6) });
+    conflict(
+        &mut c,
+        Link {
+            hash: hash(99),
+            ..link(5)
+        },
+    );
+    conflict(
+        &mut c,
+        Link {
+            hash: hash(99),
+            ..link(6)
+        },
+    );
     // Neighbor above, neighbor below, and one side of a join.
-    conflict(&mut c, Link { parent_hash: hash(99), ..link(9) });
-    conflict(&mut c, Link { hash: hash(99), ..link(4) });
-    conflict(&mut c, Link { hash: hash(99), ..link(7) });
-    conflict(&mut c, Link { parent_hash: hash(99), ..link(7) });
+    conflict(
+        &mut c,
+        Link {
+            parent_hash: hash(99),
+            ..link(9)
+        },
+    );
+    conflict(
+        &mut c,
+        Link {
+            hash: hash(99),
+            ..link(4)
+        },
+    );
+    conflict(
+        &mut c,
+        Link {
+            hash: hash(99),
+            ..link(7)
+        },
+    );
+    conflict(
+        &mut c,
+        Link {
+            parent_hash: hash(99),
+            ..link(7)
+        },
+    );
     assert!(c.insert(link(7), |h| Ok(hash(h))).unwrap());
     assert_eq!(c.heights(), [(5, 8)]);
 }
@@ -101,13 +144,21 @@ fn heights_at_the_limits() {
 
 #[test]
 fn decode_rejects_ranges_that_are_not_separate() {
-    let range = |from, to| Range { from, to, parent_hash: [0; 32], hash: [0; 32] };
+    let range = |from, to| Range {
+        from,
+        to,
+        parent_hash: [0; 32],
+        hash: [0; 32],
+    };
     for bad in [
         vec![range(2, 1)],
         vec![range(1, 2), range(3, 4)],
         vec![range(5, 6), range(1, 2)],
         vec![range(1, 5), range(3, 9)],
     ] {
-        assert_eq!(Coverage::decode(&Coverage(bad).encode()), Err(DecodeError::Coverage));
+        assert_eq!(
+            Coverage::decode(&Coverage(bad).encode()),
+            Err(DecodeError::Coverage)
+        );
     }
 }

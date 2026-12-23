@@ -323,7 +323,10 @@ fn history_batches_start_at_multiples_of_the_batch() {
     run_until(&store, &mut live, &mut archive, 30, &config()).unwrap();
     // Each batch ends with the indexed block above it.
     let want = [28..=30, 21..=28, 14..=21, 7..=14, 1..=7];
-    assert_eq!(archive.served, want.into_iter().flatten().collect::<Vec<_>>());
+    assert_eq!(
+        archive.served,
+        want.into_iter().flatten().collect::<Vec<_>>()
+    );
 }
 
 #[test]

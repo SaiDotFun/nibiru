@@ -13,6 +13,7 @@ mod wire;
 
 pub use coverage::{gaps, require, Coverage, Link, Range};
 pub use record::{
-    decode_block, decode_head, decode_tx, encode_block, encode_head, encode_tx, BlockHead,
+    decode_block, decode_head, decode_tx, encode_block, encode_head, encode_tx,
+    BlockHead,
 };
 pub use wire::DecodeError;
