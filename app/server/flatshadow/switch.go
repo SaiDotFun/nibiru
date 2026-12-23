@@ -1,13 +1,18 @@
 package flatshadow
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
+	"github.com/cockroachdb/pebble"
+	"github.com/cockroachdb/pebble/sstable"
+	"github.com/cockroachdb/pebble/vfs"
 	dbm "github.com/cometbft/cometbft-db"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
@@ -45,8 +50,10 @@ func ChooseStore(
 	}
 	defer func() {
 		if flat && err == nil {
-			// A kill during flatswitch.Check leaves it, and no later check runs.
-			err = os.RemoveAll(filepath.Join(dataDir, "flat-verify-checkpoint"))
+			// Only the copy needed these. The checkpoints hold on to old tables.
+			for _, name := range []string{"flat-verify-checkpoint", checkpointName + ".db", journalDir} {
+				err = errors.Join(err, os.RemoveAll(filepath.Join(dataDir, name)))
+			}
 		}
 	}()
 	recorded, err := s.recorded()
@@ -124,12 +131,16 @@ func (s *Shadow) recorded() (height int64, err error) {
 				"move the directory away only if it never has: %w", s.path(flatName), err)
 		}
 	}()
-	db, raw, err := s.openFlat()
+	if openPebble == nil {
+		return 0, errors.New("this build cannot open Pebble databases (build tag pebbledb)")
+	}
+	// Read-only, because a node on IAVL must not depend on writes to the copy.
+	db, err := openPebble(flatName, s.dataDir, &pebble.Options{ReadOnly: true})
 	if err != nil {
 		return 0, err
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
-	return flatswitch.Recorded(raw)
+	return flatswitch.Recorded(db.(pebbleBacked).DB())
 }
 
 // stoppedApp reads the commits of an IAVL store without loading its trees.
@@ -165,6 +176,11 @@ func (s *Shadow) finish(ctx context.Context, source stoppedApp, height int64) (e
 	} else if !ok {
 		return notReady(errors.New("there is no copy"))
 	}
+	if err := s.checkTables(ctx); pebble.IsCorruptionError(err) {
+		return notReady(err)
+	} else if err != nil {
+		return err
+	}
 	db, raw, err := s.openFlat()
 	if err != nil {
 		return err
@@ -197,16 +213,71 @@ func (s *Shadow) finish(ctx context.Context, source stoppedApp, height int64) (e
 	}
 	defer func() { err = errors.Join(err, j.Close()) }()
 	atStep("finishing")
-	return flatswitch.Finish(ctx, flatswitch.Copy{
+	err = flatswitch.Finish(ctx, flatswitch.Copy{
 		DB: raw, Store: store, Journal: j, Keys: s.keys,
 		Imported: types.CommitID{Version: imported.Height, Hash: imported.AppHash},
 	}, source, height)
+	if pebble.IsCorruptionError(err) {
+		return notReady(err) // a damaged table of the copy
+	}
+	return err
+}
+
+// checkTables reads every block of the copy's tables and checks its checksum.
+// Finish reads only the records that changed since the last flatswitch.Check, so
+// it misses damage to older ones, and after the switch there is no way back.
+// shortcut: one table at a time, use several workers when a switch takes too long.
+func (s *Shadow) checkTables(ctx context.Context) (err error) {
+	begin := time.Now()
+	// Read-only, so that no compaction removes a table meanwhile.
+	db, err := openPebble(flatName, s.dataDir, &pebble.Options{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+	levels, err := db.(pebbleBacked).DB().SSTables()
+	if err != nil {
+		return err
+	}
+	tables := make(map[string]bool)
+	for _, level := range levels {
+		for _, table := range level {
+			tables[table.BackingSSTNum.String()+".sst"] = true
+		}
+	}
+	for name := range tables {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := checkTable(filepath.Join(s.path(flatName), name)); err != nil {
+			return fmt.Errorf("table %s of the copy: %w", name, err)
+		}
+	}
+	s.logger.Info("checked the tables of the flat copy", "tables", len(tables), "elapsed", time.Since(begin).String())
+	return nil
+}
+
+func checkTable(path string) error {
+	file, err := vfs.Default.Open(path)
+	if err != nil {
+		return err
+	}
+	readable, err := sstable.NewSimpleReadable(file)
+	if err != nil {
+		return errors.Join(err, file.Close())
+	}
+	reader, err := sstable.NewReader(readable, sstable.ReaderOptions{})
+	if err != nil {
+		return err // NewReader has closed the file
+	}
+	defer reader.Close()
+	return reader.ValidateBlockChecksums()
 }
 
 // rebuild replaces the copy by an import of the stopped application. An import
 // of the same height that a crash interrupted continues.
 func (s *Shadow) rebuild(ctx context.Context, appDB dbm.DB, source stoppedApp) (err error) {
-	resume, err := s.importing(source.last.Version)
+	resume, err := s.importing(source.last)
 	if err != nil {
 		return err
 	}
@@ -244,8 +315,8 @@ func (s *Shadow) rebuild(ctx context.Context, appDB dbm.DB, source stoppedApp) (
 	return nil
 }
 
-// importing reports whether the copy is an unadopted import of height.
-func (s *Shadow) importing(height int64) (resume bool, err error) {
+// importing reports whether the copy is an unadopted import of commit.
+func (s *Shadow) importing(commit types.CommitID) (resume bool, err error) {
 	if ok, err := exists(s.path(flatName)); err != nil || !ok {
 		return false, err
 	}
@@ -263,7 +334,7 @@ func (s *Shadow) importing(height int64) (resume bool, err error) {
 		return false, err
 	}
 	var info types.CommitInfo
-	return info.Unmarshal(raw) == nil && info.Version == height, nil
+	return info.Unmarshal(raw) == nil && info.Version == commit.Version && bytes.Equal(info.Hash(), commit.Hash), nil
 }
 
 // AttachGate keeps app from running the switch height on IAVL and calls stop

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/cockroachdb/pebble/vfs"
+	"github.com/cockroachdb/pebble/vfs/errorfs"
 	"github.com/stretchr/testify/require"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
@@ -206,6 +208,41 @@ func TestALateJournalWrite(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The node asks for the note inside its last commit before the switch.
+func TestNoteDoesNotWaitForTheCopy(t *testing.T) {
+	setTime(t, &stopLimit, time.Second)
+	reached, release := make(chan struct{}), make(chan struct{})
+	real := vfs.Default
+	t.Cleanup(func() { vfs.Default = real })
+	var armed atomic.Bool
+	var once sync.Once
+	vfs.Default = errorfs.Wrap(real, errorfs.InjectorFunc(func(op errorfs.Op, path string) error {
+		if armed.Load() && op == errorfs.OpFileWrite && strings.Contains(path, "flat.db") {
+			once.Do(func() { close(reached) })
+			<-release // a disk that hangs, without an error
+		}
+		return nil
+	}))
+	n := newNode(t)
+	n.blocks(2)
+	s, _ := n.startLogged()
+	n.blocks(1)
+	require.Eventually(t, func() bool { return s.Height() == n.height }, time.Minute, time.Millisecond)
+	armed.Store(true)
+	n.blocks(1)
+	<-reached
+	noted := make(chan string, 1)
+	go func() { noted <- s.Note() }()
+	select {
+	case note := <-noted:
+		require.Empty(t, note)
+	case <-time.After(10 * time.Second):
+		t.Error("the note waits for the copy")
+	}
+	close(release)
+	require.NoError(t, s.Stop())
 }
 
 func TestTheErrorIsRepeated(t *testing.T) {

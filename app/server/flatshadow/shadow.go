@@ -130,7 +130,7 @@ func Start(app any, appDB dbm.DB, dataDir string, check bool, logger log.Logger)
 		// A chain upgrade that changes the stores fails here once.
 		err = capture.Attach(a.GetBaseApp(), s.sink)
 		if err != nil {
-			err = errors.Join(err, s.journal.Close(), s.free())
+			err = errors.Join(err, s.closeJournal(), s.free())
 		}
 	} else if outOfSpace(err) {
 		err = errors.Join(err, s.free())
@@ -146,6 +146,20 @@ func Start(app any, appDB dbm.DB, dataDir string, check bool, logger log.Logger)
 	}
 	go s.supervise(ctx)
 	return s, nil
+}
+
+// closeJournal does not wait for a journal that hangs.
+func (s *Shadow) closeJournal() error {
+	closed := make(chan error, 1)
+	go func() { closed <- s.journal.Close() }()
+	select {
+	case err := <-closed:
+		return err
+	case <-s.guard.failed:
+		return s.guard.err
+	case <-time.After(stopLimit):
+		return errors.New("the journal did not close")
+	}
 }
 
 // prepare opens the journal and decides whether an earlier copy can go on.
@@ -226,11 +240,12 @@ func (s *Shadow) remind() {
 }
 
 // Note says, for the operator, what the next start has to do for the switch.
+// It runs inside the node's commit, so it must not wait for the copy.
 func (s *Shadow) Note() string {
 	switch {
 	case s.guard.Err() != nil:
 		return "there is no usable flat copy"
-	case s.Height() == 0:
+	case s.store.Load() == nil: // not Height, which can wait for the copy's commit
 		return "the flat copy is still being imported"
 	default:
 		return ""
