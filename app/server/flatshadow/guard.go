@@ -103,6 +103,12 @@ func (g *guard) options() *pebble.Options {
 // so it must not see them. As with Fatalf, nobody may wait for the database.
 func (g *guard) check(err error) error {
 	if err != nil && !errors.Is(err, os.ErrClosed) {
+		if errors.Is(err, syscall.ENOSPC) {
+			// The database never closes, so its deleted files keep their space.
+			// Do not truncate them: tables of the import's source are hard links
+			// to those of application.db.
+			err = fmt.Errorf("%w; restart the node to free the space of the copy", err)
+		}
 		g.fail(err)
 		select {}
 	}

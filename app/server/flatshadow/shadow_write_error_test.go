@@ -52,6 +52,7 @@ func TestAFailedWriteDoesNotStopTheNode(t *testing.T) {
 				require.EqualValues(t, 6, n.app.LastBlockHeight())
 				_ = s.Stop()
 				n.blocks(1)
+				n.requireStateSurvives()
 			})
 		}
 	}

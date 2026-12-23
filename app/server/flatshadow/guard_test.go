@@ -82,6 +82,16 @@ func (n *node) requireNoCopy() {
 	}
 }
 
+// requireStateSurvives opens application.db again and runs a block on it.
+func (n *node) requireStateSurvives() {
+	n.t.Helper()
+	last := n.app.LastCommitID()
+	n.restart()
+	require.Equal(n.t, last, n.app.LastCommitID())
+	n.blocks(1)
+	require.NoError(n.t, n.db.Close())
+}
+
 // Whatever fails, the node commits its blocks in time, the log has one error,
 // and a later start builds a new copy.
 func TestAFailingCopyIsGivenUp(t *testing.T) {
@@ -280,8 +290,9 @@ func TestTheDiskFillsDuringTheImport(t *testing.T) {
 	<-s.guard.failed
 	n.blocks(3)
 	require.NoError(t, s.Stop())
-	l.requireOne(t, "no space left")
+	l.requireOne(t, "no space left on device; restart the node to free the space")
 	n.requireNoCopy()
+	n.requireStateSurvives()
 }
 
 // SIGTERM ends in Stop. It must not wait for the import, which goes on later.
