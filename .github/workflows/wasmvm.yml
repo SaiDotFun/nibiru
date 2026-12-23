@@ -331,7 +331,8 @@ jobs:
       matrix:
         runner: [blacksmith-8vcpu-ubuntu-2604, blacksmith-8vcpu-ubuntu-2604-arm]
         part: [go, vm, rust-ffi]
-    runs-on: ${{ matrix.runner }}
+    # This part builds the library and compiles the most Go code, slowest on Arm.
+    runs-on: ${{ matrix.part == 'go' && endsWith(matrix.runner, '-arm') && 'blacksmith-16vcpu-ubuntu-2604-arm' || matrix.runner }}
     timeout-minutes: 60
     env:
       # The tests compile thousands of Wasm modules, and an unoptimized Cranelift
