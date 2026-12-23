@@ -85,14 +85,10 @@ func (h SDKMessageHandler) handleSdkMessage(ctx sdk.Context, contractAddr sdk.Ad
 }
 
 type MsgHandlerArgs struct {
-	CustomQuery      wasmkeeper.CustomQuerier
-	Router           MessageRouter
-	Ics4Wrapper      wasm.ICS4Wrapper
-	ChannelKeeper    wasm.ChannelKeeper
-	CapabilityKeeper wasm.CapabilityKeeper
-	BankKeeper       wasm.Burner
-	Unpacker         sdkcodec.AnyUnpacker
-	PortSource       wasm.ICS20TransferPortSource
+	CustomQuery wasmkeeper.CustomQuerier
+	Router      MessageRouter
+	BankKeeper  wasm.Burner
+	Unpacker    sdkcodec.AnyUnpacker
 
 	// System contract grants and custom query routing by role. With XKeeper
 	// nil, only lifecycle callbacks handle custom messages.
@@ -125,10 +121,9 @@ type msgEncoder interface {
 func WasmMessageHandler(
 	args MsgHandlerArgs,
 ) wasmkeeper.Messenger {
-	encoders := wasmkeeper.DefaultEncoders(args.Unpacker, args.PortSource)
+	encoders := wasmkeeper.DefaultEncoders(args.Unpacker)
 	chain := wasmkeeper.NewMessageHandlerChain(
 		NewSDKMessageHandler(args.Router, encoders),
-		wasmkeeper.NewIBCRawPacketHandler(args.Ics4Wrapper, args.ChannelKeeper, args.CapabilityKeeper),
 		wasmkeeper.NewBurnCoinMessageHandler(args.BankKeeper),
 	)
 	return wasmkeeper.NewXHost(chain, args.XKeeper, args.XBank, args.XAccounts, args.XHandlers)

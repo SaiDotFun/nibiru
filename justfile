@@ -353,14 +353,6 @@ test-fast:
     echo "RUN: go test \$GO_TEST_PKGS # includes cache, skips localnet"
     go test $GO_TEST_PKGS
 
-# Run the explicit IBC test suite and allow cached test results
-test-ibc:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    echo "Running: just test-ibc"
-    echo "RUN: go test ./lib/ibc-go/... # includes cache, skips localnet"
-    go test ./lib/ibc-go/...
-
 # Run Go tests without cached test results and generate coverage.out
 test-cover:
     #!/usr/bin/env bash

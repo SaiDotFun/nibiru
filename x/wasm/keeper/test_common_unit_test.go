@@ -17,14 +17,6 @@ import (
 	cmtrand "github.com/NibiruChain/nibiru/v2/bft/libs/rand"
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 
-	icacontrollertypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/apps/27-interchain-accounts/controller/types"
-	icahosttypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/apps/27-interchain-accounts/host/types"
-	"github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/apps/transfer"
-	ibctransfertypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/apps/transfer/types"
-	ibc "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core"
-	ibcexported "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/exported"
-	ibckeeper "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/keeper"
-
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
@@ -44,9 +36,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank"
 	bankkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/keeper"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability"
-	capabilitykeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability/keeper"
-	capabilitytypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis"
 	crisistypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution"
@@ -72,10 +61,8 @@ import (
 	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
 	"github.com/NibiruChain/nibiru/v2/x/upgrade"
 	upgradeclient "github.com/NibiruChain/nibiru/v2/x/upgrade/client"
-	upgradekeeper "github.com/NibiruChain/nibiru/v2/x/upgrade/keeper"
 
 	"github.com/NibiruChain/nibiru/v2/x/mint"
-	"github.com/NibiruChain/nibiru/v2/x/wasm/keeper/wasmtesting"
 	"github.com/NibiruChain/nibiru/v2/x/wasm/testdata"
 	"github.com/NibiruChain/nibiru/v2/x/wasm/types"
 )
@@ -83,7 +70,6 @@ import (
 var moduleBasics = module.NewBasicManager(
 	auth.AppModuleBasic{},
 	bank.AppModuleBasic{},
-	capability.AppModuleBasic{},
 	staking.AppModuleBasic{},
 	distribution.AppModuleBasic{},
 	gov.NewAppModuleBasic([]govclient.ProposalHandler{
@@ -94,10 +80,8 @@ var moduleBasics = module.NewBasicManager(
 	params.AppModuleBasic{},
 	crisis.AppModuleBasic{},
 	slashing.AppModuleBasic{},
-	ibc.AppModuleBasic{},
 	upgrade.AppModuleBasic{},
 	evidence.AppModuleBasic{},
-	transfer.AppModuleBasic{},
 	vesting.AppModuleBasic{},
 )
 
@@ -195,20 +179,18 @@ func (f *TestFaucet) NewFundedRandomAccount(ctx sdk.Context, amounts ...sdk.Coin
 }
 
 type TestKeepers struct {
-	AccountKeeper    authkeeper.AccountKeeper
-	StakingKeeper    *stakingkeeper.Keeper
-	DistKeeper       distributionkeeper.Keeper
-	BankKeeper       bankkeeper.Keeper
-	GovKeeper        *govkeeper.Keeper
-	ContractKeeper   types.ContractOpsKeeper
-	WasmKeeper       *Keeper
-	IBCKeeper        *ibckeeper.Keeper
-	Router           MessageRouter
-	EncodingConfig   EncodingConfig
-	Faucet           *TestFaucet
-	MultiStore       sdk.CommitMultiStore
-	ScopedWasmKeeper capabilitykeeper.ScopedKeeper
-	WasmStoreKey     *storetypes.KVStoreKey
+	AccountKeeper  authkeeper.AccountKeeper
+	StakingKeeper  *stakingkeeper.Keeper
+	DistKeeper     distributionkeeper.Keeper
+	BankKeeper     bankkeeper.Keeper
+	GovKeeper      *govkeeper.Keeper
+	ContractKeeper types.ContractOpsKeeper
+	WasmKeeper     *Keeper
+	Router         MessageRouter
+	EncodingConfig EncodingConfig
+	Faucet         *TestFaucet
+	MultiStore     sdk.CommitMultiStore
+	WasmStoreKey   *storetypes.KVStoreKey
 }
 
 // CreateDefaultTestInput common settings for CreateTestInput
@@ -242,9 +224,9 @@ func createTestInput(
 	keys := sdk.NewKVStoreKeys(
 		authtypes.StoreKey, banktypes.StoreKey, stakingtypes.StoreKey,
 		distributiontypes.StoreKey, slashingtypes.StoreKey,
-		govtypes.StoreKey, paramstypes.StoreKey, ibcexported.StoreKey, upgradetypes.StoreKey,
-		evidencetypes.StoreKey, ibctransfertypes.StoreKey,
-		capabilitytypes.StoreKey, feegrant.StoreKey, authzkeeper.StoreKey,
+		govtypes.StoreKey, paramstypes.StoreKey, upgradetypes.StoreKey,
+		evidencetypes.StoreKey,
+		feegrant.StoreKey, authzkeeper.StoreKey,
 		types.StoreKey,
 	)
 	ms := store.NewCommitMultiStore(db)
@@ -254,11 +236,6 @@ func createTestInput(
 	tkeys := sdk.NewTransientStoreKeys(paramstypes.TStoreKey)
 	for _, v := range tkeys {
 		ms.MountStoreWithDB(v, storetypes.StoreTypeTransient, db)
-	}
-
-	memKeys := sdk.NewMemoryStoreKeys(capabilitytypes.MemStoreKey)
-	for _, v := range memKeys {
-		ms.MountStoreWithDB(v, storetypes.StoreTypeMemory, db)
 	}
 
 	require.NoError(tb, ms.LoadLatestVersion())
@@ -285,9 +262,6 @@ func createTestInput(
 		distributiontypes.ModuleName,
 		slashingtypes.ModuleName,
 		crisistypes.ModuleName,
-		ibctransfertypes.ModuleName,
-		capabilitytypes.ModuleName,
-		ibcexported.ModuleName,
 		govtypes.ModuleName,
 		types.ModuleName,
 	} {
@@ -313,13 +287,6 @@ func createTestInput(
 			keyTable = govv1.ParamKeyTable() //nolint:staticcheck
 		case crisistypes.ModuleName:
 			keyTable = crisistypes.ParamKeyTable() //nolint:staticcheck
-			// ibc types
-		case ibctransfertypes.ModuleName:
-			keyTable = ibctransfertypes.ParamKeyTable()
-		case icahosttypes.SubModuleName:
-			keyTable = icahosttypes.ParamKeyTable()
-		case icacontrollertypes.SubModuleName:
-			keyTable = icacontrollertypes.ParamKeyTable()
 			// wasm
 		case types.ModuleName:
 			keyTable = types.ParamKeyTable() //nolint:staticcheck
@@ -339,7 +306,6 @@ func createTestInput(
 		stakingtypes.BondedPoolName:    {authtypes.Burner, authtypes.Staking},
 		stakingtypes.NotBondedPoolName: {authtypes.Burner, authtypes.Staking},
 		govtypes.ModuleName:            {authtypes.Burner},
-		ibctransfertypes.ModuleName:    {authtypes.Minter, authtypes.Burner},
 		types.ModuleName:               {authtypes.Burner},
 	}
 	accountKeeper := authkeeper.NewAccountKeeper(
@@ -391,15 +357,6 @@ func createTestInput(
 	// set genesis items required for distribution
 	distKeeper.SetFeePool(ctx, distributiontypes.InitialFeePool())
 
-	upgradeKeeper := upgradekeeper.NewKeeper(
-		map[int64]bool{},
-		keys[upgradetypes.StoreKey],
-		appCodec,
-		tempDir,
-		nil,
-		authtypes.NewModuleAddress(upgradetypes.ModuleName).String(),
-	)
-
 	faucet := NewTestFaucet(tb, ctx, bankKeeper, mint.ModuleName, sdk.NewCoin("stake", sdk.NewInt(100_000_000_000)))
 
 	// set some funds ot pay out validatores, based on code from:
@@ -407,23 +364,6 @@ func createTestInput(
 	distrAcc := distKeeper.GetDistributionAccount(ctx)
 	faucet.Fund(ctx, distrAcc.GetAddress(), sdk.NewCoin("stake", sdk.NewInt(2000000)))
 	accountKeeper.SetModuleAccount(ctx, distrAcc)
-
-	capabilityKeeper := capabilitykeeper.NewKeeper(
-		appCodec,
-		keys[capabilitytypes.StoreKey],
-		memKeys[capabilitytypes.MemStoreKey],
-	)
-	scopedIBCKeeper := capabilityKeeper.ScopeToModule(ibcexported.ModuleName)
-	scopedWasmKeeper := capabilityKeeper.ScopeToModule(types.ModuleName)
-
-	ibcKeeper := ibckeeper.NewKeeper(
-		appCodec,
-		keys[ibcexported.StoreKey],
-		subspace(ibcexported.ModuleName),
-		stakingKeeper,
-		upgradeKeeper,
-		scopedIBCKeeper,
-	)
 
 	querier := baseapp.NewGRPCQueryRouter()
 	querier.SetInterfaceRegistry(encodingConfig.InterfaceRegistry)
@@ -437,11 +377,6 @@ func createTestInput(
 		bankKeeper,
 		stakingKeeper,
 		distributionkeeper.NewQuerier(distKeeper),
-		ibcKeeper.ChannelKeeper, // ICS4Wrapper
-		ibcKeeper.ChannelKeeper,
-		&ibcKeeper.PortKeeper,
-		scopedWasmKeeper,
-		wasmtesting.MockIBCTransferKeeper{},
 		msgRouter,
 		querier,
 		tempDir,
@@ -480,20 +415,18 @@ func createTestInput(
 	types.RegisterQueryServer(querier, NewGrpcQuerier(appCodec, keys[types.ModuleName], keeper, keeper.queryGasLimit))
 
 	keepers := TestKeepers{
-		AccountKeeper:    accountKeeper,
-		StakingKeeper:    stakingKeeper,
-		DistKeeper:       distKeeper,
-		ContractKeeper:   contractKeeper,
-		WasmKeeper:       &keeper,
-		BankKeeper:       bankKeeper,
-		GovKeeper:        govKeeper,
-		IBCKeeper:        ibcKeeper,
-		Router:           msgRouter,
-		EncodingConfig:   encodingConfig,
-		Faucet:           faucet,
-		MultiStore:       ms,
-		ScopedWasmKeeper: scopedWasmKeeper,
-		WasmStoreKey:     keys[types.StoreKey],
+		AccountKeeper:  accountKeeper,
+		StakingKeeper:  stakingKeeper,
+		DistKeeper:     distKeeper,
+		ContractKeeper: contractKeeper,
+		WasmKeeper:     &keeper,
+		BankKeeper:     bankKeeper,
+		GovKeeper:      govKeeper,
+		Router:         msgRouter,
+		EncodingConfig: encodingConfig,
+		Faucet:         faucet,
+		MultiStore:     ms,
+		WasmStoreKey:   keys[types.StoreKey],
 	}
 	return ctx, keepers
 }
