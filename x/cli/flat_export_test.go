@@ -95,7 +95,7 @@ func closedCopy(t *testing.T, home string) (copied, data string) {
 
 // A node that kept its application.db exports the heights before the switch from
 // it. last is U-1, and tip is above U+1.
-func requireExportsBeforeTheSwitch(t *testing.T, flatHome, iavlAtSwitch string, last, tip int64, want map[int64]string) {
+func requireExportsBeforeTheSwitch(t *testing.T, flatHome, iavlAtSwitch string, last, tip int64, want map[int64]string, wantZero string) {
 	home, data := closedCopy(t, flatHome)
 	appDB := filepath.Join(data, "application.db")
 	require.NoError(t, os.CopyFS(appDB, os.DirFS(iavlAtSwitch)))
@@ -116,6 +116,9 @@ func requireExportsBeforeTheSwitch(t *testing.T, flatHome, iavlAtSwitch string, 
 		require.NoError(t, err, "height %d", h)
 		require.Equal(t, want[h], got, "height %d, U = %d", h, last+1)
 	}
+	got, err := export(t, home, "--height", strconv.FormatInt(last-1, 10), "--for-zero-height")
+	require.NoError(t, err)
+	require.Equal(t, wantZero, got, "height %d for a new chain", last-1)
 	after := files()
 	delete(after, "LOCK") // empty; Pebble creates it on any open
 	for name, was := range before {
@@ -231,7 +234,9 @@ func TestExportOnTheFlatStore(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, wantZero, gotZero)
 
-	requireExportsBeforeTheSwitch(t, flatHome, iavlAtSwitch, imported, tip, want)
+	wantZero, err = export(t, iavlHome, "--height", strconv.Itoa(imported-1), "--for-zero-height")
+	require.NoError(t, err)
+	requireExportsBeforeTheSwitch(t, flatHome, iavlAtSwitch, imported, tip, want, wantZero)
 
 	source, err := dbm.NewDB("application", dbm.PebbleDBBackend, iavlData)
 	require.NoError(t, err)
