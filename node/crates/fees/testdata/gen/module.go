@@ -124,7 +124,8 @@ func moduleVectors(chain *app.NibiruApp, ctx sdk.Context, count int, seed int64)
 				}
 				m.Events = append(m.Events, out)
 			}
-			m.Changes = diff(before, dump(chain, branch))
+			// Reading the result must not use the rest of the message's gas.
+			m.Changes = diff(before, dump(chain, branch.WithGasMeter(sdk.NewInfiniteGasMeter())))
 		}
 		return m
 	}
