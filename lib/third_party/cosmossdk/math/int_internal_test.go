@@ -127,6 +127,7 @@ func (s *internalIntTestSuite) TestImmutabilityArithInt() {
 
 		for j := 0; j < size; j++ {
 			s.Require().Equal(0, bis[j].Cmp(uis[j].BigInt()), "Int is different from *big.Int. tc #%d, Int %s, *big.Int %s", j, uis[j].String(), bis[j].String())
+			// Value equality: upstream compared structs, which fails on Go 1.27 even untouched (big.Int abs nil vs empty).
 			s.Require().True(NewIntFromBigInt(bis[j]).Equal(uis[j]), "Int is different from *big.Int. tc #%d, Int %s, *big.Int %s", j, uis[j].String(), bis[j].String())
 			s.Require().True(uis[j].i != bis[j], "Pointer addresses are equal. tc #%d, Int %s, *big.Int %s", j, uis[j].String(), bis[j].String())
 		}
