@@ -3,8 +3,10 @@ package pex
 import (
 	"encoding/hex"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -117,6 +119,126 @@ func TestPEXReactorRunning(t *testing.T) {
 		err := s.Stop()
 		require.NoError(t, err)
 	}
+}
+
+// Two nodes that know only each other and start together dial at the same
+// moment. Each can then drop the connection that the other one keeps. With equal
+// periods they must still get out of step and stay connected.
+func TestPEXReactorsDialingEachOtherConnect(t *testing.T) {
+	const (
+		pairs  = 4
+		period = time.Second
+		delay  = 100 * time.Millisecond // each way, as between distant nodes
+		rounds = 20
+	)
+	var connected sync.WaitGroup
+	for range pairs {
+		switches, reactors, books := make([]*p2p.Switch, 2), make([]*Reactor, 2), make([]AddrBook, 2)
+		for i := range switches {
+			switches[i] = p2p.MakeSwitch(cfg, i, func(i int, sw *p2p.Switch) *p2p.Switch {
+				books[i] = NewAddrBook(filepath.Join(t.TempDir(), "addrbook.json"), false)
+				books[i].SetLogger(log.NewNopLogger())
+				sw.SetAddrBook(books[i])
+				sw.SetLogger(log.NewNopLogger())
+				reactors[i] = NewReactor(books[i], &ReactorConfig{})
+				reactors[i].SetLogger(log.NewNopLogger())
+				reactors[i].SetEnsurePeersPeriod(period)
+				sw.AddReactor("pex", reactors[i])
+				return sw
+			})
+		}
+		for i := range switches {
+			addr := switches[1-i].NetAddress()
+			addr = p2p.NewNetAddress(addr.ID, relayWithDelay(t, addr.DialString(), delay))
+			require.NoError(t, books[i].AddAddress(addr, addr))
+		}
+		for _, sw := range switches {
+			go func() { assert.NoError(t, sw.Start()) }()
+		}
+
+		connected.Add(1)
+		go func() {
+			defer connected.Done()
+			var since time.Time
+			for deadline := time.Now().Add(rounds * period); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+				// The first redial waits (at least 2 s) are shorter than the real
+				// period of 30 s, but not than this one. Leave them out.
+				for _, r := range reactors {
+					r.attemptsToDial.Clear()
+				}
+				if switches[0].Peers().Size() != 1 || switches[1].Peers().Size() != 1 {
+					since = time.Time{}
+				} else if since.IsZero() {
+					since = time.Now()
+				} else if time.Since(since) > period {
+					return
+				}
+			}
+			t.Errorf("not connected after %d rounds", rounds)
+		}()
+		t.Cleanup(func() {
+			for _, sw := range switches {
+				assert.NoError(t, sw.Stop())
+			}
+		})
+	}
+	connected.Wait()
+}
+
+// relayWithDelay forwards connections to target. A new connection, its data and
+// its end arrive after delay, as they would from a distant node.
+func relayWithDelay(t *testing.T, target string, delay time.Duration) net.Addr {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+
+	type chunk struct {
+		due  time.Time
+		data []byte
+	}
+	receive := func(src net.Conn) <-chan chunk {
+		chunks := make(chan chunk, 1024)
+		go func() {
+			defer close(chunks)
+			for {
+				buf := make([]byte, 4096)
+				n, err := src.Read(buf)
+				chunks <- chunk{time.Now().Add(delay), buf[:n]} // empty on close
+				if err != nil {
+					return
+				}
+			}
+		}()
+		return chunks
+	}
+	deliver := func(dst net.Conn, chunks <-chan chunk) {
+		defer dst.Close()
+		for c := range chunks {
+			time.Sleep(time.Until(c.due))
+			_, _ = dst.Write(c.data) // keep draining if dst is closed
+		}
+	}
+	go func() {
+		for {
+			in, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				fromIn := receive(in)
+				time.Sleep(delay)
+				out, err := net.Dial("tcp", target)
+				if err != nil {
+					_ = in.Close()
+					return
+				}
+				go deliver(out, fromIn)
+				deliver(in, receive(out))
+			}()
+		}
+	}()
+	return listener.Addr()
 }
 
 func TestPEXReactorReceive(t *testing.T) {
