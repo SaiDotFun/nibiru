@@ -3,6 +3,7 @@ package types
 import (
 	"bytes"
 	"regexp"
+	"strings"
 
 	sdkioerrors "cosmossdk.io/errors"
 
@@ -71,6 +72,14 @@ func (c Contract) ValidateBasic() error {
 			return err
 		}
 	}
+	if c.XGrant != nil {
+		if c.XRole == "" {
+			return ErrInvalid.Wrap("X grant without X role")
+		}
+		if err := c.XGrant.Validate(); err != nil {
+			return err
+		}
+	}
 	if err := c.ContractInfo.ValidateBasic(); err != nil {
 		return sdkioerrors.Wrap(err, "contract info")
 	}
@@ -117,6 +126,22 @@ var _ codectypes.UnpackInterfacesMessage = &Contract{}
 // UnpackInterfaces implements codectypes.UnpackInterfaces
 func (c *Contract) UnpackInterfaces(unpacker codectypes.AnyUnpacker) error {
 	return c.ContractInfo.UnpackInterfaces(unpacker)
+}
+
+// Validate checks that operations on module funds name a module account and
+// that denom patterns are a valid denom, optionally followed by "*".
+func (g XGrant) Validate() error {
+	if g.Module == "" && (len(g.Mint) > 0 || len(g.Burn) > 0 || g.SendFromModule || g.ActAsModule) {
+		return ErrInvalid.Wrap("X grant needs a module account")
+	}
+	for _, patterns := range [][]string{g.Mint, g.Burn, g.Metadata} {
+		for _, p := range patterns {
+			if err := sdk.ValidateDenom(strings.TrimSuffix(p, "*")); err != nil {
+				return ErrInvalid.Wrapf("X grant denom %q: %s", p, err)
+			}
+		}
+	}
+	return nil
 }
 
 var xRolePattern = regexp.MustCompile(`^x/[a-z][a-z0-9_]*$`)

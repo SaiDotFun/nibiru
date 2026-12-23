@@ -13,6 +13,7 @@ import (
 
 	sudokeeper "github.com/NibiruChain/nibiru/v2/x/sudo/keeper"
 	tftypes "github.com/NibiruChain/nibiru/v2/x/tokenfactory/types"
+	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
 )
 
 // Keeper of this module maintains collections of feeshares for contracts
@@ -28,6 +29,9 @@ type Keeper struct {
 	accountKeeper       tftypes.AccountKeeper
 	communityPoolKeeper tftypes.CommunityPoolKeeper
 	sudoKeeper          sudokeeper.Keeper
+	// wasm is nil until BindWasm, which leaves the native module in charge.
+	wasm         *wasmkeeper.Keeper
+	contractCode func() []byte
 
 	// the address capable of executing a MsgUpdateParams message. Typically,
 	// this should be the x/gov module account.
