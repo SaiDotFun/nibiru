@@ -12,6 +12,7 @@ flate2 = "1"
 hex = "0.4.3"
 nibiru-node-fees = { path = "../fees" }
 nibiru-node-store = { path = "../store" }
+nibiru-node-tx = { path = "../tx" }
 nibiru-node-types.workspace = true
 nibiru-std = { workspace = true, features = ["cosmwasm_1_4"] }
 prost.workspace = true

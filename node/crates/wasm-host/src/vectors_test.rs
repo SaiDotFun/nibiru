@@ -186,6 +186,9 @@ impl Chain for TestChain {
             ChainQuery::Bank(BankQuery::Balance { address, denom }) => {
                 let address = decode_address(address)
                     .map_err(|_| sdk::INVALID_ADDRESS.wrap(address.clone()))?;
+                if nibiru_node_fees::validate_denom(denom).is_err() {
+                    return Err(Error::Panic("invalid denom".into()));
+                }
                 let amount =
                     NativeBank.balance(&store, &address, denom)?.to_string();
                 let amount = BTreeMap::from([("amount", coin(denom, amount))]);
@@ -495,13 +498,13 @@ fn role_callbacks_commit_or_leave_no_trace() {
             .unwrap()
     };
     let code = MsgStoreCode {
-        sender: sender.clone(),
+        sender: sender.clone().into(),
         wasm_byte_code: repo_file("x/wasm/testdata/reflect.wasm"),
         instantiate_permission: None,
     };
     run("MsgStoreCode", code.encode_to_vec());
     let init = MsgInstantiateContract {
-        sender,
+        sender: sender.into(),
         code_id: 1,
         label: "x".into(),
         msg: b"{}".to_vec(),

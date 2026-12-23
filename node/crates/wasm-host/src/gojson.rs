@@ -38,7 +38,10 @@ pub(crate) fn is_valid(json: &[u8]) -> bool {
                 depth += 1;
                 deepest = deepest.max(depth);
             }
-            b']' | b'}' if !in_string => depth -= 1,
+            b']' | b'}' if !in_string => match depth {
+                0 => return false,
+                _ => depth -= 1,
+            },
             _ => {}
         }
     }
@@ -440,5 +443,9 @@ mod tests {
         assert_eq!(bytes(r#""AB==""#), [0]);
         assert_eq!(bytes(r#""A\nQ==""#), [1]);
         assert_eq!(bytes("[1, 2]"), [1, 2]);
+        let mut kept = Bytes(vec![88]);
+        kept.decode("[null]").unwrap();
+        assert_eq!(kept.0, [88]);
+        assert!(!is_valid(b"]"));
     }
 }

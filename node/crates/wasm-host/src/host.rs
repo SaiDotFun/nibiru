@@ -171,8 +171,8 @@ impl<'a> Ctx<'a> {
     }
 }
 
-/// A store that can undo writes. Sub-messages nest thousands deep, so they mark
-/// a place in one overlay. An overlay per level would slow every read.
+/// A store that can undo writes. Nested sub-messages mark a place in one overlay.
+/// An overlay per level would slow every read.
 pub trait Branch: KvWrite {
     fn checkpoint(&mut self) -> Checkpoint;
     fn commit(&mut self, at: Checkpoint);
