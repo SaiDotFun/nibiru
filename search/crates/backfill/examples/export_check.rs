@@ -5,6 +5,7 @@
 use nibiru_search_backfill::Export;
 use nibiru_search_feed::{Options, RpcSource, MAX_RUN};
 use nibiru_search_types::BlockSource;
+use std::time::Duration;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -16,6 +17,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut export = Export::spawn(command)?;
     let mut node = RpcSource::connect(url, Options::default())?;
     let (first, last) = (export.base(), export.latest()?);
+    // The node's RPC serves a height only when the next one exists. A node that
+    // was just restarted may still be at the last height of the copy.
+    let ready = node.wait(last, Duration::from_secs(60))?;
+    if ready < last {
+        return Err(format!("the node is at {ready}, the copy at {last}").into());
+    }
     let (mut next, mut txs, mut events) = (first, 0, 0);
     while next <= last {
         let max = MAX_RUN.min((last - next + 1) as usize);
