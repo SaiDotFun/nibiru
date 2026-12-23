@@ -1,7 +1,8 @@
 # nibiru-search
 
 Indexes a chain from a node's RPC and answers the node's search methods from its
-own index. The node needs no change and can run with its indexers off.
+own index. The node needs no change. [Node Settings](#node-settings) says which of
+its own indexes it can then do without.
 
 ```sh
 nibiru-search --db /var/lib/nibiru-search --chain-id cataclysm-1 \
@@ -33,6 +34,21 @@ is more than `--max-lag` blocks behind the first index.
 
 Block bodies for `block_search` and proofs for `prove=true` are read from the
 node, and only for the returned page.
+
+## Node Settings
+
+- `tx_index.indexer` in `config.toml` may be `"null"` if clients send `tx`,
+  `tx_search` and `block_search` to this service. The transaction routes of REST
+  (`/cosmos/tx/v1beta1/txs`) and gRPC then stop, and this service has no
+  replacement for them.
+- Set `json-rpc.enable-indexer = true` in `app.toml` before that. It is off by
+  default, and the node then finds Ethereum transactions through `tx_index`. With
+  both off, `eth_getTransactionByHash`, `eth_getTransactionLogs` and
+  `debug_traceTransaction` fail, and this service has no replacement. The node also
+  answers `eth_getTransactionReceipt` with `null`, which wallets read as pending,
+  so send that call to this service.
+- Keep `storage.discard_abci_responses = false`. This service reads
+  `/block_results`, which stops without the stored responses.
 
 ## Differences From the Go Node
 
