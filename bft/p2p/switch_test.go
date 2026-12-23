@@ -649,7 +649,9 @@ func TestSwitchAcceptRoutine(t *testing.T) {
 			}
 		}(c)
 	}
-	time.Sleep(100 * time.Millisecond)
+	require.Eventually(t, func() bool {
+		return sw.Peers().Size() >= cfg.MaxNumInboundPeers
+	}, 5*time.Second, 5*time.Millisecond)
 	assert.Equal(t, cfg.MaxNumInboundPeers, sw.Peers().Size())
 
 	// 2. check we close new connections if we already have MaxNumInboundPeers peers
@@ -680,7 +682,9 @@ func TestSwitchAcceptRoutine(t *testing.T) {
 			}
 		}(c)
 	}
-	time.Sleep(10 * time.Millisecond)
+	require.Eventually(t, func() bool {
+		return sw.Peers().Has(unconditionalPeers[0].ID()) && sw.Peers().Has(unconditionalPeers[1].ID())
+	}, 5*time.Second, 5*time.Millisecond)
 	assert.Equal(t, cfg.MaxNumInboundPeers+unconditionalPeersNum, sw.Peers().Size())
 
 	for _, peer := range peers {
