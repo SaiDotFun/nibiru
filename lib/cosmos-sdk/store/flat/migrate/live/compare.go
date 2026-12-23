@@ -29,6 +29,10 @@ type CompareOptions struct {
 	// Limiter, if set, is charged one token per read of the source. A record
 	// costs about two reads, one for its leaf and one for a branch.
 	Limiter *rate.Limiter
+	// Progress, if set, is called after each subtree, one call at a time, in the
+	// one phase "compare". Total is final from the first call. The pass that
+	// names the keys of a store that differs comes after it and is not reported.
+	Progress func(Progress)
 
 	shardRecords int64 // for tests
 }
@@ -116,20 +120,30 @@ func compare(
 	var (
 		mu        sync.Mutex
 		records   int64
+		total     int64
 		summaries = map[string]*lthash.Summary{}
 		trees     = map[string]*tree{}
 	)
+	for store, hash := range want {
+		t, err := openTree(src, store, height, hash)
+		if err != nil {
+			return 0, err
+		}
+		trees[store], summaries[store] = t, new(lthash.Summary)
+		if t.root == nil {
+			continue
+		}
+		root, err := t.node(t.root)
+		if err != nil {
+			return 0, err
+		}
+		total += root.Size
+	}
 	group, groupCtx := errgroup.WithContext(ctx)
 	group.SetLimit(max(1, opts.Workers))
 	read := func() error {
-		for store, hash := range want {
-			t, err := openTree(src, store, height, hash)
-			if err != nil {
-				return err
-			}
-			// The workers use sum and not the map, which still grows.
-			sum := new(lthash.Summary)
-			trees[store], summaries[store] = t, sum
+		for store, t := range trees {
+			sum := summaries[store]
 			shards, err := t.shards(opts.shardRecords)
 			if err != nil {
 				return err
@@ -149,6 +163,9 @@ func compare(
 					defer mu.Unlock()
 					sum.Merge(&part)
 					records += count
+					if opts.Progress != nil {
+						opts.Progress(Progress{Phase: "compare", Done: records, Total: total})
+					}
 					return nil
 				})
 			}
