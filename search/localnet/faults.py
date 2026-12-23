@@ -176,8 +176,11 @@ class Faults(run.Run):
             raise SystemExit(f"the service ended with {self.service.returncode}, see {self.service_log}")
         return self.service_result("coverage")
 
-    def kill(self, rate: int = 100_000) -> None:
-        """Kills the service without warning. What it had indexed must remain."""
+    def kill(self, rate: int = 100_000) -> dict:
+        """Kills the service without warning. What it had indexed must remain.
+
+        Returns the coverage from just before.
+        """
         before = self.coverage()
         self.service.kill()
         self.service.wait()
@@ -186,6 +189,7 @@ class Faults(run.Run):
         for name in ("coverage", "evm_coverage"):
             if gone := lost(heights(before[name]), heights(after[name])):
                 raise RuntimeError(f"{name} lost {gone}: {after[name]}")
+        return before
 
     def catch_up(self) -> int:
         height = self.node.height() - 1  # the service publishes a block after its successor
@@ -241,22 +245,23 @@ class Faults(run.Run):
             report.rename(report.with_name(f"compare-{name.replace(' ', '-')}.txt"))
 
     def first_fill(self) -> str:
-        """The service starts empty and slow enough to be caught halfway."""
-        total, seen = self.node.height(), []
-        self.start_service(self.options.fill_rate)
-        for part in (3, 3 / 2):
+        """The service starts empty and slow enough to be caught halfway.
 
-            def partly():
-                found = sum(b - a + 1 for a, b in heights(self.coverage()["coverage"]))
-                return found if found > total / part else None
-
-            found = run.wait_for("part of the first fill", self.options.wait, partly)
-            if found >= total:
-                raise RuntimeError("the fill ended before the kill, lower --fill-rate")
+        It commits history in batches of up to 1,024 blocks, so a short chain has
+        few states in between. The first kill can come before any block is stored.
+        """
+        rate, seen = self.options.fill_rate, []
+        self.start_service(rate)
+        time.sleep(self.random.uniform(0, 1))
+        seen.append(heights(self.kill(rate)["coverage"]))
+        for _ in range(2):
+            run.wait_for("part of the first fill", self.options.wait, lambda: self.coverage()["coverage"])
             time.sleep(self.random.uniform(0, 1))
+            found = heights(self.kill(rate)["coverage"])
+            if found[0][0] == 1 and len(found) == 1:
+                raise RuntimeError(f"{found} is complete, so nothing was interrupted: lower --fill-rate")
             seen.append(found)
-            self.kill(self.options.fill_rate)
-        return f"killed with {seen} of {total} blocks indexed"
+        return f"killed with {seen} indexed"
 
     def following(self) -> str:
         work, kills = self.options.work, 0
@@ -334,7 +339,7 @@ def main() -> None:
     parser.add_argument("--searchbench", type=pathlib.Path, required=True)
     parser.add_argument("--work", type=pathlib.Path, required=True, help="a new directory")
     parser.add_argument("--ports", type=int, default=30657, help="uses this port and the next eight")
-    parser.add_argument("--fill-rate", type=int, default=150, help="blocks per second in the first fill")
+    parser.add_argument("--fill-rate", type=int, default=100, help="blocks per second in the first fill")
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--seed", type=int, default=1, help="moments of the kills")
     parser.add_argument("--wait", type=float, default=120)
