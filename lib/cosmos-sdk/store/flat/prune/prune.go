@@ -6,6 +6,14 @@
 // changed-key list, which is ordered by height, and deletes a record together
 // with its list entry. It never touches live records or summaries, so nodes
 // with different settings compute the same app hash.
+//
+// Committed never waits for a pass, but both write to the same disk. Background
+// passes therefore rest between batches. As the backlog grows they rest less,
+// and a pass without rests can make commits much slower. If blocks still commit
+// faster than history is deleted, the database holds more history than the
+// settings ask for, without a fixed limit, until commits slow down. The pruner
+// logs an error with the number of heights it has fallen behind. Reads and app
+// hashes are not affected.
 package prune
 
 import (
@@ -15,15 +23,32 @@ import (
 	"fmt"
 	"math"
 	"sync"
+	"time"
 
 	"github.com/cockroachdb/pebble"
 
+	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
 	pruningtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning/types"
 )
 
 // defaultBatchBytes bounds one deletion batch, about 5,000 records.
 const defaultBatchBytes = 1 << 20
+
+// restFactor makes a background pass rest this many times as long as each
+// batch took. Without it, a long pass fills the database's write buffers and
+// block commits stall for seconds. A slower disk gets longer rests.
+const restFactor = 4
+
+// defaultFullSpeedLag is how many heights the backlog may grow before background
+// passes stop resting. Rests shrink evenly up to there. Otherwise a node that
+// syncs blocks faster than resting passes delete them piles up history without
+// limit.
+const defaultFullSpeedLag = 1_000
+
+// maxSleep is how long a rest goes on before its length is worked out again.
+const maxSleep = 50 * time.Millisecond
 
 var cutoffKey = flat.MetaKey("prune/cutoff")
 
@@ -45,12 +70,6 @@ func Cutoff(r pebble.Reader) (int64, error) {
 	return int64(binary.BigEndian.Uint64(bz)), nil
 }
 
-// commitInfoKey is the key under which flat/multi stores a height's commit
-// info. That package imports this one, so the encoding is repeated here.
-func commitInfoKey(height int64) []byte {
-	return binary.BigEndian.AppendUint64(flat.MetaKey("commit/"), uint64(height))
-}
-
 // Pruner applies the node's pruning settings to one database. Create at most
 // one per database. It is safe for concurrent use.
 type Pruner struct {
@@ -58,7 +77,9 @@ type Pruner struct {
 	opts             pruningtypes.PruningOptions
 	snapshotInterval uint64
 	batchBytes       int
+	fullSpeedLag     int64
 
+	logger            log.Logger
 	beforeBatchCommit func() // test hook
 
 	ctx    context.Context
@@ -71,6 +92,7 @@ type Pruner struct {
 	cutoff    int64
 	pins      map[int64]int
 	snapshots map[int64]struct{}
+	tip       int64 // last committed height
 	dueTip    int64 // tip of the next background pass, 0 if none is due
 	running   bool
 	err       error // first failure; pruning stops for good
@@ -91,6 +113,8 @@ func New(
 		opts:             opts,
 		snapshotInterval: snapshotInterval,
 		batchBytes:       defaultBatchBytes,
+		logger:           log.NewNopLogger(),
+		fullSpeedLag:     defaultFullSpeedLag,
 		ctx:              ctx,
 		cancel:           cancel,
 		cutoff:           cutoff,
@@ -98,6 +122,10 @@ func New(
 		snapshots:        map[int64]struct{}{},
 	}, nil
 }
+
+// SetLogger sets where the pruner reports that it is falling behind. Call it
+// before the first Committed.
+func (p *Pruner) SetLogger(logger log.Logger) { p.logger = logger }
 
 // Committed tells the pruner that height is durable. Call it before starting a
 // state-sync snapshot of that height: snapshot heights stay readable until
@@ -109,6 +137,7 @@ func (p *Pruner) Committed(height int64) error {
 	if p.err != nil {
 		return p.err
 	}
+	p.tip = height
 	if p.snapshotInterval > 0 && uint64(height)%p.snapshotInterval == 0 {
 		p.snapshots[height] = struct{}{}
 	}
@@ -127,6 +156,7 @@ func (p *Pruner) Committed(height int64) error {
 
 func (p *Pruner) runDue() {
 	defer p.wg.Done()
+	var pace *pacer
 	for {
 		p.mu.Lock()
 		tip := p.dueTip
@@ -137,8 +167,11 @@ func (p *Pruner) runDue() {
 			return
 		}
 		p.mu.Unlock()
-		// Prune records its own failure for the next Committed call.
-		_, _ = p.Prune(p.ctx, tip)
+		if pace == nil {
+			pace = &pacer{p: p, seen: tip, warnAt: 2 * p.fullSpeedLag}
+		}
+		// prune records its own failure for the next Committed call.
+		_, _ = p.prune(p.ctx, tip, pace.rest)
 	}
 }
 
@@ -170,15 +203,56 @@ func (p *Pruner) Pin(height int64) (release func(), err error) {
 	}), nil
 }
 
-// Prune runs one pass for the given tip and returns the number of history
-// records deleted. Cancelling ctx stops it between batches.
+// Prune runs one pass for the given tip at full speed and returns the number of
+// history records deleted. Cancelling ctx stops it between batches.
 func (p *Pruner) Prune(ctx context.Context, tip int64) (deleted int, err error) {
+	return p.prune(ctx, tip, noRest)
+}
+
+// pacer sets the rests of consecutive background passes. It counts across
+// passes: if each pass started from zero, each could end a little further behind
+// than the last.
+type pacer struct {
+	p      *Pruner
+	seen   int64 // last committed height at the previous batch
+	behind int64 // growth of the backlog since it was smallest
+	warnAt int64 // growth that is reported next
+}
+
+// rest returns how long to wait after a batch that deleted the given number of
+// heights and took worked (see restFunc). A pass that catches up keeps its full
+// rests, however long it takes.
+func (c *pacer) rest(heights int64, worked time.Duration) time.Duration {
+	c.p.mu.Lock()
+	tip := c.p.tip
+	c.p.mu.Unlock()
+	c.behind = max(c.behind+tip-c.seen-heights, 0)
+	c.seen = tip
+	if c.behind >= c.warnAt {
+		c.p.logger.Error("pruning is slower than block commits, so old history is using more disk",
+			"heights_behind", c.behind)
+		c.warnAt = 2 * c.behind
+	}
+	left := max(c.p.fullSpeedLag-c.behind, 0)
+	return time.Duration(restFactor * float64(worked) * float64(left) / float64(c.p.fullSpeedLag))
+}
+
+// restFunc is called after each batch with the number of heights it finished
+// and the time it took, and again during the rest with no new heights. It
+// returns how long the whole rest should be.
+type restFunc func(heights int64, worked time.Duration) time.Duration
+
+func noRest(int64, time.Duration) time.Duration { return 0 }
+
+func (p *Pruner) prune(
+	ctx context.Context, tip int64, rest restFunc,
+) (deleted int, err error) {
 	p.passMu.Lock()
 	defer p.passMu.Unlock()
 
 	cutoff, err := p.advance(tip)
 	if err == nil {
-		deleted, err = p.deleteThrough(ctx, cutoff)
+		deleted, err = p.deleteThrough(ctx, cutoff, rest)
 	}
 	if err != nil && ctx.Err() == nil {
 		p.mu.Lock()
@@ -226,7 +300,7 @@ func (p *Pruner) persist(cutoff int64) (err error) {
 	if err := batch.Set(cutoffKey, value, nil); err != nil {
 		return err
 	}
-	if err := batch.DeleteRange(commitInfoKey(0), commitInfoKey(cutoff), nil); err != nil {
+	if err := batch.DeleteRange(history.CommitInfoKey(0), history.CommitInfoKey(cutoff), nil); err != nil {
 		return err
 	}
 	return batch.Commit(pebble.Sync)
@@ -245,32 +319,56 @@ func oldestKept(opts pruningtypes.PruningOptions, tip int64) int64 {
 // deleteThrough deletes all history at heights up to and including cutoff.
 // Batches are not synced: a deletion lost in a crash is found again through
 // its list entry, which is deleted in the same batch.
-func (p *Pruner) deleteThrough(ctx context.Context, cutoff int64) (int, error) {
+func (p *Pruner) deleteThrough(
+	ctx context.Context, cutoff int64, rest restFunc,
+) (int, error) {
 	if cutoff <= 0 {
 		return 0, nil
 	}
 	start := []byte{flat.NSChanged}
 	end := binary.BigEndian.AppendUint64([]byte{flat.NSChanged}, uint64(cutoff)+1)
 	total := 0
+	var reached int64
 	for {
 		if err := ctx.Err(); err != nil {
 			return total, err
 		}
-		n, next, err := p.deleteBatch(start, end)
+		began := time.Now()
+		n, first, next, err := p.deleteBatch(start, end)
 		total += n
 		if err != nil || n == 0 {
 			return total, err
 		}
+		if reached == 0 {
+			reached = first - 1
+		}
+		heights := heightOf(next) - reached
+		reached += heights
 		start = next
+		worked := time.Since(began)
+		// Ask again while resting: after a batch that stalled, a whole rest can
+		// last long enough for hundreds of blocks to commit.
+		for waited := time.Duration(0); ; heights = 0 {
+			wait := min(rest(heights, worked)-waited, maxSleep)
+			if wait <= 0 {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return total, ctx.Err()
+			case <-time.After(wait):
+			}
+			waited += wait
+		}
 	}
 }
 
-// deleteBatch deletes one bounded batch from the list range [start, end) and
-// returns where the next one starts.
-func (p *Pruner) deleteBatch(start, end []byte) (n int, next []byte, err error) {
+// deleteBatch deletes one bounded batch from the list range [start, end). It
+// returns the height of its first entry and where the next batch starts.
+func (p *Pruner) deleteBatch(start, end []byte) (n int, first int64, next []byte, err error) {
 	iter, err := p.db.NewIter(&pebble.IterOptions{LowerBound: start, UpperBound: end})
 	if err != nil {
-		return 0, nil, err
+		return 0, 0, nil, err
 	}
 	defer func() { err = errors.Join(err, iter.Close()) }()
 	batch := p.db.NewBatch()
@@ -279,30 +377,33 @@ func (p *Pruner) deleteBatch(start, end []byte) (n int, next []byte, err error) 
 	for iter.First(); iter.Valid() && batch.Len() < p.batchBytes; iter.Next() {
 		historyKey, err := historyKeyOf(iter.Key())
 		if err != nil {
-			return 0, nil, err
+			return 0, 0, nil, err
 		}
 		if err := batch.Delete(historyKey, nil); err != nil {
-			return 0, nil, err
+			return 0, 0, nil, err
 		}
 		// Not one range deletion for the batch: that would also cover entries
 		// that history backfill adds after iter was opened, and leave their
 		// reverse records behind for good.
 		if err := batch.Delete(iter.Key(), nil); err != nil {
-			return 0, nil, err
+			return 0, 0, nil, err
+		}
+		if n == 0 {
+			first = heightOf(iter.Key())
 		}
 		next = append(append(next[:0], iter.Key()...), 0)
 		n++
 	}
 	if err := iter.Error(); err != nil || n == 0 {
-		return 0, nil, err
+		return 0, 0, nil, err
 	}
 	if p.beforeBatchCommit != nil {
 		p.beforeBatchCommit()
 	}
 	if err := batch.Commit(pebble.NoSync); err != nil {
-		return 0, nil, err
+		return 0, 0, nil, err
 	}
-	return n, next, nil
+	return n, first, next, nil
 }
 
 // historyKeyOf maps a changed-key list entry to its reverse record.
@@ -314,8 +415,12 @@ func historyKeyOf(changedKey []byte) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: changed key %x", err, changedKey)
 	}
-	height := int64(binary.BigEndian.Uint64(changedKey[1:9]))
-	return flat.HistoryKey(string(store), key, height), nil
+	return flat.HistoryKey(string(store), key, heightOf(changedKey)), nil
+}
+
+// heightOf reads the height of a list entry that historyKeyOf has accepted.
+func heightOf(changedKey []byte) int64 {
+	return int64(binary.BigEndian.Uint64(changedKey[1:9]))
 }
 
 // Close stops a background pass after its current batch and waits for it. Call

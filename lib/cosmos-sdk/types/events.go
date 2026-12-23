@@ -6,8 +6,8 @@ import (
 	"reflect"
 	"strings"
 
-	"golang.org/x/exp/maps"
-	"golang.org/x/exp/slices"
+	"maps"
+	"slices"
 
 	"github.com/cosmos/gogoproto/jsonpb"
 	proto "github.com/cosmos/gogoproto/proto"
@@ -113,7 +113,7 @@ func TypedEventToEvent(tev proto.Message) (Event, error) {
 	}
 
 	// sort the keys to ensure the order is always the same
-	keys := maps.Keys(attrMap)
+	keys := slices.Collect(maps.Keys(attrMap))
 	slices.Sort(keys)
 
 	attrs := make([]abci.EventAttribute, 0, len(attrMap))

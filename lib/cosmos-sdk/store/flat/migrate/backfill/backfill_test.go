@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"math/rand"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
 	pruningtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
@@ -149,7 +151,7 @@ func (c *chain) requireHistory(dst *pebble.DB, tip int64) int64 {
 	for h := oldest; h < tip; h++ {
 		want, err := c.db.Get([]byte(fmt.Sprintf("s/%d", h)))
 		require.NoError(c.t, err)
-		got, closer, err := dst.Get(commitInfoKey(h))
+		got, closer, err := dst.Get(history.CommitInfoKey(h))
 		require.NoError(c.t, err)
 		require.Equal(c.t, want, got)
 		require.NoError(c.t, closer.Close())
@@ -266,6 +268,36 @@ func TestStoreAddedAndRemovedBetweenHeights(t *testing.T) {
 	}
 }
 
+// Queries see every backfilled height through the flat store's own reader.
+func TestReaderServesBackfilledHeights(t *testing.T) {
+	c := newChain(t, 10)
+	c.randomBlocks(150, "bank", "wasm")
+	dst := newDest(t, c.tip())
+	setMeta(t, dst, history.LatestKey(), c.tip())
+	for id, v := range c.states[c.tip()] {
+		store, key, _ := strings.Cut(id, "/")
+		require.NoError(t, dst.Set(flat.LiveKey(store, []byte(key)), []byte(v), pebble.NoSync))
+	}
+	_, err := history.NewReader(dst, 1)
+	require.ErrorIs(t, err, flat.ErrPruned)
+	require.NoError(t, Run(context.Background(), Config{Source: c.db, Dest: dst, Workers: 2}))
+	for h := int64(1); h <= c.tip(); h++ {
+		r, err := history.NewReader(dst, h)
+		require.NoError(t, err)
+		got := state{}
+		for _, store := range []string{"bank", "idle", "wasm"} {
+			it, err := r.Iterator(store, nil, nil, false)
+			require.NoError(t, err)
+			for ; it.Valid(); it.Next() {
+				got[store+"/"+string(it.Key())] = string(it.Value())
+			}
+			require.NoError(t, errors.Join(it.Error(), it.Close()))
+		}
+		require.NoError(t, r.Close())
+		require.Equal(t, c.states[h], got, "height %d", h)
+	}
+}
+
 func TestRunNeedsLiveImport(t *testing.T) {
 	db := openDest(t, vfs.NewMem())
 	defer db.Close()
@@ -276,7 +308,9 @@ type sourceFunc func([]byte) ([]byte, error)
 
 func (f sourceFunc) Get(key []byte) ([]byte, error) { return f(key) }
 
-// Power is lost at random source reads. Only synced bytes survive.
+// Power is lost right after the first publication, then at random source reads.
+// Only synced bytes survive, and they must include every publication reported
+// before the cut.
 func TestRunResumesAfterCrash(t *testing.T) {
 	c := upgradedChain(t)
 	rng := rand.New(rand.NewSource(2))
@@ -288,40 +322,58 @@ func TestRunResumesAfterCrash(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, errors.Join(dir.Sync(), dir.Close()))
 
-	oldest, crashes, resumed := c.tip(), 0, 0
+	published, crashes, resumed := c.tip(), 0, 0
 	for {
 		ctx, cancel := context.WithCancel(context.Background())
 		var mu sync.Mutex
-		// The budget grows so that later runs get far enough to publish.
+		cut := false
+		cutPower := func() {
+			cut = true
+			fs.SetIgnoreSyncs(true)
+			cancel()
+		}
+		// The budget grows so that later runs finish.
 		left := 500 + rng.Intn(5000*(crashes+1))
 		err := Run(ctx, Config{
 			Dest: dst, Workers: 3,
 			Source: sourceFunc(func(key []byte) ([]byte, error) {
 				mu.Lock()
 				defer mu.Unlock()
-				if left--; left == 0 {
-					fs.SetIgnoreSyncs(true)
-					cancel()
+				if left--; left == 0 && crashes > 0 && !cut {
+					cutPower()
 				}
 				return c.db.Get(key)
 			}),
+			OnPublish: func(p Progress) {
+				mu.Lock()
+				defer mu.Unlock()
+				if cut {
+					return
+				}
+				published = p.Oldest
+				if crashes == 0 {
+					cutPower()
+				}
+			},
 		})
 		cancel()
-		if err == nil {
+		if !cut {
+			require.NoError(t, err)
 			break
 		}
-		require.ErrorIs(t, err, context.Canceled)
+		if err != nil { // The work left at the cut may all have been in memory.
+			require.ErrorIs(t, err, context.Canceled)
+		}
 		crashes++
 		_ = dst.Close()
 		fs.ResetToSyncedState()
 		fs.SetIgnoreSyncs(false)
 		dst = openDest(t, fs)
-		now := c.requireHistory(dst, c.tip())
-		require.LessOrEqual(t, now, oldest)
-		if now < c.tip() && now > 1 {
+		oldest := c.requireHistory(dst, c.tip())
+		require.LessOrEqual(t, oldest, published, "lost a publication")
+		if 1 < oldest && oldest < c.tip() {
 			resumed++
 		}
-		oldest = now
 	}
 	t.Logf("crashes=%d resumed=%d", crashes, resumed)
 	require.Positive(t, resumed)
@@ -374,6 +426,31 @@ func TestRunStopsWhereSourceIsPruned(t *testing.T) {
 	require.InDelta(t, 101, oldest, 3)
 }
 
+// The source has no height below 101, but the cutoff rises to 150 while that
+// span runs, so all that queries can read is covered.
+func TestRunSucceedsIfCutoffPassesTheMissingHeight(t *testing.T) {
+	c := newChain(t, 4)
+	c.randomBlocks(200, "bank", "wasm")
+	require.NoError(t, c.rs.PruneStores(false, heights(1, 100)))
+	dst := newDest(t, c.tip())
+	missing := false
+	require.NoError(t, Run(context.Background(), Config{
+		Source: sourceFunc(func(key []byte) ([]byte, error) {
+			value, err := c.db.Get(key)
+			if value == nil && !missing {
+				missing = true
+				setMeta(t, dst, cutoffKey(), 150)
+			}
+			return value, err
+		}),
+		Dest: dst, Workers: 1,
+	}))
+	require.True(t, missing)
+	oldest, err := OldestReadable(dst)
+	require.NoError(t, err)
+	require.EqualValues(t, 150, oldest)
+}
+
 // The node keeps committing and pruning its IAVL store during the run.
 func TestRunBesideLiveNode(t *testing.T) {
 	c := newChain(t, 5)
@@ -407,6 +484,7 @@ func TestRunRejectsDamagedSource(t *testing.T) {
 	for name, damage := range map[string]func([]byte) []byte{
 		"missing":   func([]byte) []byte { return nil },
 		"truncated": func(bz []byte) []byte { return bz[:len(bz)-1] },
+		"extended":  func(bz []byte) []byte { return append(bytes.Clone(bz), 0) },
 		"flipped": func(bz []byte) []byte {
 			bz = bytes.Clone(bz)
 			bz[len(bz)-1] ^= 1

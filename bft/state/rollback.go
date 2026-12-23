@@ -13,6 +13,11 @@ import (
 // recent previous state (height n - 1).
 // Note that this function does not affect application state.
 func Rollback(bs BlockStore, ss Store, removeBlock bool) (int64, []byte, error) {
+	return RollbackWithPreflight(bs, ss, removeBlock, nil)
+}
+
+// RollbackWithPreflight checks the application target before writing either BFT store.
+func RollbackWithPreflight(bs BlockStore, ss Store, removeBlock bool, check func(int64) error) (int64, []byte, error) {
 	invalidState, err := ss.Load()
 	if err != nil {
 		return -1, nil, err
@@ -23,27 +28,29 @@ func Rollback(bs BlockStore, ss Store, removeBlock bool) (int64, []byte, error) 
 
 	height := bs.Height()
 
-	// NOTE: persistence of state and blocks don't happen atomically. Therefore it is possible that
-	// when the user stopped the node the state wasn't updated but the blockstore was. Discard the
-	// pending block before continuing.
-	if height == invalidState.LastBlockHeight+1 {
+	// A pending block is one ahead of the persisted state. In that case
+	// the application rolls back to the current state height.
+	pending := height == invalidState.LastBlockHeight+1
+	if !pending && height != invalidState.LastBlockHeight {
+		return -1, nil, fmt.Errorf("statestore height (%d) is not one below or equal to blockstore height (%d)",
+			invalidState.LastBlockHeight, height)
+	}
+
+	rollbackHeight := height - 1
+	if check != nil {
+		if err := check(rollbackHeight); err != nil {
+			return -1, nil, fmt.Errorf("rollback preflight at height %d: %w", rollbackHeight, err)
+		}
+	}
+	if pending {
 		if removeBlock {
 			if err := bs.DeleteLatestBlock(); err != nil {
 				return -1, nil, fmt.Errorf("failed to remove final block from blockstore: %w", err)
 			}
 		}
-		return invalidState.LastBlockHeight, invalidState.AppHash, nil
+		return rollbackHeight, invalidState.AppHash, nil
 	}
 
-	// If the state store isn't one below nor equal to the blockstore height than this violates the
-	// invariant
-	if height != invalidState.LastBlockHeight {
-		return -1, nil, fmt.Errorf("statestore height (%d) is not one below or equal to blockstore height (%d)",
-			invalidState.LastBlockHeight, height)
-	}
-
-	// state store height is equal to blockstore height. We're good to proceed with rolling back state
-	rollbackHeight := invalidState.LastBlockHeight - 1
 	rollbackBlock := bs.LoadBlockMeta(rollbackHeight)
 	if rollbackBlock == nil {
 		return -1, nil, fmt.Errorf("block at height %d not found", rollbackHeight)

@@ -4,22 +4,19 @@ import (
 	"fmt"
 	"testing"
 
+	moduletestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module/testutil"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability"
+
 	"github.com/stretchr/testify/require"
 
-	"cosmossdk.io/depinject"
-
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/kv"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability/simulation"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability/testutil"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability/types"
 )
 
 func TestDecodeStore(t *testing.T) {
-	var cdc codec.Codec
-	err := depinject.Inject(testutil.AppConfig, &cdc)
-	require.NoError(t, err)
+	cdc := moduletestutil.MakeTestEncodingConfig(capability.AppModuleBasic{}).Codec
 
 	dec := simulation.NewDecodeStore(cdc)
 

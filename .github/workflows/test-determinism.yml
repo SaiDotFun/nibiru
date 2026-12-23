@@ -41,9 +41,11 @@ on:
     - cron: "30 5 * * *" # Nightly at 05:30 UTC
   workflow_dispatch:
 
+# A newer run replaces an older one on a pull request or branch. Runs on main,
+# release branches and tags each get their own group, so all of them finish.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/tags/')) && github.run_id || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read

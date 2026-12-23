@@ -13,8 +13,6 @@ import (
 
 	wasmvm "github.com/NibiruChain/nibiru/v2/lib/wasmvm"
 
-	"cosmossdk.io/core/appmodule"
-
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
@@ -94,7 +92,6 @@ func (b AppModuleBasic) RegisterInterfaces(registry cdctypes.InterfaceRegistry) 
 }
 
 // ____________________________________________________________________________
-var _ appmodule.AppModule = AppModule{}
 
 // AppModule implements an application module for the wasm module.
 type AppModule struct {
@@ -129,14 +126,6 @@ func NewAppModule(
 		router:             router,
 		legacySubspace:     ss,
 	}
-}
-
-// IsOnePerModuleType implements the depinject.OnePerModuleType interface.
-func (am AppModule) IsOnePerModuleType() { // marker
-}
-
-// IsAppModule implements the appmodule.AppModule interface.
-func (am AppModule) IsAppModule() { // marker
 }
 
 // ConsensusVersion is a sequence number for state-breaking change of the
