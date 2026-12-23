@@ -125,6 +125,7 @@ impl Storage for MapStorage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nibiru_std::cw::Binary;
 
     fn store() -> MapStorage {
         let rows = [("a", "x"), ("b", "yy"), ("c", "zzz")];
@@ -167,5 +168,80 @@ mod tests {
         assert_eq!(store.next(id).1, gas(30 + 3 * (33 + 2)));
         assert_eq!(store.next(id), (Ok(None), GasInfo::free()));
         assert!(store.next(id + 1).0.is_err());
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Vector {
+        seed: i64,
+        prefix_len: u64,
+        ops: Vec<Op>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Op {
+        kind: String,
+        a: Option<Binary>,
+        b: Option<Binary>,
+        #[serde(default)]
+        reverse: bool,
+        rows: Option<Vec<(Binary, Binary)>>,
+        gas: Vec<u64>,
+    }
+
+    /// Random operations and their results from the Go node's store stack. See
+    /// memstore/vectors_test.go.
+    #[test]
+    fn matches_go_on_random_operations() {
+        let vectors: Vec<Vector> =
+            serde_json::from_str(include_str!("../testdata/storage.json"))
+                .unwrap();
+        assert_eq!(vectors.len(), 20);
+        for Vector {
+            seed,
+            prefix_len,
+            ops,
+        } in vectors
+        {
+            let mut store = MapStorage::new(BTreeMap::new(), prefix_len);
+            for (i, op) in ops.iter().enumerate() {
+                let (a, b) = (op.a.as_deref(), op.b.as_deref());
+                let mut used = Vec::new();
+                let mut rows = Vec::new();
+                match op.kind.as_str() {
+                    "set" => used.push(store.set(a.unwrap(), b.unwrap()).1),
+                    "remove" => used.push(store.remove(a.unwrap()).1),
+                    "get" => {
+                        let (value, gas) = store.get(a.unwrap());
+                        used.push(gas);
+                        let key = a.unwrap().to_vec();
+                        rows.extend(value.unwrap().map(|v| (key, v)));
+                    }
+                    "scan" => {
+                        let order = if op.reverse {
+                            Order::Descending
+                        } else {
+                            Order::Ascending
+                        };
+                        let (id, gas) = store.scan(a, b, order);
+                        let id = id.unwrap();
+                        used.push(gas);
+                        while let (Ok(Some(row)), gas) = store.next(id) {
+                            used.push(gas);
+                            rows.push(row);
+                        }
+                    }
+                    other => panic!("unknown operation {other}"),
+                }
+                let want: Vec<Record> = op
+                    .rows
+                    .iter()
+                    .flatten()
+                    .map(|(k, v)| (k.to_vec(), v.to_vec()))
+                    .collect();
+                let gas: Vec<_> = op.gas.iter().map(|g| gas(*g)).collect();
+                assert_eq!(rows, want, "seed {seed}, operation {i}");
+                assert_eq!(used, gas, "seed {seed}, operation {i}");
+            }
+        }
     }
 }

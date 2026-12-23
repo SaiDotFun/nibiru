@@ -47,7 +47,7 @@ def table(rows: list[dict]) -> str:
     for variant, samples in by_variant.items():
         if variant.endswith("+timer"):
             continue
-        timed = by_variant[variant + "+timer"]
+        timed = by_variant.get(variant + "+timer", samples)
         commit = [s["Commit"] / 1e6 for s in samples if s["Commit"] is not None]
         cells = [
             spread([s["Block"] / 1e6 for s in samples]),

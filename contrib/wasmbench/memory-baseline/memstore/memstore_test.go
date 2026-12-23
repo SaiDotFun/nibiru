@@ -3,6 +3,7 @@ package memstore
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"math/rand"
 	"testing"
 	"time"
@@ -45,6 +46,15 @@ func TestBaseApp(t *testing.T) {
 // TestStoreMatchesMemDB runs random writes and range scans through branches of
 // the store and compares every result with MemDB.
 func TestStoreMatchesMemDB(t *testing.T) {
+	for seed := range int64(20) {
+		t.Run(fmt.Sprint("seed ", seed), func(t *testing.T) {
+			t.Parallel()
+			compareWithMemDB(t, seed)
+		})
+	}
+}
+
+func compareWithMemDB(t *testing.T, seed int64) {
 	key, transientKey := types.NewKVStoreKey("a"), types.NewTransientStoreKey("t")
 	store := New(7, map[string][]Row{"a": {{[]byte{9}, []byte("seed")}}})
 	store.MountStoreWithDB(key, types.StoreTypeIAVL, nil)
@@ -52,7 +62,7 @@ func TestStoreMatchesMemDB(t *testing.T) {
 	want := dbm.NewMemDB()
 	require.NoError(t, want.Set([]byte{9}, []byte("seed")))
 
-	rng := rand.New(rand.NewSource(1))
+	rng := rand.New(rand.NewSource(seed))
 	random := func() []byte {
 		b := make([]byte, 1+rng.Intn(2))
 		for i := range b {

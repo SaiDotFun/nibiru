@@ -13,6 +13,8 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"runtime/pprof"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -298,6 +300,17 @@ func mbOpen(t *testing.T, db tmdb.DB, cms storetypes.CommitMultiStore,
 	return chain, engine.Cleanup
 }
 
+// mbTime times run and labels its CPU samples, so that a profile of the whole
+// test can be cut down with -tagfocus='store=memory' -tagfocus='phase=block'.
+func mbTime(storeName, phase string, run func()) (elapsed time.Duration) {
+	pprof.Do(context.Background(), pprof.Labels("store", storeName, "phase", phase), func(context.Context) {
+		start := time.Now()
+		run()
+		elapsed = time.Since(start)
+	})
+	return elapsed
+}
+
 type mbSample struct {
 	Block, Commit time.Duration
 	Parts         mbParts
@@ -355,19 +368,19 @@ func mbRun(t *testing.T, seed mbSeed, workload, storeName string, artifacts map[
 	header.ChainID = mbChainID
 
 	if workload == "sends" {
-		return mbRunSends(t, chain, seed, header)
+		return mbRunSends(t, chain, storeName, seed, header)
 	}
 	chain.BeginBlock(sdk.RequestBeginBlock{Header: header})
 	ctx := chain.NewContext(false, header)
 	*timer = mbTimer{} // BeginBlock may have called a contract
-	start := time.Now()
-	events := chain.EndBlocker(ctx, sdk.RequestEndBlock{Height: header.Height}).Events
-	block := time.Since(start)
+	var events []abci.Event
+	block := mbTime(storeName, "block", func() {
+		events = chain.EndBlocker(ctx, sdk.RequestEndBlock{Height: header.Height}).Events
+	})
 	parts := timer.mbParts
 	parts.Outside = block - timer.top
-	start = time.Now()
-	chain.Commit()
-	sample := mbSample{Block: block, Commit: time.Since(start), Parts: parts}
+	commit := mbTime(storeName, "commit", func() { chain.Commit() })
+	sample := mbSample{Block: block, Commit: commit, Parts: parts}
 
 	require.Equal(t, seed.fixture.want, outcomeStatuses(events))
 	fixture := seed.fixture
@@ -378,18 +391,20 @@ func mbRun(t *testing.T, seed mbSeed, workload, storeName string, artifacts map[
 
 // mbRunSends runs an ordinary block of signed bank sends the way consensus
 // does. FinalizeBlock includes the working hash.
-func mbRunSends(t *testing.T, chain *app.NibiruApp, seed mbSeed, header tmproto.Header) (mbSample, [32]byte, e7Keys) {
+func mbRunSends(t *testing.T, chain *app.NibiruApp, storeName string, seed mbSeed, header tmproto.Header) (mbSample, [32]byte, e7Keys) {
 	t.Helper()
 	server := chain.ABCIServer()
-	start := time.Now()
-	res, err := server.FinalizeBlock(context.Background(), &abci.RequestFinalizeBlock{
-		Txs: seed.txs, Height: header.Height, Time: header.Time, ProposerAddress: header.ProposerAddress, Header: &header,
+	var res *abci.ResponseFinalizeBlock
+	var err error
+	block := mbTime(storeName, "block", func() {
+		res, err = server.FinalizeBlock(context.Background(), &abci.RequestFinalizeBlock{
+			Txs: seed.txs, Height: header.Height, Time: header.Time, ProposerAddress: header.ProposerAddress, Header: &header,
+		})
 	})
-	block := time.Since(start)
 	require.NoError(t, err)
-	start = time.Now()
-	_, err = server.Commit(context.Background(), &abci.RequestCommit{})
-	commit := time.Since(start)
+	commit := mbTime(storeName, "commit", func() {
+		_, err = server.Commit(context.Background(), &abci.RequestCommit{})
+	})
 	require.NoError(t, err)
 	require.Len(t, res.TxResults, mbSends)
 	for _, result := range res.TxResults {
@@ -418,10 +433,6 @@ func TestMemoryBaseline(t *testing.T) {
 	}
 	trace := os.Getenv("MB_TRACE")
 
-	var variants []string
-	for _, name := range mbStores {
-		variants = append(variants, name, name+"+timer")
-	}
 	workloads := []string{"w1", "w2", "w3", "sends"}
 	if only := os.Getenv("MB_WORKLOAD"); only != "" {
 		workloads = []string{only}
@@ -433,6 +444,12 @@ func TestMemoryBaseline(t *testing.T) {
 			for _, w := range saiSweepWorkloads {
 				if w.name == name {
 					workload = w
+				}
+			}
+			variants := slices.Clone(mbStores)
+			if name != "sends" { // bank sends make no VM calls to split
+				for _, store := range mbStores {
+					variants = append(variants, store+"+timer")
 				}
 			}
 			seed := mbPrepare(t, workload, artifacts, padding)
@@ -469,6 +486,7 @@ func mbTrace(t *testing.T, seed mbSeed, dir string, artifacts map[string]sweepAr
 		return replaySnapshot(chain, q, address)
 	}
 	header := seed.fixture.ctx.BlockHeader()
+	header.ChainID = mbChainID
 	chain.BeginBlock(sdk.RequestBeginBlock{Header: header})
 	trace.Active = true
 	chain.EndBlocker(chain.NewContext(false, header), sdk.RequestEndBlock{Height: header.Height})
