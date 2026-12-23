@@ -1,0 +1,155 @@
+package epochsmod_test
+
+import (
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/NibiruChain/nibiru/v2/app"
+	"github.com/NibiruChain/nibiru/v2/app/appconst"
+	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	"github.com/NibiruChain/nibiru/v2/x/collections"
+	"github.com/NibiruChain/nibiru/v2/x/epochs"
+	"github.com/NibiruChain/nibiru/v2/x/epochs/epochsmod"
+	"github.com/NibiruChain/nibiru/v2/x/epochs/keeper"
+	"github.com/NibiruChain/nibiru/v2/x/mint"
+	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
+	wasmtypes "github.com/NibiruChain/nibiru/v2/x/wasm/types"
+)
+
+var boundary = time.Unix(1_800_000_000, 0).UTC()
+
+// newEpochsChain seeds the daily and 30-minute schedules to roll over at
+// boundary, a not yet started weekly schedule, and the x-mint contract, so
+// the daily rollover mints through the contract callback.
+func newEpochsChain(t testing.TB, contract bool) (*app.NibiruApp, sdk.Context) {
+	t.Helper()
+	chain, ctx := testapp.NewNibiruTestAppAndContext()
+	ctx = ctx.WithBlockHeight(77).WithBlockTime(boundary.Add(-time.Second))
+	k := chain.EpochsKeeper
+	k.SetWasmKeeper(&chain.WasmKeeper)
+	for _, id := range []string{epochs.ThirtyMinuteEpochID, epochs.DayEpochID, epochs.WeekEpochID, epochs.MonthEpochID} {
+		require.NoError(t, k.DeleteEpochInfo(ctx, id))
+	}
+	k.Epochs.Insert(ctx, epochs.DayEpochID, epochs.EpochInfo{
+		Identifier:              epochs.DayEpochID,
+		StartTime:               boundary.Add(-32 * 24 * time.Hour),
+		Duration:                24 * time.Hour,
+		CurrentEpoch:            32,
+		CurrentEpochStartTime:   boundary.Add(-24 * time.Hour),
+		CurrentEpochStartHeight: 50,
+		EpochCountingStarted:    true,
+	})
+	k.Epochs.Insert(ctx, epochs.ThirtyMinuteEpochID, epochs.EpochInfo{
+		Identifier:              epochs.ThirtyMinuteEpochID,
+		StartTime:               time.Time{},
+		Duration:                30 * time.Minute,
+		CurrentEpoch:            1_500,
+		CurrentEpochStartTime:   boundary.Add(-30 * time.Minute),
+		CurrentEpochStartHeight: 70,
+		EpochCountingStarted:    true,
+	})
+	k.Epochs.Insert(ctx, epochs.WeekEpochID, epochs.EpochInfo{
+		Identifier:            epochs.WeekEpochID,
+		StartTime:             boundary.Add(time.Hour),
+		Duration:              7 * 24 * time.Hour,
+		CurrentEpochStartTime: boundary.Add(time.Hour),
+	})
+	params := mint.DefaultParams()
+	params.InflationEnabled = true
+	params.HasInflationStarted = true
+	chain.InflationKeeper.Params.Set(ctx, params)
+	require.NoError(t, chain.InflationKeeper.ActivateContract(ctx))
+	if contract {
+		require.NoError(t, k.ActivateContract(ctx))
+	}
+	return chain, ctx.WithEventManager(sdk.NewEventManager())
+}
+
+func TestContractMatchesNativeLoop(t *testing.T) {
+	native, nativeCtx := newEpochsChain(t, false)
+	wasm, wasmCtx := newEpochsChain(t, true)
+	addr, active := wasm.EpochsKeeper.ContractAddr(wasmCtx)
+	require.True(t, active)
+	_, active = native.EpochsKeeper.ContractAddr(nativeCtx)
+	require.False(t, active)
+	require.True(t, wasm.WasmKeeper.IsPinnedCode(wasmCtx, wasm.WasmKeeper.GetContractInfo(wasmCtx, addr).CodeID))
+	require.Equal(t, native.EpochsKeeper.AllEpochInfos(nativeCtx), wasm.EpochsKeeper.AllEpochInfos(wasmCtx))
+	// The contract owns the schedules; the module store keeps none.
+	require.Empty(t, wasm.EpochsKeeper.Epochs.Iterate(wasmCtx, &collections.Range[string]{}).Keys())
+
+	supply := func(chain *app.NibiruApp, ctx sdk.Context) string {
+		return chain.BankKeeper.GetSupply(ctx, appconst.DENOM_UNIBI).String()
+	}
+	before := supply(wasm, wasmCtx)
+	steps := []struct {
+		at      time.Time
+		due     bool
+		changes bool
+	}{
+		{boundary.Add(-time.Second), false, false},
+		{boundary, true, true}, // day and 30 min roll, mint pays
+		{boundary.Add(time.Minute), false, false},
+		{boundary.Add(time.Hour), true, true}, // week starts, 30 min rolls
+		{boundary.Add(90 * time.Minute), true, true},
+	}
+	for i, step := range steps {
+		height := int64(78 + i)
+		n := nativeCtx.WithBlockTime(step.at).WithBlockHeight(height).WithEventManager(sdk.NewEventManager())
+		w := wasmCtx.WithBlockTime(step.at).WithBlockHeight(height).WithEventManager(sdk.NewEventManager())
+		require.Equal(t, step.due, wasm.EpochsKeeper.ContractDue(w, addr), "step %d", i)
+		epochsmod.BeginBlocker(n, *native.EpochsKeeper)
+		epochsmod.BeginBlocker(w, *wasm.EpochsKeeper)
+		require.Equal(t, n.EventManager().Events(), w.EventManager().Events(), "step %d", i)
+		require.Equal(t, step.changes, len(w.EventManager().Events()) > 0, "step %d", i)
+		require.Equal(t, native.EpochsKeeper.AllEpochInfos(n), wasm.EpochsKeeper.AllEpochInfos(w), "step %d", i)
+		require.Equal(t, supply(native, n), supply(wasm, w), "step %d", i)
+	}
+	require.NotEqual(t, before, supply(wasm, wasmCtx))
+
+	q := keeper.NewQuerier(*wasm.EpochsKeeper)
+	cur, err := q.CurrentEpoch(sdk.WrapSDKContext(wasmCtx), &epochs.QueryCurrentEpochRequest{Identifier: epochs.DayEpochID})
+	require.NoError(t, err)
+	require.EqualValues(t, 33, cur.CurrentEpoch)
+	_, err = q.CurrentEpoch(sdk.WrapSDKContext(wasmCtx), &epochs.QueryCurrentEpochRequest{Identifier: "nope"})
+	require.Error(t, err)
+}
+
+func TestContractActivationAndGenesisRestore(t *testing.T) {
+	chain, ctx := newEpochsChain(t, false)
+	want := epochsmod.ExportGenesis(ctx, *chain.EpochsKeeper)
+	require.NoError(t, chain.EpochsKeeper.ActivateContract(ctx))
+	addr, _ := chain.EpochsKeeper.ContractAddr(ctx)
+	// Repeating the activation keeps the instance.
+	require.NoError(t, chain.EpochsKeeper.ActivateContract(ctx))
+	again, _ := chain.EpochsKeeper.ContractAddr(ctx)
+	require.Equal(t, addr, again)
+	require.Equal(t, want, epochsmod.ExportGenesis(ctx, *chain.EpochsKeeper))
+
+	// Module genesis writes records before InitContract; the contract wins.
+	chain.EpochsKeeper.Epochs.Insert(ctx, "stale", epochs.EpochInfo{Identifier: "stale", Duration: time.Hour})
+	require.NoError(t, chain.EpochsKeeper.InitContract(ctx, false))
+	require.Empty(t, chain.EpochsKeeper.Epochs.Iterate(ctx, &collections.Range[string]{}).Keys())
+	require.Equal(t, want, epochsmod.ExportGenesis(ctx, *chain.EpochsKeeper))
+
+	// Without a registered instance, restart leaves the Go loop in charge.
+	fresh, freshCtx := testapp.NewNibiruTestAppAndContext()
+	fresh.EpochsKeeper.SetWasmKeeper(&fresh.WasmKeeper)
+	require.NoError(t, fresh.EpochsKeeper.InitContract(freshCtx, false))
+	_, active := fresh.EpochsKeeper.ContractAddr(freshCtx)
+	require.False(t, active)
+}
+
+func TestContractDueFallsBackWhenKeyIsMissing(t *testing.T) {
+	chain, ctx := newEpochsChain(t, true)
+	addr, _ := chain.EpochsKeeper.ContractAddr(ctx)
+	require.False(t, chain.EpochsKeeper.ContractDue(ctx, addr))
+	store := ctx.KVStore(chain.GetKey(wasmtypes.StoreKey))
+	store.Delete(append(wasmtypes.GetContractStorePrefix(addr), "next_due_v1"...))
+	require.True(t, chain.EpochsKeeper.ContractDue(ctx, addr))
+	// A call with nothing due rewrites the deadline and changes nothing else.
+	require.NoError(t, chain.EpochsKeeper.RunContractEpochs(ctx, addr))
+	require.Empty(t, ctx.EventManager().Events())
+	require.False(t, chain.EpochsKeeper.ContractDue(ctx, addr))
+}
