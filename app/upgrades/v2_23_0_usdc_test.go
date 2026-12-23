@@ -57,6 +57,7 @@ func setupUSDCUpgrade(t *testing.T, chainID string) usdcUpgradeFixture {
 	f, ok := usdcUpgrades[chainID]
 	if !ok {
 		f = setupUSDCUpgradeFromDeps(t, chainID, newTestDeps())
+		requireShareable(f.deps)
 		usdcUpgrades[chainID] = f
 	}
 	f.deps.SetCtx(branchState(f.deps.Ctx()))
