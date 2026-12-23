@@ -1,0 +1,16 @@
+[package]
+name = "nibiru-search-store"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+nibiru-search-codec = { path = "../codec" }
+nibiru-search-query = { path = "../query" }
+nibiru-search-types.workspace = true
+fjall = "3.1.13"
+sha2 = "0.10"
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
