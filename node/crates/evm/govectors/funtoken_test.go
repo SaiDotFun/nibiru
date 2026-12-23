@@ -109,7 +109,6 @@ func TestFunToken(t *testing.T) {
 	require.NoError(t, r.deps.EvmKeeper.FunTokens.SafeInsert(r.ctx, refunder, "urefund", false))
 
 	r.begin()
-	r.run(tx{name: "refund taken back in a nested call", from: alice, to: &refunder, gas: plenty})
 
 	deploy := func(name string, from gethcommon.Address, c embeds.CompiledEvmContract, args ...any) {
 		packed, err := c.ABI.Pack("", args...)
@@ -269,6 +268,7 @@ func TestFunToken(t *testing.T) {
 	use("delegate", d, "bankMsgSend", bob.Hex(), "ucoin", n(5))
 	use("delegate", d, "sendToBankThroughCallback", at["callback"], token, n(5), bech(bob))
 
+	r.run(tx{name: "refund taken back in a nested call", from: alice, to: &refunder, gas: plenty})
 	r.saveOrCompare("../testdata/funtoken.json")
 }
 
