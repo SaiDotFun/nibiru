@@ -1,0 +1,66 @@
+{
+  "genesis_time": "2026-12-23T08:10:37.94Z",
+  "chain_id": "bft-record",
+  "initial_height": "1",
+  "consensus_params": {
+    "block": {
+      "max_bytes": "22020096",
+      "max_gas": "-1"
+    },
+    "evidence": {
+      "max_age_num_blocks": "100000",
+      "max_age_duration": "172800000000000",
+      "max_bytes": "1048576"
+    },
+    "validator": {
+      "pub_key_types": [
+        "ed25519"
+      ]
+    },
+    "version": {
+      "app": "0"
+    },
+    "abci": {
+      "vote_extensions_enable_height": "0"
+    }
+  },
+  "validators": [
+    {
+      "address": "B29C76D6BF54BD46223A5E06454B7F03B999A0B3",
+      "pub_key": {
+        "type": "tendermint/PubKeyEd25519",
+        "value": "qHM7833ZCSDt8dsdC5gk7K8e4pAtW4xjahFpipesAjM="
+      },
+      "power": "10",
+      "name": "0"
+    },
+    {
+      "address": "C9FE71616E59F3E53098C3F52091D513F9EEE889",
+      "pub_key": {
+        "type": "tendermint/PubKeyEd25519",
+        "value": "J7v+MHhy0SxMd/b0m4t3YMvenA2TVFO3+7q+87haHHY="
+      },
+      "power": "10",
+      "name": "1"
+    },
+    {
+      "address": "2FD2F2D7807AAB078B1B80E3B9463455FD64B0BE",
+      "pub_key": {
+        "type": "tendermint/PubKeyEd25519",
+        "value": "GxAwFdznJQ/VtPM/0kxDiW3zS0ecSoYymZEo+mvIxdA="
+      },
+      "power": "10",
+      "name": "2"
+    },
+    {
+      "address": "0F97096861AEDC4F843F4B2F8F2315403733108D",
+      "pub_key": {
+        "type": "tendermint/PubKeyEd25519",
+        "value": "rA6CT/Q3ZppjrB1NkLAyhGvIU+cmzPXtLAYu58n3E5M="
+      },
+      "power": "10",
+      "name": "3"
+    }
+  ],
+  "app_hash": ""
+}
