@@ -18,13 +18,13 @@ the records do not have what the block did before its first transaction.
 
 import argparse
 import base64
+import http.client
 import importlib.util
 import json
 import shlex
 import subprocess
 import time
 import urllib.parse
-import urllib.request
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location(
@@ -35,7 +35,17 @@ sampler = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sampler)
 
 
-def record(rpc: str, state: Path, height: int, key: str, pause: float) -> str | None:
+def connect(rpc: str) -> http.client.HTTPConnection:
+    """One connection for all records: setting it up is most of a request."""
+    url = urllib.parse.urlsplit(rpc)
+    https = url.scheme == "https"
+    kind = http.client.HTTPSConnection if https else http.client.HTTPConnection
+    return kind(url.netloc, timeout=15)
+
+
+def record(
+    node: http.client.HTTPConnection, state: Path, height: int, key: str, pause: float
+) -> str | None:
     """Return one record in hex as of the end of the block, or None."""
     store, _, name = key.partition("/")
     path = state / str(height) / f"{store}-{name}"
@@ -47,9 +57,10 @@ def record(rpc: str, state: Path, height: int, key: str, pause: float) -> str | 
     for attempt in range(5):
         time.sleep(pause * 2**attempt)
         try:
-            with urllib.request.urlopen(f"{rpc}/abci_query?{query}", timeout=60) as r:
-                answer = json.load(r)["result"]["response"]
-        except (OSError, KeyError, ValueError) as e:
+            node.request("GET", f"/abci_query?{query}")
+            answer = json.load(node.getresponse())["result"]["response"]
+        except (OSError, http.client.HTTPException, KeyError, ValueError) as e:
+            node.close()  # the next request connects again
             print(f"{key} at {height}: {e}", flush=True)
             continue
         if answer["code"] or answer["log"] or int(answer["height"]) != height:
@@ -108,6 +119,7 @@ def main() -> None:
     if a.limit:
         items = items[:: max(1, len(items) // a.limit)][: a.limit]
 
+    node = connect(a.rpc)
     asked = a.state / "items.json"
     while True:
         # Records of an earlier run are known already.
@@ -125,7 +137,7 @@ def main() -> None:
             break
         for item, keys in zip(items, missing):
             for key in keys:
-                record(a.rpc, a.state, item["height"] - 1, key, a.pause)
+                record(node, a.state, item["height"] - 1, key, a.pause)
 
     vectors = json.loads(a.out.read_text())["vectors"]
     wrong = 0
