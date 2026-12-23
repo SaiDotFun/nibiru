@@ -3,9 +3,11 @@
 package flatshadow
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,41 +43,93 @@ func (n *node) requireRefusal() {
 	require.False(n.t, flat)
 }
 
-func TestCompareWhileFollowing(t *testing.T) {
-	reached, release := make(chan struct{}), make(chan struct{})
+// holdAt stops the copy's goroutine when it first comes to step.
+func holdAt(t *testing.T, step string) (reached <-chan struct{}, release func()) {
+	came, goOn := make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	atStep = func(step string) {
-		if step == "comparing" {
-			once.Do(func() { close(reached) })
-			<-release
+	atStep = func(at string) {
+		if at == step {
+			once.Do(func() { close(came) })
+			<-goOn
 		}
 	}
-	defer func() { atStep = func(string) {} }()
+	t.Cleanup(func() { atStep = func(string) {} })
+	return came, sync.OnceFunc(func() { close(goOn) })
+}
+
+func TestCompareWhileFollowing(t *testing.T) {
+	for _, tc := range []struct{ name, step, reason string }{
+		// The blocks are compared from a height that has the fault already.
+		{"by the whole state", "comparing blocks", ""},
+		// The whole state was equal before the fault.
+		{"by its block", "compared", "the changes of this block differ"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reached, release := holdAt(t, tc.step)
+			defer release()
+			n := newNode(t)
+			n.blocks(2)
+			s := n.start()
+			n.blocks(1)
+			<-reached
+			n.missWrite()
+			n.blocks(2)
+			n.waitFor(s)
+			release()
+			<-s.guard.failed
+			require.ErrorContains(t, s.guard.Err(), `store "upgrade"`)
+			if tc.reason != "" {
+				require.ErrorContains(t, s.guard.Err(), tc.reason)
+			} else {
+				require.NotContains(t, s.guard.Err().Error(), "of this block")
+			}
+			n.blocks(1) // the node goes on
+			require.NoError(t, s.Stop())
+			require.NoError(t, n.db.Close())
+			require.NoDirExists(t, s.path(compareName))
+			n.requireRefusal()
+
+			// A new import has the record, but the cause may still be there.
+			n.reopen()
+			s = n.start()
+			n.blocks(1)
+			n.stopCaughtUp(s)
+			require.NoError(t, n.db.Close())
+			n.requireRefusal()
+			require.NoError(t, os.Remove(filepath.Join(n.dir, differsFile)))
+			n.requireSwitch()
+		})
+	}
+}
+
+// A finished comparison counts after a restart, and the switch needs no other.
+func TestCompareOnce(t *testing.T) {
+	compared := make(chan struct{}, 10)
+	var whole atomic.Int64
+	atStep = func(step string) {
+		switch step {
+		case "comparing":
+			whole.Add(1)
+		case "compared":
+			compared <- struct{}{}
+		}
+	}
+	t.Cleanup(func() { atStep = func(string) {} })
 	n := newNode(t)
 	n.blocks(2)
 	s := n.start()
-	n.blocks(1)
-	<-reached
-	n.missWrite()
 	n.blocks(2)
-	close(release)
-	<-s.guard.failed
-	require.ErrorContains(t, s.guard.Err(), `store "upgrade"`)
-	n.blocks(1) // the node goes on
-	require.NoError(t, s.Stop())
-	require.NoError(t, n.db.Close())
-	require.NoDirExists(t, s.path(compareName))
-	n.requireRefusal()
-
-	// A new import has the record, but the cause may still be there.
-	n.reopen()
-	s = n.start()
-	n.blocks(1)
+	<-compared
 	n.stopCaughtUp(s)
+	for range 2 {
+		n.restart()
+		s = n.start()
+		n.blocks(2)
+		n.stopCaughtUp(s)
+	}
 	require.NoError(t, n.db.Close())
-	n.requireRefusal()
-	require.NoError(t, os.Remove(filepath.Join(n.dir, differsFile)))
 	n.requireSwitch()
+	require.EqualValues(t, 1, whole.Load())
 }
 
 // waitFor waits for the copy without comparing it with IAVL.
@@ -87,29 +141,32 @@ func (n *node) waitFor(s *Shadow) {
 	}
 }
 
+// A copy that was not compared while it followed is compared at the switch.
 func TestCompareAtTheSwitch(t *testing.T) {
-	for _, miss := range []bool{false, true} {
-		n := newNode(t)
-		n.blocks(2)
-		s, err := Start(n.app, n.db, n.dir, false, log.NewNopLogger())
-		require.NoError(t, err)
-		n.blocks(1)
-		n.waitFor(s)
-		if miss {
-			n.missWrite()
-		}
-		n.blocks(2)
-		n.waitFor(s)
-		require.NoError(t, s.Stop())
-		require.NoError(t, n.db.Close())
-		flat, err := chooseWith(n.dir, n.height+1, true)
-		if !miss {
+	for _, tc := range []struct{ miss, flag bool }{{false, false}, {false, true}, {true, false}, {true, true}} {
+		t.Run(fmt.Sprintf("missed write %v, flag %v", tc.miss, tc.flag), func(t *testing.T) {
+			n := newNode(t)
+			n.blocks(2)
+			s, err := Start(n.app, n.db, n.dir, false, log.NewNopLogger())
 			require.NoError(t, err)
-			require.True(t, flat)
-			continue
-		}
-		require.ErrorContains(t, err, `store "upgrade"`)
-		require.False(t, flat)
-		n.requireRefusal()
+			n.blocks(1)
+			n.waitFor(s)
+			if tc.miss {
+				n.missWrite()
+			}
+			n.blocks(2)
+			n.waitFor(s)
+			require.NoError(t, s.Stop())
+			require.NoError(t, n.db.Close())
+			flat, err := chooseWith(n.dir, n.height+1, tc.flag)
+			if !tc.miss {
+				require.NoError(t, err)
+				require.True(t, flat)
+				return
+			}
+			require.ErrorContains(t, err, `store "upgrade"`)
+			require.False(t, flat)
+			n.requireRefusal()
+		})
 	}
 }

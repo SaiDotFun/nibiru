@@ -6,18 +6,20 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"github.com/cockroachdb/pebble"
 	dbm "github.com/cometbft/cometbft-db"
 
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/capture"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/live"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
 )
 
-// CompareFlag compares the whole copy with IAVL again while the node is stopped
-// for the switch.
+// CompareFlag compares the whole copy with IAVL while the node is stopped for the
+// switch, also if the comparison while following was complete.
 const CompareFlag = "flat-switch-compare"
 
 // differsFile exists once a comparison has found a wrong copy, and says what is
@@ -27,36 +29,142 @@ const differsFile = "flat-copy.differs"
 
 var errNotMarked = errors.New("cannot record that the flat copy is wrong")
 
-// compareLive compares the copy with a checkpoint of the running node's
-// application.db.
-func (s *Shadow) compareLive(ctx context.Context, raw *pebble.DB, store *multi.Store) (err error) {
-	atStep("comparing")
-	dir := s.path(compareName)
-	if err := os.RemoveAll(dir); err != nil {
-		return err
+// follow compares each block that the copy has committed with IAVL, and meanwhile
+// the whole state once. Both survive a restart. It returns only when ctx ends or
+// the copy differs.
+func (s *Shadow) follow(ctx context.Context, raw *pebble.DB, store *multi.Store) error {
+	atStep("comparing blocks")
+	type result struct {
+		height int64
+		err    error
 	}
-	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
-	if err := s.source.Checkpoint(dir, pebble.WithFlushedWAL()); err != nil {
-		return err
-	}
-	source, err := s.open(compareName)
+	whole, running := make(chan result, 1), false
+	ctx, stop := context.WithCancel(ctx)
+	defer func() {
+		stop()
+		if running {
+			<-whole
+		}
+	}()
+	check, err := capture.NewBlockCheck(s.appDB, raw, nil)
 	if err != nil {
+		s.logger.Error("cannot compare the flat copy with IAVL", "error", err.Error())
 		return err
 	}
-	defer func() { err = errors.Join(err, source.Close()) }()
-	height := rootmulti.GetLatestVersion(source)
-	for store.LastCommitID().Version < height {
+	var done int64       // height of a finished comparison of the whole state
+	var pause time.Time  // no comparison of the whole state before
+	var failed time.Time // last report of a failed check of a block
+	for {
+		height := store.LastCommitID().Version
+		err := check.Advance(ctx, height)
+		if gap := err; errors.Is(gap, capture.ErrGap) {
+			if err = check.Start(height); err == nil {
+				s.logger.Info("comparing the flat copy with IAVL from here", "height", height, "reason", gap.Error())
+			}
+		}
+		if err == nil && done != 0 && done <= height {
+			if err = check.Whole(done); err == nil {
+				atStep("compared")
+			} else if errors.Is(err, capture.ErrGap) {
+				err = nil // the blocks started again after it, so compare once more
+			}
+			done = 0
+		}
+		if err == nil && !running && done == 0 && time.Now().After(pause) {
+			if err = check.Ready(height); errors.Is(err, capture.ErrGap) {
+				running, err = true, nil
+				go func() {
+					defer s.guard.caught()
+					r := result{err: errors.New("panic")}
+					defer func() { whole <- r }()
+					r.height, r.err = s.compareLive(ctx, raw, store)
+				}()
+			}
+		}
+		if differs(err) {
+			return errors.Join(err, s.markDiffers(err))
+		} else if err != nil && ctx.Err() == nil && time.Since(failed) > remindEvery {
+			failed = time.Now()
+			s.logger.Error("cannot compare a block of the flat copy with IAVL; trying again", "height", height, "error", err.Error())
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case r := <-whole:
+			running = false
+			if differs(r.err) {
+				return r.err // marked already
+			} else if r.err != nil && ctx.Err() == nil {
+				pause = time.Now().Add(remindEvery)
+				s.logger.Error("cannot compare the flat copy with IAVL; trying again later", "error", r.err.Error())
+			} else if r.err == nil {
+				done = r.height
+			}
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+// compareStopped shows that the complete copy of a stopped node equals IAVL at
+// height, the last one before the switch.
+func (s *Shadow) compareStopped(ctx context.Context, source dbm.DB, raw *pebble.DB, imported, height int64) error {
+	check, err := capture.NewBlockCheck(source, raw, nil)
+	if err != nil {
+		return err
+	}
+	if !s.compareAtSwitch {
+		if imported == height {
+			return nil // the import has read and checked the same state
+		}
+		if err = check.Advance(ctx, height); err == nil {
+			err = check.Ready(height)
+		}
+		if differs(err) {
+			return errors.Join(err, s.markDiffers(err))
+		} else if !errors.Is(err, capture.ErrGap) {
+			return err
+		}
+		s.logger.Info("comparing the whole flat copy with IAVL before the switch, which can take minutes", "reason", err.Error())
+	}
+	if err := s.compare(ctx, source, raw, height, runtime.GOMAXPROCS(0)); err != nil {
+		return err
+	}
+	if err := check.Start(height); err != nil { // so that a repeated start need not compare again
+		return err
+	}
+	return check.Whole(height)
+}
+
+// compareLive compares the copy with a checkpoint of the running node's
+// application.db and returns the height of the checkpoint.
+func (s *Shadow) compareLive(ctx context.Context, raw *pebble.DB, store *multi.Store) (height int64, err error) {
+	dir := s.path(compareName)
+	if err := os.RemoveAll(dir); err != nil {
+		return 0, err
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
+	if err := s.source.Checkpoint(dir, pebble.WithFlushedWAL()); err != nil {
+		return 0, err
+	}
+	source, err := s.open(compareName)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { err = errors.Join(err, source.Close()) }()
+	height = rootmulti.GetLatestVersion(source)
+	for store.LastCommitID().Version < height {
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
-	return s.compare(ctx, source, raw, height, 1)
+	return height, s.compare(ctx, source, raw, height, 1)
 }
 
 // compare compares every record at height and marks a copy that differs.
 func (s *Shadow) compare(ctx context.Context, source dbm.DB, raw *pebble.DB, height int64, workers int) error {
+	atStep("comparing")
 	begin := time.Now()
 	records, err := live.Compare(ctx, source, raw, height, live.CompareOptions{Workers: workers})
 	if differs(err) {

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"time"
 
 	"github.com/cockroachdb/pebble"
@@ -250,10 +249,7 @@ func (s *Shadow) finish(ctx context.Context, source stoppedApp, height int64) (e
 		DB: raw, Store: store, Journal: j, Keys: s.keys,
 		Imported: types.CommitID{Version: imported.Height, Hash: imported.AppHash},
 		Check: func(ctx context.Context, height int64) error {
-			if !s.compareAtSwitch {
-				return nil
-			}
-			return s.compare(ctx, source.db, raw, height, runtime.GOMAXPROCS(0))
+			return s.compareStopped(ctx, source.db, raw, imported.Height, height)
 		},
 	}, source, height)
 	if pebble.IsCorruptionError(err) {

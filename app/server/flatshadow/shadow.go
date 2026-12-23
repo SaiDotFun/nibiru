@@ -58,6 +58,7 @@ type pebbleBacked interface{ DB() *pebble.DB }
 type Shadow struct {
 	dataDir         string
 	source          *pebble.DB
+	appDB           dbm.DB // source, for reads
 	logger          log.Logger
 	keys            []types.StoreKey
 	pruning         func(*multi.Store)
@@ -92,7 +93,7 @@ func Start(app any, appDB dbm.DB, dataDir string, check bool, logger log.Logger)
 	}
 	cms := a.GetBaseApp().CommitMultiStore()
 	s := &Shadow{
-		dataDir: dataDir, source: source.DB(), check: check, logger: logger.With("module", "flatshadow"),
+		dataDir: dataDir, source: source.DB(), appDB: appDB, check: check, logger: logger.With("module", "flatshadow"),
 		pruning: func(store *multi.Store) { store.SetPruning(cms.GetPruning()) },
 		done:    make(chan struct{}),
 		quit:    make(chan struct{}),
@@ -466,6 +467,17 @@ func (s *Shadow) run(ctx context.Context) (err error) {
 	s.store.Store(store)
 	s.logger.Info("following the node", "from_height", store.LastCommitID().Version)
 	if s.check {
+		// The comparison ends before the database closes.
+		compareCtx, stopCompare := context.WithCancel(ctx)
+		compared := make(chan struct{})
+		defer func() { stopCompare(); <-compared }()
+		go func() {
+			defer close(compared)
+			defer s.guard.caught()
+			if err := s.follow(compareCtx, raw, store); differs(err) {
+				s.guard.fail(fmt.Errorf("the node will refuse to switch: %w", err))
+			}
+		}()
 		// The check ends before the database closes.
 		checkCtx, stop := context.WithCancel(ctx)
 		done := make(chan struct{})
@@ -473,7 +485,7 @@ func (s *Shadow) run(ctx context.Context) (err error) {
 		go func() {
 			defer close(done)
 			defer s.guard.caught()
-			for compared := false; ; {
+			for {
 				height, err := flatswitch.Check(checkCtx, raw, s.dataDir, 1)
 				if checkCtx.Err() != nil {
 					return
@@ -483,20 +495,6 @@ func (s *Shadow) run(ctx context.Context) (err error) {
 					return
 				}
 				s.logger.Info("checked the flat copy", "height", height)
-				// shortcut: once per run, because it reads every record. A write
-				// that is missed later needs a check of each block.
-				if !compared {
-					err := s.compareLive(checkCtx, raw, store)
-					if differs(err) {
-						s.guard.fail(fmt.Errorf("the node will refuse to switch: %w", err))
-						return
-					} else if checkCtx.Err() != nil || s.guard.Err() != nil {
-						return
-					} else if err != nil {
-						s.logger.Error("cannot compare the flat copy with IAVL; trying again later", "error", err.Error())
-					}
-					compared = err == nil
-				}
 				// Later checks read only new blocks, until pruning passes them.
 				select {
 				case <-checkCtx.Done():
