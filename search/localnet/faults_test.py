@@ -48,6 +48,17 @@ class Checks(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "answered no search"):
             self.ask({"error": {"code": -32603}}).finish()
 
+    def test_only_an_event_page_may_name_a_gap(self):
+        def page(*pairs):
+            return {"events": [], "coverage": [{"min_height": str(a), "max_height": str(b)} for a, b in pairs]}
+
+        full = page((1, 9))
+        self.assertTrue(faults.admits_gaps("event_search", page(), full))
+        self.assertTrue(faults.admits_gaps("event_search", page((1, 3), (5, 9)), full))
+        # It claims every height, so its missing events are a wrong answer.
+        self.assertFalse(faults.admits_gaps("event_search", page((1, 9)), full))
+        self.assertFalse(faults.admits_gaps("tx_search", {"txs": [], "total_count": "0"}, {}))
+
     def test_a_taken_port_ends_the_run(self):
         with socket.create_server(("127.0.0.1", 0)) as other:
             port = other.getsockname()[1]

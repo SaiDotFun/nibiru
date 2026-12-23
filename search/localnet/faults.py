@@ -18,6 +18,7 @@ not answer wrongly, and a kill must not lose a height that was indexed.
 """
 
 import argparse
+import collections
 import json
 import pathlib
 import random
@@ -108,13 +109,22 @@ def lost(before, after) -> list[tuple[int, int]]:
     return [(a, b) for a, b in before if not any(c <= a and b <= d for c, d in after)]
 
 
+def admits_gaps(method: str, result, answer) -> bool:
+    """Whether an event_search reply says that it did not search every height.
+
+    This method lists the ranges it searched instead of refusing, as Go does. A
+    client can tell such a page from a full one. No other method may do this.
+    """
+    return method == "event_search" and lost(heights(answer["coverage"]), heights(result["coverage"])) != []
+
+
 class Asker(threading.Thread):
     """Repeats searches with a known answer and keeps every wrong reply."""
 
     def __init__(self, url: str, questions):
         super().__init__(daemon=True)
         self.url, self.questions = url, questions
-        self.right, self.refused, self.wrong = 0, 0, []
+        self.right, self.refused, self.partial, self.wrong = 0, 0, 0, []
         self.done = threading.Event()
 
     def run(self):
@@ -129,6 +139,8 @@ class Asker(threading.Thread):
                     self.refused += 1
                 elif reply["result"] == answer:
                     self.right += 1
+                elif admits_gaps(method, reply["result"], answer):
+                    self.partial += 1
                 else:
                     self.wrong.append((method, params, str(reply["result"])[:300]))
 
@@ -138,10 +150,11 @@ class Asker(threading.Thread):
         if self.is_alive():
             raise RuntimeError("a search has not returned for 60 s")
         if self.wrong:
-            raise RuntimeError(f"{len(self.wrong)} wrong answers, first: {self.wrong[0]}")
+            counts = collections.Counter(method for method, _, _ in self.wrong)
+            raise RuntimeError(f"wrong answers {dict(counts)}, first: {self.wrong[0]}")
         if not self.right:
             raise RuntimeError("the service answered no search")
-        return f"{self.right} searches right, {self.refused} refused"
+        return f"{self.right} searches right, {self.refused} refused, {self.partial} event pages that name a gap"
 
 
 class Faults(run.Run):
