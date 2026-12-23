@@ -141,17 +141,22 @@ type XAccountKeeper interface {
 	GetModuleAddressAndPermissions(name string) (sdk.AccAddress, []string)
 }
 
-// xSignerCheckGasPerByte prices decoding the transaction for send_from_caller.
-const xSignerCheckGasPerByte = 10
-
 // xNestedKey marks a context that a contract's message created: contracts
 // reached through it were not called directly by a signer.
 type xNestedKey struct{}
 
-// xSignerKey carries a signer a Go adapter verified, for one contract call.
+// xSignerKey carries the verified sender of one contract call: a transaction
+// message's signer, or a signer a Go adapter checked.
 type xSignerKey struct{}
 
 type xSigner struct{ contract, caller sdk.AccAddress }
+
+// WithXSigner records sender as the verified caller of contract for this call.
+// MsgExecuteContract sets it: the sender there signed the message, was
+// authorized through authz, or is a contract whose call XHost marks nested.
+func WithXSigner(ctx sdk.Context, contract, sender sdk.AccAddress) sdk.Context {
+	return ctx.WithValue(xSignerKey{}, xSigner{contract, sender})
+}
 
 // ExecuteXWithSigner runs a role's contract for a Go adapter that has already
 // checked caller's protobuf signature, with caller as the sender. For this
@@ -162,7 +167,7 @@ func (k *Keeper) ExecuteXWithSigner(ctx sdk.Context, role string, caller sdk.Acc
 	if !ok {
 		return nil, types.ErrNotFound.Wrapf("no registered instance for %s", role)
 	}
-	cache, commit := ctx.WithValue(xNestedKey{}, false).WithValue(xSignerKey{}, xSigner{addr, caller}).CacheContext()
+	cache, commit := WithXSigner(ctx.WithValue(xNestedKey{}, false), addr, caller).CacheContext()
 	data, err := NewDefaultPermissionKeeper(k).Execute(cache, addr, caller, msg, funds)
 	if err != nil {
 		return nil, err
@@ -183,14 +188,13 @@ type XHost struct {
 	keeper   *Keeper
 	bank     XBankKeeper
 	accounts XAccountKeeper
-	decodeTx sdk.TxDecoder
 	handlers map[string]XRoleHandler
 }
 
 // NewXHost wraps next, which handles every non-custom message. A nil keeper
 // leaves only lifecycle callbacks.
-func NewXHost(next Messenger, k *Keeper, bank XBankKeeper, accounts XAccountKeeper, decodeTx sdk.TxDecoder, handlers map[string]XRoleHandler) *XHost {
-	return &XHost{next, k, bank, accounts, decodeTx, handlers}
+func NewXHost(next Messenger, k *Keeper, bank XBankKeeper, accounts XAccountKeeper, handlers map[string]XRoleHandler) *XHost {
+	return &XHost{next, k, bank, accounts, handlers}
 }
 
 // xOperations are the grant operations; XMsg has one field for each.
@@ -432,38 +436,15 @@ func (h *XHost) burn(ctx sdk.Context, actor sdk.AccAddress, role string, grant X
 	return h.bank.BurnCoins(ctx, grant.Module, coins)
 }
 
-// calledBySigner requires that the contract is the outermost Wasm frame and
-// that the transaction holds a message from `from`, who signed it, executing
-// this contract. Contract-to-contract calls and EVM precompile calls fail.
+// calledBySigner requires that from is the verified sender of the running
+// call to this contract and that no contract made that call.
 func (h *XHost) calledBySigner(ctx sdk.Context, actor, from sdk.AccAddress) error {
 	if nested, _ := ctx.Value(xNestedKey{}).(bool); nested {
 		return unauthorized("send_from_caller needs a direct call from the signer")
 	}
-	if signer, ok := ctx.Value(xSignerKey{}).(xSigner); ok && signer.contract.Equals(actor) {
-		if signer.caller.Equals(from) {
-			return nil
-		}
-		return unauthorized("%s is not the signer of this call", from)
+	signer, ok := ctx.Value(xSignerKey{}).(xSigner)
+	if !ok || !signer.contract.Equals(actor) || !signer.caller.Equals(from) {
+		return unauthorized("%s is not the signer of this call to %s", from, actor)
 	}
-	txBytes := ctx.TxBytes()
-	if len(txBytes) == 0 || h.decodeTx == nil {
-		return unauthorized("send_from_caller needs a signed transaction")
-	}
-	ctx.GasMeter().ConsumeGas(uint64(len(txBytes))*xSignerCheckGasPerByte, "X contract signer check")
-	tx, err := h.decodeTx(txBytes)
-	if err != nil {
-		return err
-	}
-	for _, m := range tx.GetMsgs() {
-		exec, ok := m.(*types.MsgExecuteContract)
-		if !ok {
-			continue
-		}
-		sender, err1 := sdk.AccAddressFromBech32(exec.Sender)
-		contract, err2 := sdk.AccAddressFromBech32(exec.Contract)
-		if err1 == nil && err2 == nil && sender.Equals(from) && contract.Equals(actor) {
-			return nil
-		}
-	}
-	return unauthorized("%s did not sign a call to %s", from, actor)
+	return nil
 }
