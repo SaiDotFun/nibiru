@@ -125,7 +125,7 @@ fn lock_first(driver: &mut Driver, net: &Four, with_claim: bool) -> BlockId {
     driver.handle(proposal).unwrap();
     let last = if with_claim {
         // One validator votes twice. Its second vote is refused, and counts
-        // when it comes again after a claim, which the log does not have.
+        // when it comes again after a peer's claim.
         let other = vote(0, Prevote, 9).block_id;
         for input in [
             net.vote(1, Prevote, 0, &other),
@@ -217,10 +217,6 @@ fn stop_and_restart(stop: Stop, with_claim: bool) {
 
     let mut driver = start_first(&net, &signed, false);
     send_own(&mut driver);
-    // Without the lock, the node may now want to precommit nil in round 0.
-    if driver.machine.round_state().step < Step::Precommit {
-        fire(&mut driver);
-    }
     // The others are in round 1 and have not agreed on anything.
     let (inputs, other) = rival(&net, &net.homes[proposer]);
     assert_ne!(other, block);
@@ -234,19 +230,19 @@ fn stop_and_restart(stop: Stop, with_claim: bool) {
     }
     send_own(&mut driver);
 
-    let precommit = sent(&driver, me, Precommit, 0);
-    let prevote = sent(&driver, me, Prevote, 1).expect(&case);
-    if stop == Stop::BeforeSending {
-        assert_eq!(precommit.as_ref(), Some(&block), "{case}");
-    }
-    // The rule: whoever has seen our precommit must not see us vote for another
-    // block without newer +2/3 prevotes. If nobody has, the rival is allowed.
-    if precommit.as_ref() == Some(&block) {
-        assert_eq!(prevote, block, "{case}: left its locked block");
-    } else {
-        assert!(with_claim, "{case}: replay did not find the lock");
-        assert_eq!(prevote, other, "{case}");
-    }
+    // Whoever sees our precommit must not see us vote for another block without
+    // newer +2/3 prevotes. The log has what led to the lock, so each start signs
+    // or finds that precommit, and stays with its block.
+    assert_eq!(
+        sent(&driver, me, Precommit, 0),
+        Some(block.clone()),
+        "{case}"
+    );
+    assert_eq!(
+        sent(&driver, me, Prevote, 1),
+        Some(block),
+        "{case}: left its locked block"
+    );
 
     // One signature for each round and step, however often it was asked.
     let signed = signed.lock().unwrap();
