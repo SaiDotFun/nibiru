@@ -1,4 +1,7 @@
-//! `nibiru-bft-sim SEED` prints the trace of one seed.
+//! Each seed runs twice: with answers at once and with slow answers.
+//!
+//! `nibiru-bft-sim SEED` prints the trace of the run that fails, or else of the
+//! first.
 //! `nibiru-bft-sim shrink SEED` cuts a failing seed's faults, then prints its
 //! trace.
 //! `nibiru-bft-sim FIRST END` runs the seeds in between on every core.
@@ -15,8 +18,8 @@ fn main() -> ExitCode {
     let seed = |text: &str| text.parse::<u64>().ok();
     match args[..] {
         ["shrink", s] if seed(s).is_some() => {
-            let scenario = Scenario::random(seed(s).unwrap_or_default());
-            match shrink(&scenario) {
+            let both = Scenario::both(seed(s).unwrap_or_default());
+            match both.iter().find_map(shrink) {
                 Some((smallest, _)) => one(&smallest),
                 None => {
                     println!("seed {s} does not fail");
@@ -25,7 +28,11 @@ fn main() -> ExitCode {
             }
         }
         [s] if seed(s).is_some() => {
-            one(&Scenario::random(seed(s).unwrap_or_default()))
+            let both = Scenario::both(seed(s).unwrap_or_default());
+            one(both
+                .iter()
+                .find(|s| run(s, false).is_err())
+                .unwrap_or(&both[0]))
         }
         [first, end] => match (seed(first), seed(end)) {
             (Some(first), Some(end)) if first < end => many(first, end),
@@ -65,17 +72,19 @@ fn many(first: u64, end: u64) -> ExitCode {
                 if seed >= end {
                     break;
                 }
-                match run(&Scenario::random(seed), false) {
-                    Ok(report) => {
-                        let mut seen =
-                            seen.lock().unwrap_or_else(|e| e.into_inner());
-                        for (situation, times) in report.seen {
-                            *seen.entry(situation).or_insert(0) += times;
+                for scenario in Scenario::both(seed) {
+                    match run(&scenario, false) {
+                        Ok(report) => {
+                            let mut seen =
+                                seen.lock().unwrap_or_else(|e| e.into_inner());
+                            for (situation, times) in report.seen {
+                                *seen.entry(situation).or_insert(0) += times;
+                            }
                         }
-                    }
-                    Err(failure) => {
-                        println!("{failure}");
-                        failed.fetch_add(1, Ordering::Relaxed);
+                        Err(failure) => {
+                            println!("{failure}");
+                            failed.fetch_add(1, Ordering::Relaxed);
+                        }
                     }
                 }
             });
@@ -86,7 +95,7 @@ fn many(first: u64, end: u64) -> ExitCode {
         println!("{:>10} {situation}", seen.get(situation).unwrap_or(&0));
     }
     let failed = failed.into_inner();
-    println!("{} seeds, {failed} failed", end - first);
+    println!("{} seeds, two runs each, {failed} failed", end - first);
     if failed == 0 {
         ExitCode::SUCCESS
     } else {
