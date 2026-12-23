@@ -409,8 +409,7 @@ test-cover group="all":
       $GO_TEST_PKGS
     # Live tests skip when the node is down, so a node that died is a failure.
     if $needs_localnet; then just localnet-check; fi
-    # Codecov reports the per-function figures in CI.
-    if [[ -z "${CI:-}" ]]; then go tool cover -func=coverage.out; fi
+    go tool cover -func=coverage.out
 
 # Compile what CI builds and tests, without linking or running the tests, so that it can cache the result.
 [private]
