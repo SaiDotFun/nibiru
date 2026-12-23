@@ -289,7 +289,7 @@ impl DecodedTx {
         if fee
             .amount
             .iter()
-            .any(|c| c.amount.map_or(true, |a| a.negative))
+            .any(|c| c.amount.is_none_or(|a| a.negative))
         {
             return Err(insufficient_fee("invalid fee provided"));
         }
