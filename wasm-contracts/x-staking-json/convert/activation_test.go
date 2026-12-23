@@ -44,7 +44,7 @@ func TestActivation(t *testing.T) {
 	for _, design := range []struct {
 		name string
 		move func(key, value []byte) ([]byte, []byte, error)
-	}{{"copy", copyRecord}, {"JSON", ToJSON}} {
+	}{{"JSON", ToJSON}, {"copy", copyRecord}} {
 		target := open()
 		var size, count int
 		each := func(visit func(key, value []byte)) time.Duration {

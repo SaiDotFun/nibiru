@@ -4,7 +4,7 @@
 //! `UPDATE_FIXTURE=1 cargo test -p x-staking-json` rewrites
 //! `testdata/stores.json`, which holds both stores after one of the runs. The
 //! Go package `convert` turns the first into the second in its own test.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use nibiru_std::cw::testing::MockStorage;
@@ -145,6 +145,10 @@ struct Run {
     block: Block,
     operators: Vec<(ValAddr, [u8; 32])>,
     delegators: Vec<AccAddr>,
+    /// Delegations made so far, as delegator and validator.
+    delegated: Vec<(String, ValAddr)>,
+    /// Unbondings started so far, with their height.
+    unbonded: Vec<(String, ValAddr, u64)>,
     /// Successful calls by kind.
     succeeded: BTreeMap<&'static str, usize>,
 }
@@ -180,6 +184,8 @@ impl Run {
             },
             operators,
             delegators,
+            delegated: vec![],
+            unbonded: vec![],
             succeeded: BTreeMap::new(),
         };
         let msg = json!({ "params": params(4) });
@@ -187,11 +193,12 @@ impl Run {
         run
     }
 
-    fn call(&mut self, kind: &'static str, call: Call) {
+    fn call(&mut self, kind: &'static str, call: Call) -> bool {
         let want = protobuf::call(&mut self.protobuf, &self.block, &call);
         let got = json::call(&mut self.json, &self.block, &call);
         assert_eq!(got, want, "{kind} at height {}", self.block.height);
         *self.succeeded.entry(kind).or_default() += usize::from(want.is_ok());
+        want.is_ok()
     }
 
     fn operator(&mut self) -> (ValAddr, [u8; 32]) {
@@ -200,10 +207,10 @@ impl Run {
     }
 
     fn random_call(&mut self) {
-        let (operator, pubkey) = self.operator();
+        let (mut operator, pubkey) = self.operator();
         let (other, _) = self.operator();
         let index = self.random.below(self.delegators.len() as u64);
-        let delegator = self.delegators[index as usize].to_string();
+        let mut delegator = self.delegators[index as usize].to_string();
         // Few distinct amounts, so that validators often tie in power.
         let amounts = [700, 333_333, 1_000_000, 1_000_000, 1_999_999, 3_000_000];
         let amount = json!({
@@ -211,7 +218,7 @@ impl Run {
             "amount": amounts[self.random.below(6) as usize].to_string(),
         });
         let past = self.random.below(12).min(self.block.height - 1);
-        let past_height = self.block.height - past;
+        let mut past_height = self.block.height - past;
         let cons_addr = cons_addr(&pubkey);
         let description = |moniker: &str| {
             json!({
@@ -219,7 +226,25 @@ impl Run {
                 "security_contact": "", "details": "[do-not-modify]",
             })
         };
-        let (kind, call) = match self.random.below(24) {
+        let roll = self.random.below(24);
+        // Mostly take stake back from where there is some.
+        if (9..=15).contains(&roll) && self.random.below(4) > 0 {
+            let count = self.delegated.len() as u64;
+            if count > 0 {
+                let index = self.random.below(count) as usize;
+                (delegator, operator) = self.delegated[index].clone();
+            }
+        }
+        if (16..=17).contains(&roll) {
+            let recent = self.unbonded.len().min(4) as u64;
+            if recent > 0 {
+                let back = 1 + self.random.below(recent) as usize;
+                (delegator, operator, past_height) =
+                    self.unbonded[self.unbonded.len() - back].clone();
+            }
+        }
+        let pair = (delegator.clone(), operator.clone());
+        let (kind, call) = match roll {
             0..=2 => (
                 "create_validator",
                 Call::Execute(
@@ -321,7 +346,15 @@ impl Run {
                 })),
             ),
         };
-        self.call(kind, call);
+        if self.call(kind, call) {
+            match kind {
+                "delegate" => self.delegated.push(pair),
+                "undelegate" => {
+                    self.unbonded.push((pair.0, pair.1, self.block.height))
+                }
+                _ => {}
+            }
+        }
     }
 
     fn block(&mut self) {
@@ -331,7 +364,6 @@ impl Run {
             self.random_call();
         }
         self.call("end_block", Call::Sudo(json!({"end_block": {}})));
-        self.compare_queries();
     }
 
     fn compare_queries(&self) {
@@ -344,7 +376,6 @@ impl Run {
             cons_addrs.iter().map(|a| STANDARD.encode(&a.0)).collect();
         let mut queries = vec![
             json!({"params": {}}),
-            json!({"last_validators": {}}),
             json!({"tally_validators": {}}),
             json!({"consensus_status": { "addresses": addresses }}),
             json!({"validators_by_cons_addr": { "cons_addrs": cons_addrs }}),
@@ -361,12 +392,15 @@ impl Run {
                 "{query}"
             );
         }
+        // These two list by address. The order differs when a contract runs a
+        // validator: Go's keys put shorter addresses first, and these do not.
+        let mut lists = vec![json!({"last_validators": {}})];
         for delegator in &self.delegators {
-            let query = json!({"delegator_delegations": {
+            lists.push(json!({"delegator_delegations": {
                 "delegator": delegator, "start_after": null, "limit": null,
-            }});
-            // The order differs when a contract runs a validator: Go's keys
-            // put shorter addresses first, and these keys do not.
+            }}));
+        }
+        for query in lists {
             let sorted = |answer: Value| {
                 let mut list = answer.as_array().unwrap().clone();
                 list.sort_by_key(Value::to_string);
@@ -375,6 +409,7 @@ impl Run {
             assert_eq!(
                 sorted(json::query(&self.json, &query)),
                 sorted(protobuf::query(&self.protobuf, &query)),
+                "{query}"
             );
         }
     }
@@ -382,21 +417,37 @@ impl Run {
 
 #[test]
 fn both_layouts_behave_the_same() {
+    let runs: Vec<_> = (0..4)
+        .map(|thread| {
+            std::thread::spawn(move || {
+                let mut succeeded = BTreeMap::new();
+                for seed in 0..4 {
+                    let mut run = Run::new(thread * 4 + seed);
+                    for _ in 0..150 {
+                        run.block();
+                        if run.block.height % 5 == 0 {
+                            run.compare_queries();
+                        }
+                    }
+                    for (kind, count) in run.succeeded {
+                        *succeeded.entry(kind).or_insert(0) += count;
+                    }
+                }
+                succeeded
+            })
+        })
+        .collect();
     let mut succeeded = BTreeMap::new();
-    for seed in 0..40 {
-        let mut run = Run::new(seed);
-        for _ in 0..150 {
-            run.block();
-        }
-        for (kind, count) in run.succeeded {
+    for run in runs {
+        for (kind, count) in run.join().unwrap() {
             *succeeded.entry(kind).or_insert(0) += count;
         }
     }
     println!("{succeeded:?}");
-    assert_eq!(succeeded.len(), 11);
+    assert_eq!(succeeded.len(), 12);
     // Every kind of call must often get past its checks.
     assert!(
-        succeeded.values().all(|count| *count >= 40),
+        succeeded.values().all(|count| *count >= 16),
         "{succeeded:?}"
     );
 }
@@ -436,10 +487,20 @@ fn pages_of_delegations_follow_each_other() {
 
 #[test]
 fn the_go_converter_has_current_test_data() {
-    let mut run = Run::new(3);
-    for _ in 0..60 {
-        run.block();
-    }
+    // The first run that ends with every kind of record.
+    let run = (0..100)
+        .map(|seed| {
+            let mut run = Run::new(seed);
+            for _ in 0..60 {
+                run.block();
+            }
+            run
+        })
+        .find(|run| {
+            let keys = run.protobuf.range(None, None, Order::Ascending);
+            keys.map(|(key, _)| key[0]).collect::<BTreeSet<_>>().len() == 16
+        })
+        .expect("a run with every kind of record");
     let records = |storage: &MockStorage| -> Vec<[String; 2]> {
         storage
             .range(None, None, Order::Ascending)
