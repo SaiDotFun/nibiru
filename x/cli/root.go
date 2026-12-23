@@ -30,6 +30,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/app/appconst"
 	"github.com/NibiruChain/nibiru/v2/app/server"
 	srvconfig "github.com/NibiruChain/nibiru/v2/app/server/config"
+	"github.com/NibiruChain/nibiru/v2/app/server/flatshadow"
 	"github.com/NibiruChain/nibiru/v2/x/cli/debugcmd"
 	nibidcmd "github.com/NibiruChain/nibiru/v2/x/cli/impl"
 	nutilflags "github.com/NibiruChain/nibiru/v2/x/nutil/flags"
@@ -204,7 +205,7 @@ type appCreator struct{}
 // newApp is an appCreator
 func (a appCreator) newApp(logger log.Logger, db dbm.DB, traceStore io.Writer, appOpts servertypes.AppOptions) servertypes.Application {
 	baseappOptions := sdkserver.DefaultBaseappOptions(appOpts, logger)
-	if cast.ToBool(appOpts.Get(server.FlatStore)) {
+	if cast.ToBool(appOpts.Get(flatshadow.StoreFlag)) {
 		return newFlatApp(logger, db, traceStore, appOpts, baseappOptions)
 	}
 
