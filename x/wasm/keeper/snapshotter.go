@@ -115,8 +115,21 @@ func restoreV1(_ sdk.Context, k *Keeper, compressedCode []byte) error {
 	return nil
 }
 
+// finalizeV1 checks that every code hash in state has its bytecode, so a node
+// restored from an incomplete snapshot stops here instead of failing at its
+// first call to the missing contract.
 func finalizeV1(ctx sdk.Context, k *Keeper) error {
-	// FIXME: ensure all codes have been uploaded?
+	var missing error
+	k.IterateCodeInfos(ctx, func(id uint64, info types.CodeInfo) bool {
+		if _, err := k.wasmVM.GetCode(info.CodeHash); err != nil {
+			missing = types.ErrNotFound.Wrapf("bytecode for code %d (%X) after snapshot restore: %s", id, info.CodeHash, err)
+			return true
+		}
+		return false
+	})
+	if missing != nil {
+		return missing
+	}
 	return k.InitializePinnedCodes(ctx)
 }
 

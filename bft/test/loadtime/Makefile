@@ -1,11 +1,4 @@
 GOMOD="github.com/NibiruChain/nibiru/v2/bft/test/loadtime"
-OUTPUT?=build/
-
-build:
-	go build $(BUILD_FLAGS) -tags '$(BUILD_TAGS)' -o $(OUTPUT)load ./cmd/load/
-	go build $(BUILD_FLAGS) -tags '$(BUILD_TAGS)' -o $(OUTPUT)report ./cmd/report/
-.PHONY: build
-
 check-proto-gen-deps:
 ifeq (,$(shell which protoc))
 	$(error "protoc is required for Protobuf generation. See instructions for your platform on how to install it.")
