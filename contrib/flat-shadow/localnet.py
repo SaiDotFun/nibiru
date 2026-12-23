@@ -27,7 +27,7 @@ import urllib.request
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 HOST = "127.0.0.10"
 P2P_PORT = 27656
-PORTS = (P2P_PORT, 26657, 6060, 1317, 9090, 8545, 8546)
+PORTS = (P2P_PORT, 26657, 6060, 1317, 8545, 8546)
 WNIBI = "0x0CaCF669f8446BeCA826913a3c6B96aCD4b02a97"
 # Receives the bank sends. Not the account that `cast` spends from.
 OTHER = "nibi1cr6tg4cjvux00pj6zjqkh6d0jzg7mksaywxyl3"
@@ -63,7 +63,7 @@ def attempt(step, *args, **kwargs):
     """Run one step. If it breaks, record that and return None."""
     try:
         return step(*args, **kwargs)
-    except (Failed, OSError, LookupError, ValueError, subprocess.TimeoutExpired) as e:
+    except Exception as e:  # Also a mistake in this script: the run still goes on.
         check(False, f"{getattr(step, '__name__', 'step')}: {type(e).__name__}: {e}")
 
 
@@ -100,6 +100,12 @@ def free(host, port, limit=120):
         time.sleep(1)
 
 
+def grpc_port(host):
+    """The EVM RPC server dials its node's gRPC on 127.0.0.1, whatever address is set
+    (app/server/start.go). With one port for all it would read another node's state."""
+    return 19090 + int(host.rsplit(".", 1)[1])
+
+
 def edit(path, host, settings):
     """Move every listener to host and change settings, which must exist."""
     with open(path) as f:
@@ -114,6 +120,7 @@ def edit(path, host, settings):
             sys.exit(f"FAIL {n} lines set {key} in {path}")
     # Other localnets listen for peers on 0.0.0.0:26656, which takes every address.
     text = text.replace(f"{host}:26656", f"{host}:{P2P_PORT}")
+    text = text.replace(f'"{host}:9090"', f'"127.0.0.1:{grpc_port(host)}"')
     with open(path, "w") as f:
         f.write(text)
 
@@ -130,6 +137,7 @@ class Localnet:
     def start(self, *args, env=None):
         for port in PORTS:
             free(self.host, port)
+        free("127.0.0.1", grpc_port(self.host))
         self.log_start = os.path.getsize(self.log) if os.path.exists(self.log) else 0
         with open(self.log, "a") as log:
             self.node = subprocess.Popen(args, env={**os.environ, **(env or {})},

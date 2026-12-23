@@ -70,5 +70,6 @@ contrib/flat-shadow/localnet4.py --nibid /tmp/bin/nibid \
 Header H+1 still carries the IAVL hash of H. Header H+2 is the first with a
 flat hash. Both scripts need `cast` and a new `--home`. They also need Linux,
 because the nodes listen on `127.0.0.10` to `127.0.0.14`, with peers on port 27656.
-That keeps them apart from a localnet on the default addresses. A failed check
+Each has its own gRPC port on `127.0.0.1`, from 19100 to 19104, because EVM RPC
+always dials gRPC there. That keeps them apart from a localnet on the default addresses. A failed check
 does not end the run, but the exit code is then 1.
