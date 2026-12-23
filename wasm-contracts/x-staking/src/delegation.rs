@@ -1,7 +1,7 @@
 use nibiru_std::cw::{Coin, StdError, Timestamp, Uint128};
 
 use crate::ctx::Ctx;
-use crate::decimal::LegacyDec;
+use nibiru_std::legacy_dec::LegacyDec;
 use crate::error::{ContractError, ContractResult};
 use crate::msg::{Effect, Hook};
 use crate::state;
@@ -128,7 +128,7 @@ pub fn unbond(
         && !validator.jailed
         && validator
             .tokens_from_shares(delegation.shares)?
-            .truncate_int()?
+            .truncate_int()?.try_into().map_err(StdError::from)?
             < validator.min_self_delegation
     {
         validator::jail(ctx, &mut validator)?;

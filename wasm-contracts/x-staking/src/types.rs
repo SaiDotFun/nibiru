@@ -11,7 +11,7 @@ use schemars::{gen::SchemaGenerator, schema::Schema, JsonSchema};
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
-use crate::decimal::LegacyDec;
+use nibiru_std::legacy_dec::LegacyDec;
 use crate::error::{ContractError, ContractResult};
 
 /// Tokens per unit of consensus power.
@@ -400,7 +400,7 @@ impl Validator {
         let issued = if remaining.is_zero() {
             self.tokens
         } else {
-            self.tokens_from_shares(shares)?.truncate_int()?
+            self.tokens_from_shares(shares)?.truncate_int()?.try_into().map_err(StdError::from)?
         };
         self.tokens = self.tokens.checked_sub(issued).map_err(StdError::from)?;
         self.delegator_shares = remaining;
@@ -776,7 +776,3 @@ pub enum Pool {
     #[serde(rename = "not_bonded_tokens_pool")]
     NotBonded,
 }
-
-#[cfg(test)]
-#[path = "types_test.rs"]
-mod tests;

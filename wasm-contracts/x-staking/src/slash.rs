@@ -1,7 +1,7 @@
 use nibiru_std::cw::{StdError, StdResult, Uint128};
 
 use crate::ctx::Ctx;
-use crate::decimal::LegacyDec;
+use nibiru_std::legacy_dec::LegacyDec;
 use crate::delegation::unbond;
 use crate::error::ContractResult;
 use crate::msg::Hook;
@@ -32,7 +32,7 @@ pub fn slash(
     };
     let mut remaining = LegacyDec::from_int((power * POWER_REDUCTION).into())
         .mul(factor)?
-        .truncate_int()?;
+        .truncate_int()?.try_into().map_err(StdError::from)?;
 
     let Some(mut validator) =
         state::validator_by_cons_addr(ctx.storage, cons_addr)?
@@ -90,7 +90,7 @@ fn slash_unbonding(
         {
             continue;
         }
-        let slash = factor.mul_int(entry.initial_balance)?.truncate_int()?;
+        let slash = factor.mul_int(entry.initial_balance)?.truncate_int()?.try_into().map_err(StdError::from)?;
         total = total.checked_add(slash)?;
         let taken = slash.min(entry.balance);
         entry.balance -= taken;
@@ -122,7 +122,7 @@ fn slash_redelegation(
             continue;
         }
         let mut slash =
-            factor.mul_int(entry.initial_balance)?.truncate_int()?;
+            factor.mul_int(entry.initial_balance)?.truncate_int()?.try_into().map_err(StdError::from)?;
         total = total.checked_add(slash).map_err(StdError::from)?;
 
         if let Some(mut ubd) =

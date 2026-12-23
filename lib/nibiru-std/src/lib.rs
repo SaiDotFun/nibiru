@@ -17,6 +17,8 @@ pub mod errors;
 #[cfg(feature = "contract")]
 pub mod events;
 #[cfg(feature = "contract")]
+pub mod legacy_dec;
+#[cfg(feature = "contract")]
 pub mod math;
 #[cfg(feature = "contract")]
 pub mod proto;

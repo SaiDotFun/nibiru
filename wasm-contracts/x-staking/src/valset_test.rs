@@ -8,7 +8,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use super::*;
-use crate::decimal::LegacyDec;
+use nibiru_std::legacy_dec::LegacyDec;
 use crate::msg::Effect;
 use crate::types::{
     AccAddr, Commission, CommissionRates, Description, Params, Redelegation,
