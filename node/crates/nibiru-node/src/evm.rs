@@ -24,11 +24,12 @@ use nibiru_node_types::{
     self as types, AnyMsg, BlockCtx, Event, ExecResult, GasMeter, KvRead,
     KvWrite,
 };
+use nibiru_node_wasm_host::keys;
 use nibiru_std::proto::nibiru::sudo::ZeroGasActors;
 use prost::Message as _;
 use revm::primitives::{address, keccak256, Address, B256};
 
-use crate::block::{header, Env};
+use crate::block::{header, staking_records, Env};
 use crate::evm_query::hex_address;
 use crate::modules::{sudo_key, Modules};
 use crate::{Error, Result};
@@ -97,19 +98,33 @@ fn new_limits_apply(state: &dyn KvRead, ctx: &BlockCtx) -> types::Result<bool> {
     Ok(ctx.height > u64::from_be_bytes(height))
 }
 
+/// Who the sudo module exempts from fees. The sudo contract keeps them as JSON.
+pub(crate) fn zero_gas_actors(
+    state: &dyn KvRead,
+) -> types::Result<ZeroGasActors> {
+    if let Some(contract) = state.get(&keys::x_contract("x/sudo"))? {
+        let item = [&keys::contract_store(&contract)[..], b"zero_gas_actors"];
+        // Go goes on without actors if the contract's record is corrupt.
+        return Ok(state
+            .get(&item.concat())?
+            .and_then(|json| serde_json::from_slice(&json).ok())
+            .unwrap_or_default());
+    }
+    // In the module's own record, which only this node writes, that is a fault.
+    let bytes = state.get(&sudo_key(2))?.unwrap_or_default();
+    ZeroGasActors::decode(&bytes[..]).map_err(|e| {
+        types::Error::Store(format!("corrupt zero-gas actors: {e}"))
+    })
+}
+
 /// Whether calls to this contract cost nothing.
 pub(crate) fn is_zero_gas(
     state: &dyn KvRead,
     to: Option<Address>,
 ) -> types::Result<bool> {
-    let (Some(to), Some(bytes)) = (to, state.get(&sudo_key(2))?) else {
-        return Ok(false);
-    };
-    let actors = ZeroGasActors::decode(&bytes[..]).map_err(|e| {
-        types::Error::Store(format!("corrupt zero-gas actors: {e}"))
-    })?;
-    let mut contracts = actors.always_zero_gas_contracts.iter();
-    Ok(contracts.any(|text| hex_address(text) == Some(to)))
+    let Some(to) = to else { return Ok(false) };
+    let contracts = zero_gas_actors(state)?.always_zero_gas_contracts;
+    Ok(contracts.iter().any(|text| hex_address(text) == Some(to)))
 }
 
 /// Zero for a header that consensus would refuse, as in Go.
@@ -123,9 +138,10 @@ pub(crate) fn validator_account(
     state: &dyn KvRead,
     consensus_address: &[u8],
 ) -> types::Result<Option<Vec<u8>>> {
+    let records = staking_records(state)?;
     let record = |prefix: u8, address: &[u8]| {
-        let key = [&[prefix, address.len() as u8], address].concat();
-        state.get(&store_key("staking", &key))
+        let length = address.len() as u8;
+        state.get(&[&records, &[prefix, length][..], address].concat())
     };
     let Some(operator) = record(0x22, consensus_address)? else {
         return Ok(None);

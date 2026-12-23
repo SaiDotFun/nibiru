@@ -41,12 +41,9 @@ pub(crate) fn tolerate(error: wasm::Error) -> Result<String> {
     let is_fault = match &error {
         wasm::Error::Store(_) | wasm::Error::Panic(_) => true,
         wasm::Error::OutOfGas => false,
-        wasm::Error::Abci { .. } => {
-            text.contains("Caught panic")
-                || text.split(VM).skip(1).any(|cause| {
-                    !OF_THE_CONTRACT.iter().any(|own| cause.starts_with(own))
-                })
-        }
+        wasm::Error::Abci { .. } => text.split(VM).skip(1).any(|cause| {
+            !OF_THE_CONTRACT.iter().any(|own| cause.starts_with(own))
+        }),
     };
     if is_fault {
         return Err(Error::Node(text));

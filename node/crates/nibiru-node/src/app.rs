@@ -393,7 +393,7 @@ impl Application for NodeApp {
             tx_results.push(exec_result(r));
         }
 
-        let mut end = self
+        let (mut end, validator_updates) = self
             .steps
             .end_block(&self.modules, &mut state, &block)
             .map_err(failed)?;
@@ -414,6 +414,7 @@ impl Application for NodeApp {
         Ok(ResponseFinalizeBlock {
             events,
             tx_results,
+            validator_updates,
             consensus_param_updates,
             app_hash: app_hash.to_vec().into(),
             ..Default::default()

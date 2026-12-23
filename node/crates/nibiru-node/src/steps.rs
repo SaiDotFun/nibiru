@@ -8,7 +8,9 @@ use std::sync::Mutex;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use bech32::{Bech32, Hrp};
 use nibiru_bft_proto::types::{BlockIdFlag, EvidenceParams, Header};
-use nibiru_node_abci::abci::{Misbehavior, MisbehaviorType, VoteInfo};
+use nibiru_node_abci::abci::{
+    Misbehavior, MisbehaviorType, ValidatorUpdate, VoteInfo,
+};
 use nibiru_node_fees::{Bank, Coin, NativeBank, TxGas, FEE_COLLECTOR};
 use nibiru_node_store::{apply, store_key, Overlay};
 use nibiru_node_types::{BlockCtx, Event, GasMeter, KvRead, KvWrite};
@@ -20,7 +22,7 @@ use prost::Message;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::block::{consensus_params, track_header};
+use crate::block::{consensus_params, track_header, STAKING};
 use crate::mint::{begin_epochs, begin_mint, module_account, EPOCHS, MINT};
 use crate::modules::{all_balances, coins_json, sudo_key, Modules};
 use crate::tx::go_json;
@@ -34,6 +36,8 @@ enum Step {
     /// Belongs to the contract that is registered for this role. The function
     /// calls it, and is absent while this node cannot.
     Contract(&'static str, Option<ContractStep>),
+    /// Belongs to the staking contract, which returns the validator updates.
+    Staking,
     /// Belongs to the contract that x/sudo names.
     HooksContract,
 }
@@ -54,8 +58,8 @@ const BEGIN_BLOCK: [Step; 7] = [
 ];
 
 const END_BLOCK: [Step; 3] = [
-    Step::Contract("x/staking", None),
-    Step::Contract("x/gov", None),
+    Step::Staking,
+    Step::Contract("x/gov", Some(end_gov)),
     Step::HooksContract,
 ];
 
@@ -423,6 +427,68 @@ pub(crate) struct Steps {
     reported: Mutex<BTreeSet<&'static str>>,
 }
 
+/// Closes the staking block. The block gets only the events of the contract's
+/// effects, which the Wasm host does not run in `sudo` yet: a contract that
+/// has any fails here.
+fn end_staking(
+    modules: &Modules,
+    state: &mut dyn KvWrite,
+    block: &Block,
+    contract: &[u8],
+) -> Result<Vec<ValidatorUpdate>> {
+    /// `cosmos.staking.v1beta1.ValidatorUpdates`.
+    #[derive(Clone, PartialEq, prost::Message)]
+    struct ValidatorUpdates {
+        #[prost(message, repeated, tag = "1")]
+        updates: Vec<ValidatorUpdate>,
+    }
+    let gas = &mut TxGas::unbounded(u64::MAX);
+    let msg = json!({ "end_block": {} });
+    let (data, _) = sudo(&modules.wasm, state, block.ctx, contract, gas, &msg)?;
+    let updates = ValidatorUpdates::decode(&data.unwrap_or_default()[..])
+        .map_err(|e| Error::Node(format!("validator updates: {e}")))?;
+    Ok(updates.updates)
+}
+
+/// Does nothing while no proposal is due, which Go also reads from the
+/// contract's queues without a call.
+fn end_gov(
+    _: &Modules,
+    state: &mut dyn KvWrite,
+    block: &Block,
+    contract: &[u8],
+) -> Result<Vec<Event>> {
+    if proposal_due(&*state, contract, block.ctx.time_unix_nanos)? {
+        return Err(Error::Node(
+            "a proposal is due, and this node cannot close it yet".into(),
+        ));
+    }
+    Ok(vec![])
+}
+
+/// Whether the contract is closing a proposal, or has one whose time is over.
+fn proposal_due(state: &dyn KvRead, contract: &[u8], now: i64) -> Result<bool> {
+    let store = keys::contract_store(contract);
+    if state.get(&[&store[..], b"closing"].concat())?.is_some() {
+        return Ok(true);
+    }
+    // A queue key holds the time in nanoseconds, then the proposal's id.
+    let after = (now as u64).saturating_add(1).to_be_bytes();
+    for queue in [
+        &b"\0\x0einactive_queue\0\x08"[..],
+        b"\0\x0cactive_queue\0\x08",
+    ] {
+        let start = [&store[..], queue].concat();
+        let end = [&start[..], &after].concat();
+        if let Some(first) = state.range(Some(&start), Some(&end), false)?.next()
+        {
+            first?;
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 impl Steps {
     pub fn begin_block(
         &self,
@@ -430,7 +496,8 @@ impl Steps {
         state: &mut dyn KvWrite,
         block: &Block,
     ) -> Result<Vec<Event>> {
-        self.run(&BEGIN_BLOCK, modules, state, block)
+        let (events, _) = self.run(&BEGIN_BLOCK, modules, state, block)?;
+        Ok(events)
     }
 
     pub fn end_block(
@@ -438,7 +505,7 @@ impl Steps {
         modules: &Modules,
         state: &mut dyn KvWrite,
         block: &Block,
-    ) -> Result<Vec<Event>> {
+    ) -> Result<(Vec<Event>, Vec<ValidatorUpdate>)> {
         self.run(&END_BLOCK, modules, state, block)
     }
 
@@ -449,8 +516,9 @@ impl Steps {
         modules: &Modules,
         state: &mut dyn KvWrite,
         block: &Block,
-    ) -> Result<Vec<Event>> {
+    ) -> Result<(Vec<Event>, Vec<ValidatorUpdate>)> {
         let mut events = vec![];
+        let mut updates = vec![];
         for step in steps {
             let (name, contract, run) = match step {
                 Step::Native(run) => {
@@ -459,6 +527,9 @@ impl Steps {
                 }
                 Step::Contract(role, run) => {
                     (*role, state.get(&keys::x_contract(role))?, *run)
+                }
+                Step::Staking => {
+                    (STAKING, state.get(&keys::x_contract(STAKING))?, None)
                 }
                 Step::HooksContract => (
                     "x/sudo hooks",
@@ -470,6 +541,11 @@ impl Steps {
                 self.report(name);
                 continue;
             };
+            if matches!(step, Step::Staking) {
+                updates = end_staking(modules, state, block, &contract)
+                    .map_err(|e| e.context(format!("block step {name}")))?;
+                continue;
+            }
             // Going on without the contract would give another state than the
             // other nodes have.
             let run = run.ok_or_else(|| {
@@ -482,7 +558,7 @@ impl Steps {
                     .map_err(|e| e.context(format!("block step {name}")))?,
             );
         }
-        Ok(events)
+        Ok((events, updates))
     }
 
     fn report(&self, name: &'static str) {
@@ -558,18 +634,42 @@ pub(crate) mod tests {
             votes: &[],
             misbehavior: &[],
         };
-        Steps::default().end_block(&modules, &mut state, &block)
+        let (events, updates) =
+            Steps::default().end_block(&modules, &mut state, &block)?;
+        assert!(updates.is_empty());
+        Ok(events)
     }
 
     #[test]
     fn a_block_fails_when_a_contract_step_cannot_run() {
         assert!(run(None).unwrap().is_empty());
-        for role in ["x/distribution", "x/slashing", "x/staking", "x/gov"] {
+        for role in ["x/distribution", "x/slashing", "x/staking"] {
             let record = (keys::x_contract(role), vec![1; 32]);
             let error = run(Some(record)).unwrap_err();
             assert!(error.to_string().contains(role), "{error}");
         }
         assert!(run(Some((sudo_key(3), vec![1; 32]))).is_err());
+    }
+
+    #[test]
+    fn a_proposal_is_due_when_its_time_is_over() {
+        let due = |key: &[u8], now| {
+            let mut state = MemStore::default();
+            let key = [&keys::contract_store(&[1; 32]), key].concat();
+            state.set(&key, b"{}").unwrap();
+            proposal_due(&state, &[1; 32], now).unwrap()
+        };
+        assert!(due(b"closing", 0));
+        assert!(!due(b"params", i64::MAX));
+        for name in ["inactive_queue", "active_queue"] {
+            let length = [0, name.len() as u8];
+            let (time, id) = (100u64.to_be_bytes(), 7u64.to_be_bytes());
+            let key = [&length, name.as_bytes(), &[0, 8], &time, &id].concat();
+            assert!(!due(&key, 99));
+            assert!(due(&key, 100) && due(&key, 101));
+        }
+        let idle = (keys::x_contract("x/gov"), vec![1; 32]);
+        assert!(run(Some(idle)).unwrap().is_empty());
     }
 
     #[test]
