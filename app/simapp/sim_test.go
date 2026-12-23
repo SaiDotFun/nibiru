@@ -18,13 +18,11 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	simtestutil "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	simtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/simulation"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
-	vesting "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/vesting/types"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	capabilitytypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability/types"
 	distrtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/types"
@@ -39,7 +37,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/app"
 	"github.com/NibiruChain/nibiru/v2/x/epochs"
 	"github.com/NibiruChain/nibiru/v2/x/mint"
-	oracletypes "github.com/NibiruChain/nibiru/v2/x/oracle/types"
 	"github.com/NibiruChain/nibiru/v2/x/sudo"
 	tokenfactorytypes "github.com/NibiruChain/nibiru/v2/x/tokenfactory/types"
 )
@@ -76,13 +73,8 @@ func TestFullAppSimulation(t *testing.T) {
 
 	appOptions := make(simtestutil.AppOptionsMap, 0)
 	appOptions[flags.FlagHome] = app.DefaultNodeHome
-	appOptions[server.FlagInvCheckPeriod] = simcli.FlagPeriodValue
 
 	app := app.NewNibiruApp(logger, db, nil, true, appOptions, baseapp.SetChainID(SimAppChainID))
-	// Registers interfaces and types that are expected by default in the Cosmos-SDK
-	// even if they are disabled on Nibiru. This is the case for x/vesting Cosmos-SDK
-	// module.
-	vesting.RegisterInterfaces(app.InterfaceRegistry())
 	require.Equal(t, "Nibiru", app.Name())
 	appCodec := app.AppCodec()
 
@@ -127,7 +119,6 @@ func TestAppStateDeterminism(t *testing.T) {
 	appHashList := make([]json.RawMessage, numTimesToRunPerSeed)
 	appOptions := make(simtestutil.AppOptionsMap, 0)
 	appOptions[flags.FlagHome] = app.DefaultNodeHome
-	appOptions[server.FlagInvCheckPeriod] = simcli.FlagPeriodValue
 
 	for i := 0; i < numSeeds; i++ {
 		config.Seed = rand.Int63()
@@ -137,10 +128,6 @@ func TestAppStateDeterminism(t *testing.T) {
 			logger := log.NewNopLogger()
 
 			app := app.NewNibiruApp(logger, db, nil, true, appOptions, baseapp.SetChainID(SimAppChainID))
-			// Registers interfaces and types that are expected by default in the Cosmos-SDK
-			// even if they are disabled on Nibiru. This is the case for x/vesting Cosmos-SDK
-			// module.
-			vesting.RegisterInterfaces(app.InterfaceRegistry())
 			appCodec := app.AppCodec()
 
 			fmt.Printf(
@@ -195,13 +182,8 @@ func TestAppImportExport(t *testing.T) {
 
 	appOptions := make(simtestutil.AppOptionsMap, 0)
 	appOptions[flags.FlagHome] = app.DefaultNodeHome
-	appOptions[server.FlagInvCheckPeriod] = simcli.FlagPeriodValue
 
 	oldApp := app.NewNibiruApp(logger, db, nil, true, appOptions, baseapp.SetChainID(SimAppChainID))
-	// Registers interfaces and types that are expected by default in the Cosmos-SDK
-	// even if they are disabled on Nibiru. This is the case for x/vesting Cosmos-SDK
-	// module.
-	vesting.RegisterInterfaces(oldApp.InterfaceRegistry())
 
 	require.Equal(t, "Nibiru", oldApp.Name())
 	appCodec := oldApp.AppCodec()
@@ -244,10 +226,6 @@ func TestAppImportExport(t *testing.T) {
 	}()
 
 	newApp := app.NewNibiruApp(log.NewNopLogger(), newDB, nil, true, appOptions, baseapp.SetChainID(SimAppChainID))
-	// Registers interfaces and types that are expected by default in the Cosmos-SDK
-	// even if they are disabled on Nibiru. This is the case for x/vesting Cosmos-SDK
-	// module.
-	vesting.RegisterInterfaces(newApp.InterfaceRegistry())
 	require.Equal(t, "Nibiru", newApp.Name())
 
 	var genesisState app.GenesisState
@@ -291,7 +269,6 @@ func TestAppImportExport(t *testing.T) {
 		{oldApp.GetKey(capabilitytypes.StoreKey), newApp.GetKey(capabilitytypes.StoreKey), [][]byte{}},
 		{oldApp.GetKey(epochs.StoreKey), newApp.GetKey(epochs.StoreKey), [][]byte{}},
 		{oldApp.GetKey(mint.StoreKey), newApp.GetKey(mint.StoreKey), [][]byte{}},
-		{oldApp.GetKey(oracletypes.StoreKey), newApp.GetKey(oracletypes.StoreKey), [][]byte{}},
 		{oldApp.GetKey(sudo.StoreKey), newApp.GetKey(sudo.StoreKey), [][]byte{}},
 		{oldApp.GetKey(tokenfactorytypes.StoreKey), newApp.GetKey(tokenfactorytypes.StoreKey), [][]byte{}},
 	}
@@ -325,13 +302,8 @@ func TestAppSimulationAfterImport(t *testing.T) {
 
 	appOptions := make(simtestutil.AppOptionsMap, 0)
 	appOptions[flags.FlagHome] = app.DefaultNodeHome
-	appOptions[server.FlagInvCheckPeriod] = simcli.FlagPeriodValue
 
 	oldApp := app.NewNibiruApp(logger, db, nil, true, appOptions, baseapp.SetChainID(SimAppChainID))
-	// Registers interfaces and types that are expected by default in the Cosmos-SDK
-	// even if they are disabled on Nibiru. This is the case for x/vesting Cosmos-SDK
-	// module.
-	vesting.RegisterInterfaces(oldApp.InterfaceRegistry())
 	require.Equal(t, "Nibiru", oldApp.Name())
 	appCodec := oldApp.AppCodec()
 
@@ -378,10 +350,6 @@ func TestAppSimulationAfterImport(t *testing.T) {
 	}()
 
 	newApp := app.NewNibiruApp(log.NewNopLogger(), newDB, nil, true, appOptions, baseapp.SetChainID(SimAppChainID))
-	// Registers interfaces and types that are expected by default in the Cosmos-SDK
-	// even if they are disabled on Nibiru. This is the case for x/vesting Cosmos-SDK
-	// module.
-	vesting.RegisterInterfaces(newApp.InterfaceRegistry())
 	require.Equal(t, "Nibiru", newApp.Name())
 
 	newApp.InitChain(abci.RequestInitChain{
