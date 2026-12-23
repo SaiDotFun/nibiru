@@ -21,6 +21,7 @@ import (
 	cmtcli "github.com/NibiruChain/nibiru/v2/bft/libs/cli"
 	cmtlog "github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	rpcclient "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/client"
+	rpctypes "github.com/NibiruChain/nibiru/v2/bft/rpc/jsonrpc/types"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
@@ -50,6 +51,7 @@ const (
 	TxGasDefault   = "5000000"
 
 	localnetPollInterval = 10 * time.Millisecond
+	codeMethodNotFound   = -32601 // JSON-RPC 2.0
 )
 
 type CLI struct {
@@ -70,6 +72,7 @@ type CLI struct {
 	signer  *signer
 
 	tmWSClient *rpcclient.WSClient
+	rpc        *rpcclient.Client
 	closeState *cliCloseState
 }
 
@@ -146,6 +149,11 @@ func NewCLI() (out CLI, err error) {
 		return CLI{}, fmt.Errorf("start localnet Tendermint websocket client: %w", err)
 	}
 
+	rpc, err := rpcclient.New(NodeURI)
+	if err != nil {
+		return CLI{}, fmt.Errorf("create localnet RPC client: %w", err)
+	}
+
 	serverCtx := server.NewDefaultContext()
 	serverCtx.Logger = cmtlog.NewNopLogger()
 
@@ -180,6 +188,7 @@ func NewCLI() (out CLI, err error) {
 		EvmRpcClient:  evmRpcClient,
 		EvmRpc:        evmRpcAPI,
 		tmWSClient:    tmWSClient,
+		rpc:           rpc,
 		closeState:    new(cliCloseState),
 	}, nil
 }
@@ -584,6 +593,8 @@ func (c CLI) LatestHeight() (int64, error) {
 	return status.SyncInfo.LatestBlockHeight, nil
 }
 
+// WaitForHeight returns once the chain reaches height h. A node that makes
+// blocks on demand is asked for them. Any other node is polled.
 func (c CLI) WaitForHeight(h int64) (int64, error) {
 	return c.WaitForHeightWithTimeout(h, 5*time.Minute)
 }
@@ -600,6 +611,15 @@ func (c CLI) WaitForHeightWithTimeout(h int64, timeout time.Duration) (int64, er
 		if latestHeight >= h {
 			return latestHeight, nil
 		}
+	}
+
+	submitted, err := c.submitBlocksUntil(h, timeout)
+	if err == nil {
+		return submitted, nil
+	}
+	var rpcErr *rpctypes.RPCError
+	if !errors.As(err, &rpcErr) || rpcErr.Code != codeMethodNotFound {
+		return max(latestHeight, submitted), err
 	}
 
 	ticker := time.NewTicker(localnetPollInterval)
@@ -622,6 +642,23 @@ func (c CLI) WaitForHeightWithTimeout(h int64, timeout time.Duration) (int64, er
 			}
 		}
 	}
+}
+
+// submitBlocksUntil has the node commit empty blocks until it reaches height h.
+// Only a localnet that makes blocks on demand serves test_submit_block.
+func (c CLI) submitBlocksUntil(h int64, timeout time.Duration) (height int64, err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	for height < h {
+		var result struct {
+			Height int64 `json:"height"`
+		}
+		if _, err := c.rpc.Call(ctx, "test_submit_block", map[string]any{}, &result); err != nil {
+			return height, fmt.Errorf("submit an empty localnet block: %w", err)
+		}
+		height = result.Height
+	}
+	return height, nil
 }
 
 func (c CLI) WaitForNextBlockVerbose() (int64, error) {
