@@ -31,7 +31,8 @@ from_redb!(
     TransactionError,
     TableError,
     StorageError,
-    CommitError
+    CommitError,
+    CompactionError
 );
 
 macro_rules! ensure {

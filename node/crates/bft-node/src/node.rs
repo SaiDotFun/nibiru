@@ -33,9 +33,8 @@ pub struct Node {
     pub store: Arc<Store>,
     pub executor: Arc<Executor>,
     pub switch: Switch,
-    /// Takes transactions and passes them on to peers.
-    /// Whoever calls `check_tx` must stop the node on `Rejected::App`: the
-    /// application has failed, and the pool cannot stop the node itself.
+    /// Takes transactions and passes them on to peers. The node stops if the
+    /// application fails to check one.
     pub txs: Arc<Pool>,
     /// `None` once `wait` has returned its result.
     work: Option<JoinHandle<Result<()>>>,
@@ -60,7 +59,11 @@ impl Node {
         if let Some(dir) = database.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let store = Arc::new(Store::open(&database)?);
+        let mut store = Store::open(&database)?;
+        if config.storage.discard_abci_responses {
+            store = store.discard_results();
+        }
+        let store = Arc::new(store);
         if role == Role::Validator {
             if let Some(state) = store.state()? {
                 refuse_mainnet(&state.chain_id)?;

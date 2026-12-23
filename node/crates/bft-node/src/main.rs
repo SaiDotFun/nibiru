@@ -1,5 +1,7 @@
 //! `nibiru-bft-node [--validator] HOME` runs a node home that Go's `init` made,
 //! on the application at `proxy_app`. Without the flag it only follows the chain.
+//!
+//! `nibiru-bft-node --compact HOME` shrinks the block database of a stopped node.
 
 use std::future::Future;
 use std::io::ErrorKind;
@@ -7,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use nibiru_bft_node::{Config, Node, Result, Role};
+use nibiru_bft_node::{compact, Config, Node, Result, Role};
 use nibiru_bft_state::SocketClient;
 use tokio::signal::unix::{signal, SignalKind};
 
@@ -23,7 +25,16 @@ async fn main() -> Result<()> {
     let (role, home) = match &args[..] {
         [home] => (Role::Follower, home),
         [flag, home] if flag == "--validator" => (Role::Validator, home),
-        _ => return Err("usage: nibiru-bft-node [--validator] HOME".into()),
+        [flag, home] if flag == "--compact" => {
+            let (before, after) = compact(&Config::load(&PathBuf::from(home))?)?;
+            println!("block database: {before} bytes before, {after} now");
+            return Ok(());
+        }
+        _ => {
+            return Err(
+                "usage: nibiru-bft-node [--validator | --compact] HOME".into()
+            )
+        }
     };
     let config = Config::load(&PathBuf::from(home))?;
     let app = Arc::new(connect(&config.base.proxy_app, RETRY).await?);
