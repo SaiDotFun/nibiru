@@ -13,7 +13,7 @@ use clap::Parser;
 use nibiru_search_api::{Api, Limits, Node, Progress, Server};
 use nibiru_search_backfill::Config;
 use nibiru_search_feed::{Options, RpcSource};
-use nibiru_search_store::{Redb, Store};
+use nibiru_search_store::{Engine, Redb, Store};
 use nibiru_search_types::BlockSource;
 use tokio::signal::unix::{signal, SignalKind};
 
@@ -99,6 +99,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let node = args.node.clone();
     // Detached: it holds nothing that needs a clean end.
     std::thread::spawn(move || watch_height(&node, &progress));
+    let tidied = store.clone();
+    std::thread::spawn(move || tidy(&tidied));
     let ingest = {
         let stop = stop.clone();
         tokio::task::spawn_blocking(move || {
@@ -149,5 +151,17 @@ fn watch_height(url: &str, progress: &Progress) {
             progress.saw(latest);
         }
         std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+/// Joins small index rows in the background, so that searches read fewer.
+fn tidy<E: Engine>(store: &Store<E>) {
+    loop {
+        match store.tidy() {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(e) => eprintln!("tidying the index: {e}"),
+        }
+        std::thread::sleep(Duration::from_secs(10));
     }
 }

@@ -26,6 +26,10 @@ impl<E: Engine> Engine for Counted<E> {
     fn commit(&self, entries: Vec<Entry>) -> Result<()> {
         self.engine.commit(entries)
     }
+
+    fn table_bytes(&self, table: Table) -> Result<u64> {
+        self.engine.table_bytes(table)
+    }
 }
 
 impl<S: Snapshot> Snapshot for CountedSnapshot<S> {
