@@ -55,7 +55,7 @@ class Chain:
         genesis = json.loads(path.read_text())
         genesis["app_state"]["sudo"]["sudoers"]["root"] = self.addr["validator"]
         path.write_text(json.dumps(genesis))
-        self.run("genesis", "gentx", "validator", "900000000unibi", "--chain-id", CHAIN,
+        self.run("genesis", "gentx", "validator", "900000000unibi", "--ip", "127.0.0.1", "--chain-id", CHAIN,
                  "--keyring-backend", "test")
         self.run("genesis", "collect-gentxs")
         path = Path(self.home, "config", "config.toml")
@@ -252,7 +252,7 @@ def main() -> None:
     p.add_argument("--home", required=True)
     p.add_argument("--block-time", default="500ms")
     p.add_argument("--tight-gas", type=int, default=56_000, help="enough for ante, not for a send")
-    p.add_argument("--tight-wasm-gas", type=int, default=120_000, help="enough for ante, not for the contract")
+    p.add_argument("--tight-wasm-gas", type=int, default=114_000, help="enough for ante, not for the contract")
     args = p.parse_args()
     if os.path.exists(args.home):
         sys.exit(f"{args.home} exists")

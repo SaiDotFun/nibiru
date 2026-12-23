@@ -1,10 +1,22 @@
 use std::collections::HashMap;
 use std::fmt::{self, Debug};
 
-use nibiru_node_abci::abci::{Event, ResponseFinalizeBlock};
+use nibiru_node_abci::abci::{Event, ExecTxResult, ResponseFinalizeBlock};
 use nibiru_node_store::split_store_key;
+use prost::{bytes::Bytes, Message};
 
 use crate::trace::Records;
+
+/// The gas of a transaction that failed before it had a gas meter: it does not
+/// decode, or a check before the meter refused it. Go then reports the meter of
+/// the block, and Rust reports 0.
+pub const GAS_WITHOUT_METER: &str = "gas used without a gas meter";
+
+/// The same, with a contract created or migrated later in the block. Go adds
+/// that gas to the block's, which is part of the contract's stored position, so
+/// records of the `wasm` store may differ too.
+pub const GAS_WITHOUT_METER_THEN_CONTRACT: &str =
+    "gas used without a gas meter, before a contract creation";
 
 /// Where in a block something happened. The order is that of execution.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -113,7 +125,12 @@ impl Comparison {
     }
 
     /// Everything in a response except the app hash.
-    pub fn responses(&mut self, go: &ResponseFinalizeBlock, rust: &ResponseFinalizeBlock) {
+    pub fn responses(
+        &mut self,
+        txs: &[Bytes],
+        go: &ResponseFinalizeBlock,
+        rust: &ResponseFinalizeBlock,
+    ) {
         for phase in [Phase::Begin, Phase::End] {
             let of = |r: &'_ ResponseFinalizeBlock| -> Vec<Event> {
                 r.events.iter().filter(|e| event_phase(e) == phase).cloned().collect()
@@ -125,7 +142,17 @@ impl Comparison {
         for (i, (a, b)) in go.tx_results.iter().zip(&rust.tx_results).enumerate() {
             let tx = Phase::Tx(i);
             self.value(tx, "code", &(&a.codespace, a.code), &(&b.codespace, b.code));
-            self.value(tx, "gas used", &a.gas_used, &b.gas_used);
+            let no_meter = b.gas_used == 0
+                && (&a.codespace, a.code) == (&b.codespace, b.code)
+                && failed_without_meter(&txs[i], a);
+            let gas = match no_meter {
+                false => "gas used",
+                true if go.tx_results[i + 1..].iter().any(places_contract) => {
+                    GAS_WITHOUT_METER_THEN_CONTRACT
+                }
+                true => GAS_WITHOUT_METER,
+            };
+            self.value(tx, gas, &a.gas_used, &b.gas_used);
             self.value(tx, "gas wanted", &a.gas_wanted, &b.gas_wanted);
             self.bytes(tx, "data", String::new(), Some(&a.data), Some(&b.data));
             self.events(
@@ -174,6 +201,39 @@ impl Comparison {
             }
         }
     }
+}
+
+/// Whether Go gave the transaction no meter. Its result then has neither a gas
+/// limit nor events. A transaction that asks for no gas looks the same but had
+/// a meter, so the transaction itself decides.
+fn failed_without_meter(tx: &[u8], go: &ExecTxResult) -> bool {
+    go.code != 0 && go.gas_wanted == 0 && go.events.is_empty() && gas_limit(tx) != Some(0)
+}
+
+/// The gas limit in a transaction's fee, or `None` if it does not decode.
+fn gas_limit(tx: &[u8]) -> Option<u64> {
+    #[derive(Message)]
+    struct TxRaw {
+        #[prost(bytes = "vec", tag = "2")]
+        auth_info: Vec<u8>,
+    }
+    #[derive(Message)]
+    struct AuthInfo {
+        #[prost(message, optional, tag = "2")]
+        fee: Option<Fee>,
+    }
+    #[derive(Message)]
+    struct Fee {
+        #[prost(uint64, tag = "2")]
+        gas_limit: u64,
+    }
+    let auth_info = TxRaw::decode(tx).ok()?.auth_info;
+    Some(AuthInfo::decode(&auth_info[..]).ok()?.fee?.gas_limit)
+}
+
+fn places_contract(result: &ExecTxResult) -> bool {
+    let is = |e: &Event| e.r#type == "instantiate" || e.r#type == "migrate";
+    result.code == 0 && result.events.iter().any(is)
 }
 
 /// Go marks block events with the phase that emitted them.

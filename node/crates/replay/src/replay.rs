@@ -10,7 +10,9 @@ use nibiru_node_commitment::{app_hash, Change, Summary};
 use nibiru_node_store::split_store_key;
 use nibiru_node_types::KvRead;
 
-use crate::compare::{Comparison, Difference, Phase};
+use crate::compare::{
+    Comparison, Difference, Phase, GAS_WITHOUT_METER, GAS_WITHOUT_METER_THEN_CONTRACT,
+};
 use crate::trace::{Phases, Records, Start, Trace};
 
 /// An application under test.
@@ -29,6 +31,7 @@ pub fn read_all(state: &dyn KvRead) -> Result<Records> {
     Ok(state.range(None, None, false)?.collect::<nibiru_node_types::Result<_>>()?)
 }
 
+#[derive(Default)]
 pub struct Options<'a> {
     /// The first block to run. By default the node runs genesis too, if the
     /// trace has it. Otherwise it starts on Go's records.
@@ -36,14 +39,9 @@ pub struct Options<'a> {
     /// After a block that differs, start again on Go's records instead of
     /// stopping. Each block is then tested alone.
     pub keep_going: bool,
-    /// Differences that are intended. They are counted, and do not stop a run.
-    pub intended: &'a dyn Fn(&Difference) -> bool,
-}
-
-impl Default for Options<'_> {
-    fn default() -> Self {
-        Self { from: None, keep_going: false, intended: &|_| false }
-    }
+    /// Kinds of difference ([`Difference::what`]) that are intended. The report
+    /// lists their heights by name, and they do not stop a run.
+    pub intended: &'a [&'a str],
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -52,9 +50,9 @@ pub struct Report {
     pub blocks: u64,
     pub equal: u64,
     pub txs: u64,
-    /// How often each kind of thing differed.
-    pub different: BTreeMap<String, u64>,
-    pub intended: BTreeMap<String, u64>,
+    /// The heights at which each kind of thing differed, once per difference.
+    pub different: BTreeMap<String, Vec<u64>>,
+    pub intended: BTreeMap<String, Vec<u64>>,
 }
 
 /// Runs the trace on `node` and passes each unintended difference to `found`, in
@@ -134,9 +132,10 @@ pub fn replay(
         go.apply(&block.writes);
 
         let mut c = Comparison { height, found: vec![] };
+        let sent = block.request.txs.clone();
         match execute(node.app(), block.request) {
             Ok(rust) => {
-                c.responses(&block.response, &rust);
+                c.responses(&sent, &block.response, &rust);
                 let before = c.found.len();
                 c.records(&go.records, &node.records()?, &writers);
                 ready = c.found.len() == before;
@@ -144,6 +143,10 @@ pub fn replay(
                     let want = go.app_hash();
                     c.bytes(Phase::End, "app hash", String::new(), Some(&want), Some(&rust.app_hash));
                 }
+                // The block's gas differs too, so later state may.
+                ready &= !c.found.iter().any(|d| {
+                    [GAS_WITHOUT_METER, GAS_WITHOUT_METER_THEN_CONTRACT].contains(&&d.what[..])
+                });
             }
             Err(e) => {
                 c.add(Phase::Unknown, "failure", String::new(), "none".into(), e);
@@ -173,14 +176,14 @@ fn settle(
     c.found.sort_by_key(|d| d.phase);
     let mut clean = true;
     for d in &c.found {
-        let counts = if (options.intended)(d) {
+        let counts = if options.intended.contains(&&d.what[..]) {
             &mut report.intended
         } else {
             clean = false;
             found(d);
             &mut report.different
         };
-        *counts.entry(d.what.clone()).or_default() += 1;
+        counts.entry(d.what.clone()).or_default().push(d.height);
     }
     clean
 }
