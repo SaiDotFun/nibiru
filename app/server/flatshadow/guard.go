@@ -88,7 +88,7 @@ func (g *guard) Fatalf(format string, args ...any) {
 }
 
 func (g *guard) options() *pebble.Options {
-	return &pebble.Options{Logger: g, EventListener: &pebble.EventListener{
+	return &pebble.Options{FS: guardFS{vfs.Default, g}, Logger: g, EventListener: &pebble.EventListener{
 		// Pebble retries a failed flush for ever, and later writes wait for it.
 		BackgroundError: func(err error) {
 			if !errors.Is(err, pebble.ErrCancelledCompaction) {
@@ -96,6 +96,82 @@ func (g *guard) options() *pebble.Options {
 			}
 		},
 	}}
+}
+
+// check stops the calling goroutine for good if a write failed. Pebble panics on
+// some of these errors, also in goroutines of its own where nobody can recover,
+// so it must not see them. As with Fatalf, nobody may wait for the database.
+func (g *guard) check(err error) error {
+	if err != nil && !errors.Is(err, os.ErrClosed) {
+		g.fail(err)
+		select {}
+	}
+	return err
+}
+
+// caught gives the copy up after a panic. Use it with defer.
+func (g *guard) caught() {
+	if p := recover(); p != nil {
+		g.fail(fmt.Errorf("panic: %v", p))
+	}
+}
+
+// guardFS is the file system of the copy's databases. A failed Link is not
+// checked, because Pebble copies the file instead.
+type guardFS struct {
+	vfs.FS
+	g *guard
+}
+
+func (fs guardFS) file(f vfs.File, err error) (vfs.File, error) {
+	if err != nil {
+		return nil, err
+	}
+	return guardFile{f, fs.g}, nil
+}
+
+func (fs guardFS) Create(name string) (vfs.File, error) {
+	f, err := fs.FS.Create(name)
+	return fs.file(f, fs.g.check(err))
+}
+
+func (fs guardFS) ReuseForWrite(oldname, newname string) (vfs.File, error) {
+	f, err := fs.FS.ReuseForWrite(oldname, newname)
+	return fs.file(f, fs.g.check(err))
+}
+
+func (fs guardFS) OpenReadWrite(name string, opts ...vfs.OpenOption) (vfs.File, error) {
+	return fs.file(fs.FS.OpenReadWrite(name, opts...))
+}
+
+func (fs guardFS) OpenDir(name string) (vfs.File, error) { return fs.file(fs.FS.OpenDir(name)) }
+
+func (fs guardFS) Rename(oldname, newname string) error {
+	return fs.g.check(fs.FS.Rename(oldname, newname))
+}
+
+type guardFile struct {
+	vfs.File
+	g *guard
+}
+
+func (f guardFile) Write(p []byte) (int, error) {
+	n, err := f.File.Write(p)
+	return n, f.g.check(err)
+}
+
+func (f guardFile) WriteAt(p []byte, off int64) (int, error) {
+	n, err := f.File.WriteAt(p, off)
+	return n, f.g.check(err)
+}
+
+func (f guardFile) Sync() error     { return f.g.check(f.File.Sync()) }
+func (f guardFile) SyncData() error { return f.g.check(f.File.SyncData()) }
+func (f guardFile) Close() error    { return f.g.check(f.File.Close()) }
+
+func (f guardFile) SyncTo(length int64) (bool, error) {
+	full, err := f.File.SyncTo(length)
+	return full, f.g.check(err)
 }
 
 // sink hands the node's blocks to the journal, inside the node's commit.

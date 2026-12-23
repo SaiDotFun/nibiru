@@ -37,6 +37,7 @@ func failWrites(t *testing.T, database string, cause error) (armed *atomic.Bool)
 
 // Pebble ends the process by default when a commit fails.
 func TestAFailedWriteDoesNotStopTheNode(t *testing.T) {
+	setTime(t, &stopLimit, time.Second)
 	for _, database := range []string{journalDir, flatName + ".db"} {
 		for name, cause := range map[string]error{"full disk": syscall.ENOSPC, "I/O error": errors.New("planted")} {
 			t.Run(database+" "+name, func(t *testing.T) {

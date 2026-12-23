@@ -423,6 +423,7 @@ func (s *Shadow) run(ctx context.Context) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
+	defer s.guard.caught() // before Close, which can hang after a panic
 
 	reportCtx, stopReport := context.WithCancel(ctx)
 	defer stopReport()
@@ -446,6 +447,7 @@ func (s *Shadow) run(ctx context.Context) (err error) {
 		defer func() { stop(); <-done }()
 		go func() {
 			defer close(done)
+			defer s.guard.caught()
 			for {
 				height, err := flatswitch.Check(checkCtx, raw, s.dataDir, 1)
 				if checkCtx.Err() != nil {
@@ -465,6 +467,7 @@ func (s *Shadow) run(ctx context.Context) (err error) {
 			}
 		}()
 	}
+	defer s.guard.caught() // as above
 	return journal.NewReplayer(s.journal, store, s.keys, imported).Follow(ctx)
 }
 
