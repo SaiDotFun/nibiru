@@ -55,10 +55,10 @@ fn cases() -> Vec<Case> {
 fn setup(case: &Case) -> TestDeps {
     let mut deps = mock_dependencies();
     let gov_account = Addr::unchecked("gov");
-    GOV_ACCOUNT.save(&mut deps.storage, &gov_account).unwrap();
     STAKING
         .save(&mut deps.storage, &Addr::unchecked("staking"))
         .unwrap();
+    GOV_ACCOUNT.save(&mut deps.storage, &gov_account).unwrap();
     deps.querier
         .update_balance(gov_account, coins(u128::MAX, "unibi"));
     let case = case.clone();

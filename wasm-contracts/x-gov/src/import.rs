@@ -25,10 +25,10 @@ use crate::{
         VoteOption, WeightedVoteOption,
     },
     state::{
-        save_messages, Vote, ACTIVE_QUEUE, DEPOSITS, GOV_ACCOUNT,
-        INACTIVE_QUEUE, NEXT_PROPOSAL_ID, PARAMS, PROPOSALS, VOTES,
+        save_messages, Vote, ACTIVE_QUEUE, DEPOSITS, GOV_ACCOUNT, INACTIVE_QUEUE,
+        NEXT_PROPOSAL_ID, PARAMS, PROPOSALS, VOTES,
     },
-    tally::account,
+    tally::{account, parse_dec},
 };
 
 #[cw_serde]
@@ -362,6 +362,8 @@ fn vote_option(
         4 => VoteOption::NoWithVeto,
         _ => return Err(invalid("vote option")),
     };
+    // A bad weight must fail here, not when the vote is tallied.
+    parse_dec(&record.weight)?;
     Ok(WeightedVoteOption {
         option,
         weight: record.weight,

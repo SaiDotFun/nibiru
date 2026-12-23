@@ -330,7 +330,7 @@ pub(crate) fn account(bytes: &[u8]) -> StdResult<Addr> {
 }
 
 /// The SDK also accepts a leading plus sign.
-fn parse_dec(text: &str) -> StdResult<Decimal256> {
+pub(crate) fn parse_dec(text: &str) -> StdResult<Decimal256> {
     text.strip_prefix('+').unwrap_or(text).parse()
 }
 

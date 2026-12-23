@@ -2,7 +2,10 @@ use nibiru_std::cw::testing::{mock_dependencies, mock_env};
 use nibiru_std::cw::{to_json_binary, ContractResult, SystemResult, WasmQuery};
 
 use super::*;
-use crate::{msg::VoteOption, state::Vote};
+use crate::{
+    msg::VoteOption,
+    state::Vote,
+};
 
 fn dec(text: &str) -> Decimal256 {
     text.parse().unwrap()
