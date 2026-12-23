@@ -304,6 +304,8 @@ async fn metrics_show_heights_and_count_calls() {
     assert_eq!(get(port, &search("tx.height = 2")).await.0, 500);
     let logs = r#"{"id":1,"method":"eth_getLogs","params":[{"fromBlock":"0x9","toBlock":"0x9"}]}"#;
     assert!(post(port, logs).await.1["error"].is_object());
+    // Parameters that do not fit are a request too.
+    post(port, r#"{"id":1,"method":"block_search","params":["one"]}"#).await;
     // A name from a client does not become a series.
     post(port, r#"{"id":1,"method":"made_up"}"#).await;
 
@@ -320,7 +322,8 @@ async fn metrics_show_heights_and_count_calls() {
         "nibiru_search_node_height 4",
         "# TYPE nibiru_search_requests_total counter",
         "nibiru_search_requests_total{method=\"tx_search\"} 2",
-        "nibiru_search_requests_total{method=\"block_search\"} 0",
+        "nibiru_search_requests_total{method=\"block_search\"} 1",
+        "nibiru_search_requests_total{method=\"event_search\"} 0",
         "nibiru_search_not_indexed_total{method=\"tx_search\"} 1",
         "nibiru_search_not_indexed_total{method=\"eth_getLogs\"} 1",
         "nibiru_search_time_limit_total{method=\"tx_search\"} 0",

@@ -249,7 +249,10 @@ impl<E: Engine + 'static> Server<E> {
                 let positional = &method.args[..method.positional];
                 let result = match Args::from_json(call.params.as_deref(), positional) {
                     Ok(args) => self.clone().call(method, args).await,
-                    Err(e) => Err(Failure::Params(e)),
+                    Err(e) => {
+                        self.calls.count(method.name, Some(&e));
+                        Err(Failure::Params(e))
+                    }
                 };
                 cacheable &= matches!(result, Ok(((_, true), _)));
                 match result {
