@@ -180,7 +180,7 @@ fn run(
     check_contract_json(&tx.messages)?;
     let granter = match fee.granter.as_str() {
         "" => None,
-        text => Some(parse_bech32_address(text).map_err(|e| sdk::panicked(e))?),
+        text => Some(parse_bech32_address(text).map_err(sdk::panicked)?),
     };
     if let Some(granter) = &granter {
         reject_quarantined(ctx.block, granter)?;
