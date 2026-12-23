@@ -1,0 +1,435 @@
+//! Queries that contracts make: x/wasm/keeper/{query_plugins,module_kv}.go.
+
+use nibiru_node_fees::{GasKv, TxGas};
+use nibiru_node_store::store_key;
+use nibiru_node_types::{GasMeter, KvRead, KvWrite};
+use nibiru_std::cw::{
+    BankQuery, Binary, ContractResult, DistributionQuery, PageRequest,
+    StakingQuery, SystemError, SystemResult,
+};
+use serde::Serialize;
+
+use crate::error::{no_such_code, no_such_contract, sdk, wasm, Error, Result};
+use crate::gojson::{self, Bytes};
+use crate::host::{Branch, Ctx, State, WasmHost};
+use crate::wire::messages;
+use crate::{address, keys, wire};
+
+/// A query that the rest of the node answers.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ChainQuery {
+    Bank(BankQuery),
+    Staking(StakingQuery),
+    Distribution(DistributionQuery),
+    Stargate { path: String, data: Vec<u8> },
+}
+
+messages! {
+    Request {
+        bank: Option<Bank>,
+        #[serde(deserialize_with = "gojson::raw")] custom: Option<String>,
+        ibc: Option<Empty>,
+        staking: Option<Staking>,
+        stargate: Option<Stargate>,
+        wasm: Option<Wasm>,
+        distribution: Option<Distribution>,
+    }
+    Empty {}
+    Bank {
+        supply: Option<Denom>,
+        balance: Option<Balance>,
+        all_balances: Option<Address>,
+        denom_metadata: Option<Denom>,
+        all_denom_metadata: Option<AllDenomMetadata>,
+    }
+    Denom { denom: String, }
+    Balance { address: String, denom: String, }
+    Address { address: String, }
+    AllDenomMetadata { pagination: Option<Page>, }
+    Page { key: Option<Bytes>, limit: u32, reverse: bool, }
+    Staking {
+        all_validators: Option<Empty>,
+        validator: Option<Address>,
+        all_delegations: Option<Delegation>,
+        delegation: Option<Delegation>,
+        bonded_denom: Option<Empty>,
+    }
+    Delegation { delegator: String, validator: String, }
+    Distribution {
+        delegator_withdraw_address: Option<Rewards>,
+        delegation_rewards: Option<Rewards>,
+        delegation_total_rewards: Option<Rewards>,
+        delegator_validators: Option<Rewards>,
+    }
+    Rewards { delegator_address: String, validator_address: String, }
+    Stargate { path: String, data: Bytes, }
+    Wasm {
+        smart: Option<Smart>,
+        raw: Option<Raw>,
+        contract_info: Option<Contract>,
+        code_info: Option<Code>,
+    }
+    Smart { contract_addr: String, msg: Bytes, }
+    Raw { contract_addr: String, key: Option<Bytes>, }
+    Contract { contract_addr: String, }
+    Code { code_id: u64, }
+}
+
+/// The first set field decides, in the Go node's order.
+fn bank_query(query: Bank) -> Option<BankQuery> {
+    Some(if let Some(Address { address }) = query.all_balances {
+        BankQuery::AllBalances { address }
+    } else if let Some(Balance { address, denom }) = query.balance {
+        BankQuery::Balance { address, denom }
+    } else if let Some(Denom { denom }) = query.supply {
+        BankQuery::Supply { denom }
+    } else if let Some(Denom { denom }) = query.denom_metadata {
+        BankQuery::DenomMetadata { denom }
+    } else {
+        let pagination = query.all_denom_metadata?.pagination;
+        BankQuery::AllDenomMetadata {
+            pagination: pagination.map(|page| PageRequest {
+                key: page.key.map(|key| Binary(key.0)),
+                limit: page.limit,
+                reverse: page.reverse,
+            }),
+        }
+    })
+}
+
+fn staking_query(query: Staking) -> Option<StakingQuery> {
+    Some(if query.bonded_denom.is_some() {
+        StakingQuery::BondedDenom {}
+    } else if query.all_validators.is_some() {
+        StakingQuery::AllValidators {}
+    } else if let Some(Address { address }) = query.validator {
+        StakingQuery::Validator { address }
+    } else if let Some(Delegation { delegator, .. }) = query.all_delegations {
+        StakingQuery::AllDelegations { delegator }
+    } else {
+        let Delegation {
+            delegator,
+            validator,
+        } = query.delegation?;
+        StakingQuery::Delegation {
+            delegator,
+            validator,
+        }
+    })
+}
+
+fn distribution_query(query: Distribution) -> Option<DistributionQuery> {
+    Some(if let Some(q) = query.delegator_withdraw_address {
+        let delegator_address = q.delegator_address;
+        DistributionQuery::DelegatorWithdrawAddress { delegator_address }
+    } else if let Some(q) = query.delegation_rewards {
+        DistributionQuery::DelegationRewards {
+            delegator_address: q.delegator_address,
+            validator_address: q.validator_address,
+        }
+    } else if let Some(q) = query.delegation_total_rewards {
+        let delegator_address = q.delegator_address;
+        DistributionQuery::DelegationTotalRewards { delegator_address }
+    } else {
+        let delegator_address = query.delegator_validators?.delegator_address;
+        DistributionQuery::DelegatorValidators { delegator_address }
+    })
+}
+
+#[derive(Serialize)]
+struct ContractInfoResponse {
+    code_id: u64,
+    creator: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    admin: String,
+    pinned: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    ibc_port: String,
+}
+
+#[derive(Serialize)]
+struct CodeInfoResponse {
+    code_id: u64,
+    creator: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    checksum: String,
+}
+
+fn unsupported(kind: &str) -> Error {
+    let kind = kind.to_string();
+    Error::undefined(format!("unsupported request: {kind}"))
+        .with_system(SystemError::UnsupportedRequest { kind })
+}
+
+fn parse_address(text: &str) -> Result<Vec<u8>> {
+    address::decode(text).map_err(|_| sdk::INVALID_ADDRESS.wrap(text))
+}
+
+impl WasmHost {
+    /// Answers one query with its own gas limit. A failure becomes the
+    /// redacted answer, unless it must stop the calling contract too.
+    pub(crate) fn query_from_contract(
+        &self,
+        ctx: &Ctx,
+        store: &mut dyn Branch,
+        gas: &mut dyn GasMeter,
+        request: &[u8],
+        gas_limit: u64,
+        local: bool,
+    ) -> Result<SystemResult<ContractResult<Binary>>> {
+        let query: Request = match gojson::from_slice(request) {
+            Ok(query) => query,
+            Err(error) => {
+                return Ok(SystemResult::Err(SystemError::InvalidRequest {
+                    error,
+                    request: request.into(),
+                }))
+            }
+        };
+        let mut limited = TxGas::finite(gas_limit);
+        let result = if local {
+            Err(sdk::UNAUTHORIZED
+                .wrap("fixed contract query cannot call into the chain"))
+        } else {
+            let state = &mut State {
+                store,
+                gas: &mut limited,
+                events: &mut Vec::new(),
+            };
+            self.answer(ctx, state, query)
+        };
+        gas.consume(limited.used())?;
+        Ok(match result {
+            Ok(data) => SystemResult::Ok(ContractResult::Ok(data.into())),
+            Err(Error::Abci {
+                system: Some(error),
+                ..
+            }) => SystemResult::Err(*error),
+            Err(error) => match error.redacted() {
+                Some(text) => SystemResult::Ok(ContractResult::Err(text)),
+                None => return Err(error),
+            },
+        })
+    }
+
+    fn answer(
+        &self,
+        ctx: &Ctx,
+        state: &mut State,
+        query: Request,
+    ) -> Result<Vec<u8>> {
+        let query = if let Some(query) = query.bank {
+            bank_query(query)
+                .map(ChainQuery::Bank)
+                .ok_or_else(|| unsupported("unknown BankQuery variant"))?
+        } else if query.custom.is_some() {
+            return Err(unsupported("custom"));
+        } else if query.ibc.is_some() {
+            return Err(unsupported("unknown IBCQuery variant"));
+        } else if let Some(query) = query.staking {
+            staking_query(query)
+                .map(ChainQuery::Staking)
+                .ok_or_else(|| unsupported("unknown Staking variant"))?
+        } else if let Some(Stargate { path, data }) = query.stargate {
+            ChainQuery::Stargate { path, data: data.0 }
+        } else if let Some(query) = query.wasm {
+            return self.answer_wasm(ctx, state, query);
+        } else if let Some(query) = query.distribution {
+            distribution_query(query)
+                .map(ChainQuery::Distribution)
+                .ok_or_else(|| unsupported("unknown distribution query"))?
+        } else {
+            return Err(Error::undefined("unknown system error")
+                .with_system(SystemError::Unknown {}));
+        };
+        self.chain.query(ctx, state.store, state.gas, &query)
+    }
+
+    fn answer_wasm(
+        &self,
+        ctx: &Ctx,
+        state: &mut State,
+        query: Wasm,
+    ) -> Result<Vec<u8>> {
+        if let Some(Smart { contract_addr, msg }) = query.smart {
+            let contract = parse_address(&contract_addr)?;
+            if !gojson::is_valid(&msg.0) {
+                return Err(wasm::INVALID.wrap("json msg"));
+            }
+            self.query_smart(ctx, state, &contract, &msg.0)
+        } else if let Some(Raw { contract_addr, key }) = query.raw {
+            let contract = parse_address(&contract_addr)?;
+            let Some(key) = key else { return Ok(vec![]) };
+            let key =
+                [keys::contract_store(&contract).as_slice(), &key.0].concat();
+            Ok(state.kv().get(&key)?.unwrap_or_default())
+        } else if let Some(Contract { contract_addr }) = query.contract_info {
+            let contract = parse_address(&contract_addr)?;
+            let info = self
+                .contract_info(state, &contract)?
+                .ok_or_else(|| no_such_contract(&contract_addr))?;
+            Ok(wire::to_json(&ContractInfoResponse {
+                code_id: info.code_id,
+                creator: info.creator,
+                admin: info.admin,
+                pinned: self.is_pinned(state, info.code_id)?,
+                ibc_port: info.ibc_port_id,
+            }))
+        } else if let Some(Code { code_id }) = query.code_info {
+            if code_id == 0 {
+                return Err(wasm::EMPTY.wrap("code id"));
+            }
+            let info = self
+                .code_info(state, code_id)?
+                .ok_or_else(|| no_such_code(code_id))?;
+            Ok(wire::to_json(&CodeInfoResponse {
+                code_id,
+                creator: info.creator,
+                checksum: hex::encode(info.code_hash),
+            }))
+        } else {
+            Err(unsupported("unknown WasmQuery variant"))
+        }
+    }
+}
+
+const KV_VERSION: u8 = 1;
+const MAX_KV_KEYS: usize = 2048;
+const MAX_KV_REQUEST: usize = 64 << 10;
+const MAX_KV_RESPONSE: usize = 1 << 20;
+const KV_RESPONSE_HEADER: usize = 4; // version, continuation flag, u16 count
+const KV_RESULT_HEADER: usize = 5; // presence status, u32 value length
+
+/// Stores contracts may read directly. Positions are stable wire IDs.
+const KV_MODULES: [Option<&str>; 4] =
+    [None, Some("bank"), Some("staking"), Some("slashing")];
+
+/// The binary module read. A request is a version byte, then groups of
+/// `(module, u16 count, count * (u16 length, key))`, big endian.
+pub(crate) fn module_kv_read(
+    store: &dyn KvRead,
+    gas: &mut dyn GasMeter,
+    request: &[u8],
+    gas_limit: u64,
+) -> Result<Vec<u8>> {
+    let mut limited = TxGas::finite(gas_limit);
+    let mut view = nibiru_node_store::Overlay::new(store);
+    let result = read_module_keys(&mut view, &mut limited, request);
+    gas.consume(limited.used())?;
+    match result {
+        Err(Error::Abci { .. }) => {
+            Err(Error::undefined("module KV read failed"))
+        }
+        result => result,
+    }
+}
+
+fn read_module_keys(
+    store: &mut dyn KvWrite,
+    gas: &mut dyn GasMeter,
+    request: &[u8],
+) -> Result<Vec<u8>> {
+    gas.consume(request.len() as u64 + 1)?;
+    // Validate everything before reading, even keys past a continuation.
+    let keys = parse_module_keys(request)
+        .ok_or_else(|| Error::undefined("invalid module KV request"))?;
+    gas.consume(KV_RESPONSE_HEADER as u64)?;
+    let mut response = vec![KV_VERSION, 0, 0, 0];
+    let mut count = keys.len();
+    for (i, (module, key)) in keys.into_iter().enumerate() {
+        let value = GasKv::new(store, gas).get(&store_key(module, key))?;
+        let bytes = value.as_deref().unwrap_or_default();
+        let room = |used: usize| MAX_KV_RESPONSE - used - KV_RESULT_HEADER;
+        if bytes.len() > room(KV_RESPONSE_HEADER) {
+            return Err(Error::undefined(
+                "module KV value exceeds response limit",
+            ));
+        }
+        if response.len() + KV_RESULT_HEADER > MAX_KV_RESPONSE
+            || bytes.len() > room(response.len())
+        {
+            // The contract asks again from the first key without an answer.
+            response[1] = 1;
+            count = i;
+            break;
+        }
+        gas.consume((KV_RESULT_HEADER + bytes.len()) as u64)?;
+        response.push(value.is_none() as u8);
+        response.extend((bytes.len() as u32).to_be_bytes());
+        response.extend(bytes);
+    }
+    response[2..4].copy_from_slice(&(count as u16).to_be_bytes());
+    Ok(response)
+}
+
+fn parse_module_keys(request: &[u8]) -> Option<Vec<(&'static str, &[u8])>> {
+    let (version, mut rest) = request.split_first()?;
+    if *version != KV_VERSION
+        || rest.is_empty()
+        || request.len() > MAX_KV_REQUEST
+    {
+        return None;
+    }
+    let mut keys = vec![];
+    while !rest.is_empty() {
+        let (header, tail) = rest.split_at_checked(3)?;
+        let module = (*KV_MODULES.get(header[0] as usize)?)?;
+        let count = u16::from_be_bytes([header[1], header[2]]) as usize;
+        if count == 0 || count > MAX_KV_KEYS - keys.len() {
+            return None;
+        }
+        rest = tail;
+        for _ in 0..count {
+            let (len, tail) = rest.split_at_checked(2)?;
+            let len = u16::from_be_bytes([len[0], len[1]]) as usize;
+            let (key, tail) = tail.split_at_checked(len).filter(|_| len > 0)?;
+            keys.push((module, key));
+            rest = tail;
+        }
+    }
+    Some(keys)
+}
+
+#[cfg(test)]
+mod tests {
+    use nibiru_node_types::MemStore;
+
+    use super::*;
+
+    #[test]
+    fn module_reads_return_presence_and_stop_at_the_size_limit() {
+        let mut store = MemStore::default();
+        store.set(&store_key("bank", b"a"), &[7; 600_000]).unwrap();
+        store.set(&store_key("bank", b"e"), b"").unwrap();
+        let read = |request: &[u8]| {
+            module_kv_read(
+                &store,
+                &mut TxGas::finite(u64::MAX),
+                request,
+                u64::MAX,
+            )
+        };
+
+        let request = [1, 1, 0, 2, 0, 1, b'e', 0, 1, b'x'];
+        assert_eq!(
+            read(&request).unwrap(),
+            [1, 0, 0, 2, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0]
+        );
+
+        let twice = [1, 1, 0, 2, 0, 1, b'a', 0, 1, b'a'];
+        assert_eq!(read(&twice).unwrap()[..4], [1, 1, 0, 1]);
+
+        for bad in [
+            &[1][..],
+            &[2, 1, 0, 1, 0, 1, b'a'],
+            &[1, 0, 0, 1, 0, 1, b'a'],
+            &[1, 4, 0, 1, 0, 1, b'a'],
+            &[1, 1, 0, 0],
+            &[1, 1, 0, 1, 0, 0],
+            &[1, 1, 0, 1, 0, 2, b'a'],
+            &[1, 1, 0, 1, 0, 1, b'a', 9],
+        ] {
+            assert!(read(bad).is_err(), "{bad:?}");
+        }
+    }
+}

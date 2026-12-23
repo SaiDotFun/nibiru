@@ -410,8 +410,13 @@ func buildSchema(reg codectypes.InterfaceRegistry) *Schema {
 	ifaceNames := map[reflect.Type]string{}
 	names := reflect.ValueOf(reg).Elem().FieldByName("interfaceNames")
 	names = reflect.NewAt(names.Type(), unsafe.Pointer(names.UnsafeAddr())).Elem()
-	for name, typ := range names.Interface().(map[string]reflect.Type) {
-		ifaceNames[typ.Elem()] = name
+	// One Go interface can have several names. They share implementations, so
+	// take the first name to keep the output stable.
+	types := names.Interface().(map[string]reflect.Type)
+	for _, name := range sortedKeys(types) {
+		if typ := types[name].Elem(); ifaceNames[typ] == "" {
+			ifaceNames[typ] = name
+		}
 	}
 	for _, iface := range reg.ListAllInterfaces() {
 		urls := reg.ListImplementations(iface)
