@@ -157,7 +157,7 @@ func (w world) goodMessage(r *rand.Rand, from sdk.AccAddress, depth int) sdk.Msg
 			json = pick(r, `{"a":1,"a":2}`, `{"a":1,"\u0061":2}`, `{"a":"\ud800"}`)
 		}
 		return &wasm.MsgExecuteContract{
-			Sender: from.String(), Contract: pick(r, w.contract, w.contract, sdk.AccAddress(strings.Repeat("d", 32)).String()),
+			Sender: pick(r, from.String(), from.String(), strings.ToUpper(from.String())), Contract: pick(r, w.contract, w.contract, sdk.AccAddress(strings.Repeat("d", 32)).String()),
 			Msg: []byte(json),
 		}
 	case 4:
