@@ -15,6 +15,9 @@ mod localnet;
 mod mint;
 mod modules;
 mod proposal;
+mod queries;
+mod queries_gov;
+mod queries_staking;
 mod query;
 mod steps;
 mod tx;
@@ -31,3 +34,6 @@ mod node_test;
 
 #[cfg(test)]
 mod go_block_test;
+
+#[cfg(test)]
+mod queries_test;
