@@ -1,6 +1,6 @@
 //! The gRPC queries that a contract may send. It gets the response as JSON.
 
-use nibiru_node_fees::{AuthModule, BankModule, GasKv};
+use nibiru_node_fees::{AuthModule, BankModule};
 use nibiru_node_grpc::{to_json, POOL};
 use nibiru_node_types::{GasMeter, KvRead, KvWrite};
 use nibiru_node_wasm_host as wasm;
