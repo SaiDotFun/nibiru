@@ -28,6 +28,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/evm"
 	"github.com/NibiruChain/nibiru/v2/evm/embeds"
 	"github.com/NibiruChain/nibiru/v2/evm/evmtest"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/rootmulti"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module"
 	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
@@ -550,7 +551,9 @@ func TestUpgrade2_23_0KeepsConsensusStore(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, pre, *resp.Params)
 
-	info, err := nibiru.CommitMultiStore().GetCommitInfo(nibiru.LastBlockHeight())
+	cms, ok := nibiru.CommitMultiStore().(*rootmulti.Store)
+	require.True(t, ok)
+	info, err := cms.GetCommitInfo(nibiru.LastBlockHeight())
 	require.NoError(t, err)
 	var names []string
 	for _, store := range info.StoreInfos {
