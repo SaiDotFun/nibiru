@@ -131,9 +131,15 @@ func populate(t *testing.T, nibiru *app.NibiruApp, ctx sdk.Context) (sdk.Context
 	// A wei remainder on the delegator.
 	nibiru.BankKeeper.AddWei(ctx, del, uint256.NewInt(123))
 	// The EVM's EndBlock commits the block's wei delta to NetWeiBlockDelta.
-	nibiru.EvmKeeper.EndBlock(ctx, sdk.RequestEndBlock{})
+	// Inside a real block (stakingHistory), the app's EndBlock does it.
+	if !populateInBlock {
+		nibiru.EvmKeeper.EndBlock(ctx, sdk.RequestEndBlock{})
+	}
 	return ctx, del, val2
 }
+
+// populateInBlock is set by callers that end the block through the app.
+var populateInBlock bool
 
 func TestMapAll(t *testing.T) {
 	nibiru, ctx := testapp.NewNibiruTestAppAndContext()

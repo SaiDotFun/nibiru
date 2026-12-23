@@ -38,6 +38,8 @@ func stakingHistory(t *testing.T, nibiru *app.NibiruApp) sdk.Context {
 	slashParams.SignedBlocksWindow = 20
 	slashParams.DowntimeJailDuration = time.Minute
 	require.NoError(t, slashing(nibiru).SetParams(ctx, slashParams))
+	populateInBlock = true
+	defer func() { populateInBlock = false }()
 	ctx, _, val2 := populate(t, nibiru, ctx)
 
 	staking := stakingkeeper.NewMsgServerImpl(nibiru.StakingKeeper)
