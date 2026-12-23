@@ -3,10 +3,12 @@
 //!     cargo run --example kvstore -- unix:///tmp/kvstore.sock
 //!
 //! It answers like the Go example in `bft/abci/example/kvstore`, except that
-//! its app hash covers the stored values and it asks for no commit wait.
+//! its app hash covers the stored values and it asks for no commit wait. With
+//! vote extensions on, each validator's extension is the height it votes for, and
+//! each block starts with `extensions=HEIGHT/COUNT` for the previous height.
 
 use bytes::Bytes;
-use nibiru_node_abci::{abci::*, Application, Server};
+use nibiru_node_abci::{abci::*, fit_txs, Application, Server};
 use nibiru_node_types::{Error, KvRead, KvWrite, MemStore, Result};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -40,6 +42,10 @@ fn parse(tx: &Bytes) -> Option<(Bytes, Bytes)> {
 
 fn hash_bytes(hash: u64) -> Bytes {
     Bytes::copy_from_slice(&hash.to_be_bytes())
+}
+
+fn extension(height: i64) -> Bytes {
+    height.to_string().into()
 }
 
 impl Application for KvStore {
@@ -78,6 +84,34 @@ impl Application for KvStore {
 
     fn init_chain(&self, _: RequestInitChain) -> Result<ResponseInitChain> {
         Ok(ResponseInitChain { app_hash: hash_bytes(0), ..Default::default() })
+    }
+
+    fn prepare_proposal(&self, request: RequestPrepareProposal) -> Result<ResponsePrepareProposal> {
+        let voted = request.height - 1;
+        let votes = request.local_last_commit.unwrap_or_default().votes;
+        let count = votes.iter().filter(|v| v.vote_extension == extension(voted)).count();
+        let mut txs = request.txs;
+        if count > 0 {
+            txs.insert(0, format!("extensions={voted}/{count}").into());
+        }
+        Ok(ResponsePrepareProposal { txs: fit_txs(txs, request.max_tx_bytes) })
+    }
+
+    fn extend_vote(&self, request: RequestExtendVote) -> Result<ResponseExtendVote> {
+        Ok(ResponseExtendVote { vote_extension: extension(request.height) })
+    }
+
+    fn verify_vote_extension(
+        &self,
+        request: RequestVerifyVoteExtension,
+    ) -> Result<ResponseVerifyVoteExtension> {
+        use response_verify_vote_extension::VerifyStatus;
+        let status = if request.vote_extension == extension(request.height) {
+            VerifyStatus::Accept
+        } else {
+            VerifyStatus::Reject
+        };
+        Ok(ResponseVerifyVoteExtension { status: status.into() })
     }
 
     fn finalize_block(&self, request: RequestFinalizeBlock) -> Result<ResponseFinalizeBlock> {
