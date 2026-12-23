@@ -6,3 +6,6 @@ publish.workspace = true
 
 [dependencies]
 nibiru-search-types.workspace = true
+nibiru-search-codec = { path = "../codec" }
+serde.workspace = true
+serde_json.workspace = true
