@@ -281,6 +281,13 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 		BankKeeper:       app.BankKeeper,
 		Unpacker:         app.appCodec,
 		PortSource:       app.ibcTransferKeeper,
+		XKeeper:          &app.WasmKeeper,
+		XBank:            app.BankKeeper,
+		XAccounts:        app.AccountKeeper,
+		XQueries: map[string]wasmkeeper.CustomQuerier{
+			"x/mint":                 app.InflationKeeper.HostQuery,
+			distrkeeper.ContractRole: app.DistrKeeper.HostQuery,
+		},
 	}
 	app.WasmMsgHandlerArgs = wmha
 	app.WasmKeeper = wasmkeeper.NewKeeper(
@@ -317,6 +324,8 @@ func (app *NibiruApp) initNonDepinjectKeepers(
 	)
 
 	app.EvmKeeper.SetWasm20AliasStorage(&app.WasmKeeper)
+	// Every copy of the distribution keeper shares this binding.
+	app.DistrKeeper.BindWasm(&app.WasmKeeper, wasmkeeper.NewDefaultPermissionKeeper(&app.WasmKeeper))
 	app.EvmKeeper.SetPrecompileABILimit(app.UpgradeKeeper.MessageValidationActive)
 	app.EvmKeeper.SetLogLimit(app.UpgradeKeeper.MessageValidationActive)
 
