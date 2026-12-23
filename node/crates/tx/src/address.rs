@@ -66,7 +66,14 @@ pub fn to_bech32(address: &[u8]) -> String {
     format!("{ACCOUNT}1") + &text.collect::<String>()
 }
 
-pub(crate) fn from_bech32(text: &str, prefix: &str) -> Result<Vec<u8>> {
+/// Reads an account address by the rules of Go's `AccAddressFromBech32`: the
+/// account prefix, a valid checksum, 1 to 255 bytes, and no leftover bits other
+/// than at most four zeros.
+pub fn from_bech32(text: &str) -> Result<Vec<u8>> {
+    parse_bech32(text, ACCOUNT)
+}
+
+pub(crate) fn parse_bech32(text: &str, prefix: &str) -> Result<Vec<u8>> {
     decode(text, prefix)
         .ok_or_else(|| internal(format!("invalid {prefix} address {text:?}")))
 }
@@ -172,18 +179,35 @@ mod tests {
         for len in [1, 20, 32, 255] {
             let address: Vec<u8> = (0..len).map(|i| i as u8).collect();
             let text = to_bech32(&address);
-            assert_eq!(from_bech32(&text, ACCOUNT).unwrap(), address);
+            assert_eq!(parse_bech32(&text, ACCOUNT).unwrap(), address);
             assert_eq!(
-                from_bech32(&text.to_uppercase(), ACCOUNT).unwrap(),
+                parse_bech32(&text.to_uppercase(), ACCOUNT).unwrap(),
                 address
             );
-            assert!(from_bech32(&text, VALIDATOR).is_err());
+            assert!(parse_bech32(&text, VALIDATOR).is_err());
             assert!(
-                from_bech32(&text.replace("nibi1", "nibi1q"), ACCOUNT).is_err()
+                parse_bech32(&text.replace("nibi1", "nibi1q"), ACCOUNT).is_err()
             );
-            assert!(from_bech32(&text.replace("nibi", "Nibi"), ACCOUNT).is_err());
+            assert!(
+                parse_bech32(&text.replace("nibi", "Nibi"), ACCOUNT).is_err()
+            );
         }
         assert_eq!(to_bech32(&[]), "");
+    }
+
+    #[test]
+    fn bech32_rejects_leftover_bits() {
+        // Valid checksums over one spare symbol, and over nonzero padding.
+        let spare = "nibi1ppppppppppppppppppppppppppppppppqf0g35l";
+        let nonzero =
+            "nibi1ppppppppppppppppppppppppppppppppppppppppppppppppppp3q4n70s";
+        let good = "nibi1ppppppppppppppppppppppppppppppppj0tp2n";
+        assert_eq!(from_bech32(good).unwrap().len(), 20);
+        assert!(from_bech32(spare).is_err());
+        assert!(from_bech32(nonzero).is_err());
+        // An empty address has a valid checksum, too.
+        assert!(from_bech32("nibi1").is_err());
+        assert!(from_bech32(&to_bech32(&[1; 256])).is_err());
     }
 
     #[test]

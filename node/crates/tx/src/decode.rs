@@ -3,7 +3,7 @@
 
 use nibiru_node_types::AnyMsg;
 
-use crate::address::{from_bech32, to_bech32, ACCOUNT, VALIDATOR};
+use crate::address::{parse_bech32, to_bech32, ACCOUNT, VALIDATOR};
 use crate::error::*;
 use crate::message::{check, Message, Val};
 use crate::schema::schema;
@@ -103,12 +103,7 @@ fn byte_list(m: &Message, num: u32) -> Vec<Vec<u8>> {
 }
 
 fn anys(m: &Message, num: u32) -> Vec<AnyMsg> {
-    m.msgs(num)
-        .map(|a| AnyMsg {
-            type_url: a.text(1),
-            value: a.bytes(2).to_vec(),
-        })
-        .collect()
+    m.msgs(num).map(any_msg).collect()
 }
 
 fn coins(m: &Message, num: u32) -> Vec<Coin> {
@@ -122,14 +117,29 @@ fn coins(m: &Message, num: u32) -> Vec<Coin> {
 fn signer_info(m: &Message) -> Res<SignerInfo> {
     let public_key = m.msg(1).filter(|any| !any.bytes(1).is_empty());
     Ok(SignerInfo {
-        public_key: public_key.map(public_key_of).transpose()?,
+        public_key: public_key.map(|k| read_key(&any_msg(k))).transpose()?,
         mode_info: m.msg(2).map(mode_info),
         sequence: m.num(3),
     })
 }
 
-fn public_key_of(any: &Message) -> Res<PubKey> {
-    let key = any.packed(0)?;
+fn any_msg(any: &Message) -> AnyMsg {
+    AnyMsg {
+        type_url: any.text(1),
+        value: any.bytes(2).to_vec(),
+    }
+}
+
+fn key_message(any: &AnyMsg) -> Res<Message> {
+    let url = &any.type_url;
+    if !schema().interfaces["cosmos.crypto.PubKey"].contains(url) {
+        return Err(format!("{url} is not a public key"));
+    }
+    Message::decode(schema().message(&url[1..]), &any.value, 0)
+}
+
+fn read_key(any: &AnyMsg) -> Res<PubKey> {
+    let key = &key_message(any)?;
     let bytes = || key.bytes(1).to_vec();
     Ok(match &*key.ty.name {
         "cosmos.crypto.secp256k1.PubKey" => PubKey::Secp256k1(bytes()),
@@ -138,19 +148,38 @@ fn public_key_of(any: &Message) -> Res<PubKey> {
         "ethermint.crypto.v1.ethsecp256k1.PubKey" => {
             PubKey::EthSecp256k1(bytes())
         }
-        "cosmos.crypto.multisig.LegacyAminoPubKey" => PubKey::Multisig {
-            threshold: key.num(1) as u32,
-            keys: key.msgs(2).map(public_key_of).collect::<Res<_>>()?,
-        },
-        _ => PubKey::Other {
-            type_url: any.text(1),
-        },
+        "cosmos.crypto.multisig.LegacyAminoPubKey" => {
+            let sent = anys(key, 2);
+            PubKey::Multisig {
+                threshold: key.num(1) as u32,
+                keys: sent.iter().map(read_key).collect::<Res<_>>()?,
+                sent,
+            }
+        }
+        // `cosmos.auth.v1beta1.ModuleCredential`, the only other type.
+        _ => {
+            let mut value = vec![];
+            put_nonempty(&mut value, 1, key.bytes(1));
+            for derivation in byte_list(key, 2) {
+                put_bytes(&mut value, 2, &derivation);
+            }
+            PubKey::Other(AnyMsg {
+                type_url: any.type_url.clone(),
+                value,
+            })
+        }
     })
 }
 
 impl PubKey {
-    /// Encodes as `google.protobuf.Any`.
-    fn to_any(&self) -> Vec<u8> {
+    /// Reads a key as an account stores it.
+    pub fn from_any(any: &AnyMsg) -> Result<Self> {
+        let checked = key_message(any).and_then(|key| key.unpack(0));
+        checked.and_then(|()| read_key(any)).map_err(tx_decode)
+    }
+
+    /// The key as Go puts it in an account and in direct-aux sign bytes.
+    pub fn to_any(&self) -> AnyMsg {
         let mut value = vec![];
         let (name, key) = match self {
             Self::Secp256k1(k) => ("cosmos.crypto.secp256k1.PubKey", k),
@@ -159,24 +188,29 @@ impl PubKey {
             Self::EthSecp256k1(k) => {
                 ("ethermint.crypto.v1.ethsecp256k1.PubKey", k)
             }
-            Self::Multisig { threshold, keys } => {
+            Self::Multisig {
+                threshold, sent, ..
+            } => {
                 put_uint(&mut value, 1, u64::from(*threshold));
-                keys.iter()
-                    .for_each(|k| put_bytes(&mut value, 2, &k.to_any()));
+                sent.iter()
+                    .for_each(|k| put_bytes(&mut value, 2, &encode_any(k)));
                 ("cosmos.crypto.multisig.LegacyAminoPubKey", &vec![])
             }
-            Self::Other { type_url } => (&type_url[1..], &vec![]),
+            Self::Other(any) => return any.clone(),
         };
-        if !key.is_empty() {
-            put_bytes(&mut value, 1, key);
+        put_nonempty(&mut value, 1, key);
+        AnyMsg {
+            type_url: format!("/{name}"),
+            value,
         }
-        let mut any = vec![];
-        put_bytes(&mut any, 1, format!("/{name}").as_bytes());
-        if !value.is_empty() {
-            put_bytes(&mut any, 2, &value);
-        }
-        any
     }
+}
+
+fn encode_any(any: &AnyMsg) -> Vec<u8> {
+    let mut out = vec![];
+    put_nonempty(&mut out, 1, any.type_url.as_bytes());
+    put_nonempty(&mut out, 2, &any.value);
+    out
 }
 
 fn mode_info(m: &Message) -> ModeInfo {
@@ -201,6 +235,26 @@ fn mode_info(m: &Message) -> ModeInfo {
     }
 }
 
+/// The parts of a `MultiSignature`. Go reads this message with generated code
+/// alone, which drops overflowing bits, and refuses every other field.
+fn multi_signature(mut b: &[u8]) -> Res<Vec<Vec<u8>>> {
+    let mut parts = vec![];
+    while !b.is_empty() {
+        let (tag, n) = lax_varint(b)?;
+        if (tag >> 3) as i32 != 1 || tag as u8 & 7 != BYTES {
+            return Err("unexpected field in MultiSignature".into());
+        }
+        let (len, prefix) = lax_varint(&b[n..])?;
+        let rest = &b[n + prefix..];
+        let len = usize::try_from(len).ok().filter(|len| *len <= rest.len());
+        let (part, rest) =
+            rest.split_at(len.ok_or("unexpected end of MultiSignature")?);
+        parts.push(part.to_vec());
+        b = rest;
+    }
+    Ok(parts)
+}
+
 fn signature_data(mode: &ModeInfo, signature: &[u8]) -> Result<SignatureData> {
     match mode {
         ModeInfo::Single(mode) => Ok(SignatureData::Single {
@@ -208,11 +262,7 @@ fn signature_data(mode: &ModeInfo, signature: &[u8]) -> Result<SignatureData> {
             signature: signature.to_vec(),
         }),
         ModeInfo::Multi { bit_array, modes } => {
-            let multi = strict(
-                "cosmos.crypto.multisig.v1beta1.MultiSignature",
-                signature,
-            );
-            let parts = byte_list(&multi.map_err(internal)?, 1);
+            let parts = multi_signature(signature).map_err(internal)?;
             // In order, because an earlier malformed part decides the code.
             let mut signatures = vec![];
             for (i, mode) in modes.iter().enumerate() {
@@ -262,7 +312,7 @@ pub fn message_signers(msg: &AnyMsg) -> Result<Vec<Vec<u8>>> {
         };
         for parent in parents {
             let prefix = if signer.validator { VALIDATOR } else { ACCOUNT };
-            let address = match from_bech32(&parent.text(field[0]), prefix) {
+            let address = match parse_bech32(&parent.text(field[0]), prefix) {
                 Ok(address) => address,
                 Err(e) if signer.panics => return Err(panicked(e.msg)),
                 Err(_) => vec![],
@@ -294,7 +344,7 @@ impl DecodedTx {
             return Err(insufficient_fee("invalid fee provided"));
         }
         if !fee.payer.is_empty() {
-            from_bech32(&fee.payer, ACCOUNT)
+            parse_bech32(&fee.payer, ACCOUNT)
                 .map_err(|e| invalid_address(e.msg))?;
         }
         if self.signatures.is_empty() {
@@ -327,7 +377,7 @@ impl DecodedTx {
             .payer;
         // Go compares text, so an upper-case payer counts as another signer.
         if !payer.is_empty() && !out.iter().any(|s| to_bech32(s) == *payer) {
-            out.push(from_bech32(payer, ACCOUNT).map_err(|e| panicked(e.msg))?);
+            out.push(parse_bech32(payer, ACCOUNT).map_err(|e| panicked(e.msg))?);
         }
         Ok(out)
     }
@@ -336,7 +386,7 @@ impl DecodedTx {
     pub fn fee_payer(&self) -> Result<Vec<u8>> {
         match &self.fee {
             Some(fee) if !fee.payer.is_empty() => {
-                from_bech32(&fee.payer, ACCOUNT).map_err(|e| panicked(e.msg))
+                parse_bech32(&fee.payer, ACCOUNT).map_err(|e| panicked(e.msg))
             }
             _ => {
                 let first = self.signers()?.into_iter().next();
@@ -409,7 +459,7 @@ impl DecodedTx {
         }
         let mut doc = vec![];
         put_nonempty(&mut doc, 1, &self.body_bytes);
-        put_bytes(&mut doc, 2, &key.to_any());
+        put_bytes(&mut doc, 2, &encode_any(&key.to_any()));
         put_nonempty(&mut doc, 3, signer.chain_id.as_bytes());
         put_uint(&mut doc, 4, signer.account_number);
         put_uint(&mut doc, 5, signer.sequence);

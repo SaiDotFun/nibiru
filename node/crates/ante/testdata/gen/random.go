@@ -18,10 +18,12 @@ import (
 	txtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/tx"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/tx/signing"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz"
+	bank "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	govv1 "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1"
 
 	"github.com/NibiruChain/nibiru/v2/eth/crypto/ethsecp256k1"
 	"github.com/NibiruChain/nibiru/v2/evm"
+	"github.com/NibiruChain/nibiru/v2/node/crates/fees/testdata/badaddr"
 	wasm "github.com/NibiruChain/nibiru/v2/x/wasm/types"
 )
 
@@ -118,6 +120,24 @@ func (w world) member(r *rand.Rand, depth int, odd bool) signer {
 }
 
 func (w world) message(r *rand.Rand, from sdk.AccAddress, depth int) sdk.Msg {
+	msg := w.goodMessage(r, from, depth)
+	if r.Intn(40) > 0 {
+		return msg
+	}
+	switch m := msg.(type) {
+	case *bank.MsgSend:
+		m.FromAddress = badaddr.Random(r, from)
+	case *wasm.MsgExecuteContract:
+		m.Sender = badaddr.Random(r, from)
+	case *authz.MsgExec:
+		m.Grantee = badaddr.Random(r, from)
+	case *govv1.MsgSubmitProposal:
+		m.Proposer = badaddr.Random(r, from)
+	}
+	return msg
+}
+
+func (w world) goodMessage(r *rand.Rand, from sdk.AccAddress, depth int) sdk.Msg {
 	switch r.Intn(9) {
 	case 0, 1:
 		if depth < 2 || r.Intn(4) == 0 {
@@ -137,7 +157,7 @@ func (w world) message(r *rand.Rand, from sdk.AccAddress, depth int) sdk.Msg {
 			json = pick(r, `{"a":1,"a":2}`, `{"a":1,"\u0061":2}`, `{"a":"\ud800"}`)
 		}
 		return &wasm.MsgExecuteContract{
-			Sender: from.String(), Contract: pick(r, w.contract, w.contract, sdk.AccAddress(strings.Repeat("d", 32)).String()),
+			Sender: pick(r, from.String(), from.String(), strings.ToUpper(from.String())), Contract: pick(r, w.contract, w.contract, sdk.AccAddress(strings.Repeat("d", 32)).String()),
 			Msg: []byte(json),
 		}
 	case 4:
@@ -231,7 +251,13 @@ func (w world) fault(r *rand.Rand, c *tc) {
 	}
 	extra := uint32(r.Intn(10))
 	flip := byte(1 << r.Intn(8))
-	switch r.Intn(22) {
+	switch r.Intn(26) {
+	case 22, 23:
+		text := badaddr.Random(r, c.signers[at%len(c.signers)].addr())
+		edit("payer "+text, func(a *txtypes.AuthInfo, _ *txtypes.TxRaw) { a.Fee.Payer = text })
+	case 24, 25:
+		text := badaddr.Random(r, pick(r, w.singles...).addr())
+		edit("granter "+text, func(a *txtypes.AuthInfo, _ *txtypes.TxRaw) { a.Fee.Granter = text })
 	case 0:
 		c.seq = pick(r, int64(1), -1, 5)
 	case 1:
