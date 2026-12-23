@@ -42,6 +42,7 @@ mod queries_gov;
 mod queries_staking;
 mod queries_wasm;
 mod query;
+mod snapshots;
 mod steps;
 mod sudo;
 mod tx;
