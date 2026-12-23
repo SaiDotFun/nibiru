@@ -22,6 +22,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
+  actions: read # Reuse libraries that an earlier run uploaded.
   contents: read
   pull-requests: read
 
@@ -41,11 +42,14 @@ jobs:
       do-package: ${{ steps.decision.outputs['do-package'] }}
       do-release: ${{ steps.decision.outputs['do-release'] }}
       reason: ${{ steps.decision.outputs.reason }}
+      library-key: ${{ steps.library-key.outputs.key }}
     steps:
       - uses: actions/checkout@v7
 
       - name: Test Wasm VM event policy
-        run: bash contrib/scripts/wasmvm-ci-policy-test.sh
+        run: |
+          bash contrib/scripts/wasmvm-ci-policy-test.sh
+          python3 contrib/scripts/wasmvm-reuse-library_test.py
 
       - name: Check for Wasm VM FFI changes
         if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
@@ -71,8 +75,10 @@ jobs:
               - "contrib/scripts/build-wasmvm-source*.sh"
               - "contrib/scripts/build-nibiru.sh"
               - "contrib/scripts/wasmvm-ci-policy*.sh"
+              - "contrib/scripts/wasmvm-reuse-library*.py"
               - "contrib/docker/Dockerfile.wasmvm-source"
               - ".github/actions/setup-go/action.yml"
+              - ".github/actions/cranelift-library/action.yml"
               - ".github/workflows/wasmvm.yml"
             # Drafts: only these folders and this file count, not go.mod, the
             # lockfiles, justfile or scripts.
@@ -83,6 +89,7 @@ jobs:
               - "lib/nibiru-std/**"
               - "lib/nibiru-std-derive/**"
               - ".github/actions/setup-go/action.yml"
+              - ".github/actions/cranelift-library/action.yml"
               - ".github/workflows/wasmvm.yml"
 
       # PR/main changes select tests. Scheduled/manual/tag events also package.
@@ -110,6 +117,23 @@ jobs:
           printf '%s\n' "$decision" | jq -Rnc '
             [inputs | split("=") | {key: .[0], value: (.[1:] | join("="))}]
             | from_entries | {log: "changes-wasmvm.outputs"} + .'
+
+      # Names the finished libraries by what they are built from. The week makes
+      # a new build at least weekly, because the builder images also install
+      # packages that no file here pins. Tags get no key, so a release always
+      # builds from source.
+      - name: Name the platform libraries by their inputs
+        id: library-key
+        if: steps.decision.outputs['do-package'] == 'true' && !startsWith(github.ref, 'refs/tags/')
+        run: |
+          set -euo pipefail
+          # Fails if a path is missing, so a moved input cannot drop out.
+          inputs="$(git rev-parse \
+            HEAD:Cargo.toml HEAD:rust-toolchain.toml \
+            HEAD:lib/cosmwasm-vm HEAD:lib/nibiru-std HEAD:lib/nibiru-std-derive HEAD:lib/wasmer \
+            HEAD:lib/wasmvm/libwasmvm HEAD:lib/wasmvm/builders HEAD:lib/wasmvm/justfile \
+            HEAD:.github/workflows/wasmvm.yml)"
+          echo "key=$(date -u +%G-W%V)-$(sha256sum <<<"$inputs" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
   # rust-base-tests (job): Tests the Rust crate `wasmvm`, generated bindings,
   # and Rust docs.
@@ -297,48 +321,79 @@ jobs:
         if: ${{ needs.changes-wasmvm.outputs['do-run'] == 'true' }}
         run: just wasmvm test-go
 
+  # cranelift-tests (job): Tests the VM with the Cranelift compiler, in parts that
+  # do not need each other. The parts run on both Linux platforms.
   cranelift-tests:
     needs: changes-wasmvm
     if: ${{ needs.changes-wasmvm.outputs['do-run'] == 'true' }}
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
-    runs-on: ${{ matrix.runner }}
+        runner: [blacksmith-8vcpu-ubuntu-2604, blacksmith-8vcpu-ubuntu-2604-arm]
+        part: [go, vm, rust-ffi]
+    # This part builds the library and compiles the most Go code, slowest on Arm.
+    runs-on: ${{ matrix.part == 'go' && endsWith(matrix.runner, '-arm') && 'blacksmith-16vcpu-ubuntu-2604-arm' || matrix.runner }}
     timeout-minutes: 60
+    env:
+      # The tests compile thousands of Wasm modules, and an unoptimized Cranelift
+      # takes about 10 times as long. Debug assertions and overflow checks stay on.
+      CARGO_PROFILE_DEV_OPT_LEVEL: "1"
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.95.0
-        id: rust-toolchain
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-      - uses: taiki-e/install-action@just
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: |
-            . -> target
-            lib/wasmvm/libwasmvm -> target
-          shared-key: nibiru-wasmvm-cranelift-tests
-          cache-bin: "false"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Build the Cranelift shared library
-        run: just wasmvm build-rust --features cranelift
-      - name: Test Go FFI and x/wasm against the rebuilt library
+      - uses: ./.github/actions/setup-go
+        if: matrix.part == 'go'
+      - uses: ./.github/actions/cranelift-library
+        if: matrix.part == 'go'
+      - name: Test Go FFI and x/wasm with Cranelift
+        if: matrix.part == 'go'
         run: go test -count=1 -tags wasmvm_cranelift ./lib/wasmvm/... ./x/wasm/...
+      - uses: taiki-e/install-action@just
+        if: matrix.part == 'go'
+      - name: Build Go packages with Cranelift
+        if: matrix.part == 'go'
+        run: just wasmvm build-go
       - name: Run Go FFI race and cgo checks with Cranelift
+        if: matrix.part == 'go'
         env:
           GOEXPERIMENT: cgocheck2
         run: go test -race -count=1 -tags wasmvm_cranelift ./lib/wasmvm/...
-      - name: Build Go packages with Cranelift
-        run: just wasmvm build-go
+
+      - uses: dtolnay/rust-toolchain@1.95.0
+        if: matrix.part != 'go'
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: matrix.part != 'go'
+        with:
+          workspaces: ${{ matrix.part == 'rust-ffi' && 'lib/wasmvm/libwasmvm' || '.' }} -> target
+          shared-key: nibiru-wasmvm-cranelift-${{ matrix.part }}
+          cache-bin: "false"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Test the Cranelift VM
-        if: ${{ !cancelled() && steps.rust-toolchain.outcome == 'success' }}
+        if: matrix.part == 'vm'
         run: cargo test --locked -p cosmwasm-vm --features cranelift
+      - name: Compare the results of Cranelift and Singlepass
+        if: matrix.part == 'vm' && (contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name) || startsWith(github.ref, 'refs/tags/'))
+        run: cargo test --locked -p cosmwasm-vm --features cranelift --test compiler_differential -- --ignored
       - name: Test the Cranelift Rust FFI
-        if: ${{ !cancelled() && steps.rust-toolchain.outcome == 'success' }}
+        if: matrix.part == 'rust-ffi'
         working-directory: lib/wasmvm/libwasmvm
         run: cargo test --locked --features cranelift
+
+  # cranelift (job): One check for every cranelift-tests part. It can be a required
+  # check: it is skipped, which GitHub accepts, only when no VM file changed.
+  cranelift:
+    needs: [changes-wasmvm, cranelift-tests]
+    # Not always(): a superseded run would wait for a runner and block the next one.
+    if: ${{ !cancelled() && needs.changes-wasmvm.result != 'skipped' && (needs.changes-wasmvm.result != 'success' || needs.changes-wasmvm.outputs['do-run'] == 'true') }}
+    runs-on: blacksmith-2vcpu-ubuntu-2604
+    timeout-minutes: 5
+    steps:
+      # Without this, a failed dependency skips this check, and GitHub accepts a
+      # skipped check.
+      - name: Require the jobs before this one
+        if: needs.changes-wasmvm.result != 'success' || needs.cranelift-tests.result != 'success'
+        run: |
+          echo "changes-wasmvm: ${{ needs.changes-wasmvm.result }}, cranelift-tests: ${{ needs.cranelift-tests.result }}"
+          exit 1
 
   # rust-cargo-audit (job): Audits Rust dependencies for crate `wasmvm` when
   # enabled by repository vars.
@@ -422,25 +477,43 @@ jobs:
       - uses: actions/checkout@v7
         if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' }}
 
+      - name: Reuse libraries built from the same inputs
+        id: libraries
+        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' && needs.changes-wasmvm.outputs.library-key != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 contrib/scripts/wasmvm-reuse-library.py
+          "libwasmvm-static-musl-${{ needs.changes-wasmvm.outputs.library-key }}" artifacts/static-musl >> "$GITHUB_OUTPUT"
+
       - name: Install just
-        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' }}
+        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' && steps.libraries.outputs.reused != 'true' }}
         uses: taiki-e/install-action@just
 
       - name: Build static builder image
-        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' }}
+        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' && steps.libraries.outputs.reused != 'true' }}
         run: just wasmvm docker-image-static
 
       - name: Build static musl libraries
-        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' }}
+        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' && steps.libraries.outputs.reused != 'true' }}
         run: just wasmvm artifact-static
 
       - name: Collect static artifacts
-        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' }}
+        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' && steps.libraries.outputs.reused != 'true' }}
         run: |
           mkdir -p artifacts/static-musl
           cp lib/wasmvm/internal/api/libwasmvm_muslc.a "artifacts/static-musl/libwasmvm_muslc.x86_64.a"
           cp lib/wasmvm/internal/api/libwasmvm_muslc.aarch64.a "artifacts/static-musl/libwasmvm_muslc.aarch64.a"
           (cd artifacts/static-musl && sha256sum -- libwasmvm*.a > checksums.txt && cat checksums.txt)
+
+      - name: Save libraries for later runs
+        if: ${{ github.ref == 'refs/heads/main' && needs.changes-wasmvm.outputs['do-package'] == 'true' && steps.libraries.outputs.reused != 'true' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: libwasmvm-static-musl-${{ needs.changes-wasmvm.outputs.library-key }}
+          path: artifacts/static-musl
+          if-no-files-found: error
+          retention-days: 8 # The key changes every week.
 
       - name: Upload musl static libraries
         if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' }}
@@ -499,25 +572,43 @@ jobs:
       - uses: actions/checkout@v7
         if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' }}
 
+      - name: Reuse libraries built from the same inputs
+        id: libraries
+        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' && needs.changes-wasmvm.outputs.library-key != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 contrib/scripts/wasmvm-reuse-library.py
+          "libwasmvm-linux-shared-${{ needs.changes-wasmvm.outputs.library-key }}" artifacts/linux-shared >> "$GITHUB_OUTPUT"
+
       - name: Install just
-        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' }}
+        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' && steps.libraries.outputs.reused != 'true' }}
         uses: taiki-e/install-action@just
 
       - name: Build Linux builder image
-        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' }}
+        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' && steps.libraries.outputs.reused != 'true' }}
         run: just wasmvm docker-image-linux
 
       - name: Build Linux shared libraries
-        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' }}
+        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' && steps.libraries.outputs.reused != 'true' }}
         run: just wasmvm artifact-linux
 
       - name: Collect Linux shared artifacts
-        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' }}
+        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' && steps.libraries.outputs.reused != 'true' }}
         run: |
           mkdir -p artifacts/linux-shared
           cp lib/wasmvm/internal/api/libwasmvm.x86_64.so "artifacts/linux-shared/libwasmvm.x86_64.so"
           cp lib/wasmvm/internal/api/libwasmvm.aarch64.so "artifacts/linux-shared/libwasmvm.aarch64.so"
           (cd artifacts/linux-shared && sha256sum -- libwasmvm*.so > checksums.txt && cat checksums.txt)
+
+      - name: Save libraries for later runs
+        if: ${{ github.ref == 'refs/heads/main' && needs.changes-wasmvm.outputs['do-package'] == 'true' && steps.libraries.outputs.reused != 'true' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: libwasmvm-linux-shared-${{ needs.changes-wasmvm.outputs.library-key }}
+          path: artifacts/linux-shared
+          if-no-files-found: error
+          retention-days: 8 # The key changes every week.
 
       - name: Upload Linux shared libraries
         if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' }}
@@ -577,25 +668,43 @@ jobs:
       - uses: actions/checkout@v7
         if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' }}
 
+      - name: Reuse libraries built from the same inputs
+        id: libraries
+        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' && needs.changes-wasmvm.outputs.library-key != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 contrib/scripts/wasmvm-reuse-library.py
+          "libwasmvm-darwin-${{ needs.changes-wasmvm.outputs.library-key }}" artifacts/darwin >> "$GITHUB_OUTPUT"
+
       - name: Install just
-        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' }}
+        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' && steps.libraries.outputs.reused != 'true' }}
         uses: taiki-e/install-action@just
 
       - name: Build Darwin builder image
-        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' }}
+        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' && steps.libraries.outputs.reused != 'true' }}
         run: just wasmvm docker-image-cross
 
       - name: Build Darwin libraries
-        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' }}
+        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' && steps.libraries.outputs.reused != 'true' }}
         run: just wasmvm artifact-darwin
 
       - name: Collect Darwin artifacts
-        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' }}
+        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' && steps.libraries.outputs.reused != 'true' }}
         run: |
           mkdir -p artifacts/darwin
           cp lib/wasmvm/internal/api/libwasmvm.dylib artifacts/darwin/
           cp lib/wasmvm/internal/api/libwasmvmstatic_darwin.a artifacts/darwin/
           (cd artifacts/darwin && sha256sum -- libwasmvm.dylib libwasmvmstatic_darwin.a > checksums.txt && cat checksums.txt)
+
+      - name: Save libraries for later runs
+        if: ${{ github.ref == 'refs/heads/main' && needs.changes-wasmvm.outputs['do-package'] == 'true' && steps.libraries.outputs.reused != 'true' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: libwasmvm-darwin-${{ needs.changes-wasmvm.outputs.library-key }}
+          path: artifacts/darwin
+          if-no-files-found: error
+          retention-days: 8 # The key changes every week.
 
       - name: Upload Darwin libraries
         if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' }}

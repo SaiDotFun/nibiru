@@ -9,6 +9,7 @@ on:
 permissions:
   contents: write
   packages: write
+  actions: read # Reuse a library that an earlier run uploaded.
 
 jobs:
   build:
@@ -62,12 +63,21 @@ jobs:
           echo "== docker system df =="
           docker system df || true
 
+      - name: Download the WasmVM library that main built from the same inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIBIRU_WASMVM_CRANELIFT: "true"
+        run: |
+          contrib/scripts/build-wasmvm-source.sh --download linux "$ARCH" \
+            "$RUNNER_TEMP/library/wasmvm/source-cranelift/lib/linux_$ARCH"
+
       - name: Build and push by digest
         id: build
         uses: docker/build-push-action@v7
         with:
           context: .
           target: release
+          build-contexts: wasmvm-library=${{ runner.temp }}/library
           push: ${{ vars.PUBLISH_CONTAINERS == 'true' }}
           platforms: ${{ matrix.build.platform }}
           labels: ${{ steps.meta.outputs.labels }}
@@ -155,12 +165,21 @@ jobs:
           echo "== docker system df =="
           docker system df || true
 
+      - name: Download the WasmVM library that main built from the same inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIBIRU_WASMVM_CRANELIFT: "true"
+        run: |
+          contrib/scripts/build-wasmvm-source.sh --download linux "$ARCH" \
+            "$RUNNER_TEMP/library/wasmvm/source-cranelift/lib/linux_$ARCH"
+
       - name: Build and push by digest
         id: build
         uses: docker/build-push-action@v7
         with:
           context: .
           target: chaosnet
+          build-contexts: wasmvm-library=${{ runner.temp }}/library
           push: ${{ github.repository == 'SaiDotFun/nibiru' && vars.PUBLISH_CONTAINERS == 'true' }}
           platforms: ${{ matrix.build.platform }}
           labels: ${{ steps.meta.outputs.labels }}
