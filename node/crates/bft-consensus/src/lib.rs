@@ -11,6 +11,8 @@
 mod api;
 mod machine;
 #[cfg(test)]
+mod replay_test;
+#[cfg(test)]
 mod testing;
 #[cfg(test)]
 mod trace_test;
