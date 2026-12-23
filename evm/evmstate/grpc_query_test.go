@@ -1370,7 +1370,7 @@ func (s *Suite) TestTraceTx() {
 
 	for _, tc := range testCases {
 		s.Run(tc.name, func() {
-			deps := evmtest.SharedTestDeps()
+			deps := evmtest.NewTestDeps() // the ERC-20 case commits a block
 			if tc.setup != nil {
 				tc.setup(&deps)
 			}
@@ -1477,7 +1477,7 @@ func (s *Suite) TestTraceBlock() {
 
 	for _, tc := range testCases {
 		s.Run(tc.name, func() {
-			deps := evmtest.SharedTestDeps()
+			deps := evmtest.NewTestDeps() // the ERC-20 case commits a block
 			if tc.setup != nil {
 				tc.setup(&deps)
 			}

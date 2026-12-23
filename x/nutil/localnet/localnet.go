@@ -337,6 +337,12 @@ func (c CLI) LockValidator() (*flock.Flock, error) {
 func (c CLI) broadcastTx(cmd *cobra.Command, txArgs []string, renderedCmd string) (*sdk.TxResponse, error) {
 	resetCmdContexts(cmd)
 	out, err := clitestutil.ExecTestCLICmd(c.ClientCtx, cmd, txArgs)
+	// Other signers' transactions change what each simulation measures, and
+	// "--gas auto" gives up when the gas keeps rising. It has sent nothing yet.
+	for retry := 0; retry < 2 && err != nil && strings.Contains(err.Error(), "gas estimate did not stabilize"); retry++ {
+		resetCmdContexts(cmd)
+		out, err = clitestutil.ExecTestCLICmd(c.ClientCtx, cmd, txArgs)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to execute tx %s: %w: %s", renderedCmd, err, out.String())
 	}

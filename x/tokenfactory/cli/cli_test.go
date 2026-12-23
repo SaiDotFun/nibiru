@@ -40,7 +40,7 @@ type TestSuite struct {
 	suite.Suite
 
 	localnetCLI localnet.CLI
-	creator     localnet.CLI // owns every denom this run creates
+	admin       localnet.CLI // the validator hands it the denoms the tests use
 }
 
 const (
@@ -70,32 +70,39 @@ func (s *TestSuite) SetupSuite() {
 
 	accounts, err := localnetCLI.NewAccounts(1, sdk.NewCoins(sdk.NewInt64Coin(appconst.DENOM_UNIBI, 100_000_000)))
 	s.Require().NoError(err)
-	s.creator = accounts[0]
+	s.admin = accounts[0]
 }
 
+// CreateDenomTest signs as the validator, because creating a denom takes the
+// sudo root or a role that only the root can grant.
 func (s *TestSuite) CreateDenomTest() {
 	subdenoms := []string{"nusd", "stnibi", "stnusd", localnetAdminChangeSubdenom}
-	var txs []tokenfactoryTx
+	validator, admin := s.localnetCLI.FromAddr.String(), s.admin.FromAddr.String()
+	var commands [][]string
 	for _, subdenom := range subdenoms {
-		txs = append(txs, tokenfactoryTx{name: "create " + subdenom, args: []string{"create-denom", subdenom}})
+		commands = append(commands, []string{"create-denom", s.runSubdenom(subdenom)})
 	}
-	txs = append(txs, tokenfactoryTx{
-		name: "duplicate create-denom should fail once the denom exists",
-		args: []string{"create-denom", "nusd"}, wantErr: true,
-	})
-	s.execLocalTxs(txs...)
+	for _, subdenom := range []string{"nusd", localnetAdminChangeSubdenom} {
+		commands = append(commands, []string{"change-admin", s.tokenfactoryDenom(subdenom), admin})
+	}
+	_, err := s.localnetCLI.ExecTxBatch(cli.NewTxCmd, commands...)
+	s.Require().NoError(err)
 
-	denoms := s.queryCreatorDenoms()
-	s.Require().Len(denoms, len(subdenoms))
+	denoms := s.queryValidatorDenoms()
 	for _, subdenom := range subdenoms {
 		s.Require().Contains(denoms, s.tokenfactoryDenom(subdenom))
 	}
+	s.Require().Equal(validator, s.queryDenomInfo(s.tokenfactoryDenom("stnibi")).Admin)
+
+	s.T().Log("duplicate create-denom should fail once the denom exists")
+	_, err = s.localnetCLI.ExecTxCmd(cli.NewTxCmd(), []string{"create-denom", s.runSubdenom("nusd")})
+	s.Require().ErrorContains(err, "already registered")
 }
 
 func (s *TestSuite) MintBurnTest() {
-	creator := s.creator.FromAddr.String()
+	admin := s.admin.FromAddr.String()
 	denom := s.tokenfactoryDenom("nusd")
-	s.Require().Equal(creator, s.queryDenomInfo(denom).Admin)
+	s.Require().Equal(admin, s.queryDenomInfo(denom).Admin)
 
 	mint := func(name, coin, mintTo string, wantErr bool) tokenfactoryTx {
 		return tokenfactoryTx{name: name, args: []string{"mint", coin, "--mint-to=" + mintTo}, wantErr: wantErr}
@@ -105,14 +112,14 @@ func (s *TestSuite) MintBurnTest() {
 	}
 	coin := "420" + denom
 	s.execLocalTxs(
-		mint("mint successfully", coin, creator, false),
-		mint("mint unregistered denom", "420notadenom", creator, true),
-		burn("burn unregistered denom", "420notadenom", creator, true),
-		mint("mint invalid coin", "notacoin_231,,", creator, true),
-		burn("burn invalid coin", "notacoin_231,,", creator, true),
+		mint("mint successfully", coin, admin, false),
+		mint("mint unregistered denom", "420notadenom", admin, true),
+		burn("burn unregistered denom", "420notadenom", admin, true),
+		mint("mint invalid coin", "notacoin_231,,", admin, true),
+		burn("burn invalid coin", "notacoin_231,,", admin, true),
 		mint(`unable to parse "mint-to"`, coin, "invalidAddr", true),
 		burn(`unable to parse "burn-from"`, coin, "invalidAddr", true),
-		burn("burn successfully", coin, creator, false),
+		burn("burn successfully", coin, admin, false),
 	)
 }
 
@@ -120,7 +127,7 @@ func (s *TestSuite) ChangeAdminTest() {
 	denom := s.tokenfactoryDenom(localnetAdminChangeSubdenom)
 	newAdmin := "nibi1cr6tg4cjvux00pj6zjqkh6d0jzg7mksaywxyl3"
 
-	s.Require().Equal(s.creator.FromAddr.String(), s.queryDenomInfo(denom).Admin)
+	s.Require().Equal(s.admin.FromAddr.String(), s.queryDenomInfo(denom).Admin)
 	s.execLocalTxs(tokenfactoryTx{name: "change admin", args: []string{"change-admin", denom, newAdmin}})
 	s.Require().Equal(newAdmin, s.queryDenomInfo(denom).Admin)
 }
@@ -136,16 +143,22 @@ func (s *TestSuite) TearDownSuite() {
 	s.T().Log("leaving localnet state in place")
 }
 
+// runSubdenom keeps a second run on the same localnet from reusing a denom.
+func (s *TestSuite) runSubdenom(subdenom string) string {
+	addr := s.admin.FromAddr.String()
+	return subdenom + "-" + addr[len(addr)-8:]
+}
+
 func (s *TestSuite) tokenfactoryDenom(subdenom string) string {
 	return types.TFDenom{
-		Creator:  s.creator.FromAddr.String(),
-		Subdenom: subdenom,
+		Creator:  s.localnetCLI.FromAddr.String(),
+		Subdenom: s.runSubdenom(subdenom),
 	}.Denom().String()
 }
 
-func (s *TestSuite) queryCreatorDenoms() []string {
+func (s *TestSuite) queryValidatorDenoms() []string {
 	resp := new(types.QueryDenomsResponse)
-	s.Require().NoError(s.execLocalQuery(resp, "denoms", s.creator.FromAddr.String()))
+	s.Require().NoError(s.execLocalQuery(resp, "denoms", s.localnetCLI.FromAddr.String()))
 	return resp.Denoms
 }
 
@@ -170,14 +183,14 @@ type tokenfactoryTx struct {
 	wantErr bool
 }
 
-// execLocalTxs broadcasts txs in order from the creator, then checks every
+// execLocalTxs broadcasts txs in order from the admin, then checks every
 // outcome. A wanted error may come from the command, CheckTx or delivery.
 func (s *TestSuite) execLocalTxs(txs ...tokenfactoryTx) {
 	hashes := make([]string, len(txs))
 	for i, tx := range txs {
 		cmd := cli.NewTxCmd()
-		s.T().Log(s.creator.RenderTxCmd(cmd, tx.args))
-		hash, err := s.creator.Broadcast(cmd, tx.args)
+		s.T().Log(s.admin.RenderTxCmd(cmd, tx.args))
+		hash, err := s.admin.Broadcast(cmd, tx.args)
 		if !tx.wantErr {
 			s.Require().NoError(err, tx.name)
 		}
@@ -187,7 +200,7 @@ func (s *TestSuite) execLocalTxs(txs ...tokenfactoryTx) {
 		if hashes[i] == "" {
 			continue
 		}
-		delivered, err := s.creator.WaitForTx(hashes[i])
+		delivered, err := s.admin.WaitForTx(hashes[i])
 		s.Require().NoError(err, tx.name)
 		s.Require().Equalf(tx.wantErr, delivered.Code != 0, "%s: code %d: %s", tx.name, delivered.Code, delivered.RawLog)
 	}
