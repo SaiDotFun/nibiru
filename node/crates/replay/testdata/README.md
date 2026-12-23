@@ -20,7 +20,7 @@ The recorder needs `cast` from Foundry.
 
 ## Chains With Contracts
 
-`chains` holds three chains in which staking, slashing, distribution, gov,
+`chains` holds four chains in which staking, slashing, distribution, gov,
 token factory, sudo, epochs and mint are contracts. `src/nibiru_test.rs` repeats
 them on the Rust node, without Go. Each is a whole chain from genesis, and
 its first blocks take it through the upgrade to contracts.
@@ -30,6 +30,9 @@ its first blocks take it through the upgrade to contracts.
 - `mint.bin.gz`: ends of epochs, with inflation on, off, and with new parameters.
 - `hooks.bin.gz`: a contract that lists calls for the start and end of a block.
   Some of them fail.
+- `staking.bin.gz`: messages of staking, slashing, distribution and gov, with
+  transfers and a contract in the same blocks. A second validator joins, is
+  jailed, and comes back. One proposal passes and one is rejected.
 - `wasm/CHECKSUM.wasm.gz`: the code of the modules. It is a copy, because a new
   build in `x/` has another checksum than the recorded chain.
   `record.py` overwrote the folders that a local build had left in some of them.

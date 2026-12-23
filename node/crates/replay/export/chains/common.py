@@ -1,6 +1,6 @@
 """A localnet of one validator, taken through an upgrade that turns eight native
-modules into contracts. record.py runs a scenario of contracts.py, mint.py or
-hooks.py on it. All keys are throwaway keys."""
+modules into contracts. record.py runs a scenario of contracts.py, mint.py,
+hooks.py or staking.py on it. All keys are throwaway keys."""
 
 import base64
 import contextlib

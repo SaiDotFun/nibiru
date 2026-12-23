@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Records the chains in testdata/chains from a Go node.
 
-usage: record.py CHECKOUT OUT [contracts | mint | hooks]...
+usage: record.py CHECKOUT OUT [contracts | mint | hooks | staking]...
 
 CHECKOUT is a work tree of SaiDotFun/nibiru at the commit that testdata/README.md
 names. This changes it: it copies the exporter into it, and it hides the paths of
@@ -23,10 +23,11 @@ from pathlib import Path
 import contracts
 import hooks
 import mint
+import staking
 from common import activated
 
 REPO = Path(__file__).resolve().parents[5]
-SCENARIOS = {"contracts": contracts, "mint": mint, "hooks": hooks}
+SCENARIOS = {"contracts": contracts, "mint": mint, "hooks": hooks, "staking": staking}
 
 
 def hide_paths(checkout):

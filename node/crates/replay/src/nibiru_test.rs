@@ -142,3 +142,8 @@ fn a_contract_with_calls_for_each_block() {
     let places = [74, 75, 75, 76, 76, 77, 77, 78, 78, 79];
     check("hooks", 51, 49, &places, &[]);
 }
+
+#[test]
+fn staking_messages_and_validator_changes() {
+    check("staking", 62, 77, &[], &[]);
+}
