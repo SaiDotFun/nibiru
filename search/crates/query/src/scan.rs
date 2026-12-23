@@ -8,7 +8,10 @@ pub type ValueIter<'a> = Box<dyn Iterator<Item = Result<(Position, String)>> + '
 /// Streams the query engine needs for EXISTS, CONTAINS, ranges and
 /// height-only queries.
 ///
-/// Rules for both methods, and for `SearchStore::positions`:
+/// Rules for the iterators here and for `SearchStore::positions`:
+/// - An attribute is identified by the joined string `kind.key`. Event types
+///   contain dots, so ("a", "b.c") and ("a.b", "c") name the same index.
+///   Attributes with an empty kind or key are not indexed.
 /// - `heights` is inclusive at both ends. `from > to` yields nothing.
 /// - Items come in `Position` order, or in exactly the opposite order when
 ///   `reverse` is set. A block event (`tx: None`) sorts before the
@@ -31,4 +34,10 @@ pub trait ScanStore: SearchStore {
     /// One position per transaction, with `tx: Some` and `event: None`,
     /// including transactions without events.
     fn tx_positions<'a>(&'a self, heights: (u64, u64), reverse: bool) -> Result<PositionIter<'a>>;
+
+    /// Whether the transaction at this position is the one its hash resolves
+    /// to in `tx_by_hash`. A hash can be included more than once. The highest
+    /// successful inclusion wins, or the highest one if all of them failed.
+    /// Called once per match, so it must not load receipts.
+    fn is_canonical(&self, height: u64, index: u32) -> Result<bool>;
 }
