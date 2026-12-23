@@ -8,6 +8,7 @@ use crate::value::Timestamp;
 
 /// Longest query in bytes that the RPC accepts.
 pub const MAX_QUERY_LENGTH: usize = 512;
+pub(crate) const UNSUPPORTED_OR: &str = "OR is not supported in indexed queries";
 const MAX_NESTING_DEPTH: usize = 8;
 const MAX_CONDITIONS: usize = 32;
 
@@ -62,9 +63,7 @@ pub fn parse(query: &str) -> Result<Vec<Condition>> {
         )));
     }
     if p.saw_or {
-        return Err(Error::Query(
-            "OR is not supported in indexed queries".into(),
-        ));
+        return Err(Error::Query(UNSUPPORTED_OR.into()));
     }
     Ok(p.conditions)
 }

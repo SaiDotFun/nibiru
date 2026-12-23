@@ -26,6 +26,14 @@ pub(crate) struct Predicate {
     pub test: Test,
 }
 
+impl Predicate {
+    /// No index lists the matches, so their values have to be read.
+    pub fn is_scan(&self) -> bool {
+        matches!(self.source, Source::Attribute { .. })
+            && !matches!(self.test, Test::Equals(_))
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Heights {
     pub lower: u64,
@@ -211,9 +219,14 @@ fn hash_error(message: impl std::fmt::Display) -> Error {
 /// Decodes hexadecimal with the messages of Go's `encoding/hex`.
 pub(crate) fn decode_hex(text: &str) -> std::result::Result<Vec<u8>, String> {
     let digit = |b: u8| {
-        char::from(b).to_digit(16).map(|d| d as u8).ok_or_else(|| {
-            let ch = char::from(b);
-            format!("encoding/hex: invalid byte: U+{:04X} '{ch}'", u32::from(b))
+        let ch = char::from(b);
+        ch.to_digit(16).map(|d| d as u8).ok_or_else(|| {
+            let code = format!("encoding/hex: invalid byte: U+{b:04X}");
+            // Go shows the character only when it prints.
+            match ch.is_control() || matches!(ch, '\u{a0}' | '\u{ad}') {
+                true => code,
+                false => format!("{code} '{ch}'"),
+            }
         })
     };
     let digits = text

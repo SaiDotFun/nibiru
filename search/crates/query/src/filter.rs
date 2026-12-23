@@ -21,6 +21,9 @@ pub struct TxFilter {
 }
 
 /// One event of this type must satisfy every attribute condition.
+///
+/// shortcut: the index joins type and key, so type `a.b` with key `c` also finds
+/// type `a` with key `b.c`. Check receipts here if a chain ever emits both.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct EventGroup {
