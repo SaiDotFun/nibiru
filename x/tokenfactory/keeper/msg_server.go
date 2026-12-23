@@ -28,6 +28,16 @@ func (k Keeper) CreateDenom(
 	}
 
 	ctx := sdk.UnwrapSDKContext(goCtx)
+	if _, active := k.ContractAddr(ctx); active {
+		sender, err := k.executeContract(ctx, txMsg.Sender, "create_denom", map[string]any{"subdenom": txMsg.Subdenom})
+		if err != nil {
+			return resp, err
+		}
+		denom := types.TFDenom{Creator: sender.String(), Subdenom: txMsg.Subdenom}.Denom().String()
+		return &types.MsgCreateDenomResponse{NewTokenDenom: denom}, ctx.EventManager().EmitTypedEvent(
+			&types.EventCreateDenom{Denom: denom, Creator: sender.String()},
+		)
+	}
 	if err := k.checkCreateDenomPermission(ctx, txMsg.Sender); err != nil {
 		return resp, err
 	}
@@ -76,6 +86,14 @@ func (k Keeper) ChangeAdmin(
 	}
 
 	ctx := sdk.UnwrapSDKContext(goCtx)
+	if _, active := k.ContractAddr(ctx); active {
+		if _, err := k.executeContract(ctx, txMsg.Sender, "change_admin", map[string]any{
+			"denom": txMsg.Denom, "new_admin": txMsg.NewAdmin,
+		}); err != nil {
+			return resp, err
+		}
+		return &types.MsgChangeAdminResponse{}, emitChangeAdmin(ctx, txMsg)
+	}
 	authData, err := k.Store.GetDenomAuthorityMetadata(ctx, txMsg.Denom)
 	if err != nil {
 		return resp, err
@@ -90,7 +108,11 @@ func (k Keeper) ChangeAdmin(
 	authData.Admin = txMsg.NewAdmin
 	k.Store.denomAdmins.Insert(ctx, txMsg.Denom, authData)
 
-	return &types.MsgChangeAdminResponse{}, ctx.EventManager().EmitTypedEvent(
+	return &types.MsgChangeAdminResponse{}, emitChangeAdmin(ctx, txMsg)
+}
+
+func emitChangeAdmin(ctx sdk.Context, txMsg *types.MsgChangeAdmin) error {
+	return ctx.EventManager().EmitTypedEvent(
 		&types.EventChangeAdmin{
 			Denom:    txMsg.Denom,
 			OldAdmin: txMsg.Sender,
@@ -118,6 +140,12 @@ func (k Keeper) UpdateModuleParams(
 	}
 
 	ctx := sdk.UnwrapSDKContext(goCtx)
+	if _, active := k.ContractAddr(ctx); active {
+		_, err := k.executeContract(ctx, txMsg.Authority, "update_params", map[string]any{
+			"params": contractParams(txMsg.Params),
+		})
+		return &types.MsgUpdateModuleParamsResponse{}, err
+	}
 	k.Store.ModuleParams.Set(ctx, txMsg.Params)
 	return &types.MsgUpdateModuleParamsResponse{}, err
 }
@@ -135,25 +163,23 @@ func (k Keeper) Mint(
 
 	ctx := sdk.UnwrapSDKContext(goCtx)
 
-	admin, err := k.Store.GetAdmin(ctx, txMsg.Coin.Denom)
-	if err != nil {
-		return nil, err
-	}
-
-	if txMsg.Sender != admin {
-		return resp, types.ErrUnauthorized.Wrapf(
-			"sender (%s), admin (%s)", txMsg.Sender, admin,
-		)
-	}
-
 	if txMsg.MintTo == "" {
 		txMsg.MintTo = txMsg.Sender
 	}
 
-	if err := k.mint(
-		ctx, txMsg.Coin, txMsg.MintTo, txMsg.Sender,
-	); err != nil {
-		return resp, err
+	if _, active := k.ContractAddr(ctx); active {
+		if _, err := k.executeContract(ctx, txMsg.Sender, "mint", map[string]any{
+			"denom": txMsg.Coin.Denom, "amount": txMsg.Coin.Amount, "mint_to": txMsg.MintTo,
+		}); err != nil {
+			return resp, err
+		}
+	} else {
+		if err := k.requireAdmin(ctx, txMsg.Coin.Denom, txMsg.Sender); err != nil {
+			return resp, err
+		}
+		if err := k.mint(ctx, txMsg.Coin, txMsg.MintTo); err != nil {
+			return resp, err
+		}
 	}
 
 	return &types.MsgMintResponse{
@@ -168,7 +194,7 @@ func (k Keeper) Mint(
 }
 
 func (k Keeper) mint(
-	ctx sdk.Context, coin sdk.Coin, mintTo string, caller string,
+	ctx sdk.Context, coin sdk.Coin, mintTo string,
 ) error {
 	if err := types.DenomStr(coin.Denom).Validate(); err != nil {
 		return err
@@ -212,25 +238,23 @@ func (k Keeper) Burn(
 
 	ctx := sdk.UnwrapSDKContext(goCtx)
 
-	admin, err := k.Store.GetAdmin(ctx, txMsg.Coin.Denom)
-	if err != nil {
-		return nil, err
-	}
-
-	if txMsg.Sender != admin {
-		return resp, types.ErrUnauthorized.Wrapf(
-			"sender (%s), admin (%s)", txMsg.Sender, admin,
-		)
-	}
-
 	if txMsg.BurnFrom == "" {
 		txMsg.BurnFrom = txMsg.Sender
 	}
 
-	if err := k.burn(
-		ctx, txMsg.Coin, txMsg.BurnFrom, txMsg.Sender,
-	); err != nil {
-		return resp, err
+	if _, active := k.ContractAddr(ctx); active {
+		if _, err := k.executeContract(ctx, txMsg.Sender, "burn", map[string]any{
+			"denom": txMsg.Coin.Denom, "amount": txMsg.Coin.Amount, "burn_from": txMsg.BurnFrom,
+		}); err != nil {
+			return resp, err
+		}
+	} else {
+		if err := k.requireAdmin(ctx, txMsg.Coin.Denom, txMsg.Sender); err != nil {
+			return resp, err
+		}
+		if err := k.burn(ctx, txMsg.Coin, txMsg.BurnFrom); err != nil {
+			return resp, err
+		}
 	}
 
 	return &types.MsgBurnResponse{}, ctx.EventManager().EmitTypedEvent(
@@ -243,7 +267,7 @@ func (k Keeper) Burn(
 }
 
 func (k Keeper) burn(
-	ctx sdk.Context, coin sdk.Coin, burnFrom string, caller string,
+	ctx sdk.Context, coin sdk.Coin, burnFrom string,
 ) error {
 	if err := types.DenomStr(coin.Denom).Validate(); err != nil {
 		return err
@@ -264,14 +288,28 @@ func (k Keeper) burn(
 			"failed to burn from %s", burnFromAddr)
 	}
 
-	coins := sdk.NewCoins(coin)
-	if err = k.bankKeeper.SendCoinsFromAccountToModule(
-		ctx, burnFromAddr, types.ModuleName, coins,
+	return k.burnFrom(ctx, burnFromAddr, sdk.NewCoins(coin))
+}
+
+func (k Keeper) burnFrom(ctx sdk.Context, from sdk.AccAddress, coins sdk.Coins) error {
+	if err := k.bankKeeper.SendCoinsFromAccountToModule(
+		ctx, from, types.ModuleName, coins,
 	); err != nil {
 		return err
 	}
 
 	return k.bankKeeper.BurnCoins(ctx, types.ModuleName, coins)
+}
+
+func (k Keeper) requireAdmin(ctx sdk.Context, denom, sender string) error {
+	admin, err := k.Store.GetAdmin(ctx, denom)
+	if err != nil {
+		return err
+	}
+	if sender != admin {
+		return types.ErrUnauthorized.Wrapf("sender (%s), admin (%s)", sender, admin)
+	}
+	return nil
 }
 
 func (k Keeper) isConfiguredModuleAccount(addr sdk.AccAddress) bool {
@@ -298,18 +336,18 @@ func (k Keeper) SetDenomMetadata(
 	ctx := sdk.UnwrapSDKContext(goCtx)
 
 	denom := txMsg.Metadata.Base
-	admin, err := k.Store.GetAdmin(ctx, denom)
-	if err != nil {
-		return nil, err
+	if _, active := k.ContractAddr(ctx); active {
+		if _, err := k.executeContract(ctx, txMsg.Sender, "set_denom_metadata", map[string]any{
+			"metadata": txMsg.Metadata,
+		}); err != nil {
+			return resp, err
+		}
+	} else {
+		if err := k.requireAdmin(ctx, denom, txMsg.Sender); err != nil {
+			return resp, err
+		}
+		k.bankKeeper.SetDenomMetaData(ctx, txMsg.Metadata)
 	}
-
-	if txMsg.Sender != admin {
-		return resp, types.ErrUnauthorized.Wrapf(
-			"sender (%s), admin (%s)", txMsg.Sender, admin,
-		)
-	}
-
-	k.bankKeeper.SetDenomMetaData(ctx, txMsg.Metadata)
 
 	return &types.MsgSetDenomMetadataResponse{}, ctx.EventManager().
 		EmitTypedEvent(&types.EventSetDenomMetadata{
@@ -323,26 +361,26 @@ func (k Keeper) BurnNative(
 	goCtx context.Context, msg *types.MsgBurnNative,
 ) (resp *types.MsgBurnNativeResponse, err error) {
 	ctx := sdk.UnwrapSDKContext(goCtx)
+	if _, active := k.ContractAddr(ctx); active {
+		if err := msg.ValidateBasic(); err != nil {
+			return nil, err
+		}
+		if _, err := k.executeContract(ctx, msg.Sender, "burn_native", map[string]any{
+			"denom": msg.Coin.Denom, "amount": msg.Coin.Amount,
+		}); err != nil {
+			return nil, err
+		}
+		return &types.MsgBurnNativeResponse{}, nil
+	}
 
 	sender, err := sdk.AccAddressFromBech32(msg.Sender)
 	if err != nil {
 		return nil, err
 	}
-
-	coins := sdk.NewCoins(msg.Coin)
-
-	if err := k.bankKeeper.SendCoinsFromAccountToModule(
-		ctx, sender, types.ModuleName, coins,
-	); err != nil {
+	if err := k.burnFrom(ctx, sender, sdk.NewCoins(msg.Coin)); err != nil {
 		return nil, err
 	}
-
-	err = k.bankKeeper.BurnCoins(ctx, types.ModuleName, coins)
-	if err != nil {
-		return nil, err
-	}
-
-	return &types.MsgBurnNativeResponse{}, err
+	return &types.MsgBurnNativeResponse{}, nil
 }
 
 // SudoSetDenomMetadata: sdk.Msg (TxMsg) enabling Nibiru's "sudoers" to change
@@ -369,6 +407,12 @@ func (k Keeper) SudoSetDenomMetadata(
 	}
 
 	ctx := sdk.UnwrapSDKContext(goCtx)
+	if _, active := k.ContractAddr(ctx); active {
+		_, err := k.executeContract(ctx, txMsg.Sender, "sudo_set_denom_metadata", map[string]any{
+			"metadata": txMsg.Metadata,
+		})
+		return &types.MsgSudoSetDenomMetadataResponse{}, err
+	}
 	// Stateless field validation was already performed in msg.ValidateBasic()
 	senderAddr, _ := sdk.AccAddressFromBech32(txMsg.Sender)
 	if err = k.sudoKeeper.CheckPermissions(senderAddr, ctx, sudo.RoleTFOper); err != nil {
