@@ -156,15 +156,20 @@ func (app *BaseApp) FilterPeerByID(info string) abci.ResponseQuery {
 // BeginBlock implements the ABCI application interface.
 func (app *BaseApp) BeginBlock(req sdk.RequestBeginBlock) (res sdk.ResponseBeginBlock) {
 	res = app.beginBlock(req)
+	if err := app.listenBeginBlock(req, res); err != nil {
+		panic(err)
+	}
+	return res
+}
 
-	// call the hooks with the BeginBlock messages
+// listenBeginBlock calls the hooks with the BeginBlock messages.
+func (app *BaseApp) listenBeginBlock(req sdk.RequestBeginBlock, res sdk.ResponseBeginBlock) error {
 	for _, streamingListener := range app.abciListeners {
 		if err := streamingListener.ListenBeginBlock(app.deliverState.ctx, req, res); err != nil {
-			panic(fmt.Errorf("BeginBlock listening hook failed, height: %d, err: %w", req.Header.Height, err))
+			return fmt.Errorf("BeginBlock listening hook failed, height: %d, err: %w", req.Header.Height, err)
 		}
 	}
-
-	return res
+	return nil
 }
 
 // beginBlock sets up the block's deliver state and runs the BeginBlocker. It

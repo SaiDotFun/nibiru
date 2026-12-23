@@ -336,6 +336,15 @@ func TestPowerCutAnywhere(t *testing.T) {
 	require.Positive(t, seen[Flat])
 }
 
+func TestARefusalAlsoAsksForTheStop(t *testing.T) {
+	stops := 0
+	app := newApp(t, dbm.NewMemDB())
+	AttachGate(app, 1, func() { stops++ })
+	require.Panics(t, func() { runBlock(app) })
+	require.Panics(t, func() { runBlock(app) })
+	require.Equal(t, 1, stops)
+}
+
 // The gate must hold even if nothing acts on the stop request.
 func TestGateRefusesTheSwitchHeight(t *testing.T) {
 	n, app := newStoppedNode(t)
