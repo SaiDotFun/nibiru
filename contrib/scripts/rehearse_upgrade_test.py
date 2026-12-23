@@ -3,6 +3,7 @@
 import io
 import pathlib
 import sys
+import tempfile
 import unittest
 from contextlib import redirect_stdout
 from unittest.mock import patch
@@ -40,15 +41,18 @@ laddr = "tcp://0.0.0.0:26656"
 
 
 class Ports(unittest.TestCase):
-    def test_nodes_do_not_share_ports(self):
-        used = [ru.port(i, k) for i in range(8) for k in ("p2p", "rpc", "abci", "grpc")]
+    def test_free_ports_are_distinct_and_bindable(self):
+        ports = ru.free_ports(4)
+        self.assertEqual([sorted(p) for p in ports], [sorted(ru.PORT_KINDS)] * 4)
+        used = [n for p in ports for n in p.values()]
         self.assertEqual(len(used), len(set(used)))
-        self.assertEqual(ru.port(0, "rpc"), 37057)
-        self.assertEqual(ru.port(2, "p2p"), 37256)
+        with ru.socket.socket() as s:
+            s.bind(("127.0.0.1", used[0]))
 
     def test_peers_skip_self(self):
         ids = ["a" * 40, "b" * 40, "c" * 40]
-        self.assertEqual(ru.peers(ids, 1), f"{'a' * 40}@127.0.0.1:37056,{'c' * 40}@127.0.0.1:37256")
+        self.assertEqual(ru.peers(ids, [5001, 5002, 5003], 1),
+                         f"{'a' * 40}@127.0.0.1:5001,{'c' * 40}@127.0.0.1:5003")
 
 
 class Toml(unittest.TestCase):
@@ -154,8 +158,82 @@ class Cli(unittest.TestCase):
             self.assertEqual(ru.main(["--base-ref", "a", "--new-ref", "b", "--validators", "2"]), 0)
         reh.assert_not_called()
         self.assertEqual([c[3] for c in calls], ["rev-parse", "rev-parse", "show"])
-        self.assertIn("node1: rpc 37157", out.getvalue())
+        self.assertIn("ports: free ports picked at run time", out.getvalue())
         self.assertIn("plan only; pass --run to execute", out.getvalue())
+
+
+class Proc:
+    def __init__(self, code=None):
+        self.code = code
+
+    def poll(self):
+        return self.code
+
+
+class Run(unittest.TestCase):
+    """Rehearsal steps against fake processes and a fake CLI; no nodes."""
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(ru.shutil.rmtree, self.tmp)
+        plan = ru.Plan("a", "b", 2, "rome-2a", self.tmp)
+        self.r = ru.Rehearsal(plan, self.tmp)
+        for i in range(2):
+            self.r.logs[i] = self.tmp / f"node{i}.log"
+            self.r.logs[i].write_text("started\n")
+        self.r.procs = {0: Proc(), 1: Proc()}
+        self.heights = {0: 10, 1: 10}
+        self.r.height = self.heights.get
+
+    def test_wait_fails_on_a_node_that_died_before_the_upgrade(self):
+        self.r.procs[1] = Proc(1)
+        with self.assertRaisesRegex(ru.Failed, "node1 exited"):
+            self.r.wait(20, [0, 1], timeout=5)
+
+    def test_wait_accepts_a_node_that_exited_at_the_upgrade_halt(self):
+        self.r.procs[1] = Proc(1)
+        self.r.logs[1].write_text('ERR UPGRADE "rome-2a" NEEDED at height: 31\n')
+        self.r.wait(10, [0, 1], timeout=5)
+
+    def fake_cli(self, deliver_code):
+        def cli(binary, i, *args, check=True):
+            if args[0] == "tx":
+                return 'gas estimate: 1\n{"height":"0","txhash":"AB12","code":0,"raw_log":"[]"}\n'
+            return '{"height":"12","txhash":"AB12","code":%d,"codespace":"sdk","raw_log":"out of gas"}' \
+                % deliver_code
+        return cli
+
+    def test_tx_fails_when_deliver_tx_fails(self):
+        self.r.chain, self.r.cli = "c", self.fake_cli(11)
+        with redirect_stdout(io.StringIO()), self.assertRaisesRegex(ru.Failed, "DeliverTx code 11"):
+            self.r.tx(pathlib.Path("nibid"), 0, "gov", "vote", "1", "yes")
+
+    def test_tx_passes_when_delivered(self):
+        self.r.chain, self.r.cli = "c", self.fake_cli(0)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.r.tx(pathlib.Path("nibid"), 0, "gov", "vote", "1", "yes")
+        self.assertIn("AB12 delivered at height 12", out.getvalue())
+
+    def test_tx_error(self):
+        self.assertIsNone(ru.tx_error({"code": 0}, "CheckTx"))
+        self.assertIn("CheckTx code 5", ru.tx_error({"code": 5, "raw_log": "x"}, "CheckTx"))
+
+
+class Cleanup(unittest.TestCase):
+    def test_only_the_run_dir_goes_and_only_after_a_pass(self):
+        with tempfile.TemporaryDirectory() as d:
+            workdir = pathlib.Path(d)
+            mine = workdir / "node0"
+            mine.mkdir()
+            run = pathlib.Path(tempfile.mkdtemp(prefix="run-", dir=workdir))
+            (run / "node0").mkdir()
+            self.assertFalse(ru.cleanup(run, passed=False, keep=False))
+            self.assertFalse(ru.cleanup(run, passed=True, keep=True))
+            self.assertTrue((run / "node0").is_dir())
+            self.assertTrue(ru.cleanup(run, passed=True, keep=False))
+            self.assertFalse(run.exists())
+            self.assertTrue(mine.is_dir())
 
 
 if __name__ == "__main__":

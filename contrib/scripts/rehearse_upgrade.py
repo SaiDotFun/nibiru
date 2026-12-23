@@ -12,9 +12,17 @@ restarts them on the new binary, then checks that:
   validate-genesis,
 - a node stopped for the export rejoins.
 
+Every transaction must pass both CheckTx and DeliverTx, and a node that exits
+before its upgrade halt fails the run. Nodes listen on free ports the OS
+picks at run time.
+
 If the new ref does not register the upgrade, the script adds
 InertStoreRetirement{}.Upgrade(NAME) to AllUpgrades in its copy of the tree.
 The repository itself is never changed.
+
+Binaries are cached in --workdir by commit. Each run makes a new run-*
+directory inside it for the trees, node homes and export, and deletes only
+that directory, only after a PASS, and not with --keep. A FAIL keeps it.
 
 Prints the plan and exits by default. Pass --run to execute:
 
@@ -34,6 +42,7 @@ import re
 import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -51,11 +60,25 @@ LOCALHOST_ERR = "connection identifier is not in the format: `connection-{N}`"
 ENV_KEYS = ("PATH", "HOME", "LANG", "GOPATH", "GOCACHE", "GOMODCACHE", "GOFLAGS", "TMPDIR")
 
 
+PORT_KINDS = ("p2p", "rpc", "abci", "grpc")
+
+
 # ---------------------------------------------------------------- pure parts
-def port(index: int, kind: str, base: int = 37000) -> int:
-    """Node `index` uses base + 100 * index + a fixed offset per service."""
-    offsets = {"p2p": 56, "rpc": 57, "abci": 58, "grpc": 90}
-    return base + 100 * index + offsets[kind]
+def free_ports(nodes: int) -> list[dict[str, int]]:
+    """One free port per service per node, all distinct: hold every socket
+    open while asking so the OS cannot hand out the same port twice."""
+    socks = []
+    try:
+        for _ in range(nodes * len(PORT_KINDS)):
+            s = socket.socket()
+            socks.append(s)
+            s.bind(("127.0.0.1", 0))
+        nums = [s.getsockname()[1] for s in socks]
+    finally:
+        for s in socks:
+            s.close()
+    k = len(PORT_KINDS)
+    return [dict(zip(PORT_KINDS, nums[i * k:(i + 1) * k])) for i in range(nodes)]
 
 
 def toml_set(text: str, section: str, key: str, value: str) -> str:
@@ -95,8 +118,36 @@ def retired_stores(retirement_go: str) -> list[str]:
     return names
 
 
-def peers(node_ids: list[str], index: int) -> str:
-    return ",".join(f"{nid}@127.0.0.1:{port(j, 'p2p')}" for j, nid in enumerate(node_ids) if j != index)
+def peers(node_ids: list[str], p2p_ports: list[int], index: int) -> str:
+    return ",".join(f"{nid}@127.0.0.1:{p}" for j, (nid, p) in enumerate(zip(node_ids, p2p_ports))
+                    if j != index)
+
+
+def last_json(out: str) -> dict:
+    """The last output line that parses as a JSON object."""
+    for line in reversed(out.splitlines()):
+        if line.startswith("{"):
+            try:
+                return json.loads(line)
+            except ValueError:
+                pass
+    raise ValueError("no JSON object in output")
+
+
+def tx_error(res: dict, stage: str) -> str | None:
+    """A message if the tx response `res` reports a failure at `stage`."""
+    if res.get("code", 0):
+        return f"{stage} code {res['code']} ({res.get('codespace', '')}): {res.get('raw_log', '')[:500]}"
+    return None
+
+
+def cleanup(run: pathlib.Path, passed: bool, keep: bool) -> bool:
+    """Delete this run's own directory after a PASS unless `keep`. Nothing
+    else in the workdir is touched. Returns whether it was deleted."""
+    if passed and not keep:
+        shutil.rmtree(run)
+        return True
+    return False
 
 
 def proposal(gov_addr: str, name: str, height: int) -> dict:
@@ -164,8 +215,7 @@ class Plan:
                  f"{self.validators} validators, db {self.db_backend}, workdir {self.workdir}"]
         for side in ("base", "new"):
             lines.append(f"build ({side}): " + shlex.join(self.build_argv(self.binary(side, commits[side]))))
-        for i in range(self.validators):
-            lines.append(f"node{i}: rpc {port(i, 'rpc')}, p2p {port(i, 'p2p')}, grpc {port(i, 'grpc')}")
+        lines.append("ports: free ports picked at run time")
         return lines
 
 
@@ -190,20 +240,26 @@ def sh(argv: list, cwd=None, check=True) -> str:
 
 
 class Rehearsal:
-    def __init__(self, plan: Plan):
-        self.p, self.procs = plan, {}
+    def __init__(self, plan: Plan, run: pathlib.Path):
+        self.p, self.run_dir, self.procs, self.logs = plan, run, {}, {}
+        self.ports = free_ports(plan.validators)
+
+    def port(self, i, kind):
+        return self.ports[i][kind]
+
+    def node(self, i):
+        return f"tcp://127.0.0.1:{self.port(i, 'rpc')}"
 
     def home(self, i):
-        return self.p.workdir / f"node{i}"
+        return self.run_dir / f"node{i}"
 
     def cli(self, binary, i, *args, check=True):
         return sh([binary, *args, "--home", self.home(i)], check=check)
 
     # -- trees and binaries
     def tree(self, ref: str, side: str, register: bool) -> pathlib.Path:
-        src = self.p.workdir / f"src-{side}"
-        shutil.rmtree(src, ignore_errors=True)
-        src.mkdir(parents=True)
+        src = self.run_dir / f"src-{side}"
+        src.mkdir()
         archive = subprocess.Popen(["git", "-C", str(REPO), "archive", ref], stdout=subprocess.PIPE)
         subprocess.run(["tar", "-x", "-C", str(src)], stdin=archive.stdout, check=True)
         if archive.wait():
@@ -226,7 +282,6 @@ class Rehearsal:
     def setup(self, base) -> list[str]:
         n, chain = self.p.validators, self.chain
         for i in range(n):
-            shutil.rmtree(self.home(i), ignore_errors=True)
             self.cli(base, i, "init", f"val{i}", "--chain-id", chain)
             self.cli(base, i, "keys", "add", "val", "--keyring-backend", "test")
         self.cli(base, 0, "keys", "add", "grantee", "--keyring-backend", "test")
@@ -242,7 +297,7 @@ class Rehearsal:
             if i:
                 shutil.copy(g0, self.home(i) / "config/genesis.json")
             self.cli(base, i, "genesis", "gentx", "val", "900000000unibi", "--chain-id", chain,
-                     "--keyring-backend", "test", "--ip", "127.0.0.1", "--p2p-port", str(port(i, "p2p")))
+                     "--keyring-backend", "test", "--ip", "127.0.0.1", "--p2p-port", str(self.port(i, "p2p")))
             if i:
                 for f in (self.home(i) / "config/gentx").glob("*.json"):
                     shutil.copy(f, gentx / f.name)
@@ -252,7 +307,7 @@ class Rehearsal:
         for i in range(n):
             if i:
                 shutil.copy(g0, self.home(i) / "config/genesis.json")
-            self.configure(i, peers(ids, i))
+            self.configure(i, peers(ids, [self.port(j, "p2p") for j in range(n)], i))
         return addrs
 
     def node_id(self, base, i):
@@ -265,22 +320,23 @@ class Rehearsal:
     def configure(self, i, peer_list):
         c, a = self.home(i) / "config/config.toml", self.home(i) / "config/app.toml"
         ct, at = c.read_text(), a.read_text()
-        for sec, k, v in [("rpc", "laddr", f'"tcp://127.0.0.1:{port(i, "rpc")}"'), ("rpc", "pprof_laddr", '""'),
-                          ("p2p", "laddr", f'"tcp://127.0.0.1:{port(i, "p2p")}"'),
+        for sec, k, v in [("rpc", "laddr", f'"tcp://127.0.0.1:{self.port(i, "rpc")}"'), ("rpc", "pprof_laddr", '""'),
+                          ("p2p", "laddr", f'"tcp://127.0.0.1:{self.port(i, "p2p")}"'),
                           ("p2p", "persistent_peers", f'"{peer_list}"'), ("p2p", "addr_book_strict", "false"),
                           ("p2p", "allow_duplicate_ip", "true"),
-                          ("", "proxy_app", f'"tcp://127.0.0.1:{port(i, "abci")}"'),
+                          ("", "proxy_app", f'"tcp://127.0.0.1:{self.port(i, "abci")}"'),
                           ("", "db_backend", f'"{self.p.db_backend}"'), ("consensus", "timeout_commit", '"1s"')]:
             ct = toml_set(ct, sec, k, v)
         for sec, k, v in [("", "minimum-gas-prices", '"0unibi"'), ("api", "enable", "false"),
-                          ("grpc", "address", f'"127.0.0.1:{port(i, "grpc")}"'), ("grpc-web", "enable", "false"),
+                          ("grpc", "address", f'"127.0.0.1:{self.port(i, "grpc")}"'), ("grpc-web", "enable", "false"),
                           ("json-rpc", "enable", "false")]:
             at = toml_set(at, sec, k, v)
         c.write_text(ct)
         a.write_text(at)
 
     def start(self, binary, i, tag):
-        out = open(self.p.workdir / f"node{i}-{tag}.log", "w")
+        self.logs[i] = self.run_dir / f"node{i}-{tag}.log"
+        out = open(self.logs[i], "w")
         self.procs[i] = subprocess.Popen([str(binary), "start", "--home", str(self.home(i))],
                                          stdout=out, stderr=subprocess.STDOUT, env=env(),
                                          start_new_session=True)
@@ -299,7 +355,7 @@ class Rehearsal:
             self.stop(i)
 
     def rpc(self, i, path):
-        with urllib.request.urlopen(f"http://127.0.0.1:{port(i, 'rpc')}/{path}", timeout=5) as r:
+        with urllib.request.urlopen(f"http://127.0.0.1:{self.port(i, 'rpc')}/{path}", timeout=5) as r:
             return json.load(r)
 
     def height(self, i):
@@ -311,12 +367,19 @@ class Rehearsal:
     def app_hash(self, i, h):
         return self.rpc(i, f"block?height={h}")["result"]["block"]["header"]["app_hash"]
 
+    def halted(self, i):
+        """Whether node i's current log shows the upgrade halt."""
+        return f'UPGRADE "{self.p.upgrade}" NEEDED' in self.logs[i].read_text(errors="replace")
+
     def wait(self, h, nodes, timeout=300):
+        """Wait until every node reaches height h. A node that exited counts
+        only if it halted for the upgrade; any other exit fails the run."""
         end = time.time() + timeout
         while time.time() < end:
-            if all(self.height(i) >= h for i in nodes):
-                return
-            if any(self.procs[i].poll() is not None for i in nodes):
+            for i in nodes:
+                if self.procs[i].poll() is not None and not self.halted(i):
+                    raise Failed(f"node{i} exited before height {h}; see {self.logs[i]}")
+            if all(self.procs[i].poll() is not None or self.height(i) >= h for i in nodes):
                 return
             time.sleep(1)
         raise Failed(f"timeout at height {h}: {[self.height(i) for i in nodes]}")
@@ -335,12 +398,30 @@ class Rehearsal:
     def tx(self, binary, i, *args):
         log("CMD", binary.name, "tx", *args)
         out = self.cli(binary, i, "tx", *args, "--from", "val", "--keyring-backend", "test",
-                       "--chain-id", self.chain, "--node", f"tcp://127.0.0.1:{port(i, 'rpc')}",
+                       "--chain-id", self.chain, "--node", self.node(i),
                        "--yes", "--gas", "500000", "--fees", "25000unibi", "--output", "json")
-        code = re.search(r'"code":(\d+)', out)
-        if '"txhash"' not in out or (code and code.group(1) != "0"):
-            raise Failed(f"tx {args}: {out[-1500:]}")
-        time.sleep(3)
+        try:
+            res = last_json(out)
+        except ValueError:
+            raise Failed(f"tx {args}: {out[-1500:]}") from None
+        err = tx_error(res, "CheckTx")
+        if err or not res.get("txhash"):
+            raise Failed(f"tx {args}: {err or out[-1500:]}")
+        end = time.time() + 30
+        while time.time() < end:
+            q = self.cli(binary, i, "q", "tx", res["txhash"], "--node", self.node(i), "--output", "json",
+                         check=False)
+            try:
+                done = last_json(q)
+            except ValueError:
+                time.sleep(1)
+                continue
+            err = tx_error(done, "DeliverTx")
+            if err:
+                raise Failed(f"tx {args} {res['txhash']}: {err}")
+            log(f"tx {res['txhash']} delivered at height {done.get('height')}")
+            return
+        raise Failed(f"tx {args} {res['txhash']} not in a block after 30s")
 
     # -- the rehearsal
     def run(self, base, new, retired):
@@ -354,11 +435,11 @@ class Rehearsal:
         if "feegrant" in retired:
             self.tx(base, 0, "feegrant", "grant", addrs[0], grantee)
             self.step("feegrant granted")
-        acc = json.loads(self.cli(base, 0, "q", "auth", "module-account", "gov", "--node",
-                                  f"tcp://127.0.0.1:{port(0, 'rpc')}", "--output", "json"))["account"]
+        acc = json.loads(self.cli(base, 0, "q", "auth", "module-account", "gov", "--node", self.node(0),
+                                  "--output", "json"))["account"]
         gov_addr = acc.get("base_account", acc)["address"]
         upgrade_h = self.height(0) + self.p.upgrade_delay
-        prop = self.p.workdir / "proposal.json"
+        prop = self.run_dir / "proposal.json"
         prop.write_text(json.dumps(proposal(gov_addr, up, upgrade_h)))
         self.tx(base, 0, "gov", "submit-proposal", str(prop))
         self.step(f"proposal 1 submitted ({up} at {upgrade_h})")
@@ -371,8 +452,7 @@ class Rehearsal:
         self.wait(upgrade_h - 1, all_nodes, timeout=240)
         halted, end = set(), time.time() + 90
         while time.time() < end and len(halted) < n:
-            halted |= {i for i in all_nodes
-                       if f'UPGRADE "{up}" NEEDED' in (self.p.workdir / f"node{i}-base.log").read_text()}
+            halted |= {i for i in all_nodes if self.halted(i)}
             time.sleep(1)
         if len(halted) < n:
             raise Failed(f"only nodes {sorted(halted)} halted for {up}")
@@ -383,9 +463,6 @@ class Rehearsal:
         for i in all_nodes:
             self.start(new, i, "new")
         self.wait(upgrade_h + 10, all_nodes)
-        dead = [i for i in all_nodes if self.procs[i].poll() is not None]
-        if dead:
-            raise Failed(f"new binary exited on nodes {dead}; see node{dead[0]}-new.log")
         check_h = upgrade_h + 5
         for i in all_nodes:
             log(f"STEP upgraded | node{i} app_hash at {upgrade_h + 1}: {self.app_hash(i, upgrade_h + 1)}"
@@ -401,7 +478,7 @@ class Rehearsal:
         self.stop(0)
         if n > 1:
             self.step("before export, node0 stopped", 1)
-        exported = self.p.workdir / "export.json"
+        exported = self.run_dir / "export.json"
         log("CMD", new.name, "export --output-document", exported.name)
         self.cli(new, 0, "export", "--output-document", str(exported))
         state = json.loads(exported.read_text())
@@ -444,11 +521,12 @@ def parse(argv=None) -> tuple[Plan, argparse.Namespace]:
     ap.add_argument("--upgrade-delay", type=int, default=25, help="blocks from proposal to upgrade")
     ap.add_argument("--db-backend", default="pebbledb", choices=["pebbledb", "goleveldb"])
     ap.add_argument("--workdir", type=pathlib.Path,
-                    default=pathlib.Path(tempfile.gettempdir()) / "rehearse-upgrade")
+                    default=pathlib.Path(tempfile.gettempdir()) / "rehearse-upgrade",
+                    help="binary cache; each run uses a new run-* directory inside it")
     ap.add_argument("--build-prefix", default="", help="command to wrap go build in, e.g. a slot runner")
     ap.add_argument("--wasmvm-lib", type=pathlib.Path, help="libwasmvm .so to copy into both trees")
     ap.add_argument("--rebuild", action="store_true", help="rebuild binaries that exist for a commit")
-    ap.add_argument("--keep", action="store_true", help="keep trees, node homes and export after the run")
+    ap.add_argument("--keep", action="store_true", help="keep the run directory after a PASS too")
     ap.add_argument("--run", action="store_true", help="execute; without it, print the plan")
     a = ap.parse_args(argv)
     if a.validators < 1:
@@ -473,7 +551,8 @@ def main(argv=None) -> int:
         log("plan only; pass --run to execute")
         return 0
     plan.workdir.mkdir(parents=True, exist_ok=True)
-    r = Rehearsal(plan)
+    run = pathlib.Path(tempfile.mkdtemp(prefix="run-", dir=plan.workdir))
+    r, passed = Rehearsal(plan, run), False
     try:
         base_src = r.tree(plan.base_ref, "base", register=False)
         new_src = r.tree(plan.new_ref, "new", register=True)
@@ -481,6 +560,7 @@ def main(argv=None) -> int:
         r.build(base_src, base, a.rebuild)
         r.build(new_src, new, a.rebuild)
         r.run(base, new, retired)
+        passed = True
         log("RESULT: PASS")
         return 0
     except Failed as e:
@@ -488,12 +568,8 @@ def main(argv=None) -> int:
         return 1
     finally:
         r.stop_all()
-        if not a.keep:
-            for p in [*plan.workdir.glob("src-*"), *plan.workdir.glob("node[0-9]*")]:
-                if p.is_dir():
-                    shutil.rmtree(p, ignore_errors=True)
-            for p in plan.workdir.glob("export*.json"):
-                p.unlink()
+        if not cleanup(run, passed, a.keep):
+            log("kept", run)
 
 
 if __name__ == "__main__":
