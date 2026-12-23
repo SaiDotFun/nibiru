@@ -4,23 +4,26 @@ U is the first block on the flat store. The node stops by itself after U-1, so a
 a copy of its stopped home, started on IAVL without the switch flags. Stop the copy
 before the node starts again: both have the same validator key.
 
-    ask = SwitchQueries(check, bank=OTHER, wasm=contract, evm=evm.token,
-                        slot=evm.slots["balance"], holder=evm.addr)
-    ask.same(iavl_copy, [U - 2, U - 1])        # remembers the answers
-    ask.traces(iavl_copy, [blocks with EVM transactions, below U])
-    ask.same(net, [U - 2, U - 1, U, U + 1])    # on flat, with the old application.db
-    ask.traces(net, [the same blocks])
-    ask.pruned(net, [a height that IAVL pruned, below the flat history])
-    ask.same(net, ...)                         # again after new blocks and each kill
+    ASK="switch_queries.py --known answers.json --bank ADDR --wasm COUNTER
+         --evm ERC20 --slot SLOT --holder 0xADDR --host 127.0.0.10"
+    $ASK same U-2 U-1             # the IAVL copy; writes answers.json
+    $ASK traces BLOCK...          # the copy; blocks below U with EVM transactions
+    $ASK same U-2 U-1 U U+1       # the node on flat, with --flat-old-heights
+    $ASK traces BLOCK...
+    $ASK pruned HEIGHT...         # heights that neither store has
+    $ASK same ...                 # again after new blocks and each kill
+
+Heights are numbers. From Python, use SwitchQueries with the same methods. SLOT is
+the holder's balance: `cast index address HOLDER 3` for WNIBI.
 
 Send transactions until the node stops and right after it starts, or neighboring
-heights give the same answers and a wrong height goes unnoticed.
-
-U and U+1 have no answer from before the switch. There the three ways to ask must
-agree, and later rounds must repeat the first one. For `pruned`, run `nibid prune` on
-the home while the node is stopped at U-1. Start nodes with `--json-rpc.api
-eth,net,web3,debug`. Needs curl with HTTP/2.
+heights give the same answers and a wrong height goes unnoticed. U and U+1 have no
+answer from before the switch: there gRPC and ABCI must agree, and later rounds must
+repeat the first one. To get pruned heights, run `nibid prune custom
+--pruning-keep-recent N` on the home while the node is stopped at U-1. Start nodes
+with `--json-rpc.api eth,net,web3,debug`. Needs curl with HTTP/2.
 """
+import argparse
 import base64
 import json
 import os
@@ -29,7 +32,7 @@ import tempfile
 import urllib.parse
 import urllib.request
 
-from localnet import grpc_port
+from localnet import Localnet, check, finish, grpc_port
 
 BALANCE = "/cosmos.bank.v1beta1.Query/Balance"
 CONTRACT = "/cosmwasm.wasm.v1.Query/SmartContractState"
@@ -80,10 +83,11 @@ def grpc(address, method, request, height):
 
 class SwitchQueries:
     """check is localnet.py's check. bank is an account; wasm the counter contract;
-    evm an ERC-20, slot one of its storage slots, and holder an EVM account."""
+    evm an ERC-20, slot one of its storage slots, and holder an EVM account. known
+    holds the first answers."""
 
-    def __init__(self, check, bank, wasm, evm, slot, holder):
-        self.check, self.known = check, {}
+    def __init__(self, check, bank, wasm, evm, slot, holder, known=None):
+        self.check, self.known = check, {} if known is None else known
         balance_of = {"to": evm, "data": "0x70a08231" + holder[2:].lower().zfill(64)}
         self.requests = {
             "balance": (BALANCE, message(bank, "unibi")),
@@ -145,7 +149,7 @@ class SwitchQueries:
             except Exception as e:
                 self.check(False, f"{what}: {name}: {type(e).__name__}: {str(e)[:300]}")
                 continue
-            self.compare(("height", height), what, now)
+            self.compare(f"height {height}", what, now)
             for name in self.requests:
                 self.check(now[f"gRPC {name}"] == now[f"ABCI {name}"],
                            f"{what}: gRPC and ABCI give the same {name}")
@@ -161,7 +165,7 @@ class SwitchQueries:
                 self.check(False, f"{what}: {type(e).__name__}: {str(e)[:300]}")
                 continue
             if self.check(now, f"{what}: it has EVM transactions"):
-                self.compare(("trace", block), what, now)
+                self.compare(f"trace {block}", what, now)
 
     def pruned(self, net, heights):
         """Every path gives an error, not a missing or an old value."""
@@ -177,3 +181,27 @@ class SwitchQueries:
                     wrong[name] = f"{type(e).__name__}: {e}"
             self.check(not wrong, f"{net.host} refuses pruned height {height}"
                        + "".join(f"; {name}: {why}" for name, why in wrong.items()))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--known", required=True, help="file with the first answers")
+    for name in ("host", "bank", "wasm", "evm", "slot", "holder"):
+        ap.add_argument(f"--{name}", required=True)
+    ap.add_argument("step", choices=("same", "traces", "pruned"))
+    ap.add_argument("heights", type=int, nargs="+")
+    a = ap.parse_args()
+    known = {}
+    if os.path.exists(a.known):
+        with open(a.known) as f:
+            known = json.load(f)
+    ask = SwitchQueries(check, a.bank, a.wasm, a.evm, a.slot, a.holder, known)
+    getattr(ask, a.step)(Localnet("", "", a.host), a.heights)
+    with open(a.known, "w") as f:
+        json.dump(known, f, indent=1)
+    finish()
+
+
+if __name__ == "__main__":
+    main()
