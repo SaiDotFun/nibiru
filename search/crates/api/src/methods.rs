@@ -30,6 +30,14 @@ pub struct Method {
     pub search: bool,
 }
 
+impl Method {
+    /// A `tx` call without a proof reads a few keys, so slow searches must not
+    /// keep it waiting.
+    pub(crate) fn needs_place(&self, args: &Args) -> bool {
+        self.search && (self.name != "tx" || args.bool("prove").unwrap_or(false))
+    }
+}
+
 pub const METHODS: &[Method] = &[
     Method {
         name: "tx",

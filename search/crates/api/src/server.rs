@@ -211,7 +211,7 @@ impl<E: Engine + 'static> Server<E> {
     /// really ends, even if the client leaves.
     async fn call(self: Arc<Self>, method: &'static Method, args: Args) -> Result<String, Failure> {
         let limit = self.limits.search_time;
-        let place = if method.search {
+        let place = if method.needs_place(&args) {
             let wait = self.searches.clone().acquire_owned();
             match tokio::time::timeout(limit, wait).await {
                 Ok(place) => Some(place.expect("never closed")),
