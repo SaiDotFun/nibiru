@@ -78,13 +78,13 @@ impl Call {
 /// Bank metadata, which Go writes to the contract without its empty fields.
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
-struct Metadata {
+pub(crate) struct Metadata {
     #[serde(skip_serializing_if = "String::is_empty")]
     description: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     denom_units: Vec<DenomUnit>,
     #[serde(skip_serializing_if = "String::is_empty")]
-    base: String,
+    pub base: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     display: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -175,8 +175,14 @@ impl Metadata {
         ])
     }
 
+    pub(crate) fn save(self, store: &mut dyn KvWrite) -> wasm::Result<()> {
+        let key = [&[1], self.base.as_bytes()].concat();
+        let record = bank::Metadata::from(self).encode_to_vec();
+        Ok(store.set(&store_key("bank", &key), &record)?)
+    }
+
     /// `Metadata.Validate` of Go's bank.
-    fn validate(&self) -> Result<(), String> {
+    pub(crate) fn validate(&self) -> Result<(), String> {
         for (name, text) in [("name", &self.name), ("symbol", &self.symbol)] {
             if text.trim().is_empty() {
                 return Err(format!("{name} field cannot be blank"));
@@ -657,11 +663,7 @@ pub(crate) fn apply_bank_message(
             ensure_account(store)?;
             events.extend(NativeBank.burn(store, &module, &coins)?);
         }
-        BankMessage::SetDenomMetadata { metadata } => {
-            let key = [&[1], metadata.base.as_bytes()].concat();
-            let record = bank::Metadata::from(metadata).encode_to_vec();
-            store.set(&store_key("bank", &key), &record)?;
-        }
+        BankMessage::SetDenomMetadata { metadata } => metadata.save(store)?,
     }
     Ok(())
 }

@@ -73,7 +73,8 @@ pub fn from_bech32(text: &str) -> Result<Vec<u8>> {
     parse_bech32(text, ACCOUNT)
 }
 
-pub(crate) fn parse_bech32(text: &str, prefix: &str) -> Result<Vec<u8>> {
+/// [`from_bech32`] for another prefix, such as `nibivaloper`.
+pub fn parse_bech32(text: &str, prefix: &str) -> Result<Vec<u8>> {
     decode(text, prefix)
         .ok_or_else(|| internal(format!("invalid {prefix} address {text:?}")))
 }

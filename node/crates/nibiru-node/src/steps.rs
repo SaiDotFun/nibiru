@@ -112,11 +112,11 @@ pub(crate) fn sudo_text(
     Ok((data, events))
 }
 
-/// Whether the contract itself returned this error. Any other failure of a
-/// call can be a fault of this node.
+/// Whether the contract itself returned this error. Go stops at any other
+/// failure of the call.
 fn is_refusal(error: &wasm::Error) -> bool {
-    // shortcut: the Wasm host gives its own failures the same code, so this
-    // compares their texts. Use an error kind once the host has one.
+    // shortcut: the VM's failures have the same code, so this compares their
+    // texts. Use an error kind once the host has one for them.
     const HOST_FAILURES: [&str; 4] = [
         "Error calling the VM",
         "Caught panic",
@@ -360,16 +360,40 @@ fn distribution_message(fees: &[Coin], votes: &[VoteInfo]) -> Result<Value> {
     } }))
 }
 
+/// The sender, if `events[i]` ends a bank send. Bank emits `transfer`, then
+/// `wei_change` when unibi moves, then a `message` that names the sender. Wasm
+/// drops that message from a contract's sends.
+fn send_end(events: &[Event], i: usize) -> Option<String> {
+    let is_wei = |event: &Event| event.kind == "wei_change";
+    let transfer = if is_wei(&events[i]) {
+        events.get(i.checked_sub(1)?)?
+    } else if events.get(i + 1).is_some_and(is_wei) {
+        return None;
+    } else {
+        &events[i]
+    };
+    let sender = transfer.attributes.iter().find(|(key, _)| key == "sender");
+    let sender = sender.filter(|_| transfer.kind == "transfer")?;
+    Some(sender.1.clone())
+}
+
 /// Gives the contract's events the names and attributes of the module it
-/// replaces, after the bank's events.
+/// replaces, after the bank's events. Each bank send gets back the message
+/// event that Wasm drops.
 pub(crate) fn distribution_events(events: Vec<Event>) -> Vec<Event> {
     let (mut other, mut own) = (vec![], vec![]);
-    for event in events {
+    let senders: Vec<_> =
+        (0..events.len()).map(|i| send_end(&events, i)).collect();
+    for (event, sender) in events.into_iter().zip(senders) {
         let Some(name) = event.kind.strip_prefix("wasm-") else {
             let host = ["wasm", "execute", "sudo", "reply"];
             if !host.contains(&event.kind.as_str()) {
                 other.push(event);
             }
+            other.extend(sender.map(|sender| Event {
+                kind: "message".into(),
+                attributes: vec![("sender".into(), sender)],
+            }));
             continue;
         };
         let mut attributes = event.attributes;
@@ -1035,6 +1059,28 @@ pub(crate) mod tests {
             event("commission", &[("amount", ""), ("validator", "v")]),
             event("rewards", &[("amount", "2"), ("validator", "v")]),
             event("set_withdraw_address", &[]),
+        ];
+        assert_eq!(distribution_events(events), want);
+    }
+
+    #[test]
+    fn a_send_of_distribution_names_its_sender() {
+        let transfer = |from| event("transfer", &[("sender", from)]);
+        let message = |from| event("message", &[("sender", from)]);
+        let wei = event("wei_change", &[]);
+        let events = vec![
+            transfer("a"),
+            wei.clone(),
+            transfer("b"),
+            event("burn", &[]),
+        ];
+        let want = [
+            transfer("a"),
+            wei,
+            message("a"),
+            transfer("b"),
+            message("b"),
+            event("burn", &[]),
         ];
         assert_eq!(distribution_events(events), want);
     }

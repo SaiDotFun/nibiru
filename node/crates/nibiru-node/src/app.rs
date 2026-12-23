@@ -71,7 +71,6 @@ pub struct NodeApp {
     /// Set by `finalize_block`, written by `commit`.
     staged: Mutex<Option<Staged>>,
     pub(crate) check: Mutex<Check>,
-    code_dir: PathBuf,
     snapshots: Option<NodeSnapshots>,
 }
 
@@ -126,7 +125,6 @@ impl NodeApp {
         config: Config,
         codes: &[Vec<u8>],
     ) -> crate::Result<Self> {
-        let code_dir = snapshots::code_dir(&config.wasm_dir);
         let wasm = wasm::Config {
             dir: config.wasm_dir,
             memory_cache_mib: 100,
@@ -137,7 +135,7 @@ impl NodeApp {
             modules.wasm.restore_code(code)?;
         }
         let state = QueryState::open(&store, None)?;
-        snapshots::check_codes(&code_dir, &*state.view)?;
+        snapshots::check_codes(&modules.wasm, &*state.view)?;
         modules.wasm.load_pinned(&*state.view)?;
         let check = Mutex::new(Check::new(state, Batch::new())?);
         Ok(Self {
@@ -147,7 +145,6 @@ impl NodeApp {
             genesis: Mutex::default(),
             staged: Mutex::default(),
             check,
-            code_dir,
             snapshots: None,
         })
     }
@@ -171,7 +168,7 @@ impl NodeApp {
     /// Goes on from the state that a snapshot just filled.
     fn start_restored(&self) -> crate::Result<()> {
         let state = QueryState::open(&self.store, None)?;
-        snapshots::check_codes(&self.code_dir, &*state.view)?;
+        snapshots::check_codes(&self.modules.wasm, &*state.view)?;
         self.modules.wasm.load_pinned(&*state.view)?;
         *lock(&self.check)? = Check::new(state, Batch::new())?;
         Ok(())
@@ -479,7 +476,7 @@ impl Application for NodeApp {
         let state = QueryState::open(&self.store, None)?;
         *lock(&self.check)? = Check::new(state, Batch::new())?;
         if let Some(snapshots) = &self.snapshots {
-            snapshots.after_block(&self.store, &self.code_dir)?;
+            snapshots.after_block(&self.store, &self.modules.wasm)?;
         }
         Ok(ResponseCommit::default())
     }

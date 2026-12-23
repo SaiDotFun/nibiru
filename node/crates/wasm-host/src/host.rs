@@ -25,7 +25,7 @@ use crate::proto::{
     ContractCodeHistoryEntry, ContractInfo, HistoryOperation, Params,
 };
 use crate::query::ChainQuery;
-use crate::vm::{vm_error, Entry, VmCache};
+use crate::vm::{wrap_vm_error, Entry, VmCache};
 use crate::wire::{self, Response};
 use crate::{address, keys};
 
@@ -105,18 +105,29 @@ pub trait Chain: Send + Sync {
     ) -> Result<()>;
 
     /// Applies a native operation from the contract registered for `role` in
-    /// any other call. `signer` is who signed the call of exactly this
-    /// contract, if [`WasmHost::call_role`] was given one.
+    /// any other call.
     fn role_effect(
         &self,
         ctx: &Ctx,
-        signer: Option<&[u8]>,
+        caller: RoleCaller,
         store: &mut dyn KvWrite,
         gas: &mut dyn GasMeter,
         events: &mut Vec<Event>,
         role: &str,
         msg: &RawValue,
     ) -> Result<()>;
+}
+
+/// The running call of a contract with a role.
+#[derive(Clone, Copy)]
+pub struct RoleCaller<'a> {
+    pub contract: &'a [u8],
+    /// Who signed the call of exactly this contract. `None` when another
+    /// contract made the call.
+    pub signer: Option<&'a [u8]>,
+    /// The module made the call, with [`WasmHost::call_role`], and not a
+    /// `MsgExecuteContract`.
+    pub from_module: bool,
 }
 
 /// Where a call runs.
@@ -135,6 +146,8 @@ pub struct Ctx<'a> {
     /// Who signed the call of the running contract. Whatever that contract
     /// starts has no signer, not even a call back to itself.
     pub(crate) signer: Option<&'a [u8]>,
+    /// A running contract started this.
+    pub(crate) nested: bool,
 }
 
 /// A call whose native events are kept apart from the Wasm events.
@@ -161,6 +174,7 @@ impl<'a> Ctx<'a> {
             callback: None,
             role_call: None,
             signer: None,
+            nested: false,
         }
     }
 
@@ -170,9 +184,19 @@ impl<'a> Ctx<'a> {
     }
 
     /// For what the running contract starts.
-    pub(crate) fn without_signer(&self) -> Self {
+    pub(crate) fn nested(&self) -> Self {
         Self {
             signer: None,
+            nested: true,
+            ..self.clone()
+        }
+    }
+
+    /// For a `MsgExecuteContract` of `sender`, who signed only if no contract
+    /// sent the message.
+    pub(crate) fn signed_by(&self, sender: &'a [u8]) -> Self {
+        Self {
+            signer: (!self.nested).then_some(sender),
             ..self.clone()
         }
     }
@@ -267,6 +291,8 @@ fn decode<M: Message + Default>(bytes: &[u8]) -> Result<M> {
 pub struct Config {
     /// Holds contract code and compiled modules. Only the node may write it.
     pub dir: PathBuf,
+    /// Must stay well above the size of the largest compiled module. Use 100,
+    /// the Go node's default.
     pub memory_cache_mib: usize,
     /// Governance account, which may change any contract.
     pub authority: String,
@@ -343,6 +369,15 @@ impl WasmHost {
         self.save_code(wasm, false)
     }
 
+    /// The Wasm bytes of stored code, for queries, export and snapshots. It
+    /// checks them against `code_hash`.
+    pub fn code(&self, code_hash: &[u8]) -> Result<Vec<u8>> {
+        Checksum::try_from(code_hash)
+            .map_err(Into::into)
+            .and_then(|checksum| self.cache.load_wasm(&checksum))
+            .map_err(|e| Error::Store(e.to_string()))
+    }
+
     /// Compiles and saves code. It is on disk when this returns, so committed
     /// state never names a file that a power loss can take away.
     fn save_code(&self, wasm: &[u8], check: bool) -> Result<Vec<u8>> {
@@ -353,7 +388,7 @@ impl WasmHost {
         let checksum = self
             .cache
             .store_code(wasm, check, !saved)
-            .map_err(|e| wasm::CREATE_FAILED.wrap(vm_error(e)))?;
+            .map_err(|e| wrap_vm_error(&wasm::CREATE_FAILED, e))?;
         sync(&path)?;
         sync(&self.code_dir)?;
         Ok(checksum.into())
@@ -363,18 +398,15 @@ impl WasmHost {
         Checksum::try_from(code_hash)
             .map_err(Into::into)
             .and_then(|checksum| self.cache.pin(&checksum))
-            .map_err(|e| wasm::PIN_FAILED.wrap(vm_error(e)))
+            .map_err(|e| wrap_vm_error(&wasm::PIN_FAILED, e))
     }
 
-    pub(crate) fn has_ibc_entry_points(
-        &self,
-        code_hash: &[u8],
-    ) -> Result<bool, String> {
+    fn has_ibc_entry_points(&self, code_hash: &[u8]) -> Result<bool> {
         Checksum::try_from(code_hash)
             .map_err(Into::into)
             .and_then(|checksum| self.cache.analyze(&checksum))
             .map(|report| report.has_ibc_entry_points)
-            .map_err(vm_error)
+            .map_err(|e| wrap_vm_error(&wasm::MIGRATION_FAILED, e))
     }
 
     // Records
@@ -591,7 +623,7 @@ impl WasmHost {
         Checksum::try_from(info.code_hash.as_slice())
             .map_err(Into::into)
             .and_then(|checksum| self.cache.unpin(&checksum))
-            .map_err(|e| wasm::UNPIN_FAILED.wrap(vm_error(e)))?;
+            .map_err(|e| wrap_vm_error(&wasm::UNPIN_FAILED, e))?;
         state.kv().delete(&keys::pinned(id))?;
         state.emit("unpin_code", &[("code_id", &id.to_string())]);
         Ok(())
@@ -839,6 +871,7 @@ impl WasmHost {
         let ctx = &Ctx {
             role_call: Some(&call),
             signer,
+            nested: signer.is_none() && ctx.nested,
             ..ctx.clone()
         };
         let data = match signer {
@@ -909,9 +942,7 @@ impl WasmHost {
         if !policy.can_instantiate(&code.instantiate_config, caller)? {
             return Err(sdk::UNAUTHORIZED.wrap("to use new code"));
         }
-        let has_ibc = self
-            .has_ibc_entry_points(&code.code_hash)
-            .map_err(|e| wasm::MIGRATION_FAILED.wrap(e))?;
+        let has_ibc = self.has_ibc_entry_points(&code.code_hash)?;
         if !has_ibc && !info.ibc_port_id.is_empty() {
             return Err(wasm::MIGRATION_FAILED.wrap("requires ibc callbacks"));
         }

@@ -655,5 +655,5 @@ fn a_node_restored_from_a_snapshot_runs_the_next_block() {
     let code = std::fs::read_dir(codes).unwrap().next().unwrap().unwrap();
     std::fs::remove_file(code.path()).unwrap();
     let error = NodeApp::open(other.path(), vec![]).err().unwrap();
-    assert!(error.to_string().contains("no Wasm code"), "{error}");
+    assert!(error.to_string().contains("Wasm code "), "{error}");
 }

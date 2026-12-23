@@ -24,6 +24,7 @@ mod genesis_contracts;
 mod genesis_evm;
 mod genesis_wasm;
 mod gov;
+mod grants;
 mod hooks;
 mod localnet;
 mod messages;

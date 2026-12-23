@@ -10,9 +10,10 @@ use prost::Message;
 use prost_types::Timestamp;
 use serde::{Deserialize, Deserializer};
 
+use crate::messages::parse_address;
 use crate::queries::{
-    address as parse_address, contract_store, from_json, from_proto, from_text,
-    paginate, request, status, PageRequest,
+    contract_store, from_json, from_proto, from_text, paginate, request, status,
+    PageRequest,
 };
 use crate::{Error, Result};
 

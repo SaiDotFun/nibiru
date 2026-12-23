@@ -30,24 +30,14 @@ const DAY: &str = "day";
 /// fault of this node is returned as an error instead, because the other nodes
 /// did not have it.
 pub(crate) fn tolerate(error: wasm::Error) -> Result<String> {
-    // shortcut: the Wasm host reports a missing or damaged code file like a
-    // failure of the contract, so this compares texts. Use an error kind once
-    // the host has one.
-    const VM: &str = "Error calling the VM: ";
-    const OF_THE_CONTRACT: [&str; 3] =
-        ["Aborted: ", "Error executing Wasm: ", "Ran out of gas"];
-    let text = error.to_string();
-    let is_fault = match &error {
-        wasm::Error::Store(_) | wasm::Error::Panic(_) => true,
-        wasm::Error::OutOfGas => false,
-        wasm::Error::Abci { .. } => text.split(VM).skip(1).any(|cause| {
-            !OF_THE_CONTRACT.iter().any(|own| cause.starts_with(own))
-        }),
-    };
-    if is_fault {
-        return Err(Error::Node(text));
+    match error {
+        wasm::Error::Store(_) | wasm::Error::Panic(_) => {
+            Err(Error::Node(error.to_string()))
+        }
+        wasm::Error::OutOfGas | wasm::Error::Abci { .. } => {
+            Ok(error.to_string())
+        }
     }
-    Ok(text)
 }
 
 /// Starts the epochs that are due. Each one that ends runs the mint callback
