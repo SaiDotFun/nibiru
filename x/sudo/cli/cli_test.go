@@ -110,7 +110,6 @@ func (s *TestSuite) SetupSuite() {
 // ———————————————————————————————————————————————————————————————————
 
 func (s *TestSuite) TestCmdUpdateRoleMembers() {
-	initial := s.querySudoers()
 	members := s.newContracts(3, set.New[string]())
 	var commands [][]string
 	for _, edit := range []sudo.MsgUpdateRoleMembers{
@@ -124,9 +123,14 @@ func (s *TestSuite) TestCmdUpdateRoleMembers() {
 		commands = append(commands, []string{"update-role-members", path})
 	}
 	// Only the sudo root may edit roles, so this signs as the validator.
-	_, err := s.localnetCLI.ExecTxBatch(cli.GetTxCmd, commands...)
+	txs, err := s.localnetCLI.ExecTxBatch(cli.GetTxCmd, commands...)
 	s.Require().NoError(err)
-	s.Require().Equal(initial.Sudoers, s.querySudoers().Sudoers)
+
+	// The batch holds the validator's lock, so other packages that edit roles
+	// can only do so before its first block or after its last.
+	before := s.querySudoers(fmt.Sprintf("--height=%d", txs[0].Height-1))
+	after := s.querySudoers(fmt.Sprintf("--height=%d", txs[len(txs)-1].Height))
+	s.Require().Equal(before.Sudoers, after.Sudoers)
 }
 
 // TestMarshal_EditSudoers verifies that the expected proto.Message for
@@ -160,9 +164,9 @@ func (s *TestSuite) TearDownSuite() {
 	s.T().Log("leaving localnet state in place")
 }
 
-func (s *TestSuite) querySudoers() *sudo.QuerySudoersResponse {
+func (s *TestSuite) querySudoers(flags ...string) *sudo.QuerySudoersResponse {
 	resp := new(sudo.QuerySudoersResponse)
-	s.Require().NoError(s.execLocalQuery(resp, "state"))
+	s.Require().NoError(s.execLocalQuery(resp, append([]string{"state"}, flags...)...))
 	return resp
 }
 

@@ -15,6 +15,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/app/appconst"
 	"github.com/NibiruChain/nibiru/v2/x/nutil"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/localnet"
+	"github.com/NibiruChain/nibiru/v2/x/sudo"
 	"github.com/NibiruChain/nibiru/v2/x/tokenfactory/cli"
 	"github.com/NibiruChain/nibiru/v2/x/tokenfactory/types"
 
@@ -71,6 +72,14 @@ func (s *TestSuite) SetupSuite() {
 	accounts, err := localnetCLI.NewAccounts(1, sdk.NewCoins(sdk.NewInt64Coin(appconst.DENOM_UNIBI, 100_000_000)))
 	s.Require().NoError(err)
 	s.creator = accounts[0]
+
+	// Creating a denom takes the tf_oper role, which the sudo root grants.
+	_, err = localnetCLI.ExecTxCmd(localnet.NewMsgTxCmd(&sudo.MsgUpdateRoleMembers{
+		Sender: localnetCLI.FromAddr.String(),
+		Role:   sudo.RoleTFOper,
+		Add:    []string{s.creator.FromAddr.String()},
+	}), nil)
+	s.Require().NoError(err)
 }
 
 func (s *TestSuite) CreateDenomTest() {

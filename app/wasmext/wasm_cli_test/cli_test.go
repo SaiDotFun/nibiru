@@ -3,6 +3,7 @@ package wasm_cli_test
 import (
 	"encoding/hex"
 	"fmt"
+	"strings"
 	"testing"
 
 	wasmcli "github.com/NibiruChain/nibiru/v2/x/wasm/cli"
@@ -84,6 +85,12 @@ func (s *TestSuite) deployWasmContract(path string) (uint64, error) {
 	s.T().Log(s.localnetCLI.RenderTxCmd(cmd, args, txOptions...))
 
 	resp, err := s.localnetCLI.ExecTxCmd(cmd, args, txOptions...)
+	// Other packages' transactions can raise the gas needed between the
+	// simulations of one estimate. That fails before anything is broadcast.
+	for try := 0; try < 2 && err != nil && strings.Contains(err.Error(), "did not stabilize"); try++ {
+		s.T().Log(err)
+		resp, err = s.localnetCLI.ExecTxCmd(cmd, args, txOptions...)
+	}
 	if err != nil {
 		return 0, err
 	}
