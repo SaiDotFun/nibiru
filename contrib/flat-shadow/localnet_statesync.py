@@ -2,9 +2,9 @@
 """Join a flat localnet with a second node by state sync.
 
 Node A runs IAVL to height H, imports H, goes on with --flat-store and takes
-snapshots. Node B starts empty, gets SIGKILL at several points of its restore,
-and must then sync from the start. Both nodes must return the same app hashes
-and the same bank, Wasm and EVM state, also after B is killed while it follows.
+snapshots. Node B starts empty and joins by state sync. Both nodes must return
+the same app hashes and the same bank, Wasm and EVM state. With --kills, B gets
+SIGKILL at several points of its restore and once while it follows.
 A failed check is recorded and the run goes on; the exit code is nonzero if any
 failed.
 
@@ -231,7 +231,7 @@ def interrupted(nodes, out, trusted, chunks):
     return b or join(nodes, f"{out}/b{homes + 1}", trusted)
 
 
-def milestone(nodes, flat_import, out, records, base_home):
+def milestone(nodes, flat_import, out, records, base_home, kills):
     a, large = nodes[0], bool(records or base_home)
     localnet_sh = f"{REPO}/x/cli/localnet.sh"
     with open(localnet_sh) as f:
@@ -325,23 +325,25 @@ def milestone(nodes, flat_import, out, records, base_home):
     check(chunks() >= (10 if large else 1), f"snapshot {taken[-1]} has {chunks()} chunks")
 
     print("== Join")
-    b = interrupted(nodes, out, H + 1, chunks)
+    b = interrupted(nodes, out, H + 1, chunks) if kills else join(nodes, f"{out}/b1", H + 1)
     measured(b, chunks, records)
     b.wait(H + 2)
     first = first_block(b)
     S = first - 1
     check(S in snapshots(a), f"b's first block is {first}, right after a snapshot of a")
     check(codes(b) == codes(a), f"b has all {codes(a)} Wasm codes")
-    check("discarded an unfinished snapshot restore" in b.output(), "b discarded the half-restored state")
+    if kills:
+        check("discarded an unfinished snapshot restore" in b.output(), "b discarded the half-restored state")
     agree(b, S + 1, max(S + 1, a.height()), after(2))
     agree(b, S + 1, change(), after(3))
 
-    print("== Kill")
-    b.stop(signal.SIGKILL)
-    height = change()
-    b.start_flat()
-    agree(b, S + 1, height, after(4))
-    check(first_block(b) == first, "b caught up without another state sync")
+    if kills:
+        print("== Kill")
+        b.stop(signal.SIGKILL)
+        height = change()
+        b.start_flat()
+        agree(b, S + 1, height, after(4))
+        check(first_block(b) == first, "b caught up without another state sync")
     for net in (b, a):
         net.stop()
 
@@ -354,6 +356,7 @@ def main():
     ap.add_argument("--home", required=True, help="new directory for the nodes")
     ap.add_argument("--records", type=int, default=0, help="EVM storage records to add")
     ap.add_argument("--base", help="stopped localnet.sh home on IAVL, which is copied")
+    ap.add_argument("--kills", action="store_true", help="also kill node B")
     args = ap.parse_args()
     if args.base and args.records:
         ap.error("--base and --records cannot be used together")
@@ -361,7 +364,7 @@ def main():
     os.makedirs(out)
     nodes = [Localnet(os.path.abspath(args.nibid), f"{out}/a", A_HOST)]
     try:
-        attempt(milestone, nodes, os.path.abspath(args.flat_import), out, args.records, args.base and os.path.abspath(args.base))
+        attempt(milestone, nodes, os.path.abspath(args.flat_import), out, args.records, args.base and os.path.abspath(args.base), args.kills)
     finally:
         for net in nodes:
             if net.node is not None and net.node.poll() is None:
