@@ -60,22 +60,24 @@ contrib/flat-shadow/localnet4.py --nibid /tmp/bin/nibid \
   --flat-import /tmp/bin/flat-import --home /tmp/four
 ```
 
-- `localnet.py` runs one validator to height H on IAVL and imports H. It crashes
-  copies of that home at 13 points from block H+1 on (`FAIL_TEST_INDEX`), then
-  starts the home on flat and kills it with SIGKILL between transactions. After
-  each start it reads the heights that BFT found, because BFT replays blocks that
-  the app lost. A process kill keeps the page cache, so this does not test fsync.
+- `localnet.py` runs one validator to height H on IAVL, imports H, and starts the
+  home on flat. After each start it reads the heights that BFT found, because BFT
+  replays blocks that the app lost. `--crashes 13` also crashes copies of that home
+  from block H+1 on (`FAIL_TEST_INDEX`) and tries a rollback below the import, and `--kills 5` stops the node with SIGKILL
+  between transactions. That keeps the page cache, so it does not test fsync.
 - `localnet4.py` halts four validators at the same H and imports each home
-  separately. All four must return the same app hash from H+1 on. It then kills
-  one validator, which must catch up and sign again. Three times it kills all four
-  at once while transactions are in flight, so no peer can supply a block that a
-  flat store lost. In our runs those kills all fell between commits, so only the
-  crash points of `localnet.py` hit a commit. Then governance passes a software upgrade that changes no
-  store: every node halts at that height and goes on with `--next-nibid`.
-  Last, one node rolls back a block, without and with `--hard`.
-  With `--live-switch` the nodes import while they run and switch at a restart, and
-  one node is killed in each phase; `--bulk 150000` makes the import last long
-  enough. With `--late-node` one node block-syncs through the switch height.
+  separately. All four must return the same app hash from H+1 on. Then governance
+  passes a software upgrade that changes no store: every node halts at that height
+  and goes on with `--next-nibid`. Last, one node rolls back a block, without and
+  with `--hard`.
+  - `--live-switch`: the nodes import while they run and switch at a restart.
+    `--bulk 150000` makes the import last long enough to watch.
+  - `--late-node`: one node block-syncs to the switch height after the others.
+  - `--old-heights`: with either one, compares answers for heights below the switch
+    with those of a copy on IAVL.
+  - `--kills`: also stops nodes with SIGKILL, one of them in each phase of the live
+    switch, and later all four at once. In our runs the kills of all four fell
+    between commits, so only the crash points of `localnet.py` hit a commit.
 
 Header H+1 still carries the IAVL hash of H. Header H+2 is the first with a
 flat hash. Both scripts need `cast` and a new `--home`. They also need Linux,

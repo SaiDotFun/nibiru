@@ -6,16 +6,18 @@ the same height H, imports H separately on each node, then starts all four with
 --flat-store. The nodes must agree on every hash from H+1 on and keep producing
 blocks with all four signatures. Then:
 
-1. One node gets SIGKILL and must catch up.
-2. All four get SIGKILL at once with transactions in flight, so no peer can hide a
-   block that a flat store lost.
-3. Governance passes a software upgrade without store changes. Every node halts at
+1. Governance passes a software upgrade without store changes. Every node halts at
    that height and goes on with --next-nibid, which has the handler. Build it with
    -tags "pebbledb nibiru_upgrade_e2e_next".
-4. One node rolls its last block back, without and with --hard, and gets it again.
+2. One node rolls its last block back, without and with --hard, and gets it again.
+
+With --kills, before that, one node gets SIGKILL and must catch up, and then all
+four at once with transactions in flight, so no peer can hide a lost block.
 
 With --live-switch the nodes copy their state while they run, and switch at a
-restart. With --late-node one of them block-syncs through the switch height.
+restart. With --late-node one of them block-syncs through the switch height. Either
+one takes --old-heights, which compares answers for heights below the switch with
+those of a copy on IAVL. --damage breaks one flat store and recovers it.
 
 A failed check is recorded and the run goes on; the exit code is nonzero if any
 failed.
@@ -42,12 +44,14 @@ import time
 
 from localnet import (FAILED, OTHER, P2P_PORT, REPO, Evm, Failed, Localnet, attempt, check, edit,
                       equal, finish, missing, run)
+from switch_queries import SwitchQueries
 
 COUNT = 4
 CHAIN_ID = "nibiru-localnet-0"
-# How a node exits below --flat-switch-height. It becomes a documented nonzero
-# code, so that a supervisor with Restart=on-failure starts the node again.
-SWITCH_EXIT = 0
+# How a node exits below --flat-switch-height (flatshadow.SwitchExitCode), so that a
+# supervisor with Restart=on-failure starts it again.
+SWITCH_EXIT = 75
+OLD_HEIGHTS = ["--flat-old-heights"]  # Answer heights below the switch from application.db.
 UPGRADE = "e2e-x-upgrade-next"  # app/upgrades/e2e_next.go
 # The bank account of the key that `cast` spends from.
 EVM_ACCOUNT = "nibi1ltez0kkshywzm675rkh8rj2eaf8et78cqjqrhc"
@@ -139,7 +143,7 @@ def halt_all(nets, H, *halt):
 
 def halted(nets, H, *halt):
     """Wait until every node has stopped after H."""
-    end = time.time() + 90
+    end = time.time() + 240
     while time.time() < end and sum(n.node.poll() is None for n in nets) > 1:
         time.sleep(0.2)
     # A node that got there while it was starting finishes that first, in about 10 s.
@@ -174,13 +178,40 @@ def not_forced(net):
         check(False, f"{net.signer} stops for the switch without force")
 
 
-def switch_live(nets, H):
+def switch_live(nets, H, bulk, kills, old=None, state=None):
     """Copy the state while the nodes run, stop them at H and switch at the next start,
     with the same flags. Returns the IAVL hash of H."""
     victim = nets[-1]
     for net in nets:
-        net.flat = ["--flat-shadow", f"--flat-switch-height={H + 1}"]
+        net.flat = ["--flat-shadow", f"--flat-switch-height={H + 1}", *(OLD_HEIGHTS if old else [])]
         net.start_flat()
+    if victim.asker and bulk:  # Otherwise the copy is complete at once.
+        attempt(ask_not_ready, nets, H + 1)
+    if kills:
+        kill_while_copying(nets, victim)
+    else:
+        if bulk:  # Otherwise the import is over between two blocks.
+            attempt(blocks_during_import, nets[0])
+        for net in nets:
+            until(net, lambda: "following the node" in net.output(), "follows with its copy")
+    if victim.asker:
+        attempt(ask_ready, nets, H + 1)
+    if old:
+        old.feed(nets)
+    halted(nets, H, *victim.flat)
+    if old:
+        old.record(nets, H, state)
+    if not kills:
+        return switched(nets, H)
+    victim.start_flat()
+    until(victim, lambda: "has switched to the flat store" in victim.output(), "records the switch")
+    victim.stop(signal.SIGKILL)
+    check("switching to the flat store" in victim.output(), "kill 3 hit the start that switched")
+    return switched(nets, H, already=victim)
+
+
+def kill_while_copying(nets, victim):
+    """SIGKILL victim during its import and while its copy catches up."""
     with concurrent.futures.ThreadPoolExecutor(1) as pool:
         watch = pool.submit(attempt, blocks_during_import, nets[0])
         # Each kill proves from the node's files or log that it hit its phase.
@@ -207,12 +238,52 @@ def switch_live(nets, H):
     check(copy < app, f"kill 2 hit the catch-up: the copy was at {copy}, the node at {app}")
     check("rebuilding the flat copy" not in victim.output(), "the copy goes on where it was")
 
-    halted(nets, H, *victim.flat)
-    victim.start_flat()
-    until(victim, lambda: "has switched to the flat store" in victim.output(), "records the switch")
-    victim.stop(signal.SIGKILL)
-    check("switching to the flat store" in victim.output(), "kill 3 hit the start that switched")
-    return switched(nets, H, already=victim)
+
+def flat_status(net):
+    """Ask a running node like an operator, from another process. Returns the exit code,
+    the status or None, and the message."""
+    p = subprocess.run([net.asker, "flat-status", "--home", net.home],
+                       capture_output=True, text=True, timeout=30)
+    out = p.stdout.strip()
+    return p.returncode, json.loads(out) if out else None, p.stderr.strip()[-300:]
+
+
+def ask_not_ready(nets, U):
+    """While the state is imported, each node must say that it is not ready, and why."""
+    def ask(net):
+        end = time.time() + 20
+        while True:  # The first status is written soon after the start.
+            code, status, said = flat_status(net)
+            if status or time.time() > end:
+                return code, status, said
+            time.sleep(0.2)
+
+    with concurrent.futures.ThreadPoolExecutor(COUNT) as pool:
+        for net, (code, status, said) in zip(nets, pool.map(ask, nets)):
+            check(code != 0 and status and not status["ready"] and status.get("missing")
+                  and status["switch_height"] == U and "not ready to switch: " in said,
+                  f"flat-status of {net.signer} before its copy is complete: {status or said}")
+
+
+def ask_ready(nets, U):
+    """Wait until each running node says that it is ready for block U."""
+    end = time.time() + 120
+    for net in nets:
+        code, status, said = flat_status(net)
+        while code != 0 and time.time() < end and net.node.poll() is None:
+            time.sleep(1)
+            code, status, said = flat_status(net)
+        check(code == 0 and status and status["ready"] and status["switch_height"] == U
+              and status["node_height"] <= status["copy_height"] + 100
+              and net.node.poll() is None and f"ready to switch at height {U}" in said,
+              f"flat-status of {net.signer} with its copy: {status or ''} {said}")
+
+
+def ask_switched(nets):
+    for net in nets:
+        code, status, said = flat_status(net)
+        check(code != 0 and not status and "this node has switched" in said,
+              f"flat-status of {net.signer} after the switch: {status or said}")
 
 
 def until(net, test, what, limit=60):
@@ -257,15 +328,17 @@ def switched(nets, H, already=None):
     iavl_hash = same([returned(net, H) for net in nets], "IAVL hash of H")
     for net in nets:
         equal(net.app_info(), (H, iavl_hash), f"{net.signer}: the flat store starts at H")
+    if nets[0].asker:
+        attempt(ask_switched, nets)
     return iavl_hash
 
 
-def switch_late(nets, H, flat_import):
+def switch_late(nets, H, flat_import, old=None, state=None):
     """Like switch_live, but the last node is down when the others switch, and
     block-syncs through the switch height: once without its copy, once with it."""
     rest, late = nets[:-1], nets[-1]
     for net in nets:
-        net.flat = ["--flat-shadow", f"--flat-switch-height={H + 1}"]
+        net.flat = ["--flat-shadow", f"--flat-switch-height={H + 1}", *(OLD_HEIGHTS if old else [])]
         net.start_flat()
     end = time.time() + 60
     while "following the node" not in late.output():
@@ -274,37 +347,206 @@ def switch_late(nets, H, flat_import):
         time.sleep(0.2)
     late.wait(late.height() + 3)
     late.stop()
+    if late.asker:
+        attempt(ask_ready, rest, H + 1)
+    if old:
+        old.feed(rest)
     halted(rest, H, *late.flat)
+    if old:
+        old.record(rest, H, state)
     iavl_hash = switched(rest, H)
     wait_all(rest, H + 30)  # Far ahead, so that block sync has H+1 as soon as H is done.
 
-    # The stop after H races with block sync, which may try H+1 first. Repeat it until
-    # that has happened twice. Binaries that exit with 0 fail there, so once is enough.
-    hits = 0
-    for i in range(10 if SWITCH_EXIT else 1):
-        empty = Localnet(late.nibid, f"{late.home}-empty{i}", late.host, late.signer)
-        empty.flat, empty.flags = late.flat, late.flags
-        shutil.copytree(late.home, empty.home)
-        for name in ("flat.db", "flat-source.db", "flat-journal.db", "flat-discarded.db",
-                     "flat-verify-checkpoint"):
-            shutil.rmtree(f"{empty.home}/data/{name}", ignore_errors=True)
-        os.remove(f"{empty.home}/data/flat-shadow.owned")
-        try:
-            # One after the other: all have the same validator key.
-            hits += bool(attempt(catch_up, rest, empty, H, iavl_hash, flat_import,
-                                 f"without a copy, round {i + 1}"))
-            if empty.node.poll() is None:
-                empty.stop()
-        finally:
-            if empty.node is not None and empty.node.poll() is None:
-                empty.node.kill()
-                empty.node.wait()
-        if hits == 2:
-            break
+    empty = Localnet(late.nibid, f"{late.home}-empty", late.host, late.signer)
+    empty.flat, empty.flags = late.flat, late.flags
+    shutil.copytree(late.home, empty.home)
+    for name in ("flat.db", "flat-source.db", "flat-journal.db", "flat-discarded.db",
+                 "flat-verify-checkpoint"):
+        shutil.rmtree(f"{empty.home}/data/{name}", ignore_errors=True)
+    os.remove(f"{empty.home}/data/flat-shadow.owned")
+    try:
+        # One after the other: both have the same validator key.
+        attempt(catch_up, rest, empty, H, iavl_hash, flat_import, "without a copy")
+        if empty.node.poll() is None:
+            empty.stop()
+    finally:
+        kill([empty])
     if SWITCH_EXIT:
-        check(hits == 2, f"block sync tried H+1 in {hits} rounds")
+        attempt(replay_at_start, rest, late, H, iavl_hash)
     catch_up(rest, late, H, iavl_hash, flat_import, "with its copy")
     return iavl_hash
+
+
+class OldBlocks:
+    """Ask switched nodes for heights below the switch. The first answers come from a
+    copy of a home that stopped at H, started on IAVL."""
+
+    def __init__(self, evm, addrs, contract):
+        self.evm, self.addrs, self.contract = evm, addrs, contract
+        self.ask = SwitchQueries(check, OTHER, contract, evm.token, evm.slots["balance"], evm.addr)
+
+    def feed(self, nets):
+        """Send transactions until the first node stops, so that neighboring heights
+        have different answers."""
+        first = nets[0]
+        self.low = first.height()
+
+        def flood(i, kind):
+            while first.node.poll() is None:
+                send_async(nets[i], kind, self.addrs[i], self.contract)
+                time.sleep(0.1)
+
+        threads = [threading.Thread(target=flood, args=pair) for pair in ((0, "unibi"), (1, "count"))]
+        for thread in threads:
+            thread.start()
+        while first.node.poll() is None:
+            try:
+                self.evm.send(self.evm.token, "deposit()", value="1")
+            except Exception:
+                time.sleep(0.2)  # The node is stopping, in any part of the exchange.
+        for thread in threads:
+            thread.join()
+
+    def record(self, nets, H, state):
+        """All nets are stopped at H. Sets the state and EVM state of H."""
+        net, self.H = nets[0], H
+        copy = Localnet(net.nibid, f"{net.home}-iavl", net.host, net.signer)
+        copy.flags = net.flags
+        shutil.copytree(net.home, copy.home)
+        try:
+            copy.start_node()
+            copy.wait(H)
+            self.state, self.evm_state = state(copy, H), self.evm.read(H)
+            # Near H, because one node gets its older heights pruned.
+            self.blocks = [h for h in range(H - 7, H + 1)
+                           if self.evm.call("eth_getBlockByNumber", hex(h), False)["transactions"]]
+            check(self.blocks, f"blocks with EVM transactions before the switch: {self.blocks}")
+            # The live copy keeps the history since its import, so the pruned node
+            # answers from there too, and only refuses heights before the import.
+            self.imported = int(re.search(r"imported live state.*?\bheight\W+(\d+)",
+                                          re.sub(r"\x1b\[[0-9;]*m", "", read(nets[1].log)))[1])
+            self.history = [self.imported + 1, H - 20]
+            self.ask.same(copy, [*self.history, H - 1, H])
+            self.ask.traces(copy, self.blocks)
+            low, high = (self.ask.known.get(f"height {h}", {}) for h in (H - 1, H))
+            changed = [name for name in high if name in low and high[name] != low[name]]
+            check(changed, f"answers that differ between {H - 1} and {H}: {changed}")
+            copy.stop()  # It has the validator key of net.
+        finally:
+            kill([copy])
+        run(net.nibid, "prune", "custom", "--pruning-keep-recent", "10",
+            "--pruning-interval", "10", "--app-db-backend", "pebbledb", "--home", nets[1].home)
+        self.pruned = nets[1]
+
+    def again(self, nets, what):
+        print(f"old heights {what}")
+        for net in nets:
+            self.ask.same(net, [*self.history, self.H - 1, self.H, self.H + 1, self.H + 2])
+            self.ask.traces(net, self.blocks)
+        self.ask.pruned(self.pruned, [self.imported - 5])
+
+
+def replay_at_start(rest, late, H, iavl_hash):
+    """Give a node that stopped for the switch its older application and copy back. The
+    start must replay up to H, stop for the switch again, and switch at the next start."""
+    what, names = "startup replay", ("application.db", "flat.db", "flat-journal.db")
+    net = Localnet(late.nibid, f"{late.home}-replay", late.host, late.signer)
+    net.flat, net.flags = late.flat, late.flags
+    shutil.copytree(late.home, net.home)
+    data = f"{net.home}/data"
+    try:
+        net.start_flat()
+        stops_itself(net, f"{what}, first stop")
+        for name in names:
+            shutil.rmtree(f"{data}/{name}")
+            shutil.copytree(f"{late.home}/data/{name}", f"{data}/{name}")
+        shutil.copy(f"{late.home}/data/flat-shadow.owned", data)
+        net.start_flat()
+        stops_itself(net, f"{what}, stop in the replay")
+        app, store = net.app_info()[0], replay_store(net)
+        check(app <= H - 2 and store >= H, f"{what} went through H = {H}: app {app}, blocks {store}")
+        equal(switched([net], H), iavl_hash, f"{what}: IAVL hash of H")
+        net.wait(rest[0].height() + 2)
+        for height in range(H, H + 6):
+            same([(block_id(n, height), returned(n, height)) for n in (*rest, net)],
+                 f"{what}: block and app hash of {height}")
+        net.stop()
+    finally:
+        kill([net])
+
+
+def one_stops(nets):
+    """On copies of the homes, only the last node has a switch height. It must stop by
+    itself while the others go on and send to it, and run that block once on flat."""
+    what, copies = "one node stops", []
+    for net in nets:
+        copy = Localnet(net.nibid, f"{net.home}-one", net.host, net.signer)
+        copy.flags = net.flags
+        shutil.copytree(net.home, copy.home)
+        copies.append(copy)
+    one, rest = copies[-1], copies[:-1]
+    H = signed(one) + 45
+    one.flat = ["--flat-shadow", f"--flat-switch-height={H + 1}"]
+    try:
+        for net in rest:
+            net.start_node()
+        one.start_flat()
+        until(one, lambda: "following the node" in one.output(), "has a copy")
+        stops_itself(one, what)
+        top = rest[0].height()
+        wait_all(rest, top + 5)
+        check(top + 5 > H + 1, f"{what}: the others go on past {H + 1}, at {top + 5}")
+
+        one.start_flat()
+        until(one, lambda: "Completed ABCI Handshake" in one.output(), "starts on flat")
+        check("has switched to the flat store" in one.output(), f"{what}: it switched")
+        iavl_hash = same([returned(n, H) for n in rest], f"{what}: IAVL hash of H")
+        equal(one.app_info(), (H, iavl_hash), f"{what}: the flat store starts at H")
+        # The others ran H+1 on IAVL, so this node must refuse their header H+2. It may
+        # stop over that, so its own store tells how far it came.
+        end = time.time() + 20
+        while time.time() < end and one.node.poll() is None:
+            time.sleep(0.2)
+        kill([one])
+        one.start_flat()
+        until(one, lambda: "ABCI Handshake App Info" in one.output(), "starts again")
+        app, app_hash = one.app_info()
+        check(app == H + 1 and app_hash != returned(rest[0], H + 1),
+              f"{what}: it ran H+1 = {H + 1} once on flat and nothing after it, app {app}")
+    finally:
+        kill(copies)
+
+
+def stops_itself(net, what):
+    """The node must exit for the switch without a signal, within seconds."""
+    seen, end = None, time.time() + 150
+    while net.node.poll() is None and time.time() < end:
+        if seen is None and "stopping to switch" in net.output():
+            seen = time.time()
+        time.sleep(0.1)
+    if net.node.poll() is None:
+        raise Failed(f"{what}: {net.signer} does not stop, see {net.log}")
+    took = f"{time.time() - seen:.1f} s after its message" if seen else "with no message seen"
+    not_forced(net)
+    check(net.node.poll() == SWITCH_EXIT and "panic:" not in net.output(),
+          f"{what}: exit code {net.node.poll()}, {took}")
+
+
+def replay_store(net):
+    line = next(x for x in net.output().splitlines() if "ABCI Replay Blocks" in x)
+    return int(re.search(r"storeHeight\W+(\d+)", line)[1])
+
+
+def signed(net):
+    state = read(f"{net.home}/data/priv_validator_state.json")
+    return int(re.search(r'"height": *"(\d+)"', state)[1])
+
+
+def kill(nets):
+    for net in nets:
+        if net.node is not None and net.node.poll() is None:
+            net.node.kill()
+            net.node.wait()
 
 
 def late_stop(code, log, what):
@@ -320,7 +562,7 @@ def late_stop(code, log, what):
 
 
 def catch_up(rest, net, H, iavl_hash, flat_import, what):
-    """Block-sync net to its stop at H and switch it. Returns whether it tried H+1."""
+    """Block-sync net to its stop at H and switch it."""
     what = f"late node {what}"
     net.start_flat()
     code = net.node.wait(150)
@@ -343,7 +585,89 @@ def catch_up(rest, net, H, iavl_hash, flat_import, what):
     for height in range(H, H + 6):
         same([(block_id(n, height), returned(n, height)) for n in (*rest, net)],
              f"{what}: block and app hash of {height}")
-    return store > H
+
+
+def recover(nets, H, iavl_hash):
+    """Damage the flat store of one node after the switch. It must refuse every start but
+    the one that names the switch height, which imports H again and replays from H+1."""
+    net, rest = nets[-1], nets[:-1]
+    data, U = f"{net.home}/data", H + 1
+    flat, old = f"{data}/flat.db", f"{data}/flat-damaged.db"
+    net.stop()
+    manifests = [name for name in os.listdir(flat) if name.startswith("MANIFEST")]
+    for name in manifests:
+        with open(f"{flat}/{name}", "wb") as f:
+            f.write(b"damaged" * 100)
+    if not check(manifests, f"damaged {manifests}"):
+        raise Failed("flat.db has no MANIFEST file")
+    refused(net, net.flat, "a damaged flat.db", "flat-damaged.db", "--flat-switch-height")
+
+    os.rename(flat, old)
+    for flags in ([], ["--flat-shadow"], ["--flat-shadow", f"--flat-switch-height={U + 5}"]):
+        refused(net, flags, f"no flat.db, flags {flags}", f"--flat-switch-height={U}")
+        check(not os.path.exists(flat), "the refused start made no flat.db")
+
+    # There is no copy to continue.
+    net.flat = [f"--flat-switch-height={U}", *(f for f in OLD_HEIGHTS if f in net.flat)]
+    net.start_flat()
+    until(net, lambda: os.path.exists(flat), "starts the import after the damage")
+    net.stop(signal.SIGKILL)
+    check("has switched to the flat store" not in net.output(), "kill 1 hit the import")
+    net.start_flat()
+    until(net, lambda: "ABCI Replay Blocks" in net.output(), "replays")
+    equal(net.app_info(), (H, iavl_hash), "the replay starts from the IAVL state of H")
+    net.stop(signal.SIGKILL)
+    net.start_flat()
+    until(net, lambda: "Completed ABCI Handshake" in net.output(), "opens its own store")
+    line = next(x for x in net.output().splitlines() if "ABCI Replay Blocks" in x)
+    app, store = (int(re.search(rf"{k}Height\W+(\d+)", line)[1]) for k in ("app", "store"))
+    check(H <= app < store, f"kill 2 hit the replay: the app was at {app}, the blocks at {store}")
+
+    def agrees(what):
+        top = rest[0].height()
+        net.wait(top + 2)
+        for height in range(H, top + 1):
+            if len({(block_id(n, height), returned(n, height)) for n in nets}) != 1:
+                return check(False, f"{what}: block and app hash of {height}")
+        check(True, f"{what}: blocks and app hashes from {H} to {top} are equal")
+        wait_all_sign(nets)
+
+    def imports():
+        return [x for x in ("imported live state", "importing the stopped application",
+                            "switching to the flat store") if x in net.output()]
+
+    equal(imports(), [], "the start after kill 2 imports nothing")
+    agrees("after the recovery")
+    check(os.path.exists(old) and "the damaged flat store has been replaced" in read(net.log),
+          "flat-damaged.db is still there, and the log says that it was replaced")
+    net.stop()
+    net.start_flat()
+    agrees("restart with flat-damaged.db present")
+    equal(imports(), [], "that restart imports nothing")
+
+    net.stop()
+    os.rename(flat, f"{data}/flat-gone.db")
+    for flags in ([], net.flat):  # Not even the right height may import again.
+        refused(net, flags, f"flat.db missing next to flat-damaged.db, flags {flags}",
+                "which is missing", "flat-damaged.db away")
+        check(not os.path.exists(flat), "the refused start made no flat.db")
+    os.rename(f"{data}/flat-gone.db", flat)
+    net.start_flat()
+    agrees("after flat.db is back")
+
+
+def refused(net, flags, what, *names):
+    """A start with flags must fail by itself, with an error that has all names."""
+    net.start_node(*flags)
+    try:
+        code = net.node.wait(60)
+    except subprocess.TimeoutExpired:
+        net.node.kill()
+        net.node.wait()
+        raise Failed(f"{what}: the node starts, see {net.log}") from None
+    error = net.output().rpartition("Error:")[2][:600].strip()
+    check(code not in (0, SWITCH_EXIT) and all(name in error for name in names),
+          f"{what}: refused, exit code {code}: {error}")
 
 
 def imported(flat_import, net):
@@ -409,6 +733,20 @@ def landed(net, low, high):
     return found
 
 
+def send_async(net, kind, addr, contract):
+    """Returns the hash if the node accepts it, else None: the node is gone, or the
+    last block changed the sequence."""
+    args = (("bank", "send", addr, OTHER, "7unibi") if kind == "unibi"
+            else ("wasm", "execute", contract, '{"increment":{}}'))
+    try:
+        out = json.loads(run(
+            net.nibid, "tx", *args, "--from", net.signer, *net.client, "--gas",
+            "3000000", "--fees", "3000000unibi", "-y", "--output", "json"))
+    except (Failed, ValueError, subprocess.TimeoutExpired):
+        return None
+    return out["txhash"] if out["code"] == 0 else None
+
+
 def kill_all(nets, addrs, contract, sent):
     """SIGKILL every node at once while each one takes transactions."""
     accepted, stop = set(), threading.Event()
@@ -416,17 +754,9 @@ def kill_all(nets, addrs, contract, sent):
     def flood(i):
         net, turn = nets[i], 0
         while not stop.is_set():
-            kind = ("unibi", "count")[turn % 2]
-            args = (("bank", "send", addrs[i], OTHER, "7unibi") if kind == "unibi"
-                    else ("wasm", "execute", contract, '{"increment":{}}'))
-            try:
-                out = json.loads(run(
-                    net.nibid, "tx", *args, "--from", net.signer, *net.client, "--gas",
-                    "3000000", "--fees", "3000000unibi", "-y", "--output", "json"))
-            except (Failed, ValueError, subprocess.TimeoutExpired):
-                continue  # The node is gone, or the last block changed the sequence.
-            if out["code"] == 0:
-                accepted.add(out["txhash"])
+            tx = send_async(net, ("unibi", "count")[turn % 2], addrs[i], contract)
+            if tx:
+                accepted.add(tx)
                 turn += 1
             time.sleep(0.1)
 
@@ -540,7 +870,7 @@ def upgrade(nets, next_nibid):
     print(f"U = {U}")
 
 
-def milestone(nets, flat_import, next_nibid, live, late):
+def milestone(nets, flat_import, next_nibid, live, late, bulk, kills, damage, old_heights):
     with open(f"{REPO}/x/cli/localnet.sh") as f:
         mnemonic = re.search(r'^MNEMONIC="(.*)"', f.read(), re.M)[1]
     key = run("cast", "wallet", "private-key", mnemonic, "m/44'/118'/0'/0/0")
@@ -616,14 +946,18 @@ def milestone(nets, flat_import, next_nibid, live, late):
     for net in nets:
         net.stop()
 
+    if live and kills and SWITCH_EXIT:
+        print("== One Node Stops, on Copies")
+        attempt(one_stops, nets)
+
+    old = OldBlocks(evm, addrs, contract) if old_heights else None
     print("== Live Switch" if live or late else "== Halt and Import")
     # Far enough ahead for four restarts that may be a block apart.
-    H = int(re.search(r'"height": *"(\d+)"', read(f"{first.home}/data/priv_validator_state.json"))[1]) + (
-        45 if late else 60 if live else 5)
+    H = signed(first) + (45 if late else 5 if not live else 120 if bulk else 60)
     if late:
-        iavl_hash, flat_hash = switch_late(nets, H, flat_import), None
+        iavl_hash, flat_hash = switch_late(nets, H, flat_import, old, state), None
     elif live:
-        iavl_hash, flat_hash = switch_live(nets, H), None
+        iavl_hash, flat_hash = switch_live(nets, H, bulk, kills, old, state), None
     else:
         halt_all(nets, H, f"--halt-height={H}")
         with concurrent.futures.ThreadPoolExecutor(COUNT) as pool:
@@ -643,11 +977,24 @@ def milestone(nets, flat_import, next_nibid, live, late):
     check(same([net.app_hash(H + 2) for net in nets], "header H+2") == new,
           "header H+2 carries that hash")
     check(new not in (iavl_hash, flat_hash), "that hash is new")
-    equal(same([state(net, H + 1) for net in nets], "state at H+1"), before,
+    at = H + 1
+    if old:
+        # Block H+1 can have transactions, so compare H, which only application.db has.
+        at, before, evm_before = H, old.state, old.evm_state
+        for kind, code in landed(first, old.low + 1, first.height()).values():
+            if kind in sent and code == 0:
+                sent[kind] += 7 if kind == "unibi" else 1
+    equal(same([state(net, at) for net in nets], f"state at {at}"), before,
           "the switch leaves the state unchanged")
     for net in nets:
-        evm.same(attempt(evm.read, H + 1, f"http://{net.host}:8545"), evm_before,
+        evm.same(attempt(evm.read, at, f"http://{net.host}:8545"), evm_before,
                  f"the switch leaves EVM state unchanged on {net.signer}")
+
+    def old_blocks(what):
+        if old:
+            attempt(old.again, nets, what)
+
+    old_blocks("after the switch")
     attempt(evm.step, 1)
     for i in range(COUNT):
         traffic(i)
@@ -655,37 +1002,48 @@ def milestone(nets, flat_import, next_nibid, live, late):
     evm_agree("flat")
     wait_all_sign(nets)
 
-    print("== Kill One")
-    victim, rest = nets[-1], nets[:-1]
-    top = first.height()
-    victim.stop(signal.SIGKILL)
-    traffic(0)
-    attempt(evm.step, 2)  # The victim must get this from its peers.
-    wait_all(rest, top + 5)
-    same([block_id(net, top + 4) for net in rest], "three validators go on: block")
-    victim.start_flat()
-    victim.wait(first.height() + 2)
-    attempt(victim.recovered, "the killed node")
-    traffic(COUNT - 1)
-    agree("after the kill")
-    evm_agree("after the kill")
-    wait_all_sign(nets)
-    wait_all(nets, first.height() + 10)
-    agree("ten blocks later")
+    if damage:
+        print("== Recover a Damaged Store")
+        attempt(recover, nets, H, iavl_hash)
+        agree("after the recovery")
+        evm_agree("after the recovery")
+        old_blocks("after the recovery")
 
-    for i in range(3):
-        print(f"== Kill All, Round {i + 1}")
-        was = evm_agree("before the kill of all")
-        kill_all(nets, addrs, contract, sent)
-        agree("after the kill of all")
-        evm.same(evm_agree("after the kill of all"), was, "EVM state after the kill of all")
+    if kills:
+        print("== Kill One")
+        victim, rest = nets[-1], nets[:-1]
+        top = first.height()
+        victim.stop(signal.SIGKILL)
+        traffic(0)
+        attempt(evm.step, 2)  # The victim must get this from its peers.
+        wait_all(rest, top + 5)
+        same([block_id(net, top + 4) for net in rest], "three validators go on: block")
+        victim.start_flat()
+        victim.wait(first.height() + 2)
+        attempt(victim.recovered, "the killed node")
+        traffic(COUNT - 1)
+        agree("after the kill")
+        evm_agree("after the kill")
         wait_all_sign(nets)
+        wait_all(nets, first.height() + 10)
+        agree("ten blocks later")
+        old_blocks("after the kill of one")
+
+        for i in range(3):
+            print(f"== Kill All, Round {i + 1}")
+            was = evm_agree("before the kill of all")
+            kill_all(nets, addrs, contract, sent)
+            agree("after the kill of all")
+            evm.same(evm_agree("after the kill of all"), was, "EVM state after the kill of all")
+            old_blocks(f"after kill {i + 1} of all")
+            wait_all_sign(nets)
 
     print("== Upgrade on Flat")
     was = evm_agree("before the upgrade")
     upgrade(nets, next_nibid)
     agree("after the upgrade")
     evm.same(evm_agree("after the upgrade"), was, "EVM state after the upgrade")
+    old_blocks("after the upgrade")
     attempt(evm.step, 3)
     for i in range(COUNT):
         traffic(i)
@@ -698,6 +1056,7 @@ def milestone(nets, flat_import, next_nibid, live, late):
         attempt(rollback, nets, *flags)
         attempt(agree, "after the rollback")
         attempt(evm_agree, "after the rollback")
+        old_blocks("after the rollback")
         attempt(wait_all_sign, nets)
     for net in nets:
         net.stop()
@@ -719,14 +1078,32 @@ def main():
     ap.add_argument("--bulk", type=int, default=0, help="coins to add to the genesis state")
     ap.add_argument("--late-node", action="store_true",
                     help="like --live-switch, but one node block-syncs through that height")
+    ap.add_argument("--kills", action="store_true",
+                    help="also SIGKILL nodes, and stop one node at the switch alone")
+    ap.add_argument("--damage", action="store_true",
+                    help="with --live-switch, damage one flat store and recover it")
+    ap.add_argument("--old-heights", action="store_true",
+                    help="with a live switch, ask for heights below it again and again")
+    ap.add_argument("--status-nibid", help="binary with flat-status, to ask the running nodes")
     ap.add_argument("--home", required=True, help="new directory for the four nodes")
     a = ap.parse_args()
+    if a.kills and a.live_switch and not a.bulk:
+        ap.error("--kills with --live-switch needs --bulk")
+    if a.damage and not a.live_switch:
+        ap.error("--damage needs --live-switch")
+    if a.old_heights and not (a.live_switch or a.late_node):
+        ap.error("--old-heights needs --live-switch or --late-node")
     if os.path.exists(a.home):
         sys.exit(f"{a.home} exists")
     nets = create(os.path.abspath(a.nibid), os.path.abspath(a.home), a.bulk)
+    for net in nets:
+        net.asker = a.status_nibid and os.path.abspath(a.status_nibid)
+    if a.old_heights:
+        for net in nets:
+            net.flags += ["--json-rpc.api", "eth,net,web3,debug"]
     try:
         attempt(milestone, nets, os.path.abspath(a.flat_import), os.path.abspath(a.next_nibid),
-                a.live_switch, a.late_node)
+                a.live_switch, a.late_node, a.bulk, a.kills, a.damage, a.old_heights)
     finally:
         for net in nets:
             if net.node is not None and net.node.poll() is None:

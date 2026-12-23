@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Move a one-validator localnet from IAVL to the flat store and crash it.
+"""Move a one-validator localnet from IAVL to the flat store.
 
 Runs IAVL to height H with bank, staking, Wasm and EVM transactions, stops,
-imports H, and crashes copies of that home at each step of block H+1. Then it
-starts the home with --flat-store and, between transactions, kills the node with
-SIGKILL and restarts it. A failed check
-is recorded and the run goes on; the exit code is nonzero if any failed. Needs
-`cast` and Linux, because the node listens on 127.0.0.10.
+imports H, starts the home with --flat-store and checks the state, before and
+after more transactions and a restart. --crashes and --kills add crashes. A
+failed check is recorded and the run goes on; the exit code is nonzero if any
+failed. Needs `cast` and Linux, because the node listens on 127.0.0.10.
 
   contrib/flat-shadow/localnet.py --nibid BIN --flat-import BIN --home NEW_DIR
 """
@@ -131,6 +130,7 @@ class Localnet:
     def __init__(self, nibid, home, host=HOST, signer="validator"):
         self.nibid, self.home, self.host, self.signer = nibid, home, host, signer
         self.node, self.flags = None, []
+        self.asker = None  # Binary that asks this node for its flat-status.
         self.flat = ["--flat-store"]  # What a start on the flat store needs.
         self.client = ["--home", home, "--node", f"tcp://{host}:26657"]
         self.log = home.rstrip("/") + ".log"
@@ -449,8 +449,8 @@ def main():
     ap.add_argument("--nibid", required=True)
     ap.add_argument("--flat-import", required=True)
     ap.add_argument("--home", required=True, help="new directory for the node")
-    ap.add_argument("--kills", type=int, default=5)
-    ap.add_argument("--crashes", type=int, default=13, help="crash points to try after H")
+    ap.add_argument("--kills", type=int, default=0, help="times to SIGKILL the node")
+    ap.add_argument("--crashes", type=int, default=0, help="crash points to try after H, 13 for all")
     a = ap.parse_args()
     if os.path.exists(a.home):
         sys.exit(f"{a.home} exists")
@@ -618,8 +618,9 @@ def milestone(net, flat_import, kills, crashes):
     flat_hash = re.search(r"^flat app hash +(\w+)", out, re.M)[1]
     print(f"H = {H}, IAVL {iavl_hash}, flat {flat_hash}")
 
-    print("== Crash Block H+1")
-    crash_sweep(net, H, iavl_hash, lambda node: [node.balance(), count(node)], before[:2], crashes)
+    if crashes:
+        print("== Block H+1 on Copies")
+        crash_sweep(net, H, iavl_hash, lambda node: [node.balance(), count(node)], before[:2], crashes)
 
     print("== Flat")
     net.start_flat()
