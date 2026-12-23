@@ -633,14 +633,18 @@ func TestTxSearch(t *testing.T) {
 		require.Nil(t, err)
 		for k := 0; k < len(result.Txs)-1; k++ {
 			require.LessOrEqual(t, result.Txs[k].Height, result.Txs[k+1].Height)
-			require.LessOrEqual(t, result.Txs[k].Index, result.Txs[k+1].Index)
+			if result.Txs[k].Height == result.Txs[k+1].Height {
+				require.Less(t, result.Txs[k].Index, result.Txs[k+1].Index)
+			}
 		}
 
 		result, err = c.TxSearch(context.Background(), "tx.height >= 1", false, nil, nil, "desc")
 		require.Nil(t, err)
 		for k := 0; k < len(result.Txs)-1; k++ {
 			require.GreaterOrEqual(t, result.Txs[k].Height, result.Txs[k+1].Height)
-			require.GreaterOrEqual(t, result.Txs[k].Index, result.Txs[k+1].Index)
+			if result.Txs[k].Height == result.Txs[k+1].Height {
+				require.Greater(t, result.Txs[k].Index, result.Txs[k+1].Index)
+			}
 		}
 		// check pagination
 		perPage = 3
