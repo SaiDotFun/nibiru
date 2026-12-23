@@ -105,9 +105,6 @@ pub enum QueryMsg {
     /// Per delegator, in request order.
     #[returns(TallyDelegations)]
     TallyDelegations { delegators: Vec<AccAddr> },
-    /// The validator set of the last block, in operator order.
-    #[returns(Vec<Validator>)]
-    LastValidators {},
     #[returns(Option<Delegation>)]
     Delegation {
         delegator: AccAddr,
