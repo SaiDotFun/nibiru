@@ -30,8 +30,10 @@ fn random_batch(rng: &mut Rng) -> Batch {
 }
 
 fn hash_of(state: &MemStore) -> [u8; 32] {
-    let mut sums: Summaries =
-        STORES.iter().map(|s| (s.to_string(), Summary::default())).collect();
+    let mut sums: Summaries = STORES
+        .iter()
+        .map(|s| (s.to_string(), Summary::default()))
+        .collect();
     for (state_key, value) in &state.0 {
         let (store, key) = split_store_key(state_key).unwrap();
         sums.get_mut(&store).unwrap().add(&store, key, value);
@@ -81,7 +83,10 @@ fn random_blocks_match_a_model_across_reopen_and_pruning() {
             let state = next_state(&model, &batch);
             // Asking for the hash first, even twice, changes nothing.
             for _ in 0..rng.below(3) {
-                assert_eq!(store.next_app_hash(height, &batch).unwrap(), hash_of(&state));
+                assert_eq!(
+                    store.next_app_hash(height, &batch).unwrap(),
+                    hash_of(&state)
+                );
             }
             assert_eq!(store.commit(height, batch).unwrap(), hash_of(&state));
             model.insert(height, state);
@@ -91,7 +96,8 @@ fn random_blocks_match_a_model_across_reopen_and_pruning() {
                     store = open_disk(&disk);
                 }
                 1 => {
-                    let cutoff = first + rng.below((height - first + 1) as usize) as u64;
+                    let cutoff =
+                        first + rng.below((height - first + 1) as usize) as u64;
                     while !store.prune(cutoff, 1 + rng.below(4)).unwrap() {}
                     model = model.split_off(&cutoff);
                 }
@@ -154,13 +160,19 @@ fn power_loss_at_any_operation_keeps_a_whole_height() {
             if store.height() == height {
                 model.insert(height, state);
             } else {
-                assert!(result.is_err(), "seed {seed}: lost an acknowledged commit");
+                assert!(
+                    result.is_err(),
+                    "seed {seed}: lost an acknowledged commit"
+                );
             }
             outcomes[usize::from(store.height() == height)] += 1;
             assert_matches(&store, &model, rng);
         }
     }
-    assert!(outcomes.iter().all(|n| *n > 20), "one-sided test: {outcomes:?}");
+    assert!(
+        outcomes.iter().all(|n| *n > 20),
+        "one-sided test: {outcomes:?}"
+    );
 }
 
 thread_local! {
@@ -234,7 +246,11 @@ fn an_unsynced_commit_is_kept_or_lost_whole() {
                      durable {durable}"
                 );
                 if applied > durable {
-                    *(if height == applied { &mut kept } else { &mut lost }) += 1;
+                    *(if height == applied {
+                        &mut kept
+                    } else {
+                        &mut lost
+                    }) += 1;
                 }
                 // Pruning belongs to the block it followed: both or neither.
                 let mut expected = model.clone();
@@ -257,7 +273,10 @@ fn an_unsynced_commit_is_kept_or_lost_whole() {
         }
     }
     UNSYNCED.set(false);
-    assert!(kept > 5 && lost > 100, "one-sided test: kept {kept}, lost {lost}");
+    assert!(
+        kept > 5 && lost > 100,
+        "one-sided test: kept {kept}, lost {lost}"
+    );
 }
 
 /// The batch that both the killed process and its parent derive from a height.
@@ -276,7 +295,9 @@ const CRASH_PATH: &str = "NIBIRU_STORE_CRASH_TEST_PATH";
 #[test]
 #[ignore = "started and killed by a_killed_process_keeps_every_acknowledged_height"]
 fn crash_child() {
-    let Some(path) = std::env::var_os(CRASH_PATH) else { return };
+    let Some(path) = std::env::var_os(CRASH_PATH) else {
+        return;
+    };
     let store = FlatStore::open(path, &STORES).unwrap();
     for height in store.height() + 1.. {
         store.commit(height, numbered_batch(height)).unwrap();
@@ -293,7 +314,12 @@ fn a_killed_process_keeps_every_acknowledged_height() {
     let mut height = 0;
     for _ in 0..5 {
         let mut child = Command::new(std::env::current_exe().unwrap())
-            .args(["store::tests::crash_child", "--exact", "--ignored", "--nocapture"])
+            .args([
+                "store::tests::crash_child",
+                "--exact",
+                "--ignored",
+                "--nocapture",
+            ])
             .env(CRASH_PATH, &path)
             .stdout(Stdio::piped())
             .spawn()
@@ -301,10 +327,14 @@ fn a_killed_process_keeps_every_acknowledged_height() {
         let out = BufReader::new(child.stdout.take().unwrap());
         let acked = out
             .lines()
-            .filter_map(|l| l.unwrap().strip_prefix("committed ")?.parse::<u64>().ok())
+            .filter_map(|l| {
+                l.unwrap().strip_prefix("committed ")?.parse::<u64>().ok()
+            })
             .nth(3 + rng.below(10))
             .unwrap();
-        std::thread::sleep(std::time::Duration::from_micros(rng.below(5000) as u64));
+        std::thread::sleep(std::time::Duration::from_micros(
+            rng.below(5000) as u64
+        ));
         child.kill().unwrap();
         child.wait().unwrap();
 
@@ -344,7 +374,12 @@ fn a_view_is_not_affected_by_later_commits_or_pruning() {
 fn dump(store: &FlatStore) -> Vec<(Vec<u8>, Vec<u8>)> {
     let table = store.latest().unwrap().table;
     let records = table.range(..).unwrap();
-    records.map(|r| r.map(|(k, v)| (k.value().to_vec(), v.value().to_vec())).unwrap()).collect()
+    records
+        .map(|r| {
+            r.map(|(k, v)| (k.value().to_vec(), v.value().to_vec()))
+                .unwrap()
+        })
+        .collect()
 }
 
 #[test]
@@ -389,7 +424,10 @@ fn invalid_commits_change_nothing() {
     assert!(store.commit(6, mixed).is_err());
     assert!(store.commit(6, set(b"no store".to_vec())).is_err());
     assert_eq!((store.height(), store.app_hash()), (5, hash));
-    assert_eq!(store.latest().unwrap().get(&store_key("a", b"k2")).unwrap(), None);
+    assert_eq!(
+        store.latest().unwrap().get(&store_key("a", b"k2")).unwrap(),
+        None
+    );
     // Neither a transient write nor a rewrite of the same value is a change.
     let mut nothing = set(store_key("transient_params", b"k"));
     nothing.extend(set(store_key("a", b"k")));
@@ -397,7 +435,9 @@ fn invalid_commits_change_nothing() {
     assert_eq!(store.app_hash(), hash);
     let view = store.latest().unwrap();
     assert_eq!(view.range(None, None, false).unwrap().count(), 1);
-    let changed = view.table.range(&[key::HISTORY][..]..&[key::CHANGED + 1][..]);
+    let changed = view
+        .table
+        .range(&[key::HISTORY][..]..&[key::CHANGED + 1][..]);
     assert_eq!(changed.unwrap().count(), 0);
 }
 
@@ -407,9 +447,23 @@ fn opening_checks_the_store_list_and_the_summaries() {
     let mut batch = Batch::new();
     batch.insert(store_key("a", b"k"), Some(b"v".to_vec()));
     open_disk(&disk).commit(1, batch).unwrap();
-    let db = || Database::builder().create_with_backend(disk.clone()).unwrap();
-    for stores in [&["a"][..], &["a", "b"], &[], &["a", "a"], &["a", ""], &["transient_a"]] {
-        assert!(matches!(FlatStore::from_db(db(), stores), Err(Error::Invalid(_))));
+    let db = || {
+        Database::builder()
+            .create_with_backend(disk.clone())
+            .unwrap()
+    };
+    for stores in [
+        &["a"][..],
+        &["a", "b"],
+        &[],
+        &["a", "a"],
+        &["a", ""],
+        &["transient_a"],
+    ] {
+        assert!(matches!(
+            FlatStore::from_db(db(), stores),
+            Err(Error::Invalid(_))
+        ));
     }
 
     let edit = |key: &[u8], value: &[u8]| {
@@ -421,7 +475,10 @@ fn opening_checks_the_store_list_and_the_summaries() {
     edit(&live_key(&store_key("a", b"k")), b"changed");
     assert!(matches!(open_disk(&disk).verify(), Err(Error::Store(_))));
     edit(&summary_key("a"), &[0; 2048]);
-    assert!(matches!(FlatStore::from_db(db(), &STORES), Err(Error::Store(_))));
+    assert!(matches!(
+        FlatStore::from_db(db(), &STORES),
+        Err(Error::Store(_))
+    ));
 }
 
 #[test]
@@ -429,19 +486,30 @@ fn physical_keys_match_the_go_layout() {
     // From LiveKey, HistoryKey, ChangedKey, SummaryKey and MetaKey in flat.go.
     let state_key = store_key("a\0", b"k\0");
     assert_eq!(live_key(&state_key), b"\x01a\0\xff\0\x01k\0");
-    let history = [&history_prefix(&state_key).unwrap()[..], &7u64.to_be_bytes()].concat();
+    let history = [
+        &history_prefix(&state_key).unwrap()[..],
+        &7u64.to_be_bytes(),
+    ]
+    .concat();
     assert_eq!(history, b"\x02a\0\xff\0\x01k\0\xff\0\x01\0\0\0\0\0\0\0\x07");
-    assert_eq!(key::split_history_key(&history).unwrap(), (state_key.clone(), 7));
-    assert_eq!(changed_key(7, &state_key), b"\x03\0\0\0\0\0\0\0\x07a\0\xff\0\x01k\0");
+    assert_eq!(
+        key::split_history_key(&history).unwrap(),
+        (state_key.clone(), 7)
+    );
+    assert_eq!(
+        changed_key(7, &state_key),
+        b"\x03\0\0\0\0\0\0\0\x07a\0\xff\0\x01k\0"
+    );
     assert_eq!(summary_key("bank"), b"\x04bank");
     assert_eq!(meta_key(LATEST), b"\x05commit/latest");
 }
 
 #[test]
 fn commit_info_matches_the_go_encoding() {
-    let vectors: serde_json::Value =
-        serde_json::from_str(include_str!("../../commitment/testdata/app_hash.json"))
-            .unwrap();
+    let vectors: serde_json::Value = serde_json::from_str(include_str!(
+        "../../commitment/testdata/app_hash.json"
+    ))
+    .unwrap();
     for v in vectors.as_array().unwrap() {
         let bytes = hex::decode(v["commit_info"].as_str().unwrap()).unwrap();
         let mut got = CommitInfo::decode(&bytes[..]).unwrap();
@@ -452,7 +520,10 @@ fn commit_info_matches_the_go_encoding() {
             .iter()
             .map(|s| {
                 let sum = hex::decode(s["checksum"].as_str().unwrap()).unwrap();
-                (s["name"].as_str().unwrap().to_string(), sum.try_into().unwrap())
+                (
+                    s["name"].as_str().unwrap().to_string(),
+                    sum.try_into().unwrap(),
+                )
             })
             .collect();
         assert_eq!(got, CommitInfo::new(300, &sums));
@@ -464,10 +535,15 @@ fn commit_info_matches_the_go_encoding() {
 #[test]
 fn an_upgrade_adds_and_removes_stores_at_its_first_commit() {
     let disk = Disk::default();
-    let db = || Database::builder().create_with_backend(disk.clone()).unwrap();
+    let db = || {
+        Database::builder()
+            .create_with_backend(disk.clone())
+            .unwrap()
+    };
     let set = |store: &str| (store_key(store, b"k"), Some(b"v".to_vec()));
     let old = FlatStore::from_db(db(), &["bank", "ibc"]).unwrap();
-    old.commit(1, Batch::from([set("bank"), set("ibc")])).unwrap();
+    old.commit(1, Batch::from([set("bank"), set("ibc")]))
+        .unwrap();
     let hash = old.app_hash();
     drop(old);
 
@@ -484,18 +560,28 @@ fn an_upgrade_adds_and_removes_stores_at_its_first_commit() {
     // Deleting a record of the removed store is allowed and makes no difference.
     let block = Batch::from([set("sudo"), (store_key("ibc", b"k"), None)]);
     let next = store.next_app_hash(2, &block).unwrap();
-    assert_eq!(next, store.next_app_hash(2, &Batch::from([set("sudo")])).unwrap());
+    assert_eq!(
+        next,
+        store.next_app_hash(2, &Batch::from([set("sudo")])).unwrap()
+    );
     assert_eq!((store.height(), store.app_hash()), (1, hash));
     let hash = store.commit(2, block).unwrap();
     assert_eq!(hash, next);
 
     // The result is that of a store that never had the removed one.
     let fresh = FlatStore::from_db(
-        Database::builder().create_with_backend(Disk::default()).unwrap(),
+        Database::builder()
+            .create_with_backend(Disk::default())
+            .unwrap(),
         &new,
     )
     .unwrap();
-    assert_eq!(fresh.commit(2, Batch::from([set("bank"), set("sudo")])).unwrap(), hash);
+    assert_eq!(
+        fresh
+            .commit(2, Batch::from([set("bank"), set("sudo")]))
+            .unwrap(),
+        hash
+    );
     store.verify().unwrap();
     let ibc = store_key("ibc", b"k");
     assert_eq!(store.latest().unwrap().get(&ibc).unwrap(), None);

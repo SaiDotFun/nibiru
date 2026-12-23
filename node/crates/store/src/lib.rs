@@ -13,11 +13,13 @@ mod view;
 pub use key::{split_store_key, store_key};
 pub use overlay::{apply, Checkpoint, Overlay};
 pub use scoped::Scoped;
-pub use snapshot_dir::{ChunkReader, ChunkWriter, Metadata, Restore, Snapshot, Snapshots};
+pub use snapshot_dir::{
+    ChunkReader, ChunkWriter, Metadata, Restore, Snapshot, Snapshots,
+};
 pub use store::FlatStore;
 pub use view::View;
 
 #[cfg(test)]
-mod testutil;
-#[cfg(test)]
 mod testdisk;
+#[cfg(test)]
+mod testutil;
