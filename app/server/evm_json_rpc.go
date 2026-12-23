@@ -23,7 +23,6 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/types"
 
 	"github.com/NibiruChain/nibiru/v2/app/appconst"
 	srvconfig "github.com/NibiruChain/nibiru/v2/app/server/config"
@@ -147,7 +146,6 @@ func StartEthereumJSONRPC(
 		return nil, nil, nil, err
 	}
 
-	errCh := make(chan error)
 	go func() {
 		ctx.Logger.Info("Starting JSON-RPC server", "address", config.JSONRPC.Address)
 		if err := httpSrv.Serve(ln); err != nil {
@@ -156,17 +154,9 @@ func StartEthereumJSONRPC(
 				return
 			}
 
-			ctx.Logger.Error("failed to start JSON-RPC server", "error", err.Error())
-			errCh <- err
+			ctx.Logger.Error("JSON-RPC server stopped", "error", err.Error())
 		}
 	}()
-
-	select {
-	case err := <-errCh:
-		ctx.Logger.Error("failed to boot JSON-RPC server", "error", err.Error())
-		return nil, nil, nil, err
-	case <-time.After(types.ServerStartTime): // assume JSON RPC server started successfully
-	}
 
 	ctx.Logger.Info("Starting JSON WebSocket server", "address", config.JSONRPC.WsAddress)
 
