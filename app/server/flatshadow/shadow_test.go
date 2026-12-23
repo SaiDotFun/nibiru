@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -87,9 +88,14 @@ func (n *node) start() *Shadow {
 // compares every record of every store with IAVL.
 func (n *node) stopCaughtUp(s *Shadow) {
 	n.t.Helper()
-	require.Eventually(n.t, func() bool {
-		return s.Height() == n.height
-	}, time.Minute, 10*time.Millisecond)
+	for end := time.Now().Add(time.Minute); s.Height() != n.height; time.Sleep(10 * time.Millisecond) {
+		require.NoError(n.t, s.guard.Err(), "the copy stopped at height %d", s.Height())
+		if time.Now().After(end) {
+			stacks := make([]byte, 1<<20)
+			stacks = stacks[:runtime.Stack(stacks, true)]
+			require.FailNow(n.t, "the copy hangs", "at height %d, the node is at %d\n%s", s.Height(), n.height, stacks)
+		}
+	}
 	require.NoError(n.t, s.Stop())
 
 	db, raw, err := s.openFlat()
