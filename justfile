@@ -353,16 +353,27 @@ test-fast:
     echo "RUN: go test \$GO_TEST_PKGS # includes cache, skips localnet"
     go test $GO_TEST_PKGS
 
-# Run the explicit IBC test suite. Go does not cache results of tests run with -exec
-test-ibc:
+# Run the explicit IBC test suite. Parts: all, core, rest. CI runs the last two in
+# parallel. "rest" is every package that "core" leaves out, so new ones always run.
+# Go does not cache results of tests run with -exec
+test-ibc part="all":
     #!/usr/bin/env bash
     set -euo pipefail
-    echo "Running: just test-ibc"
+    echo "Running: just test-ibc {{ part }}"
+    pkgs="$(go list ./lib/ibc-go/...)"
+    # Each part takes about half of the test time.
+    core='/lib/ibc-go/modules/(core(/|$)|light-clients/0[689]-)'
+    case "{{ part }}" in
+      all) ;;
+      core) pkgs="$(grep -E "$core" <<<"$pkgs")" ;;
+      rest) pkgs="$(grep -vE "$core" <<<"$pkgs")" ;;
+      *) echo "unknown IBC test part: {{ part }}" >&2; exit 1 ;;
+    esac
     # The tag matches test-cover, so both use the same compiled packages. Each test
     # builds new apps: collecting garbage less often saves about a quarter of the CPU.
-    test_cmd=(go test -tags=pebbledb -exec "env GOGC=400" ./lib/ibc-go/...)
-    echo "RUN: ${test_cmd[*]} # skips localnet"
-    "${test_cmd[@]}"
+    test_cmd=(go test -tags=pebbledb -exec "env GOGC=400")
+    echo "RUN: ${test_cmd[*]} \$pkgs # skips localnet"
+    "${test_cmd[@]}" $pkgs
 
 # Run Go tests without cached test results and generate coverage.out
 test-cover:

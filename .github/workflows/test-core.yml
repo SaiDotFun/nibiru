@@ -480,9 +480,13 @@ jobs:
 
   test-ibc:
     needs: [changes-nibiru-go, build-cranelift-test-library]
-    if: ${{ !cancelled() && needs.changes-nibiru-go.result == 'success' && needs.build-cranelift-test-library.result != 'failure' }}
+    if: needs.changes-nibiru-go.outputs.ibc-go == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [core, rest]
     steps:
       - name: skip-test-ibc
         if: needs.changes-nibiru-go.outputs.ibc-go != 'true'
@@ -512,7 +516,7 @@ jobs:
 
       - name: "Run IBC tests"
         if: needs.changes-nibiru-go.outputs.ibc-go == 'true'
-        run: just test-ibc
+        run: just test-ibc ${{ matrix.part }}
 
   e2e-evm:
     name: EVM E2E tests
