@@ -92,7 +92,24 @@ func TestFunToken(t *testing.T) {
 		vm.JUMPDEST, 0, vm.SLOAD, vm.ISZERO, vm.MUL, 0, vm.SSTORE, 1, 0, vm.MSTORE, 32, 0, vm.RETURN))
 	require.NoError(t, r.deps.EvmKeeper.FunTokens.SafeInsert(r.ctx, boundless, "uboundless", false))
 
+	// Without input it clears slot 5, which gives a refund, and asks for a
+	// balance. That calls it again, now with input, and restores the slot.
+	refunder := addr(0xf102)
+	ask, err := embeds.SmartContract_FunToken.ABI.Pack("balance", bob, refunder)
+	require.NoError(t, err)
+	refund := func(again, input int) []byte {
+		return asm(vm.CALLDATASIZE, again, vm.JUMPI, 0, 5, vm.SSTORE,
+			len(ask), input, 0, vm.CODECOPY,
+			0, 0, len(ask), 0, 0, precompile.PrecompileAddr_FunToken, vm.GAS, vm.CALL, vm.STOP)
+	}
+	restore := asm(vm.JUMPDEST, 1, 5, vm.SSTORE, 1, 0, vm.MSTORE, 32, 0, vm.RETURN)
+	again := len(refund(1, 1))
+	r.account(refunder, 1, append(append(refund(again, again+len(restore)), restore...), ask...))
+	r.deps.EvmKeeper.SetState(r.ctx, refunder, gethcommon.BigToHash(big.NewInt(5)), gethcommon.BigToHash(big.NewInt(1)).Bytes())
+	require.NoError(t, r.deps.EvmKeeper.FunTokens.SafeInsert(r.ctx, refunder, "urefund", false))
+
 	r.begin()
+	r.run(tx{name: "refund taken back in a nested call", from: alice, to: &refunder, gas: plenty})
 
 	deploy := func(name string, from gethcommon.Address, c embeds.CompiledEvmContract, args ...any) {
 		packed, err := c.ABI.Pack("", args...)
