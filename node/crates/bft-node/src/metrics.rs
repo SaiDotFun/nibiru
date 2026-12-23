@@ -34,7 +34,9 @@ use crate::Result;
 const CLIENT_TIME: Duration = Duration::from_secs(10);
 
 /// What Go's `ExponentialBucketsRange(0.1, 100, 8)` gives, to the last digit,
-/// because the limits are labels.
+/// because the limits are labels. On arm64 Go's compiler joins a multiplication
+/// and an addition into one step, which rounds once, so the last digits differ.
+#[cfg(target_arch = "aarch64")]
 const ROUND_BUCKETS: [f64; 8] = [
     0.1,
     0.26826957952797253,
@@ -44,6 +46,17 @@ const ROUND_BUCKETS: [f64; 8] = [
     13.894954943731367,
     37.27593720314937,
     99.99999999999991,
+];
+#[cfg(not(target_arch = "aarch64"))]
+const ROUND_BUCKETS: [f64; 8] = [
+    0.1,
+    0.2682695795279726,
+    0.7196856730011522,
+    1.9306977288832508,
+    5.1794746792312125,
+    13.894954943731381,
+    37.27593720314942,
+    100.00000000000006,
 ];
 
 /// Go's `[instrumentation]` section.
