@@ -69,9 +69,10 @@ fn go_on() -> Result<()> {
     Ok(())
 }
 
-fn open(start: u64) -> EvmIndex {
-    let memory = redb::backends::InMemoryBackend::new();
-    EvmIndex::with(Database::builder().create_with_backend(memory).unwrap(), start).unwrap()
+fn open(start: u64) -> (tempfile::TempDir, EvmIndex) {
+    let dir = tempfile::tempdir().unwrap();
+    let index = EvmIndex::open(dir.path(), start).unwrap();
+    (dir, index)
 }
 
 fn ask(index: &EvmIndex, method: &str, arg: Value) -> std::result::Result<Value, RpcError> {
@@ -81,7 +82,7 @@ fn ask(index: &EvmIndex, method: &str, arg: Value) -> std::result::Result<Value,
 #[test]
 fn answers_like_the_go_node() {
     let (blocks, go) = mainnet();
-    let index = open(1);
+    let (_dir, index) = open(1);
     // Newest first, as backfill delivers them.
     for block in blocks.iter().rev() {
         index.append(std::slice::from_ref(block)).unwrap();
@@ -129,7 +130,7 @@ fn derives_receipts_like_the_go_indexer() {
     raw["parent"] = "04".into();
     raw["events"] = json!([]);
     let block = block(&raw);
-    let index = open(5);
+    let (_dir, index) = open(5);
     index.append(std::slice::from_ref(&block)).unwrap();
 
     let mut found = 0;
@@ -164,13 +165,43 @@ fn derives_receipts_like_the_go_indexer() {
     assert_eq!(found, 7);
 }
 
+/// The highest inclusion of a repeated transaction counts, whether the blocks
+/// come in one batch or in two, and in either order.
+#[test]
+fn a_repeated_transaction_keeps_its_highest_receipt() {
+    let low = mainnet().0.into_iter().find(|b| b.height == 42999607).unwrap();
+    let mut high = low.clone();
+    (high.height, high.parent_hash, high.hash) = (low.height + 1, low.hash, [8; 32]);
+    let hash = EvmBlock::derive(&low).unwrap().receipts[0].tx_hash;
+    for batches in [
+        vec![vec![low.clone(), high.clone()]],
+        vec![vec![high.clone(), low.clone(), high.clone()]],
+        vec![vec![low.clone()], vec![high.clone()]],
+        vec![vec![high.clone()], vec![low.clone()]],
+    ] {
+        let (_dir, index) = open(low.height);
+        for batch in &batches {
+            index.append(batch).unwrap();
+        }
+        assert_eq!(index.receipt(&hash).unwrap().unwrap().0.block_number, high.height);
+        assert_eq!(index.coverage().unwrap(), [(low.height, high.height)]);
+    }
+
+    // Two blocks for one height in a batch: refused, and nothing is kept.
+    let (_dir, index) = open(low.height);
+    let mut other = low.clone();
+    other.hash = [9; 32];
+    assert!(matches!(index.append(&[low, other]), Err(Error::Conflict(_))));
+    assert_eq!(index.coverage().unwrap(), []);
+}
+
 #[test]
 fn unindexed_heights_are_an_error() {
     let (blocks, _) = mainnet();
     let run: Vec<_> =
         blocks.into_iter().filter(|b| (42999639..42999651).contains(&b.height)).collect();
     let (first, last) = (run[0].height, run[11].height);
-    let index = open(first);
+    let (_dir, index) = open(first);
     let any = Filter::default();
     let not_covered = |r: Result<Vec<Log>>, a, b| match r {
         Err(Error::NotCovered { from, to }) => assert_eq!((from, to), (a, b)),
@@ -201,7 +232,7 @@ fn unindexed_heights_are_an_error() {
 
 #[test]
 fn a_search_stops_when_told() {
-    let index = open(1);
+    let (_dir, index) = open(1);
     index.append(&[synthetic(1, &[vec![(1, vec![]); 50]], false)]).unwrap();
     let steps = std::cell::Cell::new(0);
     let check = || {
@@ -220,7 +251,7 @@ fn a_search_stops_when_told() {
 #[test]
 fn limits_and_parameters() {
     let (blocks, _) = mainnet();
-    let index = open(1);
+    let (_dir, index) = open(1);
     let block = blocks.iter().find(|b| b.height == 53049865).unwrap();
     index.append(std::slice::from_ref(block)).unwrap();
     let logs = |blocks, logs, params| {
@@ -324,7 +355,7 @@ fn synthetic(height: u64, groups: &[Vec<(u8, Vec<u8>)>], hide_bloom: bool) -> Bl
 #[test]
 fn survives_a_restart() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("evm.redb");
+    let path = dir.path().join("evm");
     let block = synthetic(3, &[vec![(1, vec![2])]], false);
     EvmIndex::open(&path, 3).unwrap().append(&[block]).unwrap();
     let index = EvmIndex::open(&path, 3).unwrap();
@@ -336,7 +367,7 @@ fn survives_a_restart() {
 fn catches_up_from_another_store_newest_first() {
     let blocks: Vec<_> = (1..=30).map(|h| synthetic(h, &[], false)).collect();
     let load = |h: u64| Ok(blocks[h as usize - 1].clone());
-    let index = open(3);
+    let (_dir, index) = open(3);
     let covered = [(1, 10), (14, 25)];
     let mut seen = vec![];
     while index.catch_up(&covered, 5, load).unwrap() > 0 {
@@ -380,7 +411,7 @@ proptest! {
         let blocks: Vec<_> =
             (1..).zip(&blocks).map(|(h, (groups, hide))| synthetic(h, groups, *hide)).collect();
         let head = blocks.len() as u64;
-        let index = open(1);
+        let (_dir, index) = open(1);
         index.append(&blocks).unwrap();
         for (addresses, topics, from, to) in queries {
             let filter = Filter {

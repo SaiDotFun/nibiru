@@ -1,13 +1,14 @@
 //! The EVM index on disk and its queries.
 
+use std::collections::HashMap;
+use std::fmt::Display;
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 
+use fjall::{Database, Keyspace, KeyspaceCreateOptions, PersistMode, Readable, Snapshot};
 use nibiru_search_codec::{gaps, require, Coverage, Link};
 use nibiru_search_types::{BlockRecord, Error, Result};
 use prost::Message;
-use redb::{
-    Database, ReadTransaction, ReadableDatabase, ReadableTable, TableDefinition,
-};
 
 use crate::block::{EvmBlock, Log, Receipt};
 use crate::bloom::Bloom;
@@ -16,20 +17,27 @@ use crate::tx::{Address, Hash};
 /// Place in the chain: height, then position in the block.
 type At = (u64, u32);
 
-const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
-/// Height to block hash, followed by the bloom filter unless it is zero.
-const BLOCKS: TableDefinition<u64, &[u8]> = TableDefinition::new("blocks");
-const HEIGHTS: TableDefinition<Hash, u64> = TableDefinition::new("heights");
-const RECEIPTS: TableDefinition<At, &[u8]> = TableDefinition::new("receipts");
-const TX_HASHES: TableDefinition<Hash, At> = TableDefinition::new("tx_hashes");
-const LOGS: TableDefinition<At, &[u8]> = TableDefinition::new("logs");
-/// [`term`] and big-endian [`At`] of every log.
-const TERMS: TableDefinition<&[u8], ()> = TableDefinition::new("terms");
-
 const COVERAGE: &str = "coverage";
 
-fn db<E: Into<redb::Error>>(e: E) -> Error {
-    Error::Storage(e.into().to_string())
+fn storage(e: impl Display) -> Error {
+    Error::Storage(e.to_string())
+}
+
+/// Integers in keys are big-endian, so that byte order is chain order.
+struct Tables {
+    meta: Keyspace,
+    /// Height to block hash, followed by the bloom filter unless it is zero.
+    blocks: Keyspace,
+    /// Block hash to height.
+    heights: Keyspace,
+    /// [`At`] to [`ReceiptRow`].
+    receipts: Keyspace,
+    /// Ethereum transaction hash to [`At`].
+    tx_hashes: Keyspace,
+    /// [`At`] to [`LogRow`].
+    logs: Keyspace,
+    /// [`term`] and [`At`] of every log, without a value.
+    terms: Keyspace,
 }
 
 /// Which logs to return. An empty list matches everything.
@@ -85,85 +93,91 @@ impl Default for Limits {
 
 pub struct EvmIndex {
     db: Database,
+    tables: Tables,
+    /// Held while appending: a batch builds on the rows before it.
+    writer: Mutex<()>,
     start: u64,
 }
 
 impl EvmIndex {
-    /// Opens or creates the index. `start` is the first height it is meant to
-    /// hold. Until every height from there on is indexed, a hash that is not
-    /// found gives `NotCovered` instead of `None`.
+    /// Opens or creates the index in a directory. `start` is the first height
+    /// it is meant to hold. Until every height from there on is indexed, a
+    /// hash that is not found gives `NotCovered` instead of `None`.
     pub fn open(path: impl AsRef<Path>, start: u64) -> Result<Self> {
-        Self::with(Database::create(path).map_err(db)?, start)
+        let db = Database::builder(path).open().map_err(storage)?;
+        let table = |name| db.keyspace(name, KeyspaceCreateOptions::default).map_err(storage);
+        let tables = Tables {
+            meta: table("meta")?,
+            blocks: table("blocks")?,
+            heights: table("heights")?,
+            receipts: table("receipts")?,
+            tx_hashes: table("tx_hashes")?,
+            logs: table("logs")?,
+            terms: table("terms")?,
+        };
+        Ok(Self { db, tables, writer: Mutex::new(()), start })
     }
 
-    fn with(database: Database, start: u64) -> Result<Self> {
-        let index = Self { db: database, start };
-        let w = index.db.begin_write().map_err(db)?;
-        w.open_table(META).map_err(db)?;
-        w.open_table(BLOCKS).map_err(db)?;
-        w.open_table(HEIGHTS).map_err(db)?;
-        w.open_table(RECEIPTS).map_err(db)?;
-        w.open_table(TX_HASHES).map_err(db)?;
-        w.open_table(LOGS).map_err(db)?;
-        w.open_table(TERMS).map_err(db)?;
-        w.commit().map_err(db)?;
-        Ok(index)
-    }
-
-    /// Commits the blocks and the coverage together. Blocks may arrive in any
-    /// order, and one that is already indexed is skipped.
+    /// Commits the blocks and the coverage together, and returns once they are
+    /// on disk. Blocks may arrive in any order, and one that is already
+    /// indexed is skipped.
     pub fn append(&self, blocks: &[BlockRecord]) -> Result<()> {
-        let w = self.db.begin_write().map_err(db)?;
-        {
-            let mut meta = w.open_table(META).map_err(db)?;
-            let mut block_table = w.open_table(BLOCKS).map_err(db)?;
-            let mut heights = w.open_table(HEIGHTS).map_err(db)?;
-            let mut receipts = w.open_table(RECEIPTS).map_err(db)?;
-            let mut tx_hashes = w.open_table(TX_HASHES).map_err(db)?;
-            let mut logs = w.open_table(LOGS).map_err(db)?;
-            let mut terms = w.open_table(TERMS).map_err(db)?;
+        let _writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        let old = self.read();
+        let t = &self.tables;
+        let mut batch = self.db.batch().durability(Some(PersistMode::SyncAll));
+        // Rows of this batch, which `old` does not show.
+        let mut new_blocks = HashMap::<u64, Hash>::new();
+        let mut new_txs = HashMap::<Hash, At>::new();
 
-            let mut coverage = read_coverage(&meta)?;
-            for block in blocks {
-                let new = coverage.insert(Link::from(block), |height| {
-                    let row = block_table.get(height).map_err(db)?;
-                    Ok(split_block(row.ok_or_else(corrupt)?.value())?.0)
-                })?;
-                if !new {
-                    continue;
-                }
-                let height = block.height;
-                let evm = EvmBlock::derive(block)?;
+        let mut coverage = old.coverage()?;
+        for block in blocks {
+            let height = block.height;
+            let new = coverage.insert(Link::from(block), |height| match new_blocks.get(&height) {
+                Some(hash) => Ok(*hash),
+                None => Ok(old.block(height)?.0),
+            })?;
+            if !new {
+                continue;
+            }
+            new_blocks.insert(height, block.hash);
+            let evm = EvmBlock::derive(block)?;
 
-                let mut row = block.hash.to_vec();
-                if !evm.bloom.is_zero() {
-                    row.extend(evm.bloom.0);
-                }
-                block_table.insert(height, row.as_slice()).map_err(db)?;
-                heights.insert(block.hash, height).map_err(db)?;
+            let mut row = block.hash.to_vec();
+            if !evm.bloom.is_zero() {
+                row.extend(evm.bloom.0);
+            }
+            batch.insert(&t.blocks, height.to_be_bytes(), row);
+            batch.insert(&t.heights, block.hash, height.to_be_bytes());
 
-                for (i, log) in evm.logs.iter().enumerate() {
-                    let at = (height, i as u32);
-                    let row = LogRow::new(log, height, &block.hash).encode_to_vec();
-                    logs.insert(at, row.as_slice()).map_err(db)?;
-                    terms.insert(key(&term(0, &log.address), at).as_slice(), ()).map_err(db)?;
-                    for (n, topic) in (1..).zip(&log.topics) {
-                        terms.insert(key(&term(n, topic), at).as_slice(), ()).map_err(db)?;
-                    }
-                }
-                for r in &evm.receipts {
-                    let at = (height, r.index);
-                    receipts.insert(at, ReceiptRow::new(r).encode_to_vec().as_slice()).map_err(db)?;
-                    // A hash can appear twice; Go keeps the highest one.
-                    let known = tx_hashes.get(r.tx_hash).map_err(db)?.map(|v| v.value());
-                    if known.is_none_or(|k| k < at) {
-                        tx_hashes.insert(r.tx_hash, at).map_err(db)?;
-                    }
+            for (i, log) in evm.logs.iter().enumerate() {
+                let at = (height, i as u32);
+                let row = LogRow::new(log, height, &block.hash).encode_to_vec();
+                batch.insert(&t.logs, key(&[], at), row);
+                batch.insert(&t.terms, key(&term(0, &log.address), at), []);
+                for (n, topic) in (1..).zip(&log.topics) {
+                    batch.insert(&t.terms, key(&term(n, topic), at), []);
                 }
             }
-            meta.insert(COVERAGE, coverage.encode().as_slice()).map_err(db)?;
+            for r in &evm.receipts {
+                let at = (height, r.index);
+                batch.insert(&t.receipts, key(&[], at), ReceiptRow::new(r).encode_to_vec());
+                // A hash can appear twice; Go keeps the highest one.
+                let known = match new_txs.get(&r.tx_hash) {
+                    Some(at) => Some(*at),
+                    None => old.tx(&r.tx_hash)?,
+                };
+                if known.is_none_or(|k| k < at) {
+                    new_txs.insert(r.tx_hash, at);
+                    batch.insert(&t.tx_hashes, r.tx_hash, key(&[], at));
+                }
+            }
         }
-        w.commit().map_err(db)
+        if new_blocks.is_empty() {
+            return Ok(());
+        }
+        batch.insert(&t.meta, COVERAGE, coverage.encode());
+        batch.commit().map_err(storage)
     }
 
     /// Indexes up to `max` blocks that another store already holds, newest
@@ -190,15 +204,13 @@ impl EvmIndex {
 
     /// Inclusive ranges of indexed heights, ascending.
     pub fn coverage(&self) -> Result<Vec<(u64, u64)>> {
-        self.read()?.coverage()
+        Ok(self.read().coverage()?.heights())
     }
 
     /// The receipt of an Ethereum transaction hash.
     pub fn receipt(&self, hash: &Hash) -> Result<Option<(Receipt, Vec<Log>)>> {
-        let r = self.read()?;
-        let table = r.0.open_table(TX_HASHES).map_err(db)?;
-        let at = table.get(*hash).map_err(db)?.map(|v| v.value());
-        match at {
+        let r = self.read();
+        match r.tx(hash)? {
             Some(at) => Ok(r.receipts(at.0, at.1, at.1)?.pop()),
             None => self.absent(&r),
         }
@@ -207,7 +219,7 @@ impl EvmIndex {
     /// Receipts of a block in transaction order. `None` means there is no
     /// block with that hash.
     pub fn block_receipts(&self, id: BlockId) -> Result<Option<Vec<(Receipt, Vec<Log>)>>> {
-        let r = self.read()?;
+        let r = self.read();
         let height = match id {
             BlockId::Latest => self.head(&r)?,
             BlockId::Number(n) => n.max(1),
@@ -216,7 +228,7 @@ impl EvmIndex {
                 None => return self.absent(&r),
             },
         };
-        require(&r.coverage()?, height, height)?;
+        require(&r.coverage()?.heights(), height, height)?;
         r.receipts(height, 0, u32::MAX).map(Some)
     }
 
@@ -228,7 +240,7 @@ impl EvmIndex {
         filter: &Filter,
         check: &dyn Fn() -> Result<()>,
     ) -> Result<Vec<Log>> {
-        let r = self.read()?;
+        let r = self.read();
         let height = match r.height(hash)? {
             Some(height) => height,
             None => {
@@ -252,7 +264,7 @@ impl EvmIndex {
         limits: Limits,
         check: &dyn Fn() -> Result<()>,
     ) -> Result<Vec<Log>> {
-        let r = self.read()?;
+        let r = self.read();
         let head = self.head(&r)?;
         let from = from.unwrap_or(head).max(1);
         let to = to.unwrap_or(head).max(1);
@@ -263,23 +275,23 @@ impl EvmIndex {
         if from > to {
             return Ok(vec![]);
         }
-        require(&r.coverage()?, from, to)?;
+        require(&r.coverage()?.heights(), from, to)?;
         r.logs(filter, from, to, limits.logs, check)
     }
 
-    fn read(&self) -> Result<Reader> {
-        Ok(Reader(self.db.begin_read().map_err(db)?))
+    fn read(&self) -> Reader<'_> {
+        Reader { view: self.db.snapshot(), tables: &self.tables }
     }
 
     fn head(&self, r: &Reader) -> Result<u64> {
         let nothing = Error::NotCovered { from: self.start, to: self.start };
-        r.coverage()?.last().map(|c| c.1).ok_or(nothing)
+        r.coverage()?.heights().last().map(|c| c.1).ok_or(nothing)
     }
 
     /// The answer for a hash that is not in the index.
     fn absent<T>(&self, r: &Reader) -> Result<Option<T>> {
         let head = self.head(r)?;
-        match gaps(&r.coverage()?, self.start, head).next() {
+        match gaps(&r.coverage()?.heights(), self.start, head).next() {
             Some((from, to)) => Err(Error::NotCovered { from, to }),
             None => Ok(None),
         }
@@ -287,23 +299,46 @@ impl EvmIndex {
 }
 
 /// One consistent view of the index.
-struct Reader(ReadTransaction);
+struct Reader<'a> {
+    view: Snapshot,
+    tables: &'a Tables,
+}
 
-impl Reader {
-    fn coverage(&self) -> Result<Vec<(u64, u64)>> {
-        Ok(read_coverage(&self.0.open_table(META).map_err(db)?)?.heights())
+impl Reader<'_> {
+    fn get(&self, table: &Keyspace, key: &[u8]) -> Result<Option<fjall::UserValue>> {
+        self.view.get(table, key).map_err(storage)
+    }
+
+    /// Entries from `first` to `last`, both included. `first` must not be
+    /// after `last`.
+    fn range(
+        &self,
+        table: &Keyspace,
+        first: Vec<u8>,
+        last: Vec<u8>,
+    ) -> impl Iterator<Item = Result<(fjall::UserKey, fjall::UserValue)>> {
+        self.view.range(table, first..=last).map(|row| row.into_inner().map_err(storage))
+    }
+
+    fn coverage(&self) -> Result<Coverage> {
+        match self.get(&self.tables.meta, COVERAGE.as_bytes())? {
+            Some(row) => Ok(Coverage::decode(&row)?),
+            None => Ok(Coverage::default()),
+        }
     }
 
     fn height(&self, hash: &Hash) -> Result<Option<u64>> {
-        let table = self.0.open_table(HEIGHTS).map_err(db)?;
-        let row = table.get(*hash).map_err(db)?;
-        Ok(row.map(|v| v.value()))
+        let row = self.get(&self.tables.heights, hash)?;
+        row.map(|v| Ok(u64::from_be_bytes(fixed(&v)?))).transpose()
+    }
+
+    fn tx(&self, hash: &Hash) -> Result<Option<At>> {
+        self.get(&self.tables.tx_hashes, hash)?.map(|v| split_key(&v)).transpose()
     }
 
     fn block(&self, height: u64) -> Result<(Hash, Bloom)> {
-        let table = self.0.open_table(BLOCKS).map_err(db)?;
-        let row = table.get(height).map_err(db)?.ok_or_else(corrupt)?;
-        split_block(row.value())
+        let row = self.get(&self.tables.blocks, &height.to_be_bytes())?.ok_or_else(corrupt)?;
+        split_block(&row)
     }
 
     /// Receipts `first..=last` of a block, with their logs.
@@ -314,18 +349,20 @@ impl Reader {
         last: u32,
     ) -> Result<Vec<(Receipt, Vec<Log>)>> {
         let block_hash = self.block(height)?.0;
-        let table = self.0.open_table(RECEIPTS).map_err(db)?;
-        let logs = self.0.open_table(LOGS).map_err(db)?;
         let mut out = Vec::new();
-        for row in table.range((height, first)..=(height, last)).map_err(db)? {
-            let (at, value) = row.map_err(db)?;
-            let row = ReceiptRow::decode(value.value()).map_err(|_| corrupt())?;
-            let end = row.first_log.checked_add(row.log_count).ok_or_else(corrupt)?;
+        let (from, to) = (key(&[], (height, first)), key(&[], (height, last)));
+        for row in self.range(&self.tables.receipts, from, to) {
+            let (at, row) = row?;
+            let row = ReceiptRow::decode(&row[..]).map_err(|_| corrupt())?;
             let mut own = Vec::new();
-            for log in logs.range((height, row.first_log)..(height, end)).map_err(db)? {
-                own.push(read_log(log.map_err(db)?.1.value(), height, &block_hash)?);
+            if let Some(more) = row.log_count.checked_sub(1) {
+                let last = row.first_log.checked_add(more).ok_or_else(corrupt)?;
+                let (from, to) = (key(&[], (height, row.first_log)), key(&[], (height, last)));
+                for log in self.range(&self.tables.logs, from, to) {
+                    own.push(read_log(&log?.1, height, &block_hash)?);
+                }
             }
-            out.push((row.receipt(height, at.value().1, block_hash)?, own));
+            out.push((row.receipt(height, split_key(&at)?.1, block_hash)?, own));
         }
         Ok(out)
     }
@@ -341,8 +378,6 @@ impl Reader {
         max: usize,
         check: &dyn Fn() -> Result<()>,
     ) -> Result<Vec<Log>> {
-        let logs = self.0.open_table(LOGS).map_err(db)?;
-        let terms = self.0.open_table(TERMS).map_err(db)?;
         let mut clauses: Vec<Vec<Cursor>> = Vec::new();
         if !filter.addresses.is_empty() {
             clauses.push(filter.addresses.iter().map(|a| Cursor::new(term(0, a))).collect());
@@ -358,8 +393,9 @@ impl Reader {
             check()?;
             // Without terms every log is a candidate.
             if clauses.is_empty() {
-                match logs.range(at..=(to, u32::MAX)).map_err(db)?.next() {
-                    Some(row) => at = row.map_err(db)?.0.value(),
+                let (first, last) = (key(&[], at), key(&[], (to, u32::MAX)));
+                match self.range(&self.tables.logs, first, last).next() {
+                    Some(row) => at = split_key(&row?.0)?,
                     None => return Ok(out),
                 }
             }
@@ -371,7 +407,7 @@ impl Reader {
                 for clause in &mut clauses {
                     let mut next = None;
                     for cursor in clause.iter_mut() {
-                        let found = cursor.seek(&terms, at, to)?;
+                        let found = cursor.seek(self, at, to)?;
                         next = [next, found].into_iter().flatten().min();
                     }
                     let Some(next) = next else { return Ok(out) };
@@ -395,8 +431,8 @@ impl Reader {
                 at = (at.0 + 1, 0);
                 continue;
             }
-            let row = logs.get(at).map_err(db)?.ok_or_else(corrupt)?;
-            let log = read_log(row.value(), at.0, &hash)?;
+            let row = self.get(&self.tables.logs, &key(&[], at))?.ok_or_else(corrupt)?;
+            let log = read_log(&row, at.0, &hash)?;
             if filter.matches(&log) {
                 if out.len() == max {
                     return Err(Error::Query(format!("query returned more than {max} results")));
@@ -421,17 +457,11 @@ impl Cursor {
 
     /// Moves to the first log at or after `at`. `None` means there is none up
     /// to height `to`.
-    fn seek(
-        &mut self,
-        terms: &impl ReadableTable<&'static [u8], ()>,
-        at: At,
-        to: u64,
-    ) -> Result<Option<At>> {
+    fn seek(&mut self, reader: &Reader, at: At, to: u64) -> Result<Option<At>> {
         if self.next.is_some_and(|n| n < at) {
-            let (lo, hi) = (key(&self.term, at), key(&self.term, (to, u32::MAX)));
-            let row = terms.range(lo.as_slice()..=hi.as_slice()).map_err(db)?.next();
-            self.next = match row {
-                Some(row) => Some(split_key(row.map_err(db)?.0.value())?),
+            let (first, last) = (key(&self.term, at), key(&self.term, (to, u32::MAX)));
+            self.next = match reader.range(&reader.tables.terms, first, last).next() {
+                Some(row) => Some(split_key(&row?.0)?),
                 None => None,
             };
         }
@@ -458,13 +488,6 @@ fn split_key(key: &[u8]) -> Result<At> {
 
 fn corrupt() -> Error {
     Error::Storage("corrupt EVM index".into())
-}
-
-fn read_coverage(meta: &impl ReadableTable<&'static str, &'static [u8]>) -> Result<Coverage> {
-    match meta.get(COVERAGE).map_err(db)? {
-        Some(row) => Ok(Coverage::decode(row.value())?),
-        None => Ok(Coverage::default()),
-    }
 }
 
 fn split_block(row: &[u8]) -> Result<(Hash, Bloom)> {

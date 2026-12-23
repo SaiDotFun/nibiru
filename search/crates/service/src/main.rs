@@ -27,7 +27,7 @@ struct Args {
     /// Index directory, created if it does not exist.
     #[arg(long)]
     db: PathBuf,
-    /// Index file for Ethereum logs and receipts. The default is --db with
+    /// Index directory for Ethereum logs and receipts. The default is --db with
     /// `.evm` added. It is filled from --db, so it can be deleted.
     #[arg(long)]
     evm_db: Option<PathBuf>,
