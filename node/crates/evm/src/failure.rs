@@ -15,10 +15,10 @@ use revm::primitives::{Address, U256};
 
 const OUT_OF_GAS: &str = "out of gas";
 const OVERFLOW: &str = "gas uint64 overflow";
-const MAX_INITCODE: u64 = 49_152;
-const COLD_SURCHARGE: u64 = 2_500;
+pub(crate) const MAX_INITCODE: u64 = 49_152;
+pub(crate) const COLD_SURCHARGE: u64 = 2_500;
 /// The most memory geth prices without overflowing.
-const MAX_MEMORY: u64 = 0x1F_FFFF_FFE0;
+pub(crate) const MAX_MEMORY: u64 = 0x1F_FFFF_FFE0;
 
 /// The outermost frame just before its current opcode.
 #[derive(Default)]
@@ -123,8 +123,18 @@ impl Step {
         None
     }
 
+    /// Bytes of memory before the step. Only for opcodes that touch memory.
+    pub fn memory(&self) -> u64 {
+        self.memory as u64
+    }
+
+    /// The operand at `i` from the top. Only for opcodes that touch memory.
+    pub fn arg(&self, i: usize) -> U256 {
+        self.args[i]
+    }
+
     /// The memory this step needs, or `None` if the size overflows.
-    fn memory_size(&self) -> Option<u64> {
+    pub fn memory_size(&self) -> Option<u64> {
         let a = &self.args;
         let end = |offset: U256, len: U256| -> Option<u64> {
             let len = u64::try_from(len).ok()?;
@@ -171,7 +181,7 @@ pub(crate) fn describe(result: R) -> &'static str {
 
 /// Constant gas and operand count of the opcodes that touch memory.
 #[inline]
-fn memory_op(code: u8) -> Option<(u64, usize)> {
+pub(crate) fn memory_op(code: u8) -> Option<(u64, usize)> {
     Some(match code {
         op::KECCAK256 => (30, 2),
         op::CALLDATACOPY | op::CODECOPY | op::RETURNDATACOPY => (3, 3),
@@ -188,14 +198,32 @@ fn memory_op(code: u8) -> Option<(u64, usize)> {
 }
 
 /// Opcodes that revm knows from upgrades after Shanghai, and INVALID.
-fn is_later(code: u8) -> bool {
+pub(crate) fn is_later(code: u8) -> bool {
     matches!(code, 0x1e | 0x49..=0x4f | op::TLOAD | op::TSTORE | op::MCOPY | 0xa5..=0xef | 0xf6..=0xf9)
         || matches!(code, 0xfb | 0xfc | op::INVALID)
 }
 
 /// geth names some opcodes that it does not run.
 fn undefined(code: u8) -> String {
-    let name = match code {
+    match later_name(code) {
+        Some(name) => format!("invalid opcode: {name}"),
+        None => format!("invalid opcode: opcode {code:#x} not defined"),
+    }
+}
+
+/// geth's name for any opcode, run or not.
+pub(crate) fn name(code: u8) -> std::borrow::Cow<'static, str> {
+    if let Some(name) = later_name(code) {
+        return name.into();
+    }
+    match OpCode::new(code) {
+        Some(o) if !is_later(code) => o.as_str().into(),
+        _ => format!("opcode {code:#x} not defined").into(),
+    }
+}
+
+fn later_name(code: u8) -> Option<&'static str> {
+    Some(match code {
         0x49 => "BLOBHASH",
         0x4a => "BLOBBASEFEE",
         0x5c => "TLOAD",
@@ -221,12 +249,11 @@ fn undefined(code: u8) -> String {
         0xf9 => "EXTDELEGATECALL",
         0xfb => "EXTSTATICCALL",
         0xfe => "INVALID",
-        _ => return format!("invalid opcode: opcode {code:#x} not defined"),
-    };
-    format!("invalid opcode: {name}")
+        _ => return None,
+    })
 }
 
-fn is_call(code: u8) -> bool {
+pub(crate) fn is_call(code: u8) -> bool {
     matches!(
         code,
         op::CALL | op::CALLCODE | op::DELEGATECALL | op::STATICCALL
