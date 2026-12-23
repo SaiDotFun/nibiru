@@ -274,6 +274,7 @@ func MakeConfig(node *e2e.Node) (*config.Config, error) {
 func MakeAppConfig(node *e2e.Node) ([]byte, error) {
 	cfg := map[string]interface{}{
 		"chain_id":                      node.Testnet.Name,
+		"legacy_app":                    node.Testnet.LegacyApp(),
 		"dir":                           "data/app",
 		"listen":                        AppAddressUNIX,
 		"mode":                          node.Mode,
