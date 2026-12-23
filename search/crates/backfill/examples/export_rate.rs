@@ -2,7 +2,7 @@
 //!
 //! export_rate BLOCKS BATCH INDEX EXPORTER [ARG...]
 //!
-//! INDEX is the path of a new redb index, or "-" to only read and decode.
+//! INDEX is a new directory for the index, or "-" to only read and decode.
 
 use nibiru_search_backfill::Export;
 use nibiru_search_store::Store;
@@ -21,7 +21,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Export::spawn(std::process::Command::new(exporter).args(rest))?;
     let store = match index.as_str() {
         "-" => None,
-        path => Some(Store::open_redb(path, 256 << 20)?),
+        path => Some(Store::open_fjall(path, 256 << 20)?),
     };
     let mut end = export.latest()?;
     let stop = end.saturating_sub(blocks);

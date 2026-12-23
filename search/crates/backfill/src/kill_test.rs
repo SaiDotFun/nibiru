@@ -2,6 +2,7 @@ use crate::backfill_test::{block, config, Rng, Source};
 use crate::run;
 use nibiru_search_store::Store;
 use nibiru_search_types::SearchStore;
+use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::time::Duration;
@@ -15,7 +16,9 @@ fn child() {
     let Ok(path) = std::env::var(PATH) else {
         return;
     };
-    let store = Store::open_redb(path, 1 << 20).unwrap();
+    let store = Store::open_fjall(path, 1 << 20).unwrap();
+    // Written directly, because the test harness captures `println!`.
+    writeln!(std::io::stdout(), "\nopened").unwrap();
     let head = AtomicU64::new(HEAD);
     let seed = std::process::id().into();
     let mut live = Source::faulty(&head, seed);
@@ -27,7 +30,7 @@ fn child() {
 #[test]
 fn survives_sigkill() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("index.redb");
+    let path = dir.path().join("index");
     let mut rng = Rng(42);
     let mut partial = 0;
     for kills in 0.. {
@@ -35,16 +38,18 @@ fn survives_sigkill() {
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "kill_test::child"])
             .env(PATH, &path)
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        std::thread::sleep(Duration::from_millis(20 + rng.below(80)));
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        assert!(lines.any(|line| line.unwrap() == "opened"), "no store");
+        std::thread::sleep(Duration::from_millis(rng.below(80)));
         // SIGKILL on Unix.
         child.kill().unwrap();
         let status = child.wait().unwrap();
         assert_eq!(status.code(), None, "the child ended by itself: {status}");
 
-        let store = Store::open_redb(&path, 1 << 20).unwrap();
+        let store = Store::open_fjall(&path, 1 << 20).unwrap();
         let coverage = store.coverage().unwrap();
         for &(low, high) in &coverage {
             // Every advertised height is there, at both ends of each range.
@@ -57,7 +62,7 @@ fn survives_sigkill() {
         partial += u32::from(!coverage.is_empty());
     }
     assert!(partial >= 5, "only {partial} kills hit a running backfill");
-    let store = Store::open_redb(&path, 1 << 20).unwrap();
+    let store = Store::open_fjall(&path, 1 << 20).unwrap();
     for height in 1..=HEAD {
         assert_eq!(store.block(height).unwrap(), Some(block(0, height)));
     }
