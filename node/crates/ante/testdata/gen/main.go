@@ -636,6 +636,22 @@ func main() {
 	g.add(tc{name: "more keys than signers, first is wrong", mode: "recheck", signers: one(bob), msgs: []sdk.Msg{send(alice.addr(), 1)}, edit: extraInfo})
 	g.add(tc{name: "bad fee denom recheck", mode: "recheck", signers: one(alice), fee: sdk.Coins{sdk.Coin{Denom: "x", Amount: sdk.OneInt()}},
 		prices: sdk.NewDecCoins(sdk.NewInt64DecCoin("unibi", 1))})
+	extraSignature := func(_ *txtypes.AuthInfo, raw *txtypes.TxRaw) {
+		var m cryptotypes.MultiSignature
+		if err := m.Unmarshal(raw.Signatures[0]); err != nil {
+			panic(err)
+		}
+		m.Signatures = append(m.Signatures, m.Signatures[0])
+		raw.Signatures[0] = must(m.Marshal())
+	}
+	g.add(tc{name: "multisig signature without a mode", signers: one(multi(2, trio, 0, 1)), edit: extraSignature})
+	for _, n := range []int{32, 33} {
+		msgs := make([]sdk.Msg, n)
+		for i := range msgs {
+			msgs[i] = send(alice.addr(), 1)
+		}
+		g.add(tc{name: fmt.Sprintf("bad signature recheck, %d messages", n), mode: "recheck", gas: 1_000_000, signers: one(alice), msgs: msgs, accNum: 1})
+	}
 	seven := []signer{alice, bob, carol, key("d"), key("e"), key("f"), key("g"), key("h")}
 	fund(multi(1, seven).addr(), 1_000_000)
 	g.initial = g.dump(ctx)

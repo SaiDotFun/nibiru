@@ -7,7 +7,7 @@ use nibiru_node_fees::{
 };
 use nibiru_node_store::store_key;
 use nibiru_node_tx::{
-    message_signers, BitArray, DecodedTx, PubKey, SignMode, SignatureData, SignerData,
+    message_signers, BitArray, DecodedTx, ModeInfo, PubKey, SignMode, SignatureData, SignerData,
 };
 use nibiru_node_types::{AnyMsg, Event, KvRead, KvWrite};
 use nibiru_std::proto::cosmos::auth::v1beta1::Params;
@@ -251,6 +251,7 @@ fn run(
         let data = signature
             .data
             .as_ref()
+            .filter(|data| !lacks_mode(tx.signer_infos[i].mode_info.as_ref(), data))
             .ok_or_else(|| sdk::internal("got empty SignatureData"))?;
         for bytes in signature_bytes(data) {
             admitted.events.push(tx_event("signature", BASE64_STANDARD.encode(bytes)));
@@ -283,7 +284,8 @@ fn run(
             signatures.len()
         )));
     }
-    let verify = !simulate && ctx.mode != Mode::Recheck;
+    // Go verifies large transactions again after each block.
+    let verify = !simulate && (ctx.mode != Mode::Recheck || tx.messages.len() > 32);
     for (signature, signer) in signatures.iter().zip(&signers) {
         let account = signer_account(&kv, signer)?;
         let key = account_key(&account)?;
@@ -536,6 +538,18 @@ fn signature_bytes(data: &SignatureData) -> Vec<Vec<u8>> {
             all.push(MultiSignature { signatures: all.clone() }.encode_to_vec());
             all
         }
+    }
+}
+
+/// Whether a multisig holds more signatures than sign modes. The decoder fills
+/// in empty ones, which look like a signature with mode zero.
+fn lacks_mode(mode: Option<&ModeInfo>, data: &SignatureData) -> bool {
+    match (mode, data) {
+        (Some(ModeInfo::Multi { modes, .. }), SignatureData::Multi { signatures, .. }) => {
+            modes.len() < signatures.len()
+                || modes.iter().zip(signatures).any(|(m, s)| lacks_mode(Some(m), s))
+        }
+        _ => false,
     }
 }
 
