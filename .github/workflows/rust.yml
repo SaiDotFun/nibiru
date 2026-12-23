@@ -35,6 +35,7 @@ jobs:
       workspace-reason: ${{ steps.decision.outputs['workspace-reason'] }}
       wasmer-reason: ${{ steps.decision.outputs['wasmer-reason'] }}
       run-contracts: ${{ steps.decision.outputs['run-contracts'] }}
+      run-node: ${{ steps.decision.outputs['run-node'] }}
     steps:
       - uses: actions/checkout@v7
 
@@ -75,6 +76,17 @@ jobs:
               - "lib/nibiru-std-derive/**"
               - "lib/cosmwasm-optimizer/**"
               - ".github/workflows/rust.yml"
+            node:
+              - "node/**"
+              - "bft/proto/**"
+              - "evm/precompile/test/**"
+              - "lib/cosmos-sdk/store/flat/**"
+              - "lib/cosmwasm-vm/**"
+              - "lib/nibiru-std/**"
+              - "lib/nibiru-std-derive/**"
+              - "lib/wasmer/**"
+              - "rust-toolchain.toml"
+              - ".github/workflows/rust.yml"
 
       - name: Decide Rust run mode
         id: decision
@@ -83,6 +95,7 @@ jobs:
           HAS_WORKSPACE_CHANGES: ${{ steps.filter.outputs.workspace }}
           HAS_WASMER_CHANGES: ${{ steps.filter.outputs.wasmer }}
           HAS_CONTRACT_CHANGES: ${{ steps.filter.outputs.contracts }}
+          HAS_NODE_CHANGES: ${{ steps.filter.outputs.node }}
         run: |
           set -euo pipefail
 
@@ -98,6 +111,7 @@ jobs:
           run_workspace=false
           run_wasmer=false
           run_contracts=false
+          run_node=false
           workspace_reason="No root Rust workspace changes detected."
           wasmer_reason="No Wasmer changes detected."
 
@@ -123,12 +137,18 @@ jobs:
             fi
           fi
 
+          # Branches without the Rust node have no node/ workspace to test.
+          if [[ -f node/Cargo.toml && ( "$EVENT_NAME" != "pull_request" || "$HAS_NODE_CHANGES" == "true" ) ]]; then
+            run_node=true
+          fi
+
           {
             echo "run-workspace=$run_workspace"
             echo "run-wasmer=$run_wasmer"
             echo "workspace-reason=$workspace_reason"
             echo "wasmer-reason=$wasmer_reason"
             echo "run-contracts=$run_contracts"
+            echo "run-node=$run_node"
           } >> "$GITHUB_OUTPUT"
 
           jq -cn \
@@ -136,8 +156,9 @@ jobs:
             --arg run_wasmer "$run_wasmer" \
             --arg workspace_reason "$workspace_reason" \
             --arg wasmer_reason "$wasmer_reason" \
+            --arg run_node "$run_node" \
             '{log: "changes-rust.outputs", "run-workspace": $run_workspace,
-              "run-wasmer": $run_wasmer,
+              "run-wasmer": $run_wasmer, "run-node": $run_node,
               "workspace-reason": $workspace_reason,
               "wasmer-reason": $wasmer_reason}'
 
@@ -280,6 +301,26 @@ jobs:
       - name: Run Wasmer tests
         if: ${{ needs.changes-rust.outputs['run-wasmer'] == 'true' }}
         run: just rs test-wasmer
+
+  # node (job): Tests the Rust node workspace in node/.
+  node:
+    needs: changes-rust
+    if: ${{ needs.changes-rust.outputs['run-node'] == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.95.0
+      - name: Cache Rust dependency builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: node -> target
+          shared-key: nibiru-node
+          cache-bin: "false"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Test the workspace
+        working-directory: node
+        run: cargo test --workspace --no-fail-fast
 
   optimizer-smoke:
     needs: changes-rust
