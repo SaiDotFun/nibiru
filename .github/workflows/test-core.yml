@@ -212,6 +212,7 @@ jobs:
               - ".github/workflows/test-core.yml"
             cosmos-sdk:
               - "lib/cosmos-sdk/**"
+              - ".github/actions/setup-go/action.yml"
               - ".github/workflows/test-core.yml"
             bft:
               - "bft/**"
@@ -614,14 +615,7 @@ jobs:
 
       - name: "Set up Go"
         if: needs.changes-nibiru-go.outputs.cosmos-sdk == 'true'
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          # cache: "The action has a built-in functionality for caching and
-          # restoring go modules and build outputs. It uses [actions/cache@v4]."
-          # - Handles go module cache (go env GOMODCACHE).
-          # - Handles go build cache (go env GOCACHE).
-          cache: true
+        uses: ./.github/actions/setup-go
 
       - name: "Install just"
         if: needs.changes-nibiru-go.outputs.cosmos-sdk == 'true'

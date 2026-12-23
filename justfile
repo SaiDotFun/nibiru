@@ -418,6 +418,7 @@ warm-go-cache:
     set -euo pipefail
     contrib/scripts/build-nibiru.sh --run --just-build
     go list -export -deps -test -tags=pebbledb -f '{{{{.ImportPath}}' $(just _go-test-pkgs) >/dev/null
+    go list -export -deps -test -tags='ledger test_ledger_mock' -f '{{{{.ImportPath}}' ./lib/cosmos-sdk/... >/dev/null
 
 # Alias for "test"
 [private]
