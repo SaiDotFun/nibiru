@@ -1,0 +1,35 @@
+diff --git a/app/keepers.go b/app/keepers.go
+index 5ed29ff2b..50ba6924c 100644
+--- a/app/keepers.go
++++ b/app/keepers.go
+@@ -76,6 +76,10 @@ import (
+ 
+ const wasmVmContractMemoryLimit = 32
+ 
++// WasmEngineDecorator lets serial benchmark tests wrap the Wasm keeper's engine
++// before constructing the app. A nil decorator uses the VM directly.
++var WasmEngineDecorator func(wasmtypes.WasmEngine) wasmtypes.WasmEngine
++
+ type AppKeepers struct {
+ 	keepers.PublicKeepers
+ 
+@@ -271,6 +275,10 @@ func (app *NibiruApp) initNonDepinjectKeepers(
+ 		panic(err)
+ 	}
+ 	app.wasmVM = wasmVM
++	var wasmEngine wasmtypes.WasmEngine = wasmVM
++	if WasmEngineDecorator != nil {
++		wasmEngine = WasmEngineDecorator(wasmEngine)
++	}
+ 
+ 	wmha := wasmext.MsgHandlerArgs{
+ 		CustomQuery:      app.InflationKeeper.HostQuery,
+@@ -304,7 +312,7 @@ func (app *NibiruApp) initNonDepinjectKeepers(
+ 		govModuleAddr,
+ 		append(
+ 			GetWasmOpts(*app, appOpts, wmha),
+-			wasmkeeper.WithWasmEngine(wasmVM),
++			wasmkeeper.WithWasmEngine(wasmEngine),
+ 			wasmkeeper.WithModuleKVStores(app.kvStoreKeys()),
+ 			wasmkeeper.WithStrictContractJSON(app.UpgradeKeeper.MessageValidationActive),
+ 			wasmkeeper.WithWasm20AliasRegistration(func(ctx sdk.Context, address sdk.AccAddress) error {
