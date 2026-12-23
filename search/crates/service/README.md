@@ -51,5 +51,7 @@ node, and only for the returned page.
   a few blocks behind the node. A client that polls by block number should name
   the number in `toBlock`: it then gets an error instead of missing logs.
 - Clients may cache a found transaction for a day, but not a failed lookup.
+- Errors for malformed or unknown arguments of `eth_` methods have the code of the
+  Go node, but other wording.
 - The `data` text of errors for malformed JSON is worded differently. Codes,
   messages and HTTP status are the same.
