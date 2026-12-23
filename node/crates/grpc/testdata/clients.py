@@ -99,7 +99,7 @@ def fund(node: str, address: str) -> None:
     raise SystemExit(f"the {node} node does not pay {address}")
 
 
-def start(node: str) -> subprocess.Popen:
+def start(node: str, *options: str) -> subprocess.Popen:
     base = NODES[node]
     command = [NIBIRUD, HOME / "rust"]
     if node == "go":
@@ -109,7 +109,7 @@ def start(node: str) -> subprocess.Popen:
             *("--p2p.laddr", f"tcp://127.0.0.1:{base + 656}"),
             *("--grpc.enable", "--grpc.address", f"127.0.0.1:{base + GRPC}"),
             *("--api.enable", "--grpc-web.enable=false", "--json-rpc.enable=false"),
-            *("--minimum-gas-prices", "0unibi", "--pruning", "nothing"),
+            *("--minimum-gas-prices", "0unibi", "--pruning", "nothing", *options),
         ]
     log = open(HOME / f"{node}.log", "w")
     return subprocess.Popen([str(a) for a in command], stdout=log, stderr=subprocess.STDOUT)
