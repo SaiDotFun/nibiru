@@ -133,7 +133,19 @@ type WasmTestCase struct {
 // executed as `CosmosMsg::Stargate` types built directly from protobuf.
 //
 // in the example smart contract.
-func (s *TestSuite) TestStargate() {
+func (s *TestSuite) TestStargate() { s.runStargate() }
+
+// TestStargateWithSystemContract runs the same messages through the app's
+// router while the x-tokenfactory contract owns the module's state.
+func (s *TestSuite) TestStargateWithSystemContract() {
+	s.activateContract(s.ctx)
+	if _, active := s.app.TokenFactoryKeeper.ContractAddr(s.ctx); !active {
+		s.T().Skip("the app does not bind Wasm to x/tokenfactory yet")
+	}
+	s.runStargate()
+}
+
+func (s *TestSuite) runStargate() {
 	s.T().Log("create contract deployer and fund account")
 	deployer, err := sdk.AccAddressFromBech32("nibi18wcr5svu0dexdj2zwk44hcjfw6drcsfkn6hq9q")
 	s.NoError(err)
