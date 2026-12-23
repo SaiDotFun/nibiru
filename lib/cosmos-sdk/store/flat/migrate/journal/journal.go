@@ -152,12 +152,34 @@ func (j *Journal) Append(e Entry) error {
 	if j.failed != nil {
 		return j.failed
 	}
-	if err := j.append(e); err != nil {
+	j.failed = j.append(e)
+	j.wake()
+	return j.failed
+}
+
+// Fail reports that recording stopped before a block reached Append. Append
+// then refuses further blocks, and Wait returns err after the recorded ones. An
+// earlier failure is kept. The failure is not stored: after a restart, Recover
+// finds the missing heights.
+func (j *Journal) Fail(err error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.failed == nil && err != nil {
 		j.failed = err
+		j.wake()
 	}
+}
+
+// Err returns why recording stopped, or nil.
+func (j *Journal) Err() error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.failed
+}
+
+func (j *Journal) wake() {
 	close(j.changed)
 	j.changed = make(chan struct{})
-	return j.failed
 }
 
 func (j *Journal) append(e Entry) error {
