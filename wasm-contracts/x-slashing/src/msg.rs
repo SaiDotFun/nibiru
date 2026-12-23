@@ -106,6 +106,19 @@ pub enum SudoMsg {
         evidence: Vec<Equivocation>,
         evidence_max_age: Option<EvidenceMaxAge>,
     },
+    /// An effect of x/staking that the host passes on.
+    Hook(Hook),
+}
+
+/// The x/staking hook this contract needs, in x-staking's format. The host
+/// must not send the others.
+#[cw_serde]
+pub enum Hook {
+    AfterValidatorBonded {
+        validator: String,
+        /// Bech32 consensus address.
+        cons_addr: String,
+    },
 }
 
 #[cw_serde]
@@ -114,8 +127,6 @@ pub enum ExecuteMsg {
     Unjail {},
     /// Replaces all params. Only the authority can call this.
     UpdateParams { params: Params },
-    /// Only x/staking can call this.
-    AfterValidatorBonded { consensus_address: Binary },
 }
 
 #[cw_serde]

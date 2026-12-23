@@ -1,8 +1,8 @@
 //! Counts votes and starts the penalty for downtime.
 
 use nibiru_std::cw::{
-    from_json, Binary, DepsMut, Env, Event, Int128, Int64,
-    Reply, Response, SubMsg, Uint128,
+    from_json, Binary, DepsMut, Env, Event, Int128, Int64, Reply, Response,
+    SubMsg, Uint128,
 };
 use nibiru_std::cw_utils::parse_execute_response_data;
 
@@ -56,7 +56,10 @@ pub fn begin_block(
     voters.sort_unstable();
     let mut running = Running::load(deps.storage)?;
     for position in (0..running.list.len()).rev() {
-        if voters.binary_search(&running.list[position].address).is_err() {
+        if voters
+            .binary_search(&running.list[position].address)
+            .is_err()
+        {
             let gone = running.remove(position);
             pause(deps.branch(), &gone, env.block.height as i64)?;
         }
@@ -139,7 +142,7 @@ fn count_votes(
             if height > info.start_height.i64().saturating_add(window) {
                 running.remove(position);
                 running.save(deps.storage);
-                clear_slots(deps.storage, &address)?;
+                clear_slots(deps.storage, &address);
                 info.index_offset = Int64::zero();
                 info.missed_blocks_counter = Int64::zero();
                 info.jailed_until_ns = jail_end(&env, &params);
@@ -156,7 +159,10 @@ fn count_votes(
                 return slash(
                     deps,
                     staking,
-                    Pending { slashed, rest: work },
+                    Pending {
+                        slashed,
+                        rest: work,
+                    },
                     infraction_height,
                     &params,
                     response,
@@ -301,4 +307,3 @@ pub fn current_info(
     }
     info
 }
-

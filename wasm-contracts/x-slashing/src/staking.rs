@@ -59,9 +59,10 @@ pub enum StakingExecute {
 }
 
 pub fn address(deps: Deps<HostQuery>) -> StdResult<String> {
-    deps.querier.query(&QueryRequest::Custom(HostQuery::XContract {
-        role: STAKING_ROLE.to_string(),
-    }))
+    deps.querier
+        .query(&QueryRequest::Custom(HostQuery::XContract {
+            role: STAKING_ROLE.to_string(),
+        }))
 }
 
 pub fn statuses(
@@ -73,9 +74,10 @@ pub fn statuses(
         return Ok(vec![]);
     }
     let count = addresses.len();
-    let found: Vec<ConsensusStatus> = deps
-        .querier
-        .query_wasm_smart(staking, &StakingQuery::ConsensusStatus { addresses })?;
+    let found: Vec<ConsensusStatus> = deps.querier.query_wasm_smart(
+        staking,
+        &StakingQuery::ConsensusStatus { addresses },
+    )?;
     if found.len() != count {
         return Err(nibiru_std::cw::StdError::generic_err(
             "x/staking returned the wrong number of validator statuses",

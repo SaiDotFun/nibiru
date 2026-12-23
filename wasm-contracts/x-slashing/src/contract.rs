@@ -9,10 +9,12 @@ use crate::error::ContractError;
 use crate::evidence;
 use crate::liveness;
 use crate::msg::{
-    EvidenceResponse, ExecuteMsg, GenesisSigningInfo, InstantiateMsg, QueryMsg,
-    SigningInfoResponse, SudoMsg,
+    EvidenceResponse, ExecuteMsg, GenesisSigningInfo, Hook, InstantiateMsg,
+    QueryMsg, SigningInfoResponse, SudoMsg,
 };
-use crate::staking::{self, HostQuery, StakingExecute, StakingQuery, UnjailInfo};
+use crate::staking::{
+    self, HostQuery, StakingExecute, StakingQuery, UnjailInfo,
+};
 use crate::state::{
     flip_slot, missed_slots, ConsAddress, Running, Work, ADDRESS_LEN, AUTHORITY,
     EVIDENCE, INFO, PARAMS,
@@ -35,7 +37,8 @@ pub fn bech32_address(address: &ConsAddress) -> String {
 
 fn parse_bech32(text: &str) -> Result<ConsAddress, ContractError> {
     let invalid = || ContractError::InvalidAddress(text.to_string());
-    let (prefix, words, variant) = bech32::decode(text).map_err(|_| invalid())?;
+    let (prefix, words, variant) =
+        bech32::decode(text).map_err(|_| invalid())?;
     if prefix != CONSENSUS_PREFIX || variant != Variant::Bech32 {
         return Err(invalid());
     }
@@ -115,6 +118,13 @@ pub fn sudo(
                 evidence_max_age,
             },
         ),
+        SudoMsg::Hook(Hook::AfterValidatorBonded { cons_addr, .. }) => {
+            liveness::after_validator_bonded(
+                deps,
+                env,
+                &parse_bech32(&cons_addr)?,
+            )
+        }
     }
 }
 
@@ -138,18 +148,14 @@ pub fn execute(
     match msg {
         ExecuteMsg::Unjail {} => unjail(deps, env, info),
         ExecuteMsg::UpdateParams { params } => {
-            authorize(&info, &AUTHORITY.load(deps.storage)?)?;
+            if info.sender.as_str() != AUTHORITY.load(deps.storage)? {
+                return Err(ContractError::Unauthorized(
+                    info.sender.into_string(),
+                ));
+            }
             params.validate()?;
             PARAMS.save(deps.storage, &params)?;
             Ok(Response::new())
-        }
-        ExecuteMsg::AfterValidatorBonded { consensus_address } => {
-            authorize(&info, &staking::address(deps.as_ref())?)?;
-            liveness::after_validator_bonded(
-                deps,
-                env,
-                &cons_address(&consensus_address)?,
-            )
         }
     }
 }
@@ -159,14 +165,6 @@ fn reject_funds(info: &MessageInfo) -> Result<(), ContractError> {
         Ok(())
     } else {
         Err(ContractError::Funds)
-    }
-}
-
-fn authorize(info: &MessageInfo, allowed: &str) -> Result<(), ContractError> {
-    if info.sender.as_str() == allowed {
-        Ok(())
-    } else {
-        Err(ContractError::Unauthorized(info.sender.to_string()))
     }
 }
 

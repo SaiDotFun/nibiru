@@ -18,7 +18,7 @@
 
 use nibiru_std::cw::{Binary, Order, StdError, StdResult, Storage};
 use nibiru_std::cw_schema::cw_serde;
-use nibiru_std::cw_state::{Item, Map};
+use nibiru_std::cw_state::{Item, KeyDeserialize, Map};
 
 use crate::msg::{Equivocation, EvidenceMaxAge, Params, SigningInfo, Vote};
 
@@ -185,24 +185,8 @@ pub fn flip_slot(storage: &mut dyn Storage, address: &ConsAddress, slot: i64) {
     set_or_remove(storage, &key, &bits, empty);
 }
 
-fn chunk_indexes(
-    storage: &dyn Storage,
-    address: &ConsAddress,
-) -> StdResult<Vec<u32>> {
-    CHUNKS
-        .prefix(address)
-        .keys(storage, None, None, Order::Ascending)
-        .collect()
-}
-
-pub fn clear_slots(
-    storage: &mut dyn Storage,
-    address: &ConsAddress,
-) -> StdResult<()> {
-    for chunk in chunk_indexes(storage, address)? {
-        storage.remove(&CHUNKS.key((address, chunk)));
-    }
-    Ok(())
+pub fn clear_slots(storage: &mut dyn Storage, address: &ConsAddress) {
+    CHUNKS.prefix(address).clear(storage, None);
 }
 
 pub fn missed_slots(
@@ -210,7 +194,13 @@ pub fn missed_slots(
     address: &ConsAddress,
 ) -> StdResult<Vec<i64>> {
     let mut slots = vec![];
-    for chunk in chunk_indexes(storage, address)? {
+    // Typed iteration would decode the raw values as JSON.
+    let keys =
+        CHUNKS
+            .prefix(address)
+            .keys_raw(storage, None, None, Order::Ascending);
+    for key in keys {
+        let chunk = u32::from_vec(key)?;
         let bits = storage
             .get(&CHUNKS.key((address, chunk)))
             .unwrap_or_default();
