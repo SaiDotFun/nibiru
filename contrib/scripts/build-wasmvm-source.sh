@@ -79,9 +79,12 @@ source_inputs=(
   contrib/docker/Dockerfile.release-musl Dockerfile
 )
 source_commit="$(git -C "$repo_root" rev-parse HEAD 2>/dev/null || printf unknown)"
+# Both ways must list the same files, so an image build without .git can use a
+# library that was named in a checkout.
 source_files() {
   if [[ "$source_commit" != unknown ]]; then
-    git ls-files -z --cached --others --exclude-standard -- "${source_inputs[@]}"
+    git ls-files -z --cached --others --exclude-standard -- "${source_inputs[@]}" \
+      ':(exclude,glob)**/artifacts/**'
   else
     find "${source_inputs[@]}" -type d \( -name target -o -name artifacts \) -prune \
       -o \( -type f -o -type l \) -print0

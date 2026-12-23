@@ -25,6 +25,8 @@
 !contrib/docker/Dockerfile.wasmvm-source
 !contrib/docker/Dockerfile.release-musl
 !Dockerfile
+# A finished library, if there is one. The build script checks its inputs.
+!temp/wasmvm/source-cranelift/
 !contrib/scripts/build-wasmvm-source.sh
 
 **/target/
