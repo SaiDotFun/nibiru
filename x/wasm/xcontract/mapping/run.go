@@ -20,6 +20,10 @@ type Report struct {
 	Distribution DistrTotals
 	Gov          GovTotals
 	TokenFactory TFTotals
+	// Surplus is what a module account holds beyond its module's records,
+	// by account name. Gov accepts bank sends and EVM transfers skip the
+	// blocked list, so anyone can add a surplus; it is reported, not fatal.
+	Surplus map[string]sdk.Coins
 }
 
 // MapAll maps every module in turn, sending each module's records to
@@ -47,7 +51,8 @@ func MapAll(s Stores, blocked []string, sink func(module string) Sink) (Report, 
 	if r.TokenFactory, err = MapTokenFactory(s.TokenFactory, s.Bank, sink("tokenfactory")); err != nil {
 		return r, err
 	}
-	return r, Reconcile(s.Bank, r)
+	r.Surplus, err = Reconcile(s.Bank, r)
+	return r, err
 }
 
 // Verify runs every mapper and Reconcile without emitting records. The
@@ -59,11 +64,13 @@ func Verify(s Stores, blocked []string) (Report, error) {
 }
 
 // Reconcile checks module totals against the bank store, in every denom: the
-// bonded and not-bonded pools hold exactly the staked tokens, the
-// distribution account holds the integer part of outstanding rewards plus the
-// community pool, and the gov account holds exactly the stored deposits.
-func Reconcile(bank storetypes.KVStore, r Report) error {
+// bonded and not-bonded pools hold at least the staked tokens, the
+// distribution account at least the integer part of outstanding rewards plus
+// the community pool, and the gov account at least the stored deposits. A
+// shortfall is an error; it returns any surplus by account name.
+func Reconcile(bank storetypes.KVStore, r Report) (map[string]sdk.Coins, error) {
 	bond := r.Staking.BondDenom
+	surplus := map[string]sdk.Coins{}
 	for _, acct := range []struct {
 		name string
 		addr sdk.AccAddress
@@ -76,11 +83,15 @@ func Reconcile(bank storetypes.KVStore, r Report) error {
 	} {
 		got, err := bankCoins(bank, acct.addr)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if got.String() != acct.want.String() {
-			return fmt.Errorf("reconcile: %s holds %s, expected %s", acct.name, got, acct.want)
+		extra, short := got.SafeSub(acct.want...)
+		if short {
+			return nil, fmt.Errorf("reconcile: %s holds %s, expected at least %s", acct.name, got, acct.want)
+		}
+		if !extra.IsZero() {
+			surplus[acct.name] = extra
 		}
 	}
-	return nil
+	return surplus, nil
 }

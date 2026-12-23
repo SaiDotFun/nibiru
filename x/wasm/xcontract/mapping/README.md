@@ -86,17 +86,19 @@ Every record is copied unchanged. x-gov imports the raw Go records through
 - For every denom, balances add up to supply.
 - Delegation shares add up to each validator's shares.
 - Last powers add up to the last total power.
-- The bonded pool holds the tokens of bonded validators, and no other denom.
-- The not-bonded pool holds the tokens of other validators plus unbonding
-  balances, and no other denom.
+- The bonded pool holds at least the tokens of bonded validators.
+- The not-bonded pool holds at least the tokens of other validators plus
+  unbonding balances.
 - Set slots match each validator's missed counter.
 - Commission never exceeds outstanding rewards.
 - Historical reference counts match the records that hold them.
-- The distribution account holds the truncated outstanding rewards plus the
-  community pool.
+- The distribution account holds at least the truncated outstanding rewards
+  plus the community pool.
 - The deposits of each open proposal add up to its total deposit. Go
   deletes a finished proposal's deposits.
-- The gov account holds exactly the stored deposits.
+- The gov account holds at least the stored deposits.
+- A module account holding more is reported in `Report.Surplus`, not an
+  error: gov accepts bank sends, and EVM transfers skip the blocked list.
 
 The pool and account checks span modules, so the per-module `Records`
 functions cannot run them. `Verify(stores, blocked)` runs every mapper and
