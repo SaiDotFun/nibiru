@@ -213,32 +213,37 @@ def differences(go: Any, rust: Any, at: str = "") -> list[str]:
     return [f"{at}\n      go   {json.dumps(go)[:600]}\n      rust {json.dumps(rust)[:600]}"]
 
 
-begin = time.monotonic()
-make_homes()
-owner, validator = key(), key("--bech", "val")
-nodes = [start("go")]
-try:
-    wait_for_blocks("go", FIRST)
-    print(run(SEED, CHAIN / "trace", f"http://127.0.0.1:{NODES['go'] + RPC}", HOME / "rust").strip())
-    nodes.append(start("rust"))
-    wait_for_blocks("rust", FIRST)
-    with ThreadPoolExecutor() as pool:
-        go, rust = pool.map(lambda node: use(node, validator, owner), NODES)
-finally:
-    for process in nodes:
-        process.terminate()
-    codes = [process.wait(timeout=30) for process in nodes]
-failures = 0
-for name in go | rust:
-    found = differences(go.get(name), rust.get(name))
-    failures += bool(found)
-    refused = isinstance(go.get(name), dict) and go[name].keys() & {"error", "status"}
-    result = "DIFFERENT" if found else "same error" if refused else "same"
-    print(f"{result}  {name}")
-    for line in found[:6]:
-        print(f"    {line}")
-if codes[1:] != [0]:
-    failures += 1
-    print(f"nibirud ended with {codes[1:]}")
-print(f"{failures} of {len(go | rust)} different, {time.monotonic() - begin:.0f} s")
-sys.exit(failures > 0)
+def main() -> None:
+    begin = time.monotonic()
+    make_homes()
+    owner, validator = key(), key("--bech", "val")
+    nodes = [start("go")]
+    try:
+        wait_for_blocks("go", FIRST)
+        print(run(SEED, CHAIN / "trace", f"http://127.0.0.1:{NODES['go'] + RPC}", HOME / "rust").strip())
+        nodes.append(start("rust"))
+        wait_for_blocks("rust", FIRST)
+        with ThreadPoolExecutor() as pool:
+            go, rust = pool.map(lambda node: use(node, validator, owner), NODES)
+    finally:
+        for process in nodes:
+            process.terminate()
+        codes = [process.wait(timeout=30) for process in nodes]
+    failures = 0
+    for name in go | rust:
+        found = differences(go.get(name), rust.get(name))
+        failures += bool(found)
+        refused = isinstance(go.get(name), dict) and go[name].keys() & {"error", "status"}
+        result = "DIFFERENT" if found else "same error" if refused else "same"
+        print(f"{result}  {name}")
+        for line in found[:6]:
+            print(f"    {line}")
+    if codes[1:] != [0]:
+        failures += 1
+        print(f"nibirud ended with {codes[1:]}")
+    print(f"{failures} of {len(go | rust)} different, {time.monotonic() - begin:.0f} s")
+    sys.exit(failures > 0)
+
+
+if __name__ == "__main__":
+    main()
