@@ -40,6 +40,7 @@ jobs:
       do-package: ${{ steps.decision.outputs['do-package'] }}
       do-release: ${{ steps.decision.outputs['do-release'] }}
       reason: ${{ steps.decision.outputs.reason }}
+      library-key: ${{ steps.library-key.outputs.key }}
     steps:
       - uses: actions/checkout@v7
 
@@ -105,6 +106,23 @@ jobs:
           printf '%s\n' "$decision" | jq -Rnc '
             [inputs | split("=") | {key: .[0], value: (.[1:] | join("="))}]
             | from_entries | {log: "changes-wasmvm.outputs"} + .'
+
+      # Names the finished libraries by what they are built from. The week makes
+      # a new build at least weekly, because the builder images also install
+      # packages that no file here pins. Tags get no key, so a release always
+      # builds from source.
+      - name: Name the platform libraries by their inputs
+        id: library-key
+        if: steps.decision.outputs['do-package'] == 'true' && !startsWith(github.ref, 'refs/tags/')
+        run: |
+          set -euo pipefail
+          # Fails if a path is missing, so a moved input cannot drop out.
+          inputs="$(git rev-parse \
+            HEAD:Cargo.toml HEAD:rust-toolchain.toml \
+            HEAD:lib/cosmwasm-vm HEAD:lib/nibiru-std HEAD:lib/nibiru-std-derive HEAD:lib/wasmer \
+            HEAD:lib/wasmvm/libwasmvm HEAD:lib/wasmvm/builders HEAD:lib/wasmvm/justfile \
+            HEAD:.github/workflows/wasmvm.yml)"
+          echo "key=$(date -u +%G-W%V)-$(sha256sum <<<"$inputs" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
   # rust-base-tests (job): Tests the Rust crate `wasmvm`, generated bindings,
   # and Rust docs.
@@ -388,25 +406,40 @@ jobs:
       - uses: actions/checkout@v7
         if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' }}
 
+      - name: Reuse libraries built from the same inputs
+        id: libraries
+        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' && needs.changes-wasmvm.outputs.library-key != '' }}
+        uses: actions/cache/restore@v6
+        with:
+          path: artifacts/static-musl
+          key: libwasmvm-static-musl-${{ needs.changes-wasmvm.outputs.library-key }}
+
       - name: Install just
-        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' }}
+        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' && steps.libraries.outputs.cache-hit != 'true' }}
         uses: taiki-e/install-action@just
 
       - name: Build static builder image
-        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' }}
+        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' && steps.libraries.outputs.cache-hit != 'true' }}
         run: just wasmvm docker-image-static
 
       - name: Build static musl libraries
-        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' }}
+        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' && steps.libraries.outputs.cache-hit != 'true' }}
         run: just wasmvm artifact-static
 
       - name: Collect static artifacts
-        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' }}
+        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' && steps.libraries.outputs.cache-hit != 'true' }}
         run: |
           mkdir -p artifacts/static-musl
           cp lib/wasmvm/internal/api/libwasmvm_muslc.a artifacts/static-musl/libwasmvm_muslc.x86_64.a
           cp lib/wasmvm/internal/api/libwasmvm_muslc.aarch64.a artifacts/static-musl/
           (cd artifacts/static-musl && sha256sum -- libwasmvm_muslc.x86_64.a libwasmvm_muslc.aarch64.a > checksums.txt && cat checksums.txt)
+
+      - name: Save libraries for later runs
+        if: ${{ github.ref == 'refs/heads/main' && needs.changes-wasmvm.outputs['do-package'] == 'true' && steps.libraries.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: artifacts/static-musl
+          key: libwasmvm-static-musl-${{ needs.changes-wasmvm.outputs.library-key }}
 
       - name: Upload musl static libraries
         if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' }}
@@ -468,25 +501,40 @@ jobs:
       - uses: actions/checkout@v7
         if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' }}
 
+      - name: Reuse libraries built from the same inputs
+        id: libraries
+        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' && needs.changes-wasmvm.outputs.library-key != '' }}
+        uses: actions/cache/restore@v6
+        with:
+          path: artifacts/linux-shared
+          key: libwasmvm-linux-shared-${{ needs.changes-wasmvm.outputs.library-key }}
+
       - name: Install just
-        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' }}
+        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' && steps.libraries.outputs.cache-hit != 'true' }}
         uses: taiki-e/install-action@just
 
       - name: Build Linux builder image
-        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' }}
+        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' && steps.libraries.outputs.cache-hit != 'true' }}
         run: just wasmvm docker-image-linux
 
       - name: Build Linux shared libraries
-        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' }}
+        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' && steps.libraries.outputs.cache-hit != 'true' }}
         run: just wasmvm artifact-linux
 
       - name: Collect Linux shared artifacts
-        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' }}
+        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' && steps.libraries.outputs.cache-hit != 'true' }}
         run: |
           mkdir -p artifacts/linux-shared
           cp lib/wasmvm/internal/api/libwasmvm.x86_64.so artifacts/linux-shared/
           cp lib/wasmvm/internal/api/libwasmvm.aarch64.so artifacts/linux-shared/
           (cd artifacts/linux-shared && sha256sum -- libwasmvm.aarch64.so libwasmvm.x86_64.so > checksums.txt && cat checksums.txt)
+
+      - name: Save libraries for later runs
+        if: ${{ github.ref == 'refs/heads/main' && needs.changes-wasmvm.outputs['do-package'] == 'true' && steps.libraries.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: artifacts/linux-shared
+          key: libwasmvm-linux-shared-${{ needs.changes-wasmvm.outputs.library-key }}
 
       - name: Upload Linux shared libraries
         if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' }}
@@ -525,25 +573,40 @@ jobs:
       - uses: actions/checkout@v7
         if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' }}
 
+      - name: Reuse libraries built from the same inputs
+        id: libraries
+        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' && needs.changes-wasmvm.outputs.library-key != '' }}
+        uses: actions/cache/restore@v6
+        with:
+          path: artifacts/darwin
+          key: libwasmvm-darwin-${{ needs.changes-wasmvm.outputs.library-key }}
+
       - name: Install just
-        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' }}
+        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' && steps.libraries.outputs.cache-hit != 'true' }}
         uses: taiki-e/install-action@just
 
       - name: Build Darwin builder image
-        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' }}
+        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' && steps.libraries.outputs.cache-hit != 'true' }}
         run: just wasmvm docker-image-cross
 
       - name: Build Darwin libraries
-        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' }}
+        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' && steps.libraries.outputs.cache-hit != 'true' }}
         run: just wasmvm artifact-darwin
 
       - name: Collect Darwin artifacts
-        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' }}
+        if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' && steps.libraries.outputs.cache-hit != 'true' }}
         run: |
           mkdir -p artifacts/darwin
           cp lib/wasmvm/internal/api/libwasmvm.dylib artifacts/darwin/
           cp lib/wasmvm/internal/api/libwasmvmstatic_darwin.a artifacts/darwin/
           (cd artifacts/darwin && sha256sum -- libwasmvm.dylib libwasmvmstatic_darwin.a > checksums.txt && cat checksums.txt)
+
+      - name: Save libraries for later runs
+        if: ${{ github.ref == 'refs/heads/main' && needs.changes-wasmvm.outputs['do-package'] == 'true' && steps.libraries.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: artifacts/darwin
+          key: libwasmvm-darwin-${{ needs.changes-wasmvm.outputs.library-key }}
 
       - name: Upload Darwin libraries
         if: ${{ needs.changes-wasmvm.outputs['do-package'] == 'true' }}
