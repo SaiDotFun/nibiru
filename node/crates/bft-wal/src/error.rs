@@ -1,6 +1,6 @@
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -31,6 +31,17 @@ pub(crate) fn directory(path: &Path) -> &Path {
 /// Makes created, renamed and removed files in `path`'s directory durable.
 pub(crate) fn sync_directory(path: &Path) -> io::Result<()> {
     File::open(directory(path))?.sync_all()
+}
+
+/// Creates `dir` and what is missing above it. Without the syncs a power cut
+/// could take a new directory, and all that is in it.
+pub(crate) fn create_directory(dir: &Path) -> io::Result<()> {
+    let above = directory(dir);
+    if !above.is_dir() {
+        create_directory(above)?;
+    }
+    DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    sync_directory(dir)
 }
 
 pub(crate) fn with_suffix(path: &Path, suffix: &str) -> PathBuf {

@@ -57,9 +57,6 @@ impl Node {
             refuse_mainnet_application(&app).await?;
         }
         let database = config.database();
-        if let Some(dir) = database.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
         let mut store = Store::open(&database).map_err(|e| {
             format!(
                 "{}: {e} (if another node runs in this home, stop it first)",

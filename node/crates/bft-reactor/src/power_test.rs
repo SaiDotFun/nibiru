@@ -289,3 +289,89 @@ fn goes_on_after_a_power_cut_at_any_sync() {
     goes_on_after_a_power_cut(false);
     goes_on_after_a_power_cut(true);
 }
+
+fn on_disk<T>(root: &Path, work: impl FnOnce(&mut Disk) -> T) -> T {
+    let root = root.canonicalize().unwrap();
+    work(disks().iter_mut().find(|disk| disk.root == root).unwrap())
+}
+
+/// One validator votes twice while block 1 is decided. Once our state has that
+/// block nothing reports the two votes again, so the evidence must be there.
+#[test]
+fn keeps_evidence_after_a_power_cut() {
+    let homes = (0..4).map(|_| {
+        let dir = Home::directory();
+        Disk::follow(dir.path());
+        Home::open(dir)
+    });
+    let net = Four::with(homes.collect());
+    let home = &net.homes[0];
+    for home in &net.homes {
+        home.app.noting.store(false, Ordering::Relaxed);
+    }
+    let open = |root: &Path, store| {
+        let path = root.join("evidence/db");
+        nibiru_bft_evidence::Pool::open(&path, store).unwrap()
+    };
+    let evidence = Arc::new(open(home.path(), home.store.clone()));
+    let mut parts = home.parts(false, Box::new(|_, _| {}));
+    parts.evidence = evidence.clone();
+    parts.executor = Arc::new(Executor::new(
+        home.app.clone(),
+        home.store.clone(),
+        Arc::new(crate::testing::Pool),
+        evidence,
+        None,
+    ));
+    let (mut driver, _) =
+        Driver::new(config(Duration::ZERO), net.state.clone(), parts).unwrap();
+    driver.handle(Input::Start).unwrap();
+
+    let look: Look = Box::new(Seen::default);
+    on_disk(home.path(), |disk| disk.look = Some(look));
+    let block = lock_first(&mut driver, &net, true);
+    send_own(&mut driver);
+    for by in [1, 2] {
+        let vote = net.vote(by, VoteType::Precommit, 0, &block);
+        driver.handle(vote).unwrap();
+    }
+    send_own(&mut driver);
+    let (id, cuts) = on_disk(home.path(), |disk| {
+        disk.cut();
+        disk.look = None;
+        (disk.id, std::mem::take(&mut disk.cuts))
+    });
+
+    let mut with_block = 0;
+    for (n, (image, _)) in cuts.iter().enumerate() {
+        let dir = tempfile::tempdir().unwrap();
+        image.write(&id, dir.path());
+        let store = Store::open(&dir.path().join("store/db")).unwrap();
+        if store.state().unwrap().unwrap().last_block_height == 1 {
+            with_block += 1;
+            let evidence = open(dir.path(), Arc::new(store));
+            let pending = evidence.pending(-1).0;
+            assert_eq!(pending.len(), 1, "cut {n} of {}", cuts.len());
+        }
+    }
+    assert!(with_block > 0);
+}
+
+#[test]
+fn keeps_new_directories_after_a_power_cut() {
+    let files: [(&str, fn(&Path)); 2] = [
+        ("database", |path| drop(Store::open(path).unwrap())),
+        ("log", |path| drop(Wal::open(path).unwrap())),
+    ];
+    for (name, create) in files {
+        let root = tempfile::tempdir().unwrap();
+        Disk::follow(root.path());
+        create(&root.path().join("new/data/file"));
+        let (id, synced) =
+            on_disk(root.path(), |disk| (disk.id, disk.synced.clone()));
+        let after = tempfile::tempdir().unwrap();
+        synced.write(&id, after.path());
+        let left = fs::metadata(after.path().join("new/data/file"));
+        assert!(left.is_ok_and(|file| file.len() > 0), "the {name} is lost");
+    }
+}
