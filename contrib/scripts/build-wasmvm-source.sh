@@ -32,6 +32,23 @@ darwin/arm64)
   exit 2
   ;;
 esac
+compiler=singlepass
+cargo_features=""
+case "${NIBIRU_WASMVM_CRANELIFT:-false}" in
+true)
+  if [[ "$os_name" != linux ]]; then
+    echo "Cranelift source builds require Linux amd64 or arm64" >&2
+    exit 2
+  fi
+  compiler=cranelift
+  cargo_features=cranelift
+  ;;
+false) ;;
+*)
+  echo "NIBIRU_WASMVM_CRANELIFT must be true or false" >&2
+  exit 2
+  ;;
+esac
 if [[ "$os_name" == darwin ]]; then
   export MACOSX_DEPLOYMENT_TARGET=14.5
 fi
@@ -44,14 +61,23 @@ else
   sha256=(shasum -a 256)
 fi
 
-# Include untracked imported sources, and ignore removed files and build outputs.
+source_inputs=(
+  Cargo.toml Cargo.lock rust-toolchain.toml lib/wasmer lib/cosmwasm-vm lib/nibiru-std lib/nibiru-std-derive
+  lib/wasmvm/libwasmvm lib/wasmvm/builders contrib/scripts/build-wasmvm-source.sh
+  contrib/docker/Dockerfile.wasmvm-source
+)
+source_commit="$(git -C "$repo_root" rev-parse HEAD 2>/dev/null || printf unknown)"
+source_files() {
+  if [[ "$source_commit" != unknown ]]; then
+    git ls-files -z --cached --others --exclude-standard -- "${source_inputs[@]}"
+  else
+    find "${source_inputs[@]}" -type d \( -name target -o -name artifacts \) -prune \
+      -o \( -type f -o -type l \) -print0
+  fi
+}
 source_hash="$(
   cd "$repo_root"
-  git ls-files -z --cached --others --exclude-standard -- \
-    Cargo.toml Cargo.lock rust-toolchain.toml lib/wasmer lib/cosmwasm-vm \
-    lib/nibiru-std lib/nibiru-std-derive \
-    lib/wasmvm/libwasmvm lib/wasmvm/builders contrib/scripts/build-wasmvm-source.sh \
-    contrib/docker/Dockerfile.wasmvm-source |
+  source_files |
     sort -zu |
     while IFS= read -r -d '' source_file; do
       if [[ -f "$source_file" ]]; then
@@ -60,8 +86,7 @@ source_hash="$(
     done |
     "${sha256[@]}" | awk '{print $1}'
 )"
-source_commit="$(git -C "$repo_root" rev-parse HEAD)"
-stamp="$source_hash/$rust_target/rust-1.95.0/$source_commit"
+stamp="$source_hash/$rust_target/rust-1.95.0/$source_commit/$compiler"
 if [[ -f "$output_dir/source-id" && -f "$output_dir/checksums.txt" &&
   "$(cat "$output_dir/source-id")" == "$stamp" ]]; then
   if (cd "$output_dir" && "${sha256[@]}" -c checksums.txt); then
@@ -73,11 +98,12 @@ if [[ "${NIBIRU_WASMVM_NATIVE:-false}" == true || "$os_name" == darwin && "$(una
   export RUSTFLAGS="${RUSTFLAGS:-} -C relocation-model=pic"
   cargo +1.95.0 build --locked --release \
     --manifest-path "$repo_root/lib/wasmvm/libwasmvm/Cargo.toml" \
-    --target "$rust_target" --example wasmvmstatic
-  cp "$repo_root/lib/wasmvm/libwasmvm/target/$rust_target/release/examples/libwasmvmstatic.a" "$output_dir/$library"
+    --target "$rust_target" --example wasmvmstatic --features "$cargo_features"
+  cp "${CARGO_TARGET_DIR:-$repo_root/lib/wasmvm/libwasmvm/target}/$rust_target/release/examples/libwasmvmstatic.a" "$output_dir/$library"
 elif [[ "$os_name" == linux ]]; then
   docker buildx build --platform "linux/$arch_name" \
     --file "$repo_root/contrib/docker/Dockerfile.wasmvm-source" \
+    --build-arg "WASMVM_CARGO_FEATURES=$cargo_features" \
     --output "type=local,dest=$output_dir" "$repo_root"
 else
   echo "Darwin source builds require a native macOS host; use just wasmvm artifact-darwin for cross builds" >&2
@@ -87,6 +113,6 @@ fi
   cd "$output_dir"
   "${sha256[@]}" "$library" >checksums.txt
   printf '%s\n' "$stamp" >source-id
-  printf 'commit=%s\nsource_sha256=%s\ntarget=%s\nrust=1.95.0\nwasmer=7.4.2\nwasmvm=1.5.10-nibiru.1\n' \
-    "$source_commit" "$source_hash" "$rust_target" >provenance.txt
+  printf 'commit=%s\nsource_sha256=%s\ntarget=%s\ncompiler=%s\nrust=1.95.0\nwasmer=7.4.2\nwasmvm=1.5.10-nibiru.1\n' \
+    "$source_commit" "$source_hash" "$rust_target" "$compiler" >provenance.txt
 )
