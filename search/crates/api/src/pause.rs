@@ -17,6 +17,11 @@ impl OncePerSecond {
         *last = Some(Instant::now());
         true
     }
+
+    #[cfg(test)]
+    pub fn reset(&self) {
+        *self.0.lock().unwrap() = None;
+    }
 }
 
 #[test]

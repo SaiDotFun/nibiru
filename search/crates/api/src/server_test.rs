@@ -329,13 +329,13 @@ async fn the_log_of_slow_searches_has_no_values() {
         ),
     ];
     for (body, expected) in &calls {
-        server.slow.forget_pause();
+        server.slow.limit.reset();
         let reply = post(port, body).await.1.to_string();
         assert!(reply.contains("context deadline exceeded"), "{body}: {reply}");
         let lines = server.slow.lines.lock().unwrap().clone();
         assert_eq!(lines.last(), Some(&format!("time limit reached: {expected}")));
     }
-    server.slow.forget_pause();
+    server.slow.limit.reset();
     get(port, &format!("/tx?hash=0x{known}&prove=true")).await;
     // The last call was less than a second ago, so this one is not logged.
     post(port, &calls[0].0).await;

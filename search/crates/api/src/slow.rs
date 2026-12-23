@@ -1,31 +1,26 @@
 //! Logs which kinds of searches reach the time limit, without their values.
 
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
-
 use nibiru_search_query::{parse, AttributeFilter, Op};
 use serde_json::Value;
 
 use crate::args::Args;
+use crate::pause::OncePerSecond;
 
-const PAUSE: Duration = Duration::from_secs(1);
 const MAX_SHAPE: usize = 512;
 
 #[derive(Default)]
 pub(crate) struct SlowLog {
-    last: Mutex<Option<Instant>>,
+    pub limit: OncePerSecond,
     #[cfg(test)]
-    pub lines: Mutex<Vec<String>>,
+    pub lines: std::sync::Mutex<Vec<String>>,
 }
 
 impl SlowLog {
     /// Writes at most one line per second and drops the others.
     pub fn write(&self, method: &str, shape: impl FnOnce() -> Vec<String>) {
-        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
-        if last.is_some_and(|at| at.elapsed() < PAUSE) {
+        if !self.limit.allows() {
             return;
         }
-        *last = Some(Instant::now());
         // Keys come from the client, so they must not start a new line.
         let shape = shape().join(" AND ");
         let shape: String = shape.escape_debug().take(MAX_SHAPE).collect();
@@ -33,11 +28,6 @@ impl SlowLog {
         eprintln!("{line}");
         #[cfg(test)]
         self.lines.lock().unwrap().push(line);
-    }
-
-    #[cfg(test)]
-    pub fn forget_pause(&self) {
-        *self.last.lock().unwrap() = None;
     }
 }
 
