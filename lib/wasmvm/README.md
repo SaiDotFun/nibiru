@@ -1,10 +1,21 @@
 # wasmvm
 
-Nibiru node builds download the static runtime from `lib/wasmvm/v1.13.2`.
-`contrib/scripts/wasmvm-checksums.txt` pins the SHA-256 digests, including for
-cached archives. Set `NIBIRU_WASMVM_BUILD_FROM_SOURCE=true` to test changes to
-the vendored Rust runtime locally. Ordinary Go CI uses the bundled shared
-libraries; the WasmVM workflow builds and tests the Rust sources.
+Linux node builds compile the vendored runtime with Cranelift by default.
+Set `NIBIRU_WASMVM_CRANELIFT=false` to build with Singlepass. macOS node
+builds use Singlepass. Set `NIBIRU_WASMVM_BUILD_FROM_SOURCE=true` on
+macOS to compile the vendored runtime locally.
+
+### Upgrading a Dynamic Library
+
+Stop the node and upgrade the binary and shared library together. Older
+binaries with a strict version check reject compiler build metadata. For a
+rollback, restore the matching library before starting the old binary.
+Static binaries include the library.
+
+Compiled modules use separate caches for each compiler. When testing an
+older binary without that cache separation, use an isolated VM data directory.
+
+### Publishing Artifacts
 
 To publish prebuilt libraries, place the six platform artifacts in
 `dist/libwasmvm`, create the next library tag at the source commit on `main`,
@@ -79,6 +90,28 @@ make release-build-linux
 make release-build-macos
 make release-build-windows
 ```
+
+### Compiler Cache and Rollback
+
+Singlepass stores compiled modules under `cache/modules/v19-wasmer24/` in
+each VM data directory. Cranelift uses `cache/modules/v19-wasmer24-cranelift/`.
+Both rebuild missing modules from the original bytecode in `state/wasm/`.
+
+Directories named `v16-*` hold modules from earlier builds, whose Singlepass
+returned a non-canonical NaN from `f64.promote_f32` and `f32.demote_f64`.
+Directories named `v17-*` and `v18-*` hold modules compiled without the present
+call depth limit. This build reads none of them.
+
+Before you roll back to a build that reads `v16`, stop the node and move aside
+`cache/modules/v16-wasmer24/` in each Wasm VM data directory. A Cranelift build
+that predated the directory split may have written Cranelift modules there, and
+a `v16` Singlepass build would load them. Keep `state/wasm/` so the VM can
+recompile.
+
+Fill the `v19` cache with the release binary only. If a development build made
+from an earlier commit than the release wrote to `cache/modules/v19-wasmer24/`,
+stop the node and move that directory aside before you start the release binary
+on the same data directory.
 
 ### Go code
 
