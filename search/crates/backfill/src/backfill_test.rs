@@ -27,7 +27,11 @@ fn block_hash(fork: u8, height: u64) -> [u8; 32] {
 fn block(fork: u8, height: u64) -> BlockRecord {
     let event = |value: String| Event {
         kind: "transfer".into(),
-        attributes: vec![Attribute { key: "amount".into(), value, index: true }],
+        attributes: vec![Attribute {
+            key: "amount".into(),
+            value,
+            index: true,
+        }],
     };
     let txs = (0..(height % 4) as u32)
         .map(|index| TxRecord {
@@ -67,16 +71,25 @@ struct Store {
 impl Store {
     fn with(blocks: impl IntoIterator<Item = BlockRecord>) -> Self {
         let blocks = blocks.into_iter().map(|b| (b.height, b)).collect();
-        Store { blocks: Mutex::new(blocks), ..Default::default() }
+        Store {
+            blocks: Mutex::new(blocks),
+            ..Default::default()
+        }
     }
 
     fn restart(self, kill_at: Option<(usize, bool)>) -> Self {
-        Store { blocks: self.blocks, kill_at, ..Default::default() }
+        Store {
+            blocks: self.blocks,
+            kill_at,
+            ..Default::default()
+        }
     }
 
     fn assert_holds(&self, low: u64, high: u64) {
         let blocks = self.blocks.lock().unwrap();
-        assert!(blocks.values().eq((low..=high).map(|h| block(0, h)).collect::<Vec<_>>().iter()));
+        assert!(blocks
+            .values()
+            .eq((low..=high).map(|h| block(0, h)).collect::<Vec<_>>().iter()));
     }
 }
 
@@ -94,7 +107,9 @@ impl SearchStore for Store {
 
     fn append(&self, new: &[BlockRecord]) -> Result<()> {
         let mut blocks = self.blocks.lock().unwrap();
-        let killed = self.kill_at.filter(|k| k.0 == self.appends.fetch_add(1, Relaxed));
+        let killed = self
+            .kill_at
+            .filter(|k| k.0 == self.appends.fetch_add(1, Relaxed));
         if let Some((_, false)) = killed {
             return Err(Error::Storage("killed before commit".into()));
         }
@@ -139,11 +154,19 @@ struct Source<'a> {
 
 impl<'a> Source<'a> {
     fn new(head: &'a AtomicU64) -> Self {
-        Source { head, make: |h| block(0, h), faults: None, served: vec![] }
+        Source {
+            head,
+            make: |h| block(0, h),
+            faults: None,
+            served: vec![],
+        }
     }
 
     fn faulty(head: &'a AtomicU64, seed: u64) -> Self {
-        Source { faults: Some(Rng(seed)), ..Source::new(head) }
+        Source {
+            faults: Some(Rng(seed)),
+            ..Source::new(head)
+        }
     }
 }
 
@@ -161,7 +184,9 @@ impl BlockSource for Source<'_> {
         let to = self.head.load(Relaxed).min(from + max as u64 - 1);
         let mut blocks: Vec<_> = (from..=to).map(self.make).collect();
         self.served.extend(from..=to);
-        let Some(rng) = &mut self.faults else { return Ok(blocks) };
+        let Some(rng) = &mut self.faults else {
+            return Ok(blocks);
+        };
         let pick = rng.below(blocks.len().max(1) as u64) as usize;
         match rng.below(8) {
             0 => return Err(Error::Source("connection reset".into())),
@@ -201,7 +226,10 @@ fn run_until(
         scope.spawn(|| {
             let start = Instant::now();
             while !done.load(Relaxed) {
-                assert!(start.elapsed() < Duration::from_secs(20), "no progress");
+                assert!(
+                    start.elapsed() < Duration::from_secs(20),
+                    "no progress"
+                );
                 if store.coverage().unwrap() == [(1, target)] {
                     break;
                 }
@@ -238,7 +266,8 @@ fn fills_down_and_follows_up() {
 #[test]
 fn survives_a_source_that_drops_repeats_and_reorders() {
     for seed in 1..=100 {
-        let (live_head, archive_head) = (AtomicU64::new(150), AtomicU64::new(150));
+        let (live_head, archive_head) =
+            (AtomicU64::new(150), AtomicU64::new(150));
         let store = Store::with((70..=90).map(|h| block(0, h)));
         let mut live = Source::faulty(&live_head, seed);
         let mut archive = Source::faulty(&archive_head, seed + 1000);
@@ -252,7 +281,8 @@ fn resumes_after_a_kill_at_every_append() {
     let head = AtomicU64::new(60);
     for after_commit in [false, true] {
         for first_kill in 0..12 {
-            let mut store = Store::default().restart(Some((first_kill, after_commit)));
+            let mut store =
+                Store::default().restart(Some((first_kill, after_commit)));
             // Then die on every second append, so each life adds one batch.
             let mut lives = 0;
             loop {
@@ -286,7 +316,10 @@ fn stops_when_the_archive_is_on_another_fork() {
     let head = AtomicU64::new(50);
     let store = Store::default();
     let mut live = Source::new(&head);
-    let mut archive = Source { make: |h| block(1, h), ..Source::new(&head) };
+    let mut archive = Source {
+        make: |h| block(1, h),
+        ..Source::new(&head)
+    };
     let result = run_until(&store, &mut live, &mut archive, 50, &config());
     assert!(matches!(result, Err(Error::Conflict(50))), "{result:?}");
     store.assert_holds(50, 50);
@@ -304,7 +337,10 @@ fn stops_at_a_broken_link_without_committing_the_batch() {
     let head = AtomicU64::new(50);
     let store = Store::default();
     let mut live = Source::new(&head);
-    let mut archive = Source { make, ..Source::new(&head) };
+    let mut archive = Source {
+        make,
+        ..Source::new(&head)
+    };
     let result = run_until(&store, &mut live, &mut archive, 50, &config());
     assert!(matches!(result, Err(Error::Conflict(20))), "{result:?}");
     // Batches end at 43, 36, 29 and 22. The next one holds the bad link.
@@ -325,8 +361,12 @@ fn stops_when_the_filled_range_does_not_join_the_one_below() {
 fn stops_when_the_live_source_leaves_the_indexed_tip() {
     let head = AtomicU64::new(30);
     let store = Store::with((1..=20).map(|h| block(0, h)));
-    let mut live = Source { make: |h| block(1, h), ..Source::new(&head) };
-    let result = run_until(&store, &mut live, &mut Source::new(&head), 30, &config());
+    let mut live = Source {
+        make: |h| block(1, h),
+        ..Source::new(&head)
+    };
+    let result =
+        run_until(&store, &mut live, &mut Source::new(&head), 30, &config());
     assert!(matches!(result, Err(Error::Conflict(20))), "{result:?}");
     store.assert_holds(1, 20);
 }
@@ -335,10 +375,20 @@ fn stops_when_the_live_source_leaves_the_indexed_tip() {
 fn a_source_that_panics_stops_the_other_job() {
     let head = AtomicU64::new(30);
     let store = Store::with([block(0, 30)]);
-    let mut archive = Source { make: |_| panic!("broken source"), ..Source::new(&head) };
+    let mut archive = Source {
+        make: |_| panic!("broken source"),
+        ..Source::new(&head)
+    };
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let stop = AtomicBool::new(false);
-        run(&store, &mut Source::new(&head), &mut archive, &config(), &stop, &|_| ())
+        run(
+            &store,
+            &mut Source::new(&head),
+            &mut archive,
+            &config(),
+            &stop,
+            &|_| (),
+        )
     }));
     assert!(result.is_err());
 }
@@ -353,23 +403,41 @@ fn accept_rejects_other_chains_and_two_versions_of_a_block() {
     // Same hash, but one copy lost its results.
     let mut partial = block(0, 5);
     partial.txs.clear();
-    assert!(matches!(accept(vec![block(0, 5), partial], None), Err(Error::Conflict(5))));
+    assert!(matches!(
+        accept(vec![block(0, 5), partial], None),
+        Err(Error::Conflict(5))
+    ));
 
     let mut swapped = block(0, 7);
     swapped.txs.swap(0, 1);
     let found = accept(vec![block(0, 5), block(0, 6), swapped], None);
     assert!(matches!(found, Err(Error::Source(_))));
 
-    assert!(matches!(accept(vec![block(0, 5)], Some([0xff; 32])), Err(Error::Conflict(5))));
-    assert!(matches!(accept(vec![block(0, 6)], None), Err(Error::Source(_))));
-    let found = accept((1..=20).rev().map(|h| block(0, h)).collect(), Some(block_hash(0, 4)));
-    assert_eq!(found.unwrap(), (5..=7).map(|h| block(0, h)).collect::<Vec<_>>());
+    assert!(matches!(
+        accept(vec![block(0, 5)], Some([0xff; 32])),
+        Err(Error::Conflict(5))
+    ));
+    assert!(matches!(
+        accept(vec![block(0, 6)], None),
+        Err(Error::Source(_))
+    ));
+    let found = accept(
+        (1..=20).rev().map(|h| block(0, h)).collect(),
+        Some(block_hash(0, 4)),
+    );
+    assert_eq!(
+        found.unwrap(),
+        (5..=7).map(|h| block(0, h)).collect::<Vec<_>>()
+    );
 }
 
 #[test]
 fn pacer_holds_the_average_rate_without_saving_up_a_burst() {
     let start = Instant::now();
-    let mut pacer = Pacer { per_block: Duration::from_millis(20), next: start };
+    let mut pacer = Pacer {
+        per_block: Duration::from_millis(20),
+        next: start,
+    };
     assert_eq!(pacer.wait(start), Duration::ZERO);
     pacer.charge(start, 100);
     assert_eq!(pacer.wait(start), Duration::from_secs(2));
@@ -383,22 +451,16 @@ fn pacer_holds_the_average_rate_without_saving_up_a_burst() {
 fn history_reads_stay_under_the_configured_rate() {
     let head = AtomicU64::new(200);
     let store = Store::default();
-    let config = Config { blocks_per_second: 500, batch: 20, ..config() };
+    let config = Config {
+        blocks_per_second: 500,
+        batch: 20,
+        ..config()
+    };
     let mut archive = Source::new(&head);
     let start = Instant::now();
-    run_until(&store, &mut Source::new(&head), &mut archive, 200, &config).unwrap();
+    run_until(&store, &mut Source::new(&head), &mut archive, 200, &config)
+        .unwrap();
     // The last batch is not followed by a wait.
     let paced = archive.served.len() - 21;
     assert!(start.elapsed() >= Duration::from_secs(1) * paced as u32 / 500);
-}
-
-#[test]
-fn highest_gap_starts_below_the_top_range() {
-    let gap = |low, high, joins_below| Some(Gap { low, high, joins_below });
-    assert_eq!(highest_gap(&[], 1), None);
-    assert_eq!(highest_gap(&[(1, 9)], 1), None);
-    assert_eq!(highest_gap(&[(5, 9)], 1), gap(1, 4, false));
-    assert_eq!(highest_gap(&[(1, 2), (5, 9)], 1), gap(3, 4, true));
-    assert_eq!(highest_gap(&[(1, 2), (5, 9)], 4), gap(4, 4, false));
-    assert_eq!(highest_gap(&[(5, 9)], 6), None);
 }

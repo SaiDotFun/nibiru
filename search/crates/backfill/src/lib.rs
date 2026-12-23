@@ -11,7 +11,10 @@
 //! the same hash and rejects a different one, and then nothing in the batch is
 //! committed.
 
-use nibiru_search_types::{BlockRecord, BlockSource, Error, Result, SearchStore};
+use nibiru_search_codec::gaps;
+use nibiru_search_types::{
+    BlockRecord, BlockSource, Error, Result, SearchStore,
+};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
@@ -60,23 +63,36 @@ pub fn run<S: SearchStore + ?Sized>(
     report: &(dyn Fn(&Error) + Sync),
 ) -> Result<()> {
     let halt = AtomicBool::new(false);
-    let ctx = Ctx { config, stop, halt: &halt, report };
+    let ctx = Ctx {
+        config,
+        stop,
+        halt: &halt,
+        report,
+    };
     let mut live = Job::new(live, ctx);
     let mut archive = Job::new(archive, ctx);
 
     seed(store, &mut live)?;
     std::thread::scope(|scope| {
         let history = scope.spawn(|| {
-            let mut guard = HaltOnFailure { halt: &halt, armed: true };
+            let mut guard = HaltOnFailure {
+                halt: &halt,
+                armed: true,
+            };
             let result = fill(store, &mut archive);
             guard.armed = result.is_err();
             result
         });
         let followed = {
-            let _guard = HaltOnFailure { halt: &halt, armed: true };
+            let _guard = HaltOnFailure {
+                halt: &halt,
+                armed: true,
+            };
             follow(store, &mut live)
         };
-        let filled = history.join().unwrap_or_else(|p| std::panic::resume_unwind(p));
+        let filled = history
+            .join()
+            .unwrap_or_else(|p| std::panic::resume_unwind(p));
         followed.and(filled)
     })
 }
@@ -145,8 +161,17 @@ struct Job<'a> {
 
 impl<'a> Job<'a> {
     fn new(source: &'a mut (dyn BlockSource + Send), ctx: Ctx<'a>) -> Self {
-        let per_block = Duration::from_secs(1) / ctx.config.blocks_per_second.max(1);
-        Job { source, ctx, pacer: Pacer { per_block, next: Instant::now() }, failures: 0 }
+        let per_block =
+            Duration::from_secs(1) / ctx.config.blocks_per_second.max(1);
+        Job {
+            source,
+            ctx,
+            pacer: Pacer {
+                per_block,
+                next: Instant::now(),
+            },
+            failures: 0,
+        }
     }
 
     /// Reports a source error and waits before the next try. Returns any other
@@ -156,7 +181,11 @@ impl<'a> Job<'a> {
             return Err(error);
         }
         (self.ctx.report)(&error);
-        let delay = self.ctx.config.poll.saturating_mul(1 << self.failures.min(20));
+        let delay = self
+            .ctx
+            .config
+            .poll
+            .saturating_mul(1 << self.failures.min(20));
         self.failures += 1;
         self.ctx.sleep(delay.min(MAX_BACKOFF));
         Ok(())
@@ -187,9 +216,12 @@ impl<'a> Job<'a> {
                 return Ok(None);
             }
             let response = self.source.fetch(from, max);
-            let cost = response.as_ref().map_or(max, |blocks| blocks.len().max(1));
+            let cost =
+                response.as_ref().map_or(max, |blocks| blocks.len().max(1));
             self.pacer.charge(Instant::now(), cost);
-            match response.and_then(|b| accept(b, &self.ctx.config.chain_id, from, max, parent)) {
+            match response.and_then(|b| {
+                accept(b, &self.ctx.config.chain_id, from, max, parent)
+            }) {
                 Ok(blocks) => {
                     self.failures = 0;
                     return Ok(Some(blocks));
@@ -224,10 +256,17 @@ fn accept(
         if run.len() == max || block.height != from + run.len() as u64 {
             break;
         }
-        if block.chain_id != chain_id || parent.is_some_and(|p| p != block.parent_hash) {
+        if block.chain_id != chain_id
+            || parent.is_some_and(|p| p != block.parent_hash)
+        {
             return Err(Error::Conflict(block.height));
         }
-        if block.txs.iter().enumerate().any(|(i, tx)| tx.index as usize != i) {
+        if block
+            .txs
+            .iter()
+            .enumerate()
+            .any(|(i, tx)| tx.index as usize != i)
+        {
             return Err(Error::Source(format!(
                 "transactions out of order at height {}",
                 block.height
@@ -237,7 +276,9 @@ fn accept(
         run.push(block);
     }
     if run.is_empty() {
-        return Err(Error::Source(format!("no block returned at height {from}")));
+        return Err(Error::Source(format!(
+            "no block returned at height {from}"
+        )));
     }
     Ok(run)
 }
@@ -245,12 +286,16 @@ fn accept(
 /// Indexes the latest block if the store is empty. It becomes the boundary.
 fn seed<S: SearchStore + ?Sized>(store: &S, job: &mut Job) -> Result<()> {
     while store.coverage()?.is_empty() {
-        let Some(latest) = job.latest()? else { return Ok(()) };
+        let Some(latest) = job.latest()? else {
+            return Ok(());
+        };
         if latest < job.ctx.config.first_height.max(1) {
             job.ctx.sleep(job.ctx.config.poll);
             continue;
         }
-        let Some(block) = job.fetch(latest, 1, None)? else { return Ok(()) };
+        let Some(block) = job.fetch(latest, 1, None)? else {
+            return Ok(());
+        };
         store.append(&block)?;
     }
     Ok(())
@@ -258,7 +303,9 @@ fn seed<S: SearchStore + ?Sized>(store: &S, job: &mut Job) -> Result<()> {
 
 /// Appends new blocks above the highest indexed one until stopped.
 fn follow<S: SearchStore + ?Sized>(store: &S, job: &mut Job) -> Result<()> {
-    let Some(&(_, mut top)) = store.coverage()?.last() else { return Ok(()) };
+    let Some(&(_, mut top)) = store.coverage()?.last() else {
+        return Ok(());
+    };
     // Unknown after a restart, so the first fetch overlaps the indexed tip.
     let mut tip_hash = None;
     while let Some(latest) = job.latest()? {
@@ -268,8 +315,11 @@ fn follow<S: SearchStore + ?Sized>(store: &S, job: &mut Job) -> Result<()> {
             continue;
         }
         let from = if tip_hash.is_some() { top + 1 } else { top };
-        let max = (latest - from + 1).min(job.ctx.config.batch.max(1) as u64) as usize;
-        let Some(blocks) = job.fetch(from, max, tip_hash)? else { break };
+        let max =
+            (latest - from + 1).min(job.ctx.config.batch.max(1) as u64) as usize;
+        let Some(blocks) = job.fetch(from, max, tip_hash)? else {
+            break;
+        };
         store.append(&blocks)?;
         if let Some(last) = blocks.last() {
             top = last.height;
@@ -283,17 +333,25 @@ fn follow<S: SearchStore + ?Sized>(store: &S, job: &mut Job) -> Result<()> {
 /// history is complete or the job is stopped.
 fn fill<S: SearchStore + ?Sized>(store: &S, job: &mut Job) -> Result<()> {
     let batch = job.ctx.config.batch.max(1) as u64;
-    while let Some(gap) = highest_gap(&store.coverage()?, job.ctx.config.first_height.max(1)) {
-        let mut from = gap.low.max((gap.high + 1).saturating_sub(batch));
-        if from == gap.low && gap.joins_below {
+    let first = job.ctx.config.first_height.max(1);
+    loop {
+        let coverage = store.coverage()?;
+        let top = coverage.last().map_or(0, |range| range.1);
+        let Some((low, high)) = gaps(&coverage, first, top).next_back() else {
+            return Ok(());
+        };
+        let mut from = low.max((high + 1).saturating_sub(batch));
+        // Overlap the indexed block below the gap too.
+        if from == low && low > first {
             from -= 1;
         }
-        // Includes the indexed block above the gap.
-        let end = gap.high + 1;
+        let end = high + 1;
         let mut blocks: Vec<BlockRecord> = Vec::new();
         while from <= end {
             let parent = blocks.last().map(|b| b.hash);
-            let Some(run) = job.fetch(from, (end - from + 1) as usize, parent)? else {
+            let Some(run) =
+                job.fetch(from, (end - from + 1) as usize, parent)?
+            else {
                 return Ok(());
             };
             from += run.len() as u64;
@@ -301,28 +359,6 @@ fn fill<S: SearchStore + ?Sized>(store: &S, job: &mut Job) -> Result<()> {
         }
         store.append(&blocks)?;
     }
-    Ok(())
-}
-
-#[derive(Debug, PartialEq)]
-struct Gap {
-    low: u64,
-    high: u64,
-    /// The block below `low` is indexed.
-    joins_below: bool,
-}
-
-fn highest_gap(coverage: &[(u64, u64)], first: u64) -> Option<Gap> {
-    let (&(start, _), below) = coverage.split_last()?;
-    if start <= first {
-        return None;
-    }
-    let below = below.last().map(|r| r.1).filter(|&end| end >= first);
-    Some(Gap {
-        low: below.map_or(first, |end| end + 1),
-        high: start - 1,
-        joins_below: below.is_some(),
-    })
 }
 
 #[cfg(test)]
