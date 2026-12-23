@@ -1,0 +1,22 @@
+[package]
+name = "nibiru-node-evm"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64 = "0.22"
+nibiru-node-fees = { path = "../fees" }
+nibiru-node-store = { path = "../store" }
+nibiru-node-tx = { path = "../tx" }
+nibiru-node-types.workspace = true
+nibiru-std.workspace = true
+prost.workspace = true
+revm = { version = "=43.0.3", default-features = false, features = ["std", "secp256k1"] }
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+sha2 = "0.10"
+thiserror.workspace = true
+
+[dev-dependencies]
+hex = "0.4"
