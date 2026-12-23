@@ -24,7 +24,7 @@ import (
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
-	bfttypes "github.com/NibiruChain/nibiru/v2/bft/types"
+	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 	cryptocodec "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/codec"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/ed25519"
@@ -181,9 +181,9 @@ func newChain(t *testing.T, seed int64) *chain {
 	c := &chain{t: t, rng: rand.New(rand.NewSource(seed)), index: map[string]int{}}
 	genesis := ed25519.GenPrivKeyFromSecret([]byte("genesis")).PubKey()
 	startup := simtestutil.DefaultStartUpConfig()
-	startup.ValidatorSet = func() (*bfttypes.ValidatorSet, error) {
+	startup.ValidatorSet = func() (*cmttypes.ValidatorSet, error) {
 		pub, err := cryptocodec.ToTmPubKeyInterface(genesis)
-		return bfttypes.NewValidatorSet([]*bfttypes.Validator{bfttypes.NewValidator(pub, 1)}), err
+		return cmttypes.NewValidatorSet([]*cmttypes.Validator{cmttypes.NewValidator(pub, 1)}), err
 	}
 	var cdc codec.Codec
 	var native slashingkeeper.Keeper
@@ -207,11 +207,11 @@ func newChain(t *testing.T, seed int64) *chain {
 	}).WithConsensusParams(&tmproto.ConsensusParams{Evidence: &tmproto.EvidenceParams{
 		MaxAgeNumBlocks: maxAgeBlocks, MaxAgeDuration: maxAgeDuration,
 	}})
-	staking := c.Keeper.GetParams(c.ctx)
+	staking := c.GetParams(c.ctx)
 	staking.UnbondingTime = unbondingTime
 	staking.MaxValidators = 21
 	staking.MaxEntries = 1_000
-	require.NoError(t, c.Keeper.SetParams(c.ctx, staking))
+	require.NoError(t, c.SetParams(c.ctx, staking))
 	return c
 }
 

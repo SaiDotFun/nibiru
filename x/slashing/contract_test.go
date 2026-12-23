@@ -118,6 +118,7 @@ func TestSudoMessages(t *testing.T) {
 		sdk.ValAddress(one).String(), sdk.ConsAddress(one).String())
 	require.NoError(t, contract.StakingHook(ctx, json.RawMessage(bonded)))
 	require.NoError(t, contract.StakingHook(ctx, json.RawMessage(`{"after_validator_removed":{}}`)))
+	require.NoError(t, contract.Settle(ctx))
 	require.Len(t, v.sent, len(want.Sudo))
 	for i := range want.Sudo {
 		require.JSONEq(t, string(want.Sudo[i]), v.sent[i])

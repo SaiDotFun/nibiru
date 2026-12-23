@@ -108,6 +108,11 @@ pub enum SudoMsg {
     },
     /// An effect of x/staking that the host passes on.
     Hook(Hook),
+    /// Writes the live offset and missed count of every running validator
+    /// into its signing info and stops counting them, so the stored records
+    /// equal the native genesis. The host sends it once to a contract
+    /// restored from genesis, at the height after the export.
+    Settle {},
 }
 
 /// The x/staking hook this contract needs, in x-staking's format. The host

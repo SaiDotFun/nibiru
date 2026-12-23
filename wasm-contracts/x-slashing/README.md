@@ -19,6 +19,12 @@ received in a redelegation, so the contract reads the jail status again after
 each slash.
 
 The host also passes on x/staking's `after_validator_bonded` hook.
+
+After restoring the contract from an exported genesis, the host sends
+`settle` once, at the import height. While the contract counts a validator,
+its stored offset and missed count lag behind; queries and the export add the
+live values. `settle` stores them, so the stored records equal the native
+genesis that the host checks them against.
 `src/staking.rs` lists the messages and queries x/staking must answer. The
 contract asks the host for the address registered as `x/staking` each time.
 

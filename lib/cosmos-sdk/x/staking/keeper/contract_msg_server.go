@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strconv"
 
-	tmtypes "github.com/NibiruChain/nibiru/v2/bft/types"
+	cmttypes "github.com/NibiruChain/nibiru/v2/bft/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/keys/ed25519"
 	cryptotypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
@@ -73,7 +73,7 @@ func consensusKey(ctx sdk.Context, msg *types.MsgCreateValidator) ([]byte, error
 	if !ok {
 		return nil, sdkerrors.ErrInvalidType.Wrapf("Expecting cryptotypes.PubKey, got %T", key)
 	}
-	allowed := []string{tmtypes.ABCIPubKeyTypeEd25519}
+	allowed := []string{cmttypes.ABCIPubKeyTypeEd25519}
 	if params := ctx.ConsensusParams(); params != nil && params.Validator != nil {
 		allowed = params.Validator.PubKeyTypes
 	}
