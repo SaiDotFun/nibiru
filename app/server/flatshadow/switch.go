@@ -366,6 +366,11 @@ func (s *Shadow) importing(commit types.CommitID) (resume bool, err error) {
 	return info.Unmarshal(raw) == nil && info.Version == commit.Version && bytes.Equal(info.Hash(), commit.Hash), nil
 }
 
+// SwitchExitCode is the exit code of a node that stops for the switch. It is
+// EX_TEMPFAIL of sysexits.h, so that supervisors which restart only after a
+// failure, such as systemd with Restart=on-failure, start the node again.
+const SwitchExitCode = 75
+
 // AttachGate keeps app from running the switch height on IAVL and calls stop
 // when the block before it has committed. stop must not wait for the app.
 func AttachGate(app any, height int64, stop func()) error {

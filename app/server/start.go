@@ -189,13 +189,11 @@ which accepts a path for the resulting pprof file.
 
 			// amino is needed here for backwards compatibility of REST routes
 			err = startInProcess(serverCtx, clientCtx, opts)
-			errCode, ok := err.(sdkserver.ErrorCode)
-			if !ok {
-				return err
+			if errCode, ok := err.(sdkserver.ErrorCode); ok {
+				serverCtx.Logger.Debug(fmt.Sprintf("received quit signal: %d", errCode.Code))
+				cmd.SilenceUsage, cmd.SilenceErrors = true, true
 			}
-
-			serverCtx.Logger.Debug(fmt.Sprintf("received quit signal: %d", errCode.Code))
-			return nil
+			return exitError(err)
 		},
 	}
 
@@ -220,7 +218,7 @@ which accepts a path for the resulting pprof file.
 
 	cmd.Flags().Bool(dbconvert.FlagConvert, false, "Convert GoLevelDB databases to Pebble before starting")
 	cmd.Flags().Bool(flatshadow.Flag, false, "Build and follow a flat copy of the application state; the node keeps using IAVL. The copy needs 10 GiB of free disk space to start and deletes itself below 5 GiB. It is given up when the journal holds up one block for 500 ms, or the last 100 blocks for 5 s in all")
-	cmd.Flags().Int64(flatshadow.SwitchFlag, 0, "With --"+flatshadow.Flag+": first height that runs on the flat store. The node exits with code 0 before it and switches when it is started again, which Restart=on-failure does not do. A node that is still catching up exits once with a failure instead; start it again as well (localnet only)")
+	cmd.Flags().Int64(flatshadow.SwitchFlag, 0, "With --"+flatshadow.Flag+": first height that runs on the flat store. The node exits with code 75 before it and switches when it is started again. A supervisor must restart it after a failure, as systemd does with Restart=on-failure or Restart=always. A node that is still catching up can exit with another failure instead; start it again as well (localnet only)")
 	cmd.Flags().Bool(flatshadow.StoreFlag, false, "Run the application on the flat store, which changes the app hash (localnet only)")
 
 	cmd.Flags().Bool(GRPCOnly, false, "Start the node in gRPC query only mode without Tendermint process")
@@ -530,12 +528,12 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 			if switchAt != 0 {
 				// After the capture, so that the copy has the last block.
 				if err := flatshadow.AttachGate(app, switchAt, func() {
-					logger.Info("stopping to switch to the flat store; the exit code is 0, so start the node again if nothing else does", "height", switchAt)
+					logger.Info("stopping to switch to the flat store; start the node again if no supervisor does", "height", switchAt, "exit_code", flatshadow.SwitchExitCode)
 					if note := shadow.Note(); note != "" {
 						logger.Error(note+": the next start imports the stopped application first, "+
 							"which takes longer and needs 10 GiB of free disk space", "height", switchAt)
 					}
-					close(switchDue)
+					stopForSwitch(switchDue, switchStopLimit, os.Exit, logger)
 				}); err != nil {
 					return err
 				}
@@ -558,7 +556,7 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 		)
 		if err != nil {
 			logger.Error("failed init node", "error", err.Error())
-			return err
+			return orSwitch(switchDue, err)
 		}
 
 		startHeight := tmNode.BlockStore().Height()
@@ -566,7 +564,7 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 
 		if err := tmNode.Start(); err != nil {
 			logger.Error("failed start tendermint server", "error", err.Error())
-			return err
+			return orSwitch(switchDue, err)
 		}
 
 		defer func() {
@@ -817,19 +815,53 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 	return waitForStop(switchDue)
 }
 
+// exitError is what the process exits with. After a signal that is 0.
+func exitError(err error) error {
+	if code, ok := err.(sdkserver.ErrorCode); ok && code.Code != flatshadow.SwitchExitCode {
+		return nil
+	}
+	return err
+}
+
+// switchStopLimit is longer than an orderly stop takes: its servers and the flat
+// copy have limits of their own, about 45 s in all.
+const switchStopLimit = 2 * time.Minute
+
+// stopForSwitch asks the start command to stop the node, and ends the process if
+// it still runs after limit. Otherwise a node whose stop hangs would stay up
+// without making blocks. The switch survives a kill at any point.
+func stopForSwitch(switchDue chan<- struct{}, limit time.Duration, exit func(int), logger log.Logger) {
+	close(switchDue)
+	time.AfterFunc(limit, func() {
+		logger.Error("the node did not stop for the switch in time; ending the process", "limit", limit.String())
+		exit(flatshadow.SwitchExitCode)
+	})
+}
+
+// orSwitch replaces an error of a node that has reached the switch height while
+// it started. The handshake replays blocks, and it drops the type of the error
+// with which the application refuses the switch height.
+func orSwitch(switchDue <-chan struct{}, err error) error {
+	select {
+	case <-switchDue:
+		return sdkserver.ErrorCode{Code: flatshadow.SwitchExitCode}
+	default:
+		return err
+	}
+}
+
 // waitForStop waits for SIGINT, SIGTERM or the switch to the flat store, which
-// is a clean stop like SIGTERM.
+// is a clean stop with an exit code of its own.
 func waitForStop(switchDue <-chan struct{}) sdkserver.ErrorCode {
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(sigs)
-	sig := syscall.SIGTERM
 	select {
 	case s := <-sigs:
-		sig = s.(syscall.Signal)
+		return sdkserver.ErrorCode{Code: int(s.(syscall.Signal)) + 128}
 	case <-switchDue:
+		return sdkserver.ErrorCode{Code: flatshadow.SwitchExitCode}
 	}
-	return sdkserver.ErrorCode{Code: int(sig) + 128}
 }
 
 // OpenIndexerDB opens the custom eth indexer db, using the same db backend as the main app

@@ -17,7 +17,9 @@ import (
 	dbm "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
 
+	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
+	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 
 	"github.com/NibiruChain/nibiru/v2/app"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/flatswitch"
@@ -178,7 +180,21 @@ func TestSwitchSurvivesAKillAtEveryStep(t *testing.T) {
 	n.stopCaughtUp(s)
 	require.EqualValues(t, 3, n.importedAt())
 	last := n.app.LastCommitID()
-	require.Panics(t, func() { n.in(n.dir).blocks(1) }, "the gate")
+	for range 2 { // the refusal can be repeated
+		_, err := n.app.ABCIServer().FinalizeBlock(t.Context(), &abci.RequestFinalizeBlock{
+			Height: switchAt, Time: n.time.Add(time.Hour), Hash: make([]byte, 32),
+			Header: &tmproto.Header{
+				Height: switchAt, Time: n.time.Add(time.Hour), AppHash: last.Hash,
+				LastBlockId: tmproto.BlockID{Hash: n.parent},
+			},
+		})
+		// What bft looks for, because it cannot import the type.
+		var restart interface{ RestartHeight() int64 }
+		require.ErrorAs(t, err, &restart)
+		require.EqualValues(t, switchAt, restart.RestartHeight())
+	}
+	require.Equal(t, last, n.app.LastCommitID())
+	require.Equal(t, 1, stops, "the refusal does not ask again")
 	require.NoError(t, n.db.Close())
 
 	// What the next block does to a node that stays on IAVL.
