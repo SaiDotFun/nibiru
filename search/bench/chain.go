@@ -128,6 +128,13 @@ func (c Chain) Body(height int64) (types.Txs, *abci.ResponseFinalizeBlock) {
 	return txs, response
 }
 
+// BlockEvents returns all events of a random block.
+func (c Chain) BlockEvents(r *rand.Rand, last int64) (int64, []abci.Event) {
+	height := 1 + r.Int64N(last)
+	_, response := c.Body(height)
+	return height, response.Events
+}
+
 func (c Chain) result(r *rand.Rand, tx types.Tx, height int64, index int, failed bool) *abci.ExecTxResult {
 	result := &abci.ExecTxResult{
 		GasWanted: 100_000 + r.Int64N(2_000_000),

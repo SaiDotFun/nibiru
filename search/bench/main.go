@@ -19,7 +19,7 @@ import (
 )
 
 func main() {
-	commands := map[string]func([]string) error{"serve": serve, "dump": dump, "diff": diff, "check": check, "mem": mem}
+	commands := map[string]func([]string) error{"serve": serve, "dump": dump, "diff": diff, "check": check, "live": live, "mem": mem}
 	names := slices.Sorted(maps.Keys(commands))
 	if len(os.Args) < 2 || commands[os.Args[1]] == nil {
 		fmt.Fprintf(os.Stderr, "usage: searchbench %v [flags]\n", names)

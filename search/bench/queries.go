@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
+	"github.com/NibiruChain/nibiru/v2/bft/types"
 )
 
 // Request is one RPC call. Class groups similar calls in a report.
@@ -24,18 +25,28 @@ type Request struct {
 // Queries draws random calls whose operands come from the chain's own events,
 // so most of them have matches.
 type Queries struct {
-	chain Chain
-	last  int64
-	r     *rand.Rand
+	chain interface {
+		Body(height int64) (types.Txs, *abci.ResponseFinalizeBlock)
+		// BlockEvents picks a height and events of its block for block_search.
+		BlockEvents(r *rand.Rand, last int64) (int64, []abci.Event)
+	}
+	last int64
+	r    *rand.Rand
+	// live is set for a chain that keeps growing. Every search then ends at or
+	// below last, so that both servers answer from the same blocks.
+	live bool
 }
 
 func NewQueries(chain Chain, last int64, seed uint64) *Queries {
-	return &Queries{chain, last, rand.New(rand.NewPCG(seed, 1))}
+	return &Queries{chain: chain, last: last, r: rand.New(rand.NewPCG(seed, 1))}
 }
 
 func pick[T any](r *rand.Rand, from []T) T { return from[r.IntN(len(from))] }
 
 func (q *Queries) Next() Request {
+	if q.live && q.r.IntN(5) == 0 {
+		return q.blockSearch() // a real chain has few kinds of block events
+	}
 	switch n := q.r.IntN(100); {
 	case n < 32:
 		return q.txSearch()
@@ -61,7 +72,7 @@ func (q *Queries) height() int64 { return 1 + q.r.Int64N(q.last) }
 func (q *Queries) sampleTx() (hash []byte, height int64, result *abci.ExecTxResult) {
 	for {
 		height = q.height()
-		if q.r.IntN(6) == 0 && q.last > repeatCycle {
+		if q.r.IntN(6) == 0 && q.last > repeatCycle && !q.live {
 			height = repeatCycle * (1 + q.r.Int64N(q.last/repeatCycle))
 			height -= pick(q.r, []int64{0, 18})
 		}
@@ -125,19 +136,26 @@ func (q *Queries) heightBounds(key string, near int64) []string {
 	span := pick(q.r, []int64{0, 3, 50, q.last})
 	low, high := max(1, near-q.r.Int64N(span+1)), near+q.r.Int64N(span+1)
 	// The Rust service refuses a bound at a block it has not indexed, so only a few go there.
-	if q.r.IntN(10) > 0 {
+	if q.live || q.r.IntN(10) > 0 {
 		high = min(high, q.last)
 	}
-	switch q.r.IntN(5) {
-	case 0:
+	switch n := q.r.IntN(5); {
+	case n == 0:
 		return []string{fmt.Sprintf("%s = %d", key, near)}
-	case 1:
+	case n == 1 && !q.live:
 		return []string{fmt.Sprintf("%s >= %d", key, low)}
-	case 2:
+	case n == 2:
 		return []string{fmt.Sprintf("%s < %d", key, high+1)}
 	default:
 		return []string{fmt.Sprintf("%s > %d", key, low-1), fmt.Sprintf("%s <= %d", key, high)}
 	}
+}
+
+func (q *Queries) highest(height int64) string {
+	if q.live {
+		height = min(height, q.last)
+	}
+	return strconv.FormatInt(height, 10)
 }
 
 func (q *Queries) join(conditions []string) string {
@@ -174,7 +192,7 @@ func (q *Queries) txSearch() Request {
 		class = "tx_search hash"
 		conditions = append(conditions, fmt.Sprintf("tx.hash = '%s'", hex.EncodeToString(hash)))
 	}
-	if len(conditions) == 0 || q.r.IntN(2) == 0 {
+	if len(conditions) == 0 || q.live || q.r.IntN(2) == 0 {
 		if len(conditions) == 0 {
 			class = "tx_search height"
 		}
@@ -191,9 +209,15 @@ func (q *Queries) txSearch() Request {
 // transactions does. The answer is an empty page and not an error.
 func (q *Queries) polling() Request {
 	target := pick(q.r, []string{"tx", "block"})
+	newest := q.last
+	if q.live {
+		newest += 1e9 // heights that the chain does not reach meanwhile
+	}
 	conditions := []string{pick(q.r, []string{
-		fmt.Sprintf("%s.height > %d", target, q.last), fmt.Sprintf("%s.height >= %d", target, q.last+1),
-		fmt.Sprintf("%s.height > %d", target, q.last+1000),
+		fmt.Sprintf("%s.height > %d", target, newest), fmt.Sprintf("%s.height >= %d", target, newest+1),
+		fmt.Sprintf("%s.height > %d", target, newest+1000),
+		// An upper bound above the newest block changes nothing.
+		fmt.Sprintf("%s.height > %d AND %s.height < %d", target, newest, target, newest+5000),
 	})}
 	if q.r.IntN(2) == 0 {
 		conditions = append(conditions, map[string]string{"tx": "message.sender EXISTS", "block": "mint.amount > 0"}[target])
@@ -252,25 +276,24 @@ func (q *Queries) txFilter() Request {
 	if groups != nil {
 		filter["events"] = groups
 	}
-	if groups == nil || q.r.IntN(2) == 0 {
+	if groups == nil || q.live || q.r.IntN(2) == 0 {
 		filter["min_height"] = strconv.FormatInt(max(1, height-q.r.Int64N(30)), 10)
-		filter["max_height"] = strconv.FormatInt(height+q.r.Int64N(30), 10)
+		filter["max_height"] = q.highest(height + q.r.Int64N(30))
 	}
 	return Request{Class: "tx_search filter", Method: "tx_search", Params: q.paging(map[string]any{"filter": filter})}
 }
 
 func (q *Queries) blockSearch() Request {
-	height := q.height()
-	_, response := q.chain.Body(height)
+	height, events := q.chain.BlockEvents(q.r, q.last)
 	var conditions []string
 	if q.r.IntN(5) > 0 {
 		for range 1 + q.r.IntN(2) {
-			if e, ok := q.sampleEvent(response.Events); ok {
+			if e, ok := q.sampleEvent(events); ok {
 				conditions = append(conditions, q.condition(e))
 			}
 		}
 	}
-	if len(conditions) == 0 || q.r.IntN(2) == 0 {
+	if len(conditions) == 0 || q.live || q.r.IntN(2) == 0 {
 		conditions = append(conditions, q.heightBounds("block.height", height)...)
 	}
 	// Full blocks are large, so ask for small pages.
@@ -301,8 +324,8 @@ func (q *Queries) eventSearch() Request {
 	if q.r.IntN(2) == 0 {
 		filter["min_height"] = strconv.FormatInt(max(1, height-q.r.Int64N(100)), 10)
 	}
-	if q.r.IntN(2) == 0 {
-		filter["max_height"] = strconv.FormatInt(height+q.r.Int64N(100), 10)
+	if q.live || q.r.IntN(2) == 0 {
+		filter["max_height"] = q.highest(height + q.r.Int64N(100))
 	}
 	params := map[string]any{"filter": filter}
 	if q.r.IntN(3) > 0 {
@@ -314,6 +337,10 @@ func (q *Queries) eventSearch() Request {
 func (q *Queries) invalid() Request {
 	_, height, _ := q.sampleTx()
 	valid := fmt.Sprintf("tx.height = %d", height)
+	bound := ""
+	if q.live {
+		bound = fmt.Sprintf(" AND tx.height <= %d", q.last)
+	}
 	search := func(method, query string, extra ...string) Request {
 		params := map[string]any{"query": query}
 		for i := 0; i < len(extra); i += 2 {
@@ -335,8 +362,8 @@ func (q *Queries) invalid() Request {
 		search("tx_search", "tx.height = 5 OR tx.height = 6"),
 		search("tx_search", "tx.height = '5'"),
 		search("tx_search", "tx.height = 1.5"),
-		search("tx_search", "tx.height CONTAINS '1'"),
-		search("tx_search", "tx.height EXISTS"),
+		search("tx_search", "tx.height CONTAINS '1'"+bound),
+		search("tx_search", "tx.height EXISTS"+bound),
 		search("tx_search", "tx.height > 10 AND tx.height < 5"),
 		search("tx_search", "tx.height > 9223372036854775808"),
 		search("tx_search", "tx.hash = 'zz'"),

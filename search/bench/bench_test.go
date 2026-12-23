@@ -203,19 +203,31 @@ func TestKnownDifferences(t *testing.T) {
 		require.False(t, known("tx_search", query, false), query)
 	}
 
-	for _, query := range []string{"tx.height = 101", "a.b EXISTS AND tx.height <= 101", "tx.height < 102", "block.height = 99999999999999999999"} {
+	for _, query := range []string{
+		"tx.height = 101", "a.b EXISTS AND tx.height <= 101", "tx.height < 102", "tx.height = 5000",
+		"tx.height >= 101 AND tx.height <= 101", "tx.height = 99999999999999999999",
+	} {
 		require.True(t, known("tx_search", query, true), query)
 		require.False(t, known("tx_search", query, false), "a wrong answer is never accepted: %s", query)
 	}
-	for _, query := range []string{"tx.height > 100", "tx.height >= 101", "tx.height <= 102", "tx.height < 103", "tx.height = 100", "tx.height < 101", "a.b = 'tx.height = 500'", "my.tx.height = 500"} {
+	for _, query := range []string{
+		"tx.height > 100", "tx.height >= 5000", "tx.height = 100", "tx.height < 101", "tx.height <= 102", "tx.height < 5000",
+		"tx.height > 90 AND tx.height < 5000", "tx.height > 100 AND tx.height < 5000", "tx.height > 5000 AND tx.height < 200", "block.height = 5000",
+		"a.b = 'tx.height = 500'", "my.tx.height = 500",
+	} {
 		require.False(t, known("tx_search", query, true), query)
 	}
+	require.True(t, known("block_search", "block.height = 5000", true))
 }
 
-func TestKnownDifferenceInAFilterIsOnlyTheNewestBlock(t *testing.T) {
-	for highest, known := range map[string]bool{"100": false, "101": true, "102": false} {
-		request := Request{Method: "tx_search", Params: map[string]any{"filter": map[string]any{"max_height": highest}}}
-		require.Equal(t, known, knownDifference(&Mismatch{Request: request, refused: true}, 100), highest)
+func TestKnownDifferencesInAFilter(t *testing.T) {
+	for _, test := range []struct {
+		lowest, highest string
+		known           bool
+	}{{"90", "100", false}, {"90", "101", true}, {"90", "102", false}, {"101", "101", true}, {"101", "102", false}} {
+		filter := map[string]any{"min_height": test.lowest, "max_height": test.highest}
+		request := Request{Method: "tx_search", Params: map[string]any{"filter": filter}}
+		require.Equal(t, test.known, knownDifference(&Mismatch{Request: request, refused: true}, 100), "%v", filter)
 	}
 }
 

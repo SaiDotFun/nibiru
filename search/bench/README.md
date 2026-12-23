@@ -1,7 +1,7 @@
 # Search Bench
 
-`searchbench` compares transaction search servers on generated blocks and
-measures what a broad search costs. The reference server holds a node's block
+`searchbench` compares transaction search servers, on generated blocks or beside
+a running node, and measures what a broad search costs. The reference server holds a node's block
 store, state store and search indexes, and answers with the handlers in
 `bft/rpc/core`. It has no consensus.
 
@@ -20,6 +20,10 @@ go build -tags pebbledb -o searchbench ./search/bench
   nibiru-search --db /path/to/index --node http://127.0.0.1:26957 \
   --chain-id search-bench-1 --listen 127.0.0.1:26659
 
+# Compare a search service with a running node, also for Ethereum logs and
+# receipts. The values in the searches come from that node's blocks.
+./searchbench live -node http://127.0.0.1:26657 -node-evm http://127.0.0.1:8545 -rust http://127.0.0.1:26659
+
 # Peak memory, latency and keys read while matches grow tenfold.
 ./searchbench mem -label go -- \
   ./searchbench serve -db pebbledb -dir /path/to/chain -blocks 12000
@@ -30,6 +34,12 @@ go build -tags pebbledb -o searchbench ./search/bench
 
 `diff` needs the `-seed`, `-mean-txs` and `-blocks` of the servers it compares,
 because it draws its operands from the same chain.
+
+`live` fails if a reply differs, and also if a method had fewer than `-min` replies
+with matches, because two empty servers agree on everything. All searches end at
+the height the node had at the start, so new blocks change no answer. Go has no
+`eth_getBlockReceipts`, so those replies are compared with the node's single
+receipts.
 
 ## Generated Blocks
 
@@ -78,22 +88,26 @@ unshare --user --map-root-user --mount sh -c '
 
 ## Known Differences
 
-`diff` and `check` count two kinds of difference as `known` and do not fail on
-them. Both follow from how the Rust service is meant to behave.
+`diff`, `check` and `live` count two kinds of difference as `known` and do not
+fail on them. Both follow from how the Rust service is meant to behave.
 
 - A `tx_search` range on an attribute name with a slash, such as
   `wasm-sai/perp/trade.price <= 3.5`. Go returns nothing, because its index keys
   use the slash as a separator. The Rust service returns the matches, which
   `diff` does not check.
-- A height that is not indexed, named with `=` or as the upper bound. With the
-  index at 1000 and the chain at 1001, `tx.height < 1002` returns the matches so
-  far in Go and an error in Rust. A client that pages by height would otherwise
-  skip block 1001. The error can be retried. `diff` accepts it only if Rust alone
-  returned an error.
+- A height that is not indexed, named with `=`, or an upper bound at a height that
+  the chain has and the index lacks. With the index at 1000 and the chain at 1001,
+  `tx.height < 1002` and `tx.height = 5000` are errors in Rust. Go answers from the
+  blocks it has. A client that pages by height would otherwise skip block 1001. The
+  error can be retried. `diff` accepts it only if Rust says that the heights are not
+  indexed.
 
-An upper bound above the newest block means every indexed block on both servers,
-and `tx.height > N` above the last block is an empty page on both. Those must
-agree.
+An upper bound above the newest block returns every indexed match on both servers.
+`tx.height > N` above the last block is an empty page on both. Those must agree.
+
+`live` also accepts an `eth_` request that both servers refuse with the same error
+code and different messages. It prints both texts. Error texts of the Cosmos
+methods must be equal.
 
 ## Measurements
 
@@ -112,6 +126,10 @@ matches.
 
 - Go with position paging, one client: 44, 53, 61 and 63. With four clients:
   43, 54, 62 and 67.
+- Rust service, one client: 90, 89, 88 and 88. With four clients: 93, 92, 92 and
+  93. It holds about 86 when idle, where Go holds 30. An index cache of 16 MiB
+  instead of the default 256 made no clear difference. The raw rows are in
+  `results/`. Other builds shared the machine, so the latencies there are rough.
 
-It reads as many index keys as there are matches, and one stored record for each
-match.
+All read about one index key for each match. Go also reads one stored record for
+each match.

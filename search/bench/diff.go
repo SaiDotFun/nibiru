@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -188,7 +189,7 @@ type Mismatch struct {
 	Path    string  `json:"path"`
 	A       any     `json:"a"`
 	B       any     `json:"b"`
-	// refused is set if only server B answered with an error.
+	// refused is set if server B answered that it has not indexed the heights.
 	refused bool
 }
 
@@ -222,7 +223,7 @@ func Compare(a, b *Client, request Request, get bool, tally *Tally) (*Mismatch, 
 		} else if left.matches() > 0 {
 			tally.Matched++
 		}
-		refused := right.isError() && !left.isError()
+		refused := right.isError() && strings.Contains(fmt.Sprint(right.Body), "not indexed")
 		if left.Status != right.Status {
 			tally.Different++
 			return &Mismatch{request, via, page, "HTTP status", left.Status, right.Status, refused}, nil
@@ -241,48 +242,63 @@ func Compare(a, b *Client, request Request, get bool, tally *Tally) (*Mismatch, 
 }
 
 var (
-	quotedText = regexp.MustCompile(`'[^']*'`)
-	slashRange = regexp.MustCompile(`[^\s'<>=]*/[^\s'<>=]*\s*(<|>|=\s*(DATE|TIME|\d+\.\d))`)
-	heightCap  = regexp.MustCompile(`(?:^|\s)(?:tx|block)\.height\s*(=|<=|<)\s*(\d+)`)
+	quotedText  = regexp.MustCompile(`'[^']*'`)
+	slashRange  = regexp.MustCompile(`[^\s'<>=]*/[^\s'<>=]*\s*(<|>|=\s*(DATE|TIME|\d+\.\d))`)
+	heightBound = regexp.MustCompile(`(?:^|\s)(tx|block)\.height\s*(<=|>=|=|<|>)\s*(\d+)`)
 )
 
 // knownDifference accepts two decisions about the Rust service. It finds the
 // matches of a range on an attribute whose name has a slash, where Go returns
-// nothing because its index keys use the slash as a separator. And it returns
-// an error where Go answers from the blocks it has, if the query names a height
-// that is not indexed.
+// nothing because its index keys use the slash as a separator. And it refuses
+// a search that names heights it has not indexed, where Go answers from the
+// blocks it has.
 func knownDifference(m *Mismatch, last int64) bool {
 	query, _ := m.Request.Params["query"].(string)
 	query = quotedText.ReplaceAllString(query, "''")
 	if m.Request.Method == "tx_search" && slashRange.MatchString(query) {
 		return true
 	}
-	return m.refused && namesUnindexedHeight(query, m.Request.Params["filter"], last)
+	return m.refused && namesUnindexedHeight(m.Request, query, last)
 }
 
-// namesUnindexedHeight reports an equality above the last indexed height, or an
-// upper bound at the newest block, which is one above it. A higher upper bound
-// means every indexed block, and a lower bound alone names no height.
-func namesUnindexedHeight(query string, filter any, last int64) bool {
-	for _, bound := range heightCap.FindAllStringSubmatch(query, -1) {
-		height, err := strconv.ParseInt(bound[2], 10, 64)
-		switch bound[1] {
-		case "=":
-			if err != nil || height > last {
-				return true
-			}
+// namesUnindexedHeight reports a search for exactly one height above the last
+// indexed one, or with its upper bound at the newest block, which is one above
+// it. A higher upper bound means every indexed block, and a lower bound alone
+// names no height, so there the servers must agree.
+func namesUnindexedHeight(request Request, query string, last int64) bool {
+	const open = math.MaxInt64
+	from, to, above := int64(1), int64(open), false
+	bound := func(op, digits string) {
+		height, err := strconv.ParseInt(digits, 10, 64)
+		if err != nil {
+			height = open // more digits than a height can have
+		}
+		switch op {
+		case ">":
+			from = max(from, min(height, open-1)+1)
+		case ">=":
+			from = max(from, height)
 		case "<":
-			if err == nil && height-1 == last+1 {
-				return true
-			}
+			to = min(to, height-1)
 		case "<=":
-			if err == nil && height == last+1 {
-				return true
-			}
+			to = min(to, height)
+		case "=":
+			from, to, above = max(from, height), min(to, height), above || height > last
 		}
 	}
-	fields, _ := filter.(map[string]any)
-	return fields["max_height"] == strconv.FormatInt(last+1, 10)
+	for _, match := range heightBound.FindAllStringSubmatch(query, -1) {
+		if match[1]+"_search" == request.Method {
+			bound(match[2], match[3])
+		}
+	}
+	fields, _ := request.Params["filter"].(map[string]any)
+	if lowest, ok := fields["min_height"].(string); ok {
+		bound(">=", lowest)
+	}
+	if highest, ok := fields["max_height"].(string); ok {
+		bound("<=", highest)
+	}
+	return from <= to && (above || to == last+1)
 }
 
 // Report collects the outcome of many requests.
@@ -290,6 +306,12 @@ type Report struct {
 	Calls      int
 	Tallies    map[string]*Tally
 	Mismatches []*Mismatch
+	// Refused counts the known differences where the service refused heights
+	// that it has not indexed.
+	Refused int
+	// Reworded holds the eth_ requests that both servers refused with the same
+	// code and different messages. They do not count as different.
+	Reworded []*Mismatch
 }
 
 func compareRequests(a, b *Client, queries *Queries, calls int) (Report, error) {
