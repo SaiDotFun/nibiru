@@ -57,7 +57,7 @@ func (s *Suite) TestDeductFeeDecorator_ZeroGas() {
 	)
 	s.Require().NoError(err)
 
-	dfd := ante.NewDeductFeeDecorator(deps.App.AccountKeeper, deps.App.BankKeeper, deps.App.FeeGrantKeeper, nil)
+	dfd := ante.NewDeductFeeDecorator(deps.App.AccountKeeper, deps.App.BankKeeper, nil)
 	antehandler := sdk.ChainAnteDecorators(dfd)
 
 	// Set IsCheckTx to true and expect error on zero gas (simulate=false)
@@ -106,7 +106,7 @@ func (s *Suite) TestEnsureMempoolFees() {
 	)
 	s.Require().NoError(err)
 
-	dfd := ante.NewDeductFeeDecorator(deps.App.AccountKeeper, deps.App.BankKeeper, deps.App.FeeGrantKeeper, nil)
+	dfd := ante.NewDeductFeeDecorator(deps.App.AccountKeeper, deps.App.BankKeeper, nil)
 	antehandler := sdk.ChainAnteDecorators(dfd)
 
 	// Set high gas price so standard test fee fails
@@ -245,7 +245,7 @@ func (s *Suite) TestZeroGasActorSkipsFeeDeduction() {
 	// Chain AnteDecZeroGasActors then DeductFeeDecorator
 	antehandler := sdk.ChainAnteDecorators(
 		ante.AnteDecZeroGasActors{PublicKeepers: deps.App.PublicKeepers},
-		ante.NewDeductFeeDecorator(deps.App.AccountKeeper, deps.App.BankKeeper, deps.App.FeeGrantKeeper, nil),
+		ante.NewDeductFeeDecorator(deps.App.AccountKeeper, deps.App.BankKeeper, nil),
 	)
 
 	balBefore := deps.App.BankKeeper.GetBalance(deps.Ctx(), zeroGasSender.NibiruAddr, appconst.DENOM_UNIBI)

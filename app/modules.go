@@ -16,6 +16,7 @@ import (
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis"
 	crisistypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis/types"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/feegrant"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov"
 	govclient "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/client"
 	govtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1"
@@ -38,6 +39,16 @@ type AuthModule struct {
 func (AuthModule) RegisterInterfaces(registry codectypes.InterfaceRegistry) {
 	auth.AppModuleBasic{}.RegisterInterfaces(registry)
 	eth.RegisterInterfaces(registry)
+	RegisterRetiredInterfaces(registry)
+}
+
+// RegisterRetiredInterfaces registers the messages and Any types of modules
+// Nibiru no longer runs, so transactions and blocks from before their removal
+// still decode in queries, tx search and block explorers. Nothing routes these
+// messages: a new transaction that carries one fails with an unknown message
+// route.
+func RegisterRetiredInterfaces(registry codectypes.InterfaceRegistry) {
+	feegrant.RegisterInterfaces(registry)
 }
 
 func (AuthModule) DefaultGenesis(cdc codec.JSONCodec) json.RawMessage {
