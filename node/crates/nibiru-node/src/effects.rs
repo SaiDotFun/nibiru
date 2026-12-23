@@ -320,21 +320,18 @@ fn pool_account(
     Ok((address, text))
 }
 
-/// Moves coins with only the events `coin_spent` and `coin_received`.
-/// shortcut: `send` also looks the recipient up, which costs gas that a
-/// delegation does not pay in Go. Use the bank's two halves once they are
-/// public.
+/// Moves coins without looking the recipient up: Go does not either when it
+/// delegates or undelegates, and the read would cost gas.
 fn move_coins(
     store: &mut dyn KvWrite,
     from: &[u8],
     to: &[u8],
     coins: &[Coin],
 ) -> wasm::Result<[Event; 2]> {
-    let mut events = NativeBank.send(store, from, to, coins)?.into_iter();
-    match (events.next(), events.next()) {
-        (Some(spent), Some(received)) => Ok([spent, received]),
-        _ => Err(wasm::Error::Store("a transfer without events".into())),
-    }
+    Ok([
+        NativeBank.sub_coins(store, from, coins)?,
+        NativeBank.add_coins(store, to, coins)?,
+    ])
 }
 
 fn wei_change(reason: &str, pool: &str, delegator: &[u8]) -> Event {
