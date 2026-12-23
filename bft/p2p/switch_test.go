@@ -564,8 +564,10 @@ func TestSwitchDialPeersAsync(t *testing.T) {
 
 	err = sw.DialPeersAsync([]string{rp.Addr().String()})
 	require.NoError(t, err)
-	time.Sleep(dialRandomizerIntervalMilliseconds * time.Millisecond)
-	require.NotNil(t, sw.Peers().Get(rp.ID()))
+	// The switch waits a random time, up to the dial randomizer interval, first.
+	require.Eventually(t, func() bool {
+		return sw.Peers().Get(rp.ID()) != nil
+	}, (dialRandomizerIntervalMilliseconds+2000)*time.Millisecond, 10*time.Millisecond)
 }
 
 func waitUntilSwitchHasAtLeastNPeers(sw *Switch, n int) {
@@ -647,7 +649,9 @@ func TestSwitchAcceptRoutine(t *testing.T) {
 			}
 		}(c)
 	}
-	time.Sleep(100 * time.Millisecond)
+	require.Eventually(t, func() bool {
+		return sw.Peers().Size() >= cfg.MaxNumInboundPeers
+	}, 5*time.Second, 5*time.Millisecond)
 	assert.Equal(t, cfg.MaxNumInboundPeers, sw.Peers().Size())
 
 	// 2. check we close new connections if we already have MaxNumInboundPeers peers
@@ -678,7 +682,9 @@ func TestSwitchAcceptRoutine(t *testing.T) {
 			}
 		}(c)
 	}
-	time.Sleep(10 * time.Millisecond)
+	require.Eventually(t, func() bool {
+		return sw.Peers().Has(unconditionalPeers[0].ID()) && sw.Peers().Has(unconditionalPeers[1].ID())
+	}, 5*time.Second, 5*time.Millisecond)
 	assert.Equal(t, cfg.MaxNumInboundPeers+unconditionalPeersNum, sw.Peers().Size())
 
 	for _, peer := range peers {
