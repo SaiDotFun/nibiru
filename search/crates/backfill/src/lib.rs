@@ -354,6 +354,7 @@ fn fill<S: SearchStore + ?Sized>(store: &S, job: &mut Job) -> Result<()> {
         let coverage = store.coverage()?;
         let top = coverage.last().map_or(0, |range| range.1);
         let Some((low, high)) = gaps(&coverage, first, top).next_back() else {
+            return_freed_memory();
             return Ok(());
         };
         let mut from = low.max(high - high % batch);
@@ -374,6 +375,19 @@ fn fill<S: SearchStore + ?Sized>(store: &S, job: &mut Job) -> Result<()> {
             blocks.extend(run);
         }
         store.append(&blocks)?;
+    }
+}
+
+/// glibc keeps the memory that the batches used, about 180 MiB, for reuse. After
+/// the last one there is none.
+fn return_freed_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        extern "C" {
+            fn malloc_trim(pad: usize) -> i32;
+        }
+        // SAFETY: glibc allows this call at any time and from any thread.
+        unsafe { malloc_trim(0) };
     }
 }
 

@@ -3,6 +3,9 @@
 //! heights since the previous posting times two plus the index flag, then the
 //! transaction and the event, where zero means none. The key holds the first
 //! height. Most terms repeat every block, so most postings take three bytes.
+//!
+//! A row starts with the number of transactions that have an indexed posting in
+//! it, so that a total needs no decoding. Repeated transactions are included.
 
 use std::collections::HashMap;
 
@@ -32,8 +35,18 @@ fn read_uint(bytes: &mut &[u8]) -> Result<u64> {
     Err(storage("posting integer is too long"))
 }
 
+/// The number of transactions in a row.
+pub fn count(mut row: &[u8]) -> Result<u64> {
+    read_uint(&mut row)
+}
+
 /// Positions in chain order, each with the attribute's `index` flag.
-pub fn decode(first: u64, mut bytes: &[u8]) -> Result<Vec<(Position, bool)>> {
+pub fn decode(first: u64, mut row: &[u8]) -> Result<Vec<(Position, bool)>> {
+    read_uint(&mut row)?;
+    decode_postings(first, row)
+}
+
+fn decode_postings(first: u64, mut bytes: &[u8]) -> Result<Vec<(Position, bool)>> {
     let mut height = first;
     let mut out = Vec::with_capacity(bytes.len() / 3);
     while !bytes.is_empty() {
@@ -51,7 +64,23 @@ pub fn decode(first: u64, mut bytes: &[u8]) -> Result<Vec<(Position, bool)>> {
 pub struct Row {
     pub first: u64,
     last: u64,
-    pub bytes: Vec<u8>,
+    txs: u64,
+    /// The transaction that `txs` counted last.
+    counted: Option<(u64, u32)>,
+    postings: Vec<u8>,
+}
+
+impl Row {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.postings.len() + 2);
+        push_uint(&mut out, self.txs);
+        out.extend_from_slice(&self.postings);
+        out
+    }
+
+    pub fn positions(&self) -> Result<Vec<(Position, bool)>> {
+        decode_postings(self.first, &self.postings)
+    }
 }
 
 /// Collects the rows of one run. Blocks must be added in height order.
@@ -63,12 +92,20 @@ impl Rows {
         let row = self.0.entry(term).or_insert_with(|| Row {
             first: at.height,
             last: at.height,
-            bytes: Vec::new(),
+            txs: 0,
+            counted: None,
+            postings: Vec::new(),
         });
-        push_uint(&mut row.bytes, (at.height - row.last) << 1 | u64::from(indexed));
+        push_uint(&mut row.postings, (at.height - row.last) << 1 | u64::from(indexed));
         row.last = at.height;
-        push_uint(&mut row.bytes, at.tx.map_or(0, |i| u64::from(i) + 1));
-        push_uint(&mut row.bytes, at.event.map_or(0, |i| u64::from(i) + 1));
+        push_uint(&mut row.postings, at.tx.map_or(0, |i| u64::from(i) + 1));
+        push_uint(&mut row.postings, at.event.map_or(0, |i| u64::from(i) + 1));
+        // The postings of one transaction arrive together.
+        let tx = at.tx.filter(|_| indexed).map(|tx| (at.height, tx));
+        if tx.is_some() && row.counted != tx {
+            row.txs += 1;
+            row.counted = tx;
+        }
     }
 
     pub fn add(&mut self, secret: &[u8], block: &BlockRecord) {
