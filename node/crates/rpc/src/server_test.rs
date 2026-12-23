@@ -227,7 +227,7 @@ fn answers_as_the_go_node() {
     // Bodies.
     let health = r#"{"jsonrpc":"2.0","id":1,"method":"health"}"#;
     let genesis = r#"{"jsonrpc":"2.0","id":2,"method":"genesis"}"#;
-    let long = format!("[{}]", vec![health; 11].join(","));
+    let long = format!("[{}]", [health; 11].join(","));
     for body in [
         "{",
         "[]",
