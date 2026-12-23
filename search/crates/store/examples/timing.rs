@@ -25,7 +25,7 @@ const CACHE: u64 = 256 << 20;
 /// One index window, so that the store needs no tidying.
 const BATCH: usize = 1024;
 /// Repeats per query. The first run is reported alone, the rest as a median.
-const RUNS: usize = 5;
+const RUNS: usize = 3;
 /// The service stops a search after this time.
 const LIMIT: Duration = Duration::from_secs(5);
 
@@ -101,27 +101,43 @@ fn main() -> Res<()> {
     println!("indexed and compacted in {:.0} s", start.elapsed().as_secs_f64());
 
     let values = values(&blocks);
-    let (_, broad_tag, broad) = values.last().ok_or("no attributes in the sample")?;
+    let (_, broad_tag, broad_value) = values.last().ok_or("no attributes in the sample")?;
     let (_, rare_tag, rare) = values.first().ok_or("no attributes in the sample")?;
     let numeric = values
         .iter()
         .rev()
         .find(|(_, _, v)| v.parse::<u64>().is_ok_and(|n| n > 1))
         .ok_or("no numbers in the sample")?;
-    let recent = latest - 1000;
+    // The sender with the most transactions, as in the example of `nibid q txs`.
+    let of = |tag: &str| {
+        let found = values.iter().rev().find(|(_, t, _)| t == tag);
+        found.map(|(_, t, v)| format!("{t}='{v}'")).ok_or("tag is not in the sample")
+    };
+    let (sender, action) = (of("message.sender")?, of("message.action")?);
+    let broad = format!("{broad_tag}='{broad_value}'");
+    let rare = format!("{rare_tag}='{rare}'");
+    let (recent, tenth) = (latest - 1000, latest / 10);
+    let number = &numeric.1;
     let queries = [
-        ("rare value", format!("{rare_tag}='{rare}'")),
-        ("broad value", format!("{broad_tag}='{broad}'")),
-        ("broad and rare", format!("{broad_tag}='{broad}' AND {rare_tag}='{rare}'")),
-        ("broad, last 1,000 heights", format!("{broad_tag}='{broad}' AND tx.height>{recent}")),
-        ("every transaction", "tx.height>0".into()),
-        ("range, last 1,000 heights", format!("{}>1 AND tx.height>{recent}", numeric.1)),
-        ("range and rare", format!("{}>0 AND {rare_tag}='{rare}'", numeric.1)),
-        ("range, all heights", format!("{}>1", numeric.1)),
-        ("exists, all heights", format!("{broad_tag} EXISTS")),
+        ("rare value", rare.clone(), 1),
+        ("broad value", broad.clone(), 1),
+        ("broad, a tenth of the heights", format!("{broad} AND tx.height<={tenth}"), 1),
+        ("broad, page 1,000", broad.clone(), 1000),
+        ("two broad values", format!("{sender} AND {action}"), 1),
+        ("two broad, a tenth of the heights", format!("{sender} AND {action} AND tx.height<={tenth}"), 1),
+        ("broad and rare", format!("{broad} AND {rare}"), 1),
+        ("every transaction", "tx.height>0".into(), 1),
+        ("range, last 1,000 heights", format!("{number}>1 AND tx.height>{recent}"), 1),
+        ("range, all heights", format!("{number}>1"), 1),
+        ("exists, all heights", format!("{broad_tag} EXISTS"), 1),
     ];
-    println!("times in ms: first run, then the median of {} more", RUNS - 1);
-    for (name, query) in &queries {
+    // Reading the postings of one value, without the engine.
+    let (kind, key) = broad_tag.split_once('.').ok_or("tag without a dot")?;
+    let start = Instant::now();
+    let postings = store.positions(kind, key, broad_value, (1, latest), false)?.count();
+    println!("{postings} postings of the broad value read in {:.1} ms", milliseconds(start.elapsed()));
+    println!("times in ms: first run, then the slower of {} more", RUNS - 1);
+    for (name, query, page) in &queries {
         for reverse in [false, true] {
             let mut times = Vec::new();
             let mut outcome = String::new();
@@ -137,7 +153,7 @@ fn main() -> Res<()> {
                     Ok(())
                 };
                 let engine = Engine { store: &store, first: 1, latest, check: &check };
-                let found = engine.tx_search(query, PageRequest { reverse, ..Default::default() });
+                let found = engine.tx_search(query, PageRequest { page: Some(*page), reverse, ..Default::default() });
                 times.push(start.elapsed());
                 outcome = match found {
                     Ok(page) => format!("{} matches", page.total),
