@@ -5,8 +5,8 @@
 //! values. See [`state`] for the layout.
 //!
 //! - [`msg::SudoMsg`] holds the host-only operations. The host has already
-//!   checked signatures, and it knows which coins a vesting account has
-//!   locked, so every spend by an ordinary account arrives this way.
+//!   checked signatures, and every spend by an ordinary account arrives
+//!   this way.
 //! - [`msg::ExecuteMsg`] serves other contracts: named minters, and the
 //!   authority that sets send restrictions.
 //!
@@ -23,3 +23,5 @@ pub mod state;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod vectors_test;
