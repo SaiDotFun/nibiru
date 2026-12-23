@@ -116,6 +116,14 @@ func (s *KeeperTestSuite) TestContractEffects() {
 		{"burn":{"pool":"not_bonded_tokens_pool",` + amount + `}}`))
 	s.Require().Equal([][]json.RawMessage{{[]byte(`{"a":1}`), []byte(`{"b":2}`)}}, batches)
 
+	// A hook that pays rewards waits for the effects before it.
+	batches = nil
+	s.Require().NoError(send(`{"hook":{"a":1}},{"event":{"type":"x","attributes":[]}},
+		{"hook":{"after_validator_removed":{}}},{"hook":{"b":2}}`))
+	s.Require().Equal([][]json.RawMessage{
+		{[]byte(`{"a":1}`)}, {[]byte(`{"after_validator_removed":{}}`), []byte(`{"b":2}`)},
+	}, batches)
+
 	// None of these reaches the bank.
 	for _, effect := range []string{
 		delegate(sdk.AccAddress(PKs[2].Address()), "bonded_tokens_pool"),
