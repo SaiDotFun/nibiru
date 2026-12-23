@@ -75,14 +75,13 @@ func newXFixtureOn(t *testing.T, base bool) *xFixture {
 			if base {
 				return baseMessenger{old}
 			}
-			f.host = NewXHost(old, nil, nil, nil, nil, nil)
+			f.host = NewXHost(old, nil, nil, nil, nil)
 			return f.host
 		}),
 	)
 	k := f.keepers
 	if !base {
 		f.host.keeper, f.host.bank, f.host.accounts = k.WasmKeeper, k.BankKeeper, k.AccountKeeper
-		f.host.decodeTx = k.EncodingConfig.TxConfig.TxDecoder()
 	}
 
 	code := StoreRandomContract(t, f.ctx, k, engine)
@@ -119,29 +118,31 @@ func execMsg(t *testing.T, contract sdk.AccAddress, msgs ...wvm.SubMsg) wvm.SubM
 	}
 }
 
-// exec runs contract as the target of a transaction message from sender, in
-// a cache that is kept only on success, like a delivered transaction.
+// exec delivers a MsgExecuteContract from sender to contract, in a cache
+// that is kept only on success, like a delivered transaction message.
 func (f *xFixture) exec(t *testing.T, ctx sdk.Context, sender, contract sdk.AccAddress, msgs ...wvm.SubMsg) error {
 	t.Helper()
 	bz, err := json.Marshal(msgs)
 	require.NoError(t, err)
 	cache, commit := ctx.CacheContext()
-	if _, err = f.keepers.ContractKeeper.Execute(cache, contract, sender, bz, nil); err == nil {
+	_, err = NewMsgServerImpl(f.keepers.WasmKeeper).ExecuteContract(sdk.WrapSDKContext(cache), &types.MsgExecuteContract{
+		Sender: sender.String(), Contract: contract.String(), Msg: bz,
+	})
+	if err == nil {
 		commit()
 	}
 	return err
 }
 
-// signedBy returns ctx carrying a transaction with one MsgExecuteContract.
-func (f *xFixture) signedBy(t *testing.T, sender, contract sdk.AccAddress) sdk.Context {
+// execUnsigned calls the keeper directly, as the EVM precompile and Go
+// modules do: no transaction message vouches for sender.
+func (f *xFixture) execUnsigned(t *testing.T, sender, contract sdk.AccAddress, msgs ...wvm.SubMsg) error {
 	t.Helper()
-	builder := f.keepers.EncodingConfig.TxConfig.NewTxBuilder()
-	require.NoError(t, builder.SetMsgs(&types.MsgExecuteContract{
-		Sender: sender.String(), Contract: contract.String(), Msg: []byte(`[]`),
-	}))
-	bz, err := f.keepers.EncodingConfig.TxConfig.TxEncoder()(builder.GetTx())
+	bz, err := json.Marshal(msgs)
 	require.NoError(t, err)
-	return f.ctx.WithTxBytes(bz)
+	cache, _ := f.ctx.CacheContext()
+	_, err = f.keepers.ContractKeeper.Execute(cache, contract, sender, bz, nil)
+	return err
 }
 
 func (f *xFixture) balance(addr sdk.AccAddress, denom string) int64 {
@@ -248,19 +249,17 @@ func TestXGrantSpend(t *testing.T) {
 	f.grant(t, XGrant{Module: xTestModule, SendFromModule: true, SendFromCaller: true})
 
 	pull := custom(t, XMsg{SendFromCaller: &XSendFromCaller{From: f.user.String(), To: other.String(), Amount: coins}})
-	for name, ctx := range map[string]sdk.Context{
-		"no transaction":              f.ctx,
-		"signed by another user":      f.signedBy(t, other, f.system),
-		"signed for another contract": f.signedBy(t, f.user, f.plain),
-	} {
-		require.ErrorIs(t, f.exec(t, ctx, f.user, f.system, pull), sdkerrors.ErrUnauthorized, name)
-	}
-	// Reached through another contract, even within a transaction the user signed.
-	ctx := f.signedBy(t, f.user, f.system)
-	require.ErrorIs(t, f.exec(t, ctx, f.user, f.plain, execMsg(t, f.system, pull)), sdkerrors.ErrUnauthorized)
+	// Another signer's call cannot pull the user's funds, even after the user
+	// called the same contract in the same transaction.
+	require.NoError(t, f.exec(t, f.ctx, f.user, f.system))
+	require.ErrorIs(t, f.exec(t, f.ctx, other, f.system, pull), sdkerrors.ErrUnauthorized)
+	// No transaction message vouches for the sender.
+	require.ErrorIs(t, f.execUnsigned(t, f.user, f.system, pull), sdkerrors.ErrUnauthorized)
+	// Reached through another contract the user called.
+	require.ErrorIs(t, f.exec(t, f.ctx, f.user, f.plain, execMsg(t, f.system, pull)), sdkerrors.ErrUnauthorized)
 	require.EqualValues(t, 1000, f.balance(f.user, "unibi"))
 
-	require.NoError(t, f.exec(t, ctx, f.user, f.system, pull))
+	require.NoError(t, f.exec(t, f.ctx, f.user, f.system, pull))
 	require.EqualValues(t, 990, f.balance(f.user, "unibi"))
 	require.EqualValues(t, 1020, f.balance(other, "unibi"))
 }
@@ -289,7 +288,7 @@ func TestXGrantRepliesAndRollback(t *testing.T) {
 	f.replies[2] = []wvm.SubMsg{custom(t, XMsg{SendFromCaller: &XSendFromCaller{
 		From: f.user.String(), To: other.String(), Amount: sdk.NewCoins(sdk.NewInt64Coin("tf/a", 3)),
 	}})}
-	require.NoError(t, f.exec(t, f.signedBy(t, f.user, f.system), f.user, f.system, ok))
+	require.NoError(t, f.exec(t, f.ctx, f.user, f.system, ok))
 	require.Len(t, f.got, 2)
 	require.EqualValues(t, 0, f.balance(f.user, "tf/a"))
 	require.EqualValues(t, 3, f.balance(other, "tf/a"))
@@ -388,12 +387,13 @@ func TestXGrantBurnFromSignedCaller(t *testing.T) {
 	f := newXFixture(t)
 	burn := custom(t, XMsg{Burn: &XBurn{Denom: "unibi", Amount: sdkmath.NewInt(4), From: f.user.String()}})
 	f.grant(t, XGrant{Module: xTestModule})
-	require.ErrorIs(t, f.exec(t, f.signedBy(t, f.user, f.system), f.user, f.system, burn), sdkerrors.ErrUnauthorized)
+	require.ErrorIs(t, f.exec(t, f.ctx, f.user, f.system, burn), sdkerrors.ErrUnauthorized)
 
 	// Any denom, but only the signer's own coins through a direct call.
 	f.grant(t, XGrant{Module: xTestModule, SendFromCaller: true})
-	require.ErrorIs(t, f.exec(t, f.ctx, f.user, f.system, burn), sdkerrors.ErrUnauthorized)
-	require.NoError(t, f.exec(t, f.signedBy(t, f.user, f.system), f.user, f.system, burn))
+	other := f.keepers.Faucet.NewFundedRandomAccount(f.ctx, sdk.NewInt64Coin("unibi", 1))
+	require.ErrorIs(t, f.exec(t, f.ctx, other, f.system, burn), sdkerrors.ErrUnauthorized)
+	require.NoError(t, f.exec(t, f.ctx, f.user, f.system, burn))
 	require.EqualValues(t, 996, f.balance(f.user, "unibi"))
 }
 
