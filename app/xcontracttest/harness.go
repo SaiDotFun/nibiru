@@ -24,6 +24,7 @@ import (
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	"github.com/NibiruChain/nibiru/v2/x/epochs"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testutil"
@@ -326,6 +327,17 @@ func (c *chain) balances() string {
 		lines = append(lines, "supply "+coin.String())
 		return false
 	})
+	// The NIBI wei remainder sits outside bank balances. A remainder can exist
+	// without unibi, so read it for every account.
+	c.app.AccountKeeper.IterateAccounts(c.ctx, func(acc authtypes.AccountI) bool {
+		if wei := c.app.BankKeeper.GetWeiBalance(c.ctx, acc.GetAddress()); !wei.IsZero() {
+			lines = append(lines, acc.GetAddress().String()+" wei "+wei.Dec())
+		}
+		return false
+	})
+	lines = append(lines,
+		"wei store "+c.app.BankKeeper.SumWeiStoreBals(c.ctx).String(),
+		"wei block delta "+c.app.BankKeeper.WeiBlockDelta(c.ctx).String())
 	sort.Strings(lines)
 	return strings.Join(lines, "\n")
 }
