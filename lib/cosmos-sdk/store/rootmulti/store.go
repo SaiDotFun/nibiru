@@ -800,6 +800,10 @@ func (rs *Store) Snapshot(height uint64, protoWriter protoio.Writer) error {
 		return sdkerrors.Wrapf(sdkerrors.ErrLogic, "cannot snapshot future height %v", height)
 	}
 
+	if err := rs.CheckStoreLayout(int64(height)); err != nil {
+		return err
+	}
+
 	// Collect stores to snapshot (only IAVL stores are supported)
 	type namedStore struct {
 		*iavl.Store
@@ -1044,10 +1048,41 @@ func (rs *Store) buildCommitInfo(version int64) *types.CommitInfo {
 	}
 }
 
+// CheckStoreLayout rejects historical operations that would silently omit
+// a retired tree or include a store added after the target height.
+func (rs *Store) CheckStoreLayout(height int64) error {
+	info, err := rs.GetCommitInfo(height)
+	if err != nil {
+		return err
+	}
+	persistent := make(map[string]bool, len(info.StoreInfos))
+	for key, store := range rs.stores {
+		switch store.GetStoreType() {
+		case types.StoreTypeTransient, types.StoreTypeMemory:
+			continue
+		}
+		persistent[key.Name()] = true
+	}
+	for _, entry := range info.StoreInfos {
+		if !persistent[entry.Name] {
+			return fmt.Errorf("store layout mismatch at height %d: missing persistent store %q", height, entry.Name)
+		}
+		delete(persistent, entry.Name)
+	}
+	if len(persistent) != 0 {
+		return fmt.Errorf("store layout mismatch at height %d: %d extra persistent stores", height, len(persistent))
+	}
+	return nil
+}
+
 // RollbackToVersion delete the versions after `target` and update the latest version.
 func (rs *Store) RollbackToVersion(target int64) error {
 	if target <= 0 {
 		return fmt.Errorf("invalid rollback height target: %d", target)
+	}
+
+	if err := rs.CheckStoreLayout(target); err != nil {
+		return err
 	}
 
 	for key, store := range rs.stores {

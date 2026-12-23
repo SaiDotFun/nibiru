@@ -1,15 +1,9 @@
 # devgas
 
-Module `x/devgas` is retired. It paid a contract's deployer a share of the gas
-fees on transactions that called the contract. Zero-gas transactions pay no
-fee, so there is nothing to share.
+Module `x/devgas` is removed. It paid a contract's deployer a share of the gas
+fees on transactions that called the contract. The `v2.25.0` upgrade deleted
+its fee shares and turned it off.
 
-- The transaction messages `MsgRegisterFeeShare`, `MsgUpdateFeeShare`,
-  `MsgCancelFeeShare`, and `MsgUpdateParams` fail with error
-  `ErrDevgasDeprecated`.
-- The ante handler pays no fee share. Fees stay in the fee collector.
-- The gRPC queries and `nibiru q devgas` still read the module's store.
-- The `v2.24.0` upgrade handler deletes the registered fee shares and sets
-  module param `enable_fee_share` to false. The store key stays.
-
-The protobuf types stay registered so that historical transactions decode.
+Only package `types` remains, so transactions in old blocks still decode. No
+handler, query service, or CLI serves these messages. The empty `devgas` store
+is deleted by the guarded store retirement in `app/upgrades/retirement.go`.
