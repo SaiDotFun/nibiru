@@ -202,8 +202,9 @@ func TestHarvestCatchesUpAfterFailedTransfer(t *testing.T) {
 
 func TestFailedCloseRemainderPaysOnNextDay(t *testing.T) {
 	app, ctx := testapp.NewNibiruTestAppAndContextPreXConsensus()
-	// The close of day 1 makes bank calls 5 to 8. The third of them fails.
-	bank := &allocationFailure{BankKeeper: app.BankKeeper, failAt: 7}
+	// Each payment makes three bank calls. The reserve transfer of the day 1
+	// close fails.
+	bank := &allocationFailure{BankKeeper: app.BankKeeper, failAt: 6}
 	k := mintkeeper.NewKeeper(app.AppCodec(), app.GetKey(mint.StoreKey), app.AccountKeeper, bank, app.DistrKeeper, app.SudoKeeper, authtypes.FeeCollectorName, &app.WasmKeeper)
 	params := mint.DefaultParams()
 	params.InflationEnabled = true
@@ -240,6 +241,11 @@ func TestLateClosesResumeWithinGas(t *testing.T) {
 	params.InflationEnabled = true
 	// 24,000 unibi per day, split into three amounts divisible by 24.
 	params.PolynomialFactors = []sdkmath.LegacyDec{sdkmath.LegacyMustNewDecFromStr("0.72")}
+	params.InflationDistribution = mint.InflationDistribution{
+		StakingRewards:    sdkmath.LegacyMustNewDecFromStr("0.3"),
+		CommunityPool:     sdkmath.LegacyMustNewDecFromStr("0.3"),
+		StrategicReserves: sdkmath.LegacyMustNewDecFromStr("0.4"),
+	}
 	k.Params.Set(ctx, params)
 	require.NoError(t, k.ActivateContract(ctx))
 	supply := func() sdkmath.Int { return app.BankKeeper.GetSupply(ctx, appconst.DENOM_UNIBI).Amount }
