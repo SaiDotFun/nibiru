@@ -10,8 +10,8 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"runtime/pprof"
+	"strings"
 	"syscall"
 	"time"
 
