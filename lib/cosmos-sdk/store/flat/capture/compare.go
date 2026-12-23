@@ -73,6 +73,8 @@ func (c *BlockCheck) Start(height int64) error {
 
 // Whole records that live.Compare found the copy equal to the source at height.
 // The blocks from Start through height must have been compared before.
+// Call it in the process that ran the comparison: a rollback, which needs a
+// stopped node, could have replaced that height since.
 func (c *BlockCheck) Whole(height int64) error {
 	mark, err := c.load()
 	if err != nil {
