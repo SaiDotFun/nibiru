@@ -12,6 +12,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/app/ante"
 	"github.com/NibiruChain/nibiru/v2/app/appconst"
 	"github.com/NibiruChain/nibiru/v2/evm"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/prefix"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testutil"
@@ -20,6 +21,7 @@ import (
 	tftypes "github.com/NibiruChain/nibiru/v2/x/tokenfactory/types"
 	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
 	wasmtypes "github.com/NibiruChain/nibiru/v2/x/wasm/types"
+	"github.com/NibiruChain/nibiru/v2/x/wasm/xcontract"
 )
 
 const evmZeroGas = "0x000000000000000000000000000000000000dEaD"
@@ -349,4 +351,34 @@ func TestInitContractWithoutInstance(t *testing.T) {
 	require.NoError(t, nibiru.SudoKeeper.InitContract(ctx))
 	_, err := nibiru.SudoKeeper.Sudoers.Get(ctx)
 	require.NoError(t, err, "unregistered chains keep the native store")
+}
+
+// TestActivationCheckCatchesDrift changes the native policy between the
+// snapshot and the activation, so the contract no longer holds the snapshot.
+func TestActivationCheckCatchesDrift(t *testing.T) {
+	nibiru, ctx := testapp.NewNibiruTestAppAndContext()
+	k := nibiru.SudoKeeper
+	_, member := seedNative(t, nibiru, ctx)
+	check, err := k.ActivationCheck(ctx)
+	require.NoError(t, err)
+	k.Sudoers.Set(ctx, sudo.Sudoers{Root: member.String()})
+	require.NoError(t, xcontract.ActivateAll(ctx, k.Contract()))
+	require.ErrorContains(t, check(ctx), "differs from native state")
+}
+
+// TestCorruptContractStateDoesNotHalt: BeginBlock reads the hook registry
+// through x/sudo, so unreadable contract state must fall back, not panic.
+func TestCorruptContractStateDoesNotHalt(t *testing.T) {
+	nibiru, ctx := testapp.NewNibiruTestAppAndContext()
+	k := nibiru.SudoKeeper
+	seedNative(t, nibiru, ctx)
+	addr := activate(t, nibiru, ctx)
+	store := prefix.NewStore(ctx.KVStore(nibiru.GetKey(wasmtypes.StoreKey)), wasmtypes.GetContractStorePrefix(addr))
+	for _, key := range []string{"zero_gas_actors", "wasm_block_hooks_contract"} {
+		store.Set([]byte(key), []byte("{"))
+	}
+	require.Equal(t, sudo.DefaultZeroGasActors(), k.GetZeroGasActors(ctx))
+	_, ok := k.GetWasmBlockHooksContract(ctx)
+	require.False(t, ok)
+	require.NotPanics(t, func() { nibiru.WasmKeeper.BeginBlockWasmHooks(ctx) })
 }

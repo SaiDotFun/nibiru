@@ -77,8 +77,9 @@ func (k Keeper) getZeroGasActors(ctx sdk.Context) sudo.ZeroGasActors {
 	}
 	var actors sudo.ZeroGasActors
 	if err := k.readRaw(ctx, addr, rawZeroGasActors, &actors); err != nil {
-		// The contract writes this Item at instantiation and on every edit.
-		panic(err)
+		// BeginBlock and the ante handler read this; never halt on bad state.
+		ctx.Logger().Error("x/sudo: read zero-gas actors", "err", err)
+		return sudo.DefaultZeroGasActors()
 	}
 	return actors
 }
@@ -90,7 +91,9 @@ func (k Keeper) getWasmBlockHooksContract(ctx sdk.Context) string {
 	}
 	var contract string
 	if err := k.readRaw(ctx, addr, rawHooksContract, &contract); err != nil {
-		panic(err)
+		// x/wasm reads this in BeginBlock: no registry is safer than a halt.
+		ctx.Logger().Error("x/sudo: read wasm block hooks contract", "err", err)
+		return ""
 	}
 	return contract
 }
@@ -112,10 +115,10 @@ func (k Keeper) forward(ctx sdk.Context, addr sdk.AccAddress, sender string, act
 	return nil
 }
 
-// xContract describes x-sudo for the shared activation helper. The contract
-// takes its state as top-level instantiate fields and stores each in its own
-// Item, which the raw reads above use.
-func (k Keeper) xContract() xcontract.Contract[xcontract.None] {
+// Contract describes x-sudo for [xcontract.ActivateAll]. The contract takes
+// its state as top-level instantiate fields and stores each in its own Item,
+// which the raw reads above use. Pair it with [Keeper.ActivationCheck].
+func (k Keeper) Contract() xcontract.Contract[xcontract.None] {
 	var legacyKeys [][]byte
 	for _, namespace := range []collections.Namespace{
 		sudo.NamespaceSudoers, sudo.NamespaceZeroGasActors, sudo.NamespaceWasmBlockHooksContract,
@@ -145,6 +148,24 @@ func (k Keeper) xContract() xcontract.Contract[xcontract.None] {
 	}
 }
 
+// ActivationCheck snapshots the native policy before activation. The returned
+// check, run after [xcontract.ActivateAll] in the same context, fails unless
+// the contract holds exactly that policy. x-sudo has no "state" Item for the
+// helper to compare.
+func (k Keeper) ActivationCheck(ctx sdk.Context) (func(sdk.Context) error, error) {
+	snapshot, err := k.legacySnapshot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx sdk.Context) error {
+		addr, active := k.ContractAddr(ctx)
+		if !active {
+			return fmt.Errorf("x-sudo is not active")
+		}
+		return k.matchSnapshot(ctx, addr, snapshot)
+	}, nil
+}
+
 // ActivateContract moves the sudo policy into the embedded x-sudo contract.
 // Call it from an upgrade handler after module migrations. Code upload and
 // instantiation run before the role is registered, while the deployer guard
@@ -156,18 +177,17 @@ func (k Keeper) ActivateContract(ctx sdk.Context) error {
 		return fmt.Errorf("x/sudo Wasm keeper not bound")
 	}
 	if _, active := k.ContractAddr(ctx); active {
-		return k.xContract().Activate(ctx)
+		return k.Contract().Activate(ctx)
 	}
 	cache, commit := ctx.CacheContext()
-	snapshot, err := k.legacySnapshot(cache)
+	check, err := k.ActivationCheck(cache)
 	if err != nil {
 		return err
 	}
-	if err := k.xContract().Activate(cache); err != nil {
+	if err := xcontract.ActivateAll(cache, k.Contract()); err != nil {
 		return err
 	}
-	addr, _ := k.ContractAddr(cache)
-	if err := k.matchSnapshot(cache, addr, snapshot); err != nil {
+	if err := check(cache); err != nil {
 		return err
 	}
 	commit()
@@ -181,7 +201,7 @@ func (k Keeper) InitContract(ctx sdk.Context) error {
 	if k.contract.wasm == nil {
 		return nil
 	}
-	return k.xContract().Init(ctx, false)
+	return k.Contract().Init(ctx, false)
 }
 
 // legacySnapshot is the native state in the contract's canonical form.
