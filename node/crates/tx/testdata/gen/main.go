@@ -21,6 +21,7 @@ import (
 	nibiruapp "github.com/NibiruChain/nibiru/v2/app"
 	"github.com/NibiruChain/nibiru/v2/eth"
 	cryptocodec "github.com/NibiruChain/nibiru/v2/eth/crypto/codec"
+	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	ibctm "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/light-clients/07-tendermint"
 )
@@ -89,6 +90,7 @@ func list[V any](items []V) string {
 }
 
 func main() {
+	codectypes.Debug = false // no stack trace per rejected Any
 	perMessage := flag.Int("n", 3, "transactions per message type")
 	mutations := flag.Int("mutations", 300, "changed copies of those transactions")
 	ethereum := flag.Int("eth", 200, "Ethereum messages")
