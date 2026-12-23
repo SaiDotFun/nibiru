@@ -28,6 +28,7 @@ import (
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/keeper"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
+	wasmtypes "github.com/NibiruChain/nibiru/v2/x/wasm/types"
 )
 
 const (
@@ -180,6 +181,7 @@ type fixture struct {
 	delegators []sdk.AccAddress
 	keys       []*ed25519.PrivKey
 	out        []step
+	host       *vmHost // Runs the contract. Nil for the native module.
 }
 
 func newFixture(t *testing.T, seed int64) *fixture {
@@ -203,6 +205,8 @@ func newFixture(t *testing.T, seed int64) *fixture {
 		msgs: keeper.NewMsgServerImpl(k),
 		ctx: testCtx.Ctx.WithBlockHeader(tmproto.Header{
 			Height: 5, Time: time.Unix(1_798_000_000, 123_000_000).UTC(),
+		}).WithConsensusParams(&tmproto.ConsensusParams{
+			Validator: &tmproto.ValidatorParams{PubKeyTypes: []string{"ed25519"}},
 		}),
 	}
 	for i := range 8 {
@@ -218,7 +222,11 @@ func newFixture(t *testing.T, seed int64) *fixture {
 
 func (f *fixture) dump() map[string]string {
 	store := map[string]string{}
-	iterator := f.ctx.KVStore(f.key).Iterator(nil, nil)
+	records := f.ctx.KVStore(f.key)
+	if f.host != nil {
+		records = f.host.store(f.ctx)
+	}
+	iterator := records.Iterator(nil, nil)
 	defer iterator.Close()
 	for ; iterator.Valid(); iterator.Next() {
 		switch iterator.Key()[0] {
@@ -226,7 +234,13 @@ func (f *fixture) dump() map[string]string {
 			types.HistoricalInfoKey[0], types.ValidatorUpdatesKey[0]:
 			continue // The contract does not keep these.
 		}
-		store[base64.StdEncoding.EncodeToString(iterator.Key())] = base64.StdEncoding.EncodeToString(iterator.Value())
+		value := iterator.Value()
+		switch iterator.Key()[0] {
+		case types.UnbondingDelegationByValIndexKey[0], types.RedelegationByValSrcIndexKey[0],
+			types.RedelegationByValDstIndexKey[0]:
+			value = nil // The contract stores one byte. Nothing reads it.
+		}
+		store[base64.StdEncoding.EncodeToString(iterator.Key())] = base64.StdEncoding.EncodeToString(value)
 	}
 	return store
 }
@@ -247,7 +261,8 @@ func (f *fixture) record(s step, call func(ctx sdk.Context) (any, error)) {
 		if err != nil {
 			s.Error = "other"
 			codespace, code, _ := sdkerrors.ABCIInfo(err, false)
-			if code != 1 {
+			// The Wasm module's code stands for contract errors without one.
+			if code != 1 && codespace != wasmtypes.DefaultCodespace {
 				s.Error = fmt.Sprintf("%s/%d", codespace, code)
 			}
 			return
@@ -467,6 +482,12 @@ func (f *fixture) slash() {
 		"consensus_address": cons.Bytes(), "infraction_height": strconv.FormatInt(height, 10),
 		"power": strconv.FormatInt(power, 10), "fraction": factor.String(), "jail": jail,
 	}, func(ctx sdk.Context) (any, error) {
+		if f.host != nil {
+			return f.host.slashing(ctx, obj{"slash": obj{
+				"consensus_address": cons.Bytes(), "infraction_height": strconv.FormatInt(height, 10),
+				"power": strconv.FormatInt(power, 10), "fraction": factor.String(), "jail": jail,
+			}})
+		}
 		burned := f.rec.k.Slash(ctx, cons, height, power, factor)
 		if jail {
 			f.rec.k.Jail(ctx, cons)
@@ -489,6 +510,9 @@ func (f *fixture) unjail() {
 		}
 	}
 	f.slashing("unjail", obj{"consensus_address": cons.Bytes()}, func(ctx sdk.Context) (any, error) {
+		if f.host != nil {
+			return f.host.slashing(ctx, obj{"unjail": obj{"consensus_address": cons.Bytes()}})
+		}
 		f.rec.k.Unjail(ctx, cons)
 		return nil, nil
 	})
@@ -514,7 +538,10 @@ func (f *fixture) run(steps int) {
 		"unbonding_time": strconv.FormatInt(int64(params.UnbondingTime), 10), "max_validators": params.MaxValidators,
 		"max_entries": params.MaxEntries, "historical_entries": params.HistoricalEntries,
 		"bond_denom": params.BondDenom, "min_commission_rate": params.MinCommissionRate.String(),
-	}}}, func(ctx sdk.Context) (any, error) { return nil, f.rec.k.SetParams(ctx, params) })
+	}}}, func(ctx sdk.Context) (any, error) {
+		_, err := f.msgs.UpdateParams(ctx, &types.MsgUpdateParams{Authority: f.rec.k.GetAuthority(), Params: params})
+		return nil, err
+	})
 
 	weighted := []struct {
 		weight int
