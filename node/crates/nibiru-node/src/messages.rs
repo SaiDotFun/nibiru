@@ -202,9 +202,12 @@ pub(crate) fn action(name: &str, fields: &[(&str, String)]) -> String {
 }
 
 pub(crate) fn decode<M: Message + Default>(msg: &AnyMsg) -> wasm::Result<M> {
+    let name = msg.type_url.trim_start_matches('/');
+    let value = nibiru_node_tx::canonical(name, &msg.value)
+        .map_err(fees::Error::from)?;
     // This refuses text that is not UTF-8, as every transaction does from the
     // v3 height on.
-    M::decode(&msg.value[..])
+    M::decode(&value[..])
         .map_err(|e| fees::sdk::tx_decode(e.to_string()).into())
 }
 
