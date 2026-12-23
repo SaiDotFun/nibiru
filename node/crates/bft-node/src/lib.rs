@@ -2,13 +2,18 @@
 //!
 //! By default it follows a chain by block sync, and passes transactions on. It
 //! does not vote or gossip consensus messages. See [`Role`].
+//!
+//! For a backup, stop the node and the application, and copy the databases of
+//! both together.
 
+mod compact;
 mod config;
 mod metrics;
 mod node;
 mod statesync;
 mod validator;
 
+pub use compact::compact;
 pub use config::Config;
 pub use node::{Node, Role};
 

@@ -262,3 +262,29 @@ fn keeps_only_the_last_results_if_told_to() {
     store.save_results(1_202, &results).unwrap();
     assert_eq!(kept(&store), [1_202]);
 }
+
+#[test]
+fn compacts_the_file_of_a_stopped_node() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bft.redb");
+    let size = || std::fs::metadata(&path).unwrap().len();
+    let results = abci::ResponseFinalizeBlock {
+        app_hash: vec![1; 100_000].into(),
+        ..Default::default()
+    };
+
+    let store = Store::open(&path).unwrap().discard_results();
+    store
+        .write(|txn| (1..200).try_for_each(|h| put(txn, RESULTS, h, &results)))
+        .unwrap();
+    store.save_results(200, &results).unwrap();
+    let error = compact_database(&path).unwrap_err().to_string();
+    assert!(error.contains("stop the node"), "{error}");
+    drop(store);
+
+    let before = size();
+    compact_database(&path).unwrap();
+    assert!(size() < before / 2, "{} of {before} bytes left", size());
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.results(200).unwrap(), Some(results));
+}

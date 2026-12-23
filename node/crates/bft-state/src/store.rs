@@ -7,8 +7,8 @@ use nibiru_bft_types::{
     State, ValidatorSet,
 };
 use redb::{
-    Database, ReadTransaction, ReadableDatabase, ReadableTable, TableDefinition,
-    WriteTransaction,
+    CompactionMode, Database, DatabaseError, ReadTransaction, ReadableDatabase,
+    ReadableTable, TableDefinition, WriteTransaction,
 };
 
 use crate::error::ensure;
@@ -60,6 +60,19 @@ pub fn open_database(path: &Path) -> Result<Database> {
         .and_then(|dir| dir.sync_all())
         .map_err(redb::Error::Io)?;
     Ok(db)
+}
+
+/// Gives the space of deleted entries back to the file system. Refuses a database
+/// that a node has open.
+pub fn compact_database(path: &Path) -> Result<()> {
+    let mut db = Database::open(path).map_err(|err| match err {
+        DatabaseError::DatabaseAlreadyOpen => Error::Invalid(
+            "a node is using this database, stop the node first".into(),
+        ),
+        err => err.into(),
+    })?;
+    db.compact(CompactionMode::default())?;
+    Ok(())
 }
 
 impl Store {
