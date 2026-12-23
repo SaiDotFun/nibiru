@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -24,9 +23,6 @@ const (
 	// Ceiling[Log2[10^Precision - 1]]
 	// Deprecated: This is unused and will be removed
 	LegacyDecimalPrecisionBits = 60
-
-	// maxApproxRootIterations max number of iterations in ApproxRoot function
-	maxApproxRootIterations = 300
 )
 
 var (
@@ -40,7 +36,6 @@ var (
 	zeroInt              = big.NewInt(0)
 	oneInt               = big.NewInt(1)
 	tenInt               = big.NewInt(10)
-	smallestDec          = LegacySmallestDec()
 )
 
 // Decimal errors
@@ -214,21 +209,17 @@ func LegacyMustNewDecFromStr(s string) LegacyDec {
 	return dec
 }
 
-func (d LegacyDec) IsNil() bool                { return d.i == nil }                       // is decimal nil
-func (d LegacyDec) IsZero() bool               { return (d.i).Sign() == 0 }                // is equal to zero
-func (d LegacyDec) IsNegative() bool           { return (d.i).Sign() == -1 }               // is negative
-func (d LegacyDec) IsPositive() bool           { return (d.i).Sign() == 1 }                // is positive
-func (d LegacyDec) Equal(d2 LegacyDec) bool    { return (d.i).Cmp(d2.i) == 0 }             // equal decimals
-func (d LegacyDec) GT(d2 LegacyDec) bool       { return (d.i).Cmp(d2.i) > 0 }              // greater than
-func (d LegacyDec) GTE(d2 LegacyDec) bool      { return (d.i).Cmp(d2.i) >= 0 }             // greater than or equal
-func (d LegacyDec) LT(d2 LegacyDec) bool       { return (d.i).Cmp(d2.i) < 0 }              // less than
-func (d LegacyDec) LTE(d2 LegacyDec) bool      { return (d.i).Cmp(d2.i) <= 0 }             // less than or equal
-func (d LegacyDec) Neg() LegacyDec             { return LegacyDec{new(big.Int).Neg(d.i)} } // reverse the decimal sign
-func (d LegacyDec) NegMut() LegacyDec          { d.i.Neg(d.i); return d }                  // reverse the decimal sign, mutable
-func (d LegacyDec) Abs() LegacyDec             { return LegacyDec{new(big.Int).Abs(d.i)} } // absolute value
-func (d LegacyDec) AbsMut() LegacyDec          { d.i.Abs(d.i); return d }                  // absolute value, mutable
-func (d LegacyDec) Set(d2 LegacyDec) LegacyDec { d.i.Set(d2.i); return d }                 // set to existing dec value
-func (d LegacyDec) Clone() LegacyDec           { return LegacyDec{new(big.Int).Set(d.i)} } // clone new dec
+func (d LegacyDec) IsNil() bool             { return d.i == nil }                       // is decimal nil
+func (d LegacyDec) IsZero() bool            { return (d.i).Sign() == 0 }                // is equal to zero
+func (d LegacyDec) IsNegative() bool        { return (d.i).Sign() == -1 }               // is negative
+func (d LegacyDec) IsPositive() bool        { return (d.i).Sign() == 1 }                // is positive
+func (d LegacyDec) Equal(d2 LegacyDec) bool { return (d.i).Cmp(d2.i) == 0 }             // equal decimals
+func (d LegacyDec) GT(d2 LegacyDec) bool    { return (d.i).Cmp(d2.i) > 0 }              // greater than
+func (d LegacyDec) LT(d2 LegacyDec) bool    { return (d.i).Cmp(d2.i) < 0 }              // less than
+func (d LegacyDec) LTE(d2 LegacyDec) bool   { return (d.i).Cmp(d2.i) <= 0 }             // less than or equal
+func (d LegacyDec) Neg() LegacyDec          { return LegacyDec{new(big.Int).Neg(d.i)} } // reverse the decimal sign
+func (d LegacyDec) Abs() LegacyDec          { return LegacyDec{new(big.Int).Abs(d.i)} } // absolute value
+func (d LegacyDec) Clone() LegacyDec        { return LegacyDec{new(big.Int).Set(d.i)} } // clone new dec
 
 // BigInt returns a copy of the underlying big.Int.
 func (d LegacyDec) BigInt() *big.Int {
@@ -238,15 +229,6 @@ func (d LegacyDec) BigInt() *big.Int {
 
 	cp := new(big.Int)
 	return cp.Set(d.i)
-}
-
-// BigIntMut converts LegacyDec to big.Int, mutative the input
-func (d LegacyDec) BigIntMut() *big.Int {
-	if d.IsNil() {
-		return nil
-	}
-
-	return d.i
 }
 
 func (d LegacyDec) ImmutOp(op func(LegacyDec, LegacyDec) LegacyDec, d2 LegacyDec) LegacyDec {
@@ -262,12 +244,6 @@ func (d LegacyDec) ImmutOpInt64(op func(LegacyDec, int64) LegacyDec, d2 int64) L
 	// newint each time, add mutex for race condition
 	// Issue: https://github.com/cosmos/cosmos-sdk/issues/11166
 	return op(d.Clone(), d2)
-}
-
-func (d LegacyDec) SetInt64(i int64) LegacyDec {
-	d.i.SetInt64(i)
-	d.i.Mul(d.i, precisionReuse)
-	return d
 }
 
 // Add addition
@@ -332,20 +308,6 @@ func (d LegacyDec) MulTruncate(d2 LegacyDec) LegacyDec {
 func (d LegacyDec) MulTruncateMut(d2 LegacyDec) LegacyDec {
 	d.i.Mul(d.i, d2.i)
 	chopPrecisionAndTruncate(d.i)
-	d.assertInValidRange()
-	return d
-}
-
-// MulRoundUp multiplication round up at precision end.
-func (d LegacyDec) MulRoundUp(d2 LegacyDec) LegacyDec {
-	return d.ImmutOp(LegacyDec.MulRoundUpMut, d2)
-}
-
-// MulRoundUpMut mutable multiplication with round up at precision end.
-func (d LegacyDec) MulRoundUpMut(d2 LegacyDec) LegacyDec {
-	d.i.Mul(d.i, d2.i)
-	chopPrecisionAndRoundUp(d.i)
-
 	d.assertInValidRange()
 	return d
 }
@@ -443,63 +405,6 @@ func (d LegacyDec) QuoInt64Mut(i int64) LegacyDec {
 	return d
 }
 
-// ApproxRoot returns an approximate estimation of a Dec's positive real nth root
-// using Newton's method (where n is positive). The algorithm starts with some guess and
-// computes the sequence of improved guesses until an answer converges to an
-// approximate answer.  It returns `|d|.ApproxRoot() * -1` if input is negative.
-// A maximum number of 100 iterations is used a backup boundary condition for
-// cases where the answer never converges enough to satisfy the main condition.
-func (d LegacyDec) ApproxRoot(root uint64) (guess LegacyDec, err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			var ok bool
-			err, ok = r.(error)
-			if !ok {
-				err = errors.New("out of bounds")
-			}
-		}
-	}()
-
-	if root == 0 {
-		// Return 1 as root 0 of any number is considered 1.
-		return LegacyOneDec(), nil
-	}
-
-	if d.IsNegative() {
-		absRoot, err := d.Neg().ApproxRoot(root)
-		return absRoot.NegMut(), err
-	}
-
-	// Direct return for base cases: d^1 = d or when d is 0 or 1.
-	scratchOneDec := LegacyOneDec()
-	if root == 1 || d.IsZero() || d.Equal(scratchOneDec) {
-		return d, nil
-	}
-
-	guess, delta := scratchOneDec, LegacyOneDec()
-
-	for iter := 0; iter < maxApproxRootIterations; iter++ {
-		prev := guess.Power(root - 1)
-		if prev.IsZero() {
-			prev = smallestDec
-		}
-
-		// Compute delta = (d/prev - guess) / root
-		delta.Set(d).QuoMut(prev)
-		delta.SubMut(guess)
-		delta.QuoInt64Mut(int64(root))
-
-		guess.AddMut(delta)
-
-		// Stop when delta is small enough
-		if delta.Abs().LTE(smallestDec) {
-			break
-		}
-	}
-
-	return guess, nil
-}
-
 // Power returns the result of raising to a positive integer power
 func (d LegacyDec) Power(power uint64) LegacyDec {
 	res := LegacyDec{new(big.Int).Set(d.i)}
@@ -523,17 +428,6 @@ func (d LegacyDec) PowerMut(power uint64) LegacyDec {
 	}
 
 	return d.MulMut(tmp)
-}
-
-// ApproxSqrt is a wrapper around ApproxRoot for the common special case
-// of finding the square root of a number. It returns -(sqrt(abs(d)) if input is negative.
-func (d LegacyDec) ApproxSqrt() (LegacyDec, error) {
-	return d.ApproxRoot(2)
-}
-
-// IsInteger is integer, e.g. decimals are zero
-func (d LegacyDec) IsInteger() bool {
-	return new(big.Int).Rem(d.i, precisionReuse).Sign() == 0
 }
 
 // Format format decimal state
@@ -596,22 +490,6 @@ func (d LegacyDec) String() string {
 	return string(bzStr)
 }
 
-// Float64 returns the float64 representation of a Dec.
-// Will return the error if the conversion failed.
-func (d LegacyDec) Float64() (float64, error) {
-	return strconv.ParseFloat(d.String(), 64)
-}
-
-// MustFloat64 returns the float64 representation of a Dec.
-// Would panic if the conversion failed.
-func (d LegacyDec) MustFloat64() float64 {
-	if value, err := strconv.ParseFloat(d.String(), 64); err != nil {
-		panic(err)
-	} else {
-		return value
-	}
-}
-
 //     ____
 //  __|    |__   "chop 'em
 //       ` \     round!"
@@ -657,28 +535,6 @@ func chopPrecisionAndRound(d *big.Int) *big.Int {
 	}
 }
 
-func chopPrecisionAndRoundUp(d *big.Int) *big.Int {
-	// remove the negative and add it back when returning
-	if d.Sign() == -1 {
-		// make d positive, compute chopped value, and then un-mutate d
-		d = d.Neg(d)
-		// truncate since d is negative...
-		chopPrecisionAndTruncate(d)
-		d = d.Neg(d)
-		return d
-	}
-
-	// get the truncated quotient and remainder
-	quo, rem := d, big.NewInt(0)
-	quo, rem = quo.QuoRem(d, precisionReuse, rem)
-
-	if rem.Sign() == 0 { // remainder is zero
-		return quo
-	}
-
-	return quo.Add(quo, oneInt)
-}
-
 func chopPrecisionAndRoundNonMutative(d *big.Int) *big.Int {
 	tmp := new(big.Int).Set(d)
 	return chopPrecisionAndRound(tmp)
@@ -722,11 +578,6 @@ func (d LegacyDec) TruncateInt64() int64 {
 // TruncateInt truncates the decimals from the number and returns an Int
 func (d LegacyDec) TruncateInt() Int {
 	return NewIntFromBigIntMut(chopPrecisionAndTruncateNonMutative(d.i))
-}
-
-// TruncateDec truncates the decimals from the number and returns a Dec
-func (d LegacyDec) TruncateDec() LegacyDec {
-	return LegacyNewDecFromBigInt(chopPrecisionAndTruncateNonMutative(d.i))
 }
 
 // Ceil returns the smallest integer value (as a decimal) that is greater than
@@ -936,36 +787,4 @@ func LegacyDecApproxEq(t *testing.T, d1, d2, tol LegacyDec) (*testing.T, bool, s
 	t.Helper()
 	diff := d1.Sub(d2).Abs()
 	return t, diff.LTE(tol), "expected |d1 - d2| <:\t%v\ngot |d1 - d2| = \t\t%v", tol.String(), diff.String()
-}
-
-// FormatDec formats a decimal (as encoded in protobuf) into a value-rendered
-// string following ADR-050. This function operates with string manipulation
-// (instead of manipulating the sdk.Dec object).
-func FormatDec(v string) (string, error) {
-	parts := strings.Split(v, ".")
-	if len(parts) > 2 {
-		return "", fmt.Errorf("invalid decimal: too many points in %s", v)
-	}
-
-	intPart, err := FormatInt(parts[0])
-	if err != nil {
-		return "", err
-	}
-
-	if len(parts) == 1 {
-		return intPart, nil
-	}
-
-	decPart := strings.TrimRight(parts[1], "0")
-	if len(decPart) == 0 {
-		return intPart, nil
-	}
-
-	// Ensure that the decimal part has only digits.
-	// https://github.com/cosmos/cosmos-sdk/issues/12811
-	if !hasOnlyDigits(decPart) {
-		return "", fmt.Errorf("non-digits detected after decimal point in: %q", decPart)
-	}
-
-	return intPart + "." + decPart, nil
 }

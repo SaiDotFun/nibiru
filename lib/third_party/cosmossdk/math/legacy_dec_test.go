@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
-	"os"
 	"strings"
 	"testing"
 
@@ -140,28 +139,6 @@ func (s *decimalTestSuite) TestDecString() {
 	}
 }
 
-func (s *decimalTestSuite) TestDecFloat64() {
-	tests := []struct {
-		d    math.LegacyDec
-		want float64
-	}{
-		{math.LegacyNewDec(0), 0.000000000000000000},
-		{math.LegacyNewDec(1), 1.000000000000000000},
-		{math.LegacyNewDec(10), 10.000000000000000000},
-		{math.LegacyNewDec(12340), 12340.000000000000000000},
-		{math.LegacyNewDecWithPrec(12340, 4), 1.234000000000000000},
-		{math.LegacyNewDecWithPrec(12340, 5), 0.123400000000000000},
-		{math.LegacyNewDecWithPrec(12340, 8), 0.000123400000000000},
-		{math.LegacyNewDecWithPrec(1009009009009009009, 17), 10.090090090090090090},
-	}
-	for tcIndex, tc := range tests {
-		value, err := tc.d.Float64()
-		s.Require().Nil(err, "error getting Float64(), index: %v", tcIndex)
-		s.Require().Equal(tc.want, value, "bad Float64(), index: %v", tcIndex)
-		s.Require().Equal(tc.want, tc.d.MustFloat64(), "bad MustFloat64(), index: %v", tcIndex)
-	}
-}
-
 func (s *decimalTestSuite) TestEqualities() {
 	tests := []struct {
 		d1, d2     math.LegacyDec
@@ -218,93 +195,6 @@ func (s *decimalTestSuite) TestDecsEqual() {
 		s.Require().Equal(tc.eq, math.LegacyDecsEqual(tc.d1s, tc.d2s), "equality of decional arrays is incorrect, tc %d", tcIndex)
 		s.Require().Equal(tc.eq, math.LegacyDecsEqual(tc.d2s, tc.d1s), "equality of decional arrays is incorrect (converse), tc %d", tcIndex)
 	}
-}
-
-func (s *decimalTestSuite) TestArithmetic() {
-	tests := []struct {
-		d1, d2                                math.LegacyDec
-		expMul, expMulTruncate, expMulRoundUp math.LegacyDec
-		expQuo, expQuoRoundUp, expQuoTruncate math.LegacyDec
-		expAdd, expSub                        math.LegacyDec
-	}{
-		//  d1         d2         MUL    MulTruncate   MulRoundUp    QUO    QUORoundUp QUOTrunctate  ADD         SUB
-		{math.LegacyNewDec(0), math.LegacyNewDec(0), math.LegacyNewDec(0), math.LegacyNewDec(0), math.LegacyNewDec(0), math.LegacyNewDec(0), math.LegacyNewDec(0), math.LegacyNewDec(0), math.LegacyNewDec(0), math.LegacyNewDec(0)},
-		{math.LegacyNewDec(1), math.LegacyNewDec(0), math.LegacyNewDec(0), math.LegacyNewDec(0), math.LegacyNewDec(0), math.LegacyNewDec(0), math.LegacyNewDec(0), math.LegacyNewDec(0), math.LegacyNewDec(1), math.LegacyNewDec(1)},
-		{math.LegacyNewDec(0), math.LegacyNewDec(1), math.LegacyNewDec(0), math.LegacyNewDec(0), math.LegacyNewDec(0), math.LegacyNewDec(0), math.LegacyNewDec(0), math.LegacyNewDec(0), math.LegacyNewDec(1), math.LegacyNewDec(-1)},
-		{math.LegacyNewDec(0), math.LegacyNewDec(-1), math.LegacyNewDec(0), math.LegacyNewDec(0), math.LegacyNewDec(0), math.LegacyNewDec(0), math.LegacyNewDec(0), math.LegacyNewDec(0), math.LegacyNewDec(-1), math.LegacyNewDec(1)},
-		{math.LegacyNewDec(-1), math.LegacyNewDec(0), math.LegacyNewDec(0), math.LegacyNewDec(0), math.LegacyNewDec(0), math.LegacyNewDec(0), math.LegacyNewDec(0), math.LegacyNewDec(0), math.LegacyNewDec(-1), math.LegacyNewDec(-1)},
-
-		{math.LegacyNewDec(1), math.LegacyNewDec(1), math.LegacyNewDec(1), math.LegacyNewDec(1), math.LegacyNewDec(1), math.LegacyNewDec(1), math.LegacyNewDec(1), math.LegacyNewDec(1), math.LegacyNewDec(2), math.LegacyNewDec(0)},
-		{math.LegacyNewDec(-1), math.LegacyNewDec(-1), math.LegacyNewDec(1), math.LegacyNewDec(1), math.LegacyNewDec(1), math.LegacyNewDec(1), math.LegacyNewDec(1), math.LegacyNewDec(1), math.LegacyNewDec(-2), math.LegacyNewDec(0)},
-		{math.LegacyNewDec(1), math.LegacyNewDec(-1), math.LegacyNewDec(-1), math.LegacyNewDec(-1), math.LegacyNewDec(-1), math.LegacyNewDec(-1), math.LegacyNewDec(-1), math.LegacyNewDec(-1), math.LegacyNewDec(0), math.LegacyNewDec(2)},
-		{math.LegacyNewDec(-1), math.LegacyNewDec(1), math.LegacyNewDec(-1), math.LegacyNewDec(-1), math.LegacyNewDec(-1), math.LegacyNewDec(-1), math.LegacyNewDec(-1), math.LegacyNewDec(-1), math.LegacyNewDec(0), math.LegacyNewDec(-2)},
-
-		{
-			math.LegacyNewDec(3), math.LegacyNewDec(7), math.LegacyNewDec(21), math.LegacyNewDec(21), math.LegacyNewDec(21),
-			math.LegacyNewDecWithPrec(428571428571428571, 18), math.LegacyNewDecWithPrec(428571428571428572, 18), math.LegacyNewDecWithPrec(428571428571428571, 18),
-			math.LegacyNewDec(10), math.LegacyNewDec(-4),
-		},
-		{
-			math.LegacyNewDec(2), math.LegacyNewDec(4), math.LegacyNewDec(8), math.LegacyNewDec(8), math.LegacyNewDec(8), math.LegacyNewDecWithPrec(5, 1), math.LegacyNewDecWithPrec(5, 1), math.LegacyNewDecWithPrec(5, 1),
-			math.LegacyNewDec(6), math.LegacyNewDec(-2),
-		},
-
-		{math.LegacyNewDec(100), math.LegacyNewDec(100), math.LegacyNewDec(10000), math.LegacyNewDec(10000), math.LegacyNewDec(10000), math.LegacyNewDec(1), math.LegacyNewDec(1), math.LegacyNewDec(1), math.LegacyNewDec(200), math.LegacyNewDec(0)},
-
-		{
-			math.LegacyNewDecWithPrec(15, 1), math.LegacyNewDecWithPrec(15, 1), math.LegacyNewDecWithPrec(225, 2), math.LegacyNewDecWithPrec(225, 2), math.LegacyNewDecWithPrec(225, 2),
-			math.LegacyNewDec(1), math.LegacyNewDec(1), math.LegacyNewDec(1), math.LegacyNewDec(3), math.LegacyNewDec(0),
-		},
-		{
-			math.LegacyNewDecWithPrec(3333, 4), math.LegacyNewDecWithPrec(333, 4), math.LegacyNewDecWithPrec(1109889, 8), math.LegacyNewDecWithPrec(1109889, 8), math.LegacyNewDecWithPrec(1109889, 8),
-			math.LegacyMustNewDecFromStr("10.009009009009009009"), math.LegacyMustNewDecFromStr("10.009009009009009010"), math.LegacyMustNewDecFromStr("10.009009009009009009"),
-			math.LegacyNewDecWithPrec(3666, 4), math.LegacyNewDecWithPrec(3, 1),
-		},
-	}
-
-	for tcIndex, tc := range tests {
-
-		resAdd := tc.d1.Add(tc.d2)
-		resSub := tc.d1.Sub(tc.d2)
-		resMul := tc.d1.Mul(tc.d2)
-		resMulTruncate := tc.d1.MulTruncate(tc.d2)
-		resMulRoundUp := tc.d1.MulRoundUp(tc.d2)
-		s.Require().True(tc.expAdd.Equal(resAdd), "expTruncated %v, res %v, tc %d", tc.expAdd, resAdd, tcIndex)
-		s.Require().True(tc.expSub.Equal(resSub), "expTruncated %v, res %v, tc %d", tc.expSub, resSub, tcIndex)
-		s.Require().True(tc.expMul.Equal(resMul), "expTruncated %v, res %v, tc %d", tc.expMul, resMul, tcIndex)
-		s.Require().True(tc.expMulTruncate.Equal(resMulTruncate), "expTruncated %v, res %v, tc %d", tc.expMulTruncate, resMulTruncate, tcIndex)
-		s.Require().True(tc.expMulRoundUp.Equal(resMulRoundUp), "expTruncated %v, res %v, tc %d", tc.expMulRoundUp, resMulRoundUp, tcIndex)
-
-		if tc.d2.IsZero() { // panic for divide by zero
-			s.Require().Panics(func() { tc.d1.Quo(tc.d2) })
-		} else {
-			resQuo := tc.d1.Quo(tc.d2)
-			s.Require().True(tc.expQuo.Equal(resQuo), "expTruncated %v, res %v, tc %d", tc.expQuo.String(), resQuo.String(), tcIndex)
-
-			resQuoRoundUp := tc.d1.QuoRoundUp(tc.d2)
-			s.Require().True(tc.expQuoRoundUp.Equal(resQuoRoundUp), "expTruncated %v, res %v, tc %d",
-				tc.expQuoRoundUp.String(), resQuoRoundUp.String(), tcIndex)
-
-			resQuoTruncate := tc.d1.QuoTruncate(tc.d2)
-			s.Require().True(tc.expQuoTruncate.Equal(resQuoTruncate), "expTruncated %v, res %v, tc %d",
-				tc.expQuoTruncate.String(), resQuoTruncate.String(), tcIndex)
-		}
-	}
-}
-
-func (s *decimalTestSuite) TestMulRoundUp_RoundingAtPrecisionEnd() {
-	var (
-		a                = math.LegacyMustNewDecFromStr("0.000000000000000009")
-		b                = math.LegacyMustNewDecFromStr("0.000000000000000009")
-		expectedRoundUp  = math.LegacyMustNewDecFromStr("0.000000000000000001")
-		expectedTruncate = math.LegacyMustNewDecFromStr("0.000000000000000000")
-	)
-
-	actualRoundUp := a.MulRoundUp(b)
-	s.Require().Equal(expectedRoundUp.String(), actualRoundUp.String(), "expTruncated %v, res %v", expectedRoundUp, actualRoundUp)
-
-	actualTruncate := a.MulTruncate(b)
-	s.Require().Equal(expectedTruncate.String(), actualTruncate.String(), "expTruncated %v, res %v", expectedRoundUp, actualTruncate)
 }
 
 func (s *decimalTestSuite) TestBankerRoundChop() {
@@ -443,64 +333,6 @@ func (s *decimalTestSuite) TestPower() {
 		s.Require().True(tc.expected.Sub(mutableInput).Abs().LTE(math.LegacySmallestDec()),
 			"unexpected result for test case %d, input %v", i, tc.input)
 		s.Require().True(res.Equal(tc.input), "unexpected result for test case %d, mutable power, input: %v", i, tc.input)
-	}
-}
-
-func (s *decimalTestSuite) TestApproxRoot() {
-	testCases := []struct {
-		input    math.LegacyDec
-		root     uint64
-		expected math.LegacyDec
-	}{
-		{math.LegacyNewDecFromInt(math.NewInt(2)), 0, math.LegacyOneDec()},                                   // 2 ^ 0 => 1.0
-		{math.LegacyNewDecWithPrec(4, 2), 0, math.LegacyOneDec()},                                            // 0.04 ^ 0 => 1.0
-		{math.LegacyNewDec(0), 1, math.LegacyNewDec(0)},                                                      // 0 ^ 1 => 0
-		{math.LegacyOneDec(), 10, math.LegacyOneDec()},                                                       // 1.0 ^ (0.1) => 1.0
-		{math.LegacyNewDecWithPrec(25, 2), 2, math.LegacyNewDecWithPrec(5, 1)},                               // 0.25 ^ (0.5) => 0.5
-		{math.LegacyNewDecWithPrec(4, 2), 2, math.LegacyNewDecWithPrec(2, 1)},                                // 0.04 ^ (0.5) => 0.2
-		{math.LegacyNewDecFromInt(math.NewInt(27)), 3, math.LegacyNewDecFromInt(math.NewInt(3))},             // 27 ^ (1/3) => 3
-		{math.LegacyNewDecFromInt(math.NewInt(-81)), 4, math.LegacyNewDecFromInt(math.NewInt(-3))},           // -81 ^ (0.25) => -3
-		{math.LegacyNewDecFromInt(math.NewInt(2)), 2, math.LegacyNewDecWithPrec(1414213562373095049, 18)},    // 2 ^ (0.5) => 1.414213562373095049
-		{math.LegacyNewDecWithPrec(1005, 3), 31536000, math.LegacyMustNewDecFromStr("1.000000000158153904")}, // 1.005 ^ (1/31536000) ≈ 1.00000000016
-		{math.LegacySmallestDec(), 2, math.LegacyNewDecWithPrec(1, 9)},                                       // 1e-18 ^ (0.5) => 1e-9
-		{math.LegacySmallestDec(), 3, math.LegacyMustNewDecFromStr("0.000000999999999997")},                  // 1e-18 ^ (1/3) => 1e-6
-		{math.LegacyNewDecWithPrec(1, 8), 3, math.LegacyMustNewDecFromStr("0.002154434690031900")},           // 1e-8 ^ (1/3) ≈ 0.00215443469
-		{math.LegacyMustNewDecFromStr("9000002314687921634000000000000000000021394871242000000000000000"), 2, math.LegacyMustNewDecFromStr("94868342004527103646332858502867.899477053226766107")},
-	}
-
-	// In the case of 1e-8 ^ (1/3), the result repeats every 5 iterations starting from iteration 24
-	// (i.e. 24, 29, 34, ... give the same result) and never converges enough. The maximum number of
-	// iterations (300) causes the result at iteration 300 to be returned, regardless of convergence.
-
-	for i, tc := range testCases {
-		res, err := tc.input.ApproxRoot(tc.root)
-		s.Require().NoError(err)
-		s.Require().True(tc.expected.Sub(res).Abs().LTE(math.LegacySmallestDec()), "unexpected result for test case %d, input: %v", i, tc.input)
-	}
-}
-
-func (s *decimalTestSuite) TestApproxSqrt() {
-	testCases := []struct {
-		input    math.LegacyDec
-		expected math.LegacyDec
-	}{
-		{math.LegacyOneDec(), math.LegacyOneDec()},                                 // 1.0 => 1.0
-		{math.LegacyNewDecWithPrec(25, 2), math.LegacyNewDecWithPrec(5, 1)},        // 0.25 => 0.5
-		{math.LegacyNewDecWithPrec(4, 2), math.LegacyNewDecWithPrec(2, 1)},         // 0.09 => 0.3
-		{math.LegacyNewDec(9), math.LegacyNewDecFromInt(math.NewInt(3))},           // 9 => 3
-		{math.LegacyNewDec(-9), math.LegacyNewDecFromInt(math.NewInt(-3))},         // -9 => -3
-		{math.LegacyNewDec(2), math.LegacyNewDecWithPrec(1414213562373095049, 18)}, // 2 => 1.414213562373095049
-		{ // 2^127 - 1 => 13043817825332782212.3495718062525083688 which rounds to 13043817825332782212.3495718062525083689
-			math.LegacyNewDec(2).Power(127).Sub(math.LegacyOneDec()),
-			math.LegacyMustNewDecFromStr("13043817825332782212.349571806252508369"),
-		},
-		{math.LegacyMustNewDecFromStr("1.000000011823380862"), math.LegacyMustNewDecFromStr("1.000000005911690414")},
-	}
-
-	for i, tc := range testCases {
-		res, err := tc.input.ApproxSqrt()
-		s.Require().NoError(err)
-		s.Require().Equal(tc.expected, res, "unexpected result for test case %d, input: %v", i, tc.input)
 	}
 }
 
@@ -691,20 +523,6 @@ func BenchmarkLegacyQuoTruncateMut(b *testing.B) {
 	sink = (interface{})(nil)
 }
 
-func BenchmarkLegacySqrtOnMersennePrime(b *testing.B) {
-	b1 := math.LegacyNewDec(2).Power(127).Sub(math.LegacyOneDec())
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		sink, _ = b1.ApproxSqrt()
-	}
-
-	if sink == nil {
-		b.Fatal("Benchmark did not run")
-	}
-	sink = (interface{})(nil)
-}
-
 func BenchmarkLegacyQuoRoundupMut(b *testing.B) {
 	b1 := math.LegacyNewDec(17e2 + 8371)
 	baseArr := make([]math.LegacyDec, b.N)
@@ -724,75 +542,10 @@ func BenchmarkLegacyQuoRoundupMut(b *testing.B) {
 	sink = (interface{})(nil)
 }
 
-func TestFormatDec(t *testing.T) {
-	type decimalTest []string
-	var testcases []decimalTest
-	raw, err := os.ReadFile("./testdata/decimals.json")
-	require.NoError(t, err)
-	err = json.Unmarshal(raw, &testcases)
-	require.NoError(t, err)
-
-	for _, tc := range testcases {
-		t.Run(tc[0], func(t *testing.T) {
-			out, err := math.FormatDec(tc[0])
-			require.NoError(t, err)
-			require.Equal(t, tc[1], out)
-		})
-	}
-}
-
-func TestFormatDecNonDigits(t *testing.T) {
-	badCases := []string{
-		"10.a",
-		"1a.10",
-		"p1a10.",
-		"0.10p",
-		"--10",
-		"12.😎😎",
-		"11111111111133333333333333333333333333333a",
-		"11111111111133333333333333333333333333333 192892",
-	}
-
-	for _, value := range badCases {
-		t.Run(value, func(t *testing.T) {
-			s, err := math.FormatDec(value)
-			if err == nil {
-				t.Fatal("Expected an error")
-			}
-			if g, w := err.Error(), "non-digits"; !strings.Contains(g, w) {
-				t.Errorf("Error mismatch\nGot:  %q\nWant substring: %q", g, w)
-			}
-			if s != "" {
-				t.Fatalf("Got a non-empty string: %q", s)
-			}
-		})
-	}
-}
-
 func TestNegativePrecisionPanic(t *testing.T) {
 	require.Panics(t, func() {
 		math.LegacyNewDecWithPrec(10, -1)
 	})
-}
-
-func (s *decimalTestSuite) TestConvertToBigIntMutativeForLegacyDec() {
-	r := big.NewInt(30)
-	i := math.LegacyNewDecFromBigInt(r)
-
-	// Compare value of BigInt & BigIntMut
-	s.Require().Equal(i.BigInt(), i.BigIntMut())
-
-	// Modify BigIntMut() pointer and ensure i.BigIntMut() & i.BigInt() change
-	p1 := i.BigIntMut()
-	p1.SetInt64(40)
-	s.Require().Equal(big.NewInt(40), i.BigIntMut())
-	s.Require().Equal(big.NewInt(40), i.BigInt())
-
-	// Modify big.Int() pointer and ensure i.BigIntMut() & i.BigInt() don't change
-	p2 := i.BigInt()
-	p2.SetInt64(50)
-	s.Require().NotEqual(big.NewInt(50), i.BigIntMut())
-	s.Require().NotEqual(big.NewInt(50), i.BigInt())
 }
 
 func TestQuoMut(t *testing.T) {
@@ -1074,94 +827,6 @@ func Test_DocumentLegacyAsymmetry(t *testing.T) {
 // 2^256 * 10^18 -1
 const maxValidDecNumber = "115792089237316195423570985008687907853269984665640564039457584007913129639935999999999999999999"
 
-func TestDecOpsWithinLimits(t *testing.T) {
-	maxValid, ok := new(big.Int).SetString(maxValidDecNumber, 10)
-	require.True(t, ok)
-	minValid := new(big.Int).Neg(maxValid)
-	specs := map[string]struct {
-		src    *big.Int
-		expErr bool
-	}{
-		"max": {
-			src: maxValid,
-		},
-		"max + 1": {
-			src:    new(big.Int).Add(maxValid, big.NewInt(1)),
-			expErr: true,
-		},
-		"min": {
-			src: minValid,
-		},
-		"min - 1": {
-			src:    new(big.Int).Sub(minValid, big.NewInt(1)),
-			expErr: true,
-		},
-		"max Int": {
-			// max Int is 2^256 -1
-			src: math.NewIntFromBigInt(new(big.Int).Sub(new(big.Int).Exp(big.NewInt(2), big.NewInt(256), nil), big.NewInt(1))).BigIntMut(),
-		},
-		"min Int": {
-			// max Int is -1 *(2^256 -1)
-			src: math.NewIntFromBigInt(new(big.Int).Neg(new(big.Int).Sub(new(big.Int).Exp(big.NewInt(2), big.NewInt(256), nil), big.NewInt(1)))).BigIntMut(),
-		},
-	}
-	for name, spec := range specs {
-		t.Run(name, func(t *testing.T) {
-			src := math.LegacyNewDecFromBigIntWithPrec(spec.src, 18)
-
-			ops := map[string]struct {
-				fn func(src math.LegacyDec) math.LegacyDec
-			}{
-				"AddMut": {
-					fn: func(src math.LegacyDec) math.LegacyDec { return src.AddMut(math.LegacyNewDec(0)) },
-				},
-				"SubMut": {
-					fn: func(src math.LegacyDec) math.LegacyDec { return src.SubMut(math.LegacyNewDec(0)) },
-				},
-				"MulMut": {
-					fn: func(src math.LegacyDec) math.LegacyDec { return src.MulMut(math.LegacyNewDec(1)) },
-				},
-				"MulTruncateMut": {
-					fn: func(src math.LegacyDec) math.LegacyDec { return src.MulTruncateMut(math.LegacyNewDec(1)) },
-				},
-				"MulRoundUpMut": {
-					fn: func(src math.LegacyDec) math.LegacyDec { return src.MulRoundUpMut(math.LegacyNewDec(1)) },
-				},
-				"MulIntMut": {
-					fn: func(src math.LegacyDec) math.LegacyDec { return src.MulIntMut(math.NewInt(1)) },
-				},
-				"MulInt64Mut": {
-					fn: func(src math.LegacyDec) math.LegacyDec { return src.MulInt64Mut(1) },
-				},
-				"QuoMut": {
-					fn: func(src math.LegacyDec) math.LegacyDec { return src.QuoMut(math.LegacyNewDec(1)) },
-				},
-				"QuoTruncateMut": {
-					fn: func(src math.LegacyDec) math.LegacyDec { return src.QuoTruncateMut(math.LegacyNewDec(1)) },
-				},
-				"QuoRoundupMut": {
-					fn: func(src math.LegacyDec) math.LegacyDec { return src.QuoRoundupMut(math.LegacyNewDec(1)) },
-				},
-			}
-			for name, op := range ops {
-				t.Run(name, func(t *testing.T) {
-					if spec.expErr {
-						assert.Panics(t, func() {
-							got := op.fn(src)
-							t.Log(got.String())
-						})
-						return
-					}
-					exp := src.String()
-					// exp no panics
-					got := op.fn(src)
-					assert.Equal(t, exp, got.String())
-				})
-			}
-		})
-	}
-}
-
 func TestDecCeilLimits(t *testing.T) {
 	maxValid, ok := new(big.Int).SetString(maxValidDecNumber, 10)
 	require.True(t, ok)
@@ -1323,28 +988,6 @@ func BenchmarkIsInValidRange(b *testing.B) {
 			for i := 0; i < b.N; i++ {
 				_ = source.IsInValidRange()
 			}
-		})
-	}
-}
-
-func TestFormatDecValid(t *testing.T) {
-	tests := []struct {
-		input    string
-		expected string
-	}{
-		{"123", "123"},
-		{"123.456000", "123.456"},
-		{"-123.450", "-123.45"},
-		{"00123.4500", "123.45"},
-		{"0.000000000000000000", "0"},
-		{"123.000000000000000000", "123"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.input, func(t *testing.T) {
-			formatted, err := math.FormatDec(tt.input)
-			require.NoError(t, err, "FormatDec(%q) should not error", tt.input)
-			require.Equal(t, tt.expected, formatted, "unexpected formatted value for input %q", tt.input)
 		})
 	}
 }

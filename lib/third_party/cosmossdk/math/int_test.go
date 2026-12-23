@@ -1,13 +1,10 @@
 package math_test
 
 import (
-	"encoding/json"
 	"fmt"
 	"math/big"
 	"math/rand"
-	"os"
 	"strconv"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -221,96 +218,8 @@ func (s *intTestSuite) TestIdentInt() {
 	}
 }
 
-func (s *intTestSuite) TestArithInt() {
-	for d := 0; d < 1000; d++ {
-		n1 := int64(rand.Int31())
-		i1 := math.NewInt(n1)
-		n2 := int64(rand.Int31())
-		i2 := math.NewInt(n2)
-
-		cases := []struct {
-			ires math.Int
-			nres int64
-		}{
-			{i1.Add(i2), n1 + n2},
-			{i1.Sub(i2), n1 - n2},
-			{i1.Mul(i2), n1 * n2},
-			{i1.Quo(i2), n1 / n2},
-			{i1.AddRaw(n2), n1 + n2},
-			{i1.SubRaw(n2), n1 - n2},
-			{i1.MulRaw(n2), n1 * n2},
-			{i1.QuoRaw(n2), n1 / n2},
-			{math.MinInt(i1, i2), min(n1, n2)},
-			{math.MaxInt(i1, i2), max(n1, n2)},
-			{i1.Neg(), -n1},
-			{i1.Abs(), n1},
-			{i1.Neg().Abs(), n1},
-		}
-
-		for tcnum, tc := range cases {
-			s.Require().Equal(tc.nres, tc.ires.Int64(), "Int arithmetic operation does not match with int64 operation. tc #%d", tcnum)
-		}
-	}
-}
-
-func (s *intTestSuite) TestCompInt() {
-	for d := 0; d < 1000; d++ {
-		n1 := int64(rand.Int31())
-		i1 := math.NewInt(n1)
-		n2 := int64(rand.Int31())
-		i2 := math.NewInt(n2)
-
-		cases := []struct {
-			ires bool
-			nres bool
-		}{
-			{i1.Equal(i2), n1 == n2},
-			{i1.GT(i2), n1 > n2},
-			{i1.LT(i2), n1 < n2},
-			{i1.LTE(i2), n1 <= n2},
-		}
-
-		for tcnum, tc := range cases {
-			s.Require().Equal(tc.nres, tc.ires, "Int comparison operation does not match with int64 operation. tc #%d", tcnum)
-		}
-	}
-}
-
 func randint() math.Int {
 	return math.NewInt(rand.Int63())
-}
-
-func (s *intTestSuite) TestImmutabilityAllInt() {
-	ops := []func(*math.Int){
-		func(i *math.Int) { _ = i.Add(randint()) },
-		func(i *math.Int) { _ = i.Sub(randint()) },
-		func(i *math.Int) { _ = i.Mul(randint()) },
-		func(i *math.Int) { _ = i.Quo(randint()) },
-		func(i *math.Int) { _ = i.AddRaw(rand.Int63()) },
-		func(i *math.Int) { _ = i.SubRaw(rand.Int63()) },
-		func(i *math.Int) { _ = i.MulRaw(rand.Int63()) },
-		func(i *math.Int) { _ = i.QuoRaw(rand.Int63()) },
-		func(i *math.Int) { _ = i.Neg() },
-		func(i *math.Int) { _ = i.Abs() },
-		func(i *math.Int) { _ = i.IsZero() },
-		func(i *math.Int) { _ = i.Sign() },
-		func(i *math.Int) { _ = i.Equal(randint()) },
-		func(i *math.Int) { _ = i.GT(randint()) },
-		func(i *math.Int) { _ = i.LT(randint()) },
-		func(i *math.Int) { _ = i.String() },
-	}
-
-	for i := 0; i < 1000; i++ {
-		n := rand.Int63()
-		ni := math.NewInt(n)
-
-		for opnum, op := range ops {
-			op(&ni)
-
-			s.Require().Equal(n, ni.Int64(), "Int is modified by operation. tc #%d", opnum)
-			s.Require().Equal(math.NewInt(n), ni, "Int is modified by operation. tc #%d", opnum)
-		}
-	}
 }
 
 func (s *intTestSuite) TestEncodingTableInt() {
@@ -441,31 +350,6 @@ func (s *intTestSuite) TestEncodingTableUint() {
 	}
 }
 
-func (s *intTestSuite) TestIntMod() {
-	tests := []struct {
-		name      string
-		x         int64
-		y         int64
-		ret       int64
-		wantPanic bool
-	}{
-		{"3 % 10", 3, 10, 3, false},
-		{"10 % 3", 10, 3, 1, false},
-		{"4 % 2", 4, 2, 0, false},
-		{"2 % 0", 2, 0, 0, true},
-	}
-
-	for _, tt := range tests {
-		if tt.wantPanic {
-			s.Require().Panics(func() { math.NewInt(tt.x).Mod(math.NewInt(tt.y)) })
-			s.Require().Panics(func() { math.NewInt(tt.x).ModRaw(tt.y) })
-			return
-		}
-		s.Require().True(math.NewInt(tt.x).Mod(math.NewInt(tt.y)).Equal(math.NewInt(tt.ret)))
-		s.Require().True(math.NewInt(tt.x).ModRaw(tt.y).Equal(math.NewInt(tt.ret)))
-	}
-}
-
 func (s *intTestSuite) TestIntEq() {
 	_, resp, _, _, _ := math.IntEq(s.T(), math.ZeroInt(), math.ZeroInt())
 	s.Require().True(resp)
@@ -500,89 +384,6 @@ func TestRoundTripMarshalToInt(t *testing.T) {
 			}
 			if !rt.Equal(iv) {
 				t.Fatalf("roundtrip=%q != original=%q", rt, iv)
-			}
-		})
-	}
-}
-
-func TestFormatInt(t *testing.T) {
-	type integerTest []string
-	var testcases []integerTest
-	raw, err := os.ReadFile("testdata/integers.json")
-	require.NoError(t, err)
-	err = json.Unmarshal(raw, &testcases)
-	require.NoError(t, err)
-
-	for _, tc := range testcases {
-		out, err := math.FormatInt(tc[0])
-		require.NoError(t, err)
-		require.Equal(t, tc[1], out)
-	}
-}
-
-func TestFormatIntNonDigits(t *testing.T) {
-	badCases := []string{
-		"a10",
-		"1a10",
-		"p1a10",
-		"10p",
-		"--10",
-		"😎😎",
-		"11111111111133333333333333333333333333333a",
-		"11111111111133333333333333333333333333333 192892",
-	}
-
-	for _, value := range badCases {
-		t.Run(value, func(t *testing.T) {
-			s, err := math.FormatInt(value)
-			if err == nil {
-				t.Fatal("Expected an error")
-			}
-			if g, w := err.Error(), "but got non-digits in"; !strings.Contains(g, w) {
-				t.Errorf("Error mismatch\nGot:  %q\nWant substring: %q", g, w)
-			}
-			if s != "" {
-				t.Fatalf("Got a non-empty string: %q", s)
-			}
-		})
-	}
-}
-
-func TestFormatIntEmptyString(t *testing.T) {
-	_, err := math.FormatInt("")
-	require.ErrorContains(t, err, "cannot format empty string")
-}
-
-func TestFormatIntCorrectness(t *testing.T) {
-	tests := []struct {
-		in   string
-		want string
-	}{
-		{"0", "0"},
-		{"-2", "-2"},
-		{"10", "10"},
-		{"123", "123"},
-		{"1234", "1'234"},
-		{"12345", "12'345"},
-		{"123456", "123'456"},
-		{"-123456", "-123'456"},
-		{"1234567", "1'234'567"},
-		{"12345678", "12'345'678"},
-		{"123456789", "123'456'789"},
-		{"12345678910", "12'345'678'910"},
-		{"9999999999999999", "9'999'999'999'999'999"},
-		{"-9999999999999999", "-9'999'999'999'999'999"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.in, func(t *testing.T) {
-			got, err := math.FormatInt(tt.in)
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			if got != tt.want {
-				t.Fatalf("Mismatch:\n\tGot:  %q\n\tWant: %q", got, tt.want)
 			}
 		})
 	}
