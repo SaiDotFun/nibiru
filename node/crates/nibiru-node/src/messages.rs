@@ -4,14 +4,14 @@
 //! because the contract pays gas for its length.
 
 use base64::{engine::general_purpose::STANDARD, Engine};
-use bech32::{primitives::decode::CheckedHrpstring, Bech32, Hrp};
+use bech32::{primitives::decode::CheckedHrpstring, Bech32};
 use nibiru_node_fees::{
     self as fees, bech32_address, module_address, validate_coins,
     validate_denom, Accounts, Bank, BankModule, Coin, GasKv, NativeBank,
     MSG_MULTI_SEND, MSG_SEND, U256,
 };
 use nibiru_node_store::{apply, Overlay};
-use nibiru_node_tx::Int;
+use nibiru_node_tx::{parse_bech32, Int};
 use nibiru_node_types::{AnyMsg, Event, ExecResult, GasMeter, KvRead, KvWrite};
 use nibiru_node_wasm_host::{
     self as wasm, encode_address, keys, sdk, wasm::EXECUTE_FAILED, Code, Ctx,
@@ -208,6 +208,7 @@ pub(crate) fn decode<M: Message + Default>(msg: &AnyMsg) -> wasm::Result<M> {
         .map_err(|e| fees::sdk::tx_decode(e.to_string()).into())
 }
 
+/// An address with this prefix, or why Go refuses it.
 pub(crate) fn parse_address(
     text: &str,
     prefix: &str,
@@ -215,26 +216,22 @@ pub(crate) fn parse_address(
     if text.trim().is_empty() {
         return Err("empty address string is not allowed".into());
     }
-    let checked = CheckedHrpstring::new::<Bech32>(text)
-        .map_err(|e| format!("decoding bech32 failed: {e}"))?;
-    if checked.hrp() != Hrp::parse_unchecked(prefix) {
-        return Err(format!(
-            "invalid Bech32 prefix; expected {prefix}, got {}",
-            checked.hrp()
-        ));
-    }
-    let address: Vec<u8> = checked.byte_iter().collect();
-    if address.is_empty() || address.len() > 255 {
-        return Err(format!("address length {}", address.len()));
-    }
-    // The bech32 crate drops leftover bits without a check, and Go refuses them.
-    // shortcut: use `nibiru_node_tx`'s decoder once it takes a prefix.
-    if bech32::encode::<Bech32>(checked.hrp(), &address)
-        .map_or(true, |same| !same.eq_ignore_ascii_case(text))
-    {
-        return Err("decoding bech32 failed: invalid incomplete group".into());
-    }
-    Ok(address)
+    // The decoder only says no. Go has a reason, and its own code for a length.
+    parse_bech32(text, prefix).map_err(|_| {
+        let checked = match CheckedHrpstring::new::<Bech32>(text) {
+            Ok(checked) => checked,
+            Err(e) => return format!("decoding bech32 failed: {e}"),
+        };
+        let found = checked.hrp().to_lowercase();
+        let length = checked.byte_iter().count();
+        if found != prefix {
+            format!("invalid Bech32 prefix; expected {prefix}, got {found}")
+        } else if length == 0 || length > 255 {
+            format!("address length {length}")
+        } else {
+            "decoding bech32 failed: invalid incomplete group".into()
+        }
+    })
 }
 
 pub(crate) fn account(what: &str, text: &str) -> wasm::Result<Vec<u8>> {
@@ -867,7 +864,7 @@ fn slashing_error(error: wasm::Error) -> wasm::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bech32::{ByteIterExt, Fe32, Fe32IterExt};
+    use bech32::{ByteIterExt, Fe32, Fe32IterExt, Hrp};
 
     const ALICE: [u8; 20] = [1; 20];
 
@@ -1026,6 +1023,9 @@ mod tests {
         let long: String =
             symbols.with_checksum::<Bech32>(&hrp).chars().collect();
         assert!(parse_address(&long, "nibi").is_err());
+        let error = parse_address(&text, "nibivaloper").unwrap_err();
+        let want = "invalid Bech32 prefix; expected nibivaloper, got nibi";
+        assert_eq!(error, want);
     }
 
     #[test]
