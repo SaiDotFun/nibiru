@@ -8,9 +8,11 @@
 mod client;
 mod provider;
 mod rpc;
+mod state;
 mod verify;
 
 pub use client::{Client, Error, Options, Trust};
 pub use provider::{Provider, ProviderError};
 pub use rpc::RpcProvider;
+pub use state::TrustedStates;
 pub use verify::{verify, VerifyError, DEFAULT_TRUST_LEVEL};
