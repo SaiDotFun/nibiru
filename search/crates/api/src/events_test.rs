@@ -25,7 +25,7 @@ fn block(height: u64, events: u32) -> BlockRecord {
 
 fn store(heights: impl IntoIterator<Item = u64>) -> (tempfile::TempDir, Store<impl Engine>) {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::open_redb(dir.path().join("index"), 1 << 20).unwrap();
+    let store = Store::open_fjall(dir.path().join("index"), 1 << 20).unwrap();
     for height in heights {
         store.append(&[block(height, 2)]).unwrap();
     }

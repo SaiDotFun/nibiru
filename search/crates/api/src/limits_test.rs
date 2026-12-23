@@ -12,7 +12,7 @@ async fn serve(
     latest: Option<u64>,
 ) -> (tempfile::TempDir, u16) {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::open_redb(dir.path().join("index"), 1 << 20).unwrap();
+    let store = Store::open_fjall(dir.path().join("index"), 1 << 20).unwrap();
     store.append(blocks).unwrap();
     let progress = Arc::new(Progress::default());
     if let Some(latest) = latest {
