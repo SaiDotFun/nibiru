@@ -88,7 +88,7 @@ func (k Keeper) ChangeAdmin(
 	ctx := sdk.UnwrapSDKContext(goCtx)
 	admin, err := k.admin(ctx, txMsg.Denom)
 	if err != nil {
-		return resp, err
+		return resp, types.ErrGetAdmin.Wrap(err.Error())
 	}
 	if txMsg.Sender != admin {
 		return resp, types.ErrInvalidSender.Wrapf(

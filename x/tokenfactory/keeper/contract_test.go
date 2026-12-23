@@ -288,6 +288,9 @@ func (s *TestSuite) TestBoundKeeperIsUnchangedBeforeActivation() {
 		return ctx.GasMeter().GasConsumed()
 	}
 	s.Equal(gas(s.keeper), gas(bound))
+
+	_, err := bound.ChangeAdmin(s.GoCtx(), &types.MsgChangeAdmin{Sender: sender, Denom: "tf/" + sender + "/none", NewAdmin: sender})
+	s.ErrorIs(err, types.ErrGetAdmin, "block results include the error code")
 }
 
 // TestDirectExecution covers accounts that call the contract with JSON.
