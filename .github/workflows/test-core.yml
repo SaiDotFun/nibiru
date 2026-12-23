@@ -228,6 +228,7 @@ jobs:
               - "contrib/scripts/nibid-elf-test.sh"
               - "contrib/docker/Dockerfile.release-musl"
               - "Dockerfile"
+              - ".golangci.yml"
               - "justfile"
               - ".github/actions/setup-go/action.yml"
               - ".github/workflows/test-core.yml"
