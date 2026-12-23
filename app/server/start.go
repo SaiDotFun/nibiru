@@ -219,7 +219,7 @@ which accepts a path for the resulting pprof file.
 	cmd.Flags().String(AppDBBackend, "", "The type of database for application and snapshots databases")
 
 	cmd.Flags().Bool(dbconvert.FlagConvert, false, "Convert GoLevelDB databases to Pebble before starting")
-	cmd.Flags().Bool(flatshadow.Flag, false, "Build and follow a flat copy of the application state; the node keeps using IAVL. The copy needs 10 GiB of free disk space to start and deletes itself below 5 GiB")
+	cmd.Flags().Bool(flatshadow.Flag, false, "Build and follow a flat copy of the application state; the node keeps using IAVL. The copy needs 10 GiB of free disk space to start and deletes itself below 5 GiB. It is given up when the journal holds up one block for 500 ms, or the last 100 blocks for 5 s in all")
 	cmd.Flags().Int64(flatshadow.SwitchFlag, 0, "With --"+flatshadow.Flag+": first height that runs on the flat store. The node exits with code 0 before it and switches when it is started again, which Restart=on-failure does not do. A node that is still catching up exits once with a failure instead; start it again as well (localnet only)")
 	cmd.Flags().Bool(flatshadow.StoreFlag, false, "Run the application on the flat store, which changes the app hash (localnet only)")
 
@@ -523,9 +523,6 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 				return err
 			}
 			defer func() {
-				if shadow == nil {
-					return
-				}
 				if err := shadow.Stop(); err != nil {
 					logger.Error("failed to close the flat copy", "error", err.Error())
 				}

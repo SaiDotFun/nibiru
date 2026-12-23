@@ -28,10 +28,14 @@ const (
 var (
 	// A block waits this long for the journal, once. Then the copy is given up.
 	commitLimit = 500 * time.Millisecond
+	// The journal may hold up a hundred blocks for this long in all, so that a
+	// disk that is always slow does not slow the node for as long as the copy runs.
+	recentLimit = 5 * time.Second
 	// A copy that does not stop within this time is left behind.
 	stopLimit = 10 * time.Second
 
 	reportEvery = 5 * time.Second
+	remindEvery = 10 * time.Minute
 )
 
 var (
@@ -99,6 +103,10 @@ type sink struct {
 	*guard
 	mu     sync.Mutex // held during append
 	append func(journal.Entry) error
+
+	waits  [100]time.Duration // of the last blocks, as a ring
+	next   int
+	recent time.Duration // sum of waits
 }
 
 // Append implements capture.Sink.
@@ -121,11 +129,23 @@ func (s *sink) Append(e journal.Entry) error {
 		}
 		done <- s.append(e)
 	}()
+	begun := time.Now()
 	limit := time.NewTimer(commitLimit)
 	defer limit.Stop()
 	select {
 	case err := <-done:
-		return err
+		if err != nil {
+			return err
+		}
+		took := time.Since(begun)
+		s.recent += took - s.waits[s.next]
+		s.waits[s.next] = took
+		s.next = (s.next + 1) % len(s.waits)
+		if s.recent <= recentLimit {
+			return nil
+		}
+		s.fail(fmt.Errorf("the journal held up the last %d blocks for %s in all, more than %s",
+			len(s.waits), s.recent.Round(time.Millisecond), recentLimit))
 	case <-s.failed:
 	case <-limit.C:
 		s.fail(fmt.Errorf("writing block %d to the journal took more than %s", e.Height(), commitLimit))

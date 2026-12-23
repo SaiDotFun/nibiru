@@ -105,6 +105,16 @@ func TestAFailingCopyIsGivenUp(t *testing.T) {
 		{"the journal panics", func(s *Shadow, _ *disk) {
 			s.sink.append = func(journal.Entry) error { panic("planted") }
 		}, "panic: planted", false},
+		{"the journal is always slow", func(s *Shadow, _ *disk) {
+			for i := range s.sink.waits { // a hundred blocks just below the limit
+				s.sink.waits[i] = recentLimit / 100
+				s.sink.recent += recentLimit / 100
+			}
+			s.sink.append = func(e journal.Entry) error {
+				time.Sleep(recentLimit/100 + 20*time.Millisecond)
+				return s.journal.Append(e)
+			}
+		}, "held up the last 100 blocks", false},
 		{"the journal hangs", func(s *Shadow, _ *disk) {
 			s.sink.append = func(journal.Entry) error { <-release; return nil }
 		}, "took more than", false},
@@ -151,6 +161,63 @@ func TestAFailingCopyIsGivenUp(t *testing.T) {
 	}
 }
 
+// The write of block N can finish after the node has stopped waiting for it.
+func TestALateJournalWrite(t *testing.T) {
+	setTime(t, &commitLimit, 50*time.Millisecond)
+	for _, more := range []int{0, 1} {
+		t.Run(fmt.Sprintf("%d blocks later", more), func(t *testing.T) {
+			n := newNode(t)
+			n.blocks(2)
+			s, _ := n.startLogged()
+			n.blocks(1)
+			require.Eventually(t, func() bool { return s.Height() == n.height }, time.Minute, time.Millisecond)
+			s.sink.append = func(e journal.Entry) error {
+				time.Sleep(200 * time.Millisecond)
+				return s.journal.Append(e)
+			}
+			late := n.height + 1
+			n.blocks(1)
+			require.ErrorContains(t, s.guard.Err(), "took more than")
+			n.blocks(more)
+			require.NoError(t, s.Stop())
+			_, tip, ok := s.journal.Range()
+			require.True(t, ok)
+			require.Equal(t, late, tip, "the write did finish")
+
+			n.restart()
+			s, l := n.startLogged()
+			n.blocks(1)
+			n.stopCaughtUp(s) // compares every record with IAVL
+			if more == 0 {
+				require.Empty(t, l.errors, "the copy was complete")
+			} else {
+				require.Len(t, l.errors, 1)
+				require.Contains(t, l.errors[0], "rebuilding the flat copy")
+			}
+		})
+	}
+}
+
+func TestTheErrorIsRepeated(t *testing.T) {
+	setTime(t, &remindEvery, 10*time.Millisecond)
+	n := newNode(t)
+	n.blocks(2)
+	s, l := n.startLogged()
+	s.guard.fail(errors.New("planted"))
+	count := func() int {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		return len(l.errors)
+	}
+	require.Eventually(t, func() bool { return count() > 3 }, time.Minute, time.Millisecond)
+	require.NoError(t, s.Stop())
+	time.Sleep(50 * time.Millisecond)
+	stopped := count()
+	time.Sleep(50 * time.Millisecond)
+	require.Equal(t, stopped, count())
+	require.Contains(t, l.errors[1], "restart the node to import it again")
+}
+
 // At the switch height a copy that was given up is imported again, and a disk
 // that is too full for that stops the start with advice.
 func TestSwitchAfterTheCopyWasGivenUp(t *testing.T) {
@@ -193,10 +260,12 @@ func TestNoCopyWithoutFreeSpace(t *testing.T) {
 	n := newNode(t)
 	n.blocks(2)
 	s, l := n.startLogged()
-	require.Nil(t, s)
 	l.requireOne(t, "not enough free disk space")
 	n.requireNoCopy()
 	n.blocks(2)
+	require.Zero(t, s.Height())
+	require.NotEmpty(t, s.Note())
+	require.NoError(t, s.Stop())
 }
 
 func TestTheDiskFillsDuringTheImport(t *testing.T) {

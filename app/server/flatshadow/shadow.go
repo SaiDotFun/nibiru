@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -66,13 +67,16 @@ type Shadow struct {
 	check    bool
 	done     chan struct{}
 	store    atomic.Pointer[multi.Store] // set while following
+	quit     chan struct{}               // closed by Stop
+	stopOnce sync.Once
 }
 
 // Start records every block from now on and builds the copy in the background.
 // Call it after the application has loaded and before it runs a block. Stop it
-// after the last block and before appDB closes. A nil Shadow without an error
-// means that this run cannot be recorded, and the log says why. With check, the
-// copy is also verified while it follows, which shortens a later switch.
+// after the last block and before appDB closes. An error means that the flag
+// cannot be used here. If only the copy fails, the log says why and the node goes
+// on without one. With check, the copy is also verified while it follows, which
+// shortens a later switch.
 func Start(app any, appDB dbm.DB, dataDir string, check bool, logger log.Logger) (*Shadow, error) {
 	a, ok := app.(App)
 	if !ok {
@@ -87,6 +91,7 @@ func Start(app any, appDB dbm.DB, dataDir string, check bool, logger log.Logger)
 		dataDir: dataDir, source: source.DB(), check: check, logger: logger.With("module", "flatshadow"),
 		pruning: func(store *multi.Store) { store.SetPruning(cms.GetPruning()) },
 		done:    make(chan struct{}),
+		quit:    make(chan struct{}),
 	}
 	named, ok := cms.(interface {
 		StoreKeysByName() map[string]types.StoreKey
@@ -130,14 +135,15 @@ func Start(app any, appDB dbm.DB, dataDir string, check bool, logger log.Logger)
 	} else if outOfSpace(err) {
 		err = errors.Join(err, s.free())
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.cancel = cancel
 	if err != nil {
 		s.guard.fail(err)
 		s.logger.Error("no flat copy in this run; the node is not affected", "error", err.Error())
-		return nil, nil
+		close(s.done)
+		go s.remind()
+		return s, nil
 	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	s.cancel = cancel
 	go s.supervise(ctx)
 	return s, nil
 }
@@ -184,6 +190,7 @@ func (s *Shadow) supervise(ctx context.Context) {
 	err = s.guard.err
 	if !errors.Is(err, errStopped) {
 		s.logger.Error("the flat copy stopped; the node is not affected", "error", err.Error())
+		go s.remind()
 	}
 	s.cancel()
 	if !finished {
@@ -203,10 +210,25 @@ func (s *Shadow) supervise(ctx context.Context) {
 	}
 }
 
+// remind repeats the error, so that an operator can restart the node, and with
+// it the import, long before the switch.
+func (s *Shadow) remind() {
+	tick := time.NewTicker(remindEvery)
+	defer tick.Stop()
+	for {
+		select {
+		case <-s.quit:
+			return
+		case <-tick.C:
+			s.logger.Error("there is still no usable flat copy; restart the node to import it again", "error", s.guard.err.Error())
+		}
+	}
+}
+
 // Note says, for the operator, what the next start has to do for the switch.
 func (s *Shadow) Note() string {
 	switch {
-	case s == nil || s.guard.Err() != nil:
+	case s.guard.Err() != nil:
 		return "there is no usable flat copy"
 	case s.Height() == 0:
 		return "the flat copy is still being imported"
@@ -226,6 +248,7 @@ func (s *Shadow) Height() int64 {
 // Stop waits for the current block or import step and closes the copy. It gives
 // up waiting for a database that hangs.
 func (s *Shadow) Stop() error {
+	s.stopOnce.Do(func() { close(s.quit) })
 	s.cancel()
 	select {
 	case <-s.done:
