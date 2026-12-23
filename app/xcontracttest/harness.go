@@ -88,7 +88,8 @@ type Mismatch struct {
 	Module   string
 	Seed     int64
 	Steps    []Step
-	Index    int // step after which the chains differ; -1 is activation
+	Index    int   // step after which the chains differ; -1 is activation
+	Height   int64 // block height of the Go chain after that step
 	Field    string
 	Go       string
 	Contract string
@@ -105,7 +106,7 @@ func (m *Mismatch) Error() string {
 	if m.Index < 0 {
 		where = "activation"
 	}
-	fmt.Fprintf(&b, "first difference after %s, in %s\n", where, m.Field)
+	fmt.Fprintf(&b, "first difference after %s (height %d), in %s\n", where, m.Height, m.Field)
 	if m.Field == "error" {
 		fmt.Fprintf(&b, "  go:       %s\n  contract: %s\n", m.Go, m.Contract)
 		return b.String()
@@ -211,14 +212,14 @@ func replay(t testing.TB, m Module, genesis []byte, steps []Step) *Mismatch {
 	native.nextBlock(time.Second)
 	contract.nextBlock(time.Second)
 	if mismatch := compare(m, native, contract, outcome{}, outcome{}); mismatch != nil {
-		mismatch.Index = -1
+		mismatch.Index, mismatch.Height = -1, native.ctx.BlockHeight()
 		mismatch.Steps = steps[:0]
 		return mismatch
 	}
 	for i, step := range steps {
 		got, want := contract.run(step), native.run(step)
 		if mismatch := compare(m, native, contract, want, got); mismatch != nil {
-			mismatch.Index = i
+			mismatch.Index, mismatch.Height = i, native.ctx.BlockHeight()
 			mismatch.Steps = steps
 			return mismatch
 		}
