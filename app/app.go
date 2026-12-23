@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -43,8 +44,7 @@ import (
 	authsims "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/simulation"
 	authtx "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/tx"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
-	authzkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz/keeper"
-	authzmodule "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz/module"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability"
 	capabilitykeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability/keeper"
@@ -106,8 +106,6 @@ import (
 	bankkeeper "github.com/NibiruChain/nibiru/v2/x/bank/keeper"
 	consensusmodule "github.com/NibiruChain/nibiru/v2/x/consensus"
 	consensuskeeper "github.com/NibiruChain/nibiru/v2/x/consensus/keeper"
-	"github.com/NibiruChain/nibiru/v2/x/devgas/v1"
-	devgastypes "github.com/NibiruChain/nibiru/v2/x/devgas/v1/types"
 	"github.com/NibiruChain/nibiru/v2/x/epochs"
 	"github.com/NibiruChain/nibiru/v2/x/epochs/epochsmod"
 	"github.com/NibiruChain/nibiru/v2/x/genmsg"
@@ -159,7 +157,6 @@ var (
 		feegrantmodule.AppModuleBasic{},
 		upgrade.AppModuleBasic{},
 		evidence.AppModuleBasic{},
-		authzmodule.AppModuleBasic{},
 		// ibc 'AppModuleBasic's
 		ibc.AppModuleBasic{},
 		ibctransfer.AppModuleBasic{},
@@ -173,7 +170,6 @@ var (
 		mintmod.AppModuleBasic{},
 		sudomodule.AppModuleBasic{},
 		wasm.AppModuleBasic{},
-		devgas.AppModuleBasic{},
 		tokenfactory.AppModuleBasic{},
 		genmsg.AppModule{},
 	)
@@ -293,7 +289,6 @@ func NewNibiruApp(
 			crisistypes.StoreKey,
 			capabilitytypes.StoreKey,
 			paramstypes.StoreKey,
-			authzkeeper.StoreKey,
 			feegrant.StoreKey,
 			evidencetypes.StoreKey,
 			govtypes.StoreKey,
@@ -301,8 +296,6 @@ func NewNibiruApp(
 
 			// ibc keys
 			ibctransfertypes.StoreKey,
-			// Retain the empty historical ICS-29 store as an inert tombstone.
-			deprecatedIBCFeeStoreKey,
 			ibcexported.StoreKey,
 			icahosttypes.StoreKey,
 			icacontrollertypes.StoreKey,
@@ -322,7 +315,6 @@ func NewNibiruApp(
 			sudo.StoreKey,
 			evm.StoreKey,
 			wasmtypes.StoreKey,
-			devgastypes.StoreKey,
 			tokenfactorytypes.StoreKey,
 		),
 		tkeys: sdk.NewTransientStoreKeys(
@@ -392,7 +384,6 @@ func NewNibiruApp(
 
 		// wasm
 		wasm.NewAppModule(app.appCodec, &app.WasmKeeper, app.StakingKeeper, app.AccountKeeper, app.BankKeeper, app.MsgServiceRouter(), app.getSubspace(wasmtypes.ModuleName)),
-		devgas.NewAppModule(app.DevGasKeeper, app.AccountKeeper),
 		tokenfactory.NewAppModule(app.TokenFactoryKeeper, app.AccountKeeper),
 		consensusmodule.NewAppModule(app.ConsensusKeeper),
 	)
@@ -406,6 +397,12 @@ func NewNibiruApp(
 		m.RegisterLegacyAminoCodec(app.legacyAmino)
 	}
 	app.ModuleManager.RegisterServices(app.configurator)
+
+	// Keep messages of removed modules decodable. Authz routes stay disabled
+	// without a store.
+	RegisterRetiredTypes(app.legacyAmino, app.interfaceRegistry)
+	authz.RegisterMsgServer(app.MsgServiceRouter(), authz.DisabledServer{})
+	authz.RegisterQueryServer(app.GRPCQueryRouter(), authz.DisabledServer{})
 
 	// make sure to get the ibc tendermint client interface types
 	ibctm.AppModuleBasic{}.RegisterInterfaces(app.interfaceRegistry)
@@ -677,6 +674,9 @@ func (app *NibiruApp) RegisterAPIRoutes(apiSvr *api.Server, apiConfig config.API
 
 	// Register legacy and grpc-gateway routes for all modules.
 	ModuleBasics.RegisterGRPCGatewayRoutes(clientCtx, apiSvr.GRPCGatewayRouter)
+	if err := authz.RegisterQueryHandlerClient(context.Background(), apiSvr.GRPCGatewayRouter, authz.NewQueryClient(clientCtx)); err != nil {
+		panic(err)
+	}
 
 	// register swagger API from root so that other applications can override easily
 	if apiConfig.Swagger {

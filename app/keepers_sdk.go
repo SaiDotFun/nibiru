@@ -7,8 +7,6 @@ import (
 	servertypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/module"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
-	authzkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz/keeper"
-	authzmodule "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz/module"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability"
 	capabilitykeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability/keeper"
 	capabilitytypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability/types"
@@ -39,7 +37,7 @@ import (
 
 // initSDKKeepers builds the Cosmos SDK keepers that depinject used to
 // provide, the way its providers built them: params, capability, staking,
-// distribution, slashing, evidence, crisis, feegrant and authz. Their stores
+// distribution, slashing, evidence, crisis and feegrant. Their stores
 // are mounted in [NewNibiruApp] under the names depinject gave them.
 //
 // It needs the codecs, the account and bank keepers and the BaseApp, and it
@@ -82,8 +80,6 @@ func (app *NibiruApp) initSDKKeepers(appOpts servertypes.AppOptions) {
 
 	app.FeeGrantKeeper = feegrantkeeper.NewKeeper(cdc,
 		app.keys[feegrant.StoreKey], app.AccountKeeper)
-	app.authzKeeper = authzkeeper.NewKeeper(app.keys[authzkeeper.StoreKey], cdc,
-		app.MsgServiceRouter(), app.AccountKeeper)
 }
 
 // sdkModules returns the modules of the keepers [NibiruApp.initSDKKeepers]
@@ -108,8 +104,6 @@ func (app *NibiruApp) sdkModules(appOpts servertypes.AppOptions) []module.AppMod
 		crisis.NewAppModule(app.crisisKeeper, skipGenesisInvariants, nil),
 		feegrantmodule.NewAppModule(cdc, app.AccountKeeper,
 			app.BankKeeper, app.FeeGrantKeeper, app.interfaceRegistry),
-		authzmodule.NewAppModule(cdc, app.authzKeeper,
-			app.AccountKeeper, app.BankKeeper, app.interfaceRegistry),
 		genutil.NewAppModule(app.AccountKeeper, app.StakingKeeper,
 			app.DeliverTx, app.txConfig),
 	}
