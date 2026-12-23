@@ -85,9 +85,9 @@ func (s *SearchService) catchUpDeadline(height int64) time.Time {
 type heightRange struct{ min, max int64 }
 
 // requireCoverage fails unless the service follows the same chain as the node and
-// has indexed every height from lowest to highest. Below that, a search would
-// miss matches, and its result would not show it. A service that lacks only the
-// newest heights has until the deadline.
+// has indexed every height from lowest to highest, without a hole up to its last
+// block. Otherwise a search would be wrong, and its result would not show it. A
+// service that lacks only the newest heights has until the deadline.
 func (env *Environment) requireCoverage(ctx context.Context, state sm.State, lowest, highest int64, deadline time.Time) error {
 	for {
 		var indexed struct {
@@ -101,20 +101,22 @@ func (env *Environment) requireCoverage(ctx context.Context, state sm.State, low
 		if indexed.ChainID != state.ChainID {
 			return fmt.Errorf("the search service follows chain %q, not %q", indexed.ChainID, state.ChainID)
 		}
-		behind := false
-		for _, r := range indexed.Coverage {
-			if r.MinHeight <= lowest && r.MaxHeight >= highest {
-				top := indexed.Coverage[len(indexed.Coverage)-1].MaxHeight
-				meta := env.BlockStore.LoadBlockMeta(top)
-				if meta == nil || meta.BlockID.Hash.String() != indexed.HighestHash.String() {
-					return fmt.Errorf("the node does not have the search service's block at height %d", top)
-				}
-				if top < state.LastBlockHeight-maxSearchLag {
-					return fmt.Errorf("the search service is at height %d, too far behind %d", top, state.LastBlockHeight)
-				}
-				return nil
+		// Only the last range counts. A hole after an earlier one can hold a later
+		// inclusion of a transaction, however new the last block is.
+		var last eventsearch.HeightRange
+		if n := len(indexed.Coverage); n > 0 {
+			last = indexed.Coverage[n-1]
+		}
+		behind := last.MinHeight > 0 && last.MinHeight <= lowest
+		if behind && last.MaxHeight >= highest {
+			meta := env.BlockStore.LoadBlockMeta(last.MaxHeight)
+			if meta == nil || meta.BlockID.Hash.String() != indexed.HighestHash.String() {
+				return fmt.Errorf("the node does not have the search service's block at height %d", last.MaxHeight)
 			}
-			behind = behind || r.MinHeight <= lowest
+			if last.MaxHeight < state.LastBlockHeight-maxSearchLag {
+				return fmt.Errorf("the search service is at height %d, too far behind %d", last.MaxHeight, state.LastBlockHeight)
+			}
+			return nil
 		}
 		if !behind || !time.Now().Before(deadline) {
 			break

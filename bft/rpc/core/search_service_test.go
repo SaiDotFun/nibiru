@@ -306,13 +306,14 @@ func TestSearchServiceChangesAfterCoverage(t *testing.T) {
 	}
 }
 
-// A node can keep index entries below its lowest block.
-func TestSearchBelowLowestBlock(t *testing.T) {
-	plain, served := searchChain(t, 5, "main"), searchChain(t, 5, "main")
+// indexOnly replaces the transaction and event indexes with ones that hold only
+// these heights.
+func indexOnly(t *testing.T, env *Environment, heights ...int64) {
+	t.Helper()
 	txs, events := kv.NewTxIndex(dbm.NewMemDB()), eventsearch.New(dbm.NewMemDB())
-	for h := int64(4); h <= 5; h++ {
-		block := served.BlockStore.LoadBlock(h)
-		response, err := served.StateStore.LoadFinalizeBlockResponse(h)
+	for _, h := range heights {
+		block := env.BlockStore.LoadBlock(h)
+		response, err := env.StateStore.LoadFinalizeBlockResponse(h)
 		require.NoError(t, err)
 		require.NoError(t, events.IndexBlock(h, block, response))
 		batch := txindex.NewBatch(2)
@@ -321,7 +322,24 @@ func TestSearchBelowLowestBlock(t *testing.T) {
 		}
 		require.NoError(t, txs.AddBatch(batch))
 	}
-	served.TxIndexer, served.EventIndex = txs, events
+	env.TxIndexer, env.EventIndex = txs, events
+}
+
+// A hole above the search can hold a later inclusion of a transaction, so the
+// service may not answer from the range below it.
+func TestSearchServiceWithHole(t *testing.T) {
+	plain, served := searchChain(t, 6, "main"), searchChain(t, 6, "main")
+	indexOnly(t, served, 1, 2, 3, 4, 6)
+	service, _ := serveSearch(t, served)
+	params := `{"query":"tx.height = 2"}`
+	require.Equal(t, postSearch(t, plain, "tx_search", params), postSearch(t, withService(plain, service), "tx_search", params))
+	require.Contains(t, postSearch(t, withoutIndexes(plain, service), "tx_search", params), "has not indexed all heights from 2 to 2")
+}
+
+// A node can keep index entries below its lowest block.
+func TestSearchBelowLowestBlock(t *testing.T) {
+	plain, served := searchChain(t, 5, "main"), searchChain(t, 5, "main")
+	indexOnly(t, served, 4, 5)
 	service, _ := serveSearch(t, served)
 	state, err := plain.StateStore.Load()
 	require.NoError(t, err)
