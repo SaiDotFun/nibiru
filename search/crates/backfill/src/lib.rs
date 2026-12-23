@@ -14,7 +14,7 @@
 
 mod export;
 
-pub use export::Export;
+pub use export::{Export, ExportAndNode};
 
 use nibiru_search_codec::gaps;
 use nibiru_search_types::{
@@ -36,7 +36,7 @@ pub struct Config {
     /// value for 1,024 heights, so other sizes make it rewrite rows later.
     pub batch: usize,
     /// Average limits for each source. Raise the history limit for an
-    /// [`Export`], which does not touch a running node.
+    /// [`ExportAndNode`], which reads little from a running node.
     pub live_blocks_per_second: u32,
     pub history_blocks_per_second: u32,
     /// Wait between checks for a new block, and the first retry delay.

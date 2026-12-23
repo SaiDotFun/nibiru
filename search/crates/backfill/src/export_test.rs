@@ -118,6 +118,34 @@ fn an_exporter_that_never_answers_ends_the_backfill() {
     assert_eq!(starts.load(Relaxed), u64::from(MAX_FAILURES));
 }
 
+#[test]
+fn heights_above_the_export_come_from_the_node() {
+    let head = AtomicU64::new(60);
+    // The export ends inside a batch, at the start of one, and below them all.
+    for latest in [40, 42, 1] {
+        let export = Export::new(move || serve(latest, 2)).unwrap();
+        let node = Source::new(&head);
+        let mut archive = ExportAndNode::new(export, node, 1).unwrap();
+        let (store, mut live) = (Store::default(), Source::new(&head));
+        run_until(&store, &mut live, &mut archive, 60, &config()).unwrap();
+        store.assert_holds(1, 60);
+        let served = &archive.node.served;
+        assert!(served.iter().all(|height| *height > latest));
+        assert!((latest + 1..60).all(|height| served.contains(&height)));
+    }
+}
+
+#[test]
+fn an_export_that_starts_too_high_is_refused() {
+    let export = || replay(VECTORS).unwrap();
+    let head = AtomicU64::new(60);
+    assert!(ExportAndNode::new(export(), Source::new(&head), 1).is_ok());
+    let mut pruned = export();
+    pruned.base = 3;
+    let refused = ExportAndNode::new(pruned, Source::new(&head), 2);
+    assert!(matches!(refused, Err(Error::Source(e)) if e.contains("height 3")));
+}
+
 /// Runs a real process, so that ending and restarting one is covered too.
 #[test]
 fn a_process_that_exits_is_started_again() {

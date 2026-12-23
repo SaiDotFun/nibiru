@@ -149,7 +149,7 @@ pub(crate) struct Source<'a> {
     make: fn(u64) -> BlockRecord,
     /// Misbehaves on most calls when set.
     faults: Option<Rng>,
-    served: Vec<u64>,
+    pub(crate) served: Vec<u64>,
 }
 
 impl<'a> Source<'a> {

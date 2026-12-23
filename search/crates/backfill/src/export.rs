@@ -182,6 +182,43 @@ impl BlockSource for Export {
     }
 }
 
+/// History from an export, and from a node for the heights above it. A copy of a
+/// stopped node always ends below the block at which the backfill starts.
+pub struct ExportAndNode<S> {
+    export: Export,
+    node: S,
+}
+
+impl<S: BlockSource> ExportAndNode<S> {
+    /// Fails if the export starts above `first_height`, the lowest to index.
+    pub fn new(export: Export, node: S, first_height: u64) -> Result<Self> {
+        let base = export.base();
+        if base > first_height.max(1) {
+            return Err(Error::Source(format!(
+                "the export starts at height {base}, above the first height \
+                 to index, {first_height}"
+            )));
+        }
+        Ok(Self { export, node })
+    }
+}
+
+impl<S: BlockSource> BlockSource for ExportAndNode<S> {
+    fn latest(&mut self) -> Result<u64> {
+        self.node.latest()
+    }
+
+    fn fetch(&mut self, from: u64, max: usize) -> Result<Vec<BlockRecord>> {
+        // The export answers with a shorter run at its end, and the caller asks
+        // again from there. It checks that the two sources link.
+        if from <= self.export.latest {
+            self.export.fetch(from, max)
+        } else {
+            self.node.fetch(from, max)
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "export_test.rs"]
 mod tests;
