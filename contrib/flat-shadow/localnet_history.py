@@ -228,7 +228,8 @@ def stages(net, iavl, joined, flat_import, flat_backfill):
     for part in ("before", "after"):
         change()
         height = net.height()
-        joined.wait(height)
+        for node in (net, joined):
+            node.wait(height + 1)  # the results of the latest block may not be saved yet
         for h in range(height - 1, height + 1):
             hashes = [n.rpc(f"block_results?height={h}")["app_hash"] for n in (net, joined)]
             check(hashes[0] and hashes[0] == hashes[1], f"both nodes commit the same app hash at {h}")
