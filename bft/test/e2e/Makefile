@@ -1,6 +1,5 @@
-COMETBFT_BUILD_OPTIONS += pebbledb
-
 include ../../common.mk
+BUILD_TAGS += pebbledb
 
 all: docker generator runner
 
@@ -8,7 +7,7 @@ docker:
 	@echo "Building E2E Docker image"
 	@docker build \
 		--tag cometbft/e2e-node:local-version \
-		-f docker/Dockerfile ../..
+		-f docker/Dockerfile ../../..
 
 # We need to build support for database backends into the app in
 # order to build a binary with a CometBFT node in it (for built-in

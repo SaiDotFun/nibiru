@@ -276,6 +276,12 @@ func generateTestnet(r *rand.Rand, opt map[string]interface{}, upgradeVersion st
 		)
 	}
 
+	// Upstream v0.37.18 has no Pebble support, including across upgrades.
+	for _, n := range manifest.Nodes {
+		if strings.HasSuffix(n.Version, "v0.37.18") || strings.HasSuffix(upgradeVersion, "v0.37.18") {
+			n.Database = "goleveldb"
+		}
+	}
 	return manifest, nil
 }
 
