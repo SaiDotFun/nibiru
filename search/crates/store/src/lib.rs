@@ -20,12 +20,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use nibiru_search_codec::{decode_head, decode_tx, require, BlockHead, Coverage};
-use nibiru_search_query::{PositionIter, ScanStore, ValueIter};
+use nibiru_search_query::{EventsOf, PositionIter, ScanStore, ValueIter};
 use nibiru_search_types::{BlockRecord, Error, Event, Position, Result, SearchStore, TxRecord};
 
 use batch::Batch;
 use engine::storage;
-pub use engine::{Engine, Entry, EntryIter, Fjall, Redb, Snapshot, Table};
+pub use engine::{Engine, Entry, EntryIter, Fjall, Snapshot, Table};
 use keys::Term;
 use merge::{merge, Stream};
 use posting::{json_string, searchable, Rows};
@@ -45,12 +45,6 @@ pub struct Store<E> {
     /// Keys the hash in `keys::Term`.
     secret: Vec<u8>,
     scanned: Arc<AtomicU64>,
-}
-
-impl Store<Redb> {
-    pub fn open_redb(path: impl AsRef<Path>, cache_bytes: usize) -> Result<Self> {
-        Self::new(Redb::open(path.as_ref(), cache_bytes)?)
-    }
 }
 
 impl Store<Fjall> {
@@ -366,6 +360,7 @@ impl<E: Engine> SearchStore for Store<E> {
 impl<E: Engine> ScanStore for Store<E> {
     fn scan<'a>(
         &'a self,
+        events: EventsOf,
         kind: &str,
         key: &str,
         heights: (u64, u64),
@@ -379,7 +374,12 @@ impl<E: Engine> ScanStore for Store<E> {
                 self.postings(&snapshot, Term::Field(kind, key), heights, reverse)
             })
             .collect::<Result<_>>()?;
-        let values = self.with_events(merge(lists, reverse), reverse).flat_map(move |item| {
+        // Skips the other records before reading them.
+        let wanted = Box::new(merge(lists, reverse).filter(move |item| match item {
+            Ok((at, _)) => at.tx.is_some() == (events == EventsOf::Transactions),
+            Err(_) => true,
+        }));
+        let values = self.with_events(wanted, reverse).flat_map(move |item| {
             let (at, event) = match item {
                 Ok(found) => found,
                 Err(e) => return vec![Err(e)],

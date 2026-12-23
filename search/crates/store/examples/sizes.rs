@@ -9,9 +9,9 @@ use std::error::Error;
 use nibiru_search_store::{Engine, Store, Table};
 use nibiru_search_types::{BlockRecord, SearchStore};
 
-fn print<E: Engine>(engine: &E, name: &str, blocks: &[BlockRecord]) -> Result<(), Box<dyn Error>> {
+fn print(engine: &impl Engine, blocks: &[BlockRecord]) -> Result<(), Box<dyn Error>> {
     let mut total = 0.0;
-    print!("  {name}:");
+    print!(" ");
     for table in Table::ALL {
         let bytes = engine.table_bytes(table)? as f64 / blocks.len() as f64;
         total += bytes;
@@ -36,14 +36,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             blocks.len(), blocks[0].height, each(txs), each(in_blocks), each(in_txs),
         );
         let dir = tempfile::tempdir()?;
-        let mut redb = Store::open_redb(dir.path().join("redb"), 256 << 20)?;
-        redb.append(&blocks)?;
-        redb.engine_mut().compact()?;
-        print(redb.engine(), "redb", &blocks)?;
-        let mut fjall = Store::open_fjall(dir.path().join("fjall"), 256 << 20)?;
-        fjall.append(&blocks)?;
-        fjall.engine_mut().compact()?;
-        print(fjall.engine(), "fjall", &blocks)?;
+        let mut store = Store::open_fjall(dir.path().join("index"), 256 << 20)?;
+        store.append(&blocks)?;
+        store.engine_mut().compact()?;
+        print(store.engine(), &blocks)?;
     }
     Ok(())
 }

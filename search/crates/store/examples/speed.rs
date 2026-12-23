@@ -1,6 +1,6 @@
-//! Measures one engine on generated blocks. Run each engine in its own process:
+//! Measures appends, searches and disk use on generated blocks:
 //!
-//!     cargo run --release --example compare -- redb sample.jsonl 50000 /path/to/new/dir
+//!     cargo run --release --example speed -- sample.jsonl 50000 /path/to/new/dir
 //!
 //! `sample_blocks.py` writes `sample.jsonl`. Each generated block copies the
 //! events of a random sampled block. Values that repeat across the sample, such
@@ -14,13 +14,13 @@ use std::error::Error;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use nibiru_search_query::ScanStore;
-use nibiru_search_store::{Engine, Store, Table};
+use nibiru_search_query::{EventsOf, ScanStore};
+use nibiru_search_store::{Engine, Fjall, Store, Table};
 use nibiru_search_types::{Attribute, BlockRecord, Event, SearchStore};
 
 type Res<T> = Result<T, Box<dyn Error>>;
 
-const CACHE: usize = 256 << 20;
+const CACHE: u64 = 256 << 20;
 const BACKFILL_BATCH: u64 = 512;
 const LIVE_BLOCKS: u64 = 2048;
 const QUERIES: usize = 2000;
@@ -138,7 +138,7 @@ fn timed(name: &str, count: usize, mut f: impl FnMut(usize) -> Res<()>) -> Res<(
     Ok(())
 }
 
-fn reads<E: Engine>(store: &Store<E>, gen: &Generator, top: u64) -> Res<()> {
+fn reads(store: &Store<Fjall>, gen: &Generator, top: u64) -> Res<()> {
     let mut rng = Rng(99);
     let mut targets = Vec::new();
     while targets.len() < QUERIES {
@@ -182,7 +182,7 @@ fn reads<E: Engine>(store: &Store<E>, gen: &Generator, top: u64) -> Res<()> {
     for (name, scan) in [("exact total", false), ("value scan, first 10,000 blocks,", true)] {
         let start = Instant::now();
         let count = if scan {
-            store.scan(&kind, &key, (1, top.min(10_000)), false)?.count()
+            store.scan(EventsOf::Transactions, &kind, &key, (1, top.min(10_000)), false)?.count()
         } else {
             store.positions(&kind, &key, &value, all, false)?.count()
         };
@@ -192,13 +192,7 @@ fn reads<E: Engine>(store: &Store<E>, gen: &Generator, top: u64) -> Res<()> {
     Ok(())
 }
 
-fn run<E: Engine>(
-    mut store: Store<E>,
-    gen: &Generator,
-    blocks: u64,
-    dir: &Path,
-    compact: fn(&mut E) -> nibiru_search_types::Result<()>,
-) -> Res<()> {
+fn run(mut store: Store<Fjall>, gen: &Generator, blocks: u64, dir: &Path) -> Res<()> {
     let (mut events, mut attributes, mut txs) = (0, 0, 0);
     let mut spent = Duration::ZERO;
     let mut part = Duration::ZERO;
@@ -252,7 +246,7 @@ fn run<E: Engine>(
     }
 
     let start = Instant::now();
-    compact(store.engine_mut())?;
+    store.engine_mut().compact()?;
     println!("compaction: {:.1} s", start.elapsed().as_secs_f64());
     size("after compaction")?;
     for table in Table::ALL {
@@ -270,19 +264,13 @@ fn run<E: Engine>(
 
 fn main() -> Res<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let [engine, sample, blocks, dir] = args.as_slice() else {
-        return Err("usage: compare redb|fjall SAMPLE.jsonl BLOCKS NEW_DIR".into());
+    let [sample, blocks, dir] = args.as_slice() else {
+        return Err("usage: speed SAMPLE.jsonl BLOCKS NEW_DIR".into());
     };
     let gen = Generator::load(sample)?;
     let dir = Path::new(dir);
     std::fs::create_dir(dir)?;
     let blocks = blocks.parse()?;
-    println!("engine: {engine}, cache {} MiB", CACHE >> 20);
-    match engine.as_str() {
-        "redb" => run(Store::open_redb(dir.join("index"), CACHE)?, &gen, blocks, dir, |e| e.compact()),
-        "fjall" => {
-            run(Store::open_fjall(dir.join("index"), CACHE as u64)?, &gen, blocks, dir, |e| e.compact())
-        }
-        other => Err(format!("unknown engine {other}").into()),
-    }
+    println!("cache: {} MiB", CACHE >> 20);
+    run(Store::open_fjall(dir.join("index"), CACHE)?, &gen, blocks, dir)
 }
