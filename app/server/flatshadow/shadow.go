@@ -2,9 +2,10 @@
 // running node and keeps it at the node's height. The node keeps using IAVL.
 // A failure stops the copy, never the node.
 //
-// The source is a Pebble checkpoint, so pruning in the running node cannot
-// remove the height being imported, and an interrupted import continues from
-// the same files after a restart.
+// The source is a Pebble checkpoint or a GoLevelDB snapshot, so pruning in the
+// running node cannot remove the height being imported. After a restart, an
+// interrupted import continues from the checkpoint. A snapshot ends with the
+// process, so that import starts over.
 package flatshadow
 
 import (
@@ -20,6 +21,7 @@ import (
 
 	"github.com/cockroachdb/pebble"
 	dbm "github.com/cometbft/cometbft-db"
+	"github.com/syndtr/goleveldb/leveldb"
 
 	cmtcfg "github.com/NibiruChain/nibiru/v2/bft/config"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
@@ -54,11 +56,13 @@ type App interface{ GetBaseApp() *baseapp.BaseApp }
 // pebbleBacked is a cometbft-db database that exposes its Pebble instance.
 type pebbleBacked interface{ DB() *pebble.DB }
 
+// levelBacked is the same for GoLevelDB.
+type levelBacked interface{ DB() *leveldb.DB }
+
 // Shadow is a running copy.
 type Shadow struct {
 	dataDir         string
-	source          *pebble.DB
-	appDB           dbm.DB // source, for reads
+	appDB           dbm.DB // the running node's; pebbleBacked or levelBacked
 	logger          log.Logger
 	keys            []types.StoreKey
 	pruning         func(*multi.Store)
@@ -90,13 +94,14 @@ func Start(app any, appDB dbm.DB, dataDir string, switchAt int64, logger log.Log
 	if !ok {
 		return nil, fmt.Errorf("--%s: %T has no commit store to copy", Flag, app)
 	}
-	source, ok := appDB.(pebbleBacked)
-	if !ok {
-		return nil, fmt.Errorf("--%s needs application.db on Pebble; convert it with --db-convert", Flag)
+	switch appDB.(type) {
+	case pebbleBacked, levelBacked:
+	default:
+		return nil, fmt.Errorf("--%s needs application.db on Pebble or GoLevelDB, not %T", Flag, appDB)
 	}
 	cms := a.GetBaseApp().CommitMultiStore()
 	s := &Shadow{
-		dataDir: dataDir, source: source.DB(), appDB: appDB, switchAt: switchAt, logger: logger.With("module", "flatshadow"),
+		dataDir: dataDir, appDB: appDB, switchAt: switchAt, logger: logger.With("module", "flatshadow"),
 		pruning: func(store *multi.Store) { store.SetPruning(cms.GetPruning()) },
 		done:    make(chan struct{}),
 		quit:    make(chan struct{}),
@@ -316,6 +321,16 @@ func (s *Shadow) recover(source types.CommitID) error {
 	imported, height, err := s.copied()
 	if err != nil {
 		return err
+	}
+	if imported.Version == 0 {
+		// Without the checkpoint that an unfinished import was reading, its
+		// height may be gone. The next import starts at source or later, so it
+		// needs none of the blocks so far, which would pile up with each restart.
+		if resumable, err := exists(s.path(checkpointName)); err != nil {
+			return err
+		} else if !resumable {
+			return errors.Join(s.discard(), s.journal.Reset())
+		}
 	}
 	err = s.journal.Recover(source, imported, height)
 	if err == nil {
@@ -597,14 +612,11 @@ func (s *Shadow) importLive(ctx context.Context, db dbm.DB, raw *pebble.DB) (typ
 	}
 	if res == nil {
 		// Before the first block there is nothing to import. Afterwards the
-		// checkpoint's height is at or above the journal's base.
+		// source's height is at or above the journal's base.
 		if err := s.journal.Wait(ctx, 0); err != nil {
 			return types.CommitID{}, err
 		}
-		if err := s.checkpoint(); err != nil {
-			return types.CommitID{}, err
-		}
-		src, err := s.open(checkpointName)
+		src, release, err := s.openSource(checkpointName, s.checkpoint)
 		if err != nil {
 			return types.CommitID{}, err
 		}
@@ -613,7 +625,7 @@ func (s *Shadow) importLive(ctx context.Context, db dbm.DB, raw *pebble.DB) (typ
 			s.imported.Add(1)
 			s.logger.Debug("importing live state", "phase", p.Phase, "done", p.Done, "total", p.Total)
 		}})
-		if err := errors.Join(err, src.Close()); err != nil {
+		if err := errors.Join(err, release()); err != nil {
 			return types.CommitID{}, err
 		}
 	}
@@ -636,8 +648,28 @@ func (s *Shadow) importLive(ctx context.Context, db dbm.DB, raw *pebble.DB) (typ
 	return types.CommitID{Version: res.Height, Hash: res.AppHash}, os.RemoveAll(s.path(checkpointName))
 }
 
+// openSource returns a view of application.db that the running node cannot
+// change. On Pebble it is the checkpoint that checkpoint makes as name. Release
+// it after the last read.
+func (s *Shadow) openSource(name string, checkpoint func(*pebble.DB) error) (
+	src live.Source, release func() error, err error,
+) {
+	if level, ok := s.appDB.(levelBacked); ok {
+		src, done, err := live.GoLevelDBSnapshot(level.DB())
+		return src, func() error { done(); return nil }, err
+	}
+	if err := checkpoint(s.appDB.(pebbleBacked).DB()); err != nil {
+		return nil, nil, err
+	}
+	db, err := s.open(name)
+	if err != nil {
+		return nil, nil, err
+	}
+	return db, db.Close, nil
+}
+
 // checkpoint links the source's current files into their own directory, once.
-func (s *Shadow) checkpoint() error {
+func (s *Shadow) checkpoint(source *pebble.DB) error {
 	dir := s.path(checkpointName)
 	if _, err := os.Stat(dir); err == nil || !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -646,7 +678,7 @@ func (s *Shadow) checkpoint() error {
 	if err := os.RemoveAll(tmp); err != nil {
 		return err
 	}
-	if err := s.source.Checkpoint(tmp, pebble.WithFlushedWAL()); err != nil {
+	if err := source.Checkpoint(tmp, pebble.WithFlushedWAL()); err != nil {
 		return err
 	}
 	return os.Rename(tmp, dir)
