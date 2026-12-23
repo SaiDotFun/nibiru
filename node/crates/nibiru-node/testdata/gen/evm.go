@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/ecdsa"
+	"encoding/json"
 	"fmt"
 	"math/big"
 	"math/rand"
@@ -19,7 +20,9 @@ import (
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	bank "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
+	"github.com/NibiruChain/nibiru/v2/x/oracle"
 	"github.com/NibiruChain/nibiru/v2/x/sudo"
+	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
 )
 
 type query struct {
@@ -48,12 +51,24 @@ func evmBlock() {
 	c.App.SudoKeeper.ZeroGasActors.Set(c.Ctx(), sudo.ZeroGasActors{
 		AlwaysZeroGasContracts: []string{token.Hex()},
 	})
+	oracleAdapter(c)
+	for _, err := range []error{
+		c.App.EvmKeeper.FunTokens.SafeInsert(c.Ctx(), token, "erc20/"+token.Hex(), false),
+		c.App.EvmKeeper.FunTokens.SafeInsert(c.Ctx(), richAddr, "ucoin", true),
+	} {
+		if err != nil {
+			panic(err)
+		}
+	}
 	c.Commit() // Begins block 2.
 
 	header := c.Ctx().BlockHeader()
 	out := &file{Header: b64(must(header.Marshal())), State: dump(c)}
 	txConfig := c.App.GetTxConfig()
 	chainID := c.App.EvmKeeper.EthChainID(c.Ctx())
+	encode := func(msg *evm.MsgEthereumTx) []byte {
+		return must(txConfig.TxEncoder()(must(msg.BuildTx(txConfig.NewTxBuilder(), eth.EthBaseDenom))))
+	}
 	raw := func(name string, bz []byte) {
 		res := c.App.DeliverTx(sdk.RequestDeliverTx{Tx: bz})
 		out.Txs = append(out.Txs, tx{name, b64(bz), b64(must(res.Marshal()))})
@@ -67,8 +82,7 @@ func evmBlock() {
 		return msg
 	}
 	deliver := func(name string, key *ecdsa.PrivateKey, inner gethcore.TxData) []byte {
-		built := must(wrap(key, inner).BuildTx(txConfig.NewTxBuilder(), eth.EthBaseDenom))
-		bz := must(txConfig.TxEncoder()(built))
+		bz := encode(wrap(key, inner))
 		raw(name, bz)
 		return bz
 	}
@@ -117,6 +131,37 @@ func evmBlock() {
 		rand.New(rand.NewSource(3)), txConfig, []sdk.Msg{wrap(rich, legacy(9, 21_000, &fresh, one, nil))}, coins(5_000), 200_000,
 		testapp.HashChainID, []uint64{0}, []uint64{2}, c.Accounts[0])))))
 
+	prices := precompile.PrecompileAddr_Oracle
+	rate := func(method, pair string) []byte {
+		return must(embeds.SmartContract_Oracle.ABI.Pack(method, pair))
+	}
+	asks := []struct {
+		name string
+		wei  int64
+		data []byte
+	}{
+		{"a price", 0, rate("queryExchangeRate", "unibi:uusd")},
+		{"a price as Chainlink gives it", 0, rate("chainLinkLatestRoundData", "ubtc:uusd")},
+		{"no pair", 0, rate("chainLinkLatestRoundData", "")},
+		{"a price for wei", 1, rate("queryExchangeRate", "unibi:uusd")},
+		{"no method of the oracle", 0, []byte{1, 2, 3, 4}},
+	}
+	// Without a contract between, the result has Go's source path in its error.
+	noPrice := relay(prices, rate("queryExchangeRate", "a<b>&\"c\":uusd"))
+	deliver("a contract sees why a pair has no price", rich, legacy(9, 1_000_000, nil, nil, noPrice))
+	for i, a := range asks {
+		deliver(a.name, rich, legacy(uint64(10+i), 1_000_000, &prices, big.NewInt(a.wei), a.data))
+	}
+	deliver("too little gas for a price", rich, legacy(15, 40_000, &prices, nil, asks[0].data))
+	wasmPrecompile := precompile.PrecompileAddr_Wasm
+	for _, inner := range []gethcore.TxData{
+		legacy(16, 1_000_000, &wasmPrecompile, nil, []byte{1, 2, 3, 4}),
+		// Init code that calls it and ignores the failure.
+		legacy(16, 1_000_000, nil, nil, gethcommon.FromHex("60006000600060006000610802620186a0f100")),
+	} {
+		out.WasmCalls = append(out.WasmCalls, b64(encode(wrap(rich, inner))))
+	}
+
 	out.finish(c)
 	c.App.Commit()
 	ask := func(name, method string, req interface{ Marshal() ([]byte, error) }) {
@@ -148,6 +193,10 @@ func evmBlock() {
 	ask("another validator", "ValidatorAccount", &evm.QueryValidatorAccountRequest{ConsAddress: sdk.ConsAddress(fresh[:]).String()})
 	ask("no validator", "ValidatorAccount", &evm.QueryValidatorAccountRequest{ConsAddress: "nope"})
 
+	for _, name := range []string{"ucoin", "erc20/" + token.Hex(), token.Hex(), token.Hex()[2:], "uco", "ucoins", "", "0x", fresh.Hex(), "0x00" + token.Hex()[2:]} {
+		ask(fmt.Sprintf("the mapping of %q", name), "FunTokenMapping", &evm.QueryFunTokenMappingRequest{Token: name})
+	}
+
 	hex := func(b []byte) string { return fmt.Sprintf("0x%x", b) }
 	for _, a := range []struct {
 		name, args string
@@ -161,11 +210,15 @@ func evmBlock() {
 		{"both kinds of price", fmt.Sprintf(`{"from":"%s","to":"%s","gasPrice":"0x1","maxFeePerGas":"0x2"}`, richAddr, fresh), 0},
 		{"more wei than there is", fmt.Sprintf(`{"from":"%s","to":"%s","value":"0xffffffffffffffffffffffff"}`, poorAddr, fresh), 0},
 		{"a revert", fmt.Sprintf(`{"from":"%s","to":"%s","data":"%s"}`, poorAddr, token, hex(call("transfer", fresh, new(big.Int).Lsh(one, 200)))), 0},
+		{"a token leaves for the bank", fmt.Sprintf(`{"from":"%s","to":"%s","data":"%s"}`, richAddr, funtoken,
+			hex(must(embeds.SmartContract_FunToken.ABI.Pack("sendToBank", token, big.NewInt(7), sdk.AccAddress(fresh[:]).String())))), 0},
 		{"a creation", fmt.Sprintf(`{"from":"%s","data":"%s"}`, richAddr, hex(erc20.Bytecode)), 0},
 		{"the block", fmt.Sprintf(`{"from":"%s","data":"%s"}`, richAddr, hex(environment(false))), 0},
 		{"a little gas", fmt.Sprintf(`{"from":"%s","to":"%s","gas":"0x7530","data":"%s"}`, richAddr, token, hex(call("transfer", fresh, one))), 0},
 		{"too little gas", fmt.Sprintf(`{"from":"%s","to":"%s","gas":"0x100"}`, richAddr, fresh), 0},
 		{"a cap on gas", fmt.Sprintf(`{"from":"%s","to":"%s","data":"%s"}`, richAddr, token, hex(call("transfer", fresh, one))), 30_000},
+		{"a price", fmt.Sprintf(`{"to":"%s","data":"%s"}`, prices, hex(asks[0].data)), 0},
+		{"a pair without a price", fmt.Sprintf(`{"data":"%s"}`, hex(noPrice)), 0},
 		{"no arguments", `{}`, 0},
 		{"no JSON", `nope`, 0},
 	} {
@@ -178,6 +231,43 @@ func evmBlock() {
 		ask("estimate: "+a.name, "EstimateGas", req)
 	}
 	out.write()
+}
+
+// oracleAdapter makes the contract that the oracle precompile asks.
+func oracleAdapter(c *testapp.HashChain) {
+	contracts := wasmkeeper.NewDefaultPermissionKeeper(&c.App.WasmKeeper)
+	owner := c.Addr(0)
+	codeID, _, err := contracts.Create(c.Ctx(), owner, oracle.XOracleAdapterWasm, nil)
+	if err != nil {
+		panic(err)
+	}
+	msg := must(json.Marshal(oracle.XOracleAdapterInstantiateMsg{
+		Owner: owner.String(),
+		Mode:  oracle.XOracleAdapterFixtureMode(),
+		LegacyMappings: []oracle.XOracleAdapterLegacyMapping{
+			{Symbol: "ubtc:uusd", TokenIndex: 3}, {Symbol: "unibi:uusd", TokenIndex: 49},
+		},
+	}))
+	address, _, err := contracts.Instantiate(c.Ctx(), codeID, owner, owner, msg, "x-oracle", nil)
+	params := c.App.EvmKeeper.GetParams(c.Ctx())
+	params.WasmPlugins = []evm.WasmPlugin{{Name: evm.WasmPluginNameXOracle, Addr: must(address, err).String()}}
+	if err := c.App.EvmKeeper.SetParams(c.Ctx(), params); err != nil {
+		panic(err)
+	}
+}
+
+// relay is init code that calls to with data and deploys what it got back.
+func relay(to gethcommon.Address, data []byte) []byte {
+	const size = 53
+	code := []byte{0x61, byte(len(data) >> 8), byte(len(data)), 0x60, size, 0x5f, 0x39} // CODECOPY
+	code = append(code, 0x5f, 0x5f, 0x61, byte(len(data)>>8), byte(len(data)), 0x5f, 0x5f, 0x73)
+	code = append(code, to[:]...)
+	code = append(code, 0x62, 0x04, 0x93, 0xe0, 0xf1, 0x50)             // CALL with 300,000 gas, POP
+	code = append(code, 0x3d, 0x5f, 0x5f, 0x3e, 0x3d, 0x5f, 0xf3, 0, 0) // RETURNDATACOPY, RETURN
+	if len(code) > size {
+		panic("the data does not follow the code")
+	}
+	return append(append(code, make([]byte, size-len(code))...), data...)
 }
 
 // environment is init code that puts what it sees of the block in slots 0 to 9,

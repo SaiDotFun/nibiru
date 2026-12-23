@@ -12,23 +12,25 @@ use nibiru_node_ante::{
 };
 use nibiru_node_evm::{
     end_block, execute_ethereum_tx, BlockConfig, BlockProgress, EthereumTx,
-    EthereumTxError, FunToken, Message, MessageError, Precompile,
-    PrecompileCall, PrecompileOutput,
+    EthereumTxError, FunToken, Message, MessageError, OraclePrecompile,
+    Precompile, PrecompileCall, PrecompileOutput, WasmError, WasmState,
 };
 use nibiru_node_fees::{
     effective_gas_price, sdk, NativeBank, TxGas, BASE_FEE_WEI, U256,
 };
-use nibiru_node_store::store_key;
+use nibiru_node_store::{store_key, Overlay};
 use nibiru_node_tx::{DecodedTx, EthTx, EthTxKind, GasKind};
 use nibiru_node_types::{
     self as types, AnyMsg, BlockCtx, Event, ExecResult, GasMeter, KvRead,
     KvWrite,
 };
+use nibiru_node_wasm_host::{self as wasm, keys, Ctx, State, WasmHost};
+use nibiru_std::proto::eth::evm::Params;
 use nibiru_std::proto::nibiru::sudo::ZeroGasActors;
 use prost::Message as _;
-use revm::primitives::{address, keccak256, Address, B256};
+use revm::primitives::{address, Address, B256};
 
-use crate::block::{header, Env};
+use crate::block::{header, staking_records, Env};
 use crate::evm_query::hex_address;
 use crate::modules::{sudo_key, Modules};
 use crate::{Error, Result};
@@ -36,8 +38,11 @@ use crate::{Error, Result};
 pub(crate) const MSG_ETHEREUM_TX: &str = "/eth.evm.v1.MsgEthereumTx";
 /// What a transaction pays when it fails before its own cost is known.
 const TX_GAS: u64 = 21_000;
-const ORACLE: Address = address!("0000000000000000000000000000000000000801");
-const WASM: Address = address!("0000000000000000000000000000000000000802");
+/// Precompiles of the Go node that this node does not have yet. A block that
+/// calls one gives another result here, so a comparison should name it.
+// shortcut: empty this once the Wasm adapter is in.
+pub const UNPORTED_PRECOMPILES: [Address; 1] =
+    [address!("0000000000000000000000000000000000000802")];
 
 /// The EVM's part of a block.
 #[derive(Clone, Debug, Default)]
@@ -64,7 +69,6 @@ impl EvmBlock {
 
 /// A precompile that this node does not have yet. A call to it fails, which is
 /// another result than the Go node gives.
-// shortcut: remove once the oracle precompile and the Wasm adapter are in.
 struct Unported(Address);
 
 impl Precompile for Unported {
@@ -97,19 +101,53 @@ fn new_limits_apply(state: &dyn KvRead, ctx: &BlockCtx) -> types::Result<bool> {
     Ok(ctx.height > u64::from_be_bytes(height))
 }
 
+pub(crate) fn params_key() -> Vec<u8> {
+    store_key("evm", &[&[3][..], &[0; 8]].concat())
+}
+
+/// Go adds the operations of these EIPs to the interpreter, which this node
+/// cannot. The list is empty unless governance changes it.
+fn check_extra_eips(state: &dyn KvRead) -> types::Result<()> {
+    let bytes = state.get(&params_key())?.unwrap_or_default();
+    let params = Params::decode(&bytes[..]).map_err(|e| {
+        types::Error::Store(format!("corrupt EVM parameters: {e}"))
+    })?;
+    if params.extra_eips.is_empty() {
+        return Ok(());
+    }
+    Err(types::Error::Store(format!(
+        "this node cannot run the EVM with extra_eips {:?}",
+        params.extra_eips
+    )))
+}
+
+/// Who the sudo module exempts from fees. The sudo contract keeps them as JSON.
+pub(crate) fn zero_gas_actors(
+    state: &dyn KvRead,
+) -> types::Result<ZeroGasActors> {
+    if let Some(contract) = state.get(&keys::x_contract("x/sudo"))? {
+        let item = [&keys::contract_store(&contract)[..], b"zero_gas_actors"];
+        // Go goes on without actors if the contract's record is corrupt.
+        return Ok(state
+            .get(&item.concat())?
+            .and_then(|json| serde_json::from_slice(&json).ok())
+            .unwrap_or_default());
+    }
+    // In the module's own record, which only this node writes, that is a fault.
+    let bytes = state.get(&sudo_key(2))?.unwrap_or_default();
+    ZeroGasActors::decode(&bytes[..]).map_err(|e| {
+        types::Error::Store(format!("corrupt zero-gas actors: {e}"))
+    })
+}
+
 /// Whether calls to this contract cost nothing.
 pub(crate) fn is_zero_gas(
     state: &dyn KvRead,
     to: Option<Address>,
 ) -> types::Result<bool> {
-    let (Some(to), Some(bytes)) = (to, state.get(&sudo_key(2))?) else {
-        return Ok(false);
-    };
-    let actors = ZeroGasActors::decode(&bytes[..]).map_err(|e| {
-        types::Error::Store(format!("corrupt zero-gas actors: {e}"))
-    })?;
-    let mut contracts = actors.always_zero_gas_contracts.iter();
-    Ok(contracts.any(|text| hex_address(text) == Some(to)))
+    let Some(to) = to else { return Ok(false) };
+    let contracts = zero_gas_actors(state)?.always_zero_gas_contracts;
+    Ok(contracts.iter().any(|text| hex_address(text) == Some(to)))
 }
 
 /// Zero for a header that consensus would refuse, as in Go.
@@ -123,9 +161,10 @@ pub(crate) fn validator_account(
     state: &dyn KvRead,
     consensus_address: &[u8],
 ) -> types::Result<Option<Vec<u8>>> {
+    let records = staking_records(state)?;
     let record = |prefix: u8, address: &[u8]| {
-        let key = [&[prefix, address.len() as u8], address].concat();
-        state.get(&store_key("staking", &key))
+        let length = address.len() as u8;
+        state.get(&[&records, &[prefix, length][..], address].concat())
     };
     let Some(operator) = record(0x22, consensus_address)? else {
         return Ok(None);
@@ -133,9 +172,40 @@ pub(crate) fn validator_account(
     Ok(record(0x21, &operator)?.map(|_| operator))
 }
 
+/// The account of the block's proposer, or zero.
+fn coinbase(state: &dyn KvRead, ctx: &BlockCtx) -> types::Result<Address> {
+    let operator = validator_account(state, &ctx.proposer)?.unwrap_or_default();
+    // Like geth's BytesToAddress: the last 20 bytes, padded on the left.
+    let last = &operator[operator.len().saturating_sub(20)..];
+    Ok(Address::left_padding_from(last))
+}
+
+/// The query of a contract, for the oracle precompile.
+fn query_contract(
+    host: &WasmHost,
+    state: WasmState<'_>,
+    contract: &[u8],
+    msg: &[u8],
+) -> std::result::Result<Vec<u8>, WasmError> {
+    let mut store = Overlay::new(&*state.store as &dyn KvRead);
+    let run = &mut State {
+        store: &mut store,
+        gas: state.gas,
+        events: state.events,
+    };
+    host.query_smart(&Ctx::new(state.block), run, contract, msg)
+        .map_err(|e| match e {
+            wasm::Error::OutOfGas => WasmError::OutOfGas,
+            wasm::Error::Abci { message, .. } => WasmError::Failed(message),
+            wasm::Error::Panic(text) => WasmError::Panicked(text),
+            wasm::Error::Store(e) => WasmError::Node(types::Error::Store(e)),
+        })
+}
+
 /// Calls `run` with what a block fixes for its Ethereum transactions
 /// (`Keeper.NewEVM`). `gas_limit` is the block's.
 pub(crate) fn with_block<T>(
+    host: &WasmHost,
     state: &dyn KvRead,
     ctx: &BlockCtx,
     running: Option<&Header>,
@@ -150,8 +220,8 @@ pub(crate) fn with_block<T>(
             stored.as_ref()
         }
     };
-    let time = ctx.time_unix_nanos.to_be_bytes();
-    let coinbase = validator_account(state, &ctx.proposer)?;
+    check_extra_eips(state)?;
+    let coinbase = coinbase(state, ctx)?;
 
     // The EVM cannot report a failed read, so it is kept for after the run.
     let fault = RefCell::new(None);
@@ -167,19 +237,20 @@ pub(crate) fn with_block<T>(
         found.map_or(B256::ZERO, |h| header_hash(&h))
     };
     let limits = new_limits_apply(state, ctx)?;
-    let precompiles: [&dyn Precompile; 3] =
-        [&FunToken, &Unported(ORACLE), &Unported(WASM)];
+    let oracle = OraclePrecompile {
+        query: &|state, contract, msg| {
+            query_contract(host, state, contract, msg)
+        },
+    };
+    let unported = UNPORTED_PRECOMPILES.map(Unported);
+    let mut precompiles: Vec<&dyn Precompile> = vec![&FunToken, &oracle];
+    precompiles.extend(unported.iter().map(|p| p as &dyn Precompile));
     let result = run(&BlockConfig {
         ctx: ctx.clone(),
         evm_chain_id: eth_chain_id(&ctx.chain_id),
-        // Like geth's BytesToAddress: the last 20 bytes, padded on the left.
-        coinbase: coinbase.map_or(Address::ZERO, |a| {
-            let last = &a[a.len().saturating_sub(20)..];
-            Address::left_padding_from(last)
-        }),
+        coinbase,
         gas_limit,
         base_fee_wei: BASE_FEE_WEI.to::<u64>(),
-        prevrandao: keccak256([&time[..], &ctx.last_commit_hash].concat()),
         block_hash: &block_hash,
         bank: &NativeBank,
         precompiles: &precompiles,
@@ -213,14 +284,13 @@ fn message(tx: &EthTx, from: [u8; 20]) -> Message {
     }
 }
 
-/// `MsgEthereumTx.ValidateBasic`, for a message of any transaction.
-pub(crate) fn validate(tx: &DecodedTx, msg: &AnyMsg) -> Result<()> {
-    let alone = DecodedTx {
-        messages: vec![msg.clone()],
-        ..tx.clone()
-    };
-    alone.eth_msg()?.validate(GasKind::Default)?;
-    Ok(())
+/// `MsgEthereumTx.ValidateBasic`, wherever the message comes from.
+pub(crate) fn validate(msg: &AnyMsg) -> nibiru_node_tx::Result<()> {
+    // shortcut: the tx crate decodes this message only in a transaction. Call
+    // `MsgEthereumTx::decode` once it is public.
+    let mut alone = nibiru_node_tx::decode(&[])?;
+    alone.messages = vec![msg.clone()];
+    alone.eth_msg()?.validate(GasKind::Default).map(drop)
 }
 
 impl Modules {
@@ -295,8 +365,13 @@ impl Modules {
         let state: &dyn KvRead = &*store;
         let mut progress = env.evm.progress.clone();
         let running = env.evm.header.as_ref();
-        let outcome =
-            with_block(state, &env.ctx, running, env.gas.limit(), |block| {
+        let outcome = with_block(
+            &self.wasm,
+            state,
+            &env.ctx,
+            running,
+            env.gas.limit(),
+            |block| {
                 let tx = EthereumTx {
                     msg,
                     hash: eth.hash.into(),
@@ -311,7 +386,8 @@ impl Modules {
                     ante_events: admitted.events.len(),
                 };
                 execute_ethereum_tx(state, block, &mut progress, &tx)
-            });
+            },
+        );
         env.evm.next = Some(progress);
         let outcome = outcome?.map_err(|e| {
             failure(e).context("failed to execute message; message index: 0")

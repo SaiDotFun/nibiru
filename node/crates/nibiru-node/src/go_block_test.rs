@@ -8,12 +8,22 @@ use std::path::{Path, PathBuf};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use nibiru_bft_proto::types::Header;
 use nibiru_node_abci::{abci::*, Application};
+use nibiru_node_fees::TxGas;
 use nibiru_node_store::{split_store_key, store_key, FlatStore};
-use nibiru_node_types::{Batch, KvRead, StateStore};
+use nibiru_node_types::{
+    Batch, BlockCtx, GasMeter, KvRead, KvWrite, MemStore, StateStore,
+};
+use nibiru_node_wasm_host::{self as wasm, Chain, ChainQuery, Ctx};
+use nibiru_std::cw::{BankQuery, Binary};
+use nibiru_std::proto::cosmos::base::abci::v1beta1::TxMsgData;
+use nibiru_std::proto::eth::evm::{EthCallRequest, MsgEthereumTxResponse};
 use prost::Message;
 use serde::Deserialize;
+use serde_json::value::RawValue;
+use sha2::{Digest, Sha256};
 
-use crate::{Config, NodeApp, STORES};
+use crate::modules::{Modules, NodeChain};
+use crate::{genesis, Config, NodeApp, STORES};
 
 #[derive(Deserialize)]
 struct File {
@@ -25,6 +35,37 @@ struct File {
     end: String,
     #[serde(default)]
     queries: Vec<Query>,
+    /// Transactions for the next block that call the Wasm precompile.
+    #[serde(default)]
+    wasm_calls: Vec<String>,
+    /// Queries of contracts, on the state before the block.
+    #[serde(default)]
+    contract_queries: Vec<ContractQuery>,
+    /// The Wasm section that Go exports from the state before the block, with
+    /// a role for one contract. The test adds the codes' bytes.
+    #[serde(default)]
+    wasm_genesis: String,
+    /// The records of that role.
+    #[serde(default)]
+    role_records: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+struct ContractQuery {
+    request: Box<RawValue>,
+    #[serde(default)]
+    answer: String,
+    #[serde(default)]
+    error: String,
+    gas: u64,
+}
+
+/// A request in the JSON of `cosmwasm_std::QueryRequest`.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Request {
+    Bank(BankQuery),
+    Stargate { path: String, data: Binary },
 }
 
 /// A query of the state after the block.
@@ -139,9 +180,10 @@ fn replay(dir: &Path, file: &File) -> NodeApp {
     store.commit(1, start).unwrap();
     let hackatom =
         std::fs::read(repo().join("x/wasm/testdata/hackatom.wasm")).unwrap();
-    // Every block asks the first for a due upgrade and the second for the
+    let oracle = std::fs::read(repo().join("x/oracle/x_oracle.wasm")).unwrap();
+    // Every block asks the second for a due upgrade and the third for the
     // consensus parameters.
-    let codes = [hackatom, code("upgrade"), code("consensus")];
+    let codes = [hackatom, code("upgrade"), code("consensus"), oracle];
     let config = Config {
         wasm_dir: dir.join("wasm"),
         min_gas_prices: vec![],
@@ -344,4 +386,185 @@ fn invalid_ethereum_transactions_and_queries_get_a_code() {
         };
         assert_ne!(app.query(request).unwrap().code, 0, "{method}");
     }
+}
+
+/// No call of a client may stop the node, not even one that it cannot run. The
+/// second transaction ignores that its call failed.
+#[test]
+fn a_call_of_a_missing_precompile_fails_with_a_result() {
+    let file = recorded_evm();
+    let dir = tempfile::tempdir().unwrap();
+    let app = replay(dir.path(), &file);
+    let header = Header {
+        height: 3,
+        ..Header::decode(&b64(&file.header)[..]).unwrap()
+    };
+    let [missing] = crate::UNPORTED_PRECOMPILES;
+    let text = format!("no precompile {missing} in this node");
+    let vm_error = |tx: &str| {
+        let block = app
+            .finalize_block(RequestFinalizeBlock {
+                txs: vec![b64(tx).into()],
+                height: 3,
+                time: header.time.clone(),
+                header: Some(header.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        let [result] = &block.tx_results[..] else {
+            panic!("{} results", block.tx_results.len())
+        };
+        assert_eq!(result.code, 0, "{}", result.log);
+        let data = TxMsgData::decode(&result.data[..]).unwrap();
+        let answer = &data.msg_responses[0].value[..];
+        MsgEthereumTxResponse::decode(answer).unwrap().vm_error
+    };
+    let [direct, hidden] = &file.wasm_calls[..] else {
+        panic!("{} calls", file.wasm_calls.len())
+    };
+    // Neither block is committed, so both run on the same state.
+    assert_eq!(vm_error(hidden), "");
+    assert!(vm_error(direct).contains(&text));
+    app.commit(RequestCommit {}).unwrap();
+    assert_eq!(app.store().height(), 3);
+
+    let request = EthCallRequest {
+        args: format!(r#"{{"to":"{missing}"}}"#).into(),
+        gas_cap: 1_000_000,
+        ..Default::default()
+    };
+    let answer = app
+        .query(RequestQuery {
+            path: "/eth.evm.v1.Query/EthCall".into(),
+            data: request.encode_to_vec().into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let answer = MsgEthereumTxResponse::decode(&answer.value[..]).unwrap();
+    assert!(answer.vm_error.contains(&text), "{}", answer.vm_error);
+}
+
+/// Contracts get Go's answers and errors, and pay Go's gas.
+#[test]
+fn contracts_get_the_answers_of_the_go_node() {
+    let mut state = MemStore::default();
+    for (key, value) in recorded_state() {
+        state.set(&key, &value).unwrap();
+    }
+    let block = BlockCtx::default();
+    // Go answers these too. They are not ported yet.
+    let missing = [
+        "/cosmos.bank.v1beta1.Query/Params",
+        "/cosmos.auth.v1beta1.Query/Params",
+        "/cosmos.bank.v1beta1.Query/DenomMetadata",
+    ];
+    let mut wrong = vec![];
+    let queries = recorded().contract_queries;
+    assert!(!queries.is_empty());
+    for query in &queries {
+        if missing
+            .iter()
+            .any(|path| query.request.get().contains(path))
+        {
+            continue;
+        }
+        let request = match serde_json::from_str(query.request.get()).unwrap() {
+            Request::Bank(query) => ChainQuery::Bank(query),
+            Request::Stargate { path, data } => ChainQuery::Stargate {
+                path,
+                data: data.into(),
+            },
+        };
+        let gas = &mut TxGas::finite(1_000_000);
+        let ctx = &Ctx::new(&block);
+        let (answer, error) =
+            match NodeChain::default().query(ctx, &mut state, gas, &request) {
+                Ok(answer) => (String::from_utf8(answer).unwrap(), "".into()),
+                Err(wasm::Error::Panic(_)) => ("".into(), "panic".into()),
+                Err(wasm::Error::Abci {
+                    system: Some(system),
+                    ..
+                }) => ("".into(), serde_json::to_string(&system).unwrap()),
+                Err(wasm::Error::Abci {
+                    codespace, code, ..
+                }) => {
+                    let text = format!("codespace: {codespace}, code: {code}");
+                    ("".into(), text)
+                }
+                Err(error) => ("".into(), error.to_string()),
+            };
+        let ours = (&answer, &error, gas.used());
+        let gos = (&query.answer, &query.error, query.gas);
+        if ours != gos {
+            wrong.push(format!(
+                "{}\n  go:   {gos:?}\n  rust: {ours:?}",
+                query.request
+            ));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of {}:\n{}",
+        wrong.len(),
+        queries.len(),
+        wrong.join("\n")
+    );
+}
+
+/// The import writes the records that the Go node had when it exported them.
+#[test]
+fn the_wasm_section_of_a_go_genesis_restores_every_record() {
+    let file = recorded();
+    let read = |path| std::fs::read(repo().join(path)).unwrap();
+    let codes = [
+        read("x/wasm/testdata/hackatom.wasm"),
+        code("upgrade"),
+        code("consensus"),
+    ];
+    let mut genesis = file.wasm_genesis;
+    // The codes have no bytes in the file. Their hashes say which is which.
+    for code in &codes {
+        let hash = STANDARD.encode(Sha256::digest(code));
+        let at = genesis.find(&hash).expect("a code of this chain");
+        let bytes = format!("\"code_bytes\":\"{}\"", STANDARD.encode(code));
+        let rest = genesis.split_off(at);
+        genesis += &rest.replacen("\"code_bytes\":null", &bytes, 1);
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let config = wasm::Config {
+        dir: dir.path().into(),
+        memory_cache_mib: 100,
+        authority: "".into(),
+    };
+    let modules = Modules::new(config, vec![]).unwrap();
+    let mut state = MemStore::default();
+    let sections = format!("{{\"wasm\":{genesis}}}");
+    genesis::init(&mut state, &modules.wasm, &sections).unwrap();
+
+    let mut want: BTreeMap<_, _> = recorded_state()
+        .into_iter()
+        .filter(|(key, _)| split_store_key(key).unwrap().0 == "wasm")
+        .collect();
+    for (key, value) in &file.role_records {
+        want.insert(state_key(key), b64(value));
+    }
+    // An export leaves out the block's transaction counter.
+    want.remove(&wasm::keys::tx_counter());
+    let got: BTreeMap<_, _> = state
+        .range(None, None, false)
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let names = |m: &BTreeMap<Vec<u8>, Vec<u8>>,
+                 other: &BTreeMap<Vec<u8>, Vec<u8>>| {
+        let differ = m.iter().filter(|(k, v)| other.get(*k) != Some(v));
+        differ.map(|(k, _)| name(k)).collect::<Vec<_>>()
+    };
+    assert_eq!(names(&want, &got), Vec::<String>::new(), "of Go");
+    assert_eq!(names(&got, &want), Vec::<String>::new(), "of Rust");
+
+    // A second import must not write over the first.
+    let again = genesis::init(&mut state, &modules.wasm, &sections).unwrap_err();
+    assert!(again.to_string().contains("duplicate record"), "{again}");
 }

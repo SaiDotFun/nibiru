@@ -18,7 +18,7 @@ use crate::block::{
 };
 use crate::modules::Modules;
 use crate::steps::{Block, Steps};
-use crate::{genesis, QueryState, TxResult};
+use crate::{genesis, genesis_contracts, QueryState, TxResult};
 
 /// The stores that the Go node commits (`app/app.go`). All of them count for
 /// the app hash, also those that this node leaves empty.
@@ -281,14 +281,20 @@ impl Application for NodeApp {
             .map_err(|e| types::Error::Invalid(format!("genesis: {e}")))?;
         genesis::init(&mut state, &self.modules.wasm, sections)
             .map_err(|e| types::Error::Invalid(format!("genesis: {e}")))?;
-        let batch = state.into_batch();
-
         let started = Header {
             chain_id: request.chain_id.into(),
             time: request.time,
+            // Go's genesis has the height 0, unless the chain starts later.
+            height: match request.initial_height {
+                ..=1 => 0,
+                later => later,
+            },
             ..Default::default()
         };
         let ctx = block_ctx(&started)?;
+        genesis_contracts::create(&mut state, &self.modules.wasm, &ctx)
+            .map_err(|e| types::Error::Invalid(format!("genesis: {e}")))?;
+        let batch = state.into_batch();
         *lock(&self.check)? =
             Check::new(QueryState { ctx, view }, batch.clone())?;
         let initial_height =

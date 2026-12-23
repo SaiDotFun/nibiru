@@ -5,17 +5,18 @@
 //! operations is part of the behavior.
 
 use crate::abi::{self, Type, Value};
-use crate::address::bech32_error;
+use crate::address::{parse_bech32, parse_hex};
 use crate::exec::{Evm, MessageError};
 use crate::journal::{EVM_MODULE, EVM_READONLY};
 use crate::layout::{self, EVM};
-use crate::method::{self, take, Context, Fail, Method, Outcome, Run};
+use crate::method::{self, take, Context, Fail, Method, Named, Outcome, Run};
 use crate::precompile::{
     Precompile, PrecompileCall, PrecompileOutput, FUNTOKEN,
 };
+use crate::text;
 use nibiru_node_fees::{
     self as fees, bech32_address, check_recipient, check_send_enabled,
-    parse_bech32_address, validate_denom, Accounts, Bank, Coin,
+    validate_denom, Accounts, Bank, Coin,
 };
 use nibiru_node_store::store_key;
 use nibiru_node_types::{GasMeter, KvRead, Result};
@@ -107,7 +108,7 @@ impl Precompile for FunToken {
             self,
             FUNTOKEN,
             "precompileFunToken",
-            false,
+            Named::Queries,
             &methods,
         )
     }
@@ -118,20 +119,10 @@ fn parse_address(text: &str) -> std::result::Result<Vec<u8>, String> {
     if let Some(a) = parse_hex(text) {
         return Ok(a.to_vec());
     }
-    parse_bech32_address(text)
+    parse_bech32(text)
         .ok()
         .filter(|a| matches!(a.len(), 20 | 32))
         .ok_or_else(|| "invalid EVM or Nibiru address".into())
-}
-
-/// `common.IsHexAddress`: the prefix is optional, and any case is fine.
-fn parse_hex(text: &str) -> Option<Address> {
-    let digits = text
-        .strip_prefix("0x")
-        .or_else(|| text.strip_prefix("0X"))
-        .unwrap_or(text);
-    let raw = revm::primitives::hex::decode(digits).ok()?;
-    (digits.len() == 40).then(|| Address::from_slice(&raw))
 }
 
 impl<'e> Run<'_, 'e, FunToken> {
@@ -205,7 +196,15 @@ impl<'e> Run<'_, 'e, FunToken> {
     }
 
     fn by_denom(&mut self, denom: &str) -> Outcome<Vec<Mapping>> {
-        self.mappings(7, &[denom.as_bytes(), &[0]].concat())
+        let mut key = text::to_bytes(denom);
+        if let Some(i) = key.iter().position(|b| *b == 0) {
+            // Go's key encoder panics.
+            return Err(Fail::Silent(format!(
+                "unexpected panic in precompile: invalid StringKey: invalid null character at index {i}: {denom}"
+            )));
+        }
+        key.push(0);
+        self.mappings(7, &key)
     }
 
     /// Calls a token contract. The caller of the precompile does not pay for
@@ -240,8 +239,8 @@ impl<'e> Run<'_, 'e, FunToken> {
     fn unpack(t: Type, output: &[u8]) -> Outcome<Value> {
         if !output.len().is_multiple_of(32) {
             return Err(Fail::Reason(format!(
-                "abi: improperly formatted output: \"{}\" - Bytes: {}",
-                output.escape_ascii(),
+                "abi: improperly formatted output: {} - Bytes: {}",
+                text::quote(&text::from_bytes(output)),
                 format!("{output:?}").replace(',', "")
             )));
         }
@@ -461,11 +460,11 @@ impl<'e> Run<'_, 'e, FunToken> {
         let invalid = || "invalid method args".to_string();
         let given = match parse_hex(&who) {
             Some(a) => a.to_vec(),
-            None => parse_bech32_address(&who).map_err(|_| {
+            None => parse_bech32(&who).map_err(|e| {
                 format!(
-                    "{}: could not parse address as Nibiru Bech32 or Ethereum hexadecimal: {{ given: {who:?}, Ethereum error: address '{who}' is not a valid ethereum hex address: invalid address, bech32 error: {} }}",
+                    "{}: could not parse address as Nibiru Bech32 or Ethereum hexadecimal: {{ given: {}, Ethereum error: address '{who}' is not a valid ethereum hex address: invalid address, bech32 error: {e} }}",
                     invalid(),
-                    bech32_error(&who)
+                    text::quote(&who),
                 )
             })?,
         };

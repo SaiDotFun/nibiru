@@ -16,8 +16,9 @@ use serde::Deserialize;
 use serde_json::{json, value::RawValue, Value};
 
 use crate::block::STAKING;
-use crate::mint::{event, module_account};
-use crate::steps::{distribution_events, slashing_events, sudo};
+use crate::messages::read_module_account;
+use crate::mint::event;
+use crate::steps::{distribution_events, slashing_events, sudo_text};
 
 const UNKNOWN_ADDRESS: Code = Code {
     codespace: "sdk",
@@ -102,9 +103,12 @@ impl EffectCoin {
 }
 
 /// Applies one custom message of the contract registered for `role`.
+// The arguments of `Chain::role_effect`, which calls this.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_role_effect(
     host: &WasmHost,
     ctx: &Ctx,
+    signer: Option<&[u8]>,
     store: &mut dyn KvWrite,
     gas: &mut dyn GasMeter,
     events: &mut Vec<Event>,
@@ -125,7 +129,7 @@ pub(crate) fn apply_role_effect(
     });
     run_hooks(host, ctx, store, gas, events, &hooks.collect::<Vec<_>>())?;
     for effect in &msg.staking {
-        apply_effect(ctx.signer(), store, gas, events, effect)?;
+        apply_effect(signer, store, gas, events, effect)?;
     }
     Ok(())
 }
@@ -184,26 +188,28 @@ fn run_hooks(
     if hooks.is_empty() {
         return Ok(());
     }
-    let mut call = |role: &str, msg: &Value| {
+    let mut call = |role: &str, msg: &str| {
         let key = keys::x_contract(role);
-        let contract = GasKv::new(&mut *store, &mut *gas).get(&key)?;
+        let contract = store.get(&key)?;
         let contract = contract.ok_or_else(|| {
             wasm::Error::undefined(format!("no contract registered for {role}"))
         })?;
-        let (_, events) = sudo(host, store, ctx, &contract, gas, msg)?;
+        let (_, events) = sudo_text(host, store, ctx, &contract, gas, msg)?;
         Ok::<_, wasm::Error>((encode_address(&contract), events))
     };
     // shortcut: the recorded contracts take one hook in each call. Send
     // `{"hooks":{"hooks":[..]}}` once a trace has contracts that know it.
     for hook in hooks {
-        let msg = json!({ "hook": hook });
+        // Go passes the text on: the order of its keys costs gas.
+        let msg = format!(r#"{{"hook":{}}}"#, hook.get());
         events.extend(distribution_events(call("x/distribution", &msg)?.1));
     }
     for hook in hooks {
         let hook: Value = serde_json::from_str(hook.get())
             .map_err(|e| sdk::INVALID_REQUEST.wrap(e.to_string()))?;
         if !hook["after_validator_bonded"].is_null() {
-            let (contract, own) = call("x/slashing", &json!({ "hook": hook }))?;
+            let msg = json!({ "hook": hook }).to_string();
+            let (contract, own) = call("x/slashing", &msg)?;
             events.extend(slashing_events(&contract, own));
         }
     }
@@ -235,7 +241,8 @@ fn apply_effect(
             }
             let (to, account) = pool_account(bank, pool)?;
             for coin in &coins {
-                let balance = NativeBank.balance(bank, &from, &coin.denom)?;
+                // Moving the coins pays for this read.
+                let balance = NativeBank.balance(&*store, &from, &coin.denom)?;
                 if balance < coin.amount {
                     let balance = Coin::new(coin.denom.clone(), balance);
                     return Err(sdk::INSUFFICIENT_FUNDS.wrap(format!(
@@ -243,6 +250,7 @@ fn apply_effect(
                     )));
                 }
             }
+            let bank = &mut GasKv::new(store, gas);
             let [spent, received] = move_coins(bank, &from, &to, &coins)?;
             let wei = wei_change("bank.DelegateCoins", &account, &from);
             events.extend([spent, wei, received]);
@@ -264,13 +272,13 @@ fn apply_effect(
         Effect::MovePool { to, amount } => {
             let from = module_address(other_pool(to)?);
             let coins = amount.coins()?;
-            let to = module_account(bank, to)?;
+            let to = read_module_account(bank, to)?;
             events.extend(NativeBank.send(bank, &from, &to, &coins)?);
         }
         Effect::Burn { pool, amount } => {
             other_pool(pool)?;
             let coins = amount.coins()?;
-            let from = module_account(bank, pool)?;
+            let from = read_module_account(bank, pool)?;
             events.extend(NativeBank.burn(bank, &from, &coins)?);
         }
         Effect::Hook(_) => {}
@@ -299,7 +307,7 @@ fn pool_account(
     pool: &str,
 ) -> wasm::Result<([u8; 20], String)> {
     // Go reads the account twice when it delegates or undelegates.
-    let address = module_account(store, pool)?;
+    let address = read_module_account(store, pool)?;
     let Some(Account::Module(account)) = Accounts::get(store, &address)? else {
         return Err(wasm::Error::Store(format!("{pool} is no module account")));
     };
@@ -314,21 +322,18 @@ fn pool_account(
     Ok((address, text))
 }
 
-/// Moves coins with only the events `coin_spent` and `coin_received`.
-/// shortcut: `send` also looks the recipient up, which costs gas that a
-/// delegation does not pay in Go. Use the bank's two halves once they are
-/// public.
+/// Moves coins without looking the recipient up: Go does not either when it
+/// delegates or undelegates, and the read would cost gas.
 fn move_coins(
     store: &mut dyn KvWrite,
     from: &[u8],
     to: &[u8],
     coins: &[Coin],
 ) -> wasm::Result<[Event; 2]> {
-    let mut events = NativeBank.send(store, from, to, coins)?.into_iter();
-    match (events.next(), events.next()) {
-        (Some(spent), Some(received)) => Ok([spent, received]),
-        _ => Err(wasm::Error::Store("a transfer without events".into())),
-    }
+    Ok([
+        NativeBank.sub_coins(store, from, coins)?,
+        NativeBank.add_coins(store, to, coins)?,
+    ])
 }
 
 fn wei_change(reason: &str, pool: &str, delegator: &[u8]) -> Event {

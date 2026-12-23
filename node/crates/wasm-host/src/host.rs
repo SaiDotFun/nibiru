@@ -105,10 +105,12 @@ pub trait Chain: Send + Sync {
     ) -> Result<()>;
 
     /// Applies a native operation from the contract registered for `role` in
-    /// any other call. [`Ctx::signer`] tells who signed the call.
+    /// any other call. `signer` is who signed the call of exactly this
+    /// contract, if [`WasmHost::call_role`] was given one.
     fn role_effect(
         &self,
         ctx: &Ctx,
+        signer: Option<&[u8]>,
         store: &mut dyn KvWrite,
         gas: &mut dyn GasMeter,
         events: &mut Vec<Event>,
@@ -130,12 +132,14 @@ pub struct Ctx<'a> {
     pub(crate) query_depth: u32,
     pub(crate) callback: Option<&'a Callback<'a>>,
     pub(crate) role_call: Option<&'a RoleCall<'a>>,
+    /// Who signed the call of the running contract. Whatever that contract
+    /// starts has no signer, not even a call back to itself.
+    pub(crate) signer: Option<&'a [u8]>,
 }
 
 /// A call whose native events are kept apart from the Wasm events.
 pub(crate) struct RoleCall<'a> {
     pub contract: &'a [u8],
-    pub signer: Option<&'a [u8]>,
     pub events: RefCell<Vec<Event>>,
 }
 
@@ -156,6 +160,7 @@ impl<'a> Ctx<'a> {
             query_depth: 0,
             callback: None,
             role_call: None,
+            signer: None,
         }
     }
 
@@ -164,9 +169,12 @@ impl<'a> Ctx<'a> {
         self.callback.map(|call| call.sender)
     }
 
-    /// The signer that [`WasmHost::call_role`] was given.
-    pub fn signer(&self) -> Option<&'a [u8]> {
-        self.role_call.and_then(|call| call.signer)
+    /// For what the running contract starts.
+    pub(crate) fn without_signer(&self) -> Self {
+        Self {
+            signer: None,
+            ..self.clone()
+        }
     }
 
     fn with_policy(&self, policy: Policy) -> Self {
@@ -826,11 +834,11 @@ impl WasmHost {
     ) -> Result<(Option<Vec<u8>>, Vec<Event>)> {
         let call = RoleCall {
             contract,
-            signer,
             events: RefCell::default(),
         };
         let ctx = &Ctx {
             role_call: Some(&call),
+            signer,
             ..ctx.clone()
         };
         let data = match signer {

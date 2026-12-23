@@ -3,7 +3,9 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use k256::ecdsa::{signature::Signer, Signature, SigningKey};
-use nibiru_bft_proto::types::{BlockParams, ConsensusParams};
+use nibiru_bft_proto::types::{
+    BlockParams, ConsensusParams, EvidenceParams, ValidatorParams,
+};
 use nibiru_node_abci::{abci::*, Application};
 use nibiru_node_fees::bech32_address;
 use nibiru_node_tx::PubKey;
@@ -66,7 +68,7 @@ impl Wallet {
         let body = TxBody {
             messages: vec![Any {
                 type_url: type_url.into(),
-                value: msg.encode_to_vec().into(),
+                value: msg.encode_to_vec(),
             }],
             ..Default::default()
         };
@@ -77,7 +79,7 @@ impl Wallet {
         }
         let public = Any {
             type_url: "/cosmos.crypto.secp256k1.PubKey".into(),
-            value: Key { key: self.public() }.encode_to_vec().into(),
+            value: Key { key: self.public() }.encode_to_vec(),
         };
         let single = mode_info::Single { mode: 1 };
         let auth = AuthInfo {
@@ -164,6 +166,17 @@ fn open(dir: &Path, accounts: &[&Wallet]) -> (Arc<NodeApp>, LocalChain) {
         block: Some(BlockParams {
             max_bytes: 5_000_000,
             max_gas: 100_000_000,
+        }),
+        evidence: Some(EvidenceParams {
+            max_age_num_blocks: 302_400,
+            max_age_duration: Some(nibiru_bft_proto::Duration {
+                seconds: 1_814_400,
+                nanos: 0,
+            }),
+            max_bytes: 10_000,
+        }),
+        validator: Some(ValidatorParams {
+            pub_key_types: vec!["ed25519".into()],
         }),
         ..Default::default()
     };
@@ -354,6 +367,20 @@ fn clients_simulate_through_abci_query() {
         app.query(request).unwrap().code
     };
     assert_eq!(failing("/no.such.Query/Method", 0), 6);
+    for path in [
+        "/no.such.Query/Method",
+        "/cosmos.bank.v1beta1.Query/NoSuchMethod",
+        "/cosmos.staking.v1beta1.Query/NoSuchMethod",
+        "/cosmwasm.wasm.v1.Query/NoSuchMethod",
+    ] {
+        let request = RequestQuery {
+            path: path.into(),
+            data: Bytes::from_static(b"\x0a\x02ab"),
+            ..Default::default()
+        };
+        let log = app.query(request).unwrap().log;
+        assert_eq!(log, "unknown query path: unknown request", "{path}");
+    }
     assert_eq!(failing(path, 99), 26);
     assert_eq!(failing(path, -1), 18);
 }
@@ -391,7 +418,7 @@ fn a_proposal_holds_what_its_block_can_run() {
     );
     assert_eq!(
         prepare(&[&first, &second], first.len() as i64 + 10),
-        [first.clone()]
+        std::slice::from_ref(&first)
     );
 
     let process = |txs| {
@@ -466,7 +493,7 @@ fn a_contract_runs_and_survives_a_restart() {
     let init = json!({ "verifier": a.address(), "beneficiary": b.address() });
     let create = wasm::MsgInstantiateContract {
         sender: a.address(),
-        code_id: 1,
+        code_id: 3,
         label: "escrow".into(),
         msg: init.to_string().into_bytes(),
         funds: vec![nibiru_std::proto::cosmos::base::v1beta1::Coin {
@@ -484,7 +511,8 @@ fn a_contract_runs_and_survives_a_restart() {
         .produce(START + 2 * SECOND, vec![store, create])
         .unwrap();
     let stored: wasm::MsgStoreCodeResponse = response(&block.tx_results[0]);
-    assert_eq!(stored.code_id, 1);
+    // The chain's own contracts have the first two, as on a Go node.
+    assert_eq!(stored.code_id, 3);
     let created: wasm::MsgInstantiateContractResponse =
         response(&block.tx_results[1]);
     let contract = created.address;

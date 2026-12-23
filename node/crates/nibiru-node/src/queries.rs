@@ -2,11 +2,13 @@
 //! that live in contracts, whose records Go's adapters read in the same way.
 
 use bech32::{primitives::decode::CheckedHrpstring, Bech32};
-use nibiru_node_fees::sdk;
+use nibiru_node_fees::{sdk, validate_denom};
 use nibiru_node_store::store_key;
 use nibiru_node_types::{KvRead, Record};
 use nibiru_node_wasm_host::keys;
-use nibiru_std::proto::cosmos::bank::v1beta1::QueryDenomsMetadataResponse;
+use nibiru_std::proto::cosmos::bank::v1beta1::{
+    QueryBalanceRequest, QueryDenomsMetadataResponse,
+};
 use nibiru_std::proto::cosmos::base::query::v1beta1::PageResponse;
 use nibiru_std::proto::nibiru::{inflation, sudo};
 use prost::Message;
@@ -164,6 +166,36 @@ pub(crate) fn status(code: &str, message: impl std::fmt::Display) -> Error {
     .into()
 }
 
+/// Refuses what Go's handlers refuse before they read the state, with the
+/// status that tells a client its request is wrong.
+pub(crate) fn check_account_request(path: &str, data: &[u8]) -> Result<()> {
+    #[derive(Clone, PartialEq, prost::Message)]
+    struct AccountRequest {
+        #[prost(string, tag = "1")]
+        address: String,
+    }
+    let invalid = |text: String| status("InvalidArgument", text);
+    if path == "/cosmos.bank.v1beta1.Query/Balance" {
+        let QueryBalanceRequest { denom, .. } = request(data)?;
+        validate_denom(&denom).map_err(invalid)?;
+    }
+    let text = request::<AccountRequest>(data)?.address;
+    let checked = address(&text, "nibi");
+    match path {
+        "/cosmos.auth.v1beta1.Query/Account" if text.is_empty() => {
+            Err(invalid("Address cannot be empty".into()))
+        }
+        "/cosmos.auth.v1beta1.Query/Account" => checked
+            .map_err(|e| sdk::invalid_request(e).into())
+            .map(drop),
+        "/cosmos.bank.v1beta1.Query/Balance"
+        | "/cosmos.bank.v1beta1.Query/AllBalances" => checked
+            .map_err(|e| invalid(format!("invalid address: {e}")))
+            .map(drop),
+        _ => Ok(()),
+    }
+}
+
 /// Go's ABCI query keeps the codes of `sdk` errors and of a recovered panic
 /// ("undefined"). A module's own error becomes an unknown request.
 pub(crate) fn as_go_reports(error: Error) -> Error {
@@ -220,16 +252,7 @@ fn metadata(view: &dyn KvRead, data: &[u8]) -> Result<Vec<u8>> {
 }
 
 fn zero_gas_actors(view: &dyn KvRead) -> Result<Vec<u8>> {
-    let actors = match contract_store(view, "x/sudo")? {
-        // Go logs a corrupt record and goes on without actors.
-        Some(store) => view
-            .get(&[&store[..], b"zero_gas_actors"].concat())?
-            .and_then(|json| from_json(&json).ok()),
-        None => native_item(view, "sudo", 2)?
-            .map(|record| from_proto(&record))
-            .transpose()?,
-    };
-    let actors = Some(actors.unwrap_or_default());
+    let actors = Some(crate::evm::zero_gas_actors(view)?);
     Ok(sudo::QueryZeroGasActorsResponse { actors }.encode_to_vec())
 }
 

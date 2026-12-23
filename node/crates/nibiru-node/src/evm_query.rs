@@ -8,6 +8,7 @@ use nibiru_node_fees::{
 };
 use nibiru_node_store::store_key;
 use nibiru_node_types::{self as types, KvRead};
+use nibiru_node_wasm_host::WasmHost;
 use nibiru_std::proto::eth::evm::{
     QueryCodeRequest, QueryCodeResponse, QueryEthAccountRequest,
     QueryEthAccountResponse, QueryStorageRequest, QueryStorageResponse,
@@ -16,7 +17,7 @@ use nibiru_std::proto::eth::evm::{
 use prost::Message;
 use revm::primitives::{hex, Address, B256, KECCAK_EMPTY, U256};
 
-use crate::evm::validator_account;
+use crate::evm::{params_key, validator_account};
 use crate::{evm_call, QueryState, Result};
 
 /// Newer than the types of `nibiru-std`.
@@ -27,6 +28,19 @@ mod wire {
         pub address: String,
         #[prost(string, tag = "2")]
         pub token: String,
+    }
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct FunTokenMappingRequest {
+        #[prost(string, tag = "1")]
+        pub token: String,
+    }
+
+    /// The mapping stays as it is stored.
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct FunTokenMappingResponse {
+        #[prost(bytes = "vec", optional, tag = "1")]
+        pub fun_token: Option<Vec<u8>>,
     }
 
     /// The parameters stay encoded, so that no field is lost.
@@ -60,8 +74,9 @@ fn contract_address(text: &str) -> Result<Address> {
     })?)
 }
 
-/// `common.HexToHash`: the last 32 bytes of whatever digits there are.
-fn slot(text: &str) -> U256 {
+/// `common.HexToHash` and `common.HexToAddress`: the last `N` bytes of whatever
+/// digits there are.
+fn lenient_hex<const N: usize>(text: &str) -> [u8; N] {
     let digits = text.strip_prefix("0x").or(text.strip_prefix("0X"));
     let digits = digits.unwrap_or(text);
     let even = format!("{}{digits}", "0".repeat(digits.len() % 2));
@@ -70,7 +85,28 @@ fn slot(text: &str) -> U256 {
         .chunks(2)
         .map_while(|pair| hex::decode(pair).ok()?.pop())
         .collect();
-    U256::from_be_slice(&bytes[bytes.len().saturating_sub(32)..])
+    let mut out = [0; N];
+    let bytes = &bytes[bytes.len().saturating_sub(N)..];
+    out[N - bytes.len()..].copy_from_slice(bytes);
+    out
+}
+
+/// The stored record of the first FunToken that an index has under `key`: 6 is
+/// by ERC-20 address, 7 by denom.
+fn funtoken(
+    view: &dyn KvRead,
+    index: u8,
+    key: &[u8],
+) -> Result<Option<Vec<u8>>> {
+    let start = store_key("evm", &[&[index], key].concat());
+    let first = view.range(Some(&start), None, false)?.next().transpose()?;
+    let Some(id) = first.as_ref().and_then(|(k, _)| k.strip_prefix(&start[..]))
+    else {
+        return Ok(None);
+    };
+    let id = [&[5], id].concat();
+    let record = view.get(&store_key("evm", &id))?;
+    Ok(Some(record.ok_or_else(|| corrupt("FunToken index"))?))
 }
 
 /// The EVM address and the bank address behind a hex or bech32 address. A Wasm
@@ -119,15 +155,21 @@ fn resolve(
 /// Answers a method of `eth.evm.v1.Query`. No request may stop the node, so a
 /// panic is an answer as well.
 pub(crate) fn answer(
+    wasm: &WasmHost,
     state: &QueryState,
     method: &str,
     data: &[u8],
 ) -> Result<Vec<u8>> {
-    catch_unwind(AssertUnwindSafe(|| run(state, method, data)))
+    catch_unwind(AssertUnwindSafe(|| run(wasm, state, method, data)))
         .unwrap_or_else(|_| Err(sdk::panicked("the query failed").into()))
 }
 
-fn run(state: &QueryState, method: &str, data: &[u8]) -> Result<Vec<u8>> {
+fn run(
+    wasm: &WasmHost,
+    state: &QueryState,
+    method: &str,
+    data: &[u8],
+) -> Result<Vec<u8>> {
     let view: &dyn KvRead = &*state.view;
     let balance = |address: &[u8]| -> Result<String> {
         use nibiru_node_fees::Bank;
@@ -135,8 +177,7 @@ fn run(state: &QueryState, method: &str, data: &[u8]) -> Result<Vec<u8>> {
     };
     Ok(match method {
         "Params" => {
-            let key = store_key("evm", &[&[3][..], &[0; 8]].concat());
-            let params = Some(view.get(&key)?.unwrap_or_default());
+            let params = Some(view.get(&params_key())?.unwrap_or_default());
             wire::ParamsResponse { params }.encode_to_vec()
         }
         "EthAccount" => {
@@ -177,7 +218,8 @@ fn run(state: &QueryState, method: &str, data: &[u8]) -> Result<Vec<u8>> {
         "Storage" => {
             let request: QueryStorageRequest = decode(data)?;
             let address = contract_address(&request.address)?;
-            let value = layout::load_slot(view, &address, slot(&request.key))?;
+            let key = U256::from_be_bytes(lenient_hex::<32>(&request.key));
+            let value = layout::load_slot(view, &address, key)?;
             let value = B256::from(value).to_string();
             QueryStorageResponse { value }.encode_to_vec()
         }
@@ -190,8 +232,25 @@ fn run(state: &QueryState, method: &str, data: &[u8]) -> Result<Vec<u8>> {
             let code = sdb.code(hash)?.original_bytes().0;
             QueryCodeResponse { code }.encode_to_vec()
         }
-        "EthCall" => evm_call::call(state, data)?,
-        "EstimateGas" => evm_call::estimate(state, data)?,
+        "FunTokenMapping" => {
+            let request: wire::FunTokenMappingRequest = decode(data)?;
+            let token = &request.token;
+            let denom = [token.as_bytes(), &[0]].concat();
+            let fun_token = match funtoken(view, 7, &denom)? {
+                None => funtoken(view, 6, &lenient_hex::<20>(token))?,
+                found => found,
+            };
+            if fun_token.is_none() {
+                return Err(sdk::key_not_found(format!(
+                    "rpc error: code = NotFound desc = token mapping not \
+                     found for {token}"
+                ))
+                .into());
+            }
+            wire::FunTokenMappingResponse { fun_token }.encode_to_vec()
+        }
+        "EthCall" => evm_call::call(wasm, state, data)?,
+        "EstimateGas" => evm_call::estimate(wasm, state, data)?,
         "ValidatorAccount" => {
             let request: QueryValidatorAccountRequest = decode(data)?;
             let text = &request.cons_address;

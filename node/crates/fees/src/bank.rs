@@ -232,7 +232,7 @@ impl Bank for NativeBank {
 }
 
 impl NativeBank {
-    pub(crate) fn sub_coins(
+    pub fn sub_coins(
         &self,
         store: &mut dyn KvWrite,
         addr: &[u8],
@@ -260,7 +260,7 @@ impl NativeBank {
         Ok(coins_event("coin_spent", "spender", addr, coins))
     }
 
-    pub(crate) fn add_coins(
+    pub fn add_coins(
         &self,
         store: &mut dyn KvWrite,
         addr: &[u8],

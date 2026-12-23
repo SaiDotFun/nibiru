@@ -18,6 +18,7 @@ import (
 	bank "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 
 	"github.com/NibiruChain/nibiru/v2/app"
+	"github.com/NibiruChain/nibiru/v2/node/crates/fees/testdata/badaddr"
 )
 
 var maxUint256 = new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 256), big.NewInt(1))
@@ -110,12 +111,13 @@ func (r randomModule) address() string {
 		a = auth.NewModuleAddress(pick(r.Rand, names...))
 	}
 	text := a.String()
-	if r.Intn(25) > 0 {
-		return text
+	switch r.Intn(120) {
+	case 0:
+		return "x\xff"
+	case 1, 2, 3, 4, 5, 6, 7:
+		return badaddr.Random(r.Rand, a)
 	}
-	return pick(r.Rand, strings.ToUpper(text), " "+text, text+" ", text[:len(text)-1]+"b", "N"+text[1:], "", " ", "nibi1", "x\xff",
-		sdk.MustBech32ifyAddressBytes("cosmos", a), sdk.MustBech32ifyAddressBytes("nibi", nil),
-		sdk.MustBech32ifyAddressBytes("nibi", make([]byte, pick(r.Rand, 1, 255, 256))))
+	return text
 }
 
 func (r randomModule) denom() string {

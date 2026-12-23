@@ -83,15 +83,23 @@ pub(crate) struct Run<'r, 'e, P> {
     pub with: &'r P,
 }
 
-/// `go_name` is the Go type, which errors mention. Errors of queries name the
-/// method. `name_all` is set where those of state changes do, too.
+/// Which errors name the method. Each Go precompile has its own rule.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Named {
+    Queries,
+    All,
+    /// None. The caller gets no data either when a query is sent wei.
+    None,
+}
+
+/// `go_name` is the Go type, which errors mention.
 pub(crate) fn run<P>(
     evm: &mut Evm<'_>,
     call: &PrecompileCall,
     with: &P,
     address: Address,
     go_name: &str,
-    name_all: bool,
+    named: Named,
     methods: &[Method<P>],
 ) -> Result<PrecompileOutput> {
     let failed = |output: Vec<u8>, e: String| {
@@ -114,9 +122,10 @@ pub(crate) fn run<P>(
         gas: TxGas::finite(call.gas_limit),
         with,
     };
-    let result = run
-        .guard(method.name(), method.mutates)
-        .and_then(|()| (method.run)(&mut run, args));
+    let result = match run.guard(method.name(), method.mutates) {
+        Err(Fail::Reason(e)) if named == Named::None => Err(Fail::Silent(e)),
+        guarded => guarded.and_then(|()| (method.run)(&mut run, args)),
+    };
     let gas_used = run.gas.used();
     match result {
         Ok(output) => {
@@ -130,10 +139,14 @@ pub(crate) fn run<P>(
             })
         }
         Err(Fail::Reason(e)) => {
-            let e = if method.mutates && !name_all {
-                e
-            } else {
-                format!("{} method called: {e}", method.name())
+            let name = match named {
+                Named::Queries => !method.mutates,
+                Named::All => true,
+                Named::None => false,
+            };
+            let e = match name {
+                true => format!("{} method called: {e}", method.name()),
+                false => e,
             };
             failed(abi::revert(&e), e)
         }

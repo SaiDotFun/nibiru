@@ -86,3 +86,7 @@ impl Order {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "evm_proposal_test.rs"]
+mod tests;

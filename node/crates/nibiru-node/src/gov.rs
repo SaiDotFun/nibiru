@@ -1,6 +1,6 @@
 //! The governance contract at the end of a block.
 
-use nibiru_node_fees::module_address;
+use nibiru_node_fees::{module_address, GasKv};
 use nibiru_node_store::{apply, Overlay};
 use nibiru_node_types::{AnyMsg, Event, GasMeter, KvRead, KvWrite};
 use nibiru_node_wasm_host::{self as wasm, keys, sdk, Ctx, State, WasmHost};
@@ -9,8 +9,9 @@ use prost::Message;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
+use crate::messages_gov::apply_gov_operation;
 use crate::mint::tolerate;
-use crate::modules::{run_native, unknown_message, Modules, WASM_PREFIX};
+use crate::modules::{run_module, unknown_message, Modules, WASM_PREFIX};
 use crate::steps::Block;
 use crate::Result;
 
@@ -91,12 +92,13 @@ pub(crate) fn apply_gov_message(
     events: &mut Vec<Event>,
     msg: &RawValue,
 ) -> wasm::Result<()> {
-    let GovMessage::ExecuteProposal { proposal_id } =
-        serde_json::from_str(msg.get()).map_err(|e| {
-            // An ordinary error would leave the proposal open for good.
-            wasm::Error::Store(format!("this node cannot run {msg} yet: {e}"))
-        })?;
-    execute_proposal(host, ctx, store, gas, events, proposal_id)
+    if let Ok(GovMessage::ExecuteProposal { proposal_id }) =
+        serde_json::from_str(msg.get())
+    {
+        return execute_proposal(host, ctx, store, gas, events, proposal_id);
+    }
+    let sender = ctx.callback_sender().unwrap_or_default();
+    apply_gov_operation(store, gas, events, sender, msg)
 }
 
 /// Runs the messages of a passed proposal as the gov account. The Wasm host
@@ -115,7 +117,7 @@ fn execute_proposal(
         );
     }
     let mut own = vec![];
-    for msg in proposal_messages(&*store, id)? {
+    for msg in proposal_messages(store, gas, id)? {
         run_as_gov(host, ctx, store, gas, &mut own, &msg).map_err(|error| {
             match error {
                 // Go turns a panic of a message into an ordinary error.
@@ -150,21 +152,28 @@ fn run_as_gov(
         apply(branch.into_batch(), store)?;
         return Ok(());
     }
-    let result = run_native(store, gas, &gov, msg).map_err(|error| {
-        // Go has a handler for every message that a proposal can hold, so
-        // failing the proposal would be a different result.
-        if error.to_string() == unknown_message(msg).to_string() {
-            return wasm::Error::Store(format!("proposal: {error}"));
-        }
-        error.into()
-    })?;
+    let result =
+        run_module(host, ctx, store, gas, &gov, msg).map_err(|error| {
+            // Go has a handler for every message that a proposal can hold, so
+            // failing the proposal would be a different result.
+            if error.to_string() == unknown_message(msg).to_string() {
+                return wasm::Error::Store(format!("proposal: {error}"));
+            }
+            error
+        })?;
     events.extend(result.events);
     Ok(())
 }
 
-/// Joins the chunks in which the contract stores a proposal's messages.
-fn proposal_messages(store: &dyn KvRead, id: u64) -> wasm::Result<Vec<AnyMsg>> {
+/// Joins the chunks in which the contract stores a proposal's messages. As in
+/// Go, only the chunks cost gas, not the search for the contract.
+pub(crate) fn proposal_messages(
+    store: &mut dyn KvWrite,
+    gas: &mut dyn GasMeter,
+    id: u64,
+) -> wasm::Result<Vec<AnyMsg>> {
     let contract = store.get(&keys::x_contract(GOV))?.unwrap_or_default();
+    let store = GasKv::new(store, gas);
     let prefix = [
         &keys::contract_store(&contract)[..],
         b"\0\x08messages\0\x08",
@@ -191,6 +200,7 @@ fn proposal_messages(store: &dyn KvRead, id: u64) -> wasm::Result<Vec<AnyMsg>> {
 
 #[cfg(test)]
 mod tests {
+    use nibiru_node_fees::TxGas;
     use nibiru_node_types::MemStore;
 
     use super::*;
@@ -236,10 +246,11 @@ mod tests {
             .concat();
             state.set(&key, chunk).unwrap();
         }
-        let messages = proposal_messages(&state, 7).unwrap();
+        let gas = &mut TxGas::unbounded(u64::MAX);
+        let messages = proposal_messages(&mut state, gas, 7).unwrap();
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[1].type_url, "/test.Msg2");
         assert_eq!(messages[1].value, [2; 50]);
-        assert!(proposal_messages(&state, 8).unwrap().is_empty());
+        assert!(proposal_messages(&mut state, gas, 8).unwrap().is_empty());
     }
 }

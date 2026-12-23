@@ -3,10 +3,11 @@
 
 use std::time::{Duration, Instant};
 
-use nibiru_node_evm::{transact, BlockConfig, Message, MessageError, Receipt};
+use nibiru_node_evm::{simulate, BlockConfig, Message, MessageError, Receipt};
 use nibiru_node_fees::{sdk, Accounts, BASE_FEE_WEI};
 use nibiru_node_store::Overlay;
 use nibiru_node_types::KvRead;
+use nibiru_node_wasm_host::WasmHost;
 use nibiru_std::proto::eth::evm::{
     EstimateGasResponse, EthCallRequest, Log, MsgEthereumTxResponse,
 };
@@ -168,10 +169,11 @@ fn revert_reason(output: &[u8]) -> Option<String> {
 
 /// Go's queries do not know the block's gas limit, so contracts read 0.
 fn in_block<T>(
+    wasm: &WasmHost,
     state: &QueryState,
     run: impl FnOnce(&BlockConfig<'_>) -> Result<T>,
 ) -> Result<T> {
-    with_block(&*state.view, &state.ctx, None, 0, run)?
+    with_block(wasm, &*state.view, &state.ctx, None, 0, run)?
 }
 
 /// The most gas a run may use. Clients may only lower it.
@@ -202,7 +204,11 @@ fn log(log: &EvmLog, index: usize, height: u64) -> Log {
     }
 }
 
-pub(crate) fn call(state: &QueryState, data: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn call(
+    wasm: &WasmHost,
+    state: &QueryState,
+    data: &[u8],
+) -> Result<Vec<u8>> {
     let request = EthCallRequest::decode(data).map_err(sdk::invalid_request)?;
     let view: &dyn KvRead = &*state.view;
     let args = CallArgs::parse(&request.args)?;
@@ -211,26 +217,30 @@ pub(crate) fn call(state: &QueryState, data: &[u8]) -> Result<Vec<u8>> {
     let msg = args
         .message(gas_cap(request.gas_cap), nonce, zero_gas)
         .map_err(|e| status("InvalidArgument", e))?;
-    in_block(state, |block| {
-        let outcome =
-            transact(view, block, &msg, &mut None).map_err(|e| match e {
+    in_block(wasm, state, |block| {
+        let (receipt, logs) =
+            simulate(view, block, &msg).map_err(|e| match e {
                 MessageError::Node(e) => Error::from(e),
                 e => status("Internal", e),
             })?;
         let height = block.ctx.height;
-        let logs = outcome.logs.iter().enumerate();
+        let logs = logs.iter().enumerate();
         Ok(MsgEthereumTxResponse {
             hash: hex::encode_prefixed(B256::ZERO),
             logs: logs.map(|(i, l)| log(l, i, height)).collect(),
-            ret: outcome.receipt.output.0,
-            vm_error: outcome.receipt.vm_error,
-            gas_used: outcome.receipt.gas_used,
+            ret: receipt.output.0,
+            vm_error: receipt.vm_error,
+            gas_used: receipt.gas_used,
         }
         .encode_to_vec())
     })
 }
 
-pub(crate) fn estimate(state: &QueryState, data: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn estimate(
+    wasm: &WasmHost,
+    state: &QueryState,
+    data: &[u8],
+) -> Result<Vec<u8>> {
     let request = EthCallRequest::decode(data).map_err(sdk::invalid_request)?;
     let cap = request.gas_cap;
     if cap < TX_GAS {
@@ -261,7 +271,7 @@ pub(crate) fn estimate(state: &QueryState, data: &[u8]) -> Result<Vec<u8>> {
     Accounts::set(&mut store, &from[..], &account)?;
 
     let end = Instant::now() + ESTIMATE_TIME;
-    let gas = in_block(state, |block| {
+    let gas = in_block(wasm, state, |block| {
         // `None` means that the message needs more gas to start.
         let run = |gas: u64| -> Result<Option<Receipt>> {
             check_time(end)?;
@@ -269,8 +279,8 @@ pub(crate) fn estimate(state: &QueryState, data: &[u8]) -> Result<Vec<u8>> {
                 gas_limit: gas,
                 ..msg.clone()
             };
-            match transact(&store, block, &msg, &mut None) {
-                Ok(outcome) => Ok(Some(outcome.receipt)),
+            match simulate(&store, block, &msg) {
+                Ok((receipt, _)) => Ok(Some(receipt)),
                 Err(MessageError::IntrinsicGas { .. }) => Ok(None),
                 Err(MessageError::Node(e)) => Err(e.into()),
                 Err(e) => Err(sdk::internal(format!(
