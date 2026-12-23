@@ -26,6 +26,25 @@ type Snapshotter interface {
 	Restore(height uint64, format uint32, protoReader protoio.Reader) (SnapshotItem, error)
 }
 
+// VerifiedSnapshotter is a Snapshotter with its own stream format that installs
+// restored state only if the state produces a trusted app hash.
+type VerifiedSnapshotter interface {
+	Snapshotter
+
+	// SnapshotFormat returns the only format the store writes and restores.
+	SnapshotFormat() uint32
+
+	// RestoreVerified replaces Restore. dir is scratch space the store may
+	// create, fill and remove. On error the store must hold no restored state.
+	RestoreVerified(
+		height uint64, appHash []byte, dir string, protoReader protoio.Reader,
+	) (SnapshotItem, error)
+
+	// FinishRestore records that every extension was restored too. State without
+	// it must not be loaded after a restart.
+	FinishRestore() error
+}
+
 // ExtensionPayloadReader read extension payloads,
 // it returns io.EOF when reached either end of stream or the extension boundaries.
 type ExtensionPayloadReader = func() ([]byte, error)

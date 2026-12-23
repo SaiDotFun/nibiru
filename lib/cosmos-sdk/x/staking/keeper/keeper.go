@@ -28,6 +28,7 @@ type Keeper struct {
 	bankKeeper types.BankKeeper
 	hooks      types.StakingHooks
 	authority  string
+	contract   *contractBinding
 }
 
 // NewKeeper creates a new staking Keeper instance
@@ -59,6 +60,7 @@ func NewKeeper(
 		bankKeeper: bk,
 		hooks:      nil,
 		authority:  authority,
+		contract:   &contractBinding{},
 	}
 }
 
@@ -89,7 +91,7 @@ func (k *Keeper) SetHooks(sh types.StakingHooks) {
 
 // GetLastTotalPower Load the last total validator power.
 func (k Keeper) GetLastTotalPower(ctx sdk.Context) sdkmath.Int {
-	store := ctx.KVStore(k.storeKey)
+	store := k.store(ctx)
 	bz := store.Get(types.LastTotalPowerKey)
 
 	if bz == nil {
@@ -104,7 +106,7 @@ func (k Keeper) GetLastTotalPower(ctx sdk.Context) sdkmath.Int {
 
 // SetLastTotalPower Set the last total validator power.
 func (k Keeper) SetLastTotalPower(ctx sdk.Context, power sdkmath.Int) {
-	store := ctx.KVStore(k.storeKey)
+	store := k.store(ctx)
 	bz := k.cdc.MustMarshal(&sdk.IntProto{Int: power})
 	store.Set(types.LastTotalPowerKey, bz)
 }

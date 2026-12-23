@@ -27,14 +27,24 @@ func (q Querier) Params(
 	_ *types.QueryParamsRequest,
 ) (*types.QueryParamsResponse, error) {
 	ctx := sdk.UnwrapSDKContext(goCtx)
+	if addr, active := q.ContractAddr(ctx); active {
+		params, err := q.contractParamsAt(ctx, addr)
+		if err != nil {
+			return nil, err
+		}
+		return &types.QueryParamsResponse{Params: params}, nil
+	}
 	params, _ := q.Store.ModuleParams.Get(ctx)
 	return &types.QueryParamsResponse{Params: params}, nil
 }
 
 // QueryDenoms: Returns all registered denoms for a given creator.
-func (k Keeper) QueryDenoms(ctx sdk.Context, creator string) []string {
+func (k Keeper) QueryDenoms(ctx sdk.Context, creator string) ([]string, error) {
+	if addr, active := k.ContractAddr(ctx); active {
+		return k.contractDenoms(ctx, addr, creator)
+	}
 	iter := k.Store.Denoms.Indexes.Creator.ExactMatch(ctx, creator)
-	return iter.PrimaryKeys()
+	return iter.PrimaryKeys(), nil
 }
 
 // Denoms: Returns all registered denoms for a given creator.
@@ -50,23 +60,27 @@ func (q Querier) Denoms(
 	}
 
 	ctx := sdk.UnwrapSDKContext(goCtx)
-	return &types.QueryDenomsResponse{
-		Denoms: q.QueryDenoms(ctx, req.Creator),
-	}, err
+	denoms, err := q.QueryDenoms(ctx, req.Creator)
+	return &types.QueryDenomsResponse{Denoms: denoms}, err
 }
 
 // QueryDenomInfo: Returns bank and tokenfactory metadata for a registered denom.
 func (k Keeper) QueryDenomInfo(
 	ctx sdk.Context, denom string,
 ) (resp *types.QueryDenomInfoResponse, err error) {
-	tfMetadata, err := k.Store.denomAdmins.Get(ctx, denom)
+	var admin string
+	if addr, active := k.ContractAddr(ctx); active {
+		admin, err = k.contractAdmin(ctx, addr, denom)
+	} else {
+		admin, err = k.Store.GetAdmin(ctx, denom)
+	}
 	if err != nil {
 		return resp, err
 	}
 
 	bankMetadata, _ := k.bankKeeper.GetDenomMetaData(ctx, denom)
 	return &types.QueryDenomInfoResponse{
-		Admin:    tfMetadata.Admin,
+		Admin:    admin,
 		Metadata: bankMetadata,
 	}, err
 }

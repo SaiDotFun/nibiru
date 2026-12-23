@@ -282,11 +282,11 @@ func (q Keeper) TallyResult(c context.Context, req *v1.QueryTallyResultRequest) 
 var _ v1beta1.QueryServer = legacyQueryServer{}
 
 type legacyQueryServer struct {
-	keeper *Keeper
+	keeper v1.QueryServer
 }
 
-// NewLegacyQueryServer returns an implementation of the v1beta1 legacy QueryServer interface.
-func NewLegacyQueryServer(k *Keeper) v1beta1.QueryServer {
+// NewLegacyQueryServer returns the v1beta1 QueryServer on top of a v1 one.
+func NewLegacyQueryServer(k v1.QueryServer) v1beta1.QueryServer {
 	return &legacyQueryServer{keeper: k}
 }
 
