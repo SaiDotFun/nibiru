@@ -13,19 +13,18 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::Response;
 use hyper_util::rt::TokioIo;
-use nibiru_bft_consensus::{RoundState, Step};
 use nibiru_bft_mempool::Pool;
 use nibiru_bft_p2p::Switch;
 use nibiru_bft_state::{BlockRun, Store};
 use nibiru_bft_types::{BlockIdFlag, Evidence, State};
 use prometheus::{
-    linear_buckets, Encoder, Histogram, HistogramOpts, IntCounter, IntGauge,
-    IntGaugeVec, Opts, Registry, TextEncoder, DEFAULT_BUCKETS, TEXT_FORMAT,
+    linear_buckets, Encoder, GaugeVec, Histogram, HistogramOpts, HistogramVec,
+    IntCounter, IntGauge, IntGaugeVec, Opts, Registry, TextEncoder,
+    DEFAULT_BUCKETS, TEXT_FORMAT,
 };
 use serde::Deserialize;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast::{self, error::RecvError};
-use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 
@@ -33,6 +32,19 @@ use crate::Result;
 
 /// The most time for one client, from its connection to the last byte.
 const CLIENT_TIME: Duration = Duration::from_secs(10);
+
+/// What Go's `ExponentialBucketsRange(0.1, 100, 8)` gives, to the last digit,
+/// because the limits are labels.
+const ROUND_BUCKETS: [f64; 8] = [
+    0.1,
+    0.26826957952797253,
+    0.7196856730011518,
+    1.9306977288832496,
+    5.179474679231209,
+    13.894954943731367,
+    37.27593720314937,
+    99.99999999999991,
+];
 
 /// Go's `[instrumentation]` section.
 #[derive(Clone, Debug, Deserialize)]
@@ -68,7 +80,11 @@ pub struct Metrics {
 
     height: IntGauge,
     latest_block_height: IntGauge,
-    rounds: IntGauge,
+    pub rounds: IntGauge,
+    pub round_duration_seconds: Histogram,
+    pub step_duration_seconds: HistogramVec,
+    pub quorum_prevote_delay: GaugeVec,
+    pub full_prevote_delay: GaugeVec,
     validators: IntGauge,
     validators_power: IntGauge,
     validator_power: IntGaugeVec,
@@ -117,6 +133,25 @@ impl Metrics {
             registry.register(Box::new(gauges.clone()))?;
             Ok(gauges)
         };
+        let of_proposer = |name, help| -> Result<_> {
+            let opts = opts("consensus", name, help);
+            let gauges = GaugeVec::new(opts, &["proposer_address"])?;
+            registry.register(Box::new(gauges.clone()))?;
+            Ok(gauges)
+        };
+        let step_duration_seconds = HistogramVec::new(
+            HistogramOpts {
+                common_opts: opts(
+                    "consensus",
+                    "step_duration_seconds",
+                    "Histogram of durations for each step in the consensus \
+                     protocol.",
+                ),
+                buckets: ROUND_BUCKETS.to_vec(),
+            },
+            &["step"],
+        )?;
+        registry.register(Box::new(step_duration_seconds.clone()))?;
         let histogram = |subsystem, name, help, buckets| -> Result<_> {
             let common_opts = opts(subsystem, name, help);
             let histogram = Histogram::with_opts(HistogramOpts {
@@ -142,6 +177,24 @@ impl Metrics {
                 "The latest block height.",
             )?,
             rounds: gauge("consensus", "rounds", "Number of rounds.")?,
+            round_duration_seconds: histogram(
+                "consensus",
+                "round_duration_seconds",
+                "Histogram of round duration.",
+                ROUND_BUCKETS.to_vec(),
+            )?,
+            step_duration_seconds,
+            quorum_prevote_delay: of_proposer(
+                "quorum_prevote_delay",
+                "Interval in seconds between the proposal timestamp and the \
+                 timestamp of the earliest prevote that achieved a quorum.",
+            )?,
+            full_prevote_delay: of_proposer(
+                "full_prevote_delay",
+                "Interval in seconds between the proposal timestamp and the \
+                 timestamp of the latest prevote in a round where all \
+                 validators voted.",
+            )?,
             validators: gauge(
                 "consensus",
                 "validators",
@@ -359,24 +412,6 @@ impl Metrics {
         self.block_size_bytes.set(size);
         self.block_processing_time
             .observe(run.finalize_time.as_secs_f64() * 1e3);
-    }
-
-    /// Follows the rounds of consensus until it ends. Like Go, shows the round
-    /// that has just failed, and 0 again when the next height begins.
-    pub async fn watch_rounds(
-        &self,
-        mut state: watch::Receiver<Arc<RoundState>>,
-    ) {
-        let mut last = state.borrow_and_update().round;
-        while state.changed().await.is_ok() {
-            let now = state.borrow_and_update().clone();
-            if now.round != last {
-                self.rounds.set(last.into());
-            } else if now.round == 0 && now.step != Step::NewHeight {
-                self.rounds.set(0);
-            }
-            last = now.round;
-        }
     }
 
     /// The answer to a client, in the text format of Prometheus.

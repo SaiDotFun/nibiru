@@ -1,6 +1,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -14,6 +15,16 @@ use serde_json::Value;
 use crate::test_locks::{released, spawn};
 use crate::validator_test::public_key;
 use crate::{Config, Node, Role};
+
+/// The first of 20 ports that no other test of this process uses. They are below
+/// those that systems give to outgoing connections. The process number makes it
+/// unlikely that two test runs at the same time get the same ones.
+pub(crate) fn ports() -> u16 {
+    static BLOCKS: AtomicU32 = AtomicU32::new(0);
+    let block = BLOCKS.fetch_add(1, Ordering::Relaxed);
+    let block = std::process::id().wrapping_add(block) % 1000;
+    10_000 + block as u16 * 20
+}
 
 /// The Go validators of `testdata/localnet`. They stop when this is dropped,
 /// because their standard input closes.
@@ -30,6 +41,7 @@ impl Localnet {
         let mut go = Command::new("go");
         go.args(["run", "./node/crates/bft-node/testdata/localnet"])
             .arg(home)
+            .arg(ports().to_string())
             .args(args)
             .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."))
             .stdin(Stdio::piped())

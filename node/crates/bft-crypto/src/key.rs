@@ -1,3 +1,4 @@
+use std::fs::File;
 use std::io::{Error, Result, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
@@ -131,7 +132,11 @@ impl NodeKey {
             .mode(0o600)
             .open(path)?;
         out.write_all(&serde_json::to_vec(&file)?)?;
-        out.sync_all()
+        out.sync_all()?;
+        // Else a power cut can take the name of the file, and the node starts
+        // with another ID. The parent of a bare name is empty.
+        let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty());
+        File::open(dir.unwrap_or(Path::new(".")))?.sync_all()
     }
 
     pub fn load_or_generate(path: &Path) -> Result<Self> {

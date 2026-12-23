@@ -9,7 +9,7 @@ use nibiru_bft_types::{Block, BlockId, Commit, CommitSig, Header};
 
 use super::*;
 use crate::mainnet_test::genesis;
-use crate::node_test::{reach, start, Localnet};
+use crate::node_test::{ports, reach, start, Localnet};
 use crate::test_locks::spawn;
 use crate::{Config, Role};
 
@@ -23,6 +23,8 @@ struct Answer {
     shapes: BTreeMap<String, BTreeSet<String>>,
     /// By sample, without its labels. Of a histogram, only sum and count.
     values: BTreeMap<String, f64>,
+    /// By sample with its labels.
+    samples: BTreeMap<String, f64>,
 }
 
 impl Answer {
@@ -55,7 +57,9 @@ impl Answer {
                 .entry(family.clone())
                 .or_default()
                 .insert(format!("{name} {}", labels.join(",")));
-            answer.values.insert(name.into(), value.parse().unwrap());
+            let value = value.parse().unwrap();
+            answer.values.insert(name.into(), value);
+            answer.samples.insert(sample.into(), value);
         }
         answer
     }
@@ -86,6 +90,25 @@ impl Answer {
             .get(&name)
             .unwrap_or_else(|| panic!("no {name}"))
     }
+}
+
+/// Whether both nodes measured the same prevotes of a proposer. The times are
+/// in the votes, in nanoseconds, so a wrong rule does not give the same value.
+fn same_delays(a: &Answer, b: &Answer) -> bool {
+    a.samples.iter().any(|(full, of_a)| {
+        let same = |sample: &str| {
+            let (Some(a), Some(b)) =
+                (a.samples.get(sample), b.samples.get(sample))
+            else {
+                return false;
+            };
+            (a - b).abs() < 1e-9
+        };
+        full.contains("_full_prevote_delay{")
+            && *of_a > 0.0
+            && same(full)
+            && same(&full.replace("_full_", "_quorum_"))
+    })
 }
 
 fn join_chunks(mut body: &str) -> String {
@@ -119,7 +142,8 @@ async fn serves_what_a_go_node_serves() {
     assert_ne!(refused.await.unwrap().unwrap().code, 0);
 
     // Until this validator has signed and has all its peers, which it dials
-    // one after the other, and both have the same last block.
+    // one after the other, and both have the same last block and have seen the
+    // same prevotes.
     let begin = Instant::now();
     let signed = "cometbft_consensus_validator_last_signed_height";
     let same = [
@@ -144,6 +168,7 @@ async fn serves_what_a_go_node_serves() {
         if ours.values.contains_key(signed)
             && ours.value("p2p_peers") == 3.0
             && height(&go) == height(&ours)
+            && same_delays(&ours, &go)
             && values(&go) == values(&after)
         {
             assert_eq!(values(&ours), values(&go), "{same:?}");
@@ -156,7 +181,7 @@ async fn serves_what_a_go_node_serves() {
         assert_eq!(Some(kind), go.types.get(name), "{name}");
         assert_eq!(ours.shapes[name], go.shapes[name], "{name}");
     }
-    assert_eq!(ours.types.len(), 23, "{:?}", ours.types.keys());
+    assert_eq!(ours.types.len(), 27, "{:?}", ours.types.keys());
     assert_eq!(ours.value("mempool_failed_txs"), 1.0);
     assert_eq!(go.value("mempool_failed_txs"), 1.0);
     assert_eq!(ours.value("blocksync_syncing"), 0.0);
@@ -193,9 +218,7 @@ async fn a_signer_that_connects_late_is_in_the_metrics() {
     let home = tempfile::tempdir().unwrap();
     let net = Localnet::start(home.path(), &["validator"]);
     let mut config = Config::load(home.path()).unwrap();
-    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let listen = format!("tcp://{}", free.local_addr().unwrap());
-    drop(free);
+    let listen = format!("tcp://127.0.0.1:{}", ports());
     config.base.priv_validator_laddr = listen.clone();
     let node = start(&config, Role::Validator).await;
     let addr = &config.instrumentation.prometheus_listen_addr;

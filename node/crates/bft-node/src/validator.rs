@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use nibiru_bft::Signer;
 use nibiru_bft_blocksync::Synced;
-use nibiru_bft_consensus::{Input, RoundState};
+use nibiru_bft_consensus::{Event, Input, RoundState};
 use nibiru_bft_mempool as mempool;
 use nibiru_bft_p2p::{PeerEvent, Switch, SwitchBuilder};
 use nibiru_bft_reactor::{
@@ -30,6 +30,7 @@ use tokio::time::timeout;
 use crate::config::duration;
 use crate::metrics::Metrics;
 use crate::node::or_stop;
+use crate::rounds::Rounds;
 use crate::{Config, Result};
 
 const MAINNET: &str = "cataclysm-1";
@@ -462,7 +463,12 @@ impl Validator {
         tracing::info!(height, "block sync is done, consensus starts");
         let config = self.config.clone();
         let evidence = self.evidence.clone();
-        let listener = reactor.listener();
+        let mut tell_peers = reactor.listener();
+        let mut rounds = Rounds::new(metrics.clone());
+        let listener = Box::new(move |state: &RoundState, event: &Event| {
+            tell_peers(state, event);
+            rounds.hear(state, event);
+        });
         // Replaying the log blocks.
         let go_lock = self.go_lock.clone();
         let known = metrics.clone();
@@ -506,7 +512,6 @@ impl Validator {
             let _go_lock = go_lock;
             driver.run(&runtime)
         });
-        let counting = metrics.watch_rounds(round_state.clone());
         let announcing = async {
             if self.config.consensus.waits_for_txs() {
                 announce_txs(&self.txs, control, round_state).await;
@@ -515,9 +520,7 @@ impl Validator {
         };
         tokio::select! {
             ended = &mut thread => Ok(ended??),
-            _ = async { tokio::join!(announcing, counting) } => {
-                unreachable!("announcing never ends")
-            }
+            () = announcing => unreachable!("it never ends"),
         }
     }
 }

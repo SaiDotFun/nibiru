@@ -1,4 +1,3 @@
-use std::net::TcpListener;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -7,13 +6,13 @@ use nibiru_bft_pex::PEX_CHANNEL;
 use tokio::time::{sleep, timeout};
 
 use crate::mainnet_test::{home, App};
+use crate::node_test::ports;
 use crate::{Config, Node, Role};
 
 /// Settings of a node on loopback, which has no peers yet.
 fn settings() -> (tempfile::TempDir, Config) {
     let (dir, mut config) = home("peers-1");
-    let free = TcpListener::bind("127.0.0.1:0").unwrap();
-    config.p2p.laddr = format!("tcp://{}", free.local_addr().unwrap());
+    config.p2p.laddr = format!("tcp://127.0.0.1:{}", ports());
     config.p2p.external_address = String::new();
     config.p2p.allow_duplicate_ip = true;
     config.p2p.addr_book_strict = false;
