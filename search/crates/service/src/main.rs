@@ -111,14 +111,17 @@ async fn main() -> Result<(), Box<dyn Error>> {
         connections: args.max_connections,
         searches: args.max_searches,
         search_time,
+        reply_time: Duration::from_secs(10),
+        reply_bytes: 256 << 20,
     };
     let listener = tokio::net::TcpListener::bind(args.listen).await?;
     eprintln!("listening on {}", listener.local_addr()?);
 
     let stop = Arc::new(AtomicBool::new(false));
     let node = args.node.clone();
+    let seen = progress.clone();
     // Detached: it holds nothing that needs a clean end.
-    std::thread::spawn(move || watch_height(&node, &progress));
+    std::thread::spawn(move || watch_height(&node, &seen));
     let indexed = store.clone();
     std::thread::spawn(move || evm::follow(&evm, &indexed));
     let tidied = store.clone();
@@ -128,6 +131,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         tokio::task::spawn_blocking(move || {
             let mut live = connect(&args.node, &stop)?;
             live.follow()?;
+            let mut live = Reporting(live, progress);
             let mut archive = connect(&archive_url, &stop)?;
             let mut config = Config::new(args.chain_id);
             config.first_height = args.first_height;
@@ -167,7 +171,28 @@ fn connect(url: &str, stop: &AtomicBool) -> nibiru_search_types::Result<RpcSourc
     }
 }
 
-/// Keeps the chain's height for searches and `/health`.
+/// A source that also reports the heights it hears of. While the index follows
+/// the chain, that is about every 100 ms.
+struct Reporting<S>(S, Arc<Progress>);
+
+impl<S: BlockSource> BlockSource for Reporting<S> {
+    fn latest(&mut self) -> nibiru_search_types::Result<u64> {
+        let latest = self.0.latest()?;
+        self.1.saw(latest);
+        Ok(latest)
+    }
+
+    fn fetch(
+        &mut self,
+        from: u64,
+        max: usize,
+    ) -> nibiru_search_types::Result<Vec<nibiru_search_types::BlockRecord>> {
+        self.0.fetch(from, max)
+    }
+}
+
+/// Keeps the chain's height for searches and `/health` while the live source
+/// is busy with old blocks.
 fn watch_height(url: &str, progress: &Progress) {
     let mut source = None;
     loop {

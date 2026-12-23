@@ -115,15 +115,12 @@ impl<'a> Engine<'a> {
         let (bounds, groups) = filter.plan()?;
         if let Some(hash) = filter.decode_hash()? {
             let mut pager = Pager::new(page);
-            match self.store.tx_by_hash(&hash)? {
-                None => self.resolve(&bounds).map(drop)?,
-                Some((height, tx)) => {
-                    let upper = bounds.upper.unwrap_or(u64::MAX);
-                    if (bounds.lower..=upper).contains(&height)
-                        && filter.matches_events(&tx)
-                    {
-                        pager.offer(|| (height, tx));
-                    }
+            if let Some((height, tx)) = self.find(&hash, &bounds)? {
+                let upper = bounds.upper.unwrap_or(u64::MAX);
+                if (bounds.lower..=upper).contains(&height)
+                    && filter.matches_events(&tx)
+                {
+                    pager.offer(|| (height, tx));
                 }
             }
             return pager.finish(None);
@@ -184,6 +181,23 @@ impl<'a> Engine<'a> {
         pager.finish(heights)
     }
 
+    /// Finds a transaction. `None` means that no block within the bounds has
+    /// it, and that all of them are indexed.
+    fn find(
+        &self,
+        hash: &[u8; 32],
+        bounds: &Heights,
+    ) -> Result<Option<(u64, TxRecord)>> {
+        if let Some(found) = self.store.tx_by_hash(hash)? {
+            return Ok(Some(found));
+        }
+        // It may still be in a block that is not indexed yet.
+        self.resolve(bounds)?;
+        // Or its block was indexed since the first lookup. Coverage only grows,
+        // so this one is conclusive.
+        self.store.tx_by_hash(hash)
+    }
+
     fn tx_by_hash_query(
         &self,
         hash: &[u8],
@@ -199,9 +213,7 @@ impl<'a> Engine<'a> {
         let Ok(hash) = hash.try_into() else {
             return pager.finish(None);
         };
-        let Some((height, tx)) = self.store.tx_by_hash(hash)? else {
-            // It may still be in a block that is not indexed yet.
-            self.resolve(&plan.heights)?;
+        let Some((height, tx)) = self.find(hash, &plan.heights)? else {
             return pager.finish(None);
         };
         if (plan.heights.lower..=plan.heights.upper.unwrap_or(u64::MAX))

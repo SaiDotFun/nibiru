@@ -60,10 +60,7 @@ fn node(
                 let mut request = [0; 4096];
                 let length = stream.read(&mut request).unwrap_or(0);
                 let request = String::from_utf8_lossy(&request[..length]).into_owned();
-                // Port scanners on a workstation also connect.
-                if request.contains("/block?") {
-                    counter.fetch_add(1, Ordering::Relaxed);
-                }
+                counter.fetch_add(1, Ordering::Relaxed);
                 let height = request.split("height=").nth(1).unwrap_or("");
                 let digits: String = height.chars().take_while(char::is_ascii_digit).collect();
                 std::thread::sleep(delay);
@@ -77,6 +74,12 @@ fn node(
         }
     });
     (url, calls)
+}
+
+/// A node at this height. It answers `/status` only.
+fn at_height(tip: u64) -> String {
+    let status = format!(r#"{{"result":{{"sync_info":{{"latest_block_height":"{tip}"}}}}}}"#);
+    node(Duration::ZERO, move |_| status.clone()).0
 }
 
 fn found(height: u64) -> String {
@@ -300,4 +303,231 @@ async fn errors_name_their_cause_and_are_not_cached() {
     assert!(head.contains("cache-control"));
     let (_, head, _) = send(port, "POST", "/", &format!("[{good},{bad}]")).await;
     assert!(!head.contains("cache-control"));
+}
+
+/// The service last heard that the node can serve height 4, so that the chain
+/// is at 5. It has grown to 7 since. A client that pages by height must not
+/// take what is indexed for everything up to its bound.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bound_above_the_known_height_is_checked_with_the_node() {
+    let searches = [
+        format!("/tx_search?query={}", encoded(r#""tx.height <= 6""#)),
+        format!("/tx_search?query={}", encoded(r#""tx.height < 7 AND tx.height > 1""#)),
+        format!("/tx_search?filter={}", encoded(r#"{"min_height":"1","max_height":"6"}"#)),
+        format!("/block_search?query={}", encoded(r#""block.height <= 6""#)),
+    ];
+    let error = "heights 5..=6 are not indexed, the last indexed height is 4";
+    let (_dir, port) = serve(&blocks(), FAST, &[at_height(7)], Some(4)).await;
+    for target in &searches {
+        let (status, body) = get(port, target).await;
+        assert_eq!((status, &body["error"]["data"]), (500, &error.into()), "{target}: {body}");
+    }
+    // Nobody can say whether these heights exist.
+    for target in &searches {
+        let (_dir, port) =
+            serve(&blocks(), FAST, &["http://127.0.0.1:1".into()], Some(4)).await;
+        let (status, body) = get(port, target).await;
+        assert_eq!((status, &body["error"]["data"]), (500, &error.into()), "{target}: {body}");
+    }
+    // The chain has not grown, so the bound is open, as in Go.
+    let (_dir, port) = serve(&blocks(), FAST, &[at_height(5)], Some(4)).await;
+    let (status, body) = get(port, &searches[0]).await;
+    assert_eq!((status, &body["result"]["total_count"]), (200, &"4".into()), "{body}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lookup_behind_the_chain_names_the_missing_heights() {
+    let missing = "/tx?hash=0x00";
+    let node = ["http://127.0.0.1:1".to_string()];
+    let (_dir, port) = serve(&blocks(), FAST, &node, Some(9)).await;
+    let (status, body) = get(port, missing).await;
+    let error = "heights 5..=9 are not indexed, the last indexed height is 4";
+    assert_eq!((status, &body["error"]["data"]), (500, &error.into()));
+    let (_dir, port) = serve(&blocks(), FAST, &node, Some(4)).await;
+    let (_, body) = get(port, missing).await;
+    assert_eq!(body["error"]["data"], "tx (00) not found");
+    // Nobody knows how far the chain goes.
+    let (_dir, port) = serve(&blocks(), FAST, &node, None).await;
+    let (status, body) = get(port, missing).await;
+    let why = body["error"]["data"].as_str().unwrap();
+    assert_eq!(status, 500);
+    assert!(why.contains("asking for the height of the chain"), "{why}");
+}
+
+/// The missing block can hold a later inclusion of the transaction.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transaction_is_not_cached_while_heights_are_missing() {
+    let cached = |port| async move {
+        let (status, head, _) = send(port, "GET", &again(), "").await;
+        assert_eq!(status, 200);
+        head.contains("cache-control")
+    };
+    let node = ["http://127.0.0.1:1".to_string()];
+    let (_dir, port) = serve(&blocks(), FAST, &node, Some(4)).await;
+    assert!(cached(port).await);
+    let mut gap = blocks();
+    gap.remove(1);
+    let dir = tempfile::tempdir().unwrap();
+    let port = listen(server(dir.path(), &gap, &blocks(), FAST, &node[0])).await;
+    assert!(!cached(port).await);
+}
+
+/// Four blocks, one with a transaction whose log has 8 MB.
+fn large() -> Vec<BlockRecord> {
+    let mut blocks = blocks();
+    blocks[0].txs[1].log = "x".repeat(8 << 20);
+    blocks
+}
+
+fn large_tx() -> String {
+    format!("/tx?hash=0x{}", json::hash(&tx(1, "t1", vec![]).hash))
+}
+
+/// A client that asks for a large reply and reads it a little at a time.
+async fn slow_client(port: u16) -> TcpStream {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.set_recv_buffer_size(4096).unwrap();
+    let address = ([127, 0, 0, 1], port).into();
+    let mut stream = socket.connect(address).await.unwrap();
+    let request = format!("GET {} HTTP/1.1\r\nhost: x\r\n\r\n", large_tx());
+    stream.write_all(request.as_bytes()).await.unwrap();
+    // The reply has started.
+    stream.read_exact(&mut [0; 100]).await.unwrap();
+    stream
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_that_reads_slowly_is_cut_off() {
+    let node = ["http://127.0.0.1:1".to_string()];
+    let limits = Limits { reply_time: Duration::from_secs(1), ..FAST };
+    let (_dir, port) = serve(&large(), limits, &node, Some(4)).await;
+    let mut stream = slow_client(port).await;
+    let start = Instant::now();
+    // It keeps reading, so no single write takes long.
+    let mut read = 0;
+    let cut = loop {
+        let mut part = [0; 20_000];
+        match tokio::time::timeout(Duration::from_secs(3), stream.read(&mut part)).await {
+            Ok(Ok(0) | Err(_)) => break true,
+            Ok(Ok(n)) => read += n,
+            Err(_) => {}
+        }
+        if start.elapsed() > Duration::from_secs(8) {
+            break false;
+        }
+        // The rest that is already in the socket comes quickly.
+        if start.elapsed() < Duration::from_millis(1500) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    assert!(cut && read < 8 << 20, "read {read} bytes, cut off: {cut}");
+    // A client that reads at once gets all of it.
+    let (_dir, port) = serve(&large(), FAST, &node, Some(4)).await;
+    assert_eq!(get(port, &large_tx()).await.0, 200);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn finished_replies_share_a_limit() {
+    let node = ["http://127.0.0.1:1".to_string()];
+    let limits = Limits { searches: 1, ..FAST };
+    let (_dir, port) = serve(&large(), limits, &node, Some(4)).await;
+    // 8 of 12 MiB are taken as long as this client does not read.
+    let slow = slow_client(port).await;
+    let busy = "too many replies are being sent, try again";
+    let search = format!("/tx_search?query={}", encoded(r#""tx.height = 1""#));
+    for target in [large_tx(), search] {
+        let (status, body) = get(port, &target).await;
+        assert_eq!((status, &body["error"]["data"]), (500, &busy.into()), "{target}");
+    }
+    // Two results of one batch count together.
+    let (_dir, free) = serve(&large(), limits, &node, Some(4)).await;
+    let call = r#"{"id":1,"method":"tx_search","params":{"query":"tx.height = 1"}}"#;
+    let (_, body) = post(free, &format!("[{call},{call}]")).await;
+    assert!(body[0]["result"].is_object());
+    assert_eq!(body[1]["error"]["data"], busy);
+    // So do small ones, once their sum is large.
+    let mut small = blocks();
+    small[0].txs[1].log = "x".repeat(60 << 10);
+    let limits = Limits { reply_bytes: 130 << 10, ..FAST };
+    let (_dir, free) = serve(&small, limits, &node, Some(4)).await;
+    let calls = vec![call; 6].join(",");
+    let (_, body) = post(free, &format!("[{calls}]")).await;
+    let sent = body.as_array().unwrap().iter().filter(|r| r["result"].is_object()).count();
+    // Two of them fill the limit, and one more is still too small to count.
+    assert_eq!(sent, 3, "{sent} of 6 replies were sent");
+    // Small replies and the only search place are free meanwhile.
+    assert_eq!(get(port, "/health").await.0, 200);
+    assert_eq!(get(port, &block_search("block.height = 9")).await.0, 500);
+    assert_eq!(get(port, &format!("/event_search?filter={}", encoded("{}"))).await.0, 200);
+    // The share comes back when the client leaves.
+    drop(slow);
+    let end = Instant::now() + Duration::from_secs(5);
+    while get(port, &large_tx()).await.0 != 200 {
+        assert!(Instant::now() < end, "the share was not given back");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// An index to which another process adds the last blocks: the first `left`
+/// reads see `before`, later ones `after`.
+struct Growing {
+    before: Fjall,
+    after: Fjall,
+    left: Arc<AtomicUsize>,
+}
+
+impl Engine for Growing {
+    type Snapshot = <Fjall as Engine>::Snapshot;
+
+    fn snapshot(&self) -> nibiru_search_types::Result<Self::Snapshot> {
+        let less = |left: usize| left.checked_sub(1);
+        match self.left.fetch_update(Ordering::Relaxed, Ordering::Relaxed, less) {
+            Ok(_) => self.before.snapshot(),
+            Err(_) => self.after.snapshot(),
+        }
+    }
+
+    fn commit(&self, _: Vec<nibiru_search_store::Entry>) -> nibiru_search_types::Result<()> {
+        unreachable!("both indexes are complete")
+    }
+
+    fn table_bytes(&self, table: nibiru_search_store::Table) -> nibiru_search_types::Result<u64> {
+        self.after.table_bytes(table)
+    }
+}
+
+/// The hash is read before the coverage. A block that is indexed in between
+/// must not turn an existing transaction into one that does not exist.
+#[test]
+fn a_transaction_indexed_during_its_lookup_is_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = |name: &str, blocks: &[BlockRecord]| {
+        let path = dir.path().join(name);
+        Store::open_fjall(&path, 1 << 20).unwrap().append(blocks).unwrap();
+        Fjall::open(&path, 1 << 20).unwrap()
+    };
+    let left = Arc::new(AtomicUsize::new(usize::MAX));
+    let engine = Growing {
+        before: index("before", &blocks()[..2]),
+        after: index("after", &blocks()),
+        left: left.clone(),
+    };
+    let progress = Arc::new(Progress::default());
+    progress.saw(4);
+    let api = Api {
+        store: Arc::new(Store::new(engine).unwrap()),
+        evm: Arc::new(EvmIndex::open(dir.path().join("evm"), 1).unwrap()),
+        node: Node::new(vec!["http://127.0.0.1:1".into()], Duration::from_secs(1)),
+        progress,
+        first_height: 1,
+        max_lag: 1,
+    };
+    // Block 3 has the transaction. Only the first read comes before it.
+    left.store(1, Ordering::Relaxed);
+    let hash = json::hash(&tx(1, "t3", vec![]).hash);
+    let args = Args::from_uri(HashMap::from([("hash".into(), format!("0x{hash}"))]));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let found = api.call("tx", &args, deadline, &|| Ok(())).unwrap();
+    let found: Value = serde_json::from_str(&found).unwrap();
+    assert_eq!((&found["hash"], &found["height"]), (&hash.into(), &"3".into()));
 }
