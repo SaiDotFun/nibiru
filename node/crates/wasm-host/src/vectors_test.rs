@@ -330,7 +330,7 @@ fn replay(path: &Path) {
             chain_id: header.chain_id.clone(),
             height: step.height,
             time_unix_nanos: step.time,
-            proposer: vec![],
+            ..Default::default()
         };
         let ctx = Ctx {
             tx_index: step.tx_index,
@@ -477,7 +477,7 @@ fn role_callbacks_commit_or_leave_no_trace() {
         chain_id: "test".into(),
         height: 1,
         time_unix_nanos: 1,
-        proposer: vec![],
+        ..Default::default()
     };
     let ctx = Ctx::new(&block);
     let mut store = MemStore::default();

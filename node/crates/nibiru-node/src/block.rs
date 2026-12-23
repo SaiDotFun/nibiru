@@ -135,6 +135,7 @@ pub(crate) fn block_ctx(header: &Header) -> Result<BlockCtx> {
         time_unix_nanos: i64::try_from(time.unix_nanos())
             .map_err(|_| Error::Invalid("block time is out of range".into()))?,
         proposer: header.proposer_address.to_vec(),
+        last_commit_hash: header.last_commit_hash.to_vec(),
     })
 }
 
