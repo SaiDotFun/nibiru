@@ -51,7 +51,8 @@ impl Node {
         let path = config.genesis_file();
         let json = std::fs::read(&path)
             .map_err(|e| format!("{}: {e}", path.display()))?;
-        let genesis = Genesis::from_json(&json)?;
+        let genesis = Genesis::from_json(&json)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         if role == Role::Validator {
             refuse_mainnet(&genesis.state.chain_id)?;
             refuse_mainnet_application(&app).await?;
@@ -60,7 +61,13 @@ impl Node {
         if let Some(dir) = database.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let store = Arc::new(Store::open(&database)?);
+        let store = Store::open(&database).map_err(|e| {
+            format!(
+                "{}: {e} (if another node runs in this home, stop it first)",
+                database.display()
+            )
+        })?;
+        let store = Arc::new(store);
         if role == Role::Validator {
             if let Some(state) = store.state()? {
                 refuse_mainnet(&state.chain_id)?;
@@ -92,7 +99,10 @@ impl Node {
                 if let Some(ours) = store.state()?.map(|state| state.chain_id) {
                     if ours != *file {
                         return Err(format!(
-                            "database is of chain {ours:?}, genesis of {file:?}"
+                            "the database is of chain {ours:?}, but {} is of \
+                             {file:?}. Use the genesis file of {ours:?}, or \
+                             another home",
+                            config.genesis_file().display()
                         )
                         .into());
                     }
@@ -137,7 +147,14 @@ impl Node {
         if let Some(validator) = &mut validator {
             validator.register(&mut builder)?;
         }
-        let (switch, _) = builder.start(config.listen()?).await?;
+        let started = builder.start(config.listen()?).await;
+        let (switch, _) = started.map_err(|e| match e {
+            nibiru_bft_p2p::Error::Io(e) => {
+                format!("cannot listen on p2p.laddr {}: {e}", config.p2p.laddr)
+                    .into()
+            }
+            e => crate::BoxError::from(e),
+        })?;
         let pex = tokio::spawn(find_peers(pex, switch.clone()));
 
         metrics.read_from(&switch, Some(txs.clone()));
@@ -380,8 +397,8 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn refuses_the_database_of_another_chain_before_any_replay() {
+    /// A home with the genesis file of a test chain.
+    fn home() -> (tempfile::TempDir, Config) {
         let home = tempfile::tempdir().unwrap();
         for dir in ["config", "data"] {
             std::fs::create_dir(home.path().join(dir)).unwrap();
@@ -390,15 +407,41 @@ mod tests {
         let config = Config::load(home.path()).unwrap();
         let json = include_bytes!("../../bft/testdata/chain/genesis.json");
         std::fs::write(config.genesis_file(), json).unwrap();
-        let mut state = Genesis::from_json(json).unwrap().state;
+        (home, config)
+    }
+
+    /// Why a follower does not start.
+    async fn refusal(config: &Config) -> String {
+        let app = Arc::new(Untouched);
+        let started = Node::start(config, app, Role::Follower).await;
+        started.err().expect("it does not start").to_string()
+    }
+
+    #[tokio::test]
+    async fn says_which_file_stops_it() {
+        let (_home, config) = home();
+        let running = Store::open(&config.database()).unwrap();
+        let reason = refusal(&config).await;
+        assert!(reason.contains("bft.redb"), "{reason}");
+        assert!(reason.contains("stop it first"), "{reason}");
+        drop(running);
+
+        std::fs::write(config.genesis_file(), "{}").unwrap();
+        let reason = refusal(&config).await;
+        assert!(reason.contains("genesis.json"), "{reason}");
+    }
+
+    #[tokio::test]
+    async fn refuses_the_database_of_another_chain_before_any_replay() {
+        let (_home, config) = home();
+        let json = std::fs::read(config.genesis_file()).unwrap();
+        let mut state = Genesis::from_json(&json).unwrap().state;
         state.chain_id = "other".into();
         let store = Store::open(&config.database()).unwrap();
         store.save_state(&state).unwrap();
         drop(store);
 
-        let app = Arc::new(Untouched);
-        let started = Node::start(&config, app, Role::Follower).await;
-        let reason = started.err().expect("another chain").to_string();
+        let reason = refusal(&config).await;
         assert!(reason.contains("database is of chain"), "{reason}");
     }
 }

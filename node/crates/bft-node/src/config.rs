@@ -185,8 +185,12 @@ impl Config {
                 ..Default::default()
             },
             max_inbound: p2p.max_num_inbound_peers,
-            unconditional: ids(&p2p.unconditional_peer_ids)?,
-            persistent: resolve(&p2p.persistent_peers).await?,
+            unconditional: ids(
+                "unconditional_peer_ids",
+                &p2p.unconditional_peer_ids,
+            )?,
+            persistent: resolve("persistent_peers", &p2p.persistent_peers)
+                .await?,
             allow_duplicate_ip: p2p.allow_duplicate_ip,
             ..Default::default()
         })
@@ -203,12 +207,12 @@ impl Config {
             return Ok(None);
         }
         let path = self.home.join(&p2p.addr_book_file);
-        let private = ids(&p2p.private_peer_ids)?;
+        let private = ids("private_peer_ids", &p2p.private_peer_ids)?;
         let book =
             AddrBook::open(path.clone(), p2p.addr_book_strict, our_id, private)
                 .map_err(|e| format!("{}: {e}", path.display()))?;
         let config = PexConfig {
-            seeds: resolve(&p2p.seeds).await?,
+            seeds: resolve("seeds", &p2p.seeds).await?,
             seed_mode: p2p.seed_mode,
             max_outbound: p2p.max_num_outbound_peers,
             ..Default::default()
@@ -218,25 +222,27 @@ impl Config {
 }
 
 /// Looks up the host names, and leaves out peers whose name it does not find.
-async fn resolve(peers: &str) -> Result<Vec<NetAddress>> {
+/// An error names the `[p2p]` setting.
+async fn resolve(setting: &str, peers: &str) -> Result<Vec<NetAddress>> {
     let mut found = Vec::new();
     for addr in list(peers) {
         match NetAddress::resolve(addr).await {
             Ok(addr) => found.push(addr),
             // The other peers may be enough.
             Err(err @ nibiru_bft_p2p::Error::Lookup(..)) => {
-                tracing::warn!(addr, %err, "left out a peer");
+                tracing::warn!(setting, addr, %err, "left out a peer");
             }
-            Err(err) => return Err(err.into()),
+            Err(err) => return Err(format!("p2p.{setting}: {err}").into()),
         }
     }
     Ok(found)
 }
 
-fn ids(text: &str) -> Result<HashSet<NodeId>> {
-    Ok(list(text)
+fn ids(setting: &str, text: &str) -> Result<HashSet<NodeId>> {
+    list(text)
         .map(str::parse)
-        .collect::<std::result::Result<_, _>>()?)
+        .collect::<std::result::Result<_, _>>()
+        .map_err(|err| format!("p2p.{setting}: {err}").into())
 }
 
 fn without_protocol(addr: &str) -> &str {
@@ -315,6 +321,30 @@ mod tests {
         assert!(p2p.pex && p2p.addr_book_strict && !p2p.seed_mode);
         assert_eq!(p2p.addr_book_file, Path::new("config/addrbook.json"));
         assert_eq!(p2p.max_num_outbound_peers, 10);
+    }
+
+    #[tokio::test]
+    async fn names_the_setting_with_a_bad_peer() {
+        for setting in [
+            "persistent_peers",
+            "unconditional_peer_ids",
+            "seeds",
+            "private_peer_ids",
+        ] {
+            let text = format!("[p2p]\n{setting} = \"wrong\"");
+            let mut config: Config = toml::from_str(&text).unwrap();
+            let home = tempfile::tempdir().unwrap();
+            config.home = home.path().into();
+            let our_id = "00".repeat(20).parse().unwrap();
+            let switch = config.switch().await.err();
+            let err = match switch {
+                Some(err) => err,
+                None => config.pex(our_id).await.err().expect(setting),
+            };
+            let reason = err.to_string();
+            let start = format!("p2p.{setting}: ");
+            assert!(reason.starts_with(&start), "{reason}");
+        }
     }
 
     #[test]
