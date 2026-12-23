@@ -34,6 +34,9 @@ use crate::target::{LenientTarget, NextRequest};
 const MAX_BODY: usize = 1_000_000;
 const MAX_BATCH: usize = 10;
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Connections to the metrics are served in turn, and Prometheus waits for 10
+/// seconds by default, so one of them must not take long.
+const SCRAPE_TIME: Duration = Duration::from_secs(2);
 
 /// What Go says when a search runs out of time.
 pub(crate) const TIME_LIMIT: &str = "context deadline exceeded";
@@ -99,7 +102,14 @@ impl<E: Engine + 'static> Server<E> {
     pub fn new(api: Api<E>, limits: Limits) -> Arc<Self> {
         let searches = Arc::new(Semaphore::new(limits.searches));
         let replies = Arc::new(Semaphore::new(limits.reply_bytes >> 10));
-        Arc::new(Server { api, limits, searches, slow: SlowLog::default(), calls: Calls::default(), replies })
+        Arc::new(Server {
+            api,
+            limits,
+            searches,
+            slow: SlowLog::default(),
+            calls: Calls::default(),
+            replies,
+        })
     }
 
     /// Answers requests until the listener fails.
@@ -160,7 +170,7 @@ impl<E: Engine + 'static> Server<E> {
             let connection = hyper::server::conn::http1::Builder::new()
                 .keep_alive(false)
                 .serve_connection(TokioIo::new(stream), service);
-            let _ = tokio::time::timeout(CLIENT_TIMEOUT, connection).await;
+            let _ = tokio::time::timeout(SCRAPE_TIME, connection).await;
         }
     }
 
@@ -332,9 +342,7 @@ impl<E: Engine + 'static> Server<E> {
             let wait = self.searches.clone().acquire_owned();
             match tokio::time::timeout(limit, wait).await {
                 Ok(place) => Some(place.expect("never closed")),
-                Err(_) => {
-                    return Err(Failure::Call(BUSY.into()))
-                }
+                Err(_) => return Err(Failure::Call(BUSY.into())),
             }
         } else {
             None

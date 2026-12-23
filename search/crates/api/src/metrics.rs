@@ -41,8 +41,8 @@ impl Calls {
         }
     }
 
-    /// Counts why a call was refused, by the messages that the service writes
-    /// itself. None of them can start with text from a client.
+    /// Counts why a call was refused, by the message. Some messages start with a
+    /// key from the client, but a key has no spaces, so it cannot look like these.
     pub fn refuse(&self, method: &str, error: &str) {
         let reason = match error {
             TIME_LIMIT => 2,

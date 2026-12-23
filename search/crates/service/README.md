@@ -71,7 +71,9 @@ It is off by default, as in the Go node. All names start with `nibiru_search_`:
   when `node_height` stops rising, because a silent node keeps its last value.
 - For each `method`: `requests_total`, `not_indexed_total` (refused for a missing
   height), `time_limit_total` (reached `--search-seconds`), `busy_total` (no free
-  search place) and `replies_full_total` (no memory left for the reply).
+  search place) and `replies_full_total` (no memory left for the reply). One call
+  can count for more than one of these reasons, so do not add them up. A call whose
+  client left before its end is not counted.
 
 ## Differences From the Go Node
 

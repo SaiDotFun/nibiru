@@ -309,7 +309,11 @@ async fn metrics_show_heights_and_count_calls() {
     // A name from a client does not become a series.
     post(port, r#"{"id":1,"method":"made_up"}"#).await;
 
+    // A connection that sends nothing holds up the next one only for a moment.
+    let _idle = TcpStream::connect(("127.0.0.1", metrics)).await.unwrap();
+    let start = Instant::now();
     let (status, head, text) = send(metrics, "GET", "/metrics", "").await;
+    assert!(start.elapsed() < Duration::from_secs(8), "{:?}", start.elapsed());
     assert_eq!(status, 200);
     assert!(head.contains("content-type: text/plain; version=0.0.4"), "{head}");
     for line in [
