@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/spf13/viper"
-
 	clientflags "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
 	pruningtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/telemetry"
@@ -348,15 +346,6 @@ func DefaultConfig() *Config {
 			MaxTxs: 5_000,
 		},
 	}
-}
-
-// GetConfig returns a fully parsed Config object.
-func GetConfig(v *viper.Viper) (Config, error) {
-	conf := DefaultConfig()
-	if err := v.Unmarshal(conf); err != nil {
-		return Config{}, fmt.Errorf("error extracting app config: %w", err)
-	}
-	return *conf, nil
 }
 
 // ValidateBasic returns an error if min-gas-prices field is empty in BaseConfig. Otherwise, it returns nil.
