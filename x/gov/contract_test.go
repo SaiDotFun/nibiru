@@ -72,7 +72,7 @@ func newParity(t *testing.T) *parity {
 
 	validator := nibiru.StakingKeeper.GetBondedValidatorsByPower(ctx)[0]
 	for i, addr := range addrs {
-		require.NoError(t, testapp.FundAccount(nibiru.BankKeeper, ctx, addr, unibi(1e9)))
+		require.NoError(t, testapp.FundAccount(nibiru.BankKeeper, ctx, addr, unibi(3e9)))
 		if i < 3 {
 			// Uneven stakes, so that weighted votes produce fractions.
 			amount := sdkmath.NewInt(int64(i+1) * 333_333_337)
@@ -172,13 +172,19 @@ func (p *parity) both(name string, action func(ctx sdk.Context) (any, error)) er
 		if err == nil {
 			commit()
 			seen += fmt.Sprintf("response: %+v\n", response)
+			var events []string
 			for _, event := range cache.EventManager().Events() {
-				seen += fmt.Sprintf("event %s:", event.Type)
+				text := fmt.Sprintf("event %s:", event.Type)
 				for _, attribute := range event.Attributes {
-					seen += fmt.Sprintf(" %s=%q", attribute.Key, attribute.Value)
+					text += fmt.Sprintf(" %s=%q", attribute.Key, attribute.Value)
 				}
-				seen += "\n"
+				events = append(events, text)
 			}
+			if name == "end block" {
+				// Refunds follow the order of deposits, which differs as in genesis.
+				slices.Sort(events)
+			}
+			seen += strings.Join(events, "\n") + "\n"
 		}
 		for _, addr := range append(p.addrs, authtypes.NewModuleAddress(govtypes.ModuleName)) {
 			seen += fmt.Sprintf("balance %s: %s\n", addr, p.app.BankKeeper.GetAllBalances(ctx, addr))

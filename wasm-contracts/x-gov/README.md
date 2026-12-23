@@ -32,10 +32,15 @@ authorities keep their addresses.
 runs it beside the Go module. It needs two artifacts:
 
 ```sh
-cargo build --release --target wasm32-unknown-unknown -p x-gov --lib --example staking_fixture
+RUSTFLAGS="-C link-arg=-s" cargo +1.86.0 build --release \
+  --target wasm32-unknown-unknown -p x-gov --lib --example staking_fixture
 out=target/wasm32-unknown-unknown/release
 mkdir -p wasm-contracts/artifacts
-cp $out/x_gov.wasm wasm-contracts/artifacts/
-cp $out/examples/staking_fixture.wasm wasm-contracts/artifacts/x_gov_staking_fixture.wasm
+wasm-opt -Os $out/x_gov.wasm -o wasm-contracts/artifacts/x_gov.wasm
+wasm-opt -Os $out/examples/staking_fixture.wasm \
+  -o wasm-contracts/artifacts/x_gov_staking_fixture.wasm
 go test ./x/gov/
 ```
+
+The VM rejects the output of newer Rust versions without further lowering.
+`wasm-opt` is Binaryen 116, the version in the optimizer image.
