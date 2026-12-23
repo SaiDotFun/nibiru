@@ -92,7 +92,7 @@ async fn heights_above_the_index_are_an_error_while_the_tip_is_unknown() {
     let query = encoded(r#""tx.height <= 9""#);
     let (status, body) = get(port, &format!("/tx_search?query={query}")).await;
     assert_eq!(status, 500, "{body}");
-    assert_eq!(body["error"]["data"], "heights 5..=9 are not indexed");
+    assert_eq!(body["error"]["data"], "heights 5..=9 are not indexed, the last indexed height is 4");
 }
 
 /// The node reports the highest height it can serve, which is one below its
@@ -103,7 +103,7 @@ async fn the_newest_block_of_the_chain_is_not_left_out_silently() {
     let query = encoded(r#""tx.height <= 5""#);
     let (status, body) = get(port, &format!("/tx_search?query={query}")).await;
     assert_eq!(status, 500, "{body}");
-    assert_eq!(body["error"]["data"], "heights 5..=5 are not indexed");
+    assert_eq!(body["error"]["data"], "heights 5..=5 are not indexed, the last indexed height is 4");
 }
 
 /// Clients poll for what comes after the newest height they have seen.
