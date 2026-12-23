@@ -182,6 +182,62 @@ func TestTxSearchPages(t *testing.T) {
 	}
 }
 
+// A hash finds the last inclusion of a transaction, and only within the heights
+// and events that the search asks for.
+func TestTxSearchByHash(t *testing.T) {
+	index := kv.NewTxIndex(dbm.NewMemDB())
+	repeated := types.Tx("repeated")
+	for _, tx := range []*abci.TxResult{
+		{Height: 3, Tx: repeated, Result: abci.ExecTxResult{Events: []abci.Event{searchEvent("message", "action", "old")}}},
+		{Height: 5, Tx: types.Tx("other"), Result: abci.ExecTxResult{Events: []abci.Event{searchEvent("message", "action", "new")}}},
+		{Height: 7, Tx: repeated, Result: abci.ExecTxResult{Code: 1, Events: []abci.Event{searchEvent("message", "action", "new")}}},
+	} {
+		batch := txindex.NewBatch(1)
+		require.NoError(t, batch.Add(tx))
+		require.NoError(t, index.AddBatch(batch))
+	}
+	env := &Environment{TxIndexer: index}
+	hash := fmt.Sprintf("%X", repeated.Hash())
+	event := func(action string) []kv.EventGroupFilter {
+		return []kv.EventGroupFilter{{Type: "message", Attributes: []eventsearch.AttributeFilter{{Key: "action", Eq: &action}}}}
+	}
+	for _, test := range []struct {
+		name   string
+		query  string
+		filter kv.SearchFilter
+		total  int
+	}{
+		{"hash", "", kv.SearchFilter{Hash: hash}, 1},
+		{"last inclusion within the heights", " AND tx.height <= 7", kv.SearchFilter{Hash: hash, MaxHeight: 7}, 1},
+		{"last inclusion above the heights", " AND tx.height <= 6", kv.SearchFilter{Hash: hash, MaxHeight: 6}, 0},
+		{"event of the last inclusion", " AND message.action = 'new'", kv.SearchFilter{Hash: hash, Events: event("new")}, 1},
+		{"event of an earlier inclusion", " AND message.action = 'old'", kv.SearchFilter{Hash: hash, Events: event("old")}, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			query := fmt.Sprintf("tx.hash = '%s'%s", hash, test.query)
+			for _, search := range []func(page int) (*coretypes.ResultTxSearch, error){
+				func(page int) (*coretypes.ResultTxSearch, error) {
+					return env.txSearchRPC(&rpctypes.Context{}, &query, false, &page, nil, "", nil)
+				},
+				func(page int) (*coretypes.ResultTxSearch, error) {
+					return env.txSearchRPC(&rpctypes.Context{}, nil, false, &page, nil, "", &test.filter)
+				},
+			} {
+				result, err := search(1)
+				require.NoError(t, err)
+				require.Equal(t, test.total, result.TotalCount)
+				require.Len(t, result.Txs, test.total)
+				if test.total == 1 {
+					require.EqualValues(t, 7, result.Txs[0].Height)
+					require.EqualValues(t, 1, result.Txs[0].TxResult.Code)
+				}
+				_, err = search(2)
+				require.EqualError(t, err, "page should be within [1, 1] range, given 2")
+			}
+		})
+	}
+}
+
 // An indexer that only implements the base interface returns the same pages.
 func TestTxSearchPagesWithoutSearchPage(t *testing.T) {
 	index := kv.NewTxIndex(dbm.NewMemDB())
