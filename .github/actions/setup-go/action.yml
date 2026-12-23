@@ -26,5 +26,9 @@ runs:
         path: |
           ${{ steps.go.outputs.GOMODCACHE }}
           ${{ steps.go.outputs.GOCACHE }}
-        key: ${{ steps.cache.outputs.prefix }}${{ hashFiles('go.mod') }}
-        restore-keys: ${{ steps.cache.outputs.prefix }}
+        # First the dated entries of go-cache.yml, then what setup-go saved on main.
+        key: ${{ steps.cache.outputs.prefix }}${{ hashFiles('go.mod') }}-
+        restore-keys: |
+          ${{ steps.cache.outputs.prefix }}${{ hashFiles('go.mod') }}-
+          ${{ steps.cache.outputs.prefix }}${{ hashFiles('go.mod') }}
+          ${{ steps.cache.outputs.prefix }}
