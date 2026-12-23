@@ -14,7 +14,7 @@ use sha3::Keccak256;
 const SECP256K1: &str = "/cosmos.crypto.secp256k1.PubKey";
 const SECP256R1: &str = "/cosmos.crypto.secp256r1.PubKey";
 const ED25519: &str = "/cosmos.crypto.ed25519.PubKey";
-const ETH_SECP256K1: &str = "/eth.crypto.v1.ethsecp256k1.PubKey";
+const ETH_SECP256K1: &str = "/ethermint.crypto.v1.ethsecp256k1.PubKey";
 const MULTISIG: &str = "/cosmos.crypto.multisig.LegacyAminoPubKey";
 
 #[derive(Clone, PartialEq, Message)]

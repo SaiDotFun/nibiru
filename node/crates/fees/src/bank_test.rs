@@ -95,6 +95,9 @@ fn module_accounts_are_created_once() {
     let before = s.0.clone();
     Accounts::ensure_module(&mut s, FEE_COLLECTOR, &[]).unwrap();
     assert_eq!(s.0, before);
+    let mut removed = s.clone();
+    Accounts::remove(&mut removed, &addr).unwrap();
+    assert_eq!(s.0.len() - removed.0.len(), 2, "the account and its number");
     assert_eq!(Accounts::get(&s, &addr).unwrap().unwrap().base().account_number, 1);
 }
 

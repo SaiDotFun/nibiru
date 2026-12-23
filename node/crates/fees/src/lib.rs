@@ -20,7 +20,9 @@ pub use coin::{coins_to_string, validate_coins, validate_denom, Coin, DENOM_UNIB
 pub use fee::*;
 pub use gas::{GasKv, TxGas};
 pub use error::{sdk, Error, Result};
-pub use module::{AuthModule, BankModule, MSG_MULTI_SEND, MSG_SEND};
+pub use module::{
+    check_recipient, check_send_enabled, AuthModule, BankModule, MSG_MULTI_SEND, MSG_SEND,
+};
 pub use genesis::{init_auth, init_bank};
 pub use keys::{bech32_address, parse_bech32_address};
 pub use ruint::aliases::U256;

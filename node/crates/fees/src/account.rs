@@ -122,6 +122,16 @@ impl Accounts {
         Ok(())
     }
 
+    /// Deletes the account and its number, as a self-destruct does.
+    pub fn remove(store: &mut dyn KvWrite, addr: &[u8]) -> Result<()> {
+        if let Some(account) = Self::get(store, addr)? {
+            let number = account.base().account_number.to_be_bytes();
+            store.delete(&address_key(addr))?;
+            store.delete(&key(STORE, &[b"accountNumber", &number]))?;
+        }
+        Ok(())
+    }
+
     /// Creates the account kind that Nibiru gives every new address.
     pub fn create(store: &mut dyn KvWrite, addr: &[u8]) -> Result<Account> {
         let account = Account::Eth(EthAccount {

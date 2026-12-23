@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"math/rand"
 	"os"
 
@@ -97,7 +98,7 @@ func diff(before, after map[string]string) map[string]*string {
 func (o op) apply(chain *app.NibiruApp, ctx sdk.Context) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = fmt.Errorf("panic: %v", r)
+			err = sdkioerrors.Wrap(sdkioerrors.ErrPanic, fmt.Sprint(r))
 		}
 	}()
 	from, to := sdk.AccAddress(unhex(o.From)), sdk.AccAddress(unhex(o.To))
@@ -153,6 +154,7 @@ func main() {
 
 	users := []sdk.AccAddress{addr(1, 20), addr(2, 20), addr(3, 32)}
 	const unibi = "1000000000000"
+	huge := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 256), big.NewInt(1)).String()
 	one := func(d, a string) []coin { return []coin{{d, a}} }
 	ops := []op{
 		{Op: "mint", From: module, Coins: []coin{{"unibi", "5000000"}, {"utest", "900"}}},
@@ -177,6 +179,11 @@ func main() {
 		{Op: "send", From: hx(users[0]), To: hx(users[1]), Coins: []coin{{"unibi", "1"}, {"utest", "31"}}},
 		{Op: "burn", From: module, Coins: one("unibi", "1")},
 		{Op: "burn", From: module, Coins: one("unibi", "99999999")},
+		// Over 256 bits, first in the balance and then only in the supply.
+		{Op: "mint", From: module, Coins: one("uhuge", huge)},
+		{Op: "mint", From: module, Coins: one("uhuge", "1")},
+		{Op: "send", From: module, To: hx(users[0]), Coins: one("uhuge", huge)},
+		{Op: "mint", From: module, Coins: one("uhuge", "1")},
 	}
 	rng := rand.New(rand.NewSource(4))
 	for range 300 {

@@ -27,7 +27,8 @@ pub const WEI_PER_UNIBI: U256 = U256::from_limbs([1_000_000_000_000, 0, 0, 0]);
 /// bytes. Writes land on the store passed in, so the caller's branch decides
 /// whether they survive. On an error the caller discards the branch.
 ///
-/// Methods return the events Go emits, in order, for the caller to record.
+/// Methods return the events Go emits, in order, for the caller to record. An
+/// amount over 256 bits is `sdk::panicked`, because Go's integers panic there.
 /// Permission checks (module minter and burner roles, blocked recipients,
 /// send-enabled denoms) belong to the caller, as they do in Go's `SendCoins`.
 pub trait Bank {
@@ -152,7 +153,7 @@ impl Bank for NativeBank {
             let supply = self
                 .supply(store, &coin.denom)?
                 .checked_add(coin.amount)
-                .ok_or_else(|| sdk::invalid_coins("supply overflow"))?;
+                .ok_or_else(|| sdk::panicked("integer overflow"))?;
             set_amount(store, &supply_key(&coin.denom), supply)?;
         }
         Ok(supply_events(received, "coinbase", "minter", "bank.MintCoins", addr, coins))
@@ -210,7 +211,7 @@ impl NativeBank {
             let balance = self
                 .balance(store, addr, &coin.denom)?
                 .checked_add(coin.amount)
-                .ok_or_else(|| sdk::invalid_coins("balance overflow"))?;
+                .ok_or_else(|| sdk::panicked("integer overflow"))?;
             set_balance(store, addr, &coin.denom, balance)?;
         }
         Ok(coins_event("coin_received", "receiver", addr, coins))

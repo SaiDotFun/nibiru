@@ -311,7 +311,7 @@ fn check_totals(input: &Party, outputs: &[Party]) -> Result<()> {
     let mut total: BTreeMap<&str, U256> = BTreeMap::new();
     for coin in outputs.iter().flat_map(|o| &o.coins) {
         let sum = total.entry(&coin.denom).or_default();
-        *sum = sum.checked_add(coin.amount).ok_or_else(|| sdk::panicked("Int overflow"))?;
+        *sum = sum.checked_add(coin.amount).ok_or_else(|| sdk::panicked("integer overflow"))?;
     }
     if total.len() != input.coins.len() {
         return Err(bank_error(4, "sum inputs != sum outputs"));
@@ -361,7 +361,8 @@ fn multi_send(store: &mut dyn KvWrite, input: &Party, outputs: &[Party]) -> Resu
     Ok(events)
 }
 
-fn check_send_enabled(store: &dyn KvRead, coins: &[Coin]) -> Result<()> {
+/// `IsSendEnabledCoins`, with the reads Go pays for.
+pub fn check_send_enabled(store: &dyn KvRead, coins: &[Coin]) -> Result<()> {
     let params = store.get(&key(STORE, &[&[0x05]]))?.unwrap_or_default();
     let default = Params::decode(params.as_slice()).map_err(Error::corrupt)?.default_send_enabled;
     for coin in coins {
@@ -381,7 +382,9 @@ fn check_send_enabled(store: &dyn KvRead, coins: &[Coin]) -> Result<()> {
     Ok(())
 }
 
-fn check_recipient(address: &[u8], text: &str) -> Result<()> {
+/// Refuses module accounts that may not be paid. `text` is the address as the
+/// error should show it.
+pub fn check_recipient(address: &[u8], text: &str) -> Result<()> {
     if BLOCKED.iter().any(|name| module_address(name) == address) {
         return Err(sdk::unauthorized(format!("{text} is not allowed to receive funds")));
     }
