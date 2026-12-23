@@ -534,13 +534,14 @@ jobs:
         with:
           bun-version: 1.4.2
 
-      - name: "Install E2E dependencies"
+      # The node takes about as long to start as the dependencies to install.
+      - name: "Launch localnet and install E2E dependencies"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
-        run: just install-e2e
-
-      - name: "Launch localnet"
-        if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
-        run: just localnet-bg localnet --no-build
+        run: |
+          just localnet-bg localnet-fast --no-build &
+          pid_localnet=$!
+          just install-e2e
+          wait "$pid_localnet"
 
       - name: "Run E2E tests"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
