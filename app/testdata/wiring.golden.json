@@ -6,7 +6,6 @@
     "bank",
     "capability",
     "consensus",
-    "crisis",
     "devgas",
     "distribution",
     "epochs",
@@ -19,7 +18,6 @@
     "ibc",
     "inflation",
     "interchainaccounts",
-    "oracle",
     "params",
     "slashing",
     "staking",
@@ -44,7 +42,6 @@
     "feegrant",
     "params",
     "epochs",
-    "oracle",
     "inflation",
     "sudo",
     "transfer",
@@ -55,7 +52,6 @@
     "wasm",
     "devgas",
     "tokenfactory",
-    "crisis",
     "genmsg",
     "consensus"
   ],
@@ -74,7 +70,6 @@
     "feegrant",
     "params",
     "epochs",
-    "oracle",
     "inflation",
     "sudo",
     "transfer",
@@ -85,7 +80,6 @@
     "wasm",
     "devgas",
     "tokenfactory",
-    "crisis",
     "genmsg",
     "consensus"
   ],
@@ -104,7 +98,6 @@
     "feegrant",
     "params",
     "epochs",
-    "oracle",
     "inflation",
     "sudo",
     "transfer",
@@ -115,7 +108,6 @@
     "wasm",
     "devgas",
     "tokenfactory",
-    "crisis",
     "genmsg",
     "consensus"
   ],
@@ -134,7 +126,6 @@
     "feegrant",
     "params",
     "epochs",
-    "oracle",
     "inflation",
     "sudo",
     "transfer",
@@ -145,7 +136,6 @@
     "wasm",
     "devgas",
     "tokenfactory",
-    "crisis",
     "genmsg",
     "consensus"
   ],
@@ -155,7 +145,6 @@
     "bank",
     "capability",
     "consensus",
-    "crisis",
     "devgas",
     "distribution",
     "epochs",
@@ -168,7 +157,6 @@
     "ibc",
     "inflation",
     "interchainaccounts",
-    "oracle",
     "params",
     "slashing",
     "staking",
@@ -186,7 +174,6 @@
     "*types.KVStoreKey bank",
     "*types.KVStoreKey capability",
     "*types.KVStoreKey consensus",
-    "*types.KVStoreKey crisis",
     "*types.KVStoreKey devgas",
     "*types.KVStoreKey distribution",
     "*types.KVStoreKey epochs",
@@ -199,7 +186,6 @@
     "*types.KVStoreKey icacontroller",
     "*types.KVStoreKey icahost",
     "*types.KVStoreKey inflation",
-    "*types.KVStoreKey oracle",
     "*types.KVStoreKey params",
     "*types.KVStoreKey slashing",
     "*types.KVStoreKey staking",
@@ -237,7 +223,6 @@
       "burner",
       "staking"
     ],
-    "oracle": [],
     "sudo": [],
     "tokenfactory": [
       "minter",
@@ -642,11 +627,11 @@
     ]
   },
   "app_hashes": [
-    "73760011f53682ab602e2872fffa6b4cda078e5888336e5861cfdb3dd511e90f",
-    "91deacb9ecee8e720cd279a6cb718d6f6b6d3c634b33b8c527216984cee7a74a",
-    "fa6c4496f2561205538d33b029fc225796218617e9645161b96fd0c3f3102a93",
-    "bb5b6aa9a4f10ddb3eab913df3dced658fc5595f29633fe4b9abe5fbd3d483c5",
-    "c7773d045fb23e4d4b907d47318656993d2a380b286d8a3a98c97832215aade4"
+    "354da3c6cfb41fd33d6587f2b1090bb861a283d0152ed8f86a7571f4c04f619f",
+    "f90793f55cb1481f71acbdff7ac32e7a698e86ca8519f49a9d689ce75b3f2bdc",
+    "5ea1caff8391b2312657b2b71a81e7293b8ee28b1cc314b04b04b11d5c0d50aa",
+    "c230f0fb015b4f2525297973d03b40bc515ae4b05d023845cc9609bfddb826ea",
+    "afc466c03d3ec8ca050705d4231b6d48faf6aab8a7c64f5872f657c76070b490"
   ],
-  "export_sha256": "cbaff2f0e973358daf95c18299b76795f790f7bd37ffe363a7b289ea556d7f9d"
+  "export_sha256": "766036d279efc0c201b49a46305b950290e5c6d7aa6b2a76b2767467ca1b8bc7"
 }
