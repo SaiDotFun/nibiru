@@ -144,6 +144,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       nibiru-go: ${{ steps.check_nibiru_go.outputs.nibiru-go }}
+      ibc-go: ${{ steps.check_nibiru_go.outputs.ibc-go }}
       cosmos-sdk: ${{ steps.check_nibiru_go.outputs.cosmos-sdk }}
       bft: ${{ steps.check_nibiru_go.outputs.bft }}
     steps:
@@ -184,6 +185,12 @@ jobs:
               - "justfile"
               - ".github/workflows/test-core.yml"
               - "evm/e2e/**"
+            ibc-go:
+              - "lib/ibc-go/**"
+              - "go.mod"
+              - "go.sum"
+              - "justfile"
+              - ".github/workflows/test-core.yml"
             cosmos-sdk:
               - "lib/cosmos-sdk/**"
               - ".github/workflows/test-core.yml"
@@ -198,16 +205,18 @@ jobs:
       - name: Log change outputs
         env:
           NIBIRU_GO: ${{ steps.check_nibiru_go.outputs.nibiru-go }}
+          IBC_GO: ${{ steps.check_nibiru_go.outputs.ibc-go }}
           COSMOS_SDK: ${{ steps.check_nibiru_go.outputs.cosmos-sdk }}
           BFT: ${{ steps.check_nibiru_go.outputs.bft }}
         run: |
           jq -cn \
             --arg event "$GITHUB_EVENT_NAME" \
             --arg nibiru_go "$NIBIRU_GO" \
+            --arg ibc_go "$IBC_GO" \
             --arg cosmos_sdk "$COSMOS_SDK" \
             --arg bft "$BFT" \
             '{log: "changes-nibiru-go.outputs", event: $event,
-              "nibiru-go": $nibiru_go,
+              "nibiru-go": $nibiru_go, "ibc-go": $ibc_go,
               "cosmos-sdk": $cosmos_sdk, "bft": $bft}'
 
       - name: skip-build
@@ -468,6 +477,34 @@ jobs:
         with:
           disable_search: true
           files: coverage.out
+
+  test-ibc:
+    needs: changes-nibiru-go
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: skip-test-ibc
+        if: needs.changes-nibiru-go.outputs.ibc-go != 'true'
+        run: |
+          echo "job: test-ibc was skipped since IBC Go files were not changed."
+
+      - uses: actions/checkout@v7
+        if: needs.changes-nibiru-go.outputs.ibc-go == 'true'
+
+      - name: "Set up Go"
+        if: needs.changes-nibiru-go.outputs.ibc-go == 'true'
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: "Install just"
+        if: needs.changes-nibiru-go.outputs.ibc-go == 'true'
+        uses: taiki-e/install-action@just
+
+      - name: "Run IBC tests"
+        if: needs.changes-nibiru-go.outputs.ibc-go == 'true'
+        run: just test-ibc
 
   e2e-evm:
     name: EVM E2E tests

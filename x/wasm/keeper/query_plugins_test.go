@@ -20,6 +20,8 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/lib/wasmvm/wvm"
 
+	channeltypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/04-channel/types"
+
 	sdkioerrors "cosmossdk.io/errors"
 	sdkmath "cosmossdk.io/math"
 
@@ -38,6 +40,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/eth"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
 	"github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
+	"github.com/NibiruChain/nibiru/v2/x/wasm/keeper/wasmtesting"
 	"github.com/NibiruChain/nibiru/v2/x/wasm/types"
 )
 
@@ -64,6 +67,177 @@ func addTestAddrsIncremental(
 		addrs[i] = addr
 	}
 	return addrs
+}
+
+func TestIBCQuerier(t *testing.T) {
+	specs := map[string]struct {
+		srcQuery      *wvm.IBCQuery
+		wasmKeeper    *mockWasmQueryKeeper
+		channelKeeper *wasmtesting.MockChannelKeeper
+		expJSONResult string
+		expErr        *sdkioerrors.Error
+	}{
+		"query port id": {
+			srcQuery: &wvm.IBCQuery{
+				PortID: &wvm.PortIDQuery{},
+			},
+			wasmKeeper: &mockWasmQueryKeeper{
+				GetContractInfoFn: func(ctx sdk.Context, contractAddress sdk.AccAddress) *types.ContractInfo {
+					return &types.ContractInfo{IBCPortID: "myIBCPortID"}
+				},
+			},
+			channelKeeper: &wasmtesting.MockChannelKeeper{},
+			expJSONResult: `{"port_id":"myIBCPortID"}`,
+		},
+		"query channel": {
+			srcQuery: &wvm.IBCQuery{
+				Channel: &wvm.ChannelQuery{
+					PortID:    "myQueryPortID",
+					ChannelID: "myQueryChannelID",
+				},
+			},
+			channelKeeper: &wasmtesting.MockChannelKeeper{
+				GetChannelFn: func(ctx sdk.Context, srcPort, srcChan string) (channel channeltypes.Channel, found bool) {
+					return channeltypes.Channel{
+						State:    channeltypes.OPEN,
+						Ordering: channeltypes.UNORDERED,
+						Counterparty: channeltypes.Counterparty{
+							PortId:    "counterPartyPortID",
+							ChannelId: "otherCounterPartyChannelID",
+						},
+						ConnectionHops: []string{"one"},
+						Version:        "version",
+					}, true
+				},
+			},
+			expJSONResult: `{
+  "channel": {
+    "endpoint": {
+      "port_id": "myQueryPortID",
+      "channel_id": "myQueryChannelID"
+    },
+    "counterparty_endpoint": {
+      "port_id": "counterPartyPortID",
+      "channel_id": "otherCounterPartyChannelID"
+    },
+    "order": "ORDER_UNORDERED",
+    "version": "version",
+    "connection_id": "one"
+  }
+}`,
+		},
+		"query channel - without port set": {
+			srcQuery: &wvm.IBCQuery{
+				Channel: &wvm.ChannelQuery{
+					ChannelID: "myQueryChannelID",
+				},
+			},
+			wasmKeeper: &mockWasmQueryKeeper{
+				GetContractInfoFn: func(ctx sdk.Context, contractAddress sdk.AccAddress) *types.ContractInfo {
+					return &types.ContractInfo{IBCPortID: "myLoadedPortID"}
+				},
+			},
+			channelKeeper: &wasmtesting.MockChannelKeeper{
+				GetChannelFn: func(ctx sdk.Context, srcPort, srcChan string) (channel channeltypes.Channel, found bool) {
+					return channeltypes.Channel{
+						State:    channeltypes.OPEN,
+						Ordering: channeltypes.UNORDERED,
+						Counterparty: channeltypes.Counterparty{
+							PortId:    "counterPartyPortID",
+							ChannelId: "otherCounterPartyChannelID",
+						},
+						ConnectionHops: []string{"one"},
+						Version:        "version",
+					}, true
+				},
+			},
+			expJSONResult: `{
+  "channel": {
+    "endpoint": {
+      "port_id": "myLoadedPortID",
+      "channel_id": "myQueryChannelID"
+    },
+    "counterparty_endpoint": {
+      "port_id": "counterPartyPortID",
+      "channel_id": "otherCounterPartyChannelID"
+    },
+    "order": "ORDER_UNORDERED",
+    "version": "version",
+    "connection_id": "one"
+  }
+}`,
+		},
+		"query channel in init state": {
+			srcQuery: &wvm.IBCQuery{
+				Channel: &wvm.ChannelQuery{
+					PortID:    "myQueryPortID",
+					ChannelID: "myQueryChannelID",
+				},
+			},
+			channelKeeper: &wasmtesting.MockChannelKeeper{
+				GetChannelFn: func(ctx sdk.Context, srcPort, srcChan string) (channel channeltypes.Channel, found bool) {
+					return channeltypes.Channel{
+						State:    channeltypes.INIT,
+						Ordering: channeltypes.UNORDERED,
+						Counterparty: channeltypes.Counterparty{
+							PortId: "foobar",
+						},
+						ConnectionHops: []string{"one"},
+						Version:        "initversion",
+					}, true
+				},
+			},
+			expJSONResult: "{}",
+		},
+		"query channel in closed state": {
+			srcQuery: &wvm.IBCQuery{
+				Channel: &wvm.ChannelQuery{
+					PortID:    "myQueryPortID",
+					ChannelID: "myQueryChannelID",
+				},
+			},
+			channelKeeper: &wasmtesting.MockChannelKeeper{
+				GetChannelFn: func(ctx sdk.Context, srcPort, srcChan string) (channel channeltypes.Channel, found bool) {
+					return channeltypes.Channel{
+						State:    channeltypes.CLOSED,
+						Ordering: channeltypes.ORDERED,
+						Counterparty: channeltypes.Counterparty{
+							PortId:    "super",
+							ChannelId: "duper",
+						},
+						ConnectionHops: []string{"no-more"},
+						Version:        "closedVersion",
+					}, true
+				},
+			},
+			expJSONResult: "{}",
+		},
+		"query channel - empty result": {
+			srcQuery: &wvm.IBCQuery{
+				Channel: &wvm.ChannelQuery{
+					PortID:    "myQueryPortID",
+					ChannelID: "myQueryChannelID",
+				},
+			},
+			channelKeeper: &wasmtesting.MockChannelKeeper{
+				GetChannelFn: func(ctx sdk.Context, srcPort, srcChan string) (channel channeltypes.Channel, found bool) {
+					return channeltypes.Channel{}, false
+				},
+			},
+			expJSONResult: "{}",
+		},
+	}
+	for name, spec := range specs {
+		t.Run(name, func(t *testing.T) {
+			h := keeper.IBCQuerier(spec.wasmKeeper, spec.channelKeeper)
+			gotResult, gotErr := h(sdk.Context{}, keeper.RandomAccountAddress(t), spec.srcQuery)
+			require.True(t, spec.expErr.Is(gotErr), "exp %v but got %#+v", spec.expErr, gotErr)
+			if spec.expErr != nil {
+				return
+			}
+			assert.JSONEq(t, spec.expJSONResult, string(gotResult), string(gotResult))
+		})
+	}
 }
 
 func TestBankQuerierBalance(t *testing.T) {

@@ -7,9 +7,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 
 	wasmvm "github.com/NibiruChain/nibiru/v2/lib/wasmvm"
 	"github.com/NibiruChain/nibiru/v2/lib/wasmvm/wvm"
+
+	clienttypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/02-client/types"
+	channeltypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/04-channel/types"
 
 	sdkioerrors "cosmossdk.io/errors"
 
@@ -17,6 +21,7 @@ import (
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
+	capabilitytypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability/types"
 
 	"github.com/NibiruChain/nibiru/v2/x/wasm/keeper/wasmtesting"
 	"github.com/NibiruChain/nibiru/v2/x/wasm/types"
@@ -218,6 +223,111 @@ func TestSDKMessageHandlerDispatch(t *testing.T) {
 				assert.Equal(t, myEvent, gotEvents[i])
 				assert.Equal(t, []byte(myData), gotData[i])
 			}
+		})
+	}
+}
+
+func TestIBCRawPacketHandler(t *testing.T) {
+	ibcPort := "contractsIBCPort"
+	ctx := sdk.Context{}.WithLogger(log.TestingLogger())
+
+	type CapturedPacket struct {
+		sourcePort       string
+		sourceChannel    string
+		timeoutHeight    clienttypes.Height
+		timeoutTimestamp uint64
+		data             []byte
+	}
+	var capturedPacket *CapturedPacket
+
+	capturePacketsSenderMock := &wasmtesting.MockIBCPacketSender{
+		SendPacketFn: func(ctx sdk.Context, channelCap *capabilitytypes.Capability, sourcePort, sourceChannel string, timeoutHeight clienttypes.Height, timeoutTimestamp uint64, data []byte) (uint64, error) {
+			capturedPacket = &CapturedPacket{
+				sourcePort:       sourcePort,
+				sourceChannel:    sourceChannel,
+				timeoutHeight:    timeoutHeight,
+				timeoutTimestamp: timeoutTimestamp,
+				data:             data,
+			}
+			return 1, nil
+		},
+	}
+	chanKeeper := &wasmtesting.MockChannelKeeper{
+		GetChannelFn: func(ctx sdk.Context, srcPort, srcChan string) (channeltypes.Channel, bool) {
+			return channeltypes.Channel{
+				Counterparty: channeltypes.NewCounterparty(
+					"other-port",
+					"other-channel-1",
+				),
+			}, true
+		},
+	}
+	capKeeper := &wasmtesting.MockCapabilityKeeper{
+		GetCapabilityFn: func(ctx sdk.Context, name string) (*capabilitytypes.Capability, bool) {
+			return &capabilitytypes.Capability{}, true
+		},
+	}
+
+	specs := map[string]struct {
+		srcMsg        wvm.SendPacketMsg
+		chanKeeper    types.ChannelKeeper
+		capKeeper     types.CapabilityKeeper
+		expPacketSent *CapturedPacket
+		expErr        *sdkioerrors.Error
+	}{
+		"all good": {
+			srcMsg: wvm.SendPacketMsg{
+				ChannelID: "channel-1",
+				Data:      []byte("myData"),
+				Timeout:   wvm.IBCTimeout{Block: &wvm.IBCTimeoutBlock{Revision: 1, Height: 2}},
+			},
+			chanKeeper: chanKeeper,
+			capKeeper:  capKeeper,
+			expPacketSent: &CapturedPacket{
+				sourcePort:    ibcPort,
+				sourceChannel: "channel-1",
+				timeoutHeight: clienttypes.Height{RevisionNumber: 1, RevisionHeight: 2},
+				data:          []byte("myData"),
+			},
+		},
+		"capability not found returns error": {
+			srcMsg: wvm.SendPacketMsg{
+				ChannelID: "channel-1",
+				Data:      []byte("myData"),
+				Timeout:   wvm.IBCTimeout{Block: &wvm.IBCTimeoutBlock{Revision: 1, Height: 2}},
+			},
+			chanKeeper: chanKeeper,
+			capKeeper: wasmtesting.MockCapabilityKeeper{
+				GetCapabilityFn: func(ctx sdk.Context, name string) (*capabilitytypes.Capability, bool) {
+					return nil, false
+				},
+			},
+			expErr: channeltypes.ErrChannelCapabilityNotFound,
+		},
+	}
+	for name, spec := range specs {
+		t.Run(name, func(t *testing.T) {
+			capturedPacket = nil
+			// when
+			h := NewIBCRawPacketHandler(capturePacketsSenderMock, spec.chanKeeper, spec.capKeeper)
+			evts, data, gotErr := h.DispatchMsg(ctx, RandomAccountAddress(t), ibcPort, wvm.CosmosMsg{IBC: &wvm.IBCMsg{SendPacket: &spec.srcMsg}}) //nolint:gosec
+			// then
+			require.True(t, spec.expErr.Is(gotErr), "exp %v but got %#+v", spec.expErr, gotErr)
+			if spec.expErr != nil {
+				return
+			}
+
+			assert.Nil(t, evts)
+			require.NotNil(t, data)
+
+			expMsg := types.MsgIBCSendResponse{Sequence: 1}
+
+			actualMsg := types.MsgIBCSendResponse{}
+			err := actualMsg.Unmarshal(data[0])
+			require.NoError(t, err)
+
+			assert.Equal(t, expMsg, actualMsg)
+			assert.Equal(t, spec.expPacketSent, capturedPacket)
 		})
 	}
 }

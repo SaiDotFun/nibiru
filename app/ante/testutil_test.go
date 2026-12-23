@@ -9,6 +9,8 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/ante"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 
+	ibcante "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/ante"
+
 	"github.com/stretchr/testify/suite"
 
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
@@ -81,6 +83,7 @@ func (s *Suite) SetupTest() {
 		ante.NewSigGasConsumeDecorator(s.app.AccountKeeper, ante.DefaultSigVerificationGasConsumer),
 		ante.NewSigVerificationDecorator(s.app.AccountKeeper, s.app.GetTxConfig().SignModeHandler()),
 		ante.NewIncrementSequenceDecorator(s.app.AccountKeeper),
+		ibcante.NewRedundantRelayDecorator(s.app.GetIBCKeeper()),
 	}
 
 	s.anteHandler = sdk.ChainAnteDecorators(anteDecorators...)

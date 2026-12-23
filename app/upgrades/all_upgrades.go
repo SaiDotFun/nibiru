@@ -62,7 +62,6 @@ var AllUpgrades = []Upgrade{
 	Upgrade2_21_0,
 	Upgrade2_23_0,
 	Upgrade2_25_0,
-	UpgradeIBCRetirement,
 	NewVanillaUpgrade("v2.26.0"),
 	UpgradeMintWasm,
 }

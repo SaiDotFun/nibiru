@@ -232,7 +232,7 @@ proto_fmt() {
     check_clang_format
   fi
 
-  for dir in ./proto ./lib/cosmos-sdk/proto; do
+  for dir in ./proto ./lib/cosmos-sdk/proto ./lib/ibc-go/proto; do
     if [[ -d "${dir}" ]]; then
       targets+=("${dir}")
     else
