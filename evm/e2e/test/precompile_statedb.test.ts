@@ -90,6 +90,8 @@ describe("StateDB corruption test", () => {
       const TX_AMOUNT = 1 // 1 unibi
       const SIMULATION_AMOUNT = 1000 // 1000 unibi
 
+      const succeeded = { estimateGas: 0, staticCall: 0 }
+
       // Run aggressive simulations
       const runSimulations = async (): Promise<void> => {
         const promises = []
@@ -101,7 +103,12 @@ describe("StateDB corruption test", () => {
                 .estimateGas(recipient.address, "unibi", SIMULATION_AMOUNT, {
                   from,
                 })
-                .catch(() => {}),
+                .then(
+                  () => {
+                    succeeded.estimateGas++
+                  },
+                  () => {},
+                ),
             )
           } else {
             promises.push(
@@ -109,7 +116,12 @@ describe("StateDB corruption test", () => {
                 .staticCall(recipient.address, "unibi", SIMULATION_AMOUNT, {
                   from,
                 })
-                .catch(() => {}),
+                .then(
+                  () => {
+                    succeeded.staticCall++
+                  },
+                  () => {},
+                ),
             )
           }
         }
@@ -160,6 +172,11 @@ describe("StateDB corruption test", () => {
       simulationRunning = false
       await simulationPromise
       simulationProvider.destroy()
+
+      // Some simulations may fail under load, but the test proves nothing if
+      // all of them do.
+      expect(succeeded.estimateGas).toBeGreaterThan(0)
+      expect(succeeded.staticCall).toBeGreaterThan(0)
 
       // Get final balances
       const senderBalanceAfter = await provider.getBalance(account.address)
