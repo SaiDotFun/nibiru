@@ -369,6 +369,9 @@ jobs:
       - name: Test the Cranelift VM
         if: matrix.part == 'vm'
         run: cargo test --locked -p cosmwasm-vm --features cranelift
+      - name: Compare the results of Cranelift and Singlepass
+        if: matrix.part == 'vm' && (contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name) || startsWith(github.ref, 'refs/tags/'))
+        run: cargo test --locked -p cosmwasm-vm --features cranelift --test compiler_differential -- --ignored
       - name: Test the Cranelift Rust FFI
         if: matrix.part == 'rust-ffi'
         working-directory: lib/wasmvm/libwasmvm
