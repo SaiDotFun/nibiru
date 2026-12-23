@@ -30,6 +30,12 @@ set -eu
 if [ "$1" = info ]; then printf 'aarch64\n'; exit 0; fi
 case "$*" in
   *'cargo metadata'*) printf '%s' "$FAKE_METADATA" ;;
+  *'cargo tree --locked --target wasm32-unknown-unknown --edges normal,build'*" tree $FAKE_PACKAGES")
+    if [ "${FAKE_TREE_FAILS:-0}" = 1 ]; then printf 'simulated tree failure\n' >&2; exit 30; fi
+    # Every contract needs the same dependency with a feature of its own.
+    for package in $FAKE_PACKAGES; do
+      printf '\n%s\n%s v0.1.0|\nshared v1.0.0|%s\n' "$package" "$package" "$package"
+    done ;;
   *)
     if [ "${FAKE_BUILD_INVALID_WASM:-0}" = 1 ]; then printf 'not Wasm'; exit 0; fi
     printf 'simulated build failure\n' >&2; exit 29 ;;
@@ -62,6 +68,7 @@ esac
         command
             .env("PATH", path)
             .env("FAKE_METADATA", &self.metadata)
+            .env("FAKE_PACKAGES", "counter")
             .args(["build", "--manifest-path"])
             .arg(self.root.join("Cargo.toml"))
             .arg("--output-dir")
@@ -89,6 +96,62 @@ fn build_failure_preserves_existing_artifacts_and_metadata() {
         b"previous metadata"
     );
     assert_eq!(fs::read_dir(&f.output).unwrap().count(), 2);
+}
+
+#[test]
+fn dependency_failure_stops_the_build_and_preserves_existing_artifacts() {
+    let f = Fixture::new();
+    fs::create_dir(&f.output).unwrap();
+    fs::write(f.output.join("counter.wasm"), b"previous artifact").unwrap();
+    fs::write(f.output.join("checksums.txt"), b"previous checksums").unwrap();
+    let result = f.command().env("FAKE_TREE_FAILS", "1").output().unwrap();
+    assert!(!result.status.success());
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(stderr
+        .contains("read contract dependencies failed with exit status: 30"));
+    assert!(stderr.contains("simulated tree failure"));
+    assert!(!stderr.contains("Building counter.wasm"));
+    assert_eq!(
+        fs::read(f.output.join("counter.wasm")).unwrap(),
+        b"previous artifact"
+    );
+    assert_eq!(
+        fs::read(f.output.join("checksums.txt")).unwrap(),
+        b"previous checksums"
+    );
+    assert_eq!(fs::read_dir(&f.output).unwrap().count(), 2);
+}
+
+#[test]
+fn contracts_with_different_dependency_features_get_their_own_volume() {
+    let f = Fixture::new();
+    let package = |name: &str| serde_json::json!({"id":name, "name":name, "manifest_path":format!("/code/{name}/Cargo.toml"), "targets":[{"name":name, "crate_types":["cdylib"]}], "metadata":{}});
+    let metadata = serde_json::json!({
+        "workspace_members": ["counter", "vault"],
+        "packages": [package("counter"), package("vault")]
+    });
+    let result = f
+        .command()
+        .env("FAKE_METADATA", metadata.to_string())
+        .env("FAKE_PACKAGES", "counter vault")
+        .arg("--dry-run")
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let output = String::from_utf8(result.stdout).unwrap();
+    let volume = |artifact: &str| {
+        let line = output.lines().find(|l| l.starts_with(artifact)).unwrap();
+        let (before, _) = line.split_once(",target=/target\"").unwrap();
+        before.rsplit_once("source=").unwrap().1.to_owned()
+    };
+    assert_eq!(
+        volume("vault.wasm:"),
+        format!("{}-1", volume("counter.wasm:"))
+    );
 }
 
 #[test]
