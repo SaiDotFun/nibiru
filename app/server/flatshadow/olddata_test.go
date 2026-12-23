@@ -167,6 +167,7 @@ func TestCheckOldAppDBDuringARebuild(t *testing.T) {
 	db, err := dbm.NewDB(flatName, dbm.PebbleDBBackend, dir)
 	require.NoError(t, err)
 	require.NoError(t, db.Close())
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ownedFile), nil, 0o600))
 	before := files(t, dir)
 	out, err = check()
 	require.NoError(t, err)

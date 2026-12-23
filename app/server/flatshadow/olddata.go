@@ -17,7 +17,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/store"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client/flags"
 	sdkserver "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/server"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/flatswitch"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/oldheights"
 	pruningtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/pruning/types"
 )
@@ -46,8 +45,8 @@ answer. Its operator decides whether a replacement for flat.db is worth the disk
 space. Without application.db it takes a state sync or a copy from another node.
 
 The command also names the heights that nobody can read after the removal, by
-query or by export. A node that is set to answer old heights from application.db
-does not start without it.
+query or by export. A node with --` + OldHeightsFlag + ` does not start without
+application.db.
 
 This command only reads. Removing application.db is up to the operator.`,
 		Args: cobra.NoArgs,
@@ -70,7 +69,7 @@ func checkOldData(out io.Writer, ctx *sdkserver.Context) error {
 	}
 	dataDir := filepath.Join(ctx.Viper.GetString(flags.FlagHome), "data")
 	path := filepath.Join(dataDir, "application.db")
-	if rebuilding, err := beingRebuilt(dataDir); err != nil {
+	if rebuilding, err := (&Shadow{dataDir: dataDir}).recovering(); err != nil {
 		return err
 	} else if rebuilding {
 		_, err = fmt.Fprintf(out, "NEEDED: %s is the source for a new flat.db, which is not finished\n", path)
@@ -133,31 +132,6 @@ func checkOldData(out io.Writer, ctx *sdkserver.Context) error {
 	}
 	_, err = fmt.Fprintln(out, strings.Join(lines, "\n"))
 	return err
-}
-
-// beingRebuilt reports whether the operator has put a damaged flat store aside
-// and the node has not finished its replacement, which it makes from
-// application.db.
-func beingRebuilt(dataDir string) (rebuilding bool, err error) {
-	damaged := filepath.Join(dataDir, "flat-damaged.db")
-	for _, path := range []string{filepath.Join(dataDir, usedFile), damaged} {
-		if ok, err := exists(path); err != nil || !ok {
-			return false, err
-		}
-	}
-	if done, err := exists(filepath.Join(damaged, "replaced")); err != nil || done {
-		return false, err
-	}
-	if ok, err := exists(filepath.Join(dataDir, flatName+".db")); err != nil || !ok {
-		return err == nil, err
-	}
-	db, err := openToRead(flatName, dataDir)
-	if err != nil {
-		return false, err
-	}
-	defer func() { err = errors.Join(err, db.Close()) }()
-	recorded, err := flatswitch.Recorded(db.(pebbleBacked).DB())
-	return recorded == 0, err
 }
 
 // openToRead opens a Pebble database of a stopped node without changing it.
