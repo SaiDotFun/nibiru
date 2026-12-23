@@ -69,7 +69,7 @@ func (s *Store) load(version int64, upgrades *types.StoreUpgrades) error {
 	if err != nil {
 		return fmt.Errorf("load height %d: %w", version, err)
 	}
-	source, err := readCommitInfo(s.db, sourceKey())
+	source, err := readCommitInfo(s.db, SourceKey())
 	if err != nil {
 		return fmt.Errorf("import source: %w", err)
 	}
@@ -120,14 +120,11 @@ func (s *Store) load(version int64, upgrades *types.StoreUpgrades) error {
 	}
 	s.block.Store(block)
 	s.summaries, s.prepared, s.removed = summaries, nil, removed
-	s.tip, s.lastCommitInfo, s.lastCommitID = tip, info, info.CommitID()
-	s.imported = 0
+	s.source = types.CommitID{}
 	if source != nil {
-		s.imported = source.Version
-		if version == source.Version {
-			s.lastCommitID = source.CommitID()
-		}
+		s.source = source.CommitID()
 	}
+	s.tip, s.lastCommitInfo = tip, info
 	return nil
 }
 
@@ -280,6 +277,14 @@ func (s *Store) RollbackToVersion(target int64) error {
 	if target > tip {
 		return fmt.Errorf("roll back to height %d, latest %d: %w", target, tip, flat.ErrFutureHeight)
 	}
+	source, err := readCommitInfo(s.db, SourceKey())
+	if err != nil {
+		return fmt.Errorf("import source: %w", err)
+	}
+	if source != nil && target < source.Version {
+		return fmt.Errorf("roll back to height %d: blocks up to %d were committed on IAVL",
+			target, source.Version)
+	}
 	// Drop a pass that is due for the current tip: it could prune the target.
 	s.pruneMu.Lock()
 	s.resetPruner()
@@ -299,8 +304,7 @@ func (s *Store) RollbackToVersion(target int64) error {
 	}
 	s.readers.release(reader.handle)
 	// Compute the target's hashes before the first write, so that a rollback
-	// that cannot finish changes nothing. Heights below an import fail here:
-	// their commit info has IAVL hashes.
+	// that cannot finish changes nothing.
 	info, err := s.GetCommitInfo(target)
 	if err != nil {
 		return err
