@@ -3,6 +3,7 @@
 package history_test
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"math/rand"
@@ -200,6 +201,18 @@ func TestHistoryAfterSwitch(t *testing.T) {
 	flat.runTo(tip)
 	require.NoError(t, <-done)
 	requireServed(t, iavl, flat, 1, tip)
+
+	// A query without a height gets the latest state from either store. Add
+	// blocks until one changes the key, so that the height before differs.
+	latest := int64(tip)
+	for bytes.Equal(iavl.query("ab", latest-1).Value, iavl.query("ab", latest).Value) {
+		latest++
+		iavl.runTo(latest)
+		flat.runTo(latest)
+	}
+	for _, n := range []*node{iavl, flat} {
+		require.Equal(t, iavl.query("ab", latest).Value, n.query("ab", 0).Value)
+	}
 	require.NoError(t, store.Close())
 }
 
