@@ -1,0 +1,18 @@
+[package]
+name = "nibiru-node-replay"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = "1"
+cutover-reader = { path = "../../../contrib/cutover-reader" }
+hex = "0.4"
+nibiru-node-abci = { path = "../abci" }
+nibiru-node-commitment = { path = "../commitment" }
+nibiru-node-store = { path = "../store" }
+nibiru-node-types.workspace = true
+prost.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
