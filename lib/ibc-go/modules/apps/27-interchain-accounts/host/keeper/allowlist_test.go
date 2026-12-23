@@ -9,9 +9,11 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/apps/27-interchain-accounts/host/keeper"
 )
 
-// TestModuleQuerySafeAllowListUnchanged pins the allow-list to the one nibid
-// built with cosmossdk.io/api extension types, so ICA hosts accept the same
-// queries after the switch to reading options from the encoded descriptors.
+// TestModuleQuerySafeAllowListUnchanged pins the set of allowed queries to the
+// one nibid built with cosmossdk.io/api extension types, so ICA hosts accept
+// the same queries after the switch to reading options from the encoded
+// descriptors. It sorts both lists: it pins the set, not the order, which the
+// host never relies on (it only checks membership).
 func TestModuleQuerySafeAllowListUnchanged(t *testing.T) {
 	want := []string{
 		"/cosmos.auth.v1beta1.Query/Account",

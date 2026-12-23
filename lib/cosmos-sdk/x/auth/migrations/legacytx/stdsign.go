@@ -95,11 +95,6 @@ type StdSignature struct {
 	Signature          []byte                          `json:"signature" yaml:"signature"`
 }
 
-// Deprecated
-func NewStdSignature(pk cryptotypes.PubKey, sig []byte) StdSignature {
-	return StdSignature{PubKey: pk, Signature: sig}
-}
-
 // GetSignature returns the raw signature bytes.
 func (ss StdSignature) GetSignature() []byte {
 	return ss.Signature

@@ -141,11 +141,6 @@ func SplitKeyDeposit(key []byte) (proposalID uint64, depositorAddr sdk.AccAddres
 	return splitKeyWithAddress(key)
 }
 
-// SplitKeyVote split the votes key and returns the proposal id and voter address
-func SplitKeyVote(key []byte) (proposalID uint64, voterAddr sdk.AccAddress) {
-	return splitKeyWithAddress(key)
-}
-
 // private functions
 
 func splitKeyWithTime(key []byte) (proposalID uint64, endTime time.Time) {
