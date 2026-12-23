@@ -423,13 +423,13 @@ func (s signalingTarget) Commit() types.CommitID {
 }
 
 // TestFollowAfterRebuild: a gap emptied the journal, and a new import starts at
-// the journal's base, inside it, at its tip, or at a block that IAVL has
-// committed and Append has not seen. The follower starts before or after the
-// next blocks arrive. It must reach the last block each time.
+// the journal's base, inside it, at its tip, or above it, at one of the blocks
+// that IAVL has committed and that still wait for Append. The follower starts
+// before or after they arrive. It must reach the last block each time.
 func TestFollowAfterRebuild(t *testing.T) {
-	const gapEnd, tip, last = 3, 5, 7
+	const gapEnd, tip, last = 3, 5, 8
 	for round := range 20 {
-		for imported := int64(gapEnd); imported <= tip+1; imported++ {
+		for imported := int64(gapEnd); imported <= last; imported++ {
 			for _, early := range []bool{true, false} {
 				j := openMem(t, vfs.NewMem())
 				src, target := newChain(t, dbm.NewMemDB(), j), newRoot(t, dbm.NewMemDB())
