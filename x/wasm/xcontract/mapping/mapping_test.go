@@ -55,6 +55,7 @@ func stores(nibiru *app.NibiruApp, ctx sdk.Context) mapping.Stores {
 	return mapping.Stores{
 		Bank: kv("bank"), Staking: kv("staking"), Slashing: kv("slashing"),
 		Distribution: kv("distribution"), Gov: kv("gov"), TokenFactory: kv("tokenfactory"),
+		EVM: kv("evm"),
 	}
 }
 
@@ -129,6 +130,8 @@ func populate(t *testing.T, nibiru *app.NibiruApp, ctx sdk.Context) (sdk.Context
 
 	// A wei remainder on the delegator.
 	nibiru.BankKeeper.AddWei(ctx, del, uint256.NewInt(123))
+	// The EVM's EndBlock commits the block's wei delta to NetWeiBlockDelta.
+	nibiru.EvmKeeper.EndBlock(ctx, sdk.RequestEndBlock{})
 	return ctx, del, val2
 }
 
@@ -173,6 +176,7 @@ func TestMapAll(t *testing.T) {
 	weiKey := append([]byte{15}, append([]byte(del.String()), 0)...)
 	require.Equal(t, bankStore.Get(weiKey), byKey["bank/"+string(weiKey)])
 	require.Equal(t, "123", report.Bank.NetWei.String())
+	require.Equal(t, "123", report.EVMNetWei.String())
 	var policy mapping.BankPolicy
 	get("bank", mapping.ItemKey("policy"), &policy)
 	require.Equal(t, mapping.GovModuleAddr.String(), policy.Authority)
@@ -213,9 +217,9 @@ func TestMapAll(t *testing.T) {
 	got := nibiru.DistrKeeper.GetValidatorOutstandingRewards(ctx, val2).Rewards
 	require.Len(t, vr.Outstanding, len(got))
 	require.Equal(t, got[0].Amount.String(), vr.Outstanding[0].Amount)
-	var w []byte
+	var w string
 	get("distribution", mapping.MapKey("w", del), &w)
-	require.Equal(t, []byte(sdk.MustAccAddressFromBech32(testutilAddr(t, 2))), w)
+	require.Equal(t, testutilAddr(t, 2), w)
 
 	var admin string
 	gov := mapping.GovModuleAddr.String()
@@ -334,6 +338,15 @@ func TestMapAllRejects(t *testing.T) {
 			require.NoError(t, err)
 			store.Set(key, bz)
 		}, "reference count"},
+		{"unibi balance off by one", func(ctx sdk.Context) {
+			store := ctx.KVStore(nibiru.UnsafeFindStoreKey("bank"))
+			key := banktypes.CreatePrefixedAccountStoreKey(del, []byte("unibi"))
+			var amt sdkmath.Int
+			require.NoError(t, amt.Unmarshal(store.Get(key)))
+			bz, err := amt.AddRaw(1).Marshal()
+			require.NoError(t, err)
+			store.Set(key, bz)
+		}, "EVM NetWeiBlockDelta"},
 		{"wei remainder too large", func(ctx sdk.Context) {
 			store := ctx.KVStore(nibiru.UnsafeFindStoreKey("bank"))
 			key := append([]byte{15}, append([]byte(del.String()), 0)...)

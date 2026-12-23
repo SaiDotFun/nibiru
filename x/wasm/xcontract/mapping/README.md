@@ -66,7 +66,7 @@ Actions:
 - `0x01` previous proposer: drop.
 - `0x02`, `0x06` and `0x07` (outstanding, current, commission): move to
   `v`, one record per validator.
-- `0x03` withdraw address: move to `w`.
+- `0x03` withdraw address: move to `w`, as a bech32 string (`AccAddr`).
 - `0x04` starting info: move to `d`, keyed by (validator, delegator).
 - `0x05` historical rewards: move to `h`, keyed by (validator, period).
 - `0x08` slash events: move to `s`, keyed by (validator, height, period).
@@ -109,7 +109,10 @@ Every record is copied unchanged. x-gov imports the raw Go records through
 
 The pool and account checks span modules, so the per-module `Records`
 functions cannot run them. `Verify(stores, blocked)` runs every mapper and
-these checks without writing; call it before any `Activate`.
+these checks without writing; call it before any `Activate`. It also
+fails when bank's `net_wei` differs from the EVM's `NetWeiBlockDelta`
+(evm namespace 8, absent means 0), which catches a wrong unibi balance.
+Activation stores `net_wei` as computed and does not halt.
 
 ## Before an Upgrade
 
