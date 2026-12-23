@@ -8,7 +8,12 @@ What does a commit cost, how much of it is the disk, and what does
 - **fsync:** 4 KiB overwritten in an allocated file, then `fdatasync`.
 - **rust-tmpfs, go-tmpfs:** the same stores in memory, so without a disk.
 
-The disk's share of a commit is the difference to the same store on tmpfs.
+The disk's share of a commit is the difference to the same store on tmpfs. That
+includes writing and any reads, not only the sync.
+
+Each sample starts new processes, so it first loads the database files into the
+page cache. Without that, commits wait for reads of old values: with 1,000
+changed keys the first ones took seconds. `report --cold` shows such samples.
 
 ## Run
 

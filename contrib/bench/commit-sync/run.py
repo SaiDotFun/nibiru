@@ -70,10 +70,11 @@ class Worker:
         commit, durable, app_hash = self.process.stdout.readline().split()
         return int(commit), int(durable), app_hash.decode()
 
-    def written(self) -> int:
-        """Bytes sent to a disk so far."""
-        lines = Path(f"/proc/{self.process.pid}/io").read_text().splitlines()
-        return int(next(l for l in lines if l.startswith("write_bytes")).split()[1])
+    def disk_bytes(self) -> tuple[int, int]:
+        """Bytes read from a disk and sent to one so far."""
+        text = Path(f"/proc/{self.process.pid}/io").read_text()
+        values = dict(line.split(": ") for line in text.splitlines())
+        return int(values["read_bytes"]), int(values["write_bytes"])
 
     def close(self) -> None:
         self.process.stdin.close()
@@ -101,11 +102,23 @@ class Fsync:
         self.at = (self.at + self.SIZE) % (16 << 20)
         return took, took, None
 
-    def written(self) -> int:
-        return 0
+    def disk_bytes(self) -> tuple[int, int]:
+        return 0, 0
 
     def close(self) -> None:
         os.close(self.fd)
+
+
+def warm(folder: Path) -> None:
+    """Load every file into the page cache, as on a node that has been running.
+
+    Without this the first commits of a sample wait for reads, not for the sync.
+    """
+    for path in folder.rglob("*"):
+        if path.is_file():
+            with path.open("rb") as file:
+                while file.read(1 << 20):
+                    pass
 
 
 def pressure() -> float:
@@ -134,6 +147,8 @@ def sample(args: argparse.Namespace) -> None:
         load = encode(keys, rng, True)
         assert len({w.commit(load)[2] for r, w in rows.items() if r != "fsync"}) == 1
 
+    warm(disk)
+
     results, size = [], args.changes
     for paused in (True, False):
         # Without a pause, only the last block of a turn waits for the disk. So a
@@ -143,7 +158,7 @@ def sample(args: argparse.Namespace) -> None:
         times = {row: [] for row in rows}
         hashes = {row: [] for row in rows}
         order = random.sample(ROWS, len(ROWS))
-        before, load = {r: w.written() for r, w in rows.items()}, [os.getloadavg()[0], pressure()]
+        before, load = {r: w.disk_bytes() for r, w in rows.items()}, [os.getloadavg()[0], pressure()]
 
         def commit(row: str, block: bytes) -> None:
             took, durable, app_hash = rows[row].commit(block)
@@ -169,12 +184,13 @@ def sample(args: argparse.Namespace) -> None:
         stores = [tuple(h) for row, h in hashes.items() if row != "fsync"]
         assert len(set(stores)) == 1, "the stores disagree on an app hash"
         for row, worker in rows.items():
+            read, wrote = (b - a for a, b in zip(before[row], worker.disk_bytes()))
             results.append({
-                "row": row, "changes": size, "paused": paused, "seed": seed,
+                "row": row, "changes": size, "paused": paused, "seed": seed, "warm": True,
                 "commit_ns": [t[0] for t in times[row]],
                 "durable_ns": [t[1] for t in times[row]],
                 "total_ns": None if paused else total[row],
-                "bytes": (worker.written() - before[row]) // args.blocks,
+                "bytes": wrote // args.blocks, "read_bytes": read // args.blocks,
                 "load1": [load[0], os.getloadavg()[0]], "io_full60": [load[1], pressure()],
             })
     for worker in rows.values():
@@ -188,9 +204,29 @@ def spread(values: list[float]) -> str:
     return f"{statistics.median(values):.1f} ({min(values):.1f} to {max(values):.1f})"
 
 
-def report(path: Path) -> str:
-    """Tables in milliseconds. A sample counts as the median of its 50 blocks."""
+def per_block(row: dict) -> float:
+    """What one block costs the caller, in milliseconds.
+
+    With a pause that is the time until commit returns. Without one, a block also
+    waits for the sync before it, so it is the whole run divided by its blocks.
+    """
+    if row["paused"]:
+        return statistics.median(row["commit_ns"]) / 1e6
+    return row["total_ns"] / len(row["commit_ns"]) / 1e6
+
+
+DIFFERENCES = (
+    ("Background sync saves", "rust", "rust-background"),
+    ("The disk's share, Rust", "rust", "rust-tmpfs"),
+    ("The disk's share, Go", "go", "go-tmpfs"),
+    ("Rust costs more than Go", "rust", "go"),
+)
+
+
+def report(path: Path, cold: bool) -> str:
+    """Tables in milliseconds: the median of the samples with their range."""
     rows = [json.loads(line) for line in path.read_text().splitlines()]
+    rows = [r for r in rows if r.get("warm", False) != cold]
     lines = []
     for size in SIZES:
         for paused in (True, False):
@@ -202,20 +238,21 @@ def report(path: Path) -> str:
             io = [x for r in by_row["fsync"] for x in r["io_full60"]]
             lines += [
                 f"\n### {size:,} changed keys, {'a pause between blocks' if paused else 'no pause'}\n",
-                f"{len(by_row['fsync'])} samples of {len(chosen[0]['commit_ns'])} blocks, load {min(load):.0f} to {max(load):.0f}, "
-                f"disk stalls {min(io):.0f} to {max(io):.0f}%.\n",
-                "| Row | Commit returns | p99 | On disk | Written |" if paused
-                else "| Row | Commit returns | p99 | Whole run, per block | Written |",
-                "| --- | ---: | ---: | ---: | ---: |",
+                f"{len(by_row['fsync'])} samples of {len(chosen[0]['commit_ns'])} blocks, load {min(load):.0f} to "
+                f"{max(load):.0f}, disk stalls {min(io):.0f} to {max(io):.0f}%.\n",
+                f"| Row | {'Commit returns' if paused else 'Per block'} | p99 | On disk | Read | Written |",
+                "| --- | ---: | ---: | ---: | ---: | ---: |",
             ]
             for row, samples in by_row.items():
-                commit = [statistics.median(s["commit_ns"]) / 1e6 for s in samples]
                 every = sorted(t for s in samples for t in s["commit_ns"])
-                last = [statistics.median(s["durable_ns"]) / 1e6 for s in samples] if paused \
-                    else [s["total_ns"] / len(s["commit_ns"]) / 1e6 for s in samples]
-                kib = statistics.median(s["bytes"] for s in samples) / 1024
-                lines.append(f"| {row} | {spread(commit)} | {every[len(every) * 99 // 100] / 1e6:.0f} | "
-                             f"{spread(last)} | {f'{kib:.0f} KiB' if kib else ''} |")
+                durable = spread([statistics.median(s["durable_ns"]) / 1e6 for s in samples]) if paused else ""
+                read, wrote = (statistics.median(s.get(k, 0) for s in samples) / 1024 for k in ("read_bytes", "bytes"))
+                lines.append(f"| {row} | {spread([per_block(s) for s in samples])} | "
+                             f"{every[len(every) * 99 // 100] / 1e6:.0f} | {durable} | {read:.0f} KiB | {wrote:.0f} KiB |")
+            lines += ["\n| Within a sample | Difference |", "| --- | ---: |"]
+            for name, slow, fast in DIFFERENCES:
+                pairs = zip(by_row[slow], by_row[fast], strict=True)
+                lines.append(f"| {name} | {spread([per_block(a) - per_block(b) for a, b in pairs])} |")
     return "\n".join(lines)
 
 
@@ -230,7 +267,8 @@ def main() -> None:
     run.set_defaults(call=sample)
     show = commands.add_parser("report")
     show.add_argument("file", type=Path)
-    show.set_defaults(call=lambda args: print(report(args.file)))
+    show.add_argument("--cold", action="store_true", help="samples taken without loading the files first")
+    show.set_defaults(call=lambda args: print(report(args.file, args.cold)))
     args = parser.parse_args()
     args.call(args)
 
