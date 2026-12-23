@@ -216,6 +216,9 @@ func TestXGrantUnauthorizedSenders(t *testing.T) {
 	require.Error(t, f.keepers.WasmKeeper.SetXGrant(f.ctx, "x/other", XGrant{}))
 	require.Error(t, f.keepers.WasmKeeper.SetXGrant(f.ctx, xTestRole, XGrant{Mint: []string{"tf/a"}}))
 	require.Error(t, f.keepers.WasmKeeper.SetXGrant(f.ctx, xTestRole, XGrant{Module: xTestModule, Mint: []string{"*"}}))
+	require.Error(t, f.keepers.WasmKeeper.SetXGrant(f.ctx, xTestRole, XGrant{Module: xTestModule, Burn: []string{"*"}}))
+	// Metadata alone may cover every denom.
+	require.NoError(t, f.keepers.WasmKeeper.SetXGrant(f.ctx, xTestRole, XGrant{Metadata: []string{"*"}}))
 }
 
 func TestXGrantSpend(t *testing.T) {

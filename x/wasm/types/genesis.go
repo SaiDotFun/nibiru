@@ -129,13 +129,17 @@ func (c *Contract) UnpackInterfaces(unpacker codectypes.AnyUnpacker) error {
 }
 
 // Validate checks that operations on module funds name a module account and
-// that denom patterns are a valid denom, optionally followed by "*".
+// that denom patterns are a valid denom, optionally followed by "*". Only
+// Metadata may hold a bare "*" (every denom); Mint and Burn may not.
 func (g XGrant) Validate() error {
 	if g.Module == "" && (len(g.Mint) > 0 || len(g.Burn) > 0 || g.SendFromModule || g.ActAsModule) {
 		return ErrInvalid.Wrap("X grant needs a module account")
 	}
-	for _, patterns := range [][]string{g.Mint, g.Burn, g.Metadata} {
+	for i, patterns := range [][]string{g.Mint, g.Burn, g.Metadata} {
 		for _, p := range patterns {
+			if p == "*" && i == 2 {
+				continue
+			}
 			if err := sdk.ValidateDenom(strings.TrimSuffix(p, "*")); err != nil {
 				return ErrInvalid.Wrapf("X grant denom %q: %s", p, err)
 			}
