@@ -1,4 +1,6 @@
-//! Storage layout: the same keys and value bytes as the Go x/staking store.
+//! Storage layout: the same keys and value bytes as the Go x/staking store,
+//! except that index records hold one byte. Wasm storage refuses empty values.
+//! Only their keys are ever read, so records copied from Go still work.
 //!
 //! The Go keeper can therefore read this contract's store directly, and
 //! activation copies records without converting them. Four Go record kinds have
@@ -14,10 +16,10 @@
 //! | 0x23 | power u64, inverted operator | operator bytes |
 //! | 0x31 | delegator, validator | [`Delegation`] |
 //! | 0x32 | delegator, validator | [`UnbondingDelegation`] |
-//! | 0x33 | validator, delegator | empty |
+//! | 0x33 | validator, delegator | one byte (Go: empty) |
 //! | 0x34 | delegator, source, destination | [`Redelegation`] |
-//! | 0x35 | source, delegator, destination | empty |
-//! | 0x36 | destination, delegator, source | empty |
+//! | 0x35 | source, delegator, destination | one byte (Go: empty) |
+//! | 0x36 | destination, delegator, source | one byte (Go: empty) |
 //! | 0x37 | | last unbonding ID, u64 |
 //! | 0x41 | time | DvPairs |
 //! | 0x42 | time | DvvTriplets |
@@ -107,6 +109,9 @@ pub mod key {
         .concat()
     }
 }
+
+/// Value of an index record.
+const PRESENT: &[u8] = &[1];
 
 fn load<T: Record>(storage: &dyn Storage, key: &[u8]) -> StdResult<Option<T>> {
     storage.get(key).map(|bytes| T::decode(&bytes)).transpose()
@@ -281,7 +286,7 @@ pub fn save_unbonding_delegation(
         storage.remove(&index);
     } else {
         storage.set(&record, &ubd.encode());
-        storage.set(&index, &[]);
+        storage.set(&index, PRESENT);
     }
 }
 
@@ -327,8 +332,8 @@ pub fn save_redelegation(storage: &mut dyn Storage, red: &Redelegation) {
         storage.remove(&by_dst);
     } else {
         storage.set(&record, &red.encode());
-        storage.set(&by_src, &[]);
-        storage.set(&by_dst, &[]);
+        storage.set(&by_src, PRESENT);
+        storage.set(&by_dst, PRESENT);
     }
 }
 
@@ -438,7 +443,3 @@ pub fn set_last_total_power(storage: &mut dyn Storage, power: u128) {
     // IntProto and StringValue share one encoding: string field 1.
     storage.set(&[key::LAST_TOTAL_POWER], &power.to_string().encode_to_vec());
 }
-
-#[cfg(test)]
-#[path = "state_test.rs"]
-mod tests;

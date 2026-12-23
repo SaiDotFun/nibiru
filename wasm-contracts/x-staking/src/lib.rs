@@ -1,7 +1,6 @@
 #![doc = include_str!("../README.md")]
 pub mod contract;
 pub mod ctx;
-pub mod decimal;
 pub mod delegation;
 pub mod error;
 pub mod msg;
