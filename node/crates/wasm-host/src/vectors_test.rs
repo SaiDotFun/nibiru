@@ -21,8 +21,10 @@ use serde_json::value::RawValue;
 
 use crate::error::{sdk, wasm, Error, Result};
 use crate::proto::{
-    AccessConfig, AccessType, MsgInstantiateContract, MsgPinCodes, MsgStoreCode,
+    AccessConfig, AccessType, CodeInfo, ContractInfo, MsgInstantiateContract,
+    MsgPinCodes, MsgStoreCode,
 };
+use crate::vm::Entry;
 use crate::{
     decode_address, encode_address, gojson, wire, Branch, Chain, ChainQuery,
     Config, Ctx, State, WasmHost,
@@ -681,4 +683,101 @@ fn a_called_contract_does_not_inherit_the_signer() {
         .collect();
     assert_eq!(called.len(), 1);
     assert!(called[0].attributes.is_empty(), "{:?}", called[0]);
+}
+
+/// A contract that aborts fails in the ordinary way, and so does one whose
+/// call panics in the host. A code file that is missing or damaged is a fault
+/// of this node, also when another contract made the call.
+#[test]
+fn faults_of_the_node_are_not_contract_failures() {
+    let (host, dir) = new_host("");
+    let echo = include_str!("../testdata/echo.wat").trim_end();
+    let aborts = r#"(func (export "migrate") (param i32 i32) (result i32)
+        unreachable))"#;
+    let source = [echo.strip_suffix(')').unwrap(), aborts].concat();
+    let wasm = wat::parse_str(source).unwrap();
+    let good = host.restore_code(&wasm).unwrap();
+    let (missing, damaged) = ([1; 32], [2; 32]);
+    let file = format!("state/wasm/{}.wasm", hex::encode(damaged));
+    std::fs::write(dir.path().join(file), "damaged").unwrap();
+    assert_eq!(host.code(&good).unwrap(), wasm);
+    for bad in [&missing[..], &damaged, b"short"] {
+        assert!(matches!(host.code(bad), Err(Error::Store(_))));
+    }
+
+    // A contract whose code file is damaged, for the nested call.
+    let callee = [7; 32];
+    let mut store = MemStore::default();
+    let code = CodeInfo {
+        code_hash: damaged.to_vec(),
+        ..Default::default()
+    };
+    store
+        .set(&crate::keys::code(1), &code.encode_to_vec())
+        .unwrap();
+    let info = ContractInfo {
+        code_id: 1,
+        ..Default::default()
+    };
+    store
+        .set(&crate::keys::contract(&callee), &info.encode_to_vec())
+        .unwrap();
+
+    let block = BlockCtx {
+        height: 1,
+        time_unix_nanos: 1,
+        ..Default::default()
+    };
+    let call = |checksum: &[u8], entry, msg: &[u8]| {
+        let mut gas = TxGas::finite(10_000_000);
+        let state = &mut State {
+            store: &mut Overlay::new(&store as &dyn KvRead),
+            gas: &mut gas,
+            events: &mut vec![],
+        };
+        let ctx = Ctx::new(&block);
+        let result = host
+            .call::<gojson::Bytes>(&ctx, state, &[3; 32], checksum, entry, msg);
+        (result.map(|answer| answer.map(|_| ())), gas.used())
+    };
+
+    let (result, _) = call(&good, Entry::Migrate, b"{}");
+    let text = result.unwrap().unwrap_err();
+    assert!(
+        text.starts_with("Error calling the VM: Error executing Wasm: "),
+        "{text}"
+    );
+
+    let query = |json: String| format!("\"{}\"", hex::encode(json));
+    let nested = query(format!(
+        r#"{{"wasm":{{"smart":{{"contract_addr":"{}","msg":"e30="}}}}}}"#,
+        encode_address(&callee)
+    ));
+    // `TestChain` panics on staking queries. As in Go, the contract fails.
+    let panics = query(r#"{"staking":{"bonded_denom":{}}}"#.into());
+    let (result, used) = call(&good, Entry::Sudo, panics.as_bytes());
+    assert_eq!(result.unwrap().unwrap_err(), "Caught panic");
+    assert_eq!(used, 0);
+
+    for (checksum, entry, msg, fault) in [
+        (
+            &missing[..],
+            Entry::Migrate,
+            "{}",
+            "Error opening Wasm file",
+        ),
+        (&damaged[..], Entry::Migrate, "{}", "Hash doesn't match"),
+        (
+            &good[..],
+            Entry::Sudo,
+            nested.as_str(),
+            "Hash doesn't match",
+        ),
+    ] {
+        let error = call(checksum, entry, msg.as_bytes()).0.unwrap_err();
+        assert!(
+            matches!(&error, Error::Store(text) if text.contains(fault)),
+            "{error:?}"
+        );
+    }
 }
