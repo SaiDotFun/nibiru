@@ -48,29 +48,31 @@ struct RedelegationsRequest {
     pagination: Option<PageRequest>,
 }
 
+pub(crate) const QUERY: &str = "/cosmos.staking.v1beta1.Query/";
+
 pub(crate) fn answer(
     view: &dyn KvRead,
-    method: &str,
+    path: &str,
     data: &[u8],
 ) -> Result<Option<Vec<u8>>> {
     let prefix = contract_store(view, "x/staking")?
         .unwrap_or_else(|| store_key("staking", b""));
     let staking = Staking { view, prefix };
-    Ok(Some(match method {
-        "Validators" => staking.validators(request(data)?)?,
+    Ok(Some(match path.trim_start_matches(QUERY) {
+        "Validators" => staking.validators(request(path, data)?)?,
         "ValidatorDelegations" => {
-            staking.validator_delegations(request(data)?)?
+            staking.validator_delegations(request(path, data)?)?
         }
         "DelegatorDelegations" => {
-            staking.delegator_delegations(request(data)?)?
+            staking.delegator_delegations(request(path, data)?)?
         }
         "ValidatorUnbondingDelegations" => {
-            staking.validator_unbonding(request(data)?)?
+            staking.validator_unbonding(request(path, data)?)?
         }
         "DelegatorUnbondingDelegations" => {
-            staking.delegator_unbonding(request(data)?)?
+            staking.delegator_unbonding(request(path, data)?)?
         }
-        "Redelegations" => staking.redelegations(request(data)?)?,
+        "Redelegations" => staking.redelegations(request(path, data)?)?,
         "Pool" => staking.pool()?,
         _ => return Ok(None),
     }))

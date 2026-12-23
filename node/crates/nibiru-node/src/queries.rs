@@ -25,19 +25,21 @@ pub(crate) fn answer(
     path: &str,
     data: &[u8],
 ) -> Result<Option<Vec<u8>>> {
-    if let Some(method) = path.strip_prefix("/cosmos.staking.v1beta1.Query/") {
-        return staking::answer(view, method, data);
+    if path.starts_with(staking::QUERY) {
+        return staking::answer(view, path, data);
     }
     Ok(Some(match path {
-        "/cosmos.bank.v1beta1.Query/DenomsMetadata" => metadata(view, data)?,
-        "/cosmos.gov.v1.Query/Proposals" => proposals(view, data)?,
+        "/cosmos.bank.v1beta1.Query/DenomsMetadata" => {
+            metadata(view, path, data)?
+        }
+        "/cosmos.gov.v1.Query/Proposals" => proposals(view, path, data)?,
         "/nibiru.sudo.v1.Query/QueryZeroGasActors" => zero_gas_actors(view)?,
         "/nibiru.inflation.v1.Query/Params" => inflation_params(view)?,
         "/nibiru.inflation.v1.Query/Period" => inflation_period(view)?,
         "/cosmwasm.wasm.v1.Query/AllContractState" => {
-            wasm::all_contract_state(view, data)?
+            wasm::all_contract_state(view, path, data)?
         }
-        "/cosmwasm.wasm.v1.Query/Codes" => wasm::codes(view, data)?,
+        "/cosmwasm.wasm.v1.Query/Codes" => wasm::codes(view, path, data)?,
         _ => return Ok(None),
     }))
 }
@@ -174,12 +176,21 @@ pub(crate) fn check_account_request(path: &str, data: &[u8]) -> Result<()> {
         #[prost(string, tag = "1")]
         address: String,
     }
+    // The first field of the other requests is no address.
+    if !matches!(
+        path,
+        "/cosmos.auth.v1beta1.Query/Account"
+            | "/cosmos.bank.v1beta1.Query/Balance"
+            | "/cosmos.bank.v1beta1.Query/AllBalances"
+    ) {
+        return Ok(());
+    }
     let invalid = |text: String| status("InvalidArgument", text);
     if path == "/cosmos.bank.v1beta1.Query/Balance" {
-        let QueryBalanceRequest { denom, .. } = request(data)?;
+        let QueryBalanceRequest { denom, .. } = request(path, data)?;
         validate_denom(&denom).map_err(invalid)?;
     }
-    let text = request::<AccountRequest>(data)?.address;
+    let text = request::<AccountRequest>(path, data)?.address;
     let checked = address(&text, "nibi");
     match path {
         "/cosmos.auth.v1beta1.Query/Account" if text.is_empty() => {
@@ -188,11 +199,9 @@ pub(crate) fn check_account_request(path: &str, data: &[u8]) -> Result<()> {
         "/cosmos.auth.v1beta1.Query/Account" => checked
             .map_err(|e| sdk::invalid_request(e).into())
             .map(drop),
-        "/cosmos.bank.v1beta1.Query/Balance"
-        | "/cosmos.bank.v1beta1.Query/AllBalances" => checked
+        _ => checked
             .map_err(|e| invalid(format!("invalid address: {e}")))
             .map(drop),
-        _ => Ok(()),
     }
 }
 
@@ -237,8 +246,8 @@ where
     text.parse().map_err(serde::de::Error::custom)
 }
 
-fn metadata(view: &dyn KvRead, data: &[u8]) -> Result<Vec<u8>> {
-    let ListRequest { pagination } = request(data)?;
+fn metadata(view: &dyn KvRead, path: &str, data: &[u8]) -> Result<Vec<u8>> {
+    let ListRequest { pagination } = request(path, data)?;
     let prefix = store_key("bank", &[1]);
     let (metadatas, pagination) =
         paginate(view, &prefix, pagination, |_, value| {
@@ -369,9 +378,16 @@ fn proto_decimal(text: &str) -> Result<String> {
     })
 }
 
-/// Decodes a request.
-pub(crate) fn request<M: Message + Default>(data: &[u8]) -> Result<M> {
-    Ok(M::decode(data).map_err(sdk::invalid_request)?)
+/// Decodes the request of a query as Go does. The path names the type:
+/// `/x.Query/Method` takes an `x.QueryMethodRequest`.
+pub(crate) fn request<M: Message + Default>(
+    path: &str,
+    data: &[u8],
+) -> Result<M> {
+    let name = path.trim_start_matches('/').replace(".Query/", ".Query");
+    let data = nibiru_node_tx::canonical(&format!("{name}Request"), data)
+        .map_err(|e| sdk::invalid_request(e.msg))?;
+    Ok(M::decode(&data[..]).map_err(sdk::invalid_request)?)
 }
 
 /// An address from a request, or why Go refuses it.

@@ -91,8 +91,12 @@ fn map_prefix(store: &[u8], name: &str, id: Option<&[u8]>) -> Vec<u8> {
     out
 }
 
-pub(crate) fn proposals(view: &dyn KvRead, data: &[u8]) -> Result<Vec<u8>> {
-    let request: ProposalsRequest = request(data)?;
+pub(crate) fn proposals(
+    view: &dyn KvRead,
+    path: &str,
+    data: &[u8],
+) -> Result<Vec<u8>> {
+    let request: ProposalsRequest = request(path, data)?;
     let Some(store) = contract_store(view, "x/gov")? else {
         return Err(sdk::unknown_request(
             "gov is not a contract at this height, and this node has no other gov",

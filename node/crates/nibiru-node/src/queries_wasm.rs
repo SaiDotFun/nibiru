@@ -78,9 +78,10 @@ fn short_page(page: Option<PageRequest>) -> Result<Option<PageRequest>> {
 
 pub(crate) fn all_contract_state(
     view: &dyn KvRead,
+    path: &str,
     data: &[u8],
 ) -> Result<Vec<u8>> {
-    let request: AllStateRequest = request(data)?;
+    let request: AllStateRequest = request(path, data)?;
     let contract =
         address(&request.address, "nibi").map_err(sdk::invalid_request)?;
     let page = short_page(request.pagination)?;
@@ -99,8 +100,12 @@ pub(crate) fn all_contract_state(
     Ok(AllStateResponse { models, pagination }.encode_to_vec())
 }
 
-pub(crate) fn codes(view: &dyn KvRead, data: &[u8]) -> Result<Vec<u8>> {
-    let ListRequest { pagination } = request(data)?;
+pub(crate) fn codes(
+    view: &dyn KvRead,
+    path: &str,
+    data: &[u8],
+) -> Result<Vec<u8>> {
+    let ListRequest { pagination } = request(path, data)?;
     let page = short_page(pagination)?;
     let mut prefix = keys::code(0);
     prefix.truncate(prefix.len() - size_of::<u64>());
