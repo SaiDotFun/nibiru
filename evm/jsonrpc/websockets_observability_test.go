@@ -97,7 +97,7 @@ func TestWebsocketShutdownCancelsForwardedCalls(t *testing.T) {
 func TestWebSocketSubscriptionGaugeDropsOnWorkerExit(t *testing.T) {
 	logger := log.NewNopLogger()
 	registry := prometheus.NewRegistry()
-	bus := pubsub.NewEventBus()
+	bus := pubsub.NewEventBus(logger)
 	logs := make(chan coretypes.ResultEvent)
 	heads := make(chan coretypes.ResultEvent)
 	defer close(heads)
