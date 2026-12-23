@@ -13,6 +13,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"syscall"
@@ -27,20 +28,23 @@ import (
 )
 
 func main() {
-	if err := run(); err != nil {
+	if err := run(os.Args[1:], os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "flat-backfill:", err)
 		os.Exit(1)
 	}
 }
 
-func run() (err error) {
-	source := flag.String("source", "", "directory holding application.db")
-	backend := flag.String("backend", "pebbledb", "engine of application.db: pebbledb or goleveldb")
-	dest := flag.String("dest", "", "directory holding flat.db")
-	workers := flag.Int("workers", 4, "spans of heights to convert at once")
-	cacheMiB := flag.Int64("cache-mib", 1024, "block cache for each Pebble database")
-	maxIO := flag.Int("max-io", 0, "source reads plus records written per second (default: no limit)")
-	flag.Parse()
+func run(args []string, out io.Writer) (err error) {
+	flags := flag.NewFlagSet("flat-backfill", flag.ContinueOnError)
+	source := flags.String("source", "", "directory holding application.db")
+	backend := flags.String("backend", "pebbledb", "engine of application.db: pebbledb or goleveldb")
+	dest := flags.String("dest", "", "directory holding flat.db")
+	workers := flags.Int("workers", 4, "spans of heights to convert at once")
+	cacheMiB := flags.Int64("cache-mib", 1024, "block cache for each Pebble database")
+	maxIO := flags.Int("max-io", 0, "source reads plus records written per second (default: no limit)")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
 	if *source == "" || *dest == "" {
 		return errors.New("-source and -dest are required")
 	}
@@ -49,7 +53,8 @@ func run() (err error) {
 	}
 	var limiter *rate.Limiter
 	if *maxIO > 0 {
-		limiter = rate.NewLimiter(rate.Limit(*maxIO), 1)
+		// Timers are too coarse to pace single reads, so allow 50 ms at once.
+		limiter = rate.NewLimiter(rate.Limit(*maxIO), max(*maxIO/20, 1))
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -77,7 +82,7 @@ func run() (err error) {
 			last = p
 			if time.Since(reported) >= 5*time.Second {
 				reported = time.Now()
-				fmt.Printf("%7.1fs oldest height %d\n", time.Since(start).Seconds(), p.Oldest)
+				fmt.Fprintf(out, "%7.1fs oldest height %d\n", time.Since(start).Seconds(), p.Oldest)
 			}
 		},
 	})
@@ -85,10 +90,10 @@ func run() (err error) {
 	if readErr != nil {
 		return errors.Join(err, readErr)
 	}
-	fmt.Printf("oldest height %d: %d records from %d source reads in %.1fs\n",
+	fmt.Fprintf(out, "oldest height %d: %d records from %d source reads in %.1fs\n",
 		oldest, last.Records, last.Lookups, time.Since(start).Seconds())
 	if errors.Is(err, backfill.ErrSourcePruned) {
-		fmt.Println("the source has no older history:", err)
+		fmt.Fprintln(out, "the source has no older history:", err)
 		return nil
 	}
 	return err
