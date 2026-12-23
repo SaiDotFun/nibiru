@@ -531,12 +531,19 @@ func TestMemoryBaseline(t *testing.T) {
 				mbTrace(t, seed, dir, artifacts)
 				rust = mbStartRust(t, rustHost, dir)
 			}
+			scanned := map[string]bool{}
 			results := wasmbench.RunSamples(variants, warmups, n, func(variant string) mbSample {
 				storeName, timed := strings.CutSuffix(variant, "+timer")
 				if storeName == mbRustName {
 					return rust.run(t, timed)
 				}
-				sample, got, _ := mbRun(t, seed, name, storeName, artifacts, timed, &keys)
+				// Scan the whole contract state once for each variant. After that,
+				// read only the known keys, so a large state stays quick to check.
+				known := &keys
+				if !scanned[variant] {
+					known, scanned[variant] = nil, true
+				}
+				sample, got, _ := mbRun(t, seed, name, storeName, artifacts, timed, known)
 				require.Equal(t, want, got, "%s result differs from IAVL", variant)
 				return sample
 			})
