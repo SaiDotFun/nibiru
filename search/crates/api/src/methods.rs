@@ -104,6 +104,8 @@ pub struct Progress {
     /// Keys read from the index since the start.
     pub keys_read: Arc<AtomicU64>,
     seen: Mutex<Option<Instant>>,
+    /// When a failed request for the height was last logged.
+    logged: Mutex<Option<Instant>>,
 }
 
 impl Progress {
@@ -111,6 +113,18 @@ impl Progress {
     pub fn saw(&self, latest: u64) {
         self.latest.fetch_max(latest, Ordering::Relaxed);
         *self.seen.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    }
+
+    /// Logs that the node did not answer, at most once per second, since every
+    /// search above the known height asks it. Returns whether it wrote a line.
+    pub(crate) fn log_failure(&self, error: &Error) -> bool {
+        let mut logged = self.logged.lock().unwrap_or_else(|e| e.into_inner());
+        if logged.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
+            return false;
+        }
+        *logged = Some(Instant::now());
+        eprintln!("{error}");
+        true
     }
 
     fn silent(&self) -> bool {
@@ -199,7 +213,7 @@ impl<E: Engine> Api<E> {
                 Ok(tip) => self.progress.saw(tip.saturating_sub(1)),
                 Err(e) => {
                     check()?;
-                    eprintln!("{e}");
+                    self.progress.log_failure(&e);
                     let head = self.store.coverage()?.last().map_or(0, |range| range.1);
                     let (from, to) = (head + 1, upper.unwrap_or(head));
                     if to >= from {
