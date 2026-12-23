@@ -26,19 +26,25 @@ impl From<Error> for RpcError {
 
 type Parsed<T> = Result<T, String>;
 
-/// Answers one call. `None` means the method is not one of this index.
+/// The methods [`call`] answers.
+pub const METHODS: [&str; 3] =
+    ["eth_getLogs", "eth_getTransactionReceipt", "eth_getBlockReceipts"];
+
+/// Answers one call. `None` means the method is not one of [`METHODS`].
 /// `params` is the `params` member of the request, or null without one.
+/// `check` stops the search with the error it returns.
 pub fn call(
     index: &EvmIndex,
     limits: Limits,
     method: &str,
     params: &Value,
+    check: &dyn Fn() -> nibiru_search_types::Result<()>,
 ) -> Option<Result<Value, RpcError>> {
     Some(match method {
         "eth_getLogs" => argument(params, criteria).and_then(|(blocks, filter)| {
             let logs = match blocks {
-                Blocks::Hash(hash) => index.block_logs(&hash, &filter)?,
-                Blocks::Range(from, to) => index.logs(&filter, from, to, limits)?,
+                Blocks::Hash(hash) => index.block_logs(&hash, &filter, check)?,
+                Blocks::Range(from, to) => index.logs(&filter, from, to, limits, check)?,
             };
             Ok(logs.iter().map(log_json).collect())
         }),

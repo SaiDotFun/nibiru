@@ -23,6 +23,7 @@ use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 
 use crate::args::Args;
+use crate::eth;
 use crate::json::encode;
 use crate::methods::{Api, Failure, Method, METHODS};
 
@@ -47,7 +48,7 @@ pub struct Limits {
 }
 
 pub struct Server<E> {
-    api: Api<E>,
+    pub(crate) api: Api<E>,
     limits: Limits,
     searches: Arc<Semaphore>,
 }
@@ -176,7 +177,9 @@ impl<E: Engine + 'static> Server<E> {
             let Some(id) = &call.id else { continue };
             let Some(method) = METHODS.iter().find(|m| m.name == call.method) else {
                 cacheable = false;
-                replies.push(error(Some(id), NOT_FOUND, ""));
+                let params = call.params.as_deref();
+                let reply = eth::reply(self.clone(), id, &call.method, params).await;
+                replies.push(reply.unwrap_or_else(|| error(Some(id), NOT_FOUND, "")));
                 continue;
             };
             let positional = &method.args[..method.positional];
@@ -202,11 +205,20 @@ impl<E: Engine + 'static> Server<E> {
         reply
     }
 
-    /// Runs one method on a blocking thread. A search holds its place until it
-    /// really ends, even if the client leaves.
     async fn call(self: Arc<Self>, method: &'static Method, args: Args) -> Result<String, Failure> {
+        let server = self.clone();
+        self.limited(method.search, move |check| server.api.call(method.name, &args, check)).await
+    }
+
+    /// Runs work on a blocking thread. A search holds its place until it
+    /// really ends, even if the client leaves.
+    pub(crate) async fn limited<T: Send + 'static>(
+        &self,
+        search: bool,
+        work: impl FnOnce(&dyn Fn() -> Result<(), Error>) -> Result<T, Failure> + Send + 'static,
+    ) -> Result<T, Failure> {
         let limit = self.limits.search_time;
-        let place = if method.search {
+        let place = if search {
             let wait = self.searches.clone().acquire_owned();
             match tokio::time::timeout(limit, wait).await {
                 Ok(place) => Some(place.expect("never closed")),
@@ -222,7 +234,7 @@ impl<E: Engine + 'static> Server<E> {
         let deadline = Instant::now() + limit;
         let work = tokio::task::spawn_blocking(move || {
             let _place = place;
-            self.api.call(method.name, &args, &|| {
+            work(&|| {
                 if cancelled.load(Ordering::Relaxed) || Instant::now() >= deadline {
                     return Err(Error::Query("context deadline exceeded".into()));
                 }
@@ -270,7 +282,7 @@ fn parse_calls(body: &[u8]) -> Result<Vec<Call>, String> {
     Ok(vec![read(Some(single))?])
 }
 
-fn success(id: &Value, result: &str) -> String {
+pub(crate) fn success(id: &Value, result: &str) -> String {
     format!("{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{result}}}", encode(id))
 }
 
@@ -284,7 +296,7 @@ fn failed(id: &Value, failure: Failure, source: &str) -> String {
     }
 }
 
-fn error(id: Option<&Value>, (code, message): (i64, &str), data: &str) -> String {
+pub(crate) fn error(id: Option<&Value>, (code, message): (i64, &str), data: &str) -> String {
     #[derive(Serialize)]
     struct Body<'a> {
         jsonrpc: &'a str,

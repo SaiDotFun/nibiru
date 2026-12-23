@@ -220,8 +220,14 @@ impl EvmIndex {
         r.receipts(height, 0, u32::MAX).map(Some)
     }
 
-    /// Logs of one block. Fails if no block has that hash.
-    pub fn block_logs(&self, hash: &Hash, filter: &Filter) -> Result<Vec<Log>> {
+    /// Logs of one block. Fails if no block has that hash. `check` stops the
+    /// search with the error it returns.
+    pub fn block_logs(
+        &self,
+        hash: &Hash,
+        filter: &Filter,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<Vec<Log>> {
         let r = self.read()?;
         let height = match r.height(hash)? {
             Some(height) => height,
@@ -231,18 +237,20 @@ impl EvmIndex {
             }
         };
         // Go applies no limit here: the block is one that fit in consensus.
-        r.logs(filter, height, height, usize::MAX)
+        r.logs(filter, height, height, usize::MAX, check)
     }
 
     /// Logs from `from` to `to` in chain order. `None` stands for the highest
     /// indexed block. Heights beyond it are not covered, so they fail rather
-    /// than hide logs the index has not seen.
+    /// than hide logs the index has not seen. `check` stops the search with the
+    /// error it returns.
     pub fn logs(
         &self,
         filter: &Filter,
         from: Option<u64>,
         to: Option<u64>,
         limits: Limits,
+        check: &dyn Fn() -> Result<()>,
     ) -> Result<Vec<Log>> {
         let r = self.read()?;
         let head = self.head(&r)?;
@@ -256,7 +264,7 @@ impl EvmIndex {
             return Ok(vec![]);
         }
         require(&r.coverage()?, from, to)?;
-        r.logs(filter, from, to, limits.logs)
+        r.logs(filter, from, to, limits.logs, check)
     }
 
     fn read(&self) -> Result<Reader> {
@@ -325,7 +333,14 @@ impl Reader {
     /// Matching logs in `from..=to`, found by moving one cursor per filter
     /// term forward until all of them stand on the same log. The work follows
     /// the rarest term, and memory follows the answer.
-    fn logs(&self, filter: &Filter, from: u64, to: u64, max: usize) -> Result<Vec<Log>> {
+    fn logs(
+        &self,
+        filter: &Filter,
+        from: u64,
+        to: u64,
+        max: usize,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<Vec<Log>> {
         let logs = self.0.open_table(LOGS).map_err(db)?;
         let terms = self.0.open_table(TERMS).map_err(db)?;
         let mut clauses: Vec<Vec<Cursor>> = Vec::new();
@@ -340,6 +355,7 @@ impl Reader {
         let mut block: Option<(u64, Hash, bool)> = None;
         let mut at = (from, 0);
         loop {
+            check()?;
             // Without terms every log is a candidate.
             if clauses.is_empty() {
                 match logs.range(at..=(to, u32::MAX)).map_err(db)?.next() {
@@ -350,6 +366,7 @@ impl Reader {
             // Move `at` forward until every clause has a log exactly there.
             let mut moved = true;
             while moved {
+                check()?;
                 moved = false;
                 for clause in &mut clauses {
                     let mut next = None;

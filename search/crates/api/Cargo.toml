@@ -7,6 +7,7 @@ description = "Answers the node's search RPC methods from the search store"
 
 [dependencies]
 nibiru-search-codec = { path = "../codec" }
+nibiru-search-evm = { path = "../evm" }
 nibiru-search-query = { path = "../query" }
 nibiru-search-store = { path = "../store" }
 nibiru-search-types.workspace = true

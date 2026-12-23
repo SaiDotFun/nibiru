@@ -1,6 +1,7 @@
 //! The search RPC methods of the node, answered from the search store.
 
 mod args;
+mod eth;
 mod events;
 mod json;
 mod methods;

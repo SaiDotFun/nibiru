@@ -65,13 +65,17 @@ fn block(b: &Value) -> BlockRecord {
     }
 }
 
+fn go_on() -> Result<()> {
+    Ok(())
+}
+
 fn open(start: u64) -> EvmIndex {
     let memory = redb::backends::InMemoryBackend::new();
     EvmIndex::with(Database::builder().create_with_backend(memory).unwrap(), start).unwrap()
 }
 
 fn ask(index: &EvmIndex, method: &str, arg: Value) -> std::result::Result<Value, RpcError> {
-    call(index, Limits::default(), method, &json!([arg])).unwrap()
+    call(index, Limits::default(), method, &json!([arg]), &go_on).unwrap()
 }
 
 #[test]
@@ -172,27 +176,45 @@ fn unindexed_heights_are_an_error() {
         Err(Error::NotCovered { from, to }) => assert_eq!((from, to), (a, b)),
         other => panic!("{other:?}"),
     };
-    not_covered(index.logs(&any, None, None, Limits::default()), first, first);
+    not_covered(index.logs(&any, None, None, Limits::default(), &go_on), first, first);
 
     index.append(&run[..3]).unwrap();
     index.append(&run[5..]).unwrap();
     assert_eq!(index.coverage().unwrap(), [(first, first + 2), (first + 5, last)]);
-    not_covered(index.logs(&any, Some(first), None, Limits::default()), first + 3, first + 4);
-    not_covered(index.logs(&any, Some(last), Some(last + 1), Limits::default()), last + 1, last + 1);
+    not_covered(index.logs(&any, Some(first), None, Limits::default(), &go_on), first + 3, first + 4);
+    not_covered(index.logs(&any, Some(last), Some(last + 1), Limits::default(), &go_on), last + 1, last + 1);
     // The unknown hash may be in the gap.
     assert!(matches!(index.receipt(&[1; 32]), Err(Error::NotCovered { .. })));
-    assert!(matches!(index.block_logs(&[1; 32], &any), Err(Error::NotCovered { .. })));
+    assert!(matches!(index.block_logs(&[1; 32], &any, &go_on), Err(Error::NotCovered { .. })));
 
     index.append(&run[3..5]).unwrap();
     assert_eq!(index.receipt(&[1; 32]).unwrap(), None);
     assert_eq!(index.block_receipts(BlockId::Hash([1; 32])).unwrap(), None);
-    assert!(matches!(index.block_logs(&[1; 32], &any), Err(Error::Query(_))));
+    assert!(matches!(index.block_logs(&[1; 32], &any, &go_on), Err(Error::Query(_))));
     // Polling for logs after the newest block finds none yet.
-    assert_eq!(index.logs(&any, Some(last + 1), None, Limits::default()).unwrap(), []);
+    assert_eq!(index.logs(&any, Some(last + 1), None, Limits::default(), &go_on).unwrap(), []);
 
     let mut other = run[4].clone();
     other.hash = [9; 32];
     assert!(matches!(index.append(&[other]), Err(Error::Conflict(h)) if h == run[4].height));
+}
+
+#[test]
+fn a_search_stops_when_told() {
+    let index = open(1);
+    index.append(&[synthetic(1, &[vec![(1, vec![]); 50]], false)]).unwrap();
+    let steps = std::cell::Cell::new(0);
+    let check = || {
+        steps.set(steps.get() + 1);
+        if steps.get() > 10 { Err(Error::Query("late".into())) } else { Ok(()) }
+    };
+    for addresses in [vec![], vec![[1; 20]]] {
+        steps.set(0);
+        let filter = Filter { addresses, topics: vec![] };
+        let result = index.logs(&filter, None, None, Limits::default(), &check);
+        assert!(matches!(result, Err(Error::Query(m)) if m == "late"));
+        assert_eq!(steps.get(), 11);
+    }
 }
 
 #[test]
@@ -202,7 +224,7 @@ fn limits_and_parameters() {
     let block = blocks.iter().find(|b| b.height == 53049865).unwrap();
     index.append(std::slice::from_ref(block)).unwrap();
     let logs = |blocks, logs, params| {
-        call(&index, Limits { blocks, logs }, "eth_getLogs", &params).unwrap()
+        call(&index, Limits { blocks, logs }, "eth_getLogs", &params, &go_on).unwrap()
     };
     let error = |code, message: &str| Err(RpcError { code, message: message.into() });
     assert_eq!(logs(10, 23, json!([{}])).unwrap().as_array().unwrap().len(), 23);
@@ -225,7 +247,7 @@ fn limits_and_parameters() {
     ] {
         assert_eq!(logs(10, 100, bad.clone()).unwrap_err().code, -32602, "{bad}");
     }
-    assert!(call(&index, Limits::default(), "eth_chainId", &json!([])).is_none());
+    assert!(call(&index, Limits::default(), "eth_chainId", &json!([]), &go_on).is_none());
 }
 
 /// Builds a block of one non-Ethereum transaction per log group.
@@ -307,7 +329,7 @@ fn survives_a_restart() {
     EvmIndex::open(&path, 3).unwrap().append(&[block]).unwrap();
     let index = EvmIndex::open(&path, 3).unwrap();
     assert_eq!(index.coverage().unwrap(), [(3, 3)]);
-    assert_eq!(index.logs(&Filter::default(), None, None, Limits::default()).unwrap().len(), 1);
+    assert_eq!(index.logs(&Filter::default(), None, None, Limits::default(), &go_on).unwrap().len(), 1);
 }
 
 #[test]
@@ -373,7 +395,7 @@ proptest! {
                     want.extend(evm.logs.into_iter().filter(|l| filter.matches(l)));
                 }
             }
-            let got = index.logs(&filter, Some(from), Some(to), Limits::default()).unwrap();
+            let got = index.logs(&filter, Some(from), Some(to), Limits::default(), &go_on).unwrap();
             prop_assert_eq!(got, want);
         }
     }

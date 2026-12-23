@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use nibiru_search_evm::EvmIndex;
 use nibiru_search_query::{parse_order, EventGroup, PageRequest, TxFilter, MAX_QUERY_LENGTH};
 use nibiru_search_store::{Engine, Store};
 use nibiru_search_types::{Error, Result, SearchStore, TxRecord};
@@ -110,6 +111,7 @@ impl Progress {
 
 pub struct Api<E> {
     pub store: Arc<Store<E>>,
+    pub evm: Arc<EvmIndex>,
     pub node: Node,
     pub progress: Arc<Progress>,
     /// Lowest height that searches cover.
@@ -292,6 +294,7 @@ impl<E: Engine> Api<E> {
             first_height: String,
             latest_height: String,
             missing_heights: String,
+            evm_coverage: Vec<HeightRange>,
             keys_read: String,
         }
         let covered = self.store.coverage()?;
@@ -299,11 +302,15 @@ impl<E: Engine> Api<E> {
         let head = covered.last().map_or(0, |range| range.1);
         let latest = self.progress.latest.load(Ordering::Relaxed).max(head);
         let missing = nibiru_search_codec::gaps(&covered, first, latest);
+        let ranges = |covered: &[(u64, u64)]| {
+            covered.iter().map(|range| HeightRange(range.0, range.1)).collect()
+        };
         Ok(encode(&Coverage {
-            coverage: covered.iter().map(|range| HeightRange(range.0, range.1)).collect(),
+            coverage: ranges(&covered),
             first_height: first.to_string(),
             latest_height: latest.to_string(),
             missing_heights: missing.map(|(from, to)| to - from + 1).sum::<u64>().to_string(),
+            evm_coverage: ranges(&self.evm.coverage()?),
             keys_read: self.progress.keys_read.load(Ordering::Relaxed).to_string(),
         }))
     }

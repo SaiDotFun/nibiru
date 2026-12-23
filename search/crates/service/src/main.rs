@@ -1,6 +1,7 @@
 //! Indexes blocks from a node and serves the node's search methods.
 
 mod counted;
+mod evm;
 
 use std::error::Error;
 use std::net::SocketAddr;
@@ -12,6 +13,7 @@ use std::time::Duration;
 use clap::Parser;
 use nibiru_search_api::{Api, Limits, Node, Progress, Server};
 use nibiru_search_backfill::Config;
+use nibiru_search_evm::EvmIndex;
 use nibiru_search_feed::{Options, RpcSource};
 use nibiru_search_store::{Redb, Store};
 use nibiru_search_types::BlockSource;
@@ -25,6 +27,10 @@ struct Args {
     /// Index file, created if it does not exist.
     #[arg(long)]
     db: PathBuf,
+    /// Index file for Ethereum logs and receipts. The default is --db with
+    /// `.evm` added. It is filled from --db, so it can be deleted.
+    #[arg(long)]
+    evm_db: Option<PathBuf>,
     /// RPC of the node to follow, such as http://127.0.0.1:26657.
     #[arg(long)]
     node: String,
@@ -77,11 +83,19 @@ async fn main() -> Result<(), Box<dyn Error>> {
     };
     let store = Arc::new(Store::new(engine)?);
 
+    let evm_db = args.evm_db.clone().unwrap_or_else(|| {
+        let mut path = args.db.clone().into_os_string();
+        path.push(".evm");
+        path.into()
+    });
+    let evm = Arc::new(EvmIndex::open(evm_db, args.first_height)?);
+
     let search_time = Duration::from_secs(args.search_seconds);
     let mut urls = vec![args.node.clone(), archive_url.clone()];
     urls.dedup();
     let api = Api {
         store: store.clone(),
+        evm: evm.clone(),
         node: Node::new(urls, search_time),
         progress: progress.clone(),
         first_height: args.first_height,
@@ -99,6 +113,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let node = args.node.clone();
     // Detached: it holds nothing that needs a clean end.
     std::thread::spawn(move || watch_height(&node, &progress));
+    let follow = {
+        let (stop, store) = (stop.clone(), store.clone());
+        tokio::task::spawn_blocking(move || evm::follow(&evm, &store, &stop))
+    };
     let ingest = {
         let stop = stop.clone();
         tokio::task::spawn_blocking(move || {
@@ -112,18 +130,27 @@ async fn main() -> Result<(), Box<dyn Error>> {
             nibiru_search_backfill::run(&*store, &mut live, &mut archive, &config, &stop, &report)
         })
     };
-    tokio::pin!(ingest);
+    tokio::pin!(ingest, follow);
 
     let mut terminate = signal(SignalKind::terminate())?;
     let served = tokio::select! {
         served = Server::new(api, limits).serve(listener) => served,
         // Stale answers would look current, so the whole service stops.
-        ended = &mut ingest => return Ok(ended??),
+        // The other thread has to end too, or the process would wait for it.
+        ended = &mut ingest => {
+            stop.store(true, Ordering::Relaxed);
+            return Ok(ended??);
+        }
+        ended = &mut follow => {
+            stop.store(true, Ordering::Relaxed);
+            return Ok(ended??);
+        }
         _ = tokio::signal::ctrl_c() => Ok(()),
         _ = terminate.recv() => Ok(()),
     };
     stop.store(true, Ordering::Relaxed);
     ingest.await??;
+    follow.await??;
     Ok(served?)
 }
 
