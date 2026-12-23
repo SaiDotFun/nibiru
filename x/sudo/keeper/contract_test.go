@@ -323,3 +323,30 @@ func TestBoundKeeperIsUnchangedBeforeActivation(t *testing.T) {
 	require.Equal(t, wantGas, gotGas)
 	require.Equal(t, fmt.Sprint(wantErrs), fmt.Sprint(gotErrs))
 }
+
+// TestInitContractAfterImport replays what an imported genesis does: sudo
+// genesis writes the exported view to the native store, then InitContract
+// finds the registered instance and removes that copy.
+func TestInitContractAfterImport(t *testing.T) {
+	nibiru, ctx := testapp.NewNibiruTestAppAndContext()
+	k := nibiru.SudoKeeper
+	seedNative(t, nibiru, ctx)
+	activate(t, nibiru, ctx)
+	exported := k.ExportGenesis(ctx)
+
+	k.InitGenesis(ctx, *exported)
+	_, err := k.Sudoers.Get(ctx)
+	require.NoError(t, err, "sudo genesis wrote the native copy")
+	require.NoError(t, k.InitContract(ctx))
+	_, err = k.Sudoers.Get(ctx)
+	require.Error(t, err, "the contract owns the policy")
+	require.Equal(t, exported, k.ExportGenesis(ctx))
+}
+
+func TestInitContractWithoutInstance(t *testing.T) {
+	nibiru, ctx := testapp.NewNibiruTestAppAndContext()
+	seedNative(t, nibiru, ctx)
+	require.NoError(t, nibiru.SudoKeeper.InitContract(ctx))
+	_, err := nibiru.SudoKeeper.Sudoers.Get(ctx)
+	require.NoError(t, err, "unregistered chains keep the native store")
+}
