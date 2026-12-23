@@ -41,6 +41,13 @@ the height the node had at the start, so new blocks change no answer. Go has no
 `eth_getBlockReceipts`, so those replies are compared with the node's single
 receipts.
 
+Then `live` acts as a client that pages by height. Whenever the node has a new
+block H, it asks at once for everything up to H and up to H+1. Later it checks
+those answers. Each must have every match up to H, or say that heights are not
+indexed, with an error or in the `coverage` of `event_search`. An answer that is
+silently short fails the run. Send transactions meanwhile, since a missing block
+without any does not show. `-tip 0` leaves this part out.
+
 ## Generated Blocks
 
 The body of a height depends only on the flags and the height. The blocks have
