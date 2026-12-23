@@ -150,6 +150,7 @@ jobs:
               - "Cargo.lock"
               - "rust-toolchain.toml"
               - "x/cli/localnet.sh"
+              - "contrib/scripts/ci-localnet.sh"
               - "contrib/scripts/nibid-elf-test.sh"
               - "contrib/docker/Dockerfile.release-musl"
               - "Dockerfile"
@@ -382,26 +383,15 @@ jobs:
 
       - name: "Launch localnet"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
-        run: |
-          (set -o pipefail; just localnet-fast --no-build 2>&1 | tee log-localnet.txt) &
-          pid_localnet=$!
-          # EVM JSON-RPC (:8545) benchmarked at 20s to become ready in CI;
-          # sleep 22s to keep a small stability buffer and reduce startup races.
-          # check after 10s so startup failures fail this step instead of surfacing
-          # later as test connection errors.
-          sleep 10
-          if ! kill -0 "$pid_localnet" 2>/dev/null || ! pgrep -x 'nibid|nibiru' >/dev/null; then
-            echo "localnet failed to stay running during startup"
-            cat log-localnet.txt
-            exit 1
-          fi
-
-          echo "Localnet is running in the background { pid=$pid_localnet }"
-          sleep 12
+        run: bash contrib/scripts/ci-localnet.sh
 
       - name: "Run all tests."
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
         run: just test-cover
+
+      - name: Show recent node errors
+        if: failure() && hashFiles('log-localnet.txt') != ''
+        run: tail -n 100 log-localnet.txt | jq -Rr 'fromjson? | objects | select(.level == "error") | {time,module,message,error,err}'
 
       - name: "Upload coverage reports to Codecov"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
@@ -489,29 +479,29 @@ jobs:
 
       - name: "Launch localnet"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
-        run: |
-          (set -o pipefail; just localnet --no-build 2>&1 | tee log-localnet.txt) &
-          pid_localnet=$!
-          # EVM JSON-RPC (:8545) benchmarked at 20s to become ready in CI;
-          # sleep 22s to keep a small stability buffer and reduce startup races.
-          # check after 10s so startup failures fail this step instead of surfacing
-          # later as test connection errors.
-          sleep 10
-          if ! kill -0 "$pid_localnet" 2>/dev/null || ! pgrep -x 'nibid|nibiru' >/dev/null; then
-            echo "localnet failed to stay running during startup"
-            cat log-localnet.txt
-            exit 1
-          fi
-
-          echo "Localnet is running in the background { pid=$pid_localnet }"
-          sleep 12
+        run: bash contrib/scripts/ci-localnet.sh
 
       - name: "Run E2E tests"
         if: needs.changes-nibiru-go.outputs.nibiru-go == 'true'
-        run: just test-e2e
+        working-directory: evm/e2e
+        run: bun test
         env:
+          NIBIRU_E2E_FAST: "1"
+          NIBIRU_E2E_TRACE: ${{ runner.temp }}/evm-e2e.jsonl
           JSON_RPC_ENDPOINT: http://127.0.0.1:8545
           MNEMONIC: guard cream sadness conduct invite crumble clock pudding hole grit liar hotel maid produce squeeze return argue turtle know drive eight casino maze host
+
+      - name: Show recent node errors
+        if: failure() && hashFiles('log-localnet.txt') != ''
+        run: tail -n 100 log-localnet.txt | jq -Rr 'fromjson? | objects | select(.level == "error") | {time,module,message,error,err}'
+
+      - name: Upload EVM transaction timings
+        if: always() && needs.changes-nibiru-go.outputs.nibiru-go == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: evm-e2e-trace
+          path: ${{ runner.temp }}/evm-e2e.jsonl
+          retention-days: 7
 
   # proto-gen-rs: Tests the script that generates protobuf bindings in Rust
   proto-gen-rs:
