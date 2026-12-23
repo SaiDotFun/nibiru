@@ -188,7 +188,7 @@ fn check<E: Engine>(store: &Store<E>, blocks: &[BlockRecord]) {
     for hash in 0..=40u8 {
         let included = blocks.iter().flat_map(|b| b.txs.iter().map(|t| (b.height, t)));
         let included: Vec<_> = included.filter(|(_, t)| t.hash == [hash; 32]).collect();
-        let best = included.iter().rev().find(|(_, t)| t.code == 0).or(included.last());
+        let best = included.last();
         let found = store.tx_by_hash(&[hash; 32]).unwrap();
         assert_eq!(found, best.map(|(h, t)| (*h, (*t).clone())));
         for (h, t) in &included {
@@ -294,23 +294,6 @@ fn conflicting_blocks_change_nothing() {
     assert!(matches!(store.append(&[shuffled]), Err(Error::Source(_))));
     store.append(&[block(11)]).unwrap();
     assert_eq!(store.coverage().unwrap(), [(10, 12)]);
-}
-
-#[test]
-fn coverage_joins_touching_ranges() {
-    let mut ranges = Vec::new();
-    for (height, want) in [
-        (5, vec![(5, 5)]),
-        (9, vec![(5, 5), (9, 9)]),
-        (7, vec![(5, 5), (7, 7), (9, 9)]),
-        (8, vec![(5, 5), (7, 9)]),
-        (8, vec![(5, 5), (7, 9)]),
-        (1, vec![(1, 1), (5, 5), (7, 9)]),
-        (6, vec![(1, 1), (5, 9)]),
-    ] {
-        cover(&mut ranges, height);
-        assert_eq!(ranges, want);
-    }
 }
 
 const CHILD: &str = "NIBIRU_SEARCH_STORE_TEST_CHILD";

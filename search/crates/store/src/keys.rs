@@ -4,11 +4,10 @@
 //! |------------|----------------------------------------------|---------------------|
 //! | Meta       | name                                         | varies              |
 //! | Field      | term(attribute key), term(event type)        | field id            |
-//! | Link       | height                                       | hash, parent hash   |
-//! | Block      | height                                       | block without txs   |
+//! | Block      | height                                       | block head          |
 //! | TxCount    | height, only for blocks with transactions    | u32                 |
 //! | Tx         | height, tx index                             | transaction         |
-//! | Hash       | transaction hash                             | its inclusions      |
+//! | Hash       | transaction hash                             | height, tx index    |
 //! | Superseded | height, tx index                             | empty               |
 //! | Exact      | field id, value term, position               | flag                |
 //! | Scan       | field id, position, attribute number         | flag, value         |

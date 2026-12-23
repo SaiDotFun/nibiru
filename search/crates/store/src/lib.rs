@@ -1,7 +1,6 @@
 //! Durable search index: records, transaction hashes, event attributes and
 //! coverage, written together.
 
-mod codec;
 mod engine;
 mod keys;
 mod merge;
@@ -12,6 +11,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::Mutex;
 
+use nibiru_search_codec::{decode_head, decode_tx, encode_head, encode_tx, Coverage, Link};
 use nibiru_search_query::{PositionIter, ScanStore, ValueIter};
 use nibiru_search_types::{BlockRecord, Error, Event, Position, Result, SearchStore, TxRecord};
 
@@ -86,12 +86,12 @@ impl<E: Engine> Store<E> {
         let Some(bytes) = snapshot.get(Table::Block, &height.to_be_bytes())? else {
             return Ok(None);
         };
-        let mut block: BlockRecord = codec::decode(&bytes)?;
         let (first, last) = keys::height_bounds(&[], (height, height));
-        for item in snapshot.range(Table::Tx, &first, &last, false)? {
-            block.txs.push(codec::decode(&item?.1)?);
-        }
-        Ok(Some(block))
+        let txs = snapshot
+            .range(Table::Tx, &first, &last, false)?
+            .map(|item| Ok(decode_tx(&item?.1)?))
+            .collect::<Result<_>>()?;
+        Ok(Some(decode_head(&bytes)?.into_block(txs)))
     }
 
     /// Whether a hash lookup for the transaction at this position returns this
@@ -150,7 +150,7 @@ impl<E: Engine> Store<E> {
 
 impl<E: Engine> SearchStore for Store<E> {
     fn coverage(&self) -> Result<Vec<(u64, u64)>> {
-        read_coverage(&self.engine.snapshot()?)
+        Ok(read_coverage(&self.engine.snapshot()?)?.heights())
     }
 
     fn append(&self, blocks: &[BlockRecord]) -> Result<()> {
@@ -170,8 +170,8 @@ impl<E: Engine> SearchStore for Store<E> {
     fn tx(&self, height: u64, index: u32) -> Result<Option<TxRecord>> {
         let snapshot = self.engine.snapshot()?;
         match snapshot.get(Table::Tx, &keys::tx(height, index))? {
-            Some(bytes) => codec::decode(&bytes).map(Some),
-            None if snapshot.get(Table::Link, &height.to_be_bytes())?.is_some() => Ok(None),
+            Some(bytes) => Ok(Some(decode_tx(&bytes)?)),
+            None if snapshot.get(Table::Block, &height.to_be_bytes())?.is_some() => Ok(None),
             None => Err(Error::NotCovered { from: height, to: height }),
         }
     }
@@ -181,12 +181,11 @@ impl<E: Engine> SearchStore for Store<E> {
     fn tx_by_hash(&self, hash: &[u8; 32]) -> Result<Option<(u64, TxRecord)>> {
         let snapshot = self.engine.snapshot()?;
         let Some(bytes) = snapshot.get(Table::Hash, hash)? else { return Ok(None) };
-        let found = canonical(&decode_inclusions(&bytes)?)
-            .ok_or_else(|| storage("transaction hash without an inclusion"))?;
+        let height = keys::be64(bytes.get(..8).unwrap_or_default())?;
         let bytes = snapshot
-            .get(Table::Tx, &keys::tx(found.height, found.index))?
+            .get(Table::Tx, &bytes)?
             .ok_or_else(|| storage("transaction hash without its record"))?;
-        Ok(Some((found.height, codec::decode(&bytes)?)))
+        Ok(Some((height, decode_tx(&bytes)?)))
     }
 
     fn positions<'a>(
@@ -309,60 +308,11 @@ fn field_ids_of(snapshot: &impl Snapshot, key: &str) -> Result<Vec<u32>> {
     snapshot.range(Table::Field, &first, &last, false)?.map(|item| keys::be32(&item?.1)).collect()
 }
 
-fn read_coverage(snapshot: &impl Snapshot) -> Result<Vec<(u64, u64)>> {
-    let bytes = snapshot.get(Table::Meta, META_COVERAGE)?.unwrap_or_default();
-    bytes
-        .chunks(16)
-        .map(|r| {
-            let (from, to) = r.split_at_checked(8).ok_or_else(|| storage("bad coverage"))?;
-            Ok((keys::be64(from)?, keys::be64(to)?))
-        })
-        .collect()
-}
-
-/// Adds one height and joins ranges that touch.
-fn cover(ranges: &mut Vec<(u64, u64)>, height: u64) {
-    let i = ranges.partition_point(|r| r.1 < height);
-    if ranges.get(i).is_some_and(|r| r.0 <= height) {
-        return;
+fn read_coverage(snapshot: &impl Snapshot) -> Result<Coverage> {
+    match snapshot.get(Table::Meta, META_COVERAGE)? {
+        Some(bytes) => Ok(Coverage::decode(&bytes)?),
+        None => Ok(Coverage::default()),
     }
-    ranges.insert(i, (height, height));
-    if ranges.get(i + 1).is_some_and(|next| next.0 == height + 1) {
-        ranges[i].1 = ranges.remove(i + 1).1;
-    }
-    if i > 0 && ranges[i - 1].1 + 1 == height {
-        ranges[i - 1].1 = ranges.remove(i).1;
-    }
-}
-
-/// One place a transaction hash was included.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Inclusion {
-    // Compared first: a successful inclusion replaces any failed one.
-    ok: bool,
-    height: u64,
-    index: u32,
-}
-
-/// The inclusion a hash lookup returns: the highest successful one, or the
-/// highest one if all failed. Arrival order does not matter, so a backfill
-/// gives the same answer as following the chain.
-fn canonical(inclusions: &[Inclusion]) -> Option<Inclusion> {
-    inclusions.iter().max().copied()
-}
-
-fn decode_inclusions(bytes: &[u8]) -> Result<Vec<Inclusion>> {
-    bytes
-        .chunks(13)
-        .map(|c| match c.len() {
-            13 => Ok(Inclusion {
-                ok: c[0] == 1,
-                height: keys::be64(&c[1..9])?,
-                index: keys::be32(&c[9..])?,
-            }),
-            _ => Err(storage("bad transaction inclusion")),
-        })
-        .collect()
 }
 
 /// The string a JSON string literal decodes to, or `None` for other values.
@@ -378,11 +328,13 @@ fn json_string(raw: &str) -> Option<String> {
 struct Batch<S> {
     snapshot: S,
     entries: Vec<Entry>,
-    links: HashMap<u64, Vec<u8>>,
+    /// Hashes of the blocks this batch adds.
+    blocks: HashMap<u64, [u8; 32]>,
     fields: HashMap<(String, String), u32>,
     next_field: u32,
-    hashes: BTreeMap<[u8; 32], Vec<Inclusion>>,
-    coverage: Vec<(u64, u64)>,
+    /// Key of the canonical transaction for each hash this batch touches.
+    hashes: BTreeMap<[u8; 32], Vec<u8>>,
+    coverage: Coverage,
     chain_id: Option<String>,
 }
 
@@ -392,7 +344,7 @@ impl<S: Snapshot> Batch<S> {
         let next_field = snapshot.get(Table::Meta, META_FIELDS)?;
         Ok(Self {
             entries: Vec::new(),
-            links: HashMap::new(),
+            blocks: HashMap::new(),
             fields: HashMap::new(),
             next_field: next_field.map_or(Ok(0), |v| keys::be32(&v))?,
             hashes: BTreeMap::new(),
@@ -404,14 +356,6 @@ impl<S: Snapshot> Batch<S> {
 
     fn put(&mut self, table: Table, key: Vec<u8>, value: Vec<u8>) {
         self.entries.push(Entry { table, key, value });
-    }
-
-    /// Hash and parent hash of an indexed height.
-    fn link(&self, height: u64) -> Result<Option<Vec<u8>>> {
-        match self.links.get(&height) {
-            Some(link) => Ok(Some(link.clone())),
-            None => self.snapshot.get(Table::Link, &height.to_be_bytes()),
-        }
     }
 
     fn add(&mut self, block: &BlockRecord) -> Result<()> {
@@ -430,33 +374,24 @@ impl<S: Snapshot> Batch<S> {
                 self.put(Table::Meta, META_CHAIN.to_vec(), block.chain_id.clone().into_bytes());
             }
         }
-        if let Some(link) = self.link(height)? {
-            return if link[..32] == block.hash { Ok(()) } else { Err(Error::Conflict(height)) };
-        }
-        let below = self.link(height - 1)?;
-        let above = self.link(height + 1)?;
-        if below.is_some_and(|l| l[..32] != block.parent_hash)
-            || above.is_some_and(|l| l[32..] != block.hash)
-        {
-            return Err(Error::Conflict(height));
-        }
         if let Some((i, tx)) = block.txs.iter().enumerate().find(|(i, t)| t.index as usize != *i) {
             let got = tx.index;
             return Err(Error::Source(format!("height {height}: transaction {i} has index {got}")));
         }
 
-        let link = [block.hash, block.parent_hash].concat();
-        self.links.insert(height, link.clone());
-        self.put(Table::Link, height.to_be_bytes().to_vec(), link);
-        cover(&mut self.coverage, height);
-
-        let header = BlockRecord {
-            chain_id: block.chain_id.clone(),
-            txs: Vec::new(),
-            block_events: block.block_events.clone(),
-            ..*block
+        let stored_hash = |height: u64| match self.blocks.get(&height) {
+            Some(hash) => Ok(*hash),
+            None => match self.snapshot.get(Table::Block, &height.to_be_bytes())? {
+                Some(bytes) => Ok(decode_head(&bytes)?.hash),
+                None => Err(storage(format!("covered height {height} has no block"))),
+            },
         };
-        self.put(Table::Block, height.to_be_bytes().to_vec(), codec::encode(&header)?);
+        if !self.coverage.insert(Link::from(block), stored_hash)? {
+            return Ok(());
+        }
+        self.blocks.insert(height, block.hash);
+
+        self.put(Table::Block, height.to_be_bytes().to_vec(), encode_head(block));
         self.index_events(height, None, &block.block_events)?;
 
         if !block.txs.is_empty() {
@@ -464,11 +399,29 @@ impl<S: Snapshot> Batch<S> {
             self.put(Table::TxCount, height.to_be_bytes().to_vec(), count);
         }
         for tx in &block.txs {
-            self.put(Table::Tx, keys::tx(height, tx.index), codec::encode(tx)?);
-            let inclusion = Inclusion { ok: tx.code == 0, height, index: tx.index };
-            self.hashes.entry(tx.hash).or_default().push(inclusion);
+            self.put(Table::Tx, keys::tx(height, tx.index), encode_tx(tx));
+            self.include(tx.hash, keys::tx(height, tx.index))?;
             self.index_events(height, Some(tx.index), &tx.events)?;
         }
+        Ok(())
+    }
+
+    /// Points the hash at its highest inclusion, as Go does by overwriting the
+    /// record. Comparing positions gives a backfill the same answer.
+    fn include(&mut self, hash: [u8; 32], position: Vec<u8>) -> Result<()> {
+        let known = match self.hashes.get(&hash) {
+            Some(known) => Some(known.clone()),
+            None => self.snapshot.get(Table::Hash, &hash)?,
+        };
+        let highest = match known {
+            Some(known) => {
+                let (lower, higher) = (known.clone().min(position.clone()), known.max(position));
+                self.put(Table::Superseded, lower, Vec::new());
+                higher
+            }
+            None => position,
+        };
+        self.hashes.insert(hash, highest);
         Ok(())
     }
 
@@ -524,29 +477,13 @@ impl<S: Snapshot> Batch<S> {
 
     /// The sorted entries to commit, or `None` if every block was known.
     fn finish(mut self) -> Result<Option<Vec<Entry>>> {
-        if self.links.is_empty() {
+        if self.blocks.is_empty() {
             return Ok(None);
         }
-        for (hash, mut inclusions) in std::mem::take(&mut self.hashes) {
-            if let Some(known) = self.snapshot.get(Table::Hash, &hash)? {
-                inclusions.extend(decode_inclusions(&known)?);
-            }
-            let chosen = canonical(&inclusions);
-            let mut value = Vec::with_capacity(13 * inclusions.len());
-            for inclusion in inclusions {
-                value.push(inclusion.ok as u8);
-                let key = keys::tx(inclusion.height, inclusion.index);
-                value.extend_from_slice(&key);
-                // A replaced inclusion can never become the chosen one again.
-                if Some(inclusion) != chosen {
-                    self.put(Table::Superseded, key, Vec::new());
-                }
-            }
-            self.put(Table::Hash, hash.to_vec(), value);
+        for (hash, position) in std::mem::take(&mut self.hashes) {
+            self.put(Table::Hash, hash.to_vec(), position);
         }
-        let coverage = std::mem::take(&mut self.coverage);
-        let coverage = coverage.iter().flat_map(|r| [r.0.to_be_bytes(), r.1.to_be_bytes()]);
-        self.put(Table::Meta, META_COVERAGE.to_vec(), coverage.flatten().collect());
+        self.put(Table::Meta, META_COVERAGE.to_vec(), self.coverage.encode());
         self.put(Table::Meta, META_FIELDS.to_vec(), self.next_field.to_be_bytes().to_vec());
 
         // The highest value of an equal key wins, so an event that repeats an

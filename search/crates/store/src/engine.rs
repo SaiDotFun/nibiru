@@ -11,7 +11,6 @@ use redb::{ReadableDatabase as _, ReadableTable as _, TableDefinition};
 pub enum Table {
     Meta,
     Field,
-    Link,
     Block,
     TxCount,
     Tx,
@@ -22,10 +21,9 @@ pub enum Table {
 }
 
 impl Table {
-    pub const ALL: [Table; 10] = [
+    pub const ALL: [Table; 9] = [
         Table::Meta,
         Table::Field,
-        Table::Link,
         Table::Block,
         Table::TxCount,
         Table::Tx,
@@ -39,7 +37,6 @@ impl Table {
         match self {
             Table::Meta => "meta",
             Table::Field => "field",
-            Table::Link => "link",
             Table::Block => "block",
             Table::TxCount => "tx_count",
             Table::Tx => "tx",
