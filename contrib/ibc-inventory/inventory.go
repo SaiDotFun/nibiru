@@ -14,9 +14,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/app/appconst"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
-	transfertypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/apps/transfer/types"
-	channeltypes "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/04-channel/types"
-	host "github.com/NibiruChain/nibiru/v2/lib/ibc-go/modules/core/24-host"
 )
 
 type Report struct {
@@ -65,8 +62,8 @@ func ReadGenesis(input io.Reader, height int64) (Report, error) {
 		InitialHeight int64  `json:"initial_height,string"`
 		AppState      struct {
 			Transfer struct {
-				PortID string               `json:"port_id"`
-				Traces transfertypes.Traces `json:"denom_traces"`
+				PortID string       `json:"port_id"`
+				Traces []denomTrace `json:"denom_traces"`
 			} `json:"transfer"`
 			IBC struct {
 				ChannelGenesis struct {
@@ -104,10 +101,10 @@ func ReadGenesis(input io.Reader, height int64) (Report, error) {
 	if transfer.Traces == nil || channel.Channels == nil || channel.Commitments == nil || bank.Balances == nil {
 		return Report{}, fmt.Errorf("export must contain transfer.denom_traces, ibc.channel_genesis.channels, ibc.channel_genesis.commitments, and bank.balances arrays")
 	}
-	if err := host.PortIdentifierValidator(transfer.PortID); err != nil {
+	if err := validatePortID(transfer.PortID); err != nil {
 		return Report{}, fmt.Errorf("transfer.port_id: %w", err)
 	}
-	if err := transfer.Traces.Validate(); err != nil {
+	if err := validateTraces(transfer.Traces); err != nil {
 		return Report{}, err
 	}
 	if err := sortAndValidateCoins(bank.Supply); err != nil {
@@ -122,9 +119,9 @@ func ReadGenesis(input io.Reader, height int64) (Report, error) {
 		PacketCommitments: make([]PacketCommitment, 0, len(channel.Commitments)),
 	}
 	for _, trace := range transfer.Traces {
-		denom := trace.IBCDenom()
+		denom := trace.ibcDenom()
 		row := DenomTrace{Denom: denom, Path: trace.Path, BaseDenom: trace.BaseDenom}
-		if bank.Supply != nil && !trace.IsNativeDenom() {
+		if bank.Supply != nil && trace.Path != "" {
 			amount := bank.Supply.AmountOf(denom).String()
 			row.BankSupply = &amount
 		}
@@ -137,10 +134,10 @@ func ReadGenesis(input io.Reader, height int64) (Report, error) {
 	channelKeys := make(map[ChannelKey]bool, len(channel.Channels))
 	escrowIndices := make(map[string]int)
 	for _, key := range channel.Channels {
-		if err := host.PortIdentifierValidator(key.PortID); err != nil {
+		if err := validatePortID(key.PortID); err != nil {
 			return Report{}, fmt.Errorf("channel port_id: %w", err)
 		}
-		if err := host.ChannelIdentifierValidator(key.ChannelID); err != nil {
+		if err := validateChannelID(key.ChannelID); err != nil {
 			return Report{}, fmt.Errorf("channel channel_id: %w", err)
 		}
 		if channelKeys[key] {
@@ -150,7 +147,7 @@ func ReadGenesis(input io.Reader, height int64) (Report, error) {
 		if key.PortID != transfer.PortID {
 			continue
 		}
-		address, err := sdk.Bech32ifyAddressBytes(appconst.AccountAddressPrefix, transfertypes.GetEscrowAddress(key.PortID, key.ChannelID))
+		address, err := sdk.Bech32ifyAddressBytes(appconst.AccountAddressPrefix, escrowAddress(key.PortID, key.ChannelID))
 		if err != nil {
 			return Report{}, err
 		}
@@ -187,12 +184,17 @@ func ReadGenesis(input io.Reader, height int64) (Report, error) {
 	})
 
 	for _, commitment := range channel.Commitments {
-		id := channeltypes.NewPacketID(commitment.PortID, commitment.ChannelID, commitment.Sequence)
-		if err := id.Validate(); err != nil {
-			return Report{}, fmt.Errorf("packet commitment: %w", err)
+		if err := validatePortID(commitment.PortID); err != nil {
+			return Report{}, fmt.Errorf("packet commitment: invalid source port ID: %w", err)
+		}
+		if err := validateChannelID(commitment.ChannelID); err != nil {
+			return Report{}, fmt.Errorf("packet commitment: invalid source channel ID: %w", err)
+		}
+		if commitment.Sequence == 0 {
+			return Report{}, fmt.Errorf("packet commitment: packet sequence cannot be 0")
 		}
 		if len(commitment.Data) != sha256.Size {
-			return Report{}, fmt.Errorf("invalid commitment hash for %s/%s/%d", id.PortId, id.ChannelId, id.Sequence)
+			return Report{}, fmt.Errorf("invalid commitment hash for %s/%s/%d", commitment.PortID, commitment.ChannelID, commitment.Sequence)
 		}
 		report.PacketCommitments = append(report.PacketCommitments, PacketCommitment{
 			ChannelKey:    commitment.ChannelKey,

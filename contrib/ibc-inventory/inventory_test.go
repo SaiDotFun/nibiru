@@ -9,6 +9,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/NibiruChain/nibiru/v2/app/appconst"
+	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 )
 
 func TestReadGenesis(t *testing.T) {
@@ -144,5 +147,21 @@ func TestReadGenesisInvalidEntries(t *testing.T) {
 			_, err := ReadGenesis(strings.NewReader(input), 123)
 			require.ErrorContains(t, err, tc.want)
 		})
+	}
+}
+
+// TestICS20Derivations checks the local ICS-20 helpers against Nibiru
+// mainnet values read from the public LCD at block 53051544.
+func TestICS20Derivations(t *testing.T) {
+	trace := denomTrace{Path: "transfer/channel-2", BaseDenom: "uusdc"}
+	if got := trace.ibcDenom(); got != "ibc/F082B65C88E4B6D5EF1DB243CDA1D331D002759E938A0F5CD3FFDC5D53B3E349" {
+		t.Fatalf("ibc denom %s", got)
+	}
+	addr, err := sdk.Bech32ifyAddressBytes(appconst.AccountAddressPrefix, escrowAddress("transfer", "channel-0"))
+	if err != nil || addr != "nibi1a53udazy8ayufvy0s434pfwjcedzqv34pfxuza" {
+		t.Fatalf("escrow address %s %v", addr, err)
+	}
+	if err := (denomTrace{Path: "transfer", BaseDenom: "uusdc"}).validate(); err == nil {
+		t.Fatal("odd trace path accepted")
 	}
 }
