@@ -9,6 +9,14 @@ use nibiru_std::cw_state::Map;
 
 const EPOCHS: Map<&str, EpochInfo> = Map::new("epochs");
 
+/// Raw storage key the host reads before each block. The value is the
+/// earliest block time, as 8-byte big-endian signed Unix nanoseconds, at
+/// which `begin_block` changes state. The host calls `sudo` only when the
+/// block time has reached it. Deadlines outside the `i64` range saturate,
+/// and a contract with no schedules stores `i64::MAX`. A new encoding gets
+/// a new key name.
+pub const NEXT_DUE_KEY: &[u8] = b"next_due_v1";
+
 /// The host imports initialized Go records, including their start times and heights.
 #[cw_serde]
 pub struct InstantiateMsg {
@@ -94,6 +102,8 @@ pub fn instantiate(
         }
         EPOCHS.save(deps.storage, identifier, &epoch)?;
     }
+    let epochs = all_epochs(deps.storage)?;
+    save_next_due(deps.storage, &epochs)?;
     nibiru_std::cw2::set_contract_version(
         deps.storage,
         "x-epochs",
@@ -116,18 +126,11 @@ fn begin_block(storage: &mut dyn Storage, env: Env) -> StdResult<Response> {
             .map_err(|err| StdError::generic_err(err.to_string()))?,
     );
     let mut transitions = Vec::new();
+    let mut epochs = all_epochs(storage)?;
 
-    for mut epoch in all_epochs(storage)? {
-        if block_time < epoch.start_time_ns {
+    for epoch in epochs.iter_mut() {
+        if block_time < due_at(epoch)? {
             continue;
-        }
-        if epoch.epoch_counting_started {
-            let deadline = epoch
-                .current_epoch_start_time_ns
-                .checked_add(Int128::new(i128::from(epoch.duration_ns.i64())))?;
-            if block_time < deadline {
-                continue;
-            }
         }
 
         let ended_epoch =
@@ -139,14 +142,15 @@ fn begin_block(storage: &mut dyn Storage, env: Env) -> StdResult<Response> {
         epoch.current_epoch_start_height = block_height;
         epoch.current_epoch_start_time_ns = block_time;
         epoch.epoch_counting_started = true;
-        EPOCHS.save(storage, &epoch.identifier, &epoch)?;
+        EPOCHS.save(storage, &epoch.identifier, epoch)?;
 
         transitions.push(EpochTransition {
-            identifier: epoch.identifier,
+            identifier: epoch.identifier.clone(),
             ended_epoch,
             started_epoch: epoch.current_epoch,
         });
     }
+    save_next_due(storage, &epochs)?;
 
     Ok(Response::new()
         .set_data(to_json_binary(&BeginBlockResponse { transitions })?))
@@ -171,6 +175,27 @@ pub fn query(deps: Deps, _env: Env, msg: QueryMsg) -> StdResult<Binary> {
             })
         }
     }
+}
+
+/// The first block time at which `begin_block` advances this schedule.
+fn due_at(epoch: &EpochInfo) -> StdResult<Int128> {
+    if !epoch.epoch_counting_started {
+        return Ok(epoch.start_time_ns);
+    }
+    let deadline = epoch
+        .current_epoch_start_time_ns
+        .checked_add(Int128::new(i128::from(epoch.duration_ns.i64())))?;
+    Ok(deadline.max(epoch.start_time_ns))
+}
+
+fn save_next_due(storage: &mut dyn Storage, epochs: &[EpochInfo]) -> StdResult<()> {
+    let mut next = i128::from(i64::MAX);
+    for epoch in epochs {
+        next = next.min(due_at(epoch)?.i128());
+    }
+    let next = next.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
+    storage.set(NEXT_DUE_KEY, &next.to_be_bytes());
+    Ok(())
 }
 
 fn all_epochs(storage: &dyn Storage) -> StdResult<Vec<EpochInfo>> {
