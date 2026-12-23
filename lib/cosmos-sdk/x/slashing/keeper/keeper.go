@@ -24,6 +24,8 @@ type Keeper struct {
 	// the address capable of executing a MsgUpdateParams message. Typically, this
 	// should be the x/gov module account.
 	authority string
+
+	contract *contractRoute
 }
 
 // NewKeeper creates a slashing keeper
@@ -34,6 +36,7 @@ func NewKeeper(cdc codec.BinaryCodec, legacyAmino *codec.LegacyAmino, key storet
 		legacyAmino: legacyAmino,
 		sk:          sk,
 		authority:   authority,
+		contract:    &contractRoute{},
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	slashingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
 )
@@ -13,7 +14,15 @@ import (
 // a few blocks with all four contracts registered.
 func TestActivateStakingFamily(t *testing.T) {
 	nibiru, ctx := testapp.NewNibiruTestAppAndContext()
+	sk := nibiru.M4SlashingKeeper()
+	before, err := sk.Params(ctx, &slashingtypes.QueryParamsRequest{})
+	require.NoError(t, err)
 	require.NoError(t, nibiru.ActivateStakingFamily(ctx))
+	// The native params record is gone; the query now reads the contract.
+	require.Empty(t, ctx.KVStore(nibiru.UnsafeFindStoreKey("slashing")).Get(slashingtypes.ParamsKey))
+	after, err := sk.Params(ctx, &slashingtypes.QueryParamsRequest{})
+	require.NoError(t, err)
+	require.Equal(t, before.Params, after.Params)
 	for _, role := range []string{"x/staking", "x/slashing", "x/distribution", "x/gov"} {
 		_, ok := nibiru.WasmKeeper.XContract(ctx, role)
 		require.True(t, ok, role)

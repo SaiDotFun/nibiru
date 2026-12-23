@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"sort"
 
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
@@ -19,6 +20,7 @@ import (
 	distrtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/types"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence"
+	slashingkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing/keeper"
 	nativeslashing "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing"
 	stakingkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/keeper"
 	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
@@ -95,10 +97,15 @@ func (m evidenceModule) BeginBlock(ctx sdk.Context, req sdk.RequestBeginBlock) {
 }
 
 // wrapStakingFamilyModules swaps the BeginBlock of the depinject modules.
-// Their services are already registered at this point, so slashing's Unjail
-// and queries still go to the native keeper (stakingnet missing piece).
+// Their services are registered already; the slashing keeper's route sends
+// them on to the contract.
 func (app *NibiruApp) wrapStakingFamilyModules() {
 	c := app.slashingContract()
+	// Unjail, UpdateParams and the slashing queries go to the contract once it
+	// is active: the native records are gone after activation.
+	server := slashing.NewServer(c, app.slashingKeeper.GetAuthority(),
+		slashingkeeper.NewMsgServerImpl(app.slashingKeeper), app.slashingKeeper)
+	app.slashingKeeper.RouteToContract(c.Active, server, server)
 	mods := app.ModuleManager.Modules
 	mods["slashing"] = slashingModule{mods["slashing"].(nativeslashing.AppModule), c}
 	mods["evidence"] = evidenceModule{mods["evidence"].(evidence.AppModule), c}
@@ -221,6 +228,11 @@ func (app *NibiruApp) ActivateStakingFamily(ctx sdk.Context) error {
 }
 
 func (app *NibiruApp) setupStakingFamilyUpgrade() {
+	// shortcut: one build plays both binaries of the upgrade. With this set,
+	// the node runs as the old binary and halts at the plan height.
+	if os.Getenv("NIBIRU_STAKINGNET_PRE") != "" {
+		return
+	}
 	app.UpgradeKeeper.SetUpgradeHandler(UpgradeStakingFamily,
 		func(ctx sdk.Context, _ upgradetypes.Plan, fromVM module.VersionMap) (module.VersionMap, error) {
 			versions, err := app.ModuleManager.RunMigrations(ctx, app.Configurator(), fromVM)
@@ -232,3 +244,6 @@ func (app *NibiruApp) setupStakingFamilyUpgrade() {
 }
 
 var _ stakingkeeper.ContractHook = (*NibiruApp)(nil).slashingHook
+
+// M4SlashingKeeper is for tests of the routed slashing servers.
+func (app *NibiruApp) M4SlashingKeeper() slashingkeeper.Keeper { return app.slashingKeeper }
