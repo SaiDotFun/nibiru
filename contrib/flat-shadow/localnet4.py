@@ -189,7 +189,8 @@ def switch_late(nets, H, flat_import):
     empty = Localnet(late.nibid, f"{late.home}-empty", late.host, late.signer)
     empty.flat = late.flat
     shutil.copytree(late.home, empty.home)
-    for name in ("flat.db", "flat-source.db", "flat-journal.db"):
+    for name in ("flat.db", "flat-source.db", "flat-journal.db", "flat-discarded.db",
+                 "flat-verify-checkpoint"):
         shutil.rmtree(f"{empty.home}/data/{name}", ignore_errors=True)
     os.remove(f"{empty.home}/data/flat-shadow.owned")
     try:
@@ -212,7 +213,11 @@ def catch_up(rest, net, H, iavl_hash, flat_import, what):
     check(code != 0 and "Failed to process committed block" in log
           and "runs on the flat store: restart the node to switch" in log,
           f"{what} stops at H+1, exit code {code}")
-    out = run(flat_import, "-source", f"{net.home}/data", "-dest", f"{net.home}-check", timeout=300)
+    # From a copy: opening the database can write to it, and the next start must find
+    # the home as the failure left it.
+    shutil.copytree(f"{net.home}/data/application.db", f"{net.home}-check/application.db")
+    out = run(flat_import, "-source", f"{net.home}-check", "-dest", f"{net.home}-check/flat",
+              timeout=300)
     check(re.search(rf"^height +{H}$", out, re.M) and iavl_hash in out,
           f"{what}: application.db is at H and did not run H+1")
     equal(switched([net], H), iavl_hash, f"{what}: IAVL hash of H")
