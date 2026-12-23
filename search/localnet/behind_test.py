@@ -2,6 +2,7 @@
 
 import pathlib
 import tempfile
+import time
 import unittest
 
 import behind
@@ -22,6 +23,47 @@ class Checks(unittest.TestCase):
         self.assertNotIn(0, slow["behind"])
         # Two behind in the first half of each of the last four seconds.
         self.assertAlmostEqual(slow["behind"][2], 2 / 5.5, places=3)
+
+    def test_percentiles(self):
+        values = [float(n) for n in range(1, 31)]
+        self.assertEqual((behind.rank(values, 90), behind.rank(values, 99)), (27, 30))
+        self.assertEqual(behind.rank([5.0], 99), 5)
+        many = [float(n) for n in range(1, 201)]
+        self.assertEqual(behind.rank(many, 99), 198)
+
+    def test_commit_lines(self):
+        line = '{"level":"info","event":"block_committed","schema":"x","height":42,"round":0}\n'
+        self.assertEqual(behind.committed(line), 42)
+        self.assertIsNone(behind.committed('{"event":"rpc_summary","height":42}\n'))
+        self.assertIsNone(behind.committed("listening\n"))
+
+    def test_the_log_is_read_as_it_grows(self):
+        with tempfile.NamedTemporaryFile("w") as log:
+            line = '{{"event":"block_committed","height":{}}}\n'
+            log.write(line.format(1))
+            log.flush()
+            commits = behind.Commits(pathlib.Path(log.name))
+            commits.start()
+            time.sleep(0.2)
+            log.write(line.format(2)[:20])
+            log.flush()
+            time.sleep(0.2)
+            log.write(line.format(2)[20:] + line.format(3))
+            log.flush()
+            end = time.monotonic() + 5
+            while 3 not in commits.times and time.monotonic() < end:
+                time.sleep(0.01)
+            commits.on = False
+            commits.join()
+        self.assertEqual(sorted(commits.times), [2, 3])
+
+    def test_the_disk_of_this_directory(self):
+        with tempfile.TemporaryDirectory(dir=pathlib.Path(__file__).parent) as folder:
+            disk = behind.Disk(pathlib.Path(folder))
+            disk.start()
+            disk.on = False
+            disk.join()
+        self.assertIn("busy_percent", disk.summary())
 
     def test_a_service_can_be_first(self):
         # Both polls take time, so the service can seem to be ahead of the node.

@@ -2,12 +2,14 @@
 """Measures how far the search service is behind its node, with the block stream
 and without it, while transactions arrive.
 
-Usage: behind.py --node URL --node-evm URL --service BINARY --stream SOCKET
-           --work NEW_DIR [--blocks 30]
+Usage: behind.py --node URL --node-evm URL --node-log FILE --service BINARY
+           --stream SOCKET --work NEW_DIR [--blocks 30]
 
 Two services follow the same node at the same time, so both see the same blocks
-and the same load. A block counts once the node shows it in /status, which is
-shortly before its commit ends. It is searchable once /coverage names it.
+and the same load. A block starts when the node logs its commit, and ends when a
+`tx_search` for its height gives an answer. The search is sent once /coverage
+names the height. The load of the disk is noted too, since every block has to be
+written to it before it can be found.
 
 Then it restarts the service with the stream once.
 
@@ -17,6 +19,8 @@ too few blocks with transactions arrive. It does not judge the times.
 
 import argparse
 import json
+import math
+import os
 import pathlib
 import statistics
 import subprocess
@@ -31,29 +35,99 @@ HERE = pathlib.Path(__file__).resolve().parent
 STEP = 0.01
 
 
-class Watch(threading.Thread):
-    """Notes when a server first has each height."""
+class Searches(threading.Thread):
+    """Notes when a search first finds each height on one service."""
 
-    def __init__(self, url: str, method: str, height):
+    def __init__(self, url: str):
         super().__init__(daemon=True)
-        self.url, self.method, self.height = url, method, height
-        self.times: dict[int, float] = {}
-        self.top, self.error, self.on = 0, None, True
+        self.url, self.times, self.top = url, {}, 0
+        self.error, self.on = None, True
+
+    def ask(self, method: str, **params) -> dict:
+        return chain.Localnet._result(chain.call(self.url, method, params, timeout=10), method)
+
+    def run(self) -> None:
+        try:
+            while self.on:
+                ranges = self.ask("coverage")["coverage"]
+                height = max((int(r["max_height"]) for r in ranges), default=0)
+                # Nobody knows when the heights before the first answer arrived.
+                for new in range(self.top + 1, height + 1) if self.top else ():
+                    self.ask("tx_search", query=f"tx.height = {new}", per_page="1")
+                    self.times[new] = time.time()
+                self.top = max(self.top, height)
+                time.sleep(STEP)
+        except (OSError, RuntimeError, KeyError) as e:
+            self.error = e
+
+
+class Commits(threading.Thread):
+    """Notes when the node logs the commit of each block. The time in the line
+    itself has whole seconds only."""
+
+    def __init__(self, log: pathlib.Path):
+        super().__init__(daemon=True)
+        self.log, self.times, self.error, self.on = log, {}, None, True
+
+    def run(self) -> None:
+        with self.log.open() as log:
+            log.seek(0, 2)
+            part = ""
+            while self.on:
+                part += log.readline()
+                if not part.endswith("\n"):
+                    time.sleep(0.002)
+                    continue
+                if height := committed(part):
+                    self.times[height] = time.time()
+                part = ""
+
+
+def committed(line: str) -> int | None:
+    if '"event":"block_committed"' not in line:
+        return None
+    return int(json.loads(line)["height"])
+
+
+class Disk(threading.Thread):
+    """Samples how busy the disk of a directory is, once a second."""
+
+    def __init__(self, folder: pathlib.Path):
+        super().__init__(daemon=True)
+        device = os.stat(folder).st_dev
+        self.device = [str(os.major(device)), str(os.minor(device))]
+        self.samples, self.on = [], True
+
+    def counters(self) -> tuple[int, int, int]:
+        for line in pathlib.Path("/proc/diskstats").read_text().splitlines():
+            fields = line.split()
+            if fields[:2] == self.device:
+                # Writes done, milliseconds they took together, milliseconds busy.
+                return int(fields[7]), int(fields[10]), int(fields[12])
+        raise RuntimeError(f"no disk {':'.join(self.device)}")
 
     def run(self) -> None:
         while self.on:
-            try:
-                answer = chain.call(self.url, self.method, {}, timeout=10)
-                height = self.height(answer["result"])
-            except (OSError, KeyError) as e:
-                self.error = e
-                return
-            now = time.time()
-            # Nobody knows when the heights before the first answer arrived.
-            for new in range(self.top + 1, height + 1) if self.top else ():
-                self.times[new] = now
-            self.top = max(self.top, height)
-            time.sleep(STEP)
+            before, start = self.counters(), time.monotonic()
+            time.sleep(1)
+            after, seconds = self.counters(), time.monotonic() - start
+            writes, waited, busy = (b - a for a, b in zip(before, after))
+            self.samples.append((busy / seconds / 10, waited / writes if writes else 0))
+
+    def summary(self) -> dict:
+        busy, write = zip(*self.samples)
+        return {
+            "busy_percent": {"median": round(statistics.median(busy)), "max": round(max(busy))},
+            "ms_per_write": {
+                "median": round(statistics.median(write), 1), "max": round(max(write), 1)
+            },
+        }  # fmt: skip
+
+
+def rank(ordered: list[float], percent: int) -> float:
+    """The nearest-rank percentile. With fewer than 100 values, p99 is the
+    largest one."""
+    return ordered[math.ceil(len(ordered) * percent / 100) - 1]
 
 
 def compare(node: dict, service: dict, heights: list[int]) -> dict:
@@ -75,7 +149,8 @@ def compare(node: dict, service: dict, heights: list[int]) -> dict:
         behind, last = behind + change, at
     return {
         "median_ms": round(statistics.median(late)),
-        "p90_ms": round(late[int(len(late) * 0.9)]),
+        "p90_ms": round(rank(late, 90)),
+        "p99_ms": round(rank(late, 99)),
         "max_ms": round(late[-1]),
         "behind": {n: round(t / (end - start), 3) for n, t in sorted(shares.items()) if t > 0},
     }
@@ -127,16 +202,10 @@ def measure(options) -> None:
         for name, url in urls.items():
             run.wait_for(f"the {name} service", 120, lambda url=url: full(node, url))
 
-        def newest(report):
-            return max((int(r["max_height"]) for r in report["coverage"]), default=0)
-
-        watches = {
-            "node": Watch(
-                options.node, "status", lambda r: int(r["sync_info"]["latest_block_height"])
-            ),
-            **{name: Watch(url, "coverage", newest) for name, url in urls.items()},
-        }
-        for watch in watches.values():
+        watches = {"node": Commits(options.node_log)}
+        watches |= {name: Searches(url) for name, url in urls.items()}
+        disk = Disk(options.work)
+        for watch in (disk, *watches.values()):
             watch.start()
         with (options.work / "load.txt").open("w") as out:
             load = subprocess.Popen(
@@ -149,6 +218,8 @@ def measure(options) -> None:
         if code:
             raise RuntimeError(f"the load failed, see {options.work / 'load.txt'}")
         time.sleep(3)  # the last blocks become searchable
+        disk.on = False
+        disk.join()
         for name, watch in watches.items():
             watch.on = False
             watch.join()
@@ -168,6 +239,8 @@ def measure(options) -> None:
         print(f"{options.blocks} blocks with transactions, heights {heights[0]} to {last}")
         for name in urls:
             print(f"{name:6} {json.dumps(compare(times['node'], times[name], heights))}")
+        print(f"disk   {json.dumps(disk.summary())}")
+        (options.work / "disk.json").write_text(json.dumps(disk.samples))
         print(f"stream: {run.stream_use(options.work / 'stream.log')}")
 
         # An ordinary restart. The index must go on without a gap, on the stream.
@@ -199,6 +272,7 @@ def main() -> None:
     parser.add_argument("--node-evm", type=chain.loopback, required=True)
     parser.add_argument("--service", type=pathlib.Path, required=True)
     parser.add_argument("--stream", type=pathlib.Path, required=True, help="the node's socket")
+    parser.add_argument("--node-log", type=pathlib.Path, required=True)
     parser.add_argument("--work", type=pathlib.Path, required=True, help="a new directory")
     parser.add_argument("--listen", type=int, default=28663, help="uses the next port too")
     parser.add_argument("--blocks", type=int, default=30)
