@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"sort"
 
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
@@ -227,6 +228,11 @@ func (app *NibiruApp) ActivateStakingFamily(ctx sdk.Context) error {
 }
 
 func (app *NibiruApp) setupStakingFamilyUpgrade() {
+	// shortcut: one build plays both binaries of the upgrade. With this set,
+	// the node runs as the old binary and halts at the plan height.
+	if os.Getenv("NIBIRU_STAKINGNET_PRE") != "" {
+		return
+	}
 	app.UpgradeKeeper.SetUpgradeHandler(UpgradeStakingFamily,
 		func(ctx sdk.Context, _ upgradetypes.Plan, fromVM module.VersionMap) (module.VersionMap, error) {
 			versions, err := app.ModuleManager.RunMigrations(ctx, app.Configurator(), fromVM)
