@@ -49,8 +49,8 @@ func NewCrashFS(dir string) (*CrashFS, error) {
 }
 
 // CrashAt schedules a crash at the n-th sync from now, starting at 1. That
-// sync does not take effect. onCrash runs at that moment, on the goroutine
-// that syncs.
+// sync does not take effect. onCrash runs just before it, on the goroutine that
+// syncs.
 func (fs *CrashFS) CrashAt(n int, onCrash func()) {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
@@ -90,6 +90,10 @@ func (fs *CrashFS) beforeSync() {
 	if fs.syncs != fs.crashAt {
 		return
 	}
+	// Run onCrash first: a commit that returns after the freeze is not durable.
+	if fs.onCrash != nil {
+		fs.onCrash()
+	}
 	fs.crashed = true
 	fs.mem.SetIgnoreSyncs(true)
 	fs.logs = map[string][]byte{}
@@ -98,9 +102,6 @@ func (fs *CrashFS) beforeSync() {
 		fs.logs[path] = data
 		return err
 	})
-	if fs.onCrash != nil {
-		fs.onCrash()
-	}
 }
 
 func (fs *CrashFS) tearLogs(rng *rand.Rand) error {
