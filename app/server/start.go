@@ -466,9 +466,9 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 		// Set `GRPCClient` to `clientCtx` to enjoy concurrent grpc query.
 		// only use it if gRPC server is enabled.
 		if conf.GRPC.Enable {
-			_, port, err := net.SplitHostPort(conf.GRPC.Address)
+			grpcAddress, err := grpcDialAddress(conf.GRPC.Address)
 			if err != nil {
-				return sdkioerrors.Wrapf(err, "invalid grpc address %s", conf.GRPC.Address)
+				return err
 			}
 
 			maxSendMsgSize := conf.GRPC.MaxSendMsgSize
@@ -480,8 +480,6 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 			if maxRecvMsgSize == 0 {
 				maxRecvMsgSize = serverconfig.DefaultGRPCMaxRecvMsgSize
 			}
-
-			grpcAddress := fmt.Sprintf("127.0.0.1:%s", port)
 
 			// If grpc is enabled, configure grpc rpcClient for grpc gateway and json-rpc.
 			grpcClient, err := grpc.Dial(
@@ -757,4 +755,23 @@ func wrapCPUProfile(ctx *sdkserver.Context, callback func() error) error {
 	}
 
 	return WaitForQuitSignals()
+}
+
+// grpcDialAddress returns the address this node's own clients dial to reach
+// its gRPC server listening on listenAddr. A wildcard host (0.0.0.0, :: or
+// empty) is replaced by loopback; any other host is dialed as configured, so
+// the node never queries a different server that owns 127.0.0.1:port.
+func grpcDialAddress(listenAddr string) (string, error) {
+	host, port, err := net.SplitHostPort(listenAddr)
+	if err != nil {
+		return "", sdkioerrors.Wrapf(err, "invalid grpc address %s", listenAddr)
+	}
+	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
+		if ip != nil && ip.To4() == nil {
+			host = "::1"
+		} else {
+			host = "127.0.0.1"
+		}
+	}
+	return net.JoinHostPort(host, port), nil
 }
