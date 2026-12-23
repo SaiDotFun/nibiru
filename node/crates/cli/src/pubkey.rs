@@ -72,7 +72,7 @@ pub fn bech32(prefix: &str, bytes: &[u8]) -> Result<String> {
 /// An account address. The empty string is refused, as in Go.
 pub fn parse_address(text: &str) -> Result<Vec<u8>> {
     ensure!(!text.trim().is_empty(), "empty address string is not allowed");
-    nibiru_node_fees::parse_bech32_address(text).map_err(|e| anyhow!("{e}"))
+    nibiru_node_tx::from_bech32(text).map_err(|e| anyhow!("decoding bech32 failed: {}", e.msg))
 }
 
 /// A key that can sign.

@@ -61,6 +61,13 @@ def rpc(path):
         return json.load(response)["result"]
 
 
+def eth_rpc(method, *params):
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
+    request = urllib.request.Request("http://127.0.0.1:48545", body, {"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=3) as response:
+        return json.load(response)["result"]
+
+
 def wait(what, check):
     for _ in range(300):
         try:
@@ -178,10 +185,12 @@ def compare(address):
     # Ethereum.
     done = subprocess.run(
         ["cast", "send", bob_eth(bob), "--value", "1000000000000", "--private-key", ETH_KEY,
-         "--rpc-url", "http://127.0.0.1:48545", "--json"], capture_output=True, text=True)
+         "--rpc-url", "http://127.0.0.1:48545", "--async"], capture_output=True, text=True)
     if done.returncode:
         raise SystemExit(f"cast: {done}")
-    eth_hash = json.loads(done.stdout)["transactionHash"]
+    eth_hash = re.search("0x[0-9a-f]{64}", done.stdout)[0]
+    # The node can have no receipt for a moment, at which `cast` gives up.
+    wait("the Ethereum receipt", lambda: eth_rpc("eth_getTransactionReceipt", eth_hash))
 
     at = int(rpc("/status")["sync_info"]["latest_block_height"]) - 1
     for output in ("text", "json"):
