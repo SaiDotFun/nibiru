@@ -119,14 +119,15 @@ func newBeginBlock(ctx sdk.Context, req sdk.RequestBeginBlock) beginBlock {
 	return msg
 }
 
-// AfterValidatorBonded passes on the staking hook. The other hooks have no
-// effect on slashing.
-func (c Contract) AfterValidatorBonded(ctx sdk.Context, cons sdk.ConsAddress, val sdk.ValAddress) error {
-	return c.sudo(ctx, "hook", map[string]any{
-		"after_validator_bonded": map[string]string{
-			"validator": val.String(), "cons_addr": cons.String(),
-		},
-	})
+// StakingHook passes on the one x-staking hook that affects slashing.
+func (c Contract) StakingHook(ctx sdk.Context, hook json.RawMessage) error {
+	var name struct {
+		AfterValidatorBonded json.RawMessage `json:"after_validator_bonded"`
+	}
+	if err := json.Unmarshal(hook, &name); err != nil || name.AfterValidatorBonded == nil {
+		return err
+	}
+	return c.sudo(ctx, "hook", hook)
 }
 
 func (c Contract) sudo(ctx sdk.Context, name string, body any) error {
@@ -164,10 +165,15 @@ func (c Contract) call(
 }
 
 // nativeEvents gives the contract's slash and liveness events the type and
-// attributes the native modules use. Other events pass through unchanged.
+// attributes the native modules use. It drops the events of the Wasm module
+// about the calls themselves, and passes the others through unchanged.
 func nativeEvents(contract sdk.AccAddress, events sdk.Events) sdk.Events {
 	out := make(sdk.Events, 0, len(events))
 	for _, event := range events {
+		switch event.Type {
+		case wasmtypes.EventTypeSudo, wasmtypes.EventTypeExecute, wasmtypes.EventTypeReply:
+			continue
+		}
 		name := strings.TrimPrefix(event.Type, wasmtypes.CustomContractEventPrefix)
 		emitter, found := event.GetAttribute(wasmtypes.AttributeKeyContractAddr)
 		native := name == slashingtypes.EventTypeSlash || name == slashingtypes.EventTypeLiveness

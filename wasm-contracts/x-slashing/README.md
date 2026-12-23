@@ -44,6 +44,21 @@ per missed slot. Leave out chunks without misses, `running` and `misses`. The
 first block creates the last two. The count must equal the number of set bits.
 Slots keep their Go index, including those past a window that was made smaller.
 
+## Activation
+
+The Go side is in `x/slashing`. `BindWasm` connects the native slashing and
+evidence keepers to the contract. Nothing changes until an upgrade registers
+the role `x/slashing`. From that block the native modules pass on their begin
+block, messages, queries and genesis export.
+
+`Activation` describes the contract for `xcontract.ActivateAll`. Activate it
+together with x-staking, which it calls. The import covers the slashing store
+and the double-sign records of x/evidence. It then empties the slashing store.
+The old records in the evidence store stay there unread.
+
+One difference is visible in events. The Wasm module sorts the attributes of
+the bank events in a slash by key.
+
 ## Storage Written per Block
 
 Mean over the second half of each run, for 21 validators. Bytes are keys plus
@@ -70,6 +85,10 @@ state after every block. The Rust tests replay it through the contract.
 go test ./wasm-contracts/x-slashing/parity
 cargo test -p x-slashing
 ```
+
+`TestSlashingContractMatchesModule` in `x/wasm/keeper` runs two chains with the
+same random blocks and activates the contracts on one of them, in the Wasm VM.
+It needs `X_STAKING_WASM` and `X_SLASHING_WASM` and is skipped without them.
 
 Set `UPDATE_PARITY=1` on the Go test to record `testdata/parity.json` again.
 For longer histories and the measurements above, set `X_SLASHING_TRACES` to an

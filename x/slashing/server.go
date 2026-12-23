@@ -18,8 +18,10 @@ import (
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/address"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/query"
+	evidencekeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence/keeper"
 	evidencetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence/types"
 	govtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types"
+	slashingkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing/keeper"
 	slashingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing/types"
 )
 
@@ -32,6 +34,13 @@ type contractParams struct {
 	DowntimeJailDurationNs  int64             `json:"downtime_jail_duration_ns,string"`
 	SlashFractionDoubleSign sdkmath.LegacyDec `json:"slash_fraction_double_sign"`
 	SlashFractionDowntime   sdkmath.LegacyDec `json:"slash_fraction_downtime"`
+}
+
+func newContractParams(p slashingtypes.Params) contractParams {
+	return contractParams{
+		p.SignedBlocksWindow, p.MinSignedPerWindow, int64(p.DowntimeJailDuration),
+		p.SlashFractionDoubleSign, p.SlashFractionDowntime,
+	}
 }
 
 type signingInfo struct {
@@ -60,46 +69,33 @@ func (e equivocation) native() *evidencetypes.Equivocation {
 	}
 }
 
-// Server answers with the contract when it is active, and otherwise passes
-// the request to the native server.
-type Server struct {
-	contract  Contract
+// server answers for x/slashing. The native keeper routes to it while the
+// contract is active, after checking that queries are well formed.
+type server struct {
+	Contract
 	authority string
-	msgs      slashingtypes.MsgServer
-	queries   slashingtypes.QueryServer
 }
 
 var (
-	_ slashingtypes.MsgServer   = Server{}
-	_ slashingtypes.QueryServer = Server{}
-	_ evidencetypes.QueryServer = EvidenceServer{}
+	_ slashingkeeper.ContractRoute = server{}
+	_ evidencekeeper.ContractRoute = evidenceServer{}
 )
 
-func NewServer(contract Contract, authority string, msgs slashingtypes.MsgServer, queries slashingtypes.QueryServer) Server {
-	return Server{contract, authority, msgs, queries}
-}
-
-func (s Server) Unjail(goCtx context.Context, msg *slashingtypes.MsgUnjail) (*slashingtypes.MsgUnjailResponse, error) {
+func (s server) Unjail(goCtx context.Context, msg *slashingtypes.MsgUnjail) (*slashingtypes.MsgUnjailResponse, error) {
 	ctx := sdk.UnwrapSDKContext(goCtx)
-	if !s.contract.Active(ctx) {
-		return s.msgs.Unjail(goCtx, msg)
-	}
 	operator, err := sdk.ValAddressFromBech32(msg.ValidatorAddr)
 	if err != nil {
 		return nil, err
 	}
 	// The operator signed the message, and its account has the same bytes.
-	if err := s.contract.execute(ctx, sdk.AccAddress(operator), "unjail", struct{}{}); err != nil {
+	if err := s.execute(ctx, sdk.AccAddress(operator), "unjail", struct{}{}); err != nil {
 		return nil, nativeError(err)
 	}
 	return &slashingtypes.MsgUnjailResponse{}, nil
 }
 
-func (s Server) UpdateParams(goCtx context.Context, msg *slashingtypes.MsgUpdateParams) (*slashingtypes.MsgUpdateParamsResponse, error) {
+func (s server) UpdateParams(goCtx context.Context, msg *slashingtypes.MsgUpdateParams) (*slashingtypes.MsgUpdateParamsResponse, error) {
 	ctx := sdk.UnwrapSDKContext(goCtx)
-	if !s.contract.Active(ctx) {
-		return s.msgs.UpdateParams(goCtx, msg)
-	}
 	if s.authority != msg.Authority {
 		return nil, sdkioerrors.Wrapf(govtypes.ErrInvalidSigner, "invalid authority; expected %s, got %s", s.authority, msg.Authority)
 	}
@@ -110,24 +106,17 @@ func (s Server) UpdateParams(goCtx context.Context, msg *slashingtypes.MsgUpdate
 	if err != nil {
 		return nil, err
 	}
-	body := map[string]any{"params": contractParams{
-		msg.Params.SignedBlocksWindow, msg.Params.MinSignedPerWindow,
-		int64(msg.Params.DowntimeJailDuration),
-		msg.Params.SlashFractionDoubleSign, msg.Params.SlashFractionDowntime,
-	}}
-	if err := s.contract.execute(ctx, sender, "update_params", body); err != nil {
+	body := map[string]any{"params": newContractParams(msg.Params)}
+	if err := s.execute(ctx, sender, "update_params", body); err != nil {
 		return nil, err
 	}
 	return &slashingtypes.MsgUpdateParamsResponse{}, nil
 }
 
-func (s Server) Params(goCtx context.Context, req *slashingtypes.QueryParamsRequest) (*slashingtypes.QueryParamsResponse, error) {
+func (s server) Params(goCtx context.Context, req *slashingtypes.QueryParamsRequest) (*slashingtypes.QueryParamsResponse, error) {
 	ctx := sdk.UnwrapSDKContext(goCtx)
-	if req == nil || !s.contract.Active(ctx) {
-		return s.queries.Params(goCtx, req)
-	}
 	var p contractParams
-	if err := s.contract.query(ctx, "params", struct{}{}, &p); err != nil {
+	if err := s.query(ctx, "params", struct{}{}, &p); err != nil {
 		return nil, err
 	}
 	return &slashingtypes.QueryParamsResponse{Params: slashingtypes.NewParams(
@@ -136,28 +125,19 @@ func (s Server) Params(goCtx context.Context, req *slashingtypes.QueryParamsRequ
 	)}, nil
 }
 
-func (s Server) SigningInfo(goCtx context.Context, req *slashingtypes.QuerySigningInfoRequest) (*slashingtypes.QuerySigningInfoResponse, error) {
+func (s server) SigningInfo(goCtx context.Context, req *slashingtypes.QuerySigningInfoRequest) (*slashingtypes.QuerySigningInfoResponse, error) {
 	ctx := sdk.UnwrapSDKContext(goCtx)
-	if req == nil || req.ConsAddress == "" || !s.contract.Active(ctx) {
-		return s.queries.SigningInfo(goCtx, req)
-	}
-	if _, err := sdk.ConsAddressFromBech32(req.ConsAddress); err != nil {
-		return nil, err
-	}
 	var info signingInfo
-	err := s.contract.query(ctx, "signing_info", map[string]string{"address": req.ConsAddress}, &info)
+	err := s.query(ctx, "signing_info", map[string]string{"address": req.ConsAddress}, &info)
 	if err != nil {
 		return nil, status.Errorf(codes.NotFound, "SigningInfo not found for validator %s", req.ConsAddress)
 	}
 	return &slashingtypes.QuerySigningInfoResponse{ValSigningInfo: info.native()}, nil
 }
 
-func (s Server) SigningInfos(goCtx context.Context, req *slashingtypes.QuerySigningInfosRequest) (*slashingtypes.QuerySigningInfosResponse, error) {
+func (s server) SigningInfos(goCtx context.Context, req *slashingtypes.QuerySigningInfosRequest) (*slashingtypes.QuerySigningInfosResponse, error) {
 	ctx := sdk.UnwrapSDKContext(goCtx)
-	if req == nil || !s.contract.Active(ctx) {
-		return s.queries.SigningInfos(goCtx, req)
-	}
-	records, err := s.contract.signingInfos(ctx)
+	records, err := s.signingInfos(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -173,31 +153,18 @@ func (s Server) SigningInfos(goCtx context.Context, req *slashingtypes.QuerySign
 	return &slashingtypes.QuerySigningInfosResponse{Info: infos, Pagination: page}, nil
 }
 
-// EvidenceServer does the same for the x/evidence queries.
-type EvidenceServer struct {
-	contract Contract
-	queries  evidencetypes.QueryServer
-}
-
-func NewEvidenceServer(contract Contract, queries evidencetypes.QueryServer) EvidenceServer {
-	return EvidenceServer{contract, queries}
-}
+// evidenceServer does the same for the x/evidence queries.
+type evidenceServer struct{ Contract }
 
 type evidenceRecord struct {
 	Hash     string       `json:"hash"`
 	Evidence equivocation `json:"evidence"`
 }
 
-func (s EvidenceServer) Evidence(goCtx context.Context, req *evidencetypes.QueryEvidenceRequest) (*evidencetypes.QueryEvidenceResponse, error) {
+func (s evidenceServer) Evidence(goCtx context.Context, req *evidencetypes.QueryEvidenceRequest) (*evidencetypes.QueryEvidenceResponse, error) {
 	ctx := sdk.UnwrapSDKContext(goCtx)
-	if req == nil || req.Hash == "" || !s.contract.Active(ctx) {
-		return s.queries.Evidence(goCtx, req)
-	}
-	if _, err := hex.DecodeString(req.Hash); err != nil {
-		return nil, sdkioerrors.Wrap(err, "invalid evidence hash")
-	}
 	var found *equivocation
-	if err := s.contract.query(ctx, "evidence", map[string]string{"hash": req.Hash}, &found); err != nil {
+	if err := s.query(ctx, "evidence", map[string]string{"hash": req.Hash}, &found); err != nil {
 		return nil, err
 	}
 	if found == nil {
@@ -210,12 +177,9 @@ func (s EvidenceServer) Evidence(goCtx context.Context, req *evidencetypes.Query
 	return &evidencetypes.QueryEvidenceResponse{Evidence: packed}, nil
 }
 
-func (s EvidenceServer) AllEvidence(goCtx context.Context, req *evidencetypes.QueryAllEvidenceRequest) (*evidencetypes.QueryAllEvidenceResponse, error) {
+func (s evidenceServer) AllEvidence(goCtx context.Context, req *evidencetypes.QueryAllEvidenceRequest) (*evidencetypes.QueryAllEvidenceResponse, error) {
 	ctx := sdk.UnwrapSDKContext(goCtx)
-	if req == nil || !s.contract.Active(ctx) {
-		return s.queries.AllEvidence(goCtx, req)
-	}
-	records, err := s.contract.allEvidence(ctx)
+	records, err := s.allEvidence(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -246,12 +210,12 @@ func (c Contract) allEvidence(ctx sdk.Context) ([]evidenceRecord, error) {
 
 // ExportGenesis returns the contract's state as native genesis. The contract
 // must be active.
-func (s Server) ExportGenesis(ctx sdk.Context) (*slashingtypes.GenesisState, error) {
+func (s server) ExportGenesis(ctx sdk.Context) (*slashingtypes.GenesisState, error) {
 	params, err := s.Params(sdk.WrapSDKContext(ctx), &slashingtypes.QueryParamsRequest{})
 	if err != nil {
 		return nil, err
 	}
-	records, err := s.contract.signingInfos(ctx)
+	records, err := s.signingInfos(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -259,7 +223,7 @@ func (s Server) ExportGenesis(ctx sdk.Context) (*slashingtypes.GenesisState, err
 	missed := []slashingtypes.ValidatorMissedBlocks{}
 	for _, record := range records {
 		var slots []sdkmath.Int
-		err := s.contract.query(ctx, "missed_slots", map[string]string{"address": record.Address}, &slots)
+		err := s.query(ctx, "missed_slots", map[string]string{"address": record.Address}, &slots)
 		if err != nil {
 			return nil, err
 		}
@@ -274,8 +238,8 @@ func (s Server) ExportGenesis(ctx sdk.Context) (*slashingtypes.GenesisState, err
 }
 
 // ExportGenesis returns the contract's evidence as native genesis.
-func (s EvidenceServer) ExportGenesis(ctx sdk.Context) (*evidencetypes.GenesisState, error) {
-	records, err := s.contract.allEvidence(ctx)
+func (s evidenceServer) ExportGenesis(ctx sdk.Context) (*evidencetypes.GenesisState, error) {
+	records, err := s.allEvidence(ctx)
 	if err != nil {
 		return nil, err
 	}

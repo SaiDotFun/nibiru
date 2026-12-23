@@ -2,7 +2,6 @@ package slashing
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -115,7 +114,10 @@ func TestSudoMessages(t *testing.T) {
 			{Type: abci.MisbehaviorType_DUPLICATE_VOTE, Validator: validator(1, 10), Height: 99, Time: blockTime},
 		},
 	})
-	require.NoError(t, contract.AfterValidatorBonded(ctx, one, one))
+	bonded := fmt.Sprintf(`{"after_validator_bonded":{"validator":%q,"cons_addr":%q}}`,
+		sdk.ValAddress(one).String(), sdk.ConsAddress(one).String())
+	require.NoError(t, contract.StakingHook(ctx, json.RawMessage(bonded)))
+	require.NoError(t, contract.StakingHook(ctx, json.RawMessage(`{"after_validator_removed":{}}`)))
 	require.Len(t, v.sent, len(want.Sudo))
 	for i := range want.Sudo {
 		require.JSONEq(t, string(want.Sudo[i]), v.sent[i])
@@ -133,7 +135,7 @@ func mainnetParams() slashingtypes.Params {
 func TestTransactions(t *testing.T) {
 	want, v, ctx := readHost(t), &vm{}, newContext()
 	gov := sdk.AccAddress(bytes.Repeat([]byte{4}, 20))
-	server := NewServer(NewContract(v, v), gov.String(), nil, nil)
+	server := server{NewContract(v, v), gov.String()}
 
 	_, err := server.Unjail(sdk.WrapSDKContext(ctx), &slashingtypes.MsgUnjail{ValidatorAddr: sdk.ValAddress(one).String()})
 	require.NoError(t, err)
@@ -185,8 +187,8 @@ func TestQueries(t *testing.T) {
 		"params": update.UpdateParams.Params, "signing_info": infos[0],
 		"signing_infos": want.SigningInfos, "evidence": item.Evidence, "all_evidence": want.AllEvidence,
 	}}
-	server := NewServer(NewContract(v, v), "", nil, nil)
-	evidence := NewEvidenceServer(NewContract(v, v), nil)
+	server := server{NewContract(v, v), ""}
+	evidence := evidenceServer{NewContract(v, v)}
 
 	params, err := server.Params(ctx, &slashingtypes.QueryParamsRequest{})
 	require.NoError(t, err)
@@ -257,7 +259,7 @@ func TestNativeEvents(t *testing.T) {
 	}
 	other := event("wasm-slash", "someone else")
 	v, ctx := &vm{events: sdk.Events{
-		event("wasm-slash", contractAddr.String()), other, sdk.NewEvent("burn"),
+		event("wasm-slash", contractAddr.String()), other, sdk.NewEvent("burn"), event("sudo", contractAddr.String()),
 	}}, newContext()
 	NewContract(v, v).BeginBlock(ctx, sdk.RequestBeginBlock{})
 	require.Equal(t, sdk.Events{
@@ -265,24 +267,8 @@ func TestNativeEvents(t *testing.T) {
 	}, ctx.EventManager().Events())
 }
 
-// native marks the calls that reach the native module.
-type native struct {
-	slashingtypes.MsgServer
-	slashingtypes.QueryServer
-	calls int
-}
-
-func (n *native) Unjail(context.Context, *slashingtypes.MsgUnjail) (*slashingtypes.MsgUnjailResponse, error) {
-	n.calls++
-	return &slashingtypes.MsgUnjailResponse{}, nil
-}
-
-func TestInactiveContractUsesNativeModuleAndNoGas(t *testing.T) {
-	v, n, ctx := &vm{inactive: true}, &native{}, newContext()
-	server := NewServer(NewContract(v, v), "", n, n)
-	_, err := server.Unjail(sdk.WrapSDKContext(ctx), &slashingtypes.MsgUnjail{})
-	require.NoError(t, err)
-	require.Equal(t, 1, n.calls)
-	require.Empty(t, v.sent)
+func TestLookupUsesNoGas(t *testing.T) {
+	v, ctx := &vm{inactive: true}, newContext()
+	require.False(t, NewContract(v, v).Active(ctx))
 	require.Zero(t, ctx.GasMeter().GasConsumed())
 }
