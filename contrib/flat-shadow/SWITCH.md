@@ -68,9 +68,12 @@ The code sets these limits:
 - Blocks that wait to be copied may use up to 32 GiB in `data/flat-journal.db`.
   At that limit the node also gives the copy up.
 - During the import and the comparison, a checkpoint of `application.db` keeps
-  old files on disk that would otherwise be deleted.
-- The node gives the copy up if one block waits more than 500 ms for the
-  journal, or the last 100 blocks more than 5 s in all.
+  old files on disk that would otherwise be deleted. On GoLevelDB a snapshot does the
+  same with replaced and deleted entries.
+- A slow disk delays a commit by at most 100 ms, and the last 100 commits by about
+  5 s in all. Later blocks wait in memory, and the log says `blocks wait in memory for
+  the journal of the flat copy` with their number.
+- The node gives the copy up when 1000 blocks or 64 MiB wait in memory.
 
 Giving the copy up does not stop the node. The log says
 `the flat copy stopped; the node is not affected`, and repeats every 10 minutes
@@ -106,6 +109,8 @@ If the node is not ready, field `missing` says why:
   `the flat copy stands still`. Restart it if that goes on.
 - `a block of the flat copy could not be compared with IAVL, see the errors in
   the log`: The node tries again by itself. The log names the cause.
+- `blocks wait in memory for the journal of the flat copy, because the disk is slow`:
+  Wait. If it goes on, find out what else uses the disk.
 - `the check of the flat copy failed, restart the node to try again`: Restart.
 - `there is no usable flat copy, restart the node to import it again`: Remove
   the cause that follows in the message, such as a full disk, and restart.
@@ -152,8 +157,12 @@ down. The unit in the
 
 Also set `TimeoutStopSec=90` in the unit. Command `systemctl stop` kills a node that
 needs longer than this limit, and an orderly stop with a flat copy can take about
-45 s. Some systems have a default of only a few seconds. The stop at `U-1` does not
+55 s. Some systems have a default of only a few seconds. The stop at `U-1` does not
 depend on the limit, because the node ends itself there.
+
+If the disk does not take the waiting blocks within 10 s of a stop, the log says `the
+node stops before the journal of the flat copy has every block; the next start imports
+the state again`.
 
 If the start after the stop fails, systemd tries again until it reaches the start
 limit of the unit. Read the first error in the journal, and stop the service
@@ -230,11 +239,20 @@ serves snapshots, and the node has no blocks from before the snapshot. Keep
 
 ## A Node on GoLevelDB
 
-The live copy needs `application.db` on Pebble. On GoLevelDB, a start with
-`--flat-shadow` fails with
-`--flat-shadow needs application.db on Pebble; convert it with --db-convert`.
+The live copy and the switch work with `application.db` on GoLevelDB or on Pebble.
+The import differs. If the node restarts during the import, the import continues on
+Pebble but starts over on GoLevelDB. Plan no restart until the log says `imported live
+state`.
 
-Convert before you plan the switch, in one of two ways:
+**Unverified:** Only small data has been tested on GoLevelDB. The time of an import on
+a large node is not measured.
+
+If the import does not finish before `U`, the node still stops after block `U-1`. The
+next start imports from the stopped `application.db`, and the node is down for the
+whole import. Convert to Pebble first if the node cannot stay up long enough. Flag
+`--flat-old-heights` also needs Pebble.
+
+There are two ways to convert:
 
 - Stop the node and run command `nibid convert-db`.
 - Start it once with flag `--db-convert`. The node converts, then runs.
