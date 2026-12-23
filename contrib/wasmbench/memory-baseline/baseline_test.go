@@ -314,7 +314,7 @@ func mbOpen(t *testing.T, db tmdb.DB, cms storetypes.CommitMultiStore,
 }
 
 // mbTime times run and labels its CPU samples, so that a profile of the whole
-// test can be cut down with -tagfocus='store=memory,phase=block'. CPU counts
+// test can be cut down with -tagfocus=store=memory -tagignore=phase=commit. CPU counts
 // every thread of the process, so it includes garbage collection.
 func mbTime(storeName, phase string, run func()) (elapsed mbElapsed) {
 	pprof.Do(context.Background(), pprof.Labels("store", storeName, "phase", phase), func(context.Context) {

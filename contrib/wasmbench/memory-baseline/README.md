@@ -57,6 +57,13 @@ Every round runs each store once, and the next round reverses the order.
   commits nothing. A real node adds all of that.
 - Contract time is not pure compute. It includes the VM runtime, and on Go the
   cgo crossings.
+- iavl-memory runs on MemDB, whose iterators are slower than Pebble's. That
+  moves some time from Disk to Tree and hashing. Compare the Iterate parts.
+- Every sample opens a new copy of the database, so its caches start cold. A
+  node that has been running reads less from disk. This raises Get, Iterate and
+  Commit on both Pebble rows.
+- Rows from one run can be compared. The contracts are not byte-identical to
+  those of earlier reports, so do not compare milliseconds across reports.
 - For sweeps, Commit includes the application hash. For `sends`, FinalizeBlock
   computes the hash, so it is part of Block.
 
