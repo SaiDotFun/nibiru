@@ -94,7 +94,7 @@ func checkEngines(ctx *sdkserver.Context, dbs []database) error {
 		if db.bft {
 			configured, setting = dbm.BackendType(ctx.Config.DBBackend), bftBackendKey+" in config/config.toml"
 		}
-		if configured == dbm.CLevelDBBackend {
+		if configured == "cleveldb" { // cometbft-db may no longer name it
 			configured = dbm.GoLevelDBBackend
 		}
 		if engine != dbdetect.None && string(engine) != string(configured) {
