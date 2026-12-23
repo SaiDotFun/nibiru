@@ -1,6 +1,6 @@
 //! The governance contract at the end of a block.
 
-use nibiru_node_fees::module_address;
+use nibiru_node_fees::{module_address, GasKv};
 use nibiru_node_store::{apply, Overlay};
 use nibiru_node_types::{AnyMsg, Event, GasMeter, KvRead, KvWrite};
 use nibiru_node_wasm_host::{self as wasm, keys, sdk, Ctx, State, WasmHost};
@@ -117,7 +117,7 @@ fn execute_proposal(
         );
     }
     let mut own = vec![];
-    for msg in proposal_messages(&*store, id)? {
+    for msg in proposal_messages(store, gas, id)? {
         run_as_gov(host, ctx, store, gas, &mut own, &msg).map_err(|error| {
             match error {
                 // Go turns a panic of a message into an ordinary error.
@@ -165,12 +165,15 @@ fn run_as_gov(
     Ok(())
 }
 
-/// Joins the chunks in which the contract stores a proposal's messages.
+/// Joins the chunks in which the contract stores a proposal's messages. As in
+/// Go, only the chunks cost gas, not the search for the contract.
 pub(crate) fn proposal_messages(
-    store: &dyn KvRead,
+    store: &mut dyn KvWrite,
+    gas: &mut dyn GasMeter,
     id: u64,
 ) -> wasm::Result<Vec<AnyMsg>> {
     let contract = store.get(&keys::x_contract(GOV))?.unwrap_or_default();
+    let store = GasKv::new(store, gas);
     let prefix = [
         &keys::contract_store(&contract)[..],
         b"\0\x08messages\0\x08",
@@ -197,6 +200,7 @@ pub(crate) fn proposal_messages(
 
 #[cfg(test)]
 mod tests {
+    use nibiru_node_fees::TxGas;
     use nibiru_node_types::MemStore;
 
     use super::*;
@@ -242,10 +246,11 @@ mod tests {
             .concat();
             state.set(&key, chunk).unwrap();
         }
-        let messages = proposal_messages(&state, 7).unwrap();
+        let gas = &mut TxGas::unbounded(u64::MAX);
+        let messages = proposal_messages(&mut state, gas, 7).unwrap();
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[1].type_url, "/test.Msg2");
         assert_eq!(messages[1].value, [2; 50]);
-        assert!(proposal_messages(&state, 8).unwrap().is_empty());
+        assert!(proposal_messages(&mut state, gas, 8).unwrap().is_empty());
     }
 }

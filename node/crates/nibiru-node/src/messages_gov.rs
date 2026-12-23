@@ -5,7 +5,7 @@ use nibiru_node_fees::{
     GasKv, NativeBank, U256,
 };
 use nibiru_node_tx::message_signers;
-use nibiru_node_types::{Event, GasMeter, KvRead, KvWrite};
+use nibiru_node_types::{Event, GasMeter, KvWrite};
 use nibiru_node_wasm_host::{
     self as wasm, encode_address, sdk, wasm::UNKNOWN_MSG, Code,
 };
@@ -75,10 +75,10 @@ pub(crate) fn apply_gov_operation(
     let msg: HostMsg = serde_json::from_str(msg.get())
         .map_err(|e| UNKNOWN_MSG.wrap(e.to_string()))?;
     let gov = module_address("gov");
-    let kv = &mut GasKv::new(store, gas);
+    let kv = &mut GasKv::new(&mut *store, &mut *gas);
     match msg {
         HostMsg::CheckProposal { proposal_id } => {
-            check_proposal(kv, &gov, proposal_id)?
+            check_proposal(store, gas, &gov, proposal_id)?
         }
         HostMsg::SendFromCaller { from, to, amount } => {
             if from != encode_address(sender) || to != encode_address(&gov) {
@@ -108,8 +108,13 @@ pub(crate) fn apply_gov_operation(
 
 /// Go's `CheckProposalMsgs`: the gov account must be able to run each message
 /// alone.
-fn check_proposal(store: &dyn KvRead, gov: &[u8], id: u64) -> wasm::Result<()> {
-    for msg in proposal_messages(store, id)? {
+fn check_proposal(
+    store: &mut dyn KvWrite,
+    gas: &mut dyn GasMeter,
+    gov: &[u8],
+    id: u64,
+) -> wasm::Result<()> {
+    for msg in proposal_messages(store, gas, id)? {
         validate_proposed(&msg)
             .map_err(|e| INVALID_PROPOSAL_MSG.wrap(e.to_string()))?;
         let signers =
@@ -117,7 +122,7 @@ fn check_proposal(store: &dyn KvRead, gov: &[u8], id: u64) -> wasm::Result<()> {
         let [signer] = &signers[..] else {
             return Err(INVALID_SIGNER.error());
         };
-        Accounts::get(store, gov)?;
+        Accounts::get(&GasKv::new(store, gas), gov)?;
         if signer != gov {
             return Err(INVALID_SIGNER.wrap(encode_address(signer)));
         }

@@ -188,8 +188,8 @@ pub(crate) fn action(name: &str, fields: &[(&str, String)]) -> String {
 }
 
 pub(crate) fn decode<M: Message + Default>(msg: &AnyMsg) -> wasm::Result<M> {
-    // shortcut: this refuses text that is not UTF-8, which Go accepts in the
-    // free text of a message. Use bytes in the messages if one ever appears.
+    // This refuses text that is not UTF-8, as every transaction does from the
+    // v3 height on.
     M::decode(&msg.value[..])
         .map_err(|e| fees::sdk::tx_decode(e.to_string()).into())
 }
