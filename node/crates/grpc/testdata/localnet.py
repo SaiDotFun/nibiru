@@ -138,11 +138,14 @@ def tx(label, *args, sender="validator", gas="3000000"):
 valoper = cli("keys", "show", "validator", "--bech", "val", "-a", *KEYRING).strip()
 tx("send", "bank", "send", address["validator"], address["alice"], "5unibi,6uusdc")
 tx("store", "wasm", "store", WASM, gas="20000000")
+# The genesis has contracts of its own.
+listing = cli("q", "wasm", "list-code", "--node", RPC, "--output", "json")
+code = json.loads(listing)["code_infos"][-1]["code_id"]
 tx(
-    "instantiate", "wasm", "instantiate", "1", '{"count": 7}',
+    "instantiate", "wasm", "instantiate", code, '{"count": 7}',
     "--label", "a6 counter", "--admin", address["validator"],
 )
-listing = cli("q", "wasm", "list-contract-by-code", "1", "--node", RPC, "--output", "json")
+listing = cli("q", "wasm", "list-contract-by-code", code, "--node", RPC, "--output", "json")
 contract = json.loads(listing)["contracts"][0]
 tx("execute", "wasm", "execute", contract, '{"increment": {}}')
 tx("delegate", "staking", "delegate", valoper, "1000000unibi", sender="alice")

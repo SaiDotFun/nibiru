@@ -16,12 +16,14 @@ mod service;
 
 #[cfg(test)]
 mod go_test;
+#[cfg(test)]
+mod limits_test;
 
 pub use grpc::serve_grpc;
 pub use json::to_json;
 pub use methods::{Method, Native, METHODS, POOL};
 pub use nibiru_std::proto::cosmos::base::tendermint::v1beta1::VersionInfo;
-pub use rest::{serve_rest, RestConfig};
+pub use rest::serve_rest;
 pub use service::{Reply, Service};
 
 /// The request and response header that names the block a query reads.

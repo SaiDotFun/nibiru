@@ -175,12 +175,24 @@ fn write_list(
         write_value(out, field, &[value], style, depth)
     };
     let packable = !matches!(field.kind(), Kind::String | Kind::Bytes | Kind::Message(_));
+    let fixed = matches!(
+        field.kind(),
+        Kind::Fixed32
+            | Kind::Fixed64
+            | Kind::Sfixed32
+            | Kind::Sfixed64
+            | Kind::Float
+            | Kind::Double
+    );
     for value in values {
         match value {
             Wire::Varint(n) => item(Wire::Varint(*n))?,
             Wire::Bits64(n) => item(Wire::Bits64(*n))?,
             Wire::Bits32(n) => item(Wire::Bits32(*n))?,
             Wire::Bytes(b) if !packable => item(Wire::Bytes(b))?,
+            Wire::Bytes(_) if fixed => {
+                return Err(format!("{}: not supported", field.full_name()));
+            }
             Wire::Bytes(mut packed) => {
                 while !packed.is_empty() {
                     let n = decode_varint(&mut packed).map_err(|e| e.to_string())?;
@@ -260,11 +272,26 @@ fn write_value(
             Some(value) => out.push_str(&format!("\"{}\"", value.name())),
             None => out.push_str(&(number as i32).to_string()),
         },
-        Kind::Float | Kind::Double => {
-            return Err(format!("{}: floats are not supported", field.full_name()));
-        }
+        Kind::Double => write_double(out, f64::from_bits(number)),
+        Kind::Float => return Err(format!("{}: not supported", field.full_name())),
     }
     Ok(())
+}
+
+/// As `encoding/json` does. The only such field is the retired size of an
+/// Ethereum transaction.
+fn write_double(out: &mut String, n: f64) {
+    let size = n.abs();
+    if n.is_nan() {
+        out.push_str("\"NaN\"");
+    } else if n.is_infinite() {
+        out.push_str(if n > 0.0 { "\"Infinity\"" } else { "\"-Infinity\"" });
+    } else if size != 0.0 && !(1e-6..1e21).contains(&size) {
+        let text = format!("{n:e}");
+        out.push_str(&if text.contains("e-") { text } else { text.replace('e', "e+") });
+    } else {
+        out.push_str(&n.to_string());
+    }
 }
 
 fn is_text(field: &FieldDescriptor) -> bool {

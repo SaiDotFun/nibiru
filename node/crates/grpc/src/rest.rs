@@ -1,9 +1,9 @@
-use axum::body::Body;
-use axum::extract::State;
-use axum::http::{header, HeaderMap, Method as Verb, StatusCode, Uri};
+use axum::extract::{Request, State};
+use axum::http::{header, Method as Verb, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Router;
 use bytes::Bytes;
+use nibiru_node_rpc::transport::{self, Limits};
 use percent_encoding::percent_decode_str;
 use tokio::net::TcpListener;
 use tonic::{Code, Status};
@@ -15,45 +15,37 @@ use crate::request::{from_body, from_query};
 use crate::service::Service;
 use crate::HEIGHT_HEADER;
 
-#[derive(Clone, Copy, Debug)]
-pub struct RestConfig {
-    /// Go's `rpc-max-body-bytes`, one million by default.
-    pub max_body: usize,
-    /// Go's `enabled-unsafe-cors`: lets every website read the responses.
-    pub cors: bool,
-}
-
-/// Serves REST until `stop` resolves, then finishes the running requests.
+/// Serves REST until `stop` resolves. Requests that are running then finish.
+/// `cors` is Go's `enabled-unsafe-cors`: every website can read the responses.
 pub async fn serve_rest(
     service: Service,
-    config: RestConfig,
     listener: TcpListener,
-    stop: impl std::future::Future<Output = ()> + Send + 'static,
-) -> std::io::Result<()> {
-    let mut router = Router::new()
-        .fallback(answer)
-        .with_state((service, config.max_body));
-    if config.cors {
+    limits: Limits,
+    cors: bool,
+    stop: impl std::future::Future<Output = ()>,
+) {
+    let mut router = Router::new().fallback(answer).with_state(service);
+    if cors {
         let cors = CorsLayer::new()
             .allow_origin(Any)
             .allow_methods([Verb::GET, Verb::HEAD, Verb::POST])
             .allow_headers([header::CONTENT_TYPE]);
         router = router.layer(cors);
     }
-    axum::serve(listener, router).with_graceful_shutdown(stop).await
+    tokio::select! {
+        () = transport::serve(listener, router, limits) => {}
+        () = stop => {}
+    }
 }
 
-async fn answer(
-    State((service, max_body)): State<(Service, usize)>,
-    verb: Verb,
-    uri: Uri,
-    headers: HeaderMap,
-    body: Body,
-) -> Response {
-    if !valid_escapes(uri.path()) {
+async fn answer(State(service): State<Service>, request: Request) -> Response {
+    let (parts, body) = request.into_parts();
+    let head = Request::from_parts(parts.clone(), ());
+    let body = transport::read_body(Request::from_parts(parts, body)).await;
+    if !valid_escapes(head.uri().path()) {
         return (StatusCode::BAD_REQUEST, "400 Bad Request").into_response();
     }
-    match respond(service, max_body, verb, uri, headers, body).await {
+    match respond(service, head, body).await {
         Ok((Some(height), json)) => {
             let height_header = format!("grpc-metadata-{HEIGHT_HEADER}");
             ([(height_header, height.to_string())], as_json(json)).into_response()
@@ -71,40 +63,33 @@ async fn answer(
 
 async fn respond(
     service: Service,
-    max_body: usize,
-    verb: Verb,
-    uri: Uri,
-    headers: HeaderMap,
-    body: Body,
+    head: Request<()>,
+    body: Result<Bytes, String>,
 ) -> Result<(Option<i64>, String), Status> {
     let not_found = || Status::unimplemented("Not Implemented");
-    let post = match verb {
+    let post = match *head.method() {
         Verb::GET => false,
         Verb::POST => true,
         _ => return Err(not_found()),
     };
     // Go also splits the path after decoding it.
-    let path = percent_decode_str(uri.path())
+    let path = percent_decode_str(head.uri().path())
         .decode_utf8()
         .map_err(|_| not_found())?;
     let (method, fields) = by_route(post, &path).ok_or_else(not_found)?;
-    let height = headers
+    let height = head
+        .headers()
         .get(HEIGHT_HEADER)
         .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned());
-    let read = async {
-        let message = method.descriptor.input();
-        let request = if post {
-            let body = axum::body::to_bytes(body, max_body)
-                .await
-                .map_err(|e| Status::invalid_argument(e.to_string()))?;
-            from_body(message, &body)
-        } else {
-            from_query(message, &fields, uri.query().unwrap_or_default())
-        };
-        request.map(Bytes::from).map_err(Status::invalid_argument)
+    let input = method.descriptor.input();
+    let request = if post {
+        body.and_then(|body| from_body(input, &body))
+    } else {
+        from_query(input, &fields, head.uri().query().unwrap_or_default())
     };
+    let request = request.map_err(Status::invalid_argument)?.into();
     service
-        .run(method, height, read, move |reply| {
+        .run(method, height, request, move |reply| {
             let json = to_json(&method.descriptor.output(), &reply.body);
             // Go's REST server does not send a broadcast through gRPC.
             let height = (method.native != Some(Native::BroadcastTx)).then_some(reply.height);
