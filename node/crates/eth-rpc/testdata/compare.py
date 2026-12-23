@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""Compares nibiru-eth-rpc with the Ethereum RPC of a Go node.
+
+Sends the same read-only requests to both and prints every difference. The Rust
+service runs in front of the BFT RPC of the same network, through a proxy here
+that remembers the traffic. With --write, the requests, Go's replies and that
+traffic go to a file, which the test `answers_like_go` replays offline.
+
+  compare.py target/debug/nibiru-eth-rpc [--write recorded.json]
+"""
+
+import argparse
+import json
+import subprocess
+import threading
+import urllib.error
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+Json = dict | list | str | int | float | bool | None
+
+ZERO = "0x" + "00" * 20
+MISSING = "0x" + "11" * 32
+TRANSFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
+
+
+def post(url: str, body: Json) -> Json:
+    request = urllib.request.Request(
+        url,
+        json.dumps(body).encode(),
+        {"Content-Type": "application/json", "User-Agent": "curl/8"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=40) as reply:
+            return json.load(reply)
+    except urllib.error.HTTPError as e:
+        return json.loads(e.read())
+
+
+def call(url: str, method: str, params: list) -> dict:
+    body = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+    reply = post(url, body)
+    assert isinstance(reply, dict)
+    return {k: reply[k] for k in ("result", "error") if k in reply}
+
+
+class Proxy(ThreadingHTTPServer):
+    """Forwards to the BFT RPC and remembers what passed."""
+
+    def __init__(self, target: str) -> None:
+        super().__init__(("127.0.0.1", 0), Forward)
+        self.target = target
+        self.seen: dict[str, Json] = {}
+
+
+class Forward(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def do_POST(self) -> None:
+        assert isinstance(self.server, Proxy)
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        reply = post(self.server.target, body)
+        key = json.dumps([body["method"], body["params"]], sort_keys=True)
+        self.server.seen[key] = reply
+        out = json.dumps(reply).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
+    def log_message(self, *_: object) -> None:
+        pass
+
+
+def requests(go: str, first: int, last: int) -> list[tuple[str, list]]:
+    """Calls whose answers never change, for the blocks first..=last."""
+    out: list[tuple[str, list]] = []
+    for height in range(first, last + 1):
+        at = hex(height)
+        out.append(("eth_getBlockByNumber", [at, False]))
+        block = call(go, "eth_getBlockByNumber", [at, True])["result"]
+        by_hash = block["hash"]
+        out += [
+            ("eth_getBlockByNumber", [at, True]),
+            ("eth_getBlockByHash", [by_hash, True]),
+            ("eth_getBlockTransactionCountByNumber", [at]),
+            ("eth_getBlockTransactionCountByHash", [by_hash]),
+            ("eth_getTransactionByBlockNumberAndIndex", [at, "0x0"]),
+            ("eth_getTransactionByBlockHashAndIndex", [by_hash, "0x999"]),
+            ("eth_getLogs", [{"blockHash": by_hash}]),
+            ("debug_getHeaderRlp", [height]),
+            ("debug_getBlockRlp", [height]),
+        ]
+        for tx in block["transactions"][:3]:
+            tx_hash, sender, to = tx["hash"], tx["from"], tx["to"]
+            args = {"from": sender, "to": to, "data": tx["input"]}
+            out += [
+                ("eth_getTransactionByHash", [tx_hash]),
+                ("eth_getTransactionReceipt", [tx_hash]),
+                ("eth_getTransactionLogs", [tx_hash]),
+                ("eth_getBalance", [sender, at]),
+                ("eth_getTransactionCount", [sender, at]),
+                ("eth_getTransactionCount", [sender, {"blockHash": by_hash}]),
+                ("eth_getCode", [to or sender, at]),
+                ("eth_getStorageAt", [to or sender, "0x0", at]),
+                ("eth_call", [args, at]),
+                ("eth_estimateGas", [args, at]),
+                ("debug_traceTransaction", [tx_hash, {"tracer": "callTracer"}]),
+                (
+                    "debug_traceTransaction",
+                    [
+                        tx_hash,
+                        {
+                            "tracer": "callTracer",
+                            "tracerConfig": {"onlyTopCall": True},
+                        },
+                    ],
+                ),
+                ("debug_traceCall", [args, at, {"tracer": "callTracer"}]),
+            ]
+        out.append(
+            ("debug_traceBlockByNumber", [at, {"tracer": "callTracer"}])
+        )
+    span = {"fromBlock": hex(first), "toBlock": hex(last)}
+    at = hex(last)
+    out += [
+        ("eth_getLogs", [span]),
+        ("eth_getLogs", [{**span, "topics": [TRANSFER]}]),
+        ("eth_getLogs", [{**span, "topics": [[TRANSFER, MISSING], None]}]),
+        ("eth_getLogs", [{**span, "address": ZERO}]),
+        ("eth_getLogs", [{"fromBlock": hex(first), "toBlock": hex(first + 20000)}]),
+        ("eth_getLogs", [{**span, "blockHash": MISSING}]),
+        ("eth_feeHistory", [4, at, [10, 50.5]]),
+        ("eth_feeHistory", ["0x2", at, []]),
+        ("eth_feeHistory", [1, at, [50, 10]]),
+        ("eth_feeHistory", [1, at, [101]]),
+        ("eth_feeHistory", [101, at, []]),
+        ("eth_chainId", []),
+        ("net_version", []),
+        ("eth_gasPrice", []),
+        ("eth_maxPriorityFeePerGas", []),
+        ("eth_accounts", []),
+        ("eth_protocolVersion", []),
+        ("web3_sha3", ["0x68656c6c6f"]),
+        ("txpool_content", []),
+        ("txpool_inspect", []),
+        ("txpool_status", []),
+        ("eth_getUncleCountByBlockNumber", [at]),
+        ("eth_getUncleByBlockNumberAndIndex", [at, "0x0"]),
+        ("eth_getBlockByNumber", ["0x0", False]),
+        ("eth_getBlockByNumber", ["earliest", False]),
+        ("eth_getTransactionByHash", [MISSING]),
+        ("eth_getTransactionReceipt", [MISSING]),
+        ("eth_getTransactionLogs", [MISSING]),
+        ("debug_traceTransaction", [MISSING]),
+        ("debug_traceBlockByNumber", ["0x0"]),
+        ("debug_getRawBlock", [at]),
+        ("eth_getBalance", [ZERO]),
+        ("eth_getBalance", ["0x12", at]),
+        ("eth_getBalance", [ZERO, at, at]),
+        ("eth_getBlockByNumber", ["12x", False]),
+        ("eth_sendRawTransaction", ["0x1234"]),
+        ("eth_sendRawTransaction", ["0x"]),
+        ("eth_noSuchMethod", []),
+    ]
+    return out
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary")
+    parser.add_argument("--go", default="https://evm-rpc.archive.nibiru.fi")
+    parser.add_argument("--bft", default="https://rpc.archive.nibiru.fi")
+    parser.add_argument("--first", type=int, default=53_055_000)
+    parser.add_argument("--count", type=int, default=3)
+    parser.add_argument("--write")
+    args = parser.parse_args()
+
+    proxy = Proxy(args.bft)
+    threading.Thread(target=proxy.serve_forever, daemon=True).start()
+    service = subprocess.Popen(
+        [
+            args.binary,
+            f"http://127.0.0.1:{proxy.server_address[1]}",
+            "127.0.0.1:0",
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert service.stdout
+        line = service.stdout.readline()
+        if not line:
+            raise SystemExit("the service did not start")
+        rust = "http://" + line.split()[-1]
+
+        def both(request: tuple[str, list]) -> dict:
+            method, params = request
+            return {
+                "method": method,
+                "params": params,
+                "go": call(args.go, method, params),
+                "rust": call(rust, method, params),
+            }
+
+        todo = requests(args.go, args.first, args.first + args.count - 1)
+        with ThreadPoolExecutor(8) as pool:
+            cases = list(pool.map(both, todo))
+    finally:
+        service.terminate()
+        service.wait()
+
+    different = [c for c in cases if c["go"] != c["rust"]]
+    for c in different:
+        print(c["method"], json.dumps(c["params"])[:150])
+        go, rust_reply = c["go"], c["rust"]
+        a, b = go.get("result"), rust_reply.get("result")
+        if isinstance(a, dict) and isinstance(b, dict):
+            for key in sorted(a.keys() | b.keys()):
+                if a.get(key, "(none)") != b.get(key, "(none)"):
+                    print(f"  {key}:")
+                    print("    go  ", json.dumps(a.get(key, "(none)"))[:300])
+                    print("    rust", json.dumps(b.get(key, "(none)"))[:300])
+        else:
+            print("  go  ", json.dumps(go)[:400])
+            print("  rust", json.dumps(rust_reply)[:400])
+    print(f"{len(cases)} requests, {len(different)} different")
+    if args.write:
+        for c in cases:
+            del c["rust"]
+        with open(args.write, "w") as f:
+            json.dump({"cases": cases, "bft": proxy.seen}, f, indent=0)
+
+
+if __name__ == "__main__":
+    main()

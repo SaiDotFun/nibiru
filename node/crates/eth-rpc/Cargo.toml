@@ -26,6 +26,7 @@ prost-types = "0.12.3"
 serde.workspace = true
 serde_json.workspace = true
 time = { version = "0.3", features = ["parsing"] }
+tower-http = { version = "0.6", features = ["cors"] }
 ureq = { version = "3", features = ["json"] }
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 

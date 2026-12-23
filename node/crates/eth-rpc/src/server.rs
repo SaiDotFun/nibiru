@@ -6,7 +6,7 @@ use std::time::Duration;
 use axum::body::{to_bytes, Body};
 use axum::extract::State;
 use axum::http::header::CONTENT_TYPE;
-use axum::http::{Request as HttpRequest, StatusCode};
+use axum::http::{Method, Request as HttpRequest, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::Router;
@@ -17,6 +17,7 @@ use nibiru_node_rpc::jsonrpc::{
 use serde_json::value::RawValue;
 use serde_json::Value;
 use tokio::sync::Semaphore;
+use tower_http::cors::{Any, CorsLayer};
 
 use crate::api::EthApi;
 
@@ -64,8 +65,14 @@ pub fn router(api: Arc<EthApi>, limits: ServerLimits) -> Router {
         limits,
         requests,
     };
+    // Web pages call this RPC from any origin, as they do the Go node's.
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods([Method::POST])
+        .allow_headers([CONTENT_TYPE]);
     Router::new()
         .route("/", post(handle))
+        .layer(cors)
         .with_state(Arc::new(server))
 }
 
@@ -145,7 +152,7 @@ impl Server {
         let result = match &call.params {
             None => Ok(Value::Null),
             Some(p) => serde_json::from_str(p.get())
-                .map_err(|e| crate::error::invalid_params(e)),
+                .map_err(crate::error::invalid_params),
         };
         let result = match result {
             Ok(params) => self.api.call(&call.method, &params).await,
