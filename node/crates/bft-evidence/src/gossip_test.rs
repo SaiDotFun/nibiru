@@ -128,3 +128,23 @@ fn sends_only_what_the_peer_can_check() {
     let answers = [4, 10, 11, 12].map(|height| can_check(height, &ev, &params));
     assert_eq!(answers, [None, None, Some(true), Some(false)]);
 }
+
+/// See `bft-proto/testdata/messages` for the format.
+#[test]
+fn accepts_the_messages_that_go_accepts() {
+    let lines = include_str!("../../bft-proto/testdata/messages.txt");
+    let (mut accepted, mut refused) = (0, 0);
+    for line in lines.lines() {
+        let mut fields = line.splitn(4, ' ');
+        let mut field = || fields.next().unwrap();
+        let (reactor, outcome) = (field(), field());
+        let (bytes, change) = (hex::decode(field()).unwrap(), field());
+        if reactor != "evidence" {
+            continue;
+        }
+        let ours = decode(bytes.into()).is_ok();
+        assert_eq!(ours, outcome == "accept", "{change}");
+        *(if ours { &mut accepted } else { &mut refused }) += 1;
+    }
+    assert!(accepted > 200 && refused > 200, "{accepted}, {refused}");
+}

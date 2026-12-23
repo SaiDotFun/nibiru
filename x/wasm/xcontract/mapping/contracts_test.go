@@ -12,6 +12,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/app"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
+	distrtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/types"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
 	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
 	wasmtypes "github.com/NibiruChain/nibiru/v2/x/wasm/types"
@@ -140,4 +141,68 @@ func TestXStakingReadsMappedRecords(t *testing.T) {
 		n++
 	}
 	require.GreaterOrEqual(t, n, 4)
+}
+
+// TestXDistributionReadsMappedRecords: x-distribution (m11 as routed on
+// m4-stakingnet) takes config, params and pool from the records at
+// instantiate, then answers validator rewards, withdraw address and slash
+// queries from them as the Go keeper does. Historical rewards and starting
+// infos are read only by delegation rewards, which needs the XContract host
+// query; m2's staking-family run covers those.
+// M16_XDISTRIBUTION_WASM: cargo build --release --target wasm32-unknown-unknown -p x-distribution
+func TestXDistributionReadsMappedRecords(t *testing.T) {
+	nibiru, ctx := testapp.NewNibiruTestAppAndContextPreXConsensus()
+	ctx, del, _ := populate(t, nibiru, ctx)
+	store := ctx.KVStore(nibiru.UnsafeFindStoreKey("distribution"))
+	bond := nibiru.StakingKeeper.BondDenom(ctx)
+	records := map[string][]byte{}
+	_, err := mapping.MapDistribution(store, bond, func(k, v []byte) error {
+		records[string(k)] = append([]byte{}, v...)
+		return nil
+	})
+	require.NoError(t, err)
+	addr := loadContract(t, nibiru, ctx, "M16_XDISTRIBUTION_WASM",
+		map[string]json.RawMessage{
+			"config": records["config"], "params": records["params"], "community_pool": records["pool"],
+		},
+		func(out mapping.Sink) error { _, err := mapping.MapDistribution(store, bond, out); return err })
+
+	for _, item := range []struct{ query, key string }{
+		{`{"config":{}}`, "config"}, {`{"params":{}}`, "params"}, {`{"community_pool":{}}`, "pool"},
+	} {
+		got := query[json.RawMessage](t, nibiru, ctx, addr, item.query)
+		require.True(t, jsonEqual(got, records[item.key]), "%s: %s vs %s", item.key, got, records[item.key])
+	}
+
+	type decCoin struct{ Denom, Amount string }
+	sum := func(coins []decCoin) string {
+		out := sdk.DecCoins{}
+		for _, c := range coins {
+			out = out.Add(sdk.NewDecCoinFromDec(c.Denom, sdk.MustNewDecFromStr(c.Amount)))
+		}
+		return out.String()
+	}
+	for _, v := range nibiru.StakingKeeper.GetAllValidators(ctx) {
+		op := v.GetOperator()
+		got := query[struct {
+			Commission  []decCoin `json:"commission"`
+			Outstanding []decCoin `json:"outstanding"`
+		}](t, nibiru, ctx, addr, fmt.Sprintf(`{"validator_rewards":{"validator":%q}}`, op.String()))
+		require.Equal(t, nibiru.DistrKeeper.GetValidatorOutstandingRewards(ctx, op).Rewards.String(), sum(got.Outstanding), op.String())
+		require.Equal(t, nibiru.DistrKeeper.GetValidatorAccumulatedCommission(ctx, op).Commission.String(), sum(got.Commission), op.String())
+
+		slashes := query[[]json.RawMessage](t, nibiru, ctx, addr, fmt.Sprintf(`{"validator_slashes":{"validator":%q}}`, op.String()))
+		n := 0
+		nibiru.DistrKeeper.IterateValidatorSlashEvents(ctx, func(val sdk.ValAddress, _ uint64, _ distrtypes.ValidatorSlashEvent) bool {
+			if val.Equals(op) {
+				n++
+			}
+			return false
+		})
+		require.Len(t, slashes, n, op.String())
+	}
+
+	withdraw := query[string](t, nibiru, ctx, addr, fmt.Sprintf(`{"withdraw_address":{"delegator":%q}}`, del.String()))
+	require.Equal(t, nibiru.DistrKeeper.GetDelegatorWithdrawAddr(ctx, del).String(), withdraw)
+	require.NotEqual(t, del.String(), withdraw, "populate sets a withdraw address")
 }

@@ -3,7 +3,6 @@ package baseapp_test
 import (
 	"context"
 	"net"
-	"os"
 	"sync"
 	"testing"
 	"time"
@@ -18,17 +17,13 @@ import (
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/bytes"
-	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 	cmtrpcclient "github.com/NibiruChain/nibiru/v2/bft/rpc/client"
 	coretypes "github.com/NibiruChain/nibiru/v2/bft/rpc/core/types"
 
-	"cosmossdk.io/depinject"
-
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/client"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/runtime"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/testdata"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	sdkerrors "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/errors"
@@ -182,11 +177,7 @@ func TestGRPCQueryRouter(t *testing.T) {
 
 func TestRegisterQueryServiceTwice(t *testing.T) {
 	// Setup baseapp.
-	var appBuilder *runtime.AppBuilder
-	err := depinject.Inject(makeMinimalConfig(), &appBuilder)
-	require.NoError(t, err)
-	db := dbm.NewMemDB()
-	app := appBuilder.Build(log.NewTMLogger(log.NewSyncWriter(os.Stdout)), db, nil)
+	app, _ := newMinimalApp(t)
 
 	// First time registering service shouldn't panic.
 	require.NotPanics(t, func() {

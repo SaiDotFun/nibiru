@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use nibiru_bft_types::Bytes;
 use nibiru_node_abci::Server;
 
 use super::*;
@@ -81,4 +82,25 @@ fn says_what_to_do_when_the_application_is_gone() {
     let reason = app.info(Default::default()).unwrap_err().to_string();
     assert!(reason.contains("lost the connection"), "{reason}");
     assert!(reason.contains("Start both again"), "{reason}");
+}
+
+/// A Go application may answer with any bytes in a string.
+#[test]
+fn reads_an_answer_that_is_not_utf8() {
+    let info = ResponseInfo {
+        data: "a?b".into(),
+        last_block_height: 7,
+        ..Default::default()
+    };
+    let response = Response {
+        value: Some(response::Value::Info(info)),
+    };
+    let mut bytes = response.encode_length_delimited_to_vec();
+    let at = bytes.iter().position(|b| *b == b'?').unwrap();
+    bytes[at] = 0xff;
+    let answer = read_response(&mut &bytes[..]).unwrap();
+    let response::Value::Info(info) = answer else {
+        panic!("{answer:?}");
+    };
+    assert_eq!((&*info.data, info.last_block_height), ("a\u{fffd}b", 7));
 }

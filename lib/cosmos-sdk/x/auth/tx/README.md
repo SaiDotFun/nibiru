@@ -38,11 +38,7 @@ The interface defines a set of methods for creating a `client.TxBuilder`.
 https://github.com/cosmos/cosmos-sdk/blob/v0.47.0-rc1/client/tx_config.go#L25-L31
 ```
 
-The default implementation of `client.TxConfig` is instantiated by `NewTxConfig` in `x/auth/tx` module.
-
-```go reference
-https://github.com/cosmos/cosmos-sdk/blob/v0.47.0-rc1/x/auth/tx/config.go#L22-L28
-```
+The default implementation of `client.TxConfig` is instantiated by `NewTxConfig` in [`config.go`](config.go) of this package. Nibiru builds it explicitly in `app/`; there is no depinject `tx/config` module.
 
 ### `TxBuilder`
 

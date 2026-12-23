@@ -135,6 +135,13 @@ pub struct Mempool {
     #[serde(rename = "keep-invalid-txs-in-cache")]
     pub keep_invalid_txs_in_cache: bool,
     pub max_tx_bytes: usize,
+    /// How many peers get our transactions at a time. 0 is no limit.
+    #[serde(rename = "experimental_max_gossip_connections_to_persistent_peers")]
+    pub max_gossip_persistent: usize,
+    #[serde(
+        rename = "experimental_max_gossip_connections_to_non_persistent_peers"
+    )]
+    pub max_gossip_others: usize,
 }
 
 impl Default for Mempool {
@@ -149,6 +156,8 @@ impl Default for Mempool {
             cache_size: pool.cache_size,
             keep_invalid_txs_in_cache: pool.keep_invalid_txs_in_cache,
             max_tx_bytes: pool.max_tx_bytes,
+            max_gossip_persistent: pool.max_gossip_persistent,
+            max_gossip_others: pool.max_gossip_others,
         }
     }
 }
@@ -164,6 +173,8 @@ impl Mempool {
             cache_size: self.cache_size,
             keep_invalid_txs_in_cache: self.keep_invalid_txs_in_cache,
             max_tx_bytes: self.max_tx_bytes,
+            max_gossip_persistent: self.max_gossip_persistent,
+            max_gossip_others: self.max_gossip_others,
         }
     }
 }
@@ -571,6 +582,8 @@ mod tests {
             size = 7
             keep-invalid-txs-in-cache = true
             recheck_timeout = "1s"
+            experimental_max_gossip_connections_to_persistent_peers = 4
+            experimental_max_gossip_connections_to_non_persistent_peers = 5
             [consensus]
             wal_file = "data/other/wal"
             timeout_commit = "1.5s"
@@ -588,6 +601,8 @@ mod tests {
         assert_eq!(config.mempool.size, 7);
         assert!(config.mempool.keep_invalid_txs_in_cache);
         assert_eq!(config.mempool.cache_size, 10_000, "Go's default");
+        let pool = config.mempool.pool();
+        assert_eq!((pool.max_gossip_persistent, pool.max_gossip_others), (4, 5));
         assert_eq!(config.consensus.timeout_commit, Duration::from_millis(1500));
         assert_eq!(
             config.consensus.block_time_tolerance,

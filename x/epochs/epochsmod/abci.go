@@ -13,6 +13,15 @@ import (
 // BeginBlocker of epochs module.
 func BeginBlocker(ctx sdk.Context, k keeper.Keeper) {
 	defer telemetry.ModuleMeasureSince(epochs.ModuleName, time.Now(), telemetry.MetricKeyBeginBlocker)
+	if addr, active := k.ContractAddr(ctx); active {
+		if !k.ContractDue(ctx, addr) {
+			return
+		}
+		if _, err := k.RunContractEpochs(ctx, addr); err != nil {
+			ctx.Logger().Error("x-epochs begin block failed", "module", "x/"+epochs.ModuleName, "error", err)
+		}
+		return
+	}
 	k.IterateEpochInfo(ctx, func(index int64, epochInfo epochs.EpochInfo) (stop bool) {
 		if ctx.BlockTime().Before(epochInfo.StartTime) {
 			return false

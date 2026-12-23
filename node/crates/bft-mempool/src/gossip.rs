@@ -48,6 +48,12 @@ pub async fn gossip(
     let mut checks =
         tokio::task::spawn_blocking(move || check_all(&checking, queue));
     let largest = memory(max_message(pool.config()), 1);
+    let limit = |peers: usize| {
+        let peers = peers.min(Semaphore::MAX_PERMITS);
+        (peers > 0).then(|| Arc::new(Semaphore::new(peers)))
+    };
+    let persistent = limit(pool.config().max_gossip_persistent);
+    let others = limit(pool.config().max_gossip_others);
     let mut connections = HashMap::new();
     let mut last = 0;
 
@@ -64,7 +70,14 @@ pub async fn gossip(
                 let room = Arc::new(Semaphore::new(ROOM.max(largest)));
                 connections.insert(peer.id(), Connection { number: last, room });
                 if pool.config().broadcast {
-                    tokio::spawn(send_all(pool.clone(), peer, last));
+                    let turns = if peer.is_unconditional() {
+                        None
+                    } else if peer.is_persistent() {
+                        persistent.clone()
+                    } else {
+                        others.clone()
+                    };
+                    tokio::spawn(send_all(pool.clone(), peer, last, turns));
                 }
             }
             PeerEvent::Down { peer, .. } => {
@@ -152,10 +165,22 @@ fn check_all(
 }
 
 /// Sends the pool to one peer in order, and then each new transaction.
-async fn send_all(pool: Arc<Pool>, peer: Arc<Peer>, connection: u64) {
+///
+/// With a limit on peers it first waits for its turn, which lasts until the peer
+/// is gone.
+async fn send_all(
+    pool: Arc<Pool>,
+    peer: Arc<Peer>,
+    connection: u64,
+    turns: Option<Arc<Semaphore>>,
+) {
     let mut newest = pool.subscribe();
     let mut last = 0;
     let work = async {
+        let _turn = match &turns {
+            Some(turns) => Some(turns.acquire().await),
+            None => None,
+        };
         loop {
             // Before the look at the pool, so that no change is missed.
             newest.borrow_and_update();
@@ -193,19 +218,34 @@ pub(crate) fn encode(tx: Bytes) -> Bytes {
 }
 
 /// The transactions of a message. An error means that the peer broke a rule.
-fn decode(bytes: &[u8], config: &Config) -> Result<Vec<Bytes>, BoxError> {
-    let message = proto::decode::<Message>(bytes)?;
-    let Some(Sum::Txs(Txs { txs })) = message.sum else {
-        return Err("mempool message without transactions".into());
-    };
+///
+/// If the list comes again, only the last one counts, but as in Go the rules
+/// hold for all of them together.
+fn decode(mut bytes: &[u8], config: &Config) -> Result<Vec<Bytes>, BoxError> {
     let max = config.max_tx_bytes;
-    if txs.is_empty() || txs.iter().any(|tx| tx.is_empty()) {
-        return Err("empty transaction, or none".into());
+    let (mut last, mut count, mut size) = (Vec::new(), 0, 0);
+    while !bytes.is_empty() {
+        let field = bytes;
+        proto::skip(&mut bytes)?;
+        let field = &field[..field.len() - bytes.len()];
+        let Some(Sum::Txs(Txs { txs })) = proto::decode::<Message>(field)?.sum
+        else {
+            continue;
+        };
+        if txs.iter().any(|tx| tx.is_empty()) {
+            return Err("empty transaction".into());
+        }
+        count += txs.len();
+        size += txs.iter().map(|tx| tx.len()).sum::<usize>();
+        if size > max {
+            return Err(format!("transactions of more than {max} bytes").into());
+        }
+        last = txs;
     }
-    if txs.iter().map(|tx| tx.len()).sum::<usize>() > max {
-        return Err(format!("transactions of more than {max} bytes").into());
+    if count == 0 {
+        return Err("mempool message without transactions".into());
     }
-    Ok(txs)
+    Ok(last)
 }
 
 #[cfg(test)]
@@ -249,6 +289,46 @@ mod tests {
         assert!(!ok(vec![vec![1]; 1025]));
         assert!(decode(&[], &config).is_err());
         assert!(decode(&[0xff; 16], &config).is_err());
+    }
+
+    /// As in Go, the last field counts, and the rules hold for both.
+    #[test]
+    fn reads_a_repeated_field_like_go() {
+        let config = Config {
+            max_tx_bytes: 1024,
+            ..Config::default()
+        };
+        let both = |first: Vec<u8>, second: Vec<u8>| {
+            let message = [encode(first.into()), encode(second.into())];
+            decode(&message.concat(), &config)
+        };
+        assert_eq!(both(vec![1], vec![2]).unwrap(), [vec![2]]);
+        assert!(both(vec![], vec![2]).is_err());
+        // The key of the list, with a bit that Go drops.
+        let longer = hex::decode("8a808080800103").unwrap();
+        let longer = [&longer[..], b"\x0a\x01\x07"].concat();
+        assert_eq!(decode(&longer, &config).unwrap(), [vec![7]]);
+        assert!(both(vec![1; 600], vec![2; 600]).is_err());
+    }
+
+    /// See `bft-proto/testdata/messages` for the format.
+    #[test]
+    fn accepts_the_messages_that_go_accepts() {
+        let lines = include_str!("../../bft-proto/testdata/messages.txt");
+        let (mut accepted, mut refused) = (0, 0);
+        for line in lines.lines() {
+            let mut fields = line.splitn(4, ' ');
+            let mut field = || fields.next().unwrap();
+            let (reactor, outcome) = (field(), field());
+            let (bytes, change) = (hex::decode(field()).unwrap(), field());
+            if reactor != "mempool" {
+                continue;
+            }
+            let ours = decode(&bytes, &Config::default()).is_ok();
+            assert_eq!(ours, outcome == "accept", "{change}");
+            *(if ours { &mut accepted } else { &mut refused }) += 1;
+        }
+        assert!(accepted > 5 && refused > 5, "{accepted}, {refused}");
     }
 
     #[test]

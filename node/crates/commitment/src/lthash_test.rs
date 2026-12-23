@@ -88,7 +88,12 @@ fn blocks_match_the_go_vectors() {
                     .collect();
                 let sum = sums.entry(s.store.clone()).or_default();
                 sum.apply(&s.store, &changes);
-                assert_eq!(hex::encode(sum.checksum()), s.checksum, "{}", case.name);
+                assert_eq!(
+                    hex::encode(sum.checksum()),
+                    s.checksum,
+                    "{}",
+                    case.name
+                );
             }
         }
     }

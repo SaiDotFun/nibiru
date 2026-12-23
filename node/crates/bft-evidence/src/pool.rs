@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use nibiru_bft::EvidencePool;
-use nibiru_bft_state::{Error, Result, Store};
+use nibiru_bft_state::{open_database, Error, Result, Store};
 use nibiru_bft_types::proto::{types as pb, Message};
 use nibiru_bft_types::*;
 use redb::{
@@ -88,7 +88,7 @@ impl Pool {
         // The node may have stopped after this block and before `update`.
         let last = store.block(state.last_block_height)?;
         let committed = last.map(|block| block.evidence).unwrap_or_default();
-        let db = Database::create(path)?;
+        let db = open_database(path)?;
         let txn = db.begin_write()?;
         txn.open_table(COMMITTED)?;
         let mut pending = BTreeMap::new();
