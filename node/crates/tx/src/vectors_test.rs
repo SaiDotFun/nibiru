@@ -7,7 +7,11 @@ use nibiru_node_types::AnyMsg;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+use crate::address::eip55_bytes;
 use crate::eth::{keccak, MSG_ETHEREUM_TX};
+use crate::message::{duration, timestamp, Message, Val};
+use crate::number::{parse_dec, parse_int};
+use crate::schema::{schema, Custom, Field, Kind};
 use crate::*;
 
 #[derive(Deserialize)]
@@ -17,6 +21,19 @@ struct File {
     eth: Vec<EthVector>,
     #[serde(default)]
     addresses: Vec<AddressText>,
+    #[serde(default)]
+    reads: Vec<Read>,
+}
+
+/// What Go's codec makes of one message.
+#[derive(Deserialize)]
+struct Read {
+    #[serde(rename = "type")]
+    ty: String,
+    /// Base64, as sent.
+    sent: String,
+    /// Base64, encoded again by Go, or `None` when Go refuses it.
+    go: Option<String>,
 }
 
 /// What Go's `AccAddressFromBech32` reads from a text, or `None`.
@@ -232,6 +249,101 @@ fn transactions_match_go() {
         check("amino", sign(SignMode::LegacyAminoJson), &v.amino);
     }
     finish(txs.count(), &wrong);
+}
+
+/// A message as text, without the zero values that Go's encoder leaves out or
+/// adds. A pointer or oneof that was sent stays apart from an absent one.
+fn plain(m: &Message) -> String {
+    let show = |f: &Field, v: &Val| match (v, f.custom) {
+        (Val::Msg(m), _) => plain(m),
+        (Val::Bytes(b), Some(Custom::Int)) => {
+            parse_int(b).unwrap_or_default().to_string()
+        }
+        (Val::Bytes(b), Some(Custom::Dec)) => {
+            parse_dec(b).unwrap_or_else(|| "0.000000000000000000".into())
+        }
+        (Val::Bytes(b), Some(Custom::Time)) => {
+            format!("{:?}", timestamp(b).unwrap())
+        }
+        (Val::Bytes(b), Some(Custom::Duration)) => {
+            duration(b).unwrap().to_string()
+        }
+        (Val::Bytes(b), Some(Custom::Eip55)) => {
+            hex::encode(eip55_bytes(b).unwrap())
+        }
+        (Val::Bytes(b), _) => hex::encode(b),
+        (v, _) => format!("{v:?}"),
+    };
+    let mut out = String::new();
+    for f in &m.ty.fields {
+        let text = match m.fields.get(&f.num) {
+            None => continue,
+            Some(Val::List(l)) => {
+                l.iter().map(|v| show(f, v) + ",").collect::<String>()
+            }
+            Some(v) => {
+                let text = show(f, v);
+                let zero = match f.custom {
+                    Some(Custom::Int | Custom::Duration) => "0",
+                    Some(Custom::Dec) => "0.000000000000000000",
+                    Some(Custom::Time) => "(-62135596800, 0)",
+                    Some(Custom::Eip55) => {
+                        "0000000000000000000000000000000000000000"
+                    }
+                    _ if f.kind == Kind::Message => "{}",
+                    _ if matches!(v, Val::Num(_)) => "Num(0)",
+                    _ => "",
+                };
+                if text == zero && !f.pointer && f.oneof == 0 {
+                    continue;
+                }
+                text
+            }
+        };
+        out += &format!("{}:{text} ", f.num);
+    }
+    format!("{{{out}}}")
+}
+
+#[test]
+fn canonical_matches_go() {
+    let files = load();
+    let reads: Vec<_> = files.iter().flat_map(|f| &f.reads).collect();
+    let mut wrong = vec![];
+    for v in &reads {
+        let sent = BASE64_STANDARD.decode(&v.sent).unwrap();
+        let read = |b: &[u8]| {
+            plain(&Message::decode(schema().message(&v.ty), b, 0).unwrap())
+        };
+        let got = canonical(&v.ty, &sent).map(|b| {
+            assert_eq!(canonical(&v.ty, &b).as_ref(), Ok(&b), "{}", v.ty);
+            read(&b)
+        });
+        let go = v.go.as_ref().map(|b| BASE64_STANDARD.decode(b).unwrap());
+        let want = go.map(|b| read(&b));
+        if got.as_ref().ok() != want.as_ref() {
+            wrong.push(format!(
+                "{} {}\n   got {got:?}\n  want {want:?}",
+                v.ty,
+                hex::encode(sent)
+            ));
+        }
+    }
+    let read = reads.iter().filter(|v| v.go.is_some()).count();
+    assert!(
+        reads.is_empty() || read.min(reads.len() - read) > 50,
+        "Go read {read} of {}",
+        reads.len()
+    );
+    finish(reads.len(), &wrong);
+}
+
+#[test]
+fn canonical_keeps_an_empty_field_that_was_sent() {
+    let page = "cosmos.base.query.v1beta1.PageRequest";
+    assert_eq!(canonical(page, &[10, 0, 16, 1]).unwrap(), [10, 0, 16, 1]);
+    assert_eq!(canonical(page, &[16, 1]).unwrap(), [16, 1]);
+    assert!(canonical("no.such.Type", &[]).is_err());
 }
 
 #[test]

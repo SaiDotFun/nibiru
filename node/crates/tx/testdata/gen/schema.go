@@ -134,14 +134,19 @@ func (s *Schema) aminoNames(cdc *codec.LegacyAmino) map[string]string {
 	return names
 }
 
-func descriptorOf(msg proto.Message) *descriptor.DescriptorProto {
-	zipped, path := msg.(interface{ Descriptor() ([]byte, []int) }).Descriptor()
+func fileOf(zipped []byte) *descriptor.FileDescriptorProto {
 	r, err := gzip.NewReader(bytes.NewReader(zipped))
 	must(err)
 	raw, err := io.ReadAll(r)
 	must(err)
 	file := new(descriptor.FileDescriptorProto)
 	must(proto.Unmarshal(raw, file))
+	return file
+}
+
+func descriptorOf(msg proto.Message) *descriptor.DescriptorProto {
+	zipped, path := msg.(interface{ Descriptor() ([]byte, []int) }).Descriptor()
+	file := fileOf(zipped)
 	d := file.MessageType[path[0]]
 	for _, i := range path[1:] {
 		d = d.NestedType[i]
@@ -338,6 +343,9 @@ func (s *Schema) addAnys(name string, ifaceNames map[reflect.Type]string) {
 	for _, key := range sortedKeys(paths) {
 		iface, ok := ifaceNames[r.seen[key]]
 		if !ok {
+			if r.seen[key] != nil { // Go would refuse every value
+				panic(fmt.Sprintf("%s: interface %s is not registered", name, r.seen[key]))
+			}
 			s.markPacked(name, paths[key])
 			continue
 		}
@@ -398,6 +406,26 @@ func newMessage(name string) proto.Message {
 	return reflect.New(proto.MessageType(name).Elem()).Interface().(proto.Message)
 }
 
+// queryRequests lists the request types of every linked Query service.
+func queryRequests() []string {
+	names := map[string]bool{}
+	for _, zipped := range proto.AllFileDescriptors() {
+		for _, service := range fileOf(zipped).Service {
+			if service.GetName() != "Query" {
+				continue
+			}
+			for _, method := range service.Method {
+				name := strings.TrimPrefix(method.GetInputType(), ".")
+				// The SDK links the service of its own tests, which no node serves.
+				if proto.MessageType(name) != nil && !strings.HasPrefix(name, "testpb.") {
+					names[name] = true
+				}
+			}
+		}
+	}
+	return sortedKeys(names)
+}
+
 const msgInterface = "cosmos.base.v1beta1.Msg"
 
 func buildSchema(reg codectypes.InterfaceRegistry) *Schema {
@@ -431,6 +459,10 @@ func buildSchema(reg codectypes.InterfaceRegistry) *Schema {
 		"google.protobuf.Any", "google.protobuf.Timestamp", "google.protobuf.Duration",
 	} {
 		s.add(name)
+	}
+	for _, name := range queryRequests() {
+		s.add(name)
+		s.addAnys(name, ifaceNames)
 	}
 	s.addAnys("cosmos.tx.v1beta1.TxBody", ifaceNames)
 	s.addAnys("cosmos.tx.v1beta1.AuthInfo", ifaceNames)

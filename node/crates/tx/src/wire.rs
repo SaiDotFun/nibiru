@@ -57,6 +57,39 @@ pub(crate) fn consume_bytes(b: &[u8]) -> Res<(&[u8], usize)> {
     }
 }
 
+/// [`consume_bytes`] by the rules of gogoproto's generated code.
+pub(crate) fn lax_bytes(b: &[u8]) -> Res<(&[u8], usize)> {
+    let (len, n) = lax_varint(b)?;
+    let end = usize::try_from(len).ok().and_then(|l| l.checked_add(n));
+    match end {
+        Some(end) if end <= b.len() => Ok((&b[n..end], end)),
+        _ => Err("unexpected end of bytes".into()),
+    }
+}
+
+/// Length of an unknown field with its tag. Like gogoproto's generated code,
+/// it does not compare the number that ends a group with the one that began it.
+pub(crate) fn lax_skip(b: &[u8]) -> Res<usize> {
+    let (mut at, mut groups) = (0, 0u64);
+    while at < b.len() {
+        let (tag, n) = lax_varint(&b[at..])?;
+        at += n;
+        match (tag & 7) as u8 {
+            VARINT => at += lax_varint(&b[at..])?.1,
+            FIXED64 => at += 8,
+            BYTES => at += lax_bytes(&b[at..])?.1,
+            START_GROUP => groups += 1,
+            END_GROUP if groups > 0 => groups -= 1,
+            FIXED32 => at += 4,
+            wire => return Err(format!("bad wire type {wire}")),
+        }
+        if groups == 0 && at <= b.len() {
+            return Ok(at);
+        }
+    }
+    Err("unexpected end of an unknown field".into())
+}
+
 /// Length of the value that follows a tag, including any group end tag.
 pub(crate) fn consume_value(num: u32, wire: u8, b: &[u8]) -> Res<usize> {
     let mut at = 0;
