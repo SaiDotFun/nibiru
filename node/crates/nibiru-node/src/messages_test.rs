@@ -22,7 +22,7 @@ fn transaction(msg: &AnyMsg) -> Vec<u8> {
     tx
 }
 
-fn check(msg: &AnyMsg) -> (String, u32) {
+pub(crate) fn check(msg: &AnyMsg) -> (String, u32) {
     if let Err(e) = nibiru_node_tx::decode(&transaction(msg)) {
         return (e.codespace.into(), e.code);
     }

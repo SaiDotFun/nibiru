@@ -27,6 +27,7 @@ mod localnet;
 mod messages;
 mod messages_gov;
 mod messages_params;
+mod messages_sudo;
 mod messages_validator;
 mod mint;
 mod modules;
@@ -53,6 +54,9 @@ mod node_test;
 
 #[cfg(test)]
 mod go_block_test;
+
+#[cfg(test)]
+mod messages_sudo_test;
 
 #[cfg(test)]
 mod messages_test;

@@ -30,7 +30,7 @@ use crate::gov::GOV;
 use crate::messages_params::{proto_decimal, show, text_decimal, Decimal, ONE};
 use crate::steps::{distribution_events, slashing_events};
 use crate::tx::go_json;
-use crate::{messages_params, messages_validator};
+use crate::{messages_params, messages_sudo, messages_validator};
 
 pub(crate) const DISTRIBUTION: &str = "x/distribution";
 pub(crate) const SLASHING: &str = "x/slashing";
@@ -396,14 +396,14 @@ pub(crate) fn validate_proposed(msg: &AnyMsg) -> wasm::Result<()> {
         MSG_SEND | MSG_MULTI_SEND => Ok(BankModule::validate(msg)?),
         // shortcut: the messages of other modules pass unchecked, where Go
         // checks them too. Add each one when this node can run it.
-        _ => parse(msg).map(drop),
+        _ => validate(msg).map(drop),
     }
 }
 
 /// Refuses what Go's `ValidateBasic` refuses, and returns whether this module
 /// has the message.
 pub(crate) fn validate(msg: &AnyMsg) -> wasm::Result<bool> {
-    Ok(parse(msg)?.is_some())
+    Ok(parse(msg)?.is_some() || messages_sudo::validate(msg)?)
 }
 
 /// Checks a message in Go's order and writes its contract call. `None` is a
@@ -602,7 +602,7 @@ pub(crate) fn run(
     msg: &AnyMsg,
 ) -> wasm::Result<Option<ExecResult>> {
     let Some(call) = parse(msg)? else {
-        return Ok(None);
+        return messages_sudo::run(host, ctx, store, gas, msg);
     };
     // Go's adapters look here for the contract without gas.
     let Some(contract) = store.get(&keys::x_contract(call.role))? else {
