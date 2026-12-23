@@ -1,19 +1,24 @@
-//! Follows Go validators that run Nibiru's own application, with a `nibid`
-//! of our own as the application. Needs that binary and Foundry's `cast`:
+//! A chain of Go validators that run Nibiru's own application, and this node
+//! with a `nibid` of its own as the application. Needs that binary and
+//! Foundry's `cast`:
 //!
 //! ```sh
 //! NIBID=/path/to/nibid cargo test -p nibiru-bft-node nibid -- --ignored
 //! ```
 
+use std::collections::hash_map::DefaultHasher;
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::hash::{Hash, Hasher};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use nibiru_bft_state::{SocketClient, Store};
-use serde_json::Value;
+use nibiru_bft_types::proto::abci::RequestInfo;
+use nibiru_node_abci::Application;
+use serde_json::{json, Value};
 
 use crate::node_test::start;
 use crate::statesync::Settings;
@@ -27,35 +32,83 @@ const EVM_ADDRESS: &str = "f39fd6e51aad88f6f4ce6ab8827279cfffb92266";
 const EVM_KEY: &str =
     "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
 
-/// A `nibid` that stops with the test.
+/// Names the home for [`runs_until_it_is_killed`].
+const HOME_VARIABLE: &str = "NIBIRU_TEST_FOLLOWER_HOME";
+/// Repeats the choices of an earlier run, though not its exact timing.
+const SEED_VARIABLE: &str = "NIBIRU_TEST_SEED";
+
+/// A program that stops with the test.
 struct Process {
     child: Child,
     log: PathBuf,
+    /// Where the output of this start begins in the log.
+    begin: usize,
 }
 
 impl Process {
     fn start(home: &Path, args: &[&str]) -> Self {
-        let log = home.join("nibid.log");
+        let mut command = nibid(home, &["start", "--rpc.pprof_laddr="]);
+        Self::spawn(command.args(args), home.join("nibid.log"))
+    }
+
+    fn spawn(command: &mut Command, log: PathBuf) -> Self {
         let out = File::options()
             .create(true)
             .append(true)
             .open(&log)
             .unwrap();
-        let child = nibid(home, &["start", "--rpc.pprof_laddr="])
-            .args(args)
+        let begin = out.metadata().unwrap().len() as usize;
+        let child = command
             .stdout(out.try_clone().unwrap())
             .stderr(out)
             .spawn()
             .unwrap();
-        Self { child, log }
+        Self { child, log, begin }
+    }
+
+    /// The follower in `home`, in another process so that it can be killed.
+    fn follower(home: &Path) -> Self {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["nibid_test::runs_until_it_is_killed", "--exact"])
+            .args(["--ignored", "--nocapture"])
+            .env(HOME_VARIABLE, home);
+        Self::spawn(&mut command, home.join("node.log"))
+    }
+
+    fn signal(&self, name: &str) {
+        let pid = self.child.id().to_string();
+        let sent = Command::new("kill").args(["-s", name, &pid]).status();
+        if !sent.is_ok_and(|status| status.success()) {
+            eprintln!("could not send {name} to {pid}");
+        }
+    }
+
+    /// SIGKILL, which leaves the process no time for anything.
+    fn kill(mut self) {
+        self.child.kill().unwrap();
+        self.child.wait().unwrap();
+    }
+
+    fn ended(&mut self) -> bool {
+        self.child.try_wait().unwrap().is_some()
+    }
+
+    fn output(&self) -> String {
+        let log = fs::read(&self.log).unwrap();
+        String::from_utf8_lossy(&log[self.begin..]).into()
     }
 }
 
 impl Drop for Process {
     fn drop(&mut self) {
-        let pid = self.child.id().to_string();
-        let _ = Command::new("kill").arg(pid).status();
-        let _ = self.child.wait();
+        // Once it has ended, its number may belong to another process.
+        if !self.ended() {
+            self.signal("TERM");
+            // A stopped process would not see the first signal.
+            self.signal("CONT");
+            let _ = self.child.wait();
+        }
         if std::thread::panicking() {
             let log = fs::read_to_string(&self.log).unwrap_or_default();
             let lines: Vec<_> = log.lines().collect();
@@ -112,7 +165,7 @@ fn init(home: &Path) {
     );
 }
 
-/// Two Go validators with equal power.
+/// Two Go validators, and the RPC of the first.
 struct Validators {
     home: PathBuf,
     peers: String,
@@ -122,9 +175,15 @@ struct Validators {
 }
 
 impl Validators {
-    fn start(dir: &Path) -> Self {
-        let homes = ["val0", "val1"].map(|name| dir.join(name));
-        let genesis = homes.each_ref().map(|h| h.join("config/genesis.json"));
+    /// Every validator has the same power. Those in `others` are in the genesis
+    /// file, and the caller starts them.
+    fn start(dir: &Path, others: &[&str]) -> Self {
+        let names = ["val0", "val1"].iter().chain(others);
+        let homes: Vec<_> = names.map(|name| dir.join(name)).collect();
+        let genesis: Vec<_> = homes
+            .iter()
+            .map(|h| h.join("config/genesis.json"))
+            .collect();
         let keyring = ["--keyring-backend", "test"];
         let mut accounts = vec![];
         for home in &homes {
@@ -147,7 +206,9 @@ impl Validators {
             serde_json::from_slice(&fs::read(&genesis[0]).unwrap()).unwrap();
         doc["app_state"]["sudo"]["sudoers"]["root"] = accounts[0].clone().into();
         fs::write(&genesis[0], doc.to_string()).unwrap();
-        fs::copy(&genesis[0], &genesis[1]).unwrap();
+        for other in &genesis[1..] {
+            fs::copy(&genesis[0], other).unwrap();
+        }
 
         let gentxs = homes[0].join("config/gentx");
         fs::create_dir_all(&gentxs).unwrap();
@@ -159,7 +220,9 @@ impl Validators {
                 .arg(gentxs.join(format!("{i}.json"))));
         }
         run(&mut nibid(&homes[0], &["genesis", "collect-gentxs"]));
-        fs::copy(&genesis[0], &genesis[1]).unwrap();
+        for other in &genesis[1..] {
+            fs::copy(&genesis[0], other).unwrap();
+        }
 
         let p2p = [free_addr(), free_addr()];
         let rpc = [free_addr(), free_addr()];
@@ -187,9 +250,8 @@ impl Validators {
             Process::start(&homes[i], &args)
         });
         let processes = processes.collect();
-        let [home, _] = homes;
         Self {
-            home,
+            home: homes[0].clone(),
             peers,
             rpc,
             evm_rpc,
@@ -220,23 +282,53 @@ impl Validators {
         wait(&format!("block {height} of Go"), || self.height() >= height).await
     }
 
+    /// Sends a transaction with `nibid tx`, and returns its result once it is
+    /// in a block. It must succeed.
+    async fn submit(&self, args: &[&str]) -> Value {
+        let sent = run(nibid(&self.home, &["tx"])
+            .args(args)
+            .args(["--from", "validator", "--keyring-backend", "test"])
+            .args(["--chain-id", CHAIN, "--yes", "--output", "json"])
+            .args(["--gas", "auto", "--gas-adjustment", "1.5", "--node"])
+            .arg(format!("tcp://{}", self.rpc[0])));
+        let sent: Value = serde_json::from_str(&sent).unwrap();
+        assert_eq!(sent["code"], 0, "{sent}");
+        let path = format!("tx?hash=0x{}", sent["txhash"].as_str().unwrap());
+        wait(&format!("{args:?}"), || !self.get(&path).is_null()).await;
+        let result = self.get(&path)["tx_result"].take();
+        assert_eq!(result["code"], 0, "{result}");
+        result
+    }
+
+    /// A new Wasm contract that keeps names. Returns its address.
+    async fn new_name_service(&self) -> String {
+        let code = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../app/wasmext/wasm_cli_test/testdata/cw_nameservice.wasm"
+        );
+        self.submit(&["wasm", "store", code]).await;
+        let new = ["wasm", "instantiate", "1", "{}", "--label", "names"];
+        let result = self.submit(&[&new[..], &["--no-admin"]].concat()).await;
+        let events = result["events"].as_array().unwrap();
+        let mut attributes = events
+            .iter()
+            .flat_map(|e| e["attributes"].as_array().unwrap());
+        let address = attributes.find(|a| a["key"] == "_contract_address");
+        address.unwrap()["value"].as_str().unwrap().into()
+    }
+
+    async fn register(&self, name_service: &str, name: &str) {
+        let message = json!({"register": {"name": name}}).to_string();
+        self.submit(&["wasm", "execute", name_service, &message])
+            .await;
+    }
+
     /// A bank transfer, an EVM transfer and a new contract with storage. All
     /// must succeed.
     async fn send_transactions(&self) {
         let to = "nibi1zaavvzxez0elundtn32qnk9lkm8kmcsz44g7xl";
-        let sent = run(nibid(
-            &self.home,
-            &["tx", "bank", "send", "validator", to, "7unibi", "--yes"],
-        )
-        .args(["--keyring-backend", "test", "--chain-id", CHAIN])
-        .args(["--gas", "auto", "--output", "json", "--node"])
-        .arg(format!("tcp://{}", self.rpc[0])));
-        let sent: Value = serde_json::from_str(&sent).unwrap();
-        assert_eq!(sent["code"], 0, "{sent}");
-        let path = format!("tx?hash=0x{}", sent["txhash"].as_str().unwrap());
-        wait("the bank transfer", || !self.get(&path).is_null()).await;
-        let result = self.get(&path)["tx_result"].take();
-        assert_eq!(result["code"], 0, "{result}");
+        self.submit(&["bank", "send", "validator", to, "7unibi"])
+            .await;
 
         let transfer = ["0x00000000000000000000000000000000000000aa"];
         // Stores 1 in slot 0, and leaves a contract without code.
@@ -276,17 +368,29 @@ impl Validators {
         transactions
     }
 
-    /// A home for the Rust node and its own application.
+    /// A home for a node that is not a validator, with its own application.
     fn follower(&self, home: &Path) -> Config {
         init(home);
         let genesis = "config/genesis.json";
         fs::copy(self.home.join(genesis), home.join(genesis)).unwrap();
-        let mut config = Config::load(home).unwrap();
-        let socket = home.join("app.sock");
-        config.base.proxy_app = format!("unix://{}", socket.display());
-        config.p2p.laddr = format!("tcp://{}", free_addr());
-        config.p2p.persistent_peers = self.peers.clone();
-        config
+        self.configure(home)
+    }
+
+    /// Connects the Rust node in `home` to the others and to its application.
+    fn configure(&self, home: &Path) -> Config {
+        let app = format!("unix://{}", home.join("app.sock").display());
+        let app = format!("proxy_app = \"{app}\"");
+        let p2p = format!("laddr = \"tcp://{}\"", free_addr());
+        let peers = format!("persistent_peers = \"{}\"", self.peers);
+        edit(
+            &home.join("config/config.toml"),
+            &[
+                ("proxy_app = \"tcp://127.0.0.1:26658\"", &app),
+                ("laddr = \"tcp://0.0.0.0:26656\"", &p2p),
+                ("persistent_peers = \"\"", &peers),
+            ],
+        );
+        Config::load(home).unwrap()
     }
 }
 
@@ -294,12 +398,16 @@ async fn wait(what: &str, mut done: impl FnMut() -> bool) {
     let start = Instant::now();
     while !done() {
         assert!(start.elapsed() < PATIENCE, "still waiting for {what}");
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 
 async fn start_app(config: &Config) -> Process {
     let address = &config.base.proxy_app;
+    // A killed process leaves its socket, and `nibid` does not replace it.
+    if let Err(err) = fs::remove_file(config.home.join("app.sock")) {
+        assert_eq!(err.kind(), ErrorKind::NotFound, "{err}");
+    }
     let app = Process::start(
         &config.home,
         &["--with-tendermint=false", "--address", address],
@@ -322,7 +430,7 @@ async fn follow(net: &Validators, node: &Node, blocks: i64) {
 async fn follows_validators_that_run_nibid() {
     tracing_subscriber::fmt().with_test_writer().try_init().ok();
     let dir = tempfile::tempdir().unwrap();
-    let net = Validators::start(dir.path());
+    let net = Validators::start(dir.path(), &[]);
     net.reach(2).await;
 
     // From genesis.
@@ -369,4 +477,170 @@ async fn follows_validators_that_run_nibid() {
     assert_eq!(base % SNAPSHOT_INTERVAL, 1, "first block after a snapshot");
     let transactions = net.compare(&store, base).await;
     assert!(transactions >= 3, "{transactions} transactions");
+}
+
+/// The last block that the application committed.
+fn committed(config: &Config) -> i64 {
+    let app = SocketClient::connect(&config.base.proxy_app).unwrap();
+    app.info(RequestInfo::default()).unwrap().last_block_height
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "the next test starts it in another process"]
+async fn runs_until_it_is_killed() {
+    let Some(home) = std::env::var_os(HOME_VARIABLE) else {
+        return;
+    };
+    tracing_subscriber::fmt().with_test_writer().try_init().ok();
+    let config = Config::load(Path::new(&home)).unwrap();
+    let mut node = start(&config, Role::Follower).await;
+    panic!("the node ended: {:?}", node.wait().await);
+}
+
+/// Kills the node, its application, or both, and starts them again each time.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs nibid and cast"]
+async fn goes_on_after_it_is_killed_within_a_block() {
+    const ROUNDS: u64 = 15;
+    let seed = std::env::var(SEED_VARIABLE).map_or_else(
+        |_| {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+            now.as_nanos() as u64
+        },
+        |seed| seed.parse().unwrap(),
+    );
+    println!("repeat these kills with {SEED_VARIABLE}={seed}");
+    let dir = tempfile::tempdir().unwrap();
+    let net = Validators::start(dir.path(), &[]);
+    net.reach(2).await;
+    let names = net.new_name_service().await;
+    let config = net.follower(&dir.path().join("follower"));
+
+    let mut app = start_app(&config).await;
+    let mut node = Process::follower(&config.home);
+    let mut unfinished = 0;
+    for round in 0..ROUNDS {
+        let mut hasher = DefaultHasher::new();
+        (seed, round).hash(&mut hasher);
+        let random = hasher.finish();
+        // The first rounds do each kind once, with a request on its way.
+        let within_request = round < 3;
+        let kind = if within_request { round } else { random % 3 };
+        let (kill_node, kill_app) = (kind != 1, kind != 0);
+
+        let before = committed(&config);
+        // The node may refuse to go on with an application that ran a block and
+        // did not commit it. Both have to start again then.
+        wait("a new block, or the end of the node", || {
+            node.ended() || committed(&config) > before
+        })
+        .await;
+        if node.ended() {
+            let output = node.output();
+            assert!(output.contains("while a commit is pending"), "{output}");
+            unfinished += 1;
+            app.kill();
+            app = start_app(&config).await;
+            node = Process::follower(&config.home);
+            wait("a block after both started again", || {
+                assert!(!node.ended(), "{}", node.output());
+                committed(&config) > before
+            })
+            .await;
+        }
+
+        if within_request {
+            // Stopped, the application leaves the node waiting for an answer.
+            // With no blocks to catch up with, that is the next block's.
+            let height = net.height();
+            wait("the last block", || committed(&config) >= height).await;
+            app.signal("STOP");
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        } else {
+            let pause = Duration::from_micros((random >> 8) % 400_000);
+            tokio::time::sleep(pause).await;
+        }
+        println!("round {round}: node {kill_node}, application {kill_app}");
+        match (kill_node, kill_app) {
+            (true, true) => {
+                node.kill();
+                app.kill();
+            }
+            (true, false) => {
+                node.kill();
+                // Does nothing if it was not stopped.
+                app.signal("CONT");
+                node = Process::follower(&config.home);
+                continue;
+            }
+            _ => {
+                app.kill();
+                wait("the node to end without it", || node.ended()).await;
+            }
+        }
+        app = start_app(&config).await;
+        node = Process::follower(&config.home);
+        net.register(&names, &format!("round{round}")).await;
+    }
+    println!("{unfinished} times a block was left unfinished");
+    assert!(unfinished > 0, "no kill between a block and its commit");
+
+    node.kill();
+    app.kill();
+    let _app = start_app(&config).await;
+    let node = start(&config, Role::Follower).await;
+    net.send_transactions().await;
+    net.register(&names, "last").await;
+    follow(&net, &node, 2).await;
+    let store = node.store.clone();
+    node.stop().await.unwrap();
+    let transactions = net.compare(&store, 1).await;
+    // Two for the contract, two rounds for certain, and the last four.
+    assert!(transactions >= 8, "{transactions} transactions");
+}
+
+/// This node has a third of the power, so no block is final without its vote,
+/// and it proposes every third one.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs nibid and cast"]
+async fn validates_with_go_validators_that_run_nibid() {
+    tracing_subscriber::fmt().with_test_writer().try_init().ok();
+    let dir = tempfile::tempdir().unwrap();
+    let net = Validators::start(dir.path(), &["rust"]);
+    let config = net.configure(&dir.path().join("rust"));
+    let key = config.home.join(&config.base.priv_validator_key_file);
+    let key: Value = serde_json::from_slice(&fs::read(key).unwrap()).unwrap();
+
+    for _ in 0..2 {
+        let app = start_app(&config).await;
+        let node = start(&config, Role::Validator).await;
+        let first = node.store.height().unwrap() + 1;
+        net.reach(first + 1).await;
+        let names = net.new_name_service().await;
+        // Until a block of ours has a transaction.
+        let mut checked = first;
+        let mut proposed = false;
+        let mut sent = 0;
+        while !proposed {
+            assert!(sent < 20, "no block of ours has a transaction");
+            net.register(&names, &format!("name{sent}")).await;
+            sent += 1;
+            while checked < net.height() {
+                let block = net.get(&format!("block?height={checked}"));
+                let block = &block["block"];
+                proposed |= block["header"]["proposer_address"]
+                    == key["address"]
+                    && block["data"]["txs"] != json!([]);
+                // Two different votes of ours would be here.
+                assert_eq!(block["evidence"]["evidence"], json!([]));
+                checked += 1;
+            }
+        }
+        net.send_transactions().await;
+        // The chain needs this node, so compare while it runs.
+        let transactions = net.compare(&node.store, 1).await;
+        assert!(transactions >= 6, "{transactions} transactions");
+        node.stop().await.unwrap();
+        drop(app);
+    }
 }
