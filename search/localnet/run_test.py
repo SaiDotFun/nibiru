@@ -61,7 +61,7 @@ class Checks(unittest.TestCase):
             return "\n".join(["heights 1 to 9: 40 receipts", texts, *rows]) + "\n"
 
         summary = (
-            "4900 calls of 7 methods, 14 with a known difference, "
+            "6300 calls of 9 methods, 18 with a known difference, "
             "6 eth_ errors with another text"
         )
         self.assertEqual(run.read_counts(report()), summary)

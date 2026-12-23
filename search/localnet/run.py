@@ -32,6 +32,7 @@ LISTEN = 28659
 METHODS = [
     "tx", "tx_search", "block_search", "event_search",
     "eth_getLogs", "eth_getTransactionReceipt", "eth_getBlockReceipts",
+    "eth_getTransactionByHash", "eth_getTransactionLogs",
 ]  # fmt: skip
 SLASH = "wasm-sai/perp/trade.leverage"
 
@@ -151,6 +152,9 @@ class Run:
         self.tool(
             "compare", program, "live", "--node", self.options.node,
             "--node-evm", self.options.node_evm, "--rust", self.service_url,
+            # Its check of the newest blocks needs transactions that arrive
+            # meanwhile, and the load has ended here.
+            "--tip", "0",
         )  # fmt: skip
         return read_counts((self.options.work / "compare.txt").read_text())
 
