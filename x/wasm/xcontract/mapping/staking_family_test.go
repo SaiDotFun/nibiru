@@ -149,7 +149,9 @@ func TestStakingFamilyActivateAll(t *testing.T) {
 	}
 	// Go values come from a branch that never activates: once the app binds
 	// the contracts, the Go keepers read the contract store after activation.
+	// Each branch is a cache of ctx, so neither sees the other's writes.
 	goCtx, _ := ctx.CacheContext()
+	ctx, _ = ctx.CacheContext()
 	start := time.Now()
 	errAll := xcontract.ActivateAll(ctx, staking, slash, distr)
 	t.Logf("ActivateAll: %v in %v", errAll, time.Since(start))
