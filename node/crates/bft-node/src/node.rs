@@ -427,6 +427,7 @@ mod tests {
         assert!(reason.contains("bft.redb"), "{reason}");
         assert!(reason.contains("stop it first"), "{reason}");
         drop(running);
+        crate::test_locks::released();
 
         std::fs::write(config.genesis_file(), "{}").unwrap();
         let reason = refusal(&config).await;

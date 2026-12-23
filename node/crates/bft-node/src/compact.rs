@@ -36,6 +36,7 @@ mod tests {
         let error = compact(&config).unwrap_err().to_string();
         assert!(error.contains("stop the node"), "{error}");
         drop(store);
+        crate::test_locks::released();
         let (before, after) = compact(&config).unwrap();
         assert!(0 < after && after <= before, "{before} {after}");
     }
