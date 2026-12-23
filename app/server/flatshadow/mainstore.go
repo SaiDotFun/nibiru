@@ -3,6 +3,7 @@ package flatshadow
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -98,13 +99,104 @@ func OwnsStore(dataDir string) (bool, error) {
 	}
 	if used && !found {
 		return false, fmt.Errorf("%s says that this node's state is in %s, which is missing: "+
-			"restore or mount it, and delete the first file only to give that state up", marker, s.path(flatName))
+			"restore or mount it. %s", marker, s.path(flatName), WayBack(dataDir))
 	}
 	if used || !found {
 		return used, nil
 	}
 	recorded, err := s.recorded()
 	return recorded != 0, err
+}
+
+// replacedFile, inside the renamed store, says that its replacement is ready.
+// Without it a leftover would let a later flat store that is only missing be
+// replaced too.
+const replacedFile = "replaced"
+
+// WayBack tells the operator what to do about a damaged flat store that is the
+// node's state. Renaming it is the explicit step: a store that is only missing,
+// for example on a disk that is not mounted, is never replaced.
+func WayBack(dataDir string) string {
+	s := &Shadow{dataDir: dataDir}
+	const join = "join the chain again by state sync, as a new node does, and keep priv_validator_state.json"
+	if old, err := exists(s.path("application")); err == nil && !old {
+		return "If its state is damaged, it cannot be built again here, because this node has no application.db: " + join
+	}
+	first := ""
+	if taken, _ := exists(s.path(damagedName)); taken {
+		first = fmt.Sprintf("first move %s away, which is left from an earlier replacement "+
+			"(if the damaged store was moved into it, take that out), then ", s.path(damagedName))
+	}
+	return fmt.Sprintf("If its state is damaged and this node switched with --%s, the node can build it again from "+
+		"application.db and the blocks since the switch, as long as neither was deleted or pruned: %srename %s to %s "+
+		"and start the node with the same --%s. If the chain was upgraded since the switch, start with the program "+
+		"from before the upgrade. Otherwise %s",
+		SwitchFlag, first, s.path(flatName), s.path(damagedName), SwitchFlag, join)
+}
+
+// recovering reports whether the operator has renamed a damaged flat store and
+// its replacement has not finished. The used file stays, so that the node cannot
+// run on application.db meanwhile, and only claim marks the replacement as owned.
+func (s *Shadow) recovering() (bool, error) {
+	if asked, err := s.replacementAsked(); err != nil || !asked {
+		return false, err
+	}
+	if found, err := exists(s.path(flatName)); err != nil || !found {
+		return err == nil, err
+	}
+	if owned, err := s.owned(); err != nil || !owned {
+		return false, err
+	}
+	recorded, err := s.recorded()
+	return recorded == 0 && err == nil, err
+}
+
+// replacementAsked reports whether the operator has renamed the node's store
+// and no replacement has been finished since. It looks only at the files.
+func (s *Shadow) replacementAsked() (bool, error) {
+	for _, path := range []string{filepath.Join(s.dataDir, usedFile), s.path(damagedName)} {
+		if ok, err := exists(path); err != nil || !ok {
+			return false, err
+		}
+	}
+	done, err := exists(filepath.Join(s.path(damagedName), replacedFile))
+	return !done && err == nil, err
+}
+
+// keepDamaged records that a renamed store has a replacement and leaves its
+// removal to the operator.
+func (s *Shadow) keepDamaged() error {
+	dir := s.path(damagedName)
+	if ok, err := exists(dir); err != nil || !ok {
+		return err
+	}
+	done := filepath.Join(dir, replacedFile)
+	if ok, err := exists(done); err != nil {
+		return err
+	} else if !ok {
+		if err := os.WriteFile(done, nil, 0o600); err != nil {
+			return err
+		}
+		if err := syncDir(dir); err != nil {
+			return err
+		}
+	}
+	var size int64
+	err := filepath.WalkDir(dir, func(_ string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := entry.Info()
+		if err == nil && info.Mode().IsRegular() {
+			size += info.Size()
+		}
+		return err
+	})
+	if err != nil { // it is damaged, and the node does not need it
+		s.logger.Error("cannot read the size of the replaced flat store", "path", dir, "err", err)
+	}
+	s.logger.Info("the damaged flat store has been replaced; its directory may be removed", "path", dir, "bytes", size)
+	return nil
 }
 
 func (s *Shadow) checkStore(db dbm.DB, raw *pebble.DB, stateSync bool) error {

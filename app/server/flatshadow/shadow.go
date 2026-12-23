@@ -42,6 +42,7 @@ const (
 	flatName       = "flat"
 	checkpointName = "flat-source"
 	discardedName  = "flat-discarded"
+	damagedName    = "flat-damaged" // the operator renames a damaged store to it
 	journalDir     = "flat-journal.db"
 	ownedFile      = "flat-shadow.owned"
 )
@@ -351,7 +352,9 @@ func (s *Shadow) discard() error {
 		return err
 	} else if used, err := exists(filepath.Join(s.dataDir, usedFile)); err != nil {
 		return err
-	} else if !owned || used {
+	} else if recovering, err := s.recovering(); err != nil {
+		return err
+	} else if !owned || used && !recovering {
 		return fmt.Errorf("%s is not a copy that may be deleted", s.path(flatName))
 	}
 	if err := os.RemoveAll(s.path(discardedName)); err != nil {

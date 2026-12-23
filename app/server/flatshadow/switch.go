@@ -54,13 +54,21 @@ func ChooseStore(
 			for _, name := range []string{"flat-verify-checkpoint", checkpointName + ".db", journalDir} {
 				err = errors.Join(err, os.RemoveAll(filepath.Join(dataDir, name)))
 			}
+			err = errors.Join(err, s.keepDamaged())
 		}
 	}()
 	recorded, err := s.recorded()
-	if err != nil || recorded == 0 && height == 0 {
+	if err != nil {
 		return false, err
 	}
-	if used, err := OwnsStore(dataDir); err != nil {
+	recovering, err := s.recovering()
+	if err != nil || recorded == 0 && height == 0 && !recovering {
+		return false, err
+	}
+	if recovering {
+		s.logger.Info("replacing the damaged flat store; keep the renamed one until the log says that it has been replaced",
+			"renamed", s.path(damagedName))
+	} else if used, err := OwnsStore(dataDir); err != nil {
 		return false, err
 	} else if used && recorded == 0 {
 		return false, fmt.Errorf("--%s: this node already runs on %s", SwitchFlag, s.path(flatName))
@@ -73,6 +81,12 @@ func ChooseStore(
 	source, err := openSource(appDB, logger)
 	if err != nil {
 		return false, err
+	}
+	if recovering && height != source.last.Version+1 {
+		// Any other height would run blocks on application.db that this node has
+		// run on the flat store, and so spoil the state it recovers from.
+		return false, fmt.Errorf("%s exists, so the flat store is being replaced: start the node with --%s=%d, "+
+			"the height after the last one in application.db", s.path(damagedName), SwitchFlag, source.last.Version+1)
 	}
 	side, err := flatswitch.Choose(recorded, height, source.last.Version)
 	if err != nil || side != flatswitch.Pending {
@@ -127,8 +141,12 @@ func (s *Shadow) recorded() (height int64, err error) {
 	}
 	defer func() {
 		if err != nil {
-			err = fmt.Errorf("cannot read from %s whether this node has switched to the flat store; "+
-				"move the directory away only if it never has: %w", s.path(flatName), err)
+			advice := "Move the directory away only if it never has"
+			if used, _ := exists(filepath.Join(s.dataDir, usedFile)); used {
+				advice = WayBack(s.dataDir)
+			}
+			err = fmt.Errorf("cannot read from %s whether this node has switched to the flat store: %w. %s",
+				s.path(flatName), err, advice)
 		}
 	}()
 	if openPebble == nil {
@@ -136,6 +154,16 @@ func (s *Shadow) recorded() (height int64, err error) {
 	}
 	// Read-only, because a node on IAVL must not depend on writes to the copy.
 	db, err := openPebble(flatName, s.dataDir, &pebble.Options{ReadOnly: true})
+	if errors.Is(err, pebble.ErrDBDoesNotExist) {
+		// Pebble makes the directory before the database, and a crash can come
+		// between them. No block has run on it then, unless the used file says
+		// so: that is the empty mount point of a disk that is not mounted.
+		used, usedErr := exists(filepath.Join(s.dataDir, usedFile))
+		asked, askedErr := s.replacementAsked()
+		if usedErr == nil && askedErr == nil && (!used || asked) {
+			return 0, nil
+		}
+	}
 	if err != nil {
 		return 0, err
 	}
@@ -176,10 +204,11 @@ func (s *Shadow) finish(ctx context.Context, source stoppedApp, height int64) (e
 	} else if !ok {
 		return notReady(errors.New("there is no copy"))
 	}
-	if err := s.checkTables(ctx); pebble.IsCorruptionError(err) {
+	if err := s.checkTables(ctx); pebble.IsCorruptionError(err) || errors.Is(err, pebble.ErrDBDoesNotExist) {
 		return notReady(err)
 	} else if err != nil {
-		return err
+		return fmt.Errorf("%w. If the disk cannot read the copy, move %s away and the next start imports again",
+			err, s.path(flatName))
 	}
 	db, raw, err := s.openFlat()
 	if err != nil {
