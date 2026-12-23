@@ -9,7 +9,7 @@ publish = false
 [dependencies]
 anyhow = "1"
 bech32 = "0.9.1"
-cosmwasm-std = { package = "nibiru-std", path = "../../../../lib/nibiru-std", default-features = false, features = ["iterator", "staking", "stargate"] }
+nibiru-std = { path = "../../../../lib/nibiru-std", default-features = false, features = ["iterator", "staking", "stargate"] }
 cosmwasm-vm = { path = "../../../../lib/cosmwasm-vm", features = ["cranelift", "iterator", "staking", "stargate"] }
 hex = "0.4.3"
 serde = { version = "1", features = ["derive"] }

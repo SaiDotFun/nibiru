@@ -82,6 +82,9 @@ func (s *Store) CacheWrapWithTrace(io.Writer, types.TraceContext) types.CacheWra
 	return s.CacheWrap()
 }
 
+// SetTracer implements types.MultiStore. The store does not trace.
+func (s *Store) SetTracer(io.Writer) types.MultiStore { return s }
+
 func (s *Store) GetPruning() pruningtypes.PruningOptions {
 	return pruningtypes.NewPruningOptions(pruningtypes.PruningNothing)
 }

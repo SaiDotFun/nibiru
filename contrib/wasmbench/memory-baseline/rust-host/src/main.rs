@@ -8,7 +8,6 @@
 
 #[path = "../../../rust-replay/src/address.rs"]
 mod address;
-#[path = "../../../rust-replay/src/storage.rs"]
 mod storage;
 
 use std::cell::{Cell, RefCell};
@@ -21,17 +20,17 @@ use std::time::{Duration, Instant};
 
 use address::NibiApi;
 use anyhow::{bail, ensure, Context, Result};
-use cosmwasm_std::{
-    Binary, ContractResult, Order, Record, Response, SystemResult,
-};
 use cosmwasm_vm::{
     call_execute_raw, call_query_raw, call_reply_raw, call_sudo_raw, Backend,
     BackendApi, BackendError, BackendResult, Cache, CacheOptions, Checksum,
     GasInfo, InstanceOptions, Querier, Size, Storage, VmError,
 };
+use nibiru_std::cw::{
+    Binary, ContractResult, Order, Record, Response, SystemResult,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use storage::{MapStorage, StorageMode, MULTIPLIER};
+use storage::{MapStorage, MULTIPLIER};
 
 type QueryResult = SystemResult<ContractResult<Binary>>;
 
@@ -121,7 +120,8 @@ impl Storage for TimedStorage {
         self.1.callback(|p| &mut p.get_ns, || self.0.get(key))
     }
     fn set(&mut self, key: &[u8], value: &[u8]) -> BackendResult<()> {
-        self.1.callback(|p| &mut p.write_ns, || self.0.set(key, value))
+        self.1
+            .callback(|p| &mut p.write_ns, || self.0.set(key, value))
     }
     fn remove(&mut self, key: &[u8]) -> BackendResult<()> {
         self.1.callback(|p| &mut p.write_ns, || self.0.remove(key))
@@ -216,7 +216,10 @@ impl Run {
         let mut instance = self.cache.get_instance(
             &checksum,
             backend,
-            InstanceOptions { gas_limit: call.gas_limit, print_debug: false },
+            InstanceOptions {
+                gas_limit: call.gas_limit,
+                print_debug: false,
+            },
         )?;
         let (env, msg) = (call.env.as_slice(), call.msg.as_slice());
         let result = match call.entry.as_str() {
@@ -232,19 +235,20 @@ impl Run {
         let gas = instance.create_gas_report();
         let backend = instance.recycle().context("no backend")?;
         let raw = raw_started.elapsed();
-        let query = match (&result, call.entry.as_str()) {
-            (Ok(bytes), "query") => Some(serde_json::from_slice(bytes)?),
-            (Err(error), "query") => {
-                Some(ContractResult::Err(error.to_string()))
-            }
-            (Ok(bytes), _) => {
-                let typed: ContractResult<Response<Value>> =
-                    serde_json::from_slice(bytes)?;
-                std::hint::black_box(typed);
-                None
-            }
-            (Err(_), _) => None,
-        };
+        let query: Option<ContractResult<Binary>> =
+            match (&result, call.entry.as_str()) {
+                (Ok(bytes), "query") => Some(serde_json::from_slice(bytes)?),
+                (Err(error), "query") => {
+                    Some(ContractResult::Err(error.to_string()))
+                }
+                (Ok(bytes), _) => {
+                    let typed: ContractResult<Response<Value>> =
+                        serde_json::from_slice(bytes)?;
+                    std::hint::black_box(typed);
+                    None
+                }
+                (Err(_), _) => None,
+            };
         let host = started.elapsed();
 
         let callbacks = self.clock.callbacks.replace(outer_callbacks);
@@ -261,7 +265,9 @@ impl Run {
         match (&result, &call.response, &call.error) {
             (Ok(got), Some(want), None) if got == want.as_slice() => {}
             (Err(got), None, Some(want)) if go_error(got) == *want => {}
-            _ => bail!("call {id} ({}): the result differs from Go", call.entry),
+            _ => {
+                bail!("call {id} ({}): the result differs from Go", call.entry)
+            }
         }
         ensure!(
             (gas.used_internally, gas.used_externally)
@@ -352,13 +358,16 @@ fn sweep(
             .iter()
             .map(|(k, v)| (k.to_vec(), v.to_vec()))
             .collect();
-        Some(MapStorage::new(rows, call.prefix_len, StorageMode::Fair))
+        Some(MapStorage::new(rows, call.prefix_len))
     });
     let run = Rc::new(Run {
         cache: cache.clone(),
         calls: calls.clone(),
         stores: RefCell::new(stores.collect()),
-        clock: Rc::new(Clock { enabled: timed, ..Clock::default() }),
+        clock: Rc::new(Clock {
+            enabled: timed,
+            ..Clock::default()
+        }),
     });
     CLOCK.set(run.clock.clone());
     let mut wall = Duration::ZERO;
@@ -396,7 +405,7 @@ fn main() -> Result<()> {
     // The cache holds native code, so CACHE_DIR must be private to this run.
     let cache = Rc::new(unsafe {
         HostCache::new(CacheOptions::new(
-            cache_dir.into(),
+            cache_dir,
             capabilities
                 .split(',')
                 .map(str::to_owned)

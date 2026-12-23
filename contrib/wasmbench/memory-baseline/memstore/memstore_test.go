@@ -2,14 +2,45 @@ package memstore
 
 import (
 	"bytes"
+	"context"
 	"math/rand"
 	"testing"
+	"time"
 
 	dbm "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
 
+	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
+	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
+	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 )
+
+// TestBaseApp runs blocks through the ABCI server that consensus calls.
+func TestBaseApp(t *testing.T) {
+	key, ctx := types.NewKVStoreKey("counter"), context.Background()
+	store := New(4, map[string][]Row{"counter": {{[]byte("n"), []byte{100}}}})
+	app := baseapp.NewBaseApp("counter", log.NewNopLogger(), dbm.NewMemDB(), nil,
+		func(b *baseapp.BaseApp) { b.SetCMS(store) })
+	app.SetCommitMultiStoreTracer(nil) // the app builder always calls this
+	app.MountKVStores(map[string]*types.KVStoreKey{"counter": key})
+	app.SetBeginBlocker(func(ctx sdk.Context, _ sdk.RequestBeginBlock) sdk.ResponseBeginBlock {
+		n := ctx.KVStore(key).Get([]byte("n"))
+		ctx.KVStore(key).Set([]byte("n"), []byte{n[0] + 1})
+		return sdk.ResponseBeginBlock{}
+	})
+	require.NoError(t, app.LoadLatestVersion())
+	server := app.ABCIServer()
+	for height := int64(5); height <= 7; height++ {
+		_, err := server.FinalizeBlock(ctx, &abci.RequestFinalizeBlock{Height: height, Time: time.Unix(height, 0)})
+		require.NoError(t, err)
+		_, err = server.Commit(ctx, &abci.RequestCommit{})
+		require.NoError(t, err)
+		require.Equal(t, height, app.LastBlockHeight())
+		require.Equal(t, []byte{byte(96 + height)}, store.GetKVStore(key).Get([]byte("n")))
+	}
+}
 
 // TestStoreMatchesMemDB runs random writes and range scans through branches of
 // the store and compares every result with MemDB.
