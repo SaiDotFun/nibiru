@@ -4,13 +4,11 @@ import (
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
-	crisistypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis/types"
 	distrtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/types"
 	evidencetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/feegrant"
 	genutiltypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/genutil/types"
 	govtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types"
-	paramstypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params/types"
 	slashingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing/types"
 	stakingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
 	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
@@ -76,12 +74,10 @@ var (
 		evidencetypes.ModuleName,
 		authz.ModuleName,
 		feegrant.ModuleName,
-		paramstypes.ModuleName,
 
 		// --------------------------------------------------------------------
 		// Native x/ Modules
 		epochs.ModuleName,
-		oracletypes.ModuleName,
 		mint.ModuleName,
 		sudo.ModuleName,
 
@@ -93,12 +89,6 @@ var (
 		wasmtypes.ModuleName,
 		devgastypes.ModuleName,
 		tftypes.ModuleName,
-
-		// NOTE (EndBlocker requirement): EVM corrects invariants for x/bank in
-		// its end block hook. Crisis enforces [sdk.Invariant] checks, like the
-		// total supply of coins and wei. This means crisis needs to come after
-		// the EVM.
-		crisistypes.ModuleName,
 
 		// Everything else should be before genmsg
 		genmsg.ModuleName,
@@ -115,6 +105,5 @@ var (
 
 // Store keys that the Cosmos SDK runtime used to name after their module.
 const (
-	bankTransientKey   = "transient:bank"
-	paramsTransientKey = "transient:params"
+	bankTransientKey = "transient:bank"
 )

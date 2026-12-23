@@ -50,7 +50,6 @@ import (
 	authzkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz/keeper"
 	authzmodule "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz/module"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
-	crisistypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis/types"
 	distr "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution"
 	distrtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence"
@@ -61,9 +60,6 @@ import (
 	genutiltypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/genutil/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov"
 	govtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params"
-	paramsclient "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params/client"
-	paramstypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/params/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing"
 	slashingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing/types"
 	stakingkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/keeper"
@@ -99,7 +95,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/x/mint"
 	"github.com/NibiruChain/nibiru/v2/x/mint/mintmod"
 	"github.com/NibiruChain/nibiru/v2/x/nutil"
-	"github.com/NibiruChain/nibiru/v2/x/oracle/oraclemod"
 	oracletypes "github.com/NibiruChain/nibiru/v2/x/oracle/types"
 	"github.com/NibiruChain/nibiru/v2/x/sudo"
 	sudokeeper "github.com/NibiruChain/nibiru/v2/x/sudo/keeper"
@@ -130,12 +125,9 @@ var (
 		StakingModule{},
 		distr.AppModuleBasic{},
 		NewGovModuleBasic(
-			paramsclient.ProposalHandler,
 			upgradeclient.LegacyProposalHandler,
 			upgradeclient.LegacyCancelProposalHandler,
 		),
-		params.AppModuleBasic{},
-		CrisisModule{},
 		slashing.AppModuleBasic{},
 		feegrantmodule.AppModuleBasic{},
 		upgrade.AppModuleBasic{},
@@ -143,7 +135,6 @@ var (
 		authzmodule.AppModuleBasic{},
 		// native x/
 		evmmodule.AppModuleBasic{},
-		oraclemod.AppModuleBasic{},
 		epochsmod.AppModuleBasic{},
 		mintmod.AppModuleBasic{},
 		sudomodule.AppModuleBasic{},
@@ -265,8 +256,6 @@ func NewNibiruApp(
 			stakingtypes.StoreKey,
 			distrtypes.StoreKey,
 			slashingtypes.StoreKey,
-			crisistypes.StoreKey,
-			paramstypes.StoreKey,
 			authzkeeper.StoreKey,
 			feegrant.StoreKey,
 			evidencetypes.StoreKey,
@@ -282,7 +271,6 @@ func NewNibiruApp(
 			// panics at load.
 			consensustypes.StoreKey,
 			epochs.StoreKey,
-			oracletypes.StoreKey,
 			mint.StoreKey,
 			sudo.StoreKey,
 			evm.StoreKey,
@@ -292,7 +280,6 @@ func NewNibiruApp(
 		),
 		tkeys: sdk.NewTransientStoreKeys(
 			bankTransientKey,
-			paramsTransientKey,
 			evm.TransientKey,
 		),
 	}
@@ -337,19 +324,18 @@ func NewNibiruApp(
 	modules := append(app.sdkModules(appOpts),
 		auth.NewAppModule(app.appCodec, app.AccountKeeper, authsims.RandomGenesisAccounts, nil),
 		bank.NewAppModule(app.appCodec, app.BankKeeper, app.AccountKeeper, nil),
-		gov.NewAppModule(app.appCodec, app.GovKeeper, app.AccountKeeper, app.BankKeeper, app.getSubspace(govtypes.ModuleName)),
+		gov.NewAppModule(app.appCodec, app.GovKeeper, app.AccountKeeper, app.BankKeeper, nil),
 		upgrade.NewAppModule(app.UpgradeKeeper),
 
 		// Nibiru modules
 		epochsmod.NewAppModule(app.appCodec, app.EpochsKeeper),
-		oraclemod.NewAppModule(app.appCodec, app.OracleKeeper),
 		mintmod.NewAppModule(app.InflationKeeper, app.AccountKeeper),
 		sudomodule.NewAppModule(app.appCodec, app.SudoKeeper),
 		evmmodule.NewAppModule(app.EvmKeeper, app.AccountKeeper),
 		genmsg.NewAppModule(app.MsgServiceRouter()),
 
 		// wasm
-		wasm.NewAppModule(app.appCodec, &app.WasmKeeper, app.StakingKeeper, app.AccountKeeper, app.BankKeeper, app.MsgServiceRouter(), app.getSubspace(wasmtypes.ModuleName)),
+		wasm.NewAppModule(app.appCodec, &app.WasmKeeper, app.StakingKeeper, app.AccountKeeper, app.BankKeeper, app.MsgServiceRouter(), nil),
 		devgas.NewAppModule(app.DevGasKeeper, app.AccountKeeper),
 		tokenfactory.NewAppModule(app.TokenFactoryKeeper, app.AccountKeeper),
 		consensusmodule.NewAppModule(app.ConsensusKeeper),
@@ -374,6 +360,7 @@ func NewNibiruApp(
 	// Register the custom EthAccount interface so auth genesis accounts can be
 	// decoded and persisted by the account keeper.
 	eth.RegisterInterfaces(app.interfaceRegistry)
+	RegisterRetiredTypes(app.legacyAmino, app.interfaceRegistry)
 
 	// load state streaming if enabled
 	if _, _, err := streaming.LoadStreamingServices(app.BaseApp, appOpts, app.appCodec, logger, app.kvStoreKeys()); err != nil {
@@ -382,8 +369,6 @@ func NewNibiruApp(
 	}
 
 	/****  Module Options ****/
-
-	app.ModuleManager.RegisterInvariants(app.crisisKeeper)
 
 	app.setupUpgrades()
 
@@ -395,7 +380,7 @@ func NewNibiruApp(
 	// NOTE: this is not required apps that don't use the simulator for fuzz testing
 	// transactions
 	overrideModules := map[string]module.AppModuleSimulation{
-		authtypes.ModuleName: auth.NewAppModule(app.appCodec, app.AccountKeeper, authsims.RandomGenesisAccounts, app.getSubspace(authtypes.ModuleName)),
+		authtypes.ModuleName: auth.NewAppModule(app.appCodec, app.AccountKeeper, authsims.RandomGenesisAccounts, nil),
 	}
 	app.sm = module.NewSimulationManagerFromAppModules(app.ModuleManager.Modules, overrideModules)
 
@@ -614,17 +599,6 @@ func (app *NibiruApp) registerRuntimeServices() error {
 	}
 	reflectionv1.RegisterReflectionServiceServer(app.GRPCQueryRouter(), reflectionSvc)
 	return nil
-}
-
-// getSubspace returns a param subspace for a given module name.
-//
-// NOTE: This is solely to be used for testing purposes.
-func (app *NibiruApp) getSubspace(moduleName string) paramstypes.Subspace {
-	subspace, ok := app.paramsKeeper.GetSubspace(moduleName)
-	if !ok {
-		panic(fmt.Errorf("failed to get subspace for module: %s", moduleName))
-	}
-	return subspace
 }
 
 // SimulationManager implements the SimulationApp interface

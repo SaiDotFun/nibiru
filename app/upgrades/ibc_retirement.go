@@ -12,6 +12,6 @@ var UpgradeIBCRetirement = Upgrade{
 	Handler:     DefaultUpgradeHandler{},
 	StoreUpgrades: store.StoreUpgrades{Deleted: []string{
 		"transfer", "feeibc", "ibc", "icahost", "icacontroller", "08-wasm",
-		"capability",
+		"capability", "params",
 	}},
 }
