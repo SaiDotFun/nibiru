@@ -202,7 +202,9 @@ impl WasmHost {
                 .map(|()| vec![]),
             None => match encode(contract, msg) {
                 Ok(None) => Ok(vec![]),
-                Ok(Some(msg)) => self.run_any(ctx, state, contract, &msg),
+                Ok(Some(msg)) => {
+                    self.run_any(&ctx.without_signer(), state, contract, &msg)
+                }
                 Err(error) => Err(error),
             },
         };
@@ -257,7 +259,8 @@ impl WasmHost {
             });
         }
         let result = self.chain.role_effect(
-            ctx,
+            &ctx.without_signer(),
+            ctx.signer,
             state.store,
             state.gas,
             &mut events,

@@ -293,6 +293,7 @@ impl Chain for NodeChain {
     fn role_effect(
         &self,
         ctx: &Ctx,
+        signer: Option<&[u8]>,
         store: &mut dyn KvWrite,
         gas: &mut dyn GasMeter,
         events: &mut Vec<Event>,
@@ -300,7 +301,7 @@ impl Chain for NodeChain {
         msg: &RawValue,
     ) -> wasm::Result<()> {
         let host = self.wasm_host()?;
-        apply_role_effect(&host, ctx, store, gas, events, role, msg)
+        apply_role_effect(&host, ctx, signer, store, gas, events, role, msg)
     }
 }
 

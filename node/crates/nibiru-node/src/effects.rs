@@ -106,6 +106,7 @@ impl EffectCoin {
 pub(crate) fn apply_role_effect(
     host: &WasmHost,
     ctx: &Ctx,
+    signer: Option<&[u8]>,
     store: &mut dyn KvWrite,
     gas: &mut dyn GasMeter,
     events: &mut Vec<Event>,
@@ -126,7 +127,7 @@ pub(crate) fn apply_role_effect(
     });
     run_hooks(host, ctx, store, gas, events, &hooks.collect::<Vec<_>>())?;
     for effect in &msg.staking {
-        apply_effect(ctx.signer(), store, gas, events, effect)?;
+        apply_effect(signer, store, gas, events, effect)?;
     }
     Ok(())
 }
