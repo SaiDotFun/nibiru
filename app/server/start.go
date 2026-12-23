@@ -40,6 +40,7 @@ import (
 	abciserver "github.com/NibiruChain/nibiru/v2/bft/abci/server"
 	tcmd "github.com/NibiruChain/nibiru/v2/bft/cmd/nibiru-bft/commands"
 	cmtcfg "github.com/NibiruChain/nibiru/v2/bft/config"
+	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	tmos "github.com/NibiruChain/nibiru/v2/bft/libs/os"
 	"github.com/NibiruChain/nibiru/v2/bft/node"
 	"github.com/NibiruChain/nibiru/v2/bft/p2p"
@@ -341,10 +342,25 @@ func openAppDB(ctx *sdkserver.Context, home string) (dbm.DB, error) {
 	return flatshadow.OpenStore(dataDir, ctx.Config.StateSync.Enable, ctx.Logger)
 }
 
-func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
+// recordCleanStop lets the next start remove the originals of converted
+// databases. stopErr is what the node returned: a signal is a clean stop.
+func recordCleanStop(logger log.Logger, home string, stopErr error, committedBlock bool) {
+	if _, stopped := stopErr.(sdkserver.ErrorCode); !stopped || !committedBlock {
+		return
+	}
+	if err := dbconvert.MarkCleanStop(home); err != nil {
+		logger.Error("failed to record the clean stop", "error", err.Error())
+	}
+}
+
+func startStandAlone(ctx *sdkserver.Context, opts StartOptions) (err error) {
 	addr := ctx.Viper.GetString(Address)
 	transport := ctx.Viper.GetString(Transport)
 	home := ctx.Viper.GetString(flags.FlagHome)
+
+	// Registered first, so it runs after the database has closed.
+	committedBlock := false
+	defer func() { recordCleanStop(ctx.Logger, home, err, committedBlock) }()
 
 	db, err := openAppDB(ctx, home)
 	if err != nil {
@@ -400,13 +416,16 @@ func startStandAlone(ctx *sdkserver.Context, opts StartOptions) error {
 
 	svr.SetLogger(ctx.Logger.With("server", "abci"))
 
+	startHeight := app.CommitMultiStore().LastCommitID().Version
+	defer func() { committedBlock = app.CommitMultiStore().LastCommitID().Version > startHeight }()
+
 	err = svr.Start()
 	if err != nil {
 		tmos.Exit(err.Error())
 	}
 
 	defer func() {
-		if err = svr.Stop(); err != nil {
+		if err := svr.Stop(); err != nil {
 			tmos.Exit(err.Error())
 		}
 	}()
@@ -423,13 +442,7 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 
 	// Registered first, so it runs after every database has closed.
 	committedBlock := false
-	defer func() {
-		if _, stopped := err.(sdkserver.ErrorCode); stopped && committedBlock {
-			if err := dbconvert.MarkCleanStop(home); err != nil {
-				logger.Error("failed to record the clean stop", "error", err.Error())
-			}
-		}
-	}()
+	defer func() { recordCleanStop(logger, home, err, committedBlock) }()
 
 	db, err := openAppDB(ctx, home)
 	if err != nil {
