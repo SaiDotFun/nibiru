@@ -1,8 +1,10 @@
 //! `nibiru-bft-node [--validator] HOME` runs a node home that Go's `init` made,
 //! on the application at `proxy_app`. Without the flag it only follows the chain.
 
+mod log;
+
 use std::future::Future;
-use std::io::{stderr, ErrorKind, IsTerminal};
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -17,13 +19,6 @@ const RETRY: Duration = Duration::from_secs(3);
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let log = tracing_subscriber::fmt().with_writer(stderr);
-    if stderr().is_terminal() {
-        log.init();
-    } else {
-        // No color codes in a log file or a service manager's journal.
-        log.with_ansi(false).init();
-    }
     match run().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
@@ -42,6 +37,7 @@ async fn run() -> Result<()> {
         _ => return Err("usage: nibiru-bft-node [--validator] HOME".into()),
     };
     let config = Config::load(&PathBuf::from(home))?;
+    log::init(&config.base.log_level, &config.base.log_format)?;
     let app = Arc::new(connect(&config.base.proxy_app, RETRY).await?);
     let mut node = Node::start(&config, app, role).await?;
     tokio::select! {
