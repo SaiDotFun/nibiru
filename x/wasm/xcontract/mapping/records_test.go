@@ -1,6 +1,10 @@
 package mapping_test
 
 import (
+	"encoding/binary"
+	"os"
+	"runtime"
+	"strconv"
 	"testing"
 	"time"
 
@@ -12,6 +16,7 @@ import (
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	stakingkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/keeper"
 	stakingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/types"
+	"github.com/NibiruChain/nibiru/v2/x/mint"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testutil"
 	wasmtestdata "github.com/NibiruChain/nibiru/v2/x/wasm/testdata"
@@ -96,6 +101,8 @@ func TestRecordsAfterBlocks(t *testing.T) {
 	short := 60 * time.Second
 	gp.VotingPeriod, gp.MaxDepositPeriod = &short, &short
 	require.NoError(t, nibiru.GovKeeper.SetParams(ctx, gp))
+	populateInBlock = true // the blocks below run the EVM's EndBlock
+	t.Cleanup(func() { populateInBlock = false })
 	ctx, _, val2 := populate(t, nibiru, ctx)
 
 	staking := stakingkeeper.NewMsgServerImpl(nibiru.StakingKeeper)
@@ -148,7 +155,7 @@ func TestRecordsAfterBlocks(t *testing.T) {
 	t.Logf("after 60 blocks: proposal 1 %s, proposal 2 present %v, %d votes missed by %s",
 		p1.Status, p2found, missed, val2)
 
-	report, err := mapping.MapAll(stores(nibiru, ctx), nil, func(string) mapping.Sink { return func(_, _ []byte) error { return nil } })
+	report, err := mapping.Verify(stores(nibiru, ctx), nil)
 	require.NoError(t, err)
 	t.Logf("missed slots carried: %d, unbonding tokens: %s", report.Slashing.MissedSlots, report.Staking.NotBonded)
 
@@ -177,4 +184,56 @@ func TestRecordsAfterBlocks(t *testing.T) {
 		require.NoError(t, c.Activate(ctx), mod.name)
 		t.Logf("%-12s %5d records, walk %v, activate %v", mod.name, count, walk, time.Since(start))
 	}
+}
+
+// TestBankActivationScale activates x-bank's records for M16_BANK_ACCOUNTS
+// funded accounts and logs time and peak heap: xcontract keeps every
+// imported record in the cache store until commit and reads each back.
+func TestBankActivationScale(t *testing.T) {
+	n, _ := strconv.Atoi(os.Getenv("M16_BANK_ACCOUNTS"))
+	if n == 0 {
+		t.Skip("set M16_BANK_ACCOUNTS")
+	}
+	nibiru, ctx := testapp.NewNibiruTestAppAndContextPreXConsensus()
+	coin := sdk.NewInt64Coin("unibi", 7)
+	require.NoError(t, nibiru.BankKeeper.MintCoins(ctx, mint.ModuleName, sdk.NewCoins(sdk.NewInt64Coin("unibi", 7*int64(n)))))
+	for i := range n {
+		addr := sdk.AccAddress(binary.BigEndian.AppendUint64([]byte("m16-scale-acct"), uint64(i)))
+		require.NoError(t, nibiru.BankKeeper.SendCoinsFromModuleToAccount(ctx, mint.ModuleName, addr, sdk.NewCoins(coin)))
+	}
+	key := nibiru.UnsafeFindStoreKey("bank")
+	records := mapping.BankRecords(key, nil)
+	count := 0
+	require.NoError(t, records(ctx, func(_, _ []byte) error { count++; return nil }))
+
+	runtime.GC()
+	var base, ms runtime.MemStats
+	runtime.ReadMemStats(&base)
+	peak := base.HeapInuse
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(20 * time.Millisecond):
+				runtime.ReadMemStats(&ms)
+				peak = max(peak, ms.HeapInuse)
+			}
+		}
+	}()
+	start := time.Now()
+	c := xcontract.Contract[xcontract.None]{
+		Wasm: &nibiru.WasmKeeper, Role: "x/m16_bank", Label: "x-m16-bank",
+		Creator: authtypes.NewModuleAddress("x-m16-bank"),
+		Code:    wasmtestdata.ReflectContractWasm, Store: key, Records: records,
+	}
+	err := c.Activate(ctx)
+	close(stop)
+	<-done
+	require.NoError(t, err)
+	t.Logf("bank: %d accounts, %d records, activate %v, peak heap +%d MiB",
+		n, count, time.Since(start), (peak-base.HeapInuse)>>20)
 }
