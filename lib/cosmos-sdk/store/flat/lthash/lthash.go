@@ -210,6 +210,11 @@ func Scan(r flat.Reader, store string) (sum Summary, err error) {
 	if err != nil {
 		return Summary{}, err
 	}
+	return scan(it, store)
+}
+
+// scan reads it to the end and closes it.
+func scan(it flat.Iterator, store string) (sum Summary, err error) {
 	parts := make([]Summary, runtime.GOMAXPROCS(0))
 	batches := make(chan []flat.Change)
 	var wg sync.WaitGroup
@@ -268,9 +273,13 @@ func Verify(r flat.Reader, want map[string]Summary) error {
 			return fmt.Errorf("store %q: %w", store, err)
 		}
 		if stored := want[store]; got != stored {
-			return fmt.Errorf("%w: store %q at height %d: records give checksum %x, the stored summary %x",
-				flat.ErrCorrupt, store, r.Height(), got.Checksum(), stored.Checksum())
+			return fmt.Errorf("height %d: %w", r.Height(), mismatch(store, got, stored))
 		}
 	}
 	return nil
+}
+
+func mismatch(store string, got, stored Summary) error {
+	return fmt.Errorf("%w: store %q: records give checksum %x, the stored summary %x",
+		flat.ErrCorrupt, store, got.Checksum(), stored.Checksum())
 }
