@@ -3,9 +3,10 @@
 // from the repo root:
 //
 //	go run ./node/crates/ante/testdata/gen > node/crates/ante/testdata/ante.json
+//	go run ./node/crates/ante/testdata/gen -json > node/crates/ante/testdata/contract_json.json
 //
 // With -random 3000 -seed 7 it writes random cases instead. Replay those by
-// setting ANTE_VECTORS to the file. When one differs, add it to main as a named
+// setting ANTE_VECTORS to the file, or CONTRACT_JSON with -json. When one differs, add it to main as a named
 // case.
 package main
 
@@ -507,7 +508,14 @@ func ethKey(name string) *ethsecp256k1.PrivKey {
 func main() {
 	count := flag.Int("random", 0, "write this many random cases instead of the fixed ones")
 	seed := flag.Int64("seed", 1, "seed of the random cases")
+	jsonOnly := flag.Bool("json", false, "write contract messages for contract_json.json instead")
 	flag.Parse()
+	if *jsonOnly {
+		if err := json.NewEncoder(os.Stdout).Encode(documents(*count, *seed)); err != nil {
+			panic(err)
+		}
+		return
+	}
 	chain, ctx := testapp.NewNibiruTestAppAndContext()
 	ctx = ctx.WithBlockTime(time.Unix(1_700_000_000, 0))
 	chain.UpgradeKeeper.EnableMessageValidation(ctx.WithBlockHeight(1))

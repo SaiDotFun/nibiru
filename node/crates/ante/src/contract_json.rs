@@ -1,6 +1,9 @@
 use nibiru_node_fees::{Error, Result};
 use serde::de::IgnoredAny;
 
+/// The deepest nesting that Go's JSON parser accepts.
+const MAX_DEPTH: usize = 10_000;
+
 /// Checks a contract message: JSON syntax, valid Unicode, and unique keys in
 /// each object. Contracts and Go disagree on what the other two mean, so the
 /// chain refuses them. Does not recurse, because the depth is the sender's.
@@ -43,6 +46,9 @@ pub fn validate_contract_json(json: &[u8]) -> Result<()> {
             }
             _ => {}
         }
+        if open.len() > MAX_DEPTH {
+            return Err(invalid("exceeded max depth"));
+        }
         i += 1;
     }
     Ok(())
@@ -60,38 +66,41 @@ fn invalid(why: &str) -> Error {
 mod tests {
     use super::*;
 
+    use base64::prelude::{Engine, BASE64_STANDARD};
+
+    #[derive(serde::Deserialize)]
+    struct Document {
+        json: String,
+        ok: bool,
+    }
+
+    /// `CONTRACT_JSON` names another file to compare, such as random cases.
     #[test]
     fn accepts_and_rejects_what_go_does() {
-        let deep = [vec![b'['; 100_000], vec![b']'; 100_000]].concat();
-        for ok in [
-            r#"{"a":[{"label":"\ud83d\ude00"},{"label":"café"}]}"#.as_bytes(),
-            br#"{"a":{"a":1},"b":["a","a"]}"#,
-            br#" "a:" "#,
-            br#"{"k":"\\","l":"\""}"#,
-        ] {
-            assert!(
-                validate_contract_json(ok).is_ok(),
-                "{}",
-                String::from_utf8_lossy(ok)
-            );
+        let text = match std::env::var("CONTRACT_JSON") {
+            Ok(path) => std::fs::read_to_string(path).unwrap(),
+            Err(_) => include_str!("../testdata/contract_json.json").into(),
+        };
+        let documents: Vec<Document> = serde_json::from_str(&text).unwrap();
+        let mut wrong = vec![];
+        for d in &documents {
+            let json = BASE64_STANDARD.decode(&d.json).unwrap();
+            if validate_contract_json(&json).is_ok() != d.ok {
+                let start = &json[..json.len().min(200)];
+                let text = String::from_utf8_lossy(start);
+                wrong.push(format!("{} bytes, Go {}: {text}", json.len(), d.ok));
+            }
         }
-        for bad in [
-            &b""[..],
-            br#"{"a":"#,
-            b"\"\xff\"",
-            br#""\ud800""#,
-            br#"{"\udc00":1}"#,
-            br#"{"a":1,"a":2}"#,
-            br#"{"a":1, "\u0061" : 2}"#,
-            b"{} {}",
-            b"01",
-        ] {
-            assert!(
-                validate_contract_json(bad).is_err(),
-                "{}",
-                String::from_utf8_lossy(bad)
-            );
-        }
-        let _ = validate_contract_json(&deep); // must not overflow the stack
+        let list = wrong.join("\n");
+        assert!(wrong.is_empty(), "{} differences\n{list}", wrong.len());
+    }
+
+    #[test]
+    fn nests_as_deep_as_go() {
+        let nested = |n| [vec![b'['; n], vec![b']'; n]].concat();
+        assert!(validate_contract_json(&nested(10_000)).is_ok());
+        assert!(validate_contract_json(&nested(10_001)).is_err());
+        // Must not overflow the stack.
+        assert!(validate_contract_json(&nested(1_000_000)).is_err());
     }
 }
