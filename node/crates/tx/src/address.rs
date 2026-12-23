@@ -157,7 +157,7 @@ pub(crate) fn eip55_bytes(b: &[u8]) -> Option<EthAddress> {
 }
 
 /// Mixed-case hex with the EIP-55 checksum.
-pub(crate) fn checksummed(address: &EthAddress) -> String {
+pub fn checksummed(address: &EthAddress) -> String {
     let lower: String = address.iter().map(|b| format!("{b:02x}")).collect();
     let hash = crate::eth::keccak(lower.as_bytes());
     let cased = lower.chars().enumerate().map(|(i, c)| {
