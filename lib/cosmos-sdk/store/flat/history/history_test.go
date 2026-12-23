@@ -236,6 +236,9 @@ func TestRandomHistoriesMatchModel(t *testing.T) {
 					store := testStores[rng.Intn(len(testStores))]
 					key := testKeys[rng.Intn(len(testKeys))]
 					if rng.Intn(3) == 0 {
+						store, key = "a", "a\x00" // changes in most blocks
+					}
+					if rng.Intn(3) == 0 {
 						delete(next[store], key)
 						continue
 					}
@@ -439,66 +442,86 @@ func TestIteratorOutlivesReader(t *testing.T) {
 	}
 }
 
-// BenchmarkRead measures a store of 100,000 keys where each of 1,000 blocks
-// changed 100, at the tip and at increasing distance from it.
+// BenchmarkRead reads a store of a million records, imported at height 1, after
+// 1,000 blocks that each changed 1,000. The first 100 keys change every block,
+// the others about once.
 func BenchmarkRead(b *testing.B) {
-	const keys, tip, perBlock = 100_000, 1_000, 100
+	const keys, hot, tip, perBlock = 1_000_000, 100, 1_001, 1_000
 	db, err := pebble.Open(b.TempDir(), &pebble.Options{})
 	must(b, err)
 	defer db.Close()
-	setOldest(b, db, 0)
 	rng := rand.New(rand.NewSource(1))
 	name := func(i int) []byte { return []byte(fmt.Sprintf("balance/%020d", i)) }
-	version := make([]int, keys)
 	value := func(i, v int) flat.Value {
 		return flat.Value{Present: true, Bytes: []byte(fmt.Sprintf("%0100d/%d", i, v))}
 	}
-	genesis := flat.StoreDelta{Store: "bank"}
+	batch := db.NewBatch()
 	for i := 0; i < keys; i++ {
-		genesis.Changes = append(genesis.Changes, flat.Change{Key: name(i), New: value(i, 0)})
+		must(b, batch.Set(flat.LiveKey("bank", name(i)), value(i, 0).Bytes, nil))
 	}
-	commit(b, db, flat.Delta{Height: 1, Stores: []flat.StoreDelta{genesis}})
+	must(b, batch.Commit(pebble.NoSync))
+	must(b, batch.Close())
+	setOldest(b, db, 1)
+	version := make([]int, keys)
 	for h := int64(2); h <= tip; h++ {
-		picked := rng.Perm(keys)[:perBlock]
-		sort.Ints(picked)
+		picked := map[int]bool{}
+		for i := 0; i < hot; i++ {
+			picked[i] = true
+		}
+		for len(picked) < perBlock {
+			picked[hot+rng.Intn(keys-hot)] = true
+		}
 		block := flat.StoreDelta{Store: "bank"}
-		for _, i := range picked {
+		for i := range picked {
 			version[i]++
 			block.Changes = append(block.Changes, flat.Change{
 				Key: name(i), Old: value(i, version[i]-1), New: value(i, version[i]),
 			})
 		}
+		sort.Slice(block.Changes, func(i, j int) bool {
+			return bytes.Compare(block.Changes[i].Key, block.Changes[j].Key) < 0
+		})
 		commit(b, db, flat.Delta{Height: h, Stores: []flat.StoreDelta{block}})
 	}
 	must(b, db.Flush())
+	b.Logf("database size %d MB", db.Metrics().DiskSpaceUsage()>>20)
 
 	for _, height := range []int64{tip, tip - 1, tip / 2, 1} {
 		r := reader(b, db, height)
-		b.Run(fmt.Sprintf("get/height=%d", height), func(b *testing.B) {
-			b.ReportAllocs()
-			for i := 0; i < b.N; i++ {
-				_, err := r.Get("bank", name(rng.Intn(keys)))
-				must(b, err)
-			}
-		})
-		for _, reverse := range []bool{false, true} {
-			b.Run(fmt.Sprintf("scan100/height=%d/reverse=%t", height, reverse), func(b *testing.B) {
+		for _, set := range []struct {
+			name      string
+			low, high int
+		}{{"cold", hot, keys}, {"hot", 0, hot}} {
+			label := fmt.Sprintf("back=%d/%s", tip-height, set.name)
+			b.Run("get/"+label, func(b *testing.B) {
 				b.ReportAllocs()
 				for i := 0; i < b.N; i++ {
-					start := rng.Intn(keys - 100)
-					got := 0
-					it, err := r.Iterator("bank", name(start), name(start+100), reverse)
+					got, err := r.Get("bank", name(set.low+rng.Intn(set.high-set.low)))
 					must(b, err)
-					for ; it.Valid(); it.Next() {
-						got++
-					}
-					must(b, it.Error())
-					must(b, it.Close())
-					if got != 100 {
-						b.Fatalf("scanned %d records", got)
+					if !got.Present {
+						b.Fatal("missing record")
 					}
 				}
 			})
+			for _, reverse := range []bool{false, true} {
+				b.Run(fmt.Sprintf("scan100/%s/reverse=%t", label, reverse), func(b *testing.B) {
+					b.ReportAllocs()
+					for i := 0; i < b.N; i++ {
+						start := set.low + rng.Intn(set.high-set.low-99)
+						got := 0
+						it, err := r.Iterator("bank", name(start), name(start+100), reverse)
+						must(b, err)
+						for ; it.Valid(); it.Next() {
+							got++
+						}
+						must(b, it.Error())
+						must(b, it.Close())
+						if got != 100 {
+							b.Fatalf("scanned %d records", got)
+						}
+					}
+				})
+			}
 		}
 		must(b, r.Close())
 	}

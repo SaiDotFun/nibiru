@@ -35,7 +35,7 @@ func openDB(t testing.TB, fs vfs.FS) *pebble.DB {
 
 func newDB(t testing.TB) *pebble.DB {
 	db := openDB(t, vfs.NewMem())
-	t.Cleanup(func() { _ = db.Close() })
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	return db
 }
 
@@ -43,7 +43,7 @@ func newDB(t testing.TB) *pebble.DB {
 func mount(t testing.TB, db *pebble.DB, names ...string) *Store {
 	t.Helper()
 	s := NewStore(db, log.NewNopLogger())
-	t.Cleanup(func() { _ = s.Close() })
+	t.Cleanup(func() { require.NoError(t, s.Close()) })
 	for _, name := range names {
 		s.MountStoreWithDB(types.NewKVStoreKey(name), types.StoreTypeIAVL, nil)
 	}
@@ -205,7 +205,7 @@ func TestModel(t *testing.T) {
 					require.NoError(t, s.RollbackToVersion(target))
 					states, hashes = states[:target+1], hashes[:target+1]
 				case action == 2 && tip > 1: // reopen an old height and replay
-					from := rng.Int63n(tip)
+					from := 1 + rng.Int63n(tip-1)
 					old := mount(t, db, names...)
 					require.NoError(t, old.LoadVersion(from))
 					requireState(t, states[from], old.kv)
@@ -350,6 +350,60 @@ func TestUpgradeEdgeCases(t *testing.T) {
 	require.Equal(t, lthash.Summary{}, sum)
 }
 
+func TestDeletedStoreCanBeAddedAgain(t *testing.T) {
+	db := newDB(t)
+	s := load(t, db, "a", "b")
+	set(s, "b", "old", "1")
+	first := commit(t, s)
+
+	s = mount(t, db, "a", "b")
+	require.NoError(t, s.LoadLatestVersionAndUpgrade(&types.StoreUpgrades{Deleted: []string{"b"}}))
+	commit(t, s)
+	s = load(t, db, "a")
+	commit(t, s)
+
+	s = mount(t, db, "a", "b")
+	require.NoError(t, s.LoadLatestVersionAndUpgrade(&types.StoreUpgrades{Added: []string{"b"}}))
+	requireState(t, state{"b": {}}, s.kv)
+	set(s, "b", "new", "2")
+	commit(t, s)
+
+	s = load(t, db, "a", "b")
+	requireState(t, state{"a": {}, "b": {"new": "2"}}, s.kv)
+	requireScannedHash(t, s)
+	requireVersion(t, s, 1, state{"b": {"old": "1"}})
+	requireVersion(t, s, 3, state{"b": {}})
+
+	require.Error(t, s.RollbackToVersion(2), "height 2 has no store b")
+	s = load(t, db, "a")
+	require.NoError(t, s.RollbackToVersion(1), "a committed store may stay unmounted")
+	s = load(t, db, "a", "b")
+	require.Equal(t, first, s.LastCommitID())
+	requireState(t, state{"a": {}, "b": {"old": "1"}}, s.kv)
+}
+
+func TestCloseReleasesReaders(t *testing.T) {
+	db := openDB(t, vfs.NewMem())
+	s := load(t, db, "bank")
+	bank := s.keysByName["bank"]
+	set(s, "bank", "a", "1")
+	commit(t, s)
+	past, err := s.CacheMultiStoreWithVersion(1)
+	require.NoError(t, err)
+	working := s.CacheMultiStore()
+
+	require.NoError(t, s.Close())
+	require.NoError(t, s.Close(), "closing twice is harmless")
+	require.NoError(t, db.Close(), "no snapshot is left open")
+	for _, branch := range []types.CacheMultiStore{past, working} {
+		store := branch.GetKVStore(bank)
+		require.PanicsWithError(t, errClosed.Error(), func() { store.Get([]byte("a")) })
+		require.PanicsWithError(t, errClosed.Error(), func() { store.Iterator(nil, nil) })
+	}
+	_, err = s.CacheMultiStoreWithVersion(1)
+	require.ErrorIs(t, err, errClosed)
+}
+
 func TestTransientAndMemoryStores(t *testing.T) {
 	s := mount(t, newDB(t), "bank")
 	trans, memory := types.NewTransientStoreKey("trans"), types.NewMemoryStoreKey("mem")
@@ -385,8 +439,9 @@ func TestInitialVersion(t *testing.T) {
 	require.Equal(t, int64(50), commit(t, s).Version)
 	require.Equal(t, int64(51), commit(t, s).Version, "an empty block commits too")
 	_, err := s.CacheMultiStoreWithVersion(7)
-	require.Error(t, err, "height 7 never existed")
-	require.Error(t, s.RollbackToVersion(49))
+	require.ErrorIs(t, err, flat.ErrPruned, "height 7 never existed")
+	require.ErrorIs(t, s.RollbackToVersion(49), flat.ErrPruned)
+	require.ErrorIs(t, mount(t, db, "bank").LoadVersion(0), flat.ErrPruned)
 	require.Equal(t, int64(51), load(t, db, "bank").LatestVersion())
 }
 
@@ -467,6 +522,14 @@ func TestPruningKeepsHashAndRecentHeights(t *testing.T) {
 	require.ErrorIs(t, pruned.RollbackToVersion(34), flat.ErrPruned)
 	require.NoError(t, pruned.RollbackToVersion(35))
 	requireState(t, states[35], pruned.kv)
+
+	// The prune command, on the store that kept everything.
+	require.NoError(t, kept.PruneStores(false, []int64{1, 2, 3, 30}))
+	_, err := kept.CacheMultiStoreWithVersion(30)
+	require.ErrorIs(t, err, flat.ErrPruned)
+	requireVersion(t, kept, 31, states[31])
+	require.NoError(t, kept.PruneStores(false, []int64{1000}))
+	requireVersion(t, kept, 40, states[40])
 }
 
 func TestQuery(t *testing.T) {
