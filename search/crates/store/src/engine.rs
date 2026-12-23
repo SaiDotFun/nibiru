@@ -87,6 +87,9 @@ pub(crate) fn storage(e: impl std::fmt::Display) -> Error {
     Error::Storage(e.to_string())
 }
 
+/// Used only when a table is created. fjall stores the options and reads them
+/// back on every open, so an existing index keeps its old ones until it is
+/// deleted and filled again.
 fn fjall_options(table: Table) -> fjall::KeyspaceCreateOptions {
     use fjall::config::{BlockSizePolicy, FilterPolicy, PinningPolicy};
     // Every table has its own write buffer, and full ones wait in memory until
@@ -183,5 +186,40 @@ impl Snapshot for FjallSnapshot {
             Ok((k.to_vec(), v.to_vec()))
         });
         Ok(if reverse { Box::new(entries.rev()) } else { Box::new(entries) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// If this fails after an update of fjall, new options may reach existing
+    /// indexes, and the comments that say otherwise are out of date.
+    #[test]
+    fn an_existing_table_keeps_its_first_options() {
+        let write = |table: &fjall::Keyspace| {
+            // About 6 MiB of random bytes, which fills several 1 MiB buffers.
+            let mut random = 1u64;
+            for i in 0..6000u32 {
+                let value = std::array::from_fn::<u8, 1024, _>(|_| {
+                    random = random.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    (random >> 56) as u8
+                });
+                table.insert(i.to_be_bytes(), value).unwrap();
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            table.table_count()
+        };
+        let with = |mib: u64| {
+            move || fjall::KeyspaceCreateOptions::default().max_memtable_size(mib << 20)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        for first in [1, 64] {
+            let path = dir.path().join(first.to_string());
+            let open = || fjall::Database::builder(&path).open().unwrap();
+            open().keyspace("t", with(first)).unwrap();
+            // Opened again with the other size.
+            let db = open();
+            let files = write(&db.keyspace("t", with(65 - first)).unwrap());
+            assert_eq!(files > 0, first == 1, "created with {first} MiB: {files} files");
+        }
     }
 }

@@ -48,6 +48,9 @@ pub struct Store<E> {
 }
 
 impl Store<Fjall> {
+    /// Opens an index, or creates it if there is none. An existing index keeps the
+    /// buffer sizes and pinning it was created with. To get those of a newer
+    /// version, delete the directory and let it fill again.
     pub fn open_fjall(path: impl AsRef<Path>, cache_bytes: u64) -> Result<Self> {
         Self::new(Fjall::open(path.as_ref(), cache_bytes)?)
     }
