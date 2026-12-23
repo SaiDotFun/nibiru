@@ -1,6 +1,6 @@
 use std::env::consts::{ARCH, OS};
 use std::fs::{File, TryLockError};
-use std::future::{pending, Future};
+use std::future::pending;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,6 +27,7 @@ use tokio::task::{spawn_blocking, JoinHandle};
 use tokio::time::timeout;
 
 use crate::config::duration;
+use crate::node::or_stop;
 use crate::{Config, Result};
 
 const MAINNET: &str = "cataclysm-1";
@@ -502,18 +503,6 @@ impl Validator {
             () = announcing => unreachable!("it never ends"),
         }
     }
-}
-
-/// Stops the switch if `part` fails.
-pub(crate) async fn or_stop(
-    switch: &Switch,
-    part: impl Future<Output = Result<()>>,
-) -> Result<()> {
-    let ended = part.await;
-    if ended.is_err() {
-        switch.stop().await;
-    }
-    ended
 }
 
 fn file_signer(config: &Config) -> Result<FileSigner> {
