@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"math/rand/v2"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -40,15 +41,15 @@ func (f *fuzzer) chance(percent int) bool { return f.rng.IntN(100) < percent }
 func random(r *recorder, seed uint64, count int, alice, bob, carol, authority sdk.AccAddress) {
 	f := &fuzzer{recorder: r, rng: rand.New(rand.NewPCG(seed, 0)), people: []sdk.AccAddress{alice, bob, carol}, authority: authority}
 	hackatom := r.store("x/wasm/testdata/hackatom.wasm.gzip", alice, nil)
-	reflect := r.store("x/wasm/testdata/reflect.wasm", alice, nil)
+	reflector := r.store("x/wasm/testdata/reflect.wasm", alice, nil)
 	burner := r.store("x/wasm/testdata/burner.wasm", alice, nil)
 	queue := r.store("lib/wasmvm/testdata/queue.wasm", alice, nil)
 	echo := r.store("node/crates/wasm-host/testdata/echo.wasm", alice, nil)
 	f.echo = r.instantiate("echo", echo, alice, obj{}, unibi(1_000_000), sdk.NewInt64Coin("uusd", 10_000))
-	f.codes = []uint64{hackatom, hackatom, reflect, burner, queue, 77}
+	f.codes = []uint64{hackatom, hackatom, reflector, burner, queue, 77}
 	f.queue = r.instantiate("queue", queue, alice, obj{})
 	for i := range 4 {
-		f.reflects = append(f.reflects, r.instantiate(fmt.Sprint("reflect ", i), reflect, alice, obj{}, unibi(1_000_000), sdk.NewInt64Coin("uusd", 10_000)))
+		f.reflects = append(f.reflects, r.instantiate(fmt.Sprint("reflect ", i), reflector, alice, obj{}, unibi(1_000_000), sdk.NewInt64Coin("uusd", 10_000)))
 	}
 	for i := 1; i < len(f.reflects); i++ {
 		r.execute("own the next reflect", f.reflects[i], alice, obj{"change_owner": obj{"owner": f.reflects[i-1]}})
@@ -185,7 +186,18 @@ func (f *fuzzer) step(name string) {
 	}
 	first, person := f.people[0], pick(f, f.people...)
 	gov := f.authority.String()
-	switch f.rng.IntN(29) {
+	switch f.rng.IntN(37) {
+	case 29, 30, 31:
+		f.execute(name+" typed echo", f.echo, person, f.hex(f.typed(reflect.TypeFor[wvm.ContractResult](), true)), limit)
+	case 32:
+		msg := f.typed(reflect.TypeFor[wvm.WasmMsg](), false)
+		f.execute(name+" typed echo", f.echo, person, f.hex(`{"ok":{"messages":[{"id":1,"reply_on":"error","msg":{"wasm":`+msg+`}}]}}`), limit)
+	case 33, 34:
+		f.sudo(name+" typed echo", f.echo, f.hex(f.typed(reflect.TypeFor[wvm.QueryRequest](), true)))
+	case 35:
+		f.sudo(name+" typed echo", f.echo, f.hex(`{"wasm":`+f.typed(reflect.TypeFor[wvm.WasmQuery](), false)+`}`))
+	case 36:
+		f.encodeText(name+" typed encode", f.typed(reflect.TypeFor[wvm.CosmosMsg](), true))
 	default:
 		f.execute(name+" reflect", f.reflects[0], pick(f, first, first, first, first, first, person), f.reflectCall(0), limit)
 	case 10, 11:
@@ -379,7 +391,11 @@ func (f *fuzzer) encode(name string) {
 		obj{"bank": obj{"send": obj{"to_address": f.address(), "amount": f.coins()}}},
 		obj{pick(f, "gov", "staking", "distribution", "bank", "wasm"): obj{}},
 	)
-	s := step{Name: name, Kind: "encode", Signer: f.echo, Value: []byte(f.text(msg))}
+	f.encodeText(name, f.text(msg))
+}
+
+func (f *fuzzer) encodeText(name, msg string) {
+	s := step{Name: name, Kind: "encode", Signer: f.echo, Value: []byte(msg)}
 	f.run(s, func(ctx sdk.Context) ([]byte, []sdk.Event, error) {
 		var parsed wvm.CosmosMsg
 		if err := json.Unmarshal(s.Value, &parsed); err != nil {
@@ -424,4 +440,93 @@ func (f *fuzzer) rawMessage(self string) obj {
 		value += field(10, source) + field(11, builder) + field(12, pick(f, "", "hash", "hash"))
 	}
 	return obj{"stargate": obj{"type_url": "/cosmwasm.wasm.v1.MsgStoreAndInstantiateContract", "value": []byte(value)}}
+}
+
+// typed writes JSON for a Go type, with fields that the type does not have but
+// others do. If wrong, one place holds a value that Go refuses.
+func (f *fuzzer) typed(t reflect.Type, wrong bool) string {
+	if t.Kind() == reflect.Pointer {
+		return f.typed(t.Elem(), wrong)
+	}
+	var good, bad []string
+	switch t.Kind() {
+	case reflect.Struct:
+		if wrong && (t.NumField() == 0 || f.chance(20)) {
+			return pick(f, "5", `"x"`, "[]", "true")
+		}
+		return f.typedStruct(t, wrong)
+	case reflect.Slice:
+		if t.Elem().Kind() == reflect.Uint8 {
+			good = []string{`"e30="`, `""`, "[123,125]"}
+			bad = []string{"5", "true", "{}", `"*"`, `"AAAAA"`, "[256]", `[1,"x"]`}
+			break
+		}
+		if wrong && f.chance(30) {
+			return pick(f, "5", `"x"`, "{}", "true")
+		}
+		items := []string{}
+		for range f.rng.IntN(3) {
+			items = append(items, f.typed(t.Elem(), false))
+		}
+		if wrong {
+			items = slices.Insert(items, f.rng.IntN(len(items)+1), f.typed(t.Elem(), true))
+		}
+		return "[" + strings.Join(items, ",") + "]"
+	case reflect.String:
+		good = []string{f.str(f.address()), `"unibi"`, `"1"`}
+		bad = []string{"5", "-1.5e3", "true", "[]", "{}"}
+	case reflect.Bool:
+		good, bad = []string{"true", "false"}, []string{"1", `"true"`, "[]", "{}"}
+	case reflect.Int: // the types that Go reads from a name
+		good = []string{`"never"`}
+		if t == reflect.TypeOf(wvm.Yes) {
+			good = []string{`"yes"`}
+		}
+		bad = []string{`"nope"`, "null", "5", "[]"}
+	default:
+		good = []string{"0", "1", "2", "3"}
+		bad = []string{"-1", "1.0", "1e1", "18446744073709551616", `"1"`, "true", "[]", "{}"}
+	}
+	if wrong {
+		return pick(f, bad...)
+	}
+	return pick(f, good...)
+}
+
+func (f *fuzzer) typedStruct(t reflect.Type, wrong bool) string {
+	fields, options := []reflect.StructField{}, 0
+	for i := range t.NumField() {
+		field := t.Field(i)
+		if field.Type == reflect.TypeFor[json.RawMessage]() {
+			continue // any JSON is right
+		}
+		if field.Type.Kind() == reflect.Pointer {
+			options++
+		}
+		fields = append(fields, field)
+	}
+	if options == len(fields) && options > 1 { // a Rust enum
+		fields = []reflect.StructField{pick(f, fields...)}
+	}
+	names := map[string]bool{}
+	for i := range t.NumField() {
+		name, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ",")
+		names[name] = true
+	}
+	out, bad := []string{}, f.rng.IntN(max(len(fields), 1))
+	for i, field := range fields {
+		name, options, _ := strings.Cut(field.Tag.Get("json"), ",")
+		text := f.typed(field.Type, wrong && i == bad)
+		if strings.HasPrefix(options, "string") { // a number in a string
+			text = pick(f, `"7"`, `"07"`, `"null"`, "null")
+			if wrong && i == bad {
+				text = pick(f, "7", `"+7"`, `"-1"`, `"x"`, `""`, `"18446744073709551616"`, "true", "{}")
+			}
+		}
+		out = append(out, f.key(name)+":"+text)
+	}
+	if other := pick(f, "admin", "salt", "amount", "validator", "denom", "address", "funds", "ibc_port"); !names[other] && f.chance(50) {
+		out = slices.Insert(out, f.rng.IntN(len(out)+1), fmt.Sprintf("%q:%s", other, pick(f, "5", `"x"`, "[]", "{}", "null", "true")))
+	}
+	return "{" + strings.Join(out, ",") + "}"
 }
