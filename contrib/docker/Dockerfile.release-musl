@@ -1,13 +1,19 @@
 # syntax=docker/dockerfile:1
 #
 # Build the Linux release candidate with the musl toolchain. The output stage
-# contains /nibiru, its /nibid symlink, and the wasmvm checksums, so
+# contains /nibiru, its /nibid symlink, and the WasmVM build records, so
 # `docker buildx build --output type=local` exports the exact binary that
 # passed the in-container checks.
+FROM rust:1.95.0-alpine@sha256:606fd313a0f49743ee2a7bd49a0914bab7deedb12791f3a846a34a4711db7ed2 AS rust
 FROM golang:1.27.0-alpine3.24@sha256:4c9fe60190a2a3350ddc51de80d0224b8a6698d12bdfc999fee45ea9d6c46dbc AS build
 
 ARG VERSION
 ARG TARGETARCH
+ARG NIBIRU_WASMVM_CRANELIFT=true
+ENV CARGO_HOME=/usr/local/cargo RUSTUP_HOME=/usr/local/rustup
+ENV PATH="/usr/local/cargo/bin:$PATH"
+COPY --from=rust /usr/local/cargo /usr/local/cargo
+COPY --from=rust /usr/local/rustup /usr/local/rustup
 
 RUN apk add --no-cache \
     bash \
@@ -15,24 +21,30 @@ RUN apk add --no-cache \
     git \
     jq \
     linux-headers \
-    wget \
-    perl
+    clang-dev clang-static llvm-dev llvm-static \
+    perl \
+    && ln -s /usr/lib/llvm*/bin/llvm-config /usr/local/bin/llvm-config
 
 WORKDIR /nibiru
 COPY . .
 
 RUN --mount=type=cache,id=go-modules,target=/go/pkg/mod \
     --mount=type=cache,id=go-build-${TARGETARCH},target=/root/.cache/go-build \
+    --mount=type=cache,id=wasmvm-registry,sharing=locked,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=nibid-wasmvm-${TARGETARCH},sharing=locked,target=/nibiru/lib/wasmvm/libwasmvm/target \
+    NIBIRU_WASMVM_NATIVE=true \
+    NIBIRU_WASMVM_CRANELIFT="$NIBIRU_WASMVM_CRANELIFT" \
     BUILDDIR=/out \
     TEMPDIR=/tmp/nibiru-temp \
     NIBID_STATIC_PIE=true \
     VERSION="$VERSION" \
     contrib/scripts/build-nibiru.sh --run --just-build \
     && mkdir -p /out/wasmvm \
-    && cp contrib/scripts/wasmvm-checksums.txt /out/wasmvm/checksums.txt \
-    && sha256sum \
-        /out/nibiru \
-        "/tmp/nibiru-temp/wasmvm/v1.13.2/lib/linux_${TARGETARCH}/libwasmvm_muslc.a"
+    && for lib in /tmp/nibiru-temp/wasmvm/source*/lib/linux_${TARGETARCH}; do \
+         cp "$lib/checksums.txt" "$lib/provenance.txt" /out/wasmvm/; \
+       done \
+    && apk info -v > /out/wasmvm/alpine-packages.txt \
+    && sha256sum /out/nibiru
 
 FROM scratch AS artifact
 COPY --from=build /out/ /

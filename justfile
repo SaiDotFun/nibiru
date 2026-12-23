@@ -24,6 +24,14 @@ build:
 
 alias b := build
 
+# Build Singlepass for development and compiler comparison tests.
+build-singlepass:
+    NIBIRU_WASMVM_CRANELIFT=false BUILDDIR="$PWD/build/singlepass" contrib/scripts/build-nibiru.sh --run --just-build
+
+# Build a Linux nibid with the vendored Cranelift runtime.
+build-cranelift:
+    NIBIRU_WASMVM_CRANELIFT=true BUILDDIR="$PWD/build/cranelift" contrib/scripts/build-nibiru.sh --run --just-build
+
 # Cleans the Go cache, modcache, and testcashe
 clean-cache:
     go clean -cache -testcache -modcache
@@ -134,6 +142,10 @@ go-lint:
 # Runs a Nibiru local network. Ex: "just localnet --run --help". Optional flags: --no-build --log-level [debug|info]
 localnet *PASS_FLAGS:
     bash x/cli/localnet.sh --run {{ PASS_FLAGS }}
+
+# Build and run a Cranelift localnet with a separate default node home.
+localnet-cranelift *PASS_FLAGS: build-cranelift
+    BINARY="$PWD/build/cranelift/nibid" NIBIRU_LOCALNET_HOME="${NIBIRU_LOCALNET_HOME:-$PWD/build/cranelift/localnet}" bash x/cli/localnet.sh --run {{ PASS_FLAGS }}
 
 # Reset and run a single-validator localnet with short blocks for integration tests.
 localnet-fast *PASS_FLAGS:
