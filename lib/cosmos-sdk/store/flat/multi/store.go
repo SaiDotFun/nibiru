@@ -73,8 +73,7 @@ type Store struct {
 	mu             sync.RWMutex // guards the fields below
 	stores         map[types.StoreKey]types.CommitKVStore
 	lastCommitInfo *types.CommitInfo // nil until loaded
-	lastCommitID   types.CommitID    // the source's at an imported height
-	imported       int64             // height of the import, or 0
+	source         types.CommitID    // IAVL's last commit, or zero
 
 	interBlockCache types.MultiStorePersistentCache
 	listeners       map[types.StoreKey][]types.WriteListener
@@ -349,7 +348,7 @@ func (s *Store) Commit() types.CommitID {
 	}
 	s.block.Store(delta.NewBlock(reader))
 	s.summaries, s.prepared, s.removed = p.summaries, nil, nil
-	s.lastCommitInfo, s.lastCommitID = &info, info.CommitID()
+	s.lastCommitInfo = &info
 	s.mu.Unlock()
 
 	if version == s.tip {
@@ -357,7 +356,7 @@ func (s *Store) Commit() types.CommitID {
 			panic(fmt.Errorf("prune: %w", err))
 		}
 	}
-	return info.CommitID()
+	return s.commitID(&info)
 }
 
 func (s *Store) write(p *prepared, info *types.CommitInfo) error {
@@ -377,7 +376,7 @@ func (s *Store) write(p *prepared, info *types.CommitInfo) error {
 			return err
 		}
 	}
-	if s.imported != 0 && info.Version == s.imported+1 {
+	if s.source.Version != 0 && info.Version == s.source.Version+1 {
 		if err := batch.Set(ActiveKey(), encodeHeight(info.Version), nil); err != nil {
 			return err
 		}
@@ -430,6 +429,15 @@ func putCommitInfo(batch *pebble.Batch, info *types.CommitInfo) error {
 	return nil
 }
 
+// commitID returns the ID that the next header carries. At the last height
+// committed on IAVL that is IAVL's.
+func (s *Store) commitID(info *types.CommitInfo) types.CommitID {
+	if info.Version != 0 && info.Version == s.source.Version {
+		return s.source
+	}
+	return info.CommitID()
+}
+
 // LastCommitID implements types.Committer. Before a load it has only the
 // version, which the upgrade store loader compares with the upgrade height.
 func (s *Store) LastCommitID() types.CommitID {
@@ -442,7 +450,7 @@ func (s *Store) LastCommitID() types.CommitID {
 		}
 		return types.CommitID{Version: latest}
 	}
-	return s.lastCommitID
+	return s.commitID(s.lastCommitInfo)
 }
 
 func (s *Store) storeCommitID(name string) types.CommitID {
