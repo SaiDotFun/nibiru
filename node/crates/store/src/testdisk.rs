@@ -5,6 +5,15 @@ use redb::{BackendError, StorageBackend};
 
 use crate::testutil::Rng;
 
+pub struct Held(Disk);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.state.lock().unwrap().hold = false;
+        self.0.released.notify_all();
+    }
+}
+
 #[derive(Clone, Debug)]
 enum Op {
     SetLen(usize),
@@ -51,10 +60,11 @@ impl Disk {
         self.state.lock().unwrap().budget = Some(ops);
     }
 
-    /// Makes every sync wait until this is called with `false`.
-    pub fn hold_syncs(&self, hold: bool) {
-        self.state.lock().unwrap().hold = hold;
-        self.released.notify_all();
+    /// Makes every sync wait until the result is dropped, also by a failing
+    /// test, which would otherwise wait for the sync forever.
+    pub fn hold_syncs(&self) -> Held {
+        self.state.lock().unwrap().hold = true;
+        Held(self.clone())
     }
 
     /// The disk as it might be found after losing power now.

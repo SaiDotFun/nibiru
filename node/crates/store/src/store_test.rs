@@ -306,7 +306,7 @@ fn blocks_can_be_read_while_they_sync_and_the_next_one_waits() {
     let rng = &mut Rng(6100);
     let (disk, model, batches) = blocks_to_lose(rng, 5);
     let store = open_disk(&disk).with_background_sync();
-    disk.hold_syncs(true);
+    let held = disk.hold_syncs();
     store.commit(4, batches[&4].clone()).unwrap();
     assert_eq!(store.head(), (4, hash_of(&model[&4])));
     assert_eq!(store.synced_height(), 3);
@@ -318,11 +318,12 @@ fn blocks_can_be_read_while_they_sync_and_the_next_one_waits() {
     assert_eq!(assert_recovers(&lost, &model, &batches, rng), 3);
 
     std::thread::scope(|scope| {
+        let held = held;
         let next = scope.spawn(|| store.commit(5, batches[&5].clone()));
         std::thread::sleep(std::time::Duration::from_millis(100));
         assert!(!next.is_finished());
         assert_eq!((store.height(), store.synced_height()), (4, 3));
-        disk.hold_syncs(false);
+        drop(held);
         assert_eq!(next.join().unwrap().unwrap(), hash_of(&model[&5]));
     });
     assert!(store.synced_height() >= 4);
@@ -335,10 +336,10 @@ fn a_failed_sync_stops_every_later_commit() {
     let rng = &mut Rng(6200);
     let (disk, model, batches) = blocks_to_lose(rng, 5);
     let store = open_disk(&disk).with_background_sync();
-    disk.hold_syncs(true);
+    let held = disk.hold_syncs();
     store.commit(4, batches[&4].clone()).unwrap();
     disk.fail_after(0);
-    disk.hold_syncs(false);
+    drop(held);
     for _ in 0..2 {
         assert!(matches!(store.sync(), Err(Error::Store(_))));
         let next = store.commit(5, batches[&5].clone());
@@ -347,6 +348,42 @@ fn a_failed_sync_stops_every_later_commit() {
     assert_eq!((store.height(), store.synced_height()), (4, 3));
     let after = disk.after_power_loss(rng);
     assert_eq!(assert_recovers(&after, &model, &batches, rng), 3);
+}
+
+#[test]
+fn closing_waits_for_the_running_sync() {
+    let rng = &mut Rng(6400);
+    let (disk, model, batches) = blocks_to_lose(rng, 4);
+    let store = open_disk(&disk).with_background_sync();
+    let held = disk.hold_syncs();
+    store.commit(4, batches[&4].clone()).unwrap();
+    std::thread::scope(|scope| {
+        let held = held;
+        let close = scope.spawn(|| drop(store));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!close.is_finished());
+        drop(held);
+    });
+    assert_eq!(assert_recovers(&disk, &model, &batches, rng), 4);
+}
+
+#[test]
+fn a_sync_from_another_thread_covers_the_block_it_saw() {
+    let rng = &mut Rng(6500);
+    let (disk, _, batches) = blocks_to_lose(rng, 60);
+    let store = open_disk(&disk).with_background_sync();
+    std::thread::scope(|scope| {
+        let run = scope.spawn(|| {
+            for (height, batch) in &batches {
+                store.commit(*height, batch.clone()).unwrap();
+            }
+        });
+        while !run.is_finished() {
+            let (height, _) = store.head();
+            store.sync().unwrap();
+            assert!(store.synced_height() >= height);
+        }
+    });
 }
 
 #[test]
@@ -641,12 +678,15 @@ fn an_upgrade_adds_and_removes_stores_at_its_first_commit() {
 
     let new = ["bank", "sudo"];
     assert!(FlatStore::from_db(db(), &new).is_err());
+    // Without block 2 a binary for height 3 must not start.
+    let early = FlatStore::upgrade_db(db(), &new, 3);
+    assert!(matches!(early, Err(Error::Invalid(_))));
     // A crash before the commit changes nothing, so it can be opened again.
     for _ in 0..2 {
-        let store = FlatStore::upgrade_db(db(), &new).unwrap();
+        let store = FlatStore::upgrade_db(db(), &new, 2).unwrap();
         assert_eq!((store.height(), store.app_hash()), (1, hash));
     }
-    let store = FlatStore::upgrade_db(db(), &new).unwrap();
+    let store = FlatStore::upgrade_db(db(), &new, 2).unwrap();
     assert!(store.next_app_hash(2, &Batch::from([set("ibc")])).is_err());
     assert!(store.commit(2, Batch::from([set("ibc")])).is_err());
     // Deleting a record of the removed store is allowed and makes no difference.
@@ -683,5 +723,11 @@ fn an_upgrade_adds_and_removes_stores_at_its_first_commit() {
 
     drop((table, store));
     assert_eq!(FlatStore::from_db(db(), &new).unwrap().app_hash(), hash);
-    assert_eq!(FlatStore::upgrade_db(db(), &new).unwrap().app_hash(), hash);
+    assert_eq!(
+        FlatStore::upgrade_db(db(), &new, 2).unwrap().app_hash(),
+        hash
+    );
+    // From the upgrade on, the list must be the committed one.
+    let old = FlatStore::upgrade_db(db(), &["bank", "ibc"], 2);
+    assert!(matches!(old, Err(Error::Invalid(_))));
 }

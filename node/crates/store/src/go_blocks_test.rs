@@ -101,7 +101,12 @@ fn replay(case: &Case) {
                         })
                         .collect();
                     drop(store);
-                    store = FlatStore::upgrade_db(db(&disk), &names).unwrap();
+                    store = FlatStore::upgrade_db(
+                        db(&disk),
+                        &names,
+                        first + i as u64,
+                    )
+                    .unwrap();
                 }
                 1 => {
                     drop(store);
