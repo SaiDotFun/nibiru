@@ -3,8 +3,6 @@ use nibiru_std::cw::{
 };
 use nibiru_std::cw_schema::{cw_serde, QueryResponses};
 
-use crate::import::ImportMsg;
-
 /// Activation writes parameters and proposals as storage records afterwards.
 #[cw_serde]
 pub struct InstantiateMsg {
@@ -55,11 +53,6 @@ pub enum ExecuteMsg {
     /// may send it. At the end of every block it repeats this until `closing`
     /// is unset and neither queue starts with an expired proposal.
     EndBlock {},
-}
-
-#[cw_serde]
-pub enum SudoMsg {
-    Import(ImportMsg),
 }
 
 #[cw_serde]

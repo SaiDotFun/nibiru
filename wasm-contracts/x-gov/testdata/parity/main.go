@@ -1,5 +1,5 @@
 // Command parity writes random governance states and the Go module's tally of
-// them. The x-gov contract imports each state and must reach the same result.
+// them. The x-gov contract must reach the same result from the same votes.
 //
 //	go run ./wasm-contracts/x-gov/testdata/parity -n 24 -seed 1 \
 //	  > wasm-contracts/x-gov/testdata/parity.json
