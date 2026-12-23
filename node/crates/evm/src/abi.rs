@@ -2,6 +2,7 @@
 //! and error texts of `accounts/abi` in geth. Callers see these texts as
 //! revert data.
 
+use crate::text;
 use revm::primitives::{keccak256, Address, U256};
 
 const WORD: usize = 32;
@@ -33,6 +34,7 @@ pub(crate) enum Value {
     Address(Address),
     Bool(bool),
     Uint(U256),
+    /// See [`crate::text`] for bytes that are not UTF-8.
     String(String),
     Bytes(Vec<u8>),
     List(Vec<Value>),
@@ -118,13 +120,9 @@ fn decode_one(t: Type, data: &[u8], at: usize) -> Result<Value, String> {
             U256::ONE => Value::Bool(true),
             _ => return Err("abi: improperly encoded boolean value".into()),
         },
-        // shortcut: bytes that are not UTF-8 become U+FFFD in error texts.
-        // No valid address or denom has them, so only the text can differ.
         Type::String => {
             let (start, size) = tail(data, head)?;
-            Value::String(
-                String::from_utf8_lossy(&data[start..start + size]).into_owned(),
-            )
+            Value::String(text::from_bytes(&data[start..start + size]))
         }
         Type::Bytes => {
             let (start, size) = tail(data, head)?;
@@ -298,7 +296,7 @@ pub(crate) fn encode(heads: &[Option<U256>], tails: &[Vec<u8>]) -> Vec<u8> {
 pub(crate) fn revert(reason: &str) -> Vec<u8> {
     [
         selector("Error(string)").to_vec(),
-        encode(&[None], &[bytes_tail(reason.as_bytes())]),
+        encode(&[None], &[bytes_tail(&text::to_bytes(reason))]),
     ]
     .concat()
 }

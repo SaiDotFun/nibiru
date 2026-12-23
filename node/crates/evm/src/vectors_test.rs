@@ -154,6 +154,16 @@ pub(crate) fn show(batch: &Batch) -> Vec<String> {
 }
 
 /// Returns a description of each transaction that differs.
+/// Go writes one U+FFFD into JSON for each byte that is not UTF-8.
+pub(crate) fn go_json(text: &str) -> String {
+    let mut out = String::new();
+    for chunk in crate::text_bytes(text).utf8_chunks() {
+        out.push_str(chunk.valid());
+        out.extend(chunk.invalid().iter().map(|_| '\u{fffd}'));
+    }
+    out
+}
+
 fn replay(text: &str) -> Vec<String> {
     let file: File = serde_json::from_str(text).unwrap();
     let mut state = MemStore::default();
@@ -177,7 +187,7 @@ fn replay(text: &str) -> Vec<String> {
             out.receipt.gas_used.to_string(),
             tx.gas_used.to_string(),
         );
-        check("error", out.receipt.vm_error, tx.vm_error.clone());
+        check("error", go_json(&out.receipt.vm_error), tx.vm_error.clone());
         check(
             "output",
             hex::encode_prefixed(&out.receipt.output),

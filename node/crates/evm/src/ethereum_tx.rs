@@ -7,6 +7,7 @@
 
 use crate::exec::{BlockConfig, Evm, Message, MessageError};
 use crate::layout::{self, EVM};
+use crate::text;
 use base64::Engine;
 use nibiru_node_fees::{self as fees, refund_gas, take_wei_block_delta};
 use nibiru_node_store::store_key;
@@ -44,6 +45,7 @@ pub struct EthereumTx {
 #[derive(Debug)]
 pub struct EthereumTxOutcome {
     pub gas_used: u64,
+    /// [`crate::text_bytes`] gives the bytes a Go node has.
     pub vm_error: String,
     /// Encoded `MsgEthereumTxResponse`.
     pub response: Vec<u8>,
@@ -151,20 +153,34 @@ pub fn execute_ethereum_tx(
         // The response has it, the events do not.
         vm_error = format!("{vm_error}: {last}");
     }
-    let response = proto::MsgEthereumTxResponse {
+    let response = encode_response(proto::MsgEthereumTxResponse {
         hash,
         logs,
         ret: receipt.output.0.clone(),
         vm_error: vm_error.clone(),
         gas_used,
-    };
+    });
     Ok(EthereumTxOutcome {
         gas_used,
         vm_error,
-        response: response.encode_to_vec(),
+        response,
         events,
         writes: store.into_batch(),
     })
+}
+
+/// Writes `vm_error` with the bytes it has in Go, which need not be UTF-8.
+fn encode_response(mut response: proto::MsgEthereumTxResponse) -> Vec<u8> {
+    let vm_error = text::to_bytes(&std::mem::take(&mut response.vm_error));
+    let gas_used = std::mem::take(&mut response.gas_used);
+    let mut out = response.encode_to_vec();
+    if !vm_error.is_empty() {
+        prost::encoding::bytes::encode(4, &vm_error, &mut out);
+    }
+    if gas_used != 0 {
+        prost::encoding::uint64::encode(5, &gas_used, &mut out);
+    }
+    out
 }
 
 fn tx_events(
@@ -312,6 +328,7 @@ fn json_string(s: &str) -> String {
             '<' | '>' | '&' | '\u{2028}' | '\u{2029}' | '\0'..='\u{1f}' => {
                 out.push_str(&format!("\\u{:04x}", c as u32))
             }
+            c if text::marked(c).is_some() => out.push_str("\\ufffd"),
             c => out.push(c),
         }
     }

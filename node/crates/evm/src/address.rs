@@ -1,27 +1,56 @@
-//! Why Go refuses a bech32 address. Callers see this text as revert data.
+//! Addresses in text, and why Go refuses them. Callers see the reason as revert
+//! data.
+
+use crate::text;
+use nibiru_node_fees::parse_bech32_address;
+use revm::primitives::{hex, Address};
 
 const CHARSET: &[u8] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
 
+/// `common.IsHexAddress`: the prefix is optional, and any case is fine.
+pub(crate) fn parse_hex(text: &str) -> Option<Address> {
+    let digits = text
+        .strip_prefix("0x")
+        .or_else(|| text.strip_prefix("0X"))
+        .unwrap_or(text);
+    // Checked first, because the decoder skips another prefix.
+    if digits.len() != 40 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(Address::from_slice(&hex::decode(digits).ok()?))
+}
+
+/// `sdk.AccAddressFromBech32`, with its error text.
+pub(crate) fn parse_bech32(text: &str) -> Result<Vec<u8>, String> {
+    parse_bech32_address(text).map_err(|_| bech32_error(text))
+}
+
 /// The error of `sdk.AccAddressFromBech32` for text that does not parse.
-pub(crate) fn bech32_error(text: &str) -> String {
+fn bech32_error(text: &str) -> String {
     if text.trim().is_empty() {
         return "empty address string is not allowed".into();
     }
     match decode_error(text) {
         Err(e) => format!("decoding bech32 failed: {e}"),
-        Ok(prefix) => {
+        Ok((prefix, _)) if prefix != "nibi" => {
             format!("invalid Bech32 prefix; expected nibi, got {prefix}")
+        }
+        Ok((_, 0)) => "addresses cannot be empty: unknown address".into(),
+        Ok((_, n)) => {
+            format!("address max length is 255, got {n}: unknown address")
         }
     }
 }
 
-/// Follows `btcutil/bech32`. Returns the prefix if the text itself is valid.
-fn decode_error(text: &str) -> Result<String, String> {
-    if !(8..=1023).contains(&text.len()) {
-        return Err(format!("invalid bech32 string length {}", text.len()));
+/// Follows `btcutil/bech32`. Returns the prefix and the payload's length
+/// if the text itself is valid.
+fn decode_error(text: &str) -> Result<(String, usize), String> {
+    let raw = text::to_bytes(text);
+    if !(8..=1023).contains(&raw.len()) {
+        return Err(format!("invalid bech32 string length {}", raw.len()));
     }
     let (mut lower, mut upper) = (false, false);
-    for b in text.bytes() {
+    for b in raw {
         if !(33..=126).contains(&b) {
             return Err(format!(
                 "invalid character in string: '{}'",
@@ -63,7 +92,7 @@ fn decode_error(text: &str) -> Result<String, String> {
     if spare > 4 || last & ((1 << spare) - 1) != 0 {
         return Err("invalid incomplete group".into());
     }
-    Ok(prefix.into())
+    Ok((prefix.into(), payload.len() * 5 / 8))
 }
 
 fn checksum(prefix: &str, payload: &[u32]) -> String {
@@ -101,7 +130,26 @@ mod tests {
     #[test]
     fn valid_text_passes_every_check() {
         let text = nibiru_node_fees::bech32_address(&[7; 20]);
-        assert_eq!(decode_error(&text), Ok("nibi".into()));
-        assert_eq!(decode_error(&text.to_uppercase()), Ok("nibi".into()));
+        assert_eq!(decode_error(&text), Ok(("nibi".into(), 20)));
+        assert_eq!(decode_error(&text.to_uppercase()), Ok(("nibi".into(), 20)));
+    }
+
+    #[test]
+    fn hex_takes_one_prefix_and_forty_digits() {
+        let digits = "ab".repeat(20);
+        let address = Some(Address::repeat_byte(0xab));
+        for good in
+            [digits.clone(), format!("0x{digits}"), format!("0X{digits}")]
+        {
+            assert_eq!(parse_hex(&good), address);
+        }
+        let (short, odd) = (&digits[2..], &digits[1..]);
+        for bad in [
+            format!("0x0x{short}"),
+            format!("0x{odd}"),
+            format!("{odd}g"),
+        ] {
+            assert_eq!(parse_hex(&bad), None, "{bad}");
+        }
     }
 }

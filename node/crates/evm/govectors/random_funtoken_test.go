@@ -5,10 +5,13 @@ import (
 	"math/big"
 	"math/rand"
 	"slices"
+	"strings"
 	"testing"
 
 	sdkmath "cosmossdk.io/math"
+	"github.com/ethereum/go-ethereum/accounts/abi"
 	gethcommon "github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
 
@@ -41,12 +44,26 @@ func randomFunToken(r *runner, rng *rand.Rand, count int) {
 	require.NoError(t, r.deps.EvmKeeper.FunTokens.SafeInsert(r.ctx, token, "utoken", false))
 	require.NoError(t, r.deps.EvmKeeper.FunTokens.SafeInsert(r.ctx, feeToken, "ufee", false))
 
+	// Tokens whose answers are odd texts.
+	odd := []byte(strings.Join(oddBytes, ""))
+	reason, err := abi.Arguments{{Type: abi.Type{T: abi.StringTy}}}.Pack(string(odd))
+	require.NoError(t, err)
+	oddOutput, oddRevert := addr(0xd001), addr(0xd002)
+	r.account(oddOutput, 1, answers(vm.RETURN, odd))
+	r.account(oddRevert, 1, answers(vm.REVERT, append([]byte{0x08, 0xc3, 0x79, 0xa0}, reason...)))
+	require.NoError(t, r.deps.EvmKeeper.FunTokens.SafeInsert(r.ctx, oddOutput, "uoutput", false))
+	require.NoError(t, r.deps.EvmKeeper.FunTokens.SafeInsert(r.ctx, oddRevert, "urevert", false))
+
 	holders := []gethcommon.Address{alice, bob, ghost}
 	for i := range int64(poolSize) {
 		holders = append(holders, addr(0xc000+i))
 	}
 	text := func() string {
 		a := g.addr()
+		if g.Intn(6) == 0 {
+			texts := malformedAddresses(r, a)
+			return texts[g.Intn(len(texts))]
+		}
 		switch g.Intn(12) {
 		case 0:
 			return "nobody"
@@ -62,10 +79,14 @@ func randomFunToken(r *runner, rng *rand.Rand, count int) {
 		}
 		return big.NewInt(1 + g.Int63n(40))
 	}
-	tokens := []gethcommon.Address{coinToken, coinToken, token, token, feeToken, nobody}
+	tokens := []gethcommon.Address{coinToken, coinToken, token, token, feeToken, nobody, oddOutput, oddRevert}
 	g.input = func() (input []byte) {
 		erc20 := tokens[g.Intn(len(tokens))]
 		denom := []string{"ucoin", "ucoin", "utoken", "unone"}[g.Intn(4)]
+		if g.Intn(8) == 0 {
+			denoms := malformedDenoms()
+			denom = denoms[g.Intn(len(denoms))]
+		}
 		switch g.Intn(10) {
 		case 0:
 			input = pack(fun, "balance", g.addr(), erc20)
@@ -80,7 +101,10 @@ func randomFunToken(r *runner, rng *rand.Rand, count int) {
 		case 7, 8:
 			input = pack(fun, "sendToEvm", denom, amount(), text())
 		default:
-			input = pack(fun, "bankMsgSend", text(), []string{"ucoin", "utoken", "unibi"}[g.Intn(3)], amount())
+			if denom == "unone" {
+				denom = "unibi"
+			}
+			input = pack(fun, "bankMsgSend", text(), denom, amount())
 		}
 		if g.Intn(25) == 0 {
 			input = input[:g.Intn(len(input))]
@@ -127,6 +151,24 @@ func randomFunToken(r *runner, rng *rand.Rand, count int) {
 	}
 	r.out.Txs = nil
 	r.begin()
+	// Every odd text once in every method that takes one.
+	one := big.NewInt(1)
+	each := func(kind string, i int, inputs ...[]byte) {
+		for j, data := range inputs {
+			r.run(tx{name: fmt.Sprintf("%s %d %d", kind, i, j), from: alice, to: &self, data: data, gas: plenty})
+		}
+	}
+	for i, s := range malformedAddresses(r, bob) {
+		each("address", i, pack(fun, "whoAmI", s), pack(fun, "sendToBank", token, one, s),
+			pack(fun, "sendToEvm", "ucoin", one, s), pack(fun, "bankMsgSend", s, "ucoin", one))
+	}
+	for i, s := range malformedDenoms() {
+		each("denom", i, pack(fun, "getErc20Address", s), pack(fun, "sendToEvm", s, one, bob.Hex()),
+			pack(fun, "bankMsgSend", bob.Hex(), s, one), pack(fun, "bankBalance", bob, s))
+	}
+	for i, a := range []gethcommon.Address{oddOutput, oddRevert} {
+		each("token", i, pack(fun, "balance", bob, a), pack(fun, "sendToBank", a, one, bob.Hex()))
+	}
 	for i := range count {
 		in := g.message()
 		in.name = fmt.Sprintf("random %d", i)
