@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 
 	sdkmath "cosmossdk.io/math"
@@ -497,7 +499,8 @@ func (m *stakingMapper) finish() (StakingTotals, error) {
 		return StakingTotals{}, fmt.Errorf("staking: no params")
 	}
 	m.totals.BondDenom = m.bondDenom
-	for op, v := range m.vals {
+	for _, op := range slices.Sorted(maps.Keys(m.vals)) {
+		v := m.vals[op]
 		name := sdk.ValAddress(op).String()
 		if !v.seenVal {
 			return StakingTotals{}, fmt.Errorf("staking: delegations or power for missing validator %s", name)

@@ -245,8 +245,6 @@ func digest(rs []record) [32]byte {
 func TestMapAllRejects(t *testing.T) {
 	nibiru, ctx := testapp.NewNibiruTestAppAndContext()
 	ctx, del, _ := populate(t, nibiru, ctx)
-	none := func(string) mapping.Sink { return func(_, _ []byte) error { return nil } }
-
 	cases := []struct {
 		name   string
 		break_ func(ctx sdk.Context)
@@ -269,15 +267,50 @@ func TestMapAllRejects(t *testing.T) {
 			v.DelegatorShares = v.DelegatorShares.Add(sdkmath.LegacyOneDec())
 			nibiru.StakingKeeper.SetValidator(ctx, v)
 		}, "delegations hold"},
-		{"pool differs from bonded tokens", func(ctx sdk.Context) {
-			bond := nibiru.StakingKeeper.BondDenom(ctx)
-			require.NoError(t, testapp.FundModuleAccount(nibiru.BankKeeper, ctx,
-				stakingtypes.BondedPoolName, sdk.NewCoins(sdk.NewInt64Coin(bond, 1))))
+		{"bonded pool short of bonded tokens", func(ctx sdk.Context) {
+			for _, v := range nibiru.StakingKeeper.GetAllValidators(ctx) {
+				if v.IsBonded() {
+					v.Tokens = v.Tokens.AddRaw(1)
+					nibiru.StakingKeeper.SetValidator(ctx, v)
+					return
+				}
+			}
 		}, "bonded pool holds"},
-		{"gov account differs from deposits", func(ctx sdk.Context) {
-			require.NoError(t, testapp.FundModuleAccount(nibiru.BankKeeper, ctx,
-				"gov", sdk.NewCoins(sdk.NewInt64Coin("unibi", 1))))
-		}, "gov account holds"},
+		{"distribution account short of the community pool", func(ctx sdk.Context) {
+			pool := nibiru.DistrKeeper.GetFeePool(ctx)
+			pool.CommunityPool = pool.CommunityPool.Add(sdk.NewInt64DecCoin("unibi", 1))
+			nibiru.DistrKeeper.SetFeePool(ctx, pool)
+		}, "distribution account holds"},
+		{"last total power off", func(ctx sdk.Context) {
+			total := nibiru.StakingKeeper.GetLastTotalPower(ctx)
+			nibiru.StakingKeeper.SetLastTotalPower(ctx, total.AddRaw(1))
+		}, "last total power is"},
+		{"tokenfactory denom missing from the creator index", func(ctx sdk.Context) {
+			store := ctx.KVStore(nibiru.UnsafeFindStoreKey("tokenfactory"))
+			it := storetypes.KVStorePrefixIterator(store, tftypes.KeyPrefixCreatorIndexer.Prefix())
+			var keys [][]byte
+			for ; it.Valid(); it.Next() {
+				keys = append(keys, append([]byte{}, it.Key()...))
+			}
+			it.Close()
+			require.NotEmpty(t, keys)
+			for _, k := range keys {
+				store.Delete(k)
+			}
+		}, "creator index"},
+		{"open proposal lost its deposits", func(ctx sdk.Context) {
+			store := ctx.KVStore(nibiru.UnsafeFindStoreKey("gov"))
+			it := storetypes.KVStorePrefixIterator(store, []byte{0x10})
+			var keys [][]byte
+			for ; it.Valid(); it.Next() {
+				keys = append(keys, append([]byte{}, it.Key()...))
+			}
+			it.Close()
+			require.NotEmpty(t, keys)
+			for _, k := range keys {
+				store.Delete(k)
+			}
+		}, "deposits sum to"},
 		{"missed counter differs from slots", func(ctx sdk.Context) {
 			sk := slashing(nibiru)
 			for _, v := range nibiru.StakingKeeper.GetAllValidators(ctx) {
@@ -312,12 +345,29 @@ func TestMapAllRejects(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			cache, _ := ctx.CacheContext()
-			_, err := mapping.MapAll(stores(nibiru, cache), nil, none)
+			_, err := mapping.Verify(stores(nibiru, cache), nil)
 			require.NoError(t, err, "clean state must map")
 			tc.break_(cache)
-			_, err = mapping.MapAll(stores(nibiru, cache), nil, none)
+			_, err = mapping.Verify(stores(nibiru, cache), nil)
 			require.ErrorContains(t, err, tc.want)
 		})
+	}
+}
+
+// TestReconcileSurplus: anyone can pay gov by bank send, and EVM transfers
+// skip the blocked list, so coins beyond the records are reported, not fatal.
+func TestReconcileSurplus(t *testing.T) {
+	nibiru, ctx := testapp.NewNibiruTestAppAndContext()
+	ctx, _, _ = populate(t, nibiru, ctx)
+	stray := sdk.NewCoins(sdk.NewInt64Coin("unibi", 1), sdk.NewInt64Coin("ustray", 5))
+	for _, name := range []string{stakingtypes.BondedPoolName, stakingtypes.NotBondedPoolName, distrtypes.ModuleName, "gov"} {
+		require.NoError(t, testapp.FundModuleAccount(nibiru.BankKeeper, ctx, name, stray))
+	}
+	r, err := mapping.Verify(stores(nibiru, ctx), nil)
+	require.NoError(t, err)
+	require.Len(t, r.Surplus, 4)
+	for name, extra := range r.Surplus {
+		require.Equal(t, stray.String(), extra.String(), name)
 	}
 }
 

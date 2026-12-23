@@ -12,6 +12,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::*;
+use crate::error::ContractError;
 
 /// One call to the Go module, recorded by `parity/trace_test.go`.
 #[derive(Deserialize)]
