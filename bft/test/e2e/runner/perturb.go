@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"fmt"
+	"net"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
@@ -20,7 +22,6 @@ func Perturb(ctx context.Context, testnet *e2e.Testnet) error {
 			if err != nil {
 				return err
 			}
-			time.Sleep(3 * time.Second) // give network some time to recover between each
 		}
 	}
 	return nil
@@ -111,12 +112,68 @@ func PerturbNode(ctx context.Context, node *e2e.Node, perturbation e2e.Perturbat
 		return nil, fmt.Errorf("unexpected perturbation %q", perturbation)
 	}
 
+	started := time.Now()
+	if perturbation == e2e.PerturbationUpgrade && node.Version != testnet.UpgradeVersion {
+		name += "_u"
+	}
+	status, err := waitForRecovery(ctx, node, name)
+	if err != nil {
+		return nil, fmt.Errorf("%s after %s: %w", name, perturbation, err)
+	}
+	logger.Info("Node recovered", "node", name, "height", status.SyncInfo.LatestBlockHeight, "elapsed", time.Since(started))
+	return status, nil
+}
+
+func waitForRecovery(ctx context.Context, node *e2e.Node, service string) (*rpctypes.ResultStatus, error) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
 	status, err := waitForNode(ctx, node, 0, 20*time.Second)
+	if err != nil || node.Mode == e2e.ModeLight {
+		return status, err
+	}
+	if node.Mode == e2e.ModeSeed {
+		// Seeds can disconnect immediately after exchanging addresses.
+		out, err := docker.ExecComposeOutput(ctx, node.Testnet.Dir, "port", service, "26656")
+		if err != nil {
+			return nil, err
+		}
+		_, port, err := net.SplitHostPort(strings.TrimSpace(string(out)))
+		if err != nil {
+			return nil, err
+		}
+		conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort("127.0.0.1", port))
+		if err != nil {
+			return nil, err
+		}
+		return status, conn.Close()
+	}
+	height := status.SyncInfo.LatestBlockHeight
+	client, err := node.Client()
 	if err != nil {
 		return nil, err
 	}
-	logger.Info("perturb node",
-		"msg",
-		log.NewLazySprintf("Node %v recovered at height %v", node.Name, status.SyncInfo.LatestBlockHeight))
-	return status, nil
+	timer := time.NewTicker(200 * time.Millisecond)
+	defer timer.Stop()
+	var peers int
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("waiting for progress beyond %d and peers (last peer count %d, last RPC error %v): %w", height, peers, err, ctx.Err())
+		case <-timer.C:
+			info, rpcErr := client.NetInfo(ctx)
+			err = rpcErr
+			if err != nil {
+				continue
+			}
+			peers = info.NPeers
+			status, err = client.Status(ctx)
+			if err == nil && recovered(status, peers, height) {
+				return status, nil
+			}
+		}
+	}
+}
+
+func recovered(status *rpctypes.ResultStatus, peers int, height int64) bool {
+	return peers > 0 && !status.SyncInfo.CatchingUp && status.SyncInfo.LatestBlockHeight > height
 }
