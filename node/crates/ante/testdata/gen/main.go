@@ -45,6 +45,7 @@ import (
 	authante "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/ante"
 	authsigning "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/signing"
 	authtx "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/tx"
+	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz"
 	bank "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	govv1 "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1"
@@ -792,6 +793,34 @@ func main() {
 	g.add(tc{name: "zero gas call without gas limit", setup: zero, noFee: true, noGas: true, signers: one(alice), msgs: []sdk.Msg{call(alice, contract, `{}`)}})
 	g.add(tc{name: "zero gas sender, other contract", setup: zero, signers: one(alice), msgs: []sdk.Msg{call(alice, contract, `{}`), call(alice, other, `{}`)}})
 	g.add(tc{name: "zero gas contract, other sender", setup: zero, signers: one(bob), msgs: []sdk.Msg{call(bob, contract, `{}`)}})
+	// Go compares the signer's address, not the text in the message.
+	capitals := &wasm.MsgExecuteContract{Sender: strings.ToUpper(alice.addr().String()), Contract: contract, Msg: []byte(`{}`)}
+	g.add(tc{name: "zero gas sender in capitals", setup: zero, noFee: true, signers: one(alice), msgs: []sdk.Msg{capitals}})
+	g.add(tc{name: "zero gas contract in capitals", setup: zero, signers: one(alice), msgs: []sdk.Msg{call(alice, strings.ToUpper(contract), `{}`)}})
+	g.add(tc{name: "zero gas list in capitals", signers: one(alice), msgs: []sdk.Msg{call(alice, contract, `{}`)}, setup: func(ctx sdk.Context) {
+		chain.SudoKeeper.ZeroGasActors.Set(ctx, sudo.ZeroGasActors{Senders: []string{capitals.Sender}, Contracts: []string{contract}})
+	}})
+	g.add(tc{name: "fee collector balance overflows", signers: one(alice), setup: func(ctx sdk.Context) {
+		most := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 256), big.NewInt(1))
+		key := append(bank.CreateAccountBalancesPrefix(authtypes.NewModuleAddress(authtypes.FeeCollectorName)), "unibi"...)
+		ctx.KVStore(storeKey(chain, "bank")).Set(key, []byte(most.String()))
+	}})
+	limits := func(perByte, signatures uint64) func(sdk.Context) {
+		return func(ctx sdk.Context) {
+			stored(multi(2, trio))(ctx)
+			params := chain.AccountKeeper.GetParams(ctx)
+			params.TxSizeCostPerByte, params.TxSigLimit = perByte, signatures
+			if err := chain.AccountKeeper.SetParams(ctx, params); err != nil {
+				panic(err)
+			}
+		}
+	}
+	for _, perByte := range []uint64{10, 1<<63 + 10, 1 << 62, math.MaxUint64} {
+		for _, signatures := range []uint64{7, 1 << 63, math.MaxUint64} {
+			g.add(tc{name: fmt.Sprintf("simulate %d per byte, %d signatures", perByte, signatures), mode: "simulate", signers: one(multi(2, trio)), unsigned: true, noGas: true, noFee: true, setup: limits(perByte, signatures)})
+		}
+		g.add(tc{name: fmt.Sprintf("%d per byte", perByte), signers: one(alice), setup: limits(perByte, 7)})
+	}
 	g.add(tc{name: "zero gas call and a send", setup: zero, signers: one(alice), msgs: []sdk.Msg{call(alice, contract, `{}`), send(alice.addr(), 1)}})
 	g.add(tc{name: "second transaction of the block", signers: one(alice), setup: func(ctx sdk.Context) {
 		ctx.KVStore(storeKey(chain, "wasm")).Set(wasm.TXCounterPrefix, append(sdk.Uint64ToBigEndian(height), 0, 0, 0, 7))

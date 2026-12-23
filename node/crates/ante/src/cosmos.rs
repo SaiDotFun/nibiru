@@ -211,10 +211,11 @@ fn run(
     tx.messages.iter().try_for_each(guard_commission)?;
 
     let params = auth_params(&kv)?;
+    // Go's products wrap around.
     kv.consume(
         params
             .tx_size_cost_per_byte
-            .saturating_mul(ctx.tx_bytes.len() as u64),
+            .wrapping_mul(ctx.tx_bytes.len() as u64),
     )?;
     if simulate {
         let signatures = tx.signatures()?;
@@ -226,7 +227,7 @@ fn run(
             if !signed {
                 let size =
                     simulated_signature_size(&kv, signer, params.tx_sig_limit)?;
-                kv.consume(params.tx_size_cost_per_byte.saturating_mul(size))?;
+                kv.consume(params.tx_size_cost_per_byte.wrapping_mul(size))?;
             }
         }
     }
@@ -539,17 +540,27 @@ fn check_contract_json(messages: &[AnyMsg]) -> Result<()> {
 /// Whether a listed sender only calls listed contracts.
 fn is_zero_gas(store: &dyn KvRead, messages: &[AnyMsg]) -> Result<bool> {
     let actors = zero_gas_actors(store)?;
-    let lists =
-        |list: &[String], text: &[u8]| list.iter().any(|t| t.as_bytes() == text);
-    if messages.is_empty()
+    let Some(first) = messages.first() else {
+        return Ok(false);
+    };
+    if actors.senders.is_empty()
         || messages.iter().any(|m| m.type_url != EXECUTE_CONTRACT)
     {
         return Ok(false);
     }
-    for (i, message) in messages.iter().enumerate() {
+    // Go compares the sender's address, which a message may write in capitals,
+    // but a contract as the message writes it.
+    let signers = message_signers(first)?;
+    let sender = signers.first().map(|s| bech32_address(s));
+    if !sender.is_some_and(|s| actors.senders.contains(&s)) {
+        return Ok(false);
+    }
+    for message in messages {
         let call = parse::<wire::MsgExecuteContract>(&message.value)?;
-        if (i == 0 && !lists(&actors.senders, &call.sender))
-            || !lists(&actors.contracts, &call.contract)
+        if !actors
+            .contracts
+            .iter()
+            .any(|c| c.as_bytes() == call.contract)
         {
             return Ok(false);
         }
@@ -708,7 +719,7 @@ fn simulated_signature_size(
         |len: u64| 1 + prost::length_delimiter_len(len as usize) as u64 + len;
     let size = field(encoded) + field(64) + 6;
     Ok(if matches!(key, PubKey::Multisig { .. }) {
-        size * sig_limit
+        size.wrapping_mul(sig_limit)
     } else {
         size
     })
