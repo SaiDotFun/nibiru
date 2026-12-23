@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"slices"
 	"sort"
 	"sync"
 
@@ -27,6 +28,7 @@ import (
 // application is a Go app in memory. It listens to its own block phases and,
 // while recording, keeps the writes of each.
 type application struct {
+	db     dbm.DB
 	app    *app.NibiruApp
 	server abci.Application
 	stores []storetypes.StoreKey // persistent ones, by name
@@ -38,10 +40,10 @@ type application struct {
 	phases [][]byte
 }
 
-func newApplication(home, chainID string) *application {
-	nibiru := app.NewNibiruApp(log.NewNopLogger(), dbm.NewMemDB(), nil, true,
+func newApplication(home, chainID string, db dbm.DB) *application {
+	nibiru := app.NewNibiruApp(log.NewNopLogger(), db, nil, true,
 		appOptions(home), baseapp.SetChainID(chainID))
-	a := &application{app: nibiru, server: nibiru.ABCIServer(), state: map[string]map[string]string{}}
+	a := &application{db: db, app: nibiru, server: nibiru.ABCIServer(), state: map[string]map[string]string{}}
 	for _, key := range nibiru.GetStoreKeys() {
 		if _, ok := key.(*storetypes.KVStoreKey); ok {
 			a.stores = append(a.stores, key)
@@ -51,6 +53,20 @@ func newApplication(home, chainID string) *application {
 	sort.Slice(a.stores, func(i, j int) bool { return a.stores[i].Name() < a.stores[j].Name() })
 	nibiru.SetStreamingService(a)
 	return a
+}
+
+// restart opens the application again on what it committed, as an upgrade does.
+// It needs a copy of the home, because the old one still locks its Wasm code.
+func (a *application) restart(oldHome, home, chainID string) (*application, error) {
+	if err := os.CopyFS(home, os.DirFS(oldHome)); err != nil {
+		return nil, err
+	}
+	next := newApplication(home, chainID, a.db)
+	if !slices.Equal(next.storeNames(), a.storeNames()) {
+		return nil, errors.New("the stores changed at the restart, which a trace cannot say")
+	}
+	next.state = a.state
+	return next, nil
 }
 
 func (a *application) storeNames() []string {
