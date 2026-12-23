@@ -1,4 +1,7 @@
-//! Queries that contracts make: x/wasm/keeper/{query_plugins,module_kv}.go.
+//! Queries that contracts make:
+//! x/wasm/keeper/{query_plugins,module_kv,x_contract_query}.go.
+
+use std::collections::BTreeMap;
 
 use nibiru_node_fees::{GasKv, TxGas};
 use nibiru_node_store::store_key;
@@ -8,6 +11,7 @@ use nibiru_std::cw::{
     StakingQuery, SystemError, SystemResult,
 };
 use serde::Serialize;
+use serde_json::value::RawValue;
 
 use crate::error::{no_such_code, no_such_contract, sdk, wasm, Error, Result};
 use crate::gojson::{self, object, Bytes, Raw};
@@ -24,6 +28,7 @@ pub enum ChainQuery {
 }
 
 object! {
+    XContract { role: String, }
     Request {
         bank: Option<Bank>,
         custom: Raw,
@@ -165,12 +170,46 @@ fn parse_address(text: &str) -> Result<Vec<u8>> {
         .map_err(|_| sdk::INVALID_ADDRESS.wrap(text.to_string()))
 }
 
+/// Answers a custom query of a contract that has a role: the address of the
+/// contract with another role, or null. Any other contract gets `None`.
+fn role_query(
+    state: &mut State,
+    caller: &[u8],
+    query: &Request,
+) -> Result<Option<Vec<u8>>> {
+    let Some(query) = &query.custom.0 else {
+        return Ok(None);
+    };
+    // Go looks up the caller's role without gas. An empty role is none.
+    let role = state.store.get(&keys::x_role(caller))?.unwrap_or_default();
+    if role.is_empty() {
+        return Ok(None);
+    }
+    let fields = serde_json::from_str::<BTreeMap<String, &RawValue>>(query);
+    let fields = fields.unwrap_or_default();
+    let query = match fields.get("x_contract") {
+        Some(query) if fields.len() == 1 => query,
+        // The queries that Go answers for single roles are not ported yet.
+        _ => {
+            let role = String::from_utf8_lossy(&role);
+            return Err(unsupported(&format!("custom query for {role}")));
+        }
+    };
+    let query: XContract =
+        gojson::from_slice(query.get().as_bytes()).map_err(Error::undefined)?;
+    let address = GasKv::new(&mut *state.store, &mut *state.gas)
+        .get(&keys::x_contract(&query.role))?;
+    Ok(Some(wire::to_json(&address.map(|a| address::encode(&a)))))
+}
+
 impl WasmHost {
     /// Answers one query with its own gas limit. A failure becomes the
     /// redacted answer, unless it must stop the calling contract too.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn query_from_contract(
         &self,
         ctx: &Ctx,
+        caller: &[u8],
         store: &mut dyn Branch,
         gas: &mut dyn GasMeter,
         request: &[u8],
@@ -196,7 +235,11 @@ impl WasmHost {
                 gas: &mut limited,
                 events: &mut Vec::new(),
             };
-            self.answer(ctx, state, query)
+            match role_query(state, caller, &query) {
+                Ok(None) => self.answer(ctx, state, query),
+                Ok(Some(answer)) => Ok(answer),
+                Err(error) => Err(error),
+            }
         };
         gas.consume(limited.used())?;
         Ok(match result {
@@ -392,9 +435,68 @@ fn parse_module_keys(request: &[u8]) -> Option<Vec<(&'static str, &[u8])>> {
 
 #[cfg(test)]
 mod tests {
+    use nibiru_node_store::Overlay;
     use nibiru_node_types::MemStore;
 
     use super::*;
+
+    #[test]
+    fn contracts_with_a_role_find_each_other() {
+        let (slashing, staking) = ([1; 32], [2; 32]);
+        let mut store = MemStore::default();
+        store.set(&keys::x_role(&slashing), b"x/slashing").unwrap();
+        store.set(&keys::x_contract("x/staking"), &staking).unwrap();
+        store.set(&keys::x_role(&[3; 32]), b"").unwrap();
+        let ask = |caller: &[u8], query: &str| {
+            let request = format!(r#"{{"custom":{query}}}"#);
+            let request = gojson::from_slice(request.as_bytes()).unwrap();
+            let mut gas = TxGas::finite(1_000_000);
+            let state = &mut State {
+                store: &mut Overlay::new(&store),
+                gas: &mut gas,
+                events: &mut vec![],
+            };
+            let answer = role_query(state, caller, &request);
+            let answer =
+                answer.map(|a| a.map(|a| String::from_utf8(a).unwrap()));
+            (answer.map_err(|e| e.to_string()), gas.used())
+        };
+        let query = |role| format!(r#"{{"x_contract":{{"role":"{role}"}}}}"#);
+
+        // A read costs 1000 gas, and 3 for each byte of key and value.
+        let address = format!("\"{}\"", address::encode(&staking));
+        let bytes = 1 + "x/staking".len() as u64 + 32;
+        let found = ask(&slashing, &query("x/staking"));
+        assert_eq!(found, (Ok(Some(address)), 1000 + 3 * bytes));
+        let bytes = 1 + "x/gov".len() as u64;
+        let missing = ask(&slashing, &query("x/gov"));
+        assert_eq!(missing, (Ok(Some("null".into())), 1000 + 3 * bytes));
+
+        // Without a role the query goes on, and is refused like any other.
+        assert_eq!(ask(&staking, &query("x/staking")), (Ok(None), 0));
+        assert_eq!(ask(&[3; 32], &query("x/staking")), (Ok(None), 0));
+        let two = r#"{"x_contract":{"role":"x/staking"},"other":{}}"#;
+        for other in [two, r#"{"other":{}}"#, "[]"] {
+            let (answer, gas) = ask(&slashing, other);
+            let error = answer.unwrap_err();
+            assert!(error.contains("custom query for x/slashing"), "{error}");
+            assert_eq!(gas, 0);
+        }
+        assert!(ask(&slashing, r#"{"x_contract":{"role":5}}"#).0.is_err());
+
+        // Go's rules: only the outer key is exact, the last repeated value
+        // counts, unknown fields are skipped, and null is an empty role.
+        for same in [
+            r#"{"x_contract":{"ROLE":"x/staking","more":[1]}}"#,
+            r#"{"x_contract":{"role":"x/gov","role":"x/staking"}}"#,
+            r#"{"x_contract":5,"x_contract":{"role":"x/staking"}}"#,
+        ] {
+            assert_eq!(ask(&slashing, same), found, "{same}");
+        }
+        let empty = ask(&slashing, r#"{"x_contract":null}"#);
+        assert_eq!(empty, (Ok(Some("null".into())), 1000 + 3));
+        assert!(ask(&slashing, r#"{"X_contract":{}}"#).0.is_err());
+    }
 
     #[test]
     fn module_reads_return_presence_and_stop_at_the_size_limit() {

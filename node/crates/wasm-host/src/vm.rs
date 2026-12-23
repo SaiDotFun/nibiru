@@ -15,8 +15,8 @@ use nibiru_node_store::Overlay;
 use nibiru_node_types::{GasMeter, KvRead, KvWrite};
 use nibiru_std::cw::{Binary, ContractResult, Order, Record, SystemResult};
 
-use crate::address::NibiApi;
-use crate::error::{Error, Result};
+use crate::address::{self, NibiApi};
+use crate::error::{Code, Error, Result};
 use crate::gas;
 use crate::gojson::{self, Decode};
 use crate::host::{Branch, Ctx, State, WasmHost};
@@ -65,6 +65,7 @@ impl Entry<'_> {
 struct Frame<'a> {
     host: &'a WasmHost,
     ctx: Ctx<'a>,
+    contract: Vec<u8>,
     prefix: Vec<u8>,
     store: &'a mut dyn Branch,
     gas: &'a mut dyn GasMeter,
@@ -368,6 +369,7 @@ impl Querier for HostQuerier {
             let mut state = Overlay::new(&*frame.store as &dyn KvRead);
             frame.host.query_from_contract(
                 &frame.ctx,
+                &frame.contract,
                 &mut state,
                 frame.gas,
                 request,
@@ -409,6 +411,7 @@ impl WasmHost {
         let mut frame = Frame {
             host: self,
             ctx: ctx.clone(),
+            contract: contract.to_vec(),
             prefix: keys::contract_store(contract),
             store: &mut *state.store,
             gas: &mut *state.gas,
@@ -420,13 +423,20 @@ impl WasmHost {
         };
         let env = wire::to_json(&ctx.env(contract)?);
         let pointer = FramePtr::new(&mut frame);
-        let (result, mut used) = catch_unwind(AssertUnwindSafe(|| {
+        // As in Go, a caught panic is a failure of the contract. Every node runs
+        // the same VM, so stopping here would stop them all.
+        let ran = catch_unwind(AssertUnwindSafe(|| {
             self.run(pointer, checksum, entry, &env, msg, limit)
         }))
-        .unwrap_or_else(|_| (Err("Caught panic".into()), 0));
+        .unwrap_or_else(|_| {
+            let contract = address::encode(contract);
+            eprintln!("Panic in the Wasm host, contract {contract}");
+            Ok((Err("Caught panic".into()), 0))
+        });
         if let Some(error) = frame.fatal {
             return Err(error);
         }
+        let (result, mut used) = ran?;
 
         let result = result.and_then(|json| {
             let parse_gas = json.len() as u64 * gas::MULTIPLIER;
@@ -457,7 +467,7 @@ impl WasmHost {
         env: &[u8],
         msg: &[u8],
         gas_limit: u64,
-    ) -> (std::result::Result<Vec<u8>, String>, u64) {
+    ) -> Result<(std::result::Result<Vec<u8>, String>, u64)> {
         let backend = Backend {
             api: NibiApi,
             storage: HostStorage(frame),
@@ -472,7 +482,7 @@ impl WasmHost {
         });
         let mut instance = match instance {
             Ok(instance) => instance,
-            Err(error) => return (Err(vm_error(error)), 0),
+            Err(error) => return Ok((Err(vm_error(error)?), 0)),
         };
         let result = match entry {
             Entry::Instantiate { info } => {
@@ -486,18 +496,31 @@ impl WasmHost {
             Entry::Reply => call_reply_raw(&mut instance, env, msg),
             Entry::Query { .. } => call_query_raw(&mut instance, env, msg),
         };
-        (
-            result.map_err(vm_error),
-            instance.create_gas_report().used_internally,
-        )
+        let result = match result {
+            Ok(answer) => Ok(answer),
+            Err(error) => Err(vm_error(error)?),
+        };
+        Ok((result, instance.create_gas_report().used_internally))
     }
 }
 
-/// The Go binding's error text.
-pub(crate) fn vm_error(error: VmError) -> String {
+/// The Go binding's text for a failure of the contract. A code file that is
+/// missing, unreadable or damaged is this node's fault, and returns an error.
+pub(crate) fn vm_error(error: VmError) -> Result<String> {
     match error {
-        VmError::GasDepletion { .. } => "Out of gas".into(),
-        error => format!("Error calling the VM: {error}"),
+        VmError::CacheErr { .. } | VmError::IntegrityErr { .. } => {
+            Err(Error::Store(error.to_string()))
+        }
+        VmError::GasDepletion { .. } => Ok("Out of gas".into()),
+        error => Ok(format!("Error calling the VM: {error}")),
+    }
+}
+
+/// [`vm_error`] for an operation that fails with a registered error.
+pub(crate) fn wrap_vm_error(code: &Code, error: VmError) -> Error {
+    match vm_error(error) {
+        Ok(text) => code.wrap(text),
+        Err(fault) => fault,
     }
 }
 

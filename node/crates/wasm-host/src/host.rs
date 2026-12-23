@@ -25,7 +25,7 @@ use crate::proto::{
     ContractCodeHistoryEntry, ContractInfo, HistoryOperation, Params,
 };
 use crate::query::ChainQuery;
-use crate::vm::{vm_error, Entry, VmCache};
+use crate::vm::{wrap_vm_error, Entry, VmCache};
 use crate::wire::{self, Response};
 use crate::{address, keys};
 
@@ -227,6 +227,8 @@ fn decode<M: Message + Default>(bytes: &[u8]) -> Result<M> {
 pub struct Config {
     /// Holds contract code and compiled modules. Only the node may write it.
     pub dir: PathBuf,
+    /// Must stay well above the size of the largest compiled module. Use 100,
+    /// the Go node's default.
     pub memory_cache_mib: usize,
     /// Governance account, which may change any contract.
     pub authority: String,
@@ -303,6 +305,14 @@ impl WasmHost {
         self.save_code(wasm, false)
     }
 
+    /// The Wasm bytes of stored code, for queries, export and snapshots. It
+    /// checks them against `code_hash`.
+    pub fn code(&self, code_hash: &[u8]) -> Result<Vec<u8>> {
+        Checksum::try_from(code_hash)
+            .and_then(|checksum| self.cache.load_wasm(&checksum))
+            .map_err(|e| Error::Store(e.to_string()))
+    }
+
     /// Compiles and saves code. It is on disk when this returns, so committed
     /// state never names a file that a power loss can take away.
     fn save_code(&self, wasm: &[u8], check: bool) -> Result<Vec<u8>> {
@@ -313,7 +323,7 @@ impl WasmHost {
         let checksum = self
             .cache
             .store_code(wasm, check, !saved)
-            .map_err(|e| wasm::CREATE_FAILED.wrap(vm_error(e)))?;
+            .map_err(|e| wrap_vm_error(&wasm::CREATE_FAILED, e))?;
         sync(&path)?;
         sync(&self.code_dir)?;
         Ok(checksum.into())
@@ -322,17 +332,14 @@ impl WasmHost {
     fn pin(&self, code_hash: &[u8]) -> Result<()> {
         Checksum::try_from(code_hash)
             .and_then(|checksum| self.cache.pin(&checksum))
-            .map_err(|e| wasm::PIN_FAILED.wrap(vm_error(e)))
+            .map_err(|e| wrap_vm_error(&wasm::PIN_FAILED, e))
     }
 
-    pub(crate) fn has_ibc_entry_points(
-        &self,
-        code_hash: &[u8],
-    ) -> Result<bool, String> {
+    fn has_ibc_entry_points(&self, code_hash: &[u8]) -> Result<bool> {
         Checksum::try_from(code_hash)
             .and_then(|checksum| self.cache.analyze(&checksum))
             .map(|report| report.has_ibc_entry_points)
-            .map_err(vm_error)
+            .map_err(|e| wrap_vm_error(&wasm::MIGRATION_FAILED, e))
     }
 
     // Records
@@ -548,7 +555,7 @@ impl WasmHost {
         let info = self.code_info(state, id)?.ok_or_else(|| no_such_code(id))?;
         Checksum::try_from(info.code_hash.as_slice())
             .and_then(|checksum| self.cache.unpin(&checksum))
-            .map_err(|e| wasm::UNPIN_FAILED.wrap(vm_error(e)))?;
+            .map_err(|e| wrap_vm_error(&wasm::UNPIN_FAILED, e))?;
         state.kv().delete(&keys::pinned(id))?;
         state.emit("unpin_code", &[("code_id", &id.to_string())]);
         Ok(())
@@ -842,9 +849,7 @@ impl WasmHost {
         if !policy.can_instantiate(&code.instantiate_config, caller)? {
             return Err(sdk::UNAUTHORIZED.wrap("to use new code"));
         }
-        let has_ibc = self
-            .has_ibc_entry_points(&code.code_hash)
-            .map_err(|e| wasm::MIGRATION_FAILED.wrap(e))?;
+        let has_ibc = self.has_ibc_entry_points(&code.code_hash)?;
         if !has_ibc && !info.ibc_port_id.is_empty() {
             return Err(wasm::MIGRATION_FAILED.wrap("requires ibc callbacks"));
         }
