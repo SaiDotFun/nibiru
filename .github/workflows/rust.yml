@@ -266,41 +266,55 @@ jobs:
         if: ${{ needs.changes-rust.outputs['run-workspace'] == 'true' }}
         run: just rs build
 
-  # wasmer (job): Runs the vendored Wasmer compiler and WAST integration suite.
-  wasmer:
+  # wasmer-tests (job): Runs the vendored Wasmer compiler and WAST integration
+  # suite. Each part builds the crates with different features, so the parts
+  # share few compiled crates and run in parallel.
+  wasmer-tests:
     needs: changes-rust
+    if: ${{ needs.changes-rust.outputs['run-wasmer'] == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [api, libs, compilers]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - name: skip-wasmer
-        if: ${{ needs.changes-rust.outputs['run-wasmer'] != 'true' }}
-        run: >-
-          echo "job: wasmer was skipped. ${{ needs.changes-rust.outputs['wasmer-reason'] }}"
-
       - uses: actions/checkout@v7
-        if: ${{ needs.changes-rust.outputs['run-wasmer'] == 'true' }}
-
       # Pin the compiler used by all runtime and FFI builds.
-      - name: Install Rust 1.95.0
-        if: ${{ needs.changes-rust.outputs['run-wasmer'] == 'true' }}
-        uses: dtolnay/rust-toolchain@1.95.0
-
-      - name: Install just
-        if: ${{ needs.changes-rust.outputs['run-wasmer'] == 'true' }}
-        uses: taiki-e/install-action@just
-
+      - uses: dtolnay/rust-toolchain@1.95.0
+      - uses: taiki-e/install-action@just
       - name: Cache Rust dependency builds
-        if: ${{ needs.changes-rust.outputs['run-wasmer'] == 'true' }}
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: lib/wasmer -> target
-          shared-key: nibiru-wasmer
+          shared-key: nibiru-wasmer-${{ matrix.part }}
           cache-bin: "false"
           save-if: ${{ github.ref == 'refs/heads/main' }}
-
       - name: Run Wasmer tests
-        if: ${{ needs.changes-rust.outputs['run-wasmer'] == 'true' }}
-        run: just rs test-wasmer
+        run: just rs test-wasmer ${{ matrix.part }}
+
+  # wasmer (job): The required check for every wasmer-tests part.
+  wasmer:
+    needs: [changes-rust, wasmer-tests]
+    # Not always(): a superseded run would wait for a runner and block the next one.
+    if: ${{ !cancelled() && needs.changes-rust.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every wasmer-tests part to pass
+        env:
+          CHANGES: ${{ needs.changes-rust.result }}
+          RUN_WASMER: ${{ needs.changes-rust.outputs['run-wasmer'] }}
+          REASON: ${{ needs.changes-rust.outputs['wasmer-reason'] }}
+          TESTS: ${{ needs.wasmer-tests.result }}
+        run: |
+          echo "changes-rust: $CHANGES, wasmer-tests: $TESTS. $REASON"
+          [[ "$CHANGES" == success ]]
+          if [[ "$RUN_WASMER" == true ]]; then
+            [[ "$TESTS" == success ]]
+          else
+            [[ "$TESTS" == skipped ]]
+          fi
 
   # node (job): Tests the Rust node workspace in node/.
   node:
