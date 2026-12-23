@@ -5,7 +5,8 @@ use serde::de::IgnoredAny;
 /// each object. Contracts and Go disagree on what the other two mean, so the
 /// chain refuses them. Does not recurse, because the depth is the sender's.
 pub fn validate_contract_json(json: &[u8]) -> Result<()> {
-    let text = std::str::from_utf8(json).map_err(|_| invalid("invalid utf-8"))?;
+    let text =
+        std::str::from_utf8(json).map_err(|_| invalid("invalid utf-8"))?;
     serde_json::from_str::<IgnoredAny>(text).map_err(|_| invalid("json"))?;
 
     // One entry per open container: an object's decoded keys, or None.
@@ -32,7 +33,8 @@ pub fn validate_contract_json(json: &[u8]) -> Result<()> {
                 // Decoding fails on an unpaired UTF-16 surrogate escape.
                 let string: String = serde_json::from_str(&text[start..=i])
                     .map_err(|_| invalid("unpaired utf-16 surrogate"))?;
-                let next = json[i + 1..].iter().find(|c| !c.is_ascii_whitespace());
+                let next =
+                    json[i + 1..].iter().find(|c| !c.is_ascii_whitespace());
                 if next == Some(&b':') {
                     if let Some(Some(keys)) = open.last_mut() {
                         keys.push(string);
@@ -47,7 +49,11 @@ pub fn validate_contract_json(json: &[u8]) -> Result<()> {
 }
 
 fn invalid(why: &str) -> Error {
-    Error::Abci { codespace: "wasm", code: 14, log: format!("{why}: invalid") }
+    Error::Abci {
+        codespace: "wasm",
+        code: 14,
+        log: format!("{why}: invalid"),
+    }
 }
 
 #[cfg(test)]
@@ -63,7 +69,11 @@ mod tests {
             br#" "a:" "#,
             br#"{"k":"\\","l":"\""}"#,
         ] {
-            assert!(validate_contract_json(ok).is_ok(), "{}", String::from_utf8_lossy(ok));
+            assert!(
+                validate_contract_json(ok).is_ok(),
+                "{}",
+                String::from_utf8_lossy(ok)
+            );
         }
         for bad in [
             &b""[..],
@@ -76,7 +86,11 @@ mod tests {
             b"{} {}",
             b"01",
         ] {
-            assert!(validate_contract_json(bad).is_err(), "{}", String::from_utf8_lossy(bad));
+            assert!(
+                validate_contract_json(bad).is_err(),
+                "{}",
+                String::from_utf8_lossy(bad)
+            );
         }
         let _ = validate_contract_json(&deep); // must not overflow the stack
     }

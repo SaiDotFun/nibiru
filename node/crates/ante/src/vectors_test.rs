@@ -62,7 +62,9 @@ fn state_key(text: &str) -> Vec<u8> {
 fn apply(state: &mut MemStore, changes: &Changes) {
     for (key, value) in changes {
         match value {
-            Some(value) => state.0.insert(state_key(key), hex::decode(value).unwrap()),
+            Some(value) => {
+                state.0.insert(state_key(key), hex::decode(value).unwrap())
+            }
             None => state.0.remove(&state_key(key)),
         };
     }
@@ -104,11 +106,14 @@ fn run(v: &Vector, store: &mut MemStore) -> Outcome {
     };
     let mut pool = EvmMempool::default();
     for slot in &v.pool {
-        pool.insert(array(&slot.tx), array(&slot.sender), slot.nonce).unwrap();
+        pool.insert(array(&slot.tx), array(&slot.sender), slot.nonce)
+            .unwrap();
     }
     let tx = nibiru_node_tx::decode(&tx_bytes).unwrap();
     if tx.is_eth() {
-        let eth = tx.eth_msg().and_then(|m| m.validate(nibiru_node_tx::GasKind::Default));
+        let eth = tx
+            .eth_msg()
+            .and_then(|m| m.validate(nibiru_node_tx::GasKind::Default));
         let eth = eth.unwrap_or_else(|e| panic!("{}: {e}", v.name));
         check_evm_tx(&ctx, &NativeBank, store, &pool, &eth, v.eth_tx_index)
     } else {
@@ -126,7 +131,11 @@ fn matches_the_go_ante_handler() {
     };
     let file: File = serde_json::from_str(&text).unwrap();
     let mut initial = MemStore::default();
-    let all = file.initial.into_iter().map(|(k, v)| (k, Some(v))).collect();
+    let all = file
+        .initial
+        .into_iter()
+        .map(|(k, v)| (k, Some(v)))
+        .collect();
     apply(&mut initial, &all);
 
     let mut wrong = vec![];
@@ -134,7 +143,9 @@ fn matches_the_go_ante_handler() {
         let mut before = initial.clone();
         apply(&mut before, &v.setup);
         let mut after = before.clone();
-        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(v, &mut after)));
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run(v, &mut after)
+        }));
         let Ok(Outcome { gas, result }) = ran else {
             wrong.push(format!("{}: panicked", v.name));
             continue;
@@ -142,44 +153,86 @@ fn matches_the_go_ante_handler() {
 
         let mut check = |what: &str, got: String, want: String| {
             if got != want {
-                wrong.push(format!("{}: {what}\n     got {got}\n    want {want}", v.name));
+                wrong.push(format!(
+                    "{}: {what}\n     got {got}\n    want {want}",
+                    v.name
+                ));
             }
         };
         let used = (gas.used(), gas.limit());
-        check("gas", format!("{used:?}"), format!("{:?}", (v.gas_used, v.gas_wanted)));
+        check(
+            "gas",
+            format!("{used:?}"),
+            format!("{:?}", (v.gas_used, v.gas_wanted)),
+        );
         let status = match &result {
             Ok(_) => String::from("/0"),
-            Err(Error::Abci { codespace, code, .. }) => format!("{codespace}/{code}"),
+            Err(Error::Abci {
+                codespace, code, ..
+            }) => format!("{codespace}/{code}"),
             Err(e) => e.to_string(),
         };
-        let log = result.as_ref().err().map_or(String::new(), |e| e.to_string());
+        let log = result
+            .as_ref()
+            .err()
+            .map_or(String::new(), |e| e.to_string());
         if status != format!("{}/{}", v.codespace, v.code) {
-            check("code", format!("{status} {log}"), format!("{}/{} {}", v.codespace, v.code, v.log));
+            check(
+                "code",
+                format!("{status} {log}"),
+                format!("{}/{} {}", v.codespace, v.code, v.log),
+            );
         }
         let Ok(admitted) = result else { continue };
         if v.code != 0 {
             continue;
         }
-        check("priority", admitted.priority.to_string(), v.priority.to_string());
-        check("tx counter", admitted.tx_counter.to_string(), v.tx_counter.to_string());
+        check(
+            "priority",
+            admitted.priority.to_string(),
+            v.priority.to_string(),
+        );
+        check(
+            "tx counter",
+            admitted.tx_counter.to_string(),
+            v.tx_counter.to_string(),
+        );
         let events: Vec<Event> = v
             .events
             .iter()
-            .map(|e| Event { kind: e.kind.clone(), attributes: e.attributes.clone() })
+            .map(|e| Event {
+                kind: e.kind.clone(),
+                attributes: e.attributes.clone(),
+            })
             .collect();
-        check("events", format!("{:#?}", admitted.events), format!("{events:#?}"));
+        check(
+            "events",
+            format!("{:#?}", admitted.events),
+            format!("{events:#?}"),
+        );
         // The EVM checks write only in a block, and Go drops the rest too.
         let mut want = before;
         apply(&mut want, v.changes.as_ref().unwrap());
-        after.0.retain(|k, _| !k.starts_with(&store_key("transient_bank", b"")));
+        after
+            .0
+            .retain(|k, _| !k.starts_with(&store_key("transient_bank", b"")));
         for key in after.0.keys().chain(want.0.keys()) {
             let (got, want) = (after.0.get(key), want.0.get(key));
             if got != want {
-                let text = |v: Option<&Vec<u8>>| v.map_or("absent".into(), hex::encode);
-                check(&format!("record {}", hex::encode(key)), text(got), text(want));
+                let text =
+                    |v: Option<&Vec<u8>>| v.map_or("absent".into(), hex::encode);
+                check(
+                    &format!("record {}", hex::encode(key)),
+                    text(got),
+                    text(want),
+                );
             }
         }
     }
     let count = wrong.len();
-    assert!(wrong.is_empty(), "{count} differences\n{}", wrong.join("\n"));
+    assert!(
+        wrong.is_empty(),
+        "{count} differences\n{}",
+        wrong.join("\n")
+    );
 }

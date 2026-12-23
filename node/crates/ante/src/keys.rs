@@ -34,36 +34,68 @@ struct MultisigKey {
 /// The form an account stores its key in.
 pub(crate) fn to_any(key: &PubKey) -> Any {
     let (url, value) = match key {
-        PubKey::Secp256k1(k) => (SECP256K1, KeyBytes { key: k.clone() }.encode_to_vec()),
-        PubKey::Secp256r1(k) => (SECP256R1, KeyBytes { key: k.clone() }.encode_to_vec()),
-        PubKey::Ed25519(k) => (ED25519, KeyBytes { key: k.clone() }.encode_to_vec()),
-        PubKey::EthSecp256k1(k) => (ETH_SECP256K1, KeyBytes { key: k.clone() }.encode_to_vec()),
+        PubKey::Secp256k1(k) => {
+            (SECP256K1, KeyBytes { key: k.clone() }.encode_to_vec())
+        }
+        PubKey::Secp256r1(k) => {
+            (SECP256R1, KeyBytes { key: k.clone() }.encode_to_vec())
+        }
+        PubKey::Ed25519(k) => {
+            (ED25519, KeyBytes { key: k.clone() }.encode_to_vec())
+        }
+        PubKey::EthSecp256k1(k) => {
+            (ETH_SECP256K1, KeyBytes { key: k.clone() }.encode_to_vec())
+        }
         PubKey::Multisig { threshold, keys } => {
             let public_keys = keys.iter().map(to_any).collect();
-            (MULTISIG, MultisigKey { threshold: *threshold, public_keys }.encode_to_vec())
+            (
+                MULTISIG,
+                MultisigKey {
+                    threshold: *threshold,
+                    public_keys,
+                }
+                .encode_to_vec(),
+            )
         }
         PubKey::Other { type_url } => (type_url.as_str(), vec![]),
     };
-    Any { type_url: url.into(), value }
+    Any {
+        type_url: url.into(),
+        value,
+    }
 }
 
 /// Reads a key from an account. Recursion ends because each level is shorter.
 pub(crate) fn from_any(any: &Any) -> Result<PubKey> {
     let corrupt = |why: String| {
-        Error::Node(nibiru_node_types::Error::Store(format!("account public key: {why}")))
+        Error::Node(nibiru_node_types::Error::Store(format!(
+            "account public key: {why}"
+        )))
     };
     if any.type_url == MULTISIG {
-        let key = MultisigKey::decode(any.value.as_slice()).map_err(|e| corrupt(e.to_string()))?;
-        let keys = key.public_keys.iter().map(from_any).collect::<Result<_>>()?;
-        return Ok(PubKey::Multisig { threshold: key.threshold, keys });
+        let key = MultisigKey::decode(any.value.as_slice())
+            .map_err(|e| corrupt(e.to_string()))?;
+        let keys = key
+            .public_keys
+            .iter()
+            .map(from_any)
+            .collect::<Result<_>>()?;
+        return Ok(PubKey::Multisig {
+            threshold: key.threshold,
+            keys,
+        });
     }
-    let key = KeyBytes::decode(any.value.as_slice()).map_err(|e| corrupt(e.to_string()))?.key;
+    let key = KeyBytes::decode(any.value.as_slice())
+        .map_err(|e| corrupt(e.to_string()))?
+        .key;
     Ok(match any.type_url.as_str() {
         SECP256K1 => PubKey::Secp256k1(key),
         SECP256R1 => PubKey::Secp256r1(key),
         ED25519 => PubKey::Ed25519(key),
         ETH_SECP256K1 => PubKey::EthSecp256k1(key),
-        url => PubKey::Other { type_url: url.into() },
+        url => PubKey::Other {
+            type_url: url.into(),
+        },
     })
 }
 
@@ -84,16 +116,24 @@ pub fn address(key: &PubKey) -> Result<Vec<u8>> {
         }
         PubKey::Secp256r1(k) => {
             let kind = Sha256::digest(&SECP256R1[1..]);
-            Sha256::new().chain_update(kind).chain_update(k).finalize().to_vec()
+            Sha256::new()
+                .chain_update(kind)
+                .chain_update(k)
+                .finalize()
+                .to_vec()
         }
         PubKey::EthSecp256k1(k) => match k256::PublicKey::from_sec1_bytes(k) {
             Ok(point) if k.len() == 33 => {
-                Keccak256::digest(&point.to_encoded_point(false).as_bytes()[1..])[12..].to_vec()
+                Keccak256::digest(&point.to_encoded_point(false).as_bytes()[1..])
+                    [12..]
+                    .to_vec()
             }
             _ => vec![],
         },
         PubKey::Other { .. } => vec![],
-        PubKey::Multisig { .. } => Sha256::digest(amino_bytes(key, &[])?)[..20].to_vec(),
+        PubKey::Multisig { .. } => {
+            Sha256::digest(amino_bytes(key, &[])?)[..20].to_vec()
+        }
     })
 }
 
@@ -114,13 +154,21 @@ pub(crate) fn amino_bytes(key: &PubKey, eth_prefix: &[u8]) -> Result<Vec<u8>> {
                 #[prost(bytes = "vec", repeated, tag = "2")]
                 keys: Vec<Vec<u8>>,
             }
-            let keys =
-                keys.iter().map(|k| amino_bytes(k, eth_prefix)).collect::<Result<_>>()?;
-            let body = AminoMultisig { threshold: *threshold, keys }.encode_to_vec();
+            let keys = keys
+                .iter()
+                .map(|k| amino_bytes(k, eth_prefix))
+                .collect::<Result<_>>()?;
+            let body = AminoMultisig {
+                threshold: *threshold,
+                keys,
+            }
+            .encode_to_vec();
             (&[0x22, 0xC1, 0xF7, 0xE2], body)
         }
         PubKey::Secp256r1(_) | PubKey::Other { .. } => {
-            return Err(sdk::panicked("public key type is not registered for amino"))
+            return Err(sdk::panicked(
+                "public key type is not registered for amino",
+            ))
         }
     };
     Ok([prefix, &body].concat())
@@ -137,21 +185,35 @@ fn length_delimited(bytes: &[u8]) -> Vec<u8> {
 /// allow a 65th byte, which is ignored. High `s` values never pass.
 ///
 /// Ed25519 is always false: the gas step rejects those keys before this one.
-pub(crate) fn verify_single(key: &PubKey, message: &[u8], signature: &[u8]) -> bool {
+pub(crate) fn verify_single(
+    key: &PubKey,
+    message: &[u8],
+    signature: &[u8],
+) -> bool {
     match key {
         PubKey::Secp256k1(k) => {
-            let Ok(rs) = <&[u8; 64]>::try_from(signature) else { return false };
+            let Ok(rs) = <&[u8; 64]>::try_from(signature) else {
+                return false;
+            };
             // Go reduces r and s modulo the group order instead of refusing
             // values above it.
             let reduce = |half: &[u8]| {
-                <k256::Scalar as Reduce<k256::U256>>::reduce(k256::U256::from_be_slice(half))
+                <k256::Scalar as Reduce<k256::U256>>::reduce(
+                    k256::U256::from_be_slice(half),
+                )
             };
-            let signature =
-                k256::ecdsa::Signature::from_scalars(reduce(&rs[..32]), reduce(&rs[32..]));
+            let signature = k256::ecdsa::Signature::from_scalars(
+                reduce(&rs[..32]),
+                reduce(&rs[32..]),
+            );
             signature.is_ok_and(|s| verify_k256(k, &Sha256::digest(message), &s))
         }
         PubKey::EthSecp256k1(k) => {
-            let signature = if signature.len() == 65 { &signature[..64] } else { signature };
+            let signature = if signature.len() == 65 {
+                &signature[..64]
+            } else {
+                signature
+            };
             k256::ecdsa::Signature::from_slice(signature)
                 .is_ok_and(|s| verify_k256(k, &Keccak256::digest(message), &s))
         }
@@ -161,16 +223,24 @@ pub(crate) fn verify_single(key: &PubKey, message: &[u8], signature: &[u8]) -> b
             match (key, signature) {
                 (Ok(key), Ok(s)) => {
                     s.normalize_s().is_none()
-                        && key.verify_prehash(&Sha256::digest(message), &s).is_ok()
+                        && key
+                            .verify_prehash(&Sha256::digest(message), &s)
+                            .is_ok()
                 }
                 _ => false,
             }
         }
-        PubKey::Ed25519(_) | PubKey::Multisig { .. } | PubKey::Other { .. } => false,
+        PubKey::Ed25519(_) | PubKey::Multisig { .. } | PubKey::Other { .. } => {
+            false
+        }
     }
 }
 
-fn verify_k256(key: &[u8], hash: &[u8], signature: &k256::ecdsa::Signature) -> bool {
+fn verify_k256(
+    key: &[u8],
+    hash: &[u8],
+    signature: &k256::ecdsa::Signature,
+) -> bool {
     signature.normalize_s().is_none()
         && k256::ecdsa::VerifyingKey::from_sec1_bytes(key)
             .is_ok_and(|key| key.verify_prehash(hash, signature).is_ok())
@@ -182,7 +252,11 @@ pub(crate) fn eth_address_text(address: &[u8; 20]) -> String {
     let hash = Keccak256::digest(lower.as_bytes());
     let digits = lower.char_indices().map(|(i, c)| {
         let nibble = hash[i / 2] >> (4 * (1 - i % 2)) & 0xF;
-        if nibble >= 8 { c.to_ascii_uppercase() } else { c }
+        if nibble >= 8 {
+            c.to_ascii_uppercase()
+        } else {
+            c
+        }
     });
     "0x".chars().chain(digits).collect()
 }

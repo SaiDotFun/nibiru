@@ -5,7 +5,11 @@ use nibiru_node_types as types;
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("{log}")]
-    Abci { codespace: &'static str, code: u32, log: String },
+    Abci {
+        codespace: &'static str,
+        code: u32,
+        log: String,
+    },
     #[error(transparent)]
     Node(#[from] types::Error),
 }
@@ -15,9 +19,15 @@ impl Error {
     /// Wraps the message the way `errors.Wrap` does and keeps the code.
     pub fn context(self, message: impl std::fmt::Display) -> Self {
         match self {
-            Error::Abci { codespace, code, log } => {
-                Error::Abci { codespace, code, log: format!("{message}: {log}") }
-            }
+            Error::Abci {
+                codespace,
+                code,
+                log,
+            } => Error::Abci {
+                codespace,
+                code,
+                log: format!("{message}: {log}"),
+            },
             node => node,
         }
     }
@@ -29,7 +39,11 @@ impl Error {
 
 impl From<nibiru_node_tx::TxError> for Error {
     fn from(e: nibiru_node_tx::TxError) -> Self {
-        Error::Abci { codespace: e.codespace, code: e.code, log: e.msg }
+        Error::Abci {
+            codespace: e.codespace,
+            code: e.code,
+            log: e.msg,
+        }
     }
 }
 
@@ -86,11 +100,19 @@ pub mod sdk {
 
     /// A Go panic, which `runTx` turns into this code.
     pub fn panicked(message: impl std::fmt::Display) -> Error {
-        Error::Abci { codespace: "undefined", code: 111222, log: format!("{message}: panic") }
+        Error::Abci {
+            codespace: "undefined",
+            code: 111222,
+            log: format!("{message}: panic"),
+        }
     }
 
     /// An error Go creates without registering a code.
     pub fn internal(message: impl std::fmt::Display) -> Error {
-        Error::Abci { codespace: "undefined", code: 1, log: message.to_string() }
+        Error::Abci {
+            codespace: "undefined",
+            code: 1,
+            log: message.to_string(),
+        }
     }
 }

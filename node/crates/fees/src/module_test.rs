@@ -44,7 +44,8 @@ struct Query {
 }
 
 fn load() -> (MemStore, Vectors) {
-    let file: File = serde_json::from_str(include_str!("../testdata/bank.json")).unwrap();
+    let file: File =
+        serde_json::from_str(include_str!("../testdata/bank.json")).unwrap();
     let mut state = MemStore::default();
     apply(&mut state, &file.module.initial);
     (state, file.module)
@@ -59,17 +60,26 @@ fn messages_match_go() {
         apply(&mut before, &m.setup);
         let mut after = before.clone();
         let mut gas = TxGas::unbounded(u64::MAX);
-        let msg =
-            AnyMsg { type_url: m.type_url.clone(), value: hex::decode(&m.value).unwrap() };
+        let msg = AnyMsg {
+            type_url: m.type_url.clone(),
+            value: hex::decode(&m.value).unwrap(),
+        };
         let result = BankModule::run(&mut after, &mut gas, &m.sender, &msg);
         let status = match &result {
             Ok(_) => (String::new(), 0),
-            Err(Error::Abci { codespace, code, .. }) => (codespace.to_string(), *code),
+            Err(Error::Abci {
+                codespace, code, ..
+            }) => (codespace.to_string(), *code),
             Err(e) => (e.to_string(), u32::MAX),
         };
         let want = (m.codespace.clone(), m.code);
         if (&status, gas.used()) != (&want, m.gas) {
-            wrong.push(format!("{}: {status:?} gas {}, want {want:?} gas {}", m.name, gas.used(), m.gas));
+            wrong.push(format!(
+                "{}: {status:?} gas {}, want {want:?} gas {}",
+                m.name,
+                gas.used(),
+                m.gas
+            ));
         }
         if let (Ok(result), Some(changes)) = (result, &m.changes) {
             let mut state = before;
@@ -82,7 +92,12 @@ fn messages_match_go() {
             }
         }
     }
-    assert!(wrong.is_empty(), "{} differences\n{}", wrong.len(), wrong.join("\n"));
+    assert!(
+        wrong.is_empty(),
+        "{} differences\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
 }
 
 #[test]
@@ -97,7 +112,11 @@ fn queries_match_go() {
         };
         let got = match answer {
             Ok(bytes) => (0, hex::encode(bytes)),
-            Err(Error::Abci { codespace: "sdk", code, .. }) => (code, String::new()),
+            Err(Error::Abci {
+                codespace: "sdk",
+                code,
+                ..
+            }) => (code, String::new()),
             Err(e) => (u32::MAX, e.to_string()),
         };
         // `gRPCErrorToSDKError`; 2 is an error without a gRPC status.
@@ -109,19 +128,31 @@ fn queries_match_go() {
             _ => 6,
         };
         if got != (code, q.response.clone()) {
-            wrong.push(format!("{}: got {got:?}\n    want {code} {}", q.name, q.response));
+            wrong.push(format!(
+                "{}: got {got:?}\n    want {code} {}",
+                q.name, q.response
+            ));
         }
     }
-    assert!(wrong.is_empty(), "{} differences\n{}", wrong.len(), wrong.join("\n"));
+    assert!(
+        wrong.is_empty(),
+        "{} differences\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
 }
 
 #[test]
 fn only_the_signer_can_spend() {
     let (state, vectors) = load();
     let send = &vectors.messages[0];
-    let msg = AnyMsg { type_url: send.type_url.clone(), value: hex::decode(&send.value).unwrap() };
+    let msg = AnyMsg {
+        type_url: send.type_url.clone(),
+        value: hex::decode(&send.value).unwrap(),
+    };
     let other = crate::bech32_address(&[0x12; 20]);
     let mut gas = TxGas::unbounded(u64::MAX);
-    let err = BankModule::run(&mut state.clone(), &mut gas, &other, &msg).unwrap_err();
+    let err =
+        BankModule::run(&mut state.clone(), &mut gas, &other, &msg).unwrap_err();
     assert!(matches!(err, Error::Abci { code: 4, .. }), "{err}");
 }

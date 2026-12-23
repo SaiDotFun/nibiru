@@ -8,8 +8,8 @@ use ruint::aliases::U256;
 use crate::coin::parse_amount;
 use crate::keys::{has, key};
 use crate::{
-    bech32_address, coins_to_string, sdk, validate_coins, Accounts, Coin, Error, Result,
-    DENOM_UNIBI,
+    bech32_address, coins_to_string, sdk, validate_coins, Accounts, Coin, Error,
+    Result, DENOM_UNIBI,
 };
 
 pub(crate) const STORE: &str = "bank";
@@ -32,7 +32,12 @@ pub const WEI_PER_UNIBI: U256 = U256::from_limbs([1_000_000_000_000, 0, 0, 0]);
 /// Permission checks (module minter and burner roles, blocked recipients,
 /// send-enabled denoms) belong to the caller, as they do in Go's `SendCoins`.
 pub trait Bank {
-    fn balance(&self, store: &dyn KvRead, addr: &[u8], denom: &str) -> Result<U256>;
+    fn balance(
+        &self,
+        store: &dyn KvRead,
+        addr: &[u8],
+        denom: &str,
+    ) -> Result<U256>;
 
     /// The whole NIBI balance in wei: `unibi * 10^12 + remainder`.
     fn wei_balance(&self, store: &dyn KvRead, addr: &[u8]) -> Result<U256>;
@@ -40,10 +45,20 @@ pub trait Bank {
     fn supply(&self, store: &dyn KvRead, denom: &str) -> Result<U256>;
 
     /// Adds wei without creating an account or changing the supply.
-    fn add_wei(&self, store: &mut dyn KvWrite, addr: &[u8], wei: U256) -> Result<Vec<Event>>;
+    fn add_wei(
+        &self,
+        store: &mut dyn KvWrite,
+        addr: &[u8],
+        wei: U256,
+    ) -> Result<Vec<Event>>;
 
     /// Takes wei, borrowing from micronibi.
-    fn sub_wei(&self, store: &mut dyn KvWrite, addr: &[u8], wei: U256) -> Result<Vec<Event>>;
+    fn sub_wei(
+        &self,
+        store: &mut dyn KvWrite,
+        addr: &[u8],
+        wei: U256,
+    ) -> Result<Vec<Event>>;
 
     /// Moves coins and creates the recipient's account when it has none.
     fn send(
@@ -55,7 +70,12 @@ pub trait Bank {
     ) -> Result<Vec<Event>>;
 
     /// Creates coins at `addr` and raises the supply.
-    fn mint(&self, store: &mut dyn KvWrite, addr: &[u8], coins: &[Coin]) -> Result<Vec<Event>>;
+    fn mint(
+        &self,
+        store: &mut dyn KvWrite,
+        addr: &[u8],
+        coins: &[Coin],
+    ) -> Result<Vec<Event>>;
 
     /// Destroys coins of `addr` and lowers the supply.
     fn burn(
@@ -71,7 +91,12 @@ pub trait Bank {
 pub struct NativeBank;
 
 impl Bank for NativeBank {
-    fn balance(&self, store: &dyn KvRead, addr: &[u8], denom: &str) -> Result<U256> {
+    fn balance(
+        &self,
+        store: &dyn KvRead,
+        addr: &[u8],
+        denom: &str,
+    ) -> Result<U256> {
         amount_at(store, &balance_key(addr, denom)?)
     }
 
@@ -87,7 +112,12 @@ impl Bank for NativeBank {
         amount_at(store, &supply_key(denom))
     }
 
-    fn add_wei(&self, store: &mut dyn KvWrite, addr: &[u8], wei: U256) -> Result<Vec<Event>> {
+    fn add_wei(
+        &self,
+        store: &mut dyn KvWrite,
+        addr: &[u8],
+        wei: U256,
+    ) -> Result<Vec<Event>> {
         if wei.is_zero() {
             return Ok(vec![]);
         }
@@ -100,7 +130,12 @@ impl Bank for NativeBank {
         Ok(vec![wei_change("evm.AddWei", &[addr])])
     }
 
-    fn sub_wei(&self, store: &mut dyn KvWrite, addr: &[u8], wei: U256) -> Result<Vec<Event>> {
+    fn sub_wei(
+        &self,
+        store: &mut dyn KvWrite,
+        addr: &[u8],
+        wei: U256,
+    ) -> Result<Vec<Event>> {
         if wei.is_zero() {
             return Ok(vec![]);
         }
@@ -147,7 +182,12 @@ impl Bank for NativeBank {
         Ok(events)
     }
 
-    fn mint(&self, store: &mut dyn KvWrite, addr: &[u8], coins: &[Coin]) -> Result<Vec<Event>> {
+    fn mint(
+        &self,
+        store: &mut dyn KvWrite,
+        addr: &[u8],
+        coins: &[Coin],
+    ) -> Result<Vec<Event>> {
         let received = self.add_coins(store, addr, coins)?;
         for coin in coins {
             let supply = self
@@ -156,7 +196,14 @@ impl Bank for NativeBank {
                 .ok_or_else(|| sdk::panicked("integer overflow"))?;
             set_amount(store, &supply_key(&coin.denom), supply)?;
         }
-        Ok(supply_events(received, "coinbase", "minter", "bank.MintCoins", addr, coins))
+        Ok(supply_events(
+            received,
+            "coinbase",
+            "minter",
+            "bank.MintCoins",
+            addr,
+            coins,
+        ))
     }
 
     fn burn(
@@ -173,7 +220,14 @@ impl Bank for NativeBank {
                 .ok_or_else(|| Error::corrupt("supply is below a balance"))?;
             set_amount(store, &supply_key(&coin.denom), supply)?;
         }
-        Ok(supply_events(spent, "burn", "burner", "bank.BurnCoins", addr, coins))
+        Ok(supply_events(
+            spent,
+            "burn",
+            "burner",
+            "bank.BurnCoins",
+            addr,
+            coins,
+        ))
     }
 }
 
@@ -184,7 +238,8 @@ impl NativeBank {
         addr: &[u8],
         coins: &[Coin],
     ) -> Result<Event> {
-        validate_coins(coins).map_err(|_| sdk::invalid_coins(coins_to_string(coins)))?;
+        validate_coins(coins)
+            .map_err(|_| sdk::invalid_coins(coins_to_string(coins)))?;
         // Go looks for vesting locks here. No Nibiru account type has them, but
         // the read costs gas.
         Accounts::get(store, addr)?;
@@ -205,8 +260,14 @@ impl NativeBank {
         Ok(coins_event("coin_spent", "spender", addr, coins))
     }
 
-    pub(crate) fn add_coins(&self, store: &mut dyn KvWrite, addr: &[u8], coins: &[Coin]) -> Result<Event> {
-        validate_coins(coins).map_err(|_| sdk::invalid_coins(coins_to_string(coins)))?;
+    pub(crate) fn add_coins(
+        &self,
+        store: &mut dyn KvWrite,
+        addr: &[u8],
+        coins: &[Coin],
+    ) -> Result<Event> {
+        validate_coins(coins)
+            .map_err(|_| sdk::invalid_coins(coins_to_string(coins)))?;
         for coin in coins {
             let balance = self
                 .balance(store, addr, &coin.denom)?
@@ -225,11 +286,21 @@ pub fn take_wei_block_delta(store: &mut dyn KvWrite) -> Result<(bool, U256)> {
     let delta = word_at(store, &key)?;
     store.delete(&key)?;
     let negative = delta.bit(255);
-    Ok((negative, if negative { delta.wrapping_neg() } else { delta }))
+    Ok((
+        negative,
+        if negative {
+            delta.wrapping_neg()
+        } else {
+            delta
+        },
+    ))
 }
 
 /// Keeps the delta as a two's complement word.
-fn shift_wei_block_delta(store: &mut dyn KvWrite, f: impl Fn(U256) -> U256) -> Result<()> {
+fn shift_wei_block_delta(
+    store: &mut dyn KvWrite,
+    f: impl Fn(U256) -> U256,
+) -> Result<()> {
     let key = wei_block_delta_key();
     let delta = f(word_at(store, &key)?);
     Ok(store.set(&key, &delta.to_be_bytes::<32>())?)
@@ -240,13 +311,20 @@ fn wei_block_delta_key() -> Vec<u8> {
 }
 
 fn length_prefixed(addr: &[u8]) -> Result<Vec<u8>> {
-    let len = u8::try_from(addr.len())
-        .map_err(|_| sdk::invalid_address(format!("address length {} exceeds 255", addr.len())))?;
+    let len = u8::try_from(addr.len()).map_err(|_| {
+        sdk::invalid_address(format!(
+            "address length {} exceeds 255",
+            addr.len()
+        ))
+    })?;
     Ok([&[len], addr].concat())
 }
 
 fn balance_key(addr: &[u8], denom: &str) -> Result<Vec<u8>> {
-    Ok(key(STORE, &[BALANCES, &length_prefixed(addr)?, denom.as_bytes()]))
+    Ok(key(
+        STORE,
+        &[BALANCES, &length_prefixed(addr)?, denom.as_bytes()],
+    ))
 }
 
 pub(crate) fn supply_key(denom: &str) -> Vec<u8> {
@@ -254,14 +332,23 @@ pub(crate) fn supply_key(denom: &str) -> Vec<u8> {
 }
 
 fn remainder_key(addr: &[u8]) -> Vec<u8> {
-    key(STORE, &[WEI_REMAINDER, bech32_address(addr).as_bytes(), &[0]])
+    key(
+        STORE,
+        &[WEI_REMAINDER, bech32_address(addr).as_bytes(), &[0]],
+    )
 }
 
 fn amount_at(store: &dyn KvRead, key: &[u8]) -> Result<U256> {
-    store.get(key)?.map_or(Ok(U256::ZERO), |bytes| parse_amount(&bytes))
+    store
+        .get(key)?
+        .map_or(Ok(U256::ZERO), |bytes| parse_amount(&bytes))
 }
 
-pub(crate) fn set_amount(store: &mut dyn KvWrite, key: &[u8], amount: U256) -> Result<()> {
+pub(crate) fn set_amount(
+    store: &mut dyn KvWrite,
+    key: &[u8],
+    amount: U256,
+) -> Result<()> {
     Ok(if amount.is_zero() {
         store.delete(key)?
     } else {
@@ -288,7 +375,15 @@ pub(crate) fn set_balance(
     denom: &str,
     amount: U256,
 ) -> Result<()> {
-    let index = key(STORE, &[DENOM_ADDRESS, denom.as_bytes(), &[0], &length_prefixed(addr)?]);
+    let index = key(
+        STORE,
+        &[
+            DENOM_ADDRESS,
+            denom.as_bytes(),
+            &[0],
+            &length_prefixed(addr)?,
+        ],
+    );
     set_amount(store, &balance_key(addr, denom)?, amount)?;
     if amount.is_zero() {
         store.delete(&index)?;
@@ -298,7 +393,11 @@ pub(crate) fn set_balance(
     Ok(())
 }
 
-fn set_wei_balance(store: &mut dyn KvWrite, addr: &[u8], wei: U256) -> Result<()> {
+fn set_wei_balance(
+    store: &mut dyn KvWrite,
+    addr: &[u8],
+    wei: U256,
+) -> Result<()> {
     let (unibi, rest) = wei.div_rem(WEI_PER_UNIBI);
     if amount_at(store, &balance_key(addr, DENOM_UNIBI)?)? != unibi {
         set_balance(store, addr, DENOM_UNIBI, unibi)?;
@@ -309,7 +408,11 @@ fn set_wei_balance(store: &mut dyn KvWrite, addr: &[u8], wei: U256) -> Result<()
     Ok(())
 }
 
-pub(crate) fn set_remainder(store: &mut dyn KvWrite, addr: &[u8], wei: U256) -> Result<()> {
+pub(crate) fn set_remainder(
+    store: &mut dyn KvWrite,
+    addr: &[u8],
+    wei: U256,
+) -> Result<()> {
     let key = remainder_key(addr);
     Ok(if wei.is_zero() {
         store.delete(&key)?
@@ -325,17 +428,33 @@ fn has_unibi(coins: &[Coin]) -> bool {
 pub(crate) fn event(kind: &str, attributes: &[(&str, &str)]) -> Event {
     Event {
         kind: kind.to_string(),
-        attributes: attributes.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+        attributes: attributes
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
     }
 }
 
 fn coins_event(kind: &str, role: &str, addr: &[u8], coins: &[Coin]) -> Event {
-    event(kind, &[(role, &bech32_address(addr)), ("amount", &coins_to_string(coins))])
+    event(
+        kind,
+        &[
+            (role, &bech32_address(addr)),
+            ("amount", &coins_to_string(coins)),
+        ],
+    )
 }
 
 fn wei_change(reason: &str, addrs: &[&[u8]]) -> Event {
-    let addrs = addrs.iter().map(|a| bech32_address(a)).collect::<Vec<_>>().join(", ");
-    event("wei_change", &[("wei_change_reason", reason), ("wei_change_addrs", &addrs)])
+    let addrs = addrs
+        .iter()
+        .map(|a| bech32_address(a))
+        .collect::<Vec<_>>()
+        .join(", ");
+    event(
+        "wei_change",
+        &[("wei_change_reason", reason), ("wei_change_addrs", &addrs)],
+    )
 }
 
 fn supply_events(

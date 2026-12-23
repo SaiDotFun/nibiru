@@ -22,22 +22,38 @@ enum Kind {
 
 impl TxGas {
     pub fn finite(limit: u64) -> Self {
-        TxGas { used: 0, limit, kind: Kind::Finite }
+        TxGas {
+            used: 0,
+            limit,
+            kind: Kind::Finite,
+        }
     }
 
     /// Counts gas and never fails. `limit` is only what gets reported.
     pub fn unbounded(limit: u64) -> Self {
-        TxGas { used: 0, limit, kind: Kind::Unbounded }
+        TxGas {
+            used: 0,
+            limit,
+            kind: Kind::Unbounded,
+        }
     }
 
     /// Always reports `used`, whatever is consumed.
     pub fn fixed(used: u64) -> Self {
-        TxGas { used, limit: u64::MAX, kind: Kind::Fixed }
+        TxGas {
+            used,
+            limit: u64::MAX,
+            kind: Kind::Fixed,
+        }
     }
 
     /// A finite meter with its whole limit used.
     pub fn spent(limit: u64) -> Self {
-        TxGas { used: limit, limit, kind: Kind::Finite }
+        TxGas {
+            used: limit,
+            limit,
+            kind: Kind::Finite,
+        }
     }
 }
 
@@ -48,8 +64,12 @@ impl GasMeter for TxGas {
         }
         let sum = self.used.checked_add(amount);
         self.used = sum.unwrap_or(u64::MAX);
-        if sum.is_none() || (self.kind == Kind::Finite && self.used > self.limit) {
-            return Err(Error::OutOfGas { used: self.used, limit: self.limit });
+        if sum.is_none() || (self.kind == Kind::Finite && self.used > self.limit)
+        {
+            return Err(Error::OutOfGas {
+                used: self.used,
+                limit: self.limit,
+            });
         }
         Ok(())
     }
@@ -97,7 +117,11 @@ const TRANSIENT: Prices = Prices {
 /// The prices and the free prefix length for a state key.
 fn prices(state_key: &[u8]) -> Result<(&'static Prices, usize)> {
     let (store, key) = nibiru_node_store::split_store_key(state_key)?;
-    let prices = if store.starts_with("transient_") { &TRANSIENT } else { &PERSISTENT };
+    let prices = if store.starts_with("transient_") {
+        &TRANSIENT
+    } else {
+        &PERSISTENT
+    };
     Ok((prices, state_key.len() - key.len()))
 }
 
@@ -116,7 +140,10 @@ pub struct GasKv<'a> {
 
 impl<'a> GasKv<'a> {
     pub fn new(store: &'a mut dyn KvWrite, meter: &'a mut dyn GasMeter) -> Self {
-        GasKv { store, meter: RefCell::new(meter) }
+        GasKv {
+            store,
+            meter: RefCell::new(meter),
+        }
     }
 
     /// Charges for work other than store operations.
@@ -129,13 +156,23 @@ impl<'a> GasKv<'a> {
         Ok(self.store.get(key)?.is_some())
     }
 
-    fn per_byte(&self, price: u64, key_len: usize, value_len: usize) -> Result<()> {
+    fn per_byte(
+        &self,
+        price: u64,
+        key_len: usize,
+        value_len: usize,
+    ) -> Result<()> {
         self.consume(price * key_len as u64)?;
         self.consume(price * value_len as u64)
     }
 
     /// The price of opening an iterator on `row`, and of moving on from it.
-    fn seek(&self, p: &Prices, prefix: usize, row: Option<&(Vec<u8>, Vec<u8>)>) -> Result<()> {
+    fn seek(
+        &self,
+        p: &Prices,
+        prefix: usize,
+        row: Option<&(Vec<u8>, Vec<u8>)>,
+    ) -> Result<()> {
         if let Some((key, value)) = row {
             self.per_byte(p.read_byte, key.len() - prefix, value.len())?;
         }
@@ -148,7 +185,11 @@ impl KvRead for GasKv<'_> {
         let (p, prefix) = prices(key)?;
         self.consume(p.read)?;
         let value = self.store.get(key)?;
-        self.per_byte(p.read_byte, key.len() - prefix, value.as_ref().map_or(0, Vec::len))?;
+        self.per_byte(
+            p.read_byte,
+            key.len() - prefix,
+            value.as_ref().map_or(0, Vec::len),
+        )?;
         Ok(value)
     }
 
@@ -161,11 +202,15 @@ impl KvRead for GasKv<'_> {
         end: Option<&[u8]>,
         reverse: bool,
     ) -> Result<RecordIter<'a>> {
-        let start = start.ok_or_else(|| Error::Store("metered range without a start".into()))?;
+        let start = start.ok_or_else(|| {
+            Error::Store("metered range without a start".into())
+        })?;
         let (p, prefix) = prices(start)?;
         let mut rows = self.store.range(Some(start), end, reverse)?;
         let single = matches!(end, Some([head @ .., 0]) if head == start);
-        if single && (start.starts_with(b"acc\0") || start.starts_with(b"bank\0")) {
+        if single
+            && (start.starts_with(b"acc\0") || start.starts_with(b"bank\0"))
+        {
             self.consume(p.has)?;
             return Ok(rows);
         }
@@ -222,10 +267,12 @@ mod tests {
             rows: usize,
             gas: u64,
         }
-        let ops: Vec<Op> = serde_json::from_str(include_str!("../testdata/gas.json")).unwrap();
+        let ops: Vec<Op> =
+            serde_json::from_str(include_str!("../testdata/gas.json")).unwrap();
         let (mut store, mut gas) = (MemStore::default(), TxGas::unbounded(0));
         for (i, op) in ops.iter().enumerate() {
-            let state_key = |text: &str| store_key(&op.store, &hex::decode(text).unwrap());
+            let state_key =
+                |text: &str| store_key(&op.store, &hex::decode(text).unwrap());
             let key = state_key(&op.key);
             let mut kv = GasKv::new(&mut store, &mut gas);
             match op.op.as_str() {
@@ -239,9 +286,14 @@ mod tests {
                         Some(end) => state_key(end),
                         None => [op.store.as_bytes(), &[0, 2]].concat(),
                     };
-                    let rows = kv.range(Some(&key), Some(&end), op.reverse).unwrap();
+                    let rows =
+                        kv.range(Some(&key), Some(&end), op.reverse).unwrap();
                     let take = usize::try_from(op.take).unwrap_or(usize::MAX);
-                    assert_eq!(rows.take(take).map(|r| r.unwrap()).count(), op.rows, "op {i}");
+                    assert_eq!(
+                        rows.take(take).map(|r| r.unwrap()).count(),
+                        op.rows,
+                        "op {i}"
+                    );
                 }
                 op => panic!("{op}"),
             }
@@ -254,7 +306,9 @@ mod tests {
         let (mut store, mut gas) = (MemStore::default(), TxGas::finite(10_000));
         let key = store_key("bank", b"key");
         store.set(&key, b"value").unwrap();
-        assert!(crate::keys::has(&GasKv::new(&mut store, &mut gas), &key).unwrap());
+        assert!(
+            crate::keys::has(&GasKv::new(&mut store, &mut gas), &key).unwrap()
+        );
         assert_eq!(gas.used(), 1000);
     }
 

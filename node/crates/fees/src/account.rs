@@ -11,14 +11,17 @@ use crate::{bech32_address, Error, Result};
 
 const STORE: &str = "acc";
 const NUMBER_COUNTER: &[u8] = b"globalAccountNumber";
-const EMPTY_CODE_HASH: &str = "0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470";
+const EMPTY_CODE_HASH: &str =
+    "0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470";
 
 /// The module account that receives transaction fees.
 pub const FEE_COLLECTOR: &str = "fee_collector";
 
 /// `authtypes.NewModuleAddress`.
 pub fn module_address(name: &str) -> [u8; 20] {
-    Sha256::digest(name.as_bytes())[..20].try_into().expect("20 of 32 bytes")
+    Sha256::digest(name.as_bytes())[..20]
+        .try_into()
+        .expect("20 of 32 bytes")
 }
 
 /// `eth.types.v1.EthAccount`. nibiru-std has the file but does not export it.
@@ -53,16 +56,24 @@ impl Account {
         let any = Any::decode(bytes).map_err(Error::corrupt)?;
         let value = &any.value[..];
         let account = match any.type_url.as_str() {
-            BASE => Account::Base(BaseAccount::decode(value).map_err(Error::corrupt)?),
-            MODULE => Account::Module(ModuleAccount::decode(value).map_err(Error::corrupt)?),
-            ETH => Account::Eth(EthAccount::decode(value).map_err(Error::corrupt)?),
+            BASE => Account::Base(
+                BaseAccount::decode(value).map_err(Error::corrupt)?,
+            ),
+            MODULE => Account::Module(
+                ModuleAccount::decode(value).map_err(Error::corrupt)?,
+            ),
+            ETH => {
+                Account::Eth(EthAccount::decode(value).map_err(Error::corrupt)?)
+            }
             url => return Err(Error::corrupt(format!("account type {url}"))),
         };
         match &account {
-            Account::Module(ModuleAccount { base_account: None, .. })
-            | Account::Eth(EthAccount { base_account: None, .. }) => {
-                Err(Error::corrupt("account without a base account"))
-            }
+            Account::Module(ModuleAccount {
+                base_account: None, ..
+            })
+            | Account::Eth(EthAccount {
+                base_account: None, ..
+            }) => Err(Error::corrupt("account without a base account")),
             _ => Ok(account),
         }
     }
@@ -74,16 +85,19 @@ impl Account {
             Account::Module(a) => (MODULE, a.encode_to_vec()),
             Account::Eth(a) => (ETH, a.encode_to_vec()),
         };
-        Any { type_url: url.into(), value }
+        Any {
+            type_url: url.into(),
+            value,
+        }
     }
 
     pub fn base(&self) -> &BaseAccount {
         match self {
             Account::Base(a) => a,
             Account::Module(ModuleAccount { base_account, .. })
-            | Account::Eth(EthAccount { base_account, .. }) => {
-                base_account.as_ref().expect("decode and create set the base account")
-            }
+            | Account::Eth(EthAccount { base_account, .. }) => base_account
+                .as_ref()
+                .expect("decode and create set the base account"),
         }
     }
 
@@ -112,10 +126,17 @@ impl Accounts {
     }
 
     pub fn get(store: &dyn KvRead, addr: &[u8]) -> Result<Option<Account>> {
-        store.get(&address_key(addr))?.map(|bytes| Account::decode(&bytes)).transpose()
+        store
+            .get(&address_key(addr))?
+            .map(|bytes| Account::decode(&bytes))
+            .transpose()
     }
 
-    pub fn set(store: &mut dyn KvWrite, addr: &[u8], account: &Account) -> Result<()> {
+    pub fn set(
+        store: &mut dyn KvWrite,
+        addr: &[u8],
+        account: &Account,
+    ) -> Result<()> {
         store.set(&address_key(addr), &account.to_any().encode_to_vec())?;
         let number = account.base().account_number.to_be_bytes();
         store.set(&key(STORE, &[b"accountNumber", &number]), addr)?;
@@ -151,12 +172,17 @@ impl Accounts {
         let addr = module_address(name);
         match Self::get(store, &addr)? {
             Some(Account::Module(_)) => {}
-            Some(_) => return Err(Error::corrupt("account is not a module account")),
+            Some(_) => {
+                return Err(Error::corrupt("account is not a module account"))
+            }
             None => {
                 let account = Account::Module(ModuleAccount {
                     base_account: Some(Self::numbered(store, &addr)?),
                     name: name.to_string(),
-                    permissions: permissions.iter().map(|p| p.to_string()).collect(),
+                    permissions: permissions
+                        .iter()
+                        .map(|p| p.to_string())
+                        .collect(),
                 });
                 Self::set(store, &addr, &account)?;
             }
@@ -164,7 +190,10 @@ impl Accounts {
         Ok(addr)
     }
 
-    pub(crate) fn set_next_number(store: &mut dyn KvWrite, next: u64) -> Result<()> {
+    pub(crate) fn set_next_number(
+        store: &mut dyn KvWrite,
+        next: u64,
+    ) -> Result<()> {
         let value = UInt64Value { value: next }.encode_to_vec();
         Ok(store.set(&key(STORE, &[NUMBER_COUNTER]), &value)?)
     }
@@ -172,10 +201,16 @@ impl Accounts {
     fn numbered(store: &mut dyn KvWrite, addr: &[u8]) -> Result<BaseAccount> {
         let key = key(STORE, &[NUMBER_COUNTER]);
         let number = match store.get(&key)? {
-            Some(b) => UInt64Value::decode(b.as_slice()).map_err(Error::corrupt)?.value,
+            Some(b) => {
+                UInt64Value::decode(b.as_slice())
+                    .map_err(Error::corrupt)?
+                    .value
+            }
             None => 0,
         };
-        let next = number.checked_add(1).ok_or_else(|| Error::corrupt("account counter"))?;
+        let next = number
+            .checked_add(1)
+            .ok_or_else(|| Error::corrupt("account counter"))?;
         Self::set_next_number(store, next)?;
         Ok(BaseAccount {
             address: bech32_address(addr),

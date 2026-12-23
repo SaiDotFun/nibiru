@@ -4,8 +4,9 @@ use nibiru_node_types::{Event, KvWrite};
 use ruint::aliases::U256;
 
 use crate::{
-    coins_to_string, module_address, sdk, validate_coins, validate_denom, Accounts, Bank, Coin,
-    Error, Result, DENOM_UNIBI, FEE_COLLECTOR, WEI_PER_UNIBI,
+    coins_to_string, module_address, sdk, validate_coins, validate_denom,
+    Accounts, Bank, Coin, Error, Result, DENOM_UNIBI, FEE_COLLECTOR,
+    WEI_PER_UNIBI,
 };
 
 /// The constant EIP-1559 base fee: 1 micronibi per gas, in wei.
@@ -21,27 +22,32 @@ pub struct MinGasPrice {
 const E18: U256 = U256::from_limbs([1_000_000_000_000_000_000, 0, 0, 0]);
 
 /// Checks a Cosmos fee against the operator's prices. Any one denom suffices.
-pub fn check_min_gas_prices(prices: &[MinGasPrice], fee: &[Coin], gas: u64) -> Result<()> {
+pub fn check_min_gas_prices(
+    prices: &[MinGasPrice],
+    fee: &[Coin],
+    gas: u64,
+) -> Result<()> {
     if prices.iter().all(|p| p.price_e18.is_zero()) {
         return Ok(());
     }
     let required = prices
         .iter()
         .map(|p| {
-            let amount = p
-                .price_e18
-                .checked_mul(U256::from(gas))
-                .ok_or_else(|| sdk::insufficient_fee("minimum gas price overflow"))?;
+            let amount =
+                p.price_e18.checked_mul(U256::from(gas)).ok_or_else(|| {
+                    sdk::insufficient_fee("minimum gas price overflow")
+                })?;
             Ok(Coin::new(p.denom.clone(), amount.div_ceil(E18)))
         })
         .collect::<Result<Vec<_>>>()?;
     for paid in fee {
         // Go panics here. Only a recheck can get this far with a bad denom.
         validate_denom(&paid.denom).map_err(sdk::panicked)?;
-        if required
-            .iter()
-            .any(|r| r.denom == paid.denom && !r.amount.is_zero() && paid.amount >= r.amount)
-        {
+        if required.iter().any(|r| {
+            r.denom == paid.denom
+                && !r.amount.is_zero()
+                && paid.amount >= r.amount
+        }) {
             return Ok(());
         }
     }
@@ -57,7 +63,8 @@ pub fn check_min_gas_prices(prices: &[MinGasPrice], fee: &[Coin], gas: u64) -> R
 pub fn cosmos_priority(fee: &[Coin], gas: u64) -> i64 {
     let mut priority = 0;
     for coin in fee {
-        let price = i64::try_from(coin.amount / U256::from(gas)).unwrap_or(i64::MAX);
+        let price =
+            i64::try_from(coin.amount / U256::from(gas)).unwrap_or(i64::MAX);
         if priority == 0 || price < priority {
             priority = price;
         }
@@ -81,13 +88,18 @@ pub fn deduct_fee(
     let mut events = vec![];
     if fee.iter().any(|c| !c.amount.is_zero()) {
         validate_coins(fee).map_err(|_| {
-            sdk::insufficient_fee(format!("invalid fee amount: {}", coins_to_string(fee)))
+            sdk::insufficient_fee(format!(
+                "invalid fee amount: {}",
+                coins_to_string(fee)
+            ))
         })?;
         let collector = Accounts::ensure_module(store, FEE_COLLECTOR, &[])?;
-        events = bank.send(store, payer, &collector, fee).map_err(|e| match e {
-            Error::Abci { log, .. } => sdk::insufficient_funds(log),
-            node => node,
-        })?;
+        events =
+            bank.send(store, payer, &collector, fee)
+                .map_err(|e| match e {
+                    Error::Abci { log, .. } => sdk::insufficient_funds(log),
+                    node => node,
+                })?;
     }
     events.push(Event {
         kind: "tx".into(),
@@ -102,7 +114,11 @@ pub fn deduct_fee(
 /// The price per gas an EVM transaction pays: `min(base + tip, cap)`, but at
 /// least the base fee. For legacy transactions cap and tip are the gas price.
 /// Unlike Ethereum, a cap below the base fee is raised to it, not rejected.
-pub fn effective_gas_price(fee_cap: U256, tip_cap: U256, base_fee: U256) -> U256 {
+pub fn effective_gas_price(
+    fee_cap: U256,
+    tip_cap: U256,
+    base_fee: U256,
+) -> U256 {
     base_fee.max(fee_cap.min(tip_cap.saturating_add(base_fee)))
 }
 
@@ -114,7 +130,10 @@ pub fn evm_priority(fee_cap: U256, tip_cap: U256) -> i64 {
 }
 
 /// Checks an EVM transaction's price against the operator's NIBI price.
-pub fn check_min_evm_gas_price(prices: &[MinGasPrice], price_wei: U256) -> Result<()> {
+pub fn check_min_evm_gas_price(
+    prices: &[MinGasPrice],
+    price_wei: U256,
+) -> Result<()> {
     let min = prices
         .iter()
         .find(|p| p.denom == DENOM_UNIBI)
@@ -189,9 +208,17 @@ mod tests {
 
     #[test]
     fn minimum_prices_round_up_and_accept_any_denom() {
-        let price = |denom: &str, e18: u64| MinGasPrice { denom: denom.into(), price_e18: n(e18) };
-        let prices = [price("ueth", 2_000_000_000_000_000_000), price("unibi", 25_000_000_000_000_001)];
-        let check = |d: &str, a: u64| check_min_gas_prices(&prices, &[Coin::new(d, n(a))], 1000);
+        let price = |denom: &str, e18: u64| MinGasPrice {
+            denom: denom.into(),
+            price_e18: n(e18),
+        };
+        let prices = [
+            price("ueth", 2_000_000_000_000_000_000),
+            price("unibi", 25_000_000_000_000_001),
+        ];
+        let check = |d: &str, a: u64| {
+            check_min_gas_prices(&prices, &[Coin::new(d, n(a))], 1000)
+        };
         assert!(check("unibi", 25).is_err());
         assert!(check("unibi", 26).is_ok());
         assert!(check("ueth", 2000).is_ok());
@@ -212,9 +239,16 @@ mod tests {
     fn refunds_return_only_what_was_charged() {
         let (bank, mut s, payer) = (NativeBank, MemStore::default(), [7; 20]);
         bank.add_wei(&mut s, &payer, BASE_FEE_WEI * n(100)).unwrap();
-        assert!(charge_gas(&bank, &mut s.clone(), &payer, BASE_FEE_WEI * n(101)).is_err());
+        assert!(charge_gas(
+            &bank,
+            &mut s.clone(),
+            &payer,
+            BASE_FEE_WEI * n(101)
+        )
+        .is_err());
         charge_gas(&bank, &mut s, &payer, BASE_FEE_WEI * n(100)).unwrap();
-        assert!(refund_gas(&bank, &mut s.clone(), &payer, 101, BASE_FEE_WEI).is_err());
+        assert!(refund_gas(&bank, &mut s.clone(), &payer, 101, BASE_FEE_WEI)
+            .is_err());
         refund_gas(&bank, &mut s, &payer, 40, BASE_FEE_WEI).unwrap();
         assert_eq!(bank.wei_balance(&s, &payer).unwrap(), BASE_FEE_WEI * n(40));
     }

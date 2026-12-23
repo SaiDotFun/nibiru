@@ -10,7 +10,9 @@ pub fn zero_gas_actors(store: &dyn KvRead) -> Result<ZeroGasActors> {
     match store.get(&key)? {
         None => Ok(ZeroGasActors::default()),
         Some(bytes) => ZeroGasActors::decode(bytes.as_slice()).map_err(|e| {
-            Error::Node(nibiru_node_types::Error::Store(format!("zero-gas actors: {e}")))
+            Error::Node(nibiru_node_types::Error::Store(format!(
+                "zero-gas actors: {e}"
+            )))
         }),
     }
 }

@@ -79,14 +79,18 @@ pub struct Admitted {
 
 /// Accounts frozen on mainnet by the v2.18.1 release.
 const QUARANTINED: [[u8; 20]; 1] = [[
-    0x94, 0x7B, 0xE8, 0xCE, 0x20, 0xF2, 0xB6, 0xDE, 0xFC, 0x3E, 0xD8, 0x59, 0x3A, 0xAE, 0xBF, 0x5E,
-    0x99, 0x74, 0x84, 0x1B,
+    0x94, 0x7B, 0xE8, 0xCE, 0x20, 0xF2, 0xB6, 0xDE, 0xFC, 0x3E, 0xD8, 0x59,
+    0x3A, 0xAE, 0xBF, 0x5E, 0x99, 0x74, 0x84, 0x1B,
 ]];
 
 fn reject_quarantined(block: &BlockCtx, address: &[u8]) -> Result<()> {
-    if block.chain_id == "cataclysm-1" && QUARANTINED.iter().any(|q| q == address) {
+    if block.chain_id == "cataclysm-1"
+        && QUARANTINED.iter().any(|q| q == address)
+    {
         let address = bech32_address(address);
-        return Err(sdk::unauthorized(format!("account {address} is quarantined")));
+        return Err(sdk::unauthorized(format!(
+            "account {address} is quarantined"
+        )));
     }
     Ok(())
 }

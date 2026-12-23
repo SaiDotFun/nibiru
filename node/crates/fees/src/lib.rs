@@ -14,17 +14,22 @@ mod genesis;
 mod keys;
 mod module;
 
-pub use account::{module_address, Account, Accounts, EthAccount, FEE_COLLECTOR};
+pub use account::{
+    module_address, Account, Accounts, EthAccount, FEE_COLLECTOR,
+};
 pub use bank::{take_wei_block_delta, Bank, NativeBank, WEI_PER_UNIBI};
-pub use coin::{coins_to_string, validate_coins, validate_denom, Coin, DENOM_UNIBI};
+pub use coin::{
+    coins_to_string, validate_coins, validate_denom, Coin, DENOM_UNIBI,
+};
+pub use error::{sdk, Error, Result};
 pub use fee::*;
 pub use gas::{GasKv, TxGas};
-pub use error::{sdk, Error, Result};
-pub use module::{
-    check_recipient, check_send_enabled, AuthModule, BankModule, MSG_MULTI_SEND, MSG_SEND,
-};
 pub use genesis::{init_auth, init_bank};
 pub use keys::{bech32_address, parse_bech32_address};
+pub use module::{
+    check_recipient, check_send_enabled, AuthModule, BankModule, MSG_MULTI_SEND,
+    MSG_SEND,
+};
 pub use ruint::aliases::U256;
 
 #[cfg(test)]

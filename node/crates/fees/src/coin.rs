@@ -13,7 +13,10 @@ pub struct Coin {
 
 impl Coin {
     pub fn new(denom: impl Into<String>, amount: impl Into<U256>) -> Self {
-        Coin { denom: denom.into(), amount: amount.into() }
+        Coin {
+            denom: denom.into(),
+            amount: amount.into(),
+        }
     }
 }
 
@@ -25,7 +28,11 @@ impl std::fmt::Display for Coin {
 
 /// `sdk.Coins.String`: comma separated, empty for no coins.
 pub fn coins_to_string(coins: &[Coin]) -> String {
-    coins.iter().map(Coin::to_string).collect::<Vec<_>>().join(",")
+    coins
+        .iter()
+        .map(Coin::to_string)
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// `sdk.ValidateDenom`: `[a-zA-Z][a-zA-Z0-9/:._-]{2,127}`.
@@ -33,8 +40,13 @@ pub fn validate_denom(denom: &str) -> std::result::Result<(), String> {
     let b = denom.as_bytes();
     let ok = (3..=128).contains(&b.len())
         && b[0].is_ascii_alphabetic()
-        && b.iter().all(|c| c.is_ascii_alphanumeric() || b"/:._-".contains(c));
-    if ok { Ok(()) } else { Err(format!("invalid denom: {denom}")) }
+        && b.iter()
+            .all(|c| c.is_ascii_alphanumeric() || b"/:._-".contains(c));
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("invalid denom: {denom}"))
+    }
 }
 
 /// `sdk.Coins.Validate`: valid denoms in strictly ascending order and positive

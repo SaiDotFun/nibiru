@@ -2,8 +2,8 @@
 //! `evmante.NewAnteHandlerEvm`.
 
 use nibiru_node_fees::{
-    charge_gas, check_min_evm_gas_price, effective_gas_price, evm_priority, sdk, Accounts, Bank,
-    Result, TxGas, BASE_FEE_WEI, U256,
+    charge_gas, check_min_evm_gas_price, effective_gas_price, evm_priority, sdk,
+    Accounts, Bank, Result, TxGas, BASE_FEE_WEI, U256,
 };
 use nibiru_node_store::Overlay;
 use nibiru_node_tx::{EthAddress, EthTx};
@@ -31,11 +31,24 @@ pub fn check_evm_tx(
     let result = if ctx.mode == Mode::Deliver {
         run(ctx, bank, store, mempool, tx, block_tx_index)
     } else {
-        run(ctx, bank, &mut Overlay::new(&*store), mempool, tx, block_tx_index)
+        run(
+            ctx,
+            bank,
+            &mut Overlay::new(&*store),
+            mempool,
+            tx,
+            block_tx_index,
+        )
     };
     match result {
-        Ok(admitted) => Outcome { gas: TxGas::finite(tx.gas_limit), result: Ok(admitted) },
-        Err(e) => Outcome { gas: TxGas::spent(intrinsic_gas(tx)), result: Err(e) },
+        Ok(admitted) => Outcome {
+            gas: TxGas::finite(tx.gas_limit),
+            result: Ok(admitted),
+        },
+        Err(e) => Outcome {
+            gas: TxGas::spent(intrinsic_gas(tx)),
+            result: Err(e),
+        },
     }
 }
 
@@ -64,7 +77,8 @@ fn run(
             tx.gas_limit
         )));
     }
-    let price = effective_gas_price(tx.gas_fee_cap, tx.gas_tip_cap, BASE_FEE_WEI);
+    let price =
+        effective_gas_price(tx.gas_fee_cap, tx.gas_tip_cap, BASE_FEE_WEI);
     if ctx.mode != Mode::Deliver && !zero_gas {
         check_min_evm_gas_price(ctx.min_gas_prices, price)?;
     }
@@ -80,7 +94,10 @@ fn run(
     let balance = bank.wei_balance(store, &sender)?;
     if !zero_gas {
         // The most the transaction can cost, not what it will pay.
-        let cost = tx.gas_fee_cap.checked_mul(gas).and_then(|fee| fee.checked_add(tx.value));
+        let cost = tx
+            .gas_fee_cap
+            .checked_mul(gas)
+            .and_then(|fee| fee.checked_add(tx.value));
         if cost.is_none_or(|cost| balance < cost) {
             let cost = cost.map_or("over 256 bits".into(), |c| c.to_string());
             return Err(sdk::insufficient_funds(format!(
@@ -97,7 +114,10 @@ fn run(
         )));
     }
 
-    let mut admitted = Admitted { zero_gas, ..Default::default() };
+    let mut admitted = Admitted {
+        zero_gas,
+        ..Default::default()
+    };
     if ctx.mode != Mode::Recheck && !zero_gas {
         admitted.priority = evm_priority(tx.gas_fee_cap, tx.gas_tip_cap);
     }
@@ -113,8 +133,10 @@ fn run(
         let fee = price
             .checked_mul(gas)
             .ok_or_else(|| sdk::internal("transaction fee is over 256 bits"))?;
-        admitted.events = charge_gas(bank, store, &sender, fee)
-            .map_err(|e| e.context("failed to deduct transaction costs from user balance"))?;
+        admitted.events =
+            charge_gas(bank, store, &sender, fee).map_err(|e| {
+                e.context("failed to deduct transaction costs from user balance")
+            })?;
         admitted.events.push(event(
             "tx",
             [
@@ -128,7 +150,9 @@ fn run(
     let account = Accounts::get(store, &sender)?;
     let state_nonce = account.as_ref().map_or(0, |a| a.base().sequence);
     match ctx.mode {
-        Mode::Recheck => mempool.check_recheck(&tx_key(), &sender, state_nonce, tx.nonce)?,
+        Mode::Recheck => {
+            mempool.check_recheck(&tx_key(), &sender, state_nonce, tx.nonce)?
+        }
         Mode::Deliver if tx.nonce != state_nonce => {
             return Err(sdk::internal(format!(
                 "invalid nonce; got {}, expected {state_nonce}",
@@ -149,7 +173,9 @@ fn run(
                 tx.nonce
             )));
         }
-        Mode::Check | Mode::Simulate if tx.nonce - state_nonce >= MAX_PENDING_TXS_PER_SENDER => {
+        Mode::Check | Mode::Simulate
+            if tx.nonce - state_nonce >= MAX_PENDING_TXS_PER_SENDER =>
+        {
             return Err(sdk::internal(format!(
                 "future nonce gap too large; got {}, state nonce {state_nonce}, max gap {}",
                 tx.nonce,
@@ -178,10 +204,16 @@ fn event<const N: usize>(kind: &str, attributes: [(&str, String); N]) -> Event {
 
 fn is_zero_gas(store: &dyn KvRead, to: Option<&EthAddress>) -> Result<bool> {
     let Some(to) = to else { return Ok(false) };
-    Ok(zero_gas_actors(store)?.always_zero_gas_contracts.iter().any(|text| {
-        let digits = text.strip_prefix("0x").or(text.strip_prefix("0X")).unwrap_or(text);
-        hex::decode(digits).is_ok_and(|address| address == to)
-    }))
+    Ok(zero_gas_actors(store)?
+        .always_zero_gas_contracts
+        .iter()
+        .any(|text| {
+            let digits = text
+                .strip_prefix("0x")
+                .or(text.strip_prefix("0X"))
+                .unwrap_or(text);
+            hex::decode(digits).is_ok_and(|address| address == to)
+        }))
 }
 
 /// The gas an Ethereum transaction costs before it runs any code. Go asks for

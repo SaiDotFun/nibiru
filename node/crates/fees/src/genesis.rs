@@ -3,7 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use nibiru_node_types::KvWrite;
-use nibiru_std::proto::cosmos::auth::v1beta1::{BaseAccount, ModuleAccount, Params};
+use nibiru_std::proto::cosmos::auth::v1beta1::{
+    BaseAccount, ModuleAccount, Params,
+};
 use nibiru_std::proto::cosmos::bank::v1beta1 as bank;
 use prost::Message;
 use prost_types::Any;
@@ -16,13 +18,14 @@ use crate::bank::{set_amount, set_balance, set_remainder, supply_key, STORE};
 use crate::coin::parse_amount;
 use crate::keys::key;
 use crate::{
-    parse_bech32_address, sdk, validate_coins, validate_denom, Account, Accounts, Coin, Error,
-    Result, FEE_COLLECTOR, WEI_PER_UNIBI,
+    parse_bech32_address, sdk, validate_coins, validate_denom, Account,
+    Accounts, Coin, Error, Result, FEE_COLLECTOR, WEI_PER_UNIBI,
 };
 
 /// Writes accounts and the auth parameters, from the JSON of `app_state.auth`.
 pub fn init_auth(store: &mut dyn KvWrite, json: &str) -> Result<()> {
-    let genesis: AuthGenesis = serde_json::from_str(json).map_err(|e| invalid("auth", e))?;
+    let genesis: AuthGenesis =
+        serde_json::from_str(json).map_err(|e| invalid("auth", e))?;
     let p = genesis.params;
     if p.tx_sig_limit == 0
         || p.max_memo_characters == 0
@@ -41,15 +44,21 @@ pub fn init_auth(store: &mut dyn KvWrite, json: &str) -> Result<()> {
     };
     store.set(&key("acc", &[&[0x00]]), &params.encode_to_vec())?;
 
-    let mut accounts =
-        genesis.accounts.into_iter().map(GenesisAccount::build).collect::<Result<Vec<_>>>()?;
+    let mut accounts = genesis
+        .accounts
+        .into_iter()
+        .map(GenesisAccount::build)
+        .collect::<Result<Vec<_>>>()?;
     number_accounts(&mut accounts);
     let mut addresses = BTreeSet::new();
     for account in &accounts {
         let address = parse_bech32_address(&account.base().address)?;
         Accounts::set(store, &address, account)?;
         if !addresses.insert(address) {
-            return Err(invalid("auth", format!("two accounts for {}", account.base().address)));
+            return Err(invalid(
+                "auth",
+                format!("two accounts for {}", account.base().address),
+            ));
         }
     }
     if let Some(last) = accounts.iter().map(|a| a.base().account_number).max() {
@@ -82,12 +91,20 @@ fn number_accounts(accounts: &mut [Account]) {
 /// Writes balances, supply and denom settings, from the JSON of
 /// `app_state.bank`.
 pub fn init_bank(store: &mut dyn KvWrite, json: &str) -> Result<()> {
-    let genesis: BankGenesis = serde_json::from_str(json).map_err(|e| invalid("bank", e))?;
+    let genesis: BankGenesis =
+        serde_json::from_str(json).map_err(|e| invalid("bank", e))?;
     let default_send_enabled = genesis.params.default_send_enabled;
-    let params = bank::Params { default_send_enabled, ..Default::default() };
+    let params = bank::Params {
+        default_send_enabled,
+        ..Default::default()
+    };
     store.set(&key(STORE, &[&[0x05]]), &params.encode_to_vec())?;
     // `params.send_enabled` is the old place for these. Newer entries win.
-    let entries = genesis.params.send_enabled.iter().chain(&genesis.send_enabled);
+    let entries = genesis
+        .params
+        .send_enabled
+        .iter()
+        .chain(&genesis.send_enabled);
     for entry in entries {
         validate_denom(&entry.denom).map_err(|e| invalid("bank", e))?;
         let value: &[u8] = if entry.enabled { &[0x08, 0x01] } else { &[] };
@@ -106,11 +123,16 @@ pub fn init_bank(store: &mut dyn KvWrite, json: &str) -> Result<()> {
                 .ok_or_else(|| invalid("bank", "supply is over 256 bits"))?;
         }
         if !addresses.insert(address) {
-            return Err(invalid("bank", format!("two balances for {}", balance.address)));
+            return Err(invalid(
+                "bank",
+                format!("two balances for {}", balance.address),
+            ));
         }
     }
-    let stated: BTreeMap<_, _> =
-        coins(&genesis.supply)?.into_iter().map(|c| (c.denom, c.amount)).collect();
+    let stated: BTreeMap<_, _> = coins(&genesis.supply)?
+        .into_iter()
+        .map(|c| (c.denom, c.amount))
+        .collect();
     if !stated.is_empty() && stated != supply {
         return Err(invalid("bank", "supply is not the sum of the balances"));
     }
@@ -125,7 +147,10 @@ pub fn init_bank(store: &mut dyn KvWrite, json: &str) -> Result<()> {
     for wei in &genesis.wei_balances {
         let amount = U256::from(wei.wei_store_bal);
         if amount >= WEI_PER_UNIBI {
-            return Err(invalid("bank", format!("wei remainder {amount} is over 10^12")));
+            return Err(invalid(
+                "bank",
+                format!("wei remainder {amount} is over 10^12"),
+            ));
         }
         set_remainder(store, &parse_bech32_address(&wei.addr_bech32)?, amount)?;
     }
@@ -139,17 +164,26 @@ fn invalid(module: &str, why: impl std::fmt::Display) -> Error {
 fn coins(json: &[JsonCoin]) -> Result<Vec<Coin>> {
     let coins = json
         .iter()
-        .map(|c| Ok(Coin::new(c.denom.clone(), parse_amount(c.amount.as_bytes())?)))
+        .map(|c| {
+            Ok(Coin::new(
+                c.denom.clone(),
+                parse_amount(c.amount.as_bytes())?,
+            ))
+        })
         .collect::<Result<Vec<_>>>()?;
     validate_coins(&coins).map_err(|e| invalid("bank", e))?;
     Ok(coins)
 }
 
 /// Protobuf JSON writes 64-bit numbers as strings.
-fn number<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<u64, D::Error> {
+fn number<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<u64, D::Error> {
     match Value::deserialize(d)? {
         Value::String(text) => text.parse().map_err(serde::de::Error::custom),
-        value => value.as_u64().ok_or_else(|| serde::de::Error::custom("expected a number")),
+        value => value
+            .as_u64()
+            .ok_or_else(|| serde::de::Error::custom("expected a number")),
     }
 }
 
@@ -180,9 +214,16 @@ enum GenesisAccount {
     #[serde(rename = "/cosmos.auth.v1beta1.BaseAccount")]
     Base(JsonBase),
     #[serde(rename = "/cosmos.auth.v1beta1.ModuleAccount")]
-    Module { base_account: JsonBase, name: String, permissions: Vec<String> },
+    Module {
+        base_account: JsonBase,
+        name: String,
+        permissions: Vec<String>,
+    },
     #[serde(rename = "/eth.types.v1.EthAccount")]
-    Eth { base_account: JsonBase, code_hash: String },
+    Eth {
+        base_account: JsonBase,
+        code_hash: String,
+    },
 }
 
 #[derive(Deserialize)]
@@ -213,13 +254,25 @@ impl GenesisAccount {
     fn build(self) -> Result<Account> {
         Ok(match self {
             GenesisAccount::Base(base) => Account::Base(base.build()?),
-            GenesisAccount::Module { base_account, name, permissions } => {
+            GenesisAccount::Module {
+                base_account,
+                name,
+                permissions,
+            } => {
                 let base_account = Some(base_account.build()?);
-                Account::Module(ModuleAccount { base_account, name, permissions })
+                Account::Module(ModuleAccount {
+                    base_account,
+                    name,
+                    permissions,
+                })
             }
-            GenesisAccount::Eth { base_account, code_hash } => {
-                Account::Eth(EthAccount { base_account: Some(base_account.build()?), code_hash })
-            }
+            GenesisAccount::Eth {
+                base_account,
+                code_hash,
+            } => Account::Eth(EthAccount {
+                base_account: Some(base_account.build()?),
+                code_hash,
+            }),
         })
     }
 }
@@ -251,14 +304,26 @@ impl JsonKey {
         }
         let value = if self.public_keys.is_empty() {
             use base64::prelude::{Engine, BASE64_STANDARD};
-            let key = BASE64_STANDARD.decode(self.key).map_err(|e| invalid("auth", e))?;
+            let key = BASE64_STANDARD
+                .decode(self.key)
+                .map_err(|e| invalid("auth", e))?;
             Single { key }.encode_to_vec()
         } else {
-            let public_keys =
-                self.public_keys.into_iter().map(JsonKey::build).collect::<Result<_>>()?;
-            Multisig { threshold: self.threshold, public_keys }.encode_to_vec()
+            let public_keys = self
+                .public_keys
+                .into_iter()
+                .map(JsonKey::build)
+                .collect::<Result<_>>()?;
+            Multisig {
+                threshold: self.threshold,
+                public_keys,
+            }
+            .encode_to_vec()
         };
-        Ok(Any { type_url: self.type_url, value })
+        Ok(Any {
+            type_url: self.type_url,
+            value,
+        })
     }
 }
 
@@ -374,15 +439,24 @@ mod tests {
 
     #[test]
     fn writes_the_records_go_writes() {
-        let file: File = serde_json::from_str(include_str!("../testdata/bank.json")).unwrap();
+        let file: File =
+            serde_json::from_str(include_str!("../testdata/bank.json")).unwrap();
         let mut want = MemStore::default();
         apply(&mut want, &file.genesis.records);
         let mut got = MemStore::default();
         init_auth(&mut got, &file.genesis.auth.to_string()).unwrap();
         init_bank(&mut got, &file.genesis.bank.to_string()).unwrap();
         for key in got.0.keys().chain(want.0.keys()) {
-            let text = |s: &MemStore| s.0.get(key).map(|v| String::from_utf8_lossy(v).into_owned());
-            assert_eq!(text(&got), text(&want), "{}", String::from_utf8_lossy(key));
+            let text = |s: &MemStore| {
+                s.0.get(key)
+                    .map(|v| String::from_utf8_lossy(v).into_owned())
+            };
+            assert_eq!(
+                text(&got),
+                text(&want),
+                "{}",
+                String::from_utf8_lossy(key)
+            );
         }
         assert!(got.0 == want.0);
     }

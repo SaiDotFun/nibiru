@@ -17,7 +17,10 @@ pub struct JsonEvent {
 
 pub fn events(json: &[JsonEvent]) -> Vec<Event> {
     json.iter()
-        .map(|e| Event { kind: e.kind.clone(), attributes: e.attributes.clone() })
+        .map(|e| Event {
+            kind: e.kind.clone(),
+            attributes: e.attributes.clone(),
+        })
         .collect()
 }
 

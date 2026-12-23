@@ -7,14 +7,20 @@
 use std::collections::BTreeMap;
 
 use nibiru_node_types::{
-    self as types, AnyMsg, BlockCtx, Event, ExecResult, GasMeter, KvRead, KvWrite, Module,
+    self as types, AnyMsg, BlockCtx, Event, ExecResult, GasMeter, KvRead,
+    KvWrite, Module,
 };
-use nibiru_std::proto::cosmos::auth::v1beta1::{QueryAccountRequest, QueryAccountResponse};
+use nibiru_std::proto::cosmos::auth::v1beta1::{
+    QueryAccountRequest, QueryAccountResponse,
+};
 use nibiru_std::proto::cosmos::bank::v1beta1::{
-    Params, QueryAllBalancesRequest, QueryAllBalancesResponse, QueryBalanceRequest, QueryBalanceResponse, QuerySupplyOfRequest,
+    Params, QueryAllBalancesRequest, QueryAllBalancesResponse,
+    QueryBalanceRequest, QueryBalanceResponse, QuerySupplyOfRequest,
     QuerySupplyOfResponse, QueryTotalSupplyRequest, QueryTotalSupplyResponse,
 };
-use nibiru_std::proto::cosmos::base::query::v1beta1::{PageRequest, PageResponse};
+use nibiru_std::proto::cosmos::base::query::v1beta1::{
+    PageRequest, PageResponse,
+};
 use nibiru_std::proto::cosmos::base::v1beta1::Coin as ProtoCoin;
 use prost::Message;
 use ruint::aliases::U256;
@@ -23,8 +29,9 @@ use crate::bank::{event, BALANCES, STORE, SUPPLY};
 use crate::coin::parse_amount;
 use crate::keys::{has, key};
 use crate::{
-    coins_to_string, module_address, parse_bech32_address, sdk, validate_coins, validate_denom,
-    Accounts, Bank, Coin, Error, GasKv, NativeBank, Result, DENOM_UNIBI,
+    coins_to_string, module_address, parse_bech32_address, sdk, validate_coins,
+    validate_denom, Accounts, Bank, Coin, Error, GasKv, NativeBank, Result,
+    DENOM_UNIBI,
 };
 
 pub const MSG_SEND: &str = "/cosmos.bank.v1beta1.MsgSend";
@@ -75,12 +82,19 @@ impl BankModule {
             Transfer::Multi { input, .. } => &input.address,
         };
         if parse_bech32_address(sender)? != *signer {
-            return Err(sdk::unauthorized(format!("{sender} did not sign for the paying account")));
+            return Err(sdk::unauthorized(format!(
+                "{sender} did not sign for the paying account"
+            )));
         }
         let before = gas.used();
         let mut kv = GasKv::new(store, gas);
         let events = match transfer {
-            Transfer::Send { from, to, to_text, coins } => {
+            Transfer::Send {
+                from,
+                to,
+                to_text,
+                coins,
+            } => {
                 check_send_enabled(&kv, &coins)?;
                 check_recipient(&to, &to_text)?;
                 NativeBank.send(&mut kv, &from, &to, &coins)?
@@ -94,40 +108,67 @@ impl BankModule {
             }
         };
         // Both responses are empty messages.
-        Ok(ExecResult { data: vec![], events, gas_used: gas.used() - before })
+        Ok(ExecResult {
+            data: vec![],
+            events,
+            gas_used: gas.used() - before,
+        })
     }
 
     /// Answers a gRPC query by its full method path.
-    pub fn answer(store: &dyn KvRead, path: &str, data: &[u8]) -> Result<Vec<u8>> {
+    pub fn answer(
+        store: &dyn KvRead,
+        path: &str,
+        data: &[u8],
+    ) -> Result<Vec<u8>> {
         match path {
             "/cosmos.bank.v1beta1.Query/Balance" => {
                 let QueryBalanceRequest { address, denom } = request(data)?;
                 validate_denom(&denom).map_err(sdk::invalid_request)?;
-                let amount = NativeBank.balance(store, &query_address(&address)?, &denom)?;
-                let balance = Some(ProtoCoin { denom, amount: amount.to_string() });
+                let amount = NativeBank.balance(
+                    store,
+                    &query_address(&address)?,
+                    &denom,
+                )?;
+                let balance = Some(ProtoCoin {
+                    denom,
+                    amount: amount.to_string(),
+                });
                 Ok(QueryBalanceResponse { balance }.encode_to_vec())
             }
             // Nothing can be locked, so every balance is spendable. The two
             // methods have the same request and response fields.
             "/cosmos.bank.v1beta1.Query/AllBalances"
             | "/cosmos.bank.v1beta1.Query/SpendableBalances" => {
-                let QueryAllBalancesRequest { address, pagination } = request(data)?;
+                let QueryAllBalancesRequest {
+                    address,
+                    pagination,
+                } = request(data)?;
                 let address = query_address(&address)?;
-                let prefix = key(STORE, &[BALANCES, &[address.len() as u8], &address]);
-                let (balances, pagination) = coin_page(store, &prefix, pagination)?;
-                let response = QueryAllBalancesResponse { balances, pagination: Some(pagination) };
+                let prefix =
+                    key(STORE, &[BALANCES, &[address.len() as u8], &address]);
+                let (balances, pagination) =
+                    coin_page(store, &prefix, pagination)?;
+                let response = QueryAllBalancesResponse {
+                    balances,
+                    pagination: Some(pagination),
+                };
                 Ok(response.encode_to_vec())
             }
             "/cosmos.bank.v1beta1.Query/TotalSupply" => {
                 let QueryTotalSupplyRequest { pagination } = request(data)?;
-                let (mut supply, pagination) = coin_page(store, &key(STORE, &[SUPPLY]), pagination)
-                    .map_err(|e| match e {
-                        Error::Abci { log, .. } => sdk::unknown_request(log),
-                        node => node,
-                    })?;
+                let (mut supply, pagination) =
+                    coin_page(store, &key(STORE, &[SUPPLY]), pagination)
+                        .map_err(|e| match e {
+                            Error::Abci { log, .. } => sdk::unknown_request(log),
+                            node => node,
+                        })?;
                 // Go collects a sorted set, also for a reversed page.
                 supply.sort_by(|a, b| a.denom.cmp(&b.denom));
-                let response = QueryTotalSupplyResponse { supply, pagination: Some(pagination) };
+                let response = QueryTotalSupplyResponse {
+                    supply,
+                    pagination: Some(pagination),
+                };
                 Ok(response.encode_to_vec())
             }
             "/cosmos.bank.v1beta1.Query/SupplyOf" => {
@@ -175,14 +216,23 @@ impl Module for BankModule {
 pub struct AuthModule;
 
 impl AuthModule {
-    pub fn answer(store: &dyn KvRead, path: &str, data: &[u8]) -> Result<Vec<u8>> {
+    pub fn answer(
+        store: &dyn KvRead,
+        path: &str,
+        data: &[u8],
+    ) -> Result<Vec<u8>> {
         if path != "/cosmos.auth.v1beta1.Query/Account" {
             return Err(unknown_query(path));
         }
         let QueryAccountRequest { address } = request(data)?;
         let account = Accounts::get(store, &query_address(&address)?)?
-            .ok_or_else(|| sdk::key_not_found(format!("account {address} not found")))?;
-        Ok(QueryAccountResponse { account: Some(account.to_any()) }.encode_to_vec())
+            .ok_or_else(|| {
+                sdk::key_not_found(format!("account {address} not found"))
+            })?;
+        Ok(QueryAccountResponse {
+            account: Some(account.to_any()),
+        }
+        .encode_to_vec())
     }
 }
 
@@ -261,8 +311,16 @@ struct Party {
 
 /// A bank message that passed Go's `ValidateBasic`.
 enum Transfer {
-    Send { from: Vec<u8>, to: Vec<u8>, to_text: String, coins: Vec<Coin> },
-    Multi { input: Party, outputs: Vec<Party> },
+    Send {
+        from: Vec<u8>,
+        to: Vec<u8>,
+        to_text: String,
+        coins: Vec<Coin>,
+    },
+    Multi {
+        input: Party,
+        outputs: Vec<Party>,
+    },
 }
 
 impl Transfer {
@@ -270,7 +328,8 @@ impl Transfer {
         let decode_error = |e: prost::DecodeError| sdk::tx_decode(e);
         match msg.type_url.as_str() {
             MSG_SEND => {
-                let m = wire::MsgSend::decode(msg.value.as_slice()).map_err(decode_error)?;
+                let m = wire::MsgSend::decode(msg.value.as_slice())
+                    .map_err(decode_error)?;
                 let (from, _) = message_address("from", &m.from_address)?;
                 let (to, to_text) = message_address("to", &m.to_address)?;
                 Ok(Transfer::Send {
@@ -281,28 +340,46 @@ impl Transfer {
                 })
             }
             MSG_MULTI_SEND => {
-                let m = wire::MsgMultiSend::decode(msg.value.as_slice()).map_err(decode_error)?;
+                let m = wire::MsgMultiSend::decode(msg.value.as_slice())
+                    .map_err(decode_error)?;
                 let input = match <[wire::Party; 1]>::try_from(m.inputs) {
                     Ok([input]) => input,
                     Err(none) if none.is_empty() => {
-                        return Err(bank_error(2, "no inputs to send transaction"))
+                        return Err(bank_error(
+                            2,
+                            "no inputs to send transaction",
+                        ))
                     }
-                    Err(_) => return Err(bank_error(9, "multiple senders not allowed")),
+                    Err(_) => {
+                        return Err(bank_error(
+                            9,
+                            "multiple senders not allowed",
+                        ))
+                    }
                 };
                 if m.outputs.is_empty() {
                     return Err(bank_error(3, "no outputs to send transaction"));
                 }
                 let party = |kind: &str, party: &wire::Party| -> Result<Party> {
                     let (address, text) = message_address(kind, &party.address)?;
-                    Ok(Party { address, text, coins: positive_coins(&party.coins)? })
+                    Ok(Party {
+                        address,
+                        text,
+                        coins: positive_coins(&party.coins)?,
+                    })
                 };
                 let input = party("input", &input)?;
-                let outputs =
-                    m.outputs.iter().map(|o| party("output", o)).collect::<Result<Vec<_>>>()?;
+                let outputs = m
+                    .outputs
+                    .iter()
+                    .map(|o| party("output", o))
+                    .collect::<Result<Vec<_>>>()?;
                 check_totals(&input, &outputs)?;
                 Ok(Transfer::Multi { input, outputs })
             }
-            url => Err(sdk::unknown_request(format!("can't route message {url}"))),
+            url => {
+                Err(sdk::unknown_request(format!("can't route message {url}")))
+            }
         }
     }
 }
@@ -311,7 +388,9 @@ fn check_totals(input: &Party, outputs: &[Party]) -> Result<()> {
     let mut total: BTreeMap<&str, U256> = BTreeMap::new();
     for coin in outputs.iter().flat_map(|o| &o.coins) {
         let sum = total.entry(&coin.denom).or_default();
-        *sum = sum.checked_add(coin.amount).ok_or_else(|| sdk::panicked("integer overflow"))?;
+        *sum = sum
+            .checked_add(coin.amount)
+            .ok_or_else(|| sdk::panicked("integer overflow"))?;
     }
     if total.len() != input.coins.len() {
         return Err(bank_error(4, "sum inputs != sum outputs"));
@@ -332,16 +411,28 @@ fn check_totals(input: &Party, outputs: &[Party]) -> Result<()> {
 }
 
 /// `InputOutputCoins` for the single input that messages may have.
-fn multi_send(store: &mut dyn KvWrite, input: &Party, outputs: &[Party]) -> Result<Vec<Event>> {
-    let holds_nibi = |party: &&Party| party.coins.iter().any(|c| c.denom == DENOM_UNIBI);
+fn multi_send(
+    store: &mut dyn KvWrite,
+    input: &Party,
+    outputs: &[Party],
+) -> Result<Vec<Event>> {
+    let holds_nibi =
+        |party: &&Party| party.coins.iter().any(|c| c.denom == DENOM_UNIBI);
     let mut events = vec![
         NativeBank.sub_coins(store, &input.address, &input.coins)?,
         event("message", &[("sender", &input.text)]),
     ];
     for output in outputs {
-        events.push(NativeBank.add_coins(store, &output.address, &output.coins)?);
+        events.push(NativeBank.add_coins(
+            store,
+            &output.address,
+            &output.coins,
+        )?);
         let amount = coins_to_string(&output.coins);
-        events.push(event("transfer", &[("recipient", &output.text), ("amount", &amount)]));
+        events.push(event(
+            "transfer",
+            &[("recipient", &output.text), ("amount", &amount)],
+        ));
         if !Accounts::has(store, &output.address)? {
             Accounts::create(store, &output.address)?;
         }
@@ -355,7 +446,10 @@ fn multi_send(store: &mut dyn KvWrite, input: &Party, outputs: &[Party]) -> Resu
         let addresses = changed.join(", ");
         events.push(event(
             "wei_change",
-            &[("wei_change_reason", "bank.InputOutputCoins"), ("wei_change_addrs", &addresses)],
+            &[
+                ("wei_change_reason", "bank.InputOutputCoins"),
+                ("wei_change_addrs", &addresses),
+            ],
         ));
     }
     Ok(events)
@@ -364,19 +458,26 @@ fn multi_send(store: &mut dyn KvWrite, input: &Party, outputs: &[Party]) -> Resu
 /// `IsSendEnabledCoins`, with the reads Go pays for.
 pub fn check_send_enabled(store: &dyn KvRead, coins: &[Coin]) -> Result<()> {
     let params = store.get(&key(STORE, &[&[0x05]]))?.unwrap_or_default();
-    let default = Params::decode(params.as_slice()).map_err(Error::corrupt)?.default_send_enabled;
+    let default = Params::decode(params.as_slice())
+        .map_err(Error::corrupt)?
+        .default_send_enabled;
     for coin in coins {
         let entry = key(STORE, &[&[0x04], coin.denom.as_bytes()]);
         // Go asks whether the entry exists and then reads it, and pays for both.
         let enabled = if has(store, &entry)? {
             // A protobuf `BoolValue`: field 1 is present only when true.
-            store.get(&entry)?.is_some_and(|value| value == [0x08, 0x01])
+            store
+                .get(&entry)?
+                .is_some_and(|value| value == [0x08, 0x01])
         } else {
             default
         };
         if !enabled {
             let log = format!("{} transfers are currently disabled", coin.denom);
-            return Err(bank_error(5, &format!("{log}: send transactions are disabled")));
+            return Err(bank_error(
+                5,
+                &format!("{log}: send transactions are disabled"),
+            ));
         }
     }
     Ok(())
@@ -386,7 +487,9 @@ pub fn check_send_enabled(store: &dyn KvRead, coins: &[Coin]) -> Result<()> {
 /// error should show it.
 pub fn check_recipient(address: &[u8], text: &str) -> Result<()> {
     if BLOCKED.iter().any(|name| module_address(name) == address) {
-        return Err(sdk::unauthorized(format!("{text} is not allowed to receive funds")));
+        return Err(sdk::unauthorized(format!(
+            "{text} is not allowed to receive funds"
+        )));
     }
     Ok(())
 }
@@ -394,15 +497,19 @@ pub fn check_recipient(address: &[u8], text: &str) -> Result<()> {
 /// The address and its text. Text that is not UTF-8 cannot be bech32.
 fn message_address(kind: &str, text: &[u8]) -> Result<(Vec<u8>, String)> {
     let text = String::from_utf8_lossy(text).into_owned();
-    let address = parse_bech32_address(&text)
-        .map_err(|e| sdk::invalid_address(format!("invalid {kind} address: {e}")))?;
+    let address = parse_bech32_address(&text).map_err(|e| {
+        sdk::invalid_address(format!("invalid {kind} address: {e}"))
+    })?;
     Ok((address, text))
 }
 
 fn positive_coins(coins: &[wire::Coin]) -> Result<Vec<Coin>> {
     let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
     let invalid = || {
-        let all: Vec<_> = coins.iter().map(|c| text(&c.amount) + &text(&c.denom)).collect();
+        let all: Vec<_> = coins
+            .iter()
+            .map(|c| text(&c.amount) + &text(&c.denom))
+            .collect();
         sdk::invalid_coins(all.join(","))
     };
     let coins = coins
@@ -417,7 +524,11 @@ fn positive_coins(coins: &[wire::Coin]) -> Result<Vec<Coin>> {
 }
 
 fn bank_error(code: u32, log: &str) -> Error {
-    Error::Abci { codespace: "bank", code, log: log.into() }
+    Error::Abci {
+        codespace: "bank",
+        code,
+        log: log.into(),
+    }
 }
 
 fn unknown_query(path: &str) -> Error {
@@ -429,7 +540,8 @@ fn request<M: Message + Default>(data: &[u8]) -> Result<M> {
 }
 
 fn query_address(text: &str) -> Result<Vec<u8>> {
-    parse_bech32_address(text).map_err(|e| sdk::invalid_request(format!("invalid address: {e}")))
+    parse_bech32_address(text)
+        .map_err(|e| sdk::invalid_request(format!("invalid address: {e}")))
 }
 
 /// Reads one page of `denom -> amount` records under `prefix`.
@@ -443,7 +555,10 @@ fn coin_page(
         .into_iter()
         .map(|(denom, amount)| {
             let denom = String::from_utf8(denom).map_err(Error::corrupt)?;
-            Ok(ProtoCoin { denom, amount: parse_amount(&amount)?.to_string() })
+            Ok(ProtoCoin {
+                denom,
+                amount: parse_amount(&amount)?.to_string(),
+            })
         })
         .collect::<Result<_>>()?;
     Ok((coins, response))
@@ -495,7 +610,13 @@ fn paginate(
         }
     }
     let total = if count_total { count } else { 0 };
-    Ok((records, PageResponse { next_key: next_key.into(), total }))
+    Ok((
+        records,
+        PageResponse {
+            next_key: next_key.into(),
+            total,
+        },
+    ))
 }
 
 /// The first key after every key that starts with `prefix`. State keys start
