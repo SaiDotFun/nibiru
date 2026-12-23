@@ -13,12 +13,15 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"math/big"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -467,18 +470,19 @@ func chosen(r *recorder, alice, bob, carol, authority sdk.AccAddress) {
 	r.execute("contract sends a bad denom", ref, alice, reflectSub(sub(93, "always", nil, send("1", "!"))))
 	r.query("result sends a bad denom", ref, obj{"sub_msg_result": obj{"id": 93}})
 	r.execute("contract burns", ref, alice, reflectMsg(obj{"bank": obj{"burn": obj{"amount": coins("40", "uusd")}}}))
-	bankSend := func(from string) obj {
-		bz, err := (&bank.MsgSend{FromAddress: from, ToAddress: bob.String(), Amount: sdk.NewCoins(unibi(3))}).Marshal()
+	bankSend := func(from, to string) obj {
+		bz, err := (&bank.MsgSend{FromAddress: from, ToAddress: to, Amount: sdk.NewCoins(unibi(3))}).Marshal()
 		check(err)
 		return obj{"stargate": obj{"type_url": "/cosmos.bank.v1beta1.MsgSend", "value": bz}}
 	}
-	r.execute("stargate send", ref, alice, reflectMsg(bankSend(ref)))
-	r.execute("stargate send for another account", ref, alice, reflectMsg(bankSend(alice.String())))
+	r.execute("stargate send", ref, alice, reflectMsg(bankSend(ref, bob.String())))
+	r.execute("stargate send for another account", ref, alice, reflectMsg(bankSend(alice.String(), bob.String())))
+	r.execute("stargate send from a bad address", ref, alice, reflectMsg(bankSend("nibi1bad", bob.String())))
+	r.execute("stargate send to a bad address", ref, alice, reflectMsg(bankSend(ref, "cosmos1bad")))
 	r.execute("stargate unknown type", ref, alice, reflectMsg(obj{"stargate": obj{"type_url": "/nope.Msg", "value": ""}}))
 	r.execute("custom message", ref, alice, reflectMsg(obj{"custom": obj{"debug": "x"}}))
 
-	// Protobuf that Go's generated code reads and stricter readers refuse. The
-	// Rust host is expected to differ until it reads messages by Go's rules.
+	// Protobuf that Go's generated code reads and stricter readers refuse.
 	overlong := func(n byte) string { // a tenth byte with bits above 64
 		return string([]byte{0x80 | n, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02})
 	}
@@ -486,11 +490,19 @@ func chosen(r *recorder, alice, bob, carol, authority sdk.AccAddress) {
 		return obj{"stargate": obj{"type_url": "/cosmwasm.wasm.v1." + name, "value": []byte(value)}}
 	}
 	init := string(js(obj{"verifier": ref, "beneficiary": bob.String()}))
-	r.execute("expected difference: number over 64 bits", ref, alice, reflectMsg(stargate("MsgInstantiateContract",
+	r.execute("number over 64 bits", ref, alice, reflectMsg(stargate("MsgInstantiateContract",
 		field(1, ref)+"\x18"+overlong(byte(hackatom))+field(4, "label")+field(5, init))))
-	r.execute("expected difference: denom that is not UTF-8", ref, alice, reflectMsg(stargate("MsgExecuteContract",
+	r.execute("denom that is not UTF-8", ref, alice, reflectMsg(stargate("MsgExecuteContract",
 		field(1, ref)+field(2, hack)+field(3, "{}")+field(5, field(1, "\xff")+field(2, "1")))))
-	r.query("expected difference: number over 64 bits in a gRPC query", ref, chainQuery(obj{"stargate": obj{
+	r.execute("label that is not UTF-8", ref, alice, reflectMsg(stargate("MsgInstantiateContract",
+		field(1, ref)+"\x18"+string(rune(hackatom))+field(4, "\xff")+field(5, init))))
+	r.execute("contract that is not UTF-8", ref, alice, reflectMsg(stargate("MsgExecuteContract",
+		field(1, ref)+field(2, "\xff")+field(3, "{}"))))
+	r.execute("permission that is not UTF-8", ref, alice, reflectMsg(stargate("MsgUpdateInstantiateConfig",
+		field(1, ref)+"\x10"+string(rune(hackatom))+field(3, "\x08\x04"+field(3, "\xff")))))
+	r.execute("upload address that is not UTF-8", ref, alice, reflectMsg(stargate("MsgAddCodeUploadParamsAddresses",
+		field(1, ref)+field(2, "\xff"))))
+	r.query("number over 64 bits in a gRPC query", ref, chainQuery(obj{"stargate": obj{
 		"path": "/cosmos.bank.v1beta1.Query/AllBalances",
 		"data": []byte(field(1, alice.String()) + field(2, "\x18"+overlong(5))),
 	}}))
@@ -513,6 +525,14 @@ func chosen(r *recorder, alice, bob, carol, authority sdk.AccAddress) {
 		{"IBC message of another type", message(`{"ibc":{"transfer":{"timeout":{"block":[]}}}}`)},
 		{"IBC timestamp in a string", message(`{"ibc":{"transfer":{"timeout":{"timestamp":"7","block":5}}}}`)},
 		{"IBC timestamp as a number", message(`{"ibc":{"transfer":{"timeout":{"timestamp":7,"block":5}}}}`)},
+		{"IBC timestamp with a zero in front", message(`{"ibc":{"transfer":{"timeout":{"timestamp":"07","block":5}}}}`)},
+		{"IBC timestamp null in a string", message(`{"ibc":{"transfer":{"timeout":{"timestamp":"null","block":5}}}}`)},
+		{"IBC timestamp with a sign", message(`{"ibc":{"transfer":{"timeout":{"timestamp":"+7","block":5}}}}`)},
+		{"nothing", ``},
+		{"cut", `{"ok":{"data":`},
+		{"more after the end", `{"ok":{}} x`},
+		{"wrong quotes", `{'ok':{}}`},
+		{"comma at the end", `{"ok":{},}`},
 		{"no object", `[]`},
 		{"undelegate of another type", message(`{"staking":{"undelegate":5}}`)},
 		{"coins of another type", message(`{"bank":{"send":{"amount":[{"denom":[]}]}}}`)},
@@ -526,7 +546,16 @@ func chosen(r *recorder, alice, bob, carol, authority sdk.AccAddress) {
 	} {
 		r.execute("answer: "+c.name, echo, alice, hexed(c.answer))
 	}
+	// The sum of the coins does not fit in 256 bits, so Go stops the transaction.
+	most := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 256), big.NewInt(1))
+	tooMuch := message(fmt.Sprintf(`{"bank":{"send":{"to_address":%q,"amount":[{"denom":"unibi","amount":"%s"},{"denom":"unibi","amount":"1"}]}}}`, bob.String(), most))
+	call := base64.StdEncoding.EncodeToString([]byte(strconv.Quote(hexed(tooMuch))))
+	for _, c := range []struct{ name, limit string }{{"", "null"}, {" under a gas limit", "5000000"}} {
+		r.execute("coins that are too large"+c.name, echo, alice, hexed(fmt.Sprintf(
+			`{"ok":{"messages":[{"id":1,"reply_on":"never","gas_limit":%s,"msg":{"wasm":{"execute":{"contract_addr":%q,"msg":%q,"funds":[]}}}}]}}`, c.limit, echo, call)))
+	}
 	for _, c := range []struct{ name, request string }{
+		{"cut", `{"bank":`},
 		{"no object", `5`},
 		{"bank", `{"bank":[]}`},
 		{"supply", `{"bank":{"supply":"x"}}`},

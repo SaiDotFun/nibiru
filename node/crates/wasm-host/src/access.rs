@@ -57,7 +57,7 @@ impl AccessType {
                 return Err(Error::Panic("unsupported access type".into()))
             }
             Self::Nobody | Self::Everybody => vec![],
-            Self::AnyOfAddresses => vec![address::encode(creator)],
+            Self::AnyOfAddresses => vec![address::encode(creator).into()],
         };
         Ok(AccessConfig {
             permission: self as i32,
@@ -92,7 +92,7 @@ impl AccessConfig {
             AccessType::Nobody => Ok(false),
             AccessType::Everybody => Ok(true),
             AccessType::AnyOfAddresses => {
-                Ok(self.addresses.contains(&address::encode(actor)))
+                Ok(self.addresses.contains(&address::encode(actor).into()))
             }
             AccessType::Unspecified => Err(Error::Panic("unknown type".into())),
         }
@@ -130,7 +130,7 @@ pub(crate) fn validate_type(permission: i32) -> Result<()> {
     }
 }
 
-pub(crate) fn validate_addresses(addresses: &[String]) -> Result<()> {
+pub(crate) fn validate_addresses(addresses: &[Vec<u8>]) -> Result<()> {
     if addresses.is_empty() {
         return Err(wasm::EMPTY.wrap("addresses"));
     }
@@ -140,8 +140,10 @@ pub(crate) fn validate_addresses(addresses: &[String]) -> Result<()> {
     }
     let mut seen = std::collections::BTreeSet::new();
     for text in addresses {
-        let address = address::decode(text)
-            .map_err(|e| Error::undefined(e).wrap(format!("address: {text}")))?;
+        let address = address::decode_bytes(text).map_err(|e| {
+            let text = String::from_utf8_lossy(text);
+            Error::undefined(e).wrap(format!("address: {text}"))
+        })?;
         if !seen.insert(address) {
             return Err(wasm::DUPLICATE.wrap("duplicate addresses"));
         }

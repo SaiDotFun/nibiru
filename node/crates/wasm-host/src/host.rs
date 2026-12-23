@@ -610,7 +610,8 @@ impl WasmHost {
         self.set_code_info(state, id, &info)?;
         let config = &info.instantiate_config;
         let id = id.to_string();
-        let addresses = config.addresses.join(",");
+        let addresses = config.addresses.join(&b',');
+        let addresses = String::from_utf8_lossy(&addresses);
         let mut attributes = vec![
             ("code_permission", config.permission().name()),
             ("code_id", &id),

@@ -17,9 +17,8 @@ use std::borrow::Cow;
 use base64::alphabet::STANDARD;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use base64::Engine;
-use serde::de::IgnoredAny;
+use nibiru_node_tx::syntax_error;
 
-const MAX_DEPTH: usize = 10_000;
 /// Go ignores the bits after the last whole byte.
 const BASE64: GeneralPurpose = GeneralPurpose::new(
     &STANDARD,
@@ -30,32 +29,12 @@ const BASE64: GeneralPurpose = GeneralPurpose::new(
 
 /// Go's `json.Valid`.
 pub(crate) fn is_valid(json: &[u8]) -> bool {
-    let (mut depth, mut deepest, mut in_string, mut escaped) =
-        (0, 0, false, false);
-    for byte in json {
-        match byte {
-            _ if escaped => escaped = false,
-            b'\\' if in_string => escaped = true,
-            b'"' => in_string = !in_string,
-            b'[' | b'{' if !in_string => {
-                depth += 1;
-                deepest = deepest.max(depth);
-            }
-            b']' | b'}' if !in_string => match depth {
-                0 => return false,
-                _ => depth -= 1,
-            },
-            _ => {}
-        }
-    }
-    // serde_json skips values without recursion, so depth is safe here.
-    deepest <= MAX_DEPTH
-        && serde_json::from_str::<IgnoredAny>(&replace_invalid(json)).is_ok()
+    syntax_error(json).is_none()
 }
 
 pub(crate) fn from_slice<T: Decode>(json: &[u8]) -> Result<T, String> {
-    if !is_valid(json) {
-        return Err("invalid JSON".into());
+    if let Some(error) = syntax_error(json) {
+        return Err(error);
     }
     decode_root(replace_invalid(json).trim())
 }

@@ -7,6 +7,7 @@ use nibiru_node_types::{AnyMsg, Event, GasMeter};
 use nibiru_std::cw::Binary;
 use nibiru_std::proto::cosmos::{
     bank::v1beta1::MsgSend,
+    base::v1beta1::Coin as ProtoCoin,
     gov::v1::{MsgVote, MsgVoteWeighted, WeightedVoteOption},
     staking::v1beta1::{MsgBeginRedelegate, MsgDelegate, MsgUndelegate},
 };
@@ -158,6 +159,8 @@ impl WasmHost {
                         state.gas.consume(limit)?;
                         Err(sdk::OUT_OF_GAS.wrap("SubMsg hit gas limit"))
                     }
+                    // Go adds the gas after the call, which a panic skips.
+                    Err(error @ Error::Panic(_)) => Err(error),
                     result => {
                         state.gas.consume(limited.used())?;
                         result
@@ -409,15 +412,20 @@ fn coins(list: &[wire::Coin]) -> Result<Vec<Coin>> {
         .collect())
 }
 
-fn proto_coin(coin: Coin) -> proto::Coin {
-    proto::Coin {
+fn proto_coin(coin: Coin) -> ProtoCoin {
+    ProtoCoin {
         denom: coin.denom,
         amount: coin.amount.to_string(),
     }
 }
 
+/// Coins for the messages that this crate reads itself.
 fn proto_coins(list: &[wire::Coin]) -> Result<Vec<proto::Coin>> {
-    Ok(coins(list)?.into_iter().map(proto_coin).collect())
+    let coin = |coin: Coin| proto::Coin {
+        denom: coin.denom.into(),
+        amount: coin.amount.to_string(),
+    };
+    Ok(coins(list)?.into_iter().map(coin).collect())
 }
 
 fn any(type_url: &str, msg: impl Message) -> AnyMsg {
@@ -442,7 +450,10 @@ pub(crate) fn encode(contract: &[u8], msg: CosmosMsg) -> Result<Option<AnyMsg>> 
             MsgSend {
                 from_address: sender,
                 to_address: send.to_address,
-                amount: proto_coins(&send.amount)?,
+                amount: coins(&send.amount)?
+                    .into_iter()
+                    .map(proto_coin)
+                    .collect(),
             },
         )
     } else if let Some(msg) = msg.distribution {

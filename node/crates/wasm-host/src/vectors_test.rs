@@ -14,7 +14,9 @@ use nibiru_node_types::{
     MemStore, Module,
 };
 use nibiru_std::cw::{BankQuery, Binary, SystemError};
-use nibiru_std::proto::cosmos::bank::v1beta1::{MsgSend, Params};
+use nibiru_std::proto::cosmos::bank::v1beta1::{
+    MsgSend, Params, QueryAllBalancesRequest,
+};
 use prost::Message;
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -141,11 +143,13 @@ impl Chain for TestChain {
             )));
         }
         let msg = MsgSend::decode(msg.value.as_slice()).unwrap();
-        let address = |text: &str| {
-            decode_address(text).map_err(|e| sdk::INVALID_ADDRESS.wrap(e))
+        let address = |text: &str, name: &str| {
+            decode_address(text).map_err(|e| {
+                sdk::INVALID_ADDRESS.wrap(format!("invalid {name} address: {e}"))
+            })
         };
-        let (from, to) =
-            (address(&msg.from_address)?, address(&msg.to_address)?);
+        let from = address(&msg.from_address, "from")?;
+        let to = address(&msg.to_address, "to")?;
         let coins: Vec<Coin> = msg
             .amount
             .iter()
@@ -184,6 +188,22 @@ impl Chain for TestChain {
             denom: denom.into(),
             amount,
         };
+        let balances = |address: &str| -> Result<Vec<wire::Coin>> {
+            let address = decode_address(address)
+                .map_err(|_| sdk::INVALID_ADDRESS.wrap(address.to_string()))?;
+            let prefix =
+                [&[2, address.len() as u8], address.as_slice()].concat();
+            let start = store_key("bank", &prefix);
+            let end = crate::keys::prefix_end(&start);
+            let mut coins = vec![];
+            for row in store.range(Some(&start), Some(&end), false)? {
+                let (key, value) = row?;
+                let text =
+                    |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
+                coins.push(coin(&text(&key[start.len()..]), text(&value)));
+            }
+            Ok(coins)
+        };
         match query {
             ChainQuery::Bank(BankQuery::Balance { address, denom }) => {
                 let address = decode_address(address)
@@ -198,21 +218,20 @@ impl Chain for TestChain {
                 Ok(wire::to_json(&amount))
             }
             ChainQuery::Bank(BankQuery::AllBalances { address }) => {
-                let address = decode_address(address)
-                    .map_err(|_| sdk::INVALID_ADDRESS.wrap(address.clone()))?;
-                let prefix =
-                    [&[2, address.len() as u8], address.as_slice()].concat();
-                let start = store_key("bank", &prefix);
-                let end = crate::keys::prefix_end(&start);
-                let mut coins = vec![];
-                for row in store.range(Some(&start), Some(&end), false)? {
-                    let (key, value) = row?;
-                    let text = |bytes: &[u8]| {
-                        String::from_utf8(bytes.to_vec()).unwrap()
-                    };
-                    coins.push(coin(&text(&key[start.len()..]), text(&value)));
-                }
+                let coins = balances(address)?;
                 Ok(wire::to_json(&BTreeMap::from([("amount", coins)])))
+            }
+            ChainQuery::Stargate { path, data }
+                if path == "/cosmos.bank.v1beta1.Query/AllBalances" =>
+            {
+                let name = "cosmos.bank.v1beta1.QueryAllBalancesRequest";
+                let data = nibiru_node_tx::canonical(name, data).unwrap();
+                let request =
+                    QueryAllBalancesRequest::decode(data.as_slice()).unwrap();
+                assert_eq!(request.pagination.unwrap().limit, 5);
+                let coins = wire::to_json(&balances(&request.address)?);
+                let page = br#","pagination":{"next_key":null,"total":"0"}}"#;
+                Ok([br#"{"balances":"#, coins.as_slice(), page].concat())
             }
             ChainQuery::Stargate { path, .. } => {
                 let kind =
@@ -413,7 +432,6 @@ fn replay(path: &Path) {
         };
         let mut batch = branch.into_batch();
 
-        let before = problems.len();
         let mut differ = |what: &str, got: String, want: String| {
             if got != want {
                 problems.push(format!(
@@ -431,11 +449,12 @@ fn replay(path: &Path) {
             Err(Error::Panic(_)) => ("undefined".into(), 111222),
             Err(error) => panic!("{}: {error}", step.name),
         };
-        let failure = result
-            .as_ref()
-            .err()
-            .map(Error::to_string)
-            .unwrap_or_default();
+        let failure = match &result {
+            Ok(_) => String::new(),
+            // The recorder wraps a panic in Go's error for it.
+            Err(Error::Panic(text)) => format!("{text}: panic"),
+            Err(error) => error.to_string(),
+        };
         differ(
             "code",
             format!("{codespace}/{code}"),
@@ -480,12 +499,6 @@ fn replay(path: &Path) {
             format!("{:#?}", text(&batch)),
             format!("{:#?}", text(&want)),
         );
-        // Such a call must differ, so that it is not forgotten when it no
-        // longer does. It leaves no other trace here.
-        if step.name.starts_with("expected difference: ") {
-            assert!(problems.len() > before, "{} is equal now", step.name);
-            problems.truncate(before);
-        }
         // Go's records keep one difference from hiding in later calls.
         apply(want, &mut store).unwrap();
     }

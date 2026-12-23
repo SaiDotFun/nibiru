@@ -2,7 +2,7 @@
 
 use nibiru_node_fees::{validate_coins, validate_denom, Coin, TxGas, U256};
 use nibiru_node_store::{apply, Overlay};
-use nibiru_node_tx::Int;
+use nibiru_node_tx::{canonical, Int};
 use nibiru_node_types::{
     self as types, AnyMsg, BlockCtx, ExecResult, GasMeter, KvRead, KvWrite,
     Module,
@@ -37,10 +37,7 @@ fn parse_admin(text: &[u8]) -> Result<String> {
 
 /// Reads amounts as Go does when it decodes the message, so a bad one fails
 /// before any other check.
-fn read_funds<'a>(
-    name: &str,
-    funds: &'a [proto::Coin],
-) -> Result<Vec<(&'a str, Int)>> {
+fn read_funds(name: &str, funds: &[proto::Coin]) -> Result<Vec<(String, Int)>> {
     funds
         .iter()
         .map(|coin| {
@@ -48,13 +45,16 @@ fn read_funds<'a>(
                 return Err(Error::Panic("coin without an amount".into()));
             }
             Int::parse(coin.amount.as_bytes())
-                .map(|amount| (coin.denom.as_str(), amount))
+                // A denom that is not UTF-8 stays invalid.
+                .map(|amount| {
+                    (String::from_utf8_lossy(&coin.denom).into(), amount)
+                })
                 .ok_or_else(|| cannot_unpack(name))
         })
         .collect()
 }
 
-fn check_funds(funds: Vec<(&str, Int)>) -> Result<Vec<Coin>> {
+fn check_funds(funds: Vec<(String, Int)>) -> Result<Vec<Coin>> {
     let invalid = |e: String| sdk::INVALID_COINS.wrap(format!("funds: {e}"));
     // Go words the check of a list's first coin differently.
     if let Some((denom, amount)) = funds.first() {
@@ -69,7 +69,7 @@ fn check_funds(funds: Vec<(&str, Int)>) -> Result<Vec<Coin>> {
     let coins: Vec<Coin> = funds
         .into_iter()
         .map(|(denom, amount)| Coin {
-            denom: denom.into(),
+            denom,
             // Zero fails the check below, as a negative amount must.
             amount: if amount.negative {
                 U256::ZERO
@@ -353,7 +353,9 @@ validate! {
 
 /// Decodes and checks one message.
 fn read<M: ValidateBasic>(name: &str, bytes: &[u8]) -> Result<M> {
-    let msg = M::decode(bytes).map_err(|_| cannot_unpack(name))?;
+    let bytes = canonical(&format!("{}{name}", &TYPE_PREFIX[1..]), bytes)
+        .map_err(|_| cannot_unpack(name))?;
+    let msg = M::decode(bytes.as_slice()).map_err(|_| cannot_unpack(name))?;
     msg.validate_basic()?;
     Ok(msg)
 }
@@ -735,7 +737,7 @@ impl WasmHost {
     fn change_upload_addresses(
         &self,
         state: &mut State,
-        change: impl FnOnce(&mut Vec<String>),
+        change: impl FnOnce(&mut Vec<Vec<u8>>),
     ) -> Result<()> {
         let mut params = self.params(state)?;
         if params.code_upload_access.permission() != AccessType::AnyOfAddresses {

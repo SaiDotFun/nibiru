@@ -188,12 +188,12 @@ func (f *fuzzer) step(name string) {
 	gov := f.authority.String()
 	switch f.rng.IntN(37) {
 	case 29, 30, 31:
-		f.execute(name+" typed echo", f.echo, person, f.hex(f.typed(reflect.TypeFor[wvm.ContractResult](), true)), limit)
+		f.execute(name+" typed echo", f.echo, person, f.hex(f.broken(f.typed(reflect.TypeFor[wvm.ContractResult](), true))), limit)
 	case 32:
 		msg := f.typed(reflect.TypeFor[wvm.WasmMsg](), false)
 		f.execute(name+" typed echo", f.echo, person, f.hex(`{"ok":{"messages":[{"id":1,"reply_on":"error","msg":{"wasm":`+msg+`}}]}}`), limit)
 	case 33, 34:
-		f.sudo(name+" typed echo", f.echo, f.hex(f.typed(reflect.TypeFor[wvm.QueryRequest](), true)))
+		f.sudo(name+" typed echo", f.echo, f.hex(f.broken(f.typed(reflect.TypeFor[wvm.QueryRequest](), true))))
 	case 35:
 		f.sudo(name+" typed echo", f.echo, f.hex(`{"wasm":`+f.typed(reflect.TypeFor[wvm.WasmQuery](), false)+`}`))
 	case 36:
@@ -240,6 +240,15 @@ func (f *fuzzer) step(name string) {
 	case 19:
 		f.sudo(name+" sudo", pick(f, f.hacks...), obj{"steal_funds": obj{"recipient": person.String(), "amount": f.coins()}})
 	}
+}
+
+// broken damages JSON at times, so that it may no longer parse.
+func (f *fuzzer) broken(text string) string {
+	if !f.chance(20) {
+		return text
+	}
+	at := f.rng.IntN(len(text) + 1)
+	return text[:at] + pick(f, "", "", "}", ",", `"`, `\\`, "x", "0", " ", "\x01", "\xff") + text[min(at+f.rng.IntN(3), len(text)):]
 }
 
 func (f *fuzzer) hex(text string) string { return hex.EncodeToString([]byte(text)) }

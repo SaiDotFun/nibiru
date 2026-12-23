@@ -1,8 +1,16 @@
 //! Protobuf types of `cosmwasm.wasm.v1`: records in the `wasm` store and
 //! the module's messages. Field order and presence match the Go encoding.
 
-pub use nibiru_std::proto::cosmos::base::v1beta1::Coin;
 use prost::Message;
+
+/// `cosmos.base.v1beta1.Coin`, whose denom Go does not check for UTF-8.
+#[derive(Clone, PartialEq, Message)]
+pub struct Coin {
+    #[prost(bytes = "vec", tag = "1")]
+    pub denom: Vec<u8>,
+    #[prost(string, tag = "2")]
+    pub amount: String,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)]
 #[repr(i32)]
@@ -17,8 +25,8 @@ pub enum AccessType {
 pub struct AccessConfig {
     #[prost(enumeration = "AccessType", tag = "1")]
     pub permission: i32,
-    #[prost(string, repeated, tag = "3")]
-    pub addresses: Vec<String>,
+    #[prost(bytes = "vec", repeated, tag = "3")]
+    pub addresses: Vec<Vec<u8>>,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -303,16 +311,16 @@ pub struct MsgStoreAndInstantiateContractResponse {
 pub struct MsgAddCodeUploadParamsAddresses {
     #[prost(bytes = "vec", tag = "1")]
     pub authority: Vec<u8>,
-    #[prost(string, repeated, tag = "2")]
-    pub addresses: Vec<String>,
+    #[prost(bytes = "vec", repeated, tag = "2")]
+    pub addresses: Vec<Vec<u8>>,
 }
 
 #[derive(Clone, PartialEq, Message)]
 pub struct MsgRemoveCodeUploadParamsAddresses {
     #[prost(bytes = "vec", tag = "1")]
     pub authority: Vec<u8>,
-    #[prost(string, repeated, tag = "2")]
-    pub addresses: Vec<String>,
+    #[prost(bytes = "vec", repeated, tag = "2")]
+    pub addresses: Vec<Vec<u8>>,
 }
 
 #[derive(Clone, PartialEq, Message)]
