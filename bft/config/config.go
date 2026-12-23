@@ -379,6 +379,10 @@ type RPCConfig struct {
 	// place of the node's own indexes. It must lead to one service, not to a load
 	// balancer over several. The node answers when the service fails or has not
 	// indexed the heights of the search. Empty turns this off.
+	//
+	// If the node's index for a method is off, a search without an upper height
+	// ends at the service's last height, so the newest block can be missing. The
+	// tx method goes to the service only if the transaction index is off.
 	SearchServiceURL string `mapstructure:"search_service_url"`
 
 	// The number of events that can be buffered per subscription before
