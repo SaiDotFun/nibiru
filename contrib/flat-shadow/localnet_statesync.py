@@ -8,8 +8,8 @@ then sync from the start. Both nodes must return the same app hashes and the
 same bank, Wasm and EVM state, also after B is killed while it follows. A failed
 check is recorded and the run goes on; the exit code is nonzero if any failed.
 
-A listens on 127.0.0.1 and B on 127.0.0.2, both with the default ports, which
-needs Linux.
+A listens on 127.0.0.30 and B on 127.0.0.31, which needs Linux. The p2p port is
+not the default one, because localnet.sh listens there on every address.
 
   contrib/flat-shadow/localnet_statesync.py --nibid BIN --flat-import BIN --home NEW_DIR
 """
@@ -24,9 +24,12 @@ import signal
 import socket
 import time
 
+import localnet
 from localnet import OTHER, REPO, WNIBI, Failed, Localnet, attempt, check, finish, run
 from localnet4 import CHAIN_ID, block_id, edit, imported, returned
 
+A_HOST, B_HOST = "127.0.0.30", "127.0.0.31"
+P2P_PORT = 36656
 TRIES = 5  # per kill: a small state restores in milliseconds
 
 
@@ -62,9 +65,34 @@ def codes(net):
     return len(glob.glob(f"{net.home}/data/wasm/state/wasm/*"))
 
 
+def listen(net, settings):
+    """Move every listener of net to its own address."""
+    path = f"{net.home}/config/config.toml"
+    edit(path, net.host, {"allow_duplicate_ip": "true", "addr_book_strict": "false", **settings})
+    edit(f"{net.home}/config/app.toml", net.host, {})
+    with open(path) as f:
+        text = f.read()
+    default = f'laddr = "tcp://{net.host}:26656"'
+    if text.count(default) != 1:
+        raise Failed(f"no p2p listener in {path}")
+    with open(path, "w") as f:
+        f.write(text.replace(default, f'laddr = "tcp://{net.host}:{P2P_PORT}"'))
+
+
+def create(net, localnet_sh):
+    """Let localnet.sh write the home, with a binary that does not start it."""
+    binary = f"{net.home}-init"
+    with open(binary, "w") as f:
+        f.write(f'#!/bin/sh\n[ "$1" = start ] || exec "{net.nibid}" "$@"\n')
+    os.chmod(binary, 0o755)
+    env = ["env", f"NIBIRU_LOCALNET_HOME={net.home}", f"BINARY={binary}"]
+    run(*env, "bash", localnet_sh, timeout=120)
+    listen(net, {})
+
+
 def join(nodes, home, trusted):
     """Write an empty home that state syncs from node a and trusts one header."""
-    a, b = nodes[0], Localnet(nodes[0].nibid, home, "127.0.0.2")
+    a, b = nodes[0], Localnet(nodes[0].nibid, home, B_HOST)
     nodes.append(b)
     b.flags = ["--json-rpc.enable", "--log_level", "info"]
     # A validator key of its own: with A's key both nodes would sign.
@@ -72,17 +100,14 @@ def join(nodes, home, trusted):
     shutil.copy(f"{a.home}/config/genesis.json", f"{home}/config")
     peer = run(a.nibid, "tendermint", "show-node-id", "--home", a.home)
     rpc = f"http://{a.host}:26657"
-    edit(f"{home}/config/config.toml", b.host, {
-        "persistent_peers": f'"{peer}@{a.host}:26656"',
-        "allow_duplicate_ip": "true",
-        "addr_book_strict": "false",
+    listen(b, {
+        "persistent_peers": f'"{peer}@{a.host}:{P2P_PORT}"',
         "enable": "true",  # [statesync] has the only key of this name.
         "rpc_servers": f'"{rpc},{rpc}"',
         "trust_height": trusted,
         "trust_hash": f'"{block_id(a, trusted)}"',
         "discovery_time": '"5s"',
     })
-    edit(f"{home}/config/app.toml", b.host, {})
     return b
 
 
@@ -131,8 +156,8 @@ def milestone(nodes, flat_import, out):
     eth_addr = run("cast", "wallet", "address", "--private-key", key)
 
     print("== IAVL")
-    a.start("bash", localnet_sh, "--log-level", "error",
-            env={"NIBIRU_LOCALNET_HOME": a.home, "BINARY": a.nibid})
+    create(a, localnet_sh)
+    a.start_node()
     a.wait(2)
     wait_evm(a)
     addr = run(a.nibid, "keys", "show", "validator", "-a", "--home", a.home)
@@ -184,9 +209,6 @@ def milestone(nodes, flat_import, out):
 
     print("== Import")
     H, iavl_hash, _ = imported(flat_import, a)
-    # localnet.sh listens on every address, also on B's.
-    edit(f"{a.home}/config/config.toml", a.host, {"allow_duplicate_ip": "true"})
-    edit(f"{a.home}/config/app.toml", a.host, {})
 
     print(f"== Flat, H = {H}")
     # Keep every snapshot, so that none goes away while B fetches it.
@@ -238,9 +260,10 @@ def main():
     ap.add_argument("--flat-import", required=True)
     ap.add_argument("--home", required=True, help="new directory for the nodes")
     args = ap.parse_args()
+    localnet.PORTS = [P2P_PORT if port == 26656 else port for port in localnet.PORTS]
     out = os.path.abspath(args.home)
     os.makedirs(out)
-    nodes = [Localnet(os.path.abspath(args.nibid), f"{out}/a")]
+    nodes = [Localnet(os.path.abspath(args.nibid), f"{out}/a", A_HOST)]
     try:
         attempt(milestone, nodes, os.path.abspath(args.flat_import), out)
     finally:
