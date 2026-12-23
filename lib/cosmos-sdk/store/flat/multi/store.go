@@ -489,6 +489,7 @@ func (s *Store) Query(req abci.RequestQuery) abci.ResponseQuery {
 	if err != nil {
 		return fail(sdkerrors.ErrInvalidRequest, "%s", err)
 	}
+	defer s.readers.release(reader.handle)
 	store := &view{name: name, reader: func() flat.Reader { return reader }}
 	res := abci.ResponseQuery{Height: height, Key: req.Data}
 	if path == "key" {
