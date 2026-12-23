@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"strings"
 	"time"
 
@@ -502,6 +503,18 @@ func startStateSync(
 	blockStore *store.BlockStore,
 	state sm.State,
 ) error {
+	// Without this check, state sync would fail later, and the node would keep
+	// running without ever syncing.
+	if dir := config.TempDir; dir != "" {
+		info, err := os.Stat(dir)
+		if err != nil {
+			return fmt.Errorf("statesync.temp_dir %q is not usable: %w", dir, err)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("statesync.temp_dir %q is not a directory", dir)
+		}
+	}
+
 	ssR.Logger.Info("Starting state sync")
 
 	if stateProvider == nil {
