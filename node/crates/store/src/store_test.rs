@@ -13,11 +13,7 @@ const STORES: [&str; 4] = ["a", "a\0", "\u{1}", "never written"];
 const MAX_KEY: usize = 7;
 
 fn open_disk(disk: &Disk) -> FlatStore {
-    let db = Database::builder()
-        .set_cache_size(1 << 20)
-        .create_with_backend(disk.clone())
-        .unwrap();
-    FlatStore::from_db(db, &STORES).unwrap()
+    disk.open(&STORES).unwrap()
 }
 
 fn random_batch(rng: &mut Rng) -> Batch {
