@@ -79,7 +79,7 @@ impl UnaryService<Bytes> for Call {
 
 /// Moves messages without decoding them.
 #[derive(Clone, Copy, Default)]
-struct Raw;
+pub(crate) struct Raw;
 
 impl Codec for Raw {
     type Encode = Bytes;

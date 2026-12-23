@@ -1,0 +1,616 @@
+//! Compares both servers with a Go node, over the network and byte for byte.
+//!
+//! `record` runs against a live node and writes `testdata/node.jsonl`: every
+//! request, Go's answer, and what the backend returned. `replay` needs only that
+//! file. To record again, from `node/`:
+//!
+//! ```text
+//! python3 crates/grpc/testdata/localnet.py NIBID HOME ../evm/precompile/test/hello_world_counter.wasm
+//! A6_NET=HOME cargo test -p nibiru-node-grpc record -- --ignored
+//! kill $(cat HOME/pid)
+//! ```
+
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use base64::prelude::{Engine, BASE64_STANDARD, BASE64_URL_SAFE};
+use bytes::Bytes;
+use nibiru_bft_types::proto::{abci, p2p, types as pb};
+use nibiru_bft_state::CommittedBlock;
+use nibiru_bft_types::{
+    Block, BlockId, BlockMeta, ConsensusParams, Evidence, Hash, PublicKey, Validator,
+};
+use nibiru_node_rpc::{
+    ChainBackend, Error, FoundCommit, GoNode, Heights, Mempool, NodeStatus,
+};
+use prost::Message;
+use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
+use serde_json::{json, Value};
+use tokio::sync::broadcast;
+use tonic::transport::Endpoint;
+use tonic::{Code, Request};
+
+use crate::grpc::Raw;
+use crate::methods::METHODS;
+use crate::request::from_body;
+use crate::service::NodeInfoResponse;
+use crate::{serve_grpc, serve_rest, RestConfig, Service, HEIGHT_HEADER};
+
+const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/node.jsonl");
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Case {
+    /// A REST path, or a gRPC path when `request` is set.
+    path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    request: Option<String>,
+    /// The body of a REST `POST`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    post: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    height: Option<String>,
+}
+
+/// An HTTP status or a gRPC code, the height header, and the body. For a gRPC
+/// error the body is its message.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Answer {
+    code: i32,
+    height: Option<String>,
+    body: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Line {
+    Case { case: Case, go: Answer },
+    Backend { backend: String, value: Option<String> },
+}
+
+/// Records what a Go node answers the service, or repeats it.
+struct Tape {
+    node: Option<GoNode>,
+    seen: Mutex<BTreeMap<String, Option<String>>>,
+}
+
+impl Tape {
+    fn get(
+        &self,
+        key: String,
+        ask: impl FnOnce(&GoNode) -> Result<Option<Vec<u8>>, Error>,
+    ) -> Result<Option<Vec<u8>>, Error> {
+        let mut seen = self.seen.lock().unwrap();
+        if let Some(node) = &self.node {
+            let value = match ask(node) {
+                Ok(value) => value.map(|v| BASE64_STANDARD.encode(v)),
+                Err(e) => Some(format!("!{e}")),
+            };
+            seen.insert(key.clone(), value);
+        }
+        match seen.get(&key).unwrap_or_else(|| panic!("not recorded: {key}")) {
+            None => Ok(None),
+            Some(v) => match v.strip_prefix('!') {
+                Some(e) => Err(Error(e.into())),
+                None => Ok(Some(BASE64_STANDARD.decode(v).unwrap())),
+            },
+        }
+    }
+}
+
+impl ChainBackend for Tape {
+    fn heights(&self) -> Result<Heights, Error> {
+        let value = self.get("heights".into(), |n| {
+            let h = n.heights()?;
+            Ok(Some(format!("{} {}", h.base, h.latest).into_bytes()))
+        })?;
+        let text = String::from_utf8(value.unwrap()).unwrap();
+        let (base, latest) = text.split_once(' ').unwrap();
+        Ok(Heights { base: base.parse().unwrap(), latest: latest.parse().unwrap() })
+    }
+    fn meta(&self, height: i64) -> Result<Option<BlockMeta>, Error> {
+        let value = self.get(format!("meta {height}"), |n| {
+            let meta = n.meta(height)?;
+            Ok(meta.map(|m| pb::BlockMeta::from(&m).encode_to_vec()))
+        })?;
+        Ok(value.map(|v| pb::BlockMeta::decode(&v[..]).unwrap().try_into().unwrap()))
+    }
+    fn block(&self, height: i64) -> Result<Option<(BlockId, Block)>, Error> {
+        let id = self.get(format!("block id {height}"), |n| {
+            let found = n.block(height)?;
+            Ok(found.map(|(id, _)| pb::BlockId::from(&id).encode_to_vec()))
+        })?;
+        let block = self.get(format!("block {height}"), |n| {
+            Ok(n.block(height)?.map(|(_, block)| block.encode().to_vec()))
+        })?;
+        Ok(id.zip(block).map(|(id, block)| {
+            let id = pb::BlockId::decode(&id[..]).unwrap();
+            (Some(id).try_into().unwrap(), Block::decode(block.into()).unwrap())
+        }))
+    }
+    fn status(&self) -> Result<NodeStatus, Error> {
+        let info = self.get("node info".into(), |n| {
+            Ok(Some(n.status()?.node_info.encode_to_vec()))
+        })?;
+        Ok(NodeStatus {
+            node_info: p2p::DefaultNodeInfo::decode(&info.unwrap()[..]).unwrap(),
+            public_key: PublicKey([0; 32]),
+            catching_up: false,
+        })
+    }
+    fn query(&self, request: abci::RequestQuery) -> Result<abci::ResponseQuery, Error> {
+        let data = BASE64_STANDARD.encode(&request.data);
+        let key = format!("query {} {} {data}", request.path, request.height);
+        let value = self.get(key, |n| Ok(Some(n.query(request)?.encode_to_vec())))?;
+        Ok(abci::ResponseQuery::decode(&value.unwrap()[..]).unwrap())
+    }
+    fn broadcast_tx(&self, tx: Bytes) -> Result<abci::ResponseCheckTx, Error> {
+        let key = format!("broadcast {}", BASE64_STANDARD.encode(&tx));
+        let value = self.get(key, |n| Ok(Some(n.broadcast_tx(tx)?.encode_to_vec())))?;
+        Ok(abci::ResponseCheckTx::decode(&value.unwrap()[..]).unwrap())
+    }
+    fn broadcast_tx_async(&self, tx: Bytes) -> Result<(), Error> {
+        let key = format!("async {}", BASE64_STANDARD.encode(&tx));
+        self.get(key, |n| n.broadcast_tx_async(tx).map(|()| None)).map(|_| ())
+    }
+    fn tx(&self, hash: &[u8]) -> Result<Option<abci::TxResult>, Error> {
+        let value = self.get(format!("tx {}", hex::encode(hash)), |n| {
+            Ok(n.tx(hash)?.map(|tx| tx.encode_to_vec()))
+        })?;
+        Ok(value.map(|v| abci::TxResult::decode(&v[..]).unwrap()))
+    }
+
+    // The service calls none of these.
+    fn height_of(&self, _: &[u8]) -> Result<Option<i64>, Error> {
+        unreachable!()
+    }
+    fn results(&self, _: i64) -> Result<Option<Arc<abci::ResponseFinalizeBlock>>, Error> {
+        unreachable!()
+    }
+    fn commit(&self, _: i64) -> Result<Option<FoundCommit>, Error> {
+        unreachable!()
+    }
+    fn subscribe(&self) -> broadcast::Receiver<Arc<CommittedBlock>> {
+        unreachable!()
+    }
+    fn validators(&self, _: i64) -> Result<Option<Vec<Validator>>, Error> {
+        unreachable!()
+    }
+    fn consensus_params(&self, _: i64) -> Result<Option<ConsensusParams>, Error> {
+        unreachable!()
+    }
+    fn genesis(&self) -> Result<Arc<RawValue>, Error> {
+        unreachable!()
+    }
+    fn peer_count(&self) -> Result<usize, Error> {
+        unreachable!()
+    }
+    fn net_info(&self) -> Result<Box<RawValue>, Error> {
+        unreachable!()
+    }
+    fn consensus_state(&self) -> Result<Box<RawValue>, Error> {
+        unreachable!()
+    }
+    fn dump_consensus_state(&self) -> Result<Box<RawValue>, Error> {
+        unreachable!()
+    }
+    fn app_info(&self) -> Result<abci::ResponseInfo, Error> {
+        unreachable!()
+    }
+    fn check_tx(&self, _: Bytes) -> Result<abci::ResponseCheckTx, Error> {
+        unreachable!()
+    }
+    fn mempool(&self, _: usize) -> Result<Mempool, Error> {
+        unreachable!()
+    }
+    fn height_of_eth_tx(&self, _: &[u8; 32]) -> Result<Option<i64>, Error> {
+        unreachable!()
+    }
+    fn broadcast_evidence(&self, _: Evidence) -> Result<Hash, Error> {
+        unreachable!()
+    }
+}
+
+/// Requests for every served method, with the names of one test chain.
+fn cases(net: &Value) -> Vec<Case> {
+    let name = |key: &str| net[key].as_str().unwrap().to_owned();
+    let (alice, validator) = (name("alice"), name("validator"));
+    let (contract, valoper) = (name("contract"), name("valoper"));
+    let nobody = "nibi1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"; // wrong checksum
+    let empty = nibiru_node_tx::to_bech32(&[7; 20]);
+    let smart = |query: &str| BASE64_STANDARD.encode(query);
+
+    let mut all = Vec::new();
+    let mut rest = |path: String| {
+        all.push(Case { path, request: None, post: None, height: None });
+    };
+    for address in [&alice, &validator, &contract, &empty, nobody, "x"] {
+        rest(format!("/cosmos/auth/v1beta1/accounts/{address}"));
+        rest(format!("/cosmos/bank/v1beta1/balances/{address}"));
+        rest(format!("/cosmwasm/wasm/v1/contract/{address}"));
+        rest(format!("/cosmwasm/wasm/v1/contract/{address}/state"));
+    }
+    for query in [
+        "?pagination.limit=1",
+        "?pagination.limit=2&pagination.count_total=true",
+        "?pagination.limit=1&pagination.key=dXVzZGM=",
+        "?pagination.limit=1&pagination.key=dXVzZGM%3D",
+        "?pagination.offset=1&pagination.reverse=true",
+        "?pagination.limit=x",
+        "?pagination.limit=-1",
+        "?pagination.reverse=maybe",
+        "?pagination.key=!",
+        "?unknown=1&pagination.unknown=2&address=nibi1",
+        "?pagination=1",
+        "?pagination.limit.more=1",
+    ] {
+        rest(format!("/cosmos/bank/v1beta1/balances/{alice}{query}"));
+    }
+    for query in [
+        r#"{"count":{}}"#,
+        r#"{ "count" : {} }"#,
+        r#"{"missing":{}}"#,
+        "not json",
+    ] {
+        let path = format!("/cosmwasm/wasm/v1/contract/{contract}/smart/");
+        rest(format!("{path}{}", smart(query)));
+        rest(format!("{path}{}", BASE64_URL_SAFE.encode(query)));
+    }
+    rest(format!("/cosmwasm/wasm/v1/contract/{contract}/smart/???"));
+    rest(format!("/cosmwasm/wasm/v1/contract/{contract}/smart/%zz"));
+    rest(format!("/cosmwasm/wasm/v1/contract/{contract}/smart/!!!"));
+    rest(format!("/cosmwasm/wasm/v1/contract/{contract}/raw/Y29uZmln"));
+    rest(format!("/cosmwasm/wasm/v1/contract/{contract}/raw/bWlzc2luZw=="));
+    rest("/cosmwasm/wasm/v1/code".into());
+    rest("/cosmos/bank/v1beta1/denoms_metadata".into());
+    rest(format!("/cosmos/bank/v1beta1/balances/{alice}/by_denom?denom=unibi"));
+    rest(format!("/cosmos/bank/v1beta1/balances/{alice}/by_denom?denom=none"));
+    rest(format!("/cosmos/bank/v1beta1/balances/{alice}/by_denom"));
+    for hash in net["txs"].as_object().unwrap().values() {
+        rest(format!("/cosmos/tx/v1beta1/txs/{}", hash.as_str().unwrap()));
+    }
+    let sent = net["txs"]["send"].as_str().unwrap();
+    rest(format!("/cosmos/tx/v1beta1/txs/{}", sent.to_lowercase()));
+    for hash in ["00".repeat(32), "0x00".into(), "abc".into(), "ab".into()] {
+        rest(format!("/cosmos/tx/v1beta1/txs/{hash}"));
+    }
+    for path in [
+        "node_info", "syncing", "blocks/latest", "blocks/1", "blocks/2", "blocks/3",
+        "blocks/9999999", "blocks/0", "blocks/-1", "blocks/x", "blocks",
+    ] {
+        rest(format!("/cosmos/base/tendermint/v1beta1/{path}"));
+    }
+    for path in [
+        "validators".into(),
+        "validators?status=BOND_STATUS_BONDED".into(),
+        "validators?status=BOND_STATUS_UNBONDED".into(),
+        "validators?status=nonsense".into(),
+        "pool".into(),
+        format!("validators/{valoper}/delegations"),
+        format!("validators/{valoper}/unbonding_delegations"),
+        format!("delegations/{alice}"),
+        format!("delegations/{empty}"),
+        format!("delegators/{alice}/unbonding_delegations"),
+        format!("delegators/{empty}/unbonding_delegations"),
+        format!("delegators/{alice}/redelegations"),
+    ] {
+        rest(format!("/cosmos/staking/v1beta1/{path}"));
+    }
+    for path in [
+        "/cosmos/gov/v1/proposals",
+        "/cosmos/gov/v1/proposals?proposal_status=1",
+        "/cosmos/gov/v1/proposals?proposal_status=PROPOSAL_STATUS_PASSED",
+        "/cosmos/gov/v1/proposals?proposal_status=77",
+        "/nibiru/inflation/v1/period",
+        "/nibiru/inflation/v1/params",
+        "/nibiru/evm/v1/funtoken/unibi",
+        "/nibiru/evm/v1/funtoken/uusdc",
+        "/",
+        "/cosmos/nothing",
+    ] {
+        rest(path.into());
+    }
+
+    let post = |path: &str, body: Value| Case {
+        path: path.into(),
+        request: None,
+        post: Some(match body {
+            Value::String(text) => text,
+            json => json.to_string(),
+        }),
+        height: None,
+    };
+    let signed = |name: &str| net["signed"][name].clone();
+    let simulate = "/cosmos/tx/v1beta1/simulate";
+    for name in ["good", "poor", "stale"] {
+        all.push(post(simulate, json!({ "tx_bytes": signed(name) })));
+        all.push(post(simulate, json!({ "txBytes": signed(name) })));
+    }
+    all.push(post(simulate, json!({ "tx_bytes": "AAAA" })));
+    all.push(post(simulate, json!({})));
+    all.push(post(simulate, json!("")));
+
+    let mut grpc = |method: &str, body: Value| {
+        let path = format!("/{method}");
+        let found = METHODS.iter().find(|m| m.path == path).unwrap();
+        let bytes = from_body(found.descriptor.input(), body.to_string().as_bytes()).unwrap();
+        all.push(Case {
+            path,
+            request: Some(BASE64_STANDARD.encode(bytes)),
+            post: None,
+            height: None,
+        });
+    };
+    for address in [&alice, &contract, &empty, nobody, ""] {
+        grpc("cosmos.auth.v1beta1.Query/Account", json!({ "address": address }));
+        grpc("cosmos.bank.v1beta1.Query/AllBalances", json!({ "address": address }));
+        let one = json!({ "address": address, "denom": "uusdc" });
+        grpc("cosmos.bank.v1beta1.Query/Balance", one);
+        for method in ["ContractInfo", "AllContractState"] {
+            grpc(&format!("cosmwasm.wasm.v1.Query/{method}"), json!({ "address": address }));
+        }
+        let count = json!({ "address": address, "query_data": smart(r#"{"count":{}}"#) });
+        grpc("cosmwasm.wasm.v1.Query/SmartContractState", count);
+    }
+    grpc("cosmos.bank.v1beta1.Query/DenomsMetadata", json!({}));
+    for query in [r#"{"missing":{}}"#, "not json", ""] {
+        let body = json!({ "address": contract, "query_data": smart(query) });
+        grpc("cosmwasm.wasm.v1.Query/SmartContractState", body);
+    }
+    for key in ["config", "missing"] {
+        let body = json!({ "address": contract, "query_data": smart(key) });
+        grpc("cosmwasm.wasm.v1.Query/RawContractState", body);
+    }
+    grpc("cosmwasm.wasm.v1.Query/Codes", json!({}));
+    let txs = net["txs"].as_object().unwrap().values().cloned();
+    for hash in txs.chain([json!("00".repeat(32)), json!(""), json!("zz")]) {
+        grpc("cosmos.tx.v1beta1.Service/GetTx", json!({ "hash": hash }));
+    }
+    for name in ["good", "poor", "stale"] {
+        let body = json!({ "tx_bytes": signed(name) });
+        grpc("cosmos.tx.v1beta1.Service/Simulate", body);
+    }
+    grpc("cosmos.tx.v1beta1.Service/Simulate", json!({}));
+    for method in ["GetNodeInfo", "GetSyncing", "GetLatestBlock"] {
+        grpc(&format!("cosmos.base.tendermint.v1beta1.Service/{method}"), json!({}));
+    }
+    for height in ["1", "3", "9999999", "0", "-1"] {
+        let body = json!({ "height": height });
+        grpc("cosmos.base.tendermint.v1beta1.Service/GetBlockByHeight", body);
+    }
+    let staking = [
+        ("Validators", json!({})),
+        ("Pool", json!({})),
+        ("ValidatorDelegations", json!({ "validator_addr": valoper })),
+        ("ValidatorUnbondingDelegations", json!({ "validator_addr": valoper })),
+        ("ValidatorDelegations", json!({})),
+        ("DelegatorDelegations", json!({ "delegator_addr": alice })),
+        ("DelegatorUnbondingDelegations", json!({ "delegator_addr": alice })),
+        ("Redelegations", json!({ "delegator_addr": alice })),
+        ("Redelegations", json!({ "src_validator_addr": valoper })),
+    ];
+    for (method, body) in staking {
+        grpc(&format!("cosmos.staking.v1beta1.Query/{method}"), body);
+    }
+    grpc("cosmos.gov.v1.Query/Proposals", json!({}));
+    grpc("nibiru.inflation.v1.Query/Period", json!({}));
+    grpc("nibiru.inflation.v1.Query/Params", json!({}));
+    for token in ["uusdc", "unibi", ""] {
+        grpc("eth.evm.v1.Query/FunTokenMapping", json!({ "token": token }));
+    }
+    grpc("nibiru.sudo.v1.Query/QueryZeroGasActors", json!({}));
+
+    // Heights, on an application query and on one of this crate's own.
+    let picked: Vec<Case> = all
+        .iter()
+        .filter(|c| {
+            c.path.ends_with(&format!("/balances/{alice}"))
+                || c.path.ends_with("/syncing")
+                || c.path.ends_with("Query/AllBalances")
+                || c.path.ends_with("Service/GetSyncing")
+        })
+        .cloned()
+        .collect();
+    for case in picked {
+        for height in ["0", "2", "9999999", "-1", "x", ""] {
+            all.push(Case { height: Some(height.into()), ..case.clone() });
+        }
+    }
+
+    // Last, because the mempool remembers. Each is refused, or sent before.
+    let refused = [
+        json!({ "tx_bytes": "AAAA", "mode": "BROADCAST_MODE_SYNC" }),
+        json!({ "tx_bytes": "AAAB", "mode": 2 }),
+        json!({ "tx_bytes": signed("stale"), "mode": "BROADCAST_MODE_SYNC" }),
+        json!({ "tx_bytes": "AAAA" }),
+        json!({ "tx_bytes": "AAAA", "mode": "BROADCAST_MODE_BLOCK" }),
+        json!({ "mode": "BROADCAST_MODE_SYNC" }),
+        json!({ "tx_bytes": "AAAC", "mode": "BROADCAST_MODE_ASYNC" }),
+    ];
+    for body in refused {
+        all.push(post("/cosmos/tx/v1beta1/txs", body.clone()));
+        let input = METHODS.iter().find(|m| m.path.ends_with("BroadcastTx")).unwrap();
+        let bytes = from_body(input.descriptor.input(), body.to_string().as_bytes()).unwrap();
+        all.push(Case {
+            path: input.path.clone(),
+            request: Some(BASE64_STANDARD.encode(bytes)),
+            post: None,
+            height: None,
+        });
+    }
+    all
+}
+
+struct Servers {
+    rest: String,
+    grpc: String,
+}
+
+async fn ask(servers: &Servers, case: &Case) -> Answer {
+    match &case.request {
+        Some(request) => ask_grpc(&servers.grpc, case, request).await,
+        None => {
+            let (address, case) = (servers.rest.clone(), case.clone());
+            tokio::task::spawn_blocking(move || ask_rest(&address, &case))
+                .await
+                .unwrap()
+        }
+    }
+}
+
+async fn ask_grpc(address: &str, case: &Case, request: &str) -> Answer {
+    let channel = Endpoint::new(format!("http://{address}")).unwrap();
+    let mut client = tonic::client::Grpc::new(channel.connect().await.unwrap());
+    client.ready().await.unwrap();
+    let mut request = Request::new(Bytes::from(BASE64_STANDARD.decode(request).unwrap()));
+    if let Some(height) = &case.height {
+        let metadata = request.metadata_mut();
+        metadata.insert(HEIGHT_HEADER, height.parse().unwrap());
+    }
+    let path = case.path.parse().unwrap();
+    match client.unary(request, path, Raw).await {
+        Ok(response) => Answer {
+            code: 0,
+            height: response
+                .metadata()
+                .get(HEIGHT_HEADER)
+                .map(|v| v.to_str().unwrap().into()),
+            body: BASE64_STANDARD.encode(response.get_ref()),
+        },
+        Err(status) => Answer {
+            code: status.code() as i32,
+            height: None,
+            body: status.message().into(),
+        },
+    }
+}
+
+/// HTTP/1.0, so that no response is chunked.
+fn ask_rest(address: &str, case: &Case) -> Answer {
+    let verb = if case.post.is_some() { "POST" } else { "GET" };
+    let body = case.post.as_deref().unwrap_or_default();
+    let height = match &case.height {
+        Some(height) => format!("{HEIGHT_HEADER}: {height}\r\n"),
+        None => String::new(),
+    };
+    let mut stream = TcpStream::connect(address).unwrap();
+    write!(
+        stream,
+        "{verb} {} HTTP/1.0\r\nHost: test\r\nContent-Length: {}\r\n{height}\r\n{body}",
+        case.path,
+        body.len(),
+    )
+    .unwrap();
+    let mut text = String::new();
+    stream.read_to_string(&mut text).unwrap();
+    let (head, body) = text.split_once("\r\n\r\n").unwrap();
+    let code = head.split(' ').nth(1).unwrap().parse().unwrap();
+    let height = head.lines().find_map(|line| {
+        let (name, value) = line.split_once(": ")?;
+        name.eq_ignore_ascii_case(&format!("grpc-metadata-{HEIGHT_HEADER}"))
+            .then(|| value.to_owned())
+    });
+    // An error's height differs with where Go found the error.
+    let height = height.filter(|_| code == 200);
+    Answer { code, height, body: body.into() }
+}
+
+async fn serve(tape: Arc<Tape>, go_version: &Answer) -> Servers {
+    let info = BASE64_STANDARD.decode(&go_version.body).unwrap();
+    let info = NodeInfoResponse::decode(&info[..]).unwrap();
+    let version = info.application_version.unwrap();
+    let service = Service::new(tape, version, 16, Duration::from_secs(20));
+    let bind = || tokio::net::TcpListener::bind("127.0.0.1:0");
+    let (rest, grpc) = (bind().await.unwrap(), bind().await.unwrap());
+    let servers = Servers {
+        rest: rest.local_addr().unwrap().to_string(),
+        grpc: grpc.local_addr().unwrap().to_string(),
+    };
+    let config = RestConfig { max_body: 1_000_000, cors: false };
+    tokio::spawn(serve_rest(service.clone(), config, rest, std::future::pending()));
+    tokio::spawn(serve_grpc(service, grpc, std::future::pending()));
+    servers
+}
+
+/// Returns a description of each difference.
+async fn compare(servers: &Servers, all: &[(Case, Answer)]) -> Vec<String> {
+    let mut wrong = Vec::new();
+    for (case, go) in all {
+        let ours = ask(servers, case).await;
+        if ours != *go {
+            wrong.push(format!("{case:?}\n  go   {go:?}\n  ours {ours:?}"));
+        }
+    }
+    wrong
+}
+
+fn is_node_info(case: &Case) -> bool {
+    case.path.ends_with("Service/GetNodeInfo")
+}
+
+fn fail(wrong: Vec<String>, total: usize) {
+    let shown = wrong.iter().map(|w| w.chars().take(1500).collect::<String>());
+    let shown: Vec<_> = shown.collect();
+    assert!(wrong.is_empty(), "{} of {total} differ\n{}", wrong.len(), shown.join("\n"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a Go node, see the top of the file"]
+async fn record() {
+    let home = std::env::var("A6_NET").expect("A6_NET is the home of localnet.py");
+    let net = std::fs::read_to_string(format!("{home}/txs.json")).unwrap();
+    let go = Servers { rest: "127.0.0.1:47317".into(), grpc: "127.0.0.1:47090".into() };
+    let mut all = Vec::new();
+    for case in cases(&serde_json::from_str(&net).unwrap()) {
+        let answer = ask(&go, &case).await;
+        all.push((case, answer));
+    }
+    let node = tokio::task::spawn_blocking(|| GoNode::connect("http://127.0.0.1:47657"));
+    let node = node.await.unwrap().unwrap();
+    let tape = Arc::new(Tape { node: Some(node), seen: Default::default() });
+    let version = all.iter().find(|(case, _)| is_node_info(case)).unwrap().1.clone();
+    let servers = serve(tape.clone(), &version).await;
+    let wrong = compare(&servers, &all).await;
+
+    let mut file = String::new();
+    let total = all.len();
+    let answers = all.into_iter().map(|(case, go)| Line::Case { case, go });
+    let seen = tape.seen.lock().unwrap().clone();
+    let backend = seen
+        .into_iter()
+        .map(|(backend, value)| Line::Backend { backend, value });
+    for line in answers.chain(backend) {
+        file += &serde_json::to_string(&line).unwrap();
+        file.push('\n');
+    }
+    std::fs::write(FILE, file).unwrap();
+    fail(wrong, total);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replay() {
+    let (mut all, mut seen) = (Vec::new(), BTreeMap::new());
+    for line in std::fs::read_to_string(FILE).unwrap().lines() {
+        match serde_json::from_str(line).unwrap() {
+            Line::Case { case, go } => all.push((case, go)),
+            Line::Backend { backend, value } => {
+                seen.insert(backend, value);
+            }
+        }
+    }
+    for method in METHODS.iter() {
+        let good = |c: &Case, a: &Answer| c.path == method.path && a.code == Code::Ok as i32;
+        assert!(
+            all.iter().any(|(c, a)| good(c, a)),
+            "no recorded answer of {}",
+            method.path
+        );
+    }
+    let tape = Arc::new(Tape { node: None, seen: Mutex::new(seen) });
+    let version = all.iter().find(|(case, _)| is_node_info(case)).unwrap().1.clone();
+    let servers = serve(tape, &version).await;
+    fail(compare(&servers, &all).await, all.len());
+}

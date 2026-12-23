@@ -4,7 +4,7 @@
   localnet.py NIBID HOME CONTRACT.wasm
 
 Ports: RPC 47657, REST 47317, gRPC 47090. Everything in HOME is replaced. The
-node's PID is in HOME/pid and the hashes of its transactions in HOME/txs.json.
+node's PID is in HOME/pid, and the names that go_test.rs uses in HOME/txs.json.
 """
 import json
 import re
@@ -61,31 +61,46 @@ genesis = HOME / "config/genesis.json"
 doc = json.loads(genesis.read_text())
 doc["app_state"]["sudo"]["sudoers"]["root"] = address["validator"]
 doc["app_state"]["gov"]["params"]["voting_period"] = "3600s"
+doc["app_state"]["bank"]["denom_metadata"] = [{
+    "description": "A <test> & \u00e9", "base": "uusdc", "display": "usdc", "name": "USDC",
+    "symbol": "USDC", "uri": "", "uri_hash": "",
+    "denom_units": [
+        {"denom": "uusdc", "exponent": 0, "aliases": []},
+        {"denom": "usdc", "exponent": 6, "aliases": ["dollar"]},
+    ],
+}]
 genesis.write_text(json.dumps(doc))
 cli("genesis", "gentx", "validator", "900000000unibi", "--chain-id", CHAIN, *KEYRING)
 cli("genesis", "collect-gentxs")
 
 app = HOME / "config/app.toml"
 app.write_text(re.sub(r'"tcp://[^"]*:1317"', '"tcp://127.0.0.1:47317"', app.read_text()))
+
+
+def set_commit_timeout(value):
+    path = HOME / "config/config.toml"
+    line = f'timeout_commit = "{value}"'
+    path.write_text(re.sub(r'timeout_commit = "[^"]*"', line, path.read_text()))
+
+
 # Fast blocks keep this script short.
-config = HOME / "config/config.toml"
-config.write_text(
-    re.sub(r'timeout_commit = "[^"]*"', 'timeout_commit = "300ms"', config.read_text())
-)
+set_commit_timeout("300ms")
 
 log = open(HOME / "log", "w")
-node = subprocess.Popen(
-    [
-        NIBID, "start", "--home", str(HOME), "--pruning", "nothing",
-        "--rpc.laddr", "tcp://127.0.0.1:47657", "--p2p.laddr", "tcp://127.0.0.1:47656",
-        "--grpc.enable", "--grpc.address", "127.0.0.1:47090",
-        "--api.enable",
-        "--grpc-web.enable=false", "--json-rpc.enable=false",
-        "--log_level", "error",
-    ],
-    stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
-)
-(HOME / "pid").write_text(str(node.pid))
+START = [
+    NIBID, "start", "--home", str(HOME), "--pruning", "nothing",
+    "--rpc.laddr", "tcp://127.0.0.1:47657", "--p2p.laddr", "tcp://127.0.0.1:47656",
+    "--grpc.enable", "--grpc.address", "127.0.0.1:47090", "--api.enable",
+    "--grpc-web.enable=false", "--json-rpc.enable=false", "--log_level", "error",
+]
+
+
+def start():
+    node = subprocess.Popen(
+        START, stdout=log, stderr=subprocess.STDOUT, start_new_session=True
+    )
+    (HOME / "pid").write_text(str(node.pid))
+    return node
 
 
 def height():
@@ -94,6 +109,7 @@ def height():
     return int(rpc("/status")["sync_info"]["latest_block_height"])
 
 
+node = start()
 wait("the first block", lambda: height() > 1)
 txs = {}
 
@@ -136,11 +152,51 @@ tx(
 )
 proposal = HOME / "proposal.json"
 proposal.write_text(json.dumps({
-    "messages": [], "metadata": "", "title": "a6", "summary": "a proposal",
+    "messages": [], "metadata": "a6", "title": "a6", "summary": "a proposal",
     "deposit": "10000000unibi",
 }))
+tx("funtoken", "evm", "create-funtoken", "--bank-denom", "uusdc", gas="8000000")
 tx("proposal", "gov", "submit-proposal", str(proposal))
+
+
+def signed(amount, sequence):
+    """An encoded transaction that nobody has sent."""
+    common = ("--chain-id", CHAIN, "--node", RPC, *KEYRING)
+    unsigned = cli(
+        "tx", "bank", "send", address["alice"], address["validator"], amount,
+        "--generate-only", "--gas", "200000", "--fees", "20000unibi", *common,
+    )
+    (HOME / "unsigned.json").write_text(unsigned)
+    made = cli(
+        "tx", "sign", str(HOME / "unsigned.json"), "--from", "alice", "--offline",
+        "--account-number", account["account_number"], "--sequence", str(sequence), *common,
+    )
+    (HOME / "signed.json").write_text(made)
+    return cli("tx", "encode", str(HOME / "signed.json")).strip()
+
+
+def find_account():
+    url = f"http://127.0.0.1:47317/cosmos/auth/v1beta1/accounts/{address['alice']}"
+    with urllib.request.urlopen(url, timeout=3) as response:
+        return json.load(response)["account"]
+
+
+account = wait("the REST server", find_account)
+sequence = int(account["sequence"])
+sign = {
+    "good": signed("1unibi", sequence),
+    "poor": signed("9999999999999999uusdc", sequence),
+    "stale": signed("1unibi", 0),
+}
+
+# The height must stand still, so that two answers can be compared.
+node.terminate()
+node.wait()
+set_commit_timeout("1h")
+node = start()
+wait("the restart", height)
+
 (HOME / "txs.json").write_text(
-    json.dumps({"txs": txs, "contract": contract, "valoper": valoper, **address}, indent=1)
+    json.dumps({"txs": txs, "signed": sign, "contract": contract, "valoper": valoper, **address}, indent=1)
 )
 print((HOME / "txs.json").read_text())

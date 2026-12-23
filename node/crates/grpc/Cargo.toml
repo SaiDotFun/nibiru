@@ -33,5 +33,6 @@ tower-http = { version = "0.6", features = ["cors"] }
 protox = "0.6"
 
 [dev-dependencies]
+nibiru-bft-state = { path = "../bft-state" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 tonic = { version = "0.14", default-features = false, features = ["channel"] }

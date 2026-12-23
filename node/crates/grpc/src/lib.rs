@@ -14,6 +14,9 @@ mod request;
 mod rest;
 mod service;
 
+#[cfg(test)]
+mod go_test;
+
 pub use grpc::serve_grpc;
 pub use json::to_json;
 pub use methods::{Method, Native, METHODS, POOL};

@@ -53,11 +53,11 @@ struct BlockResponse {
 }
 
 #[derive(Clone, PartialEq, Message)]
-struct NodeInfoResponse {
+pub(crate) struct NodeInfoResponse {
     #[prost(message, optional, tag = "1")]
     default_node_info: Option<p2p::DefaultNodeInfo>,
     #[prost(message, optional, tag = "2")]
-    application_version: Option<VersionInfo>,
+    pub application_version: Option<VersionInfo>,
 }
 
 #[derive(Clone, PartialEq, Message)]

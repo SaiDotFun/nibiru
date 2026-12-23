@@ -9,14 +9,20 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 fn main() -> Result<()> {
     let repo = Path::new("../../..");
-    let roots = ["lib/cosmos-sdk/proto", "proto", "lib/ibc-go/proto"].map(|dir| repo.join(dir));
-    let mut includes = roots.to_vec();
-    includes.push(repo.join("bft/proto"));
-    includes.push(repo.join("lib/third_party/cosmos/gogoproto"));
-    includes.push("proto".into());
+    // `proto/ibc` here is a copy, because old blocks hold IBC transactions and
+    // must stay readable after the node drops IBC.
+    let ibc = PathBuf::from("proto/ibc");
+    let app = [repo.join("lib/cosmos-sdk/proto"), repo.join("proto")];
+    let includes = [
+        app[0].clone(),
+        app[1].clone(),
+        repo.join("bft/proto"),
+        repo.join("lib/third_party/cosmos/gogoproto"),
+        "proto".into(),
+    ];
 
     let mut files = Vec::new();
-    for root in &roots {
+    for root in app.iter().chain([&ibc]) {
         println!("cargo:rerun-if-changed={}", root.display());
         collect(root, &mut files)?;
     }
