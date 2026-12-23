@@ -10,7 +10,7 @@ use nibiru_node_wasm_host::keys;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use crate::queries::{address, answer, as_go_reports};
+use crate::queries::{address, answer, as_go_reports, check_account_request};
 use crate::{Error, STORES};
 
 #[derive(Deserialize)]
@@ -157,4 +157,39 @@ fn addresses_are_read_as_go_reads_them() {
             assert_eq!(ours, hex, "{text}");
         }
     }
+}
+
+/// Codes and texts that a Go node gave for these requests.
+#[test]
+fn a_wrong_account_request_is_the_clients_error() {
+    let field = |tag: u8, text: &str| {
+        [&[tag << 3 | 2, text.len() as u8], text.as_bytes()].concat()
+    };
+    let account = "/cosmos.auth.v1beta1.Query/Account";
+    let balance = "/cosmos.bank.v1beta1.Query/Balance";
+    let all = "/cosmos.bank.v1beta1.Query/AllBalances";
+    let refused = "rpc error: code = InvalidArgument desc = ";
+    let empty =
+        format!("{refused}invalid address: empty address string is not allowed");
+    for (path, data, text) in [
+        (account, vec![], format!("{refused}Address cannot be empty")),
+        (account, field(1, "x"), "decoding bech32 failed: ".into()),
+        (balance, field(1, "x"), format!("{refused}invalid denom: ")),
+        (balance, field(2, "uusdc"), empty.clone()),
+        (all, vec![], empty),
+    ] {
+        match check_account_request(path, &data).unwrap_err() {
+            crate::Error::Abci {
+                codespace,
+                code,
+                log,
+            } => {
+                assert_eq!((&codespace[..], code), ("sdk", 18), "{log}");
+                assert!(log.starts_with(&text), "{log}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    let gov = "nibi10d07y265gmmuvt4z0w9aw880jnsr700jd8hulq";
+    check_account_request(all, &field(1, gov)).unwrap();
 }

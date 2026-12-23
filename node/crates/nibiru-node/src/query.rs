@@ -100,6 +100,10 @@ impl NodeApp {
         if let Some(answer) = queries::answer(view, path, data)? {
             return Ok(answer);
         }
+        if path.starts_with("/cosmos.bank.") || path.starts_with("/cosmos.auth.")
+        {
+            queries::check_account_request(path, data)?;
+        }
         if path.starts_with("/cosmos.bank.v1beta1.Query/") {
             return Ok(BankModule::answer(view, path, data)?);
         }
