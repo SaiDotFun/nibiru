@@ -102,11 +102,6 @@ type WasmVMFlavouredError struct {
 	wasmVMErr error
 }
 
-// NewWasmVMFlavouredError constructor
-func NewWasmVMFlavouredError(sdkErr *sdkioerrors.Error, wasmVMErr error) WasmVMFlavouredError {
-	return WasmVMFlavouredError{sdkErr: sdkErr, wasmVMErr: wasmVMErr}
-}
-
 // WasmVMFlavouredErrorFactory is a factory method to build a WasmVMFlavouredError type
 func WasmVMFlavouredErrorFactory[T any](sdkErr *sdkioerrors.Error, wasmVMErrBuilder func(T) error) func(T) WasmVMFlavouredError {
 	if wasmVMErrBuilder == nil {

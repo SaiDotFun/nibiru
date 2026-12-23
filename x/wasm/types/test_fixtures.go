@@ -105,10 +105,6 @@ func ContractFixture(mutators ...func(*Contract)) Contract {
 	return fixture
 }
 
-func OnlyGenesisFields(info *ContractInfo) {
-	info.Created = nil
-}
-
 func RandCreatedFields(info *ContractInfo) {
 	info.Created = &AbsoluteTxPosition{BlockHeight: rand.Uint64(), TxIndex: rand.Uint64()}
 }
@@ -157,40 +153,6 @@ func MsgStoreCodeFixture(mutators ...func(*MsgStoreCode)) *MsgStoreCode {
 		Sender:                fixtureAddress(),
 		WASMByteCode:          wasmIdent,
 		InstantiatePermission: &AllowEverybody,
-	}
-	for _, m := range mutators {
-		m(r)
-	}
-	return r
-}
-
-func MsgInstantiateContractFixture(mutators ...func(*MsgInstantiateContract)) *MsgInstantiateContract {
-	r := &MsgInstantiateContract{
-		Sender: fixtureAddress(),
-		Admin:  fixtureAddress(),
-		CodeID: 1,
-		Label:  "testing",
-		Msg:    []byte(`{"foo":"bar"}`),
-		Funds: sdk.Coins{{
-			Denom:  "stake",
-			Amount: sdk.NewInt(1),
-		}},
-	}
-	for _, m := range mutators {
-		m(r)
-	}
-	return r
-}
-
-func MsgExecuteContractFixture(mutators ...func(*MsgExecuteContract)) *MsgExecuteContract {
-	r := &MsgExecuteContract{
-		Sender:   fixtureAddress(),
-		Contract: fixtureContractAddress(),
-		Msg:      []byte(`{"do":"something"}`),
-		Funds: sdk.Coins{{
-			Denom:  "stake",
-			Amount: sdk.NewInt(1),
-		}},
 	}
 	for _, m := range mutators {
 		m(r)
