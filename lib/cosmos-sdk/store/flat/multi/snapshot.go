@@ -7,9 +7,7 @@ import (
 	protoio "github.com/cosmos/gogoproto/io"
 
 	snapshottypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/snapshots/types"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/snapshot"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 )
 
 var _ snapshottypes.VerifiedSnapshotter = (*Store)(nil)
@@ -23,15 +21,11 @@ func (s *Store) SnapshotFormat() uint32 { return snapshot.Format }
 // An imported store has no snapshot at its import height. The next block's
 // header carries the source's hash, so no joining node could verify it.
 func (s *Store) Snapshot(height uint64, w protoio.Writer) error {
-	value, err := get(s.db, flat.MetaKey("import/source"))
+	source, err := readCommitInfo(s.db, sourceKey())
 	if err != nil {
-		return err
+		return fmt.Errorf("import source: %w", err)
 	}
-	var source types.CommitInfo
-	if err := source.Unmarshal(value); err != nil {
-		return fmt.Errorf("import source: %w: %w", flat.ErrCorrupt, err)
-	}
-	if value != nil && height <= uint64(source.Version) {
+	if source != nil && height <= uint64(source.Version) {
 		return fmt.Errorf("no snapshot at height %d: the store was imported at %d",
 			height, source.Version)
 	}
