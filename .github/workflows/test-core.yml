@@ -101,7 +101,8 @@ jobs:
   # The required check for every go-tests group.
   unit-tests:
     needs: [changes-nibiru-go, go-tests]
-    if: always() && needs.changes-nibiru-go.result != 'skipped'
+    # Not always(): a superseded run would wait for a runner and block the next one.
+    if: ${{ !cancelled() && needs.changes-nibiru-go.result != 'skipped' }}
     runs-on: ubuntu-latest
     steps:
       - name: Require every go-tests group to pass
