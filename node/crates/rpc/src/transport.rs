@@ -17,7 +17,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpListener;
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tower::ServiceExt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,7 +54,10 @@ pub struct Connection {
 pub async fn serve(listener: TcpListener, router: Router, limits: Limits) {
     let places = Arc::new(Semaphore::new(limits.connections));
     loop {
-        let place = places.clone().acquire_owned().await;
+        // Fails only if the semaphore is closed, and nothing closes it.
+        let Ok(place) = places.clone().acquire_owned().await else {
+            return;
+        };
         let (stream, client) = match listener.accept().await {
             Ok(accepted) => accepted,
             Err(_) => {
@@ -83,6 +86,7 @@ pub async fn serve(listener: TcpListener, router: Router, limits: Limits) {
                 stream: Box::pin(stream),
                 in_line: next_request,
                 pending: Vec::new(),
+                _place: place,
             };
             // A failed connection concerns only its client.
             let _ = hyper::server::conn::http1::Builder::new()
@@ -95,7 +99,6 @@ pub async fn serve(listener: TcpListener, router: Router, limits: Limits) {
                 )
                 .with_upgrades()
                 .await;
-            drop(place);
         });
     }
 }
@@ -135,6 +138,9 @@ struct LenientTarget<S> {
     in_line: Arc<AtomicBool>,
     /// Escaped bytes that did not fit into the reader's buffer.
     pending: Vec<u8>,
+    /// Kept here because the stream outlives the HTTP connection when it
+    /// becomes a WebSocket.
+    _place: OwnedSemaphorePermit,
 }
 
 /// Copies `input` with the first line escaped. Returns whether the line ended.
