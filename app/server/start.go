@@ -486,18 +486,10 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 			apiSrv.SetTelemetry(metrics)
 		}
 
-		errCh := make(chan error)
-		go func() {
-			if err := apiSrv.Start(conf.Config); err != nil {
-				errCh <- err
-			}
-		}()
-
-		select {
-		case err := <-errCh:
+		if err := apiSrv.Listen(conf.Config); err != nil {
 			return err
-		case <-time.After(types.ServerStartTime): // assume server started successfully
 		}
+		go func() { _ = apiSrv.Serve(conf.Config) }() // logs why it stopped
 
 		defer apiSrv.Close()
 	}
