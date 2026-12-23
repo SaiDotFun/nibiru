@@ -105,18 +105,29 @@ pub trait Chain: Send + Sync {
     ) -> Result<()>;
 
     /// Applies a native operation from the contract registered for `role` in
-    /// any other call. `signer` is who signed the call of exactly this
-    /// contract, if [`WasmHost::call_role`] was given one.
+    /// any other call.
     fn role_effect(
         &self,
         ctx: &Ctx,
-        signer: Option<&[u8]>,
+        caller: RoleCaller,
         store: &mut dyn KvWrite,
         gas: &mut dyn GasMeter,
         events: &mut Vec<Event>,
         role: &str,
         msg: &RawValue,
     ) -> Result<()>;
+}
+
+/// The running call of a contract with a role.
+#[derive(Clone, Copy)]
+pub struct RoleCaller<'a> {
+    pub contract: &'a [u8],
+    /// Who signed the call of exactly this contract. `None` when another
+    /// contract made the call.
+    pub signer: Option<&'a [u8]>,
+    /// The module made the call, with [`WasmHost::call_role`], and not a
+    /// `MsgExecuteContract`.
+    pub from_module: bool,
 }
 
 /// Where a call runs.
@@ -135,6 +146,8 @@ pub struct Ctx<'a> {
     /// Who signed the call of the running contract. Whatever that contract
     /// starts has no signer, not even a call back to itself.
     pub(crate) signer: Option<&'a [u8]>,
+    /// A running contract started this.
+    pub(crate) nested: bool,
 }
 
 /// A call whose native events are kept apart from the Wasm events.
@@ -161,6 +174,7 @@ impl<'a> Ctx<'a> {
             callback: None,
             role_call: None,
             signer: None,
+            nested: false,
         }
     }
 
@@ -170,9 +184,19 @@ impl<'a> Ctx<'a> {
     }
 
     /// For what the running contract starts.
-    pub(crate) fn without_signer(&self) -> Self {
+    pub(crate) fn nested(&self) -> Self {
         Self {
             signer: None,
+            nested: true,
+            ..self.clone()
+        }
+    }
+
+    /// For a `MsgExecuteContract` of `sender`, who signed only if no contract
+    /// sent the message.
+    pub(crate) fn signed_by(&self, sender: &'a [u8]) -> Self {
+        Self {
+            signer: (!self.nested).then_some(sender),
             ..self.clone()
         }
     }
@@ -847,6 +871,7 @@ impl WasmHost {
         let ctx = &Ctx {
             role_call: Some(&call),
             signer,
+            nested: signer.is_none() && ctx.nested,
             ..ctx.clone()
         };
         let data = match signer {

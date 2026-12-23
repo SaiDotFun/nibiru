@@ -21,13 +21,13 @@ use serde_json::value::RawValue;
 
 use crate::error::{sdk, wasm, Error, Result};
 use crate::proto::{
-    AccessConfig, AccessType, CodeInfo, ContractInfo, MsgInstantiateContract,
-    MsgPinCodes, MsgStoreCode,
+    AccessConfig, AccessType, CodeInfo, ContractInfo, MsgExecuteContract,
+    MsgInstantiateContract, MsgPinCodes, MsgStoreCode,
 };
 use crate::vm::Entry;
 use crate::{
     decode_address, encode_address, gojson, wire, Branch, Chain, ChainQuery,
-    Config, Ctx, State, WasmHost,
+    Config, Ctx, RoleCaller, State, WasmHost,
 };
 
 #[derive(Deserialize)]
@@ -259,7 +259,7 @@ impl Chain for TestChain {
     fn role_effect(
         &self,
         _: &Ctx,
-        signer: Option<&[u8]>,
+        caller: RoleCaller,
         _: &mut dyn KvWrite,
         _: &mut dyn GasMeter,
         events: &mut Vec<Event>,
@@ -268,7 +268,8 @@ impl Chain for TestChain {
     ) -> Result<()> {
         events.push(Event {
             kind: format!("{role} effect"),
-            attributes: signer
+            attributes: caller
+                .signer
                 .map(|signer| ("signer".into(), encode_address(signer)))
                 .into_iter()
                 .collect(),
@@ -683,6 +684,29 @@ fn a_called_contract_does_not_inherit_the_signer() {
         .collect();
     assert_eq!(called.len(), 1);
     assert!(called[0].attributes.is_empty(), "{:?}", called[0]);
+
+    // A message of the transaction has its sender as the signer of A's call.
+    // What A starts has none, also when A sends such a message.
+    state.events.clear();
+    let execute = MsgExecuteContract {
+        sender: sender.clone(),
+        contract: encode_address(&a),
+        msg: msg.into_bytes(),
+        ..Default::default()
+    };
+    let execute = AnyMsg {
+        type_url: "/cosmwasm.wasm.v1.MsgExecuteContract".into(),
+        value: execute.encode_to_vec(),
+    };
+    host.run_message_as(&ctx, state, &alice, &execute).unwrap();
+    let signers = |kind: &str| -> Vec<_> {
+        let events = state.events.iter().filter(|e| e.kind == kind);
+        events.map(|e| e.attributes.clone()).collect()
+    };
+    let signer = ("signer".to_string(), encode_address(&alice));
+    assert_eq!(signers("a effect"), [vec![signer]]);
+    let unsigned: Vec<(String, String)> = vec![];
+    assert_eq!(signers("b effect"), [unsigned]);
 }
 
 /// A contract that aborts fails in the ordinary way, and so does one whose

@@ -298,6 +298,7 @@ impl WasmHost {
                 let funds = parse_funds(&msg.funds)?;
                 check_payload(&msg.msg)?;
                 let sender = sign(&msg.sender, "sender")?;
+                let ctx = &ctx.signed_by(&sender);
                 let data = self
                     .execute(ctx, state, &contract, &sender, &msg.msg, &funds)?;
                 Ok(MsgExecuteContractResponse {
