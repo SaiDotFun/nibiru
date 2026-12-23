@@ -84,9 +84,9 @@ fn writes_the_same_key_file_as_go() {
     let (key, copy) = (dir.path().join("key"), dir.path().join("copy"));
     let expected = vectors["key_file"].as_str().unwrap();
     std::fs::write(&key, expected).unwrap();
-    super::write_key(&copy, &super::read_key(&key).unwrap()).unwrap();
+    super::write_key(&copy, &super::read_key(&key).unwrap().0).unwrap();
     assert_eq!(std::fs::read_to_string(&copy).unwrap(), expected);
-    assert!(super::write_key(&copy, &super::read_key(&key).unwrap()).is_err());
+    assert!(super::write_key(&copy, &super::read_key(&key).unwrap().0).is_err());
 }
 
 #[test]
@@ -99,6 +99,8 @@ fn a_new_signer_survives_a_restart() {
     let public_key = signer.public_key().unwrap();
     assert!(public_key.verify(&first.sign_bytes("c"), &first.signature));
 
+    drop(signer);
+
     // A crash while writing the next state leaves a partial temporary file.
     std::fs::write(dir.path().join("state.tmp"), b"{\"height\": \"9").unwrap();
     let mut signer = FileSigner::load_or_generate(&key, &state).unwrap();
@@ -108,6 +110,7 @@ fn a_new_signer_survives_a_restart() {
     signer.sign_vote("c", &mut vote(5, 2, 10)).unwrap_err();
     signer.sign_vote("c", &mut vote(4, 1, 10)).unwrap_err();
     signer.sign_vote("c", &mut vote(6, 2, 10)).unwrap();
+    drop(signer);
 
     std::fs::remove_file(&state).unwrap();
     assert!(FileSigner::load_or_generate(&key, &state).is_err());
@@ -120,6 +123,7 @@ fn keeps_the_state_of_a_missing_key() {
     let (key, state) = (dir.path().join("key"), dir.path().join("state"));
     let mut signer = FileSigner::load_or_generate(&key, &state).unwrap();
     signer.sign_vote("c", &mut vote(5, 1, 10)).unwrap();
+    drop(signer);
     let signed = std::fs::read(&state).unwrap();
 
     // A path through a file, so nothing can tell whether the key exists.
@@ -138,6 +142,27 @@ fn keeps_the_state_of_a_missing_key() {
     std::fs::rename(&moved, &key).unwrap();
     let mut signer = FileSigner::load_or_generate(&key, &state).unwrap();
     signer.sign_vote("c", &mut vote(5, 2, 10)).unwrap_err();
+}
+
+#[test]
+fn only_one_signer_at_a_time_opens_a_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let (key, state) = (dir.path().join("key"), dir.path().join("state"));
+    let in_use = |result: crate::Result<FileSigner>| {
+        let Err(error) = result else {
+            panic!("a second signer opened the key");
+        };
+        assert!(error.to_string().contains("another signer"), "{error}");
+    };
+    let first = FileSigner::load_or_generate(&key, &state).unwrap();
+    in_use(FileSigner::load(&key, &state));
+    in_use(FileSigner::load_or_generate(&key, &state));
+    in_use(FileSigner::load(&key, &dir.path().join("other")));
+
+    drop(first);
+    let mut second = FileSigner::load(&key, &state).unwrap();
+    second.sign_vote("c", &mut vote(1, 1, 10)).unwrap();
+    in_use(FileSigner::load(&key, &state));
 }
 
 /// As after a crash between the first state and the key.

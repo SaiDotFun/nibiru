@@ -20,14 +20,17 @@ const MAX_TOTAL: u64 = 1024 * 1024 * 1024;
 /// follows the last [`Record::EndHeight`]:
 ///
 /// 1. Open the log and call [`Wal::after_end_height`] for the last height.
-/// 2. Read to the end. On [`Error::Corrupted`](crate::Error::Corrupted), drop
-///    the `Wal`, call [`repair`] once and start again.
+/// 2. Read to the end. On [`Error::Corrupted`](crate::Error::Corrupted) in
+///    either step, drop the `Wal`, call [`repair`] once and start again. If it
+///    is still corrupted, stop: this node's own messages may be lost.
 pub struct Wal {
     path: PathBuf,
     file: BufWriter<File>,
     size: u64,
     max_file: u64,
     max_total: u64,
+    /// The file may end inside a record, so nothing may follow.
+    failed: bool,
 }
 
 impl Wal {
@@ -53,6 +56,7 @@ impl Wal {
             size,
             max_file,
             max_total,
+            failed: false,
         };
         if size == 0 && old_files(&wal.path)?.is_empty() {
             wal.write_sync(Record::EndHeight(0))?;
@@ -61,26 +65,44 @@ impl Wal {
     }
 
     /// Adds a record without waiting for the disk. The driver calls
-    /// [`Self::sync`] at least every two seconds.
+    /// [`Self::sync`] at least every two seconds. After a failure to write or
+    /// to sync, every later call fails too.
     pub fn write(&mut self, record: Record) -> Result<()> {
         let data = Entry {
             time: now(),
             record,
         }
         .encode()?;
-        self.file.write_all(&data)?;
-        self.size += data.len() as u64;
-        Ok(())
+        self.unless_failed(|wal| {
+            wal.file.write_all(&data)?;
+            wal.size += data.len() as u64;
+            Ok(())
+        })
+    }
+
+    fn unless_failed(
+        &mut self,
+        work: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
+        if self.failed {
+            let reason = "an earlier write to the consensus log failed";
+            return Err(io::Error::other(reason).into());
+        }
+        let result = work(self);
+        self.failed = result.is_err();
+        result
     }
 
     /// Everything written so far survives a crash once this returns.
     pub fn sync(&mut self) -> Result<()> {
-        self.file.flush()?;
-        self.file.get_ref().sync_all()?;
-        if self.size >= self.max_file {
-            self.rotate()?;
-        }
-        Ok(())
+        self.unless_failed(|wal| {
+            wal.file.flush()?;
+            wal.file.get_ref().sync_all()?;
+            if wal.size >= wal.max_file {
+                wal.rotate()?;
+            }
+            Ok(())
+        })
     }
 
     /// For this node's own messages and [`Record::EndHeight`].
@@ -110,7 +132,8 @@ impl Wal {
     }
 
     /// Finds the end of `height` and returns what follows it, or `None` if the
-    /// log does not have it. Skips damaged records on the way.
+    /// log does not have it. Skips damaged records on the way, but fails if one
+    /// of them may have been the end of `height`.
     pub fn after_end_height(&mut self, height: i64) -> Result<Option<Reader>> {
         self.sync()?;
         let mut paths: Vec<_> = old_files(&self.path)?
@@ -118,10 +141,12 @@ impl Wal {
             .map(|(_, path)| path)
             .collect();
         paths.push(self.path.clone());
+        let mut damage = None;
         // The height is usually in the last file.
         for first in (0..paths.len()).rev() {
             let mut reader = Reader::new(paths[first..].to_vec());
             let mut last_seen = 0;
+            damage = None;
             loop {
                 match reader.next_entry() {
                     Ok(None) => break,
@@ -133,8 +158,12 @@ impl Wal {
                             return Ok(Some(reader));
                         }
                         last_seen = h;
+                        if h < height {
+                            damage = None; // it was before `height`
+                        }
                     }
-                    Ok(Some(_)) | Err(crate::Error::Corrupted(_)) => {}
+                    Ok(Some(_)) => {}
+                    Err(e @ crate::Error::Corrupted(_)) => damage = Some(e),
                     Err(e) => return Err(e),
                 }
             }
@@ -142,37 +171,73 @@ impl Wal {
                 break; // older files have only lower heights
             }
         }
-        Ok(None)
+        damage.map_or(Ok(None), Err)
     }
 }
 
-/// Cuts the current log file at its first damaged record. The damaged file
-/// stays next to it as `wal.CORRUPTED`.
-pub fn repair(path: &Path) -> Result<()> {
+/// Cuts off what follows the last readable record of the current file, such as
+/// a record that a crash interrupted. Returns how many bytes that was. The old
+/// file stays next to it as `wal.CORRUPTED`.
+///
+/// Never drops a readable record: a damaged one before it stays, and is reported
+/// again by the next read. Fails without a change if it cannot tell where the
+/// records behind the damage start.
+pub fn repair(path: &Path) -> Result<u64> {
+    let data = fs::read(path)?;
+    let (mut position, mut good) = (0, 0);
+    loop {
+        let rest = &data[position..];
+        // After a power loss, a file can end in zeros.
+        if rest.len() < 8 || rest.iter().all(|byte| *byte == 0) {
+            break;
+        }
+        let head = rest[..8].try_into().expect("8 bytes");
+        let Ok((checksum, len)) = parse_head(head) else {
+            return Err(corrupted(format!(
+                "{}: cannot find the records after byte {position}",
+                path.display()
+            )));
+        };
+        let Some(record) = rest[8..].get(..len) else {
+            break;
+        };
+        position += 8 + len;
+        if parse_record(checksum, record).is_ok() {
+            good = position;
+        }
+    }
+
     let saved = with_suffix(path, ".CORRUPTED");
     fs::copy(path, &saved)?;
     File::open(&saved)?.sync_all()?;
     sync_directory(path)?;
-
-    let mut reader = Reader::new(vec![path.to_owned()]);
-    let mut good = 0;
-    loop {
-        match reader.next_entry() {
-            Ok(Some(_)) => good = reader.position,
-            Ok(None) | Err(crate::Error::Corrupted(_)) => break,
-            Err(e) => return Err(e),
-        }
-    }
     let file = OpenOptions::new().write(true).open(path)?;
-    file.set_len(good)?;
-    Ok(file.sync_all()?)
+    file.set_len(good as u64)?;
+    file.sync_all()?;
+    Ok((data.len() - good) as u64)
+}
+
+/// The checksum and the length of a record.
+fn parse_head(head: [u8; 8]) -> Result<(u32, usize)> {
+    let [a, b, c, d, len @ ..] = head;
+    let len = u32::from_be_bytes(len) as usize;
+    if len == 0 || len > MAX_RECORD {
+        return Err(corrupted(format!("record has {len} bytes")));
+    }
+    Ok((u32::from_be_bytes([a, b, c, d]), len))
+}
+
+fn parse_record(checksum: u32, data: &[u8]) -> Result<Entry> {
+    if crc32c(data) != checksum {
+        return Err(corrupted("wrong checksum"));
+    }
+    Entry::decode(data)
 }
 
 /// Reads records in order, across the files of the log.
 pub struct Reader {
     current: Option<BufReader<File>>,
     next: VecDeque<PathBuf>,
-    position: u64,
 }
 
 impl Reader {
@@ -180,7 +245,6 @@ impl Reader {
         Self {
             current: None,
             next: paths.into(),
-            position: 0,
         }
     }
 
@@ -193,20 +257,13 @@ impl Reader {
             8 => {}
             n => return Err(corrupted(format!("only {n} bytes of a header"))),
         }
-        let [a, b, c, d, len @ ..] = head;
-        let len = u32::from_be_bytes(len) as usize;
-        if len == 0 || len > MAX_RECORD {
-            return Err(corrupted(format!("record has {len} bytes")));
-        }
+        let (checksum, len) = parse_head(head)?;
         let mut data = vec![0; len];
         let n = self.fill(&mut data)?;
         if n < len {
             return Err(corrupted(format!("only {n} of {len} bytes")));
         }
-        if crc32c(&data) != u32::from_be_bytes([a, b, c, d]) {
-            return Err(corrupted("wrong checksum"));
-        }
-        Entry::decode(&data).map(Some)
+        parse_record(checksum, &data).map(Some)
     }
 
     /// Reads until `buf` is full or the last file ends.
@@ -227,7 +284,6 @@ impl Reader {
                 Err(e) => return Err(e),
             }
         }
-        self.position += filled as u64;
         Ok(filled)
     }
 }

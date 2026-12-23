@@ -49,7 +49,7 @@ impl Snapshots {
             hash: hash.into(),
             metadata: Some(Metadata { chunk_hashes }),
         };
-        self.publish(&staging, &snapshot)?;
+        publish(&self.dir, &staging, &snapshot)?;
         Ok(snapshot)
     }
 
@@ -87,7 +87,7 @@ impl Snapshots {
     }
 
     /// Starts restoring an offered snapshot, replacing an unfinished restore.
-    pub fn restore(&self, snapshot: Snapshot) -> Result<Restore<'_>> {
+    pub fn restore(&self, snapshot: Snapshot) -> Result<Restore> {
         if snapshot.format != FORMAT {
             return Err(Error::Unsupported(format!("snapshot format {}", snapshot.format)));
         }
@@ -99,7 +99,7 @@ impl Snapshots {
             )));
         }
         let staging = self.staging("restore")?;
-        Ok(Restore { snapshots: self, staging, snapshot, received: 0 })
+        Ok(Restore { dir: self.dir.clone(), staging, snapshot, received: 0 })
     }
 
     fn heights(&self) -> Result<Vec<u64>> {
@@ -121,33 +121,34 @@ impl Snapshots {
         }
         Ok(path)
     }
+}
 
-    fn publish(&self, staging: &Path, snapshot: &Snapshot) -> Result<()> {
-        let publish = || {
-            let mut info = File::create(staging.join(INFO))?;
-            info.write_all(&snapshot.encode_to_vec())?;
-            info.sync_all()?;
-            File::open(staging)?.sync_all()?;
-            let path = self.dir.join(snapshot.height.to_string());
-            if path.exists() {
-                fs::remove_dir_all(&path)?;
-            }
-            fs::rename(staging, path)?;
-            File::open(&self.dir)?.sync_all()
-        };
-        publish().map_err(db_err)
-    }
+/// Makes a complete staging folder a listed snapshot of `dir`.
+fn publish(dir: &Path, staging: &Path, snapshot: &Snapshot) -> Result<()> {
+    let publish = || {
+        let mut info = File::create(staging.join(INFO))?;
+        info.write_all(&snapshot.encode_to_vec())?;
+        info.sync_all()?;
+        File::open(staging)?.sync_all()?;
+        let path = dir.join(snapshot.height.to_string());
+        if path.exists() {
+            fs::remove_dir_all(&path)?;
+        }
+        fs::rename(staging, path)?;
+        File::open(dir)?.sync_all()
+    };
+    publish().map_err(db_err)
 }
 
 /// A snapshot whose chunks are arriving.
-pub struct Restore<'a> {
-    snapshots: &'a Snapshots,
+pub struct Restore {
+    dir: PathBuf,
     staging: PathBuf,
     snapshot: Snapshot,
     received: u32,
 }
 
-impl Restore<'_> {
+impl Restore {
     /// Takes the next chunk in order. Returns whether it was the last. A chunk
     /// with a wrong hash is refused and can be sent again.
     pub fn add_chunk(&mut self, bytes: &[u8]) -> Result<bool> {
@@ -178,7 +179,7 @@ impl Restore<'_> {
         let chunks = ChunkReader { dir: self.staging.clone(), next: 0, open: None };
         let mut items = ItemReader::new(chunks);
         store.restore(self.snapshot.height, app_hash, &mut items, extensions)?;
-        self.snapshots.publish(&self.staging, &self.snapshot)
+        publish(&self.dir, &self.staging, &self.snapshot)
     }
 }
 
