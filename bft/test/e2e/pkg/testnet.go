@@ -345,7 +345,7 @@ func NewTestnetFromManifest(manifest Manifest, file string, ifd InfrastructureDa
 
 // Validate validates a testnet.
 func (t Testnet) Validate() error {
-	if t.LegacyApp() && t.VoteExtensionsEnableHeight != 0 {
+	if t.LegacyApp() && (t.VoteExtensionsEnableHeight != 0 || t.VoteExtensionsUpdateHeight > 0) {
 		return errors.New("v0.37.18 does not support vote extensions")
 	}
 	if t.Name == "" {

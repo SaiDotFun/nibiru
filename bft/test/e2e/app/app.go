@@ -150,7 +150,7 @@ func (app *Application) Info(context.Context, *abci.RequestInfo) (*abci.Response
 
 func (app *Application) updateVoteExtensionEnableHeight(currentHeight int64) *cmtproto.ConsensusParams {
 	var params *cmtproto.ConsensusParams
-	if app.cfg.VoteExtensionsUpdateHeight == currentHeight {
+	if !app.cfg.LegacyApp && app.cfg.VoteExtensionsUpdateHeight == currentHeight {
 		app.logger.Info("enabling vote extensions on the fly",
 			"current_height", currentHeight,
 			"enable_height", app.cfg.VoteExtensionsEnableHeight)

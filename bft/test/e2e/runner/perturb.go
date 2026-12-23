@@ -179,13 +179,13 @@ func waitForRecovery(ctx context.Context, node *e2e.Node, service string) (*rpct
 			}
 
 			status, err = client.Status(ctx)
-			if err == nil && recovered(status, peers, height) {
+			if err == nil && recovered(status, peers, len(node.Testnet.Nodes), height) {
 				return status, nil
 			}
 		}
 	}
 }
 
-func recovered(status *rpctypes.ResultStatus, peers int, height int64) bool {
-	return peers > 0 && !status.SyncInfo.CatchingUp && status.SyncInfo.LatestBlockHeight > height
+func recovered(status *rpctypes.ResultStatus, peers, nodes int, height int64) bool {
+	return (nodes == 1 || peers > 0) && !status.SyncInfo.CatchingUp && status.SyncInfo.LatestBlockHeight > height
 }
