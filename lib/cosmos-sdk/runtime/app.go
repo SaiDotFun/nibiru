@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"golang.org/x/exp/slices"
+	"slices"
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 

@@ -36,10 +36,16 @@ func NibiruWasmOptions(
 
 	wasmMsgHandlerOption := wasmkeeper.WithMessageHandler(WasmMessageHandler(msgHandlerArgs))
 
-	return []wasmkeeper.Option{
+	options := []wasmkeeper.Option{
 		wasmQueryOption,
 		wasmMsgHandlerOption,
 	}
+	if msgHandlerArgs.XKeeper != nil {
+		options = append(options, wasmkeeper.WithQueryHandlerDecorator(
+			wasmkeeper.NewXQueryRouter(msgHandlerArgs.XKeeper, msgHandlerArgs.XQueries),
+		))
+	}
+	return options
 }
 
 func (h SDKMessageHandler) handleSdkMessage(ctx sdk.Context, contractAddr sdk.Address, msg sdk.Msg) (*sdk.Result, error) {
@@ -83,6 +89,14 @@ type MsgHandlerArgs struct {
 	Router      MessageRouter
 	BankKeeper  wasm.Burner
 	Unpacker    sdkcodec.AnyUnpacker
+
+	// System contract grants and custom query routing by role. With XKeeper
+	// nil, only lifecycle callbacks handle custom messages.
+	XKeeper   *wasmkeeper.Keeper
+	XBank     wasmkeeper.XBankKeeper
+	XAccounts wasmkeeper.XAccountKeeper
+	TxDecoder sdk.TxDecoder
+	XQueries  map[string]wasmkeeper.CustomQuerier
 }
 
 // SDKMessageHandler can handles messages that can be encoded into sdk.Message types and routed.
@@ -108,10 +122,11 @@ func WasmMessageHandler(
 	args MsgHandlerArgs,
 ) wasmkeeper.Messenger {
 	encoders := wasmkeeper.DefaultEncoders(args.Unpacker)
-	return wasmkeeper.NewMessageHandlerChain(
+	chain := wasmkeeper.NewMessageHandlerChain(
 		NewSDKMessageHandler(args.Router, encoders),
 		wasmkeeper.NewBurnCoinMessageHandler(args.BankKeeper),
 	)
+	return wasmkeeper.NewXHost(chain, args.XKeeper, args.XBank, args.XAccounts, args.TxDecoder)
 }
 
 func NewSDKMessageHandler(router MessageRouter, encoders msgEncoder) SDKMessageHandler {
@@ -122,9 +137,6 @@ func NewSDKMessageHandler(router MessageRouter, encoders msgEncoder) SDKMessageH
 }
 
 func (h SDKMessageHandler) DispatchMsg(ctx sdk.Context, contractAddr sdk.AccAddress, contractIBCPortID string, msg wvm.CosmosMsg) (events []sdk.Event, data [][]byte, err error) {
-	if msg.Custom != nil {
-		return nil, nil, wasmkeeper.DispatchXMessage(ctx, contractAddr, msg.Custom)
-	}
 	sdkMsgs, err := h.encoders.Encode(ctx, contractAddr, contractIBCPortID, msg)
 	if err != nil {
 		return nil, nil, err

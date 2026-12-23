@@ -365,17 +365,3 @@ Run: `cd test/fuzz && make fuzz-{PACKAGE-COMPONENT}`
 
 **If you contribute to the RPC endpoints it's important to document your
 changes in the [Openapi file](./rpc/openapi/openapi.yaml)**.
-
-To test your changes you must install `nodejs` and run:
-
-```bash
-npm i -g dredd
-make build-linux build-contract-tests-hooks
-make contract-tests
-```
-
-**WARNING: these are currently broken due to <https://github.com/apiaryio/dredd>
-not supporting complete OpenAPI 3**.
-
-This command will popup a network and check every endpoint against what has
-been documented.
