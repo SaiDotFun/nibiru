@@ -9,7 +9,8 @@ use nibiru_node_types::Result;
 /// not delay a block. The application guards whatever state they share.
 ///
 /// Return an error only when the node must stop: consensus halts on it. Report
-/// a rejected transaction or query through the response's `code`.
+/// a rejected transaction through the response's `code`. An error from `query`
+/// is the exception: it becomes a response with a code, and the node goes on.
 pub trait Application: Send + Sync + 'static {
     // Query connection.
     fn info(&self, request: RequestInfo) -> Result<ResponseInfo>;

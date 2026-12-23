@@ -12,8 +12,11 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,13 +32,13 @@ import (
 	cfg "github.com/NibiruChain/nibiru/v2/bft/config"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	cmtnet "github.com/NibiruChain/nibiru/v2/bft/libs/net"
-	mempl "github.com/NibiruChain/nibiru/v2/bft/mempool"
 	"github.com/NibiruChain/nibiru/v2/bft/node"
 	"github.com/NibiruChain/nibiru/v2/bft/p2p"
 	"github.com/NibiruChain/nibiru/v2/bft/privval"
 	pc "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/crypto"
 	cmtproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 	"github.com/NibiruChain/nibiru/v2/bft/proxy"
+	rpchttp "github.com/NibiruChain/nibiru/v2/bft/rpc/client/http"
 	"github.com/NibiruChain/nibiru/v2/bft/types"
 	cmttime "github.com/NibiruChain/nibiru/v2/bft/types/time"
 )
@@ -43,7 +46,7 @@ import (
 var update = flag.Bool("update", false, "rewrite testdata/messages.hex")
 
 // startApp runs the Rust kvstore until the test ends or stop is called.
-func startApp(t *testing.T, addr string) (stop func()) {
+func startApp(t testing.TB, addr string) (stop func()) {
 	t.Helper()
 	binary := os.Getenv("NIBIRU_ABCI_KVSTORE")
 	if binary == "" {
@@ -67,7 +70,7 @@ func startApp(t *testing.T, addr string) (stop func()) {
 
 // addresses returns one Unix and one TCP address. Socket paths have a short
 // limit, so the Unix one does not use t.TempDir.
-func addresses(t *testing.T) map[string]string {
+func addresses(t testing.TB) map[string]string {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "abci")
 	require.NoError(t, err)
@@ -200,86 +203,331 @@ func TestApplicationErrorStopsTheClient(t *testing.T) {
 	require.False(t, client.IsRunning())
 }
 
-// startNode runs a one-validator chain in dir against the app at addr. Its
-// local commit timeout is 5 seconds, which delays block 1. Later blocks come
-// quickly only when the node uses the wait that the app returns.
-func startNode(t *testing.T, dir, addr string) *node.Node {
-	t.Helper()
-	config := cfg.TestConfig().SetRoot(dir)
+// nodeSpec describes one consensus node, which runs as a child process: a node
+// that loses its app kills its own process.
+type nodeSpec struct {
+	Dir, App, RPC, P2P, Peers string
+	// CommitTimeout delays block 1. Later blocks come sooner only when the
+	// node uses the wait that the app returns.
+	CommitTimeout time.Duration
+}
+
+const nodeSpecEnv = "NIBIRU_ABCI_TEST_NODE"
+
+func TestMain(m *testing.M) {
+	if spec := os.Getenv(nodeSpecEnv); spec != "" {
+		fmt.Fprintln(os.Stderr, "node stopped:", runNode(spec))
+		os.Exit(1)
+	}
+	os.Exit(m.Run())
+}
+
+func (s nodeSpec) config() *cfg.Config {
+	config := cfg.TestConfig().SetRoot(s.Dir)
 	config.DBBackend = "goleveldb"
-	config.RPC.ListenAddress = ""
-	config.P2P.ListenAddress = "tcp://127.0.0.1:0"
-	// A stopped node leaves this index open, so it could not start again here.
-	config.TxIndex.Indexer = "null"
-	config.Consensus.TimeoutCommit = 5 * time.Second
+	config.RPC.ListenAddress = "tcp://" + s.RPC
+	config.RPC.GRPCListenAddress = ""
+	config.P2P.ListenAddress = "tcp://" + s.P2P
+	config.P2P.PersistentPeers = s.Peers
+	config.P2P.PexReactor = false
+	config.P2P.AddrBookStrict = false
+	config.Consensus.TimeoutPropose = 500 * time.Millisecond
+	config.Consensus.TimeoutCommit = s.CommitTimeout
 	config.Consensus.SkipTimeoutCommit = false
-	cfg.EnsureRoot(dir)
+	return config
+}
 
-	pv := privval.LoadOrGenFilePV(config.PrivValidatorKeyFile(), config.PrivValidatorStateFile())
-	if _, err := os.Stat(config.GenesisFile()); os.IsNotExist(err) {
-		genesis := types.GenesisDoc{
-			ChainID:     "rust",
-			GenesisTime: cmttime.Now(),
-			Validators:  []types.GenesisValidator{{PubKey: pv.Key.PubKey, Power: 10}},
-		}
-		require.NoError(t, genesis.ValidateAndComplete())
-		require.NoError(t, genesis.SaveAs(config.GenesisFile()))
+// runNode serves until the parent process goes away, which closes stdin.
+func runNode(encoded string) error {
+	var spec nodeSpec
+	if err := json.Unmarshal([]byte(encoded), &spec); err != nil {
+		return err
 	}
-	nodeKey, err := p2p.LoadOrGenNodeKey(config.NodeKeyFile())
-	require.NoError(t, err)
-	n, err := node.NewNode(config, pv, nodeKey,
-		proxy.NewRemoteClientCreator(addr, "socket", true),
+	config := spec.config()
+	nodeKey, err := p2p.LoadNodeKey(config.NodeKeyFile())
+	if err != nil {
+		return err
+	}
+	n, err := node.NewNode(config,
+		privval.LoadFilePV(config.PrivValidatorKeyFile(), config.PrivValidatorStateFile()), nodeKey,
+		proxy.NewRemoteClientCreator(spec.App, "socket", true),
 		node.DefaultGenesisDocProviderFunc(config), cfg.DefaultDBProvider,
-		node.DefaultMetricsProvider(config.Instrumentation), log.NewNopLogger())
+		node.DefaultMetricsProvider(config.Instrumentation),
+		log.NewFilter(log.NewTMLogger(os.Stderr), log.AllowError()))
+	if err != nil {
+		return err
+	}
+	if err := n.Start(); err != nil {
+		return err
+	}
+	_, err = io.Copy(io.Discard, os.Stdin)
+	return err
+}
+
+type chainNode struct {
+	nodeSpec
+	rpc     *rpchttp.HTTP
+	stopApp func()
+	process *os.Process
+	exited  chan struct{}
+}
+
+// newChain writes the files for a chain of n validators, each with its own app.
+func newChain(t *testing.T, n int, commitTimeout time.Duration) []*chainNode {
+	t.Helper()
+	freeAddr := func() string {
+		port, err := cmtnet.GetFreePort()
+		require.NoError(t, err)
+		return fmt.Sprintf("127.0.0.1:%d", port)
+	}
+	genesis := types.GenesisDoc{ChainID: "rust", GenesisTime: cmttime.Now()}
+	var nodes []*chainNode
+	var peers []string
+	for i := 0; i < n; i++ {
+		c := &chainNode{nodeSpec: nodeSpec{
+			Dir: t.TempDir(), App: addresses(t)["unix"], RPC: freeAddr(), P2P: freeAddr(),
+			CommitTimeout: commitTimeout,
+		}}
+		cfg.EnsureRoot(c.Dir)
+		config := c.config()
+		pv := privval.LoadOrGenFilePV(config.PrivValidatorKeyFile(), config.PrivValidatorStateFile())
+		genesis.Validators = append(genesis.Validators,
+			types.GenesisValidator{PubKey: pv.Key.PubKey, Power: 10})
+		key, err := p2p.LoadOrGenNodeKey(config.NodeKeyFile())
+		require.NoError(t, err)
+		peers = append(peers, p2p.IDAddressString(key.ID(), c.P2P))
+		c.rpc, err = rpchttp.New("http://"+c.RPC, "/websocket")
+		require.NoError(t, err)
+		nodes = append(nodes, c)
+	}
+	require.NoError(t, genesis.ValidateAndComplete())
+	for i, c := range nodes {
+		require.NoError(t, genesis.SaveAs(c.config().GenesisFile()))
+		others := append(append([]string{}, peers[:i]...), peers[i+1:]...)
+		c.Peers = strings.Join(others, ",")
+	}
+	return nodes
+}
+
+// start runs a new, empty app and the node, and waits until the node answers.
+func (c *chainNode) start(t *testing.T) {
+	t.Helper()
+	c.stopApp = startApp(t, c.App)
+	spec, err := json.Marshal(c.nodeSpec)
 	require.NoError(t, err)
-	require.NoError(t, n.Start())
-	return n
+	logFile, err := os.OpenFile(filepath.Join(c.Dir, "node.log"),
+		os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	require.NoError(t, err)
+	defer logFile.Close()
+	cmd := exec.Command(os.Args[0])
+	cmd.Env = append(os.Environ(), nodeSpecEnv+"="+string(spec))
+	cmd.Stdout, cmd.Stderr = logFile, logFile
+	_, err = cmd.StdinPipe()
+	require.NoError(t, err)
+	require.NoError(t, cmd.Start())
+	exited := make(chan struct{})
+	c.process, c.exited = cmd.Process, exited
+	go func() {
+		_ = cmd.Wait()
+		close(exited)
+	}()
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		<-exited
+		if t.Failed() {
+			text, _ := os.ReadFile(logFile.Name())
+			t.Logf("%s:\n%s", logFile.Name(), text[max(0, len(text)-3000):])
+		}
+	})
+	require.Eventually(t, func() bool {
+		_, err := c.rpc.Status(context.Background())
+		return err == nil
+	}, time.Minute, 20*time.Millisecond, "the node does not answer")
 }
 
-func stopNode(t *testing.T, n *node.Node) {
+// loseApp kills the app and waits for the node to stop itself.
+func (c *chainNode) loseApp(t *testing.T) {
 	t.Helper()
-	require.NoError(t, n.Stop())
-	n.Wait()
-	// The node leaves these connections open, and kills its own process when
-	// the app then goes away.
-	require.NoError(t, n.ProxyApp().Stop())
+	c.stopApp()
+	select {
+	case <-c.exited:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the node runs without its app")
+	}
 }
 
-func waitForHeight(t *testing.T, n *node.Node, height int64) {
+func (c *chainNode) height(t *testing.T) int64 {
 	t.Helper()
-	require.Eventually(t, func() bool { return n.BlockStore().Height() >= height },
-		50*time.Second, 5*time.Millisecond, "stuck at height %d", n.BlockStore().Height())
+	status, err := c.rpc.Status(context.Background())
+	require.NoError(t, err)
+	return status.SyncInfo.LatestBlockHeight
 }
 
-// TestConsensusNode runs real consensus on the Rust app, then loses the app's
-// state and checks that the node replays every block into a new one.
+func (c *chainNode) waitFor(t *testing.T, height int64) {
+	t.Helper()
+	deadline := time.Now().Add(time.Minute)
+	for c.height(t) < height {
+		if time.Now().After(deadline) {
+			t.Fatalf("stuck at height %d, want %d", c.height(t), height)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func (c *chainNode) send(t *testing.T, tx string) {
+	t.Helper()
+	res, err := c.rpc.BroadcastTxSync(context.Background(), types.Tx(tx))
+	require.NoError(t, err)
+	require.Zero(t, res.Code)
+}
+
+func (c *chainNode) requireValue(t *testing.T, key, value string) {
+	t.Helper()
+	res, err := c.rpc.ABCIQuery(context.Background(), "", []byte(key))
+	require.NoError(t, err)
+	require.Equal(t, value, string(res.Response.Value))
+}
+
+// TestConsensusNode runs real consensus on the Rust app, starting with a 5 MB
+// block, then loses the app's state and checks that the node replays every
+// block into a new one.
 func TestConsensusNode(t *testing.T) {
-	ctx := context.Background()
-	dir, addr := t.TempDir(), addresses(t)["unix"]
-	stopApp := startApp(t, addr)
-	n := startNode(t, dir, addr)
+	n := newChain(t, 1, 10*time.Second)[0]
+	n.start(t)
+	// Block 1 waits for the commit timeout, so these all land in it.
+	big := strings.Repeat("x", 50_000)
+	for i := 0; i < 110; i++ {
+		n.send(t, fmt.Sprintf("big%d=%s", i, big))
+	}
+	n.waitFor(t, 1)
+	first := int64(1)
+	block, err := n.rpc.Block(context.Background(), &first)
+	require.NoError(t, err)
+	size := 0
+	for _, tx := range block.Block.Txs {
+		size += len(tx)
+	}
+	require.Greater(t, size, 5_000_000)
+
 	for i := 0; i < 200; i++ {
-		tx := types.Tx(fmt.Sprintf("key%d=value%d", i, i))
-		require.NoError(t, n.Mempool().CheckTx(tx, nil, mempl.TxInfo{}))
+		n.send(t, fmt.Sprintf("key%d=value%d", i, i))
 		if i%10 == 0 {
-			waitForHeight(t, n, n.BlockStore().Height()+1)
+			n.waitFor(t, n.height(t)+1)
 		}
 	}
-	waitForHeight(t, n, 200)
-	stopNode(t, n)
-	stopApp()
+	n.waitFor(t, 200)
 
-	startApp(t, addr)
-	n = startNode(t, dir, addr)
-	defer stopNode(t, n)
-	replayed := n.BlockStore().Height()
-	require.GreaterOrEqual(t, replayed, int64(200))
-	for _, i := range []int{0, 199} {
-		res, err := n.ProxyApp().Query().Query(ctx, &abci.RequestQuery{Data: []byte(fmt.Sprintf("key%d", i))})
-		require.NoError(t, err)
-		require.Equal(t, fmt.Sprintf("value%d", i), string(res.Value))
+	// The URI form of a query can put any bytes in the path.
+	res, err := http.Get("http://" + n.RPC + "/abci_query?path=0xff")
+	require.NoError(t, err)
+	defer res.Body.Close()
+	body, err := io.ReadAll(res.Body)
+	require.NoError(t, err)
+	require.Contains(t, string(body), "invalid UTF-8")
+	n.waitFor(t, n.height(t)+5)
+
+	stopped := n.height(t)
+	n.loseApp(t)
+	n.start(t)
+	require.GreaterOrEqual(t, n.height(t), stopped)
+	n.requireValue(t, "big109", big)
+	n.requireValue(t, "key199", "value199")
+	n.waitFor(t, stopped+20)
+}
+
+// TestFourValidators gives each validator its own app, replaces one app with an
+// empty one while the others go on, and compares the app hashes at each height.
+func TestFourValidators(t *testing.T) {
+	ctx := context.Background()
+	nodes := newChain(t, 4, 5*time.Second)
+	for _, n := range nodes {
+		n.start(t)
 	}
-	waitForHeight(t, n, replayed+20)
+	sent := 0
+	// send spreads transactions over the given nodes and over several blocks.
+	send := func(to []*chainNode, count int) {
+		for i := 0; i < count; i++ {
+			to[i%len(to)].send(t, fmt.Sprintf("key%d=value%d", sent, sent))
+			sent++
+			if i%10 == 9 {
+				to[0].waitFor(t, to[0].height(t)+1)
+			}
+		}
+	}
+	send(nodes, 100)
+	for _, n := range nodes {
+		n.waitFor(t, 20)
+	}
+
+	lost, others := nodes[3], nodes[:3]
+	lost.loseApp(t)
+	before := others[0].height(t)
+	send(others, 50)
+	others[0].waitFor(t, before+5)
+	lost.start(t)
+	send(nodes, 50)
+
+	last := others[0].height(t) + 10
+	for _, n := range nodes {
+		n.waitFor(t, last)
+		n.requireValue(t, "key199", "value199")
+	}
+	var previous []byte
+	for h := int64(1); h <= last; h++ {
+		want, err := nodes[0].rpc.BlockResults(ctx, &h)
+		require.NoError(t, err)
+		require.Len(t, want.AppHash, 8)
+		require.NotEqual(t, previous, want.AppHash)
+		previous = want.AppHash
+		for i, n := range nodes[1:] {
+			got, err := n.rpc.BlockResults(ctx, &h)
+			require.NoError(t, err)
+			require.Equal(t, want.AppHash, got.AppHash, "height %d, node %d", h, i+1)
+		}
+	}
+	t.Logf("equal app hashes on four nodes at heights 1 to %d", last)
+}
+
+// BenchmarkBlocks measures the time to propose, check, run and commit a 5 MB
+// block. Each one crosses the socket four times: proposed to the app, returned,
+// checked and finalized. Use a release build of the app.
+func BenchmarkBlocks(b *testing.B) {
+	const blockBytes = 5_000_000
+	ctx := context.Background()
+	for _, txBytes := range []int{250, 50_000} {
+		b.Run(fmt.Sprintf("tx=%dB", txBytes), func(b *testing.B) {
+			addr := addresses(b)["unix"]
+			startApp(b, addr)
+			app := proxy.NewAppConns(
+				proxy.NewRemoteClientCreator(addr, "socket", true), proxy.NopMetrics())
+			require.NoError(b, app.Start())
+			defer func() { _ = app.Stop() }()
+			txs := make([][]byte, blockBytes/txBytes)
+			for i := range txs {
+				txs[i] = append([]byte(fmt.Sprintf("key%d=", i)), bytes.Repeat([]byte("v"), txBytes)...)[:txBytes]
+			}
+			b.SetBytes(blockBytes)
+			b.ResetTimer()
+			for h := int64(1); h <= int64(b.N); h++ {
+				proposal, err := app.Consensus().PrepareProposal(ctx,
+					&abci.RequestPrepareProposal{Txs: txs, MaxTxBytes: 2 * blockBytes, Height: h})
+				require.NoError(b, err)
+				require.Len(b, proposal.Txs, len(txs))
+				verdict, err := app.Consensus().ProcessProposal(ctx,
+					&abci.RequestProcessProposal{Txs: proposal.Txs, Height: h})
+				require.NoError(b, err)
+				require.True(b, verdict.IsAccepted())
+				block, err := app.Consensus().FinalizeBlock(ctx, &abci.RequestFinalizeBlock{
+					Txs: proposal.Txs, Height: h, Header: &cmtproto.Header{Height: h},
+				})
+				require.NoError(b, err)
+				require.Len(b, block.TxResults, len(txs))
+				_, err = app.Consensus().Commit(ctx)
+				require.NoError(b, err)
+			}
+			b.ReportMetric(float64(b.N*len(txs))/b.Elapsed().Seconds(), "tx/s")
+		})
+	}
 }
 
 // TestMessageVectors writes every request and response with every field set.
