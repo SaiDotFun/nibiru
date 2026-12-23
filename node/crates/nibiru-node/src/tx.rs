@@ -208,7 +208,7 @@ impl Modules {
             .into());
         }
         tx.messages.iter().try_for_each(|m| match &*m.type_url {
-            crate::evm::MSG_ETHEREUM_TX => crate::evm::validate(&tx, m),
+            crate::evm::MSG_ETHEREUM_TX => Ok(crate::evm::validate(m)?),
             _ => self.validate(m),
         })?;
 
