@@ -1,7 +1,6 @@
 package client
 
 import (
-	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/tx"
 	signingtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/tx/signing"
@@ -48,11 +47,5 @@ type (
 		SetTimeoutHeight(height uint64)
 		SetFeeGranter(feeGranter sdk.AccAddress)
 		AddAuxSignerData(tx.AuxSignerData) error
-	}
-
-	// ExtendedTxBuilder extends the TxBuilder interface,
-	// which is used to set extension options to be included in a transaction.
-	ExtendedTxBuilder interface {
-		SetExtensionOptions(extOpts ...*codectypes.Any)
 	}
 )
