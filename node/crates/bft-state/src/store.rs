@@ -1,3 +1,4 @@
+use std::fs::File;
 use std::path::Path;
 
 use nibiru_bft_types::proto::{abci, state as state_pb, types as pb, Message};
@@ -46,10 +47,24 @@ pub struct Store {
     db: Database,
 }
 
+/// Opens a database, or creates it so that a power cut cannot take the new file
+/// away: its name is in the directory, which redb does not sync.
+pub fn open_database(path: &Path) -> Result<Database> {
+    let db = Database::create(path)?;
+    let dir = match path.parent() {
+        Some(dir) if dir != Path::new("") => dir,
+        _ => Path::new("."),
+    };
+    File::open(dir)
+        .and_then(|dir| dir.sync_all())
+        .map_err(redb::Error::Io)?;
+    Ok(db)
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         let store = Self {
-            db: Database::create(path)?,
+            db: open_database(path)?,
         };
         // Creates the tables, so that reads need not handle missing ones.
         store.write(|txn| {
