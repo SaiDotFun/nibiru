@@ -7,7 +7,7 @@ use crate::abi::{self, Type, Value};
 use crate::address::parse_bech32;
 use crate::exec::Evm;
 use crate::layout::WASM as STORE;
-use crate::method::{self, take, Context, Fail, Method, Outcome, Run};
+use crate::method::{self, take, Context, Fail, Method, Naming, Outcome, Run};
 use crate::precompile::{Precompile, PrecompileCall, PrecompileOutput, WASM};
 use crate::text;
 use nibiru_node_fees::{bech32_address, Coin};
@@ -144,7 +144,15 @@ impl Precompile for WasmPrecompile<'_> {
                 run: |r, a| r.query_raw(a),
             },
         ];
-        method::run(evm, call, self, WASM, "precompileWasm", true, &methods)
+        method::run(
+            evm,
+            call,
+            self,
+            WASM,
+            "precompileWasm",
+            Naming::All,
+            &methods,
+        )
     }
 }
 
@@ -175,17 +183,6 @@ fn single(data: &[u8]) -> Vec<u8> {
 }
 
 impl Run<'_, '_, WasmPrecompile<'_>> {
-    fn state(&mut self) -> WasmState<'_> {
-        let block = self.evm.block;
-        let sdb = &mut self.evm.ctx.journaled_state;
-        WasmState {
-            block,
-            store: &mut sdb.store,
-            gas: &mut self.gas,
-            events: &mut sdb.events,
-        }
-    }
-
     fn execute(&mut self, args: Vec<Value>) -> Outcome<Vec<u8>> {
         let [contract, msg, funds] = take(args);
         let (msg, funds) = (msg.bytes(), coins(funds));
@@ -200,7 +197,7 @@ impl Run<'_, '_, WasmPrecompile<'_>> {
         })?;
         let caller = self.call.true_caller;
         Ok(single(&contracts.execute(
-            self.state(),
+            self.wasm_state(),
             &contract,
             &caller[..],
             &msg,
@@ -222,7 +219,7 @@ impl Run<'_, '_, WasmPrecompile<'_>> {
                 .check_json(&msg)
                 .context(|| format!("{}: error parsing msg args", at()))?;
             let data = contracts
-                .execute(self.state(), &contract, &caller[..], &msg, &funds)
+                .execute(self.wasm_state(), &contract, &caller[..], &msg, &funds)
                 .context(at)?;
             responses.push(abi::bytes_tail(&data));
         }
@@ -244,7 +241,7 @@ impl Run<'_, '_, WasmPrecompile<'_>> {
             funds: &coins(funds),
         };
         contracts.check_instantiate(&msg).context(invalid)?;
-        let (address, data) = contracts.instantiate(self.state(), &msg)?;
+        let (address, data) = contracts.instantiate(self.wasm_state(), &msg)?;
         let address = bech32_address(&address);
         Ok(abi::encode(
             &[None, None],
@@ -258,7 +255,11 @@ impl Run<'_, '_, WasmPrecompile<'_>> {
         let contracts = self.with.contracts;
         let contract = contract_address(&contract.string()).context(invalid)?;
         contracts.check_json(&msg).context(invalid)?;
-        Ok(single(&contracts.query(self.state(), &contract, &msg)?))
+        Ok(single(&contracts.query(
+            self.wasm_state(),
+            &contract,
+            &msg,
+        )?))
     }
 
     fn query_raw(&mut self, args: Vec<Value>) -> Outcome<Vec<u8>> {

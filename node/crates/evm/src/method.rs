@@ -5,6 +5,7 @@ use crate::abi::{self, Type, Value};
 use crate::exec::Evm;
 use crate::layout;
 use crate::precompile::{PrecompileCall, PrecompileOutput};
+use crate::wasm::WasmState;
 use nibiru_node_fees::{self as fees, GasKv, TxGas};
 use nibiru_node_types::{Error, Event, GasMeter, Result};
 use revm::context_interface::JournalTr;
@@ -83,15 +84,23 @@ pub(crate) struct Run<'r, 'e, P> {
     pub with: &'r P,
 }
 
-/// `go_name` is the Go type, which errors mention. Errors of queries name the
-/// method. `name_all` is set where those of state changes do, too.
+/// Whose errors name the method.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Naming {
+    All,
+    Queries,
+    /// Such a precompile also returns no data when a call sends value.
+    Never,
+}
+
+/// `go_name` is the Go type, which errors mention.
 pub(crate) fn run<P>(
     evm: &mut Evm<'_>,
     call: &PrecompileCall,
     with: &P,
     address: Address,
     go_name: &str,
-    name_all: bool,
+    naming: Naming,
     methods: &[Method<P>],
 ) -> Result<PrecompileOutput> {
     let failed = |output: Vec<u8>, e: String| {
@@ -116,6 +125,10 @@ pub(crate) fn run<P>(
     };
     let result = run
         .guard(method.name(), method.mutates)
+        .map_err(|e| match e {
+            Fail::Reason(e) if naming == Naming::Never => Fail::Silent(e),
+            e => e,
+        })
         .and_then(|()| (method.run)(&mut run, args));
     let gas_used = run.gas.used();
     match result {
@@ -130,10 +143,15 @@ pub(crate) fn run<P>(
             })
         }
         Err(Fail::Reason(e)) => {
-            let e = if method.mutates && !name_all {
-                e
-            } else {
+            let named = match naming {
+                Naming::All => true,
+                Naming::Queries => !method.mutates,
+                Naming::Never => false,
+            };
+            let e = if named {
                 format!("{} method called: {e}", method.name())
+            } else {
+                e
             };
             failed(abi::revert(&e), e)
         }
@@ -225,6 +243,18 @@ impl<P> Run<'_, '_, P> {
     /// The state, with every operation charged to this call.
     pub fn kv(&mut self) -> GasKv<'_> {
         GasKv::new(&mut self.evm.ctx.journaled_state.store, &mut self.gas)
+    }
+
+    /// What a contract called from here may use.
+    pub fn wasm_state(&mut self) -> WasmState<'_> {
+        let block = self.evm.block;
+        let sdb = &mut self.evm.ctx.journaled_state;
+        WasmState {
+            block,
+            store: &mut sdb.store,
+            gas: &mut self.gas,
+            events: &mut sdb.events,
+        }
     }
 
     pub fn emit(&mut self, events: Vec<Event>) {

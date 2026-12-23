@@ -9,7 +9,7 @@ use crate::address::{parse_bech32, parse_hex};
 use crate::exec::{Evm, MessageError};
 use crate::journal::{EVM_MODULE, EVM_READONLY};
 use crate::layout::{self, EVM};
-use crate::method::{self, take, Context, Fail, Method, Outcome, Run};
+use crate::method::{self, take, Context, Fail, Method, Naming, Outcome, Run};
 use crate::precompile::{
     Precompile, PrecompileCall, PrecompileOutput, FUNTOKEN,
 };
@@ -108,7 +108,7 @@ impl Precompile for FunToken {
             self,
             FUNTOKEN,
             "precompileFunToken",
-            false,
+            Naming::Queries,
             &methods,
         )
     }
