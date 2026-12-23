@@ -339,7 +339,10 @@ class Load:
         self.ethereum("erc20.out_of_gas", token, contract, transfer, gas=30_000)
         self.ethereum("evm.logs", logs, self.contracts["logs"])
         self.ethereum("evm.reverts_after_logs", logs, self.contracts["logs"], b"\1")
+        # A new address with logs in every round.
+        created = chain.contract_address(plain.hex, plain.sequence)
         self.ethereum("evm.create", plain, data=log_contract())
+        self.ethereum("evm.logs", plain, created)
 
     def finish(self, first: int) -> dict:
         """Finds every transaction in the blocks and checks how it ended."""
