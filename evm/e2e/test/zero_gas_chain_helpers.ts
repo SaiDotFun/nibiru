@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { join } from "path"
+import { pollUntil } from "./testdeps"
 
 type TxEvent = {
   type: string
@@ -18,7 +18,7 @@ export type TxResRaw = {
 }
 
 const CONFIG = {
-  node: "http://localhost:26657",
+  node: process.env.COMET_RPC_ENDPOINT ?? "http://localhost:26657",
   chainId: "nibiru-localnet-0",
   fees: "750000unibi",
   gas: "30000000",
@@ -26,7 +26,12 @@ const CONFIG = {
   sudoFromKey: "validator",
 }
 
-const TX_FLAGS = `--fees ${CONFIG.fees} --gas ${CONFIG.gas} --yes --keyring-backend ${CONFIG.keyringBackend} --chain-id ${CONFIG.chainId} --node ${CONFIG.node}`
+// NIBIRU_LOCALNET_HOME is the variable x/cli/localnet.sh reads.
+const HOME_FLAG = process.env.NIBIRU_LOCALNET_HOME
+  ? ` --home ${process.env.NIBIRU_LOCALNET_HOME}`
+  : ""
+const CLI_FLAGS = `--node ${CONFIG.node}${HOME_FLAG}`
+const TX_FLAGS = `--fees ${CONFIG.fees} --gas ${CONFIG.gas} --yes --keyring-backend ${CONFIG.keyringBackend} --chain-id ${CONFIG.chainId} ${CLI_FLAGS}`
 
 export async function execCommand(
   command: string,
@@ -51,15 +56,21 @@ export async function execCommand(
 }
 
 export async function waitForTx(txhash: string): Promise<TxResRaw> {
-  // Allow time for the tx to be included in a block.
-  await new Promise((resolve) => setTimeout(resolve, 6000))
-
-  const { stdout } = await execCommand(
-    `nibid q tx ${txhash} --node ${CONFIG.node}`,
+  const query = `nibid q tx ${txhash} ${CLI_FLAGS}`
+  const stdout = await pollUntil(
+    query,
+    () =>
+      execCommand(query).then(
+        ({ stdout }) => stdout,
+        (error) => {
+          // The tx index lags the broadcast until the next block commits.
+          if (/not found/i.test(String(error))) return null
+          throw error
+        },
+      ),
+    (stdout) => stdout !== null,
   )
-
-  const jsonResult = JSON.parse(stdout) as TxResRaw
-  return jsonResult
+  return JSON.parse(stdout!) as TxResRaw
 }
 
 export function ensureTxOk(result: TxResRaw): void {

@@ -40,10 +40,15 @@ MNEMONIC="guard cream sadness conduct invite crumble clock pudding hole grit lia
 
 The `MNEMONIC` above is the same BIP-39 phrase used by
 `x/cli/localnet.sh` to create the `validator` key on the
-`nibiru-localnet-0` chain. The `account` used in tests
-(`test/testdeps.ts`) is the EVM signer for that validator/dev account,
-which is funded in genesis and used to deploy contracts, pay gas, and
-fund other test wallets.
+`nibiru-localnet-0` chain. Its EVM account is funded in genesis.
+
+Test files run in parallel processes. On localnet, `test/testdeps.ts` creates
+a wallet for each file and funds it from the `MNEMONIC` account, so files never
+share a nonce. Use its `account` to sign. On other networks `account` is the
+`MNEMONIC` account itself.
+
+To use a localnet with its own home and ports, also set `NIBIRU_LOCALNET_HOME`
+and `COMET_RPC_ENDPOINT` (default `http://localhost:26657`).
 
 ### Execute
 

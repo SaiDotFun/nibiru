@@ -1,8 +1,8 @@
-import * as fs from "fs"
 import { describe, expect, it } from "bun:test"
-import { Contract, Wallet } from "ethers"
+import * as fs from "fs"
+import { Contract, JsonRpcProvider, Wallet } from "ethers"
 
-import { account, provider, TEST_TIMEOUT } from "./testdeps"
+import { account, JSON_RPC_ENDPOINT, provider, TEST_TIMEOUT } from "./testdeps"
 import { txWait } from "./utils"
 
 // Load the full ABI from the artifact file
@@ -13,7 +13,7 @@ const contractArtifact = JSON.parse(
 const FUNTOKEN_PRECOMPILE = "0x0000000000000000000000000000000000000800"
 const SENDER_SLOT_LIMIT_ERROR = "EVM mempool sender slot limit reached"
 const SENDER_SLOT_RETRY_ATTEMPTS = 4
-const BLOCK_POLL_INTERVAL_MS = 250
+const BLOCK_POLL_INTERVAL_MS = 25
 
 const waitForNextBlock = async (blockNumber: number): Promise<number> => {
   const startedAt = Date.now()
@@ -68,6 +68,15 @@ describe("StateDB corruption test", () => {
         contractArtifact.abi,
         account,
       )
+      // Ethers batches requests per provider. With a provider of their own, the
+      // simulations run beside the real transactions instead of delaying them.
+      const simulationProvider = new JsonRpcProvider(JSON_RPC_ENDPOINT)
+      const simulated = new Contract(
+        FUNTOKEN_PRECOMPILE,
+        contractArtifact.abi,
+        simulationProvider,
+      )
+      const from = account.address
       const recipient = Wallet.createRandom()
 
       // Get initial balances
@@ -88,14 +97,18 @@ describe("StateDB corruption test", () => {
         for (let i = 0; i < SIMULATION_COUNT; i++) {
           if (i % 2 === 0) {
             promises.push(
-              contract.bankMsgSend
-                .estimateGas(recipient.address, "unibi", SIMULATION_AMOUNT)
+              simulated.bankMsgSend
+                .estimateGas(recipient.address, "unibi", SIMULATION_AMOUNT, {
+                  from,
+                })
                 .catch(() => {}),
             )
           } else {
             promises.push(
-              contract.bankMsgSend
-                .staticCall(recipient.address, "unibi", SIMULATION_AMOUNT)
+              simulated.bankMsgSend
+                .staticCall(recipient.address, "unibi", SIMULATION_AMOUNT, {
+                  from,
+                })
                 .catch(() => {}),
             )
           }
@@ -146,6 +159,7 @@ describe("StateDB corruption test", () => {
       // Stop simulations
       simulationRunning = false
       await simulationPromise
+      simulationProvider.destroy()
 
       // Get final balances
       const senderBalanceAfter = await provider.getBalance(account.address)

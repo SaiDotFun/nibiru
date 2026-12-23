@@ -11,7 +11,7 @@ import {
   EntryPointV06__factory,
   PasskeyAccountFactory__factory,
 } from "../types"
-import { account, provider } from "./testdeps"
+import { account, mnemonicWallet, provider } from "./testdeps"
 
 const PASSKEY_SDK_DIR = path.resolve(__dirname, "..", "passkey-sdk")
 const PASSKEY_BUNDLER_DIR = path.resolve(
@@ -23,7 +23,7 @@ const PASSKEY_BUNDLER_DIR = path.resolve(
 const BUN_BIN = process.platform === "win32" ? "bun.exe" : "bun"
 const JSON_RPC_ENDPOINT =
   process.env.JSON_RPC_ENDPOINT ?? "http://127.0.0.1:8545"
-const MNEMONIC = process.env.MNEMONIC
+const MNEMONIC = mnemonicWallet.mnemonic!.phrase
 const BUNDLER_DEV_ADDRESS = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"
 const BUNDLER_DEV_PRIVATE_KEY =
   process.env.BUNDLER_DEV_PRIVATE_KEY ??
@@ -33,10 +33,6 @@ const PASSKEY_SEED =
   "0x0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
 const PASSKEY_TEST_TIMEOUT = Number(process.env.PASSKEY_TEST_TIMEOUT ?? 240000)
 const PASSKEY_BUNDLER_MODE = process.env.PASSKEY_BUNDLER_MODE ?? "local"
-
-if (!MNEMONIC) {
-  throw new Error("MNEMONIC must be set for passkey e2e test")
-}
 
 describe("passkey ERC-4337 flow", () => {
   it(
@@ -80,15 +76,18 @@ async function buildPasskeyBundlerIfNeeded() {
 }
 
 async function deployPasskeyContracts() {
+  // The factory only stores the entry point address, which follows from the
+  // nonce, so both deployments can share a block.
   const entryPoint = await new EntryPointV06__factory(account).deploy()
-  await entryPoint.waitForDeployment()
   const entryPointAddr = await entryPoint.getAddress()
-
   const factory = await new PasskeyAccountFactory__factory(account).deploy(
     entryPointAddr,
   )
-  await factory.waitForDeployment()
   const factoryAddr = await factory.getAddress()
+  await Promise.all([
+    entryPoint.waitForDeployment(),
+    factory.waitForDeployment(),
+  ])
 
   return { entryPointAddr, factoryAddr }
 }

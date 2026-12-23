@@ -51,7 +51,10 @@ console.error = (...args: unknown[]) => {
   originalError(...args)
 }
 
-const provider = new JsonRpcProvider(RPC_URL)
+const provider = new JsonRpcProvider(RPC_URL, undefined, {
+  pollingInterval: 100,
+  cacheTimeout: -1,
+})
 const wallet = new Wallet(PRIVATE_KEY, provider)
 const ENTRY_POINT_ABI = [
   "function handleOps((address sender,uint256 nonce,bytes initCode,bytes callData,uint256 callGasLimit,uint256 verificationGasLimit,uint256 preVerificationGas,uint256 maxFeePerGas,uint256 maxPriorityFeePerGas,bytes paymasterAndData,bytes signature)[] ops, address payable beneficiary)",

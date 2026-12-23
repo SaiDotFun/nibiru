@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test"
 import { AbiCoder, ethers, keccak256, parseEther } from "ethers"
 
-import { account, provider, TEST_TIMEOUT } from "./testdeps"
+import { account, pollUntil, provider, TEST_TIMEOUT } from "./testdeps"
 import {
   alice,
   deployContractSendNibi,
@@ -167,16 +167,13 @@ describe("eth queries", () => {
       })
 
       // The Go filter API appends logs from an async SubscribeLogs goroutine
-      // into the filter's in-memory f.logs queue. tx.wait proves the tx mined,
-      // but the first filter poll can still arrive before that queue is filled.
-      let changes: Array<Record<string, unknown>> = []
-      for (let attempt = 1; attempt <= 3; attempt++) {
-        await new Promise((resolve) => setTimeout(resolve, 3000))
-        changes = await provider.send("eth_getFilterChanges", [filterId])
-        if (changes.length > 0) {
-          break
-        }
-      }
+      // into the filter's in-memory f.logs queue. The receipt proves the tx
+      // mined, but the queue can still be empty.
+      const changes = await pollUntil(
+        "eth_getFilterChanges",
+        () => provider.send("eth_getFilterChanges", [filterId]),
+        (changes) => changes.length > 0,
+      )
 
       // Assert logs
       expect(changes.length).toBeGreaterThan(0)
@@ -206,14 +203,17 @@ describe("eth queries", () => {
       await txWait(tx.hash, {
         label: "eth_getFilterLogs transfer",
       })
-      await new Promise((resolve) => setTimeout(resolve, 3000))
 
       // Create the filter for a contract
       const filterId = await provider.send("eth_newFilter", [filter])
       expect(filterId).toBeDefined()
 
       // Assert logs
-      const changes = await provider.send("eth_getFilterLogs", [filterId])
+      const changes = await pollUntil(
+        "eth_getFilterLogs",
+        () => provider.send("eth_getFilterLogs", [filterId]),
+        (changes) => changes.length > 0,
+      )
       expect(changes.length).toBeGreaterThan(0)
       expect(changes[0]).toHaveProperty("address")
       expect(changes[0]).toHaveProperty("data")
@@ -236,10 +236,13 @@ describe("eth queries", () => {
       // Execute some contract TX
       const tx = await contract.transfer(alice, parseEther("0.01"))
       await txWait(tx.hash, { label: "eth_getLogs transfer" })
-      await new Promise((resolve) => setTimeout(resolve, 3000))
 
       // Assert logs
-      const changes = await provider.send("eth_getLogs", [filter])
+      const changes = await pollUntil(
+        "eth_getLogs",
+        () => provider.send("eth_getLogs", [filter]),
+        (changes) => changes.length > 0,
+      )
       expect(changes.length).toBeGreaterThan(0)
       expect(changes[0]).toHaveProperty("address")
       expect(changes[0]).toHaveProperty("data")
