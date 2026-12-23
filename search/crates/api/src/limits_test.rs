@@ -332,7 +332,8 @@ async fn a_bound_above_the_known_height_is_checked_with_the_node() {
     // The chain has not grown, so the bound is open, as in Go.
     let (_dir, port) = serve(&blocks(), FAST, &[at_height(5)], Some(4)).await;
     let (status, body) = get(port, &searches[0]).await;
-    assert_eq!((status, &body["result"]["total_count"]), (200, &"4".into()), "{body}");
+    // Four inclusions, but the one that is there twice counts once.
+    assert_eq!((status, &body["result"]["total_count"]), (200, &"3".into()), "{body}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
