@@ -17,15 +17,18 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/dbadapter"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	wasm "github.com/NibiruChain/nibiru/v2/x/wasm/types"
 )
 
 // realTx is a transaction from a live chain and the records read so far. A
 // nil record is known to be absent.
 type realTx struct {
-	Height int64              `json:"height"`
-	MaxGas int64              `json:"max_gas"`
-	Tx     []byte             `json:"tx"` // base64
-	State  map[string]*string `json:"state"`
+	Height   int64              `json:"height"`
+	Index    int                `json:"index"`     // in the block
+	EthIndex uint64             `json:"eth_index"` // among its Ethereum transactions
+	MaxGas   int64              `json:"max_gas"`
+	Tx       []byte             `json:"tx"` // base64
+	State    map[string]*string `json:"state"`
 }
 
 // recorder is a store that lists the keys read from it that are not known.
@@ -37,6 +40,9 @@ type recorder struct {
 }
 
 func (r recorder) note(key []byte) {
+	if strings.HasPrefix(r.name, "transient_") {
+		return // empty at the start of each block, and not part of the state
+	}
 	id := r.name + "/" + hex.EncodeToString(key)
 	if _, ok := r.known[id]; !ok && *r.missing != nil && !slices.Contains(*r.missing, id) {
 		*r.missing = append(*r.missing, id)
@@ -100,13 +106,16 @@ func (g *gen) replay(path string) [][]string {
 			}
 		}
 		g.chain.UpgradeKeeper.EnableMessageValidation(base.WithBlockHeight(1))
+		g.chain.EvmKeeper.EvmState.BlockTxIndex.Set(base, t.EthIndex)
 		before := g.dump(base)
 		v := vector{
-			Name: fmt.Sprintf("block %d", t.Height), Mode: "deliver", ChainID: mainnet, Height: t.Height,
-			LastCommitted: t.Height, BlockMaxGas: t.MaxGas, Tx: hex.EncodeToString(t.Tx),
+			Name: fmt.Sprintf("block %d tx %d", t.Height, t.Index), Mode: "deliver", ChainID: mainnet, Height: t.Height,
+			LastCommitted: t.Height, BlockMaxGas: t.MaxGas, EthTxIndex: t.EthIndex, Tx: hex.EncodeToString(t.Tx),
 			Setup: diff(g.initial, before), MinGasPrices: [][2]string{}, Pool: []slot{}, Events: []event{},
 		}
 		missing = []string{}
+		// dump has read this one already, so the handler gets it from a cache.
+		stores[storeKey(g.chain, "wasm")].(recorder).note(wasm.TXCounterPrefix)
 		g.run(base, t.Tx, v, evm.NewMempool(8), before, &missing)
 		all[i] = missing
 	}

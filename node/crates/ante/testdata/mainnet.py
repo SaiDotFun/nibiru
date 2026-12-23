@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay the first transaction of live blocks through both ante handlers.
+"""Replay the transactions of live blocks through both ante handlers.
 
 Go runs each transaction on the records of the block before it. It lists the
 records it read and does not have, this program fetches them, and Go runs
@@ -13,7 +13,8 @@ again until nothing is missing. The output is a vector file for the Rust test:
 The transactions come from crates/tx/testdata/mainnet.py, which also fetches
 and caches here, one request at a time. Then each result is compared with what
 the chain recorded. Other rules applied to blocks before the last upgrade, and
-the records do not have what the block did before its first transaction.
+a transaction does not see what its own block did before it, so a later one
+can differ from the chain when it depends on an earlier one.
 """
 
 import argparse
@@ -25,6 +26,7 @@ import shlex
 import subprocess
 import time
 import urllib.parse
+from collections import Counter
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location(
@@ -33,6 +35,9 @@ spec = importlib.util.spec_from_file_location(
 assert spec and spec.loader
 sampler = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sampler)
+
+
+ETH_TX = b"/eth.evm.v1.MsgEthereumTx"
 
 
 def connect(rpc: str) -> http.client.HTTPConnection:
@@ -102,20 +107,22 @@ def main() -> None:
     p.add_argument("--state", type=Path, required=True, help="cache of records")
     p.add_argument("--gen", required=True, help="command that runs the Go generator")
     p.add_argument("--first", type=int, default=2, help="skip blocks before this one")
-    p.add_argument("--limit", type=int, default=0, help="stop after this many blocks")
+    p.add_argument("--limit", type=int, default=0, help="replay about this many")
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--pause", type=float, default=0.2, help="seconds between requests")
     a = p.parse_args()
     a.state.mkdir(parents=True, exist_ok=True)
 
     items = []
+    eth_seen: Counter[int] = Counter()  # Ethereum transactions so far, by block
     for t in json.loads(a.txs.read_text()):
-        if t["index"] == 0 and t["height"] >= a.first:
+        if t["height"] >= a.first:
             params = sampler.fetch(
                 a.rpc, a.cache, "consensus_params", f"height={t['height']}", a.pause
             )
             gas = int(params["consensus_params"]["block"]["max_gas"])
-            items.append({"height": t["height"], "max_gas": gas, "tx": t["tx"], "state": {}})
+            items.append({**t, "eth_index": eth_seen[t["height"]], "max_gas": gas, "state": {}})
+            eth_seen[t["height"]] += ETH_TX in base64.b64decode(t["tx"])
     if a.limit:
         items = items[:: max(1, len(items) // a.limit)][: a.limit]
 
@@ -141,14 +148,14 @@ def main() -> None:
 
     vectors = json.loads(a.out.read_text())["vectors"]
     wrong = 0
-    for v in vectors:
+    for item, v in zip(items, vectors):
         results = sampler.fetch(a.rpc, a.cache, "block_results", f"height={v['height']}", a.pause)
-        found = differences(v, results["txs_results"][0])
+        found = differences(v, results["txs_results"][item["index"]])
         wrong += bool(found)
         for line in found:
-            print(f"block {v['height']}: {line}"[:600])
+            print(f"{v['name']}: {line}"[:600])
     accepted = sum(v["code"] == 0 for v in vectors)
-    print(f"{len(vectors)} blocks, {accepted} accepted by Go, {wrong} differ from the chain")
+    print(f"{len(vectors)} transactions, {accepted} accepted by Go, {wrong} differ from the chain")
 
 
 if __name__ == "__main__":
