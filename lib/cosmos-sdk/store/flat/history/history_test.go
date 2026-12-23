@@ -236,6 +236,9 @@ func TestRandomHistoriesMatchModel(t *testing.T) {
 					store := testStores[rng.Intn(len(testStores))]
 					key := testKeys[rng.Intn(len(testKeys))]
 					if rng.Intn(3) == 0 {
+						store, key = "a", "a\x00" // changes in most blocks
+					}
+					if rng.Intn(3) == 0 {
 						delete(next[store], key)
 						continue
 					}
