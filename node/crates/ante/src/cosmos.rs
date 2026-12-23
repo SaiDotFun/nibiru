@@ -97,14 +97,21 @@ pub fn check_cosmos_tx(
 ) -> Outcome {
     // Until the transaction's own meter exists, Go reports the block's.
     let mut gas = TxGas::unbounded(u64::MAX);
-    let result = run(ctx, bank, store, tx, &mut gas).map_err(|e| match e {
-        Error::Node(nibiru_node_types::Error::OutOfGas { used, limit }) => {
-            sdk::out_of_gas(format!(
-                "out of gas; gasWanted: {limit}, gasUsed: {used}"
-            ))
-        }
-        e => e,
-    });
+    let mut outer_gas = None;
+    let result = run(ctx, bank, store, tx, &mut gas, &mut outer_gas).map_err(
+        |e| match e {
+            Error::Node(nibiru_node_types::Error::OutOfGas { used, limit }) => {
+                // Go reports the meter from before the simulation limit.
+                if let Some(outer) = outer_gas.take() {
+                    gas = outer;
+                }
+                sdk::out_of_gas(format!(
+                    "out of gas; gasWanted: {limit}, gasUsed: {used}"
+                ))
+            }
+            e => e,
+        },
+    );
     if matches!(result, Err(Error::Abci { code: 111222, .. })) {
         gas = TxGas::unbounded(0); // Go loses the meter when it recovers a panic.
     }
@@ -117,6 +124,7 @@ fn run(
     store: &mut dyn KvWrite,
     tx: &DecodedTx,
     gas: &mut TxGas,
+    outer_gas: &mut Option<TxGas>,
 ) -> Result<Admitted> {
     let simulate = ctx.mode == Mode::Simulate;
     let height = ctx.block.height;
@@ -150,6 +158,9 @@ fn run(
     }
 
     let zero_gas = is_zero_gas(&GasKv::new(store, gas), &tx.messages)?;
+    if simulate && ctx.block_max_gas > 0 {
+        *outer_gas = Some(*gas);
+    }
     if zero_gas {
         *gas = TxGas::fixed(0);
     }

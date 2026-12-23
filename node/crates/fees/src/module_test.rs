@@ -78,6 +78,10 @@ fn messages_match_go() {
             Err(Error::Abci {
                 codespace, code, ..
             }) => (codespace.to_string(), *code),
+            // The transaction's caller turns this into a result code.
+            Err(Error::Node(types::Error::OutOfGas { .. })) => {
+                ("sdk".into(), 11)
+            }
             Err(e) => (e.to_string(), u32::MAX),
         };
         let want = (m.codespace.clone(), m.code);

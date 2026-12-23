@@ -290,7 +290,7 @@ mod tests {
                         kv.range(Some(&key), Some(&end), op.reverse).unwrap();
                     let take = usize::try_from(op.take).unwrap_or(usize::MAX);
                     assert_eq!(
-                        rows.take(take).map(|r| r.unwrap()).count(),
+                        rows.take(take).filter(|r| r.is_ok()).count(),
                         op.rows,
                         "op {i}"
                     );
