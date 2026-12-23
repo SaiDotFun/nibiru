@@ -69,8 +69,9 @@ func TestInertStoreRetirement(t *testing.T) {
 	transition := open(true)
 	current := transition.CommitMultiStore().(*rootmulti.Store)
 	require.Equal(t, scheduled, current.LastCommitID())
+	// feeibc is mounted to check it is empty; the next commit removes it.
 	for _, name := range names {
-		require.Nil(t, current.GetStoreByName(name))
+		require.Nil(t, transition.GetKey(name))
 	}
 	expected := current.WorkingHash()
 	second := current.Commit()
@@ -122,7 +123,8 @@ func TestStoreRetirementRejectsUnexpectedLayout(t *testing.T) {
 		{"all stores absent", nil, false, "incomplete store retirement layout"},
 		{"missing store", []string{"authz", "feeibc"}, false, "incomplete store retirement layout"},
 		{"extra store", append(retirement.RetiredStoreNames(), "forgotten"), false, "cannot drop forgotten without a scheduled store deletion at height 2"},
-		{"unexpected fee state", retirement.RetiredStoreNames(), true, "feeibc must be empty before retirement"},
+		// Found by reading the store, when the node loads it.
+		{"unexpected fee state", retirement.RetiredStoreNames(), true, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := tmdb.NewMemDB()
@@ -139,7 +141,11 @@ func TestStoreRetirementRejectsUnexpectedLayout(t *testing.T) {
 			}
 			first := ms.Commit()
 			require.NoError(t, before.UpgradeKeeper.DumpUpgradeInfoToDisk(2, upgradetypes.Plan{Name: plan.UpgradeName}))
-			require.PanicsWithValue(t, tc.want, func() { open() })
+			if tc.want == "" {
+				require.ErrorContains(t, open().LoadLatestVersion(), "feeibc must be empty before retirement")
+			} else {
+				require.PanicsWithValue(t, tc.want, func() { open() })
+			}
 			info, err := ms.GetCommitInfo(1)
 			require.NoError(t, err)
 			require.Equal(t, first, info.CommitID())

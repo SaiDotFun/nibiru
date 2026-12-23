@@ -1,8 +1,6 @@
 package app
 
 import (
-	"bytes"
-	"crypto/sha256"
 	"fmt"
 	"slices"
 
@@ -81,7 +79,8 @@ type layoutStore interface {
 // mounted is dropped only at the height of an upgrade whose StoreUpgrades
 // delete it, and only once that plan is committed on chain. Dropped stores
 // are detached, not scanned: the next commit leaves out their roots, and the
-// old trees stay on disk until a clean restore.
+// old trees stay on disk until a clean restore. feeibc is the exception: it
+// is mounted to prove it holds no keys, then deleted.
 func (app *NibiruApp) setUpgradeStoreLoaders() {
 	upgradeInfo, err := app.UpgradeKeeper.ReadUpgradeInfoFromDisk()
 	if err != nil {
@@ -138,16 +137,6 @@ func (app *NibiruApp) setUpgradeStoreLoaders() {
 		if !upgrading || !running.StoreUpgrades.IsDeleted(store.Name) {
 			panic(fmt.Sprintf("cannot drop %s without a scheduled store deletion at height %d", store.Name, last+1))
 		}
-		if store.Name == deprecatedIBCFeeStoreKey {
-			// The IAVL empty-tree hash is the only one possible here: this
-			// binary refuses to start while a retired store is still in the
-			// last commit unless the retirement runs at the next height, so
-			// the retirement precedes any flat-store cutover.
-			empty := sha256.Sum256(nil)
-			if !bytes.Equal(store.CommitId.Hash, empty[:]) {
-				panic("feeibc must be empty before retirement")
-			}
-		}
 		detached[store.Name] = true
 	}
 	if !upgrading {
@@ -166,6 +155,12 @@ func (app *NibiruApp) setUpgradeStoreLoaders() {
 	}
 	// A stale local upgrade-info.json cannot authorize a layout change.
 	app.SetStoreLoader(func(ms sdk.CommitMultiStore) error {
+		if detached[deprecatedIBCFeeStoreKey] {
+			// Mounted only to read it; the scheduled deletion then removes it.
+			if err := requireEmptyStore(ms, last, deprecatedIBCFeeStoreKey); err != nil {
+				return err
+			}
+		}
 		if err := load(ms); err != nil {
 			return err
 		}
@@ -176,4 +171,21 @@ func (app *NibiruApp) setUpgradeStoreLoaders() {
 		}
 		return nil
 	})
+}
+
+// requireEmptyStore mounts the committed store name, loads version, and
+// fails if the store holds any key. It reads through the multistore, so it
+// does not depend on how the engine hashes an empty store.
+func requireEmptyStore(ms sdk.CommitMultiStore, version int64, name string) error {
+	key := storetypes.NewKVStoreKey(name)
+	ms.MountStoreWithDB(key, storetypes.StoreTypeIAVL, nil)
+	if err := ms.LoadVersion(version); err != nil {
+		return err
+	}
+	it := ms.GetKVStore(key).Iterator(nil, nil)
+	defer it.Close()
+	if it.Valid() {
+		return fmt.Errorf("%s must be empty before retirement", name)
+	}
+	return nil
 }
