@@ -16,6 +16,7 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/app/server/config"
 	"github.com/NibiruChain/nibiru/v2/app/server/dbconvert"
+	"github.com/NibiruChain/nibiru/v2/app/server/flatshadow"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/rpcmetrics"
 	"github.com/NibiruChain/nibiru/v2/eth"
 	"github.com/NibiruChain/nibiru/v2/evm/indexer"
@@ -210,6 +211,7 @@ which accepts a path for the resulting pprof file.
 	cmd.Flags().String(AppDBBackend, "", "The type of database for application and snapshots databases")
 
 	cmd.Flags().Bool(dbconvert.FlagConvert, false, "Convert GoLevelDB databases to Pebble before starting")
+	cmd.Flags().Bool(flatshadow.Flag, false, "Build and follow a flat copy of the application state; the node keeps using IAVL")
 
 	cmd.Flags().Bool(GRPCOnly, false, "Start the node in gRPC query only mode without Tendermint process")
 	cmd.Flags().Bool(GRPCEnable, config.DefaultGRPCEnable, "Define if the gRPC server should be enabled")
@@ -389,6 +391,18 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 		conf.JSONRPC.EnableIndexer = false
 	} else {
 		logger.Info("starting node with ABCI Tendermint in-process")
+
+		if ctx.Viper.GetBool(flatshadow.Flag) {
+			shadow, err := flatshadow.Start(app, db, filepath.Join(home, "data"), logger)
+			if err != nil {
+				return err
+			}
+			defer func() {
+				if err := shadow.Stop(); err != nil {
+					logger.Error("failed to close the flat copy", "error", err.Error())
+				}
+			}()
+		}
 
 		tmNode, err = node.NewNode(
 			cfg,

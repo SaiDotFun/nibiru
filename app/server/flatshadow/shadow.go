@@ -1,0 +1,275 @@
+// Package flatshadow builds a flat copy of the application state beside a
+// running node and keeps it at the node's height. The node keeps using IAVL.
+// A failure stops the copy, never the node.
+//
+// The source is a Pebble checkpoint, so pruning in the running node cannot
+// remove the height being imported, and an interrupted import continues from
+// the same files after a restart.
+package flatshadow
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync/atomic"
+
+	"github.com/cockroachdb/pebble"
+	dbm "github.com/cometbft/cometbft-db"
+
+	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/journal"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/live"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
+)
+
+// Flag turns the shadow copy on.
+const Flag = "flat-shadow"
+
+// Names under the data directory.
+const (
+	flatName       = "flat"
+	checkpointName = "flat-source"
+	journalDir     = "flat-journal.db"
+)
+
+// App is what the shadow needs from the running application.
+type App interface {
+	CommitMultiStore() types.CommitMultiStore
+	SetStreamingService(baseapp.StreamingService)
+}
+
+// pebbleBacked is a cometbft-db database that exposes its Pebble instance.
+type pebbleBacked interface{ DB() *pebble.DB }
+
+// Shadow is a running copy.
+type Shadow struct {
+	dataDir string
+	source  *pebble.DB
+	logger  log.Logger
+	keys    []types.StoreKey
+	pruning func(*multi.Store)
+	journal *journal.Journal
+	cancel  context.CancelFunc
+	done    chan struct{}
+	store   atomic.Pointer[multi.Store] // set while following
+}
+
+// Start records every block from now on and builds the copy in the background.
+// Call it after the application has loaded and before it runs a block. Stop it
+// after the last block and before appDB closes.
+func Start(app any, appDB dbm.DB, dataDir string, logger log.Logger) (*Shadow, error) {
+	a, ok := app.(App)
+	if !ok {
+		return nil, fmt.Errorf("--%s: %T has no commit store to copy", Flag, app)
+	}
+	source, ok := appDB.(pebbleBacked)
+	if !ok {
+		return nil, fmt.Errorf("--%s needs application.db on Pebble; convert it with --db-convert", Flag)
+	}
+	cms := a.CommitMultiStore()
+	s := &Shadow{
+		dataDir: dataDir, source: source.DB(), logger: logger.With("module", "flatshadow"),
+		pruning: func(store *multi.Store) { store.SetPruning(cms.GetPruning()) },
+		done:    make(chan struct{}),
+	}
+	named, ok := cms.(interface {
+		StoreKeysByName() map[string]types.StoreKey
+	})
+	if !ok {
+		return nil, fmt.Errorf("--%s: %T does not list its stores", Flag, cms)
+	}
+	for _, key := range named.StoreKeysByName() {
+		if cms.GetCommitKVStore(key).GetStoreType() == types.StoreTypeIAVL {
+			s.keys = append(s.keys, key)
+		}
+	}
+	var err error
+	if s.journal, err = journal.Open(filepath.Join(dataDir, journalDir), nil); err != nil {
+		return nil, err
+	}
+	if err := s.recover(cms.LastCommitID()); err != nil {
+		return nil, errors.Join(err, s.journal.Close())
+	}
+	a.SetStreamingService(journal.NewCapture(s.journal, s.logger, s.keys))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	s.cancel = cancel
+	go func() {
+		defer close(s.done)
+		if err := s.run(ctx); err != nil && ctx.Err() == nil {
+			s.logger.Error("the flat copy stopped; the node is not affected", "error", err.Error())
+		}
+	}()
+	return s, nil
+}
+
+// Height is the last height the copy has committed, or 0 while it is imported.
+func (s *Shadow) Height() int64 {
+	if store := s.store.Load(); store != nil {
+		return store.LastCommitID().Version
+	}
+	return 0
+}
+
+// Stop waits for the current block or import step and closes the copy.
+func (s *Shadow) Stop() error {
+	s.cancel()
+	<-s.done
+	return s.journal.Close()
+}
+
+func (s *Shadow) path(name string) string { return filepath.Join(s.dataDir, name+".db") }
+
+// recover keeps an earlier copy only if the journal covers every block from it
+// to the source's height. Otherwise it starts over.
+func (s *Shadow) recover(source types.CommitID) error {
+	height, err := s.copiedHeight()
+	if err != nil {
+		return err
+	}
+	err = s.journal.Recover(source, height)
+	if err == nil {
+		// Blocks may have run without the shadow before the first entry.
+		if _, _, ok := s.journal.Range(); ok || height > 0 && height == source.Version {
+			return nil
+		}
+	} else if !errors.Is(err, journal.ErrGap) && !errors.Is(err, journal.ErrConflict) {
+		return err
+	} else {
+		s.logger.Error("rebuilding the flat copy", "reason", err.Error())
+	}
+	return errors.Join(s.discard(), s.journal.Reset())
+}
+
+func (s *Shadow) discard() error {
+	return errors.Join(os.RemoveAll(s.path(flatName)), os.RemoveAll(s.path(checkpointName)))
+}
+
+// copiedHeight is the committed height of the copy, or 0 without a usable one.
+func (s *Shadow) copiedHeight() (height int64, err error) {
+	if _, err := os.Stat(s.path(flatName)); errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	db, _, err := s.openFlat()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+	latest, err := db.Get(multi.LatestKey())
+	if err != nil || latest == nil {
+		return 0, err
+	}
+	if len(latest) != 8 {
+		return 0, fmt.Errorf("%w: latest height", flat.ErrCorrupt)
+	}
+	return int64(binary.BigEndian.Uint64(latest)), nil
+}
+
+func (s *Shadow) openFlat() (dbm.DB, *pebble.DB, error) {
+	db, err := dbm.NewDB(flatName, dbm.PebbleDBBackend, s.dataDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	return db, db.(pebbleBacked).DB(), nil
+}
+
+func (s *Shadow) load(db *pebble.DB) (*multi.Store, error) {
+	store := multi.NewStore(db, s.logger)
+	for _, key := range s.keys {
+		store.MountStoreWithDB(key, types.StoreTypeIAVL, nil)
+	}
+	s.pruning(store)
+	if err := store.LoadLatestVersion(); err != nil {
+		return nil, errors.Join(err, store.Close())
+	}
+	return store, nil
+}
+
+func (s *Shadow) run(ctx context.Context) (err error) {
+	db, raw, err := s.openFlat()
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+
+	imported, err := s.importLive(ctx, db, raw)
+	if err != nil {
+		return err
+	}
+	store, err := s.load(raw)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, store.Close()) }()
+	s.store.Store(store)
+	s.logger.Info("following the node", "from_height", store.LastCommitID().Version)
+	return journal.NewReplayer(s.journal, store, s.keys, imported).Follow(ctx)
+}
+
+// importLive copies one height and publishes it as the copy's first commit. It
+// returns the source's commit ID at that height, also when done earlier.
+func (s *Shadow) importLive(ctx context.Context, db dbm.DB, raw *pebble.DB) (types.CommitID, error) {
+	res, err := live.Completed(db)
+	if err != nil {
+		return types.CommitID{}, err
+	}
+	if res == nil {
+		// Before the first block there is nothing to import. Afterwards the
+		// checkpoint's height is at or above the journal's base.
+		if err := s.journal.Wait(ctx, 0); err != nil {
+			return types.CommitID{}, err
+		}
+		if err := s.checkpoint(); err != nil {
+			return types.CommitID{}, err
+		}
+		src, err := dbm.NewDB(checkpointName, dbm.PebbleDBBackend, s.dataDir)
+		if err != nil {
+			return types.CommitID{}, err
+		}
+		res, err = live.Import(ctx, src, db, live.Options{Progress: func(p live.Progress) {
+			s.logger.Debug("importing live state", "phase", p.Phase, "done", p.Done, "total", p.Total)
+		}})
+		if err := errors.Join(err, src.Close()); err != nil {
+			return types.CommitID{}, err
+		}
+	}
+	if latest, err := db.Get(multi.LatestKey()); err != nil {
+		return types.CommitID{}, err
+	} else if latest == nil {
+		var info types.CommitInfo
+		rawInfo, err := db.Get(flat.MetaKey("import/source"))
+		if err != nil {
+			return types.CommitID{}, err
+		}
+		if err := info.Unmarshal(rawInfo); err != nil {
+			return types.CommitID{}, err
+		}
+		if _, err := multi.Adopt(raw, res.Height, info.Timestamp); err != nil {
+			return types.CommitID{}, err
+		}
+		s.logger.Info("imported live state", "height", res.Height, "stores", len(res.Stores))
+	}
+	return types.CommitID{Version: res.Height, Hash: res.AppHash}, os.RemoveAll(s.path(checkpointName))
+}
+
+// checkpoint links the source's current files into their own directory, once.
+func (s *Shadow) checkpoint() error {
+	dir := s.path(checkpointName)
+	if _, err := os.Stat(dir); err == nil || !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	tmp := dir + ".tmp"
+	if err := os.RemoveAll(tmp); err != nil {
+		return err
+	}
+	if err := s.source.Checkpoint(tmp, pebble.WithFlushedWAL()); err != nil {
+		return err
+	}
+	return os.Rename(tmp, dir)
+}
