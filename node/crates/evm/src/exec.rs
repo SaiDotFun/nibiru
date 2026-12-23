@@ -33,6 +33,7 @@ use revm::interpreter::{
     InterpreterResult, SharedMemory,
 };
 use revm::primitives::{
+    keccak256,
     constants::CALL_STACK_LIMIT, hardfork::SpecId, Address, Bytes, Log, B256,
     KECCAK_EMPTY, U256,
 };
@@ -43,6 +44,12 @@ const SPEC: SpecId = SpecId::SHANGHAI;
 pub(crate) type Ctx<'a> =
     Context<BlockEnv, TxEnv, CfgEnv, BlockHashes<'a>, Sdb<'a>, (), LocalContext>;
 
+/// Go hashes the block's time and the hash of the last commit.
+pub(crate) fn prevrandao(block: &BlockCtx) -> B256 {
+    let time = block.time_unix_nanos.to_be_bytes();
+    keccak256([&time[..], &block.last_commit_hash].concat())
+}
+
 /// Everything a block fixes for its transactions.
 pub struct BlockConfig<'a> {
     pub ctx: BlockCtx,
@@ -51,7 +58,6 @@ pub struct BlockConfig<'a> {
     pub coinbase: Address,
     pub gas_limit: u64,
     pub base_fee_wei: u64,
-    pub prevrandao: B256,
     pub block_hash: &'a dyn Fn(u64) -> B256,
     pub bank: &'a dyn Bank,
     /// Precompiles beyond the standard set and P-256.
@@ -189,7 +195,7 @@ impl<'a> Evm<'a> {
                 ),
                 gas_limit: block.gas_limit,
                 basefee: block.base_fee_wei,
-                prevrandao: Some(block.prevrandao),
+                prevrandao: Some(prevrandao(&block.ctx)),
                 ..Default::default()
             },
             // The interpreter reads only the origin and gas price from here.

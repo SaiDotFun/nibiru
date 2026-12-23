@@ -316,24 +316,30 @@ fn typed(name: &str, fields: Vec<(&str, String)>) -> Event {
 fn json_string(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            '<' | '>' | '&' | '\u{2028}' | '\u{2029}' | '\0'..='\u{1f}' => {
-                out.push_str(&format!("\\u{:04x}", c as u32))
-            }
-            c if text::marked(c).is_some() => out.push_str("\\ufffd"),
-            c => out.push(c),
+    for chunk in text::to_bytes(s).utf8_chunks() {
+        for c in chunk.valid().chars() {
+            json_char(c, &mut out);
         }
+        out.extend(chunk.invalid().iter().map(|_| "\\ufffd"));
     }
     out.push('"');
     out
+}
+
+fn json_char(c: char, out: &mut String) {
+    match c {
+        '"' => out.push_str("\\\""),
+        '\\' => out.push_str("\\\\"),
+        '\n' => out.push_str("\\n"),
+        '\r' => out.push_str("\\r"),
+        '\t' => out.push_str("\\t"),
+        '\u{8}' => out.push_str("\\b"),
+        '\u{c}' => out.push_str("\\f"),
+        '<' | '>' | '&' | '\u{2028}' | '\u{2029}' | '\0'..='\u{1f}' => {
+            out.push_str(&format!("\\u{:04x}", c as u32))
+        }
+        c => out.push(c),
+    }
 }
 
 fn json_logs(logs: &[proto::Log]) -> String {

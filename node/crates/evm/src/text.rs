@@ -12,7 +12,7 @@ fn marker(byte: u8) -> char {
 }
 
 /// The byte that `c` stands for, if it is a marker.
-pub(crate) fn marked(c: char) -> Option<u8> {
+fn marked(c: char) -> Option<u8> {
     u32::from(c).checked_sub(FIRST).map(|b| b as u8)
 }
 
@@ -47,32 +47,35 @@ pub fn to_bytes(text: &str) -> Vec<u8> {
 /// Go's `%q`.
 pub(crate) fn quote(text: &str) -> String {
     let mut out = String::from("\"");
-    for c in text.chars() {
-        if let Some(byte) = marked(c) {
-            out.push_str(&format!("\\x{byte:02x}"));
-            continue;
+    for chunk in to_bytes(text).utf8_chunks() {
+        for c in chunk.valid().chars() {
+            quote_char(c, &mut out);
         }
-        match c {
-            '"' | '\\' => out.extend(['\\', c]),
-            '\u{7}' => out.push_str("\\a"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{b}' => out.push_str("\\v"),
-            '\u{c}' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if is_printable(c) => out.push(c),
-            c if u32::from(c) < 0x80 => {
-                out.push_str(&format!("\\x{:02x}", c as u32))
-            }
-            c if u32::from(c) < 0x1_0000 => {
-                out.push_str(&format!("\\u{:04x}", c as u32))
-            }
-            c => out.push_str(&format!("\\U{:08x}", c as u32)),
+        for byte in chunk.invalid() {
+            out.push_str(&format!("\\x{byte:02x}"));
         }
     }
     out.push('"');
     out
+}
+
+fn quote_char(c: char, out: &mut String) {
+    match c {
+        '"' | '\\' => out.extend(['\\', c]),
+        '\u{7}' => out.push_str("\\a"),
+        '\u{8}' => out.push_str("\\b"),
+        '\u{b}' => out.push_str("\\v"),
+        '\u{c}' => out.push_str("\\f"),
+        '\n' => out.push_str("\\n"),
+        '\r' => out.push_str("\\r"),
+        '\t' => out.push_str("\\t"),
+        c if is_printable(c) => out.push(c),
+        '\0'..='\u{7f}' => out.push_str(&format!("\\x{:02x}", c as u32)),
+        '\u{80}'..='\u{ffff}' => {
+            out.push_str(&format!("\\u{:04x}", c as u32))
+        }
+        c => out.push_str(&format!("\\U{:08x}", c as u32)),
+    }
 }
 
 /// Go's `unicode.IsPrint`: Rust escapes the same characters in debug text,
@@ -102,7 +105,7 @@ mod tests {
 
     #[test]
     fn quotes_like_go() {
-        let text = from_bytes(b"a\"'\\\x00\x07\x7f\xff\xc3\xa9\xe2\x80\x8b\n");
-        assert_eq!(quote(&text), "\"a\\\"'\\\\\\x00\\a\\x7f\\xffé\\u200b\\n\"");
+        let text = from_bytes(b"a\"'\\\x00\x07\x7f\xff\xc3\xa9\xe2\x80\x8b\n\xf4\x8f\xbf\xbf");
+        assert_eq!(quote(&text), "\"a\\\"'\\\\\\x00\\a\\x7f\\xffé\\u200b\\n\\U0010ffff\"");
     }
 }

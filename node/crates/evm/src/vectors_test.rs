@@ -28,7 +28,20 @@ pub(crate) struct Block {
     coinbase: String,
     gas_limit: u64,
     base_fee: u64,
+    last_commit_hash: String,
     prevrandao: String,
+}
+
+impl Block {
+    fn ctx(&self) -> BlockCtx {
+        BlockCtx {
+            chain_id: self.chain_id.clone(),
+            height: self.height,
+            time_unix_nanos: self.time_nanos,
+            last_commit_hash: hex::decode(&self.last_commit_hash).unwrap(),
+            ..Default::default()
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -98,17 +111,11 @@ pub(crate) fn config<'a>(
     limit_abi: bool,
 ) -> BlockConfig<'a> {
     BlockConfig {
-        ctx: BlockCtx {
-            chain_id: b.chain_id.clone(),
-            height: b.height,
-            time_unix_nanos: b.time_nanos,
-            proposer: vec![],
-        },
+        ctx: b.ctx(),
         evm_chain_id: b.evm_chain_id,
         coinbase: addr(&b.coinbase),
         gas_limit: b.gas_limit,
         base_fee_wei: b.base_fee,
-        prevrandao: b.prevrandao.parse().unwrap(),
         block_hash: &|n| keccak256(n.to_be_bytes()),
         bank: &NativeBank,
         precompiles,
@@ -251,12 +258,25 @@ pub(crate) fn vectors(file: &str) -> String {
 fn assert_replays(text: &str) {
     let failures = replay(text);
     let first: Vec<_> = failures.iter().take(5).map(String::as_str).collect();
+    let names: Vec<_> =
+        failures.iter().filter_map(|f| f.split(':').next()).collect();
     assert!(
         failures.is_empty(),
-        "{} differ:\n{}",
+        "{} differ: {}\n{}",
         failures.len(),
+        names.join(", "),
         first.join("\n")
     );
+}
+
+#[test]
+fn prevrandao_matches_go() {
+    let blocks: Vec<Block> =
+        serde_json::from_str(&vectors("prevrandao.json")).unwrap();
+    for b in blocks {
+        let got = crate::exec::prevrandao(&b.ctx()).to_string();
+        assert_eq!(got, b.prevrandao, "{} {}", b.time_nanos, b.last_commit_hash);
+    }
 }
 
 #[test]
