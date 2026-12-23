@@ -350,9 +350,19 @@ jobs:
       - rust-base-tests
       - go-base-tests
       - go-ffi-tests
+    # Required check. GitHub counts a skipped one as passed, so run and fail
+    # when a job above failed.
+    if: ${{ !cancelled() && needs.changes-wasmvm.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
+      - name: Require the test jobs to pass
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "changes-wasmvm, rust-base-tests, go-base-tests, go-ffi-tests: $RESULTS"
+          [[ "$RESULTS" == "success success success success" ]]
+
       - name: skip-build-libwasmvm-static-musl
         if: ${{ needs.changes-wasmvm.outputs['do-package'] != 'true' }}
         run: |
@@ -422,9 +432,19 @@ jobs:
       - rust-base-tests
       - go-base-tests
       - go-ffi-tests
+    # Required check. GitHub counts a skipped one as passed, so run and fail
+    # when a job above failed.
+    if: ${{ !cancelled() && needs.changes-wasmvm.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
+      - name: Require the test jobs to pass
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "changes-wasmvm, rust-base-tests, go-base-tests, go-ffi-tests: $RESULTS"
+          [[ "$RESULTS" == "success success success success" ]]
+
       - name: skip-build-libwasmvm-shared-linux
         if: ${{ needs.changes-wasmvm.outputs['do-package'] != 'true' }}
         run: |
@@ -472,9 +492,19 @@ jobs:
       - rust-base-tests
       - go-base-tests
       - go-ffi-tests
+    # Required check. GitHub counts a skipped one as passed, so run and fail
+    # when a job above failed.
+    if: ${{ !cancelled() && needs.changes-wasmvm.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
+      - name: Require the test jobs to pass
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "changes-wasmvm, rust-base-tests, go-base-tests, go-ffi-tests: $RESULTS"
+          [[ "$RESULTS" == "success success success success" ]]
+
       - name: skip-build-libwasmvm-darwin
         if: ${{ needs.changes-wasmvm.outputs['do-package'] != 'true' }}
         run: |
