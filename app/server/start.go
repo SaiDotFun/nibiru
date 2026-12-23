@@ -440,6 +440,9 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 	home := cfg.RootDir
 	logger := ctx.Logger
 
+	// Closed after the last IAVL block, which can be before startup has finished.
+	switchDue := make(chan struct{})
+
 	// Registered first, so it runs after every database has closed.
 	committedBlock := false
 	defer func() { recordCleanStop(logger, home, err, committedBlock) }()
@@ -531,7 +534,7 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 				// After the capture, so that the copy has the last block.
 				if err := flatshadow.AttachGate(app, switchAt, func() {
 					logger.Info("stopping to switch to the flat store; the exit code is 0, so start the node again if nothing else does", "height", switchAt)
-					_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+					close(switchDue)
 				}); err != nil {
 					return err
 				}
@@ -810,8 +813,22 @@ func startInProcess(ctx *sdkserver.Context, clientCtx client.Context, opts Start
 		case <-time.After(types.ServerStartTime): // assume server started successfully
 		}
 	}
-	// Wait for SIGINT or SIGTERM signal
-	return sdkserver.WaitForQuitSignals()
+	return waitForStop(switchDue)
+}
+
+// waitForStop waits for SIGINT, SIGTERM or the switch to the flat store, which
+// is a clean stop like SIGTERM.
+func waitForStop(switchDue <-chan struct{}) sdkserver.ErrorCode {
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sigs)
+	sig := syscall.SIGTERM
+	select {
+	case s := <-sigs:
+		sig = s.(syscall.Signal)
+	case <-switchDue:
+	}
+	return sdkserver.ErrorCode{Code: int(sig) + 128}
 }
 
 // OpenIndexerDB opens the custom eth indexer db, using the same db backend as the main app
