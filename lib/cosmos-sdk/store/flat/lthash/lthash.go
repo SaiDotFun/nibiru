@@ -114,7 +114,7 @@ func (s *Summary) Checksum() (sum [32]byte) {
 	w := getWorker()
 	defer workers.Put(w)
 	w.hash.Reset()
-	w.hash.Write(s[:])
+	_, _ = w.hash.Write(s[:]) // never fails
 	w.hash.Sum(sum[:0])
 	return sum
 }
@@ -162,9 +162,10 @@ func (w *worker) expand(store string, key, value []byte) {
 	b = binary.BigEndian.AppendUint64(b, uint64(len(value)))
 	w.head = b
 	w.hash.Reset()
-	w.hash.Write(b)
-	w.hash.Write(value)
-	w.hash.XOF().Read(w.lanes[:])
+	// Writes never fail, and a read fails only at the end of the 2^64-byte output.
+	_, _ = w.hash.Write(b)
+	_, _ = w.hash.Write(value)
+	_, _ = w.hash.XOF().Read(w.lanes[:])
 }
 
 // Builder computes a summary from a store's records in ascending key order,
@@ -210,6 +211,11 @@ func Scan(r flat.Reader, store string) (sum Summary, err error) {
 	if err != nil {
 		return Summary{}, err
 	}
+	return scan(it, store)
+}
+
+// scan reads it to the end and closes it.
+func scan(it flat.Iterator, store string) (sum Summary, err error) {
 	parts := make([]Summary, runtime.GOMAXPROCS(0))
 	batches := make(chan []flat.Change)
 	var wg sync.WaitGroup
@@ -268,9 +274,13 @@ func Verify(r flat.Reader, want map[string]Summary) error {
 			return fmt.Errorf("store %q: %w", store, err)
 		}
 		if stored := want[store]; got != stored {
-			return fmt.Errorf("%w: store %q at height %d: records give checksum %x, the stored summary %x",
-				flat.ErrCorrupt, store, r.Height(), got.Checksum(), stored.Checksum())
+			return fmt.Errorf("height %d: %w", r.Height(), mismatch(store, got, stored))
 		}
 	}
 	return nil
+}
+
+func mismatch(store string, got, stored Summary) error {
+	return fmt.Errorf("%w: store %q: records give checksum %x, the stored summary %x",
+		flat.ErrCorrupt, store, got.Checksum(), stored.Checksum())
 }
