@@ -126,6 +126,10 @@ func (app *NibiruApp) setUpgradeStoreLoaders() {
 			panic(fmt.Sprintf("cannot drop %s without a scheduled store deletion at height %d", store.Name, last+1))
 		}
 		if store.Name == deprecatedIBCFeeStoreKey {
+			// The IAVL empty-tree hash is the only one possible here: this
+			// binary refuses to start while a retired store is still in the
+			// last commit unless the retirement runs at the next height, so
+			// the retirement precedes any flat-store cutover.
 			empty := sha256.Sum256(nil)
 			if !bytes.Equal(store.CommitId.Hash, empty[:]) {
 				panic("feeibc must be empty before retirement")
