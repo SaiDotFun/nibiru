@@ -28,7 +28,7 @@ pub fn address(key: &PubKey) -> Result<Vec<u8>> {
             return Err(sdk::panicked("nil pointer dereference"))
         }
         PubKey::Secp256r1(k) => {
-            let kind = Sha256::digest(&SECP256R1);
+            let kind = Sha256::digest(SECP256R1);
             Sha256::new()
                 .chain_update(kind)
                 .chain_update(k)

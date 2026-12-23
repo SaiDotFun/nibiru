@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/hex"
 	"fmt"
 	"math"
@@ -305,6 +306,14 @@ func moduleVectors(chain *app.NibiruApp, ctx sdk.Context, count int, seed int64)
 	offset := protowire.AppendVarint(protowire.AppendTag(limit, 2, protowire.VarintType), 5)
 	askRaw("empty key", bankQuery+"TotalSupply", field(nil, 1, limit))
 	askRaw("empty key and offset", bankQuery+"TotalSupply", field(nil, 1, offset))
+	// Go drops the bits of a number over 64 bits, and does not compare the
+	// numbers at both ends of an unknown group.
+	tooLong := append(bytes.Repeat([]byte{0xff}, 9), 0x21)
+	askRaw("limit over 64 bits", bankQuery+"AllBalances", field(field(nil, 1, []byte(bob.String())), 2, append([]byte{0x18}, tooLong...)))
+	uon := field(nil, 1, []byte("uon"))
+	askRaw("tag over 64 bits", bankQuery+"SupplyOf", append([]byte{0x8a, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02}, uon[1:]...))
+	askRaw("unknown group", bankQuery+"SupplyOf", append(uon[:len(uon):len(uon)], 0x1b, 0x08, 0x01, 0x24))
+	askRaw("end of no group", bankQuery+"SupplyOf", append(uon[:len(uon):len(uon)], 0x24))
 	ask("all balances bad address", bankQuery+"AllBalances", &bank.QueryAllBalancesRequest{Address: "x"})
 	// Follow next_key to the end, in both directions.
 	for _, reverse := range []bool{false, true} {
