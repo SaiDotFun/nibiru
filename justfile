@@ -423,6 +423,9 @@ warm-go-cache:
     set -euo pipefail
     contrib/scripts/build-nibiru.sh --run --just-build
     go list -export -deps -test -tags=pebbledb -f '{{{{.ImportPath}}' $(just _go-test-pkgs) >/dev/null
+    # go test also vets every dependency. One package that imports the whole app fills
+    # those results; `go vet` stores them under other keys.
+    go test -tags=pebbledb -cover -count=1 -run '^$' ./app
 
 # Alias for "test"
 [private]
