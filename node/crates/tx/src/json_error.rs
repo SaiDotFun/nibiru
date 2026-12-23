@@ -258,7 +258,22 @@ fn is_printable(c: char) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use sha2::{Digest, Sha256};
+
     use super::*;
+
+    /// Another Rust version can bring other Unicode tables than Go's, which
+    /// would change texts. `gen_json printable` prints this hash.
+    #[test]
+    fn printable_characters_match_go() {
+        let all: Vec<u8> = ('\0'..=char::MAX)
+            .map(|c| u8::from(is_printable(c)))
+            .collect();
+        assert_eq!(
+            hex::encode(Sha256::digest(all)),
+            "e7ffd6a8217a5c864cd75d7e6ff0a52f972812dc7691421114fa50394ed874d7"
+        );
+    }
 
     #[test]
     fn nesting_stops_at_the_limit() {

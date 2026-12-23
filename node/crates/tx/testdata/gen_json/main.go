@@ -3,11 +3,13 @@
 //
 //	go run ./node/crates/tx/testdata/gen_json > node/crates/tx/testdata/json_errors.json
 //	go run ./node/crates/tx/testdata/gen_json 7 100000 > large.json
+//	go run ./node/crates/tx/testdata/gen_json printable
 //
 // The arguments are the seed and the number of random texts.
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -67,6 +69,17 @@ func main() {
 	if len(os.Args) == 3 {
 		seed, _ = strconv.Atoi(os.Args[1])
 		count, _ = strconv.Atoi(os.Args[2])
+	}
+	if len(os.Args) == 2 && os.Args[1] == "printable" {
+		// One byte per character, 1 if strconv.IsPrint, for the hash in the test.
+		all := []byte{}
+		for c := rune(0); c <= 0x10_ffff; c++ {
+			if c < 0xd800 || c > 0xdfff {
+				all = append(all, map[bool]byte{true: 1}[strconv.IsPrint(c)])
+			}
+		}
+		fmt.Printf("%x\n", sha256.Sum256(all))
+		return
 	}
 	rng := rand.New(rand.NewSource(int64(seed)))
 	texts := chosen
