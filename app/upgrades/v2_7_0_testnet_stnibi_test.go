@@ -19,7 +19,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/eth"
 	"github.com/NibiruChain/nibiru/v2/evm"
 	"github.com/NibiruChain/nibiru/v2/evm/embeds"
-	"github.com/NibiruChain/nibiru/v2/evm/evmtest"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testutil"
 	tf "github.com/NibiruChain/nibiru/v2/x/tokenfactory/types"
@@ -36,7 +35,7 @@ import (
 //     testnet.
 func (s *Suite2_7_0) TestTestnet() {
 	var (
-		deps = evmtest.NewTestDeps()
+		deps = newTestDeps()
 
 		// Original creator of the Bank Coin version of the token
 		erisAddr sdk.AccAddress

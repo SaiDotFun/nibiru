@@ -48,7 +48,7 @@ var (
 // v2.14-specific artifact directory so the test exercises bytecode exactly as
 // supplied by mainnet.
 func TestUpgrade2_14_0_HappyPath(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := newTestDeps()
 	// Build the historical pre-v2.20 Wasm state under the test chain ID. The
 	// current binary would otherwise apply the mainnet guard to fixture setup.
 	ctx := deps.Ctx()
@@ -150,7 +150,7 @@ func TestUpgrade2_14_0_HappyPath(t *testing.T) {
 }
 
 func TestUpgrade2_14_0_AddsLayerZeroAdaptersToZeroGasActorsMainnet(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := newTestDeps()
 	deps.SetCtx(deps.Ctx().WithChainID(appconst.SDK_CHAIN_ID_MAINNET))
 
 	existingAlwaysZeroGas := "0x0000000000000000000000000000000000000005"
@@ -173,7 +173,7 @@ func TestUpgrade2_14_0_AddsLayerZeroAdaptersToZeroGasActorsMainnet(t *testing.T)
 }
 
 func TestUpgrade2_14_0_DoesNotDuplicateLayerZeroAdapters(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := newTestDeps()
 	deps.SetCtx(deps.Ctx().WithChainID(appconst.SDK_CHAIN_ID_MAINNET))
 
 	existingAlwaysZeroGas := "0x0000000000000000000000000000000000000005"
@@ -196,7 +196,7 @@ func TestUpgrade2_14_0_DoesNotDuplicateLayerZeroAdapters(t *testing.T) {
 }
 
 func TestUpgrade2_14_0_DoesNotAddLayerZeroAdaptersOffMainnet(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := newTestDeps()
 	deps.SetCtx(deps.Ctx().WithChainID(upgrades.AddrCfg_v2_14.Testnet2ChainID))
 
 	existingActors := sudo.ZeroGasActors{

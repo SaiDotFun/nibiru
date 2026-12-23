@@ -7,7 +7,6 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/app/upgrades"
 	"github.com/NibiruChain/nibiru/v2/evm"
-	"github.com/NibiruChain/nibiru/v2/evm/evmtest"
 )
 
 // TestUpgrade2_15_0_SetsXOracleWasmPluginWhenConfigured runs the registered
@@ -15,7 +14,7 @@ import (
 // wiring validators execute at the upgrade height. It asserts both the persisted
 // params and the derived lookup index because EVM execution reads the latter.
 func TestUpgrade2_15_0_SetsXOracleWasmPluginWhenConfigured(t *testing.T) {
-	deps := evmtest.NewTestDeps()
+	deps := newTestDeps()
 	ctx := deps.Ctx()
 
 	require.NoError(t, deps.RunUpgrade(upgrades.Upgrade2_15_0))

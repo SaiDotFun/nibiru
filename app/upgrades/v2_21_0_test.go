@@ -37,7 +37,7 @@ import (
 func TestUpgrade2_21_0MigratesAndSeedsEveryChain(t *testing.T) {
 	for _, chainID := range []string{"cataclysm-1", "nibiru-testnet-3", "localnet"} {
 		t.Run(chainID, func(t *testing.T) {
-			deps := evmtest.NewTestDeps()
+			deps := newTestDeps()
 			deps.SetCtx(deps.Ctx().WithChainID(chainID).WithBlockHeight(1))
 			app, ctx := deps.App, deps.Ctx()
 			root, former := testutil.NewAccAddress(), testutil.NewAccAddress()
@@ -113,7 +113,24 @@ type erisSnapshot struct {
 	History []json.RawMessage `json:"history"`
 }
 
+// erisReplay is the captured Eris state, imported by the first test that needs
+// it. The v2.21 upgrade does not create x-consensus, so the app can be shared.
+var erisReplay struct {
+	app *app.NibiruApp
+	ctx sdk.Context
+}
+
+// setupErisReplay returns the shared app and a context on its own branch of
+// the imported state.
 func setupErisReplay(t *testing.T) (*app.NibiruApp, sdk.Context) {
+	t.Helper()
+	if erisReplay.app == nil {
+		erisReplay.app, erisReplay.ctx = importErisReplay(t)
+	}
+	return erisReplay.app, branchState(erisReplay.ctx)
+}
+
+func importErisReplay(t *testing.T) (*app.NibiruApp, sdk.Context) {
 	t.Helper()
 	bz, err := os.ReadFile("testdata/eris-v2.21/snapshot.json")
 	require.NoError(t, err)
