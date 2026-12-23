@@ -12,6 +12,7 @@ use serde_json::{json, value::RawValue, Value};
 use sha2::{Digest, Sha256};
 
 use crate::evm::params_key;
+use crate::evm_messages::{Params, WasmPlugin};
 use crate::genesis::invalid;
 use crate::Result;
 
@@ -67,28 +68,6 @@ struct MappingJson {
     bank_denom: String,
     #[serde(default)]
     is_made_from_coin: bool,
-}
-
-/// `eth.evm.v1.Params` without `extra_eips`. `nibiru-std` lacks the last two
-/// fields.
-#[derive(Clone, PartialEq, Message)]
-struct Params {
-    #[prost(string, repeated, tag = "8")]
-    evm_channels: Vec<String>,
-    #[prost(string, tag = "9")]
-    create_funtoken_fee: String,
-    #[prost(bytes = "vec", tag = "10")]
-    canonical_wnibi: Vec<u8>,
-    #[prost(message, repeated, tag = "11")]
-    wasm_plugins: Vec<Plugin>,
-}
-
-#[derive(Clone, PartialEq, Message)]
-struct Plugin {
-    #[prost(string, tag = "1")]
-    name: String,
-    #[prost(string, tag = "2")]
-    addr: String,
 }
 
 /// `eth.evm.v1.FunToken`, whose address Go stores as 20 raw bytes.
@@ -168,9 +147,10 @@ fn set_params(store: &mut dyn KvWrite, params: ParamsJson) -> Result<()> {
             return Err(wrong("duplicate name"));
         }
         store.set(&key, &contract)?;
-        plugins.push(Plugin { name, addr });
+        plugins.push(WasmPlugin { name, addr });
     }
     let params = Params {
+        extra_eips: vec![],
         evm_channels: params.evm_channels,
         create_funtoken_fee: fee.to_string(),
         canonical_wnibi: params.canonical_wnibi.to_vec(),
