@@ -407,6 +407,7 @@ func TestRunRejectsDamagedSource(t *testing.T) {
 	for name, damage := range map[string]func([]byte) []byte{
 		"missing":   func([]byte) []byte { return nil },
 		"truncated": func(bz []byte) []byte { return bz[:len(bz)-1] },
+		"extended":  func(bz []byte) []byte { return append(bytes.Clone(bz), 0) },
 		"flipped": func(bz []byte) []byte {
 			bz = bytes.Clone(bz)
 			bz[len(bz)-1] ^= 1

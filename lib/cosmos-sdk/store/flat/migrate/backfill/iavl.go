@@ -178,14 +178,17 @@ func decodeNode(bz []byte, want hash) (*node, error) {
 		return nil, corrupt
 	}
 	if n.height == 0 {
+		if len(tail) != 0 {
+			return nil, corrupt
+		}
 		n.key, n.value = key, first
 		sum := sha256.Sum256(first)
 		preimage = append(preimage, rest[:len(rest)-len(body)]...)
 		preimage = append(preimage, byte(len(sum)))
 		preimage = append(preimage, sum[:]...)
 	} else {
-		second, _, ok := cutBytes(tail)
-		if !ok || len(first) != len(hash{}) || len(second) != len(hash{}) {
+		second, tail, ok := cutBytes(tail)
+		if !ok || len(tail) != 0 || len(first) != len(hash{}) || len(second) != len(hash{}) {
 			return nil, corrupt
 		}
 		n.left, n.right = hash(first), hash(second)
