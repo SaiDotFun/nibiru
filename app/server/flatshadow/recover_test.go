@@ -151,6 +151,7 @@ func TestADamagedStoreIsReplacedOnlyAfterTheSwitch(t *testing.T) {
 	n := newNode(t)
 	n.blocks(2)
 	s := n.start()
+	n.blocks(1) // the import begins with it
 	n.stopCaughtUp(s)
 	require.NoError(t, n.db.Close())
 	require.NoError(t, os.Mkdir(filepath.Join(n.dir, "flat-damaged.db"), 0o700))
@@ -162,6 +163,6 @@ func TestADamagedStoreIsReplacedOnlyAfterTheSwitch(t *testing.T) {
 	flat, err = choose(n.dir, 0)
 	require.NoError(t, err)
 	require.False(t, flat)
-	_, err = choose(n.dir, 3)
+	_, err = choose(n.dir, n.height+1)
 	require.ErrorContains(t, err, "already runs on")
 }
