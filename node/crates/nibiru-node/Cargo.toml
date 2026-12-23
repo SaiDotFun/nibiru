@@ -12,6 +12,7 @@ nibiru-node-abci = { path = "../abci" }
 nibiru-node-ante = { path = "../ante" }
 nibiru-node-evm = { path = "../evm" }
 nibiru-node-fees = { path = "../fees" }
+nibiru-node-grpc = { path = "../grpc" }
 nibiru-node-store = { path = "../store" }
 nibiru-node-tx = { path = "../tx" }
 nibiru-node-types.workspace = true

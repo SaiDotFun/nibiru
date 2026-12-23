@@ -8,13 +8,20 @@ use std::path::{Path, PathBuf};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use nibiru_bft_proto::types::Header;
 use nibiru_node_abci::{abci::*, Application};
+use nibiru_node_fees::TxGas;
 use nibiru_node_store::{split_store_key, store_key, FlatStore};
-use nibiru_node_types::{Batch, KvRead, StateStore};
+use nibiru_node_types::{
+    Batch, BlockCtx, GasMeter, KvRead, KvWrite, MemStore, StateStore,
+};
+use nibiru_node_wasm_host::{self as wasm, Chain, ChainQuery, Ctx};
+use nibiru_std::cw::{BankQuery, Binary};
 use nibiru_std::proto::cosmos::base::abci::v1beta1::TxMsgData;
 use nibiru_std::proto::eth::evm::{EthCallRequest, MsgEthereumTxResponse};
 use prost::Message;
 use serde::Deserialize;
+use serde_json::value::RawValue;
 
+use crate::modules::NodeChain;
 use crate::{Config, NodeApp, STORES};
 
 #[derive(Deserialize)]
@@ -30,6 +37,27 @@ struct File {
     /// Transactions for the next block that call the Wasm precompile.
     #[serde(default)]
     wasm_calls: Vec<String>,
+    /// Queries of contracts, on the state before the block.
+    #[serde(default)]
+    contract_queries: Vec<ContractQuery>,
+}
+
+#[derive(Deserialize)]
+struct ContractQuery {
+    request: Box<RawValue>,
+    #[serde(default)]
+    answer: String,
+    #[serde(default)]
+    error: String,
+    gas: u64,
+}
+
+/// A request in the JSON of `cosmwasm_std::QueryRequest`.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Request {
+    Bank(BankQuery),
+    Stargate { path: String, data: Binary },
 }
 
 /// A query of the state after the block.
@@ -406,4 +434,71 @@ fn a_call_of_a_missing_precompile_fails_with_a_result() {
         .unwrap();
     let answer = MsgEthereumTxResponse::decode(&answer.value[..]).unwrap();
     assert!(answer.vm_error.contains(&text), "{}", answer.vm_error);
+}
+
+/// Contracts get Go's answers and errors, and pay Go's gas.
+#[test]
+fn contracts_get_the_answers_of_the_go_node() {
+    let mut state = MemStore::default();
+    for (key, value) in recorded_state() {
+        state.set(&key, &value).unwrap();
+    }
+    let block = BlockCtx::default();
+    // Go answers these too. They are not ported yet.
+    let missing = [
+        "/cosmos.bank.v1beta1.Query/Params",
+        "/cosmos.auth.v1beta1.Query/Params",
+        "/cosmos.bank.v1beta1.Query/DenomMetadata",
+    ];
+    let mut wrong = vec![];
+    let queries = recorded().contract_queries;
+    assert!(!queries.is_empty());
+    for query in &queries {
+        if missing
+            .iter()
+            .any(|path| query.request.get().contains(path))
+        {
+            continue;
+        }
+        let request = match serde_json::from_str(query.request.get()).unwrap() {
+            Request::Bank(query) => ChainQuery::Bank(query),
+            Request::Stargate { path, data } => ChainQuery::Stargate {
+                path,
+                data: data.into(),
+            },
+        };
+        let gas = &mut TxGas::finite(1_000_000);
+        let ctx = &Ctx::new(&block);
+        let (answer, error) =
+            match NodeChain::default().query(ctx, &mut state, gas, &request) {
+                Ok(answer) => (String::from_utf8(answer).unwrap(), "".into()),
+                Err(wasm::Error::Panic(_)) => ("".into(), "panic".into()),
+                Err(wasm::Error::Abci {
+                    system: Some(system),
+                    ..
+                }) => ("".into(), serde_json::to_string(&system).unwrap()),
+                Err(wasm::Error::Abci {
+                    codespace, code, ..
+                }) => {
+                    let text = format!("codespace: {codespace}, code: {code}");
+                    ("".into(), text)
+                }
+                Err(error) => ("".into(), error.to_string()),
+            };
+        let ours = (&answer, &error, gas.used());
+        let gos = (&query.answer, &query.error, query.gas);
+        if ours != gos {
+            wrong.push(format!(
+                "{}\n  go:   {gos:?}\n  rust: {ours:?}",
+                query.request
+            ));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of {}:\n{}",
+        wrong.len(),
+        queries.len(),
+        wrong.join("\n")
+    );
 }

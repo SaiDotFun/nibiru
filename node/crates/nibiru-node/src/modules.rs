@@ -18,14 +18,17 @@ use nibiru_node_wasm_host::{
     self as wasm, encode_address, sdk, Chain, ChainQuery, Ctx, State, WasmHost,
 };
 use nibiru_std::cw::{BankQuery, SystemError};
+use serde::Serialize;
 use serde_json::{json, value::RawValue, Value};
 
+use crate::contract_query;
 use crate::effects::apply_role_effect;
 use crate::evm::{self, MSG_ETHEREUM_TX};
 use crate::gov::{apply_gov_message, GOV};
-use crate::messages;
+use crate::messages::{self, json_coin};
 use crate::mint::{apply_mint_message, MINT};
 use crate::sudo::sudoers;
+use crate::tx::go_json;
 use crate::Result;
 
 /// The chain on which only root and `wasm_deployer` members may store code.
@@ -145,7 +148,7 @@ fn run_native(
 
 /// What contracts reach outside the `wasm` store.
 #[derive(Default)]
-struct NodeChain {
+pub(crate) struct NodeChain {
     /// The host that calls this, for messages that call another contract.
     host: OnceLock<Weak<WasmHost>>,
 }
@@ -229,28 +232,35 @@ impl Chain for NodeChain {
         let answer = match query {
             ChainQuery::Bank(BankQuery::Balance { address, denom }) => {
                 let address = query_address(address)?;
-                let amount =
-                    NativeBank.balance(&store, &address, denom)?.to_string();
+                let amount = NativeBank.balance(&store, &address, denom)?;
                 // Go panics here, after it paid for the read.
                 validate_denom(denom).map_err(wasm::Error::Panic)?;
-                json!({ "amount": { "denom": denom, "amount": amount } })
+                amount_json(json_coin(&Coin::new(denom.clone(), amount)))
             }
             ChainQuery::Bank(BankQuery::Supply { denom }) => {
-                let amount = NativeBank.supply(&store, denom)?.to_string();
-                json!({ "amount": { "denom": denom, "amount": amount } })
+                if denom.is_empty() {
+                    // Go panics here, before it reads.
+                    return Err(wasm::Error::Panic("empty denom".into()));
+                }
+                let amount = NativeBank.supply(&store, denom)?;
+                amount_json(json_coin(&Coin::new(denom.clone(), amount)))
             }
             ChainQuery::Bank(BankQuery::AllBalances { address }) => {
                 let coins = all_balances(&store, &query_address(address)?)?;
-                json!({ "amount": coins_json(&coins) })
+                amount_json(coins.iter().map(json_coin).collect::<Vec<_>>())
             }
-            ChainQuery::Stargate { path, .. } => {
-                return Err(unsupported(format!(
-                    "'{path}' path is not allowed from the contract"
-                )))
+            ChainQuery::Stargate { path, data } => {
+                return contract_query::answer(&store, path, data)?.ok_or_else(
+                    || {
+                        unsupported(format!(
+                            "'{path}' path is not allowed from the contract"
+                        ))
+                    },
+                )
             }
             other => return Err(unsupported(format!("{other:?}"))),
         };
-        Ok(answer.to_string().into_bytes())
+        Ok(answer.into_bytes())
     }
 
     fn on_instantiate(
@@ -314,15 +324,23 @@ fn query_address(text: &str) -> wasm::Result<Vec<u8>> {
     wasm::decode_address(text).map_err(|_| sdk::INVALID_ADDRESS.wrap(text))
 }
 
-/// Every balance of an account, read with one iterator as Go does, because the
-/// contract pays for each step.
+/// The answer to a bank query. A contract sees the bytes, so they are Go's.
+fn amount_json(amount: impl Serialize) -> String {
+    #[derive(Serialize)]
+    struct Amount<T> {
+        amount: T,
+    }
+    go_json(&Amount { amount })
+}
+
 pub(crate) fn coins_json(coins: &[Coin]) -> Value {
     let coin =
         |c: &Coin| json!({ "denom": c.denom, "amount": c.amount.to_string() });
     coins.iter().map(coin).collect()
 }
 
-/// Every balance of an account, in the order of the denoms.
+/// Every balance of an account, in the order of the denoms. It reads with one
+/// iterator as Go does, because the contract pays for each step.
 pub(crate) fn all_balances(
     store: &dyn KvRead,
     address: &[u8],
@@ -436,7 +454,7 @@ mod tests {
             answer
         };
         let answer = query("unibi").unwrap();
-        assert_eq!(answer, br#"{"amount":{"amount":"0","denom":"unibi"}}"#);
+        assert_eq!(answer, br#"{"amount":{"denom":"unibi","amount":"0"}}"#);
         for denom in ["", "x", "1abc"] {
             let error = query(denom).unwrap_err();
             assert!(matches!(error, wasm::Error::Panic(_)), "{error}");

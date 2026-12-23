@@ -278,5 +278,498 @@
   "wasm/CA==": "AAAAAAAAAAIAAAAM",
   "wasm/CRTNlyht2i7/FqjOXd1fJt3SaGgL2gAAAAAAAAACAAAAAAAT8X4CKZR3TSWsbEX+Iqgc45xI5WNbqEWsa/p9a9lyXXy7ow==": ""
  },
- "end": "Cq0EChpldGguZXZtLnYxLkV2ZW50QmxvY2tCbG9vbRKOBAoFYmxvb20SggQiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiGAE="
+ "end": "Cq0EChpldGguZXZtLnYxLkV2ZW50QmxvY2tCbG9vbRKOBAoFYmxvb20SggQiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiGAE=",
+ "contract_queries": [
+  {
+   "request": {
+    "stargate": {
+     "path": "/cosmos.bank.v1beta1.Query/Balance",
+     "data": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0EgV1bmliaQ=="
+    }
+   },
+   "answer": "{\"balance\":{\"denom\":\"unibi\",\"amount\":\"99999999999900\"}}",
+   "gas": 1123
+  },
+  {
+   "request": {
+    "bank": {
+     "balance": {
+      "address": "nibi1ektjsmw69ml3d2xwthw47fka6f5xsz76fwg7et",
+      "denom": "unibi"
+     }
+    }
+   },
+   "answer": "{\"amount\":{\"denom\":\"unibi\",\"amount\":\"99999999999900\"}}",
+   "gas": 1123
+  },
+  {
+   "request": {
+    "stargate": {
+     "path": "/cosmos.bank.v1beta1.Query/Balance",
+     "data": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0EgR1dXNk"
+    }
+   },
+   "answer": "{\"balance\":{\"denom\":\"uusd\",\"amount\":\"0\"}}",
+   "gas": 1078
+  },
+  {
+   "request": {
+    "bank": {
+     "balance": {
+      "address": "nibi1ektjsmw69ml3d2xwthw47fka6f5xsz76fwg7et",
+      "denom": "uusd"
+     }
+    }
+   },
+   "answer": "{\"amount\":{\"denom\":\"uusd\",\"amount\":\"0\"}}",
+   "gas": 1078
+  },
+  {
+   "request": {
+    "stargate": {
+     "path": "/cosmos.bank.v1beta1.Query/Balance",
+     "data": "CituaWJpMXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxeXh5eHd3EgV1bmliaQ=="
+    }
+   },
+   "answer": "{\"balance\":{\"denom\":\"unibi\",\"amount\":\"0\"}}",
+   "gas": 1081
+  },
+  {
+   "request": {
+    "bank": {
+     "balance": {
+      "address": "nibi1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqyxyxww",
+      "denom": "unibi"
+     }
+    }
+   },
+   "answer": "{\"amount\":{\"denom\":\"unibi\",\"amount\":\"0\"}}",
+   "gas": 1081
+  },
+  {
+   "request": {
+    "stargate": {
+     "path": "/cosmos.bank.v1beta1.Query/Balance",
+     "data": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0EgF4"
+    }
+   },
+   "error": "codespace: undefined, code: 1",
+   "gas": 0
+  },
+  {
+   "request": {
+    "bank": {
+     "balance": {
+      "address": "nibi1ektjsmw69ml3d2xwthw47fka6f5xsz76fwg7et",
+      "denom": "x"
+     }
+    }
+   },
+   "error": "panic",
+   "gas": 1069
+  },
+  {
+   "request": {
+    "stargate": {
+     "path": "/cosmos.bank.v1beta1.Query/Balance",
+     "data": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0"
+    }
+   },
+   "error": "codespace: undefined, code: 1",
+   "gas": 0
+  },
+  {
+   "request": {
+    "bank": {
+     "balance": {
+      "address": "nibi1ektjsmw69ml3d2xwthw47fka6f5xsz76fwg7et",
+      "denom": ""
+     }
+    }
+   },
+   "error": "panic",
+   "gas": 1066
+  },
+  {
+   "request": {
+    "stargate": {
+     "path": "/cosmos.bank.v1beta1.Query/Balance",
+     "data": "CgluaWJpMW5vcGUSBXVuaWJp"
+    }
+   },
+   "error": "codespace: undefined, code: 1",
+   "gas": 0
+  },
+  {
+   "request": {
+    "bank": {
+     "balance": {
+      "address": "nibi1nope",
+      "denom": "unibi"
+     }
+    }
+   },
+   "error": "codespace: sdk, code: 7",
+   "gas": 0
+  },
+  {
+   "request": {
+    "stargate": {
+     "path": "/cosmos.bank.v1beta1.Query/SupplyOf",
+     "data": "CgV1bmliaQ=="
+    }
+   },
+   "answer": "{\"amount\":{\"denom\":\"unibi\",\"amount\":\"300000001000000\"}}",
+   "gas": 1063
+  },
+  {
+   "request": {
+    "bank": {
+     "supply": {
+      "denom": "unibi"
+     }
+    }
+   },
+   "answer": "{\"amount\":{\"denom\":\"unibi\",\"amount\":\"300000001000000\"}}",
+   "gas": 1063
+  },
+  {
+   "request": {
+    "stargate": {
+     "path": "/cosmos.bank.v1beta1.Query/SupplyOf",
+     "data": "CgR1dXNk"
+    }
+   },
+   "answer": "{\"amount\":{\"denom\":\"uusd\",\"amount\":\"0\"}}",
+   "gas": 1015
+  },
+  {
+   "request": {
+    "bank": {
+     "supply": {
+      "denom": "uusd"
+     }
+    }
+   },
+   "answer": "{\"amount\":{\"denom\":\"uusd\",\"amount\":\"0\"}}",
+   "gas": 1015
+  },
+  {
+   "request": {
+    "stargate": {
+     "path": "/cosmos.bank.v1beta1.Query/SupplyOf",
+     "data": "CgF4"
+    }
+   },
+   "error": "codespace: undefined, code: 1",
+   "gas": 0
+  },
+  {
+   "request": {
+    "bank": {
+     "supply": {
+      "denom": "x"
+     }
+    }
+   },
+   "answer": "{\"amount\":{\"denom\":\"x\",\"amount\":\"0\"}}",
+   "gas": 1006
+  },
+  {
+   "request": {
+    "stargate": {
+     "path": "/cosmos.bank.v1beta1.Query/SupplyOf",
+     "data": ""
+    }
+   },
+   "error": "codespace: undefined, code: 1",
+   "gas": 0
+  },
+  {
+   "request": {
+    "bank": {
+     "supply": {
+      "denom": ""
+     }
+    }
+   },
+   "error": "panic",
+   "gas": 0
+  },
+  {
+   "request": {
+    "stargate": {
+     "path": "/cosmos.auth.v1beta1.Query/Account",
+     "data": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0"
+    }
+   },
+   "answer": "{\"account\":{\"@type\":\"/cosmos.auth.v1beta1.BaseAccount\",\"address\":\"nibi1ektjsmw69ml3d2xwthw47fka6f5xsz76fwg7et\",\"pub_key\":{\"@type\":\"/cosmos.crypto.secp256k1.PubKey\",\"key\":\"AwphCfKcm4OTqH7BlMocfvUCczPpDSdUVR1+UGPYPsQ/\"},\"account_number\":\"0\",\"sequence\":\"0\"}}",
+   "gas": 1522
+  },
+  {
+   "request": {
+    "stargate": {
+     "path": "/cosmos.bank.v1beta1.Query/AllBalances",
+     "data": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0"
+    }
+   },
+   "answer": "{\"balances\":[{\"denom\":\"unibi\",\"amount\":\"99999999999900\"}],\"pagination\":{\"next_key\":null,\"total\":\"1\"}}",
+   "gas": 306
+  },
+  {
+   "request": {
+    "bank": {
+     "all_balances": {
+      "address": "nibi1ektjsmw69ml3d2xwthw47fka6f5xsz76fwg7et"
+     }
+    }
+   },
+   "answer": "{\"amount\":[{\"denom\":\"unibi\",\"amount\":\"99999999999900\"}]}",
+   "gas": 306
+  },
+  {
+   "request": {
+    "stargate": {
+     "path": "/cosmos.auth.v1beta1.Query/Account",
+     "data": "CituaWJpMXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxeXh5eHd3"
+    }
+   },
+   "error": "codespace: undefined, code: 1",
+   "gas": 1063
+  },
+  {
+   "request": {
+    "stargate": {
+     "path": "/cosmos.bank.v1beta1.Query/AllBalances",
+     "data": "CituaWJpMXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxeXh5eHd3"
+    }
+   },
+   "answer": "{\"balances\":[],\"pagination\":{\"next_key\":null,\"total\":\"0\"}}",
+   "gas": 30
+  },
+  {
+   "request": {
+    "bank": {
+     "all_balances": {
+      "address": "nibi1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqyxyxww"
+     }
+    }
+   },
+   "answer": "{\"amount\":[]}",
+   "gas": 30
+  },
+  {
+   "request": {
+    "stargate": {
+     "path": "/cosmos.auth.v1beta1.Query/Account",
+     "data": "CituaWJpMTBkMDd5MjY1Z21tdXZ0NHowdzlhdzg4MGpuc3I3MDBqZDhodWxx"
+    }
+   },
+   "answer": "{\"account\":{\"@type\":\"/cosmos.auth.v1beta1.ModuleAccount\",\"base_account\":{\"address\":\"nibi10d07y265gmmuvt4z0w9aw880jnsr700jd8hulq\",\"pub_key\":null,\"account_number\":\"8\",\"sequence\":\"0\"},\"name\":\"gov\",\"permissions\":[\"burner\"]}}",
+   "gas": 1363
+  },
+  {
+   "request": {
+    "stargate": {
+     "path": "/cosmos.bank.v1beta1.Query/AllBalances",
+     "data": "CituaWJpMTBkMDd5MjY1Z21tdXZ0NHowdzlhdzg4MGpuc3I3MDBqZDhodWxx"
+    }
+   },
+   "answer": "{\"balances\":[],\"pagination\":{\"next_key\":null,\"total\":\"0\"}}",
+   "gas": 30
+  },
+  {
+   "request": {
+    "bank": {
+     "all_balances": {
+      "address": "nibi10d07y265gmmuvt4z0w9aw880jnsr700jd8hulq"
+     }
+    }
+   },
+   "answer": "{\"amount\":[]}",
+   "gas": 30
+  },
+  {
+   "request": {
+    "stargate": {
+     "path": "/cosmos.auth.v1beta1.Query/Account",
+     "data": ""
+    }
+   },
+   "error": "codespace: undefined, code: 1",
+   "gas": 0
+  },
+  {
+   "request": {
+    "stargate": {
+     "path": "/cosmos.bank.v1beta1.Query/AllBalances",
+     "data": ""
+    }
+   },
+   "error": "codespace: undefined, code: 1",
+   "gas": 0
+  },
+  {
+   "request": {
+    "bank": {
+     "all_balances": {
+      "address": ""
+     }
+    }
+   },
+   "error": "codespace: sdk, code: 7",
+   "gas": 0
+  },
+  {
+   "request": {
+    "stargate": {
+     "path": "/cosmos.auth.v1beta1.Query/Account",
+     "data": "CgluaWJpMW5vcGU="
+    }
+   },
+   "error": "codespace: undefined, code: 1",
+   "gas": 0
+  },
+  {
+   "request": {
+    "stargate": {
+     "path": "/cosmos.bank.v1beta1.Query/AllBalances",
+     "data": "CgluaWJpMW5vcGU="
+    }
+   },
+   "error": "codespace: undefined, code: 1",
+   "gas": 0
+  },
+  {
+   "request": {
+    "bank": {
+     "all_balances": {
+      "address": "nibi1nope"
+     }
+    }
+   },
+   "error": "codespace: sdk, code: 7",
+   "gas": 0
+  },
+  {
+   "request": {
+    "stargate": {
+     "path": "/cosmos.bank.v1beta1.Query/AllBalances",
+     "data": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0EgQYASAB"
+    }
+   },
+   "answer": "{\"balances\":[{\"denom\":\"unibi\",\"amount\":\"99999999999900\"}],\"pagination\":{\"next_key\":null,\"total\":\"1\"}}",
+   "gas": 306
+  },
+  {
+   "request": {
+    "stargate": {
+     "path": "/cosmos.bank.v1beta1.Query/AllBalances",
+     "data": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0EgIQAQ=="
+    }
+   },
+   "answer": "{\"balances\":[],\"pagination\":{\"next_key\":null,\"total\":\"1\"}}",
+   "gas": 306
+  },
+  {
+   "request": {
+    "stargate": {
+     "path": "/cosmos.bank.v1beta1.Query/AllBalances",
+     "data": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0EgcKBXVuaWJp"
+    }
+   },
+   "answer": "{\"balances\":[{\"denom\":\"unibi\",\"amount\":\"99999999999900\"}],\"pagination\":{\"next_key\":null,\"total\":\"0\"}}",
+   "gas": 306
+  },
+  {
+   "request": {
+    "stargate": {
+     "path": "/cosmos.bank.v1beta1.Query/AllBalances",
+     "data": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0EgkKBXVuaWJpEAE="
+    }
+   },
+   "error": "codespace: undefined, code: 1",
+   "gas": 0
+  },
+  {
+   "request": {
+    "stargate": {
+     "path": "/cosmos.bank.v1beta1.Query/AllBalances",
+     "data": "CituaWJpMWVrdGpzbXc2OW1sM2QyeHd0aHc0N2ZrYTZmNXhzejc2ZndnN2V0EgIoAQ=="
+    }
+   },
+   "answer": "{\"balances\":[{\"denom\":\"unibi\",\"amount\":\"99999999999900\"}],\"pagination\":{\"next_key\":null,\"total\":\"1\"}}",
+   "gas": 306
+  },
+  {
+   "request": {
+    "stargate": {
+     "path": "/cosmos.bank.v1beta1.Query/Params",
+     "data": ""
+    }
+   },
+   "answer": "{\"params\":{\"send_enabled\":[],\"default_send_enabled\":true}}",
+   "gas": 1009
+  },
+  {
+   "request": {
+    "stargate": {
+     "path": "/cosmos.auth.v1beta1.Query/Params",
+     "data": ""
+    }
+   },
+   "answer": "{\"params\":{\"max_memo_characters\":\"256\",\"tx_sig_limit\":\"7\",\"tx_size_cost_per_byte\":\"10\",\"sig_verify_cost_ed25519\":\"590\",\"sig_verify_cost_secp256k1\":\"1000\"}}",
+   "gas": 1042
+  },
+  {
+   "request": {
+    "stargate": {
+     "path": "/cosmos.bank.v1beta1.Query/DenomMetadata",
+     "data": "CgV1bmliaQ=="
+    }
+   },
+   "answer": "{\"metadata\":{\"description\":\"The native staking token of the Nibiru network.\",\"denom_units\":[{\"denom\":\"unibi\",\"exponent\":0,\"aliases\":[\"micronibi\"]},{\"denom\":\"NIBI\",\"exponent\":6,\"aliases\":[]}],\"base\":\"unibi\",\"display\":\"NIBI\",\"name\":\"NIBI\",\"symbol\":\"NIBI\",\"uri\":\"\",\"uri_hash\":\"\"}}",
+   "gas": 1330
+  },
+  {
+   "request": {
+    "stargate": {
+     "path": "/cosmos.bank.v1beta1.Query/TotalSupply",
+     "data": ""
+    }
+   },
+   "error": "{\"unsupported_request\":{\"kind\":\"'/cosmos.bank.v1beta1.Query/TotalSupply' path is not allowed from the contract\"}}",
+   "gas": 0
+  },
+  {
+   "request": {
+    "stargate": {
+     "path": "/cosmos.staking.v1beta1.Query/Params",
+     "data": ""
+    }
+   },
+   "error": "{\"unsupported_request\":{\"kind\":\"'/cosmos.staking.v1beta1.Query/Params' path is not allowed from the contract\"}}",
+   "gas": 0
+  },
+  {
+   "request": {
+    "stargate": {
+     "path": "/cosmos.bank.v1beta1.Query/Balance",
+     "data": "/w=="
+    }
+   },
+   "error": "codespace: undefined, code: 1",
+   "gas": 0
+  },
+  {
+   "request": {
+    "stargate": {
+     "path": "/cosmos.auth.v1beta1.Query/Account",
+     "data": "/w=="
+    }
+   },
+   "error": "codespace: undefined, code: 1",
+   "gas": 0
+  }
+ ]
 }

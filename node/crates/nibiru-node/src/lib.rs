@@ -10,6 +10,7 @@
 mod app;
 mod block;
 mod consensus;
+mod contract_query;
 mod effects;
 mod error;
 mod evm;

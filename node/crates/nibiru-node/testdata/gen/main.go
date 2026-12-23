@@ -47,6 +47,8 @@ type file struct {
 	Queries []query            `json:"queries,omitempty"` // of the committed state
 	// Valid after the block. They call the Wasm precompile.
 	WasmCalls []string `json:"wasm_calls,omitempty"`
+	// Queries of contracts, on the state before the block.
+	ContractQueries []contractQuery `json:"contract_queries,omitempty"`
 }
 
 func must[T any](v T, err error) T {
@@ -92,7 +94,7 @@ func main() {
 	c.Commit() // Begins block 2.
 
 	header := c.Ctx().BlockHeader()
-	out := file{Header: b64(must(header.Marshal())), State: dump(c)}
+	out := file{Header: b64(must(header.Marshal())), State: dump(c), ContractQueries: contractQueries(c)}
 	txConfig := c.App.GetTxConfig()
 	rng := rand.New(rand.NewSource(2))
 	raw := func(name string, bz []byte) {
