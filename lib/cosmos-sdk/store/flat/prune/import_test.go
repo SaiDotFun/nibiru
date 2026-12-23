@@ -179,8 +179,8 @@ func TestPruningDuringBackfill(t *testing.T) {
 	n := &importedNode{db: db.DB()}
 	n.open(t, pruningtypes.NewCustomPruningOptions(keep, interval))
 
-	// Every published span lets one more block through, so commits, passes and
-	// backfill interleave whatever the machine's speed.
+	// Commit a block after every published span, and at least one per
+	// millisecond, until backfill meets the cutoff.
 	published := make(chan struct{}, importHeight)
 	done := make(chan error, 1)
 	go func() {
