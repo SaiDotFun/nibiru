@@ -2,11 +2,11 @@
 //! keeper, and compares response bytes, events and state.
 
 use crate::vectors_test::{
-    batch, config, show, vectors, Block, Event, Records, Tx,
+    batch, config, go_json, show, vectors, Block, Event, Records, Tx,
 };
 use crate::{
     end_block, execute_ethereum_tx, BlockProgress, EthereumTx, EthereumTxError,
-    Message,
+    FunToken, Message, Precompile,
 };
 use nibiru_node_fees::Accounts;
 use nibiru_node_store::{apply, store_key, Overlay};
@@ -63,7 +63,8 @@ pub(crate) fn assert_replays(text: &str) {
     let delta = U256::from_str_radix(&file.start_delta, 10).unwrap();
     let key = store_key("transient_bank", &[&[16][..], &[0; 8]].concat());
     state.set(&key, &delta.to_be_bytes::<32>()).unwrap();
-    let block = config(&file.block, &[], true);
+    let precompiles: [&dyn Precompile; 1] = [&FunToken];
+    let block = config(&file.block, &precompiles, true);
     let mut progress = BlockProgress::default();
     for t in &file.txs {
         let name = &t.tx.name;
@@ -82,7 +83,7 @@ pub(crate) fn assert_replays(text: &str) {
         };
         let out =
             execute_ethereum_tx(&state, &block, &mut progress, &tx).unwrap();
-        assert_eq!(out.vm_error, t.tx.vm_error, "{name}");
+        assert_eq!(go_json(&out.vm_error), t.tx.vm_error, "{name}");
         assert_eq!(out.gas_used, t.tx.gas_used, "{name}");
         assert_eq!(events(out.events), t.tx.events, "{name}");
         assert_eq!(hex::encode_prefixed(&out.response), t.response, "{name}");
@@ -105,7 +106,8 @@ pub(crate) fn assert_replays(text: &str) {
 fn a_failed_refund_leaves_the_block_progress_alone() {
     let text = vectors("ethereum_tx.json");
     let file: File = serde_json::from_str(&text).unwrap();
-    let block = config(&file.block, &[], true);
+    let precompiles: [&dyn Precompile; 1] = [&FunToken];
+    let block = config(&file.block, &precompiles, true);
     let from = Address::repeat_byte(7);
     let mut state = MemStore::default();
     Accounts::create(&mut state, &from[..]).unwrap();

@@ -1,36 +1,23 @@
 //! The oracle precompile at `0x801`: a port of `evm/precompile/oracle.go`.
 //!
-//! It asks the x-oracle adapter, a Wasm contract, for the price of a pair.
+//! Prices come from the oracle adapter, a Wasm contract that the EVM
+//! parameters name.
 
 use crate::abi::{self, Type, Value};
-use crate::ethereum_tx::json_string;
 use crate::exec::Evm;
 use crate::layout::EVM;
-use crate::method::{self, take, Method, Named, Outcome, Run};
+use crate::method::{self, take, Method, Naming, Outcome, Run};
 use crate::precompile::{Precompile, PrecompileCall, PrecompileOutput, ORACLE};
-use crate::wasm::{WasmError, WasmState};
+use crate::text;
+use crate::wasm::WasmContracts;
 use nibiru_node_store::store_key;
 use nibiru_node_types::{KvRead, Result};
 use revm::primitives::{Address, U256};
-use serde::Deserialize;
-
-/// Asks a contract: its address, then the message.
-pub type ContractQuery<'a> =
-    &'a dyn Fn(
-        WasmState<'_>,
-        &[u8],
-        &[u8],
-    ) -> std::result::Result<Vec<u8>, WasmError>;
+use serde::de::{Deserializer, MapAccess, Visitor};
+use serde_json::value::RawValue;
 
 pub struct OraclePrecompile<'a> {
-    pub query: ContractQuery<'a>,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct Rate {
-    price_18: String,
-    update_time_seconds: Option<u64>,
+    pub contracts: &'a dyn WasmContracts,
 }
 
 impl Precompile for OraclePrecompile<'_> {
@@ -48,52 +35,85 @@ impl Precompile for OraclePrecompile<'_> {
                 signature: "queryExchangeRate(string)",
                 args: &[Type::String],
                 mutates: false,
-                run: |r, a| {
-                    let (price, seconds) = r.price(a)?;
-                    let millis = seconds.wrapping_mul(1000);
-                    Ok(words(&[price, U256::from(millis), r.height()]))
-                },
+                run: |r, a| r.exchange_rate(a),
             },
             Method {
                 signature: "chainLinkLatestRoundData(string)",
                 args: &[Type::String],
                 mutates: false,
-                run: |r, a| {
-                    let (price, seconds) = r.price(a)?;
-                    let time = U256::from(seconds);
-                    // The round has no meaning: Go answers 420.
-                    let round = U256::from(420);
-                    Ok(words(&[r.height(), price, time, time, round]))
-                },
+                run: |r, a| r.latest_round(a),
             },
         ];
+        let naming = Naming::Never;
         method::run(
             evm,
             call,
             self,
             ORACLE,
             "precompileOracle",
-            Named::None,
+            naming,
             &methods,
         )
     }
 }
 
-fn words(values: &[U256]) -> Vec<u8> {
-    values.iter().flat_map(|v| abi::uint(*v)).collect()
+impl Run<'_, '_, OraclePrecompile<'_>> {
+    fn exchange_rate(&mut self, args: Vec<Value>) -> Outcome<Vec<u8>> {
+        let (price, seconds) = self.price(args)?;
+        let words = [
+            price,
+            U256::from(seconds.wrapping_mul(1000)),
+            U256::from(self.evm.block.height),
+        ];
+        Ok(abi::encode(&words.map(Some), &[]))
+    }
+
+    /// Chainlink's `latestRoundData`. Go answers 420 for `answeredInRound`.
+    fn latest_round(&mut self, args: Vec<Value>) -> Outcome<Vec<u8>> {
+        let (price, seconds) = self.price(args)?;
+        let (round, time) =
+            (U256::from(self.evm.block.height), U256::from(seconds));
+        let words = [round, price, time, time, U256::from(420)];
+        Ok(abi::encode(&words.map(Some), &[]))
+    }
+
+    /// The price with 18 decimals, and when it was last updated.
+    fn price(&mut self, args: Vec<Value>) -> Outcome<(U256, u64)> {
+        let [pair] = take(args);
+        let pair = pair.string();
+        if pair.is_empty() {
+            return Err("pair cannot be empty".to_string().into());
+        }
+        let key = store_key(EVM, b"\x09x-oracle\0");
+        let adapter = self.kv().get(&key)?.ok_or_else(|| {
+            "x-oracle wasm plugin is not configured: collections: not found: 'sdk.AccAddress' with key x-oracle".to_string()
+        })?;
+        if adapter.is_empty() {
+            return Err("x-oracle wasm plugin address is empty"
+                .to_string()
+                .into());
+        }
+        let query = format!(
+            "{{\"legacy_exchange_rate\":{{\"symbol\":{}}}}}",
+            text::json_string(&pair)
+        );
+        let contracts = self.with.contracts;
+        let answer =
+            contracts.query(self.wasm_state(), &adapter, query.as_bytes())?;
+        let answer = Answer::read(&answer)?;
+        let price = parse_price(&answer.price_18)?;
+        Ok((price, answer.update_time_seconds.unwrap_or(0)))
+    }
 }
 
-/// `parseAdapterPrice18`. Like Go's ABI encoder, it keeps the low 256 bits.
-fn price_18(text: &str) -> std::result::Result<U256, String> {
-    let (negative, digits) = match text.strip_prefix('-') {
-        Some(digits) => (true, digits),
-        None => (false, text.strip_prefix('+').unwrap_or(text)),
-    };
+/// `big.Int.SetString` in base 10, then the ABI's cut to 256 bits.
+fn parse_price(given: &str) -> std::result::Result<U256, String> {
+    let digits = given.strip_prefix(['+', '-']).unwrap_or(given);
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(format!("invalid adapter price_18 {text:?}"));
+        return Err(format!("invalid adapter price_18 {}", text::quote(given)));
     }
-    if negative && digits.bytes().any(|b| b != b'0') {
-        return Err(format!("adapter price_18 must be non-negative: {text}"));
+    if given.starts_with('-') && digits.bytes().any(|b| b != b'0') {
+        return Err(format!("adapter price_18 must be non-negative: {given}"));
     }
     let ten = U256::from(10);
     Ok(digits.bytes().fold(U256::ZERO, |n, b| {
@@ -101,55 +121,116 @@ fn price_18(text: &str) -> std::result::Result<U256, String> {
     }))
 }
 
-impl Run<'_, '_, OraclePrecompile<'_>> {
-    fn height(&self) -> U256 {
-        U256::from(self.evm.block.height)
+/// `XOracleAdapterLegacyExchangeRateResp`. The other fields are only checked.
+#[derive(Debug, Default, PartialEq)]
+struct Answer {
+    price_18: String,
+    update_time_seconds: Option<u64>,
+}
+
+impl Answer {
+    /// `json.Unmarshal`: keys match in any case, the last one counts, `null`
+    /// leaves a plain field as it is, and the first wrong type is the error.
+    ///
+    /// shortcut: the error text for JSON that does not parse is not Go's. Port
+    /// Go's scanner if an adapter can ever answer with anything but JSON.
+    fn read(json: &[u8]) -> std::result::Result<Self, String> {
+        let json = text::replace_invalid(json);
+        if json.trim_ascii().is_empty() {
+            return Err("unexpected end of JSON input".into());
+        }
+        let value: &RawValue =
+            serde_json::from_str(&json).map_err(|e| e.to_string())?;
+        let mut answer = Self::default();
+        let mut wrong = None;
+        if kind(value.get()) != "object" {
+            if value.get() != "null" {
+                wrong = Some(format!(
+                    "json: cannot unmarshal {} into Go value of type oracle.XOracleAdapterLegacyExchangeRateResp",
+                    kind(value.get())
+                ));
+            }
+        } else {
+            let mut de = serde_json::Deserializer::from_str(value.get());
+            let fields =
+                de.deserialize_map(Fields).map_err(|e| e.to_string())?;
+            for (key, value) in fields {
+                let set = answer.set(&key.to_ascii_lowercase(), value.get());
+                wrong = wrong.or(set.err());
+            }
+        }
+        wrong.map_or(Ok(answer), Err)
     }
 
-    /// The price of the pair in the arguments and the second it is from.
-    fn price(&mut self, args: Vec<Value>) -> Outcome<(U256, u64)> {
-        let [pair] = take(args);
-        let pair = pair.string();
-        if pair.is_empty() {
-            return Err("pair cannot be empty".to_string().into());
+    fn set(&mut self, key: &str, json: &str) -> std::result::Result<(), String> {
+        let refuse = |what: &str, want: &str| {
+            Err(format!(
+                "json: cannot unmarshal {what} into Go struct field XOracleAdapterLegacyExchangeRateResp.{key} of type {want}"
+            ))
+        };
+        let (max, want) = match key {
+            "symbol" | "price_18" | "price_decimal" => {
+                match kind(json) {
+                    "null" => {}
+                    "string" if key != "price_18" => {}
+                    "string" => {
+                        self.price_18 = serde_json::from_str(json)
+                            .map_err(|e| e.to_string())?;
+                    }
+                    other => return refuse(other, "string"),
+                }
+                return Ok(());
+            }
+            "token_index" => (u64::from(u16::MAX), "uint16"),
+            "decimals" => (u64::from(u8::MAX), "uint8"),
+            "update_time_seconds" => (u64::MAX, "uint64"),
+            _ => return Ok(()),
+        };
+        let number = match kind(json) {
+            "null" => None,
+            "number" => match json.parse::<u64>() {
+                Ok(n) if n <= max => Some(n),
+                _ => return refuse(&format!("number {json}"), want),
+            },
+            other => return refuse(other, want),
+        };
+        if key == "update_time_seconds" {
+            self.update_time_seconds = number;
         }
-        let adapter = self
-            .kv()
-            .get(&store_key(EVM, b"\x09x-oracle\0"))?
-            .ok_or_else(|| {
-                "x-oracle wasm plugin is not configured: collections: not \
-                 found: 'sdk.AccAddress' with key x-oracle"
-                    .to_string()
-            })?;
-        if adapter.is_empty() {
-            return Err("x-oracle wasm plugin address is empty"
-                .to_string()
-                .into());
-        }
-        let msg = format!(
-            r#"{{"legacy_exchange_rate":{{"symbol":{}}}}}"#,
-            json_string(&pair)
-        );
-        let query = self.with.query;
-        let answer = query(self.wasm_state(), &adapter, msg.as_bytes())?;
-        // The text for an answer that is not a rate differs from Go's.
-        let rate: Rate =
-            serde_json::from_slice(&answer).map_err(|e| e.to_string())?;
-        let seconds = rate.update_time_seconds.unwrap_or_default();
-        Ok((price_18(&rate.price_18)?, seconds))
+        Ok(())
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// What Go calls the type of a JSON value.
+fn kind(json: &str) -> &'static str {
+    match json.as_bytes()[0] {
+        b'"' => "string",
+        b'{' => "object",
+        b'[' => "array",
+        b'n' => "null",
+        b't' | b'f' => "bool",
+        _ => "number",
+    }
+}
 
-    #[test]
-    fn prices_are_whole_numbers() {
-        assert_eq!(price_18("1500"), Ok(U256::from(1500)));
-        assert_eq!(price_18("-0"), Ok(U256::ZERO));
-        for text in ["", "-", "-5", "1.5", "1e3"] {
-            assert!(price_18(text).is_err(), "{text}");
+/// Every key of an object in order, repeated ones too.
+struct Fields;
+
+impl<'de> Visitor<'de> for Fields {
+    type Value = Vec<(String, &'de RawValue)>;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("an object")
+    }
+
+    fn visit_map<M: MapAccess<'de>>(
+        self,
+        mut map: M,
+    ) -> std::result::Result<Self::Value, M::Error> {
+        let mut out = vec![];
+        while let Some(entry) = map.next_entry()? {
+            out.push(entry);
         }
+        Ok(out)
     }
 }

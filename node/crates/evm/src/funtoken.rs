@@ -9,7 +9,7 @@ use crate::address::{parse_bech32, parse_hex};
 use crate::exec::{Evm, MessageError};
 use crate::journal::{EVM_MODULE, EVM_READONLY};
 use crate::layout::{self, EVM};
-use crate::method::{self, take, Context, Fail, Method, Named, Outcome, Run};
+use crate::method::{self, take, Context, Fail, Method, Naming, Outcome, Run};
 use crate::precompile::{
     Precompile, PrecompileCall, PrecompileOutput, FUNTOKEN,
 };
@@ -108,7 +108,7 @@ impl Precompile for FunToken {
             self,
             FUNTOKEN,
             "precompileFunToken",
-            Named::Queries,
+            Naming::Queries,
             &methods,
         )
     }
@@ -218,6 +218,7 @@ impl<'e> Run<'_, 'e, FunToken> {
     ) -> Outcome<Vec<u8>> {
         let left = self.gas.limit().saturating_sub(self.gas.used());
         let limit = (left - left / 64).min(cap);
+        self.keep_module_account()?;
         let receipt = self.evm.call(from, to, data.into(), limit).map_err(
             |e| match e {
                 MessageError::Node(e) => Fail::Node(e),
@@ -292,26 +293,33 @@ impl<'e> Run<'_, 'e, FunToken> {
     /// Reads the evm module's account, as Go does before it mints, burns or
     /// pays into the module.
     fn module_account(&mut self) -> Outcome<()> {
-        Accounts::ensure_module(&mut self.kv(), "evm", &["minter", "burner"])?;
+        self.bank_step(|kv| {
+            Accounts::ensure_module(kv, "evm", &["minter", "burner"])
+        })?;
         Ok(())
     }
 
     fn mint(&mut self, coins: &[Coin]) -> Outcome<()> {
         self.module_account()?;
-        let events = self.bank().mint(&mut self.kv(), &EVM_MODULE[..], coins)?;
+        let bank = self.bank();
+        let events =
+            self.bank_step(|kv| bank.mint(kv, &EVM_MODULE[..], coins))?;
         self.emit(events);
         Ok(())
     }
 
     fn burn(&mut self, coins: &[Coin]) -> Outcome<()> {
         self.module_account()?;
-        let events = self.bank().burn(&mut self.kv(), &EVM_MODULE[..], coins)?;
+        let bank = self.bank();
+        let events =
+            self.bank_step(|kv| bank.burn(kv, &EVM_MODULE[..], coins))?;
         self.emit(events);
         Ok(())
     }
 
     fn send(&mut self, from: &[u8], to: &[u8], coins: &[Coin]) -> Outcome<()> {
-        let events = self.bank().send(&mut self.kv(), from, to, coins)?;
+        let bank = self.bank();
+        let events = self.bank_step(|kv| bank.send(kv, from, to, coins))?;
         self.emit(events);
         Ok(())
     }

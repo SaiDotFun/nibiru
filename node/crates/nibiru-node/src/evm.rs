@@ -13,11 +13,12 @@ use nibiru_node_ante::{
 };
 use nibiru_node_evm::{
     end_block, execute_ethereum_tx, BlockConfig, BlockProgress, EthereumTx,
-    EthereumTxError, FunToken, Message, MessageError, OraclePrecompile,
-    Precompile, PrecompileCall, PrecompileOutput, WasmError, WasmState,
+    EthereumTxError, FunToken, Instantiate, Message, MessageError,
+    OraclePrecompile, Precompile, PrecompileCall, PrecompileOutput,
+    WasmContracts, WasmError, WasmState,
 };
 use nibiru_node_fees::{
-    effective_gas_price, sdk, NativeBank, TxGas, BASE_FEE_WEI, U256,
+    effective_gas_price, sdk, Coin, NativeBank, TxGas, BASE_FEE_WEI, U256,
 };
 use nibiru_node_store::{store_key, Overlay};
 use nibiru_node_tx::{DecodedTx, EthTx, EthTxKind, GasKind};
@@ -170,26 +171,65 @@ fn coinbase(state: &dyn KvRead, ctx: &BlockCtx) -> types::Result<Address> {
     Ok(Address::left_padding_from(last))
 }
 
-/// The query of a contract, for the oracle precompile.
-fn query_contract(
-    host: &WasmHost,
-    state: WasmState<'_>,
-    contract: &[u8],
-    msg: &[u8],
-) -> std::result::Result<Vec<u8>, WasmError> {
-    let mut store = Overlay::new(&*state.store as &dyn KvRead);
-    let run = &mut State {
-        store: &mut store,
-        gas: state.gas,
-        events: state.events,
-    };
-    host.query_smart(&Ctx::new(state.block), run, contract, msg)
-        .map_err(|e| match e {
-            wasm::Error::OutOfGas => WasmError::OutOfGas,
-            wasm::Error::Abci { message, .. } => WasmError::Failed(message),
-            wasm::Error::Panic(text) => WasmError::Panicked(text),
-            wasm::Error::Store(e) => WasmError::Node(types::Error::Store(e)),
-        })
+/// The Wasm module for the oracle precompile, which only asks contracts.
+// shortcut: the rest is for the Wasm precompile. Fill it in when that leaves
+// `UNPORTED_PRECOMPILES`; until then nothing calls it.
+struct Contracts<'a>(&'a WasmHost);
+
+const NOT_PORTED: &str = "this node cannot call Wasm from the EVM yet";
+
+impl WasmContracts for Contracts<'_> {
+    fn query(
+        &self,
+        state: WasmState<'_>,
+        contract: &[u8],
+        msg: &[u8],
+    ) -> std::result::Result<Vec<u8>, WasmError> {
+        let mut store = Overlay::new(&*state.store as &dyn KvRead);
+        let run = &mut State {
+            store: &mut store,
+            gas: state.gas,
+            events: state.events,
+        };
+        self.0
+            .query_smart(&Ctx::new(state.block), run, contract, msg)
+            .map_err(|e| match e {
+                wasm::Error::OutOfGas => WasmError::OutOfGas,
+                wasm::Error::Abci { message, .. } => WasmError::Failed(message),
+                wasm::Error::Panic(text) => WasmError::Panicked(text),
+                wasm::Error::Store(e) => WasmError::Node(types::Error::Store(e)),
+            })
+    }
+
+    fn check_json(&self, _: &[u8]) -> std::result::Result<(), String> {
+        Err(NOT_PORTED.into())
+    }
+
+    fn check_instantiate(
+        &self,
+        _: &Instantiate<'_>,
+    ) -> std::result::Result<(), String> {
+        Err(NOT_PORTED.into())
+    }
+
+    fn execute(
+        &self,
+        _: WasmState<'_>,
+        _: &[u8],
+        _: &[u8],
+        _: &[u8],
+        _: &[Coin],
+    ) -> std::result::Result<Vec<u8>, WasmError> {
+        Err(WasmError::Failed(NOT_PORTED.into()))
+    }
+
+    fn instantiate(
+        &self,
+        _: WasmState<'_>,
+        _: &Instantiate<'_>,
+    ) -> std::result::Result<(Vec<u8>, Vec<u8>), WasmError> {
+        Err(WasmError::Failed(NOT_PORTED.into()))
+    }
 }
 
 /// Calls `run` with what a block fixes for its Ethereum transactions
@@ -228,9 +268,7 @@ pub(crate) fn with_block<T>(
     };
     let limits = new_limits_apply(state, ctx)?;
     let oracle = OraclePrecompile {
-        query: &|state, contract, msg| {
-            query_contract(host, state, contract, msg)
-        },
+        contracts: &Contracts(host),
     };
     let unported = UNPORTED_PRECOMPILES.map(Unported);
     let mut precompiles: Vec<&dyn Precompile> = vec![&FunToken, &oracle];

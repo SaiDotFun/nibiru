@@ -1,13 +1,17 @@
 //! Replays messages recorded from the Go keeper (`govectors/`) and compares
 //! gas, errors, return data, logs, events, and every changed record.
 
-use crate::{transact, BlockConfig, FunToken, Message, Precompile};
-use nibiru_node_fees::NativeBank;
+use crate::{
+    transact, BlockConfig, FunToken, Instantiate, Message, OraclePrecompile,
+    Precompile, WasmContracts, WasmError, WasmState,
+};
+use nibiru_node_fees::{Coin, NativeBank};
 use nibiru_node_store::apply;
 use nibiru_node_types::{Batch, BlockCtx, KvRead, MemStore};
 use revm::primitives::{hex, keccak256, Address, Bytes, B256, U256};
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, VecDeque};
 
 pub(crate) type Records = BTreeMap<String, Option<String>>;
 
@@ -67,6 +71,64 @@ pub(crate) struct Tx {
     /// What changed since the transaction before this one.
     #[serde(default)]
     pub before: Records,
+    /// Contract queries, for precompiles that send one.
+    #[serde(default)]
+    wasm_queries: Vec<WasmQuery>,
+}
+
+/// A query as Go ran it on its own, outside the EVM.
+#[derive(Clone, Deserialize)]
+struct WasmQuery {
+    contract: String,
+    msg: String,
+    gas: u64,
+    answer: String,
+    error: String,
+}
+
+/// Stands in for the Wasm module: gives Go's answers to the same queries.
+#[derive(Default)]
+struct Recorded(RefCell<VecDeque<WasmQuery>>);
+
+impl WasmContracts for Recorded {
+    fn query(
+        &self,
+        state: WasmState<'_>,
+        contract: &[u8],
+        msg: &[u8],
+    ) -> Result<Vec<u8>, WasmError> {
+        let q = self.0.borrow_mut().pop_front().expect("Go sent no query");
+        assert_eq!(hex::encode_prefixed(contract), q.contract);
+        assert_eq!(hex::encode_prefixed(msg), q.msg);
+        state.gas.consume(q.gas).map_err(|_| WasmError::OutOfGas)?;
+        if !q.error.is_empty() {
+            return Err(WasmError::Failed(q.error));
+        }
+        Ok(hex::decode(&q.answer).unwrap())
+    }
+    fn check_json(&self, _: &[u8]) -> Result<(), String> {
+        unreachable!("only queries are recorded")
+    }
+    fn check_instantiate(&self, _: &Instantiate<'_>) -> Result<(), String> {
+        unreachable!("only queries are recorded")
+    }
+    fn execute(
+        &self,
+        _: WasmState<'_>,
+        _: &[u8],
+        _: &[u8],
+        _: &[u8],
+        _: &[Coin],
+    ) -> Result<Vec<u8>, WasmError> {
+        unreachable!("only queries are recorded")
+    }
+    fn instantiate(
+        &self,
+        _: WasmState<'_>,
+        _: &Instantiate<'_>,
+    ) -> Result<(Vec<u8>, Vec<u8>), WasmError> {
+        unreachable!("only queries are recorded")
+    }
 }
 
 #[derive(Deserialize)]
@@ -175,14 +237,20 @@ fn replay(text: &str) -> Vec<String> {
     let file: File = serde_json::from_str(text).unwrap();
     let mut state = MemStore::default();
     apply(batch(&file.state), &mut state).unwrap();
-    let precompiles: [&dyn Precompile; 1] = [&FunToken];
+    let contracts = Recorded::default();
+    let oracle = OraclePrecompile {
+        contracts: &contracts,
+    };
+    let precompiles: [&dyn Precompile; 2] = [&FunToken, &oracle];
     let block = config(&file.block, &precompiles, file.limit_abi);
     let mut failures = vec![];
     let mut last_error = None;
     for tx in &file.txs {
         apply(batch(&tx.before), &mut state).unwrap();
         let msg = tx.message();
+        contracts.0.borrow_mut().extend(tx.wasm_queries.clone());
         let out = transact(&state, &block, &msg, &mut last_error).unwrap();
+        let unsent = std::mem::take(&mut *contracts.0.borrow_mut()).len();
         let mut wrong = vec![];
         let mut check = |what: &str, got: String, want: String| {
             if got != want {
@@ -194,6 +262,7 @@ fn replay(text: &str) -> Vec<String> {
             out.receipt.gas_used.to_string(),
             tx.gas_used.to_string(),
         );
+        check("unsent queries", unsent.to_string(), "0".into());
         check("error", go_json(&out.receipt.vm_error), tx.vm_error.clone());
         check(
             "output",
@@ -304,6 +373,11 @@ fn funtoken_calls_match_go() {
 #[test]
 fn random_funtoken_calls_match_go() {
     assert_replays(&vectors("random_funtoken.json"));
+}
+
+#[test]
+fn oracle_calls_match_go() {
+    assert_replays(&vectors("oracle.json"));
 }
 
 #[test]
