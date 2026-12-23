@@ -313,6 +313,10 @@ func (m *machine) finish() error {
 		return fmt.Errorf("%w: the copy has no commit", flatswitch.ErrNotReady)
 	}
 	return m.withCopy(func(c flatswitch.Copy) error {
+		c.Check = func(ctx context.Context, height int64) error {
+			_, err := live.Compare(ctx, m.iavl, c.DB, height, live.CompareOptions{})
+			return err
+		}
 		return flatswitch.Finish(context.Background(), c, source.MS, switchAt)
 	})
 }
