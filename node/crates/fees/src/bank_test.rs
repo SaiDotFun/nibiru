@@ -98,6 +98,21 @@ fn module_accounts_are_created_once() {
     assert_eq!(Accounts::get(&s, &addr).unwrap().unwrap().base().account_number, 1);
 }
 
+/// The bank ignores vesting locks, so an account type that could carry them
+/// must stop the transfer instead.
+#[test]
+fn unknown_account_types_are_errors() {
+    use nibiru_node_types::KvWrite;
+    let mut s = MemStore::default();
+    NativeBank.mint(&mut s, &A, &unibi(5)).unwrap();
+    // Any { type_url, value: empty }
+    let url = b"/cosmos.vesting.v1beta1.DelayedVestingAccount";
+    let record = [&[0x0A, url.len() as u8][..], url].concat();
+    s.set(&nibiru_node_store::store_key("acc", &[&[1][..], &A].concat()), &record).unwrap();
+    assert!(matches!(Accounts::get(&s, &A), Err(Error::Node(_))));
+    assert!(NativeBank.send(&mut s, &A, &B, &unibi(1)).is_err());
+}
+
 /// Replays `testdata/bank.json`, which the Go bank keeper produced.
 mod go_vectors {
     use std::collections::BTreeMap;

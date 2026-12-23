@@ -66,7 +66,6 @@ fn run(
 ) -> Result<Admitted> {
     let simulate = ctx.mode == Mode::Simulate;
     let height = ctx.block.height;
-    let gas_limit = tx.fee.as_ref().map_or(0, |f| f.gas_limit);
     let mut admitted = Admitted::default();
 
     if tx.messages.iter().any(|m| m.type_url == ETHEREUM_TX) {
@@ -77,6 +76,9 @@ fn run(
     }
     tx.messages.iter().try_for_each(guard_authz)?;
 
+    // Go reads the gas limit here, before any check that a fee exists.
+    let fee = tx.fee.as_ref().ok_or_else(|| panicked("nil pointer dereference"))?;
+    let gas_limit = fee.gas_limit;
     let unmetered = simulate || height == 0;
     *gas = if unmetered { TxGas::unbounded(u64::MAX) } else { TxGas::finite(gas_limit) };
     if ctx.block_max_gas > 0 && gas_limit > ctx.block_max_gas as u64 {
@@ -104,7 +106,6 @@ fn run(
         tx.validate_basic()?;
     }
     check_contract_json(&tx.messages)?;
-    let fee = tx.fee.as_ref().ok_or_else(|| panicked("missing fee"))?;
     let granter = match fee.granter.as_str() {
         "" => None,
         text => Some(parse_bech32_address(text).map_err(|e| panicked(&e.to_string()))?),
@@ -136,10 +137,10 @@ fn run(
     tx.messages.iter().try_for_each(guard_commission)?;
 
     let signers = tx.signers()?;
-    let signatures = tx.signatures()?;
     let params = auth_params(&kv)?;
     kv.consume(params.tx_size_cost_per_byte.saturating_mul(ctx.tx_bytes.len() as u64))?;
     if simulate {
+        let signatures = tx.signatures()?;
         for (i, signer) in signers.iter().enumerate() {
             let signed = signatures.get(i).and_then(|s| s.data.as_ref()).is_some_and(is_complete);
             if !signed {
@@ -192,6 +193,8 @@ fn run(
             Accounts::set(&mut kv, &signers[i], &account)?;
         }
     }
+    // A malformed multisignature fails here, after the fee and the key writes.
+    let signatures = tx.signatures()?;
     for (signature, signer) in signatures.iter().zip(&signers) {
         let sequence = format!("{}/{}", bech32_address(signer), signature.sequence);
         admitted.events.push(tx_event("acc_seq", sequence));
