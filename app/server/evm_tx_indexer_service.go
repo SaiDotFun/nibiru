@@ -77,28 +77,24 @@ func (service *EVMTxIndexerService) OnStart() error {
 		return err
 	}
 
-	// Goroutine listening for new blocks
-	go func(ctx context.Context) {
-		for {
-			select {
-			case <-ctx.Done():
-				service.Logger.Info("Stopping indexer goroutine")
-				return
-			case msg := <-blockHeadersChan:
-				eventDataHeader := msg.Data.(cmttypes.EventDataNewBlockHeader)
-				currentChainHeight := eventDataHeader.Header.Height
-				chainHeight := atomic.LoadInt64(&chainHeightStorage)
-				if currentChainHeight > chainHeight {
-					atomic.StoreInt64(&chainHeightStorage, currentChainHeight)
-					// notify
-					select {
-					case newBlockSignal <- struct{}{}:
-					default:
-					}
+	// Goroutine listening for new blocks. It keeps reading after the indexer
+	// stops: the subscription is unbuffered, so an unread header would block the
+	// node's event bus, and with it the node's own stop.
+	go func() {
+		for msg := range blockHeadersChan {
+			eventDataHeader := msg.Data.(cmttypes.EventDataNewBlockHeader)
+			currentChainHeight := eventDataHeader.Header.Height
+			chainHeight := atomic.LoadInt64(&chainHeightStorage)
+			if currentChainHeight > chainHeight {
+				atomic.StoreInt64(&chainHeightStorage, currentChainHeight)
+				// notify
+				select {
+				case newBlockSignal <- struct{}{}:
+				default:
 				}
 			}
 		}
-	}(ctx)
+	}()
 
 	lastIndexedHeight, err := service.evmTxIndexer.LastIndexedBlock()
 	if err != nil {

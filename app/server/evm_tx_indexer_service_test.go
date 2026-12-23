@@ -26,6 +26,7 @@ import (
 type indexerRPC struct {
 	cmtrpcclient.Client
 	statusErr, subscribeErr error
+	headers                 chan coretypes.ResultEvent
 }
 
 func (c indexerRPC) Status(context.Context) (*coretypes.ResultStatus, error) {
@@ -33,7 +34,7 @@ func (c indexerRPC) Status(context.Context) (*coretypes.ResultStatus, error) {
 }
 
 func (c indexerRPC) Subscribe(context.Context, string, string, ...int) (<-chan coretypes.ResultEvent, error) {
-	return make(chan coretypes.ResultEvent), c.subscribeErr
+	return c.headers, c.subscribeErr
 }
 
 // watchedDB records whether it is closed, and any batch opened after that.
@@ -64,6 +65,19 @@ func (db unreadableDB) ReverseIterator(_, _ []byte) (dbm.Iterator, error) {
 	return nil, db.err
 }
 
+// requireHeadersRead sends headers the way the node does: it waits until each is
+// read, also after the indexer has ended.
+func requireHeadersRead(t *testing.T, headers chan<- coretypes.ResultEvent) {
+	for height := int64(1); height <= 3; height++ {
+		header := cmttypes.EventDataNewBlockHeader{Header: cmttypes.Header{Height: height}}
+		select {
+		case headers <- coretypes.ResultEvent{Data: header}:
+		case <-time.After(5 * time.Second):
+			require.Fail(t, "header not read", "height %d", height)
+		}
+	}
+}
+
 func TestOpenEVMIndexer(t *testing.T) {
 	ctx := sdkserver.NewDefaultContext()
 	ctx.Logger = log.NewNopLogger()
@@ -77,15 +91,19 @@ func TestOpenEVMIndexer(t *testing.T) {
 		require.True(t, db.closed.Load())
 	}
 	unreadable := unreadableDB{DB: dbm.NewMemDB(), err: wantErr}
-	_, _, err := OpenEVMIndexer(ctx, unreadable, client.Context{}.WithClient(indexerRPC{}))
+	headers := make(chan coretypes.ResultEvent)
+	_, _, err := OpenEVMIndexer(ctx, unreadable, client.Context{}.WithClient(indexerRPC{headers: headers}))
 	require.ErrorIs(t, err, wantErr)
+	requireHeadersRead(t, headers)
 
 	// Once it opens, stopping it at once closes the database.
 	db := &watchedDB{DB: dbm.NewMemDB()}
-	_, indexerService, err := OpenEVMIndexer(ctx, db, client.Context{}.WithClient(indexerRPC{}))
+	headers = make(chan coretypes.ResultEvent)
+	_, indexerService, err := OpenEVMIndexer(ctx, db, client.Context{}.WithClient(indexerRPC{headers: headers}))
 	require.NoError(t, err)
 	require.NoError(t, indexerService.Stop())
 	require.True(t, db.closed.Load())
+	requireHeadersRead(t, headers)
 }
 
 // longChainRPC serves a chain with far more blocks than a test can index.
