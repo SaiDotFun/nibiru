@@ -45,8 +45,7 @@ const (
 )
 
 var (
-	DefaultDBBackend     db.BackendType = db.PebbleDBBackend
-	HavePebbleDBBuildTag bool
+	DefaultDBBackend db.BackendType = db.PebbleDBBackend
 
 	// MAINNET_WNIBI_ADDR is the (real) hex address of WNIBI on mainnet. NIBI acts as
 	// "ether" in the Nibiru EVM state. WNIBI is the Nibiru equivalent of WETH on
