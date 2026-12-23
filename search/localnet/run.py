@@ -73,7 +73,12 @@ def read_counts(report: str) -> str:
         if different or (name in METHODS and not matched):
             raise RuntimeError(f"{name}: {matched} replies with matches, {different} differ")
     calls, _, _, known = map(sum, zip(*rows.values()))
-    return f"{calls} calls of {len(rows)} methods, {known} with a known difference"
+    texts = re.search(r"^eth_ errors with the same code and another text: (\d+)$", report, re.M)
+    reworded = texts[1] if texts else "no count of"
+    return (
+        f"{calls} calls of {len(rows)} methods, {known} with a known difference, "
+        f"{reworded} eth_ errors with another text"
+    )
 
 
 class Run:

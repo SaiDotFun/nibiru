@@ -57,9 +57,13 @@ class Checks(unittest.TestCase):
             # The format of requireMatches in search/bench/live.go.
             line = "method %-26s %6d calls %6d with matches %6d errors %6d different %6d known"
             rows = [line % (name, 700, matched, 3, different, 2) for name in names]
-            return "\n".join(["heights 1 to 9: 40 receipts", *rows]) + "\n"
+            texts = "eth_ errors with the same code and another text: 6"
+            return "\n".join(["heights 1 to 9: 40 receipts", texts, *rows]) + "\n"
 
-        summary = "4900 calls of 7 methods, 14 with a known difference"
+        summary = (
+            "4900 calls of 7 methods, 14 with a known difference, "
+            "6 eth_ errors with another text"
+        )
         self.assertEqual(run.read_counts(report()), summary)
         for bad in (report(matched=0), report(different=1), report(names=run.METHODS[:-1]), ""):
             with self.assertRaises(RuntimeError):
