@@ -1,0 +1,265 @@
+#!/usr/bin/env python3
+"""Lets nibirud follow a Go validator, and compares every block.
+
+  follow.py NIBID NIBIRUD SEED FLAT_IMPORT START HOME [--control]
+
+NIBID has the flat store and the module contracts, and its IBC module does not
+write the localhost client at the start of each block, because nibirud has no
+IBC module. SEED is the example of this crate, FLAT_IMPORT Go's command.
+START is a stopped localnet with one validator: its home in node0/nibid, with
+the key node0, and in trace what `replay/export` recorded. Needs `cast`.
+Replaces HOME. Run it in its own network.
+
+With --control, NIBID is a build that does write that record. Then nibirud must
+end with 1 at the first header whose hash it checks.
+"""
+
+import json
+import re
+import shutil
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+CONTROL = sys.argv[-1] == "--control"
+NIBID, NIBIRUD, SEED, FLAT_IMPORT, START, HOME = (
+    Path(p).resolve() for p in sys.argv[1:7]
+)
+WASM = Path(__file__).resolve().parents[4] / "x/wasm/testdata/hackatom.wasm"
+CHAIN = "nibiru-localnet-0"
+KEYRING = ("--keyring-backend", "test")
+CAST_KEY = "0x" + "07" * 32  # throwaway
+# Emits a log with topic 0xaa and returns 42. The first 12 bytes deploy it.
+CODE = "0x6011600c60003960116000f3602a60005260aa60206000a160206000f3"
+SAY = "0x" + "09" * 20
+TO = "nibi1zaavvzxez0elundtn32qnk9lkm8kmcsz44g7xl"
+NODES = {"go": 48000, "rust": 49000}
+GO, RUST = HOME / "go", HOME / "rust"
+
+failures = 0
+
+
+def check(ok: Any, what: str) -> None:
+    global failures
+    print(f"{'ok  ' if ok else 'FAIL'} {what}", flush=True)
+    failures += not ok
+
+
+def run(*args: Any) -> str:
+    done = subprocess.run([str(a) for a in args], capture_output=True, text=True)
+    if done.returncode:
+        raise SystemExit(f"{args[:4]}: {(done.stderr or done.stdout)[-900:]}")
+    return done.stdout or done.stderr
+
+
+def ask(node: str, call: str) -> Any:
+    with urllib.request.urlopen(
+        f"http://127.0.0.1:{NODES[node] + 657}/{call}", timeout=5
+    ) as answer:
+        return json.load(answer)["result"]
+
+
+def height(node: str) -> int:
+    return int(ask(node, "status")["sync_info"]["latest_block_height"])
+
+
+def wait(what: str, test, seconds: float = 30) -> Any:
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        try:
+            if result := test():
+                return result
+        except OSError:
+            pass
+        time.sleep(0.1)
+    raise SystemExit(f"FAIL no {what} in {seconds} s, see the logs in {HOME}")
+
+
+def start_go() -> subprocess.Popen:
+    base = NODES["go"]
+    shutil.copytree(START / "node0/nibid", GO)
+    data = GO / "data"
+    print(run(FLAT_IMPORT, "-source", data, "-dest", data).strip())
+    command = [
+        *(NIBID, "start", "--home", GO, "--flat-store", "--log_level", "error"),
+        *("--rpc.laddr", f"tcp://127.0.0.1:{base + 657}"),
+        *("--p2p.laddr", f"tcp://127.0.0.1:{base + 656}"),
+        *("--grpc.address", f"127.0.0.1:{base + 90}"),
+        *("--api.enable=false", "--grpc-web.enable=false"),
+        *("--minimum-gas-prices", "0unibi", "--json-rpc.enable"),
+        *("--json-rpc.address", f"127.0.0.1:{base + 545}"),
+        *("--json-rpc.ws-address", f"127.0.0.1:{base + 546}"),
+    ]
+    log = open(HOME / "go.log", "w")
+    return subprocess.Popen(command, stdout=log, stderr=log)
+
+
+def make_rust_home() -> None:
+    """With a key of its own, which is no validator's."""
+    base = NODES["rust"]
+    run(NIBID, "init", "follower", "--chain-id", CHAIN, "--home", RUST)
+    config = RUST / "config"
+    shutil.copy(GO / "config/genesis.json", config)
+    peer = ask("go", "status")["node_info"]["id"]
+    (config / "config.toml").write_text(
+        f"moniker = 'follower'\n[rpc]\nladdr = 'tcp://127.0.0.1:{base + 657}'\n"
+        f"[p2p]\nladdr = 'tcp://127.0.0.1:{base + 656}'\n"
+        f"persistent_peers = '{peer}@127.0.0.1:{NODES['go'] + 656}'\n"
+    )
+    (config / "app.toml").write_text(
+        f"[grpc]\naddress = '127.0.0.1:{base + 90}'\n"
+        f"[api]\naddress = 'tcp://127.0.0.1:{base + 17}'\n"
+        f"[json-rpc]\nenable = true\naddress = '127.0.0.1:{base + 545}'\n"
+        f"ws-address = '127.0.0.1:{base + 546}'\n"
+    )
+
+
+def start_rust() -> subprocess.Popen:
+    log = open(HOME / "rust.log", "a")
+    return subprocess.Popen([NIBIRUD, RUST], stdout=log, stderr=log)
+
+
+def cosmos(*args: str) -> None:
+    """Sends a transaction to Go and waits until it is in a block."""
+    node = ("--node", f"tcp://127.0.0.1:{NODES['go'] + 657}", "--home", GO)
+    pay = ("--gas", "3000000", "--fees", "300000unibi", "--chain-id", CHAIN)
+    sign = ("--from", "node0", *KEYRING, "-y", "--output", "json")
+    text = run(NIBID, "tx", *args, *sign, *pay, *node)
+    sent = json.loads(text[text.index("{") :])
+    assert sent["code"] == 0, sent
+    found = wait("transaction", lambda: result(sent["txhash"]))
+    check(found["code"] == 0, f"{' '.join(args[:2])} {found.get('log', '')[:200]}")
+
+
+def result(tx_hash: str) -> Any:
+    return ask("go", f"tx?hash=0x{tx_hash}")["tx_result"]
+
+
+def query(*args: str) -> Any:
+    node = ("--node", f"tcp://127.0.0.1:{NODES['go'] + 657}", "--home", GO)
+    return json.loads(run(NIBID, "q", *args, *node, "--output", "json"))
+
+
+def ethereum(what: str, *args: str) -> str:
+    node = ("--rpc-url", f"http://127.0.0.1:{NODES['go'] + 545}")
+    pay = ("--private-key", CAST_KEY, "--async")
+    tx = run("cast", "send", *node, *pay, *args).strip()
+    # cast itself gives up if it asks before Go's index has the block.
+    receipt = ("cast", "rpc", *node, "eth_getTransactionReceipt", tx)
+    found = wait("receipt", lambda: json.loads(run(*receipt)))
+    check(found["status"] == "0x1", f"Ethereum {what}")
+    return found["contractAddress"]
+
+
+def traffic() -> None:
+    """A transfer, a contract and a call, in both virtual machines."""
+    cosmos("bank", "send", OWNER, TO, "7unibi")
+    cosmos("wasm", "store", str(WASM))
+    code = query("wasm", "list-code")["code_infos"][-1]["code_id"]
+    init = json.dumps({"verifier": OWNER, "beneficiary": TO})
+    how = ("--label", "escrow", "--no-admin", "--amount", "100unibi")
+    cosmos("wasm", "instantiate", code, init, *how)
+    contract = query("wasm", "list-contract-by-code", code)["contracts"][-1]
+    cosmos("wasm", "execute", contract, '{"release":{}}')
+    ethereum("transfer", "--value", "5000000000000", SAY)
+    made = ethereum("create", "--create", CODE)
+    ethereum("call", made)
+
+
+def follows(process: subprocess.Popen) -> None:
+    """The newest block waits for the next one."""
+    goal = height("go")
+
+    def there() -> bool:
+        if process.poll() is not None:
+            tail = (HOME / "rust.log").read_text()[-900:]
+            raise SystemExit(f"FAIL nibirud ended with {process.returncode}: {tail}")
+        return height("rust") >= goal
+
+    wait(f"block {goal} on nibirud", there)
+
+
+def shape(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {key: shape(inner) for key, inner in value.items()}
+    if isinstance(value, list):
+        return [shape(value[0])] if value else []
+    return type(value).__name__
+
+
+def compare(first: int, last: int) -> None:
+    """Each block, its hashes, and all results: gas, codes, logs, data and events."""
+    txs, bad = 0, []
+    for at in range(first, last + 1):
+        for call in ("block", "block_results", "commit"):
+            go, rust = (ask(node, f"{call}?height={at}") for node in NODES)
+            if call == "block":
+                txs += len(go["block"]["data"]["txs"])
+            if go != rust:
+                keys = [k for k in go if go[k] != rust.get(k)]
+                bad.append(f"{call} {at}: {keys}")
+    print("\n".join(bad))
+    blocks = last + 1 - first
+    check(not bad, f"{blocks} blocks equal, {first} to {last}, {txs} transactions")
+
+
+def control(process: subprocess.Popen, seeded: int) -> None:
+    code = process.wait(timeout=30)
+    text = (HOME / "rust.log").read_text()
+    print(text[-600:])
+    check(code == 1, f"nibirud ended with {code}")
+    check("wrong AppHash" in text, "it names the app hash")
+    last = re.search(r"stopped after block (\d+)", text)
+    check(last and int(last[1]) == seeded, f"it added no block to the {seeded}")
+
+
+shutil.rmtree(HOME, ignore_errors=True)
+HOME.mkdir(parents=True)
+begin = time.monotonic()
+processes = [start_go()]
+OWNER = run(
+    NIBID, "keys", "show", "node0", "-a", *KEYRING, "--home", START / "node0/nibid"
+).strip()
+try:
+    old = wait("Go node", lambda: height("go"))
+    wait("block on the flat store", lambda: height("go") > old + 3)
+    make_rust_home()
+    url = f"http://127.0.0.1:{NODES['go'] + 657}"
+    out = run(SEED, START / "trace", url, RUST).strip()
+    print(out)
+    seeded = int(out.split()[-1])
+    rust = start_rust()
+    processes.append(rust)
+    if CONTROL:
+        control(rust, seeded)
+    else:
+        wait("follower", lambda: height("rust"))
+        traffic()
+        follows(rust)
+        nets = [ask(node, "net_info") for node in NODES]
+        check(shape(nets[0]) == shape(nets[1]), "net_info has Go's fields")
+        check(nets[1]["n_peers"] == "1", "nibirud has one peer")
+        wait(
+            "end of the catching up",
+            lambda: not ask("rust", "status")["sync_info"]["catching_up"],
+        )
+
+        rust.terminate()
+        check(rust.wait(timeout=30) == 0, "nibirud stopped with 0")
+        traffic()
+        rust = start_rust()
+        processes.append(rust)
+        wait("follower after the restart", lambda: height("rust"))
+        traffic()
+        follows(rust)
+        compare(seeded + 1, height("rust") - 1)
+        check(rust.poll() is None, "nibirud still runs")
+finally:
+    for process in reversed(processes):
+        process.terminate()
+        process.wait(timeout=30)
+print(f"{failures} failed, {time.monotonic() - begin:.0f} s")
+sys.exit(failures > 0)

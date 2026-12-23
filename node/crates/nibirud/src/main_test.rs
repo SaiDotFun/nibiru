@@ -426,15 +426,18 @@ fn refusal(home: &Path) -> String {
     why
 }
 
-/// A home whose node follows a peer that does not answer.
-fn follow_nobody(home: &Path) {
-    let id = "ab".repeat(20);
+/// Makes the node of a home follow a peer, and accept peers at `laddr`.
+fn follow(home: &Path, laddr: &str, peer: &str) {
     let config = format!(
         "[rpc]\nladdr = 'tcp://127.0.0.1:0'\n\
-         [p2p]\nladdr = 'tcp://127.0.0.1:0'\n\
-         persistent_peers = '{id}@127.0.0.1:1'"
+         [p2p]\nladdr = 'tcp://{laddr}'\npersistent_peers = '{peer}'"
     );
     std::fs::write(home.join("config/config.toml"), config).unwrap();
+}
+
+/// Makes it follow a peer that does not answer. It still serves its own blocks.
+fn follow_nobody(home: &Path, laddr: &str) {
+    follow(home, laddr, &format!("{}@127.0.0.1:1", "ab".repeat(20)));
 }
 
 #[test]
@@ -446,7 +449,7 @@ fn a_follower_serves_what_it_has_and_takes_no_transactions() {
     node.send(&a.send(0, &b, 5), &b, "5");
     let height = node.stop();
 
-    follow_nobody(home.path());
+    follow_nobody(home.path(), "127.0.0.1:0");
     let node = Running::start(home.path());
     assert_eq!(node.height, height);
     assert_eq!(node.balance(&b), "5");
@@ -458,6 +461,82 @@ fn a_follower_serves_what_it_has_and_takes_no_transactions() {
     let error = get(&url)["error"].to_string();
     assert!(error.contains("only follows the chain"), "{error}");
     assert_eq!(node.stop(), height);
+}
+
+/// Waits until `node` has the block, and returns that block.
+fn block(node: &Running, height: i64) -> Value {
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        let found = node.rpc(&format!("block?height={height}"));
+        if found.is_object() {
+            return found;
+        }
+        assert!(Instant::now() < end, "no block {height}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// One home makes blocks alone and then serves them, the other follows it.
+#[test]
+fn follows_another_nibirud() {
+    let (from, to) =
+        (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = (Wallet::new(1), Wallet::new(2).address());
+    write_home(from.path(), CHAIN, &[&a]);
+    write_home(to.path(), CHAIN, &[&a]);
+    let config = from.path().join("config/config.toml");
+    let alone = std::fs::read(&config).unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let laddr = port.local_addr().unwrap().to_string();
+    drop(port);
+
+    let mut next = 1;
+    for (sequence, amount, balance) in [(0, 5, "5"), (1, 7, "12")] {
+        std::fs::write(&config, &alone).unwrap();
+        let node = Running::start(from.path());
+        node.send(&a.send(sequence, &b, amount), &b, balance);
+        // The follower lacks the last block, which has no successor.
+        let sent = node.rpc("status")["sync_info"]["latest_block_height"]
+            .as_str()
+            .unwrap()
+            .parse::<i64>()
+            .unwrap();
+        block(&node, sent + 2);
+        let last = node.stop() - 1;
+
+        follow_nobody(from.path(), &laddr);
+        let served = Running::start(from.path());
+        let key = from.path().join("config/node_key.json");
+        let id = hex::encode(NodeKey::load(&key).unwrap().0.public().address());
+        follow(to.path(), "127.0.0.1:0", &format!("{id}@{laddr}"));
+        let node = Running::start(to.path());
+        assert!(node.height >= next - 1);
+        block(&node, last);
+        for height in next..=last {
+            assert_eq!(block(&node, height), block(&served, height));
+            let results = format!("block_results?height={height}");
+            assert_eq!(node.rpc(&results), served.rpc(&results));
+        }
+        assert_eq!(node.balance(&b), balance);
+        assert_eq!(node.rpc("net_info")["n_peers"], "1");
+        assert_eq!(node.stop(), last);
+        next = last + 1;
+        served.stop();
+    }
+
+    // With another state its application disagrees with the chain.
+    let other = tempfile::tempdir().unwrap();
+    write_home(other.path(), CHAIN, &[&a, &Wallet::new(3)]);
+    let served = Running::start(from.path());
+    std::fs::copy(
+        to.path().join("config/config.toml"),
+        other.path().join("config/config.toml"),
+    )
+    .unwrap();
+    let why = refusal(other.path());
+    assert!(why.contains("after block 1: "), "{why}");
+    assert!(why.contains("wrong AppHash"), "{why}");
+    served.stop();
 }
 
 #[test]
@@ -480,7 +559,7 @@ fn a_follower_whose_index_refuses_ends() {
     std::fs::remove_dir_all(&data).unwrap();
     std::fs::rename(&old, &data).unwrap();
 
-    follow_nobody(home.path());
+    follow_nobody(home.path(), "127.0.0.1:0");
     let why = refusal(home.path());
     assert!(why.contains("Delete the index"), "{why}");
 }

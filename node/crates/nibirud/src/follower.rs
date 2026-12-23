@@ -53,8 +53,13 @@ impl Follower {
         loop {
             tokio::select! {
                 ended = self.node.wait() => {
-                    ended?;
-                    return Err("block sync ended".into());
+                    let state = self.node.store.state()?;
+                    let last = state.map_or(0, |s| s.last_block_height);
+                    let why = ended.err().unwrap_or("it ended".into());
+                    return Err(format!(
+                        "block sync stopped after block {last}: {why}"
+                    )
+                    .into());
                 }
                 _ = &mut stop => return self.node.stop().await,
                 _ = ticks.tick() => {
