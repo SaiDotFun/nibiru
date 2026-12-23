@@ -69,6 +69,15 @@ func decode(raw []byte) (n Node, sum [sha256.Size]byte, ok bool) {
 	return n, sha256.Sum256(preimage), len(rest) == 0
 }
 
+// LeafHash is the hash of the leaf that holds a record last written at version.
+func LeafHash(version int64, key, value []byte) [sha256.Size]byte {
+	preimage := binary.AppendVarint(make([]byte, 0, 128), 0) // height
+	preimage = binary.AppendVarint(preimage, 1)              // size
+	preimage = binary.AppendVarint(preimage, version)
+	valueHash := sha256.Sum256(value)
+	return sha256.Sum256(appendBytes(appendBytes(preimage, key), valueHash[:]))
+}
+
 func appendBytes(dst, b []byte) []byte {
 	return append(binary.AppendUvarint(dst, uint64(len(b))), b...)
 }

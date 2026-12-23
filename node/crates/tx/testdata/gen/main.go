@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	nibiruapp "github.com/NibiruChain/nibiru/v2/app"
+	"github.com/NibiruChain/nibiru/v2/app/appconst"
 	"github.com/NibiruChain/nibiru/v2/eth"
 	cryptocodec "github.com/NibiruChain/nibiru/v2/eth/crypto/codec"
 	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
@@ -94,9 +95,11 @@ func main() {
 	perMessage := flag.Int("n", 3, "transactions per message type")
 	mutations := flag.Int("mutations", 300, "changed copies of those transactions")
 	ethereum := flag.Int("eth", 200, "Ethereum messages")
+	addresses := flag.Int("addresses", 200, "random address texts")
 	seed := flag.Int64("seed", 1, "random seed")
 	text := flag.Bool("text", false, "keep sign bytes instead of their hash")
 	out := flag.String("out", filepath.Join(dir, "testdata/vectors.json"), "vector file")
+	in := flag.String("in", "", "use the transactions that mainnet.py wrote to this file")
 	flag.Parse()
 
 	cfg := encodingConfig()
@@ -108,8 +111,25 @@ func main() {
 	})
 
 	g := &gen{rng: rand.New(rand.NewSource(*seed)), cfg: cfg, schema: s, text: *text}
+	var txs []Vector
+	var eths []EthVector
+	texts := []addressText{}
+	if *in != "" {
+		g.chain = appconst.ETH_CHAIN_ID_MAINNET
+		bz, err := os.ReadFile(*in)
+		must(err)
+		raw := []RawTx{}
+		must(json.Unmarshal(bz, &raw))
+		txs, eths = g.realVectors(raw)
+	} else {
+		g.chain = appconst.ETH_CHAIN_ID_DEFAULT
+		txs, eths = g.vectors(*perMessage, *mutations), g.ethVectors(*ethereum)
+		texts = g.addressTexts(*addresses)
+	}
 	writeLines(*out, "{", "}", []string{
-		`"txs": ` + list(g.vectors(*perMessage, *mutations)),
-		`"eth": ` + list(g.ethVectors(*ethereum)),
+		`"eth_chain": ` + line(g.chain),
+		`"txs": ` + list(txs),
+		`"eth": ` + list(eths),
+		`"addresses": ` + list(texts),
 	})
 }

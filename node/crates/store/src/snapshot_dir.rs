@@ -27,7 +27,10 @@ impl Snapshots {
     pub fn open(dir: impl Into<PathBuf>) -> Result<Self> {
         let dir = dir.into();
         fs::create_dir_all(&dir).map_err(db_err)?;
-        Ok(Self { dir, chunk_size: CHUNK_SIZE })
+        Ok(Self {
+            dir,
+            chunk_size: CHUNK_SIZE,
+        })
     }
 
     /// Writes a snapshot of the view's height. `extensions` adds what the
@@ -38,7 +41,8 @@ impl Snapshots {
         extensions: impl FnOnce(&mut ItemWriter<ChunkWriter>) -> Result<()>,
     ) -> Result<Snapshot> {
         let staging = self.staging("create")?;
-        let mut items = ItemWriter::new(ChunkWriter::new(&staging, self.chunk_size));
+        let mut items =
+            ItemWriter::new(ChunkWriter::new(&staging, self.chunk_size));
         export(view, &mut items)?;
         extensions(&mut items)?;
         let (hash, chunk_hashes) = items.finish()?.finish().map_err(db_err)?;
@@ -57,14 +61,20 @@ impl Snapshots {
     pub fn list(&self) -> Result<Vec<Snapshot>> {
         let mut out = Vec::new();
         for height in self.heights()? {
-            let info = fs::read(self.dir.join(height.to_string()).join(INFO)).map_err(db_err)?;
+            let info = fs::read(self.dir.join(height.to_string()).join(INFO))
+                .map_err(db_err)?;
             out.push(Snapshot::decode(&info[..]).map_err(db_err)?);
         }
         Ok(out)
     }
 
     /// One chunk, or `None` if this node does not have it.
-    pub fn load_chunk(&self, height: u64, format: u32, chunk: u32) -> Result<Option<Vec<u8>>> {
+    pub fn load_chunk(
+        &self,
+        height: u64,
+        format: u32,
+        chunk: u32,
+    ) -> Result<Option<Vec<u8>>> {
         if format != FORMAT {
             return Ok(None);
         }
@@ -80,7 +90,8 @@ impl Snapshots {
         for height in self.heights()?.into_iter().skip(keep) {
             // Renamed first, so that a crash cannot leave half a snapshot listed.
             let gone = self.staging("prune")?;
-            fs::rename(self.dir.join(height.to_string()), gone.join("old")).map_err(db_err)?;
+            fs::rename(self.dir.join(height.to_string()), gone.join("old"))
+                .map_err(db_err)?;
             fs::remove_dir_all(gone).map_err(db_err)?;
         }
         Ok(())
@@ -89,17 +100,31 @@ impl Snapshots {
     /// Starts restoring an offered snapshot, replacing an unfinished restore.
     pub fn restore(&self, snapshot: Snapshot) -> Result<Restore> {
         if snapshot.format != FORMAT {
-            return Err(Error::Unsupported(format!("snapshot format {}", snapshot.format)));
+            return Err(Error::Unsupported(format!(
+                "snapshot format {}",
+                snapshot.format
+            )));
         }
-        let hashes = snapshot.metadata.as_ref().map_or(0, |m| m.chunk_hashes.len());
-        if snapshot.height == 0 || hashes == 0 || hashes != snapshot.chunks as usize {
+        let hashes = snapshot
+            .metadata
+            .as_ref()
+            .map_or(0, |m| m.chunk_hashes.len());
+        if snapshot.height == 0
+            || hashes == 0
+            || hashes != snapshot.chunks as usize
+        {
             return Err(invalid(format!(
                 "height {}, {} chunks and {hashes} chunk hashes",
                 snapshot.height, snapshot.chunks
             )));
         }
         let staging = self.staging("restore")?;
-        Ok(Restore { dir: self.dir.clone(), staging, snapshot, received: 0 })
+        Ok(Restore {
+            dir: self.dir.clone(),
+            staging,
+            snapshot,
+            received: 0,
+        })
     }
 
     fn heights(&self) -> Result<Vec<u64>> {
@@ -116,7 +141,9 @@ impl Snapshots {
     fn staging(&self, name: &str) -> Result<PathBuf> {
         let path = self.dir.join(format!("{name}.tmp"));
         match fs::remove_dir_all(&path) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(db_err(e)),
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                return Err(db_err(e))
+            }
             _ => fs::create_dir(&path).map_err(db_err)?,
         }
         Ok(path)
@@ -152,15 +179,26 @@ impl Restore {
     /// Takes the next chunk in order. Returns whether it was the last. A chunk
     /// with a wrong hash is refused and can be sent again.
     pub fn add_chunk(&mut self, bytes: &[u8]) -> Result<bool> {
-        let hashes = &self.snapshot.metadata.as_ref().expect("checked").chunk_hashes;
+        let hashes = &self
+            .snapshot
+            .metadata
+            .as_ref()
+            .expect("checked")
+            .chunk_hashes;
         let want = hashes
             .get(self.received as usize)
             .ok_or_else(|| invalid("already has every chunk"))?;
         if Sha256::digest(bytes)[..] != want[..] {
-            return Err(invalid(format!("chunk {} has a wrong hash", self.received)));
+            return Err(invalid(format!(
+                "chunk {} has a wrong hash",
+                self.received
+            )));
         }
-        let mut file = File::create(chunk_path(&self.staging, self.received)).map_err(db_err)?;
-        file.write_all(bytes).and_then(|()| file.sync_all()).map_err(db_err)?;
+        let mut file = File::create(chunk_path(&self.staging, self.received))
+            .map_err(db_err)?;
+        file.write_all(bytes)
+            .and_then(|()| file.sync_all())
+            .map_err(db_err)?;
         self.received += 1;
         Ok(self.received == self.snapshot.chunks)
     }
@@ -174,9 +212,16 @@ impl Restore {
         extensions: impl FnOnce(&mut ItemReader<ChunkReader>) -> Result<()>,
     ) -> Result<()> {
         if self.received != self.snapshot.chunks {
-            return Err(invalid(format!("only {} chunks arrived", self.received)));
+            return Err(invalid(format!(
+                "only {} chunks arrived",
+                self.received
+            )));
         }
-        let chunks = ChunkReader { dir: self.staging.clone(), next: 0, open: None };
+        let chunks = ChunkReader {
+            dir: self.staging.clone(),
+            next: 0,
+            open: None,
+        };
         let mut items = ItemReader::new(chunks);
         store.restore(self.snapshot.height, app_hash, &mut items, extensions)?;
         publish(&self.dir, &self.staging, &self.snapshot)
@@ -200,7 +245,13 @@ pub struct ChunkWriter {
 impl ChunkWriter {
     fn new(dir: &Path, size: usize) -> Self {
         let (whole, hashes) = (Sha256::new(), Vec::new());
-        Self { dir: dir.into(), size, open: None, whole, hashes }
+        Self {
+            dir: dir.into(),
+            size,
+            open: None,
+            whole,
+            hashes,
+        }
     }
 
     fn close(&mut self) -> io::Result<()> {
@@ -220,11 +271,16 @@ impl ChunkWriter {
 
 impl Write for ChunkWriter {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        if self.open.as_ref().is_some_and(|(_, len, _)| *len == self.size) {
+        if self
+            .open
+            .as_ref()
+            .is_some_and(|(_, len, _)| *len == self.size)
+        {
             self.close()?;
         }
         if self.open.is_none() {
-            let file = File::create(chunk_path(&self.dir, self.hashes.len() as u32))?;
+            let file =
+                File::create(chunk_path(&self.dir, self.hashes.len() as u32))?;
             self.open = Some((file, 0, Sha256::new()));
         }
         let (file, len, hash) = self.open.as_mut().expect("opened above");

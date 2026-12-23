@@ -39,17 +39,27 @@ pub trait Application: Send + Sync + 'static {
     fn check_tx(&self, request: RequestCheckTx) -> Result<ResponseCheckTx>;
 
     // Consensus connection.
-    fn init_chain(&self, request: RequestInitChain) -> Result<ResponseInitChain>;
-    fn finalize_block(&self, request: RequestFinalizeBlock) -> Result<ResponseFinalizeBlock>;
+    fn init_chain(&self, request: RequestInitChain)
+        -> Result<ResponseInitChain>;
+    fn finalize_block(
+        &self,
+        request: RequestFinalizeBlock,
+    ) -> Result<ResponseFinalizeBlock>;
     fn commit(&self, request: RequestCommit) -> Result<ResponseCommit>;
 
     /// Keeps the mempool's order and drops what does not fit in the block.
-    fn prepare_proposal(&self, request: RequestPrepareProposal) -> Result<ResponsePrepareProposal> {
+    fn prepare_proposal(
+        &self,
+        request: RequestPrepareProposal,
+    ) -> Result<ResponsePrepareProposal> {
         let txs = fit_txs(request.txs, request.max_tx_bytes);
         Ok(ResponsePrepareProposal { txs })
     }
 
-    fn process_proposal(&self, _: RequestProcessProposal) -> Result<ResponseProcessProposal> {
+    fn process_proposal(
+        &self,
+        _: RequestProcessProposal,
+    ) -> Result<ResponseProcessProposal> {
         Ok(ResponseProcessProposal {
             status: response_process_proposal::ProposalStatus::Accept.into(),
         })
@@ -70,17 +80,26 @@ pub trait Application: Send + Sync + 'static {
 
     // Snapshot connection. The defaults offer no snapshots and refuse to
     // restore one.
-    fn list_snapshots(&self, _: RequestListSnapshots) -> Result<ResponseListSnapshots> {
+    fn list_snapshots(
+        &self,
+        _: RequestListSnapshots,
+    ) -> Result<ResponseListSnapshots> {
         Ok(Default::default())
     }
 
-    fn offer_snapshot(&self, _: RequestOfferSnapshot) -> Result<ResponseOfferSnapshot> {
+    fn offer_snapshot(
+        &self,
+        _: RequestOfferSnapshot,
+    ) -> Result<ResponseOfferSnapshot> {
         Ok(ResponseOfferSnapshot {
             result: response_offer_snapshot::Result::Abort.into(),
         })
     }
 
-    fn load_snapshot_chunk(&self, _: RequestLoadSnapshotChunk) -> Result<ResponseLoadSnapshotChunk> {
+    fn load_snapshot_chunk(
+        &self,
+        _: RequestLoadSnapshotChunk,
+    ) -> Result<ResponseLoadSnapshotChunk> {
         Ok(Default::default())
     }
 
