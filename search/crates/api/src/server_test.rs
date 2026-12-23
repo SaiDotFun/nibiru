@@ -63,7 +63,7 @@ const FAST: Limits =
     Limits { connections: 16, searches: 2, search_time: Duration::from_secs(5) };
 
 async fn start(dir: &Path, blocks: &[BlockRecord], limits: Limits, node: &str) -> u16 {
-    let store = Store::open_redb(dir.join("index"), 1 << 20).unwrap();
+    let store = Store::open_fjall(dir.join("index"), 1 << 20).unwrap();
     store.append(blocks).unwrap();
     let progress = Arc::new(Progress::default());
     progress.saw(blocks.last().map_or(0, |b| b.height));
@@ -259,7 +259,9 @@ async fn quotes_in_a_url_need_no_escapes() {
     }
     stream.read_to_string(&mut replies).await.unwrap();
     assert_eq!(replies.matches("HTTP/1.1 200").count(), 3, "{replies}");
-    assert_eq!(replies.matches(r#""total_count":"2""#).count(), 2, "{replies}");
+    // "again" is at heights 1 and 3, and only its last inclusion counts.
+    assert_eq!(replies.matches(r#""total_count":"2""#).count(), 1, "{replies}");
+    assert_eq!(replies.matches(r#""total_count":"1""#).count(), 1, "{replies}");
     assert!(replies.contains(r#""id":"\u003c\"é\u003e""#), "{replies}");
 }
 
@@ -336,3 +338,6 @@ async fn blocks_and_proofs_come_from_the_node_for_one_page() {
     let (status, _) = get(port, &format!("/tx?hash=0x{hash}&prove=true")).await;
     assert_eq!(status, 500);
 }
+
+#[path = "limits_test.rs"]
+mod limits;

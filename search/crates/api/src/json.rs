@@ -175,3 +175,7 @@ fn prove(leaves: &[Hash], index: usize, aunts: &mut Vec<Hash>) -> Hash {
         inner(aunt, node)
     }
 }
+
+#[cfg(test)]
+#[path = "json_test.rs"]
+mod tests;

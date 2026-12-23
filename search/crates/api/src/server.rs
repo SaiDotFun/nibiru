@@ -211,7 +211,7 @@ impl<E: Engine + 'static> Server<E> {
     /// really ends, even if the client leaves.
     async fn call(self: Arc<Self>, method: &'static Method, args: Args) -> Result<String, Failure> {
         let limit = self.limits.search_time;
-        let place = if method.search {
+        let place = if method.needs_place(&args) {
             let wait = self.searches.clone().acquire_owned();
             match tokio::time::timeout(limit, wait).await {
                 Ok(place) => Some(place.expect("never closed")),
@@ -227,7 +227,7 @@ impl<E: Engine + 'static> Server<E> {
         let deadline = Instant::now() + limit;
         let work = tokio::task::spawn_blocking(move || {
             let _place = place;
-            self.api.call(method.name, &args, &|| {
+            self.api.call(method.name, &args, deadline, &|| {
                 if cancelled.load(Ordering::Relaxed) || Instant::now() >= deadline {
                     return Err(Error::Query("context deadline exceeded".into()));
                 }

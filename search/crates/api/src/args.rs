@@ -281,3 +281,7 @@ fn kind(value: &Value) -> &'static str {
 fn mismatch(value: &Value, go_type: &str) -> String {
     format!("json: cannot unmarshal {} into Go value of type {go_type}", kind(value))
 }
+
+#[cfg(test)]
+#[path = "args_test.rs"]
+mod tests;
