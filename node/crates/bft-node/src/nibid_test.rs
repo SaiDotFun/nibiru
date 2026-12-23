@@ -6,9 +6,9 @@
 //! NIBID=/path/to/nibid cargo test -p nibiru-bft-node nibid -- --ignored
 //! ```
 
-use std::collections::hash_map::DefaultHasher;
+use std::collections::hash_map::{DefaultHasher, RandomState};
 use std::fs::{self, File};
-use std::hash::{Hash, Hasher};
+use std::hash::{BuildHasher, Hash, Hasher};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -136,9 +136,14 @@ fn run(command: &mut Command) -> String {
     String::from_utf8(stdout).unwrap().trim().into()
 }
 
+/// Its port is below those that systems give to outgoing connections, so that none
+/// of them takes it while no node listens there.
 fn free_addr() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().to_string()
+    let mut tries = (0..100).map(|_| {
+        let port = 10_000 + RandomState::new().hash_one(()) % 20_000;
+        format!("127.0.0.1:{port}")
+    });
+    tries.find(|addr| TcpListener::bind(addr).is_ok()).unwrap()
 }
 
 fn edit(path: &Path, changes: &[(&str, &str)]) {
