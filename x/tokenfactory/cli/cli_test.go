@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -53,6 +54,7 @@ func Test(t *testing.T) {
 
 // TestTokenFactory: Runs the test suite with a deterministic order.
 func (s *TestSuite) TestTokenFactory() {
+	s.ensureTestDenoms()
 	s.Run("CreateDenomTest", s.CreateDenomTest)
 	s.Run("MintBurnTest", s.MintBurnTest)
 	s.Run("ChangeAdminTest", s.ChangeAdminTest)
@@ -69,26 +71,31 @@ func (s *TestSuite) SetupSuite() {
 	s.localnetCLI = localnetCLI
 }
 
-func (s *TestSuite) CreateDenomTest() {
-	wantDenoms := []string{
-		s.ensureDenomExists("nusd"),
-		s.ensureDenomExists("stnibi"),
-		s.ensureDenomExists("stnusd"),
-		s.ensureDenomExists(localnetAdminChangeSubdenom),
+func (s *TestSuite) ensureTestDenoms() {
+	subdenoms := []string{"nusd", "stnibi", "stnusd", localnetAdminChangeSubdenom}
+	existing := s.queryCreatorDenoms()
+	var missing [][]string
+	for _, subdenom := range subdenoms {
+		if !slices.Contains(existing, s.tokenfactoryDenom(subdenom)) {
+			missing = append(missing, []string{"create-denom", subdenom})
+		}
 	}
-
+	_, err := s.localnetCLI.ExecTxBatch(cli.NewTxCmd, missing...)
+	s.Require().NoError(err)
 	denoms := s.queryCreatorDenoms()
-	for _, denom := range wantDenoms {
-		s.Require().Contains(denoms, denom)
+	for _, subdenom := range subdenoms {
+		s.Require().Contains(denoms, s.tokenfactoryDenom(subdenom))
 	}
+}
 
+func (s *TestSuite) CreateDenomTest() {
 	s.T().Log("duplicate create-denom should fail once the denom exists")
 	s.Require().Error(s.execLocalTx("create-denom", "nusd"))
 }
 
 func (s *TestSuite) MintBurnTest() {
 	creator := s.creator
-	denom := s.ensureDenomExists("nusd")
+	denom := s.tokenfactoryDenom("nusd")
 	infoResp := s.queryDenomInfo(denom)
 	s.Require().Equalf(infoResp.Admin, creator.String(),
 		"skipping mint/burn: %s admin is %s, not %s",
@@ -144,7 +151,7 @@ func (s *TestSuite) MintBurnTest() {
 
 func (s *TestSuite) ChangeAdminTest() {
 	creator := s.creator
-	denom := s.ensureDenomExists(localnetAdminChangeSubdenom)
+	denom := s.tokenfactoryDenom(localnetAdminChangeSubdenom)
 	newAdmin := "nibi1cr6tg4cjvux00pj6zjqkh6d0jzg7mksaywxyl3"
 
 	s.T().Log("query current admin")
@@ -187,30 +194,6 @@ func (s *TestSuite) tokenfactoryDenom(subdenom string) string {
 		Creator:  s.creator.String(),
 		Subdenom: subdenom,
 	}.Denom().String()
-}
-
-func (s *TestSuite) ensureDenomExists(subdenom string) string {
-	denom := s.tokenfactoryDenom(subdenom)
-	if s.hasDenom(denom) {
-		return denom
-	}
-
-	err := s.execLocalTx("create-denom", subdenom)
-	if err != nil && !s.hasDenom(denom) {
-		s.Require().NoError(err)
-	}
-	s.Require().Contains(s.queryCreatorDenoms(), denom)
-	return denom
-}
-
-func (s *TestSuite) hasDenom(denom string) bool {
-	denoms := s.queryCreatorDenoms()
-	for _, got := range denoms {
-		if got == denom {
-			return true
-		}
-	}
-	return false
 }
 
 func (s *TestSuite) queryCreatorDenoms() []string {
