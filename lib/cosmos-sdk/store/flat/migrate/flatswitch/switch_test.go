@@ -346,9 +346,23 @@ func TestGateRefusesTheSwitchHeight(t *testing.T) {
 }
 
 // A copy that lacks a block is refused, and an import of the stopped store
-// takes its place.
+// takes its place, whatever is left in the journal.
 func TestUnusableCopyIsRebuilt(t *testing.T) {
 	for name, damage := range map[string]func(*node){
+		"journal stopped early": func(n *node) {
+			// As after a failed capture: the last entry is missing for good.
+			require.NoError(n.t, n.journal.Close())
+			db, err := pebble.Open("/journal", &pebble.Options{FS: n.disk})
+			require.NoError(n.t, err)
+			it, err := db.NewIter(nil)
+			require.NoError(n.t, err)
+			require.True(n.t, it.Last())
+			require.NoError(n.t, db.Delete(it.Key(), pebble.Sync))
+			require.NoError(n.t, it.Close())
+			require.NoError(n.t, db.Close())
+			n.journal, err = journal.Open("/journal", &pebble.Options{FS: n.disk})
+			require.NoError(n.t, err)
+		},
 		"no journal": func(n *node) { require.NoError(n.t, n.journal.Reset()) },
 		"altered record": func(n *node) {
 			require.NoError(n.t, n.flat.SetSync(flat.LiveKey("wasm", []byte("extra")), []byte("x")))
@@ -362,7 +376,6 @@ func TestUnusableCopyIsRebuilt(t *testing.T) {
 
 			n.close()
 			require.NoError(t, n.disk.RemoveAll("/flat.db"))
-			require.NoError(t, n.disk.RemoveAll("/journal"))
 			require.NoError(t, n.disk.MkdirAll("/flat.db", 0o755))
 			n.open()
 			n.importAndAdopt(iavl.CommitMultiStore(), switchAt-1)

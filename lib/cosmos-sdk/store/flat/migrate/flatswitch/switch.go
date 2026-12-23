@@ -33,8 +33,8 @@ import (
 )
 
 var (
-	// ErrNotReady means the copy cannot be used. Delete it, Reset the
-	// journal, import the stopped IAVL store at U-1, and call Finish again.
+	// ErrNotReady means the copy cannot be used. Delete it, import
+	// the stopped IAVL store at U-1, and call Finish again.
 	ErrNotReady = errors.New("flatswitch: the flat copy cannot take over")
 	// ErrPassed means IAVL has committed a block that belongs to the flat store.
 	ErrPassed = errors.New("flatswitch: the IAVL store is past the switch height")
@@ -191,8 +191,12 @@ func Finish(ctx context.Context, c Copy, source Source, height int64) error {
 
 // prepare brings the copy to the source's last commit and checks it.
 func prepare(ctx context.Context, c Copy, last types.CommitID) error {
-	if err := c.Journal.Recover(last, c.Imported, c.Store.LastCommitID().Version); err != nil {
-		return err
+	// A copy imported from the stopped source needs no journal, and an old one may
+	// have a gap. Ready compares the app hashes.
+	if c.Imported.Version != last.Version {
+		if err := c.Journal.Recover(last, c.Imported, c.Store.LastCommitID().Version); err != nil {
+			return err
+		}
 	}
 	replayer := journal.NewReplayer(c.Journal, c.Store, c.Keys, c.Imported)
 	if c.Store.LastCommitID().Version < last.Version {
