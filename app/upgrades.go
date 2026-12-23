@@ -15,6 +15,8 @@ import (
 	upgradetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/upgrade/types"
 
 	"github.com/NibiruChain/nibiru/v2/app/upgrades"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
+	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 )
 
 var Upgrades = upgrades.AllUpgrades
@@ -73,7 +75,27 @@ func (app *NibiruApp) setUpgradeStoreLoaders() {
 
 	for _, u := range Upgrades {
 		if upgradeInfo.Name == u.UpgradeName {
-			app.SetStoreLoader(upgradetypes.UpgradeStoreLoader(upgradeInfo.Height, &u.StoreUpgrades))
+			app.SetStoreLoader(deletingStoreLoader(upgradeInfo.Height, &u.StoreUpgrades, app.keys))
 		}
+	}
+}
+
+// deletingStoreLoader is upgradetypes.UpgradeStoreLoader, except that at the
+// upgrade height it first mounts deleted stores this binary no longer mounts.
+// rootmulti deletes only mounted stores, and mounting them on any other
+// load would bring them back empty and change the app hash.
+func deletingStoreLoader(
+	height int64, upgrades *storetypes.StoreUpgrades, mounted map[string]*storetypes.KVStoreKey,
+) baseapp.StoreLoader {
+	loader := upgradetypes.UpgradeStoreLoader(height, upgrades)
+	return func(ms storetypes.CommitMultiStore) error {
+		if height == ms.LastCommitID().Version+1 {
+			for _, name := range upgrades.Deleted {
+				if _, ok := mounted[name]; !ok {
+					ms.MountStoreWithDB(storetypes.NewKVStoreKey(name), storetypes.StoreTypeIAVL, nil)
+				}
+			}
+		}
+		return loader(ms)
 	}
 }

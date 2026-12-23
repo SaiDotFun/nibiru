@@ -43,16 +43,19 @@ func newChainWithIBCStores(t *testing.T) dbm.DB {
 	return db
 }
 
-// TestRetireIBCStores shows how the IBC removal upgrade must treat the retired
-// stores. Deleting them at the upgrade height and simply not mounting them
-// give the same app hash, at the upgrade and after; Deleted only clears their
-// current data. A binary that still mounts them refuses to load afterwards.
+// TestRetireIBCStores checks deletingStoreLoader for the IBC retirement
+// upgrade. At the plan height it deletes the retired stores, with the same app
+// hash as never mounting them, at the upgrade and after. Before the plan height
+// it changes nothing. A binary that still mounts them refuses to load after.
 func TestRetireIBCStores(t *testing.T) {
 	deleted := &storetypes.StoreUpgrades{Deleted: retiredIBCStoreKeys}
 
-	// Upgrade binary mounts the retired stores once, with Deleted.
+	// The upgrade binary mounts only bank. Its loader for a plan at height 2
+	// mounts the retired stores and deletes them.
 	dbDelete := newChainWithIBCStores(t)
-	rs := openRetireStore(t, dbDelete, retiredIBCStoreKeys, 1, deleted)
+	rs := rootmulti.NewStore(dbDelete, log.NewNopLogger())
+	rs.MountStoreWithDB(storetypes.NewKVStoreKey("bank"), storetypes.StoreTypeIAVL, nil)
+	require.NoError(t, deletingStoreLoader(2, deleted, map[string]*storetypes.KVStoreKey{"bank": nil})(rs))
 	hashDelete := writeAndCommit(rs, "bank", []byte("balance"), []byte("2"))
 	info2, err := rs.GetCommitInfo(2)
 	require.NoError(t, err)
@@ -72,6 +75,17 @@ func TestRetireIBCStores(t *testing.T) {
 	rs = openRetireStore(t, dbUnmount, nil, 2, nil)
 	afterUnmount := writeAndCommit(rs, "bank", []byte("balance"), []byte("3"))
 	require.Equal(t, afterDelete, afterUnmount)
+
+	// Before the plan height the same loader leaves the old stores alone.
+	dbEarly := newChainWithIBCStores(t)
+	rs = openRetireStore(t, dbEarly, retiredIBCStoreKeys, 1, nil)
+	early := rootmulti.NewStore(dbEarly, log.NewNopLogger())
+	for _, name := range append([]string{"bank"}, retiredIBCStoreKeys...) {
+		early.MountStoreWithDB(storetypes.NewKVStoreKey(name), storetypes.StoreTypeIAVL, nil)
+	}
+	require.NoError(t, deletingStoreLoader(5, deleted, nil)(early))
+	require.Equal(t, rs.LastCommitID(), early.LastCommitID())
+	require.Equal(t, []byte("ibc"), early.GetKVStore(early.StoreKeysByName()["ibc"]).Get([]byte("k")))
 
 	// A binary that still mounts them cannot load after the upgrade.
 	remount := rootmulti.NewStore(dbDelete, log.NewNopLogger())

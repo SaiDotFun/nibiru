@@ -2,6 +2,7 @@ package app
 
 import (
 	"github.com/NibiruChain/nibiru/v2/app/ibclegacy"
+	"github.com/NibiruChain/nibiru/v2/app/upgrades"
 	codectypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec/types"
 )
 
@@ -20,17 +21,5 @@ func registerRetiredIBCTypes(registry codectypes.InterfaceRegistry) {
 	ibclegacy.RegisterInterfaces(registry)
 }
 
-// retiredIBCStoreKeys are the stores the IBC removal upgrade deletes. The
-// upgrade binary must mount them only when it loads at the upgrade height,
-// with them listed in StoreUpgrades.Deleted: rootmulti deletes a store only
-// while it is mounted, and a store mounted again on a later restart would come
-// back empty and change the app hash.
-var retiredIBCStoreKeys = []string{
-	retiredIBCTransferModule, // transfer
-	deprecatedIBCFeeStoreKey, // feeibc
-	"ibc",
-	"icahost",
-	"icacontroller",
-	"08-wasm",
-	"capability",
-}
+// retiredIBCStoreKeys are the stores the IBC retirement upgrade deletes.
+var retiredIBCStoreKeys = upgrades.UpgradeIBCRetirement.StoreUpgrades.Deleted
