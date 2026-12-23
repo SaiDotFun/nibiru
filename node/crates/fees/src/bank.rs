@@ -12,11 +12,11 @@ use crate::{
     DENOM_UNIBI,
 };
 
-const STORE: &str = "bank";
+pub(crate) const STORE: &str = "bank";
 /// Cleared every block. The commit step must not hash or persist it.
 const TRANSIENT_STORE: &str = "transient_bank";
-const SUPPLY: &[u8] = &[0x00];
-const BALANCES: &[u8] = &[0x02];
+pub(crate) const SUPPLY: &[u8] = &[0x00];
+pub(crate) const BALANCES: &[u8] = &[0x02];
 const DENOM_ADDRESS: &[u8] = &[0x03];
 const WEI_REMAINDER: &[u8] = &[15];
 const WEI_BLOCK_DELTA: &[u8] = &[16];
@@ -177,7 +177,7 @@ impl Bank for NativeBank {
 }
 
 impl NativeBank {
-    fn sub_coins(
+    pub(crate) fn sub_coins(
         &self,
         store: &mut dyn KvWrite,
         addr: &[u8],
@@ -204,7 +204,7 @@ impl NativeBank {
         Ok(coins_event("coin_spent", "spender", addr, coins))
     }
 
-    fn add_coins(&self, store: &mut dyn KvWrite, addr: &[u8], coins: &[Coin]) -> Result<Event> {
+    pub(crate) fn add_coins(&self, store: &mut dyn KvWrite, addr: &[u8], coins: &[Coin]) -> Result<Event> {
         validate_coins(coins).map_err(|_| sdk::invalid_coins(coins_to_string(coins)))?;
         for coin in coins {
             let balance = self
@@ -312,7 +312,7 @@ fn has_unibi(coins: &[Coin]) -> bool {
     coins.iter().any(|c| c.denom == DENOM_UNIBI)
 }
 
-fn event(kind: &str, attributes: &[(&str, &str)]) -> Event {
+pub(crate) fn event(kind: &str, attributes: &[(&str, &str)]) -> Event {
     Event {
         kind: kind.to_string(),
         attributes: attributes.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),

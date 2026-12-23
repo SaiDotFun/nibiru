@@ -1,5 +1,6 @@
 // Command gen writes bank.json: operations applied to the Go bank keeper, with
-// the events, error and store changes of each one. Run from the repo root:
+// the events, error and store changes of each one, then bank messages and
+// queries through the Go routers. Run from the repo root:
 //
 //	go run ./node/crates/fees/testdata/gen > node/crates/fees/testdata/bank.json
 package main
@@ -135,6 +136,7 @@ func unhex(s string) []byte {
 
 func main() {
 	chain, ctx := testapp.NewNibiruTestAppAndContext()
+	moduleCtx, _ := ctx.CacheContext()
 	module := hex.EncodeToString(chain.AccountKeeper.GetModuleAccount(ctx, evm.ModuleName).GetAddress())
 	addr := func(b byte, n int) sdk.AccAddress {
 		out := make(sdk.AccAddress, n)
@@ -212,7 +214,9 @@ func main() {
 	}
 
 	enc := json.NewEncoder(os.Stdout)
-	if err := enc.Encode(map[string]any{"initial": initial, "steps": steps}); err != nil {
+	if err := enc.Encode(map[string]any{
+		"initial": initial, "steps": steps, "module": moduleVectors(chain, moduleCtx),
+	}); err != nil {
 		panic(err)
 	}
 }

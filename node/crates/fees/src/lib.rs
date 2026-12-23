@@ -11,6 +11,7 @@ mod error;
 mod fee;
 mod gas;
 mod keys;
+mod module;
 
 pub use account::{module_address, Account, Accounts, EthAccount, FEE_COLLECTOR};
 pub use bank::{take_wei_block_delta, Bank, NativeBank, WEI_PER_UNIBI};
@@ -18,5 +19,9 @@ pub use coin::{coins_to_string, validate_coins, validate_denom, Coin, DENOM_UNIB
 pub use fee::*;
 pub use gas::{GasKv, TxGas};
 pub use error::{sdk, Error, Result};
+pub use module::{AuthModule, BankModule, MSG_MULTI_SEND, MSG_SEND};
 pub use keys::{bech32_address, parse_bech32_address};
 pub use ruint::aliases::U256;
+
+#[cfg(test)]
+mod testutil;

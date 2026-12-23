@@ -121,10 +121,11 @@ mod go_vectors {
     use serde::Deserialize;
 
     use super::*;
+    use crate::testutil::{self, apply, Changes, JsonEvent};
 
     #[derive(Deserialize)]
     struct File {
-        initial: BTreeMap<String, String>,
+        initial: Changes,
         steps: Vec<Step>,
     }
 
@@ -132,12 +133,6 @@ mod go_vectors {
     struct JsonCoin {
         denom: String,
         amount: String,
-    }
-
-    #[derive(Deserialize)]
-    struct JsonEvent {
-        kind: String,
-        attributes: Vec<(String, String)>,
     }
 
     #[derive(Deserialize)]
@@ -153,13 +148,8 @@ mod go_vectors {
         code: u32,
         log: String,
         events: Vec<JsonEvent>,
-        changes: BTreeMap<String, Option<String>>,
+        changes: Changes,
         delta: String,
-    }
-
-    fn state_key(text: &str) -> Vec<u8> {
-        let (store, key) = text.split_once('/').unwrap();
-        store_key(store, &hex::decode(key).unwrap())
     }
 
     fn delta(s: &MemStore) -> String {
@@ -175,9 +165,8 @@ mod go_vectors {
     #[test]
     fn matches_the_go_bank_keeper() {
         let file: File = serde_json::from_str(include_str!("../testdata/bank.json")).unwrap();
-        let mut state = MemStore(
-            file.initial.iter().map(|(k, v)| (state_key(k), hex::decode(v).unwrap())).collect(),
-        );
+        let mut state = MemStore::default();
+        apply(&mut state, &file.initial);
         let bank = NativeBank;
         for (i, step) in file.steps.iter().enumerate() {
             let (from, to) = (hex::decode(&step.from).unwrap(), hex::decode(&step.to).unwrap());
@@ -206,22 +195,12 @@ mod go_vectors {
                 Err(e) => panic!("{label}: {e}"),
                 Ok(events) => {
                     assert_eq!(step.code, 0, "{label}: Go failed with {}", step.log);
-                    let want: Vec<Event> = step
-                        .events
-                        .iter()
-                        .map(|e| Event { kind: e.kind.clone(), attributes: e.attributes.clone() })
-                        .collect();
-                    assert_eq!(events, want, "{label}");
+                    assert_eq!(events, testutil::events(&step.events), "{label}");
                 }
             }
-            let mut want = persistent(&state);
-            for (k, v) in &step.changes {
-                match v {
-                    Some(v) => want.insert(state_key(k), hex::decode(v).unwrap()),
-                    None => want.remove(&state_key(k)),
-                };
-            }
-            assert!(persistent(&s) == want, "{label}: state differs");
+            let mut want = state.clone();
+            apply(&mut want, &step.changes);
+            assert!(persistent(&s) == persistent(&want), "{label}: state differs");
             assert_eq!(delta(&s), step.delta, "{label}");
             state = s;
         }

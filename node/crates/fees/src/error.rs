@@ -74,6 +74,7 @@ pub mod sdk {
         too_many_signatures = 14, "maximum number of signatures exceeded";
         no_signatures = 15, "no signatures supplied";
         invalid_request = 18, "invalid request";
+        key_not_found = 22, "key not found";
         invalid_signer = 24, "tx intended signer does not match the given signer";
         invalid_type = 29, "invalid type";
         tx_timeout_height = 30, "tx timeout height";
@@ -81,6 +82,11 @@ pub mod sdk {
         wrong_sequence = 32, "incorrect account sequence";
         not_supported = 37, "feature not supported";
         invalid_gas_limit = 41, "invalid gas limit";
+    }
+
+    /// A Go panic, which `runTx` turns into this code.
+    pub fn panicked(message: impl std::fmt::Display) -> Error {
+        Error::Abci { codespace: "undefined", code: 111222, log: format!("{message}: panic") }
     }
 
     /// An error Go creates without registering a code.

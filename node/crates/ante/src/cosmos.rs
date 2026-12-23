@@ -16,7 +16,7 @@ use nibiru_std::proto::cosmos::gov::v1::MsgSubmitProposal;
 use nibiru_std::proto::cosmos::staking::v1beta1::{MsgCreateValidator, MsgEditValidator};
 use prost::Message;
 
-use crate::keys::{address, amino_bytes, from_any, panicked, to_any, verify_single};
+use crate::keys::{address, amino_bytes, from_any, to_any, verify_single};
 use crate::sudo::zero_gas_actors;
 use crate::{reject_quarantined, validate_contract_json, Admitted, AnteCtx, Mode, Outcome};
 
@@ -74,7 +74,7 @@ fn run(
     tx.messages.iter().try_for_each(guard_authz)?;
 
     // Go reads the gas limit here, before any check that a fee exists.
-    let fee = tx.fee.as_ref().ok_or_else(|| panicked("nil pointer dereference"))?;
+    let fee = tx.fee.as_ref().ok_or_else(|| sdk::panicked("nil pointer dereference"))?;
     let gas_limit = fee.gas_limit;
     let unmetered = simulate || height == 0;
     *gas = if unmetered { TxGas::unbounded(u64::MAX) } else { TxGas::finite(gas_limit) };
@@ -105,7 +105,7 @@ fn run(
     check_contract_json(&tx.messages)?;
     let granter = match fee.granter.as_str() {
         "" => None,
-        text => Some(parse_bech32_address(text).map_err(|e| panicked(&e.to_string()))?),
+        text => Some(parse_bech32_address(text).map_err(|e| sdk::panicked(e))?),
     };
     if let Some(granter) = &granter {
         reject_quarantined(ctx.block, granter)?;
@@ -157,7 +157,7 @@ fn run(
                 check_min_gas_prices(ctx.min_gas_prices, &coins, gas_limit)?;
             }
             if gas_limit == 0 && !coins.is_empty() {
-                return Err(panicked("division by zero"));
+                return Err(sdk::panicked("division by zero"));
             }
             admitted.priority = cosmos_priority(&coins, gas_limit);
         }
@@ -170,7 +170,7 @@ fn run(
 
     // Keys: an account learns its key from its first transaction.
     if tx.signer_infos.len() > signers.len() {
-        return Err(panicked("index out of range"));
+        return Err(sdk::panicked("index out of range"));
     }
     for (i, info) in tx.signer_infos.iter().enumerate() {
         let key = match &info.public_key {
@@ -572,7 +572,7 @@ fn consume_signature_gas(
             for (signature, i) in set_bits(bit_array)?.into_iter().enumerate() {
                 let (Some(key), Some(data)) = (keys.get(i), signatures.get(signature))
                 else {
-                    return Err(panicked("index out of range"));
+                    return Err(sdk::panicked("index out of range"));
                 };
                 consume_signature_gas(kv, Some(key), Some(data), params, false)?;
             }
@@ -624,7 +624,7 @@ fn bit_count(bits: &BitArray) -> i64 {
 fn set_bits(bits: &BitArray) -> Result<Vec<usize>> {
     let count = usize::try_from(bit_count(bits)).unwrap_or(0);
     if count > bits.elems.len() * 8 {
-        return Err(panicked("index out of range"));
+        return Err(sdk::panicked("index out of range"));
     }
     Ok((0..count).filter(|i| bits.elems[i / 8] >> (7 - i % 8) & 1 == 1).collect())
 }

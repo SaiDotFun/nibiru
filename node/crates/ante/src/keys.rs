@@ -3,7 +3,7 @@
 use k256::ecdsa::signature::hazmat::PrehashVerifier;
 use k256::elliptic_curve::ops::Reduce;
 use k256::elliptic_curve::sec1::ToEncodedPoint;
-use nibiru_node_fees::{Error, Result};
+use nibiru_node_fees::{sdk, Error, Result};
 use nibiru_node_tx::PubKey;
 use prost::Message;
 use prost_types::Any;
@@ -66,11 +66,6 @@ pub(crate) fn from_any(any: &Any) -> Result<PubKey> {
     })
 }
 
-/// A Go panic in the checks, which `runTx` turns into this code.
-pub(crate) fn panicked(message: &str) -> Error {
-    Error::Abci { codespace: "undefined", code: 111222, log: format!("{message}: panic") }
-}
-
 /// The account address that a key controls. Empty for an Ethereum key that is
 /// not on the curve, as in Go.
 pub fn address(key: &PubKey) -> Result<Vec<u8>> {
@@ -80,7 +75,7 @@ pub fn address(key: &PubKey) -> Result<Vec<u8>> {
         }
         PubKey::Ed25519(k) if k.len() == 32 => Sha256::digest(k)[..20].to_vec(),
         PubKey::Secp256k1(_) | PubKey::Ed25519(_) => {
-            return Err(panicked("length of pubkey is incorrect"))
+            return Err(sdk::panicked("length of pubkey is incorrect"))
         }
         PubKey::Secp256r1(k) => {
             let kind = Sha256::digest(&SECP256R1[1..]);
@@ -115,7 +110,7 @@ pub(crate) fn amino_bytes(key: &PubKey) -> Result<Vec<u8>> {
             ([0x22, 0xC1, 0xF7, 0xE2], body)
         }
         PubKey::Secp256r1(_) | PubKey::EthSecp256k1(_) => {
-            return Err(panicked("public key type is not registered for amino"))
+            return Err(sdk::panicked("public key type is not registered for amino"))
         }
     };
     Ok([&prefix[..], &body].concat())

@@ -3,6 +3,7 @@
 use nibiru_node_types::{KvRead, KvWrite};
 use nibiru_std::proto::cosmos::auth::v1beta1::{BaseAccount, ModuleAccount};
 use prost::Message;
+use prost_types::Any;
 use sha2::{Digest, Sha256};
 
 use crate::keys::{has, key};
@@ -18,16 +19,6 @@ pub const FEE_COLLECTOR: &str = "fee_collector";
 /// `authtypes.NewModuleAddress`.
 pub fn module_address(name: &str) -> [u8; 20] {
     Sha256::digest(name.as_bytes())[..20].try_into().expect("20 of 32 bytes")
-}
-
-/// The wrapper every account is stored in. `prost_types::Any` is the same
-/// message, but this crate needs no other type from there.
-#[derive(Clone, PartialEq, Message)]
-struct StoredAny {
-    #[prost(string, tag = "1")]
-    type_url: String,
-    #[prost(bytes = "vec", tag = "2")]
-    value: Vec<u8>,
 }
 
 /// `eth.types.v1.EthAccount`. nibiru-std has the file but does not export it.
@@ -59,8 +50,8 @@ pub enum Account {
 
 impl Account {
     fn decode(bytes: &[u8]) -> Result<Self> {
-        let any = StoredAny::decode(bytes).map_err(Error::corrupt)?;
-        let value = any.value.as_slice();
+        let any = Any::decode(bytes).map_err(Error::corrupt)?;
+        let value = &any.value[..];
         let account = match any.type_url.as_str() {
             BASE => Account::Base(BaseAccount::decode(value).map_err(Error::corrupt)?),
             MODULE => Account::Module(ModuleAccount::decode(value).map_err(Error::corrupt)?),
@@ -76,13 +67,14 @@ impl Account {
         }
     }
 
-    fn encode(&self) -> Vec<u8> {
+    /// The form that records and query responses hold.
+    pub(crate) fn to_any(&self) -> Any {
         let (url, value) = match self {
             Account::Base(a) => (BASE, a.encode_to_vec()),
             Account::Module(a) => (MODULE, a.encode_to_vec()),
             Account::Eth(a) => (ETH, a.encode_to_vec()),
         };
-        StoredAny { type_url: url.into(), value }.encode_to_vec()
+        Any { type_url: url.into(), value }
     }
 
     pub fn base(&self) -> &BaseAccount {
@@ -124,7 +116,7 @@ impl Accounts {
     }
 
     pub fn set(store: &mut dyn KvWrite, addr: &[u8], account: &Account) -> Result<()> {
-        store.set(&address_key(addr), &account.encode())?;
+        store.set(&address_key(addr), &account.to_any().encode_to_vec())?;
         let number = account.base().account_number.to_be_bytes();
         store.set(&key(STORE, &[b"accountNumber", &number]), addr)?;
         Ok(())
