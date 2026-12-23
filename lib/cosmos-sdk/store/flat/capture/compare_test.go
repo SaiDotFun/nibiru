@@ -39,6 +39,7 @@ type followed struct {
 	db       *pebble.DB
 	copied   *multi.Store
 	replayer *journal.Replayer
+	copy     flatswitch.Copy
 }
 
 func follow(t testing.TB, source dbm.DB, pruning pruningtypes.PruningOptions, alter func(*journal.Entry)) *followed {
@@ -64,6 +65,7 @@ func follow(t testing.TB, source dbm.DB, pruning pruningtypes.PruningOptions, al
 		keys = append(keys, f.copied.StoreKeysByName()[name])
 	}
 	f.replayer = journal.NewReplayer(j, f.copied, keys, f.LastCommitID())
+	f.copy = flatswitch.Copy{DB: f.db, Store: f.copied, Journal: j, Keys: keys, Imported: f.LastCommitID()}
 	return f
 }
 
@@ -292,4 +294,59 @@ func TestBlockCheckForgetsAHeightThatWasRolledBack(t *testing.T) {
 	require.EqualValues(t, 6, again.LastBlockHeight())
 	_, err = f.check(t).Height()
 	require.ErrorIs(t, err, ErrGap, "height 6 is another block")
+}
+
+// Finish switches only if the check has shown that the copy equals IAVL. Any
+// other result comes back unchanged, so the caller does not import again.
+func TestFinishAsksTheBlockCheck(t *testing.T) {
+	for name, tc := range map[string]struct {
+		wrong, whole bool
+	}{
+		"equal":                          {whole: true},
+		"a block differs":                {whole: true, wrong: true},
+		"the whole state never compared": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := follow(t, dbm.NewMemDB(), keepAll, func(e *journal.Entry) {
+				if tc.wrong && e.Height() == 5 {
+					e.Stores[1].Writes = e.Stores[1].Writes[1:]
+				}
+			})
+			c := f.check(t)
+			require.NoError(t, c.Start(3))
+			if tc.whole {
+				_, err := live.Compare(t.Context(), f.source, f.db, 3, live.CompareOptions{})
+				require.NoError(t, err)
+				require.NoError(t, c.Whole(3))
+			}
+			for range 3 {
+				linkedBlock(f.smallApp)
+			}
+			f.copy.Check = func(ctx context.Context, height int64) error {
+				if err := c.Advance(ctx, height); err != nil {
+					return err
+				}
+				return c.Ready(height)
+			}
+			for range 2 { // Finish can be repeated
+				err := flatswitch.Finish(t.Context(), f.copy, f.CommitMultiStore().(flatswitch.Source), 7)
+				recorded, readErr := flatswitch.Recorded(f.db)
+				require.NoError(t, readErr)
+				if tc.whole && !tc.wrong {
+					require.NoError(t, err)
+					require.EqualValues(t, 7, recorded)
+					continue
+				}
+				require.NotErrorIs(t, err, flatswitch.ErrNotReady)
+				require.Zero(t, recorded, "the node stays on IAVL")
+				if tc.wrong {
+					var diff *live.Difference
+					require.ErrorAs(t, err, &diff)
+					require.EqualValues(t, 5, diff.Height)
+				} else {
+					require.ErrorIs(t, err, ErrGap)
+				}
+			}
+		})
+	}
 }
