@@ -3,6 +3,7 @@ package mapping_test
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -17,6 +18,8 @@ import (
 	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	banktypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	distrtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/types"
+	evidenceexported "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence/exported"
+	evidencetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence/types"
 	govv1 "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1"
 	slashingkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/slashing/keeper"
 	stakingkeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/staking/keeper"
@@ -55,7 +58,7 @@ func stores(nibiru *app.NibiruApp, ctx sdk.Context) mapping.Stores {
 	return mapping.Stores{
 		Bank: kv("bank"), Staking: kv("staking"), Slashing: kv("slashing"),
 		Distribution: kv("distribution"), Gov: kv("gov"), TokenFactory: kv("tokenfactory"),
-		EVM: kv("evm"),
+		EVM: kv("evm"), Evidence: kv("evidence"),
 	}
 }
 
@@ -127,6 +130,17 @@ func populate(t *testing.T, nibiru *app.NibiruApp, ctx sdk.Context) (sdk.Context
 	// Tokenfactory denom, minted so it has a supply.
 	_, err = nibiru.TokenFactoryKeeper.CreateDenom(ctx, &tftypes.MsgCreateDenom{Sender: mapping.GovModuleAddr.String(), Subdenom: "apple"})
 	require.NoError(t, err)
+
+	// Handled double-sign evidence, stored as the evidence keeper's
+	// SetEvidence stores it.
+	equivocator, ok := nibiru.StakingKeeper.GetValidator(ctx, val2)
+	require.True(t, ok)
+	evCons, err := equivocator.GetConsAddr()
+	require.NoError(t, err)
+	ev := &evidencetypes.Equivocation{Height: 3, Time: ctx.BlockTime(), Power: 10, ConsensusAddress: evCons.String()}
+	bz, err := nibiru.AppCodec().MarshalInterface(ev)
+	require.NoError(t, err)
+	ctx.KVStore(nibiru.UnsafeFindStoreKey("evidence")).Set(append([]byte{0x00}, ev.Hash()...), bz)
 
 	// A wei remainder on the delegator.
 	nibiru.BankKeeper.AddWei(ctx, del, uint256.NewInt(123))
@@ -353,6 +367,15 @@ func TestMapAllRejects(t *testing.T) {
 			require.NoError(t, err)
 			store.Set(key, bz)
 		}, "EVM NetWeiBlockDelta"},
+		{"evidence stored under another hash", func(ctx sdk.Context) {
+			store := ctx.KVStore(nibiru.UnsafeFindStoreKey("evidence"))
+			it := storetypes.KVStorePrefixIterator(store, []byte{0x00})
+			key, val := append([]byte{}, it.Key()...), append([]byte{}, it.Value()...)
+			it.Close()
+			store.Delete(key)
+			key[len(key)-1] ^= 1
+			store.Set(key, val)
+		}, "hashes to"},
 		{"wei remainder too large", func(ctx sdk.Context) {
 			store := ctx.KVStore(nibiru.UnsafeFindStoreKey("bank"))
 			key := append([]byte{15}, append([]byte(del.String()), 0)...)
@@ -390,6 +413,39 @@ func TestReconcileSurplus(t *testing.T) {
 	}
 }
 
+// TestMapEvidence: every x/evidence record comes out under its hash with the
+// fields Go stored.
+func TestMapEvidence(t *testing.T) {
+	nibiru, ctx := testapp.NewNibiruTestAppAndContext()
+	ctx, _, _ = populate(t, nibiru, ctx)
+	store := ctx.KVStore(nibiru.UnsafeFindStoreKey("evidence"))
+	got := map[string][]byte{}
+	totals, err := mapping.MapEvidence(store, func(k, v []byte) error {
+		got[string(k)] = append([]byte{}, v...)
+		return nil
+	})
+	require.NoError(t, err)
+
+	it := storetypes.KVStorePrefixIterator(store, []byte{0x00})
+	defer it.Close()
+	n := 0
+	for ; it.Valid(); it.Next() {
+		var ev evidenceexported.Evidence
+		require.NoError(t, nibiru.AppCodec().UnmarshalInterface(it.Value(), &ev))
+		e := ev.(*evidencetypes.Equivocation)
+		var rec mapping.Equivocation
+		require.NoError(t, json.Unmarshal(got[string(mapping.MapKey("evidence", it.Key()[1:]))], &rec))
+		require.Equal(t, mapping.Equivocation{
+			ConsensusAddress: e.GetConsensusAddress(), Height: fmt.Sprint(e.Height),
+			TimeNs: fmt.Sprint(e.Time.UnixNano()), Power: fmt.Sprint(e.Power),
+		}, rec)
+		n++
+	}
+	require.Equal(t, 1, n)
+	require.EqualValues(t, n, totals.Records)
+	require.Len(t, got, n)
+}
+
 // Vectors from cw-storage-plus: Map<&[u8], _> and Map<(&[u8], u64), _>.
 func TestMapKey(t *testing.T) {
 	require.Equal(t, []byte("\x00\x08balancesaddr"), mapping.MapKey("balances", []byte("addr")))
@@ -402,7 +458,7 @@ func TestMapKey(t *testing.T) {
 // The inventory names every prefix once per module and says what it does.
 func TestInventory(t *testing.T) {
 	inv := mapping.Inventory()
-	require.Len(t, inv, 6)
+	require.Len(t, inv, 7)
 	for module, prefixes := range inv {
 		seen := map[string]bool{}
 		for _, p := range prefixes {

@@ -37,18 +37,8 @@ func TestMappingOverAppDB(t *testing.T) {
 	s := mapping.Stores{
 		Bank: open("bank"), Staking: open("staking"), Slashing: open("slashing"),
 		Distribution: open("distribution"), Gov: open("gov"), TokenFactory: open("tokenfactory"),
-		EVM: open("evm"),
+		EVM: open("evm"), Evidence: open("evidence"),
 	}
-
-	// x/evidence is not mapped; x-slashing starts with no evidence records.
-	ev := open("evidence")
-	it := ev.Iterator(nil, nil)
-	nEvidence := 0
-	for ; it.Valid(); it.Next() {
-		nEvidence++
-	}
-	it.Close()
-	t.Logf("evidence: %d records left in x/evidence", nEvidence)
 
 	var r mapping.Report
 	failed := false
@@ -71,6 +61,7 @@ func TestMappingOverAppDB(t *testing.T) {
 		return
 	})
 	run("gov", func(out mapping.Sink) (err error) { r.Gov, err = mapping.MapGov(s.Gov, out); return })
+	run("evidence", func(out mapping.Sink) (err error) { r.Evidence, err = mapping.MapEvidence(s.Evidence, out); return })
 	run("tokenfactory", func(out mapping.Sink) (err error) {
 		r.TokenFactory, err = mapping.MapTokenFactory(s.TokenFactory, s.Bank, out)
 		return

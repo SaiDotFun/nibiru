@@ -2,6 +2,7 @@ package mapping_test
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -227,7 +228,13 @@ func TestXSlashingReadsMappedRecords(t *testing.T) {
 			"authority": json.RawMessage(records["authority"]), "params": json.RawMessage(records["params"]),
 			"signing_infos": []any{}, "evidence": []any{},
 		},
-		func(out mapping.Sink) error { _, err := mapping.MapSlashing(store, out); return err })
+		func(out mapping.Sink) error {
+			if _, err := mapping.MapSlashing(store, out); err != nil {
+				return err
+			}
+			_, err := mapping.MapEvidence(ctx.KVStore(nibiru.UnsafeFindStoreKey("evidence")), out)
+			return err
+		})
 
 	got := query[json.RawMessage](t, nibiru, ctx, addr, `{"params":{}}`)
 	require.True(t, jsonEqual(got, records["params"]), "%s vs %s", got, records["params"])
@@ -263,4 +270,25 @@ func TestXSlashingReadsMappedRecords(t *testing.T) {
 	})
 	require.Greater(t, infos, 0)
 	require.Greater(t, missedTotal, 0, "populate records missed votes")
+
+	// x-slashing keys evidence by a hash it computes itself; it must be Go's.
+	all := query[[]struct {
+		Hash     string               `json:"hash"`
+		Evidence mapping.Equivocation `json:"evidence"`
+	}](t, nibiru, ctx, addr, `{"all_evidence":{}}`)
+	want := map[string]mapping.Equivocation{}
+	_, err = mapping.MapEvidence(ctx.KVStore(nibiru.UnsafeFindStoreKey("evidence")), func(k, v []byte) error {
+		var e mapping.Equivocation
+		if err := json.Unmarshal(v, &e); err != nil {
+			return err
+		}
+		want[hex.EncodeToString(k[len(mapping.MapKey("evidence", nil)):])] = e
+		return nil
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, want)
+	require.Len(t, all, len(want))
+	for _, item := range all {
+		require.Equal(t, want[item.Hash], item.Evidence, item.Hash)
+	}
 }
