@@ -120,8 +120,15 @@ def main() -> None:
             params = sampler.fetch(
                 a.rpc, a.cache, "consensus_params", f"height={t['height']}", a.pause
             )
-            gas = int(params["consensus_params"]["block"]["max_gas"])
-            items.append({**t, "eth_index": eth_seen[t["height"]], "max_gas": gas, "state": {}})
+            block = sampler.fetch(a.rpc, a.cache, "block", f"height={t['height']}", a.pause)
+            proposer = bytes.fromhex(block["block"]["header"]["proposer_address"])
+            items.append({
+                **t,
+                "eth_index": eth_seen[t["height"]],
+                "max_gas": int(params["consensus_params"]["block"]["max_gas"]),
+                "proposer": base64.b64encode(proposer).decode(),
+                "state": {},
+            })
             eth_seen[t["height"]] += ETH_TX in base64.b64decode(t["tx"])
     if a.limit:
         items = items[:: max(1, len(items) // a.limit)][: a.limit]
