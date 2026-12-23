@@ -11,7 +11,8 @@ store, with a SIGKILL and restart in each part:
   contrib/flat-shadow/localnet_history.py --nibid BIN --flat-import BIN \\
       --flat-backfill BIN --home NEW_DIR
 
-Needs `cast` and the default localnet ports on 127.0.0.20. An untouched copy of the node on
+Needs `cast` and the default localnet ports on 127.0.0.20, and
+127.0.0.1:19190. An untouched copy of the node on
 IAVL gives the expected answers.
 """
 import argparse
@@ -32,6 +33,7 @@ from localnet import OTHER, PORTS, REPO, WNIBI, Localnet, check, run
 
 HOST = "127.0.0.20"  # other localnets use 127.0.0.1 and up
 EVM_RPC = f"http://{HOST}:8545"
+GRPC = "127.0.0.1:19190"  # the EVM server always dials gRPC on 127.0.0.1
 BELOW = 10  # heights below H to compare
 PRUNE_EVERY = 30  # blocks, long enough for the checks between two passes
 
@@ -46,6 +48,11 @@ def move_listeners(home):
                               rf"\g<1>{HOST}\g<2>", text, flags=re.M)
         if not moved:
             sys.exit(f"FAIL no listener in {path}")
+        if name == "app.toml":
+            old = f'"{HOST}:9090"'
+            if text.count(old) != 1:
+                sys.exit(f"FAIL {path} does not set {old} once")
+            text = text.replace(old, f'"{GRPC}"')
         with open(path, "w") as f:
             f.write(text)
 
@@ -83,13 +90,14 @@ class Node(Localnet):
 
     def start_node(self, *flags):
         self.flags = flags
-        for port in PORTS:
+        grpc_host, grpc_port = GRPC.split(":")
+        for host, port in [(HOST, port) for port in PORTS] + [(grpc_host, int(grpc_port))]:
             with socket.socket() as s:
                 s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 try:
-                    s.bind((HOST, port))
+                    s.bind((host, port))
                 except OSError:
-                    sys.exit(f"{HOST}:{port} is in use")
+                    sys.exit(f"{host}:{port} is in use")
         with open(self.log, "a") as log:
             self.node = subprocess.Popen(
                 [self.nibid, "start", "--home", self.home, "--log_level", "error", *flags],
