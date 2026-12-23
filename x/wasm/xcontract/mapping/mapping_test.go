@@ -260,7 +260,7 @@ func TestMapAllRejects(t *testing.T) {
 			store := ctx.KVStore(nibiru.UnsafeFindStoreKey("bank"))
 			bz, err := sdkmath.NewInt(5).Marshal()
 			require.NoError(t, err)
-			store.Set(append(append([]byte{}, banktypes.SupplyKey...), "unibi"...), bz)
+			store.Set(append(append([]byte{}, banktypes.SupplyKey...), "uother"...), bz)
 		}, "balances sum to"},
 		{"shares differ from delegations", func(ctx sdk.Context) {
 			v := nibiru.StakingKeeper.GetAllValidators(ctx)[0]
