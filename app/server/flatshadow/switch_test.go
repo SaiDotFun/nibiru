@@ -166,6 +166,11 @@ func TestSwitchSurvivesAKillAtEveryStep(t *testing.T) {
 			verifying := filepath.Join(n.dir, "flat-verify-checkpoint")
 			require.NoError(t, os.MkdirAll(verifying, 0o755))
 
+			// Commands such as rollback ask this before they open application.db.
+			owns, err := OwnsStore(n.dir)
+			require.NoError(t, err)
+			require.Equal(t, tc.flat, owns)
+
 			// Without the setting, the record alone decides.
 			flat, err := choose(n.dir, 0)
 			require.NoError(t, err)
