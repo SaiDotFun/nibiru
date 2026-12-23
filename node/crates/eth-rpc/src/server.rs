@@ -14,7 +14,8 @@ use axum::http::{HeaderMap, Method, Request as HttpRequest, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::Router;
-use futures::{stream, StreamExt};
+use futures::future::join_all;
+use futures::{stream, FutureExt, StreamExt};
 use nibiru_node_rpc::jsonrpc::{reply, RpcError};
 use nibiru_node_rpc::transport;
 use serde::{Deserialize, Deserializer};
@@ -34,7 +35,7 @@ const CHUNK: usize = 64 << 10;
 
 /// The defaults are those of the Go node, except `requests`, `connections` and
 /// `sockets`, which have no limit there.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ServerLimits {
     /// Bytes in a request.
     pub body: usize,
@@ -78,15 +79,22 @@ pub(crate) struct Server {
     pub(crate) heads: Heads,
 }
 
-/// Serves `api` until `stop` resolves. Running requests then get `limits.time`
-/// to finish, and WebSockets close at once.
+/// Serves `api` at every listener until `stop` resolves. Running requests then
+/// get `limits.time` to finish, and WebSockets close at once. Each listener has
+/// its own `limits.connections`, and they share the other limits.
 pub async fn serve(
-    listener: TcpListener,
+    listeners: Vec<TcpListener>,
     api: Arc<EthApi>,
     limits: ServerLimits,
     stop: impl Future<Output = ()>,
 ) {
-    accept(listener, Arc::new(Server::new(api, limits)), stop).await;
+    let stop = stop.shared();
+    let server = Arc::new(Server::new(api, limits));
+    let servers = listeners
+        .into_iter()
+        .map(|listener| accept(listener, server.clone(), stop.clone()));
+    // Without listeners it still waits for the stop.
+    futures::join!(stop.clone(), join_all(servers));
 }
 
 async fn accept(

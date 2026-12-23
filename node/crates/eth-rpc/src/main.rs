@@ -36,6 +36,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
             _ = terminate.recv() => {}
         }
     };
-    serve(listener, Arc::new(api), ServerLimits::default(), stop).await;
+    serve(vec![listener], Arc::new(api), ServerLimits::default(), stop).await;
     Ok(())
 }
