@@ -182,3 +182,54 @@ func TestInertStoreRetirementAfterFeeIBCRetired(t *testing.T) {
 		require.NotContains(t, plan.StoreUpgrades.Deleted, s.Name)
 	}
 }
+
+// The IBC retirement deletes other stores plus feeibc. In a binary that
+// holds both upgrades, either one may run on state the other already
+// changed. "legacyx" stands in for the IBC stores.
+func TestStoreRetirementWithAnotherDeletingUpgrade(t *testing.T) {
+	inert := upgrades.InertStoreRetirement{}.Upgrade("test-retire")
+	other := upgrades.NewVanillaUpgrade("test-other")
+	other.StoreUpgrades.Deleted = []string{"legacyx", "feeibc"}
+	for _, tc := range []struct {
+		name    string
+		run     upgrades.Upgrade
+		present []string
+	}{
+		{"inert after the other", inert, []string{"authz", "devgas"}},
+		{"other after the inert", other, []string{"legacyx"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			previous := app.Upgrades
+			defer func() { app.Upgrades = previous }()
+			app.Upgrades = []upgrades.Upgrade{inert, other}
+
+			db := tmdb.NewMemDB()
+			opts := sims.NewAppOptionsWithFlagHome(t.TempDir())
+			open := func(load bool) *app.NibiruApp { return app.NewNibiruApp(log.NewNopLogger(), db, nil, load, opts) }
+			before := open(false)
+			ms := before.CommitMultiStore().(*rootmulti.Store)
+			for _, name := range tc.present {
+				ms.MountStoreWithDB(storetypes.NewKVStoreKey(name), storetypes.StoreTypeIAVL, nil)
+			}
+			require.NoError(t, before.LoadLatestVersion())
+			ctx := before.NewUncachedContext(false, cmtproto.Header{Height: 1})
+			plan := upgradetypes.Plan{Name: tc.run.UpgradeName, Height: 2}
+			require.NoError(t, before.UpgradeKeeper.ScheduleUpgrade(ctx, plan))
+			ms.Commit()
+
+			// Without the scheduled upgrade the node refuses to start.
+			require.Panics(t, func() { open(true) })
+			require.NoError(t, before.UpgradeKeeper.DumpUpgradeInfoToDisk(2, plan))
+			after := open(true)
+			current := after.CommitMultiStore().(*rootmulti.Store)
+			commit := current.Commit()
+			info, err := current.GetCommitInfo(commit.Version)
+			require.NoError(t, err)
+			for _, s := range info.StoreInfos {
+				require.NotContains(t, tc.present, s.Name)
+			}
+			// A restart after the upgrade loads the same commit.
+			require.Equal(t, commit, open(true).CommitMultiStore().LastCommitID())
+		})
+	}
+}
