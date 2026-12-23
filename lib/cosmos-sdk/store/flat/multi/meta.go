@@ -1,0 +1,73 @@
+package multi
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+
+	"github.com/cockroachdb/pebble"
+
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
+)
+
+// ActiveKey holds the first height committed on top of an import, as uint64 BE.
+// That block's batch writes it: from then on the import source is out of date.
+func ActiveKey() []byte { return flat.MetaKey("active") }
+
+// sourceKey holds the commit info that flat/migrate/live imported.
+func sourceKey() []byte { return flat.MetaKey("import/source") }
+
+func encodeHeight(height int64) []byte {
+	return binary.BigEndian.AppendUint64(nil, uint64(height))
+}
+
+// get returns a copy of the value, or nil if the key does not exist.
+func get(db pebble.Reader, key []byte) ([]byte, error) {
+	value, closer, err := db.Get(key)
+	if errors.Is(err, pebble.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer closer.Close()
+	return append([]byte{}, value...), nil
+}
+
+// getHeight returns 0 if the record does not exist.
+func getHeight(db pebble.Reader, key []byte) (int64, error) {
+	value, err := get(db, key)
+	if err != nil || value == nil {
+		return 0, err
+	}
+	if len(value) != 8 || value[0]&0x80 != 0 {
+		return 0, fmt.Errorf("height record %q: %w", key, flat.ErrCorrupt)
+	}
+	return int64(binary.BigEndian.Uint64(value)), nil
+}
+
+func getCommitInfo(db pebble.Reader, height int64) (*types.CommitInfo, error) {
+	info, err := readCommitInfo(db, history.CommitInfoKey(height))
+	if err == nil && info == nil {
+		err = errors.New("no commit info found")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("commit info for height %d: %w", height, err)
+	}
+	return info, nil
+}
+
+// readCommitInfo returns nil if the record does not exist.
+func readCommitInfo(db pebble.Reader, key []byte) (*types.CommitInfo, error) {
+	value, err := get(db, key)
+	if err != nil || value == nil {
+		return nil, err
+	}
+	info := &types.CommitInfo{}
+	if err := info.Unmarshal(value); err != nil {
+		return nil, fmt.Errorf("%w: %w", flat.ErrCorrupt, err)
+	}
+	return info, nil
+}
