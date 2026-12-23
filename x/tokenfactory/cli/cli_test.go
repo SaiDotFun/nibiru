@@ -54,6 +54,7 @@ func Test(t *testing.T) {
 
 // TestTokenFactory: Runs the test suite with a deterministic order.
 func (s *TestSuite) TestTokenFactory() {
+	s.ensureTestDenoms()
 	s.Run("CreateDenomTest", s.CreateDenomTest)
 	s.Run("MintBurnTest", s.MintBurnTest)
 	s.Run("ChangeAdminTest", s.ChangeAdminTest)
@@ -73,9 +74,9 @@ func (s *TestSuite) SetupSuite() {
 	s.admin = accounts[0]
 }
 
-// CreateDenomTest signs as the validator, because creating a denom takes the
+// ensureTestDenoms signs as the validator, because creating a denom takes the
 // sudo root or a role that only the root can grant.
-func (s *TestSuite) CreateDenomTest() {
+func (s *TestSuite) ensureTestDenoms() {
 	subdenoms := []string{"nusd", "stnibi", "stnusd", localnetAdminChangeSubdenom}
 	validator, admin := s.localnetCLI.FromAddr.String(), s.admin.FromAddr.String()
 	var commands [][]string
@@ -93,9 +94,11 @@ func (s *TestSuite) CreateDenomTest() {
 		s.Require().Contains(denoms, s.tokenfactoryDenom(subdenom))
 	}
 	s.Require().Equal(validator, s.queryDenomInfo(s.tokenfactoryDenom("stnibi")).Admin)
+}
 
+func (s *TestSuite) CreateDenomTest() {
 	s.T().Log("duplicate create-denom should fail once the denom exists")
-	_, err = s.localnetCLI.ExecTxCmd(cli.NewTxCmd(), []string{"create-denom", s.runSubdenom("nusd")})
+	_, err := s.localnetCLI.ExecTxCmd(cli.NewTxCmd(), []string{"create-denom", s.runSubdenom("nusd")})
 	s.Require().ErrorContains(err, "already registered")
 }
 
