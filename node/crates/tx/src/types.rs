@@ -44,7 +44,14 @@ pub enum PubKey {
     Secp256r1(Vec<u8>),
     Ed25519(Vec<u8>),
     EthSecp256k1(Vec<u8>),
-    Multisig { threshold: u32, keys: Vec<PubKey> },
+    Multisig {
+        threshold: u32,
+        keys: Vec<PubKey>,
+    },
+    /// A registered type that cannot sign, such as a module credential.
+    Other {
+        type_url: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,7 +66,12 @@ pub enum SignMode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ModeInfo {
     Single(SignMode),
-    Multi { bit_array: BitArray, modes: Vec<ModeInfo> },
+    Multi {
+        bit_array: BitArray,
+        modes: Vec<ModeInfo>,
+    },
+    /// The message was present and empty.
+    Unset,
 }
 
 /// `cosmos.crypto.multisig.v1beta1.CompactBitArray`.
@@ -81,8 +93,14 @@ pub struct SignerInfo {
 /// per participating key, in the order of the set bits.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SignatureData {
-    Single { mode: SignMode, signature: Vec<u8> },
-    Multi { bit_array: BitArray, signatures: Vec<SignatureData> },
+    Single {
+        mode: SignMode,
+        signature: Vec<u8>,
+    },
+    Multi {
+        bit_array: BitArray,
+        signatures: Vec<SignatureData>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -125,6 +143,19 @@ pub struct SignerData {
     pub chain_id: String,
     pub account_number: u64,
     pub sequence: u64,
+    /// The account's key. Only `SignMode::DirectAux` signs over it.
+    pub public_key: Option<PubKey>,
+}
+
+/// An Ethereum transaction as wrapped in a Cosmos message.
+#[derive(Clone, Debug)]
+pub struct MsgEthereumTx {
+    pub(crate) data: Option<crate::message::Message>,
+    pub(crate) size: f64,
+    /// The hash the sender claims. `validate` compares it with the real one.
+    pub hash: String,
+    /// Hex sender address, unchecked. Use `EthTx::sender` instead.
+    pub from: String,
 }
 
 pub type EthAddress = [u8; 20];
@@ -144,7 +175,8 @@ pub enum GasKind {
     ZeroGas,
 }
 
-/// A validated Ethereum transaction. Prices are wei per unit of gas.
+/// An Ethereum transaction. Prices are wei per unit of gas. Absent integers
+/// are zero; `MsgEthereumTx::validate` rejects the ones Go requires.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EthTx {
     pub kind: EthTxKind,

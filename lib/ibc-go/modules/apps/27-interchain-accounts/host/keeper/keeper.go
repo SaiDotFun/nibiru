@@ -5,14 +5,12 @@ import (
 	"fmt"
 	"strings"
 
+	sdkioerrors "cosmossdk.io/errors"
 	gogoproto "github.com/cosmos/gogoproto/proto"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
-
-	msgv1 "cosmossdk.io/api/cosmos/msg/v1"
-	queryv1 "cosmossdk.io/api/cosmos/query/v1"
-	sdkioerrors "cosmossdk.io/errors"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 
@@ -274,7 +272,7 @@ func newModuleQuerySafeAllowList() []string {
 			sd := fd.Services().Get(i)
 
 			// Skip services that are annotated with the "cosmos.msg.v1.service" option.
-			if ext := proto.GetExtension(sd.Options(), msgv1.E_Service); ext != nil && ext.(bool) {
+			if boolOption(sd.Options(), msgServiceField) {
 				continue
 			}
 
@@ -283,7 +281,7 @@ func newModuleQuerySafeAllowList() []string {
 				md := sd.Methods().Get(j)
 
 				// Skip methods that are not annotated with the "cosmos.query.v1.module_query_safe" option.
-				if ext := proto.GetExtension(md.Options(), queryv1.E_ModuleQuerySafe); ext == nil || !ext.(bool) {
+				if !boolOption(md.Options(), moduleQuerySafeField) {
 					continue
 				}
 
@@ -295,4 +293,44 @@ func newModuleQuerySafeAllowList() []string {
 	})
 
 	return allowList
+}
+
+// Field numbers of the cosmos.msg.v1.service service option and the
+// cosmos.query.v1.module_query_safe method option.
+const (
+	msgServiceField      protowire.Number = 11110000
+	moduleQuerySafeField protowire.Number = 11110001
+)
+
+// boolOption reports whether the bool option with field number num is set to
+// true in opts. It reads the encoded options, so it works whether or not a Go
+// extension type for the option is linked into the binary.
+func boolOption(opts proto.Message, num protowire.Number) bool {
+	bz, err := proto.MarshalOptions{Deterministic: true}.Marshal(opts)
+	if err != nil {
+		panic(err)
+	}
+	set := false
+	for len(bz) > 0 {
+		n, typ, tagLen := protowire.ConsumeTag(bz)
+		if tagLen < 0 {
+			panic(protowire.ParseError(tagLen))
+		}
+		bz = bz[tagLen:]
+		if n == num && typ == protowire.VarintType {
+			v, vLen := protowire.ConsumeVarint(bz)
+			if vLen < 0 {
+				panic(protowire.ParseError(vLen))
+			}
+			set = v != 0
+			bz = bz[vLen:]
+			continue
+		}
+		fLen := protowire.ConsumeFieldValue(n, typ, bz)
+		if fLen < 0 {
+			panic(protowire.ParseError(fLen))
+		}
+		bz = bz[fLen:]
+	}
+	return set
 }

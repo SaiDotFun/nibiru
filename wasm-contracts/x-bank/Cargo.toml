@@ -1,0 +1,27 @@
+[package]
+name = "x-bank"
+version = "0.1.0"
+edition.workspace = true
+homepage.workspace = true
+repository.workspace = true
+description = "Nibiru balances, supply and 18-decimal NIBI as a system contract"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# Leaves out the Wasm entry points, for crates that only need the types.
+library = []
+
+[dependencies]
+bech32 = "0.9.1"
+nibiru-std.workspace = true
+prost.workspace = true
+schemars.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+hex = "0.4"
+serde_json.workspace = true
+sha2 = "0.10.3"

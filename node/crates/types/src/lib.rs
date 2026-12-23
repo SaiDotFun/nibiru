@@ -51,6 +51,9 @@ pub trait StateStore: Send + Sync {
     fn app_hash(&self) -> [u8; 32];
     fn latest(&self) -> Result<Self::View>;
     fn at(&self, height: u64) -> Result<Self::View>;
+    /// The app hash that `commit` would return for the same arguments. Writes
+    /// nothing. Consensus needs it from `FinalizeBlock`, before `Commit`.
+    fn next_app_hash(&self, height: u64, batch: &Batch) -> Result<[u8; 32]>;
     fn commit(&self, height: u64, batch: Batch) -> Result<[u8; 32]>;
 }
 
@@ -66,6 +69,9 @@ pub struct BlockCtx {
     pub height: u64,
     pub time_unix_nanos: i64,
     pub proposer: Vec<u8>,
+    /// `last_commit_hash` of the block's header. Go's EVM derives prevrandao
+    /// from it. Empty where Go has no header.
+    pub last_commit_hash: Vec<u8>,
 }
 
 /// A decoded message: protobuf type URL and its encoded body.
@@ -100,12 +106,25 @@ pub trait Module: Send + Sync {
         sender: &str,
         msg: &AnyMsg,
     ) -> Result<ExecResult>;
-    fn query(&self, ctx: &BlockCtx, store: &dyn KvRead, path: &str, data: &[u8])
-        -> Result<Vec<u8>>;
-    fn begin_block(&self, _: &BlockCtx, _: &mut dyn KvWrite) -> Result<Vec<Event>> {
+    fn query(
+        &self,
+        ctx: &BlockCtx,
+        store: &dyn KvRead,
+        path: &str,
+        data: &[u8],
+    ) -> Result<Vec<u8>>;
+    fn begin_block(
+        &self,
+        _: &BlockCtx,
+        _: &mut dyn KvWrite,
+    ) -> Result<Vec<Event>> {
         Ok(vec![])
     }
-    fn end_block(&self, _: &BlockCtx, _: &mut dyn KvWrite) -> Result<Vec<Event>> {
+    fn end_block(
+        &self,
+        _: &BlockCtx,
+        _: &mut dyn KvWrite,
+    ) -> Result<Vec<Event>> {
         Ok(vec![])
     }
 }
@@ -131,8 +150,15 @@ impl KvRead for MemStore {
         }
         let lo = start.map_or(Bound::Unbounded, |s| Bound::Included(s.to_vec()));
         let hi = end.map_or(Bound::Unbounded, |e| Bound::Excluded(e.to_vec()));
-        let it = self.0.range((lo, hi)).map(|(k, v)| Ok((k.clone(), v.clone())));
-        Ok(if reverse { Box::new(it.rev()) } else { Box::new(it) })
+        let it = self
+            .0
+            .range((lo, hi))
+            .map(|(k, v)| Ok((k.clone(), v.clone())));
+        Ok(if reverse {
+            Box::new(it.rev())
+        } else {
+            Box::new(it)
+        })
     }
 }
 

@@ -11,7 +11,7 @@ import (
 )
 
 // ContractWasmSHA256 is the checksum of the optimized x-epochs artifact.
-const ContractWasmSHA256 = "e4ca31a1ae5bec28c3e82fad1bf60a47e3b5d0cc3e2565a3a596a17ed96ebde8"
+const ContractWasmSHA256 = "4c974915558d13e76f9504de7636cd7b9f6b941884c3086c31a2a827750c70f8"
 
 //go:embed x_epochs.wasm.gz
 var contractWasmGz []byte

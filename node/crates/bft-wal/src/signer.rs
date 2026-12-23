@@ -1,5 +1,5 @@
-use std::fs::OpenOptions;
-use std::io::Write;
+use std::fs::{File, OpenOptions, TryLockError};
+use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
@@ -10,7 +10,7 @@ use nibiru_bft_types::proto::{types as pb, Message, Timestamp};
 use nibiru_bft_types::{Bytes, Proposal, PublicKey, Time, Vote, VoteType};
 use serde::{Deserialize, Serialize};
 
-use crate::error::{sync_directory, write_atomic};
+use crate::error::{directory, sync_directory, write_atomic};
 use crate::{Error, Result};
 
 const PUBLIC_KEY_TYPE: &str = "tendermint/PubKeyEd25519";
@@ -24,12 +24,15 @@ const PRECOMMIT: i8 = 3;
 /// signature in `priv_validator_state.json`, so that it never signs two
 /// different things for one height, round and step, even after a restart.
 ///
-/// Two processes must never use the same key. Nothing here prevents that.
+/// Locks the key file until it is dropped, so a second signer cannot open the
+/// same file. Nothing prevents the use of a copy of the key, which must never
+/// happen.
 pub struct FileSigner {
     key: SigningKey,
     public_key: PublicKey,
     last: LastSigned,
     state_path: PathBuf,
+    _locked: File,
     /// The state may not be on disk, so nothing more can be signed safely.
     failed: bool,
 }
@@ -79,14 +82,17 @@ impl FileSigner {
     /// Fails if either file is missing. A lost state file must not be replaced
     /// without checking what the key has signed.
     pub fn load(key_path: &Path, state_path: &Path) -> Result<Self> {
-        let key = read_key(key_path)?;
+        // Before the state, which another signer might still change.
+        let (key, locked) = read_key(key_path)?;
         let last = read_state(state_path)?;
-        Ok(Self::new(key, last, state_path))
+        Ok(Self::new(key, locked, last, state_path))
     }
 
     /// Creates a new key and an empty state if there is no key file. Fails if
     /// that is not certain, or if the state belongs to a key that has signed.
     pub fn load_or_generate(key_path: &Path, state_path: &Path) -> Result<Self> {
+        // Only one process at a time may find that there is no key.
+        let _generating = lock(directory(key_path))?;
         if key_path.try_exists()? {
             return Self::load(key_path, state_path);
         }
@@ -102,19 +108,25 @@ impl FileSigner {
             }
         }
         let key = SigningKey::new(rand::rngs::OsRng);
-        let signer = Self::new(key, LastSigned::default(), state_path);
+        let last = LastSigned::default();
         // The state goes first. With the key alone, the next start would fail.
-        signer.last.save(state_path)?;
-        write_key(key_path, &signer.key)?;
-        Ok(signer)
+        last.save(state_path)?;
+        let locked = write_key(key_path, &key)?;
+        Ok(Self::new(key, locked, last, state_path))
     }
 
-    fn new(key: SigningKey, last: LastSigned, state_path: &Path) -> Self {
+    fn new(
+        key: SigningKey,
+        locked: File,
+        last: LastSigned,
+        state_path: &Path,
+    ) -> Self {
         Self {
             public_key: PublicKey(key.verification_key().to_bytes()),
             key,
             last,
             state_path: state_path.to_owned(),
+            _locked: locked,
             failed: false,
         }
     }
@@ -265,9 +277,30 @@ fn read(path: &Path) -> Result<Vec<u8>> {
     std::fs::read(path).map_err(|e| bad_file(path, e))
 }
 
-fn read_key(path: &Path) -> Result<SigningKey> {
+/// Opens a file or a directory, and locks it until the result is dropped.
+fn lock(path: &Path) -> Result<File> {
+    let file = File::open(path).map_err(|e| bad_file(path, e))?;
+    lock_open(path, file)
+}
+
+fn lock_open(path: &Path, file: File) -> Result<File> {
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => {
+            Err(bad_file(path, "another signer is using it"))
+        }
+        Err(TryLockError::Error(e)) => Err(bad_file(path, e)),
+    }
+}
+
+fn read_key(path: &Path) -> Result<(SigningKey, File)> {
+    let mut locked = lock(path)?;
+    let mut data = Vec::new();
+    locked
+        .read_to_end(&mut data)
+        .map_err(|e| bad_file(path, e))?;
     let file: PrivateKeyFile =
-        serde_json::from_slice(&read(path)?).map_err(|e| bad_file(path, e))?;
+        serde_json::from_slice(&data).map_err(|e| bad_file(path, e))?;
     let key = file.priv_key;
     if key.kind != PRIVATE_KEY_TYPE {
         return Err(bad_file(path, format!("unknown key type {}", key.kind)));
@@ -284,11 +317,11 @@ fn read_key(path: &Path) -> Result<SigningKey> {
     if key.verification_key().to_bytes() != *public {
         return Err(bad_file(path, "public and private key do not match"));
     }
-    Ok(key)
+    Ok((key, locked))
 }
 
-/// Never replaces a key.
-fn write_key(path: &Path, key: &SigningKey) -> Result<()> {
+/// Never replaces a key. Returns the locked file.
+fn write_key(path: &Path, key: &SigningKey) -> Result<File> {
     let public = PublicKey(key.verification_key().to_bytes());
     let typed = |kind: &str, value: &[u8]| TypedKey {
         kind: kind.into(),
@@ -301,14 +334,16 @@ fn write_key(path: &Path, key: &SigningKey) -> Result<()> {
     };
     let data =
         serde_json::to_vec_pretty(&file).map_err(|e| bad_file(path, e))?;
-    let mut out = OpenOptions::new()
+    let out = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(path)?;
+    let mut out = lock_open(path, out)?;
     out.write_all(&data)?;
     out.sync_all()?;
-    Ok(sync_directory(path)?)
+    sync_directory(path)?;
+    Ok(out)
 }
 
 fn read_state(path: &Path) -> Result<LastSigned> {

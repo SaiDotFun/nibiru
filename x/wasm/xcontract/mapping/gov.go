@@ -3,6 +3,8 @@ package mapping
 import (
 	"bytes"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
@@ -27,6 +29,7 @@ type govMapper struct {
 	store    storetypes.KVStore
 	out      Sink
 	totalDep map[uint64]sdk.Coins // total_deposit of each proposal
+	open     map[uint64]bool      // in the deposit or voting period
 	summed   map[uint64]sdk.Coins // sum of its stored deposits
 	nextID   uint64
 	maxID    uint64
@@ -38,12 +41,17 @@ type govMapper struct {
 // proposal status and end times, and each proposal's stored deposits
 // against its total deposit.
 func MapGov(store storetypes.KVStore, out Sink) (GovTotals, error) {
-	m := &govMapper{store: store, out: out, totalDep: map[uint64]sdk.Coins{}, summed: map[uint64]sdk.Coins{}}
+	m := &govMapper{store: store, out: out, totalDep: map[uint64]sdk.Coins{}, open: map[uint64]bool{}, summed: map[uint64]sdk.Coins{}}
 	m.totals.Deposits = sdk.Coins{}
 	if err := walk("gov", store, m.prefixes()); err != nil {
 		return GovTotals{}, err
 	}
-	for id, sum := range m.summed {
+	// Go deletes a finished proposal's deposits; an open one keeps them all.
+	for _, id := range slices.Sorted(maps.Keys(m.totalDep)) {
+		sum, ok := m.summed[id]
+		if !ok && !m.open[id] {
+			continue
+		}
 		if sum.String() != m.totalDep[id].String() {
 			return GovTotals{}, fmt.Errorf("gov: proposal %d deposits sum to %s, total deposit is %s", id, sum, m.totalDep[id])
 		}
@@ -111,6 +119,7 @@ func (m *govMapper) proposal(rest, value []byte) error {
 		return fmt.Errorf("invalid total deposit %s", total)
 	}
 	m.totalDep[id] = total
+	m.open[id] = p.Status == govv1.StatusDepositPeriod || p.Status == govv1.StatusVotingPeriod
 	m.maxID = max(m.maxID, id)
 	m.totals.Proposals++
 	return m.copyOf(govtypes.ProposalsKeyPrefix, rest, value)
