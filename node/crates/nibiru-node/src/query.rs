@@ -127,6 +127,9 @@ impl NodeApp {
                 let method = path.rsplit('/').next().unwrap_or_default();
                 self.contract_query(state, method, data)
             }
+            "/cosmwasm.wasm.v1.Query/Code" => {
+                crate::queries_wasm::code(view, &self.modules.wasm, path, data)
+            }
             "/cosmos.tx.v1beta1.Service/Simulate" => self.simulate_request(data),
             // Before the request is read, and without the path, as in Go.
             _ => Err(sdk::unknown_request("unknown query path").into()),

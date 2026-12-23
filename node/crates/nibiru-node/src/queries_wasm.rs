@@ -5,7 +5,7 @@ use nibiru_node_types::KvRead;
 use nibiru_node_wasm_host::{
     encode_address, keys,
     proto::{AccessConfig, CodeInfo},
-    wasm,
+    wasm, WasmHost,
 };
 use nibiru_std::proto::cosmos::base::query::v1beta1::PageResponse;
 use prost::Message;
@@ -62,6 +62,31 @@ struct Code {
     instantiate_permission: Option<AccessConfig>,
 }
 
+impl Code {
+    fn new(code_id: u64, info: CodeInfo) -> Self {
+        Self {
+            code_id,
+            creator: info.creator,
+            data_hash: info.code_hash,
+            instantiate_permission: Some(info.instantiate_config),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+struct CodeRequest {
+    #[prost(uint64, tag = "1")]
+    code_id: u64,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+struct CodeResponse {
+    #[prost(message, optional, tag = "1")]
+    code_info: Option<Code>,
+    #[prost(bytes = "vec", tag = "2")]
+    data: Vec<u8>,
+}
+
 /// These lists can be long, so Go serves them only by key and in short pages.
 fn short_page(page: Option<PageRequest>) -> Result<Option<PageRequest>> {
     let mut page = page.unwrap_or_default();
@@ -101,6 +126,27 @@ pub(crate) fn all_contract_state(
     Ok(AllStateResponse { models, pagination }.encode_to_vec())
 }
 
+/// A code with its Wasm bytes.
+pub(crate) fn code(
+    view: &dyn KvRead,
+    host: &WasmHost,
+    path: &str,
+    data: &[u8],
+) -> Result<Vec<u8>> {
+    let CodeRequest { code_id } = request(path, data)?;
+    if code_id == 0 {
+        return Err(wasm::INVALID.wrap("code id").into());
+    }
+    let Some(record) = view.get(&keys::code(code_id))? else {
+        let text = format!("code id {code_id}");
+        return Err(wasm::NO_SUCH_CODE.wrap(text).into());
+    };
+    let info: CodeInfo = from_proto(&record)?;
+    let data = host.code(&info.code_hash)?;
+    let code_info = Some(Code::new(code_id, info));
+    Ok(CodeResponse { code_info, data }.encode_to_vec())
+}
+
 pub(crate) fn codes(
     view: &dyn KvRead,
     path: &str,
@@ -115,13 +161,7 @@ pub(crate) fn codes(
             let id = key
                 .try_into()
                 .map_err(|_| Error::Node("corrupt code id".into()))?;
-            let info: CodeInfo = from_proto(value)?;
-            Ok(Some(Code {
-                code_id: u64::from_be_bytes(id),
-                creator: info.creator,
-                data_hash: info.code_hash,
-                instantiate_permission: Some(info.instantiate_config),
-            }))
+            Ok(Some(Code::new(u64::from_be_bytes(id), from_proto(value)?)))
         })?;
     Ok(CodesResponse {
         code_infos,

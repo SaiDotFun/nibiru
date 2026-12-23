@@ -2,11 +2,13 @@
 //! same state. `testdata/queries/main.go` records the file.
 
 use std::collections::BTreeMap;
+use std::io::Read;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
+use flate2::read::GzDecoder;
 use nibiru_node_store::{store_key, FlatStore};
-use nibiru_node_types::{Batch, KvRead, StateStore};
-use nibiru_node_wasm_host::keys;
+use nibiru_node_types::{Batch, KvRead, KvWrite, MemStore, StateStore};
+use nibiru_node_wasm_host::{self as wasm, keys};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -14,7 +16,7 @@ use crate::messages::parse_address;
 use crate::queries::{
     answer, as_go_reports, check_account_request, request, ListRequest,
 };
-use crate::{Error, STORES};
+use crate::{modules::Modules, queries_wasm, Error, STORES};
 
 #[derive(Deserialize)]
 struct Block {
@@ -216,5 +218,50 @@ fn requests_are_read_as_go_reads_them() {
             assert_eq!((&codespace[..], code), ("sdk", 18));
         }
         other => panic!("{other:?}"),
+    }
+}
+
+/// Go's record of a code, the hash of its answer with the Wasm bytes, and its
+/// refusals. They come from the localnet of node/crates/replay/export/chains.
+#[test]
+fn a_code_comes_with_its_bytes_as_in_go() {
+    const RECORD: &str = "0a204c974915558d13e76f9504de7636cd7b9f6b941884c3086c31a2a827750c70f8122b6e69626931716c73343235647775346a393630747333716765747977633036656361786b3264776a6a666c2a020801";
+    const ANSWER: &str =
+        "658ccfe5107a8813a9251335d637df140e2c4d5927aa34209e76d788db958882";
+    let dir = tempfile::tempdir().unwrap();
+    let config = wasm::Config {
+        dir: dir.path().into(),
+        memory_cache_mib: 1,
+        authority: String::new(),
+    };
+    let modules = Modules::new(config, vec![]).unwrap();
+    let archive = include_bytes!("../../../../x/epochs/x_epochs.wasm.gz");
+    let mut code = vec![];
+    GzDecoder::new(&archive[..]).read_to_end(&mut code).unwrap();
+    modules.wasm.restore_code(&code).unwrap();
+    let mut store = MemStore::default();
+    let record = hex::decode(RECORD).unwrap();
+    store.set(&keys::code(4), &record).unwrap();
+    let ask = |request: &[u8]| {
+        let path = "/cosmwasm.wasm.v1.Query/Code";
+        queries_wasm::code(&store, &modules.wasm, path, request)
+            .map_err(as_go_reports)
+    };
+
+    let answer = ask(&[8, 4]).unwrap();
+    assert_eq!(hex::encode(Sha256::digest(answer)), ANSWER);
+    for (request, text) in [
+        (&[8, 11][..], "code id 11: no such code: unknown request"),
+        (&[], "code id: invalid: unknown request"),
+    ] {
+        let Err(Error::Abci {
+            codespace,
+            code,
+            log,
+        }) = ask(request)
+        else {
+            panic!("{request:?} is not refused");
+        };
+        assert_eq!((&codespace[..], code, &log[..]), ("sdk", 6, text));
     }
 }
