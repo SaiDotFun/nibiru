@@ -2,8 +2,8 @@
 //!
 //! [`EvmIndex`] is filled from the same [`BlockRecord`]s as the transaction
 //! index but lives in its own directory with its own coverage, so it can be
-//! rebuilt alone. [`rpc::call`] answers `eth_getLogs`,
-//! `eth_getTransactionReceipt` and `eth_getBlockReceipts` from it.
+//! rebuilt alone. [`rpc::write`] answers the methods in [`rpc::METHODS`] from it
+//! as JSON text, and [`rpc::call`] as a value.
 //!
 //! [`BlockRecord`]: nibiru_search_types::BlockRecord
 

@@ -446,7 +446,8 @@ async fn a_client_that_reads_slowly_is_cut_off() {
 #[tokio::test(flavor = "multi_thread")]
 async fn finished_replies_share_a_limit() {
     let node = ["http://127.0.0.1:1".to_string()];
-    let limits = Limits { searches: 1, ..FAST };
+    // The slow client must not run out of time before it leaves.
+    let limits = Limits { searches: 1, reply_time: Duration::from_secs(60), ..FAST };
     let (_dir, port) = serve(&large(), limits, &node, Some(4)).await;
     // 8 of 12 MiB are taken as long as this client does not read.
     let slow = slow_client(port).await;
@@ -473,7 +474,8 @@ async fn finished_replies_share_a_limit() {
     // Two of them fill the limit, and one more is still too small to count.
     assert_eq!(sent, 3, "{sent} of 6 replies were sent");
     // Small replies and the only search place are free meanwhile.
-    assert_eq!(get(port, "/health").await.0, 200);
+    // Not `/health`: that also fails when the test itself takes 30 seconds.
+    assert_eq!(get(port, "/coverage").await.0, 200);
     assert_eq!(get(port, &block_search("block.height = 9")).await.0, 500);
     assert_eq!(get(port, &format!("/event_search?filter={}", encoded("{}"))).await.0, 200);
     // The share comes back when the client leaves.
