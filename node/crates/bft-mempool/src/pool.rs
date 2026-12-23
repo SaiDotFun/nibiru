@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Bound;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
@@ -76,6 +77,7 @@ pub struct Pool {
     inner: Mutex<Inner>,
     /// The number of the newest transaction.
     newest: watch::Sender<u64>,
+    failed: AtomicU64,
 }
 
 struct Inner {
@@ -130,6 +132,7 @@ impl Pool {
             gate: RwLock::new(()),
             inner: Mutex::new(inner),
             newest: watch::Sender::new(0),
+            failed: AtomicU64::new(0),
         }
     }
 
@@ -163,11 +166,14 @@ impl Pool {
         let mut inner = self.inner();
         let response = answer.inspect_err(|_| inner.seen.remove(&key))?;
         if response.code != 0 {
+            self.failed.fetch_add(1, Ordering::Relaxed);
             inner.forget_invalid(&self.config, &key);
             return Ok(response);
         }
-        check_gas(response.gas_wanted, inner.limits)
-            .inspect_err(|_| inner.forget_invalid(&self.config, &key))?;
+        check_gas(response.gas_wanted, inner.limits).inspect_err(|_| {
+            self.failed.fetch_add(1, Ordering::Relaxed);
+            inner.forget_invalid(&self.config, &key);
+        })?;
         // Others may have come in since the first look.
         inner
             .check_room(&self.config, tx.len())
@@ -186,6 +192,12 @@ impl Pool {
     pub fn size(&self) -> (usize, usize) {
         let inner = self.inner();
         (inner.txs.len(), inner.bytes)
+    }
+
+    /// How many new transactions were invalid so far: refused by the
+    /// application, or wanting more gas than a block has.
+    pub fn failed(&self) -> u64 {
+        self.failed.load(Ordering::Relaxed)
     }
 
     /// Resolves when the pool has a transaction. Consensus waits for this at

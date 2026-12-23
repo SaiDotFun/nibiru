@@ -254,3 +254,24 @@ async fn tells_when_there_is_something_to_propose() {
         });
     waited.unwrap();
 }
+
+#[test]
+fn counts_invalid_transactions() {
+    let (app, pool) = pool(Config::default());
+    app.invalid.lock().unwrap().insert(tx(0));
+    assert_eq!(pool.check_tx(tx(0), None).unwrap().code, 1);
+    assert_eq!(pool.failed(), 1);
+
+    add(&pool, 1..2);
+    assert!(matches!(pool.check_tx(tx(1), None), Err(Rejected::Seen)));
+    assert_eq!(pool.failed(), 1, "a known one is not invalid");
+
+    let limits = TxLimits {
+        max_gas: 0,
+        ..NO_LIMITS
+    };
+    apply(&pool, 1, &[], 0, limits);
+    let refused = pool.check_tx(tx(2), None);
+    assert!(matches!(refused, Err(Rejected::Gas { .. })));
+    assert_eq!(pool.failed(), 2);
+}
