@@ -20,6 +20,6 @@ mod wire;
 mod vectors_test;
 
 pub use address::{from_bech32, parse_bech32, to_bech32};
-pub use decode::{decode, message_signers};
+pub use decode::{canonical, decode, message_signers};
 pub use error::{Result, TxError};
 pub use types::*;

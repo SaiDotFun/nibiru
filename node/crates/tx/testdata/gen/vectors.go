@@ -71,6 +71,8 @@ type gen struct {
 	schema *Schema
 	text   bool // keep sign bytes instead of their hash
 	chain  int64
+
+	damaged map[string]int // how often reads did each kind of damage
 }
 
 // attempt runs fn and turns an error or panic into its ABCI code.
