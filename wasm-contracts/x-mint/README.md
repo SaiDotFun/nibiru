@@ -79,6 +79,10 @@ day at the current parameters. One call closes at most seven late days so
 its gas stays bounded; the following calls resume from the cursor. A
 partially paid day still counts toward the period. A day with no enabled
 payment increments the skipped count.
+A harvest whose elapsed time is behind the cursor fails with "invalid
+harvest interval" and changes nothing. This happens after an import whose
+genesis time is earlier than the exported block time. Harvests resume once
+block time passes the cursor; the day still settles in full.
 
 A call mints the sum of its payments with one set of transfers and emits
 one inflation event per day it settled. The event amount is that day's

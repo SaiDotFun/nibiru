@@ -1,6 +1,7 @@
 package app_test
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -401,4 +402,15 @@ func TestMintSwitchKeepsDailyTotals(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 1, state.Period)
 	require.EqualValues(t, 2, state.SkippedEpochs)
+}
+
+// TestEpochsBeginBlockBeforeMint pins the order the harvest relies on: it
+// reads the day epoch after epochs has rolled it, or it would harvest the old day.
+func TestEpochsBeginBlockBeforeMint(t *testing.T) {
+	chain, _ := testapp.NewNibiruTestAppAndContext()
+	order := chain.ModuleManager.OrderBeginBlockers
+	epochsAt, mintAt := slices.Index(order, epochs.ModuleName), slices.Index(order, mint.ModuleName)
+	require.NotEqual(t, -1, epochsAt)
+	require.NotEqual(t, -1, mintAt)
+	require.Less(t, epochsAt, mintAt)
 }
