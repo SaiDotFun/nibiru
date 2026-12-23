@@ -52,6 +52,10 @@ pub struct Base {
     pub db_dir: PathBuf,
     /// What a Go node in this home keeps its databases in.
     pub db_backend: String,
+    /// One level, or a list such as `state:debug,p2p:error,*:info`.
+    pub log_level: String,
+    /// `plain` or `json`.
+    pub log_format: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -98,6 +102,8 @@ impl Default for Base {
             priv_validator_laddr: String::new(),
             db_dir: "data".into(),
             db_backend: GO_BACKEND.into(),
+            log_level: "info".into(),
+            log_format: "json".into(),
         }
     }
 }
