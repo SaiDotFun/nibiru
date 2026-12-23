@@ -26,6 +26,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/NibiruChain/nibiru/v2/app/server/dbdetect"
+	"github.com/NibiruChain/nibiru/v2/app/server/flatshadow"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 )
 
@@ -89,6 +90,16 @@ func (o Options) databases() ([]database, error) {
 			dbs[i].path = real
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
+		}
+	}
+	// On a node that runs on the flat store, application.db is out of date. One
+	// that is not on Pebble needs no conversion and must not stop the others.
+	engine, err := dbdetect.DetectEngine(dbs[0].path)
+	if err != nil || engine == dbdetect.GoLevelDB || engine == dbdetect.RocksDB {
+		if flat, err := flatshadow.OwnsStore(data); err != nil {
+			return nil, err
+		} else if flat {
+			return dbs[1:], nil
 		}
 	}
 	return dbs, nil

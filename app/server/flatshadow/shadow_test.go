@@ -5,9 +5,11 @@ package flatshadow
 import (
 	"encoding/binary"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/cockroachdb/pebble"
 	dbm "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
 
@@ -16,8 +18,10 @@ import (
 	tmproto "github.com/NibiruChain/nibiru/v2/bft/proto/tendermint/types"
 
 	"github.com/NibiruChain/nibiru/v2/app"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/live"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
 	"github.com/NibiruChain/nibiru/v2/x/nutil/testapp"
 )
@@ -74,7 +78,7 @@ func (n *node) blocks(count int) {
 }
 
 func (n *node) start() *Shadow {
-	s, err := Start(n.app, n.db, n.dir, log.NewNopLogger())
+	s, err := Start(n.app, n.db, n.dir, true, log.NewNopLogger())
 	require.NoError(n.t, err)
 	return s
 }
@@ -191,32 +195,143 @@ func TestShadowFailureLeavesTheNodeRunning(t *testing.T) {
 }
 
 func TestShadowNeedsPebble(t *testing.T) {
-	_, err := Start(&app.NibiruApp{}, dbm.NewMemDB(), t.TempDir(), log.NewNopLogger())
+	_, err := Start(&app.NibiruApp{}, dbm.NewMemDB(), t.TempDir(), false, log.NewNopLogger())
 	require.ErrorContains(t, err, "--db-convert")
 }
 
-// The copy that followed an IAVL node opens as the application's own store, at
-// the same height and with the same state.
-func TestOpenTheCopyAsTheMainStore(t *testing.T) {
-	_, err := OpenStore(t.TempDir(), log.NewNopLogger())
-	require.ErrorContains(t, err, "import it first")
-
-	n := newNode(t)
-	n.blocks(3)
-	s := n.start()
-	n.blocks(3)
-	n.stopCaughtUp(s)
-	_, err = CloseStore(n.app)
-	require.ErrorContains(t, err, "did not select the flat store")
-
-	db, err := OpenStore(n.dir, log.NewNopLogger())
+// openMain opens dir as the application's own store and returns its height.
+func openMain(t *testing.T, dir string, stateSync bool) int64 {
+	db, err := OpenStore(dir, stateSync, log.NewNopLogger())
 	require.NoError(t, err)
 	option, err := StoreOption(db, log.NewNopLogger())
 	require.NoError(t, err)
 	flatApp := app.NewNibiruApp(log.NewNopLogger(), db, nil, true, sims.EmptyAppOptions{}, option)
 	closeStore, err := CloseStore(flatApp)
 	require.NoError(t, err)
-	require.Equal(t, n.height, flatApp.LastBlockHeight())
+	height := flatApp.LastBlockHeight()
 	require.NoError(t, closeStore())
 	require.NoError(t, db.Close())
+	return height
+}
+
+func TestOpenAnImportAsTheMainStore(t *testing.T) {
+	n := newNode(t)
+	n.blocks(3)
+	_, err := CloseStore(n.app)
+	require.ErrorContains(t, err, "did not select the flat store")
+
+	dir := t.TempDir()
+	db, _, err := (&Shadow{dataDir: dir}).openFlat()
+	require.NoError(t, err)
+	_, err = live.Import(t.Context(), n.db, db, live.Options{})
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+	_, err = OpenStore(dir, false, log.NewNopLogger())
+	require.ErrorContains(t, err, "import it first")
+	// State sync must not hide an import that was not adopted.
+	db, err = OpenStore(dir, true, log.NewNopLogger())
+	require.NoError(t, err)
+	store := multi.NewStore(db.(pebbleBacked).DB(), log.NewNopLogger())
+	require.ErrorContains(t, store.LoadLatestVersion(), "finish the import first")
+	require.NoError(t, store.Close())
+	require.NoError(t, db.Close())
+
+	db, raw, err := (&Shadow{dataDir: dir}).openFlat()
+	require.NoError(t, err)
+	_, err = multi.Adopt(raw, n.height, n.time)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+	require.Equal(t, n.height, openMain(t, dir, false))
+	require.Equal(t, n.height, openMain(t, dir, true))
+}
+
+// A live copy past its import would report a flat hash one height too early.
+func TestTheMainStoreRefusesACopyThatFollowed(t *testing.T) {
+	n := newNode(t)
+	n.blocks(3)
+	s := n.start()
+	n.blocks(1)
+	require.Eventually(t, func() bool { return s.Height() > 0 }, time.Minute, 10*time.Millisecond)
+	n.blocks(2) // after the import
+	n.stopCaughtUp(s)
+	require.Less(t, n.importHeight(s), n.height)
+	_, err := OpenStore(n.dir, false, log.NewNopLogger())
+	require.ErrorContains(t, err, "past its import")
+	owned, err := s.owned()
+	require.NoError(t, err)
+	require.True(t, owned, "a refused copy still belongs to the shadow")
+
+	// A node that switched at the import height has no mark, and restarts.
+	require.NoError(t, os.Remove(filepath.Join(n.dir, ownedFile)))
+	require.Equal(t, n.height, openMain(t, n.dir, false))
+}
+
+// The shadow discards copies, so it must never take a node's own store for one.
+func TestShadowRefusesAMainStore(t *testing.T) {
+	n := newNode(t)
+	n.blocks(3)
+	s := n.start()
+	n.blocks(1)
+	require.Eventually(t, func() bool { return s.Height() > 0 }, time.Minute, 10*time.Millisecond)
+	n.stopCaughtUp(s)
+	require.NoError(t, s.discard())
+
+	// The mark is still there when an offline import takes the copy's place.
+	db, raw, err := s.openFlat()
+	require.NoError(t, err)
+	_, err = live.Import(t.Context(), n.db, db, live.Options{})
+	require.NoError(t, err)
+	_, err = multi.Adopt(raw, n.height, n.time)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+	ownsStore := func(want bool) {
+		got, err := OwnsStore(n.dir)
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	}
+	ownsStore(false) // imported, but the node still runs on IAVL
+	require.Equal(t, n.height, openMain(t, n.dir, false))
+	ownsStore(true)
+
+	// These blocks make the store unusable as a copy, which would discard it.
+	n.restart()
+	n.blocks(2)
+	_, err = Start(n.app, n.db, n.dir, true, log.NewNopLogger())
+	require.ErrorContains(t, err, "may be this node's state")
+	require.Equal(t, n.height-2, openMain(t, n.dir, false))
+
+	// Without the flat store, application.db is still out of date, also when the
+	// store is a link to a disk that is not mounted.
+	require.NoError(t, os.Rename(s.path(flatName), s.path("elsewhere")))
+	missing := func() {
+		_, err := OwnsStore(n.dir)
+		require.ErrorContains(t, err, filepath.Join(n.dir, usedFile))
+		require.ErrorContains(t, err, s.path(flatName))
+	}
+	missing()
+	require.NoError(t, os.Symlink(filepath.Join(n.dir, "not-mounted"), s.path(flatName)))
+	missing()
+
+	// Deleting the mark as well gives the flat state up.
+	require.NoError(t, os.Remove(filepath.Join(n.dir, usedFile)))
+	ownsStore(false)
+}
+
+func TestOnlyStateSyncStartsEmpty(t *testing.T) {
+	dir := t.TempDir()
+	_, err := OpenStore(dir, false, log.NewNopLogger())
+	require.ErrorContains(t, err, "no imported state")
+	require.NoDirExists(t, filepath.Join(dir, "flat.db"))
+
+	require.Zero(t, openMain(t, dir, true))
+	_, err = OpenStore(dir, false, log.NewNopLogger())
+	require.ErrorContains(t, err, "import it first")
+
+	// A restore that was cut off starts over.
+	db, raw, err := (&Shadow{dataDir: dir}).openFlat()
+	require.NoError(t, err)
+	require.NoError(t, raw.Set(flat.MetaKey("restore/unfinished"), nil, pebble.Sync))
+	require.NoError(t, raw.Set([]byte{flat.NSLive, 1}, []byte("x"), pebble.Sync))
+	require.NoError(t, db.Close())
+	require.Zero(t, openMain(t, dir, true))
 }
