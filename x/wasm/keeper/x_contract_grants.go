@@ -31,6 +31,9 @@ type XGrant struct {
 	Burn           []string `json:"burn,omitempty"`
 	SendFromModule bool     `json:"send_from_module,omitempty"`
 	SendFromCaller bool     `json:"send_from_caller,omitempty"`
+	// ActAsModule lets the contract send any standard CosmosMsg with its
+	// module account as sender, so authority checks keep today's address.
+	ActAsModule bool `json:"act_as_module,omitempty"`
 }
 
 // SetXGrant replaces a registered role's grant, during genesis or a software
@@ -39,7 +42,7 @@ func (k Keeper) SetXGrant(ctx sdk.Context, role string, grant XGrant) error {
 	if _, ok := k.XContract(ctx, role); !ok {
 		return types.ErrNotFound.Wrapf("X contract role %q", role)
 	}
-	if grant.Module == "" && (len(grant.Mint) > 0 || len(grant.Burn) > 0 || grant.SendFromModule) {
+	if grant.Module == "" && (len(grant.Mint) > 0 || len(grant.Burn) > 0 || grant.SendFromModule || grant.ActAsModule) {
 		return types.ErrInvalid.Wrap("X grant needs a module account")
 	}
 	for _, pattern := range append(append([]string{}, grant.Mint...), grant.Burn...) {
@@ -82,6 +85,13 @@ type XMsg struct {
 	Burn           *XBurn           `json:"burn,omitempty"`
 	SendFromModule *XSendFromModule `json:"send_from_module,omitempty"`
 	SendFromCaller *XSendFromCaller `json:"send_from_caller,omitempty"`
+	AsModule       *XAsModule       `json:"as_module,omitempty"`
+}
+
+// XAsModule dispatches one standard message with the module account as
+// sender. Custom messages cannot be wrapped.
+type XAsModule struct {
+	Msg wvm.CosmosMsg `json:"msg"`
 }
 
 type XMint struct {
@@ -156,6 +166,12 @@ func (h *XHost) DispatchMsg(ctx sdk.Context, actor sdk.AccAddress, port string, 
 	if call, ok := ctx.Value(callbackKey{}).(callback); ok && call.actor.Equals(actor) {
 		return nil, nil, DispatchXMessage(ctx, actor, msg.Custom)
 	}
+	if module, inner, ok, err := h.asModule(ctx, actor, msg.Custom); ok || err != nil {
+		if err != nil {
+			return nil, nil, err
+		}
+		return h.next.DispatchMsg(ctx.WithValue(xNestedKey{}, true), module, "", inner)
+	}
 	events := sdk.NewEventManager()
 	if err := h.apply(ctx.WithEventManager(events), actor, msg.Custom); err != nil {
 		return nil, nil, err
@@ -165,6 +181,34 @@ func (h *XHost) DispatchMsg(ctx sdk.Context, actor sdk.AccAddress, port string, 
 
 func unauthorized(format string, args ...any) error {
 	return sdkioerrors.Wrapf(sdkerrors.ErrUnauthorized, "X contract: "+format, args...)
+}
+
+// asModule reports whether raw is an as_module message and, if the role may
+// act as its module account, returns that account and the inner message.
+func (h *XHost) asModule(ctx sdk.Context, actor sdk.AccAddress, raw json.RawMessage) (sdk.AccAddress, wvm.CosmosMsg, bool, error) {
+	var probe map[string]json.RawMessage
+	if json.Unmarshal(raw, &probe) != nil || len(probe) != 1 || probe["as_module"] == nil {
+		return nil, wvm.CosmosMsg{}, false, nil
+	}
+	if h.keeper == nil {
+		return nil, wvm.CosmosMsg{}, true, unauthorized("no grants")
+	}
+	role := h.keeper.xRole(ctx, actor)
+	if role == "" {
+		return nil, wvm.CosmosMsg{}, true, unauthorized("%s is not a system contract", actor)
+	}
+	grant := h.keeper.XGrantOf(ctx, role)
+	if !grant.ActAsModule {
+		return nil, wvm.CosmosMsg{}, true, unauthorized("%s may not act as its module account", role)
+	}
+	var op XAsModule
+	if err := json.Unmarshal(probe["as_module"], &op); err != nil {
+		return nil, wvm.CosmosMsg{}, true, sdkioerrors.Wrap(types.ErrUnknownMsg, err.Error())
+	}
+	if op.Msg.Custom != nil {
+		return nil, wvm.CosmosMsg{}, true, unauthorized("as_module cannot wrap a custom message")
+	}
+	return authtypes.NewModuleAddress(grant.Module), op.Msg, true, nil
 }
 
 func (h *XHost) apply(ctx sdk.Context, actor sdk.AccAddress, raw json.RawMessage) error {

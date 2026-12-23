@@ -34,6 +34,7 @@ type xFixture struct {
 	user    sdk.AccAddress
 	replies map[uint64][]wvm.SubMsg
 	got     []wvm.Reply
+	senders []string
 }
 
 func newXFixture(t *testing.T) *xFixture {
@@ -41,7 +42,8 @@ func newXFixture(t *testing.T) *xFixture {
 	f := &xFixture{replies: map[uint64][]wvm.SubMsg{}}
 	engine := &wasmtesting.MockWasmEngine{}
 	wasmtesting.MakeInstantiable(engine)
-	engine.ExecuteFn = func(_ wasmvm.Checksum, _ wvm.Env, _ wvm.MessageInfo, msg []byte, _ wasmvm.KVStore, _ wasmvm.GoAPI, _ wasmvm.Querier, _ wasmvm.GasMeter, _ uint64, _ wvm.UFraction) (*wvm.Response, uint64, error) {
+	engine.ExecuteFn = func(_ wasmvm.Checksum, _ wvm.Env, info wvm.MessageInfo, msg []byte, _ wasmvm.KVStore, _ wasmvm.GoAPI, _ wasmvm.Querier, _ wasmvm.GasMeter, _ uint64, _ wvm.UFraction) (*wvm.Response, uint64, error) {
+		f.senders = append(f.senders, info.Sender)
 		var msgs []wvm.SubMsg
 		if err := json.Unmarshal(msg, &msgs); err != nil {
 			return nil, 0, err
@@ -208,8 +210,8 @@ func TestXGrantSpend(t *testing.T) {
 
 	pull := custom(t, XMsg{SendFromCaller: &XSendFromCaller{From: f.user.String(), To: other.String(), Amount: coins}})
 	for name, ctx := range map[string]sdk.Context{
-		"no transaction":         f.ctx,
-		"signed by another user": f.signedBy(t, other, f.system),
+		"no transaction":              f.ctx,
+		"signed by another user":      f.signedBy(t, other, f.system),
 		"signed for another contract": f.signedBy(t, f.user, f.plain),
 	} {
 		require.ErrorIs(t, f.exec(t, ctx, f.user, f.system, pull), sdkerrors.ErrUnauthorized, name)
@@ -293,4 +295,34 @@ func TestXQueryRouter(t *testing.T) {
 	require.NoError(t, k.RegisterXContract(f.ctx, "x/other", other))
 	_, err = router.HandleQuery(f.ctx, other, req)
 	require.ErrorAs(t, err, new(wvm.UnsupportedRequest))
+}
+
+func TestXGrantActAsModule(t *testing.T) {
+	f := newXFixture(t)
+	module := authtypes.NewModuleAddress(xTestModule)
+	f.keepers.Faucet.Fund(f.ctx, module, sdk.NewInt64Coin("unibi", 50))
+	other := sdk.AccAddress("x_grant_test_other__")
+	send := custom(t, XMsg{AsModule: &XAsModule{Msg: wvm.CosmosMsg{Bank: &wvm.BankMsg{Send: &wvm.SendMsg{
+		ToAddress: other.String(), Amount: wvm.Coins{{Denom: "unibi", Amount: "10"}},
+	}}}}})
+	call := execMsg(t, f.plain)
+	asModuleCall := custom(t, XMsg{AsModule: &XAsModule{Msg: call.Msg}})
+
+	f.grant(t, XGrant{Module: xTestModule, SendFromModule: true})
+	require.ErrorIs(t, f.exec(t, f.ctx, f.user, f.system, send), sdkerrors.ErrUnauthorized)
+	require.ErrorIs(t, f.exec(t, f.ctx, f.user, f.plain, send), sdkerrors.ErrUnauthorized)
+
+	f.grant(t, XGrant{Module: xTestModule, ActAsModule: true})
+	require.NoError(t, f.exec(t, f.ctx, f.user, f.system, send))
+	require.EqualValues(t, 10, f.balance(other, "unibi"))
+	require.EqualValues(t, 40, f.balance(module, "unibi"))
+
+	// The called contract sees the module account as its sender.
+	f.senders = nil
+	require.NoError(t, f.exec(t, f.ctx, f.user, f.system, asModuleCall))
+	require.Equal(t, []string{f.user.String(), module.String()}, f.senders)
+
+	// Custom messages cannot be wrapped, so grants never chain.
+	wrapped := custom(t, map[string]any{"as_module": map[string]any{"msg": map[string]any{"custom": mintOp("tf/a", 1, f.user)}}})
+	require.ErrorIs(t, f.exec(t, f.ctx, f.user, f.system, wrapped), sdkerrors.ErrUnauthorized)
 }
