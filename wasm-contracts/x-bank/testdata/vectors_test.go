@@ -106,6 +106,15 @@ func TestVectors(t *testing.T) {
 }
 
 func (g *generator) setup() {
+	// The test app funds a sender with a random key. Move its coins to a fixed
+	// address, so every run writes the same vectors.
+	for _, balance := range g.app.BankKeeper.GetAccountsBalances(g.ctx) {
+		sender := balance.GetAddress()
+		if _, ok := g.app.AccountKeeper.GetAccount(g.ctx, sender).(authtypes.ModuleAccountI); !ok {
+			fixed := sdk.AccAddress(bytes.Repeat([]byte{6}, 20))
+			require.NoError(g, g.app.BankKeeper.SendCoins(g.ctx, sender, fixed, balance.Coins))
+		}
+	}
 	for i := byte(1); i <= 5; i++ {
 		// The last two are 32-byte contract addresses. One ends in 0xff.
 		size := 20
