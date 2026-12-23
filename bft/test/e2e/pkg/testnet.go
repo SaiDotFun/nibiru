@@ -345,6 +345,9 @@ func NewTestnetFromManifest(manifest Manifest, file string, ifd InfrastructureDa
 
 // Validate validates a testnet.
 func (t Testnet) Validate() error {
+	if t.LegacyApp() && t.VoteExtensionsEnableHeight != 0 {
+		return errors.New("v0.37.18 does not support vote extensions")
+	}
 	if t.Name == "" {
 		return errors.New("network has no name")
 	}
@@ -683,4 +686,17 @@ func (g *ipGenerator) Next() net.IP {
 		}
 	}
 	return ip
+}
+
+// LegacyApp selects one E2E state format for every participant across upgrades.
+func (t Testnet) LegacyApp() bool {
+	if strings.HasSuffix(t.UpgradeVersion, "v0.37.18") {
+		return true
+	}
+	for _, n := range t.Nodes {
+		if strings.HasSuffix(n.Version, "v0.37.18") {
+			return true
+		}
+	}
+	return false
 }
