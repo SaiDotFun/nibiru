@@ -480,6 +480,23 @@ func TestImportRefusals(t *testing.T) {
 	require.ErrorContains(t, err, "not the one this import started from")
 }
 
+func TestImportSkipsListedMemoryStores(t *testing.T) {
+	c := newChain(t, dbm.NewMemDB(), true)
+	c.commitTo(3)
+	info, err := c.store.GetCommitInfo(3)
+	require.NoError(t, err)
+	info.StoreInfos = append(info.StoreInfos, storetypes.StoreInfo{Name: "mem_capability"})
+	raw, err := info.Marshal()
+	require.NoError(t, err)
+	require.NoError(t, c.db.Set([]byte("s/3"), raw))
+	c.hashes[3] = info.Hash() // the listed name is part of the app hash
+
+	dst := dbm.NewMemDB()
+	_, err = Import(context.Background(), c.db, dst, Options{})
+	require.NoError(t, err)
+	requireImported(t, c, dst, 3)
+}
+
 func TestShardsCoverTheTreeInOrder(t *testing.T) {
 	c := newChain(t, dbm.NewMemDB(), true)
 	c.commitTo(10)

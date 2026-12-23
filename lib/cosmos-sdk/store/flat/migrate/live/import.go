@@ -124,6 +124,11 @@ func Import(ctx context.Context, src Source, dst dbm.DB, opts Options) (*Result,
 	if im.opts.shardRecords == 0 {
 		im.opts.shardRecords = defaultShardRecords
 	}
+	appHash := info.Hash()
+	// Older binaries also listed memory stores, which have no state.
+	info.StoreInfos = slices.DeleteFunc(info.StoreInfos, func(s storetypes.StoreInfo) bool {
+		return s.CommitId.Version == 0 && len(s.CommitId.Hash) == 0
+	})
 	for _, store := range info.StoreInfos {
 		t, err := openTree(src, store.Name, info.Version, store.CommitId.Hash)
 		if err != nil {
@@ -148,7 +153,7 @@ func Import(ctx context.Context, src Source, dst dbm.DB, opts Options) (*Result,
 	if err := im.run(ctx, "verify", stateVerified, im.verify); err != nil {
 		return nil, err
 	}
-	return im.publish(info)
+	return im.publish(info, appHash)
 }
 
 // begin returns the commit info being imported. The first call for a flat
@@ -394,8 +399,8 @@ func (im *importer) verify(ctx context.Context, j *job) error {
 
 // publish writes the summaries, the served height and the result, and removes
 // the progress markers, in one synced batch.
-func (im *importer) publish(info *storetypes.CommitInfo) (*Result, error) {
-	res := &Result{Height: info.Version, AppHash: info.Hash()}
+func (im *importer) publish(info *storetypes.CommitInfo, appHash []byte) (*Result, error) {
+	res := &Result{Height: info.Version, AppHash: appHash}
 	batch := im.dst.NewBatch()
 	defer func() { _ = batch.Close() }()
 	jobs := im.jobs

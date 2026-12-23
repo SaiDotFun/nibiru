@@ -6,13 +6,13 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
-	"math"
 	"strconv"
 	"strings"
 
 	dbm "github.com/cometbft/cometbft-db"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/iavlnode"
 )
 
 // Source is the read side of an application database. Import takes this
@@ -32,15 +32,6 @@ type tree struct {
 	prefix  []byte // "s/k:<store>/"
 	version int64
 	root    []byte // nil when the store is empty
-}
-
-// node is one decoded tree node. Only leaves have a value.
-type node struct {
-	height      int64
-	size        int64
-	key         []byte
-	value       []byte
-	left, right []byte
 }
 
 func (t *tree) dbKey(kind byte, key []byte) []byte {
@@ -75,72 +66,20 @@ func openTree(src Source, store string, version int64, want []byte) (*tree, erro
 }
 
 // node reads the node named by hash and checks that its content has that hash.
-func (t *tree) node(hash []byte) (node, error) {
+func (t *tree) node(hash []byte) (iavlnode.Node, error) {
 	raw, err := t.src.Get(t.dbKey('n', hash))
 	if err != nil {
-		return node{}, fmt.Errorf("store %q: read node %X: %w", t.store, hash, err)
+		return iavlnode.Node{}, fmt.Errorf("store %q: read node %X: %w", t.store, hash, err)
 	}
 	if raw == nil {
-		return node{}, fmt.Errorf("store %q: node %X is missing; was height %d pruned?",
+		return iavlnode.Node{}, fmt.Errorf("store %q: node %X is missing; was height %d pruned?",
 			t.store, hash, t.version)
 	}
-	n, sum, ok := decodeNode(raw)
-	if !ok || !bytes.Equal(sum[:], hash) {
-		return node{}, fmt.Errorf("%w: store %q node %X does not match its hash",
-			flat.ErrCorrupt, t.store, hash)
+	n, err := iavlnode.Decode(raw, hash)
+	if err != nil {
+		return iavlnode.Node{}, fmt.Errorf("store %q at height %d: %w", t.store, t.version, err)
 	}
 	return n, nil
-}
-
-// decodeNode parses a stored node and computes its hash. The stored form is
-// varint(height) varint(size) varint(version) bytes(key), then bytes(value) for
-// a leaf or bytes(left) bytes(right) for a branch. The hash covers the same
-// fields, except that a leaf's value is replaced by its SHA-256 and a branch's
-// key is left out.
-func decodeNode(raw []byte) (n node, sum [32]byte, ok bool) {
-	rest := raw
-	var version int64
-	for _, field := range []*int64{&n.height, &n.size, &version} {
-		v, w := binary.Varint(rest)
-		if w <= 0 {
-			return n, sum, false
-		}
-		*field, rest = v, rest[w:]
-	}
-	preimage := append(make([]byte, 0, 128), raw[:len(raw)-len(rest)]...)
-	if n.key, rest, ok = cutBytes(rest); !ok || n.height < 0 || n.height > math.MaxInt8 {
-		return n, sum, false
-	}
-	if n.height == 0 {
-		if n.value, rest, ok = cutBytes(rest); !ok || n.size != 1 {
-			return n, sum, false
-		}
-		valueHash := sha256.Sum256(n.value)
-		preimage = appendBytes(appendBytes(preimage, n.key), valueHash[:])
-	} else {
-		if n.left, rest, ok = cutBytes(rest); !ok {
-			return n, sum, false
-		}
-		if n.right, rest, ok = cutBytes(rest); !ok {
-			return n, sum, false
-		}
-		preimage = appendBytes(appendBytes(preimage, n.left), n.right)
-	}
-	return n, sha256.Sum256(preimage), len(rest) == 0
-}
-
-func appendBytes(dst, b []byte) []byte {
-	return append(binary.AppendUvarint(dst, uint64(len(b))), b...)
-}
-
-// cutBytes splits a length-prefixed field off src without copying it.
-func cutBytes(src []byte) (field, rest []byte, ok bool) {
-	size, w := binary.Uvarint(src)
-	if w <= 0 || size > uint64(len(src)-w) {
-		return nil, nil, false
-	}
-	end := w + int(size)
-	return src[w:end:end], src[end:], true
 }
 
 // shard is a subtree: the records of one store with start <= key < end, where
@@ -166,15 +105,15 @@ func (t *tree) shards(limit int64) ([]shard, error) {
 		if err != nil {
 			return err
 		}
-		if n.size <= limit || n.height == 0 {
-			out = append(out, shard{tree: t, hash: hash, size: n.size, start: start, end: end})
+		if n.Size <= limit || n.Height == 0 {
+			out = append(out, shard{tree: t, hash: hash, size: n.Size, start: start, end: end})
 			return nil
 		}
 		// A branch's key is the smallest key on its right side.
-		if err := cut(n.left, start, n.key); err != nil {
+		if err := cut(n.Left, start, n.Key); err != nil {
 			return err
 		}
-		return cut(n.right, n.key, end)
+		return cut(n.Right, n.Key, end)
 	}
 	if err := cut(t.root, nil, nil); err != nil {
 		return nil, err
@@ -192,16 +131,16 @@ func (s shard) walk(ctx context.Context, visit func(key, value []byte) error) er
 		if err != nil {
 			return err
 		}
-		if n.height == 0 {
+		if n.Height == 0 {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			return visit(n.key, n.value)
+			return visit(n.Key, n.Value)
 		}
-		if err := down(n.left); err != nil {
+		if err := down(n.Left); err != nil {
 			return err
 		}
-		return down(n.right)
+		return down(n.Right)
 	}
 	return down(s.hash)
 }
@@ -239,7 +178,7 @@ func (s shard) scan(ctx context.Context, visit func(key, value []byte) error) er
 		if w <= 0 {
 			return fmt.Errorf("%w: store %q fast index at %X", flat.ErrCorrupt, s.store, key)
 		}
-		value, rest, ok := cutBytes(raw[w:])
+		value, rest, ok := iavlnode.CutBytes(raw[w:])
 		if !ok || len(rest) != 0 {
 			return fmt.Errorf("%w: store %q fast index at %X", flat.ErrCorrupt, s.store, key)
 		}
