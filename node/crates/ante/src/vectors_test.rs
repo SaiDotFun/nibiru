@@ -236,3 +236,52 @@ fn matches_the_go_ante_handler() {
         wrong.join("\n")
     );
 }
+
+/// The sudo contract holds the same list as JSON. Whoever was exempt through
+/// the module's record must be exempt through the contract's.
+#[test]
+fn exempts_the_same_transactions_through_the_sudo_contract() {
+    use nibiru_std::proto::nibiru::sudo::ZeroGasActors;
+    use prost::Message;
+
+    let file: File =
+        serde_json::from_str(include_str!("../testdata/ante.json")).unwrap();
+    let mut initial = MemStore::default();
+    let all = file
+        .initial
+        .into_iter()
+        .map(|(k, v)| (k, Some(v)))
+        .collect();
+    apply(&mut initial, &all);
+    let module = state_key("sudo/020000000000000000");
+    let outcome = |v: &Vector, mut state: MemStore| {
+        run(v, &mut state)
+            .result
+            .map(|a| a.zero_gas)
+            .map_err(|e| e.to_string())
+    };
+    let mut exempt = 0;
+    for v in &file.vectors {
+        let mut state = initial.clone();
+        apply(&mut state, &v.setup);
+        let want = outcome(v, state.clone());
+        let Some(record) = state.0.remove(&module) else {
+            continue;
+        };
+        let actors = ZeroGasActors::decode(record.as_slice()).unwrap();
+        let contract = [7; 32];
+        state
+            .0
+            .insert(store_key("wasm", b"\x11x/sudo"), contract.to_vec());
+        state.0.insert(
+            store_key(
+                "wasm",
+                &[&[3], &contract[..], b"zero_gas_actors"].concat(),
+            ),
+            serde_json::to_vec(&actors).unwrap(),
+        );
+        exempt += usize::from(want == Ok(true));
+        assert_eq!(outcome(v, state), want, "{}", v.name);
+    }
+    assert!(exempt > 0);
+}

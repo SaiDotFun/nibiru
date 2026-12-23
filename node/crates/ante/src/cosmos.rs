@@ -16,7 +16,7 @@ use nibiru_std::proto::cosmos::auth::v1beta1::Params;
 use prost::Message;
 
 use crate::keys::{address, amino_bytes, from_any, to_any, verify_single};
-use crate::sudo::zero_gas_actors;
+use crate::sudo::{sudo_contract, zero_gas_actors};
 use crate::{
     reject_quarantined, validate_contract_json, Admitted, AnteCtx, Mode, Outcome,
 };
@@ -162,7 +162,9 @@ fn run(
         )));
     }
 
-    let zero_gas = is_zero_gas(&GasKv::new(store, gas), &tx.messages)?;
+    let sudo = sudo_contract(store)?;
+    let zero_gas =
+        is_zero_gas(&GasKv::new(store, gas), sudo.as_deref(), &tx.messages)?;
     if simulate && ctx.block_max_gas > 0 {
         *outer_gas = Some(*gas);
     }
@@ -543,8 +545,12 @@ fn check_contract_json(messages: &[AnyMsg]) -> Result<()> {
 }
 
 /// Whether a listed sender only calls listed contracts.
-fn is_zero_gas(store: &dyn KvRead, messages: &[AnyMsg]) -> Result<bool> {
-    let actors = zero_gas_actors(store)?;
+fn is_zero_gas(
+    store: &dyn KvRead,
+    sudo: Option<&[u8]>,
+    messages: &[AnyMsg],
+) -> Result<bool> {
+    let actors = zero_gas_actors(store, sudo)?;
     let Some(first) = messages.first() else {
         return Ok(false);
     };
