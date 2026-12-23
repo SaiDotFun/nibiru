@@ -4,7 +4,7 @@ Replays a node's committed blocks through two Nibiru apps in one process, one
 on IAVL and one on the flat store, and stops at the first difference.
 
 ```sh
-go run ./contrib/flat-shadow \
+go run -tags pebbledb ./contrib/flat-shadow \
   --blocks ~/copy/node --iavl ~/copy/iavl --shadow ~/copy/flat
 ```
 
@@ -12,7 +12,8 @@ go run ./contrib/flat-shadow \
   `config/genesis.json`. The state database must still hold the validators for
   each replayed height.
 - `--iavl` and `--shadow` each need their own home, because each app locks its
-  own Wasm directory. A home without application state starts from genesis.
+  own Wasm directory. A home without application state starts from genesis. The IAVL app uses
+  `data/application.db` and the flat store uses `data/flat.db`.
 - `--control` runs IAVL on both sides. Run it first: a difference there does
   not come from the flat store.
 - `--scan-every N` compares the whole state every N blocks.

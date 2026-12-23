@@ -34,7 +34,7 @@ func TestFlatFlagsAreRefusedOnLiveChains(t *testing.T) {
 			}
 			require.NoError(t, checkFlatChain(ctx, embedded), "the flag is off")
 
-			for _, flag := range []string{flatshadow.Flag, flatshadow.StoreFlag} {
+			for _, flag := range []string{flatshadow.SwitchFlag, flatshadow.Flag, flatshadow.StoreFlag} {
 				ctx.Viper.Set(flag, true)
 				err := checkFlatChain(ctx, embedded)
 				if refused {

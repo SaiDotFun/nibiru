@@ -1,0 +1,214 @@
+//go:build pebbledb
+
+package flatshadow
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+
+	dbm "github.com/cometbft/cometbft-db"
+	"github.com/stretchr/testify/require"
+
+	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
+
+	"github.com/NibiruChain/nibiru/v2/app"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/flatswitch"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/testutil/sims"
+)
+
+const (
+	switchAt   = 8
+	killDirEnv = "FLATSWITCH_TEST_DIR"
+	killAtEnv  = "FLATSWITCH_TEST_KILL_AT"
+)
+
+// TestMain also serves as the child process that killAt kills.
+func TestMain(m *testing.M) {
+	dir := os.Getenv(killDirEnv)
+	if dir == "" {
+		os.Exit(m.Run())
+	}
+	atStep = func(step string) {
+		if step == os.Getenv(killAtEnv) {
+			_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
+			select {}
+		}
+	}
+	flat, err := choose(dir, switchAt)
+	if err == nil && flat {
+		var db dbm.DB
+		if db, err = OpenStore(dir, false, log.NewNopLogger()); err == nil {
+			err = db.Close()
+		}
+	}
+	fmt.Println("not killed:", flat, err)
+	os.Exit(3)
+}
+
+func choose(dir string, height int64) (bool, error) {
+	return ChooseStore(context.Background(), dir, height, func() (dbm.DB, error) {
+		return dbm.NewDB("application", dbm.PebbleDBBackend, dir)
+	}, log.NewNopLogger())
+}
+
+func killAt(t *testing.T, dir, step string) {
+	cmd := exec.Command(os.Args[0])
+	cmd.Env = append(os.Environ(), killDirEnv+"="+dir, killAtEnv+"="+step)
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	require.ErrorAs(t, err, &exit, "%s", out)
+	require.Equal(t, syscall.SIGKILL, exit.Sys().(syscall.WaitStatus).Signal(), "%s", out)
+}
+
+// state lists every record of every persistent store.
+func (n *node) state() []string {
+	var out []string
+	cms := n.app.CommitMultiStore()
+	for _, key := range n.app.GetStoreKeys() {
+		if _, ok := key.(*types.KVStoreKey); !ok {
+			continue
+		}
+		it := cms.GetKVStore(key).Iterator(nil, nil)
+		for ; it.Valid(); it.Next() {
+			out = append(out, fmt.Sprintf("%s/%X=%X", key.Name(), it.Key(), it.Value()))
+		}
+		require.NoError(n.t, it.Close())
+	}
+	slices.Sort(out)
+	return out
+}
+
+// in returns the same node on the files in dir.
+func (n *node) in(dir string) *node {
+	other := *n
+	other.dir = dir
+	return &other
+}
+
+// runFlat runs one block on the flat store and closes it.
+func (n *node) runFlat() []string {
+	db, err := OpenStore(n.dir, false, log.NewNopLogger())
+	require.NoError(n.t, err)
+	option, err := StoreOption(db, log.NewNopLogger())
+	require.NoError(n.t, err)
+	n.app = app.NewNibiruApp(log.NewNopLogger(), db, nil, true, sims.EmptyAppOptions{}, option)
+	closeStore, err := CloseStore(n.app)
+	require.NoError(n.t, err)
+	n.blocks(1)
+	state := n.state()
+	require.NoError(n.t, closeStore())
+	require.NoError(n.t, db.Close())
+	return state
+}
+
+// A kill at any step leaves the node on IAVL or on the flat store. Either way
+// the next start finishes the switch, and the first flat block has the state
+// that IAVL would have had.
+func TestSwitchSurvivesAKillAtEveryStep(t *testing.T) {
+	n := newNode(t)
+	n.blocks(2)
+	s := n.start()
+	stops := 0
+	require.NoError(t, AttachGate(n.app, switchAt, func() { stops++ }))
+	n.blocks(switchAt - 1 - 2)
+	require.Equal(t, 1, stops)
+	n.stopCaughtUp(s)
+	last := n.app.LastCommitID()
+	require.Panics(t, func() { n.in(n.dir).blocks(1) }, "the gate")
+	require.NoError(t, n.db.Close())
+
+	// What the next block does to a node that stays on IAVL.
+	stayed := n.in(t.TempDir())
+	require.NoError(t, os.CopyFS(stayed.dir, os.DirFS(n.dir)))
+	stayed.openDB()
+	stayed.app = app.NewNibiruApp(log.NewNopLogger(), stayed.db, nil, true, sims.EmptyAppOptions{})
+	require.Equal(t, last, stayed.app.LastCommitID())
+	stayed.blocks(1)
+	want := stayed.state()
+	require.NoError(t, stayed.db.Close())
+
+	for _, tc := range []struct {
+		step    string
+		rebuild bool // the journal is lost, so the copy is imported again
+		flat    bool // after the kill
+	}{
+		{step: "finishing"},
+		{step: "finished", flat: true},
+		{step: "released", flat: true},
+		{step: "discarded", rebuild: true},
+		{step: "import copy", rebuild: true},
+		{step: "import verify", rebuild: true},
+		{step: "imported", rebuild: true},
+		{step: "adopted", rebuild: true},
+		{step: "finished", rebuild: true, flat: true},
+	} {
+		t.Run(strings.ReplaceAll(fmt.Sprintf("%s rebuild=%v", tc.step, tc.rebuild), " ", "_"), func(t *testing.T) {
+			n := n.in(t.TempDir())
+			n.t = t
+			require.NoError(t, os.CopyFS(n.dir, os.DirFS(s.dataDir)))
+			if tc.rebuild {
+				require.NoError(t, os.RemoveAll(filepath.Join(n.dir, journalDir)))
+			}
+			killAt(t, n.dir, tc.step)
+
+			// Without the setting, the record alone decides.
+			flat, err := choose(n.dir, 0)
+			require.NoError(t, err)
+			require.Equal(t, tc.flat, flat)
+			n.openDB()
+			iavl := app.NewNibiruApp(log.NewNopLogger(), n.db, nil, true, sims.EmptyAppOptions{})
+			require.Equal(t, last, iavl.LastCommitID(), "IAVL is untouched")
+			require.NoError(t, n.db.Close())
+			if !flat && !tc.rebuild {
+				_, err := OpenStore(n.dir, false, log.NewNopLogger())
+				require.ErrorContains(t, err, "past its import")
+			}
+
+			flat, err = choose(n.dir, switchAt)
+			require.NoError(t, err)
+			require.True(t, flat)
+			require.Equal(t, want, n.runFlat())
+
+			// From now on the node is on flat, with or without the setting.
+			for _, height := range []int64{0, switchAt} {
+				flat, err = choose(n.dir, height)
+				require.NoError(t, err)
+				require.True(t, flat)
+			}
+			_, err = choose(n.dir, switchAt+1)
+			require.ErrorContains(t, err, "the configuration says")
+			require.Error(t, (&Shadow{dataDir: n.dir}).claim(), "the shadow must not take the store")
+		})
+	}
+
+	t.Run("upgrade", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.CopyFS(dir, os.DirFS(n.dir)))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "upgrade-info.json"),
+			fmt.Appendf(nil, `{"name":"v9","height":%d}`, switchAt), 0o600))
+		_, err := choose(dir, switchAt)
+		require.ErrorContains(t, err, "choose a later height")
+	})
+	t.Run("ran past the switch", func(t *testing.T) {
+		_, err := choose(stayed.dir, switchAt)
+		require.ErrorIs(t, err, flatswitch.ErrPassed)
+	})
+	t.Run("crash before the mark is removed", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.CopyFS(dir, os.DirFS(n.dir)))
+		killAt(t, dir, "finished")
+		s := &Shadow{dataDir: dir}
+		owned, err := s.owned()
+		require.NoError(t, err)
+		require.True(t, owned)
+		require.ErrorContains(t, s.claim(), "this node's state since height 8")
+	})
+}

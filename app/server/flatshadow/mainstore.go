@@ -11,6 +11,7 @@ import (
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/baseapp"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/flatswitch"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/live"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/snapshot"
@@ -55,6 +56,7 @@ func own(dataDir string) error {
 	if err := syncDir(dataDir); err != nil {
 		return err
 	}
+	atStep("released")
 	if err := os.WriteFile(filepath.Join(dataDir, usedFile), nil, 0o600); err != nil {
 		return err
 	}
@@ -91,6 +93,9 @@ func (s *Shadow) checkStore(db dbm.DB, raw *pebble.DB, stateSync bool) error {
 	owned, err := s.owned()
 	if err != nil || !owned {
 		return err
+	}
+	if recorded, err := flatswitch.Recorded(raw); err != nil || recorded != 0 {
+		return err // a finished switch
 	}
 	// A copy that followed the node reports a flat hash for its last height,
 	// where the next header carries the IAVL hash.
