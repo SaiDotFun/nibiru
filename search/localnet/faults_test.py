@@ -1,0 +1,72 @@
+"""The checks of faults.py that would hide a failure if they were wrong."""
+
+import http.server
+import json
+import pathlib
+import tempfile
+import threading
+import types
+import unittest
+
+import faults
+
+
+class Checks(unittest.TestCase):
+    def test_a_lost_height_is_found(self):
+        self.assertEqual(faults.lost([(5, 9)], [(1, 12)]), [])
+        self.assertEqual(faults.lost([(1, 3), (5, 9)], [(1, 3), (4, 9)]), [])
+        self.assertEqual(faults.lost([(5, 9)], [(5, 8)]), [(5, 9)])
+        self.assertEqual(faults.lost([(5, 9)], [(5, 6), (8, 9)]), [(5, 9)])
+        self.assertEqual(faults.lost([(5, 9)], []), [(5, 9)])
+
+    def ask(self, reply) -> faults.Asker:
+        class Service(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps(reply).encode())
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Service)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}"
+        asker = faults.Asker(url, [("tx_search", {}, {"total_count": "2"})])
+        asker.start()
+        while asker.right + asker.refused + len(asker.wrong) < 2:
+            pass
+        return asker
+
+    def test_a_refusal_is_fine_and_a_wrong_answer_is_not(self):
+        self.assertIn("0 refused", self.ask({"result": {"total_count": "2"}}).finish())
+        with self.assertRaisesRegex(RuntimeError, "wrong answers"):
+            self.ask({"result": {"total_count": "1"}}).finish()
+        with self.assertRaisesRegex(RuntimeError, "answered no search"):
+            self.ask({"error": {"code": -32603}}).finish()
+
+    def test_the_copy_gets_its_own_ports(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            config = root / "original/config"
+            config.mkdir(parents=True)
+            (config / "addrbook.json").write_text("{}")
+            (config / "config.toml").write_text('laddr = "x"\npex = true\n')
+            app = '[api]\nenable = true\naddress = "tcp://localhost:1317"\n[grpc]\naddress = "localhost:9090"\n'
+            (config / "app.toml").write_text(app + 'metrics-address = "127.0.0.1:6065"\n')
+            options = types.SimpleNamespace(
+                nibiru=pathlib.Path("/bin/true"), work=root / "work", node_copy=root / "original", ports=29000
+            )
+            node = faults.Node(options)
+            text = (node.home / "config/app.toml").read_text()
+            self.assertIn('[api]\nenable = true\naddress = "tcp://127.0.0.1:29006"\n[grpc]\naddress = "localhost:9090"', text)
+            self.assertIn('metrics-address = "127.0.0.1:29007"', text)
+            self.assertIn("pex = false", (node.home / "config/config.toml").read_text())
+            self.assertFalse((node.home / "config/addrbook.json").exists())
+            self.assertEqual((config / "app.toml").read_text(), app + 'metrics-address = "127.0.0.1:6065"\n')
+
+
+if __name__ == "__main__":
+    unittest.main()
