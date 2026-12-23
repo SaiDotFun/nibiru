@@ -189,12 +189,8 @@ pub fn query(deps: Deps, env: Env, msg: QueryMsg) -> StdResult<Binary> {
                     Order::Ascending,
                 )
                 .map(|lock| -> Lock { lock.unwrap().1 })
-                .filter(|lock| -> bool {
-                    if env.block.height + lock.duration_blocks <= unlocking_after
-                    {
-                        return false;
-                    }
-                    true
+                .filter(|lock| {
+                    lock.is_locked_past(env.block.height, unlocking_after)
                 })
                 .collect::<Vec<Lock>>(),
         )?),
@@ -214,13 +210,8 @@ pub fn query(deps: Deps, env: Env, msg: QueryMsg) -> StdResult<Binary> {
                     Order::Ascending,
                 )
                 .map(|lock| -> Lock { lock.unwrap().1 })
-                .filter(|lock| -> bool {
-                    // TODO: make this more efficient by indexing this in state
-                    if env.block.height + lock.duration_blocks <= unlocking_after
-                    {
-                        return false;
-                    }
-                    true
+                .filter(|lock| {
+                    lock.is_locked_past(env.block.height, unlocking_after)
                 })
                 .collect::<Vec<Lock>>(),
         )?),
@@ -241,8 +232,8 @@ pub fn query(deps: Deps, env: Env, msg: QueryMsg) -> StdResult<Binary> {
                     Order::Ascending,
                 )
                 .map(|lock| -> Lock { lock.unwrap().1 })
-                .filter(|lock| -> bool {
-                    env.block.height + lock.duration_blocks > unlocking_after
+                .filter(|lock| {
+                    lock.is_locked_past(env.block.height, unlocking_after)
                 })
                 .collect::<Vec<Lock>>(),
         )?),
@@ -264,8 +255,8 @@ pub fn query(deps: Deps, env: Env, msg: QueryMsg) -> StdResult<Binary> {
                     Order::Ascending,
                 )
                 .map(|lock| -> Lock { lock.unwrap().1 })
-                .filter(|lock| -> bool {
-                    lock.duration_blocks + env.block.height > unlocking_after
+                .filter(|lock| {
+                    lock.is_locked_past(env.block.height, unlocking_after)
                 })
                 .collect::<Vec<Lock>>(),
         )?),

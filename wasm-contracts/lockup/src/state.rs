@@ -61,6 +61,18 @@ impl Lock {
             _ => LockState::Unlocking,
         }
     }
+
+    /// Whether the funds stay locked past block `height`, even if the owner
+    /// starts unlocking a not yet unlocking lock right now.
+    pub fn is_locked_past(&self, current_block: u64, height: u64) -> bool {
+        let end_block = match self.end_block {
+            NOT_UNLOCKING_BLOCK_IDENTIFIER => {
+                current_block.saturating_add(self.duration_blocks)
+            }
+            end_block => end_block,
+        };
+        !self.funds_withdrawn && end_block > height
+    }
 }
 
 pub struct LockIndexes<'a> {
