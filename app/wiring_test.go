@@ -1,6 +1,8 @@
 package app_test
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -25,7 +27,8 @@ const wiringGolden = "testdata/wiring.golden.json"
 
 // wiringReport is what must stay identical when the app's construction
 // changes: module orders, store keys, module accounts, authorities, the
-// registered interface implementations, and the app hash of a short chain.
+// registered interface implementations, the app hash of a short chain, and
+// the hash of its exported genesis.
 type wiringReport struct {
 	Modules           []string            `json:"modules"`
 	OrderBeginBlocker []string            `json:"order_begin_blockers"`
@@ -39,6 +42,7 @@ type wiringReport struct {
 	Authorities       map[string]string   `json:"authorities"`
 	Interfaces        map[string][]string `json:"interfaces"`
 	AppHashes         []string            `json:"app_hashes"`
+	ExportHash        string              `json:"export_sha256"`
 }
 
 func TestWiringGolden(t *testing.T) {
@@ -54,7 +58,9 @@ func TestWiringGolden(t *testing.T) {
 	require.Equal(t, string(want), string(bz))
 
 	// The chain run is deterministic, so a second run gives the same hashes.
-	require.Equal(t, got.AppHashes, buildWiringReport(t).AppHashes)
+	again := buildWiringReport(t)
+	require.Equal(t, got.AppHashes, again.AppHashes)
+	require.Equal(t, got.ExportHash, again.ExportHash)
 }
 
 func buildWiringReport(t *testing.T) wiringReport {
@@ -118,5 +124,12 @@ func buildWiringReport(t *testing.T) wiringReport {
 		chain.Commit()
 	}
 	r.AppHashes = chain.Hashes
+
+	// Export after the last commit covers export order and every module's
+	// ExportGenesis.
+	exported, err := nibiru.ExportAppStateAndValidators(false, nil, nil)
+	require.NoError(t, err)
+	sum := sha256.Sum256(exported.AppState)
+	r.ExportHash = hex.EncodeToString(sum[:])
 	return r
 }
