@@ -555,9 +555,30 @@ fn heights_outside_coverage_are_errors() {
     // Without an upper bound inside the chain, the last indexed height is it.
     assert_eq!(txs("tx.height>8").unwrap(), 1);
     assert_eq!(txs("tx.height>8 AND tx.height<99999999").unwrap(), 1);
-    // The chain has no such height, so the result is known to be empty.
-    assert_eq!(txs("tx.height>12").unwrap(), 0);
+    // The chain can have grown since `latest` was read.
+    assert_eq!(missing(txs("tx.height>12")), (13, 13));
+    assert_eq!(missing(txs("tx.height>=10")), (10, 12));
     assert_eq!(blocks("block.height<3 AND block.height>5").unwrap(), 0);
+    assert_eq!(txs("tx.height<1").unwrap(), 0);
+
+    // An index that starts at height 3 on purpose.
+    let late = Engine { first: 3, ..engine };
+    let txs = |q: &str| {
+        late.tx_search(q, PageRequest::default())
+            .map(|page| page.total)
+    };
+    assert_eq!(txs("tx.height<=5").unwrap(), 3);
+    assert_eq!(missing(txs("tx.height<=2")), (1, 2));
+    assert_eq!(missing(txs("tx.height>=2 AND tx.height<=4")), (2, 2));
+
+    // While the chain's height is unknown, no upper bound can be cut short.
+    let unknown = Engine {
+        latest: u64::MAX,
+        ..engine
+    };
+    let result = unknown
+        .tx_search("tx.height>8 AND tx.height<20", PageRequest::default());
+    assert_eq!(missing(result.map(|page| page.total)), (10, 19));
 
     let empty = MemStore::default();
     let empty = Engine {

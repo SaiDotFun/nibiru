@@ -54,9 +54,11 @@ pub fn parse_order(order_by: &str, default_reverse: bool) -> Result<bool> {
 #[derive(Clone, Copy)]
 pub struct Engine<'a> {
     pub store: &'a dyn ScanStore,
-    /// First and latest height of the chain that searches must cover. Queries
-    /// never look below `first`.
+    /// Lowest height that is meant to be indexed. A search without a lower
+    /// bound starts here.
     pub first: u64,
+    /// Latest height of the chain. An upper bound above it means "up to the
+    /// last indexed height". Use `u64::MAX` while it is unknown.
     pub latest: u64,
     /// Called at regular intervals. An error stops the search and is returned,
     /// so this is the place for deadlines and cancellation.
@@ -285,21 +287,31 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// Clips the bounds to the chain and requires every height left to be
-    /// indexed. Returns `None` when the chain has no such height.
+    /// Turns the bounds into a range and requires all of it to be indexed.
+    /// Without a lower bound the range starts at `first`. A bound that names a
+    /// height outside the index is an error, even above `latest`, because the
+    /// chain may have grown since the caller asked. Returns `None` when no
+    /// height satisfies the bounds.
     fn resolve(&self, bounds: &Heights) -> Result<Option<(u64, u64)>> {
         let covered = self.store.coverage()?;
         let head = covered.last().map(|range| range.1);
         let latest = head.map_or(self.latest, |head| head.max(self.latest));
-        let from = bounds.lower.max(self.first);
-        if from > latest || bounds.upper.is_some_and(|upper| upper < from) {
+        let from = match (bounds.lower, bounds.upper) {
+            (0, Some(upper)) if upper < self.first => 1,
+            (0, _) => self.first,
+            (lower, _) => lower,
+        };
+        if bounds.upper.is_some_and(|upper| upper < from) {
             return Ok(None);
         }
-        let to = match (bounds.upper, head) {
-            (Some(upper), _) if upper <= latest => upper,
+        if head.is_none_or(|head| from > head) {
+            let to = bounds.upper.unwrap_or(latest).min(latest).max(from);
+            return Err(Error::NotCovered { from, to });
+        }
+        let to = match bounds.upper {
+            Some(upper) if upper <= latest => upper,
             // No upper bound inside the chain means everything indexed so far.
-            (_, Some(head)) if head >= from => head,
-            _ => latest,
+            _ => head.unwrap_or(from),
         };
         require(&covered, from, to)?;
         Ok(Some((from, to)))
