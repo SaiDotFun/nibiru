@@ -1,7 +1,10 @@
 //! The Ethereum JSON-RPC methods this index answers, with the parameters and
 //! results of Go's `evm/jsonrpc`.
 
+use std::fmt::Write;
+
 use nibiru_search_types::Error;
+use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::block::{Log, Receipt};
@@ -46,13 +49,11 @@ pub fn call(
     check: &dyn Fn() -> nibiru_search_types::Result<()>,
 ) -> Option<Result<Value, RpcError>> {
     Some(match method {
-        "eth_getLogs" => argument(params, criteria).and_then(|(blocks, filter)| {
-            let logs = match blocks {
-                Blocks::Hash(hash) => index.block_logs(&hash, &filter, check)?,
-                Blocks::Range(from, to) => index.logs(&filter, from, to, limits, check)?,
-            };
-            Ok(logs.iter().map(log_json).collect())
-        }),
+        "eth_getLogs" => {
+            let mut out = String::new();
+            write_logs(index, limits, params, check, &mut out)
+                .map(|()| serde_json::from_str(&out).expect("logs are written as JSON"))
+        }
         "eth_getTransactionReceipt" => hash_argument(params).and_then(|hash| {
             check()?;
             Ok(index.receipt(&hash)?.map_or(Value::Null, |(r, logs)| receipt_json(&r, &logs)))
@@ -84,6 +85,47 @@ pub fn call(
 /// The transaction hash that is the only argument of a method.
 pub fn hash_argument(params: &Value) -> Result<Hash, RpcError> {
     argument(params, |p| fixed(p, "hash"))
+}
+
+/// Answers like [`call`], but appends the result to `out` as JSON. Logs are
+/// written one by one, since there can be thousands. After an error `out` ends
+/// in an incomplete result.
+pub fn write(
+    index: &EvmIndex,
+    limits: Limits,
+    method: &str,
+    params: &Value,
+    check: &dyn Fn() -> nibiru_search_types::Result<()>,
+    out: &mut String,
+) -> Option<Result<(), RpcError>> {
+    if method == "eth_getLogs" {
+        return Some(write_logs(index, limits, params, check, out));
+    }
+    let result = call(index, limits, method, params, check)?;
+    Some(result.map(|value| write!(out, "{value}").expect("a String takes all text")))
+}
+
+fn write_logs(
+    index: &EvmIndex,
+    limits: Limits,
+    params: &Value,
+    check: &dyn Fn() -> nibiru_search_types::Result<()>,
+    out: &mut String,
+) -> Result<(), RpcError> {
+    let (blocks, filter) = argument(params, criteria)?;
+    out.push('[');
+    let mut separator = "";
+    let mut found = |log: Log| {
+        out.push_str(separator);
+        out.push_str(&serde_json::to_string(&LogJson::from(&log)).expect("it has string keys"));
+        separator = ",";
+    };
+    match blocks {
+        Blocks::Hash(hash) => index.each_block_log(&hash, &filter, check, &mut found)?,
+        Blocks::Range(from, to) => index.each_log(&filter, (from, to), limits, check, &mut found)?,
+    }
+    out.push(']');
+    Ok(())
 }
 
 /// Parses the only argument of a method.
@@ -262,17 +304,38 @@ pub fn transaction_json(tx: &EthTx, chain_id: u64, included: Option<&Receipt>) -
 }
 
 pub fn log_json(l: &Log) -> Value {
-    json!({
-        "address": data(&l.address),
-        "topics": l.topics.iter().map(|t| data(t)).collect::<Vec<_>>(),
-        "data": data(&l.data),
-        "blockNumber": quantity(l.block_number),
-        "transactionHash": data(&l.tx_hash),
-        "transactionIndex": quantity(l.tx_index),
-        "blockHash": data(&l.block_hash),
-        "logIndex": quantity(l.index),
-        "removed": l.removed,
-    })
+    serde_json::to_value(LogJson::from(l)).expect("it has string keys")
+}
+
+/// The fields are in alphabetical order, as `Value` writes them in receipts.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LogJson {
+    address: String,
+    block_hash: String,
+    block_number: String,
+    data: String,
+    log_index: String,
+    removed: bool,
+    topics: Vec<String>,
+    transaction_hash: String,
+    transaction_index: String,
+}
+
+impl From<&Log> for LogJson {
+    fn from(l: &Log) -> Self {
+        LogJson {
+            address: data(&l.address),
+            block_hash: data(&l.block_hash),
+            block_number: quantity(l.block_number),
+            data: data(&l.data),
+            log_index: quantity(l.index),
+            removed: l.removed,
+            topics: l.topics.iter().map(|t| data(t)).collect(),
+            transaction_hash: data(&l.tx_hash),
+            transaction_index: quantity(l.tx_index),
+        }
+    }
 }
 
 /// Leaves out `from` when the signature is invalid, and `to` when the

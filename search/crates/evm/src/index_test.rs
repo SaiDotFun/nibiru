@@ -351,6 +351,67 @@ fn an_index_the_main_store_does_not_match_is_refused() {
     }
 }
 
+/// A log as a tree of values, which is how every reply was built before logs
+/// were written one by one. The bytes sent must stay the same.
+fn log_tree(l: &Log) -> Value {
+    let data = |bytes: &[u8]| format!("0x{}", hex::encode(bytes));
+    json!({
+        "address": data(&l.address),
+        "topics": l.topics.iter().map(|t| data(t)).collect::<Vec<_>>(),
+        "data": data(&l.data),
+        "blockNumber": format!("{:#x}", l.block_number),
+        "transactionHash": data(&l.tx_hash),
+        "transactionIndex": format!("{:#x}", l.tx_index),
+        "blockHash": data(&l.block_hash),
+        "logIndex": format!("{:#x}", l.index),
+        "removed": l.removed,
+    })
+}
+
+#[test]
+fn logs_are_written_as_a_tree_would_be() {
+    for topics in 0..=4 {
+        let log = Log {
+            address: [1; 20],
+            topics: (0..topics).map(|t| [t; 32]).collect(),
+            data: vec![0xab; usize::from(topics) * 40],
+            block_number: 300,
+            tx_hash: [2; 32],
+            tx_index: 0,
+            block_hash: [3; 32],
+            index: 17,
+            removed: false,
+        };
+        let written = serde_json::to_string(&crate::rpc::LogJson::from(&log)).unwrap();
+        assert_eq!(written, log_tree(&log).to_string());
+        assert_eq!(crate::rpc::log_json(&log), log_tree(&log));
+    }
+
+    let (blocks, _) = mainnet();
+    let (_dir, index) = open(1);
+    let write = |method, params| {
+        let mut out = String::from("before ");
+        let done =
+            crate::rpc::write(&index, Limits::default(), method, &params, &go_on, &mut out);
+        done.unwrap().map(|()| out)
+    };
+    let mut logs = 0;
+    for block in &blocks {
+        index.append(std::slice::from_ref(block)).unwrap();
+        let hash = format!("0x{}", hex::encode(block.hash));
+        let found = index.block_logs(&block.hash, &Filter::default(), &go_on).unwrap();
+        let tree: Value = found.iter().map(log_tree).collect();
+        let written = write("eth_getLogs", json!([{ "blockHash": hash }])).unwrap();
+        assert_eq!(written, format!("before {tree}"));
+        // Other methods still go through a tree.
+        let receipts = ask(&index, "eth_getBlockReceipts", hash.clone().into()).unwrap();
+        let written = write("eth_getBlockReceipts", json!([hash])).unwrap();
+        assert_eq!(written, format!("before {receipts}"));
+        logs += found.len();
+    }
+    assert!(logs > 20, "{logs} logs show too little");
+}
+
 #[test]
 fn limits_and_parameters() {
     let (blocks, _) = mainnet();

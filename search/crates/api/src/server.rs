@@ -379,7 +379,12 @@ fn parse_calls(body: &[u8]) -> Result<Vec<Call>, String> {
 }
 
 pub(crate) fn success(id: &Value, result: &str) -> String {
-    format!("{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{result}}}", encode(id))
+    format!("{}{result}}}", begin_success(id))
+}
+
+/// A successful reply up to its result. The result and a brace complete it.
+pub(crate) fn begin_success(id: &Value) -> String {
+    format!("{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":", encode(id))
 }
 
 fn failed(id: &Value, failure: Failure, source: &str) -> String {
