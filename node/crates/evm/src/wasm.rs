@@ -83,7 +83,7 @@ impl From<WasmError> for Fail {
     fn from(e: WasmError) -> Self {
         match e {
             WasmError::OutOfGas => Fail::Silent("out of gas".into()),
-            WasmError::Failed(e) => Fail::Reason(e),
+            WasmError::Failed(e) => Fail::Reason(text::from_bytes(e.as_bytes())),
             WasmError::Panicked(e) => {
                 Fail::Silent(format!("unexpected panic in precompile: {e}"))
             }
@@ -270,5 +270,19 @@ impl Run<'_, '_, WasmPrecompile<'_>> {
             &[&[3], contract.as_slice(), &key.bytes()].concat(),
         );
         Ok(single(&self.kv().get(&key)?.unwrap_or_default()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contract_error_keeps_its_bytes() {
+        let text = "\u{e9} \u{10ffff} \u{fffd}";
+        let Fail::Reason(e) = WasmError::Failed(text.into()).into() else {
+            panic!("not a reason");
+        };
+        assert_eq!(text::to_bytes(&e), text.as_bytes());
     }
 }
