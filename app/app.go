@@ -49,7 +49,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability"
 	capabilitykeeper "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability/keeper"
 	capabilitytypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/capability/types"
-	crisistypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/crisis/types"
 	distr "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution"
 	distrtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/distribution/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/evidence"
@@ -110,7 +109,6 @@ import (
 	"github.com/NibiruChain/nibiru/v2/x/mint"
 	"github.com/NibiruChain/nibiru/v2/x/mint/mintmod"
 	"github.com/NibiruChain/nibiru/v2/x/nutil"
-	"github.com/NibiruChain/nibiru/v2/x/oracle/oraclemod"
 	oracletypes "github.com/NibiruChain/nibiru/v2/x/oracle/types"
 	"github.com/NibiruChain/nibiru/v2/x/sudo"
 	sudokeeper "github.com/NibiruChain/nibiru/v2/x/sudo/keeper"
@@ -150,7 +148,6 @@ var (
 			ibcclientclient.UpgradeProposalHandler,
 		),
 		params.AppModuleBasic{},
-		CrisisModule{},
 		slashing.AppModuleBasic{},
 		upgrade.AppModuleBasic{},
 		evidence.AppModuleBasic{},
@@ -162,7 +159,6 @@ var (
 		ibcwasm.AppModuleBasic{},
 		// native x/
 		evmmodule.AppModuleBasic{},
-		oraclemod.AppModuleBasic{},
 		epochsmod.AppModuleBasic{},
 		mintmod.AppModuleBasic{},
 		sudomodule.AppModuleBasic{},
@@ -283,7 +279,6 @@ func NewNibiruApp(
 			stakingtypes.StoreKey,
 			distrtypes.StoreKey,
 			slashingtypes.StoreKey,
-			crisistypes.StoreKey,
 			capabilitytypes.StoreKey,
 			paramstypes.StoreKey,
 			evidencetypes.StoreKey,
@@ -306,7 +301,6 @@ func NewNibiruApp(
 			// panics at load.
 			consensustypes.StoreKey,
 			epochs.StoreKey,
-			oracletypes.StoreKey,
 			mint.StoreKey,
 			sudo.StoreKey,
 			evm.StoreKey,
@@ -366,7 +360,6 @@ func NewNibiruApp(
 
 		// Nibiru modules
 		epochsmod.NewAppModule(app.appCodec, app.EpochsKeeper),
-		oraclemod.NewAppModule(app.appCodec, app.OracleKeeper),
 		mintmod.NewAppModule(app.InflationKeeper, app.AccountKeeper),
 		sudomodule.NewAppModule(app.appCodec, app.SudoKeeper),
 		evmmodule.NewAppModule(app.EvmKeeper, app.AccountKeeper),
@@ -419,8 +412,6 @@ func NewNibiruApp(
 	}
 
 	/****  Module Options ****/
-
-	app.ModuleManager.RegisterInvariants(app.crisisKeeper)
 
 	app.setupUpgrades()
 

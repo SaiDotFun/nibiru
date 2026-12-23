@@ -1,15 +1,9 @@
 package types
 
 const (
-	// ModuleName is the name of the oracle module
+	// ModuleName is the name of the retired native oracle module.
 	ModuleName = "oracle"
 
-	// StoreKey is the string store representation
+	// StoreKey is the name of the module's store, removed by an upgrade.
 	StoreKey = ModuleName
-
-	// RouterKey is the msg router key for the oracle module
-	RouterKey = ModuleName
-
-	// QuerierRoute is the query router key for the oracle module
-	QuerierRoute = ModuleName
 )

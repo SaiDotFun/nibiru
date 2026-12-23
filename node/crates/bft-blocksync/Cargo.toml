@@ -1,0 +1,23 @@
+[package]
+name = "nibiru-bft-blocksync"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+nibiru-bft = { path = "../bft" }
+nibiru-bft-p2p = { path = "../bft-p2p" }
+nibiru-bft-state = { path = "../bft-state" }
+nibiru-bft-types = { path = "../bft-types" }
+prost.workspace = true
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+tracing = "0.1"
+
+[dev-dependencies]
+ed25519-consensus = "2.1"
+hex = "0.4"
+nibiru-bft-crypto = { path = "../bft-crypto" }
+nibiru-node-abci = { path = "../abci" }
+nibiru-node-types.workspace = true
+tempfile = "3"
+tokio = { version = "1", features = ["io-util", "process", "rt-multi-thread"] }
