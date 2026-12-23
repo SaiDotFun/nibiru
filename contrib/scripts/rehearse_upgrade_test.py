@@ -199,8 +199,8 @@ class Run(unittest.TestCase):
         def cli(binary, i, *args, check=True):
             if args[0] == "tx":
                 return 'gas estimate: 1\n{"height":"0","txhash":"AB12","code":0,"raw_log":"[]"}\n'
-            return '{"height":"12","txhash":"AB12","code":%d,"codespace":"sdk","raw_log":"out of gas"}' \
-                % deliver_code
+            return ('{\n  "height": "12",\n  "txhash": "AB12",\n  "code": %d,\n  "codespace": "sdk",\n'
+                    '  "raw_log": "out of gas"\n}\n' % deliver_code)
         return cli
 
     def test_tx_fails_when_deliver_tx_fails(self):
@@ -215,9 +215,26 @@ class Run(unittest.TestCase):
             self.r.tx(pathlib.Path("nibid"), 0, "gov", "vote", "1", "yes")
         self.assertIn("AB12 delivered at height 12", out.getvalue())
 
+    def test_last_json_reads_compact_and_indented_output(self):
+        self.assertEqual(ru.last_json('gas estimate: 1\n{"code":0,"txhash":"AB"}\n'), {"code": 0, "txhash": "AB"})
+        indented = 'warning\n{\n  "height": "4",\n  "code": 0,\n  "tx": {\n    "body": {}\n  }\n}\n'
+        self.assertEqual(ru.last_json(indented), {"height": "4", "code": 0, "tx": {"body": {}}})
+        with self.assertRaises(ValueError):
+            ru.last_json("Error: tx not found\n")
+
     def test_tx_error(self):
         self.assertIsNone(ru.tx_error({"code": 0}, "CheckTx"))
         self.assertIn("CheckTx code 5", ru.tx_error({"code": 5, "raw_log": "x"}, "CheckTx"))
+
+
+class Env(unittest.TestCase):
+    def test_built_binary_gets_its_own_lib_dir(self):
+        with tempfile.TemporaryDirectory() as d:
+            binary = pathlib.Path(d) / "nibid-base-abc"
+            self.assertNotIn("LD_LIBRARY_PATH", ru.env(binary))
+            ru.lib_dir(binary).mkdir()
+            self.assertEqual(ru.env(binary)["LD_LIBRARY_PATH"], f"{d}/nibid-base-abc.lib")
+            self.assertNotIn("LD_LIBRARY_PATH", ru.env("git"))
 
 
 class Cleanup(unittest.TestCase):

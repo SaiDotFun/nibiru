@@ -124,13 +124,14 @@ def peers(node_ids: list[str], p2p_ports: list[int], index: int) -> str:
 
 
 def last_json(out: str) -> dict:
-    """The last output line that parses as a JSON object."""
-    for line in reversed(out.splitlines()):
-        if line.startswith("{"):
-            try:
-                return json.loads(line)
-            except ValueError:
-                pass
+    """The last JSON object in `out` that starts at a line start; it may be
+    compact or indented over many lines."""
+    dec = json.JSONDecoder()
+    for m in reversed(list(re.finditer(r"^\{", out, re.M))):
+        try:
+            return dec.raw_decode(out, m.start())[0]
+        except ValueError:
+            pass
     raise ValueError("no JSON object in output")
 
 
@@ -228,12 +229,22 @@ def log(*a):
     print(time.strftime("%H:%M:%S"), *a, flush=True)
 
 
-def env() -> dict[str, str]:
-    return {k: v for k, v in os.environ.items() if k in ENV_KEYS}
+def lib_dir(binary: pathlib.Path) -> pathlib.Path:
+    """Where the libwasmvm a binary was built against is kept. The binary's
+    own runpath names its source tree, which a finished run deletes."""
+    return binary.with_name(binary.name + ".lib")
+
+
+def env(argv0=None) -> dict[str, str]:
+    """ENV_KEYS only, plus LD_LIBRARY_PATH when argv0 is a built binary."""
+    e = {k: v for k, v in os.environ.items() if k in ENV_KEYS}
+    if argv0 is not None and lib_dir(pathlib.Path(argv0)).is_dir():
+        e["LD_LIBRARY_PATH"] = str(lib_dir(pathlib.Path(argv0)))
+    return e
 
 
 def sh(argv: list, cwd=None, check=True) -> str:
-    r = subprocess.run([str(a) for a in argv], cwd=cwd, capture_output=True, text=True, env=env())
+    r = subprocess.run([str(a) for a in argv], cwd=cwd, capture_output=True, text=True, env=env(argv[0]))
     if check and r.returncode:
         raise Failed(f"{shlex.join(map(str, argv))}\n{(r.stdout + r.stderr)[-2000:]}")
     return r.stdout + r.stderr
@@ -272,11 +283,13 @@ class Rehearsal:
         return src
 
     def build(self, src, out, rebuild):
-        if out.exists() and not rebuild:
+        if out.exists() and lib_dir(out).is_dir() and not rebuild:
             log("reuse", out.name)
             return
         log("CMD", shlex.join(self.p.build_argv(out)), f"(in {src.name})")
         sh(self.p.build_argv(out), cwd=src)
+        lib_dir(out).mkdir(exist_ok=True)
+        shutil.copy(src / WASMVM_LIB, lib_dir(out))
 
     # -- chain
     def setup(self, base) -> list[str]:
@@ -338,7 +351,7 @@ class Rehearsal:
         self.logs[i] = self.run_dir / f"node{i}-{tag}.log"
         out = open(self.logs[i], "w")
         self.procs[i] = subprocess.Popen([str(binary), "start", "--home", str(self.home(i))],
-                                         stdout=out, stderr=subprocess.STDOUT, env=env(),
+                                         stdout=out, stderr=subprocess.STDOUT, env=env(binary),
                                          start_new_session=True)
 
     def stop(self, i):
@@ -500,7 +513,7 @@ class Rehearsal:
 
     def validate(self, new, exported, state):
         r = subprocess.run([str(new), "genesis", "validate-genesis", str(exported), "--home", str(self.home(0))],
-                           capture_output=True, text=True, env=env())
+                           capture_output=True, text=True, env=env(new))
         if r.returncode == 0:
             log("validate-genesis ok")
             return
