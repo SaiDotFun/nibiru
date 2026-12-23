@@ -300,7 +300,7 @@ func NewCLILogger(cmd *cobra.Command) CLILogger {
 }
 
 // New creates a new Network for integration tests or in-process testnets run via the CLI
-func New(l Logger, baseDir string, cfg Config) (*Network, error) {
+func New(l Logger, baseDir string, cfg Config) (_ *Network, err error) {
 	// only one caller/test can create and use a network at a time
 	l.Log("acquiring test network lock")
 	lock.Lock()
@@ -311,6 +311,12 @@ func New(l Logger, baseDir string, cfg Config) (*Network, error) {
 		Validators: make([]*Validator, cfg.NumValidators),
 		Config:     cfg,
 	}
+	// The caller gets no network to clean up, so stop what started and unlock.
+	defer func() {
+		if err != nil {
+			network.Cleanup()
+		}
+	}()
 
 	l.Logf("preparing test network with chain-id \"%s\"\n", cfg.ChainID)
 
@@ -579,7 +585,7 @@ func New(l Logger, baseDir string, cfg Config) (*Network, error) {
 		}
 	}
 
-	err := initGenFiles(cfg, genAccounts, genBalances, genFiles)
+	err = initGenFiles(cfg, genAccounts, genBalances, genFiles)
 	if err != nil {
 		return nil, err
 	}
@@ -694,6 +700,9 @@ func (n *Network) Cleanup() {
 	n.Logger.Log("cleaning up test network...")
 
 	for _, v := range n.Validators {
+		if v == nil { // New failed before creating it
+			continue
+		}
 		if v.tmNode != nil && v.tmNode.IsRunning() {
 			_ = v.tmNode.Stop()
 		}
