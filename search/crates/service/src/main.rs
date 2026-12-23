@@ -47,8 +47,9 @@ struct Args {
     blocks_per_second: u32,
     #[arg(long, default_value = "127.0.0.1:26659")]
     listen: SocketAddr,
-    /// Memory for the index cache, in MiB.
-    #[arg(long, default_value_t = 256)]
+    /// Memory for the cache of the main index, in MiB. The Ethereum index has its
+    /// own cache of 32 MiB. A large archive may want more.
+    #[arg(long, default_value_t = 64)]
     cache_mib: u64,
     #[arg(long, default_value_t = 1000, value_parser = at_least_one)]
     max_connections: usize,

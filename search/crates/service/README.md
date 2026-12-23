@@ -13,6 +13,10 @@ nibiru-search --db /var/lib/nibiru-search --chain-id cataclysm-1 \
 to `--node`. Stop the service at any time: the next start continues from the
 heights that are already indexed. `nibiru-search --help` lists the limits.
 
+`--cache-mib` is the memory for the cache of the main index, 64 by default. The
+Ethereum index has its own cache of 32 MiB. An index of a long chain that is
+searched a lot may want more.
+
 ## Methods
 
 `tx`, `tx_search`, `block_search` and `event_search` take the arguments of the
