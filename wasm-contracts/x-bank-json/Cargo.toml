@@ -20,3 +20,8 @@ schemars.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 
+[dev-dependencies]
+cosmwasm-vm = { path = "../../lib/cosmwasm-vm", features = ["cranelift"] }
+hex = "0.4"
+serde_json.workspace = true
+x-bank = { path = "../x-bank", features = ["library"] }
