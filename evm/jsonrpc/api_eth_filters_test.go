@@ -8,8 +8,9 @@ import (
 	gethcommon "github.com/ethereum/go-ethereum/common"
 	gethcore "github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
-	gethfilters "github.com/ethereum/go-ethereum/eth/filters"
 	gethrpc "github.com/ethereum/go-ethereum/rpc"
+
+	"github.com/NibiruChain/nibiru/v2/evm/jsonrpc"
 )
 
 func (s *BackendSuite) TestFiltersGetLogs() {
@@ -88,9 +89,9 @@ func (s *BackendSuite) TestFiltersUnsupportedSubscriptionContexts() {
 	s.Require().ErrorIs(err, gethrpc.ErrNotificationsUnsupported)
 }
 
-func (s *BackendSuite) deployContractTransferLogCriteria() gethfilters.FilterCriteria {
+func (s *BackendSuite) deployContractTransferLogCriteria() jsonrpc.FilterCriteria {
 	blockNumber := new(big.Int).Set(s.SuccessfulTxDeployContract().BlockNumber)
-	return gethfilters.FilterCriteria{
+	return jsonrpc.FilterCriteria{
 		FromBlock: blockNumber,
 		ToBlock:   new(big.Int).Set(blockNumber),
 		Addresses: []gethcommon.Address{*s.SuccessfulTxDeployContract().Receipt.ContractAddress},

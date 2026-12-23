@@ -17,7 +17,6 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	gethcore "github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
-	"github.com/ethereum/go-ethereum/eth/filters"
 )
 
 // BloomIV represents the bit indexes and value inside the bloom filter that belong
@@ -31,14 +30,14 @@ type BloomIV struct {
 type Filter struct {
 	logger   log.Logger
 	backend  Backend
-	criteria filters.FilterCriteria
+	criteria FilterCriteria
 
 	bloomFilters [][]BloomIV // Filter the system is matching for
 }
 
 // NewBlockFilter creates a new filter which directly inspects the contents of
 // a block to figure out whether it is interesting or not.
-func NewBlockFilter(logger log.Logger, backend Backend, criteria filters.FilterCriteria) *Filter {
+func NewBlockFilter(logger log.Logger, backend Backend, criteria FilterCriteria) *Filter {
 	// Create a generic filter and convert it into a block filter
 	return newFilter(logger, backend, criteria, nil)
 }
@@ -67,7 +66,7 @@ func NewRangeFilter(logger log.Logger, backend Backend, begin, end int64, addres
 	}
 
 	// Create a generic filter and convert it into a range filter
-	criteria := filters.FilterCriteria{
+	criteria := FilterCriteria{
 		FromBlock: big.NewInt(begin),
 		ToBlock:   big.NewInt(end),
 		Addresses: addresses,
@@ -81,7 +80,7 @@ func NewRangeFilter(logger log.Logger, backend Backend, begin, end int64, addres
 func newFilter(
 	logger log.Logger,
 	backend Backend,
-	criteria filters.FilterCriteria,
+	criteria FilterCriteria,
 	bloomFilters [][]BloomIV,
 ) *Filter {
 	return &Filter{
