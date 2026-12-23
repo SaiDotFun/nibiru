@@ -347,7 +347,9 @@ jobs:
       # accepts a skipped check.
       - name: Require the jobs before this one
         if: needs.changes-rust.result != 'success' || needs.wasmer-tests.result != 'success'
-        run: exit 1
+        run: |
+          echo "changes-rust: ${{ needs.changes-rust.result }}, wasmer-tests: ${{ needs.wasmer-tests.result }}"
+          exit 1
 
   # node (job): Tests the Rust node workspace in node/.
   node:
