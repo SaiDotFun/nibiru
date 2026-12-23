@@ -308,7 +308,9 @@ type sourceFunc func([]byte) ([]byte, error)
 
 func (f sourceFunc) Get(key []byte) ([]byte, error) { return f(key) }
 
-// Power is lost at random source reads. Only synced bytes survive.
+// Power is lost right after the first publication, then at random source reads.
+// Only synced bytes survive, and they must include every publication reported
+// before the cut.
 func TestRunResumesAfterCrash(t *testing.T) {
 	c := upgradedChain(t)
 	rng := rand.New(rand.NewSource(2))
@@ -320,40 +322,58 @@ func TestRunResumesAfterCrash(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, errors.Join(dir.Sync(), dir.Close()))
 
-	oldest, crashes, resumed := c.tip(), 0, 0
+	published, crashes, resumed := c.tip(), 0, 0
 	for {
 		ctx, cancel := context.WithCancel(context.Background())
 		var mu sync.Mutex
-		// The budget grows so that later runs get far enough to publish.
+		cut := false
+		cutPower := func() {
+			cut = true
+			fs.SetIgnoreSyncs(true)
+			cancel()
+		}
+		// The budget grows so that later runs finish.
 		left := 500 + rng.Intn(5000*(crashes+1))
 		err := Run(ctx, Config{
 			Dest: dst, Workers: 3,
 			Source: sourceFunc(func(key []byte) ([]byte, error) {
 				mu.Lock()
 				defer mu.Unlock()
-				if left--; left == 0 {
-					fs.SetIgnoreSyncs(true)
-					cancel()
+				if left--; left == 0 && crashes > 0 && !cut {
+					cutPower()
 				}
 				return c.db.Get(key)
 			}),
+			OnPublish: func(p Progress) {
+				mu.Lock()
+				defer mu.Unlock()
+				if cut {
+					return
+				}
+				published = p.Oldest
+				if crashes == 0 {
+					cutPower()
+				}
+			},
 		})
 		cancel()
-		if err == nil {
+		if !cut {
+			require.NoError(t, err)
 			break
 		}
-		require.ErrorIs(t, err, context.Canceled)
+		if err != nil { // The work left at the cut may all have been in memory.
+			require.ErrorIs(t, err, context.Canceled)
+		}
 		crashes++
 		_ = dst.Close()
 		fs.ResetToSyncedState()
 		fs.SetIgnoreSyncs(false)
 		dst = openDest(t, fs)
-		now := c.requireHistory(dst, c.tip())
-		require.LessOrEqual(t, now, oldest)
-		if now < c.tip() && now > 1 {
+		oldest := c.requireHistory(dst, c.tip())
+		require.LessOrEqual(t, oldest, published, "lost a publication")
+		if 1 < oldest && oldest < c.tip() {
 			resumed++
 		}
-		oldest = now
 	}
 	t.Logf("crashes=%d resumed=%d", crashes, resumed)
 	require.Positive(t, resumed)
