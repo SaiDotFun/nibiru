@@ -24,6 +24,13 @@ JSON. Two more methods report on the service:
 - `/coverage` returns the indexed height ranges, the number of missing heights
   and `keys_read`, a counter of index reads since the start.
 
+`eth_getLogs`, `eth_getTransactionReceipt` and `eth_getBlockReceipts` are
+answered as JSON-RPC at `/`, like the node's Ethereum server on its own port.
+Their index is a second directory, `--db` with `.evm` added unless `--evm-db`
+names another. The service fills it from the first index, so it can be deleted.
+`/coverage` lists its heights in `evm_coverage`, and `/health` also fails when it
+is more than `--max-lag` blocks behind the first index.
+
 Block bodies for `block_search` and proofs for `prove=true` are read from the
 node, and only for the returned page.
 
@@ -38,6 +45,8 @@ node, and only for the returned page.
   `wasm-sai/perp/trade.leverage > 5`. Go returns no matches for these.
 - A search ends after `--search-seconds`, and waits as long for one of
   `--max-searches` places.
+- `eth_getLogs` returns an error for heights that are not indexed, also above the
+  newest block. Go returns an empty list there. `eth_getBlockReceipts` is new.
 - Clients may cache a found transaction for a day, but not a failed lookup.
 - The `data` text of errors for malformed JSON is worded differently. Codes,
   messages and HTTP status are the same.
