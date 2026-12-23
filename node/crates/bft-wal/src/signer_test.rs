@@ -3,6 +3,7 @@ use nibiru_bft_types::proto::{types as pb, Message};
 use nibiru_bft_types::{BlockId, PartSetHeader, Proposal, Time, Vote, VoteType};
 use serde_json::Value;
 
+use crate::test_locks::released;
 use crate::{Error, FileSigner};
 
 fn vote(height: i64, block: u8, seconds: i64) -> Vote {
@@ -69,6 +70,8 @@ fn answers_like_go() {
         }
         let file = std::fs::read_to_string(&state).unwrap();
         assert_eq!(file, request["state_file"], "request {i}");
+        drop(signer);
+        released();
     }
     assert!(
         signed > 50 && refused > 50,
@@ -100,6 +103,7 @@ fn a_new_signer_survives_a_restart() {
     assert!(public_key.verify(&first.sign_bytes("c"), &first.signature));
 
     drop(signer);
+    released();
 
     // A crash while writing the next state leaves a partial temporary file.
     std::fs::write(dir.path().join("state.tmp"), b"{\"height\": \"9").unwrap();
@@ -111,6 +115,7 @@ fn a_new_signer_survives_a_restart() {
     signer.sign_vote("c", &mut vote(4, 1, 10)).unwrap_err();
     signer.sign_vote("c", &mut vote(6, 2, 10)).unwrap();
     drop(signer);
+    released();
 
     std::fs::remove_file(&state).unwrap();
     assert!(FileSigner::load_or_generate(&key, &state).is_err());
@@ -124,6 +129,7 @@ fn keeps_the_state_of_a_missing_key() {
     let mut signer = FileSigner::load_or_generate(&key, &state).unwrap();
     signer.sign_vote("c", &mut vote(5, 1, 10)).unwrap();
     drop(signer);
+    released();
     let signed = std::fs::read(&state).unwrap();
 
     // A path through a file, so nothing can tell whether the key exists.
@@ -140,6 +146,7 @@ fn keeps_the_state_of_a_missing_key() {
     assert!(!key.exists());
 
     std::fs::rename(&moved, &key).unwrap();
+    released();
     let mut signer = FileSigner::load_or_generate(&key, &state).unwrap();
     signer.sign_vote("c", &mut vote(5, 2, 10)).unwrap_err();
 }
@@ -160,6 +167,7 @@ fn only_one_signer_at_a_time_opens_a_key() {
     in_use(FileSigner::load(&key, &dir.path().join("other")));
 
     drop(first);
+    released();
     let mut second = FileSigner::load(&key, &state).unwrap();
     second.sign_vote("c", &mut vote(1, 1, 10)).unwrap();
     in_use(FileSigner::load(&key, &state));
@@ -171,6 +179,7 @@ fn generates_a_key_for_an_unused_state() {
     let dir = tempfile::tempdir().unwrap();
     let (key, state) = (dir.path().join("key"), dir.path().join("state"));
     drop(FileSigner::load_or_generate(&key, &state).unwrap());
+    released();
     std::fs::remove_file(&key).unwrap();
     let mut signer = FileSigner::load_or_generate(&key, &state).unwrap();
     signer.sign_vote("c", &mut vote(1, 1, 10)).unwrap();
