@@ -511,8 +511,7 @@ def milestone(nets, flat_import, next_nibid, live, late):
     print("== IAVL")
     for net in nets:
         net.start_node()
-    for net in nets:
-        net.wait(2, limit=300)  # A large genesis state takes a while to load.
+    wait_all(nets, 2)
     sent = {"unibi": 0, "count": 0, "staked": COUNT * 100000000}
     first = nets[0]
 

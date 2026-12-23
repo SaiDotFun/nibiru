@@ -238,7 +238,7 @@ class Localnet:
     def height(self):
         return int(self.rpc("status")["sync_info"]["latest_block_height"])
 
-    def wait(self, height, limit=90, evm=True):
+    def wait(self, height, limit=300, evm=True):
         """Wait for a block and for EVM JSON-RPC, which opens seconds later."""
         end = time.time() + limit
         while True:
