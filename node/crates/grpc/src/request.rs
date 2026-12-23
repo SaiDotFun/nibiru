@@ -4,7 +4,7 @@
 use base64::prelude::{Engine, BASE64_STANDARD, BASE64_URL_SAFE};
 use prost::Message;
 use prost_reflect::{
-    DynamicMessage, FieldDescriptor, Kind, MessageDescriptor, ReflectMessage, Value,
+    DynamicMessage, FieldDescriptor, FileDescriptor, Kind, MessageDescriptor, ReflectMessage, Value,
 };
 
 type Result<T> = std::result::Result<T, String>;
@@ -17,7 +17,7 @@ pub fn from_query(
 ) -> Result<Vec<u8>> {
     let mut request = DynamicMessage::new(message);
     for (name, value) in path {
-        set(&mut request, &[name], &[value.clone()])
+        set(&mut request, &[name], 0, &[value.clone()])
             .map_err(|e| format!("type mismatch, parameter: {name}, error: {e}"))?;
     }
     let mut query: Vec<(String, Vec<String>)> = form_urlencoded::parse(query.as_bytes())
@@ -30,7 +30,7 @@ pub fn from_query(
         });
     query.retain(|(key, _)| !path.iter().any(|(name, _)| key.split('.').next() == Some(name)));
     for (key, values) in &query {
-        set(&mut request, &key.split('.').collect::<Vec<_>>(), values)?;
+        set(&mut request, &key.split('.').collect::<Vec<_>>(), 0, values)?;
     }
     Ok(request.encode_to_vec())
 }
@@ -46,23 +46,35 @@ pub fn from_body(message: MessageDescriptor, body: &[u8]) -> Result<Vec<u8>> {
         .map_err(|e| e.to_string())
 }
 
-/// Go ignores a name that the request does not have.
-fn set(message: &mut DynamicMessage, path: &[&str], values: &[String]) -> Result<()> {
-    let [name, rest @ ..] = path else { return Ok(()) };
+/// Sets the field at `path`, of which `message` holds the part from `at` on. Go
+/// ignores a name that the request does not have.
+fn set(
+    message: &mut DynamicMessage,
+    path: &[&str],
+    at: usize,
+    values: &[String],
+) -> Result<()> {
+    let (name, rest) = (path[at], &path[at + 1..]);
     let descriptor = message.descriptor();
     let field = descriptor
         .get_field_by_name(name)
         .or_else(|| descriptor.get_field_by_json_name(name));
     let Some(field) = field else { return Ok(()) };
-    if let (Kind::Message(_), false) = (field.kind(), field.is_list()) {
-        let inner = message.get_field_mut(&field).as_message_mut();
+    if let (Kind::Message(inner), false) = (field.kind(), field.is_list()) {
         return match rest {
-            [] => Err(format!("{name} is not a single value")),
-            _ => set(inner.expect("a message field"), rest, values),
+            [] => {
+                let go_type = go_name(&inner.parent_file(), inner.name());
+                Err(format!("field type *{go_type} is not supported in query parameters"))
+            }
+            _ => {
+                let value = message.get_field_mut(&field).as_message_mut();
+                set(value.expect("a message field"), path, at + 1, values)
+            }
         };
     }
     if let [nested, ..] = rest {
-        return Err(format!("unexpected nested field {nested} in {name}"));
+        let parent = path[..=at].join(".");
+        return Err(format!("unexpected nested field {nested} in {parent}"));
     }
     let value = if field.is_list() {
         Value::List(values.iter().map(|v| parse(&field, v)).collect::<Result<_>>()?)
@@ -71,6 +83,22 @@ fn set(message: &mut DynamicMessage, path: &[&str], values: &[String]) -> Result
     };
     message.set_field(&field, value);
     Ok(())
+}
+
+/// The type's name in Go's error messages, such as `query.PageRequest`.
+fn go_name(file: &FileDescriptor, name: &str) -> String {
+    let options = file.file_descriptor_proto().options.as_ref();
+    let package = options.and_then(|o| o.go_package.as_deref()).unwrap_or_default();
+    format!("{}.{name}", package.rsplit(['/', ';']).next().unwrap_or_default())
+}
+
+/// Go names the first bad character, or the start of an incomplete last group.
+/// shortcut: the position of a wrong `=` can differ, compare more with Go if a
+/// client reads it.
+fn base64_error(text: &str) -> String {
+    let good = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'=');
+    let at = text.bytes().position(|b| !good(b)).unwrap_or(text.len() / 4 * 4);
+    format!("illegal base64 data at input byte {at}")
 }
 
 fn parse(field: &FieldDescriptor, text: &str) -> Result<Value> {
@@ -84,7 +112,7 @@ fn parse(field: &FieldDescriptor, text: &str) -> Result<Value> {
             let bytes = BASE64_STANDARD
                 .decode(text)
                 .or_else(|_| BASE64_URL_SAFE.decode(text))
-                .map_err(|e| format!("illegal base64 data: {e}"))?;
+                .map_err(|_| base64_error(text))?;
             Value::Bytes(bytes.into())
         }
         Kind::Bool => match text {
@@ -99,7 +127,10 @@ fn parse(field: &FieldDescriptor, text: &str) -> Result<Value> {
         Kind::Enum(names) => {
             let known = names.get_value_by_name(text).map(|v| v.number());
             let number = known.or_else(|| text.parse().ok().filter(|n| names.get_value(*n).is_some()));
-            Value::EnumNumber(number.ok_or_else(|| format!("{text} is not a valid {}", names.name()))?)
+            Value::EnumNumber(number.ok_or_else(|| {
+                let go_type = go_name(&names.parent_file(), names.name());
+                format!("{text} is not a valid {go_type}")
+            })?)
         }
         Kind::Float | Kind::Double | Kind::Message(_) => {
             return Err(format!("{} cannot be set in a query", field.name()));

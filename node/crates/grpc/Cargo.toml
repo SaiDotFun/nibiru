@@ -23,6 +23,7 @@ prost-reflect = { version = "0.13", features = ["serde"] }
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 sha2 = "0.10"
+sha3 = "0.10"
 tokio = { version = "1", features = ["net", "rt", "sync", "time"] }
 # Without its prost support: this crate moves encoded messages itself, so tonic
 # and the workspace may use different prost versions.

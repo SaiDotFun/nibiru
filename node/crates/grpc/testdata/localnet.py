@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Start a Go node with one of everything our apps query, then leave it running.
+Its next block comes 25 seconds after this script ends.
 
   localnet.py NIBID HOME CONTRACT.wasm
 
@@ -35,7 +36,7 @@ def rpc(path):
 
 
 def wait(what, check):
-    for _ in range(300):
+    for _ in range(400):
         try:
             if found := check():
                 return found
@@ -189,12 +190,14 @@ sign = {
     "stale": signed("1unibi", 0),
 }
 
-# The height must stand still, so that two answers can be compared.
+# The height must stand still, so that two answers can be compared. A node that has
+# just started cannot answer contract queries before its first block.
 node.terminate()
 node.wait()
-set_commit_timeout("1h")
+set_commit_timeout("25s")
 node = start()
-wait("the restart", height)
+restarted = wait("the restart", height)
+wait("one more block", lambda: height() > restarted)
 
 (HOME / "txs.json").write_text(
     json.dumps({"txs": txs, "signed": sign, "contract": contract, "valoper": valoper, **address}, indent=1)

@@ -217,7 +217,9 @@ impl Service {
 
     fn block(&self, height: i64) -> Result<BlockResponse, Status> {
         if height <= 0 {
-            return Err(Status::unknown("height must be greater than 0"));
+            return Err(Status::unknown(format!(
+                "height must be greater than 0, but got {height}"
+            )));
         }
         let (id, block) = self
             .chain
@@ -359,7 +361,9 @@ fn parse_height(text: &str) -> Result<i64, Status> {
 }
 
 /// Undoes what Go's application does to a status on its way through an ABCI
-/// query: it adds the text of an SDK error and replaces the code.
+/// query: it adds the text of an SDK error and replaces the code. A module's own
+/// error loses its codespace and code there, so only its text is left. Go's gRPC
+/// server writes those too.
 fn query_error(response: &abci::ResponseQuery) -> Status {
     let log = &response.log;
     if response.codespace != "sdk" {
@@ -383,8 +387,7 @@ fn query_error(response: &abci::ResponseQuery) -> Status {
         (22, _) => Status::not_found(detail),
         (42, _) => Status::aborted(log),
         (43, _) => Status::resource_exhausted(log),
-        (6, _) => Status::unknown(detail),
-        (18, _) if detail.len() < log.len() => sdk_error(18, "invalid request", detail),
+        (6 | 18, _) => Status::unknown(detail),
         (code, Some((detail, text))) => sdk_error(code, text, detail),
         _ => Status::unknown(log),
     }

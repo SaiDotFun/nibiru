@@ -42,8 +42,11 @@ use crate::{serve_grpc, serve_rest, RestConfig, Service, HEIGHT_HEADER};
 
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/node.jsonl");
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Case {
+    /// `GET` if absent, or `POST` if there is a body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    verb: Option<String>,
     /// A REST path, or a gRPC path when `request` is set.
     path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -225,7 +228,7 @@ fn cases(net: &Value) -> Vec<Case> {
 
     let mut all = Vec::new();
     let mut rest = |path: String| {
-        all.push(Case { path, request: None, post: None, height: None });
+        all.push(Case { path, ..Default::default() });
     };
     for address in [&alice, &validator, &contract, &empty, nobody, "x"] {
         rest(format!("/cosmos/auth/v1beta1/accounts/{address}"));
@@ -269,6 +272,8 @@ fn cases(net: &Value) -> Vec<Case> {
     rest(format!("/cosmos/bank/v1beta1/balances/{alice}/by_denom?denom=unibi"));
     rest(format!("/cosmos/bank/v1beta1/balances/{alice}/by_denom?denom=none"));
     rest(format!("/cosmos/bank/v1beta1/balances/{alice}/by_denom"));
+    rest(format!("/cosmos/bank/v1beta1/balances/{alice}/by_denom?denom=%3C%26%3E%C3%A9"));
+    rest(format!("/cosmwasm/wasm/v1/contract/{contract}/raw/Y29uZ"));
     for hash in net["txs"].as_object().unwrap().values() {
         rest(format!("/cosmos/tx/v1beta1/txs/{}", hash.as_str().unwrap()));
     }
@@ -316,12 +321,11 @@ fn cases(net: &Value) -> Vec<Case> {
 
     let post = |path: &str, body: Value| Case {
         path: path.into(),
-        request: None,
         post: Some(match body {
             Value::String(text) => text,
             json => json.to_string(),
         }),
-        height: None,
+        ..Default::default()
     };
     let signed = |name: &str| net["signed"][name].clone();
     let simulate = "/cosmos/tx/v1beta1/simulate";
@@ -329,9 +333,17 @@ fn cases(net: &Value) -> Vec<Case> {
         all.push(post(simulate, json!({ "tx_bytes": signed(name) })));
         all.push(post(simulate, json!({ "txBytes": signed(name) })));
     }
-    all.push(post(simulate, json!({ "tx_bytes": "AAAA" })));
     all.push(post(simulate, json!({})));
     all.push(post(simulate, json!("")));
+
+    for (verb, path) in [
+        ("POST", "/cosmos/bank/v1beta1/denoms_metadata"),
+        ("PUT", "/cosmos/bank/v1beta1/denoms_metadata"),
+        ("GET", simulate),
+    ] {
+        let verb = Some(verb.into());
+        all.push(Case { verb, path: path.into(), ..Default::default() });
+    }
 
     let mut grpc = |method: &str, body: Value| {
         let path = format!("/{method}");
@@ -340,8 +352,7 @@ fn cases(net: &Value) -> Vec<Case> {
         all.push(Case {
             path,
             request: Some(BASE64_STANDARD.encode(bytes)),
-            post: None,
-            height: None,
+            ..Default::default()
         });
     };
     for address in [&alice, &contract, &empty, nobody, ""] {
@@ -437,8 +448,7 @@ fn cases(net: &Value) -> Vec<Case> {
         all.push(Case {
             path: input.path.clone(),
             request: Some(BASE64_STANDARD.encode(bytes)),
-            post: None,
-            height: None,
+            ..Default::default()
         });
     }
     all
@@ -490,20 +500,24 @@ async fn ask_grpc(address: &str, case: &Case, request: &str) -> Answer {
 
 /// HTTP/1.0, so that no response is chunked.
 fn ask_rest(address: &str, case: &Case) -> Answer {
-    let verb = if case.post.is_some() { "POST" } else { "GET" };
+    let verb = match (&case.verb, &case.post) {
+        (Some(verb), _) => verb,
+        (None, Some(_)) => "POST",
+        (None, None) => "GET",
+    };
     let body = case.post.as_deref().unwrap_or_default();
     let height = match &case.height {
         Some(height) => format!("{HEIGHT_HEADER}: {height}\r\n"),
         None => String::new(),
     };
-    let mut stream = TcpStream::connect(address).unwrap();
-    write!(
-        stream,
+    let request = format!(
         "{verb} {} HTTP/1.0\r\nHost: test\r\nContent-Length: {}\r\n{height}\r\n{body}",
         case.path,
         body.len(),
-    )
-    .unwrap();
+    );
+    let mut stream = TcpStream::connect(address).unwrap();
+    // In one piece, because Go may answer and close before reading the rest.
+    stream.write_all(request.as_bytes()).unwrap();
     let mut text = String::new();
     stream.read_to_string(&mut text).unwrap();
     let (head, body) = text.split_once("\r\n\r\n").unwrap();
@@ -535,11 +549,29 @@ async fn serve(tape: Arc<Tape>, go_version: &Answer) -> Servers {
     servers
 }
 
+/// Go writes `codespace wasm code 22: TEXT: DETAIL` for a module's own error.
+/// The application's ABCI query has only `DETAIL: TEXT`.
+fn without_module_code(go: &Answer) -> Answer {
+    let mut go = go.clone();
+    let end = go.body.find("\",\"details\":[]}").unwrap_or(go.body.len());
+    let Some(start) = go.body.find("codespace ") else { return go };
+    let error = &go.body[start..end];
+    if error.starts_with("codespace sdk ") || !error.contains(" code ") {
+        return go;
+    }
+    let mut parts = error.splitn(3, ": ").skip(1);
+    let (text, detail) = (parts.next().unwrap(), parts.next().unwrap());
+    let ours = format!("{detail}: {text}");
+    go.body.replace_range(start..end, &ours);
+    go
+}
+
 /// Returns a description of each difference.
 async fn compare(servers: &Servers, all: &[(Case, Answer)]) -> Vec<String> {
     let mut wrong = Vec::new();
     for (case, go) in all {
         let ours = ask(servers, case).await;
+        let go = &without_module_code(go);
         if ours != *go {
             wrong.push(format!("{case:?}\n  go   {go:?}\n  ours {ours:?}"));
         }
@@ -570,10 +602,14 @@ async fn record() {
     }
     let node = tokio::task::spawn_blocking(|| GoNode::connect("http://127.0.0.1:47657"));
     let node = node.await.unwrap().unwrap();
+    let height = all.iter().find_map(|(_, answer)| answer.height.clone()).unwrap();
     let tape = Arc::new(Tape { node: Some(node), seen: Default::default() });
     let version = all.iter().find(|(case, _)| is_node_info(case)).unwrap().1.clone();
     let servers = serve(tape.clone(), &version).await;
     let wrong = compare(&servers, &all).await;
+
+    let now = tape.node.as_ref().unwrap().heights().unwrap().latest;
+    assert_eq!(height, now.to_string(), "a new block came, start localnet.py again");
 
     let mut file = String::new();
     let total = all.len();

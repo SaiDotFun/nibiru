@@ -12,6 +12,7 @@ use base64::prelude::{Engine, BASE64_STANDARD};
 use prost::encoding::{decode_key, decode_varint, WireType};
 use prost_reflect::{FieldDescriptor, Kind, MessageDescriptor, Value};
 use serde::de::IgnoredAny;
+use sha3::{Digest, Keccak256};
 
 use crate::methods::POOL;
 
@@ -247,6 +248,14 @@ fn write_value(
         }
         Kind::Uint64 | Kind::Fixed64 => out.push_str(&format!("{quote}{number}{quote}")),
         Kind::Sint64 => out.push_str(&format!("{quote}{}{quote}", zigzag(number))),
+        Kind::Enum(names) if names.full_name() == "cosmwasm.wasm.v1.AccessType" => {
+            out.push_str(match number {
+                1 => "\"Nobody\"",
+                3 => "\"Everybody\"",
+                4 => "\"AnyOfAddresses\"",
+                _ => "\"Unspecified\"",
+            });
+        }
         Kind::Enum(names) => match names.get_value(number as i32) {
             Some(value) => out.push_str(&format!("\"{}\"", value.name())),
             None => out.push_str(&(number as i32).to_string()),
@@ -285,6 +294,7 @@ fn write_text(
     match rule.go_type.as_str() {
         "Int" | "Uint" if value.is_empty() => out.push_str("\"0\""),
         "Dec" | "LegacyDec" => write_string(out, decimal(value).as_bytes()),
+        "EIP55Addr" => write_eth_address(out, value)?,
         "HexBytes" => out.push_str(&format!("\"{}\"", hex::encode_upper(value))),
         "RawContractMessage" => match bytes {
             Some(json) => write_compact(out, json)?,
@@ -296,6 +306,29 @@ fn write_text(
             None => out.push_str("null"),
         },
     }
+    Ok(())
+}
+
+/// Mixed-case hex with the EIP-55 checksum. A transaction may hold the address
+/// as hex text instead of bytes.
+fn write_eth_address(out: &mut String, value: &[u8]) -> Result<()> {
+    let text = || {
+        let text = std::str::from_utf8(value).ok()?.trim();
+        let digits = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X"));
+        hex::decode(digits.unwrap_or(text)).ok()
+    };
+    let address = match value.len() {
+        0 => vec![0; 20], // absent
+        20 => value.to_vec(),
+        _ => text().filter(|a| a.len() == 20).ok_or("invalid Ethereum address")?,
+    };
+    let digits = hex::encode(address);
+    let hash = hex::encode(Keccak256::digest(&digits));
+    out.push_str("\"0x");
+    for (digit, hash) in digits.chars().zip(hash.chars()) {
+        out.push(if hash >= '8' { digit.to_ascii_uppercase() } else { digit });
+    }
+    out.push('"');
     Ok(())
 }
 

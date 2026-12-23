@@ -10,7 +10,7 @@ use tonic::{Code, Status};
 use tower_http::cors::{Any, CorsLayer};
 
 use crate::json::to_json;
-use crate::methods::by_route;
+use crate::methods::{by_route, Native};
 use crate::request::{from_body, from_query};
 use crate::service::Service;
 use crate::HEIGHT_HEADER;
@@ -50,18 +50,21 @@ async fn answer(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
+    if !valid_escapes(uri.path()) {
+        return (StatusCode::BAD_REQUEST, "400 Bad Request").into_response();
+    }
     match respond(service, max_body, verb, uri, headers, body).await {
-        Ok((height, json)) => {
+        Ok((Some(height), json)) => {
             let height_header = format!("grpc-metadata-{HEIGHT_HEADER}");
             ([(height_header, height.to_string())], as_json(json)).into_response()
         }
+        Ok((None, json)) => as_json(json).into_response(),
         Err(status) => {
-            let error = serde_json::json!({
-                "code": status.code() as i32,
-                "message": status.message(),
-                "details": [],
-            });
-            (http_code(status.code()), as_json(error.to_string())).into_response()
+            // Unlike a response, Go does not escape `<` in an error.
+            let message = serde_json::Value::from(status.message());
+            let code = status.code() as i32;
+            let error = format!(r#"{{"code":{code},"message":{message},"details":[]}}"#);
+            (http_code(status.code()), as_json(error)).into_response()
         }
     }
 }
@@ -73,8 +76,8 @@ async fn respond(
     uri: Uri,
     headers: HeaderMap,
     body: Body,
-) -> Result<(i64, String), Status> {
-    let not_found = || Status::unimplemented("Not Found");
+) -> Result<(Option<i64>, String), Status> {
+    let not_found = || Status::unimplemented("Not Implemented");
     let post = match verb {
         Verb::GET => false,
         Verb::POST => true,
@@ -103,9 +106,19 @@ async fn respond(
     service
         .run(method, height, read, move |reply| {
             let json = to_json(&method.descriptor.output(), &reply.body);
-            Ok((reply.height, json.map_err(Status::unknown)?))
+            // Go's REST server does not send a broadcast through gRPC.
+            let height = (method.native != Some(Native::BroadcastTx)).then_some(reply.height);
+            Ok((height, json.map_err(Status::unknown)?))
         })
         .await
+}
+
+/// Go's HTTP server refuses a path with a `%` that is not an escape.
+fn valid_escapes(path: &str) -> bool {
+    path.split('%').skip(1).all(|rest| {
+        let digits = rest.as_bytes().get(..2);
+        digits.is_some_and(|d| d.iter().all(u8::is_ascii_hexdigit))
+    })
 }
 
 fn as_json(text: String) -> impl IntoResponse {
