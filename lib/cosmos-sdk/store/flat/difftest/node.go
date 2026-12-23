@@ -17,9 +17,12 @@ import (
 type Backend struct {
 	Name string
 	New  func(db dbm.DB) types.CommitMultiStore
-	// NoAbsentStores skips historical reads of a store that is mounted now
-	// but did not exist at that height, because rootmulti cannot serve them.
-	NoAbsentStores bool
+	// SkipAbsentStores leaves out historical reads of stores that did not
+	// exist at that height.
+	SkipAbsentStores bool
+	// SeparateCommits means each store commits on its own before the commit
+	// info, so a crash can leave stores one height ahead of the tip.
+	SeparateCommits bool
 }
 
 // heightKey is written to the transient and memory stores in every block.
@@ -192,7 +195,7 @@ func (n *Node) CheckTip(rng *rand.Rand) error {
 
 // CheckHeight compares a historical view with the model. A store that is
 // mounted now but did not exist at that height must read as empty, unless the
-// backend sets NoAbsentStores.
+// backend sets SkipAbsentStores.
 func (n *Node) CheckHeight(height int64, rng *rand.Rand) error {
 	view, err := n.MS.CacheMultiStoreWithVersion(height)
 	if err == nil {
@@ -205,13 +208,16 @@ func (n *Node) CheckHeight(height int64, rng *rand.Rand) error {
 }
 
 // CheckHistory compares every height in [from, tip], and requires an error one
-// above the tip.
+// above the tip unless the backend commits its stores separately.
 func (n *Node) CheckHistory(from int64, rng *rand.Rand) error {
 	tip := n.MS.LastCommitID().Version
 	for h := from; h <= tip; h++ {
 		if err := n.CheckHeight(h, rng); err != nil {
 			return err
 		}
+	}
+	if n.backend.SeparateCommits {
+		return nil
 	}
 	if _, err := n.MS.CacheMultiStoreWithVersion(tip + 1); err == nil {
 		return fmt.Errorf("height %d is above the tip but opened", tip+1)
@@ -221,7 +227,7 @@ func (n *Node) CheckHistory(from int64, rng *rand.Rand) error {
 
 func (n *Node) check(ms types.MultiStore, state State, rng *rand.Rand) error {
 	for name, key := range n.keys {
-		if _, exists := state[name]; !exists && n.backend.NoAbsentStores {
+		if _, exists := state[name]; !exists && n.backend.SkipAbsentStores {
 			continue
 		}
 		if err := CheckStore(ms.GetKVStore(key), state[name], n.Model.Keys, rng); err != nil {

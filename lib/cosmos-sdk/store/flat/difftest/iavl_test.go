@@ -21,7 +21,8 @@ var iavlBackend = Backend{
 	New: func(db dbm.DB) types.CommitMultiStore {
 		return rootmulti.NewStore(db, log.NewNopLogger())
 	},
-	NoAbsentStores: true,
+	SkipAbsentStores: true,
+	SeparateCommits:  true,
 }
 
 // backends lists every implementation that must pass the same tests.
@@ -38,6 +39,13 @@ func openPebble(fs *CrashFS) (*dbm.PebbleDB, error) {
 	})
 }
 
+func newFS(t *testing.T) *CrashFS {
+	t.Helper()
+	fs, err := NewCrashFS("/data/application.db")
+	require.NoError(t, err)
+	return fs
+}
+
 type quietLogger struct{}
 
 func (quietLogger) Infof(string, ...interface{}) {}
@@ -48,7 +56,7 @@ func (quietLogger) Fatalf(format string, args ...interface{}) { panic(fmt.Sprint
 // app hash of each height and the writes the listeners saw.
 func runScript(t *testing.T, b Backend, model *Model, rng *rand.Rand) ([][]byte, map[string][]types.StoreKVPair) {
 	t.Helper()
-	fs := NewCrashFS()
+	fs := newFS(t)
 	db, err := openPebble(fs)
 	require.NoError(t, err)
 	node, err := b.Open(db, model)
