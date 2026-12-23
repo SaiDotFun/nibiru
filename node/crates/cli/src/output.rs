@@ -85,7 +85,7 @@ pub fn json_to_yaml(json: &str) -> serde_json::Result<String> {
     let mut yaml = Yaml::default();
     match serde_json::from_str(json)? {
         value @ (Value::Object(_) | Value::Array(_)) => yaml.node(&value, 0, true),
-        value => yaml.scalar(&value, 0, true),
+        value => yaml.scalar(&value, 2, true),
     }
     yaml.newline(0);
     Ok(yaml.out)
@@ -190,6 +190,10 @@ impl Yaml {
                 self.put("''");
             } else {
                 self.put(c.encode_utf8(&mut [0; 4]));
+                if is_other_break(c) && chars.get(i + 1).is_some_and(|c| !is_other_break(*c)) {
+                    self.out.push_str(&" ".repeat(indent));
+                    self.column = indent;
+                }
             }
         }
         if quote {
@@ -285,14 +289,21 @@ impl Shape {
                 '#' => blank(i - 1),
                 _ => false,
             });
-        let special = chars.iter().any(|c| !is_printable(*c) && *c != '\n') || s.contains(" \n");
+        let has_break = chars.iter().any(|c| is_other_break(*c));
+        let bad = |c: char| !is_printable(c) && c != '\n' && !is_other_break(c);
+        let special = chars.iter().any(|c| bad(*c)) || s.contains(" \n");
         let ends = |c: char| s.starts_with(c) || s.ends_with(c);
         Self {
-            plain: !(indicator || special || ends(' ') || s.contains('\n')),
+            plain: !(indicator || special || ends(' ') || has_break || s.contains('\n')),
             single_quoted: !(special || s.contains("\n ")),
             block: !(special || s.ends_with(' ') || s.is_empty()),
         }
     }
+}
+
+/// Characters besides the newline that end a line in YAML 1.1.
+fn is_other_break(c: char) -> bool {
+    matches!(c, '\u{85}' | '\u{2028}' | '\u{2029}')
 }
 
 fn is_printable(c: char) -> bool {
@@ -306,7 +317,7 @@ fn is_string(s: &str) -> bool {
         "y", "Y", "yes", "Yes", "YES", "true", "True", "TRUE", "on", "On", "ON", "n", "N", "no",
         "No", "NO", "false", "False", "FALSE", "off", "Off", "OFF", "", "~", "null", "Null",
         "NULL", ".nan", ".NaN", ".NAN", ".inf", ".Inf", ".INF", "+.inf", "+.Inf", "+.INF",
-        "-.inf", "-.Inf", "-.INF", "<<",
+        "-.inf", "-.Inf", "-.INF",
     ];
     if WORDS.contains(&s) {
         return false;
@@ -435,8 +446,12 @@ fn compare_keys(a: &str, b: &str) -> std::cmp::Ordering {
     let Some(i) = a.iter().zip(&b).position(|(x, y)| x != y) else {
         return a.len().cmp(&b.len());
     };
+    let after_digit = i > 0 && a[i - 1].is_ascii_digit();
     match (a[i].is_alphabetic(), b[i].is_alphabetic()) {
         (true, true) => a[i].cmp(&b[i]),
+        // After a digit, letters come first instead: a1b, a2, a10.
+        (true, false) if after_digit => std::cmp::Ordering::Less,
+        (false, true) if after_digit => std::cmp::Ordering::Greater,
         (true, false) => std::cmp::Ordering::Greater,
         (false, true) => std::cmp::Ordering::Less,
         (false, false) => {

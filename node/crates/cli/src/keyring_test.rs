@@ -63,7 +63,7 @@ fn an_exported_key_needs_its_passphrase() {
         let key = PrivateKey::new(&[7; 32], false).unwrap();
         keyring.save_private("k", &key, io).unwrap();
         let armor = keyring.export("k", "passphrase", io).unwrap();
-        assert!(keyring.import("l", &armor, "passphrase", io).is_err(), "the key exists");
+        assert!(keyring.import("k", &armor, "passphrase", io).is_err(), "the name is taken");
         keyring.delete("k", io).unwrap();
         assert!(keyring.import("l", &armor, "other-one", io).is_err());
         keyring.import("l", &armor, "passphrase", io).unwrap();

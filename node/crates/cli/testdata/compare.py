@@ -73,16 +73,21 @@ def wait(what, check):
 
 
 def send(binary, *args, sender="alice"):
-    """Sends a transaction and waits for its success in a block."""
+    """Sends a transaction, and checks that it succeeds in a block."""
+    global checks
+    checks += 1
+    name = " ".join(map(str, args))
     done = run(binary, [*args, "--from", sender, "--gas", "auto", "--gas-adjustment", "1.3", "-y",
                         "--output", "json"])
-    if done.returncode:
-        raise SystemExit(f"{binary} {args}\n{done.stderr[-2000:]}")
-    sent = json.loads(done.stdout)
-    assert sent["code"] == 0, sent
-    result = wait("a transaction", lambda: rpc(f"/tx?hash=0x{sent['txhash']}"))["tx_result"]
-    assert result["code"] == 0, result
-    return sent["txhash"]
+    sent = json.loads(done.stdout) if done.returncode == 0 else {"code": done.stderr[:800]}
+    if sent["code"] == 0:
+        result = wait("a transaction", lambda: rpc(f"/tx?hash=0x{sent['txhash']}"))["tx_result"]
+        if result["code"] == 0:
+            return sent["txhash"]
+        sent = result
+    failures.append(name)
+    print(f"FAILS {binary} {name}: {sent}")
+    return "00" * 32
 
 
 def start():
@@ -139,8 +144,9 @@ def compare(address):
     send(RUST, "tx", "wasm", "instantiate2", code, '{"count": 1}', "74657374", "--label", "two", "--no-admin")
     send(RUST, "tx", "wasm", "set-contract-label", contract, "renamed")
     send(RUST, "tx", "wasm", "update-instantiate-config", code, "--instantiate-anyof-addresses", bob)
-    send(RUST, "tx", "wasm", "grant", "contract", bob, "execution", contract, "--allow-all-messages",
-         "--max-calls", "2", "--no-token-transfer", "--expiration", "4000000000")
+    # The chain refuses these, after it has read them.
+    same(f"tx wasm grant contract {bob} execution {contract} --allow-all-messages --max-calls 2 "
+         "--no-token-transfer --expiration 4000000000 --from alice --gas auto")
     send(RUST, "tx", "wasm", "set-contract-admin", contract, bob)
     send(RUST, "tx", "wasm", "clear-contract-admin", contract, sender="bob")
     funtoken = send(RUST, "tx", "evm", "create-funtoken", "--bank-denom", "uusdc")
