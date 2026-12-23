@@ -13,7 +13,7 @@ mod posting;
 #[cfg(test)]
 mod store_test;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -30,7 +30,7 @@ use keys::Term;
 use merge::{merge, Stream};
 use posting::{json_string, searchable, Rows};
 
-const VERSION: &[u8] = &[1];
+const VERSION: &[u8] = &[2];
 const META_VERSION: &[u8] = b"version";
 const META_SECRET: &[u8] = b"term_secret";
 const META_CHAIN: &[u8] = b"chain_id";
@@ -182,9 +182,7 @@ impl<E: Engine> Store<E> {
         Ok(Box::new(rows.flat_map(move |item| {
             scanned.fetch_add(1, Ordering::Relaxed);
             let row = item.and_then(|(key, value)| {
-                let mut height = [0; 8];
-                height[2..].copy_from_slice(key.get(10..16).ok_or_else(|| storage("bad posting key"))?);
-                let mut row = posting::decode(u64::from_be_bytes(height), &value)?;
+                let mut row = posting::decode(keys::posting_height(&key)?, &value)?;
                 row.retain(|(p, _)| from <= p.height && p.height <= to);
                 if reverse {
                     row.reverse();
@@ -274,13 +272,14 @@ impl<E: Engine> Store<E> {
             runs.iter().map(|first| Entry::delete(Table::Run, first.to_be_bytes())).collect();
         for (term, row) in rows.0 {
             // Each run wrote one row, under the first height with the term.
-            let mut old: Vec<(usize, u64)> = posting::decode(row.first, &row.bytes)?
+            let mut old: Vec<(usize, u64)> = row.positions()?
                 .iter()
                 .map(|(p, _)| (runs.partition_point(|run| *run <= p.height), p.height))
                 .collect();
             old.dedup_by_key(|(run, _)| *run);
             if old.len() > 1 {
-                entries.push(Entry::put(Table::Posting, keys::posting(&term, row.first), row.bytes));
+                let key = keys::posting(&term, row.first);
+                entries.push(Entry::put(Table::Posting, key, row.encode()));
                 for (_, height) in &old[1..] {
                     entries.push(Entry::delete(Table::Posting, keys::posting(&term, *height)));
                 }
@@ -415,6 +414,83 @@ impl<E: Engine> ScanStore for Store<E> {
                 })
                 .chain(failed.map(Err))
         })))
+    }
+
+    /// Adds the counts of whole rows. Decodes a row only if the range cuts it or
+    /// its window holds a superseded transaction, which its count includes.
+    fn count_txs(
+        &self,
+        kind: &str,
+        key: &str,
+        value: &str,
+        heights: (u64, u64),
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<Option<u64>> {
+        let snapshot = self.engine.snapshot()?;
+        let splits = splits(&snapshot, kind, key)?;
+        let (kind, key) = match &splits[..] {
+            [] => return Ok(Some(0)),
+            [split] => split,
+            // A transaction can have the value under both names.
+            _ => return Ok(None),
+        };
+        let (from, to) = (heights.0, heights.1.min(keys::MAX_HEIGHT));
+        if from > to {
+            return Ok(Some(0));
+        }
+        let term = Term::Value(kind, key, value).key(&self.secret);
+        let start = from - from % keys::WINDOW;
+        let rows =
+            snapshot.range(Table::Posting, &keys::posting(&term, start), &keys::posting(&term, to), false)?;
+        let mut superseded = snapshot
+            .range(Table::Superseded, &keys::tx(from, 0), &keys::tx(to, u32::MAX), false)?
+            .map(|item| -> Result<(u64, u32)> {
+                let (height, index) = item.map(|(key, _)| key)?.split_at_checked(8).map_or_else(
+                    || Err(storage("bad superseded key")),
+                    |(height, index)| Ok((keys::be64(height)?, keys::be32(index)?)),
+                )?;
+                Ok((height, index))
+            })
+            .peekable();
+        // The superseded transactions of the window that is being read.
+        let mut window = start / keys::WINDOW;
+        let mut excluded: HashSet<(u64, u32)> = HashSet::new();
+        let mut total = 0;
+        for row in rows {
+            check()?;
+            self.scanned.fetch_add(1, Ordering::Relaxed);
+            let (row_key, row) = row?;
+            let first = keys::posting_height(&row_key)?;
+            if first / keys::WINDOW != window {
+                window = first / keys::WINDOW;
+                excluded.clear();
+            }
+            while let Some(item) =
+                superseded.next_if(|item| !matches!(item, Ok((h, _)) if h / keys::WINDOW > window))
+            {
+                // A rare value can leave many of these to pass over.
+                check()?;
+                let at = item?;
+                if at.0 / keys::WINDOW == window {
+                    excluded.insert(at);
+                }
+            }
+            let last = window * keys::WINDOW + keys::WINDOW - 1;
+            if from <= first && last <= to && excluded.is_empty() {
+                total += posting::count(&row)?;
+                continue;
+            }
+            let mut counted = None;
+            for (at, indexed) in posting::decode(first, &row)? {
+                let Some(tx) = at.tx.filter(|_| indexed).map(|tx| (at.height, tx)) else { continue };
+                let within = from <= at.height && at.height <= to;
+                if within && counted != Some(tx) && !excluded.contains(&tx) {
+                    total += 1;
+                    counted = Some(tx);
+                }
+            }
+        }
+        Ok(Some(total))
     }
 
     fn is_canonical(&self, height: u64, index: u32) -> Result<bool> {

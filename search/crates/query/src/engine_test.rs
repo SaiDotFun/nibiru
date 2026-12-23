@@ -692,6 +692,7 @@ struct Computed {
     heights: u64,
     receipts: AtomicUsize,
     items: AtomicUsize,
+    counts: bool,
 }
 
 impl Computed {
@@ -777,6 +778,16 @@ impl ScanStore for Computed {
         reverse: bool,
     ) -> Result<PositionIter<'a>> {
         Ok(Box::new(self.rows(1, heights, reverse).map(Ok)))
+    }
+    fn count_txs(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        heights: (u64, u64),
+        _: &dyn Fn() -> Result<()>,
+    ) -> Result<Option<u64>> {
+        Ok(self.counts.then(|| (heights.1 - heights.0 + 1) * 10))
     }
     fn is_canonical(&self, _: u64, _: u32) -> Result<bool> {
         Ok(true)
@@ -916,6 +927,39 @@ fn an_index_limits_scans_to_its_candidates() {
         let items = store.items.load(Relaxed);
         assert!(items < 2_000, "{items}");
     }
+}
+
+#[test]
+fn a_known_total_reads_no_further_than_the_page() {
+    let store = Computed {
+        heights: 100_000,
+        counts: true,
+        ..Default::default()
+    };
+    let engine = engine(&store, 100_000);
+    let page = |page, reverse| {
+        let request = PageRequest {
+            page: Some(page),
+            per_page: Some(10),
+            reverse,
+        };
+        engine.tx_search("x.all='1'", request)
+    };
+    let heights = |page: Page<(u64, TxRecord)>| {
+        assert_eq!((page.total, page.items.len()), (1_000_000, 10));
+        page.items[0].0
+    };
+    assert_eq!(heights(page(3, false).unwrap()), 3);
+    assert_eq!(heights(page(3, true).unwrap()), 99_998);
+    let items = store.items.load(Relaxed);
+    assert!(items < 500, "{items}");
+    // The page is checked before any match is read.
+    let error = page(100_001, false).unwrap_err().to_string();
+    assert!(
+        error.ends_with("within [1, 100000] range, given 100001"),
+        "{error}"
+    );
+    assert!(store.items.load(Relaxed) < items + 100);
 }
 
 #[test]

@@ -93,8 +93,17 @@ impl<'a> Engine<'a> {
         };
         let meter = self.meter();
         let context = self.context(heights, page.reverse, &meter);
+        let total = match &plan.predicates[..] {
+            [Predicate {
+                source: Source::Attribute { kind, key },
+                test: Test::Equals(value),
+            }] => self
+                .store
+                .count_txs(kind, key, value, heights, self.check)?,
+            _ => None,
+        };
         let matches = Intersection::new(context, Scope::Tx, &plan.predicates)?;
-        self.collect_txs(matches, context, page, |_, _| Ok(true))
+        self.collect_txs(matches, context, page, total, |_, _| Ok(true))
     }
 
     /// `tx_search` with a structured filter.
@@ -133,7 +142,7 @@ impl<'a> Engine<'a> {
             false => Intersection::of_events(context, &groups)?,
         };
         let needs_receipts = filter.needs_receipts();
-        self.collect_txs(matches, context, page, |height, index| {
+        self.collect_txs(matches, context, page, None, |height, index| {
             if !needs_receipts {
                 return Ok(true);
             }
@@ -217,16 +226,26 @@ impl<'a> Engine<'a> {
     }
 
     /// Counts all matches and then loads the receipts of the requested page.
+    /// With a known `total` it stops reading matches when the page is full.
     fn collect_txs(
         &self,
         mut matches: Intersection<'_>,
         context: Context<'_>,
         page: PageRequest,
+        total: Option<u64>,
         verify: impl Fn(u64, u32) -> Result<bool>,
     ) -> Result<Page<(u64, TxRecord)>> {
         let mut pager = Pager::new(page);
         let mut target = start(context);
-        while let Some(p) = matches.seek(target)? {
+        let mut enough = u64::MAX;
+        if let Some(total) = total {
+            pager.check_page(total)?;
+            enough = total.min(pager.skip.saturating_add(pager.per_page));
+        }
+        while pager.total < enough {
+            let Some(p) = matches.seek(target)? else {
+                break;
+            };
             target = Target::after(p);
             let Position {
                 height,
@@ -241,6 +260,7 @@ impl<'a> Engine<'a> {
                 pager.offer(|| (height, index));
             }
         }
+        pager.total = total.unwrap_or(pager.total);
         let Page {
             items,
             total,
@@ -378,8 +398,8 @@ impl<T> Pager<T> {
         self.total += 1;
     }
 
-    fn finish(self, heights: Option<(u64, u64)>) -> Result<Page<T>> {
-        let pages = self.total.div_ceil(self.per_page).max(1);
+    fn check_page(&self, total: u64) -> Result<()> {
+        let pages = total.div_ceil(self.per_page).max(1);
         if let Some(page) = self.request.page {
             if page < 1 || page.unsigned_abs() > pages {
                 return Err(Error::Query(format!(
@@ -387,6 +407,11 @@ impl<T> Pager<T> {
                 )));
             }
         }
+        Ok(())
+    }
+
+    fn finish(self, heights: Option<(u64, u64)>) -> Result<Page<T>> {
+        self.check_page(self.total)?;
         Ok(Page {
             items: self.items,
             total: self.total,
