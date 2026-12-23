@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/hex"
 	"fmt"
 	"math"
@@ -123,7 +124,8 @@ func moduleVectors(chain *app.NibiruApp, ctx sdk.Context, count int, seed int64)
 				}
 				m.Events = append(m.Events, out)
 			}
-			m.Changes = diff(before, dump(chain, branch))
+			// Reading the result must not use the rest of the message's gas.
+			m.Changes = diff(before, dump(chain, branch.WithGasMeter(sdk.NewInfiniteGasMeter())))
 		}
 		return m
 	}
@@ -226,6 +228,10 @@ func moduleVectors(chain *app.NibiruApp, ctx sdk.Context, count int, seed int64)
 	run("multi two inputs", false, bank.NewMsgMultiSend([]bank.Input{in(c("unibi", 1)), in(c("unibi", 1))}, []bank.Output{out(bob, c("unibi", 2))}))
 	run("multi no outputs", false, multi(in(c("unibi", 1))))
 	run("multi empty output", false, multi(in(c("unibi", 1)), out(bob, c("unibi", 1)), out(fresh)))
+	// The first problem decides the error: a sum over 256 bits, or an output without coins.
+	most := sdk.Coin{Denom: "unibi", Amount: sdkmath.NewIntFromBigInt(maxUint256)}
+	run("multi sum over 256 bits, then an empty output", false, multi(in(c("unibi", 1)), out(bob, most), out(bob, c("unibi", 1)), out(fresh)))
+	run("multi empty output, then a sum over 256 bits", false, multi(in(c("unibi", 1)), out(bob, most), out(fresh), out(bob, c("unibi", 1))))
 	run("multi disabled denom", false, multi(in(c("uoff", 1)), out(bob, c("uoff", 1))))
 	run("multi to blocked module", false, multi(in(c("unibi", 2)), out(bob, c("unibi", 1)), out(auth.NewModuleAddress("evm"), c("unibi", 1))))
 	run("multi too much", false, multi(in(c("unibi", 2_000_000)), out(bob, c("unibi", 2_000_000))))
@@ -305,6 +311,14 @@ func moduleVectors(chain *app.NibiruApp, ctx sdk.Context, count int, seed int64)
 	offset := protowire.AppendVarint(protowire.AppendTag(limit, 2, protowire.VarintType), 5)
 	askRaw("empty key", bankQuery+"TotalSupply", field(nil, 1, limit))
 	askRaw("empty key and offset", bankQuery+"TotalSupply", field(nil, 1, offset))
+	// Go drops the bits of a number over 64 bits, and does not compare the
+	// numbers at both ends of an unknown group.
+	tooLong := append(bytes.Repeat([]byte{0xff}, 9), 0x21)
+	askRaw("limit over 64 bits", bankQuery+"AllBalances", field(field(nil, 1, []byte(bob.String())), 2, append([]byte{0x18}, tooLong...)))
+	uon := field(nil, 1, []byte("uon"))
+	askRaw("tag over 64 bits", bankQuery+"SupplyOf", append([]byte{0x8a, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02}, uon[1:]...))
+	askRaw("unknown group", bankQuery+"SupplyOf", append(uon[:len(uon):len(uon)], 0x1b, 0x08, 0x01, 0x24))
+	askRaw("end of no group", bankQuery+"SupplyOf", append(uon[:len(uon):len(uon)], 0x24))
 	ask("all balances bad address", bankQuery+"AllBalances", &bank.QueryAllBalancesRequest{Address: "x"})
 	// Follow next_key to the end, in both directions.
 	for _, reverse := range []bool{false, true} {

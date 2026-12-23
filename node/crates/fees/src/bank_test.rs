@@ -166,10 +166,12 @@ mod go_vectors {
     use std::collections::BTreeMap;
 
     use nibiru_node_store::store_key;
+    use nibiru_node_types::GasMeter;
     use serde::Deserialize;
 
     use super::*;
     use crate::testutil::{self, apply, Changes, JsonEvent};
+    use crate::{GasKv, TxGas};
 
     #[derive(Deserialize)]
     struct File {
@@ -198,6 +200,7 @@ mod go_vectors {
         events: Vec<JsonEvent>,
         changes: Changes,
         delta: String,
+        gas: u64,
     }
 
     fn delta(s: &MemStore) -> String {
@@ -234,15 +237,21 @@ mod go_vectors {
                 .collect();
             let wei = || step.wei.parse::<U256>().unwrap();
             let mut s = state.clone();
+            let mut gas = TxGas::unbounded(0);
+            let mut kv = GasKv::new(&mut s, &mut gas);
             let result = match step.op.as_str() {
-                "add_wei" => bank.add_wei(&mut s, &from, wei()),
-                "sub_wei" => bank.sub_wei(&mut s, &from, wei()),
-                "send" => bank.send(&mut s, &from, &to, &coins),
-                "mint" => bank.mint(&mut s, &from, &coins),
-                "burn" => bank.burn(&mut s, &from, &coins),
+                "add_wei" => bank.add_wei(&mut kv, &from, wei()),
+                "sub_wei" => bank.sub_wei(&mut kv, &from, wei()),
+                "send" => bank.send(&mut kv, &from, &to, &coins),
+                "mint" => bank.mint(&mut kv, &from, &coins),
+                "burn" => bank.burn(&mut kv, &from, &coins),
                 op => panic!("{op}"),
             };
             let label = format!("step {i} {} {}", step.op, step.from);
+            // The block delta costs gas too, by the length of its text.
+            if step.op.ends_with("_wei") {
+                assert_eq!(gas.used(), step.gas, "{label}: gas");
+            }
             match result {
                 Err(Error::Abci {
                     codespace,
