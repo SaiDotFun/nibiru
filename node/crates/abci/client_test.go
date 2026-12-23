@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -35,7 +36,6 @@ import (
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	cfg "github.com/NibiruChain/nibiru/v2/bft/config"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
-	cmtnet "github.com/NibiruChain/nibiru/v2/bft/libs/net"
 	cmtrand "github.com/NibiruChain/nibiru/v2/bft/libs/rand"
 	"github.com/NibiruChain/nibiru/v2/bft/node"
 	"github.com/NibiruChain/nibiru/v2/bft/p2p"
@@ -101,8 +101,7 @@ func addresses(t testing.TB) map[string]string {
 	dir, err := os.MkdirTemp("", "abci")
 	require.NoError(t, err)
 	t.Cleanup(func() { os.RemoveAll(dir) })
-	port, err := cmtnet.GetFreePort()
-	require.NoError(t, err)
+	port := freePort()
 	return map[string]string{
 		"unix": "unix://" + filepath.Join(dir, "app.sock"),
 		"tcp":  fmt.Sprintf("tcp://127.0.0.1:%d", port),
@@ -324,14 +323,29 @@ type chainNode struct {
 	exited     chan struct{}
 }
 
+// lastPort starts below the range from which the system takes the ports of
+// outgoing connections. One of those could hold a port that was free a moment
+// ago.
+var lastPort = 10_000 + rand.IntN(20_000)
+
+func freePort() int {
+	for {
+		lastPort++
+		l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", lastPort))
+		if err == nil {
+			_ = l.Close()
+			return lastPort
+		}
+	}
+}
+
 // newChain writes the files for n nodes, each with its own app. The first ones
 // are the validators. Votes carry extensions from extensionHeight on, or never
 // when it is 0.
 func newChain(t *testing.T, n, validators int, commitTimeout time.Duration, extensionHeight int64) []*chainNode {
 	t.Helper()
 	freeAddr := func() string {
-		port, err := cmtnet.GetFreePort()
-		require.NoError(t, err)
+		port := freePort()
 		return fmt.Sprintf("127.0.0.1:%d", port)
 	}
 	genesis := types.GenesisDoc{ChainID: "rust", GenesisTime: cmttime.Now()}
