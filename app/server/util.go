@@ -60,7 +60,7 @@ func NodeCommands(
 	return []*cobra.Command{
 		startCmd,
 		tendermintCmd,
-		RefuseFlatStore(sdkserver.ExportCmd(appExport, opts.DefaultNodeHome)),
+		exportCmd(appExport, opts.DefaultNodeHome),
 		rollbackCmd(opts),
 		dbconvert.Command(),
 	}

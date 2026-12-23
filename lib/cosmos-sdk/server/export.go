@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 
+	dbm "github.com/cometbft/cometbft-db"
 	"github.com/spf13/cobra"
 
 	tmjson "github.com/NibiruChain/nibiru/v2/bft/libs/json"
@@ -45,86 +46,9 @@ func ExportCmd(appExporter types.AppExporter, defaultNodeHome string) *cobra.Com
 				return err
 			}
 
-			if appExporter == nil {
-				if _, err := fmt.Fprintln(os.Stderr, "WARNING: App exporter not defined. Returning genesis file."); err != nil {
-					return err
-				}
+			defer db.Close()
 
-				genesis, err := os.ReadFile(config.GenesisFile())
-				if err != nil {
-					return err
-				}
-
-				fmt.Println(string(genesis))
-				return nil
-			}
-
-			traceWriterFile, _ := cmd.Flags().GetString(flagTraceStore)
-			traceWriter, err := openTraceWriter(traceWriterFile)
-			if err != nil {
-				return err
-			}
-
-			height, _ := cmd.Flags().GetInt64(FlagHeight)
-			forZeroHeight, _ := cmd.Flags().GetBool(FlagForZeroHeight)
-			jailAllowedAddrs, _ := cmd.Flags().GetStringSlice(FlagJailAllowedAddrs)
-			modulesToExport, _ := cmd.Flags().GetStringSlice(FlagModulesToExport)
-			outputDocument, _ := cmd.Flags().GetString(FlagOutputDocument)
-
-			exported, err := appExporter(serverCtx.Logger, db, traceWriter, height, forZeroHeight, jailAllowedAddrs, serverCtx.Viper, modulesToExport)
-			if err != nil {
-				return fmt.Errorf("error exporting state: %v", err)
-			}
-
-			doc, err := cmttypes.GenesisDocFromFile(serverCtx.Config.GenesisFile())
-			if err != nil {
-				return err
-			}
-
-			doc.AppState = exported.AppState
-			doc.Validators = exported.Validators
-			doc.InitialHeight = exported.Height
-			doc.ConsensusParams = &cmttypes.ConsensusParams{
-				Block: cmttypes.BlockParams{
-					MaxBytes: exported.ConsensusParams.Block.MaxBytes,
-					MaxGas:   exported.ConsensusParams.Block.MaxGas,
-				},
-				Evidence: cmttypes.EvidenceParams{
-					MaxAgeNumBlocks: exported.ConsensusParams.Evidence.MaxAgeNumBlocks,
-					MaxAgeDuration:  exported.ConsensusParams.Evidence.MaxAgeDuration,
-					MaxBytes:        exported.ConsensusParams.Evidence.MaxBytes,
-				},
-				Validator: cmttypes.ValidatorParams{
-					PubKeyTypes: exported.ConsensusParams.Validator.PubKeyTypes,
-				},
-			}
-
-			// NOTE: Tendermint uses a custom JSON decoder for GenesisDoc
-			// (except for stuff inside AppState). Inside AppState, we're free
-			// to encode as protobuf or amino.
-			encoded, err := tmjson.Marshal(doc)
-			if err != nil {
-				return err
-			}
-
-			cmd.SetOut(cmd.OutOrStdout())
-			cmd.SetErr(cmd.OutOrStderr())
-			out := sdk.MustSortJSON(encoded)
-
-			if outputDocument == "" {
-				cmd.Println(string(out))
-				return nil
-			}
-
-			var exportedGenDoc cmttypes.GenesisDoc
-			if err = tmjson.Unmarshal(out, &exportedGenDoc); err != nil {
-				return err
-			}
-			if err = exportedGenDoc.SaveAs(outputDocument); err != nil {
-				return err
-			}
-
-			return nil
+			return Export(cmd, db, appExporter)
 		},
 	}
 
@@ -136,4 +60,91 @@ func ExportCmd(appExporter types.AppExporter, defaultNodeHome string) *cobra.Com
 	cmd.Flags().String(FlagOutputDocument, "", "Exported state is written to the given file instead of STDOUT")
 
 	return cmd
+}
+
+// Export runs the export command cmd on the application database db.
+func Export(cmd *cobra.Command, db dbm.DB, appExporter types.AppExporter) error {
+	serverCtx := GetServerContextFromCmd(cmd)
+	config := serverCtx.Config
+
+	if appExporter == nil {
+		if _, err := fmt.Fprintln(os.Stderr, "WARNING: App exporter not defined. Returning genesis file."); err != nil {
+			return err
+		}
+
+		genesis, err := os.ReadFile(config.GenesisFile())
+		if err != nil {
+			return err
+		}
+
+		fmt.Println(string(genesis))
+		return nil
+	}
+
+	traceWriterFile, _ := cmd.Flags().GetString(flagTraceStore)
+	traceWriter, err := openTraceWriter(traceWriterFile)
+	if err != nil {
+		return err
+	}
+
+	height, _ := cmd.Flags().GetInt64(FlagHeight)
+	forZeroHeight, _ := cmd.Flags().GetBool(FlagForZeroHeight)
+	jailAllowedAddrs, _ := cmd.Flags().GetStringSlice(FlagJailAllowedAddrs)
+	modulesToExport, _ := cmd.Flags().GetStringSlice(FlagModulesToExport)
+	outputDocument, _ := cmd.Flags().GetString(FlagOutputDocument)
+
+	exported, err := appExporter(serverCtx.Logger, db, traceWriter, height, forZeroHeight, jailAllowedAddrs, serverCtx.Viper, modulesToExport)
+	if err != nil {
+		return fmt.Errorf("error exporting state: %v", err)
+	}
+
+	doc, err := cmttypes.GenesisDocFromFile(serverCtx.Config.GenesisFile())
+	if err != nil {
+		return err
+	}
+
+	doc.AppState = exported.AppState
+	doc.Validators = exported.Validators
+	doc.InitialHeight = exported.Height
+	doc.ConsensusParams = &cmttypes.ConsensusParams{
+		Block: cmttypes.BlockParams{
+			MaxBytes: exported.ConsensusParams.Block.MaxBytes,
+			MaxGas:   exported.ConsensusParams.Block.MaxGas,
+		},
+		Evidence: cmttypes.EvidenceParams{
+			MaxAgeNumBlocks: exported.ConsensusParams.Evidence.MaxAgeNumBlocks,
+			MaxAgeDuration:  exported.ConsensusParams.Evidence.MaxAgeDuration,
+			MaxBytes:        exported.ConsensusParams.Evidence.MaxBytes,
+		},
+		Validator: cmttypes.ValidatorParams{
+			PubKeyTypes: exported.ConsensusParams.Validator.PubKeyTypes,
+		},
+	}
+
+	// NOTE: Tendermint uses a custom JSON decoder for GenesisDoc
+	// (except for stuff inside AppState). Inside AppState, we're free
+	// to encode as protobuf or amino.
+	encoded, err := tmjson.Marshal(doc)
+	if err != nil {
+		return err
+	}
+
+	cmd.SetOut(cmd.OutOrStdout())
+	cmd.SetErr(cmd.OutOrStderr())
+	out := sdk.MustSortJSON(encoded)
+
+	if outputDocument == "" {
+		cmd.Println(string(out))
+		return nil
+	}
+
+	var exportedGenDoc cmttypes.GenesisDoc
+	if err = tmjson.Unmarshal(out, &exportedGenDoc); err != nil {
+		return err
+	}
+	if err = exportedGenDoc.SaveAs(outputDocument); err != nil {
+		return err
+	}
+
+	return nil
 }

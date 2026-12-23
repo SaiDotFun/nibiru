@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -234,8 +235,11 @@ func switchedNode(t *testing.T) *sdkserver.Context {
 // the block store, and the node could not start again.
 func TestCommandsRefuseAnUnfinishedSwitch(t *testing.T) {
 	export := func(
-		log.Logger, dbm.DB, io.Writer, int64, bool, []string, types.AppOptions, []string,
+		_ log.Logger, _ dbm.DB, _ io.Writer, _ int64, _ bool, _ []string, opts types.AppOptions, _ []string,
 	) (types.ExportedApp, error) {
+		if opts.Get(flatshadow.StoreFlag) == true {
+			return types.ExportedApp{}, errors.New("flat.db was opened")
+		}
 		panic("application.db was opened")
 	}
 	for _, name := range []string{"rollback", "export", "prune", "tendermint bootstrap-state"} {
@@ -256,6 +260,8 @@ func TestCommandsRefuseAnUnfinishedSwitch(t *testing.T) {
 			if name == "rollback" {
 				// It works on flat.db, which has nothing below the last IAVL block.
 				require.ErrorContains(t, err, "nothing was rolled back in consensus")
+			} else if name == "export" {
+				require.ErrorContains(t, err, "flat.db was opened")
 			} else {
 				require.ErrorContains(t, err, "does not support the flat store yet")
 			}
