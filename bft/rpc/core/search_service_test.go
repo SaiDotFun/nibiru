@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	dbm "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
@@ -38,7 +39,7 @@ func searchChain(t *testing.T, height int64, seed string) *Environment {
 		block := types.MakeBlock(h, []types.Tx{
 			types.Tx(fmt.Sprintf("%s-%d-0", seed, h)), types.Tx(fmt.Sprintf("%s-%d-1", seed, h)),
 		}, &types.Commit{}, nil)
-		block.ProposerAddress = make([]byte, 20)
+		block.ProposerAddress, block.ValidatorsHash = make([]byte, 20), make([]byte, 32)
 		parts, err := block.MakePartSet(types.BlockPartSizeBytes)
 		require.NoError(t, err)
 		blockStore.SaveBlock(block, parts, &types.Commit{Height: h})
@@ -56,6 +57,7 @@ func searchChain(t *testing.T, height int64, seed string) *Environment {
 		require.NoError(t, txs.AddBatch(batch))
 		require.NoError(t, blocks.Index(types.EventDataNewBlockEvents{Height: h, Events: blockEvents, NumTxs: 2}))
 		require.NoError(t, events.IndexBlock(h, block, response))
+		require.NoError(t, stateStore.SaveFinalizeBlockResponse(h, response))
 	}
 	validators, _ := types.RandValidatorSet(1, 10)
 	require.NoError(t, stateStore.Save(sm.State{
@@ -205,6 +207,8 @@ func TestSearchFallsBackToNode(t *testing.T) {
 		params := `{"query":"tx.height > 0","prove":true}`
 		require.Equal(t, postSearch(t, plain, "tx_search", params), postSearch(t, routed, "tx_search", params))
 		require.Contains(t, postSearch(t, withoutIndexes(plain, service), "tx_search", params), "is not at index 0 of block 1")
+		reply := postSearch(t, withoutIndexes(plain, service), "block_search", `{"query":"block.height = 3"}`)
+		require.Contains(t, reply, "another block at height 3")
 	})
 }
 
@@ -225,4 +229,44 @@ func TestSearchFallbackLimit(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, 4, result.TotalCount)
 	}
+}
+
+func TestSearchWaitsForNewBlock(t *testing.T) {
+	plain := searchChain(t, 5, "main")
+	served := searchChain(t, 5, "main")
+	service, _ := serveSearch(t, served)
+	events := eventsearch.New(dbm.NewMemDB())
+	for h := int64(1); h <= 4; h++ {
+		response, err := plain.StateStore.LoadFinalizeBlockResponse(h)
+		require.NoError(t, err)
+		require.NoError(t, events.IndexBlock(h, plain.BlockStore.LoadBlock(h), response))
+	}
+	served.EventIndex = events
+	routed := withoutIndexes(plain, service)
+
+	// The service indexes the newest block while the search waits for it.
+	go func() {
+		time.Sleep(searchCatchUp / 5)
+		response, err := plain.StateStore.LoadFinalizeBlockResponse(5)
+		if err == nil {
+			err = events.IndexBlock(5, plain.BlockStore.LoadBlock(5), response)
+		}
+		if err != nil {
+			t.Error(err)
+		}
+	}()
+	params := `{"filter":{"type":"message"}}`
+	require.Equal(t, postSearch(t, plain, "event_search", params), postSearch(t, routed, "event_search", params))
+}
+
+// A service that stays behind delays only the searches right after a block.
+func TestSearchStopsWaitingForService(t *testing.T) {
+	plain := searchChain(t, 5, "main")
+	behind, _ := serveSearch(t, searchChain(t, 4, "main"))
+	routed := withService(plain, behind)
+	params := `{"query":"tx.height > 0"}`
+	postSearch(t, routed, "tx_search", params)
+	start := time.Now()
+	require.Equal(t, postSearch(t, plain, "tx_search", params), postSearch(t, routed, "tx_search", params))
+	require.Less(t, time.Since(start), searchCatchUp/2)
 }

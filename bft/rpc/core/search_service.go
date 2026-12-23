@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"sync"
 	"time"
 
 	cmtquery "github.com/NibiruChain/nibiru/v2/bft/libs/pubsub/query"
@@ -20,6 +21,10 @@ const (
 	// and how long a request waits for one of these places.
 	maxSearchFallbacks = 4
 	searchFallbackWait = time.Second
+	// The service receives a block just after the node commits it. Searches wait
+	// this long for a new height, counted from the first search that needs it.
+	searchCatchUp     = 500 * time.Millisecond
+	searchCatchUpPoll = 20 * time.Millisecond
 )
 
 var errSearchDisabled = errors.New("indexing is disabled")
@@ -31,6 +36,10 @@ var errSearchDisabled = errors.New("indexing is disabled")
 type SearchService struct {
 	client    *jsonrpc.Client
 	fallbacks chan struct{}
+
+	mu       sync.Mutex
+	newest   int64     // highest committed height that a search needed
+	deadline time.Time // when searches stop waiting for newest
 }
 
 // NewSearchService returns a client of the JSON-RPC service at the URL.
@@ -51,19 +60,43 @@ func (s *SearchService) call(ctx context.Context, method string, params map[stri
 	return err
 }
 
+// catchUpDeadline returns when to stop waiting for a committed height. All
+// searches share it, so a service that stays behind delays only the first ones.
+func (s *SearchService) catchUpDeadline(height int64) time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if height > s.newest {
+		s.newest, s.deadline = height, time.Now().Add(searchCatchUp)
+	}
+	return s.deadline
+}
+
 // requireCoverage fails unless the service has indexed every height from lowest
 // to highest. A search without an upper bound ends at the last height that
 // the service indexed, and its result does not show that the chain is ahead.
-func (s *SearchService) requireCoverage(ctx context.Context, lowest, highest int64) error {
-	var indexed struct {
-		Coverage []eventsearch.HeightRange `json:"coverage"`
-	}
-	if err := s.call(ctx, "coverage", nil, &indexed); err != nil {
-		return err
-	}
-	for _, r := range indexed.Coverage {
-		if r.MinHeight <= lowest && r.MaxHeight >= highest {
-			return nil
+// A service that lacks only the newest heights has until the deadline.
+func (s *SearchService) requireCoverage(ctx context.Context, lowest, highest int64, deadline time.Time) error {
+	for {
+		var indexed struct {
+			Coverage []eventsearch.HeightRange `json:"coverage"`
+		}
+		if err := s.call(ctx, "coverage", nil, &indexed); err != nil {
+			return err
+		}
+		behind := false
+		for _, r := range indexed.Coverage {
+			if r.MinHeight <= lowest && r.MaxHeight >= highest {
+				return nil
+			}
+			behind = behind || r.MinHeight <= lowest
+		}
+		if !behind || !time.Now().Before(deadline) {
+			break
+		}
+		select {
+		case <-time.After(searchCatchUpPoll):
+		case <-ctx.Done():
+			return ctx.Err()
 		}
 	}
 	return fmt.Errorf("the search service has not indexed all heights from %d to %d", lowest, highest)
@@ -121,10 +154,13 @@ func askService[T any](ctx context.Context, env *Environment, method string, par
 		return nil, err
 	}
 	highest := state.LastBlockHeight
-	if maxHeight > 0 {
-		highest = min(highest, maxHeight)
+	var deadline time.Time
+	if maxHeight > 0 && maxHeight < highest {
+		highest = maxHeight
+	} else {
+		deadline = env.SearchService.catchUpDeadline(highest)
 	}
-	if err := env.SearchService.requireCoverage(ctx, env.BlockStore.Base(), highest); err != nil {
+	if err := env.SearchService.requireCoverage(ctx, env.BlockStore.Base(), highest, deadline); err != nil {
 		return nil, err
 	}
 	result := new(T)

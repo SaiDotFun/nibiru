@@ -214,7 +214,16 @@ func (env *Environment) BlockSearch(
 ) (*ctypes.ResultBlockSearch, error) {
 	params := map[string]any{"query": query, "page": pagePtr, "per_page": perPagePtr, "order_by": orderBy}
 	finish := func(result *ctypes.ResultBlockSearch) error {
-		result.Blocks = orEmpty(result.Blocks)
+		// The service chooses the page, and the node returns its own blocks.
+		heights := make([]int64, len(result.Blocks))
+		for i, found := range result.Blocks {
+			height := found.Block.Height
+			if meta := env.BlockStore.LoadBlockMeta(height); meta != nil && !meta.BlockID.Equals(found.BlockID) {
+				return fmt.Errorf("the search service has another block at height %d", height)
+			}
+			heights[i] = height
+		}
+		result.Blocks = env.loadBlocks(heights)
 		return nil
 	}
 	maxHeight := queryMaxHeight(query, types.BlockHeightKey)
@@ -272,9 +281,15 @@ func (env *Environment) localBlockSearch(
 	skipCount := validateSkipCount(page, perPage)
 	pageSize := cmtmath.MinInt(perPage, totalCount-skipCount)
 
-	apiResults := make([]*ctypes.ResultBlock, 0, pageSize)
-	for i := skipCount; i < skipCount+pageSize; i++ {
-		block := env.BlockStore.LoadBlock(results[i])
+	blocks := env.loadBlocks(results[skipCount : skipCount+pageSize])
+	return &ctypes.ResultBlockSearch{Blocks: blocks, TotalCount: totalCount}, nil
+}
+
+// loadBlocks leaves out blocks that the node has pruned.
+func (env *Environment) loadBlocks(heights []int64) []*ctypes.ResultBlock {
+	apiResults := make([]*ctypes.ResultBlock, 0, len(heights))
+	for _, height := range heights {
+		block := env.BlockStore.LoadBlock(height)
 		if block != nil {
 			blockMeta := env.BlockStore.LoadBlockMeta(block.Height)
 			if blockMeta != nil {
@@ -286,5 +301,5 @@ func (env *Environment) localBlockSearch(
 		}
 	}
 
-	return &ctypes.ResultBlockSearch{Blocks: apiResults, TotalCount: totalCount}, nil
+	return apiResults
 }
