@@ -25,8 +25,8 @@ import (
 	"github.com/cockroachdb/pebble"
 
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
-	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/lthash"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/lthash/verify"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/journal"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
@@ -43,9 +43,6 @@ var (
 // recordKey holds U as uint64 BE. It is the only thing that decides which store
 // owns the node.
 func recordKey() []byte { return flat.MetaKey("switch/height") }
-
-// verifiedKey holds the height at which Verify last scanned the copy.
-func verifiedKey() []byte { return flat.MetaKey("switch/verified") }
 
 // Side is the store that a starting node must use.
 type Side int
@@ -95,23 +92,45 @@ func readHeight(db pebble.Reader, key []byte) (int64, error) {
 	return int64(binary.BigEndian.Uint64(value)), nil
 }
 
-// Verify rescans the copy at its current height against the stored summaries
-// and records that height. It reads from a snapshot, so the copy may go on
-// following the node. Run it before U: Finish otherwise has to, while the node
-// is down.
-func Verify(db *pebble.DB) (int64, error) {
-	snapshot := db.NewSnapshot()
-	height, err := readHeight(snapshot, history.LatestKey())
-	if err == nil && height == 0 {
-		err = fmt.Errorf("%w: it has no committed height", ErrNotReady)
-	}
+// Check verifies the copy while it follows the node, so that Finish has only the
+// last blocks left to check. The first call reads every record of a checkpoint in
+// dir, which should be on the database's file system. Later calls read what the
+// blocks since then changed. It returns the height it checked.
+func Check(ctx context.Context, db *pebble.DB, dir string, workers int) (int64, error) {
+	mark, err := verify.Load(db)
 	if err == nil {
-		err = lthash.VerifyLive(snapshot)
+		err = mark.Advance(ctx, db)
 	}
-	if err := errors.Join(err, snapshot.Close()); err != nil {
+	if errors.Is(err, verify.ErrNoMark) {
+		if mark, err = verify.Checkpoint(ctx, db, dir, workers); err == nil {
+			err = mark.Advance(ctx, db)
+		}
+	}
+	if err != nil {
 		return 0, err
 	}
-	return height, db.Set(verifiedKey(), binary.BigEndian.AppendUint64(nil, uint64(height)), pebble.Sync)
+	return mark.Height, mark.Save(db)
+}
+
+// checkStopped checks a copy that nothing writes to at its last commit, height.
+// Without a mark from Check it reads every record.
+func checkStopped(ctx context.Context, db *pebble.DB, height int64) error {
+	mark, err := verify.Load(db)
+	if err == nil {
+		err = mark.Advance(ctx, db)
+	}
+	if errors.Is(err, verify.ErrNoMark) {
+		return lthash.VerifyLive(db)
+	}
+	if err != nil {
+		return err
+	}
+	// Advance compares the hashes. The store's own LastCommitID may still be
+	// the IAVL one, so only the height can be compared here.
+	if mark.Height != height {
+		return fmt.Errorf("%w: checked height %d, the copy is at %d", flat.ErrCorrupt, mark.Height, height)
+	}
+	return nil
 }
 
 // Source is the stopped IAVL store.
@@ -178,11 +197,7 @@ func prepare(ctx context.Context, c Copy, last types.CommitID) error {
 	if err := replayer.Ready(last); err != nil {
 		return err
 	}
-	verified, err := readHeight(c.DB, verifiedKey())
-	if err == nil && verified == 0 {
-		_, err = Verify(c.DB)
-	}
-	return err
+	return checkStopped(ctx, c.DB, last.Version)
 }
 
 // handOff writes the switch record. In the same batch the source's last commit

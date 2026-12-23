@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math/rand"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -136,7 +137,9 @@ func runBlock(app *baseapp.BaseApp) {
 type node struct {
 	t       *testing.T
 	iavl    dbm.DB
-	disk    *cutDisk
+	disk    *cutDisk // nil on a real disk
+	fs      vfs.FS
+	dir     string
 	flat    *dbm.PebbleDB
 	journal *journal.Journal
 }
@@ -144,9 +147,9 @@ type node struct {
 func (n *node) open() {
 	n.t.Helper()
 	var err error
-	n.flat, err = dbm.NewPebbleDBWithOpts("flat", "/", &pebble.Options{FS: n.disk})
+	n.flat, err = dbm.NewPebbleDBWithOpts("flat", n.dir, &pebble.Options{FS: n.fs})
 	require.NoError(n.t, err)
-	n.journal, err = journal.Open("/journal", &pebble.Options{FS: n.disk})
+	n.journal, err = journal.Open(filepath.Join(n.dir, "journal"), &pebble.Options{FS: n.fs})
 	require.NoError(n.t, err)
 }
 
@@ -208,7 +211,13 @@ func (n *node) finish(app *baseapp.BaseApp) error {
 // height 3 and has followed the node to height 6.
 func newStoppedNode(t *testing.T) (*node, *baseapp.BaseApp) {
 	t.Helper()
-	n := &node{t: t, iavl: dbm.NewMemDB(), disk: newCutDisk(t)}
+	disk := newCutDisk(t)
+	return runToSwitch(&node{t: t, iavl: dbm.NewMemDB(), disk: disk, fs: disk, dir: "/"})
+}
+
+func runToSwitch(n *node) (*node, *baseapp.BaseApp) {
+	t := n.t
+	t.Helper()
 	n.open()
 	app := newApp(t, n.iavl)
 	require.NoError(t, capture.Attach(app, n.journal))
@@ -367,19 +376,59 @@ func TestUnusableCopyIsRebuilt(t *testing.T) {
 	}
 }
 
-// Verify before the switch saves Finish the scan, and sees later damage only if
-// it runs again.
-func TestVerifyWhileFollowing(t *testing.T) {
+// Finish must be durable when it returns: the caller may then delete IAVL.
+func TestFinishIsDurable(t *testing.T) {
 	n, iavl := newStoppedNode(t)
-	defer n.close()
-	height, err := Verify(n.flat.DB())
-	require.NoError(t, err)
-	require.EqualValues(t, 6, height)
 	require.NoError(t, n.finish(iavl))
+	n.powerCut()
+	defer n.close()
+	require.Equal(t, Flat, n.side(iavl))
+}
 
-	require.NoError(t, n.flat.SetSync(flat.LiveKey("wasm", []byte("extra")), []byte("x")))
-	_, err = Verify(n.flat.DB())
-	require.ErrorIs(t, err, flat.ErrCorrupt)
+// Check while following leaves Finish only the blocks after it, and Finish
+// refuses a block whose records do not match.
+func TestCheckWhileFollowing(t *testing.T) {
+	for _, damaged := range []bool{false, true} {
+		t.Run(fmt.Sprintf("damaged=%v", damaged), func(t *testing.T) {
+			// verify.Checkpoint needs a real disk.
+			dir := t.TempDir()
+			n, iavl := runToSwitch(&node{t: t, iavl: dbm.NewMemDB(), fs: vfs.Default, dir: dir})
+			defer n.close()
+			height, err := Check(context.Background(), n.flat.DB(), dir, 2)
+			require.NoError(t, err)
+			require.EqualValues(t, 6, height)
+
+			store := n.store()
+			_, err = journal.NewReplayer(n.journal, store, keys, n.imported()).CatchUp(context.Background())
+			require.NoError(t, err)
+			require.NoError(t, store.Close())
+			if !damaged {
+				require.NoError(t, n.finish(iavl))
+				require.Equal(t, Flat, n.side(iavl))
+				return
+			}
+			changed := n.lastChange()
+			require.NoError(t, n.flat.SetSync(changed, []byte("damaged")))
+			require.ErrorIs(t, n.finish(iavl), ErrNotReady)
+			require.Equal(t, Pending, n.side(iavl))
+		})
+	}
+}
+
+// lastChange is the live key of a record that block U-1 left in the copy.
+func (n *node) lastChange() []byte {
+	n.t.Helper()
+	entry, err := n.journal.At(switchAt - 1)
+	require.NoError(n.t, err)
+	for _, store := range entry.Stores {
+		for _, write := range store.Writes {
+			if write.New.Present {
+				return flat.LiveKey(store.Store, write.Key)
+			}
+		}
+	}
+	n.t.Fatal("the last block wrote nothing")
+	return nil
 }
 
 func TestChoose(t *testing.T) {
