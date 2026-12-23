@@ -33,9 +33,10 @@ type Status struct {
 // it works while the node holds them. It fails if the status is out of date, or if
 // the node runs on the flat store already.
 func ReadStatus(dataDir string) (status Status, err error) {
-	if owns, err := OwnsStore(dataDir); err != nil {
+	// Not OwnsStore, which can open flat.db, and the running node has locked it.
+	if used, err := exists(filepath.Join(dataDir, usedFile)); err != nil {
 		return status, err
-	} else if owns {
+	} else if used {
 		return status, errors.New("this node has switched, its state is in the flat store")
 	}
 	raw, err := os.ReadFile(filepath.Join(dataDir, statusFile))
