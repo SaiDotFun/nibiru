@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::Mutex;
 
-use nibiru_search_codec::{decode_head, decode_tx, encode_head, encode_tx, Coverage, Link};
+use nibiru_search_codec::{decode_head, decode_tx, encode_head, encode_tx, BlockHead, Coverage, Link};
 use nibiru_search_query::{PositionIter, ScanStore, ValueIter};
 use nibiru_search_types::{BlockRecord, Error, Event, Position, Result, SearchStore, TxRecord};
 
@@ -78,6 +78,13 @@ impl<E: Engine> Store<E> {
 
     pub fn engine_mut(&mut self) -> &mut E {
         &mut self.engine
+    }
+
+    /// The block without its transactions, or `None` if the height is not
+    /// indexed.
+    pub fn block_head(&self, height: u64) -> Result<Option<BlockHead>> {
+        let bytes = self.engine.snapshot()?.get(Table::Block, &height.to_be_bytes())?;
+        Ok(bytes.map(|b| decode_head(&b)).transpose()?)
     }
 
     /// The block and its transactions, or `None` if the height is not indexed.

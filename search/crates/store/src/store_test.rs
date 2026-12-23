@@ -198,6 +198,8 @@ fn check<E: Engine>(store: &Store<E>, blocks: &[BlockRecord]) {
     }
     for b in blocks {
         assert_eq!(store.block(b.height).unwrap().as_ref(), Some(b));
+        let head = store.block_head(b.height).unwrap().unwrap();
+        assert_eq!((head.tx_count as usize, &head.block_events), (b.txs.len(), &b.block_events));
         for t in &b.txs {
             assert_eq!(store.tx(b.height, t.index).unwrap().as_ref(), Some(t));
         }
