@@ -27,18 +27,26 @@ struct Node {
 }
 
 async fn start(height: i64) -> Node {
+    start_with(height, Config::default(), &[]).await
+}
+
+async fn start_with(
+    height: i64,
+    config: Config,
+    unconditional: &[NodeId],
+) -> Node {
     let app = Arc::new(App::default());
     let limits = TxLimits {
         max_bytes: i64::MAX,
         max_gas: -1,
     };
-    let config = Config::default();
     let pool = Arc::new(Pool::new(app.clone(), config.clone(), height, limits));
     let key = PrivateKey::generate();
     let id = NodeId::from(key.public());
     let info = NodeInfo::new(id, "chain", "test", "tcp://127.0.0.1:26656");
     let settings = SwitchConfig {
         allow_duplicate_ip: true,
+        unconditional: unconditional.iter().copied().collect(),
         conn: ConnConfig {
             send_rate: 0,
             recv_rate: 0,
@@ -112,6 +120,27 @@ async fn waits_for_a_peer_that_is_behind() {
     assert_eq!(b.pool.size().0, 0);
     peer.set_height(9);
     reaches(&b.pool, 1).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sends_to_the_next_peer_when_one_leaves() {
+    let config = Config {
+        max_gossip_others: 1,
+        ..Config::default()
+    };
+    let (b, c, d) = (start(0).await, start(0).await, start(0).await);
+    let a = start_with(0, config, &[d.addr.id]).await;
+    a.pool.check_tx(tx(0), None).unwrap();
+    a.switch.dial(b.addr).await.unwrap();
+    reaches(&b.pool, 1).await;
+    a.switch.dial(c.addr).await.unwrap();
+    // It gets all of them, whatever the limit.
+    a.switch.dial(d.addr).await.unwrap();
+    reaches(&d.pool, 1).await;
+    sleep(Duration::from_millis(300)).await;
+    assert_eq!(c.pool.size().0, 0);
+    a.switch.peer(&b.addr.id).unwrap().stop();
+    reaches(&c.pool, 1).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

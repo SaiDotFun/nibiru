@@ -2,6 +2,7 @@ use std::path::Path;
 
 use crate::testnode::{FailAt, Node};
 use crate::Genesis;
+use nibiru_bft_types::proto::abci::{ResponseFinalizeBlock, ValidatorUpdate};
 use nibiru_bft_types::{Bytes, State};
 
 /// The state after `blocks` blocks without any failure.
@@ -97,4 +98,38 @@ fn refuses_an_application_with_another_history() {
     assert!(handshake(&node).is_err(), "wrong hash one block behind");
     node.app.committed.lock().unwrap().push((4, last.1));
     assert!(handshake(&node).is_err(), "ahead of the block store");
+}
+
+/// The application lost blocks 3 and 4, and runs them again.
+#[test]
+fn a_block_that_runs_again_must_have_the_same_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut node = Node::new(dir.path());
+    node.run(4);
+    let genesis = Genesis {
+        state: node.chain.state.clone(),
+        app_state: Bytes::new(),
+    };
+    let handshake = |change: fn(&mut ResponseFinalizeBlock)| {
+        node.app.roll_back(2);
+        let saved = node.store.results(3).unwrap().unwrap();
+        let mut results = saved.clone();
+        change(&mut results);
+        node.store.save_results(3, &results).unwrap();
+        let state = crate::handshake(&*node.app, &node.store, &genesis);
+        node.store.save_results(3, &saved).unwrap();
+        let height = node.app.committed.lock().unwrap().last().unwrap().0;
+        (state.is_ok(), height)
+    };
+    let changes: [fn(&mut ResponseFinalizeBlock); 3] = [
+        |r| r.app_hash = "other".into(),
+        |r| r.tx_results[0].gas_used += 1,
+        |r| r.validator_updates.push(ValidatorUpdate::default()),
+    ];
+    for change in changes {
+        assert_eq!(handshake(change), (false, 2), "block 3 is not committed");
+    }
+    // A log is not part of what nodes agree on.
+    let log = |r: &mut ResponseFinalizeBlock| r.tx_results[0].log = "a".into();
+    assert_eq!(handshake(log), (true, 4));
 }

@@ -23,6 +23,11 @@ pub struct Config {
     pub recheck_timeout: Duration,
     /// Send transactions to peers.
     pub broadcast: bool,
+    /// Send to at most this many persistent peers at a time. 0 is no limit, and
+    /// unconditional peers do not count.
+    pub max_gossip_persistent: usize,
+    /// The same for all other peers.
+    pub max_gossip_others: usize,
     /// Transactions in the pool.
     pub size: usize,
     /// Bytes of all transactions in the pool.
@@ -40,6 +45,8 @@ impl Default for Config {
             recheck: true,
             recheck_timeout: Duration::from_secs(1),
             broadcast: true,
+            max_gossip_persistent: 0,
+            max_gossip_others: 0,
             size: 5_000,
             max_txs_bytes: 1 << 30,
             cache_size: 10_000,

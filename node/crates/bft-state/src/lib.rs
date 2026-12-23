@@ -18,10 +18,10 @@ use nibiru_bft_types::{Block, BlockId};
 
 pub use client::SocketClient;
 pub use error::{Error, Result};
-pub use executor::Executor;
+pub use executor::{tx_limits, Executor};
 pub use genesis::Genesis;
 pub use handshake::handshake;
-pub use store::Store;
+pub use store::{open_database, Store};
 pub use update::{genesis_state, init_chain_state, next_state};
 pub use validate::validate_block;
 
