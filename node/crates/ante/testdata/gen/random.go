@@ -56,7 +56,14 @@ func (g *gen) random(n int, seed int64, w world) {
 		func() {
 			defer func() {
 				if p := recover(); p != nil {
-					skipped[strings.SplitN(fmt.Sprint(p), ":", 3)[1]]++
+					// "case: stage: reason" for a refusal. Any other text means that
+					// the generator could not build the case.
+					parts := strings.SplitN(fmt.Sprint(p), ": ", 3)
+					if len(parts) == 3 && (parts[1] == "decoder" || parts[1] == "message") {
+						skipped[parts[1]]++
+					} else {
+						skipped[fmt.Sprintf("not built: %.60v", p)]++
+					}
 				}
 			}()
 			g.add(c)
@@ -88,12 +95,14 @@ func (w world) common(r *rand.Rand, c *tc) {
 }
 
 // member returns a signer in a random mode, or a multisig of random members.
-func (w world) member(r *rand.Rand, depth int) signer {
+// Go panics on the address of a multisig that holds an Ethereum or secp256r1
+// key, so those are included only when odd is set.
+func (w world) member(r *rand.Rand, depth int, odd bool) signer {
 	if depth < 3 && r.Intn(3) == 0 {
 		all := make([]signer, 1+r.Intn(4))
 		var signing []int
 		for i := range all {
-			all[i] = w.member(r, depth+1)
+			all[i] = w.member(r, depth+1, odd)
 			if r.Intn(3) > 0 {
 				signing = append(signing, i)
 			}
@@ -101,6 +110,9 @@ func (w world) member(r *rand.Rand, depth int) signer {
 		return w.multi(1+r.Intn(len(all)), all, signing...)
 	}
 	s := pick(r, w.singles...)
+	for depth > 0 && !odd && (s.pub().Type() == "eth_secp256k1" || s.pub().Type() == "secp256r1") {
+		s = pick(r, w.singles...)
+	}
 	s.mode = pick(r, signing.SignMode_SIGN_MODE_DIRECT, signing.SignMode_SIGN_MODE_LEGACY_AMINO_JSON)
 	return s
 }
@@ -139,7 +151,7 @@ func (w world) randomCosmos(r *rand.Rand) tc {
 	w.common(r, &c)
 	seen := map[string]bool{}
 	for range pick(r, 1, 1, 1, 2, 3) {
-		s := w.member(r, 0)
+		s := w.member(r, 0, false)
 		if seen[string(s.addr())] {
 			continue
 		}
@@ -275,7 +287,7 @@ func (w world) fault(r *rand.Rand, c *tc) {
 			}
 		})
 	case 19:
-		other := must(codectypes.NewAnyWithValue(w.member(r, 1).pub()))
+		other := must(codectypes.NewAnyWithValue(w.member(r, 1, true).pub()))
 		info("other key", func(s *txtypes.SignerInfo) { s.PublicKey = other })
 	case 20:
 		edit("signer infos", func(a *txtypes.AuthInfo, _ *txtypes.TxRaw) {
