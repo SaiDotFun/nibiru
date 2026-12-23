@@ -60,9 +60,8 @@ pub(crate) fn assert_replays(text: &str) {
     let file: File = serde_json::from_str(text).unwrap();
     let mut state = MemStore::default();
     apply(batch(&file.state), &mut state).unwrap();
-    let delta = U256::from_str_radix(&file.start_delta, 10).unwrap();
     let key = store_key("transient_bank", &[&[16][..], &[0; 8]].concat());
-    state.set(&key, &delta.to_be_bytes::<32>()).unwrap();
+    state.set(&key, file.start_delta.as_bytes()).unwrap();
     let precompiles: [&dyn Precompile; 1] = [&FunToken];
     let block = config(&file.block, &precompiles, true);
     let mut progress = BlockProgress::default();
