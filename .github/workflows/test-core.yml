@@ -188,7 +188,7 @@ jobs:
     outputs:
       nibiru-go: ${{ steps.check_nibiru_go.outputs.nibiru-go }}
       ibc-go: ${{ steps.decide.outputs.ibc-go }}
-      cosmos-sdk: ${{ steps.check_nibiru_go.outputs.cosmos-sdk }}
+      cosmos-sdk: ${{ steps.decide.outputs.cosmos-sdk }}
       bft: ${{ steps.decide.outputs.bft }}
       all-builds: ${{ steps.decide.outputs.all-builds }}
     steps:
@@ -208,6 +208,23 @@ jobs:
               # Solidity inputs and generated ABI/bytecode affect embedded Go packages.
               - "evm/embeds/**"
               - "x/**/*.go"
+              # The Nibiru packages also compile from these.
+              - "bft/**/*.go"
+              - "lib/cosmos-sdk/**/*.go"
+              - "lib/ibc-go/**/*.go"
+              - "internal/**/*.go"
+              - "token-registry/**/*.go"
+              - "token-registry/*.json"
+              - "contrib/scripts/**/*.go"
+              - "go_mod_test.go"
+              # Files they embed or that tests read.
+              - "app/server/*.html"
+              - "app/**/testdata/**"
+              - "evm/**/testdata/**"
+              - "x/**/testdata/**"
+              - "x/**/*.wasm"
+              - "x/**/*.wasm.gz"
+              - "x/cli/impl/*.graphqls"
               - "proto/**/*.proto"
               - "x/**/*.proto"
               - "go.mod"
@@ -233,30 +250,65 @@ jobs:
               - ".github/actions/setup-go/action.yml"
               - ".github/workflows/test-core.yml"
               - "evm/e2e/**"
-            ibc-go:
+            # Each list names every repository path that the job's packages import.
+            # Drafts: go.mod, go.sum and the justfile alone do not count.
+            ibc-go-draft: &ibc-go
               - "lib/ibc-go/**"
+              - "lib/cosmos-sdk/**/*.go"
+              - "bft/**/*.go"
+              - "lib/wasmvm/**"
+              - "app/appconst/**"
+              - "eth/*.go"
+              - "internal/eventattrs/**"
+              - "x/collections/**"
+              - "x/consensus/**"
+              - "x/mint/**"
+              - "x/nutil/set/**"
+              - "x/sudo/**"
+              - "x/upgrade/**"
+              - "x/wasm/**"
+              - ".github/actions/setup-go/action.yml"
+              - ".github/workflows/test-core.yml"
+            ibc-go:
+              - *ibc-go
               - "go.mod"
               - "go.sum"
               - "justfile"
+            cosmos-sdk-draft: &cosmos-sdk
+              - "lib/cosmos-sdk/**"
+              - "lib/ibc-go/**/*.go"
+              - "bft/**/*.go"
+              - "lib/wasmvm/**"
+              - "app/appconst/**"
+              - "eth/*.go"
+              - "internal/eventattrs/**"
+              - "x/collections/**"
+              - "x/consensus/**"
+              - "x/mint/**"
+              - "x/nutil/denoms/**"
+              - "x/nutil/set/**"
+              - "x/oracle/types/**"
+              - "x/sudo/**"
+              - "x/upgrade/**"
+              - "x/wasm/**"
+              - ".github/actions/setup-go/action.yml"
               - ".github/workflows/test-core.yml"
             cosmos-sdk:
-              - "lib/cosmos-sdk/**"
-              - ".github/workflows/test-core.yml"
-            bft:
+              - *cosmos-sdk
+              - "go.mod"
+              - "go.sum"
+              - "justfile"
+            bft-draft: &bft
               - "bft/**"
               # Read by bft/rpc/core/cosmoguard_contract_test.go.
               - "lib/cosmoguard/pkg/cosmoguard/testdata/nibiru_subscribe_params.json"
+              - ".github/actions/setup-go/action.yml"
+              - ".github/workflows/test-core.yml"
+            bft:
+              - *bft
               - "go.mod"
               - "go.sum"
-              - ".github/workflows/test-core.yml"
-            # Drafts: go.mod, go.sum and the justfile alone do not count.
-            ibc-go-draft:
-              - "lib/ibc-go/**"
-              - ".github/workflows/test-core.yml"
-            bft-draft:
-              - "bft/**"
-              - "lib/cosmoguard/pkg/cosmoguard/testdata/nibiru_subscribe_params.json"
-              - ".github/workflows/test-core.yml"
+              - "justfile"
             # Drafts: other changes build for Linux amd64 only.
             all-builds-draft:
               - "go.mod"
@@ -278,6 +330,8 @@ jobs:
           DRAFT: ${{ github.event.pull_request.draft }}
           IBC_GO: ${{ steps.check_nibiru_go.outputs.ibc-go }}
           IBC_GO_DRAFT: ${{ steps.check_nibiru_go.outputs.ibc-go-draft }}
+          COSMOS_SDK: ${{ steps.check_nibiru_go.outputs.cosmos-sdk }}
+          COSMOS_SDK_DRAFT: ${{ steps.check_nibiru_go.outputs.cosmos-sdk-draft }}
           BFT: ${{ steps.check_nibiru_go.outputs.bft }}
           BFT_DRAFT: ${{ steps.check_nibiru_go.outputs.bft-draft }}
           ALL_BUILDS_DRAFT: ${{ steps.check_nibiru_go.outputs.all-builds-draft }}
@@ -285,11 +339,13 @@ jobs:
           ALL_BUILDS=true
           if [[ "$DRAFT" == true ]]; then
             IBC_GO="$IBC_GO_DRAFT"
+            COSMOS_SDK="$COSMOS_SDK_DRAFT"
             BFT="$BFT_DRAFT"
             ALL_BUILDS="$ALL_BUILDS_DRAFT"
           fi
           {
             echo "ibc-go=$IBC_GO"
+            echo "cosmos-sdk=$COSMOS_SDK"
             echo "bft=$BFT"
             echo "all-builds=$ALL_BUILDS"
           } >> "$GITHUB_OUTPUT"
@@ -298,7 +354,7 @@ jobs:
         env:
           NIBIRU_GO: ${{ steps.check_nibiru_go.outputs.nibiru-go }}
           IBC_GO: ${{ steps.decide.outputs.ibc-go }}
-          COSMOS_SDK: ${{ steps.check_nibiru_go.outputs.cosmos-sdk }}
+          COSMOS_SDK: ${{ steps.decide.outputs.cosmos-sdk }}
           BFT: ${{ steps.decide.outputs.bft }}
         run: |
           jq -cn \
