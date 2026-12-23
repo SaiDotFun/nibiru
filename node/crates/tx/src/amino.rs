@@ -286,7 +286,8 @@ impl Encoder {
             }
             Some(Custom::Dec) => match parse_dec(bytes) {
                 Some(dec) => json::put_str(out, &dec),
-                None => out.extend(b"null"),
+                // A decimal that was never set, or was sent empty.
+                None => out.extend(b"\"0\""),
             },
             Some(Custom::Time) => {
                 let at = if v.is_some() {

@@ -30,6 +30,20 @@ pub(crate) enum Kind {
     Sint64,
 }
 
+impl Kind {
+    /// The wire type of a single value.
+    pub fn wire(self) -> u8 {
+        use crate::wire::*;
+        match self {
+            Self::Fixed64 | Self::Sfixed64 | Self::Double => FIXED64,
+            Self::Fixed32 | Self::Sfixed32 | Self::Float => FIXED32,
+            Self::String | Self::Bytes | Self::Message => BYTES,
+            Self::Group => START_GROUP,
+            _ => VARINT,
+        }
+    }
+}
+
 /// Go types with their own binary or JSON encoding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -133,10 +147,13 @@ pub(crate) fn schema() -> &'static Schema {
 }
 
 impl Schema {
+    pub fn find(&self, name: &str) -> Option<&MessageType> {
+        self.messages.get(name)
+    }
+
     /// Panics on a name missing from the schema, which only code can cause.
     pub fn message(&self, name: &str) -> &MessageType {
-        self.messages
-            .get(name)
+        self.find(name)
             .unwrap_or_else(|| panic!("no schema for {name}"))
     }
 
