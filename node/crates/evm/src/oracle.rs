@@ -11,6 +11,7 @@ use crate::precompile::{Precompile, PrecompileCall, PrecompileOutput, ORACLE};
 use crate::text;
 use crate::wasm::WasmContracts;
 use nibiru_node_store::store_key;
+use nibiru_node_tx::syntax_error;
 use nibiru_node_types::{KvRead, Result};
 use revm::primitives::{Address, U256};
 use serde::de::{Deserializer, MapAccess, Visitor};
@@ -131,14 +132,11 @@ struct Answer {
 impl Answer {
     /// `json.Unmarshal`: keys match in any case, the last one counts, `null`
     /// leaves a plain field as it is, and the first wrong type is the error.
-    ///
-    /// shortcut: the error text for JSON that does not parse is not Go's. Port
-    /// Go's scanner if an adapter can ever answer with anything but JSON.
     fn read(json: &[u8]) -> std::result::Result<Self, String> {
-        let json = text::replace_invalid(json);
-        if json.trim_ascii().is_empty() {
-            return Err("unexpected end of JSON input".into());
+        if let Some(e) = syntax_error(json) {
+            return Err(e);
         }
+        let json = replace_unpaired(text::replace_invalid(json));
         let value: &RawValue =
             serde_json::from_str(&json).map_err(|e| e.to_string())?;
         let mut answer = Self::default();
@@ -199,6 +197,33 @@ impl Answer {
         }
         Ok(())
     }
+}
+
+/// Go reads half of a surrogate pair in valid JSON as U+FFFD, `serde_json`
+/// refuses it.
+fn replace_unpaired(mut json: String) -> String {
+    let unit = |json: &str, at: usize| {
+        let digits = json.get(at..at + 6)?.strip_prefix("\\u")?;
+        u16::from_str_radix(digits, 16).ok()
+    };
+    let mut at = 0;
+    while let Some(next) = json[at..].find('\\') {
+        at += next;
+        at += match unit(&json, at) {
+            None => 2,
+            Some(0xD800..=0xDBFF)
+                if matches!(unit(&json, at + 6), Some(0xDC00..=0xDFFF)) =>
+            {
+                12
+            }
+            Some(0xD800..=0xDFFF) => {
+                json.replace_range(at + 2..at + 6, "fffd");
+                6
+            }
+            Some(_) => 6,
+        };
+    }
+    json
 }
 
 /// What Go calls the type of a JSON value.
