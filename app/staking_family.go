@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"sort"
+	"time"
 
 	"github.com/NibiruChain/nibiru/v2/app/upgrades"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
@@ -86,7 +87,7 @@ func (m slashingModule) ExportGenesis(ctx sdk.Context, cdc codec.JSONCodec) json
 	if !m.contract.Active(ctx) {
 		return m.AppModule.ExportGenesis(ctx, cdc)
 	}
-	genesis, err := m.server.ExportGenesis(ctx)
+	genesis, err := m.server.ExportGenesis(exportCtx(ctx))
 	if err != nil {
 		panic(fmt.Errorf("export x-slashing contract: %w", err))
 	}
@@ -111,7 +112,7 @@ func (m evidenceModule) ExportGenesis(ctx sdk.Context, cdc codec.JSONCodec) json
 	if !m.contract.Active(ctx) {
 		return m.AppModule.ExportGenesis(ctx, cdc)
 	}
-	genesis, err := m.server.ExportGenesis(ctx)
+	genesis, err := m.server.ExportGenesis(exportCtx(ctx))
 	if err != nil {
 		panic(fmt.Errorf("export x-slashing evidence: %w", err))
 	}
@@ -391,4 +392,14 @@ func clearLegacy(store storetypes.KVStore, module string) {
 			store.Delete(k)
 		}
 	}
+}
+
+// exportCtx gives the export context a block time: m10's ExportGenesis reads
+// through smart queries, and the Wasm env refuses a zero time.
+// shortcut: placeholder time, until x/slashing's export reads the store.
+func exportCtx(ctx sdk.Context) sdk.Context {
+	if ctx.BlockTime().IsZero() {
+		return ctx.WithBlockTime(time.Unix(1, 0))
+	}
+	return ctx
 }
