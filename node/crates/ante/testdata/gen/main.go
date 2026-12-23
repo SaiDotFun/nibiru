@@ -644,6 +644,12 @@ func main() {
 	g.add(tc{name: "edit commission above 25%", signers: one(alice), msgs: []sdk.Msg{staking.NewMsgEditValidator(sdk.ValAddress(alice.addr()), staking.Description{}, &rate, nil)}})
 	g.add(tc{name: "edit without commission", signers: one(alice), msgs: []sdk.Msg{staking.NewMsgEditValidator(sdk.ValAddress(alice.addr()), staking.Description{}, nil, nil)}})
 
+	odd := commission("0.1").(*staking.MsgCreateValidator)
+	odd.Description.Moniker = "v\xff"
+	g.add(tc{name: "moniker is not UTF-8", signers: one(alice), msgs: []sdk.Msg{odd}})
+	titled := must(govv1.NewMsgSubmitProposal([]sdk.Msg{exec(send(bob.addr(), 1))}, nil, alice.addr().String(), "", "t\xff", "s"))
+	g.add(tc{name: "proposal title is not UTF-8", signers: one(alice), msgs: []sdk.Msg{titled}})
+
 	contract := sdk.AccAddress(strings.Repeat("c", 32)).String()
 	call := func(from signer, to, json string) sdk.Msg {
 		return &wasm.MsgExecuteContract{Sender: from.addr().String(), Contract: to, Msg: []byte(json)}

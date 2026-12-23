@@ -11,8 +11,7 @@ use nibiru_node_types::{
 };
 use nibiru_std::proto::cosmos::auth::v1beta1::{QueryAccountRequest, QueryAccountResponse};
 use nibiru_std::proto::cosmos::bank::v1beta1::{
-    Input, MsgMultiSend, MsgSend, Output, Params, QueryAllBalancesRequest,
-    QueryAllBalancesResponse, QueryBalanceRequest, QueryBalanceResponse, QuerySupplyOfRequest,
+    Params, QueryAllBalancesRequest, QueryAllBalancesResponse, QueryBalanceRequest, QueryBalanceResponse, QuerySupplyOfRequest,
     QuerySupplyOfResponse, QueryTotalSupplyRequest, QueryTotalSupplyResponse,
 };
 use nibiru_std::proto::cosmos::base::query::v1beta1::{PageRequest, PageResponse};
@@ -214,6 +213,45 @@ impl Module for AuthModule {
     }
 }
 
+/// The messages with text as bytes. Go decodes text that is not UTF-8 and
+/// rejects it later with another code, where prost would fail to decode.
+mod wire {
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct MsgSend {
+        #[prost(bytes = "vec", tag = "1")]
+        pub from_address: Vec<u8>,
+        #[prost(bytes = "vec", tag = "2")]
+        pub to_address: Vec<u8>,
+        #[prost(message, repeated, tag = "3")]
+        pub amount: Vec<Coin>,
+    }
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct MsgMultiSend {
+        #[prost(message, repeated, tag = "1")]
+        pub inputs: Vec<Party>,
+        #[prost(message, repeated, tag = "2")]
+        pub outputs: Vec<Party>,
+    }
+
+    /// An input or an output, which have the same fields.
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct Party {
+        #[prost(bytes = "vec", tag = "1")]
+        pub address: Vec<u8>,
+        #[prost(message, repeated, tag = "2")]
+        pub coins: Vec<Coin>,
+    }
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct Coin {
+        #[prost(bytes = "vec", tag = "1")]
+        pub denom: Vec<u8>,
+        #[prost(bytes = "vec", tag = "2")]
+        pub amount: Vec<u8>,
+    }
+}
+
 struct Party {
     address: Vec<u8>,
     /// The address as written in the message, which the events repeat.
@@ -232,17 +270,19 @@ impl Transfer {
         let decode_error = |e: prost::DecodeError| sdk::tx_decode(e);
         match msg.type_url.as_str() {
             MSG_SEND => {
-                let m = MsgSend::decode(msg.value.as_slice()).map_err(decode_error)?;
+                let m = wire::MsgSend::decode(msg.value.as_slice()).map_err(decode_error)?;
+                let (from, _) = message_address("from", &m.from_address)?;
+                let (to, to_text) = message_address("to", &m.to_address)?;
                 Ok(Transfer::Send {
-                    from: message_address("from", &m.from_address)?,
-                    to: message_address("to", &m.to_address)?,
-                    to_text: m.to_address,
+                    from,
+                    to,
+                    to_text,
                     coins: positive_coins(&m.amount)?,
                 })
             }
             MSG_MULTI_SEND => {
-                let m = MsgMultiSend::decode(msg.value.as_slice()).map_err(decode_error)?;
-                let input = match <[Input; 1]>::try_from(m.inputs) {
+                let m = wire::MsgMultiSend::decode(msg.value.as_slice()).map_err(decode_error)?;
+                let input = match <[wire::Party; 1]>::try_from(m.inputs) {
                     Ok([input]) => input,
                     Err(none) if none.is_empty() => {
                         return Err(bank_error(2, "no inputs to send transaction"))
@@ -252,16 +292,13 @@ impl Transfer {
                 if m.outputs.is_empty() {
                     return Err(bank_error(3, "no outputs to send transaction"));
                 }
-                let party = |kind: &str, text: String, coins: &[ProtoCoin]| -> Result<Party> {
-                    let address = message_address(kind, &text)?;
-                    Ok(Party { address, text, coins: positive_coins(coins)? })
+                let party = |kind: &str, party: &wire::Party| -> Result<Party> {
+                    let (address, text) = message_address(kind, &party.address)?;
+                    Ok(Party { address, text, coins: positive_coins(&party.coins)? })
                 };
-                let input = party("input", input.address, &input.coins)?;
-                let outputs = m
-                    .outputs
-                    .into_iter()
-                    .map(|Output { address, coins }| party("output", address, &coins))
-                    .collect::<Result<Vec<_>>>()?;
+                let input = party("input", &input)?;
+                let outputs =
+                    m.outputs.iter().map(|o| party("output", o)).collect::<Result<Vec<_>>>()?;
                 check_totals(&input, &outputs)?;
                 Ok(Transfer::Multi { input, outputs })
             }
@@ -351,19 +388,23 @@ fn check_recipient(address: &[u8], text: &str) -> Result<()> {
     Ok(())
 }
 
-fn message_address(kind: &str, text: &str) -> Result<Vec<u8>> {
-    parse_bech32_address(text)
-        .map_err(|e| sdk::invalid_address(format!("invalid {kind} address: {e}")))
+/// The address and its text. Text that is not UTF-8 cannot be bech32.
+fn message_address(kind: &str, text: &[u8]) -> Result<(Vec<u8>, String)> {
+    let text = String::from_utf8_lossy(text).into_owned();
+    let address = parse_bech32_address(&text)
+        .map_err(|e| sdk::invalid_address(format!("invalid {kind} address: {e}")))?;
+    Ok((address, text))
 }
 
-fn positive_coins(coins: &[ProtoCoin]) -> Result<Vec<Coin>> {
+fn positive_coins(coins: &[wire::Coin]) -> Result<Vec<Coin>> {
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
     let invalid = || {
-        let text: Vec<_> = coins.iter().map(|c| format!("{}{}", c.amount, c.denom)).collect();
-        sdk::invalid_coins(text.join(","))
+        let all: Vec<_> = coins.iter().map(|c| text(&c.amount) + &text(&c.denom)).collect();
+        sdk::invalid_coins(all.join(","))
     };
     let coins = coins
         .iter()
-        .map(|c| Ok(Coin::new(c.denom.clone(), parse_amount(c.amount.as_bytes())?)))
+        .map(|c| Ok(Coin::new(text(&c.denom), parse_amount(&c.amount)?)))
         .collect::<Result<Vec<_>>>()
         .map_err(|_| invalid())?;
     if coins.is_empty() || validate_coins(&coins).is_err() {

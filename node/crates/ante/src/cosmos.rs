@@ -11,21 +11,72 @@ use nibiru_node_tx::{
 };
 use nibiru_node_types::{AnyMsg, Event, KvRead, KvWrite};
 use nibiru_std::proto::cosmos::auth::v1beta1::Params;
-use nibiru_std::proto::cosmos::authz::v1beta1::{GenericAuthorization, MsgExec, MsgGrant};
-use nibiru_std::proto::cosmos::gov::v1::MsgSubmitProposal;
-use nibiru_std::proto::cosmos::staking::v1beta1::{MsgCreateValidator, MsgEditValidator};
 use prost::Message;
 
 use crate::keys::{address, amino_bytes, from_any, to_any, verify_single};
 use crate::sudo::zero_gas_actors;
 use crate::{reject_quarantined, validate_contract_json, Admitted, AnteCtx, Mode, Outcome};
 
-#[derive(Clone, PartialEq, Message)]
-struct MsgExecuteContract {
-    #[prost(string, tag = "1")]
-    sender: String,
-    #[prost(string, tag = "2")]
-    contract: String,
+/// Only the fields the checks read. Go accepts text that is not UTF-8, for
+/// example in a validator's moniker, and prost would refuse the whole message.
+mod wire {
+    use prost_types::Any;
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct MsgExecuteContract {
+        #[prost(bytes = "vec", tag = "1")]
+        pub sender: Vec<u8>,
+        #[prost(bytes = "vec", tag = "2")]
+        pub contract: Vec<u8>,
+    }
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct MsgGrant {
+        #[prost(message, optional, tag = "3")]
+        pub grant: Option<Grant>,
+    }
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct Grant {
+        #[prost(message, optional, tag = "1")]
+        pub authorization: Option<Any>,
+    }
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct GenericAuthorization {
+        #[prost(bytes = "vec", tag = "1")]
+        pub msg: Vec<u8>,
+    }
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct MsgExec {
+        #[prost(message, repeated, tag = "2")]
+        pub msgs: Vec<Any>,
+    }
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct MsgSubmitProposal {
+        #[prost(message, repeated, tag = "1")]
+        pub messages: Vec<Any>,
+    }
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct MsgCreateValidator {
+        #[prost(message, optional, tag = "2")]
+        pub commission: Option<CommissionRates>,
+    }
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct CommissionRates {
+        #[prost(string, tag = "1")]
+        pub rate: String,
+    }
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct MsgEditValidator {
+        #[prost(string, tag = "3")]
+        pub commission_rate: String,
+    }
 }
 
 const ETHEREUM_TX: &str = "/eth.evm.v1.MsgEthereumTx";
@@ -297,12 +348,12 @@ fn nested(messages: Vec<prost_types::Any>) -> Vec<AnyMsg> {
 /// and none may hide inside an exec.
 fn guard_authz(message: &AnyMsg) -> Result<()> {
     if message.type_url == "/cosmos.authz.v1beta1.MsgGrant" {
-        let authorization = parse::<MsgGrant>(&message.value)?
+        let authorization = parse::<wire::MsgGrant>(&message.value)?
             .grant
             .and_then(|g| g.authorization)
             .ok_or_else(|| sdk::invalid_type("grant authorization is missing"))?;
         if authorization.type_url == "/cosmos.authz.v1beta1.GenericAuthorization"
-            && parse::<GenericAuthorization>(&authorization.value)?.msg == ETHEREUM_TX
+            && parse::<wire::GenericAuthorization>(&authorization.value)?.msg == ETHEREUM_TX.as_bytes()
         {
             return Err(sdk::not_supported(format!(
                 "authz grant generic for msg type {ETHEREUM_TX} is not allowed"
@@ -321,7 +372,7 @@ fn guard_exec(message: &AnyMsg, depth: usize) -> Result<()> {
             "exceeded max nested message depth: {MAX_NESTED_EXECS}"
         )));
     }
-    for inner in nested(parse::<MsgExec>(&message.value)?.msgs) {
+    for inner in nested(parse::<wire::MsgExec>(&message.value)?.msgs) {
         if inner.type_url == ETHEREUM_TX {
             return Err(sdk::invalid_type(
                 "MsgEthereumTx needs to be contained within a tx with \
@@ -340,7 +391,7 @@ fn guard_quarantine(ctx: &AnteCtx, message: &AnyMsg) -> Result<()> {
         reject_quarantined(ctx.block, &signer)?;
     }
     if message.type_url == AUTHZ_EXEC {
-        let inner = nested(parse::<MsgExec>(&message.value)?.msgs);
+        let inner = nested(parse::<wire::MsgExec>(&message.value)?.msgs);
         inner.iter().try_for_each(|m| guard_quarantine(ctx, m))?;
     }
     Ok(())
@@ -351,10 +402,10 @@ fn guard_commission(message: &AnyMsg) -> Result<()> {
     const MAX_E18: u64 = 250_000_000_000_000_000;
     let rate = match message.type_url.as_str() {
         "/cosmos.staking.v1beta1.MsgCreateValidator" => {
-            parse::<MsgCreateValidator>(&message.value)?.commission.unwrap_or_default().rate
+            parse::<wire::MsgCreateValidator>(&message.value)?.commission.unwrap_or_default().rate
         }
         "/cosmos.staking.v1beta1.MsgEditValidator" => {
-            parse::<MsgEditValidator>(&message.value)?.commission_rate
+            parse::<wire::MsgEditValidator>(&message.value)?.commission_rate
         }
         _ => return Ok(()),
     };
@@ -402,11 +453,11 @@ fn check_contract_json(messages: &[AnyMsg]) -> Result<()> {
             | "/cosmwasm.wasm.v1.MsgStoreAndMigrateContract" => 5,
             "/cosmwasm.wasm.v1.MsgStoreAndInstantiateContract" => 8,
             AUTHZ_EXEC => {
-                pending.extend(nested(parse::<MsgExec>(bytes)?.msgs).into_iter().rev());
+                pending.extend(nested(parse::<wire::MsgExec>(bytes)?.msgs).into_iter().rev());
                 continue;
             }
             "/cosmos.gov.v1.MsgSubmitProposal" => {
-                let inner = nested(parse::<MsgSubmitProposal>(bytes)?.messages);
+                let inner = nested(parse::<wire::MsgSubmitProposal>(bytes)?.messages);
                 pending.extend(inner.into_iter().rev());
                 continue;
             }
@@ -420,13 +471,13 @@ fn check_contract_json(messages: &[AnyMsg]) -> Result<()> {
 /// Whether a listed sender only calls listed contracts.
 fn is_zero_gas(store: &dyn KvRead, messages: &[AnyMsg]) -> Result<bool> {
     let actors = zero_gas_actors(store)?;
+    let lists = |list: &[String], text: &[u8]| list.iter().any(|t| t.as_bytes() == text);
     if messages.is_empty() || messages.iter().any(|m| m.type_url != EXECUTE_CONTRACT) {
         return Ok(false);
     }
     for (i, message) in messages.iter().enumerate() {
-        let call = parse::<MsgExecuteContract>(&message.value)?;
-        if (i == 0 && !actors.senders.contains(&call.sender))
-            || !actors.contracts.contains(&call.contract)
+        let call = parse::<wire::MsgExecuteContract>(&message.value)?;
+        if (i == 0 && !lists(&actors.senders, &call.sender)) || !lists(&actors.contracts, &call.contract)
         {
             return Ok(false);
         }

@@ -45,6 +45,8 @@ type queryCase struct {
 	Response string `json:"response"`
 }
 
+func unibiCoins(n int64) sdk.Coins { return sdk.NewCoins(sdk.NewInt64Coin("unibi", n)) }
+
 func moduleVectors(chain *app.NibiruApp, ctx sdk.Context) map[string]any {
 	person := func(b byte) sdk.AccAddress {
 		out := make(sdk.AccAddress, 20)
@@ -144,6 +146,15 @@ func moduleVectors(chain *app.NibiruApp, ctx sdk.Context) map[string]any {
 	run("send to bad address", false, send("nibi1qqqq", c("unibi", 1)))
 	run("send to other prefix", false, send(sdk.MustBech32ifyAddressBytes("cosmos", bob), c("unibi", 1)))
 	run("send to empty address", false, send("", c("unibi", 1)))
+	// Go decodes text that is not UTF-8 and checks it afterwards.
+	const notUTF8 = "nibi1\xff\xfe"
+	badCoin := c("uni\xff", 1)
+	run("send from invalid UTF-8", false, &bank.MsgSend{FromAddress: notUTF8, ToAddress: bob.String(), Amount: unibiCoins(1)})
+	run("send to invalid UTF-8", false, send(notUTF8, c("unibi", 1)))
+	run("send denom invalid UTF-8", false, send(bob.String(), badCoin))
+	run("multi input invalid UTF-8", false, multi(bank.Input{Address: notUTF8, Coins: unibiCoins(1)}, out(bob, c("unibi", 1))))
+	run("multi output invalid UTF-8", false, multi(in(c("unibi", 1)), bank.Output{Address: notUTF8, Coins: unibiCoins(1)}))
+	run("multi denom invalid UTF-8", false, multi(in(badCoin), out(bob, badCoin)))
 	run("send, default off", true, send(bob.String(), c("unibi", 1)))
 	run("send enabled denom, default off", true, send(bob.String(), c("uon", 1)))
 	names := []string{"feeibc", "nobody"}
