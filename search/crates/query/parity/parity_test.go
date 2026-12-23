@@ -13,6 +13,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	dbm "github.com/cometbft/cometbft-db"
@@ -20,6 +21,7 @@ import (
 
 	abci "github.com/NibiruChain/nibiru/v2/bft/abci/types"
 	"github.com/NibiruChain/nibiru/v2/bft/libs/pubsub/query"
+	"github.com/NibiruChain/nibiru/v2/bft/state/indexer"
 	blockkv "github.com/NibiruChain/nibiru/v2/bft/state/indexer/block/kv"
 	"github.com/NibiruChain/nibiru/v2/bft/state/txindex"
 	txkv "github.com/NibiruChain/nibiru/v2/bft/state/txindex/kv"
@@ -78,6 +80,20 @@ func abciEvents(events []event) []abci.Event {
 	return out
 }
 
+// rangeOnSlash reports a range on an attribute whose name contains a slash.
+func rangeOnSlash(t *testing.T, q *query.Query) bool {
+	conditions, err := q.ConditionsWithExactDecimals()
+	require.NoError(t, err)
+	ranges, _, err := indexer.CollectHistoricalRanges(conditions)
+	require.NoError(t, err)
+	for name := range ranges {
+		if strings.Contains(name, "/") {
+			return true
+		}
+	}
+	return false
+}
+
 func TestEngineMatchesNode(t *testing.T) {
 	path := os.Getenv("PARITY_CASES")
 	if path == "" {
@@ -107,7 +123,7 @@ func TestEngineMatchesNode(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	compared, matched := 0, 0
+	compared, matched, known := 0, 0, 0
 	check := func(label any, rust answer, results []*abci.TxResult, heights []int64, err error) {
 		var node answer
 		if err != nil {
@@ -139,10 +155,18 @@ func TestEngineMatchesNode(t *testing.T) {
 			continue
 		}
 		results, err = txs.SearchByTransaction(ctx, q)
-		check(c.Query, c.Tx, results, nil, err)
+		if err == nil && rangeOnSlash(t, q) {
+			// The node's keys cannot separate a slash in the name from the
+			// value, so it finds nothing here. The Rust index can.
+			require.Empty(t, results)
+			require.Empty(t, c.Tx.Error)
+			known++
+		} else {
+			check(c.Query, c.Tx, results, nil, err)
+		}
 		heights, err := blocks.Search(ctx, q)
 		check(c.Query, c.Block, nil, heights, err)
 	}
-	t.Logf("%d searches compared, %d of them with results", compared, matched)
+	t.Logf("%d searches compared, %d of them with results; %d ranges on names with a slash skipped", compared, matched, known)
 	require.Greater(t, matched, compared/10, "too few searches find anything")
 }
