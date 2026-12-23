@@ -124,16 +124,16 @@ func TestFailureLeavesNoState(t *testing.T) {
 		edit func(*app.NibiruApp, *xcontract.Contract[xcontract.None])
 		err  string
 	}{
-		"duplicate record": {
+		"conflicting record": {
 			edit: func(chain *app.NibiruApp, c *xcontract.Contract[xcontract.None]) {
 				c.Records = func(_ sdk.Context, emit xcontract.Emit) error {
 					if err := emit([]byte("rome/a"), []byte("1")); err != nil {
 						return err
 					}
-					return emit([]byte("rome/a"), []byte("1"))
+					return emit([]byte("rome/a"), []byte("2"))
 				}
 			},
-			err: "duplicate key",
+			err: "differs from instantiate",
 		},
 		"records differ between runs": {
 			edit: func(chain *app.NibiruApp, c *xcontract.Contract[xcontract.None]) {
@@ -253,4 +253,49 @@ func TestActivateAllThirdFails(t *testing.T) {
 			require.Equal(t, 2, legacyCount(chain, ctx))
 		})
 	}
+}
+
+func TestInstantiateFields(t *testing.T) {
+	chain, ctx := testapp.NewNibiruTestAppAndContextPreXConsensus()
+	k := chain.InflationKeeper
+	want := k.GetParams(ctx)
+	c := k.Contract()
+	snapshot := c.Snapshot
+	c.Snapshot = nil
+	c.Instantiate = func(ctx sdk.Context) (map[string]any, error) {
+		return nil, fmt.Errorf("instantiate fields failed")
+	}
+	require.ErrorContains(t, c.Activate(ctx), "instantiate fields failed")
+	_, active := c.Addr(ctx)
+	require.False(t, active)
+	require.Zero(t, contractCount(chain, ctx, c.Creator))
+
+	// x-mint takes its state as the top-level field "state".
+	c.Instantiate = func(ctx sdk.Context) (map[string]any, error) {
+		state, err := snapshot(ctx)
+		return map[string]any{"state": state}, err
+	}
+	require.NoError(t, c.Activate(ctx))
+	_, active = c.Addr(ctx)
+	require.True(t, active)
+	require.Equal(t, want, k.GetParams(ctx))
+}
+
+// TestRecordMatchingInstantiate: x-mint's instantiate writes "adapter"; a
+// record with the same bytes is accepted, different bytes are refused.
+func TestRecordMatchingInstantiate(t *testing.T) {
+	chain, ctx := testapp.NewNibiruTestAppAndContextPreXConsensus()
+	c := chain.InflationKeeper.Contract()
+	adapter := []byte(`"` + c.Creator.String() + `"`)
+	c.Records = func(_ sdk.Context, emit xcontract.Emit) error {
+		return emit([]byte("adapter"), []byte(`"nibi1other"`))
+	}
+	require.ErrorContains(t, c.Activate(ctx), "differs from instantiate")
+	_, active := c.Addr(ctx)
+	require.False(t, active)
+
+	c.Records = func(_ sdk.Context, emit xcontract.Emit) error {
+		return emit([]byte("adapter"), adapter)
+	}
+	require.NoError(t, c.Activate(ctx))
 }

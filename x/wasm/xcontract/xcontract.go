@@ -21,8 +21,10 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/NibiruChain/nibiru/v2/eth"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
 	wasmtypes "github.com/NibiruChain/nibiru/v2/x/wasm/types"
 )
@@ -77,9 +79,23 @@ type Contract[S State] struct {
 	// Snapshot reads the legacy Go state that goes into the instantiate
 	// message. Nil means the message carries no state.
 	Snapshot func(sdk.Context) (S, error)
+	// Instantiate adds fields to the instantiate message when the contract
+	// is created, for contracts that take their state as top-level fields
+	// rather than one "state" object. Nil adds nothing.
+	Instantiate func(sdk.Context) (map[string]any, error)
 	// Records streams the legacy Go state as contract storage records. It
 	// must emit the same records each time it runs on the same state, and
 	// it runs before the legacy keys are deleted. Nil means no records.
+	//
+	// A record whose key instantiate already wrote must hold the same bytes.
+	// Records bypass the contract's instantiate and execute code, so the
+	// stream must hold every key the contract reads: secondary index entries
+	// (cw-storage-plus IndexedMap) and stored totals included. All records
+	// stay in one in-memory cache until the block commits.
+	//
+	// On restore (Init with create false) the stream runs over whatever
+	// legacy state the module's InitGenesis wrote. A module whose genesis
+	// writes no legacy state gets no record check there.
 	Records func(sdk.Context, Emit) error
 }
 
@@ -199,6 +215,15 @@ func (c Contract[S]) stage(cache sdk.Context, create bool) (func() error, error)
 			return nil, fmt.Errorf("store %s code: %w", c.Label, err)
 		}
 		fields := map[string]any{}
+		if c.Instantiate != nil {
+			extra, err := c.Instantiate(cache)
+			if err != nil {
+				return nil, err
+			}
+			for key, value := range extra {
+				fields[key] = value
+			}
+		}
 		if c.Snapshot != nil {
 			fields[StateKey] = snapshot
 		}
@@ -209,15 +234,28 @@ func (c Contract[S]) stage(cache sdk.Context, create bool) (func() error, error)
 		if err != nil {
 			return nil, fmt.Errorf("encode %s instantiate message: %w", c.Label, err)
 		}
+		restore, err := c.takeEmptyAccount(cache, addr)
+		if err != nil {
+			return nil, err
+		}
 		created, _, err := bootstrap.Instantiate2(cache, codeID, c.Creator, nil, msg, c.Label, nil, salt, false)
 		if err != nil {
 			return nil, fmt.Errorf("instantiate %s: %w", c.Label, err)
 		}
+		restore()
 		if !created.Equals(addr) {
 			return nil, fmt.Errorf("%s address differs from prediction", c.Label)
 		}
 		if c.Records != nil {
 			err := c.Records(cache, func(key, value []byte) error {
+				// Instantiate may already have written a key, such as the
+				// params it was given; the record must agree with it.
+				if have := wasm.QueryRaw(cache, addr, key); have != nil {
+					if !bytes.Equal(have, value) {
+						return fmt.Errorf("record %x = %q differs from instantiate's %q", key, value, have)
+					}
+					return nil
+				}
 				return wasm.ImportXContractState(cache, addr, key, value)
 			})
 			if err != nil {
@@ -285,7 +323,7 @@ func (c Contract[S]) checkSnapshot(ctx sdk.Context, addr sdk.AccAddress, snapsho
 	if c.Snapshot == nil {
 		return nil
 	}
-	actual, err := c.StateAt(ctx, addr)
+	actual, err := StateAt[S](ctx, c.Wasm, c.Role, addr)
 	if err != nil {
 		return fmt.Errorf("read back %s contract state: %w", c.Label, err)
 	}
@@ -303,11 +341,29 @@ func (c Contract[S]) checkSnapshot(ctx sdk.Context, addr sdk.AccAddress, snapsho
 	return nil
 }
 
-// StateAt decodes the state stored by the instance at addr.
-func (c Contract[S]) StateAt(ctx sdk.Context, addr sdk.AccAddress) (S, error) {
+// takeEmptyAccount lets the contract take over an existing account at addr
+// that has sequence 0, no public key and no code, keeping its account and
+// balance. The returned function puts the original account back.
+func (c Contract[S]) takeEmptyAccount(ctx sdk.Context, addr sdk.AccAddress) (func(), error) {
+	accounts := c.Wasm.AccountKeeper()
+	acc := accounts.GetAccount(ctx, addr)
+	if acc == nil {
+		return func() {}, nil
+	}
+	ethAcc, isEth := acc.(eth.EthAccountI)
+	if acc.GetSequence() != 0 || acc.GetPubKey() != nil || (isEth && ethAcc.Type() != eth.EthAccType_EOA) {
+		return nil, fmt.Errorf("account in use at %s address %s", c.Label, addr)
+	}
+	accounts.SetAccount(ctx, authtypes.NewBaseAccount(addr, nil, acc.GetAccountNumber(), 0))
+	return func() { accounts.SetAccount(ctx, acc) }, nil
+}
+
+// StateAt decodes the state stored by the instance at addr for role. It is
+// a function, not a method, so hot read paths need no Contract or code bytes.
+func StateAt[S any](ctx sdk.Context, wasm *wasmkeeper.Keeper, role string, addr sdk.AccAddress) (S, error) {
 	var state S
-	if err := json.Unmarshal(c.Wasm.QueryRaw(ctx, addr, []byte(StateKey)), &state); err != nil {
-		return state, fmt.Errorf("decode %s state: %w", c.Role, err)
+	if err := json.Unmarshal(wasm.QueryRaw(ctx, addr, []byte(StateKey)), &state); err != nil {
+		return state, fmt.Errorf("decode %s state: %w", role, err)
 	}
 	return state, nil
 }
