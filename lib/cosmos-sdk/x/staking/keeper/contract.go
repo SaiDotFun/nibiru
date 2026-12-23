@@ -40,8 +40,8 @@ type ContractHost interface {
 	ExecuteXWithSigner(ctx sdk.Context, role string, signer sdk.AccAddress, msg []byte, funds sdk.Coins) ([]byte, error)
 }
 
-// ContractHooks receives all hooks of one contract call, in order and as the
-// contract wrote them.
+// ContractHooks receives staking hooks as the contract wrote them, in order. One
+// contract call can need more than one batch; see batchHooks.
 type ContractHooks func(ctx sdk.Context, hooks []json.RawMessage) error
 
 // contractBinding is shared by every copy of the keeper, because the Wasm
@@ -90,6 +90,9 @@ func (readOnlyStore) Delete(_ []byte) { panic("x/staking state belongs to its co
 type obj = map[string]any
 
 type contractCallKey struct{}
+
+// jailOnlyKey marks a jail that the contract sees as a slash of nothing.
+type jailOnlyKey struct{}
 
 // contractCall is what the effects of a call need to know about it.
 type contractCall struct {
@@ -258,30 +261,64 @@ func (k Keeper) HandleContractMessage(ctx sdk.Context, raw json.RawMessage) ([]b
 	if call.events != nil {
 		ctx = ctx.WithEventManager(call.events)
 	}
-	var hooks []json.RawMessage
 	for _, effect := range msg.Staking {
 		if effect.count() != 1 {
 			return nil, sdkerrors.ErrInvalidRequest.Wrap("an x-staking effect needs exactly one step")
 		}
-		if effect.Hook != nil {
-			hooks = append(hooks, effect.Hook)
-		}
 	}
-	// The hooks go first, together: each carries its own staking values, and
-	// the rewards they pay may fund the delegation.
-	if len(hooks) > 0 {
+	jailOnly := ctx.Value(jailOnlyKey{}) != nil
+	for _, step := range batchHooks(msg.Staking) {
+		if jailOnly && step.hooks != nil {
+			continue // Its only hook reports the slash, and nothing was slashed.
+		}
+		if step.hooks == nil {
+			if err := k.applyEffect(ctx, call.signer, step.effect); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		for _, run := range k.contract.hooks {
-			if err := run(ctx, hooks); err != nil {
+			if err := run(ctx, step.hooks); err != nil {
 				return nil, err
 			}
 		}
 	}
-	for _, effect := range msg.Staking {
-		if err := k.applyEffect(ctx, call.signer, effect); err != nil {
-			return nil, err
+	return nil, nil
+}
+
+// effectStep is a batch of hooks, or one other effect.
+type effectStep struct {
+	hooks  []json.RawMessage
+	effect contractEffect
+}
+
+// batchHooks groups hooks to save contract calls, and keeps every event where
+// the native module emits it. A hook that pays rewards starts a new batch when
+// other effects come before it. The rest emit nothing and carry their own
+// staking values, so they join the batch before them.
+func batchHooks(effects []contractEffect) (steps []effectStep) {
+	last := -1
+	for _, effect := range effects {
+		switch {
+		case effect.Hook == nil:
+			steps = append(steps, effectStep{effect: effect})
+		case last >= 0 && (last == len(steps)-1 || !paysRewards(effect.Hook)):
+			steps[last].hooks = append(steps[last].hooks, effect.Hook)
+		default:
+			last = len(steps)
+			steps = append(steps, effectStep{hooks: []json.RawMessage{effect.Hook}})
 		}
 	}
-	return nil, nil
+	return steps
+}
+
+func paysRewards(hook json.RawMessage) bool {
+	var body struct {
+		SharesModified   json.RawMessage `json:"before_delegation_shares_modified"`
+		ValidatorRemoved json.RawMessage `json:"after_validator_removed"`
+	}
+	// A hook that does not parse keeps its place, and its receiver reports it.
+	return json.Unmarshal(hook, &body) != nil || body.SharesModified != nil || body.ValidatorRemoved != nil
 }
 
 func (e contractEffect) count() (n int) {
