@@ -121,7 +121,18 @@ Three answers come without JSON and with exit code 1:
 
 After block `U-1` the node logs `stopping to switch to the flat store`, stops,
 and exits with code 75. If it has not stopped after 2 minutes, it ends itself
-with the same code.
+with the same code. If the next start has more to do than the usual check, an error in
+the log names the work, for example an import that takes longer and needs 10 GiB of
+free disk space.
+
+Restart each node as soon as it exits. Do not wait for the other validators, and do
+not turn the automatic restart off. Some validators can stop while others still lack
+block `U-1`, and those get it from a node that has started again. If nobody restarts,
+the chain can stand still there.
+
+The chain pauses at the switch while the nodes restart. On a small localnet with four
+validators that took 7 to 12 s. It takes longer if restarts are slow or a node has to
+import its state first.
 
 A node that is still catching up through `U` can exit with another failure
 instead. Start it again in the same way.
@@ -133,6 +144,11 @@ The service must restart after a failure. `Restart=on-failure` and
 down. The unit in the
 [systemctl guide](../../docs/run-nodes/full-nodes/systemctl.md) has
 `Restart=on-failure`. Add the flags to its `ExecStart` line.
+
+Also set `TimeoutStopSec=90` in the unit. Command `systemctl stop` kills a node that
+needs longer than this limit, and an orderly stop with a flat copy can take about
+45 s. Some systems have a default of only a few seconds. The stop at `U-1` does not
+depend on the limit, because the node ends itself there.
 
 If the start after the stop fails, systemd tries again until it reaches the start
 limit of the unit. Read the first error in the journal, and stop the service
@@ -220,6 +236,40 @@ are none.
 After the switch, commands `nibid export` and `nibid prune` refuse to run.
 Command `nibid tendermint bootstrap-state` needs flag `--height`.
 
+## Add a Node After the Switch
+
+A new node joins by state sync, from a snapshot that a node on the flat store took.
+
+On the node that serves snapshots, set these keys in section `[state-sync]` of file
+`config/app.toml`:
+
+- `snapshot-interval`: The default, 0, takes no snapshots. Use more blocks than pass
+  during one snapshot. The node refuses snapshots together with
+  `pruning = "everything"`.
+- `snapshot-keep-recent`: The default is 2, and 0 keeps all snapshots.
+
+The first usable snapshot is the one after block `U-1`. A node that joins also needs
+the two headers after the snapshot.
+
+On the new node, start from an empty data directory. Set these keys in section
+`[statesync]` of file `config/config.toml`:
+
+- `enable = true`.
+- `rpc_servers`: At least two entries. Use two different servers.
+- `trust_height` and `trust_hash`: A header at `U` or later that you have checked. It
+  must be younger than `trust_period`, which is 168 hours by default.
+
+Then start it with flag `--flat-store`. This flag accepts an empty data directory
+only while `enable` is true. Like the switch, it works on localnet chains only.
+
+If a restore is interrupted, start the node again. It discards the unfinished state
+and begins from empty.
+
+**Unverified:** In one localnet run with 8.1 million generated records, a snapshot
+took 36 s and 428 MB. The new node needed 92 s, with the download from the same
+machine, and at most 1.4 GB of disk space for its state. Nobody has measured this
+with mainnet data or over a real network.
+
 ## Rollback
 
 Command `nibid rollback` works on the flat store and undoes one block per run.
@@ -276,5 +326,6 @@ upgrade.
 4. Delete `data/flat-damaged.db` after the log says
    `the damaged flat store has been replaced`.
 
-Without the old database or the blocks, the node has to join again by state sync.
+Without the old database or the blocks, the node has to
+[join again by state sync](#add-a-node-after-the-switch).
 Keep `data/priv_validator_state.json` in that case.
