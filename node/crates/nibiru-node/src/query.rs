@@ -22,7 +22,7 @@ use nibiru_std::proto::tendermint::abci as std_abci;
 use prost::Message;
 
 use crate::app::lock;
-use crate::{Error, NodeApp, Result, TxResult};
+use crate::{queries, Error, NodeApp, Result, TxResult};
 
 /// Gas limit of a contract query from outside the chain.
 const QUERY_GAS: u64 = 3_000_000;
@@ -105,8 +105,16 @@ impl NodeApp {
         if let Some(method) = path.strip_prefix("/cosmwasm.wasm.v1.Query/") {
             return self.contract_query(state, method, data);
         }
+        if let Some(answer) = queries::answer(view, path, data)? {
+            return Ok(answer);
+        }
         if let Some(method) = path.strip_prefix("/eth.evm.v1.Query/") {
-            return crate::evm_query::answer(state, method, data);
+            return crate::evm_query::answer(
+                &self.modules.wasm,
+                state,
+                method,
+                data,
+            );
         }
         match path {
             "/cosmos.tx.v1beta1.Service/Simulate" => self.simulate_request(data),

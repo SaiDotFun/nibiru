@@ -22,9 +22,7 @@ fn a_validator_in_the_staking_contract_is_the_coinbase() {
         proposer: consensus.to_vec(),
         ..Default::default()
     };
-    let coinbase =
-        with_block(&state, &ctx, None, 0, |block| block.coinbase).unwrap();
-    assert_eq!(coinbase, Address::from(operator));
+    assert_eq!(coinbase(&state, &ctx).unwrap(), Address::from(operator));
 }
 
 #[test]

@@ -362,8 +362,10 @@ fn scalar(kind: Kind, b: &[u8]) -> Res<(u64, usize)> {
     Ok((v, n))
 }
 
+/// Go's `elliptic.UnmarshalCompressed`. The prefix is checked here because the
+/// library also knows other point forms.
 fn check_p256(b: &[u8]) -> Res<()> {
-    let point = (b.len() == 33)
+    let point = (b.len() == 33 && matches!(b[0], 2 | 3))
         .then(|| p256::EncodedPoint::from_bytes(b).ok())
         .flatten()
         .and_then(|p| Option::from(p256::PublicKey::from_encoded_point(&p)));
@@ -404,6 +406,22 @@ pub(crate) fn duration(b: &[u8]) -> Res<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn secp256r1_keys_need_a_compressed_prefix() {
+        // The curve's generator.
+        let mut key = hex::decode(
+            "036b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296",
+        )
+        .unwrap();
+        for prefix in 0..=6 {
+            key[0] = prefix;
+            let want = matches!(prefix, 2 | 3);
+            assert_eq!(check_p256(&key).is_ok(), want, "prefix {prefix}");
+        }
+        assert!(check_p256(&key[..32]).is_err());
+        assert!(check_p256(&[&[2][..], &[0xff; 32]].concat()).is_err());
+    }
 
     #[test]
     fn nesting_stops_at_the_limit() {

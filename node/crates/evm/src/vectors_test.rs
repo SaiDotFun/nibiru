@@ -28,7 +28,20 @@ pub(crate) struct Block {
     coinbase: String,
     gas_limit: u64,
     base_fee: u64,
+    last_commit_hash: String,
     prevrandao: String,
+}
+
+impl Block {
+    fn ctx(&self) -> BlockCtx {
+        BlockCtx {
+            chain_id: self.chain_id.clone(),
+            height: self.height,
+            time_unix_nanos: self.time_nanos,
+            last_commit_hash: hex::decode(&self.last_commit_hash).unwrap(),
+            ..Default::default()
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -98,17 +111,11 @@ pub(crate) fn config<'a>(
     limit_abi: bool,
 ) -> BlockConfig<'a> {
     BlockConfig {
-        ctx: BlockCtx {
-            chain_id: b.chain_id.clone(),
-            height: b.height,
-            time_unix_nanos: b.time_nanos,
-            ..Default::default()
-        },
+        ctx: b.ctx(),
         evm_chain_id: b.evm_chain_id,
         coinbase: addr(&b.coinbase),
         gas_limit: b.gas_limit,
         base_fee_wei: b.base_fee,
-        prevrandao: b.prevrandao.parse().unwrap(),
         block_hash: &|n| keccak256(n.to_be_bytes()),
         bank: &NativeBank,
         precompiles,
@@ -154,6 +161,16 @@ pub(crate) fn show(batch: &Batch) -> Vec<String> {
 }
 
 /// Returns a description of each transaction that differs.
+/// Go writes one U+FFFD into JSON for each byte that is not UTF-8.
+pub(crate) fn go_json(text: &str) -> String {
+    let mut out = String::new();
+    for chunk in crate::text_bytes(text).utf8_chunks() {
+        out.push_str(chunk.valid());
+        out.extend(chunk.invalid().iter().map(|_| '\u{fffd}'));
+    }
+    out
+}
+
 fn replay(text: &str) -> Vec<String> {
     let file: File = serde_json::from_str(text).unwrap();
     let mut state = MemStore::default();
@@ -177,7 +194,7 @@ fn replay(text: &str) -> Vec<String> {
             out.receipt.gas_used.to_string(),
             tx.gas_used.to_string(),
         );
-        check("error", out.receipt.vm_error, tx.vm_error.clone());
+        check("error", go_json(&out.receipt.vm_error), tx.vm_error.clone());
         check(
             "output",
             hex::encode_prefixed(&out.receipt.output),
@@ -241,12 +258,27 @@ pub(crate) fn vectors(file: &str) -> String {
 fn assert_replays(text: &str) {
     let failures = replay(text);
     let first: Vec<_> = failures.iter().take(5).map(String::as_str).collect();
+    let names: Vec<_> = failures
+        .iter()
+        .filter_map(|f| f.split(':').next())
+        .collect();
     assert!(
         failures.is_empty(),
-        "{} differ:\n{}",
+        "{} differ: {}\n{}",
         failures.len(),
+        names.join(", "),
         first.join("\n")
     );
+}
+
+#[test]
+fn prevrandao_matches_go() {
+    let blocks: Vec<Block> =
+        serde_json::from_str(&vectors("prevrandao.json")).unwrap();
+    for b in blocks {
+        let got = crate::exec::prevrandao(&b.ctx()).to_string();
+        assert_eq!(got, b.prevrandao, "{} {}", b.time_nanos, b.last_commit_hash);
+    }
 }
 
 #[test]

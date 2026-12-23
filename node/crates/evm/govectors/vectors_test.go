@@ -49,6 +49,7 @@ type (
 		Coinbase   gethcommon.Address `json:"coinbase"`
 		GasLimit   uint64             `json:"gas_limit"`
 		BaseFee    uint64             `json:"base_fee"`
+		LastCommit hexBytes           `json:"last_commit_hash"`
 		PrevRandao gethcommon.Hash    `json:"prevrandao"`
 	}
 	logRecord struct {
@@ -77,6 +78,8 @@ type (
 		Logs    []logRecord   `json:"logs"`
 		Events  []eventRecord `json:"events"`
 		Diff    records       `json:"diff"`
+		// Uncompared marks a text that depends on how Go was built. It is left out.
+		Uncompared bool `json:"uncompared,omitempty"`
 		// Before holds what changed since the last transaction.
 		Before records `json:"before,omitempty"`
 	}
@@ -157,12 +160,35 @@ func newRunner(t *testing.T, more ...string) *runner {
 	return r
 }
 
+// randomHeader gives the block a random time and hash of the last commit.
+func (r *runner) randomHeader(rng *rand.Rand) {
+	header := r.ctx.BlockHeader()
+	header.Time = time.Unix(0, rng.Int63()).UTC()
+	header.LastCommitHash = nil
+	if rng.Intn(4) > 0 {
+		header.LastCommitHash = make([]byte, 32)
+		rng.Read(header.LastCommitHash)
+	}
+	r.ctx = r.ctx.WithBlockHeader(header)
+}
+
 // begin records the block and the starting state.
 func (r *runner) begin() {
+	r.out.Block = r.block()
+	r.out.LimitABI = r.deps.EvmKeeper.PrecompileABILimitActive(r.ctx)
+	r.last = r.dump()
+	r.out.State = records{}
+	for key, value := range r.last {
+		v := hexBytes(value)
+		r.out.State[hexutil.Encode([]byte(key))] = &v
+	}
+}
+
+func (r *runner) block() block {
 	obj := r.deps.EvmKeeper.NewEVM(r.ctx, core.Message{
 		GasPrice: big.NewInt(0), Value: big.NewInt(0),
 	}, r.cfg, nil, nil)
-	r.out.Block = block{
+	return block{
 		Height:     uint64(r.ctx.BlockHeight()),
 		TimeNanos:  r.ctx.BlockTime().UnixNano(),
 		ChainID:    r.ctx.ChainID(),
@@ -170,14 +196,8 @@ func (r *runner) begin() {
 		Coinbase:   r.cfg.BlockCoinbase,
 		GasLimit:   obj.Context.GasLimit,
 		BaseFee:    r.cfg.BaseFeeWei.Uint64(),
+		LastCommit: r.ctx.BlockHeader().LastCommitHash,
 		PrevRandao: *obj.Context.Random,
-	}
-	r.out.LimitABI = r.deps.EvmKeeper.PrecompileABILimitActive(r.ctx)
-	r.last = r.dump()
-	r.out.State = records{}
-	for key, value := range r.last {
-		v := hexBytes(value)
-		r.out.State[hexutil.Encode([]byte(key))] = &v
 	}
 }
 
@@ -229,6 +249,9 @@ func (r *runner) run(in tx) txRecord {
 	if rec.AccessList == nil {
 		rec.AccessList = gethcore.AccessList{}
 	}
+	if marker := []byte(".go:"); bytes.Contains([]byte(rec.VMError), marker) || bytes.Contains(rec.Ret, marker) {
+		rec.VMError, rec.Ret, rec.Uncompared = "", nil, true
+	}
 	for _, l := range sdb.Logs() {
 		rec.Logs = append(rec.Logs, logRecord{l.Address, append([]gethcommon.Hash{}, l.Topics...), l.Data})
 	}
@@ -276,22 +299,26 @@ func nibi(n int64) *big.Int {
 	return sdkmath.NewInt(n).Mul(sdkmath.NewInt(1_000_000_000_000_000_000)).BigInt()
 }
 
-func (r *runner) save(path string) {
-	bz, err := json.Marshal(r.out)
-	require.NoError(r.t, err)
-	require.NoError(r.t, os.WriteFile(path, append(bz, '\n'), 0o644))
+func (r *runner) save(path string) { save(r.t, path, r.out) }
+
+func (r *runner) saveOrCompare(path string) { saveOrCompare(r.t, path, r.out) }
+
+func save(t *testing.T, path string, value any) {
+	bz, err := json.Marshal(value)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, append(bz, '\n'), 0o644))
 }
 
-func (r *runner) saveOrCompare(path string) {
+func saveOrCompare(t *testing.T, path string, value any) {
 	if os.Getenv("UPDATE_VECTORS") != "" {
-		r.save(path)
+		save(t, path, value)
 		return
 	}
 	want, err := os.ReadFile(path)
-	require.NoError(r.t, err)
-	got, err := json.Marshal(r.out)
-	require.NoError(r.t, err)
-	require.True(r.t, bytes.Equal(bytes.TrimSpace(want), got), "%s is stale, set UPDATE_VECTORS=1", path)
+	require.NoError(t, err)
+	got, err := json.Marshal(value)
+	require.NoError(t, err)
+	require.True(t, bytes.Equal(bytes.TrimSpace(want), got), "%s is stale, set UPDATE_VECTORS=1", path)
 }
 
 func TestScenarios(t *testing.T) {
@@ -304,6 +331,19 @@ func TestOpcodes(t *testing.T) {
 	r := newRunner(t)
 	opcodes(r)
 	r.saveOrCompare("../testdata/opcodes.json")
+}
+
+func TestPrevRandao(t *testing.T) {
+	r, rng := newRunner(t), rand.New(rand.NewSource(1))
+	blocks := []block{r.block()}
+	for range 199 {
+		r.randomHeader(rng)
+		if rng.Intn(8) == 0 { // before 1970
+			r.ctx = r.ctx.WithBlockTime(time.Unix(0, -rng.Int63()))
+		}
+		blocks = append(blocks, r.block())
+	}
+	saveOrCompare(t, "../testdata/prevrandao.json", blocks)
 }
 
 func TestRandomPrograms(t *testing.T) {
@@ -326,6 +366,7 @@ func seeded(name string, seed int64, small int) (rng *rand.Rand, count int, path
 func random(t *testing.T, name string, seed int64, small int, record func(*runner, *rand.Rand, int)) {
 	rng, count, path, large := seeded(name, seed, small)
 	r := newRunner(t)
+	r.randomHeader(rng)
 	record(r, rng, count)
 	if large {
 		r.save(path)

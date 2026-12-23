@@ -9,23 +9,32 @@
 
 mod app;
 mod block;
+mod consensus;
+mod effects;
 mod error;
 mod evm;
 mod evm_call;
 mod evm_proposal;
 mod evm_query;
 mod genesis;
+mod gov;
+mod hooks;
 mod localnet;
 mod mint;
 mod modules;
 mod proposal;
+mod queries;
+mod queries_gov;
+mod queries_staking;
 mod query;
 mod steps;
+mod sudo;
 mod tx;
 
 pub use app::{Config, NodeApp, STORES};
 pub use block::header;
 pub use error::{Error, Result};
+pub use evm::UNPORTED_PRECOMPILES;
 pub use localnet::LocalChain;
 pub use query::QueryState;
 pub use tx::TxResult;
@@ -35,3 +44,6 @@ mod node_test;
 
 #[cfg(test)]
 mod go_block_test;
+
+#[cfg(test)]
+mod queries_test;
