@@ -30,6 +30,7 @@ mod messages;
 mod messages_gov;
 mod messages_native;
 mod messages_params;
+mod messages_sudo;
 mod messages_tokenfactory;
 mod messages_upgrade;
 mod messages_validator;
@@ -58,6 +59,9 @@ mod node_test;
 
 #[cfg(test)]
 mod go_block_test;
+
+#[cfg(test)]
+mod messages_sudo_test;
 
 #[cfg(test)]
 mod messages_test;
