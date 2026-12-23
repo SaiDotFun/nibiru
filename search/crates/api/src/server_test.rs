@@ -331,12 +331,8 @@ fn fake_node(txs: &[&str]) -> (String, Arc<AtomicUsize>) {
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
-            let mut request = [0; 4096];
-            let length = stream.read(&mut request).unwrap_or(0);
-            // Port scanners on a workstation also connect.
-            if String::from_utf8_lossy(&request[..length]).contains("/block?") {
-                counter.fetch_add(1, Ordering::Relaxed);
-            }
+            let _ = stream.read(&mut [0; 4096]);
+            counter.fetch_add(1, Ordering::Relaxed);
             let length = body.len();
             let _ = write!(
                 stream,

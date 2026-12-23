@@ -60,10 +60,7 @@ fn node(
                 let mut request = [0; 4096];
                 let length = stream.read(&mut request).unwrap_or(0);
                 let request = String::from_utf8_lossy(&request[..length]).into_owned();
-                // Port scanners on a workstation also connect.
-                if request.contains("/block?") {
-                    counter.fetch_add(1, Ordering::Relaxed);
-                }
+                counter.fetch_add(1, Ordering::Relaxed);
                 let height = request.split("height=").nth(1).unwrap_or("");
                 let digits: String = height.chars().take_while(char::is_ascii_digit).collect();
                 std::thread::sleep(delay);
