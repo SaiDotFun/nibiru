@@ -124,8 +124,8 @@ func (s *Shadow) compareStopped(ctx context.Context, source dbm.DB, raw *pebble.
 		return err
 	}
 	if !s.compareAtSwitch {
-		if imported == height {
-			return nil // the import has read and checked the same state
+		if s.rebuilt && imported == height {
+			return nil // the import has just read and checked the same state
 		}
 		if err = check.Advance(ctx, height); err == nil {
 			err = check.Ready(height)

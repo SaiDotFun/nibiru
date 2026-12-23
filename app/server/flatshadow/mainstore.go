@@ -40,7 +40,7 @@ const usedFile = "flat-store.used"
 // handshake with consensus fails.
 func OpenStore(dataDir string, stateSync bool, logger log.Logger) (dbm.DB, error) {
 	s := &Shadow{dataDir: dataDir, logger: logger}
-	if _, err := os.Stat(s.path(flatName)); err != nil && !(stateSync && errors.Is(err, os.ErrNotExist)) {
+	if _, err := os.Stat(s.path(flatName)); err != nil && (!stateSync || !errors.Is(err, os.ErrNotExist)) {
 		return nil, fmt.Errorf("--%s: no imported state: %w", StoreFlag, err)
 	}
 	db, raw, err := s.openFlat()
@@ -228,6 +228,9 @@ func (s *Shadow) checkStore(db dbm.DB, raw *pebble.DB, stateSync bool) error {
 	}
 	if recorded, err := flatswitch.Recorded(raw); err != nil || recorded != 0 {
 		return err // a finished switch
+	}
+	if err := s.refuseDiffers(); err != nil {
+		return err
 	}
 	// A copy that followed the node reports a flat hash for its last height,
 	// where the next header carries the IAVL hash.

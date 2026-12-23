@@ -4,6 +4,7 @@ package flatshadow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,10 +13,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cockroachdb/pebble"
 	dbm "github.com/cometbft/cometbft-db"
 	"github.com/stretchr/testify/require"
 
 	"github.com/NibiruChain/nibiru/v2/bft/libs/log"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/flatswitch"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/live"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 )
 
@@ -232,4 +236,87 @@ func TestFreshCopyAfterADifference(t *testing.T) {
 	require.NoError(t, os.Remove(mark))
 	require.NoError(t, os.RemoveAll(s.path(flatName)))
 	n.requireSwitch()
+}
+
+// The node says at the switch height what the next start still has to do. After a
+// complete comparison that is nothing, and the next start switches.
+func TestSwitchAfterACompleteComparison(t *testing.T) {
+	reached, release := holdAt(t, "comparing")
+	defer release()
+	n := newNode(t)
+	n.blocks(2)
+	s := n.start()
+	n.blocks(3)
+	<-reached
+	n.waitFor(s)
+	require.Contains(t, s.Note(), "finishes the comparison first")
+	release()
+	require.Eventually(t, func() bool { return s.Note() == "" }, time.Minute, time.Millisecond)
+	n.stopCaughtUp(s)
+	require.NoError(t, n.db.Close())
+	atStep = func(step string) { require.NotEqual(t, "comparing", step) }
+	n.requireSwitch()
+}
+
+// Only the import that the same start has made needs no comparison.
+func TestCompareAnEarlierImportOfTheLastBlock(t *testing.T) {
+	n := newNode(t)
+	n.blocks(2)
+	s, err := Start(n.app, n.db, n.dir, 0, log.NewNopLogger())
+	require.NoError(t, err)
+	n.blocks(1)
+	n.stopCaughtUp(s)
+	require.NoError(t, n.db.Close())
+	require.Equal(t, n.height, n.importedAt())
+	for _, tc := range []struct {
+		rebuilt bool
+		want    int
+	}{{false, 1}, {true, 0}} {
+		t.Run(fmt.Sprintf("rebuilt %v", tc.rebuilt), func(t *testing.T) {
+			n := n.in(t.TempDir())
+			n.t = t
+			require.NoError(t, os.CopyFS(n.dir, os.DirFS(s.dataDir)))
+			if tc.rebuilt {
+				require.NoError(t, os.RemoveAll(filepath.Join(n.dir, "flat.db")))
+			}
+			compared := 0
+			atStep = func(step string) {
+				if step == "comparing" {
+					compared++
+				}
+			}
+			defer func() { atStep = func(string) {} }()
+			n.requireSwitch()
+			require.Equal(t, tc.want, compared)
+		})
+	}
+}
+
+// A recorded difference is reported from the first start on and refuses every
+// way to the flat store.
+func TestRecordedDifferenceIsReported(t *testing.T) {
+	n := newNode(t)
+	n.blocks(2)
+	require.NoError(t, (&Shadow{dataDir: n.dir}).markDiffers(&live.Difference{Height: 2}))
+	s := n.start()
+	require.Contains(t, s.Note(), "will refuse the switch")
+	n.blocks(1)
+	n.stopCaughtUp(s)
+	require.Contains(t, s.Note(), "will refuse the switch")
+	require.NoError(t, n.db.Close())
+
+	_, err := OpenStore(n.dir, false, log.NewNopLogger())
+	require.ErrorContains(t, err, differsFile)
+	flat, err := choose(n.dir, n.height+1)
+	require.ErrorContains(t, err, differsFile)
+	require.False(t, flat)
+	require.NoError(t, os.Remove(filepath.Join(n.dir, differsFile)))
+	n.requireSwitch()
+}
+
+func TestOnlyDamageLeadsToANewImport(t *testing.T) {
+	require.ErrorIs(t, importAfter(pebble.ErrCorruption), flatswitch.ErrNotReady)
+	difference := errors.Join(&live.Difference{Height: 2}, pebble.ErrCorruption)
+	require.NotErrorIs(t, importAfter(difference), flatswitch.ErrNotReady)
+	require.NoError(t, importAfter(nil))
 }

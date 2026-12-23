@@ -102,6 +102,7 @@ func ChooseStore(
 	if err = s.finish(ctx, source, height); errors.Is(err, flatswitch.ErrNotReady) {
 		s.logger.Error("importing the stopped application again", "reason", err.Error())
 		if err = s.rebuild(ctx, appDB, source); err == nil {
+			s.rebuilt = true
 			err = s.finish(ctx, source, height)
 		}
 	}
@@ -252,8 +253,14 @@ func (s *Shadow) finish(ctx context.Context, source stoppedApp, height int64) (e
 			return s.compareStopped(ctx, source.db, raw, imported.Height, height)
 		},
 	}, source, height)
-	if pebble.IsCorruptionError(err) {
-		return notReady(err) // a damaged table of the copy
+	return importAfter(err)
+}
+
+// importAfter lets a damaged table of the copy lead to a new import. A difference
+// must not, also if it carries a failed read of the keys that differ.
+func importAfter(err error) error {
+	if !differs(err) && pebble.IsCorruptionError(err) {
+		return notReady(err)
 	}
 	return err
 }
