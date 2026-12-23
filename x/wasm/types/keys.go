@@ -35,6 +35,7 @@ var (
 	ParamsKey                                      = []byte{0x10}
 	XContractPrefix                                = []byte{0x11}
 	XRolePrefix                                    = []byte{0x12}
+	XGrantPrefix                                   = []byte{0x13}
 
 	KeySequenceCodeID     = append(SequenceKeyPrefix, []byte("lastCodeId")...)
 	KeySequenceInstanceID = append(SequenceKeyPrefix, []byte("lastContractId")...)

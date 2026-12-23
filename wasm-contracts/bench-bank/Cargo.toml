@@ -1,0 +1,16 @@
+[package]
+name = "bench-bank"
+version = "0.1.0"
+edition.workspace = true
+homepage.workspace = true
+repository.workspace = true
+description = "Minimal contract bank used to measure bank costs on the Go node"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+library = []
+
+[dependencies]
+nibiru-std = { workspace = true }

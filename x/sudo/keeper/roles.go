@@ -18,6 +18,9 @@ func (k Keeper) UpdateRoleMembers(goCtx context.Context, msg *sudo.MsgUpdateRole
 		return nil, err
 	}
 	ctx := sdk.UnwrapSDKContext(goCtx)
+	if addr, active := k.ContractAddr(ctx); active {
+		return k.forwardRoleMembers(ctx, addr, msg)
+	}
 	state, err := k.Sudoers.Get(ctx)
 	if err != nil {
 		return nil, err
@@ -68,6 +71,25 @@ func (k Keeper) UpdateRoleMembers(goCtx context.Context, msg *sudo.MsgUpdateRole
 		return nil, err
 	}
 	k.Sudoers.Set(ctx, state)
+	if err := ctx.EventManager().EmitTypedEvent(&sudo.EventUpdateSudoers{Sudoers: state, Action: "update_role_members"}); err != nil {
+		return nil, err
+	}
+	return &sudo.MsgUpdateRoleMembersResponse{}, nil
+}
+
+func (k Keeper) forwardRoleMembers(ctx sdk.Context, addr sdk.AccAddress, msg *sudo.MsgUpdateRoleMembers) (*sudo.MsgUpdateRoleMembersResponse, error) {
+	err := k.forward(ctx, addr, msg.Sender, map[string]any{
+		"update_role_members": map[string]any{
+			"role": msg.Role, "add": append([]string{}, msg.Add...), "remove": append([]string{}, msg.Remove...),
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	state, err := k.getSudoers(ctx)
+	if err != nil {
+		return nil, err
+	}
 	if err := ctx.EventManager().EmitTypedEvent(&sudo.EventUpdateSudoers{Sudoers: state, Action: "update_role_members"}); err != nil {
 		return nil, err
 	}

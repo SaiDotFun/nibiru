@@ -1,0 +1,20 @@
+[package]
+name = "x-tokenfactory"
+version = "0.1.0"
+edition.workspace = true
+homepage.workspace = true
+repository.workspace = true
+description = "Nibiru token factory policy for the x/tokenfactory system contract port"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+library = []
+
+[dependencies]
+nibiru-std = { workspace = true, features = ["schema", "ext-raw"] }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+serde = { workspace = true }

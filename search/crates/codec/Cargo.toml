@@ -1,0 +1,12 @@
+[package]
+name = "nibiru-search-codec"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+nibiru-search-types.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest = "1"

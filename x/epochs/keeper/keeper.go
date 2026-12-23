@@ -8,12 +8,15 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/codec"
 
 	"github.com/NibiruChain/nibiru/v2/x/epochs"
+	wasmkeeper "github.com/NibiruChain/nibiru/v2/x/wasm/keeper"
 )
 
 type Keeper struct {
 	cdc      codec.Codec
 	storeKey storetypes.StoreKey
 	hooks    epochs.EpochHooks
+	// wasm is set once the app builds its Wasm keeper; nil keeps the Go loop.
+	wasm *wasmkeeper.Keeper
 
 	Epochs collections.Map[string, epochs.EpochInfo]
 }
@@ -30,4 +33,9 @@ func NewKeeper(cdc codec.Codec, storeKey storetypes.StoreKey) *Keeper {
 // SetHooks Set the epoch hooks.
 func (k *Keeper) SetHooks(eh epochs.EpochHooks) {
 	k.hooks = eh
+}
+
+// SetWasmKeeper lets the keeper reach the x-epochs contract after activation.
+func (k *Keeper) SetWasmKeeper(wasm *wasmkeeper.Keeper) {
+	k.wasm = wasm
 }
