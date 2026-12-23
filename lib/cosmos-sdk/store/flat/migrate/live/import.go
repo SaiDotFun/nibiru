@@ -29,6 +29,7 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+	"time"
 
 	dbm "github.com/cometbft/cometbft-db"
 	gogotypes "github.com/cosmos/gogoproto/types"
@@ -86,9 +87,10 @@ type StoreResult struct {
 // Height, which the header at Height+1 carries. Compare them before trusting a
 // source that came from elsewhere.
 type Result struct {
-	Height  int64         `json:"height"`
-	AppHash []byte        `json:"app_hash"`
-	Stores  []StoreResult `json:"stores"` // ascending name order, empty stores included
+	Height    int64         `json:"height"`
+	AppHash   []byte        `json:"app_hash"`
+	Timestamp time.Time     `json:"timestamp"` // block time recorded by the source
+	Stores    []StoreResult `json:"stores"`    // ascending name order, empty stores included
 }
 
 // Completed returns the result of a finished import, or nil if dst has none.
@@ -469,7 +471,7 @@ func (im *importer) check(ctx context.Context, j *job) error {
 // publish writes the summaries, the served height and the result, and removes
 // the progress markers, in one synced batch.
 func (im *importer) publish(info *storetypes.CommitInfo, appHash []byte) (*Result, error) {
-	res := &Result{Height: info.Version, AppHash: appHash}
+	res := &Result{Height: info.Version, AppHash: appHash, Timestamp: info.Timestamp}
 	batch := im.dst.NewBatch()
 	defer func() { _ = batch.Close() }()
 	jobs := im.jobs

@@ -14,33 +14,49 @@ import (
 )
 
 func TestFlatFlagsAreRefusedOnLiveChains(t *testing.T) {
-	for chainID, refused := range map[string]bool{
-		cmttypes.NibiruMainnetChainID: true,
-		"nibiru-testnet-1":            true,
-		"nibiru-testnet-2":            true,
-		"nibiru-testnet-3":            true,
-		"nibiru-localnet-0":           false,
+	type refused struct{ store, copy bool }
+	for chainID, want := range map[string]refused{
+		cmttypes.NibiruMainnetChainID: {store: true, copy: true},
+		"nibiru-testnet-1":            {store: true, copy: true},
+		"nibiru-testnet-2":            {store: true, copy: true},
+		"nibiru-testnet-3":            {store: true, copy: true},
+		"nibiru-devnet-1":             {store: true},
+		"another-chain-1":             {store: true},
+		"my-nibiru-localnet-0":        {store: true},
+		"nibiru-localnet-0":           {},
 	} {
 		for _, embedded := range []bool{true, false} {
 			ctx := sdkserver.NewDefaultContext()
 			ctx.Config.SetRoot(t.TempDir())
 			require.NoError(t, os.MkdirAll(filepath.Dir(ctx.Config.GenesisFile()), 0o755))
+			require.NoError(t, (&cmttypes.GenesisDoc{ChainID: chainID}).SaveAs(ctx.Config.GenesisFile()))
+			ctx.Viper.Set(flags.FlagChainID, chainID)
 			if embedded {
 				// The genesis file decides, whatever --chain-id says.
 				ctx.Viper.Set(flags.FlagChainID, "nibiru-localnet-0")
-				require.NoError(t, (&cmttypes.GenesisDoc{ChainID: chainID}).SaveAs(ctx.Config.GenesisFile()))
-			} else {
-				ctx.Viper.Set(flags.FlagChainID, chainID)
 			}
-			require.NoError(t, checkFlatChain(ctx, embedded), "the flag is off")
+			require.NoError(t, checkFlatChain(ctx, embedded), "no flag is set")
 
-			for _, flag := range []string{flatshadow.Flag, flatshadow.StoreFlag} {
-				ctx.Viper.Set(flag, true)
+			for _, tc := range []struct {
+				flags   []string // the first one is named in the error
+				refused bool
+			}{
+				{[]string{flatshadow.SwitchFlag}, want.store},
+				{[]string{flatshadow.SwitchFlag, flatshadow.Flag}, want.store},
+				{[]string{flatshadow.StoreFlag}, want.store},
+				{[]string{flatshadow.Flag}, want.copy},
+			} {
+				for _, flag := range tc.flags {
+					ctx.Viper.Set(flag, 8) // true for the other flags
+				}
 				err := checkFlatChain(ctx, embedded)
-				if refused {
-					require.ErrorContains(t, err, "--"+flag+" cannot be used on "+chainID)
+				if tc.refused {
+					require.ErrorContains(t, err, "--"+tc.flags[0]+" cannot be used on "+chainID)
 				} else {
 					require.NoError(t, err)
+				}
+				for _, flag := range tc.flags {
+					ctx.Viper.Set(flag, 0)
 				}
 			}
 		}

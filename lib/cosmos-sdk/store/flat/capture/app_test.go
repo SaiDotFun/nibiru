@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	sdkmath "cosmossdk.io/math"
 	dbm "github.com/cometbft/cometbft-db"
 	gethcommon "github.com/ethereum/go-ethereum/common"
 	gethcore "github.com/ethereum/go-ethereum/core/types"
@@ -105,7 +104,6 @@ type chain struct {
 	t       *testing.T
 	db      dbm.DB
 	opts    sims.AppOptionsMap
-	capture *capture.Capture
 	journal *journal.Journal
 	copy    *flatCopy
 
@@ -174,9 +172,7 @@ func newChain(t *testing.T) *chain {
 func (c *chain) open() {
 	c.t.Helper()
 	c.NibiruApp = app.NewNibiruApp(log.NewNopLogger(), c.db, nil, true, c.opts, baseapp.SetChainID(chainID))
-	var err error
-	c.capture, err = capture.Attach(c.BaseApp, c.journal.Append)
-	require.NoError(c.t, err)
+	require.NoError(c.t, capture.Attach(c.BaseApp, c.journal))
 }
 
 func (c *chain) source() *rootmulti.Store {
@@ -214,7 +210,7 @@ func (c *chain) commit() flat.Delta {
 	c.t.Helper()
 	_, err := c.ABCIServer().Commit(c.t.Context(), &abci.RequestCommit{})
 	require.NoError(c.t, err)
-	require.NoError(c.t, c.capture.Err())
+	require.NoError(c.t, c.journal.Err())
 	e, err := c.journal.At(c.LastBlockHeight())
 	require.NoError(c.t, err)
 	require.Equal(c.t, c.LastCommitID().Hash, e.Root)
@@ -499,14 +495,13 @@ func TestCaptureClosesAtCommit(t *testing.T) {
 	key := append(banktypes.CreateAccountBalancesPrefix(to), appconst.DENOM_UNIBI...)
 	require.NotNil(t, c.source().GetCommitKVStore(bank).Get(key), "the live tree already has the new balance")
 
-	c.NewContext(false, *req.Header).KVStore(bank).Set([]byte("late"), []byte("write"))
+	c.NewContext(false, *req.Header).KVStore(bank).Set(key, []byte("6"))
 	d := c.commit()
-	require.Equal(t, "write", string(c.copy.stores[banktypes.StoreKey]["late"]))
 	for _, s := range d.Stores {
 		for _, change := range s.Changes {
 			if s.Store == banktypes.StoreKey && bytes.Equal(change.Key, key) {
 				require.False(t, change.Old.Present)
-				require.Equal(t, sdkmath.NewInt(5).String(), string(change.New.Bytes))
+				require.Equal(t, "6", string(change.New.Bytes), "the later write wins")
 				return
 			}
 		}

@@ -25,6 +25,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/capture"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/history"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/flatswitch"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/journal"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/live"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/multi"
@@ -38,6 +39,7 @@ const Flag = "flat-shadow"
 const (
 	flatName       = "flat"
 	checkpointName = "flat-source"
+	discardedName  = "flat-discarded"
 	journalDir     = "flat-journal.db"
 	ownedFile      = "flat-shadow.owned"
 )
@@ -56,8 +58,8 @@ type Shadow struct {
 	keys    []types.StoreKey
 	pruning func(*multi.Store)
 	journal *journal.Journal
-	capture *capture.Capture
 	cancel  context.CancelFunc
+	check   bool
 	done    chan struct{}
 	store   atomic.Pointer[multi.Store] // set while following
 }
@@ -65,8 +67,9 @@ type Shadow struct {
 // Start records every block from now on and builds the copy in the background.
 // Call it after the application has loaded and before it runs a block. Stop it
 // after the last block and before appDB closes. A nil Shadow without an error
-// means that this run cannot be recorded, and the log says why.
-func Start(app any, appDB dbm.DB, dataDir string, logger log.Logger) (*Shadow, error) {
+// means that this run cannot be recorded, and the log says why. With check, the
+// copy is also verified while it follows, which shortens a later switch.
+func Start(app any, appDB dbm.DB, dataDir string, check bool, logger log.Logger) (*Shadow, error) {
 	a, ok := app.(App)
 	if !ok {
 		return nil, fmt.Errorf("--%s: %T has no commit store to copy", Flag, app)
@@ -77,7 +80,7 @@ func Start(app any, appDB dbm.DB, dataDir string, logger log.Logger) (*Shadow, e
 	}
 	cms := a.GetBaseApp().CommitMultiStore()
 	s := &Shadow{
-		dataDir: dataDir, source: source.DB(), logger: logger.With("module", "flatshadow"),
+		dataDir: dataDir, source: source.DB(), check: check, logger: logger.With("module", "flatshadow"),
 		pruning: func(store *multi.Store) { store.SetPruning(cms.GetPruning()) },
 		done:    make(chan struct{}),
 	}
@@ -102,7 +105,7 @@ func Start(app any, appDB dbm.DB, dataDir string, logger log.Logger) (*Shadow, e
 	if err := s.recover(cms.LastCommitID()); err != nil {
 		return nil, errors.Join(err, s.journal.Close())
 	}
-	if s.capture, err = capture.Attach(a.GetBaseApp(), s.journal.Append); err != nil {
+	if err = capture.Attach(a.GetBaseApp(), s.journal); err != nil {
 		// A chain upgrade that changes the stores ends up here once.
 		s.logger.Error("not building the flat copy in this run", "error", err.Error())
 		return nil, errors.Join(s.discard(), s.journal.Reset(), s.journal.Close())
@@ -112,14 +115,7 @@ func Start(app any, appDB dbm.DB, dataDir string, logger log.Logger) (*Shadow, e
 	s.cancel = cancel
 	go func() {
 		defer close(s.done)
-		watched, stop := context.WithCancelCause(ctx)
-		defer stop(nil)
-		go s.watchCapture(watched, stop)
-		err := s.run(watched)
-		if captureErr := s.capture.Err(); captureErr != nil {
-			err = captureErr
-		}
-		if err != nil && ctx.Err() == nil {
+		if err := s.run(ctx); err != nil && ctx.Err() == nil {
 			s.logger.Error("the flat copy stopped; the node is not affected", "error", err.Error())
 		}
 	}()
@@ -169,8 +165,17 @@ func (s *Shadow) recover(source types.CommitID) error {
 // the mark, and nothing else does.
 func (s *Shadow) claim() error {
 	owned, err := s.owned()
-	if err != nil || owned {
+	if err != nil {
 		return err
+	}
+	if owned {
+		// A crash can leave the mark on a node that has just switched.
+		if recorded, err := s.recorded(); err != nil {
+			return err
+		} else if recorded != 0 {
+			return fmt.Errorf("--%s: %s is this node's state since height %d", Flag, s.path(flatName), recorded)
+		}
+		return nil
 	}
 	if exists, err := exists(s.path(flatName)); err != nil {
 		return err
@@ -201,8 +206,20 @@ func syncDir(dir string) error {
 	return errors.Join(d.Sync(), d.Close())
 }
 
+// discard deletes the copy. It renames the copy first, because every start reads
+// flat.db and a half-deleted one would stop a node that is on IAVL.
 func (s *Shadow) discard() error {
-	return errors.Join(os.RemoveAll(s.path(flatName)), os.RemoveAll(s.path(checkpointName)))
+	if err := os.RemoveAll(s.path(discardedName)); err != nil {
+		return err
+	}
+	if err := os.Rename(s.path(flatName), s.path(discardedName)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := syncDir(s.dataDir); err != nil {
+		return err
+	}
+	atStep("discarding")
+	return errors.Join(os.RemoveAll(s.path(discardedName)), os.RemoveAll(s.path(checkpointName)))
 }
 
 // copiedHeight is the committed height of the copy, or 0 without a usable one.
@@ -273,25 +290,33 @@ func (s *Shadow) run(ctx context.Context) (err error) {
 	defer func() { err = errors.Join(err, store.Close()) }()
 	s.store.Store(store)
 	s.logger.Info("following the node", "from_height", store.LastCommitID().Version)
-	return journal.NewReplayer(s.journal, store, s.keys, imported).Follow(ctx)
-}
-
-// watchCapture cancels ctx when the capture stops by itself, which the journal
-// does not hear about.
-func (s *Shadow) watchCapture(ctx context.Context, cancel context.CancelCauseFunc) {
-	tick := time.NewTicker(time.Second)
-	defer tick.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-			if err := s.capture.Err(); err != nil {
-				cancel(err)
-				return
+	if s.check {
+		// The check ends before the database closes.
+		checkCtx, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
+		defer func() { stop(); <-done }()
+		go func() {
+			defer close(done)
+			for {
+				height, err := flatswitch.Check(checkCtx, raw, s.dataDir, 1)
+				if checkCtx.Err() != nil {
+					return
+				}
+				if err != nil {
+					s.logger.Error("the check of the flat copy failed", "error", err.Error())
+					return
+				}
+				s.logger.Info("checked the flat copy", "height", height)
+				// Later checks read only new blocks, until pruning passes them.
+				select {
+				case <-checkCtx.Done():
+					return
+				case <-time.After(10 * time.Minute):
+				}
 			}
-		}
+		}()
 	}
+	return journal.NewReplayer(s.journal, store, s.keys, imported).Follow(ctx)
 }
 
 // importLive copies one height and publishes it as the copy's first commit. It
