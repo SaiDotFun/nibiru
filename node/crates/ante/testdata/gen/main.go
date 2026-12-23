@@ -3,12 +3,17 @@
 // from the repo root:
 //
 //	go run ./node/crates/ante/testdata/gen > node/crates/ante/testdata/ante.json
+//
+// With -random 3000 -seed 7 it writes random cases instead. Replay those by
+// setting ANTE_VECTORS to the file. When one differs, add it to main as a named
+// case.
 package main
 
 import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"math"
 	"math/big"
@@ -34,9 +39,11 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/crypto/types/multisig"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 	sdk "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types"
+	txtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/tx"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/types/tx/signing"
 	authante "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/ante"
 	authsigning "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/signing"
+	authtx "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/tx"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz"
 	bank "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	govv1 "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1"
@@ -158,6 +165,7 @@ type gen struct {
 	ctx     sdk.Context
 	initial map[string]string
 	out     []vector
+	strict  bool // drop transactions the node refuses before the ante handler
 }
 
 // tc is one case. Zero fields mean the usual transaction: one bank send of
@@ -182,6 +190,10 @@ type tc struct {
 	unsigned bool
 	noKeys   bool
 	infos    func([]signing.SignatureV2) []signing.SignatureV2
+	// edit changes the encoded transaction. resign then repeats the direct
+	// signatures of single keys.
+	edit   func(*txtypes.AuthInfo, *txtypes.TxRaw)
+	resign bool
 
 	eth  *evm.EvmTxArgs
 	from *ethsecp256k1.PrivKey
@@ -297,7 +309,27 @@ func (g *gen) cosmosTx(ctx sdk.Context, c tc) []byte {
 			panic(err)
 		}
 	}
-	return must(config.TxEncoder()(b.GetTx()))
+	out := must(config.TxEncoder()(b.GetTx()))
+	if c.edit == nil {
+		return out
+	}
+	var raw txtypes.TxRaw
+	var info txtypes.AuthInfo
+	if err := raw.Unmarshal(out); err != nil {
+		panic(err)
+	}
+	if err := info.Unmarshal(raw.AuthInfoBytes); err != nil {
+		panic(err)
+	}
+	c.edit(&info, &raw)
+	raw.AuthInfoBytes = must(info.Marshal())
+	for i, s := range c.signers {
+		if c.resign && s.priv != nil && s.signMode() == signing.SignMode_SIGN_MODE_DIRECT && i < len(raw.Signatures) {
+			doc := must(authtx.DirectSignBytes(raw.BodyBytes, raw.AuthInfoBytes, c.signID, nums[i]))
+			raw.Signatures[i] = must(s.priv.Sign(doc))
+		}
+	}
+	return must(raw.Marshal())
 }
 
 func (g *gen) ethTx(c tc) []byte {
@@ -422,7 +454,13 @@ func (g *gen) add(c tc) {
 
 	decoded, err := g.chain.GetTxConfig().TxDecoder()(tx)
 	if err != nil {
-		panic(fmt.Errorf("%s: %w", c.name, err))
+		panic(fmt.Errorf("%s: decoder: %w", c.name, err))
+	}
+	// The node runs these before the ante handler.
+	for _, msg := range decoded.GetMsgs() {
+		if err := msg.ValidateBasic(); g.strict && err != nil {
+			panic(fmt.Errorf("%s: message: %w", c.name, err))
+		}
 	}
 	branch, _ := base.WithTxBytes(tx).WithEventManager(sdk.NewEventManager()).
 		WithGasMeter(sdk.NewInfiniteGasMeter()).CacheContext()
@@ -467,6 +505,9 @@ func ethKey(name string) *ethsecp256k1.PrivKey {
 }
 
 func main() {
+	count := flag.Int("random", 0, "write this many random cases instead of the fixed ones")
+	seed := flag.Int64("seed", 1, "seed of the random cases")
+	flag.Parse()
 	chain, ctx := testapp.NewNibiruTestAppAndContext()
 	ctx = ctx.WithBlockTime(time.Unix(1_700_000_000, 0))
 	chain.UpgradeKeeper.EnableMessageValidation(ctx.WithBlockHeight(1))
@@ -568,6 +609,7 @@ func main() {
 	g.add(tc{name: "wrong account number amino", signers: one(amino(alice)), accNum: 1})
 	g.add(tc{name: "wrong chain id", signers: one(alice), signID: "nibiru-testnet-1"})
 	g.add(tc{name: "unsigned", signers: one(alice), unsigned: true})
+	g.add(tc{name: "no mode info", signers: one(alice), edit: func(a *txtypes.AuthInfo, _ *txtypes.TxRaw) { a.SignerInfos[0].ModeInfo = nil }})
 	seven := []signer{alice, bob, carol, key("d"), key("e"), key("f"), key("g"), key("h")}
 	fund(multi(1, seven).addr(), 1_000_000)
 	g.initial = g.dump(ctx)
@@ -775,6 +817,28 @@ func main() {
 	}
 	g.add(tc{name: "eth max gas limit", eth: plain(func(a *evm.EvmTxArgs) { a.GasLimit = math.MaxInt64 }), from: eve, setup: seeded(3, nibi(1))})
 
+	if *count > 0 {
+		g.strict = true
+		g.random(*count, *seed, world{
+			singles: []signer{alice, bob, carol, ethan, rita, eddy, poor}, multi: multi, zero: zero,
+			contract: contract, target: target, eve: eve,
+			fund: func(ctx sdk.Context, a sdk.AccAddress, n int64) error {
+				return testapp.FundAccount(chain.BankKeeper, ctx, a, unibi(n))
+			},
+			account: func(ctx sdk.Context, a sdk.AccAddress, seq uint64, key cryptotypes.PubKey, known bool) {
+				acc := chain.AccountKeeper.GetAccount(ctx, a)
+				if acc == nil {
+					acc = chain.AccountKeeper.NewAccountWithAddress(ctx, a)
+				}
+				_ = acc.SetSequence(seq)
+				if known && acc.GetPubKey() == nil {
+					_ = acc.SetPubKey(key)
+				}
+				chain.AccountKeeper.SetAccount(ctx, acc)
+			},
+			addWei: func(ctx sdk.Context, a sdk.AccAddress, wei *uint256.Int) { chain.BankKeeper.AddWei(ctx, a, wei) },
+		})
+	}
 	enc := json.NewEncoder(os.Stdout)
 	if err := enc.Encode(map[string]any{"initial": g.initial, "vectors": g.out}); err != nil {
 		panic(err)

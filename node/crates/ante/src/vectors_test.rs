@@ -116,10 +116,15 @@ fn run(v: &Vector, store: &mut MemStore) -> Outcome {
     }
 }
 
-/// Every difference is listed before the test fails.
+/// Every difference is listed before the test fails. `ANTE_VECTORS` names
+/// another file to replay, such as random cases.
 #[test]
 fn matches_the_go_ante_handler() {
-    let file: File = serde_json::from_str(include_str!("../testdata/ante.json")).unwrap();
+    let text = match std::env::var("ANTE_VECTORS") {
+        Ok(path) => std::fs::read_to_string(path).unwrap(),
+        Err(_) => include_str!("../testdata/ante.json").into(),
+    };
+    let file: File = serde_json::from_str(&text).unwrap();
     let mut initial = MemStore::default();
     let all = file.initial.into_iter().map(|(k, v)| (k, Some(v))).collect();
     apply(&mut initial, &all);
@@ -129,7 +134,11 @@ fn matches_the_go_ante_handler() {
         let mut before = initial.clone();
         apply(&mut before, &v.setup);
         let mut after = before.clone();
-        let Outcome { gas, result } = run(v, &mut after);
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(v, &mut after)));
+        let Ok(Outcome { gas, result }) = ran else {
+            wrong.push(format!("{}: panicked", v.name));
+            continue;
+        };
 
         let mut check = |what: &str, got: String, want: String| {
             if got != want {

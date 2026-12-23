@@ -302,18 +302,8 @@ fn run(
             sequence: base.sequence,
             public_key: key.clone(),
         };
-        let (Some(key), Some(data)) = (key.filter(|_| verify), &signature.data) else { continue };
-        if !verify_signature(tx, &signer_data, &key, data)? {
-            let sequence = if only_amino(data) {
-                format!(", sequence ({})", signer_data.sequence)
-            } else {
-                String::new()
-            };
-            return Err(sdk::unauthorized(format!(
-                "signature verification failed; please verify account number ({}){sequence} and \
-                 chain-id ({})",
-                signer_data.account_number, signer_data.chain_id
-            )));
+        if verify {
+            check_signature(tx, &signer_data, key.as_ref(), signature.data.as_ref())?;
         }
     }
 
@@ -636,6 +626,29 @@ fn consume_signature_gas(
     }
 }
 
+/// Refuses a signer unless a key and a signature are there and match.
+fn check_signature(
+    tx: &DecodedTx,
+    signer: &SignerData,
+    key: Option<&PubKey>,
+    data: Option<&SignatureData>,
+) -> Result<()> {
+    if let (Some(key), Some(data)) = (key, data) {
+        if verify_signature(tx, signer, key, data)? {
+            return Ok(());
+        }
+    }
+    let sequence = match data {
+        Some(data) if only_amino(data) => format!(", sequence ({})", signer.sequence),
+        _ => String::new(),
+    };
+    Err(sdk::unauthorized(format!(
+        "signature verification failed; please verify account number ({}){sequence} and \
+         chain-id ({})",
+        signer.account_number, signer.chain_id
+    )))
+}
+
 /// An error is a Go panic, which has its own result code. A message without
 /// amino sign bytes causes one.
 fn verify_signature(
@@ -688,4 +701,26 @@ fn set_bits(bits: &BitArray) -> Result<Vec<usize>> {
         return Err(sdk::panicked("index out of range"));
     }
     Ok((0..count).filter(|i| bits.elems[i / 8] >> (7 - i % 8) & 1 == 1).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_key_or_signature_is_refused() {
+        let file: serde_json::Value =
+            serde_json::from_str(include_str!("../testdata/ante.json")).unwrap();
+        let send = &file["vectors"][0];
+        let tx = nibiru_node_tx::decode(&hex::decode(send["tx"].as_str().unwrap()).unwrap());
+        let tx = tx.unwrap();
+        let signatures = tx.signatures().unwrap();
+        let (key, data) = (signatures[0].public_key.as_ref(), signatures[0].data.as_ref());
+        assert!(key.is_some() && data.is_some());
+        let signer = SignerData::default();
+        for (key, data) in [(key, None), (None, data), (None, None)] {
+            let err = check_signature(&tx, &signer, key, data).unwrap_err();
+            assert!(matches!(err, Error::Abci { codespace: "sdk", code: 4, .. }), "{err}");
+        }
+    }
 }
