@@ -14,7 +14,6 @@ use std::time::Duration;
 use clap::Parser;
 use nibiru_search_api::{Api, Limits, Node, Progress, Server};
 use nibiru_search_backfill::Config;
-use nibiru_search_evm::EvmIndex;
 use nibiru_search_feed::{Options, RpcSource};
 use nibiru_search_store::{Engine, Fjall, Store};
 use nibiru_search_types::{BlockSource, SearchStore};
@@ -93,12 +92,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
     };
     let store = Arc::new(Store::new(engine)?);
 
-    let evm_db = args.evm_db.clone().unwrap_or_else(|| {
+    let evm_db: PathBuf = args.evm_db.clone().unwrap_or_else(|| {
         let mut path = args.db.clone().into_os_string();
         path.push(".evm");
         path.into()
     });
-    let evm = Arc::new(EvmIndex::open(evm_db, args.first_height)?);
+    let evm = Arc::new(evm::open(&evm_db, &store, &args.chain_id, args.first_height)?);
 
     let search_time = Duration::from_secs(args.search_seconds);
     let mut urls = vec![args.node.clone(), archive_url.clone()];
@@ -115,6 +114,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
         connections: args.max_connections,
         searches: args.max_searches,
         search_time,
+        reply_time: Duration::from_secs(10),
+        reply_bytes: 256 << 20,
     };
     let listener = tokio::net::TcpListener::bind(args.listen).await?;
     eprintln!("listening on {}", listener.local_addr()?);
@@ -133,6 +134,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         tokio::task::spawn_blocking(move || {
             let mut rpc = connect(&args.node, &stop)?;
             rpc.follow()?;
+            let rpc = Reporting(rpc, progress.clone());
             let mut live: Box<dyn BlockSource + Send> = match args.stream {
                 None => Box::new(rpc),
                 Some(socket) => {
@@ -151,7 +153,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             let mut archive = connect(&archive_url, &stop)?;
             let mut config = Config::new(args.chain_id);
             config.first_height = args.first_height;
-            config.blocks_per_second = args.blocks_per_second;
+            config.history_blocks_per_second = args.blocks_per_second;
             let report = |e: &_| eprintln!("retrying: {e}");
             nibiru_search_backfill::run(&*store, &mut *live, &mut archive, &config, &stop, &report)
         })
@@ -200,7 +202,28 @@ fn connect(url: &str, stop: &AtomicBool) -> nibiru_search_types::Result<RpcSourc
     }
 }
 
-/// Keeps the chain's height for searches and `/health`.
+/// A source that also reports the heights it hears of. While the index follows
+/// the chain, that is about every 100 ms.
+struct Reporting<S>(S, Arc<Progress>);
+
+impl<S: BlockSource> BlockSource for Reporting<S> {
+    fn latest(&mut self) -> nibiru_search_types::Result<u64> {
+        let latest = self.0.latest()?;
+        self.1.saw(latest);
+        Ok(latest)
+    }
+
+    fn fetch(
+        &mut self,
+        from: u64,
+        max: usize,
+    ) -> nibiru_search_types::Result<Vec<nibiru_search_types::BlockRecord>> {
+        self.0.fetch(from, max)
+    }
+}
+
+/// Keeps the chain's height for searches and `/health` while the live source
+/// is busy with old blocks.
 fn watch_height(url: &str, progress: &Progress) {
     let mut source = None;
     loop {

@@ -60,8 +60,13 @@ fn blocks() -> Vec<BlockRecord> {
         .collect()
 }
 
-const FAST: Limits =
-    Limits { connections: 16, searches: 2, search_time: Duration::from_secs(5) };
+const FAST: Limits = Limits {
+    connections: 16,
+    searches: 2,
+    search_time: Duration::from_secs(5),
+    reply_time: Duration::from_secs(10),
+    reply_bytes: 12 << 20,
+};
 
 async fn start(dir: &Path, blocks: &[BlockRecord], limits: Limits, node: &str) -> u16 {
     listen(server(dir, blocks, blocks, limits, node)).await
@@ -83,7 +88,7 @@ fn server(
 ) -> Arc<Server<Fjall>> {
     let store = Store::open_fjall(dir.join("index"), 1 << 20).unwrap();
     store.append(blocks).unwrap();
-    let evm = EvmIndex::open(dir.join("evm"), 1).unwrap();
+    let evm = EvmIndex::open(dir.join("evm"), "test-1", 1).unwrap();
     evm.append(evm_blocks).unwrap();
     let progress = Arc::new(Progress::default());
     progress.saw(blocks.last().map_or(0, |b| b.height));
@@ -302,8 +307,10 @@ async fn slow_and_surplus_searches_end_with_an_error() {
     let busy = "too many searches are running, try again";
     assert_eq!((status, &body["error"]["data"]), (500, &busy.into()));
     let eth = |method, param| format!(r#"{{"id":1,"method":"{method}","params":[{param}]}}"#);
-    let (_, body) = post(port, &eth("eth_getLogs", "{}")).await;
-    assert_eq!(body["error"]["message"], busy);
+    for (method, param) in [("eth_getLogs", "{}"), ("eth_getBlockReceipts", r#""0x1""#)] {
+        let (_, body) = post(port, &eth(method, param)).await;
+        assert_eq!(body["error"]["message"], busy, "{method}");
+    }
     // Health and receipts still answer while searches are blocked.
     let hash = format!(r#""0x{}""#, "00".repeat(32));
     let (_, body) = post(port, &eth("eth_getTransactionReceipt", &hash)).await;
@@ -326,12 +333,8 @@ fn fake_node(txs: &[&str]) -> (String, Arc<AtomicUsize>) {
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
-            let mut request = [0; 4096];
-            let length = stream.read(&mut request).unwrap_or(0);
-            // Port scanners on a workstation also connect.
-            if String::from_utf8_lossy(&request[..length]).contains("/block?") {
-                counter.fetch_add(1, Ordering::Relaxed);
-            }
+            let _ = stream.read(&mut [0; 4096]);
+            counter.fetch_add(1, Ordering::Relaxed);
             let length = body.len();
             let _ = write!(
                 stream,
@@ -427,3 +430,28 @@ async fn health_fails_while_the_ethereum_index_is_behind() {
 
 #[path = "limits_test.rs"]
 mod limits;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn coverage_names_the_chain_and_its_newest_indexed_block() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut split = blocks();
+    split.remove(1);
+    let port = listen(server(dir.path(), &split, &blocks(), FAST, "http://127.0.0.1:1")).await;
+    let (_, body) = get(port, "/coverage").await;
+    let result = &body["result"];
+    assert_eq!(result["coverage"][1]["max_height"], "4");
+    assert_eq!(result["chain_id"], "test-1");
+    assert_eq!(result["highest_height"], "4");
+    assert_eq!(result["highest_hash"], "04".repeat(32));
+    for name in ["first_height", "latest_height", "missing_heights", "evm_coverage", "keys_read"] {
+        assert!(!result[name].is_null(), "{name}");
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let port = start(dir.path(), &[], FAST, "http://127.0.0.1:1").await;
+    let (status, body) = get(port, "/coverage").await;
+    assert_eq!((status, &body["result"]["coverage"]), (200, &Value::Array(vec![])));
+    for name in ["chain_id", "highest_height", "highest_hash"] {
+        assert!(body["result"].get(name).is_none(), "{name}");
+    }
+}

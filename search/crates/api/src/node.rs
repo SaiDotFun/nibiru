@@ -44,6 +44,29 @@ impl Node {
         Node { agent: config.into(), urls, timeout }
     }
 
+    /// The newest height of the first server, which is the one that is indexed.
+    pub fn height(&self, deadline: Instant, check: &dyn Fn() -> Result<()>) -> Result<u64> {
+        #[derive(Deserialize)]
+        struct Status {
+            sync_info: SyncInfo,
+        }
+        #[derive(Deserialize)]
+        struct SyncInfo {
+            latest_block_height: String,
+        }
+        check()?;
+        let fail = |e: String| Error::Source(format!("asking for the height of the chain: {e}"));
+        let url = self.urls.first().ok_or_else(|| fail("no node".into()))?;
+        let left = deadline.saturating_duration_since(Instant::now()).min(self.timeout);
+        let request = self.agent.get(format!("{url}/status")).config().timeout_global(Some(left));
+        let mut response = request.build().call().map_err(|e| fail(e.to_string()))?;
+        let body = response.body_mut().read_to_vec().map_err(|e| fail(e.to_string()))?;
+        let reply: Reply = serde_json::from_slice(&body).map_err(|e| fail(e.to_string()))?;
+        let result = reply.result.ok_or_else(|| fail("no result".into()))?;
+        let status: Status = serde_json::from_str(result.get()).map_err(|e| fail(e.to_string()))?;
+        status.sync_info.latest_block_height.parse().map_err(|e| fail(format!("{e}")))
+    }
+
     /// The result of `/block`, unchanged. `None` means that every server has
     /// pruned the block, or lacks it for another permanent reason. `check` runs
     /// before each request.

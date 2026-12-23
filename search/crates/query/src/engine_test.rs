@@ -692,6 +692,7 @@ struct Computed {
     heights: u64,
     receipts: AtomicUsize,
     items: AtomicUsize,
+    counts: bool,
 }
 
 impl Computed {
@@ -777,6 +778,16 @@ impl ScanStore for Computed {
         reverse: bool,
     ) -> Result<PositionIter<'a>> {
         Ok(Box::new(self.rows(1, heights, reverse).map(Ok)))
+    }
+    fn count_txs(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        heights: (u64, u64),
+        _: &dyn Fn() -> Result<()>,
+    ) -> Result<Option<u64>> {
+        Ok(self.counts.then(|| (heights.1 - heights.0 + 1) * 10))
     }
     fn is_canonical(&self, _: u64, _: u32) -> Result<bool> {
         Ok(true)
@@ -919,6 +930,39 @@ fn an_index_limits_scans_to_its_candidates() {
 }
 
 #[test]
+fn a_known_total_reads_no_further_than_the_page() {
+    let store = Computed {
+        heights: 100_000,
+        counts: true,
+        ..Default::default()
+    };
+    let engine = engine(&store, 100_000);
+    let page = |page, reverse| {
+        let request = PageRequest {
+            page: Some(page),
+            per_page: Some(10),
+            reverse,
+        };
+        engine.tx_search("x.all='1'", request)
+    };
+    let heights = |page: Page<(u64, TxRecord)>| {
+        assert_eq!((page.total, page.items.len()), (1_000_000, 10));
+        page.items[0].0
+    };
+    assert_eq!(heights(page(3, false).unwrap()), 3);
+    assert_eq!(heights(page(3, true).unwrap()), 99_998);
+    let items = store.items.load(Relaxed);
+    assert!(items < 500, "{items}");
+    // The page is checked before any match is read.
+    let error = page(100_001, false).unwrap_err().to_string();
+    assert!(
+        error.ends_with("within [1, 100000] range, given 100001"),
+        "{error}"
+    );
+    assert!(store.items.load(Relaxed) < items + 100);
+}
+
+#[test]
 fn the_caller_can_stop_a_search() {
     let store = Computed {
         heights: 100_000,
@@ -942,6 +986,95 @@ fn the_caller_can_stop_a_search() {
         .unwrap_err();
     assert!(error.to_string().ends_with("deadline"));
     assert!(store.items.load(Relaxed) < 10_000);
+}
+
+/// Commits its last block while a search reads the coverage.
+struct Committing(MemStore, std::sync::Mutex<Option<BlockRecord>>);
+
+impl SearchStore for Committing {
+    fn coverage(&self) -> Result<Vec<(u64, u64)>> {
+        if let Some(block) = self.1.lock().unwrap().take() {
+            self.0.append(&[block])?;
+        }
+        self.0.coverage()
+    }
+
+    fn append(&self, blocks: &[BlockRecord]) -> Result<()> {
+        self.0.append(blocks)
+    }
+
+    fn tx(&self, height: u64, index: u32) -> Result<Option<TxRecord>> {
+        self.0.tx(height, index)
+    }
+
+    fn tx_by_hash(&self, hash: &[u8; 32]) -> Result<Option<(u64, TxRecord)>> {
+        self.0.tx_by_hash(hash)
+    }
+
+    fn positions<'a>(
+        &'a self,
+        kind: &str,
+        key: &str,
+        value: &str,
+        heights: (u64, u64),
+        reverse: bool,
+    ) -> Result<PositionIter<'a>> {
+        self.0.positions(kind, key, value, heights, reverse)
+    }
+}
+
+impl ScanStore for Committing {
+    fn scan<'a>(
+        &'a self,
+        events: EventsOf,
+        kind: &str,
+        key: &str,
+        heights: (u64, u64),
+        reverse: bool,
+    ) -> Result<ValueIter<'a>> {
+        self.0.scan(events, kind, key, heights, reverse)
+    }
+
+    fn tx_positions<'a>(
+        &'a self,
+        heights: (u64, u64),
+        reverse: bool,
+    ) -> Result<PositionIter<'a>> {
+        self.0.tx_positions(heights, reverse)
+    }
+
+    fn is_canonical(&self, height: u64, index: u32) -> Result<bool> {
+        self.0.is_canonical(height, index)
+    }
+}
+
+/// The hash is read before the coverage. A block that is indexed in between
+/// must not turn an existing transaction into one that does not exist.
+#[test]
+fn a_transaction_indexed_during_its_lookup_is_found() {
+    let hash = [0xab; 32];
+    let mut blocks = chain(&mut Rng(1), 4);
+    let index = blocks[3].txs.len() as u32;
+    blocks[3].txs.push(tx(index, hash, 0, vec![]));
+    let text: String = hash.iter().map(|b| format!("{b:02X}")).collect();
+    let search = |by_filter: bool| {
+        let store = Committing(MemStore::default(), Some(blocks[3].clone()).into());
+        store.append(&blocks[..3]).unwrap();
+        let engine = engine(&store, 4);
+        let page = PageRequest::default();
+        let found = if by_filter {
+            let filter = TxFilter { hash: text.clone(), ..Default::default() };
+            engine.tx_filter(&filter, page)
+        } else {
+            engine.tx_search(&format!("tx.hash='{text}'"), page)
+        };
+        found.unwrap()
+    };
+    for by_filter in [false, true] {
+        let page = search(by_filter);
+        assert_eq!(page.total, 1, "by filter: {by_filter}");
+        assert_eq!(page.items[0].0, 4);
+    }
 }
 
 #[path = "parity_test.rs"]
