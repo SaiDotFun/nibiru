@@ -13,6 +13,7 @@ import json
 import urllib.request
 
 SUPPLY = "0x00" + b"unibi".hex()
+WNIBI = "0x0CaCF669f8446BeCA826913a3c6B96aCD4b02a97"
 
 
 class History:
@@ -38,8 +39,13 @@ class History:
             f'abci_query?path="/store/bank/key"&data={SUPPLY}&height={height}')["response"]
 
     def eth(self, height):
-        body = {"jsonrpc": "2.0", "id": 1, "method": "eth_getBalance",
-                "params": [self.eth_addr, hex(height)]}
+        """The NIBI balance, and the WNIBI balance from a contract call."""
+        call = {"to": WNIBI, "data": "0x70a08231" + self.eth_addr[2:].lower().zfill(64)}
+        return {"eth": self.eth_rpc("eth_getBalance", self.eth_addr, hex(height)),
+                "wnibi": self.eth_rpc("eth_call", call, hex(height))}
+
+    def eth_rpc(self, method, *params):
+        body = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
         req = urllib.request.Request(self.eth_url, json.dumps(body).encode(),
                                      {"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=10) as r:
@@ -53,10 +59,10 @@ class History:
         found["supply"] = store["value"]
         for name, query in self.queries.items():
             found[name] = self.net.query(*query, "--height", str(height))
-        eth = self.eth(height)
-        if "error" in eth:
-            raise ValueError(f"eth_getBalance: {eth['error']}")
-        found["eth"] = eth["result"]
+        for name, reply in self.eth(height).items():
+            if "error" in reply:
+                raise ValueError(f"{name}: {reply['error']}")
+            found[name] = reply["result"]
         return found
 
     def served(self, heights):
@@ -87,8 +93,8 @@ class History:
                     replies[name] = self.net.query(*query, "--height", str(height))
                 except Exception as e:
                     replies[name] = str(e)
-            eth = self.eth(height)
-            replies["eth"] = eth.get("error", eth)
+            for name, reply in self.eth(height).items():
+                replies[name] = reply.get("error", reply)
             wrong = {name: reply for name, reply in replies.items()
                      if want not in str(reply)}
             self.check(not wrong, f"height {height} is refused"
