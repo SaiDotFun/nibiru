@@ -27,7 +27,8 @@ type realTx struct {
 	Index    int                `json:"index"`     // in the block
 	EthIndex uint64             `json:"eth_index"` // among its Ethereum transactions
 	MaxGas   int64              `json:"max_gas"`
-	Tx       []byte             `json:"tx"` // base64
+	Proposer []byte             `json:"proposer"` // base64
+	Tx       []byte             `json:"tx"`       // base64
 	State    map[string]*string `json:"state"`
 }
 
@@ -40,7 +41,7 @@ type recorder struct {
 }
 
 func (r recorder) note(key []byte) {
-	if strings.HasPrefix(r.name, "transient_") {
+	if strings.HasPrefix(r.name, "transient") {
 		return // empty at the start of each block, and not part of the state
 	}
 	id := r.name + "/" + hex.EncodeToString(key)
@@ -92,7 +93,7 @@ func (g *gen) replay(path string) [][]string {
 			stores[key] = recorder{dbadapter.Store{DB: dbm.NewMemDB()}, key.Name(), t.State, &missing}
 		}
 		cms := cachemulti.NewStore(dbm.NewMemDB(), stores, nil, nil, nil)
-		base := g.ctx.WithMultiStore(cms).WithChainID(mainnet).WithBlockHeight(t.Height).
+		base := g.ctx.WithMultiStore(cms).WithChainID(mainnet).WithBlockHeight(t.Height).WithProposer(t.Proposer).
 			WithEventManager(sdk.NewEventManager()).WithIsCheckTx(false).WithMinGasPrices(nil).
 			WithConsensusParams(&tmproto.ConsensusParams{Block: &tmproto.BlockParams{MaxGas: t.MaxGas}}).
 			WithBlockGasMeter(storetypes.NewInfiniteGasMeter())

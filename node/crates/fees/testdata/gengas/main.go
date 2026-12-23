@@ -34,8 +34,8 @@ func main() {
 	rng := rand.New(rand.NewSource(4))
 	meter := types.NewInfiniteGasMeter()
 	stores := map[string]*gaskv.Store{
-		"wasm":           gaskv.NewStore(dbadapter.Store{DB: dbm.NewMemDB()}, meter, types.KVGasConfig()),
-		"transient_bank": gaskv.NewStore(dbadapter.Store{DB: dbm.NewMemDB()}, meter, types.TransientGasConfig()),
+		"wasm":             gaskv.NewStore(dbadapter.Store{DB: dbm.NewMemDB()}, meter, types.KVGasConfig()),
+		"transient_params": gaskv.NewStore(dbadapter.Store{DB: dbm.NewMemDB()}, meter, types.TransientGasConfig()),
 	}
 	// Few distinct keys, so operations hit both present and absent ones.
 	key := func() []byte {
@@ -48,7 +48,7 @@ func main() {
 
 	var ops []op
 	for range 900 {
-		name := []string{"wasm", "transient_bank"}[rng.Intn(2)]
+		name := []string{"wasm", "transient_params"}[rng.Intn(2)]
 		store, k := stores[name], key()
 		o := op{Store: name, Key: hex.EncodeToString(k)}
 		switch rng.Intn(6) {

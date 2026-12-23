@@ -45,6 +45,7 @@ import (
 	authante "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/ante"
 	authsigning "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/signing"
 	authtx "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/tx"
+	authtypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/auth/types"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/authz"
 	bank "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/bank/types"
 	govv1 "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/x/gov/types/v1"
@@ -233,6 +234,14 @@ func (g *gen) dump(ctx sdk.Context) map[string]string {
 	}
 	if bz := ctx.KVStore(storeKey(g.chain, "wasm")).Get(wasm.TXCounterPrefix); bz != nil {
 		out["wasm/"+hex.EncodeToString(wasm.TXCounterPrefix)] = hex.EncodeToString(bz)
+	}
+	// Records of contracts, and the contracts that stand in for modules.
+	for _, prefix := range []byte{0x03, 0x11} {
+		it := ctx.KVStore(storeKey(g.chain, "wasm")).Iterator([]byte{prefix}, []byte{prefix + 1})
+		for ; it.Valid(); it.Next() {
+			out["wasm/"+hex.EncodeToString(it.Key())] = hex.EncodeToString(it.Value())
+		}
+		_ = it.Close()
 	}
 	return out
 }
@@ -518,6 +527,9 @@ func ethKey(name string) *ethsecp256k1.PrivKey {
 	return &ethsecp256k1.PrivKey{Key: seed[:]}
 }
 
+// contractCases replaces the fixed cases when sudo_contract.go is built in.
+var contractCases func(*gen, world)
+
 func main() {
 	count := flag.Int("random", 0, "write this many random cases instead of the fixed ones")
 	seed := flag.Int64("seed", 1, "seed of the random cases")
@@ -654,6 +666,20 @@ func main() {
 	}
 	g.add(tc{name: "multisig with eth member unused", signers: one(multi(1, withEth, 0))})
 	g.add(tc{name: "multisig with eth member signing", signers: one(multi(1, withEth, 1))})
+	// The account keeps the member's key as it was sent: here an empty key
+	// comes before the real one.
+	g.add(tc{name: "multisig stores its member as sent", signers: one(multi(1, []signer{amino(bob)}, 0)), setup: func(ctx sdk.Context) {
+		if err := testapp.FundAccount(chain.BankKeeper, ctx, multi(1, []signer{bob}).addr(), unibi(1_000_000)); err != nil {
+			panic(err)
+		}
+	}, edit: func(info *txtypes.AuthInfo, _ *txtypes.TxRaw) {
+		var key kmultisig.LegacyAminoPubKey
+		if err := key.Unmarshal(info.SignerInfos[0].PublicKey.Value); err != nil {
+			panic(err)
+		}
+		key.PubKeys[0].Value = append([]byte{0x0a, 0}, key.PubKeys[0].Value...)
+		info.SignerInfos[0].PublicKey.Value = must(key.Marshal())
+	}})
 	g.add(tc{name: "multisig with nested eth member unused", signers: one(multi(1, []signer{multi(1, withEth, 0), amino(bob)}, 0))})
 	g.add(tc{name: "simulate unsigned multisig with eth member", mode: "simulate", signers: one(multi(1, withEth)), setup: stored(multi(1, withEth)), unsigned: true, noGas: true, noFee: true})
 	g.add(tc{name: "simulate unsigned secp256r1 key", mode: "simulate", signers: one(rita), setup: stored(rita), unsigned: true, noGas: true, noFee: true})
@@ -662,6 +688,14 @@ func main() {
 	}})
 	extraInfo := func(a *txtypes.AuthInfo, _ *txtypes.TxRaw) { a.SignerInfos = append(a.SignerInfos, a.SignerInfos[0]) }
 	g.add(tc{name: "more keys than signers", mode: "recheck", signers: one(bob), edit: extraInfo})
+	// The payer of a recheck is read after the size gas and the minimum fee.
+	badPayer := func(a *txtypes.AuthInfo, _ *txtypes.TxRaw) { a.Fee.Payer = "nibi1" }
+	g.add(tc{name: "recheck bad payer", mode: "recheck", signers: one(bob), edit: badPayer})
+	g.add(tc{name: "recheck bad payer, low fee", mode: "recheck", signers: one(bob), edit: badPayer, prices: sdk.DecCoins{sdk.NewDecCoinFromDec("unibi", sdk.NewDec(1))}})
+	g.add(tc{name: "recheck bad payer, low gas", mode: "recheck", signers: one(bob), edit: badPayer, gas: 3000})
+	g.add(tc{name: "recheck bad payer, granter", mode: "recheck", signers: one(bob), edit: badPayer, granter: alice.addr()})
+	g.add(tc{name: "bad payer", signers: one(bob), edit: badPayer})
+	g.add(tc{name: "bad granter", signers: one(bob), edit: func(a *txtypes.AuthInfo, _ *txtypes.TxRaw) { a.Fee.Granter = "nibi1" }})
 	g.add(tc{name: "more keys than signers, first is wrong", mode: "recheck", signers: one(bob), msgs: []sdk.Msg{send(alice.addr(), 1)}, edit: extraInfo})
 	g.add(tc{name: "bad fee denom recheck", mode: "recheck", signers: one(alice), fee: sdk.Coins{sdk.Coin{Denom: "x", Amount: sdk.OneInt()}},
 		prices: sdk.NewDecCoins(sdk.NewInt64DecCoin("unibi", 1))})
@@ -784,6 +818,34 @@ func main() {
 	g.add(tc{name: "zero gas call without gas limit", setup: zero, noFee: true, noGas: true, signers: one(alice), msgs: []sdk.Msg{call(alice, contract, `{}`)}})
 	g.add(tc{name: "zero gas sender, other contract", setup: zero, signers: one(alice), msgs: []sdk.Msg{call(alice, contract, `{}`), call(alice, other, `{}`)}})
 	g.add(tc{name: "zero gas contract, other sender", setup: zero, signers: one(bob), msgs: []sdk.Msg{call(bob, contract, `{}`)}})
+	// Go compares the signer's address, not the text in the message.
+	capitals := &wasm.MsgExecuteContract{Sender: strings.ToUpper(alice.addr().String()), Contract: contract, Msg: []byte(`{}`)}
+	g.add(tc{name: "zero gas sender in capitals", setup: zero, noFee: true, signers: one(alice), msgs: []sdk.Msg{capitals}})
+	g.add(tc{name: "zero gas contract in capitals", setup: zero, signers: one(alice), msgs: []sdk.Msg{call(alice, strings.ToUpper(contract), `{}`)}})
+	g.add(tc{name: "zero gas list in capitals", signers: one(alice), msgs: []sdk.Msg{call(alice, contract, `{}`)}, setup: func(ctx sdk.Context) {
+		chain.SudoKeeper.ZeroGasActors.Set(ctx, sudo.ZeroGasActors{Senders: []string{capitals.Sender}, Contracts: []string{contract}})
+	}})
+	g.add(tc{name: "fee collector balance overflows", signers: one(alice), setup: func(ctx sdk.Context) {
+		most := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 256), big.NewInt(1))
+		key := append(bank.CreateAccountBalancesPrefix(authtypes.NewModuleAddress(authtypes.FeeCollectorName)), "unibi"...)
+		ctx.KVStore(storeKey(chain, "bank")).Set(key, []byte(most.String()))
+	}})
+	limits := func(perByte, signatures uint64) func(sdk.Context) {
+		return func(ctx sdk.Context) {
+			stored(multi(2, trio))(ctx)
+			params := chain.AccountKeeper.GetParams(ctx)
+			params.TxSizeCostPerByte, params.TxSigLimit = perByte, signatures
+			if err := chain.AccountKeeper.SetParams(ctx, params); err != nil {
+				panic(err)
+			}
+		}
+	}
+	for _, perByte := range []uint64{10, 1<<63 + 10, 1 << 62, math.MaxUint64} {
+		for _, signatures := range []uint64{7, 1 << 63, math.MaxUint64} {
+			g.add(tc{name: fmt.Sprintf("simulate %d per byte, %d signatures", perByte, signatures), mode: "simulate", signers: one(multi(2, trio)), unsigned: true, noGas: true, noFee: true, setup: limits(perByte, signatures)})
+		}
+		g.add(tc{name: fmt.Sprintf("%d per byte", perByte), signers: one(alice), setup: limits(perByte, 7)})
+	}
 	g.add(tc{name: "zero gas call and a send", setup: zero, signers: one(alice), msgs: []sdk.Msg{call(alice, contract, `{}`), send(alice.addr(), 1)}})
 	g.add(tc{name: "second transaction of the block", signers: one(alice), setup: func(ctx sdk.Context) {
 		ctx.KVStore(storeKey(chain, "wasm")).Set(wasm.TXCounterPrefix, append(sdk.Uint64ToBigEndian(height), 0, 0, 0, 7))
@@ -890,27 +952,32 @@ func main() {
 	}
 	g.add(tc{name: "eth max gas limit", eth: plain(func(a *evm.EvmTxArgs) { a.GasLimit = math.MaxInt64 }), from: eve, setup: seeded(3, nibi(1))})
 
+	w := world{
+		singles: []signer{alice, bob, carol, ethan, rita, eddy, poor}, multi: multi, zero: zero,
+		contract: contract, target: target, eve: eve,
+		fund: func(ctx sdk.Context, a sdk.AccAddress, n int64) error {
+			return testapp.FundAccount(chain.BankKeeper, ctx, a, unibi(n))
+		},
+		account: func(ctx sdk.Context, a sdk.AccAddress, seq uint64, key cryptotypes.PubKey, known bool) {
+			acc := chain.AccountKeeper.GetAccount(ctx, a)
+			if acc == nil {
+				acc = chain.AccountKeeper.NewAccountWithAddress(ctx, a)
+			}
+			_ = acc.SetSequence(seq)
+			if known && acc.GetPubKey() == nil {
+				_ = acc.SetPubKey(key)
+			}
+			chain.AccountKeeper.SetAccount(ctx, acc)
+		},
+		addWei: func(ctx sdk.Context, a sdk.AccAddress, wei *uint256.Int) { chain.BankKeeper.AddWei(ctx, a, wei) },
+	}
+	if contractCases != nil {
+		g.out = nil
+		contractCases(g, w)
+	}
 	if *count > 0 {
 		g.strict = true
-		g.random(*count, *seed, world{
-			singles: []signer{alice, bob, carol, ethan, rita, eddy, poor}, multi: multi, zero: zero,
-			contract: contract, target: target, eve: eve,
-			fund: func(ctx sdk.Context, a sdk.AccAddress, n int64) error {
-				return testapp.FundAccount(chain.BankKeeper, ctx, a, unibi(n))
-			},
-			account: func(ctx sdk.Context, a sdk.AccAddress, seq uint64, key cryptotypes.PubKey, known bool) {
-				acc := chain.AccountKeeper.GetAccount(ctx, a)
-				if acc == nil {
-					acc = chain.AccountKeeper.NewAccountWithAddress(ctx, a)
-				}
-				_ = acc.SetSequence(seq)
-				if known && acc.GetPubKey() == nil {
-					_ = acc.SetPubKey(key)
-				}
-				chain.AccountKeeper.SetAccount(ctx, acc)
-			},
-			addWei: func(ctx sdk.Context, a sdk.AccAddress, wei *uint256.Int) { chain.BankKeeper.AddWei(ctx, a, wei) },
-		})
+		g.random(*count, *seed, w)
 	}
 	enc := json.NewEncoder(os.Stdout)
 	if err := enc.Encode(map[string]any{"initial": g.initial, "vectors": g.out}); err != nil {
