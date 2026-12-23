@@ -97,6 +97,7 @@ func randomFunToken(r *runner, rng *rand.Rand, count int) {
 		return append(slices.Clone(c.Bytecode), pack(c, "", args...)...)
 	}
 	// The module has made many calls before.
+	r.deps.App.AccountKeeper.GetModuleAccount(r.ctx, evm.ModuleName) // creates it
 	acc := r.deps.EvmKeeper.GetAccount(r.ctx, module)
 	acc.Nonce = 1_000
 	require.NoError(t, r.deps.EvmKeeper.SetAccount(r.ctx, module, *acc))
