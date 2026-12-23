@@ -423,7 +423,7 @@ func TestConsensusNode(t *testing.T) {
 	defer res.Body.Close()
 	body, err := io.ReadAll(res.Body)
 	require.NoError(t, err)
-	require.Contains(t, string(body), "invalid UTF-8")
+	require.Contains(t, string(body), "not UTF-8")
 	n.waitFor(t, n.height(t)+5)
 
 	stopped := n.height(t)

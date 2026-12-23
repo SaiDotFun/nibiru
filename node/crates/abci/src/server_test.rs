@@ -161,7 +161,7 @@ fn a_bad_query_gets_an_error_code() {
     stream.write_all(&flush()).unwrap();
     let got = read(&mut stream, 4);
     for (value, code, log) in [
-        (&got[0], 1, "invalid UTF-8"),
+        (&got[0], 1, "not UTF-8"),
         (&got[1], 1, "height 7 is outside retained history"),
         (&got[2], 0, ""),
     ] {
