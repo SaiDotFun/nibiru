@@ -58,6 +58,9 @@ pub trait ScanStore: SearchStore {
     /// `kind.key == value`. `None` means that the store has to read every
     /// position to know, and the engine then does that. Run `check` now and
     /// then, and stop with its error.
+    ///
+    /// The engine reads the page after this. If a new block repeats a
+    /// transaction in between, that page can be one item short of the total.
     fn count_txs(
         &self,
         _kind: &str,

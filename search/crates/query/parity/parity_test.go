@@ -42,6 +42,9 @@ type position [2]int64
 type answer struct {
 	Found []position
 	Error string
+	// NotCovered marks a query that names a height above the last indexed one.
+	// The Rust engine refuses it on purpose.
+	NotCovered bool `json:"not_covered"`
 }
 
 type input struct {
@@ -125,6 +128,10 @@ func TestEngineMatchesNode(t *testing.T) {
 	ctx := context.Background()
 	compared, matched, known := 0, 0, 0
 	check := func(label any, rust answer, results []*abci.TxResult, heights []int64, err error) {
+		if rust.NotCovered && err == nil {
+			known++
+			return
+		}
 		var node answer
 		if err != nil {
 			node.Error = timeDetail.ReplaceAllString(err.Error(), "$1")
@@ -167,6 +174,6 @@ func TestEngineMatchesNode(t *testing.T) {
 		heights, err := blocks.Search(ctx, q)
 		check(c.Query, c.Block, nil, heights, err)
 	}
-	t.Logf("%d searches compared, %d of them with results; %d ranges on names with a slash skipped", compared, matched, known)
+	t.Logf("%d searches compared, %d of them with results; %d known differences skipped", compared, matched, known)
 	require.Greater(t, matched, compared/10, "too few searches find anything")
 }

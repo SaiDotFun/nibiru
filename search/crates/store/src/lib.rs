@@ -444,7 +444,7 @@ impl<E: Engine> ScanStore for Store<E> {
             snapshot.range(Table::Posting, &keys::posting(&term, start), &keys::posting(&term, to), false)?;
         let mut superseded = snapshot
             .range(Table::Superseded, &keys::tx(from, 0), &keys::tx(to, u32::MAX), false)?
-            .map(|item| {
+            .map(|item| -> Result<(u64, u32)> {
                 let (height, index) = item.map(|(key, _)| key)?.split_at_checked(8).map_or_else(
                     || Err(storage("bad superseded key")),
                     |(height, index)| Ok((keys::be64(height)?, keys::be32(index)?)),
@@ -468,6 +468,8 @@ impl<E: Engine> ScanStore for Store<E> {
             while let Some(item) =
                 superseded.next_if(|item| !matches!(item, Ok((h, _)) if h / keys::WINDOW > window))
             {
+                // A rare value can leave many of these to pass over.
+                check()?;
                 let at = item?;
                 if at.0 / keys::WINDOW == window {
                     excluded.insert(at);
