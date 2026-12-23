@@ -1,0 +1,232 @@
+"""Measure what a commit costs, how much of it is the disk, and what background
+sync saves.
+
+    python3 run.py sample --changes 55 --rust commit_worker --go goflat --disk DIR --out FILE
+    python3 run.py report FILE
+
+One `sample` commits 50 blocks to every row with a pause between blocks, then 50
+without one. Run it ten times for each size, 55 and 1,000 changed keys. The first
+call creates the stores with 200,000 records, and later calls continue them.
+
+With the pause, a round gives each row the same block in turn, and the next row
+starts once the last one is on disk. So no two rows use the disk at once, other
+load on the machine reaches all of them, and each row rests for at least
+PAUSE seconds between its blocks. Every row must return the same app hash.
+
+A block on a worker's stdin is: one byte, 1 to wait for the disk; two big-endian
+uint32, the number of changes and the size of what follows; then for each change
+the store's index and key length (one byte each), value length (uint16), key and
+value. The worker answers "COMMIT_NS DURABLE_NS HASH".
+"""
+
+import argparse
+import json
+import os
+import random
+import statistics
+import struct
+import subprocess
+import time
+from pathlib import Path
+
+# Name, records on mainnet, key length and value length, from the store bench of
+# nibiru-node-store.
+STORES = (
+    ("acc", 1_521_757, 21, 81), ("bank", 1_637_256, 28, 12), ("other", 412_827, 24, 109),
+    ("slashing", 1_239_622, 22, 8), ("staking", 148_761, 40, 741), ("wasm", 3_167_377, 60, 125),
+)
+RECORDS, PAUSE = 200_000, 1.0
+SIZES = (55, 1_000)
+ROWS = ("rust", "rust-background", "go", "fsync", "rust-tmpfs", "go-tmpfs")
+
+
+def record_keys() -> list[tuple[int, bytes]]:
+    """The keys of the state: (store index, key), in mainnet's proportions."""
+    rng, total = random.Random(1), sum(s[1] for s in STORES)
+    counts = [RECORDS * s[1] // total for s in STORES]
+    counts[-1] += RECORDS - sum(counts)
+    return [(i, rng.randbytes(STORES[i][2])) for i, n in enumerate(counts) for _ in range(n)]
+
+
+def encode(keys: list[tuple[int, bytes]], rng: random.Random, wait: bool) -> bytes:
+    """A block that gives each key a new random value."""
+    body = b"".join(
+        struct.pack(">BBH", store, len(key), STORES[store][3]) + key + rng.randbytes(STORES[store][3])
+        for store, key in keys
+    )
+    return struct.pack(">BII", wait, len(keys), len(body)) + body
+
+
+class Worker:
+    """A store process."""
+
+    def __init__(self, command: list) -> None:
+        self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+    def commit(self, block: bytes) -> tuple[int, int, str]:
+        self.process.stdin.write(block)
+        self.process.stdin.flush()
+        commit, durable, app_hash = self.process.stdout.readline().split()
+        return int(commit), int(durable), app_hash.decode()
+
+    def written(self) -> int:
+        """Bytes sent to a disk so far."""
+        lines = Path(f"/proc/{self.process.pid}/io").read_text().splitlines()
+        return int(next(l for l in lines if l.startswith("write_bytes")).split()[1])
+
+    def close(self) -> None:
+        self.process.stdin.close()
+        if self.process.wait():
+            raise SystemExit(f"{self.process.args[0]} failed")
+
+
+class Fsync:
+    """The disk alone: overwrite 4 KiB of an allocated file and sync it."""
+
+    SIZE = 4096
+
+    def __init__(self, path: Path) -> None:
+        if not path.exists():
+            path.write_bytes(bytes(16 << 20))
+        self.fd, self.at = os.open(path, os.O_RDWR), 0
+        os.fsync(self.fd)
+
+    def commit(self, _: bytes) -> tuple[int, int, None]:
+        page = os.urandom(self.SIZE)
+        start = time.perf_counter_ns()
+        os.pwrite(self.fd, page, self.at)
+        os.fdatasync(self.fd)
+        took = time.perf_counter_ns() - start
+        self.at = (self.at + self.SIZE) % (16 << 20)
+        return took, took, None
+
+    def written(self) -> int:
+        return 0
+
+    def close(self) -> None:
+        os.close(self.fd)
+
+
+def pressure() -> float:
+    """Share of the last minute in which every task waited for a disk."""
+    line = Path("/proc/pressure/io").read_text().splitlines()[1]
+    return float(line.split("avg60=")[1].split()[0])
+
+
+def sample(args: argparse.Namespace) -> None:
+    disk, memory = args.disk.resolve(), Path("/dev/shm/commit-sync")
+    fresh = not (disk / "rust.redb").exists()
+    for folder in (disk, memory):
+        folder.mkdir(parents=True, exist_ok=True)
+    names = [s[0] for s in STORES]
+    rows = {
+        "rust": Worker([args.rust, disk / "rust.redb", "sync", *names]),
+        "rust-background": Worker([args.rust, disk / "background.redb", "background", *names]),
+        "go": Worker([args.go, disk / "go", *names]),
+        "fsync": Fsync(disk / "fsync"),
+        "rust-tmpfs": Worker([args.rust, memory / "rust.redb", "sync", *names]),
+        "go-tmpfs": Worker([args.go, memory / "go", *names]),
+    }
+    keys, seed = record_keys(), time.time_ns()
+    rng = random.Random(seed)
+    if fresh:
+        load = encode(keys, rng, True)
+        assert len({w.commit(load)[2] for r, w in rows.items() if r != "fsync"}) == 1
+
+    results, size = [], args.changes
+    for paused in (True, False):
+        blocks = [encode(rng.sample(keys, size), rng, paused) for _ in range(args.blocks)]
+        times = {row: [] for row in rows}
+        hashes = {row: [] for row in rows}
+        order = random.sample(ROWS, len(ROWS))
+        before, load = {r: w.written() for r, w in rows.items()}, [os.getloadavg()[0], pressure()]
+
+        def commit(row: str, block: bytes) -> None:
+            took, durable, app_hash = rows[row].commit(block)
+            times[row].append((took, durable))
+            hashes[row].append(app_hash)
+
+        if paused:
+            for block in blocks:
+                start = time.monotonic()
+                for i, row in enumerate(order):
+                    time.sleep(max(0, start + i * PAUSE / len(order) - time.monotonic()))
+                    commit(row, block)
+                time.sleep(max(0, start + PAUSE - time.monotonic()))
+        else:
+            for row in order:
+                start = time.perf_counter_ns()
+                for block in blocks:
+                    commit(row, block)
+                # The last block may still be syncing. A block per sync is the
+                # steady state, so the rate leaves the tail out.
+                times[row].append((time.perf_counter_ns() - start, None))
+        stores = [tuple(h) for row, h in hashes.items() if row != "fsync"]
+        assert len(set(stores)) == 1, "the stores disagree on an app hash"
+        for row, worker in rows.items():
+            results.append({
+                "row": row, "changes": size, "paused": paused, "seed": seed,
+                "commit_ns": [t[0] for t in times[row][:args.blocks]],
+                "durable_ns": [t[1] for t in times[row][:args.blocks]],
+                "total_ns": times[row][args.blocks][0] if not paused else None,
+                "bytes": (worker.written() - before[row]) // args.blocks,
+                "load1": [load[0], os.getloadavg()[0]], "io_full60": [load[1], pressure()],
+            })
+    for worker in rows.values():
+        worker.close()
+    with args.out.open("a") as out:
+        out.writelines(json.dumps(r) + "\n" for r in results)
+
+
+def spread(values: list[float]) -> str:
+    """Median of the samples with their range."""
+    return f"{statistics.median(values):.1f} ({min(values):.1f} to {max(values):.1f})"
+
+
+def report(path: Path) -> str:
+    """Tables in milliseconds. A sample counts as the median of its 50 blocks."""
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    lines = []
+    for size in SIZES:
+        for paused in (True, False):
+            chosen = [r for r in rows if r["changes"] == size and r["paused"] == paused]
+            by_row = {row: [r for r in chosen if r["row"] == row] for row in ROWS}
+            load = [x for r in by_row["fsync"] for x in r["load1"]]
+            io = [x for r in by_row["fsync"] for x in r["io_full60"]]
+            lines += [
+                f"\n### {size:,} changed keys, {'a pause between blocks' if paused else 'no pause'}\n",
+                f"{len(by_row['fsync'])} samples of {len(chosen[0]['commit_ns'])} blocks, load {min(load):.0f} to {max(load):.0f}, "
+                f"disk stalls {min(io):.0f} to {max(io):.0f}%.\n",
+                "| Row | Commit returns | p99 | On disk | Written |" if paused
+                else "| Row | Commit returns | p99 | Whole run, per block | Written |",
+                "| --- | ---: | ---: | ---: | ---: |",
+            ]
+            for row, samples in by_row.items():
+                commit = [statistics.median(s["commit_ns"]) / 1e6 for s in samples]
+                every = sorted(t for s in samples for t in s["commit_ns"])
+                last = [statistics.median(s["durable_ns"]) / 1e6 for s in samples] if paused \
+                    else [s["total_ns"] / len(s["commit_ns"]) / 1e6 for s in samples]
+                kib = statistics.median(s["bytes"] for s in samples) / 1024
+                lines.append(f"| {row} | {spread(commit)} | {every[len(every) * 99 // 100] / 1e6:.0f} | "
+                             f"{spread(last)} | {f'{kib:.0f} KiB' if kib else ''} |")
+    return "\n".join(lines)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(required=True)
+    run = commands.add_parser("sample")
+    for name in ("rust", "go", "disk", "out"):
+        run.add_argument(f"--{name}", type=Path, required=True)
+    run.add_argument("--changes", type=int, choices=SIZES, required=True)
+    run.add_argument("--blocks", type=int, default=50)
+    run.set_defaults(call=sample)
+    show = commands.add_parser("report")
+    show.add_argument("file", type=Path)
+    show.set_defaults(call=lambda args: print(report(args.file)))
+    args = parser.parse_args()
+    args.call(args)
+
+
+if __name__ == "__main__":
+    main()
