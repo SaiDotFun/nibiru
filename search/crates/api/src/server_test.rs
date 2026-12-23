@@ -427,3 +427,28 @@ async fn health_fails_while_the_ethereum_index_is_behind() {
 
 #[path = "limits_test.rs"]
 mod limits;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn coverage_names_the_chain_and_its_newest_indexed_block() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut split = blocks();
+    split.remove(1);
+    let port = listen(server(dir.path(), &split, &blocks(), FAST, "http://127.0.0.1:1")).await;
+    let (_, body) = get(port, "/coverage").await;
+    let result = &body["result"];
+    assert_eq!(result["coverage"][1]["max_height"], "4");
+    assert_eq!(result["chain_id"], "test-1");
+    assert_eq!(result["highest_height"], "4");
+    assert_eq!(result["highest_hash"], "04".repeat(32));
+    for name in ["first_height", "latest_height", "missing_heights", "evm_coverage", "keys_read"] {
+        assert!(!result[name].is_null(), "{name}");
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let port = start(dir.path(), &[], FAST, "http://127.0.0.1:1").await;
+    let (status, body) = get(port, "/coverage").await;
+    assert_eq!((status, &body["result"]["coverage"]), (200, &Value::Array(vec![])));
+    for name in ["chain_id", "highest_height", "highest_hash"] {
+        assert!(body["result"].get(name).is_none(), "{name}");
+    }
+}
