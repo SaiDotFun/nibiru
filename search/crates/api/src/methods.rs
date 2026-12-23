@@ -5,7 +5,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use nibiru_search_evm::EvmIndex;
-use nibiru_search_query::{parse_order, EventGroup, PageRequest, TxFilter};
+use nibiru_search_query::{
+    parse, parse_order, Arg, Condition, EventGroup, Op, PageRequest, TxFilter,
+};
 use nibiru_search_store::{Engine, Store};
 use nibiru_search_types::{Error, Result, SearchStore, TxRecord};
 use serde::Serialize;
@@ -175,10 +177,37 @@ impl<E: Engine> Api<E> {
         })
     }
 
+    /// Whether no height is missing below the newest indexed one. Until then a
+    /// transaction may have a later inclusion in a block that is missing.
+    pub fn complete(&self) -> Result<bool> {
+        Ok(matches!(self.store.coverage()?[..], [(from, _)] if from <= self.first_height))
+    }
+
+    /// The engine for a search up to `upper`. If that is above the height last
+    /// heard of, the node is asked first. Otherwise a block that was committed
+    /// since would be left out without an error. If the node does not answer,
+    /// nobody knows whether the index has everything.
     fn engine<'a>(
         &'a self,
+        upper: Option<u64>,
+        deadline: Instant,
         check: &'a dyn Fn() -> Result<()>,
-    ) -> nibiru_search_query::Engine<'a> {
+    ) -> Result<nibiru_search_query::Engine<'a>> {
+        let served = self.progress.latest.load(Ordering::Relaxed);
+        if served > 0 && upper.is_some_and(|upper| upper > served + 1) {
+            match self.node.height(deadline, check) {
+                Ok(tip) => self.progress.saw(tip.saturating_sub(1)),
+                Err(e) => {
+                    check()?;
+                    eprintln!("{e}");
+                    let head = self.store.coverage()?.last().map_or(0, |range| range.1);
+                    let (from, to) = (head + 1, upper.unwrap_or(head));
+                    if to >= from {
+                        return self.explain(Err(Error::NotCovered { from, to }));
+                    }
+                }
+            }
+        }
         let latest = match self.progress.latest.load(Ordering::Relaxed) {
             // Unknown, so a search must not stop short of its upper bound.
             0 => u64::MAX,
@@ -187,7 +216,7 @@ impl<E: Engine> Api<E> {
             served => served + 1,
         };
         let first = self.first_height;
-        nibiru_search_query::Engine { store: &*self.store, first, latest, check }
+        Ok(nibiru_search_query::Engine { store: &*self.store, first, latest, check })
     }
 
     fn tx(
@@ -200,17 +229,27 @@ impl<E: Engine> Api<E> {
         if wanted.is_empty() {
             return call_error("transaction hash cannot be empty");
         }
-        let found = match wanted.try_into() {
-            Ok(hash) => self.store.tx_by_hash(hash)?,
-            // No transaction has a hash of another length.
-            Err(_) => None,
+        // No transaction has a hash of another length.
+        let find = || match wanted.try_into() {
+            Ok(hash) => self.store.tx_by_hash(hash),
+            Err(_) => Ok(None),
         };
-        let Some((height, tx)) = found else {
+        let mut found = find()?;
+        if found.is_none() {
             // The transaction can be in a block that is not indexed yet.
             let covered = self.store.coverage()?;
-            let latest = self.progress.latest.load(Ordering::Relaxed);
-            let head = covered.last().map_or(latest, |range| range.1).max(self.first_height);
+            let latest = match self.progress.latest.load(Ordering::Relaxed) {
+                0 => self.node.height(deadline, check)?.saturating_sub(1),
+                latest => latest,
+            };
+            let head = covered.last().map_or(0, |range| range.1);
+            let head = head.max(latest).max(self.first_height);
             self.explain(nibiru_search_codec::require(&covered, self.first_height, head))?;
+            // Or its block was indexed since the first lookup. Coverage only
+            // grows, so this one is conclusive.
+            found = find()?;
+        }
+        let Some((height, tx)) = found else {
             return call_error(&format!("tx ({}) not found", hash(wanted)));
         };
         let proof = if prove {
@@ -250,7 +289,12 @@ impl<E: Engine> Api<E> {
         let order = args.string("order_by").map_err(Failure::Params)?.unwrap_or_default();
         let filter = args.tx_filter("filter").map_err(Failure::Params)?;
 
-        let engine = self.engine(check);
+        let upper = match (&query, &filter) {
+            (Some(query), _) => upper_bound(query, "tx.height"),
+            (_, Some(filter)) => u64::try_from(filter.max_height).ok().filter(|&max| max > 0),
+            _ => None,
+        };
+        let engine = self.engine(upper, deadline, check)?;
         let search = |page: PageRequest| match (&query, &filter) {
             (Some(query), None) => {
                 self.explain(engine.tx_search(query, page))
@@ -297,7 +341,8 @@ impl<E: Engine> Api<E> {
         let mut page = page(args)?;
         let order = args.string("order_by").map_err(Failure::Params)?.unwrap_or_default();
 
-        let engine = self.engine(check);
+        let upper = upper_bound(&query, "block.height");
+        let engine = self.engine(upper, deadline, check)?;
         match parse_order(&order, true) {
             Ok(reverse) => page.reverse = reverse,
             Err(e) => {
@@ -382,6 +427,17 @@ impl<E: Engine> Api<E> {
             keys_read: self.progress.keys_read.load(Ordering::Relaxed).to_string(),
         }))
     }
+}
+
+/// The highest height that a query allows. The engine reports a query that is
+/// not valid.
+fn upper_bound(query: &str, key: &str) -> Option<u64> {
+    let bound = |c: Condition| match (c.op, c.arg) {
+        (Op::Eq | Op::Le, Arg::Number(n)) if c.tag == key => n.parse().ok(),
+        (Op::Lt, Arg::Number(n)) if c.tag == key => n.parse::<u64>().ok()?.checked_sub(1),
+        _ => None,
+    };
+    parse(query).ok()?.into_iter().filter_map(bound).min()
 }
 
 fn page(args: &Args) -> std::result::Result<PageRequest, Failure> {

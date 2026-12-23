@@ -22,7 +22,6 @@ hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 sha2 = "0.10"
 tokio = { version = "1", features = ["net", "rt-multi-thread", "sync", "time"] }
-tokio-io-timeout = "1"
 # The same TLS setup as the feed crate, so that one provider is built.
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 ureq = { version = "3", default-features = false, features = ["gzip", "rustls-no-provider", "rustls-webpki-roots"] }

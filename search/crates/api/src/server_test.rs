@@ -60,8 +60,13 @@ fn blocks() -> Vec<BlockRecord> {
         .collect()
 }
 
-const FAST: Limits =
-    Limits { connections: 16, searches: 2, search_time: Duration::from_secs(5) };
+const FAST: Limits = Limits {
+    connections: 16,
+    searches: 2,
+    search_time: Duration::from_secs(5),
+    reply_time: Duration::from_secs(10),
+    reply_bytes: 12 << 20,
+};
 
 async fn start(dir: &Path, blocks: &[BlockRecord], limits: Limits, node: &str) -> u16 {
     listen(server(dir, blocks, blocks, limits, node)).await
@@ -328,12 +333,8 @@ fn fake_node(txs: &[&str]) -> (String, Arc<AtomicUsize>) {
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
-            let mut request = [0; 4096];
-            let length = stream.read(&mut request).unwrap_or(0);
-            // Port scanners on a workstation also connect.
-            if String::from_utf8_lossy(&request[..length]).contains("/block?") {
-                counter.fetch_add(1, Ordering::Relaxed);
-            }
+            let _ = stream.read(&mut [0; 4096]);
+            counter.fetch_add(1, Ordering::Relaxed);
             let length = body.len();
             let _ = write!(
                 stream,
