@@ -18,6 +18,8 @@ pub type Result<T> = std::result::Result<T, BoxError>;
 #[cfg(test)]
 mod mainnet_test;
 #[cfg(test)]
+mod nibid_test;
+#[cfg(test)]
 mod node_test;
 #[cfg(test)]
 mod peers_test;
