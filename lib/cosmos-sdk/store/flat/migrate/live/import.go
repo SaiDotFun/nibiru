@@ -38,6 +38,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/lthash"
 	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/backfill"
+	"github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/flat/migrate/iavlnode"
 	storetypes "github.com/NibiruChain/nibiru/v2/lib/cosmos-sdk/store/types"
 )
 
@@ -427,6 +428,11 @@ func (im *importer) verify(ctx context.Context, j *job) error {
 
 // check compares the flat records with the source tree and recomputes the
 // summary from what the flat database returns.
+//
+// Reading each leaf by its hash is most of the work. The fast index gives the
+// one field a leaf's hash needs beyond the flat record, its version. If the hash
+// of the two equals the one in the parent, the record is proven without reading
+// the leaf. A wrong version cannot pass, so the index needs no trust here.
 func (im *importer) check(ctx context.Context, j *job) error {
 	it, err := im.dst.Iterator(j.liveRange())
 	if err != nil {
@@ -437,8 +443,36 @@ func (im *importer) check(ctx context.Context, j *job) error {
 	mismatch := func(key []byte) error {
 		return fmt.Errorf("%w: store %q at key %X", errMismatch, j.store, key)
 	}
+	fast, err := j.fastIndex()
+	if err != nil {
+		return err
+	}
+	if fast != nil {
+		defer fast.Close()
+	}
 	var summary lthash.Summary
-	err = j.walk(ctx, func(key, value []byte) error {
+	proven := func(hash []byte) (bool, error) {
+		if err := ctx.Err(); err != nil || fast == nil || !it.Valid() {
+			return false, err
+		}
+		key, value := it.Key()[len(prefix):], it.Value()
+		for ; fast.Valid(); fast.Next() {
+			fastKey, version, _, ok := j.fastEntry(fast)
+			if order := bytes.Compare(fastKey, key); ok && order < 0 {
+				continue // the tree supplied this record
+			} else if !ok || order > 0 {
+				return false, nil
+			}
+			if sum := iavlnode.LeafHash(version, key, value); !bytes.Equal(sum[:], hash) {
+				return false, nil
+			}
+			summary.Add(j.store, key, value)
+			it.Next()
+			return true, nil
+		}
+		return false, fast.Error()
+	}
+	err = j.walkUnless(ctx, proven, func(key, value []byte) error {
 		if !it.Valid() {
 			if err := it.Error(); err != nil {
 				return err
