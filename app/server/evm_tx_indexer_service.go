@@ -20,6 +20,10 @@ const (
 
 	// indexerStopTimeout limits how long OnStop waits for the block in progress.
 	indexerStopTimeout = 10 * time.Second
+
+	// indexerRetryDelay is the pause after a failed call to the node. Right
+	// after a restart, the node can have its last block but not yet its results.
+	indexerRetryDelay = time.Second
 )
 
 // EVMTxIndexerService indexes transactions for json-rpc service.
@@ -106,6 +110,13 @@ func (service *EVMTxIndexerService) OnStart() error {
 
 	close(service.ready)
 
+	waitToRetry := func() {
+		select {
+		case <-ctx.Done():
+		case <-time.After(indexerRetryDelay):
+		}
+	}
+
 	// Indexer loop
 	for ctx.Err() == nil {
 		chainHeight := atomic.LoadInt64(&chainHeightStorage)
@@ -121,6 +132,7 @@ func (service *EVMTxIndexerService) OnStart() error {
 		chainStatus, err := service.rpcClient.Status(ctx)
 		if err != nil {
 			service.Logger.Error("failed to fetch status", "err", err)
+			waitToRetry()
 			continue
 		}
 		// Pruned node may not already have lastIndexedHeight + 1 block
@@ -130,11 +142,13 @@ func (service *EVMTxIndexerService) OnStart() error {
 			block, err := service.rpcClient.Block(ctx, &i)
 			if err != nil {
 				service.Logger.Error("failed to fetch block", "height", i, "err", err)
+				waitToRetry()
 				break
 			}
 			blockResult, err := service.rpcClient.BlockResults(ctx, &i)
 			if err != nil {
 				service.Logger.Error("failed to fetch block result", "height", i, "err", err)
+				waitToRetry()
 				break
 			}
 			if err := service.evmTxIndexer.IndexBlock(block.Block, blockResult.TxsResults); err != nil {

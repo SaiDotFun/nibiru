@@ -145,3 +145,107 @@ func TestStopEVMIndexerDuringCatchUp(t *testing.T) {
 	require.Equal(t, served, rpc.served.Load(), "still indexing after Stop")
 	require.False(t, db.usedAfterClose.Load(), "wrote to the closed database")
 }
+
+// failOnceRPC serves a long chain and fails one call of one method.
+type failOnceRPC struct {
+	longChainRPC
+	method string
+	failOn int64 // number of the failing call, from 1
+	calls  *atomic.Int64
+	failed chan time.Time
+	next   chan time.Time // the first call after the failed one
+}
+
+func (c failOnceRPC) call(method string) error {
+	if method != c.method {
+		return nil
+	}
+	switch c.calls.Add(1) {
+	case c.failOn:
+		c.failed <- time.Now()
+		return errors.New("not available yet")
+	case c.failOn + 1:
+		c.next <- time.Now()
+	}
+	return nil
+}
+
+func (c failOnceRPC) Status(ctx context.Context) (*coretypes.ResultStatus, error) {
+	if err := c.call("Status"); err != nil {
+		return nil, err
+	}
+	return c.longChainRPC.Status(ctx)
+}
+
+func (c failOnceRPC) Block(ctx context.Context, height *int64) (*coretypes.ResultBlock, error) {
+	if err := c.call("Block"); err != nil {
+		return nil, err
+	}
+	return c.longChainRPC.Block(ctx, height)
+}
+
+func (c failOnceRPC) BlockResults(ctx context.Context, height *int64) (*coretypes.ResultBlockResults, error) {
+	if err := c.call("BlockResults"); err != nil {
+		return nil, err
+	}
+	return c.longChainRPC.BlockResults(ctx, height)
+}
+
+func newFailOnceRPC(method string, failOn int64) failOnceRPC {
+	return failOnceRPC{
+		longChainRPC: longChainRPC{served: new(atomic.Int64)},
+		method:       method,
+		failOn:       failOn,
+		calls:        new(atomic.Int64),
+		failed:       make(chan time.Time, 1),
+		next:         make(chan time.Time, 1),
+	}
+}
+
+// startEVMIndexer starts the indexer on a database that ends at block 1.
+func startEVMIndexer(t *testing.T, rpc cmtrpcclient.Client) *EVMTxIndexerService {
+	ctx := sdkserver.NewDefaultContext()
+	ctx.Logger = log.NewNopLogger()
+	db := dbm.NewMemDB()
+	require.NoError(t, db.Set(indexer.TxIndexKey(1, 0), []byte{1}))
+	_, indexerService, err := OpenEVMIndexer(ctx, db, client.Context{}.WithClient(rpc))
+	require.NoError(t, err)
+	return indexerService
+}
+
+func TestEVMIndexerWaitsBeforeRetry(t *testing.T) {
+	for _, tc := range []struct {
+		method string
+		failOn int64
+	}{
+		{"Status", 2}, // the first call is part of the setup
+		{"Block", 1},
+		{"BlockResults", 1},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			t.Parallel()
+			rpc := newFailOnceRPC(tc.method, tc.failOn)
+			indexerService := startEVMIndexer(t, rpc)
+
+			failed := <-rpc.failed
+			select {
+			case next := <-rpc.next:
+				require.GreaterOrEqual(t, next.Sub(failed), indexerRetryDelay)
+			case <-time.After(30 * time.Second):
+				require.Fail(t, "the indexer did not try again")
+			}
+			require.NoError(t, indexerService.Stop())
+		})
+	}
+}
+
+func TestStopEVMIndexerDuringRetryPause(t *testing.T) {
+	rpc := newFailOnceRPC("BlockResults", 1)
+	indexerService := startEVMIndexer(t, rpc)
+
+	<-rpc.failed
+	start := time.Now()
+	require.NoError(t, indexerService.Stop())
+	require.Less(t, time.Since(start), indexerRetryDelay/2, "Stop waited for the pause")
+	require.Empty(t, rpc.next, "tried again after Stop")
+}
