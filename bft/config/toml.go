@@ -535,6 +535,10 @@ block_time_tolerance = "{{ .Consensus.BlockTimeTolerance }}"
 # reindex events in the command-line tool.
 discard_abci_responses = {{ .Storage.DiscardABCIResponses}}
 
+# Path of a Unix socket on which processes on this host can follow committed
+# blocks and their results. It needs stored ABCI responses. Empty turns it off.
+block_stream_socket = "{{ js .Storage.BlockStreamSocket }}"
+
 #######################################################
 ###   Transaction Indexer Configuration Options     ###
 #######################################################

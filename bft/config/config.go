@@ -1169,6 +1169,9 @@ type StorageConfig struct {
 	// required for `/block_results` RPC queries, and to reindex events in the
 	// command-line tool.
 	DiscardABCIResponses bool `mapstructure:"discard_abci_responses"`
+	// BlockStreamSocket is the path of a Unix socket on which local processes
+	// can follow committed blocks. Empty turns it off.
+	BlockStreamSocket string `mapstructure:"block_stream_socket"`
 }
 
 // DefaultStorageConfig returns the default configuration options relating to

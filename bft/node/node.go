@@ -13,6 +13,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/rs/cors"
 
+	"github.com/NibiruChain/nibiru/v2/bft/blockstream"
 	bc "github.com/NibiruChain/nibiru/v2/bft/blocksync"
 	cfg "github.com/NibiruChain/nibiru/v2/bft/config"
 	cs "github.com/NibiruChain/nibiru/v2/bft/consensus"
@@ -40,6 +41,7 @@ import (
 	"github.com/NibiruChain/nibiru/v2/bft/types"
 	cmttime "github.com/NibiruChain/nibiru/v2/bft/types/time"
 	"github.com/NibiruChain/nibiru/v2/bft/version"
+	"github.com/NibiruChain/nibiru/v2/search/record"
 
 	_ "net/http/pprof" //nolint: gosec
 )
@@ -84,6 +86,8 @@ type Node struct {
 	indexerService        *txindex.IndexerService
 	eventSearch           *eventsearch.Store
 	stopEventSearch       func()
+	commitObserver        func(sm.CommittedBlock)
+	blockStream           *blockstream.Server
 	eventSearchDBProvider cfg.DBProvider
 	prometheusSrv         *http.Server
 	pprofSrv              *http.Server
@@ -95,7 +99,10 @@ type Option func(*Node)
 
 // WithCommitObserver reports blocks applied by live consensus.
 func WithCommitObserver(observe func(sm.CommittedBlock)) Option {
-	return func(n *Node) { n.consensusState.SetCommitObserver(observe) }
+	return func(n *Node) {
+		n.commitObserver = observe
+		n.consensusState.SetCommitObserver(observe)
+	}
 }
 
 // WithRPCMetrics uses the daemon recorder for this node's serving boundaries.
@@ -539,8 +546,12 @@ func (n *Node) OnStart() (startErr error) {
 	defer func() {
 		if startErr != nil {
 			n.closeEventSearch()
+			n.closeBlockStream()
 		}
 	}()
+	if err := n.startBlockStream(); err != nil {
+		n.Logger.Error("Block stream unavailable", "err", err)
+	}
 	now := cmttime.Now()
 	genTime := n.genesisDoc.GenesisTime
 	if genTime.After(now) {
@@ -610,6 +621,37 @@ func (n *Node) OnStart() (startErr error) {
 	return nil
 }
 
+// startBlockStream runs before consensus does, so it sees every live commit.
+func (n *Node) startBlockStream() error {
+	path := n.config.Storage.BlockStreamSocket
+	if path == "" {
+		return nil
+	}
+	if n.config.Storage.DiscardABCIResponses {
+		return fmt.Errorf("block_stream_socket needs discard_abci_responses = false")
+	}
+	server, err := blockstream.Start(path, n.stateStore, n.blockStore, record.EncodeBlock, n.Logger.With("module", "blockstream"))
+	if err != nil {
+		return err
+	}
+	n.blockStream = server
+	observe := n.commitObserver
+	n.consensusState.SetCommitObserver(func(block sm.CommittedBlock) {
+		server.Wake()
+		if observe != nil {
+			observe(block)
+		}
+	})
+	return nil
+}
+
+func (n *Node) closeBlockStream() {
+	if n.blockStream != nil {
+		n.blockStream.Stop()
+		n.blockStream = nil
+	}
+}
+
 func (n *Node) closeEventSearch() {
 	if n.stopEventSearch != nil {
 		n.stopEventSearch()
@@ -675,6 +717,7 @@ func (n *Node) OnStop() {
 		}
 	}
 	n.closeEventSearch()
+	n.closeBlockStream()
 	if n.blockStore != nil {
 		n.Logger.Info("Closing blockstore")
 		if err := n.blockStore.Close(); err != nil {
